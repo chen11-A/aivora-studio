@@ -7,6 +7,7 @@ import { getDesktopClient } from "../../lib/desktop-client";
 import { getAssetKindLabel, getVoicePresetLabel, VOICE_PRESETS } from "../../lib/human-labels";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
+import { CastTurnaroundBar } from "./CastTurnaroundBar";
 
 const FILTERS: Array<{ id: "all" | AssetKind; label: string }> = [
   { id: "all", label: "全部" },
@@ -389,6 +390,12 @@ export function CastStage() {
                 </div>
               </div>
             </div>
+
+            <CastTurnaroundBar
+              projectId={workspace.project.id}
+              asset={selected}
+              onImportImage={(id) => void importAssetImage(id)}
+            />
 
             <div className="flex flex-col gap-1">
               <label className="text-[11px] text-[var(--text-secondary)]">名称</label>

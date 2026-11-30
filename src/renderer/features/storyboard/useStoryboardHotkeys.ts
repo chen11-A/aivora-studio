@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import type { Shot, Take } from "@shared/types/domain";
+import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 
 function isTypingElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -19,9 +20,14 @@ export function useStoryboardHotkeys(params: {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || isTypingElement(e.target)) return;
-      if (document.querySelector('[role="dialog"]')) return;
-      if (!currentShot) return;
+      if (isTypingElement(e.target) || document.querySelector('[role="dialog"]')) return;
+      if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === "z" && !e.shiftKey) { e.preventDefault(); void useEditHistoryStore.getState().undo(); }
+        else if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); void useEditHistoryStore.getState().redo(); }
+        return;
+      }
+      if (e.altKey || !currentShot) return;
 
       if (e.key === "ArrowUp" || e.key === "ArrowDown") {
         const idx = epShots.findIndex((s) => s.id === currentShot.id);

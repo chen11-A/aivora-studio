@@ -5,6 +5,7 @@ import type { ModelCenterSnapshot, ModelRouting, SaveProviderConfigInput } from 
 import { getDesktopClient } from "../lib/desktop-client";
 import { createPersistenceQueue, type SaveState } from "../lib/persistence-queue";
 import { CAPABILITY_LABELS, computeAutoFillRouting } from "../lib/provider-auto-route";
+import { useEditHistoryStore } from "./useEditHistoryStore";
 
 const queue = createPersistenceQueue();
 let toastSeq = 0;
@@ -102,16 +103,10 @@ export const useStudioStore = create<StudioStore>((set, get) => {
   };
 
   const enterWorkspace = (ws: ProjectWorkspace) => {
+    useEditHistoryStore.getState().clear();
     const firstEp = ws.episodes[0]?.id ?? null;
     const firstShot = ws.shots.find((s) => s.episodeId === firstEp)?.id ?? ws.shots[0]?.id ?? null;
-    set({
-      workspace: ws,
-      activeStage: "script",
-      activeEpisodeId: firstEp,
-      activeShotId: firstShot,
-      saveState: "saved",
-      saveError: null,
-    });
+    set({ workspace: ws, activeStage: "script", activeEpisodeId: firstEp, activeShotId: firstShot, saveState: "saved", saveError: null });
   };
 
   return {
@@ -310,26 +305,18 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     editShot(patch) {
       const ws = get().workspace;
       if (!ws) return;
+      const prevShot = ws.shots.find((s) => s.id === patch.shotId);
+      if (prevShot) useEditHistoryStore.getState().recordShotPatch({ projectId: ws.project.id, prevShot, patch });
       set({
         saveState: "saving",
         saveError: null,
-        workspace: {
-          ...ws,
-          shots: ws.shots.map((s) => (s.id === patch.shotId ? { ...s, ...patch } : s)),
-        },
+        workspace: { ...ws, shots: ws.shots.map((s) => (s.id === patch.shotId ? { ...s, ...patch } : s)) },
       });
       void queue
-        .enqueue(`shot:${patch.shotId}`, () =>
-          client.updateShot({ projectId: ws.project.id, ...patch }),
-        )
-        .then(() => {
-          if (!queue.hasPending()) set({ saveState: "saved" });
-        })
+        .enqueue(`shot:${patch.shotId}`, () => client.updateShot({ projectId: ws.project.id, ...patch }))
+        .then(() => { if (!queue.hasPending()) set({ saveState: "saved" }); })
         .catch((err: unknown) => {
-          set({
-            saveState: "error",
-            saveError: err instanceof Error ? err.message : "镜头写入失败",
-          });
+          set({ saveState: "error", saveError: err instanceof Error ? err.message : "镜头写入失败" });
         });
     },
 

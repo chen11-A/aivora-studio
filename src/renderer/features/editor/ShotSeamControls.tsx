@@ -5,6 +5,7 @@ import type { SeamSfxKind, Shot, ShotSeamType } from "@shared/types/domain";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
+import { previewSeamSfxOnce } from "./useSeamPreviewAudio";
 
 const SEAM_TYPES: Array<{ id: ShotSeamType; label: string }> = [
   { id: "cut", label: "硬切" },
@@ -181,25 +182,42 @@ export function ShotSeamControls(props: {
         </label>
       </div>
 
-      <label className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+      <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
         <span className="inline-flex items-center gap-1 whitespace-nowrap shrink-0">
           <Zap className="w-3 h-3 text-[var(--accent-amber-text)] shrink-0" />
           <span>转场/爆点音效</span>
         </span>
-        <select
-          data-testid="seam-sfx-select"
-          aria-label="接缝短音效"
-          value={seamSfx}
-          onChange={(e) => onUpdate({ seamSfxType: e.target.value as SeamSfxKind })}
-          className="h-6 px-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-primary)] min-w-[116px]"
-        >
-          {SEAM_SFX_OPTIONS.map((opt) => (
-            <option key={opt.id} value={opt.id}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
-      </label>
+        <div className="flex items-center gap-1 shrink-0">
+          <select
+            data-testid="seam-sfx-select"
+            aria-label="接缝短音效"
+            value={seamSfx}
+            onChange={(e) => {
+              const nextKind = e.target.value as SeamSfxKind;
+              onUpdate({ seamSfxType: nextKind });
+              if (nextKind !== "none") previewSeamSfxOnce(nextKind);
+            }}
+            className="h-6 px-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-primary)] min-w-[100px]"
+          >
+            {SEAM_SFX_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          {seamSfx !== "none" && (
+            <button
+              type="button"
+              data-testid="btn-preview-seam-sfx"
+              onClick={() => previewSeamSfxOnce(seamSfx)}
+              title="即时试听该转场短音效"
+              className="aivora-pressable h-6 px-1.5 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--accent-amber-text)] cursor-pointer"
+            >
+              试听
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

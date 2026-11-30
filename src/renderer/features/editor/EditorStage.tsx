@@ -4,13 +4,17 @@ import { resolveEffectiveEpisodeBgmCues, resolveTimelineBgmCueSpans } from "@sha
 import { evaluateEpisodeExportReadiness, isVideoMediaPath, resolveEffectiveSpeechTake, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
+import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { BgmTrackControls } from "./BgmTrackControls";
 import { EditorClipsBin, type EditorClipBinItem } from "./EditorClipsBin";
+import { EditorLivePreviewOverlay } from "./EditorLivePreviewOverlay";
 import { EditorTimeline } from "./EditorTimeline";
 import { ShotSeamControls } from "./ShotSeamControls";
 import { SubtitleStylePicker, subtitlePreviewClass } from "./SubtitleStylePicker";
+import { computeLiveTransitionState } from "./timeline-math";
 import { useBgmPreviewSync } from "./useBgmPreviewSync";
+import { useSeamPreviewAudio } from "./useSeamPreviewAudio";
 import { useTimelinePlayback } from "./useTimelinePlayback";
 
 function fmtTime(sec: number): string {
@@ -75,13 +79,26 @@ export function EditorStage() {
   );
   const hasActiveDialogue = Boolean(currentSpeech || currentShot?.dialogue.trim());
   const { activeBgmSrc } = useBgmPreviewSync({
-    bgmRef,
-    projectId: workspace?.project.id ?? "",
-    spans: bgmSpans,
-    playheadSec: playback.playheadSec,
-    playing: playback.playing,
-    hasActiveDialogue,
+    bgmRef, projectId: workspace?.project.id ?? "", spans: bgmSpans,
+    playheadSec: playback.playheadSec, playing: playback.playing, hasActiveDialogue,
   });
+  const { lastTriggeredSfx } = useSeamPreviewAudio({
+    segments: playback.segments, playheadSec: playback.playheadSec, playing: playback.playing,
+  });
+  const liveTransition = useMemo(
+    () => computeLiveTransitionState(playback.segments, playback.playheadSec),
+    [playback.segments, playback.playheadSec],
+  );
+  const incomingPreview = useMemo(() => {
+    if (liveTransition.type !== "dissolve" || !workspace) return { src: null as string | null, isVideo: false };
+    const nextShot = epShots.find((s) => s.id === liveTransition.incomingShotId);
+    const nextTake = nextShot ? resolvePreviewVisualTake(nextShot, workspace.takes) : null;
+    const mp = nextTake?.mediaPath;
+    return {
+      src: mp ? (mp.startsWith("data:") ? mp : client.mediaUrl(workspace.project.id, mp)) : null,
+      isVideo: isVideoMediaPath(mp),
+    };
+  }, [liveTransition, workspace, epShots, client]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -102,8 +119,7 @@ export function EditorStage() {
   const markTrimIn = () => {
     if (!currentShot || !currentTrim) return;
     const t = Number(Math.max(0, playback.sourceVideoTimeSec).toFixed(1));
-    const nextOut =
-      currentTrim.trimOutSec > t + 0.5 ? currentTrim.trimOutSec : Number((t + 1).toFixed(1));
+    const nextOut = currentTrim.trimOutSec > t + 0.5 ? currentTrim.trimOutSec : Number((t + 1).toFixed(1));
     editShot({ shotId: currentShot.id, trimInSec: t, trimOutSec: nextOut });
     setTrimPulseSeq((n) => n + 1);
   };
@@ -114,24 +130,8 @@ export function EditorStage() {
     setTrimPulseSeq((n) => n + 1);
   };
 
-  const hotkeyRef = useRef({
-    togglePlay: playback.togglePlay,
-    markTrimIn,
-    markTrimOut,
-    stepBySec: playback.stepBySec,
-    seekToTime: playback.seekToTime,
-    seekToShot: playback.seekToShot,
-    totalSec: playback.totalSec,
-  });
-  hotkeyRef.current = {
-    togglePlay: playback.togglePlay,
-    markTrimIn,
-    markTrimOut,
-    stepBySec: playback.stepBySec,
-    seekToTime: playback.seekToTime,
-    seekToShot: playback.seekToShot,
-    totalSec: playback.totalSec,
-  };
+  const hotkeyRef = useRef({ togglePlay: playback.togglePlay, markTrimIn, markTrimOut, stepBySec: playback.stepBySec, seekToTime: playback.seekToTime, seekToShot: playback.seekToShot, totalSec: playback.totalSec });
+  hotkeyRef.current = { togglePlay: playback.togglePlay, markTrimIn, markTrimOut, stepBySec: playback.stepBySec, seekToTime: playback.seekToTime, seekToShot: playback.seekToShot, totalSec: playback.totalSec };
 
   const handleSelectShot = useCallback((index: number) => {
     hotkeyRef.current.seekToShot(index);
@@ -139,9 +139,15 @@ export function EditorStage() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (document.querySelector('[role="dialog"]')) return;
       if (e.target instanceof HTMLElement && ["input", "textarea", "select"].includes(e.target.tagName.toLowerCase())) return;
+      if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === "z" && !e.shiftKey) { e.preventDefault(); void useEditHistoryStore.getState().undo(); }
+        else if (key === "y" || (key === "z" && e.shiftKey)) { e.preventDefault(); void useEditHistoryStore.getState().redo(); }
+        return;
+      }
+      if (e.altKey) return;
       if (e.key === " ") { e.preventDefault(); hotkeyRef.current.togglePlay(); }
       else if (e.key === "ArrowLeft") { e.preventDefault(); hotkeyRef.current.stepBySec(e.shiftKey ? -1 : -0.1); }
       else if (e.key === "ArrowRight") { e.preventDefault(); hotkeyRef.current.stepBySec(e.shiftKey ? 1 : 0.1); }
@@ -248,15 +254,15 @@ export function EditorStage() {
               ) : (
                 <div className="text-[12px] text-[var(--text-muted)]">当前镜头暂无画面</div>
               )}
+              <EditorLivePreviewOverlay
+                transition={liveTransition}
+                incomingPreviewSrc={incomingPreview.src}
+                incomingIsVideo={incomingPreview.isVideo}
+                lastTriggeredSfx={lastTriggeredSfx}
+              />
               {currentShot?.subtitle && (
-                <div className="absolute bottom-3 inset-x-4 text-center pointer-events-none">
-                  <span
-                    className={`inline-block px-3 py-1 rounded-md text-[13px] ${subtitlePreviewClass(
-                      workspace.project.subtitleStyle,
-                    )}`}
-                  >
-                    {currentShot.subtitle}
-                  </span>
+                <div className="absolute bottom-3 inset-x-4 text-center pointer-events-none z-20">
+                  <span className={`inline-block px-3 py-1 rounded-md text-[13px] ${subtitlePreviewClass(workspace.project.subtitleStyle)}`}>{currentShot.subtitle}</span>
                 </div>
               )}
             </div>
@@ -479,12 +485,13 @@ export function EditorStage() {
       </div>
 
       <EditorTimeline
-        shots={epShots} takes={workspace.takes} segments={playback.segments}
+        projectId={workspace.project.id} shots={epShots} takes={workspace.takes} segments={playback.segments}
         activeIndex={playback.activeSegment?.index ?? null} playheadSec={playback.playheadSec}
         totalSec={playback.totalSec} playing={playback.playing} seekMotion={playback.seekMotion}
         bgmAsset={bgmAsset} bgmVolumeDb={workspace.project.bgmVolumeDb}
         bgmCues={effectiveBgmCues} musicAssets={musicAssets} selectedCueId={selectedCueId}
         onSelectBgmCue={setSelectedCueId} onSeekTime={playback.seekToTime} onScrubStart={playback.pause}
+        onTrimShot={(shotId, trimInSec, trimOutSec) => { editShot({ shotId, trimInSec, trimOutSec }); setTrimPulseSeq((n) => n + 1); }}
       />
     </div>
   );

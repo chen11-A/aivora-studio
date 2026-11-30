@@ -1,0 +1,182 @@
+import { create } from "zustand";
+import type { EpisodeBgmCue, Shot, UpdateShotInput } from "@shared/types/domain";
+import { getDesktopClient } from "../lib/desktop-client";
+import { useStudioStore } from "./useStudioStore";
+
+export type EditHistoryCommand =
+  | {
+      kind: "shot_patch";
+      projectId: string;
+      shotId: string;
+      label: string;
+      timestampMs: number;
+      before: Omit<UpdateShotInput, "projectId">;
+      after: Omit<UpdateShotInput, "projectId">;
+    }
+  | {
+      kind: "bgm_cues";
+      projectId: string;
+      episodeId: string;
+      label: string;
+      timestampMs: number;
+      before: EpisodeBgmCue[];
+      after: EpisodeBgmCue[];
+    };
+
+const MAX_HISTORY = 50;
+const COALESCE_MS = 750;
+
+function extractShotBeforePatch(shot: Shot, patch: Omit<UpdateShotInput, "projectId">): Omit<UpdateShotInput, "projectId"> {
+  const before: Record<string, unknown> = { shotId: shot.id };
+  for (const key of Object.keys(patch)) {
+    if (key === "shotId") continue;
+    before[key] = (shot as Record<string, unknown>)[key];
+  }
+  return before as Omit<UpdateShotInput, "projectId">;
+}
+
+function samePatchKeys(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const ka = Object.keys(a).sort().join(",");
+  const kb = Object.keys(b).sort().join(",");
+  return ka === kb;
+}
+
+interface EditHistoryStore {
+  undoStack: EditHistoryCommand[];
+  redoStack: EditHistoryCommand[];
+  replaying: boolean;
+  recordShotPatch: (input: {
+    projectId: string;
+    prevShot: Shot;
+    patch: Omit<UpdateShotInput, "projectId">;
+    label?: string;
+  }) => void;
+  recordBgmCues: (input: {
+    projectId: string;
+    episodeId: string;
+    before: EpisodeBgmCue[];
+    after: EpisodeBgmCue[];
+    label?: string;
+  }) => void;
+  undo: () => Promise<boolean>;
+  redo: () => Promise<boolean>;
+  clear: () => void;
+}
+
+function inferShotPatchLabel(patch: Omit<UpdateShotInput, "projectId">): string {
+  if ("trimInSec" in patch || "trimOutSec" in patch) return "裁切入出点";
+  if ("seamTransitionType" in patch || "seamTransitionSec" in patch) return "修改转场";
+  if ("audioJcutSec" in patch) return "调整音画错峰";
+  if ("seamSfxType" in patch || "seamSfxVolumeDb" in patch) return "修改接缝音效";
+  if ("subtitle" in patch) return "修改字幕";
+  if ("dialogue" in patch) return "修改对白";
+  if ("durationSec" in patch) return "修改镜头时长";
+  return "编辑镜头";
+}
+
+export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
+  undoStack: [],
+  redoStack: [],
+  replaying: false,
+
+  recordShotPatch({ projectId, prevShot, patch, label }) {
+    if (get().replaying) return;
+    const before = extractShotBeforePatch(prevShot, patch);
+    const now = Date.now();
+    const stack = get().undoStack;
+    const top = stack[stack.length - 1];
+    if (
+      top &&
+      top.kind === "shot_patch" &&
+      top.projectId === projectId &&
+      top.shotId === patch.shotId &&
+      now - top.timestampMs <= COALESCE_MS &&
+      samePatchKeys(top.after as Record<string, unknown>, patch as Record<string, unknown>)
+    ) {
+      const merged: EditHistoryCommand = { ...top, after: { ...patch }, timestampMs: now };
+      set({ undoStack: [...stack.slice(0, -1), merged], redoStack: [] });
+      return;
+    }
+    const cmd: EditHistoryCommand = {
+      kind: "shot_patch",
+      projectId,
+      shotId: patch.shotId,
+      label: label ?? inferShotPatchLabel(patch),
+      timestampMs: now,
+      before,
+      after: { ...patch },
+    };
+    set({ undoStack: [...stack.slice(-(MAX_HISTORY - 1)), cmd], redoStack: [] });
+  },
+
+  recordBgmCues({ projectId, episodeId, before, after, label }) {
+    if (get().replaying) return;
+    const cmd: EditHistoryCommand = {
+      kind: "bgm_cues",
+      projectId,
+      episodeId,
+      label: label ?? "修改分段配乐",
+      timestampMs: Date.now(),
+      before: structuredClone(before),
+      after: structuredClone(after),
+    };
+    set((s) => ({
+      undoStack: [...s.undoStack.slice(-(MAX_HISTORY - 1)), cmd],
+      redoStack: [],
+    }));
+  },
+
+  async undo() {
+    const stack = get().undoStack;
+    const cmd = stack[stack.length - 1];
+    const ws = useStudioStore.getState().workspace;
+    if (!cmd || !ws || ws.project.id !== cmd.projectId) return false;
+
+    set({ replaying: true, undoStack: stack.slice(0, -1), redoStack: [...get().redoStack, cmd] });
+    try {
+      if (cmd.kind === "shot_patch") {
+        useStudioStore.getState().editShot(cmd.before);
+      } else {
+        const res = await getDesktopClient().updateEpisodeBgmCues({
+          projectId: cmd.projectId,
+          episodeId: cmd.episodeId,
+          bgmCues: cmd.before,
+        });
+        if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
+      }
+      useStudioStore.getState().showToast(`已撤销：${cmd.label}`, 2200);
+      return true;
+    } finally {
+      set({ replaying: false });
+    }
+  },
+
+  async redo() {
+    const stack = get().redoStack;
+    const cmd = stack[stack.length - 1];
+    const ws = useStudioStore.getState().workspace;
+    if (!cmd || !ws || ws.project.id !== cmd.projectId) return false;
+
+    set({ replaying: true, redoStack: stack.slice(0, -1), undoStack: [...get().undoStack, cmd] });
+    try {
+      if (cmd.kind === "shot_patch") {
+        useStudioStore.getState().editShot(cmd.after);
+      } else {
+        const res = await getDesktopClient().updateEpisodeBgmCues({
+          projectId: cmd.projectId,
+          episodeId: cmd.episodeId,
+          bgmCues: cmd.after,
+        });
+        if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
+      }
+      useStudioStore.getState().showToast(`已重做：${cmd.label}`, 2200);
+      return true;
+    } finally {
+      set({ replaying: false });
+    }
+  },
+
+  clear() {
+    set({ undoStack: [], redoStack: [], replaying: false });
+  },
+}));

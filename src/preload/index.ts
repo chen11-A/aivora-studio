@@ -121,6 +121,13 @@ const api: AivoraDesktopApi = {
   getBudgetOverview: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.BUDGET_GET_OVERVIEW, projectId),
   setProjectBudgetCap: (input) => ipcRenderer.invoke(IPC_CHANNELS.BUDGET_SET_CAP, input),
   resumePlannedLedger: (input) => ipcRenderer.invoke(IPC_CHANNELS.BUDGET_RESUME_PLANNED, input),
+  buildTurnaroundPrompt: (input) => ipcRenderer.invoke(IPC_CHANNELS.CREATIVE_TURNAROUND_PROMPT, input),
+  buildGridKeyframePrompt: (input) => ipcRenderer.invoke(IPC_CHANNELS.CREATIVE_GRID_PROMPT, input),
+  splitGridImageAndAssign: (input) => ipcRenderer.invoke(IPC_CHANNELS.CREATIVE_SPLIT_GRID_AND_ASSIGN, input),
+  listSkillTemplates: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.SKILLS_LIST, projectId),
+  saveSkillTemplate: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILLS_SAVE, input),
+  setActiveProjectSkills: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILLS_SET_ACTIVE, input),
+  getAudioWaveformPeaks: (input) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_AUDIO_WAVEFORM, input),
   mediaUrl: (projectId, relativePath) =>
     `aivora-media://${encodeURIComponent(projectId)}/${relativePath
       .replace(/^\/+/, "")

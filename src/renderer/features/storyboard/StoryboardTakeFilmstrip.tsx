@@ -1,0 +1,179 @@
+import { Check, Download, ExternalLink, Package, Plus, Upload, X } from "lucide-react";
+import { isVideoMediaPath } from "@shared/media-selection";
+import type { Shot, Take } from "@shared/types/domain";
+import type { ExternalDownloadEvent } from "@shared/types/external-pack";
+
+export function StoryboardTakeFilmstrip(props: {
+  currentShot: Shot | null;
+  currentShotLabel: string;
+  shotTakes: Take[];
+  activeTake: Take | null;
+  detectedDownload: ExternalDownloadEvent | null;
+  copiedFlow: boolean;
+  resolveSrc: (mediaPath: string | null | undefined) => string | null;
+  onDismissDownload: () => void;
+  onAdoptDownload: (ev: ExternalDownloadEvent) => void;
+  onCopyOpenFlow: () => void;
+  onOpenExternalPack: () => void;
+  onImportTake: (shotId: string, kind: "video" | "image") => void;
+  onAddSyntheticTake: (shotId: string) => void;
+  onSelectTake: (shotId: string, takeId: string, kind: Take["kind"]) => void;
+}) {
+  const {
+    currentShot,
+    currentShotLabel,
+    shotTakes,
+    activeTake,
+    detectedDownload,
+    copiedFlow,
+    resolveSrc,
+    onDismissDownload,
+    onAdoptDownload,
+    onCopyOpenFlow,
+    onOpenExternalPack,
+    onImportTake,
+    onAddSyntheticTake,
+    onSelectTake,
+  } = props;
+
+  return (
+    <>
+      {detectedDownload && currentShot && (
+        <div
+          data-testid="detected-download-banner"
+          className="aivora-attention-in mx-4 mb-2 px-3 py-2 rounded-xl bg-[var(--accent-success-soft)] border border-[var(--accent-success-border)] flex items-center justify-between gap-3 shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0 text-[12px] text-[var(--accent-success-ink)]">
+            <Download className="w-4 h-4 text-[var(--accent-success-text)] shrink-0" />
+            <span className="truncate">
+              检测到新下载{detectedDownload.mediaKind === "video" ? "视频" : "图片"}：
+              <strong className="font-semibold text-[var(--text-primary)]">{detectedDownload.fileName}</strong>
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="btn-adopt-detected-download"
+              onClick={() => onAdoptDownload(detectedDownload)}
+              className="aivora-pressable h-7 px-2.5 rounded-lg bg-[var(--accent-success)] hover:bg-[var(--accent-success-hover)] text-white text-[11px] font-semibold cursor-pointer max-w-[220px] truncate"
+              title={`将 ${detectedDownload.fileName} 归入「${currentShotLabel}」（仅新增候选版本）`}
+            >
+              归入「{currentShotLabel}」
+            </button>
+            <button
+              type="button"
+              aria-label="忽略"
+              onClick={onDismissDownload}
+              className="aivora-pressable p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--accent-success-text)] cursor-pointer"
+              title="忽略"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div
+        className="h-[118px] shrink-0 bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] px-4 py-2.5 flex flex-col gap-2"
+        data-testid="take-filmstrip"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold text-[var(--text-secondary)] truncate tabular-nums">
+            候选版本（{shotTakes.length} · ↑/↓ 切镜 · 1~9 切版）
+          </span>
+          {currentShot && (
+            <div className="flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                data-testid="btn-copy-open-flow"
+                onClick={onCopyOpenFlow}
+                className="aivora-pressable text-[11px] text-[var(--accent-success-text)] hover:underline flex items-center gap-1 cursor-pointer"
+                title="复制当前镜头提示词、自动监听下载目录并打开 Google Flow"
+              >
+                <span key={copiedFlow ? "ok" : "go"} className="aivora-icon-pop inline-flex">
+                  {copiedFlow ? <Check className="w-3 h-3" /> : <ExternalLink className="w-3 h-3" />}
+                </span>
+                <span>{copiedFlow ? "已复制并打开" : "复制开 Flow"}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="open-external-pack-btn"
+                onClick={onOpenExternalPack}
+                className="aivora-pressable text-[11px] text-[var(--accent-primary-text)] hover:underline flex items-center gap-1 cursor-pointer"
+                title="导出网页外采镜头包、配置下载监听或批量回流"
+              >
+                <Package className="w-3 h-3" />
+                <span>网页外采</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onImportTake(currentShot.id, "video")}
+                className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 cursor-pointer"
+              >
+                <Upload className="w-3 h-3" />
+                <span>导入视频</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onImportTake(currentShot.id, "image")}
+                className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 cursor-pointer hidden sm:flex"
+              >
+                <Upload className="w-3 h-3" />
+                <span>导入图片</span>
+              </button>
+              <button
+                type="button"
+                data-testid="add-take-btn"
+                onClick={() => onAddSyntheticTake(currentShot.id)}
+                className="aivora-pressable text-[11px] text-[var(--accent-primary-text)] hover:underline flex items-center gap-1 cursor-pointer hidden md:flex"
+              >
+                <Plus className="w-3 h-3" />
+                <span>新增一版</span>
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="flex items-center gap-2.5 overflow-x-auto pb-0.5">
+          {shotTakes.map((take) => {
+            const selected = take.id === activeTake?.id;
+            const src = resolveSrc(take.mediaPath);
+            const isVid = isVideoMediaPath(take.mediaPath);
+            return (
+              <button
+                key={take.id}
+                type="button"
+                data-testid={`take-card-${take.versionNumber}`}
+                onClick={() => currentShot && onSelectTake(currentShot.id, take.id, take.kind)}
+                className={`aivora-pressable relative shrink-0 w-[128px] h-[68px] rounded-lg overflow-hidden border-2 cursor-pointer ${
+                  selected
+                    ? "border-[var(--accent-success)] ring-1 ring-[var(--accent-success-border)]"
+                    : "border-[var(--border-subtle)] opacity-80 hover:opacity-100 hover:border-[var(--border-strong)]"
+                }`}
+              >
+                {src && isVid ? (
+                  <video src={src} muted preload="metadata" className="w-full h-full object-cover" />
+                ) : src ? (
+                  <img src={src} alt={`版本 ${take.versionNumber}`} className="w-full h-full object-cover" />
+                ) : null}
+                {isVid && (
+                  <span className="absolute top-1 right-1 px-1 py-0.5 rounded bg-[var(--bg-overlay-chip)] text-[9px] text-[#93c5fd] tabular-nums">
+                    视频{take.durationSec ? ` ${take.durationSec}s` : ""}
+                  </span>
+                )}
+                <div className="absolute inset-x-0 bottom-0 px-1.5 py-0.5 bg-[var(--bg-overlay-chip)] flex items-center justify-between text-[10px]">
+                  <span className="text-white font-medium tabular-nums">版本 {take.versionNumber}</span>
+                  {selected && (
+                    <span className="inline-flex items-center gap-0.5 text-[#34d399] font-semibold aivora-icon-pop">
+                      <Check className="w-2.5 h-2.5" />
+                      使用中
+                    </span>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </>
+  );
+}

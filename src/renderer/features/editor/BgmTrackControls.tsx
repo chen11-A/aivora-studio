@@ -6,6 +6,7 @@ import type { Asset, EpisodeBgmCue } from "@shared/types/domain";
 import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
 import { ConfirmInlineAction } from "../../components/ui/ConfirmInlineAction";
 import { getDesktopClient } from "../../lib/desktop-client";
+import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { BgmCueInspector } from "./BgmCueInspector";
 
@@ -46,12 +47,10 @@ export function BgmTrackControls(props: {
   }, [props.projectId, defaultPrompt]);
 
   async function saveCues(nextCues: EpisodeBgmCue[], toastMsg?: string) {
-    const res = await client.updateEpisodeBgmCues({
-      projectId: props.projectId,
-      episodeId: props.episodeId,
-      bgmCues: nextCues,
-    });
+    const beforeCues = props.bgmCues;
+    const res = await client.updateEpisodeBgmCues({ projectId: props.projectId, episodeId: props.episodeId, bgmCues: nextCues });
     if (res.ok && res.workspace) {
+      useEditHistoryStore.getState().recordBgmCues({ projectId: props.projectId, episodeId: props.episodeId, before: beforeCues, after: nextCues, label: toastMsg || "调整分段配乐" });
       useStudioStore.setState({ workspace: res.workspace });
     }
     if (toastMsg || !res.ok) useStudioStore.getState().showToast(toastMsg ?? res.message);
@@ -61,11 +60,10 @@ export function BgmTrackControls(props: {
     if (busyAssetId) return;
     setBusyAssetId("auto-plan");
     try {
-      const res = await client.autoPlanEpisodeBgm({
-        projectId: props.projectId,
-        episodeId: props.episodeId,
-      });
+      const beforeCues = props.bgmCues;
+      const res = await client.autoPlanEpisodeBgm({ projectId: props.projectId, episodeId: props.episodeId });
       if (res.ok && res.workspace) {
+        useEditHistoryStore.getState().recordBgmCues({ projectId: props.projectId, episodeId: props.episodeId, before: beforeCues, after: res.cues, label: "按场自动配乐" });
         useStudioStore.setState({ workspace: res.workspace });
         if (res.cues[0]) props.onSelectCue(res.cues[0].id);
       }

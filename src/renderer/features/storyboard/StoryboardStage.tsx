@@ -1,14 +1,20 @@
-import { useEffect, useRef, useState } from "react";
-import { Check, ChevronLeft, Download, ExternalLink, Film, Image as ImageIcon, Layers, Package, Plus, Upload, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { BookOpen, ChevronLeft, Film, Grid2x2, Image as ImageIcon, Layers, LayoutGrid, Plus, Square } from "lucide-react";
 import { evaluateShotVisualStatus, isAudioMediaPath, isImageMediaPath, isVideoMediaPath, resolveEffectiveSpeechTake, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
 import { formatFlowPromptForShot } from "@shared/performance-sheet";
+import { evaluateEpisodePreGenQc } from "@shared/pregen-qc";
 import type { ExternalDownloadEvent } from "@shared/types/external-pack";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { ExternalWorkflowModal } from "./ExternalWorkflowModal";
+import { GridKeyframeModal } from "./GridKeyframeModal";
 import { isPerformanceSheetDraftDirty } from "./performance-sheet-draft-state";
+import { PreGenQcBar } from "./PreGenQcBar";
 import { ShotInspector } from "./ShotInspector";
+import { SkillTemplateModal } from "./SkillTemplateModal";
+import { StoryboardGridView } from "./StoryboardGridView";
+import { StoryboardTakeFilmstrip } from "./StoryboardTakeFilmstrip";
 import { TrimmedShotVideo } from "./TrimmedShotVideo";
 import { useStoryboardHotkeys } from "./useStoryboardHotkeys";
 
@@ -16,6 +22,9 @@ const GOOGLE_FLOW_URL = "https://flow.google.com/";
 
 export function StoryboardStage() {
   const [externalModalOpen, setExternalModalOpen] = useState(false);
+  const [gridModalOpen, setGridModalOpen] = useState(false);
+  const [skillModalOpen, setSkillModalOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<"detail" | "grid">("detail");
   const [detectedDownload, setDetectedDownload] = useState<ExternalDownloadEvent | null>(null);
   const [canvasDragOver, setCanvasDragOver] = useState(false);
   const [copiedFlow, setCopiedFlow] = useState(false);
@@ -74,7 +83,12 @@ export function StoryboardStage() {
     },
   });
 
-  if (!workspace) return null;
+  const preGenReport = useMemo(
+    () => (workspace ? evaluateEpisodePreGenQc(workspace, activeEpisodeId) : null),
+    [workspace, activeEpisodeId],
+  );
+
+  if (!workspace || !preGenReport) return null;
   const client = getDesktopClient();
 
   const activeTake = currentShot ? resolvePreviewVisualTake(currentShot, workspace.takes) : null;
@@ -266,7 +280,7 @@ export function StoryboardStage() {
         </div>
       </aside>
 
-      {/* Center Visual Preview + Horizontal Take Filmstrip */}
+      {/* Center Visual Preview / Grid Overview + Horizontal Take Filmstrip */}
       <section
         className="bg-[var(--bg-canvas)] flex flex-col min-h-0 min-w-0 overflow-hidden"
         onDragOver={(e) => {
@@ -278,197 +292,154 @@ export function StoryboardStage() {
         }}
         onDrop={handleCanvasDrop}
       >
-        <div className="flex-1 min-h-0 p-4 sm:p-5 flex items-center justify-center overflow-hidden">
-          {currentShot ? (
-            <div
-              className={`relative rounded-xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-2xl flex items-center justify-center transition-[border-color,box-shadow] duration-[var(--dur-fast)] ease-[var(--ease-out)] ${
-                canvasDragOver ? "aivora-drop-active" : ""
-              } ${
-                isPortrait ? "h-full max-h-[480px] aspect-[9/16]" : "w-full max-w-[780px] aspect-video"
+        <div className="h-10 px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)]">
+            <button
+              type="button"
+              data-testid="btn-storyboard-view-detail"
+              onClick={() => setViewMode("detail")}
+              className={`h-6 px-2 rounded-md text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
+                viewMode === "detail"
+                  ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
-              {activeSrc && activeIsVideo ? (
-                <TrimmedShotVideo
-                  shot={currentShot}
-                  takeId={activeTake?.id}
-                  src={activeSrc}
-                  videoRef={previewVideoRef}
-                />
-              ) : activeSrc ? (
-                <img
-                  key={`${currentShot.id}-${activeTake?.id}`}
-                  src={activeSrc}
-                  alt={currentShot.title}
-                  className="w-full h-full object-cover aivora-frame-fade"
-                />
-              ) : (
-                <div className="flex flex-col items-center gap-2 text-[var(--text-muted)]">
-                  <ImageIcon className="w-8 h-8" />
-                  <span className="text-[12px]">拖入视频 / 图片 / 音频，或点击右侧生成</span>
-                </div>
-              )}
-              {canvasDragOver && (
-                <div className="aivora-attention-in absolute inset-0 bg-[var(--accent-primary)]/20 backdrop-blur-xs flex items-center justify-center pointer-events-none">
-                  <span className="px-4 py-2 rounded-xl bg-[var(--bg-overlay-chip)] text-white text-[13px] font-semibold">
-                    松手导入至「{currentShot.title}」（自动识别视频 / 图片 / 配音）
-                  </span>
-                </div>
-              )}
-              {currentShot.subtitle && (
-                <div className="absolute bottom-3 inset-x-4 text-center pointer-events-none">
-                  <span className="inline-block px-3 py-1 rounded-md bg-black/72 text-[13px] text-white font-medium">
-                    {currentShot.subtitle}
-                  </span>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="text-[var(--text-muted)]">当前分集还没有镜头</div>
-          )}
+              <Square className="w-3 h-3" />
+              <span>单镜精修</span>
+            </button>
+            <button
+              type="button"
+              data-testid="btn-storyboard-view-grid"
+              onClick={() => setViewMode("grid")}
+              className={`h-6 px-2 rounded-md text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
+                viewMode === "grid"
+                  ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <LayoutGrid className="w-3 h-3" />
+              <span>全集总览</span>
+            </button>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="btn-open-grid-keyframe"
+              disabled={!currentShot}
+              onClick={() => setGridModalOpen(true)}
+              className="aivora-pressable h-7 px-2.5 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              title="2×2 / 3×3 宫格首帧提示词与 FFmpeg 无损自动切镜"
+            >
+              <Grid2x2 className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
+              <span>宫格首帧</span>
+            </button>
+            <button
+              type="button"
+              data-testid="btn-open-skill-templates"
+              onClick={() => setSkillModalOpen(true)}
+              className="aivora-pressable h-7 px-2.5 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1.5 cursor-pointer"
+              title="切换内置赛道导演 SKILL.md（现代爽剧/古风仙侠/悬疑/武戏）或导入自定义模板"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-[var(--accent-amber-text)]" />
+              <span>赛道模板</span>
+            </button>
+          </div>
         </div>
 
-        {/* Floating Auto-Watch New Download Banner */}
-        {detectedDownload && currentShot && (
-          <div
-            data-testid="detected-download-banner"
-            className="aivora-attention-in mx-4 mb-2 px-3 py-2 rounded-xl bg-[var(--accent-success-soft)] border border-[var(--accent-success-border)] flex items-center justify-between gap-3 shrink-0"
-          >
-            <div className="flex items-center gap-2 min-w-0 text-[12px] text-[var(--accent-success-ink)]">
-              <Download className="w-4 h-4 text-[var(--accent-success-text)] shrink-0" />
-              <span className="truncate">
-                检测到新下载{detectedDownload.mediaKind === "video" ? "视频" : "图片"}：
-                <strong className="font-semibold text-[var(--text-primary)]">{detectedDownload.fileName}</strong>
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                data-testid="btn-adopt-detected-download"
-                onClick={() => {
-                  const ev = detectedDownload;
-                  setDetectedDownload(null);
-                  void importShotTake(currentShot.id, ev.mediaKind, ev.filePath);
-                }}
-                className="aivora-pressable h-7 px-2.5 rounded-lg bg-[var(--accent-success)] hover:bg-[var(--accent-success-hover)] text-white text-[11px] font-semibold cursor-pointer max-w-[220px] truncate"
-                title={`将 ${detectedDownload.fileName} 归入「${currentShotLabel}」（仅新增候选版本）`}
-              >
-                归入「{currentShotLabel}」
-              </button>
-              <button
-                type="button"
-                aria-label="忽略"
-                onClick={() => setDetectedDownload(null)}
-                className="aivora-pressable p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--accent-success-text)] cursor-pointer"
-                title="忽略"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
+        <PreGenQcBar
+          report={preGenReport}
+          onLocateShot={(shotId) => {
+            selectShot(shotId);
+            setViewMode("detail");
+          }}
+        />
 
-        {/* Bottom Horizontal Take Filmstrip */}
-        <div
-          className="h-[118px] shrink-0 bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] px-4 py-2.5 flex flex-col gap-2"
-          data-testid="take-filmstrip"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold text-[var(--text-secondary)] truncate tabular-nums">
-              候选版本（{shotTakes.length} · ↑/↓ 切镜 · 1~9 切版）
-            </span>
-            {currentShot && (
-              <div className="flex items-center gap-2.5 shrink-0">
-                <button
-                  type="button"
-                  data-testid="btn-copy-open-flow"
-                  onClick={() => void handleCopyPromptAndOpenFlow()}
-                  className="aivora-pressable text-[11px] text-[var(--accent-success-text)] hover:underline flex items-center gap-1 cursor-pointer"
-                  title="复制当前镜头提示词、自动监听下载目录并打开 Google Flow"
-                >
-                  <span key={copiedFlow ? "ok" : "go"} className="aivora-icon-pop inline-flex">
-                    {copiedFlow ? <Check className="w-3 h-3" /> : <ExternalLink className="w-3 h-3" />}
-                  </span>
-                  <span>{copiedFlow ? "已复制并打开" : "复制开 Flow"}</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="open-external-pack-btn"
-                  onClick={() => setExternalModalOpen(true)}
-                  className="aivora-pressable text-[11px] text-[var(--accent-primary-text)] hover:underline flex items-center gap-1 cursor-pointer"
-                  title="导出网页外采镜头包、配置下载监听或批量回流"
-                >
-                  <Package className="w-3 h-3" />
-                  <span>网页外采</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void importShotTake(currentShot.id, "video")}
-                  className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 cursor-pointer"
-                >
-                  <Upload className="w-3 h-3" />
-                  <span>导入视频</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void importShotTake(currentShot.id, "image")}
-                  className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 cursor-pointer hidden sm:flex"
-                >
-                  <Upload className="w-3 h-3" />
-                  <span>导入图片</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="add-take-btn"
-                  onClick={() => void addSyntheticTake(currentShot.id, "image")}
-                  className="aivora-pressable text-[11px] text-[var(--accent-primary-text)] hover:underline flex items-center gap-1 cursor-pointer hidden md:flex"
-                >
-                  <Plus className="w-3 h-3" />
-                  <span>新增一版</span>
-                </button>
-              </div>
-            )}
-          </div>
-          <div className="flex items-center gap-2.5 overflow-x-auto pb-0.5">
-            {shotTakes.map((take) => {
-              const selected = take.id === activeTake?.id;
-              const src = resolveSrc(take.mediaPath);
-              const isVid = isVideoMediaPath(take.mediaPath);
-              return (
-                <button
-                  key={take.id}
-                  type="button"
-                  data-testid={`take-card-${take.versionNumber}`}
-                  onClick={() => currentShot && void selectTake(currentShot.id, take.id, take.kind)}
-                  className={`aivora-pressable relative shrink-0 w-[128px] h-[68px] rounded-lg overflow-hidden border-2 cursor-pointer ${
-                    selected
-                      ? "border-[var(--accent-success)] ring-1 ring-[var(--accent-success-border)]"
-                      : "border-[var(--border-subtle)] opacity-80 hover:opacity-100 hover:border-[var(--border-strong)]"
+        {viewMode === "grid" ? (
+          <StoryboardGridView
+            shots={epShots}
+            takes={workspace.takes}
+            assets={workspace.assets}
+            activeShotId={currentShot?.id ?? null}
+            isPortrait={isPortrait}
+            preGenIssues={preGenReport.issues}
+            resolveSrc={resolveSrc}
+            onPickShot={(shotId) => {
+              selectShot(shotId);
+              setViewMode("detail");
+            }}
+          />
+        ) : (
+          <>
+            <div className="flex-1 min-h-0 p-4 sm:p-5 flex items-center justify-center overflow-hidden">
+              {currentShot ? (
+                <div
+                  className={`relative rounded-xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-2xl flex items-center justify-center transition-[border-color,box-shadow] duration-[var(--dur-fast)] ease-[var(--ease-out)] ${
+                    canvasDragOver ? "aivora-drop-active" : ""
+                  } ${
+                    isPortrait ? "h-full max-h-[460px] aspect-[9/16]" : "w-full max-w-[780px] aspect-video"
                   }`}
                 >
-                  {src && isVid ? (
-                    <video src={src} muted preload="metadata" className="w-full h-full object-cover" />
-                  ) : src ? (
-                    <img src={src} alt={`版本 ${take.versionNumber}`} className="w-full h-full object-cover" />
-                  ) : null}
-                  {isVid && (
-                    <span className="absolute top-1 right-1 px-1 py-0.5 rounded bg-[var(--bg-overlay-chip)] text-[9px] text-[#93c5fd] tabular-nums">
-                      视频{take.durationSec ? ` ${take.durationSec}s` : ""}
-                    </span>
+                  {activeSrc && activeIsVideo ? (
+                    <TrimmedShotVideo
+                      shot={currentShot}
+                      takeId={activeTake?.id}
+                      src={activeSrc}
+                      videoRef={previewVideoRef}
+                    />
+                  ) : activeSrc ? (
+                    <img
+                      key={`${currentShot.id}-${activeTake?.id}`}
+                      src={activeSrc}
+                      alt={currentShot.title}
+                      className="w-full h-full object-cover aivora-frame-fade"
+                    />
+                  ) : (
+                    <div className="flex flex-col items-center gap-2 text-[var(--text-muted)]">
+                      <ImageIcon className="w-8 h-8" />
+                      <span className="text-[12px]">拖入视频 / 图片 / 音频，或点击右侧生成</span>
+                    </div>
                   )}
-                  <div className="absolute inset-x-0 bottom-0 px-1.5 py-0.5 bg-[var(--bg-overlay-chip)] flex items-center justify-between text-[10px]">
-                    <span className="text-white font-medium tabular-nums">版本 {take.versionNumber}</span>
-                    {selected && (
-                      <span className="inline-flex items-center gap-0.5 text-[#34d399] font-semibold aivora-icon-pop">
-                        <Check className="w-2.5 h-2.5" />
-                        使用中
+                  {canvasDragOver && (
+                    <div className="aivora-attention-in absolute inset-0 bg-[var(--accent-primary)]/20 backdrop-blur-xs flex items-center justify-center pointer-events-none">
+                      <span className="px-4 py-2 rounded-xl bg-[var(--bg-overlay-chip)] text-white text-[13px] font-semibold">
+                        松手导入至「{currentShot.title}」（自动识别视频 / 图片 / 配音）
                       </span>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+                    </div>
+                  )}
+                  {currentShot.subtitle && (
+                    <div className="absolute bottom-3 inset-x-4 text-center pointer-events-none">
+                      <span className="inline-block px-3 py-1 rounded-md bg-black/72 text-[13px] text-white font-medium">
+                        {currentShot.subtitle}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="text-[var(--text-muted)]">当前分集还没有镜头</div>
+              )}
+            </div>
+
+            <StoryboardTakeFilmstrip
+              currentShot={currentShot}
+              currentShotLabel={currentShotLabel}
+              shotTakes={shotTakes}
+              activeTake={activeTake}
+              detectedDownload={detectedDownload}
+              copiedFlow={copiedFlow}
+              resolveSrc={resolveSrc}
+              onDismissDownload={() => setDetectedDownload(null)}
+              onAdoptDownload={(ev) => {
+                setDetectedDownload(null);
+                if (currentShot) void importShotTake(currentShot.id, ev.mediaKind, ev.filePath);
+              }}
+              onCopyOpenFlow={() => void handleCopyPromptAndOpenFlow()}
+              onOpenExternalPack={() => setExternalModalOpen(true)}
+              onImportTake={(shotId, kind) => void importShotTake(shotId, kind)}
+              onAddSyntheticTake={(shotId) => void addSyntheticTake(shotId, "image")}
+              onSelectTake={(shotId, takeId, kind) => void selectTake(shotId, takeId, kind)}
+            />
+          </>
+        )}
       </section>
 
       <ShotInspector
@@ -490,6 +461,21 @@ export function StoryboardStage() {
           epShots={epShots}
         />
       )}
+      {activeEpisodeId && currentShot && (
+        <GridKeyframeModal
+          open={gridModalOpen}
+          onClose={() => setGridModalOpen(false)}
+          projectId={workspace.project.id}
+          episodeId={activeEpisodeId}
+          startShotId={currentShot.id}
+          startShotLabel={currentShotLabel}
+        />
+      )}
+      <SkillTemplateModal
+        open={skillModalOpen}
+        onClose={() => setSkillModalOpen(false)}
+        projectId={workspace.project.id}
+      />
     </div>
   );
 }
