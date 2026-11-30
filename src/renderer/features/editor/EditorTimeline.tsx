@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { Copy, Maximize2, Redo2, Scissors, Undo2, ZoomIn, ZoomOut } from "lucide-react";
 import { resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "@shared/media-selection";
-import type { Asset, EpisodeBgmCue, Shot, ShotTimedCue, Take } from "@shared/types/domain";
+import type { Asset, EpisodeBgmCue, EpisodeSubtitleCue, Shot, ShotTimedCue, Take } from "@shared/types/domain";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { EditorTimelineTracks } from "./EditorTimelineTracks";
@@ -34,11 +34,13 @@ export function EditorTimeline(props: {
   bgmAsset: Asset | null;
   bgmVolumeDb: number;
   bgmCues?: EpisodeBgmCue[];
+  episodeSubtitleCues?: EpisodeSubtitleCue[];
   musicAssets?: Asset[];
   selectedCueId?: string | null;
   onSelectBgmCue?: (cueId: string) => void;
   onTrimShot?: (shotId: string, trimInSec: number, trimOutSec: number) => void;
   onUpdateShotSubtitleCues?: (shotId: string, dialogueCues: ShotTimedCue[]) => void;
+  onUpdateEpisodeSubtitleCues?: (cues: EpisodeSubtitleCue[]) => void;
   onReorderShots?: (orderedShotIds: string[]) => void;
   onSplitCurrentShot?: () => void;
   onDuplicateCurrentShot?: () => void;
@@ -58,11 +60,13 @@ export function EditorTimeline(props: {
     bgmAsset,
     bgmVolumeDb,
     bgmCues = [],
+    episodeSubtitleCues = [],
     musicAssets = [],
     selectedCueId = null,
     onSelectBgmCue,
     onTrimShot,
     onUpdateShotSubtitleCues,
+    onUpdateEpisodeSubtitleCues,
     onReorderShots,
     onSplitCurrentShot,
     onDuplicateCurrentShot,
@@ -315,11 +319,13 @@ export function EditorTimeline(props: {
             bgmAsset={bgmAsset}
             bgmVolumeDb={bgmVolumeDb}
             bgmCues={bgmCues}
+            episodeSubtitleCues={episodeSubtitleCues}
             musicAssets={musicAssets}
             selectedCueId={selectedCueId}
             onSelectBgmCue={onSelectBgmCue}
             onTrimShot={onTrimShot}
             onUpdateShotSubtitleCues={onUpdateShotSubtitleCues}
+            onUpdateEpisodeSubtitleCues={onUpdateEpisodeSubtitleCues}
             onReorderShots={onReorderShots}
             onTrimDragActiveChange={setTrimHint}
           />

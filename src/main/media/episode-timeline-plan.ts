@@ -135,13 +135,38 @@ export function buildShotDialogueDuckIntervals(
   return [];
 }
 
+export function resolveEpisodeSubtitleTrackCues(
+  episode: { subtitleCues?: ReadonlyArray<{ startSec: number; endSec: number; text: string; speaker?: string }> } | null | undefined,
+  totalDurationSec: number,
+): Array<{ shotId: string; start: number; end: number; speaker: string; text: string }> {
+  const raw = episode?.subtitleCues ?? [];
+  if (raw.length === 0 || totalDurationSec <= 0.05) return [];
+  const out: Array<{ shotId: string; start: number; end: number; speaker: string; text: string }> = [];
+  for (const c of raw) {
+    const text = c.text.trim();
+    if (!text) continue;
+    if (c.startSec >= totalDurationSec - 0.04 || c.endSec <= 0.04) continue;
+    const start = Number(Math.max(0, c.startSec).toFixed(3));
+    const end = Number(Math.min(totalDurationSec, c.endSec).toFixed(3));
+    if (end - start < 0.05) continue;
+    out.push({
+      shotId: "__episode__",
+      start,
+      end,
+      speaker: c.speaker ?? "",
+      text,
+    });
+  }
+  return out.sort((a, b) => a.start - b.start || a.end - b.end);
+}
+
 /**
  * Single shared finalized timeline planner consumed by BOTH formal MP4 export (`export-pipeline.ts`)
  * and Standard Finishing Pack export (`finishing-pack.ts`).
  *
  * Guarantees that shot durations (speech-preserving + speed + freeze tail), localized `dissolve`
- * overlaps, downstream ripple shifts, subtitle timings, dialogue intervals, and total duration
- * stay 100% identical between rendered MP4 and NLE interchange files (FCPXML / OTIO / EDL / stems).
+ * overlaps, downstream ripple shifts, subtitle timings (including continuous cross-shot episode SRT),
+ * dialogue intervals, and total duration stay 100% identical between rendered MP4 and NLE interchange files.
  */
 export async function buildFinalizedEpisodeTimelinePlan(params: {
   workspace: ProjectWorkspace;
@@ -155,8 +180,8 @@ export async function buildFinalizedEpisodeTimelinePlan(params: {
   const epShots = workspace.shots
     .filter((s) => s.episodeId === episodeId)
     .sort((a, b) => a.orderIndex - b.orderIndex);
-  const episodeColorGrade =
-    workspace.episodes.find((e) => e.id === episodeId)?.colorGradePreset ?? "none";
+  const activeEpisode = workspace.episodes.find((e) => e.id === episodeId);
+  const episodeColorGrade = activeEpisode?.colorGradePreset ?? "none";
 
   const shots: PlannedEpisodeShot[] = [];
   const shotWindows: ShotTimelineWindow[] = [];
@@ -273,6 +298,16 @@ export async function buildFinalizedEpisodeTimelinePlan(params: {
       ? Math.max(0.2, Number((rawCursorSec - totalReductionSec).toFixed(3)))
       : 0;
 
+  // Authoritative episode-global SRT track (already in finalized episode coordinates):
+  // preserves cross-shot continuous cues without splitting, replaying, or double-shifting.
+  const epTrackCues = resolveEpisodeSubtitleTrackCues(activeEpisode, totalDurationSec);
+  const finalCues = epTrackCues.length > 0 ? epTrackCues : cues;
+  if (epTrackCues.length > 0) {
+    for (const c of epTrackCues) {
+      dialogueIntervals.push({ start: c.start, end: c.end });
+    }
+  }
+
   return {
     episodeId,
     episodeColorGrade,
@@ -283,7 +318,7 @@ export async function buildFinalizedEpisodeTimelinePlan(params: {
     rawTotalDurationSec: rawCursorSec,
     totalDurationSec,
     shotWindows,
-    cues,
+    cues: finalCues,
     dialogueIntervals,
     exemptFreezeIntervals,
   };

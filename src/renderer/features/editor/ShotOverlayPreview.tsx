@@ -115,31 +115,54 @@ export function ShotOverlayPreview(props: {
 /**
  * Renders live Editor subtitle preview — with real-time character-by-character gold sweep
  * when `style === "karaoke"`.
+ * When episode-global SRT cues (`episodeCues`) are active, resolves continuously by `playheadSec`
+ * across shot boundaries so cross-shot subtitles never truncate, flash, or replay Karaoke sweep.
  */
 export function EditorSubtitlePreviewBar(props: {
   text: string;
   cues?: ReadonlyArray<{ startSec: number; endSec: number; text: string }>;
+  episodeCues?: ReadonlyArray<{ startSec: number; endSec: number; text: string }>;
+  playheadSec?: number;
   style: SubtitleStyle;
   offsetInShotSec: number;
   shotDurationSec: number;
 }) {
-  const { text, cues, style, offsetInShotSec, shotDurationSec } = props;
-  const timedCues = (cues ?? []).filter((c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02);
+  const { text, cues, episodeCues, playheadSec = 0, style, offsetInShotSec, shotDurationSec } = props;
+  const validEpCues = (episodeCues ?? []).filter(
+    (c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02,
+  );
   let activeText = text;
   let localOffset = offsetInShotSec;
   let localDur = shotDurationSec;
-  if (timedCues.length > 0) {
-    const hit = timedCues.find((c) => offsetInShotSec >= c.startSec && offsetInShotSec <= c.endSec);
+
+  if (validEpCues.length > 0) {
+    const hit =
+      validEpCues.find((c) => playheadSec >= c.startSec && playheadSec < c.endSec) ??
+      validEpCues.find((c) => playheadSec >= c.startSec && playheadSec <= c.endSec);
     if (!hit) return null;
     activeText = hit.text.trim();
-    localOffset = Math.max(0, offsetInShotSec - hit.startSec);
+    localOffset = Math.max(0, playheadSec - hit.startSec);
     localDur = Math.max(0.1, hit.endSec - hit.startSec);
+  } else {
+    const timedCues = (cues ?? []).filter((c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02);
+    if (timedCues.length > 0) {
+      const hit =
+        timedCues.find((c) => offsetInShotSec >= c.startSec && offsetInShotSec < c.endSec) ??
+        timedCues.find((c) => offsetInShotSec >= c.startSec && offsetInShotSec <= c.endSec);
+      if (!hit) return null;
+      activeText = hit.text.trim();
+      localOffset = Math.max(0, offsetInShotSec - hit.startSec);
+      localDur = Math.max(0.1, hit.endSec - hit.startSec);
+    }
   }
   if (!activeText) return null;
 
   if (style !== "karaoke") {
     return (
-      <div className="absolute bottom-3 inset-x-4 text-center pointer-events-none z-20">
+      <div
+        data-testid="live-preview-subtitle"
+        className="absolute bottom-3 inset-x-4 text-center pointer-events-none z-20"
+      >
         <span className={`inline-block px-3 py-1 rounded-md text-[13px] ${subtitlePreviewClass(style)}`}>
           {activeText}
         </span>

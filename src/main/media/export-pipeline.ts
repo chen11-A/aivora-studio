@@ -22,7 +22,7 @@ import { buildAudioNormalizationFilter } from "./audio-normalize";
 import { mixEpisodeBgmAndSeamSfx, resolveIntentionalSilenceIntervals } from "./bgm-sfx-composer";
 import { runEpisodeContentAndSubtitleQc, type ContentQcReport } from "./content-qc";
 import { beginDeliveryPublishJournal, hasEpisodeReviewSignOff, markDeliveryAborted, markDeliveryPublished, sha256FileHex } from "./delivery-journal";
-import { buildFinalizedEpisodeTimelinePlan, buildShotDialogueDuckIntervals, buildShotSubtitleCues, shiftIntervalsByShotReductions } from "./episode-timeline-plan";
+import { buildFinalizedEpisodeTimelinePlan, buildShotDialogueDuckIntervals, buildShotSubtitleCues, resolveEpisodeSubtitleTrackCues, shiftIntervalsByShotReductions } from "./episode-timeline-plan";
 import { buildExportTempPrefix, markExportScratchDirOwner, unregisterActiveExportScratchDir } from "./export-guard";
 import { buildFailedQcReport, buildSkippedQcReport, resolveExportResultMessage, runPostExportQc, type ShotTimelineWindow } from "./export-qc";
 import { AUDIO_ENC, BASE_FFMPEG, probeMedia, renderShotSegment } from "./export-segment";
@@ -254,6 +254,12 @@ export async function exportEpisodeToMp4(params: {
       realignTimelineAfterTransitions({ shotWindows, cues, dialogueIntervals, perSeamReductionSec: composed.perSeamReductionSec });
       cursorSec = Math.max(0.2, Number((cursorSec - composed.totalReductionSec).toFixed(2)));
     }
+    const epSubCues = resolveEpisodeSubtitleTrackCues(
+      params.workspace.episodes.find((e) => e.id === params.episodeId),
+      cursorSec,
+    );
+    const activeExportCues = epSubCues.length > 0 ? epSubCues : cues;
+    if (epSubCues.length > 0) dialogueIntervals.push(...epSubCues.map((c) => ({ start: c.start, end: c.end })));
     const concatList = composed.concatFiles.map((file) => `file '${file.replaceAll("\\", "/").replaceAll("'", "'\\''")}'`).join("\n") + "\n";
     await writeFile(path.join(scratchDir, "concat.txt"), concatList, "utf8");
     emit(60, "拼接时间轴", "正在拼接所有镜头与音轨…");
@@ -293,7 +299,7 @@ export async function exportEpisodeToMp4(params: {
     const overlayEvents = buildEpisodeOverlayAssEvents({
       epShots, shotWindows, aspectRatio: params.workspace.project.aspectRatio, fontFamily: fontInfo.fontFamily,
     });
-    const subs = generateSubtitles(cues, {
+    const subs = generateSubtitles(activeExportCues, {
       aspectRatio: params.workspace.project.aspectRatio, style: params.workspace.project.subtitleStyle,
       fontFamily: fontInfo.fontFamily, extraAssEvents: overlayEvents,
     });

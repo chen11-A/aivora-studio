@@ -2,6 +2,7 @@ import { dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from "el
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { resolveShotTrimWindow } from "../../shared/media-selection";
+import type { EpisodeSubtitleCue } from "../../shared/types/domain";
 import {
   ColorGradePresetSchema,
   V24_IPC_CHANNELS,
@@ -13,7 +14,7 @@ import {
 import { probeFfmpegStatus } from "../media/ffmpeg-locator";
 import { exportStandardFinishingPack } from "../media/finishing-pack";
 import { probeHardwareEncoders } from "../media/hw-encoder";
-import { mapEpisodeSrtToShotCues, parseSrtCues } from "../media/srt-parser";
+import { parseSrtCues, prepareEpisodeSrtTrack } from "../media/srt-parser";
 import { alignSubtitleTextToSpeechWindows, detectShotLocalSpeechWindows } from "../media/subtitle-align";
 import type { ProjectStore } from "../storage/project-store";
 import {
@@ -256,30 +257,85 @@ export function registerV24CinematicsIpc(deps: {
         const epShots = ws.shots
           .filter((s) => s.episodeId === input.episodeId)
           .sort((a, b) => a.orderIndex - b.orderIndex);
-        const mapped = mapEpisodeSrtToShotCues({ epShots, srtCues: parsedCues });
-        if (mapped.length === 0) {
-          return { ok: false, message: "SRT 时间段未与当前分集镜头重叠，请检查分集时长" };
+        const prepared = prepareEpisodeSrtTrack({ epShots, srtCues: parsedCues });
+        if (prepared.cues.length === 0) {
+          return { ok: false, message: prepared.message };
         }
-        for (const item of mapped) {
-          deps.projects.updateShot({
-            projectId: input.projectId,
-            shotId: item.shotId,
-            subtitle: item.subtitle,
-            dialogueCues: item.dialogueCues,
-            subtitleAlignmentStatus: "aligned",
+        const now = new Date().toISOString();
+        deps.projects.withProjectDb(input.projectId, (db) => {
+          db.transaction(() => {
+            db.run(
+              `UPDATE episodes SET subtitle_cues_json = ?, updated_at = ? WHERE id = ?`,
+              JSON.stringify(prepared.cues),
+              now,
+              input.episodeId,
+            );
+            for (const shotId of prepared.coveredShotIds) {
+              db.run(
+                `UPDATE shots SET subtitle_alignment_status = 'aligned', updated_at = ? WHERE id = ?`,
+                now,
+                shotId,
+              );
+            }
           });
-        }
+        });
         return {
           ok: true,
           workspace: deps.projects.openProject(input.projectId),
-          matchedShotCount: mapped.length,
-          cueCount: parsedCues.length,
-          message: `已导入 SRT 时间戳：共 ${parsedCues.length} 条字幕，已精确对齐至 ${mapped.length} 个镜头`,
+          matchedShotCount: prepared.coveredShotIds.length,
+          cueCount: prepared.cues.length,
+          crossShotCount: prepared.crossShotCount,
+          clippedCount: prepared.clippedCount,
+          droppedCount: prepared.droppedCount,
+          message: prepared.message,
         };
       } catch (err) {
         return {
           ok: false,
           message: `导入 SRT 失败：${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    },
+  );
+
+  handle(
+    V24_IPC_CHANNELS.EPISODE_SET_SUBTITLE_CUES,
+    (input: { projectId: string; episodeId: string; subtitleCues: EpisodeSubtitleCue[] }) => {
+      try {
+        const cleaned = (input.subtitleCues ?? [])
+          .map((c, idx) => ({
+            id: typeof c.id === "string" && c.id.trim() ? c.id.trim() : `srt_${idx + 1}`,
+            startSec: Number(Math.max(0, Number(c.startSec) || 0).toFixed(3)),
+            endSec: Number(Math.max(0, Number(c.endSec) || 0).toFixed(3)),
+            text: String(c.text ?? "").trim().slice(0, 400),
+            ...(typeof c.speaker === "string" && c.speaker.trim()
+              ? { speaker: c.speaker.trim().slice(0, 60) }
+              : {}),
+          }))
+          .filter((c) => c.text.length > 0 && c.endSec > c.startSec + 0.02)
+          .sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec)
+          .slice(0, 2000);
+        const now = new Date().toISOString();
+        deps.projects.withProjectDb(input.projectId, (db) => {
+          db.run(
+            `UPDATE episodes SET subtitle_cues_json = ?, updated_at = ? WHERE id = ?`,
+            cleaned.length > 0 ? JSON.stringify(cleaned) : null,
+            now,
+            input.episodeId,
+          );
+        });
+        return {
+          ok: true,
+          workspace: deps.projects.openProject(input.projectId),
+          message:
+            cleaned.length > 0
+              ? `已更新整集 SRT 字幕轨（共 ${cleaned.length} 条）`
+              : "已清除整集 SRT 字幕轨，恢复按镜字幕",
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          message: `更新整集字幕轨失败：${err instanceof Error ? err.message : String(err)}`,
         };
       }
     },

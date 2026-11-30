@@ -1,10 +1,11 @@
 import { useRef } from "react";
 import { Subtitles } from "lucide-react";
-import type { Shot, ShotTimedCue } from "@shared/types/domain";
-import { computeSubtitleCueDragPatch, type SegmentLayout } from "./timeline-math";
+import type { EpisodeSubtitleCue, Shot, ShotTimedCue } from "@shared/types/domain";
+import { computePlayheadX, computeSubtitleCueDragPatch, type SegmentLayout } from "./timeline-math";
 import type { TimelineSegment } from "./useTimelinePlayback";
 
-type SubDragState = {
+type ShotSubDragState = {
+  mode: "shot";
   shot: Shot;
   shotDurationSec: number;
   edge: "left" | "right";
@@ -12,6 +13,19 @@ type SubDragState = {
   origStart: number;
   origEnd: number;
   origCues: ShotTimedCue[];
+  lastStart: number;
+  lastEnd: number;
+};
+
+type EpisodeSubDragState = {
+  mode: "episode";
+  cueIndex: number;
+  episodeTotalSec: number;
+  edge: "left" | "right";
+  startX: number;
+  origStart: number;
+  origEnd: number;
+  origAll: EpisodeSubtitleCue[];
   lastStart: number;
   lastEnd: number;
 };
@@ -44,21 +58,36 @@ function rescaleCuesToBounds(
 
 /**
  * Interactive Editor Timeline Subtitle Lane:
- * - Positions timed subtitle bars (`dialogueCues`) proportionally inside each shot so creators can
- *   visually match subtitle onset directly to the audio waveform peaks above.
- * - Supports 0.1s-snapped left/right edge dragging with Ctrl+Z undo via `onUpdateShotSubtitleCues`.
+ * - In Episode SRT mode (`episodeSubtitleCues.length > 0`): renders a continuous full-episode lane
+ *   bridging seamlessly across shot cuts with 0.1s-snapped edge dragging and Ctrl+Z undo.
+ * - In Per-Shot mode: positions timed `dialogueCues` proportionally under speech waveforms.
  */
 export function EditorSubtitleLane(props: {
   segments: TimelineSegment[];
   layouts: SegmentLayout[];
   pxPerSec: number;
+  episodeSubtitleCues?: EpisodeSubtitleCue[];
   onUpdateShotSubtitleCues?: (shotId: string, dialogueCues: ShotTimedCue[]) => void;
+  onUpdateEpisodeSubtitleCues?: (cues: EpisodeSubtitleCue[]) => void;
   onDragHintChange?: (label: string | null) => void;
 }) {
-  const { segments, layouts, pxPerSec, onUpdateShotSubtitleCues, onDragHintChange } = props;
-  const dragRef = useRef<SubDragState | null>(null);
+  const {
+    segments,
+    layouts,
+    pxPerSec,
+    episodeSubtitleCues = [],
+    onUpdateShotSubtitleCues,
+    onUpdateEpisodeSubtitleCues,
+    onDragHintChange,
+  } = props;
+  const dragRef = useRef<ShotSubDragState | EpisodeSubDragState | null>(null);
 
-  function startSubDrag(
+  const validEpCues = episodeSubtitleCues.filter(
+    (c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02,
+  );
+  const episodeTotalSec = segments.length > 0 ? segments[segments.length - 1]!.endSec : 0;
+
+  function startShotSubDrag(
     e: React.PointerEvent<HTMLDivElement>,
     seg: TimelineSegment,
     edge: "left" | "right",
@@ -71,6 +100,7 @@ export function EditorSubtitleLane(props: {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     dragRef.current = {
+      mode: "shot",
       shot: seg.shot,
       shotDurationSec: seg.durationSec,
       edge,
@@ -84,11 +114,58 @@ export function EditorSubtitleLane(props: {
     onDragHintChange?.(`字幕 ${origStart.toFixed(1)}s~${origEnd.toFixed(1)}s`);
   }
 
+  function startEpSubDrag(
+    e: React.PointerEvent<HTMLDivElement>,
+    cueIndex: number,
+    edge: "left" | "right",
+  ) {
+    if (!onUpdateEpisodeSubtitleCues) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const cue = validEpCues[cueIndex];
+    if (!cue) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = {
+      mode: "episode",
+      cueIndex,
+      episodeTotalSec: Math.max(episodeTotalSec, cue.endSec),
+      edge,
+      startX: e.clientX,
+      origStart: cue.startSec,
+      origEnd: cue.endSec,
+      origAll: validEpCues.map((c) => ({ ...c })),
+      lastStart: cue.startSec,
+      lastEnd: cue.endSec,
+    };
+    onDragHintChange?.(`整集字幕 ${cue.startSec.toFixed(1)}s~${cue.endSec.toFixed(1)}s`);
+  }
+
   function moveSubDrag(e: React.PointerEvent<HTMLDivElement>) {
     const st = dragRef.current;
-    if (!st || !onUpdateShotSubtitleCues) return;
+    if (!st) return;
     e.stopPropagation();
     const deltaSec = (e.clientX - st.startX) / Math.max(12, pxPerSec);
+    if (st.mode === "episode") {
+      if (!onUpdateEpisodeSubtitleCues) return;
+      const next = computeSubtitleCueDragPatch(
+        st.origStart,
+        st.origEnd,
+        st.episodeTotalSec,
+        st.edge,
+        deltaSec,
+      );
+      if (next.startSec !== st.lastStart || next.endSec !== st.lastEnd) {
+        st.lastStart = next.startSec;
+        st.lastEnd = next.endSec;
+        const updated = st.origAll.map((c, idx) =>
+          idx === st.cueIndex ? { ...c, startSec: next.startSec, endSec: next.endSec } : c,
+        );
+        onUpdateEpisodeSubtitleCues(updated);
+        onDragHintChange?.(`整集字幕 ${next.startSec.toFixed(1)}s~${next.endSec.toFixed(1)}s`);
+      }
+      return;
+    }
+    if (!onUpdateShotSubtitleCues) return;
     const next = computeSubtitleCueDragPatch(
       st.origStart,
       st.origEnd,
@@ -120,6 +197,86 @@ export function EditorSubtitleLane(props: {
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
+  }
+
+  if (validEpCues.length > 0 && layouts.length > 0) {
+    const trackWidthPx = Math.max(120, layouts[layouts.length - 1]!.startX + layouts[layouts.length - 1]!.width);
+    return (
+      <div className="grid grid-cols-[64px_minmax(0,1fr)] items-center gap-2 h-7">
+        <span
+          className="text-[11px] text-sky-300 flex items-center gap-1"
+          title="整集连续 SRT 字幕轨（跨镜不断开、不重播）"
+        >
+          <Subtitles className="w-3 h-3 shrink-0" /> SRT轨
+        </span>
+        <div
+          data-testid="episode-subtitle-track"
+          style={{ width: `${trackWidthPx}px` }}
+          className="relative h-full rounded-md bg-[var(--bg-inset)]/60 border border-sky-400/30 overflow-hidden shrink-0"
+        >
+          {validEpCues.map((cue, idx) => {
+            const leftPx = computePlayheadX(layouts, cue.startSec);
+            const rightPx = computePlayheadX(layouts, cue.endSec);
+            const widthPx = Math.max(24, rightPx - leftPx);
+            const overlaps = segments.filter(
+              (seg) => Math.min(seg.endSec, cue.endSec) - Math.max(seg.startSec, cue.startSec) >= 0.05,
+            );
+            const isCrossShot = overlaps.length >= 2;
+            return (
+              <div
+                key={cue.id}
+                data-testid={`episode-subtitle-bar-${idx}`}
+                title={`${cue.text} (${cue.startSec.toFixed(1)}s~${cue.endSec.toFixed(1)}s${isCrossShot ? " · 跨镜连续" : ""}，拖动左右缘可调整起止)`}
+                style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
+                className={`group absolute inset-y-0 px-2 rounded-md flex items-center justify-between gap-1 overflow-hidden text-[10px] ${
+                  isCrossShot
+                    ? "bg-sky-500/25 border border-sky-400 text-sky-100"
+                    : "bg-amber-500/22 border border-amber-400/80 text-[var(--track-subtitle-text)]"
+                }`}
+              >
+                {onUpdateEpisodeSubtitleCues && (
+                  <div
+                    role="slider"
+                    aria-label={`拖动调整整集字幕 ${idx + 1} 开始时间`}
+                    aria-valuenow={cue.startSec}
+                    data-testid={`episode-subtitle-handle-left-${idx}`}
+                    title="左缘拖动调整出现时间（0.1s 吸附）"
+                    onPointerDown={(e) => startEpSubDrag(e, idx, "left")}
+                    onPointerMove={moveSubDrag}
+                    onPointerUp={endSubDrag}
+                    onPointerCancel={endSubDrag}
+                    className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize z-10 hover:bg-sky-300/80 group-hover:bg-sky-300/25 transition-colors"
+                  />
+                )}
+                <span className="block truncate min-w-0">{cue.text}</span>
+                {isCrossShot && (
+                  <span
+                    data-testid={`episode-subtitle-cross-badge-${idx}`}
+                    className="px-1 rounded bg-sky-400/25 text-sky-100 text-[9px] font-semibold shrink-0"
+                  >
+                    跨镜
+                  </span>
+                )}
+                {onUpdateEpisodeSubtitleCues && (
+                  <div
+                    role="slider"
+                    aria-label={`拖动调整整集字幕 ${idx + 1} 结束时间`}
+                    aria-valuenow={cue.endSec}
+                    data-testid={`episode-subtitle-handle-right-${idx}`}
+                    title="右缘拖动调整结束时间（0.1s 吸附）"
+                    onPointerDown={(e) => startEpSubDrag(e, idx, "right")}
+                    onPointerMove={moveSubDrag}
+                    onPointerUp={endSubDrag}
+                    onPointerCancel={endSubDrag}
+                    className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize z-10 hover:bg-sky-300/80 group-hover:bg-sky-300/25 transition-colors"
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -182,7 +339,7 @@ export function EditorSubtitleLane(props: {
                       aria-valuenow={cueStart}
                       data-testid={`subtitle-handle-left-${idx}`}
                       title="左缘拖动调整字幕出现时间（0.1s 吸附）"
-                      onPointerDown={(e) => startSubDrag(e, seg, "left", cueStart, cueEnd, validCues)}
+                      onPointerDown={(e) => startShotSubDrag(e, seg, "left", cueStart, cueEnd, validCues)}
                       onPointerMove={moveSubDrag}
                       onPointerUp={endSubDrag}
                       onPointerCancel={endSubDrag}
@@ -205,7 +362,7 @@ export function EditorSubtitleLane(props: {
                       aria-valuenow={cueEnd}
                       data-testid={`subtitle-handle-right-${idx}`}
                       title="右缘拖动调整字幕结束时间（0.1s 吸附）"
-                      onPointerDown={(e) => startSubDrag(e, seg, "right", cueStart, cueEnd, validCues)}
+                      onPointerDown={(e) => startShotSubDrag(e, seg, "right", cueStart, cueEnd, validCues)}
                       onPointerMove={moveSubDrag}
                       onPointerUp={endSubDrag}
                       onPointerCancel={endSubDrag}
@@ -215,7 +372,7 @@ export function EditorSubtitleLane(props: {
                 </div>
               ) : (
                 <div className="h-full px-2 flex items-center text-[10px] text-[var(--text-muted)]">
-                  <span className="block truncate">无字幕</span>
+                  无字幕
                 </div>
               )}
             </div>

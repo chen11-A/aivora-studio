@@ -184,8 +184,10 @@ export function runEpisodeContentAndSubtitleQc(input: {
       }
     }
 
+    const activeEpisode = workspace.episodes.find((e) => e.id === episodeId);
+    const hasEpisodeSrt = (activeEpisode?.subtitleCues?.length ?? 0) > 0;
     const sub = shot.subtitle.trim();
-    if (shot.subtitleAlignmentStatus === "needs_review" && (sub || shot.dialogue.trim())) {
+    if (!hasEpisodeSrt && shot.subtitleAlignmentStatus === "needs_review" && (sub || shot.dialogue.trim())) {
       issues.push({
         id: `cqc_subalign_${shot.id}`,
         severity: "error",
@@ -198,7 +200,7 @@ export function runEpisodeContentAndSubtitleQc(input: {
         suggestion: "请在剪辑台核对修改前后两段字幕文案，或确认无误后再正式出片",
       });
     }
-    if (sub) {
+    if (!hasEpisodeSrt && sub) {
       if (prevSubEnd > startSec + 0.01) {
         issues.push({
           id: `cqc_subov_${shot.id}`,
@@ -245,6 +247,28 @@ export function runEpisodeContentAndSubtitleQc(input: {
     }
 
     cursorSec = endSec;
+  }
+
+  const epSrtCues = (workspace.episodes.find((e) => e.id === episodeId)?.subtitleCues ?? [])
+    .filter((c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02)
+    .sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec);
+  let prevEpCueEnd = -1;
+  for (let idx = 0; idx < epSrtCues.length; idx += 1) {
+    const cue = epSrtCues[idx]!;
+    if (prevEpCueEnd > cue.startSec + 0.02) {
+      issues.push({
+        id: `cqc_epsrt_ov_${idx}`,
+        severity: "warn",
+        category: "subtitle_overlap",
+        episodeId,
+        shotId: epShots[0]?.id ?? "__episode__",
+        shotIndex: 0,
+        shotTitle: `整集 SRT 第 ${idx + 1} 条`,
+        message: `整集 SRT 字幕时间段（${cue.startSec.toFixed(1)}s~${cue.endSec.toFixed(1)}s）与上一条重叠`,
+        suggestion: "建议在剪辑台微调该条字幕的起止时间，避免同屏双字幕堆叠",
+      });
+    }
+    prevEpCueEnd = cue.endSec;
   }
 
   const errorCount = issues.filter((x) => x.severity === "error").length;

@@ -171,8 +171,11 @@ export async function preflightEpisodeExport(input: {
       }
     }
 
+    const hasEpisodeSrt =
+      (input.workspace.episodes.find((e) => e.id === input.episodeId)?.subtitleCues?.length ?? 0) > 0;
     const subtitleText = shot.subtitle.trim();
     if (
+      !hasEpisodeSrt &&
       shot.subtitleAlignmentStatus === "needs_review" &&
       (subtitleText || shot.dialogue.trim())
     ) {

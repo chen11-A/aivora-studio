@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { EpisodeBgmCue, Shot, UpdateShotInput } from "@shared/types/domain";
+import type { EpisodeBgmCue, EpisodeSubtitleCue, Shot, UpdateShotInput } from "@shared/types/domain";
 import type { ShotSplitRestoreSnapshot } from "@shared/types/v24-ipc";
 import { getDesktopClient } from "../lib/desktop-client";
 import { useStudioStore } from "./useStudioStore";
@@ -22,6 +22,15 @@ export type EditHistoryCommand =
       timestampMs: number;
       before: EpisodeBgmCue[];
       after: EpisodeBgmCue[];
+    }
+  | {
+      kind: "episode_subtitle_cues";
+      projectId: string;
+      episodeId: string;
+      label: string;
+      timestampMs: number;
+      before: EpisodeSubtitleCue[];
+      after: EpisodeSubtitleCue[];
     }
   | {
       kind: "shot_reorder";
@@ -77,6 +86,13 @@ interface EditHistoryStore {
     episodeId: string;
     before: EpisodeBgmCue[];
     after: EpisodeBgmCue[];
+    label?: string;
+  }) => void;
+  recordEpisodeSubtitleCues: (input: {
+    projectId: string;
+    episodeId: string;
+    before: EpisodeSubtitleCue[];
+    after: EpisodeSubtitleCue[];
     label?: string;
   }) => void;
   recordShotReorder: (input: {
@@ -170,6 +186,36 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     }));
   },
 
+  recordEpisodeSubtitleCues({ projectId, episodeId, before, after, label }) {
+    if (get().replaying) return;
+    const now = Date.now();
+    const stack = get().undoStack;
+    const top = stack[stack.length - 1];
+    const resolvedLabel = label ?? "调整整集 SRT 字幕";
+    if (
+      top &&
+      top.kind === "episode_subtitle_cues" &&
+      top.projectId === projectId &&
+      top.episodeId === episodeId &&
+      top.label === resolvedLabel &&
+      now - top.timestampMs <= COALESCE_MS
+    ) {
+      const merged: EditHistoryCommand = { ...top, after: structuredClone(after), timestampMs: now };
+      set({ undoStack: [...stack.slice(0, -1), merged], redoStack: [] });
+      return;
+    }
+    const cmd: EditHistoryCommand = {
+      kind: "episode_subtitle_cues",
+      projectId,
+      episodeId,
+      label: resolvedLabel,
+      timestampMs: now,
+      before: structuredClone(before),
+      after: structuredClone(after),
+    };
+    set({ undoStack: [...stack.slice(-(MAX_HISTORY - 1)), cmd], redoStack: [] });
+  },
+
   recordShotReorder({ projectId, episodeId, beforeOrder, afterOrder, label }) {
     if (get().replaying) return;
     const cmd: EditHistoryCommand = {
@@ -231,6 +277,13 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
           snapshot: cmd.snapshot,
         });
         if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
+      } else if (cmd.kind === "episode_subtitle_cues") {
+        const res = await getDesktopClient().setEpisodeSubtitleCues({
+          projectId: cmd.projectId,
+          episodeId: cmd.episodeId,
+          subtitleCues: cmd.before,
+        });
+        if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
       } else {
         const res = await getDesktopClient().updateEpisodeBgmCues({
           projectId: cmd.projectId,
@@ -281,6 +334,13 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
             }));
           }
         }
+      } else if (cmd.kind === "episode_subtitle_cues") {
+        const res = await getDesktopClient().setEpisodeSubtitleCues({
+          projectId: cmd.projectId,
+          episodeId: cmd.episodeId,
+          subtitleCues: cmd.after,
+        });
+        if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
       } else {
         const res = await getDesktopClient().updateEpisodeBgmCues({
           projectId: cmd.projectId,

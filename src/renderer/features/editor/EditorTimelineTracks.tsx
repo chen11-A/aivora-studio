@@ -1,7 +1,7 @@
 import { memo, useMemo, useRef, useState } from "react";
 import { Film, GripVertical, Music, Volume2 } from "lucide-react";
 import { SEAM_SFX_OPTIONS } from "@shared/bgm-cues";
-import type { Asset, EpisodeBgmCue, ShotTimedCue } from "@shared/types/domain";
+import type { Asset, EpisodeBgmCue, EpisodeSubtitleCue, ShotTimedCue } from "@shared/types/domain";
 import { hasActiveReframe, IMPACT_FX_OPTIONS } from "@shared/types/v24-cinematics";
 import { EditorSubtitleLane } from "./EditorSubtitleLane";
 import { computeTrimDragPatch, type SegmentLayout } from "./timeline-math";
@@ -39,11 +39,13 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
   bgmAsset: Asset | null;
   bgmVolumeDb: number;
   bgmCues: EpisodeBgmCue[];
+  episodeSubtitleCues?: EpisodeSubtitleCue[];
   musicAssets: Asset[];
   selectedCueId: string | null;
   onSelectBgmCue?: (cueId: string) => void;
   onTrimShot?: (shotId: string, trimInSec: number, trimOutSec: number) => void;
   onUpdateShotSubtitleCues?: (shotId: string, dialogueCues: ShotTimedCue[]) => void;
+  onUpdateEpisodeSubtitleCues?: (cues: EpisodeSubtitleCue[]) => void;
   onReorderShots?: (orderedShotIds: string[]) => void;
   onTrimDragActiveChange?: (label: string | null) => void;
 }) {
@@ -59,11 +61,13 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
     bgmAsset,
     bgmVolumeDb,
     bgmCues,
+    episodeSubtitleCues = [],
     musicAssets,
     selectedCueId,
     onSelectBgmCue,
     onTrimShot,
     onUpdateShotSubtitleCues,
+    onUpdateEpisodeSubtitleCues,
     onReorderShots,
     onTrimDragActiveChange,
   } = props;
@@ -439,7 +443,9 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
         segments={segments}
         layouts={layouts}
         pxPerSec={pxPerSec}
+        episodeSubtitleCues={episodeSubtitleCues}
         onUpdateShotSubtitleCues={onUpdateShotSubtitleCues}
+        onUpdateEpisodeSubtitleCues={onUpdateEpisodeSubtitleCues}
         onDragHintChange={onTrimDragActiveChange}
       />
     </>

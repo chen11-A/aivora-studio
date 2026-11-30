@@ -1,5 +1,5 @@
 import { resolveShotTrimWindow } from "../../shared/media-selection";
-import type { Shot, ShotTimedCue } from "../../shared/types/domain";
+import type { EpisodeSubtitleCue, Shot, ShotTimedCue } from "../../shared/types/domain";
 import { buildEpisodeSeamTransitions } from "./seam-plan";
 import { clampSeamTransitionSpec } from "./transition-composer";
 
@@ -8,6 +8,13 @@ export type ParsedSrtCue = {
   startSec: number;
   endSec: number;
   text: string;
+};
+
+export type EpisodeShotTimelineWindow = {
+  shotId: string;
+  speaker: string;
+  startSec: number;
+  endSec: number;
 };
 
 function parseSrtTimestamp(raw: string): number | null {
@@ -67,6 +74,138 @@ export function parseSrtCues(rawContent: string): ParsedSrtCue[] {
   return cues.sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec);
 }
 
+/**
+ * Computes episode-global finalized shot windows using `resolveShotTrimWindow` + dissolve overlaps
+ * so SRT import matches the exact finalized export timebase.
+ */
+export function computeEpisodeShotWindows(
+  epShots: ReadonlyArray<Shot>,
+): EpisodeShotTimelineWindow[] {
+  const seamMap = buildEpisodeSeamTransitions(epShots);
+  const durs = epShots.map((shot) => resolveShotTrimWindow(shot).effectiveDurationSec);
+  const windows: EpisodeShotTimelineWindow[] = [];
+  let cursor = 0;
+  for (let i = 0; i < epShots.length; i += 1) {
+    const shot = epShots[i]!;
+    const dur = durs[i]!;
+    windows.push({
+      shotId: shot.id,
+      speaker: shot.speaker || "",
+      startSec: Number(cursor.toFixed(3)),
+      endSec: Number((cursor + dur).toFixed(3)),
+    });
+    const seam = seamMap[i];
+    let overlapReduction = 0;
+    if (seam && seam.type === "dissolve" && i + 1 < durs.length) {
+      const clamped = clampSeamTransitionSpec(seam);
+      const maxSafe = Math.max(0.3, Math.min(dur - 0.1, durs[i + 1]! - 0.1));
+      overlapReduction = Number(Math.min(clamped.videoDurationSec, maxSafe).toFixed(2));
+    }
+    cursor = Number(Math.max(0, cursor + dur - overlapReduction).toFixed(3));
+  }
+  return windows;
+}
+
+export type PreparedEpisodeSrtTrack = {
+  cues: EpisodeSubtitleCue[];
+  episodeDurationSec: number;
+  crossShotCount: number;
+  clippedCount: number;
+  droppedCount: number;
+  coveredShotIds: string[];
+  message: string;
+};
+
+/**
+ * Prepares an episode-global continuous subtitle track from parsed SRT cues.
+ *
+ * Unlike per-shot ownership splitting, cues spanning a shot cut (e.g. 4–8s across two 6s shots)
+ * retain their exact continuous episode timestamps `[startSec, endSec]` so preview, formal MP4
+ * (including Karaoke sweep), and Finishing Pack SRT never truncate, flash, or replay across cuts.
+ * Cues exceeding the episode's total duration are explicitly counted and surfaced honestly.
+ */
+export function prepareEpisodeSrtTrack(input: {
+  epShots: ReadonlyArray<Shot>;
+  srtCues: ReadonlyArray<ParsedSrtCue>;
+  shotWindows?: ReadonlyArray<{ shotId: string; startSec: number; endSec: number; speaker?: string }>;
+}): PreparedEpisodeSrtTrack {
+  const windows: EpisodeShotTimelineWindow[] =
+    input.shotWindows && input.shotWindows.length === input.epShots.length
+      ? input.shotWindows.map((w, idx) => ({
+          shotId: w.shotId,
+          speaker: w.speaker ?? input.epShots[idx]?.speaker ?? "",
+          startSec: w.startSec,
+          endSec: w.endSec,
+        }))
+      : computeEpisodeShotWindows(input.epShots);
+
+  const episodeDurationSec =
+    windows.length > 0 ? Math.max(...windows.map((w) => w.endSec)) : 0;
+
+  const cues: EpisodeSubtitleCue[] = [];
+  const coveredSet = new Set<string>();
+  let crossShotCount = 0;
+  let clippedCount = 0;
+  let droppedCount = 0;
+
+  for (let i = 0; i < input.srtCues.length; i += 1) {
+    const raw = input.srtCues[i]!;
+    if (episodeDurationSec <= 0 || raw.startSec >= episodeDurationSec - 0.04) {
+      droppedCount += 1;
+      continue;
+    }
+    const clampedStart = Number(Math.max(0, raw.startSec).toFixed(3));
+    const wasClipped = raw.endSec > episodeDurationSec + 0.02;
+    const clampedEnd = Number(Math.min(episodeDurationSec, raw.endSec).toFixed(3));
+    if (clampedEnd - clampedStart < 0.05) {
+      droppedCount += 1;
+      continue;
+    }
+    if (wasClipped) clippedCount += 1;
+
+    const overlaps = windows.filter(
+      (w) => Math.min(w.endSec, clampedEnd) - Math.max(w.startSec, clampedStart) >= 0.05,
+    );
+    if (overlaps.length >= 2) crossShotCount += 1;
+    for (const w of overlaps) coveredSet.add(w.shotId);
+
+    const inferredSpeaker =
+      overlaps.length === 1 && overlaps[0]!.speaker ? overlaps[0]!.speaker : undefined;
+
+    cues.push({
+      id: `srt_${i + 1}`,
+      startSec: clampedStart,
+      endSec: clampedEnd,
+      text: raw.text,
+      ...(inferredSpeaker ? { speaker: inferredSpeaker } : {}),
+    });
+  }
+
+  const coveredShotIds = [...coveredSet];
+  const crossNote = crossShotCount > 0 ? `（含 ${crossShotCount} 条跨镜连续字幕）` : "";
+  let message: string;
+  if (cues.length === 0) {
+    message = "SRT 时间段全部超出当前分集总时长，未导入任何字幕";
+  } else if (clippedCount === 0 && droppedCount === 0) {
+    message = `已导入整集 SRT 字幕轨：共 ${cues.length} 条字幕${crossNote}，完整保留原始时间戳`;
+  } else {
+    const warnings: string[] = [];
+    if (clippedCount > 0) warnings.push(`${clippedCount} 条超出片尾已截断`);
+    if (droppedCount > 0) warnings.push(`${droppedCount} 条超出总时长已忽略`);
+    message = `已导入整集 SRT 字幕轨：保留 ${cues.length} 条${crossNote}；注意：${warnings.join("、")}`;
+  }
+
+  return {
+    cues,
+    episodeDurationSec,
+    crossShotCount,
+    clippedCount,
+    droppedCount,
+    coveredShotIds,
+    message,
+  };
+}
+
 export type MappedShotSubtitleImport = {
   shotId: string;
   subtitle: string;
@@ -74,78 +213,45 @@ export type MappedShotSubtitleImport = {
 };
 
 /**
- * Maps episode-global SRT cues onto each shot's local `[0, effectiveDurationSec]` window
- * using the exact `resolveShotTrimWindow` + dissolve-overlap timebase so exported and
- * re-imported SRTs round-trip cleanly.
+ * Legacy helper mapping cues into per-shot slices without dropping cross-shot tails.
+ * New episode SRT imports should prefer `prepareEpisodeSrtTrack` + `Episode.subtitleCues`
+ * so cross-shot cues render and export continuously without replaying or flashing at cuts.
  */
 export function mapEpisodeSrtToShotCues(input: {
   epShots: ReadonlyArray<Shot>;
   srtCues: ReadonlyArray<ParsedSrtCue>;
   shotWindows?: ReadonlyArray<{ shotId: string; startSec: number; endSec: number }>;
 }): MappedShotSubtitleImport[] {
-  const windows: Array<{ shotId: string; startSec: number; endSec: number }> = [];
-  if (input.shotWindows && input.shotWindows.length === input.epShots.length) {
-    windows.push(...input.shotWindows);
-  } else {
-    const seamMap = buildEpisodeSeamTransitions(input.epShots);
-    const durs = input.epShots.map((shot) => resolveShotTrimWindow(shot).effectiveDurationSec);
-    let cursor = 0;
-    for (let i = 0; i < input.epShots.length; i += 1) {
-      const shot = input.epShots[i]!;
-      const dur = durs[i]!;
-      windows.push({
-        shotId: shot.id,
-        startSec: Number(cursor.toFixed(3)),
-        endSec: Number((cursor + dur).toFixed(3)),
-      });
-      const seam = seamMap[i];
-      let overlapReduction = 0;
-      if (seam && seam.type === "dissolve" && i + 1 < durs.length) {
-        const clamped = clampSeamTransitionSpec(seam);
-        const maxSafe = Math.max(0.3, Math.min(dur - 0.1, durs[i + 1]! - 0.1));
-        overlapReduction = Number(Math.min(clamped.videoDurationSec, maxSafe).toFixed(2));
-      }
-      cursor = Number(Math.max(0, cursor + dur - overlapReduction).toFixed(3));
-    }
-  }
+  const windows =
+    input.shotWindows && input.shotWindows.length === input.epShots.length
+      ? input.shotWindows
+      : computeEpisodeShotWindows(input.epShots);
 
   const byShotId = new Map<string, ShotTimedCue[]>();
   for (const w of windows) byShotId.set(w.shotId, []);
 
   for (const cue of input.srtCues) {
-    // Assign each cue to the shot(s) it significantly overlaps (prefer primary owner if tiny edge graze < 0.08s)
-    const overlaps = windows
-      .map((w) => {
-        const ovStart = Math.max(w.startSec, cue.startSec);
-        const ovEnd = Math.min(w.endSec, cue.endSec);
-        return { w, ovStart, ovEnd, overlapSec: Math.max(0, ovEnd - ovStart) };
-      })
-      .filter((o) => o.overlapSec >= 0.08);
-    if (overlaps.length === 0) continue;
-
-    // Pick the shot with the largest overlap for single-shot ownership (avoids duplicating the same sentence across two shots)
-    overlaps.sort((a, b) => b.overlapSec - a.overlapSec);
-    const winner = overlaps[0]!;
-    const localStart = Number(Math.max(0, winner.ovStart - winner.w.startSec).toFixed(3));
-    const localEnd = Number(
-      Math.max(localStart + 0.05, Math.min(winner.w.endSec - winner.w.startSec, winner.ovEnd - winner.w.startSec)).toFixed(3),
-    );
-    byShotId.get(winner.w.shotId)!.push({
-      startSec: localStart,
-      endSec: localEnd,
-      text: cue.text,
-    });
+    for (const w of windows) {
+      const ovStart = Math.max(w.startSec, cue.startSec);
+      const ovEnd = Math.min(w.endSec, cue.endSec);
+      if (ovEnd - ovStart < 0.08) continue;
+      const localStart = Number(Math.max(0, ovStart - w.startSec).toFixed(3));
+      const localEnd = Number(
+        Math.max(localStart + 0.05, Math.min(w.endSec - w.startSec, ovEnd - w.startSec)).toFixed(3),
+      );
+      byShotId.get(w.shotId)!.push({ startSec: localStart, endSec: localEnd, text: cue.text });
+    }
   }
 
-  const updates: MappedShotSubtitleImport[] = [];
+  const results: MappedShotSubtitleImport[] = [];
   for (const shot of input.epShots) {
     const cues = (byShotId.get(shot.id) ?? []).sort((a, b) => a.startSec - b.startSec);
     if (cues.length === 0) continue;
-    updates.push({
+    results.push({
       shotId: shot.id,
-      subtitle: cues.map((c) => c.text).join(" "),
+      subtitle: cues.map((c) => c.text).join(" ").slice(0, 400),
       dialogueCues: cues,
     });
   }
-  return updates;
+  return results;
 }

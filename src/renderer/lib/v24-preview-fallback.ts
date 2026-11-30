@@ -161,6 +161,14 @@ export function createV24PreviewFallback(
       ok: false,
       message: "导入 SRT 字幕时间戳需在桌面端运行",
     }),
+    setEpisodeSubtitleCues: async ({ projectId, episodeId, subtitleCues }) => {
+      const ws = workspaces.get(projectId);
+      if (!ws) return { ok: false, message: "作品不存在" };
+      const ep = ws.episodes.find((e) => e.id === episodeId);
+      if (!ep) return { ok: false, message: "分集不存在" };
+      ep.subtitleCues = structuredClone(subtitleCues);
+      return { ok: true, workspace: structuredClone(ws), message: "已更新整集字幕轨" };
+    },
     exportFinishingPack: async () => ({
       ok: false,
       message: "请在桌面端导出专业精剪素材包（4轨WAV + FCPXML + OTIO + ASS）",

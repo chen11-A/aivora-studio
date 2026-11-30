@@ -67,6 +67,24 @@ export function readWorkspaceFromDb(
         rawGrade === "bw_flashback"
           ? rawGrade
           : "none";
+      let subtitleCues: NonNullable<Episode["subtitleCues"]> = [];
+      if (r.subtitle_cues_json) {
+        try {
+          const parsed = JSON.parse(String(r.subtitle_cues_json)) as unknown;
+          if (Array.isArray(parsed)) {
+            subtitleCues = parsed.filter(
+              (c): c is NonNullable<Episode["subtitleCues"]>[number] =>
+                Boolean(c) &&
+                typeof (c as { id?: unknown }).id === "string" &&
+                typeof (c as { startSec?: unknown }).startSec === "number" &&
+                typeof (c as { endSec?: unknown }).endSec === "number" &&
+                typeof (c as { text?: unknown }).text === "string",
+            );
+          }
+        } catch {
+          subtitleCues = [];
+        }
+      }
       return {
         id: String(r.id),
         projectId: String(r.project_id),
@@ -78,6 +96,7 @@ export function readWorkspaceFromDb(
         ambiencePreset,
         ambienceVolumeDb: Number(r.ambience_volume_db ?? -26),
         colorGradePreset,
+        subtitleCues,
         updatedAt: String(r.updated_at),
       };
     });

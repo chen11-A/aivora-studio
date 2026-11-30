@@ -204,6 +204,17 @@ export function EditorStage() {
     showToast(res.message);
   };
 
+  const handleUpdateEpisodeSubtitleCues = async (subtitleCues: NonNullable<typeof activeEpisode>["subtitleCues"], label?: string) => {
+    if (!workspace || !effectiveEpId) return;
+    const nextCues = subtitleCues ?? [];
+    const prevCues = activeEpisode?.subtitleCues ?? [];
+    useEditHistoryStore.getState().recordEpisodeSubtitleCues({ projectId: workspace.project.id, episodeId: effectiveEpId, before: prevCues, after: nextCues, label });
+    useStudioStore.setState({ workspace: { ...workspace, episodes: workspace.episodes.map((e) => (e.id === effectiveEpId ? { ...e, subtitleCues: nextCues } : e)) } });
+    const res = await client.setEpisodeSubtitleCues({ projectId: workspace.project.id, episodeId: effectiveEpId, subtitleCues: nextCues });
+    if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
+    else if (!res.ok) showToast(res.message);
+  };
+
   const hotkeyRef = useRef({ togglePlay: playback.togglePlay, markTrimIn, markTrimOut, handleSplitCurrentShot, stepBySec: playback.stepBySec, seekToTime: playback.seekToTime, seekToShot: playback.seekToShot, totalSec: playback.totalSec });
   hotkeyRef.current = { togglePlay: playback.togglePlay, markTrimIn, markTrimOut, handleSplitCurrentShot, stepBySec: playback.stepBySec, seekToTime: playback.seekToTime, seekToShot: playback.seekToShot, totalSec: playback.totalSec };
 
@@ -305,7 +316,7 @@ export function EditorStage() {
               <EditorLivePreviewOverlay transition={liveTransition} incomingPreviewSrc={incomingPreview.src} incomingIsVideo={incomingPreview.isVideo} lastTriggeredSfx={lastTriggeredSfx} />
               <EditorSafeZoneOverlay visible={safeZoneVisible} aspectRatio={workspace.project.aspectRatio} flashOpacity={liveCinematic.flashOpacity} inFreezeTail={playback.inFreezeTail} />
               <ShotOverlayPreview card={currentShot?.overlayCard} offsetInShotSec={playback.offsetInShotSec} lastActionSfx={lastActionSfx} />
-              <EditorSubtitlePreviewBar text={currentShot?.subtitle ?? ""} cues={currentShot?.dialogueCues} style={workspace.project.subtitleStyle} offsetInShotSec={playback.offsetInShotSec} shotDurationSec={currentTrim?.effectiveDurationSec ?? currentShot?.durationSec ?? 3} />
+              <EditorSubtitlePreviewBar text={currentShot?.subtitle ?? ""} cues={currentShot?.dialogueCues} episodeCues={activeEpisode?.subtitleCues} playheadSec={playback.playheadSec} style={workspace.project.subtitleStyle} offsetInShotSec={playback.offsetInShotSec} shotDurationSec={currentTrim?.effectiveDurationSec ?? currentShot?.durationSec ?? 3} />
             </div>
           </div>
 
@@ -446,7 +457,7 @@ export function EditorStage() {
 
             <SubtitleStylePicker value={workspace.project.subtitleStyle} onChange={(subtitleStyle) => void updateProjectSettings({ subtitleStyle })} />
             {currentShot && currentTrim && (
-              <ShotSubtitleTimingControls projectId={workspace.project.id} episodeId={effectiveEpId} shot={currentShot} shotDurationSec={currentTrim.effectiveDurationSec} hasSpeechTake={Boolean(currentSpeech)} onUpdateCues={(dialogueCues) => editShot({ shotId: currentShot.id, dialogueCues, subtitleAlignmentStatus: "aligned" })} />
+              <ShotSubtitleTimingControls projectId={workspace.project.id} episodeId={effectiveEpId} shot={currentShot} shotDurationSec={currentTrim.effectiveDurationSec} shotStartSec={playback.activeSegment?.startSec ?? 0} episodeDurationSec={playback.totalSec} playheadSec={playback.playheadSec} hasSpeechTake={Boolean(currentSpeech)} episodeSubtitleCues={activeEpisode?.subtitleCues} onUpdateCues={(dialogueCues) => editShot({ shotId: currentShot.id, dialogueCues, subtitleAlignmentStatus: "aligned" })} onUpdateEpisodeCues={(cues, label) => void handleUpdateEpisodeSubtitleCues(cues, label)} />
             )}
 
             {currentShot && <ShotOverlayControls shot={currentShot} onChange={(overlayCard) => editShot({ shotId: currentShot.id, overlayCard })} />}
@@ -471,10 +482,11 @@ export function EditorStage() {
         activeIndex={playback.activeSegment?.index ?? null} playheadSec={playback.playheadSec}
         totalSec={playback.totalSec} playing={playback.playing} seekMotion={playback.seekMotion}
         bgmAsset={bgmAsset} bgmVolumeDb={workspace.project.bgmVolumeDb}
-        bgmCues={effectiveBgmCues} musicAssets={musicAssets} selectedCueId={selectedCueId}
+        bgmCues={effectiveBgmCues} episodeSubtitleCues={activeEpisode?.subtitleCues} musicAssets={musicAssets} selectedCueId={selectedCueId}
         onSelectBgmCue={setSelectedCueId} onSeekTime={playback.seekToTime} onScrubStart={playback.pause}
         onTrimShot={(shotId, trimInSec, trimOutSec) => { editShot({ shotId, trimInSec, trimOutSec }); setTrimPulseSeq((n) => n + 1); }}
         onUpdateShotSubtitleCues={(shotId, dialogueCues) => editShot({ shotId, dialogueCues, subtitleAlignmentStatus: "aligned" })}
+        onUpdateEpisodeSubtitleCues={(cues) => void handleUpdateEpisodeSubtitleCues(cues)}
         onReorderShots={(ids) => void handleReorderShots(ids)}
         onSplitCurrentShot={() => void handleSplitCurrentShot()}
         onDuplicateCurrentShot={() => void handleDuplicateCurrentShot()}

@@ -96,6 +96,7 @@ export function computeEpisodeExportSnapshotDigest(
     ambienceVolumeDb: ep?.ambienceVolumeDb ?? -26,
     colorGradePreset: ep?.colorGradePreset ?? "none",
     bgmCues: epBgmCues,
+    subtitleCues: ep?.subtitleCues ?? [],
     shots: epShots.map((shot) => {
       const visual = resolveActiveVisualTake(shot, workspace.takes);
       const speech = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets).take;

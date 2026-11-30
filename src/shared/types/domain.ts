@@ -169,6 +169,15 @@ export const ProjectSchema = z.object({
 });
 export type Project = z.infer<typeof ProjectSchema>;
 
+export const EpisodeSubtitleCueSchema = z.object({
+  id: z.string().min(1),
+  startSec: z.number().min(0).max(7200),
+  endSec: z.number().min(0).max(7200),
+  text: z.string().min(1).max(400),
+  speaker: z.string().max(60).optional(),
+});
+export type EpisodeSubtitleCue = z.infer<typeof EpisodeSubtitleCueSchema>;
+
 export const EpisodeSchema = z.object({
   id: z.string().min(1),
   projectId: z.string().min(1),
@@ -180,6 +189,7 @@ export const EpisodeSchema = z.object({
   ambiencePreset: AmbiencePresetSchema.optional(),
   ambienceVolumeDb: z.number().min(-42).max(-6).optional(),
   colorGradePreset: ColorGradePresetSchema.optional(),
+  subtitleCues: z.array(EpisodeSubtitleCueSchema).max(2000).optional(),
   updatedAt: z.string(),
 });
 export type Episode = z.infer<typeof EpisodeSchema>;

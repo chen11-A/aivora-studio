@@ -1,5 +1,6 @@
 import type {
   ColorGradePreset,
+  EpisodeSubtitleCue,
   ProjectWorkspace,
   SeamSfxKind,
   ShotActionSfx,
@@ -76,6 +77,7 @@ export const V24_IPC_CHANNELS = {
   SHOT_DUPLICATE: "aivora:v24:shot-duplicate",
   SHOT_AUTO_ALIGN_SUBTITLES: "aivora:v25:shot-auto-align-subtitles",
   EPISODE_IMPORT_SRT_SUBTITLES: "aivora:v25:episode-import-srt-subtitles",
+  EPISODE_SET_SUBTITLE_CUES: "aivora:v25:episode-set-subtitle-cues",
   MEDIA_PROBE_HW_ENCODER: "aivora:v24:probe-hw-encoder",
   MEDIA_EXPORT_FINISHING_PACK: "aivora:v24:export-finishing-pack",
 } as const;
@@ -137,6 +139,18 @@ export interface V24DesktopApi {
     workspace?: ProjectWorkspace;
     matchedShotCount?: number;
     cueCount?: number;
+    crossShotCount?: number;
+    clippedCount?: number;
+    droppedCount?: number;
+    message: string;
+  }>;
+  setEpisodeSubtitleCues(input: {
+    projectId: string;
+    episodeId: string;
+    subtitleCues: EpisodeSubtitleCue[];
+  }): Promise<{
+    ok: boolean;
+    workspace?: ProjectWorkspace;
     message: string;
   }>;
   probeHardwareEncoder(): Promise<HardwareEncoderProbeResult>;

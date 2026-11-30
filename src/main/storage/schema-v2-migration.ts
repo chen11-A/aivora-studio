@@ -306,6 +306,19 @@ export const V2_MIGRATIONS: ReadonlyArray<{
       }
     },
   },
+  {
+    version: "v2.5.1_011_episode_subtitle_cues",
+    description:
+      "Add subtitle_cues_json column on episodes so imported episode SRT cues retain exact cross-shot timestamps without truncating at shot cuts",
+    apply: (db) => {
+      const epCols = new Set(
+        db.all<{ name: string }>(`PRAGMA table_info(episodes)`).map((c) => c.name),
+      );
+      if (!epCols.has("subtitle_cues_json")) {
+        db.exec(`ALTER TABLE episodes ADD COLUMN subtitle_cues_json TEXT`);
+      }
+    },
+  },
 ];
 
 export type MigrationRunReport = {

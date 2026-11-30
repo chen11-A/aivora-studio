@@ -400,8 +400,11 @@ export function evaluateEpisodeExportReadiness(
         });
       }
     }
+    const hasEpisodeSrt =
+      (workspace.episodes.find((e) => e.id === episodeId)?.subtitleCues?.length ?? 0) > 0;
     if (shot.subtitle.trim()) subtitleCount += 1;
     if (
+      !hasEpisodeSrt &&
       shot.subtitleAlignmentStatus === "needs_review" &&
       (shot.subtitle.trim() || shot.dialogue.trim())
     ) {
