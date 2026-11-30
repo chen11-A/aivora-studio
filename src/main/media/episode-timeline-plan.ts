@@ -151,7 +151,22 @@ export async function buildFinalizedEpisodeTimelinePlan(params: {
         end: rawEndSec,
       });
     }
-    if (shot.subtitle.trim()) {
+    const timedCues = (shot.dialogueCues ?? []).filter(
+      (c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02,
+    );
+    if (timedCues.length > 0) {
+      for (const cue of timedCues) {
+        const cueStart = Number(Math.max(rawStartSec, Math.min(rawEndSec - 0.05, rawStartSec + cue.startSec)).toFixed(3));
+        const cueEnd = Number(Math.max(cueStart + 0.05, Math.min(rawEndSec, rawStartSec + cue.endSec)).toFixed(3));
+        cues.push({
+          shotId: shot.id,
+          start: cueStart,
+          end: cueEnd,
+          speaker: shot.speaker || "",
+          text: cue.text.trim(),
+        });
+      }
+    } else if (shot.subtitle.trim()) {
       cues.push({
         shotId: shot.id,
         start: rawStartSec,

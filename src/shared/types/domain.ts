@@ -227,6 +227,16 @@ export const TakeSchema = z.object({
 });
 export type Take = z.infer<typeof TakeSchema>;
 
+export const ShotTimedCueSchema = z.object({
+  startSec: z.number().min(0).max(600),
+  endSec: z.number().min(0).max(600),
+  text: z.string().min(1).max(400),
+});
+export type ShotTimedCue = z.infer<typeof ShotTimedCueSchema>;
+
+export const SubtitleAlignmentStatusSchema = z.enum(["aligned", "needs_review"]);
+export type SubtitleAlignmentStatus = z.infer<typeof SubtitleAlignmentStatusSchema>;
+
 export const ShotSchema = z.object({
   id: z.string().min(1),
   sceneId: z.string().min(1),
@@ -247,6 +257,8 @@ export const ShotSchema = z.object({
   speakerAssetId: z.string().nullable().default(null),
   speakerStatus: SpeakerStatusSchema.default("none"),
   subtitle: z.string().default(""),
+  dialogueCues: z.array(ShotTimedCueSchema).max(64).optional(),
+  subtitleAlignmentStatus: SubtitleAlignmentStatusSchema.optional(),
   sourceSpan: SourceSpanSchema.nullable().default(null),
   sourceAnchor: z.string().nullable().optional(),
   keyBeat: z.boolean().default(false),
@@ -362,6 +374,8 @@ export const UpdateShotInputSchema = z.object({
   speakerAssetId: z.string().nullable().optional(),
   speakerStatus: SpeakerStatusSchema.optional(),
   subtitle: z.string().optional(),
+  dialogueCues: z.array(ShotTimedCueSchema).max(64).optional(),
+  subtitleAlignmentStatus: SubtitleAlignmentStatusSchema.optional(),
   sourceSpan: SourceSpanSchema.nullable().optional(),
   keyBeat: z.boolean().optional(),
   keyBeatReason: z.string().optional(),

@@ -172,6 +172,14 @@ export async function preflightEpisodeExport(input: {
     }
 
     const subtitleText = shot.subtitle.trim();
+    if (
+      shot.subtitleAlignmentStatus === "needs_review" &&
+      (subtitleText || shot.dialogue.trim())
+    ) {
+      warnings.push(
+        `「${shot.title}」由无时间戳拆镜按字数估算切分，字幕尚未与配音对齐，请核对修改或确认对齐后再正式出片。`,
+      );
+    }
     if (subtitleText) {
       const maxLineUnits = input.workspace.project.aspectRatio === "9:16" ? 16 : 22;
       const lineUnits = subtitleText

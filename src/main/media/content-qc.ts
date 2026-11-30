@@ -22,6 +22,7 @@ export type ContentQcIssue = {
     | "subtitle_wrap"
     | "subtitle_speed"
     | "subtitle_overlap"
+    | "unaligned_split_subtitle"
     | "classified_freeze_suspect";
   episodeId: string;
   shotId: string;
@@ -108,7 +109,7 @@ export function runEpisodeContentAndSubtitleQc(input: {
         message: "仍在使用占位画板，不可作为正式成片交付",
         suggestion: "生成或导入真实画面素材，或先导出快速试片",
       });
-    } else if (visual.kind === "video" && visual.durationSec && visual.durationSec + 0.5 < win.effectiveDurationSec) {
+    } else if (visual.kind === "video" && visual.durationSec && visual.durationSec + 0.5 < win.sourceDurationSec) {
       highRiskSeamShotIds.push(shot.id);
       issues.push({
         id: `cqc_freeze_${shot.id}`,
@@ -118,7 +119,7 @@ export function runEpisodeContentAndSubtitleQc(input: {
         shotId: shot.id,
         shotIndex: i + 1,
         shotTitle: shot.title,
-        message: `非静帧视频素材时长（${visual.durationSec}s）短于采用时长（${win.effectiveDurationSec}s），末尾将停帧补齐`,
+        message: `非静帧视频素材时长（${visual.durationSec}s）短于采用源时长（${win.sourceDurationSec}s），末尾将停帧补齐`,
         suggestion: "缩短裁切区间、换更长版本，或用 ContactSheet 抽查接缝帧",
       });
     }
@@ -159,21 +160,44 @@ export function runEpisodeContentAndSubtitleQc(input: {
         message: "缺配音（仅有台词文本，尚未采用配音版本）",
         suggestion: "在分镜页生成或导入对白配音后采用",
       });
-    } else if (speech?.durationSec && speech.durationSec > win.effectiveDurationSec + 0.15) {
+    } else if (speech?.durationSec) {
+      const spStart = Math.max(0, shot.speechOffsetSec ?? 0);
+      const spEnd =
+        shot.speechTrimEndSec !== undefined &&
+        shot.speechTrimEndSec !== null &&
+        shot.speechTrimEndSec > spStart
+          ? Math.min(speech.durationSec, shot.speechTrimEndSec)
+          : speech.durationSec;
+      const slicedSpeechDur = Math.max(0, spEnd - spStart);
+      if (slicedSpeechDur > win.effectiveDurationSec + 0.15) {
+        issues.push({
+          id: `cqc_speechdur_${shot.id}`,
+          severity: "warn",
+          category: "classified_freeze_suspect",
+          episodeId,
+          shotId: shot.id,
+          shotIndex: i + 1,
+          shotTitle: shot.title,
+          message: `对白配音时长（${slicedSpeechDur.toFixed(1)}s）超出镜头采用时长（${win.effectiveDurationSec}s），导出将自动延展末帧以保住尾词`,
+          suggestion: "建议在分镜页适当拉长该镜时长，让画面节奏与对白匹配",
+        });
+      }
+    }
+
+    const sub = shot.subtitle.trim();
+    if (shot.subtitleAlignmentStatus === "needs_review" && (sub || shot.dialogue.trim())) {
       issues.push({
-        id: `cqc_speechdur_${shot.id}`,
-        severity: "warn",
-        category: "classified_freeze_suspect",
+        id: `cqc_subalign_${shot.id}`,
+        severity: "error",
+        category: "unaligned_split_subtitle",
         episodeId,
         shotId: shot.id,
         shotIndex: i + 1,
         shotTitle: shot.title,
-        message: `对白配音时长（${speech.durationSec.toFixed(1)}s）超出镜头采用时长（${win.effectiveDurationSec}s），导出将自动延展末帧以保住尾词`,
-        suggestion: "建议在分镜页适当拉长该镜时长，让画面节奏与对白匹配",
+        message: "拆镜字幕由无时间戳文本按字数估算切分，尚未与配音精确对齐",
+        suggestion: "请在剪辑台核对修改前后两段字幕文案，或确认无误后再正式出片",
       });
     }
-
-    const sub = shot.subtitle.trim();
     if (sub) {
       if (prevSubEnd > startSec + 0.01) {
         issues.push({

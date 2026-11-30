@@ -126,6 +126,8 @@ export function computeEpisodeExportSnapshotDigest(
         speaker: shot.speaker,
         dialogue: shot.dialogue,
         subtitle: shot.subtitle,
+        dialogueCues: shot.dialogueCues ?? [],
+        subtitleAlignmentStatus: shot.subtitleAlignmentStatus ?? "aligned",
         selectedImageTakeId: shot.selectedImageTakeId,
         selectedVideoTakeId: shot.selectedVideoTakeId,
         selectedSpeechTakeId: shot.selectedSpeechTakeId,

@@ -1,4 +1,4 @@
-import { resolveShotTrimWindow } from "@shared/media-selection";
+import { planShotSplit, splitShotTextByTiming } from "@shared/shot-split-math";
 import type { ProjectWorkspace } from "@shared/types/domain";
 import type { V24DesktopApi } from "@shared/types/v24-cinematics";
 
@@ -30,11 +30,16 @@ export function createV24PreviewFallback(
       if (!ws) return { ok: false, message: "作品不存在" };
       const orig = ws.shots.find((s) => s.id === shotId);
       if (!orig) return { ok: false, message: "镜头不存在" };
-      const win = resolveShotTrimWindow(orig);
-      const splitSourceDelta = Number((splitOffsetSec * win.playbackRate).toFixed(2));
-      if (splitSourceDelta < 0.5 || win.sourceDurationSec - splitSourceDelta < 0.5) {
-        return { ok: false, message: "拆镜点距离首尾过近，前后两段均须至少保留 0.5 秒" };
-      }
+      const plan = planShotSplit(orig, splitOffsetSec);
+      if (!plan.ok) return { ok: false, message: plan.reason };
+      const { origWin: win, splitTimelineSec, splitPointSource, partADur, partBDur } = plan;
+      const textSplit = splitShotTextByTiming({
+        dialogue: orig.dialogue,
+        subtitle: orig.subtitle,
+        dialogueCues: orig.dialogueCues ?? [],
+        splitTimelineSec,
+        totalDurationSec: win.effectiveDurationSec,
+      });
       const snapshot = {
         episodeId: orig.episodeId,
         title: orig.title,
@@ -45,6 +50,8 @@ export function createV24PreviewFallback(
         speechTrimEndSec: orig.speechTrimEndSec ?? null,
         dialogue: orig.dialogue,
         subtitle: orig.subtitle,
+        dialogueCues: structuredClone(orig.dialogueCues ?? []),
+        subtitleAlignmentStatus: orig.subtitleAlignmentStatus ?? ("aligned" as const),
         speaker: orig.speaker,
         speakerAssetId: orig.speakerAssetId,
         speakerStatus: orig.speakerStatus,
@@ -57,8 +64,7 @@ export function createV24PreviewFallback(
         actionSfxCues: structuredClone(orig.actionSfxCues ?? []),
         overlayCard: orig.overlayCard ? structuredClone(orig.overlayCard) : null,
       };
-      const splitPoint = Number((win.trimInSec + splitSourceDelta).toFixed(2));
-      const speechBoundary = Number(((orig.speechOffsetSec ?? 0) + splitOffsetSec).toFixed(3));
+      const speechBoundary = Number(((orig.speechOffsetSec ?? 0) + splitTimelineSec).toFixed(3));
       const secondId = `sh_split_${Date.now()}`;
       const epShots = ws.shots
         .filter((s) => s.episodeId === orig.episodeId)
@@ -68,9 +74,13 @@ export function createV24PreviewFallback(
       const partBClone = structuredClone(orig);
       orig.title = `${orig.title.replace(/\s*[（(][前后]半[）)]$/, "")}（前半）`;
       orig.trimInSec = win.trimInSec;
-      orig.trimOutSec = splitPoint;
-      orig.durationSec = Number((splitPoint - win.trimInSec).toFixed(2));
+      orig.trimOutSec = splitPointSource;
+      orig.durationSec = partADur;
       orig.speechTrimEndSec = speechBoundary;
+      orig.dialogue = textSplit.partADialogue;
+      orig.subtitle = textSplit.partASubtitle;
+      orig.dialogueCues = textSplit.partACues;
+      orig.subtitleAlignmentStatus = textSplit.partAAlignmentStatus;
       orig.freezeTailSec = 0;
       orig.seamTransitionType = "cut";
       orig.audioJcutSec = 0;
@@ -80,11 +90,16 @@ export function createV24PreviewFallback(
         id: secondId,
         orderIndex: origIdx + 1,
         title: `${snapshot.title.replace(/\s*[（(][前后]半[）)]$/, "")}（后半）`,
-        trimInSec: splitPoint,
+        trimInSec: splitPointSource,
         trimOutSec: win.trimOutSec,
-        durationSec: Number((win.trimOutSec - splitPoint).toFixed(2)),
+        durationSec: partBDur,
         speechOffsetSec: speechBoundary,
         speechTrimEndSec: snapshot.speechTrimEndSec,
+        dialogue: textSplit.partBDialogue,
+        subtitle: textSplit.partBSubtitle,
+        dialogueCues: textSplit.partBCues,
+        subtitleAlignmentStatus: textSplit.partBAlignmentStatus,
+        impactFx: "none",
         freezeTailSec: win.freezeTailSec,
       });
       return {
@@ -93,7 +108,11 @@ export function createV24PreviewFallback(
         firstShotId: shotId,
         secondShotId: secondId,
         snapshot,
-        message: "已拆分为前后两镜（浏览器预览）",
+        subtitleAlignment: textSplit.overallAlignment,
+        message:
+          textSplit.overallAlignment === "needs_review"
+            ? "已拆镜；因缺少逐词时间戳，字幕已标为「待核对」（浏览器预览）"
+            : "已拆分为前后两镜（浏览器预览）",
       };
     },
     unsplitShot: async ({ projectId, firstShotId, secondShotId, snapshot }) => {

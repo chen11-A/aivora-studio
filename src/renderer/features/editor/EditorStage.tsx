@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Download, Frame, Monitor, Pause, Play, RotateCcw, Scissors, Smartphone } from "lucide-react";
 import { resolveEffectiveEpisodeBgmCues, resolveTimelineBgmCueSpans } from "@shared/bgm-cues";
 import { evaluateEpisodeExportReadiness, isVideoMediaPath, resolveEffectiveSpeechTake, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
+import { planShotSplit } from "@shared/shot-split-math";
 import { resolveEffectiveColorGrade } from "@shared/types/v24-cinematics";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
@@ -16,6 +17,7 @@ import { ShotCinematicControls } from "./ShotCinematicControls";
 import { ShotOverlayControls } from "./ShotOverlayControls";
 import { EditorSubtitlePreviewBar, ShotOverlayPreview } from "./ShotOverlayPreview";
 import { ShotSeamControls } from "./ShotSeamControls";
+import { ShotSubtitleReviewBanner } from "./ShotSubtitleReviewBanner";
 import { SoundscapeControls } from "./SoundscapeControls";
 import { SubtitleStylePicker } from "./SubtitleStylePicker";
 import { computeLiveTransitionState } from "./timeline-math";
@@ -160,10 +162,7 @@ export function EditorStage() {
     setTrimPulseSeq((n) => n + 1);
   };
 
-  const canSplitCurrentShot = Boolean(
-    currentShot && currentTrim && playback.offsetInShotSec * currentTrim.playbackRate >= 0.5 &&
-    currentTrim.sourceDurationSec - playback.offsetInShotSec * currentTrim.playbackRate >= 0.5,
-  );
+  const canSplitCurrentShot = Boolean(currentShot && planShotSplit(currentShot, playback.offsetInShotSec).ok);
 
   const handleSplitCurrentShot = async () => {
     if (!workspace || !currentShot) return;
@@ -303,11 +302,7 @@ export function EditorStage() {
               <EditorLivePreviewOverlay transition={liveTransition} incomingPreviewSrc={incomingPreview.src} incomingIsVideo={incomingPreview.isVideo} lastTriggeredSfx={lastTriggeredSfx} />
               <EditorSafeZoneOverlay visible={safeZoneVisible} aspectRatio={workspace.project.aspectRatio} flashOpacity={liveCinematic.flashOpacity} inFreezeTail={playback.inFreezeTail} />
               <ShotOverlayPreview card={currentShot?.overlayCard} offsetInShotSec={playback.offsetInShotSec} lastActionSfx={lastActionSfx} />
-              <EditorSubtitlePreviewBar
-                text={currentShot?.subtitle ?? ""} style={workspace.project.subtitleStyle}
-                offsetInShotSec={playback.offsetInShotSec}
-                shotDurationSec={currentTrim?.effectiveDurationSec ?? currentShot?.durationSec ?? 3}
-              />
+              <EditorSubtitlePreviewBar text={currentShot?.subtitle ?? ""} cues={currentShot?.dialogueCues} style={workspace.project.subtitleStyle} offsetInShotSec={playback.offsetInShotSec} shotDurationSec={currentTrim?.effectiveDurationSec ?? currentShot?.durationSec ?? 3} />
             </div>
           </div>
 
@@ -385,6 +380,7 @@ export function EditorStage() {
               )}
             </div>
 
+            <ShotSubtitleReviewBanner shot={currentShot} onConfirm={(subtitle) => { if (currentShot) editShot({ shotId: currentShot.id, subtitle, subtitleAlignmentStatus: "aligned" }); }} />
             {currentShot && currentTrim && (
               <div data-testid="editor-shot-trim-card" className="rounded-xl p-2.5 bg-[var(--bg-inset)] border border-[var(--border-subtle)] flex flex-col gap-1.5">
                 <div className="flex items-center justify-between text-[11px]">

@@ -288,6 +288,24 @@ export const V2_MIGRATIONS: ReadonlyArray<{
       }
     },
   },
+  {
+    version: "v2.4.1_010_split_subtitle_alignment",
+    description:
+      "Add dialogue_cues_json and subtitle_alignment_status columns so timestamped splits stay exact and estimated splits are never treated as aligned",
+    apply: (db) => {
+      const shotCols = new Set(
+        db.all<{ name: string }>(`PRAGMA table_info(shots)`).map((c) => c.name),
+      );
+      if (!shotCols.has("dialogue_cues_json")) {
+        db.exec(`ALTER TABLE shots ADD COLUMN dialogue_cues_json TEXT`);
+      }
+      if (!shotCols.has("subtitle_alignment_status")) {
+        db.exec(
+          `ALTER TABLE shots ADD COLUMN subtitle_alignment_status TEXT NOT NULL DEFAULT 'aligned'`,
+        );
+      }
+    },
+  },
 ];
 
 export type MigrationRunReport = {

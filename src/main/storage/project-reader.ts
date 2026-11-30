@@ -229,6 +229,27 @@ export function readWorkspaceFromDb(
         }
       }
 
+      let dialogueCues: Shot["dialogueCues"] = [];
+      if (r.dialogue_cues_json) {
+        try {
+          const parsed = JSON.parse(String(r.dialogue_cues_json)) as unknown;
+          if (Array.isArray(parsed)) {
+            dialogueCues = parsed.filter(
+              (c): c is NonNullable<Shot["dialogueCues"]>[number] =>
+                Boolean(c) &&
+                typeof (c as { startSec?: unknown }).startSec === "number" &&
+                typeof (c as { endSec?: unknown }).endSec === "number" &&
+                typeof (c as { text?: unknown }).text === "string",
+            );
+          }
+        } catch {
+          dialogueCues = [];
+        }
+      }
+      const rawSubAlign = String(r.subtitle_alignment_status ?? "aligned");
+      const subtitleAlignmentStatus: Shot["subtitleAlignmentStatus"] =
+        rawSubAlign === "needs_review" ? "needs_review" : "aligned";
+
       return {
         id: String(r.id),
         sceneId: String(r.scene_id),
@@ -252,6 +273,8 @@ export function readWorkspaceFromDb(
         speakerAssetId: r.speaker_asset_id ? String(r.speaker_asset_id) : null,
         speakerStatus,
         subtitle: String(r.subtitle ?? ""),
+        dialogueCues,
+        subtitleAlignmentStatus,
         sourceSpan,
         sourceAnchor: r.source_anchor ? String(r.source_anchor) : null,
         keyBeat: Number(r.key_beat ?? 0) === 1,

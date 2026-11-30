@@ -1,6 +1,7 @@
 import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
+import { resolveEffectiveSpeechTake, resolveShotTrimWindow } from "../../shared/media-selection";
 import {
   ColorGradePresetSchema,
   V24_IPC_CHANNELS,
@@ -9,9 +10,12 @@ import {
   type HardwareEncoderProbeResult,
   type ShotSplitRestoreSnapshot,
 } from "../../shared/types/v24-cinematics";
-import { probeFfmpegStatus } from "../media/ffmpeg-locator";
+import { detectSpeechActivityWindows } from "../media/audio-contract";
+import { probeMedia } from "../media/export-segment";
+import { probeFfmpegStatus, runMediaBinary } from "../media/ffmpeg-locator";
 import { exportStandardFinishingPack } from "../media/finishing-pack";
 import { probeHardwareEncoders } from "../media/hw-encoder";
+import { resolveConfinedMediaPath } from "../media/media-protocol";
 import type { ProjectStore } from "../storage/project-store";
 import {
   duplicateShotInDb,
@@ -19,6 +23,51 @@ import {
   splitShotAtTimeInDb,
   unsplitShotInDb,
 } from "../storage/shot-timeline-ops";
+
+async function detectShotLocalSpeechWindows(
+  projects: ProjectStore,
+  projectId: string,
+  shotId: string,
+): Promise<Array<{ start: number; end: number }> | undefined> {
+  try {
+    const ws = projects.openProject(projectId);
+    const shot = ws.shots.find((s) => s.id === shotId);
+    if (!shot) return undefined;
+    if ((shot.dialogueCues?.length ?? 0) > 0) return undefined;
+    if (!shot.dialogue.trim() && !shot.subtitle.trim()) return undefined;
+    const speech = resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take;
+    if (!speech) return undefined;
+    const speechAbs = resolveConfinedMediaPath(ws.dirPath, speech.mediaPath);
+    if (!speechAbs || !existsSync(speechAbs)) return undefined;
+    const ff = await probeFfmpegStatus();
+    if (!ff.available || !ff.ffmpegPath || !ff.ffprobePath) return undefined;
+    const probed = await probeMedia(speechAbs, ff.ffprobePath);
+    const rawDur = Number(probed.format?.duration ?? speech.durationSec ?? 0);
+    if (!Number.isFinite(rawDur) || rawDur <= 0.1) return undefined;
+    const rawWins = await detectSpeechActivityWindows({
+      audioPath: speechAbs,
+      totalDurationSec: rawDur,
+      ffmpegPath: ff.ffmpegPath,
+      run: (cmd, args) => runMediaBinary(cmd, args),
+    });
+    const offset = Math.max(0, shot.speechOffsetSec ?? 0);
+    const win = resolveShotTrimWindow(shot);
+    const endCap =
+      shot.speechTrimEndSec !== undefined &&
+      shot.speechTrimEndSec !== null &&
+      shot.speechTrimEndSec > offset
+        ? Math.min(shot.speechTrimEndSec, offset + win.effectiveDurationSec)
+        : offset + win.effectiveDurationSec;
+    return rawWins
+      .map((w) => ({
+        start: Number(Math.max(0, w.start - offset).toFixed(3)),
+        end: Number(Math.max(0, Math.min(endCap, w.end) - offset).toFixed(3)),
+      }))
+      .filter((w) => w.end - w.start > 0.04);
+  } catch {
+    return undefined;
+  }
+}
 
 export function registerV24CinematicsIpc(deps: {
   projects: ProjectStore;
@@ -92,10 +141,15 @@ export function registerV24CinematicsIpc(deps: {
 
   handle(
     V24_IPC_CHANNELS.SHOT_SPLIT,
-    (input: { projectId: string; shotId: string; splitOffsetSec: number }) => {
+    async (input: { projectId: string; shotId: string; splitOffsetSec: number }) => {
       try {
+        const speechActivityWindows = await detectShotLocalSpeechWindows(
+          deps.projects,
+          input.projectId,
+          input.shotId,
+        );
         const res = deps.projects.withProjectDb(input.projectId, (db) =>
-          splitShotAtTimeInDb(db, input),
+          splitShotAtTimeInDb(db, { ...input, speechActivityWindows }),
         );
         return {
           ok: true,
@@ -103,7 +157,11 @@ export function registerV24CinematicsIpc(deps: {
           firstShotId: res.firstShotId,
           secondShotId: res.secondShotId,
           snapshot: res.snapshot,
-          message: "已在播放头位置无损拆分为前后两镜（声画连续，Ctrl+Z 可恢复）",
+          subtitleAlignment: res.subtitleAlignment,
+          message:
+            res.subtitleAlignment === "needs_review"
+              ? "已无损拆镜；当前镜头缺少逐词时间戳，前后段字幕已标为「待核对」，请核对后再正式出片（Ctrl+Z 可恢复）"
+              : "已在播放头位置无损拆分为前后两镜（声画与字幕时间对齐，Ctrl+Z 可恢复）",
         };
       } catch (err) {
         return {

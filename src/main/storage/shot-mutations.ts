@@ -303,12 +303,33 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
         ? null
         : Number(row.speech_trim_end_sec);
 
+  const nextSubtitle = input.subtitle ?? String(row.subtitle ?? "");
+  const subtitleEdited =
+    (input.subtitle !== undefined && input.subtitle !== String(row.subtitle ?? "")) ||
+    (input.dialogue !== undefined && input.dialogue !== String(row.dialogue ?? ""));
+  const nextDialogueCuesJson =
+    input.dialogueCues !== undefined
+      ? input.dialogueCues.length > 0
+        ? JSON.stringify(input.dialogueCues)
+        : null
+      : subtitleEdited
+        ? null
+        : ((row.dialogue_cues_json as string | null) ?? null);
+  const nextSubtitleAlignStatus =
+    input.subtitleAlignmentStatus !== undefined
+      ? input.subtitleAlignmentStatus
+      : subtitleEdited || input.dialogueCues !== undefined
+        ? "aligned"
+        : String(row.subtitle_alignment_status ?? "aligned") === "needs_review"
+          ? "needs_review"
+          : "aligned";
+
   db.transaction(() => {
     db.run(
       `UPDATE shots SET title = ?, scale = ?, camera_move = ?, duration_sec = ?,
        trim_in_sec = ?, trim_out_sec = ?, speech_offset_sec = ?, speech_trim_end_sec = ?, visual_prompt = ?,
        negative_prompt = ?, dialogue = ?, speaker = ?, speaker_asset_id = ?, speaker_status = ?,
-       subtitle = ?, source_span_json = ?, key_beat = ?, key_beat_reason = ?, video_plan_mode = ?,
+       subtitle = ?, dialogue_cues_json = ?, subtitle_alignment_status = ?, source_span_json = ?, key_beat = ?, key_beat_reason = ?, video_plan_mode = ?,
        video_gen_mode = ?, end_frame_media_path = ?, reference_video_path = ?, native_audio_enabled = ?,
        seam_transition_type = ?, seam_transition_sec = ?, audio_jcut_sec = ?,
        seam_sfx_type = ?, seam_sfx_volume_db = ?, action_sfx_json = ?, overlay_card_json = ?,
@@ -331,7 +352,9 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
       nextSpeaker,
       nextSpeakerAssetId,
       nextSpeakerStatus,
-      input.subtitle ?? String(row.subtitle ?? ""),
+      nextSubtitle,
+      nextDialogueCuesJson,
+      nextSubtitleAlignStatus,
       nextSourceSpanJson,
       nextKeyBeat,
       nextKeyBeatReason,

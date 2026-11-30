@@ -1,50 +1,23 @@
 import { randomUUID } from "node:crypto";
-import { buildSpeechSnapshot, parseSpeechSnapshot, resolveShotTrimWindow } from "../../shared/media-selection";
+import { buildSpeechSnapshot, parseSpeechSnapshot } from "../../shared/media-selection";
+import {
+  planShotSplit,
+  splitShotTextByTiming,
+  splitTextByTimelineRatio,
+} from "../../shared/shot-split-math";
 import type {
   SeamSfxKind,
   ShotActionSfx,
   ShotOverlayCard,
   ShotSeamType,
+  ShotTimedCue,
   SpeakerStatus,
+  SubtitleAlignmentStatus,
 } from "../../shared/types/domain";
 import type { ShotSplitRestoreSnapshot } from "../../shared/types/v24-ipc";
 import type { SqliteDriver } from "./sqlite-driver";
 
-/**
- * Splits Chinese/English dialogue or subtitle text proportionally at `ratio` in (0, 1)
- * while preferring nearby punctuation or word boundaries so neither half loses content.
- */
-export function splitTextByTimelineRatio(text: string, ratio: number): [string, string] {
-  const trimmed = text.trim();
-  if (!trimmed) return ["", ""];
-  const chars = Array.from(trimmed);
-  if (chars.length <= 1) return [trimmed, ""];
-  const clampedRatio = Math.max(0.1, Math.min(0.9, ratio));
-  const target = Math.max(1, Math.min(chars.length - 1, Math.round(chars.length * clampedRatio)));
-  const windowRadius = Math.max(3, Math.round(chars.length * 0.22));
-  const isBreakAfter = (ch: string) => /[，。！？；、…,.!?;:：]/.test(ch);
-
-  let bestIdx = -1;
-  let bestDist = Infinity;
-  const lo = Math.max(1, target - windowRadius);
-  const hi = Math.min(chars.length - 1, target + windowRadius);
-  for (let i = lo; i <= hi; i += 1) {
-    const prev = chars[i - 1] ?? "";
-    const cur = chars[i] ?? "";
-    if (isBreakAfter(prev) || /\s/.test(cur)) {
-      const dist = Math.abs(i - target);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestIdx = i;
-      }
-    }
-  }
-  const splitIdx = bestIdx > 0 && bestIdx < chars.length ? bestIdx : target;
-  const partA = chars.slice(0, splitIdx).join("").trim();
-  const partB = chars.slice(splitIdx).join("").trim();
-  if (!partA) return [trimmed, ""];
-  return [partA, partB];
-}
+export { splitTextByTimelineRatio };
 
 function parseJsonSafe<T>(raw: unknown, fallback: T): T {
   if (!raw || typeof raw !== "string") return fallback;
@@ -99,15 +72,8 @@ function cloneShotTakes(
   sourceShotId: string,
   targetShotId: string,
   opts: { includeSpeech: boolean; now: string },
-): {
-  selectedImageTakeId: string | null;
-  selectedVideoTakeId: string | null;
-  selectedSpeechTakeId: string | null;
-} {
-  const takes = db.all<Record<string, unknown>>(
-    `SELECT * FROM takes WHERE shot_id = ? ORDER BY version_number ASC`,
-    sourceShotId,
-  );
+): { selectedImageTakeId: string | null; selectedVideoTakeId: string | null; selectedSpeechTakeId: string | null } {
+  const takes = db.all<Record<string, unknown>>(`SELECT * FROM takes WHERE shot_id = ? ORDER BY version_number ASC`, sourceShotId);
   const idMap = new Map<string, string>();
   for (const tk of takes) {
     const kind = String(tk.kind);
@@ -117,17 +83,9 @@ function cloneShotTakes(
     db.run(
       `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      newId,
-      targetShotId,
-      kind,
-      Number(tk.version_number ?? 1),
-      String(tk.media_path),
-      (tk.media_sha256 as string | null) ?? null,
-      String(tk.prompt_snapshot ?? ""),
-      String(tk.provider_info ?? ""),
-      Number(tk.is_selected ?? 0),
-      tk.duration_sec === null || tk.duration_sec === undefined ? null : Number(tk.duration_sec),
-      opts.now,
+      newId, targetShotId, kind, Number(tk.version_number ?? 1), String(tk.media_path),
+      (tk.media_sha256 as string | null) ?? null, String(tk.prompt_snapshot ?? ""), String(tk.provider_info ?? ""),
+      Number(tk.is_selected ?? 0), tk.duration_sec === null || tk.duration_sec === undefined ? null : Number(tk.duration_sec), opts.now,
     );
   }
   const srcRow = db.get<Record<string, unknown>>(
@@ -142,44 +100,27 @@ function cloneShotTakes(
   };
 }
 
-function insertClonedShotRow(
-  db: SqliteDriver,
-  row: Record<string, unknown>,
-  overrides: {
-    id: string;
-    episodeId: string;
-    orderIndex: number;
-    title: string;
-    durationSec: number;
-    trimInSec: number;
-    trimOutSec: number;
-    speechOffsetSec: number;
-    speechTrimEndSec: number | null;
-    dialogue: string;
-    subtitle: string;
-    speakerStatus: string;
-    keyBeat: number;
-    keyBeatReason: string;
-    seamTransitionType: string;
-    seamTransitionSec: number;
-    audioJcutSec: number;
-    seamSfxType: string;
-    seamSfxVolumeDb: number;
-    actionSfxJson: string;
-    overlayCardJson: string | null;
-    performanceSheetJson: string | null;
-    playbackRate: number;
-    freezeTailSec: number;
-    impactFx: string;
-    now: string;
-  },
-): void {
+type ClonedShotOverrides = {
+  id: string; episodeId: string; orderIndex: number; title: string;
+  durationSec: number; trimInSec: number; trimOutSec: number;
+  speechOffsetSec: number; speechTrimEndSec: number | null;
+  dialogue: string; subtitle: string; dialogueCuesJson: string | null;
+  subtitleAlignmentStatus: SubtitleAlignmentStatus; speakerStatus: string;
+  keyBeat: number; keyBeatReason: string;
+  seamTransitionType: string; seamTransitionSec: number; audioJcutSec: number;
+  seamSfxType: string; seamSfxVolumeDb: number;
+  actionSfxJson: string; overlayCardJson: string | null; performanceSheetJson: string | null;
+  playbackRate: number; freezeTailSec: number; impactFx: string; now: string;
+};
+
+function insertClonedShotRow(db: SqliteDriver, row: Record<string, unknown>, overrides: ClonedShotOverrides): void {
   db.run(
     `INSERT INTO shots (
        id, scene_id, episode_id, order_index, title, scale, camera_move, duration_sec,
        trim_in_sec, trim_out_sec, speech_offset_sec, speech_trim_end_sec,
        visual_prompt, negative_prompt, dialogue, speaker,
-       speaker_asset_id, speaker_status, subtitle, source_span_json, key_beat, key_beat_reason,
+       speaker_asset_id, speaker_status, subtitle, dialogue_cues_json, subtitle_alignment_status,
+       source_span_json, key_beat, key_beat_reason,
        video_plan_mode, video_gen_mode, end_frame_media_path, reference_video_path, native_audio_enabled,
        seam_transition_type, seam_transition_sec, audio_jcut_sec, seam_sfx_type, seam_sfx_volume_db,
        action_sfx_json, overlay_card_json, performance_sheet_json,
@@ -187,7 +128,7 @@ function insertClonedShotRow(
        character_asset_ids_json, prop_asset_ids_json, required_ref_asset_ids_json,
        selected_image_take_id, selected_video_take_id, selected_speech_take_id, updated_at
      ) VALUES (
-       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?
      )`,
     overrides.id, String(row.scene_id), overrides.episodeId, overrides.orderIndex, overrides.title,
@@ -195,7 +136,8 @@ function insertClonedShotRow(
     overrides.trimInSec, overrides.trimOutSec, overrides.speechOffsetSec, overrides.speechTrimEndSec,
     String(row.visual_prompt ?? ""), String(row.negative_prompt ?? ""), overrides.dialogue,
     String(row.speaker ?? ""), (row.speaker_asset_id as string | null) ?? null, overrides.speakerStatus,
-    overrides.subtitle, (row.source_span_json as string | null) ?? null, overrides.keyBeat,
+    overrides.subtitle, overrides.dialogueCuesJson, overrides.subtitleAlignmentStatus,
+    (row.source_span_json as string | null) ?? null, overrides.keyBeat,
     overrides.keyBeatReason, String(row.video_plan_mode ?? "paid_video"), String(row.video_gen_mode ?? "first_frame"),
     (row.end_frame_media_path as string | null) ?? null, (row.reference_video_path as string | null) ?? null,
     Number(row.native_audio_enabled ?? 1), overrides.seamTransitionType, overrides.seamTransitionSec,
@@ -208,34 +150,45 @@ function insertClonedShotRow(
 }
 
 /**
- * Non-destructively splits a shot at `splitOffsetSec` (timeline offset within the shot)
- * into Part A (updated original shot) and Part B (newly inserted right-half shot) while
- * keeping pre-split and post-split audio/video identical.
+ * Non-destructively splits a shot at `splitOffsetSec` (post-playback timeline offset within the shot)
+ * into Part A (updated original shot) and Part B (newly inserted right-half shot) while enforcing:
+ * - Zero total-duration drift across all playback speeds (`0.5x`–`2.0x`) and `freezeTailSec`.
+ * - Timestamp-driven / speech-activity-driven subtitle splitting when available, or explicit
+ *   `"needs_review"` marking whenever text had to be estimated without word timestamps.
  * Returns an atomic `ShotSplitRestoreSnapshot` for lossless Ctrl+Z undo.
  */
 export function splitShotAtTimeInDb(
   db: SqliteDriver,
-  input: { projectId: string; shotId: string; splitOffsetSec: number },
-): { firstShotId: string; secondShotId: string; snapshot: ShotSplitRestoreSnapshot } {
+  input: {
+    projectId: string;
+    shotId: string;
+    splitOffsetSec: number;
+    speechActivityWindows?: ReadonlyArray<{ start: number; end: number }>;
+  },
+): {
+  firstShotId: string;
+  secondShotId: string;
+  snapshot: ShotSplitRestoreSnapshot;
+  subtitleAlignment: SubtitleAlignmentStatus;
+} {
   const row = db.get<Record<string, unknown>>(`SELECT * FROM shots WHERE id = ?`, input.shotId);
   if (!row) throw new Error("镜头不存在");
 
-  const win = resolveShotTrimWindow({
-    durationSec: Number(row.duration_sec ?? 3),
-    trimInSec: Number(row.trim_in_sec ?? 0),
-    trimOutSec: Number(row.trim_out_sec ?? 0),
-    playbackRate: Number(row.playback_rate ?? 1),
-    freezeTailSec: Number(row.freeze_tail_sec ?? 0),
-  });
-  const splitTimelineSec = Number(input.splitOffsetSec.toFixed(2));
-  const sourceSplitDelta = Number((splitTimelineSec * win.playbackRate).toFixed(2));
-  if (!Number.isFinite(sourceSplitDelta) || sourceSplitDelta < 0.5 || win.sourceDurationSec - sourceSplitDelta < 0.5) {
-    throw new Error("拆镜点距离首尾过近，前后两段均须至少保留 0.5 秒");
+  const splitPlan = planShotSplit(
+    {
+      durationSec: Number(row.duration_sec ?? 3),
+      trimInSec: Number(row.trim_in_sec ?? 0),
+      trimOutSec: Number(row.trim_out_sec ?? 0),
+      playbackRate: Number(row.playback_rate ?? 1),
+      freezeTailSec: Number(row.freeze_tail_sec ?? 0),
+    },
+    input.splitOffsetSec,
+  );
+  if (!splitPlan.ok) {
+    throw new Error(splitPlan.reason);
   }
 
-  const splitPointSource = Number((win.trimInSec + sourceSplitDelta).toFixed(2));
-  const partADur = Number((splitPointSource - win.trimInSec).toFixed(2));
-  const partBDur = Number((win.trimOutSec - splitPointSource).toFixed(2));
+  const { origWin: win, splitTimelineSec, splitPointSource, partADur, partBDur } = splitPlan;
   const episodeId = String(row.episode_id);
   const existing = db.all<{ id: string }>(
     `SELECT id FROM shots WHERE episode_id = ? ORDER BY order_index ASC, id ASC`,
@@ -255,14 +208,41 @@ export function splitShotAtTimeInDb(
 
   const origDialogue = String(row.dialogue ?? "");
   const origSubtitle = String(row.subtitle ?? "");
+  const origDialogueCues = parseJsonSafe<ShotTimedCue[]>(row.dialogue_cues_json, []);
+  const origSubtitleAlignment: SubtitleAlignmentStatus =
+    String(row.subtitle_alignment_status ?? "aligned") === "needs_review"
+      ? "needs_review"
+      : "aligned";
   const origSpeaker = String(row.speaker ?? "");
   const origSpeakerAssetId = (row.speaker_asset_id as string | null) ?? null;
   const origSpeakerStatus = String(row.speaker_status ?? "none") as SpeakerStatus;
-  const splitRatio = splitTimelineSec / Math.max(0.5, win.effectiveDurationSec);
-  const [partADialogue, partBDialogue] = splitTextByTimelineRatio(origDialogue, splitRatio);
-  const [partASubtitle, partBSubtitle] = splitTextByTimelineRatio(origSubtitle, splitRatio);
-  const partASpeakerStatus = resolveSplitSpeakerStatus(partADialogue, origSpeaker, origSpeakerAssetId);
-  const partBSpeakerStatus = resolveSplitSpeakerStatus(partBDialogue, origSpeaker, origSpeakerAssetId);
+
+  const textSplit = splitShotTextByTiming({
+    dialogue: origDialogue,
+    subtitle: origSubtitle,
+    dialogueCues: origDialogueCues,
+    speechActivityWindows: input.speechActivityWindows ?? null,
+    splitTimelineSec,
+    totalDurationSec: win.effectiveDurationSec,
+  });
+  const partASpeakerStatus = resolveSplitSpeakerStatus(
+    textSplit.partADialogue,
+    origSpeaker,
+    origSpeakerAssetId,
+  );
+  const partBSpeakerStatus = resolveSplitSpeakerStatus(
+    textSplit.partBDialogue,
+    origSpeaker,
+    origSpeakerAssetId,
+  );
+  const partAAlign: SubtitleAlignmentStatus =
+    origSubtitleAlignment === "needs_review" && (textSplit.partASubtitle || textSplit.partADialogue)
+      ? "needs_review"
+      : textSplit.partAAlignmentStatus;
+  const partBAlign: SubtitleAlignmentStatus =
+    origSubtitleAlignment === "needs_review" && (textSplit.partBSubtitle || textSplit.partBDialogue)
+      ? "needs_review"
+      : textSplit.partBAlignmentStatus;
 
   const origActionSfx = parseJsonSafe<ShotActionSfx[]>(row.action_sfx_json, []);
   const partAActionSfx = origActionSfx.filter((c) => c.offsetSec < splitTimelineSec);
@@ -309,6 +289,8 @@ export function splitShotAtTimeInDb(
     speechTrimEndSec: origSpeechTrimEnd,
     dialogue: origDialogue,
     subtitle: origSubtitle,
+    dialogueCues: origDialogueCues,
+    subtitleAlignmentStatus: origSubtitleAlignment,
     speaker: origSpeaker,
     speakerAssetId: origSpeakerAssetId,
     speakerStatus: origSpeakerStatus,
@@ -335,21 +317,26 @@ export function splitShotAtTimeInDb(
       `UPDATE shots
        SET title = ?, duration_sec = ?, trim_in_sec = ?, trim_out_sec = ?,
            speech_offset_sec = ?, speech_trim_end_sec = ?,
-           dialogue = ?, subtitle = ?, speaker_status = ?,
-           freeze_tail_sec = 0,
+           dialogue = ?, subtitle = ?, dialogue_cues_json = ?, subtitle_alignment_status = ?,
+           speaker_status = ?, freeze_tail_sec = 0,
            seam_transition_type = 'cut', seam_transition_sec = 0.4,
            audio_jcut_sec = 0, seam_sfx_type = 'none', seam_sfx_volume_db = -10,
            action_sfx_json = ?, overlay_card_json = ?, updated_at = ?
        WHERE id = ?`,
       `${baseTitle}（前半）`, partADur, win.trimInSec, splitPointSource,
-      origSpeechOffset, partASpeechTrimEnd, partADialogue, partASubtitle, partASpeakerStatus,
+      origSpeechOffset, partASpeechTrimEnd,
+      textSplit.partADialogue, textSplit.partASubtitle,
+      textSplit.partACues.length > 0 ? JSON.stringify(textSplit.partACues) : null,
+      partAAlign, partASpeakerStatus,
       JSON.stringify(partAActionSfx), partAOverlay ? JSON.stringify(partAOverlay) : null, now, input.shotId,
     );
     insertClonedShotRow(db, row, {
       id: secondShotId, episodeId, orderIndex: origIdx + 1, title: `${baseTitle}（后半）`,
       durationSec: partBDur, trimInSec: splitPointSource, trimOutSec: win.trimOutSec,
       speechOffsetSec: splitSpeechBoundary, speechTrimEndSec: origSpeechTrimEnd,
-      dialogue: partBDialogue, subtitle: partBSubtitle, speakerStatus: partBSpeakerStatus,
+      dialogue: textSplit.partBDialogue, subtitle: textSplit.partBSubtitle,
+      dialogueCuesJson: textSplit.partBCues.length > 0 ? JSON.stringify(textSplit.partBCues) : null,
+      subtitleAlignmentStatus: partBAlign, speakerStatus: partBSpeakerStatus,
       keyBeat: 0, keyBeatReason: "",
       seamTransitionType: snapshot.seamTransitionType, seamTransitionSec: snapshot.seamTransitionSec,
       audioJcutSec: snapshot.audioJcutSec, seamSfxType: snapshot.seamSfxType, seamSfxVolumeDb: snapshot.seamSfxVolumeDb,
@@ -362,15 +349,19 @@ export function splitShotAtTimeInDb(
       clonedTakes.selectedImageTakeId, clonedTakes.selectedVideoTakeId, clonedTakes.selectedSpeechTakeId, secondShotId,
     );
     if (shouldSyncSpeechSnap && selectedSpeechTakeId) {
-      db.run(`UPDATE takes SET prompt_snapshot = ? WHERE id = ?`, formatSplitSpeechSnap(partADialogue), selectedSpeechTakeId);
-      if (clonedTakes.selectedSpeechTakeId) {
-        db.run(`UPDATE takes SET prompt_snapshot = ? WHERE id = ?`, formatSplitSpeechSnap(partBDialogue), clonedTakes.selectedSpeechTakeId);
+      if (textSplit.partADialogue.trim()) {
+        db.run(`UPDATE takes SET prompt_snapshot = ? WHERE id = ?`, formatSplitSpeechSnap(textSplit.partADialogue), selectedSpeechTakeId);
+      }
+      if (clonedTakes.selectedSpeechTakeId && textSplit.partBDialogue.trim()) {
+        db.run(`UPDATE takes SET prompt_snapshot = ? WHERE id = ?`, formatSplitSpeechSnap(textSplit.partBDialogue), clonedTakes.selectedSpeechTakeId);
       }
     }
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 
-  return { firstShotId: input.shotId, secondShotId, snapshot };
+  const subtitleAlignment: SubtitleAlignmentStatus =
+    partAAlign === "needs_review" || partBAlign === "needs_review" ? "needs_review" : "aligned";
+  return { firstShotId: input.shotId, secondShotId, snapshot, subtitleAlignment };
 }
 
 /**
@@ -388,13 +379,18 @@ export function unsplitShotInDb(
   if (!firstRow) throw new Error("无法撤销拆镜：原前半段镜头已不存在");
   const now = new Date().toISOString();
   const snap = input.snapshot;
+  const restoredCuesJson =
+    snap.dialogueCues && snap.dialogueCues.length > 0 ? JSON.stringify(snap.dialogueCues) : null;
+  const restoredAlign: SubtitleAlignmentStatus =
+    snap.subtitleAlignmentStatus === "needs_review" ? "needs_review" : "aligned";
 
   db.transaction(() => {
     db.run(
       `UPDATE shots
        SET title = ?, duration_sec = ?, trim_in_sec = ?, trim_out_sec = ?,
            speech_offset_sec = ?, speech_trim_end_sec = ?,
-           dialogue = ?, subtitle = ?, speaker = ?, speaker_asset_id = ?, speaker_status = ?,
+           dialogue = ?, subtitle = ?, dialogue_cues_json = ?, subtitle_alignment_status = ?,
+           speaker = ?, speaker_asset_id = ?, speaker_status = ?,
            freeze_tail_sec = ?,
            seam_transition_type = ?, seam_transition_sec = ?, audio_jcut_sec = ?,
            seam_sfx_type = ?, seam_sfx_volume_db = ?,
@@ -402,7 +398,8 @@ export function unsplitShotInDb(
        WHERE id = ?`,
       snap.title, snap.durationSec, snap.trimInSec, snap.trimOutSec,
       snap.speechOffsetSec, snap.speechTrimEndSec,
-      snap.dialogue, snap.subtitle, snap.speaker, snap.speakerAssetId, snap.speakerStatus,
+      snap.dialogue, snap.subtitle, restoredCuesJson, restoredAlign,
+      snap.speaker, snap.speakerAssetId, snap.speakerStatus,
       snap.freezeTailSec, snap.seamTransitionType, snap.seamTransitionSec, snap.audioJcutSec,
       snap.seamSfxType, snap.seamSfxVolumeDb,
       JSON.stringify(snap.actionSfxCues), snap.overlayCard ? JSON.stringify(snap.overlayCard) : null,
@@ -443,6 +440,10 @@ export function duplicateShotInDb(
   const newShotId = `sh_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
   const now = new Date().toISOString();
   const copyTitle = `${String(row.title ?? "镜头").replace(/\s*·\s*副本$/, "")} · 副本`;
+  const origAlign: SubtitleAlignmentStatus =
+    String(row.subtitle_alignment_status ?? "aligned") === "needs_review"
+      ? "needs_review"
+      : "aligned";
 
   db.transaction(() => {
     for (let i = existing.length - 1; i > origIdx; i -= 1) {
@@ -457,6 +458,8 @@ export function duplicateShotInDb(
           ? null
           : Number(row.speech_trim_end_sec),
       dialogue: String(row.dialogue ?? ""), subtitle: String(row.subtitle ?? ""),
+      dialogueCuesJson: (row.dialogue_cues_json as string | null) ?? null,
+      subtitleAlignmentStatus: origAlign,
       speakerStatus: String(row.speaker_status ?? "none"), keyBeat: Number(row.key_beat ?? 0),
       keyBeatReason: String(row.key_beat_reason ?? ""),
       seamTransitionType: String(row.seam_transition_type ?? "cut"),

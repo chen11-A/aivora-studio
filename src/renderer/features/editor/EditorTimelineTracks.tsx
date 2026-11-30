@@ -434,20 +434,40 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
           <Subtitles className="w-3 h-3 text-[var(--accent-amber-text)]" /> 字幕
         </span>
         <div className="flex items-center gap-1 h-full">
-          {segments.map(({ shot }, idx) => (
-            <div
-              key={shot.id}
-              title={shot.subtitle || "无字幕"}
-              style={{ width: `${layouts[idx]!.width}px` }}
-              className={`h-full px-2 rounded-md flex items-center overflow-hidden text-[10px] shrink-0 ${
-                shot.subtitle
-                  ? "bg-[var(--track-subtitle-bg)] border border-[var(--accent-amber-border)] text-[var(--track-subtitle-text)]"
-                  : "bg-[var(--bg-inset)] border border-dashed border-[var(--border-subtle)] text-[var(--text-muted)]"
-              }`}
-            >
-              <span className="block truncate min-w-0">{shot.subtitle || "无字幕"}</span>
-            </div>
-          ))}
+          {segments.map(({ shot }, idx) => {
+            const needsReview =
+              shot.subtitleAlignmentStatus === "needs_review" &&
+              Boolean(shot.subtitle.trim() || shot.dialogue.trim());
+            return (
+              <div
+                key={shot.id}
+                data-testid={`timeline-subtitle-clip-${idx}`}
+                title={
+                  needsReview
+                    ? `${shot.subtitle || "无字幕"}（拆镜估算字幕·待核对对齐）`
+                    : shot.subtitle || "无字幕"
+                }
+                style={{ width: `${layouts[idx]!.width}px` }}
+                className={`h-full px-2 rounded-md flex items-center justify-between gap-1 overflow-hidden text-[10px] shrink-0 ${
+                  needsReview
+                    ? "bg-amber-500/15 border border-dashed border-amber-400 text-amber-200"
+                    : shot.subtitle
+                      ? "bg-[var(--track-subtitle-bg)] border border-[var(--accent-amber-border)] text-[var(--track-subtitle-text)]"
+                      : "bg-[var(--bg-inset)] border border-dashed border-[var(--border-subtle)] text-[var(--text-muted)]"
+                }`}
+              >
+                <span className="block truncate min-w-0">{shot.subtitle || "无字幕"}</span>
+                {needsReview && (
+                  <span
+                    data-testid={`subtitle-review-badge-${idx}`}
+                    className="px-1 rounded bg-amber-400/25 text-amber-200 text-[9px] font-semibold shrink-0"
+                  >
+                    待核对
+                  </span>
+                )}
+              </div>
+            );
+          })}
         </div>
       </div>
     </>

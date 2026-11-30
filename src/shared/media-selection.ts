@@ -401,6 +401,18 @@ export function evaluateEpisodeExportReadiness(
       }
     }
     if (shot.subtitle.trim()) subtitleCount += 1;
+    if (
+      shot.subtitleAlignmentStatus === "needs_review" &&
+      (shot.subtitle.trim() || shot.dialogue.trim())
+    ) {
+      formalBlockingIssues.push({
+        shotId: shot.id,
+        shotIndex,
+        shotTitle: shot.title,
+        reason: "拆镜字幕待核对",
+        suggestion: "该镜由无时间戳拆镜按字数估算切分，请核对修改字幕或确认对齐后再正式出片",
+      });
+    }
   }
 
   const bgmAsset = workspace.project.bgmAssetId

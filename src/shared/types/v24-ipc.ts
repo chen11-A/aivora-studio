@@ -5,7 +5,9 @@ import type {
   ShotActionSfx,
   ShotOverlayCard,
   ShotSeamType,
+  ShotTimedCue,
   SpeakerStatus,
+  SubtitleAlignmentStatus,
 } from "./domain";
 
 export type ShotSplitRestoreSnapshot = {
@@ -18,6 +20,8 @@ export type ShotSplitRestoreSnapshot = {
   speechTrimEndSec: number | null;
   dialogue: string;
   subtitle: string;
+  dialogueCues?: ShotTimedCue[];
+  subtitleAlignmentStatus?: SubtitleAlignmentStatus;
   speaker: string;
   speakerAssetId: string | null;
   speakerStatus: SpeakerStatus;
@@ -95,6 +99,7 @@ export interface V24DesktopApi {
     firstShotId?: string;
     secondShotId?: string;
     snapshot?: ShotSplitRestoreSnapshot;
+    subtitleAlignment?: SubtitleAlignmentStatus;
     message: string;
   }>;
   unsplitShot(input: {

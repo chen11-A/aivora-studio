@@ -118,25 +118,37 @@ export function ShotOverlayPreview(props: {
  */
 export function EditorSubtitlePreviewBar(props: {
   text: string;
+  cues?: ReadonlyArray<{ startSec: number; endSec: number; text: string }>;
   style: SubtitleStyle;
   offsetInShotSec: number;
   shotDurationSec: number;
 }) {
-  const { text, style, offsetInShotSec, shotDurationSec } = props;
-  if (!text) return null;
+  const { text, cues, style, offsetInShotSec, shotDurationSec } = props;
+  const timedCues = (cues ?? []).filter((c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02);
+  let activeText = text;
+  let localOffset = offsetInShotSec;
+  let localDur = shotDurationSec;
+  if (timedCues.length > 0) {
+    const hit = timedCues.find((c) => offsetInShotSec >= c.startSec && offsetInShotSec <= c.endSec);
+    if (!hit) return null;
+    activeText = hit.text.trim();
+    localOffset = Math.max(0, offsetInShotSec - hit.startSec);
+    localDur = Math.max(0.1, hit.endSec - hit.startSec);
+  }
+  if (!activeText) return null;
 
   if (style !== "karaoke") {
     return (
       <div className="absolute bottom-3 inset-x-4 text-center pointer-events-none z-20">
         <span className={`inline-block px-3 py-1 rounded-md text-[13px] ${subtitlePreviewClass(style)}`}>
-          {text}
+          {activeText}
         </span>
       </div>
     );
   }
 
-  const chars = Array.from(text);
-  const progress = Math.max(0.15, Math.min(1, offsetInShotSec / Math.max(0.5, shotDurationSec)));
+  const chars = Array.from(activeText);
+  const progress = Math.max(0.15, Math.min(1, localOffset / Math.max(0.1, localDur)));
   const litCount = Math.max(1, Math.round(chars.length * progress));
 
   return (
