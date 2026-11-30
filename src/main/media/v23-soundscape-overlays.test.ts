@@ -13,13 +13,22 @@ import { mixEpisodeSoundscapeLayer } from "./soundscape-composer";
 import { buildKaraokeAssText, generateSubtitles } from "./subtitles";
 
 const tempDirs: string[] = [];
+const openStores: ProjectStore[] = [];
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(path.join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
 }
+function makeStore(wsRoot: string): ProjectStore {
+  const s = new ProjectStore(wsRoot);
+  openStores.push(s);
+  return s;
+}
 
 afterEach(() => {
+  while (openStores.length > 0) {
+    openStores.pop()!.closeAll();
+  }
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -101,7 +110,7 @@ describe("v2.3.0 C1 — 4-Layer Soundscape Composer (Ambience + In-Shot Action S
     const ff = await probeFfmpegStatus();
     expect(ff.available).toBe(true);
     const wsRoot = makeTempDir("aivora-v23-sc-ws-");
-    const store = new ProjectStore(wsRoot);
+    const store = makeStore(wsRoot);
     const ws = store.openDemoProject();
     const ep = ws.episodes[0]!;
     const shots = ws.shots.filter((s) => s.episodeId === ep.id).sort((a, b) => a.orderIndex - b.orderIndex);
@@ -173,7 +182,7 @@ describe("v2.3.0 C1 — 4-Layer Soundscape Composer (Ambience + In-Shot Action S
 describe("v2.3.0 C3 & C4 — Cross-Project Shared Asset Library & Controlled Localhost MCP Server", () => {
   it("promotes a character asset to the shared library and imports an isolated locked copy into a second project", async () => {
     const wsRoot = makeTempDir("aivora-v23-lib-");
-    const store = new ProjectStore(wsRoot);
+    const store = makeStore(wsRoot);
     const lib = new SharedAssetLibrary(store);
 
     const p1 = store.openDemoProject();
@@ -207,7 +216,7 @@ describe("v2.3.0 C3 & C4 — Cross-Project Shared Asset Library & Controlled Loc
 
   it("enforces Bearer auth on 127.0.0.1 MCP server, executes allowlisted tools, and triggers live UI mutation callback", async () => {
     const wsRoot = makeTempDir("aivora-v23-mcp-");
-    const store = new ProjectStore(wsRoot);
+    const store = makeStore(wsRoot);
     const demo = store.openDemoProject();
     const mutated: string[] = [];
     const server = new LocalMcpServer(store, (pid) => mutated.push(pid));

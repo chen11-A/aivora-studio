@@ -89,7 +89,7 @@ export function CastStage() {
     <div className="h-full aivora-cast-layout min-h-0 overflow-hidden">
       {/* Left/Center Cast & Scene Grid */}
       <section className="flex flex-col min-h-0 overflow-hidden">
-        <div className="h-12 px-5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-3 shrink-0">
+        <div className="h-12 px-3 sm:px-5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
           <SlidingSegmentedControl
             ariaLabel="角色场景分类筛选"
             value={filter}
@@ -99,20 +99,21 @@ export function CastStage() {
               return { id: item.id, content: () => <span className="tabular-nums">{item.label}{count > 0 ? ` ${count}` : ""}</span> };
             })}
           />
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               data-testid="btn-open-shared-library"
               onClick={() => setSharedLibOpen(true)}
-              className="btn-secondary"
+              className="btn-secondary px-2 sm:px-3"
               title="跨作品共享资产库（引用第二季/其他作品沉淀的角色三视图与场景）"
             >
-              <FolderHeart className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
-              <span>共享资产库</span>
+              <FolderHeart className="w-3.5 h-3.5 text-[var(--accent-primary-text)] shrink-0" />
+              <span className="hidden sm:inline">共享资产库</span>
             </button>
-            <button type="button" data-testid="open-create-asset" onClick={() => setCreateOpen(true)} className="btn-primary">
-              <Plus className="w-3.5 h-3.5" />
-              <span>新建角色或场景</span>
+            <button type="button" data-testid="open-create-asset" onClick={() => setCreateOpen(true)} className="btn-primary px-2.5 sm:px-3.5">
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">新建角色或场景</span>
+              <span className="sm:hidden">新建</span>
             </button>
           </div>
         </div>
