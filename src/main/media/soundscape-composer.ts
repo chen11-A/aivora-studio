@@ -225,3 +225,95 @@ export async function mixEpisodeSoundscapeLayer(input: {
     actionSfxCount: actionEvents.length,
   };
 }
+
+/**
+ * Renders the standalone 48kHz PCM WAV ambience stem for Finishing Pack v2.4 (`02_ambience.wav`).
+ */
+export async function renderAmbienceStemWav(input: {
+  ambiencePreset: AmbiencePreset | undefined;
+  ambienceVolumeDb: number | undefined;
+  totalDurationSec: number;
+  outWavPath: string;
+  ffmpegPath: string;
+  run: ExecStep;
+}): Promise<{ hasAmbience: boolean }> {
+  const preset = input.ambiencePreset ?? "none";
+  if (preset === "none") return { hasAmbience: false };
+  const totalDur = Math.max(0.2, Number(input.totalDurationSec.toFixed(3)));
+  const volDb = Math.max(-42, Math.min(-6, input.ambienceVolumeDb ?? -26));
+  const filter = `${buildAmbienceFilterExpr(preset, totalDur, "amb_raw")};[amb_raw]volume=${volDb}dB,atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS[amb_out]`;
+  await input.run(input.ffmpegPath, [
+    ...BASE_FFMPEG,
+    "-filter_complex",
+    filter,
+    "-map",
+    "[amb_out]",
+    "-c:a",
+    "pcm_s16le",
+    "-ar",
+    "48000",
+    "-ac",
+    "2",
+    input.outWavPath,
+  ]);
+  return { hasAmbience: true };
+}
+
+/**
+ * Renders all per-shot timestamped action SFX cues to a 48kHz PCM WAV bus (for mixing into `03_sfx.wav`).
+ */
+export async function renderActionSfxBusWav(input: {
+  epShots: ReadonlyArray<Shot>;
+  shotWindows: ReadonlyArray<{ startSec: number; endSec: number }>;
+  totalDurationSec: number;
+  outWavPath: string;
+  ffmpegPath: string;
+  run: ExecStep;
+}): Promise<{ hasActionSfx: boolean; count: number }> {
+  const actionEvents: Array<{ kind: ActionSfxKind; atSec: number; volumeDb: number }> = [];
+  for (let i = 0; i < input.epShots.length; i += 1) {
+    const shot = input.epShots[i]!;
+    const win = input.shotWindows[i];
+    if (!win || !shot.actionSfxCues || shot.actionSfxCues.length === 0) continue;
+    const maxOffset = Math.max(0.1, win.endSec - win.startSec - 0.1);
+    for (const cue of shot.actionSfxCues) {
+      actionEvents.push({
+        kind: cue.kind,
+        atSec: Number((win.startSec + Math.min(maxOffset, Math.max(0, cue.offsetSec))).toFixed(3)),
+        volumeDb: Math.max(-30, Math.min(0, cue.volumeDb ?? -10)),
+      });
+    }
+  }
+  if (actionEvents.length === 0) return { hasActionSfx: false, count: 0 };
+  const totalDur = Math.max(0.2, Number(input.totalDurationSec.toFixed(3)));
+  const parts: string[] = [
+    `anullsrc=r=48000:cl=stereo,atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS[asfx_bed]`,
+  ];
+  const mixInputs: string[] = ["[asfx_bed]"];
+  for (let i = 0; i < actionEvents.length; i += 1) {
+    const ev = actionEvents[i]!;
+    const delayMs = Math.max(0, Math.round(ev.atSec * 1000));
+    parts.push(buildActionSfxFilterExpr(ev.kind, `asfx_raw_${i}`));
+    parts.push(`[asfx_raw_${i}]volume=${ev.volumeDb}dB,adelay=${delayMs}|${delayMs}[asfx_${i}]`);
+    mixInputs.push(`[asfx_${i}]`);
+  }
+  parts.push(
+    `${mixInputs.join("")}amix=inputs=${mixInputs.length}:duration=first:dropout_transition=0:normalize=0,atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS[asfx_out]`,
+  );
+  await input.run(input.ffmpegPath, [
+    ...BASE_FFMPEG,
+    "-filter_complex",
+    parts.join(";"),
+    "-map",
+    "[asfx_out]",
+    "-c:a",
+    "pcm_s16le",
+    "-ar",
+    "48000",
+    "-ac",
+    "2",
+    input.outWavPath,
+  ]);
+  return { hasActionSfx: true, count: actionEvents.length };
+}
+

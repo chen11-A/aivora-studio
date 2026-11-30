@@ -10,6 +10,9 @@ export type TimelineSegment = {
   trimInSec: number;
   trimOutSec: number;
   durationSec: number;
+  playbackRate: number;
+  freezeTailSec: number;
+  activePlaybackSec: number;
 };
 
 /**
@@ -32,6 +35,9 @@ export function useTimelinePlayback(shots: Shot[]) {
         trimInSec: win.trimInSec,
         trimOutSec: win.trimOutSec,
         durationSec: win.effectiveDurationSec,
+        playbackRate: win.playbackRate,
+        freezeTailSec: win.freezeTailSec,
+        activePlaybackSec: win.activePlaybackSec,
       };
     });
   }, [shots]);
@@ -131,6 +137,17 @@ export function useTimelinePlayback(shots: Shot[]) {
   };
 
   const offsetInShotSec = activeSegment ? Math.max(0, playheadSec - activeSegment.startSec) : 0;
+  const playbackRate = activeSegment?.playbackRate ?? 1;
+  const activePlaybackSec = activeSegment?.activePlaybackSec ?? activeSegment?.durationSec ?? 0;
+  const inFreezeTail = Boolean(
+    activeSegment && activeSegment.freezeTailSec > 0.01 && offsetInShotSec >= activePlaybackSec - 0.02,
+  );
+  const sourceVideoTimeSec = activeSegment
+    ? Math.min(
+        activeSegment.trimOutSec,
+        activeSegment.trimInSec + Math.min(offsetInShotSec, activePlaybackSec) * playbackRate,
+      )
+    : 0;
 
   return {
     segments,
@@ -140,7 +157,9 @@ export function useTimelinePlayback(shots: Shot[]) {
     seekMotion,
     activeSegment,
     offsetInShotSec,
-    sourceVideoTimeSec: activeSegment ? activeSegment.trimInSec + offsetInShotSec : 0,
+    playbackRate,
+    inFreezeTail,
+    sourceVideoTimeSec,
     togglePlay,
     pause,
     seekToTime,

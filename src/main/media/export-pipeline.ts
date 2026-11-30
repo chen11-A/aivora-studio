@@ -25,16 +25,11 @@ import { runEpisodeContentAndSubtitleQc, type ContentQcReport } from "./content-
 import { beginDeliveryPublishJournal, hasEpisodeReviewSignOff, markDeliveryAborted, markDeliveryPublished, sha256FileHex } from "./delivery-journal";
 import { buildExportTempPrefix, markExportScratchDirOwner, unregisterActiveExportScratchDir } from "./export-guard";
 import { buildFailedQcReport, buildSkippedQcReport, resolveExportResultMessage, runPostExportQc, type ShotTimelineWindow } from "./export-qc";
-import {
-  AUDIO_ENC,
-  BASE_FFMPEG,
-  probeMedia,
-  renderShotSegment,
-  resolveSpeechPreservingDurationSec,
-  VIDEO_ENC,
-} from "./export-segment";
+import { AUDIO_ENC, BASE_FFMPEG, probeMedia, renderShotSegment, resolveSpeechPreservingDurationSec } from "./export-segment";
 import { MediaProcessAbortedError, probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
+import { resolveEffectiveColorGrade, type HardwareEncoderPreference } from "../../shared/types/v24-cinematics";
 import { buildAssFilterArg, resolveBundledFontInfo } from "./font-locator";
+import { resolvePreferredVideoEncoder, runWithVideoEncoderFallback } from "./hw-encoder";
 import { applyAudioSeamStaggering, probeShotAudioHandles } from "./audio-seam";
 import { buildEpisodeSeamTransitions, hasEpisodeAudioSeamOverrides, realignTimelineAfterTransitions } from "./seam-plan";
 import {
@@ -43,10 +38,7 @@ import {
 } from "./stream-duration";
 import { buildEpisodeOverlayAssEvents } from "./overlay-ass";
 import { generateSubtitles } from "./subtitles";
-import {
-  composeSegmentsWithTransitions,
-  type SeamTransitionSpec,
-} from "./transition-composer";
+import { composeSegmentsWithTransitions, type SeamTransitionSpec } from "./transition-composer";
 
 export async function exportEpisodeToMp4(params: {
   workspace: ProjectWorkspace;
@@ -55,6 +47,7 @@ export async function exportEpisodeToMp4(params: {
   outputPath: string;
   runQc?: boolean;
   exportMode?: ExportMode;
+  encoderPreference?: HardwareEncoderPreference;
   humanSignedOff?: boolean;
   requireHumanSignOff?: boolean;
   projects?: ProjectStore;
@@ -183,7 +176,10 @@ export async function exportEpisodeToMp4(params: {
 
   try {
     assertNotAborted();
-    emit(5, "准备导出", `共 ${resolvedShots.length} 个镜头，正在规范化画面与音轨…`);
+    const resolvedEnc = await resolvePreferredVideoEncoder(ffmpegPath, params.encoderPreference ?? "auto");
+    let encoderUsed: string = resolvedEnc.encoderId;
+    const epColorGrade = params.workspace.episodes.find((e) => e.id === params.episodeId)?.colorGradePreset ?? "none";
+    emit(5, "准备导出", `共 ${resolvedShots.length} 个镜头，编码器：${resolvedEnc.label}…`);
 
     const segmentFiles: string[] = [];
     const segmentCacheKeys: string[] = [];
@@ -191,6 +187,7 @@ export async function exportEpisodeToMp4(params: {
     let cursorSec = 0;
     const cues: Array<{ shotId: string; start: number; end: number; speaker: string; text: string }> = [];
     const dialogueIntervals: Array<{ start: number; end: number }> = [];
+    const exemptFreezeIntervals: Array<{ start: number; end: number }> = [];
     const shotWindows: ShotTimelineWindow[] = [];
 
     for (let i = 0; i < resolvedShots.length; i++) {
@@ -206,6 +203,8 @@ export async function exportEpisodeToMp4(params: {
         dir: scratchDir, index: i, shot: item.shot, take: item.take!, speechTake: item.speechTake,
         projectDir: params.projectDir, aspectRatio: params.workspace.project.aspectRatio,
         ffmpegPath, ffprobePath, overrideDurationSec: effDur,
+        colorGradePreset: resolveEffectiveColorGrade(epColorGrade, item.shot.colorGradePreset),
+        encoderId: resolvedEnc.encoderId,
         onCacheResult: (info) => {
           segCacheKey = info.cacheKey;
           params.onSegmentCacheResult?.({ shotId: item.shot.id, ...info });
@@ -222,6 +221,12 @@ export async function exportEpisodeToMp4(params: {
         startSec: cursorSec,
         endSec: cursorSec + effDur,
       });
+      if (win.freezeTailSec > 0.05) {
+        exemptFreezeIntervals.push({
+          start: Number((cursorSec + win.activePlaybackSec).toFixed(2)),
+          end: Number((cursorSec + effDur).toFixed(2)),
+        });
+      }
       if (item.shot.subtitle.trim()) {
         cues.push({
           shotId: item.shot.id,
@@ -307,11 +312,23 @@ export async function exportEpisodeToMp4(params: {
 
     assertNotAborted();
     emit(88, "封装备片", "正在烧录字幕、2D 包装层并封装 faststart MP4…");
-    const masterArgs: string[] = [...BASE_FFMPEG, "-i", preMasterFile];
-    if (hasVisualAss) masterArgs.push("-vf", buildAssFilterArg("captions.ass"), ...VIDEO_ENC);
-    else masterArgs.push("-c:v", "copy");
-    masterArgs.push("-af", audioFilter, ...AUDIO_ENC, "-movflags", "+faststart", "master.mp4");
-    await runStep(ffmpegPath, masterArgs, { cwd: scratchDir });
+    if (hasVisualAss) {
+      const encRes = await runWithVideoEncoderFallback({
+        ffmpegPath,
+        encoderId: resolvedEnc.encoderId,
+        cwd: scratchDir,
+        run: runStep,
+        buildArgs: (vArgs) => [
+          ...BASE_FFMPEG, "-i", preMasterFile, "-vf", buildAssFilterArg("captions.ass"),
+          ...vArgs, "-af", audioFilter, ...AUDIO_ENC, "-movflags", "+faststart", "master.mp4",
+        ],
+      });
+      encoderUsed = encRes.encoderUsed;
+    } else {
+      await runStep(ffmpegPath, [
+        ...BASE_FFMPEG, "-i", preMasterFile, "-c:v", "copy", "-af", audioFilter, ...AUDIO_ENC, "-movflags", "+faststart", "master.mp4",
+      ], { cwd: scratchDir });
+    }
 
     assertNotAborted();
     const masterAbs = path.join(scratchDir, "master.mp4");
@@ -366,7 +383,7 @@ export async function exportEpisodeToMp4(params: {
         });
         const scanned = await runPostExportQc({
           mp4Path: masterAbs, ffmpegPath, durationSec: actualDuration, hasAudioStream: Boolean(aStream),
-          shotWindows, dialogueIntervals, exemptBlackIntervals, exemptSilenceIntervals, loudnessNormalized: loudnessApplied, signal,
+          shotWindows, dialogueIntervals, exemptBlackIntervals, exemptFreezeIntervals, exemptSilenceIntervals, loudnessNormalized: loudnessApplied, signal,
         });
         qcReport = { ...scanned, snapshotDigest };
       } catch (qcErr) {
@@ -424,68 +441,39 @@ export async function exportEpisodeToMp4(params: {
 
     const baseMsg = resolveExportResultMessage(qcReport);
     return {
-      ok: true,
-      exportMode: effectiveMode,
-      snapshotDigest,
-      outputPath: published,
-      durationSec: actualDuration,
-      width: vStream.width,
-      height: vStream.height,
-      loudnessApplied,
-      qcReport,
+      ok: true, exportMode: effectiveMode, snapshotDigest, outputPath: published,
+      durationSec: actualDuration, width: vStream.width, height: vStream.height,
+      loudnessApplied, encoderUsed, qcReport,
       message: effectiveMode === "preview" ? `试片已导出（非正式交付版本）。${baseMsg}` : baseMsg,
     };
   } catch (err) {
     if (!publishedPath && params.projects && activeJournalId) {
       const jId = activeJournalId;
-      params.projects.withProjectDb(params.workspace.project.id, (db) =>
-        markDeliveryAborted(db, jId),
-      );
+      params.projects.withProjectDb(params.workspace.project.id, (db) => markDeliveryAborted(db, jId));
     }
     // F05 Cancel-vs-Published boundary: once publishedPath is on disk, NEVER misreport as canceled!
     if (publishedPath) {
       const fallbackQc = publishedQcReport ?? {
-        ...buildSkippedQcReport(publishedDurationSec),
-        snapshotDigest,
+        ...buildSkippedQcReport(publishedDurationSec), snapshotDigest,
         summary: "成片已安全发布保存（后置步骤中断，文件完整可播）。",
       };
       return {
-        ok: true,
-        exportMode: effectiveMode,
-        snapshotDigest,
-        outputPath: publishedPath,
-        durationSec: publishedDurationSec,
-        width: publishedWidth,
-        height: publishedHeight,
-        loudnessApplied: publishedLoudnessApplied,
-        qcReport: fallbackQc,
+        ok: true, exportMode: effectiveMode, snapshotDigest, outputPath: publishedPath,
+        durationSec: publishedDurationSec, width: publishedWidth, height: publishedHeight,
+        loudnessApplied: publishedLoudnessApplied, qcReport: fallbackQc,
         message: "成片已安全发布保存（后置登记中断，重开作品可自动核验恢复）。",
       };
     }
     if (err instanceof ExclusivePublishError) {
-      return {
-        ok: false,
-        targetAlreadyExists: err.code === "TARGET_EXISTS",
-        exportMode: effectiveMode,
-        message: err.message,
-      };
+      return { ok: false, targetAlreadyExists: err.code === "TARGET_EXISTS", exportMode: effectiveMode, message: err.message };
     }
     if (err instanceof MediaProcessAbortedError || signal?.aborted) {
-      return {
-        ok: false,
-        canceled: true,
-        exportMode: effectiveMode,
-        message: "已取消成片导出，临时文件已清理，未生成损坏成片。",
-      };
+      return { ok: false, canceled: true, exportMode: effectiveMode, message: "已取消成片导出，临时文件已清理，未生成损坏成片。" };
     }
     const rawDetail = err instanceof Error ? err.message : String(err);
     const errCode = (err as NodeJS.ErrnoException | null)?.code;
     if (errCode === "ENOENT" || /\bENOENT\b|aivora-export-/i.test(rawDetail)) {
-      return {
-        ok: false,
-        exportMode: effectiveMode,
-        message: "导出未完成（临时工作目录被中断或不可访问），原文件未被修改，请重试。",
-      };
+      return { ok: false, exportMode: effectiveMode, message: "导出未完成（临时工作目录被中断或不可访问），原文件未被修改，请重试。" };
     }
     throw err;
   } finally {

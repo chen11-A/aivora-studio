@@ -89,8 +89,13 @@ export type {
 
 import { V22_IPC_CHANNELS, type AivoraV22DesktopApi } from "./types/v22-workbench";
 import { V23_IPC_CHANNELS, type AivoraV23DesktopApi } from "./types/v23-features";
+import {
+  V24_IPC_CHANNELS,
+  type HardwareEncoderPreference,
+  type V24DesktopApi,
+} from "./types/v24-cinematics";
 
-export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & {
+export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24DesktopApi & {
   // Projects & workspace
   listProjects: () => Promise<ProjectSummary[]>;
   createProject: (input: CreateProjectInput) => Promise<ProjectWorkspace>;
@@ -251,6 +256,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & {
     episodeId: string;
     runQc?: boolean;
     exportMode?: ExportMode;
+    encoderPreference?: HardwareEncoderPreference;
   }) => Promise<ExportEpisodeResult>;
   cancelEpisodeExport: () => Promise<{ ok: boolean; message: string }>;
   onExportProgress: (listener: (event: ExportProgressEvent) => void) => () => void;
@@ -480,4 +486,5 @@ export const IPC_CHANNELS = {
   GET_APP_INFO: "aivora:app:info",
   ...V22_IPC_CHANNELS,
   ...V23_IPC_CHANNELS,
+  ...V24_IPC_CHANNELS,
 } as const;

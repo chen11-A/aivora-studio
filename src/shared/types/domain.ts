@@ -1,5 +1,24 @@
 import { z } from "zod";
 import { ShotPerformanceSheetSchema } from "./performance-sheet";
+import {
+  ColorGradePresetSchema,
+  ShotColorGradeOverrideSchema,
+  ShotImpactFxSchema,
+  ShotPlaybackRateSchema,
+  ShotReframeSchema,
+} from "./v24-cinematics";
+export {
+  ColorGradePresetSchema,
+  ShotColorGradeOverrideSchema,
+  ShotImpactFxSchema,
+  ShotPlaybackRateSchema,
+  ShotReframeSchema,
+  type ColorGradePreset,
+  type ShotColorGradeOverride,
+  type ShotImpactFx,
+  type ShotPlaybackRate,
+  type ShotReframe,
+} from "./v24-cinematics";
 
 export const AspectRatioSchema = z.enum(["16:9", "9:16"]);
 export type AspectRatio = z.infer<typeof AspectRatioSchema>;
@@ -160,6 +179,7 @@ export const EpisodeSchema = z.object({
   bgmCues: z.array(EpisodeBgmCueSchema).optional(),
   ambiencePreset: AmbiencePresetSchema.optional(),
   ambienceVolumeDb: z.number().min(-42).max(-6).optional(),
+  colorGradePreset: ColorGradePresetSchema.optional(),
   updatedAt: z.string(),
 });
 export type Episode = z.infer<typeof EpisodeSchema>;
@@ -241,6 +261,11 @@ export const ShotSchema = z.object({
   seamSfxVolumeDb: z.number().min(-30).max(0).optional(),
   actionSfxCues: z.array(ShotActionSfxSchema).max(8).optional(),
   overlayCard: ShotOverlayCardSchema.nullable().optional(),
+  playbackRate: ShotPlaybackRateSchema.optional(),
+  freezeTailSec: z.number().min(0).max(3).optional(),
+  impactFx: ShotImpactFxSchema.optional(),
+  colorGradePreset: ShotColorGradeOverrideSchema.optional(),
+  reframe: ShotReframeSchema.nullable().optional(),
   performanceSheet: ShotPerformanceSheetSchema.nullable().optional(),
   characterAssetIds: z.array(z.string()).default([]),
   propAssetIds: z.array(z.string()).optional(),
@@ -348,6 +373,11 @@ export const UpdateShotInputSchema = z.object({
   seamSfxVolumeDb: z.number().min(-30).max(0).optional(),
   actionSfxCues: z.array(ShotActionSfxSchema).max(8).optional(),
   overlayCard: ShotOverlayCardSchema.nullable().optional(),
+  playbackRate: ShotPlaybackRateSchema.optional(),
+  freezeTailSec: z.number().min(0).max(3).optional(),
+  impactFx: ShotImpactFxSchema.optional(),
+  colorGradePreset: ShotColorGradeOverrideSchema.optional(),
+  reframe: ShotReframeSchema.nullable().optional(),
   performanceSheet: ShotPerformanceSheetSchema.nullable().optional(),
   characterAssetIds: z.array(z.string()).optional(),
   propAssetIds: z.array(z.string()).optional(),

@@ -67,7 +67,7 @@ interface StudioStore {
   importShotTake: (shotId: string, kind: TakeKind, sourceFilePath?: string) => Promise<void>;
   importProjectBgm: (sourceFilePath?: string) => Promise<void>;
   clearProjectBgm: () => Promise<void>;
-  exportCurrentEpisode: (options?: { runQc?: boolean; exportMode?: "formal" | "preview" }) => Promise<void>;
+  exportCurrentEpisode: (options?: { runQc?: boolean; exportMode?: "formal" | "preview"; encoderPreference?: "auto" | "cpu_only" }) => Promise<void>;
   revealPath: (filePath: string) => Promise<void>;
   updateProjectSettings: (patch: Omit<UpdateProjectSettingsInput, "projectId">) => Promise<void>;
   exportArchive: () => Promise<void>;
@@ -410,7 +410,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       set({ exporting: true, lastExportResult: null, exportProgress: { percent: 2, stage: "准备导出", detail: "请选择 MP4 成片保存路径…" } });
       const unsub = client.onExportProgress((ev) => set({ exportProgress: ev }));
       try {
-        const res = await client.exportEpisodeVideo({ projectId: ws.project.id, episodeId: epId, runQc: options?.runQc, exportMode: options?.exportMode });
+        const res = await client.exportEpisodeVideo({ projectId: ws.project.id, episodeId: epId, runQc: options?.runQc, exportMode: options?.exportMode, encoderPreference: options?.encoderPreference });
         const refreshed = await client.openProject(ws.project.id).catch(() => null);
         set({ lastExportResult: res, exporting: false, ...(refreshed ? { workspace: refreshed } : {}) });
         if (!res.canceled) flashToast(res.message);

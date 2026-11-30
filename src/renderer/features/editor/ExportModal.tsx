@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import type { ExportMode, ExportPreflightReport } from "@shared/ipc-contract";
 import type { EpisodeExportReadiness } from "@shared/media-selection";
+import type { HardwareEncoderPreference } from "@shared/types/v24-cinematics";
 import {
   computeEpisodeExportSnapshotDigest,
   deriveEpisodeDeliveryEligibility,
@@ -19,6 +20,7 @@ import {
 import { ModalShell } from "../../components/ui/OverlayShell";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
+import { ExportAdvancedOptions } from "./ExportAdvancedOptions";
 
 export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }) {
   const workspace = useStudioStore((s) => s.workspace);
@@ -39,6 +41,7 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
   const [canceling, setCanceling] = useState(false);
   const [runQc, setRunQc] = useState(true);
   const [exportMode, setExportMode] = useState<ExportMode>("formal");
+  const [encoderPreference, setEncoderPreference] = useState<HardwareEncoderPreference>("auto");
   const [signingOff, setSigningOff] = useState(false);
   const [signOffNote, setSignOffNote] = useState<string | null>(null);
 
@@ -368,12 +371,9 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
                     <span className="text-[11px] opacity-85 tabular-nums">
                       {lastExportResult.width}×{lastExportResult.height} ·{" "}
                       {lastExportResult.durationSec?.toFixed(1)}s
+                      {lastExportResult.encoderUsed ? ` · ${lastExportResult.encoderUsed}` : ""}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => void revealPath(lastExportResult.outputPath!)}
-                      className="btn-secondary h-7 px-2.5 text-[11px]"
-                    >
+                    <button type="button" onClick={() => void revealPath(lastExportResult.outputPath!)} className="btn-secondary h-7 px-2.5 text-[11px]">
                       <FolderOpen className="w-3 h-3" />
                       <span>打开所在文件夹</span>
                     </button>
@@ -402,10 +402,7 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
                       <div className="text-[10px] opacity-85 break-all">错误详情：{qcReport.errorMessage}</div>
                     )}
                     {qcReport.issues.map((item) => (
-                      <div
-                        key={item.id}
-                        className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-2 flex flex-col gap-1 text-[var(--text-primary)]"
-                      >
+                      <div key={item.id} className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-2 flex flex-col gap-1 text-[var(--text-primary)]">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-medium text-[var(--accent-amber-text)] tabular-nums">
                             {item.timeLabel}
@@ -413,11 +410,7 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
                             {item.shotTitle ? `（${item.shotTitle}）` : ""}
                           </span>
                           {item.shotId && (
-                            <button
-                              type="button"
-                              onClick={() => handleLocateShot(item.shotId!)}
-                              className="aivora-pressable text-[var(--accent-primary-text)] hover:underline shrink-0 cursor-pointer"
-                            >
+                            <button type="button" onClick={() => handleLocateShot(item.shotId!)} className="aivora-pressable text-[var(--accent-primary-text)] hover:underline shrink-0 cursor-pointer">
                               定位该镜
                             </button>
                           )}
@@ -431,12 +424,17 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
               </div>
             )}
 
+            {episodeId && (
+              <ExportAdvancedOptions
+                projectId={workspace.project.id} episodeId={episodeId} disabled={exporting}
+                encoderPreference={encoderPreference} onEncoderPreferenceChange={setEncoderPreference}
+              />
+            )}
+
             <label className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)] cursor-pointer select-none">
               <input
-                type="checkbox"
-                checked={exportMode === "formal" ? true : runQc}
-                disabled={exporting || exportMode === "formal"}
-                onChange={(e) => setRunQc(e.target.checked)}
+                type="checkbox" checked={exportMode === "formal" ? true : runQc}
+                disabled={exporting || exportMode === "formal"} onChange={(e) => setRunQc(e.target.checked)}
                 className="accent-[#3b82f6]"
               />
               <span>
@@ -452,41 +450,22 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
             </div>
           </div>
 
-          <div
-            data-testid="export-modal-footer"
-            className="px-5 py-3.5 border-t border-[var(--border-subtle)] flex justify-end gap-2 shrink-0 bg-[var(--bg-surface)]"
-          >
+          <div data-testid="export-modal-footer" className="px-5 py-3.5 border-t border-[var(--border-subtle)] flex justify-end gap-2 shrink-0 bg-[var(--bg-surface)]">
             {exporting ? (
-              <button
-                type="button"
-                disabled={canceling}
-                data-testid="cancel-export-mp4"
-                className="btn-secondary text-[var(--accent-danger-text)] border-[var(--accent-danger-border)]"
-                onClick={() => void handleCancelExport()}
-              >
+              <button type="button" disabled={canceling} data-testid="cancel-export-mp4" className="btn-secondary text-[var(--accent-danger-text)] border-[var(--accent-danger-border)]" onClick={() => void handleCancelExport()}>
                 <Square className="w-3 h-3 fill-current" />
                 <span>{canceling ? "正在取消…" : "取消导出"}</span>
               </button>
             ) : (
-              <button type="button" className="btn-secondary" onClick={() => setOpen(false)}>
-                关闭
-              </button>
+              <button type="button" className="btn-secondary" onClick={() => setOpen(false)}>关闭</button>
             )}
             <button
-              type="button"
-              disabled={blocked || exporting || preflightLoading}
-              data-testid="confirm-export-mp4"
-              onClick={() => void exportCurrentEpisode({ runQc: exportMode === "formal" ? true : runQc, exportMode })}
+              type="button" disabled={blocked || exporting || preflightLoading} data-testid="confirm-export-mp4"
+              onClick={() => void exportCurrentEpisode({ runQc: exportMode === "formal" ? true : runQc, exportMode, encoderPreference })}
               className="btn-primary"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>
-                {exporting
-                  ? "正在导出…"
-                  : exportMode === "preview"
-                    ? "选择位置并导出试片"
-                    : "选择位置并导出成片"}
-              </span>
+              <span>{exporting ? "正在导出…" : exportMode === "preview" ? "选择位置并导出试片" : "选择位置并导出成片"}</span>
             </button>
           </div>
         </>

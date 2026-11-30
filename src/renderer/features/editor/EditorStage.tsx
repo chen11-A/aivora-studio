@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, Download, Monitor, Pause, Play, RotateCcw, Scissors, Smartphone } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, Frame, Monitor, Pause, Play, RotateCcw, Scissors, Smartphone } from "lucide-react";
 import { resolveEffectiveEpisodeBgmCues, resolveTimelineBgmCueSpans } from "@shared/bgm-cues";
 import { evaluateEpisodeExportReadiness, isVideoMediaPath, resolveEffectiveSpeechTake, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
+import { resolveEffectiveColorGrade } from "@shared/types/v24-cinematics";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
@@ -9,7 +10,9 @@ import { useStudioStore } from "../../store/useStudioStore";
 import { BgmTrackControls } from "./BgmTrackControls";
 import { EditorClipsBin, type EditorClipBinItem } from "./EditorClipsBin";
 import { EditorLivePreviewOverlay } from "./EditorLivePreviewOverlay";
+import { computeLiveCinematicPreview, EditorSafeZoneOverlay } from "./EditorSafeZoneOverlay";
 import { EditorTimeline } from "./EditorTimeline";
+import { ShotCinematicControls } from "./ShotCinematicControls";
 import { ShotOverlayControls } from "./ShotOverlayControls";
 import { EditorSubtitlePreviewBar, ShotOverlayPreview } from "./ShotOverlayPreview";
 import { ShotSeamControls } from "./ShotSeamControls";
@@ -37,9 +40,11 @@ export function EditorStage() {
   const jumpToShot = useStudioStore((s) => s.jumpToShot);
   const editShot = useStudioStore((s) => s.editShot);
   const setExportModalOpen = useStudioStore((s) => s.setExportModalOpen);
+  const showToast = useStudioStore((s) => s.showToast);
 
   const [trimPulseSeq, setTrimPulseSeq] = useState(0);
   const [selectedCueId, setSelectedCueId] = useState<string | null>(null);
+  const [safeZoneVisible, setSafeZoneVisible] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const speechRef = useRef<HTMLAudioElement | null>(null);
   const bgmRef = useRef<HTMLAudioElement | null>(null);
@@ -73,6 +78,9 @@ export function EditorStage() {
     [workspace],
   );
   const effectiveEpId = activeEpisodeId ?? workspace?.episodes[0]?.id ?? "";
+  const activeEpisode = workspace?.episodes.find((e) => e.id === effectiveEpId);
+  const episodeColorGrade = activeEpisode?.colorGradePreset ?? "none";
+  const effectiveShotGrade = resolveEffectiveColorGrade(episodeColorGrade, currentShot?.colorGradePreset);
   const effectiveBgmCues = useMemo(
     () => (workspace && effectiveEpId ? resolveEffectiveEpisodeBgmCues(workspace, effectiveEpId, epShots.length) : []),
     [workspace, effectiveEpId, epShots.length],
@@ -96,6 +104,17 @@ export function EditorStage() {
     () => computeLiveTransitionState(playback.segments, playback.playheadSec),
     [playback.segments, playback.playheadSec],
   );
+  const liveCinematic = useMemo(
+    () =>
+      computeLiveCinematicPreview({
+        colorGrade: effectiveShotGrade,
+        reframe: currentShot?.reframe,
+        impactFx: currentShot?.impactFx,
+        offsetInShotSec: playback.offsetInShotSec,
+        inFreezeTail: playback.inFreezeTail,
+      }),
+    [effectiveShotGrade, currentShot?.reframe, currentShot?.impactFx, playback.offsetInShotSec, playback.inFreezeTail],
+  );
   const incomingPreview = useMemo(() => {
     if (liveTransition.type !== "dissolve" || !workspace) return { src: null as string | null, isVideo: false };
     const nextShot = epShots.find((s) => s.id === liveTransition.incomingShotId);
@@ -110,10 +129,11 @@ export function EditorStage() {
   useEffect(() => {
     const el = videoRef.current;
     if (!el || !previewIsVideo) return;
+    if (Math.abs(el.playbackRate - playback.playbackRate) > 0.01) el.playbackRate = playback.playbackRate;
     if (Math.abs(el.currentTime - playback.sourceVideoTimeSec) > 0.35) el.currentTime = playback.sourceVideoTimeSec;
-    if (playback.playing) void el.play().catch(() => undefined);
+    if (playback.playing && !playback.inFreezeTail) void el.play().catch(() => undefined);
     else el.pause();
-  }, [playback.playing, playback.sourceVideoTimeSec, currentTake?.id, previewIsVideo]);
+  }, [playback.playing, playback.inFreezeTail, playback.playbackRate, playback.sourceVideoTimeSec, currentTake?.id, previewIsVideo]);
 
   useEffect(() => {
     const el = speechRef.current;
@@ -137,8 +157,47 @@ export function EditorStage() {
     setTrimPulseSeq((n) => n + 1);
   };
 
-  const hotkeyRef = useRef({ togglePlay: playback.togglePlay, markTrimIn, markTrimOut, stepBySec: playback.stepBySec, seekToTime: playback.seekToTime, seekToShot: playback.seekToShot, totalSec: playback.totalSec });
-  hotkeyRef.current = { togglePlay: playback.togglePlay, markTrimIn, markTrimOut, stepBySec: playback.stepBySec, seekToTime: playback.seekToTime, seekToShot: playback.seekToShot, totalSec: playback.totalSec };
+  const canSplitCurrentShot = Boolean(
+    currentShot &&
+      currentTrim &&
+      playback.offsetInShotSec * currentTrim.playbackRate >= 0.5 &&
+      currentTrim.sourceDurationSec - playback.offsetInShotSec * currentTrim.playbackRate >= 0.5,
+  );
+
+  const handleSplitCurrentShot = async () => {
+    if (!workspace || !currentShot) return;
+    const res = await client.splitShotAtTime({
+      projectId: workspace.project.id,
+      shotId: currentShot.id,
+      splitOffsetSec: Number(playback.offsetInShotSec.toFixed(2)),
+    });
+    if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
+    showToast(res.message);
+  };
+
+  const handleDuplicateCurrentShot = async () => {
+    if (!workspace || !currentShot) return;
+    const res = await client.duplicateShot({ projectId: workspace.project.id, shotId: currentShot.id });
+    if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
+    showToast(res.message);
+  };
+
+  const handleReorderShots = async (orderedShotIds: string[]) => {
+    if (!workspace || !effectiveEpId) return;
+    const beforeOrder = epShots.map((s) => s.id);
+    if (beforeOrder.join(",") === orderedShotIds.join(",")) return;
+    const res = await client.reorderEpisodeShots({ projectId: workspace.project.id, episodeId: effectiveEpId, orderedShotIds });
+    if (res.ok && res.workspace) {
+      useStudioStore.setState({ workspace: res.workspace });
+      useEditHistoryStore.getState().recordShotReorder({
+        projectId: workspace.project.id, episodeId: effectiveEpId, beforeOrder, afterOrder: orderedShotIds,
+      });
+    }
+    showToast(res.message);
+  };
+
+  const hotkeyRef = useRef({ togglePlay: playback.togglePlay, markTrimIn, markTrimOut, handleSplitCurrentShot, stepBySec: playback.stepBySec, seekToTime: playback.seekToTime, seekToShot: playback.seekToShot, totalSec: playback.totalSec });
+  hotkeyRef.current = { togglePlay: playback.togglePlay, markTrimIn, markTrimOut, handleSplitCurrentShot, stepBySec: playback.stepBySec, seekToTime: playback.seekToTime, seekToShot: playback.seekToShot, totalSec: playback.totalSec };
 
   const handleSelectShot = useCallback((index: number) => {
     hotkeyRef.current.seekToShot(index);
@@ -162,6 +221,7 @@ export function EditorStage() {
       else if (e.key === "End") { e.preventDefault(); hotkeyRef.current.seekToTime(hotkeyRef.current.totalSec, "instant"); }
       else if (e.key === "i" || e.key === "I") { e.preventDefault(); hotkeyRef.current.markTrimIn(); }
       else if (e.key === "o" || e.key === "O") { e.preventDefault(); hotkeyRef.current.markTrimOut(); }
+      else if (e.key === "s" || e.key === "S") { e.preventDefault(); void hotkeyRef.current.handleSplitCurrentShot(); }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -176,49 +236,49 @@ export function EditorStage() {
     return epShots.map((shot) => {
       const win = resolveShotTrimWindow(shot);
       return {
-        shot,
-        versionNumber: resolvePreviewVisualTake(shot, workspace.takes)?.versionNumber ?? null,
-        isTrimmed: win.isTrimmed,
-        trimInSec: win.trimInSec,
-        trimOutSec: win.trimOutSec,
-        effectiveDurationSec: win.effectiveDurationSec,
+        shot, versionNumber: resolvePreviewVisualTake(shot, workspace.takes)?.versionNumber ?? null,
+        isTrimmed: win.isTrimmed, trimInSec: win.trimInSec, trimOutSec: win.trimOutSec, effectiveDurationSec: win.effectiveDurationSec,
       };
     });
   }, [epShots, workspace]);
 
   if (!workspace || !readiness) return null;
-
   const isPortrait = workspace.project.aspectRatio === "9:16";
 
   return (
     <div className="h-full grid grid-rows-[minmax(0,1fr)_206px] min-h-0 overflow-hidden">
-      {/* Top 3-Column Row */}
       <div className="aivora-editor-top min-h-0 overflow-hidden">
-        <EditorClipsBin
-          items={clipBinItems}
-          activeIndex={playback.activeSegment?.index ?? null}
-          onSelectShot={handleSelectShot}
-        />
+        <EditorClipsBin items={clipBinItems} activeIndex={playback.activeSegment?.index ?? null} onSelectShot={handleSelectShot} />
 
-        {/* Top-Center Real Playback Preview */}
         <section className="bg-[var(--bg-canvas)] flex flex-col min-h-0 overflow-hidden">
           <div className="h-10 px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between shrink-0 gap-2">
             <span className="text-[12px] text-[var(--text-secondary)] truncate">
-              {currentShot && currentTake
-                ? `正在预览：${currentShot.title}（版本 ${currentTake.versionNumber}）`
-                : "成片时间轴预览"}
+              {currentShot && currentTake ? `正在预览：${currentShot.title}（版本 ${currentTake.versionNumber}）` : "成片时间轴预览"}
             </span>
-            <SlidingSegmentedControl
-              ariaLabel="成片画幅比例"
-              size="sm"
-              tone="surface"
-              value={workspace.project.aspectRatio}
-              onChange={(ratio) => void updateProjectSettings({ aspectRatio: ratio })}
-              options={[
-                { id: "16:9", content: () => <><Monitor className="w-3 h-3" /><span className="tabular-nums">16:9</span></> },
-                { id: "9:16", content: () => <><Smartphone className="w-3 h-3" /><span className="tabular-nums">9:16</span></> },
-              ]}
-            />
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="btn-toggle-safe-zone"
+                onClick={() => setSafeZoneVisible((v) => !v)}
+                title="切换平台安全区参考线（9:16 抖音/红果避让区，16:9 动作与字幕安全框；仅预览不烧入成片）"
+                className={`h-7 px-2 rounded-md border text-[11px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                  safeZoneVisible
+                    ? "bg-[var(--accent-primary-soft)] border-[var(--accent-primary)] text-[var(--text-primary)] font-medium"
+                    : "bg-[var(--bg-inset)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Frame className="w-3 h-3" />
+                <span>安全区</span>
+              </button>
+              <SlidingSegmentedControl
+                ariaLabel="成片画幅比例" size="sm" tone="surface" value={workspace.project.aspectRatio}
+                onChange={(ratio) => void updateProjectSettings({ aspectRatio: ratio })}
+                options={[
+                  { id: "16:9", content: () => <><Monitor className="w-3 h-3" /><span className="tabular-nums">16:9</span></> },
+                  { id: "9:16", content: () => <><Smartphone className="w-3 h-3" /><span className="tabular-nums">9:16</span></> },
+                ]}
+              />
+            </div>
           </div>
 
           <div className="flex-1 min-h-0 p-4 flex items-center justify-center overflow-hidden">
@@ -228,26 +288,17 @@ export function EditorStage() {
               }`}
             >
               {previewSrc && previewIsVideo ? (
-                <video ref={videoRef} key={currentTake?.id} src={previewSrc} playsInline className="w-full h-full object-contain bg-black aivora-frame-fade" />
+                <video ref={videoRef} key={currentTake?.id} src={previewSrc} playsInline style={liveCinematic.mediaStyle} className="w-full h-full object-contain bg-black aivora-frame-fade" />
               ) : previewSrc ? (
-                <img key={`${currentShot?.id}-${currentTake?.id}`} src={previewSrc} alt={currentShot?.title ?? "预览"} className="w-full h-full object-cover aivora-frame-fade" />
+                <img key={`${currentShot?.id}-${currentTake?.id}`} src={previewSrc} alt={currentShot?.title ?? "预览"} style={liveCinematic.mediaStyle} className="w-full h-full object-cover aivora-frame-fade" />
               ) : (
                 <div className="text-[12px] text-[var(--text-muted)]">当前镜头暂无画面</div>
               )}
-              <EditorLivePreviewOverlay
-                transition={liveTransition}
-                incomingPreviewSrc={incomingPreview.src}
-                incomingIsVideo={incomingPreview.isVideo}
-                lastTriggeredSfx={lastTriggeredSfx}
-              />
-              <ShotOverlayPreview
-                card={currentShot?.overlayCard}
-                offsetInShotSec={playback.offsetInShotSec}
-                lastActionSfx={lastActionSfx}
-              />
+              <EditorLivePreviewOverlay transition={liveTransition} incomingPreviewSrc={incomingPreview.src} incomingIsVideo={incomingPreview.isVideo} lastTriggeredSfx={lastTriggeredSfx} />
+              <EditorSafeZoneOverlay visible={safeZoneVisible} aspectRatio={workspace.project.aspectRatio} flashOpacity={liveCinematic.flashOpacity} inFreezeTail={playback.inFreezeTail} />
+              <ShotOverlayPreview card={currentShot?.overlayCard} offsetInShotSec={playback.offsetInShotSec} lastActionSfx={lastActionSfx} />
               <EditorSubtitlePreviewBar
-                text={currentShot?.subtitle ?? ""}
-                style={workspace.project.subtitleStyle}
+                text={currentShot?.subtitle ?? ""} style={workspace.project.subtitleStyle}
                 offsetInShotSec={playback.offsetInShotSec}
                 shotDurationSec={currentTrim?.effectiveDurationSec ?? currentShot?.durationSec ?? 3}
               />
@@ -258,18 +309,11 @@ export function EditorStage() {
           {activeBgmSrc && <audio ref={bgmRef} src={activeBgmSrc} loop />}
 
           <div className="h-10 px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={playback.resetToStart}
-              className="aivora-pressable p-1.5 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
-              title="回到片头"
-            >
+            <button type="button" onClick={playback.resetToStart} className="aivora-pressable p-1.5 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer" title="回到片头">
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
             <button
-              type="button"
-              data-testid="editor-play-toggle"
-              onClick={playback.togglePlay}
+              type="button" data-testid="editor-play-toggle" onClick={playback.togglePlay}
               className="aivora-pressable w-7 h-7 rounded-full bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white flex items-center justify-center cursor-pointer shadow-sm"
               title={playback.playing ? "暂停预览 (Space)" : "连续播放成片 (Space)"}
             >
@@ -277,30 +321,15 @@ export function EditorStage() {
                 {playback.playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
               </span>
             </button>
-            <span
-              className="text-[12px] font-medium text-[var(--text-primary)] tabular-nums"
-              data-testid="editor-timecode"
-            >
+            <span className="text-[12px] font-medium text-[var(--text-primary)] tabular-nums" data-testid="editor-timecode">
               {fmtTime(playback.playheadSec)} / {fmtTime(playback.totalSec)}
             </span>
             {currentShot && (
               <div className="flex items-center gap-1 pl-2 border-l border-[var(--border-subtle)]">
-                <button
-                  type="button"
-                  data-testid="btn-mark-in"
-                  onClick={markTrimIn}
-                  className="aivora-pressable h-6 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                  title="将当前位置设为本镜入点 (快捷键 I)"
-                >
+                <button type="button" data-testid="btn-mark-in" onClick={markTrimIn} className="aivora-pressable h-6 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer" title="将当前位置设为本镜入点 (快捷键 I)">
                   [ 设为入点
                 </button>
-                <button
-                  type="button"
-                  data-testid="btn-mark-out"
-                  onClick={markTrimOut}
-                  className="aivora-pressable h-6 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                  title="将当前位置设为本镜出点 (快捷键 O)"
-                >
+                <button type="button" data-testid="btn-mark-out" onClick={markTrimOut} className="aivora-pressable h-6 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer" title="将当前位置设为本镜出点 (快捷键 O)">
                   设为出点 ]
                 </button>
               </div>
@@ -308,10 +337,9 @@ export function EditorStage() {
           </div>
         </section>
 
-        {/* Top-Right Readiness Checklist + Mix & Subtitle Inspector */}
         <aside className="bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] flex flex-col min-h-0 overflow-hidden">
           <div className="h-10 px-4 border-b border-[var(--border-subtle)] flex items-center text-[12px] font-semibold text-[var(--text-primary)] shrink-0">
-            混音、字幕与就绪检查
+            混音、特效、字幕与就绪检查
           </div>
           <div className="panel-scroll flex-1 p-3.5 flex flex-col gap-3.5">
             <div
@@ -324,21 +352,12 @@ export function EditorStage() {
             >
               <div className="flex items-center justify-between gap-2 font-semibold text-[12px]">
                 <span className="flex items-center gap-1.5 min-w-0">
-                  {readiness.canFormalExport ? (
-                    <CheckCircle2 className="w-3.5 h-3.5 text-[var(--accent-success-text)] shrink-0" />
-                  ) : (
-                    <AlertTriangle className="w-3.5 h-3.5 text-[var(--accent-amber-text)] shrink-0" />
-                  )}
+                  {readiness.canFormalExport ? <CheckCircle2 className="w-3.5 h-3.5 text-[var(--accent-success-text)] shrink-0" /> : <AlertTriangle className="w-3.5 h-3.5 text-[var(--accent-amber-text)] shrink-0" />}
                   <span className="truncate">
                     {readiness.canFormalExport ? "正片就绪，可审片导出" : !readiness.canExport ? "还有镜头缺少画面" : readiness.formalBlockingIssues.some((i) => i.reason === "有对白未配音") ? `可试片，正片缺配音（待修 ${readiness.formalBlockingIssues.length} 项）` : `可试片，正片待完善（${readiness.formalBlockingIssues.length} 项）`}
                   </span>
                 </span>
-                <button
-                  type="button"
-                  data-testid="open-export-modal"
-                  onClick={() => setExportModalOpen(true)}
-                  className="btn-primary h-7 px-2.5 text-[11px] shrink-0"
-                >
+                <button type="button" data-testid="open-export-modal" onClick={() => setExportModalOpen(true)} className="btn-primary h-7 px-2.5 text-[11px] shrink-0">
                   <Download className="w-3 h-3 shrink-0" />
                   <span>导出本集</span>
                 </button>
@@ -352,13 +371,7 @@ export function EditorStage() {
               {readiness.formalBlockingIssues.length > 0 && (
                 <div className="flex flex-wrap gap-1 pt-1">
                   {readiness.formalBlockingIssues.slice(0, 6).map((issue, idx) => (
-                    <button
-                      key={`${issue.shotId}-${idx}`}
-                      type="button"
-                      title={issue.suggestion}
-                      onClick={() => void jumpToShot(issue.shotId)}
-                      className="aivora-pressable px-2 py-0.5 rounded-md bg-[var(--bg-surface)]/85 hover:bg-[var(--bg-surface)] border border-[var(--accent-amber-border)] text-[var(--accent-amber-text)] font-medium cursor-pointer"
-                    >
+                    <button key={`${issue.shotId}-${idx}`} type="button" title={issue.suggestion} onClick={() => void jumpToShot(issue.shotId)} className="aivora-pressable px-2 py-0.5 rounded-md bg-[var(--bg-surface)]/85 hover:bg-[var(--bg-surface)] border border-[var(--accent-amber-border)] text-[var(--accent-amber-text)] font-medium cursor-pointer">
                       去修第 {issue.shotIndex} 镜：{issue.reason}
                     </button>
                   ))}
@@ -367,24 +380,14 @@ export function EditorStage() {
             </div>
 
             {currentShot && currentTrim && (
-              <div
-                data-testid="editor-shot-trim-card"
-                className="rounded-xl p-2.5 bg-[var(--bg-inset)] border border-[var(--border-subtle)] flex flex-col gap-1.5"
-              >
+              <div data-testid="editor-shot-trim-card" className="rounded-xl p-2.5 bg-[var(--bg-inset)] border border-[var(--border-subtle)] flex flex-col gap-1.5">
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="text-[var(--text-secondary)] flex items-center gap-1.5 font-medium truncate">
                     <Scissors className="w-3.5 h-3.5 text-[var(--accent-primary-text)] shrink-0" />
                     <span className="truncate">无损裁切：{currentShot.title}</span>
                   </span>
                   {currentTrim.isTrimmed && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        editShot({ shotId: currentShot.id, trimInSec: 0, trimOutSec: 0 });
-                        setTrimPulseSeq((n) => n + 1);
-                      }}
-                      className="aivora-pressable text-[10px] text-[var(--accent-primary-text)] hover:underline shrink-0 cursor-pointer"
-                    >
+                    <button type="button" onClick={() => { editShot({ shotId: currentShot.id, trimInSec: 0, trimOutSec: 0 }); setTrimPulseSeq((n) => n + 1); }} className="aivora-pressable text-[10px] text-[var(--accent-primary-text)] hover:underline shrink-0 cursor-pointer">
                       重置
                     </button>
                   )}
@@ -393,17 +396,10 @@ export function EditorStage() {
                   <label className="flex items-center gap-1 min-w-0 text-[var(--text-muted)]">
                     <span className="whitespace-nowrap shrink-0">入点</span>
                     <input
-                      type="number"
-                      min={0}
-                      max={59}
-                      step={0.5}
-                      value={currentTrim.trimInSec}
+                      type="number" min={0} max={59} step={0.5} value={currentTrim.trimInSec}
                       onChange={(e) => {
                         const nextIn = Math.max(0, Number(e.target.value) || 0);
-                        const nextOut =
-                          currentTrim.trimOutSec > nextIn + 0.5
-                            ? currentTrim.trimOutSec
-                            : Number((nextIn + currentTrim.effectiveDurationSec).toFixed(2));
+                        const nextOut = currentTrim.trimOutSec > nextIn + 0.5 ? currentTrim.trimOutSec : Number((nextIn + currentTrim.sourceDurationSec).toFixed(2));
                         editShot({ shotId: currentShot.id, trimInSec: nextIn, trimOutSec: nextOut });
                       }}
                       className="w-full min-w-0 h-6 px-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] tabular-nums text-[11px]"
@@ -412,11 +408,7 @@ export function EditorStage() {
                   <label className="flex items-center gap-1 min-w-0 text-[var(--text-muted)]">
                     <span className="whitespace-nowrap shrink-0">出点</span>
                     <input
-                      type="number"
-                      min={0.5}
-                      max={60}
-                      step={0.5}
-                      value={currentTrim.trimOutSec}
+                      type="number" min={0.5} max={60} step={0.5} value={currentTrim.trimOutSec}
                       onChange={(e) => {
                         const rawOut = Math.max(currentTrim.trimInSec + 0.5, Number(e.target.value) || 1);
                         editShot({ shotId: currentShot.id, trimInSec: currentTrim.trimInSec, trimOutSec: rawOut });
@@ -424,16 +416,19 @@ export function EditorStage() {
                       className="w-full min-w-0 h-6 px-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] tabular-nums text-[11px]"
                     />
                   </label>
-                  <span
-                    key={trimPulseSeq}
-                    className={`px-1 rounded text-right font-medium tabular-nums text-[11px] text-[var(--accent-primary-text)] whitespace-nowrap ${
-                      trimPulseSeq > 0 ? "aivora-value-pulse" : ""
-                    }`}
-                  >
+                  <span key={trimPulseSeq} className={`px-1 rounded text-right font-medium tabular-nums text-[11px] text-[var(--accent-primary-text)] whitespace-nowrap ${trimPulseSeq > 0 ? "aivora-value-pulse" : ""}`}>
                     {currentTrim.effectiveDurationSec}s
                   </span>
                 </div>
               </div>
+            )}
+
+            {currentShot && (
+              <ShotCinematicControls
+                projectId={workspace.project.id} episodeId={effectiveEpId}
+                episodeColorGrade={episodeColorGrade} shot={currentShot}
+                onUpdateShot={(patch) => editShot({ shotId: currentShot.id, ...patch })}
+              />
             )}
 
             {currentShot && (
@@ -447,24 +442,20 @@ export function EditorStage() {
             <SubtitleStylePicker value={workspace.project.subtitleStyle} onChange={(subtitleStyle) => void updateProjectSettings({ subtitleStyle })} />
 
             {currentShot && (
-              <ShotOverlayControls
-                shot={currentShot}
-                onChange={(overlayCard) => editShot({ shotId: currentShot.id, overlayCard })}
-              />
+              <ShotOverlayControls shot={currentShot} onChange={(overlayCard) => editShot({ shotId: currentShot.id, overlayCard })} />
             )}
 
             <SoundscapeControls
               projectId={workspace.project.id} episodeId={effectiveEpId}
-              ambiencePreset={workspace.episodes.find((e) => e.id === effectiveEpId)?.ambiencePreset ?? "none"}
-              ambienceVolumeDb={workspace.episodes.find((e) => e.id === effectiveEpId)?.ambienceVolumeDb ?? -26}
+              ambiencePreset={activeEpisode?.ambiencePreset ?? "none"}
+              ambienceVolumeDb={activeEpisode?.ambienceVolumeDb ?? -26}
               currentShot={currentShot} currentOffsetSec={playback.offsetInShotSec}
               onUpdateShotActionSfx={(shotId, actionSfxCues) => editShot({ shotId, actionSfxCues })}
             />
 
             <BgmTrackControls
               projectId={workspace.project.id} episodeId={effectiveEpId} projectName={workspace.project.name} stylePreset={workspace.project.stylePreset}
-              episodeTitle={workspace.episodes.find((e) => e.id === effectiveEpId)?.title ?? "第 1 集"}
-              shotCount={epShots.length} activeShotIndex={playback.activeSegment?.index ?? 0}
+              episodeTitle={activeEpisode?.title ?? "第 1 集"} shotCount={epShots.length} activeShotIndex={playback.activeSegment?.index ?? 0}
               bgmCues={effectiveBgmCues} selectedCueId={selectedCueId} onSelectCue={setSelectedCueId}
               bgmAsset={bgmAsset} musicAssets={musicAssets}
               bgmCandidates={musicAssets.filter((a) => a.id !== workspace.project.bgmAssetId && !effectiveBgmCues.some((c) => c.assetId === a.id))}
@@ -491,6 +482,10 @@ export function EditorStage() {
         bgmCues={effectiveBgmCues} musicAssets={musicAssets} selectedCueId={selectedCueId}
         onSelectBgmCue={setSelectedCueId} onSeekTime={playback.seekToTime} onScrubStart={playback.pause}
         onTrimShot={(shotId, trimInSec, trimOutSec) => { editShot({ shotId, trimInSec, trimOutSec }); setTrimPulseSeq((n) => n + 1); }}
+        onReorderShots={(ids) => void handleReorderShots(ids)}
+        onSplitCurrentShot={() => void handleSplitCurrentShot()}
+        onDuplicateCurrentShot={() => void handleDuplicateCurrentShot()}
+        canSplitCurrentShot={canSplitCurrentShot}
       />
     </div>
   );

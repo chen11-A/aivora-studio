@@ -259,7 +259,7 @@ export function registerIpcHandlers(deps: {
 
   handle(
     IPC_CHANNELS.EXPORT_EPISODE_VIDEO,
-    async (input: { projectId: string; episodeId: string; runQc?: boolean; exportMode?: ExportMode }) => {
+    async (input: { projectId: string; episodeId: string; runQc?: boolean; exportMode?: ExportMode; encoderPreference?: "auto" | "cpu_only" }) => {
       const win = deps.getWindow();
       if (!win) return { ok: false, message: "窗口不可用" };
       if (deps.exportGuard.isExporting()) {
@@ -301,7 +301,7 @@ export function registerIpcHandlers(deps: {
       const res = await deps.exportGuard.runGuarded((signal) =>
         exportEpisodeToMp4({
           workspace, projectDir, episodeId: input.episodeId, outputPath: chosen.filePath!,
-          runQc: requestedMode === "formal" ? true : input.runQc, exportMode: requestedMode,
+          runQc: requestedMode === "formal" ? true : input.runQc, exportMode: requestedMode, encoderPreference: input.encoderPreference,
           requireHumanSignOff: requestedMode === "formal", projects: deps.projects, onProgress: emitProgress, signal,
         }),
       );

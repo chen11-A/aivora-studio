@@ -25,6 +25,10 @@ export type SegmentCacheKeyInput = {
   fps: NormalizedFps;
   cameraMove: CameraMove;
   reframe?: ReframeParams;
+  playbackRate?: number;
+  freezeTailSec?: number;
+  impactFx?: string;
+  colorGradePreset?: string;
   speechSha256: string | null;
   audioContract: "native_audio" | "silent_tts" | "env_plus_tts";
   subtitleText: string;
@@ -34,7 +38,7 @@ export type SegmentCacheKeyInput = {
 /**
  * F11: Content-addressed per-shot segment render cache key.
  * Captures source hash, trim window, ratio/size, normalized fps, real BT.709 color policy,
- * mixed-aspect reframe parameters, audio contract, and subtitle/font hash.
+ * mixed-aspect reframe parameters, v2.4 speed/freeze/FX/grade, audio contract, and subtitle/font hash.
  * Independent of timeline startSec so ripple shifts NEVER invalidate unaffected downstream shots!
  */
 export function computeSegmentCacheKey(input: SegmentCacheKeyInput): string {
@@ -47,7 +51,7 @@ export function computeSegmentCacheKey(input: SegmentCacheKeyInput): string {
   return createHash("sha256")
     .update(
       JSON.stringify({
-        v: 2,
+        v: 3,
         src: input.sourceSha256,
         in: Number(input.trimInSec.toFixed(3)),
         out: Number(input.trimOutSec.toFixed(3)),
@@ -56,6 +60,10 @@ export function computeSegmentCacheKey(input: SegmentCacheKeyInput): string {
         fps: input.fps,
         move: input.cameraMove,
         reframe: normReframe,
+        rate: Number((input.playbackRate ?? 1).toFixed(2)),
+        freeze: Number((input.freezeTailSec ?? 0).toFixed(2)),
+        fx: input.impactFx ?? "none",
+        grade: input.colorGradePreset ?? "none",
         color: "bt709-tv-yuv420p",
         speech: input.speechSha256,
         audioContract: input.audioContract,

@@ -66,6 +66,9 @@ function makeSeg(input: {
     durationSec: input.durationSec,
     trimInSec: trimIn,
     trimOutSec: trimOut,
+    playbackRate: 1,
+    freezeTailSec: 0,
+    activePlaybackSec: input.durationSec,
   };
 }
 

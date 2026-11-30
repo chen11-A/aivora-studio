@@ -58,6 +58,15 @@ export function readWorkspaceFromDb(
         rawAmb === "tension_drone"
           ? rawAmb
           : "none";
+      const rawGrade = String(r.color_grade_preset ?? "none");
+      const colorGradePreset: Episode["colorGradePreset"] =
+        rawGrade === "noir_suspense" ||
+        rawGrade === "warm_ancient" ||
+        rawGrade === "cyber_neon" ||
+        rawGrade === "vintage_film" ||
+        rawGrade === "bw_flashback"
+          ? rawGrade
+          : "none";
       return {
         id: String(r.id),
         projectId: String(r.project_id),
@@ -68,6 +77,7 @@ export function readWorkspaceFromDb(
         bgmCues,
         ambiencePreset,
         ambienceVolumeDb: Number(r.ambience_volume_db ?? -26),
+        colorGradePreset,
         updatedAt: String(r.updated_at),
       };
     });
@@ -180,6 +190,44 @@ export function readWorkspaceFromDb(
           overlayCard = null;
         }
       }
+      const rawRate = Number(r.playback_rate ?? 1);
+      const playbackRate = Number(
+        Math.max(0.5, Math.min(2, Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1)).toFixed(2),
+      );
+      const rawFreeze = Number(r.freeze_tail_sec ?? 0);
+      const freezeTailSec = Number(
+        Math.max(0, Math.min(3, Number.isFinite(rawFreeze) ? rawFreeze : 0)).toFixed(2),
+      );
+      const rawImpact = String(r.impact_fx ?? "none");
+      const impactFx: Shot["impactFx"] =
+        rawImpact === "shake_light" || rawImpact === "shake_heavy" || rawImpact === "impact_flash"
+          ? rawImpact
+          : "none";
+      const rawShotGrade = String(r.color_grade_preset ?? "inherit");
+      const colorGradePreset: Shot["colorGradePreset"] =
+        rawShotGrade === "none" ||
+        rawShotGrade === "noir_suspense" ||
+        rawShotGrade === "warm_ancient" ||
+        rawShotGrade === "cyber_neon" ||
+        rawShotGrade === "vintage_film" ||
+        rawShotGrade === "bw_flashback"
+          ? rawShotGrade
+          : "inherit";
+      let reframe: Shot["reframe"] = null;
+      if (r.reframe_json) {
+        try {
+          const parsed = JSON.parse(String(r.reframe_json)) as Shot["reframe"];
+          if (parsed && typeof parsed.zoom === "number") {
+            reframe = {
+              zoom: Number(Math.max(1, Math.min(2.5, parsed.zoom)).toFixed(2)),
+              panX: Number(Math.max(-1, Math.min(1, parsed.panX ?? 0)).toFixed(2)),
+              panY: Number(Math.max(-1, Math.min(1, parsed.panY ?? 0)).toFixed(2)),
+            };
+          }
+        } catch {
+          reframe = null;
+        }
+      }
 
       return {
         id: String(r.id),
@@ -215,6 +263,11 @@ export function readWorkspaceFromDb(
         seamSfxVolumeDb: Number(r.seam_sfx_volume_db ?? -10),
         actionSfxCues,
         overlayCard,
+        playbackRate,
+        freezeTailSec,
+        impactFx,
+        colorGradePreset,
+        reframe,
         performanceSheet,
         characterAssetIds: JSON.parse(String(r.character_asset_ids_json ?? "[]")),
         propAssetIds: JSON.parse(String(r.prop_asset_ids_json ?? "[]")),

@@ -94,6 +94,7 @@ export function computeEpisodeExportSnapshotDigest(
     episodeId,
     ambiencePreset: ep?.ambiencePreset ?? "none",
     ambienceVolumeDb: ep?.ambienceVolumeDb ?? -26,
+    colorGradePreset: ep?.colorGradePreset ?? "none",
     bgmCues: epBgmCues,
     shots: epShots.map((shot) => {
       const visual = resolveActiveVisualTake(shot, workspace.takes);
@@ -106,6 +107,11 @@ export function computeEpisodeExportSnapshotDigest(
         trimInSec: win.trimInSec,
         trimOutSec: win.trimOutSec,
         effectiveDurationSec: win.effectiveDurationSec,
+        playbackRate: win.playbackRate,
+        freezeTailSec: win.freezeTailSec,
+        impactFx: shot.impactFx ?? "none",
+        colorGradePreset: shot.colorGradePreset ?? "inherit",
+        reframe: shot.reframe ?? null,
         videoPlanMode: shot.videoPlanMode,
         cameraMove: shot.cameraMove,
         seamTransitionType: shot.seamTransitionType ?? "cut",

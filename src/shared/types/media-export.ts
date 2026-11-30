@@ -98,6 +98,7 @@ export type ExportEpisodeResult = {
   width?: number;
   height?: number;
   loudnessApplied?: boolean;
+  encoderUsed?: string;
   qcReport?: ExportQcReport;
   message: string;
 };

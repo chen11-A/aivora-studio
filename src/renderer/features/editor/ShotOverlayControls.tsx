@@ -86,8 +86,8 @@ export function ShotOverlayControls(props: {
                 className="input-field h-7 px-2 text-[11px]"
               />
               <div className="grid grid-cols-[1fr_1fr_auto] gap-1.5 items-center text-[10px] text-[var(--text-muted)]">
-                <label className="flex items-center gap-1">
-                  <span>出现</span>
+                <label className="flex items-center gap-1 min-w-0">
+                  <span className="whitespace-nowrap shrink-0">出现</span>
                   <input
                     type="number"
                     min={0}
@@ -97,11 +97,11 @@ export function ShotOverlayControls(props: {
                     onChange={(e) =>
                       onChange({ ...card, startSec: Math.max(0, Number(e.target.value) || 0) })
                     }
-                    className="w-full h-6 px-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] tabular-nums"
+                    className="w-full min-w-0 h-6 px-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] tabular-nums"
                   />
                 </label>
-                <label className="flex items-center gap-1">
-                  <span>持续</span>
+                <label className="flex items-center gap-1 min-w-0">
+                  <span className="whitespace-nowrap shrink-0">持续</span>
                   <input
                     type="number"
                     min={0.6}
@@ -111,7 +111,7 @@ export function ShotOverlayControls(props: {
                     onChange={(e) =>
                       onChange({ ...card, durationSec: Math.max(0.6, Number(e.target.value) || 1.5) })
                     }
-                    className="w-full h-6 px-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] tabular-nums"
+                    className="w-full min-w-0 h-6 px-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] tabular-nums"
                   />
                 </label>
                 <button

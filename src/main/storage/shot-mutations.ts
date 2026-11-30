@@ -256,6 +256,39 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
         ? JSON.stringify(input.overlayCard)
         : null
       : ((row.overlay_card_json as string | null) ?? null);
+  const rawRate = input.playbackRate !== undefined ? input.playbackRate : Number(row.playback_rate ?? 1);
+  const nextPlaybackRate = Number(
+    Math.max(0.5, Math.min(2, Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1)).toFixed(2),
+  );
+  const rawFreeze = input.freezeTailSec !== undefined ? input.freezeTailSec : Number(row.freeze_tail_sec ?? 0);
+  const nextFreezeTailSec = Number(
+    Math.max(0, Math.min(3, Number.isFinite(rawFreeze) ? rawFreeze : 0)).toFixed(2),
+  );
+  const rawImpact = input.impactFx ?? String(row.impact_fx ?? "none");
+  const nextImpactFx =
+    rawImpact === "shake_light" || rawImpact === "shake_heavy" || rawImpact === "impact_flash"
+      ? rawImpact
+      : "none";
+  const rawGrade = input.colorGradePreset ?? String(row.color_grade_preset ?? "inherit");
+  const nextColorGrade =
+    rawGrade === "none" ||
+    rawGrade === "noir_suspense" ||
+    rawGrade === "warm_ancient" ||
+    rawGrade === "cyber_neon" ||
+    rawGrade === "vintage_film" ||
+    rawGrade === "bw_flashback"
+      ? rawGrade
+      : "inherit";
+  const nextReframeJson =
+    input.reframe !== undefined
+      ? input.reframe
+        ? JSON.stringify({
+            zoom: Number(Math.max(1, Math.min(2.5, input.reframe.zoom)).toFixed(2)),
+            panX: Number(Math.max(-1, Math.min(1, input.reframe.panX)).toFixed(2)),
+            panY: Number(Math.max(-1, Math.min(1, input.reframe.panY)).toFixed(2)),
+          })
+        : null
+      : ((row.reframe_json as string | null) ?? null);
 
   db.transaction(() => {
     db.run(
@@ -265,7 +298,9 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
        subtitle = ?, source_span_json = ?, key_beat = ?, key_beat_reason = ?, video_plan_mode = ?,
        video_gen_mode = ?, end_frame_media_path = ?, reference_video_path = ?, native_audio_enabled = ?,
        seam_transition_type = ?, seam_transition_sec = ?, audio_jcut_sec = ?,
-       seam_sfx_type = ?, seam_sfx_volume_db = ?, action_sfx_json = ?, overlay_card_json = ?, performance_sheet_json = ?,
+       seam_sfx_type = ?, seam_sfx_volume_db = ?, action_sfx_json = ?, overlay_card_json = ?,
+       playback_rate = ?, freeze_tail_sec = ?, impact_fx = ?, color_grade_preset = ?, reframe_json = ?,
+       performance_sheet_json = ?,
        character_asset_ids_json = ?, prop_asset_ids_json = ?, required_ref_asset_ids_json = ?,
        selected_image_take_id = ?, selected_video_take_id = ?, selected_speech_take_id = ?, updated_at = ?
        WHERE id = ?`,
@@ -297,6 +332,11 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
       nextSeamSfxVol,
       nextActionSfxJson,
       nextOverlayCardJson,
+      nextPlaybackRate,
+      nextFreezeTailSec,
+      nextImpactFx,
+      nextColorGrade,
+      nextReframeJson,
       nextPerfSheetJson,
       nextCharIdsJson,
       nextPropIdsJson,

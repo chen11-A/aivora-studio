@@ -1,0 +1,163 @@
+import { cpus } from "node:os";
+import type {
+  HardwareEncoderId,
+  HardwareEncoderPreference,
+  HardwareEncoderProbeResult,
+} from "../../shared/types/v24-cinematics";
+import { runMediaBinary } from "./ffmpeg-locator";
+import { BASE_FFMPEG, VIDEO_ENC } from "./ffmpeg-presets";
+
+const ENCODER_LABELS: Record<HardwareEncoderId, string> = {
+  h264_nvenc: "NVIDIA NVENC 硬件加速",
+  h264_qsv: "Intel QSV 核显加速",
+  h264_amf: "AMD AMF 显卡加速",
+  h264_vaapi: "Linux VA-API 硬件加速",
+  libx264: "CPU 确定性软编（libx264）",
+};
+
+const probeCache = new Map<string, HardwareEncoderProbeResult>();
+
+function adaptiveCpuThreads(): string {
+  const count = Math.max(2, Math.min(6, cpus().length || 2));
+  return String(count);
+}
+
+export function buildVideoEncoderArgs(encoderId: HardwareEncoderId): string[] {
+  if (encoderId === "h264_nvenc") {
+    return ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "21", "-pix_fmt", "yuv420p", "-r", "30"];
+  }
+  if (encoderId === "h264_qsv") {
+    return ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "22", "-pix_fmt", "yuv420p", "-r", "30"];
+  }
+  if (encoderId === "h264_amf") {
+    return ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "21", "-qp_p", "21", "-pix_fmt", "yuv420p", "-r", "30"];
+  }
+  if (encoderId === "h264_vaapi") {
+    return ["-c:v", "h264_vaapi", "-qp", "21", "-r", "30"];
+  }
+  return [
+    ...VIDEO_ENC.slice(0, VIDEO_ENC.indexOf("-threads")),
+    "-threads",
+    adaptiveCpuThreads(),
+  ];
+}
+
+async function smokeTestEncoder(
+  ffmpegPath: string,
+  encoderId: Exclude<HardwareEncoderId, "libx264">,
+): Promise<boolean> {
+  try {
+    const args: string[] = [
+      ...BASE_FFMPEG,
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=black:s=160x90:r=30:d=0.1",
+      "-frames:v",
+      "2",
+    ];
+    if (encoderId === "h264_vaapi") {
+      args.push("-vaapi_device", "/dev/dri/renderD128", "-vf", "format=nv12,hwupload");
+    }
+    args.push(...buildVideoEncoderArgs(encoderId), "-f", "null", "-");
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2500);
+    try {
+      await runMediaBinary(ffmpegPath, args, { signal: ctrl.signal });
+      return true;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Probes real usable hardware H.264 encoders by executing a 2-frame lavfi encode.
+ * Never trusts `ffmpeg -encoders` text listing alone (which reports NVENC even on CPU-only VMs).
+ */
+export async function probeHardwareEncoders(
+  ffmpegPath: string,
+  forceRefresh = false,
+): Promise<HardwareEncoderProbeResult> {
+  if (!forceRefresh && probeCache.has(ffmpegPath)) {
+    return probeCache.get(ffmpegPath)!;
+  }
+  const candidates: Array<Exclude<HardwareEncoderId, "libx264">> =
+    process.platform === "win32"
+      ? ["h264_nvenc", "h264_qsv", "h264_amf"]
+      : process.platform === "linux"
+        ? ["h264_nvenc", "h264_qsv", "h264_vaapi"]
+        : [];
+
+  const available: HardwareEncoderId[] = [];
+  for (const cand of candidates) {
+    if (await smokeTestEncoder(ffmpegPath, cand)) {
+      available.push(cand);
+    }
+  }
+  available.push("libx264");
+  const selectedAutoEncoder = available[0] ?? "libx264";
+  const result: HardwareEncoderProbeResult = {
+    availableEncoders: available,
+    selectedAutoEncoder,
+    label: ENCODER_LABELS[selectedAutoEncoder],
+    probedAt: new Date().toISOString(),
+  };
+  probeCache.set(ffmpegPath, result);
+  return result;
+}
+
+export async function resolvePreferredVideoEncoder(
+  ffmpegPath: string,
+  preference: HardwareEncoderPreference = "auto",
+): Promise<{ encoderId: HardwareEncoderId; args: string[]; label: string }> {
+  if (preference === "cpu_only") {
+    return {
+      encoderId: "libx264",
+      args: buildVideoEncoderArgs("libx264"),
+      label: ENCODER_LABELS.libx264,
+    };
+  }
+  const probed = await probeHardwareEncoders(ffmpegPath);
+  const chosen = probed.selectedAutoEncoder;
+  return {
+    encoderId: chosen,
+    args: buildVideoEncoderArgs(chosen),
+    label: ENCODER_LABELS[chosen],
+  };
+}
+
+/**
+ * Executes an FFmpeg encoding step using the preferred encoder and transparently falls back
+ * to deterministic `libx264` if a hardware encoder fails at runtime.
+ */
+export async function runWithVideoEncoderFallback(params: {
+  ffmpegPath: string;
+  encoderId: HardwareEncoderId;
+  buildArgs: (videoEncArgs: string[], encoderId: HardwareEncoderId) => string[];
+  run: (bin: string, args: string[], opts?: { cwd?: string }) => Promise<unknown>;
+  cwd?: string;
+}): Promise<{ encoderUsed: HardwareEncoderId }> {
+  try {
+    await params.run(
+      params.ffmpegPath,
+      params.buildArgs(buildVideoEncoderArgs(params.encoderId), params.encoderId),
+      { cwd: params.cwd },
+    );
+    return { encoderUsed: params.encoderId };
+  } catch (err) {
+    if (params.encoderId === "libx264") throw err;
+    await params.run(
+      params.ffmpegPath,
+      params.buildArgs(buildVideoEncoderArgs("libx264"), "libx264"),
+      { cwd: params.cwd },
+    );
+    return { encoderUsed: "libx264" };
+  }
+}
+
+export function clearHardwareEncoderProbeCache(): void {
+  probeCache.clear();
+}

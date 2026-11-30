@@ -143,6 +143,12 @@ const api: AivoraDesktopApi = {
       ipcRenderer.removeListener(IPC_CHANNELS.WORKSPACE_EXTERNAL_CHANGED, wrapped);
     };
   },
+  updateEpisodeColorGrade: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODE_UPDATE_COLOR_GRADE, input),
+  reorderEpisodeShots: (input) => ipcRenderer.invoke(IPC_CHANNELS.SHOT_REORDER, input),
+  splitShotAtTime: (input) => ipcRenderer.invoke(IPC_CHANNELS.SHOT_SPLIT, input),
+  duplicateShot: (input) => ipcRenderer.invoke(IPC_CHANNELS.SHOT_DUPLICATE, input),
+  probeHardwareEncoder: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_PROBE_HW_ENCODER),
+  exportFinishingPack: (input) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_EXPORT_FINISHING_PACK, input),
   mediaUrl: (projectId, relativePath) =>
     `aivora-media://${encodeURIComponent(projectId)}/${relativePath
       .replace(/^\/+/, "")

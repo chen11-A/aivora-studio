@@ -6,11 +6,18 @@ import {
   isVideoMediaPath,
   resolveShotTrimWindow,
 } from "../../shared/media-selection";
-import type { AspectRatio, Shot, Take } from "../../shared/types/domain";
+import type { AspectRatio, ColorGradePreset, Shot, Take } from "../../shared/types/domain";
+import type { HardwareEncoderId } from "../../shared/types/v24-cinematics";
 import { resolveShotAudioContract, type ShotAudioContract } from "./audio-contract";
+import {
+  appendCinematicVideoFilters,
+  buildPlaybackRateAudioFilter,
+  buildPlaybackRateVideoFilter,
+} from "./cinematic-fx";
 import { runMediaBinary } from "./ffmpeg-locator";
-import { AUDIO_ENC, BASE_FFMPEG, VIDEO_ENC } from "./ffmpeg-presets";
+import { AUDIO_ENC, BASE_FFMPEG } from "./ffmpeg-presets";
 import { buildAssFilterArg, resolveBundledFontInfo } from "./font-locator";
+import { runWithVideoEncoderFallback } from "./hw-encoder";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { buildRasterMotionFilter } from "./motion-filters";
 import {
@@ -120,6 +127,8 @@ export async function renderShotSegment(params: {
   ffprobePath: string;
   overrideDurationSec?: number;
   reframe?: ReframeParams;
+  colorGradePreset?: ColorGradePreset;
+  encoderId?: HardwareEncoderId;
   explicitAudioContract?: ShotAudioContract | null;
   onCacheResult?: (info: { cacheKey: string; cached: boolean }) => void;
   signal?: AbortSignal;
@@ -135,11 +144,13 @@ export async function renderShotSegment(params: {
     ffmpegPath,
     ffprobePath,
     overrideDurationSec,
-    reframe,
+    colorGradePreset = "none",
+    encoderId = "libx264",
     explicitAudioContract,
     onCacheResult,
     signal,
   } = params;
+  const reframe = params.reframe ?? shot.reframe ?? undefined;
   const segName = `seg_${String(index).padStart(3, "0")}.mp4`;
   const segAbsPath = path.join(dir, segName);
   const win = resolveShotTrimWindow(shot);
@@ -173,7 +184,7 @@ export async function renderShotSegment(params: {
     hasSpeechTake: Boolean(speechAbs),
   });
 
-  // FIX-07: Content-addressed per-shot segment cache under projectDir/.cache/segments (0 FFmpeg on cache hit!)
+  // FIX-07 + v2.4: Content-addressed per-shot segment cache under projectDir/.cache/segments
   const cacheDir = path.join(projectDir, ".cache", "segments");
   const cacheKey = computeSegmentCacheKey({
     sourceSha256: take.mediaSha256 || `${take.id}:${take.mediaPath}`,
@@ -184,10 +195,14 @@ export async function renderShotSegment(params: {
     fps: "30",
     cameraMove: shot.cameraMove,
     reframe,
+    playbackRate: win.playbackRate,
+    freezeTailSec: win.freezeTailSec,
+    impactFx: shot.impactFx ?? "none",
+    colorGradePreset,
     speechSha256: speechTake?.mediaSha256 ?? speechTake?.id ?? null,
     audioContract,
     subtitleText: isSvg ? `${shot.title}:${take.versionNumber}` : "",
-    subtitleStyle: "seg-v2",
+    subtitleStyle: "seg-v3",
   });
   const cachedPath = getCachedSegmentPath(cacheDir, cacheKey);
   if (cachedPath) {
@@ -196,56 +211,69 @@ export async function renderShotSegment(params: {
     return segName;
   }
 
-  const args: string[] = [...BASE_FFMPEG];
+  const rateVideoFilter = buildPlaybackRateVideoFilter(win.playbackRate);
+  const rateAudioFilter = buildPlaybackRateAudioFilter(win.playbackRate);
+  let baseArgs: string[] = [];
+  let tailArgs: string[] = [];
+
   if (isVideo && videoInfo) {
     const rawClipDur = resolveEffectiveVideoDurationSec(videoInfo) ?? 0;
-    const clipDur = Math.max(0, rawClipDur - win.trimInSec);
+    const availSource = Math.max(0, Math.min(win.sourceDurationSec, Math.max(0, rawClipDur - win.trimInSec)));
+    const activeDur = availSource > 0 ? availSource / win.playbackRate : 0;
     const padSec =
-      Number.isFinite(clipDur) && clipDur > 0 && clipDur + 0.05 < durNum
-        ? durNum - clipDur + 0.5
-        : 0;
-    const vf = buildNormalizedVideoFilter({ aspectRatio, fps: "30", reframe, padTailSec: padSec });
+      Math.max(
+        win.freezeTailSec,
+        Number.isFinite(activeDur) && activeDur > 0 && activeDur + 0.05 < durNum
+          ? durNum - activeDur + 0.5
+          : 0,
+      ) + (win.freezeTailSec > 0.05 ? 0.5 : 0);
 
-    if (win.trimInSec > 0.01) {
-      args.push("-ss", String(win.trimInSec));
+    const normVf = buildNormalizedVideoFilter({ aspectRatio, fps: "30", reframe, padTailSec: padSec });
+    const speedNormVf = rateVideoFilter ? `${rateVideoFilter},${normVf}` : normVf;
+    const vf = appendCinematicVideoFilters(speedNormVf, {
+      aspectRatio,
+      colorGradePreset,
+      impactFx: shot.impactFx,
+    });
+
+    const inputArgs: string[] = [...BASE_FFMPEG];
+    if (win.trimInSec > 0.01) inputArgs.push("-ss", String(win.trimInSec));
+    if (win.freezeTailSec > 0.01 || Math.abs(win.playbackRate - 1) > 0.01) {
+      inputArgs.push("-t", String(win.sourceDurationSec));
     }
-    args.push("-i", visualAbs);
+    inputArgs.push("-i", visualAbs);
 
+    const clipTempoPrefix = rateAudioFilter ? `${rateAudioFilter},` : "";
     if (audioContract === "env_plus_tts" && hasClipAudio && speechAbs) {
-      // Mix ducked clip environmental audio (-10 dB) underneath crisp TTS dialogue!
-      args.push("-i", speechAbs);
-      args.push(
+      inputArgs.push("-i", speechAbs);
+      baseArgs = [
+        ...inputArgs,
         "-filter_complex",
-        `[0:a:0]apad=whole_dur=${durNum},volume=-10dB[env];[1:a:0]apad=whole_dur=${durNum},volume=1.0[vox];[env][vox]amix=inputs=2:duration=longest:dropout_transition=0.2:normalize=0[aout]`,
-        "-map",
-        "0:v:0",
-        "-map",
-        "[aout]",
-        "-vf",
-        vf,
-        "-t",
-        dur,
-        ...VIDEO_ENC,
-        ...AUDIO_ENC,
-        segName,
-      );
+        `[0:a:0]${clipTempoPrefix}apad=whole_dur=${durNum},volume=-10dB[env];[1:a:0]apad=whole_dur=${durNum},volume=1.0[vox];[env][vox]amix=inputs=2:duration=longest:dropout_transition=0.2:normalize=0[aout]`,
+        "-map", "0:v:0", "-map", "[aout]", "-vf", vf, "-t", dur,
+      ];
+      tailArgs = [...AUDIO_ENC, segName];
     } else {
       let audioSourceSpec = "1:a:0";
+      let applyTempo = false;
       if (audioContract !== "native_audio" && speechAbs) {
-        args.push("-i", speechAbs);
+        inputArgs.push("-i", speechAbs);
         audioSourceSpec = "1:a:0";
       } else if (audioContract === "native_audio" && hasClipAudio) {
         audioSourceSpec = "0:a:0";
+        applyTempo = Boolean(rateAudioFilter);
       } else {
-        args.push("-f", "lavfi", "-t", dur, "-i", "anullsrc=r=48000:cl=stereo");
+        inputArgs.push("-f", "lavfi", "-t", dur, "-i", "anullsrc=r=48000:cl=stereo");
         audioSourceSpec = "1:a:0";
       }
       const fadeOutStart = Math.max(0, Number((durNum - 0.015).toFixed(3)));
-      const antiClickAf = `apad=whole_dur=${durNum},afade=t=in:st=0:d=0.015,afade=t=out:st=${fadeOutStart}:d=0.015`;
-      args.push(
+      const antiClickAf = `${applyTempo ? clipTempoPrefix : ""}apad=whole_dur=${durNum},afade=t=in:st=0:d=0.015,afade=t=out:st=${fadeOutStart}:d=0.015`;
+      baseArgs = [
+        ...inputArgs,
         "-map", "0:v:0", "-map", audioSourceSpec,
-        "-vf", vf, "-af", antiClickAf, "-t", dur, ...VIDEO_ENC, ...AUDIO_ENC, segName,
-      );
+        "-vf", vf, "-af", antiClickAf, "-t", dur,
+      ];
+      tailArgs = [...AUDIO_ENC, segName];
     }
   } else if (isSvg) {
     const { bgHex, label } = extractSvgCardMeta(visualAbs, shot, take);
@@ -255,62 +283,44 @@ export async function renderShotSegment(params: {
       buildAssHeader(aspectRatio, "white", fontInfo.fontFamily) +
       `Dialogue: 0,0:00:00.00,0:59:59.00,Default,,0,0,0,,{\\an5\\pos(${Math.round(w / 2)},${Math.round(h / 2)})\\fs${aspectRatio === "9:16" ? 56 : 64}}${escapeAssText(label)}\n`;
     await writeFile(path.join(dir, cardAss), assContent, "utf8");
-
-    args.push("-f", "lavfi", "-t", dur, "-i", `color=c=${bgHex}:s=${w}x${h}:r=30`);
-    if (speechAbs) {
-      args.push("-i", speechAbs);
-    } else {
-      args.push("-f", "lavfi", "-t", dur, "-i", "anullsrc=r=48000:cl=stereo");
-    }
-    args.push(
-      "-map",
-      "0:v:0",
-      "-map",
-      "1:a:0",
-      "-vf",
-      buildAssFilterArg(cardAss),
-      "-af",
-      `apad=whole_dur=${durNum}`,
-      "-t",
-      dur,
-      ...VIDEO_ENC,
-      ...AUDIO_ENC,
-      segName,
-    );
+    const svgVf = appendCinematicVideoFilters(buildAssFilterArg(cardAss), {
+      aspectRatio,
+      colorGradePreset,
+      impactFx: shot.impactFx,
+    });
+    const inputArgs: string[] = [...BASE_FFMPEG, "-f", "lavfi", "-t", dur, "-i", `color=c=${bgHex}:s=${w}x${h}:r=30`];
+    if (speechAbs) inputArgs.push("-i", speechAbs);
+    else inputArgs.push("-f", "lavfi", "-t", dur, "-i", "anullsrc=r=48000:cl=stereo");
+    baseArgs = [...inputArgs, "-map", "0:v:0", "-map", "1:a:0", "-vf", svgVf, "-af", `apad=whole_dur=${durNum}`, "-t", dur];
+    tailArgs = [...AUDIO_ENC, segName];
   } else {
-    // Real raster image (.png / .jpg / .webp) with optional Ken Burns zoompan motion or Reframe
     const hasCustomReframe =
       Boolean(reframe) &&
       ((reframe?.zoom ?? 1) > 1.001 ||
         Math.abs(reframe?.panX ?? 0) > 0.001 ||
         Math.abs(reframe?.panY ?? 0) > 0.001);
-    const motionFilter = hasCustomReframe
+    const baseMotion = hasCustomReframe
       ? buildNormalizedVideoFilter({ aspectRatio, fps: "30", reframe })
       : buildRasterMotionFilter(aspectRatio, shot.cameraMove, durNum, 30);
-    args.push("-framerate", "30", "-loop", "1", "-t", dur, "-i", visualAbs);
-    if (speechAbs) {
-      args.push("-i", speechAbs);
-    } else {
-      args.push("-f", "lavfi", "-t", dur, "-i", "anullsrc=r=48000:cl=stereo");
-    }
-    args.push(
-      "-map",
-      "0:v:0",
-      "-map",
-      "1:a:0",
-      "-vf",
-      motionFilter,
-      "-af",
-      `apad=whole_dur=${durNum}`,
-      "-t",
-      dur,
-      ...VIDEO_ENC,
-      ...AUDIO_ENC,
-      segName,
-    );
+    const motionFilter = appendCinematicVideoFilters(baseMotion, {
+      aspectRatio,
+      colorGradePreset,
+      impactFx: shot.impactFx,
+    });
+    const inputArgs: string[] = [...BASE_FFMPEG, "-framerate", "30", "-loop", "1", "-t", dur, "-i", visualAbs];
+    if (speechAbs) inputArgs.push("-i", speechAbs);
+    else inputArgs.push("-f", "lavfi", "-t", dur, "-i", "anullsrc=r=48000:cl=stereo");
+    baseArgs = [...inputArgs, "-map", "0:v:0", "-map", "1:a:0", "-vf", motionFilter, "-af", `apad=whole_dur=${durNum}`, "-t", dur];
+    tailArgs = [...AUDIO_ENC, segName];
   }
 
-  await runMediaBinary(ffmpegPath, args, { cwd: dir, signal });
+  await runWithVideoEncoderFallback({
+    ffmpegPath,
+    encoderId,
+    cwd: dir,
+    run: (bin, runArgs, opts) => runMediaBinary(bin, runArgs, { ...opts, signal }),
+    buildArgs: (videoEncArgs) => [...baseArgs, ...videoEncArgs, ...tailArgs],
+  });
   storeCachedSegment(cacheDir, cacheKey, segAbsPath);
   onCacheResult?.({ cacheKey, cached: false });
   return segName;

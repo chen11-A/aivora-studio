@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { Maximize2, Redo2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
+import { Copy, Maximize2, Redo2, Scissors, Undo2, ZoomIn, ZoomOut } from "lucide-react";
 import { resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "@shared/media-selection";
 import type { Asset, EpisodeBgmCue, Shot, Take } from "@shared/types/domain";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
@@ -38,6 +38,10 @@ export function EditorTimeline(props: {
   selectedCueId?: string | null;
   onSelectBgmCue?: (cueId: string) => void;
   onTrimShot?: (shotId: string, trimInSec: number, trimOutSec: number) => void;
+  onReorderShots?: (orderedShotIds: string[]) => void;
+  onSplitCurrentShot?: () => void;
+  onDuplicateCurrentShot?: () => void;
+  canSplitCurrentShot?: boolean;
   onSeekTime: (sec: number, motion?: "glide" | "instant") => void;
   onScrubStart?: () => void;
 }) {
@@ -57,6 +61,10 @@ export function EditorTimeline(props: {
     selectedCueId = null,
     onSelectBgmCue,
     onTrimShot,
+    onReorderShots,
+    onSplitCurrentShot,
+    onDuplicateCurrentShot,
+    canSplitCurrentShot = false,
     onSeekTime,
     onScrubStart,
   } = props;
@@ -164,18 +172,45 @@ export function EditorTimeline(props: {
       <div className="h-8 px-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <span className="truncate">
-            四轨时间轴 · 点击定位，视频块左右缘可拖拉裁切
+            四轨时间轴 · 拖手柄调序，左右缘裁切，S 键拆镜
           </span>
           {trimHint && (
             <span
               data-testid="timeline-trim-hint"
               className="px-1.5 py-0.5 rounded bg-[var(--accent-primary-soft)] text-[var(--accent-primary-text)] text-[10px] font-medium tabular-nums shrink-0"
             >
-              裁切：{trimHint}
+              {trimHint}
             </span>
           )}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          {onSplitCurrentShot && (
+            <button
+              type="button"
+              data-testid="btn-timeline-split"
+              disabled={!canSplitCurrentShot}
+              onClick={onSplitCurrentShot}
+              title="在播放头位置将当前镜头无损拆分为前后两镜 (快捷键 S)"
+              className="h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <Scissors className="w-3 h-3 text-amber-400" />
+              <span className="text-[10px]">拆镜</span>
+            </button>
+          )}
+          {onDuplicateCurrentShot && (
+            <button
+              type="button"
+              data-testid="btn-timeline-duplicate"
+              disabled={activeIndex === null}
+              onClick={onDuplicateCurrentShot}
+              title="复制当前镜头并插入到下一位"
+              className="h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <Copy className="w-3 h-3 text-sky-400" />
+              <span className="text-[10px]">复制</span>
+            </button>
+          )}
+          <span className="w-px h-3.5 bg-[var(--border-subtle)] mx-0.5" />
           <button
             type="button"
             data-testid="btn-editor-undo"
@@ -279,6 +314,7 @@ export function EditorTimeline(props: {
             selectedCueId={selectedCueId}
             onSelectBgmCue={onSelectBgmCue}
             onTrimShot={onTrimShot}
+            onReorderShots={onReorderShots}
             onTrimDragActiveChange={setTrimHint}
           />
         </div>

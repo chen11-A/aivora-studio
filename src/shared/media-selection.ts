@@ -98,10 +98,17 @@ export function resolveSelectedSpeechTake(shot: Shot, takes: Take[]): Take | nul
  * Used identically by Storyboard, Editor timeline playback, subtitle timing, and FFmpeg export.
  */
 export function resolveShotTrimWindow(
-  shot: Pick<Shot, "durationSec" | "trimInSec" | "trimOutSec">,
+  shot: Pick<Shot, "durationSec" | "trimInSec" | "trimOutSec"> & {
+    playbackRate?: number;
+    freezeTailSec?: number;
+  },
 ): {
   trimInSec: number;
   trimOutSec: number;
+  sourceDurationSec: number;
+  playbackRate: number;
+  freezeTailSec: number;
+  activePlaybackSec: number;
   effectiveDurationSec: number;
   isTrimmed: boolean;
 } {
@@ -109,11 +116,25 @@ export function resolveShotTrimWindow(
   const rawOut = Number(shot.trimOutSec ?? 0);
   const baseDur = Math.max(0.5, Number(shot.durationSec ?? 3));
   const endSec = rawOut > rawIn + 0.2 ? rawOut : rawIn + baseDur;
-  const effectiveDurationSec = Number(Math.max(0.5, endSec - rawIn).toFixed(2));
+  const sourceDurationSec = Number(Math.max(0.5, endSec - rawIn).toFixed(2));
+  const rawRate = Number(shot.playbackRate ?? 1);
+  const playbackRate = Number(
+    Math.max(0.5, Math.min(2, Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1)).toFixed(2),
+  );
+  const rawFreeze = Number(shot.freezeTailSec ?? 0);
+  const freezeTailSec = Number(
+    Math.max(0, Math.min(3, Number.isFinite(rawFreeze) ? rawFreeze : 0)).toFixed(2),
+  );
+  const activePlaybackSec = Number(Math.max(0.5, sourceDurationSec / playbackRate).toFixed(2));
+  const effectiveDurationSec = Number(Math.max(0.5, activePlaybackSec + freezeTailSec).toFixed(2));
   const isTrimmed = rawIn > 0.01 || (rawOut > 0.01 && Math.abs(rawOut - rawIn - baseDur) > 0.05);
   return {
     trimInSec: Number(rawIn.toFixed(2)),
-    trimOutSec: Number((rawIn + effectiveDurationSec).toFixed(2)),
+    trimOutSec: Number((rawIn + sourceDurationSec).toFixed(2)),
+    sourceDurationSec,
+    playbackRate,
+    freezeTailSec,
+    activePlaybackSec,
     effectiveDurationSec,
     isTrimmed,
   };

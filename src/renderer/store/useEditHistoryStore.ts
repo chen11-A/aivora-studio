@@ -21,6 +21,15 @@ export type EditHistoryCommand =
       timestampMs: number;
       before: EpisodeBgmCue[];
       after: EpisodeBgmCue[];
+    }
+  | {
+      kind: "shot_reorder";
+      projectId: string;
+      episodeId: string;
+      label: string;
+      timestampMs: number;
+      beforeOrder: string[];
+      afterOrder: string[];
     };
 
 const MAX_HISTORY = 50;
@@ -58,6 +67,13 @@ interface EditHistoryStore {
     after: EpisodeBgmCue[];
     label?: string;
   }) => void;
+  recordShotReorder: (input: {
+    projectId: string;
+    episodeId: string;
+    beforeOrder: string[];
+    afterOrder: string[];
+    label?: string;
+  }) => void;
   undo: () => Promise<boolean>;
   redo: () => Promise<boolean>;
   clear: () => void;
@@ -65,6 +81,11 @@ interface EditHistoryStore {
 
 function inferShotPatchLabel(patch: Omit<UpdateShotInput, "projectId">): string {
   if ("trimInSec" in patch || "trimOutSec" in patch) return "裁切入出点";
+  if ("playbackRate" in patch) return "调整镜头变速";
+  if ("freezeTailSec" in patch) return "调整末帧定格";
+  if ("impactFx" in patch) return "修改冲击特效";
+  if ("colorGradePreset" in patch) return "修改单镜调色";
+  if ("reframe" in patch) return "调整焦距构图";
   if ("seamTransitionType" in patch || "seamTransitionSec" in patch) return "修改转场";
   if ("audioJcutSec" in patch) return "调整音画错峰";
   if ("seamSfxType" in patch || "seamSfxVolumeDb" in patch) return "修改接缝音效";
@@ -128,6 +149,23 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     }));
   },
 
+  recordShotReorder({ projectId, episodeId, beforeOrder, afterOrder, label }) {
+    if (get().replaying) return;
+    const cmd: EditHistoryCommand = {
+      kind: "shot_reorder",
+      projectId,
+      episodeId,
+      label: label ?? "调整镜头顺序",
+      timestampMs: Date.now(),
+      beforeOrder: [...beforeOrder],
+      afterOrder: [...afterOrder],
+    };
+    set((s) => ({
+      undoStack: [...s.undoStack.slice(-(MAX_HISTORY - 1)), cmd],
+      redoStack: [],
+    }));
+  },
+
   async undo() {
     const stack = get().undoStack;
     const cmd = stack[stack.length - 1];
@@ -138,6 +176,13 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     try {
       if (cmd.kind === "shot_patch") {
         useStudioStore.getState().editShot(cmd.before);
+      } else if (cmd.kind === "shot_reorder") {
+        const res = await getDesktopClient().reorderEpisodeShots({
+          projectId: cmd.projectId,
+          episodeId: cmd.episodeId,
+          orderedShotIds: cmd.beforeOrder,
+        });
+        if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
       } else {
         const res = await getDesktopClient().updateEpisodeBgmCues({
           projectId: cmd.projectId,
@@ -163,6 +208,13 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     try {
       if (cmd.kind === "shot_patch") {
         useStudioStore.getState().editShot(cmd.after);
+      } else if (cmd.kind === "shot_reorder") {
+        const res = await getDesktopClient().reorderEpisodeShots({
+          projectId: cmd.projectId,
+          episodeId: cmd.episodeId,
+          orderedShotIds: cmd.afterOrder,
+        });
+        if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
       } else {
         const res = await getDesktopClient().updateEpisodeBgmCues({
           projectId: cmd.projectId,

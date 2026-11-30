@@ -241,6 +241,37 @@ export const V2_MIGRATIONS: ReadonlyArray<{
       }
     },
   },
+  {
+    version: "v2.4.0_008_cinematics_and_reframe",
+    description:
+      "Add per-episode color_grade_preset and per-shot playback_rate, freeze_tail_sec, impact_fx, color_grade_preset, and reframe_json columns",
+    apply: (db) => {
+      const epCols = new Set(
+        db.all<{ name: string }>(`PRAGMA table_info(episodes)`).map((c) => c.name),
+      );
+      if (!epCols.has("color_grade_preset")) {
+        db.exec(`ALTER TABLE episodes ADD COLUMN color_grade_preset TEXT NOT NULL DEFAULT 'none'`);
+      }
+      const shotCols = new Set(
+        db.all<{ name: string }>(`PRAGMA table_info(shots)`).map((c) => c.name),
+      );
+      if (!shotCols.has("playback_rate")) {
+        db.exec(`ALTER TABLE shots ADD COLUMN playback_rate REAL NOT NULL DEFAULT 1`);
+      }
+      if (!shotCols.has("freeze_tail_sec")) {
+        db.exec(`ALTER TABLE shots ADD COLUMN freeze_tail_sec REAL NOT NULL DEFAULT 0`);
+      }
+      if (!shotCols.has("impact_fx")) {
+        db.exec(`ALTER TABLE shots ADD COLUMN impact_fx TEXT NOT NULL DEFAULT 'none'`);
+      }
+      if (!shotCols.has("color_grade_preset")) {
+        db.exec(`ALTER TABLE shots ADD COLUMN color_grade_preset TEXT NOT NULL DEFAULT 'inherit'`);
+      }
+      if (!shotCols.has("reframe_json")) {
+        db.exec(`ALTER TABLE shots ADD COLUMN reframe_json TEXT`);
+      }
+    },
+  },
 ];
 
 export type MigrationRunReport = {

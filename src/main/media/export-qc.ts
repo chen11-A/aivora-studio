@@ -100,6 +100,7 @@ export function evaluateQcSignals(input: {
   blackIntervals: Interval[];
   exemptBlackIntervals?: Interval[];
   freezeIntervals: Interval[];
+  exemptFreezeIntervals?: Interval[];
   silenceIntervals: Interval[];
   exemptSilenceIntervals?: Interval[];
   integratedLufs: number | null;
@@ -110,6 +111,7 @@ export function evaluateQcSignals(input: {
 }): ExportQcReport {
   const { durationSec, shotWindows, dialogueIntervals } = input;
   const exemptBlack = input.exemptBlackIntervals ?? [];
+  const exemptFreeze = input.exemptFreezeIntervals ?? [];
   const exemptSilence = input.exemptSilenceIntervals ?? [];
   const issues: ExportQcIssue[] = [];
 
@@ -171,6 +173,10 @@ export function evaluateQcSignals(input: {
       return acc + Math.max(0, ov);
     }, 0);
     if (len > 0 && overlapBlackSec / len >= 0.75) continue;
+    const isIntentionalFreeze = exemptFreeze.some(
+      (ex) => start >= ex.start - 0.35 && end <= ex.end + 0.35,
+    );
+    if (isIntentionalFreeze) continue;
 
     const minSec = isCoveredByDialogue(start, end, dialogueIntervals)
       ? FREEZE_DIALOGUE_MIN_SEC
@@ -338,6 +344,7 @@ export async function runPostExportQc(params: {
   shotWindows: ShotTimelineWindow[];
   dialogueIntervals: Interval[];
   exemptBlackIntervals?: Interval[];
+  exemptFreezeIntervals?: Interval[];
   exemptSilenceIntervals?: Interval[];
   loudnessNormalized: boolean;
   signal?: AbortSignal;
@@ -396,6 +403,7 @@ export async function runPostExportQc(params: {
     blackIntervals,
     exemptBlackIntervals: params.exemptBlackIntervals,
     freezeIntervals,
+    exemptFreezeIntervals: params.exemptFreezeIntervals,
     silenceIntervals,
     exemptSilenceIntervals: params.exemptSilenceIntervals,
     integratedLufs,
