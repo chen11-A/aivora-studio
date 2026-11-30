@@ -153,6 +153,14 @@ export function createV24PreviewFallback(
       label: "CPU 确定性软编（libx264）",
       probedAt: new Date().toISOString(),
     }),
+    autoAlignShotSubtitles: async () => ({
+      ok: false,
+      message: "按配音自动对齐字幕需在桌面端使用本地 FFmpeg 运行",
+    }),
+    importEpisodeSrtSubtitles: async () => ({
+      ok: false,
+      message: "导入 SRT 字幕时间戳需在桌面端运行",
+    }),
     exportFinishingPack: async () => ({
       ok: false,
       message: "请在桌面端导出专业精剪素材包（4轨WAV + FCPXML + OTIO + ASS）",

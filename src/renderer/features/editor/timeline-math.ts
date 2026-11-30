@@ -110,19 +110,58 @@ export function computeLiveTransitionState(
 }
 
 /**
- * Computes clamped, 0.1s-snapped trimInSec / trimOutSec patch during mouse edge drag on timeline.
+ * Computes clamped, 0.1s-snapped `trimInSec` / `trimOutSec` patch during mouse edge drag on timeline.
+ * - Converts timeline-pixel `deltaSec` into source seconds using `seg.playbackRate`.
+ * - Preserves `seg.trimOutSec` upper bound on split Part B clips (where `trimOutSec > durationSec`).
+ * - Enforces `minSourceSpan = max(0.5, 0.5 * playbackRate)` so post-playback duration is always `>= 0.5s`.
  */
 export function computeTrimDragPatch(
   seg: TimelineSegment,
   edge: "left" | "right",
   deltaSec: number,
+  sourceMediaDurationSec?: number | null,
 ): { trimInSec: number; trimOutSec: number } {
-  const maxDur = Math.max(0.5, seg.shot.durationSec);
+  const rate = Math.max(0.5, Math.min(2, seg.playbackRate || 1));
+  const minSourceSpan = Math.max(0.5, Number((0.5 * rate).toFixed(2)));
+  const maxOut = Math.max(
+    minSourceSpan,
+    seg.trimOutSec,
+    seg.shot.durationSec,
+    sourceMediaDurationSec && Number.isFinite(sourceMediaDurationSec) ? sourceMediaDurationSec : 0,
+  );
+  const sourceDelta = deltaSec * rate;
   const snap = (v: number) => Number((Math.round(v * 10) / 10).toFixed(1));
   if (edge === "left") {
-    const nextIn = snap(Math.max(0, Math.min(seg.trimOutSec - 0.5, seg.trimInSec + deltaSec)));
-    return { trimInSec: nextIn, trimOutSec: seg.trimOutSec };
+    const maxIn = Math.max(0, seg.trimOutSec - minSourceSpan);
+    const nextIn = snap(Math.max(0, Math.min(maxIn, seg.trimInSec + sourceDelta)));
+    return { trimInSec: Math.min(nextIn, maxIn), trimOutSec: seg.trimOutSec };
   }
-  const nextOut = snap(Math.max(seg.trimInSec + 0.5, Math.min(maxDur, seg.trimOutSec + deltaSec)));
-  return { trimInSec: seg.trimInSec, trimOutSec: nextOut };
+  const minOut = seg.trimInSec + minSourceSpan;
+  const nextOut = snap(Math.max(minOut, Math.min(maxOut, seg.trimOutSec + sourceDelta)));
+  return { trimInSec: seg.trimInSec, trimOutSec: Math.max(minOut, nextOut) };
 }
+
+/**
+ * Computes clamped, 0.1s-snapped `[startSec, endSec]` patch when dragging a subtitle cue's
+ * left or right handle directly on the Editor timeline subtitle lane.
+ */
+export function computeSubtitleCueDragPatch(
+  origStartSec: number,
+  origEndSec: number,
+  shotDurationSec: number,
+  edge: "left" | "right",
+  deltaSec: number,
+): { startSec: number; endSec: number } {
+  const maxDur = Math.max(0.2, shotDurationSec);
+  const minCueDur = Math.min(0.2, maxDur);
+  const snap = (v: number) => Number((Math.round(v * 10) / 10).toFixed(1));
+  if (edge === "left") {
+    const maxStart = Math.max(0, origEndSec - minCueDur);
+    const nextStart = snap(Math.max(0, Math.min(maxStart, origStartSec + deltaSec)));
+    return { startSec: Math.min(nextStart, maxStart), endSec: Math.min(maxDur, origEndSec) };
+  }
+  const minEnd = Math.min(maxDur, origStartSec + minCueDur);
+  const nextEnd = snap(Math.max(minEnd, Math.min(maxDur, origEndSec + deltaSec)));
+  return { startSec: Math.max(0, origStartSec), endSec: Math.max(minEnd, nextEnd) };
+}
+

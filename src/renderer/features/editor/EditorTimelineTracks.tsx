@@ -1,8 +1,9 @@
 import { memo, useMemo, useRef, useState } from "react";
-import { Film, GripVertical, Music, Subtitles, Volume2 } from "lucide-react";
+import { Film, GripVertical, Music, Volume2 } from "lucide-react";
 import { SEAM_SFX_OPTIONS } from "@shared/bgm-cues";
-import type { Asset, EpisodeBgmCue } from "@shared/types/domain";
+import type { Asset, EpisodeBgmCue, ShotTimedCue } from "@shared/types/domain";
 import { hasActiveReframe, IMPACT_FX_OPTIONS } from "@shared/types/v24-cinematics";
+import { EditorSubtitleLane } from "./EditorSubtitleLane";
 import { computeTrimDragPatch, type SegmentLayout } from "./timeline-math";
 import { TimelineWaveformCanvas } from "./TimelineWaveformCanvas";
 import type { TimelineSegment } from "./useTimelinePlayback";
@@ -24,7 +25,7 @@ type ReorderDragState = {
 
 /**
  * Renders the 4 synchronized Editor timeline lanes (Video with edge trim & drag-reorder handles,
- * Dialogue + BGM with real FFmpeg peak waveforms, and Subtitles).
+ * Dialogue + BGM with real FFmpeg peak waveforms, and draggable timed Subtitles).
  */
 export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
   projectId: string;
@@ -32,6 +33,7 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
   layouts: SegmentLayout[];
   pxPerSec: number;
   activeVersionByShotId: Map<string, number | null>;
+  sourceMediaDurationByShotId?: Map<string, number | null>;
   speechMediaByShotId: Map<string, string | null>;
   activeIndex: number | null;
   bgmAsset: Asset | null;
@@ -41,6 +43,7 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
   selectedCueId: string | null;
   onSelectBgmCue?: (cueId: string) => void;
   onTrimShot?: (shotId: string, trimInSec: number, trimOutSec: number) => void;
+  onUpdateShotSubtitleCues?: (shotId: string, dialogueCues: ShotTimedCue[]) => void;
   onReorderShots?: (orderedShotIds: string[]) => void;
   onTrimDragActiveChange?: (label: string | null) => void;
 }) {
@@ -50,6 +53,7 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
     layouts,
     pxPerSec,
     activeVersionByShotId,
+    sourceMediaDurationByShotId,
     speechMediaByShotId,
     activeIndex,
     bgmAsset,
@@ -59,6 +63,7 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
     selectedCueId,
     onSelectBgmCue,
     onTrimShot,
+    onUpdateShotSubtitleCues,
     onReorderShots,
     onTrimDragActiveChange,
   } = props;
@@ -94,7 +99,8 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
     if (!st || !onTrimShot) return;
     e.stopPropagation();
     const deltaSec = (e.clientX - st.startX) / Math.max(12, pxPerSec);
-    const next = computeTrimDragPatch(st.origSeg, st.edge, deltaSec);
+    const sourceDur = sourceMediaDurationByShotId?.get(st.shotId) ?? null;
+    const next = computeTrimDragPatch(st.origSeg, st.edge, deltaSec, sourceDur);
     if (next.trimInSec !== st.lastIn || next.trimOutSec !== st.lastOut) {
       st.lastIn = next.trimInSec;
       st.lastOut = next.trimOutSec;
@@ -429,47 +435,13 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
       </div>
 
       {/* Subtitle Track */}
-      <div className="grid grid-cols-[64px_minmax(0,1fr)] items-center gap-2 h-7">
-        <span className="text-[11px] text-[var(--text-secondary)] flex items-center gap-1">
-          <Subtitles className="w-3 h-3 text-[var(--accent-amber-text)]" /> 字幕
-        </span>
-        <div className="flex items-center gap-1 h-full">
-          {segments.map(({ shot }, idx) => {
-            const needsReview =
-              shot.subtitleAlignmentStatus === "needs_review" &&
-              Boolean(shot.subtitle.trim() || shot.dialogue.trim());
-            return (
-              <div
-                key={shot.id}
-                data-testid={`timeline-subtitle-clip-${idx}`}
-                title={
-                  needsReview
-                    ? `${shot.subtitle || "无字幕"}（拆镜估算字幕·待核对对齐）`
-                    : shot.subtitle || "无字幕"
-                }
-                style={{ width: `${layouts[idx]!.width}px` }}
-                className={`h-full px-2 rounded-md flex items-center justify-between gap-1 overflow-hidden text-[10px] shrink-0 ${
-                  needsReview
-                    ? "bg-amber-500/15 border border-dashed border-amber-400 text-amber-200"
-                    : shot.subtitle
-                      ? "bg-[var(--track-subtitle-bg)] border border-[var(--accent-amber-border)] text-[var(--track-subtitle-text)]"
-                      : "bg-[var(--bg-inset)] border border-dashed border-[var(--border-subtle)] text-[var(--text-muted)]"
-                }`}
-              >
-                <span className="block truncate min-w-0">{shot.subtitle || "无字幕"}</span>
-                {needsReview && (
-                  <span
-                    data-testid={`subtitle-review-badge-${idx}`}
-                    className="px-1 rounded bg-amber-400/25 text-amber-200 text-[9px] font-semibold shrink-0"
-                  >
-                    待核对
-                  </span>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
+      <EditorSubtitleLane
+        segments={segments}
+        layouts={layouts}
+        pxPerSec={pxPerSec}
+        onUpdateShotSubtitleCues={onUpdateShotSubtitleCues}
+        onDragHintChange={onTrimDragActiveChange}
+      />
     </>
   );
 });

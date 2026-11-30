@@ -1,7 +1,7 @@
-import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
-import { existsSync, mkdirSync } from "node:fs";
+import { dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { resolveEffectiveSpeechTake, resolveShotTrimWindow } from "../../shared/media-selection";
+import { resolveShotTrimWindow } from "../../shared/media-selection";
 import {
   ColorGradePresetSchema,
   V24_IPC_CHANNELS,
@@ -10,12 +10,11 @@ import {
   type HardwareEncoderProbeResult,
   type ShotSplitRestoreSnapshot,
 } from "../../shared/types/v24-cinematics";
-import { detectSpeechActivityWindows } from "../media/audio-contract";
-import { probeMedia } from "../media/export-segment";
-import { probeFfmpegStatus, runMediaBinary } from "../media/ffmpeg-locator";
+import { probeFfmpegStatus } from "../media/ffmpeg-locator";
 import { exportStandardFinishingPack } from "../media/finishing-pack";
 import { probeHardwareEncoders } from "../media/hw-encoder";
-import { resolveConfinedMediaPath } from "../media/media-protocol";
+import { mapEpisodeSrtToShotCues, parseSrtCues } from "../media/srt-parser";
+import { alignSubtitleTextToSpeechWindows, detectShotLocalSpeechWindows } from "../media/subtitle-align";
 import type { ProjectStore } from "../storage/project-store";
 import {
   duplicateShotInDb,
@@ -23,51 +22,6 @@ import {
   splitShotAtTimeInDb,
   unsplitShotInDb,
 } from "../storage/shot-timeline-ops";
-
-async function detectShotLocalSpeechWindows(
-  projects: ProjectStore,
-  projectId: string,
-  shotId: string,
-): Promise<Array<{ start: number; end: number }> | undefined> {
-  try {
-    const ws = projects.openProject(projectId);
-    const shot = ws.shots.find((s) => s.id === shotId);
-    if (!shot) return undefined;
-    if ((shot.dialogueCues?.length ?? 0) > 0) return undefined;
-    if (!shot.dialogue.trim() && !shot.subtitle.trim()) return undefined;
-    const speech = resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take;
-    if (!speech) return undefined;
-    const speechAbs = resolveConfinedMediaPath(ws.dirPath, speech.mediaPath);
-    if (!speechAbs || !existsSync(speechAbs)) return undefined;
-    const ff = await probeFfmpegStatus();
-    if (!ff.available || !ff.ffmpegPath || !ff.ffprobePath) return undefined;
-    const probed = await probeMedia(speechAbs, ff.ffprobePath);
-    const rawDur = Number(probed.format?.duration ?? speech.durationSec ?? 0);
-    if (!Number.isFinite(rawDur) || rawDur <= 0.1) return undefined;
-    const rawWins = await detectSpeechActivityWindows({
-      audioPath: speechAbs,
-      totalDurationSec: rawDur,
-      ffmpegPath: ff.ffmpegPath,
-      run: (cmd, args) => runMediaBinary(cmd, args),
-    });
-    const offset = Math.max(0, shot.speechOffsetSec ?? 0);
-    const win = resolveShotTrimWindow(shot);
-    const endCap =
-      shot.speechTrimEndSec !== undefined &&
-      shot.speechTrimEndSec !== null &&
-      shot.speechTrimEndSec > offset
-        ? Math.min(shot.speechTrimEndSec, offset + win.effectiveDurationSec)
-        : offset + win.effectiveDurationSec;
-    return rawWins
-      .map((w) => ({
-        start: Number(Math.max(0, w.start - offset).toFixed(3)),
-        end: Number(Math.max(0, Math.min(endCap, w.end) - offset).toFixed(3)),
-      }))
-      .filter((w) => w.end - w.start > 0.04);
-  } catch {
-    return undefined;
-  }
-}
 
 export function registerV24CinematicsIpc(deps: {
   projects: ProjectStore;
@@ -147,6 +101,7 @@ export function registerV24CinematicsIpc(deps: {
           deps.projects,
           input.projectId,
           input.shotId,
+          { skipIfHasExplicitCues: true },
         );
         const res = deps.projects.withProjectDb(input.projectId, (db) =>
           splitShotAtTimeInDb(db, { ...input, speechActivityWindows }),
@@ -213,6 +168,118 @@ export function registerV24CinematicsIpc(deps: {
         return {
           ok: false,
           message: `复制镜头失败：${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    },
+  );
+
+  handle(
+    V24_IPC_CHANNELS.SHOT_AUTO_ALIGN_SUBTITLES,
+    async (input: { projectId: string; shotId: string }) => {
+      try {
+        const ws = deps.projects.openProject(input.projectId);
+        const shot = ws.shots.find((s) => s.id === input.shotId);
+        if (!shot) return { ok: false, message: "镜头不存在" };
+        const text = (shot.subtitle || shot.dialogue).trim();
+        if (!text) return { ok: false, message: "当前镜头暂无字幕或对白文本" };
+        const speechWins = await detectShotLocalSpeechWindows(
+          deps.projects,
+          input.projectId,
+          input.shotId,
+          { skipIfHasExplicitCues: false },
+        );
+        if (!speechWins || speechWins.length === 0) {
+          return { ok: false, message: "未检测到有效配音语音段（请先为本镜生成或导入配音）" };
+        }
+        const win = resolveShotTrimWindow(shot);
+        const cues = alignSubtitleTextToSpeechWindows({
+          text,
+          speechWindows: speechWins,
+          shotDurationSec: win.effectiveDurationSec,
+        });
+        if (cues.length === 0) {
+          return { ok: false, message: "配音语音段过短，未能生成有效字幕时间段" };
+        }
+        deps.projects.updateShot({
+          projectId: input.projectId,
+          shotId: input.shotId,
+          subtitle: text,
+          dialogueCues: cues,
+          subtitleAlignmentStatus: "aligned",
+        });
+        const first = cues[0]!;
+        const last = cues[cues.length - 1]!;
+        return {
+          ok: true,
+          workspace: deps.projects.openProject(input.projectId),
+          cues,
+          message: `已按配音波形对齐字幕时间（${first.startSec.toFixed(1)}s ~ ${last.endSec.toFixed(1)}s，共 ${cues.length} 段）`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          message: `按配音对齐字幕失败：${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    },
+  );
+
+  handle(
+    V24_IPC_CHANNELS.EPISODE_IMPORT_SRT_SUBTITLES,
+    async (input: { projectId: string; episodeId: string; srtFilePath?: string }) => {
+      try {
+        let srtPath = input.srtFilePath?.trim() ?? "";
+        if (!srtPath) {
+          const dialogOpts = {
+            title: "选择 SRT 字幕时间戳文件",
+            properties: ["openFile"] as Array<"openFile">,
+            filters: [{ name: "SRT 字幕文件", extensions: ["srt"] }],
+          };
+          const win = deps.getWindow();
+          const picked = win
+            ? await dialog.showOpenDialog(win, dialogOpts)
+            : await dialog.showOpenDialog(dialogOpts);
+          if (picked.canceled || !picked.filePaths[0]) {
+            return { ok: false, message: "已取消导入 SRT 字幕" };
+          }
+          srtPath = picked.filePaths[0];
+        }
+        if (!existsSync(srtPath)) {
+          return { ok: false, message: "指定的 SRT 文件不存在" };
+        }
+        const rawText = readFileSync(srtPath, "utf8");
+        const parsedCues = parseSrtCues(rawText);
+        if (parsedCues.length === 0) {
+          return { ok: false, message: "未能从 SRT 文件解析出有效字幕时间段" };
+        }
+        const ws = deps.projects.openProject(input.projectId);
+        const epShots = ws.shots
+          .filter((s) => s.episodeId === input.episodeId)
+          .sort((a, b) => a.orderIndex - b.orderIndex);
+        const mapped = mapEpisodeSrtToShotCues({ epShots, srtCues: parsedCues });
+        if (mapped.length === 0) {
+          return { ok: false, message: "SRT 时间段未与当前分集镜头重叠，请检查分集时长" };
+        }
+        for (const item of mapped) {
+          deps.projects.updateShot({
+            projectId: input.projectId,
+            shotId: item.shotId,
+            subtitle: item.subtitle,
+            dialogueCues: item.dialogueCues,
+            subtitleAlignmentStatus: "aligned",
+          });
+        }
+        return {
+          ok: true,
+          workspace: deps.projects.openProject(input.projectId),
+          matchedShotCount: mapped.length,
+          cueCount: parsedCues.length,
+          message: `已导入 SRT 时间戳：共 ${parsedCues.length} 条字幕，已精确对齐至 ${mapped.length} 个镜头`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          message: `导入 SRT 失败：${err instanceof Error ? err.message : String(err)}`,
         };
       }
     },

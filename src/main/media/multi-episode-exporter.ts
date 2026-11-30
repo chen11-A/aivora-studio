@@ -308,9 +308,10 @@ export async function runOrResumeMultiEpisodeExport(input: {
   }
 
   let mergedOutputPath: string | null = null;
+  let mergeErrorMsg: string | null = null;
   if (failedEpisodeIds.length === 0 && state.mergeAll && state.items.length >= 2) {
     const ff = await probeFfmpegStatus();
-    if (!ff.available || !ff.ffmpegPath) {
+    if (!ff.available || !ff.ffmpegPath || !ff.ffprobePath) {
       state.status = "partial_failed";
       state.updatedAt = new Date().toISOString();
       persistQueueState(input.projects, state);
@@ -328,44 +329,110 @@ export async function runOrResumeMultiEpisodeExport(input: {
     const stageMerged = path.join(input.outputDir, `.merged-${queueId}.mp4`);
     const finalMerged = path.join(input.outputDir, `合集成片_${queueId.slice(-6)}.mp4`);
     try {
-      const lines = state.items.map((it) => `file '${it.outputPath!.replaceAll("'", "'\\''")}'`).join("\n") + "\n";
-      writeFileSync(listFile, lines, "utf8");
-      await runMediaBinary(ff.ffmpegPath, [
-        ...BASE_FFMPEG,
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-        listFile,
-        "-c",
-        "copy",
-        "-movflags",
-        "+faststart",
-        stageMerged,
-      ]);
+      let canStreamCopy = true;
+      let refSig: string | null = null;
+      let refW = 1920;
+      let refH = 1080;
+      for (const it of state.items) {
+        const probeOut = (
+          await runMediaBinary(ff.ffprobePath, [
+            "-v", "error", "-show_streams", "-show_format", "-of", "json", it.outputPath!,
+          ])
+        ).stdout;
+        const info = JSON.parse(probeOut) as {
+          streams?: Array<{
+            codec_type?: string;
+            codec_name?: string;
+            width?: number;
+            height?: number;
+            pix_fmt?: string;
+            r_frame_rate?: string;
+            sample_rate?: string;
+            channels?: number;
+            duration?: string;
+          }>;
+        };
+        const vs = info.streams?.find((s) => s.codec_type === "video");
+        const as = info.streams?.find((s) => s.codec_type === "audio");
+        if (!vs || !as) {
+          canStreamCopy = false;
+          break;
+        }
+        const sig = `${vs.codec_name}|${vs.width}x${vs.height}|${vs.pix_fmt}|${vs.r_frame_rate}|${as.codec_name}|${as.sample_rate}|${as.channels}`;
+        if (!refSig) {
+          refSig = sig;
+          refW = vs.width ?? 1920;
+          refH = vs.height ?? 1080;
+        } else if (sig !== refSig) {
+          canStreamCopy = false;
+        }
+        const vDur = Number(vs.duration ?? 0);
+        const aDur = Number(as.duration ?? 0);
+        if (vDur > 0 && aDur > 0 && Math.abs(vDur - aDur) > 0.08) {
+          canStreamCopy = false;
+        }
+      }
+
+      if (canStreamCopy) {
+        const lines = state.items.map((it) => `file '${it.outputPath!.replaceAll("'", "'\\''")}'`).join("\n") + "\n";
+        writeFileSync(listFile, lines, "utf8");
+        await runMediaBinary(ff.ffmpegPath, [
+          ...BASE_FFMPEG,
+          "-f", "concat", "-safe", "0", "-i", listFile,
+          "-c", "copy", "-movflags", "+faststart", stageMerged,
+        ]);
+      } else {
+        // Normalize heterogeneous/drifted episodes via filter_complex concat so mixed GPU/CPU or AAC padding never glitches
+        const concatArgs: string[] = [...BASE_FFMPEG];
+        const filterSteps: string[] = [];
+        const concatLabels: string[] = [];
+        for (let idx = 0; idx < state.items.length; idx += 1) {
+          concatArgs.push("-i", state.items[idx]!.outputPath!);
+          filterSteps.push(
+            `[${idx}:v:0]scale=${refW}:${refH}:force_original_aspect_ratio=decrease,pad=${refW}:${refH}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p,setsar=1[mv${idx}]`,
+          );
+          filterSteps.push(
+            `[${idx}:a:0]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo[ma${idx}]`,
+          );
+          concatLabels.push(`[mv${idx}][ma${idx}]`);
+        }
+        filterSteps.push(`${concatLabels.join("")}concat=n=${state.items.length}:v=1:a=1[vout][aout]`);
+        concatArgs.push(
+          "-filter_complex", filterSteps.join(";"),
+          "-map", "[vout]", "-map", "[aout]",
+          "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p",
+          "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+          "-movflags", "+faststart", stageMerged,
+        );
+        await runMediaBinary(ff.ffmpegPath, concatArgs);
+      }
+
       const pub = await publishFileExclusively(stageMerged, finalMerged);
       mergedOutputPath = pub.outputPath;
       state.mergedOutputPath = mergedOutputPath;
+    } catch (err) {
+      mergeErrorMsg = err instanceof Error ? err.message : String(err);
     } finally {
       try { rmSync(listFile, { force: true }); } catch { /* ignore */ }
       try { rmSync(stageMerged, { force: true }); } catch { /* ignore */ }
     }
   }
 
-  state.status = failedEpisodeIds.length === 0 ? "completed" : "partial_failed";
+  const ok = failedEpisodeIds.length === 0 && !mergeErrorMsg;
+  state.status = ok ? "completed" : "partial_failed";
   state.updatedAt = new Date().toISOString();
   persistQueueState(input.projects, state);
 
   return {
-    ok: failedEpisodeIds.length === 0,
+    ok,
     queue: state,
     rerenderedCount,
     skippedVerifiedCount,
     failedEpisodeIds,
     mergedOutputPath,
-    message:
-      failedEpisodeIds.length === 0
+    message: mergeErrorMsg
+      ? `分集已全部导出，但多集合片失败：${mergeErrorMsg}`
+      : failedEpisodeIds.length === 0
         ? `多集导出完成：本次新渲染 ${rerenderedCount} 集，复用已校验成片 ${skippedVerifiedCount} 集${mergedOutputPath ? "，并已按序合片" : ""}。`
         : `多集导出部分失败：新渲染 ${rerenderedCount} 集，复用已校验 ${skippedVerifiedCount} 集，失败 ${failedEpisodeIds.length} 集（修复后可直接续跑，不重渲已通过分集）。`,
   };

@@ -138,11 +138,14 @@ export async function mixEpisodeSoundscapeLayer(input: {
     const shot = input.epShots[i]!;
     const win = input.shotWindows[i];
     if (!win || !shot.actionSfxCues || shot.actionSfxCues.length === 0) continue;
-    const maxOffset = Math.max(0.1, win.endSec - win.startSec - 0.1);
+    const shotDur = Math.max(0.1, win.endSec - win.startSec);
     for (const cue of shot.actionSfxCues) {
+      if (!Number.isFinite(cue.offsetSec) || cue.offsetSec < 0 || cue.offsetSec >= shotDur - 0.05) {
+        continue;
+      }
       actionEvents.push({
         kind: cue.kind,
-        atSec: Number((win.startSec + Math.min(maxOffset, Math.max(0, cue.offsetSec))).toFixed(3)),
+        atSec: Number((win.startSec + cue.offsetSec).toFixed(3)),
         volumeDb: Math.max(-30, Math.min(0, cue.volumeDb ?? -10)),
       });
     }

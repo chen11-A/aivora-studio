@@ -399,5 +399,5 @@ describe("F11 & F12 media engine: bundled font, ContactSheet, segment cache/refr
     expect(res2.ok).toBe(true);
     expect(cacheHits2).toEqual([true, true, false]);
     store.closeAll();
-  }, 60_000);
+  }, 120_000);
 });

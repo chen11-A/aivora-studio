@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { Copy, Maximize2, Redo2, Scissors, Undo2, ZoomIn, ZoomOut } from "lucide-react";
 import { resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "@shared/media-selection";
-import type { Asset, EpisodeBgmCue, Shot, Take } from "@shared/types/domain";
+import type { Asset, EpisodeBgmCue, Shot, ShotTimedCue, Take } from "@shared/types/domain";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { EditorTimelineTracks } from "./EditorTimelineTracks";
@@ -38,6 +38,7 @@ export function EditorTimeline(props: {
   selectedCueId?: string | null;
   onSelectBgmCue?: (cueId: string) => void;
   onTrimShot?: (shotId: string, trimInSec: number, trimOutSec: number) => void;
+  onUpdateShotSubtitleCues?: (shotId: string, dialogueCues: ShotTimedCue[]) => void;
   onReorderShots?: (orderedShotIds: string[]) => void;
   onSplitCurrentShot?: () => void;
   onDuplicateCurrentShot?: () => void;
@@ -61,6 +62,7 @@ export function EditorTimeline(props: {
     selectedCueId = null,
     onSelectBgmCue,
     onTrimShot,
+    onUpdateShotSubtitleCues,
     onReorderShots,
     onSplitCurrentShot,
     onDuplicateCurrentShot,
@@ -92,13 +94,15 @@ export function EditorTimeline(props: {
 
   const workspaceAssets = useStudioStore((s) => s.workspace?.assets ?? []);
 
-  const activeVersionByShotId = useMemo(() => {
-    const map = new Map<string, number | null>();
+  const { activeVersionByShotId, sourceMediaDurationByShotId } = useMemo(() => {
+    const versionMap = new Map<string, number | null>();
+    const durMap = new Map<string, number | null>();
     for (const seg of segments) {
       const tk = resolvePreviewVisualTake(seg.shot, takes);
-      map.set(seg.shot.id, tk ? tk.versionNumber : null);
+      versionMap.set(seg.shot.id, tk ? tk.versionNumber : null);
+      durMap.set(seg.shot.id, tk?.durationSec ?? null);
     }
-    return map;
+    return { activeVersionByShotId: versionMap, sourceMediaDurationByShotId: durMap };
   }, [segments, takes]);
 
   const speechMediaByShotId = useMemo(() => {
@@ -305,6 +309,7 @@ export function EditorTimeline(props: {
             layouts={layouts}
             pxPerSec={pxPerSec}
             activeVersionByShotId={activeVersionByShotId}
+            sourceMediaDurationByShotId={sourceMediaDurationByShotId}
             speechMediaByShotId={speechMediaByShotId}
             activeIndex={activeIndex}
             bgmAsset={bgmAsset}
@@ -314,6 +319,7 @@ export function EditorTimeline(props: {
             selectedCueId={selectedCueId}
             onSelectBgmCue={onSelectBgmCue}
             onTrimShot={onTrimShot}
+            onUpdateShotSubtitleCues={onUpdateShotSubtitleCues}
             onReorderShots={onReorderShots}
             onTrimDragActiveChange={setTrimHint}
           />

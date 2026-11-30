@@ -200,7 +200,7 @@ export class LocalMcpServer {
         result: {
           protocolVersion: "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "aivora-studio-local-mcp", version: "2.4.1" },
+          serverInfo: { name: "aivora-studio-local-mcp", version: "2.5.0" },
         },
       });
       return;

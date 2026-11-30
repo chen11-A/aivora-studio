@@ -22,7 +22,7 @@ import { buildAudioNormalizationFilter } from "./audio-normalize";
 import { mixEpisodeBgmAndSeamSfx, resolveIntentionalSilenceIntervals } from "./bgm-sfx-composer";
 import { runEpisodeContentAndSubtitleQc, type ContentQcReport } from "./content-qc";
 import { beginDeliveryPublishJournal, hasEpisodeReviewSignOff, markDeliveryAborted, markDeliveryPublished, sha256FileHex } from "./delivery-journal";
-import { buildFinalizedEpisodeTimelinePlan, shiftIntervalsByShotReductions } from "./episode-timeline-plan";
+import { buildFinalizedEpisodeTimelinePlan, buildShotDialogueDuckIntervals, buildShotSubtitleCues, shiftIntervalsByShotReductions } from "./episode-timeline-plan";
 import { buildExportTempPrefix, markExportScratchDirOwner, unregisterActiveExportScratchDir } from "./export-guard";
 import { buildFailedQcReport, buildSkippedQcReport, resolveExportResultMessage, runPostExportQc, type ShotTimelineWindow } from "./export-qc";
 import { AUDIO_ENC, BASE_FFMPEG, probeMedia, renderShotSegment } from "./export-segment";
@@ -193,7 +193,7 @@ export async function exportEpisodeToMp4(params: {
     const segmentDurations: number[] = [];
     const shotWindows: ShotTimelineWindow[] = [];
     const cues: Array<{ shotId: string; start: number; end: number; speaker: string; text: string }> = [];
-    const dialogueIntervals: Array<{ start: number; end: number }> = [];
+    const dialogueIntervals: Array<{ shotId?: string; start: number; end: number }> = [];
     const taggedFreezeIntervals: Array<{ shotId: string; start: number; end: number }> = [];
 
     for (let i = 0; i < plan.shots.length; i++) {
@@ -230,21 +230,10 @@ export async function exportEpisodeToMp4(params: {
           end: planned.rawEndSec,
         });
       }
-      if (planned.shot.subtitle.trim()) {
-        cues.push({
-          shotId: planned.shot.id,
-          start: planned.rawStartSec,
-          end: planned.rawEndSec,
-          speaker: planned.shot.speaker || "",
-          text: planned.shot.subtitle.trim(),
-        });
-      }
-      if (planned.spokenDurationSec !== null && planned.spokenDurationSec > 0.05) {
-        dialogueIntervals.push({
-          start: planned.rawStartSec,
-          end: Number((planned.rawStartSec + planned.spokenDurationSec).toFixed(3)),
-        });
-      }
+      cues.push(...buildShotSubtitleCues(planned.shot, planned.rawStartSec, planned.rawEndSec));
+      dialogueIntervals.push(
+        ...buildShotDialogueDuckIntervals(planned.shot, planned.rawStartSec, planned.rawEndSec, planned.spokenDurationSec),
+      );
       const pct = 10 + Math.round(((i + 1) / plan.shots.length) * 45);
       emit(pct, "合成镜头", `已完成 ${i + 1}/${plan.shots.length} 镜：${planned.shot.title}`);
     }

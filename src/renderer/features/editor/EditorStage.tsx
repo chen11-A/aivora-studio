@@ -18,6 +18,7 @@ import { ShotOverlayControls } from "./ShotOverlayControls";
 import { EditorSubtitlePreviewBar, ShotOverlayPreview } from "./ShotOverlayPreview";
 import { ShotSeamControls } from "./ShotSeamControls";
 import { ShotSubtitleReviewBanner } from "./ShotSubtitleReviewBanner";
+import { ShotSubtitleTimingControls } from "./ShotSubtitleTimingControls";
 import { SoundscapeControls } from "./SoundscapeControls";
 import { SubtitleStylePicker } from "./SubtitleStylePicker";
 import { computeLiveTransitionState } from "./timeline-math";
@@ -150,14 +151,16 @@ export function EditorStage() {
 
   const markTrimIn = () => {
     if (!currentShot || !currentTrim) return;
+    const minSpan = Math.max(0.5, Number((0.5 * currentTrim.playbackRate).toFixed(2)));
     const t = Number(Math.max(0, playback.sourceVideoTimeSec).toFixed(1));
-    const nextOut = currentTrim.trimOutSec > t + 0.5 ? currentTrim.trimOutSec : Number((t + 1).toFixed(1));
+    const nextOut = currentTrim.trimOutSec > t + minSpan ? currentTrim.trimOutSec : Number((t + Math.max(1, minSpan)).toFixed(1));
     editShot({ shotId: currentShot.id, trimInSec: t, trimOutSec: nextOut });
     setTrimPulseSeq((n) => n + 1);
   };
   const markTrimOut = () => {
     if (!currentShot || !currentTrim) return;
-    const t = Number(Math.max(currentTrim.trimInSec + 0.5, playback.sourceVideoTimeSec).toFixed(1));
+    const minSpan = Math.max(0.5, Number((0.5 * currentTrim.playbackRate).toFixed(2)));
+    const t = Number(Math.max(currentTrim.trimInSec + minSpan, playback.sourceVideoTimeSec).toFixed(1));
     editShot({ shotId: currentShot.id, trimInSec: currentTrim.trimInSec, trimOutSec: t });
     setTrimPulseSeq((n) => n + 1);
   };
@@ -442,28 +445,15 @@ export function EditorStage() {
             )}
 
             <SubtitleStylePicker value={workspace.project.subtitleStyle} onChange={(subtitleStyle) => void updateProjectSettings({ subtitleStyle })} />
-
-            {currentShot && (
-              <ShotOverlayControls shot={currentShot} onChange={(overlayCard) => editShot({ shotId: currentShot.id, overlayCard })} />
+            {currentShot && currentTrim && (
+              <ShotSubtitleTimingControls projectId={workspace.project.id} episodeId={effectiveEpId} shot={currentShot} shotDurationSec={currentTrim.effectiveDurationSec} hasSpeechTake={Boolean(currentSpeech)} onUpdateCues={(dialogueCues) => editShot({ shotId: currentShot.id, dialogueCues, subtitleAlignmentStatus: "aligned" })} />
             )}
 
-            <SoundscapeControls
-              projectId={workspace.project.id} episodeId={effectiveEpId}
-              ambiencePreset={activeEpisode?.ambiencePreset ?? "none"}
-              ambienceVolumeDb={activeEpisode?.ambienceVolumeDb ?? -26}
-              currentShot={currentShot} currentOffsetSec={playback.offsetInShotSec}
-              onUpdateShotActionSfx={(shotId, actionSfxCues) => editShot({ shotId, actionSfxCues })}
-            />
+            {currentShot && <ShotOverlayControls shot={currentShot} onChange={(overlayCard) => editShot({ shotId: currentShot.id, overlayCard })} />}
 
-            <BgmTrackControls
-              projectId={workspace.project.id} episodeId={effectiveEpId} projectName={workspace.project.name} stylePreset={workspace.project.stylePreset}
-              episodeTitle={activeEpisode?.title ?? "第 1 集"} shotCount={epShots.length} activeShotIndex={playback.activeSegment?.index ?? 0}
-              bgmCues={effectiveBgmCues} selectedCueId={selectedCueId} onSelectCue={setSelectedCueId}
-              bgmAsset={bgmAsset} musicAssets={musicAssets}
-              bgmCandidates={musicAssets.filter((a) => a.id !== workspace.project.bgmAssetId && !effectiveBgmCues.some((c) => c.assetId === a.id))}
-              bgmVolumeDb={workspace.project.bgmVolumeDb} onImportBgm={(fp) => void importProjectBgm(fp)}
-              onClearBgm={() => void clearProjectBgm()} onVolumeChange={(db) => void updateProjectSettings({ bgmVolumeDb: db })}
-            />
+            <SoundscapeControls projectId={workspace.project.id} episodeId={effectiveEpId} ambiencePreset={activeEpisode?.ambiencePreset ?? "none"} ambienceVolumeDb={activeEpisode?.ambienceVolumeDb ?? -26} currentShot={currentShot} currentOffsetSec={playback.offsetInShotSec} onUpdateShotActionSfx={(shotId, actionSfxCues) => editShot({ shotId, actionSfxCues })} />
+
+            <BgmTrackControls projectId={workspace.project.id} episodeId={effectiveEpId} projectName={workspace.project.name} stylePreset={workspace.project.stylePreset} episodeTitle={activeEpisode?.title ?? "第 1 集"} shotCount={epShots.length} activeShotIndex={playback.activeSegment?.index ?? 0} bgmCues={effectiveBgmCues} selectedCueId={selectedCueId} onSelectCue={setSelectedCueId} bgmAsset={bgmAsset} musicAssets={musicAssets} bgmCandidates={musicAssets.filter((a) => a.id !== workspace.project.bgmAssetId && !effectiveBgmCues.some((c) => c.assetId === a.id))} bgmVolumeDb={workspace.project.bgmVolumeDb} onImportBgm={(fp) => void importProjectBgm(fp)} onClearBgm={() => void clearProjectBgm()} onVolumeChange={(db) => void updateProjectSettings({ bgmVolumeDb: db })} />
 
             <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] cursor-pointer">
               <input type="checkbox" checked={workspace.project.loudnessNormalize} onChange={(e) => void updateProjectSettings({ loudnessNormalize: e.target.checked })} className="mt-0.5 accent-[#10b981]" />
@@ -484,6 +474,7 @@ export function EditorStage() {
         bgmCues={effectiveBgmCues} musicAssets={musicAssets} selectedCueId={selectedCueId}
         onSelectBgmCue={setSelectedCueId} onSeekTime={playback.seekToTime} onScrubStart={playback.pause}
         onTrimShot={(shotId, trimInSec, trimOutSec) => { editShot({ shotId, trimInSec, trimOutSec }); setTrimPulseSeq((n) => n + 1); }}
+        onUpdateShotSubtitleCues={(shotId, dialogueCues) => editShot({ shotId, dialogueCues, subtitleAlignmentStatus: "aligned" })}
         onReorderShots={(ids) => void handleReorderShots(ids)}
         onSplitCurrentShot={() => void handleSplitCurrentShot()}
         onDuplicateCurrentShot={() => void handleDuplicateCurrentShot()}

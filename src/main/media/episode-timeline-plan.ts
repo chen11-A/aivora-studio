@@ -71,6 +71,71 @@ export function shiftIntervalsByShotReductions(
 }
 
 /**
+ * Builds shot subtitle cues in episode raw timeline coordinates.
+ * Honors explicit `shot.dialogueCues` (skipping cues past `rawEndSec` instead of cramming
+ * them into a 50ms flash) and falls back to the shot's full `[rawStartSec, rawEndSec]` window.
+ */
+export function buildShotSubtitleCues(
+  shot: Shot,
+  rawStartSec: number,
+  rawEndSec: number,
+): Array<{ shotId: string; start: number; end: number; speaker: string; text: string }> {
+  const shotDur = Math.max(0.05, rawEndSec - rawStartSec);
+  const timedCues = (shot.dialogueCues ?? []).filter(
+    (c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02,
+  );
+  if (timedCues.length > 0) {
+    const out: Array<{ shotId: string; start: number; end: number; speaker: string; text: string }> = [];
+    for (const cue of timedCues) {
+      if (cue.startSec >= shotDur - 0.04 || cue.endSec <= 0.04) continue;
+      const cueStart = Number(Math.max(rawStartSec, rawStartSec + cue.startSec).toFixed(3));
+      const cueEnd = Number(Math.min(rawEndSec, rawStartSec + cue.endSec).toFixed(3));
+      if (cueEnd - cueStart < 0.05) continue;
+      out.push({
+        shotId: shot.id,
+        start: cueStart,
+        end: cueEnd,
+        speaker: shot.speaker || "",
+        text: cue.text.trim(),
+      });
+    }
+    return out;
+  }
+  if (!shot.subtitle.trim()) return [];
+  return [
+    {
+      shotId: shot.id,
+      start: rawStartSec,
+      end: rawEndSec,
+      speaker: shot.speaker || "",
+      text: shot.subtitle.trim(),
+    },
+  ];
+}
+
+export function buildShotDialogueDuckIntervals(
+  shot: Shot,
+  rawStartSec: number,
+  rawEndSec: number,
+  spokenDurationSec: number | null,
+): Array<{ shotId: string; start: number; end: number }> {
+  const timed = buildShotSubtitleCues(shot, rawStartSec, rawEndSec);
+  if ((shot.dialogueCues?.length ?? 0) > 0 && timed.length > 0) {
+    return timed.map((c) => ({ shotId: shot.id, start: c.start, end: c.end }));
+  }
+  if (spokenDurationSec !== null && spokenDurationSec > 0.05) {
+    return [
+      {
+        shotId: shot.id,
+        start: rawStartSec,
+        end: Number(Math.min(rawEndSec, rawStartSec + spokenDurationSec).toFixed(3)),
+      },
+    ];
+  }
+  return [];
+}
+
+/**
  * Single shared finalized timeline planner consumed by BOTH formal MP4 export (`export-pipeline.ts`)
  * and Standard Finishing Pack export (`finishing-pack.ts`).
  *
@@ -96,7 +161,7 @@ export async function buildFinalizedEpisodeTimelinePlan(params: {
   const shots: PlannedEpisodeShot[] = [];
   const shotWindows: ShotTimelineWindow[] = [];
   const cues: Array<{ shotId: string; start: number; end: number; speaker: string; text: string }> = [];
-  const dialogueIntervals: Array<{ start: number; end: number }> = [];
+  const dialogueIntervals: Array<{ shotId?: string; start: number; end: number }> = [];
   const taggedFreezeIntervals: Array<{ shotId: string; start: number; end: number }> = [];
 
   let rawCursorSec = 0;
@@ -151,36 +216,10 @@ export async function buildFinalizedEpisodeTimelinePlan(params: {
         end: rawEndSec,
       });
     }
-    const timedCues = (shot.dialogueCues ?? []).filter(
-      (c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02,
+    cues.push(...buildShotSubtitleCues(shot, rawStartSec, rawEndSec));
+    dialogueIntervals.push(
+      ...buildShotDialogueDuckIntervals(shot, rawStartSec, rawEndSec, timing.spokenDurationSec),
     );
-    if (timedCues.length > 0) {
-      for (const cue of timedCues) {
-        const cueStart = Number(Math.max(rawStartSec, Math.min(rawEndSec - 0.05, rawStartSec + cue.startSec)).toFixed(3));
-        const cueEnd = Number(Math.max(cueStart + 0.05, Math.min(rawEndSec, rawStartSec + cue.endSec)).toFixed(3));
-        cues.push({
-          shotId: shot.id,
-          start: cueStart,
-          end: cueEnd,
-          speaker: shot.speaker || "",
-          text: cue.text.trim(),
-        });
-      }
-    } else if (shot.subtitle.trim()) {
-      cues.push({
-        shotId: shot.id,
-        start: rawStartSec,
-        end: rawEndSec,
-        speaker: shot.speaker || "",
-        text: shot.subtitle.trim(),
-      });
-    }
-    if (timing.spokenDurationSec !== null && timing.spokenDurationSec > 0.05) {
-      dialogueIntervals.push({
-        start: rawStartSec,
-        end: Number((rawStartSec + timing.spokenDurationSec).toFixed(3)),
-      });
-    }
     rawCursorSec = Number((rawCursorSec + effDur).toFixed(3));
   }
 

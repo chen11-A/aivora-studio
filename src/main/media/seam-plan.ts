@@ -42,7 +42,7 @@ export function hasEpisodeAudioSeamOverrides(shots: ReadonlyArray<Shot>): boolea
 export function realignTimelineAfterTransitions(input: {
   shotWindows: ShotTimelineWindow[];
   cues: Array<{ shotId: string; start: number; end: number; speaker: string; text: string }>;
-  dialogueIntervals: Array<{ start: number; end: number }>;
+  dialogueIntervals: Array<{ shotId?: string; start: number; end: number }>;
   perSeamReductionSec: ReadonlyArray<number>;
 }): void {
   const { shotWindows, cues, dialogueIntervals, perSeamReductionSec } = input;
@@ -87,12 +87,15 @@ export function realignTimelineAfterTransitions(input: {
   }
 
   for (const dlg of dialogueIntervals) {
-    // Match dialogue interval to its original shot start
     let shift = 0;
-    for (const info of shiftByShotId.values()) {
-      if (Math.abs(info.oldStart - dlg.start) < 0.02) {
-        shift = info.shift;
-        break;
+    if (dlg.shotId && shiftByShotId.has(dlg.shotId)) {
+      shift = shiftByShotId.get(dlg.shotId)!.shift;
+    } else {
+      for (const info of shiftByShotId.values()) {
+        if (Math.abs(info.oldStart - dlg.start) < 0.02) {
+          shift = info.shift;
+          break;
+        }
       }
     }
     if (shift > 0) {

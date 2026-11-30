@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { resolveShotTrimWindow } from "../../shared/media-selection";
+import { reconcileShotTimingOnUpdate } from "../../shared/shot-timing-reconcile";
 import {
   UpdateShotInputSchema,
   type Shot,
+  type ShotTimedCue,
   type TakeKind,
   type UpdateShotInput,
 } from "../../shared/types/domain";
@@ -290,7 +293,25 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
         : null
       : ((row.reframe_json as string | null) ?? null);
 
-  const nextSpeechOffsetSec =
+  const prevWin = resolveShotTrimWindow({
+    durationSec: Number(row.duration_sec ?? 3),
+    trimInSec: Number(row.trim_in_sec ?? 0),
+    trimOutSec: Number(row.trim_out_sec ?? 0),
+    playbackRate: Number(row.playback_rate ?? 1),
+    freezeTailSec: Number(row.freeze_tail_sec ?? 0),
+  });
+  const nextWin = resolveShotTrimWindow({
+    durationSec: nextDuration,
+    trimInSec: nextTrimIn,
+    trimOutSec: effectiveTrimOut,
+    playbackRate: nextPlaybackRate,
+    freezeTailSec: nextFreezeTailSec,
+  });
+  const parseJson = <T,>(raw: unknown, fb: T): T => {
+    if (!raw || typeof raw !== "string") return fb;
+    try { return JSON.parse(raw) as T; } catch { return fb; }
+  };
+  let nextSpeechOffsetSec =
     input.speechOffsetSec !== undefined
       ? Number(Math.max(0, input.speechOffsetSec).toFixed(3))
       : Number(row.speech_offset_sec ?? 0);
@@ -307,7 +328,7 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
   const subtitleEdited =
     (input.subtitle !== undefined && input.subtitle !== String(row.subtitle ?? "")) ||
     (input.dialogue !== undefined && input.dialogue !== String(row.dialogue ?? ""));
-  const nextDialogueCuesJson =
+  let nextDialogueCuesJson =
     input.dialogueCues !== undefined
       ? input.dialogueCues.length > 0
         ? JSON.stringify(input.dialogueCues)
@@ -315,7 +336,7 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
       : subtitleEdited
         ? null
         : ((row.dialogue_cues_json as string | null) ?? null);
-  const nextSubtitleAlignStatus =
+  let nextSubtitleAlignStatus: "aligned" | "needs_review" =
     input.subtitleAlignmentStatus !== undefined
       ? input.subtitleAlignmentStatus
       : subtitleEdited || input.dialogueCues !== undefined
@@ -323,6 +344,39 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
         : String(row.subtitle_alignment_status ?? "aligned") === "needs_review"
           ? "needs_review"
           : "aligned";
+  let finalActionSfxJson = nextActionSfxJson;
+  let finalOverlayCardJson = nextOverlayCardJson;
+
+  const timingChanged =
+    Math.abs(nextWin.trimInSec - prevWin.trimInSec) >= 0.01 ||
+    Math.abs(nextWin.effectiveDurationSec - prevWin.effectiveDurationSec) >= 0.01 ||
+    Math.abs(nextWin.playbackRate - prevWin.playbackRate) >= 0.01;
+  if (timingChanged) {
+    const rec = reconcileShotTimingOnUpdate({
+      prevWin,
+      nextWin,
+      attachments: {
+        speechOffsetSec: nextSpeechOffsetSec,
+        speechTrimEndSec: nextSpeechTrimEndSec,
+        dialogueCues: parseJson<ShotTimedCue[]>(nextDialogueCuesJson, []),
+        subtitleAlignmentStatus: nextSubtitleAlignStatus,
+        actionSfxCues: parseJson(finalActionSfxJson, []),
+        overlayCard: parseJson(finalOverlayCardJson, null),
+      },
+      explicitOverrides: {
+        speechOffsetSec: input.speechOffsetSec !== undefined,
+        dialogueCues: input.dialogueCues !== undefined,
+        subtitleAlignmentStatus: input.subtitleAlignmentStatus !== undefined,
+        actionSfxCues: input.actionSfxCues !== undefined,
+        overlayCard: input.overlayCard !== undefined,
+      },
+    });
+    nextSpeechOffsetSec = rec.speechOffsetSec;
+    nextDialogueCuesJson = rec.dialogueCues.length > 0 ? JSON.stringify(rec.dialogueCues) : null;
+    nextSubtitleAlignStatus = rec.subtitleAlignmentStatus;
+    finalActionSfxJson = JSON.stringify(rec.actionSfxCues);
+    finalOverlayCardJson = rec.overlayCard ? JSON.stringify(rec.overlayCard) : null;
+  }
 
   db.transaction(() => {
     db.run(
@@ -338,58 +392,21 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
        character_asset_ids_json = ?, prop_asset_ids_json = ?, required_ref_asset_ids_json = ?,
        selected_image_take_id = ?, selected_video_take_id = ?, selected_speech_take_id = ?, updated_at = ?
        WHERE id = ?`,
-      input.title ?? String(row.title),
-      input.scale ?? String(row.scale),
-      input.cameraMove ?? String(row.camera_move),
-      nextDuration,
-      nextTrimIn,
-      effectiveTrimOut,
-      nextSpeechOffsetSec,
-      nextSpeechTrimEndSec,
-      input.visualPrompt ?? String(row.visual_prompt ?? ""),
-      input.negativePrompt ?? String(row.negative_prompt ?? ""),
-      nextDialogue,
-      nextSpeaker,
-      nextSpeakerAssetId,
-      nextSpeakerStatus,
-      nextSubtitle,
-      nextDialogueCuesJson,
-      nextSubtitleAlignStatus,
-      nextSourceSpanJson,
-      nextKeyBeat,
-      nextKeyBeatReason,
-      nextVideoPlanMode,
-      nextVideoGenMode,
-      nextEndFramePath,
-      nextRefVideoPath,
-      nextNativeAudio,
-      nextSeamType,
-      nextSeamSec,
-      nextAudioJcut,
-      nextSeamSfxType,
-      nextSeamSfxVol,
-      nextActionSfxJson,
-      nextOverlayCardJson,
-      nextPlaybackRate,
-      nextFreezeTailSec,
-      nextImpactFx,
-      nextColorGrade,
-      nextReframeJson,
-      nextPerfSheetJson,
-      nextCharIdsJson,
-      nextPropIdsJson,
-      nextReqRefIdsJson,
-      input.selectedImageTakeId !== undefined
-        ? input.selectedImageTakeId
-        : (row.selected_image_take_id as string | null),
-      input.selectedVideoTakeId !== undefined
-        ? input.selectedVideoTakeId
-        : (row.selected_video_take_id as string | null),
-      input.selectedSpeechTakeId !== undefined
-        ? input.selectedSpeechTakeId
-        : (row.selected_speech_take_id as string | null),
-      now,
-      input.shotId,
+      input.title ?? String(row.title), input.scale ?? String(row.scale), input.cameraMove ?? String(row.camera_move),
+      nextDuration, nextTrimIn, effectiveTrimOut, nextSpeechOffsetSec, nextSpeechTrimEndSec,
+      input.visualPrompt ?? String(row.visual_prompt ?? ""), input.negativePrompt ?? String(row.negative_prompt ?? ""),
+      nextDialogue, nextSpeaker, nextSpeakerAssetId, nextSpeakerStatus,
+      nextSubtitle, nextDialogueCuesJson, nextSubtitleAlignStatus, nextSourceSpanJson,
+      nextKeyBeat, nextKeyBeatReason, nextVideoPlanMode, nextVideoGenMode,
+      nextEndFramePath, nextRefVideoPath, nextNativeAudio,
+      nextSeamType, nextSeamSec, nextAudioJcut, nextSeamSfxType, nextSeamSfxVol,
+      finalActionSfxJson, finalOverlayCardJson, nextPlaybackRate, nextFreezeTailSec,
+      nextImpactFx, nextColorGrade, nextReframeJson, nextPerfSheetJson,
+      nextCharIdsJson, nextPropIdsJson, nextReqRefIdsJson,
+      input.selectedImageTakeId !== undefined ? input.selectedImageTakeId : (row.selected_image_take_id as string | null),
+      input.selectedVideoTakeId !== undefined ? input.selectedVideoTakeId : (row.selected_video_take_id as string | null),
+      input.selectedSpeechTakeId !== undefined ? input.selectedSpeechTakeId : (row.selected_speech_take_id as string | null),
+      now, input.shotId,
     );
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });

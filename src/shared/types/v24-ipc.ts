@@ -74,6 +74,8 @@ export const V24_IPC_CHANNELS = {
   SHOT_SPLIT: "aivora:v24:shot-split",
   SHOT_UNSPLIT: "aivora:v24:shot-unsplit",
   SHOT_DUPLICATE: "aivora:v24:shot-duplicate",
+  SHOT_AUTO_ALIGN_SUBTITLES: "aivora:v25:shot-auto-align-subtitles",
+  EPISODE_IMPORT_SRT_SUBTITLES: "aivora:v25:episode-import-srt-subtitles",
   MEDIA_PROBE_HW_ENCODER: "aivora:v24:probe-hw-encoder",
   MEDIA_EXPORT_FINISHING_PACK: "aivora:v24:export-finishing-pack",
 } as const;
@@ -115,6 +117,26 @@ export interface V24DesktopApi {
     ok: boolean;
     workspace?: ProjectWorkspace;
     newShotId?: string;
+    message: string;
+  }>;
+  autoAlignShotSubtitles(input: {
+    projectId: string;
+    shotId: string;
+  }): Promise<{
+    ok: boolean;
+    workspace?: ProjectWorkspace;
+    cues?: ShotTimedCue[];
+    message: string;
+  }>;
+  importEpisodeSrtSubtitles(input: {
+    projectId: string;
+    episodeId: string;
+    srtFilePath?: string;
+  }): Promise<{
+    ok: boolean;
+    workspace?: ProjectWorkspace;
+    matchedShotCount?: number;
+    cueCount?: number;
     message: string;
   }>;
   probeHardwareEncoder(): Promise<HardwareEncoderProbeResult>;

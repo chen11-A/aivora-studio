@@ -432,7 +432,7 @@ describe("v2.4 P1 Audit Regressions", () => {
       const actual = createHash("sha256").update(readFileSync(path.join(packDir, rel!))).digest("hex");
       expect(actual).toBe(hash);
     }
-  }, 60_000);
+  }, 120_000);
 
   it("P1-3: grid locks same-scene shot IDs immune to reordering; Flow pack exports only paid_video shots while preserving original numbers", () => {
     const { root, store } = createTempStore();

@@ -135,8 +135,9 @@ export function buildEpisodeOverlayAssEvents(input: {
     const win = input.shotWindows[i];
     if (!card || !win) continue;
     const winDur = Math.max(0.4, win.endSec - win.startSec);
-    const relStart = Math.min(Math.max(0, card.startSec), Math.max(0, winDur - 0.4));
-    const relEnd = Math.min(winDur - 0.04, relStart + Math.max(0.5, card.durationSec));
+    if (card.startSec >= winDur - 0.1) continue;
+    const relStart = Math.max(0, card.startSec);
+    const relEnd = Math.min(winDur - 0.04, relStart + Math.max(0.4, card.durationSec));
     if (relEnd <= relStart + 0.15) continue;
     events.push(
       ...compileOverlayCardToAssEvents({

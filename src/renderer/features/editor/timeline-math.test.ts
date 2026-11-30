@@ -6,6 +6,7 @@ import {
   computeLiveTransitionState,
   computePlayheadX,
   computeSegmentLayouts,
+  computeSubtitleCueDragPatch,
   computeTrimDragPatch,
   locateTimeAtX,
 } from "./timeline-math";
@@ -19,12 +20,14 @@ function makeSeg(input: {
   shotDurationSec?: number;
   trimInSec?: number;
   trimOutSec?: number;
+  playbackRate?: number;
   seamTransitionType?: Shot["seamTransitionType"];
   seamTransitionSec?: number;
 }): TimelineSegment {
   const shotDur = input.shotDurationSec ?? input.durationSec;
   const trimIn = input.trimInSec ?? 0;
   const trimOut = input.trimOutSec ?? trimIn + input.durationSec;
+  const rate = input.playbackRate ?? 1;
   const shot: Shot = {
     id: input.id,
     sceneId: "sc_1",
@@ -36,6 +39,7 @@ function makeSeg(input: {
     durationSec: shotDur,
     trimInSec: trimIn,
     trimOutSec: trimOut,
+    playbackRate: rate,
     visualPrompt: "",
     negativePrompt: "",
     dialogue: "",
@@ -66,7 +70,7 @@ function makeSeg(input: {
     durationSec: input.durationSec,
     trimInSec: trimIn,
     trimOutSec: trimOut,
-    playbackRate: 1,
+    playbackRate: rate,
     freezeTailSec: 0,
     activePlaybackSec: input.durationSec,
   };
@@ -125,6 +129,27 @@ describe("v2.2.0 Phase B — Timeline Zoom, Live Transition, & Drag-Edge Trim Ma
     expect(computeTrimDragPatch(seg, "left", 10)).toEqual({ trimInSec: 3.5, trimOutSec: 4 });
     // Left handle pull past 0 -> clamps at 0
     expect(computeTrimDragPatch(seg, "left", -5)).toEqual({ trimInSec: 0, trimOutSec: 4 });
+  });
+
+  it("v2.5.0: preserves split Part B right edge, scales drag by playbackRate, and drags subtitle cue edges cleanly", () => {
+    // Split Part B: trimIn=2, trimOut=6, durationSec=4 -> dragging right by -0.1s MUST yield 5.9 (NOT snap to 4.0!)
+    const partBSeg = makeSeg({ id: "sB", index: 1, startSec: 2, durationSec: 4, shotDurationSec: 4, trimInSec: 2, trimOutSec: 6 });
+    expect(computeTrimDragPatch(partBSeg, "right", -0.1)).toEqual({ trimInSec: 2, trimOutSec: 5.9 });
+    expect(computeTrimDragPatch(partBSeg, "right", 1.0, 8.0)).toEqual({ trimInSec: 2, trimOutSec: 7.0 });
+
+    // 2.0x clip: timeline drag +0.5s => +1.0s source; minSourceSpan = 1.0s (0.5s post-playback)
+    const fast2xSeg = makeSeg({ id: "s2x", index: 0, startSec: 0, durationSec: 2, shotDurationSec: 4, trimInSec: 0, trimOutSec: 4, playbackRate: 2 });
+    expect(computeTrimDragPatch(fast2xSeg, "left", 0.5)).toEqual({ trimInSec: 1.0, trimOutSec: 4 });
+    expect(computeTrimDragPatch(fast2xSeg, "left", 5.0)).toEqual({ trimInSec: 3.0, trimOutSec: 4 });
+
+    // 0.5x clip: timeline drag +1.0s => +0.5s source
+    const slow05xSeg = makeSeg({ id: "s05x", index: 0, startSec: 0, durationSec: 8, shotDurationSec: 4, trimInSec: 0, trimOutSec: 4, playbackRate: 0.5 });
+    expect(computeTrimDragPatch(slow05xSeg, "left", 1.0)).toEqual({ trimInSec: 0.5, trimOutSec: 4 });
+
+    // Subtitle cue edge drag snaps to 0.1s and stays clamped inside [0, shotDuration]
+    expect(computeSubtitleCueDragPatch(1.0, 4.0, 6.0, "left", 0.54)).toEqual({ startSec: 1.5, endSec: 4.0 });
+    expect(computeSubtitleCueDragPatch(1.0, 4.0, 6.0, "right", 3.5)).toEqual({ startSec: 1.0, endSec: 6.0 });
+    expect(computeSubtitleCueDragPatch(1.0, 1.5, 6.0, "left", 2.0)).toEqual({ startSec: 1.3, endSec: 1.5 });
   });
 });
 
