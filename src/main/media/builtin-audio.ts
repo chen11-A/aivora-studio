@@ -8,6 +8,7 @@ type RawManifestTrack = {
   mood: string;
   scene: string;
   durationSec: number;
+  recommendedStartSec?: number;
   loudnessLufs: number;
   truePeakDbtp: number;
   license: string;
@@ -60,6 +61,10 @@ export function listBuiltinBgmTracks(audioRoot?: string | null): BuiltinBgmTrack
         mood: t.mood,
         scene: t.scene,
         durationSec: t.durationSec,
+        recommendedStartSec:
+          typeof t.recommendedStartSec === "number" && Number.isFinite(t.recommendedStartSec)
+            ? Math.max(0, t.recommendedStartSec)
+            : 0,
         loudnessLufs: t.loudnessLufs,
         truePeakDbtp: t.truePeakDbtp,
         license: t.license,

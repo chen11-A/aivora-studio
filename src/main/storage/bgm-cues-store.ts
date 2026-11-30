@@ -141,6 +141,7 @@ export function autoPlanEpisodeBgmCues(
 
   const cues: EpisodeBgmCue[] = [];
   const moodNames: string[] = [];
+  const trackUseCount = new Map<string, number>();
 
   for (let i = 0; i < ranges.length; i += 1) {
     const range = ranges[i]!;
@@ -148,6 +149,8 @@ export function autoPlanEpisodeBgmCues(
     moodNames.push(mood);
 
     let chosenAssetId: string | null = null;
+    let baseStartSec = 0;
+    let trackDurSec = 0;
     const matchedBuiltin =
       builtinTracks.find((t) => t.mood === mood) ??
       builtinTracks[i % Math.max(1, builtinTracks.length)] ??
@@ -163,10 +166,18 @@ export function autoPlanEpisodeBgmCues(
           description: `${resolved.track.scene} 作者：${resolved.track.author}，许可：${resolved.track.license}`,
         });
         chosenAssetId = ensured.assetId;
+        baseStartSec = Math.max(0, resolved.track.recommendedStartSec ?? 0);
+        trackDurSec = Math.max(0, resolved.track.durationSec ?? 0);
       }
     } else if (ws.project.bgmAssetId) {
       chosenAssetId = ws.project.bgmAssetId;
     }
+
+    const prevUses = chosenAssetId ? (trackUseCount.get(chosenAssetId) ?? 0) : 0;
+    if (chosenAssetId) trackUseCount.set(chosenAssetId, prevUses + 1);
+    const rawOffset = baseStartSec + prevUses * 14;
+    const startOffsetSec =
+      trackDurSec > 20 ? Math.min(rawOffset, Math.max(baseStartSec, Math.floor(trackDurSec - 12))) : rawOffset;
 
     cues.push({
       id: `cue_${randomUUID().replaceAll("-", "").slice(0, 8)}`,
@@ -174,10 +185,9 @@ export function autoPlanEpisodeBgmCues(
       endShotIndex: range.endShotIndex,
       assetId: chosenAssetId,
       mood,
-      // On second+ scenes, skip slow 12s intro so music enters cleanly into melodic pulse
-      startOffsetSec: i > 0 ? 12 : 0,
+      startOffsetSec,
       volumeDb: -14,
-      fadeInSec: i === 0 ? 0.8 : 1.0,
+      fadeInSec: i === 0 ? 0.6 : 0.8,
       fadeOutSec: i === ranges.length - 1 ? 1.8 : 1.2,
     });
   }
@@ -192,7 +202,7 @@ export function autoPlanEpisodeBgmCues(
     ok: true,
     workspace: updated,
     cues,
-    message: `已按 ${cues.length} 个场次自动铺设分段配乐（情绪：${moodNames.join(" → ")}），可随时在时间轴微调起播点与留白`,
+    message: `已按 ${cues.length} 个场次自动铺设分段配乐（情绪：${moodNames.join(" → ")}），已自动跳过慢前奏，可随时微调起播点与留白`,
   };
 }
 
@@ -220,6 +230,7 @@ export function applyBuiltinTrackToTarget(
     displayName: `内置配乐 · ${resolved.track.name}（${resolved.track.mood} · ${resolved.track.license}）`,
     description: `${resolved.track.scene} 作者：${resolved.track.author}，许可：${resolved.track.license}`,
   });
+  const smartStartSec = Math.max(0, resolved.track.recommendedStartSec ?? 0);
 
   if (input.episodeId) {
     const ws = projects.openProject(input.projectId);
@@ -232,12 +243,24 @@ export function applyBuiltinTrackToTarget(
     if (input.cueId && existing.some((c) => c.id === input.cueId)) {
       nextCues = existing.map((c) =>
         c.id === input.cueId
-          ? { ...c, assetId: ensured.assetId, mood: resolved.track.mood }
+          ? {
+              ...c,
+              assetId: ensured.assetId,
+              mood: resolved.track.mood,
+              startOffsetSec: c.startOffsetSec > 0 ? c.startOffsetSec : smartStartSec,
+            }
           : c,
       );
     } else if (existing.length > 0 && !input.cueId) {
       nextCues = existing.map((c, idx) =>
-        idx === 0 ? { ...c, assetId: ensured.assetId, mood: resolved.track.mood } : c,
+        idx === 0
+          ? {
+              ...c,
+              assetId: ensured.assetId,
+              mood: resolved.track.mood,
+              startOffsetSec: c.startOffsetSec > 0 ? c.startOffsetSec : smartStartSec,
+            }
+          : c,
       );
     } else {
       nextCues = [
@@ -247,9 +270,9 @@ export function applyBuiltinTrackToTarget(
           endShotIndex: Math.max(0, epShots.length - 1),
           assetId: ensured.assetId,
           mood: resolved.track.mood,
-          startOffsetSec: 0,
+          startOffsetSec: smartStartSec,
           volumeDb: ws.project.bgmVolumeDb,
-          fadeInSec: 0.8,
+          fadeInSec: 0.6,
           fadeOutSec: 1.5,
         },
       ];

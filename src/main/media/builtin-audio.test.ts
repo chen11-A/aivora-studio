@@ -34,6 +34,7 @@ describe("builtin-audio (curated CC0-1.0 BGM library)", () => {
       expect(track.license).toBe("CC0-1.0");
       expect(track.author).toBe("effacestudios");
       expect(track.truePeakDbtp).toBeLessThanOrEqual(-1.0);
+      expect(track.recommendedStartSec).toBeGreaterThanOrEqual(10);
       expect(track.previewUrl.startsWith("aivora-media://__builtin__/audio/music/")).toBe(true);
 
       const resolved = resolveBuiltinBgmTrackFile(track.id, root);

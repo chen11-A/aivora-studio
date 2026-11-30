@@ -101,6 +101,7 @@ export function evaluateQcSignals(input: {
   exemptBlackIntervals?: Interval[];
   freezeIntervals: Interval[];
   silenceIntervals: Interval[];
+  exemptSilenceIntervals?: Interval[];
   integratedLufs: number | null;
   truePeakDbtp: number | null;
   shotWindows: ShotTimelineWindow[];
@@ -109,6 +110,7 @@ export function evaluateQcSignals(input: {
 }): ExportQcReport {
   const { durationSec, shotWindows, dialogueIntervals } = input;
   const exemptBlack = input.exemptBlackIntervals ?? [];
+  const exemptSilence = input.exemptSilenceIntervals ?? [];
   const issues: ExportQcIssue[] = [];
 
   const pushIntervalIssue = (
@@ -120,7 +122,8 @@ export function evaluateQcSignals(input: {
   ) => {
     const timeSec = Number(Math.max(0, start).toFixed(2));
     const endSec = Number(Math.min(durationSec, end).toFixed(2));
-    const shot = findShotForTime(timeSec + 0.05, shotWindows);
+    const probeTime = endSec > timeSec + 0.05 ? (timeSec + endSec) / 2 : timeSec + 0.05;
+    const shot = findShotForTime(probeTime, shotWindows);
     issues.push({
       id: `${type}-${timeSec.toFixed(2)}-${endSec.toFixed(2)}`,
       severity: "warn",
@@ -193,6 +196,11 @@ export function evaluateQcSignals(input: {
       const end = Math.min(durationSec, iv.end);
       const len = end - start;
       if (len + 1e-4 < SILENCE_MIN_SEC) continue;
+      // Exempt user-authored 留白静音段 (allowing ±0.5s tolerance for adjacent BGM fade tails)
+      const isIntentionalSilence = exemptSilence.some(
+        (ex) => start >= ex.start - 0.5 && end <= ex.end + 0.5,
+      );
+      if (isIntentionalSilence) continue;
       pushIntervalIssue(
         "silence",
         start,
@@ -321,6 +329,7 @@ export async function runPostExportQc(params: {
   shotWindows: ShotTimelineWindow[];
   dialogueIntervals: Interval[];
   exemptBlackIntervals?: Interval[];
+  exemptSilenceIntervals?: Interval[];
   loudnessNormalized: boolean;
   signal?: AbortSignal;
 }): Promise<ExportQcReport> {
@@ -379,6 +388,7 @@ export async function runPostExportQc(params: {
     exemptBlackIntervals: params.exemptBlackIntervals,
     freezeIntervals,
     silenceIntervals,
+    exemptSilenceIntervals: params.exemptSilenceIntervals,
     integratedLufs,
     truePeakDbtp,
     shotWindows: params.shotWindows,

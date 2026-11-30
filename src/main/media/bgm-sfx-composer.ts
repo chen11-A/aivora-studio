@@ -36,42 +36,43 @@ function buildSeamSfxSourceExpr(kind: Exclude<SeamSfxKind, "none">): {
   preRollSec: number;
 } {
   if (kind === "whoosh") {
-    // 0.70s bandpass-filtered pink noise air sweep centered on the visual cut
+    // 0.72s airy sweep (280-2400Hz) calibrated to cut cleanly through dialogue + BGM mixes
     return {
       preRollSec: 0.35,
       filterChain: (out) =>
-        `anoisesrc=c=pink:r=48000:d=0.70:a=0.42,aformat=channel_layouts=stereo,` +
-        `bandpass=f=680:width_type=h:w=900,` +
-        `afade=t=in:st=0:d=0.28:curve=qsin,afade=t=out:st=0.36:d=0.34:curve=exp[${out}]`,
+        `anoisesrc=c=pink:r=48000:d=0.72:a=0.95,aformat=channel_layouts=stereo,` +
+        `highpass=f=280,lowpass=f=2400,volume=2.8,` +
+        `afade=t=in:st=0:d=0.30:curve=qsin,afade=t=out:st=0.36:d=0.36:curve=hsin[${out}]`,
     };
   }
   if (kind === "hit") {
-    // 0.90s cinematic sub-bass thump + crisp transient snap right on cut impact
+    // 0.90s cinematic sub-bass thump (62Hz + 124Hz harmonic) + filtered transient snap right on cut impact
     return {
       preRollSec: 0.04,
       filterChain: (out) =>
-        `sine=f=62:r=48000:d=0.90,aformat=channel_layouts=stereo,volume=0.85,afade=t=in:st=0:d=0.01,afade=t=out:st=0.06:d=0.84:curve=exp[${out}_sub];` +
-        `anoisesrc=c=brown:r=48000:d=0.26:a=0.55,aformat=channel_layouts=stereo,lowpass=f=360,afade=t=in:st=0:d=0.01,afade=t=out:st=0.03:d=0.23:curve=exp[${out}_atk];` +
-        `[${out}_sub][${out}_atk]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[${out}]`,
+        `sine=f=62:r=48000:d=0.90,aformat=channel_layouts=stereo,volume=3.0,afade=t=in:st=0:d=0.008,afade=t=out:st=0.08:d=0.82:curve=qsin[${out}_sub];` +
+        `sine=f=124:r=48000:d=0.35,aformat=channel_layouts=stereo,volume=1.4,afade=t=in:st=0:d=0.006,afade=t=out:st=0.03:d=0.32:curve=exp[${out}_hrm];` +
+        `anoisesrc=c=brown:r=48000:d=0.28:a=0.95,aformat=channel_layouts=stereo,lowpass=f=520,volume=1.6,afade=t=in:st=0:d=0.006,afade=t=out:st=0.04:d=0.24:curve=qsin[${out}_atk];` +
+        `[${out}_sub][${out}_hrm][${out}_atk]amix=inputs=3:duration=first:dropout_transition=0:normalize=0[${out}]`,
     };
   }
   if (kind === "riser") {
-    // 1.15s rising tension swell leading right up to the cut and dropping cleanly
+    // 1.15s rising tension swell with cubic climb leading right up to the cut and dropping cleanly
     return {
       preRollSec: 1.05,
       filterChain: (out) =>
-        `anoisesrc=c=pink:r=48000:d=1.15:a=0.36,aformat=channel_layouts=stereo,` +
-        `highpass=f=450,lowpass=f=3200,` +
-        `afade=t=in:st=0:d=1.02:curve=exp,afade=t=out:st=1.05:d=0.10[${out}]`,
+        `anoisesrc=c=pink:r=48000:d=1.15:a=0.95,aformat=channel_layouts=stereo,` +
+        `highpass=f=400,lowpass=f=3600,volume=2.6,` +
+        `afade=t=in:st=0:d=1.02:curve=cub,afade=t=out:st=1.05:d=0.10[${out}]`,
     };
   }
-  // chime: warm bookstore/doorbell harmonic triad (880 + 1320 + 1760 Hz) with gentle bell decay
+  // chime: warm sparkling harmonic triad (880 + 1320 + 1760 Hz) with natural bell ring
   return {
     preRollSec: 0.05,
     filterChain: (out) =>
-      `sine=f=880:r=48000:d=1.10,aformat=channel_layouts=stereo,volume=0.36,afade=t=in:st=0:d=0.01,afade=t=out:st=0.04:d=1.06:curve=exp[${out}_c1];` +
-      `sine=f=1320:r=48000:d=0.95,aformat=channel_layouts=stereo,volume=0.22,afade=t=in:st=0:d=0.01,afade=t=out:st=0.04:d=0.91:curve=exp[${out}_c2];` +
-      `sine=f=1760:r=48000:d=0.75,aformat=channel_layouts=stereo,volume=0.14,afade=t=in:st=0:d=0.01,afade=t=out:st=0.03:d=0.72:curve=exp[${out}_c3];` +
+      `sine=f=880:r=48000:d=1.15,aformat=channel_layouts=stereo,volume=2.6,afade=t=in:st=0:d=0.008,afade=t=out:st=0.10:d=1.05:curve=qsin[${out}_c1];` +
+      `sine=f=1320:r=48000:d=0.95,aformat=channel_layouts=stereo,volume=1.6,afade=t=in:st=0:d=0.008,afade=t=out:st=0.08:d=0.87:curve=qsin[${out}_c2];` +
+      `sine=f=1760:r=48000:d=0.75,aformat=channel_layouts=stereo,volume=1.0,afade=t=in:st=0:d=0.008,afade=t=out:st=0.06:d=0.69:curve=qsin[${out}_c3];` +
       `[${out}_c1][${out}_c2][${out}_c3]amix=inputs=3:duration=first:dropout_transition=0:normalize=0[${out}]`,
   };
 }
@@ -439,3 +440,37 @@ export async function mixEpisodeBgmAndSeamSfx(input: {
   await run(ffmpegPath, mixArgs, { cwd: scratchDir });
   return "mixed.mp4";
 }
+
+/**
+ * Returns merged timeline windows of user-configured silence-drop cues (`assetId === null`,
+ * i.e. 留白静音段) so post-export QC exempts intentional dramatic silence instead of raising
+ * false-positive "no audio" warnings.
+ */
+export function resolveIntentionalSilenceIntervals(input: {
+  workspace: ProjectWorkspace;
+  episodeId: string;
+  epShotCount: number;
+  shotWindows: ReadonlyArray<{ startSec: number; endSec: number }>;
+}): Array<{ start: number; end: number }> {
+  const cues = resolveEffectiveEpisodeBgmCues(input.workspace, input.episodeId, input.epShotCount);
+  const spans = resolveTimelineBgmCueSpans({
+    cues,
+    windows: input.shotWindows,
+    assets: input.workspace.assets,
+  });
+  const raw = spans
+    .filter((sp) => !sp.cue.assetId)
+    .map((sp) => ({ start: sp.startSec, end: sp.endSec }))
+    .sort((a, b) => a.start - b.start);
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const iv of raw) {
+    const last = merged[merged.length - 1];
+    if (last && iv.start <= last.end + 0.5) {
+      last.end = Math.max(last.end, iv.end);
+    } else {
+      merged.push({ ...iv });
+    }
+  }
+  return merged;
+}
+

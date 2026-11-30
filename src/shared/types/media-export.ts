@@ -74,6 +74,7 @@ export type BuiltinBgmTrack = {
   mood: string;
   scene: string;
   durationSec: number;
+  recommendedStartSec?: number;
   loudnessLufs: number;
   truePeakDbtp: number;
   license: string;

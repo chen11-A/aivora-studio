@@ -223,6 +223,7 @@ describe("Video continuity, first/last frame, multimodal ref, tail extraction, a
     ];
     const dlgs = [{ start: 2, end: 4 }];
     realignTimelineAfterTransitions({ shotWindows, cues, dialogueIntervals: dlgs, perSeamReductionSec: [0.5] });
+    expect(cues[0]!.end).toBeLessThanOrEqual(cues[1]!.start - 0.02);
     expect(cues[1]!.start).toBe(1.5);
     expect(cues[1]!.end).toBe(3.5);
     expect(dlgs[0]!.start).toBe(1.5);

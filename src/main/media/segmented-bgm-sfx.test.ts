@@ -13,7 +13,11 @@ import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import { autoPlanEpisodeBgmCues, saveEpisodeBgmCues } from "../storage/bgm-cues-store";
 import { ProjectStore } from "../storage/project-store";
 import { measureAudioLoudness } from "./audio-normalize";
-import { renderSeamSfxBusWav, renderSegmentedBgmBusWav } from "./bgm-sfx-composer";
+import {
+  renderSeamSfxBusWav,
+  renderSegmentedBgmBusWav,
+  resolveIntentionalSilenceIntervals,
+} from "./bgm-sfx-composer";
 import { exportEpisodeToMp4 } from "./export-pipeline";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import {
@@ -127,8 +131,11 @@ describe("Segmented per-episode BGM cues, silence drops, time-synced preview, au
     const planned = autoPlanEpisodeBgmCues(projects, { projectId: demo.project.id, episodeId: epId });
     expect(planned.ok).toBe(true);
     expect(planned.cues.length).toBeGreaterThanOrEqual(2);
-    expect(planned.cues[0]!.startOffsetSec).toBe(0);
-    expect(planned.cues[1]!.startOffsetSec).toBe(12);
+    expect(planned.cues[0]!.startOffsetSec).toBeGreaterThanOrEqual(10);
+    expect(planned.cues[1]!.startOffsetSec).toBeGreaterThanOrEqual(10);
+    if (planned.cues[0]!.assetId === planned.cues[1]!.assetId) {
+      expect(planned.cues[1]!.startOffsetSec).toBeGreaterThan(planned.cues[0]!.startOffsetSec);
+    }
     const musicCountAfterFirst = planned.workspace!.assets.filter((a) => a.kind === "music").length;
     expect(musicCountAfterFirst).toBeGreaterThanOrEqual(1);
 
@@ -246,7 +253,15 @@ describe("Segmented per-episode BGM cues, silence drops, time-synced preview, au
     expect(sfxRes.hasSfx).toBe(true);
     expect(sfxRes.sfxCount).toBe(2);
     const sfxLoud = await measureAudioLoudness(sfxBusWav, ff.ffmpegPath!, runStep);
-    expect(Number(sfxLoud.input_i)).toBeGreaterThan(-45);
+    expect(Number(sfxLoud.input_i)).toBeGreaterThan(-34);
+
+    const silSpans = resolveIntentionalSilenceIntervals({
+      workspace: wsReady,
+      episodeId: epId,
+      epShotCount: epShots.length,
+      shotWindows: testWindows,
+    });
+    expect(silSpans).toEqual([{ start: 1.5, end: 3.5 }]);
 
     const bgmRes = await renderSegmentedBgmBusWav({
       workspace: wsReady, projectDir: wsReady.dirPath, episodeId: epId, epShots, shotWindows: testWindows,

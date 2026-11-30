@@ -213,4 +213,46 @@ describe("export-qc (aivora-qc port with shot mapping)", () => {
     expect(report.issues.some((i) => i.type === "true_peak")).toBe(false);
     expect(report.integratedLufs).not.toBeNull();
   });
+
+  it("exempts intentional 留白静音段 from false silence warnings and attributes non-exempt silence by midpoint", () => {
+    const windows: ShotTimelineWindow[] = [
+      { shotId: "sh_1", shotIndex: 1, shotTitle: "镜 01 · 开场", startSec: 0, endSec: 4 },
+      { shotId: "sh_2", shotIndex: 2, shotTitle: "镜 02 · 留白", startSec: 4, endSec: 7 },
+      { shotId: "sh_3", shotIndex: 3, shotTitle: "镜 03 · 结尾", startSec: 7, endSec: 11 },
+    ];
+    // Intentional silence drop covers shot 2 [4, 7]; preceding fade-out dips below -50dB at 3.9s
+    const exempted = evaluateQcSignals({
+      durationSec: 11,
+      hasAudioStream: true,
+      blackIntervals: [],
+      freezeIntervals: [],
+      silenceIntervals: [{ start: 3.9, end: 7.05 }],
+      exemptSilenceIntervals: [{ start: 4.0, end: 7.0 }],
+      integratedLufs: -16.0,
+      truePeakDbtp: -3.2,
+      shotWindows: windows,
+      dialogueIntervals: [],
+      loudnessNormalized: true,
+    });
+    expect(exempted.status).toBe("passed");
+    expect(exempted.issues).toHaveLength(0);
+
+    // Non-exempt silence starting in Shot 1's last 0.1s fade tail [3.9, 7.0] MUST attribute to Shot 2 (midpoint 5.45s)!
+    const nonExempt = evaluateQcSignals({
+      durationSec: 11,
+      hasAudioStream: true,
+      blackIntervals: [],
+      freezeIntervals: [],
+      silenceIntervals: [{ start: 3.9, end: 7.0 }],
+      exemptSilenceIntervals: [],
+      integratedLufs: -16.0,
+      truePeakDbtp: -3.2,
+      shotWindows: windows,
+      dialogueIntervals: [],
+      loudnessNormalized: true,
+    });
+    const silIssue = nonExempt.issues.find((i) => i.type === "silence");
+    expect(silIssue?.shotId).toBe("sh_2");
+    expect(silIssue?.shotIndex).toBe(2);
+  });
 });

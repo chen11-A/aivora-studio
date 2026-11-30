@@ -71,6 +71,21 @@ export function realignTimelineAfterTransitions(input: {
     }
   }
 
+  // Prevent adjacent subtitle cues from overlapping and stacking into two lines during dissolve overlaps
+  const orderedCues = [...cues].sort((a, b) => a.start - b.start || a.end - b.end);
+  for (let i = 0; i < orderedCues.length - 1; i += 1) {
+    const prev = orderedCues[i]!;
+    const next = orderedCues[i + 1]!;
+    if (prev.end > next.start - 0.02) {
+      const clampedEnd = Number((next.start - 0.02).toFixed(3));
+      if (clampedEnd >= prev.start + 0.05) {
+        prev.end = clampedEnd;
+      } else {
+        prev.end = Math.max(prev.start + 0.05, Number(next.start.toFixed(3)));
+      }
+    }
+  }
+
   for (const dlg of dialogueIntervals) {
     // Match dialogue interval to its original shot start
     let shift = 0;

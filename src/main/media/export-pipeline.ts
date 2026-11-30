@@ -20,7 +20,7 @@ import {
 } from "../storage/exclusive-file-staging";
 import { measureAndRepairMasterAudio } from "./audio-contract";
 import { buildAudioNormalizationFilter } from "./audio-normalize";
-import { mixEpisodeBgmAndSeamSfx } from "./bgm-sfx-composer";
+import { mixEpisodeBgmAndSeamSfx, resolveIntentionalSilenceIntervals } from "./bgm-sfx-composer";
 import { runEpisodeContentAndSubtitleQc, type ContentQcReport } from "./content-qc";
 import { beginDeliveryPublishJournal, hasEpisodeReviewSignOff, markDeliveryAborted, markDeliveryPublished, sha256FileHex } from "./delivery-journal";
 import { buildExportTempPrefix, markExportScratchDirOwner, unregisterActiveExportScratchDir } from "./export-guard";
@@ -356,9 +356,12 @@ export async function exportEpisodeToMp4(params: {
       assertNotAborted();
       emit(96, "发布前质检", "正在对暂存成片扫描黑屏、静帧、无声与 -16 LUFS 峰值…");
       try {
+        const exemptSilenceIntervals = resolveIntentionalSilenceIntervals({
+          workspace: params.workspace, episodeId: params.episodeId, epShotCount: epShots.length, shotWindows,
+        });
         const scanned = await runPostExportQc({
           mp4Path: masterAbs, ffmpegPath, durationSec: actualDuration, hasAudioStream: Boolean(aStream),
-          shotWindows, dialogueIntervals, exemptBlackIntervals, loudnessNormalized: loudnessApplied, signal,
+          shotWindows, dialogueIntervals, exemptBlackIntervals, exemptSilenceIntervals, loudnessNormalized: loudnessApplied, signal,
         });
         qcReport = { ...scanned, snapshotDigest };
       } catch (qcErr) {
