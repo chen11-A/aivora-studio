@@ -93,7 +93,7 @@ import {
   V24_IPC_CHANNELS,
   type HardwareEncoderPreference,
   type V24DesktopApi,
-} from "./types/v24-cinematics";
+} from "./types/v24-ipc";
 
 export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24DesktopApi & {
   // Projects & workspace

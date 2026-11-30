@@ -354,4 +354,17 @@ describe("v2.4 Cinematics, Reframe, Timeline Ops, Finishing Pack v2.4 & GPU Fall
     expect(attempts).toEqual(["h264_nvenc", "libx264"]);
     expect(fallbackRes.encoderUsed).toBe("libx264");
   });
+
+  it("keeps Electron sandboxed preload strictly free of runtime zod or non-electron require() calls", () => {
+    const v24IpcSrc = readFileSync(path.resolve("src/shared/types/v24-ipc.ts"), "utf8");
+    expect(v24IpcSrc).not.toMatch(/from\s+["']zod["']/);
+    const ipcContractSrc = readFileSync(path.resolve("src/shared/ipc-contract.ts"), "utf8");
+    expect(ipcContractSrc).not.toMatch(/import\s+\{[^}]*\}\s+from\s+["']\.\/types\/v24-cinematics["']/);
+    const builtPreload = path.resolve("out/preload/index.js");
+    if (existsSync(builtPreload)) {
+      const preloadCode = readFileSync(builtPreload, "utf8");
+      const requires = [...preloadCode.matchAll(/require\(["']([^"']+)["']\)/g)].map((m) => m[1]);
+      expect(requires).toEqual(["electron"]);
+    }
+  });
 });
