@@ -320,7 +320,10 @@ describe("Google Gemini Official All-in-One Adapter", () => {
     );
     expect(bgm.mediaPath.endsWith(".wav")).toBe(true);
 
-    // E. Async video generation with confirmed first frame + real ffprobe check
+    // E. Explicitly confirm/select the generated raster first frame, then run async video generation + real ffprobe check
+    const imgTake = afterTts.takes.find((t) => t.shotId === shotId && t.kind === "image" && !t.mediaPath.endsWith(".svg"));
+    expect(imgTake).toBeTruthy();
+    projects.selectTake({ projectId: ws.project.id, shotId, takeId: imgTake!.id, kind: "image" });
     const vidPlan1 = queue.preparePlan({ projectId: ws.project.id, shotId, kind: "video" });
     expect(vidPlan1.upstreamDurationNote).toContain("Gemini");
     const vidRes1 = await queue.confirmAndRun(vidPlan1);

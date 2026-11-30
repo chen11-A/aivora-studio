@@ -289,8 +289,6 @@ describe("F14 Content QC, 10-Episode Multi-Episode Resume Gate, and F18 Standard
       "-f", "lavfi", "-i", "sine=frequency=440:duration=1.5:sample_rate=48000",
       "-c:a", "pcm_s16le", wav,
     ]);
-    store.importShotTakeFromPath({ projectId: created.project.id, shotId, kind: "video", sourceFilePath: vid });
-    store.importShotTakeFromPath({ projectId: created.project.id, shotId, kind: "speech", sourceFilePath: wav });
     store.updateShot({
       projectId: created.project.id,
       shotId,
@@ -299,6 +297,8 @@ describe("F14 Content QC, 10-Episode Multi-Episode Resume Gate, and F18 Standard
       dialogue: "雨停了。",
       subtitle: "雨停了。",
     });
+    store.importShotTakeFromPath({ projectId: created.project.id, shotId, kind: "video", sourceFilePath: vid });
+    store.importShotTakeFromPath({ projectId: created.project.id, shotId, kind: "speech", sourceFilePath: wav });
     const wsClean = store.openProject(created.project.id);
     const qcPendingSign = runEpisodeContentAndSubtitleQc({ workspace: wsClean, episodeId: epId });
     expect(qcPendingSign.ok).toBe(true);
