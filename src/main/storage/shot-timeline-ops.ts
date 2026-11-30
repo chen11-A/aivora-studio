@@ -170,6 +170,7 @@ function insertClonedShotRow(
     performanceSheetJson: string | null;
     playbackRate: number;
     freezeTailSec: number;
+    impactFx: string;
     now: string;
   },
 ): void {
@@ -200,7 +201,7 @@ function insertClonedShotRow(
     Number(row.native_audio_enabled ?? 1), overrides.seamTransitionType, overrides.seamTransitionSec,
     overrides.audioJcutSec, overrides.seamSfxType, overrides.seamSfxVolumeDb, overrides.actionSfxJson,
     overrides.overlayCardJson, overrides.performanceSheetJson, overrides.playbackRate, overrides.freezeTailSec,
-    String(row.impact_fx ?? "none"), String(row.color_grade_preset ?? "inherit"),
+    overrides.impactFx, String(row.color_grade_preset ?? "inherit"),
     (row.reframe_json as string | null) ?? null, String(row.character_asset_ids_json ?? "[]"),
     String(row.prop_asset_ids_json ?? "[]"), String(row.required_ref_asset_ids_json ?? "[]"), overrides.now,
   );
@@ -353,7 +354,7 @@ export function splitShotAtTimeInDb(
       seamTransitionType: snapshot.seamTransitionType, seamTransitionSec: snapshot.seamTransitionSec,
       audioJcutSec: snapshot.audioJcutSec, seamSfxType: snapshot.seamSfxType, seamSfxVolumeDb: snapshot.seamSfxVolumeDb,
       actionSfxJson: JSON.stringify(partBActionSfx), overlayCardJson: partBOverlay ? JSON.stringify(partBOverlay) : null,
-      performanceSheetJson: null, playbackRate: win.playbackRate, freezeTailSec: win.freezeTailSec, now,
+      performanceSheetJson: null, playbackRate: win.playbackRate, freezeTailSec: win.freezeTailSec, impactFx: "none", now,
     });
     const clonedTakes = cloneShotTakes(db, input.shotId, secondShotId, { includeSpeech: true, now });
     db.run(
@@ -464,7 +465,8 @@ export function duplicateShotInDb(
       actionSfxJson: String(row.action_sfx_json ?? "[]"),
       overlayCardJson: (row.overlay_card_json as string | null) ?? null,
       performanceSheetJson: (row.performance_sheet_json as string | null) ?? null,
-      playbackRate: Number(row.playback_rate ?? 1), freezeTailSec: Number(row.freeze_tail_sec ?? 0), now,
+      playbackRate: Number(row.playback_rate ?? 1), freezeTailSec: Number(row.freeze_tail_sec ?? 0),
+      impactFx: String(row.impact_fx ?? "none"), now,
     });
     const clonedTakes = cloneShotTakes(db, input.shotId, newShotId, { includeSpeech: true, now });
     db.run(

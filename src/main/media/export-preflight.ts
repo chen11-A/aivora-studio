@@ -90,11 +90,11 @@ export async function preflightEpisodeExport(input: {
           const audioDur = resolveEffectiveAudioDurationSec(info);
           const videoDur =
             rawVideoDur !== null ? Math.max(0, rawVideoDur - win.trimInSec) : null;
-          if (videoDur !== null && videoDur + 0.15 < win.effectiveDurationSec) {
+          if (videoDur !== null && videoDur + 0.15 < win.sourceDurationSec) {
             shortClips.push({
               shotId: shot.id,
               shotTitle: shot.title,
-              shotDurationSec: win.effectiveDurationSec,
+              shotDurationSec: win.sourceDurationSec,
               clipDurationSec: Number(videoDur.toFixed(2)),
             });
             const trackNote =
@@ -102,7 +102,7 @@ export async function preflightEpisodeExport(input: {
                 ? `（画面轨 ${rawVideoDur.toFixed(1)}s，音轨 ${audioDur.toFixed(1)}s）`
                 : `（可用画面 ${videoDur.toFixed(1)}s）`;
             warnings.push(
-              `「${shot.title}」视频画面短于镜头采用时长 ${win.effectiveDurationSec}s${trackNote}，导出将自动末帧停帧补齐，或可先回分镜页调短时长。`,
+              `「${shot.title}」视频画面短于镜头采用源时长 ${win.sourceDurationSec}s${trackNote}，导出将自动末帧停帧补齐，或可先回分镜页调短时长。`,
             );
           }
         }
@@ -137,7 +137,17 @@ export async function preflightEpisodeExport(input: {
           if (!info.streams?.some((s) => s.codec_type === "audio")) {
             blockingIssues.push(`镜头「${shot.title}」的配音文件不含有效音频流，可能已损坏。`);
           } else {
-            speechDur = resolveEffectiveAudioDurationSec(info);
+            const rawSpeechDur = resolveEffectiveAudioDurationSec(info);
+            const speechStart = Math.max(0, shot.speechOffsetSec ?? 0);
+            const speechEnd =
+              shot.speechTrimEndSec !== undefined &&
+              shot.speechTrimEndSec !== null &&
+              shot.speechTrimEndSec > speechStart
+                ? rawSpeechDur !== null
+                  ? Math.min(rawSpeechDur, shot.speechTrimEndSec)
+                  : shot.speechTrimEndSec
+                : rawSpeechDur;
+            speechDur = speechEnd !== null ? Math.max(0, speechEnd - speechStart) : null;
             if (speechDur !== null && speechDur > win.effectiveDurationSec + 0.15) {
               warnings.push(
                 `「${shot.title}」对白配音实测 ${speechDur.toFixed(1)}s，超出镜头时长 ${win.effectiveDurationSec}s，导出将自动延展末帧以保住末尾台词，建议回分镜页拉长时长。`,

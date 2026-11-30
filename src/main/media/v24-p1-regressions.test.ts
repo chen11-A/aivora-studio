@@ -14,6 +14,7 @@ import {
 } from "../storage/shot-timeline-ops";
 import { recordEpisodeReviewSignOff } from "./delivery-journal";
 import { exportEpisodeToMp4 } from "./export-pipeline";
+import { preflightEpisodeExport } from "./export-preflight";
 import { BASE_FFMPEG, probeMedia, renderShotSegment } from "./export-segment";
 import { exportExternalShotPack, scanExternalDropFolder } from "./external-pack";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
@@ -143,6 +144,7 @@ describe("v2.4 P1 Audit Regressions", () => {
       audioJcutSec: 0.3,
       seamSfxType: "whoosh",
       seamSfxVolumeDb: -8,
+      impactFx: "impact_flash",
       actionSfxCues: [
         { id: "c1", kind: "footstep", offsetSec: 0.5, volumeDb: -10 },
         { id: "c2", kind: "sword", offsetSec: 4.2, volumeDb: -8 },
@@ -174,7 +176,7 @@ describe("v2.4 P1 Audit Regressions", () => {
     expect(partA.id).toBe(splitRes.firstShotId);
     expect(partB.id).toBe(splitRes.secondShotId);
 
-    // Part A assertions: 0..2s video & speech, first half dialogue/subtitle, internal seam reset to hard cut/none
+    // Part A assertions: 0..2s video & speech, first half dialogue/subtitle, entry impactFx kept, internal seam reset
     expect(partA.trimInSec).toBe(0);
     expect(partA.trimOutSec).toBe(2);
     expect(partA.speechOffsetSec).toBe(0);
@@ -182,12 +184,13 @@ describe("v2.4 P1 Audit Regressions", () => {
     expect(partA.dialogue.length).toBeGreaterThan(0);
     expect(partA.subtitle.length).toBeGreaterThan(0);
     expect(partA.selectedSpeechTakeId).toBeTruthy();
+    expect(partA.impactFx).toBe("impact_flash");
     expect(partA.seamTransitionType).toBe("cut");
     expect(partA.audioJcutSec).toBe(0);
     expect(partA.seamSfxType).toBe("none");
     expect(partA.actionSfxCues?.map((c) => c.offsetSec)).toEqual([0.5]);
 
-    // Part B assertions: 2..6s video & speech, second half dialogue/subtitle, inherits speech & outgoing seam!
+    // Part B assertions: 2..6s video & speech, second half dialogue/subtitle, NO duplicate entry flash, inherits speech & outgoing seam!
     expect(partB.trimInSec).toBe(2);
     expect(partB.trimOutSec).toBe(6);
     expect(partB.speechOffsetSec).toBe(2);
@@ -198,6 +201,7 @@ describe("v2.4 P1 Audit Regressions", () => {
     expect(`${partA.subtitle}${partB.subtitle}`).toBe("前半句不要慌，后半句立刻反击。");
     expect(partB.speakerStatus).toBe("confirmed");
     expect(partB.selectedSpeechTakeId).toBeTruthy();
+    expect(partB.impactFx).toBe("none");
     expect(partB.seamTransitionType).toBe("dissolve");
     expect(partB.seamTransitionSec).toBe(0.6);
     expect(partB.audioJcutSec).toBe(0.3);
@@ -242,6 +246,14 @@ describe("v2.4 P1 Audit Regressions", () => {
     expect(a350 - a1400).toBeGreaterThan(20);
     expect(b1400).toBeGreaterThan(-25);
     expect(b1400 - b350).toBeGreaterThan(20);
+
+    // Preflight on split shots must NOT falsely flag sliced 6s speech as exceeding 2s/4s halves!
+    const pfSplit = await preflightEpisodeExport({
+      workspace: wsSplit,
+      episodeId: epId,
+      projectDir: wsSplit.dirPath,
+    });
+    expect(pfSplit.warnings.some((w) => w.includes("对白配音实测") || w.includes("视频画面短于"))).toBe(false);
 
     // Atomic unsplit restores exact original shot (Ctrl+Z)
     store.withProjectDb(ws0.project.id, (db) =>
