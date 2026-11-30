@@ -58,3 +58,43 @@ export function guardFormalPerformanceSheetCopy(opts: {
   }
   return { allowed: true };
 }
+
+/**
+ * Prevents late/slow AI performance-sheet responses from overwriting another shot
+ * (cross-shot race) or overwriting inputs that the user edited while waiting.
+ */
+export function isPerformanceSheetProposalStale(opts: {
+  requestSeq: number;
+  latestSeq: number;
+  requestShotId: string;
+  currentShotId: string;
+  requestDigest: string;
+  currentDigest: string;
+}): boolean {
+  if (opts.requestSeq !== opts.latestSeq) return true;
+  if (opts.requestShotId !== opts.currentShotId) return true;
+  if (opts.requestDigest !== opts.currentDigest) return true;
+  return false;
+}
+
+/**
+ * Persists a performance sheet update ONLY after pending saves flush and `updateShot`
+ * resolves from disk. Never clears dirty state or reports success on failure.
+ */
+export async function persistPerformanceSheetHonest<TShot>(opts: {
+  flushPending: () => Promise<boolean>;
+  writeShot: () => Promise<TShot>;
+}): Promise<{ ok: true; shot: TShot } | { ok: false; message: string }> {
+  const flushed = await opts.flushPending();
+  if (!flushed) {
+    return { ok: false, message: "本地待保存队列写入失败，表演单草稿已保留，请重试保存" };
+  }
+  try {
+    const shot = await opts.writeShot();
+    return { ok: true, shot };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "磁盘写入失败";
+    return { ok: false, message: `表演单保存失败（${msg}），未写入磁盘；草稿已保留，请重试` };
+  }
+}
+

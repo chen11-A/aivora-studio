@@ -28,7 +28,6 @@ import { probeFileDurationSec } from "./motion-filters";
 import {
   matchExternalDropWithProvenance,
   parseShotIndexFromFilename,
-  readExternalPackManifest,
   writeExternalPackManifest,
 } from "./external-pack-provenance";
 
@@ -76,6 +75,7 @@ export function exportExternalShotPack(input: {
 
   let copiedFirstFramesCount = 0;
   let missingFirstFramesCount = 0;
+  const firstFrameFilesByShotId: Record<string, string | null> = {};
   const mdLines: string[] = [
     `# ${input.workspace.project.name} · ${episode.title} — 网页外采镜头包`,
     "",
@@ -95,6 +95,7 @@ export function exportExternalShotPack(input: {
     const safeTitle = sanitizeSegment(shot.title, `镜${num}`);
     const firstFrameTake = resolveConfirmedFirstFrameTake(shot, input.workspace.takes);
     let frameNote = "（暂无真实首帧图，可用文生视频或先在分镜页补首帧）";
+    firstFrameFilesByShotId[shot.id] = null;
 
     if (firstFrameTake && !isSvgPlaceholderPath(firstFrameTake.mediaPath)) {
       const srcAbs = resolveConfinedMediaPath(input.projectDir, firstFrameTake.mediaPath);
@@ -104,6 +105,7 @@ export function exportExternalShotPack(input: {
         copyFileSync(srcAbs, path.join(framesDir, frameFileName));
         copiedFirstFramesCount += 1;
         frameNote = `首帧图/${frameFileName}`;
+        firstFrameFilesByShotId[shot.id] = frameNote;
       } else {
         missingFirstFramesCount += 1;
       }
@@ -176,9 +178,11 @@ export function exportExternalShotPack(input: {
   writeFileSync(path.join(outputDir, "提示词总表.txt"), txtLines.join("\n"), "utf8");
   writeExternalPackManifest({
     packDir: outputDir,
+    projectDir: input.projectDir,
     workspace: input.workspace,
     episodeId: input.episodeId,
     provenanceState: "planned",
+    firstFrameFilesByShotId,
   });
   writeFileSync(
     path.join(dropDir, "命名说明.txt"),
@@ -229,7 +233,6 @@ export function scanExternalDropFolder(input: {
   );
 
   const entries = readdirSync(dir).sort((a, b) => a.localeCompare(b, "zh-Hans-CN", { numeric: true }));
-  const manifest = readExternalPackManifest(dir);
   const shotsById = new Map(epShots.map((s) => [s.id, s]));
   const items: ExternalDropMatchItem[] = [];
   let ignoredTempCount = 0;
@@ -264,24 +267,19 @@ export function scanExternalDropFolder(input: {
     let provenanceStatus: ExternalDropMatchItem["provenanceStatus"] = "unmatched";
     let provenanceReason: string | undefined;
 
-    if (manifest) {
-      const prov = matchExternalDropWithProvenance({
-        workspace: input.workspace,
-        episodeId: input.episodeId,
-        folderDir: dir,
-        filePaths: [fullPath],
-      })[0];
-      if (prov) {
-        provenanceStatus = prov.status;
-        provenanceReason = prov.reason;
-        matchedShot =
-          prov.status === "matched" && prov.matchedShotId
-            ? (shotsById.get(prov.matchedShotId) ?? null)
-            : null;
-      }
-    } else if (detectedIndex !== null && detectedIndex >= 1 && detectedIndex <= epShots.length) {
-      matchedShot = epShots[detectedIndex - 1]!;
-      provenanceStatus = "matched";
+    const prov = matchExternalDropWithProvenance({
+      workspace: input.workspace,
+      episodeId: input.episodeId,
+      folderDir: dir,
+      filePaths: [fullPath],
+    })[0];
+    if (prov) {
+      provenanceStatus = prov.status;
+      provenanceReason = prov.reason;
+      matchedShot =
+        prov.status === "matched" && prov.matchedShotId
+          ? (shotsById.get(prov.matchedShotId) ?? null)
+          : null;
     }
 
     items.push({

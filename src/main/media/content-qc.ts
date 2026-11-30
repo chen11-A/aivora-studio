@@ -1,7 +1,8 @@
 import {
   isSvgPlaceholderPath,
   resolveActiveVisualTake,
-  resolveSelectedSpeechTake,
+  resolveEffectiveSpeechTake,
+  resolvePreviewVisualTake,
   resolveShotTrimWindow,
 } from "../../shared/media-selection";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
@@ -17,6 +18,7 @@ export type ContentQcIssue = {
     | "placeholder_visual"
     | "missing_visual"
     | "unconfirmed_speaker"
+    | "stale_speech"
     | "subtitle_wrap"
     | "subtitle_speed"
     | "subtitle_overlap"
@@ -46,8 +48,8 @@ const MAX_CJK_CHARS_PER_SEC = 8.5;
 
 /**
  * F14: Deterministic Content Review & Subtitle Technical QC bound to `snapshotDigest`.
- * - Checks placeholder visuals (forbidden in formal delivery), missing visuals, unconfirmed speakers,
- *   subtitle line wrap/safe-area (>16 chars 9:16, >22 chars 16:9), reading speed (>8.5 chars/s),
+ * - Checks placeholder visuals (forbidden in formal delivery), unconfirmed/missing visuals,
+ *   unconfirmed speakers, stale/mismatched TTS, subtitle line wrap/safe-area, reading speed,
  *   and flags high-risk seams for optional F16-gated ContactSheet inspection.
  * - NEVER auto-approves formal delivery (`requiresHumanSignOff: true`, `humanSignedOff` controlled by user).
  */
@@ -74,7 +76,9 @@ export function runEpisodeContentAndSubtitleQc(input: {
     const startSec = cursorSec;
     const endSec = Number((cursorSec + win.effectiveDurationSec).toFixed(2));
     const visual = resolveActiveVisualTake(shot, workspace.takes);
-    const speech = resolveSelectedSpeechTake(shot, workspace.takes);
+    const previewVisual = visual ?? resolvePreviewVisualTake(shot, workspace.takes);
+    const effectiveSpeech = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets);
+    const speech = effectiveSpeech.take;
 
     if (!visual) {
       issues.push({
@@ -85,8 +89,12 @@ export function runEpisodeContentAndSubtitleQc(input: {
         shotId: shot.id,
         shotIndex: i + 1,
         shotTitle: shot.title,
-        message: "缺少可用画面版本",
-        suggestion: "前往分镜页生成或导入画面素材",
+        message: previewVisual
+          ? "尚未选定正式画面版本（仅有未采用候选，正式出片不会自动替选）"
+          : "缺少可用画面版本",
+        suggestion: previewVisual
+          ? "前往分镜页点击采用确认画面版本，或先导出试片预演"
+          : "前往分镜页生成或导入画面素材",
       });
     } else if (isSvgPlaceholderPath(visual.mediaPath)) {
       issues.push({
@@ -127,6 +135,18 @@ export function runEpisodeContentAndSubtitleQc(input: {
         message: "有台词但说话人未确认",
         suggestion: "在分镜页右侧确认说话人角色并补齐配音",
       });
+    } else if (shot.dialogue.trim() && effectiveSpeech.status.state === "stale") {
+      issues.push({
+        id: `cqc_stalespeech_${shot.id}`,
+        severity: "error",
+        category: "stale_speech",
+        episodeId,
+        shotId: shot.id,
+        shotIndex: i + 1,
+        shotTitle: shot.title,
+        message: `${effectiveSpeech.status.label}（正式出片不可播旧对白配音）`,
+        suggestion: "在分镜页按当前对白重新配音（旧配音版本仍保留在候选列表供找回）",
+      });
     } else if (shot.dialogue.trim() && !speech) {
       issues.push({
         id: `cqc_nospeech_${shot.id}`,
@@ -138,6 +158,18 @@ export function runEpisodeContentAndSubtitleQc(input: {
         shotTitle: shot.title,
         message: "缺配音（仅有台词文本，尚未采用配音版本）",
         suggestion: "在分镜页生成或导入对白配音后采用",
+      });
+    } else if (speech?.durationSec && speech.durationSec > win.effectiveDurationSec + 0.15) {
+      issues.push({
+        id: `cqc_speechdur_${shot.id}`,
+        severity: "warn",
+        category: "classified_freeze_suspect",
+        episodeId,
+        shotId: shot.id,
+        shotIndex: i + 1,
+        shotTitle: shot.title,
+        message: `对白配音时长（${speech.durationSec.toFixed(1)}s）超出镜头采用时长（${win.effectiveDurationSec}s），导出将自动延展末帧以保住尾词`,
+        suggestion: "建议在分镜页适当拉长该镜时长，让画面节奏与对白匹配",
       });
     }
 

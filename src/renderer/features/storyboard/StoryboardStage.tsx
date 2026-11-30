@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronLeft, Download, ExternalLink, Film, Image as ImageIcon, Layers, Package, Plus, Upload, X } from "lucide-react";
-import { evaluateShotVisualStatus, isAudioMediaPath, isImageMediaPath, isVideoMediaPath, resolveActiveVisualTake, resolveSelectedSpeechTake, resolveShotTrimWindow } from "@shared/media-selection";
+import { evaluateShotVisualStatus, isAudioMediaPath, isImageMediaPath, isVideoMediaPath, resolveEffectiveSpeechTake, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
 import { formatFlowPromptForShot } from "@shared/performance-sheet";
 import type { ExternalDownloadEvent } from "@shared/types/external-pack";
 import { getDesktopClient } from "../../lib/desktop-client";
@@ -77,33 +77,34 @@ export function StoryboardStage() {
   if (!workspace) return null;
   const client = getDesktopClient();
 
-  const activeTake = currentShot ? resolveActiveVisualTake(currentShot, workspace.takes) : null;
-  const speechTake = currentShot ? resolveSelectedSpeechTake(currentShot, workspace.takes) : null;
+  const activeTake = currentShot ? resolvePreviewVisualTake(currentShot, workspace.takes) : null;
+  const speechTake = currentShot ? resolveEffectiveSpeechTake(currentShot, workspace.takes, workspace.assets).take : null;
+  const currentShotNum = currentShot ? epShots.findIndex((s) => s.id === currentShot.id) + 1 : 0;
+  const currentShotLabel = currentShot ? `镜 ${String(Math.max(1, currentShotNum)).padStart(2, "0")} · ${currentShot.title}` : "当前镜头";
   const castAssets = workspace.assets.filter((a) => a.kind === "character" || a.kind === "scene");
 
   async function handleCopyPromptAndOpenFlow() {
     if (!currentShot || !workspace) return;
     if (isPerformanceSheetDraftDirty(currentShot.id)) {
-      useStudioStore
-        .getState()
-        .showToast("当前镜头表演单有未保存修改，请先点「保存表演单」后再复制（避免误用旧版本）", 4400);
+      useStudioStore.getState().showToast("当前镜头表演单有未保存修改，请先点「保存表演单」后再复制（避免误用旧版本）", 4400);
       return;
     }
     const resolved = formatFlowPromptForShot({ workspace, shot: currentShot, mode: "auto" });
     try {
       await navigator.clipboard.writeText(resolved.prompt);
     } catch {
-      // clipboard API may be restricted in headless mode
+      useStudioStore.getState().showToast("剪贴板写入失败，已取消打开 Flow（避免带入上一次提示词）", 4400);
+      return;
     }
     setCopiedFlow(true);
     setTimeout(() => setCopiedFlow(false), 2000);
     await client.configureDownloadWatch({ enabled: true, projectId: workspace.project.id });
     await client.openExternalUrl(GOOGLE_FLOW_URL);
     const toastMsg = resolved.usedPerformanceSheet
-      ? "已复制本镜已保存的表演单提示词并打开 Google Flow，下载完成后将自动提示归入当前镜头"
+      ? `已复制「${currentShotLabel}」已保存表演单并打开 Flow，下载完成后将提示归入`
       : resolved.skippedStaleSheet
-        ? "本镜表演单待复核（未自动沿用旧单），本次已按原画面描述复制并打开 Google Flow"
-        : "已复制本镜提示词并打开 Google Flow，下载完成后将自动提示归入当前镜头";
+        ? `「${currentShotLabel}」表演单待复核（未沿用旧单），已按原描述复制并打开 Flow`
+        : `已复制「${currentShotLabel}」提示词并打开 Flow，下载完成后将提示归入`;
     useStudioStore.getState().showToast(toastMsg, 4400);
   }
 
@@ -188,7 +189,7 @@ export function StoryboardStage() {
 
         <div className="panel-scroll aivora-shot-rail-list flex-1 p-2 flex flex-col gap-1.5">
           {epShots.map((shot, idx) => {
-            const take = resolveActiveVisualTake(shot, workspace.takes);
+            const take = resolvePreviewVisualTake(shot, workspace.takes);
             const thumbSrc = resolveSrc(take?.mediaPath);
             const active = shot.id === currentShot?.id;
             const freshness = evaluateShotVisualStatus(shot, workspace.takes, workspace.assets);
@@ -348,9 +349,10 @@ export function StoryboardStage() {
                   setDetectedDownload(null);
                   void importShotTake(currentShot.id, ev.mediaKind, ev.filePath);
                 }}
-                className="aivora-pressable h-7 px-2.5 rounded-lg bg-[var(--accent-success)] hover:bg-[var(--accent-success-hover)] text-white text-[11px] font-semibold cursor-pointer"
+                className="aivora-pressable h-7 px-2.5 rounded-lg bg-[var(--accent-success)] hover:bg-[var(--accent-success-hover)] text-white text-[11px] font-semibold cursor-pointer max-w-[220px] truncate"
+                title={`将 ${detectedDownload.fileName} 归入「${currentShotLabel}」（仅新增候选版本）`}
               >
-                一键归入当前镜头
+                归入「{currentShotLabel}」
               </button>
               <button
                 type="button"

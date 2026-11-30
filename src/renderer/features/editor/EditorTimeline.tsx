@@ -1,8 +1,9 @@
 import { memo, useMemo, useRef, useState } from "react";
 import { Film, Music, Subtitles, Volume2 } from "lucide-react";
 import { SEAM_SFX_OPTIONS } from "@shared/bgm-cues";
-import { resolveActiveVisualTake, resolveSelectedSpeechTake } from "@shared/media-selection";
+import { resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "@shared/media-selection";
 import type { Asset, EpisodeBgmCue, Shot, Take } from "@shared/types/domain";
+import { useStudioStore } from "../../store/useStudioStore";
 import type { TimelineSegment } from "./useTimelinePlayback";
 
 function fmtTime(sec: number): string {
@@ -316,10 +317,12 @@ export function EditorTimeline(props: {
     return { layouts: nextLayouts, trackTotalWidth: cursorX };
   }, [segments]);
 
+  const workspaceAssets = useStudioStore((s) => s.workspace?.assets ?? []);
+
   const activeVersionByShotId = useMemo(() => {
     const map = new Map<string, number | null>();
     for (const seg of segments) {
-      const tk = resolveActiveVisualTake(seg.shot, takes);
+      const tk = resolvePreviewVisualTake(seg.shot, takes);
       map.set(seg.shot.id, tk ? tk.versionNumber : null);
     }
     return map;
@@ -328,10 +331,10 @@ export function EditorTimeline(props: {
   const hasSpeechByShotId = useMemo(() => {
     const map = new Map<string, boolean>();
     for (const seg of segments) {
-      map.set(seg.shot.id, Boolean(resolveSelectedSpeechTake(seg.shot, takes)));
+      map.set(seg.shot.id, Boolean(resolveEffectiveSpeechTake(seg.shot, takes, workspaceAssets).take));
     }
     return map;
-  }, [segments, takes]);
+  }, [segments, takes, workspaceAssets]);
 
   const playheadX = computePlayheadX(layouts, playheadSec);
 

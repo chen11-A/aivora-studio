@@ -21,6 +21,7 @@ import {
   type ReframeParams,
 } from "./segment-cache";
 import {
+  resolveEffectiveAudioDurationSec,
   resolveEffectiveVideoDurationSec,
   type ProbedMediaInfo,
 } from "./stream-duration";
@@ -59,6 +60,37 @@ function extractSvgCardMeta(svgPath: string, shot: Shot, take: Take): { bgHex: s
   return { bgHex, label };
 }
 
+/**
+ * Ensures a shot's rendered duration never truncates its effective TTS speech take
+ * (e.g., 6s speech inside a 4s shot extends to ~6.12s via hold-last-frame so final words stay intact).
+ */
+export async function resolveSpeechPreservingDurationSec(params: {
+  nominalDurationSec: number;
+  speechTake: Take | null;
+  projectDir: string;
+  ffprobePath: string;
+  signal?: AbortSignal;
+}): Promise<number> {
+  const { nominalDurationSec, speechTake, projectDir, ffprobePath, signal } = params;
+  if (!speechTake) return nominalDurationSec;
+  let speechDur =
+    speechTake.durationSec && Number.isFinite(speechTake.durationSec) ? speechTake.durationSec : null;
+  const speechAbs = resolveConfinedMediaPath(projectDir, speechTake.mediaPath);
+  if (speechAbs && existsSync(speechAbs)) {
+    try {
+      const info = await probeMedia(speechAbs, ffprobePath, signal);
+      const probed = resolveEffectiveAudioDurationSec(info);
+      if (probed !== null && probed > 0) speechDur = probed;
+    } catch {
+      // Keep metadata duration fallback if probe fails
+    }
+  }
+  if (speechDur !== null && speechDur > nominalDurationSec + 0.05) {
+    return Number((speechDur + 0.12).toFixed(2));
+  }
+  return nominalDurationSec;
+}
+
 export async function renderShotSegment(params: {
   dir: string;
   index: number;
@@ -69,6 +101,7 @@ export async function renderShotSegment(params: {
   aspectRatio: AspectRatio;
   ffmpegPath: string;
   ffprobePath: string;
+  overrideDurationSec?: number;
   reframe?: ReframeParams;
   explicitAudioContract?: ShotAudioContract | null;
   onCacheResult?: (info: { cacheKey: string; cached: boolean }) => void;
@@ -84,6 +117,7 @@ export async function renderShotSegment(params: {
     aspectRatio,
     ffmpegPath,
     ffprobePath,
+    overrideDurationSec,
     reframe,
     explicitAudioContract,
     onCacheResult,
@@ -92,7 +126,10 @@ export async function renderShotSegment(params: {
   const segName = `seg_${String(index).padStart(3, "0")}.mp4`;
   const segAbsPath = path.join(dir, segName);
   const win = resolveShotTrimWindow(shot);
-  const durNum = win.effectiveDurationSec;
+  const durNum =
+    overrideDurationSec && Number.isFinite(overrideDurationSec) && overrideDurationSec > win.effectiveDurationSec
+      ? Number(overrideDurationSec.toFixed(2))
+      : win.effectiveDurationSec;
   const dur = String(durNum);
   const [w, h] = videoDimensions(aspectRatio);
 

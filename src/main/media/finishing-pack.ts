@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import path from "node:path";
 import {
   resolveActiveVisualTake,
-  resolveSelectedSpeechTake,
+  resolveEffectiveSpeechTake,
   resolveShotTrimWindow,
 } from "../../shared/media-selection";
 import type { ProjectWorkspace } from "../../shared/types/domain";
@@ -121,7 +121,7 @@ export async function exportStandardFinishingPack(input: {
     const win = resolveShotTrimWindow(shot);
     const dur = win.effectiveDurationSec;
     const visual = resolveActiveVisualTake(shot, input.workspace.takes);
-    const speech = resolveSelectedSpeechTake(shot, input.workspace.takes);
+    const speech = resolveEffectiveSpeechTake(shot, input.workspace.takes, input.workspace.assets).take;
 
     let relinkFileName = "";
     if (visual) {

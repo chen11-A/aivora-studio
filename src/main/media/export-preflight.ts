@@ -3,11 +3,11 @@ import { statfs } from "node:fs/promises";
 import path from "node:path";
 import type { ExportPreflightReport } from "../../shared/ipc-contract";
 import {
-  evaluateShotSpeechStatus,
   isSvgPlaceholderPath,
   isVideoMediaPath,
   resolveActiveVisualTake,
-  resolveSelectedSpeechTake,
+  resolveEffectiveSpeechTake,
+  resolvePreviewVisualTake,
   resolveShotTrimWindow,
 } from "../../shared/media-selection";
 import type { ProjectWorkspace } from "../../shared/types/domain";
@@ -30,8 +30,8 @@ async function probeFile(ffprobePath: string, filePath: string): Promise<ProbedM
 
 /**
  * On-demand pre-export health check (run when opening ExportModal, never during typing):
- * - Verifies every shot's selected visual & speech asset exists and has valid media streams
- * - Flags short video tracks (< effectiveDurationSec after trimInSec) using true video-stream duration
+ * - Verifies every shot's selected visual & effective speech asset exists and has valid media streams
+ * - Flags unconfirmed candidates (allowed in preview, blocked in formal), stale TTS, and speech > shot duration
  * - Checks free disk space conservatively (fail-open if statfs is unsupported on network/virtual FS)
  */
 export async function preflightEpisodeExport(input: {
@@ -62,10 +62,16 @@ export async function preflightEpisodeExport(input: {
   for (const shot of shots) {
     const win = resolveShotTrimWindow(shot);
     totalDurationSec += Math.max(0.5, win.effectiveDurationSec);
-    const visual = resolveActiveVisualTake(shot, input.workspace.takes);
+    const confirmedVisual = resolveActiveVisualTake(shot, input.workspace.takes);
+    const visual = confirmedVisual ?? resolvePreviewVisualTake(shot, input.workspace.takes);
     if (!visual) {
       blockingIssues.push(`镜头「${shot.title}」缺少画面版本。`);
       continue;
+    }
+    if (!confirmedVisual) {
+      warnings.push(
+        `「${shot.title}」仅有未采用的候选画面，正式交付前须先回分镜页点击采用（当前可先导出试片）。`,
+      );
     }
     const visualAbs = resolveConfinedMediaPath(input.projectDir, visual.mediaPath);
     if (!visualAbs || !existsSync(visualAbs)) {
@@ -114,15 +120,14 @@ export async function preflightEpisodeExport(input: {
       }
     }
 
-    const speech = resolveSelectedSpeechTake(shot, input.workspace.takes);
+    const effectiveSpeech = resolveEffectiveSpeechTake(shot, input.workspace.takes, input.workspace.assets);
+    const speech = effectiveSpeech.take;
     let speechDur: number | null = null;
-    if (speech) {
-      const speechStatus = evaluateShotSpeechStatus(shot, input.workspace.takes, input.workspace.assets);
-      if (speechStatus.state === "stale") {
-        warnings.push(
-          `「${shot.title}」${speechStatus.label}：当前配音版本与最新台词/声线不一致，建议先回分镜页重新配音再导出。`,
-        );
-      }
+    if (effectiveSpeech.status.state === "stale") {
+      warnings.push(
+        `「${shot.title}」${effectiveSpeech.status.label}：正式出片不可播旧对白配音，请回分镜页重新配音（旧版本仍保留在候选列表）。`,
+      );
+    } else if (speech) {
       const speechAbs = resolveConfinedMediaPath(input.projectDir, speech.mediaPath);
       if (!speechAbs || !existsSync(speechAbs)) {
         blockingIssues.push(`镜头「${shot.title}」的对白配音文件丢失（${speech.mediaPath}）。`);
@@ -133,9 +138,9 @@ export async function preflightEpisodeExport(input: {
             blockingIssues.push(`镜头「${shot.title}」的配音文件不含有效音频流，可能已损坏。`);
           } else {
             speechDur = resolveEffectiveAudioDurationSec(info);
-            if (speechDur !== null && speechDur > win.effectiveDurationSec + 0.35) {
+            if (speechDur !== null && speechDur > win.effectiveDurationSec + 0.15) {
               warnings.push(
-                `「${shot.title}」对白配音实测 ${speechDur.toFixed(1)}s，超出镜头时长 ${win.effectiveDurationSec}s，导出末尾可能被裁断，建议拉长该镜时长。`,
+                `「${shot.title}」对白配音实测 ${speechDur.toFixed(1)}s，超出镜头时长 ${win.effectiveDurationSec}s，导出将自动延展末帧以保住末尾台词，建议回分镜页拉长时长。`,
               );
             }
           }

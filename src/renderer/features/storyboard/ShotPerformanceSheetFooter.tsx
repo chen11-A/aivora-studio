@@ -2,6 +2,7 @@ import { Check, Copy, ExternalLink } from "lucide-react";
 
 export function ShotPerformanceSheetFooter(props: {
   dirty: boolean;
+  saving?: boolean;
   hasSavedSheet: boolean;
   isPersistedStale: boolean;
   copiedMode: string | null;
@@ -13,6 +14,7 @@ export function ShotPerformanceSheetFooter(props: {
 }) {
   const {
     dirty,
+    saving = false,
     hasSavedSheet,
     isPersistedStale,
     copiedMode,
@@ -39,6 +41,7 @@ export function ShotPerformanceSheetFooter(props: {
           {hasSavedSheet && (
             <button
               type="button"
+              disabled={saving}
               onClick={onClear}
               className="btn-secondary h-6 px-2 text-[10px] text-[var(--text-muted)]"
               title="删除本镜表演单，恢复按原描述外采"
@@ -61,7 +64,7 @@ export function ShotPerformanceSheetFooter(props: {
           <button
             type="button"
             data-testid="btn-copy-perf-flow"
-            disabled={isPersistedStale}
+            disabled={isPersistedStale || saving}
             title={
               dirty
                 ? "有未保存修改，请保存后再复制"
@@ -77,7 +80,7 @@ export function ShotPerformanceSheetFooter(props: {
           </button>
           <button
             type="button"
-            disabled={isPersistedStale}
+            disabled={isPersistedStale || saving}
             onClick={onOpenFlow}
             className={`btn-secondary h-6 px-2 text-[10px] ${dirty ? "opacity-65" : ""}`}
             title={dirty ? "有未保存修改，请保存后再复制" : "复制已保存的表演单提示词并打开 Google Flow"}
@@ -89,11 +92,12 @@ export function ShotPerformanceSheetFooter(props: {
         <button
           type="button"
           data-testid="btn-accept-performance-sheet"
+          disabled={saving}
           onClick={onAcceptSave}
           className="btn-primary h-6 px-2.5 text-[11px]"
         >
           <Check className="w-3 h-3" />
-          <span>{hasSavedSheet ? "保存表演单" : "采纳保存"}</span>
+          <span>{saving ? "保存中…" : hasSavedSheet ? "保存表演单" : "采纳保存"}</span>
         </button>
       </div>
     </>

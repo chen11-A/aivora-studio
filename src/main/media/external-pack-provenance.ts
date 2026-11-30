@@ -1,7 +1,10 @@
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { resolveConfirmedFirstFrameTake, resolveShotTrimWindow } from "../../shared/media-selection";
+import { formatFlowPromptForShot } from "../../shared/performance-sheet";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
+import { resolveConfinedMediaPath } from "./media-protocol";
 
 /**
  * Extracts a 1-based shot index from common external export / web download filenames:
@@ -36,10 +39,16 @@ export type ExternalPackManifestShot = {
   shotId: string;
   title: string;
   shotDigest: string;
+  finalPromptSha256: string;
+  finalPrompt?: string;
+  firstFrameSha256: string | null;
+  firstFrameFileName: string | null;
+  referenceAssetShas: string[];
 };
 
 export type ExternalPackManifest = {
   schemaVersion: "aivora-external-pack/2.0";
+  exportRunId: string;
   packVersion: string;
   projectId: string;
   projectName: string;
@@ -59,25 +68,110 @@ export type ProvenanceMatchDecision = {
   reason: string;
 };
 
-export function computeShotPackDigest(shot: Shot): string {
-  return createHash("sha256")
-    .update(
-      JSON.stringify({
-        id: shot.id,
-        title: shot.title,
-        visualPrompt: shot.visualPrompt,
-        durationSec: shot.durationSec,
-      }),
-    )
-    .digest("hex")
-    .slice(0, 16);
+function sha256Hex(raw: string | Buffer): string {
+  return createHash("sha256").update(raw).digest("hex");
+}
+
+function resolveFirstFrameSha(
+  shot: Shot,
+  workspace?: ProjectWorkspace,
+  projectDir?: string,
+): string | null {
+  if (!workspace) return shot.selectedImageTakeId ?? null;
+  const take = resolveConfirmedFirstFrameTake(shot, workspace.takes);
+  if (!take) return null;
+  if (take.mediaSha256) return take.mediaSha256;
+  const baseDir = projectDir ?? workspace.dirPath;
+  if (baseDir) {
+    const abs = resolveConfinedMediaPath(baseDir, take.mediaPath);
+    if (abs && existsSync(abs)) {
+      try {
+        return sha256Hex(readFileSync(abs));
+      } catch {
+        // Fallback to take id + path below
+      }
+    }
+  }
+  return `${take.id}:${take.mediaPath}`;
+}
+
+function collectReferenceAssetShas(shot: Shot, workspace?: ProjectWorkspace): string[] {
+  if (!workspace) return [...shot.characterAssetIds].sort();
+  const scene = workspace.scenes.find((s) => s.id === shot.sceneId);
+  const ids = [
+    ...shot.characterAssetIds,
+    ...(scene?.locationAssetId ? [scene.locationAssetId] : []),
+  ];
+  const uniqueIds = Array.from(new Set(ids)).sort();
+  return uniqueIds.map((id) => {
+    const asset = workspace.assets.find((a) => a.id === id);
+    if (!asset) return id;
+    return `${asset.id}:${asset.name}:${asset.mediaSha256 ?? asset.mediaPath ?? ""}`;
+  });
+}
+
+export function buildShotPackEvidence(
+  shot: Shot,
+  opts?: { workspace?: ProjectWorkspace; projectDir?: string; firstFrameFileName?: string | null },
+): {
+  shotDigest: string;
+  finalPrompt: string;
+  finalPromptSha256: string;
+  firstFrameSha256: string | null;
+  firstFrameFileName: string | null;
+  referenceAssetShas: string[];
+} {
+  const win = resolveShotTrimWindow(shot);
+  const finalPrompt = opts?.workspace
+    ? formatFlowPromptForShot({ workspace: opts.workspace, shot, mode: "auto" }).prompt
+    : shot.visualPrompt.trim();
+  const finalPromptSha256 = sha256Hex(finalPrompt).slice(0, 16);
+  const firstFrameSha256 = resolveFirstFrameSha(shot, opts?.workspace, opts?.projectDir);
+  const referenceAssetShas = collectReferenceAssetShas(shot, opts?.workspace);
+
+  const shotDigest = sha256Hex(
+    JSON.stringify({
+      id: shot.id,
+      title: shot.title,
+      scale: shot.scale,
+      cameraMove: shot.cameraMove,
+      durationSec: win.effectiveDurationSec,
+      trimInSec: win.trimInSec,
+      trimOutSec: win.trimOutSec,
+      visualPrompt: shot.visualPrompt,
+      performanceSheet: shot.performanceSheet ?? null,
+      finalPromptSha256,
+      firstFrameSha256,
+      endFrameMediaPath: shot.endFrameMediaPath ?? null,
+      referenceVideoPath: shot.referenceVideoPath ?? null,
+      referenceAssetShas,
+    }),
+  ).slice(0, 16);
+
+  return {
+    shotDigest,
+    finalPrompt,
+    finalPromptSha256,
+    firstFrameSha256,
+    firstFrameFileName: opts?.firstFrameFileName ?? null,
+    referenceAssetShas,
+  };
+}
+
+export function computeShotPackDigest(
+  shot: Shot,
+  opts?: { workspace?: ProjectWorkspace; projectDir?: string },
+): string {
+  return buildShotPackEvidence(shot, opts).shotDigest;
 }
 
 export function writeExternalPackManifest(input: {
   packDir: string;
+  projectDir?: string;
   workspace: ProjectWorkspace;
   episodeId: string;
   provenanceState?: ExternalPackProvenanceState;
+  firstFrameFilesByShotId?: Record<string, string | null>;
 }): ExternalPackManifest {
   const episode = input.workspace.episodes.find((e) => e.id === input.episodeId);
   if (!episode) throw new Error("找不到分集");
@@ -85,25 +179,37 @@ export function writeExternalPackManifest(input: {
     .filter((s) => s.episodeId === input.episodeId)
     .sort((a, b) => a.orderIndex - b.orderIndex);
 
-  const shots: ExternalPackManifestShot[] = epShots.map((s, idx) => ({
-    index: idx + 1,
-    shotId: s.id,
-    title: s.title,
-    shotDigest: computeShotPackDigest(s),
-  }));
-  const packVersion = createHash("sha256")
-    .update(
-      JSON.stringify({
-        projectId: input.workspace.project.id,
-        episodeId: episode.id,
-        shots: shots.map((s) => `${s.index}:${s.shotId}:${s.shotDigest}`),
-      }),
-    )
-    .digest("hex")
-    .slice(0, 16);
+  const projectDir = input.projectDir ?? input.workspace.dirPath;
+  const shots: ExternalPackManifestShot[] = epShots.map((s, idx) => {
+    const ev = buildShotPackEvidence(s, {
+      workspace: input.workspace,
+      projectDir,
+      firstFrameFileName: input.firstFrameFilesByShotId?.[s.id] ?? null,
+    });
+    return {
+      index: idx + 1,
+      shotId: s.id,
+      title: s.title,
+      shotDigest: ev.shotDigest,
+      finalPromptSha256: ev.finalPromptSha256,
+      finalPrompt: ev.finalPrompt,
+      firstFrameSha256: ev.firstFrameSha256,
+      firstFrameFileName: ev.firstFrameFileName,
+      referenceAssetShas: ev.referenceAssetShas,
+    };
+  });
+  const exportRunId = `ext_${Date.now().toString(36)}_${randomUUID().replaceAll("-", "").slice(0, 8)}`;
+  const packVersion = sha256Hex(
+    JSON.stringify({
+      projectId: input.workspace.project.id,
+      episodeId: episode.id,
+      shots: shots.map((s) => `${s.index}:${s.shotId}:${s.shotDigest}`),
+    }),
+  ).slice(0, 16);
 
   const manifest: ExternalPackManifest = {
     schemaVersion: "aivora-external-pack/2.0",
+    exportRunId,
     packVersion,
     projectId: input.workspace.project.id,
     projectName: input.workspace.project.name,
@@ -113,7 +219,19 @@ export function writeExternalPackManifest(input: {
     exportedAt: new Date().toISOString(),
     shots,
   };
-  writeFileSync(path.join(input.packDir, "pack-manifest.json"), JSON.stringify(manifest, null, 2), "utf8");
+  const serialized = JSON.stringify(manifest, null, 2);
+  writeFileSync(path.join(input.packDir, "pack-manifest.json"), serialized, "utf8");
+
+  // Also persist an independent immutable record per export run inside the project directory
+  if (projectDir && existsSync(projectDir)) {
+    try {
+      const runsDir = path.join(projectDir, ".aivora", "external-pack-runs");
+      mkdirSync(runsDir, { recursive: true });
+      writeFileSync(path.join(runsDir, `${exportRunId}.json`), serialized, "utf8");
+    } catch {
+      // Non-fatal if projectDir is read-only
+    }
+  }
   return manifest;
 }
 
@@ -138,11 +256,10 @@ export function readExternalPackManifest(folderDir: string): ExternalPackManifes
 
 /**
  * F13 Provenance-Aware Drop Matching:
- * - Strictly checks `projectId + episodeId + shotId + packVersion` against `pack-manifest.json`.
- * - If a pack belongs to a DIFFERENT project (even with the exact same project name!), routes ALL files
- *   to `manual_review` with `provenanceState: "unknown"` and NEVER auto-binds them!
- * - If shots were reordered/changed after export so old `03.mp4` no longer matches current Shot 3's ID/digest,
- *   routes it to `manual_review` instead of binding to the wrong shot or touching confirmed takes!
+ * - Strictly checks `projectId + episodeId + shotId + full shotDigest` against `pack-manifest.json`.
+ * - Any change to prompt, cameraMove, scale, performanceSheet, confirmed first frame, or reference
+ *   assets invalidates the digest and routes the file to `manual_review` (never auto-matched or auto-selected).
+ * - Without a trustworthy `pack-manifest.json`, NEVER auto-binds by filename index alone.
  */
 export function matchExternalDropWithProvenance(input: {
   workspace: ProjectWorkspace;
@@ -162,7 +279,6 @@ export function matchExternalDropWithProvenance(input: {
   for (const filePath of input.filePaths) {
     const fileName = path.basename(filePath);
 
-    // 1. Cross-project / same-name different-ID guard
     if (manifest && (manifest.projectId !== input.workspace.project.id || manifest.episodeId !== input.episodeId)) {
       decisions.push({
         filePath,
@@ -213,7 +329,6 @@ export function matchExternalDropWithProvenance(input: {
         });
         continue;
       }
-      // Reordered shot guard: old `03.mp4` when Shot 3 moved to position 1 or another shot is now #3!
       if (curEntry.index !== idx) {
         decisions.push({
           filePath,
@@ -225,14 +340,18 @@ export function matchExternalDropWithProvenance(input: {
         });
         continue;
       }
-      if (computeShotPackDigest(curEntry.shot) !== manifestShot.shotDigest) {
+      const curDigest = computeShotPackDigest(curEntry.shot, {
+        workspace: input.workspace,
+        projectDir: input.workspace.dirPath,
+      });
+      if (curDigest !== manifestShot.shotDigest) {
         decisions.push({
           filePath,
           fileName,
           status: "manual_review",
           matchedShotId: null,
           provenanceState: manifest.provenanceState,
-          reason: `第 ${idx} 镜在外采后提示词或时长已修改（版本摘要变化），已转入人工核对，确认后可作为候选入库。`,
+          reason: `第 ${idx} 镜在外采后提示词、运镜、表演单或参考图已变更（版本摘要不一致），已转入人工核对，确认后可作为候选入库。`,
         });
         continue;
       }
@@ -247,7 +366,6 @@ export function matchExternalDropWithProvenance(input: {
       continue;
     }
 
-    // No manifest present: self_reported / unknown provenance -> NEVER blindly trust index if caller requires strict review, or label self_reported
     const fallbackShot = currentShots[idx - 1];
     decisions.push({
       filePath,
@@ -256,7 +374,7 @@ export function matchExternalDropWithProvenance(input: {
       matchedShotId: null,
       provenanceState: input.declaredProvenance ?? "self_reported",
       reason: fallbackShot
-        ? `缺少 pack-manifest.json 来源清单（自报编号 ${idx}），已转入人工确认以防同名/改序错配。`
+        ? `缺少 pack-manifest.json 来源清单（自报编号 ${idx}），已转入人工确认以防同名/改序/改版错配。`
         : `未找到编号 ${idx} 对应镜头。`,
     });
   }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Download, Monitor, Pause, Play, RotateCcw, Scissors, Smartphone } from "lucide-react";
 import { resolveEffectiveEpisodeBgmCues, resolveTimelineBgmCueSpans } from "@shared/bgm-cues";
-import { evaluateEpisodeExportReadiness, isVideoMediaPath, resolveActiveVisualTake, resolveSelectedSpeechTake, resolveShotTrimWindow } from "@shared/media-selection";
+import { evaluateEpisodeExportReadiness, isVideoMediaPath, resolveEffectiveSpeechTake, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
@@ -49,8 +49,11 @@ export function EditorStage() {
 
   const currentShot = playback.activeSegment?.shot ?? null;
   const currentTrim = currentShot ? resolveShotTrimWindow(currentShot) : null;
-  const currentTake = workspace && currentShot ? resolveActiveVisualTake(currentShot, workspace.takes) : null;
-  const currentSpeech = workspace && currentShot ? resolveSelectedSpeechTake(currentShot, workspace.takes) : null;
+  const currentTake = workspace && currentShot ? resolvePreviewVisualTake(currentShot, workspace.takes) : null;
+  const currentSpeech =
+    workspace && currentShot
+      ? resolveEffectiveSpeechTake(currentShot, workspace.takes, workspace.assets).take
+      : null;
   const previewSrc = resolveSrc(currentTake?.mediaPath);
   const previewIsVideo = isVideoMediaPath(currentTake?.mediaPath);
   const speechSrc = resolveSrc(currentSpeech?.mediaPath);
@@ -161,7 +164,7 @@ export function EditorStage() {
       const win = resolveShotTrimWindow(shot);
       return {
         shot,
-        versionNumber: resolveActiveVisualTake(shot, workspace.takes)?.versionNumber ?? null,
+        versionNumber: resolvePreviewVisualTake(shot, workspace.takes)?.versionNumber ?? null,
         isTrimmed: win.isTrimmed,
         trimInSec: win.trimInSec,
         trimOutSec: win.trimOutSec,

@@ -2,7 +2,7 @@ import type { ExportQcReport } from "./ipc-contract";
 import {
   isSvgPlaceholderPath,
   resolveActiveVisualTake,
-  resolveSelectedSpeechTake,
+  resolveEffectiveSpeechTake,
   resolveShotTrimWindow,
 } from "./media-selection";
 import type { Job, ProjectWorkspace, Shot, Take } from "./types/domain";
@@ -95,7 +95,7 @@ export function computeEpisodeExportSnapshotDigest(
     bgmCues: epBgmCues,
     shots: epShots.map((shot) => {
       const visual = resolveActiveVisualTake(shot, workspace.takes);
-      const speech = resolveSelectedSpeechTake(shot, workspace.takes);
+      const speech = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets).take;
       const win = resolveShotTrimWindow(shot);
       return {
         id: shot.id,

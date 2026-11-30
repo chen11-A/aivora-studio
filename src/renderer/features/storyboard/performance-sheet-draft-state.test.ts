@@ -4,7 +4,9 @@ import {
   guardFormalPerformanceSheetCopy,
   hasAnyUnsavedPerformanceSheetDraft,
   isPerformanceSheetDraftDirty,
+  isPerformanceSheetProposalStale,
   markPerformanceSheetDraftDirty,
+  persistPerformanceSheetHonest,
 } from "./performance-sheet-draft-state";
 
 afterEach(() => {
@@ -68,5 +70,81 @@ describe("performance-sheet-draft-state formal copy & export guard", () => {
     markPerformanceSheetDraftDirty("sh_1", false);
     expect(isPerformanceSheetDraftDirty("sh_1")).toBe(false);
     expect(hasAnyUnsavedPerformanceSheetDraft(["sh_1", "sh_2"])).toBe(false);
+  });
+
+  it("rejects late performance-sheet proposals on shot switch, newer request, or input drift (no cross-shot bleed)", () => {
+    const fresh = isPerformanceSheetProposalStale({
+      requestSeq: 2,
+      latestSeq: 2,
+      requestShotId: "sh_A",
+      currentShotId: "sh_A",
+      requestDigest: "ps1_aaa",
+      currentDigest: "ps1_aaa",
+    });
+    expect(fresh).toBe(false);
+
+    // Switched from Shot A to Shot B while Shot A was still generating
+    expect(
+      isPerformanceSheetProposalStale({
+        requestSeq: 2,
+        latestSeq: 2,
+        requestShotId: "sh_A",
+        currentShotId: "sh_B",
+        requestDigest: "ps1_aaa",
+        currentDigest: "ps1_bbb",
+      }),
+    ).toBe(true);
+
+    // Edited Shot A inputs while generating
+    expect(
+      isPerformanceSheetProposalStale({
+        requestSeq: 2,
+        latestSeq: 2,
+        requestShotId: "sh_A",
+        currentShotId: "sh_A",
+        requestDigest: "ps1_aaa",
+        currentDigest: "ps1_modified",
+      }),
+    ).toBe(true);
+
+    // Newer generation superseded older request
+    expect(
+      isPerformanceSheetProposalStale({
+        requestSeq: 1,
+        latestSeq: 2,
+        requestShotId: "sh_A",
+        currentShotId: "sh_A",
+        requestDigest: "ps1_aaa",
+        currentDigest: "ps1_aaa",
+      }),
+    ).toBe(true);
+  });
+
+  it("never reports save success when flush or disk write fails, and returns persisted shot only on success", async () => {
+    const flushFail = await persistPerformanceSheetHonest({
+      flushPending: async () => false,
+      writeShot: async () => ({ id: "sh_1" }),
+    });
+    expect(flushFail.ok).toBe(false);
+    if (!flushFail.ok) expect(flushFail.message).toContain("草稿已保留");
+
+    const diskFail = await persistPerformanceSheetHonest({
+      flushPending: async () => true,
+      writeShot: async () => {
+        throw new Error("SQLITE_BUSY");
+      },
+    });
+    expect(diskFail.ok).toBe(false);
+    if (!diskFail.ok) {
+      expect(diskFail.message).toContain("SQLITE_BUSY");
+      expect(diskFail.message).toContain("草稿已保留");
+    }
+
+    const okRes = await persistPerformanceSheetHonest({
+      flushPending: async () => true,
+      writeShot: async () => ({ id: "sh_1", saved: true }),
+    });
+    expect(okRes.ok).toBe(true);
+    if (okRes.ok) expect(okRes.shot).toEqual({ id: "sh_1", saved: true });
   });
 });

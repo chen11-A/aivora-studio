@@ -1,13 +1,5 @@
-import { useEffect, useState } from "react";
-import {
-  AlertTriangle,
-  Clapperboard,
-  Loader2,
-  Plus,
-  RefreshCw,
-  Trash2,
-  X,
-} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { AlertTriangle, Clapperboard, Loader2, RefreshCw, X } from "lucide-react";
 import {
   computePerformanceSheetDependencyDigest,
   evaluatePerformanceSheetState,
@@ -19,8 +11,11 @@ import { getDesktopClient } from "../../lib/desktop-client";
 import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
 import {
   guardFormalPerformanceSheetCopy,
+  isPerformanceSheetProposalStale,
   markPerformanceSheetDraftDirty,
+  persistPerformanceSheetHonest,
 } from "./performance-sheet-draft-state";
+import { ShotPerformanceSheetFields } from "./ShotPerformanceSheetFields";
 import { ShotPerformanceSheetFooter } from "./ShotPerformanceSheetFooter";
 
 const GOOGLE_FLOW_URL = "https://flow.google.com/";
@@ -36,13 +31,23 @@ export function ShotPerformanceSheetBox(props: {
   const showToast = useStudioStore((s) => s.showToast);
 
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [draft, setDraft] = useState<ShotPerformanceSheet | null>(null);
   const [dirty, setDirty] = useState(false);
   const [copiedMode, setCopiedMode] = useState<string | null>(null);
 
+  const genSeqRef = useRef(0);
+  const activeShotIdRef = useRef(currentShot.id);
+  const currentDigest = workspace ? computePerformanceSheetDependencyDigest(workspace, currentShot) : "";
+  const activeDigestRef = useRef(currentDigest);
+  activeShotIdRef.current = currentShot.id;
+  activeDigestRef.current = currentDigest;
+
   useEffect(() => {
     setDraft(currentShot.performanceSheet ?? null);
     setDirty(false);
+    setLoading(false);
+    genSeqRef.current += 1;
   }, [currentShot.id, currentShot.performanceSheet]);
 
   useEffect(() => {
@@ -64,12 +69,28 @@ export function ShotPerformanceSheetBox(props: {
       showToast("本地保存失败，请先重试保存后再生成表演单");
       return;
     }
+    const reqSeq = ++genSeqRef.current;
+    const reqShotId = currentShot.id;
+    const reqDigest = computePerformanceSheetDependencyDigest(workspace, currentShot);
     setLoading(true);
     try {
       const res = await client.proposePerformanceSheet({
         projectId: workspace.project.id,
-        shotId: currentShot.id,
+        shotId: reqShotId,
       });
+      if (
+        isPerformanceSheetProposalStale({
+          requestSeq: reqSeq,
+          latestSeq: genSeqRef.current,
+          requestShotId: reqShotId,
+          currentShotId: activeShotIdRef.current,
+          requestDigest: reqDigest,
+          currentDigest: activeDigestRef.current,
+        })
+      ) {
+        showToast("原镜头已切换或内容已变动，已忽略迟到的表演单结果");
+        return;
+      }
       if (res.ok && res.sheet) {
         setDraft(res.sheet);
         setDirty(true);
@@ -78,9 +99,11 @@ export function ShotPerformanceSheetBox(props: {
         showToast(res.message || "生成表演单失败");
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "生成表演单失败");
+      if (genSeqRef.current === reqSeq && activeShotIdRef.current === reqShotId) {
+        showToast(err instanceof Error ? err.message : "生成表演单失败");
+      }
     } finally {
-      setLoading(false);
+      if (genSeqRef.current === reqSeq) setLoading(false);
     }
   }
 
@@ -127,6 +150,50 @@ export function ShotPerformanceSheetBox(props: {
     };
   }
 
+  async function persistSheetToDisk(nextSheet: ShotPerformanceSheet | null, successMsg: string) {
+    if (!workspace || saving) return;
+    const targetShotId = currentShot.id;
+    setSaving(true);
+    useStudioStore.setState({ saveState: "saving", saveError: null });
+    try {
+      const res = await persistPerformanceSheetHonest({
+        flushPending: flushPendingSaves,
+        writeShot: () =>
+          client.updateShot({
+            projectId: workspace.project.id,
+            shotId: targetShotId,
+            performanceSheet: nextSheet,
+          }),
+      });
+      if (!res.ok) {
+        useStudioStore.setState({ saveState: "error", saveError: res.message });
+        showToast(res.message, 4600);
+        return;
+      }
+      useStudioStore.setState((s) =>
+        s.workspace
+          ? {
+              saveState: "saved",
+              saveError: null,
+              workspace: {
+                ...s.workspace,
+                shots: s.workspace.shots.map((sh) =>
+                  sh.id === targetShotId ? { ...sh, performanceSheet: nextSheet } : sh,
+                ),
+              },
+            }
+          : { saveState: "saved", saveError: null },
+      );
+      if (activeShotIdRef.current === targetShotId) {
+        setDraft(nextSheet);
+        setDirty(false);
+      }
+      showToast(successMsg);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   function handleAcceptSave() {
     if (!draft) return;
     const cleaned = buildCleanSheet(draft);
@@ -134,23 +201,18 @@ export function ShotPerformanceSheetBox(props: {
       showToast("至少需要保留 1 条可见动作节拍");
       return;
     }
-    // Strictly save ONLY performanceSheet — NEVER mutate visualPrompt, scale, cameraMove, durationSec, or refs!
-    editShot({ shotId: currentShot.id, performanceSheet: cleaned });
-    setDraft(cleaned);
-    setDirty(false);
-    void flushPendingSaves();
-    showToast("已保存单镜表演单（未改动原有画面描述、景别、时长与参考素材）");
+    // Strictly persist ONLY performanceSheet — NEVER mutate visualPrompt, scale, cameraMove, durationSec, or refs!
+    void persistSheetToDisk(
+      cleaned,
+      "已保存单镜表演单（未改动原有画面描述、景别、时长与参考素材）",
+    );
   }
 
   function handleConfirmReuseStale() {
     if (!draft) return;
     const cleaned = buildCleanSheet(draft);
     if (!cleaned) return;
-    editShot({ shotId: currentShot.id, performanceSheet: cleaned });
-    setDraft(cleaned);
-    setDirty(false);
-    void flushPendingSaves();
-    showToast("已确认继续沿用当前表演单，状态已更新为就绪");
+    void persistSheetToDisk(cleaned, "已确认继续沿用当前表演单，状态已更新为就绪");
   }
 
   function handleApplySuggestion() {
@@ -166,21 +228,18 @@ export function ShotPerformanceSheetBox(props: {
   }
 
   function handleClearSheet() {
-    editShot({ shotId: currentShot.id, performanceSheet: null });
-    setDraft(null);
-    setDirty(false);
-    void flushPendingSaves();
-    showToast("已清除本镜表演单（恢复按原画面描述外采）");
+    void persistSheetToDisk(null, "已清除本镜表演单（恢复按原画面描述外采）");
   }
 
-  async function writeClipboard(text: string, tag: string) {
+  async function writeClipboard(text: string, tag: string): Promise<boolean> {
     try {
       await navigator.clipboard.writeText(text);
     } catch {
-      // Clipboard may be restricted in headless mode
+      return false;
     }
     setCopiedMode(tag);
     setTimeout(() => setCopiedMode(null), 2000);
+    return true;
   }
 
   async function handleCopyForFlow(useSheet: boolean, openFlow: boolean) {
@@ -198,7 +257,19 @@ export function ShotPerformanceSheetBox(props: {
       shot: currentShot,
       mode: useSheet ? "performance_sheet" : "plain",
     });
-    await writeClipboard(resolved.prompt, `${useSheet ? "sheet" : "plain"}-${openFlow ? "open" : "copy"}`);
+    const copied = await writeClipboard(
+      resolved.prompt,
+      `${useSheet ? "sheet" : "plain"}-${openFlow ? "open" : "copy"}`,
+    );
+    if (!copied) {
+      showToast(
+        openFlow
+          ? "剪贴板写入失败，已取消打开 Flow（避免带入上一次提示词）"
+          : "剪贴板写入失败，请手动选中文本复制",
+        4400,
+      );
+      return;
+    }
     if (openFlow) {
       await client.configureDownloadWatch({ enabled: true, projectId: workspace.project.id });
       await client.openExternalUrl(GOOGLE_FLOW_URL);
@@ -226,7 +297,11 @@ export function ShotPerformanceSheetBox(props: {
       mode: "performance_sheet",
       overrideSheet: cleaned,
     });
-    await writeClipboard(resolved.prompt, "draft-copy");
+    const copied = await writeClipboard(resolved.prompt, "draft-copy");
+    if (!copied) {
+      showToast("剪贴板写入失败，未能复制草稿", 4000);
+      return;
+    }
     showToast("已复制未保存草稿（仅用于试测；正式复制与外采包仍使用已保存版本）", 4400);
   }
 
@@ -324,104 +399,13 @@ export function ShotPerformanceSheetBox(props: {
         </p>
       ) : (
         <div className="flex flex-col gap-2">
-          <label className="flex flex-col gap-0.5">
-            <span className="text-[10px] font-medium text-[var(--text-secondary)]">1. 表演意图</span>
-            <textarea
-              data-testid="perf-intent-input"
-              rows={2}
-              value={draft.intent}
-              onChange={(e) => updateDraft({ intent: e.target.value })}
-              className="input-field px-2 py-1 text-[11px] leading-snug resize-y"
-              placeholder="观众通过可见动作感受到什么心理或事件推进"
-            />
-          </label>
-
-          <label className="flex flex-col gap-0.5">
-            <span className="text-[10px] font-medium text-[var(--text-secondary)]">2. 开场状态</span>
-            <textarea
-              data-testid="perf-opening-input"
-              rows={2}
-              value={draft.openingState}
-              onChange={(e) => updateDraft({ openingState: e.target.value })}
-              className="input-field px-2 py-1 text-[11px] leading-snug resize-y"
-              placeholder="开拍瞬间人物姿态、朝向、手部与道具位置"
-            />
-          </label>
-
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-medium text-[var(--text-secondary)]">
-                3. 顺序动作节拍（谁先动、停多久、谁后动）
-              </span>
-              <button
-                type="button"
-                onClick={addBeat}
-                className="text-[10px] text-[var(--accent-primary-text)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
-              >
-                <Plus className="w-3 h-3" />
-                加一拍
-              </button>
-            </div>
-            {draft.beats.map((beat, idx) => (
-              <div key={idx} className="flex items-start gap-1">
-                <input
-                  type="text"
-                  value={beat.timeRange ?? ""}
-                  onChange={(e) => updateBeat(idx, { timeRange: e.target.value })}
-                  placeholder={`拍${idx + 1}`}
-                  className="input-field w-20 h-7 px-1.5 text-[10px] tabular-nums shrink-0"
-                />
-                <textarea
-                  rows={2}
-                  value={beat.action}
-                  onChange={(e) => updateBeat(idx, { action: e.target.value })}
-                  className="input-field flex-1 px-2 py-1 text-[11px] leading-snug resize-y"
-                  placeholder="写能看见的动作变化与停顿"
-                />
-                {draft.beats.length > 1 && (
-                  <button
-                    type="button"
-                    aria-label="删除此拍"
-                    onClick={() => removeBeat(idx)}
-                    className="p-1 text-[var(--text-muted)] hover:text-[var(--accent-danger-text)] cursor-pointer"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-
-          <label className="flex flex-col gap-0.5">
-            <span className="text-[10px] font-medium text-[var(--text-secondary)]">
-              4a. 必须保持（每行一条：固定机位、背景不动、闭口、特征不跳位等）
-            </span>
-            <textarea
-              data-testid="perf-keep-input"
-              rows={2}
-              value={draft.keepConstraints.join("\n")}
-              onChange={(e) =>
-                updateDraft({
-                  keepConstraints: e.target.value.split(/\r?\n/),
-                })
-              }
-              className="input-field px-2 py-1 text-[11px] leading-snug resize-y"
-            />
-          </label>
-
-          <label className="flex flex-col gap-0.5">
-            <span className="text-[10px] font-medium text-[var(--text-secondary)]">
-              4b. 收镜状态（本镜计划落点）
-            </span>
-            <textarea
-              data-testid="perf-ending-input"
-              rows={2}
-              value={draft.endingState}
-              onChange={(e) => updateDraft({ endingState: e.target.value })}
-              className="input-field px-2 py-1 text-[11px] leading-snug resize-y"
-              placeholder="结束瞬间人物姿态、视线或道具落点"
-            />
-          </label>
+          <ShotPerformanceSheetFields
+            draft={draft}
+            onUpdateDraft={updateDraft}
+            onUpdateBeat={updateBeat}
+            onAddBeat={addBeat}
+            onRemoveBeat={removeBeat}
+          />
 
           {hasSuggestion && sug && (
             <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-2 flex items-center justify-between gap-2 text-[10px]">
@@ -451,6 +435,7 @@ export function ShotPerformanceSheetBox(props: {
 
           <ShotPerformanceSheetFooter
             dirty={dirty}
+            saving={saving}
             hasSavedSheet={hasSavedSheet}
             isPersistedStale={isPersistedStale}
             copiedMode={copiedMode}

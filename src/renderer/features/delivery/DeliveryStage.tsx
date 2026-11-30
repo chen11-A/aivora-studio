@@ -10,7 +10,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
 } from "lucide-react";
-import { isVideoMediaPath, resolveActiveVisualTake } from "@shared/media-selection";
+import { isVideoMediaPath, resolvePreviewVisualTake } from "@shared/media-selection";
 import type { DeliveryQueueView, EpisodeContentQcResult } from "@shared/types/delivery";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useDeliveryStore, type DeliveryFilterMode } from "../../store/useDeliveryStore";
@@ -116,7 +116,7 @@ export function DeliveryStage() {
 
   const client = getDesktopClient();
   const previewShot = activePreviewCard?.shots[0] ?? null;
-  const previewTake = previewShot ? resolveActiveVisualTake(previewShot, workspace.takes) : null;
+  const previewTake = previewShot ? resolvePreviewVisualTake(previewShot, workspace.takes) : null;
   const previewSrc =
     previewTake?.mediaPath && !previewTake.mediaPath.startsWith("data:")
       ? client.mediaUrl(workspace.project.id, previewTake.mediaPath)

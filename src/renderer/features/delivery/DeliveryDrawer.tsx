@@ -2,7 +2,8 @@ import { FolderOpen, RefreshCw, ShieldCheck, X } from "lucide-react";
 import {
   isSvgPlaceholderPath,
   resolveActiveVisualTake,
-  resolveSelectedSpeechTake,
+  resolveEffectiveSpeechTake,
+  resolvePreviewVisualTake,
   resolveShotTrimWindow,
 } from "@shared/media-selection";
 import { deriveEpisodeDeliveryEligibility, type EpisodeDeliveryTruth } from "@shared/studio-truth";
@@ -46,11 +47,26 @@ export function buildDeliveryEpisodeCards(
       const issues: DeliveryIssueRow[] = [];
       shots.forEach((sh, sIdx) => {
         const vis = resolveActiveVisualTake(sh, workspace.takes);
-        const sp = resolveSelectedSpeechTake(sh, workspace.takes);
+        const previewVis = vis ?? resolvePreviewVisualTake(sh, workspace.takes);
+        const sp = resolveEffectiveSpeechTake(sh, workspace.takes, workspace.assets);
         const base = { episodeId: epId, episodeNumber: idx + 1, episodeTitle: ep.title, shotId: sh.id, shotIndex: sIdx + 1, shotTitle: sh.title };
-        if (!vis) issues.push({ ...base, id: `${epId}-${sh.id}-novis`, severity: "error", label: `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜缺少画面` });
-        else if (isSvgPlaceholderPath(vis.mediaPath)) issues.push({ ...base, id: `${epId}-${sh.id}-svg`, severity: "warn", label: `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜为画板占位（仅可试片）` });
-        if (sh.dialogue.trim() && !sp) issues.push({ ...base, id: `${epId}-${sh.id}-nospeech`, severity: "warn", label: `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜缺配音` });
+        if (!vis) {
+          issues.push({
+            ...base,
+            id: `${epId}-${sh.id}-novis`,
+            severity: "error",
+            label: previewVis
+              ? `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜未选定正式画面（仅有候选）`
+              : `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜缺少画面`,
+          });
+        } else if (isSvgPlaceholderPath(vis.mediaPath)) {
+          issues.push({ ...base, id: `${epId}-${sh.id}-svg`, severity: "warn", label: `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜为画板占位（仅可试片）` });
+        }
+        if (sh.dialogue.trim() && sp.status.state === "stale") {
+          issues.push({ ...base, id: `${epId}-${sh.id}-stalespeech`, severity: "error", label: `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜${sp.status.label}` });
+        } else if (sh.dialogue.trim() && !sp.take) {
+          issues.push({ ...base, id: `${epId}-${sh.id}-nospeech`, severity: "warn", label: `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜缺配音` });
+        }
       });
       return { ep, orderNum: idx + 1, truth, shots, totalSec: Number(totalSec.toFixed(1)), issues };
     })

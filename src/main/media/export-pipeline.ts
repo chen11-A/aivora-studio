@@ -6,7 +6,8 @@ import type { ExportEpisodeResult, ExportMode, ExportProgressEvent } from "../..
 import {
   isSvgPlaceholderPath,
   resolveActiveVisualTake,
-  resolveSelectedSpeechTake,
+  resolveEffectiveSpeechTake,
+  resolvePreviewVisualTake,
   resolveShotTrimWindow,
 } from "../../shared/media-selection";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
@@ -29,6 +30,7 @@ import {
   BASE_FFMPEG,
   probeMedia,
   renderShotSegment,
+  resolveSpeechPreservingDurationSec,
   VIDEO_ENC,
 } from "./export-segment";
 import { MediaProcessAbortedError, probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
@@ -85,22 +87,38 @@ export async function exportEpisodeToMp4(params: {
     return { ok: false, message: "当前分集没有任何镜头，无法导出。" };
   }
 
-  const resolvedShots = epShots.map((shot) => ({
-    shot,
-    take: resolveActiveVisualTake(shot, params.workspace.takes),
-    speechTake: resolveSelectedSpeechTake(shot, params.workspace.takes),
-  }));
-  const missing = resolvedShots.filter((item) => !item.take);
-  if (missing.length > 0) {
+  const shotSelections = epShots.map((shot) => {
+    const confirmedTake = resolveActiveVisualTake(shot, params.workspace.takes);
+    const previewTake = confirmedTake ?? resolvePreviewVisualTake(shot, params.workspace.takes);
+    const effectiveSpeech = resolveEffectiveSpeechTake(shot, params.workspace.takes, params.workspace.assets);
+    return { shot, confirmedTake, previewTake, speechTake: effectiveSpeech.take };
+  });
+  const missingAnyVisual = shotSelections.filter((item) => !item.previewTake);
+  if (missingAnyVisual.length > 0) {
     return {
       ok: false,
-      message: `镜头「${missing[0]!.shot.title}」缺少可用画面版本，请先回到分镜页选定或导入素材。`,
+      message: `镜头「${missingAnyVisual[0]!.shot.title}」缺少可用画面版本，请先回到分镜页选定或导入素材。`,
+    };
+  }
+  const unconfirmedShots = shotSelections.filter((item) => !item.confirmedTake);
+  const placeholderShots = shotSelections.filter((item) => isSvgPlaceholderPath(item.previewTake?.mediaPath));
+  const effectiveMode: ExportMode =
+    params.exportMode ?? (placeholderShots.length > 0 || unconfirmedShots.length > 0 ? "preview" : "formal");
+
+  if (effectiveMode === "formal" && unconfirmedShots.length > 0) {
+    return {
+      ok: false,
+      exportMode: "formal",
+      message: `包含 ${unconfirmedShots.length} 个尚未选定正式画面的镜头（如「${unconfirmedShots[0]!.shot.title}」），正式交付不会自动替选候选素材；请回分镜页点击采用或改选「导出试片」。`,
     };
   }
 
-  const placeholderShots = resolvedShots.filter((item) => isSvgPlaceholderPath(item.take?.mediaPath));
-  const effectiveMode: ExportMode =
-    params.exportMode ?? (placeholderShots.length > 0 ? "preview" : "formal");
+  const resolvedShots = shotSelections.map((item) => ({
+    shot: item.shot,
+    take: effectiveMode === "formal" ? item.confirmedTake : item.previewTake,
+    speechTake: item.speechTake,
+  }));
+
   const snapshotDigest = computeEpisodeExportSnapshotDigest(params.workspace, params.episodeId);
   const persistedSignedOff = Boolean(
     params.projects &&
@@ -178,18 +196,14 @@ export async function exportEpisodeToMp4(params: {
       assertNotAborted();
       const item = resolvedShots[i]!;
       const win = resolveShotTrimWindow(item.shot);
-      const effDur = win.effectiveDurationSec;
+      const effDur = await resolveSpeechPreservingDurationSec({
+        nominalDurationSec: win.effectiveDurationSec, speechTake: item.speechTake, projectDir: params.projectDir, ffprobePath, signal,
+      });
       let segCacheKey = `${item.shot.id}_${i}`;
       const seg = await renderShotSegment({
-        dir: scratchDir,
-        index: i,
-        shot: item.shot,
-        take: item.take!,
-        speechTake: item.speechTake,
-        projectDir: params.projectDir,
-        aspectRatio: params.workspace.project.aspectRatio,
-        ffmpegPath,
-        ffprobePath,
+        dir: scratchDir, index: i, shot: item.shot, take: item.take!, speechTake: item.speechTake,
+        projectDir: params.projectDir, aspectRatio: params.workspace.project.aspectRatio,
+        ffmpegPath, ffprobePath, overrideDurationSec: effDur,
         onCacheResult: (info) => {
           segCacheKey = info.cacheKey;
           params.onSegmentCacheResult?.({ shotId: item.shot.id, ...info });

@@ -28,47 +28,69 @@ export function isSvgPlaceholderPath(path: string | null | undefined): boolean {
 }
 
 /**
- * Single source of truth for which visual version a shot currently uses.
- * Shared identically by Storyboard preview, Editor timeline playback, and FFmpeg MP4 export.
+ * Confirmed visual take selector for formal generation, continuity tail extraction,
+ * content QC, and formal MP4 delivery.
+ * ONLY returns an explicitly selected take (`selectedVideoTakeId` / `selectedImageTakeId`);
+ * NEVER silently promotes an unconfirmed candidate take.
  */
 export function resolveActiveVisualTake(shot: Shot, takes: Take[]): Take | null {
   const shotTakes = takes.filter((t) => t.shotId === shot.id);
   if (shot.selectedVideoTakeId) {
-    const video = shotTakes.find((t) => t.id === shot.selectedVideoTakeId);
+    const video = shotTakes.find((t) => t.id === shot.selectedVideoTakeId && t.kind === "video");
     if (video) return video;
   }
   if (shot.selectedImageTakeId) {
-    const img = shotTakes.find((t) => t.id === shot.selectedImageTakeId);
+    const img = shotTakes.find((t) => t.id === shot.selectedImageTakeId && t.kind === "image");
     if (img) return img;
   }
-  const fallbackSelected =
-    shotTakes.find((t) => t.kind === "video" && t.isSelected) ??
-    shotTakes.find((t) => t.kind === "image" && t.isSelected) ??
-    shotTakes.find((t) => t.kind === "video") ??
-    shotTakes.find((t) => t.kind === "image");
-  return fallbackSelected ?? null;
+  return null;
 }
 
 /**
- * Resolves the confirmed raster first-frame image for image-to-video generation.
- * Never returns a `.mp4` video take or `.svg` placeholder card, so regenerating video
- * on a shot that already has an older video take still anchors on its confirmed first frame.
+ * Preview / rough-cut visual take selector for Storyboard/Editor playback and preview-mode
+ * rough-cut exports. Prefers the confirmed take, and falls back to candidates only for preview
+ * so unconfirmed shots never block rough playback or preview exports.
+ */
+export function resolvePreviewVisualTake(shot: Shot, takes: Take[]): Take | null {
+  const confirmed = resolveActiveVisualTake(shot, takes);
+  if (confirmed) return confirmed;
+  const shotTakes = takes.filter((t) => t.shotId === shot.id);
+  const byLatest = (kind: "video" | "image") =>
+    shotTakes
+      .filter((t) => t.kind === kind)
+      .sort((a, b) => b.versionNumber - a.versionNumber)[0] ?? null;
+  return (
+    shotTakes.find((t) => t.kind === "video" && t.isSelected) ??
+    shotTakes.find((t) => t.kind === "image" && t.isSelected) ??
+    byLatest("video") ??
+    byLatest("image")
+  );
+}
+
+/**
+ * Resolves the explicitly confirmed raster first-frame image for image-to-video generation,
+ * external-pack export, and performance-sheet grounding.
+ * NEVER returns a `.mp4` video take, `.svg` placeholder card, or unconfirmed candidate image.
  */
 export function resolveConfirmedFirstFrameTake(shot: Shot, takes: Take[]): Take | null {
-  const shotImageTakes = takes.filter(
-    (t) => t.shotId === shot.id && t.kind === "image" && !isSvgPlaceholderPath(t.mediaPath),
+  if (!shot.selectedImageTakeId) return null;
+  return (
+    takes.find(
+      (t) =>
+        t.id === shot.selectedImageTakeId &&
+        t.shotId === shot.id &&
+        t.kind === "image" &&
+        !isSvgPlaceholderPath(t.mediaPath),
+    ) ?? null
   );
-  if (shot.selectedImageTakeId) {
-    const exact = shotImageTakes.find((t) => t.id === shot.selectedImageTakeId);
-    if (exact) return exact;
-  }
-  const sorted = [...shotImageTakes].sort((a, b) => b.versionNumber - a.versionNumber);
-  return sorted[0] ?? null;
 }
 
 export function resolveSelectedSpeechTake(shot: Shot, takes: Take[]): Take | null {
   if (!shot.selectedSpeechTakeId) return null;
-  return takes.find((t) => t.id === shot.selectedSpeechTakeId && t.shotId === shot.id) ?? null;
+  return (
+    takes.find((t) => t.id === shot.selectedSpeechTakeId && t.shotId === shot.id && t.kind === "speech") ??
+    null
+  );
 }
 
 /**
@@ -198,6 +220,55 @@ export function evaluateShotSpeechStatus(
   return { state: "ready", label: "已配音" };
 }
 
+export type EffectiveSpeechResolution = {
+  /** Active TTS take eligible for playback and export (null if dialogue is blank or TTS is stale). */
+  take: Take | null;
+  /** Underlying selected speech take record retained for history/recovery even if dialogue changed/cleared. */
+  rawSelectedTake: Take | null;
+  status: ShotSpeechFreshness;
+  /** True when dialogue was cleared while an older speech take remains preserved on the shot. */
+  hasPreservedSilentSpeech: boolean;
+};
+
+/**
+ * Single source of truth for speech playback, readiness, content QC, and MP4 export:
+ * - Cleared dialogue (`""`): returns `take: null` (never plays/exports old TTS, keeps clip native/ambient audio,
+ *   while preserving the old speech take record for recovery).
+ * - Edited dialogue or switched voice (`stale`): returns `take: null` so outdated lines are never played
+ *   in formal output, while keeping `rawSelectedTake` intact and surfacing `status.state === "stale"`.
+ * - Matching dialogue & voice (`ready`): returns `take: rawSelectedTake`.
+ */
+export function resolveEffectiveSpeechTake(
+  shot: Shot,
+  takes: Take[],
+  assets: Asset[],
+): EffectiveSpeechResolution {
+  const rawSelectedTake = resolveSelectedSpeechTake(shot, takes);
+  const status = evaluateShotSpeechStatus(shot, takes, assets);
+  if (status.state === "none") {
+    return {
+      take: null,
+      rawSelectedTake,
+      status,
+      hasPreservedSilentSpeech: Boolean(rawSelectedTake),
+    };
+  }
+  if (status.state === "ready" && rawSelectedTake) {
+    return {
+      take: rawSelectedTake,
+      rawSelectedTake,
+      status,
+      hasPreservedSilentSpeech: false,
+    };
+  }
+  return {
+    take: null,
+    rawSelectedTake,
+    status,
+    hasPreservedSilentSpeech: false,
+  };
+}
+
 export type EpisodeFormalBlockingIssue = {
   shotId: string;
   shotIndex: number;
@@ -246,32 +317,40 @@ export function evaluateEpisodeExportReadiness(
   for (let i = 0; i < epShots.length; i += 1) {
     const shot = epShots[i]!;
     const shotIndex = i + 1;
-    const take = resolveActiveVisualTake(shot, workspace.takes);
-    const speech = resolveSelectedSpeechTake(shot, workspace.takes);
-    if (take) {
+    const confirmedVisual = resolveActiveVisualTake(shot, workspace.takes);
+    const previewVisual = resolvePreviewVisualTake(shot, workspace.takes);
+    const effectiveSpeech = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets);
+
+    if (previewVisual) {
       visualReadyCount += 1;
-      if (isVideoMediaPath(take.mediaPath)) realVideoCount += 1;
-      else if (isSvgPlaceholderPath(take.mediaPath)) {
-        placeholderCount += 1;
-        formalBlockingIssues.push({
-          shotId: shot.id,
-          shotIndex,
-          shotTitle: shot.title,
-          reason: "仍为占位画板",
-          suggestion: "前往分镜页生成或导入真实画面",
-        });
-      } else realImageCount += 1;
+      if (isVideoMediaPath(previewVisual.mediaPath)) realVideoCount += 1;
+      else if (isSvgPlaceholderPath(previewVisual.mediaPath)) placeholderCount += 1;
+      else realImageCount += 1;
     } else {
       missingVisualShots.push({ id: shot.id, title: shot.title });
+    }
+
+    if (!confirmedVisual) {
       formalBlockingIssues.push({
         shotId: shot.id,
         shotIndex,
         shotTitle: shot.title,
-        reason: "缺少可用画面",
-        suggestion: "前往分镜页生成或导入画面",
+        reason: previewVisual ? "尚未选定正式画面版本" : "缺少可用画面",
+        suggestion: previewVisual
+          ? "前往分镜页点击采用确认画面版本（可先导出试片）"
+          : "前往分镜页生成或导入画面",
+      });
+    } else if (isSvgPlaceholderPath(confirmedVisual.mediaPath)) {
+      formalBlockingIssues.push({
+        shotId: shot.id,
+        shotIndex,
+        shotTitle: shot.title,
+        reason: "仍为占位画板",
+        suggestion: "前往分镜页生成或导入真实画面",
       });
     }
-    if (speech) speechCount += 1;
+
+    if (effectiveSpeech.take) speechCount += 1;
     if (shot.dialogue.trim()) {
       if (shot.speakerStatus !== "confirmed") {
         formalBlockingIssues.push({
@@ -282,13 +361,21 @@ export function evaluateEpisodeExportReadiness(
           suggestion: "前往分镜页确认说话人角色",
         });
       }
-      if (!speech) {
+      if (effectiveSpeech.status.state === "missing") {
         formalBlockingIssues.push({
           shotId: shot.id,
           shotIndex,
           shotTitle: shot.title,
           reason: "有对白未配音",
           suggestion: "前往分镜页生成或导入对白配音",
+        });
+      } else if (effectiveSpeech.status.state === "stale") {
+        formalBlockingIssues.push({
+          shotId: shot.id,
+          shotIndex,
+          shotTitle: shot.title,
+          reason: effectiveSpeech.status.label,
+          suggestion: "前往分镜页按当前对白重新配音（旧版本保留在候选列表供找回）",
         });
       }
     }
