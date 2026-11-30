@@ -92,6 +92,8 @@ export function computeEpisodeExportSnapshotDigest(
       bgmSha: bgmAsset?.mediaSha256 ?? null,
     },
     episodeId,
+    ambiencePreset: ep?.ambiencePreset ?? "none",
+    ambienceVolumeDb: ep?.ambienceVolumeDb ?? -26,
     bgmCues: epBgmCues,
     shots: epShots.map((shot) => {
       const visual = resolveActiveVisualTake(shot, workspace.takes);
@@ -111,6 +113,8 @@ export function computeEpisodeExportSnapshotDigest(
         audioJcutSec: shot.audioJcutSec ?? 0,
         seamSfxType: shot.seamSfxType ?? "none",
         seamSfxVolumeDb: shot.seamSfxVolumeDb ?? -10,
+        actionSfxCues: shot.actionSfxCues ?? [],
+        overlayCard: shot.overlayCard ?? null,
         speaker: shot.speaker,
         dialogue: shot.dialogue,
         subtitle: shot.subtitle,

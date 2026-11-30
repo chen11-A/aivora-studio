@@ -57,6 +57,7 @@ export function buildRasterMotionFilter(
 export function buildSmoothDuckingFilter(
   bgmVolumeDb: number,
   intervals: Array<{ start: number; end: number }>,
+  duckDb = 8,
 ): string {
   const baseVol = `volume=${bgmVolumeDb}dB`;
   if (intervals.length === 0) return baseVol;
@@ -78,8 +79,9 @@ export function buildSmoothDuckingFilter(
   }
 
   const ramp = 0.25;
-  const duckGain = 0.3981; // -8 dB
-  const delta = 1 - duckGain; // 0.6019
+  const clampedDuck = Math.max(1, Math.min(20, duckDb));
+  const duckGain = Number((10 ** (-clampedDuck / 20)).toFixed(4));
+  const delta = 1 - duckGain;
 
   // Combine per-interval smooth multipliers via min(...) so overlapping ramps stay bounded in [0.3981, 1]
   const terms = merged.map((iv) => {

@@ -49,6 +49,15 @@ export function readWorkspaceFromDb(
       } catch {
         bgmCues = [];
       }
+      const rawAmb = String(r.ambience_preset ?? "none");
+      const ambiencePreset: Episode["ambiencePreset"] =
+        rawAmb === "rain_night" ||
+        rawAmb === "night_wind" ||
+        rawAmb === "ancient_street" ||
+        rawAmb === "indoor_room" ||
+        rawAmb === "tension_drone"
+          ? rawAmb
+          : "none";
       return {
         id: String(r.id),
         projectId: String(r.project_id),
@@ -57,6 +66,8 @@ export function readWorkspaceFromDb(
         scriptText: String(r.script_text ?? ""),
         sourceAnchors: JSON.parse(String(r.source_anchors_json ?? "[]")),
         bgmCues,
+        ambiencePreset,
+        ambienceVolumeDb: Number(r.ambience_volume_db ?? -26),
         updatedAt: String(r.updated_at),
       };
     });
@@ -151,6 +162,24 @@ export function readWorkspaceFromDb(
           performanceSheet = null;
         }
       }
+      let actionSfxCues: Shot["actionSfxCues"] = [];
+      if (r.action_sfx_json) {
+        try {
+          const parsed = JSON.parse(String(r.action_sfx_json)) as unknown;
+          if (Array.isArray(parsed)) actionSfxCues = parsed as Shot["actionSfxCues"];
+        } catch {
+          actionSfxCues = [];
+        }
+      }
+      let overlayCard: Shot["overlayCard"] = null;
+      if (r.overlay_card_json) {
+        try {
+          const parsed = JSON.parse(String(r.overlay_card_json)) as Shot["overlayCard"];
+          if (parsed && typeof parsed.title === "string") overlayCard = parsed;
+        } catch {
+          overlayCard = null;
+        }
+      }
 
       return {
         id: String(r.id),
@@ -184,6 +213,8 @@ export function readWorkspaceFromDb(
         audioJcutSec: Number(r.audio_jcut_sec ?? 0),
         seamSfxType,
         seamSfxVolumeDb: Number(r.seam_sfx_volume_db ?? -10),
+        actionSfxCues,
+        overlayCard,
         performanceSheet,
         characterAssetIds: JSON.parse(String(r.character_asset_ids_json ?? "[]")),
         propAssetIds: JSON.parse(String(r.prop_asset_ids_json ?? "[]")),

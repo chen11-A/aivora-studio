@@ -128,6 +128,21 @@ const api: AivoraDesktopApi = {
   saveSkillTemplate: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILLS_SAVE, input),
   setActiveProjectSkills: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILLS_SET_ACTIVE, input),
   getAudioWaveformPeaks: (input) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_AUDIO_WAVEFORM, input),
+  updateEpisodeSoundscape: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODE_UPDATE_SOUNDSCAPE, input),
+  listSharedLibraryAssets: () => ipcRenderer.invoke(IPC_CHANNELS.SHARED_LIB_LIST),
+  saveAssetToSharedLibrary: (input) => ipcRenderer.invoke(IPC_CHANNELS.SHARED_LIB_SAVE_ASSET, input),
+  importSharedAssetToProject: (input) => ipcRenderer.invoke(IPC_CHANNELS.SHARED_LIB_IMPORT_TO_PROJECT, input),
+  deleteSharedLibraryAsset: (sharedAssetId) => ipcRenderer.invoke(IPC_CHANNELS.SHARED_LIB_DELETE, sharedAssetId),
+  getMcpServerStatus: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_STATUS),
+  startMcpServer: (preferredPort) => ipcRenderer.invoke(IPC_CHANNELS.MCP_START, preferredPort),
+  stopMcpServer: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_STOP),
+  onWorkspaceExternalChanged: (handler) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, projectId: string) => handler(projectId);
+    ipcRenderer.on(IPC_CHANNELS.WORKSPACE_EXTERNAL_CHANGED, wrapped);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.WORKSPACE_EXTERNAL_CHANGED, wrapped);
+    };
+  },
   mediaUrl: (projectId, relativePath) =>
     `aivora-media://${encodeURIComponent(projectId)}/${relativePath
       .replace(/^\/+/, "")

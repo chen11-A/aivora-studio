@@ -41,6 +41,7 @@ import {
   resolveEffectiveAudioDurationSec,
   resolveEffectiveVideoDurationSec,
 } from "./stream-duration";
+import { buildEpisodeOverlayAssEvents } from "./overlay-ass";
 import { generateSubtitles } from "./subtitles";
 import {
   composeSegmentsWithTransitions,
@@ -285,13 +286,15 @@ export async function exportEpisodeToMp4(params: {
 
     assertNotAborted();
     const fontInfo = resolveBundledFontInfo();
-    const subs = generateSubtitles(cues, {
-      aspectRatio: params.workspace.project.aspectRatio,
-      style: params.workspace.project.subtitleStyle,
-      fontFamily: fontInfo.fontFamily,
+    const overlayEvents = buildEpisodeOverlayAssEvents({
+      epShots, shotWindows, aspectRatio: params.workspace.project.aspectRatio, fontFamily: fontInfo.fontFamily,
     });
-    const hasSubtitles = subs.cueCount > 0;
-    if (hasSubtitles) await writeFile(path.join(scratchDir, "captions.ass"), subs.ass, "utf8");
+    const subs = generateSubtitles(cues, {
+      aspectRatio: params.workspace.project.aspectRatio, style: params.workspace.project.subtitleStyle,
+      fontFamily: fontInfo.fontFamily, extraAssEvents: overlayEvents,
+    });
+    const hasVisualAss = subs.hasAssEvents;
+    if (hasVisualAss) await writeFile(path.join(scratchDir, "captions.ass"), subs.ass, "utf8");
 
     let audioFilter = "anull";
     let loudnessApplied = false;
@@ -303,9 +306,9 @@ export async function exportEpisodeToMp4(params: {
     }
 
     assertNotAborted();
-    emit(88, "封装备片", "正在烧录字幕并封装 faststart MP4…");
+    emit(88, "封装备片", "正在烧录字幕、2D 包装层并封装 faststart MP4…");
     const masterArgs: string[] = [...BASE_FFMPEG, "-i", preMasterFile];
-    if (hasSubtitles) masterArgs.push("-vf", buildAssFilterArg("captions.ass"), ...VIDEO_ENC);
+    if (hasVisualAss) masterArgs.push("-vf", buildAssFilterArg("captions.ass"), ...VIDEO_ENC);
     else masterArgs.push("-c:v", "copy");
     masterArgs.push("-af", audioFilter, ...AUDIO_ENC, "-movflags", "+faststart", "master.mp4");
     await runStep(ffmpegPath, masterArgs, { cwd: scratchDir });

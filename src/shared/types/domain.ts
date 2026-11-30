@@ -30,7 +30,7 @@ export type ShotScale = z.infer<typeof ShotScaleSchema>;
 export const CameraMoveSchema = z.enum(["固定", "缓推", "缓拉", "横摇", "跟拍", "微摇"]);
 export type CameraMove = z.infer<typeof CameraMoveSchema>;
 
-export const SubtitleStyleSchema = z.enum(["white", "yellow", "bar", "variety"]);
+export const SubtitleStyleSchema = z.enum(["white", "yellow", "bar", "variety", "karaoke"]);
 export type SubtitleStyle = z.infer<typeof SubtitleStyleSchema>;
 
 export const SpeakerStatusSchema = z.enum(["none", "confirmed", "unconfirmed"]);
@@ -47,6 +47,52 @@ export type ShotSeamType = z.infer<typeof ShotSeamTypeSchema>;
 
 export const SeamSfxKindSchema = z.enum(["none", "whoosh", "hit", "riser", "chime"]);
 export type SeamSfxKind = z.infer<typeof SeamSfxKindSchema>;
+
+export const AmbiencePresetSchema = z.enum([
+  "none",
+  "rain_night",
+  "night_wind",
+  "ancient_street",
+  "indoor_room",
+  "tension_drone",
+]);
+export type AmbiencePreset = z.infer<typeof AmbiencePresetSchema>;
+
+export const ActionSfxKindSchema = z.enum([
+  "door",
+  "thunder",
+  "sword",
+  "footstep",
+  "heartbeat",
+  "impact",
+]);
+export type ActionSfxKind = z.infer<typeof ActionSfxKindSchema>;
+
+export const ShotActionSfxSchema = z.object({
+  id: z.string().min(1),
+  kind: ActionSfxKindSchema,
+  offsetSec: z.number().min(0).max(30).default(0.4),
+  volumeDb: z.number().min(-30).max(0).default(-10),
+});
+export type ShotActionSfx = z.infer<typeof ShotActionSfxSchema>;
+
+export const OverlayPresetSchema = z.enum([
+  "system_panel",
+  "character_card",
+  "chapter_title",
+  "cliffhanger_outro",
+]);
+export type OverlayPreset = z.infer<typeof OverlayPresetSchema>;
+
+export const ShotOverlayCardSchema = z.object({
+  preset: OverlayPresetSchema,
+  title: z.string().trim().min(1).max(60),
+  subtitle: z.string().trim().max(120).default(""),
+  accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default("#38bdf8"),
+  startSec: z.number().min(0).max(30).default(0.2),
+  durationSec: z.number().min(0.6).max(15).default(2.4),
+});
+export type ShotOverlayCard = z.infer<typeof ShotOverlayCardSchema>;
 
 export const EpisodeBgmCueSchema = z.object({
   id: z.string().min(1),
@@ -112,6 +158,8 @@ export const EpisodeSchema = z.object({
   scriptText: z.string(),
   sourceAnchors: z.array(SourceAnchorSchema).default([]),
   bgmCues: z.array(EpisodeBgmCueSchema).optional(),
+  ambiencePreset: AmbiencePresetSchema.optional(),
+  ambienceVolumeDb: z.number().min(-42).max(-6).optional(),
   updatedAt: z.string(),
 });
 export type Episode = z.infer<typeof EpisodeSchema>;
@@ -191,6 +239,8 @@ export const ShotSchema = z.object({
   audioJcutSec: z.number().min(-0.8).max(0.8).optional(),
   seamSfxType: SeamSfxKindSchema.optional(),
   seamSfxVolumeDb: z.number().min(-30).max(0).optional(),
+  actionSfxCues: z.array(ShotActionSfxSchema).max(8).optional(),
+  overlayCard: ShotOverlayCardSchema.nullable().optional(),
   performanceSheet: ShotPerformanceSheetSchema.nullable().optional(),
   characterAssetIds: z.array(z.string()).default([]),
   propAssetIds: z.array(z.string()).optional(),
@@ -296,6 +346,8 @@ export const UpdateShotInputSchema = z.object({
   audioJcutSec: z.number().min(-0.8).max(0.8).optional(),
   seamSfxType: SeamSfxKindSchema.optional(),
   seamSfxVolumeDb: z.number().min(-30).max(0).optional(),
+  actionSfxCues: z.array(ShotActionSfxSchema).max(8).optional(),
+  overlayCard: ShotOverlayCardSchema.nullable().optional(),
   performanceSheet: ShotPerformanceSheetSchema.nullable().optional(),
   characterAssetIds: z.array(z.string()).optional(),
   propAssetIds: z.array(z.string()).optional(),

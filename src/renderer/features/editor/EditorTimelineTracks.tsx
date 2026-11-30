@@ -146,6 +146,24 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
                   {shot.title} ({seg.durationSec}s)
                 </span>
                 <div className="flex items-center gap-1 shrink-0">
+                  {shot.overlayCard && (
+                    <span
+                      className={`px-1 rounded text-[9px] font-medium ${
+                        active ? "bg-black/25 text-violet-200" : "bg-violet-500/15 text-violet-300"
+                      }`}
+                    >
+                      ✨包装
+                    </span>
+                  )}
+                  {(shot.actionSfxCues?.length ?? 0) > 0 && (
+                    <span
+                      className={`px-1 rounded text-[9px] font-medium tabular-nums ${
+                        active ? "bg-black/25 text-sky-200" : "bg-sky-500/15 text-sky-300"
+                      }`}
+                    >
+                      🔊{shot.actionSfxCues!.length}
+                    </span>
+                  )}
                   {sfxLabel && (
                     <span
                       className={`px-1 rounded text-[9px] font-medium ${

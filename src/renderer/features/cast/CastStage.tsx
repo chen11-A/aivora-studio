@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ImageUp, Lock, LockOpen, Plus, Sparkles, UserCheck, Volume2, X } from "lucide-react";
+import { Check, FolderHeart, ImageUp, Lock, LockOpen, Plus, Sparkles, UserCheck, Volume2, X } from "lucide-react";
 import type { AssetKind } from "@shared/types/domain";
 import { ModalShell } from "../../components/ui/OverlayShell";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
@@ -8,6 +8,8 @@ import { getAssetKindLabel, getVoicePresetLabel, VOICE_PRESETS } from "../../lib
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { CastTurnaroundBar } from "./CastTurnaroundBar";
+import { SharedLibraryModal } from "./SharedLibraryModal";
+import { previewCharacterVoice } from "./voice-preview";
 
 const FILTERS: Array<{ id: "all" | AssetKind; label: string }> = [
   { id: "all", label: "全部" },
@@ -23,6 +25,7 @@ export function CastStage() {
   const toggleAssetLock = useStudioStore((s) => s.toggleAssetLock);
   const importAssetImage = useStudioStore((s) => s.importAssetImage);
   const selectAssetCandidate = useStudioStore((s) => s.selectAssetCandidate);
+  const showToast = useStudioStore((s) => s.showToast);
   const openAssetPortraitConfirm = useAiGenerationStore((s) => s.openAssetPortraitConfirm);
 
   const [filter, setFilter] = useState<"all" | AssetKind>("all");
@@ -30,17 +33,14 @@ export function CastStage() {
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [sharedLibOpen, setSharedLibOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newKind, setNewKind] = useState<AssetKind>("character");
   const [newDesc, setNewDesc] = useState("");
 
   const nonMusic = workspace ? workspace.assets.filter((a) => a.kind !== "music") : [];
   const visible = filter === "all" ? nonMusic : nonMusic.filter((a) => a.kind === filter);
-  const selected =
-    visible.find((a) => a.id === selectedId) ??
-    nonMusic.find((a) => a.id === selectedId) ??
-    visible[0] ??
-    null;
+  const selected = visible.find((a) => a.id === selectedId) ?? nonMusic.find((a) => a.id === selectedId) ?? visible[0] ?? null;
 
   const lastCandHeadRef = useRef<{ assetId: string; head: string | null }>({ assetId: "", head: null });
   const selectedAssetId = selected?.id ?? "";
@@ -48,36 +48,20 @@ export function CastStage() {
   const selectedCandHead = selected?.candidatePaths[0] ?? null;
 
   useEffect(() => {
-    if (!selectedAssetId) {
-      setPreviewPath(null);
-      return;
-    }
+    if (!selectedAssetId) { setPreviewPath(null); return; }
     const prev = lastCandHeadRef.current;
-    if (prev.assetId !== selectedAssetId) {
-      setPreviewPath(selectedMediaPath);
-    } else if (selectedCandHead && selectedCandHead !== prev.head) {
-      setPreviewPath(selectedCandHead);
-    }
+    if (prev.assetId !== selectedAssetId) setPreviewPath(selectedMediaPath);
+    else if (selectedCandHead && selectedCandHead !== prev.head) setPreviewPath(selectedCandHead);
     lastCandHeadRef.current = { assetId: selectedAssetId, head: selectedCandHead };
   }, [selectedAssetId, selectedMediaPath, selectedCandHead]);
 
   if (!workspace) return null;
   const client = getDesktopClient();
 
-  const activePreviewPath =
-    previewPath && selected?.candidatePaths.includes(previewPath)
-      ? previewPath
-      : (selected?.mediaPath ?? null);
-  const isPreviewingAlternate = Boolean(
-    selected && activePreviewPath && activePreviewPath !== selected.mediaPath,
-  );
-
+  const activePreviewPath = previewPath && selected?.candidatePaths.includes(previewPath) ? previewPath : (selected?.mediaPath ?? null);
+  const isPreviewingAlternate = Boolean(selected && activePreviewPath && activePreviewPath !== selected.mediaPath);
   const resolveSrc = (mediaPath: string | null) =>
-    mediaPath
-      ? mediaPath.startsWith("data:")
-        ? mediaPath
-        : client.mediaUrl(workspace.project.id, mediaPath)
-      : null;
+    mediaPath ? (mediaPath.startsWith("data:") ? mediaPath : client.mediaUrl(workspace.project.id, mediaPath)) : null;
 
   function handleDropImage(assetId: string, e: React.DragEvent) {
     e.preventDefault();
@@ -111,31 +95,22 @@ export function CastStage() {
             value={filter}
             onChange={setFilter}
             options={FILTERS.map((item) => {
-              const count =
-                item.id === "all"
-                  ? nonMusic.length
-                  : nonMusic.filter((a) => a.kind === item.id).length;
-              return {
-                id: item.id,
-                content: () => (
-                  <span className="tabular-nums">
-                    {item.label}
-                    {count > 0 ? ` ${count}` : ""}
-                  </span>
-                ),
-              };
+              const count = item.id === "all" ? nonMusic.length : nonMusic.filter((a) => a.kind === item.id).length;
+              return { id: item.id, content: () => <span className="tabular-nums">{item.label}{count > 0 ? ` ${count}` : ""}</span> };
             })}
           />
-          <div className="flex items-center gap-3">
-            <span className="text-[12px] text-[var(--text-muted)] hidden xl:inline">
-              支持直接拖入图片定妆，锁定的参考图将自动用于分镜生成
-            </span>
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              data-testid="open-create-asset"
-              onClick={() => setCreateOpen(true)}
-              className="btn-primary"
+              data-testid="btn-open-shared-library"
+              onClick={() => setSharedLibOpen(true)}
+              className="btn-secondary"
+              title="跨作品共享资产库（引用第二季/其他作品沉淀的角色三视图与场景）"
             >
+              <FolderHeart className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
+              <span>共享资产库</span>
+            </button>
+            <button type="button" data-testid="open-create-asset" onClick={() => setCreateOpen(true)} className="btn-primary">
               <Plus className="w-3.5 h-3.5" />
               <span>新建角色或场景</span>
             </button>
@@ -424,15 +399,27 @@ export function CastStage() {
                   <Volume2 className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
                   <span>默认配音声线</span>
                 </label>
-                <select
-                  value={selected.voiceId ?? ""}
-                  onChange={(e) => editAsset({ assetId: selected.id, voiceId: e.target.value || null })}
-                  className="input-field h-9 py-1 px-2.5 text-[12px]"
-                >
-                  {VOICE_PRESETS.map((v) => (
-                    <option key={v.id} value={v.id}>{v.label}</option>
-                  ))}
-                </select>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={selected.voiceId ?? ""}
+                    onChange={(e) => editAsset({ assetId: selected.id, voiceId: e.target.value || null })}
+                    className="input-field h-9 flex-1 py-1 px-2.5 text-[12px]"
+                  >
+                    {VOICE_PRESETS.map((v) => (
+                      <option key={v.id} value={v.id}>{v.label}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    data-testid="btn-preview-voice"
+                    onClick={() => showToast(previewCharacterVoice(selected.voiceId, selected.name), 2200)}
+                    className="btn-secondary h-9 px-2.5 text-[11px] shrink-0"
+                    title="试听当前角色默认配音声线参考音域"
+                  >
+                    <Volume2 className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
+                    <span>试听</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -442,6 +429,8 @@ export function CastStage() {
           </div>
         )}
       </aside>
+
+      <SharedLibraryModal open={sharedLibOpen} projectId={workspace.project.id} onClose={() => setSharedLibOpen(false)} />
 
       <ModalShell open={createOpen} onClose={() => setCreateOpen(false)} ariaLabel="新建角色或场景" maxWidthClass="max-w-[440px]" className="p-5 flex flex-col gap-4">
         <div className="flex items-center justify-between">

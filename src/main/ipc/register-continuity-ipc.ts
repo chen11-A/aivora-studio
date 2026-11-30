@@ -7,6 +7,7 @@ import { resolveConfinedMediaPath } from "../media/media-protocol";
 import { renderShotSeamPreview } from "../media/seam-preview";
 import type { ProjectStore } from "../storage/project-store";
 import { registerV22WorkbenchIpc } from "./register-v22-ipc";
+import { registerV23FeaturesIpc } from "./register-v23-ipc";
 
 export type ContinuityIpcDeps = {
   projects: ProjectStore;
@@ -16,6 +17,7 @@ export type ContinuityIpcDeps = {
 
 export function registerContinuityIpcHandlers(deps: ContinuityIpcDeps): void {
   registerV22WorkbenchIpc(deps);
+  registerV23FeaturesIpc(deps);
   const handle = <Args extends unknown[], Result>(
     channel: string,
     fn: (...args: Args) => Result | Promise<Result>,

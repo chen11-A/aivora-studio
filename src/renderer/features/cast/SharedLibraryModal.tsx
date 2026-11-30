@@ -1,0 +1,202 @@
+import { useCallback, useEffect, useState } from "react";
+import { Download, FolderHeart, Loader2, Trash2, X } from "lucide-react";
+import type { SharedLibraryAsset } from "@shared/types/v23-features";
+import { ModalShell } from "../../components/ui/OverlayShell";
+import { getDesktopClient } from "../../lib/desktop-client";
+import { getAssetKindLabel } from "../../lib/human-labels";
+import { useStudioStore } from "../../store/useStudioStore";
+
+export function SharedLibraryModal(props: {
+  open: boolean;
+  projectId: string;
+  onClose: () => void;
+}) {
+  const { open, projectId, onClose } = props;
+  const showToast = useStudioStore((s) => s.showToast);
+  const [items, setItems] = useState<SharedLibraryAsset[]>([]);
+  const [filter, setFilter] = useState<"all" | "character" | "scene" | "prop">("all");
+  const [loading, setLoading] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const loadList = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await getDesktopClient().listSharedLibraryAssets();
+      if (res.ok) setItems(res.items);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (open) void loadList();
+  }, [open, loadList]);
+
+  async function handleImport(item: SharedLibraryAsset) {
+    setBusyId(item.id);
+    try {
+      const res = await getDesktopClient().importSharedAssetToProject({
+        projectId,
+        sharedAssetId: item.id,
+      });
+      if (res.ok && res.workspace) {
+        useStudioStore.setState({ workspace: res.workspace, saveState: "saved" });
+        showToast(res.message);
+        onClose();
+      } else {
+        showToast(res.message);
+      }
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleDelete(item: SharedLibraryAsset) {
+    setBusyId(item.id);
+    try {
+      const res = await getDesktopClient().deleteSharedLibraryAsset(item.id);
+      showToast(res.message);
+      if (res.ok) await loadList();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  const filtered = filter === "all" ? items : items.filter((i) => i.kind === filter);
+
+  return (
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      ariaLabel="跨作品共享资产库"
+      maxWidthClass="max-w-[780px]"
+      className="p-5 flex flex-col gap-4 max-h-[82vh]"
+    >
+      <div data-testid="shared-library-modal" className="flex flex-col gap-3.5 min-h-0">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-[15px] font-semibold text-[var(--text-primary)] flex items-center gap-2">
+              <FolderHeart className="w-4 h-4 text-[var(--accent-primary-text)]" />
+              <span>跨作品共享资产库（系列剧 / 第二季一键复用）</span>
+            </h2>
+            <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+              把已锁定的角色三视图、场景设定沉淀到工作区共享库；引用到新作品会自动复制文件并锁定，不影响归档迁移。
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="关闭"
+            onClick={onClose}
+            className="aivora-pressable p-1 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {(
+            [
+              ["all", `全部 (${items.length})`],
+              ["character", "角色"],
+              ["scene", "场景"],
+              ["prop", "道具"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setFilter(id)}
+              className={`h-7 px-2.5 rounded-md text-[11px] border cursor-pointer ${
+                filter === id
+                  ? "bg-[var(--accent-primary-soft)] border-[var(--accent-primary)] text-[var(--text-primary)] font-medium"
+                  : "bg-[var(--bg-inset)] border-[var(--border-subtle)] text-[var(--text-secondary)]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="panel-scroll max-h-[430px] pr-1">
+          {loading ? (
+            <div className="py-12 flex items-center justify-center gap-2 text-[12px] text-[var(--text-muted)]">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>正在读取工作区共享资产库…</span>
+            </div>
+          ) : filtered.length === 0 ? (
+            <div
+              data-testid="shared-library-empty"
+              className="py-12 rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-inset)] text-center text-[12px] text-[var(--text-muted)]"
+            >
+              共享库暂无资产。选中任意角色/场景/道具后，点右侧「沉淀到共享库」即可跨作品复用。
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              {filtered.map((item) => {
+                const busy = busyId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    data-testid={`shared-asset-card-${item.id}`}
+                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] overflow-hidden flex flex-col"
+                  >
+                    <div className="aspect-video bg-[var(--bg-canvas)] relative overflow-hidden flex items-center justify-center">
+                      {item.previewDataUrl ? (
+                        <img
+                          src={item.previewDataUrl}
+                          alt={item.name}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <span className="text-[11px] text-[var(--text-muted)]">纯设定卡片</span>
+                      )}
+                      <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/70 text-[10px] text-white">
+                        {getAssetKindLabel(item.kind)}
+                      </span>
+                    </div>
+                    <div className="p-2.5 flex flex-col gap-1.5 flex-1">
+                      <div className="text-[12px] font-semibold text-[var(--text-primary)] truncate">
+                        {item.name}
+                      </div>
+                      <div className="text-[10px] text-[var(--text-muted)] truncate">
+                        来源：{item.sourceProjectName}
+                      </div>
+                      <p className="text-[11px] text-[var(--text-secondary)] line-clamp-2 min-h-[28px]">
+                        {item.description || "暂无外观描述"}
+                      </p>
+                      <div className="flex items-center gap-1.5 pt-1 mt-auto">
+                        <button
+                          type="button"
+                          data-testid={`btn-import-shared-${item.id}`}
+                          disabled={busy}
+                          onClick={() => void handleImport(item)}
+                          className="btn-primary h-7 flex-1 justify-center text-[11px]"
+                        >
+                          {busy ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Download className="w-3 h-3" />
+                          )}
+                          <span>引用到本剧</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="移出共享库"
+                          disabled={busy}
+                          onClick={() => void handleDelete(item)}
+                          className="h-7 w-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:text-[var(--accent-danger-text)] text-[var(--text-muted)] flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </ModalShell>
+  );
+}

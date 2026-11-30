@@ -148,7 +148,7 @@ export function GridKeyframeModal(props: {
                       : "bg-[var(--bg-inset)] border-[var(--border-subtle)] text-[var(--text-secondary)]"
                   }`}
                 >
-                  分配连续镜头（{targetCount}镜）
+                  连分连续 {targetCount} 镜
                 </button>
                 <button
                   type="button"

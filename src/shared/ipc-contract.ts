@@ -88,8 +88,9 @@ export type {
 } from "./types/budget";
 
 import { V22_IPC_CHANNELS, type AivoraV22DesktopApi } from "./types/v22-workbench";
+import { V23_IPC_CHANNELS, type AivoraV23DesktopApi } from "./types/v23-features";
 
-export type AivoraDesktopApi = AivoraV22DesktopApi & {
+export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & {
   // Projects & workspace
   listProjects: () => Promise<ProjectSummary[]>;
   createProject: (input: CreateProjectInput) => Promise<ProjectWorkspace>;
@@ -478,4 +479,5 @@ export const IPC_CHANNELS = {
   APP_FLUSH_COMPLETE: "aivora:app:flush-complete",
   GET_APP_INFO: "aivora:app:info",
   ...V22_IPC_CHANNELS,
+  ...V23_IPC_CHANNELS,
 } as const;

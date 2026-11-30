@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Copy, ImageUp, Layers } from "lucide-react";
+import { Check, Copy, FolderHeart, ImageUp, Layers } from "lucide-react";
 import type { Asset } from "@shared/types/domain";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
@@ -13,9 +13,10 @@ export function CastTurnaroundBar(props: {
   const showToast = useStudioStore((s) => s.showToast);
   const [prompt, setPrompt] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [savingShared, setSavingShared] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  if (asset.kind !== "character") return null;
+  if (asset.kind !== "character" && asset.kind !== "scene" && asset.kind !== "prop") return null;
 
   async function handleBuildPrompt() {
     setBusy(true);
@@ -44,54 +45,80 @@ export function CastTurnaroundBar(props: {
     }
   }
 
+  async function handleSaveToSharedLibrary() {
+    setSavingShared(true);
+    try {
+      const res = await getDesktopClient().saveAssetToSharedLibrary({ projectId, assetId: asset.id });
+      showToast(res.message, 3200);
+    } finally {
+      setSavingShared(false);
+    }
+  }
+
   return (
-    <div className="rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-medium text-[var(--text-secondary)] flex items-center gap-1.5">
-          <Layers className="w-3.5 h-3.5 text-[var(--accent-primary-text)] shrink-0" />
-          <span>角色三视图防脸飘（正/侧/背）</span>
-        </span>
-        <button
-          type="button"
-          data-testid="btn-cast-turnaround"
-          disabled={busy}
-          onClick={() => void handleBuildPrompt()}
-          className="aivora-pressable h-6 px-2 rounded-md bg-[var(--accent-primary-soft)] hover:brightness-110 border border-[var(--accent-primary-border)] text-[10px] text-[var(--accent-primary-text)] font-medium cursor-pointer disabled:opacity-50 shrink-0"
-        >
-          {prompt ? "刷新提示词" : "生成三视图提示词"}
-        </button>
-      </div>
-      {prompt && (
-        <div className="flex flex-col gap-1.5">
-          <textarea
-            readOnly
-            rows={3}
-            data-testid="cast-turnaround-prompt-box"
-            value={prompt}
-            className="input-field text-[11px] leading-relaxed resize-none select-all"
-          />
-          <div className="grid grid-cols-2 gap-1.5">
+    <div className="flex flex-col gap-2">
+      {asset.kind === "character" && (
+        <div className="rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-[var(--text-secondary)] flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5 text-[var(--accent-primary-text)] shrink-0" />
+              <span>角色三视图防脸飘（正/侧/背）</span>
+            </span>
             <button
               type="button"
-              data-testid="btn-copy-turnaround-prompt"
-              onClick={() => void handleCopy()}
-              className="btn-secondary h-7 text-[11px] justify-center"
+              data-testid="btn-cast-turnaround"
+              disabled={busy}
+              onClick={() => void handleBuildPrompt()}
+              className="aivora-pressable h-6 px-2 rounded-md bg-[var(--accent-primary-soft)] hover:brightness-110 border border-[var(--accent-primary-border)] text-[10px] text-[var(--accent-primary-text)] font-medium cursor-pointer disabled:opacity-50 shrink-0"
             >
-              {copied ? <Check className="w-3 h-3 text-[var(--accent-success-text)]" /> : <Copy className="w-3 h-3" />}
-              <span>{copied ? "已复制" : "复制提示词"}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="btn-import-turnaround"
-              onClick={() => onImportImage(asset.id)}
-              className="btn-secondary h-7 text-[11px] justify-center"
-            >
-              <ImageUp className="w-3 h-3" />
-              <span>导入三视图</span>
+              {prompt ? "刷新提示词" : "生成三视图提示词"}
             </button>
           </div>
+          {prompt && (
+            <div className="flex flex-col gap-1.5">
+              <textarea
+                readOnly
+                rows={3}
+                data-testid="cast-turnaround-prompt-box"
+                value={prompt}
+                className="input-field text-[11px] leading-relaxed resize-none select-all"
+              />
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  data-testid="btn-copy-turnaround-prompt"
+                  onClick={() => void handleCopy()}
+                  className="btn-secondary h-7 text-[11px] justify-center"
+                >
+                  {copied ? <Check className="w-3 h-3 text-[var(--accent-success-text)]" /> : <Copy className="w-3 h-3" />}
+                  <span>{copied ? "已复制" : "复制提示词"}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="btn-import-turnaround"
+                  onClick={() => onImportImage(asset.id)}
+                  className="btn-secondary h-7 text-[11px] justify-center"
+                >
+                  <ImageUp className="w-3 h-3" />
+                  <span>导入三视图</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
+
+      <button
+        type="button"
+        data-testid="btn-save-to-shared-library"
+        disabled={savingShared}
+        onClick={() => void handleSaveToSharedLibrary()}
+        className="btn-secondary h-8 w-full justify-center text-[11px]"
+        title="沉淀到跨作品共享资产库，第二季/新剧可直接复用本资产与参考图"
+      >
+        <FolderHeart className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
+        <span>{savingShared ? "正在沉淀…" : "沉淀到跨作品共享库"}</span>
+      </button>
     </div>
   );
 }

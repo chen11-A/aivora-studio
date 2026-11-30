@@ -13,6 +13,7 @@ import { probeMedia } from "./export-segment";
 import { AUDIO_ENC, BASE_FFMPEG } from "./ffmpeg-presets";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { buildSmoothDuckingFilter } from "./motion-filters";
+import { mixEpisodeSoundscapeLayer } from "./soundscape-composer";
 import { resolveEffectiveAudioDurationSec } from "./stream-duration";
 
 type ExecStep = (
@@ -354,10 +355,13 @@ export async function mixEpisodeBgmAndSeamSfx(input: {
   const cues = resolveEffectiveEpisodeBgmCues(workspace, episodeId, epShots.length);
   const hasCandidateBgm = cues.some((c) => Boolean(c.assetId));
   const hasSeamSfx = epShots.slice(0, -1).some((s) => (s.seamSfxType ?? "none") !== "none");
-  if (!hasCandidateBgm && !hasSeamSfx) return preMasterFile;
+  const ep = workspace.episodes.find((e) => e.id === episodeId);
+  const hasAmbience = Boolean(ep?.ambiencePreset && ep.ambiencePreset !== "none");
+  const hasActionSfx = epShots.some((s) => (s.actionSfxCues?.length ?? 0) > 0);
+  if (!hasCandidateBgm && !hasSeamSfx && !hasAmbience && !hasActionSfx) return preMasterFile;
 
   let duckWindows = dialogueIntervals;
-  if (hasCandidateBgm && dialogueIntervals.length > 0) {
+  if ((hasCandidateBgm || hasAmbience) && dialogueIntervals.length > 0) {
     try {
       const detected = await detectSpeechActivityWindows({
         audioPath: path.join(scratchDir, preMasterFile),
@@ -377,68 +381,50 @@ export async function mixEpisodeBgmAndSeamSfx(input: {
 
   const bgmRes = hasCandidateBgm
     ? await renderSegmentedBgmBusWav({
-        workspace,
-        projectDir,
-        episodeId,
-        epShots,
-        shotWindows,
-        duckWindows,
-        totalDurationSec,
-        outWavPath: bgmWav,
-        ffmpegPath,
-        ffprobePath,
-        run,
-        signal,
+        workspace, projectDir, episodeId, epShots, shotWindows, duckWindows,
+        totalDurationSec, outWavPath: bgmWav, ffmpegPath, ffprobePath, run, signal,
       })
     : { hasBgm: false, activeCueCount: 0 };
 
   const sfxRes = hasSeamSfx
     ? await renderSeamSfxBusWav({
-        epShots,
-        shotWindows,
-        totalDurationSec,
-        outWavPath: sfxWav,
-        ffmpegPath,
-        run,
+        epShots, shotWindows, totalDurationSec, outWavPath: sfxWav, ffmpegPath, run,
       })
     : { hasSfx: false, sfxCount: 0 };
 
-  if (!bgmRes.hasBgm && !sfxRes.hasSfx) return preMasterFile;
+  let currentFile = preMasterFile;
+  if (bgmRes.hasBgm || sfxRes.hasSfx) {
+    emit?.(
+      72,
+      "混音配乐与音效",
+      `正在混入${bgmRes.hasBgm ? ` ${bgmRes.activeCueCount} 段背景配乐（对白自动闪避）` : ""}${bgmRes.hasBgm && sfxRes.hasSfx ? "与" : ""}${sfxRes.hasSfx ? ` ${sfxRes.sfxCount} 处转场音效` : ""}…`,
+    );
 
-  emit?.(
-    72,
-    "混音配乐与音效",
-    `正在混入${bgmRes.hasBgm ? ` ${bgmRes.activeCueCount} 段背景配乐（对白自动闪避）` : ""}${bgmRes.hasBgm && sfxRes.hasSfx ? "与" : ""}${sfxRes.hasSfx ? ` ${sfxRes.sfxCount} 处转场音效` : ""}…`,
-  );
+    const totalDur = Math.max(0.2, Number(totalDurationSec.toFixed(3)));
+    const mixArgs: string[] = [...BASE_FFMPEG, "-i", preMasterFile];
+    const mixInputs: string[] = ["[0:a:0]"];
+    let idx = 1;
+    if (bgmRes.hasBgm) { mixArgs.push("-i", bgmWav); mixInputs.push(`[${idx}:a:0]`); idx += 1; }
+    if (sfxRes.hasSfx) { mixArgs.push("-i", sfxWav); mixInputs.push(`[${idx}:a:0]`); }
 
-  const totalDur = Math.max(0.2, Number(totalDurationSec.toFixed(3)));
-  const mixArgs: string[] = [...BASE_FFMPEG, "-i", preMasterFile];
-  const mixInputs: string[] = ["[0:a:0]"];
-  let idx = 1;
-  if (bgmRes.hasBgm) {
-    mixArgs.push("-i", bgmWav);
-    mixInputs.push(`[${idx}:a:0]`);
-    idx += 1;
+    mixArgs.push(
+      "-filter_complex",
+      `${mixInputs.join("")}amix=inputs=${mixInputs.length}:duration=first:dropout_transition=0:normalize=0,atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS[aout]`,
+      "-map", "0:v:0", "-map", "[aout]", "-c:v", "copy", ...AUDIO_ENC, "mixed.mp4",
+    );
+    await run(ffmpegPath, mixArgs, { cwd: scratchDir });
+    currentFile = "mixed.mp4";
   }
-  if (sfxRes.hasSfx) {
-    mixArgs.push("-i", sfxWav);
-    mixInputs.push(`[${idx}:a:0]`);
-  }
 
-  mixArgs.push(
-    "-filter_complex",
-    `${mixInputs.join("")}amix=inputs=${mixInputs.length}:duration=first:dropout_transition=0:normalize=0,atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS[aout]`,
-    "-map",
-    "0:v:0",
-    "-map",
-    "[aout]",
-    "-c:v",
-    "copy",
-    ...AUDIO_ENC,
-    "mixed.mp4",
-  );
-  await run(ffmpegPath, mixArgs, { cwd: scratchDir });
-  return "mixed.mp4";
+  if (hasAmbience || hasActionSfx) {
+    emit?.(76, "混音环境底噪与动作音效", "正在合成 4 轨环境声景与镜内动作音效…");
+    const sc = await mixEpisodeSoundscapeLayer({
+      workspace, episodeId, epShots, shotWindows, duckWindows,
+      totalDurationSec, scratchDir, sourceVideoFile: currentFile, ffmpegPath, run,
+    });
+    currentFile = sc.outputVideoFile;
+  }
+  return currentFile;
 }
 
 /**

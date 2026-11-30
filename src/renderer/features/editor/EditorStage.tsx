@@ -10,11 +10,15 @@ import { BgmTrackControls } from "./BgmTrackControls";
 import { EditorClipsBin, type EditorClipBinItem } from "./EditorClipsBin";
 import { EditorLivePreviewOverlay } from "./EditorLivePreviewOverlay";
 import { EditorTimeline } from "./EditorTimeline";
+import { ShotOverlayControls } from "./ShotOverlayControls";
+import { EditorSubtitlePreviewBar, ShotOverlayPreview } from "./ShotOverlayPreview";
 import { ShotSeamControls } from "./ShotSeamControls";
-import { SubtitleStylePicker, subtitlePreviewClass } from "./SubtitleStylePicker";
+import { SoundscapeControls } from "./SoundscapeControls";
+import { SubtitleStylePicker } from "./SubtitleStylePicker";
 import { computeLiveTransitionState } from "./timeline-math";
 import { useBgmPreviewSync } from "./useBgmPreviewSync";
 import { useSeamPreviewAudio } from "./useSeamPreviewAudio";
+import { useSoundscapePreviewAudio } from "./useSoundscapePreviewAudio";
 import { useTimelinePlayback } from "./useTimelinePlayback";
 
 function fmtTime(sec: number): string {
@@ -83,6 +87,9 @@ export function EditorStage() {
     playheadSec: playback.playheadSec, playing: playback.playing, hasActiveDialogue,
   });
   const { lastTriggeredSfx } = useSeamPreviewAudio({
+    segments: playback.segments, playheadSec: playback.playheadSec, playing: playback.playing,
+  });
+  const { lastActionSfx } = useSoundscapePreviewAudio({
     segments: playback.segments, playheadSec: playback.playheadSec, playing: playback.playing,
   });
   const liveTransition = useMemo(
@@ -208,24 +215,8 @@ export function EditorStage() {
               value={workspace.project.aspectRatio}
               onChange={(ratio) => void updateProjectSettings({ aspectRatio: ratio })}
               options={[
-                {
-                  id: "16:9",
-                  content: () => (
-                    <>
-                      <Monitor className="w-3 h-3" />
-                      <span className="tabular-nums">16:9</span>
-                    </>
-                  ),
-                },
-                {
-                  id: "9:16",
-                  content: () => (
-                    <>
-                      <Smartphone className="w-3 h-3" />
-                      <span className="tabular-nums">9:16</span>
-                    </>
-                  ),
-                },
+                { id: "16:9", content: () => <><Monitor className="w-3 h-3" /><span className="tabular-nums">16:9</span></> },
+                { id: "9:16", content: () => <><Smartphone className="w-3 h-3" /><span className="tabular-nums">9:16</span></> },
               ]}
             />
           </div>
@@ -237,20 +228,9 @@ export function EditorStage() {
               }`}
             >
               {previewSrc && previewIsVideo ? (
-                <video
-                  ref={videoRef}
-                  key={currentTake?.id}
-                  src={previewSrc}
-                  playsInline
-                  className="w-full h-full object-contain bg-black aivora-frame-fade"
-                />
+                <video ref={videoRef} key={currentTake?.id} src={previewSrc} playsInline className="w-full h-full object-contain bg-black aivora-frame-fade" />
               ) : previewSrc ? (
-                <img
-                  key={`${currentShot?.id}-${currentTake?.id}`}
-                  src={previewSrc}
-                  alt={currentShot?.title ?? "预览"}
-                  className="w-full h-full object-cover aivora-frame-fade"
-                />
+                <img key={`${currentShot?.id}-${currentTake?.id}`} src={previewSrc} alt={currentShot?.title ?? "预览"} className="w-full h-full object-cover aivora-frame-fade" />
               ) : (
                 <div className="text-[12px] text-[var(--text-muted)]">当前镜头暂无画面</div>
               )}
@@ -260,11 +240,17 @@ export function EditorStage() {
                 incomingIsVideo={incomingPreview.isVideo}
                 lastTriggeredSfx={lastTriggeredSfx}
               />
-              {currentShot?.subtitle && (
-                <div className="absolute bottom-3 inset-x-4 text-center pointer-events-none z-20">
-                  <span className={`inline-block px-3 py-1 rounded-md text-[13px] ${subtitlePreviewClass(workspace.project.subtitleStyle)}`}>{currentShot.subtitle}</span>
-                </div>
-              )}
+              <ShotOverlayPreview
+                card={currentShot?.overlayCard}
+                offsetInShotSec={playback.offsetInShotSec}
+                lastActionSfx={lastActionSfx}
+              />
+              <EditorSubtitlePreviewBar
+                text={currentShot?.subtitle ?? ""}
+                style={workspace.project.subtitleStyle}
+                offsetInShotSec={playback.offsetInShotSec}
+                shotDurationSec={currentTrim?.effectiveDurationSec ?? currentShot?.durationSec ?? 3}
+              />
             </div>
           </div>
 
@@ -452,15 +438,28 @@ export function EditorStage() {
 
             {currentShot && (
               <ShotSeamControls
-                projectId={workspace.project.id}
-                episodeId={effectiveEpId}
-                shot={currentShot}
+                projectId={workspace.project.id} episodeId={effectiveEpId} shot={currentShot}
                 isLastShot={(playback.activeSegment?.index ?? 0) >= epShots.length - 1}
                 onUpdate={(patch) => editShot({ shotId: currentShot.id, ...patch })}
               />
             )}
 
             <SubtitleStylePicker value={workspace.project.subtitleStyle} onChange={(subtitleStyle) => void updateProjectSettings({ subtitleStyle })} />
+
+            {currentShot && (
+              <ShotOverlayControls
+                shot={currentShot}
+                onChange={(overlayCard) => editShot({ shotId: currentShot.id, overlayCard })}
+              />
+            )}
+
+            <SoundscapeControls
+              projectId={workspace.project.id} episodeId={effectiveEpId}
+              ambiencePreset={workspace.episodes.find((e) => e.id === effectiveEpId)?.ambiencePreset ?? "none"}
+              ambienceVolumeDb={workspace.episodes.find((e) => e.id === effectiveEpId)?.ambienceVolumeDb ?? -26}
+              currentShot={currentShot} currentOffsetSec={playback.offsetInShotSec}
+              onUpdateShotActionSfx={(shotId, actionSfxCues) => editShot({ shotId, actionSfxCues })}
+            />
 
             <BgmTrackControls
               projectId={workspace.project.id} episodeId={effectiveEpId} projectName={workspace.project.name} stylePreset={workspace.project.stylePreset}

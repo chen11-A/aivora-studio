@@ -216,6 +216,31 @@ export const V2_MIGRATIONS: ReadonlyArray<{
       }
     },
   },
+  {
+    version: "v2.3.0_007_soundscape_and_2d_overlays",
+    description:
+      "Add per-episode ambience preset/volume and per-shot action_sfx_json & overlay_card_json columns",
+    apply: (db) => {
+      const epCols = new Set(
+        db.all<{ name: string }>(`PRAGMA table_info(episodes)`).map((c) => c.name),
+      );
+      if (!epCols.has("ambience_preset")) {
+        db.exec(`ALTER TABLE episodes ADD COLUMN ambience_preset TEXT NOT NULL DEFAULT 'none'`);
+      }
+      if (!epCols.has("ambience_volume_db")) {
+        db.exec(`ALTER TABLE episodes ADD COLUMN ambience_volume_db REAL NOT NULL DEFAULT -26`);
+      }
+      const shotCols = new Set(
+        db.all<{ name: string }>(`PRAGMA table_info(shots)`).map((c) => c.name),
+      );
+      if (!shotCols.has("action_sfx_json")) {
+        db.exec(`ALTER TABLE shots ADD COLUMN action_sfx_json TEXT NOT NULL DEFAULT '[]'`);
+      }
+      if (!shotCols.has("overlay_card_json")) {
+        db.exec(`ALTER TABLE shots ADD COLUMN overlay_card_json TEXT`);
+      }
+    },
+  },
 ];
 
 export type MigrationRunReport = {
