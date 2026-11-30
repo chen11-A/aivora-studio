@@ -17,11 +17,13 @@ import {
   ScrollText,
   Sparkles,
   Sun,
+  Terminal,
   Trash2,
   Users,
   X,
 } from "lucide-react";
 import type { StageId } from "../../shared/types/domain";
+import { getDesktopClient } from "../lib/desktop-client";
 import {
   applyThemeMode,
   cycleThemeMode,
@@ -31,6 +33,7 @@ import {
 } from "../lib/theme";
 import { useAiGenerationStore } from "../store/useAiGenerationStore";
 import { useStudioStore } from "../store/useStudioStore";
+import { McpControlModal } from "./McpControlModal";
 import { useAnimatedPresence, useEscapeLayer } from "./ui/OverlayShell";
 import { SlidingSegmentedControl } from "./ui/SlidingSegmentedControl";
 
@@ -68,6 +71,8 @@ export function StudioShell({ children }: { children: ReactNode }) {
   const directorLoading = useAiGenerationStore((s) => s.directorLoading);
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [mcpOpen, setMcpOpen] = useState(false);
+  const [mcpRunning, setMcpRunning] = useState(false);
   const [confirmCleanArmed, setConfirmCleanArmed] = useState(false);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => getStoredThemeMode());
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -81,6 +86,20 @@ export function StudioShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     return subscribeTheme(() => setThemeMode(getStoredThemeMode()));
+  }, []);
+
+  useEffect(() => {
+    const client = getDesktopClient();
+    void client.getMcpServerStatus().then((st) => setMcpRunning(st.running)).catch(() => undefined);
+    return client.onWorkspaceExternalChanged((mutatedProjectId) => {
+      const cur = useStudioStore.getState().workspace;
+      if (cur && cur.project.id === mutatedProjectId) {
+        void client.openProject(mutatedProjectId).then((fresh) => {
+          useStudioStore.setState({ workspace: fresh, saveState: "saved" });
+          useStudioStore.getState().showToast("已同步外部 MCP 协同修改", 2200);
+        });
+      }
+    });
   }, []);
 
   useEffect(() => {
@@ -204,6 +223,23 @@ export function StudioShell({ children }: { children: ReactNode }) {
         <div className="flex items-center justify-end gap-1 sm:gap-1.5 min-w-0">
           {workspace && (
             <>
+              <button
+                type="button"
+                className="btn-secondary relative"
+                data-testid="btn-open-mcp-modal"
+                onClick={() => setMcpOpen(true)}
+                title="受控本地 MCP 协同服务（默认关闭，仅 127.0.0.1 Bearer Token 访问）"
+              >
+                <Terminal className={`w-3.5 h-3.5 shrink-0 ${mcpRunning ? "text-[var(--accent-success-text)]" : "text-[var(--text-secondary)]"}`} />
+                <span className="hidden xl:inline">MCP</span>
+                {mcpRunning && (
+                  <span
+                    aria-label="MCP 服务运行中"
+                    className="w-2 h-2 rounded-full bg-[var(--accent-success)] aivora-icon-pop"
+                  />
+                )}
+              </button>
+
               <button
                 type="button"
                 className="btn-secondary relative"
@@ -427,9 +463,14 @@ export function StudioShell({ children }: { children: ReactNode }) {
             </span>
             <span>{themeLabel}</span>
           </button>
-          <span className="tabular-nums">v2.2.0</span>
+          <span className="tabular-nums">v2.3.0</span>
         </div>
       </footer>
+      <McpControlModal
+        open={mcpOpen}
+        onClose={() => setMcpOpen(false)}
+        onStatusChange={setMcpRunning}
+      />
     </div>
   );
 }
