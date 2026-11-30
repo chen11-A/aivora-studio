@@ -147,19 +147,97 @@ export function buildOfflinePerformanceSheet(
     keepConstraints.push(`场景空间关系与「${locAsset.name}」参考保持一致，不凭空增减新道具或新人物`);
   }
 
-  const isSoundTriggerLook =
-    /(?:听见|听到|传来|响起|动静|声响|声音)/.test(combined) &&
-    /(?:回望|回头|转头|看去|望向|看向|抬眼|抬头)/.test(combined);
-  const isPropPlacement = /(?:放在|放下|摆在|递给|递出|推给|掏出|拿起|捡起|合上|推开|关上|握紧|攥紧)/.test(
+  const forbidHeadTurn = /(?:不回头|别回头|不要回头|不转头|别转头|头不动|不要转头|不回望)/.test(combined);
+  const eyesOnly = /(?:只动眼|只移视线|只转眼|只抬眼|仅动眼|仅移视线|只用眼神)/.test(combined);
+  const forbidBodyMove = /(?:不动身|身体不动|身子不动|站着不动|坐着不动|保持不动)/.test(combined);
+
+  if (forbidHeadTurn) {
+    keepConstraints.push("头部与颈部严格保持原朝向，不回头、不转头");
+  }
+  if (eyesOnly) {
+    keepConstraints.push("仅以眼珠/视线移动完成反应，头部、肩背与躯干保持静止");
+  }
+  if (forbidBodyMove) {
+    keepConstraints.push("躯干与站位保持静止，不发生多余位移");
+  }
+
+  const isSoundTrigger = /(?:听见|听到|传来|响起|门响|动静|声响|声音)/.test(combined);
+  const hasLookVerb = /(?:回望|回头|转头|看去|望向|看向|抬眼|抬头|视线|眼神|动眼)/.test(combined);
+  const isPropAction = /(?:放在|放下|放钥匙|摆在|递给|递出|推给|掏出|拿起|捡起|合上|推开|关上|握紧|攥紧|收手)/.test(
     combined,
   );
+  const rawClauses = splitActionClauses(shot.visualPrompt.trim() || shot.title);
+  // Strip pure negation-only trailing clauses (already captured in keepConstraints) when ordering visible beats
+  const orderedClauses = rawClauses.filter(
+    (c) => !/^(?:不说话|别说话|沉默|闭口|不回头|别回头|不转头|不要回头)$/.test(c.trim()),
+  );
+  // Multi-stage composite story (e.g. "放钥匙、收手、听门响才抬眼") MUST preserve every action in order!
+  const isCompositeSequence = isPropAction && (isSoundTrigger || hasLookVerb) && orderedClauses.length >= 2;
 
   let intent: string;
   let openingState: string;
   let beats: ShotPerformanceBeat[];
   let endingState: string;
 
-  if (isSoundTriggerLook) {
+  if (isCompositeSequence) {
+    const activeClauses = orderedClauses.slice(0, 4);
+    const step = dur / activeClauses.length;
+    intent = `按「${activeClauses.join(" → ")}」的先后顺序完整交代道具动作与听觉反应，不遗漏前序手部细节`;
+    openingState = `${shot.scale}起幅，${subject}手部与道具位置关系明确，姿态稳定，准备依次展开动作`;
+    beats = activeClauses.map((clause, i) => {
+      const tStart = fmtSec(i * step);
+      const tEnd = fmtSec(i === activeClauses.length - 1 ? dur : (i + 1) * step);
+      const isReactionClause = /(?:听|响|动静|抬眼|回望|看|视线)/.test(clause);
+      if (isReactionClause) {
+        const reactionDetail =
+          forbidHeadTurn || eyesOnly
+            ? `听到外部声响后先顿住约 0.4 秒，随后「${clause}」（头部保持原朝向不回头，仅移动视线）`
+            : `听到外部声响后原有动作收住停顿约 0.4 秒，随后顺势完成「${clause}」并减速定格`;
+        return { order: i + 1, timeRange: `${tStart}-${tEnd}s`, action: reactionDetail };
+      }
+      if (/收手|松开|撤回/.test(clause)) {
+        return {
+          order: i + 1,
+          timeRange: `${tStart}-${tEnd}s`,
+          action: `手指依次松开并轻缓完成「${clause}」，道具静止留在原位不滑动`,
+        };
+      }
+      return {
+        order: i + 1,
+        timeRange: `${tStart}-${tEnd}s`,
+        action: `${subject}手部发力平稳完成「${clause}」，接触落点清晰且伴随短暂落稳停顿`,
+      };
+    });
+    const lastClause = activeClauses.at(-1) ?? shot.title;
+    endingState =
+      forbidHeadTurn || eyesOnly
+        ? `前序道具动作已稳妥落位，${subject}在「${lastClause}」后保持原头位与视线定格，不回头、双唇闭合`
+        : `前序道具动作已稳妥落位，${subject}在「${lastClause}」后停稳定格，画面平稳收镜`;
+  } else if (eyesOnly || (forbidHeadTurn && hasLookVerb)) {
+    const t1 = Math.min(dur * 0.35, 1.3);
+    const t2 = Math.min(dur * 0.78, dur - 0.5);
+    const pauseSec = Math.max(0.4, Math.min(0.8, Number((t1 * 0.6).toFixed(1))));
+    intent = `严格遵守「仅动视线、不回头」的克制表演，通过停顿与眼珠偏转传递${subject}的警觉`;
+    openingState = `${shot.scale}起幅，${subject}头部与肩背静止朝前，双唇闭合，视线落在原方向`;
+    beats = [
+      {
+        order: 1,
+        timeRange: `0.0-${fmtSec(t1)}s`,
+        action: `${subject}察觉异动后呼吸微滞、原地停顿约 ${pauseSec} 秒，头部与颈部纹丝不动`,
+      },
+      {
+        order: 2,
+        timeRange: `${fmtSec(t1)}-${fmtSec(t2)}s`,
+        action: `头部严格保持原朝向不回头、不转头，仅眼珠缓慢向侧后/目标方向偏转试探`,
+      },
+      {
+        order: 3,
+        timeRange: `${fmtSec(t2)}-${fmtSec(dur)}s`,
+        action: `视线停在目标方向保持约 ${fmtSec(Math.max(0.4, dur - t2))} 秒静默观察，脸颊与下颌始终不转动`,
+      },
+    ];
+    endingState = `${subject}头部维持开场原朝向未转、绝未回头，仅目光定在目标方向，双唇闭合收镜`;
+  } else if (isSoundTrigger && hasLookVerb) {
     const t1 = Math.min(dur * 0.3, 1.2);
     const t2 = Math.min(dur * 0.78, dur - 0.5);
     const pauseSec = Math.max(0.4, Math.min(0.8, Number((t1 * 0.6).toFixed(1))));
@@ -183,7 +261,7 @@ export function buildOfflinePerformanceSheet(
       },
     ];
     endingState = `${subject}维持回望后的定格朝向，目光停在门/声源方向，双唇闭合，画面平稳收镜`;
-  } else if (isPropPlacement) {
+  } else if (isPropAction) {
     const t1 = Math.min(dur * 0.32, 1.3);
     const t2 = Math.min(dur * 0.72, dur - 0.6);
     const desc = shot.visualPrompt.trim() || shot.title;
@@ -208,8 +286,7 @@ export function buildOfflinePerformanceSheet(
     ];
     endingState = `道具稳妥停留在目标位置，${subject}手部已完成收势，空间构图与重心保持稳定`;
   } else {
-    const clauses = splitActionClauses(shot.visualPrompt.trim() || shot.title);
-    const activeClauses = clauses.length > 0 ? clauses.slice(0, 3) : [shot.title];
+    const activeClauses = orderedClauses.length > 0 ? orderedClauses.slice(0, 4) : [shot.title];
     const step = dur / activeClauses.length;
     intent = `在 ${dur} 秒内用连贯可见的动作推进「${(shot.visualPrompt.trim() || shot.title).slice(0, 32)}」`;
     openingState = `${shot.scale}起幅，${subject}位于初始站位与朝向，准备进入第一个动作`;

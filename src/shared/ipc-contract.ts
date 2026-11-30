@@ -164,6 +164,11 @@ export type AivoraDesktopApi = {
     shotId: string;
     sourceFilePath?: string;
   }) => Promise<{ ok: boolean; mediaPath?: string; workspace?: ProjectWorkspace; message: string }>;
+  previewShotSeam: (input: {
+    projectId: string;
+    episodeId: string;
+    shotId: string;
+  }) => Promise<{ ok: boolean; mediaPath?: string; durationSec?: number; message: string }>;
 
   // External web workflow pack export & drop-folder batch import
   exportExternalShotPack: (input: {
@@ -408,6 +413,7 @@ export const IPC_CHANNELS = {
   SHOT_EXTRACT_PREV_TAIL_FRAME: "aivora:shots:extract-prev-tail-frame",
   SHOT_IMPORT_END_FRAME: "aivora:shots:import-end-frame",
   SHOT_IMPORT_REF_VIDEO: "aivora:shots:import-ref-video",
+  SHOT_PREVIEW_SEAM: "aivora:shots:preview-seam",
   EXPORT_EXTERNAL_PACK: "aivora:external:export-pack",
   SCAN_EXTERNAL_DROP: "aivora:external:scan-drop",
   COMMIT_EXTERNAL_DROP: "aivora:external:commit-drop",

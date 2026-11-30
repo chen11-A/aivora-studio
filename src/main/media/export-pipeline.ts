@@ -35,7 +35,7 @@ import {
 } from "./export-segment";
 import { MediaProcessAbortedError, probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { buildAssFilterArg, resolveBundledFontInfo } from "./font-locator";
-import { applyAudioSeamStaggering } from "./audio-seam";
+import { applyAudioSeamStaggering, probeShotAudioHandles } from "./audio-seam";
 import { buildEpisodeSeamTransitions, hasEpisodeAudioSeamOverrides, realignTimelineAfterTransitions } from "./seam-plan";
 import {
   resolveEffectiveAudioDurationSec,
@@ -196,9 +196,10 @@ export async function exportEpisodeToMp4(params: {
       assertNotAborted();
       const item = resolvedShots[i]!;
       const win = resolveShotTrimWindow(item.shot);
-      const effDur = await resolveSpeechPreservingDurationSec({
-        nominalDurationSec: win.effectiveDurationSec, speechTake: item.speechTake, projectDir: params.projectDir, ffprobePath, signal,
+      const timing = await resolveSpeechPreservingDurationSec({
+        nominalDurationSec: win.effectiveDurationSec, speechTake: item.speechTake, dialogueText: item.shot.dialogue, projectDir: params.projectDir, ffprobePath, signal,
       });
+      const effDur = timing.renderDurationSec;
       let segCacheKey = `${item.shot.id}_${i}`;
       const seg = await renderShotSegment({
         dir: scratchDir, index: i, shot: item.shot, take: item.take!, speechTake: item.speechTake,
@@ -229,8 +230,8 @@ export async function exportEpisodeToMp4(params: {
           text: item.shot.subtitle.trim(),
         });
       }
-      if (item.speechTake || item.shot.dialogue.trim()) {
-        dialogueIntervals.push({ start: cursorSec, end: cursorSec + effDur });
+      if (timing.spokenDurationSec !== null && timing.spokenDurationSec > 0.05) {
+        dialogueIntervals.push({ start: cursorSec, end: Number((cursorSec + timing.spokenDurationSec).toFixed(2)) });
       }
       cursorSec = Number((cursorSec + effDur).toFixed(2));
       const pct = 10 + Math.round(((i + 1) / resolvedShots.length) * 45);
@@ -257,11 +258,12 @@ export async function exportEpisodeToMp4(params: {
     let preMasterFile = "stitched.mp4";
     if (hasEpisodeAudioSeamOverrides(epShots)) {
       emit(65, "音画错峰衔接", "正在混合 J/L-Cut 与接缝平滑音轨…");
+      const sourceAudioHandles = await probeShotAudioHandles({ items: resolvedShots, projectDir: params.projectDir, ffprobePath, signal });
       preMasterFile = await applyAudioSeamStaggering({
         scratchDir, stitchedVideoFile: "stitched.mp4", segmentFiles, shotWindows,
         jcutOffsetsSec: epShots.map((s) => s.audioJcutSec ?? 0),
         seamTypes: epShots.map((s) => s.seamTransitionType ?? "cut"),
-        totalDurationSec: cursorSec, ffmpegPath, run: runStep,
+        sourceAudioHandles, totalDurationSec: cursorSec, ffmpegPath, run: runStep,
       });
     }
     preMasterFile = await mixEpisodeBgmAndSeamSfx({

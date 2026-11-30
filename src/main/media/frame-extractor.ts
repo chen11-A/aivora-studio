@@ -5,21 +5,22 @@ import path from "node:path";
 import type { AspectRatio } from "../../shared/types/domain";
 import { detectRasterImageMime } from "../providers/model-registry";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
-import { targetDimensions } from "./motion-filters";
+import { probeFileDurationSec, targetDimensions } from "./motion-filters";
 
 const ALLOWED_IMG_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const ALLOWED_VID_EXTS = new Set([".mp4", ".webm", ".mov", ".m4v", ".mkv"]);
 
 /**
- * Extracts the exact final frame of a video file and normalizes it with aspect-preserving
- * center-crop (`panel_fit`) to the project's canonical dimensions (1920x1080 or 1080x1920).
- * Reusing this pixel-aligned tail frame as the next shot's first frame eliminates aspect
- * stretch / crop jumps at shot boundaries (inspired by ComfyUI-MiniMax-H3-StoryBoard).
+ * Extracts the exact final frame of a video file (or of its adopted trim window `seekEndSec`)
+ * and normalizes it with aspect-preserving center-crop (`panel_fit`) to the project's canonical
+ * dimensions (1920x1080 or 1080x1920).
  */
 export async function extractVideoLastFrame(input: {
   videoAbsPath: string;
   projectDir: string;
   aspectRatio: AspectRatio;
+  /** Optional adopted trim-out timestamp (seconds). When shorter than raw clip EOF, extracts from this cut point instead of raw EOF. */
+  seekEndSec?: number | null;
 }): Promise<{ mediaPath: string; mediaSha256: string }> {
   if (!existsSync(input.videoAbsPath)) {
     throw new Error("上一镜的视频文件不存在，无法抽取尾帧。");
@@ -32,28 +33,57 @@ export async function extractVideoLastFrame(input: {
   const tmpPng = path.join(tmpdir(), `aivora-tail-${randomUUID().slice(0, 10)}.png`);
   const vf = `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1`;
 
+  let exactSeekSec: number | null = null;
+  if (typeof input.seekEndSec === "number" && Number.isFinite(input.seekEndSec) && input.seekEndSec > 0.05) {
+    const rawDur = await probeFileDurationSec(input.videoAbsPath, "video");
+    if (rawDur !== null && input.seekEndSec < rawDur - 0.08) {
+      exactSeekSec = Math.max(0, Number((input.seekEndSec - 0.04).toFixed(3)));
+    }
+  }
+
   try {
-    // Seek near EOF and grab the very last decoded video frame cleanly.
-    await runMediaBinary(
-      ff.ffmpegPath,
-      [
+    if (exactSeekSec !== null) {
+      // Output-accurate seek (-i before -ss for short seeks, or coarse + fine seek for long clips)
+      const coarse = exactSeekSec > 2.0 ? Number((exactSeekSec - 1.0).toFixed(3)) : 0;
+      const fine = Number((exactSeekSec - coarse).toFixed(3));
+      const seekArgs = [
         "-hide_banner",
         "-nostdin",
         "-y",
-        "-sseof",
-        "-0.2",
+        ...(coarse > 0 ? ["-ss", String(coarse)] : []),
         "-i",
         input.videoAbsPath,
+        ...(fine > 0 ? ["-ss", String(fine)] : []),
         "-vf",
         vf,
-        "-update",
-        "1",
         "-frames:v",
         "1",
         tmpPng,
-      ],
-      { timeoutMs: 30_000 },
-    );
+      ];
+      await runMediaBinary(ff.ffmpegPath, seekArgs, { timeoutMs: 30_000 });
+    } else {
+      // Untrimmed clip (or trimOut reaches EOF): grab the very last decoded video frame cleanly.
+      await runMediaBinary(
+        ff.ffmpegPath,
+        [
+          "-hide_banner",
+          "-nostdin",
+          "-y",
+          "-sseof",
+          "-0.2",
+          "-i",
+          input.videoAbsPath,
+          "-vf",
+          vf,
+          "-update",
+          "1",
+          "-frames:v",
+          "1",
+          tmpPng,
+        ],
+        { timeoutMs: 30_000 },
+      );
+    }
 
     if (!existsSync(tmpPng)) {
       // Fallback for ultra-short clips (< 0.2s) where -sseof may seek before start

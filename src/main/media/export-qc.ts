@@ -139,6 +139,7 @@ export function evaluateQcSignals(input: {
     });
   };
 
+  const coveredBlackIntervals: Interval[] = [];
   for (const iv of input.blackIntervals) {
     const start = Math.max(0, iv.start);
     const end = Math.min(durationSec, iv.end);
@@ -149,6 +150,7 @@ export function evaluateQcSignals(input: {
     const isIntentionalDip = exemptBlack.some(
       (ex) => start >= ex.start - 0.25 && end <= ex.end + 0.25,
     );
+    coveredBlackIntervals.push({ start, end });
     if (isIntentionalDip) continue;
     pushIntervalIssue(
       "black",
@@ -163,6 +165,13 @@ export function evaluateQcSignals(input: {
     const start = Math.max(0, iv.start);
     const end = Math.min(durationSec, iv.end);
     const len = end - start;
+    // Merge black+freeze overlaps: black frames are already frozen by definition, don't duplicate alerts
+    const overlapBlackSec = coveredBlackIntervals.reduce((acc, b) => {
+      const ov = Math.min(end, b.end + 0.12) - Math.max(start, b.start - 0.12);
+      return acc + Math.max(0, ov);
+    }, 0);
+    if (len > 0 && overlapBlackSec / len >= 0.75) continue;
+
     const minSec = isCoveredByDialogue(start, end, dialogueIntervals)
       ? FREEZE_DIALOGUE_MIN_SEC
       : FREEZE_MIN_SEC;

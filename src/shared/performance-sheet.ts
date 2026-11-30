@@ -19,24 +19,74 @@ function stableHash(raw: string): string {
   return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
 }
 
-export function extractAlignedShotScriptText(workspace: ProjectWorkspace, shot: Shot): string {
+function normalizeAnchorSnippet(raw: string): string {
+  return raw.replace(/[\s，。！？、；：“”"'‘’（）()【】[\]—…·.,!?;:-]+/g, "").trim();
+}
+
+function paragraphMatchesAnchor(paragraph: string, anchor: string): boolean {
+  const normP = normalizeAnchorSnippet(paragraph);
+  const normA = normalizeAnchorSnippet(anchor);
+  if (!normP || !normA) return false;
+  const probe = normA.slice(0, Math.min(normA.length, 18));
+  if (probe.length < 3) return normP.includes(normA);
+  return normP.includes(probe) || normA.includes(normP.slice(0, Math.min(normP.length, 18)));
+}
+
+export function resolveAlignedShotScript(
+  workspace: ProjectWorkspace,
+  shot: Shot,
+): { text: string; status: "none" | "matched" | "shifted" | "unverified" } {
   const episode = workspace.episodes.find((e) => e.id === shot.episodeId);
-  if (!episode || !episode.scriptText.trim()) return "";
-  if (!shot.sourceSpan) return "";
+  if (!episode || !episode.scriptText.trim() || !shot.sourceSpan) {
+    return { text: "", status: "none" };
+  }
   const paragraphs = episode.scriptText
     .split(/\r?\n+/)
     .map((p) => p.trim())
     .filter(Boolean);
-  if (paragraphs.length === 0) return "";
-  const start = Math.max(0, Math.min(paragraphs.length - 1, shot.sourceSpan.paragraphStart));
-  const end = Math.max(start, Math.min(paragraphs.length - 1, shot.sourceSpan.paragraphEnd));
-  return paragraphs.slice(start, end + 1).join("\n");
+  if (paragraphs.length === 0) return { text: "", status: "unverified" };
+
+  const spanWidth = Math.max(0, shot.sourceSpan.paragraphEnd - shot.sourceSpan.paragraphStart);
+  const rawStart = shot.sourceSpan.paragraphStart;
+  const expectedAnchor =
+    shot.sourceAnchor?.trim() ||
+    episode.sourceAnchors.find((a) => a.paragraphIndex === rawStart)?.excerpt?.trim() ||
+    "";
+
+  if (expectedAnchor) {
+    // 1. Check original index first
+    if (rawStart >= 0 && rawStart < paragraphs.length && paragraphMatchesAnchor(paragraphs[rawStart]!, expectedAnchor)) {
+      const end = Math.min(paragraphs.length - 1, rawStart + spanWidth);
+      return { text: paragraphs.slice(rawStart, end + 1).join("\n"), status: "matched" };
+    }
+    // 2. Paragraphs above were inserted/deleted: locate unique matching anchor so we NEVER grab another scene's text
+    const hits: number[] = [];
+    for (let i = 0; i < paragraphs.length; i += 1) {
+      if (paragraphMatchesAnchor(paragraphs[i]!, expectedAnchor)) hits.push(i);
+    }
+    if (hits.length === 1) {
+      const shiftedStart = hits[0]!;
+      const shiftedEnd = Math.min(paragraphs.length - 1, shiftedStart + spanWidth);
+      return { text: paragraphs.slice(shiftedStart, shiftedEnd + 1).join("\n"), status: "shifted" };
+    }
+    return { text: "", status: "unverified" };
+  }
+
+  if (rawStart < 0 || rawStart >= paragraphs.length) {
+    return { text: "", status: "unverified" };
+  }
+  const end = Math.max(rawStart, Math.min(paragraphs.length - 1, shot.sourceSpan.paragraphEnd));
+  return { text: paragraphs.slice(rawStart, end + 1).join("\n"), status: "matched" };
+}
+
+export function extractAlignedShotScriptText(workspace: ProjectWorkspace, shot: Shot): string {
+  return resolveAlignedShotScript(workspace, shot).text;
 }
 
 /**
  * Computes a deterministic dependency digest covering every shot input that could invalidate
- * a saved performance sheet: duration/trim, framing, script excerpt, visualPrompt, dialogue/speaker,
- * on-screen characters, scene location, and confirmed first/last/reference media.
+ * a saved performance sheet: project aspectRatio, duration/trim, framing, verified script alignment,
+ * visualPrompt, dialogue/speaker, on-screen characters, scene location, and confirmed first/last/reference media.
  */
 export function computePerformanceSheetDependencyDigest(
   workspace: ProjectWorkspace,
@@ -57,9 +107,18 @@ export function computePerformanceSheetDependencyDigest(
       sha: a.mediaSha256 ?? a.mediaPath ?? "",
     }));
   const firstFrame = resolveConfirmedFirstFrameTake(shot, workspace.takes);
-  const alignedScript = extractAlignedShotScriptText(workspace, shot);
+  const aligned = resolveAlignedShotScript(workspace, shot);
+  const episode = workspace.episodes.find((e) => e.id === shot.episodeId);
+  const rawParagraphAtSpan =
+    episode && shot.sourceSpan
+      ? (episode.scriptText
+          .split(/\r?\n+/)
+          .map((p) => p.trim())
+          .filter(Boolean)[shot.sourceSpan.paragraphStart] ?? "")
+      : "";
 
   const payload = {
+    aspectRatio: workspace.project.aspectRatio,
     durationSec: Number(shot.durationSec.toFixed(2)),
     trimInSec: Number(shot.trimInSec.toFixed(2)),
     trimOutSec: Number(shot.trimOutSec.toFixed(2)),
@@ -68,7 +127,9 @@ export function computePerformanceSheetDependencyDigest(
     visualPrompt: shot.visualPrompt.trim(),
     dialogue: shot.dialogue.trim(),
     speaker: shot.speaker.trim(),
-    alignedScript,
+    alignedScript: aligned.text,
+    alignedScriptStatus: aligned.status,
+    rawParagraphAtSpan,
     onScreenAssets,
     location: locAsset
       ? {

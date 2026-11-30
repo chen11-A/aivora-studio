@@ -30,6 +30,7 @@ const api: AivoraDesktopApi = {
   addSyntheticTake: (input) => ipcRenderer.invoke(IPC_CHANNELS.ADD_SYNTHETIC_TAKE, input),
   importShotTake: (input) => ipcRenderer.invoke(IPC_CHANNELS.IMPORT_SHOT_TAKE, input),
   extractPrevShotTailFrame: (input) => ipcRenderer.invoke(IPC_CHANNELS.SHOT_EXTRACT_PREV_TAIL_FRAME, input),
+  previewShotSeam: (input) => ipcRenderer.invoke(IPC_CHANNELS.SHOT_PREVIEW_SEAM, input),
   importShotEndFrame: (input) => ipcRenderer.invoke(IPC_CHANNELS.SHOT_IMPORT_END_FRAME, input),
   importShotReferenceVideo: (input) => ipcRenderer.invoke(IPC_CHANNELS.SHOT_IMPORT_REF_VIDEO, input),
   exportExternalShotPack: (input) => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_EXTERNAL_PACK, input),

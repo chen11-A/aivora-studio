@@ -61,34 +61,51 @@ function extractSvgCardMeta(svgPath: string, shot: Shot, take: Take): { bgHex: s
 }
 
 /**
- * Ensures a shot's rendered duration never truncates its effective TTS speech take
- * (e.g., 6s speech inside a 4s shot extends to ~6.12s via hold-last-frame so final words stay intact).
+ * Computes both:
+ * - `renderDurationSec`: never truncates an effective TTS speech take (e.g., 6s speech in 4s shot -> 6.12s).
+ * - `spokenDurationSec`: the exact spoken window for freeze-QC relaxation (real probed speech duration,
+ *   or a conservative speaking-rate estimate when dialogue has no TTS yet — NEVER blindly relaxing an entire 8s shot!).
  */
 export async function resolveSpeechPreservingDurationSec(params: {
   nominalDurationSec: number;
   speechTake: Take | null;
+  dialogueText?: string;
   projectDir: string;
   ffprobePath: string;
   signal?: AbortSignal;
-}): Promise<number> {
-  const { nominalDurationSec, speechTake, projectDir, ffprobePath, signal } = params;
-  if (!speechTake) return nominalDurationSec;
-  let speechDur =
-    speechTake.durationSec && Number.isFinite(speechTake.durationSec) ? speechTake.durationSec : null;
-  const speechAbs = resolveConfinedMediaPath(projectDir, speechTake.mediaPath);
-  if (speechAbs && existsSync(speechAbs)) {
-    try {
-      const info = await probeMedia(speechAbs, ffprobePath, signal);
-      const probed = resolveEffectiveAudioDurationSec(info);
-      if (probed !== null && probed > 0) speechDur = probed;
-    } catch {
-      // Keep metadata duration fallback if probe fails
+}): Promise<{ renderDurationSec: number; spokenDurationSec: number | null }> {
+  const { nominalDurationSec, speechTake, dialogueText, projectDir, ffprobePath, signal } = params;
+  if (speechTake) {
+    let speechDur =
+      speechTake.durationSec && Number.isFinite(speechTake.durationSec) ? speechTake.durationSec : null;
+    const speechAbs = resolveConfinedMediaPath(projectDir, speechTake.mediaPath);
+    if (speechAbs && existsSync(speechAbs)) {
+      try {
+        const info = await probeMedia(speechAbs, ffprobePath, signal);
+        const probed = resolveEffectiveAudioDurationSec(info);
+        if (probed !== null && probed > 0) speechDur = probed;
+      } catch {
+        // Keep metadata duration fallback if probe fails
+      }
     }
+    const renderDurationSec =
+      speechDur !== null && speechDur > nominalDurationSec + 0.05
+        ? Number((speechDur + 0.12).toFixed(2))
+        : nominalDurationSec;
+    const spokenDurationSec =
+      speechDur !== null
+        ? Number(Math.min(renderDurationSec, Math.max(0.2, speechDur)).toFixed(2))
+        : nominalDurationSec;
+    return { renderDurationSec, spokenDurationSec };
   }
-  if (speechDur !== null && speechDur > nominalDurationSec + 0.05) {
-    return Number((speechDur + 0.12).toFixed(2));
+
+  const trimmed = (dialogueText ?? "").trim();
+  if (!trimmed) {
+    return { renderDurationSec: nominalDurationSec, spokenDurationSec: null };
   }
-  return nominalDurationSec;
+  const units = [...trimmed].reduce((sum, ch) => sum + ((ch.codePointAt(0) ?? 0) < 128 ? 0.5 : 1), 0);
+  const estSpoken = Number(Math.min(nominalDurationSec, Math.max(0.6, units / 4.2)).toFixed(2));
+  return { renderDurationSec: nominalDurationSec, spokenDurationSec: estSpoken };
 }
 
 export async function renderShotSegment(params: {

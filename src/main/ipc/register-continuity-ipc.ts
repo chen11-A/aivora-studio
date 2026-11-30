@@ -1,9 +1,10 @@
 import { dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { randomUUID } from "node:crypto";
 import { IPC_CHANNELS } from "../../shared/ipc-contract";
-import { isVideoMediaPath, resolveActiveVisualTake } from "../../shared/media-selection";
+import { isVideoMediaPath, resolveActiveVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
 import { extractVideoLastFrame, importShotAuxiliaryMedia } from "../media/frame-extractor";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
+import { renderShotSeamPreview } from "../media/seam-preview";
 import type { ProjectStore } from "../storage/project-store";
 
 export type ContinuityIpcDeps = {
@@ -57,10 +58,12 @@ export function registerContinuityIpcHandlers(deps: ContinuityIpcDeps): void {
           return { ok: false, message: "上一镜视频路径受限或无效。" };
         }
 
+        const prevWin = resolveShotTrimWindow(prevShot);
         const extracted = await extractVideoLastFrame({
           videoAbsPath: videoAbs,
           projectDir: ws.dirPath,
           aspectRatio: ws.project.aspectRatio,
+          seekEndSec: prevWin.trimOutSec,
         });
 
         const now = new Date().toISOString();
@@ -195,6 +198,26 @@ export function registerContinuityIpcHandlers(deps: ContinuityIpcDeps): void {
         return {
           ok: false,
           message: `导入参考视频失败：${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    },
+  );
+
+  handle(
+    IPC_CHANNELS.SHOT_PREVIEW_SEAM,
+    async (input: { projectId: string; episodeId: string; shotId: string }) => {
+      try {
+        const ws = deps.projects.openProject(input.projectId);
+        return await renderShotSeamPreview({
+          workspace: ws,
+          projectDir: ws.dirPath,
+          episodeId: input.episodeId,
+          shotId: input.shotId,
+        });
+      } catch (err) {
+        return {
+          ok: false,
+          message: `渲染接缝试片失败：${err instanceof Error ? err.message : String(err)}`,
         };
       }
     },

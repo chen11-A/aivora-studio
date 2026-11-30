@@ -468,6 +468,7 @@ function createBrowserPreviewApi(): AivoraDesktopApi {
     }),
     resumePlannedLedger: async () => ({ ok: false, action: "blocked_unknown", message: "请在桌面端执行中断任务续跑" }),
     extractPrevShotTailFrame: async () => ({ ok: false, message: "请在桌面端抽取上一镜真实尾帧" }),
+    previewShotSeam: async () => ({ ok: false, message: "请在桌面端渲染真实接缝试片" }),
     importShotEndFrame: async () => ({ ok: false, message: "请在桌面端导入尾帧图片" }),
     importShotReferenceVideo: async () => ({ ok: false, message: "请在桌面端导入运镜/特效参考视频" }),
     updateEpisodeBgmCues: async ({ projectId, episodeId, bgmCues }) => {

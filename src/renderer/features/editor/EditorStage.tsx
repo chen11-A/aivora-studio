@@ -446,6 +446,8 @@ export function EditorStage() {
 
             {currentShot && (
               <ShotSeamControls
+                projectId={workspace.project.id}
+                episodeId={effectiveEpId}
                 shot={currentShot}
                 isLastShot={(playback.activeSegment?.index ?? 0) >= epShots.length - 1}
                 onUpdate={(patch) => editShot({ shotId: currentShot.id, ...patch })}
