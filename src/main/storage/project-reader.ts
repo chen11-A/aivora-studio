@@ -240,6 +240,11 @@ export function readWorkspaceFromDb(
         durationSec: Number(r.duration_sec ?? 3),
         trimInSec: Number(r.trim_in_sec ?? 0),
         trimOutSec: Number(r.trim_out_sec ?? 0),
+        speechOffsetSec: Number(Math.max(0, Number(r.speech_offset_sec ?? 0) || 0).toFixed(3)),
+        speechTrimEndSec:
+          r.speech_trim_end_sec === null || r.speech_trim_end_sec === undefined
+            ? null
+            : Number(Math.max(0, Number(r.speech_trim_end_sec) || 0).toFixed(3)),
         visualPrompt: String(r.visual_prompt ?? ""),
         negativePrompt: String(r.negative_prompt ?? ""),
         dialogue: String(r.dialogue ?? ""),

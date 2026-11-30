@@ -1,23 +1,19 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  resolveActiveVisualTake,
-  resolveEffectiveSpeechTake,
-  resolvePreviewVisualTake,
-  resolveShotTrimWindow,
-} from "../../shared/media-selection";
 import type { ProjectWorkspace } from "../../shared/types/domain";
-import { resolveEffectiveColorGrade } from "../../shared/types/v24-cinematics";
 import { renderSeamSfxBusWav, renderSegmentedBgmBusWav } from "./bgm-sfx-composer";
-import { BASE_FFMPEG } from "./export-segment";
+import { buildFinalizedEpisodeTimelinePlan } from "./episode-timeline-plan";
+import { BASE_FFMPEG, probeMedia, renderShotSegment, VIDEO_ENC } from "./export-segment";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { resolveBundledFontInfo } from "./font-locator";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { buildFcpxml110, buildOtioTimelineJson, type NleClipEvent } from "./nle-exporters";
 import { buildEpisodeOverlayAssEvents } from "./overlay-ass";
 import { renderActionSfxBusWav, renderAmbienceStemWav } from "./soundscape-composer";
-import { generateSubtitles, type SubtitleCueInput } from "./subtitles";
+import { resolveEffectiveAudioDurationSec } from "./stream-duration";
+import { generateSubtitles } from "./subtitles";
 
 export type FinishingPackFps = "30/1" | "24000/1001";
 
@@ -66,13 +62,46 @@ async function generateSilentWav(ffmpegPath: string, durationSec: number, outPat
   ]);
 }
 
+async function applyDipToBlackFadesIfNeeded(input: {
+  ffmpegPath: string;
+  srcPath: string;
+  dstPath: string;
+  durationSec: number;
+  fadeInSec: number;
+  fadeOutSec: number;
+}): Promise<void> {
+  const vfParts: string[] = [];
+  if (input.fadeInSec > 0.02) {
+    vfParts.push(`fade=t=in:st=0:d=${input.fadeInSec.toFixed(3)}:color=black`);
+  }
+  if (input.fadeOutSec > 0.02) {
+    const outStart = Math.max(0, input.durationSec - input.fadeOutSec);
+    vfParts.push(`fade=t=out:st=${outStart.toFixed(3)}:d=${input.fadeOutSec.toFixed(3)}:color=black`);
+  }
+  if (vfParts.length === 0) {
+    copyFileSync(input.srcPath, input.dstPath);
+    return;
+  }
+  await runMediaBinary(input.ffmpegPath, [
+    ...BASE_FFMPEG,
+    "-i", input.srcPath,
+    "-vf", vfParts.join(","),
+    ...VIDEO_ENC,
+    "-c:a", "copy",
+    input.dstPath,
+  ]);
+}
+
 /**
- * F18 + v2.4: Exports a clean, relinkable Standard Finishing Pack for Premiere / DaVinci / FCP:
- * - `media/`: ordered relinkable media clips
- * - `audio_stems/`: 4 separate 48kHz PCM WAV stems (01_dialogue, real 02_ambience, real 03_sfx [seam+action], 04_bgm)
- * - `subtitles.srt` + `subtitles.ass` (karaoke + 2D vector overlays)
- * - `timeline.fcpxml` (FCPXML 1.10) + `timeline.otio` (OpenTimelineIO Timeline.1) + `timeline.edl` + `timeline.json`
- * - `TIMEBASE.md`, `CHECKSUMS.sha256`, `LICENSES.md` (strictly zero credentials!)
+ * F18 + v2.4: Exports a WYSIWYG, relinkable Standard Finishing Pack for Final Cut Pro / DaVinci Resolve / Premiere:
+ * - Shares `buildFinalizedEpisodeTimelinePlan` with formal MP4 export (1:1 transition-realigned timing!).
+ * - `media/SHOT_XXX.mp4`: conformed BT.709 clips rendered/reused via `renderShotSegment` (speed, freeze tail,
+ *   reframe, impact FX, and color grade baked identically to the exported MP4, with full dissolve handles).
+ * - `audio_stems/`: 4 separate 48kHz PCM WAV stems (01_dialogue aligned to finalized dissolve timeline +
+ *   speech slice windows, real 02_ambience, real 03_sfx [seam+action], 04_bgm).
+ * - `subtitles.srt` + `subtitles.ass` (karaoke + 2D vector overlays, transition-realigned).
+ * - `timeline.fcpxml` (Apple FCPXML 1.10 `<media-rep>` + `<transition>`), `timeline.otio` (`Transition.1`),
+ *   `timeline.edl`, `timeline.json`, `TIMEBASE.md`, `CHECKSUMS.sha256`, `LICENSES.md`.
  */
 export async function exportStandardFinishingPack(input: {
   workspace: ProjectWorkspace;
@@ -82,18 +111,23 @@ export async function exportStandardFinishingPack(input: {
   fps?: FinishingPackFps;
 }): Promise<FinishingPackResult> {
   const ff = await probeFfmpegStatus();
-  if (!ff.available || !ff.ffmpegPath) throw new Error(ff.message);
+  if (!ff.available || !ff.ffmpegPath || !ff.ffprobePath) throw new Error(ff.message);
   const ffmpeg = ff.ffmpegPath;
+  const ffprobe = ff.ffprobePath;
   const fps: FinishingPackFps = input.fps ?? "30/1";
   const fpsInt = fps === "24000/1001" ? 24 : 30;
   const episode = input.workspace.episodes.find((e) => e.id === input.episodeId);
   if (!episode) throw new Error("找不到指定分集");
 
-  const epShots = input.workspace.shots
-    .filter((s) => s.episodeId === input.episodeId)
-    .sort((a, b) => a.orderIndex - b.orderIndex);
-  if (epShots.length === 0) throw new Error("当前分集尚无镜头，无法导出精剪素材包");
+  const plan = await buildFinalizedEpisodeTimelinePlan({
+    workspace: input.workspace,
+    projectDir: input.projectDir,
+    episodeId: input.episodeId,
+    ffprobePath: ffprobe,
+  });
+  if (plan.shots.length === 0) throw new Error("当前分集尚无镜头，无法导出精剪素材包");
 
+  const epShots = plan.shots.map((p) => p.shot);
   const packDir = path.resolve(input.targetDir);
   const mediaDir = path.join(packDir, "media");
   const stemsDir = path.join(packDir, "audio_stems");
@@ -101,7 +135,6 @@ export async function exportStandardFinishingPack(input: {
   mkdirSync(stemsDir, { recursive: true });
 
   const mediaFiles: string[] = [];
-  const cues: SubtitleCueInput[] = [];
   const edlLines: string[] = [
     `TITLE: ${input.workspace.project.name} - ${episode.title}`,
     `FCM: NON-DROP FRAME`,
@@ -109,177 +142,226 @@ export async function exportStandardFinishingPack(input: {
   ];
   const timelineEvents: Array<Record<string, unknown>> = [];
   const nleEvents: NleClipEvent[] = [];
-  const speechSegments: Array<{ path: string | null; durationSec: number }> = [];
-  const finishingWindows: Array<{ startSec: number; endSec: number }> = [];
+  const dialoguePlacements: Array<{
+    path: string;
+    speechOffsetSec: number;
+    maxPlaySec: number;
+    recordStartSec: number;
+  }> = [];
 
-  let cursorSec = 0;
-  for (let i = 0; i < epShots.length; i += 1) {
-    const shot = epShots[i]!;
-    const win = resolveShotTrimWindow(shot);
-    const dur = win.effectiveDurationSec;
-    const visual =
-      resolveActiveVisualTake(shot, input.workspace.takes) ??
-      resolvePreviewVisualTake(shot, input.workspace.takes);
-    const speech = resolveEffectiveSpeechTake(shot, input.workspace.takes, input.workspace.assets).take;
+  const segScratchDir = mkdtempSync(path.join(tmpdir(), "aivora-finishing-seg-"));
+  try {
+    for (let i = 0; i < plan.shots.length; i += 1) {
+      const item = plan.shots[i]!;
+      const { shot, win } = item;
+      const dur = item.renderDurationSec;
+      const visual = item.confirmedTake ?? item.previewTake;
+      const evNum = String(item.index).padStart(3, "0");
+      let relinkFileName = "";
 
-    let relinkFileName = "";
-    if (visual) {
-      const abs = resolveConfinedMediaPath(input.projectDir, visual.mediaPath);
-      if (abs && existsSync(abs)) {
-        const ext = path.extname(abs) || ".mp4";
-        relinkFileName = `SHOT_${String(i + 1).padStart(3, "0")}${ext}`;
-        copyFileSync(abs, path.join(mediaDir, relinkFileName));
+      if (visual) {
+        const segName = await renderShotSegment({
+          dir: segScratchDir,
+          index: i,
+          shot,
+          take: visual,
+          speechTake: item.speechTake,
+          projectDir: input.projectDir,
+          aspectRatio: input.workspace.project.aspectRatio,
+          ffmpegPath: ffmpeg,
+          ffprobePath: ffprobe,
+          overrideDurationSec: dur,
+          colorGradePreset: item.effectiveColorGrade,
+        });
+        relinkFileName = `SHOT_${evNum}.mp4`;
+        const prevTr = i > 0 ? plan.shots[i - 1]!.outgoingTransition : null;
+        const fadeInDip = prevTr?.type === "dip_to_black" ? prevTr.durationSec / 2 : 0;
+        const fadeOutDip =
+          item.outgoingTransition?.type === "dip_to_black" ? item.outgoingTransition.durationSec / 2 : 0;
+        await applyDipToBlackFadesIfNeeded({
+          ffmpegPath: ffmpeg,
+          srcPath: path.join(segScratchDir, segName),
+          dstPath: path.join(mediaDir, relinkFileName),
+          durationSec: dur,
+          fadeInSec: fadeInDip,
+          fadeOutSec: fadeOutDip,
+        });
         mediaFiles.push(`media/${relinkFileName}`);
       }
-    }
 
-    const speechAbs = speech ? resolveConfinedMediaPath(input.projectDir, speech.mediaPath) : null;
-    speechSegments.push({ path: speechAbs && existsSync(speechAbs) ? speechAbs : null, durationSec: dur });
+      if (item.speechTake) {
+        const speechAbs = resolveConfinedMediaPath(input.projectDir, item.speechTake.mediaPath);
+        if (speechAbs && existsSync(speechAbs)) {
+          const speechOffsetSec = Math.max(0, Number(shot.speechOffsetSec ?? 0) || 0);
+          let rawSpeechDur =
+            item.speechTake.durationSec && Number.isFinite(item.speechTake.durationSec)
+              ? item.speechTake.durationSec
+              : null;
+          try {
+            const info = await probeMedia(speechAbs, ffprobe);
+            const probed = resolveEffectiveAudioDurationSec(info);
+            if (probed !== null && probed > 0) rawSpeechDur = probed;
+          } catch {
+            // Keep metadata fallback
+          }
+          const trimEnd =
+            shot.speechTrimEndSec !== null && shot.speechTrimEndSec !== undefined
+              ? Math.max(0, Number(shot.speechTrimEndSec))
+              : null;
+          const capEnd =
+            trimEnd !== null && rawSpeechDur !== null
+              ? Math.min(trimEnd, rawSpeechDur)
+              : (trimEnd ?? rawSpeechDur);
+          const availSpeech =
+            capEnd !== null ? Math.max(0, Number((capEnd - speechOffsetSec).toFixed(3))) : dur;
+          const maxPlaySec = Number(Math.min(dur, availSpeech).toFixed(3));
+          if (maxPlaySec > 0.02) {
+            dialoguePlacements.push({
+              path: speechAbs,
+              speechOffsetSec,
+              maxPlaySec,
+              recordStartSec: item.recordStartSec,
+            });
+          }
+        }
+      }
 
-    if (shot.subtitle.trim()) {
-      cues.push({
+      const prevOverlap = i > 0 ? (plan.perSeamReductionSec[i - 1] ?? 0) : 0;
+      const nextOverlap = i < plan.perSeamReductionSec.length ? (plan.perSeamReductionSec[i] ?? 0) : 0;
+      const spineStart = Number((item.recordStartSec + prevOverlap / 2).toFixed(3));
+      const spineEnd = Number((item.recordEndSec - nextOverlap / 2).toFixed(3));
+      const recIn = secondsToSmpte(spineStart, fpsInt);
+      const recOut = secondsToSmpte(Math.max(spineStart + 0.05, spineEnd), fpsInt);
+      const srcIn = secondsToSmpte(prevOverlap / 2, fpsInt);
+      const srcOut = secondsToSmpte(Math.max(prevOverlap / 2 + 0.05, dur - nextOverlap / 2), fpsInt);
+      edlLines.push(`${evNum}  AX       V     C        ${srcIn} ${srcOut} ${recIn} ${recOut}`);
+      if (relinkFileName) edlLines.push(`* FROM CLIP NAME: ${relinkFileName}`);
+      edlLines.push(
+        `* COMMENT: ${shot.title}${item.outgoingTransition ? ` [${item.outgoingTransition.type} ${item.outgoingTransition.durationSec}s]` : ""}`,
+      );
+
+      const mediaRelPath = relinkFileName ? `media/${relinkFileName}` : `media/SHOT_${evNum}.mp4`;
+      nleEvents.push({
+        index: item.index,
         shotId: shot.id,
-        start: cursorSec,
-        end: Number((cursorSec + dur).toFixed(2)),
+        title: shot.title,
+        mediaRelPath,
+        sourceInSec: 0,
+        sourceOutSec: dur,
+        recordInSec: item.recordStartSec,
+        recordOutSec: item.recordEndSec,
+        durationSec: dur,
+        playbackRate: win.playbackRate,
+        freezeTailSec: win.freezeTailSec,
+        impactFx: shot.impactFx ?? "none",
+        colorGrade: item.effectiveColorGrade,
+        subtitle: shot.subtitle,
+        overlayTitle: shot.overlayCard?.title,
+        conformedMedia: true,
+        outgoingTransition: item.outgoingTransition,
+      });
+      timelineEvents.push({
+        index: item.index,
+        shotId: shot.id,
+        title: shot.title,
+        relinkMediaPath: relinkFileName ? `media/${relinkFileName}` : null,
+        conformedMedia: true,
+        sourceInSec: win.trimInSec,
+        sourceOutSec: Number((win.trimInSec + win.sourceDurationSec).toFixed(3)),
+        recordInSec: item.recordStartSec,
+        recordOutSec: item.recordEndSec,
+        durationSec: dur,
+        outgoingTransition: item.outgoingTransition,
+        playbackRate: win.playbackRate,
+        freezeTailSec: win.freezeTailSec,
+        impactFx: shot.impactFx ?? "none",
+        colorGrade: item.effectiveColorGrade,
+        reframe: shot.reframe ?? null,
+        cameraMove: shot.cameraMove,
         speaker: shot.speaker,
-        text: shot.subtitle.trim(),
+        subtitle: shot.subtitle,
       });
     }
-
-    const recIn = secondsToSmpte(cursorSec, fpsInt);
-    const recOut = secondsToSmpte(cursorSec + dur, fpsInt);
-    const srcIn = secondsToSmpte(win.trimInSec, fpsInt);
-    const srcOut = secondsToSmpte(win.trimInSec + win.sourceDurationSec, fpsInt);
-    const evNum = String(i + 1).padStart(3, "0");
-    edlLines.push(`${evNum}  AX       V     C        ${srcIn} ${srcOut} ${recIn} ${recOut}`);
-    if (relinkFileName) edlLines.push(`* FROM CLIP NAME: ${relinkFileName}`);
-    edlLines.push(`* COMMENT: ${shot.title}`);
-
-    const effGrade = resolveEffectiveColorGrade(episode.colorGradePreset, shot.colorGradePreset);
-    const mediaRelPath = relinkFileName ? `media/${relinkFileName}` : `media/SHOT_${evNum}.mp4`;
-    finishingWindows.push({ startSec: cursorSec, endSec: Number((cursorSec + dur).toFixed(3)) });
-    nleEvents.push({
-      index: i + 1,
-      shotId: shot.id,
-      title: shot.title,
-      mediaRelPath,
-      sourceInSec: win.trimInSec,
-      sourceOutSec: Number((win.trimInSec + win.sourceDurationSec).toFixed(3)),
-      recordInSec: Number(cursorSec.toFixed(3)),
-      recordOutSec: Number((cursorSec + dur).toFixed(3)),
-      durationSec: dur,
-      playbackRate: win.playbackRate,
-      freezeTailSec: win.freezeTailSec,
-      impactFx: shot.impactFx ?? "none",
-      colorGrade: effGrade,
-      subtitle: shot.subtitle,
-      overlayTitle: shot.overlayCard?.title,
-    });
-    timelineEvents.push({
-      index: i + 1,
-      shotId: shot.id,
-      title: shot.title,
-      relinkMediaPath: relinkFileName ? `media/${relinkFileName}` : null,
-      sourceInSec: win.trimInSec,
-      sourceOutSec: Number((win.trimInSec + win.sourceDurationSec).toFixed(3)),
-      recordInSec: Number(cursorSec.toFixed(3)),
-      recordOutSec: Number((cursorSec + dur).toFixed(3)),
-      durationSec: dur,
-      playbackRate: win.playbackRate,
-      freezeTailSec: win.freezeTailSec,
-      impactFx: shot.impactFx ?? "none",
-      colorGrade: effGrade,
-      reframe: shot.reframe ?? null,
-      cameraMove: shot.cameraMove,
-      speaker: shot.speaker,
-      subtitle: shot.subtitle,
-    });
-
-    cursorSec = Number((cursorSec + dur).toFixed(3));
+  } finally {
+    if (existsSync(segScratchDir)) rmSync(segScratchDir, { recursive: true, force: true });
   }
 
   const dialogueWav = path.join(stemsDir, "01_dialogue.wav");
   const ambienceWav = path.join(stemsDir, "02_ambience.wav");
   const sfxWav = path.join(stemsDir, "03_sfx.wav");
   const bgmWav = path.join(stemsDir, "04_bgm.wav");
-  const totalDur = Math.max(0.5, cursorSec);
+  const totalDur = Math.max(0.5, plan.totalDurationSec);
   const runMedia = (bin: string, args: string[], opts?: { cwd?: string }) => runMediaBinary(bin, args, opts);
 
-  // 1. Dialogue stem
-  const dlgArgs: string[] = [...BASE_FFMPEG];
-  const dlgFilterParts: string[] = [];
-  for (let i = 0; i < speechSegments.length; i += 1) {
-    const seg = speechSegments[i]!;
-    if (seg.path) dlgArgs.push("-i", seg.path);
-    else dlgArgs.push("-f", "lavfi", "-t", seg.durationSec.toFixed(2), "-i", "anullsrc=r=48000:cl=stereo");
-    dlgFilterParts.push(
-      `[${i}:a:0]aresample=48000,aformat=channel_layouts=stereo,apad=whole_dur=${seg.durationSec.toFixed(2)},atrim=0:${seg.durationSec.toFixed(2)}[d${i}]`,
-    );
+  // 1. Dialogue stem aligned to finalized dissolve timeline + speech slice windows
+  if (dialoguePlacements.length === 0) {
+    await generateSilentWav(ffmpeg, totalDur, dialogueWav);
+  } else {
+    const dlgArgs: string[] = [...BASE_FFMPEG];
+    const dlgFilterParts: string[] = [];
+    for (let i = 0; i < dialoguePlacements.length; i += 1) {
+      const p = dialoguePlacements[i]!;
+      if (p.speechOffsetSec > 0.005) dlgArgs.push("-ss", p.speechOffsetSec.toFixed(3));
+      dlgArgs.push("-t", p.maxPlaySec.toFixed(3), "-i", p.path);
+      const delayMs = Math.max(0, Math.round(p.recordStartSec * 1000));
+      const delayPart = delayMs > 0 ? `,adelay=${delayMs}|${delayMs}` : "";
+      dlgFilterParts.push(
+        `[${i}:a:0]aresample=48000,aformat=channel_layouts=stereo,atrim=0:${p.maxPlaySec.toFixed(3)},asetpts=PTS-STARTPTS${delayPart}[d${i}]`,
+      );
+    }
+    const dlgMix =
+      dialoguePlacements.length === 1
+        ? `[d0]apad=whole_dur=${totalDur.toFixed(3)},atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS[dout]`
+        : `${dialoguePlacements.map((_, i) => `[d${i}]`).join("")}amix=inputs=${dialoguePlacements.length}:duration=longest:dropout_transition=0:normalize=0,apad=whole_dur=${totalDur.toFixed(3)},atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS[dout]`;
+    dlgArgs.push("-filter_complex", `${dlgFilterParts.join(";")};${dlgMix}`, "-map", "[dout]", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", dialogueWav);
+    await runMediaBinary(ffmpeg, dlgArgs);
   }
-  const dlgInputs = speechSegments.map((_, i) => `[d${i}]`).join("");
-  dlgArgs.push(
-    "-filter_complex", `${dlgFilterParts.join(";")};${dlgInputs}concat=n=${speechSegments.length}:v=0:a=1[dout]`,
-    "-map", "[dout]", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", dialogueWav,
-  );
-  await runMediaBinary(ffmpeg, dlgArgs);
 
-  // 2. Real Ambience stem (v2.3/v2.4 procedural ambience bed, or clean silent bed when none)
+  // 2. Real Ambience stem (transition-realigned totalDur)
   const ambStem = await renderAmbienceStemWav({
-    ambiencePreset: episode.ambiencePreset,
-    ambienceVolumeDb: episode.ambienceVolumeDb,
-    totalDurationSec: totalDur,
-    outWavPath: ambienceWav,
-    ffmpegPath: ffmpeg,
-    run: runMedia,
+    ambiencePreset: episode.ambiencePreset, ambienceVolumeDb: episode.ambienceVolumeDb,
+    totalDurationSec: totalDur, outWavPath: ambienceWav, ffmpegPath: ffmpeg, run: runMedia,
   });
   if (!ambStem.hasAmbience) await generateSilentWav(ffmpeg, totalDur, ambienceWav);
 
-  // 3. Real SFX stem (seam SFX + v2.3 in-shot action SFX cues combined)
+  // 3. Real SFX stem (seam SFX + v2.3 in-shot action SFX cues aligned to plan.shotWindows)
   const seamTmpWav = path.join(stemsDir, ".seam_sfx_tmp.wav");
   const actionTmpWav = path.join(stemsDir, ".action_sfx_tmp.wav");
   try {
     const seamStem = await renderSeamSfxBusWav({
-      epShots, shotWindows: finishingWindows, totalDurationSec: totalDur,
-      outWavPath: seamTmpWav, ffmpegPath: ffmpeg, run: runMedia,
+      epShots, shotWindows: plan.shotWindows, totalDurationSec: totalDur, outWavPath: seamTmpWav, ffmpegPath: ffmpeg, run: runMedia,
     });
     const actionStem = await renderActionSfxBusWav({
-      epShots, shotWindows: finishingWindows, totalDurationSec: totalDur,
-      outWavPath: actionTmpWav, ffmpegPath: ffmpeg, run: runMedia,
+      epShots, shotWindows: plan.shotWindows, totalDurationSec: totalDur, outWavPath: actionTmpWav, ffmpegPath: ffmpeg, run: runMedia,
     });
     if (seamStem.hasSfx && actionStem.hasActionSfx) {
       await runMediaBinary(ffmpeg, [
-        ...BASE_FFMPEG, "-i", seamTmpWav, "-i", actionTmpWav,
-        "-filter_complex",
+        ...BASE_FFMPEG, "-i", seamTmpWav, "-i", actionTmpWav, "-filter_complex",
         `[0:a:0][1:a:0]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS[sfxout]`,
         "-map", "[sfxout]", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", sfxWav,
       ]);
-    } else if (seamStem.hasSfx) {
-      copyFileSync(seamTmpWav, sfxWav);
-    } else if (actionStem.hasActionSfx) {
-      copyFileSync(actionTmpWav, sfxWav);
-    } else {
-      await generateSilentWav(ffmpeg, totalDur, sfxWav);
-    }
+    } else if (seamStem.hasSfx) copyFileSync(seamTmpWav, sfxWav);
+    else if (actionStem.hasActionSfx) copyFileSync(actionTmpWav, sfxWav);
+    else await generateSilentWav(ffmpeg, totalDur, sfxWav);
   } finally {
     if (existsSync(seamTmpWav)) rmSync(seamTmpWav, { force: true });
     if (existsSync(actionTmpWav)) rmSync(actionTmpWav, { force: true });
   }
 
-  // 4. BGM stem
+  // 4. BGM stem (aligned to plan.shotWindows & plan.dialogueIntervals)
   const bgmStem = await renderSegmentedBgmBusWav({
     workspace: input.workspace, projectDir: input.projectDir, episodeId: input.episodeId,
-    epShots, shotWindows: finishingWindows, duckWindows: [], totalDurationSec: totalDur,
-    outWavPath: bgmWav, ffmpegPath: ffmpeg, ffprobePath: ff.ffprobePath!, run: runMedia,
+    epShots, shotWindows: plan.shotWindows, duckWindows: plan.dialogueIntervals, totalDurationSec: totalDur,
+    outWavPath: bgmWav, ffmpegPath: ffmpeg, ffprobePath: ffprobe, run: runMedia,
   });
   if (!bgmStem.hasBgm) await generateSilentWav(ffmpeg, totalDur, bgmWav);
 
-  // Subtitles SRT + ASS (karaoke + 2D vector overlays)
+  // Subtitles SRT + ASS (transition-realigned karaoke + 2D vector overlays)
   const fontInfo = resolveBundledFontInfo();
   const overlayEvents = buildEpisodeOverlayAssEvents({
-    epShots, shotWindows: finishingWindows, aspectRatio: input.workspace.project.aspectRatio,
-    fontFamily: fontInfo.fontFamily,
+    epShots, shotWindows: plan.shotWindows, aspectRatio: input.workspace.project.aspectRatio, fontFamily: fontInfo.fontFamily,
   });
-  const subs = generateSubtitles(cues, {
+  const subs = generateSubtitles(plan.cues, {
     aspectRatio: input.workspace.project.aspectRatio, style: input.workspace.project.subtitleStyle,
     fontFamily: fontInfo.fontFamily, extraAssEvents: overlayEvents,
   });
@@ -288,10 +370,9 @@ export async function exportStandardFinishingPack(input: {
   writeFileSync(srtPath, subs.srt, "utf8");
   writeFileSync(assPath, subs.ass, "utf8");
 
-  // Rational-fps EDL, FCPXML 1.10, OTIO Timeline.1 & JSON
+  // Rational-fps EDL, FCPXML 1.10 (<media-rep> + <transition>), OTIO Timeline.1 (Transition.1) & JSON
   const edlPath = path.join(packDir, "timeline.edl");
   writeFileSync(edlPath, edlLines.join("\n") + "\n", "utf8");
-
   const stemRel = {
     dialogue: "audio_stems/01_dialogue.wav",
     ambience: "audio_stems/02_ambience.wav",
@@ -299,96 +380,55 @@ export async function exportStandardFinishingPack(input: {
     bgm: "audio_stems/04_bgm.wav",
   };
   const nleInput = {
-    projectName: input.workspace.project.name,
-    episodeTitle: episode.title,
-    aspectRatio: input.workspace.project.aspectRatio,
-    fps,
-    totalDurationSec: totalDur,
-    events: nleEvents,
-    stems: stemRel,
+    projectName: input.workspace.project.name, episodeTitle: episode.title,
+    aspectRatio: input.workspace.project.aspectRatio, fps, totalDurationSec: totalDur, packDir, events: nleEvents, stems: stemRel,
   };
   const fcpxmlPath = path.join(packDir, "timeline.fcpxml");
-  writeFileSync(fcpxmlPath, buildFcpxml110(nleInput), "utf8");
   const otioPath = path.join(packDir, "timeline.otio");
-  writeFileSync(otioPath, buildOtioTimelineJson(nleInput), "utf8");
-
   const timelineJsonPath = path.join(packDir, "timeline.json");
+  writeFileSync(fcpxmlPath, buildFcpxml110(nleInput), "utf8");
+  writeFileSync(otioPath, buildOtioTimelineJson(nleInput), "utf8");
   writeFileSync(
     timelineJsonPath,
-    JSON.stringify(
-      {
-        schemaVersion: "aivora-finishing-pack/2.4",
-        projectName: input.workspace.project.name,
-        episodeId: episode.id,
-        episodeTitle: episode.title,
-        aspectRatio: input.workspace.project.aspectRatio,
-        rationalFps: fps,
-        audioSampleRateHz: 48000,
-        audioChannels: 2,
-        totalDurationSec: totalDur,
-        stems: stemRel,
-        subtitlesSrt: "subtitles.srt",
-        subtitlesAss: "subtitles.ass",
-        edl: "timeline.edl",
-        fcpxml: "timeline.fcpxml",
-        otio: "timeline.otio",
-        events: timelineEvents,
-      },
-      null,
-      2,
-    ),
+    JSON.stringify({
+      schemaVersion: "aivora-finishing-pack/2.4", projectName: input.workspace.project.name,
+      episodeId: episode.id, episodeTitle: episode.title, aspectRatio: input.workspace.project.aspectRatio,
+      rationalFps: fps, audioSampleRateHz: 48000, audioChannels: 2, conformedMedia: true,
+      totalDurationSec: totalDur, totalTransitionReductionSec: plan.totalReductionSec, stems: stemRel,
+      subtitlesSrt: "subtitles.srt", subtitlesAss: "subtitles.ass", edl: "timeline.edl",
+      fcpxml: "timeline.fcpxml", otio: "timeline.otio", events: timelineEvents,
+    }, null, 2),
     "utf8",
   );
 
   const timebaseDocPath = path.join(packDir, "TIMEBASE.md");
-  writeFileSync(
-    timebaseDocPath,
-    [
-      `# AIVORA Studio 标准精剪素材包时间基说明（v2.4）`,
-      ``,
-      `- 作品：${input.workspace.project.name} · ${episode.title}`,
-      `- 画幅：${input.workspace.project.aspectRatio}（BT.709 SDR）`,
-      `- 有理数帧率：\`${fps}\`（SMPTE Non-Drop Frame）`,
-      `- 音频分轨：4 条独立 48 kHz / 16-bit PCM WAV（01_dialogue 对白、02_ambience 环境底噪、03_sfx 接缝+动作音效、04_bgm 配乐），与主时间轴 00:00:00:00 严格对齐`,
-      `- 字幕文件：UTF-8 \`subtitles.srt\` 与完整样式/2D包装 \`subtitles.ass\``,
-      `- 多轨工程文件：\`timeline.fcpxml\`（FCPXML 1.10，支持 DaVinci Resolve / Final Cut Pro / Premiere）、\`timeline.otio\`（OpenTimelineIO Timeline.1）、\`timeline.edl\`（CMX 3600）与 \`timeline.json\``,
-      ``,
-    ].join("\n"),
-    "utf8",
-  );
+  writeFileSync(timebaseDocPath, [
+    `# AIVORA Studio 标准精剪素材包时间基说明（v2.4）`, ``,
+    `- 作品：${input.workspace.project.name} · ${episode.title}`,
+    `- 画幅：${input.workspace.project.aspectRatio}（BT.709 SDR）`,
+    `- 有理数帧率：\`${fps}\`（SMPTE Non-Drop Frame），与成片 MP4 共用同一份定稿时间轴（含叠化重叠对齐，总时长 \`${totalDur.toFixed(2)}s\`）`,
+    `- 素材交付形态：\`media/SHOT_XXX.mp4\` 为已完成变速、定格、焦距构图（Reframe）、冲击特效、电影调色及黑场淡入淡出的 BT.709 定稿切片，导入剪辑软件所见即成片，并自带叠化把手帧`,
+    `- 音频分轨：4 条独立 48 kHz / 16-bit PCM WAV（01_dialogue 对白、02_ambience 环境底噪、03_sfx 接缝+动作音效、04_bgm 配乐），与定稿时间轴 00:00:00:00 严格对齐`,
+    `- 字幕文件：UTF-8 \`subtitles.srt\` 与完整样式/2D包装 \`subtitles.ass\``,
+    `- 多轨工程文件：\`timeline.fcpxml\`（Apple FCPXML 1.10 标准 \`<media-rep>\` 与真实 \`<transition>\`）、\`timeline.otio\`（OpenTimelineIO \`Timeline.1\` + \`Transition.1\`）、\`timeline.edl\`（CMX 3600）与 \`timeline.json\``,
+    ``,
+  ].join("\n"), "utf8");
 
   const licensesPath = path.join(packDir, "LICENSES.md");
-  writeFileSync(
-    licensesPath,
-    [
-      `# 第三方素材与字体许可说明`,
-      ``,
-      `- 内置中文字体：Google Noto Sans CJK SC（SIL Open Font License 1.1）`,
-      `- 内置背景音乐/环境声/动作音效：CC0 / 程序化零版权合成，可商用再分发`,
-      `- 安全声明：本精剪素材包仅包含媒体素材、字幕与时间轴元数据，不包含任何 API Key、OAuth 令牌或全局账号凭据。`,
-      ``,
-    ].join("\n"),
-    "utf8",
-  );
+  writeFileSync(licensesPath, [
+    `# 第三方素材与字体许可说明`, ``,
+    `- 内置中文字体：Google Noto Sans CJK SC（SIL Open Font License 1.1）`,
+    `- 内置背景音乐/环境声/动作音效：CC0 / 程序化零版权合成，可商用再分发`,
+    `- 安全声明：本精剪素材包仅包含媒体素材、字幕与时间轴元数据，不包含任何 API Key、OAuth 令牌或全局账号凭据。`,
+    ``,
+  ].join("\n"), "utf8");
 
   const filesToHash = [
-    ...mediaFiles,
-    stemRel.dialogue,
-    stemRel.ambience,
-    stemRel.sfx,
-    stemRel.bgm,
-    "subtitles.srt",
-    "subtitles.ass",
-    "timeline.fcpxml",
-    "timeline.otio",
-    "timeline.edl",
-    "timeline.json",
-    "TIMEBASE.md",
-    "LICENSES.md",
+    ...mediaFiles, stemRel.dialogue, stemRel.ambience, stemRel.sfx, stemRel.bgm,
+    "subtitles.srt", "subtitles.ass", "timeline.fcpxml", "timeline.otio", "timeline.edl", "timeline.json", "TIMEBASE.md", "LICENSES.md",
   ];
-  const checksumLines = filesToHash.map((rel) => `${sha256File(path.join(packDir, rel))}  ${rel}`);
   const checksumsPath = path.join(packDir, "CHECKSUMS.sha256");
-  writeFileSync(checksumsPath, checksumLines.join("\n") + "\n", "utf8");
+  writeFileSync(checksumsPath, filesToHash.map((rel) => `${sha256File(path.join(packDir, rel))}  ${rel}`).join("\n") + "\n", "utf8");
 
   return {
     ok: true,
@@ -404,6 +444,6 @@ export async function exportStandardFinishingPack(input: {
     timebaseDocPath,
     checksumsPath,
     licensesPath,
-    message: `专业精剪素材包已导出至 ${packDir}（含 ${mediaFiles.length} 个素材、4 条实声 WAV 分轨、FCPXML 1.10、OTIO、ASS/SRT）。`,
+    message: `专业精剪素材包已导出至 ${packDir}（含 ${mediaFiles.length} 个定稿切片、4 条对齐 WAV 分轨、FCPXML 1.10、OTIO、ASS/SRT）。`,
   };
 }

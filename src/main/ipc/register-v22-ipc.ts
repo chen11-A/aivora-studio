@@ -13,6 +13,8 @@ import { extractAudioWaveformPeaks } from "../media/audio-waveform";
 import {
   buildCharacterTurnaroundPrompt,
   buildGridKeyframePrompt,
+  resolveGridAssignPlan,
+  selectSameSceneGridTargets,
   splitGridImageIntoCells,
 } from "../providers/creative-presets";
 import { SkillMdRegistry } from "../skills/skill-md-registry";
@@ -107,27 +109,32 @@ export function registerV22WorkbenchIpc(deps: {
       const epShots = ws.shots
         .filter((s) => s.episodeId === input.episodeId)
         .sort((a, b) => a.orderIndex - b.orderIndex);
-      const startIdx = Math.max(0, epShots.findIndex((s) => s.id === input.startShotId));
-      const cellCount = input.layout === "3x3" ? 9 : 4;
-      const startShot = epShots[startIdx] ?? epShots[0];
-      if (!startShot) {
+      const plan = selectSameSceneGridTargets({
+        epShots,
+        startShotId: input.startShotId,
+        layout: input.layout,
+        mode: input.mode,
+      });
+      if (!plan.startShot) {
         return {
           ok: false,
           layout: input.layout,
-          cellCount,
+          cellCount: plan.cellCount,
           prompt: "",
           targetShotIds: [],
+          targetLabels: [],
           message: "当前分集暂无镜头。",
         };
       }
-      const targets =
-        input.mode === "multi_shot"
-          ? epShots.slice(startIdx, startIdx + cellCount)
-          : [startShot];
+      const startShot = plan.startShot;
+      const sceneTitle = ws.scenes.find((sc) => sc.id === startShot.sceneId)?.title ?? "";
       const cellNotes =
         input.mode === "multi_shot"
-          ? targets.map((s) => `${s.scale}/${s.cameraMove} ${s.visualPrompt.trim() || s.title}`)
-          : Array.from({ length: cellCount }, (_, idx) =>
+          ? plan.targets.map(
+              (t) =>
+                `镜${String(t.episodeShotNumber).padStart(2, "0")} ${t.shot.scale}/${t.shot.cameraMove} ${t.shot.visualPrompt.trim() || t.shot.title}`,
+            )
+          : Array.from({ length: plan.cellCount }, (_, idx) =>
               idx === 0
                 ? `${startShot.scale}标准构图`
                 : idx === 1
@@ -136,13 +143,14 @@ export function registerV22WorkbenchIpc(deps: {
                     ? "过肩/空间纵深构图"
                     : `备选视角构图 #${idx + 1}`,
             );
+      const startNum = String(plan.startEpisodeNumber).padStart(2, "0");
       const built = buildGridKeyframePrompt({
         aspectRatio: ws.project.aspectRatio,
         layout: input.layout,
         shotTitle:
           input.mode === "multi_shot"
-            ? `${startShot.title} 等 ${targets.length} 镜`
-            : startShot.title,
+            ? `${sceneTitle ? `${sceneTitle} · ` : ""}镜${startNum} 等同场 ${plan.targets.length} 镜`
+            : `镜${startNum} · ${startShot.title}`,
         basePrompt: `${ws.project.stylePreset ? `画风：${ws.project.stylePreset}。` : ""}${startShot.visualPrompt.trim() || startShot.title}`,
         cellNotes,
       });
@@ -151,8 +159,10 @@ export function registerV22WorkbenchIpc(deps: {
         layout: built.layout,
         cellCount: built.cellCount,
         prompt: built.prompt,
-        targetShotIds: targets.map((s) => s.id),
-        message: `已生成 ${built.layout} 宫格提示词`,
+        targetShotIds: plan.targetShotIds,
+        targetLabels: plan.targetLabels,
+        sceneTitle,
+        message: `已锁定同场 ${plan.targets.length} 镜并生成 ${built.layout} 宫格提示词`,
       };
     },
   );
@@ -165,6 +175,7 @@ export function registerV22WorkbenchIpc(deps: {
       startShotId: string;
       layout: GridLayout;
       mode: GridAssignMode;
+      targetShotIds?: string[];
       sourceFilePath?: string;
     }) => {
       let tmpDir: string | null = null;
@@ -188,9 +199,7 @@ export function registerV22WorkbenchIpc(deps: {
         const epShots = ws.shots
           .filter((s) => s.episodeId === input.episodeId)
           .sort((a, b) => a.orderIndex - b.orderIndex);
-        const startIdx = Math.max(0, epShots.findIndex((s) => s.id === input.startShotId));
-        const startShot = epShots[startIdx] ?? epShots[0];
-        if (!startShot) return { ok: false, message: "当前分集暂无镜头" };
+        if (epShots.length === 0) return { ok: false, message: "当前分集暂无镜头" };
 
         tmpDir = mkdtempSync(path.join(tmpdir(), "aivora-grid-split-"));
         const cells = await splitGridImageIntoCells({
@@ -199,42 +208,42 @@ export function registerV22WorkbenchIpc(deps: {
           outputDir: tmpDir,
         });
 
-        const assignedShotIds: string[] = [];
-        if (input.mode === "multi_shot") {
-          const targets = epShots.slice(startIdx, startIdx + cells.length);
-          for (let i = 0; i < targets.length; i += 1) {
-            const shot = targets[i]!;
-            const cellFile = cells[i]!;
-            deps.projects.importShotTakeFromPath({
-              projectId: input.projectId,
-              shotId: shot.id,
-              kind: "image",
-              sourceFilePath: cellFile,
-            });
-            assignedShotIds.push(shot.id);
-          }
-        } else {
-          for (const cellFile of cells) {
-            deps.projects.importShotTakeFromPath({
-              projectId: input.projectId,
-              shotId: startShot.id,
-              kind: "image",
-              sourceFilePath: cellFile,
-            });
-          }
-          assignedShotIds.push(startShot.id);
+        const plan = resolveGridAssignPlan({
+          epShots,
+          startShotId: input.startShotId,
+          layout: input.layout,
+          mode: input.mode,
+          cellCount: cells.length,
+          lockedTargetShotIds: input.targetShotIds,
+        });
+        if (plan.assignments.length === 0) {
+          return { ok: false, message: "锁定的目标镜头均已不存在，请重新生成宫格提示词后再导入" };
         }
+
+        const assignedShotIds: string[] = [];
+        for (const entry of plan.assignments) {
+          const cellFile = cells[entry.cellIndex]!;
+          deps.projects.importShotTakeFromPath({
+            projectId: input.projectId,
+            shotId: entry.shot.id,
+            kind: "image",
+            sourceFilePath: cellFile,
+          });
+          if (!assignedShotIds.includes(entry.shot.id)) assignedShotIds.push(entry.shot.id);
+        }
+        const missingNote =
+          plan.missingShotIds.length > 0 ? `（跳过已删除的 ${plan.missingShotIds.length} 镜）` : "";
 
         return {
           ok: true,
           layout: input.layout,
-          assignedCount: input.mode === "multi_shot" ? assignedShotIds.length : cells.length,
+          assignedCount: plan.assignments.length,
           assignedShotIds,
           workspace: deps.projects.openProject(input.projectId),
           message:
             input.mode === "multi_shot"
-              ? `已将 ${input.layout} 宫格自动无损切分并分配给连续 ${assignedShotIds.length} 个镜头作为首帧`
-              : `已将 ${input.layout} 宫格切分为 ${cells.length} 个候选首帧归入「${startShot.title}」`,
+              ? `已将 ${input.layout} 宫格按锁定镜头 ID 无损切分并分配给同场 ${assignedShotIds.length} 镜${missingNote}`
+              : `已将 ${input.layout} 宫格切分为 ${plan.assignments.length} 个候选首帧归入「${plan.assignments[0]!.shot.title}」`,
         };
       } catch (err) {
         return {

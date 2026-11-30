@@ -106,6 +106,8 @@ export function computeEpisodeExportSnapshotDigest(
         durationSec: shot.durationSec,
         trimInSec: win.trimInSec,
         trimOutSec: win.trimOutSec,
+        speechOffsetSec: shot.speechOffsetSec ?? 0,
+        speechTrimEndSec: shot.speechTrimEndSec ?? null,
         effectiveDurationSec: win.effectiveDurationSec,
         playbackRate: win.playbackRate,
         freezeTailSec: win.freezeTailSec,

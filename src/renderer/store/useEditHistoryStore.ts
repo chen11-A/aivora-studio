@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { EpisodeBgmCue, Shot, UpdateShotInput } from "@shared/types/domain";
+import type { ShotSplitRestoreSnapshot } from "@shared/types/v24-ipc";
 import { getDesktopClient } from "../lib/desktop-client";
 import { useStudioStore } from "./useStudioStore";
 
@@ -30,6 +31,17 @@ export type EditHistoryCommand =
       timestampMs: number;
       beforeOrder: string[];
       afterOrder: string[];
+    }
+  | {
+      kind: "shot_split";
+      projectId: string;
+      episodeId: string;
+      firstShotId: string;
+      secondShotId: string;
+      splitOffsetSec: number;
+      snapshot: ShotSplitRestoreSnapshot;
+      label: string;
+      timestampMs: number;
     };
 
 const MAX_HISTORY = 50;
@@ -72,6 +84,15 @@ interface EditHistoryStore {
     episodeId: string;
     beforeOrder: string[];
     afterOrder: string[];
+    label?: string;
+  }) => void;
+  recordShotSplit: (input: {
+    projectId: string;
+    episodeId: string;
+    firstShotId: string;
+    secondShotId: string;
+    splitOffsetSec: number;
+    snapshot: ShotSplitRestoreSnapshot;
     label?: string;
   }) => void;
   undo: () => Promise<boolean>;
@@ -166,6 +187,25 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     }));
   },
 
+  recordShotSplit({ projectId, episodeId, firstShotId, secondShotId, splitOffsetSec, snapshot, label }) {
+    if (get().replaying) return;
+    const cmd: EditHistoryCommand = {
+      kind: "shot_split",
+      projectId,
+      episodeId,
+      firstShotId,
+      secondShotId,
+      splitOffsetSec,
+      snapshot: structuredClone(snapshot),
+      label: label ?? "无损拆镜",
+      timestampMs: Date.now(),
+    };
+    set((s) => ({
+      undoStack: [...s.undoStack.slice(-(MAX_HISTORY - 1)), cmd],
+      redoStack: [],
+    }));
+  },
+
   async undo() {
     const stack = get().undoStack;
     const cmd = stack[stack.length - 1];
@@ -181,6 +221,14 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
           projectId: cmd.projectId,
           episodeId: cmd.episodeId,
           orderedShotIds: cmd.beforeOrder,
+        });
+        if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
+      } else if (cmd.kind === "shot_split") {
+        const res = await getDesktopClient().unsplitShot({
+          projectId: cmd.projectId,
+          firstShotId: cmd.firstShotId,
+          secondShotId: cmd.secondShotId,
+          snapshot: cmd.snapshot,
         });
         if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
       } else {
@@ -215,6 +263,24 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
           orderedShotIds: cmd.afterOrder,
         });
         if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
+      } else if (cmd.kind === "shot_split") {
+        const res = await getDesktopClient().splitShotAtTime({
+          projectId: cmd.projectId,
+          shotId: cmd.firstShotId,
+          splitOffsetSec: cmd.splitOffsetSec,
+        });
+        if (res.ok && res.workspace) {
+          useStudioStore.setState({ workspace: res.workspace });
+          if (res.secondShotId && res.snapshot) {
+            set((s) => ({
+              undoStack: s.undoStack.map((item) =>
+                item === cmd
+                  ? { ...cmd, secondShotId: res.secondShotId!, snapshot: res.snapshot! }
+                  : item,
+              ),
+            }));
+          }
+        }
       } else {
         const res = await getDesktopClient().updateEpisodeBgmCues({
           projectId: cmd.projectId,

@@ -1,0 +1,236 @@
+import {
+  resolveActiveVisualTake,
+  resolveEffectiveSpeechTake,
+  resolvePreviewVisualTake,
+  resolveShotTrimWindow,
+} from "../../shared/media-selection";
+import type { ColorGradePreset, ProjectWorkspace, Shot, Take } from "../../shared/types/domain";
+import { resolveEffectiveColorGrade } from "../../shared/types/v24-cinematics";
+import type { ShotTimelineWindow } from "./export-qc";
+import { resolveSpeechPreservingDurationSec } from "./export-segment";
+import { buildEpisodeSeamTransitions, realignTimelineAfterTransitions } from "./seam-plan";
+import { clampSeamTransitionSpec, type SeamTransitionSpec } from "./transition-composer";
+
+export type PlannedOutgoingTransition = {
+  type: "dissolve" | "dip_to_black";
+  durationSec: number;
+  overlapReductionSec: number;
+};
+
+export type PlannedEpisodeShot = {
+  index: number;
+  shot: Shot;
+  confirmedTake: Take | null;
+  previewTake: Take | null;
+  speechTake: Take | null;
+  win: ReturnType<typeof resolveShotTrimWindow>;
+  renderDurationSec: number;
+  spokenDurationSec: number | null;
+  effectiveColorGrade: ColorGradePreset;
+  rawStartSec: number;
+  rawEndSec: number;
+  recordStartSec: number;
+  recordEndSec: number;
+  outgoingTransition: PlannedOutgoingTransition | null;
+};
+
+export type FinalizedEpisodeTimelinePlan = {
+  episodeId: string;
+  episodeColorGrade: ColorGradePreset;
+  shots: PlannedEpisodeShot[];
+  seamTransitions: Record<number, SeamTransitionSpec>;
+  perSeamReductionSec: number[];
+  totalReductionSec: number;
+  rawTotalDurationSec: number;
+  totalDurationSec: number;
+  shotWindows: ShotTimelineWindow[];
+  cues: Array<{ shotId: string; start: number; end: number; speaker: string; text: string }>;
+  dialogueIntervals: Array<{ start: number; end: number }>;
+  exemptFreezeIntervals: Array<{ start: number; end: number }>;
+};
+
+export function shiftIntervalsByShotReductions(
+  intervals: Array<{ shotId: string; start: number; end: number }>,
+  shotWindowsBefore: ReadonlyArray<{ shotId: string }>,
+  perSeamReductionSec: ReadonlyArray<number>,
+): Array<{ start: number; end: number }> {
+  const shiftByShotId = new Map<string, number>();
+  let cum = 0;
+  for (let i = 0; i < shotWindowsBefore.length; i += 1) {
+    shiftByShotId.set(shotWindowsBefore[i]!.shotId, cum);
+    if (i < perSeamReductionSec.length) {
+      cum = Number((cum + (perSeamReductionSec[i] ?? 0)).toFixed(3));
+    }
+  }
+  return intervals.map((iv) => {
+    const shift = shiftByShotId.get(iv.shotId) ?? 0;
+    const start = Math.max(0, Number((iv.start - shift).toFixed(3)));
+    const end = Math.max(start + 0.05, Number((iv.end - shift).toFixed(3)));
+    return { start, end };
+  });
+}
+
+/**
+ * Single shared finalized timeline planner consumed by BOTH formal MP4 export (`export-pipeline.ts`)
+ * and Standard Finishing Pack export (`finishing-pack.ts`).
+ *
+ * Guarantees that shot durations (speech-preserving + speed + freeze tail), localized `dissolve`
+ * overlaps, downstream ripple shifts, subtitle timings, dialogue intervals, and total duration
+ * stay 100% identical between rendered MP4 and NLE interchange files (FCPXML / OTIO / EDL / stems).
+ */
+export async function buildFinalizedEpisodeTimelinePlan(params: {
+  workspace: ProjectWorkspace;
+  projectDir: string;
+  episodeId: string;
+  ffprobePath: string;
+  seamTransitions?: Record<number, SeamTransitionSpec>;
+  signal?: AbortSignal;
+}): Promise<FinalizedEpisodeTimelinePlan> {
+  const { workspace, projectDir, episodeId, ffprobePath, signal } = params;
+  const epShots = workspace.shots
+    .filter((s) => s.episodeId === episodeId)
+    .sort((a, b) => a.orderIndex - b.orderIndex);
+  const episodeColorGrade =
+    workspace.episodes.find((e) => e.id === episodeId)?.colorGradePreset ?? "none";
+
+  const shots: PlannedEpisodeShot[] = [];
+  const shotWindows: ShotTimelineWindow[] = [];
+  const cues: Array<{ shotId: string; start: number; end: number; speaker: string; text: string }> = [];
+  const dialogueIntervals: Array<{ start: number; end: number }> = [];
+  const taggedFreezeIntervals: Array<{ shotId: string; start: number; end: number }> = [];
+
+  let rawCursorSec = 0;
+  for (let i = 0; i < epShots.length; i += 1) {
+    const shot = epShots[i]!;
+    const confirmedTake = resolveActiveVisualTake(shot, workspace.takes);
+    const previewTake = confirmedTake ?? resolvePreviewVisualTake(shot, workspace.takes);
+    const speechTake = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets).take;
+    const win = resolveShotTrimWindow(shot);
+    const timing = await resolveSpeechPreservingDurationSec({
+      nominalDurationSec: win.effectiveDurationSec,
+      speechTake,
+      speechOffsetSec: shot.speechOffsetSec ?? 0,
+      speechTrimEndSec: shot.speechTrimEndSec ?? null,
+      dialogueText: shot.dialogue,
+      projectDir,
+      ffprobePath,
+      signal,
+    });
+    const effDur = timing.renderDurationSec;
+    const rawStartSec = Number(rawCursorSec.toFixed(3));
+    const rawEndSec = Number((rawCursorSec + effDur).toFixed(3));
+    const effectiveColorGrade = resolveEffectiveColorGrade(episodeColorGrade, shot.colorGradePreset);
+
+    shots.push({
+      index: i + 1,
+      shot,
+      confirmedTake,
+      previewTake,
+      speechTake,
+      win,
+      renderDurationSec: effDur,
+      spokenDurationSec: timing.spokenDurationSec,
+      effectiveColorGrade,
+      rawStartSec,
+      rawEndSec,
+      recordStartSec: rawStartSec,
+      recordEndSec: rawEndSec,
+      outgoingTransition: null,
+    });
+    shotWindows.push({
+      shotId: shot.id,
+      shotIndex: i + 1,
+      shotTitle: shot.title,
+      startSec: rawStartSec,
+      endSec: rawEndSec,
+    });
+    if (win.freezeTailSec > 0.05) {
+      taggedFreezeIntervals.push({
+        shotId: shot.id,
+        start: Number((rawStartSec + win.activePlaybackSec).toFixed(3)),
+        end: rawEndSec,
+      });
+    }
+    if (shot.subtitle.trim()) {
+      cues.push({
+        shotId: shot.id,
+        start: rawStartSec,
+        end: rawEndSec,
+        speaker: shot.speaker || "",
+        text: shot.subtitle.trim(),
+      });
+    }
+    if (timing.spokenDurationSec !== null && timing.spokenDurationSec > 0.05) {
+      dialogueIntervals.push({
+        start: rawStartSec,
+        end: Number((rawStartSec + timing.spokenDurationSec).toFixed(3)),
+      });
+    }
+    rawCursorSec = Number((rawCursorSec + effDur).toFixed(3));
+  }
+
+  const seamTransitions = params.seamTransitions ?? buildEpisodeSeamTransitions(epShots);
+  const perSeamReductionSec = new Array<number>(Math.max(0, shots.length - 1)).fill(0);
+  let totalReductionSec = 0;
+
+  for (let i = 0; i < shots.length - 1; i += 1) {
+    const spec = seamTransitions[i];
+    if (!spec || spec.type === "cut") continue;
+    const clamped = clampSeamTransitionSpec(spec);
+    if (clamped.type === "cut") continue;
+    const durA = Math.max(0.5, shots[i]!.renderDurationSec);
+    const durB = Math.max(0.5, shots[i + 1]!.renderDurationSec);
+    // Match `renderLocalizedSeamTransition` duration clamp AND guarantee Clip B also has handle room
+    const maxSafeDissolve =
+      clamped.type === "dissolve"
+        ? Math.max(0.3, Math.min(durA - 0.1, durB - 0.1))
+        : Math.max(0.3, durA - 0.1);
+    const vDur = Number(Math.min(clamped.videoDurationSec, maxSafeDissolve).toFixed(2));
+    const reduction = clamped.type === "dissolve" ? vDur : 0;
+    perSeamReductionSec[i] = reduction;
+    totalReductionSec = Number((totalReductionSec + reduction).toFixed(3));
+    shots[i]!.outgoingTransition = {
+      type: clamped.type,
+      durationSec: vDur,
+      overlapReductionSec: reduction,
+    };
+  }
+
+  const exemptFreezeIntervals = shiftIntervalsByShotReductions(
+    taggedFreezeIntervals,
+    shotWindows,
+    perSeamReductionSec,
+  );
+  if (totalReductionSec > 0) {
+    realignTimelineAfterTransitions({
+      shotWindows,
+      cues,
+      dialogueIntervals,
+      perSeamReductionSec,
+    });
+  }
+  for (let i = 0; i < shots.length; i += 1) {
+    shots[i]!.recordStartSec = shotWindows[i]!.startSec;
+    shots[i]!.recordEndSec = shotWindows[i]!.endSec;
+  }
+
+  const totalDurationSec =
+    shots.length > 0
+      ? Math.max(0.2, Number((rawCursorSec - totalReductionSec).toFixed(3)))
+      : 0;
+
+  return {
+    episodeId,
+    episodeColorGrade,
+    shots,
+    seamTransitions,
+    perSeamReductionSec,
+    totalReductionSec,
+    rawTotalDurationSec: rawCursorSec,
+    totalDurationSec,
+    shotWindows,
+    cues,
+    dialogueIntervals,
+    exemptFreezeIntervals,
+  };
+}

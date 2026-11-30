@@ -9,6 +9,7 @@ import {
   resolveShotTrimWindow,
 } from "../../shared/media-selection";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
+import { resolveEffectiveColorGrade } from "../../shared/types/v24-cinematics";
 import { applyAudioSeamStaggering, probeShotAudioHandles } from "./audio-seam";
 import { mixEpisodeBgmAndSeamSfx } from "./bgm-sfx-composer";
 import { BASE_FFMPEG, renderShotSegment } from "./export-segment";
@@ -58,21 +59,58 @@ export async function renderShotSeamPreview(params: {
     return { ok: false, message: "接缝两侧镜头均需已有画面版本，才能渲染真实接缝试片。" };
   }
 
+  const epColorGrade =
+    params.workspace.episodes.find((e) => e.id === params.episodeId)?.colorGradePreset ?? "none";
+  const gradeA = resolveEffectiveColorGrade(epColorGrade, shotA.colorGradePreset);
+  const gradeB = resolveEffectiveColorGrade(epColorGrade, shotB.colorGradePreset);
+
   const winA = resolveShotTrimWindow(shotA);
   const winB = resolveShotTrimWindow(shotB);
   const durA = Number(Math.min(SEAM_HALF_WINDOW_SEC, winA.effectiveDurationSec).toFixed(2));
   const durB = Number(Math.min(SEAM_HALF_WINDOW_SEC, winB.effectiveDurationSec).toFixed(2));
+
+  // Align Shot A's standalone speech slice to the EXACT tail timeline window [effectiveDur - durA .. effectiveDur]
+  const tailStartTimelineA = Number(Math.max(0, winA.effectiveDurationSec - durA).toFixed(3));
+  const tailActiveSecA = Math.max(0, winA.activePlaybackSec - Math.min(tailStartTimelineA, winA.activePlaybackSec));
+  const tailFreezeSecA = Number(Math.max(0, durA - tailActiveSecA).toFixed(2));
+  const tailSourceDeltaA = Math.max(0.04, Number((tailActiveSecA * winA.playbackRate).toFixed(2)));
+  const sliceATrimIn = Number(Math.max(winA.trimInSec, winA.trimOutSec - tailSourceDeltaA).toFixed(2));
+  const baseSpeechOffsetA = Math.max(0, shotA.speechOffsetSec ?? 0);
+  const sliceASpeechOffset = Number((baseSpeechOffsetA + tailStartTimelineA).toFixed(3));
+  const sliceASpeechEnd =
+    shotA.speechTrimEndSec !== null && shotA.speechTrimEndSec !== undefined
+      ? Number(Math.min(shotA.speechTrimEndSec, sliceASpeechOffset + durA).toFixed(3))
+      : Number((sliceASpeechOffset + durA).toFixed(3));
+
   const sliceA: Shot = {
     ...shotA,
-    durationSec: durA,
-    trimInSec: Number(Math.max(winA.trimInSec, winA.trimOutSec - durA).toFixed(2)),
+    durationSec: Number((winA.trimOutSec - sliceATrimIn).toFixed(2)),
+    trimInSec: sliceATrimIn,
     trimOutSec: winA.trimOutSec,
+    freezeTailSec: tailFreezeSecA,
+    speechOffsetSec: sliceASpeechOffset,
+    speechTrimEndSec: sliceASpeechEnd,
   };
+
+  // Align Shot B's standalone speech slice to the EXACT head timeline window [0 .. durB]
+  const headActiveSecB = Math.min(durB, winB.activePlaybackSec);
+  const headFreezeSecB = Number(Math.max(0, durB - headActiveSecB).toFixed(2));
+  const headSourceDeltaB = Math.max(0.04, Number((headActiveSecB * winB.playbackRate).toFixed(2)));
+  const sliceBTrimOut = Number(Math.min(winB.trimOutSec, winB.trimInSec + headSourceDeltaB).toFixed(2));
+  const baseSpeechOffsetB = Math.max(0, shotB.speechOffsetSec ?? 0);
+  const sliceBSpeechEnd =
+    shotB.speechTrimEndSec !== null && shotB.speechTrimEndSec !== undefined
+      ? Number(Math.min(shotB.speechTrimEndSec, baseSpeechOffsetB + durB).toFixed(3))
+      : Number((baseSpeechOffsetB + durB).toFixed(3));
+
   const sliceB: Shot = {
     ...shotB,
-    durationSec: durB,
+    durationSec: Number((sliceBTrimOut - winB.trimInSec).toFixed(2)),
     trimInSec: winB.trimInSec,
-    trimOutSec: Number(Math.min(winB.trimOutSec, winB.trimInSec + durB).toFixed(2)),
+    trimOutSec: sliceBTrimOut,
+    freezeTailSec: headFreezeSecB,
+    speechOffsetSec: baseSpeechOffsetB,
+    speechTrimEndSec: sliceBSpeechEnd,
   };
 
   const speechA = resolveEffectiveSpeechTake(shotA, params.workspace.takes, params.workspace.assets).take;
@@ -81,14 +119,21 @@ export async function renderShotSeamPreview(params: {
   const cacheKey = createHash("sha256")
     .update(
       JSON.stringify({
-        v: 1,
+        v: 2,
         aspectRatio: params.workspace.project.aspectRatio,
         a: {
           id: shotA.id,
           take: takeA.mediaSha256 ?? takeA.id,
           speech: speechA?.mediaSha256 ?? speechA?.id ?? null,
+          speechIn: sliceA.speechOffsetSec,
+          speechOut: sliceA.speechTrimEndSec,
           in: sliceA.trimInSec,
           out: sliceA.trimOutSec,
+          rate: winA.playbackRate,
+          freeze: sliceA.freezeTailSec,
+          fx: shotA.impactFx ?? "none",
+          grade: gradeA,
+          reframe: shotA.reframe ?? null,
           move: shotA.cameraMove,
           seam: shotA.seamTransitionType ?? "cut",
           seamSec: shotA.seamTransitionSec ?? 0.4,
@@ -100,8 +145,15 @@ export async function renderShotSeamPreview(params: {
           id: shotB.id,
           take: takeB.mediaSha256 ?? takeB.id,
           speech: speechB?.mediaSha256 ?? speechB?.id ?? null,
+          speechIn: sliceB.speechOffsetSec,
+          speechOut: sliceB.speechTrimEndSec,
           in: sliceB.trimInSec,
           out: sliceB.trimOutSec,
+          rate: winB.playbackRate,
+          freeze: sliceB.freezeTailSec,
+          fx: shotB.impactFx ?? "none",
+          grade: gradeB,
+          reframe: shotB.reframe ?? null,
           move: shotB.cameraMove,
         },
       }),
@@ -131,8 +183,8 @@ export async function renderShotSeamPreview(params: {
   const scratchDir = await mkdtemp(path.join(tmpdir(), "aivora-seam-preview-"));
   try {
     const items = [
-      { shot: sliceA, take: takeA, speechTake: speechA },
-      { shot: sliceB, take: takeB, speechTake: speechB },
+      { shot: sliceA, take: takeA, speechTake: speechA, grade: gradeA, dur: durA },
+      { shot: sliceB, take: takeB, speechTake: speechB, grade: gradeB, dur: durB },
     ];
     const segmentFiles: string[] = [];
     const segmentCacheKeys: string[] = [];
@@ -151,6 +203,8 @@ export async function renderShotSeamPreview(params: {
         aspectRatio: params.workspace.project.aspectRatio,
         ffmpegPath,
         ffprobePath,
+        overrideDurationSec: it.dur,
+        colorGradePreset: it.grade,
         onCacheResult: (info) => {
           segKey = info.cacheKey;
         },

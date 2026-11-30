@@ -1,4 +1,36 @@
-import type { ColorGradePreset, ProjectWorkspace } from "./domain";
+import type {
+  ColorGradePreset,
+  ProjectWorkspace,
+  SeamSfxKind,
+  ShotActionSfx,
+  ShotOverlayCard,
+  ShotSeamType,
+  SpeakerStatus,
+} from "./domain";
+
+export type ShotSplitRestoreSnapshot = {
+  episodeId: string;
+  title: string;
+  durationSec: number;
+  trimInSec: number;
+  trimOutSec: number;
+  speechOffsetSec: number;
+  speechTrimEndSec: number | null;
+  dialogue: string;
+  subtitle: string;
+  speaker: string;
+  speakerAssetId: string | null;
+  speakerStatus: SpeakerStatus;
+  freezeTailSec: number;
+  seamTransitionType: ShotSeamType;
+  seamTransitionSec: number;
+  audioJcutSec: number;
+  seamSfxType: SeamSfxKind;
+  seamSfxVolumeDb: number;
+  actionSfxCues: ShotActionSfx[];
+  overlayCard: ShotOverlayCard | null;
+  speechPromptSnapshot?: string | null;
+};
 
 export type HardwareEncoderId =
   | "h264_nvenc"
@@ -36,6 +68,7 @@ export const V24_IPC_CHANNELS = {
   EPISODE_UPDATE_COLOR_GRADE: "aivora:v24:episode-update-color-grade",
   SHOT_REORDER: "aivora:v24:shot-reorder",
   SHOT_SPLIT: "aivora:v24:shot-split",
+  SHOT_UNSPLIT: "aivora:v24:shot-unsplit",
   SHOT_DUPLICATE: "aivora:v24:shot-duplicate",
   MEDIA_PROBE_HW_ENCODER: "aivora:v24:probe-hw-encoder",
   MEDIA_EXPORT_FINISHING_PACK: "aivora:v24:export-finishing-pack",
@@ -61,8 +94,15 @@ export interface V24DesktopApi {
     workspace?: ProjectWorkspace;
     firstShotId?: string;
     secondShotId?: string;
+    snapshot?: ShotSplitRestoreSnapshot;
     message: string;
   }>;
+  unsplitShot(input: {
+    projectId: string;
+    firstShotId: string;
+    secondShotId: string;
+    snapshot: ShotSplitRestoreSnapshot;
+  }): Promise<{ ok: boolean; workspace?: ProjectWorkspace; message: string }>;
   duplicateShot(input: {
     projectId: string;
     shotId: string;

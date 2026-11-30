@@ -7,6 +7,7 @@ import {
   type ExportFinishingPackInput,
   type ExportFinishingPackResponse,
   type HardwareEncoderProbeResult,
+  type ShotSplitRestoreSnapshot,
 } from "../../shared/types/v24-cinematics";
 import { probeFfmpegStatus } from "../media/ffmpeg-locator";
 import { exportStandardFinishingPack } from "../media/finishing-pack";
@@ -16,6 +17,7 @@ import {
   duplicateShotInDb,
   reorderEpisodeShotsInDb,
   splitShotAtTimeInDb,
+  unsplitShotInDb,
 } from "../storage/shot-timeline-ops";
 
 export function registerV24CinematicsIpc(deps: {
@@ -100,12 +102,37 @@ export function registerV24CinematicsIpc(deps: {
           workspace: deps.projects.openProject(input.projectId),
           firstShotId: res.firstShotId,
           secondShotId: res.secondShotId,
-          message: "已在播放头位置无损拆分为前后两镜",
+          snapshot: res.snapshot,
+          message: "已在播放头位置无损拆分为前后两镜（声画连续，Ctrl+Z 可恢复）",
         };
       } catch (err) {
         return {
           ok: false,
           message: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+  );
+
+  handle(
+    V24_IPC_CHANNELS.SHOT_UNSPLIT,
+    (input: {
+      projectId: string;
+      firstShotId: string;
+      secondShotId: string;
+      snapshot: ShotSplitRestoreSnapshot;
+    }) => {
+      try {
+        deps.projects.withProjectDb(input.projectId, (db) => unsplitShotInDb(db, input));
+        return {
+          ok: true,
+          workspace: deps.projects.openProject(input.projectId),
+          message: "已撤销拆镜并恢复原镜头",
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          message: `撤销拆镜失败：${err instanceof Error ? err.message : String(err)}`,
         };
       }
     },

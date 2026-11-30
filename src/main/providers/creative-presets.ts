@@ -1,12 +1,125 @@
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import type { AspectRatio, Asset } from "../../shared/types/domain";
+import type { AspectRatio, Asset, Shot } from "../../shared/types/domain";
+import type { GridAssignMode } from "../../shared/types/v22-workbench";
 import type { ModelCenterSnapshot } from "../../shared/types/provider";
 import { BASE_FFMPEG } from "../media/export-segment";
 import { probeFfmpegStatus, runMediaBinary } from "../media/ffmpeg-locator";
 import { resolveEffectiveVideoDurationSec, type ProbedMediaInfo } from "../media/stream-duration";
 
 export type GridLayout = "2x2" | "3x3";
+
+export type GridTargetEntry = {
+  shot: Shot;
+  /** Original 1-based shot number inside the episode (preserved across filtering & prompts). */
+  episodeShotNumber: number;
+};
+
+/**
+ * Selects target shots for a keyframe grid WITHOUT crossing scene boundaries.
+ * - `multi_shot`: locks contiguous shots starting from `startShotId` that share the exact same `sceneId`,
+ *   preserving every shot's original 1-based episode number (`episodeShotNumber`).
+ * - `single_shot_candidates`: locks strictly to `startShotId`.
+ */
+export function selectSameSceneGridTargets(input: {
+  epShots: ReadonlyArray<Shot>;
+  startShotId: string;
+  layout: GridLayout;
+  mode: GridAssignMode;
+}): {
+  startShot: Shot | null;
+  startEpisodeNumber: number;
+  cellCount: number;
+  targets: GridTargetEntry[];
+  targetShotIds: string[];
+  targetLabels: string[];
+} {
+  const cellCount = input.layout === "3x3" ? 9 : 4;
+  const sorted = [...input.epShots].sort((a, b) => a.orderIndex - b.orderIndex);
+  const startIdx = sorted.findIndex((s) => s.id === input.startShotId);
+  const resolvedStartIdx = startIdx >= 0 ? startIdx : 0;
+  const startShot = sorted[resolvedStartIdx] ?? null;
+  if (!startShot) {
+    return {
+      startShot: null,
+      startEpisodeNumber: 0,
+      cellCount,
+      targets: [],
+      targetShotIds: [],
+      targetLabels: [],
+    };
+  }
+
+  const targets: GridTargetEntry[] = [];
+  if (input.mode === "multi_shot") {
+    for (let i = resolvedStartIdx; i < sorted.length && targets.length < cellCount; i += 1) {
+      const candidate = sorted[i]!;
+      if (candidate.sceneId !== startShot.sceneId) break;
+      targets.push({ shot: candidate, episodeShotNumber: i + 1 });
+    }
+  } else {
+    targets.push({ shot: startShot, episodeShotNumber: resolvedStartIdx + 1 });
+  }
+
+  return {
+    startShot,
+    startEpisodeNumber: resolvedStartIdx + 1,
+    cellCount,
+    targets,
+    targetShotIds: targets.map((t) => t.shot.id),
+    targetLabels: targets.map(
+      (t) => `镜 ${String(t.episodeShotNumber).padStart(2, "0")} · ${t.shot.title}`,
+    ),
+  };
+}
+
+/**
+ * Resolves exact `(cellIndex -> shot)` assignments when backfilling a split grid image.
+ * When `lockedTargetShotIds` is provided (from prompt generation), assignments bind strictly by
+ * locked `shotId` — reordering shots during generation NEVER misassigns cells!
+ */
+export function resolveGridAssignPlan(input: {
+  epShots: ReadonlyArray<Shot>;
+  startShotId: string;
+  layout: GridLayout;
+  mode: GridAssignMode;
+  cellCount: number;
+  lockedTargetShotIds?: ReadonlyArray<string>;
+}): {
+  assignments: Array<{ cellIndex: number; shot: Shot }>;
+  missingShotIds: string[];
+} {
+  const byId = new Map(input.epShots.map((s) => [s.id, s]));
+  const assignments: Array<{ cellIndex: number; shot: Shot }> = [];
+  const missingShotIds: string[] = [];
+
+  if (input.mode === "single_shot_candidates") {
+    const startShot = byId.get(input.startShotId);
+    if (!startShot) return { assignments: [], missingShotIds: [input.startShotId] };
+    for (let i = 0; i < input.cellCount; i += 1) {
+      assignments.push({ cellIndex: i, shot: startShot });
+    }
+    return { assignments, missingShotIds };
+  }
+
+  const lockedIds =
+    input.lockedTargetShotIds && input.lockedTargetShotIds.length > 0
+      ? input.lockedTargetShotIds.slice(0, input.cellCount)
+      : selectSameSceneGridTargets({
+          epShots: input.epShots,
+          startShotId: input.startShotId,
+          layout: input.layout,
+          mode: "multi_shot",
+        }).targetShotIds.slice(0, input.cellCount);
+
+  for (let i = 0; i < lockedIds.length && i < input.cellCount; i += 1) {
+    const id = lockedIds[i]!;
+    const found = byId.get(id);
+    if (found) assignments.push({ cellIndex: i, shot: found });
+    else missingShotIds.push(id);
+  }
+  return { assignments, missingShotIds };
+}
 
 /**
  * Batch 4: Builds a clean multi-panel keyframe grid prompt (2x2 = 4 cells, 3x3 = 9 cells).

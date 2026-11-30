@@ -30,6 +30,8 @@ export type SegmentCacheKeyInput = {
   impactFx?: string;
   colorGradePreset?: string;
   speechSha256: string | null;
+  speechOffsetSec?: number;
+  speechTrimEndSec?: number | null;
   audioContract: "native_audio" | "silent_tts" | "env_plus_tts";
   subtitleText: string;
   subtitleStyle: string;
@@ -51,7 +53,7 @@ export function computeSegmentCacheKey(input: SegmentCacheKeyInput): string {
   return createHash("sha256")
     .update(
       JSON.stringify({
-        v: 3,
+        v: 4,
         src: input.sourceSha256,
         in: Number(input.trimInSec.toFixed(3)),
         out: Number(input.trimOutSec.toFixed(3)),
@@ -66,6 +68,11 @@ export function computeSegmentCacheKey(input: SegmentCacheKeyInput): string {
         grade: input.colorGradePreset ?? "none",
         color: "bt709-tv-yuv420p",
         speech: input.speechSha256,
+        speechIn: Number(Math.max(0, input.speechOffsetSec ?? 0).toFixed(3)),
+        speechOut:
+          input.speechTrimEndSec === null || input.speechTrimEndSec === undefined
+            ? null
+            : Number(Math.max(0, input.speechTrimEndSec).toFixed(3)),
         audioContract: input.audioContract,
         sub: input.subtitleText.trim(),
         subStyle: input.subtitleStyle,

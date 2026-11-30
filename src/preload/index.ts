@@ -146,6 +146,7 @@ const api: AivoraDesktopApi = {
   updateEpisodeColorGrade: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODE_UPDATE_COLOR_GRADE, input),
   reorderEpisodeShots: (input) => ipcRenderer.invoke(IPC_CHANNELS.SHOT_REORDER, input),
   splitShotAtTime: (input) => ipcRenderer.invoke(IPC_CHANNELS.SHOT_SPLIT, input),
+  unsplitShot: (input) => ipcRenderer.invoke(IPC_CHANNELS.SHOT_UNSPLIT, input),
   duplicateShot: (input) => ipcRenderer.invoke(IPC_CHANNELS.SHOT_DUPLICATE, input),
   probeHardwareEncoder: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_PROBE_HW_ENCODER),
   exportFinishingPack: (input) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_EXPORT_FINISHING_PACK, input),

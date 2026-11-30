@@ -272,6 +272,22 @@ export const V2_MIGRATIONS: ReadonlyArray<{
       }
     },
   },
+  {
+    version: "v2.4.0_009_split_speech_window",
+    description:
+      "Add per-shot speech_offset_sec and speech_trim_end_sec columns for lossless split speech continuity",
+    apply: (db) => {
+      const shotCols = new Set(
+        db.all<{ name: string }>(`PRAGMA table_info(shots)`).map((c) => c.name),
+      );
+      if (!shotCols.has("speech_offset_sec")) {
+        db.exec(`ALTER TABLE shots ADD COLUMN speech_offset_sec REAL NOT NULL DEFAULT 0`);
+      }
+      if (!shotCols.has("speech_trim_end_sec")) {
+        db.exec(`ALTER TABLE shots ADD COLUMN speech_trim_end_sec REAL`);
+      }
+    },
+  },
 ];
 
 export type MigrationRunReport = {

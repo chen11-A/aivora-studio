@@ -69,6 +69,8 @@ export type GridKeyframePromptResult = {
   cellCount: number;
   prompt: string;
   targetShotIds: string[];
+  targetLabels?: string[];
+  sceneTitle?: string;
   message: string;
 };
 
@@ -114,6 +116,7 @@ export type AivoraV22DesktopApi = {
     startShotId: string;
     layout: GridLayout;
     mode: GridAssignMode;
+    targetShotIds?: string[];
     sourceFilePath?: string;
   }) => Promise<SplitGridAssignResult>;
   listSkillTemplates: (projectId: string) => Promise<SkillLibrarySnapshot>;

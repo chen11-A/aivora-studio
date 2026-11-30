@@ -54,6 +54,7 @@ export function exportExternalShotPack(input: {
   projectDir: string;
   episodeId: string;
   targetDir: string;
+  includeNonPaidVideo?: boolean;
 }): ExternalPackExportResult {
   const episode = input.workspace.episodes.find((e) => e.id === input.episodeId);
   if (!episode) {
@@ -66,6 +67,27 @@ export function exportExternalShotPack(input: {
     return { ok: false, message: "当前分集尚无镜头，请先在分镜页准备镜头" };
   }
 
+  const indexedShots = epShots.map((shot, idx) => ({ shot, episodeIndex: idx + 1 }));
+  const targetEntries = input.includeNonPaidVideo
+    ? indexedShots
+    : indexedShots.filter((entry) => (entry.shot.videoPlanMode ?? "paid_video") === "paid_video");
+  const excludedStillCount = input.includeNonPaidVideo
+    ? 0
+    : indexedShots.filter((e) => e.shot.videoPlanMode === "still_motion").length;
+  const excludedSkipCount = input.includeNonPaidVideo
+    ? 0
+    : indexedShots.filter((e) => e.shot.videoPlanMode === "skip").length;
+
+  if (targetEntries.length === 0) {
+    return {
+      ok: false,
+      exportedShotsCount: 0,
+      excludedStillCount,
+      excludedSkipCount,
+      message: "当前分集没有标记为「计划生视频」的镜头（其余均为静帧推拉或跳过），无需导出视频外采包。",
+    };
+  }
+
   const packFolderName = `${sanitizeSegment(input.workspace.project.name, "作品")}_${sanitizeSegment(episode.title, "分集")}_外采包`;
   const outputDir = path.join(path.resolve(input.targetDir), packFolderName);
   const framesDir = path.join(outputDir, "首帧图");
@@ -76,22 +98,30 @@ export function exportExternalShotPack(input: {
   let copiedFirstFramesCount = 0;
   let missingFirstFramesCount = 0;
   const firstFrameFilesByShotId: Record<string, string | null> = {};
+  const excludedParts: string[] = [];
+  if (excludedStillCount > 0) excludedParts.push(`${excludedStillCount} 镜静帧推拉`);
+  if (excludedSkipCount > 0) excludedParts.push(`${excludedSkipCount} 镜跳过`);
+  const filterNote =
+    excludedParts.length > 0
+      ? `（原分集共 ${epShots.length} 镜，已自动排除 ${excludedParts.join("、")}，保留原始镜号防回流错位）`
+      : "（适用于 Google Flow / 即梦网页版 / 可灵网页版等外采工作流）";
+
   const mdLines: string[] = [
     `# ${input.workspace.project.name} · ${episode.title} — 网页外采镜头包`,
     "",
     `- 画面比例：\`${input.workspace.project.aspectRatio}\` · 画风：${input.workspace.project.stylePreset || "默认"}`,
-    `- 镜头总数：${epShots.length} 镜（适用于 Google Flow / 即梦网页版 / 可灵网页版等外采工作流）`,
-    `- 回流规则：将生成的视频保存到 \`回流放入这里/\`，文件名以镜头编号开头（如 \`01.mp4\`、\`01_v2.mp4\`、\`镜01_flow.mp4\`），回到 AIVORA 点击「扫描回流目录」即可一键按镜入库。`,
+    `- 本次需生视频镜头：${targetEntries.length} 镜${filterNote}`,
+    `- 回流规则：将生成的视频保存到 \`回流放入这里/\`，文件名以**原始镜头编号**开头（如 \`01.mp4\`、\`03_v2.mp4\`、\`镜03_flow.mp4\`），回到 AIVORA 点击「扫描回流目录」即可一键按镜入库。`,
     "",
   ];
   const txtLines: string[] = [
-    `${input.workspace.project.name} - ${episode.title} 外采提示词总表`,
+    `${input.workspace.project.name} - ${episode.title} 外采提示词总表（共 ${targetEntries.length} 镜需生视频${excludedParts.length > 0 ? `，已跳过 ${excludedParts.join("、")}，保留原镜号` : ""}）`,
     "============================================================",
     "",
   ];
 
-  epShots.forEach((shot, i) => {
-    const num = String(i + 1).padStart(2, "0");
+  targetEntries.forEach(({ shot, episodeIndex }) => {
+    const num = String(episodeIndex).padStart(2, "0");
     const safeTitle = sanitizeSegment(shot.title, `镜${num}`);
     const firstFrameTake = resolveConfirmedFirstFrameTake(shot, input.workspace.takes);
     let frameNote = "（暂无真实首帧图，可用文生视频或先在分镜页补首帧）";
@@ -183,25 +213,30 @@ export function exportExternalShotPack(input: {
     episodeId: input.episodeId,
     provenanceState: "planned",
     firstFrameFilesByShotId,
+    includedShotIds: targetEntries.map((e) => e.shot.id),
   });
   writeFileSync(
     path.join(dropDir, "命名说明.txt"),
     [
       "请把在 Google Flow / 即梦网页版 / 可灵网页版生成的视频或图片放入本文件夹：",
-      "1. 推荐命名：01.mp4、02.mp4、01_v2.mp4、镜03_重做.mp4、shot04.mp4，软件会自动按编号对应镜头。",
+      "1. 推荐命名：01.mp4、02.mp4、01_v2.mp4、镜03_重做.mp4、shot04.mp4，软件会自动按原始镜号对应镜头。",
       "2. 如果网页版下载的原始文件名是随机字符（如 flow_9a8f.mp4），也可直接放进来，在 AIVORA 扫描预览页下拉指定对应镜头即可。",
       "3. 同一文件不会重复导入（按内容 SHA-256 自动去重）；浏览器未下载完的 .crdownload / .part 文件会被自动忽略。",
     ].join("\n"),
     "utf8",
   );
 
+  const skipSummary =
+    excludedParts.length > 0 ? `，已自动过滤 ${excludedParts.join("、")}并保留原镜号` : "";
   return {
     ok: true,
     outputDir,
-    exportedShotsCount: epShots.length,
+    exportedShotsCount: targetEntries.length,
+    excludedStillCount,
+    excludedSkipCount,
     copiedFirstFramesCount,
     missingFirstFramesCount,
-    message: `已导出 ${epShots.length} 镜外采包（含 ${copiedFirstFramesCount} 张真实首帧图）`,
+    message: `已导出 ${targetEntries.length} 镜视频外采包（含 ${copiedFirstFramesCount} 张真实首帧图${skipSummary}）`,
   };
 }
 

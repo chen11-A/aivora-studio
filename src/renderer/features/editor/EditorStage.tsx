@@ -138,10 +138,13 @@ export function EditorStage() {
   useEffect(() => {
     const el = speechRef.current;
     if (!el || !speechSrc) return;
-    if (Math.abs(el.currentTime - playback.offsetInShotSec) > 0.35) el.currentTime = playback.offsetInShotSec;
+    const targetSec = (currentShot?.speechOffsetSec ?? 0) + playback.offsetInShotSec;
+    const endSec = currentShot?.speechTrimEndSec ?? null;
+    if (endSec !== null && targetSec >= endSec) { el.pause(); return; }
+    if (Math.abs(el.currentTime - targetSec) > 0.35) el.currentTime = targetSec;
     if (playback.playing) void el.play().catch(() => undefined);
     else el.pause();
-  }, [playback.playing, playback.offsetInShotSec, currentSpeech?.id, speechSrc]);
+  }, [playback.playing, playback.offsetInShotSec, currentSpeech?.id, currentShot?.speechOffsetSec, currentShot?.speechTrimEndSec, speechSrc]);
 
   const markTrimIn = () => {
     if (!currentShot || !currentTrim) return;
@@ -158,20 +161,23 @@ export function EditorStage() {
   };
 
   const canSplitCurrentShot = Boolean(
-    currentShot &&
-      currentTrim &&
-      playback.offsetInShotSec * currentTrim.playbackRate >= 0.5 &&
-      currentTrim.sourceDurationSec - playback.offsetInShotSec * currentTrim.playbackRate >= 0.5,
+    currentShot && currentTrim && playback.offsetInShotSec * currentTrim.playbackRate >= 0.5 &&
+    currentTrim.sourceDurationSec - playback.offsetInShotSec * currentTrim.playbackRate >= 0.5,
   );
 
   const handleSplitCurrentShot = async () => {
     if (!workspace || !currentShot) return;
-    const res = await client.splitShotAtTime({
-      projectId: workspace.project.id,
-      shotId: currentShot.id,
-      splitOffsetSec: Number(playback.offsetInShotSec.toFixed(2)),
-    });
-    if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
+    const splitOffsetSec = Number(playback.offsetInShotSec.toFixed(2));
+    const res = await client.splitShotAtTime({ projectId: workspace.project.id, shotId: currentShot.id, splitOffsetSec });
+    if (res.ok && res.workspace) {
+      useStudioStore.setState({ workspace: res.workspace });
+      if (res.firstShotId && res.secondShotId && res.snapshot) {
+        useEditHistoryStore.getState().recordShotSplit({
+          projectId: workspace.project.id, episodeId: currentShot.episodeId,
+          firstShotId: res.firstShotId, secondShotId: res.secondShotId, splitOffsetSec, snapshot: res.snapshot,
+        });
+      }
+    }
     showToast(res.message);
   };
 

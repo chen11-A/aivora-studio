@@ -8,7 +8,6 @@ import {
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
   resolvePreviewVisualTake,
-  resolveShotTrimWindow,
 } from "../../shared/media-selection";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import type { ProjectWorkspace } from "../../shared/types/domain";
@@ -23,15 +22,16 @@ import { buildAudioNormalizationFilter } from "./audio-normalize";
 import { mixEpisodeBgmAndSeamSfx, resolveIntentionalSilenceIntervals } from "./bgm-sfx-composer";
 import { runEpisodeContentAndSubtitleQc, type ContentQcReport } from "./content-qc";
 import { beginDeliveryPublishJournal, hasEpisodeReviewSignOff, markDeliveryAborted, markDeliveryPublished, sha256FileHex } from "./delivery-journal";
+import { buildFinalizedEpisodeTimelinePlan, shiftIntervalsByShotReductions } from "./episode-timeline-plan";
 import { buildExportTempPrefix, markExportScratchDirOwner, unregisterActiveExportScratchDir } from "./export-guard";
 import { buildFailedQcReport, buildSkippedQcReport, resolveExportResultMessage, runPostExportQc, type ShotTimelineWindow } from "./export-qc";
-import { AUDIO_ENC, BASE_FFMPEG, probeMedia, renderShotSegment, resolveSpeechPreservingDurationSec } from "./export-segment";
+import { AUDIO_ENC, BASE_FFMPEG, probeMedia, renderShotSegment } from "./export-segment";
 import { MediaProcessAbortedError, probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
-import { resolveEffectiveColorGrade, type HardwareEncoderPreference } from "../../shared/types/v24-cinematics";
+import { type HardwareEncoderPreference } from "../../shared/types/v24-cinematics";
 import { buildAssFilterArg, resolveBundledFontInfo } from "./font-locator";
 import { resolvePreferredVideoEncoder, runWithVideoEncoderFallback } from "./hw-encoder";
 import { applyAudioSeamStaggering, probeShotAudioHandles } from "./audio-seam";
-import { buildEpisodeSeamTransitions, hasEpisodeAudioSeamOverrides, realignTimelineAfterTransitions } from "./seam-plan";
+import { hasEpisodeAudioSeamOverrides, realignTimelineAfterTransitions } from "./seam-plan";
 import {
   resolveEffectiveAudioDurationSec,
   resolveEffectiveVideoDurationSec,
@@ -178,79 +178,89 @@ export async function exportEpisodeToMp4(params: {
     assertNotAborted();
     const resolvedEnc = await resolvePreferredVideoEncoder(ffmpegPath, params.encoderPreference ?? "auto");
     let encoderUsed: string = resolvedEnc.encoderId;
-    const epColorGrade = params.workspace.episodes.find((e) => e.id === params.episodeId)?.colorGradePreset ?? "none";
-    emit(5, "准备导出", `共 ${resolvedShots.length} 个镜头，编码器：${resolvedEnc.label}…`);
+    const plan = await buildFinalizedEpisodeTimelinePlan({
+      workspace: params.workspace,
+      projectDir: params.projectDir,
+      episodeId: params.episodeId,
+      ffprobePath,
+      seamTransitions: params.seamTransitions,
+      signal,
+    });
+    emit(5, "准备导出", `共 ${plan.shots.length} 个镜头，编码器：${resolvedEnc.label}…`);
 
     const segmentFiles: string[] = [];
     const segmentCacheKeys: string[] = [];
     const segmentDurations: number[] = [];
-    let cursorSec = 0;
+    const shotWindows: ShotTimelineWindow[] = [];
     const cues: Array<{ shotId: string; start: number; end: number; speaker: string; text: string }> = [];
     const dialogueIntervals: Array<{ start: number; end: number }> = [];
-    const exemptFreezeIntervals: Array<{ start: number; end: number }> = [];
-    const shotWindows: ShotTimelineWindow[] = [];
+    const taggedFreezeIntervals: Array<{ shotId: string; start: number; end: number }> = [];
 
-    for (let i = 0; i < resolvedShots.length; i++) {
+    for (let i = 0; i < plan.shots.length; i++) {
       assertNotAborted();
-      const item = resolvedShots[i]!;
-      const win = resolveShotTrimWindow(item.shot);
-      const timing = await resolveSpeechPreservingDurationSec({
-        nominalDurationSec: win.effectiveDurationSec, speechTake: item.speechTake, dialogueText: item.shot.dialogue, projectDir: params.projectDir, ffprobePath, signal,
-      });
-      const effDur = timing.renderDurationSec;
-      let segCacheKey = `${item.shot.id}_${i}`;
+      const planned = plan.shots[i]!;
+      const take = effectiveMode === "formal" ? planned.confirmedTake! : planned.previewTake!;
+      let segCacheKey = `${planned.shot.id}_${i}`;
       const seg = await renderShotSegment({
-        dir: scratchDir, index: i, shot: item.shot, take: item.take!, speechTake: item.speechTake,
+        dir: scratchDir, index: i, shot: planned.shot, take, speechTake: planned.speechTake,
         projectDir: params.projectDir, aspectRatio: params.workspace.project.aspectRatio,
-        ffmpegPath, ffprobePath, overrideDurationSec: effDur,
-        colorGradePreset: resolveEffectiveColorGrade(epColorGrade, item.shot.colorGradePreset),
+        ffmpegPath, ffprobePath, overrideDurationSec: planned.renderDurationSec,
+        colorGradePreset: planned.effectiveColorGrade,
         encoderId: resolvedEnc.encoderId,
         onCacheResult: (info) => {
           segCacheKey = info.cacheKey;
-          params.onSegmentCacheResult?.({ shotId: item.shot.id, ...info });
+          params.onSegmentCacheResult?.({ shotId: planned.shot.id, ...info });
         },
         signal,
       });
       segmentFiles.push(seg);
       segmentCacheKeys.push(segCacheKey);
-      segmentDurations.push(effDur);
+      segmentDurations.push(planned.renderDurationSec);
       shotWindows.push({
-        shotId: item.shot.id,
-        shotIndex: i + 1,
-        shotTitle: item.shot.title,
-        startSec: cursorSec,
-        endSec: cursorSec + effDur,
+        shotId: planned.shot.id,
+        shotIndex: planned.index,
+        shotTitle: planned.shot.title,
+        startSec: planned.rawStartSec,
+        endSec: planned.rawEndSec,
       });
-      if (win.freezeTailSec > 0.05) {
-        exemptFreezeIntervals.push({
-          start: Number((cursorSec + win.activePlaybackSec).toFixed(2)),
-          end: Number((cursorSec + effDur).toFixed(2)),
+      if (planned.win.freezeTailSec > 0.05) {
+        taggedFreezeIntervals.push({
+          shotId: planned.shot.id,
+          start: Number((planned.rawStartSec + planned.win.activePlaybackSec).toFixed(3)),
+          end: planned.rawEndSec,
         });
       }
-      if (item.shot.subtitle.trim()) {
+      if (planned.shot.subtitle.trim()) {
         cues.push({
-          shotId: item.shot.id,
-          start: cursorSec,
-          end: cursorSec + effDur,
-          speaker: item.shot.speaker || "",
-          text: item.shot.subtitle.trim(),
+          shotId: planned.shot.id,
+          start: planned.rawStartSec,
+          end: planned.rawEndSec,
+          speaker: planned.shot.speaker || "",
+          text: planned.shot.subtitle.trim(),
         });
       }
-      if (timing.spokenDurationSec !== null && timing.spokenDurationSec > 0.05) {
-        dialogueIntervals.push({ start: cursorSec, end: Number((cursorSec + timing.spokenDurationSec).toFixed(2)) });
+      if (planned.spokenDurationSec !== null && planned.spokenDurationSec > 0.05) {
+        dialogueIntervals.push({
+          start: planned.rawStartSec,
+          end: Number((planned.rawStartSec + planned.spokenDurationSec).toFixed(3)),
+        });
       }
-      cursorSec = Number((cursorSec + effDur).toFixed(2));
-      const pct = 10 + Math.round(((i + 1) / resolvedShots.length) * 45);
-      emit(pct, "合成镜头", `已完成 ${i + 1}/${resolvedShots.length} 镜：${item.shot.title}`);
+      const pct = 10 + Math.round(((i + 1) / plan.shots.length) * 45);
+      emit(pct, "合成镜头", `已完成 ${i + 1}/${plan.shots.length} 镜：${planned.shot.title}`);
     }
 
     assertNotAborted();
-    const effectiveSeams = params.seamTransitions ?? buildEpisodeSeamTransitions(epShots);
     const composed = await composeSegmentsWithTransitions({
       scratchDir, segmentFiles, segmentCacheKeys, segmentDurations,
-      seamTransitions: effectiveSeams, cacheDir: path.join(params.projectDir, ".cache", "transitions"), signal,
+      seamTransitions: plan.seamTransitions, cacheDir: path.join(params.projectDir, ".cache", "transitions"), signal,
     });
     const exemptBlackIntervals = composed.exemptBlackIntervals;
+    const exemptFreezeIntervals = shiftIntervalsByShotReductions(
+      taggedFreezeIntervals,
+      shotWindows,
+      composed.perSeamReductionSec,
+    );
+    let cursorSec = plan.rawTotalDurationSec;
     if (composed.totalReductionSec > 0) {
       realignTimelineAfterTransitions({ shotWindows, cues, dialogueIntervals, perSeamReductionSec: composed.perSeamReductionSec });
       cursorSec = Math.max(0.2, Number((cursorSec - composed.totalReductionSec).toFixed(2)));

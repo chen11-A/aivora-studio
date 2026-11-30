@@ -4,6 +4,8 @@ export type ExternalPackExportResult = {
   ok: boolean;
   outputDir?: string;
   exportedShotsCount?: number;
+  excludedStillCount?: number;
+  excludedSkipCount?: number;
   copiedFirstFramesCount?: number;
   missingFirstFramesCount?: number;
   message: string;

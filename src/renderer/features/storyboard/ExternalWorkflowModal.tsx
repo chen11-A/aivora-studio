@@ -214,28 +214,40 @@ export function ExternalWorkflowModal(props: {
       <div className="panel-scroll flex-1 p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Left Column */}
         <section className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-4 flex flex-col gap-3">
-          <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)] tabular-nums">
-            <FolderOutput className="w-4 h-4 text-[var(--accent-primary-text)]" />
-            <span>第一步：导出本集镜头包（{epShots.length} 镜）</span>
-          </div>
-          <p className="text-[12px] text-[var(--text-secondary)] leading-relaxed">
-            自动整理好编号首帧图、中英双语提示词总表，以及空的「回流放入这里」文件夹。
-          </p>
-          <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-2.5 text-[11px] text-[var(--text-muted)] flex flex-col gap-1">
-            <span>• 仅导出已生成的首帧图，自动跳过空白占位板</span>
-            <span>• 网页端生成完 MP4 后按 01.mp4、02.mp4 存入回流目录</span>
-            <span>• 直接用网页会员额度，零额外接口费用</span>
-          </div>
-          <button
-            type="button"
-            data-testid="btn-export-external-pack"
-            disabled={exporting || epShots.length === 0}
-            onClick={() => void handleExportPack()}
-            className="btn-primary justify-center"
-          >
-            {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderOutput className="w-3.5 h-3.5" />}
-            <span>{exporting ? "正在导出…" : "选择目录并导出外采包"}</span>
-          </button>
+          {(() => {
+            const paidCount = epShots.filter((s) => (s.videoPlanMode ?? "paid_video") === "paid_video").length;
+            const excludedCount = epShots.length - paidCount;
+            return (
+              <>
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)] tabular-nums">
+                  <FolderOutput className="w-4 h-4 text-[var(--accent-primary-text)]" />
+                  <span>
+                    第一步：导出需生视频镜头包（{paidCount}/{epShots.length} 镜）
+                  </span>
+                </div>
+                <p className="text-[12px] text-[var(--text-secondary)] leading-relaxed">
+                  默认仅导出计划生视频镜头并保留原始镜号
+                  {excludedCount > 0 ? `（已自动跳过 ${excludedCount} 镜静帧/跳过，不浪费额度）` : ""}，
+                  整理好首帧图、提示词总表和「回流放入这里」目录。
+                </p>
+                <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-2.5 text-[11px] text-[var(--text-muted)] flex flex-col gap-1">
+                  <span>• 仅导出计划生视频镜头的真实首帧图，自动排除静帧推拉与跳过镜头</span>
+                  <span>• 网页端生成完 MP4 后按原始镜号（如 01.mp4、03.mp4）存入回流目录</span>
+                  <span>• 直接用网页会员额度，零额外接口费用</span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="btn-export-external-pack"
+                  disabled={exporting || paidCount === 0}
+                  onClick={() => void handleExportPack()}
+                  className="btn-primary justify-center"
+                >
+                  {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderOutput className="w-3.5 h-3.5" />}
+                  <span>{exporting ? "正在导出…" : "选择目录并导出外采包"}</span>
+                </button>
+              </>
+            );
+          })()}
           {exportRes?.ok && exportRes.outputDir && (
             <div className="aivora-attention-in rounded-lg bg-[var(--accent-success-soft)] border border-[var(--accent-success-border)] p-3 flex flex-col gap-2">
               <div className="flex items-center gap-1.5 text-[12px] text-[var(--accent-success-text)] font-medium">

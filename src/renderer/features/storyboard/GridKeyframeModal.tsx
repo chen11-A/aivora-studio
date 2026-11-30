@@ -18,10 +18,13 @@ export function GridKeyframeModal(props: {
   const [layout, setLayout] = useState<GridLayout>("2x2");
   const [mode, setMode] = useState<GridAssignMode>("multi_shot");
   const [prompt, setPrompt] = useState("");
-  const [targetCount, setTargetCount] = useState(0);
+  const [lockedTargetShotIds, setLockedTargetShotIds] = useState<string[]>([]);
+  const [targetLabels, setTargetLabels] = useState<string[]>([]);
+  const [sceneTitle, setSceneTitle] = useState("");
   const [copied, setCopied] = useState(false);
   const [splitting, setSplitting] = useState(false);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
+  const targetCount = lockedTargetShotIds.length;
 
   useEffect(() => {
     if (!open || !startShotId) return;
@@ -32,7 +35,9 @@ export function GridKeyframeModal(props: {
       .then((res) => {
         if (cancelled) return;
         setPrompt(res.prompt || "");
-        setTargetCount(res.targetShotIds.length);
+        setLockedTargetShotIds(res.targetShotIds);
+        setTargetLabels(res.targetLabels ?? []);
+        setSceneTitle(res.sceneTitle ?? "");
       });
     return () => {
       cancelled = true;
@@ -63,6 +68,7 @@ export function GridKeyframeModal(props: {
         startShotId,
         layout,
         mode,
+        targetShotIds: mode === "multi_shot" ? lockedTargetShotIds : undefined,
       });
       if (res.ok && res.workspace) {
         useStudioStore.setState({ workspace: res.workspace });
@@ -85,10 +91,11 @@ export function GridKeyframeModal(props: {
             <Scissors className="w-4 h-4 text-[var(--accent-primary-text)] shrink-0" />
             <div className="min-w-0">
               <h2 className="text-[14px] font-semibold text-[var(--text-primary)] truncate">
-                宫格首帧连出与自动切镜（防脸飘同画风）
+                宫格首帧连出与自动切镜（同场锁定 · 防串场防填错）
               </h2>
               <p className="text-[11px] text-[var(--text-muted)] truncate">
                 起点镜头：{startShotLabel}
+                {sceneTitle ? ` · 仅限本场「${sceneTitle}」` : ""}
               </p>
             </div>
           </div>
@@ -148,7 +155,7 @@ export function GridKeyframeModal(props: {
                       : "bg-[var(--bg-inset)] border-[var(--border-subtle)] text-[var(--text-secondary)]"
                   }`}
                 >
-                  连分连续 {targetCount} 镜
+                  连分同场 {targetCount} 镜
                 </button>
                 <button
                   type="button"
@@ -165,6 +172,23 @@ export function GridKeyframeModal(props: {
               </div>
             </div>
           </div>
+
+          {mode === "multi_shot" && targetLabels.length > 0 && (
+            <div
+              data-testid="grid-locked-targets"
+              className="rounded-lg px-3 py-2 bg-[var(--bg-inset)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] flex flex-wrap items-center gap-1.5"
+            >
+              <span className="text-[var(--text-muted)] shrink-0">已锁定回填目标（调序不串位）：</span>
+              {targetLabels.map((lbl, idx) => (
+                <span
+                  key={lockedTargetShotIds[idx] ?? idx}
+                  className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] tabular-nums"
+                >
+                  格{idx + 1}→{lbl}
+                </span>
+              ))}
+            </div>
+          )}
 
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between">

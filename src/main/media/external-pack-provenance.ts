@@ -172,32 +172,37 @@ export function writeExternalPackManifest(input: {
   episodeId: string;
   provenanceState?: ExternalPackProvenanceState;
   firstFrameFilesByShotId?: Record<string, string | null>;
+  includedShotIds?: ReadonlyArray<string>;
 }): ExternalPackManifest {
   const episode = input.workspace.episodes.find((e) => e.id === input.episodeId);
   if (!episode) throw new Error("找不到分集");
   const epShots = input.workspace.shots
     .filter((s) => s.episodeId === input.episodeId)
     .sort((a, b) => a.orderIndex - b.orderIndex);
+  const includedSet = input.includedShotIds ? new Set(input.includedShotIds) : null;
 
   const projectDir = input.projectDir ?? input.workspace.dirPath;
-  const shots: ExternalPackManifestShot[] = epShots.map((s, idx) => {
-    const ev = buildShotPackEvidence(s, {
-      workspace: input.workspace,
-      projectDir,
-      firstFrameFileName: input.firstFrameFilesByShotId?.[s.id] ?? null,
+  const shots: ExternalPackManifestShot[] = epShots
+    .map((s, idx) => ({ shot: s, index: idx + 1 }))
+    .filter((entry) => !includedSet || includedSet.has(entry.shot.id))
+    .map(({ shot: s, index }) => {
+      const ev = buildShotPackEvidence(s, {
+        workspace: input.workspace,
+        projectDir,
+        firstFrameFileName: input.firstFrameFilesByShotId?.[s.id] ?? null,
+      });
+      return {
+        index,
+        shotId: s.id,
+        title: s.title,
+        shotDigest: ev.shotDigest,
+        finalPromptSha256: ev.finalPromptSha256,
+        finalPrompt: ev.finalPrompt,
+        firstFrameSha256: ev.firstFrameSha256,
+        firstFrameFileName: ev.firstFrameFileName,
+        referenceAssetShas: ev.referenceAssetShas,
+      };
     });
-    return {
-      index: idx + 1,
-      shotId: s.id,
-      title: s.title,
-      shotDigest: ev.shotDigest,
-      finalPromptSha256: ev.finalPromptSha256,
-      finalPrompt: ev.finalPrompt,
-      firstFrameSha256: ev.firstFrameSha256,
-      firstFrameFileName: ev.firstFrameFileName,
-      referenceAssetShas: ev.referenceAssetShas,
-    };
-  });
   const exportRunId = `ext_${Date.now().toString(36)}_${randomUUID().replaceAll("-", "").slice(0, 8)}`;
   const packVersion = sha256Hex(
     JSON.stringify({

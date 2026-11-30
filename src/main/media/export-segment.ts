@@ -76,24 +76,49 @@ function extractSvgCardMeta(svgPath: string, shot: Shot, take: Take): { bgHex: s
 export async function resolveSpeechPreservingDurationSec(params: {
   nominalDurationSec: number;
   speechTake: Take | null;
+  speechOffsetSec?: number;
+  speechTrimEndSec?: number | null;
   dialogueText?: string;
   projectDir: string;
   ffprobePath: string;
   signal?: AbortSignal;
 }): Promise<{ renderDurationSec: number; spokenDurationSec: number | null }> {
-  const { nominalDurationSec, speechTake, dialogueText, projectDir, ffprobePath, signal } = params;
+  const {
+    nominalDurationSec,
+    speechTake,
+    speechOffsetSec = 0,
+    speechTrimEndSec = null,
+    dialogueText,
+    projectDir,
+    ffprobePath,
+    signal,
+  } = params;
   if (speechTake) {
-    let speechDur =
+    let rawSpeechDur =
       speechTake.durationSec && Number.isFinite(speechTake.durationSec) ? speechTake.durationSec : null;
     const speechAbs = resolveConfinedMediaPath(projectDir, speechTake.mediaPath);
     if (speechAbs && existsSync(speechAbs)) {
       try {
         const info = await probeMedia(speechAbs, ffprobePath, signal);
         const probed = resolveEffectiveAudioDurationSec(info);
-        if (probed !== null && probed > 0) speechDur = probed;
+        if (probed !== null && probed > 0) rawSpeechDur = probed;
       } catch {
         // Keep metadata duration fallback if probe fails
       }
+    }
+    const offset = Math.max(0, Number.isFinite(speechOffsetSec) ? speechOffsetSec : 0);
+    const hasExplicitEnd =
+      speechTrimEndSec !== null && speechTrimEndSec !== undefined && Number.isFinite(speechTrimEndSec);
+    let speechDur: number | null = rawSpeechDur;
+    if (hasExplicitEnd) {
+      const cappedEnd =
+        rawSpeechDur !== null ? Math.min(rawSpeechDur, speechTrimEndSec) : speechTrimEndSec;
+      speechDur = Number(Math.max(0, cappedEnd - offset).toFixed(3));
+    } else if (rawSpeechDur !== null) {
+      speechDur = Number(Math.max(0, rawSpeechDur - offset).toFixed(3));
+    }
+    if (speechDur !== null && speechDur <= 0.02) {
+      return { renderDurationSec: nominalDurationSec, spokenDurationSec: null };
     }
     const renderDurationSec =
       speechDur !== null && speechDur > nominalDurationSec + 0.05
@@ -113,6 +138,21 @@ export async function resolveSpeechPreservingDurationSec(params: {
   const units = [...trimmed].reduce((sum, ch) => sum + ((ch.codePointAt(0) ?? 0) < 128 ? 0.5 : 1), 0);
   const estSpoken = Number(Math.min(nominalDurationSec, Math.max(0.6, units / 4.2)).toFixed(2));
   return { renderDurationSec: nominalDurationSec, spokenDurationSec: estSpoken };
+}
+
+function pushSpeechInputArgs(
+  inputArgs: string[],
+  speechAbs: string,
+  speechOffsetSec: number,
+  speechTrimEndSec: number | null,
+): void {
+  if (speechOffsetSec > 0.005) {
+    inputArgs.push("-ss", speechOffsetSec.toFixed(3));
+  }
+  if (speechTrimEndSec !== null && speechTrimEndSec > speechOffsetSec + 0.01) {
+    inputArgs.push("-t", Number((speechTrimEndSec - speechOffsetSec).toFixed(3)).toFixed(3));
+  }
+  inputArgs.push("-i", speechAbs);
 }
 
 export async function renderShotSegment(params: {
@@ -166,7 +206,31 @@ export async function renderShotSegment(params: {
     throw new Error(`镜头「${shot.title}」的素材文件不存在：${take.mediaPath}`);
   }
 
-  const speechAbs = speechTake ? resolveConfinedMediaPath(projectDir, speechTake.mediaPath) : null;
+  const rawSpeechAbs = speechTake ? resolveConfinedMediaPath(projectDir, speechTake.mediaPath) : null;
+  const speechOffsetSec = Math.max(0, Number(shot.speechOffsetSec ?? 0) || 0);
+  const speechTrimEndSec =
+    shot.speechTrimEndSec !== null && shot.speechTrimEndSec !== undefined && Number.isFinite(shot.speechTrimEndSec)
+      ? Math.max(0, Number(shot.speechTrimEndSec))
+      : null;
+
+  let speechAbs: string | null = rawSpeechAbs && existsSync(rawSpeechAbs) ? rawSpeechAbs : null;
+  if (speechAbs && speechTrimEndSec !== null && speechTrimEndSec <= speechOffsetSec + 0.01) {
+    speechAbs = null;
+  } else if (speechAbs && speechOffsetSec > 0.005) {
+    let speechDur =
+      speechTake?.durationSec && Number.isFinite(speechTake.durationSec) ? speechTake.durationSec : null;
+    try {
+      const sInfo = await probeMedia(speechAbs, ffprobePath, signal);
+      const probed = resolveEffectiveAudioDurationSec(sInfo);
+      if (probed !== null && probed > 0) speechDur = probed;
+    } catch {
+      // Keep metadata duration fallback
+    }
+    if (speechDur !== null && speechOffsetSec >= speechDur - 0.02) {
+      speechAbs = null;
+    }
+  }
+
   const isVideo = isVideoMediaPath(visualAbs);
   const isSvg = !isVideo && isSvgPlaceholderPath(visualAbs);
 
@@ -199,7 +263,9 @@ export async function renderShotSegment(params: {
     freezeTailSec: win.freezeTailSec,
     impactFx: shot.impactFx ?? "none",
     colorGradePreset,
-    speechSha256: speechTake?.mediaSha256 ?? speechTake?.id ?? null,
+    speechSha256: speechAbs ? (speechTake?.mediaSha256 ?? speechTake?.id ?? null) : null,
+    speechOffsetSec: speechAbs ? speechOffsetSec : 0,
+    speechTrimEndSec: speechAbs ? speechTrimEndSec : null,
     audioContract,
     subtitleText: isSvg ? `${shot.title}:${take.versionNumber}` : "",
     subtitleStyle: "seg-v3",
@@ -245,7 +311,7 @@ export async function renderShotSegment(params: {
 
     const clipTempoPrefix = rateAudioFilter ? `${rateAudioFilter},` : "";
     if (audioContract === "env_plus_tts" && hasClipAudio && speechAbs) {
-      inputArgs.push("-i", speechAbs);
+      pushSpeechInputArgs(inputArgs, speechAbs, speechOffsetSec, speechTrimEndSec);
       baseArgs = [
         ...inputArgs,
         "-filter_complex",
@@ -257,7 +323,7 @@ export async function renderShotSegment(params: {
       let audioSourceSpec = "1:a:0";
       let applyTempo = false;
       if (audioContract !== "native_audio" && speechAbs) {
-        inputArgs.push("-i", speechAbs);
+        pushSpeechInputArgs(inputArgs, speechAbs, speechOffsetSec, speechTrimEndSec);
         audioSourceSpec = "1:a:0";
       } else if (audioContract === "native_audio" && hasClipAudio) {
         audioSourceSpec = "0:a:0";
@@ -289,7 +355,7 @@ export async function renderShotSegment(params: {
       impactFx: shot.impactFx,
     });
     const inputArgs: string[] = [...BASE_FFMPEG, "-f", "lavfi", "-t", dur, "-i", `color=c=${bgHex}:s=${w}x${h}:r=30`];
-    if (speechAbs) inputArgs.push("-i", speechAbs);
+    if (speechAbs) pushSpeechInputArgs(inputArgs, speechAbs, speechOffsetSec, speechTrimEndSec);
     else inputArgs.push("-f", "lavfi", "-t", dur, "-i", "anullsrc=r=48000:cl=stereo");
     baseArgs = [...inputArgs, "-map", "0:v:0", "-map", "1:a:0", "-vf", svgVf, "-af", `apad=whole_dur=${durNum}`, "-t", dur];
     tailArgs = [...AUDIO_ENC, segName];
@@ -308,7 +374,7 @@ export async function renderShotSegment(params: {
       impactFx: shot.impactFx,
     });
     const inputArgs: string[] = [...BASE_FFMPEG, "-framerate", "30", "-loop", "1", "-t", dur, "-i", visualAbs];
-    if (speechAbs) inputArgs.push("-i", speechAbs);
+    if (speechAbs) pushSpeechInputArgs(inputArgs, speechAbs, speechOffsetSec, speechTrimEndSec);
     else inputArgs.push("-f", "lavfi", "-t", dur, "-i", "anullsrc=r=48000:cl=stereo");
     baseArgs = [...inputArgs, "-map", "0:v:0", "-map", "1:a:0", "-vf", motionFilter, "-af", `apad=whole_dur=${durNum}`, "-t", dur];
     tailArgs = [...AUDIO_ENC, segName];

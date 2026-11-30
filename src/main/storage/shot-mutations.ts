@@ -290,10 +290,23 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
         : null
       : ((row.reframe_json as string | null) ?? null);
 
+  const nextSpeechOffsetSec =
+    input.speechOffsetSec !== undefined
+      ? Number(Math.max(0, input.speechOffsetSec).toFixed(3))
+      : Number(row.speech_offset_sec ?? 0);
+  const nextSpeechTrimEndSec =
+    input.speechTrimEndSec !== undefined
+      ? input.speechTrimEndSec === null
+        ? null
+        : Number(Math.max(0, input.speechTrimEndSec).toFixed(3))
+      : row.speech_trim_end_sec === null || row.speech_trim_end_sec === undefined
+        ? null
+        : Number(row.speech_trim_end_sec);
+
   db.transaction(() => {
     db.run(
       `UPDATE shots SET title = ?, scale = ?, camera_move = ?, duration_sec = ?,
-       trim_in_sec = ?, trim_out_sec = ?, visual_prompt = ?,
+       trim_in_sec = ?, trim_out_sec = ?, speech_offset_sec = ?, speech_trim_end_sec = ?, visual_prompt = ?,
        negative_prompt = ?, dialogue = ?, speaker = ?, speaker_asset_id = ?, speaker_status = ?,
        subtitle = ?, source_span_json = ?, key_beat = ?, key_beat_reason = ?, video_plan_mode = ?,
        video_gen_mode = ?, end_frame_media_path = ?, reference_video_path = ?, native_audio_enabled = ?,
@@ -310,6 +323,8 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
       nextDuration,
       nextTrimIn,
       effectiveTrimOut,
+      nextSpeechOffsetSec,
+      nextSpeechTrimEndSec,
       input.visualPrompt ?? String(row.visual_prompt ?? ""),
       input.negativePrompt ?? String(row.negative_prompt ?? ""),
       nextDialogue,

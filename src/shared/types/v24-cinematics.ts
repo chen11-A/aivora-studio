@@ -147,5 +147,6 @@ export {
   type HardwareEncoderId,
   type HardwareEncoderPreference,
   type HardwareEncoderProbeResult,
+  type ShotSplitRestoreSnapshot,
   type V24DesktopApi,
 } from "./v24-ipc";
