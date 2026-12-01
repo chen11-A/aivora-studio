@@ -1,8 +1,11 @@
+import { isVideoMediaPath } from "../../shared/media-selection";
 import type { EpisodePreviewTimeline, PreviewTimelineResult } from "../../shared/preview-timeline";
 import { previewTimelineSnapshotKey } from "../../shared/preview-timeline";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import { buildFinalizedEpisodeTimelinePlan, type FinalizedEpisodeTimelinePlan } from "./episode-timeline-plan";
 import { probeFfmpegStatus } from "./ffmpeg-locator";
+import { resolveConfinedMediaPath } from "./media-protocol";
+import { probeLastIncludedVideoTimeSec } from "./video-selection-frame";
 
 export function serializePreviewTimeline(workspace: ProjectWorkspace, plan: FinalizedEpisodeTimelinePlan): EpisodePreviewTimeline {
   return {
@@ -12,7 +15,7 @@ export function serializePreviewTimeline(workspace: ProjectWorkspace, plan: Fina
     windows: plan.shots.map((p, index) => ({
       shotId: p.shot.id, index, startSec: p.recordStartSec, endSec: p.recordEndSec,
       durationSec: p.renderDurationSec, trimInSec: p.win.trimInSec, trimOutSec: p.win.trimOutSec,
-      playbackRate: p.win.playbackRate, activePlaybackSec: p.win.activePlaybackSec,
+      playbackRate: p.win.playbackRate, activePlaybackSec: p.win.activePlaybackSec, lastIncludedVideoTimeSec: null,
       freezeTailSec: Math.max(p.win.freezeTailSec, p.renderDurationSec - p.win.activePlaybackSec),
       visualTakeId: p.previewTake?.id ?? null, speechTakeId: p.speechTake?.id ?? null,
       speechOffsetSec: p.shot.speechOffsetSec ?? 0, spokenDurationSec: p.spokenDurationSec,
@@ -32,5 +35,14 @@ export async function getEpisodePreviewTimeline(input: {
   const plan = await buildFinalizedEpisodeTimelinePlan({
     workspace: input.workspace, projectDir: input.workspace.dirPath, episodeId: input.episodeId, ffprobePath,
   });
-  return { ok: true, timeline: serializePreviewTimeline(input.workspace, plan) };
+  const timeline = serializePreviewTimeline(input.workspace, plan);
+  for (const [index, shot] of plan.shots.entries()) {
+    if (!isVideoMediaPath(shot.previewTake?.mediaPath)) continue;
+    const filePath = resolveConfinedMediaPath(input.workspace.dirPath, shot.previewTake!.mediaPath);
+    if (!filePath) throw new Error("预览素材路径不可用");
+    timeline.windows[index]!.lastIncludedVideoTimeSec = await probeLastIncludedVideoTimeSec({
+      filePath, ffprobePath, trimInSec: shot.win.trimInSec, trimOutSec: shot.win.trimOutSec,
+    });
+  }
+  return { ok: true, timeline };
 }

@@ -13,8 +13,9 @@ export function TimelinePreviewMedia(props: {
     if (!el) return;
     el.playbackRate = props.segment.playbackRate;
     el.volume = Math.max(0, Math.min(1, props.volume ?? 1));
-    // Seeking exactly to duration can blank some Chromium decoders; hold the last frame.
-    const target = Math.min(position.sourceVideoTimeSec, Number.isFinite(el.duration) ? Math.max(0, el.duration - 1 / 30) : Infinity);
+    // trimOut is exclusive. Use the actual decoded frame PTS supplied by main, even when
+    // the source continues after the selection or uses a variable frame rate.
+    const target = Math.min(position.sourceVideoTimeSec, props.segment.lastIncludedVideoTimeSec ?? props.segment.trimInSec);
     if (el.readyState >= 1 && Math.abs(el.currentTime - target) > (props.playing ? 0.12 : 0.005)) el.currentTime = target;
     if (props.playing && !position.inFreezeTail) void el.play().catch(() => undefined);
     else el.pause();

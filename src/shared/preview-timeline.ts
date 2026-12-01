@@ -12,6 +12,7 @@ export type PreviewTimelineWindow = {
   trimOutSec: number;
   playbackRate: number;
   activePlaybackSec: number;
+  lastIncludedVideoTimeSec: number | null;
   freezeTailSec: number;
   visualTakeId: string | null;
   speechTakeId: string | null;

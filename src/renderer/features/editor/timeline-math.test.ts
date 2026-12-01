@@ -72,7 +72,7 @@ function makeSeg(input: {
     trimOutSec: trimOut,
     playbackRate: rate,
     freezeTailSec: 0,
-    activePlaybackSec: input.durationSec,
+    activePlaybackSec: input.durationSec, lastIncludedVideoTimeSec: trimOut - 1 / 30,
     visualTakeId: null, speechTakeId: null, speechOffsetSec: 0, spokenDurationSec: null,
     outgoingTransition: input.seamTransitionType === "dissolve" || input.seamTransitionType === "dip_to_black"
       ? { type: input.seamTransitionType, durationSec: input.seamTransitionSec ?? 0.4, audioCrossfadeMs: input.seamTransitionType === "dissolve" ? (input.seamTransitionSec ?? 0.4) * 1000 : 80,

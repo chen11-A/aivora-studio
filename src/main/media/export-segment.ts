@@ -295,7 +295,8 @@ export async function renderShotSegment(params: {
       ) + (win.freezeTailSec > 0.05 ? 0.5 : 0);
 
     const normVf = buildNormalizedVideoFilter({ aspectRatio, fps: "30", reframe, padTailSec: padSec });
-    const speedNormVf = rateVideoFilter ? `${rateVideoFilter},${normVf}` : normVf;
+    const selectedVideo = `trim=duration=${win.sourceDurationSec},setpts=PTS-STARTPTS`;
+    const speedNormVf = [selectedVideo, rateVideoFilter, normVf].filter(Boolean).join(",");
     const vf = appendCinematicVideoFilters(speedNormVf, {
       aspectRatio,
       colorGradePreset,
@@ -304,12 +305,12 @@ export async function renderShotSegment(params: {
 
     const inputArgs: string[] = [...BASE_FFMPEG];
     if (win.trimInSec > 0.01) inputArgs.push("-ss", String(win.trimInSec));
-    if (win.freezeTailSec > 0.01 || Math.abs(win.playbackRate - 1) > 0.01) {
-      inputArgs.push("-t", String(win.sourceDurationSec));
-    }
+    // Bound only the selected video/native-audio input. The following independent speech input
+    // retains its full speech-preserving duration; tpad/apad extend the selected content.
+    inputArgs.push("-t", String(win.sourceDurationSec));
     inputArgs.push("-i", visualAbs);
 
-    const clipTempoPrefix = rateAudioFilter ? `${rateAudioFilter},` : "";
+    const clipTempoPrefix = `atrim=duration=${win.sourceDurationSec},asetpts=PTS-STARTPTS,${rateAudioFilter ? `${rateAudioFilter},` : ""}`;
     if (audioContract === "env_plus_tts" && hasClipAudio && speechAbs) {
       pushSpeechInputArgs(inputArgs, speechAbs, speechOffsetSec, speechTrimEndSec);
       baseArgs = [
@@ -321,19 +322,19 @@ export async function renderShotSegment(params: {
       tailArgs = [...AUDIO_ENC, segName];
     } else {
       let audioSourceSpec = "1:a:0";
-      let applyTempo = false;
+      let useNativeAudio = false;
       if (audioContract !== "native_audio" && speechAbs) {
         pushSpeechInputArgs(inputArgs, speechAbs, speechOffsetSec, speechTrimEndSec);
         audioSourceSpec = "1:a:0";
       } else if (audioContract === "native_audio" && hasClipAudio) {
         audioSourceSpec = "0:a:0";
-        applyTempo = Boolean(rateAudioFilter);
+        useNativeAudio = true;
       } else {
         inputArgs.push("-f", "lavfi", "-t", dur, "-i", "anullsrc=r=48000:cl=stereo");
         audioSourceSpec = "1:a:0";
       }
       const fadeOutStart = Math.max(0, Number((durNum - 0.015).toFixed(3)));
-      const antiClickAf = `${applyTempo ? clipTempoPrefix : ""}apad=whole_dur=${durNum},afade=t=in:st=0:d=0.015,afade=t=out:st=${fadeOutStart}:d=0.015`;
+      const antiClickAf = `${useNativeAudio ? clipTempoPrefix : ""}apad=whole_dur=${durNum},afade=t=in:st=0:d=0.015,afade=t=out:st=${fadeOutStart}:d=0.015`;
       baseArgs = [
         ...inputArgs,
         "-map", "0:v:0", "-map", audioSourceSpec,

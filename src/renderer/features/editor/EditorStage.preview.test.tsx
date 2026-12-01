@@ -52,7 +52,7 @@ async function fixture(kind: "second-speech" | "first-speech" | "dissolve") {
       shotId: s.id, index, startSec: index ? kind === "first-speech" ? 7.12 : kind === "dissolve" ? 5.4 : 5 : 0,
       endSec: index ? kind === "dissolve" ? 11.4 : 12.12 : kind === "first-speech" ? 7.12 : duration,
       durationSec: kind !== "dissolve" && index === speechIndex ? 7.12 : duration,
-      trimInSec: 0, trimOutSec: duration, playbackRate: 1, activePlaybackSec: duration,
+      trimInSec: 0, trimOutSec: duration, playbackRate: 1, activePlaybackSec: duration, lastIncludedVideoTimeSec: duration - 1 / 30,
       freezeTailSec: kind !== "dissolve" && index === speechIndex ? 2.12 : 0,
       visualTakeId: s.selectedVideoTakeId, speechTakeId: s.selectedSpeechTakeId, speechOffsetSec: 0, spokenDurationSec: s.selectedSpeechTakeId ? kind === "dissolve" ? 6 : 7 : null,
       outgoingTransition: kind === "dissolve" && !index ? { type: "dissolve", durationSec: 0.6, overlapReductionSec: 0.6, audioCrossfadeMs: 600 } : null,
@@ -83,7 +83,7 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
     expect(timecode()).toContain("00:11.5 / 00:12.1");
     expect(host.querySelector('[data-testid="live-preview-subtitle"]')?.textContent).toBe("快走！");
     expect(host.textContent).toContain("预览镜头2");
-    expect(host.querySelector("video")?.currentTime).toBe(5);
+    expect(host.querySelector("video")?.currentTime).toBeCloseTo(5 - 1 / 30, 6);
     expect(host.querySelector("audio")?.currentTime).toBeCloseTo(6.5, 3);
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "End" })); });
     expect(timecode()).toContain("00:12.1 / 00:12.1");
@@ -145,6 +145,13 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
       if (withSpeech) expect(host.querySelector("audio")!.volume, `TTS ${offsetMs}ms`).toBeCloseTo(gain, 6);
       expect(timecode()).toContain("/ 00:12.0");
     }
+  });
+  it("freezes at the decoded last included PTS rather than the exclusive trim-out", async () => {
+    const data = await fixture("first-speech");
+    Object.assign(data.timeline.windows[0]!, { trimInSec: 0.2, trimOutSec: 0.9, activePlaybackSec: 0.7, lastIncludedVideoTimeSec: 0.3 });
+    vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
+    await mount(data); await seek(6.5);
+    expect(host.querySelector("video")!.currentTime).toBeCloseTo(0.3, 6);
   });
   it("discards a delayed old read and rejects a mismatched persisted snapshot", async () => {
     const old = await fixture("second-speech"); const next = await fixture("dissolve");

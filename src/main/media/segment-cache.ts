@@ -53,7 +53,7 @@ export function computeSegmentCacheKey(input: SegmentCacheKeyInput): string {
   return createHash("sha256")
     .update(
       JSON.stringify({
-        v: 4,
+        v: 5, // Selected source bounds apply before speech padding (invalidate leaking v4 renders).
         src: input.sourceSha256,
         in: Number(input.trimInSec.toFixed(3)),
         out: Number(input.trimOutSec.toFixed(3)),
