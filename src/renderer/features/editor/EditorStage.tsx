@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Frame, Monitor, Pause, Play, RotateCcw, Smartphone } from "lucide-react";
 import { resolveEffectiveEpisodeBgmCues, resolveTimelineBgmCueSpans } from "@shared/bgm-cues";
 import { evaluateEpisodeExportReadiness, isVideoMediaPath, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
+import { previewDipAudioGain } from "@shared/preview-timeline";
 import { planShotSplit } from "@shared/shot-split-math";
 import { resolveEffectiveColorGrade } from "@shared/types/v24-cinematics";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
@@ -120,6 +121,7 @@ export function EditorStage() {
   const incomingTake = workspace?.takes.find((t) => t.id === incomingSegment?.visualTakeId);
   const incomingSrc = resolveSrc(incomingTake?.mediaPath);
   const blend = liveTransition.type === "dissolve" ? liveTransition.blendOpacity : 0;
+  const dipGainFor = (index: number) => previewDipAudioGain(playback.segments, index, playback.playheadSec);
   const speechSegments = playback.segments.filter((seg) =>
     playback.playheadSec >= seg.startSec && playback.playheadSec < seg.endSec && seg.speechTakeId,
   );
@@ -284,7 +286,7 @@ export function EditorStage() {
               {previewSrc && playback.activeSegment ? (
                 <TimelinePreviewMedia key={currentTake?.id} src={previewSrc} isVideo={previewIsVideo}
                   segment={playback.activeSegment} timeSec={playback.playheadSec} playing={playback.playing}
-                  volume={(currentSpeech ? Math.pow(10, -10 / 20) : 1) * (1 - blend)}
+                  volume={(currentSpeech ? Math.pow(10, -10 / 20) : 1) * (1 - blend) * dipGainFor(playback.activeSegment.index)}
                   style={liveCinematic.mediaStyle} alt={currentShot?.title} />
               ) : (
                 <div className="text-[12px] text-[var(--text-muted)]">
@@ -296,7 +298,7 @@ export function EditorStage() {
                 <div data-testid="live-transition-dissolve" className="pointer-events-none absolute inset-0 z-10" style={{ opacity: blend }}>
                   <TimelinePreviewMedia key={incomingTake?.id} src={incomingSrc} isVideo={isVideoMediaPath(incomingTake?.mediaPath)}
                     segment={incomingSegment} timeSec={playback.playheadSec} playing={playback.playing}
-                    volume={(incomingSegment.speechTakeId ? Math.pow(10, -10 / 20) : 1) * blend} />
+                    volume={(incomingSegment.speechTakeId ? Math.pow(10, -10 / 20) : 1) * blend * dipGainFor(incomingSegment.index)} />
                 </div>
               )}
               <EditorLivePreviewOverlay transition={liveTransition} lastTriggeredSfx={lastTriggeredSfx} />
@@ -309,7 +311,7 @@ export function EditorStage() {
           {speechSegments.map((seg) => {
             const take = workspace.takes.find((t) => t.id === seg.speechTakeId);
             const src = resolveSrc(take?.mediaPath);
-            const volume = seg === incomingSegment ? blend : 1 - blend;
+            const volume = (seg === incomingSegment ? blend : 1 - blend) * dipGainFor(seg.index);
             return src ? <TimelinePreviewSpeech key={seg.shot.id} src={src} segment={seg} timeSec={playback.playheadSec} playing={playback.playing} volume={volume} /> : null;
           })}
           {activeBgmSrc && <audio ref={bgmRef} src={activeBgmSrc} loop />}

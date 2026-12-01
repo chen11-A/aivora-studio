@@ -15,6 +15,7 @@ export type PlannedOutgoingTransition = {
   type: "dissolve" | "dip_to_black";
   durationSec: number;
   overlapReductionSec: number;
+  audioCrossfadeMs: number;
 };
 
 export type PlannedEpisodeShot = {
@@ -272,6 +273,7 @@ export async function buildFinalizedEpisodeTimelinePlan(params: {
       type: clamped.type,
       durationSec: vDur,
       overlapReductionSec: reduction,
+      audioCrossfadeMs: clamped.type === "dissolve" ? Math.round(vDur * 1000) : clamped.audioCrossfadeMs,
     };
   }
 

@@ -75,7 +75,7 @@ function makeSeg(input: {
     activePlaybackSec: input.durationSec,
     visualTakeId: null, speechTakeId: null, speechOffsetSec: 0, spokenDurationSec: null,
     outgoingTransition: input.seamTransitionType === "dissolve" || input.seamTransitionType === "dip_to_black"
-      ? { type: input.seamTransitionType, durationSec: input.seamTransitionSec ?? 0.4,
+      ? { type: input.seamTransitionType, durationSec: input.seamTransitionSec ?? 0.4, audioCrossfadeMs: input.seamTransitionType === "dissolve" ? (input.seamTransitionSec ?? 0.4) * 1000 : 80,
           overlapReductionSec: input.seamTransitionType === "dissolve" ? input.seamTransitionSec ?? 0.4 : 0 }
       : null,
   };
@@ -209,7 +209,7 @@ describe("v2.2.0 Phase B — 50-Step Coalescing Undo/Redo Command Stack", () => 
 describe("finalized preview overlap coordinates", () => {
   it("uses the planned overlap and keeps the pixel/time mapping continuous", () => {
     const first = { ...makeSeg({ id: "a", index: 0, startSec: 0, durationSec: 6 }),
-      outgoingTransition: { type: "dissolve" as const, durationSec: 0.6, overlapReductionSec: 0.6 } };
+      outgoingTransition: { type: "dissolve" as const, durationSec: 0.6, overlapReductionSec: 0.6, audioCrossfadeMs: 600 } };
     const second = { ...makeSeg({ id: "b", index: 1, startSec: 5.4, durationSec: 6 }), outgoingTransition: null };
     const segments = [first, second];
     expect(computeLiveTransitionState(segments, 5.7)).toMatchObject({ type: "dissolve", blendOpacity: expect.closeTo(0.5, 3) });

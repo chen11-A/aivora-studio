@@ -55,7 +55,7 @@ async function fixture(kind: "second-speech" | "first-speech" | "dissolve") {
       trimInSec: 0, trimOutSec: duration, playbackRate: 1, activePlaybackSec: duration,
       freezeTailSec: kind !== "dissolve" && index === speechIndex ? 2.12 : 0,
       visualTakeId: s.selectedVideoTakeId, speechTakeId: s.selectedSpeechTakeId, speechOffsetSec: 0, spokenDurationSec: s.selectedSpeechTakeId ? kind === "dissolve" ? 6 : 7 : null,
-      outgoingTransition: kind === "dissolve" && !index ? { type: "dissolve", durationSec: 0.6, overlapReductionSec: 0.6 } : null,
+      outgoingTransition: kind === "dissolve" && !index ? { type: "dissolve", durationSec: 0.6, overlapReductionSec: 0.6, audioCrossfadeMs: 600 } : null,
     })), cues: ep.subtitleCues ?? [],
   };
   return { workspace, timeline };
@@ -93,9 +93,12 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
     vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
     await mount(data); await seek(7.11);
     expect(host.querySelector("video")?.getAttribute("src")).toContain("shot-0.mp4");
+    expect(host.querySelector("video")!.volume).toBeCloseTo(Math.pow(10, -10 / 20), 6);
+    expect(host.querySelector("audio")!.volume).toBe(1);
     await seek(7.12);
     expect(host.querySelector("video")?.getAttribute("src")).toContain("shot-1.mp4");
     expect(host.querySelector("video")?.currentTime).toBe(0);
+    expect(host.querySelector("video")!.volume).toBe(1);
   });
   it("previews both source windows inside the exact dissolve overlap", async () => {
     const data = await fixture("dissolve");
@@ -112,10 +115,36 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
     expect(audio[1]!.currentTime).toBeCloseTo(0.3, 3);
     expect(audio[0]!.volume).toBeCloseTo(0.5, 3);
     expect(audio[1]!.volume).toBeCloseTo(0.5, 3);
+    expect(videos[0]!.volume).toBeCloseTo(Math.pow(10, -10 / 20) * 0.5, 3);
+    expect(videos[1]!.volume).toBeCloseTo(Math.pow(10, -10 / 20) * 0.5, 3);
     await seek(6);
     expect(host.querySelectorAll("video")).toHaveLength(1);
     expect(host.querySelector("video")?.currentTime).toBeCloseTo(0.6, 3);
     expect(timecode()).toContain("/ 00:11.4");
+  });
+  it.each([80, 100].flatMap((audioCrossfadeMs) => [true, false].map((withSpeech) => ({ audioCrossfadeMs, withSpeech }))))(
+    "matches dip gain at both sides: $audioCrossfadeMs ms, TTS=$withSpeech", async ({ audioCrossfadeMs, withSpeech }) => {
+    const data = await fixture("dissolve");
+    data.workspace.shots[0]!.seamTransitionType = "dip_to_black";
+    if (!withSpeech) {
+      data.workspace.shots.forEach((shot) => { shot.selectedSpeechTakeId = null; shot.dialogue = ""; });
+      data.timeline.windows.forEach((window) => { window.speechTakeId = null; window.spokenDurationSec = null; });
+    }
+    data.timeline.totalDurationSec = 12;
+    data.timeline.windows[0]!.outgoingTransition = { type: "dip_to_black", durationSec: 0.6, overlapReductionSec: 0, audioCrossfadeMs };
+    Object.assign(data.timeline.windows[1]!, { startSec: 6, endSec: 12 });
+    data.timeline.snapshotKey = previewTimelineSnapshotKey(data.workspace, data.timeline.episodeId);
+    vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
+    await mount(data);
+    for (const offsetMs of [-120, -90, -60, -40, -20, -10, 0, 10, 20, 40, 60, 90, 120]) {
+      await seek(6 + offsetMs / 1000);
+      const gain = Math.min(1, Math.abs(offsetMs) / audioCrossfadeMs);
+      expect(host.querySelectorAll("video")).toHaveLength(1);
+      expect(host.querySelectorAll("audio")).toHaveLength(withSpeech ? 1 : 0);
+      expect(host.querySelector("video")!.volume, `native ${offsetMs}ms`).toBeCloseTo((withSpeech ? Math.pow(10, -10 / 20) : 1) * gain, 6);
+      if (withSpeech) expect(host.querySelector("audio")!.volume, `TTS ${offsetMs}ms`).toBeCloseTo(gain, 6);
+      expect(timecode()).toContain("/ 00:12.0");
+    }
   });
   it("discards a delayed old read and rejects a mismatched persisted snapshot", async () => {
     const old = await fixture("second-speech"); const next = await fixture("dissolve");

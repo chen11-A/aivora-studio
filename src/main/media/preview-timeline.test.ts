@@ -52,7 +52,7 @@ describe("finalized Editor preview windows", () => {
     expect(b!.startSec).toBeCloseTo(kind === "dissolve" ? 5.4 : 7.12, 3);
     expect(timeline.cues[0]!.startSec).toBe(b!.startSec);
     if (kind === "dissolve") {
-      expect(a!.outgoingTransition).toEqual({ type: "dissolve", durationSec: 0.6, overlapReductionSec: 0.6 });
+      expect(a!.outgoingTransition).toEqual({ type: "dissolve", durationSec: 0.6, overlapReductionSec: 0.6, audioCrossfadeMs: 600 });
       expect(previewSegmentPosition(b!, 6).sourceVideoTimeSec).toBeCloseTo(0.6, 3);
     } else {
       expect(previewSegmentPosition(a!, 6.5)).toMatchObject({ inFreezeTail: true, sourceVideoTimeSec: 5 });
