@@ -345,6 +345,11 @@ async function runAudit() {
         }
         await page.waitForTimeout(220);
 
+        await page.click('[data-testid="btn-storyboard-view-grid"]');
+        await page.waitForTimeout(160);
+        await page.click('[data-testid="btn-storyboard-view-detail"]');
+        await page.waitForTimeout(160);
+
         await page.click('[data-testid="take-card-1"]');
         await page.waitForTimeout(150);
       }
@@ -356,6 +361,34 @@ async function runAudit() {
         if (!previewHeading?.includes("版本 1")) {
           runtimeErrors.push(`[${vp.width}x${vp.height}] Editor did not reflect switched take 版本 1: ${previewHeading}`);
         }
+        // 5c. Editor 4-tab inspector decluttering: persistent readiness strip + all 4 tabs switch cleanly
+        for (const tabId of ["subtitle", "audio", "export", "video"]) {
+          await page.click(`[data-testid="editor-inspector-tab-${tabId}"]`);
+          await page.waitForTimeout(100);
+          const readinessStillVisible = await page.locator('[data-testid="export-readiness-card"]').isVisible();
+          const exportBtnStillVisible = await page.locator('[data-testid="open-export-modal"]').isVisible();
+          if (!readinessStillVisible || !exportBtnStillVisible) {
+            runtimeErrors.push(`Editor persistent readiness header disappeared on tab "${tabId}"`);
+          }
+          if (tabId === "export") {
+            const deliveryPanelCount = await page.locator('[data-testid="editor-inspector-delivery-panel"]').count();
+            if (deliveryPanelCount !== 1) {
+              runtimeErrors.push("Editor delivery tab failed to render editor-inspector-delivery-panel");
+            }
+          }
+        }
+        if ((await page.locator('[data-testid="btn-view-readiness-issues"]').count()) > 0) {
+          await page.click('[data-testid="btn-view-readiness-issues"]');
+          await page.waitForTimeout(100);
+          const jumpedToDelivery = await page.locator('[data-testid="editor-inspector-delivery-panel"]').count();
+          if (jumpedToDelivery !== 1) {
+            runtimeErrors.push("Clicking btn-view-readiness-issues did not switch Editor inspector to 交付 tab");
+          }
+          await page.click('[data-testid="editor-inspector-tab-video"]');
+          await page.waitForTimeout(100);
+        }
+        uxAssertions.push("editor-4tab-inspector-and-persistent-readiness:ok");
+
         // 6a. Space behind open ExportModal must NOT start background playback
         const timeBeforeModalSpace = await page.locator('[data-testid="editor-timecode"]').textContent();
         await page.click('[data-testid="open-export-modal"]');
@@ -457,6 +490,12 @@ async function runAudit() {
         uxAssertions.push("cleanup-confirm-layered-escape-and-focus-restore:ok");
       }
       await checkAndSnap("editor");
+
+      await page.click('[data-testid="stage-tab-delivery"]');
+      await page.waitForSelector('[data-testid="delivery-stage"]');
+      await checkAndSnap("delivery");
+      await page.click('[data-testid="stage-tab-editor"]');
+      await page.waitForSelector('[data-testid="export-readiness-card"]');
 
       await page.click('[data-testid="open-model-center"]');
       await page.waitForSelector('[data-testid="model-center-modal"]');

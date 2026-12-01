@@ -432,7 +432,7 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
             <span className="relative z-[1] block truncate min-w-0 tabular-nums">
               {bgmAsset
                 ? `背景配乐：${bgmAsset.name} · ${bgmVolumeDb} dB（对白段自动压低 8 dB）`
-                : "未选用配乐（可在右侧点「按场自动配乐」或「内置配乐」一键铺设）"}
+                : "未选用配乐（在右侧「声音」页可一键铺设按场配乐或内置配乐）"}
             </span>
           </div>
         )}

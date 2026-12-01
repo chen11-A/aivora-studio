@@ -4,6 +4,7 @@ import { evaluateShotVisualStatus, isAudioMediaPath, isImageMediaPath, isVideoMe
 import { formatFlowPromptForShot } from "@shared/performance-sheet";
 import { evaluateEpisodePreGenQc } from "@shared/pregen-qc";
 import type { ExternalDownloadEvent } from "@shared/types/external-pack";
+import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
@@ -292,42 +293,43 @@ export function StoryboardStage() {
         }}
         onDrop={handleCanvasDrop}
       >
-        <div className="h-10 px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)]">
-            <button
-              type="button"
-              data-testid="btn-storyboard-view-detail"
-              onClick={() => setViewMode("detail")}
-              className={`h-6 px-2 rounded-md text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
-                viewMode === "detail"
-                  ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <Square className="w-3 h-3" />
-              <span>单镜精修</span>
-            </button>
-            <button
-              type="button"
-              data-testid="btn-storyboard-view-grid"
-              onClick={() => setViewMode("grid")}
-              className={`h-6 px-2 rounded-md text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
-                viewMode === "grid"
-                  ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <LayoutGrid className="w-3 h-3" />
-              <span>全集总览</span>
-            </button>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
+        <div className="h-10 px-3 sm:px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 shrink-0">
+          <SlidingSegmentedControl<"detail" | "grid">
+            ariaLabel="分镜视图模式"
+            size="sm"
+            tone="surface"
+            value={viewMode}
+            onChange={setViewMode}
+            options={[
+              {
+                id: "detail",
+                testId: "btn-storyboard-view-detail",
+                content: () => (
+                  <>
+                    <Square className="w-3 h-3" />
+                    <span>单镜精修</span>
+                  </>
+                ),
+              },
+              {
+                id: "grid",
+                testId: "btn-storyboard-view-grid",
+                content: () => (
+                  <>
+                    <LayoutGrid className="w-3 h-3" />
+                    <span>全集总览</span>
+                  </>
+                ),
+              },
+            ]}
+          />
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               data-testid="btn-open-grid-keyframe"
               disabled={!currentShot}
               onClick={() => setGridModalOpen(true)}
-              className="aivora-pressable h-7 px-2.5 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="aivora-pressable h-7 px-2 sm:px-2.5 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 sm:gap-1.5 cursor-pointer disabled:opacity-50"
               title="2×2 / 3×3 宫格首帧提示词与 FFmpeg 无损自动切镜"
             >
               <Grid2x2 className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
@@ -337,7 +339,7 @@ export function StoryboardStage() {
               type="button"
               data-testid="btn-open-skill-templates"
               onClick={() => setSkillModalOpen(true)}
-              className="aivora-pressable h-7 px-2.5 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1.5 cursor-pointer"
+              className="aivora-pressable h-7 px-2 sm:px-2.5 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 sm:gap-1.5 cursor-pointer"
               title="切换内置赛道导演 SKILL.md（现代爽剧/古风仙侠/悬疑/武戏）或导入自定义模板"
             >
               <BookOpen className="w-3.5 h-3.5 text-[var(--accent-amber-text)]" />
@@ -355,21 +357,23 @@ export function StoryboardStage() {
         />
 
         {viewMode === "grid" ? (
-          <StoryboardGridView
-            shots={epShots}
-            takes={workspace.takes}
-            assets={workspace.assets}
-            activeShotId={currentShot?.id ?? null}
-            isPortrait={isPortrait}
-            preGenIssues={preGenReport.issues}
-            resolveSrc={resolveSrc}
-            onPickShot={(shotId) => {
-              selectShot(shotId);
-              setViewMode("detail");
-            }}
-          />
+          <div key="storyboard-grid" className="aivora-panel-swap flex-1 min-h-0 flex flex-col">
+            <StoryboardGridView
+              shots={epShots}
+              takes={workspace.takes}
+              assets={workspace.assets}
+              activeShotId={currentShot?.id ?? null}
+              isPortrait={isPortrait}
+              preGenIssues={preGenReport.issues}
+              resolveSrc={resolveSrc}
+              onPickShot={(shotId) => {
+                selectShot(shotId);
+                setViewMode("detail");
+              }}
+            />
+          </div>
         ) : (
-          <>
+          <div key="storyboard-detail" className="aivora-panel-swap flex-1 min-h-0 flex flex-col">
             <div className="flex-1 min-h-0 p-4 sm:p-5 flex items-center justify-center overflow-hidden">
               {currentShot ? (
                 <div
@@ -438,7 +442,7 @@ export function StoryboardStage() {
               onAddSyntheticTake={(shotId) => void addSyntheticTake(shotId, "image")}
               onSelectTake={(shotId, takeId, kind) => void selectTake(shotId, takeId, kind)}
             />
-          </>
+          </div>
         )}
       </section>
 

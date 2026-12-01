@@ -1,7 +1,7 @@
 # AIVORA Studio v2.0.0 接线总表（`chen11-A/aivora-studio`）
 
 - **基线**：`v1.9.3`（`bf5a45d9c1de898798324fd0b9901e652c215322`），单主线 `main` 小步直推，每笔提交聚焦 1–2 个相邻工单且可独立 `git revert`。
-- **架构边界**：`Electron 36 + TypeScript + node:sqlite + FFmpeg 8.1`，零 Python/C++ 原生业务依赖；所有 `src/**/*.{ts,tsx}` 严格 ≤ 500 行；不引入本地 MCP 端口或外部 CLI 编排器。
+- **架构边界**：`Electron 36 + TypeScript + node:sqlite + FFmpeg 8.1`，零 Python/C++ 原生业务依赖；所有 `src/**/*.{ts,tsx}` 严格 ≤ 500 行；默认离线单机运行（`v2.0.0` 无本地端口；`v2.3.0+` 新增**默认关闭、仅限 `127.0.0.1` 回环且每次启停随机 Bearer 鉴权**的受控只读/非破坏性 MCP 协同服务，绝不暴露凭据或绕过 F16 预算与审片门禁）。
 - **统一派生真相**：`src/shared/studio-truth.ts` 从 SQLite + 本地素材快照派生四维状态（创作审批 / 远端任务 / 素材版本 / 交付资格与报告新鲜度），剪辑与交付共用。
 
 ## 一、工单接线矩阵

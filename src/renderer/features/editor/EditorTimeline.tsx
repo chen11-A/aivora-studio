@@ -177,9 +177,9 @@ export function EditorTimeline(props: {
       className="bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] flex flex-col min-h-0 overflow-hidden select-none"
       data-testid="editor-timeline"
     >
-      <div className="h-8 px-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="truncate">
+      <div className="h-8 px-2 sm:px-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] shrink-0 overflow-x-auto">
+        <div className="flex items-center gap-2 min-w-0 shrink-0 md:shrink">
+          <span className="hidden md:inline truncate">
             四轨时间轴 · 拖手柄调序，左右缘裁切，S 键拆镜
           </span>
           {trimHint && (
@@ -191,7 +191,7 @@ export function EditorTimeline(props: {
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 whitespace-nowrap">
           {onSplitCurrentShot && (
             <button
               type="button"
@@ -199,7 +199,7 @@ export function EditorTimeline(props: {
               disabled={!canSplitCurrentShot}
               onClick={onSplitCurrentShot}
               title="在播放头位置将当前镜头无损拆分为前后两镜 (快捷键 S)"
-              className="h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+              className="aivora-pressable h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
             >
               <Scissors className="w-3 h-3 text-amber-400" />
               <span className="text-[10px]">拆镜</span>
@@ -212,7 +212,7 @@ export function EditorTimeline(props: {
               disabled={activeIndex === null}
               onClick={onDuplicateCurrentShot}
               title="复制当前镜头并插入到下一位"
-              className="h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+              className="aivora-pressable h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
             >
               <Copy className="w-3 h-3 text-sky-400" />
               <span className="text-[10px]">复制</span>
@@ -225,10 +225,10 @@ export function EditorTimeline(props: {
             disabled={undoCount === 0}
             onClick={() => void undo()}
             title="撤销上一步剪辑操作 (Ctrl+Z)"
-            className="h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+            className="aivora-pressable h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
           >
             <Undo2 className="w-3 h-3" />
-            <span className="text-[10px]">撤销</span>
+            <span className="hidden sm:inline text-[10px]">撤销</span>
           </button>
           <button
             type="button"
@@ -236,10 +236,10 @@ export function EditorTimeline(props: {
             disabled={redoCount === 0}
             onClick={() => void redo()}
             title="重做剪辑操作 (Ctrl+Y)"
-            className="h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+            className="aivora-pressable h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
           >
             <Redo2 className="w-3 h-3" />
-            <span className="text-[10px]">重做</span>
+            <span className="hidden sm:inline text-[10px]">重做</span>
           </button>
           <span className="w-px h-3.5 bg-[var(--border-subtle)] mx-0.5" />
           <button
@@ -247,11 +247,11 @@ export function EditorTimeline(props: {
             data-testid="timeline-zoom-out"
             onClick={() => setZoom((z) => Number(Math.max(0.25, z - 0.25).toFixed(2)))}
             title="缩小时间轴"
-            className="h-6 w-6 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
+            className="aivora-pressable h-6 w-6 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
           >
             <ZoomOut className="w-3 h-3" />
           </button>
-          <span data-testid="timeline-zoom-label" className="w-9 text-center text-[10px] tabular-nums text-[var(--text-secondary)]">
+          <span data-testid="timeline-zoom-label" className="hidden sm:inline w-9 text-center text-[10px] tabular-nums text-[var(--text-secondary)]">
             {Math.round(zoom * 100)}%
           </span>
           <button
@@ -259,7 +259,7 @@ export function EditorTimeline(props: {
             data-testid="timeline-zoom-in"
             onClick={() => setZoom((z) => Number(Math.min(3, z + 0.25).toFixed(2)))}
             title="放大时间轴"
-            className="h-6 w-6 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
+            className="aivora-pressable h-6 w-6 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
           >
             <ZoomIn className="w-3 h-3" />
           </button>
@@ -268,12 +268,15 @@ export function EditorTimeline(props: {
             data-testid="timeline-zoom-fit"
             onClick={fitTimelineToView}
             title="自动适配全集视野"
-            className="h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] text-[10px] text-[var(--text-secondary)] inline-flex items-center gap-0.5 cursor-pointer"
+            className="aivora-pressable h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] text-[10px] text-[var(--text-secondary)] inline-flex items-center gap-0.5 cursor-pointer"
           >
             <Maximize2 className="w-2.5 h-2.5" />
             <span>适配</span>
           </button>
-          <span className="tabular-nums pl-1.5 border-l border-[var(--border-subtle)]">总时长：{fmtTime(totalSec)}</span>
+          <span className="tabular-nums pl-1.5 border-l border-[var(--border-subtle)]">
+            <span className="hidden sm:inline">总时长：</span>
+            {fmtTime(totalSec)}
+          </span>
         </div>
       </div>
 

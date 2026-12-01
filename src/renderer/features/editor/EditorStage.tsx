@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, Download, Frame, Monitor, Pause, Play, RotateCcw, Scissors, Smartphone } from "lucide-react";
+import { Frame, Monitor, Pause, Play, RotateCcw, Smartphone } from "lucide-react";
 import { resolveEffectiveEpisodeBgmCues, resolveTimelineBgmCueSpans } from "@shared/bgm-cues";
 import { evaluateEpisodeExportReadiness, isVideoMediaPath, resolveEffectiveSpeechTake, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
 import { planShotSplit } from "@shared/shot-split-math";
@@ -8,19 +8,12 @@ import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedCon
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useStudioStore } from "../../store/useStudioStore";
-import { BgmTrackControls } from "./BgmTrackControls";
 import { EditorClipsBin, type EditorClipBinItem } from "./EditorClipsBin";
+import { EditorInspectorPanel, type EditorInspectorTab } from "./EditorInspectorPanel";
 import { EditorLivePreviewOverlay } from "./EditorLivePreviewOverlay";
 import { computeLiveCinematicPreview, EditorSafeZoneOverlay } from "./EditorSafeZoneOverlay";
 import { EditorTimeline } from "./EditorTimeline";
-import { ShotCinematicControls } from "./ShotCinematicControls";
-import { ShotOverlayControls } from "./ShotOverlayControls";
 import { EditorSubtitlePreviewBar, ShotOverlayPreview } from "./ShotOverlayPreview";
-import { ShotSeamControls } from "./ShotSeamControls";
-import { ShotSubtitleReviewBanner } from "./ShotSubtitleReviewBanner";
-import { ShotSubtitleTimingControls } from "./ShotSubtitleTimingControls";
-import { SoundscapeControls } from "./SoundscapeControls";
-import { SubtitleStylePicker } from "./SubtitleStylePicker";
 import { computeLiveTransitionState } from "./timeline-math";
 import { useBgmPreviewSync } from "./useBgmPreviewSync";
 import { useSeamPreviewAudio } from "./useSeamPreviewAudio";
@@ -38,19 +31,21 @@ export function EditorStage() {
   const workspace = useStudioStore((s) => s.workspace);
   const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
   const updateProjectSettings = useStudioStore((s) => s.updateProjectSettings);
-  const importProjectBgm = useStudioStore((s) => s.importProjectBgm);
-  const clearProjectBgm = useStudioStore((s) => s.clearProjectBgm);
-  const jumpToShot = useStudioStore((s) => s.jumpToShot);
   const editShot = useStudioStore((s) => s.editShot);
-  const setExportModalOpen = useStudioStore((s) => s.setExportModalOpen);
   const showToast = useStudioStore((s) => s.showToast);
 
   const [trimPulseSeq, setTrimPulseSeq] = useState(0);
   const [selectedCueId, setSelectedCueId] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<EditorInspectorTab>("video");
   const [safeZoneVisible, setSafeZoneVisible] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const speechRef = useRef<HTMLAudioElement | null>(null);
   const bgmRef = useRef<HTMLAudioElement | null>(null);
+
+  const handleSelectBgmCue = useCallback((cueId: string | null) => {
+    setSelectedCueId(cueId);
+    if (cueId) setInspectorTab("audio");
+  }, []);
 
   const epShots = useMemo(
     () => (workspace ? workspace.shots.filter((s) => s.episodeId === activeEpisodeId).sort((a, b) => a.orderIndex - b.orderIndex) : []),
@@ -352,129 +347,32 @@ export function EditorStage() {
           </div>
         </section>
 
-        <aside className="bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] flex flex-col min-h-0 overflow-hidden">
-          <div className="h-10 px-4 border-b border-[var(--border-subtle)] flex items-center text-[12px] font-semibold text-[var(--text-primary)] shrink-0">
-            混音、特效、字幕与就绪检查
-          </div>
-          <div className="panel-scroll flex-1 p-3.5 flex flex-col gap-3.5">
-            <div
-              data-testid="export-readiness-card"
-              className={`rounded-xl p-3 border text-[11px] flex flex-col gap-1.5 ${
-                readiness.canFormalExport
-                  ? "bg-[var(--accent-success-soft)] border-[var(--accent-success-border)] text-[var(--accent-success-ink)]"
-                  : "bg-[var(--accent-amber-soft)] border-[var(--accent-amber-border)] text-[var(--accent-amber-ink)]"
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2 font-semibold text-[12px]">
-                <span className="flex items-center gap-1.5 min-w-0">
-                  {readiness.canFormalExport ? <CheckCircle2 className="w-3.5 h-3.5 text-[var(--accent-success-text)] shrink-0" /> : <AlertTriangle className="w-3.5 h-3.5 text-[var(--accent-amber-text)] shrink-0" />}
-                  <span className="truncate">
-                    {readiness.canFormalExport ? "正片就绪，可审片导出" : !readiness.canExport ? "还有镜头缺少画面" : readiness.formalBlockingIssues.some((i) => i.reason === "有对白未配音") ? `可试片，正片缺配音（待修 ${readiness.formalBlockingIssues.length} 项）` : `可试片，正片待完善（${readiness.formalBlockingIssues.length} 项）`}
-                  </span>
-                </span>
-                <button type="button" data-testid="open-export-modal" onClick={() => setExportModalOpen(true)} className="btn-primary h-7 px-2.5 text-[11px] shrink-0">
-                  <Download className="w-3 h-3 shrink-0" />
-                  <span>导出本集</span>
-                </button>
-              </div>
-              <div className="text-[11px] opacity-90 tabular-nums">
-                画面：{readiness.visualReadyCount}/{readiness.totalShots} 镜（视频 {readiness.realVideoCount} · 图 {readiness.realImageCount} · 画板 {readiness.placeholderCount}）
-              </div>
-              <div className="text-[11px] opacity-90 tabular-nums">
-                字幕：{readiness.subtitleCount}/{readiness.totalShots} 镜 · 配音：{readiness.speechCount} 镜
-              </div>
-              {readiness.formalBlockingIssues.length > 0 && (
-                <div className="flex flex-wrap gap-1 pt-1">
-                  {readiness.formalBlockingIssues.slice(0, 6).map((issue, idx) => (
-                    <button key={`${issue.shotId}-${idx}`} type="button" title={issue.suggestion} onClick={() => void jumpToShot(issue.shotId)} className="aivora-pressable px-2 py-0.5 rounded-md bg-[var(--bg-surface)]/85 hover:bg-[var(--bg-surface)] border border-[var(--accent-amber-border)] text-[var(--accent-amber-text)] font-medium cursor-pointer">
-                      去修第 {issue.shotIndex} 镜：{issue.reason}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <ShotSubtitleReviewBanner shot={currentShot} onConfirm={(subtitle) => { if (currentShot) editShot({ shotId: currentShot.id, subtitle, subtitleAlignmentStatus: "aligned" }); }} />
-            {currentShot && currentTrim && (
-              <div data-testid="editor-shot-trim-card" className="rounded-xl p-2.5 bg-[var(--bg-inset)] border border-[var(--border-subtle)] flex flex-col gap-1.5">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-[var(--text-secondary)] flex items-center gap-1.5 font-medium truncate">
-                    <Scissors className="w-3.5 h-3.5 text-[var(--accent-primary-text)] shrink-0" />
-                    <span className="truncate">无损裁切：{currentShot.title}</span>
-                  </span>
-                  {currentTrim.isTrimmed && (
-                    <button type="button" onClick={() => { editShot({ shotId: currentShot.id, trimInSec: 0, trimOutSec: 0 }); setTrimPulseSeq((n) => n + 1); }} className="aivora-pressable text-[10px] text-[var(--accent-primary-text)] hover:underline shrink-0 cursor-pointer">
-                      重置
-                    </button>
-                  )}
-                </div>
-                <div className="grid grid-cols-[1fr_1fr_auto] gap-2 items-center text-[11px]">
-                  <label className="flex items-center gap-1 min-w-0 text-[var(--text-muted)]">
-                    <span className="whitespace-nowrap shrink-0">入点</span>
-                    <input
-                      type="number" min={0} max={59} step={0.5} value={currentTrim.trimInSec}
-                      onChange={(e) => {
-                        const nextIn = Math.max(0, Number(e.target.value) || 0);
-                        const nextOut = currentTrim.trimOutSec > nextIn + 0.5 ? currentTrim.trimOutSec : Number((nextIn + currentTrim.sourceDurationSec).toFixed(2));
-                        editShot({ shotId: currentShot.id, trimInSec: nextIn, trimOutSec: nextOut });
-                      }}
-                      className="w-full min-w-0 h-6 px-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] tabular-nums text-[11px]"
-                    />
-                  </label>
-                  <label className="flex items-center gap-1 min-w-0 text-[var(--text-muted)]">
-                    <span className="whitespace-nowrap shrink-0">出点</span>
-                    <input
-                      type="number" min={0.5} max={60} step={0.5} value={currentTrim.trimOutSec}
-                      onChange={(e) => {
-                        const rawOut = Math.max(currentTrim.trimInSec + 0.5, Number(e.target.value) || 1);
-                        editShot({ shotId: currentShot.id, trimInSec: currentTrim.trimInSec, trimOutSec: rawOut });
-                      }}
-                      className="w-full min-w-0 h-6 px-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] tabular-nums text-[11px]"
-                    />
-                  </label>
-                  <span key={trimPulseSeq} className={`px-1 rounded text-right font-medium tabular-nums text-[11px] text-[var(--accent-primary-text)] whitespace-nowrap ${trimPulseSeq > 0 ? "aivora-value-pulse" : ""}`}>
-                    {currentTrim.effectiveDurationSec}s
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {currentShot && (
-              <ShotCinematicControls
-                projectId={workspace.project.id} episodeId={effectiveEpId}
-                episodeColorGrade={episodeColorGrade} shot={currentShot}
-                onUpdateShot={(patch) => editShot({ shotId: currentShot.id, ...patch })}
-              />
-            )}
-
-            {currentShot && (
-              <ShotSeamControls
-                projectId={workspace.project.id} episodeId={effectiveEpId} shot={currentShot}
-                isLastShot={(playback.activeSegment?.index ?? 0) >= epShots.length - 1}
-                onUpdate={(patch) => editShot({ shotId: currentShot.id, ...patch })}
-              />
-            )}
-
-            <SubtitleStylePicker value={workspace.project.subtitleStyle} onChange={(subtitleStyle) => void updateProjectSettings({ subtitleStyle })} />
-            {currentShot && currentTrim && (
-              <ShotSubtitleTimingControls projectId={workspace.project.id} episodeId={effectiveEpId} shot={currentShot} shotDurationSec={currentTrim.effectiveDurationSec} shotStartSec={playback.activeSegment?.startSec ?? 0} episodeDurationSec={playback.totalSec} playheadSec={playback.playheadSec} hasSpeechTake={Boolean(currentSpeech)} episodeSubtitleCues={activeEpisode?.subtitleCues} onUpdateCues={(dialogueCues) => editShot({ shotId: currentShot.id, dialogueCues, subtitleAlignmentStatus: "aligned" })} onUpdateEpisodeCues={(cues, label) => void handleUpdateEpisodeSubtitleCues(cues, label)} />
-            )}
-
-            {currentShot && <ShotOverlayControls shot={currentShot} onChange={(overlayCard) => editShot({ shotId: currentShot.id, overlayCard })} />}
-
-            <SoundscapeControls projectId={workspace.project.id} episodeId={effectiveEpId} ambiencePreset={activeEpisode?.ambiencePreset ?? "none"} ambienceVolumeDb={activeEpisode?.ambienceVolumeDb ?? -26} currentShot={currentShot} currentOffsetSec={playback.offsetInShotSec} onUpdateShotActionSfx={(shotId, actionSfxCues) => editShot({ shotId, actionSfxCues })} />
-
-            <BgmTrackControls projectId={workspace.project.id} episodeId={effectiveEpId} projectName={workspace.project.name} stylePreset={workspace.project.stylePreset} episodeTitle={activeEpisode?.title ?? "第 1 集"} shotCount={epShots.length} activeShotIndex={playback.activeSegment?.index ?? 0} bgmCues={effectiveBgmCues} selectedCueId={selectedCueId} onSelectCue={setSelectedCueId} bgmAsset={bgmAsset} musicAssets={musicAssets} bgmCandidates={musicAssets.filter((a) => a.id !== workspace.project.bgmAssetId && !effectiveBgmCues.some((c) => c.assetId === a.id))} bgmVolumeDb={workspace.project.bgmVolumeDb} onImportBgm={(fp) => void importProjectBgm(fp)} onClearBgm={() => void clearProjectBgm()} onVolumeChange={(db) => void updateProjectSettings({ bgmVolumeDb: db })} />
-
-            <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] cursor-pointer">
-              <input type="checkbox" checked={workspace.project.loudnessNormalize} onChange={(e) => void updateProjectSettings({ loudnessNormalize: e.target.checked })} className="mt-0.5 accent-[#10b981]" />
-              <div>
-                <div className="text-[12px] font-medium text-[var(--text-primary)]">自动音量均衡（-16 LUFS）</div>
-                <div className="text-[11px] text-[var(--text-muted)]">导出自动校准人声与配乐音量，清晰不破音。</div>
-              </div>
-            </label>
-          </div>
-        </aside>
+        <EditorInspectorPanel
+          workspace={workspace}
+          effectiveEpId={effectiveEpId}
+          activeEpisode={activeEpisode}
+          epShotsCount={epShots.length}
+          activeShotIndex={playback.activeSegment?.index ?? 0}
+          currentShot={currentShot}
+          currentTrim={currentTrim}
+          currentSpeech={currentSpeech}
+          activeSegmentStartSec={playback.activeSegment?.startSec ?? 0}
+          offsetInShotSec={playback.offsetInShotSec}
+          playheadSec={playback.playheadSec}
+          totalSec={playback.totalSec}
+          episodeColorGrade={episodeColorGrade}
+          effectiveBgmCues={effectiveBgmCues}
+          bgmAsset={bgmAsset}
+          musicAssets={musicAssets}
+          selectedCueId={selectedCueId}
+          onSelectCue={setSelectedCueId}
+          trimPulseSeq={trimPulseSeq}
+          onBumpTrimPulse={() => setTrimPulseSeq((n) => n + 1)}
+          readiness={readiness}
+          activeTab={inspectorTab}
+          onTabChange={setInspectorTab}
+          onUpdateEpisodeSubtitleCues={(cues, label) => void handleUpdateEpisodeSubtitleCues(cues, label)}
+        />
       </div>
 
       <EditorTimeline
@@ -483,7 +381,7 @@ export function EditorStage() {
         totalSec={playback.totalSec} playing={playback.playing} seekMotion={playback.seekMotion}
         bgmAsset={bgmAsset} bgmVolumeDb={workspace.project.bgmVolumeDb}
         bgmCues={effectiveBgmCues} episodeSubtitleCues={activeEpisode?.subtitleCues} musicAssets={musicAssets} selectedCueId={selectedCueId}
-        onSelectBgmCue={setSelectedCueId} onSeekTime={playback.seekToTime} onScrubStart={playback.pause}
+        onSelectBgmCue={handleSelectBgmCue} onSeekTime={playback.seekToTime} onScrubStart={playback.pause}
         onTrimShot={(shotId, trimInSec, trimOutSec) => { editShot({ shotId, trimInSec, trimOutSec }); setTrimPulseSeq((n) => n + 1); }}
         onUpdateShotSubtitleCues={(shotId, dialogueCues) => editShot({ shotId, dialogueCues, subtitleAlignmentStatus: "aligned" })}
         onUpdateEpisodeSubtitleCues={(cues) => void handleUpdateEpisodeSubtitleCues(cues)}

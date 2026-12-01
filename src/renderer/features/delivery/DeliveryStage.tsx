@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { isVideoMediaPath, resolvePreviewVisualTake } from "@shared/media-selection";
 import type { DeliveryQueueView, EpisodeContentQcResult } from "@shared/types/delivery";
+import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useDeliveryStore, type DeliveryFilterMode } from "../../store/useDeliveryStore";
 import { useStudioStore } from "../../store/useStudioStore";
@@ -248,21 +249,20 @@ export function DeliveryStage() {
       {/* Main Responsive Workspace: default 1280x800 is 2-pane (Episode List + Preview); drawers expand cleanly */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
         <section className="w-full lg:w-[340px] xl:w-[380px] shrink-0 border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col min-h-0 max-h-[42vh] lg:max-h-none">
-          <div className="px-3 py-2 border-b border-[var(--border-subtle)] flex items-center gap-1.5 shrink-0">
-            {(["all", "issues", "ready"] as DeliveryFilterMode[]).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => patchSession(projectId, { filterMode: mode })}
-                className={`px-2 py-1 rounded-md text-[11px] cursor-pointer ${
-                  session.filterMode === mode
-                    ? "bg-[var(--accent-primary-soft)] text-[var(--accent-primary-text)] font-medium"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {mode === "all" ? "全部" : mode === "issues" ? "有问题" : "可交付"}
-              </button>
-            ))}
+          <div className="px-3 py-2 border-b border-[var(--border-subtle)] flex items-center shrink-0">
+            <SlidingSegmentedControl<DeliveryFilterMode>
+              ariaLabel="分集交付筛选"
+              size="sm"
+              tone="surface"
+              fullWidth
+              value={session.filterMode}
+              onChange={(mode) => patchSession(projectId, { filterMode: mode })}
+              options={[
+                { id: "all", testId: "delivery-filter-all", content: () => <span>全部</span> },
+                { id: "issues", testId: "delivery-filter-issues", content: () => <span>有问题</span> },
+                { id: "ready", testId: "delivery-filter-ready", content: () => <span>可交付</span> },
+              ]}
+            />
           </div>
 
           <div

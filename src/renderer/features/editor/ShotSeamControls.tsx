@@ -82,9 +82,9 @@ export function ShotSeamControls(props: {
       className="rounded-xl p-2.5 bg-[var(--bg-inset)] border border-[var(--border-subtle)] flex flex-col gap-2"
     >
       <div className="flex items-center justify-between gap-2 text-[11px]">
-        <span className="text-[var(--text-secondary)] flex items-center gap-1.5 font-medium truncate">
+        <span className="text-[var(--text-secondary)] flex items-center gap-1.5 font-medium truncate" title="接缝转场、音画错峰与短音效（本镜 → 下镜）">
           <Blend className="w-3.5 h-3.5 text-[var(--accent-primary-text)] shrink-0" />
-          <span className="truncate">接缝转场、音画错峰与短音效（本镜 → 下镜）</span>
+          <span className="truncate">接缝转场与音画错峰</span>
         </span>
         <button
           type="button"
