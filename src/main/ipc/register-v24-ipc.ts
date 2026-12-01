@@ -11,10 +11,10 @@ import {
   type HardwareEncoderProbeResult,
   type ShotSplitRestoreSnapshot,
 } from "../../shared/types/v24-cinematics";
+import { importEpisodeSrtText } from "../media/episode-srt-import";
 import { probeFfmpegStatus } from "../media/ffmpeg-locator";
 import { exportStandardFinishingPack } from "../media/finishing-pack";
 import { probeHardwareEncoders } from "../media/hw-encoder";
-import { parseSrtCues, prepareEpisodeSrtTrack } from "../media/srt-parser";
 import { alignSubtitleTextToSpeechWindows, detectShotLocalSpeechWindows } from "../media/subtitle-align";
 import type { ProjectStore } from "../storage/project-store";
 import {
@@ -249,36 +249,16 @@ export function registerV24CinematicsIpc(deps: {
           return { ok: false, message: "指定的 SRT 文件不存在" };
         }
         const rawText = readFileSync(srtPath, "utf8");
-        const parsedCues = parseSrtCues(rawText);
-        if (parsedCues.length === 0) {
-          return { ok: false, message: "未能从 SRT 文件解析出有效字幕时间段" };
-        }
-        const ws = deps.projects.openProject(input.projectId);
-        const epShots = ws.shots
-          .filter((s) => s.episodeId === input.episodeId)
-          .sort((a, b) => a.orderIndex - b.orderIndex);
-        const prepared = prepareEpisodeSrtTrack({ epShots, srtCues: parsedCues });
-        if (prepared.cues.length === 0) {
+        // Same finalized timeline as formal MP4 + Finishing Pack (speech-extended durations included).
+        const prepared = await importEpisodeSrtText({
+          projects: deps.projects,
+          projectId: input.projectId,
+          episodeId: input.episodeId,
+          rawText,
+        });
+        if (!prepared.ok) {
           return { ok: false, message: prepared.message };
         }
-        const now = new Date().toISOString();
-        deps.projects.withProjectDb(input.projectId, (db) => {
-          db.transaction(() => {
-            db.run(
-              `UPDATE episodes SET subtitle_cues_json = ?, updated_at = ? WHERE id = ?`,
-              JSON.stringify(prepared.cues),
-              now,
-              input.episodeId,
-            );
-            for (const shotId of prepared.coveredShotIds) {
-              db.run(
-                `UPDATE shots SET subtitle_alignment_status = 'aligned', updated_at = ? WHERE id = ?`,
-                now,
-                shotId,
-              );
-            }
-          });
-        });
         return {
           ok: true,
           workspace: deps.projects.openProject(input.projectId),

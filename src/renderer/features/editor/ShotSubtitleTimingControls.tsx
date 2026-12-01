@@ -181,7 +181,7 @@ export function ShotSubtitleTimingControls(props: {
                 type="number"
                 data-testid="episode-srt-start-input"
                 min={0}
-                max={Number(Math.max(0, episodeDurationSec - 0.2).toFixed(1))}
+                max={Number(Math.max(0, Math.max(episodeDurationSec, activeEpCue.endSec) - 0.2).toFixed(1))}
                 step={0.1}
                 value={Number(activeEpCue.startSec.toFixed(1))}
                 onChange={(e) => applyEpisodeBounds(Number(e.target.value) || 0, activeEpCue.endSec)}
