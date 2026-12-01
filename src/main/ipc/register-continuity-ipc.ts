@@ -69,6 +69,7 @@ export function registerContinuityIpcHandlers(deps: ContinuityIpcDeps): void {
           videoAbsPath: videoAbs,
           projectDir: ws.dirPath,
           aspectRatio: ws.project.aspectRatio,
+          seekStartSec: prevWin.trimInSec,
           seekEndSec: prevWin.trimOutSec,
         });
 

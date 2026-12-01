@@ -12,6 +12,6 @@ export async function probeLastIncludedVideoTimeSec(input: {
   const data = JSON.parse(stdout) as { frames?: Array<{ best_effort_timestamp_time?: string }> };
   const times = (data.frames ?? []).map((f) => Number(f.best_effort_timestamp_time))
     .filter((t) => Number.isFinite(t) && t >= input.trimInSec && t < input.trimOutSec);
-  if (!times.length) throw new Error("无法在选定画面范围内解码末帧，预览时间轴未启用");
+  if (!times.length) throw new Error("无法在选定画面范围内解码有效末帧。");
   return Math.max(...times);
 }

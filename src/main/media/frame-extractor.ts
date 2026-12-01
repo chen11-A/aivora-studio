@@ -5,7 +5,8 @@ import path from "node:path";
 import type { AspectRatio } from "../../shared/types/domain";
 import { detectRasterImageMime } from "../providers/model-registry";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
-import { probeFileDurationSec, targetDimensions } from "./motion-filters";
+import { targetDimensions } from "./motion-filters";
+import { probeLastIncludedVideoTimeSec } from "./video-selection-frame";
 
 const ALLOWED_IMG_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const ALLOWED_VID_EXTS = new Set([".mp4", ".webm", ".mov", ".m4v", ".mkv"]);
@@ -19,7 +20,9 @@ export async function extractVideoLastFrame(input: {
   videoAbsPath: string;
   projectDir: string;
   aspectRatio: AspectRatio;
-  /** Optional adopted trim-out timestamp (seconds). When shorter than raw clip EOF, extracts from this cut point instead of raw EOF. */
+  /** Optional adopted trim-in timestamp; defaults to zero. */
+  seekStartSec?: number | null;
+  /** Optional exclusive adopted trim-out timestamp; paired with seekStartSec when provided. */
   seekEndSec?: number | null;
 }): Promise<{ mediaPath: string; mediaSha256: string }> {
   if (!existsSync(input.videoAbsPath)) {
@@ -34,18 +37,26 @@ export async function extractVideoLastFrame(input: {
   const vf = `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1`;
 
   let exactSeekSec: number | null = null;
-  if (typeof input.seekEndSec === "number" && Number.isFinite(input.seekEndSec) && input.seekEndSec > 0.05) {
-    const rawDur = await probeFileDurationSec(input.videoAbsPath, "video");
-    if (rawDur !== null && input.seekEndSec < rawDur - 0.08) {
-      exactSeekSec = Math.max(0, Number((input.seekEndSec - 0.04).toFixed(3)));
+  const startSec = input.seekStartSec ?? 0;
+  if (input.seekEndSec !== undefined && input.seekEndSec !== null) {
+    if (!Number.isFinite(startSec) || startSec < 0 || !Number.isFinite(input.seekEndSec) || input.seekEndSec <= startSec) {
+      throw new Error("上一镜的裁切范围无效，无法抽取尾帧。");
     }
+    if (!ff.ffprobePath) throw new Error("未检测到 FFprobe，无法确认选区内的尾帧。");
+    exactSeekSec = await probeLastIncludedVideoTimeSec({
+      filePath: input.videoAbsPath, ffprobePath: ff.ffprobePath,
+      trimInSec: startSec, trimOutSec: input.seekEndSec,
+    });
   }
 
   try {
     if (exactSeekSec !== null) {
-      // Output-accurate seek (-i before -ss for short seeks, or coarse + fine seek for long clips)
-      const coarse = exactSeekSec > 2.0 ? Number((exactSeekSec - 1.0).toFixed(3)) : 0;
-      const fine = Number((exactSeekSec - coarse).toFixed(3));
+      // Keep the final selection inside [trimIn, trimOut). FFprobe prints PTS to microseconds;
+      // allow that rounding on the lower bound, while the exclusive upper bound stays strict.
+      const coarse = Math.max(0, Math.floor(exactSeekSec - 1));
+      const from = Math.max(startSec, exactSeekSec - 0.000001) - coarse;
+      const until = input.seekEndSec! - coarse;
+      const selectedVf = `select='gte(t,${from})*lt(t,${until})',${vf}`;
       const seekArgs = [
         "-hide_banner",
         "-nostdin",
@@ -53,9 +64,8 @@ export async function extractVideoLastFrame(input: {
         ...(coarse > 0 ? ["-ss", String(coarse)] : []),
         "-i",
         input.videoAbsPath,
-        ...(fine > 0 ? ["-ss", String(fine)] : []),
         "-vf",
-        vf,
+        selectedVf,
         "-frames:v",
         "1",
         tmpPng,
@@ -85,8 +95,8 @@ export async function extractVideoLastFrame(input: {
       );
     }
 
-    if (!existsSync(tmpPng)) {
-      // Fallback for ultra-short clips (< 0.2s) where -sseof may seek before start
+    if (!existsSync(tmpPng) && exactSeekSec === null) {
+      // Fallback for untrimmed ultra-short clips (< 0.2s) where -sseof may seek before start
       await runMediaBinary(
         ff.ffmpegPath,
         [
