@@ -239,7 +239,8 @@ export async function buildFinalizedEpisodeTimelinePlan(params: {
       taggedFreezeIntervals.push({
         shotId: shot.id,
         start: Number((rawStartSec + win.activePlaybackSec).toFixed(3)),
-        end: rawEndSec,
+        // Speech-preserving padding beyond the authored tail is not an intentional freeze.
+        end: Number((rawStartSec + win.effectiveDurationSec).toFixed(3)),
       });
     }
     cues.push(...buildShotSubtitleCues(shot, rawStartSec, rawEndSec));

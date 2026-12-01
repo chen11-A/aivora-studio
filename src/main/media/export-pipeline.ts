@@ -227,7 +227,8 @@ export async function exportEpisodeToMp4(params: {
         taggedFreezeIntervals.push({
           shotId: planned.shot.id,
           start: Number((planned.rawStartSec + planned.win.activePlaybackSec).toFixed(3)),
-          end: planned.rawEndSec,
+          // Only the authored tail is exempt, even if speech extends the rendered segment.
+          end: Number((planned.rawStartSec + planned.win.effectiveDurationSec).toFixed(3)),
         });
       }
       cues.push(...buildShotSubtitleCues(planned.shot, planned.rawStartSec, planned.rawEndSec));
