@@ -13,6 +13,7 @@ export type PreviewTimelineWindow = {
   playbackRate: number;
   activePlaybackSec: number;
   lastIncludedVideoTimeSec: number | null;
+  visualIssue?: { kind: "unavailable" | "decode_failed"; message: string };
   freezeTailSec: number;
   visualTakeId: string | null;
   speechTakeId: string | null;

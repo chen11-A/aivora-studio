@@ -28,5 +28,5 @@ export function useFinalizedPreviewTimeline(workspace: ProjectWorkspace | null, 
     return () => { cancelled = true; };
   }, [projectId, episodeId, key, attempt]);
   // Invalidate synchronously during render; an old request cannot briefly drive a new project/episode.
-  return { retry: () => { setResult(null); setAttempt((n) => n + 1); }, timeline: result?.key === key ? result.timeline ?? null : null, error: result?.key === key ? result.error : undefined };
+  return { retry: () => { if (!result?.timeline) setResult(null); setAttempt((n) => n + 1); }, timeline: result?.key === key ? result.timeline ?? null : null, error: result?.key === key ? result.error : undefined };
 }

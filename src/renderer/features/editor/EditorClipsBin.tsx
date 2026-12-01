@@ -8,6 +8,7 @@ export type EditorClipBinItem = {
   trimInSec: number;
   trimOutSec: number;
   effectiveDurationSec: number;
+  previewIssue?: string;
 };
 
 /**
@@ -33,13 +34,14 @@ export const EditorClipsBin = memo(function EditorClipsBin(props: {
               key={item.shot.id}
               type="button"
               onClick={() => onSelectShot(idx)}
+              title={item.previewIssue}
               className={`aivora-pressable w-full text-left px-2.5 py-2 rounded-lg border cursor-pointer ${
                 active
                   ? "bg-[var(--accent-primary-soft)] border-[var(--accent-primary)] text-[var(--text-primary)] font-medium"
                   : "bg-[var(--bg-inset)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
               }`}
             >
-              <div className="text-[12px] truncate">{item.shot.title}</div>
+              <div className="text-[12px] truncate">{item.shot.title}{item.previewIssue && <span className="ml-1 text-[10px] text-[var(--accent-danger)]">素材异常</span>}</div>
               <div className="text-[10px] text-[var(--text-muted)] flex items-center justify-between mt-0.5 tabular-nums">
                 <span>{item.versionNumber !== null ? `版本 ${item.versionNumber}` : "缺少画面"}</span>
                 <span>

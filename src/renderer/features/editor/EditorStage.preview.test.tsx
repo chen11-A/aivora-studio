@@ -60,6 +60,21 @@ async function fixture(kind: "second-speech" | "first-speech" | "dissolve") {
   };
   return { workspace, timeline };
 }
+async function threeShotFixture() {
+  const data = await fixture("second-speech");
+  const firstTake = data.workspace.takes.find((take) => take.id === data.workspace.shots[0]!.selectedVideoTakeId)!;
+  const third = { ...data.workspace.shots[0]!, id: "third-shot", orderIndex: 3, selectedVideoTakeId: "third-video" };
+  data.workspace.shots.push(third);
+  data.workspace.takes.push({ ...firstTake, id: "third-video", shotId: third.id, mediaPath: "shot-2.mp4" });
+  data.workspace.shots.forEach((shot, index) => Object.assign(shot, { title: `三镜测试${index + 1}`, durationSec: 1, trimInSec: 0, trimOutSec: 1, selectedSpeechTakeId: null, dialogue: "" }));
+  data.timeline.totalDurationSec = 3;
+  data.timeline.windows = data.workspace.shots.map((shot, index) => ({ ...data.timeline.windows[0]!, shotId: shot.id, index,
+    startSec: index, endSec: index + 1, durationSec: 1, trimInSec: 0, trimOutSec: 1, activePlaybackSec: 1, freezeTailSec: 0,
+    lastIncludedVideoTimeSec: 0.966667, visualTakeId: shot.selectedVideoTakeId, speechTakeId: null, spokenDurationSec: null }));
+  data.timeline.cues = [{ startSec: 2.2, endSec: 2.8, text: "健康镜字幕" }];
+  data.timeline.snapshotKey = previewTimelineSnapshotKey(data.workspace, data.timeline.episodeId);
+  return data;
+}
 async function mount(data: Awaited<ReturnType<typeof fixture>>) {
   await act(async () => {
     useStudioStore.setState({ workspace: data.workspace, activeEpisodeId: data.timeline.episodeId, activeStage: "editor" });
@@ -188,6 +203,46 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
     expect(video.currentTime).toBe(target);
     expect(setVideoTime).toHaveBeenCalledTimes(1); // A stable hold must not seek again each frame.
     expect((host.querySelector('[data-testid="editor-play-toggle"]') as HTMLButtonElement).title).toContain("暂停预览");
+  });
+  it.each(["unavailable", "decode_failed"] as const)("keeps three-shot playback and recovery controls for %s media", async (kind) => {
+    const data = await threeShotFixture();
+    const broken = structuredClone(data.timeline);
+    broken.windows[1]!.lastIncludedVideoTimeSec = null;
+    broken.windows[1]!.visualIssue = { kind, message: "素材文件缺失或无法解码。请恢复原文件后重试，或到分镜导入替换视频。" };
+    const read = vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: broken });
+    await mount(data);
+    const play = host.querySelector('[data-testid="editor-play-toggle"]') as HTMLButtonElement;
+    expect(play.disabled).toBe(false); expect(timecode()).toContain("/ 00:03.0");
+    expect(host.querySelector('[data-testid="export-readiness-card"]')!.textContent).toContain("画面 2/3");
+    expect(host.querySelector('[data-testid="export-readiness-card"]')!.textContent).not.toContain("正片已就绪");
+    expect(host.querySelectorAll('[data-testid^="timeline-video-clip-"]')).toHaveLength(3);
+    expect(host.querySelector('[data-testid="preview-media-issues"]')!.textContent).toContain("三镜测试2");
+    expect(host.querySelector('[data-testid="preview-media-issues"]')!.textContent).toContain("恢复原文件");
+    await seek(0.5); expect(host.querySelector("video")!.getAttribute("src")).toContain("shot-0.mp4");
+    await act(async () => { play.click(); }); expect(play.title).toContain("暂停预览");
+    await seek(1.5); expect(host.querySelector("video")).toBeNull(); expect(host.textContent).toContain("素材异常");
+    await act(async () => { play.click(); }); expect(play.title).toContain("暂停预览");
+    await act(async () => { (host.querySelector(`[data-testid="preview-replace-${data.workspace.shots[1]!.id}"]`) as HTMLButtonElement).click(); });
+    expect(useStudioStore.getState().activeStage).toBe("storyboard"); expect(useStudioStore.getState().activeShotId).toBe(data.workspace.shots[1]!.id);
+    await act(async () => { useStudioStore.setState({ activeStage: "editor" }); });
+    await seek(2.5); expect(host.querySelector("video")!.getAttribute("src")).toContain("shot-2.mp4");
+    expect(host.querySelector('[data-testid="live-preview-subtitle"]')?.textContent).toBe("健康镜字幕");
+    let restore!: (value: PreviewTimelineResult) => void;
+    read.mockImplementationOnce(() => new Promise((resolve) => { restore = resolve; }));
+    await act(async () => { (host.querySelector('[data-testid="preview-issue-retry"]') as HTMLButtonElement).click(); });
+    expect(timecode()).toContain("/ 00:03.0"); expect(play.disabled).toBe(false); // Keep the known timeline while retrying the file.
+    await act(async () => { restore({ ok: true, timeline: data.timeline }); });
+    expect(host.querySelector('[data-testid="preview-media-issues"]')).toBeNull();
+    await seek(1.5); expect(host.querySelector("video")!.getAttribute("src")).toContain("shot-1.mp4");
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+  it("replays the baseline whole-request failure as a disabled three-shot preview", async () => {
+    const data = await threeShotFixture();
+    vi.spyOn(client, "getEpisodePreviewTimeline").mockRejectedValue(new Error("预览素材路径不可用"));
+    await mount(data);
+    expect((host.querySelector('[data-testid="editor-play-toggle"]') as HTMLButtonElement).disabled).toBe(true);
+    expect(host.querySelectorAll('[data-testid^="timeline-video-clip-"]')).toHaveLength(0);
+    expect(host.textContent).toContain("预览素材路径不可用");
   });
   it("discards a delayed old read and rejects a mismatched persisted snapshot", async () => {
     const old = await fixture("second-speech"); const next = await fixture("dissolve");

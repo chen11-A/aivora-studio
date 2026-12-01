@@ -55,6 +55,7 @@ export function EditorStage() {
   );
   const previewPlan = useFinalizedPreviewTimeline(workspace, effectiveEpId);
   const playback = useTimelinePlayback(epShots, previewPlan.timeline);
+  const problemSegments = useMemo(() => playback.segments.filter((segment) => segment.visualIssue), [playback.segments]);
   const client = getDesktopClient();
   const resolveSrc = (mediaPath: string | null | undefined) => {
     if (!mediaPath || !workspace) return null;
@@ -68,7 +69,7 @@ export function EditorStage() {
     workspace && currentShot
       ? workspace.takes.find((t) => t.id === playback.activeSegment?.speechTakeId) ?? null
       : null;
-  const previewSrc = resolveSrc(currentTake?.mediaPath);
+  const previewSrc = playback.activeSegment?.visualIssue ? null : resolveSrc(currentTake?.mediaPath);
   const previewIsVideo = isVideoMediaPath(currentTake?.mediaPath);
   const bgmAsset = workspace?.project.bgmAssetId
     ? (workspace.assets.find((a) => a.id === workspace.project.bgmAssetId) ?? null)
@@ -119,7 +120,7 @@ export function EditorStage() {
   const incomingSegment = liveTransition.type === "dissolve"
     ? playback.segments.find((seg) => seg.shot.id === liveTransition.incomingShotId) ?? null : null;
   const incomingTake = workspace?.takes.find((t) => t.id === incomingSegment?.visualTakeId);
-  const incomingSrc = resolveSrc(incomingTake?.mediaPath);
+  const incomingSrc = incomingSegment?.visualIssue ? null : resolveSrc(incomingTake?.mediaPath);
   const blend = liveTransition.type === "dissolve" ? liveTransition.blendOpacity : 0;
   const dipGainFor = (index: number) => previewDipAudioGain(playback.segments, index, playback.playheadSec);
   const speechSegments = playback.segments.filter((seg) =>
@@ -223,20 +224,31 @@ export function EditorStage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const readiness = useMemo(
-    () => (workspace ? evaluateEpisodeExportReadiness(workspace, activeEpisodeId) : null),
-    [workspace, activeEpisodeId],
-  );
+  const readiness = useMemo(() => {
+    if (!workspace) return null;
+    const base = evaluateEpisodeExportReadiness(workspace, activeEpisodeId);
+    if (!problemSegments.length) return base;
+    return { ...base, canExport: false, canFormalExport: false,
+      visualReadyCount: Math.max(0, base.visualReadyCount - problemSegments.length),
+      realVideoCount: Math.max(0, base.realVideoCount - problemSegments.length),
+      blockingReason: "素材异常，请恢复原文件或在分镜中替换后再导出。",
+      formalBlockingIssues: [...base.formalBlockingIssues, ...problemSegments.map((segment) => ({
+        shotId: segment.shot.id, shotIndex: segment.index + 1, shotTitle: segment.shot.title,
+        reason: segment.visualIssue!.message, suggestion: "恢复原文件后重试，或前往分镜导入替换视频。",
+      }))],
+    };
+  }, [workspace, activeEpisodeId, problemSegments]);
   const clipBinItems = useMemo<EditorClipBinItem[]>(() => {
     if (!workspace) return [];
     return epShots.map((shot) => {
       const win = resolveShotTrimWindow(shot);
       return {
         shot, versionNumber: resolvePreviewVisualTake(shot, workspace.takes)?.versionNumber ?? null,
+        previewIssue: playback.segments.find((segment) => segment.shot.id === shot.id)?.visualIssue?.message,
         isTrimmed: win.isTrimmed, trimInSec: win.trimInSec, trimOutSec: win.trimOutSec, effectiveDurationSec: win.effectiveDurationSec,
       };
     });
-  }, [epShots, workspace]);
+  }, [epShots, workspace, playback.segments]);
 
   if (!workspace || !readiness) return null;
   const isPortrait = workspace.project.aspectRatio === "9:16";
@@ -277,6 +289,17 @@ export function EditorStage() {
             </div>
           </div>
 
+          {problemSegments.length > 0 && (
+            <div role="status" data-testid="preview-media-issues" className="shrink-0 max-h-24 overflow-y-auto px-4 py-2 text-[11px] text-[var(--text-secondary)]">
+              {problemSegments.map((segment) => (
+                <div key={segment.shot.id}>
+                  <span>{segment.shot.title}：{segment.visualIssue!.message}</span>
+                  <button type="button" data-testid={`preview-replace-${segment.shot.id}`} className="ml-2 underline" onClick={() => void useStudioStore.getState().jumpToShot(segment.shot.id)}>去分镜替换</button>
+                </div>
+              ))}
+              <button type="button" data-testid="preview-issue-retry" className="underline" onClick={previewPlan.retry}>重试素材</button>
+            </div>
+          )}
           <div className="flex-1 min-h-0 p-4 flex items-center justify-center overflow-hidden">
             <div
               className={`relative rounded-xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-2xl flex items-center justify-center ${
@@ -290,7 +313,7 @@ export function EditorStage() {
                   style={liveCinematic.mediaStyle} alt={currentShot?.title} />
               ) : (
                 <div className="text-[12px] text-[var(--text-muted)]">
-                  {previewPlan.error ?? (previewPlan.timeline ? "当前镜头暂无画面" : "正在同步成片时间轴…")}
+                  {playback.activeSegment?.visualIssue ? `${currentShot?.title}：${playback.activeSegment.visualIssue.message}` : previewPlan.error ?? (previewPlan.timeline ? "当前镜头暂无画面" : "正在同步成片时间轴…")}
                   {previewPlan.error && <button type="button" className="ml-2 underline" onClick={previewPlan.retry}>重试预览</button>}
                 </div>
               )}
