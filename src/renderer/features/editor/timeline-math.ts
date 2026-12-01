@@ -2,7 +2,6 @@ import type { TimelineSegment } from "./useTimelinePlayback";
 
 export const BASE_PX_PER_SEC = 48;
 export const LABEL_OFFSET_PX = 72;
-export const SEGMENT_GAP_PX = 4;
 
 export type SegmentLayout = {
   startX: number;
@@ -23,21 +22,14 @@ export function computeSegmentLayouts(
 ): { layouts: SegmentLayout[]; trackTotalWidth: number; pxPerSec: number } {
   const clampedZoom = Math.max(0.25, Math.min(3, zoom));
   const pxPerSec = BASE_PX_PER_SEC * clampedZoom;
-  const minClipWidth = Math.max(48, Math.round(96 * clampedZoom));
-  let cursorX = 0;
-  const layouts: SegmentLayout[] = segments.map((seg, idx) => {
-    const width = Math.max(minClipWidth, Math.round(seg.durationSec * pxPerSec));
-    const startX = cursorX;
-    cursorX += width + (idx < segments.length - 1 ? SEGMENT_GAP_PX : 0);
-    return {
-      startX,
-      width,
-      startSec: seg.startSec,
-      endSec: seg.endSec,
-      durationSec: seg.durationSec,
-    };
-  });
-  return { layouts, trackTotalWidth: cursorX, pxPerSec };
+  const layouts = segments.map((seg) => ({
+    startX: seg.startSec * pxPerSec,
+    width: seg.durationSec * pxPerSec,
+    startSec: seg.startSec,
+    endSec: seg.endSec,
+    durationSec: seg.durationSec,
+  }));
+  return { layouts, trackTotalWidth: (segments.at(-1)?.endSec ?? 0) * pxPerSec, pxPerSec };
 }
 
 export function computePlayheadX(layouts: ReadonlyArray<SegmentLayout>, playheadSec: number): number {
@@ -67,7 +59,7 @@ export function locateTimeAtX(
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
     const seg = layouts[mid]!;
-    if (localX <= seg.startX + seg.width + SEGMENT_GAP_PX / 2) hi = mid;
+    if (localX < seg.startX + seg.width) hi = mid;
     else lo = mid + 1;
   }
   const seg = layouts[lo]!;
@@ -87,23 +79,17 @@ export function computeLiveTransitionState(
   for (let i = 0; i < segments.length - 1; i += 1) {
     const cur = segments[i]!;
     const next = segments[i + 1]!;
-    const kind = cur.shot.seamTransitionType ?? "cut";
-    if (kind !== "dip_to_black" && kind !== "dissolve") continue;
-    const half = Math.max(0.15, Math.min(0.4, (cur.shot.seamTransitionSec ?? 0.4) / 2));
-    const seam = cur.endSec;
-    const dist = Math.abs(playheadSec - seam);
-    if (dist <= half) {
-      if (kind === "dip_to_black") {
-        const blackOpacity = Number(Math.max(0, Math.min(1, 1 - dist / half)).toFixed(3));
-        return { type: "dip_to_black", blackOpacity };
-      }
-      const progress = Math.max(0, Math.min(1, (playheadSec - (seam - half)) / (half * 2)));
-      return {
-        type: "dissolve",
-        blendOpacity: Number(progress.toFixed(3)),
-        outgoingShotId: cur.shot.id,
-        incomingShotId: next.shot.id,
+    const transition = cur.outgoingTransition;
+    if (!transition) continue;
+    if (transition.type === "dissolve") {
+      if (playheadSec >= next.startSec && playheadSec < cur.endSec) return {
+        type: "dissolve", blendOpacity: (playheadSec - next.startSec) / transition.durationSec,
+        outgoingShotId: cur.shot.id, incomingShotId: next.shot.id,
       };
+    } else {
+      const half = transition.durationSec / 2;
+      const dist = Math.abs(playheadSec - cur.endSec);
+      if (dist <= half) return { type: "dip_to_black", blackOpacity: Math.max(0, 1 - dist / half) };
     }
   }
   return { type: "none" };

@@ -1,51 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { resolveShotTrimWindow } from "@shared/media-selection";
+import { previewSegmentPosition, type EpisodePreviewTimeline, type PreviewSegment } from "@shared/preview-timeline";
 import type { Shot } from "@shared/types/domain";
 
-export type TimelineSegment = {
-  shot: Shot;
-  index: number;
-  startSec: number;
-  endSec: number;
-  trimInSec: number;
-  trimOutSec: number;
-  durationSec: number;
-  playbackRate: number;
-  freezeTailSec: number;
-  activePlaybackSec: number;
-};
+export type TimelineSegment = PreviewSegment;
 
-/**
- * Real playback clock for the Editor timeline.
- * Shares the exact `resolveShotTrimWindow` timebase with Subtitle generation and FFmpeg export.
- */
-export function useTimelinePlayback(shots: Shot[]) {
+/** The clock consumes only windows from the same finalized plan as MP4 export. */
+export function useTimelinePlayback(shots: Shot[], timeline: EpisodePreviewTimeline | null) {
   const segments = useMemo<TimelineSegment[]>(() => {
-    let cursor = 0;
-    return shots.map((shot, index) => {
-      const win = resolveShotTrimWindow(shot);
-      const startSec = cursor;
-      const endSec = Number((cursor + win.effectiveDurationSec).toFixed(2));
-      cursor = endSec;
-      return {
-        shot,
-        index,
-        startSec,
-        endSec,
-        trimInSec: win.trimInSec,
-        trimOutSec: win.trimOutSec,
-        durationSec: win.effectiveDurationSec,
-        playbackRate: win.playbackRate,
-        freezeTailSec: win.freezeTailSec,
-        activePlaybackSec: win.activePlaybackSec,
-      };
+    if (!timeline) return [];
+    const byId = new Map(shots.map((shot) => [shot.id, shot]));
+    return timeline.windows.flatMap(({ shotId, ...win }) => {
+      const shot = byId.get(shotId);
+      return shot ? [{ ...win, shot }] : [];
     });
-  }, [shots]);
-
-  const totalSec = useMemo(
-    () => (segments.length > 0 ? segments[segments.length - 1]!.endSec : 0),
-    [segments],
-  );
+  }, [shots, timeline]);
+  const totalSec = timeline?.totalDurationSec ?? 0;
 
   const [playing, setPlaying] = useState(false);
   const [playheadSec, setPlayheadSec] = useState(0);
@@ -53,8 +22,9 @@ export function useTimelinePlayback(shots: Shot[]) {
   const lastFrameRef = useRef<number | null>(null);
 
   useEffect(() => {
-    setPlayheadSec((prev) => (totalSec <= 0 ? 0 : Math.min(prev, totalSec)));
-  }, [totalSec]);
+    if (timeline) setPlayheadSec((prev) => Math.min(prev, totalSec));
+    else setPlaying(false);
+  }, [timeline, totalSec]);
 
   useEffect(() => {
     if (!playing || totalSec <= 0) {
@@ -97,6 +67,7 @@ export function useTimelinePlayback(shots: Shot[]) {
   }, [segments, playheadSec]);
 
   const seekToTime = (sec: number, motion: "glide" | "instant" = "glide") => {
+    if (!timeline) return;
     const clamped = Math.max(0, Math.min(totalSec, sec));
     setSeekMotion(motion);
     setPlayheadSec(clamped);
@@ -110,6 +81,7 @@ export function useTimelinePlayback(shots: Shot[]) {
   };
 
   const stepBySec = (deltaSec: number) => {
+    if (!timeline) return;
     setPlaying(false);
     setSeekMotion("instant");
     setPlayheadSec((prev) => Number(Math.max(0, Math.min(totalSec, prev + deltaSec)).toFixed(2)));
@@ -136,18 +108,9 @@ export function useTimelinePlayback(shots: Shot[]) {
     setPlayheadSec(0);
   };
 
-  const offsetInShotSec = activeSegment ? Math.max(0, playheadSec - activeSegment.startSec) : 0;
+  const position = activeSegment ? previewSegmentPosition(activeSegment, playheadSec) : { offsetInShotSec: 0, inFreezeTail: false, sourceVideoTimeSec: 0 };
+  const { offsetInShotSec, inFreezeTail, sourceVideoTimeSec } = position;
   const playbackRate = activeSegment?.playbackRate ?? 1;
-  const activePlaybackSec = activeSegment?.activePlaybackSec ?? activeSegment?.durationSec ?? 0;
-  const inFreezeTail = Boolean(
-    activeSegment && activeSegment.freezeTailSec > 0.01 && offsetInShotSec >= activePlaybackSec - 0.02,
-  );
-  const sourceVideoTimeSec = activeSegment
-    ? Math.min(
-        activeSegment.trimOutSec,
-        activeSegment.trimInSec + Math.min(offsetInShotSec, activePlaybackSec) * playbackRate,
-      )
-    : 0;
 
   return {
     segments,

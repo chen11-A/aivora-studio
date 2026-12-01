@@ -1,0 +1,32 @@
+import { useEffect, useState } from "react";
+import { previewTimelineSnapshotKey, type EpisodePreviewTimeline } from "@shared/preview-timeline";
+import type { ProjectWorkspace } from "@shared/types/domain";
+import { getDesktopClient } from "../../lib/desktop-client";
+import { flushPendingSaves } from "../../store/useStudioStore";
+
+export function useFinalizedPreviewTimeline(workspace: ProjectWorkspace | null, episodeId: string) {
+  const key = workspace ? previewTimelineSnapshotKey(workspace, episodeId) : "";
+  const projectId = workspace?.project.id ?? "";
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{ key: string; timeline?: EpisodePreviewTimeline; error?: string } | null>(null);
+  useEffect(() => {
+    if (!projectId || !episodeId) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        if (!await flushPendingSaves()) throw new Error("保存失败，无法同步最终预览时间轴");
+        if (cancelled) return;
+        const res = await getDesktopClient().getEpisodePreviewTimeline({ projectId, episodeId });
+        if (cancelled) return;
+        if (!res.ok) throw new Error(res.message);
+        if (res.timeline.snapshotKey !== key) throw new Error("剪辑仍在保存，请等待保存完成后重试预览");
+        setResult({ key, timeline: res.timeline });
+      } catch (error) {
+        if (!cancelled) setResult({ key, error: error instanceof Error ? error.message : String(error) });
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [projectId, episodeId, key, attempt]);
+  // Invalidate synchronously during render; an old request cannot briefly drive a new project/episode.
+  return { retry: () => { setResult(null); setAttempt((n) => n + 1); }, timeline: result?.key === key ? result.timeline ?? null : null, error: result?.key === key ? result.error : undefined };
+}

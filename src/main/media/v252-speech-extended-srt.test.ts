@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,6 +7,8 @@ import { ProjectStore } from "../storage/project-store";
 import { recordEpisodeReviewSignOff } from "./delivery-journal";
 import { importEpisodeSrtText } from "./episode-srt-import";
 import { buildFinalizedEpisodeTimelinePlan } from "./episode-timeline-plan";
+import { getEpisodePreviewTimeline } from "./preview-timeline";
+import { previewSegmentPosition } from "../../shared/preview-timeline";
 import { exportEpisodeToMp4 } from "./export-pipeline";
 import { BASE_FFMPEG } from "./export-segment";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
@@ -128,6 +130,14 @@ describe("v2.5.2 SRT import shares the finalized (speech-extended) export timeli
     const wsAfter = store.openProject(pid);
     expect(wsAfter.episodes[0]!.subtitleCues!.map((c) => [c.startSec, c.endSec])).toEqual([[8.5, 10.8], [11, 12]]);
 
+    const preview = await getEpisodePreviewTimeline({ workspace: wsAfter, episodeId: epId, ffprobePath: ffprobe });
+    expect(preview.ok).toBe(true);
+    if (!preview.ok) return;
+    expect(preview.timeline.totalDurationSec).toBeCloseTo(12.12, 2);
+    expect(preview.timeline.windows.map((w) => [w.startSec, w.endSec])).toEqual([[0, 5], [5, 12.12]]);
+    expect(preview.timeline.cues.find((c) => 11.5 >= c.startSec && 11.5 < c.endSec)?.text).toBe("快走！");
+    expect(previewSegmentPosition(preview.timeline.windows[1]!, 11.5)).toMatchObject({ offsetInShotSec: 6.5, inFreezeTail: true, sourceVideoTimeSec: 5 });
+
     // Finishing Pack SRT must round-trip 1:1 (0.000s drift).
     const packDir = path.join(root, "finishing-pack");
     const pack = await exportStandardFinishingPack({
@@ -163,5 +173,11 @@ describe("v2.5.2 SRT import shares the finalized (speech-extended) export timeli
     expect(ys["7.5"]).toBeLessThan(80); // before cue 1: clean slate
     expect(ys["10.4"]).toBeGreaterThan(180); // cue 1 still burned after the nominal 10s
     expect(ys["11.5"]).toBeGreaterThan(180); // cue 2 burned, not dropped
+    const artifacts = process.env.AIVORA_PREVIEW_TEST_ARTIFACTS;
+    if (artifacts) {
+      store.closeAll(); mkdirSync(artifacts, { recursive: true });
+      cpSync(root, path.join(artifacts, "second-speech"), { recursive: true });
+      writeFileSync(path.join(artifacts, "second-speech.json"), JSON.stringify({ projectId: pid, episodeId: epId, timeline: preview.timeline, mp4DurationSec: Number(durOut.trim()) }, null, 2));
+    }
   }, 120_000);
 });

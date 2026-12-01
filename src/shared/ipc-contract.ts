@@ -1,3 +1,4 @@
+import type { PreviewTimelineResult } from "./preview-timeline";
 import type {
   Asset,
   AssetKind,
@@ -246,6 +247,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     assetId: string;
   }) => Promise<{ ok: boolean; projectId: string; workspace?: ProjectWorkspace; message: string }>;
   clearProjectBgm: (projectId: string) => Promise<ProjectWorkspace>;
+  getEpisodePreviewTimeline: (input: { projectId: string; episodeId: string }) => Promise<PreviewTimelineResult>;
   checkFfmpegStatus: () => Promise<FfmpegStatus>;
   preflightExportEpisode: (input: {
     projectId: string;
@@ -438,6 +440,7 @@ export const IPC_CHANNELS = {
   APPLY_PROJECT_BGM_CANDIDATE: "aivora:bgm:apply-candidate",
   DELETE_PROJECT_BGM_CANDIDATE: "aivora:bgm:delete-candidate",
   CLEAR_PROJECT_BGM: "aivora:bgm:clear",
+  GET_EPISODE_PREVIEW_TIMELINE: "aivora:media:preview-timeline",
   CHECK_FFMPEG_STATUS: "aivora:media:ffmpeg-status",
   PREFLIGHT_EXPORT_EPISODE: "aivora:media:preflight-export",
   EXPORT_EPISODE_VIDEO: "aivora:media:export-episode",

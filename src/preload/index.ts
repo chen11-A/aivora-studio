@@ -57,6 +57,7 @@ const api: AivoraDesktopApi = {
   deleteProjectBgmCandidate: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.DELETE_PROJECT_BGM_CANDIDATE, input),
   clearProjectBgm: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.CLEAR_PROJECT_BGM, projectId),
+  getEpisodePreviewTimeline: (input) => ipcRenderer.invoke(IPC_CHANNELS.GET_EPISODE_PREVIEW_TIMELINE, input),
   checkFfmpegStatus: () => ipcRenderer.invoke(IPC_CHANNELS.CHECK_FFMPEG_STATUS),
   preflightExportEpisode: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.PREFLIGHT_EXPORT_EPISODE, input),

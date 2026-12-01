@@ -292,6 +292,7 @@ function createBrowserPreviewApi(): AivoraDesktopApi {
       ws.project.bgmAssetId = null;
       return structuredClone(ws);
     },
+    getEpisodePreviewTimeline: async () => ({ ok: false, message: "浏览器演示无法测量本地媒体，请在桌面端预览最终时间轴" }),
     checkFfmpegStatus: async () => ({
       available: true,
       ffmpegPath: "ffmpeg",

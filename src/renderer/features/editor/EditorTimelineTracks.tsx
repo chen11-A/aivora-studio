@@ -186,7 +186,7 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
         <span className="text-[11px] text-[var(--text-secondary)] flex items-center gap-1">
           <Film className="w-3 h-3 text-[var(--accent-primary-text)]" /> 视频
         </span>
-        <div ref={videoLaneRef} className="flex items-center gap-1 h-full">
+        <div ref={videoLaneRef} className="relative h-full">
           {segments.map((seg, idx) => {
             const { shot } = seg;
             const versionNumber = activeVersionByShotId.get(shot.id) ?? null;
@@ -207,7 +207,7 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
                 key={shot.id}
                 data-testid={`timeline-video-clip-${idx}`}
                 title={`${shot.title} · 版本 ${versionNumber ?? "-"} (${seg.trimInSec}s~${seg.trimOutSec}s，拖动手柄调镜序，左右缘拖拉裁切)`}
-                style={{ width: `${layouts[idx]!.width}px` }}
+                style={{ position: "absolute", left: layouts[idx]!.startX, width: `${layouts[idx]!.width}px` }}
                 className={`group relative h-full px-2 rounded-md border text-left flex items-center justify-between gap-1 overflow-hidden text-[11px] shrink-0 transition-colors ${
                   isDropTarget
                     ? "ring-2 ring-cyan-400 border-cyan-400"
@@ -322,7 +322,7 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
         <span className="text-[11px] text-[var(--text-secondary)] flex items-center gap-1">
           <Volume2 className="w-3 h-3 text-[var(--accent-success-text)]" /> 对白
         </span>
-        <div className="flex items-center gap-1 h-full">
+        <div className="relative h-full">
           {segments.map((seg, idx) => {
             const { shot } = seg;
             const hasDialogue = Boolean(shot.dialogue.trim());
@@ -342,7 +342,7 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
               <div
                 key={shot.id}
                 title={label}
-                style={{ width: `${layouts[idx]!.width}px` }}
+                style={{ position: "absolute", left: layouts[idx]!.startX, width: `${layouts[idx]!.width}px` }}
                 className={`relative h-full px-2 rounded-md flex items-center overflow-hidden text-[10px] shrink-0 ${toneClass}`}
               >
                 {speechMediaPath && (
@@ -351,7 +351,7 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
                     mediaPath={speechMediaPath}
                     widthPx={layouts[idx]!.width}
                     heightPx={26}
-                    offsetSec={seg.trimInSec}
+                    offsetSec={seg.speechOffsetSec ?? shot.speechOffsetSec ?? 0}
                     spanSec={seg.durationSec}
                     color="#10b981"
                   />

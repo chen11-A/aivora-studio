@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Frame, Monitor, Pause, Play, RotateCcw, Smartphone } from "lucide-react";
 import { resolveEffectiveEpisodeBgmCues, resolveTimelineBgmCueSpans } from "@shared/bgm-cues";
-import { evaluateEpisodeExportReadiness, isVideoMediaPath, resolveEffectiveSpeechTake, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
+import { evaluateEpisodeExportReadiness, isVideoMediaPath, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
 import { planShotSplit } from "@shared/shot-split-math";
 import { resolveEffectiveColorGrade } from "@shared/types/v24-cinematics";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
@@ -18,6 +18,8 @@ import { computeLiveTransitionState } from "./timeline-math";
 import { useBgmPreviewSync } from "./useBgmPreviewSync";
 import { useSeamPreviewAudio } from "./useSeamPreviewAudio";
 import { useSoundscapePreviewAudio } from "./useSoundscapePreviewAudio";
+import { TimelinePreviewMedia, TimelinePreviewSpeech } from "./TimelinePreviewMedia";
+import { useFinalizedPreviewTimeline } from "./useFinalizedPreviewTimeline";
 import { useTimelinePlayback } from "./useTimelinePlayback";
 
 function fmtTime(sec: number): string {
@@ -38,8 +40,6 @@ export function EditorStage() {
   const [selectedCueId, setSelectedCueId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<EditorInspectorTab>("video");
   const [safeZoneVisible, setSafeZoneVisible] = useState(false);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const speechRef = useRef<HTMLAudioElement | null>(null);
   const bgmRef = useRef<HTMLAudioElement | null>(null);
 
   const handleSelectBgmCue = useCallback((cueId: string | null) => {
@@ -47,11 +47,13 @@ export function EditorStage() {
     if (cueId) setInspectorTab("audio");
   }, []);
 
+  const effectiveEpId = activeEpisodeId ?? workspace?.episodes[0]?.id ?? "";
   const epShots = useMemo(
-    () => (workspace ? workspace.shots.filter((s) => s.episodeId === activeEpisodeId).sort((a, b) => a.orderIndex - b.orderIndex) : []),
-    [workspace, activeEpisodeId],
+    () => (workspace ? workspace.shots.filter((s) => s.episodeId === effectiveEpId).sort((a, b) => a.orderIndex - b.orderIndex) : []),
+    [workspace, effectiveEpId],
   );
-  const playback = useTimelinePlayback(epShots);
+  const previewPlan = useFinalizedPreviewTimeline(workspace, effectiveEpId);
+  const playback = useTimelinePlayback(epShots, previewPlan.timeline);
   const client = getDesktopClient();
   const resolveSrc = (mediaPath: string | null | undefined) => {
     if (!mediaPath || !workspace) return null;
@@ -60,14 +62,13 @@ export function EditorStage() {
 
   const currentShot = playback.activeSegment?.shot ?? null;
   const currentTrim = currentShot ? resolveShotTrimWindow(currentShot) : null;
-  const currentTake = workspace && currentShot ? resolvePreviewVisualTake(currentShot, workspace.takes) : null;
+  const currentTake = workspace && currentShot ? workspace.takes.find((t) => t.id === playback.activeSegment?.visualTakeId) ?? null : null;
   const currentSpeech =
     workspace && currentShot
-      ? resolveEffectiveSpeechTake(currentShot, workspace.takes, workspace.assets).take
+      ? workspace.takes.find((t) => t.id === playback.activeSegment?.speechTakeId) ?? null
       : null;
   const previewSrc = resolveSrc(currentTake?.mediaPath);
   const previewIsVideo = isVideoMediaPath(currentTake?.mediaPath);
-  const speechSrc = resolveSrc(currentSpeech?.mediaPath);
   const bgmAsset = workspace?.project.bgmAssetId
     ? (workspace.assets.find((a) => a.id === workspace.project.bgmAssetId) ?? null)
     : null;
@@ -75,7 +76,6 @@ export function EditorStage() {
     () => (workspace ? workspace.assets.filter((a) => a.kind === "music") : []),
     [workspace],
   );
-  const effectiveEpId = activeEpisodeId ?? workspace?.episodes[0]?.id ?? "";
   const activeEpisode = workspace?.episodes.find((e) => e.id === effectiveEpId);
   const episodeColorGrade = activeEpisode?.colorGradePreset ?? "none";
   const effectiveShotGrade = resolveEffectiveColorGrade(episodeColorGrade, currentShot?.colorGradePreset);
@@ -87,7 +87,9 @@ export function EditorStage() {
     () => resolveTimelineBgmCueSpans({ cues: effectiveBgmCues, windows: playback.segments, assets: musicAssets }),
     [effectiveBgmCues, playback.segments, musicAssets],
   );
-  const hasActiveDialogue = Boolean(currentSpeech || currentShot?.dialogue.trim());
+  const hasActiveDialogue = playback.segments.some((seg) =>
+    playback.playheadSec >= seg.startSec && playback.playheadSec < seg.endSec && (seg.speechTakeId || seg.shot.dialogue.trim()),
+  );
   const { activeBgmSrc } = useBgmPreviewSync({
     bgmRef, projectId: workspace?.project.id ?? "", spans: bgmSpans,
     playheadSec: playback.playheadSec, playing: playback.playing, hasActiveDialogue,
@@ -113,36 +115,14 @@ export function EditorStage() {
       }),
     [effectiveShotGrade, currentShot?.reframe, currentShot?.impactFx, playback.offsetInShotSec, playback.inFreezeTail],
   );
-  const incomingPreview = useMemo(() => {
-    if (liveTransition.type !== "dissolve" || !workspace) return { src: null as string | null, isVideo: false };
-    const nextShot = epShots.find((s) => s.id === liveTransition.incomingShotId);
-    const nextTake = nextShot ? resolvePreviewVisualTake(nextShot, workspace.takes) : null;
-    const mp = nextTake?.mediaPath;
-    return {
-      src: mp ? (mp.startsWith("data:") ? mp : client.mediaUrl(workspace.project.id, mp)) : null,
-      isVideo: isVideoMediaPath(mp),
-    };
-  }, [liveTransition, workspace, epShots, client]);
-
-  useEffect(() => {
-    const el = videoRef.current;
-    if (!el || !previewIsVideo) return;
-    if (Math.abs(el.playbackRate - playback.playbackRate) > 0.01) el.playbackRate = playback.playbackRate;
-    if (Math.abs(el.currentTime - playback.sourceVideoTimeSec) > 0.35) el.currentTime = playback.sourceVideoTimeSec;
-    if (playback.playing && !playback.inFreezeTail) void el.play().catch(() => undefined);
-    else el.pause();
-  }, [playback.playing, playback.inFreezeTail, playback.playbackRate, playback.sourceVideoTimeSec, currentTake?.id, previewIsVideo]);
-
-  useEffect(() => {
-    const el = speechRef.current;
-    if (!el || !speechSrc) return;
-    const targetSec = (currentShot?.speechOffsetSec ?? 0) + playback.offsetInShotSec;
-    const endSec = currentShot?.speechTrimEndSec ?? null;
-    if (endSec !== null && targetSec >= endSec) { el.pause(); return; }
-    if (Math.abs(el.currentTime - targetSec) > 0.35) el.currentTime = targetSec;
-    if (playback.playing) void el.play().catch(() => undefined);
-    else el.pause();
-  }, [playback.playing, playback.offsetInShotSec, currentSpeech?.id, currentShot?.speechOffsetSec, currentShot?.speechTrimEndSec, speechSrc]);
+  const incomingSegment = liveTransition.type === "dissolve"
+    ? playback.segments.find((seg) => seg.shot.id === liveTransition.incomingShotId) ?? null : null;
+  const incomingTake = workspace?.takes.find((t) => t.id === incomingSegment?.visualTakeId);
+  const incomingSrc = resolveSrc(incomingTake?.mediaPath);
+  const blend = liveTransition.type === "dissolve" ? liveTransition.blendOpacity : 0;
+  const speechSegments = playback.segments.filter((seg) =>
+    playback.playheadSec >= seg.startSec && playback.playheadSec < seg.endSec && seg.speechTakeId,
+  );
 
   const markTrimIn = () => {
     if (!currentShot || !currentTrim) return;
@@ -301,21 +281,37 @@ export function EditorStage() {
                 isPortrait ? "h-full max-h-[340px] aspect-[9/16]" : "w-full max-w-[600px] aspect-video"
               }`}
             >
-              {previewSrc && previewIsVideo ? (
-                <video ref={videoRef} key={currentTake?.id} src={previewSrc} playsInline style={liveCinematic.mediaStyle} className="w-full h-full object-contain bg-black aivora-frame-fade" />
-              ) : previewSrc ? (
-                <img key={`${currentShot?.id}-${currentTake?.id}`} src={previewSrc} alt={currentShot?.title ?? "预览"} style={liveCinematic.mediaStyle} className="w-full h-full object-cover aivora-frame-fade" />
+              {previewSrc && playback.activeSegment ? (
+                <TimelinePreviewMedia key={currentTake?.id} src={previewSrc} isVideo={previewIsVideo}
+                  segment={playback.activeSegment} timeSec={playback.playheadSec} playing={playback.playing}
+                  volume={(currentSpeech ? Math.pow(10, -10 / 20) : 1) * (1 - blend)}
+                  style={liveCinematic.mediaStyle} alt={currentShot?.title} />
               ) : (
-                <div className="text-[12px] text-[var(--text-muted)]">当前镜头暂无画面</div>
+                <div className="text-[12px] text-[var(--text-muted)]">
+                  {previewPlan.error ?? (previewPlan.timeline ? "当前镜头暂无画面" : "正在同步成片时间轴…")}
+                  {previewPlan.error && <button type="button" className="ml-2 underline" onClick={previewPlan.retry}>重试预览</button>}
+                </div>
               )}
-              <EditorLivePreviewOverlay transition={liveTransition} incomingPreviewSrc={incomingPreview.src} incomingIsVideo={incomingPreview.isVideo} lastTriggeredSfx={lastTriggeredSfx} />
+              {incomingSrc && incomingSegment && (
+                <div data-testid="live-transition-dissolve" className="pointer-events-none absolute inset-0 z-10" style={{ opacity: blend }}>
+                  <TimelinePreviewMedia key={incomingTake?.id} src={incomingSrc} isVideo={isVideoMediaPath(incomingTake?.mediaPath)}
+                    segment={incomingSegment} timeSec={playback.playheadSec} playing={playback.playing}
+                    volume={(incomingSegment.speechTakeId ? Math.pow(10, -10 / 20) : 1) * blend} />
+                </div>
+              )}
+              <EditorLivePreviewOverlay transition={liveTransition} lastTriggeredSfx={lastTriggeredSfx} />
               <EditorSafeZoneOverlay visible={safeZoneVisible} aspectRatio={workspace.project.aspectRatio} flashOpacity={liveCinematic.flashOpacity} inFreezeTail={playback.inFreezeTail} />
               <ShotOverlayPreview card={currentShot?.overlayCard} offsetInShotSec={playback.offsetInShotSec} lastActionSfx={lastActionSfx} />
-              <EditorSubtitlePreviewBar text={currentShot?.subtitle ?? ""} cues={currentShot?.dialogueCues} episodeCues={activeEpisode?.subtitleCues} playheadSec={playback.playheadSec} style={workspace.project.subtitleStyle} offsetInShotSec={playback.offsetInShotSec} shotDurationSec={currentTrim?.effectiveDurationSec ?? currentShot?.durationSec ?? 3} />
+              <EditorSubtitlePreviewBar text="" episodeCues={previewPlan.timeline?.cues} playheadSec={playback.playheadSec} style={workspace.project.subtitleStyle} offsetInShotSec={playback.offsetInShotSec} shotDurationSec={playback.activeSegment?.durationSec ?? 0} />
             </div>
           </div>
 
-          {speechSrc && <audio ref={speechRef} key={currentSpeech?.id} src={speechSrc} />}
+          {speechSegments.map((seg) => {
+            const take = workspace.takes.find((t) => t.id === seg.speechTakeId);
+            const src = resolveSrc(take?.mediaPath);
+            const volume = seg === incomingSegment ? blend : 1 - blend;
+            return src ? <TimelinePreviewSpeech key={seg.shot.id} src={src} segment={seg} timeSec={playback.playheadSec} playing={playback.playing} volume={volume} /> : null;
+          })}
           {activeBgmSrc && <audio ref={bgmRef} src={activeBgmSrc} loop />}
 
           <div className="h-10 px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-center gap-3 shrink-0">
@@ -323,7 +319,7 @@ export function EditorStage() {
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
             <button
-              type="button" data-testid="editor-play-toggle" onClick={playback.togglePlay}
+              type="button" data-testid="editor-play-toggle" disabled={!previewPlan.timeline} onClick={playback.togglePlay}
               className="aivora-pressable w-7 h-7 rounded-full bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white flex items-center justify-center cursor-pointer shadow-sm"
               title={playback.playing ? "暂停预览 (Space)" : "连续播放成片 (Space)"}
             >

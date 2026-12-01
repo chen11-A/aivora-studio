@@ -284,7 +284,7 @@ export function EditorSubtitleLane(props: {
       <span className="text-[11px] text-[var(--text-secondary)] flex items-center gap-1">
         <Subtitles className="w-3 h-3 text-[var(--accent-amber-text)]" /> 字幕
       </span>
-      <div className="flex items-center gap-1 h-full">
+      <div className="relative h-full">
         {segments.map((seg, idx) => {
           const { shot } = seg;
           const widthPx = layouts[idx]!.width;
@@ -312,7 +312,7 @@ export function EditorSubtitleLane(props: {
             <div
               key={shot.id}
               data-testid={`timeline-subtitle-clip-${idx}`}
-              style={{ width: `${widthPx}px` }}
+              style={{ position: "absolute", left: layouts[idx]!.startX, width: `${widthPx}px` }}
               className="relative h-full rounded-md bg-[var(--bg-inset)]/60 border border-[var(--border-subtle)]/60 overflow-hidden shrink-0"
             >
               {hasText ? (

@@ -8,11 +8,9 @@ import type { LiveTransitionState } from "./timeline-math";
  */
 export function EditorLivePreviewOverlay(props: {
   transition: LiveTransitionState;
-  incomingPreviewSrc: string | null;
-  incomingIsVideo: boolean;
   lastTriggeredSfx: { kind: SeamSfxKind; seq: number } | null;
 }) {
-  const { transition, incomingPreviewSrc, incomingIsVideo, lastTriggeredSfx } = props;
+  const { transition, lastTriggeredSfx } = props;
   const sfxLabel =
     lastTriggeredSfx && lastTriggeredSfx.kind !== "none"
       ? (SEAM_SFX_OPTIONS.find((o) => o.id === lastTriggeredSfx.kind)?.label ?? "")
@@ -26,19 +24,6 @@ export function EditorLivePreviewOverlay(props: {
           className="pointer-events-none absolute inset-0 bg-black z-10"
           style={{ opacity: transition.blackOpacity }}
         />
-      )}
-      {transition.type === "dissolve" && (
-        <div
-          data-testid="live-transition-dissolve"
-          className="pointer-events-none absolute inset-0 z-10 overflow-hidden"
-          style={{ opacity: transition.blendOpacity }}
-        >
-          {incomingPreviewSrc && !incomingIsVideo ? (
-            <img src={incomingPreviewSrc} alt="" className="w-full h-full object-cover" />
-          ) : (
-            <div className="w-full h-full bg-white/12 backdrop-blur-[1px]" />
-          )}
-        </div>
       )}
       {transition.type !== "none" && (
         <div

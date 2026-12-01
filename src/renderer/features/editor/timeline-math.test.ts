@@ -73,14 +73,19 @@ function makeSeg(input: {
     playbackRate: rate,
     freezeTailSec: 0,
     activePlaybackSec: input.durationSec,
+    visualTakeId: null, speechTakeId: null, speechOffsetSec: 0, spokenDurationSec: null,
+    outgoingTransition: input.seamTransitionType === "dissolve" || input.seamTransitionType === "dip_to_black"
+      ? { type: input.seamTransitionType, durationSec: input.seamTransitionSec ?? 0.4,
+          overlapReductionSec: input.seamTransitionType === "dissolve" ? input.seamTransitionSec ?? 0.4 : 0 }
+      : null,
   };
 }
 
 describe("v2.2.0 Phase B — Timeline Zoom, Live Transition, & Drag-Edge Trim Math", () => {
   const segs = [
     makeSeg({ id: "s1", index: 0, startSec: 0, durationSec: 4, seamTransitionType: "dissolve", seamTransitionSec: 0.6 }),
-    makeSeg({ id: "s2", index: 1, startSec: 4, durationSec: 3, seamTransitionType: "dip_to_black", seamTransitionSec: 0.4 }),
-    makeSeg({ id: "s3", index: 2, startSec: 7, durationSec: 3 }),
+    makeSeg({ id: "s2", index: 1, startSec: 3.4, durationSec: 3, seamTransitionType: "dip_to_black", seamTransitionSec: 0.4 }),
+    makeSeg({ id: "s3", index: 2, startSec: 6.4, durationSec: 3 }),
   ];
 
   it("scales segment layouts across 0.25x..3x zoom and keeps playhead <-> pixel roundtrip accurate", () => {
@@ -101,8 +106,8 @@ describe("v2.2.0 Phase B — Timeline Zoom, Live Transition, & Drag-Edge Trim Ma
     // Far from seam -> none
     expect(computeLiveTransitionState(segs, 1.5)).toEqual({ type: "none" });
 
-    // Exactly at s1 -> s2 dissolve seam (4.0s) -> 0.5 blend opacity
-    const dis = computeLiveTransitionState(segs, 4.0);
+    // Halfway through the finalized 3.4–4.0s dissolve -> 0.5 blend opacity
+    const dis = computeLiveTransitionState(segs, 3.7);
     expect(dis.type).toBe("dissolve");
     if (dis.type === "dissolve") {
       expect(dis.blendOpacity).toBeCloseTo(0.5, 2);
@@ -110,8 +115,8 @@ describe("v2.2.0 Phase B — Timeline Zoom, Live Transition, & Drag-Edge Trim Ma
       expect(dis.incomingShotId).toBe("s2");
     }
 
-    // Exactly at s2 -> s3 dip_to_black seam (7.0s) -> peak blackOpacity 1.0
-    const dip = computeLiveTransitionState(segs, 7.0);
+    // At the finalized s2 -> s3 dip-to-black seam -> peak opacity 1.0
+    const dip = computeLiveTransitionState(segs, 6.4);
     expect(dip.type).toBe("dip_to_black");
     if (dip.type === "dip_to_black") {
       expect(dip.blackOpacity).toBeCloseTo(1.0, 2);
@@ -197,5 +202,23 @@ describe("v2.2.0 Phase B — 50-Step Coalescing Undo/Redo Command Stack", () => 
     useEditHistoryStore.getState().clear();
     expect(useEditHistoryStore.getState().undoStack).toHaveLength(0);
     expect(useEditHistoryStore.getState().redoStack).toHaveLength(0);
+  });
+});
+
+
+describe("finalized preview overlap coordinates", () => {
+  it("uses the planned overlap and keeps the pixel/time mapping continuous", () => {
+    const first = { ...makeSeg({ id: "a", index: 0, startSec: 0, durationSec: 6 }),
+      outgoingTransition: { type: "dissolve" as const, durationSec: 0.6, overlapReductionSec: 0.6 } };
+    const second = { ...makeSeg({ id: "b", index: 1, startSec: 5.4, durationSec: 6 }), outgoingTransition: null };
+    const segments = [first, second];
+    expect(computeLiveTransitionState(segments, 5.7)).toMatchObject({ type: "dissolve", blendOpacity: expect.closeTo(0.5, 3) });
+    expect(computeLiveTransitionState(segments, 6)).toEqual({ type: "none" });
+    for (const zoom of [0.25, 1, 3]) {
+      const { layouts } = computeSegmentLayouts(segments, zoom);
+      for (const time of [0, 5.4, 5.7, 6, 8, 11.4]) {
+        expect(locateTimeAtX(layouts, computePlayheadX(layouts, time), 11.4)).toBeCloseTo(time, 2);
+      }
+    }
   });
 });

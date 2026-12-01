@@ -1,0 +1,137 @@
+// @vitest-environment happy-dom
+import * as React from "react";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { previewTimelineSnapshotKey, type EpisodePreviewTimeline, type PreviewTimelineResult } from "@shared/preview-timeline";
+import { getDesktopClient } from "../../lib/desktop-client";
+import { useStudioStore } from "../../store/useStudioStore";
+import { EditorStage } from "./EditorStage";
+
+// DOM automation uses the real EditorStage event handlers and clock. It does not decode media.
+let root: Root;
+let host: HTMLDivElement;
+const client = getDesktopClient();
+beforeEach(() => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  HTMLElement.prototype.setPointerCapture = vi.fn();
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockReturnValue(4);
+  vi.spyOn(HTMLMediaElement.prototype, "duration", "get").mockReturnValue(6);
+  vi.spyOn(client, "getAudioWaveformPeaks").mockResolvedValue({ ok: false, peaks: [], durationSec: 0, message: "DOM test" });
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals();
+});
+
+async function fixture(kind: "second-speech" | "first-speech" | "dissolve") {
+  const workspace = await client.openDemoProject();
+  const ep = workspace.episodes[0]!;
+  workspace.shots = workspace.shots.filter((s) => s.episodeId === ep.id).slice(0, 2);
+  workspace.project.bgmAssetId = null; ep.bgmCues = [];
+  const speechIndex = kind === "first-speech" ? 0 : 1;
+  const duration = kind === "dissolve" ? 6 : 5;
+  workspace.shots.forEach((s, i) => {
+    Object.assign(s, { title: `预览镜头${i + 1}`, durationSec: duration, trimInSec: 0, trimOutSec: duration, playbackRate: 1, freezeTailSec: 0, dialogue: "", subtitle: "", dialogueCues: [], selectedSpeechTakeId: null });
+    const visual = workspace.takes.find((t) => t.shotId === s.id)!;
+    visual.kind = "video"; visual.mediaPath = `shot-${i}.mp4`;
+    s.selectedVideoTakeId = visual.id;
+    if (kind === "dissolve" || i === speechIndex) {
+      const speech = { ...visual, id: `speech-${i}`, kind: "speech" as const, mediaPath: `speech-${i}.wav`, durationSec: kind === "dissolve" ? 6 : 7 };
+      workspace.takes.push(speech); s.selectedSpeechTakeId = speech.id; s.dialogue = "测试配音";
+    }
+  });
+  ep.subtitleCues = kind === "second-speech" ? [{ id: "late", startSec: 11, endSec: 12, text: "快走！" }] : [];
+  const timeline: EpisodePreviewTimeline = {
+    projectId: workspace.project.id, episodeId: ep.id,
+    snapshotKey: previewTimelineSnapshotKey(workspace, ep.id), totalDurationSec: kind === "dissolve" ? 11.4 : 12.12,
+    windows: workspace.shots.map((s, index) => ({
+      shotId: s.id, index, startSec: index ? kind === "first-speech" ? 7.12 : kind === "dissolve" ? 5.4 : 5 : 0,
+      endSec: index ? kind === "dissolve" ? 11.4 : 12.12 : kind === "first-speech" ? 7.12 : duration,
+      durationSec: kind !== "dissolve" && index === speechIndex ? 7.12 : duration,
+      trimInSec: 0, trimOutSec: duration, playbackRate: 1, activePlaybackSec: duration,
+      freezeTailSec: kind !== "dissolve" && index === speechIndex ? 2.12 : 0,
+      visualTakeId: s.selectedVideoTakeId, speechTakeId: s.selectedSpeechTakeId, speechOffsetSec: 0, spokenDurationSec: s.selectedSpeechTakeId ? kind === "dissolve" ? 6 : 7 : null,
+      outgoingTransition: kind === "dissolve" && !index ? { type: "dissolve", durationSec: 0.6, overlapReductionSec: 0.6 } : null,
+    })), cues: ep.subtitleCues ?? [],
+  };
+  return { workspace, timeline };
+}
+async function mount(data: Awaited<ReturnType<typeof fixture>>) {
+  await act(async () => {
+    useStudioStore.setState({ workspace: data.workspace, activeEpisodeId: data.timeline.episodeId, activeStage: "editor" });
+    root.render(React.createElement(EditorStage));
+  });
+}
+async function seek(timeSec: number) {
+  const area = host.querySelector('[data-testid="timeline-playhead"]')!.parentElement!;
+  await act(async () => {
+    area.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, pointerType: "mouse", clientX: 72 + timeSec * 48, button: 0 }));
+    area.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, pointerType: "mouse" }));
+  });
+}
+const timecode = () => host.querySelector('[data-testid="editor-timecode"]')!.textContent;
+
+describe("EditorStage finalized preview entry point (DOM automation)", () => {
+  it("seeks the real timeline control to 11.5s and displays the late subtitle", async () => {
+    const data = await fixture("second-speech");
+    vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
+    await mount(data); await seek(11.5);
+    expect(timecode()).toContain("00:11.5 / 00:12.1");
+    expect(host.querySelector('[data-testid="live-preview-subtitle"]')?.textContent).toBe("快走！");
+    expect(host.textContent).toContain("预览镜头2");
+    expect(host.querySelector("video")?.currentTime).toBe(5);
+    expect(host.querySelector("audio")?.currentTime).toBeCloseTo(6.5, 3);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "End" })); });
+    expect(timecode()).toContain("00:12.1 / 00:12.1");
+  });
+  it("moves the downstream cut to 7.12s when the first speech extends", async () => {
+    const data = await fixture("first-speech");
+    vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
+    await mount(data); await seek(7.11);
+    expect(host.querySelector("video")?.getAttribute("src")).toContain("shot-0.mp4");
+    await seek(7.12);
+    expect(host.querySelector("video")?.getAttribute("src")).toContain("shot-1.mp4");
+    expect(host.querySelector("video")?.currentTime).toBe(0);
+  });
+  it("previews both source windows inside the exact dissolve overlap", async () => {
+    const data = await fixture("dissolve");
+    vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
+    await mount(data); await seek(5.7);
+    const videos = host.querySelectorAll("video");
+    expect(videos).toHaveLength(2);
+    expect(videos[0]!.currentTime).toBeCloseTo(5.7, 3);
+    expect(videos[1]!.currentTime).toBeCloseTo(0.3, 3);
+    expect(Number(videos[1]!.parentElement!.style.opacity)).toBeCloseTo(0.5, 3);
+    const audio = host.querySelectorAll("audio");
+    expect(audio).toHaveLength(2);
+    expect(audio[0]!.currentTime).toBeCloseTo(5.7, 3);
+    expect(audio[1]!.currentTime).toBeCloseTo(0.3, 3);
+    expect(audio[0]!.volume).toBeCloseTo(0.5, 3);
+    expect(audio[1]!.volume).toBeCloseTo(0.5, 3);
+    await seek(6);
+    expect(host.querySelectorAll("video")).toHaveLength(1);
+    expect(host.querySelector("video")?.currentTime).toBeCloseTo(0.6, 3);
+    expect(timecode()).toContain("/ 00:11.4");
+  });
+  it("discards a delayed old read and rejects a mismatched persisted snapshot", async () => {
+    const old = await fixture("second-speech"); const next = await fixture("dissolve");
+    let release!: (value: PreviewTimelineResult) => void;
+    const read = vi.spyOn(client, "getEpisodePreviewTimeline")
+      .mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }))
+      .mockResolvedValue({ ok: true, timeline: next.timeline });
+    await mount(old);
+    expect((host.querySelector('[data-testid="editor-play-toggle"]') as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { useStudioStore.setState({ workspace: next.workspace }); });
+    expect(timecode()).toContain("/ 00:11.4");
+    await act(async () => { release({ ok: true, timeline: old.timeline }); });
+    expect(timecode()).toContain("/ 00:11.4");
+    read.mockResolvedValue({ ok: true, timeline: old.timeline });
+    await act(async () => { useStudioStore.setState({ workspace: { ...next.workspace, project: { ...next.workspace.project, updatedAt: "changed" } } }); });
+    expect(host.textContent).toContain("剪辑仍在保存");
+    expect((host.querySelector('[data-testid="editor-play-toggle"]') as HTMLButtonElement).disabled).toBe(true);
+  });
+});

@@ -1,0 +1,43 @@
+import { useEffect, useRef, type CSSProperties } from "react";
+import { previewSegmentPosition } from "@shared/preview-timeline";
+import type { TimelineSegment } from "./useTimelinePlayback";
+
+export function TimelinePreviewMedia(props: {
+  src: string; isVideo: boolean; segment: TimelineSegment; timeSec: number;
+  playing: boolean; volume?: number; style?: CSSProperties; alt?: string;
+}) {
+  const ref = useRef<HTMLVideoElement | null>(null);
+  const position = previewSegmentPosition(props.segment, props.timeSec);
+  const sync = () => {
+    const el = ref.current;
+    if (!el) return;
+    el.playbackRate = props.segment.playbackRate;
+    el.volume = Math.max(0, Math.min(1, props.volume ?? 1));
+    // Seeking exactly to duration can blank some Chromium decoders; hold the last frame.
+    const target = Math.min(position.sourceVideoTimeSec, Number.isFinite(el.duration) ? Math.max(0, el.duration - 1 / 30) : Infinity);
+    if (el.readyState >= 1 && Math.abs(el.currentTime - target) > (props.playing ? 0.12 : 0.005)) el.currentTime = target;
+    if (props.playing && !position.inFreezeTail) void el.play().catch(() => undefined);
+    else el.pause();
+  };
+  useEffect(sync, [props.src, props.playing, props.segment, props.timeSec, props.volume]);
+  return props.isVideo
+    ? <video ref={ref} src={props.src} playsInline onLoadedMetadata={sync} onLoadedData={sync} style={props.style} className="w-full h-full object-contain bg-black" />
+    : <img src={props.src} alt={props.alt ?? ""} style={props.style} className="w-full h-full object-cover" />;
+}
+
+export function TimelinePreviewSpeech(props: { src: string; segment: TimelineSegment; timeSec: number; playing: boolean; volume: number }) {
+  const ref = useRef<HTMLAudioElement | null>(null);
+  const sync = () => {
+    const el = ref.current;
+    if (!el) return;
+    const local = Math.max(0, props.timeSec - props.segment.startSec);
+    const target = (props.segment.speechOffsetSec ?? 0) + local;
+    const ended = props.segment.spokenDurationSec != null && local >= props.segment.spokenDurationSec;
+    el.volume = Math.max(0, Math.min(1, props.volume));
+    if (el.readyState >= 1 && !ended && Math.abs(el.currentTime - target) > (props.playing ? 0.12 : 0.005)) el.currentTime = target;
+    if (props.playing && !ended) void el.play().catch(() => undefined);
+    else el.pause();
+  };
+  useEffect(sync, [props.src, props.playing, props.segment, props.timeSec, props.volume]);
+  return <audio ref={ref} src={props.src} onLoadedMetadata={sync} />;
+}

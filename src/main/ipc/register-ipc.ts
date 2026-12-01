@@ -23,6 +23,7 @@ import type { BatchJobScheduler } from "../jobs/batch-scheduler";
 import type { GenerationJobQueue } from "../jobs/job-queue";
 import type { ExportWriteGuard } from "../media/export-guard";
 import { exportEpisodeToMp4 } from "../media/export-pipeline";
+import { getEpisodePreviewTimeline } from "../media/preview-timeline";
 import { preflightEpisodeExport } from "../media/export-preflight";
 import { probeFfmpegStatus } from "../media/ffmpeg-locator";
 import { probeFileDurationSec } from "../media/motion-filters";
@@ -34,7 +35,6 @@ import { registerBudgetIpcHandlers } from "./register-budget-ipc";
 import { registerContinuityIpcHandlers } from "./register-continuity-ipc";
 import { registerDeliveryIpcHandlers } from "./register-delivery-ipc";
 import { registerExternalAndModelExtraIpc } from "./register-external-ipc";
-
 export function registerIpcHandlers(deps: {
   getWindow: () => BrowserWindow | null;
   projects: ProjectStore;
@@ -47,14 +47,12 @@ export function registerIpcHandlers(deps: {
   appVersion: string;
 }): void {
   const allowedRevealPaths = new Set<string>();
-
   const assertAuthorized = (event: IpcMainInvokeEvent) => {
     const win = deps.getWindow();
     if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) {
       throw new Error("未授权的 IPC 调用来源");
     }
   };
-
   const handle = <Args extends unknown[], Result>(
     channel: string,
     fn: (...args: Args) => Result | Promise<Result>,
@@ -64,7 +62,9 @@ export function registerIpcHandlers(deps: {
       return fn(...(args as Args));
     });
   };
-
+  handle(IPC_CHANNELS.GET_EPISODE_PREVIEW_TIMELINE, (input: { projectId: string; episodeId: string }) =>
+    getEpisodePreviewTimeline({ workspace: deps.projects.openProject(input.projectId), episodeId: input.episodeId }),
+  );
   handle(IPC_CHANNELS.LIST_PROJECTS, () => deps.projects.listProjects());
   handle(IPC_CHANNELS.CREATE_PROJECT, (input: CreateProjectInput) =>
     deps.projects.createProject(input),
