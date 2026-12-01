@@ -153,6 +153,42 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
     await mount(data); await seek(6.5);
     expect(host.querySelector("video")!.currentTime).toBeCloseTo(0.3, 6);
   });
+  it.each([{ direction: "ahead", mediaTime: 5.020 }, { direction: "behind", mediaTime: 4.900 }])(
+    "continuous Play enters hold exactly when media is slightly $direction", async ({ mediaTime }) => {
+    const frames = new Map<number, FrameRequestCallback>(); let frameId = 0;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.set(++frameId, callback); return frameId; });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames.delete(id); });
+    const advance = async (now: number) => {
+      const entry = frames.entries().next().value;
+      expect(entry).toBeDefined();
+      const [id, callback] = entry!; frames.delete(id);
+      await act(async () => { callback(now); });
+    };
+    const data = await fixture("second-speech");
+    vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
+    await mount(data); await seek(9.99);
+    const video = host.querySelector("video")!; const speech = host.querySelector("audio")!;
+    const target = data.timeline.windows[1]!.lastIncludedVideoTimeSec!;
+    let currentTime = mediaTime;
+    const setVideoTime = vi.fn((value: number) => { currentTime = value; });
+    Object.defineProperty(video, "currentTime", { configurable: true, get: () => currentTime, set: setVideoTime });
+    await act(async () => { (host.querySelector('[data-testid="editor-play-toggle"]') as HTMLButtonElement).click(); });
+    await advance(1000);
+    expect(currentTime).toBe(mediaTime); // Playback drift is still within the ordinary 120ms tolerance.
+    setVideoTime.mockClear();
+    vi.mocked(HTMLMediaElement.prototype.play).mockClear();
+    vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
+    await advance(1020); // The actual clock crosses local 5s into the speech-extended hold.
+    expect(video.currentTime).toBe(target);
+    expect(setVideoTime).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(HTMLMediaElement.prototype.pause).mock.contexts).toContain(video);
+    expect(vi.mocked(HTMLMediaElement.prototype.pause).mock.contexts).not.toContain(speech);
+    expect(vi.mocked(HTMLMediaElement.prototype.play).mock.contexts).toContain(speech);
+    for (const now of [1040, 1060, 1080]) await advance(now);
+    expect(video.currentTime).toBe(target);
+    expect(setVideoTime).toHaveBeenCalledTimes(1); // A stable hold must not seek again each frame.
+    expect((host.querySelector('[data-testid="editor-play-toggle"]') as HTMLButtonElement).title).toContain("暂停预览");
+  });
   it("discards a delayed old read and rejects a mismatched persisted snapshot", async () => {
     const old = await fixture("second-speech"); const next = await fixture("dissolve");
     let release!: (value: PreviewTimelineResult) => void;

@@ -7,6 +7,7 @@ export function TimelinePreviewMedia(props: {
   playing: boolean; volume?: number; style?: CSSProperties; alt?: string;
 }) {
   const ref = useRef<HTMLVideoElement | null>(null);
+  const heldFrameRef = useRef<{ src: string; target: number } | null>(null);
   const position = previewSegmentPosition(props.segment, props.timeSec);
   const sync = () => {
     const el = ref.current;
@@ -16,7 +17,14 @@ export function TimelinePreviewMedia(props: {
     // trimOut is exclusive. Use the actual decoded frame PTS supplied by main, even when
     // the source continues after the selection or uses a variable frame rate.
     const target = Math.min(position.sourceVideoTimeSec, props.segment.lastIncludedVideoTimeSec ?? props.segment.trimInSec);
-    if (el.readyState >= 1 && Math.abs(el.currentTime - target) > (props.playing ? 0.12 : 0.005)) el.currentTime = target;
+    const enteringHold = position.inFreezeTail &&
+      (heldFrameRef.current?.src !== props.src || heldFrameRef.current.target !== target);
+    if (!position.inFreezeTail) heldFrameRef.current = null;
+    const tolerance = props.playing && !position.inFreezeTail ? 0.12 : 0.005;
+    if (el.readyState >= 1) {
+      if (enteringHold || Math.abs(el.currentTime - target) > tolerance) el.currentTime = target;
+      if (enteringHold) heldFrameRef.current = { src: props.src, target };
+    }
     if (props.playing && !position.inFreezeTail) void el.play().catch(() => undefined);
     else el.pause();
   };
