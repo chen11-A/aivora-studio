@@ -29,6 +29,7 @@ vi.mock("electron", () => ({
 }));
 
 const tempDirs: string[] = [];
+const closers: Array<() => void> = [];
 
 const mockVault = createSecretVault({
   isEncryptionAvailable: () => true,
@@ -39,6 +40,7 @@ const mockVault = createSecretVault({
 
 afterEach(() => {
   ipcHandlers.clear();
+  while (closers.length > 0) closers.pop()!();
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
@@ -47,6 +49,10 @@ function createTempStore() {
   tempDirs.push(base);
   const projects = new ProjectStore(path.join(base, "projects"));
   const globalConfig = new GlobalConfigStore(path.join(base, "global"), mockVault);
+  closers.push(() => {
+    projects.closeAll();
+    globalConfig.close();
+  });
   const oauth = new OAuthManager(globalConfig, async () => undefined);
   const director = new DirectorService(projects, globalConfig, oauth);
   return { base, projects, director };
