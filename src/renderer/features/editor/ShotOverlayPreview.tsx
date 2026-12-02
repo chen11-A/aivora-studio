@@ -124,10 +124,11 @@ export function EditorSubtitlePreviewBar(props: {
   episodeCues?: ReadonlyArray<{ startSec: number; endSec: number; text: string }>;
   playheadSec?: number;
   style: SubtitleStyle;
+  aspectRatio?: "16:9" | "9:16";
   offsetInShotSec: number;
   shotDurationSec: number;
 }) {
-  const { text, cues, episodeCues, playheadSec = 0, style, offsetInShotSec, shotDurationSec } = props;
+  const { text, cues, episodeCues, playheadSec = 0, style, aspectRatio = "16:9", offsetInShotSec, shotDurationSec } = props;
   const validEpCues = (episodeCues ?? []).filter(
     (c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02,
   );
@@ -157,11 +158,14 @@ export function EditorSubtitlePreviewBar(props: {
   }
   if (!activeText) return null;
 
+  // Match exported 9:16 ASS MarginV: stay cleanly above the 21% Douyin/Hongguo bottom danger zone.
+  const bottomPosClass = aspectRatio === "9:16" ? "bottom-[23%] inset-x-3" : "bottom-3 inset-x-4";
+
   if (style !== "karaoke") {
     return (
       <div
         data-testid="live-preview-subtitle"
-        className="absolute bottom-3 inset-x-4 text-center pointer-events-none z-20"
+        className={`absolute ${bottomPosClass} text-center pointer-events-none z-20`}
       >
         <span className={`inline-block px-3 py-1 rounded-md text-[13px] ${subtitlePreviewClass(style)}`}>
           {activeText}
@@ -177,7 +181,7 @@ export function EditorSubtitlePreviewBar(props: {
   return (
     <div
       data-testid="live-karaoke-subtitle"
-      className="absolute bottom-3 inset-x-4 text-center pointer-events-none z-20"
+      className={`absolute ${bottomPosClass} text-center pointer-events-none z-20`}
     >
       <span className={`inline-block px-3.5 py-1 rounded-md text-[14px] ${subtitlePreviewClass("karaoke")}`}>
         <span className="text-[#ffd412]">{chars.slice(0, litCount).join("")}</span>

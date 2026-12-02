@@ -99,6 +99,7 @@ export function isValidCanonicalCharacterName(raw: string): boolean {
   if (/^[\u4e00-\u9fa5]{2,4}$/.test(name)) {
     if (/(的|了|着|过|在|把|被|向|朝|从|往|和|与|及|于)$/.test(name)) return false;
     if (/^(一|二|三|四|五|六|七|八|九|十|半|这|那|某|每|各|众|满|整)/.test(name)) return false;
+    if (/^(目光|眼神|神色|神情|脸色|面色|神态|语气|语调|嗓音|声音|嘴角|唇角|眉头|眉心|眼眶|眼底|瞳孔|指尖|指节|手背|掌心|袖口|心头|心里|心中|胸口|背影|脚步|雨声|风声|灯影|夜风|大雨|细雨)/.test(name)) return false;
     return true;
   }
   // Allow clean Latin/mixed names (e.g., "Alex", "Dr.Lin")
@@ -111,6 +112,7 @@ export function isValidCanonicalSceneName(raw: string): boolean {
   if (name.length < 2 || name.length > 16) return false;
   if (/^第[零一二三四五六七八九十百千万0-9]+[章回卷节篇场幕集]/.test(name)) return false;
   if (/[，。！？!?：:；;“”"'「」『』]/.test(name)) return false;
+  if (/(?:着|了|会儿|敲打|正在|已经|不要|切记)/.test(name)) return false;
   return true;
 }
 
@@ -267,7 +269,11 @@ export function extractCanonicalCastAndScenes(
       const hasColonBefore = /[：:]\s*$/.test(line.slice(Math.max(0, qm.index - 4), qm.index));
       if (beforeCue && (cueHasSpeechActionVerb(beforeCue) || hasColonBefore)) {
         const tailMatch = /([\u4e00-\u9fa5]{2,8})$/.exec(beforeCue);
-        if (tailMatch) recordChar(tailMatch[1]!, line, 2);
+        if (tailMatch && isValidCanonicalCharacterName(stripActionSpeechSuffix(tailMatch[1]!))) recordChar(tailMatch[1]!, line, 2);
+        else {
+          const headSubj = /(?:^|[，,])([\u4e00-\u9fa5]{2,3}?)(?:压低|翻开|推开|推门|指向|放下|拿起|端起|合上|握住|攥紧|走近|走进|站起|坐下|转身|回头|抬头|低头|抬眼|微微|缓缓|轻轻|慢慢|冷冷|淡淡|笑着|沉声|低声|轻声)/.exec(beforeCue);
+          if (headSubj) recordChar(headSubj[1]!, line, 2);
+        }
       }
       if (afterCue && cueHasSpeechActionVerb(afterCue)) {
         const headMatch = /^([\u4e00-\u9fa5]{2,8})/.exec(afterCue);
@@ -279,9 +285,7 @@ export function extractCanonicalCastAndScenes(
     const unquotedSpeech = UNQUOTED_COMMA_SPEECH_RE.exec(line);
     if (unquotedSpeech && !/^第[零一二三四五六七八九十百千万0-9]+[章回卷节篇场幕]/.test(line)) {
       const candidate = stripActionSpeechSuffix(unquotedSpeech[1]!);
-      if (candidate && candidate !== "旁白") {
-        recordChar(candidate, line, 2);
-      }
+      if (candidate && candidate !== "旁白") recordChar(candidate, line, 2);
     }
 
     // 4. General narrative subject + speech/action verb mentions (and off-screen voice attribution)
@@ -295,13 +299,10 @@ export function extractCanonicalCastAndScenes(
     LOCATION_SUFFIX_RE.lastIndex = 0;
     let lm: RegExpExecArray | null;
     while ((lm = LOCATION_SUFFIX_RE.exec(line)) !== null) {
-      const rawLoc = lm[1]!;
-      const cleanedLoc = rawLoc
-        .replace(/^.*?(?:压在|落在|停在|立于|位于|来到|走进|踏入|站在|回到|穿过|离开|前往|进入|走出|望向|盯着|在)/, "")
+      const cleanedLoc = lm[1]!
+        .replace(/^.*(?:压在|落在|停在|立于|位于|来到|走进|踏入|站在|回到|穿过|离开|前往|进入|走出|望向|盯着|敲打着|打着|洒在|漫过|沿着|顺着|奔向|路过|经过|走过|去|到|往|从|在|[着了])/, "")
         .replace(/^(那家|这家|一座|一片|整个|半个|前方|远处|身后|脚下|头顶|的)/, "");
-      if (cleanedLoc.length >= 2) {
-        recordScene(cleanedLoc, line);
-      }
+      if (cleanedLoc.length >= 2) recordScene(cleanedLoc, line);
     }
   }
 

@@ -463,7 +463,7 @@ export function StudioShell({ children }: { children: ReactNode }) {
             </span>
             <span>{themeLabel}</span>
           </button>
-          <span className="tabular-nums">v2.6.1</span>
+          <span className="tabular-nums">v2.6.2</span>
         </div>
       </footer>
       <McpControlModal

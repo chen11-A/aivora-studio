@@ -411,7 +411,10 @@ export function StoryboardStage() {
                     </div>
                   )}
                   {currentShot.subtitle && (
-                    <div className="absolute bottom-3 inset-x-4 text-center pointer-events-none">
+                    <div
+                      data-testid="storyboard-subtitle-overlay"
+                      className={`absolute ${isVideoMediaPath(activeTake?.mediaPath) ? "bottom-14" : "bottom-3"} inset-x-4 text-center pointer-events-none`}
+                    >
                       <span className="inline-block px-3 py-1 rounded-md bg-black/72 text-[13px] text-white font-medium">
                         {currentShot.subtitle}
                       </span>

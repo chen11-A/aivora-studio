@@ -415,7 +415,8 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         set({ lastExportResult: res, exporting: false, ...(refreshed ? { workspace: refreshed } : {}) });
         if (!res.canceled) flashToast(res.message);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "导出失败";
+        const rawMsg = err instanceof Error ? err.message : "导出失败";
+        const msg = rawMsg.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "").trim() || "导出失败";
         set({ exporting: false, lastExportResult: { ok: false, message: msg } });
         flashToast(msg);
       } finally {

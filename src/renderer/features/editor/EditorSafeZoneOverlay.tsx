@@ -84,7 +84,7 @@ export function EditorSafeZoneOverlay(props: {
       {inFreezeTail && (
         <div
           data-testid="live-freeze-tail-badge"
-          className="pointer-events-none absolute top-2 left-2 z-20 px-2 py-0.5 rounded-full bg-cyan-950/85 border border-cyan-400/70 text-[10px] font-medium text-cyan-200"
+          className="pointer-events-none absolute top-2.5 right-2.5 z-20 px-2 py-0.5 rounded-full bg-cyan-950/85 border border-cyan-400/70 text-[10px] font-medium text-cyan-200"
         >
           ❄ 末帧定格中
         </div>

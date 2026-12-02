@@ -37,7 +37,7 @@ export function EditorLivePreviewOverlay(props: {
         <div
           key={lastTriggeredSfx?.seq}
           data-testid="live-sfx-pulse-badge"
-          className="pointer-events-none absolute top-2.5 right-2.5 z-20 px-2 py-0.5 rounded bg-black/75 border border-amber-400/50 text-[10px] text-amber-300 font-medium aivora-icon-pop"
+          className="pointer-events-none absolute top-9 right-2.5 z-20 px-2 py-0.5 rounded bg-black/75 border border-amber-400/50 text-[10px] text-amber-300 font-medium aivora-icon-pop"
         >
           ⚡ {sfxLabel}
         </div>

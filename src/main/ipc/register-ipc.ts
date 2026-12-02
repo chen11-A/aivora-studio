@@ -282,15 +282,9 @@ export function registerIpcHandlers(deps: {
         defaultPath,
         filters: [{ name: "MP4 视频", extensions: ["mp4"] }],
       });
-      if (chosen.canceled || !chosen.filePath) {
-        return { ok: false, canceled: true, message: "已取消导出成片" };
-      }
+      if (chosen.canceled || !chosen.filePath) return { ok: false, canceled: true, message: "已取消导出成片" };
       if (existsSync(path.resolve(chosen.filePath))) {
-        return {
-          ok: false,
-          targetAlreadyExists: true,
-          message: `目标文件「${path.basename(chosen.filePath)}」已存在，为防覆盖已有成片已拒绝写入；请另存为新文件名。`,
-        };
+        return { ok: false, targetAlreadyExists: true, message: `目标文件「${path.basename(chosen.filePath)}」已存在，为防覆盖已有成片已拒绝写入；请另存为新文件名。` };
       }
 
       const emitProgress = (event: ExportProgressEvent) => {
@@ -298,15 +292,19 @@ export function registerIpcHandlers(deps: {
         if (w && !w.isDestroyed()) w.webContents.send(IPC_CHANNELS.EXPORT_PROGRESS_EVENT, event);
       };
       const requestedMode: ExportMode = input.exportMode ?? "formal";
-      const res = await deps.exportGuard.runGuarded((signal) =>
-        exportEpisodeToMp4({
-          workspace, projectDir, episodeId: input.episodeId, outputPath: chosen.filePath!,
-          runQc: requestedMode === "formal" ? true : input.runQc, exportMode: requestedMode, encoderPreference: input.encoderPreference,
-          requireHumanSignOff: requestedMode === "formal", projects: deps.projects, onProgress: emitProgress, signal,
-        }),
-      );
-      if (res.ok && res.outputPath) allowedRevealPaths.add(path.resolve(res.outputPath));
-      return res;
+      try {
+        const res = await deps.exportGuard.runGuarded((signal) =>
+          exportEpisodeToMp4({
+            workspace, projectDir, episodeId: input.episodeId, outputPath: chosen.filePath!,
+            runQc: requestedMode === "formal" ? true : input.runQc, exportMode: requestedMode, encoderPreference: input.encoderPreference,
+            requireHumanSignOff: requestedMode === "formal", projects: deps.projects, onProgress: emitProgress, signal,
+          }),
+        );
+        if (res.ok && res.outputPath) allowedRevealPaths.add(path.resolve(res.outputPath));
+        return res;
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      }
     },
   );
 

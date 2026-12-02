@@ -24,9 +24,10 @@ import { useFinalizedPreviewTimeline } from "./useFinalizedPreviewTimeline";
 import { useTimelinePlayback } from "./useTimelinePlayback";
 
 function fmtTime(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  const tenth = Math.floor((sec % 1) * 10);
+  const totalTenths = Math.max(0, Math.round(sec * 10));
+  const m = Math.floor(totalTenths / 600);
+  const s = Math.floor((totalTenths % 600) / 10);
+  const tenth = totalTenths % 10;
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${tenth}`;
 }
 
@@ -162,9 +163,20 @@ export function EditorStage() {
   };
 
   const handleDuplicateCurrentShot = async () => {
-    if (!workspace || !currentShot) return;
+    if (!workspace || !currentShot || !effectiveEpId) return;
     const res = await client.duplicateShot({ projectId: workspace.project.id, shotId: currentShot.id });
-    if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
+    if (res.ok && res.workspace) {
+      useStudioStore.setState({ workspace: res.workspace });
+      if (res.newShotId) {
+        useEditHistoryStore.getState().recordShotDuplicate({
+          projectId: workspace.project.id,
+          episodeId: effectiveEpId,
+          sourceShotId: currentShot.id,
+          duplicatedShotId: res.newShotId,
+          label: `复制「${currentShot.title}」`,
+        });
+      }
+    }
     showToast(res.message);
   };
 
@@ -327,7 +339,7 @@ export function EditorStage() {
               <EditorLivePreviewOverlay transition={liveTransition} lastTriggeredSfx={lastTriggeredSfx} />
               <EditorSafeZoneOverlay visible={safeZoneVisible} aspectRatio={workspace.project.aspectRatio} flashOpacity={liveCinematic.flashOpacity} inFreezeTail={playback.inFreezeTail} />
               <ShotOverlayPreview card={currentShot?.overlayCard} offsetInShotSec={playback.offsetInShotSec} lastActionSfx={lastActionSfx} />
-              <EditorSubtitlePreviewBar text="" episodeCues={previewPlan.timeline?.cues} playheadSec={playback.playheadSec} style={workspace.project.subtitleStyle} offsetInShotSec={playback.offsetInShotSec} shotDurationSec={playback.activeSegment?.durationSec ?? 0} />
+              <EditorSubtitlePreviewBar text="" episodeCues={previewPlan.timeline?.cues} playheadSec={playback.playheadSec} style={workspace.project.subtitleStyle} aspectRatio={workspace.project.aspectRatio} offsetInShotSec={playback.offsetInShotSec} shotDurationSec={playback.activeSegment?.durationSec ?? 0} />
             </div>
           </div>
 
@@ -344,7 +356,7 @@ export function EditorStage() {
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
             <button
-              type="button" data-testid="editor-play-toggle" disabled={!previewPlan.timeline} onClick={playback.togglePlay}
+              type="button" data-testid="editor-play-toggle" disabled={!previewPlan.synced} onClick={playback.togglePlay}
               className="aivora-pressable w-7 h-7 rounded-full bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white flex items-center justify-center cursor-pointer shadow-sm"
               title={playback.playing ? "暂停预览 (Space)" : "连续播放成片 (Space)"}
             >

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { isVideoMediaPath } from "../../shared/media-selection";
 import type { EpisodePreviewTimeline, PreviewTimelineResult } from "../../shared/preview-timeline";
 import { previewTimelineSnapshotKey } from "../../shared/preview-timeline";
@@ -36,21 +37,23 @@ export async function getEpisodePreviewTimeline(input: {
     workspace: input.workspace, projectDir: input.workspace.dirPath, episodeId: input.episodeId, ffprobePath,
   });
   const timeline = serializePreviewTimeline(input.workspace, plan);
-  for (const [index, shot] of plan.shots.entries()) {
-    if (!isVideoMediaPath(shot.previewTake?.mediaPath)) continue;
-    const filePath = resolveConfinedMediaPath(input.workspace.dirPath, shot.previewTake!.mediaPath);
-    const window = timeline.windows[index]!;
-    if (!filePath) {
-      window.visualIssue = { kind: "unavailable", message: `素材文件缺失或路径不可用（${shot.previewTake!.mediaPath}）。请恢复原文件后重试，或到分镜导入替换视频。` };
-      continue;
-    }
-    try {
-      window.lastIncludedVideoTimeSec = await probeLastIncludedVideoTimeSec({
-        filePath, ffprobePath, trimInSec: shot.win.trimInSec, trimOutSec: shot.win.trimOutSec,
-      });
-    } catch {
-      window.visualIssue = { kind: "decode_failed", message: `素材无法解码或选区内没有有效画面（${shot.previewTake!.mediaPath}）。请恢复正确文件后重试，或到分镜导入替换视频。` };
-    }
-  }
+  await Promise.all(
+    plan.shots.map(async (shot, index) => {
+      if (!isVideoMediaPath(shot.previewTake?.mediaPath)) return;
+      const filePath = resolveConfinedMediaPath(input.workspace.dirPath, shot.previewTake!.mediaPath);
+      const window = timeline.windows[index]!;
+      if (!filePath || !existsSync(filePath)) {
+        window.visualIssue = { kind: "unavailable", message: `素材文件缺失或路径不可用（${shot.previewTake!.mediaPath}）。请恢复原文件后重试，或到分镜导入替换视频。` };
+        return;
+      }
+      try {
+        window.lastIncludedVideoTimeSec = await probeLastIncludedVideoTimeSec({
+          filePath, ffprobePath, trimInSec: shot.win.trimInSec, trimOutSec: shot.win.trimOutSec,
+        });
+      } catch {
+        window.visualIssue = { kind: "decode_failed", message: `素材无法解码或选区内没有有效画面（${shot.previewTake!.mediaPath}）。请恢复正确文件后重试，或到分镜导入替换视频。` };
+      }
+    }),
+  );
   return { ok: true, timeline };
 }

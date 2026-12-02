@@ -27,6 +27,20 @@ export function useFinalizedPreviewTimeline(workspace: ProjectWorkspace | null, 
     })();
     return () => { cancelled = true; };
   }, [projectId, episodeId, key, attempt]);
-  // Invalidate synchronously during render; an old request cannot briefly drive a new project/episode.
-  return { retry: () => { if (!result?.timeline) setResult(null); setAttempt((n) => n + 1); }, timeline: result?.key === key ? result.timeline ?? null : null, error: result?.key === key ? result.error : undefined };
+  const sameEpisodeTimeline =
+    result?.timeline &&
+    result.timeline.projectId === projectId &&
+    result.timeline.episodeId === episodeId
+      ? result.timeline
+      : null;
+  const currentError = result?.key === key ? result.error : undefined;
+  const synced = result?.key === key && Boolean(result.timeline);
+  // Keep the same episode's last verified timeline mounted during a transient edit resync (no 0-clip flash),
+  // while disabling playback until `synced` and clearing immediately on project/episode switch or error.
+  return {
+    retry: () => { if (!result?.timeline) setResult(null); setAttempt((n) => n + 1); },
+    timeline: currentError ? null : (result?.key === key ? result.timeline ?? null : sameEpisodeTimeline),
+    synced,
+    error: currentError,
+  };
 }

@@ -230,6 +230,12 @@ export async function runOrResumeMultiEpisodeExport(input: {
     };
   });
 
+  const prevMergedPath = existing?.mergedOutputPath ?? null;
+  const prevOrderMatches =
+    Boolean(existing) &&
+    existing!.episodeOrder.length === input.episodeIds.length &&
+    existing!.episodeOrder.every((id, idx) => id === input.episodeIds[idx]);
+
   const state: MultiEpisodeQueueState = {
     queueId,
     projectId: input.projectId,
@@ -325,9 +331,22 @@ export async function runOrResumeMultiEpisodeExport(input: {
         message: "分集已导出，但合并成片时找不到 FFmpeg。",
       };
     }
+    // If nothing was re-rendered and the previous merged file is still intact for the same order, reuse it directly.
+    if (
+      rerenderedCount === 0 &&
+      prevOrderMatches &&
+      prevMergedPath &&
+      existsSync(prevMergedPath)
+    ) {
+      mergedOutputPath = prevMergedPath;
+    } else {
     const listFile = path.join(input.outputDir, `.concat-${queueId}.txt`);
     const stageMerged = path.join(input.outputDir, `.merged-${queueId}.mp4`);
-    const finalMerged = path.join(input.outputDir, `合集成片_${queueId.slice(-6)}.mp4`);
+    const mergeStem = `合集成片_${queueId.slice(-6)}`;
+    let finalMerged = path.join(input.outputDir, `${mergeStem}.mp4`);
+    for (let seq = 2; existsSync(finalMerged) && seq <= 99; seq += 1) {
+      finalMerged = path.join(input.outputDir, `${mergeStem}_${String(seq).padStart(2, "0")}.mp4`);
+    }
     try {
       let canStreamCopy = true;
       let refSig: string | null = null;
@@ -415,6 +434,7 @@ export async function runOrResumeMultiEpisodeExport(input: {
     } finally {
       try { rmSync(listFile, { force: true }); } catch { /* ignore */ }
       try { rmSync(stageMerged, { force: true }); } catch { /* ignore */ }
+    }
     }
   }
 

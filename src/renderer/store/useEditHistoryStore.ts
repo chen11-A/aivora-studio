@@ -51,6 +51,15 @@ export type EditHistoryCommand =
       snapshot: ShotSplitRestoreSnapshot;
       label: string;
       timestampMs: number;
+    }
+  | {
+      kind: "shot_duplicate";
+      projectId: string;
+      episodeId: string;
+      sourceShotId: string;
+      duplicatedShotId: string;
+      label: string;
+      timestampMs: number;
     };
 
 const MAX_HISTORY = 50;
@@ -109,6 +118,13 @@ interface EditHistoryStore {
     secondShotId: string;
     splitOffsetSec: number;
     snapshot: ShotSplitRestoreSnapshot;
+    label?: string;
+  }) => void;
+  recordShotDuplicate: (input: {
+    projectId: string;
+    episodeId: string;
+    sourceShotId: string;
+    duplicatedShotId: string;
     label?: string;
   }) => void;
   undo: () => Promise<boolean>;
@@ -252,6 +268,23 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     }));
   },
 
+  recordShotDuplicate({ projectId, episodeId, sourceShotId, duplicatedShotId, label }) {
+    if (get().replaying) return;
+    const cmd: EditHistoryCommand = {
+      kind: "shot_duplicate",
+      projectId,
+      episodeId,
+      sourceShotId,
+      duplicatedShotId,
+      label: label ?? "复制镜头",
+      timestampMs: Date.now(),
+    };
+    set((s) => ({
+      undoStack: [...s.undoStack.slice(-(MAX_HISTORY - 1)), cmd],
+      redoStack: [],
+    }));
+  },
+
   async undo() {
     const stack = get().undoStack;
     const cmd = stack[stack.length - 1];
@@ -277,6 +310,12 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
           snapshot: cmd.snapshot,
         });
         if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
+      } else if (cmd.kind === "shot_duplicate") {
+        const nextWs = await getDesktopClient().deleteShot({
+          projectId: cmd.projectId,
+          shotId: cmd.duplicatedShotId,
+        });
+        if (nextWs) useStudioStore.setState({ workspace: nextWs });
       } else if (cmd.kind === "episode_subtitle_cues") {
         const res = await getDesktopClient().setEpisodeSubtitleCues({
           projectId: cmd.projectId,
@@ -330,6 +369,21 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
                 item === cmd
                   ? { ...cmd, secondShotId: res.secondShotId!, snapshot: res.snapshot! }
                   : item,
+              ),
+            }));
+          }
+        }
+      } else if (cmd.kind === "shot_duplicate") {
+        const res = await getDesktopClient().duplicateShot({
+          projectId: cmd.projectId,
+          shotId: cmd.sourceShotId,
+        });
+        if (res.ok && res.workspace) {
+          useStudioStore.setState({ workspace: res.workspace });
+          if (res.newShotId) {
+            set((s) => ({
+              undoStack: s.undoStack.map((item) =>
+                item === cmd ? { ...cmd, duplicatedShotId: res.newShotId! } : item,
               ),
             }));
           }
