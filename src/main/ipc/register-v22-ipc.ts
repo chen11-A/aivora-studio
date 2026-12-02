@@ -144,13 +144,14 @@ export function registerV22WorkbenchIpc(deps: {
                     : `备选视角构图 #${idx + 1}`,
             );
       const startNum = String(plan.startEpisodeNumber).padStart(2, "0");
+      const cleanStartTitle = startShot.title.replace(/^镜\s*\d+\s*[·:：\-—]?\s*/u, "").trim() || startShot.title;
       const built = buildGridKeyframePrompt({
         aspectRatio: ws.project.aspectRatio,
         layout: input.layout,
         shotTitle:
           input.mode === "multi_shot"
             ? `${sceneTitle ? `${sceneTitle} · ` : ""}镜${startNum} 等同场 ${plan.targets.length} 镜`
-            : `镜${startNum} · ${startShot.title}`,
+            : `镜${startNum} · ${cleanStartTitle}`,
         basePrompt: `${ws.project.stylePreset ? `画风：${ws.project.stylePreset}。` : ""}${startShot.visualPrompt.trim() || startShot.title}`,
         cellNotes,
       });

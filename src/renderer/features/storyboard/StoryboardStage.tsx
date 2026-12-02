@@ -95,7 +95,8 @@ export function StoryboardStage() {
   const activeTake = currentShot ? resolvePreviewVisualTake(currentShot, workspace.takes) : null;
   const speechTake = currentShot ? resolveEffectiveSpeechTake(currentShot, workspace.takes, workspace.assets).take : null;
   const currentShotNum = currentShot ? epShots.findIndex((s) => s.id === currentShot.id) + 1 : 0;
-  const currentShotLabel = currentShot ? `镜 ${String(Math.max(1, currentShotNum)).padStart(2, "0")} · ${currentShot.title}` : "当前镜头";
+  const cleanCurrentTitle = currentShot ? currentShot.title.replace(/^镜\s*\d+\s*[·:：\-—]?\s*/u, "").trim() || currentShot.title : "";
+  const currentShotLabel = currentShot ? `镜 ${String(Math.max(1, currentShotNum)).padStart(2, "0")} · ${cleanCurrentTitle}` : "当前镜头";
   const castAssets = workspace.assets.filter((a) => a.kind === "character" || a.kind === "scene");
 
   async function handleCopyPromptAndOpenFlow() {

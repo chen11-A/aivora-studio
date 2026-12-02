@@ -48,6 +48,16 @@ export function isExplicitSceneHeading(line: string): boolean {
   return SCENE_HEADING_RE.test(line.trim());
 }
 
+function normalizeHeadingTitle(raw: string, maxLen: number): string {
+  return raw
+    .trim()
+    .replace(/^第\s*([零一二三四五六七八九十百千万0-9]+)\s*([章回卷节篇集场幕])/, "第$1$2")
+    .replace(/[\s\u3000]*[·・][\s\u3000]*/g, " · ")
+    .replace(/[\s\u3000]+/g, " · ")
+    .replace(/(?:\s*·\s*){2,}/g, " · ")
+    .slice(0, maxLen);
+}
+
 function inferSceneLocationName(lines: string[], fallbackTitle: string): string {
   const first = lines[0] ?? "";
   const headMatch = /^第\s*[零一二三四五六七八九十百千万0-9]+\s*[场幕][\s\u3000·:：-]+(.+)$/.exec(first);
@@ -134,13 +144,13 @@ function partitionRangeIntoScenes(params: {
         const prefixOnlyHeadings = prefixSlice.every((l) => isChapterHeading(l));
         if (prefixOnlyHeadings && rawRanges.length === 0) {
           // Keep leading chapter heading attached to the first explicit scene so no heading-only scene is emitted
-          curTitle = line.replace(/[\s\u3000]+/g, " · ").slice(0, 112);
+          curTitle = normalizeHeadingTitle(line, 112);
           continue;
         }
         rawRanges.push({ start: curStart, end: i - 1, title: curTitle });
       }
       curStart = i;
-      curTitle = line.replace(/[\s\u3000]+/g, " · ").slice(0, 112);
+      curTitle = normalizeHeadingTitle(line, 112);
     }
   }
   rawRanges.push({ start: curStart, end: epEnd, title: curTitle });
@@ -302,7 +312,7 @@ export function buildScreenwriterOutline(input: {
       }
       foundChapterHeading = true;
       blockStart = i;
-      blockTitle = line.replace(/[\s\u3000]+/g, " · ").slice(0, 96);
+      blockTitle = normalizeHeadingTitle(line, 96);
     }
   }
   chapterBlocks.push({ title: blockTitle, start: blockStart, end: paragraphs.length - 1 });
@@ -356,8 +366,13 @@ export function buildScreenwriterOutline(input: {
     });
     const epSlice = paragraphs.slice(ep.start, ep.end + 1);
     const charCount = epSlice.reduce((acc, p) => acc + p.replace(/\s+/g, "").length, 0);
+    const strippedEpSub = ep.title
+      .replace(/^第\s*[零一二三四五六七八九十百千万0-9]+\s*集\s*[·:：\-—]?\s*/, "")
+      .trim();
     const rawNormalizedTitle = foundChapterHeading
-      ? `第 ${epIdx + 1} 集 · ${ep.title.replace(/^第\s*\d+\s*集\s*[·:：-]?\s*/, "")}`
+      ? strippedEpSub
+        ? `第 ${epIdx + 1} 集 · ${strippedEpSub}`
+        : `第 ${epIdx + 1} 集`
       : episodeRanges.length > 1
         ? `第 ${epIdx + 1} 集`
         : ep.title;

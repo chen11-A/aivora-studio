@@ -174,8 +174,8 @@ describe("v2.6.3 QA regressions (#10, #11, #12, #13, #17, #18)", () => {
 
     const outline = buildScreenwriterOutline({ rawText, defaultTitle: "测试剧" });
     expect(outline.episodes).toHaveLength(2);
-    expect(outline.episodes[0]!.title).toContain("雨夜晚照书店");
-    expect(outline.episodes[1]!.title).toContain("临江茶楼摊牌");
+    expect(outline.episodes[0]!.title).toBe("第 1 集 · 雨夜晚照书店");
+    expect(outline.episodes[1]!.title).toBe("第 2 集 · 临江茶楼摊牌");
 
     const proposal = buildOfflineDirectorProposal("测试剧", rawText);
     const allShots = proposal.scenes.flatMap((sc) => sc.shots);
