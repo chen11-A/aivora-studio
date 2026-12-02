@@ -1,3 +1,13 @@
+import {
+  resolveEffectiveSpeechTake,
+  resolvePreviewVisualTake,
+  resolveShotTrimWindow,
+} from "@shared/media-selection";
+import {
+  previewTimelineSnapshotKey,
+  type PreviewTimelineResult,
+  type PreviewTimelineWindow,
+} from "@shared/preview-timeline";
 import { planShotSplit, splitShotTextByTiming } from "@shared/shot-split-math";
 import type { ProjectWorkspace } from "@shared/types/domain";
 import type { V24DesktopApi } from "@shared/types/v24-cinematics";
@@ -175,3 +185,52 @@ export function createV24PreviewFallback(
     }),
   };
 }
+
+/** Browser-only fallback (never runs in Electron desktop) so Vite preview & layout audit can scrub/play the Editor. */
+export function buildBrowserPreviewTimeline(
+  workspaces: Map<string, ProjectWorkspace>,
+  projectId: string,
+  episodeId: string,
+): PreviewTimelineResult {
+  const ws = workspaces.get(projectId);
+  const ep = ws?.episodes.find((e) => e.id === episodeId);
+  if (!ws || !ep) return { ok: false, message: "找不到指定分集" };
+  const epShots = ws.shots.filter((s) => s.episodeId === episodeId).sort((a, b) => a.orderIndex - b.orderIndex);
+  let cursor = 0;
+  const windows: PreviewTimelineWindow[] = epShots.map((shot, index) => {
+    const win = resolveShotTrimWindow(shot);
+    const previewTake = resolvePreviewVisualTake(shot, ws.takes);
+    const speechTake = resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take;
+    const rawSpeechDur = speechTake?.durationSec && Number.isFinite(speechTake.durationSec) ? speechTake.durationSec : null;
+    const speechOffset = Math.max(0, shot.speechOffsetSec ?? 0);
+    const spokenDur = rawSpeechDur !== null ? Math.max(0, Number(((shot.speechTrimEndSec ?? rawSpeechDur) - speechOffset).toFixed(3))) : null;
+    const dur = spokenDur !== null && spokenDur > win.effectiveDurationSec + 0.05 ? Number((spokenDur + 0.12).toFixed(2)) : win.effectiveDurationSec;
+    const startSec = Number(cursor.toFixed(3));
+    const endSec = Number((cursor + dur).toFixed(3));
+    cursor = endSec;
+    return {
+      shotId: shot.id, index, startSec, endSec, durationSec: dur,
+      trimInSec: win.trimInSec, trimOutSec: win.trimOutSec, playbackRate: win.playbackRate,
+      activePlaybackSec: win.activePlaybackSec, lastIncludedVideoTimeSec: null,
+      freezeTailSec: Math.max(win.freezeTailSec, Number((dur - win.activePlaybackSec).toFixed(3))),
+      visualTakeId: previewTake?.id ?? null, speechTakeId: speechTake?.id ?? null,
+      speechOffsetSec: speechOffset, spokenDurationSec: spokenDur, outgoingTransition: null,
+    };
+  });
+  const totalDurationSec = windows.length > 0 ? windows[windows.length - 1]!.endSec : 0;
+  const epCues = (ep.subtitleCues ?? []).filter((c) => c.text.trim() && c.endSec > c.startSec + 0.02);
+  const cues = epCues.length > 0
+    ? epCues.map((c) => ({ startSec: c.startSec, endSec: Math.min(totalDurationSec, c.endSec), text: c.text }))
+    : windows.flatMap((w, i) => {
+        const s = epShots[i]!;
+        return s.subtitle.trim() ? [{ startSec: w.startSec, endSec: w.endSec, text: s.subtitle.trim() }] : [];
+      });
+  return {
+    ok: true,
+    timeline: {
+      projectId, episodeId, snapshotKey: previewTimelineSnapshotKey(ws, episodeId),
+      totalDurationSec, windows, cues,
+    },
+  };
+}
+

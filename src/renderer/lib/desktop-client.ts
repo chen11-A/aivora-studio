@@ -16,7 +16,7 @@ import {
 } from "./browser-preview-story";
 import { createV22PreviewFallback } from "./v22-preview-fallback";
 import { createV23PreviewFallback } from "./v23-preview-fallback";
-import { createV24PreviewFallback } from "./v24-preview-fallback";
+import { buildBrowserPreviewTimeline, createV24PreviewFallback } from "./v24-preview-fallback";
 
 function makeDemoSvgDataUrl(title: string, subtitle: string, tag: string, bg1: string, bg2: string, accent: string): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
@@ -292,7 +292,7 @@ function createBrowserPreviewApi(): AivoraDesktopApi {
       ws.project.bgmAssetId = null;
       return structuredClone(ws);
     },
-    getEpisodePreviewTimeline: async () => ({ ok: false, message: "浏览器演示无法测量本地媒体，请在桌面端预览最终时间轴" }),
+    getEpisodePreviewTimeline: async ({ projectId, episodeId }) => buildBrowserPreviewTimeline(workspaces, projectId, episodeId),
     checkFfmpegStatus: async () => ({
       available: true,
       ffmpegPath: "ffmpeg",
@@ -452,7 +452,7 @@ function createBrowserPreviewApi(): AivoraDesktopApi {
     cancelEpisodeExport: async () => ({ ok: false, message: "浏览器预览模式无导出任务" }),
     onFlushBeforeClose: () => () => undefined,
     notifyFlushComplete: () => undefined,
-    getAppInfo: async () => ({ version: "2.6.0", workspaceRoot: "我的作品", sqliteEngine: "browser-preview", platform: "web" }),
+    getAppInfo: async () => ({ version: "2.6.1", workspaceRoot: "我的作品", sqliteEngine: "browser-preview", platform: "web" }),
     loadDeliveryQueue: async () => null,
     runMultiEpisodeDelivery: async () => ({
       ok: false, queue: null, rerenderedCount: 0, skippedVerifiedCount: 0, failedEpisodeIds: [], mergedOutputPath: null,

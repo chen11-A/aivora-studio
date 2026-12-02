@@ -26,5 +26,6 @@ pnpm build:linux  # 构建 Linux x64 .deb 与 .AppImage 安装包
 ## 文档
 
 - [用户上手指南（v2.6.0）](docs/用户上手指南.md)
+- [v2.6.1 发布说明](docs/release-notes-v2.6.1.md)
 - [v2.6.0 发布说明](docs/release-notes-v2.6.0.md)
 - [v2 架构与工单接线总表](docs/v2-wiring.md)
