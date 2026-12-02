@@ -1,14 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Download,
-  FolderOpen,
-  Loader2,
-  ShieldCheck,
-  Square,
-  X,
-} from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, FolderOpen, Loader2, ShieldCheck, Square, X } from "lucide-react";
 import type { ExportMode, ExportPreflightReport } from "@shared/ipc-contract";
 import type { EpisodeExportReadiness } from "@shared/media-selection";
 import type { HardwareEncoderPreference } from "@shared/types/v24-cinematics";
@@ -21,6 +12,7 @@ import { ModalShell } from "../../components/ui/OverlayShell";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
 import { ExportAdvancedOptions } from "./ExportAdvancedOptions";
+import { deriveExportModalStatus } from "./export-modal-status";
 
 export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }) {
   const workspace = useStudioStore((s) => s.workspace);
@@ -120,15 +112,13 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
   const ffReady = ffmpegStatus?.available ?? true;
   const preflightBlocking = preflight && !preflight.ok ? preflight.blockingIssues : [];
   const preflightWarnings = preflight?.warnings ?? [];
-  const formalBlockedByPlaceholder =
-    exportMode === "formal" && Boolean(deliveryTruth && deliveryTruth.svgPlaceholderCount > 0);
-  const formalBlockedBySignOff = exportMode === "formal" && !isHumanSignedOff;
-  const blocked =
-    !readiness.canExport ||
-    !ffReady ||
-    preflightBlocking.length > 0 ||
-    formalBlockedByPlaceholder ||
-    formalBlockedBySignOff;
+  const {
+    hardFormalIssues, unvoicedFormalIssues, formalBlockedByPlaceholder,
+    formalHardBlocked, hardBlocked, blocked, badge: preflightBadge,
+  } = deriveExportModalStatus({
+    exportMode, ffReady, preflightLoading, preflightBlocking, preflightWarnings,
+    readiness, deliveryTruth, isHumanSignedOff,
+  });
   const qcReport = lastExportResult?.qcReport;
   const qcIsStale = Boolean(
     qcReport && liveSnapshotDigest && !isExportQcReportCurrent(qcReport, liveSnapshotDigest),
@@ -249,21 +239,19 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
               <div className="flex justify-between gap-2">
                 <span>导出前体检</span>
                 <span
+                  data-testid="export-modal-preflight-status"
+                  data-tone={preflightBadge.tone}
                   className={
-                    ffReady && preflightBlocking.length === 0 && !formalBlockedByPlaceholder
+                    preflightBadge.tone === "success"
                       ? "text-[var(--accent-success-text)]"
-                      : "text-[var(--accent-danger-text)]"
+                      : preflightBadge.tone === "amber"
+                        ? "text-[var(--accent-amber-text)] font-medium"
+                        : preflightBadge.tone === "muted"
+                          ? "text-[var(--text-muted)]"
+                          : "text-[var(--accent-danger-text)]"
                   }
                 >
-                  {!ffReady
-                    ? "未检测到导出引擎"
-                    : preflightLoading
-                      ? "正在检查素材与磁盘空间…"
-                      : formalBlockedByPlaceholder
-                        ? `含 ${deliveryTruth?.svgPlaceholderCount ?? 0} 镜占位画板（可切「快速试片」）`
-                        : preflightBlocking.length > 0
-                          ? `发现 ${preflightBlocking.length} 项待处理问题`
-                          : "已就绪"}
+                  {preflightBadge.label}
                 </span>
               </div>
               {exportMode === "formal" && (
@@ -276,7 +264,7 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
                   ) : (
                     <button
                       type="button"
-                      disabled={exporting || signingOff || !episodeId || formalBlockedByPlaceholder}
+                      disabled={exporting || signingOff || !episodeId || formalHardBlocked}
                       data-testid="export-modal-signoff-btn"
                       onClick={() => void handleSignOffEpisode()}
                       className="btn-secondary h-6 px-2 text-[11px]"
@@ -302,27 +290,41 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
                           ? readiness.blockingReason
                           : preflightBlocking.length > 0
                             ? preflightBlocking[0]
-                            : "正式成片须先完成当前版本的人工审片确认（修改剪点/台词/素材后须重新确认）；也可改选「快速试片」。"}
+                            : exportMode === "formal" && hardFormalIssues.length > 0
+                              ? `正式成片仍有 ${hardFormalIssues.length} 项阻塞问题须先修复（也可改选「快速试片」）：`
+                              : "正式成片须先完成当前版本的人工审片确认（修改剪点/台词/素材后须重新确认）；也可改选「快速试片」。"}
                   </span>
                 </div>
                 {preflightBlocking.slice(1, 3).map((msg, i) => (
-                  <div key={i} className="pl-6 text-[11px] opacity-90">
-                    • {msg}
+                  <div key={i} className="pl-6 text-[11px] opacity-90">• {msg}</div>
+                ))}
+                {exportMode === "formal" && hardFormalIssues.slice(0, 4).map((it, i) => (
+                  <div key={i} className="pl-6 text-[11px] flex items-center justify-between gap-2">
+                    <span>• 第 {it.shotIndex} 镜「{it.shotTitle}」：{it.reason}</span>
+                    <button type="button" onClick={() => handleLocateShot(it.shotId)} className="text-[var(--accent-primary-text)] hover:underline shrink-0 cursor-pointer">定位</button>
                   </div>
                 ))}
               </div>
             )}
 
-            {!blocked && preflightWarnings.length > 0 && (
-              <div className="aivora-attention-in rounded-xl bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] p-3 text-[11px] text-[var(--accent-amber-ink)] flex flex-col gap-1">
+            {!hardBlocked && (preflightWarnings.length > 0 || (exportMode === "formal" && unvoicedFormalIssues.length > 0)) && (
+              <div data-testid="export-modal-advisory-box" className="aivora-attention-in rounded-xl bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] p-3 text-[11px] text-[var(--accent-amber-ink)] flex flex-col gap-1">
                 <div className="font-medium flex items-center gap-1.5">
                   <AlertTriangle className="w-3.5 h-3.5 text-[var(--accent-amber-text)] shrink-0" />
-                  <span>导出前提醒（不影响导出，也可先回分镜页微调）</span>
+                  <span>
+                    {exportMode === "formal" && unvoicedFormalIssues.length > 0
+                      ? `待修 / 核对提醒（${unvoicedFormalIssues.length} 镜未配音将保留原声，完成人工审片后可出正式成片）`
+                      : "导出前提醒（不影响导出，也可先回分镜页微调）"}
+                  </span>
                 </div>
-                {preflightWarnings.slice(0, 5).map((warn, i) => (
-                  <div key={i} className="pl-5 opacity-90">
-                    • {warn}
+                {exportMode === "formal" && unvoicedFormalIssues.slice(0, 5).map((it, i) => (
+                  <div key={`uv-${i}`} className="pl-5 flex items-center justify-between gap-2 opacity-95">
+                    <span>• 第 {it.shotIndex} 镜「{it.shotTitle}」：有对白未配音（将保留视频原声）</span>
+                    <button type="button" onClick={() => handleLocateShot(it.shotId)} className="text-[var(--accent-primary-text)] hover:underline shrink-0 cursor-pointer">定位</button>
                   </div>
+                ))}
+                {preflightWarnings.slice(0, 5).map((warn, i) => (
+                  <div key={`pw-${i}`} className="pl-5 opacity-90">• {warn}</div>
                 ))}
               </div>
             )}
