@@ -257,7 +257,7 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
     await act(async () => { release({ ok: true, timeline: old.timeline }); });
     expect(timecode()).toContain("/ 00:11.4");
     read.mockResolvedValue({ ok: true, timeline: old.timeline });
-    await act(async () => { useStudioStore.setState({ workspace: { ...next.workspace, project: { ...next.workspace.project, updatedAt: "changed" } } }); });
+    await act(async () => { useStudioStore.setState({ workspace: { ...next.workspace, project: { ...next.workspace.project, bgmVolumeDb: -12 } } }); });
     expect(host.textContent).toContain("剪辑仍在保存");
     expect((host.querySelector('[data-testid="editor-play-toggle"]') as HTMLButtonElement).disabled).toBe(true);
   });

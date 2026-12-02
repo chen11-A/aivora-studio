@@ -4,9 +4,9 @@ import type {
 } from "./types/story-pipeline";
 
 const CHAPTER_HEADING_RE =
-  /^(?:第[零一二三四五六七八九十百千万0-9]+[章回卷节篇]|(?:楔子|序章|序幕|引子|尾声|番外))(?:[\s\u3000·:：—-].*)?$/;
+  /^(?:第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回卷节篇集]|(?:楔子|序章|序幕|引子|尾声|番外))(?:[\s\u3000·:：—-].*)?$/;
 const SCENE_HEADING_RE =
-  /^第[零一二三四五六七八九十百千万0-9]+[场幕](?:[\s\u3000·:：—-].*)?$/;
+  /^第\s*[零一二三四五六七八九十百千万0-9]+\s*[场幕](?:[\s\u3000·:：—-].*)?$/;
 
 function clampOutlineTitle(raw: string, fallback: string): string {
   const clean = raw.trim();

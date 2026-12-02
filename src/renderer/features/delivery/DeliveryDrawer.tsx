@@ -1,10 +1,10 @@
 import { FolderOpen, RefreshCw, ShieldCheck, X } from "lucide-react";
 import {
+  estimateEpisodeNominalDurationSec,
   isSvgPlaceholderPath,
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
   resolvePreviewVisualTake,
-  resolveShotTrimWindow,
 } from "@shared/media-selection";
 import { deriveEpisodeDeliveryEligibility, type EpisodeDeliveryTruth } from "@shared/studio-truth";
 import type { Episode, ProjectWorkspace, Shot } from "@shared/types/domain";
@@ -34,6 +34,7 @@ export type DeliveryEpisodeCard = {
 export function buildDeliveryEpisodeCards(
   workspace: ProjectWorkspace | null,
   orderedEpisodeIds: string[],
+  finalizedDurationByEpisodeId?: ReadonlyMap<string, number>,
 ): DeliveryEpisodeCard[] {
   if (!workspace) return [];
   const epById = new Map(workspace.episodes.map((e) => [e.id, e]));
@@ -43,7 +44,7 @@ export function buildDeliveryEpisodeCards(
       if (!ep) return null;
       const truth = deriveEpisodeDeliveryEligibility({ workspace, episodeId: epId });
       const shots = workspace.shots.filter((s) => s.episodeId === epId).sort((a, b) => a.orderIndex - b.orderIndex);
-      const totalSec = shots.reduce((acc, s) => acc + resolveShotTrimWindow(s).effectiveDurationSec, 0);
+      const totalSec = finalizedDurationByEpisodeId?.get(epId) ?? estimateEpisodeNominalDurationSec(shots);
       const issues: DeliveryIssueRow[] = [];
       shots.forEach((sh, sIdx) => {
         const vis = resolveActiveVisualTake(sh, workspace.takes);

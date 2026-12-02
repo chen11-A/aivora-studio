@@ -37,16 +37,16 @@ export function ShotPerformanceSheetFields(props: {
       </label>
 
       <div className="flex flex-col gap-1">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <span className="text-[10px] font-medium text-[var(--text-secondary)]">
             3. 顺序动作节拍（谁先动、停多久、谁后动）
           </span>
           <button
             type="button"
             onClick={onAddBeat}
-            className="text-[10px] text-[var(--accent-primary-text)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+            className="text-[10px] text-[var(--accent-primary-text)] hover:underline inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Plus className="w-3 h-3" />
+            <Plus className="w-3 h-3 shrink-0" />
             加一拍
           </button>
         </div>

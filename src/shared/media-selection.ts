@@ -315,6 +315,26 @@ export type EpisodeExportReadiness = {
   blockingReason: string | null;
 };
 
+/**
+ * Computes episode nominal duration subtracting dissolve transition overlaps to match
+ * the export timeline planner before async speech-extension probing completes.
+ */
+export function estimateEpisodeNominalDurationSec(shots: ReadonlyArray<Shot>): number {
+  const durs = shots.map((s) => resolveShotTrimWindow(s).effectiveDurationSec);
+  let total = durs.reduce((acc, d) => acc + d, 0);
+  for (let i = 0; i < shots.length - 1; i += 1) {
+    const sh = shots[i]!;
+    if (sh.seamTransitionType !== "dissolve") continue;
+    const rawSec = Math.max(0.3, Math.min(1.2, sh.seamTransitionSec ?? 0.4));
+    const maxSafe = Math.max(
+      0.3,
+      Math.min(Math.max(0.5, durs[i]!) - 0.1, Math.max(0.5, durs[i + 1]!) - 0.1),
+    );
+    total -= Number(Math.min(rawSec, maxSafe).toFixed(2));
+  }
+  return Number(Math.max(0, total).toFixed(2));
+}
+
 export function evaluateEpisodeExportReadiness(
   workspace: ProjectWorkspace,
   episodeId: string | null,
@@ -421,9 +441,7 @@ export function evaluateEpisodeExportReadiness(
   const bgmAsset = workspace.project.bgmAssetId
     ? (workspace.assets.find((a) => a.id === workspace.project.bgmAssetId) ?? null)
     : null;
-  const totalDurationSec = Number(
-    epShots.reduce((acc, s) => acc + resolveShotTrimWindow(s).effectiveDurationSec, 0).toFixed(2),
-  );
+  const totalDurationSec = estimateEpisodeNominalDurationSec(epShots);
 
   let blockingReason: string | null = null;
   if (epShots.length === 0) {

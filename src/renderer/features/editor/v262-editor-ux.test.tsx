@@ -143,7 +143,7 @@ describe("v2.6.2 QA ledger regressions (renderer: #01, #02, #04, #05, #06, #07)"
 
     // Trigger same-episode workspace update while next preview read is pending
     const nextWs = structuredClone(data.workspace);
-    nextWs.project.updatedAt = "2026-12-02T07:00:00Z";
+    nextWs.shots[0]!.trimOutSec = 5.5;
     const nextTl = structuredClone(data.timeline);
     nextTl.snapshotKey = previewTimelineSnapshotKey(nextWs, nextTl.episodeId);
     await act(async () => { useStudioStore.setState({ workspace: nextWs }); });

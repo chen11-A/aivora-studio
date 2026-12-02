@@ -255,7 +255,19 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
                     {shot.title} ({seg.durationSec}s)
                   </span>
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
+                <div
+                  className="flex items-center gap-1 shrink-0"
+                  style={
+                    seg.outgoingTransition?.type === "dissolve" && seg.outgoingTransition.overlapReductionSec > 0
+                      ? {
+                          marginRight: `${Math.min(
+                            Math.ceil(seg.outgoingTransition.overlapReductionSec * pxPerSec),
+                            Math.max(0, Math.floor(layouts[idx]!.width - 36)),
+                          )}px`,
+                        }
+                      : undefined
+                  }
+                >
                   {Math.abs(seg.playbackRate - 1) > 0.01 && (
                     <span className={`px-1 rounded text-[9px] font-medium tabular-nums ${active ? "bg-black/25 text-cyan-200" : "bg-cyan-500/15 text-cyan-300"}`}>
                       {seg.playbackRate}x

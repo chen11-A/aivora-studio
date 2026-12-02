@@ -67,9 +67,10 @@ export function selectSameSceneGridTargets(input: {
     cellCount,
     targets,
     targetShotIds: targets.map((t) => t.shot.id),
-    targetLabels: targets.map(
-      (t) => `镜 ${String(t.episodeShotNumber).padStart(2, "0")} · ${t.shot.title}`,
-    ),
+    targetLabels: targets.map((t) => {
+      const cleanTitle = t.shot.title.replace(/^镜\s*\d+\s*[·:：\-—]?\s*/u, "").trim() || t.shot.title;
+      return `镜 ${String(t.episodeShotNumber).padStart(2, "0")} · ${cleanTitle}`;
+    }),
   };
 }
 
@@ -135,14 +136,16 @@ export function buildGridKeyframePrompt(input: {
   const cellCount = input.layout === "3x3" ? 9 : 4;
   const dims = input.layout === "3x3" ? "3行3列（共9格）" : "2行2列（共4格）";
   const orientation = input.aspectRatio === "9:16" ? "竖屏 9:16" : "横屏 16:9";
+  const trimPunc = (s: string) => s.trim().replace(/[。.;；]+$/u, "");
+  const cleanBase = trimPunc(input.basePrompt);
   const notes =
     input.cellNotes && input.cellNotes.length > 0
-      ? `各格构图要点：${input.cellNotes.slice(0, cellCount).map((n, i) => `格${i + 1}:${n}`).join("；")}。`
+      ? `各格构图要点：${input.cellNotes.slice(0, cellCount).map((n, i) => `格${i + 1}:${trimPunc(n)}`).join("；")}。`
       : "";
   return {
     layout: input.layout,
     cellCount,
-    prompt: `${orientation}电影分镜宫格图，严格等分${dims}无白边无文字水印，人物服饰光影一致。镜头「${input.shotTitle}」：${input.basePrompt.trim()}。${notes}`,
+    prompt: `${orientation}电影分镜宫格图，严格等分${dims}无白边无文字水印，人物服饰光影一致。镜头「${input.shotTitle}」：${cleanBase}。${notes}`,
   };
 }
 

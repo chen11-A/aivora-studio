@@ -9,10 +9,17 @@ import { useEditHistoryStore } from "./useEditHistoryStore";
 
 const queue = createPersistenceQueue();
 let toastSeq = 0;
+let editSeq = 0;
+const latestEditSeq = new Map<string, number>();
 
 export async function flushPendingSaves(): Promise<boolean> {
   const res = await queue.flushAll();
   return res.ok;
+}
+
+function cleanIpcError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : typeof err === "string" ? err : fallback;
+  return raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "").trim() || fallback;
 }
 
 interface StudioStore {
@@ -305,19 +312,22 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     editShot(patch) {
       const ws = get().workspace;
       if (!ws) return;
-      const prevShot = ws.shots.find((s) => s.id === patch.shotId);
+      const { shotId, ...fields } = patch;
+      const key = `shot:${shotId}`;
+      const seq = ++editSeq;
+      latestEditSeq.set(key, seq);
+      const prevShot = ws.shots.find((s) => s.id === shotId);
       if (prevShot) useEditHistoryStore.getState().recordShotPatch({ projectId: ws.project.id, prevShot, patch });
-      set({
-        saveState: "saving",
-        saveError: null,
-        workspace: { ...ws, shots: ws.shots.map((s) => (s.id === patch.shotId ? { ...s, ...patch } : s)) },
-      });
-      void queue
-        .enqueue(`shot:${patch.shotId}`, () => client.updateShot({ projectId: ws.project.id, ...patch }))
+      set({ saveState: "saving", saveError: null, workspace: { ...ws, shots: ws.shots.map((s) => (s.id === shotId ? { ...s, ...fields } : s)) } });
+      void queue.enqueue(key, async () => {
+        const saved = await client.updateShot({ projectId: ws.project.id, ...patch });
+        if (saved && typeof saved === "object" && "id" in saved && latestEditSeq.get(key) === seq) {
+          const cur = get().workspace;
+          if (cur && cur.project.id === ws.project.id) set({ workspace: { ...cur, shots: cur.shots.map((s) => (s.id === shotId ? saved : s)) } });
+        }
+      })
         .then(() => { if (!queue.hasPending()) set({ saveState: "saved" }); })
-        .catch((err: unknown) => {
-          set({ saveState: "error", saveError: err instanceof Error ? err.message : "镜头写入失败" });
-        });
+        .catch((err: unknown) => set({ saveState: "error", saveError: cleanIpcError(err, "镜头写入失败") }));
     },
 
     async selectTake(shotId, takeId, kind) {
@@ -338,27 +348,20 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     editAsset(patch) {
       const ws = get().workspace;
       if (!ws) return;
-      set({
-        saveState: "saving",
-        saveError: null,
-        workspace: {
-          ...ws,
-          assets: ws.assets.map((a) => (a.id === patch.assetId ? { ...a, ...patch } : a)),
-        },
-      });
-      void queue
-        .enqueue(`asset:${patch.assetId}`, () =>
-          client.updateAsset({ projectId: ws.project.id, ...patch }),
-        )
-        .then(() => {
-          if (!queue.hasPending()) set({ saveState: "saved" });
-        })
-        .catch((err: unknown) => {
-          set({
-            saveState: "error",
-            saveError: err instanceof Error ? err.message : "资产写入失败",
-          });
-        });
+      const { assetId, ...fields } = patch;
+      const key = `asset:${assetId}`;
+      const seq = ++editSeq;
+      latestEditSeq.set(key, seq);
+      set({ saveState: "saving", saveError: null, workspace: { ...ws, assets: ws.assets.map((a) => (a.id === assetId ? { ...a, ...fields } : a)) } });
+      void queue.enqueue(key, async () => {
+        const saved = await client.updateAsset({ projectId: ws.project.id, ...patch });
+        if (saved && typeof saved === "object" && "id" in saved && latestEditSeq.get(key) === seq) {
+          const cur = get().workspace;
+          if (cur && cur.project.id === ws.project.id) set({ workspace: { ...cur, assets: cur.assets.map((a) => (a.id === assetId ? saved : a)) } });
+        }
+      })
+        .then(() => { if (!queue.hasPending()) set({ saveState: "saved" }); })
+        .catch((err: unknown) => set({ saveState: "error", saveError: cleanIpcError(err, "资产写入失败") }));
     },
 
     async importAssetImage(assetId, sourceFilePath) {
@@ -415,8 +418,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         set({ lastExportResult: res, exporting: false, ...(refreshed ? { workspace: refreshed } : {}) });
         if (!res.canceled) flashToast(res.message);
       } catch (err) {
-        const rawMsg = err instanceof Error ? err.message : "导出失败";
-        const msg = rawMsg.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "").trim() || "导出失败";
+        const msg = cleanIpcError(err, "导出失败");
         set({ exporting: false, lastExportResult: { ok: false, message: msg } });
         flashToast(msg);
       } finally {
@@ -442,7 +444,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         if (!res.canceled) flashToast(res.message);
         return { ok: res.ok, canceled: res.canceled, message: res.message };
       } catch (err) {
-        const message = `导入备份包失败：${err instanceof Error ? err.message : String(err)}`;
+        const message = `导入备份包失败：${cleanIpcError(err, "请检查备份包文件")}`;
         flashToast(message);
         return { ok: false, canceled: false, message };
       }
@@ -466,8 +468,9 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         }
         set({ modelCenter: mc });
       } catch (err) {
-        flashToast(`保存厂家配置失败：${err instanceof Error ? err.message : String(err)}`);
-        throw err;
+        const cleanMsg = cleanIpcError(err, "保存厂家配置失败");
+        flashToast(`保存厂家配置失败：${cleanMsg}`);
+        throw new Error(cleanMsg);
       }
     },
     async deleteProvider(providerId) {

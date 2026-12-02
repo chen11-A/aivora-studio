@@ -249,7 +249,7 @@ export function extractCanonicalCastAndScenes(
 
     // 2. Strict screenplay speaker colon format ("林晚（轻声）：这家店居然还开着。")
     const spColon = /^([^：:（(\s]{2,10})(?:[（(][^）)]{0,24}[）)])?[：:]\s*(.+)$/.exec(line);
-    if (spColon && !/^第[零一二三四五六七八九十百千万0-9]+[章回卷节篇场幕]/.test(line)) {
+    if (spColon && !/^第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回卷节篇场幕集]/.test(line)) {
       const rawHead = spColon[1]!.trim();
       if (!NON_CHARACTER_HEADER_RE.test(rawHead)) {
         const candidate = stripActionSpeechSuffix(rawHead);
@@ -283,7 +283,7 @@ export function extractCanonicalCastAndScenes(
 
     // 3b. Unquoted comma-speech ("陆照问，那一声，是麒麟？" / "沈砚轻声道，小心脚下。")
     const unquotedSpeech = UNQUOTED_COMMA_SPEECH_RE.exec(line);
-    if (unquotedSpeech && !/^第[零一二三四五六七八九十百千万0-9]+[章回卷节篇场幕]/.test(line)) {
+    if (unquotedSpeech && !/^第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回卷节篇场幕集]/.test(line)) {
       const candidate = stripActionSpeechSuffix(unquotedSpeech[1]!);
       if (candidate && candidate !== "旁白") recordChar(candidate, line, 2);
     }
@@ -427,7 +427,7 @@ export function resolveParagraphSpeaker(
 
   // Case 2: Unquoted narrative speech with comma ("陆照问，那一声，是麒麟？")
   const commaSpeechMatch = UNQUOTED_COMMA_SPEECH_RE.exec(line);
-  if (commaSpeechMatch && !/^第[零一二三四五六七八九十百千万0-9]+[章回卷节篇场幕]/.test(line)) {
+  if (commaSpeechMatch && !/^第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回卷节篇场幕集]/.test(line)) {
     const cue = commaSpeechMatch[1]!;
     const speech = commaSpeechMatch[2]!.trim();
     const stripped = stripActionSpeechSuffix(cue);
@@ -459,7 +459,7 @@ export function resolveParagraphSpeaker(
 
   // Case 3: Screenplay colon format ("林晚（轻声）：这家店居然还开着。")
   const spColon = /^([^：:（(\s]{1,10})(?:[（(][^）)]{0,24}[）)])?[：:]\s*(.+)$/.exec(line);
-  if (spColon && !/^第[零一二三四五六七八九十百千万0-9]+[章回卷节篇场幕]/.test(line)) {
+  if (spColon && !/^第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回卷节篇场幕集]/.test(line)) {
     const rawSpeaker = spColon[1]!.trim();
     const speech = spColon[2]!.trim();
     if (NON_CHARACTER_HEADER_RE.test(rawSpeaker)) {

@@ -363,25 +363,42 @@ export function matchProposedShotsToExisting(
       const k = propSpanKeys[i];
       if (!k || propCounts.get(k) !== 1) return;
       const hit = prevBySpan.get(k);
-      if (hit && !usedExisting.has(hit.id)) {
-        matched.set(item.flatIndex, hit);
-        usedProposed.add(item.flatIndex);
-        usedExisting.add(hit.id);
+      if (!hit || usedExisting.has(hit.id)) return;
+      const directScore = scoreProposedAgainstExisting(item.shot, hit);
+      if (directScore < MIN_CONTENT_MATCH_SCORE) {
+        // Guard against shifted paragraph indices after inserting/deleting lines above:
+        // if either side matches another unmatched shot by content, skip span lock so Pass 4 aligns them cleanly.
+        const hitShifted = proposedList.some(
+          (other) =>
+            other.flatIndex !== item.flatIndex &&
+            !usedProposed.has(other.flatIndex) &&
+            !declaredAnchorFailed(other.shot) &&
+            scoreProposedAgainstExisting(other.shot, hit) >= MIN_CONTENT_MATCH_SCORE,
+        );
+        const itemShifted = prevShots.some(
+          (otherPrev) =>
+            otherPrev.id !== hit.id &&
+            !usedExisting.has(otherPrev.id) &&
+            !otherPrev.sourceAnchor?.trim() &&
+            scoreProposedAgainstExisting(item.shot, otherPrev) >= MIN_CONTENT_MATCH_SCORE,
+        );
+        if (hitShifted || itemShifted) return;
       }
+      matched.set(item.flatIndex, hit);
+      usedProposed.add(item.flatIndex);
+      usedExisting.add(hit.id);
     });
   };
   if (matchedScenes && matchedScenes.size > 0) runSpanPass(true);
   runSpanPass(false);
 
-  // Pass 4: Legacy unanchored content fallback ONLY (zero array-index tie-breaking; ambiguous ties rejected)
+  // Pass 4: Unanchored content fallback (includes shots whose sourceSpan shifted after line edits;
+  // zero array-index tie-breaking and strict ambiguous-tie rejection)
   const legacyProposed = proposedList.filter(
-    (item) =>
-      !usedProposed.has(item.flatIndex) &&
-      !declaredAnchorFailed(item.shot) &&
-      !item.shot.sourceSpan,
+    (item) => !usedProposed.has(item.flatIndex) && !declaredAnchorFailed(item.shot),
   );
   const legacyPrev = prevShots.filter(
-    (s) => !usedExisting.has(s.id) && !s.sourceAnchor?.trim() && !s.sourceSpan,
+    (s) => !usedExisting.has(s.id) && !s.sourceAnchor?.trim(),
   );
 
   if (legacyProposed.length > 0 && legacyPrev.length > 0) {

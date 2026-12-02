@@ -256,7 +256,7 @@ export class DirectorService {
           const scDraft = sceneDrafts[i]!;
           const chunkParas = paragraphs.slice(scDraft.paragraphStart, scDraft.paragraphEnd + 1);
           const hasBody = chunkParas.some(
-            (p) => !/^第[零一二三四五六七八九十百千万0-9]+[章回卷节篇场幕]/.test(p),
+            (p) => !/^第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回卷节篇场幕集]/.test(p),
           );
           if (!hasBody) continue;
           const sliceText = chunkParas.join("\n");

@@ -9,9 +9,9 @@ import { extractCanonicalCastAndScenes, isValidCanonicalSceneName } from "./cast
 export const SCREENWRITER_SKILL_VERSION = "1.0.0";
 
 const CHAPTER_HEADING_RE =
-  /^(?:第[零一二三四五六七八九十百千万0-9]+[章回卷节篇]|(?:楔子|序章|序幕|引子|尾声|番外))(?:[\s\u3000·:：—-].*)?$/;
+  /^(?:第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回卷节篇集]|(?:楔子|序章|序幕|引子|尾声|番外))(?:[\s\u3000·:：—-].*)?$/;
 const SCENE_HEADING_RE =
-  /^第[零一二三四五六七八九十百千万0-9]+[场幕](?:[\s\u3000·:：—-].*)?$/;
+  /^第\s*[零一二三四五六七八九十百千万0-9]+\s*[场幕](?:[\s\u3000·:：—-].*)?$/;
 const SCENE_SHIFT_CUE_RE =
   /^(?:次日|翌日|当夜|入夜|深夜|黄昏|傍晚|黎明|清晨|午后|片刻后|半柱香后|一炷香后|转眼|与此同时|另一边|回到|来到|踏入|走出|城外|殿内|山崖|断崖|黑碑前|石碑前)/;
 const STRONG_TIME_SHIFT_RE =
@@ -50,7 +50,7 @@ export function isExplicitSceneHeading(line: string): boolean {
 
 function inferSceneLocationName(lines: string[], fallbackTitle: string): string {
   const first = lines[0] ?? "";
-  const headMatch = /^第[零一二三四五六七八九十百千万0-9]+[场幕][\s\u3000·:：-]+(.+)$/.exec(first);
+  const headMatch = /^第\s*[零一二三四五六七八九十百千万0-9]+\s*[场幕][\s\u3000·:：-]+(.+)$/.exec(first);
   if (headMatch) {
     const seg = headMatch[1]!.split(/[·\s\u3000—-]+/)[0]?.trim() ?? "";
     if (isValidCanonicalSceneName(seg)) return seg;
@@ -62,12 +62,12 @@ function inferSceneLocationName(lines: string[], fallbackTitle: string): string 
     );
   if (locMatch) {
     const clean = locMatch[1]!
-      .replace(/^.*?(?:压在|落在|停在|立于|位于|来到|走进|踏入|站在|回到|穿过|离开|前往|进入|走出|望向|盯着|在)/, "")
+      .replace(/^.*(?:压在|落在|停在|立于|位于|来到|走进|踏入|站在|回到|穿过|离开|前往|进入|走出|望向|盯着|敲打着|打着|洒在|漫过|沿着|顺着|奔向|路过|经过|走过|去|到|往|从|在|[着了])/, "")
       .replace(/^(那家|这家|一座|一片|整个|半个|的)/, "")
       .trim();
     if (isValidCanonicalSceneName(clean)) return clean;
   }
-  return fallbackTitle.replace(/^第[零一二三四五六七八九十百千万0-9]+[场章回节][·\s:：-]*/, "").trim().slice(0, 12);
+  return fallbackTitle.replace(/^第\s*[零一二三四五六七八九十百千万0-9]+\s*[场章回节篇集][·\s:：-]*/, "").trim().slice(0, 12);
 }
 
 function buildSceneDraft(params: {

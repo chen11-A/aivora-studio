@@ -61,7 +61,7 @@ export function extractScriptDialogueLines(scriptText: string): string[] {
     }
 
     // 2. Unquoted narrative speech with comma ("陆照问，那一声，是麒麟？" / "沈砚轻声道，小心脚下。")
-    if (/^第[零一二三四五六七八九十百千万0-9]+[章回卷节篇场幕集]/.test(line)) continue;
+    if (/^第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回卷节篇场幕集]/.test(line)) continue;
     const commaSpeech =
       /^[\u4e00-\u9fa5]{2,8}(?:低声|轻声|沉声|冷声|淡声|急声)?(?:问|问道|道|说|说道|喊|喊道|吼|吼道|答|回|叹|笑|追问|反问)[，,]\s*(.+)$/.exec(
         line,

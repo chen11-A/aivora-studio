@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { previewTimelineSnapshotKey, type EpisodePreviewTimeline } from "@shared/preview-timeline";
 import type { ProjectWorkspace } from "@shared/types/domain";
 import { getDesktopClient } from "../../lib/desktop-client";
-import { flushPendingSaves } from "../../store/useStudioStore";
+import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
 
 export function useFinalizedPreviewTimeline(workspace: ProjectWorkspace | null, episodeId: string) {
   const key = workspace ? previewTimelineSnapshotKey(workspace, episodeId) : "";
@@ -16,6 +16,8 @@ export function useFinalizedPreviewTimeline(workspace: ProjectWorkspace | null, 
       try {
         if (!await flushPendingSaves()) throw new Error("保存失败，无法同步最终预览时间轴");
         if (cancelled) return;
+        const latestWs = useStudioStore.getState().workspace;
+        if (latestWs && latestWs.project.id === projectId && previewTimelineSnapshotKey(latestWs, episodeId) !== key) return;
         const res = await getDesktopClient().getEpisodePreviewTimeline({ projectId, episodeId });
         if (cancelled) return;
         if (!res.ok) throw new Error(res.message);

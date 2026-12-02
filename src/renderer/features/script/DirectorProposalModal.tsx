@@ -277,7 +277,7 @@ export function DirectorProposalModal() {
                   return (
                     <div
                       key={`${scene.title}-${sIdx}`}
-                      className="rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] overflow-hidden"
+                      className="shrink-0 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] overflow-hidden"
                     >
                       <div className="px-3.5 py-2.5 bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
                         <span className="text-[13px] font-semibold text-[var(--text-primary)]">

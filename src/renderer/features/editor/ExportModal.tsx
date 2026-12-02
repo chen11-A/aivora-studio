@@ -38,6 +38,7 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
 
   const [preflight, setPreflight] = useState<ExportPreflightReport | null>(null);
   const [preflightLoading, setPreflightLoading] = useState(false);
+  const [finalizedDurationSec, setFinalizedDurationSec] = useState<number | null>(null);
   const [canceling, setCanceling] = useState(false);
   const [runQc, setRunQc] = useState(true);
   const [exportMode, setExportMode] = useState<ExportMode>("formal");
@@ -80,11 +81,13 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
   useEffect(() => {
     if (!open || !workspace || !episodeId) {
       setPreflight(null);
+      setFinalizedDurationSec(null);
       return;
     }
     let cancelled = false;
+    const client = getDesktopClient();
     setPreflightLoading(true);
-    void getDesktopClient()
+    void client
       .preflightExportEpisode({ projectId: workspace.project.id, episodeId })
       .then((report) => {
         if (!cancelled) setPreflight(report);
@@ -94,6 +97,16 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
       })
       .finally(() => {
         if (!cancelled) setPreflightLoading(false);
+      });
+    void client
+      .getEpisodePreviewTimeline({ projectId: workspace.project.id, episodeId })
+      .then((res) => {
+        if (!cancelled) {
+          setFinalizedDurationSec(res.ok ? Number(res.timeline.totalDurationSec.toFixed(2)) : null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setFinalizedDurationSec(null);
       });
     return () => {
       cancelled = true;
@@ -221,8 +234,9 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
               </div>
               <div className="flex justify-between gap-2">
                 <span>镜头与总时长</span>
-                <span className="text-[var(--text-primary)] tabular-nums">
-                  {readiness.visualReadyCount}/{readiness.totalShots} 镜就绪 · {readiness.totalDurationSec} 秒
+                <span className="text-[var(--text-primary)] tabular-nums" data-testid="export-modal-duration">
+                  {readiness.visualReadyCount}/{readiness.totalShots} 镜就绪 ·{" "}
+                  {finalizedDurationSec ?? readiness.totalDurationSec} 秒
                 </span>
               </div>
               <div className="flex justify-between gap-2">

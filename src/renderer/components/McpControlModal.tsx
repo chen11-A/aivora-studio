@@ -23,8 +23,23 @@ export function McpControlModal(props: {
   }, [onStatusChange]);
 
   useEffect(() => {
-    if (open) void refresh();
+    if (!open) return;
+    void refresh();
+    const unsub = getDesktopClient().onWorkspaceExternalChanged(() => {
+      void refresh();
+    });
+    return () => {
+      unsub();
+    };
   }, [open, refresh]);
+
+  useEffect(() => {
+    if (!open || !status?.running) return;
+    const timer = window.setInterval(() => {
+      void refresh();
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [open, status?.running, refresh]);
 
   async function handleToggle() {
     setBusy(true);

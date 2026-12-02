@@ -32,13 +32,31 @@ export type EpisodePreviewTimeline = {
 export type PreviewTimelineResult = { ok: true; timeline: EpisodePreviewTimeline } | { ok: false; message: string };
 export type PreviewSegment = Omit<PreviewTimelineWindow, "shotId"> & { shot: Shot };
 
+function canonicalize(value: unknown, stripVolatile = false): unknown {
+  if (Array.isArray(value)) return value.map((item) => canonicalize(item, false));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(value as Record<string, unknown>).sort()) {
+      if (stripVolatile && (k === "updatedAt" || k === "createdAt")) continue;
+      const v = (value as Record<string, unknown>)[k];
+      if (v !== undefined) out[k] = canonicalize(v, false);
+    }
+    return out;
+  }
+  return value;
+}
+
 export function previewTimelineSnapshotKey(workspace: ProjectWorkspace, episodeId: string): string {
   const shots = workspace.shots.filter((s) => s.episodeId === episodeId).sort((a, b) => a.orderIndex - b.orderIndex);
   const ids = new Set(shots.map((s) => s.id));
   // Include fallback take metadata too: speech probing can fall back to durationSec.
+  // Exclude volatile wall-clock updatedAt/createdAt and canonicalize key order so optimistic edits match SQLite rows.
   return deterministicDigestHex(JSON.stringify({
-    project: workspace.project, episode: workspace.episodes.find((e) => e.id === episodeId), shots,
-    takes: workspace.takes.filter((t) => ids.has(t.shotId)), assets: workspace.assets,
+    project: canonicalize(workspace.project, true),
+    episode: canonicalize(workspace.episodes.find((e) => e.id === episodeId), true),
+    shots: shots.map((s) => canonicalize(s, true)),
+    takes: workspace.takes.filter((t) => ids.has(t.shotId)).map((t) => canonicalize(t, true)),
+    assets: workspace.assets.map((a) => canonicalize(a, true)),
   }));
 }
 

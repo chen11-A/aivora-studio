@@ -315,10 +315,10 @@ export function ShotPerformanceSheetBox(props: {
       data-testid="performance-sheet-box"
       className="aivora-attention-in rounded-xl bg-[var(--bg-inset)] border border-[var(--border-strong)] p-2.5 flex flex-col gap-2 text-[11px]"
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-center gap-1.5 min-w-0">
           <Clapperboard className="w-3.5 h-3.5 text-[var(--accent-primary-text)] shrink-0" />
-          <span className="font-semibold text-[var(--text-primary)] truncate">单镜表演单</span>
+          <span className="font-semibold text-[var(--text-primary)] whitespace-nowrap shrink-0">单镜表演单</span>
           {isPersistedStale ? (
             <span
               data-testid="performance-sheet-stale-badge"

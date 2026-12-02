@@ -40,6 +40,7 @@ export function DeliveryStage() {
   const [queueMessage, setQueueMessage] = useState<string>("");
   const [exportRunning, setExportRunning] = useState(false);
   const [contentQc, setContentQc] = useState<EpisodeContentQcResult | null>(null);
+  const [finalizedDurations, setFinalizedDurations] = useState<Map<string, number>>(() => new Map());
 
   const projectId = workspace?.project.id ?? "";
   const rawEpisodeIds = useMemo(
@@ -66,6 +67,36 @@ export function DeliveryStage() {
     };
   }, [projectId]);
 
+  // Hydrate finalized episode durations (including dissolve overlaps & speech hold extensions)
+  useEffect(() => {
+    if (!projectId || rawEpisodeIds.length === 0) {
+      setFinalizedDurations(new Map());
+      return;
+    }
+    let cancelled = false;
+    const client = getDesktopClient();
+    void Promise.all(
+      rawEpisodeIds.map(async (epId) => {
+        try {
+          const res = await client.getEpisodePreviewTimeline({ projectId, episodeId: epId });
+          return res.ok ? ([epId, res.timeline.totalDurationSec] as const) : null;
+        } catch {
+          return null;
+        }
+      }),
+    ).then((entries) => {
+      if (cancelled) return;
+      const next = new Map<string, number>();
+      for (const entry of entries) {
+        if (entry) next.set(entry[0], entry[1]);
+      }
+      setFinalizedDurations(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, workspace, rawEpisodeIds]);
+
   const session = projectSessions[projectId] ?? {
     orderedEpisodeIds: rawEpisodeIds,
     selectedEpisodeIds: rawEpisodeIds,
@@ -83,8 +114,8 @@ export function DeliveryStage() {
   }, [projectId]);
 
   const episodeCards = useMemo(
-    () => buildDeliveryEpisodeCards(workspace, session.orderedEpisodeIds),
-    [workspace, session.orderedEpisodeIds],
+    () => buildDeliveryEpisodeCards(workspace, session.orderedEpisodeIds, finalizedDurations),
+    [workspace, session.orderedEpisodeIds, finalizedDurations],
   );
 
   const filteredCards = useMemo(() => {
