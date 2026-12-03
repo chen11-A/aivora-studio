@@ -51,6 +51,7 @@ export type ResolvedCredentials = {
 
 export type DispatchedJobOutcome =
   | { target: "asset-portrait"; media: { mediaPath: string; mediaSha256: string }; message: string }
+  | { target: "shot-end-frame"; media: { mediaPath: string; mediaSha256: string }; message: string }
   | {
       target: "shot-take";
       kind: "image" | "video" | "speech";
@@ -334,6 +335,13 @@ export async function dispatchGenerationJob(ctx: {
               },
               fetcher,
             );
+    if ((plan.targetRole ?? locked.targetRole) === "end_frame") {
+      return {
+        target: "shot-end-frame",
+        media,
+        message: "目标尾帧图已生成并自动绑定，已切换为「首尾帧桥接」模式",
+      };
+    }
     return {
       target: "shot-take",
       kind: "image",

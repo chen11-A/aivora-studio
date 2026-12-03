@@ -63,6 +63,7 @@ function rowToAsset(row: Record<string, unknown>): Asset {
     kind: row.kind as AssetKind,
     name: String(row.name),
     description: String(row.description ?? ""),
+    lightingNotes: String(row.lighting_notes ?? ""),
     mediaPath,
     mediaSha256: row.media_sha256 ? String(row.media_sha256) : null,
     candidatePaths: parseCandidatePaths(row.candidate_paths_json, mediaPath),
@@ -80,15 +81,17 @@ export function updateAssetInDb(db: SqliteDriver, rawInput: UpdateAssetInput): A
 
   const nextName = input.name ?? String(row.name);
   const nextDesc = input.description ?? String(row.description ?? "");
+  const nextLighting = input.lightingNotes ?? String(row.lighting_notes ?? "");
   const nextVoice = input.voiceId !== undefined ? input.voiceId : (row.voice_id as string | null);
   const nextLocked =
     input.lockedRef === undefined ? Number(row.locked_ref) : input.lockedRef ? 1 : 0;
 
   db.transaction(() => {
     db.run(
-      `UPDATE assets SET name = ?, description = ?, voice_id = ?, locked_ref = ?, updated_at = ? WHERE id = ?`,
+      `UPDATE assets SET name = ?, description = ?, lighting_notes = ?, voice_id = ?, locked_ref = ?, updated_at = ? WHERE id = ?`,
       nextName,
       nextDesc,
+      nextLighting,
       nextVoice,
       nextLocked,
       now,

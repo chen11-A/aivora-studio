@@ -123,6 +123,7 @@ export function readWorkspaceFromDb(
         kind: r.kind as AssetKind,
         name: String(r.name),
         description: String(r.description ?? ""),
+        lightingNotes: String(r.lighting_notes ?? ""),
         mediaPath,
         mediaSha256: r.media_sha256 ? String(r.media_sha256) : null,
         candidatePaths: parsedCandidates,

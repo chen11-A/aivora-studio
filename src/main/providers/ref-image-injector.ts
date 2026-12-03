@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { resolveSceneLightingNotes } from "../../shared/prompt-compiler";
 import type { Asset, ProjectWorkspace, Shot } from "../../shared/types/domain";
 import type {
   InjectedRefSummary,
@@ -225,6 +226,7 @@ export function injectLockedReferences(
 
   const orientationPrefix = workspace.project.aspectRatio === "9:16" ? "竖屏 9:16 构图。" : "横屏 16:9 构图。";
   const styleLine = workspace.project.stylePreset ? `统一画风：${workspace.project.stylePreset}。` : "";
+  const lightingNotes = resolveSceneLightingNotes(workspace, shot);
   const refLines = lockedAssets
     .map((a) => {
       const kindLabel = a.kind === "character" ? "角色" : a.kind === "scene" ? "场景" : "道具";
@@ -236,6 +238,7 @@ export function injectLockedReferences(
     orientationPrefix,
     styleLine,
     refLines ? `锁定参考设定：${refLines}。` : "",
+    lightingNotes ? `场次光影与光学基调：${lightingNotes}（全镜光源方向、色温与景深连续稳定）。` : "",
     `景别：${shot.scale}，运镜：${shot.cameraMove}。`,
     shot.visualPrompt.trim() || shot.title,
   ].filter(Boolean);
@@ -309,7 +312,7 @@ export function buildAssetPortraitPrompt(
   if (asset.kind === "scene") {
     return {
       title: `${asset.name} · 空间场景设定图`,
-      prompt: `${orientation}。${style}${buildSceneSpatialAnchorPrompt(asset.name, asset.description)}`,
+      prompt: `${orientation}。${style}${buildSceneSpatialAnchorPrompt(asset.name, asset.description, asset.lightingNotes)}`,
     };
   }
   const kindLabel =

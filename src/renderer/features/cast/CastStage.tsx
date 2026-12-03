@@ -8,6 +8,7 @@ import { getAssetKindLabel, getVoicePresetLabel, VOICE_PRESETS } from "../../lib
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { CastTurnaroundBar } from "./CastTurnaroundBar";
+import { SceneLightingNotesBox } from "./SceneLightingNotesBox";
 import { SharedLibraryModal } from "./SharedLibraryModal";
 import { previewCharacterVoice } from "./voice-preview";
 
@@ -393,6 +394,11 @@ export function CastStage() {
                 className="input-field p-2.5 text-[12px] leading-relaxed resize-none"
               />
             </div>
+
+            <SceneLightingNotesBox
+              asset={selected}
+              onChangeLighting={(lightingNotes) => editAsset({ assetId: selected.id, lightingNotes })}
+            />
 
             {selected.kind === "character" && (
               <div className="flex flex-col gap-1">

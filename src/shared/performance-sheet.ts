@@ -1,6 +1,15 @@
 import { resolveConfirmedFirstFrameTake } from "./media-selection";
 import type { ProjectWorkspace, Shot } from "./types/domain";
-import type { ShotPerformanceSheet } from "./types/performance-sheet";
+import {
+  buildAudioMouthContract,
+  buildPositiveAntiDriftLine,
+  resolveSceneLightingNotes,
+} from "./prompt-compiler";
+import {
+  MOTION_AMPLITUDE_LABELS,
+  PERFORMANCE_PROFILE_META,
+  type ShotPerformanceSheet,
+} from "./types/performance-sheet";
 
 /**
  * Deterministic 64-bit FNV-1a hex digest usable in both Electron main and browser renderer
@@ -136,12 +145,14 @@ export function computePerformanceSheetDependencyDigest(
           id: locAsset.id,
           name: locAsset.name.trim(),
           desc: locAsset.description.trim(),
+          lighting: locAsset.lightingNotes?.trim() ?? "",
           sha: locAsset.mediaSha256 ?? locAsset.mediaPath ?? "",
         }
       : (scene?.title ?? ""),
     firstFrameSha: firstFrame?.mediaSha256 ?? firstFrame?.mediaPath ?? "",
     endFramePath: shot.endFrameMediaPath ?? "",
     refVideoPath: shot.referenceVideoPath ?? "",
+    nativeAudioEnabled: shot.nativeAudioEnabled ?? true,
   };
   return `ps1_${stableHash(JSON.stringify(payload))}`;
 }
@@ -153,7 +164,7 @@ export type PerformanceSheetReviewState = {
 
 /**
  * Truthfully derives whether a shot's saved performance sheet is up-to-date (`ready`)
- * or stale (`needs_review`) after duration, script, cast, or reference media changed.
+ * or stale (`needs_review`) after duration, script, cast, lighting, or reference media changed.
  */
 export function evaluatePerformanceSheetState(
   workspace: ProjectWorkspace,
@@ -176,12 +187,18 @@ export function formatPlainFlowPrompt(workspace: ProjectWorkspace, shot: Shot): 
     .filter((a) => a.lockedRef && shot.characterAssetIds.includes(a.id))
     .map((a) => `${a.name}：${a.description || "保持设定一致"}`)
     .join("；");
+  const lighting = resolveSceneLightingNotes(workspace, shot);
+  const positiveGuard = buildPositiveAntiDriftLine(workspace, shot);
+  const audioContract = buildAudioMouthContract(workspace, shot, shot.nativeAudioEnabled ?? true);
   return [
     workspace.project.aspectRatio === "9:16" ? "竖屏 9:16" : "横屏 16:9",
     workspace.project.stylePreset ? `画风：${workspace.project.stylePreset}` : "",
     lockedRefs ? `参考设定：${lockedRefs}` : "",
+    lighting ? `场次光影基调：${lighting}` : "",
     `${shot.scale}，${shot.cameraMove}，${shot.durationSec}秒`,
     shot.visualPrompt.trim() || shot.title,
+    positiveGuard ? `镜头守恒：${positiveGuard}` : "",
+    audioContract,
   ]
     .filter(Boolean)
     .join("。");
@@ -201,9 +218,16 @@ export function compilePerformanceSheetPrompt(
     .filter((a): a is NonNullable<typeof a> => Boolean(a))
     .map((a) => (a.description.trim() ? `${a.name}（${a.description.trim()}）` : a.name));
 
+  const profileKey = sheet.profile ?? "standard";
+  const profileMeta = PERFORMANCE_PROFILE_META[profileKey] ?? PERFORMANCE_PROFILE_META.standard;
+  const ampKey = sheet.amplitude ?? profileMeta.defaultAmplitude;
+  const ampLabel = MOTION_AMPLITUDE_LABELS[ampKey] ?? "自然适中";
+  const lighting = resolveSceneLightingNotes(workspace, shot);
+
   const headerParts = [
     workspace.project.aspectRatio === "9:16" ? "竖屏 9:16" : "横屏 16:9",
     `${shot.scale} · ${shot.cameraMove} · ${shot.durationSec}秒`,
+    `表演档位：${profileMeta.label}（幅度：${ampLabel}）`,
     workspace.project.stylePreset ? `画风：${workspace.project.stylePreset}` : "",
   ].filter(Boolean);
 
@@ -214,6 +238,9 @@ export function compilePerformanceSheetPrompt(
       locAsset ? `场景：${locAsset.name}${locAsset.description.trim() ? `（${locAsset.description.trim()}）` : ""}` : "",
     ].filter(Boolean);
     lines.push(refBits.join("；") + "。");
+  }
+  if (lighting) {
+    lines.push(`场次光影与光学基调：${lighting}（全镜光源方向与色温保持连续）。`);
   }
   if (sheet.intent.trim()) lines.push(`表演意图：${sheet.intent.trim()}`);
   if (sheet.openingState.trim()) lines.push(`开场状态：${sheet.openingState.trim()}`);
@@ -229,12 +256,15 @@ export function compilePerformanceSheetPrompt(
   }
 
   const keeps = sheet.keepConstraints.map((k) => k.trim()).filter(Boolean);
-  if (keeps.length > 0) {
-    lines.push(`必须保持：${keeps.join("；")}`);
+  const extraPositiveGuard = buildPositiveAntiDriftLine(workspace, shot, keeps);
+  const mergedKeeps = extraPositiveGuard ? [...keeps, extraPositiveGuard] : keeps;
+  if (mergedKeeps.length > 0) {
+    lines.push(`必须保持：${mergedKeeps.join("；")}`);
   }
   if (sheet.endingState.trim()) {
     lines.push(`收镜状态：${sheet.endingState.trim()}`);
   }
+  lines.push(buildAudioMouthContract(workspace, shot, shot.nativeAudioEnabled ?? true));
   if (shot.dialogue.trim()) {
     const sp = shot.speaker.trim();
     lines.push(`本镜原台词（不得改动）：${sp ? `${sp}：` : ""}${shot.dialogue.trim()}`);

@@ -4,6 +4,7 @@ import type { Shot, VideoGenMode } from "@shared/types/domain";
 import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
+import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
 
 const VIDEO_MODES: Array<{ id: VideoGenMode; label: string }> = [
@@ -20,6 +21,7 @@ export function ShotContinuityControls(props: {
   const workspace = useStudioStore((s) => s.workspace);
   const editShot = useStudioStore((s) => s.editShot);
   const showToast = useStudioStore((s) => s.showToast);
+  const openEndFrameConfirm = useAiGenerationStore((s) => s.openEndFrameConfirm);
 
   const [open, setOpen] = useState(
     Boolean(
@@ -177,16 +179,27 @@ export function ShotContinuityControls(props: {
                   <span className="text-[var(--accent-amber-text)]">尚未设置目标尾帧图</span>
                 )}
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="btn-generate-end-frame"
+                  disabled={busy}
+                  onClick={() => void openEndFrameConfirm(currentShot.id)}
+                  className="aivora-pressable text-[var(--accent-primary-text)] hover:underline inline-flex items-center gap-0.5 cursor-pointer font-medium"
+                  title="以首帧+锁定形象为参考，按收镜状态 AI 生成目标尾帧并自动绑定"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>AI 生尾帧</span>
+                </button>
                 <button
                   type="button"
                   data-testid="btn-import-end-frame"
                   disabled={busy}
                   onClick={() => void handleImportEndFrame()}
-                  className="aivora-pressable text-[var(--accent-primary-text)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                  className="aivora-pressable text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
                 >
                   <ImagePlus className="w-3 h-3" />
-                  <span>{currentShot.endFrameMediaPath ? "更换" : "导入尾帧"}</span>
+                  <span>{currentShot.endFrameMediaPath ? "更换" : "导入"}</span>
                 </button>
                 {currentShot.endFrameMediaPath && (
                   <button

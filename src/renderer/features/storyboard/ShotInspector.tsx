@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronDown, Mic, Pause, Play, Plus, Sparkles, Trash2, Video } from "lucide-react";
+import { ArrowDown, ArrowUp, Mic, Pause, Play, Plus, Sparkles, Trash2, Video } from "lucide-react";
 import { evaluateShotSpeechStatus } from "@shared/media-selection";
 import type { Asset, CameraMove, Scene, Shot, ShotScale, Take } from "@shared/types/domain";
 import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
@@ -8,6 +8,7 @@ import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedCon
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { ShotActionPolishBox } from "./ShotActionPolishBox";
+import { ShotAdvancedPromptBox } from "./ShotAdvancedPromptBox";
 import { ShotContinuityControls } from "./ShotContinuityControls";
 import { ShotSpeakerWarning } from "./ShotSpeakerWarning";
 
@@ -441,40 +442,11 @@ export function ShotInspector(props: {
 
           <ShotContinuityControls key={currentShot.id} currentShot={currentShot} shotIndex={shotIndex} />
 
-          <div className="border-t border-[var(--border-subtle)] pt-2">
-            <button
-              type="button"
-              onClick={() => setAdvancedOpen((v) => !v)}
-              className="aivora-pressable w-full flex items-center justify-between text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer py-0.5"
-            >
-              <span>字幕与反向词微调</span>
-              <ChevronDown
-                className="w-3.5 h-3.5 transition-transform duration-[var(--dur-fast)] ease-[var(--ease-standard)]"
-                style={{ transform: advancedOpen ? "rotate(180deg)" : "rotate(0deg)" }}
-              />
-            </button>
-            <CollapsibleRegion open={advancedOpen}>
-              <div className="pt-2 flex flex-col gap-2">
-                <div className="flex flex-col gap-1">
-                  <label className="text-[11px] text-[var(--text-muted)]">画面字幕（单独微调不改台词）</label>
-                  <input
-                    className="input-field h-8 text-[11px]"
-                    value={currentShot.subtitle}
-                    onChange={(e) => editShot({ shotId: currentShot.id, subtitle: e.target.value })}
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <label className="text-[11px] text-[var(--text-muted)]">画面排除元素（可选）</label>
-                  <input
-                    className="input-field h-8 text-[11px]"
-                    value={currentShot.negativePrompt}
-                    onChange={(e) => editShot({ shotId: currentShot.id, negativePrompt: e.target.value })}
-                    placeholder="例如：畸形手指、多余文字、画面闪烁"
-                  />
-                </div>
-              </div>
-            </CollapsibleRegion>
-          </div>
+          <ShotAdvancedPromptBox
+            currentShot={currentShot}
+            open={advancedOpen}
+            onToggle={() => setAdvancedOpen((v) => !v)}
+          />
         </div>
       )}
     </aside>

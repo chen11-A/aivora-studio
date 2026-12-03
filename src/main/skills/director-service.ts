@@ -470,11 +470,16 @@ export class DirectorService {
     }
   }
 
-  async proposePerformanceSheet(input: { projectId: string; shotId: string }) {
+  async proposePerformanceSheet(input: {
+    projectId: string;
+    shotId: string;
+    profile?: import("../../shared/types/performance-sheet").PerformanceProfile;
+  }) {
     const workspace = this.projects.openProject(input.projectId);
     return runPerformanceSheetProposal({
       workspace,
       shotId: input.shotId,
+      profile: input.profile,
       hasScriptRouting: Boolean(this.globalConfig.getSnapshot().routing.script),
       runTextModel: (req) => this.runConfiguredTextModel(req),
     });

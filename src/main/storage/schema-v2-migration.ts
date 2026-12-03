@@ -319,6 +319,19 @@ export const V2_MIGRATIONS: ReadonlyArray<{
       }
     },
   },
+  {
+    version: "v2.7.0_012_scene_lighting_notes",
+    description:
+      "Add lighting_notes column on assets so scene-level lighting, color temperature, and optical focus discipline inherit across all shots in the same scene",
+    apply: (db) => {
+      const assetCols = new Set(
+        db.all<{ name: string }>(`PRAGMA table_info(assets)`).map((c) => c.name),
+      );
+      if (!assetCols.has("lighting_notes")) {
+        db.exec(`ALTER TABLE assets ADD COLUMN lighting_notes TEXT NOT NULL DEFAULT ''`);
+      }
+    },
+  },
 ];
 
 export type MigrationRunReport = {

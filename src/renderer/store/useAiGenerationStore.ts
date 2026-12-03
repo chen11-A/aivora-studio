@@ -39,7 +39,12 @@ type AiGenerationStore = StoryPipelineStateSlice &
     testProvider: (providerId: string) => Promise<void>;
     fetchProviderModels: (providerId: string) => Promise<void>;
 
-    openGenerationConfirm: (shotId: string, kind: "image" | "video" | "speech") => Promise<void>;
+    openGenerationConfirm: (
+      shotId: string,
+      kind: "image" | "video" | "speech",
+      targetRole?: import("@shared/types/jobs").ImageTargetRole,
+    ) => Promise<void>;
+    openEndFrameConfirm: (shotId: string) => Promise<void>;
     openAssetPortraitConfirm: (assetId: string) => Promise<void>;
     confirmRunPendingPlan: () => Promise<void>;
     recoverJob: (jobId: string, remoteTaskId?: string) => Promise<void>;
@@ -161,12 +166,21 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       }
     },
 
-    async openGenerationConfirm(shotId, kind) {
+    async openGenerationConfirm(shotId, kind, targetRole) {
       if (!(await flushEdits("打开生成确认"))) return;
       const ws = useStudioStore.getState().workspace;
       if (!ws) return;
-      const plan = await client.prepareGenerationPlan({ projectId: ws.project.id, shotId, kind });
+      const plan = await client.prepareGenerationPlan({
+        projectId: ws.project.id,
+        shotId,
+        kind,
+        ...(targetRole ? { targetRole } : {}),
+      });
       set({ pendingPlan: plan });
+    },
+
+    async openEndFrameConfirm(shotId) {
+      await get().openGenerationConfirm(shotId, "image", "end_frame");
     },
 
     async openAssetPortraitConfirm(assetId) {

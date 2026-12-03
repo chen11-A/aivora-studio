@@ -3,48 +3,38 @@ import {
   computePerformanceSheetDependencyDigest,
   extractAlignedShotScriptText,
 } from "../../shared/performance-sheet";
+import { resolveSceneLightingNotes } from "../../shared/prompt-compiler";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import {
+  PERFORMANCE_PROFILE_META,
+  recommendPerformanceProfile,
   ShotPerformanceSheetSchema,
+  type MotionAmplitude,
+  type PerformanceProfile,
   type ShotPerformanceBeat,
   type ShotPerformanceSheet,
 } from "../../shared/types/performance-sheet";
 import { isSpeakerOffscreen } from "./onscreen-characters";
+import {
+  buildMicroCloseupOfflineDraft,
+  buildProfileDirective,
+  parsePerformanceSheetJson,
+  PERFORMANCE_SHEET_SYSTEM_PROMPT,
+} from "./performance-sheet-profiles";
 
-export const PERFORMANCE_SHEET_SYSTEM_PROMPT = `你是 AIVORA Studio 的单镜表演导演：根据单个镜头的剧本、画面描述、时长、景别、在场角色与场景，输出一份「可拍、可看见变化」的单镜表演单，只返回严格 JSON，不输出多余解释。
+export { parsePerformanceSheetJson, PERFORMANCE_SHEET_SYSTEM_PROMPT };
 
-核心原则：
-1. 首帧与参考图负责「长什么样、在哪里」，表演单负责「怎么动、谁先动、停多久、谁后动、最后停在哪」。
-2. 只写能被镜头看见的物理变化（视线、手部、重心、道具落点、衣物或发丝跟随、停顿时长），少用「自然、电影感、有张力」等空泛词。
-3. 不硬凑拍数：4 秒镜头也可以只演一个停顿加一次回望，或一次完整放物动作；严禁为了凑字数套用固定眨眼/转头模板。
-4. 参考图交代外观，文字要保住动作中容易漂移的关键关系：例如机位是否固定、背景不随主体移动、无台词/不说话时全程闭口、原有面部特征或道具随运动保持相对位置不跳变。
-5. 严格忠实于给定输入：绝不擅改或编造台词；绝不补充新人物；绝不把画外音角色写进画面内可见动作；绝不把未给定的外貌细节（如未提及的痣、饰品）当成既定事实；上一镜计划收镜仅供衔接参考，不视为已生成视频的既定事实。
-6. 不改动当前景别、运镜或时长；仅当现有参数明显拍不下或冲突时，在 suggestions 中提出温和建议并写明原因。
-
-只返回一个合法 JSON 对象：
-{
-  "intent": "本镜表演意图（观众通过可见动作感受到什么心理或事件推进）",
-  "openingState": "开拍瞬间的静止/起始状态（人物姿态、朝向、手部与道具位置）",
-  "beats": [
-    { "order": 1, "timeRange": "0.0-1.2s", "action": "具体可见动作与停顿，写清谁先动、停多久、谁后动" }
-  ],
-  "keepConstraints": [
-    "动作过程中必须守住的空间/物理防漂移关系（每条一句）"
-  ],
-  "endingState": "本镜最后一瞬间的姿态、视线或道具落点（仅作本镜收势计划）",
-  "suggestions": {
-    "scale": "可选，仅确需调整时填写：远景/全景/中景/近景/特写",
-    "cameraMove": "可选，仅确需调整时填写：固定/缓推/缓拉/横摇/跟拍/微摇",
-    "durationSec": 5,
-    "note": "可选，说明为何建议调整"
-  }
-}`;
-
-export function buildPerformanceSheetUserPrompt(workspace: ProjectWorkspace, shot: Shot): string {
+export function buildPerformanceSheetUserPrompt(
+  workspace: ProjectWorkspace,
+  shot: Shot,
+  requestedProfile?: PerformanceProfile,
+): string {
+  const profile = requestedProfile ?? recommendPerformanceProfile(shot);
   const scene = workspace.scenes.find((s) => s.id === shot.sceneId);
   const locAsset = scene?.locationAssetId
     ? workspace.assets.find((a) => a.id === scene.locationAssetId)
     : null;
+  const lightingNotes = resolveSceneLightingNotes(workspace, shot);
   const visibleChars = shot.characterAssetIds
     .map((id) => workspace.assets.find((a) => a.id === id))
     .filter((a): a is NonNullable<typeof a> => Boolean(a));
@@ -73,10 +63,12 @@ export function buildPerformanceSheetUserPrompt(workspace: ProjectWorkspace, sho
     `画幅与画风：${workspace.project.aspectRatio}${workspace.project.stylePreset ? ` · ${workspace.project.stylePreset}` : ""}`,
     `当前镜头：${shot.title}`,
     `景别 / 运镜 / 时长：${shot.scale} · ${shot.cameraMove} · ${shot.durationSec} 秒`,
+    buildProfileDirective(profile, shot),
     `首帧状态：${hasRealFirstFrame ? "已有真实首帧图（外观、服装与场景基调以首帧为准）" : "暂无首帧图"}`,
     scene
       ? `所属场次与场景：${scene.title}${locAsset ? `（已确认场景：${locAsset.name}${locAsset.description ? ` - ${locAsset.description}` : ""}）` : ""}`
       : "",
+    lightingNotes ? `场次光影与光学基调（必须保持稳定）：${lightingNotes}` : "",
     visibleChars.length > 0
       ? `已确认在场角色（仅以下角色可出现在画面动作中）：${visibleChars.map((c) => `${c.name}${c.description ? `（${c.description}）` : ""}`).join("；")}`
       : "已确认在场角色：未单独绑定（严格按本镜描述，勿增补新人物）",
@@ -113,7 +105,9 @@ function splitActionClauses(raw: string): string[] {
 export function buildOfflinePerformanceSheet(
   workspace: ProjectWorkspace,
   shot: Shot,
+  requestedProfile?: PerformanceProfile,
 ): ShotPerformanceSheet {
+  const profile = requestedProfile ?? recommendPerformanceProfile(shot);
   const alignedScript = extractAlignedShotScriptText(workspace, shot);
   const combined = `${alignedScript} ${shot.visualPrompt}`.trim() || shot.title;
   const dur = Math.max(1, Number(shot.durationSec || 4));
@@ -285,6 +279,23 @@ export function buildOfflinePerformanceSheet(
       },
     ];
     endingState = `道具稳妥停留在目标位置，${subject}手部已完成收势，空间构图与重心保持稳定`;
+  } else if (profile === "micro_closeup") {
+    const micro = buildMicroCloseupOfflineDraft({
+      shot,
+      subject,
+      dur,
+      silentShot,
+      forbidHeadTurn,
+      eyesOnly,
+      keepConstraints,
+    });
+    return ShotPerformanceSheetSchema.parse({
+      ...micro,
+      sourceMode: "offline_draft",
+      providerSummary: "本地单镜表演单草稿（特写微表演档 · 可直接编辑或配置文本模型生成 AI 表演单）",
+      dependencyDigest: computePerformanceSheetDependencyDigest(workspace, shot),
+      updatedAt: new Date().toISOString(),
+    });
   } else {
     const activeClauses = orderedClauses.length > 0 ? orderedClauses.slice(0, 4) : [shot.title];
     const step = dur / activeClauses.length;
@@ -301,102 +312,21 @@ export function buildOfflinePerformanceSheet(
     endingState = `${subject}在「${activeClauses.at(-1)}」完成后稳定停住，视线与姿态落在明确收势状态`;
   }
 
+  const resolvedAmplitude: MotionAmplitude =
+    profile === "micro_closeup" || eyesOnly || forbidHeadTurn
+      ? "restrained"
+      : PERFORMANCE_PROFILE_META[profile].defaultAmplitude;
+
   return ShotPerformanceSheetSchema.parse({
+    profile,
+    amplitude: resolvedAmplitude,
     intent,
     openingState,
     beats,
     keepConstraints,
     endingState,
     sourceMode: "offline_draft",
-    providerSummary: "本地单镜表演单草稿（未配置剧本模型，可直接编辑或配置文本模型生成 AI 表演单）",
-    dependencyDigest: computePerformanceSheetDependencyDigest(workspace, shot),
-    updatedAt: new Date().toISOString(),
-  });
-}
-
-export function parsePerformanceSheetJson(
-  rawText: string,
-  workspace: ProjectWorkspace,
-  shot: Shot,
-  providerSummary: string,
-): ShotPerformanceSheet {
-  const trimmed = rawText.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1] ?? trimmed;
-  const start = fenced.indexOf("{");
-  const end = fenced.lastIndexOf("}");
-  if (start < 0 || end <= start) {
-    throw new Error("表演单模型返回内容未包含合法 JSON");
-  }
-  const parsed = JSON.parse(fenced.slice(start, end + 1)) as Record<string, unknown>;
-  const rawBeats = Array.isArray(parsed.beats) ? parsed.beats : [];
-  const beats: ShotPerformanceBeat[] = rawBeats
-    .map((item, idx) => {
-      if (typeof item === "string" && item.trim()) {
-        return { order: idx + 1, timeRange: "", action: item.trim() };
-      }
-      if (item && typeof item === "object") {
-        const obj = item as Record<string, unknown>;
-        const action = typeof obj.action === "string" ? obj.action.trim() : "";
-        if (!action) return null;
-        return {
-          order: idx + 1,
-          timeRange: typeof obj.timeRange === "string" ? obj.timeRange.trim() : "",
-          action,
-        };
-      }
-      return null;
-    })
-    .filter((b): b is ShotPerformanceBeat => Boolean(b));
-
-  const safeBeats =
-    beats.length > 0
-      ? beats
-      : [{ order: 1, timeRange: `0.0-${fmtSec(shot.durationSec)}s`, action: shot.visualPrompt.trim() || shot.title }];
-
-  const keepConstraints = Array.isArray(parsed.keepConstraints)
-    ? parsed.keepConstraints.map((x) => String(x).trim()).filter(Boolean)
-    : [];
-
-  const rawSug =
-    parsed.suggestions && typeof parsed.suggestions === "object"
-      ? (parsed.suggestions as Record<string, unknown>)
-      : null;
-  const validScales = new Set(["远景", "全景", "中景", "近景", "特写"]);
-  const validMoves = new Set(["固定", "缓推", "缓拉", "横摇", "跟拍", "微摇"]);
-  const suggestions = rawSug
-    ? {
-        ...(typeof rawSug.scale === "string" && validScales.has(rawSug.scale) && rawSug.scale !== shot.scale
-          ? { scale: rawSug.scale as Shot["scale"] }
-          : {}),
-        ...(typeof rawSug.cameraMove === "string" &&
-        validMoves.has(rawSug.cameraMove) &&
-        rawSug.cameraMove !== shot.cameraMove
-          ? { cameraMove: rawSug.cameraMove as Shot["cameraMove"] }
-          : {}),
-        ...(typeof rawSug.durationSec === "number" &&
-        Number.isFinite(rawSug.durationSec) &&
-        rawSug.durationSec >= 0.5 &&
-        rawSug.durationSec <= 30 &&
-        Math.abs(rawSug.durationSec - shot.durationSec) >= 0.5
-          ? { durationSec: Number(rawSug.durationSec.toFixed(1)) }
-          : {}),
-        ...(typeof rawSug.note === "string" && rawSug.note.trim() ? { note: rawSug.note.trim() } : {}),
-      }
-    : undefined;
-  const hasAnySuggestion = Boolean(
-    suggestions &&
-      (suggestions.scale || suggestions.cameraMove || suggestions.durationSec !== undefined || suggestions.note),
-  );
-
-  return ShotPerformanceSheetSchema.parse({
-    intent: typeof parsed.intent === "string" ? parsed.intent.trim() : "",
-    openingState: typeof parsed.openingState === "string" ? parsed.openingState.trim() : "",
-    beats: safeBeats,
-    keepConstraints,
-    endingState: typeof parsed.endingState === "string" ? parsed.endingState.trim() : "",
-    ...(hasAnySuggestion ? { suggestions } : {}),
-    sourceMode: "ai",
-    providerSummary,
+    providerSummary: `本地单镜表演单草稿（${PERFORMANCE_PROFILE_META[profile].label}档 · 可直接编辑或配置文本模型生成 AI 表演单）`,
     dependencyDigest: computePerformanceSheetDependencyDigest(workspace, shot),
     updatedAt: new Date().toISOString(),
   });
@@ -419,16 +349,19 @@ export interface PerformanceSheetTextRunner {
 export async function runPerformanceSheetProposal(opts: {
   workspace: ProjectWorkspace;
   shotId: string;
+  profile?: PerformanceProfile;
   hasScriptRouting: boolean;
   runTextModel: PerformanceSheetTextRunner;
 }): Promise<{ ok: boolean; sheet?: ShotPerformanceSheet; message: string }> {
   const shot = opts.workspace.shots.find((s) => s.id === opts.shotId);
   if (!shot) return { ok: false, message: "镜头不存在" };
+  const resolvedProfile = opts.profile ?? recommendPerformanceProfile(shot);
+  const profileLabel = PERFORMANCE_PROFILE_META[resolvedProfile].label;
   if (!opts.hasScriptRouting) {
     return {
       ok: true,
-      sheet: buildOfflinePerformanceSheet(opts.workspace, shot),
-      message: "已生成本地单镜表演单草稿（可编辑并采纳）",
+      sheet: buildOfflinePerformanceSheet(opts.workspace, shot, resolvedProfile),
+      message: `已生成本地单镜表演单草稿（${profileLabel} · 可编辑并采纳）`,
     };
   }
   try {
@@ -437,26 +370,32 @@ export async function runPerformanceSheetProposal(opts: {
       shotId: shot.id,
       purpose: `单镜表演单：${shot.title}`,
       systemPrompt: PERFORMANCE_SHEET_SYSTEM_PROMPT,
-      userPrompt: buildPerformanceSheetUserPrompt(opts.workspace, shot),
+      userPrompt: buildPerformanceSheetUserPrompt(opts.workspace, shot, resolvedProfile),
       maxOutputTokens: 2048,
     });
     if (!aiRes.ok) {
       if (aiRes.budgetBlocked) return { ok: false, message: aiRes.message };
       return {
         ok: true,
-        sheet: buildOfflinePerformanceSheet(opts.workspace, shot),
+        sheet: buildOfflinePerformanceSheet(opts.workspace, shot, resolvedProfile),
         message: `${aiRes.message}，已切换本地表演单草稿`,
       };
     }
     return {
       ok: true,
-      sheet: parsePerformanceSheetJson(aiRes.rawText, opts.workspace, shot, aiRes.providerSummary),
-      message: "已生成 AI 单镜表演单（可编辑并采纳）",
+      sheet: parsePerformanceSheetJson(
+        aiRes.rawText,
+        opts.workspace,
+        shot,
+        aiRes.providerSummary,
+        resolvedProfile,
+      ),
+      message: `已生成 AI 单镜表演单（${profileLabel} · 可编辑并采纳）`,
     };
   } catch {
     return {
       ok: true,
-      sheet: buildOfflinePerformanceSheet(opts.workspace, shot),
+      sheet: buildOfflinePerformanceSheet(opts.workspace, shot, resolvedProfile),
       message: "AI 表演单解析失败，已回退本地表演单草稿",
     };
   }

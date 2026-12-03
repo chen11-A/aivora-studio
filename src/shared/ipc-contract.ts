@@ -113,6 +113,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     kind: AssetKind;
     name: string;
     description?: string;
+    lightingNotes?: string;
     voiceId?: string | null;
   }) => Promise<Asset>;
   updateAsset: (input: UpdateAssetInput) => Promise<Asset>;
@@ -351,7 +352,11 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     proposal?: import("./types/story-pipeline").ActionPolishProposal;
     message: string;
   }>;
-  proposePerformanceSheet: (input: { projectId: string; shotId: string }) => Promise<{
+  proposePerformanceSheet: (input: {
+    projectId: string;
+    shotId: string;
+    profile?: import("./types/performance-sheet").PerformanceProfile;
+  }) => Promise<{
     ok: boolean;
     sheet?: import("./types/performance-sheet").ShotPerformanceSheet;
     message: string;
@@ -363,6 +368,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     shotId: string;
     assetId?: string;
     kind: "image" | "video" | "speech";
+    targetRole?: import("./types/jobs").ImageTargetRole;
   }) => Promise<GenerationPlan>;
   confirmAndRunJob: (plan: GenerationPlan) => Promise<JobExecutionResult>;
   recoverUnknownJob: (input: {

@@ -119,11 +119,15 @@ export type LockedReferenceMediaItem = {
   mime: "image/png" | "image/jpeg" | "image/webp";
 };
 
+export type ImageTargetRole = "first_frame" | "end_frame";
+export type AntiDriftCompileTrack = "negative_channel" | "positive_only";
+
 export type LockedGenerationInput = {
   finalPrompt: string;
   negativePrompt: string;
   durationSec: number;
   aspectRatio: AspectRatio;
+  targetRole?: ImageTargetRole;
   videoGenMode?: VideoGenMode;
   firstFrameMediaPath: string | null;
   lastFrameMediaPath?: string | null;
@@ -131,6 +135,7 @@ export type LockedGenerationInput = {
   referenceVideoMediaPath?: string | null;
   referenceVideoMediaSha256?: string | null;
   nativeAudioEnabled?: boolean;
+  performanceSheetDigest?: string | null;
   referenceMediaPath: string | null;
   referenceMediaSha256: string | null;
   referenceItems?: LockedReferenceMediaItem[];
@@ -144,6 +149,7 @@ export type GenerationPlan = {
   assetId?: string | null;
   shotTitle: string;
   kind: "image" | "video" | "speech";
+  targetRole?: ImageTargetRole;
   capability: CapabilityKey;
   providerLabel: string;
   protocol: string;
@@ -158,6 +164,11 @@ export type GenerationPlan = {
   lastFramePath?: string | null;
   referenceVideoPath?: string | null;
   nativeAudioEnabled?: boolean;
+  usedPerformanceSheet?: boolean;
+  performanceProfile?: import("./performance-sheet").PerformanceProfile;
+  skippedStalePerformanceSheet?: boolean;
+  antiDriftTrack?: AntiDriftCompileTrack;
+  compiledNegativePrompt?: string;
   upstreamDurationNote?: string | null;
   idempotencyKey: string;
   inputSha256: string;

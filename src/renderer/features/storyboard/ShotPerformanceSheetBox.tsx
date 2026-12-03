@@ -5,9 +5,16 @@ import {
   evaluatePerformanceSheetState,
   formatFlowPromptForShot,
 } from "@shared/performance-sheet";
+import { buildShotEndFramePrompt } from "@shared/prompt-compiler";
 import type { Shot } from "@shared/types/domain";
-import type { ShotPerformanceBeat, ShotPerformanceSheet } from "@shared/types/performance-sheet";
+import {
+  recommendPerformanceProfile,
+  type PerformanceProfile,
+  type ShotPerformanceBeat,
+  type ShotPerformanceSheet,
+} from "@shared/types/performance-sheet";
 import { getDesktopClient } from "../../lib/desktop-client";
+import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
 import {
   guardFormalPerformanceSheetCopy,
@@ -15,7 +22,7 @@ import {
   markPerformanceSheetDraftDirty,
   persistPerformanceSheetHonest,
 } from "./performance-sheet-draft-state";
-import { ShotPerformanceSheetFields } from "./ShotPerformanceSheetFields";
+import { PerformanceProfileStrip, ShotPerformanceSheetFields } from "./ShotPerformanceSheetFields";
 import { ShotPerformanceSheetFooter } from "./ShotPerformanceSheetFooter";
 
 const GOOGLE_FLOW_URL = "https://flow.google.com/";
@@ -29,7 +36,12 @@ export function ShotPerformanceSheetBox(props: {
   const workspace = useStudioStore((s) => s.workspace);
   const editShot = useStudioStore((s) => s.editShot);
   const showToast = useStudioStore((s) => s.showToast);
+  const openEndFrameConfirm = useAiGenerationStore((s) => s.openEndFrameConfirm);
 
+  const recommendedProfile = recommendPerformanceProfile(currentShot);
+  const [selectedProfile, setSelectedProfile] = useState<PerformanceProfile>(
+    currentShot.performanceSheet?.profile ?? recommendedProfile,
+  );
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [draft, setDraft] = useState<ShotPerformanceSheet | null>(null);
@@ -45,6 +57,7 @@ export function ShotPerformanceSheetBox(props: {
 
   useEffect(() => {
     setDraft(currentShot.performanceSheet ?? null);
+    setSelectedProfile(currentShot.performanceSheet?.profile ?? recommendPerformanceProfile(currentShot));
     setDirty(false);
     setLoading(false);
     genSeqRef.current += 1;
@@ -62,13 +75,14 @@ export function ShotPerformanceSheetBox(props: {
   const isPersistedStale = reviewState.status === "needs_review" && !dirty;
   const hasSavedSheet = Boolean(currentShot.performanceSheet);
 
-  async function handleGenerate() {
+  async function handleGenerate(profileOverride?: PerformanceProfile) {
     if (!workspace) return;
     const saved = await flushPendingSaves();
     if (!saved) {
       showToast("本地保存失败，请先重试保存后再生成表演单");
       return;
     }
+    const targetProfile = profileOverride ?? selectedProfile;
     const reqSeq = ++genSeqRef.current;
     const reqShotId = currentShot.id;
     const reqDigest = computePerformanceSheetDependencyDigest(workspace, currentShot);
@@ -77,6 +91,7 @@ export function ShotPerformanceSheetBox(props: {
       const res = await client.proposePerformanceSheet({
         projectId: workspace.project.id,
         shotId: reqShotId,
+        profile: targetProfile,
       });
       if (
         isPerformanceSheetProposalStale({
@@ -93,6 +108,7 @@ export function ShotPerformanceSheetBox(props: {
       }
       if (res.ok && res.sheet) {
         setDraft(res.sheet);
+        setSelectedProfile(res.sheet.profile ?? targetProfile);
         setDirty(true);
         showToast(res.message);
       } else {
@@ -305,6 +321,22 @@ export function ShotPerformanceSheetBox(props: {
     showToast("已复制未保存草稿（仅用于试测；正式复制与外采包仍使用已保存版本）", 4400);
   }
 
+  async function handleCopyEndFramePrompt() {
+    if (!workspace || !draft) return;
+    const prompt = buildShotEndFramePrompt(workspace, currentShot, draft.endingState);
+    const ok = await writeClipboard(prompt, "end-frame");
+    showToast(ok ? "已复制目标尾帧生图提示词（已锁定首帧身份与场次光影）" : "剪贴板写入失败，未能复制尾帧提示词");
+  }
+
+  async function handleGenerateEndFrame() {
+    if (!workspace) return;
+    if (dirty && draft) {
+      const cleaned = buildCleanSheet(draft);
+      if (cleaned) await persistSheetToDisk(cleaned, "已保存表演单收镜状态，正在准备目标尾帧生成");
+    }
+    await openEndFrameConfirm(currentShot.id);
+  }
+
   const sug = draft?.suggestions;
   const hasSuggestion = Boolean(
     sug && (sug.scale || sug.cameraMove || sug.durationSec !== undefined || sug.note),
@@ -346,7 +378,7 @@ export function ShotPerformanceSheetBox(props: {
             disabled={loading}
             onClick={() => void handleGenerate()}
             className="btn-secondary h-6 px-2 text-[11px]"
-            title="按当前剧本、描述、时长、景别与在场角色生成四项单镜表演单"
+            title="按所选表演档位与当前剧本、描述、时长、景别生成单镜表演单"
           >
             {loading ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
             <span>{draft ? "重新生成" : "生成表演单"}</span>
@@ -362,6 +394,12 @@ export function ShotPerformanceSheetBox(props: {
         </div>
       </div>
 
+      <PerformanceProfileStrip
+        selectedProfile={selectedProfile}
+        recommendedProfile={recommendedProfile}
+        onSelect={(p) => setSelectedProfile(p)}
+      />
+
       {isPersistedStale && (
         <div
           data-testid="performance-sheet-stale-banner"
@@ -370,7 +408,7 @@ export function ShotPerformanceSheetBox(props: {
           <div className="flex items-start gap-1.5 leading-snug">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span>
-              本镜时长、剧本、在场角色或参考素材已变更，旧表演单已保留但不会自动沿用。请复核后确认继续用、重新生成，或走原流程。
+              本镜时长、剧本、光影、在场角色或参考素材已变更，旧表演单已保留但不会自动沿用。请复核后确认继续用、重新生成，或走原流程。
             </span>
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
@@ -395,16 +433,19 @@ export function ShotPerformanceSheetBox(props: {
 
       {!draft ? (
         <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-          首帧交代「长什么样、在哪里」，表演单独立记录「怎么动、何时停、必须保住什么、最后停在哪」。点击上方「生成表演单」按本镜内容生成，采纳不改写原有画面描述与镜头参数。
+          图定空间、文定时间：首帧/尾帧负责长相与构图，表演单控制 2–4 拍动作因果、留白停顿与防漂移守恒，采纳后同时生效于直连 API 生视频与 Google Flow。
         </p>
       ) : (
         <div className="flex flex-col gap-2">
           <ShotPerformanceSheetFields
             draft={draft}
+            copiedMode={copiedMode}
             onUpdateDraft={updateDraft}
             onUpdateBeat={updateBeat}
             onAddBeat={addBeat}
             onRemoveBeat={removeBeat}
+            onCopyEndFramePrompt={() => void handleCopyEndFramePrompt()}
+            onGenerateEndFrame={() => void handleGenerateEndFrame()}
           />
 
           {hasSuggestion && sug && (

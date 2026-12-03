@@ -1,8 +1,15 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
   resolveConfirmedFirstFrameTake,
   resolveShotSpeechVoiceId,
 } from "../../shared/media-selection";
+import { evaluatePerformanceSheetState } from "../../shared/performance-sheet";
+import {
+  buildCompactPerformanceBlock,
+  buildShotEndFramePrompt,
+  compileEffectiveNegativePrompt,
+} from "../../shared/prompt-compiler";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import type { GenerationPlan } from "../../shared/types/jobs";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
@@ -62,14 +69,17 @@ export function detectGenerationPlanDrift(
     return { drifted: reasons.length > 0, reasons };
   }
 
+  const isEndFrameImage = plan.kind === "image" && (plan.targetRole ?? locked.targetRole) === "end_frame";
   const confirmedFirstFrame =
-    plan.kind === "video" ? resolveConfirmedFirstFrameTake(shot, ws.takes) : null;
+    plan.kind === "video" || isEndFrameImage
+      ? resolveConfirmedFirstFrameTake(shot, ws.takes)
+      : null;
   const firstFrameChanged =
-    plan.kind === "video" &&
+    (plan.kind === "video" || isEndFrameImage) &&
     (confirmedFirstFrame?.mediaPath ?? null) !== locked.firstFrameMediaPath;
   if (firstFrameChanged) {
     reasons.push("首帧图");
-  } else if (plan.kind === "video" && locked.firstFrameMediaPath) {
+  } else if ((plan.kind === "video" || isEndFrameImage) && locked.firstFrameMediaPath) {
     const abs = resolveConfinedMediaPath(ws.dirPath, locked.firstFrameMediaPath);
     if (!abs || !existsSync(abs)) {
       reasons.push("首帧图文件已不存在");
@@ -102,20 +112,41 @@ export function detectGenerationPlanDrift(
     ) {
       reasons.push("原生音画开关");
     }
+    if (locked.performanceSheetDigest !== undefined) {
+      const perfState = evaluatePerformanceSheetState(ws, shot);
+      const curPerfDigest =
+        shot.performanceSheet && perfState.status === "ready"
+          ? `${perfState.currentDigest}:${createHash("sha256")
+              .update(`\n${buildCompactPerformanceBlock(shot.performanceSheet)}`)
+              .digest("hex")
+              .slice(0, 16)}`
+          : null;
+      if (curPerfDigest !== locked.performanceSheetDigest) {
+        reasons.push("单镜表演单");
+      }
+    }
   }
 
   const prepared = injectLockedReferences(
     ws,
     ws.dirPath,
     shot,
-    plan.kind === "video" ? (confirmedFirstFrame?.mediaPath ?? null) : null,
+    plan.kind === "video" || isEndFrameImage ? (confirmedFirstFrame?.mediaPath ?? null) : null,
     curEndFramePath,
   );
-  const lockedBasePrompt =
-    (locked.finalPrompt.split("\n[场记与连戏约束]")[0] ?? locked.finalPrompt)
-      .split("\n[镜头导演与音画指令]")[0] ?? locked.finalPrompt;
-  if (prepared.finalPrompt !== lockedBasePrompt) reasons.push("提示词");
-  if (shot.negativePrompt !== locked.negativePrompt) reasons.push("反向提示词");
+  if (isEndFrameImage) {
+    const curEndPrompt = buildShotEndFramePrompt(ws, shot);
+    if (curEndPrompt !== locked.finalPrompt) reasons.push("尾帧提示词");
+  } else {
+    const lockedBasePrompt =
+      (
+        (locked.finalPrompt.split("\n[单镜表演单")[0] ?? locked.finalPrompt)
+          .split("\n[场记与连戏约束]")[0] ?? locked.finalPrompt
+      ).split("\n[镜头导演与音画指令]")[0] ?? locked.finalPrompt;
+    if (prepared.finalPrompt !== lockedBasePrompt) reasons.push("提示词");
+  }
+  const curEffectiveNeg = compileEffectiveNegativePrompt(ws, shot, plan.protocol);
+  if (curEffectiveNeg !== locked.negativePrompt) reasons.push("反向提示词");
   if (plan.kind === "video" && shot.durationSec !== locked.durationSec) reasons.push("时长");
   if (ws.project.aspectRatio !== locked.aspectRatio) reasons.push("画幅比例");
 

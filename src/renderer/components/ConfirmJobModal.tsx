@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { AlertTriangle, Cpu, Lock, ShieldCheck, Sparkles, X } from "lucide-react";
+import { PERFORMANCE_PROFILE_META } from "@shared/types/performance-sheet";
 import { useAiGenerationStore } from "../store/useAiGenerationStore";
 import { useStudioStore } from "../store/useStudioStore";
 import { ModalShell } from "./ui/OverlayShell";
@@ -17,7 +18,16 @@ export function ConfirmJobModal() {
   const activePlan = plan ?? lastPlanRef.current;
 
   const kindLabel =
-    activePlan?.kind === "image" ? "生成首帧图" : activePlan?.kind === "video" ? "生成视频" : "生成配音";
+    activePlan?.kind === "image"
+      ? activePlan.targetRole === "end_frame"
+        ? "生成目标尾帧图"
+        : "生成首帧图"
+      : activePlan?.kind === "video"
+        ? "生成视频"
+        : "生成配音";
+  const perfProfileLabel = activePlan?.performanceProfile
+    ? PERFORMANCE_PROFILE_META[activePlan.performanceProfile].label
+    : "标准叙事";
 
   return (
     <ModalShell
@@ -72,6 +82,32 @@ export function ConfirmJobModal() {
                       ? "多模态参考"
                       : "首帧图生"}
                   {activePlan.nativeAudioEnabled ? " · 原生音画同出" : ""}
+                </span>
+              </div>
+            )}
+            {activePlan.kind === "video" && activePlan.usedPerformanceSheet && (
+              <div className="flex justify-between gap-2" data-testid="confirm-plan-perf-sheet">
+                <span>单镜表演单</span>
+                <span className="text-[var(--accent-success-text)]">
+                  已自动接入（{perfProfileLabel}）
+                </span>
+              </div>
+            )}
+            {activePlan.kind === "video" && activePlan.skippedStalePerformanceSheet && (
+              <div className="flex justify-between gap-2" data-testid="confirm-plan-perf-stale">
+                <span>单镜表演单</span>
+                <span className="text-[var(--accent-amber-text)]">
+                  旧单待复核 · 已回退原描述
+                </span>
+              </div>
+            )}
+            {activePlan.antiDriftTrack && activePlan.kind !== "speech" && (
+              <div className="flex justify-between gap-2" data-testid="confirm-plan-antidrift-track">
+                <span>防漂移编译</span>
+                <span className="text-[var(--text-primary)]">
+                  {activePlan.antiDriftTrack === "negative_channel"
+                    ? "双轨 · 独立反向词通道"
+                    : "精简正向守恒锁定"}
                 </span>
               </div>
             )}
@@ -130,8 +166,13 @@ export function ConfirmJobModal() {
             </div>
           )}
 
-          <div className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-3 text-[11px] text-[var(--text-secondary)] max-h-24 overflow-y-auto whitespace-pre-wrap">
+          <div className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-3 text-[11px] text-[var(--text-secondary)] max-h-28 overflow-y-auto whitespace-pre-wrap">
             {activePlan.promptPreview}
+            {activePlan.antiDriftTrack === "negative_channel" && activePlan.compiledNegativePrompt && (
+              <div className="mt-2 pt-2 border-t border-[var(--border-subtle)] text-[10px] text-[var(--text-muted)]">
+                反向防漂移词：{activePlan.compiledNegativePrompt}
+              </div>
+            )}
           </div>
 
           {!activePlan.canRun && (

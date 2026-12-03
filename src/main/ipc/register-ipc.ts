@@ -452,13 +452,14 @@ export function registerIpcHandlers(deps: {
   handle(IPC_CHANNELS.ACTION_POLISH_PROPOSE, (input: { projectId: string; shotId: string }) =>
     deps.director.proposeActionPolish(input),
   );
-  handle(IPC_CHANNELS.PERFORMANCE_SHEET_PROPOSE, (input: { projectId: string; shotId: string }) =>
-    deps.director.proposePerformanceSheet(input),
+  handle(
+    IPC_CHANNELS.PERFORMANCE_SHEET_PROPOSE,
+    (input: { projectId: string; shotId: string; profile?: import("../../shared/types/performance-sheet").PerformanceProfile }) =>
+      deps.director.proposePerformanceSheet(input),
   );
-
   handle(
     IPC_CHANNELS.JOB_PREPARE_PLAN,
-    (input: { projectId: string; shotId: string; assetId?: string; kind: "image" | "video" | "speech" }) =>
+    (input: { projectId: string; shotId: string; assetId?: string; kind: "image" | "video" | "speech"; targetRole?: import("../../shared/types/jobs").ImageTargetRole }) =>
       deps.jobQueue.preparePlan(input),
   );
   handle(IPC_CHANNELS.JOB_CONFIRM_RUN, (plan: GenerationPlan) => deps.jobQueue.confirmAndRun(plan));

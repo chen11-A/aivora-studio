@@ -200,6 +200,7 @@ export const AssetSchema = z.object({
   kind: AssetKindSchema,
   name: z.string().min(1).max(120),
   description: z.string().default(""),
+  lightingNotes: z.string().max(400).optional(),
   mediaPath: z.string().nullable().default(null),
   mediaSha256: z.string().nullable().default(null),
   candidatePaths: z.array(z.string()).default([]),
@@ -421,6 +422,7 @@ export const UpdateAssetInputSchema = z.object({
   assetId: z.string().min(1),
   name: z.string().trim().min(1).max(120).optional(),
   description: z.string().optional(),
+  lightingNotes: z.string().max(400).optional(),
   voiceId: z.string().nullable().optional(),
   lockedRef: z.boolean().optional(),
 });

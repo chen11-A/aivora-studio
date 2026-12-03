@@ -1,5 +1,67 @@
 import { z } from "zod";
 
+export const PerformanceProfileSchema = z.enum([
+  "standard",
+  "micro_closeup",
+  "action_sequence",
+]);
+export type PerformanceProfile = z.infer<typeof PerformanceProfileSchema>;
+
+export const MotionAmplitudeSchema = z.enum(["restrained", "moderate", "expressive"]);
+export type MotionAmplitude = z.infer<typeof MotionAmplitudeSchema>;
+
+export const PERFORMANCE_PROFILE_META: Record<
+  PerformanceProfile,
+  { label: string; shortLabel: string; hint: string; defaultAmplitude: MotionAmplitude }
+> = {
+  standard: {
+    label: "标准叙事",
+    shortLabel: "标准",
+    hint: "常规 2–3 拍推进事件，清晰交代起势与收势",
+    defaultAmplitude: "moderate",
+  },
+  micro_closeup: {
+    label: "特写微表演",
+    shortLabel: "微表演",
+    hint: "克制幅度 · 先眼神/呼吸 → 再头部 → 发丝滞后，留足静止留白",
+    defaultAmplitude: "restrained",
+  },
+  action_sequence: {
+    label: "动作连拍",
+    shortLabel: "动作连拍",
+    hint: "锁死多阶段道具/走位先后因果、接触落点与反作用力",
+    defaultAmplitude: "moderate",
+  },
+};
+
+export const MOTION_AMPLITUDE_LABELS: Record<MotionAmplitude, string> = {
+  restrained: "克制微幅",
+  moderate: "自然适中",
+  expressive: "鲜明有力",
+};
+
+/**
+ * Recommends the most suitable performance profile from shot scale, duration, and action verbs.
+ */
+export function recommendPerformanceProfile(shot: {
+  scale?: string;
+  durationSec?: number;
+  visualPrompt?: string;
+  title?: string;
+}): PerformanceProfile {
+  const text = `${shot.visualPrompt ?? ""} ${shot.title ?? ""}`;
+  const isPropOrAction =
+    /(?:放在|放下|放钥匙|摆在|递给|递出|推给|掏出|拿起|捡起|合上|推开|关上|握紧|攥紧|收手|拔剑|挥|奔跑|追逐|打斗|倒茶|翻开|摔|撞|推门|起身走)/.test(
+      text,
+    );
+  if (isPropOrAction) return "action_sequence";
+  const dur = Number(shot.durationSec ?? 4);
+  if (shot.scale === "特写" || (shot.scale === "近景" && dur >= 5)) {
+    return "micro_closeup";
+  }
+  return "standard";
+}
+
 export const ShotPerformanceBeatSchema = z.object({
   order: z.number().int().min(1),
   timeRange: z.string().max(40).default(""),
@@ -20,6 +82,8 @@ export type ShotPerformanceSuggestions = z.infer<typeof ShotPerformanceSuggestio
  * Never flattens into `visualPrompt`, never silently alters shot scale/camera/duration/refs.
  */
 export const ShotPerformanceSheetSchema = z.object({
+  profile: PerformanceProfileSchema.optional(),
+  amplitude: MotionAmplitudeSchema.optional(),
   intent: z.string().default(""),
   openingState: z.string().default(""),
   beats: z.array(ShotPerformanceBeatSchema).min(1),

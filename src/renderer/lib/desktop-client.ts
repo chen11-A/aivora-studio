@@ -82,9 +82,9 @@ function createBrowserPreviewApi(): AivoraDesktopApi {
           },
         ],
         assets: [
-          { id: "ast_lin", projectId: demoId, kind: "character", name: "林晚", description: "24岁插画师，浅灰风衣，眼神沉静温柔", mediaPath: imgLin, mediaSha256: null, candidatePaths: [imgLin], lockedRef: true, voiceId: "zh_female_warm", updatedAt: now },
-          { id: "ast_chen", projectId: demoId, kind: "character", name: "陈伯", description: "68岁旧书店店主，圆框眼镜，语调舒缓", mediaPath: imgChen, mediaSha256: null, candidatePaths: [imgChen], lockedRef: true, voiceId: "zh_male_elder", updatedAt: now },
-          { id: "ast_shop", projectId: demoId, kind: "scene", name: "晚照书店", description: "老街木结构书店，黄昏暖光与雨后青石板", mediaPath: imgShop, mediaSha256: null, candidatePaths: [imgShop], lockedRef: true, voiceId: null, updatedAt: now },
+          { id: "ast_lin", projectId: demoId, kind: "character", name: "林晚", description: "24岁插画师，浅灰风衣，眼神沉静温柔", lightingNotes: "", mediaPath: imgLin, mediaSha256: null, candidatePaths: [imgLin], lockedRef: true, voiceId: "zh_female_warm", updatedAt: now },
+          { id: "ast_chen", projectId: demoId, kind: "character", name: "陈伯", description: "68岁旧书店店主，圆框眼镜，语调舒缓", lightingNotes: "", mediaPath: imgChen, mediaSha256: null, candidatePaths: [imgChen], lockedRef: true, voiceId: "zh_male_elder", updatedAt: now },
+          { id: "ast_shop", projectId: demoId, kind: "scene", name: "晚照书店", description: "老街木结构书店，黄昏暖光与雨后青石板", lightingNotes: "室内暖黄钨丝主光配合柔暗背景，色温稳定不偏绿", mediaPath: imgShop, mediaSha256: null, candidatePaths: [imgShop], lockedRef: true, voiceId: null, updatedAt: now },
         ],
         scenes: [
           { id: "sc_1", episodeId: "ep_1", orderIndex: 0, title: "第一场 · 晚照书店外", locationAssetId: "ast_shop", summary: "雨后傍晚，林晚重返老街书店门口", paragraphStart: 0, paragraphEnd: 2 },
@@ -174,7 +174,7 @@ function createBrowserPreviewApi(): AivoraDesktopApi {
     },
     createAsset: async (input) => {
       const ws = workspaces.get(input.projectId)!;
-      const asset: Asset = { id: `ast_${Date.now()}`, projectId: input.projectId, kind: input.kind, name: input.name, description: input.description ?? "", mediaPath: imgLin, mediaSha256: null, candidatePaths: [imgLin], lockedRef: false, voiceId: input.voiceId ?? null, updatedAt: new Date().toISOString() };
+      const asset: Asset = { id: `ast_${Date.now()}`, projectId: input.projectId, kind: input.kind, name: input.name, description: input.description ?? "", lightingNotes: input.lightingNotes ?? "", mediaPath: imgLin, mediaSha256: null, candidatePaths: [imgLin], lockedRef: false, voiceId: input.voiceId ?? null, updatedAt: new Date().toISOString() };
       ws.assets.unshift(asset);
       return structuredClone(asset);
     },
@@ -452,7 +452,7 @@ function createBrowserPreviewApi(): AivoraDesktopApi {
     cancelEpisodeExport: async () => ({ ok: false, message: "浏览器预览模式无导出任务" }),
     onFlushBeforeClose: () => () => undefined,
     notifyFlushComplete: () => undefined,
-    getAppInfo: async () => ({ version: "2.6.3", workspaceRoot: "我的作品", sqliteEngine: "browser-preview", platform: "web" }),
+    getAppInfo: async () => ({ version: "2.7.0", workspaceRoot: "我的作品", sqliteEngine: "browser-preview", platform: "web" }),
     loadDeliveryQueue: async () => null,
     runMultiEpisodeDelivery: async () => ({
       ok: false, queue: null, rerenderedCount: 0, skippedVerifiedCount: 0, failedEpisodeIds: [], mergedOutputPath: null,

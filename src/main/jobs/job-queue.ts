@@ -100,6 +100,7 @@ export class GenerationJobQueue {
     shotId: string;
     assetId?: string;
     kind: "image" | "video" | "speech";
+    targetRole?: import("../../shared/types/jobs").ImageTargetRole;
   }): GenerationPlan {
     const plan = buildGenerationPlan({
       projects: this.projects,
@@ -127,6 +128,7 @@ export class GenerationJobQueue {
       cached.shotId === plan.shotId &&
       (cached.assetId ?? null) === (plan.assetId ?? null) &&
       cached.kind === plan.kind &&
+      (cached.targetRole ?? "first_frame") === (plan.targetRole ?? "first_frame") &&
       cached.providerSnapshotJson === plan.providerSnapshotJson &&
       cached.inputSha256 === plan.inputSha256
     ) {
@@ -233,6 +235,23 @@ export class GenerationJobQueue {
           projectId: plan.projectId,
           assetId: plan.assetId,
           media: outcome.media,
+        });
+        const done = updateJobRow(this.projects, plan.projectId, jobId, {
+          status: "succeeded",
+          progress: 100,
+        });
+        this.projects.withProjectDb(plan.projectId, (db) =>
+          settleBudgetEntry(db, ledgerEntry.id, "succeeded"),
+        );
+        return { ok: true, job: done, message: outcome.message };
+      }
+
+      if (outcome.target === "shot-end-frame") {
+        this.projects.updateShot({
+          projectId: plan.projectId,
+          shotId: plan.shotId,
+          endFrameMediaPath: outcome.media.mediaPath,
+          videoGenMode: "first_last",
         });
         const done = updateJobRow(this.projects, plan.projectId, jobId, {
           status: "succeeded",

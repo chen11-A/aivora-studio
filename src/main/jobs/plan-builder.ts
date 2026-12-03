@@ -1,8 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolveConfirmedFirstFrameTake, resolveShotSpeechVoiceId } from "../../shared/media-selection";
+import { evaluatePerformanceSheetState } from "../../shared/performance-sheet";
+import {
+  buildCompactPerformanceBlock,
+  buildShotEndFramePrompt,
+  compileEffectiveNegativePrompt,
+  resolveAntiDriftTrack,
+} from "../../shared/prompt-compiler";
 import type { VideoGenMode } from "../../shared/types/domain";
-import type { GenerationPlan, LockedGenerationInput } from "../../shared/types/jobs";
+import type { GenerationPlan, ImageTargetRole, LockedGenerationInput } from "../../shared/types/jobs";
 import type { CapabilityKey } from "../../shared/types/provider";
 import { GROK_API } from "../auth/grok-oauth";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
@@ -31,11 +38,15 @@ export function buildGenerationPlan(params: {
     shotId: string;
     assetId?: string;
     kind: "image" | "video" | "speech";
+    targetRole?: ImageTargetRole;
   };
 }): GenerationPlan {
   const { projects, globalConfig, activeInputHashes, input } = params;
   const ws = projects.openProject(input.projectId);
   const isPortrait = Boolean(input.assetId && input.kind === "image");
+  const targetRole: ImageTargetRole | undefined =
+    !isPortrait && input.kind === "image" ? (input.targetRole ?? "first_frame") : undefined;
+  const isEndFrameImage = targetRole === "end_frame";
   const shot = isPortrait ? null : ws.shots.find((s) => s.id === input.shotId);
   if (!isPortrait && !shot) throw new Error("镜头不存在");
 
@@ -43,7 +54,9 @@ export function buildGenerationPlan(params: {
   const videoGenMode: VideoGenMode = shot?.videoGenMode ?? "first_frame";
   const nativeAudioEnabled = shot?.nativeAudioEnabled ?? true;
   const confirmedFirstFrame =
-    shot && input.kind === "video" ? resolveConfirmedFirstFrameTake(shot, ws.takes) : null;
+    shot && (input.kind === "video" || isEndFrameImage)
+      ? resolveConfirmedFirstFrameTake(shot, ws.takes)
+      : null;
   const endFramePath =
     shot && input.kind === "video" && videoGenMode === "first_last"
       ? (shot.endFrameMediaPath ?? null)
@@ -60,7 +73,7 @@ export function buildGenerationPlan(params: {
         ws,
         ws.dirPath,
         shot,
-        input.kind === "video" ? (confirmedFirstFrame?.mediaPath ?? null) : null,
+        input.kind === "video" || isEndFrameImage ? (confirmedFirstFrame?.mediaPath ?? null) : null,
         endFramePath,
       )
     : {
@@ -112,6 +125,11 @@ export function buildGenerationPlan(params: {
   } else {
     const provider = snapshot.providers.find((p) => p.id === binding.sourceId);
     if (!provider || !provider.enabled || !provider.hasSecret) {
+      if (provider) {
+        providerLabel = provider.name;
+        protocol = provider.protocol;
+        modelId = binding.modelId;
+      }
       blockingReason = "所选厂家未启用或尚未保存 API 密钥/令牌，请前往「模型中心」检查。";
     } else {
       providerLabel = provider.name;
@@ -141,7 +159,7 @@ export function buildGenerationPlan(params: {
       if (!confirmedFirstFrame && !prepared.primaryReferenceMediaPath) {
         blockingReason = "首尾帧桥接模式需要先确认本镜首帧（可先 AI 生首帧或抽取上镜尾帧）。";
       } else if (!endFramePath || !lastFrameSha256) {
-        blockingReason = "首尾帧桥接模式缺少有效尾帧图，请先在分镜属性中导入目标尾帧或切回「首帧图生」。";
+        blockingReason = "首尾帧桥接模式缺少有效尾帧图，请先在分镜属性中导入或 AI 生成目标尾帧，或切回「首帧图生」。";
       }
     } else if (videoGenMode === "multimodal_ref" && refVideoPath && !refVideoSha256) {
       blockingReason = "当前镜头绑定的参考视频文件已丢失，请重新导入或清除参考视频。";
@@ -194,27 +212,50 @@ export function buildGenerationPlan(params: {
     }
   }
 
+  const perfState = shot && input.kind === "video" ? evaluatePerformanceSheetState(ws, shot) : null;
+  const usedPerformanceSheet = Boolean(
+    shot && input.kind === "video" && shot.performanceSheet && perfState?.status === "ready",
+  );
+  const skippedStalePerformanceSheet = Boolean(
+    shot && input.kind === "video" && shot.performanceSheet && perfState?.status === "needs_review",
+  );
+  const performanceBlock =
+    usedPerformanceSheet && shot?.performanceSheet
+      ? `\n${buildCompactPerformanceBlock(shot.performanceSheet)}`
+      : "";
+  const antiDriftTrack = shot && input.kind !== "speech" ? resolveAntiDriftTrack(protocol) : undefined;
+  const compiledNegativePrompt =
+    shot && input.kind !== "speech"
+      ? compileEffectiveNegativePrompt(ws, shot, protocol)
+      : "";
+
   const videoDirectionSuffix =
     shot && input.kind === "video"
       ? buildVideoDirectionSuffix({
+          workspace: ws,
           shot,
           mode: videoGenMode,
           hasLastFrame: Boolean(endFramePath && lastFrameSha256),
           hasReferenceVideo: Boolean(refVideoPath && refVideoSha256),
           nativeAudioEnabled,
+          protocol,
+          existingConstraints: usedPerformanceSheet ? shot.performanceSheet!.keepConstraints : [],
         })
       : "";
   const promptPreview =
     shot && input.kind === "speech"
       ? shot.dialogue.trim() || shot.subtitle.trim()
-      : `${prepared.finalPrompt}${preprod.continuityPromptSuffix}${videoDirectionSuffix}`;
+      : shot && isEndFrameImage
+        ? buildShotEndFramePrompt(ws, shot)
+        : `${prepared.finalPrompt}${performanceBlock}${preprod.continuityPromptSuffix}${videoDirectionSuffix}`;
   const speechVoice =
     shot && input.kind === "speech" ? resolveShotSpeechVoiceId(shot, ws.assets) : "";
   const lockedInput: LockedGenerationInput = {
     finalPrompt: promptPreview,
-    negativePrompt: shot ? shot.negativePrompt : "",
+    negativePrompt: compiledNegativePrompt,
     durationSec: shot ? shot.durationSec : 0,
     aspectRatio: ws.project.aspectRatio,
+    targetRole,
     videoGenMode: input.kind === "video" ? videoGenMode : undefined,
     firstFrameMediaPath: confirmedFirstFrame?.mediaPath ?? null,
     lastFrameMediaPath: endFramePath,
@@ -222,6 +263,12 @@ export function buildGenerationPlan(params: {
     referenceVideoMediaPath: refVideoPath,
     referenceVideoMediaSha256: refVideoSha256,
     nativeAudioEnabled: input.kind === "video" ? nativeAudioEnabled : undefined,
+    performanceSheetDigest:
+      input.kind === "video"
+        ? usedPerformanceSheet
+          ? `${perfState!.currentDigest}:${createHash("sha256").update(performanceBlock).digest("hex").slice(0, 16)}`
+          : null
+        : undefined,
     referenceMediaPath:
       input.kind === "speech" || isPortrait ? null : prepared.primaryReferenceMediaPath,
     referenceMediaSha256:
@@ -231,7 +278,7 @@ export function buildGenerationPlan(params: {
   };
   const targetKey = input.assetId || input.shotId;
   const inputSha256 = createHash("sha256")
-    .update(JSON.stringify({ targetKey, kind: input.kind, modelId, ...lockedInput }))
+    .update(JSON.stringify({ targetKey, kind: input.kind, targetRole: targetRole ?? "", modelId, ...lockedInput }))
     .digest("hex");
 
   if (!blockingReason && activeInputHashes.has(inputSha256)) {
@@ -263,6 +310,10 @@ export function buildGenerationPlan(params: {
     upstreamDurationNote = `Google Gemini 异步视频按模型默认时长生成，成片将按本镜 ${shot.durationSec}s 区间裁切采用`;
   } else if (shot && input.kind === "video" && protocol === "comfy-worker") {
     upstreamDurationNote = `将发送至已配置的 ComfyUI 算力 Worker（按 ${shot.durationSec}s 渲染）`;
+  } else if (shot && isEndFrameImage) {
+    upstreamDurationNote = confirmedFirstFrame
+      ? "将以当前确认首帧 + 锁定形象为参考生成目标尾帧，完成后自动绑定并切换「首尾帧桥接」"
+      : "当前尚未确认首帧，将按锁定形象与收镜状态生成目标尾帧并自动绑定「首尾帧桥接」";
   }
 
   return {
@@ -270,8 +321,13 @@ export function buildGenerationPlan(params: {
     projectId: input.projectId,
     shotId: input.shotId,
     assetId: input.assetId ?? null,
-    shotTitle: portraitInfo ? portraitInfo.title : shot!.title,
+    shotTitle: portraitInfo
+      ? portraitInfo.title
+      : isEndFrameImage
+        ? `${shot!.title}（目标尾帧）`
+        : shot!.title,
     kind: input.kind,
+    targetRole,
     capability,
     providerLabel,
     protocol,
@@ -286,6 +342,13 @@ export function buildGenerationPlan(params: {
     lastFramePath: endFramePath,
     referenceVideoPath: refVideoPath,
     nativeAudioEnabled: input.kind === "video" ? nativeAudioEnabled : undefined,
+    usedPerformanceSheet: input.kind === "video" ? usedPerformanceSheet : undefined,
+    performanceProfile:
+      usedPerformanceSheet && shot?.performanceSheet ? shot.performanceSheet.profile : undefined,
+    skippedStalePerformanceSheet:
+      input.kind === "video" ? skippedStalePerformanceSheet : undefined,
+    antiDriftTrack,
+    compiledNegativePrompt: compiledNegativePrompt || undefined,
     upstreamDurationNote,
     idempotencyKey: `idem_${randomUUID().replaceAll("-", "").slice(0, 16)}`,
     inputSha256,

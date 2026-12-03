@@ -328,7 +328,7 @@ export class ProjectStore {
   }
 
   createAsset(
-    input: { projectId: string; kind: AssetKind; name: string; description?: string; voiceId?: string | null },
+    input: { projectId: string; kind: AssetKind; name: string; description?: string; lightingNotes?: string; voiceId?: string | null },
     options?: { fileTracker?: ExclusiveAssetFileTracker },
   ): Asset {
     const db = this.getDb(input.projectId);
@@ -338,6 +338,7 @@ export class ProjectStore {
     const proj = db.get<{ aspect_ratio: string }>(`SELECT aspect_ratio FROM projects WHERE id = ?`, input.projectId);
     const ownTracker = !options?.fileTracker;
     const tracker = options?.fileTracker ?? new ExclusiveAssetFileTracker();
+    const lightingNotes = input.lightingNotes?.trim() ?? "";
     const card = writeCinematicFrameSvg(dir, {
       title: input.name,
       subtitle: input.description || "待生成参考定妆图",
@@ -348,9 +349,9 @@ export class ProjectStore {
     try {
       db.transaction(() => {
         db.run(
-          `INSERT INTO assets (id, project_id, kind, name, description, media_path, media_sha256, candidate_paths_json, locked_ref, voice_id, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-          id, input.projectId, input.kind, input.name.trim(), input.description?.trim() ?? "",
+          `INSERT INTO assets (id, project_id, kind, name, description, lighting_notes, media_path, media_sha256, candidate_paths_json, locked_ref, voice_id, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+          id, input.projectId, input.kind, input.name.trim(), input.description?.trim() ?? "", lightingNotes,
           card.mediaPath, card.mediaSha256, JSON.stringify([card.mediaPath]), input.voiceId ?? null, now,
         );
         db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
@@ -362,7 +363,7 @@ export class ProjectStore {
     }
     return {
       id, projectId: input.projectId, kind: input.kind, name: input.name.trim(),
-      description: input.description?.trim() ?? "", mediaPath: card.mediaPath,
+      description: input.description?.trim() ?? "", lightingNotes, mediaPath: card.mediaPath,
       mediaSha256: card.mediaSha256, candidatePaths: [card.mediaPath],
       lockedRef: false, voiceId: input.voiceId ?? null, updatedAt: now,
     };
@@ -378,8 +379,8 @@ export class ProjectStore {
     const mediaPath = row.media_path ? String(row.media_path) : null;
     return {
       id: String(row.id), projectId: String(row.project_id), kind: row.kind as AssetKind,
-      name: String(row.name), description: String(row.description ?? ""), mediaPath,
-      mediaSha256: row.media_sha256 ? String(row.media_sha256) : null,
+      name: String(row.name), description: String(row.description ?? ""), lightingNotes: String(row.lighting_notes ?? ""),
+      mediaPath, mediaSha256: row.media_sha256 ? String(row.media_sha256) : null,
       candidatePaths: parseCandidatePaths(row.candidate_paths_json, mediaPath),
       lockedRef: nextLocked === 1, voiceId: row.voice_id ? String(row.voice_id) : null, updatedAt: now,
     };
