@@ -1,0 +1,21 @@
+import type { DirectorProposal } from "./types/jobs";
+import type { ScreenwriterSceneDraft } from "./types/story-pipeline";
+
+export const GEMINI_DIRECTOR_WEB_URL = "https://gemini.google.com/app";
+export const WEB_DIRECTOR_SOURCE = "Gemini 网页回填（人工导入，未验证来源）";
+export const MAX_WEB_DIRECTOR_REPLY = 512_000;
+
+export type DirectorSplitInput = {
+  projectId: string;
+  episodeId: string;
+  softTargetShotsPerScene?: number;
+  sceneDrafts?: ScreenwriterSceneDraft[];
+  webHandoff?: { kind: "prepare" } | { kind: "import"; ticket: string; reply: string };
+};
+
+export type DirectorSplitResult = {
+  ok: boolean;
+  message: string;
+  proposal?: DirectorProposal;
+  webHandoff?: { ticket: string; prompt: string };
+};

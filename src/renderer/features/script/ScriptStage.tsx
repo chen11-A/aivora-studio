@@ -15,6 +15,7 @@ import {
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
+import { GeminiDirectorHandoff } from "./GeminiDirectorHandoff";
 import { DirectorProposalModal } from "./DirectorProposalModal";
 import { ScreenwriterOutlineModal } from "./ScreenwriterOutlineModal";
 
@@ -275,6 +276,13 @@ export function ScriptStage() {
               <span>{directorLoading ? "正在逐场分析…" : "生成拆镜提案"}</span>
             </button>
 
+            {episode && <GeminiDirectorHandoff
+              key={`${workspace.project.id}:${episode.id}`}
+              projectId={workspace.project.id}
+              episodeId={episode.id}
+              softTargetShotsPerScene={softTargetShotsPerScene}
+              disabled={directorLoading || charCount === 0}
+            />}
             <div className="flex items-center gap-1.5">
               {episodeShots.length > 0 && (
                 <button

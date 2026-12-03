@@ -1,3 +1,4 @@
+import type { DirectorSplitInput, DirectorSplitResult } from "../../shared/director-web-handoff";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import type { DirectorProposal, DirectorProposedAsset, DirectorProposedScene } from "../../shared/types/jobs";
 import type {
@@ -42,7 +43,10 @@ import { stampDirectorProposalSnapshot } from "./proposal-snapshot";
 import { buildScreenwriterOutline, splitNovelParagraphs } from "./screenwriter-outline";
 import { reviewProposalAgainstScript, reviewWorkspaceEpisode } from "./script-reviewer";
 
+import { DirectorWebHandoff } from "./director-web-handoff";
+
 export class DirectorService {
+  private readonly webHandoff = new DirectorWebHandoff();
   constructor(
     private readonly projects: ProjectStore,
     private readonly globalConfig: GlobalConfigStore,
@@ -113,13 +117,9 @@ export class DirectorService {
    * 3-Step Lightweight Chain (`分集编剧 → 导演分镜 → 原文审片`):
    * Runs per-scene generation for long episodes so 40-shot single-scene failures never wipe out a chapter.
    */
-  async proposeSplit(input: {
-    projectId: string;
-    episodeId: string;
-    softTargetShotsPerScene?: number;
-    sceneDrafts?: ScreenwriterSceneDraft[];
-  }): Promise<{ ok: boolean; proposal?: DirectorProposal; message: string }> {
+  async proposeSplit(input: DirectorSplitInput): Promise<DirectorSplitResult> {
     const ws = this.projects.openProject(input.projectId);
+    if (input.webHandoff) return this.webHandoff.run(ws, input);
     const ep = ws.episodes.find((e) => e.id === input.episodeId);
     if (!ep) return { ok: false, message: "找不到指定分集" };
     if (!ep.scriptText.trim()) return { ok: false, message: "当前分集剧本为空，请先写剧本或粘贴小说" };

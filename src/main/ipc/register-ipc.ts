@@ -423,12 +423,7 @@ export function registerIpcHandlers(deps: {
   );
   handle(
     IPC_CHANNELS.DIRECTOR_PROPOSE,
-    (input: {
-      projectId: string;
-      episodeId: string;
-      softTargetShotsPerScene?: number;
-      sceneDrafts?: import("../../shared/types/story-pipeline").ScreenwriterSceneDraft[];
-    }) => deps.director.proposeSplit(input),
+    (input: import("../../shared/director-web-handoff").DirectorSplitInput) => deps.director.proposeSplit(input),
   );
   handle(
     IPC_CHANNELS.DIRECTOR_APPLY,

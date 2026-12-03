@@ -373,11 +373,12 @@ function createBrowserPreviewApi(): AivoraDesktopApi {
       createdEpisodeIds: [workspaces.get(projectId)!.episodes[0]!.id],
       message: "已按预分场结构更新分集与场次",
     }),
-    proposeDirectorSplit: async ({ projectId, episodeId, softTargetShotsPerScene }) => ({
-      ok: true,
-      message: "已生成三步提案预览（编剧分场 → 导演分镜 → 原文审片）",
-      proposal: buildPreviewDirectorProposal(workspaces.get(projectId), episodeId, softTargetShotsPerScene),
-    }),
+    proposeDirectorSplit: async ({ projectId, episodeId, softTargetShotsPerScene, webHandoff }) =>
+      webHandoff ? { ok: false, message: "Gemini 网页交接仅在桌面软件可用。" } : {
+        ok: true,
+        message: "已生成三步提案预览（编剧分场 → 导演分镜 → 原文审片）",
+        proposal: buildPreviewDirectorProposal(workspaces.get(projectId), episodeId, softTargetShotsPerScene),
+      },
     applyDirectorProposal: async ({ projectId }) => ({
       ok: true,
       workspace: structuredClone(workspaces.get(projectId)!),

@@ -316,12 +316,8 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     createdEpisodeIds?: string[];
     message: string;
   }>;
-  proposeDirectorSplit: (input: {
-    projectId: string;
-    episodeId: string;
-    softTargetShotsPerScene?: number;
-    sceneDrafts?: import("./types/story-pipeline").ScreenwriterSceneDraft[];
-  }) => Promise<{ ok: boolean; proposal?: DirectorProposal; message: string }>;
+  proposeDirectorSplit: (input: import("./director-web-handoff").DirectorSplitInput) =>
+    Promise<import("./director-web-handoff").DirectorSplitResult>;
   applyDirectorProposal: (input: {
     projectId: string;
     episodeId: string;

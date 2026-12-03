@@ -1,5 +1,6 @@
 import { app, dialog, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import path from "node:path";
+import { GEMINI_DIRECTOR_WEB_URL } from "../../shared/director-web-handoff";
 import { IPC_CHANNELS } from "../../shared/ipc-contract";
 import type { ExternalDropCommitInput } from "../../shared/types/external-pack";
 import type { OAuthProviderId } from "../../shared/types/provider";
@@ -127,8 +128,9 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
   handle(IPC_CHANNELS.OPEN_EXTERNAL_URL, async (rawUrl: string) => {
     try {
       const parsed = new URL(rawUrl);
-      if (parsed.protocol !== "https:" || !ALLOWED_EXTERNAL_HOSTS.has(parsed.hostname)) {
-        return { ok: false, message: "仅允许打开受信任的官方外部文档、Google Flow 或 Colab 页面" };
+      if (parsed.toString() !== GEMINI_DIRECTOR_WEB_URL &&
+          (parsed.protocol !== "https:" || !ALLOWED_EXTERNAL_HOSTS.has(parsed.hostname))) {
+        return { ok: false, message: "仅允许打开受信任的官方外部文档、Gemini、Google Flow 或 Colab 页面" };
       }
       await shell.openExternal(parsed.toString());
       return { ok: true };

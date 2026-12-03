@@ -1,0 +1,120 @@
+import { randomUUID } from "node:crypto";
+import {
+  MAX_WEB_DIRECTOR_REPLY,
+  WEB_DIRECTOR_SOURCE,
+  type DirectorSplitInput,
+  type DirectorSplitResult,
+} from "../../shared/director-web-handoff";
+import type { ProjectWorkspace } from "../../shared/types/domain";
+import type { DirectorProposal } from "../../shared/types/jobs";
+import { finalizeDirectorProposal, MAX_SHOTS_PER_SCENE } from "./director-grounding";
+import {
+  alignShotSourceSpan,
+  buildDirectorUserPrompt,
+  DIRECTOR_SYSTEM_PROMPT,
+  parseDirectorProposalJson,
+  sanitizeDirectorProposal,
+} from "./director-prompt";
+import { stampDirectorProposalSnapshot } from "./proposal-snapshot";
+import { splitNovelParagraphs } from "./screenwriter-outline";
+import { reviewProposalAgainstScript } from "./script-reviewer";
+
+const fail = (message: string): DirectorSplitResult => ({ ok: false, message });
+
+export class DirectorWebHandoff {
+  private pending: { ticket: string; snapshot: DirectorProposal; softTarget: number } | undefined;
+
+  run(ws: ProjectWorkspace, input: DirectorSplitInput): DirectorSplitResult {
+    const request = input.webHandoff;
+    const ep = ws.episodes.find((episode) => episode.id === input.episodeId);
+    if (!ep?.scriptText.trim()) return fail("请先保存当前分集的剧本。");
+    const snapshot = stampDirectorProposalSnapshot(ws, ep.id, {
+      sourceMode: "ai",
+      providerSummary: WEB_DIRECTOR_SOURCE,
+      assets: [],
+      scenes: [],
+    });
+    if (request?.kind === "prepare") {
+      if (ep.scriptText.length > 24_000) return fail("本集剧本太长，请先预分集，再用 Gemini 网页拆镜。");
+      const ticket = randomUUID();
+      const softTarget = Math.max(4, Math.min(40, input.softTargetShotsPerScene ?? MAX_SHOTS_PER_SCENE));
+      const prompt = [
+        DIRECTOR_SYSTEM_PROMPT,
+        "必须保留原文的换场与对白。明确地点变化、每镜开场和收镜状态、道具交接；未给出的事实不要补造。",
+        `在 JSON 顶层添加 "handoffId": "${ticket}"，原样返回该值。不要给出其他输出。`,
+        buildDirectorUserPrompt({
+          episodeTitle: ep.title,
+          scriptText: ep.scriptText,
+          aspectRatio: ws.project.aspectRatio,
+          knownCharacters: ws.assets.filter((a) => a.kind === "character").map((a) => a.name),
+          knownScenes: ws.assets.filter((a) => a.kind === "scene").map((a) => a.name),
+          softTargetShotsPerScene: softTarget,
+        }),
+      ].join("\n\n");
+      this.pending = { ticket, snapshot, softTarget };
+      return { ok: true, message: "网页拆镜指令已准备好。", webHandoff: { ticket, prompt } };
+    }
+    const pending = this.pending;
+    if (
+      request?.kind !== "import" ||
+      !pending ||
+      pending.ticket !== request.ticket ||
+      pending.snapshot.targetProjectId !== snapshot.targetProjectId ||
+      pending.snapshot.targetEpisodeId !== snapshot.targetEpisodeId
+    ) {
+      return fail("这份网页回复没有对应的分集，请重新准备拆镜指令。");
+    }
+    if (
+      pending.snapshot.targetScriptSha256 !== snapshot.targetScriptSha256 ||
+      pending.snapshot.targetDependencySha256 !== snapshot.targetDependencySha256 ||
+      pending.snapshot.sourceEvidenceDigest !== snapshot.sourceEvidenceDigest
+    ) {
+      return fail("剧本或分集素材已修改，请重新准备拆镜指令。");
+    }
+    if (typeof request.reply !== "string" || !request.reply.trim() || request.reply.length > MAX_WEB_DIRECTOR_REPLY) {
+      return fail("请粘贴完整的 Gemini JSON 回复；过长时请先把剧本分集。");
+    }
+    try {
+      const trimmed = request.reply.trim();
+      const raw = trimmed.match(/^```(?:json)?\s*([\s\S]+?)\s*```$/i)?.[1] ?? trimmed;
+      const payload = JSON.parse(raw) as { handoffId?: unknown } | null;
+      if (payload?.handoffId !== pending.ticket) {
+        return fail("回复编号不匹配，请粘贴这一次拆镜的 Gemini 回复。");
+      }
+      const parsed = parseDirectorProposalJson(raw, WEB_DIRECTOR_SOURCE);
+      const paragraphs = splitNovelParagraphs(ep.scriptText);
+      const candidate: DirectorProposal = {
+        ...pending.snapshot,
+        assets: parsed.assets,
+        scenes: parsed.scenes.map((scene) => ({
+          ...scene,
+          existingSceneId: undefined,
+          sourceAnchor: undefined,
+          sceneReferenceAssetIds: undefined,
+          shots: scene.shots.map((shot) => ({
+            ...shot,
+            existingShotId: undefined,
+            sourceAnchor: undefined,
+            speakerAssetId: undefined,
+            sourceSpan: alignShotSourceSpan({ ...shot, sourceSpan: null }, paragraphs, 0, paragraphs.length - 1),
+          })),
+        })),
+      };
+      const proposal = finalizeDirectorProposal(
+        sanitizeDirectorProposal(candidate, ep.scriptText, ws.assets),
+        ep.scriptText,
+        pending.softTarget,
+      );
+      const reviewReport = reviewProposalAgainstScript({
+        proposal,
+        scriptText: ep.scriptText,
+        existingAssets: ws.assets,
+        episodeTitle: ep.title,
+      });
+      this.pending = undefined;
+      return { ok: true, proposal: { ...proposal, reviewReport }, message: "已导入为拆镜提案，请先预览再采纳。" };
+    } catch {
+      return fail("Gemini 回复格式不完整，请复制完整 JSON，不要只复制解释文字。");
+    }
+  }
+}

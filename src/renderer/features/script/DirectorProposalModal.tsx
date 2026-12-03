@@ -1,3 +1,4 @@
+import { WEB_DIRECTOR_SOURCE } from "@shared/director-web-handoff";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -136,12 +137,14 @@ export function DirectorProposalModal() {
               </h2>
               <span
                 className={`px-2 py-0.5 rounded text-[11px] shrink-0 ${
-                  activeProposal.sourceMode === "ai"
+                  activeProposal.sourceMode === "ai" && activeProposal.providerSummary !== WEB_DIRECTOR_SOURCE
                     ? "bg-[var(--accent-success-soft)] text-[var(--accent-success-text)]"
                     : "bg-[var(--accent-amber-soft)] text-[var(--accent-amber-text)]"
                 }`}
               >
-                {activeProposal.sourceMode === "ai" ? "AI 拆镜" : "本地预览"}
+                {activeProposal.providerSummary === WEB_DIRECTOR_SOURCE
+                  ? "Gemini 网页回填"
+                  : activeProposal.sourceMode === "ai" ? "AI 拆镜" : "本地预览"}
               </span>
             </div>
             <button

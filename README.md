@@ -31,3 +31,7 @@ pnpm build:linux  # 构建 Linux x64 .deb 与 .AppImage 安装包
 - [v2.6.1 发布说明](docs/release-notes-v2.6.1.md)
 - [v2.6.0 发布说明](docs/release-notes-v2.6.0.md)
 - [v2 架构与工单接线总表](docs/v2-wiring.md)
+
+### 不填 API Key，用 Gemini 网页拆镜
+
+在「剧本」点「用 Gemini 网页拆镜（免 API）」，复制指令并打开系统浏览器。在 Google 的网页中自行登录、发送指令，然后把完整 JSON 回复贴回 AIVORA。提交给 Google 前可检查指令；它包含本集剧本和角色、场景名称。回填只生成待审提案，仍需点击「采纳」才会写入镜头；改稿后必须重新生成。入口不读取 Google 登录凭证、不后台调用 Gemini API、不替用户发送剧本，也不把网页回复标为已验证的模型调用。一次处理一集，超长剧本先分集。
