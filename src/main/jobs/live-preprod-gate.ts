@@ -1,4 +1,7 @@
+import { resolveShotEffectiveZone } from "../../shared/continuity-validator";
+import { resolveShotSceneAsset } from "../../shared/prompt-compiler";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
+import type { LockedReferenceMediaItem } from "../../shared/types/jobs";
 import { MINIMAX_CAPABILITY_GATE } from "../providers/minimax-video-adapter";
 import {
   validateGeminiOmniContract,
@@ -22,6 +25,114 @@ export type LivePreprodEnrichment = {
   lipsyncRequired: boolean;
   inheritTailFromShotId: string | null;
 };
+
+/**
+ * Computes the exact subset of `orderedReferenceItems` that `job-dispatcher.ts` actually uploads
+ * for a given `(kind, protocol, videoGenMode)` and blocks submission whenever any explicitly
+ * required reference asset would be silently dropped.
+ */
+export function checkRequiredReferenceUploadSupport(input: {
+  kind: "image" | "video";
+  protocol: string;
+  providerLabel: string;
+  modelId: string;
+  videoGenMode?: "first_frame" | "first_last" | "multimodal_ref";
+  orderedReferenceItems: ReadonlyArray<LockedReferenceMediaItem>;
+  requiredRefAssetIds: ReadonlyArray<string>;
+  explicitZoneSceneAssetId?: string | null;
+  hasConfirmedFirstFrame: boolean;
+  assetNameById: ReadonlyMap<string, string>;
+}):
+  | { ok: true; uploadedItems: LockedReferenceMediaItem[] }
+  | { ok: false; reason: string; droppedLabels: string[]; uploadedItems: LockedReferenceMediaItem[] } {
+  const mode = input.videoGenMode ?? "first_frame";
+  let uploadedItems: LockedReferenceMediaItem[];
+
+  if (input.kind === "image") {
+    if (input.protocol === "comfy-worker") {
+      // comfy-worker only uploads primaryRef (`orderedReferenceItems[0]`)
+      uploadedItems = input.orderedReferenceItems.slice(0, 1);
+    } else {
+      // gemini-official and openai-image upload the full referenceImages array
+      uploadedItems = [...input.orderedReferenceItems];
+    }
+  } else if (mode === "multimodal_ref") {
+    if (input.protocol === "seedance-video") {
+      uploadedItems = input.orderedReferenceItems.slice(0, 9);
+    } else if (input.protocol === "gemini-official") {
+      uploadedItems = input.orderedReferenceItems.slice(0, 6);
+    } else {
+      uploadedItems = [];
+    }
+  } else if (mode === "first_last") {
+    const first = input.orderedReferenceItems[0];
+    const last = input.orderedReferenceItems.find((r) => r.role === "last_frame");
+    uploadedItems = [
+      ...(first ? [first] : []),
+      ...(last && last !== first ? [last] : []),
+    ];
+  } else {
+    // first_frame video mode only sends `orderedReferenceItems[0]`
+    uploadedItems = input.orderedReferenceItems.slice(0, 1);
+  }
+
+  const requiredIds = new Set<string>(input.requiredRefAssetIds);
+  if (
+    input.explicitZoneSceneAssetId &&
+    (input.kind === "image" || !input.hasConfirmedFirstFrame || mode === "multimodal_ref")
+  ) {
+    // Only enforce explicit zone scene asset when it is locked & present in orderedReferenceItems
+    if (input.orderedReferenceItems.some((item) => item.assetId === input.explicitZoneSceneAssetId)) {
+      requiredIds.add(input.explicitZoneSceneAssetId);
+    }
+  }
+
+  if (requiredIds.size === 0) {
+    return { ok: true, uploadedItems };
+  }
+
+  const uploadedAssetIds = new Set(
+    uploadedItems.map((it) => it.assetId).filter((id): id is string => Boolean(id)),
+  );
+  const droppedLabels: string[] = [];
+  for (const reqId of requiredIds) {
+    if (!uploadedAssetIds.has(reqId)) {
+      const fromItems = input.orderedReferenceItems.find((it) => it.assetId === reqId)?.label;
+      droppedLabels.push(fromItems || input.assetNameById.get(reqId) || reqId);
+    }
+  }
+
+  if (droppedLabels.length === 0) {
+    return { ok: true, uploadedItems };
+  }
+
+  const modelTitle = `${input.providerLabel}${input.modelId ? ` / ${input.modelId}` : ""}`;
+  if (input.kind === "image") {
+    return {
+      ok: false,
+      droppedLabels,
+      uploadedItems,
+      reason: `当前生图模型「${modelTitle}」（协议 ${input.protocol}）仅支持上传 ${uploadedItems.length} 张主参考图，无法同时发送本镜所需参考（将被丢弃：${droppedLabels.join("、")}），为防静默丢图已拦截提交；请切换支持多图参考的生图协议（OpenAI 兼容或 Google Gemini）。`,
+    };
+  }
+
+  const supportsMultiRef = input.protocol === "seedance-video" || input.protocol === "gemini-official";
+  const modeLabel = mode === "first_last" ? "首尾帧桥接" : mode === "multimodal_ref" ? "多参考图+视频" : "首帧图生";
+  if (supportsMultiRef && mode !== "multimodal_ref") {
+    return {
+      ok: false,
+      droppedLabels,
+      uploadedItems,
+      reason: `当前视频模型「${modelTitle}」在「${modeLabel}」模式下仅上传 ${uploadedItems.length} 张主图，无法同时发送本镜所需参考（将被丢弃：${droppedLabels.join("、")}），为防静默丢图已拦截提交；请将本镜切换为「多参考图+视频（multimodal_ref）」模式后再提交。`,
+    };
+  }
+  return {
+    ok: false,
+    droppedLabels,
+    uploadedItems,
+    reason: `当前视频模型「${modelTitle}」（协议 ${input.protocol}，模式：${modeLabel}）不支持上传本镜所需参考图（将被丢弃：${droppedLabels.join("、")}），为防静默丢图已拦截提交；请改用支持多图参考的视频模型（即梦 Seedance 或 Google Gemini 多参考模式），或调整必需参考设置。`,
+  };
+}
 
 /**
  * Audit #3 / M01–M04 Live Video Preflight wired directly into `buildGenerationPlan` (0 network calls).
@@ -199,7 +310,9 @@ export function evaluateLivePreprodForShot(params: {
   // 1. Evaluate deterministic episode continuity chain (anatomical side vs screen side + continuous_tail)
   const chainInput: ContinuityShotInput[] = epShots.map((s) => {
     const sc = sceneById.get(s.sceneId);
-    const locName = sc?.locationAssetId ? (assetById.get(sc.locationAssetId)?.name ?? sc.title) : (sc?.title ?? "");
+    const zone = resolveShotEffectiveZone(workspace, s, "in");
+    const resolvedScene = resolveShotSceneAsset(workspace, s);
+    const locName = zone.zoneLabel || resolvedScene?.name || sc?.title || "";
     const visibleCharacters = s.characterAssetIds
       .map((id) => assetById.get(id)?.name)
       .filter((n): n is string => Boolean(n));
@@ -235,11 +348,18 @@ export function evaluateLivePreprodForShot(params: {
   // 3. Build structured continuity & staging context injected into the actual model prompt
   const suffixParts: string[] = [];
   const curScene = sceneById.get(shot.sceneId);
-  const locAsset = curScene?.locationAssetId ? assetById.get(curScene.locationAssetId) : null;
+  const locAsset = resolveShotSceneAsset(workspace, shot);
+  const curZone = resolveShotEffectiveZone(workspace, shot, "in");
   const cont = dbState.continuityState;
   if (cont) {
     const envBits = [
-      locAsset ? `场景地点:${locAsset.name}` : curScene?.title ? `场次:${curScene.title}` : "",
+      locAsset
+        ? `场景地点:${locAsset.name}`
+        : curZone.zoneLabel
+          ? `场景地点:${curZone.zoneLabel}`
+          : curScene?.title
+            ? `场次:${curScene.title}`
+            : "",
       cont.timeOfDay ? `时段:${cont.timeOfDay}` : "",
       cont.lightingState ? `光影:${cont.lightingState}` : "",
       cont.weatherState ? `天气:${cont.weatherState}` : "",
@@ -263,11 +383,30 @@ export function evaluateLivePreprodForShot(params: {
       .map((id) => assetById.get(id)?.name)
       .filter((n): n is string => Boolean(n));
     const liveBits = [
-      locAsset ? `场景地点:${locAsset.name}` : curScene?.title ? `场次:${curScene.title}` : "",
+      locAsset
+        ? `场景地点:${locAsset.name}`
+        : curZone.zoneLabel
+          ? `场景地点:${curZone.zoneLabel}`
+          : curScene?.title
+            ? `场次:${curScene.title}`
+            : "",
       visibleNames.length > 0 ? `在场人物:${visibleNames.join("、")}` : "",
     ].filter(Boolean);
     if (liveBits.length > 0) suffixParts.push(`场记环境（${liveBits.join("，")}）`);
   }
+
+  const hasZoneChangeInShot = Boolean(
+    shot.performanceSheet?.allowedChanges?.some((c) => c.kind === "zone_change"),
+  );
+  const prevZone = prevShot ? resolveShotEffectiveZone(workspace, prevShot, "out") : null;
+  const crossZoneConflict = Boolean(
+    hasZoneChangeInShot ||
+      (prevZone?.zoneId && curZone.zoneId && prevZone.zoneId !== curZone.zoneId) ||
+      (prevZone?.zoneLabel && curZone.zoneLabel && prevZone.zoneLabel !== curZone.zoneLabel) ||
+      (prevZone?.zoneLabel && curZone.excludedZoneLabels.includes(prevZone.zoneLabel)),
+  );
+  const effectiveInheritTailFromShotId =
+    myDecision?.inheritTailFromShotId && !crossZoneConflict ? myDecision.inheritTailFromShotId : null;
 
   if (myDecision) {
     if (myDecision.anatomicalSide !== "unspecified") {
@@ -275,7 +414,7 @@ export function evaluateLivePreprodForShot(params: {
         `身体物理侧锁定:${myDecision.anatomicalSide}（银幕位置:${myDecision.screenSide}，反打严禁左右手镜像翻转）`,
       );
     }
-    if (myDecision.inheritTailFromShotId && prevShot) {
+    if (effectiveInheritTailFromShotId && prevShot) {
       suffixParts.push(
         `承接前镜动作末态（前镜「${prevShot.title}」：${prevShot.visualPrompt.slice(0, 60)}）`,
       );
@@ -296,6 +435,6 @@ export function evaluateLivePreprodForShot(params: {
     continuityPromptSuffix:
       suffixParts.length > 0 ? `\n[场记与连戏约束] ${suffixParts.join("；")}` : "",
     lipsyncRequired,
-    inheritTailFromShotId: myDecision?.inheritTailFromShotId ?? null,
+    inheritTailFromShotId: effectiveInheritTailFromShotId,
   };
 }

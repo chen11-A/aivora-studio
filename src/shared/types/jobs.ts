@@ -1,5 +1,10 @@
 import { z } from "zod";
 import {
+  AllowedContinuityChangeSchema,
+  ShotContinuitySnapshotSchema,
+  type UpstreamAdoptedTakeSnapshot,
+} from "./continuity";
+import {
   CameraMoveSchema,
   ShotScaleSchema,
   SourceSpanSchema,
@@ -41,6 +46,9 @@ export const DirectorProposedShotSchema = z.object({
   keyBeatReason: z.string().optional(),
   videoPlanMode: VideoPlanModeSchema.optional(),
   characters: z.array(z.string()).default([]),
+  continuityIn: ShotContinuitySnapshotSchema.optional(),
+  continuityOut: ShotContinuitySnapshotSchema.optional(),
+  allowedChanges: z.array(AllowedContinuityChangeSchema).optional(),
 });
 export type DirectorProposedShot = z.infer<typeof DirectorProposedShotSchema>;
 
@@ -49,6 +57,10 @@ export const DirectorProposedSceneSchema = z.object({
   sourceAnchor: z.string().optional(),
   title: z.string().trim().min(1).max(120),
   locationName: z.string().optional(),
+  locationZoneId: z.string().trim().max(80).nullable().optional(),
+  locationZoneLabel: z.string().trim().max(80).optional(),
+  sceneReferenceAssetIds: z.array(z.string()).optional(),
+  zoneChangeJustification: z.string().trim().max(240).optional(),
   summary: z.string().default(""),
   paragraphStart: z.number().int().min(0).optional(),
   paragraphEnd: z.number().int().min(0).optional(),
@@ -136,6 +148,8 @@ export type LockedGenerationInput = {
   referenceVideoMediaSha256?: string | null;
   nativeAudioEnabled?: boolean;
   performanceSheetDigest?: string | null;
+  upstreamAdoptedTake?: UpstreamAdoptedTakeSnapshot | null;
+  continuityDirectives?: string[];
   referenceMediaPath: string | null;
   referenceMediaSha256: string | null;
   referenceItems?: LockedReferenceMediaItem[];
@@ -169,6 +183,8 @@ export type GenerationPlan = {
   skippedStalePerformanceSheet?: boolean;
   antiDriftTrack?: AntiDriftCompileTrack;
   compiledNegativePrompt?: string;
+  upstreamAdoptedTake?: UpstreamAdoptedTakeSnapshot | null;
+  continuityDirectives?: string[];
   upstreamDurationNote?: string | null;
   idempotencyKey: string;
   inputSha256: string;

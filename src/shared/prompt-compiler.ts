@@ -1,3 +1,4 @@
+import { resolveShotEffectiveZone } from "./continuity-validator";
 import type { Asset, ProjectWorkspace, Shot } from "./types/domain";
 import type { AntiDriftCompileTrack } from "./types/jobs";
 import {
@@ -33,10 +34,86 @@ export const SCENE_LIGHTING_PRESETS: ReadonlyArray<{
   },
 ];
 
+export function isZoneAssetExcluded(
+  assetName: string,
+  excludedZoneLabels: ReadonlyArray<string>,
+): boolean {
+  const norm = assetName.trim();
+  if (!norm) return false;
+  return excludedZoneLabels.some((ex) => {
+    const e = ex.trim();
+    return e.length > 0 && (norm === e || norm.includes(e) || e.includes(norm));
+  });
+}
+
 export function resolveShotSceneAsset(workspace: ProjectWorkspace, shot: Shot): Asset | null {
   const scene = workspace.scenes.find((s) => s.id === shot.sceneId);
-  if (!scene?.locationAssetId) return null;
-  return workspace.assets.find((a) => a.id === scene.locationAssetId) ?? null;
+  const zone = resolveShotEffectiveZone(workspace, shot, "in");
+  const sceneAssets = workspace.assets.filter((a) => a.kind === "scene");
+
+  // 1. Explicit shot continuityIn.sceneAssetId (highest precedence, exact ID)
+  if (zone.sceneAssetId) {
+    const explicit = sceneAssets.find((a) => a.id === zone.sceneAssetId);
+    if (explicit && !isZoneAssetExcluded(explicit.name, zone.excludedZoneLabels)) {
+      return explicit;
+    }
+  }
+
+  // 2. Scene's explicit sceneReferenceAssetIds matching explicit zoneLabel (exact IDs)
+  const explicitZoneLabel =
+    shot.performanceSheet?.continuityIn?.locationZoneLabel?.trim() ||
+    scene?.locationZoneLabel?.trim() ||
+    "";
+  const hasExplicitZoneLabel =
+    explicitZoneLabel.length > 0 &&
+    explicitZoneLabel.toLowerCase() !== "unknown" &&
+    explicitZoneLabel !== "未知";
+
+  const sceneRefIds = scene?.sceneReferenceAssetIds ?? [];
+  if (sceneRefIds.length > 0 && hasExplicitZoneLabel) {
+    const candidates = sceneRefIds
+      .map((id) => sceneAssets.find((a) => a.id === id))
+      .filter((a): a is Asset => a !== undefined && !isZoneAssetExcluded(a.name, zone.excludedZoneLabels));
+    const zoneMatched = candidates.find(
+      (a) => a.name.trim() === explicitZoneLabel || a.name.includes(explicitZoneLabel),
+    );
+    if (zoneMatched) return zoneMatched;
+  }
+
+  // 3. Confirmed scene.locationAssetId (exact ID, preventing same-name asset collisions!)
+  //    ONLY when not excluded and not conflicting with an explicit shot/scene zone label
+  if (scene?.locationAssetId) {
+    const bound = sceneAssets.find((a) => a.id === scene.locationAssetId);
+    if (bound && !isZoneAssetExcluded(bound.name, zone.excludedZoneLabels)) {
+      const conflictsWithExplicitZone = Boolean(
+        hasExplicitZoneLabel &&
+          bound.name.trim() !== explicitZoneLabel &&
+          !bound.name.includes(explicitZoneLabel) &&
+          !explicitZoneLabel.includes(bound.name.trim()),
+      );
+      if (!conflictsWithExplicitZone) return bound;
+    }
+  }
+
+  // 4. Non-excluded fallback in sceneReferenceAssetIds
+  if (sceneRefIds.length > 0) {
+    const candidates = sceneRefIds
+      .map((id) => sceneAssets.find((a) => a.id === id))
+      .filter((a): a is Asset => a !== undefined && !isZoneAssetExcluded(a.name, zone.excludedZoneLabels));
+    if (candidates[0]) return candidates[0];
+  }
+
+  // 5. Explicit zone label match against scene assets (ONLY when explicit zone label was declared)
+  if (hasExplicitZoneLabel) {
+    const matched = sceneAssets.find(
+      (a) =>
+        !isZoneAssetExcluded(a.name, zone.excludedZoneLabels) &&
+        (a.name.trim() === explicitZoneLabel || a.name.includes(explicitZoneLabel)),
+    );
+    if (matched) return matched;
+  }
+
+  return null;
 }
 
 export function resolveSceneLightingNotes(workspace: ProjectWorkspace, shot: Shot): string {

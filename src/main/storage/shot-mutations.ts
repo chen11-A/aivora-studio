@@ -10,6 +10,7 @@ import {
 } from "../../shared/types/domain";
 import { writeCinematicFrameSvg } from "./demo-seed";
 import type { SqliteDriver } from "./sqlite-driver";
+import { markDependentDownstreamSeamsNeedsReview } from "./upstream-seam-invalidation";
 
 function takeColumn(kind: TakeKind): string {
   if (kind === "image") return "selected_image_take_id";
@@ -408,6 +409,15 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
       input.selectedSpeechTakeId !== undefined ? input.selectedSpeechTakeId : (row.selected_speech_take_id as string | null),
       now, input.shotId,
     );
+    const videoTakeChanged = input.selectedVideoTakeId !== undefined && input.selectedVideoTakeId !== (row.selected_video_take_id as string | null);
+    const trimChanged = Math.abs(nextTrimIn - Number(row.trim_in_sec ?? 0)) > 0.05 || Math.abs(effectiveTrimOut - Number(row.trim_out_sec ?? 0)) > 0.05;
+    if (videoTakeChanged || trimChanged) {
+      markDependentDownstreamSeamsNeedsReview(db, {
+        sourceShotId: input.shotId,
+        reason: videoTakeChanged ? "上一镜已切换采用视频版本，当前接缝待复核" : "上一镜已调整实际采用裁切区间，当前接缝待复核",
+        now,
+      });
+    }
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
   return input.shotId;
@@ -418,21 +428,18 @@ export function selectTakeInDb(
   input: { projectId: string; shotId: string; takeId: string; kind: TakeKind },
 ): void {
   const now = new Date().toISOString();
-  const column =
-    input.kind === "speech"
-      ? "selected_speech_take_id"
-      : input.kind === "video"
-        ? "selected_video_take_id"
-        : "selected_image_take_id";
+  const column = takeColumn(input.kind);
   db.transaction(() => {
     db.run(`UPDATE takes SET is_selected = 0 WHERE shot_id = ? AND kind = ?`, input.shotId, input.kind);
     db.run(`UPDATE takes SET is_selected = 1 WHERE id = ? AND shot_id = ?`, input.takeId, input.shotId);
-    db.run(
-      `UPDATE shots SET ${column} = ?, updated_at = ? WHERE id = ?`,
-      input.takeId,
-      now,
-      input.shotId,
-    );
+    db.run(`UPDATE shots SET ${column} = ?, updated_at = ? WHERE id = ?`, input.takeId, now, input.shotId);
+    if (input.kind === "video" || input.kind === "image") {
+      markDependentDownstreamSeamsNeedsReview(db, {
+        sourceShotId: input.shotId,
+        reason: input.kind === "video" ? "上一镜已切换采用视频版本，当前接缝待复核（未覆盖本镜任何已选素材）" : "上一镜已切换采用首帧版本，当前接缝待复核（未覆盖本镜任何已选素材）",
+        now,
+      });
+    }
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 }

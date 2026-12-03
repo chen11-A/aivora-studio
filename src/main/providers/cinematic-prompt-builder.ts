@@ -1,9 +1,12 @@
+import { compileConcreteContinuityDirectives } from "../../shared/continuity-validator";
 import {
   buildAudioMouthContract,
   buildPositiveAntiDriftLine,
   resolveAntiDriftTrack,
 } from "../../shared/prompt-compiler";
+import type { UpstreamAdoptedTakeSnapshot } from "../../shared/types/continuity";
 import type { ProjectWorkspace, Shot, VideoGenMode } from "../../shared/types/domain";
+import type { InjectedRefSummary } from "../../shared/types/jobs";
 
 /**
  * Enhances scene asset portrait prompts with multi-angle spatial consistency guidance
@@ -25,6 +28,43 @@ export function buildSceneSpatialAnchorPrompt(
   ]
     .filter(Boolean)
     .join("");
+}
+
+/**
+ * Compiles structured continuity state assembled by `plan-builder.ts` (opening state,
+ * concrete zone + exclusions, light states, prop holders, allowed changes, ending state,
+ * locked refs, and adopted upstream take provenance) into explicit video/image instructions.
+ */
+export function compileShotContinuityDirectivesSection(input: {
+  workspace: ProjectWorkspace;
+  shot: Shot;
+  prevShot?: Shot | null;
+  upstreamAdoptedTake?: UpstreamAdoptedTakeSnapshot | null;
+  lockedRefs?: ReadonlyArray<InjectedRefSummary>;
+}): { directives: string[]; block: string } {
+  const directives = compileConcreteContinuityDirectives(
+    input.workspace,
+    input.shot,
+    input.prevShot ?? null,
+  );
+  const promptParts = [...directives];
+  const up = input.upstreamAdoptedTake;
+  if (up && up.usedTailAnchor && up.takeId) {
+    promptParts.push(
+      `承接上一镜已采用版本：「${up.shotTitle}」v${up.takeVersion ?? 1}（采用区间 ${up.trimInSec.toFixed(2)}–${up.trimOutSec.toFixed(2)}s），严禁使用未采用的废版素材`,
+    );
+  }
+  if (promptParts.length === 0) {
+    return { directives: [], block: "" };
+  }
+  const refNote =
+    input.lockedRefs && input.lockedRefs.length > 0
+      ? `；已锁定参考：${input.lockedRefs.map((r) => `${r.name}`).join("、")}`
+      : "";
+  return {
+    directives,
+    block: `\n[本镜连戏编译] ${promptParts.join("；")}${refNote}。`,
+  };
 }
 
 /**

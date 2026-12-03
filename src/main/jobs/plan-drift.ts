@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
+  compileConcreteContinuityDirectives,
+  resolveUpstreamAdoptedTakeForShot,
+} from "../../shared/continuity-validator";
+import {
   resolveConfirmedFirstFrameTake,
   resolveShotSpeechVoiceId,
 } from "../../shared/media-selection";
@@ -140,8 +144,10 @@ export function detectGenerationPlanDrift(
   } else {
     const lockedBasePrompt =
       (
-        (locked.finalPrompt.split("\n[单镜表演单")[0] ?? locked.finalPrompt)
-          .split("\n[场记与连戏约束]")[0] ?? locked.finalPrompt
+        (
+          (locked.finalPrompt.split("\n[本镜连戏编译]")[0] ?? locked.finalPrompt)
+            .split("\n[单镜表演单")[0] ?? locked.finalPrompt
+        ).split("\n[场记与连戏约束]")[0] ?? locked.finalPrompt
       ).split("\n[镜头导演与音画指令]")[0] ?? locked.finalPrompt;
     if (prepared.finalPrompt !== lockedBasePrompt) reasons.push("提示词");
   }
@@ -149,6 +155,37 @@ export function detectGenerationPlanDrift(
   if (curEffectiveNeg !== locked.negativePrompt) reasons.push("反向提示词");
   if (plan.kind === "video" && shot.durationSec !== locked.durationSec) reasons.push("时长");
   if (ws.project.aspectRatio !== locked.aspectRatio) reasons.push("画幅比例");
+
+  // Detect continuity directive or upstream adopted take/trim drift
+  if (locked.continuityDirectives !== undefined) {
+    const epShots = ws.shots
+      .filter((s) => s.episodeId === shot.episodeId)
+      .sort((a, b) => a.orderIndex - b.orderIndex);
+    const idx = epShots.findIndex((s) => s.id === shot.id);
+    const prevShot = idx > 0 ? epShots[idx - 1]! : null;
+    const curDirectives = compileConcreteContinuityDirectives(ws, shot, prevShot);
+    if (JSON.stringify(curDirectives) !== JSON.stringify(locked.continuityDirectives)) {
+      reasons.push("连戏约束");
+    }
+  }
+  if (
+    locked.upstreamAdoptedTake &&
+    (locked.upstreamAdoptedTake.usedTailAnchor ||
+      locked.upstreamAdoptedTake.seamStatus !== "not_applicable")
+  ) {
+    const curUp = resolveUpstreamAdoptedTakeForShot(ws, shot, locked.upstreamAdoptedTake.usedTailAnchor);
+    const prevUp = locked.upstreamAdoptedTake;
+    if (
+      !curUp ||
+      curUp.shotId !== prevUp.shotId ||
+      curUp.takeId !== prevUp.takeId ||
+      curUp.trimInSec !== prevUp.trimInSec ||
+      curUp.trimOutSec !== prevUp.trimOutSec ||
+      curUp.seamStatus !== prevUp.seamStatus
+    ) {
+      reasons.push("上一镜采用版本/接缝状态");
+    }
+  }
 
   if (prepared.missingRequiredRefs.length > 0) {
     reasons.push("必需参考图缺失");

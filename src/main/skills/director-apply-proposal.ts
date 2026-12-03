@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
+import { validateProposalContinuity } from "../../shared/continuity-validator";
 import {
   matchProposedScenesToExisting,
   matchProposedShotsToExisting,
   resolveMergedSubtitle,
   type FlatProposedShot,
 } from "../../shared/shot-matcher";
+import type { ContinuityValidationError } from "../../shared/types/continuity";
 import type { ProjectWorkspace } from "../../shared/types/domain";
-import { DirectorProposalSchema, type DirectorProposal } from "../../shared/types/jobs";
+import { DirectorProposalSchema, type DirectorProposal, type DirectorProposedShot } from "../../shared/types/jobs";
 import { ExclusiveAssetFileTracker } from "../storage/exclusive-file-staging";
 import {
   saveDirectorUndoSnapshot,
@@ -16,12 +18,17 @@ import { readWorkspaceFromDb } from "../storage/project-reader";
 import type { ProjectStore } from "../storage/project-store";
 import type { SqliteDriver } from "../storage/sqlite-driver";
 import { isValidCanonicalCharacterName, stripActionSpeechSuffix } from "./cast-extractor";
+import {
+  persistProposedShotContinuityInDb,
+  persistSceneLocationZoneInDb,
+} from "./director-apply-continuity";
 import { computeEpisodeDependencySha256, computeScriptSha256 } from "./proposal-snapshot";
 
 export type ApplyDirectorResult = {
   ok: boolean;
   alreadyApplied?: boolean;
   stale?: boolean;
+  continuityErrors?: ContinuityValidationError[];
   workspace?: ProjectWorkspace;
   undoToken?: string;
   archivedTakesCount?: number;
@@ -30,8 +37,8 @@ export type ApplyDirectorResult = {
 
 /**
  * F01 + F02 + DB2 transactional director proposal apply:
- * 1. Validates scope, trustworthy snapshot hashes, and idempotency INSIDE the SQLite transaction
- *    before performing any disk or database side effects.
+ * 1. Validates continuity transitions (unjustified zone/light/prop jumps), scope, trustworthy snapshot hashes,
+ *    and idempotency BEFORE performing any disk or database side effects.
  * 2. Matches scenes and shots 1-to-1 by stable ID or unique verifiable anchors (never array index).
  * 3. Archives takes of removed/unmatched shots into `archived_takes` so no media history is lost.
  * 4. Tracks exclusively created placeholder SVGs so any failure rolls back DB + new SVGs cleanly
@@ -65,6 +72,14 @@ export function applyDirectorProposalToDb(
       ok: false,
       stale: true,
       message: "该旧拆镜提案缺少可信的已保存剧本与依赖快照，仅可预览，请重新生成拆镜提案后再采纳。",
+    };
+  }
+  const continuityCheck = validateProposalContinuity(valid);
+  if (!continuityCheck.ok) {
+    return {
+      ok: false,
+      continuityErrors: continuityCheck.errors,
+      message: `连戏场记校验未通过（已拦截写入）：${continuityCheck.errors[0]!.message}`,
     };
   }
 
@@ -204,6 +219,7 @@ export function applyDirectorProposalToDb(
 
         const keptSceneIds = new Set<string>();
         const keptShotIds = new Set<string>();
+        const appliedShotsForContinuity: Array<{ shotId: string; proposed: DirectorProposedShot }> = [];
         let preservedShotsCount = 0;
         let globalShotIdx = 0;
 
@@ -243,6 +259,7 @@ export function applyDirectorProposalToDb(
               nextSceneAnchor,
             );
           }
+          persistSceneLocationZoneInDb(db, scId, sc);
 
           for (const sh of sc.shots) {
             const idx = globalShotIdx++;
@@ -266,6 +283,7 @@ export function applyDirectorProposalToDb(
 
             if (existingShot) {
               keptShotIds.add(existingShot.id);
+              appliedShotsForContinuity.push({ shotId: existingShot.id, proposed: sh });
               preservedShotsCount += 1;
               const mergedSubtitle = resolveMergedSubtitle(sh, existingShot);
               const hasActiveTrim = existingShot.trimOutSec > existingShot.trimInSec + 0.2;
@@ -303,6 +321,7 @@ export function applyDirectorProposalToDb(
             } else {
               const shId = `sh_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
               keptShotIds.add(shId);
+              appliedShotsForContinuity.push({ shotId: shId, proposed: sh });
               db.run(
                 `INSERT INTO shots (
                    id, scene_id, episode_id, order_index, title, scale, camera_move, duration_sec,
@@ -335,6 +354,7 @@ export function applyDirectorProposalToDb(
             }
           }
         });
+        persistProposedShotContinuityInDb(db, input.projectId, dirPath, appliedShotsForContinuity, now);
 
         // F02: Archive takes of any removed/split/merged unmatched shots BEFORE deleting old shots
         let archivedTakesCount = 0;

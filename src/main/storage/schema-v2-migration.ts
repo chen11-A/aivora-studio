@@ -332,6 +332,25 @@ export const V2_MIGRATIONS: ReadonlyArray<{
       }
     },
   },
+  {
+    version: "v2.7.1_013_scene_location_zones",
+    description:
+      "Add nullable location_zone_id, location_zone_label, and scene_ref_asset_ids_json columns on scenes so sub-zones (e.g. rain_shelter vs open_dock) stay cleanly separated without breaking legacy projects",
+    apply: (db) => {
+      const sceneCols = new Set(
+        db.all<{ name: string }>(`PRAGMA table_info(scenes)`).map((c) => c.name),
+      );
+      if (!sceneCols.has("location_zone_id")) {
+        db.exec(`ALTER TABLE scenes ADD COLUMN location_zone_id TEXT`);
+      }
+      if (!sceneCols.has("location_zone_label")) {
+        db.exec(`ALTER TABLE scenes ADD COLUMN location_zone_label TEXT`);
+      }
+      if (!sceneCols.has("scene_ref_asset_ids_json")) {
+        db.exec(`ALTER TABLE scenes ADD COLUMN scene_ref_asset_ids_json TEXT`);
+      }
+    },
+  },
 ];
 
 export type MigrationRunReport = {

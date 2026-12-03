@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  AllowedContinuityChangeSchema,
+  ShotContinuitySnapshotSchema,
+  UpstreamSeamRefSchema,
+} from "./continuity";
 
 export const PerformanceProfileSchema = z.enum([
   "standard",
@@ -89,6 +94,10 @@ export const ShotPerformanceSheetSchema = z.object({
   beats: z.array(ShotPerformanceBeatSchema).min(1),
   keepConstraints: z.array(z.string().min(1)).default([]),
   endingState: z.string().default(""),
+  continuityIn: ShotContinuitySnapshotSchema.optional(),
+  continuityOut: ShotContinuitySnapshotSchema.optional(),
+  allowedChanges: z.array(AllowedContinuityChangeSchema).optional(),
+  upstreamSeam: UpstreamSeamRefSchema.nullable().optional(),
   suggestions: ShotPerformanceSuggestionsSchema.optional(),
   sourceMode: z.enum(["ai", "offline_draft"]).default("offline_draft"),
   providerSummary: z.string().default(""),

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { resolveUpstreamAdoptedTakeForShot } from "../../shared/continuity-validator";
 import { resolveConfirmedFirstFrameTake, resolveShotSpeechVoiceId } from "../../shared/media-selection";
 import { evaluatePerformanceSheetState } from "../../shared/performance-sheet";
 import {
@@ -9,18 +10,30 @@ import {
   resolveAntiDriftTrack,
 } from "../../shared/prompt-compiler";
 import type { VideoGenMode } from "../../shared/types/domain";
-import type { GenerationPlan, ImageTargetRole, LockedGenerationInput } from "../../shared/types/jobs";
+import type {
+  GenerationPlan,
+  ImageTargetRole,
+  LockedGenerationInput,
+  LockedReferenceMediaItem,
+} from "../../shared/types/jobs";
 import type { CapabilityKey } from "../../shared/types/provider";
 import { GROK_API } from "../auth/grok-oauth";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
-import { buildVideoDirectionSuffix } from "../providers/cinematic-prompt-builder";
+import {
+  buildVideoDirectionSuffix,
+  compileShotContinuityDirectivesSection,
+} from "../providers/cinematic-prompt-builder";
 import { checkModelPolicy } from "../providers/model-registry";
 import { buildAssetPortraitPrompt, injectLockedReferences } from "../providers/ref-image-injector";
 import { clampSeedanceDurationSec } from "../providers/seedance-adapter";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { hasPendingJobForInputInDb, type LockedProviderSnapshot } from "./job-persistence";
-import { evaluateLivePreprodForShot, runLiveVideoProviderPreflight } from "./live-preprod-gate";
+import {
+  checkRequiredReferenceUploadSupport,
+  evaluateLivePreprodForShot,
+  runLiveVideoProviderPreflight,
+} from "./live-preprod-gate";
 
 function hashConfinedFile(projectDir: string, mediaPath: string | null | undefined): string | null {
   if (!mediaPath) return null;
@@ -199,6 +212,28 @@ export function buildGenerationPlan(params: {
     blockingReason = missingRequiredRefs[0]?.reason ?? "必需参考图缺失";
   }
 
+  // Non-silent reference drop guard: compute exact uploaded refs and block if any required ref would be dropped
+  let sentReferenceItems: LockedReferenceMediaItem[] =
+    input.kind === "speech" || isPortrait ? [] : prepared.orderedReferenceItems;
+  if (shot && !isPortrait && (input.kind === "image" || input.kind === "video") && modelId) {
+    const refSupport = checkRequiredReferenceUploadSupport({
+      kind: input.kind,
+      protocol,
+      providerLabel,
+      modelId,
+      videoGenMode: input.kind === "video" ? videoGenMode : undefined,
+      orderedReferenceItems: prepared.orderedReferenceItems,
+      requiredRefAssetIds: shot.requiredRefAssetIds ?? [],
+      explicitZoneSceneAssetId: shot.performanceSheet?.continuityIn?.sceneAssetId ?? null,
+      hasConfirmedFirstFrame: Boolean(confirmedFirstFrame),
+      assetNameById: new Map(ws.assets.map((a) => [a.id, a.name])),
+    });
+    sentReferenceItems = refSupport.uploadedItems;
+    if (!blockingReason && !refSupport.ok) {
+      blockingReason = refSupport.reason;
+    }
+  }
+
   if (shot && input.kind === "speech") {
     const speechText = shot.dialogue.trim() || shot.subtitle.trim();
     if (!speechText) {
@@ -211,6 +246,36 @@ export function buildGenerationPlan(params: {
         "当前镜头尚未指定说话人，为防错配默认声线扣费已拦截配音；请先指定说话人角色或「旁白」。";
     }
   }
+
+  // Assemble concrete continuity state & upstream adopted take provenance before prompt compilation
+  const epShots = shot
+    ? ws.shots.filter((s) => s.episodeId === shot.episodeId).sort((a, b) => a.orderIndex - b.orderIndex)
+    : [];
+  const shotIdx = shot ? epShots.findIndex((s) => s.id === shot.id) : -1;
+  const prevShot = shotIdx > 0 ? epShots[shotIdx - 1]! : null;
+  const upstreamAdoptedTake =
+    shot && !isPortrait && input.kind !== "speech"
+      ? resolveUpstreamAdoptedTakeForShot(
+          ws,
+          shot,
+          Boolean(preprod.inheritTailFromShotId && preprod.inheritTailFromShotId === prevShot?.id),
+        )
+      : null;
+  if (upstreamAdoptedTake?.seamStatus === "needs_review" && !modelPolicyNotice) {
+    modelPolicyNotice =
+      upstreamAdoptedTake.seamNote ??
+      "上一镜已更换采用版本或裁切区间，当前接缝待复核（未覆盖任何已选镜头）。";
+  }
+  const compiledContinuity =
+    shot && !isPortrait && input.kind !== "speech"
+      ? compileShotContinuityDirectivesSection({
+          workspace: ws,
+          shot,
+          prevShot,
+          upstreamAdoptedTake,
+          lockedRefs: prepared.injectedRefs,
+        })
+      : { directives: [], block: "" };
 
   const perfState = shot && input.kind === "video" ? evaluatePerformanceSheetState(ws, shot) : null;
   const usedPerformanceSheet = Boolean(
@@ -247,7 +312,7 @@ export function buildGenerationPlan(params: {
       ? shot.dialogue.trim() || shot.subtitle.trim()
       : shot && isEndFrameImage
         ? buildShotEndFramePrompt(ws, shot)
-        : `${prepared.finalPrompt}${performanceBlock}${preprod.continuityPromptSuffix}${videoDirectionSuffix}`;
+        : `${prepared.finalPrompt}${compiledContinuity.block}${performanceBlock}${preprod.continuityPromptSuffix}${videoDirectionSuffix}`;
   const speechVoice =
     shot && input.kind === "speech" ? resolveShotSpeechVoiceId(shot, ws.assets) : "";
   const lockedInput: LockedGenerationInput = {
@@ -274,8 +339,21 @@ export function buildGenerationPlan(params: {
     referenceMediaSha256:
       input.kind === "speech" || isPortrait ? null : prepared.primaryReferenceMediaSha256,
     referenceItems: input.kind === "speech" || isPortrait ? [] : prepared.orderedReferenceItems,
+    upstreamAdoptedTake: input.kind === "speech" || isPortrait ? null : upstreamAdoptedTake,
+    continuityDirectives:
+      input.kind === "speech" || isPortrait ? undefined : compiledContinuity.directives,
     speechVoice,
   };
+  if (lockedSnap && shot && !isPortrait && input.kind !== "speech") {
+    lockedSnap.requestSnapshot = {
+      referenceItems: prepared.orderedReferenceItems,
+      sentReferenceItems,
+      upstreamAdoptedTake,
+      ...(compiledContinuity.directives.length > 0
+        ? { continuityDirectives: compiledContinuity.directives }
+        : {}),
+    };
+  }
   const targetKey = input.assetId || input.shotId;
   const inputSha256 = createHash("sha256")
     .update(JSON.stringify({ targetKey, kind: input.kind, targetRole: targetRole ?? "", modelId, ...lockedInput }))
@@ -349,6 +427,9 @@ export function buildGenerationPlan(params: {
       input.kind === "video" ? skippedStalePerformanceSheet : undefined,
     antiDriftTrack,
     compiledNegativePrompt: compiledNegativePrompt || undefined,
+    upstreamAdoptedTake: input.kind === "speech" || isPortrait ? null : upstreamAdoptedTake,
+    continuityDirectives:
+      input.kind === "speech" || isPortrait ? undefined : compiledContinuity.directives,
     upstreamDurationNote,
     idempotencyKey: `idem_${randomUUID().replaceAll("-", "").slice(0, 16)}`,
     inputSha256,

@@ -2,7 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { resolveSceneLightingNotes } from "../../shared/prompt-compiler";
+import { resolveShotEffectiveZone } from "../../shared/continuity-validator";
+import {
+  isZoneAssetExcluded,
+  resolveSceneLightingNotes,
+  resolveShotSceneAsset,
+} from "../../shared/prompt-compiler";
 import type { Asset, ProjectWorkspace, Shot } from "../../shared/types/domain";
 import type {
   InjectedRefSummary,
@@ -116,8 +121,28 @@ function selectGroundedLockedAssets(workspace: ProjectWorkspace, shot: Shot): As
   }
 
   const scene = workspace.scenes.find((s) => s.id === shot.sceneId);
-  if (scene?.locationAssetId) {
-    pushIfLocked(scene.locationAssetId, "scene");
+  const zone = resolveShotEffectiveZone(workspace, shot, "in");
+  const primarySceneAsset = resolveShotSceneAsset(workspace, shot);
+  if (primarySceneAsset && !isZoneAssetExcluded(primarySceneAsset.name, zone.excludedZoneLabels)) {
+    pushIfLocked(primarySceneAsset.id, "scene");
+  }
+  // If scene specifies multiple sceneReferenceAssetIds and the shot didn't pin a single sceneAssetId,
+  // include additional locked refs that belong to the same zone (never leaking excluded/other zones).
+  if (!zone.sceneAssetId && scene?.sceneReferenceAssetIds?.length) {
+    for (const refId of scene.sceneReferenceAssetIds) {
+      const candidate = assetById.get(refId);
+      if (!candidate || candidate.kind !== "scene" || !candidate.lockedRef) continue;
+      if (isZoneAssetExcluded(candidate.name, zone.excludedZoneLabels)) continue;
+      if (
+        zone.zoneLabel &&
+        candidate.name.trim() !== zone.zoneLabel &&
+        !candidate.name.includes(zone.zoneLabel) &&
+        !zone.zoneLabel.includes(candidate.name.trim())
+      ) {
+        continue;
+      }
+      pushIfLocked(candidate.id, "scene");
+    }
   }
 
   for (const propId of shot.propAssetIds ?? []) {

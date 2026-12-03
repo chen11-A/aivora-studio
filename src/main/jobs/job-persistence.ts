@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import type { UpstreamAdoptedTakeSnapshot } from "../../shared/types/continuity";
 import type { Job, TakeKind } from "../../shared/types/domain";
+import type { LockedReferenceMediaItem } from "../../shared/types/jobs";
 import type { CustomProviderProtocol } from "../../shared/types/provider";
 import type { OAuthManager } from "../auth/auth-manager";
 import { GROK_API } from "../auth/grok-oauth";
@@ -15,6 +17,12 @@ export type LockedProviderSnapshot = {
   baseUrl: string;
   modelId: string;
   klingMode?: KlingVideoMode;
+  requestSnapshot?: {
+    referenceItems: LockedReferenceMediaItem[];
+    sentReferenceItems: LockedReferenceMediaItem[];
+    upstreamAdoptedTake: UpstreamAdoptedTakeSnapshot | null;
+    continuityDirectives?: string[];
+  };
 };
 
 /**

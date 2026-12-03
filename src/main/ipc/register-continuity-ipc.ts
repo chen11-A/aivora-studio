@@ -1,10 +1,8 @@
 import { dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
-import { randomUUID } from "node:crypto";
 import { IPC_CHANNELS } from "../../shared/ipc-contract";
-import { isVideoMediaPath, resolveActiveVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
-import { extractVideoLastFrame, importShotAuxiliaryMedia } from "../media/frame-extractor";
-import { resolveConfinedMediaPath } from "../media/media-protocol";
+import { importShotAuxiliaryMedia } from "../media/frame-extractor";
 import { renderShotSeamPreview } from "../media/seam-preview";
+import { extractPreviousShotTailFrame } from "../media/tail-frame-handoff";
 import type { ProjectStore } from "../storage/project-store";
 import { registerV22WorkbenchIpc } from "./register-v22-ipc";
 import { registerV23FeaturesIpc } from "./register-v23-ipc";
@@ -32,92 +30,18 @@ export function registerContinuityIpcHandlers(deps: ContinuityIpcDeps): void {
   };
 
   /**
-   * Extracts the exact final frame from the previous shot's active video take,
-   * normalizes it to project aspect ratio, saves it as a confirmed image take on
-   * the current shot, and selects it as the first frame for seamless continuation.
+   * Extracts the exact final frame from the previous shot's adopted video take & trim window
+   * ONLY when in the same location zone, saves it as a confirmed image take on the current shot,
+   * and records `upstreamSeam` provenance without overwriting any downstream takes on future switches.
    */
   handle(
     IPC_CHANNELS.SHOT_EXTRACT_PREV_TAIL_FRAME,
-    async (input: { projectId: string; shotId: string }) => {
-      try {
-        const ws = deps.projects.openProject(input.projectId);
-        const curShot = ws.shots.find((s) => s.id === input.shotId);
-        if (!curShot) return { ok: false, message: "当前镜头不存在。" };
-
-        const epShots = ws.shots
-          .filter((s) => s.episodeId === curShot.episodeId)
-          .sort((a, b) => a.orderIndex - b.orderIndex);
-        const curIdx = epShots.findIndex((s) => s.id === curShot.id);
-        if (curIdx <= 0) {
-          return { ok: false, message: "这是本集第一镜，没有上一镜可抽取尾帧。" };
-        }
-        const prevShot = epShots[curIdx - 1]!;
-        const prevTake = resolveActiveVisualTake(prevShot, ws.takes);
-        if (!prevTake || !isVideoMediaPath(prevTake.mediaPath)) {
-          return {
-            ok: false,
-            message: `上一镜「${prevShot.title}」尚未选定成品视频，请先为上一镜生成或导入视频。`,
-          };
-        }
-        const videoAbs = resolveConfinedMediaPath(ws.dirPath, prevTake.mediaPath);
-        if (!videoAbs) {
-          return { ok: false, message: "上一镜视频路径受限或无效。" };
-        }
-
-        const prevWin = resolveShotTrimWindow(prevShot);
-        const extracted = await extractVideoLastFrame({
-          videoAbsPath: videoAbs,
-          projectDir: ws.dirPath,
-          aspectRatio: ws.project.aspectRatio,
-          seekStartSec: prevWin.trimInSec,
-          seekEndSec: prevWin.trimOutSec,
-        });
-
-        const now = new Date().toISOString();
-        const takeId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-        deps.projects.withProjectDb(input.projectId, (db) => {
-          const maxVer =
-            db.get<{ v: number | null }>(
-              `SELECT MAX(version_number) AS v FROM takes WHERE shot_id = ? AND kind = 'image'`,
-              curShot.id,
-            )?.v ?? 0;
-          db.transaction(() => {
-            db.run(`UPDATE takes SET is_selected = 0 WHERE shot_id = ? AND kind = 'image'`, curShot.id);
-            db.run(
-              `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, created_at)
-               VALUES (?, ?, 'image', ?, ?, ?, ?, ?, 1, ?)`,
-              takeId,
-              curShot.id,
-              Number(maxVer) + 1,
-              extracted.mediaPath,
-              extracted.mediaSha256,
-              curShot.visualPrompt,
-              `承接上镜尾帧（${prevShot.title}）`,
-              now,
-            );
-            db.run(
-              `UPDATE shots SET selected_image_take_id = ?, updated_at = ? WHERE id = ?`,
-              takeId,
-              now,
-              curShot.id,
-            );
-            db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
-          });
-        });
-
-        return {
-          ok: true,
-          mediaPath: extracted.mediaPath,
-          workspace: deps.projects.openProject(input.projectId),
-          message: `已抽取上一镜「${prevShot.title}」的真实尾帧并设为本镜首帧（已按画幅像素对齐）`,
-        };
-      } catch (err) {
-        return {
-          ok: false,
-          message: `抽取上镜尾帧失败：${err instanceof Error ? err.message : String(err)}`,
-        };
-      }
-    },
+    async (input: { projectId: string; shotId: string }) =>
+      extractPreviousShotTailFrame({
+        projects: deps.projects,
+        projectId: input.projectId,
+        shotId: input.shotId,
+      }),
   );
 
   handle(

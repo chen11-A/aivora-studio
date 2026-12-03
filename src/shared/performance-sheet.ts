@@ -1,10 +1,15 @@
+import {
+  compileConcreteContinuityDirectives,
+  resolveUpstreamAdoptedTakeForShot,
+} from "./continuity-validator";
 import { resolveConfirmedFirstFrameTake } from "./media-selection";
-import type { ProjectWorkspace, Shot } from "./types/domain";
 import {
   buildAudioMouthContract,
   buildPositiveAntiDriftLine,
   resolveSceneLightingNotes,
+  resolveShotSceneAsset,
 } from "./prompt-compiler";
+import type { ProjectWorkspace, Shot } from "./types/domain";
 import {
   MOTION_AMPLITUDE_LABELS,
   PERFORMANCE_PROFILE_META,
@@ -92,19 +97,26 @@ export function extractAlignedShotScriptText(workspace: ProjectWorkspace, shot: 
   return resolveAlignedShotScript(workspace, shot).text;
 }
 
+function findPreviousEpisodeShot(workspace: ProjectWorkspace, shot: Shot): Shot | null {
+  const epShots = workspace.shots
+    .filter((s) => s.episodeId === shot.episodeId)
+    .sort((a, b) => a.orderIndex - b.orderIndex);
+  const idx = epShots.findIndex((s) => s.id === shot.id);
+  return idx > 0 ? epShots[idx - 1]! : null;
+}
+
 /**
  * Computes a deterministic dependency digest covering every shot input that could invalidate
  * a saved performance sheet: project aspectRatio, duration/trim, framing, verified script alignment,
- * visualPrompt, dialogue/speaker, on-screen characters, scene location, and confirmed first/last/reference media.
+ * visualPrompt, dialogue/speaker, on-screen characters, zone-scoped scene location, confirmed
+ * first/last/reference media, and upstream adopted take version when a seam link is recorded.
  */
 export function computePerformanceSheetDependencyDigest(
   workspace: ProjectWorkspace,
   shot: Shot,
 ): string {
   const scene = workspace.scenes.find((s) => s.id === shot.sceneId);
-  const locAsset = scene?.locationAssetId
-    ? workspace.assets.find((a) => a.id === scene.locationAssetId)
-    : null;
+  const locAsset = resolveShotSceneAsset(workspace, shot);
   const onScreenAssets = shot.characterAssetIds
     .map((id) => workspace.assets.find((a) => a.id === id))
     .filter((a): a is NonNullable<typeof a> => Boolean(a))
@@ -125,6 +137,10 @@ export function computePerformanceSheetDependencyDigest(
           .map((p) => p.trim())
           .filter(Boolean)[shot.sourceSpan.paragraphStart] ?? "")
       : "";
+  const upstreamSeam = shot.performanceSheet?.upstreamSeam;
+  const upstreamAdopted = upstreamSeam
+    ? resolveUpstreamAdoptedTakeForShot(workspace, shot, false)
+    : null;
 
   const payload = {
     aspectRatio: workspace.project.aspectRatio,
@@ -140,6 +156,8 @@ export function computePerformanceSheetDependencyDigest(
     alignedScriptStatus: aligned.status,
     rawParagraphAtSpan,
     onScreenAssets,
+    locationZoneId: scene?.locationZoneId ?? null,
+    locationZoneLabel: scene?.locationZoneLabel ?? "",
     location: locAsset
       ? {
           id: locAsset.id,
@@ -153,6 +171,17 @@ export function computePerformanceSheetDependencyDigest(
     endFramePath: shot.endFrameMediaPath ?? "",
     refVideoPath: shot.referenceVideoPath ?? "",
     nativeAudioEnabled: shot.nativeAudioEnabled ?? true,
+    ...(upstreamSeam && upstreamAdopted
+      ? {
+          upstreamAdopted: {
+            shotId: upstreamAdopted.shotId,
+            takeId: upstreamAdopted.takeId,
+            trimInSec: upstreamAdopted.trimInSec,
+            trimOutSec: upstreamAdopted.trimOutSec,
+            seamStatus: upstreamAdopted.seamStatus,
+          },
+        }
+      : {}),
   };
   return `ps1_${stableHash(JSON.stringify(payload))}`;
 }
@@ -164,7 +193,8 @@ export type PerformanceSheetReviewState = {
 
 /**
  * Truthfully derives whether a shot's saved performance sheet is up-to-date (`ready`)
- * or stale (`needs_review`) after duration, script, cast, lighting, or reference media changed.
+ * or stale (`needs_review`) after duration, script, cast, lighting, reference media,
+ * or upstream adopted take changed.
  */
 export function evaluatePerformanceSheetState(
   workspace: ProjectWorkspace,
@@ -187,14 +217,21 @@ export function formatPlainFlowPrompt(workspace: ProjectWorkspace, shot: Shot): 
     .filter((a) => a.lockedRef && shot.characterAssetIds.includes(a.id))
     .map((a) => `${a.name}：${a.description || "保持设定一致"}`)
     .join("；");
+  const locAsset = resolveShotSceneAsset(workspace, shot);
   const lighting = resolveSceneLightingNotes(workspace, shot);
+  const prevShot = findPreviousEpisodeShot(workspace, shot);
+  const continuityDirectives = compileConcreteContinuityDirectives(workspace, shot, prevShot);
   const positiveGuard = buildPositiveAntiDriftLine(workspace, shot);
   const audioContract = buildAudioMouthContract(workspace, shot, shot.nativeAudioEnabled ?? true);
   return [
     workspace.project.aspectRatio === "9:16" ? "竖屏 9:16" : "横屏 16:9",
     workspace.project.stylePreset ? `画风：${workspace.project.stylePreset}` : "",
     lockedRefs ? `参考设定：${lockedRefs}` : "",
+    locAsset?.lockedRef
+      ? `场景空间：${locAsset.name}${locAsset.description.trim() ? `（${locAsset.description.trim()}）` : ""}`
+      : "",
     lighting ? `场次光影基调：${lighting}` : "",
+    continuityDirectives.length > 0 ? `连戏约束：${continuityDirectives.join("；")}` : "",
     `${shot.scale}，${shot.cameraMove}，${shot.durationSec}秒`,
     shot.visualPrompt.trim() || shot.title,
     positiveGuard ? `镜头守恒：${positiveGuard}` : "",
@@ -209,10 +246,9 @@ export function compilePerformanceSheetPrompt(
   shot: Shot,
   sheet: ShotPerformanceSheet,
 ): string {
-  const scene = workspace.scenes.find((s) => s.id === shot.sceneId);
-  const locAsset = scene?.locationAssetId
-    ? workspace.assets.find((a) => a.id === scene.locationAssetId)
-    : null;
+  const locAsset = resolveShotSceneAsset(workspace, shot);
+  const prevShot = findPreviousEpisodeShot(workspace, shot);
+  const continuityDirectives = compileConcreteContinuityDirectives(workspace, shot, prevShot);
   const visibleChars = shot.characterAssetIds
     .map((id) => workspace.assets.find((a) => a.id === id))
     .filter((a): a is NonNullable<typeof a> => Boolean(a))
@@ -241,6 +277,9 @@ export function compilePerformanceSheetPrompt(
   }
   if (lighting) {
     lines.push(`场次光影与光学基调：${lighting}（全镜光源方向与色温保持连续）。`);
+  }
+  if (continuityDirectives.length > 0) {
+    lines.push(`连戏约束：${continuityDirectives.join("；")}。`);
   }
   if (sheet.intent.trim()) lines.push(`表演意图：${sheet.intent.trim()}`);
   if (sheet.openingState.trim()) lines.push(`开场状态：${sheet.openingState.trim()}`);

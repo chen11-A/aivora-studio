@@ -135,17 +135,33 @@ export function readWorkspaceFromDb(
 
   const scenes: Scene[] = db
     .all<Record<string, unknown>>(`SELECT * FROM scenes ORDER BY order_index ASC`)
-    .map((r) => ({
-      id: String(r.id),
-      episodeId: String(r.episode_id),
-      orderIndex: Number(r.order_index),
-      title: String(r.title),
-      locationAssetId: r.location_asset_id ? String(r.location_asset_id) : null,
-      summary: String(r.summary ?? ""),
-      paragraphStart: Number(r.paragraph_start ?? 0),
-      paragraphEnd: Number(r.paragraph_end ?? 0),
-      sourceAnchor: r.source_anchor ? String(r.source_anchor) : null,
-    }));
+    .map((r) => {
+      let sceneReferenceAssetIds: string[] | undefined;
+      if (r.scene_ref_asset_ids_json) {
+        try {
+          const parsed = JSON.parse(String(r.scene_ref_asset_ids_json)) as unknown;
+          if (Array.isArray(parsed)) {
+            sceneReferenceAssetIds = parsed.filter((v): v is string => typeof v === "string" && v.length > 0);
+          }
+        } catch {
+          sceneReferenceAssetIds = undefined;
+        }
+      }
+      return {
+        id: String(r.id),
+        episodeId: String(r.episode_id),
+        orderIndex: Number(r.order_index),
+        title: String(r.title),
+        locationAssetId: r.location_asset_id ? String(r.location_asset_id) : null,
+        locationZoneId: r.location_zone_id ? String(r.location_zone_id) : null,
+        locationZoneLabel: r.location_zone_label ? String(r.location_zone_label) : undefined,
+        ...(sceneReferenceAssetIds ? { sceneReferenceAssetIds } : {}),
+        summary: String(r.summary ?? ""),
+        paragraphStart: Number(r.paragraph_start ?? 0),
+        paragraphEnd: Number(r.paragraph_end ?? 0),
+        sourceAnchor: r.source_anchor ? String(r.source_anchor) : null,
+      };
+    });
 
   const shots: Shot[] = db
     .all<Record<string, unknown>>(`SELECT * FROM shots ORDER BY order_index ASC`)

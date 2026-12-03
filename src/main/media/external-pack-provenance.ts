@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { resolveConfirmedFirstFrameTake, resolveShotTrimWindow } from "../../shared/media-selection";
 import { formatFlowPromptForShot } from "../../shared/performance-sheet";
+import { resolveShotSceneAsset } from "../../shared/prompt-compiler";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import { resolveConfinedMediaPath } from "./media-protocol";
 
@@ -97,10 +98,11 @@ function resolveFirstFrameSha(
 
 function collectReferenceAssetShas(shot: Shot, workspace?: ProjectWorkspace): string[] {
   if (!workspace) return [...shot.characterAssetIds].sort();
-  const scene = workspace.scenes.find((s) => s.id === shot.sceneId);
+  const locAsset = resolveShotSceneAsset(workspace, shot);
   const ids = [
     ...shot.characterAssetIds,
-    ...(scene?.locationAssetId ? [scene.locationAssetId] : []),
+    ...(locAsset ? [locAsset.id] : []),
+    ...(shot.propAssetIds ?? []),
   ];
   const uniqueIds = Array.from(new Set(ids)).sort();
   return uniqueIds.map((id) => {

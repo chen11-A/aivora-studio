@@ -90,6 +90,10 @@ export type SeatPlacement = z.infer<typeof SeatPlacementSchema>;
 export const SceneProductionSheetSchema = z.object({
   locationName: z.string().default(""),
   locationAssetId: z.string().nullable().default(null),
+  locationZoneId: z.string().trim().max(80).nullable().optional(),
+  locationZoneLabel: z.string().trim().max(80).optional(),
+  sceneReferenceAssetIds: z.array(z.string()).optional(),
+  excludedZoneLabels: z.array(z.string()).optional(),
   architecturalRegister: z.string().default(""),
   timeOfDay: z.string().default(""),
   lightingKey: z.string().default(""),

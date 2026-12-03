@@ -3,7 +3,7 @@ import {
   computePerformanceSheetDependencyDigest,
   extractAlignedShotScriptText,
 } from "../../shared/performance-sheet";
-import { resolveSceneLightingNotes } from "../../shared/prompt-compiler";
+import { resolveSceneLightingNotes, resolveShotSceneAsset } from "../../shared/prompt-compiler";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import {
   PERFORMANCE_PROFILE_META,
@@ -31,9 +31,7 @@ export function buildPerformanceSheetUserPrompt(
 ): string {
   const profile = requestedProfile ?? recommendPerformanceProfile(shot);
   const scene = workspace.scenes.find((s) => s.id === shot.sceneId);
-  const locAsset = scene?.locationAssetId
-    ? workspace.assets.find((a) => a.id === scene.locationAssetId)
-    : null;
+  const locAsset = resolveShotSceneAsset(workspace, shot);
   const lightingNotes = resolveSceneLightingNotes(workspace, shot);
   const visibleChars = shot.characterAssetIds
     .map((id) => workspace.assets.find((a) => a.id === id))
@@ -111,10 +109,7 @@ export function buildOfflinePerformanceSheet(
   const alignedScript = extractAlignedShotScriptText(workspace, shot);
   const combined = `${alignedScript} ${shot.visualPrompt}`.trim() || shot.title;
   const dur = Math.max(1, Number(shot.durationSec || 4));
-  const scene = workspace.scenes.find((s) => s.id === shot.sceneId);
-  const locAsset = scene?.locationAssetId
-    ? workspace.assets.find((a) => a.id === scene.locationAssetId)
-    : null;
+  const locAsset = resolveShotSceneAsset(workspace, shot);
   const visibleNames = shot.characterAssetIds
     .map((id) => workspace.assets.find((a) => a.id === id)?.name)
     .filter((n): n is string => Boolean(n));
