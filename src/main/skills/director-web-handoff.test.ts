@@ -9,11 +9,33 @@ import { GlobalConfigStore } from "../storage/global-store";
 import { ProjectStore } from "../storage/project-store";
 import { DirectorService } from "./director-service";
 
-let folder = "";
-afterEach(() => { if (folder) rmSync(folder, { recursive: true, force: true }); });
+const tempDirs: string[] = [];
+const openProjects: ProjectStore[] = [];
+const openConfigs: GlobalConfigStore[] = [];
+
+afterEach(() => {
+  while (openProjects.length > 0) {
+    try {
+      openProjects.pop()!.closeAll();
+    } catch {
+      // ignore double close
+    }
+  }
+  while (openConfigs.length > 0) {
+    try {
+      openConfigs.pop()!.close();
+    } catch {
+      // ignore double close
+    }
+  }
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
 
 function setup() {
-  folder = mkdtempSync(path.join(tmpdir(), "aivora-gemini-web-"));
+  const folder = mkdtempSync(path.join(tmpdir(), "aivora-gemini-web-"));
+  tempDirs.push(folder);
   const projects = new ProjectStore(path.join(folder, "projects"));
   const config = new GlobalConfigStore(path.join(folder, "app"), createSecretVault({
     isEncryptionAvailable: () => false,
@@ -21,6 +43,8 @@ function setup() {
     encryptString: () => { throw new Error("unexpected vault call"); },
     decryptString: () => { throw new Error("unexpected vault call"); },
   }));
+  openProjects.push(projects);
+  openConfigs.push(config);
   const fetcher = vi.fn<typeof fetch>().mockRejectedValue(new Error("unexpected network call"));
   const service = new DirectorService(projects, config, new OAuthManager(config, async () => {}), fetcher);
   const workspace = projects.openDemoProject();
@@ -36,6 +60,7 @@ function setup() {
     providerSummary: "fake execution receipt",
     scenes: [{ title: "雨夜码头", existingSceneId: "untrusted-scene", shots: [{
       title: "渡口远景", existingShotId: "untrusted-shot", scale: "远景", durationSec: 6, visualPrompt: "露天码头，雨从木板边缘落下",
+      continuityIn: { locationZoneLabel: "露天码头", sceneAssetId: "untrusted-scene-asset", excludedZoneLabels: ["雨棚"] },
     }] }],
   });
   return { projects, service, ids, workspace, prepare, receive, snapshot, result, fetcher };
@@ -46,7 +71,8 @@ it("previews a pasted external result without API access, auto-adopting or trust
   const { webHandoff: handoff } = await s.prepare();
   expect(handoff?.prompt).toContain(s.workspace.episodes[0]!.scriptText.trim());
   expect(handoff?.prompt).toContain(handoff?.ticket);
-  const imported = await s.receive(handoff!.ticket, "```json\n" + s.result(handoff!.ticket) + "\n```");
+  const wrappedReply = "好的，以下是按要求整理的拆镜 JSON：\n```json\n" + s.result(handoff!.ticket) + "\n```\n如需微调可继续告诉我。";
+  const imported = await s.receive(handoff!.ticket, wrappedReply);
   expect(imported.ok).toBe(true);
   expect(imported.proposal).toMatchObject({
     providerSummary: WEB_DIRECTOR_SOURCE,
@@ -55,6 +81,8 @@ it("previews a pasted external result without API access, auto-adopting or trust
   });
   expect(imported.proposal?.targetScriptSha256).not.toBe("untrusted");
   expect(imported.proposal?.reviewReport).toBeDefined();
+  expect(imported.proposal?.scenes[0]?.shots[0]?.continuityIn?.locationZoneLabel).toBe("露天码头");
+  expect(imported.proposal?.scenes[0]?.shots[0]?.continuityIn?.sceneAssetId).toBeUndefined();
   expect(JSON.stringify(imported.proposal)).not.toContain("untrusted");
   expect(s.snapshot().shots).toEqual(s.workspace.shots);
   expect(s.fetcher).not.toHaveBeenCalled();

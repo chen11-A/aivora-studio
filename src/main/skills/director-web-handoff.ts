@@ -76,7 +76,13 @@ export class DirectorWebHandoff {
     }
     try {
       const trimmed = request.reply.trim();
-      const raw = trimmed.match(/^```(?:json)?\s*([\s\S]+?)\s*```$/i)?.[1] ?? trimmed;
+      const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1] ?? trimmed;
+      const start = fenced.indexOf("{");
+      const end = fenced.lastIndexOf("}");
+      if (start < 0 || end <= start) {
+        return fail("Gemini 回复格式不完整，请复制完整 JSON，不要只复制解释文字。");
+      }
+      const raw = fenced.slice(start, end + 1);
       const payload = JSON.parse(raw) as { handoffId?: unknown } | null;
       if (payload?.handoffId !== pending.ticket) {
         return fail("回复编号不匹配，请粘贴这一次拆镜的 Gemini 回复。");
@@ -96,6 +102,12 @@ export class DirectorWebHandoff {
             existingShotId: undefined,
             sourceAnchor: undefined,
             speakerAssetId: undefined,
+            continuityIn: shot.continuityIn
+              ? { ...shot.continuityIn, sceneAssetId: undefined }
+              : undefined,
+            continuityOut: shot.continuityOut
+              ? { ...shot.continuityOut, sceneAssetId: undefined }
+              : undefined,
             sourceSpan: alignShotSourceSpan({ ...shot, sourceSpan: null }, paragraphs, 0, paragraphs.length - 1),
           })),
         })),
