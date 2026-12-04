@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { resolveUpstreamAdoptedTakeForShot } from "../../shared/continuity-validator";
 import { resolveConfirmedFirstFrameTake, resolveShotSpeechVoiceId } from "../../shared/media-selection";
 import { evaluatePerformanceSheetState } from "../../shared/performance-sheet";
@@ -26,6 +26,7 @@ import {
 import { checkModelPolicy } from "../providers/model-registry";
 import { buildAssetPortraitPrompt, injectLockedReferences } from "../providers/ref-image-injector";
 import { clampSeedanceDurationSec } from "../providers/seedance-adapter";
+import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { hasPendingJobForInputInDb, type LockedProviderSnapshot } from "./job-persistence";
@@ -39,7 +40,7 @@ function hashConfinedFile(projectDir: string, mediaPath: string | null | undefin
   if (!mediaPath) return null;
   const abs = resolveConfinedMediaPath(projectDir, mediaPath);
   if (!abs || !existsSync(abs)) return null;
-  return createHash("sha256").update(readFileSync(abs)).digest("hex");
+  return sha256FileSyncChunked(abs);
 }
 
 export function buildGenerationPlan(params: {

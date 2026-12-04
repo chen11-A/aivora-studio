@@ -1,6 +1,10 @@
 import type { AspectRatio } from "../../shared/types/domain";
 import type { ProviderTestResult } from "../../shared/types/jobs";
-import { AmbiguousRemoteError, downloadVerifiedKlingMp4 } from "./kling-adapter";
+import {
+  AmbiguousRemoteError,
+  downloadVerifiedRemoteMp4,
+  pollAsyncVideoTask,
+} from "./video-task-runtime";
 
 export type SeedanceQueryResult = {
   taskId: string;
@@ -285,39 +289,32 @@ export async function pollAndDownloadSeedanceVideo(
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ mediaPath: string; mediaSha256: string }> {
-  const interval = input.pollIntervalMs ?? 5000;
-  const maxRounds = input.maxPollRounds ?? 120;
-
-  for (let round = 1; round <= maxRounds; round += 1) {
-    const status = await querySeedanceVideoTask(
-      { baseUrl: input.baseUrl, apiKey: input.apiKey, taskId: input.taskId },
-      fetcher,
-    );
-    if (status.status === "succeeded" && status.videoUrl) {
-      input.onProgress?.(92);
-      try {
-        // Immediately download & verify with ffprobe before Volcengine's 24h signed URL expires
-        return await downloadVerifiedKlingMp4(
-          { videoUrl: status.videoUrl, projectDir: input.projectDir },
-          fetcher,
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        throw new AmbiguousRemoteError(
-          `即梦视频已生成，但拉回本地失败（${msg}），任务号已保留，请点击「查单找回」重新下载，切勿重发。`,
-          input.taskId,
-        );
+  return pollAsyncVideoTask<string>({
+    taskId: input.taskId,
+    providerLabel: "即梦 Seedance ",
+    pollIntervalMs: input.pollIntervalMs ?? 5000,
+    maxPollRounds: input.maxPollRounds ?? 120,
+    onProgress: input.onProgress,
+    query: async () => {
+      const status = await querySeedanceVideoTask(
+        { baseUrl: input.baseUrl, apiKey: input.apiKey, taskId: input.taskId },
+        fetcher,
+      );
+      if (status.status === "succeeded" && status.videoUrl) {
+        return { state: "succeeded", payload: status.videoUrl };
       }
-    }
-    if (status.status === "failed") {
-      throw new Error(`即梦 Seedance 任务失败：${status.errorMessage || "远端返回失败状态"}`);
-    }
-    input.onProgress?.(Math.min(88, 20 + Math.round((round / maxRounds) * 68)));
-    await new Promise((r) => setTimeout(r, interval));
-  }
-
-  throw new AmbiguousRemoteError(
-    `等待即梦 Seedance 任务（${input.taskId}）超时，任务仍在远端运行，请稍后使用「查单找回」拉回结果，切勿重新提交。`,
-    input.taskId,
-  );
+      if (status.status === "failed") {
+        return {
+          state: "failed",
+          errorMessage: `即梦 Seedance 任务失败：${status.errorMessage || "远端返回失败状态"}`,
+        };
+      }
+      return { state: "pending" };
+    },
+    download: (videoUrl) =>
+      downloadVerifiedRemoteMp4(
+        { url: videoUrl, projectDir: input.projectDir, httpErrorPrefix: "拉回即梦视频失败" },
+        fetcher,
+      ),
+  });
 }

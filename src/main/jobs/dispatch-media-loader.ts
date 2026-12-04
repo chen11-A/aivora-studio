@@ -4,6 +4,7 @@ import path from "node:path";
 import type { LockedGenerationInput } from "../../shared/types/jobs";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
 import { prepareReferenceImageForUpload } from "../providers/ref-image-injector";
+import { sha256FileSyncChunked } from "../storage/cas-file";
 
 const MAX_REF_VIDEO_BYTES = 25 * 1024 * 1024;
 
@@ -19,7 +20,7 @@ export async function loadSingleReferenceImage(
     );
   }
   if (expectedSha256) {
-    const actualSha = createHash("sha256").update(readFileSync(absPath)).digest("hex");
+    const actualSha = sha256FileSyncChunked(absPath);
     if (actualSha !== expectedSha256) {
       throw new Error("已确认的首帧或参考图文件内容已变化，已拦截发送，请重新确认后再生成。");
     }

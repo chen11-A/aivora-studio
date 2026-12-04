@@ -2,14 +2,14 @@
  * Google Gemini Official Async Video Adapter (Interactions API `background: true`).
  * Supports submit -> GET poll -> verified MP4 download via bundled `ffprobe` -> GET-only UNKNOWN recovery.
  */
-import { createHash } from "node:crypto";
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import type { AspectRatio } from "../../shared/types/domain";
-import { probeFfmpegStatus, runMediaBinary } from "../media/ffmpeg-locator";
 import { fetchGeminiApi, fetchGeminiMediaBytes } from "./gemini-http";
-import { AmbiguousRemoteError } from "./kling-adapter";
 import { checkModelPolicy } from "./model-registry";
+import {
+  AmbiguousRemoteError,
+  pollAsyncVideoTask,
+  saveAndVerifyMp4Bytes,
+} from "./video-task-runtime";
 
 type VideoContentBlock = {
   type?: string;
@@ -185,36 +185,13 @@ export async function downloadVerifiedGeminiVideo(
   } else {
     throw new Error("Gemini 响应缺少视频下载地址或数据");
   }
-  if (bytes.length < 1024) throw new Error("Gemini 返回的视频文件为空或损坏");
-
-  const sha = createHash("sha256").update(bytes).digest("hex");
-  const assetsDir = path.join(input.projectDir, "assets");
-  mkdirSync(assetsDir, { recursive: true });
-  const fileName = `${sha.slice(0, 16)}.mp4`;
-  const target = path.join(assetsDir, fileName);
-  writeFileSync(target, bytes);
-
-  const ff = await probeFfmpegStatus();
-  if (ff.available && ff.ffprobePath) {
-    try {
-      const { stdout } = await runMediaBinary(ff.ffprobePath, [
-        "-v", "error", "-show_streams", "-of", "json", target,
-      ]);
-      const parsed = JSON.parse(stdout) as { streams?: Array<{ codec_type?: string }> };
-      if (!parsed.streams?.some((s) => s.codec_type === "video")) {
-        unlinkSync(target);
-        throw new Error("Gemini 拉回的视频缺少有效视频流");
-      }
-    } catch (err) {
-      try {
-        unlinkSync(target);
-      } catch {
-        // ignore cleanup failure
-      }
-      throw err instanceof Error ? err : new Error("Gemini 视频流校验失败");
-    }
-  }
-  return { mediaPath: `assets/${fileName}`, mediaSha256: sha };
+  return saveAndVerifyMp4Bytes({
+    bytes,
+    projectDir: input.projectDir,
+    minBytes: 1024,
+    emptyMessage: "Gemini 返回的视频文件为空或损坏",
+    invalidStreamMessage: "Gemini 拉回的视频缺少有效视频流",
+  });
 }
 
 export async function pollAndDownloadGeminiVideo(
@@ -229,47 +206,35 @@ export async function pollAndDownloadGeminiVideo(
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ mediaPath: string; mediaSha256: string }> {
-  for (let round = 0; round < input.maxPollRounds; round += 1) {
-    if (round > 0) await new Promise((r) => setTimeout(r, input.pollIntervalMs));
-    let statusRes: GeminiVideoQueryResult;
-    try {
-      statusRes = await queryGeminiVideoTask(
+  return pollAsyncVideoTask<{ videoUri: string | null; videoBase64: string | null }>({
+    taskId: input.taskId,
+    providerLabel: "Gemini ",
+    pollIntervalMs: input.pollIntervalMs,
+    maxPollRounds: input.maxPollRounds,
+    onProgress: input.onProgress,
+    query: async () => {
+      const s = await queryGeminiVideoTask(
         { baseUrl: input.baseUrl, apiKey: input.apiKey, taskId: input.taskId },
         fetcher,
       );
-    } catch (err) {
-      throw new AmbiguousRemoteError(
-        `Gemini 视频轮询中断（${err instanceof Error ? err.message : String(err)}），任务号 ${input.taskId} 已保存，请点击「查单找回」，切勿重发。`,
-        input.taskId,
-      );
-    }
-    if (statusRes.status === "failed") {
-      throw new Error(statusRes.errorMessage || "Gemini 视频生成失败");
-    }
-    if (statusRes.status === "succeeded") {
-      input.onProgress?.(92);
-      try {
-        return await downloadVerifiedGeminiVideo(
-          {
-            baseUrl: input.baseUrl,
-            apiKey: input.apiKey,
-            videoUri: statusRes.videoUri,
-            videoBase64: statusRes.videoBase64,
-            projectDir: input.projectDir,
-          },
-          fetcher,
-        );
-      } catch (err) {
-        throw new AmbiguousRemoteError(
-          `Gemini 视频已生成，但下载校验失败（${err instanceof Error ? err.message : String(err)}），任务号 ${input.taskId} 已保存，请点击「查单找回」重新拉取。`,
-          input.taskId,
-        );
+      if (s.status === "failed") {
+        return { state: "failed", errorMessage: s.errorMessage || "Gemini 视频生成失败" };
       }
-    }
-    input.onProgress?.(Math.min(88, 35 + Math.round((round / Math.max(1, input.maxPollRounds)) * 50)));
-  }
-  throw new AmbiguousRemoteError(
-    `Gemini 视频等待超时，任务号 ${input.taskId} 已保存，请稍后在任务抽屉点击「查单找回」，切勿重发。`,
-    input.taskId,
-  );
+      if (s.status === "succeeded") {
+        return { state: "succeeded", payload: { videoUri: s.videoUri, videoBase64: s.videoBase64 } };
+      }
+      return { state: "pending" };
+    },
+    download: (payload) =>
+      downloadVerifiedGeminiVideo(
+        {
+          baseUrl: input.baseUrl,
+          apiKey: input.apiKey,
+          videoUri: payload.videoUri,
+          videoBase64: payload.videoBase64,
+          projectDir: input.projectDir,
+        },
+        fetcher,
+      ),
+  });
 }

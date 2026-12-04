@@ -1,4 +1,4 @@
-import { dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { dialog, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { resolveShotTrimWindow } from "../../shared/media-selection";
@@ -23,22 +23,14 @@ import {
   splitShotAtTimeInDb,
   unsplitShotInDb,
 } from "../storage/shot-timeline-ops";
+import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
 
 export function registerV24CinematicsIpc(deps: {
   projects: ProjectStore;
   getWindow: () => BrowserWindow | null;
   assertAuthorized: (event: IpcMainInvokeEvent) => void;
 }): void {
-  const handle = <Args extends unknown[], Result>(
-    channel: string,
-    fn: (...args: Args) => Promise<Result> | Result,
-  ) => {
-    ipcMain.removeHandler(channel);
-    ipcMain.handle(channel, async (event, ...args) => {
-      deps.assertAuthorized(event);
-      return fn(...(args as Args));
-    });
-  };
+  const handle = createAuthorizedIpcRegistrar(deps.assertAuthorized);
 
   handle(
     V24_IPC_CHANNELS.EPISODE_UPDATE_COLOR_GRADE,

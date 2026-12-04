@@ -1,10 +1,8 @@
-import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import type { AspectRatio } from "../../shared/types/domain";
 import type { FetchModelsResult } from "../../shared/ipc-contract";
 import type { ProviderTestResult } from "../../shared/types/jobs";
 import type { CustomProviderProtocol } from "../../shared/types/provider";
+import { saveContentAddressedBytes } from "../storage/cas-file";
 import { probeComfyWorkerHealth, testComfyWorkerConnectivity } from "./comfy-worker-adapter";
 import {
   fetchGeminiOfficialModels,
@@ -379,13 +377,8 @@ export async function runOpenAiImageGeneration(
   }
 
   const outMime = detectRasterImageMime(bytes);
-  const ext = outMime?.ext ?? ".png";
-  const sha = createHash("sha256").update(bytes).digest("hex");
-  const assetsDir = path.join(input.projectDir, "assets");
-  mkdirSync(assetsDir, { recursive: true });
-  const fileName = `${sha.slice(0, 16)}${ext}`;
-  writeFileSync(path.join(assetsDir, fileName), bytes);
-  return { mediaPath: `assets/${fileName}`, mediaSha256: sha };
+  const saved = saveContentAddressedBytes(input.projectDir, bytes, outMime?.ext ?? ".png");
+  return { mediaPath: saved.mediaPath, mediaSha256: saved.mediaSha256 };
 }
 
 export async function runOpenAiSpeechSynthesis(
@@ -423,10 +416,6 @@ export async function runOpenAiSpeechSynthesis(
   }
   const bytes = Buffer.from(await res.arrayBuffer());
   if (bytes.length < 128) throw new Error("TTS 返回音频为空");
-  const sha = createHash("sha256").update(bytes).digest("hex");
-  const assetsDir = path.join(input.projectDir, "assets");
-  mkdirSync(assetsDir, { recursive: true });
-  const fileName = `${sha.slice(0, 16)}.mp3`;
-  writeFileSync(path.join(assetsDir, fileName), bytes);
-  return { mediaPath: `assets/${fileName}`, mediaSha256: sha };
+  const saved = saveContentAddressedBytes(input.projectDir, bytes, ".mp3");
+  return { mediaPath: saved.mediaPath, mediaSha256: saved.mediaSha256 };
 }

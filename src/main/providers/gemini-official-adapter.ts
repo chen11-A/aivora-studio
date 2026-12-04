@@ -4,13 +4,12 @@
  * and Models API (`GET /v1beta/models`) with `x-goog-api-key` authentication.
  * Protocol & PCM-to-WAV wrapping inspired by Apache-2.0 `google-gemini/gemini-api-cli`.
  */
-import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import type { FetchModelsResult } from "../../shared/ipc-contract";
 import type { AspectRatio } from "../../shared/types/domain";
 import type { ProviderTestResult } from "../../shared/types/jobs";
+import { saveContentAddressedBytes } from "../storage/cas-file";
 import { fetchGeminiApi, fetchGeminiMediaBytes } from "./gemini-http";
+import { checkModelPolicy } from "./model-registry";
 export {
   fetchGeminiApi,
   fetchGeminiMediaBytes,
@@ -168,12 +167,8 @@ function parsePcmMime(mimeType: string): { isPcm: boolean; sampleRate: number; c
 }
 
 function saveProjectAsset(projectDir: string, bytes: Buffer, ext: string): { mediaPath: string; mediaSha256: string } {
-  const sha = createHash("sha256").update(bytes).digest("hex");
-  const assetsDir = path.join(projectDir, "assets");
-  mkdirSync(assetsDir, { recursive: true });
-  const fileName = `${sha.slice(0, 16)}.${ext}`;
-  writeFileSync(path.join(assetsDir, fileName), bytes);
-  return { mediaPath: `assets/${fileName}`, mediaSha256: sha };
+  const saved = saveContentAddressedBytes(projectDir, bytes, ext);
+  return { mediaPath: saved.mediaPath, mediaSha256: saved.mediaSha256 };
 }
 
 async function resolveBlockBytes(
@@ -351,7 +346,6 @@ export async function runGeminiImageGeneration(
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ mediaPath: string; mediaSha256: string }> {
-  const { checkModelPolicy } = await import("./model-registry");
   const policy = checkModelPolicy(input.modelId);
   if (!policy.allowed) throw new Error(policy.reason);
 

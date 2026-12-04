@@ -1,8 +1,4 @@
-import { createHash } from "node:crypto";
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
-import path from "node:path";
-import { probeFfmpegStatus, runMediaBinary } from "../media/ffmpeg-locator";
-import { AmbiguousRemoteError } from "./kling-adapter";
+import { AmbiguousRemoteError, downloadVerifiedRemoteMp4 } from "./video-task-runtime";
 
 /**
  * M04: Official MiniMax H3 Video Adapter capability gate.
@@ -221,34 +217,15 @@ export async function downloadVerifiedMinimaxVideo(
   if (!downloadUrl) throw new Error("MiniMax 文件接口未返回 download_url");
   assertHttpsMinimaxUrl(downloadUrl);
 
-  const dlRes = await fetcher(downloadUrl, { method: "GET", signal: AbortSignal.timeout(120_000) });
-  if (!dlRes.ok) throw new Error(`下载 MiniMax 视频失败 (HTTP ${dlRes.status})`);
-  const bytes = Buffer.from(await dlRes.arrayBuffer());
-  if (bytes.length < 1024) throw new Error("MiniMax 返回的视频文件为空或损坏");
-
-  const sha = createHash("sha256").update(bytes).digest("hex");
-  const assetsDir = path.join(input.projectDir, "assets");
-  mkdirSync(assetsDir, { recursive: true });
-  const fileName = `${sha.slice(0, 16)}.mp4`;
-  const target = path.join(assetsDir, fileName);
-  writeFileSync(target, bytes);
-
-  const ff = await probeFfmpegStatus();
-  if (ff.available && ff.ffprobePath) {
-    try {
-      const { stdout } = await runMediaBinary(ff.ffprobePath, [
-        "-v", "error", "-show_streams", "-of", "json", target,
-      ]);
-      const parsed = JSON.parse(stdout) as { streams?: Array<{ codec_type?: string }> };
-      if (!parsed.streams?.some((s) => s.codec_type === "video")) {
-        unlinkSync(target);
-        throw new Error("MiniMax 拉回的视频缺少有效视频流");
-      }
-    } catch (err) {
-      try { unlinkSync(target); } catch { /* ignore */ }
-      throw err instanceof Error ? err : new Error("MiniMax 视频流校验失败");
-    }
-  }
-
-  return { mediaPath: `assets/${fileName}`, mediaSha256: sha };
+  return downloadVerifiedRemoteMp4(
+    {
+      url: downloadUrl,
+      projectDir: input.projectDir,
+      minBytes: 1024,
+      httpErrorPrefix: "下载 MiniMax 视频失败",
+      emptyMessage: "MiniMax 返回的视频文件为空或损坏",
+      invalidStreamMessage: "MiniMax 拉回的视频缺少有效视频流",
+    },
+    fetcher,
+  );
 }

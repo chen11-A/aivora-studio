@@ -45,36 +45,22 @@ export function createV23PreviewFallback(
       if (idx >= 0) sharedItems.splice(idx, 1);
       return { ok: true, message: "已从共享库移除" };
     },
-    getMcpServerStatus: async () => ({
-      running: false,
-      host: "127.0.0.1",
-      port: null,
-      endpointUrl: null,
-      token: null,
-      allowedTools: [],
-      auditLog: [],
-      message: "浏览器预览模式不启动本地 MCP 服务",
-    }),
-    startMcpServer: async () => ({
-      running: false,
-      host: "127.0.0.1",
-      port: null,
-      endpointUrl: null,
-      token: null,
-      allowedTools: [],
-      auditLog: [],
-      message: "请在桌面客户端中使用受控本地 MCP 服务",
-    }),
-    stopMcpServer: async () => ({
-      running: false,
-      host: "127.0.0.1",
-      port: null,
-      endpointUrl: null,
-      token: null,
-      allowedTools: [],
-      auditLog: [],
-      message: "MCP 服务未运行",
-    }),
+    getMcpServerStatus: async () => mcpIdle("浏览器预览模式不启动本地 MCP 服务"),
+    startMcpServer: async () => mcpIdle("请在桌面客户端中使用受控本地 MCP 服务"),
+    stopMcpServer: async () => mcpIdle("MCP 服务未运行"),
     onWorkspaceExternalChanged: () => () => undefined,
+  };
+}
+
+function mcpIdle(message: string) {
+  return {
+    running: false,
+    host: "127.0.0.1" as const,
+    port: null,
+    endpointUrl: null,
+    token: null,
+    allowedTools: [],
+    auditLog: [],
+    message,
   };
 }

@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync, watch, type FSWatcher } from "node:fs";
+import { existsSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { ExternalDownloadEvent } from "../../shared/types/external-pack";
+import { sha256FileSyncChunked } from "../storage/cas-file";
 
 const VIDEO_EXTS = new Set([".mp4", ".webm", ".mov", ".m4v", ".mkv"]);
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
@@ -144,7 +144,7 @@ export class DownloadFolderWatcher {
       if (this.seenFiles.has(fileName)) return;
       let sha256: string;
       try {
-        sha256 = createHash("sha256").update(readFileSync(fullPath)).digest("hex");
+        sha256 = sha256FileSyncChunked(fullPath);
       } catch {
         return;
       }

@@ -1,9 +1,10 @@
-import { dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
 import { IPC_CHANNELS } from "../../shared/ipc-contract";
 import { importShotAuxiliaryMedia } from "../media/frame-extractor";
 import { renderShotSeamPreview } from "../media/seam-preview";
 import { extractPreviousShotTailFrame } from "../media/tail-frame-handoff";
 import type { ProjectStore } from "../storage/project-store";
+import { createAuthorizedIpcRegistrar, resolveOrPickOpenFile } from "./ipc-helpers";
 import { registerV22WorkbenchIpc } from "./register-v22-ipc";
 import { registerV23FeaturesIpc } from "./register-v23-ipc";
 import { registerV24CinematicsIpc } from "./register-v24-ipc";
@@ -18,16 +19,7 @@ export function registerContinuityIpcHandlers(deps: ContinuityIpcDeps): void {
   registerV22WorkbenchIpc(deps);
   registerV23FeaturesIpc(deps);
   registerV24CinematicsIpc(deps);
-  const handle = <Args extends unknown[], Result>(
-    channel: string,
-    fn: (...args: Args) => Result | Promise<Result>,
-  ) => {
-    ipcMain.removeHandler(channel);
-    ipcMain.handle(channel, (event, ...args) => {
-      deps.assertAuthorized(event);
-      return fn(...(args as Args));
-    });
-  };
+  const handle = createAuthorizedIpcRegistrar(deps.assertAuthorized);
 
   /**
    * Extracts the exact final frame from the previous shot's adopted video take & trim window
@@ -48,24 +40,18 @@ export function registerContinuityIpcHandlers(deps: ContinuityIpcDeps): void {
     IPC_CHANNELS.SHOT_IMPORT_END_FRAME,
     async (input: { projectId: string; shotId: string; sourceFilePath?: string }) => {
       try {
-        let filePath = input.sourceFilePath;
-        if (!filePath) {
-          const win = deps.getWindow();
-          if (!win) return { ok: false, message: "窗口不可用" };
-          const picked = await dialog.showOpenDialog(win, {
-            title: "选择本镜目标尾帧图（首尾帧桥接）",
-            properties: ["openFile"],
-            filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp"] }],
-          });
-          if (picked.canceled || !picked.filePaths[0]) {
-            return { ok: false, message: "已取消选择尾帧图" };
-          }
-          filePath = picked.filePaths[0];
-        }
+        const picked = await resolveOrPickOpenFile({
+          sourceFilePath: input.sourceFilePath,
+          getWindow: deps.getWindow,
+          title: "选择本镜目标尾帧图（首尾帧桥接）",
+          filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp"] }],
+          cancelMessage: "已取消选择尾帧图",
+        });
+        if (!picked.ok) return { ok: false, message: picked.message };
         const ws = deps.projects.openProject(input.projectId);
         const imported = await importShotAuxiliaryMedia({
           projectDir: ws.dirPath,
-          sourceFilePath: filePath,
+          sourceFilePath: picked.filePath,
           kind: "image",
         });
         deps.projects.updateShot({
@@ -93,24 +79,18 @@ export function registerContinuityIpcHandlers(deps: ContinuityIpcDeps): void {
     IPC_CHANNELS.SHOT_IMPORT_REF_VIDEO,
     async (input: { projectId: string; shotId: string; sourceFilePath?: string }) => {
       try {
-        let filePath = input.sourceFilePath;
-        if (!filePath) {
-          const win = deps.getWindow();
-          if (!win) return { ok: false, message: "窗口不可用" };
-          const picked = await dialog.showOpenDialog(win, {
-            title: "选择运镜/特效参考视频（Seedance 多模态参考）",
-            properties: ["openFile"],
-            filters: [{ name: "视频", extensions: ["mp4", "mov", "webm", "m4v", "mkv"] }],
-          });
-          if (picked.canceled || !picked.filePaths[0]) {
-            return { ok: false, message: "已取消选择参考视频" };
-          }
-          filePath = picked.filePaths[0];
-        }
+        const picked = await resolveOrPickOpenFile({
+          sourceFilePath: input.sourceFilePath,
+          getWindow: deps.getWindow,
+          title: "选择运镜/特效参考视频（Seedance 多模态参考）",
+          filters: [{ name: "视频", extensions: ["mp4", "mov", "webm", "m4v", "mkv"] }],
+          cancelMessage: "已取消选择参考视频",
+        });
+        if (!picked.ok) return { ok: false, message: picked.message };
         const ws = deps.projects.openProject(input.projectId);
         const imported = await importShotAuxiliaryMedia({
           projectDir: ws.dirPath,
-          sourceFilePath: filePath,
+          sourceFilePath: picked.filePath,
           kind: "video",
         });
         deps.projects.updateShot({

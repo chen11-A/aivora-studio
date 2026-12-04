@@ -1,8 +1,12 @@
-import { createHash, createHmac } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
+import { createHmac } from "node:crypto";
 import type { AspectRatio } from "../../shared/types/domain";
-import { probeFfmpegStatus, runMediaBinary } from "../media/ffmpeg-locator";
+import {
+  AmbiguousRemoteError,
+  downloadVerifiedRemoteMp4,
+  pollAsyncVideoTask,
+} from "./video-task-runtime";
+
+export { AmbiguousRemoteError } from "./video-task-runtime";
 
 export type KlingVideoMode = "text2video" | "image2video";
 
@@ -17,16 +21,6 @@ export type KlingQueryResult = {
   videoUrl: string | null;
   errorMessage: string | null;
 };
-
-export class AmbiguousRemoteError extends Error {
-  constructor(
-    message: string,
-    readonly remoteTaskId: string | null = null,
-  ) {
-    super(message);
-    this.name = "AmbiguousRemoteError";
-  }
-}
 
 function b64url(input: Buffer | string): string {
   return Buffer.from(input).toString("base64url");
@@ -194,40 +188,16 @@ export async function downloadVerifiedKlingMp4(
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ mediaPath: string; mediaSha256: string }> {
-  const res = await fetcher(input.videoUrl, { signal: AbortSignal.timeout(120_000) });
-  if (!res.ok) {
-    throw new Error(`拉回可灵视频失败 (HTTP ${res.status})`);
-  }
-  const bytes = Buffer.from(await res.arrayBuffer());
-  if (bytes.length < 128) {
-    throw new Error("下载的视频文件过小，疑似损坏");
-  }
-  const sha = createHash("sha256").update(bytes).digest("hex");
-  const assetsDir = path.join(input.projectDir, "assets");
-  mkdirSync(assetsDir, { recursive: true });
-  const fileName = `${sha.slice(0, 16)}.mp4`;
-  const absPath = path.join(assetsDir, fileName);
-  writeFileSync(absPath, bytes);
-
-  if (!input.skipProbe) {
-    const ff = await probeFfmpegStatus();
-    if (ff.available && ff.ffprobePath) {
-      const { stdout } = await runMediaBinary(ff.ffprobePath, [
-        "-v",
-        "error",
-        "-show_streams",
-        "-of",
-        "json",
-        absPath,
-      ]);
-      const parsed = JSON.parse(stdout) as { streams?: Array<{ codec_type?: string }> };
-      if (!parsed.streams?.some((s) => s.codec_type === "video")) {
-        throw new Error("下载的可灵文件经 ffprobe 校验缺少有效视频流");
-      }
-    }
-  }
-
-  return { mediaPath: `assets/${fileName}`, mediaSha256: sha };
+  return downloadVerifiedRemoteMp4(
+    {
+      url: input.videoUrl,
+      projectDir: input.projectDir,
+      httpErrorPrefix: "拉回可灵视频失败",
+      invalidStreamMessage: "下载的可灵文件经 ffprobe 校验缺少有效视频流",
+      skipProbe: input.skipProbe,
+    },
+    fetcher,
+  );
 }
 
 export async function pollAndDownloadKlingVideo(
@@ -244,10 +214,14 @@ export async function pollAndDownloadKlingVideo(
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ mediaPath: string; mediaSha256: string }> {
-  for (let round = 0; round < input.maxPollRounds; round++) {
-    let query: KlingQueryResult;
-    try {
-      query = await queryKlingVideoTask(
+  return pollAsyncVideoTask<string>({
+    taskId: input.taskId,
+    providerLabel: "可灵",
+    pollIntervalMs: input.pollIntervalMs,
+    maxPollRounds: input.maxPollRounds,
+    onProgress: input.onProgress,
+    query: async () => {
+      const q = await queryKlingVideoTask(
         {
           baseUrl: input.baseUrl,
           accessKey: input.accessKey,
@@ -257,36 +231,13 @@ export async function pollAndDownloadKlingVideo(
         },
         fetcher,
       );
-    } catch (err) {
-      throw new AmbiguousRemoteError(
-        `查询可灵任务 ${input.taskId} 时网络异常（${err instanceof Error ? err.message : String(err)}），已保留任务号，请稍后手动查单找回。`,
-        input.taskId,
-      );
-    }
-
-    if (query.status === "succeed" && query.videoUrl) {
-      input.onProgress(90);
-      try {
-        return await downloadVerifiedKlingMp4(
-          { videoUrl: query.videoUrl, projectDir: input.projectDir },
-          fetcher,
-        );
-      } catch (err) {
-        throw new AmbiguousRemoteError(
-          `可灵远端视频已生成成功，但拉回本地失败（${err instanceof Error ? err.message : String(err)}），已保留任务号，请点击「查单找回」重新下载，切勿重新付费生成。`,
-          input.taskId,
-        );
+      if (q.status === "succeed" && q.videoUrl) return { state: "succeeded", payload: q.videoUrl };
+      if (q.status === "failed") {
+        return { state: "failed", errorMessage: `可灵生成失败：${q.errorMessage || "请调整提示词后重试"}` };
       }
-    }
-    if (query.status === "failed") {
-      throw new Error(`可灵生成失败：${query.errorMessage || "请调整提示词后重试"}`);
-    }
-    const pct = Math.min(85, 40 + Math.round(((round + 1) / input.maxPollRounds) * 45));
-    input.onProgress(pct);
-    await new Promise((r) => setTimeout(r, input.pollIntervalMs));
-  }
-  throw new AmbiguousRemoteError(
-    `等待可灵任务 ${input.taskId} 超时，远端可能仍在生成中。已严禁自动重发，请稍后点「查单找回」。`,
-    input.taskId,
-  );
+      return { state: "pending" };
+    },
+    download: (videoUrl) =>
+      downloadVerifiedKlingMp4({ videoUrl, projectDir: input.projectDir }, fetcher),
+  });
 }

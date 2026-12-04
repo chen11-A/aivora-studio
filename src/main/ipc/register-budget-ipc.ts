@@ -1,4 +1,4 @@
-import { ipcMain, type IpcMainInvokeEvent } from "electron";
+import type { IpcMainInvokeEvent } from "electron";
 import { IPC_CHANNELS } from "../../shared/ipc-contract";
 import type {
   BudgetSummaryView,
@@ -15,6 +15,7 @@ import {
 } from "../jobs/budget-ledger";
 import type { GenerationJobQueue } from "../jobs/job-queue";
 import type { ProjectStore } from "../storage/project-store";
+import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
 
 export type BudgetIpcDeps = {
   projects: ProjectStore;
@@ -23,16 +24,7 @@ export type BudgetIpcDeps = {
 };
 
 export function registerBudgetIpcHandlers(deps: BudgetIpcDeps): void {
-  const handle = <Args extends unknown[], Result>(
-    channel: string,
-    fn: (...args: Args) => Result | Promise<Result>,
-  ) => {
-    ipcMain.removeHandler(channel);
-    ipcMain.handle(channel, (event, ...args) => {
-      deps.assertAuthorized(event);
-      return fn(...(args as Args));
-    });
-  };
+  const handle = createAuthorizedIpcRegistrar(deps.assertAuthorized);
 
   handle(IPC_CHANNELS.BUDGET_GET_OVERVIEW, (projectId: string): ProjectBudgetOverview => {
     // Reconcile orphan running jobs first so ledger & job state are consistent before display

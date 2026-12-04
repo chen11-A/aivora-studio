@@ -1,9 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ExportEpisodeResult, ExportMode } from "../../shared/ipc-contract";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import type { ProjectWorkspace } from "../../shared/types/domain";
+import { sha256FileSyncChunked } from "../storage/cas-file";
 import { publishFileExclusively } from "../storage/exclusive-file-staging";
 import type { ProjectStore } from "../storage/project-store";
 import { hasPassedFormalDeliveryRecord } from "./delivery-journal";
@@ -49,7 +50,7 @@ export type MultiEpisodeRunReport = {
 };
 
 function sha256File(filePath: string): string {
-  return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+  return sha256FileSyncChunked(filePath);
 }
 
 function isPassingTechQcReport(qcReport: ExportEpisodeResult["qcReport"]): boolean {

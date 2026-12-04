@@ -1,10 +1,11 @@
-import { createHash } from "node:crypto";
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import type { AspectRatio } from "../../shared/types/domain";
 import type { ProviderTestResult } from "../../shared/types/jobs";
-import { probeFfmpegStatus, runMediaBinary } from "../media/ffmpeg-locator";
-import { AmbiguousRemoteError } from "./kling-adapter";
+import { saveContentAddressedBytes } from "../storage/cas-file";
+import {
+  AmbiguousRemoteError,
+  downloadVerifiedRemoteMp4,
+  pollAsyncVideoTask,
+} from "./video-task-runtime";
 
 export type ComfyWorkerHealth = {
   ok: boolean;
@@ -174,12 +175,8 @@ export async function runComfyWorkerImage(
   }
   if (bytes.length < 64) throw new Error("ComfyUI 返回的图片数据为空");
 
-  const sha = createHash("sha256").update(bytes).digest("hex");
-  const assetsDir = path.join(input.projectDir, "assets");
-  mkdirSync(assetsDir, { recursive: true });
-  const fileName = `${sha.slice(0, 16)}.png`;
-  writeFileSync(path.join(assetsDir, fileName), bytes);
-  return { mediaPath: `assets/${fileName}`, mediaSha256: sha };
+  const saved = saveContentAddressedBytes(input.projectDir, bytes, ".png");
+  return { mediaPath: saved.mediaPath, mediaSha256: saved.mediaSha256 };
 }
 
 export async function submitComfyWorkerVideo(
@@ -283,45 +280,18 @@ export async function downloadVerifiedComfyVideo(
   input: { downloadUrl: string; apiKey: string; projectDir: string },
   fetcher: typeof fetch = fetch,
 ): Promise<{ mediaPath: string; mediaSha256: string }> {
-  const res = await fetcher(input.downloadUrl, {
-    method: "GET",
-    headers: authHeaders(input.apiKey),
-    signal: AbortSignal.timeout(120_000),
-  });
-  if (!res.ok) {
-    throw new Error(`下载 ComfyUI 生成视频失败 (HTTP ${res.status})`);
-  }
-  const bytes = Buffer.from(await res.arrayBuffer());
-  if (bytes.length < 1024) throw new Error("下载到的视频文件过小或为空");
-
-  const sha = createHash("sha256").update(bytes).digest("hex");
-  const assetsDir = path.join(input.projectDir, "assets");
-  mkdirSync(assetsDir, { recursive: true });
-  const fileName = `${sha.slice(0, 16)}.mp4`;
-  const target = path.join(assetsDir, fileName);
-  writeFileSync(target, bytes);
-
-  const ff = await probeFfmpegStatus();
-  if (ff.available && ff.ffprobePath) {
-    try {
-      const { stdout } = await runMediaBinary(ff.ffprobePath, [
-        "-v", "error", "-show_streams", "-of", "json", target,
-      ]);
-      const parsed = JSON.parse(stdout) as { streams?: Array<{ codec_type?: string }> };
-      if (!parsed.streams?.some((s) => s.codec_type === "video")) {
-        unlinkSync(target);
-        throw new Error("ComfyUI 下载的视频文件不含有效视频流");
-      }
-    } catch (err) {
-      try {
-        unlinkSync(target);
-      } catch {
-        // ignore cleanup errors
-      }
-      throw err instanceof Error ? err : new Error("ComfyUI 视频流校验失败");
-    }
-  }
-  return { mediaPath: `assets/${fileName}`, mediaSha256: sha };
+  return downloadVerifiedRemoteMp4(
+    {
+      url: input.downloadUrl,
+      projectDir: input.projectDir,
+      headers: authHeaders(input.apiKey),
+      minBytes: 1024,
+      httpErrorPrefix: "下载 ComfyUI 生成视频失败",
+      emptyMessage: "下载到的视频文件过小或为空",
+      invalidStreamMessage: "ComfyUI 下载的视频文件不含有效视频流",
+    },
+    fetcher,
+  );
 }
 
 export async function pollAndDownloadComfyWorkerVideo(
@@ -336,38 +306,32 @@ export async function pollAndDownloadComfyWorkerVideo(
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ mediaPath: string; mediaSha256: string }> {
-  const interval = input.pollIntervalMs ?? 5000;
-  const maxRounds = input.maxPollRounds ?? 180;
-
-  for (let round = 1; round <= maxRounds; round += 1) {
-    const status = await queryComfyWorkerVideo(
-      { baseUrl: input.baseUrl, apiKey: input.apiKey, taskId: input.taskId },
-      fetcher,
-    );
-    if (status.status === "succeeded" && status.downloadUrl) {
-      input.onProgress?.(94);
-      try {
-        return await downloadVerifiedComfyVideo(
-          { downloadUrl: status.downloadUrl, apiKey: input.apiKey, projectDir: input.projectDir },
-          fetcher,
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        throw new AmbiguousRemoteError(
-          `ComfyUI 视频已生成，但拉回本地失败（${msg}），任务号已保留，请点击「查单找回」重试下载。`,
-          input.taskId,
-        );
+  return pollAsyncVideoTask<string>({
+    taskId: input.taskId,
+    providerLabel: "ComfyUI 视频",
+    pollIntervalMs: input.pollIntervalMs ?? 5000,
+    maxPollRounds: input.maxPollRounds ?? 180,
+    onProgress: input.onProgress,
+    query: async () => {
+      const status = await queryComfyWorkerVideo(
+        { baseUrl: input.baseUrl, apiKey: input.apiKey, taskId: input.taskId },
+        fetcher,
+      );
+      if (status.status === "succeeded" && status.downloadUrl) {
+        return { state: "succeeded", payload: status.downloadUrl };
       }
-    }
-    if (status.status === "failed") {
-      throw new Error(`ComfyUI 视频生成失败：${status.errorMessage || "远端返回失败状态"}`);
-    }
-    input.onProgress?.(Math.min(90, Math.max(20, status.progress)));
-    await new Promise((r) => setTimeout(r, interval));
-  }
-
-  throw new AmbiguousRemoteError(
-    `等待 ComfyUI 视频任务（${input.taskId}）超时，请检查 Colab/本机运行日志并稍后点击「查单找回」。`,
-    input.taskId,
-  );
+      if (status.status === "failed") {
+        return {
+          state: "failed",
+          errorMessage: `ComfyUI 视频生成失败：${status.errorMessage || "远端返回失败状态"}`,
+        };
+      }
+      return { state: "pending", progressPct: Math.min(90, Math.max(20, status.progress)) };
+    },
+    download: (downloadUrl) =>
+      downloadVerifiedComfyVideo(
+        { downloadUrl, apiKey: input.apiKey, projectDir: input.projectDir },
+        fetcher,
+      ),
+  });
 }

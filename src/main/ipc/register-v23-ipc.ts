@@ -1,9 +1,10 @@
-import { app, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { app, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { AmbiencePresetSchema } from "../../shared/types/domain";
 import { V23_IPC_CHANNELS } from "../../shared/types/v23-features";
 import { LocalMcpServer } from "../mcp/local-mcp-server";
 import type { ProjectStore } from "../storage/project-store";
 import { SharedAssetLibrary } from "../storage/shared-asset-library";
+import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
 
 export function registerV23FeaturesIpc(deps: {
   projects: ProjectStore;
@@ -22,16 +23,7 @@ export function registerV23FeaturesIpc(deps: {
     void mcpServer.stop();
   });
 
-  const handle = <Args extends unknown[], Result>(
-    channel: string,
-    fn: (...args: Args) => Promise<Result> | Result,
-  ) => {
-    ipcMain.removeHandler(channel);
-    ipcMain.handle(channel, async (event, ...args) => {
-      deps.assertAuthorized(event);
-      return fn(...(args as Args));
-    });
-  };
+  const handle = createAuthorizedIpcRegistrar(deps.assertAuthorized);
 
   handle(
     V23_IPC_CHANNELS.EPISODE_UPDATE_SOUNDSCAPE,

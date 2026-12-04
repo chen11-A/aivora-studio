@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { IPC_EVENT_SPEC, IPC_INVOKE_SPEC } from "../../shared/ipc-bridge-spec";
 import type {
   Asset,
   Episode,
   ProjectWorkspace,
   Shot,
 } from "../../shared/types/domain";
+import { createBrowserPreviewApi } from "../lib/browser-preview-api";
 import { createPersistenceQueue } from "../lib/persistence-queue";
 import {
   createEntitySyncController,
@@ -224,5 +226,17 @@ describe("Phase 1 Renderer Persistence Queue & Entity Sync (BUG-A + BUG-C)", () 
     expect(synced.trimOutSec).toBe(0);
     expect(synced.speakerStatus).toBe("confirmed");
     expect(state.saveState).toBe("saved");
+  });
+
+  it("Phase 2 Browser-Preview Parity: createBrowserPreviewApi implements 100% of IPC_INVOKE_SPEC and IPC_EVENT_SPEC methods", async () => {
+    const previewApi = createBrowserPreviewApi();
+    for (const method of Object.keys(IPC_INVOKE_SPEC) as Array<keyof typeof IPC_INVOKE_SPEC>) {
+      expect(typeof previewApi[method]).toBe("function");
+    }
+    for (const method of Object.keys(IPC_EVENT_SPEC) as Array<keyof typeof IPC_EVENT_SPEC>) {
+      expect(typeof previewApi[method]).toBe("function");
+    }
+    const demo = await previewApi.openDemoProject();
+    expect(demo.shots.length).toBeGreaterThanOrEqual(3);
   });
 });

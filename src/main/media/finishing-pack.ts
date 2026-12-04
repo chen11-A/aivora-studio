@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ProjectWorkspace } from "../../shared/types/domain";
+import { sha256FileSyncChunked } from "../storage/cas-file";
 import { renderSeamSfxBusWav, renderSegmentedBgmBusWav } from "./bgm-sfx-composer";
 import { buildFinalizedEpisodeTimelinePlan } from "./episode-timeline-plan";
 import { BASE_FFMPEG, probeMedia, renderShotSegment, VIDEO_ENC } from "./export-segment";
@@ -40,7 +40,7 @@ export type FinishingPackResult = {
 };
 
 function sha256File(filePath: string): string {
-  return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+  return sha256FileSyncChunked(filePath);
 }
 
 function secondsToSmpte(sec: number, fpsNum: number): string {

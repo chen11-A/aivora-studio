@@ -1,4 +1,4 @@
-import { dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -19,6 +19,7 @@ import {
 } from "../providers/creative-presets";
 import { SkillMdRegistry } from "../skills/skill-md-registry";
 import type { ProjectStore } from "../storage/project-store";
+import { createAuthorizedIpcRegistrar, resolveOrPickOpenFile } from "./ipc-helpers";
 
 const DEFAULT_ACTIVE_SKILLS: ActiveProjectSkills = {
   screenplaySkillId: "screenplay-default",
@@ -59,16 +60,7 @@ export function registerV22WorkbenchIpc(deps: {
   getWindow: () => BrowserWindow | null;
   assertAuthorized: (event: IpcMainInvokeEvent) => void;
 }): void {
-  const handle = <Args extends unknown[], Result>(
-    channel: string,
-    fn: (...args: Args) => Result | Promise<Result>,
-  ) => {
-    ipcMain.removeHandler(channel);
-    ipcMain.handle(channel, (event, ...args) => {
-      deps.assertAuthorized(event);
-      return fn(...(args as Args));
-    });
-  };
+  const handle = createAuthorizedIpcRegistrar(deps.assertAuthorized);
 
   handle(
     V22_IPC_CHANNELS.CREATIVE_TURNAROUND_PROMPT,
@@ -181,20 +173,15 @@ export function registerV22WorkbenchIpc(deps: {
     }) => {
       let tmpDir: string | null = null;
       try {
-        let gridPath = input.sourceFilePath?.trim() || "";
-        if (!gridPath) {
-          const win = deps.getWindow();
-          if (!win) return { ok: false, message: "窗口不可用" };
-          const chosen = await dialog.showOpenDialog(win, {
-            title: `选择 ${input.layout} 宫格原图（自动切分并分配首帧）`,
-            properties: ["openFile"],
-            filters: [{ name: "宫格图片", extensions: ["png", "jpg", "jpeg", "webp"] }],
-          });
-          if (chosen.canceled || !chosen.filePaths[0]) {
-            return { ok: false, message: "已取消选择宫格原图" };
-          }
-          gridPath = chosen.filePaths[0];
-        }
+        const picked = await resolveOrPickOpenFile({
+          sourceFilePath: input.sourceFilePath,
+          getWindow: deps.getWindow,
+          title: `选择 ${input.layout} 宫格原图（自动切分并分配首帧）`,
+          filters: [{ name: "宫格图片", extensions: ["png", "jpg", "jpeg", "webp"] }],
+          cancelMessage: "已取消选择宫格原图",
+        });
+        if (!picked.ok) return { ok: false, message: picked.message };
+        const gridPath = picked.filePath;
 
         const ws = deps.projects.openProject(input.projectId);
         const epShots = ws.shots

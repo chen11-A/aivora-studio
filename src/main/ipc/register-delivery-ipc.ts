@@ -1,4 +1,4 @@
-import { ipcMain, type IpcMainInvokeEvent } from "electron";
+import type { IpcMainInvokeEvent } from "electron";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { IPC_CHANNELS } from "../../shared/ipc-contract";
@@ -15,6 +15,7 @@ import {
   runOrResumeMultiEpisodeExport,
 } from "../media/multi-episode-exporter";
 import type { ProjectStore } from "../storage/project-store";
+import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
 
 export type DeliveryIpcDeps = {
   projects: ProjectStore;
@@ -41,16 +42,7 @@ function resolveConfinedExportsDir(projectDir: string, requestedDir?: string): s
 }
 
 export function registerDeliveryIpcHandlers(deps: DeliveryIpcDeps): void {
-  const handle = <Args extends unknown[], Result>(
-    channel: string,
-    fn: (...args: Args) => Result | Promise<Result>,
-  ) => {
-    ipcMain.removeHandler(channel);
-    ipcMain.handle(channel, (event, ...args) => {
-      deps.assertAuthorized(event);
-      return fn(...(args as Args));
-    });
-  };
+  const handle = createAuthorizedIpcRegistrar(deps.assertAuthorized);
 
   handle(IPC_CHANNELS.DELIVERY_LOAD_QUEUE, (projectId: string) =>
     loadMultiEpisodeQueue(deps.projects, projectId),

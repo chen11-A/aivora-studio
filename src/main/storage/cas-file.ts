@@ -9,6 +9,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import path from "node:path";
 
@@ -99,4 +100,47 @@ export function stageContentAddressedAsset(input: {
     baseName: path.basename(abs, ext),
     reusedExisting,
   };
+}
+
+/**
+ * Atomically persists an in-memory media buffer to `<projectDir>/assets/<prefix><sha16>.<ext>`
+ * using content-addressed deduplication (skips disk write when an identical non-empty file already exists).
+ */
+export function saveContentAddressedBytes(
+  projectDir: string,
+  bytes: Buffer,
+  ext: string,
+  prefix = "",
+): { mediaPath: string; mediaSha256: string; absPath: string; reusedExisting: boolean } {
+  const cleanExt = ext.startsWith(".") ? ext.toLowerCase() : `.${ext.toLowerCase()}`;
+  const sha = createHash("sha256").update(bytes).digest("hex");
+  const fileName = `${prefix}${sha.slice(0, 16)}${cleanExt}`;
+  const assetsDir = path.join(projectDir, "assets");
+  mkdirSync(assetsDir, { recursive: true });
+  const target = path.join(assetsDir, fileName);
+
+  if (existsSync(target)) {
+    try {
+      if (statSync(target).size > 0) {
+        return { mediaPath: `assets/${fileName}`, mediaSha256: sha, absPath: target, reusedExisting: true };
+      }
+    } catch {
+      // Fall through to atomic write
+    }
+  }
+
+  const tmpTarget = path.join(assetsDir, `.cas_${randomUUID().slice(0, 8)}_${fileName}`);
+  try {
+    writeFileSync(tmpTarget, bytes);
+    renameSync(tmpTarget, target);
+  } catch (err) {
+    try {
+      if (existsSync(tmpTarget)) rmSync(tmpTarget, { force: true });
+    } catch {
+      // Ignore temp cleanup error
+    }
+    if (!existsSync(target)) throw err;
+  }
+
+  return { mediaPath: `assets/${fileName}`, mediaSha256: sha, absPath: target, reusedExisting: false };
 }

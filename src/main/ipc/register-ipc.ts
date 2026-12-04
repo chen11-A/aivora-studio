@@ -1,4 +1,4 @@
-import { dialog, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { dialog, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { IPC_CHANNELS, type ExportMode, type ExportProgressEvent } from "../../shared/ipc-contract";
@@ -31,6 +31,7 @@ import { testProviderConnectivity } from "../providers/openai-compat-adapter";
 import type { DirectorService } from "../skills/director-service";
 import type { GlobalConfigStore } from "../storage/global-store";
 import { safeFolderSegment, type ProjectStore } from "../storage/project-store";
+import { createAuthorizedIpcRegistrar, resolveOrPickOpenFile } from "./ipc-helpers";
 import { registerBudgetIpcHandlers } from "./register-budget-ipc";
 import { registerContinuityIpcHandlers } from "./register-continuity-ipc";
 import { registerDeliveryIpcHandlers } from "./register-delivery-ipc";
@@ -53,15 +54,7 @@ export function registerIpcHandlers(deps: {
       throw new Error("未授权的 IPC 调用来源");
     }
   };
-  const handle = <Args extends unknown[], Result>(
-    channel: string,
-    fn: (...args: Args) => Result | Promise<Result>,
-  ) => {
-    ipcMain.handle(channel, async (event, ...args) => {
-      assertAuthorized(event);
-      return fn(...(args as Args));
-    });
-  };
+  const handle = createAuthorizedIpcRegistrar(assertAuthorized);
   handle(IPC_CHANNELS.GET_EPISODE_PREVIEW_TIMELINE, (input: { projectId: string; episodeId: string }) =>
     getEpisodePreviewTimeline({ workspace: deps.projects.openProject(input.projectId), episodeId: input.episodeId }),
   );
@@ -102,24 +95,18 @@ export function registerIpcHandlers(deps: {
   handle(
     IPC_CHANNELS.IMPORT_ASSET_IMAGE,
     async (input: { projectId: string; assetId: string; sourceFilePath?: string }) => {
-      let filePath = input.sourceFilePath?.trim() || "";
-      if (!filePath) {
-        const win = deps.getWindow();
-        if (!win) return { ok: false, message: "窗口不可用" };
-        const chosen = await dialog.showOpenDialog(win, {
-          title: "选择角色或场景定妆参考图",
-          properties: ["openFile"],
-          filters: [{ name: "图片素材", extensions: ["png", "jpg", "jpeg", "webp"] }],
-        });
-        if (chosen.canceled || !chosen.filePaths[0]) {
-          return { ok: false, message: "已取消选择参考图" };
-        }
-        filePath = chosen.filePaths[0];
-      }
+      const picked = await resolveOrPickOpenFile({
+        sourceFilePath: input.sourceFilePath,
+        getWindow: deps.getWindow,
+        title: "选择角色或场景定妆参考图",
+        filters: [{ name: "图片素材", extensions: ["png", "jpg", "jpeg", "webp"] }],
+        cancelMessage: "已取消选择参考图",
+      });
+      if (!picked.ok) return { ok: false, message: picked.message };
       const asset = deps.projects.importAssetImageFromPath({
         projectId: input.projectId,
         assetId: input.assetId,
-        sourceFilePath: filePath,
+        sourceFilePath: picked.filePath,
       });
       const keptConfirmed =
         asset.lockedRef && asset.candidatePaths[0] && asset.candidatePaths[0] !== asset.mediaPath;
@@ -165,40 +152,33 @@ export function registerIpcHandlers(deps: {
   handle(
     IPC_CHANNELS.IMPORT_SHOT_TAKE,
     async (input: { projectId: string; shotId: string; kind: TakeKind; sourceFilePath?: string }) => {
-      let filePath = input.sourceFilePath?.trim() || "";
-      if (!filePath) {
-        const win = deps.getWindow();
-        if (!win) return { ok: false, message: "窗口不可用" };
-        const filters =
+      const picked = await resolveOrPickOpenFile({
+        sourceFilePath: input.sourceFilePath,
+        getWindow: deps.getWindow,
+        title:
+          input.kind === "video"
+            ? "导入镜头视频作为新版本"
+            : input.kind === "image"
+              ? "导入镜头图片作为新版本"
+              : "导入镜头对白配音",
+        filters:
           input.kind === "video"
             ? [{ name: "视频素材", extensions: ["mp4", "webm", "mov", "m4v", "mkv"] }]
             : input.kind === "image"
               ? [{ name: "图片素材", extensions: ["png", "jpg", "jpeg", "webp"] }]
-              : [{ name: "音频素材", extensions: ["mp3", "wav", "m4a", "aac", "ogg", "flac"] }];
-        const chosen = await dialog.showOpenDialog(win, {
-          title:
-            input.kind === "video"
-              ? "导入镜头视频作为新版本"
-              : input.kind === "image"
-                ? "导入镜头图片作为新版本"
-                : "导入镜头对白配音",
-          properties: ["openFile"],
-          filters,
-        });
-        if (chosen.canceled || !chosen.filePaths[0]) {
-          return { ok: false, message: "已取消导入素材" };
-        }
-        filePath = chosen.filePaths[0];
-      }
+              : [{ name: "音频素材", extensions: ["mp3", "wav", "m4a", "aac", "ogg", "flac"] }],
+        cancelMessage: "已取消导入素材",
+      });
+      if (!picked.ok) return { ok: false, message: picked.message };
       const durationSec =
         input.kind === "video" || input.kind === "speech"
-          ? await probeFileDurationSec(filePath, input.kind)
+          ? await probeFileDurationSec(picked.filePath, input.kind)
           : null;
       const workspace = deps.projects.importShotTakeFromPath({
         projectId: input.projectId,
         shotId: input.shotId,
         kind: input.kind,
-        sourceFilePath: filePath,
+        sourceFilePath: picked.filePath,
         durationSec,
       });
       const durNote = durationSec ? `（实测 ${durationSec}s）` : "";
@@ -207,21 +187,15 @@ export function registerIpcHandlers(deps: {
   );
 
   handle(IPC_CHANNELS.IMPORT_PROJECT_BGM, async (projectId: string, sourceFilePath?: string) => {
-    let filePath = sourceFilePath?.trim() || "";
-    if (!filePath) {
-      const win = deps.getWindow();
-      if (!win) return { ok: false, message: "窗口不可用" };
-      const chosen = await dialog.showOpenDialog(win, {
-        title: "选择项目背景音乐（BGM）",
-        properties: ["openFile"],
-        filters: [{ name: "音频文件", extensions: ["mp3", "wav", "m4a", "aac", "ogg", "flac"] }],
-      });
-      if (chosen.canceled || !chosen.filePaths[0]) {
-        return { ok: false, message: "已取消导入背景音乐" };
-      }
-      filePath = chosen.filePaths[0];
-    }
-    const workspace = deps.projects.importProjectBgmFromPath(projectId, filePath);
+    const picked = await resolveOrPickOpenFile({
+      sourceFilePath,
+      getWindow: deps.getWindow,
+      title: "选择项目背景音乐（BGM）",
+      filters: [{ name: "音频文件", extensions: ["mp3", "wav", "m4a", "aac", "ogg", "flac"] }],
+      cancelMessage: "已取消导入背景音乐",
+    });
+    if (!picked.ok) return { ok: false, message: picked.message };
+    const workspace = deps.projects.importProjectBgmFromPath(projectId, picked.filePath);
     return { ok: true, workspace, message: "已导入背景音乐并绑定至配乐轨" };
   });
 

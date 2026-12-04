@@ -1,4 +1,4 @@
-import { app, dialog, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { app, dialog, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import path from "node:path";
 import { GEMINI_DIRECTOR_WEB_URL } from "../../shared/director-web-handoff";
 import { IPC_CHANNELS } from "../../shared/ipc-contract";
@@ -20,6 +20,7 @@ import {
 } from "../storage/bgm-cues-store";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
+import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
 
 const ALLOWED_EXTERNAL_HOSTS = new Set([
   "colab.research.google.com",
@@ -45,16 +46,7 @@ export function stopDownloadFolderWatcher(): void {
 }
 
 export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
-  const handle = <Args extends unknown[], Result>(
-    channel: string,
-    fn: (...args: Args) => Result | Promise<Result>,
-  ) => {
-    ipcMain.removeHandler(channel);
-    ipcMain.handle(channel, (event, ...args) => {
-      deps.assertAuthorized(event);
-      return fn(...(args as Args));
-    });
-  };
+  const handle = createAuthorizedIpcRegistrar(deps.assertAuthorized);
 
   let defaultDownloads = getDefaultDownloadsDir();
   try {

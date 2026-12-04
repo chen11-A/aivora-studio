@@ -1,5 +1,9 @@
 import type { AspectRatio } from "../../shared/types/domain";
-import { AmbiguousRemoteError, downloadVerifiedKlingMp4 } from "./kling-adapter";
+import {
+  AmbiguousRemoteError,
+  downloadVerifiedRemoteMp4,
+  pollAsyncVideoTask,
+} from "./video-task-runtime";
 
 export type GrokVideoQueryResult = {
   taskId: string;
@@ -142,43 +146,27 @@ export async function pollAndDownloadGrokVideo(
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ mediaPath: string; mediaSha256: string }> {
-  for (let round = 0; round < input.maxPollRounds; round++) {
-    let query: GrokVideoQueryResult;
-    try {
-      query = await queryGrokVideoTask(
+  return pollAsyncVideoTask<string>({
+    taskId: input.taskId,
+    providerLabel: "Grok 视频",
+    pollIntervalMs: input.pollIntervalMs,
+    maxPollRounds: input.maxPollRounds,
+    onProgress: input.onProgress,
+    query: async () => {
+      const q = await queryGrokVideoTask(
         { baseUrl: input.baseUrl, accessToken: input.accessToken, taskId: input.taskId },
         fetcher,
       );
-    } catch (err) {
-      throw new AmbiguousRemoteError(
-        `查询 Grok 视频任务 ${input.taskId} 时网络异常（${err instanceof Error ? err.message : String(err)}），已保留任务号，请稍后手动查单找回。`,
-        input.taskId,
-      );
-    }
-
-    if (query.status === "succeed" && query.videoUrl) {
-      input.onProgress(90);
-      try {
-        return await downloadVerifiedKlingMp4(
-          { videoUrl: query.videoUrl, projectDir: input.projectDir },
-          fetcher,
-        );
-      } catch (err) {
-        throw new AmbiguousRemoteError(
-          `Grok 远端视频已生成成功，但拉回本地失败（${err instanceof Error ? err.message : String(err)}），已保留任务号，请点击「查单找回」重新下载，切勿重新付费生成。`,
-          input.taskId,
-        );
+      if (q.status === "succeed" && q.videoUrl) return { state: "succeeded", payload: q.videoUrl };
+      if (q.status === "failed") {
+        return { state: "failed", errorMessage: `Grok 视频生成失败：${q.errorMessage || "请调整提示词后重试"}` };
       }
-    }
-    if (query.status === "failed") {
-      throw new Error(`Grok 视频生成失败：${query.errorMessage || "请调整提示词后重试"}`);
-    }
-    const pct = Math.min(85, 40 + Math.round(((round + 1) / input.maxPollRounds) * 45));
-    input.onProgress(pct);
-    await new Promise((r) => setTimeout(r, input.pollIntervalMs));
-  }
-  throw new AmbiguousRemoteError(
-    `等待 Grok 视频任务 ${input.taskId} 超时，远端可能仍在生成中。已严禁自动重发，请稍后点「查单找回」。`,
-    input.taskId,
-  );
+      return { state: "pending" };
+    },
+    download: (videoUrl) =>
+      downloadVerifiedRemoteMp4(
+        { url: videoUrl, projectDir: input.projectDir, httpErrorPrefix: "拉回 Grok 视频失败" },
+        fetcher,
+      ),
+  });
 }
