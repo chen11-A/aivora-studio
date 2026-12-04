@@ -21,7 +21,7 @@ import { measureAndRepairMasterAudio } from "./audio-contract";
 import { buildAudioNormalizationFilter } from "./audio-normalize";
 import { mixEpisodeBgmAndSeamSfx, resolveIntentionalSilenceIntervals } from "./bgm-sfx-composer";
 import { runEpisodeContentAndSubtitleQc, type ContentQcReport } from "./content-qc";
-import { beginDeliveryPublishJournal, hasEpisodeReviewSignOff, markDeliveryAborted, markDeliveryPublished, sha256FileHex } from "./delivery-journal";
+import { beginDeliveryPublishJournal, hasEpisodeReviewSignOff, markDeliveryAborted, markDeliveryPublished, releaseActiveDeliveryJournalId, sha256FileHex } from "./delivery-journal";
 import { buildFinalizedEpisodeTimelinePlan, buildShotDialogueDuckIntervals, buildShotSubtitleCues, resolveEpisodeSubtitleTrackCues, shiftIntervalsByShotReductions } from "./episode-timeline-plan";
 import { buildExportTempPrefix, markExportScratchDirOwner, unregisterActiveExportScratchDir } from "./export-guard";
 import { buildFailedQcReport, buildSkippedQcReport, resolveExportResultMessage, runPostExportQc, type ShotTimelineWindow } from "./export-qc";
@@ -31,11 +31,9 @@ import { type HardwareEncoderPreference } from "../../shared/types/v24-cinematic
 import { buildAssFilterArg, resolveBundledFontInfo } from "./font-locator";
 import { resolvePreferredVideoEncoder, runWithVideoEncoderFallback } from "./hw-encoder";
 import { applyAudioSeamStaggering, probeShotAudioHandles } from "./audio-seam";
+import { mapWithConcurrency, resolveSegmentRenderConcurrency } from "./parallel-map";
 import { hasEpisodeAudioSeamOverrides, realignTimelineAfterTransitions } from "./seam-plan";
-import {
-  resolveEffectiveAudioDurationSec,
-  resolveEffectiveVideoDurationSec,
-} from "./stream-duration";
+import { resolveEffectiveAudioDurationSec, resolveEffectiveVideoDurationSec } from "./stream-duration";
 import { buildEpisodeOverlayAssEvents } from "./overlay-ass";
 import { generateSubtitles } from "./subtitles";
 import { composeSegmentsWithTransitions, type SeamTransitionSpec } from "./transition-composer";
@@ -188,6 +186,34 @@ export async function exportEpisodeToMp4(params: {
     });
     emit(5, "准备导出", `共 ${plan.shots.length} 个镜头，编码器：${resolvedEnc.label}…`);
 
+    let completedSegments = 0;
+    const workerConcurrency = resolvedEnc.encoderId === "libx264" ? resolveSegmentRenderConcurrency() : 2;
+    const rendered = await mapWithConcurrency(
+      plan.shots,
+      workerConcurrency,
+      async (planned, i) => {
+        assertNotAborted();
+        const take = effectiveMode === "formal" ? planned.confirmedTake! : planned.previewTake!;
+        let segCacheKey = `${planned.shot.id}_${i}`;
+        const seg = await renderShotSegment({
+          dir: scratchDir, index: i, shot: planned.shot, take, speechTake: planned.speechTake,
+          projectDir: params.projectDir, aspectRatio: params.workspace.project.aspectRatio,
+          ffmpegPath, ffprobePath, overrideDurationSec: planned.renderDurationSec,
+          colorGradePreset: planned.effectiveColorGrade, encoderId: resolvedEnc.encoderId,
+          onCacheResult: (info) => {
+            segCacheKey = info.cacheKey;
+            params.onSegmentCacheResult?.({ shotId: planned.shot.id, ...info });
+          },
+          signal,
+        });
+        completedSegments += 1;
+        const pct = 10 + Math.round((completedSegments / plan.shots.length) * 45);
+        emit(pct, "合成镜头", `已完成 ${completedSegments}/${plan.shots.length} 镜：${planned.shot.title}`);
+        return { planned, seg, segCacheKey };
+      },
+      signal,
+    );
+
     const segmentFiles: string[] = [];
     const segmentCacheKeys: string[] = [];
     const segmentDurations: number[] = [];
@@ -196,38 +222,18 @@ export async function exportEpisodeToMp4(params: {
     const dialogueIntervals: Array<{ shotId?: string; start: number; end: number }> = [];
     const taggedFreezeIntervals: Array<{ shotId: string; start: number; end: number }> = [];
 
-    for (let i = 0; i < plan.shots.length; i++) {
-      assertNotAborted();
-      const planned = plan.shots[i]!;
-      const take = effectiveMode === "formal" ? planned.confirmedTake! : planned.previewTake!;
-      let segCacheKey = `${planned.shot.id}_${i}`;
-      const seg = await renderShotSegment({
-        dir: scratchDir, index: i, shot: planned.shot, take, speechTake: planned.speechTake,
-        projectDir: params.projectDir, aspectRatio: params.workspace.project.aspectRatio,
-        ffmpegPath, ffprobePath, overrideDurationSec: planned.renderDurationSec,
-        colorGradePreset: planned.effectiveColorGrade,
-        encoderId: resolvedEnc.encoderId,
-        onCacheResult: (info) => {
-          segCacheKey = info.cacheKey;
-          params.onSegmentCacheResult?.({ shotId: planned.shot.id, ...info });
-        },
-        signal,
-      });
+    for (const { planned, seg, segCacheKey } of rendered) {
       segmentFiles.push(seg);
       segmentCacheKeys.push(segCacheKey);
       segmentDurations.push(planned.renderDurationSec);
       shotWindows.push({
-        shotId: planned.shot.id,
-        shotIndex: planned.index,
-        shotTitle: planned.shot.title,
-        startSec: planned.rawStartSec,
-        endSec: planned.rawEndSec,
+        shotId: planned.shot.id, shotIndex: planned.index, shotTitle: planned.shot.title,
+        startSec: planned.rawStartSec, endSec: planned.rawEndSec,
       });
       if (planned.win.freezeTailSec > 0.05) {
         taggedFreezeIntervals.push({
           shotId: planned.shot.id,
           start: Number((planned.rawStartSec + planned.win.activePlaybackSec).toFixed(3)),
-          // Only the authored tail is exempt, even if speech extends the rendered segment.
           end: Number((planned.rawStartSec + planned.win.effectiveDurationSec).toFixed(3)),
         });
       }
@@ -235,8 +241,6 @@ export async function exportEpisodeToMp4(params: {
       dialogueIntervals.push(
         ...buildShotDialogueDuckIntervals(planned.shot, planned.rawStartSec, planned.rawEndSec, planned.spokenDurationSec),
       );
-      const pct = 10 + Math.round(((i + 1) / plan.shots.length) * 45);
-      emit(pct, "合成镜头", `已完成 ${i + 1}/${plan.shots.length} 镜：${planned.shot.title}`);
     }
 
     assertNotAborted();
@@ -279,20 +283,9 @@ export async function exportEpisodeToMp4(params: {
       });
     }
     preMasterFile = await mixEpisodeBgmAndSeamSfx({
-      workspace: params.workspace,
-      projectDir: params.projectDir,
-      episodeId: params.episodeId,
-      epShots,
-      shotWindows,
-      dialogueIntervals,
-      scratchDir,
-      preMasterFile,
-      totalDurationSec: cursorSec,
-      ffmpegPath,
-      ffprobePath,
-      run: runStep,
-      signal,
-      emit,
+      workspace: params.workspace, projectDir: params.projectDir, episodeId: params.episodeId,
+      epShots, shotWindows, dialogueIntervals, scratchDir, preMasterFile, totalDurationSec: cursorSec,
+      ffmpegPath, ffprobePath, run: runStep, signal, emit,
     });
 
     assertNotAborted();
@@ -339,18 +332,9 @@ export async function exportEpisodeToMp4(params: {
     assertNotAborted();
     const masterAbs = path.join(scratchDir, "master.mp4");
     if (loudnessApplied) {
-      const repairRes = await measureAndRepairMasterAudio({
-        masterMp4Path: masterAbs,
-        ffmpegPath,
-        run: runStep,
-        maxAttempts: 3,
-      });
-      if (repairRes.status === "failed") {
-        throw new Error(repairRes.message);
-      }
-      if (repairRes.status === "not_applicable") {
-        loudnessApplied = false;
-      }
+      const repairRes = await measureAndRepairMasterAudio({ masterMp4Path: masterAbs, ffmpegPath, run: runStep, maxAttempts: 3 });
+      if (repairRes.status === "failed") throw new Error(repairRes.message);
+      if (repairRes.status === "not_applicable") loudnessApplied = false;
     }
 
     assertNotAborted();
@@ -411,14 +395,8 @@ export async function exportEpisodeToMp4(params: {
     if (params.projects) {
       const rec = params.projects.withProjectDb(params.workspace.project.id, (db) =>
         beginDeliveryPublishJournal(db, {
-          projectId: params.workspace.project.id,
-          episodeId: params.episodeId,
-          exportMode: effectiveMode,
-          outputPath: params.outputPath,
-          outputSha256: masterSha256,
-          snapshotDigest,
-          contentQc,
-          techQc: qcReport,
+          projectId: params.workspace.project.id, episodeId: params.episodeId, exportMode: effectiveMode,
+          outputPath: params.outputPath, outputSha256: masterSha256, snapshotDigest, contentQc, techQc: qcReport,
         }),
       );
       activeJournalId = rec.id;
@@ -437,9 +415,7 @@ export async function exportEpisodeToMp4(params: {
     params.onAfterPublishBeforeJournalCommit?.(published);
     if (params.projects && activeJournalId) {
       const jId = activeJournalId;
-      params.projects.withProjectDb(params.workspace.project.id, (db) =>
-        markDeliveryPublished(db, jId),
-      );
+      params.projects.withProjectDb(params.workspace.project.id, (db) => markDeliveryPublished(db, jId));
     }
 
     emit(99, "落盘校验", `已发布并登记${effectiveMode === "preview" ? "试片" : "成片"}记录`);
@@ -483,6 +459,7 @@ export async function exportEpisodeToMp4(params: {
     }
     throw err;
   } finally {
+    if (activeJournalId) releaseActiveDeliveryJournalId(activeJournalId);
     unregisterActiveExportScratchDir(scratchDir);
     await rm(scratchDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 120 });
   }

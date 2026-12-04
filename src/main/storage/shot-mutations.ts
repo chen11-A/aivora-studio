@@ -427,6 +427,11 @@ export function selectTakeInDb(
   db: SqliteDriver,
   input: { projectId: string; shotId: string; takeId: string; kind: TakeKind },
 ): void {
+  const exists = db.get<{ id: string }>(
+    `SELECT id FROM takes WHERE id = ? AND shot_id = ? AND kind = ?`,
+    input.takeId, input.shotId, input.kind,
+  );
+  if (!exists) throw new Error("指定的候选版本不存在或不属于当前镜头");
   const now = new Date().toISOString();
   const column = takeColumn(input.kind);
   db.transaction(() => {
@@ -451,23 +456,11 @@ export function addSyntheticTakeInDb(
 ): void {
   const now = new Date().toISOString();
   const proj = db.get<{ aspect_ratio: string }>(`SELECT aspect_ratio FROM projects WHERE id = ?`, input.projectId);
-  const shot = db.get<{ title: string; visual_prompt: string }>(
-    `SELECT title, visual_prompt FROM shots WHERE id = ?`,
-    input.shotId,
-  );
+  const shot = db.get<{ title: string; visual_prompt: string }>(`SELECT title, visual_prompt FROM shots WHERE id = ?`, input.shotId);
   if (!shot) throw new Error("镜头不存在");
-  const maxVer =
-    db.get<{ v: number | null }>(
-      `SELECT MAX(version_number) AS v FROM takes WHERE shot_id = ? AND kind = ?`,
-      input.shotId,
-      input.kind,
-    )?.v ?? 0;
+  const maxVer = db.get<{ v: number | null }>(`SELECT MAX(version_number) AS v FROM takes WHERE shot_id = ? AND kind = ?`, input.shotId, input.kind)?.v ?? 0;
   const nextVer = Number(maxVer) + 1;
-  const palettes: Array<[string, string, string]> = [
-    ["#101827", "#1E3A5F", "#3B82F6"],
-    ["#1D1916", "#45230C", "#F59E0B"],
-    ["#111C1B", "#134E4A", "#10B981"],
-  ];
+  const palettes: Array<[string, string, string]> = [["#101827", "#1E3A5F", "#3B82F6"], ["#1D1916", "#45230C", "#F59E0B"], ["#111C1B", "#134E4A", "#10B981"]];
   const frame = writeCinematicFrameSvg(projectDir, {
     title: `${shot.title}（版本 ${nextVer}）`,
     subtitle: shot.visual_prompt.slice(0, 42) || "本地多版本候选画帧",
@@ -482,14 +475,7 @@ export function addSyntheticTakeInDb(
     db.run(
       `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, '阶段 1 本地候选', 1, ?)`,
-      takeId,
-      input.shotId,
-      input.kind,
-      nextVer,
-      frame.mediaPath,
-      frame.mediaSha256,
-      shot.visual_prompt,
-      now,
+      takeId, input.shotId, input.kind, nextVer, frame.mediaPath, frame.mediaSha256, shot.visual_prompt, now,
     );
     db.run(`UPDATE shots SET ${col} = ?, updated_at = ? WHERE id = ?`, takeId, now, input.shotId);
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);

@@ -51,6 +51,8 @@ export function StudioShell({ children }: { children: ReactNode }) {
   const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
   const saveState = useStudioStore((s) => s.saveState);
   const saveError = useStudioStore((s) => s.saveError);
+  const retryFailedSaves = useStudioStore((s) => s.retryFailedSaves);
+  const discardFailedSaves = useStudioStore((s) => s.discardFailedSaves);
   const toast = useStudioStore((s) => s.toast);
   const clearToast = useStudioStore((s) => s.clearToast);
   const modelCenter = useStudioStore((s) => s.modelCenter);
@@ -368,13 +370,16 @@ export function StudioShell({ children }: { children: ReactNode }) {
 
       <main className="relative min-h-0 min-w-0 overflow-hidden flex flex-col">
         {saveError && (
-          <div
-            role="alert"
-            className="aivora-attention-in flex items-center justify-between gap-3 px-4 py-2 bg-[var(--accent-danger-soft)] border-b border-[var(--accent-danger-border)] text-[var(--accent-danger-ink)] text-[12px] shrink-0"
-          >
-            <div className="flex items-center gap-2">
+          <div role="alert" className="aivora-attention-in flex items-center justify-between gap-3 px-4 py-2 bg-[var(--accent-danger-soft)] border-b border-[var(--accent-danger-border)] text-[var(--accent-danger-ink)] text-[12px] shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="w-4 h-4 shrink-0 text-[var(--accent-danger-text)]" />
-              <span>{saveError}</span>
+              <span className="truncate">{saveError}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button type="button" data-testid="btn-retry-failed-saves" onClick={() => void retryFailedSaves()}
+                className="aivora-pressable h-6 px-2.5 rounded-md bg-[var(--accent-danger)] text-white text-[11px] font-semibold cursor-pointer">重试保存</button>
+              <button type="button" data-testid="btn-discard-failed-saves" onClick={() => void discardFailedSaves()}
+                className="aivora-pressable h-6 px-2 rounded-md border border-[var(--accent-danger-border)] hover:bg-[var(--bg-hover)] text-[11px] cursor-pointer">放弃未保存修改</button>
             </div>
           </div>
         )}

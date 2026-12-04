@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
   CreateProjectInputSchema,
@@ -27,7 +27,8 @@ import {
 } from "./media-import";
 import { exportProjectArchive, importProjectArchive } from "./project-archive";
 import { cleanUnreferencedAssetsInProject } from "./project-maintenance";
-import { readWorkspaceFromDb } from "./project-reader";
+import { readShotByIdFromDb, readWorkspaceFromDb } from "./project-reader";
+import { listWorkspaceProjectSummaries, scanProjectDirectories } from "./project-scanner";
 import { initProjectSchema } from "./schema";
 import {
   addSyntheticTakeInDb,
@@ -95,50 +96,11 @@ export class ProjectStore {
   }
 
   private scanProjects(): void {
-    this.dirByProjectId.clear();
-    if (!existsSync(this.workspaceRoot)) return;
-    for (const entry of readdirSync(this.workspaceRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-      const dir = join(this.workspaceRoot, entry.name);
-      const dbFile = join(dir, "project.db");
-      if (!existsSync(dbFile)) continue;
-      try {
-        const db = openSqlite(dbFile, { readOnly: true });
-        try {
-          const row = db.get<{ id: string }>(`SELECT id FROM projects LIMIT 1`);
-          if (row?.id) this.dirByProjectId.set(row.id, dir);
-        } finally {
-          db.close();
-        }
-      } catch {
-        // Ignore unreadable or non-AIVORA directories.
-      }
-    }
+    scanProjectDirectories(this.workspaceRoot, this.dirByProjectId, this.openDbs);
   }
 
   listProjects(): ProjectSummary[] {
-    this.scanProjects();
-    const summaries: ProjectSummary[] = [];
-    for (const [id, dirPath] of this.dirByProjectId.entries()) {
-      const db = this.getDb(id);
-      const proj = db.get<Record<string, unknown>>(`SELECT * FROM projects WHERE id = ?`, id);
-      if (!proj) continue;
-      const epCount = db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM episodes`)?.c ?? 0;
-      const shotCount = db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM shots`)?.c ?? 0;
-      summaries.push({
-        id: String(proj.id),
-        name: String(proj.name),
-        dirPath,
-        aspectRatio: proj.aspect_ratio === "9:16" ? "9:16" : "16:9",
-        stylePreset: String(proj.style_preset ?? ""),
-        coverAssetPath: proj.cover_asset_path ? String(proj.cover_asset_path) : null,
-        episodeCount: Number(epCount),
-        shotCount: Number(shotCount),
-        createdAt: String(proj.created_at),
-        updatedAt: String(proj.updated_at),
-      });
-    }
-    return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return listWorkspaceProjectSummaries(this.workspaceRoot, this.dirByProjectId, this.openDbs);
   }
 
   createProject(rawInput: CreateProjectInput): ProjectWorkspace {
@@ -401,8 +363,9 @@ export class ProjectStore {
   }
 
   updateShot(rawInput: UpdateShotInput): Shot {
-    const shotId = updateShotInDb(this.getDb(rawInput.projectId), rawInput);
-    const updated = this.openProject(rawInput.projectId).shots.find((s) => s.id === shotId);
+    const db = this.getDb(rawInput.projectId);
+    const shotId = updateShotInDb(db, rawInput);
+    const updated = readShotByIdFromDb(db, shotId);
     if (!updated) throw new Error("镜头保存后读取失败");
     return updated;
   }

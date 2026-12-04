@@ -38,13 +38,36 @@ export function openSqlite(dbPath: string, options: OpenSqliteOptions = {}): Sql
       : 5000;
   const db = readOnly ? new DatabaseSync(dbPath, { readOnly: true }) : new DatabaseSync(dbPath);
   db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
+  db.exec("PRAGMA temp_store = MEMORY;");
+  db.exec("PRAGMA cache_size = -16000;");
   if (!readOnly) {
     db.exec("PRAGMA foreign_keys = ON;");
     if (dbPath !== ":memory:") {
       db.exec("PRAGMA journal_mode = WAL;");
-      db.exec("PRAGMA synchronous = FULL;");
+      db.exec("PRAGMA synchronous = NORMAL;");
     }
   }
+
+  const MAX_STMT_CACHE = 128;
+  const stmtCache = new Map<string, ReturnType<DatabaseSync["prepare"]>>();
+  const TX_CONTROL_SQL =
+    /^\s*(?:BEGIN(?:\s+\w+)?|COMMIT|END|ROLLBACK(?:\s+TO(?:\s+SAVEPOINT)?\s+\w+)?|SAVEPOINT\s+\w+|RELEASE(?:\s+SAVEPOINT)?\s+\w+)\s*;?\s*$/i;
+
+  const prepareCached = (sql: string) => {
+    const hit = stmtCache.get(sql);
+    if (hit) {
+      stmtCache.delete(sql);
+      stmtCache.set(sql, hit);
+      return hit;
+    }
+    const stmt = db.prepare(sql);
+    if (stmtCache.size >= MAX_STMT_CACHE) {
+      const oldestKey = stmtCache.keys().next().value;
+      if (oldestKey !== undefined) stmtCache.delete(oldestKey);
+    }
+    stmtCache.set(sql, stmt);
+    return stmt;
+  };
 
   let inTransaction = false;
   let savepointDepth = 0;
@@ -53,18 +76,21 @@ export function openSqlite(dbPath: string, options: OpenSqliteOptions = {}): Sql
     engine: "node:sqlite",
     path: dbPath,
     exec(sql: string) {
+      if (!TX_CONTROL_SQL.test(sql)) {
+        stmtCache.clear();
+      }
       db.exec(sql);
     },
     get<T extends Record<string, unknown>>(sql: string, ...params: SqlParam[]): T | undefined {
-      const row = db.prepare(sql).get(...params);
+      const row = prepareCached(sql).get(...params);
       return row as T | undefined;
     },
     all<T extends Record<string, unknown>>(sql: string, ...params: SqlParam[]): T[] {
-      const rows = db.prepare(sql).all(...params);
+      const rows = prepareCached(sql).all(...params);
       return rows as T[];
     },
     run(sql: string, ...params: SqlParam[]) {
-      const result = db.prepare(sql).run(...params);
+      const result = prepareCached(sql).run(...params);
       return { changes: result.changes };
     },
     isInTransaction(): boolean {
@@ -122,17 +148,19 @@ export function openSqlite(dbPath: string, options: OpenSqliteOptions = {}): Sql
       }
     },
     vacuumInto(destinationPath: string) {
+      stmtCache.clear();
       mkdirSync(dirname(destinationPath), { recursive: true });
       const escaped = destinationPath.replaceAll("'", "''");
       db.exec(`VACUUM INTO '${escaped}';`);
     },
     integrityCheck(): boolean {
-      const row = db.prepare("PRAGMA integrity_check;").get() as
+      const row = prepareCached("PRAGMA integrity_check;").get() as
         | { integrity_check?: string }
         | undefined;
       return row?.integrity_check === "ok";
     },
     close() {
+      stmtCache.clear();
       db.close();
     },
   };

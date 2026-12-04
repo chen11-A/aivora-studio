@@ -137,6 +137,8 @@ export function StoryboardTakeFilmstrip(props: {
         <div className="flex items-center gap-2.5 overflow-x-auto pb-0.5">
           {shotTakes.map((take) => {
             const selected = take.id === activeTake?.id;
+            const isSelectedFirstFrame =
+              !selected && take.kind === "image" && take.id === currentShot?.selectedImageTakeId;
             const src = resolveSrc(take.mediaPath);
             const isVid = isVideoMediaPath(take.mediaPath);
             return (
@@ -148,7 +150,9 @@ export function StoryboardTakeFilmstrip(props: {
                 className={`aivora-pressable relative shrink-0 w-[128px] h-[68px] rounded-lg overflow-hidden border-2 cursor-pointer ${
                   selected
                     ? "border-[var(--accent-success)] ring-1 ring-[var(--accent-success-border)]"
-                    : "border-[var(--border-subtle)] opacity-80 hover:opacity-100 hover:border-[var(--border-strong)]"
+                    : isSelectedFirstFrame
+                      ? "border-[var(--accent-primary)] opacity-95"
+                      : "border-[var(--border-subtle)] opacity-80 hover:opacity-100 hover:border-[var(--border-strong)]"
                 }`}
               >
                 {src && isVid ? (
@@ -163,12 +167,14 @@ export function StoryboardTakeFilmstrip(props: {
                 )}
                 <div className="absolute inset-x-0 bottom-0 px-1.5 py-0.5 bg-[var(--bg-overlay-chip)] flex items-center justify-between text-[10px]">
                   <span className="text-white font-medium tabular-nums">版本 {take.versionNumber}</span>
-                  {selected && (
+                  {selected ? (
                     <span className="inline-flex items-center gap-0.5 text-[#34d399] font-semibold aivora-icon-pop">
                       <Check className="w-2.5 h-2.5" />
                       使用中
                     </span>
-                  )}
+                  ) : isSelectedFirstFrame ? (
+                    <span className="text-[#93c5fd] font-semibold">已选首帧</span>
+                  ) : null}
                 </div>
               </button>
             );

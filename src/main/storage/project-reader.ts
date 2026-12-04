@@ -13,9 +13,175 @@ import type {
 import {
   listDeliveryRecords,
   listSignedOffEpisodeDigests,
-  reconcilePendingDeliveryRecords,
 } from "../media/delivery-journal";
 import type { SqliteDriver } from "./sqlite-driver";
+
+export function rowToShot(r: Record<string, unknown>): Shot {
+  let sourceSpan: Shot["sourceSpan"] = null;
+  if (r.source_span_json) {
+    try {
+      const parsed = JSON.parse(String(r.source_span_json)) as Shot["sourceSpan"];
+      if (parsed && typeof parsed.paragraphStart === "number") sourceSpan = parsed;
+    } catch {
+      sourceSpan = null;
+    }
+  }
+  const rawSpeakerStatus = String(r.speaker_status ?? "none");
+  const speakerStatus: Shot["speakerStatus"] =
+    rawSpeakerStatus === "confirmed" || rawSpeakerStatus === "unconfirmed" ? rawSpeakerStatus : "none";
+  const rawPlanMode = String(r.video_plan_mode ?? "paid_video");
+  const videoPlanMode: Shot["videoPlanMode"] =
+    rawPlanMode === "still_motion" || rawPlanMode === "skip" ? rawPlanMode : "paid_video";
+  const rawGenMode = String(r.video_gen_mode ?? "first_frame");
+  const videoGenMode: Shot["videoGenMode"] =
+    rawGenMode === "first_last" || rawGenMode === "multimodal_ref" ? rawGenMode : "first_frame";
+  const rawSeamType = String(r.seam_transition_type ?? "cut");
+  const seamTransitionType: Shot["seamTransitionType"] =
+    rawSeamType === "tail_match" || rawSeamType === "dissolve" || rawSeamType === "dip_to_black" ? rawSeamType : "cut";
+  const rawSfx = String(r.seam_sfx_type ?? "none");
+  const seamSfxType: Shot["seamSfxType"] =
+    rawSfx === "whoosh" || rawSfx === "hit" || rawSfx === "riser" || rawSfx === "chime" ? rawSfx : "none";
+
+  let performanceSheet: Shot["performanceSheet"] = null;
+  if (r.performance_sheet_json) {
+    try {
+      performanceSheet = JSON.parse(String(r.performance_sheet_json)) as Shot["performanceSheet"];
+    } catch {
+      performanceSheet = null;
+    }
+  }
+  let actionSfxCues: Shot["actionSfxCues"] = [];
+  if (r.action_sfx_json) {
+    try {
+      const parsed = JSON.parse(String(r.action_sfx_json)) as unknown;
+      if (Array.isArray(parsed)) actionSfxCues = parsed as Shot["actionSfxCues"];
+    } catch {
+      actionSfxCues = [];
+    }
+  }
+  let overlayCard: Shot["overlayCard"] = null;
+  if (r.overlay_card_json) {
+    try {
+      const parsed = JSON.parse(String(r.overlay_card_json)) as Shot["overlayCard"];
+      if (parsed && typeof parsed.title === "string") overlayCard = parsed;
+    } catch {
+      overlayCard = null;
+    }
+  }
+  const rawRate = Number(r.playback_rate ?? 1);
+  const playbackRate = Number(Math.max(0.5, Math.min(2, Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1)).toFixed(2));
+  const rawFreeze = Number(r.freeze_tail_sec ?? 0);
+  const freezeTailSec = Number(Math.max(0, Math.min(3, Number.isFinite(rawFreeze) ? rawFreeze : 0)).toFixed(2));
+  const rawImpact = String(r.impact_fx ?? "none");
+  const impactFx: Shot["impactFx"] =
+    rawImpact === "shake_light" || rawImpact === "shake_heavy" || rawImpact === "impact_flash" ? rawImpact : "none";
+  const rawShotGrade = String(r.color_grade_preset ?? "inherit");
+  const colorGradePreset: Shot["colorGradePreset"] =
+    rawShotGrade === "none" ||
+    rawShotGrade === "noir_suspense" ||
+    rawShotGrade === "warm_ancient" ||
+    rawShotGrade === "cyber_neon" ||
+    rawShotGrade === "vintage_film" ||
+    rawShotGrade === "bw_flashback"
+      ? rawShotGrade
+      : "inherit";
+  let reframe: Shot["reframe"] = null;
+  if (r.reframe_json) {
+    try {
+      const parsed = JSON.parse(String(r.reframe_json)) as Shot["reframe"];
+      if (parsed && typeof parsed.zoom === "number") {
+        reframe = {
+          zoom: Number(Math.max(1, Math.min(2.5, parsed.zoom)).toFixed(2)),
+          panX: Number(Math.max(-1, Math.min(1, parsed.panX ?? 0)).toFixed(2)),
+          panY: Number(Math.max(-1, Math.min(1, parsed.panY ?? 0)).toFixed(2)),
+        };
+      }
+    } catch {
+      reframe = null;
+    }
+  }
+  let dialogueCues: Shot["dialogueCues"] = [];
+  if (r.dialogue_cues_json) {
+    try {
+      const parsed = JSON.parse(String(r.dialogue_cues_json)) as unknown;
+      if (Array.isArray(parsed)) {
+        dialogueCues = parsed.filter(
+          (c): c is NonNullable<Shot["dialogueCues"]>[number] =>
+            Boolean(c) &&
+            typeof (c as { startSec?: unknown }).startSec === "number" &&
+            typeof (c as { endSec?: unknown }).endSec === "number" &&
+            typeof (c as { text?: unknown }).text === "string",
+        );
+      }
+    } catch {
+      dialogueCues = [];
+    }
+  }
+  const rawSubAlign = String(r.subtitle_alignment_status ?? "aligned");
+  const subtitleAlignmentStatus: Shot["subtitleAlignmentStatus"] =
+    rawSubAlign === "needs_review" ? "needs_review" : "aligned";
+
+  return {
+    id: String(r.id),
+    sceneId: String(r.scene_id),
+    episodeId: String(r.episode_id),
+    orderIndex: Number(r.order_index),
+    title: String(r.title),
+    scale: (r.scale as Shot["scale"]) || "中景",
+    cameraMove: (r.camera_move as Shot["cameraMove"]) || "固定",
+    durationSec: Number(r.duration_sec ?? 3),
+    trimInSec: Number(r.trim_in_sec ?? 0),
+    trimOutSec: Number(r.trim_out_sec ?? 0),
+    speechOffsetSec: Number(Math.max(0, Number(r.speech_offset_sec ?? 0) || 0).toFixed(3)),
+    speechTrimEndSec:
+      r.speech_trim_end_sec === null || r.speech_trim_end_sec === undefined
+        ? null
+        : Number(Math.max(0, Number(r.speech_trim_end_sec) || 0).toFixed(3)),
+    visualPrompt: String(r.visual_prompt ?? ""),
+    negativePrompt: String(r.negative_prompt ?? ""),
+    dialogue: String(r.dialogue ?? ""),
+    speaker: String(r.speaker ?? ""),
+    speakerAssetId: r.speaker_asset_id ? String(r.speaker_asset_id) : null,
+    speakerStatus,
+    subtitle: String(r.subtitle ?? ""),
+    dialogueCues,
+    subtitleAlignmentStatus,
+    sourceSpan,
+    sourceAnchor: r.source_anchor ? String(r.source_anchor) : null,
+    keyBeat: Number(r.key_beat ?? 0) === 1,
+    keyBeatReason: String(r.key_beat_reason ?? ""),
+    videoPlanMode,
+    videoGenMode,
+    endFrameMediaPath: r.end_frame_media_path ? String(r.end_frame_media_path) : null,
+    referenceVideoPath: r.reference_video_path ? String(r.reference_video_path) : null,
+    nativeAudioEnabled: r.native_audio_enabled === undefined ? true : Number(r.native_audio_enabled) === 1,
+    seamTransitionType,
+    seamTransitionSec: Number(r.seam_transition_sec ?? 0.4),
+    audioJcutSec: Number(r.audio_jcut_sec ?? 0),
+    seamSfxType,
+    seamSfxVolumeDb: Number(r.seam_sfx_volume_db ?? -10),
+    actionSfxCues,
+    overlayCard,
+    playbackRate,
+    freezeTailSec,
+    impactFx,
+    colorGradePreset,
+    reframe,
+    performanceSheet,
+    characterAssetIds: JSON.parse(String(r.character_asset_ids_json ?? "[]")),
+    propAssetIds: JSON.parse(String(r.prop_asset_ids_json ?? "[]")),
+    requiredRefAssetIds: JSON.parse(String(r.required_ref_asset_ids_json ?? "[]")),
+    selectedImageTakeId: r.selected_image_take_id ? String(r.selected_image_take_id) : null,
+    selectedVideoTakeId: r.selected_video_take_id ? String(r.selected_video_take_id) : null,
+    selectedSpeechTakeId: r.selected_speech_take_id ? String(r.selected_speech_take_id) : null,
+    updatedAt: String(r.updated_at),
+  };
+}
+
+export function readShotByIdFromDb(db: SqliteDriver, shotId: string): Shot | null {
+  const row = db.get<Record<string, unknown>>(`SELECT * FROM shots WHERE id = ?`, shotId);
+  return row ? rowToShot(row) : null;
+}
 
 export function readWorkspaceFromDb(
   db: SqliteDriver,
@@ -165,183 +331,7 @@ export function readWorkspaceFromDb(
 
   const shots: Shot[] = db
     .all<Record<string, unknown>>(`SELECT * FROM shots ORDER BY order_index ASC`)
-    .map((r) => {
-      let sourceSpan: Shot["sourceSpan"] = null;
-      if (r.source_span_json) {
-        try {
-          const parsed = JSON.parse(String(r.source_span_json)) as Shot["sourceSpan"];
-          if (parsed && typeof parsed.paragraphStart === "number") {
-            sourceSpan = parsed;
-          }
-        } catch {
-          sourceSpan = null;
-        }
-      }
-      const rawSpeakerStatus = String(r.speaker_status ?? "none");
-      const speakerStatus: Shot["speakerStatus"] =
-        rawSpeakerStatus === "confirmed" || rawSpeakerStatus === "unconfirmed"
-          ? rawSpeakerStatus
-          : "none";
-      const rawPlanMode = String(r.video_plan_mode ?? "paid_video");
-      const videoPlanMode: Shot["videoPlanMode"] =
-        rawPlanMode === "still_motion" || rawPlanMode === "skip" ? rawPlanMode : "paid_video";
-
-      const rawGenMode = String(r.video_gen_mode ?? "first_frame");
-      const videoGenMode: Shot["videoGenMode"] =
-        rawGenMode === "first_last" || rawGenMode === "multimodal_ref" ? rawGenMode : "first_frame";
-      const rawSeamType = String(r.seam_transition_type ?? "cut");
-      const seamTransitionType: Shot["seamTransitionType"] =
-        rawSeamType === "tail_match" || rawSeamType === "dissolve" || rawSeamType === "dip_to_black"
-          ? rawSeamType
-          : "cut";
-      const rawSfx = String(r.seam_sfx_type ?? "none");
-      const seamSfxType: Shot["seamSfxType"] =
-        rawSfx === "whoosh" || rawSfx === "hit" || rawSfx === "riser" || rawSfx === "chime"
-          ? rawSfx
-          : "none";
-
-      let performanceSheet: Shot["performanceSheet"] = null;
-      if (r.performance_sheet_json) {
-        try {
-          performanceSheet = JSON.parse(String(r.performance_sheet_json)) as Shot["performanceSheet"];
-        } catch {
-          performanceSheet = null;
-        }
-      }
-      let actionSfxCues: Shot["actionSfxCues"] = [];
-      if (r.action_sfx_json) {
-        try {
-          const parsed = JSON.parse(String(r.action_sfx_json)) as unknown;
-          if (Array.isArray(parsed)) actionSfxCues = parsed as Shot["actionSfxCues"];
-        } catch {
-          actionSfxCues = [];
-        }
-      }
-      let overlayCard: Shot["overlayCard"] = null;
-      if (r.overlay_card_json) {
-        try {
-          const parsed = JSON.parse(String(r.overlay_card_json)) as Shot["overlayCard"];
-          if (parsed && typeof parsed.title === "string") overlayCard = parsed;
-        } catch {
-          overlayCard = null;
-        }
-      }
-      const rawRate = Number(r.playback_rate ?? 1);
-      const playbackRate = Number(
-        Math.max(0.5, Math.min(2, Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1)).toFixed(2),
-      );
-      const rawFreeze = Number(r.freeze_tail_sec ?? 0);
-      const freezeTailSec = Number(
-        Math.max(0, Math.min(3, Number.isFinite(rawFreeze) ? rawFreeze : 0)).toFixed(2),
-      );
-      const rawImpact = String(r.impact_fx ?? "none");
-      const impactFx: Shot["impactFx"] =
-        rawImpact === "shake_light" || rawImpact === "shake_heavy" || rawImpact === "impact_flash"
-          ? rawImpact
-          : "none";
-      const rawShotGrade = String(r.color_grade_preset ?? "inherit");
-      const colorGradePreset: Shot["colorGradePreset"] =
-        rawShotGrade === "none" ||
-        rawShotGrade === "noir_suspense" ||
-        rawShotGrade === "warm_ancient" ||
-        rawShotGrade === "cyber_neon" ||
-        rawShotGrade === "vintage_film" ||
-        rawShotGrade === "bw_flashback"
-          ? rawShotGrade
-          : "inherit";
-      let reframe: Shot["reframe"] = null;
-      if (r.reframe_json) {
-        try {
-          const parsed = JSON.parse(String(r.reframe_json)) as Shot["reframe"];
-          if (parsed && typeof parsed.zoom === "number") {
-            reframe = {
-              zoom: Number(Math.max(1, Math.min(2.5, parsed.zoom)).toFixed(2)),
-              panX: Number(Math.max(-1, Math.min(1, parsed.panX ?? 0)).toFixed(2)),
-              panY: Number(Math.max(-1, Math.min(1, parsed.panY ?? 0)).toFixed(2)),
-            };
-          }
-        } catch {
-          reframe = null;
-        }
-      }
-
-      let dialogueCues: Shot["dialogueCues"] = [];
-      if (r.dialogue_cues_json) {
-        try {
-          const parsed = JSON.parse(String(r.dialogue_cues_json)) as unknown;
-          if (Array.isArray(parsed)) {
-            dialogueCues = parsed.filter(
-              (c): c is NonNullable<Shot["dialogueCues"]>[number] =>
-                Boolean(c) &&
-                typeof (c as { startSec?: unknown }).startSec === "number" &&
-                typeof (c as { endSec?: unknown }).endSec === "number" &&
-                typeof (c as { text?: unknown }).text === "string",
-            );
-          }
-        } catch {
-          dialogueCues = [];
-        }
-      }
-      const rawSubAlign = String(r.subtitle_alignment_status ?? "aligned");
-      const subtitleAlignmentStatus: Shot["subtitleAlignmentStatus"] =
-        rawSubAlign === "needs_review" ? "needs_review" : "aligned";
-
-      return {
-        id: String(r.id),
-        sceneId: String(r.scene_id),
-        episodeId: String(r.episode_id),
-        orderIndex: Number(r.order_index),
-        title: String(r.title),
-        scale: (r.scale as Shot["scale"]) || "中景",
-        cameraMove: (r.camera_move as Shot["cameraMove"]) || "固定",
-        durationSec: Number(r.duration_sec ?? 3),
-        trimInSec: Number(r.trim_in_sec ?? 0),
-        trimOutSec: Number(r.trim_out_sec ?? 0),
-        speechOffsetSec: Number(Math.max(0, Number(r.speech_offset_sec ?? 0) || 0).toFixed(3)),
-        speechTrimEndSec:
-          r.speech_trim_end_sec === null || r.speech_trim_end_sec === undefined
-            ? null
-            : Number(Math.max(0, Number(r.speech_trim_end_sec) || 0).toFixed(3)),
-        visualPrompt: String(r.visual_prompt ?? ""),
-        negativePrompt: String(r.negative_prompt ?? ""),
-        dialogue: String(r.dialogue ?? ""),
-        speaker: String(r.speaker ?? ""),
-        speakerAssetId: r.speaker_asset_id ? String(r.speaker_asset_id) : null,
-        speakerStatus,
-        subtitle: String(r.subtitle ?? ""),
-        dialogueCues,
-        subtitleAlignmentStatus,
-        sourceSpan,
-        sourceAnchor: r.source_anchor ? String(r.source_anchor) : null,
-        keyBeat: Number(r.key_beat ?? 0) === 1,
-        keyBeatReason: String(r.key_beat_reason ?? ""),
-        videoPlanMode,
-        videoGenMode,
-        endFrameMediaPath: r.end_frame_media_path ? String(r.end_frame_media_path) : null,
-        referenceVideoPath: r.reference_video_path ? String(r.reference_video_path) : null,
-        nativeAudioEnabled: r.native_audio_enabled === undefined ? true : Number(r.native_audio_enabled) === 1,
-        seamTransitionType,
-        seamTransitionSec: Number(r.seam_transition_sec ?? 0.4),
-        audioJcutSec: Number(r.audio_jcut_sec ?? 0),
-        seamSfxType,
-        seamSfxVolumeDb: Number(r.seam_sfx_volume_db ?? -10),
-        actionSfxCues,
-        overlayCard,
-        playbackRate,
-        freezeTailSec,
-        impactFx,
-        colorGradePreset,
-        reframe,
-        performanceSheet,
-        characterAssetIds: JSON.parse(String(r.character_asset_ids_json ?? "[]")),
-        propAssetIds: JSON.parse(String(r.prop_asset_ids_json ?? "[]")),
-        requiredRefAssetIds: JSON.parse(String(r.required_ref_asset_ids_json ?? "[]")),
-        selectedImageTakeId: r.selected_image_take_id ? String(r.selected_image_take_id) : null,
-        selectedVideoTakeId: r.selected_video_take_id ? String(r.selected_video_take_id) : null,
-        selectedSpeechTakeId: r.selected_speech_take_id ? String(r.selected_speech_take_id) : null,
-        updatedAt: String(r.updated_at),
-      };
-    });
+    .map(rowToShot);
 
   const takes: Take[] = db
     .all<Record<string, unknown>>(`SELECT * FROM takes ORDER BY version_number ASC`)
@@ -385,7 +375,6 @@ export function readWorkspaceFromDb(
     ),
   );
   if (hasDeliveryTable) {
-    reconcilePendingDeliveryRecords(db);
     deliveryRecords = listDeliveryRecords(db, projectId).map((rec) => ({
       id: rec.id,
       projectId: rec.projectId,

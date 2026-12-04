@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AspectRatio } from "../../shared/types/domain";
 import { detectRasterImageMime } from "../providers/model-registry";
+import { stageContentAddressedAsset } from "../storage/cas-file";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { targetDimensions } from "./motion-filters";
 import { probeLastIncludedVideoTimeSec } from "./video-selection-frame";
@@ -127,7 +128,10 @@ export async function extractVideoLastFrame(input: {
     const assetsDir = path.join(input.projectDir, "assets");
     mkdirSync(assetsDir, { recursive: true });
     const fileName = `tail_${sha.slice(0, 16)}.png`;
-    writeFileSync(path.join(assetsDir, fileName), bytes);
+    const target = path.join(assetsDir, fileName);
+    if (!existsSync(target)) {
+      writeFileSync(target, bytes);
+    }
     return { mediaPath: `assets/${fileName}`, mediaSha256: sha };
   } finally {
     try {
@@ -157,9 +161,17 @@ export async function importShotAuxiliaryMedia(input: {
     throw new Error(`不支持的${input.kind === "image" ? "尾帧图片" : "参考视频"}格式：${ext || "(无扩展名)"}`);
   }
 
-  const buf = readFileSync(abs);
-  if (input.kind === "image" && !detectRasterImageMime(buf)) {
-    throw new Error("所选尾帧文件不是有效的 PNG/JPEG/WebP 图片。");
+  if (input.kind === "image") {
+    const fd = openSync(abs, "r");
+    const header = Buffer.alloc(64);
+    try {
+      const n = readSync(fd, header, 0, header.length, 0);
+      if (!detectRasterImageMime(header.subarray(0, n))) {
+        throw new Error("所选尾帧文件不是有效的 PNG/JPEG/WebP 图片。");
+      }
+    } finally {
+      closeSync(fd);
+    }
   }
 
   let durationSec: number | null = null;
@@ -187,11 +199,12 @@ export async function importShotAuxiliaryMedia(input: {
     }
   }
 
-  const sha = createHash("sha256").update(buf).digest("hex");
   const prefix = input.kind === "image" ? "end_" : "refvid_";
-  const fileName = `${prefix}${sha.slice(0, 16)}${ext}`;
-  const assetsDir = path.join(input.projectDir, "assets");
-  mkdirSync(assetsDir, { recursive: true });
-  copyFileSync(abs, path.join(assetsDir, fileName));
-  return { mediaPath: `assets/${fileName}`, mediaSha256: sha, durationSec };
+  const staged = stageContentAddressedAsset({
+    projectDir: input.projectDir,
+    sourceFilePath: abs,
+    allowedExts: allowed,
+    prefix,
+  });
+  return { mediaPath: staged.mediaPath, mediaSha256: staged.mediaSha256, durationSec };
 }

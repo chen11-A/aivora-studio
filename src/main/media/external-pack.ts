@@ -1,11 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   constants as fsConstants,
   copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
-  readFileSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -22,6 +21,7 @@ import type {
   ExternalPackExportResult,
 } from "../../shared/types/external-pack";
 import { injectLockedReferences } from "../providers/ref-image-injector";
+import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { ProjectStore } from "../storage/project-store";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { probeFileDurationSec } from "./motion-filters";
@@ -272,6 +272,13 @@ export function scanExternalDropFolder(input: {
   const items: ExternalDropMatchItem[] = [];
   let ignoredTempCount = 0;
 
+  const candidateFiles: Array<{
+    fullPath: string;
+    name: string;
+    sizeBytes: number;
+    mediaKind: ExternalDropMatchItem["mediaKind"];
+  }> = [];
+
   for (const name of entries) {
     if (name.startsWith(".")) continue;
     const fullPath = path.join(dir, name);
@@ -295,33 +302,36 @@ export function scanExternalDropFolder(input: {
         : null;
     if (!mediaKind) continue;
 
-    const sha256 = createHash("sha256").update(readFileSync(fullPath)).digest("hex");
-    const detectedIndex = parseShotIndexFromFilename(name);
+    candidateFiles.push({ fullPath, name, sizeBytes: stat.size, mediaKind });
+  }
 
-    let matchedShot = null as (typeof epShots)[number] | null;
-    let provenanceStatus: ExternalDropMatchItem["provenanceStatus"] = "unmatched";
-    let provenanceReason: string | undefined;
+  const provList =
+    candidateFiles.length > 0
+      ? matchExternalDropWithProvenance({
+          workspace: input.workspace,
+          episodeId: input.episodeId,
+          folderDir: dir,
+          filePaths: candidateFiles.map((c) => c.fullPath),
+        })
+      : [];
 
-    const prov = matchExternalDropWithProvenance({
-      workspace: input.workspace,
-      episodeId: input.episodeId,
-      folderDir: dir,
-      filePaths: [fullPath],
-    })[0];
-    if (prov) {
-      provenanceStatus = prov.status;
-      provenanceReason = prov.reason;
-      matchedShot =
-        prov.status === "matched" && prov.matchedShotId
-          ? (shotsById.get(prov.matchedShotId) ?? null)
-          : null;
-    }
+  for (let i = 0; i < candidateFiles.length; i += 1) {
+    const c = candidateFiles[i]!;
+    const sha256 = sha256FileSyncChunked(c.fullPath);
+    const detectedIndex = parseShotIndexFromFilename(c.name);
+    const prov = provList[i];
+    const provenanceStatus: ExternalDropMatchItem["provenanceStatus"] = prov?.status ?? "unmatched";
+    const provenanceReason = prov?.reason;
+    const matchedShot =
+      prov?.status === "matched" && prov.matchedShotId
+        ? (shotsById.get(prov.matchedShotId) ?? null)
+        : null;
 
     items.push({
-      filePath: fullPath,
-      fileName: name,
-      sizeBytes: stat.size,
-      mediaKind,
+      filePath: c.fullPath,
+      fileName: c.name,
+      sizeBytes: c.sizeBytes,
+      mediaKind: c.mediaKind,
       detectedIndex,
       matchedShotId: matchedShot?.id ?? null,
       matchedShotTitle: matchedShot?.title ?? null,
@@ -394,7 +404,7 @@ export async function commitExternalDropImport(
     const stagedPath = path.join(stagingDir, `stage_${randomUUID().replaceAll("-", "")}${ext}`);
     try {
       copyFileSync(item.filePath, stagedPath, fsConstants.COPYFILE_EXCL);
-      const stagedSha = createHash("sha256").update(readFileSync(stagedPath)).digest("hex").toLowerCase();
+      const stagedSha = sha256FileSyncChunked(stagedPath).toLowerCase();
       if (stagedSha !== expectedHash) {
         rejectedCount += 1;
         rejectedReasons.push(

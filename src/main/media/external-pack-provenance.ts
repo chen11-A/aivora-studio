@@ -5,6 +5,7 @@ import { resolveConfirmedFirstFrameTake, resolveShotTrimWindow } from "../../sha
 import { formatFlowPromptForShot } from "../../shared/performance-sheet";
 import { resolveShotSceneAsset } from "../../shared/prompt-compiler";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
+import { sha256FileSyncChunked } from "../storage/cas-file";
 import { resolveConfinedMediaPath } from "./media-protocol";
 
 /**
@@ -87,7 +88,7 @@ function resolveFirstFrameSha(
     const abs = resolveConfinedMediaPath(baseDir, take.mediaPath);
     if (abs && existsSync(abs)) {
       try {
-        return sha256Hex(readFileSync(abs));
+        return sha256FileSyncChunked(abs);
       } catch {
         // Fallback to take id + path below
       }

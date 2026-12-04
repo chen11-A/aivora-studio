@@ -190,6 +190,17 @@ CREATE TABLE IF NOT EXISTS app_kv (
 );
 `;
 
+export const PROJECT_INDEXES_SQL = `
+CREATE INDEX IF NOT EXISTS idx_episodes_project_order ON episodes(project_id, order_index);
+CREATE INDEX IF NOT EXISTS idx_assets_project_kind ON assets(project_id, kind, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_scenes_episode_order ON scenes(episode_id, order_index);
+CREATE INDEX IF NOT EXISTS idx_shots_episode_order ON shots(episode_id, order_index);
+CREATE INDEX IF NOT EXISTS idx_shots_scene_order ON shots(scene_id, order_index);
+CREATE INDEX IF NOT EXISTS idx_takes_shot_kind_ver ON takes(shot_id, kind, version_number);
+CREATE INDEX IF NOT EXISTS idx_jobs_project_created ON jobs(project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_archived_takes_episode ON archived_takes(episode_id);
+`;
+
 export function initProjectSchema(db: SqliteDriver, projectDir?: string): void {
   // FIX-01: Create & verify rolling backup of legacy populated DB BEFORE running ANY DDL/ALTER/UPDATE!
   const backup = ensurePreMigrationBackupIfNeeded(db, projectDir);
@@ -242,26 +253,37 @@ export function initProjectSchema(db: SqliteDriver, projectDir?: string): void {
   if (!assetCols.has("candidate_paths_json")) {
     db.exec(`ALTER TABLE assets ADD COLUMN candidate_paths_json TEXT NOT NULL DEFAULT '[]'`);
   }
-  // Idempotent v1.7 -> v1.8 backfill so migrated projects accurately surface unconfirmed/confirmed speakers
-  db.exec(`
-    UPDATE shots
-    SET speaker_status = 'unconfirmed'
-    WHERE TRIM(dialogue) != '' AND TRIM(speaker) = '' AND speaker_status = 'none';
-    UPDATE shots
-    SET speaker_status = 'confirmed'
-    WHERE TRIM(speaker) != '' AND speaker_status = 'none';
-    UPDATE shots
-    SET speaker_asset_id = (
-      SELECT id FROM assets
-      WHERE assets.kind = 'character' AND TRIM(assets.name) = TRIM(shots.speaker)
-      LIMIT 1
-    )
-    WHERE speaker_asset_id IS NULL AND TRIM(speaker) != '';
-  `);
+  // Idempotent v1.7 -> v1.8 backfill: only write when legacy un-backfilled rows exist
+  const needsSpeakerBackfill = Boolean(
+    db.get<{ ok: number }>(
+      `SELECT 1 AS ok FROM shots
+       WHERE (speaker_status = 'none' AND (TRIM(dialogue) != '' OR TRIM(speaker) != ''))
+          OR (speaker_asset_id IS NULL AND TRIM(speaker) != '')
+       LIMIT 1`,
+    ),
+  );
+  if (needsSpeakerBackfill) {
+    db.exec(`
+      UPDATE shots
+      SET speaker_status = 'unconfirmed'
+      WHERE TRIM(dialogue) != '' AND TRIM(speaker) = '' AND speaker_status = 'none';
+      UPDATE shots
+      SET speaker_status = 'confirmed'
+      WHERE TRIM(speaker) != '' AND speaker_status = 'none';
+      UPDATE shots
+      SET speaker_asset_id = (
+        SELECT id FROM assets
+        WHERE assets.kind = 'character' AND TRIM(assets.name) = TRIM(shots.speaker)
+        LIMIT 1
+      )
+      WHERE speaker_asset_id IS NULL AND TRIM(speaker) != '';
+    `);
+  }
   runV2SchemaMigrations(
     db,
     projectDir ? { projectDir, backupAlreadyCreated: Boolean(backup) } : undefined,
   );
+  db.exec(PROJECT_INDEXES_SQL);
 }
 
 export function initGlobalSchema(db: SqliteDriver): void {

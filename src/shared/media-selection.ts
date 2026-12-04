@@ -35,6 +35,10 @@ export function isSvgPlaceholderPath(path: string | null | undefined): boolean {
  */
 export function resolveActiveVisualTake(shot: Shot, takes: Take[]): Take | null {
   const shotTakes = takes.filter((t) => t.shotId === shot.id);
+  if (shot.videoPlanMode === "still_motion" && shot.selectedImageTakeId) {
+    const img = shotTakes.find((t) => t.id === shot.selectedImageTakeId && t.kind === "image");
+    if (img) return img;
+  }
   if (shot.selectedVideoTakeId) {
     const video = shotTakes.find((t) => t.id === shot.selectedVideoTakeId && t.kind === "video");
     if (video) return video;
@@ -59,6 +63,14 @@ export function resolvePreviewVisualTake(shot: Shot, takes: Take[]): Take | null
     shotTakes
       .filter((t) => t.kind === kind)
       .sort((a, b) => b.versionNumber - a.versionNumber)[0] ?? null;
+  if (shot.videoPlanMode === "still_motion") {
+    return (
+      shotTakes.find((t) => t.kind === "image" && t.isSelected) ??
+      byLatest("image") ??
+      shotTakes.find((t) => t.kind === "video" && t.isSelected) ??
+      byLatest("video")
+    );
+  }
   return (
     shotTakes.find((t) => t.kind === "video" && t.isSelected) ??
     shotTakes.find((t) => t.kind === "image" && t.isSelected) ??

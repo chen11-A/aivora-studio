@@ -1,11 +1,23 @@
-import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { ExportMode, ExportQcReport } from "../../shared/ipc-contract";
+import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { SqliteDriver } from "../storage/sqlite-driver";
 import type { ContentQcReport } from "./content-qc";
 
 export type DeliveryJournalStatus = "publishing" | "published" | "aborted";
+
+/**
+ * Tracks live `publishing` journal IDs currently executing inside this process so a concurrent
+ * `openProject()` / `listDeliveryRecords()` call NEVER mistakes an in-flight publish for a dead
+ * crashed process and prematurely aborts its journal record.
+ */
+const activeInProcessJournalIds = new Set<string>();
+
+export function releaseActiveDeliveryJournalId(recordId: string): void {
+  activeInProcessJournalIds.delete(recordId);
+}
 
 export type ExportDeliveryRecord = {
   id: string;
@@ -40,7 +52,7 @@ function rowToRecord(row: Record<string, unknown>): ExportDeliveryRecord {
 }
 
 export function sha256FileHex(filePath: string): string {
-  return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+  return sha256FileSyncChunked(filePath);
 }
 
 /**
@@ -81,11 +93,13 @@ export function beginDeliveryPublishJournal(
     now,
     now,
   );
+  activeInProcessJournalIds.add(id);
   const row = db.get<Record<string, unknown>>(`SELECT * FROM export_delivery_records WHERE id = ?`, id);
   return rowToRecord(row!);
 }
 
 export function markDeliveryPublished(db: SqliteDriver, recordId: string): ExportDeliveryRecord {
+  activeInProcessJournalIds.delete(recordId);
   const now = new Date().toISOString();
   db.run(
     `UPDATE export_delivery_records SET status = 'published', updated_at = ? WHERE id = ?`,
@@ -97,6 +111,7 @@ export function markDeliveryPublished(db: SqliteDriver, recordId: string): Expor
 }
 
 export function markDeliveryAborted(db: SqliteDriver, recordId: string): void {
+  activeInProcessJournalIds.delete(recordId);
   const now = new Date().toISOString();
   db.run(
     `UPDATE export_delivery_records SET status = 'aborted', updated_at = ? WHERE id = ? AND status = 'publishing'`,
@@ -106,7 +121,8 @@ export function markDeliveryAborted(db: SqliteDriver, recordId: string): void {
 }
 
 /**
- * Reconciles any `publishing` journal entries left behind by an abrupt crash/exit:
+ * Reconciles any orphaned `publishing` journal entries left behind by an abrupt crash/exit:
+ * - Skips any journal ID actively being published inside the current process.
  * - If the target file exists on disk AND its SHA-256 matches `output_sha256`, promotes it to `published`.
  * - Otherwise marks it `aborted` so stale incomplete intents never masquerade as delivered.
  */
@@ -114,6 +130,12 @@ export function reconcilePendingDeliveryRecords(db: SqliteDriver): {
   recoveredPublished: ExportDeliveryRecord[];
   markedAbortedCount: number;
 } {
+  const hasAny = db.get<{ id: string }>(
+    `SELECT id FROM export_delivery_records WHERE status = 'publishing' LIMIT 1`,
+  );
+  if (!hasAny) {
+    return { recoveredPublished: [], markedAbortedCount: 0 };
+  }
   const pendingRows = db.all<Record<string, unknown>>(
     `SELECT * FROM export_delivery_records WHERE status = 'publishing' ORDER BY created_at ASC`,
   );
@@ -122,6 +144,9 @@ export function reconcilePendingDeliveryRecords(db: SqliteDriver): {
 
   for (const raw of pendingRows) {
     const rec = rowToRecord(raw);
+    if (activeInProcessJournalIds.has(rec.id)) {
+      continue;
+    }
     let matchesDisk = false;
     if (existsSync(rec.outputPath)) {
       try {

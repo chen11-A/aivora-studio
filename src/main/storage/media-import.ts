@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { buildSpeechSnapshot, isSvgPlaceholderPath } from "../../shared/media-selection";
 import {
@@ -9,6 +9,7 @@ import {
   type TakeKind,
   type UpdateAssetInput,
 } from "../../shared/types/domain";
+import { sha256FileSyncChunked, stageContentAddressedAsset } from "./cas-file";
 import type { SqliteDriver } from "./sqlite-driver";
 
 const ALLOWED_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
@@ -20,23 +21,7 @@ function copyContentAddressedAsset(
   sourceFilePath: string,
   allowedExts: Set<string>,
 ): { mediaPath: string; mediaSha256: string; baseName: string } {
-  const abs = path.resolve(sourceFilePath);
-  const ext = path.extname(abs).toLowerCase();
-  if (!allowedExts.has(ext)) {
-    throw new Error(`不支持的素材文件格式：${ext || "(无扩展名)"}`);
-  }
-  const buf = readFileSync(abs);
-  const sha = createHash("sha256").update(buf).digest("hex");
-  const fileName = `${sha.slice(0, 16)}${ext}`;
-  const assetsDir = path.join(projectDir, "assets");
-  mkdirSync(assetsDir, { recursive: true });
-  const target = path.join(assetsDir, fileName);
-  copyFileSync(abs, target);
-  return {
-    mediaPath: `assets/${fileName}`,
-    mediaSha256: sha,
-    baseName: path.basename(abs, ext),
-  };
+  return stageContentAddressedAsset({ projectDir, sourceFilePath, allowedExts });
 }
 
 export function parseCandidatePaths(raw: unknown, currentPath?: string | null): string[] {
@@ -163,7 +148,7 @@ export function selectAssetCandidateInDb(
   let nextSha = row.media_sha256 ? String(row.media_sha256) : null;
   const absPath = path.resolve(projectDir, input.mediaPath);
   if (absPath.startsWith(path.resolve(projectDir)) && existsSync(absPath)) {
-    nextSha = createHash("sha256").update(readFileSync(absPath)).digest("hex");
+    nextSha = sha256FileSyncChunked(absPath);
   }
   const now = new Date().toISOString();
   db.transaction(() => {

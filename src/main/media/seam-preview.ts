@@ -12,7 +12,11 @@ import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import { resolveEffectiveColorGrade } from "../../shared/types/v24-cinematics";
 import { applyAudioSeamStaggering, probeShotAudioHandles } from "./audio-seam";
 import { mixEpisodeBgmAndSeamSfx } from "./bgm-sfx-composer";
-import { BASE_FFMPEG, renderShotSegment } from "./export-segment";
+import {
+  BASE_FFMPEG,
+  renderShotSegment,
+  resolveSpeechPreservingDurationSec,
+} from "./export-segment";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { buildEpisodeSeamTransitions, hasEpisodeAudioSeamOverrides, realignTimelineAfterTransitions } from "./seam-plan";
 import { composeSegmentsWithTransitions } from "./transition-composer";
@@ -64,18 +68,31 @@ export async function renderShotSeamPreview(params: {
   const gradeA = resolveEffectiveColorGrade(epColorGrade, shotA.colorGradePreset);
   const gradeB = resolveEffectiveColorGrade(epColorGrade, shotB.colorGradePreset);
 
+  const speechA = resolveEffectiveSpeechTake(shotA, params.workspace.takes, params.workspace.assets).take;
+  const speechB = resolveEffectiveSpeechTake(shotB, params.workspace.takes, params.workspace.assets).take;
+
   const winA = resolveShotTrimWindow(shotA);
   const winB = resolveShotTrimWindow(shotB);
-  const durA = Number(Math.min(SEAM_HALF_WINDOW_SEC, winA.effectiveDurationSec).toFixed(2));
+  const baseSpeechOffsetA = Math.max(0, shotA.speechOffsetSec ?? 0);
+  const timingA = await resolveSpeechPreservingDurationSec({
+    nominalDurationSec: winA.effectiveDurationSec,
+    speechTake: speechA,
+    speechOffsetSec: baseSpeechOffsetA,
+    speechTrimEndSec: shotA.speechTrimEndSec ?? null,
+    dialogueText: shotA.dialogue,
+    projectDir: params.projectDir,
+    ffprobePath,
+  });
+  const totalDurA = timingA.renderDurationSec;
+  const durA = Number(Math.min(SEAM_HALF_WINDOW_SEC, totalDurA).toFixed(2));
   const durB = Number(Math.min(SEAM_HALF_WINDOW_SEC, winB.effectiveDurationSec).toFixed(2));
 
-  // Align Shot A's standalone speech slice to the EXACT tail timeline window [effectiveDur - durA .. effectiveDur]
-  const tailStartTimelineA = Number(Math.max(0, winA.effectiveDurationSec - durA).toFixed(3));
+  // Align Shot A's standalone speech slice to the EXACT tail timeline window [totalDurA - durA .. totalDurA]
+  const tailStartTimelineA = Number(Math.max(0, totalDurA - durA).toFixed(3));
   const tailActiveSecA = Math.max(0, winA.activePlaybackSec - Math.min(tailStartTimelineA, winA.activePlaybackSec));
   const tailFreezeSecA = Number(Math.max(0, durA - tailActiveSecA).toFixed(2));
   const tailSourceDeltaA = Math.max(0.04, Number((tailActiveSecA * winA.playbackRate).toFixed(2)));
   const sliceATrimIn = Number(Math.max(winA.trimInSec, winA.trimOutSec - tailSourceDeltaA).toFixed(2));
-  const baseSpeechOffsetA = Math.max(0, shotA.speechOffsetSec ?? 0);
   const sliceASpeechOffset = Number((baseSpeechOffsetA + tailStartTimelineA).toFixed(3));
   const sliceASpeechEnd =
     shotA.speechTrimEndSec !== null && shotA.speechTrimEndSec !== undefined
@@ -112,9 +129,6 @@ export async function renderShotSeamPreview(params: {
     speechOffsetSec: baseSpeechOffsetB,
     speechTrimEndSec: sliceBSpeechEnd,
   };
-
-  const speechA = resolveEffectiveSpeechTake(shotA, params.workspace.takes, params.workspace.assets).take;
-  const speechB = resolveEffectiveSpeechTake(shotB, params.workspace.takes, params.workspace.assets).take;
 
   const cacheKey = createHash("sha256")
     .update(

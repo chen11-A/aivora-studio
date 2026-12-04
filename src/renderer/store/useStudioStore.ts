@@ -5,16 +5,19 @@ import type { ModelCenterSnapshot, ModelRouting, SaveProviderConfigInput } from 
 import { getDesktopClient } from "../lib/desktop-client";
 import { createPersistenceQueue, type SaveState } from "../lib/persistence-queue";
 import { CAPABILITY_LABELS, computeAutoFillRouting } from "../lib/provider-auto-route";
+import { createEntitySyncController } from "./studio-entity-sync";
 import { useEditHistoryStore } from "./useEditHistoryStore";
 
 const queue = createPersistenceQueue();
 let toastSeq = 0;
-let editSeq = 0;
-const latestEditSeq = new Map<string, number>();
 
 export async function flushPendingSaves(): Promise<boolean> {
   const res = await queue.flushAll();
   return res.ok;
+}
+
+export function clearPendingSaveErrors(): void {
+  queue.clearErrors();
 }
 
 function cleanIpcError(err: unknown, fallback: string): string {
@@ -57,6 +60,8 @@ interface StudioStore {
   setExportModalOpen: (open: boolean) => void;
   showToast: (message: string, durationMs?: number) => void;
   clearToast: () => void;
+  retryFailedSaves: () => Promise<boolean>;
+  discardFailedSaves: () => Promise<void>;
 
   createEpisode: (title?: string) => Promise<void>;
   editEpisodeScript: (episodeId: string, scriptText: string) => void;
@@ -87,6 +92,14 @@ interface StudioStore {
 
 export const useStudioStore = create<StudioStore>((set, get) => {
   const client = getDesktopClient();
+  const entitySync = createEntitySyncController({
+    queue,
+    client,
+    getState: get,
+    setState: set,
+    onBeforeShotPatch: (info) => useEditHistoryStore.getState().recordShotPatch(info),
+    formatError: cleanIpcError,
+  });
 
   const flashToast = (message: string, durationMs = 3400) => {
     const id = ++toastSeq;
@@ -111,6 +124,8 @@ export const useStudioStore = create<StudioStore>((set, get) => {
 
   const enterWorkspace = (ws: ProjectWorkspace) => {
     useEditHistoryStore.getState().clear();
+    entitySync.resetAllBuffers();
+    queue.clearErrors();
     const firstEp = ws.episodes[0]?.id ?? null;
     const firstShot = ws.shots.find((s) => s.episodeId === firstEp)?.id ?? ws.shots[0]?.id ?? null;
     set({ workspace: ws, activeStage: "script", activeEpisodeId: firstEp, activeShotId: firstShot, saveState: "saved", saveError: null });
@@ -228,6 +243,31 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       set({ toast: null });
     },
 
+    async retryFailedSaves() {
+      set({ saveState: "saving", saveError: null });
+      const res = await queue.retryFailed();
+      if (!res.ok) {
+        set({ saveState: "error", saveError: `重试保存仍失败（${res.error.message}）` });
+        return false;
+      }
+      set({ saveState: "saved", saveError: null });
+      flashToast("已重新保存成功");
+      return true;
+    },
+
+    async discardFailedSaves() {
+      const ws = get().workspace;
+      entitySync.resetAllBuffers();
+      queue.clearErrors();
+      if (ws) {
+        const clean = await client.openProject(ws.project.id).catch(() => null);
+        set({ ...(clean ? { workspace: clean } : {}), saveState: "saved", saveError: null });
+      } else {
+        set({ saveState: "idle", saveError: null });
+      }
+      flashToast("已放弃未落盘修改，恢复为磁盘已保存版本");
+    },
+
     async createEpisode(title) {
       const ws = get().workspace;
       if (!ws || !(await guardFlush())) return;
@@ -238,29 +278,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     },
 
     editEpisodeScript(episodeId, scriptText) {
-      const ws = get().workspace;
-      if (!ws) return;
-      set({
-        saveState: "saving",
-        saveError: null,
-        workspace: {
-          ...ws,
-          episodes: ws.episodes.map((ep) => (ep.id === episodeId ? { ...ep, scriptText } : ep)),
-        },
-      });
-      void queue
-        .enqueue(`episode:${episodeId}`, () =>
-          client.updateEpisode({ projectId: ws.project.id, episodeId, scriptText }),
-        )
-        .then(() => {
-          if (!queue.hasPending()) set({ saveState: "saved" });
-        })
-        .catch((err: unknown) => {
-          set({
-            saveState: "error",
-            saveError: err instanceof Error ? err.message : "剧本写入失败",
-          });
-        });
+      entitySync.editEpisodeScript(episodeId, scriptText);
     },
 
     async createAsset(input) {
@@ -310,24 +328,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     },
 
     editShot(patch) {
-      const ws = get().workspace;
-      if (!ws) return;
-      const { shotId, ...fields } = patch;
-      const key = `shot:${shotId}`;
-      const seq = ++editSeq;
-      latestEditSeq.set(key, seq);
-      const prevShot = ws.shots.find((s) => s.id === shotId);
-      if (prevShot) useEditHistoryStore.getState().recordShotPatch({ projectId: ws.project.id, prevShot, patch });
-      set({ saveState: "saving", saveError: null, workspace: { ...ws, shots: ws.shots.map((s) => (s.id === shotId ? { ...s, ...fields } : s)) } });
-      void queue.enqueue(key, async () => {
-        const saved = await client.updateShot({ projectId: ws.project.id, ...patch });
-        if (saved && typeof saved === "object" && "id" in saved && latestEditSeq.get(key) === seq) {
-          const cur = get().workspace;
-          if (cur && cur.project.id === ws.project.id) set({ workspace: { ...cur, shots: cur.shots.map((s) => (s.id === shotId ? saved : s)) } });
-        }
-      })
-        .then(() => { if (!queue.hasPending()) set({ saveState: "saved" }); })
-        .catch((err: unknown) => set({ saveState: "error", saveError: cleanIpcError(err, "镜头写入失败") }));
+      entitySync.editShot(patch);
     },
 
     async selectTake(shotId, takeId, kind) {
@@ -346,22 +347,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     },
 
     editAsset(patch) {
-      const ws = get().workspace;
-      if (!ws) return;
-      const { assetId, ...fields } = patch;
-      const key = `asset:${assetId}`;
-      const seq = ++editSeq;
-      latestEditSeq.set(key, seq);
-      set({ saveState: "saving", saveError: null, workspace: { ...ws, assets: ws.assets.map((a) => (a.id === assetId ? { ...a, ...fields } : a)) } });
-      void queue.enqueue(key, async () => {
-        const saved = await client.updateAsset({ projectId: ws.project.id, ...patch });
-        if (saved && typeof saved === "object" && "id" in saved && latestEditSeq.get(key) === seq) {
-          const cur = get().workspace;
-          if (cur && cur.project.id === ws.project.id) set({ workspace: { ...cur, assets: cur.assets.map((a) => (a.id === assetId ? saved : a)) } });
-        }
-      })
-        .then(() => { if (!queue.hasPending()) set({ saveState: "saved" }); })
-        .catch((err: unknown) => set({ saveState: "error", saveError: cleanIpcError(err, "资产写入失败") }));
+      entitySync.editAsset(patch);
     },
 
     async importAssetImage(assetId, sourceFilePath) {
