@@ -207,7 +207,7 @@ describe("Editor seam ±1s continuous playback, deterministic checks & 待看片
     });
 
     // 1. Cut-point 看接缝 button renders right at seam 0 and Inspector shows 待看片 + 3 deterministic checks
-    const seamBtn = host.querySelector('[data-testid="cut-seam-play-0"]') as HTMLButtonElement;
+    const seamBtn = host.querySelector('[data-testid="cut-seam-play-0"]') as HTMLElement;
     expect(seamBtn).toBeTruthy();
     expect(seamBtn.getAttribute("data-visual-status")).toBe("pending_watch");
 

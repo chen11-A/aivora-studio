@@ -51,14 +51,22 @@ export function EditorCutSeamStrip(props: {
           const compact = layA.width < 58;
 
           return (
-            <button
+            <div
               key={`cut-seam-${segA.shot.id}-${segB.shot.id}`}
-              type="button"
+              role="button"
+              tabIndex={0}
+              aria-label={`看接缝 第 ${idx + 1} 到 ${idx + 2} 镜`}
               data-testid={`cut-seam-play-${idx}`}
               data-seam-tone={tone}
               data-visual-status={audit?.visualStatus ?? "pending_watch"}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={() => onPlaySeam(cutTimeSec, idx)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onPlaySeam(cutTimeSec, idx);
+                }
+              }}
               style={{ left: `${cutX}px` }}
               title={`第 ${idx + 1}→${idx + 2} 镜切点 (${cutTimeSec.toFixed(1)}s) · 前后各播 1 秒 · ${visualLabel} · ${deterministicNote}`}
               className={`aivora-pressable absolute top-0 -translate-x-1/2 h-5 ${
@@ -69,7 +77,7 @@ export function EditorCutSeamStrip(props: {
             >
               <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} />
               <span>{compact ? "接缝" : "看接缝"}</span>
-            </button>
+            </div>
           );
         })}
       </div>
