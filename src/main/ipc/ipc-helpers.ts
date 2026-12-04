@@ -23,7 +23,7 @@ export function createAuthorizedIpcRegistrar(
     fn: (...args: Args) => Result | Promise<Result>,
   ) => {
     ipcMain.removeHandler(channel);
-    ipcMain.handle(channel, async (event, ...args) => {
+    ipcMain.handle(channel, (event, ...args) => {
       assertAuthorized(event);
       return fn(...(args as Args));
     });
