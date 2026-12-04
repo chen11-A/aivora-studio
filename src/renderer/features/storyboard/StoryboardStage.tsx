@@ -445,6 +445,7 @@ export function StoryboardStage() {
               onImportTake={(shotId, kind) => void importShotTake(shotId, kind)}
               onAddSyntheticTake={(shotId) => void addSyntheticTake(shotId, "image")}
               onSelectTake={(shotId, takeId, kind) => void selectTake(shotId, takeId, kind)}
+              onUseStillImage={(shotId) => useStudioStore.getState().editShot({ shotId, selectedVideoTakeId: null })}
             />
           </div>
         )}

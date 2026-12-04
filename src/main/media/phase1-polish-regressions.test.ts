@@ -90,7 +90,7 @@ describe("Phase 1 Principal Engineering Regressions & Speedups", () => {
     });
   });
 
-  it("BUG-B: validates take existence in selectTake and honors still_motion plan mode while preserving selectedVideoTakeId", async () => {
+  it("BUG-B: validates take existence in selectTake and supports explicit fallback to confirmed still image while retaining video candidate", async () => {
     const ff = await probeFfmpegStatus();
     if (!ff.available || !ff.ffmpegPath) return;
 
@@ -107,21 +107,24 @@ describe("Phase 1 Principal Engineering Regressions & Speedups", () => {
 
     store.importShotTakeFromPath({ projectId: ws.project.id, shotId, kind: "image", sourceFilePath: imgFile });
     const afterBoth = store.importShotTakeFromPath({ projectId: ws.project.id, shotId, kind: "video", sourceFilePath: vidFile });
-    const shotPaid = afterBoth.shots.find((s) => s.id === shotId)!;
+    const shotWithVid = afterBoth.shots.find((s) => s.id === shotId)!;
+    const vidTakeId = shotWithVid.selectedVideoTakeId!;
 
-    // 1. Dangling / nonexistent takeId MUST throw instead of corrupting shot pointers
+    // 1. Dangling / nonexistent / wrong-kind takeId MUST throw instead of corrupting shot pointers
     expect(() =>
       store.selectTake({ projectId: ws.project.id, shotId, takeId: "tk_nonexistent", kind: "video" }),
     ).toThrow(/不存在/);
+    expect(() =>
+      store.selectTake({ projectId: ws.project.id, shotId, takeId: vidTakeId, kind: "image" }),
+    ).toThrow(/不存在/);
 
-    // 2. In default paid_video mode, video take wins; in still_motion mode, image take wins WITHOUT wiping selectedVideoTakeId!
-    expect(resolveActiveVisualTake(shotPaid, afterBoth.takes)?.kind).toBe("video");
-    store.updateShot({ projectId: ws.project.id, shotId, videoPlanMode: "still_motion" });
-    const wsStill = store.openProject(ws.project.id);
-    const shotStill = wsStill.shots.find((s) => s.id === shotId)!;
-    expect(shotStill.selectedVideoTakeId).toBe(shotPaid.selectedVideoTakeId);
-    expect(resolveActiveVisualTake(shotStill, wsStill.takes)?.kind).toBe("image");
-    expect(resolvePreviewVisualTake(shotStill, wsStill.takes)?.kind).toBe("image");
+    // 2. Active visual is video; explicitly switching back to still image (selectedVideoTakeId: null) resolves confirmed image while keeping video take selectable!
+    expect(resolveActiveVisualTake(shotWithVid, afterBoth.takes)?.kind).toBe("video");
+    const switchedStill = store.updateShot({ projectId: ws.project.id, shotId, selectedVideoTakeId: null });
+    expect(resolveActiveVisualTake(switchedStill, afterBoth.takes)?.kind).toBe("image");
+    expect(resolvePreviewVisualTake(switchedStill, afterBoth.takes)?.kind).toBe("image");
+    const reselected = store.selectTake({ projectId: ws.project.id, shotId, takeId: vidTakeId, kind: "video" });
+    expect(resolveActiveVisualTake(reselected.shots.find((s) => s.id === shotId)!, reselected.takes)?.id).toBe(vidTakeId);
   });
 
   it("BUG-D: renderShotSeamPreview aligns Shot A speech to tail window instead of replaying speech from 0.0s", async () => {

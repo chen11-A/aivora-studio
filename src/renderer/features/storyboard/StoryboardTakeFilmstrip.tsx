@@ -18,6 +18,7 @@ export function StoryboardTakeFilmstrip(props: {
   onImportTake: (shotId: string, kind: "video" | "image") => void;
   onAddSyntheticTake: (shotId: string) => void;
   onSelectTake: (shotId: string, takeId: string, kind: Take["kind"]) => void;
+  onUseStillImage?: (shotId: string) => void;
 }) {
   const {
     currentShot,
@@ -34,6 +35,7 @@ export function StoryboardTakeFilmstrip(props: {
     onImportTake,
     onAddSyntheticTake,
     onSelectTake,
+    onUseStillImage,
   } = props;
 
   return (
@@ -84,6 +86,17 @@ export function StoryboardTakeFilmstrip(props: {
           </span>
           {currentShot && (
             <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+              {onUseStillImage && currentShot.selectedVideoTakeId && currentShot.selectedImageTakeId && (
+                <button
+                  type="button"
+                  data-testid="btn-use-still-image"
+                  onClick={() => onUseStillImage(currentShot.id)}
+                  className="aivora-pressable text-[11px] text-[var(--accent-amber-text)] hover:underline cursor-pointer"
+                  title="停用当前成片视频，改用已选首帧图片作为本镜画面（视频候选仍保留可随时切回）"
+                >
+                  改用静帧
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="btn-copy-open-flow"
