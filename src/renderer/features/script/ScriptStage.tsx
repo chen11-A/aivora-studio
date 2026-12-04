@@ -18,6 +18,7 @@ import { useStudioStore } from "../../store/useStudioStore";
 import { GeminiDirectorHandoff } from "./GeminiDirectorHandoff";
 import { DirectorProposalModal } from "./DirectorProposalModal";
 import { ScreenwriterOutlineModal } from "./ScreenwriterOutlineModal";
+import { ScriptModelStatusBanner } from "./ScriptModelStatusBanner";
 
 const SOFT_TARGET_OPTIONS = ["12", "16", "20", "24"] as const;
 
@@ -42,6 +43,7 @@ export function ScriptStage() {
   const syncDirectorUndoState = useAiGenerationStore((s) => s.syncDirectorUndoState);
   const liveReviewReport = useAiGenerationStore((s) => s.liveReviewReport);
   const clearLiveReviewReport = useAiGenerationStore((s) => s.clearLiveReviewReport);
+  const clearDirectorSplitError = useAiGenerationStore((s) => s.clearDirectorSplitError);
   const runLiveEpisodeReview = useAiGenerationStore((s) => s.runLiveEpisodeReview);
   const directorProposal = useAiGenerationStore((s) => s.directorProposal);
   const directorProposalTarget = useAiGenerationStore((s) => s.directorProposalTarget);
@@ -51,6 +53,7 @@ export function ScriptStage() {
   const projectId = workspace?.project.id ?? null;
   useEffect(() => {
     clearLiveReviewReport();
+    clearDirectorSplitError();
     setReviewExpanded(false);
     if (directorProposalTarget && projectId && directorProposalTarget.projectId !== projectId) {
       closeDirectorProposal();
@@ -61,6 +64,7 @@ export function ScriptStage() {
     activeEpisodeId,
     syncDirectorUndoState,
     clearLiveReviewReport,
+    clearDirectorSplitError,
     directorProposalTarget,
     closeDirectorProposal,
   ]);
@@ -261,19 +265,32 @@ export function ScriptStage() {
               />
             </div>
 
+            <ScriptModelStatusBanner />
+
             <button
               type="button"
               data-testid="run-director-split"
               disabled={directorLoading || charCount === 0}
               className="btn-primary w-full"
-              onClick={() => void proposeDirector()}
+              onClick={() => void proposeDirector({ mode: "ai" })}
             >
               {directorLoading ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <Sparkles className="w-3.5 h-3.5" />
               )}
-              <span>{directorLoading ? "正在逐场分析…" : "生成拆镜提案"}</span>
+              <span>{directorLoading ? "正在逐场分析…" : "生成 AI 拆镜提案"}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="run-offline-director-split"
+              disabled={directorLoading || charCount === 0}
+              className="btn-secondary w-full text-[11px] h-7"
+              onClick={() => void proposeDirector({ mode: "offline" })}
+              title="不调用云端 AI 模型，仅按本地分镜规则生成离线预览提案"
+            >
+              <span>本地规则拆镜（离线预览）</span>
             </button>
 
             {episode && <GeminiDirectorHandoff

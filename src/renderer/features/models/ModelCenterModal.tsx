@@ -53,6 +53,7 @@ export function ModelCenterModal() {
   const updateRouting = useStudioStore((s) => s.updateRouting);
 
   const oauthBusyId = useAiGenerationStore((s) => s.oauthBusyId);
+  const oauthErrorByProvider = useAiGenerationStore((s) => s.oauthErrorByProvider);
   const testingProviderId = useAiGenerationStore((s) => s.testingProviderId);
   const fetchingProviderId = useAiGenerationStore((s) => s.fetchingProviderId);
   const startOAuthLogin = useAiGenerationStore((s) => s.startOAuthLogin);
@@ -331,34 +332,49 @@ export function ModelCenterModal() {
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {snapshot.oauthAccounts.map((acc) => {
-                  const connected = acc.status === "connected";
+                  const vaultBlocked = !snapshot.vaultAvailable;
+                  const connected = !vaultBlocked && acc.status === "connected";
                   const busy = oauthBusyId === acc.providerId;
+                  const oauthError = oauthErrorByProvider[acc.providerId];
                   const isEditingModels = editingOAuthId === acc.providerId;
                   return (
                     <div
                       key={acc.providerId}
+                      data-testid={`oauth-card-${acc.providerId}`}
                       className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-3.5 flex flex-col gap-2"
                     >
                       <div className="flex items-center justify-between gap-3">
                         <div className="min-w-0">
-                          <div className="flex items-baseline gap-1.5">
+                          <div className="flex items-baseline gap-1.5 flex-wrap">
                             <span className="text-[13px] font-semibold text-[var(--text-primary)]">
                               {acc.displayName}
                             </span>
                             <span
+                              data-testid={`oauth-status-${acc.providerId}`}
                               className={`text-[11px] ${
-                                connected
-                                  ? "text-[var(--accent-success-text)] font-medium"
-                                  : acc.status === "expired"
-                                    ? "text-[var(--accent-amber-text)] font-medium"
-                                    : "text-[var(--text-muted)]"
+                                vaultBlocked
+                                  ? "text-[var(--accent-danger-text)] font-medium"
+                                  : connected
+                                    ? "text-[var(--accent-success-text)] font-medium"
+                                    : acc.status === "expired"
+                                      ? "text-[var(--accent-amber-text)] font-medium"
+                                      : "text-[var(--text-muted)]"
                               }`}
                             >
-                              · {connected ? "已登录" : acc.status === "expired" ? "已过期" : "未登录"}
+                              ·{" "}
+                              {vaultBlocked
+                                ? "未登录／本机无法安全保存凭证"
+                                : connected
+                                  ? "已登录"
+                                  : acc.status === "expired"
+                                    ? "已过期"
+                                    : "未登录"}
                             </span>
                           </div>
                           <div className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate">
-                            {acc.accountLabel || "使用系统浏览器安全登录，凭据仅存本机"}
+                            {vaultBlocked
+                              ? "系统加密凭据库不可用（Linux 需 gnome-keyring / kwallet，云端不支持明文保存）"
+                              : acc.accountLabel || "使用系统浏览器安全登录，凭据仅存本机"}
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -388,6 +404,7 @@ export function ModelCenterModal() {
                             <button
                               type="button"
                               disabled={busy}
+                              data-testid={`oauth-login-btn-${acc.providerId}`}
                               onClick={() => void startOAuthLogin(acc.providerId)}
                               className="btn-primary h-8 px-2.5 text-[11px]"
                             >
@@ -397,6 +414,17 @@ export function ModelCenterModal() {
                           )}
                         </div>
                       </div>
+                      {(vaultBlocked || oauthError) && (
+                        <div
+                          role="alert"
+                          data-testid={`oauth-error-${acc.providerId}`}
+                          className="rounded-lg px-2.5 py-1.5 bg-[var(--accent-danger-soft)] border border-[var(--accent-danger-border)] text-[11px] text-[var(--accent-danger-ink)] leading-snug"
+                        >
+                          {oauthError ||
+                            acc.note ||
+                            "未登录／本机无法安全保存凭证：系统加密凭据库不可用，已拒绝明文保存账号会话。"}
+                        </div>
+                      )}
                       <CollapsibleRegion open={isEditingModels}>
                         <div className="flex items-center gap-1.5 pt-2 border-t border-[var(--border-subtle)]">
                           <input

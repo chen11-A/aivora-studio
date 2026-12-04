@@ -37,7 +37,7 @@ export class OAuthManager {
         ok: false,
         providerId,
         status: "error",
-        message: "系统加密凭据库（DPAPI / Keychain / Secret Service）不可用，已拒绝明文保存账号会话。",
+        message: "未登录／本机无法安全保存凭证：系统加密凭据库（DPAPI / Keychain / Secret Service）不可用，已拒绝明文保存账号会话。",
       };
     }
 
@@ -155,6 +155,9 @@ export class OAuthManager {
   }
 
   async getValidAccessToken(providerId: OAuthProviderId): Promise<string> {
+    if (!this.globalConfig.getSnapshot().vaultAvailable) {
+      throw new Error("未登录／本机无法安全保存凭证：系统加密凭据库不可用，无法读取登录凭据。");
+    }
 
     if (providerId === "chatgpt-web") {
       const { status, payload } = this.globalConfig.loadOAuthSession<ChatGptTokenSession>(providerId);

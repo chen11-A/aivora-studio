@@ -123,6 +123,7 @@ function createHarness(client: Partial<AivoraDesktopApi>) {
     directorProposal: null,
     directorProposalTarget: null,
     directorApplyError: null,
+    directorSplitError: null,
     softTargetShotsPerScene: 16,
     screenwriterOpen: false,
     screenwriterProjectId: null,

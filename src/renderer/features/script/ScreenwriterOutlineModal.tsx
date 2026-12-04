@@ -82,7 +82,7 @@ export function ScreenwriterOutlineModal() {
   async function handleApplyAndSplit() {
     const epId = await applyOutline(true);
     if (epId) {
-      await proposeDirector();
+      await proposeDirector({ mode: "ai" });
     }
   }
 

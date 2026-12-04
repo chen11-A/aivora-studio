@@ -19,6 +19,7 @@ export type StoryPipelineStateSlice = {
   directorProposal: DirectorProposal | null;
   directorProposalTarget: DirectorProposalTarget | null;
   directorApplyError: string | null;
+  directorSplitError: string | null;
   softTargetShotsPerScene: number;
   screenwriterOpen: boolean;
   screenwriterProjectId: string | null;
@@ -32,6 +33,7 @@ export type StoryPipelineStateSlice = {
 export type StoryPipelineActions = {
   setSoftTargetShotsPerScene: (target: number) => void;
   closeDirectorProposal: () => void;
+  clearDirectorSplitError: () => void;
   closeScreenwriterOutline: () => void;
   setScreenwriterOutline: (outline: ScreenwriterOutlineProposal | null) => void;
   openScreenwriterModal: (rawText?: string) => Promise<void>;
@@ -41,6 +43,7 @@ export type StoryPipelineActions = {
   proposeDirector: (options?: {
     sceneDrafts?: ScreenwriterSceneDraft[];
     softTargetShotsPerScene?: number;
+    mode?: "ai" | "offline";
   }) => Promise<void>;
   applyDirector: () => Promise<boolean>;
   undoDirector: () => Promise<void>;
@@ -97,7 +100,11 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
         directorProposal: null,
         directorProposalTarget: null,
         directorApplyError: null,
+        directorSplitError: null,
       } as Partial<T>);
+    },
+    clearDirectorSplitError() {
+      set({ directorSplitError: null } as Partial<T>);
     },
     closeScreenwriterOutline() {
       set({
@@ -226,11 +233,11 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
       const reqEpisodeTitle = workspace.episodes.find((e) => e.id === epId)?.title ?? "当前分集";
       const softTarget = options?.softTargetShotsPerScene ?? get().softTargetShotsPerScene;
       const seq = ++directorReqSeq;
-      set({ directorLoading: true, directorApplyError: null } as Partial<T>);
+      set({ directorLoading: true, directorApplyError: null, directorSplitError: null } as Partial<T>);
       try {
         const flushed = await flushEdits("生成拆镜提案");
         if (!flushed.ok) {
-          set({ directorApplyError: flushed.errorMessage } as Partial<T>);
+          set({ directorApplyError: flushed.errorMessage, directorSplitError: flushed.errorMessage } as Partial<T>);
           return;
         }
         const res = await client.proposeDirectorSplit({
@@ -238,6 +245,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
           episodeId: epId,
           softTargetShotsPerScene: softTarget,
           sceneDrafts: options?.sceneDrafts,
+          ...(options?.mode ? { mode: options.mode } : {}),
         });
         if (seq !== directorReqSeq) return;
         const curState = useStudioStore.getState();
@@ -252,6 +260,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
             directorProposal: res.proposal,
             directorProposalTarget: boundTarget,
             directorApplyError: null,
+            directorSplitError: null,
           } as Partial<T>);
           const curEpId = curState.activeEpisodeId ?? curState.workspace?.episodes[0]?.id;
           if (curEpId && curEpId !== boundTarget.episodeId) {
@@ -261,10 +270,13 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
           // C01: Proposal summary is rendered inline inside DirectorProposalModal so no toast blocks the Accept button
           return;
         }
+        set({ directorSplitError: res.message } as Partial<T>);
         showToast(res.message);
       } catch (err) {
         if (seq === directorReqSeq) {
-          showToast(err instanceof Error ? err.message : "导演拆镜调用失败");
+          const msg = err instanceof Error ? err.message : "导演拆镜调用失败";
+          set({ directorSplitError: msg } as Partial<T>);
+          showToast(msg);
         }
       } finally {
         if (seq === directorReqSeq) {

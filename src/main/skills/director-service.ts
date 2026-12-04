@@ -44,6 +44,7 @@ import { buildScreenwriterOutline, splitNovelParagraphs } from "./screenwriter-o
 import { reviewProposalAgainstScript, reviewWorkspaceEpisode } from "./script-reviewer";
 
 import { DirectorWebHandoff } from "./director-web-handoff";
+import { resolveDirectorSplitGate } from "./director-auth-guard";
 
 export class DirectorService {
   private readonly webHandoff = new DirectorWebHandoff();
@@ -159,9 +160,11 @@ export class DirectorService {
           : undefined;
 
     const snap = this.globalConfig.getSnapshot();
-    const binding = snap.routing.script;
-
-    if (!binding) {
+    const gate = resolveDirectorSplitGate(snap, input.mode);
+    if (gate.action === "block") {
+      return { ok: false, errorCode: gate.errorCode, message: gate.message };
+    }
+    if (gate.action === "run_offline") {
       const proposal = stampDirectorProposalSnapshot(
         ws,
         ep.id,
@@ -174,7 +177,7 @@ export class DirectorService {
       return {
         ok: true,
         proposal,
-        message: "已生成三步离线拆镜提案（编剧分场 → 导演分镜 → 原文审片；配置剧本模型后将调用真实 AI）",
+        message: "已生成本地规则拆镜预览（非 AI 模型；配置并登录剧本模型后将调用真实 AI）",
       };
     }
 
@@ -440,6 +443,9 @@ export class DirectorService {
     if (!shot) return { ok: false, message: "镜头不存在" };
 
     const snap = this.globalConfig.getSnapshot();
+    if (!snap.vaultAvailable && (!snap.routing.script || snap.routing.script.source === "oauth")) {
+      return { ok: false, message: "未登录／本机无法安全保存凭证：无法调用 AI 动作精修。" };
+    }
     if (!snap.routing.script) {
       const proposal = buildOfflineActionPolish(shot, ws.assets);
       return { ok: true, proposal, message: "已生成动作三拍精修建议（确认后采纳）" };
@@ -456,7 +462,7 @@ export class DirectorService {
         maxOutputTokens: 2048,
       });
       if (!aiRes.ok) {
-        if (aiRes.budgetBlocked) {
+        if (aiRes.budgetBlocked || aiRes.authBlocked) {
           return { ok: false, message: aiRes.message };
         }
         const fallback = buildOfflineActionPolish(shot, ws.assets);

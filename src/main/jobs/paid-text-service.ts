@@ -22,7 +22,7 @@ import { estimateTextUsageCents } from "./budget-pricing";
 
 export type BudgetedTextCallResult =
   | { ok: true; rawText: string; providerSummary: string; ledgerId?: string; usage?: GeminiTokenUsage | null }
-  | { ok: false; budgetBlocked?: boolean; message: string };
+  | { ok: false; budgetBlocked?: boolean; authBlocked?: boolean; message: string };
 
 /**
  * Upfront headroom check for multi-scene director splits so a project budget cap
@@ -87,9 +87,18 @@ export async function runBudgetedTextModelCall(
   }
 
   if (binding.source === "oauth") {
-    const token = await deps.oauth.getValidAccessToken(
-      binding.sourceId as "chatgpt-web" | "grok-web",
-    );
+    let token: string;
+    try {
+      token = await deps.oauth.getValidAccessToken(
+        binding.sourceId as "chatgpt-web" | "grok-web",
+      );
+    } catch (err) {
+      return {
+        ok: false,
+        authBlocked: true,
+        message: err instanceof Error ? err.message : "未登录／本机无法安全保存凭证",
+      };
+    }
     if (binding.sourceId === "chatgpt-web") {
       const rawText = await completeChatGptResponsesText(
         {

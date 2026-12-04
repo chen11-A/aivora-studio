@@ -22,6 +22,7 @@ type AiGenerationStore = StoryPipelineStateSlice &
     pendingPlan: GenerationPlan | null;
     runningJob: boolean;
     oauthBusyId: OAuthProviderId | null;
+    oauthErrorByProvider: Partial<Record<OAuthProviderId, string>>;
     testingProviderId: string | null;
     fetchingProviderId: string | null;
     batchModalOpen: boolean;
@@ -87,6 +88,7 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
     directorProposal: null,
     directorProposalTarget: null,
     directorApplyError: null,
+    directorSplitError: null,
     softTargetShotsPerScene: 16,
     screenwriterOpen: false,
     screenwriterProjectId: null,
@@ -96,6 +98,7 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
     actionPolishProposal: null,
     lastUndoToken: null,
     oauthBusyId: null,
+    oauthErrorByProvider: {},
     testingProviderId: null,
     fetchingProviderId: null,
     batchModalOpen: false,
@@ -122,11 +125,25 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
     },
 
     async startOAuthLogin(providerId) {
-      set({ oauthBusyId: providerId });
+      set((s) => {
+        const nextErr = { ...s.oauthErrorByProvider };
+        delete nextErr[providerId];
+        return { oauthBusyId: providerId, oauthErrorByProvider: nextErr };
+      });
       try {
         const res = await client.oauthStartLogin(providerId);
         await syncModelCenter();
+        set((s) => {
+          const nextErr = { ...s.oauthErrorByProvider };
+          if (res.ok) delete nextErr[providerId];
+          else nextErr[providerId] = res.message;
+          return { oauthErrorByProvider: nextErr };
+        });
         showToast(res.message);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "网页账号登录失败";
+        set((s) => ({ oauthErrorByProvider: { ...s.oauthErrorByProvider, [providerId]: msg } }));
+        showToast(msg);
       } finally {
         set({ oauthBusyId: null });
       }
@@ -134,6 +151,11 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
 
     async disconnectOAuth(providerId) {
       const res = await client.oauthDisconnect(providerId);
+      set((s) => {
+        const nextErr = { ...s.oauthErrorByProvider };
+        delete nextErr[providerId];
+        return { oauthErrorByProvider: nextErr };
+      });
       await syncModelCenter();
       showToast(res.message);
     },

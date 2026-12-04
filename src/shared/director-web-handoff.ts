@@ -10,12 +10,14 @@ export type DirectorSplitInput = {
   episodeId: string;
   softTargetShotsPerScene?: number;
   sceneDrafts?: ScreenwriterSceneDraft[];
+  mode?: "ai" | "offline";
   webHandoff?: { kind: "prepare" } | { kind: "import"; ticket: string; reply: string };
 };
 
 export type DirectorSplitResult = {
   ok: boolean;
   message: string;
+  errorCode?: "AUTH_VAULT_UNAVAILABLE" | "OAUTH_NOT_LOGGED_IN" | "NO_SCRIPT_MODEL";
   proposal?: DirectorProposal;
   webHandoff?: { ticket: string; prompt: string };
 };

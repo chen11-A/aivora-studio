@@ -171,7 +171,11 @@ export function DirectorProposalModal() {
                 <button
                   type="button"
                   disabled={directorLoading}
-                  onClick={() => void proposeDirector()}
+                  onClick={() =>
+                    void proposeDirector({
+                      mode: activeProposal?.sourceMode === "offline_preview" ? "offline" : "ai",
+                    })
+                  }
                   className="btn-secondary h-7 px-2.5 text-[11px] shrink-0"
                 >
                   重新生成

@@ -102,15 +102,18 @@ export class GlobalConfigStore {
       };
     }
 
+    const vaultAvailable = this.vault.isAvailable();
     return {
-      vaultAvailable: this.vault.isAvailable(),
+      vaultAvailable,
       oauthAccounts: oauthRows.map((row) => ({
         providerId: row.provider_id,
         displayName: row.display_name,
-        status: row.status,
-        accountLabel: row.account_label,
+        status: vaultAvailable ? row.status : "disconnected",
+        accountLabel: vaultAvailable ? row.account_label : null,
         models: JSON.parse(row.models_json) as string[],
-        note: row.note,
+        note: vaultAvailable
+          ? row.note
+          : "未登录／本机无法安全保存凭证（当前系统加密凭据库不可用，已拒绝明文保存）",
         updatedAt: row.updated_at,
       })),
       providers: providerRows.map((row) => this.toProviderView(row)),
@@ -260,13 +263,20 @@ export class GlobalConfigStore {
   loadOAuthSession<T = Record<string, unknown>>(
     providerId: OAuthAccountView["providerId"],
   ): { status: OAuthAccountView["status"]; payload: T | null } {
+    if (!this.vault.isAvailable()) {
+      throw new Error("未登录／本机无法安全保存凭证：系统安全凭据库不可用，无法读取账号会话。");
+    }
     const row = this.db.get<{ status: OAuthAccountView["status"]; session_cipher_b64: string | null }>(
       `SELECT status, session_cipher_b64 FROM oauth_accounts WHERE provider_id = ?`,
       providerId,
     );
     if (!row || !row.session_cipher_b64) return { status: row?.status ?? "disconnected", payload: null };
-    const plain = this.vault.decryptFromBase64(row.session_cipher_b64);
-    return { status: row.status, payload: JSON.parse(plain) as T };
+    try {
+      const plain = this.vault.decryptFromBase64(row.session_cipher_b64);
+      return { status: row.status, payload: JSON.parse(plain) as T };
+    } catch {
+      throw new Error("未登录／本机无法安全保存凭证：本机凭据解密失败，请重新登录。");
+    }
   }
 
   updateOAuthModels(
