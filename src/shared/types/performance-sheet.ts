@@ -5,6 +5,7 @@ import {
   ShotContinuitySnapshotSchema,
   UpstreamSeamRefSchema,
 } from "./continuity";
+import { SeamContinuationCandidateSchema } from "./seam-continuation";
 
 export const PerformanceProfileSchema = z.enum([
   "standard",
@@ -100,6 +101,7 @@ export const ShotPerformanceSheetSchema = z.object({
   allowedChanges: z.array(AllowedContinuityChangeSchema).optional(),
   upstreamSeam: UpstreamSeamRefSchema.nullable().optional(),
   seamVisualReview: SeamVisualReviewSchema.nullable().optional(),
+  seamContinuations: z.array(SeamContinuationCandidateSchema).max(12).optional(),
   suggestions: ShotPerformanceSuggestionsSchema.optional(),
   sourceMode: z.enum(["ai", "offline_draft"]).default("offline_draft"),
   providerSummary: z.string().default(""),

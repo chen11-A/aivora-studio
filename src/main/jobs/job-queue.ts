@@ -23,6 +23,7 @@ import {
 } from "./job-dispatcher";
 import {
   getJobRow,
+  hasPendingJobForInputInDb,
   insertRunningJobRowInDb,
   listJobRows,
   reconcileOrphanRunningJobs,
@@ -142,6 +143,25 @@ export class GenerationJobQueue {
     if (!plan.lockedInput) return { drifted: false, reasons: [] };
     const ws = this.projects.openProject(plan.projectId);
     return detectGenerationPlanDrift(ws, plan);
+  }
+
+  async confirmAndRunSeamPlan(plan: GenerationPlan): Promise<JobExecutionResult> {
+    if (!plan.lockedInput?.seamContinuationOverride) {
+      throw new Error("仅接缝续拍覆盖计划可调用 confirmAndRunSeamPlan");
+    }
+    if (this.activeInputHashes.has(plan.inputSha256)) {
+      throw new Error("相同参数的接缝生成任务正在运行中，请勿重复提交");
+    }
+    const dbPending = hasPendingJobForInputInDb(this.projects, plan.projectId, plan.inputSha256);
+    if (dbPending.pending) {
+      throw new Error(
+        dbPending.status === "unknown"
+          ? "存在相同参数的待核实（UNKNOWN）接缝任务，请先在任务抽屉查单找回。"
+          : "相同参数的接缝生成任务正在数据库中运行，请勿重复提交。",
+      );
+    }
+    this.rememberPreparedPlan(plan);
+    return this.confirmAndRun(plan);
   }
 
   async confirmAndRun(rawPlan: GenerationPlan): Promise<JobExecutionResult> {

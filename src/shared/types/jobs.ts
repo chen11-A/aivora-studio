@@ -153,6 +153,7 @@ export type LockedGenerationInput = {
   referenceMediaPath: string | null;
   referenceMediaSha256: string | null;
   referenceItems?: LockedReferenceMediaItem[];
+  seamContinuationOverride?: boolean;
   speechVoice: string;
 };
 

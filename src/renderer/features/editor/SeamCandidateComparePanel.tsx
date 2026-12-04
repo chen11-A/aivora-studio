@@ -1,0 +1,268 @@
+import { useState } from "react";
+import { AlertTriangle, Check, CheckCircle2, Eye, FolderSearch, Loader2 } from "lucide-react";
+import type { ProjectWorkspace } from "@shared/types/domain";
+import type {
+  PreviewSeamCandidateResult,
+  SeamContinuationCandidate,
+  SeamRepairPlacement,
+  SeamTimelineImpact,
+} from "@shared/types/seam-continuation";
+import { getDesktopClient } from "../../lib/desktop-client";
+
+const STATUS_BADGE: Record<SeamContinuationCandidate["status"], { label: string; cls: string }> = {
+  packed_awaiting_manual_flow: {
+    label: "待你在 Flow 点击生成（未自动提交）",
+    cls: "bg-[var(--accent-amber-soft)] border-[var(--accent-amber-border)] text-[var(--accent-amber-text)]",
+  },
+  api_submitted: {
+    label: "已提交 API 生成中",
+    cls: "bg-[var(--accent-primary-soft)] border-[var(--accent-primary-border)] text-[var(--accent-primary-text)]",
+  },
+  returned_candidate: {
+    label: "候选已回流（未改原版）",
+    cls: "bg-[var(--accent-primary-soft)] border-[var(--accent-primary-border)] text-[var(--accent-primary-text)]",
+  },
+  adopted: {
+    label: "已局部采用",
+    cls: "bg-[var(--accent-success-soft)] border-[var(--accent-success-border)] text-[var(--accent-success-text)]",
+  },
+  discarded: {
+    label: "已弃用",
+    cls: "bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-muted)]",
+  },
+};
+
+const PLACEMENT_LABEL: Record<SeamRepairPlacement, string> = {
+  replace_next: "替换后镜候选",
+  replace_prev: "替换前镜候选",
+  insert_between: "插入中间过渡镜",
+};
+
+export function SeamCandidateComparePanel(props: {
+  projectId: string;
+  episodeId: string;
+  prevShotId: string;
+  nextShotId: string;
+  candidates: SeamContinuationCandidate[];
+  timelineImpactByPlacement: Record<SeamRepairPlacement, SeamTimelineImpact>;
+  onWorkspaceUpdated: (ws: ProjectWorkspace, toastMsg: string) => void;
+  onScanPackDropDir: (cand: SeamContinuationCandidate) => void;
+}) {
+  const {
+    projectId,
+    episodeId,
+    prevShotId,
+    nextShotId,
+    candidates,
+    timelineImpactByPlacement,
+    onWorkspaceUpdated,
+    onScanPackDropDir,
+  } = props;
+  const client = getDesktopClient();
+
+  const [comparingId, setComparingId] = useState<string | null>(null);
+  const [adoptingId, setAdoptingId] = useState<string | null>(null);
+  const [compareResultById, setCompareResultById] = useState<Record<string, PreviewSeamCandidateResult>>({});
+  const [pendingInsertCandId, setPendingInsertCandId] = useState<string | null>(null);
+  const [pendingImpact, setPendingImpact] = useState<SeamTimelineImpact | null>(null);
+  const [shiftSubtitles, setShiftSubtitles] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  if (candidates.length === 0) return null;
+
+  async function handleCompare(cand: SeamContinuationCandidate) {
+    setErrorMsg(null);
+    setComparingId(cand.id);
+    try {
+      const res = await client.previewSeamCandidate({
+        projectId,
+        episodeId,
+        prevShotId,
+        nextShotId,
+        candidateId: cand.id,
+      });
+      if (!res.ok) {
+        setErrorMsg(res.message);
+      } else {
+        setCompareResultById((prev) => ({ ...prev, [cand.id]: res }));
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "双边对比预览失败");
+    } finally {
+      setComparingId(null);
+    }
+  }
+
+  async function handleAdopt(cand: SeamContinuationCandidate, confirmShift = false) {
+    setErrorMsg(null);
+    if (cand.placement === "insert_between" && !confirmShift) {
+      const impact = timelineImpactByPlacement.insert_between;
+      setPendingInsertCandId(cand.id);
+      setPendingImpact(impact);
+      setShiftSubtitles(impact.affectedSubtitleCueCount > 0);
+      return;
+    }
+    setAdoptingId(cand.id);
+    try {
+      const res = await client.adoptSeamCandidate({
+        projectId,
+        episodeId,
+        nextShotId,
+        candidateId: cand.id,
+        confirmTimelineShift: confirmShift,
+        shiftEpisodeSubtitles: shiftSubtitles,
+      });
+      if (res.requiresShiftConfirmation && res.impact) {
+        setPendingInsertCandId(cand.id);
+        setPendingImpact(res.impact);
+        setShiftSubtitles(res.impact.affectedSubtitleCueCount > 0);
+        return;
+      }
+      if (!res.ok) {
+        setErrorMsg(res.message);
+        return;
+      }
+      setPendingInsertCandId(null);
+      setPendingImpact(null);
+      if (res.workspace) onWorkspaceUpdated(res.workspace, res.message);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "采用接缝候选失败");
+    } finally {
+      setAdoptingId(null);
+    }
+  }
+
+  return (
+    <div data-testid="seam-candidate-compare-panel" className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-3 flex flex-col gap-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+          接缝候选与双边对比（共 {candidates.length} 条）
+        </span>
+        <span className="text-[10px] text-[var(--text-muted)]">仅点「采用」才局部替换，原定稿默认保留</span>
+      </div>
+
+      {errorMsg && (
+        <div className="rounded-lg px-2.5 py-1.5 bg-[var(--accent-danger-soft)] border border-[var(--accent-danger-border)] text-[11px] text-[var(--accent-danger-text)]">
+          {errorMsg}
+        </div>
+      )}
+
+      <div className="flex flex-col gap-2">
+        {candidates.map((cand) => {
+          const badge = STATUS_BADGE[cand.status];
+          const preview = compareResultById[cand.id];
+          const hasVideo = Boolean(cand.mediaPath);
+          const isPendingShift = pendingInsertCandId === cand.id;
+          return (
+            <div key={cand.id} data-testid={`seam-candidate-row-${cand.id}`} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span data-testid={`seam-candidate-status-${cand.id}`} className={`px-2 py-0.5 rounded-full border text-[10px] font-medium ${badge.cls}`}>
+                    {badge.label}
+                  </span>
+                  <span className="text-[var(--text-secondary)] font-medium">{PLACEMENT_LABEL[cand.placement]}</span>
+                  {cand.durationSec && <span className="text-[var(--text-muted)] tabular-nums">{cand.durationSec.toFixed(1)}s</span>}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {cand.status === "packed_awaiting_manual_flow" && cand.dropDir && (
+                    <button type="button" onClick={() => onScanPackDropDir(cand)} className="btn-secondary h-6 px-2 text-[10px]">
+                      <FolderSearch className="w-3 h-3" />
+                      <span>扫描该包回流</span>
+                    </button>
+                  )}
+                  {hasVideo && (
+                    <button
+                      type="button"
+                      data-testid={`btn-compare-seam-candidate-${cand.id}`}
+                      disabled={comparingId === cand.id}
+                      onClick={() => void handleCompare(cand)}
+                      className="btn-secondary h-6 px-2 text-[10px]"
+                    >
+                      {comparingId === cand.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Eye className="w-3 h-3" />}
+                      <span>双边连播对比</span>
+                    </button>
+                  )}
+                  {hasVideo && (
+                    <button
+                      type="button"
+                      data-testid={`btn-adopt-seam-candidate-${cand.id}`}
+                      disabled={adoptingId === cand.id}
+                      onClick={() => void handleAdopt(cand, false)}
+                      className="btn-primary h-6 px-2.5 text-[10px]"
+                    >
+                      {adoptingId === cand.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCircle2 className="w-3 h-3" />}
+                      <span>{cand.status === "adopted" ? "再次采用" : "采用此候选"}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {cand.actionBeat && (
+                <div className="text-[11px] text-[var(--text-muted)] line-clamp-2">{cand.actionBeat}</div>
+              )}
+
+              {isPendingShift && pendingImpact && (
+                <div data-testid="insert-shift-confirm-box" className="rounded-lg border border-[var(--accent-amber-border)] bg-[var(--accent-amber-soft)] p-2.5 flex flex-col gap-2 text-[11px]">
+                  <div className="flex items-start gap-1.5 text-[var(--accent-amber-ink)] font-medium">
+                    <AlertTriangle className="w-3.5 h-3.5 text-[var(--accent-amber-text)] shrink-0 mt-0.5" />
+                    <span>{pendingImpact.summary}</span>
+                  </div>
+                  <label className="flex items-center gap-2 text-[var(--text-primary)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      data-testid="checkbox-shift-episode-subtitles"
+                      checked={shiftSubtitles}
+                      onChange={(e) => setShiftSubtitles(e.target.checked)}
+                      className="accent-[#10b981]"
+                    />
+                    <span>同步顺移切点后受影响的 {pendingImpact.affectedSubtitleCueCount} 条整集 SRT 字幕</span>
+                  </label>
+                  <div className="flex items-center justify-end gap-2">
+                    <button type="button" onClick={() => setPendingInsertCandId(null)} className="btn-secondary h-6 px-2 text-[10px]">
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="btn-confirm-insert-shift"
+                      disabled={adoptingId === cand.id}
+                      onClick={() => void handleAdopt(cand, true)}
+                      className="btn-primary h-6 px-2.5 text-[10px]"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>确认顺移并插入采用</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {preview && (
+                <div data-testid={`seam-ab-players-${cand.id}`} className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-black/80 p-1.5 flex flex-col gap-1">
+                    <div className="text-[10px] text-[var(--text-muted)] flex justify-between px-1">
+                      <span>A · 原接缝（{preview.originalDurationSec?.toFixed(1) ?? "-"}s）</span>
+                      <span>未改动定稿</span>
+                    </div>
+                    {preview.originalMediaPath ? (
+                      <video src={client.mediaUrl(projectId, preview.originalMediaPath)} controls preload="metadata" className="w-full max-h-40 rounded bg-black" />
+                    ) : (
+                      <div className="h-24 flex items-center justify-center text-[10px] text-[var(--text-muted)]">原接缝暂无可渲染画面</div>
+                    )}
+                  </div>
+                  <div className="rounded-lg border border-[var(--accent-primary-border)] bg-black/80 p-1.5 flex flex-col gap-1">
+                    <div className="text-[10px] text-[var(--accent-primary-text)] flex justify-between px-1">
+                      <span>B · 候选接缝（{preview.candidateDurationSec?.toFixed(1) ?? "-"}s）</span>
+                      <span>上下镜真衔接</span>
+                    </div>
+                    {preview.candidateMediaPath && (
+                      <video src={client.mediaUrl(projectId, preview.candidateMediaPath)} controls preload="metadata" className="w-full max-h-40 rounded bg-black" />
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

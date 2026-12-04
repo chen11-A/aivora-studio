@@ -1,0 +1,385 @@
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { resolvePreviewVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
+import type { AspectRatio, ProjectWorkspace, Shot, Take } from "../../shared/types/domain";
+import type { SeamRepairPlacement } from "../../shared/types/seam-continuation";
+import { resolveEffectiveColorGrade } from "../../shared/types/v24-cinematics";
+import { detectRasterImageMime } from "../providers/model-registry";
+import { sha256FileSyncChunked } from "../storage/cas-file";
+import { BASE_FFMPEG, renderShotSegment } from "./export-segment";
+import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
+import { resolveConfinedMediaPath } from "./media-protocol";
+import { probeFileDurationSec, targetDimensions } from "./motion-filters";
+import { renderShotSeamPreview } from "./seam-preview";
+
+function makeSliceShot(
+  baseShot: Shot,
+  opts: {
+    takeStartSec: number;
+    takeEndSec: number;
+    freezeTailSec?: number;
+  },
+): Shot {
+  const span = Math.max(0.5, Number((opts.takeEndSec - opts.takeStartSec).toFixed(2)));
+  return {
+    ...baseShot,
+    durationSec: span,
+    trimInSec: Number(Math.max(0, opts.takeStartSec).toFixed(2)),
+    trimOutSec: Number((Math.max(0, opts.takeStartSec) + span).toFixed(2)),
+    playbackRate: 1,
+    freezeTailSec: opts.freezeTailSec ?? 0,
+    dialogue: "",
+    subtitle: "",
+    dialogueCues: [],
+    speechOffsetSec: 0,
+    speechTrimEndSec: null,
+  };
+}
+
+/**
+ * Extracts a short cropped video segment ending strictly at the previous shot's adopted `trimOutSec`
+ * (never leaking discarded video past trim-out), re-encoded cleanly for Flow Extend or reference_video.
+ */
+export async function extractAdoptedTailClipSegment(input: {
+  videoAbsPath: string;
+  projectDir: string;
+  aspectRatio: AspectRatio;
+  trimInSec?: number | null;
+  trimOutSec?: number | null;
+  maxClipSec?: number;
+}): Promise<{ mediaPath: string; mediaSha256: string; durationSec: number; startSec: number; endSec: number }> {
+  if (!existsSync(input.videoAbsPath)) {
+    throw new Error("上一镜的视频文件不存在，无法裁剪采用尾段。");
+  }
+  const ff = await probeFfmpegStatus();
+  if (!ff.available || !ff.ffmpegPath) {
+    throw new Error(ff.message || "未检测到 FFmpeg，无法裁剪视频尾段。");
+  }
+  const probedDur = await probeFileDurationSec(input.videoAbsPath, "video");
+  const sourceDur = probedDur && Number.isFinite(probedDur) && probedDur > 0 ? probedDur : 4;
+  const trimIn = Math.max(0, Number(input.trimInSec ?? 0));
+  const rawOut = Number(input.trimOutSec ?? 0);
+  const safeEnd = Math.min(sourceDur, rawOut > trimIn + 0.2 ? rawOut : sourceDur);
+  const maxClip = Math.max(0.5, Math.min(2.8, input.maxClipSec ?? 2.0));
+  const clipLen = Number(Math.max(0.4, Math.min(maxClip, Math.max(0.4, safeEnd - trimIn))).toFixed(3));
+  const clipStart = Number(Math.max(trimIn, safeEnd - clipLen).toFixed(3));
+
+  const [w, h] = targetDimensions(input.aspectRatio);
+  const vf = `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,fps=30`;
+  const tmpMp4 = path.join(tmpdir(), `aivora-tailclip-${createHash("sha256").update(`${input.videoAbsPath}:${clipStart}:${clipLen}`).digest("hex").slice(0, 10)}.mp4`);
+
+  try {
+    // Place -ss after -i for frame-accurate clipping inside [trimIn, safeEnd) even on sparse keyframes
+    await runMediaBinary(
+      ff.ffmpegPath,
+      [
+        "-hide_banner",
+        "-nostdin",
+        "-y",
+        "-i",
+        input.videoAbsPath,
+        "-ss",
+        String(clipStart),
+        "-t",
+        String(clipLen),
+        "-vf",
+        vf,
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a?",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-movflags",
+        "+faststart",
+        tmpMp4,
+      ],
+      { timeoutMs: 45_000 },
+    );
+    if (!existsSync(tmpMp4)) {
+      throw new Error("未能生成上一镜采用尾段裁剪视频。");
+    }
+    const sha = sha256FileSyncChunked(tmpMp4);
+    const assetsDir = path.join(input.projectDir, "assets");
+    mkdirSync(assetsDir, { recursive: true });
+    const fileName = `tailclip_${sha.slice(0, 16)}.mp4`;
+    const targetAbs = path.join(assetsDir, fileName);
+    if (!existsSync(targetAbs)) copyFileSync(tmpMp4, targetAbs);
+    const actualDur = (await probeFileDurationSec(targetAbs, "video")) ?? clipLen;
+    return {
+      mediaPath: `assets/${fileName}`,
+      mediaSha256: sha,
+      durationSec: Number(actualDur.toFixed(2)),
+      startSec: clipStart,
+      endSec: safeEnd,
+    };
+  } finally {
+    try {
+      if (existsSync(tmpMp4)) rmSync(tmpMp4, { force: true });
+    } catch {
+      // ignore temp cleanup failure
+    }
+  }
+}
+
+/**
+ * Extracts the exact opening frame of a video file at its adopted `trimInSec`,
+ * normalized to canonical aspect-preserving dimensions in `assets/head_<sha16>.png`.
+ */
+export async function extractAdoptedHeadFrame(input: {
+  videoAbsPath: string;
+  projectDir: string;
+  aspectRatio: AspectRatio;
+  trimInSec?: number | null;
+}): Promise<{ mediaPath: string; mediaSha256: string }> {
+  if (!existsSync(input.videoAbsPath)) {
+    throw new Error("下一镜视频文件不存在，无法抽取入点帧。");
+  }
+  const ff = await probeFfmpegStatus();
+  if (!ff.available || !ff.ffmpegPath) {
+    throw new Error(ff.message || "未检测到 FFmpeg，无法抽取入点帧。");
+  }
+  const [w, h] = targetDimensions(input.aspectRatio);
+  const vf = `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1`;
+  const seekSec = Math.max(0, Number(input.trimInSec ?? 0));
+  const tmpPng = path.join(tmpdir(), `aivora-head-${createHash("sha256").update(`${input.videoAbsPath}:${seekSec}`).digest("hex").slice(0, 10)}.png`);
+
+  try {
+    await runMediaBinary(
+      ff.ffmpegPath,
+      [
+        "-hide_banner",
+        "-nostdin",
+        "-y",
+        "-i",
+        input.videoAbsPath,
+        ...(seekSec > 0.01 ? ["-ss", String(seekSec)] : []),
+        "-vf",
+        vf,
+        "-frames:v",
+        "1",
+        tmpPng,
+      ],
+      { timeoutMs: 30_000 },
+    );
+    if (!existsSync(tmpPng)) {
+      throw new Error("未能从视频入点位置解码有效画面。");
+    }
+    const bytes = readFileSync(tmpPng);
+    if (!detectRasterImageMime(bytes)) {
+      throw new Error("抽取的入点帧不是有效的 PNG 图像。");
+    }
+    const sha = createHash("sha256").update(bytes).digest("hex");
+    const assetsDir = path.join(input.projectDir, "assets");
+    mkdirSync(assetsDir, { recursive: true });
+    const fileName = `head_${sha.slice(0, 16)}.png`;
+    const targetAbs = path.join(assetsDir, fileName);
+    if (!existsSync(targetAbs)) copyFileSync(tmpPng, targetAbs);
+    return { mediaPath: `assets/${fileName}`, mediaSha256: sha };
+  } finally {
+    try {
+      if (existsSync(tmpPng)) rmSync(tmpPng, { force: true });
+    } catch {
+      // ignore temp cleanup failure
+    }
+  }
+}
+
+/**
+ * Renders bidirectional A/B seam preview MP4s under `exports/.seam-previews/` (allowed by `aivora-media://`)
+ * comparing the current active seam against the candidate replacement or inserted bridge clip.
+ */
+export async function renderSeamCandidateComparisonPreview(params: {
+  workspace: ProjectWorkspace;
+  projectDir: string;
+  episodeId: string;
+  prevShotId: string;
+  nextShotId: string;
+  placement: SeamRepairPlacement;
+  candidateMediaPath: string;
+  candidateDurationSec: number | null;
+}): Promise<{
+  ok: boolean;
+  originalMediaPath?: string;
+  originalDurationSec?: number;
+  candidateMediaPath?: string;
+  candidateDurationSec?: number;
+  message: string;
+}> {
+  const ff = await probeFfmpegStatus();
+  if (!ff.available || !ff.ffmpegPath || !ff.ffprobePath) {
+    return { ok: false, message: ff.message || "未检测到 FFmpeg，无法渲染接缝双边对比试片。" };
+  }
+  const candAbs = resolveConfinedMediaPath(params.projectDir, params.candidateMediaPath);
+  if (!candAbs || !existsSync(candAbs)) {
+    return { ok: false, message: `候选回片文件不存在或路径受限：${params.candidateMediaPath}` };
+  }
+
+  const prevShot = params.workspace.shots.find((s) => s.id === params.prevShotId);
+  const nextShot = params.workspace.shots.find((s) => s.id === params.nextShotId);
+  if (!prevShot || !nextShot) {
+    return { ok: false, message: "找不到接缝对应的前/后镜头。" };
+  }
+
+  const previewDir = path.join(params.projectDir, "exports", ".seam-previews");
+  mkdirSync(previewDir, { recursive: true });
+
+  // 1. Original active seam preview (mirrored under exports/.seam-previews for aivora-media:// playback)
+  let originalMediaPath: string | undefined;
+  let originalDurationSec: number | undefined;
+  const origRes = await renderShotSeamPreview({
+    workspace: params.workspace,
+    projectDir: params.projectDir,
+    episodeId: params.episodeId,
+    shotId: prevShot.id,
+  });
+  if (origRes.ok && origRes.mediaPath) {
+    const rawOrigAbs = path.join(params.projectDir, origRes.mediaPath);
+    if (existsSync(rawOrigAbs)) {
+      const mirrorRel = `exports/.seam-previews/${path.basename(origRes.mediaPath)}`;
+      const mirrorAbs = path.join(params.projectDir, mirrorRel);
+      if (!existsSync(mirrorAbs)) copyFileSync(rawOrigAbs, mirrorAbs);
+      originalMediaPath = mirrorRel;
+      originalDurationSec = origRes.durationSec;
+    }
+  }
+
+  // 2. Candidate seam preview in context (prev tail -> candidate -> next head)
+  const candSha = sha256FileSyncChunked(candAbs);
+  const probedCandDur = params.candidateDurationSec ?? (await probeFileDurationSec(candAbs, "video")) ?? 3;
+  const candDur = Number(Math.max(0.5, Math.min(params.placement === "insert_between" ? 4.5 : 2.5, probedCandDur)).toFixed(2));
+  const prevTake = resolvePreviewVisualTake(prevShot, params.workspace.takes);
+  const nextTake = resolvePreviewVisualTake(nextShot, params.workspace.takes);
+  const prevWin = resolveShotTrimWindow(prevShot);
+  const nextWin = resolveShotTrimWindow(nextShot);
+  const epGrade = params.workspace.episodes.find((e) => e.id === params.episodeId)?.colorGradePreset ?? "none";
+
+  const cacheKey = createHash("sha256")
+    .update(
+      JSON.stringify({
+        v: 1,
+        aspect: params.workspace.project.aspectRatio,
+        placement: params.placement,
+        candSha,
+        candDur,
+        prevTake: prevTake?.mediaSha256 ?? prevTake?.id ?? null,
+        prevWin: `${prevWin.trimInSec}-${prevWin.trimOutSec}`,
+        nextTake: nextTake?.mediaSha256 ?? nextTake?.id ?? null,
+        nextWin: `${nextWin.trimInSec}-${nextWin.trimOutSec}`,
+      }),
+    )
+    .digest("hex")
+    .slice(0, 16);
+  const candOutRel = `exports/.seam-previews/cand_${cacheKey}.mp4`;
+  const candOutAbs = path.join(params.projectDir, candOutRel);
+  if (existsSync(candOutAbs)) {
+    const dur = (await probeFileDurationSec(candOutAbs, "video")) ?? candDur;
+    return {
+      ok: true,
+      originalMediaPath,
+      originalDurationSec,
+      candidateMediaPath: candOutRel,
+      candidateDurationSec: dur,
+      message: "已加载缓存的双边接缝对比试片",
+    };
+  }
+
+  const candTake: Take = {
+    id: `tk_cand_${candSha.slice(0, 8)}`,
+    shotId: nextShot.id,
+    kind: "video",
+    versionNumber: 99,
+    mediaPath: params.candidateMediaPath,
+    mediaSha256: candSha,
+    promptSnapshot: "",
+    providerInfo: "seam_candidate",
+    isSelected: false,
+    durationSec: probedCandDur,
+    createdAt: new Date().toISOString(),
+  };
+
+  const renderQueue: Array<{ shot: Shot; take: Take; dur: number }> = [];
+  if (params.placement !== "replace_prev" && prevTake) {
+    const tailLen = Number(Math.min(params.placement === "insert_between" ? 1.2 : 1.5, prevWin.sourceDurationSec).toFixed(2));
+    const tailStart = Number(Math.max(prevWin.trimInSec, prevWin.trimOutSec - tailLen).toFixed(2));
+    renderQueue.push({
+      shot: makeSliceShot(prevShot, { takeStartSec: tailStart, takeEndSec: prevWin.trimOutSec }),
+      take: prevTake,
+      dur: tailLen,
+    });
+  }
+  renderQueue.push({
+    shot: makeSliceShot(nextShot, {
+      takeStartSec: params.placement === "replace_prev" ? Math.max(0, probedCandDur - candDur) : 0,
+      takeEndSec: params.placement === "replace_prev" ? probedCandDur : candDur,
+    }),
+    take: candTake,
+    dur: candDur,
+  });
+  if (params.placement !== "replace_next" && nextTake) {
+    const headLen = Number(Math.min(params.placement === "insert_between" ? 1.2 : 1.5, nextWin.sourceDurationSec).toFixed(2));
+    renderQueue.push({
+      shot: makeSliceShot(nextShot, { takeStartSec: nextWin.trimInSec, takeEndSec: nextWin.trimInSec + headLen }),
+      take: nextTake,
+      dur: headLen,
+    });
+  }
+
+  const scratchDir = await mkdtemp(path.join(tmpdir(), "aivora-cand-compare-"));
+  try {
+    const segFiles: string[] = [];
+    for (let i = 0; i < renderQueue.length; i += 1) {
+      const item = renderQueue[i]!;
+      const segName = await renderShotSegment({
+        dir: scratchDir,
+        index: i,
+        shot: item.shot,
+        take: item.take,
+        speechTake: null,
+        projectDir: params.projectDir,
+        aspectRatio: params.workspace.project.aspectRatio,
+        ffmpegPath: ff.ffmpegPath,
+        ffprobePath: ff.ffprobePath,
+        overrideDurationSec: item.dur,
+        colorGradePreset: resolveEffectiveColorGrade(epGrade, item.shot.colorGradePreset),
+      });
+      segFiles.push(segName);
+    }
+
+    if (segFiles.length === 1) {
+      copyFileSync(path.join(scratchDir, segFiles[0]!), candOutAbs);
+    } else {
+      const concatList = segFiles.map((f) => `file '${f.replaceAll("'", "'\\''")}'`).join("\n") + "\n";
+      await writeFile(path.join(scratchDir, "concat.txt"), concatList, "utf8");
+      await runMediaBinary(
+        ff.ffmpegPath,
+        [...BASE_FFMPEG, "-f", "concat", "-safe", "0", "-i", "concat.txt", "-c", "copy", candOutAbs],
+        { cwd: scratchDir },
+      );
+    }
+    const finalDur = (await probeFileDurationSec(candOutAbs, "video")) ?? candDur;
+    return {
+      ok: true,
+      originalMediaPath,
+      originalDurationSec,
+      candidateMediaPath: candOutRel,
+      candidateDurationSec: finalDur,
+      message: `已渲染双边接缝对比试片（候选段落 ${finalDur.toFixed(1)}s）`,
+    };
+  } catch (err) {
+    return { ok: false, message: `双边对比试片渲染失败：${err instanceof Error ? err.message : String(err)}` };
+  } finally {
+    await rm(scratchDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}

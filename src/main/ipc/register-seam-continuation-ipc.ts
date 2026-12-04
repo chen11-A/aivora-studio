@@ -1,0 +1,144 @@
+import { dialog, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import path from "node:path";
+import { SEAM_CONTINUATION_IPC_CHANNELS } from "../../shared/types/seam-continuation";
+import type {
+  AdoptSeamCandidateInput,
+  AnalyzeSeamContinuationInput,
+  ExportSeamFlowPackInput,
+  ImportSeamCandidateInput,
+  PreviewSeamCandidateInput,
+  SubmitSeamApiInput,
+} from "../../shared/types/seam-continuation";
+import type { GenerationJobQueue } from "../jobs/job-queue";
+import { renderSeamCandidateComparisonPreview } from "../media/seam-clip-extractor";
+import { analyzeSeamContinuationTask, exportSeamContinuationFlowPack } from "../media/seam-continuation-pack";
+import {
+  adoptSeamContinuationCandidate,
+  importSeamContinuationCandidate,
+  submitSeamContinuationViaApi,
+} from "../media/seam-continuation-service";
+import type { GlobalConfigStore } from "../storage/global-store";
+import type { ProjectStore } from "../storage/project-store";
+import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
+
+const ALLOWED_FLOW_HOSTS = new Set(["flow.google.com", "labs.google"]);
+
+function isSafeFlowUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== "https:" || !ALLOWED_FLOW_HOSTS.has(parsed.hostname)) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export type SeamContinuationIpcDeps = {
+  projects: ProjectStore;
+  globalConfig: GlobalConfigStore;
+  jobQueue: GenerationJobQueue;
+  allowedRevealPaths: Set<string>;
+  getWindow: () => BrowserWindow | null;
+  assertAuthorized: (event: IpcMainInvokeEvent) => void;
+};
+
+export function registerSeamContinuationIpc(deps: SeamContinuationIpcDeps): void {
+  const handle = createAuthorizedIpcRegistrar(deps.assertAuthorized);
+
+  handle(
+    SEAM_CONTINUATION_IPC_CHANNELS.SEAM_ANALYZE_CONTINUATION,
+    async (input: AnalyzeSeamContinuationInput) =>
+      analyzeSeamContinuationTask({ projects: deps.projects, globalConfig: deps.globalConfig }, input),
+  );
+
+  handle(
+    SEAM_CONTINUATION_IPC_CHANNELS.SEAM_EXPORT_FLOW_PACK,
+    async (input: ExportSeamFlowPackInput) => {
+      let targetDir = input.targetDir;
+      if (!targetDir) {
+        const win = deps.getWindow();
+        if (!win) return { ok: false, message: "窗口不可用" };
+        const chosen = await dialog.showOpenDialog(win, {
+          title: "选择接缝补拍 Flow 素材包导出目录",
+          properties: ["openDirectory", "createDirectory"],
+        });
+        if (chosen.canceled || !chosen.filePaths[0]) {
+          return { ok: false, message: "已取消导出接缝包" };
+        }
+        targetDir = chosen.filePaths[0];
+      }
+      const res = await exportSeamContinuationFlowPack(
+        { projects: deps.projects, globalConfig: deps.globalConfig },
+        { ...input, targetDir },
+      );
+      if (res.ok && res.outputDir) {
+        deps.allowedRevealPaths.add(path.resolve(res.outputDir));
+      }
+      if (res.ok && input.openFlowInBrowser) {
+        const safeUrl = isSafeFlowUrl(input.flowUrl || "https://flow.google.com/");
+        if (safeUrl) {
+          await shell.openExternal(safeUrl);
+          return { ...res, openedBrowser: true };
+        }
+      }
+      return { ...res, openedBrowser: false };
+    },
+  );
+
+  handle(
+    SEAM_CONTINUATION_IPC_CHANNELS.SEAM_SUBMIT_API,
+    async (input: SubmitSeamApiInput) =>
+      submitSeamContinuationViaApi(
+        { projects: deps.projects, globalConfig: deps.globalConfig, jobQueue: deps.jobQueue },
+        input,
+      ),
+  );
+
+  handle(
+    SEAM_CONTINUATION_IPC_CHANNELS.SEAM_IMPORT_CANDIDATE,
+    async (input: ImportSeamCandidateInput) => {
+      let sourceFilePath = input.sourceFilePath;
+      if (!sourceFilePath && !input.scanDropDir) {
+        const win = deps.getWindow();
+        if (!win) return { ok: false, message: "窗口不可用" };
+        const chosen = await dialog.showOpenDialog(win, {
+          title: "选择接缝补拍回流视频",
+          properties: ["openFile"],
+          filters: [{ name: "视频文件", extensions: ["mp4", "mov", "webm", "m4v", "mkv"] }],
+        });
+        if (chosen.canceled || !chosen.filePaths[0]) {
+          return { ok: false, message: "已取消导入回片视频" };
+        }
+        sourceFilePath = chosen.filePaths[0];
+      }
+      return importSeamContinuationCandidate({ projects: deps.projects }, { ...input, sourceFilePath });
+    },
+  );
+
+  handle(
+    SEAM_CONTINUATION_IPC_CHANNELS.SEAM_PREVIEW_CANDIDATE,
+    async (input: PreviewSeamCandidateInput) => {
+      const ws = deps.projects.openProject(input.projectId);
+      const nextShot = ws.shots.find((s) => s.id === input.nextShotId);
+      const cand = nextShot?.performanceSheet?.seamContinuations?.find((c) => c.id === input.candidateId);
+      if (!cand?.mediaPath) {
+        return { ok: false, message: "该接缝候选尚无回片视频文件，请先回流或导入。" };
+      }
+      return renderSeamCandidateComparisonPreview({
+        workspace: ws,
+        projectDir: ws.dirPath,
+        episodeId: input.episodeId,
+        prevShotId: input.prevShotId,
+        nextShotId: input.nextShotId,
+        placement: cand.placement,
+        candidateMediaPath: cand.mediaPath,
+        candidateDurationSec: cand.durationSec,
+      });
+    },
+  );
+
+  handle(
+    SEAM_CONTINUATION_IPC_CHANNELS.SEAM_ADOPT_CANDIDATE,
+    async (input: AdoptSeamCandidateInput) => adoptSeamContinuationCandidate({ projects: deps.projects }, input),
+  );
+}

@@ -1,14 +1,16 @@
-import { AlertTriangle, CheckCircle2, Eye, Play, ShieldAlert } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Eye, Film, Play, ShieldAlert } from "lucide-react";
 import type { SeamContinuityAudit } from "@shared/seam-continuity-audit";
 import type { SeamVisualReviewStatus } from "@shared/types/continuity";
 
 export function ShotSeamContinuityCard(props: {
   audit: SeamContinuityAudit;
   cutTimeSec: number | null;
+  candidateCount?: number;
   onPlaySeam: () => void;
   onSetVisualStatus: (status: SeamVisualReviewStatus) => void;
+  onOpenContinuation?: () => void;
 }) {
-  const { audit, cutTimeSec, onPlaySeam, onSetVisualStatus } = props;
+  const { audit, cutTimeSec, candidateCount = 0, onPlaySeam, onSetVisualStatus, onOpenContinuation } = props;
 
   const badgeCls =
     audit.visualStatus === "verified"
@@ -120,6 +122,23 @@ export function ShotSeamContinuityCard(props: {
           <Play className="w-3 h-3" />
           <span>看接缝 (±1s)</span>
         </button>
+        {onOpenContinuation && (
+          <button
+            type="button"
+            data-testid="btn-seam-generate-continuation"
+            onClick={onOpenContinuation}
+            className="btn-secondary h-6 px-2 text-[10px] border-[var(--accent-primary-border)] text-[var(--accent-primary-text)]"
+            title="从项目抽取真实素材并打包/提交生成该接缝的接续或补拍片段"
+          >
+            <Film className="w-3 h-3" />
+            <span>生成接续片段</span>
+            {candidateCount > 0 && (
+              <span className="px-1 rounded-full bg-[var(--accent-primary)] text-white text-[9px] tabular-nums">
+                {candidateCount}
+              </span>
+            )}
+          </button>
+        )}
         <button
           type="button"
           data-testid="btn-seam-mark-verified"

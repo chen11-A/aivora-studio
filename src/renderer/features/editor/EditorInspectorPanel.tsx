@@ -47,6 +47,7 @@ export function EditorInspectorPanel(props: {
   focusedSeamIndex?: number | null;
   segments?: TimelineSegment[];
   onPlaySeam?: (cutTimeSec: number, seamIndex: number) => void;
+  onOpenSeamContinuation?: (audit: SeamContinuityAudit) => void;
 }) {
   const {
     workspace,
@@ -77,6 +78,7 @@ export function EditorInspectorPanel(props: {
     focusedSeamIndex = null,
     segments = [],
     onPlaySeam,
+    onOpenSeamContinuation,
   } = props;
 
   const updateProjectSettings = useStudioStore((s) => s.updateProjectSettings);
@@ -288,12 +290,14 @@ export function EditorInspectorPanel(props: {
                 <ShotSeamContinuityCard
                   audit={targetSeamAudit}
                   cutTimeSec={targetCutTimeSec}
+                  candidateCount={workspace.shots.find((s) => s.id === targetSeamAudit.nextShotId)?.performanceSheet?.seamContinuations?.length ?? 0}
                   onPlaySeam={() => {
                     if (targetCutTimeSec !== null && targetSeamIndex !== null) {
                       onPlaySeam?.(targetCutTimeSec, targetSeamIndex);
                     }
                   }}
                   onSetVisualStatus={handleSetSeamVisualStatus}
+                  onOpenContinuation={onOpenSeamContinuation ? () => onOpenSeamContinuation(targetSeamAudit) : undefined}
                 />
               )}
 

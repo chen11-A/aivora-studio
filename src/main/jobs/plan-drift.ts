@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import {
   compileConcreteContinuityDirectives,
   resolveUpstreamAdoptedTakeForShot,
@@ -60,6 +60,32 @@ export function detectGenerationPlanDrift(
   const shot = ws.shots.find((s) => s.id === plan.shotId);
   if (!shot) {
     return { drifted: true, reasons: ["镜头已删除"] };
+  }
+
+  if (locked.seamContinuationOverride) {
+    if (ws.project.aspectRatio !== locked.aspectRatio) {
+      reasons.push("画幅比例");
+    }
+    const verifyMedia = (mediaPath: string | null | undefined, expectedSha: string | null | undefined, label: string) => {
+      if (!mediaPath) return;
+      const abs = resolveConfinedMediaPath(ws.dirPath, mediaPath);
+      if (!abs || !existsSync(abs)) {
+        reasons.push(`${label}文件已不存在`);
+        return;
+      }
+      if (expectedSha) {
+        const actualSha = createHash("sha256").update(readFileSync(abs)).digest("hex");
+        if (actualSha !== expectedSha) reasons.push(`${label}内容已变化`);
+      }
+    };
+    verifyMedia(locked.firstFrameMediaPath, null, "接缝首帧图");
+    verifyMedia(locked.lastFrameMediaPath, locked.lastFrameMediaSha256, "接缝尾帧图");
+    verifyMedia(locked.referenceMediaPath, locked.referenceMediaSha256, "接缝主参考图");
+    verifyMedia(locked.referenceVideoMediaPath, locked.referenceVideoMediaSha256, "接缝尾段视频");
+    for (const item of locked.referenceItems ?? []) {
+      verifyMedia(item.mediaPath, item.mediaSha256, `参考「${item.label}」`);
+    }
+    return { drifted: reasons.length > 0, reasons };
   }
 
   if (plan.kind === "speech") {

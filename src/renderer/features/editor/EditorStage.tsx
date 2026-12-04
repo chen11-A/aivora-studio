@@ -15,6 +15,7 @@ import { EditorInspectorPanel, type EditorInspectorTab } from "./EditorInspector
 import { EditorLivePreviewOverlay } from "./EditorLivePreviewOverlay";
 import { computeLiveCinematicPreview, EditorSafeZoneOverlay } from "./EditorSafeZoneOverlay";
 import { EditorTimeline } from "./EditorTimeline";
+import { SeamContinuationModal } from "./SeamContinuationModal";
 import { EditorSubtitlePreviewBar, ShotOverlayPreview } from "./ShotOverlayPreview";
 import { computeLiveTransitionState } from "./timeline-math";
 import { useBgmPreviewSync } from "./useBgmPreviewSync";
@@ -44,6 +45,7 @@ export function EditorStage() {
   const [inspectorTab, setInspectorTab] = useState<EditorInspectorTab>("video");
   const [safeZoneVisible, setSafeZoneVisible] = useState(false);
   const [focusedSeamIndex, setFocusedSeamIndex] = useState<number | null>(null);
+  const [continuationSeam, setContinuationSeam] = useState<{ prevShotId: string; nextShotId: string } | null>(null);
   const bgmRef = useRef<HTMLAudioElement | null>(null);
 
   const handleSelectBgmCue = useCallback((cueId: string | null) => {
@@ -435,6 +437,7 @@ export function EditorStage() {
           focusedSeamIndex={playback.seamWindow?.seamIndex ?? focusedSeamIndex}
           segments={playback.segments}
           onPlaySeam={handlePlaySeam}
+          onOpenSeamContinuation={(a) => setContinuationSeam({ prevShotId: a.prevShotId, nextShotId: a.nextShotId })}
         />
       </div>
 
@@ -456,6 +459,15 @@ export function EditorStage() {
         activeSeamIndex={playback.seamWindow?.seamIndex ?? focusedSeamIndex}
         onPlaySeam={handlePlaySeam}
       />
+      {continuationSeam && effectiveEpId && (
+        <SeamContinuationModal
+          workspace={workspace} episodeId={effectiveEpId}
+          prevShotId={continuationSeam.prevShotId} nextShotId={continuationSeam.nextShotId}
+          onClose={() => setContinuationSeam(null)}
+          onExtendPrevTrimOut={(shotId, nextOut) => { editShot({ shotId, trimOutSec: nextOut }); setTrimPulseSeq((n) => n + 1); }}
+          onWorkspaceUpdated={(ws, toastMsg) => { useStudioStore.setState({ workspace: ws }); showToast(toastMsg); }}
+        />
+      )}
     </div>
   );
 }

@@ -464,5 +464,5 @@ export function registerIpcHandlers(deps: {
   });
   registerDeliveryIpcHandlers({ projects: deps.projects, allowedRevealPaths, assertAuthorized });
   registerBudgetIpcHandlers({ projects: deps.projects, jobs: deps.jobQueue, assertAuthorized });
-  registerContinuityIpcHandlers({ projects: deps.projects, getWindow: deps.getWindow, assertAuthorized });
+  registerContinuityIpcHandlers({ projects: deps.projects, globalConfig: deps.globalConfig, jobQueue: deps.jobQueue, allowedRevealPaths, getWindow: deps.getWindow, assertAuthorized });
 }

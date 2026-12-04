@@ -17,6 +17,7 @@ import {
 import { createV22PreviewFallback } from "./v22-preview-fallback";
 import { createV23PreviewFallback } from "./v23-preview-fallback";
 import { buildBrowserPreviewTimeline, createV24PreviewFallback } from "./v24-preview-fallback";
+import { createSeamContinuationFallback } from "./seam-continuation-fallback";
 
 function makeDemoSvgDataUrl(
   title: string,
@@ -342,6 +343,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     ...createV22PreviewFallback(),
     ...createV23PreviewFallback(workspaces),
     ...createV24PreviewFallback(workspaces),
+    ...createSeamContinuationFallback(),
     mediaUrl: (_projectId, relativePath) => relativePath,
     resolveDroppedFilePath: () => null,
   };
