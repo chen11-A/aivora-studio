@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   AllowedContinuityChangeSchema,
+  SeamVisualReviewSchema,
   ShotContinuitySnapshotSchema,
   UpstreamSeamRefSchema,
 } from "./continuity";
@@ -98,6 +99,7 @@ export const ShotPerformanceSheetSchema = z.object({
   continuityOut: ShotContinuitySnapshotSchema.optional(),
   allowedChanges: z.array(AllowedContinuityChangeSchema).optional(),
   upstreamSeam: UpstreamSeamRefSchema.nullable().optional(),
+  seamVisualReview: SeamVisualReviewSchema.nullable().optional(),
   suggestions: ShotPerformanceSuggestionsSchema.optional(),
   sourceMode: z.enum(["ai", "offline_draft"]).default("offline_draft"),
   providerSummary: z.string().default(""),

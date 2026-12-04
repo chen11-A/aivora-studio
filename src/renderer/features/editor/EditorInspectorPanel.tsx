@@ -1,16 +1,20 @@
 import { AlertTriangle, CheckCircle2, Download, Scissors } from "lucide-react";
-import type { evaluateEpisodeExportReadiness, resolveShotTrimWindow } from "@shared/media-selection";
+import { type resolveShotTrimWindow, type evaluateEpisodeExportReadiness } from "@shared/media-selection";
+import { buildSeamVisualReviewUpdate, type SeamContinuityAudit } from "@shared/seam-continuity-audit";
+import type { SeamVisualReviewStatus } from "@shared/types/continuity";
 import type { Asset, ColorGradePreset, Episode, EpisodeBgmCue, ProjectWorkspace, Shot, Take } from "@shared/types/domain";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { useStudioStore } from "../../store/useStudioStore";
 import { BgmTrackControls } from "./BgmTrackControls";
 import { ShotCinematicControls } from "./ShotCinematicControls";
 import { ShotOverlayControls } from "./ShotOverlayControls";
+import { ShotSeamContinuityCard } from "./ShotSeamContinuityCard";
 import { ShotSeamControls } from "./ShotSeamControls";
 import { ShotSubtitleReviewBanner } from "./ShotSubtitleReviewBanner";
 import { ShotSubtitleTimingControls } from "./ShotSubtitleTimingControls";
 import { SoundscapeControls } from "./SoundscapeControls";
 import { SubtitleStylePicker } from "./SubtitleStylePicker";
+import type { TimelineSegment } from "./useTimelinePlayback";
 
 export type EditorInspectorTab = "video" | "subtitle" | "audio" | "export";
 
@@ -39,6 +43,10 @@ export function EditorInspectorPanel(props: {
   activeTab: EditorInspectorTab;
   onTabChange: (tab: EditorInspectorTab) => void;
   onUpdateEpisodeSubtitleCues: (cues: NonNullable<Episode["subtitleCues"]>, label?: string) => void;
+  seamAudits?: SeamContinuityAudit[];
+  focusedSeamIndex?: number | null;
+  segments?: TimelineSegment[];
+  onPlaySeam?: (cutTimeSec: number, seamIndex: number) => void;
 }) {
   const {
     workspace,
@@ -65,6 +73,10 @@ export function EditorInspectorPanel(props: {
     activeTab,
     onTabChange,
     onUpdateEpisodeSubtitleCues,
+    seamAudits = [],
+    focusedSeamIndex = null,
+    segments = [],
+    onPlaySeam,
   } = props;
 
   const updateProjectSettings = useStudioStore((s) => s.updateProjectSettings);
@@ -83,6 +95,24 @@ export function EditorInspectorPanel(props: {
       : issueCount > 0
         ? `可试片 · 待修 ${issueCount} 项`
         : "可试片导出";
+
+  const targetSeamIndex =
+    seamAudits.length === 0
+      ? null
+      : focusedSeamIndex !== null && focusedSeamIndex >= 0 && focusedSeamIndex < seamAudits.length
+        ? focusedSeamIndex
+        : Math.min(Math.max(0, activeShotIndex), seamAudits.length - 1);
+  const targetSeamAudit = targetSeamIndex !== null ? (seamAudits[targetSeamIndex] ?? null) : null;
+  const targetCutTimeSec =
+    targetSeamIndex !== null && segments[targetSeamIndex] && segments[targetSeamIndex + 1]
+      ? Number(((segments[targetSeamIndex]!.endSec + segments[targetSeamIndex + 1]!.startSec) / 2).toFixed(3))
+      : null;
+
+  function handleSetSeamVisualStatus(status: SeamVisualReviewStatus) {
+    if (!targetSeamAudit) return;
+    const patch = buildSeamVisualReviewUpdate(workspace, targetSeamAudit, status);
+    if (patch) editShot(patch);
+  }
 
   return (
     <aside className="bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] flex flex-col min-h-0 overflow-hidden">
@@ -251,6 +281,19 @@ export function EditorInspectorPanel(props: {
                   episodeColorGrade={episodeColorGrade}
                   shot={currentShot}
                   onUpdateShot={(patch) => editShot({ shotId: currentShot.id, ...patch })}
+                />
+              )}
+
+              {targetSeamAudit && (
+                <ShotSeamContinuityCard
+                  audit={targetSeamAudit}
+                  cutTimeSec={targetCutTimeSec}
+                  onPlaySeam={() => {
+                    if (targetCutTimeSec !== null && targetSeamIndex !== null) {
+                      onPlaySeam?.(targetCutTimeSec, targetSeamIndex);
+                    }
+                  }}
+                  onSetVisualStatus={handleSetSeamVisualStatus}
                 />
               )}
 

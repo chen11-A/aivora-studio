@@ -277,7 +277,7 @@ export function evaluateQcSignals(input: {
 
   const ok = issues.length === 0;
   const summary = ok
-    ? `成片质检通过 · ${lufsText}${tpSegment} · 无黑屏/破音/异常静音`
+    ? `FFmpeg 技术质检通过（仅音画/黑屏/静帧，不含画面连戏） · ${lufsText}${tpSegment} · 无黑屏/破音/异常静音`
     : `成片质检发现 ${issues.length} 项提醒 · ${lufsText}${tpSegment}`;
 
   return {

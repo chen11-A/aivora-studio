@@ -79,6 +79,7 @@ type Props = {
   mergeAll: boolean;
   allIssues: DeliveryIssueRow[];
   contentQc: EpisodeContentQcResult | null;
+  pendingContinuitySeams?: number;
   humanReviewed: boolean;
   queue: DeliveryQueueView | null;
   onClose: () => void;
@@ -94,6 +95,7 @@ export function DeliveryDrawer({
   mergeAll,
   allIssues,
   contentQc,
+  pendingContinuitySeams = 0,
   humanReviewed,
   queue,
   onClose,
@@ -181,6 +183,14 @@ export function DeliveryDrawer({
                 </div>
               ) : (
                 <div className="text-[11px] text-[var(--text-muted)]">点击复查核验当前集台词、说话人与字幕折行安全区</div>
+              )}
+              {pendingContinuitySeams > 0 && (
+                <div
+                  data-testid="delivery-seam-pending-notice"
+                  className="text-[11px] text-[var(--accent-amber-text)] bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] rounded-lg px-2 py-1"
+                >
+                  画面连戏：{pendingContinuitySeams} 处接缝「待看片」（不以 FFmpeg 技术绿灯替代）
+                </div>
               )}
               <button
                 type="button"

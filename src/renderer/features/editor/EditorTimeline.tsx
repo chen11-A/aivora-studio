@@ -1,9 +1,11 @@
 import { useMemo, useRef, useState } from "react";
 import { Copy, Maximize2, Redo2, Scissors, Undo2, ZoomIn, ZoomOut } from "lucide-react";
 import { resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "@shared/media-selection";
+import type { SeamContinuityAudit } from "@shared/seam-continuity-audit";
 import type { Asset, EpisodeBgmCue, EpisodeSubtitleCue, Shot, ShotTimedCue, Take } from "@shared/types/domain";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useStudioStore } from "../../store/useStudioStore";
+import { EditorCutSeamStrip } from "./EditorCutSeamStrip";
 import { EditorTimelineTracks } from "./EditorTimelineTracks";
 import {
   BASE_PX_PER_SEC,
@@ -46,6 +48,9 @@ export function EditorTimeline(props: {
   onSplitCurrentShot?: () => void;
   onDuplicateCurrentShot?: () => void;
   canSplitCurrentShot?: boolean;
+  seamAudits?: SeamContinuityAudit[];
+  activeSeamIndex?: number | null;
+  onPlaySeam?: (cutTimeSec: number, seamIndex: number) => void;
   onSeekTime: (sec: number, motion?: "glide" | "instant") => void;
   onScrubStart?: () => void;
 }) {
@@ -72,6 +77,9 @@ export function EditorTimeline(props: {
     onSplitCurrentShot,
     onDuplicateCurrentShot,
     canSplitCurrentShot = false,
+    seamAudits = [],
+    activeSeamIndex = null,
+    onPlaySeam,
     onSeekTime,
     onScrubStart,
   } = props;
@@ -309,6 +317,16 @@ export function EditorTimeline(props: {
                 style={{ transform: scrubbing ? "scale(1.28)" : "scale(1)" }}
               />
             </div>
+          )}
+
+          {onPlaySeam && segments.length > 1 && (
+            <EditorCutSeamStrip
+              segments={segments}
+              layouts={layouts}
+              seamAudits={seamAudits}
+              activeSeamIndex={activeSeamIndex}
+              onPlaySeam={onPlaySeam}
+            />
           )}
 
           <EditorTimelineTracks

@@ -12,6 +12,7 @@ import { ModalShell } from "../../components/ui/OverlayShell";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
 import { ExportAdvancedOptions } from "./ExportAdvancedOptions";
+import { ExportContinuitySummaryRow, ExportQcContinuityCaveat } from "./ExportContinuityNotice";
 import { deriveExportModalStatus } from "./export-modal-status";
 
 export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }) {
@@ -254,6 +255,7 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
                   {preflightBadge.label}
                 </span>
               </div>
+              <ExportContinuitySummaryRow workspace={workspace} episodeId={episodeId} />
               {exportMode === "formal" && (
                 <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]">
                   <span>人工审片确认</span>
@@ -435,6 +437,7 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
                         <div className="text-[var(--text-muted)]">怎么修：{item.suggestion}</div>
                       </div>
                     ))}
+                    <ExportQcContinuityCaveat workspace={workspace} episodeId={episodeId} qcPassed={qcReport.status === "passed"} />
                   </div>
                 )}
               </div>

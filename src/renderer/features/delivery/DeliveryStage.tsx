@@ -11,6 +11,7 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { isVideoMediaPath, resolvePreviewVisualTake } from "@shared/media-selection";
+import { auditEpisodeSeamsContinuity } from "@shared/seam-continuity-audit";
 import type { DeliveryQueueView, EpisodeContentQcResult } from "@shared/types/delivery";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
@@ -451,6 +452,7 @@ export function DeliveryStage() {
             mergeAll={session.mergeAll}
             allIssues={allIssues}
             contentQc={contentQc}
+            pendingContinuitySeams={activePreviewCard ? auditEpisodeSeamsContinuity(workspace, activePreviewCard.ep.id).pendingWatchCount : 0}
             humanReviewed={Boolean(activePreviewCard?.truth.humanReviewed)}
             queue={queueState}
             onClose={() => patchSession(projectId, { issuesDrawerOpen: false, settingsDrawerOpen: false })}

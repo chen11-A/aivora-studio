@@ -107,3 +107,19 @@ export type UpstreamAdoptedTakeSnapshot = {
   seamStatus: "aligned" | "needs_review" | "not_applicable";
   seamNote?: string;
 };
+
+export const SeamVisualReviewStatusSchema = z.enum(["pending_watch", "verified", "issue"]);
+export type SeamVisualReviewStatus = z.infer<typeof SeamVisualReviewStatusSchema>;
+
+export const SeamVisualReviewSchema = z.object({
+  status: SeamVisualReviewStatusSchema.default("pending_watch"),
+  prevShotId: z.string().min(1),
+  prevTakeId: z.string().nullable().default(null),
+  nextTakeId: z.string().nullable().default(null),
+  prevTrimSig: z.string().max(64).optional(),
+  nextTrimSig: z.string().max(64).optional(),
+  note: z.string().max(240).optional(),
+  updatedAt: z.string().optional(),
+});
+export type SeamVisualReview = z.infer<typeof SeamVisualReviewSchema>;
+

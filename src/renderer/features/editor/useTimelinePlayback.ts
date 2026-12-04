@@ -4,6 +4,13 @@ import type { Shot } from "@shared/types/domain";
 
 export type TimelineSegment = PreviewSegment;
 
+export type ActiveSeamWindow = {
+  seamIndex: number;
+  cutTimeSec: number;
+  startSec: number;
+  endSec: number;
+};
+
 /** The clock consumes only windows from the same finalized plan as MP4 export. */
 export function useTimelinePlayback(shots: Shot[], timeline: EpisodePreviewTimeline | null) {
   const segments = useMemo<TimelineSegment[]>(() => {
@@ -19,11 +26,23 @@ export function useTimelinePlayback(shots: Shot[], timeline: EpisodePreviewTimel
   const [playing, setPlaying] = useState(false);
   const [playheadSec, setPlayheadSec] = useState(0);
   const [seekMotion, setSeekMotion] = useState<"glide" | "instant">("glide");
+  const [seamWindow, setSeamWindow] = useState<ActiveSeamWindow | null>(null);
   const lastFrameRef = useRef<number | null>(null);
+  const seamEndSecRef = useRef<number | null>(null);
+
+  const clearSeamWindow = () => {
+    seamEndSecRef.current = null;
+    setSeamWindow(null);
+  };
 
   useEffect(() => {
-    if (timeline) setPlayheadSec((prev) => Math.min(prev, totalSec));
-    else setPlaying(false);
+    if (timeline) {
+      setPlayheadSec((prev) => Math.min(prev, totalSec));
+    } else {
+      seamEndSecRef.current = null;
+      setSeamWindow(null);
+      setPlaying(false);
+    }
   }, [timeline, totalSec]);
 
   useEffect(() => {
@@ -39,12 +58,15 @@ export function useTimelinePlayback(shots: Shot[], timeline: EpisodePreviewTimel
       }
       const deltaSec = Math.min(0.1, (now - lastFrameRef.current) / 1000);
       lastFrameRef.current = now;
+      const stopAt = seamEndSecRef.current !== null ? Math.min(totalSec, seamEndSecRef.current) : totalSec;
 
       setPlayheadSec((prev) => {
         const next = prev + deltaSec;
-        if (next >= totalSec) {
+        if (next >= stopAt) {
+          seamEndSecRef.current = null;
+          setSeamWindow(null);
           setPlaying(false);
-          return totalSec;
+          return stopAt;
         }
         return next;
       });
@@ -68,6 +90,7 @@ export function useTimelinePlayback(shots: Shot[], timeline: EpisodePreviewTimel
 
   const seekToTime = (sec: number, motion: "glide" | "instant" = "glide") => {
     if (!timeline) return;
+    clearSeamWindow();
     const clamped = Math.max(0, Math.min(totalSec, sec));
     setSeekMotion(motion);
     setPlayheadSec(clamped);
@@ -76,12 +99,14 @@ export function useTimelinePlayback(shots: Shot[], timeline: EpisodePreviewTimel
   const seekToShot = (index: number) => {
     const seg = segments[index];
     if (!seg) return;
+    clearSeamWindow();
     setSeekMotion("glide");
     setPlayheadSec(seg.startSec);
   };
 
   const stepBySec = (deltaSec: number) => {
     if (!timeline) return;
+    clearSeamWindow();
     setPlaying(false);
     setSeekMotion("instant");
     setPlayheadSec((prev) => Number(Math.max(0, Math.min(totalSec, prev + deltaSec)).toFixed(2)));
@@ -89,6 +114,7 @@ export function useTimelinePlayback(shots: Shot[], timeline: EpisodePreviewTimel
 
   const togglePlay = () => {
     if (totalSec <= 0) return;
+    clearSeamWindow();
     if (playing) {
       setPlaying(false);
       return;
@@ -100,15 +126,33 @@ export function useTimelinePlayback(shots: Shot[], timeline: EpisodePreviewTimel
     setPlaying(true);
   };
 
-  const pause = () => setPlaying(false);
+  const playSeamWindow = (cutTimeSec: number, seamIndex: number, halfWindowSec = 1.0) => {
+    if (!timeline || totalSec <= 0) return;
+    const startSec = Number(Math.max(0, cutTimeSec - halfWindowSec).toFixed(3));
+    const endSec = Number(Math.min(totalSec, cutTimeSec + halfWindowSec).toFixed(3));
+    seamEndSecRef.current = endSec;
+    setSeamWindow({ seamIndex, cutTimeSec, startSec, endSec });
+    lastFrameRef.current = null;
+    setSeekMotion("instant");
+    setPlayheadSec(startSec);
+    setPlaying(true);
+  };
+
+  const pause = () => {
+    clearSeamWindow();
+    setPlaying(false);
+  };
 
   const resetToStart = () => {
+    clearSeamWindow();
     setPlaying(false);
     setSeekMotion("glide");
     setPlayheadSec(0);
   };
 
-  const position = activeSegment ? previewSegmentPosition(activeSegment, playheadSec) : { offsetInShotSec: 0, inFreezeTail: false, sourceVideoTimeSec: 0 };
+  const position = activeSegment
+    ? previewSegmentPosition(activeSegment, playheadSec)
+    : { offsetInShotSec: 0, inFreezeTail: false, sourceVideoTimeSec: 0 };
   const { offsetInShotSec, inFreezeTail, sourceVideoTimeSec } = position;
   const playbackRate = activeSegment?.playbackRate ?? 1;
 
@@ -118,12 +162,14 @@ export function useTimelinePlayback(shots: Shot[], timeline: EpisodePreviewTimel
     playing,
     playheadSec,
     seekMotion,
+    seamWindow,
     activeSegment,
     offsetInShotSec,
     playbackRate,
     inFreezeTail,
     sourceVideoTimeSec,
     togglePlay,
+    playSeamWindow,
     pause,
     seekToTime,
     seekToShot,

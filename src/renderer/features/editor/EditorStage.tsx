@@ -3,6 +3,7 @@ import { Frame, Monitor, Pause, Play, RotateCcw, Smartphone } from "lucide-react
 import { resolveEffectiveEpisodeBgmCues, resolveTimelineBgmCueSpans } from "@shared/bgm-cues";
 import { evaluateEpisodeExportReadiness, isVideoMediaPath, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
 import { previewDipAudioGain } from "@shared/preview-timeline";
+import { auditEpisodeSeamsContinuity } from "@shared/seam-continuity-audit";
 import { planShotSplit } from "@shared/shot-split-math";
 import { resolveEffectiveColorGrade } from "@shared/types/v24-cinematics";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
@@ -42,6 +43,7 @@ export function EditorStage() {
   const [selectedCueId, setSelectedCueId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<EditorInspectorTab>("video");
   const [safeZoneVisible, setSafeZoneVisible] = useState(false);
+  const [focusedSeamIndex, setFocusedSeamIndex] = useState<number | null>(null);
   const bgmRef = useRef<HTMLAudioElement | null>(null);
 
   const handleSelectBgmCue = useCallback((cueId: string | null) => {
@@ -50,12 +52,27 @@ export function EditorStage() {
   }, []);
 
   const effectiveEpId = activeEpisodeId ?? workspace?.episodes[0]?.id ?? "";
+  useEffect(() => {
+    setFocusedSeamIndex(null);
+  }, [effectiveEpId]);
+
   const epShots = useMemo(
     () => (workspace ? workspace.shots.filter((s) => s.episodeId === effectiveEpId).sort((a, b) => a.orderIndex - b.orderIndex) : []),
     [workspace, effectiveEpId],
   );
+  const seamAuditSummary = useMemo(
+    () => (workspace && effectiveEpId ? auditEpisodeSeamsContinuity(workspace, effectiveEpId) : null),
+    [workspace, effectiveEpId],
+  );
   const previewPlan = useFinalizedPreviewTimeline(workspace, effectiveEpId);
   const playback = useTimelinePlayback(epShots, previewPlan.timeline);
+  const handlePlaySeam = useCallback(
+    (cutTimeSec: number, seamIndex: number) => {
+      setFocusedSeamIndex(seamIndex);
+      playback.playSeamWindow(cutTimeSec, seamIndex, 1.0);
+    },
+    [playback.playSeamWindow],
+  );
   const problemSegments = useMemo(() => playback.segments.filter((segment) => segment.visualIssue), [playback.segments]);
   const client = getDesktopClient();
   const resolveSrc = (mediaPath: string | null | undefined) => {
@@ -209,6 +226,7 @@ export function EditorStage() {
   hotkeyRef.current = { togglePlay: playback.togglePlay, markTrimIn, markTrimOut, handleSplitCurrentShot, stepBySec: playback.stepBySec, seekToTime: playback.seekToTime, seekToShot: playback.seekToShot, totalSec: playback.totalSec };
 
   const handleSelectShot = useCallback((index: number) => {
+    setFocusedSeamIndex(null);
     hotkeyRef.current.seekToShot(index);
   }, []);
 
@@ -266,7 +284,7 @@ export function EditorStage() {
   const isPortrait = workspace.project.aspectRatio === "9:16";
 
   return (
-    <div className="h-full grid grid-rows-[minmax(0,1fr)_206px] min-h-0 overflow-hidden">
+    <div className="h-full grid grid-rows-[minmax(0,1fr)_228px] min-h-0 overflow-hidden">
       <div className="aivora-editor-top min-h-0 overflow-hidden">
         <EditorClipsBin items={clipBinItems} activeIndex={playback.activeSegment?.index ?? null} onSelectShot={handleSelectShot} />
 
@@ -367,6 +385,14 @@ export function EditorStage() {
             <span className="text-[12px] font-medium text-[var(--text-primary)] tabular-nums" data-testid="editor-timecode">
               {fmtTime(playback.playheadSec)} / {fmtTime(playback.totalSec)}
             </span>
+            {playback.seamWindow && (
+              <span
+                data-testid="active-seam-window-badge"
+                className="px-2 py-0.5 rounded-full bg-[var(--accent-primary-soft)] border border-[var(--accent-primary-border)] text-[var(--accent-primary-text)] text-[10px] font-medium tabular-nums"
+              >
+                看接缝 ±1s ({playback.seamWindow.startSec.toFixed(1)}s–{playback.seamWindow.endSec.toFixed(1)}s)
+              </span>
+            )}
             {currentShot && (
               <div className="flex items-center gap-1 pl-2 border-l border-[var(--border-subtle)]">
                 <button type="button" data-testid="btn-mark-in" onClick={markTrimIn} className="aivora-pressable h-6 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer" title="将当前位置设为本镜入点 (快捷键 I)">
@@ -405,6 +431,10 @@ export function EditorStage() {
           activeTab={inspectorTab}
           onTabChange={setInspectorTab}
           onUpdateEpisodeSubtitleCues={(cues, label) => void handleUpdateEpisodeSubtitleCues(cues, label)}
+          seamAudits={seamAuditSummary?.seams ?? []}
+          focusedSeamIndex={playback.seamWindow?.seamIndex ?? focusedSeamIndex}
+          segments={playback.segments}
+          onPlaySeam={handlePlaySeam}
         />
       </div>
 
@@ -422,6 +452,9 @@ export function EditorStage() {
         onSplitCurrentShot={() => void handleSplitCurrentShot()}
         onDuplicateCurrentShot={() => void handleDuplicateCurrentShot()}
         canSplitCurrentShot={canSplitCurrentShot}
+        seamAudits={seamAuditSummary?.seams ?? []}
+        activeSeamIndex={playback.seamWindow?.seamIndex ?? focusedSeamIndex}
+        onPlaySeam={handlePlaySeam}
       />
     </div>
   );
