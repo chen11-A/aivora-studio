@@ -1,4 +1,4 @@
-import { WEB_DIRECTOR_SOURCE } from "@shared/director-web-handoff";
+import { ANTIGRAVITY_DIRECTOR_SOURCE, WEB_DIRECTOR_SOURCE } from "@shared/director-web-handoff";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -144,7 +144,9 @@ export function DirectorProposalModal() {
               >
                 {activeProposal.providerSummary === WEB_DIRECTOR_SOURCE
                   ? "Gemini 网页回填"
-                  : activeProposal.sourceMode === "ai" ? "AI 拆镜" : "本地预览"}
+                  : activeProposal.providerSummary === ANTIGRAVITY_DIRECTOR_SOURCE
+                    ? "Antigravity Agent"
+                    : activeProposal.sourceMode === "ai" ? "AI 拆镜" : "本地预览"}
               </span>
             </div>
             <button

@@ -35,3 +35,11 @@ pnpm build:linux  # 构建 Linux x64 .deb 与 .AppImage 安装包
 ### 不填 API Key，用 Gemini 网页拆镜
 
 在「剧本」点「用 Gemini 网页拆镜（免 API）」，复制指令并打开系统浏览器。在 Google 的网页中自行登录、发送指令，然后把完整 JSON 回复贴回 AIVORA。提交给 Google 前可检查指令；它包含本集剧本和角色、场景名称。回填只生成待审提案，仍需点击「采纳」才会写入镜头；改稿后必须重新生成。入口不读取 Google 登录凭证、不后台调用 Gemini API、不替用户发送剧本，也不把网页回复标为已验证的模型调用。一次处理一集，超长剧本先分集。
+
+### 实验功能：Google Antigravity 自动导演拆镜
+
+1. 按 [官方安装及认证文档](https://antigravity.google/docs/cli/install/) 安装 agy CLI，在终端运行 `agy`，使用个人 Google 账户登录（不要选择 API Key 或 Cloud 计费方式）。
+2. 在官方 CLI 的 `/config` 中确认 Use AI Credits 关闭。AIVORA 会检查已知的本地配置，但不能证明实际账户套餐、额度或账单。
+3. 在剧本页打开「Google 账户拆镜（免 API）」，点击「开始 Antigravity 自动拆镜」。本集剧本和角色、场景名称将提交给 Google，生成结果仅用于预览提案，确认采纳才写入项目。取消、失败、额度不足或剧本改变均不会自动切换付费 API 或写入旧提案。
+
+本功能仅调用原版官方 Headless CLI 执行完整导演 Agent 任务；不读取 OAuth Token、不代理任意模型请求、不共享额度。网页回填仍可使用。官方 [服务条款](https://antigravity.google/terms/)、[FAQ](https://antigravity.google/docs/faq/)、[Headless 接口](https://antigravity.google/docs/cli/headless/) 为接入依据。首版仍需 Windows/Linux 真实个人订阅账户验证，CLI 登录与计费设置由用户管理。CLI 可能按其自身政策保留会话；AIVORA 只清理自己的临时任务目录。

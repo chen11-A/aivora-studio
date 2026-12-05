@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { GEMINI_DIRECTOR_WEB_URL, MAX_WEB_DIRECTOR_REPLY } from "@shared/director-web-handoff";
+import { GEMINI_DIRECTOR_WEB_URL, MAX_WEB_DIRECTOR_REPLY, type DirectorSplitResult } from "@shared/director-web-handoff";
 import { ModalShell } from "../../components/ui/OverlayShell";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
@@ -18,8 +18,10 @@ export function GeminiDirectorHandoff(props: {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
+  const [agentRunning, setAgentRunning] = useState(false);
+  const [cancelRequested, setCancelRequested] = useState(false);
   const proposal = useAiGenerationStore((s) => s.directorProposal);
-  const label = "用 Gemini 网页拆镜";
+  const label = "Google 账户拆镜";
 
   function isCurrent() {
     const state = useStudioStore.getState();
@@ -82,6 +84,10 @@ export function GeminiDirectorHandoff(props: {
       episodeId,
       webHandoff: { kind: "import", ticket: handoff.ticket, reply },
     });
+    showProposal(result);
+  }
+
+  function showProposal(result: DirectorSplitResult) {
     if (!isCurrent()) return;
     const imported = result.proposal;
     if (!result.ok || !imported) {
@@ -106,6 +112,38 @@ export function GeminiDirectorHandoff(props: {
     setReply("");
   }
 
+  async function startAgent() {
+    if (!(await flushCurrent())) return;
+    setAgentRunning(true);
+    setCancelRequested(false);
+    try {
+      const result = await getDesktopClient().proposeDirectorSplit({
+        projectId,
+        episodeId,
+        softTargetShotsPerScene,
+        antigravity: { kind: "run" },
+      });
+      if (await flushCurrent()) showProposal(result);
+    } finally {
+      setAgentRunning(false);
+      setCancelRequested(false);
+    }
+  }
+
+  async function cancelAgent() {
+    setCancelRequested(true);
+    try {
+      const result = await getDesktopClient().proposeDirectorSplit({
+        projectId,
+        episodeId,
+        antigravity: { kind: "cancel" },
+      });
+      if (!result.ok) setError(result.message);
+    } catch {
+      setError("取消请求未完成，请等待当前任务返回。");
+    }
+  }
+
   return (
     <>
       <button type="button" className="btn-secondary w-full" disabled={disabled || Boolean(proposal)}
@@ -113,7 +151,15 @@ export function GeminiDirectorHandoff(props: {
       {open && <ModalShell open={open} onClose={() => setOpen(false)} disableClose={busy} ariaLabel={label}>
         <div className="max-h-[85vh] overflow-y-auto space-y-3 p-4">
           <h2 className="text-base font-semibold">{label}</h2>
-          <p className="text-sm">在系统浏览器登录 Google，用 Gemini 网页额度生成。软件不会读取账号或自动发送剧本。</p>
+          <p className="text-sm">实验接入：使用本机官方 Antigravity CLI 的个人 Google 登录。首次请安装 agy、在终端运行 agy 登录个人账户，并在 /config 关闭 Use AI Credits。</p>
+          <p className="text-sm">点击开始会向 Google 发送本集剧本及角色、场景名称，生成待审提案。请勿提交保密内容。软件不读取登录凭据，不自动切换付费 API。</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn-primary" disabled={busy}
+              onClick={() => void run(startAgent)}>{agentRunning ? "导演 Agent 执行中…" : "开始 Antigravity 自动拆镜"}</button>
+            {agentRunning && <button type="button" className="btn-secondary" disabled={cancelRequested}
+              onClick={() => void cancelAgent()}>{cancelRequested ? "取消中…" : "取消任务"}</button>}
+          </div>
+          <h3 className="text-sm font-semibold">备用：Gemini 网页手动拆镜</h3>
           <p className="text-sm">复制指令后，在 Gemini 网页手动发送。指令含本集剧本及角色、场景名称；回复贴回来只生成待审提案。</p>
           <button type="button" className="btn-secondary" disabled={busy}
             onClick={() => void run(openGemini)}>{handoff ? "重新复制并打开 Gemini" : "复制指令并打开 Gemini"}</button>

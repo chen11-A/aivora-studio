@@ -24,13 +24,15 @@ const fail = (message: string): DirectorSplitResult => ({ ok: false, message });
 export class DirectorWebHandoff {
   private pending: { ticket: string; snapshot: DirectorProposal; softTarget: number } | undefined;
 
+  constructor(private readonly source = WEB_DIRECTOR_SOURCE) {}
+
   run(ws: ProjectWorkspace, input: DirectorSplitInput): DirectorSplitResult {
     const request = input.webHandoff;
     const ep = ws.episodes.find((episode) => episode.id === input.episodeId);
     if (!ep?.scriptText.trim()) return fail("请先保存当前分集的剧本。");
     const snapshot = stampDirectorProposalSnapshot(ws, ep.id, {
       sourceMode: "ai",
-      providerSummary: WEB_DIRECTOR_SOURCE,
+      providerSummary: this.source,
       assets: [],
       scenes: [],
     });
@@ -87,7 +89,7 @@ export class DirectorWebHandoff {
       if (payload?.handoffId !== pending.ticket) {
         return fail("回复编号不匹配，请粘贴这一次拆镜的 Gemini 回复。");
       }
-      const parsed = parseDirectorProposalJson(raw, WEB_DIRECTOR_SOURCE);
+      const parsed = parseDirectorProposalJson(raw, this.source);
       const paragraphs = splitNovelParagraphs(ep.scriptText);
       const candidate: DirectorProposal = {
         ...pending.snapshot,
