@@ -43,11 +43,13 @@ import { stampDirectorProposalSnapshot } from "./proposal-snapshot";
 import { buildScreenwriterOutline, splitNovelParagraphs } from "./screenwriter-outline";
 import { reviewProposalAgainstScript, reviewWorkspaceEpisode } from "./script-reviewer";
 
+import { AntigravityDirector } from "./antigravity-director";
 import { DirectorWebHandoff } from "./director-web-handoff";
 import { resolveDirectorSplitGate } from "./director-auth-guard";
 
 export class DirectorService {
   private readonly webHandoff = new DirectorWebHandoff();
+  private readonly antigravity = new AntigravityDirector();
   constructor(
     private readonly projects: ProjectStore,
     private readonly globalConfig: GlobalConfigStore,
@@ -119,6 +121,9 @@ export class DirectorService {
    * Runs per-scene generation for long episodes so 40-shot single-scene failures never wipe out a chapter.
    */
   async proposeSplit(input: DirectorSplitInput): Promise<DirectorSplitResult> {
+    if (input.antigravity) {
+      return this.antigravity.run(input, () => this.projects.openProject(input.projectId));
+    }
     const ws = this.projects.openProject(input.projectId);
     if (input.webHandoff) return this.webHandoff.run(ws, input);
     const ep = ws.episodes.find((e) => e.id === input.episodeId);

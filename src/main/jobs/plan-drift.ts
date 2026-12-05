@@ -163,10 +163,11 @@ export function detectGenerationPlanDrift(
     shot,
     plan.kind === "video" || isEndFrameImage ? (confirmedFirstFrame?.mediaPath ?? null) : null,
     curEndFramePath,
+    isEndFrameImage ? "out" : "in",
   );
   if (isEndFrameImage) {
     const curEndPrompt = buildShotEndFramePrompt(ws, shot);
-    if (curEndPrompt !== locked.finalPrompt) reasons.push("尾帧提示词");
+    if (curEndPrompt !== locked.finalPrompt.split("\n[本镜连戏编译]")[0]) reasons.push("尾帧提示词");
   } else {
     const lockedBasePrompt =
       (
@@ -189,7 +190,8 @@ export function detectGenerationPlanDrift(
       .sort((a, b) => a.orderIndex - b.orderIndex);
     const idx = epShots.findIndex((s) => s.id === shot.id);
     const prevShot = idx > 0 ? epShots[idx - 1]! : null;
-    const curDirectives = compileConcreteContinuityDirectives(ws, shot, prevShot);
+    const curDirectives = compileConcreteContinuityDirectives(ws, shot, prevShot,
+      plan.kind === "image" ? (isEndFrameImage ? "end_frame" : "first_frame") : "video");
     if (JSON.stringify(curDirectives) !== JSON.stringify(locked.continuityDirectives)) {
       reasons.push("连戏约束");
     }

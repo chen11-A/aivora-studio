@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  ANTIGRAVITY_DIRECTOR_SOURCE,
   MAX_WEB_DIRECTOR_REPLY,
   WEB_DIRECTOR_SOURCE,
   type DirectorSplitInput,
@@ -24,18 +25,21 @@ const fail = (message: string): DirectorSplitResult => ({ ok: false, message });
 export class DirectorWebHandoff {
   private pending: { ticket: string; snapshot: DirectorProposal; softTarget: number } | undefined;
 
+  constructor(private readonly source = WEB_DIRECTOR_SOURCE) {}
+
   run(ws: ProjectWorkspace, input: DirectorSplitInput): DirectorSplitResult {
     const request = input.webHandoff;
+    const agent = this.source === ANTIGRAVITY_DIRECTOR_SOURCE;
     const ep = ws.episodes.find((episode) => episode.id === input.episodeId);
     if (!ep?.scriptText.trim()) return fail("请先保存当前分集的剧本。");
     const snapshot = stampDirectorProposalSnapshot(ws, ep.id, {
       sourceMode: "ai",
-      providerSummary: WEB_DIRECTOR_SOURCE,
+      providerSummary: this.source,
       assets: [],
       scenes: [],
     });
     if (request?.kind === "prepare") {
-      if (ep.scriptText.length > 24_000) return fail("本集剧本太长，请先预分集，再用 Gemini 网页拆镜。");
+      if (ep.scriptText.length > 24_000) return fail("本集剧本太长，请先预分集，再执行拆镜。");
       const ticket = randomUUID();
       const softTarget = Math.max(4, Math.min(40, input.softTargetShotsPerScene ?? MAX_SHOTS_PER_SCENE));
       const prompt = [
@@ -52,7 +56,7 @@ export class DirectorWebHandoff {
         }),
       ].join("\n\n");
       this.pending = { ticket, snapshot, softTarget };
-      return { ok: true, message: "网页拆镜指令已准备好。", webHandoff: { ticket, prompt } };
+      return { ok: true, message: agent ? "导演任务已准备好。" : "网页拆镜指令已准备好。", webHandoff: { ticket, prompt } };
     }
     const pending = this.pending;
     if (
@@ -62,7 +66,7 @@ export class DirectorWebHandoff {
       pending.snapshot.targetProjectId !== snapshot.targetProjectId ||
       pending.snapshot.targetEpisodeId !== snapshot.targetEpisodeId
     ) {
-      return fail("这份网页回复没有对应的分集，请重新准备拆镜指令。");
+      return fail("这份拆镜结果没有对应的分集，请重新准备拆镜指令。");
     }
     if (
       pending.snapshot.targetScriptSha256 !== snapshot.targetScriptSha256 ||
@@ -72,7 +76,7 @@ export class DirectorWebHandoff {
       return fail("剧本或分集素材已修改，请重新准备拆镜指令。");
     }
     if (typeof request.reply !== "string" || !request.reply.trim() || request.reply.length > MAX_WEB_DIRECTOR_REPLY) {
-      return fail("请粘贴完整的 Gemini JSON 回复；过长时请先把剧本分集。");
+      return fail(agent ? "导演 Agent 返回空结果或结果过长，请先分集。" : "请粘贴完整的 Gemini JSON 回复；过长时请先把剧本分集。");
     }
     try {
       const trimmed = request.reply.trim();
@@ -80,14 +84,14 @@ export class DirectorWebHandoff {
       const start = fenced.indexOf("{");
       const end = fenced.lastIndexOf("}");
       if (start < 0 || end <= start) {
-        return fail("Gemini 回复格式不完整，请复制完整 JSON，不要只复制解释文字。");
+        return fail(agent ? "导演 Agent 返回的提案格式不正确，请重试。" : "Gemini 回复格式不完整，请复制完整 JSON，不要只复制解释文字。");
       }
       const raw = fenced.slice(start, end + 1);
       const payload = JSON.parse(raw) as { handoffId?: unknown } | null;
       if (payload?.handoffId !== pending.ticket) {
-        return fail("回复编号不匹配，请粘贴这一次拆镜的 Gemini 回复。");
+        return fail(agent ? "导演 Agent 结果编号不匹配。" : "回复编号不匹配，请粘贴这一次拆镜的 Gemini 回复。");
       }
-      const parsed = parseDirectorProposalJson(raw, WEB_DIRECTOR_SOURCE);
+      const parsed = parseDirectorProposalJson(raw, this.source);
       const paragraphs = splitNovelParagraphs(ep.scriptText);
       const candidate: DirectorProposal = {
         ...pending.snapshot,
@@ -97,16 +101,17 @@ export class DirectorWebHandoff {
           existingSceneId: undefined,
           sourceAnchor: undefined,
           sceneReferenceAssetIds: undefined,
+          locationZoneId: undefined,
           shots: scene.shots.map((shot) => ({
             ...shot,
             existingShotId: undefined,
             sourceAnchor: undefined,
             speakerAssetId: undefined,
             continuityIn: shot.continuityIn
-              ? { ...shot.continuityIn, sceneAssetId: undefined }
+              ? { ...shot.continuityIn, sceneAssetId: undefined, locationZoneId: undefined }
               : undefined,
             continuityOut: shot.continuityOut
-              ? { ...shot.continuityOut, sceneAssetId: undefined }
+              ? { ...shot.continuityOut, sceneAssetId: undefined, locationZoneId: undefined }
               : undefined,
             sourceSpan: alignShotSourceSpan({ ...shot, sourceSpan: null }, paragraphs, 0, paragraphs.length - 1),
           })),
@@ -126,7 +131,7 @@ export class DirectorWebHandoff {
       this.pending = undefined;
       return { ok: true, proposal: { ...proposal, reviewReport }, message: "已导入为拆镜提案，请先预览再采纳。" };
     } catch {
-      return fail("Gemini 回复格式不完整，请复制完整 JSON，不要只复制解释文字。");
+      return fail(agent ? "导演 Agent 返回的提案格式不正确，请重试。" : "Gemini 回复格式不完整，请复制完整 JSON，不要只复制解释文字。");
     }
   }
 }

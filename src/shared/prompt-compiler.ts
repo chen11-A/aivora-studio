@@ -1,4 +1,4 @@
-import { resolveShotEffectiveZone } from "./continuity-validator";
+import { isKnownValue, resolveShotEffectiveZone } from "./continuity-validator";
 import type { Asset, ProjectWorkspace, Shot } from "./types/domain";
 import type { AntiDriftCompileTrack } from "./types/jobs";
 import {
@@ -46,9 +46,9 @@ export function isZoneAssetExcluded(
   });
 }
 
-export function resolveShotSceneAsset(workspace: ProjectWorkspace, shot: Shot): Asset | null {
+export function resolveShotSceneAsset(workspace: ProjectWorkspace, shot: Shot, edge: "in" | "out" = "in"): Asset | null {
   const scene = workspace.scenes.find((s) => s.id === shot.sceneId);
-  const zone = resolveShotEffectiveZone(workspace, shot, "in");
+  const zone = resolveShotEffectiveZone(workspace, shot, edge);
   const sceneAssets = workspace.assets.filter((a) => a.kind === "scene");
 
   // 1. Explicit shot continuityIn.sceneAssetId (highest precedence, exact ID)
@@ -61,7 +61,7 @@ export function resolveShotSceneAsset(workspace: ProjectWorkspace, shot: Shot): 
 
   // 2. Scene's explicit sceneReferenceAssetIds matching explicit zoneLabel (exact IDs)
   const explicitZoneLabel =
-    shot.performanceSheet?.continuityIn?.locationZoneLabel?.trim() ||
+    (edge === "out" ? shot.performanceSheet?.continuityOut?.locationZoneLabel : shot.performanceSheet?.continuityIn?.locationZoneLabel)?.trim() ||
     scene?.locationZoneLabel?.trim() ||
     "";
   const hasExplicitZoneLabel =
@@ -100,24 +100,24 @@ export function resolveShotSceneAsset(workspace: ProjectWorkspace, shot: Shot): 
     const candidates = sceneRefIds
       .map((id) => sceneAssets.find((a) => a.id === id))
       .filter((a): a is Asset => a !== undefined && !isZoneAssetExcluded(a.name, zone.excludedZoneLabels));
-    if (candidates[0]) return candidates[0];
+    if (!hasExplicitZoneLabel && candidates[0]) return candidates[0];
   }
 
   // 5. Explicit zone label match against scene assets (ONLY when explicit zone label was declared)
   if (hasExplicitZoneLabel) {
-    const matched = sceneAssets.find(
-      (a) =>
-        !isZoneAssetExcluded(a.name, zone.excludedZoneLabels) &&
-        (a.name.trim() === explicitZoneLabel || a.name.includes(explicitZoneLabel)),
-    );
-    if (matched) return matched;
+    const candidates = sceneAssets.filter((a) => !isZoneAssetExcluded(a.name, zone.excludedZoneLabels));
+    const exact = candidates.filter((a) => a.name.trim() === explicitZoneLabel);
+    if (exact.length === 1) return exact[0]!;
+    if (exact.length > 1) return null;
+    const matched = candidates.filter((a) => a.name.includes(explicitZoneLabel));
+    if (matched.length === 1) return matched[0]!;
   }
 
   return null;
 }
 
-export function resolveSceneLightingNotes(workspace: ProjectWorkspace, shot: Shot): string {
-  const loc = resolveShotSceneAsset(workspace, shot);
+export function resolveSceneLightingNotes(workspace: ProjectWorkspace, shot: Shot, edge: "in" | "out" = "in"): string {
+  const loc = resolveShotSceneAsset(workspace, shot, edge);
   return loc?.lightingNotes?.trim() ?? "";
 }
 
@@ -319,8 +319,12 @@ export function buildShotEndFramePrompt(
     shot.performanceSheet?.endingState?.trim() ||
     shot.visualPrompt.trim() ||
     shot.title;
-  const locAsset = resolveShotSceneAsset(workspace, shot);
-  const lighting = resolveSceneLightingNotes(workspace, shot);
+  const locAsset = resolveShotSceneAsset(workspace, shot, "out");
+  const lighting = resolveSceneLightingNotes(workspace, shot, "out");
+  const openingZone = resolveShotEffectiveZone(workspace, shot, "in").zoneLabel;
+  const endingZone = resolveShotEffectiveZone(workspace, shot, "out").zoneLabel;
+  const changesZone = isKnownValue(openingZone) && isKnownValue(endingZone) && openingZone !== endingZone;
+  const changesLight = (shot.performanceSheet?.allowedChanges ?? []).some((c) => c.kind === "light_change");
   const visibleChars = shot.characterAssetIds
     .map((id) => workspace.assets.find((a) => a.id === id))
     .filter((a): a is Asset => Boolean(a))
@@ -334,12 +338,14 @@ export function buildShotEndFramePrompt(
     orientation,
     style,
     `目标尾帧静态画面（首尾帧桥接终点 · 景别：${shot.scale} · 运镜：${shot.cameraMove}）。`,
-    "严格沿用首帧参考图中的同一张脸部骨相、同一发型服装、同一室内外背景空间与同一机位透视，绝不换脸、绝不改变场景陈设。",
+    changesZone
+      ? "保持首帧人物身份、发型服装一致；按剧情进入收镜目标空间，不复制首帧背景，不回退旧空间。"
+      : "严格沿用首帧参考图中的同一张脸部骨相、同一发型服装、同一室内外背景空间与同一机位透视，绝不换脸、绝不改变场景陈设。",
     visibleChars.length > 0 ? `在场角色：${visibleChars.join("、")}。` : "",
     locAsset
       ? `场景空间：${locAsset.name}${locAsset.description.trim() ? `（${locAsset.description.trim()}）` : ""}。`
       : "",
-    lighting ? `场次光影与光学基调（与首帧保持一致）：${lighting}。` : "",
+    lighting ? `场次光影与光学基调（${changesZone || changesLight ? "以收镜状态为准" : "与首帧保持一致"}）：${lighting}。` : "",
     `本镜收镜目标姿态与落点：${ending}。`,
     silent ? "人物保持自然闭口状态，无多余文字水印。" : "画面干净无多余文字水印。",
   ]

@@ -103,7 +103,7 @@ export async function prepareReferenceImageForUpload(
  * Never attaches actors/locations merely mentioned in dialogue, off-screen speakers, exited characters,
  * or same-name unrelated locations.
  */
-function selectGroundedLockedAssets(workspace: ProjectWorkspace, shot: Shot): Asset[] {
+function selectGroundedLockedAssets(workspace: ProjectWorkspace, shot: Shot, edge: "in" | "out"): Asset[] {
   const assetById = new Map(workspace.assets.map((a) => [a.id, a]));
   const selected: Asset[] = [];
   const seen = new Set<string>();
@@ -121,8 +121,8 @@ function selectGroundedLockedAssets(workspace: ProjectWorkspace, shot: Shot): As
   }
 
   const scene = workspace.scenes.find((s) => s.id === shot.sceneId);
-  const zone = resolveShotEffectiveZone(workspace, shot, "in");
-  const primarySceneAsset = resolveShotSceneAsset(workspace, shot);
+  const zone = resolveShotEffectiveZone(workspace, shot, edge);
+  const primarySceneAsset = resolveShotSceneAsset(workspace, shot, edge);
   if (primarySceneAsset && !isZoneAssetExcluded(primarySceneAsset.name, zone.excludedZoneLabels)) {
     pushIfLocked(primarySceneAsset.id, "scene");
   }
@@ -238,8 +238,9 @@ export function injectLockedReferences(
   shot: Shot,
   primaryTakeMediaPath?: string | null,
   endFrameMediaPath?: string | null,
+  edge: "in" | "out" = "in",
 ): PreparedPromptWithRefs {
-  const lockedAssets = selectGroundedLockedAssets(workspace, shot);
+  const lockedAssets = selectGroundedLockedAssets(workspace, shot, edge);
   const missingRequiredRefs = inspectRequiredReferences(workspace, projectDir, shot, lockedAssets);
   const injectedRefs: InjectedRefSummary[] = lockedAssets.map((a) => ({
     assetId: a.id,
@@ -251,7 +252,7 @@ export function injectLockedReferences(
 
   const orientationPrefix = workspace.project.aspectRatio === "9:16" ? "竖屏 9:16 构图。" : "横屏 16:9 构图。";
   const styleLine = workspace.project.stylePreset ? `统一画风：${workspace.project.stylePreset}。` : "";
-  const lightingNotes = resolveSceneLightingNotes(workspace, shot);
+  const lightingNotes = resolveSceneLightingNotes(workspace, shot, edge);
   const refLines = lockedAssets
     .map((a) => {
       const kindLabel = a.kind === "character" ? "角色" : a.kind === "scene" ? "场景" : "道具";
