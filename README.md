@@ -43,3 +43,7 @@ pnpm build:linux  # 构建 Linux x64 .deb 与 .AppImage 安装包
 3. 在剧本页打开「Google 账户拆镜（免 API）」，点击「开始 Antigravity 自动拆镜」。本集剧本和角色、场景名称将提交给 Google，生成结果仅用于预览提案，确认采纳才写入项目。取消、失败、额度不足或剧本改变均不会自动切换付费 API 或写入旧提案。
 
 本功能仅调用原版官方 Headless CLI 执行完整导演 Agent 任务；不读取 OAuth Token、不代理任意模型请求、不共享额度。网页回填仍可使用。官方 [服务条款](https://antigravity.google/terms/)、[FAQ](https://antigravity.google/docs/faq/)、[Headless 接口](https://antigravity.google/docs/cli/headless/) 为接入依据。首版仍需 Windows/Linux 真实个人订阅账户验证，CLI 登录与计费设置由用户管理。CLI 可能按其自身政策保留会话；AIVORA 只清理自己的临时任务目录。
+
+#### Antigravity 接入安全边界
+
+导演入口拒绝已知 API Key / ADC 环境和自定义 modelProvider，不自动修改用户配置；CLI 参数预检失败时不执行导演任务。采用官方 read_file 工具、关闭命令执行、检查工作目录访问配置；运行时实际权限隔离仍需真机验证。取消与超时等待本次 CLI 子进程 close 后才释放任务锁，但不能保证已经发送的云端请求未消耗额度，也不能证明 CLI 全部子孙进程均已结束。导演 Agent 在单次任务内执行整集统筹、逐场编排及复审，并返回现有 continuityIn/Out、allowedChanges 协议中的角色站位、道具与灯光状态。并非独立多 Agent 调度或分场断点续跑。

@@ -138,9 +138,13 @@ export function GeminiDirectorHandoff(props: {
         episodeId,
         antigravity: { kind: "cancel" },
       });
-      if (!result.ok) setError(result.message);
+      if (!result.ok) {
+        setError(result.message);
+        setCancelRequested(false);
+      }
     } catch {
-      setError("取消请求未完成，请等待当前任务返回。");
+      setError("取消请求未完成，请重试取消。");
+      setCancelRequested(false);
     }
   }
 
@@ -151,7 +155,7 @@ export function GeminiDirectorHandoff(props: {
       {open && <ModalShell open={open} onClose={() => setOpen(false)} disableClose={busy} ariaLabel={label}>
         <div className="max-h-[85vh] overflow-y-auto space-y-3 p-4">
           <h2 className="text-base font-semibold">{label}</h2>
-          <p className="text-sm">实验接入：使用本机官方 Antigravity CLI 的个人 Google 登录。首次请安装 agy、在终端运行 agy 登录个人账户，并在 /config 关闭 Use AI Credits。</p>
+          <p className="text-sm">实验接入：安装官方 agy CLI 并在终端登录个人 Google 账户。在 /config 关闭 Use AI Credits 和 Allow Non-Workspace Access。软件会检查已知计费配置，但无法确认实际账户套餐或剩余额度。</p>
           <p className="text-sm">点击开始会向 Google 发送本集剧本及角色、场景名称，生成待审提案。请勿提交保密内容。软件不读取登录凭据，不自动切换付费 API。</p>
           <div className="flex flex-wrap gap-2">
             <button type="button" className="btn-primary" disabled={busy}
