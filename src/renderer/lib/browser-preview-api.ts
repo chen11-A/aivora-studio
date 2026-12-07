@@ -285,10 +285,12 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     oauthDisconnect: async () => ({ ok: true, message: "已断开授权" }),
     proposeScreenwriterOutline: async ({ rawText, defaultTitle }) => ({ ok: true, outline: buildPreviewOutline(rawText, defaultTitle), message: "已生成编剧预分集/分场草案" }),
     applyScreenwriterOutline: async ({ projectId }) => ({ ok: true, workspace: cloneWs(projectId), createdEpisodeIds: [getWs(projectId).episodes[0]!.id], message: "已按预分场结构更新分集与场次" }),
-    proposeDirectorSplit: async ({ projectId, episodeId, softTargetShotsPerScene, webHandoff }) =>
-      webHandoff
-        ? { ok: false, message: "Gemini 网页交接仅在桌面软件可用。" }
-        : { ok: true, message: "已生成三步提案预览（编剧分场 → 导演分镜 → 原文审片）", proposal: buildPreviewDirectorProposal(workspaces.get(projectId), episodeId, softTargetShotsPerScene) },
+    proposeDirectorSplit: async ({ projectId, episodeId, softTargetShotsPerScene, antigravity, webHandoff }) =>
+      antigravity
+        ? { ok: false, message: "Google Antigravity 导演 Agent 仅在桌面软件可用。" }
+        : webHandoff
+          ? { ok: false, message: "Gemini 网页交接仅在桌面软件可用。" }
+          : { ok: true, message: "已生成三步提案预览（编剧分场 → 导演分镜 → 原文审片）", proposal: buildPreviewDirectorProposal(workspaces.get(projectId), episodeId, softTargetShotsPerScene) },
     applyDirectorProposal: async ({ projectId }) => ({ ok: true, workspace: cloneWs(projectId), undoToken: "preview_undo", message: "已采纳导演拆镜提案（随时可一键撤销）" }),
     undoDirectorApply: async ({ projectId }) => ({ ok: true, workspace: cloneWs(projectId), message: "已撤销拆镜提案" }),
     getDirectorUndoState: async () => ({ undoToken: null }),
