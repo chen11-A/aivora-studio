@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, safeStorage, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, shell } from "electron";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { IPC_CHANNELS } from "../shared/ipc-contract";
@@ -12,6 +12,7 @@ import { ExportWriteGuard } from "./media/export-guard";
 import { exportEpisodeToMp4 } from "./media/export-pipeline";
 import { probeFfmpegStatus, terminateAllMediaChildren } from "./media/ffmpeg-locator";
 import { createMediaProtocolHandler } from "./media/media-protocol";
+import { createDesktopFetcher } from "./providers/desktop-fetch";
 import { DirectorService } from "./skills/director-service";
 import { GlobalConfigStore } from "./storage/global-store";
 import { ProjectStore } from "./storage/project-store";
@@ -322,9 +323,13 @@ app.whenReady().then(() => {
   projects = new ProjectStore(workspaceRoot);
   const vault = createSecretVault(safeStorage);
   globalConfig = new GlobalConfigStore(join(app.getPath("userData"), "app-data"), vault);
-  const oauth = new OAuthManager(globalConfig, (url) => shell.openExternal(url));
-  const director = new DirectorService(projects, globalConfig, oauth);
-  jobQueue = new GenerationJobQueue(projects, globalConfig, oauth);
+  const desktopFetch = createDesktopFetcher({
+    electronNet: net,
+    isElectronReady: () => app.isReady(),
+  });
+  const oauth = new OAuthManager(globalConfig, (url) => shell.openExternal(url), desktopFetch);
+  const director = new DirectorService(projects, globalConfig, oauth, desktopFetch);
+  jobQueue = new GenerationJobQueue(projects, globalConfig, oauth, desktopFetch);
   const batchScheduler = new BatchJobScheduler(projects, jobQueue);
 
   protocol.handle(
@@ -345,6 +350,7 @@ app.whenReady().then(() => {
     batchScheduler,
     exportGuard,
     appVersion: app.getVersion(),
+    fetcher: desktopFetch,
   });
 
   createMainWindow();

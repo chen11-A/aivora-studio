@@ -13,6 +13,7 @@ import {
 } from "./cast-extractor";
 import {
   evaluateDirectorProposalGrounding,
+  isStoryEndMarkerParagraph,
   normalizeGroundingText,
 } from "./director-grounding";
 import {
@@ -215,12 +216,12 @@ export function reviewProposalAgainstScript(input: {
   const allShotsCorpusNorm = normalizeGroundingText(
     proposal.scenes
       .flatMap((sc) => sc.shots)
-      .map((sh) => `${sh.visualPrompt} ${sh.dialogue} ${sh.subtitle} ${sh.sourceExcerpt}`)
+      .map((sh) => `${sh.title} ${sh.visualPrompt} ${sh.dialogue} ${sh.subtitle} ${sh.sourceExcerpt}`)
       .join(" "),
   );
   const contentParagraphIndices: number[] = [];
   paragraphs.forEach((p, pIdx) => {
-    if (isChapterHeading(p) || isExplicitSceneHeading(p)) return;
+    if (isChapterHeading(p) || isExplicitSceneHeading(p) || isStoryEndMarkerParagraph(p)) return;
     if (normalizeGroundingText(p).length < 4) return;
     contentParagraphIndices.push(pIdx);
 

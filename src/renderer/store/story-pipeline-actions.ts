@@ -45,7 +45,7 @@ export type StoryPipelineActions = {
     softTargetShotsPerScene?: number;
     mode?: "ai" | "offline";
   }) => Promise<void>;
-  applyDirector: () => Promise<boolean>;
+  applyDirector: (options?: { allowIncompleteEnding?: boolean }) => Promise<boolean>;
   undoDirector: () => Promise<void>;
   runLiveEpisodeReview: () => Promise<void>;
   clearLiveReviewReport: () => void;
@@ -285,7 +285,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
       }
     },
 
-    async applyDirector() {
+    async applyDirector(options) {
       if (applyInFlight || get().directorLoading) return false;
       const { workspace } = useStudioStore.getState();
       const proposal = get().directorProposal;
@@ -327,6 +327,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
           projectId: targetProjectId,
           episodeId: targetEpisodeId,
           proposal,
+          allowIncompleteEnding: options?.allowIncompleteEnding,
         });
         if (res.ok && res.workspace) {
           if (useStudioStore.getState().workspace?.project.id === targetProjectId) {

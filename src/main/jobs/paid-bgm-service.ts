@@ -36,6 +36,7 @@ export async function generateProjectBgmWithBudget(
     projects: ProjectStore;
     globalConfig: GlobalConfigStore;
     musicRunner?: BgmRunner;
+    fetcher?: typeof fetch;
   },
   input: { projectId: string; prompt: string; approvalId?: string },
 ): Promise<GenerateProjectBgmResult> {
@@ -103,13 +104,16 @@ export async function generateProjectBgmWithBudget(
     deps.projects.withProjectDb(input.projectId, (db) =>
       markBudgetEntryDispatched(db, ledgerId),
     );
-    const media = await runner({
-      baseUrl: creds.view.baseUrl,
-      apiKey: creds.apiKey,
-      modelId: musicModel,
-      prompt: normalizedPrompt,
-      projectDir,
-    });
+    const media = await runner(
+      {
+        baseUrl: creds.view.baseUrl,
+        apiKey: creds.apiKey,
+        modelId: musicModel,
+        prompt: normalizedPrompt,
+        projectDir,
+      },
+      deps.fetcher,
+    );
     remoteSucceeded = true;
 
     const stamp = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });

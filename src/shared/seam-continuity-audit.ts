@@ -1,5 +1,5 @@
 import { resolveShotEffectiveZone, resolveUpstreamAdoptedTakeForShot, isKnownValue } from "./continuity-validator";
-import { resolveActiveVisualTake, resolveShotTrimWindow } from "./media-selection";
+import { isSvgPlaceholderPath, resolveActiveVisualTake, resolveShotTrimWindow } from "./media-selection";
 import type {
   LightState,
   SeamVisualReview,
@@ -185,7 +185,22 @@ function evaluateRefCheck(
   const excludedLabels = new Set(
     (nextShot.performanceSheet?.continuityIn?.excludedZoneLabels ?? []).map((x) => x.trim()).filter(Boolean),
   );
-  const sentItems = parsedSnap.sentReferenceItems;
+  const firstFrameItem = parsedSnap.sentReferenceItems.find((it) => it.role === "first_frame");
+  const anchoredImageJob = firstFrameItem
+    ? workspace.jobs
+        .filter((j) => j.shotId === nextShot.id && j.kind === "image")
+        .sort((a, b) => {
+          const aOk = a.status === "succeeded" ? 1 : 0;
+          const bOk = b.status === "succeeded" ? 1 : 0;
+          if (aOk !== bOk) return bOk - aOk;
+          return a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0;
+        })
+        .find((j) => Boolean(parseJobRequestSnapshot(j)))
+    : undefined;
+  const anchoredImageSnap = parseJobRequestSnapshot(anchoredImageJob);
+  const sentItems = anchoredImageSnap
+    ? [...parsedSnap.sentReferenceItems, ...anchoredImageSnap.sentReferenceItems]
+    : parsedSnap.sentReferenceItems;
   const sentLabels = [...new Set(sentItems.map((it) => it.label).filter(Boolean))];
   const leakedLabels = sentLabels.filter((lbl) => excludedLabels.has(lbl));
 
@@ -195,7 +210,9 @@ function evaluateRefCheck(
   for (const id of nextShot.requiredRefAssetIds ?? []) expectedIds.add(id);
   for (const id of [...(nextShot.characterAssetIds ?? []), ...(nextShot.propAssetIds ?? [])]) {
     const asset = assetById.get(id);
-    if (asset?.mediaPath) expectedIds.add(id);
+    if (asset?.mediaPath && !isSvgPlaceholderPath(asset.mediaPath)) {
+      expectedIds.add(id);
+    }
   }
 
   const missingLabels: string[] = [];

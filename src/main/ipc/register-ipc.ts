@@ -27,6 +27,7 @@ import { getEpisodePreviewTimeline } from "../media/preview-timeline";
 import { preflightEpisodeExport } from "../media/export-preflight";
 import { probeFfmpegStatus } from "../media/ffmpeg-locator";
 import { probeFileDurationSec } from "../media/motion-filters";
+import { preserveShotOriginalAudioBeforeVideoSwap } from "../media/preserve-original-audio";
 import { testProviderConnectivity } from "../providers/openai-compat-adapter";
 import type { DirectorService } from "../skills/director-service";
 import type { GlobalConfigStore } from "../storage/global-store";
@@ -46,6 +47,7 @@ export function registerIpcHandlers(deps: {
   batchScheduler: BatchJobScheduler;
   exportGuard: ExportWriteGuard;
   appVersion: string;
+  fetcher?: typeof fetch;
 }): void {
   const allowedRevealPaths = new Set<string>();
   const assertAuthorized = (event: IpcMainInvokeEvent) => {
@@ -141,8 +143,23 @@ export function registerIpcHandlers(deps: {
   handle(IPC_CHANNELS.UPDATE_SHOT, (input: UpdateShotInput) => deps.projects.updateShot(input));
   handle(
     IPC_CHANNELS.SELECT_TAKE,
-    (input: { projectId: string; shotId: string; takeId: string; kind: TakeKind }) =>
-      deps.projects.selectTake(input),
+    async (input: {
+      projectId: string;
+      shotId: string;
+      takeId: string;
+      kind: TakeKind;
+      keepOriginalAudio?: boolean;
+    }) => {
+      if (input.kind === "video" && input.keepOriginalAudio) {
+        await preserveShotOriginalAudioBeforeVideoSwap({
+          projects: deps.projects,
+          projectId: input.projectId,
+          shotId: input.shotId,
+          incomingVideoTakeId: input.takeId,
+        });
+      }
+      return deps.projects.selectTake(input);
+    },
   );
   handle(
     IPC_CHANNELS.ADD_SYNTHETIC_TAKE,
@@ -351,13 +368,16 @@ export function registerIpcHandlers(deps: {
     if (!creds) {
       return { ok: false, providerId, latencyMs: 0, message: "找不到指定厂家配置" };
     }
-    const res = await testProviderConnectivity({
-      providerId,
-      protocol: creds.view.protocol,
-      baseUrl: creds.view.baseUrl,
-      apiKey: creds.apiKey,
-      secondaryKey: creds.secondaryKey,
-    });
+    const res = await testProviderConnectivity(
+      {
+        providerId,
+        protocol: creds.view.protocol,
+        baseUrl: creds.view.baseUrl,
+        apiKey: creds.apiKey,
+        secondaryKey: creds.secondaryKey,
+      },
+      deps.fetcher,
+    );
     deps.globalConfig.recordProviderTestResult(providerId, res.ok, res.message);
     return res;
   });
@@ -401,7 +421,7 @@ export function registerIpcHandlers(deps: {
   );
   handle(
     IPC_CHANNELS.DIRECTOR_APPLY,
-    (input: { projectId: string; episodeId: string; proposal: DirectorProposal }) =>
+    (input: { projectId: string; episodeId: string; proposal: DirectorProposal; allowIncompleteEnding?: boolean }) =>
       deps.director.applyProposal(input),
   );
   handle(IPC_CHANNELS.DIRECTOR_UNDO, (input: { projectId: string; undoToken: string }) =>
@@ -460,7 +480,7 @@ export function registerIpcHandlers(deps: {
   }));
 
   registerExternalAndModelExtraIpc({
-    projects: deps.projects, globalConfig: deps.globalConfig, getWindow: deps.getWindow, allowedRevealPaths, assertAuthorized,
+    projects: deps.projects, globalConfig: deps.globalConfig, getWindow: deps.getWindow, allowedRevealPaths, assertAuthorized, fetcher: deps.fetcher,
   });
   registerDeliveryIpcHandlers({ projects: deps.projects, allowedRevealPaths, assertAuthorized });
   registerBudgetIpcHandlers({ projects: deps.projects, jobs: deps.jobQueue, assertAuthorized });

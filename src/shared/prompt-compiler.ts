@@ -46,12 +46,42 @@ export function isZoneAssetExcluded(
   });
 }
 
+export function zoneMatchesAssetName(assetName: string, zoneLabel: string): boolean {
+  const a = assetName.trim();
+  const z = zoneLabel.trim();
+  if (!a || !z) return false;
+  return a === z || a.includes(z) || (a.length >= 2 && z.includes(a));
+}
+
+export function isDepartedLocationInText(text: string, assetName: string): boolean {
+  const clean = assetName.trim();
+  if (!clean) return false;
+  const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const departRe = new RegExp(
+    `(?:走出|离开|迈出|跨出|远离|告别|不回|不再回|勿回)(?:了)?(?:那座|这座|那片|这片|那间|这间|老|旧|破|候船|岸边|江边){0,2}${escaped}`,
+  );
+  return departRe.test(text);
+}
+
 export function resolveShotSceneAsset(workspace: ProjectWorkspace, shot: Shot, edge: "in" | "out" = "in"): Asset | null {
   const scene = workspace.scenes.find((s) => s.id === shot.sceneId);
   const zone = resolveShotEffectiveZone(workspace, shot, edge);
   const sceneAssets = workspace.assets.filter((a) => a.kind === "scene");
+  const nameCounts = new Map<string, number>();
+  for (const a of sceneAssets) {
+    const key = a.name.trim();
+    if (key) nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+  }
+  const shotOwnVisualText = [
+    shot.title,
+    shot.visualPrompt,
+    shot.performanceSheet?.intent ?? "",
+    edge === "out" ? (shot.performanceSheet?.endingState ?? "") : (shot.performanceSheet?.openingState ?? ""),
+  ]
+    .filter(Boolean)
+    .join(" ");
 
-  // 1. Explicit shot continuityIn.sceneAssetId (highest precedence, exact ID)
+  // 1. Explicit shot continuityIn/Out.sceneAssetId (highest precedence, exact ID)
   if (zone.sceneAssetId) {
     const explicit = sceneAssets.find((a) => a.id === zone.sceneAssetId);
     if (explicit && !isZoneAssetExcluded(explicit.name, zone.excludedZoneLabels)) {
@@ -59,7 +89,7 @@ export function resolveShotSceneAsset(workspace: ProjectWorkspace, shot: Shot, e
     }
   }
 
-  // 2. Scene's explicit sceneReferenceAssetIds matching explicit zoneLabel (exact IDs)
+  // 2. Scene's explicit sceneReferenceAssetIds matching explicit zoneLabel (bidirectional match)
   const explicitZoneLabel =
     (edge === "out" ? shot.performanceSheet?.continuityOut?.locationZoneLabel : shot.performanceSheet?.continuityIn?.locationZoneLabel)?.trim() ||
     scene?.locationZoneLabel?.trim() ||
@@ -74,24 +104,44 @@ export function resolveShotSceneAsset(workspace: ProjectWorkspace, shot: Shot, e
     const candidates = sceneRefIds
       .map((id) => sceneAssets.find((a) => a.id === id))
       .filter((a): a is Asset => a !== undefined && !isZoneAssetExcluded(a.name, zone.excludedZoneLabels));
-    const zoneMatched = candidates.find(
-      (a) => a.name.trim() === explicitZoneLabel || a.name.includes(explicitZoneLabel),
-    );
+    const zoneMatched = candidates.find((a) => zoneMatchesAssetName(a.name, explicitZoneLabel));
     if (zoneMatched) return zoneMatched;
   }
 
+  // Helper: finds unique non-excluded scene asset explicitly named in the shot's own visual text
+  const findShotOwnVisualSceneMatches = () =>
+    sceneAssets
+      .filter((a) => {
+        const clean = a.name.trim();
+        if (clean.length < 2 || (nameCounts.get(clean) ?? 0) > 1) return false;
+        if (isZoneAssetExcluded(clean, zone.excludedZoneLabels)) return false;
+        if (!shotOwnVisualText.includes(clean)) return false;
+        if (isDepartedLocationInText(shotOwnVisualText, clean)) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const lockDiff = Number(Boolean(b.lockedRef)) - Number(Boolean(a.lockedRef));
+        if (lockDiff !== 0) return lockDiff;
+        return b.name.trim().length - a.name.trim().length;
+      });
+
   // 3. Confirmed scene.locationAssetId (exact ID, preventing same-name asset collisions!)
-  //    ONLY when not excluded and not conflicting with an explicit shot/scene zone label
+  //    ONLY when not excluded, not departed in shot visual text (e.g. "离开雨棚来到露天码头"),
+  //    and not overridden by a different unique locked scene asset named in this shot's visual text.
   if (scene?.locationAssetId) {
     const bound = sceneAssets.find((a) => a.id === scene.locationAssetId);
     if (bound && !isZoneAssetExcluded(bound.name, zone.excludedZoneLabels)) {
       const conflictsWithExplicitZone = Boolean(
-        hasExplicitZoneLabel &&
-          bound.name.trim() !== explicitZoneLabel &&
-          !bound.name.includes(explicitZoneLabel) &&
-          !explicitZoneLabel.includes(bound.name.trim()),
+        hasExplicitZoneLabel && !zoneMatchesAssetName(bound.name, explicitZoneLabel),
       );
-      if (!conflictsWithExplicitZone) return bound;
+      const departedBound = isDepartedLocationInText(shotOwnVisualText, bound.name);
+      const boundMentionedAsActive = !departedBound && shotOwnVisualText.includes(bound.name.trim());
+      const otherShotVisualMatches = !hasExplicitZoneLabel && !boundMentionedAsActive
+        ? findShotOwnVisualSceneMatches().filter((a) => a.id !== bound.id)
+        : [];
+      if (!conflictsWithExplicitZone && !departedBound && otherShotVisualMatches.length === 0) {
+        return bound;
+      }
     }
   }
 
@@ -100,17 +150,55 @@ export function resolveShotSceneAsset(workspace: ProjectWorkspace, shot: Shot, e
     const candidates = sceneRefIds
       .map((id) => sceneAssets.find((a) => a.id === id))
       .filter((a): a is Asset => a !== undefined && !isZoneAssetExcluded(a.name, zone.excludedZoneLabels));
-    if (!hasExplicitZoneLabel && candidates[0]) return candidates[0];
+    if (!hasExplicitZoneLabel && candidates[0] && !isDepartedLocationInText(shotOwnVisualText, candidates[0].name)) {
+      return candidates[0];
+    }
   }
 
-  // 5. Explicit zone label match against scene assets (ONLY when explicit zone label was declared)
+  // 5. Explicit zone label match against scene assets (bidirectional: e.g. asset "码头" <-> zone "露天码头")
   if (hasExplicitZoneLabel) {
     const candidates = sceneAssets.filter((a) => !isZoneAssetExcluded(a.name, zone.excludedZoneLabels));
     const exact = candidates.filter((a) => a.name.trim() === explicitZoneLabel);
     if (exact.length === 1) return exact[0]!;
     if (exact.length > 1) return null;
-    const matched = candidates.filter((a) => a.name.includes(explicitZoneLabel));
+    const matched = candidates
+      .filter((a) => zoneMatchesAssetName(a.name, explicitZoneLabel))
+      .sort((a, b) => b.name.trim().length - a.name.trim().length);
     if (matched.length === 1) return matched[0]!;
+    if (matched.length > 1 && matched[0]!.name.trim().length > matched[1]!.name.trim().length) {
+      return matched[0]!;
+    }
+  }
+
+  // 6. Grounded visual-location fallback (STRICTLY visual fields only — NEVER dialogue/subtitle, preserving F03!):
+  const shotVisualParts = [shotOwnVisualText];
+  if (!hasExplicitZoneLabel && scene?.title && !isZoneAssetExcluded(scene.title, zone.excludedZoneLabels)) {
+    shotVisualParts.push(scene.title);
+  }
+  const visualLocationText = shotVisualParts.filter(Boolean).join(" ");
+  if (visualLocationText.trim()) {
+    const visualMatches = sceneAssets
+      .filter((a) => {
+        const clean = a.name.trim();
+        if (clean.length < 2 || (nameCounts.get(clean) ?? 0) > 1) return false;
+        if (isZoneAssetExcluded(clean, zone.excludedZoneLabels)) return false;
+        if (!visualLocationText.includes(clean)) return false;
+        if (isDepartedLocationInText(visualLocationText, clean)) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const lockDiff = Number(Boolean(b.lockedRef)) - Number(Boolean(a.lockedRef));
+        if (lockDiff !== 0) return lockDiff;
+        return b.name.trim().length - a.name.trim().length;
+      });
+    if (visualMatches.length === 1) return visualMatches[0]!;
+    if (
+      visualMatches.length > 1 &&
+      (Boolean(visualMatches[0]!.lockedRef) !== Boolean(visualMatches[1]!.lockedRef) ||
+        visualMatches[0]!.name.trim().includes(visualMatches[1]!.name.trim()))
+    ) {
+      return visualMatches[0]!;
+    }
   }
 
   return null;

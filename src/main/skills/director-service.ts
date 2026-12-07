@@ -402,6 +402,7 @@ export class DirectorService {
     projectId: string;
     episodeId: string;
     proposal: DirectorProposal;
+    allowIncompleteEnding?: boolean;
   }): ApplyDirectorResult {
     return applyDirectorProposalToDb(this.projects, input);
   }

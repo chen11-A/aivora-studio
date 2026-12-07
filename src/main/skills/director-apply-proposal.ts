@@ -50,6 +50,7 @@ export function applyDirectorProposalToDb(
     projectId: string;
     episodeId: string;
     proposal: DirectorProposal;
+    allowIncompleteEnding?: boolean;
   },
   hooks?: {
     beforeCommit?: (db: SqliteDriver) => void;
@@ -80,6 +81,16 @@ export function applyDirectorProposalToDb(
       ok: false,
       continuityErrors: continuityCheck.errors,
       message: `连戏场记校验未通过（已拦截写入）：${continuityCheck.errors[0]!.message}`,
+    };
+  }
+  const hasEndingUncoveredError =
+    valid.grounding?.endingCovered === false ||
+    Boolean(valid.reviewReport?.issues.some((i) => i.category === "ending_uncovered"));
+  if (hasEndingUncoveredError && !input.allowIncompleteEnding) {
+    const snippet = valid.grounding?.endingSnippet ? `「${valid.grounding.endingSnippet}」` : "收尾段落";
+    return {
+      ok: false,
+      message: `导演审片阻断：当前拆镜未覆盖剧本结尾（${snippet}），已拦截直接采纳；请重新拆镜，或在提案审片栏显式勾选强制采纳后手工补拍收尾镜。`,
     };
   }
 
@@ -227,9 +238,30 @@ export function applyDirectorProposalToDb(
           const existingScene = matchedScenes.get(scIdx);
           const scId = existingScene?.id ?? `sc_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
           keptSceneIds.add(scId);
-          const locAssetId = sc.locationName
-            ? (assetNameToId.get(sc.locationName.trim()) ?? existingScene?.locationAssetId ?? null)
-            : (existingScene?.locationAssetId ?? null);
+          const allSceneAssets = readWorkspaceFromDb(db, input.projectId, dirPath).assets.filter(
+            (a) => a.kind === "scene",
+          );
+          const resolveSceneAssetIdByTitle = (rawTitle: string): string | null => {
+            const t = rawTitle.trim();
+            if (!t) return null;
+            const exact = allSceneAssets.filter((a) => a.name.trim() === t);
+            if (exact.length === 1) return exact[0]!.id;
+            if (exact.length > 1) return null;
+            const contained = allSceneAssets
+              .filter((a) => a.name.trim().length >= 2 && (t.includes(a.name.trim()) || a.name.trim().includes(t)))
+              .sort((a, b) => b.name.trim().length - a.name.trim().length);
+            if (contained.length === 1) return contained[0]!.id;
+            if (
+              contained.length > 1 &&
+              contained.every((a) => contained[0]!.name.trim().includes(a.name.trim()))
+            ) {
+              return contained[0]!.id;
+            }
+            return null;
+          };
+          const locAssetId = sc.locationName?.trim()
+            ? (resolveSceneAssetIdByTitle(sc.locationName) ?? assetNameToId.get(sc.locationName.trim()) ?? existingScene?.locationAssetId ?? null)
+            : (existingScene?.locationAssetId ?? resolveSceneAssetIdByTitle(sc.title) ?? null);
           const nextSceneAnchor = sc.sourceAnchor?.trim() || existingScene?.sourceAnchor || null;
 
           if (existingScene) {

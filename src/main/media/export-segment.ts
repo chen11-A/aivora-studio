@@ -242,9 +242,11 @@ export async function renderShotSegment(params: {
   }
 
   // FIX-07: Resolve explicit / automatic 3-way audio contract (native_audio / silent_tts / env_plus_tts)
+  // When nativeAudioEnabled === false (e.g. after 「只换画面，保留原声」), strictly mute the video clip's raw embedded audio.
+  const effectiveHasClipAudio = hasClipAudio && (shot.nativeAudioEnabled ?? true);
   const audioContract = resolveShotAudioContract({
     explicitContract: explicitAudioContract,
-    hasClipAudio,
+    hasClipAudio: effectiveHasClipAudio,
     hasSpeechTake: Boolean(speechAbs),
   });
 

@@ -74,7 +74,7 @@ interface StudioStore {
   moveShot: (shotId: string, direction: "up" | "down") => Promise<void>;
   deleteShot: (shotId: string) => Promise<void>;
   editShot: (patch: Omit<UpdateShotInput, "projectId">) => void;
-  selectTake: (shotId: string, takeId: string, kind: TakeKind) => Promise<void>;
+  selectTake: (shotId: string, takeId: string, kind: TakeKind, options?: { keepOriginalAudio?: boolean }) => Promise<void>;
   addSyntheticTake: (shotId: string, kind: TakeKind, label?: string) => Promise<void>;
   importShotTake: (shotId: string, kind: TakeKind, sourceFilePath?: string) => Promise<void>;
   importProjectBgm: (sourceFilePath?: string) => Promise<void>;
@@ -331,11 +331,20 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       entitySync.editShot(patch);
     },
 
-    async selectTake(shotId, takeId, kind) {
+    async selectTake(shotId, takeId, kind, options) {
       const ws = get().workspace;
       if (!ws) return;
-      const fresh = await client.selectTake({ projectId: ws.project.id, shotId, takeId, kind });
+      const fresh = await client.selectTake({
+        projectId: ws.project.id,
+        shotId,
+        takeId,
+        kind,
+        keepOriginalAudio: options?.keepOriginalAudio,
+      });
       set({ workspace: fresh, saveState: "saved" });
+      if (kind === "video" && options?.keepOriginalAudio) {
+        flashToast("已只换画面并保留原声（新画面底噪已自动静音）");
+      }
     },
 
     async addSyntheticTake(shotId, kind, label) {

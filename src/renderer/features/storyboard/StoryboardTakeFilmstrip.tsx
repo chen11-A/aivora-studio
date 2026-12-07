@@ -17,7 +17,7 @@ export function StoryboardTakeFilmstrip(props: {
   onOpenExternalPack: () => void;
   onImportTake: (shotId: string, kind: "video" | "image") => void;
   onAddSyntheticTake: (shotId: string) => void;
-  onSelectTake: (shotId: string, takeId: string, kind: Take["kind"]) => void;
+  onSelectTake: (shotId: string, takeId: string, kind: Take["kind"], options?: { keepOriginalAudio?: boolean }) => void;
   onUseStillImage?: (shotId: string) => void;
 }) {
   const {
@@ -159,46 +159,62 @@ export function StoryboardTakeFilmstrip(props: {
             const isCandidatePreview = !isAdopted && take.id === activeTake?.id;
             const src = resolveSrc(take.mediaPath);
             const isVid = isVideoMediaPath(take.mediaPath);
+            const canKeepOriginalAudio =
+              !isAdopted &&
+              isVid &&
+              Boolean(currentShot?.selectedVideoTakeId || currentShot?.selectedSpeechTakeId);
             return (
-              <button
-                key={take.id}
-                type="button"
-                data-testid={`take-card-${take.versionNumber}`}
-                onClick={() => currentShot && onSelectTake(currentShot.id, take.id, take.kind)}
-                className={`aivora-pressable relative shrink-0 w-[128px] h-[68px] rounded-lg overflow-hidden border-2 cursor-pointer ${
-                  selected
-                    ? "border-[var(--accent-success)] ring-1 ring-[var(--accent-success-border)]"
-                    : isSelectedFirstFrame
-                      ? "border-[var(--accent-primary)] opacity-95"
-                      : isCandidatePreview
-                        ? "border-[var(--accent-amber)] opacity-95"
-                        : "border-[var(--border-subtle)] opacity-80 hover:opacity-100 hover:border-[var(--border-strong)]"
-                }`}
-              >
-                {src && isVid ? (
-                  <video src={src} muted preload="metadata" className="w-full h-full object-cover" />
-                ) : src ? (
-                  <img src={src} alt={`版本 ${take.versionNumber}`} className="w-full h-full object-cover" />
-                ) : null}
-                {isVid && (
-                  <span className="absolute top-1 right-1 px-1 py-0.5 rounded bg-[var(--bg-overlay-chip)] text-[9px] text-[#93c5fd] tabular-nums">
-                    视频{take.durationSec ? ` ${take.durationSec}s` : ""}
-                  </span>
-                )}
-                <div className="absolute inset-x-0 bottom-0 px-1.5 py-0.5 bg-[var(--bg-overlay-chip)] flex items-center justify-between text-[10px]">
-                  <span className="text-white font-medium tabular-nums">版本 {take.versionNumber}</span>
-                  {selected ? (
-                    <span className="inline-flex items-center gap-0.5 text-[#34d399] font-semibold aivora-icon-pop">
-                      <Check className="w-2.5 h-2.5" />
-                      使用中
+              <div key={take.id} className="relative shrink-0 w-[128px] h-[68px]">
+                <button
+                  type="button"
+                  data-testid={`take-card-${take.versionNumber}`}
+                  onClick={() => currentShot && onSelectTake(currentShot.id, take.id, take.kind)}
+                  className={`aivora-pressable relative w-full h-full rounded-lg overflow-hidden border-2 cursor-pointer ${
+                    selected
+                      ? "border-[var(--accent-success)] ring-1 ring-[var(--accent-success-border)]"
+                      : isSelectedFirstFrame
+                        ? "border-[var(--accent-primary)] opacity-95"
+                        : isCandidatePreview
+                          ? "border-[var(--accent-amber)] opacity-95"
+                          : "border-[var(--border-subtle)] opacity-80 hover:opacity-100 hover:border-[var(--border-strong)]"
+                  }`}
+                >
+                  {src && isVid ? (
+                    <video src={src} muted preload="metadata" className="w-full h-full object-cover" />
+                  ) : src ? (
+                    <img src={src} alt={`版本 ${take.versionNumber}`} className="w-full h-full object-cover" />
+                  ) : null}
+                  {isVid && (
+                    <span className="absolute top-1 right-1 px-1 py-0.5 rounded bg-[var(--bg-overlay-chip)] text-[9px] text-[#93c5fd] tabular-nums">
+                      视频{take.durationSec ? ` ${take.durationSec}s` : ""}
                     </span>
-                  ) : isSelectedFirstFrame ? (
-                    <span className="text-[#93c5fd] font-semibold">已选首帧</span>
-                  ) : (
-                    <span className="text-[#fbbf24] font-semibold">点此采用</span>
                   )}
-                </div>
-              </button>
+                  <div className="absolute inset-x-0 bottom-0 px-1.5 py-0.5 bg-[var(--bg-overlay-chip)] flex items-center justify-between text-[10px]">
+                    <span className="text-white font-medium tabular-nums">版本 {take.versionNumber}</span>
+                    {selected ? (
+                      <span className="inline-flex items-center gap-0.5 text-[#34d399] font-semibold aivora-icon-pop">
+                        <Check className="w-2.5 h-2.5" />
+                        使用中
+                      </span>
+                    ) : isSelectedFirstFrame ? (
+                      <span className="text-[#93c5fd] font-semibold">已选首帧</span>
+                    ) : (
+                      <span className="text-[#fbbf24] font-semibold">点此采用</span>
+                    )}
+                  </div>
+                </button>
+                {canKeepOriginalAudio && currentShot && (
+                  <button
+                    type="button"
+                    data-testid={`btn-keep-audio-take-${take.versionNumber}`}
+                    onClick={() => onSelectTake(currentShot.id, take.id, "video", { keepOriginalAudio: true })}
+                    title="只替换为该版画面，自动保留旧版原声或当前配音并静音新画面底噪"
+                    className="aivora-pressable absolute top-1 left-1 z-10 px-1 py-0.5 rounded bg-[#059669]/90 hover:bg-[#10b981] text-white text-[9px] font-medium cursor-pointer shadow"
+                  >
+                    留原声换画
+                  </button>
+                )}
+              </div>
             );
           })}
         </div>

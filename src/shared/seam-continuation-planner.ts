@@ -422,15 +422,16 @@ export function detectPromptContradictions(input: {
 }): string[] {
   const issues: string[] = [];
   const text = input.prompt;
-  const negPrefixRe = /(不回|严禁|切勿|不得|不要|避免|禁止|离开|走出|远离|排除|绝不|并非|不是)$/;
+  const negClauseRe = /(不回|严禁|切勿|不得|不要|避免|禁止|离开|走出|远离|排除|绝不|并非|不是)(?:[^，。；;\n]*(?:、|或|及|与))?[^，。；;\n]{0,3}$/;
 
   for (const rawEx of input.excludedZoneLabels) {
     const ex = rawEx.trim();
     if (!ex) continue;
     let idx = text.indexOf(ex);
     while (idx !== -1) {
-      const before = text.slice(Math.max(0, idx - 14), idx).replace(/[\s，。；：「」]/g, "");
-      if (!negPrefixRe.test(before)) {
+      const lineStart = Math.max(0, text.lastIndexOf("\n", idx) + 1, idx - 24);
+      const before = text.slice(lineStart, idx).replace(/[\s：「」]/g, "");
+      if (!negClauseRe.test(before)) {
         issues.push(`提示词正文提及已排除区域「${ex}」但缺少明确排除前缀（例如“不回${ex}”）`);
         break;
       }

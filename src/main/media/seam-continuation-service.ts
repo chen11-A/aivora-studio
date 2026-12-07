@@ -20,6 +20,7 @@ import { selectTakeInDb } from "../storage/shot-mutations";
 import { markDependentDownstreamSeamsNeedsReview } from "../storage/upstream-seam-invalidation";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { probeFileDurationSec } from "./motion-filters";
+import { preserveShotOriginalAudioBeforeVideoSwap } from "./preserve-original-audio";
 import { upsertSeamCandidateOnNextShot } from "./seam-continuation-analysis";
 
 export { submitSeamContinuationViaApi } from "./seam-continuation-api";
@@ -128,6 +129,16 @@ export async function adoptSeamContinuationCandidate(
 
   if (cand.placement === "replace_next" || cand.placement === "replace_prev") {
     const targetShot = cand.placement === "replace_prev" ? prevShot : nextShot;
+    let audioNote = "";
+    if (input.keepOriginalAudio) {
+      const audioOutcome = await preserveShotOriginalAudioBeforeVideoSwap({
+        projects: deps.projects,
+        projectId: input.projectId,
+        shotId: targetShot.id,
+        incomingVideoTakeId: cand.candidateTakeId,
+      });
+      audioNote = `（${audioOutcome.note}）`;
+    }
     let takeId = cand.candidateTakeId;
     if (!takeId && cand.mediaSha256) takeId = findCandidateTakeId(deps.projects, input.projectId, targetShot.id, cand.mediaSha256, cand.mediaPath);
     deps.projects.withProjectDb(input.projectId, (db) => {
@@ -166,7 +177,7 @@ export async function adoptSeamContinuationCandidate(
     deps.projects.updateShot({ projectId: input.projectId, shotId: nextShot.id, performanceSheet: resetSheet });
     return {
       ok: true, workspace: deps.projects.openProject(input.projectId),
-      message: `已局部采用为「${targetShot.title}」当前视频，旧版与配音字幕均已保留${trimNote}。`,
+      message: `已局部采用为「${targetShot.title}」当前视频，旧版与字幕均已保留${audioNote}${trimNote}。`,
     };
   }
 

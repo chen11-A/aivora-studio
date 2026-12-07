@@ -4,6 +4,14 @@ import type {
   DirectorProposedScene,
   DirectorProposedShot,
 } from "../../shared/types/jobs";
+import {
+  buildScriptFinalBeat,
+  evaluateVisualEndingCovered,
+  isStoryEndMarkerParagraph,
+  type ScriptFinalBeat,
+} from "./director-ending-grounding";
+
+export { isStoryEndMarkerParagraph };
 
 export const MAX_SHOTS_PER_SCENE = 16;
 const MAX_MERGED_DURATION_SEC = 15;
@@ -89,28 +97,8 @@ export function extractScriptDialogueLines(scriptText: string): string[] {
   return dialogues;
 }
 
-export function extractScriptFinalBeat(scriptText: string): {
-  snippet: string;
-  lastDialogue: string;
-  visualPhrase: string;
-} {
-  const paragraphs = scriptText
-    .split(/\r?\n+/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-  const lastParagraph = paragraphs.at(-1) ?? "";
-  if (!lastParagraph) return { snippet: "", lastDialogue: "", visualPhrase: "" };
-
-  const lastDialogues = extractScriptDialogueLines(lastParagraph);
-  const lastDialogue = lastDialogues.at(-1) ?? "";
-  const sentences = lastParagraph
-    .split(/(?<=[。！？!?])/)
-    .map((s) => s.trim())
-    .filter((s) => normalizeGroundingText(s).length >= 3);
-  const visualPhrase = sentences.at(-1) ?? lastParagraph;
-
-  const snippet = (lastDialogue || visualPhrase).slice(0, 36);
-  return { snippet, lastDialogue, visualPhrase };
+export function extractScriptFinalBeat(scriptText: string): ScriptFinalBeat {
+  return buildScriptFinalBeat(scriptText, extractScriptDialogueLines, normalizeGroundingText);
 }
 
 function uniqueStrings(items: string[]): string[] {
@@ -394,15 +382,11 @@ export function evaluateDirectorProposalGrounding(
     );
     endingCovered = textMatchesSource(finalBeat.lastDialogue, tailDialogueCorpus);
   } else if (finalBeat.visualPhrase) {
-    const tailVisualCorpus = normalizeGroundingText(
-      tailShots.map((s) => `${s.visualPrompt} ${s.subtitle}`).join(" "),
-    );
-    const norm = normalizeGroundingText(finalBeat.visualPhrase);
-    const tailSlice = norm.slice(-Math.min(6, norm.length));
-    endingCovered =
-      !norm ||
-      tailVisualCorpus.includes(norm) ||
-      (tailSlice.length >= 3 && tailVisualCorpus.includes(tailSlice));
+    endingCovered = evaluateVisualEndingCovered({
+      finalBeat,
+      tailShots,
+      normalizeText: normalizeGroundingText,
+    });
   }
 
   const matchedDialogueCount = scriptDialogues.length - missingDialogues.length;

@@ -138,11 +138,21 @@ describe("DirectorService proposal, apply, and 1-click undo", () => {
       originalShotCount,
     );
 
-    // Apply writes the 2 proposed shots and returns undoToken
+    // Partial 2-shot mock against 3-shot demo script misses ending: blocked by default unless explicitly overridden
+    const blockedByReview = service.applyProposal({
+      projectId: demo.project.id,
+      episodeId: epId,
+      proposal: proposed.proposal!,
+    });
+    expect(blockedByReview.ok).toBe(false);
+    expect(blockedByReview.message).toContain("未覆盖剧本结尾");
+
+    // Explicit override writes the 2 proposed shots and returns undoToken
     const applied = service.applyProposal({
       projectId: demo.project.id,
       episodeId: epId,
       proposal: proposed.proposal!,
+      allowIncompleteEnding: true,
     });
     expect(applied.ok).toBe(true);
     expect(applied.undoToken).toBeTruthy();

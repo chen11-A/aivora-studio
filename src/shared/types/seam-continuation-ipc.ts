@@ -226,6 +226,7 @@ export type AdoptSeamCandidateInput = {
   episodeId: string;
   nextShotId: string;
   candidateId: string;
+  keepOriginalAudio?: boolean;
   confirmTimelineShift?: boolean;
   shiftEpisodeSubtitles?: boolean;
 };

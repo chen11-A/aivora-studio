@@ -41,12 +41,16 @@ export function DirectorProposalModal() {
   const setStage = useStudioStore((s) => s.setStage);
 
   const [tab, setTab] = useState<ProposalTab>("shots");
+  const [allowIncompleteEnding, setAllowIncompleteEnding] = useState(false);
   const lastProposalRef = useRef(proposal);
   if (proposal) lastProposalRef.current = proposal;
   const activeProposal = proposal ?? lastProposalRef.current;
 
   useEffect(() => {
-    if (proposal) setTab("shots");
+    if (proposal) {
+      setTab("shots");
+      setAllowIncompleteEnding(false);
+    }
   }, [proposal]);
 
   const targetProjectId = proposalTarget?.projectId ?? activeProposal?.targetProjectId ?? null;
@@ -108,9 +112,12 @@ export function DirectorProposalModal() {
     ? activeProposal.scenes.reduce((acc, sc) => acc + sc.shots.reduce((s, sh) => s + sh.durationSec, 0), 0)
     : 0;
   const reviewIssues = activeProposal?.reviewReport?.issues ?? [];
+  const hasEndingUncoveredError =
+    activeProposal?.grounding?.endingCovered === false ||
+    reviewIssues.some((i) => i.category === "ending_uncovered");
 
   async function handleAccept() {
-    const applied = await apply();
+    const applied = await apply({ allowIncompleteEnding });
     if (applied) {
       await setStage("storyboard");
     }
@@ -389,26 +396,45 @@ export function DirectorProposalModal() {
             {tab === "review" && <DirectorProposalReviewPanel proposal={activeProposal} />}
           </div>
 
-          <div className="h-14 px-5 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2.5 shrink-0">
-            <button type="button" className="btn-secondary" disabled={directorLoading} onClick={close}>
-              放弃提案
-            </button>
-            <button
-              type="button"
-              data-testid="accept-director-proposal"
-              disabled={directorLoading}
-              onClick={() => void handleAccept()}
-              className="btn-primary"
-            >
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>
-                {directorLoading
-                  ? "正在写入分镜…"
-                  : isDifferentActiveEpisode && targetEpTitle
-                    ? `采纳并写入「${targetEpTitle}」`
-                    : "采纳提案并进入分镜"}
-              </span>
-            </button>
+          <div className="min-h-14 py-2 px-5 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+            {hasEndingUncoveredError ? (
+              <label
+                data-testid="label-override-incomplete-ending"
+                className="flex items-center gap-2 text-[11px] text-[var(--accent-amber-text)] cursor-pointer select-none"
+              >
+                <input
+                  type="checkbox"
+                  data-testid="checkbox-override-incomplete-ending"
+                  checked={allowIncompleteEnding}
+                  onChange={(e) => setAllowIncompleteEnding(e.target.checked)}
+                  className="accent-[#f59e0b]"
+                />
+                <span>审片提示结尾未覆盖：已知晓漏拍风险，仍强制采纳并在分镜页手补收尾镜</span>
+              </label>
+            ) : (
+              <span />
+            )}
+            <div className="flex items-center gap-2.5 ml-auto">
+              <button type="button" className="btn-secondary" disabled={directorLoading} onClick={close}>
+                放弃提案
+              </button>
+              <button
+                type="button"
+                data-testid="accept-director-proposal"
+                disabled={directorLoading || (hasEndingUncoveredError && !allowIncompleteEnding)}
+                onClick={() => void handleAccept()}
+                className="btn-primary"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>
+                  {directorLoading
+                    ? "正在写入分镜…"
+                    : isDifferentActiveEpisode && targetEpTitle
+                      ? `采纳并写入「${targetEpTitle}」`
+                      : "采纳提案并进入分镜"}
+                </span>
+              </button>
+            </div>
           </div>
         </>
       )}

@@ -12,16 +12,19 @@ export function TrimmedShotVideo({
   shot,
   takeId,
   src,
+  speechSrc,
   videoRef,
 }: {
   shot: Shot;
   takeId?: string;
   src: string;
+  speechSrc?: string | null;
   videoRef: RefObject<HTMLVideoElement | null>;
 }) {
   const [rawMode, setRawMode] = useState(false);
   const win = resolveShotTrimWindow(shot);
   const hasTrim = win.trimInSec > 0.01 || win.trimOutSec > win.trimInSec + 0.01;
+  const muteClipNativeAudio = !rawMode && shot.nativeAudioEnabled === false;
 
   useEffect(() => {
     setRawMode(false);
@@ -52,17 +55,46 @@ export function TrimmedShotVideo({
     };
   }, [videoRef, rawMode, win.trimInSec, win.trimOutSec, win.effectiveDurationSec]);
 
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid || !muteClipNativeAudio || !speechSrc) return;
+    const audio = new Audio(speechSrc);
+    const syncPlay = () => {
+      const rel = Math.max(0, vid.currentTime - win.trimInSec);
+      audio.currentTime = rel;
+      void audio.play().catch(() => undefined);
+    };
+    const syncPause = () => {
+      audio.pause();
+    };
+    vid.addEventListener("play", syncPlay);
+    vid.addEventListener("pause", syncPause);
+    vid.addEventListener("ended", syncPause);
+    return () => {
+      audio.pause();
+      vid.removeEventListener("play", syncPlay);
+      vid.removeEventListener("pause", syncPause);
+      vid.removeEventListener("ended", syncPause);
+    };
+  }, [videoRef, muteClipNativeAudio, speechSrc, win.trimInSec]);
+
   return (
     <div className="relative w-full h-full">
       <video
         ref={videoRef}
         key={takeId}
         src={src}
+        muted={muteClipNativeAudio}
         controls
         playsInline
         className="w-full h-full object-contain bg-black aivora-frame-fade"
       />
       <div className="absolute top-2 right-2 flex items-center gap-1.5 z-10">
+        {muteClipNativeAudio && speechSrc && (
+          <span className="px-1.5 py-1 rounded-md bg-[var(--bg-overlay-chip)] text-[10px] text-[#34d399]">
+            已静音画面·播保留原声
+          </span>
+        )}
         <button
           type="button"
           data-testid="toggle-raw-source-preview"

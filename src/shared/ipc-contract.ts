@@ -123,6 +123,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     shotId: string;
     takeId: string;
     kind: TakeKind;
+    keepOriginalAudio?: boolean;
   }) => Promise<ProjectWorkspace>;
   addSyntheticTake: (input: {
     projectId: string;
@@ -298,6 +299,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     projectId: string;
     episodeId: string;
     proposal: DirectorProposal;
+    allowIncompleteEnding?: boolean;
   }) => Promise<{ ok: boolean; workspace?: ProjectWorkspace; undoToken?: string; message: string }>;
   undoDirectorApply: (input: {
     projectId: string;

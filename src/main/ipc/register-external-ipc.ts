@@ -35,6 +35,7 @@ export type ExternalIpcDeps = {
   getWindow: () => BrowserWindow | null;
   allowedRevealPaths: Set<string>;
   assertAuthorized: (event: IpcMainInvokeEvent) => void;
+  fetcher?: typeof fetch;
 };
 
 let activeDownloadWatcher: DownloadFolderWatcher | null = null;
@@ -136,11 +137,14 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
     if (!creds) {
       return { ok: false, models: [], message: "找不到指定厂家配置" };
     }
-    const res = await fetchRemoteProviderModels({
-      protocol: creds.view.protocol,
-      baseUrl: creds.view.baseUrl,
-      apiKey: creds.apiKey,
-    });
+    const res = await fetchRemoteProviderModels(
+      {
+        protocol: creds.view.protocol,
+        baseUrl: creds.view.baseUrl,
+        apiKey: creds.apiKey,
+      },
+      deps.fetcher,
+    );
     if (res.ok && res.models.length > 0) {
       deps.globalConfig.saveProvider({
         id: creds.view.id,
@@ -239,7 +243,7 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
     IPC_CHANNELS.GENERATE_PROJECT_BGM,
     async (input: { projectId: string; prompt: string }) =>
       generateProjectBgmWithBudget(
-        { projects: deps.projects, globalConfig: deps.globalConfig },
+        { projects: deps.projects, globalConfig: deps.globalConfig, fetcher: deps.fetcher },
         input,
       ),
   );

@@ -66,6 +66,7 @@ export function SeamCandidateComparePanel(props: {
   const [pendingInsertCandId, setPendingInsertCandId] = useState<string | null>(null);
   const [pendingImpact, setPendingImpact] = useState<SeamTimelineImpact | null>(null);
   const [shiftSubtitles, setShiftSubtitles] = useState(true);
+  const [keepOriginalAudio, setKeepOriginalAudio] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   if (candidates.length === 0) return null;
@@ -104,11 +105,13 @@ export function SeamCandidateComparePanel(props: {
     }
     setAdoptingId(cand.id);
     try {
+      const isReplace = cand.placement === "replace_next" || cand.placement === "replace_prev";
       const res = await client.adoptSeamCandidate({
         projectId,
         episodeId,
         nextShotId,
         candidateId: cand.id,
+        keepOriginalAudio: isReplace ? keepOriginalAudio : undefined,
         confirmTimelineShift: confirmShift,
         shiftEpisodeSubtitles: shiftSubtitles,
       });
@@ -181,6 +184,22 @@ export function SeamCandidateComparePanel(props: {
                       {comparingId === cand.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Eye className="w-3 h-3" />}
                       <span>双边连播对比</span>
                     </button>
+                  )}
+                  {hasVideo && (cand.placement === "replace_next" || cand.placement === "replace_prev") && (
+                    <label
+                      data-testid={`label-keep-original-audio-${cand.id}`}
+                      title="开启后将自动剥离并锁定旧版画面的原声（或保留现有配音），同时静音新画面的杂音"
+                      className="inline-flex items-center gap-1 px-2 h-6 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[10px] text-[var(--text-secondary)] cursor-pointer select-none"
+                    >
+                      <input
+                        type="checkbox"
+                        data-testid={`checkbox-keep-original-audio-${cand.id}`}
+                        checked={keepOriginalAudio}
+                        onChange={(e) => setKeepOriginalAudio(e.target.checked)}
+                        className="accent-[#10b981]"
+                      />
+                      <span>只换画面，保留原声</span>
+                    </label>
                   )}
                   {hasVideo && (
                     <button

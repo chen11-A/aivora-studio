@@ -392,6 +392,7 @@ export function StoryboardStage() {
                       shot={currentShot}
                       takeId={activeTake?.id}
                       src={activeSrc}
+                      speechSrc={speechSrc}
                       videoRef={previewVideoRef}
                     />
                   ) : activeSrc ? (
@@ -447,7 +448,7 @@ export function StoryboardStage() {
               onOpenExternalPack={() => setExternalModalOpen(true)}
               onImportTake={(shotId, kind) => void importShotTake(shotId, kind)}
               onAddSyntheticTake={(shotId) => void addSyntheticTake(shotId, "image")}
-              onSelectTake={(shotId, takeId, kind) => void selectTake(shotId, takeId, kind)}
+              onSelectTake={(shotId, takeId, kind, options) => void selectTake(shotId, takeId, kind, options)}
               onUseStillImage={(shotId) => useStudioStore.getState().editShot({ shotId, selectedVideoTakeId: null })}
             />
           </div>

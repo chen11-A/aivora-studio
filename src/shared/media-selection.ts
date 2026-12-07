@@ -188,56 +188,60 @@ export function resolveShotSpeechVoiceId(
   return "alloy";
 }
 
+export const PRESERVED_ORIGINAL_AUDIO_PREFIX = "[orig-video-audio]";
+
+export function buildPreservedOriginalAudioSnapshot(dialogue: string): string {
+  const clean = dialogue.trim();
+  return clean ? `${PRESERVED_ORIGINAL_AUDIO_PREFIX} ${clean}` : PRESERVED_ORIGINAL_AUDIO_PREFIX;
+}
+
+export function parsePreservedOriginalAudioSnapshot(raw: string | null | undefined): {
+  isPreservedOriginal: boolean;
+  capturedDialogue: string;
+} {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed.startsWith(PRESERVED_ORIGINAL_AUDIO_PREFIX)) {
+    return { isPreservedOriginal: false, capturedDialogue: "" };
+  }
+  return { isPreservedOriginal: true, capturedDialogue: trimmed.slice(PRESERVED_ORIGINAL_AUDIO_PREFIX.length).trim() };
+}
+
 export function buildSpeechSnapshot(text: string, voiceId: string): string {
   return `[voice:${voiceId.trim() || "alloy"}] ${text.trim()}`;
 }
 
-export function parseSpeechSnapshot(raw: string | null | undefined): {
-  voiceId: string | null;
-  text: string;
-} {
+export function parseSpeechSnapshot(raw: string | null | undefined): { voiceId: string | null; text: string } {
   const trimmed = (raw ?? "").trim();
   const match = trimmed.match(/^\[voice:([^\]]+)\]\s*([\s\S]*)$/);
-  if (match) {
-    return { voiceId: match[1]!.trim(), text: match[2]!.trim() };
-  }
-  return { voiceId: null, text: trimmed };
+  return match ? { voiceId: match[1]!.trim(), text: match[2]!.trim() } : { voiceId: null, text: trimmed };
 }
 
-export type ShotSpeechFreshness = {
-  state: "none" | "missing" | "stale" | "ready";
-  label: string;
-};
+export type ShotSpeechFreshness = { state: "none" | "missing" | "stale" | "ready"; label: string };
 
 /**
  * Pure local (0-token) speech freshness detector:
  * Compares the shot's current dialogue/subtitle and speaker voice against the selected speech take's
  * recorded snapshot so edited lines or switched character voices are flagged as stale ("待重配").
+ * Preserved original video audio (`[orig-video-audio]`) stays ready across visual swaps and voiceId changes,
+ * and works even on ambient/subtitle-only shots (`capturedDialogue === ""`).
  */
-export function evaluateShotSpeechStatus(
-  shot: Shot,
-  takes: Take[],
-  assets: Asset[],
-): ShotSpeechFreshness {
+export function evaluateShotSpeechStatus(shot: Shot, takes: Take[], assets: Asset[]): ShotSpeechFreshness {
   const curText = shot.dialogue.trim();
   const speechTake = resolveSelectedSpeechTake(shot, takes);
-  if (!curText) {
-    return { state: "none", label: "无台词" };
+  const preservedOrig = parsePreservedOriginalAudioSnapshot(speechTake?.promptSnapshot);
+  if (speechTake && preservedOrig.isPreservedOriginal) {
+    if (!preservedOrig.capturedDialogue) return { state: "ready", label: "已保留原声" };
+    if (!curText) return { state: "none", label: "无台词" };
+    if (preservedOrig.capturedDialogue !== curText) return { state: "stale", label: "台词已改·待重配" };
+    return { state: "ready", label: "已保留原声" };
   }
-  if (!speechTake) {
-    return { state: "missing", label: "缺配音" };
-  }
+  if (!curText) return { state: "none", label: "无台词" };
+  if (!speechTake) return { state: "missing", label: "缺配音" };
   const snap = parseSpeechSnapshot(speechTake.promptSnapshot);
-  if (!snap.text) {
-    return { state: "ready", label: "已配音" };
-  }
+  if (!snap.text) return { state: "ready", label: "已配音" };
   const curVoice = resolveShotSpeechVoiceId(shot, assets);
-  if (snap.text !== curText) {
-    return { state: "stale", label: "台词已改·待重配" };
-  }
-  if (snap.voiceId && snap.voiceId !== curVoice) {
-    return { state: "stale", label: "声线已改·待重配" };
-  }
+  if (snap.text !== curText) return { state: "stale", label: "台词已改·待重配" };
+  if (snap.voiceId && snap.voiceId !== curVoice) return { state: "stale", label: "声线已改·待重配" };
   return { state: "ready", label: "已配音" };
 }
 
