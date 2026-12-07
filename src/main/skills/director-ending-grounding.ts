@@ -93,12 +93,16 @@ export function buildScriptFinalBeat(
 
   const lastDialogues = extractDialogues(lastParagraph);
   const lastDialogue = lastDialogues.at(-1) ?? "";
-  const sentences = lastParagraph
+  // A quoted line can be followed by a visible action in the very same paragraph.
+  const lastQuote = Array.from(lastParagraph.matchAll(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/g)).at(-1);
+  const afterQuote = lastQuote ? lastParagraph.slice(lastQuote.index + lastQuote[0].length).replace(/^[，,。！？!?；;：:\s]+/, "").trim() : "";
+  const visualText = lastDialogue ? afterQuote : lastParagraph;
+  const sentences = visualText
     .split(/(?<=[。！？!?])/)
     .map((s) => s.trim())
     .filter((s) => normalizeText(s).length >= 3);
-  const visualPhrase = sentences.at(-1) ?? lastParagraph;
-  const snippet = (lastDialogue || visualPhrase).slice(0, 36);
+  const visualPhrase = sentences.at(-1) ?? visualText;
+  const snippet = (visualPhrase || lastDialogue).slice(0, 36);
 
   return {
     snippet,
@@ -116,7 +120,7 @@ export function evaluateVisualEndingCovered(params: {
 }): boolean {
   const { finalBeat, tailShots, normalizeText } = params;
   const tailVisualCorpus = normalizeText(
-    tailShots.map((s) => `${s.title} ${s.visualPrompt} ${s.subtitle}`).join(" "),
+    tailShots.map((s) => s.visualPrompt).join(" "),
   );
   const norm = normalizeText(finalBeat.visualPhrase);
   const tailSlice = norm.slice(-Math.min(6, norm.length));
@@ -131,7 +135,7 @@ export function evaluateVisualEndingCovered(params: {
   }
   const phraseBigrams = extractContentBigrams(norm);
   const paraBigrams = extractContentBigrams(
-    normalizeText(finalBeat.lastParagraphText || finalBeat.visualPhrase),
+    normalizeText(finalBeat.lastDialogue ? finalBeat.visualPhrase : finalBeat.lastParagraphText || finalBeat.visualPhrase),
   );
   const phraseHits = countNonOverlappingBigramHits(phraseBigrams, tailVisualCorpus);
   const paraHits = countNonOverlappingBigramHits(paraBigrams, tailVisualCorpus);
@@ -147,6 +151,6 @@ export function evaluateVisualEndingCovered(params: {
   return (
     phraseHits >= requiredHits ||
     paraHits >= Math.max(2, requiredHits) ||
-    (tailCoversLastSpan && (phraseHits >= 1 || paraHits >= 1))
+    (!finalBeat.lastDialogue && tailCoversLastSpan && (phraseHits >= 1 || paraHits >= 1))
   );
 }

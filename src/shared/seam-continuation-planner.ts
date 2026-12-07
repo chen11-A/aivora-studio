@@ -160,6 +160,7 @@ export function resolveSeamHandoffCompatibility(input: {
   hasPrevVideo: boolean;
   hasNextVideo: boolean;
   hasGroundedRefs: boolean;
+  missingSceneLabel?: string;
   protocol: string;
   modelId: string;
   durationSec: number;
@@ -222,7 +223,9 @@ export function resolveSeamHandoffCompatibility(input: {
       includeNextHeadFrame: false,
       includeLockedRefs: true,
       warnings,
-      blockingReason: hasGroundedRefs
+      blockingReason: input.missingSceneLabel
+        ? `缺少「${input.missingSceneLabel}」的已锁定场景图。请先在角色场景页补图并锁定，再打包给 Flow。`
+        : hasGroundedRefs
         ? null
         : "当前镜头缺少已锁定的目标空间/角色/道具参考图，无法打包 Flow Ingredients。",
     };

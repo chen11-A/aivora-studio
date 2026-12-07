@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { resolvePreviewVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
+import { buildPreservedOriginalAudioSnapshot, resolveEffectiveSpeechTake, resolvePreviewVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
 import type { AspectRatio, ProjectWorkspace, Shot, Take } from "../../shared/types/domain";
 import type { SeamRepairPlacement } from "../../shared/types/seam-continuation";
 import { resolveEffectiveColorGrade } from "../../shared/types/v24-cinematics";
@@ -13,6 +13,7 @@ import { BASE_FFMPEG, renderShotSegment } from "./export-segment";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { probeFileDurationSec, targetDimensions } from "./motion-filters";
+import { checkPreservedSeamDuration, stageAdoptedNativeAudio } from "./preserve-original-audio";
 import { renderShotSeamPreview } from "./seam-preview";
 
 function makeSliceShot(
@@ -209,6 +210,7 @@ export async function renderSeamCandidateComparisonPreview(params: {
   placement: SeamRepairPlacement;
   candidateMediaPath: string;
   candidateDurationSec: number | null;
+  keepOriginalAudio?: boolean;
 }): Promise<{
   ok: boolean;
   originalMediaPath?: string;
@@ -255,10 +257,63 @@ export async function renderSeamCandidateComparisonPreview(params: {
     }
   }
 
-  // 2. Candidate seam preview in context (prev tail -> candidate -> next head)
+  // Replacements use the same seam renderer and timeline window as the adopted edit.
+  if (params.placement !== "insert_between") {
+    const target = params.placement === "replace_prev" ? prevShot : nextShot;
+    const source = resolvePreviewVisualTake(target, params.workspace.takes);
+    const candidateSha = sha256FileSyncChunked(candAbs);
+    const durationSec = params.candidateDurationSec ?? await probeFileDurationSec(candAbs, "video");
+    const candidate: Take = {
+      id: `preview_video_${candidateSha}`, shotId: target.id, kind: "video",
+      versionNumber: 0, mediaPath: params.candidateMediaPath, mediaSha256: candidateSha,
+      promptSnapshot: "", providerInfo: "接缝回片", isSelected: true, durationSec, createdAt: "",
+    };
+    const next = { ...target, selectedVideoTakeId: candidate.id };
+    const takes = [...params.workspace.takes, candidate];
+    try {
+      if (params.keepOriginalAudio) {
+        checkPreservedSeamDuration(target, durationSec);
+        next.nativeAudioEnabled = false;
+        const speech = resolveEffectiveSpeechTake(target, takes, params.workspace.assets).take;
+        if (!speech && source) {
+          const held = await stageAdoptedNativeAudio(params.projectDir, target, source);
+          if (held) {
+            const speechId = `preview_speech_${held.staged.mediaSha256}`;
+            next.selectedSpeechTakeId = speechId;
+            next.speechOffsetSec = 0;
+            next.speechTrimEndSec = null;
+            takes.push({
+              ...candidate, ...held.staged, id: speechId, kind: "speech",
+              promptSnapshot: buildPreservedOriginalAudioSnapshot(target.dialogue),
+              durationSec: held.durationSec,
+            });
+          }
+        }
+      } else if (durationSec !== null && resolveShotTrimWindow(target).trimOutSec > durationSec + 0.05) {
+        next.trimOutSec = Number(Math.max(0.5, durationSec).toFixed(2));
+        next.trimInSec = Number(Math.min(target.trimInSec ?? 0, Math.max(0, next.trimOutSec - 0.5)).toFixed(2));
+      }
+      const b = await renderShotSeamPreview({
+        ...params, shotId: prevShot.id,
+        workspace: { ...params.workspace, takes, shots: params.workspace.shots.map((s) => s.id === next.id ? next : s) },
+      });
+      if (!b.ok || !b.mediaPath) return { ok: false, message: b.message };
+      const candidateMediaPath = `exports/.seam-previews/${path.basename(b.mediaPath)}`;
+      copyFileSync(path.join(params.projectDir, b.mediaPath), path.join(params.projectDir, candidateMediaPath));
+      return {
+        ok: true, originalMediaPath, originalDurationSec, candidateMediaPath,
+        candidateDurationSec: b.durationSec,
+        message: "已按拟采用的剪点和声音渲染对比试片",
+      };
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : "无法生成接缝对比试片" };
+    }
+  }
+
+  // Bridge comparison is separate from the replacement preview.
   const candSha = sha256FileSyncChunked(candAbs);
   const probedCandDur = params.candidateDurationSec ?? (await probeFileDurationSec(candAbs, "video")) ?? 3;
-  const candDur = Number(Math.max(0.5, Math.min(params.placement === "insert_between" ? 4.5 : 2.5, probedCandDur)).toFixed(2));
+  const candDur = Number(Math.max(0.5, Math.min(4.5, probedCandDur)).toFixed(2));
   const prevTake = resolvePreviewVisualTake(prevShot, params.workspace.takes);
   const nextTake = resolvePreviewVisualTake(nextShot, params.workspace.takes);
   const prevWin = resolveShotTrimWindow(prevShot);
@@ -310,8 +365,8 @@ export async function renderSeamCandidateComparisonPreview(params: {
   };
 
   const renderQueue: Array<{ shot: Shot; take: Take; dur: number }> = [];
-  if (params.placement !== "replace_prev" && prevTake) {
-    const tailLen = Number(Math.min(params.placement === "insert_between" ? 1.2 : 1.5, prevWin.sourceDurationSec).toFixed(2));
+  if (prevTake) {
+    const tailLen = Number(Math.min(1.2, prevWin.sourceDurationSec).toFixed(2));
     const tailStart = Number(Math.max(prevWin.trimInSec, prevWin.trimOutSec - tailLen).toFixed(2));
     renderQueue.push({
       shot: makeSliceShot(prevShot, { takeStartSec: tailStart, takeEndSec: prevWin.trimOutSec }),
@@ -321,14 +376,14 @@ export async function renderSeamCandidateComparisonPreview(params: {
   }
   renderQueue.push({
     shot: makeSliceShot(nextShot, {
-      takeStartSec: params.placement === "replace_prev" ? Math.max(0, probedCandDur - candDur) : 0,
-      takeEndSec: params.placement === "replace_prev" ? probedCandDur : candDur,
+      takeStartSec: 0,
+      takeEndSec: candDur,
     }),
     take: candTake,
     dur: candDur,
   });
-  if (params.placement !== "replace_next" && nextTake) {
-    const headLen = Number(Math.min(params.placement === "insert_between" ? 1.2 : 1.5, nextWin.sourceDurationSec).toFixed(2));
+  if (nextTake) {
+    const headLen = Number(Math.min(1.2, nextWin.sourceDurationSec).toFixed(2));
     renderQueue.push({
       shot: makeSliceShot(nextShot, { takeStartSec: nextWin.trimInSec, takeEndSec: nextWin.trimInSec + headLen }),
       take: nextTake,

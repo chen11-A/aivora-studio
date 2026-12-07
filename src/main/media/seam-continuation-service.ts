@@ -20,7 +20,7 @@ import { selectTakeInDb } from "../storage/shot-mutations";
 import { markDependentDownstreamSeamsNeedsReview } from "../storage/upstream-seam-invalidation";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { probeFileDurationSec } from "./motion-filters";
-import { preserveShotOriginalAudioBeforeVideoSwap } from "./preserve-original-audio";
+import { checkPreservedSeamDuration, preserveShotOriginalAudioBeforeVideoSwap } from "./preserve-original-audio";
 import { upsertSeamCandidateOnNextShot } from "./seam-continuation-analysis";
 
 export { submitSeamContinuationViaApi } from "./seam-continuation-api";
@@ -131,6 +131,8 @@ export async function adoptSeamContinuationCandidate(
     const targetShot = cand.placement === "replace_prev" ? prevShot : nextShot;
     let audioNote = "";
     if (input.keepOriginalAudio) {
+      try { checkPreservedSeamDuration(targetShot, cand.durationSec); }
+      catch (error) { return { ok: false, message: error instanceof Error ? error.message : "无法保留原声" }; }
       const audioOutcome = await preserveShotOriginalAudioBeforeVideoSwap({
         projects: deps.projects,
         projectId: input.projectId,

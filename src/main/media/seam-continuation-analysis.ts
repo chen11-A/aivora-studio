@@ -104,7 +104,11 @@ export function resolveGroundedSeamReferences(
 
   const pushVerified = (asset: Asset | null | undefined, expectedKind: "character" | "scene" | "prop") => {
     if (!asset || asset.kind !== expectedKind || !asset.lockedRef || seen.has(asset.id)) return;
-    if (expectedKind === "scene" && isZoneAssetExcluded(asset.name, excludedZoneLabels)) return;
+    if (expectedKind === "scene") {
+      if (isZoneAssetExcluded(asset.name, excludedZoneLabels)) return;
+      if (effectiveNextZoneLabel && asset.id !== nextZone.sceneAssetId &&
+          !zoneMatchesAssetName(asset.name, effectiveNextZoneLabel)) return;
+    }
     if (!asset.mediaPath) return;
     const abs = resolveConfinedMediaPath(projectDir, asset.mediaPath);
     if (!abs) return;
@@ -221,6 +225,7 @@ export async function analyzeSeamContinuationTask(
       resolveSeamHandoffCompatibility({
         strategy: evalStrategy, handoffTarget: target, sameZone: audit.sameZone, excludedPrevFromNext,
         hasPrevVideo, hasNextVideo, hasGroundedRefs: groundedRefs.length > 0,
+        missingSceneLabel: targetZoneLabel && !groundedRefs.some((r) => r.kind === "scene") ? targetZoneLabel : undefined,
         protocol: apiProviderConfigured ? apiProtocol : "none", modelId: apiModelId, durationSec: nextShot.durationSec,
       }),
     ]),

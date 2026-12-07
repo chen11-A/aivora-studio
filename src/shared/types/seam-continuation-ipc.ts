@@ -205,6 +205,7 @@ export type ImportSeamCandidateResult = {
 };
 
 export type PreviewSeamCandidateInput = {
+  keepOriginalAudio?: boolean;
   projectId: string;
   episodeId: string;
   prevShotId: string;

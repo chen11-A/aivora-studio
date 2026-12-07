@@ -133,12 +133,13 @@ export async function renderShotSeamPreview(params: {
   const cacheKey = createHash("sha256")
     .update(
       JSON.stringify({
-        v: 2,
+        v: 3,
         aspectRatio: params.workspace.project.aspectRatio,
         a: {
           id: shotA.id,
           take: takeA.mediaSha256 ?? takeA.id,
           speech: speechA?.mediaSha256 ?? speechA?.id ?? null,
+          nativeAudio: shotA.nativeAudioEnabled ?? true,
           speechIn: sliceA.speechOffsetSec,
           speechOut: sliceA.speechTrimEndSec,
           in: sliceA.trimInSec,
@@ -159,6 +160,7 @@ export async function renderShotSeamPreview(params: {
           id: shotB.id,
           take: takeB.mediaSha256 ?? takeB.id,
           speech: speechB?.mediaSha256 ?? speechB?.id ?? null,
+          nativeAudio: shotB.nativeAudioEnabled ?? true,
           speechIn: sliceB.speechOffsetSec,
           speechOut: sliceB.speechTrimEndSec,
           in: sliceB.trimInSec,

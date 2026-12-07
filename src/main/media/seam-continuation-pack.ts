@@ -62,6 +62,7 @@ export async function exportSeamContinuationFlowPack(
     hasPrevVideo: Boolean(prevTake && isVideoMediaPath(prevTake.mediaPath)),
     hasNextVideo: Boolean(nextTake && isVideoMediaPath(nextTake.mediaPath)),
     hasGroundedRefs: groundedRefs.length > 0,
+    missingSceneLabel: targetZoneLabel && !groundedRefs.some((r) => r.kind === "scene") ? targetZoneLabel : undefined,
     protocol: analysis.apiProtocol,
     modelId: analysis.apiModelId,
     durationSec: nextShot.durationSec,

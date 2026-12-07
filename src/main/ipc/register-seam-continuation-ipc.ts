@@ -133,6 +133,7 @@ export function registerSeamContinuationIpc(deps: SeamContinuationIpcDeps): void
         placement: cand.placement,
         candidateMediaPath: cand.mediaPath,
         candidateDurationSec: cand.durationSec,
+        keepOriginalAudio: input.keepOriginalAudio,
       });
     },
   );

@@ -21,6 +21,8 @@ import { GlobalConfigStore } from "../storage/global-store";
 import { ProjectStore } from "../storage/project-store";
 import { makeDistinctColorPng, sampleCenterRgb } from "./last-ferry-e2e-fixture";
 
+import { expectMissingSceneBlocked, expectMixedEndingCoverage, expectPreviewKeepsAudio } from "./last-ferry-followup-assertions";
+
 const tempDirs: string[] = [];
 
 const mockVault = {
@@ -168,6 +170,7 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
     expect(uploadedNames.some((n) => n.includes("雨棚"))).toBe(false);
     expect(dock.id).toBeTruthy();
 
+    await expectMissingSceneBlocked(projects, globalConfig, projectId, episodeId, shot15, shot16, dock, base);
     // Verify first_frame-mode video job credits character/scene refs sent into the anchored first-frame image job (M01)
     // AND unlocked SVG character does NOT trigger false-positive missing_required
     projects.withProjectDb(projectId, (db) => {
@@ -270,6 +273,7 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
     );
     expect(imp.ok).toBe(true);
 
+    await expectPreviewKeepsAudio(projects, projectId, episodeId, shot15, shot16, imp, ff.ffmpegPath!);
     const adopted = await adoptSeamContinuationCandidate(
       { projects },
       {
@@ -453,6 +457,7 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
     expect(boundAsset?.kind).toBe("scene");
     expect(boundAsset?.name).toContain("老渡口");
 
+    expectMixedEndingCoverage(okPropRes.proposal!);
     // 2. Now simulate a genuinely truncated proposal (stops at Shot 2, missing the ferry departure ending)
     nextModelReply = JSON.stringify({
       assets: [],

@@ -375,16 +375,14 @@ export function evaluateDirectorProposalGrounding(
 
   const finalBeat = extractScriptFinalBeat(scriptText);
   const tailShots = allShots.slice(-2);
-  let endingCovered = true;
-  if (finalBeat.lastDialogue) {
-    const tailDialogueCorpus = normalizeGroundingText(
-      tailShots.map((s) => `${s.dialogue} ${s.subtitle}`).join(" "),
-    );
-    endingCovered = textMatchesSource(finalBeat.lastDialogue, tailDialogueCorpus);
-  } else if (finalBeat.visualPhrase) {
+  const endingDialogueIndex = finalBeat.lastDialogue
+    ? tailShots.findLastIndex((shot) => textMatchesSource(finalBeat.lastDialogue, normalizeGroundingText(shot.dialogue)))
+    : 0;
+  let endingCovered = endingDialogueIndex >= 0;
+  if (endingCovered && finalBeat.visualPhrase) {
     endingCovered = evaluateVisualEndingCovered({
       finalBeat,
-      tailShots,
+      tailShots: tailShots.slice(endingDialogueIndex),
       normalizeText: normalizeGroundingText,
     });
   }

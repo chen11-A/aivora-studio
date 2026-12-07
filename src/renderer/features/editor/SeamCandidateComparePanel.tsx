@@ -81,6 +81,7 @@ export function SeamCandidateComparePanel(props: {
         prevShotId,
         nextShotId,
         candidateId: cand.id,
+        keepOriginalAudio,
       });
       if (!res.ok) {
         setErrorMsg(res.message);
@@ -195,7 +196,11 @@ export function SeamCandidateComparePanel(props: {
                         type="checkbox"
                         data-testid={`checkbox-keep-original-audio-${cand.id}`}
                         checked={keepOriginalAudio}
-                        onChange={(e) => setKeepOriginalAudio(e.target.checked)}
+                        disabled={comparingId !== null}
+                        onChange={(e) => {
+                          setKeepOriginalAudio(e.target.checked);
+                          setCompareResultById({});
+                        }}
                         className="accent-[#10b981]"
                       />
                       <span>只换画面，保留原声</span>

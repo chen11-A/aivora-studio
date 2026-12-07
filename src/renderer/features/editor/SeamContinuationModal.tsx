@@ -103,6 +103,7 @@ export function SeamContinuationModal(props: {
       hasPrevVideo: Boolean(resolveActiveVisualTake(prevShot, workspace.takes)),
       hasNextVideo: Boolean(resolveActiveVisualTake(nextShot, workspace.takes)),
       hasGroundedRefs: analysis.groundedRefs.length > 0,
+      missingSceneLabel: analysis.targetZoneLabel && !analysis.groundedRefs.some((r) => r.kind === "scene") ? analysis.targetZoneLabel : undefined,
       protocol: analysis.apiProtocol, modelId: analysis.apiModelId, durationSec: nextShot.durationSec,
     });
   }, [analysis, prevShot, nextShot, workspace, strategy, activeTarget]);
