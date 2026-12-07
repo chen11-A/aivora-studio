@@ -462,6 +462,11 @@ export function StoryboardStage() {
         castAssets={castAssets}
         speechTake={speechTake}
         rawSpeechTake={speechResolution?.rawSelectedTake ?? null}
+        speechTakes={
+          currentShot
+            ? workspace.takes.filter((t) => t.shotId === currentShot.id && t.kind === "speech")
+            : []
+        }
         speechSrc={speechSrc}
       />
 

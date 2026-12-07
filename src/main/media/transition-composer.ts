@@ -123,7 +123,7 @@ export async function renderLocalizedSeamTransition(input: {
         ...AUDIO_ENC,
         tmpOut,
       ],
-      { signal: input.signal, timeoutMs: 45_000 },
+      { signal: input.signal, timeoutMs: Math.max(180_000, Math.round((durA + 20) * 12_000)) },
     );
     renameSync(tmpOut, outputPath);
   } catch (err) {

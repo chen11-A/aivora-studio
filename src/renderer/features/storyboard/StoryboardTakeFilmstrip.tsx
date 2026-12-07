@@ -149,9 +149,14 @@ export function StoryboardTakeFilmstrip(props: {
         </div>
         <div className="flex items-center gap-2.5 overflow-x-auto pb-0.5">
           {shotTakes.map((take) => {
-            const selected = take.id === activeTake?.id;
+            const isAdopted =
+              take.kind === "video"
+                ? take.id === currentShot?.selectedVideoTakeId
+                : take.id === currentShot?.selectedImageTakeId;
+            const selected = isAdopted && take.id === activeTake?.id;
             const isSelectedFirstFrame =
               !selected && take.kind === "image" && take.id === currentShot?.selectedImageTakeId;
+            const isCandidatePreview = !isAdopted && take.id === activeTake?.id;
             const src = resolveSrc(take.mediaPath);
             const isVid = isVideoMediaPath(take.mediaPath);
             return (
@@ -165,7 +170,9 @@ export function StoryboardTakeFilmstrip(props: {
                     ? "border-[var(--accent-success)] ring-1 ring-[var(--accent-success-border)]"
                     : isSelectedFirstFrame
                       ? "border-[var(--accent-primary)] opacity-95"
-                      : "border-[var(--border-subtle)] opacity-80 hover:opacity-100 hover:border-[var(--border-strong)]"
+                      : isCandidatePreview
+                        ? "border-[var(--accent-amber)] opacity-95"
+                        : "border-[var(--border-subtle)] opacity-80 hover:opacity-100 hover:border-[var(--border-strong)]"
                 }`}
               >
                 {src && isVid ? (
@@ -187,7 +194,9 @@ export function StoryboardTakeFilmstrip(props: {
                     </span>
                   ) : isSelectedFirstFrame ? (
                     <span className="text-[#93c5fd] font-semibold">已选首帧</span>
-                  ) : null}
+                  ) : (
+                    <span className="text-[#fbbf24] font-semibold">点此采用</span>
+                  )}
                 </div>
               </button>
             );

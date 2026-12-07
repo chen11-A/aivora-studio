@@ -354,11 +354,16 @@ export function recordSuccessfulTakeInDb(
           : `SELECT MAX(version_number) AS v FROM takes WHERE shot_id = ? AND kind IN ('image', 'video')`,
         input.shotId,
       )?.v ?? 0;
+    const shotRow = db.get<{ selected_speech_take_id: string | null }>(
+      `SELECT selected_speech_take_id FROM shots WHERE id = ?`,
+      input.shotId,
+    );
+    const autoSelectFirstSpeech = input.kind === "speech" && !shotRow?.selected_speech_take_id;
     nextVer = Number(maxVer) + 1;
     db.transaction(() => {
       db.run(
         `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         takeId,
         input.shotId,
         input.kind,
@@ -367,9 +372,18 @@ export function recordSuccessfulTakeInDb(
         input.media.mediaSha256,
         input.promptSnapshot,
         input.providerInfo,
+        autoSelectFirstSpeech ? 1 : 0,
         dur,
         now,
       );
+      if (autoSelectFirstSpeech) {
+        db.run(
+          `UPDATE shots SET selected_speech_take_id = ?, updated_at = ? WHERE id = ?`,
+          takeId,
+          now,
+          input.shotId,
+        );
+      }
       db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
     });
   });

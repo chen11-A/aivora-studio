@@ -24,14 +24,26 @@ export function ShotInspector(props: {
   castAssets: Asset[];
   speechTake: Take | null;
   rawSpeechTake?: Take | null;
+  speechTakes?: Take[];
   speechSrc: string | null;
 }) {
-  const { currentShot, shotIndex, epScene, epShotsCount, castAssets, speechTake, rawSpeechTake, speechSrc } = props;
+  const {
+    currentShot,
+    shotIndex,
+    epScene,
+    epShotsCount,
+    castAssets,
+    speechTake,
+    rawSpeechTake,
+    speechTakes = [],
+    speechSrc,
+  } = props;
   const createShot = useStudioStore((s) => s.createShot);
   const moveShot = useStudioStore((s) => s.moveShot);
   const deleteShot = useStudioStore((s) => s.deleteShot);
   const editShot = useStudioStore((s) => s.editShot);
   const importShotTake = useStudioStore((s) => s.importShotTake);
+  const selectTake = useStudioStore((s) => s.selectTake);
   const openGenerationConfirm = useAiGenerationStore((s) => s.openGenerationConfirm);
 
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -345,6 +357,30 @@ export function ShotInspector(props: {
                   src={speechSrc}
                   onEnded={() => setSpeechPlaying(false)}
                 />
+              )}
+              {(speechTakes.length > 1 || speechTakes.some((t) => t.id !== currentShot.selectedSpeechTakeId)) && (
+                <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-[var(--border-subtle)]">
+                  {speechTakes.map((tk) => {
+                    const adopted = tk.id === currentShot.selectedSpeechTakeId;
+                    return (
+                      <button
+                        key={tk.id}
+                        type="button"
+                        data-testid={`speech-take-pill-${tk.versionNumber}`}
+                        onClick={() => void selectTake(currentShot.id, tk.id, "speech")}
+                        className={`aivora-pressable h-5 px-1.5 rounded text-[10px] border cursor-pointer tabular-nums ${
+                          adopted
+                            ? "bg-[var(--accent-success-soft)] border-[var(--accent-success-border)] text-[var(--accent-success-text)] font-medium"
+                            : "bg-[var(--accent-amber-soft)] border-[var(--accent-amber-border)] text-[var(--accent-amber-text)]"
+                        }`}
+                      >
+                        配音 v{tk.versionNumber}
+                        {tk.durationSec ? ` (${tk.durationSec}s)` : ""}
+                        {adopted ? " · 使用中" : " · 点此采用"}
+                      </button>
+                    );
+                  })}
+                </div>
               )}
               {measuredSpeechSec && recommendedFitSec && measuredSpeechSec > currentShot.durationSec + 0.15 && (
                 <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-subtle)] text-[11px] text-[var(--accent-amber-text)] tabular-nums">

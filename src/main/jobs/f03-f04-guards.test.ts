@@ -368,4 +368,55 @@ describe("F03 grounded reference injection & F04 adapter/candidate safety guards
     projects.closeAll();
     globalConfig.close();
   });
+
+  it("auto-adopts first speech take on an unvoiced shot while keeping subsequent speech generations as candidates", async () => {
+    const base = mkdtempSync(path.join(tmpdir(), "aivora-first-speech-"));
+    tempDirs.push(base);
+    const { projects, globalConfig, oauth } = setupImageAndVideoProviders(base);
+    const ws0 = projects.createProject({ name: "首条配音直用", aspectRatio: "16:9", stylePreset: "电影" });
+    const shot = ws0.shots[0]!;
+    projects.updateShot({
+      projectId: ws0.project.id,
+      shotId: shot.id,
+      speaker: "林晚",
+      speakerStatus: "confirmed",
+      dialogue: "渡船快开了，你还不走吗？",
+    });
+
+    const ff = await probeFfmpegStatus();
+    const wav1 = path.join(base, "speech.wav");
+    await runMediaBinary(ff.ffmpegPath!, [
+      "-hide_banner", "-nostdin", "-y",
+      "-f", "lavfi", "-i", "sine=frequency=520:duration=1",
+      "-c:a", "pcm_s16le", wav1,
+    ]);
+    const wavBytes = (await import("node:fs")).readFileSync(wav1);
+    const mockFetch: typeof fetch = async () => new Response(wavBytes, { status: 200 });
+    const queue = new GenerationJobQueue(projects, globalConfig, oauth, mockFetch, 1, 1);
+
+    // 1st speech generation on unvoiced shot -> auto-adopted (selectedSpeechTakeId !== null, v1 isSelected)
+    const plan1 = queue.preparePlan({ projectId: ws0.project.id, shotId: shot.id, kind: "speech" });
+    expect((await queue.confirmAndRun(plan1)).ok).toBe(true);
+    const wsAfter1 = projects.openProject(ws0.project.id);
+    const shotAfter1 = wsAfter1.shots.find((s) => s.id === shot.id)!;
+    const spTakes1 = wsAfter1.takes.filter((t) => t.shotId === shot.id && t.kind === "speech");
+    expect(spTakes1).toHaveLength(1);
+    expect(spTakes1[0]?.isSelected).toBe(true);
+    expect(shotAfter1.selectedSpeechTakeId).toBe(spTakes1[0]?.id);
+
+    // 2nd speech generation (e.g. re-rolling speech take) -> keeps v1 adopted, saves v2 as candidate
+    projects.updateShot({ projectId: ws0.project.id, shotId: shot.id, dialogue: "渡船马上起锚，你还不走吗？" });
+    const plan2 = queue.preparePlan({ projectId: ws0.project.id, shotId: shot.id, kind: "speech" });
+    expect((await queue.confirmAndRun(plan2)).ok).toBe(true);
+    const wsAfter2 = projects.openProject(ws0.project.id);
+    const shotAfter2 = wsAfter2.shots.find((s) => s.id === shot.id)!;
+    const spTakes2 = wsAfter2.takes.filter((t) => t.shotId === shot.id && t.kind === "speech");
+    expect(spTakes2).toHaveLength(2);
+    expect(shotAfter2.selectedSpeechTakeId).toBe(spTakes1[0]?.id);
+    expect(spTakes2.find((t) => t.versionNumber === 2)?.isSelected).toBe(false);
+
+    projects.closeAll();
+    globalConfig.close();
+  });
 });
+
