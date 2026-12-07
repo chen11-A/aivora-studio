@@ -20,8 +20,7 @@ import { DirectorService } from "../skills/director-service";
 import { GlobalConfigStore } from "../storage/global-store";
 import { ProjectStore } from "../storage/project-store";
 import { makeDistinctColorPng, sampleCenterRgb } from "./last-ferry-e2e-fixture";
-
-import { expectMissingSceneBlocked, expectMixedEndingCoverage, expectPreviewKeepsAudio } from "./last-ferry-followup-assertions";
+import { expectMissingSceneBlocked, expectMixedEndingCoverage, expectPostAdoptTimelineInvariance, expectPreviewKeepsAudio } from "./last-ferry-followup-assertions";
 
 const tempDirs: string[] = [];
 
@@ -170,7 +169,7 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
     expect(uploadedNames.some((n) => n.includes("雨棚"))).toBe(false);
     expect(dock.id).toBeTruthy();
 
-    await expectMissingSceneBlocked(projects, globalConfig, projectId, episodeId, shot15, shot16, dock, base);
+    await expectMissingSceneBlocked(projects, globalConfig, projectId, episodeId, shot15, shot16, dock, base, res.outputDir!);
     // Verify first_frame-mode video job credits character/scene refs sent into the anchored first-frame image job (M01)
     // AND unlocked SVG character does NOT trigger false-positive missing_required
     projects.withProjectDb(projectId, (db) => {
@@ -233,9 +232,9 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
     // Shot 16 v1 (old take): green visual + embedded original voice ("谢谢", 660Hz tone, NO separate speech take!)
     const s16V1Mp4 = path.join(base, "shot16_v1_with_voice.mp4");
     await makeVideoWithToneMp4(ff.ffmpegPath!, s16V1Mp4, "0x11aa33", 660, 2.4);
-    // Shot 16 v2 (new Flow reshoot): blue visual + SILENT (or unwanted) audio
+    // Shot 16 v2 (new Flow reshoot): blue visual + UNWANTED 1760Hz embedded audio that MUST be muted
     const s16V2SilentMp4 = path.join(base, "shot16_v2_new_visual_silent.mp4");
-    await makeVideoWithToneMp4(ff.ffmpegPath!, s16V2SilentMp4, "0x1155ee", null, 2.4);
+    await makeVideoWithToneMp4(ff.ffmpegPath!, s16V2SilentMp4, "0x1155ee", 1760, 2.4);
     // Shot 16 v3 (second reshoot via Storyboard): gold visual + silent audio
     const s16V3SilentMp4 = path.join(base, "shot16_v3_gold_silent.mp4");
     await makeVideoWithToneMp4(ff.ffmpegPath!, s16V3SilentMp4, "0xddaa11", null, 2.4);
@@ -273,19 +272,14 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
     );
     expect(imp.ok).toBe(true);
 
-    await expectPreviewKeepsAudio(projects, projectId, episodeId, shot15, shot16, imp, ff.ffmpegPath!);
+    await expectPreviewKeepsAudio(projects, projectId, episodeId, shot15, shot16, imp, ff.ffmpegPath!, base);
     const adopted = await adoptSeamContinuationCandidate(
       { projects },
-      {
-        projectId,
-        episodeId,
-        nextShotId: shot16.id,
-        candidateId: imp.candidate!.id,
-        keepOriginalAudio: true,
-      },
+      { projectId, episodeId, nextShotId: shot16.id, candidateId: imp.candidate!.id, keepOriginalAudio: true },
     );
     expect(adopted.ok).toBe(true);
     expect(adopted.message).toContain("剥离并保留原声");
+    await expectPostAdoptTimelineInvariance(projects, projectId, episodeId, 2, shot15, shot16, imp, ff.ffmpegPath!);
 
     const wsAfterV2 = projects.openProject(projectId);
     const s16AfterV2 = wsAfterV2.shots.find((s) => s.id === shot16.id)!;
@@ -308,16 +302,7 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
 
     const frameAtShot16 = path.join(base, "frame_s16.png");
     await runMediaBinary(ff.ffmpegPath!, [
-      "-hide_banner",
-      "-nostdin",
-      "-y",
-      "-ss",
-      "3.0",
-      "-i",
-      outMp4,
-      "-frames:v",
-      "1",
-      frameAtShot16,
+      "-hide_banner", "-nostdin", "-y", "-ss", "3.0", "-i", outMp4, "-frames:v", "1", frameAtShot16,
     ]);
     const [r, g, b] = await sampleCenterRgb(ff.ffmpegPath!, frameAtShot16);
     expect(b).toBeGreaterThan(170); // Blue v2 visual!
@@ -326,19 +311,7 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
 
     // Measure audio energy exclusively during Shot 16 (2.2s - 4.2s): MUST NOT be silent (-inf)!
     const volProbe = await runMediaBinary(ff.ffmpegPath!, [
-      "-hide_banner",
-      "-nostdin",
-      "-ss",
-      "2.2",
-      "-t",
-      "1.8",
-      "-i",
-      outMp4,
-      "-af",
-      "volumedetect",
-      "-f",
-      "null",
-      "-",
+      "-hide_banner", "-nostdin", "-ss", "2.2", "-t", "1.8", "-i", outMp4, "-af", "volumedetect", "-f", "null", "-",
     ]);
     const meanMatch = /mean_volume:\s*([-\d.]+)\s*dB/.exec(volProbe.stderr);
     expect(meanMatch).not.toBeNull();
@@ -366,7 +339,7 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
     expect(secondPreserve.speechTakeId).toBe(s16AfterV2.selectedSpeechTakeId);
 
     projects.closeAll();
-  });
+  }, 120_000);
 
   it("Fix 3: passes Gemini 1-scene 5-shot visual paraphrase ending (渡船驶入雨幕) without false alarm, and blocks genuinely truncated endings in backend unless overridden", async () => {
     const base = mkdtempSync(path.join(tmpdir(), "aivora-gpt-fix3-"));

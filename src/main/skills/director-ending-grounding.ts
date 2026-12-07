@@ -92,11 +92,32 @@ export function buildScriptFinalBeat(
   }
 
   const lastDialogues = extractDialogues(lastParagraph);
-  const lastDialogue = lastDialogues.at(-1) ?? "";
-  // A quoted line can be followed by a visible action in the very same paragraph.
-  const lastQuote = Array.from(lastParagraph.matchAll(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/g)).at(-1);
-  const afterQuote = lastQuote ? lastParagraph.slice(lastQuote.index + lastQuote[0].length).replace(/^[，,。！？!?；;：:\s]+/, "").trim() : "";
-  const visualText = lastDialogue ? afterQuote : lastParagraph;
+  let lastDialogue = lastDialogues.at(-1) ?? "";
+  const quotes = Array.from(lastParagraph.matchAll(/“([^”]*)”|「([^」]*)」|『([^』]*)』|"([^"]*)"/g));
+  let afterDialogue = "";
+  if (lastDialogue) {
+    const matchedQuote = [...quotes]
+      .reverse()
+      .find((m) => (m[1] ?? m[2] ?? m[3] ?? m[4] ?? "").trim() === lastDialogue);
+    if (matchedQuote && matchedQuote.index !== undefined) {
+      afterDialogue = lastParagraph.slice(matchedQuote.index + matchedQuote[0].length);
+    } else {
+      const rawIdx = lastParagraph.lastIndexOf(lastDialogue);
+      afterDialogue = rawIdx >= 0 ? lastParagraph.slice(rawIdx + lastDialogue.length) : "";
+    }
+  } else if (quotes.length === 0) {
+    const indirect =
+      /^[^，,。！？!?]{0,12}?[\u4e00-\u9fa5]{1,6}(?:低声|轻声|沉声)?(?:说了声|道了声|答了声|说|道)[：:\s]*([^，,。！？!?；;“”「」]{1,12})[，,。；;]\s*(.+)$/.exec(
+        lastParagraph,
+      );
+    const spoken = indirect?.[1]?.trim() ?? "";
+    if (spoken && !/^(?:完|罢|着|过|道|话|的|得|不|出)/.test(spoken)) {
+      lastDialogue = spoken;
+      afterDialogue = indirect![2]!.trim();
+    }
+  }
+  const cleanedAfter = afterDialogue.replace(/^[”」』"）)，,。！？!?；;：:\s]+/, "").trim();
+  const visualText = lastDialogue ? cleanedAfter : lastParagraph;
   const sentences = visualText
     .split(/(?<=[。！？!?])/)
     .map((s) => s.trim())
@@ -120,7 +141,7 @@ export function evaluateVisualEndingCovered(params: {
 }): boolean {
   const { finalBeat, tailShots, normalizeText } = params;
   const tailVisualCorpus = normalizeText(
-    tailShots.map((s) => s.visualPrompt).join(" "),
+    tailShots.map((s) => `${s.title} ${s.visualPrompt}`).join(" "),
   );
   const norm = normalizeText(finalBeat.visualPhrase);
   const tailSlice = norm.slice(-Math.min(6, norm.length));

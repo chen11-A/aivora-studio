@@ -178,22 +178,61 @@ async function resolveBinary(kind: "ffmpeg" | "ffprobe"): Promise<{ path: string
   return null;
 }
 
-export async function probeFfmpegStatus(): Promise<FfmpegStatus> {
-  const [ffmpeg, ffprobe] = await Promise.all([resolveBinary("ffmpeg"), resolveBinary("ffprobe")]);
-  if (!ffmpeg || !ffprobe) {
-    return {
-      available: false,
-      ffmpegPath: ffmpeg?.path ?? null,
-      ffprobePath: ffprobe?.path ?? null,
-      version: null,
-      message: "未检测到可用的 FFmpeg / FFprobe，请安装 FFmpeg 或放入 resources/media 目录。",
-    };
+let cachedFfmpegProbe: { key: string; status: FfmpegStatus } | null = null;
+let inflightFfmpegProbe: { key: string; promise: Promise<FfmpegStatus> } | null = null;
+
+function buildFfmpegProbeCacheKey(): string {
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? "";
+  return `${process.env.AIVORA_FFMPEG_PATH ?? ""}|${process.env.AIVORA_FFPROBE_PATH ?? ""}|${resourcesPath}`;
+}
+
+function isCachedBinaryStillPresent(binPath: string | null): boolean {
+  if (!binPath) return false;
+  if (binPath.includes("/") || binPath.includes("\\")) return existsSync(binPath);
+  return true;
+}
+
+export async function probeFfmpegStatus(options?: { forceRefresh?: boolean }): Promise<FfmpegStatus> {
+  const key = buildFfmpegProbeCacheKey();
+  if (
+    !options?.forceRefresh &&
+    cachedFfmpegProbe &&
+    cachedFfmpegProbe.key === key &&
+    cachedFfmpegProbe.status.available &&
+    isCachedBinaryStillPresent(cachedFfmpegProbe.status.ffmpegPath) &&
+    isCachedBinaryStillPresent(cachedFfmpegProbe.status.ffprobePath)
+  ) {
+    return cachedFfmpegProbe.status;
   }
-  return {
-    available: true,
-    ffmpegPath: ffmpeg.path,
-    ffprobePath: ffprobe.path,
-    version: ffmpeg.version,
-    message: "FFmpeg 导出引擎已就绪",
+  if (!options?.forceRefresh && inflightFfmpegProbe && inflightFfmpegProbe.key === key) {
+    return inflightFfmpegProbe.promise;
+  }
+
+  const runProbe = async (): Promise<FfmpegStatus> => {
+    const [ffmpeg, ffprobe] = await Promise.all([resolveBinary("ffmpeg"), resolveBinary("ffprobe")]);
+    if (!ffmpeg || !ffprobe) {
+      return {
+        available: false,
+        ffmpegPath: ffmpeg?.path ?? null,
+        ffprobePath: ffprobe?.path ?? null,
+        version: null,
+        message: "未检测到可用的 FFmpeg / FFprobe，请安装 FFmpeg 或放入 resources/media 目录。",
+      };
+    }
+    const status: FfmpegStatus = {
+      available: true,
+      ffmpegPath: ffmpeg.path,
+      ffprobePath: ffprobe.path,
+      version: ffmpeg.version,
+      message: "FFmpeg 导出引擎已就绪",
+    };
+    cachedFfmpegProbe = { key, status };
+    return status;
   };
+
+  const promise = runProbe().finally(() => {
+    if (inflightFfmpegProbe?.promise === promise) inflightFfmpegProbe = null;
+  });
+  inflightFfmpegProbe = { key, promise };
+  return promise;
 }

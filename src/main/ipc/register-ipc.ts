@@ -156,6 +156,7 @@ export function registerIpcHandlers(deps: {
           projectId: input.projectId,
           shotId: input.shotId,
           incomingVideoTakeId: input.takeId,
+          enforceDurationCheck: true,
         });
       }
       return deps.projects.selectTake(input);
@@ -220,7 +221,7 @@ export function registerIpcHandlers(deps: {
     deps.projects.updateProjectSettings({ projectId, bgmAssetId: null }),
   );
 
-  handle(IPC_CHANNELS.CHECK_FFMPEG_STATUS, () => probeFfmpegStatus());
+  handle(IPC_CHANNELS.CHECK_FFMPEG_STATUS, () => probeFfmpegStatus({ forceRefresh: true }));
 
   handle(
     IPC_CHANNELS.PREFLIGHT_EXPORT_EPISODE,

@@ -72,7 +72,7 @@ export async function submitSeamContinuationViaApi(
   const prevTake = resolveActiveVisualTake(prevShot, ws.takes);
   const nextTake = resolveActiveVisualTake(nextShot, ws.takes);
   const { groundedRefs, absPathByAssetId, targetZoneLabel, excludedZoneLabels } =
-    resolveGroundedSeamReferences(ws, ws.dirPath, prevShot, nextShot);
+    resolveGroundedSeamReferences(ws, ws.dirPath, prevShot, nextShot, input.placement);
   const prevZone = resolveShotEffectiveZone(ws, prevShot, "out");
   const excludedPrevFromNext = Boolean(prevZone.zoneLabel && excludedZoneLabels.includes(prevZone.zoneLabel));
   const compat = resolveSeamHandoffCompatibility({
@@ -83,6 +83,7 @@ export async function submitSeamContinuationViaApi(
     hasPrevVideo: Boolean(prevTake && isVideoMediaPath(prevTake.mediaPath)),
     hasNextVideo: Boolean(nextTake && isVideoMediaPath(nextTake.mediaPath)),
     hasGroundedRefs: groundedRefs.length > 0,
+    missingSceneLabel: targetZoneLabel && !groundedRefs.some((r) => r.kind === "scene") ? targetZoneLabel : undefined,
     protocol: lockedSnap.protocol,
     modelId: lockedSnap.modelId,
     durationSec: targetShot.durationSec,

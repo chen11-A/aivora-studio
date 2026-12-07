@@ -249,41 +249,31 @@ export function resolveSeamHandoffCompatibility(input: {
   const isSeedance = protocol === "seedance-video" || m.includes("seedance");
   const isGemini = protocol === "gemini-official";
 
+  const missingSceneBlock = input.missingSceneLabel
+    ? `缺少「${input.missingSceneLabel}」的已锁定场景图。请先在角色场景页补图并锁定后再提交。`
+    : null;
+
   if (isSeedance) {
     if (strategy === "extend_tail" && !excludedPrevFromNext && hasPrevVideo) {
       if (hasNextVideo) {
         warnings.push("即梦 Seedance 首尾帧（first_frame/last_frame）与多模态参考图官方互斥，已自动切换为纯首尾帧桥接以防参数冲突。");
         return {
-          handoffTarget: "api",
-          effectiveVideoGenMode: "first_last",
-          includeTailClip: false,
-          includePrevTailFrame: true,
-          includeNextHeadFrame: true,
-          includeLockedRefs: false,
-          warnings,
-          blockingReason: null,
+          handoffTarget: "api", effectiveVideoGenMode: "first_last",
+          includeTailClip: false, includePrevTailFrame: true, includeNextHeadFrame: true, includeLockedRefs: false,
+          warnings, blockingReason: null,
         };
       }
       return {
-        handoffTarget: "api",
-        effectiveVideoGenMode: "multimodal_ref",
-        includeTailClip: true,
-        includePrevTailFrame: false,
-        includeNextHeadFrame: false,
-        includeLockedRefs: hasGroundedRefs,
-        warnings,
-        blockingReason: null,
+        handoffTarget: "api", effectiveVideoGenMode: "multimodal_ref",
+        includeTailClip: true, includePrevTailFrame: false, includeNextHeadFrame: false, includeLockedRefs: hasGroundedRefs,
+        warnings, blockingReason: null,
       };
     }
     return {
-      handoffTarget: "api",
-      effectiveVideoGenMode: "multimodal_ref",
-      includeTailClip: false,
-      includePrevTailFrame: false,
-      includeNextHeadFrame: false,
-      includeLockedRefs: hasGroundedRefs,
+      handoffTarget: "api", effectiveVideoGenMode: "multimodal_ref",
+      includeTailClip: false, includePrevTailFrame: false, includeNextHeadFrame: false, includeLockedRefs: hasGroundedRefs,
       warnings,
-      blockingReason: hasGroundedRefs ? null : "缺少已锁定的角色/场景/道具参考图，Seedance 多参考模式无法发车。",
+      blockingReason: missingSceneBlock ?? (hasGroundedRefs ? null : "缺少已锁定的角色/场景/道具参考图，Seedance 多参考模式无法发车。"),
     };
   }
 
@@ -293,25 +283,16 @@ export function resolveSeamHandoffCompatibility(input: {
         warnings.push("Gemini Omni 首尾帧模式官方时长上限为 10 秒，建议保留 3–10 秒区间。");
       }
       return {
-        handoffTarget: "api",
-        effectiveVideoGenMode: hasNextVideo ? "first_last" : "first_frame",
-        includeTailClip: false,
-        includePrevTailFrame: true,
-        includeNextHeadFrame: hasNextVideo,
-        includeLockedRefs: false,
-        warnings,
-        blockingReason: null,
+        handoffTarget: "api", effectiveVideoGenMode: hasNextVideo ? "first_last" : "first_frame",
+        includeTailClip: false, includePrevTailFrame: true, includeNextHeadFrame: hasNextVideo, includeLockedRefs: false,
+        warnings, blockingReason: null,
       };
     }
     return {
-      handoffTarget: "api",
-      effectiveVideoGenMode: "multimodal_ref",
-      includeTailClip: false,
-      includePrevTailFrame: false,
-      includeNextHeadFrame: false,
-      includeLockedRefs: hasGroundedRefs,
+      handoffTarget: "api", effectiveVideoGenMode: "multimodal_ref",
+      includeTailClip: false, includePrevTailFrame: false, includeNextHeadFrame: false, includeLockedRefs: hasGroundedRefs,
       warnings,
-      blockingReason: hasGroundedRefs ? null : "缺少已锁定的目标场景或角色参考图，Gemini 多参考模式无法提交。",
+      blockingReason: missingSceneBlock ?? (hasGroundedRefs ? null : "缺少已锁定的目标场景或角色参考图，Gemini 多参考模式无法提交。"),
     };
   }
 

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExternalDownloadEvent } from "../../shared/types/external-pack";
 import { DownloadFolderWatcher } from "./download-watcher";
 
@@ -40,15 +40,14 @@ describe("DownloadFolderWatcher", () => {
     writeFileSync(path.join(dir, "flow_new_01.mp4"), mp4Payload);
     writeFileSync(path.join(dir, "flow_frame_02.png"), Buffer.from("new-png-content-7890"));
 
-    await new Promise((r) => setTimeout(r, 320));
-    expect(events).toHaveLength(2);
+    await vi.waitFor(() => expect(events).toHaveLength(2), { timeout: 4000, interval: 40 });
     expect(events.map((e) => e.fileName).sort()).toEqual(["flow_frame_02.png", "flow_new_01.mp4"]);
     expect(events.find((e) => e.fileName === "flow_new_01.mp4")?.mediaKind).toBe("video");
     expect(events.find((e) => e.fileName === "flow_frame_02.png")?.mediaKind).toBe("image");
 
     // Identical content saved under another filename must be deduplicated by SHA-256
     writeFileSync(path.join(dir, "flow_new_01_copy.mp4"), mp4Payload);
-    await new Promise((r) => setTimeout(r, 250));
+    await new Promise((r) => setTimeout(r, 300));
     expect(events).toHaveLength(2);
 
     watcher.stop();

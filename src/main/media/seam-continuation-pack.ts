@@ -49,8 +49,9 @@ export async function exportSeamContinuationFlowPack(
   const nextShot = ws.shots.find((s) => s.id === input.nextShotId)!;
   const prevTake = resolveActiveVisualTake(prevShot, ws.takes);
   const nextTake = resolveActiveVisualTake(nextShot, ws.takes);
+  const targetShot = input.placement === "replace_prev" ? prevShot : nextShot;
   const { groundedRefs, absPathByAssetId, targetZoneLabel, excludedZoneLabels } =
-    resolveGroundedSeamReferences(ws, ws.dirPath, prevShot, nextShot);
+    resolveGroundedSeamReferences(ws, ws.dirPath, prevShot, nextShot, input.placement);
 
   const prevZone = resolveShotEffectiveZone(ws, prevShot, "out");
   const excludedPrevFromNext = Boolean(prevZone.zoneLabel && excludedZoneLabels.includes(prevZone.zoneLabel));
@@ -65,7 +66,7 @@ export async function exportSeamContinuationFlowPack(
     missingSceneLabel: targetZoneLabel && !groundedRefs.some((r) => r.kind === "scene") ? targetZoneLabel : undefined,
     protocol: analysis.apiProtocol,
     modelId: analysis.apiModelId,
-    durationSec: nextShot.durationSec,
+    durationSec: targetShot.durationSec,
   });
   if (compat.blockingReason) return { ok: false, message: compat.blockingReason };
 

@@ -18,6 +18,7 @@ import type {
   SeamContinuationCandidate,
   SeamGroundedReferenceSummary,
   SeamHandoffTarget,
+  SeamRepairPlacement,
   SeamRepairStrategy,
 } from "../../shared/types/seam-continuation";
 import { detectRasterImageMime } from "../providers/model-registry";
@@ -25,6 +26,18 @@ import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { probeFileDurationSec } from "./motion-filters";
+
+function inferArrivedZoneLabelFromVisualText(visualText: string, excludedSet: ReadonlySet<string>): string {
+  const re = /(?:来到|走到|迈向|迈入|进入|踏上|抵达|转入|前往|站在)([\u4e00-\u9fa5]{2,10}?)(?:上|边|里|内|下|前|旁|中|[，。；,\s]|$)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(visualText)) !== null) {
+    const candidate = m[1]!.trim();
+    if (candidate.length >= 2 && !excludedSet.has(candidate) && !isZoneAssetExcluded(candidate, Array.from(excludedSet))) {
+      return candidate;
+    }
+  }
+  return "";
+}
 
 export function upsertSeamCandidateOnNextShot(
   projects: ProjectStore,
@@ -63,40 +76,54 @@ export function resolveGroundedSeamReferences(
   projectDir: string,
   prevShot: Shot,
   nextShot: Shot,
+  placement: SeamRepairPlacement = "replace_next",
 ): {
   groundedRefs: SeamGroundedReferenceSummary[];
   absPathByAssetId: Map<string, string>;
   targetZoneLabel: string;
   excludedZoneLabels: string[];
 } {
-  const nextZone = resolveShotEffectiveZone(workspace, nextShot, "in");
+  const targetShot = placement === "replace_prev" ? prevShot : nextShot;
+  const companionShot = placement === "replace_prev" ? nextShot : prevShot;
+  const targetEdge = placement === "replace_prev" ? "out" : "in";
+  const targetZone = resolveShotEffectiveZone(workspace, targetShot, targetEdge);
   const prevZone = resolveShotEffectiveZone(workspace, prevShot, "out");
-  const resolvedNextScene =
-    resolveShotSceneAsset(workspace, nextShot, "in") ?? resolveShotSceneAsset(workspace, nextShot, "out");
-  const resolvedPrevScene = resolveShotSceneAsset(workspace, prevShot, "out");
-  const hasExplicitNextSnapZone = isKnownValue(nextShot.performanceSheet?.continuityIn?.locationZoneLabel);
-  const nextVisualText = [nextShot.title, nextShot.visualPrompt, nextShot.performanceSheet?.openingState ?? ""].join(" ");
-  const excludedSet = new Set(nextZone.excludedZoneLabels);
+  const resolvedTargetScene =
+    resolveShotSceneAsset(workspace, targetShot, targetEdge) ??
+    resolveShotSceneAsset(workspace, targetShot, targetEdge === "in" ? "out" : "in");
+  const resolvedCompanionScene = resolveShotSceneAsset(workspace, companionShot, placement === "replace_prev" ? "in" : "out");
+  const explicitSnapLabel =
+    targetEdge === "out"
+      ? (targetShot.performanceSheet?.continuityOut ?? targetShot.performanceSheet?.continuityIn)?.locationZoneLabel
+      : targetShot.performanceSheet?.continuityIn?.locationZoneLabel;
+  const hasExplicitTargetSnapZone = isKnownValue(explicitSnapLabel);
+  const targetVisualText = [targetShot.title, targetShot.visualPrompt, targetShot.performanceSheet?.openingState ?? ""].join(" ");
+  const excludedSet = new Set(targetZone.excludedZoneLabels);
   for (const scAsset of workspace.assets) {
-    if (scAsset.kind === "scene" && isDepartedLocationInText(nextVisualText, scAsset.name)) {
+    if (scAsset.kind === "scene" && isDepartedLocationInText(targetVisualText, scAsset.name)) {
       excludedSet.add(scAsset.name.trim());
     }
   }
-  const effectiveNextZoneLabel =
-    hasExplicitNextSnapZone
-      ? nextZone.zoneLabel
-      : resolvedNextScene?.name.trim() ||
-        (nextZone.zoneLabel && !excludedSet.has(nextZone.zoneLabel) ? nextZone.zoneLabel : "");
-  const effectivePrevZoneLabel = resolvedPrevScene?.name.trim() || prevZone.zoneLabel || "";
+  const effectiveTargetZoneLabel =
+    hasExplicitTargetSnapZone
+      ? targetZone.zoneLabel
+      : resolvedTargetScene?.name.trim() ||
+        (targetZone.zoneLabel && !excludedSet.has(targetZone.zoneLabel)
+          ? targetZone.zoneLabel
+          : excludedSet.size > 0
+            ? inferArrivedZoneLabelFromVisualText(targetVisualText, excludedSet) || "当前目标场景"
+            : "");
+  const effectivePrevZoneLabel = (placement === "replace_prev" ? "" : resolvedCompanionScene?.name.trim() || prevZone.zoneLabel) || "";
   if (
+    placement !== "replace_prev" &&
     effectivePrevZoneLabel &&
-    effectiveNextZoneLabel &&
-    !zoneMatchesAssetName(effectivePrevZoneLabel, effectiveNextZoneLabel) &&
+    effectiveTargetZoneLabel &&
+    !zoneMatchesAssetName(effectivePrevZoneLabel, effectiveTargetZoneLabel) &&
     isKnownValue(effectivePrevZoneLabel)
   ) {
     excludedSet.add(effectivePrevZoneLabel);
   }
-  const excludedZoneLabels = Array.from(excludedSet).filter((z) => z !== effectiveNextZoneLabel);
+  const excludedZoneLabels = Array.from(excludedSet).filter((z) => z !== effectiveTargetZoneLabel);
   const assetById = new Map(workspace.assets.map((a) => [a.id, a]));
   const absPathByAssetId = new Map<string, string>();
   const groundedRefs: SeamGroundedReferenceSummary[] = [];
@@ -106,8 +133,8 @@ export function resolveGroundedSeamReferences(
     if (!asset || asset.kind !== expectedKind || !asset.lockedRef || seen.has(asset.id)) return;
     if (expectedKind === "scene") {
       if (isZoneAssetExcluded(asset.name, excludedZoneLabels)) return;
-      if (effectiveNextZoneLabel && asset.id !== nextZone.sceneAssetId &&
-          !zoneMatchesAssetName(asset.name, effectiveNextZoneLabel)) return;
+      if (effectiveTargetZoneLabel && asset.id !== targetZone.sceneAssetId &&
+          !zoneMatchesAssetName(asset.name, effectiveTargetZoneLabel)) return;
     }
     if (!asset.mediaPath) return;
     const abs = resolveConfinedMediaPath(projectDir, asset.mediaPath);
@@ -122,22 +149,21 @@ export function resolveGroundedSeamReferences(
     groundedRefs.push({ assetId: asset.id, name: asset.name, kind: expectedKind, mediaPath: asset.mediaPath });
   };
 
-  pushVerified(resolvedNextScene, "scene");
-  const sceneObj = workspace.scenes.find((s) => s.id === nextShot.sceneId);
+  pushVerified(resolvedTargetScene, "scene");
+  const sceneObj = workspace.scenes.find((s) => s.id === targetShot.sceneId);
   for (const refId of sceneObj?.sceneReferenceAssetIds ?? []) {
     const candidate = assetById.get(refId);
     if (!candidate || isZoneAssetExcluded(candidate.name, excludedZoneLabels)) continue;
-    if (effectiveNextZoneLabel && !zoneMatchesAssetName(candidate.name, effectiveNextZoneLabel)) continue;
+    if (effectiveTargetZoneLabel && !zoneMatchesAssetName(candidate.name, effectiveTargetZoneLabel)) continue;
     pushVerified(candidate, "scene");
   }
-  // Same-zone continuation fallback: if nextShot did not repeat the location name in text and did not change zones,
-  // carry forward prevShot's grounded scene reference (provided it is not in excludedZoneLabels).
   const sameEffectiveZone =
-    (!prevZone.zoneId && !nextZone.zoneId && (!effectivePrevZoneLabel || !effectiveNextZoneLabel || zoneMatchesAssetName(effectivePrevZoneLabel, effectiveNextZoneLabel))) ||
-    (Boolean(prevZone.zoneId) && prevZone.zoneId === nextZone.zoneId) ||
-    (Boolean(effectivePrevZoneLabel) && Boolean(effectiveNextZoneLabel) && zoneMatchesAssetName(effectivePrevZoneLabel, effectiveNextZoneLabel));
+    placement !== "replace_prev" &&
+    ((!prevZone.zoneId && !targetZone.zoneId && (!effectivePrevZoneLabel || !effectiveTargetZoneLabel || zoneMatchesAssetName(effectivePrevZoneLabel, effectiveTargetZoneLabel))) ||
+      (Boolean(prevZone.zoneId) && prevZone.zoneId === targetZone.zoneId) ||
+      (Boolean(effectivePrevZoneLabel) && Boolean(effectiveTargetZoneLabel) && zoneMatchesAssetName(effectivePrevZoneLabel, effectiveTargetZoneLabel)));
   if (!groundedRefs.some((r) => r.kind === "scene") && sameEffectiveZone) {
-    pushVerified(resolvedPrevScene, "scene");
+    pushVerified(resolvedCompanionScene, "scene");
   }
 
   const charIds = new Set<string>([...nextShot.characterAssetIds, ...prevShot.characterAssetIds]);
@@ -153,7 +179,7 @@ export function resolveGroundedSeamReferences(
   const propIds = new Set<string>([...(nextShot.propAssetIds ?? []), ...(prevShot.propAssetIds ?? [])]);
   for (const pid of propIds) pushVerified(assetById.get(pid), "prop");
 
-  return { groundedRefs, absPathByAssetId, targetZoneLabel: effectiveNextZoneLabel, excludedZoneLabels };
+  return { groundedRefs, absPathByAssetId, targetZoneLabel: effectiveTargetZoneLabel, excludedZoneLabels };
 }
 
 export async function analyzeSeamContinuationTask(

@@ -5,8 +5,10 @@ import path from "node:path";
 import {
   buildPreservedOriginalAudioSnapshot,
   isVideoMediaPath,
+  parsePreservedOriginalAudioSnapshot,
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
+  resolveSelectedSpeechTake,
   resolveShotTrimWindow,
 } from "../../shared/media-selection";
 import type { Shot, Take } from "../../shared/types/domain";
@@ -29,6 +31,33 @@ export type PreserveOriginalAudioOutcome = {
 };
 
 /**
+ * Restores a shot's native clip audio when the user explicitly unchecks 「只换画面，保留原声」
+ * on a subsequent visual swap, detaching only auto-extracted `[orig-video-audio]` tracks
+ * (leaving standalone TTS/recorded speech takes and all historical take rows intact).
+ */
+export function restoreShotNativeAudioOnVideoSwap(params: {
+  projects: ProjectStore;
+  projectId: string;
+  shotId: string;
+}): void {
+  const ws = params.projects.openProject(params.projectId);
+  const shot = ws.shots.find((s) => s.id === params.shotId);
+  if (!shot) return;
+  const selectedSpeech = resolveSelectedSpeechTake(shot, ws.takes);
+  const detachAutoExtracted = Boolean(
+    selectedSpeech && parsePreservedOriginalAudioSnapshot(selectedSpeech.promptSnapshot).isPreservedOriginal,
+  );
+  if (shot.nativeAudioEnabled === false || detachAutoExtracted) {
+    params.projects.updateShot({
+      projectId: params.projectId,
+      shotId: shot.id,
+      nativeAudioEnabled: true,
+      ...(detachAutoExtracted ? { selectedSpeechTakeId: null } : {}),
+    });
+  }
+}
+
+/**
  * Implements 1-click 「只换画面，保留原声」 before switching a shot's selected video take:
  * 1. If the shot already has an active `speech` take (TTS or previously extracted original audio),
  *    leaves `selected_speech_take_id` intact and sets `native_audio_enabled = 0` so the new video's
@@ -43,11 +72,21 @@ export async function preserveShotOriginalAudioBeforeVideoSwap(params: {
   projectId: string;
   shotId: string;
   incomingVideoTakeId?: string | null;
+  enforceDurationCheck?: boolean;
 }): Promise<PreserveOriginalAudioOutcome> {
   const ws = params.projects.openProject(params.projectId);
   const shot = ws.shots.find((s) => s.id === params.shotId);
   if (!shot) {
     throw new Error("找不到要保留原声的目标镜头");
+  }
+
+  if (params.enforceDurationCheck && params.incomingVideoTakeId) {
+    const incoming = ws.takes.find((t) => t.id === params.incomingVideoTakeId && t.shotId === shot.id);
+    if (incoming && isVideoMediaPath(incoming.mediaPath)) {
+      const abs = resolveConfinedMediaPath(ws.dirPath, incoming.mediaPath);
+      const dur = incoming.durationSec ?? (abs ? await probeFileDurationSec(abs, "video") : null);
+      checkPreservedSeamDuration(shot, dur);
+    }
   }
 
   const effectiveSpeech = resolveEffectiveSpeechTake(shot, ws.takes, ws.assets);

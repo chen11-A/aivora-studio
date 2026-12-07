@@ -20,7 +20,11 @@ import { selectTakeInDb } from "../storage/shot-mutations";
 import { markDependentDownstreamSeamsNeedsReview } from "../storage/upstream-seam-invalidation";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { probeFileDurationSec } from "./motion-filters";
-import { checkPreservedSeamDuration, preserveShotOriginalAudioBeforeVideoSwap } from "./preserve-original-audio";
+import {
+  checkPreservedSeamDuration,
+  preserveShotOriginalAudioBeforeVideoSwap,
+  restoreShotNativeAudioOnVideoSwap,
+} from "./preserve-original-audio";
 import { upsertSeamCandidateOnNextShot } from "./seam-continuation-analysis";
 
 export { submitSeamContinuationViaApi } from "./seam-continuation-api";
@@ -120,7 +124,8 @@ export async function adoptSeamContinuationCandidate(
   const nextShot = ws.shots.find((s) => s.id === input.nextShotId);
   const cand = nextShot?.performanceSheet?.seamContinuations?.find((c) => c.id === input.candidateId);
   if (!nextShot || !cand) return { ok: false, message: "找不到指定的接缝候选记录" };
-  if (!cand.mediaPath || !resolveConfinedMediaPath(ws.dirPath, cand.mediaPath)) {
+  const candAbs = cand.mediaPath ? resolveConfinedMediaPath(ws.dirPath, cand.mediaPath) : null;
+  if (!cand.mediaPath || !candAbs || !existsSync(candAbs)) {
     return { ok: false, message: "候选视频文件缺失或路径受限，无法采用" };
   }
   const prevShot = ws.shots.find((s) => s.id === cand.prevShotId);
@@ -129,9 +134,10 @@ export async function adoptSeamContinuationCandidate(
 
   if (cand.placement === "replace_next" || cand.placement === "replace_prev") {
     const targetShot = cand.placement === "replace_prev" ? prevShot : nextShot;
+    const effectiveCandDur = cand.durationSec ?? (await probeFileDurationSec(candAbs, "video"));
     let audioNote = "";
     if (input.keepOriginalAudio) {
-      try { checkPreservedSeamDuration(targetShot, cand.durationSec); }
+      try { checkPreservedSeamDuration(targetShot, effectiveCandDur); }
       catch (error) { return { ok: false, message: error instanceof Error ? error.message : "无法保留原声" }; }
       const audioOutcome = await preserveShotOriginalAudioBeforeVideoSwap({
         projects: deps.projects,
@@ -140,6 +146,8 @@ export async function adoptSeamContinuationCandidate(
         incomingVideoTakeId: cand.candidateTakeId,
       });
       audioNote = `（${audioOutcome.note}）`;
+    } else if (input.keepOriginalAudio === false) {
+      restoreShotNativeAudioOnVideoSwap({ projects: deps.projects, projectId: input.projectId, shotId: targetShot.id });
     }
     let takeId = cand.candidateTakeId;
     if (!takeId && cand.mediaSha256) takeId = findCandidateTakeId(deps.projects, input.projectId, targetShot.id, cand.mediaSha256, cand.mediaPath);
@@ -150,7 +158,7 @@ export async function adoptSeamContinuationCandidate(
         db.run(
           `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)
            VALUES (?, ?, 'video', ?, ?, ?, ?, '接缝回片候选', 0, ?, ?)`,
-          takeId, targetShot.id, Number(maxVer) + 1, cand.mediaPath, cand.mediaSha256, cand.prompt, cand.durationSec, now,
+          takeId, targetShot.id, Number(maxVer) + 1, cand.mediaPath, cand.mediaSha256, cand.prompt, effectiveCandDur, now,
         );
       }
       selectTakeInDb(db, { projectId: input.projectId, shotId: targetShot.id, takeId, kind: "video" });
@@ -158,8 +166,8 @@ export async function adoptSeamContinuationCandidate(
 
     let trimNote = "";
     const win = resolveShotTrimWindow(targetShot);
-    if (cand.durationSec && win.trimOutSec > cand.durationSec + 0.05) {
-      const nextOut = Number(Math.max(0.5, cand.durationSec).toFixed(2));
+    if (effectiveCandDur && win.trimOutSec > effectiveCandDur + 0.05) {
+      const nextOut = Number(Math.max(0.5, effectiveCandDur).toFixed(2));
       const nextIn = Number(Math.min(win.trimInSec, Math.max(0, nextOut - 0.5)).toFixed(2));
       deps.projects.updateShot({ projectId: input.projectId, shotId: targetShot.id, trimInSec: nextIn, trimOutSec: nextOut });
       trimNote = `（原出点 ${win.trimOutSec}s 超出新回片时长，已顺修为 ${nextOut}s）`;

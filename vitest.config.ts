@@ -11,11 +11,15 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    testTimeout: 30_000,
+    testTimeout: 60_000,
+    hookTimeout: 30_000,
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
     pool: "forks",
-    ...(process.platform === "win32" || process.env.CI
-      ? { poolOptions: { forks: { maxForks: 2, minForks: 1 } } }
-      : {}),
+    poolOptions: {
+      forks: {
+        maxForks: 2,
+        minForks: 1,
+      },
+    },
   },
 });

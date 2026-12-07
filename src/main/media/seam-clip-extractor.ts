@@ -3,7 +3,14 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { buildPreservedOriginalAudioSnapshot, resolveEffectiveSpeechTake, resolvePreviewVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
+import {
+  buildPreservedOriginalAudioSnapshot,
+  parsePreservedOriginalAudioSnapshot,
+  resolveEffectiveSpeechTake,
+  resolvePreviewVisualTake,
+  resolveSelectedSpeechTake,
+  resolveShotTrimWindow,
+} from "../../shared/media-selection";
 import type { AspectRatio, ProjectWorkspace, Shot, Take } from "../../shared/types/domain";
 import type { SeamRepairPlacement } from "../../shared/types/seam-continuation";
 import { resolveEffectiveColorGrade } from "../../shared/types/v24-cinematics";
@@ -289,9 +296,18 @@ export async function renderSeamCandidateComparisonPreview(params: {
             });
           }
         }
-      } else if (durationSec !== null && resolveShotTrimWindow(target).trimOutSec > durationSec + 0.05) {
-        next.trimOutSec = Number(Math.max(0.5, durationSec).toFixed(2));
-        next.trimInSec = Number(Math.min(target.trimInSec ?? 0, Math.max(0, next.trimOutSec - 0.5)).toFixed(2));
+      } else {
+        if (params.keepOriginalAudio === false) {
+          next.nativeAudioEnabled = true;
+          const curSpeech = resolveSelectedSpeechTake(target, takes);
+          if (curSpeech && parsePreservedOriginalAudioSnapshot(curSpeech.promptSnapshot).isPreservedOriginal) {
+            next.selectedSpeechTakeId = null;
+          }
+        }
+        if (durationSec !== null && resolveShotTrimWindow(target).trimOutSec > durationSec + 0.05) {
+          next.trimOutSec = Number(Math.max(0.5, durationSec).toFixed(2));
+          next.trimInSec = Number(Math.min(target.trimInSec ?? 0, Math.max(0, next.trimOutSec - 0.5)).toFixed(2));
+        }
       }
       const b = await renderShotSeamPreview({
         ...params, shotId: prevShot.id,
