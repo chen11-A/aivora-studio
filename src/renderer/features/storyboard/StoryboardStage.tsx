@@ -93,7 +93,10 @@ export function StoryboardStage() {
   const client = getDesktopClient();
 
   const activeTake = currentShot ? resolvePreviewVisualTake(currentShot, workspace.takes) : null;
-  const speechTake = currentShot ? resolveEffectiveSpeechTake(currentShot, workspace.takes, workspace.assets).take : null;
+  const speechResolution = currentShot
+    ? resolveEffectiveSpeechTake(currentShot, workspace.takes, workspace.assets)
+    : null;
+  const speechTake = speechResolution?.take ?? null;
   const currentShotNum = currentShot ? epShots.findIndex((s) => s.id === currentShot.id) + 1 : 0;
   const cleanCurrentTitle = currentShot ? currentShot.title.replace(/^镜\s*\d+\s*[·:：\-—]?\s*/u, "").trim() || currentShot.title : "";
   const currentShotLabel = currentShot ? `镜 ${String(Math.max(1, currentShotNum)).padStart(2, "0")} · ${cleanCurrentTitle}` : "当前镜头";
@@ -458,6 +461,7 @@ export function StoryboardStage() {
         epShotsCount={epShots.length}
         castAssets={castAssets}
         speechTake={speechTake}
+        rawSpeechTake={speechResolution?.rawSelectedTake ?? null}
         speechSrc={speechSrc}
       />
 

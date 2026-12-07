@@ -1,0 +1,83 @@
+// @vitest-environment happy-dom
+import * as React from "react";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildSpeechSnapshot, resolveEffectiveSpeechTake } from "@shared/media-selection";
+import type { Shot, Take } from "@shared/types/domain";
+import { getDesktopClient } from "../../lib/desktop-client";
+import { ShotInspector } from "./ShotInspector";
+
+let root: Root;
+let host: HTMLDivElement;
+
+beforeEach(() => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+describe("ShotInspector stale speech badge regression", () => {
+  it("renders speech-stale-badge ('台词已改·待重配') without active <audio> when dialogue drifts from recorded take", async () => {
+    const ws = await getDesktopClient().openDemoProject();
+    const charAsset = ws.assets.find((a) => a.kind === "character")!;
+    const baseShot = ws.shots[0]!;
+    const scene = ws.scenes.find((sc) => sc.id === baseShot.sceneId) ?? ws.scenes[0]!;
+
+    const shot: Shot = {
+      ...baseShot,
+      dialogue: "这份账本我已经发给律所了！（改词版）",
+      subtitle: "这份账本我已经发给律所了！（改词版）",
+      speaker: charAsset.name,
+      speakerAssetId: charAsset.id,
+      speakerStatus: "confirmed",
+      selectedSpeechTakeId: "tk_sp_old",
+    };
+
+    const oldSpeechTake: Take = {
+      id: "tk_sp_old",
+      shotId: shot.id,
+      kind: "speech",
+      versionNumber: 1,
+      mediaPath: "assets/old_speech.wav",
+      mediaSha256: "abc123",
+      promptSnapshot: buildSpeechSnapshot("这份账本我已经发给律所了！", charAsset.voiceId ?? "alloy"),
+      providerInfo: "本地导入音频",
+      isSelected: true,
+      durationSec: 2.5,
+      createdAt: "2026-01-01T00:00:00Z",
+    };
+
+    const resolution = resolveEffectiveSpeechTake(shot, [oldSpeechTake], ws.assets);
+    expect(resolution.take).toBeNull();
+    expect(resolution.rawSelectedTake?.id).toBe("tk_sp_old");
+
+    act(() => {
+      root.render(
+        React.createElement(ShotInspector, {
+          currentShot: shot,
+          shotIndex: 0,
+          epScene: scene,
+          epShotsCount: ws.shots.length,
+          castAssets: ws.assets,
+          speechTake: resolution.take,
+          rawSpeechTake: resolution.rawSelectedTake,
+          speechSrc: null,
+        }),
+      );
+    });
+
+    const staleBadge = host.querySelector('[data-testid="speech-stale-badge"]');
+    expect(staleBadge).toBeTruthy();
+    expect(staleBadge?.textContent).toBe("台词已改·待重配");
+    expect(host.querySelector('[data-testid="btn-play-speech"]')).toBeNull();
+    expect(host.textContent).not.toContain("尚未配音");
+  });
+});

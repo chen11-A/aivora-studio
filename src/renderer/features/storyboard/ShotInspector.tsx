@@ -23,9 +23,10 @@ export function ShotInspector(props: {
   epShotsCount: number;
   castAssets: Asset[];
   speechTake: Take | null;
+  rawSpeechTake?: Take | null;
   speechSrc: string | null;
 }) {
-  const { currentShot, shotIndex, epScene, epShotsCount, castAssets, speechTake, speechSrc } = props;
+  const { currentShot, shotIndex, epScene, epShotsCount, castAssets, speechTake, rawSpeechTake, speechSrc } = props;
   const createShot = useStudioStore((s) => s.createShot);
   const moveShot = useStudioStore((s) => s.moveShot);
   const deleteShot = useStudioStore((s) => s.deleteShot);
@@ -115,8 +116,9 @@ export function ShotInspector(props: {
   }
 
   const measuredSpeechSec = speechTake?.durationSec ?? null;
+  const statusTake = rawSpeechTake ?? speechTake;
   const speechStatus = currentShot
-    ? evaluateShotSpeechStatus(currentShot, speechTake ? [speechTake] : [], castAssets)
+    ? evaluateShotSpeechStatus(currentShot, statusTake ? [statusTake] : [], castAssets)
     : null;
   const dialogueEstSec = currentShot?.dialogue.trim()
     ? Math.min(15, Math.max(2, Math.ceil(currentShot.dialogue.replace(/\s+/g, "").length / 4.5)))
@@ -306,9 +308,9 @@ export function ShotInspector(props: {
                       </span>
                       <span>试听{measuredSpeechSec ? ` ${measuredSpeechSec}s` : ""}</span>
                     </button>
-                  ) : (
+                  ) : speechStatus?.state !== "stale" ? (
                     <span className="text-[11px] text-[var(--text-muted)] truncate">尚未配音</span>
-                  )}
+                  ) : null}
                   {speechStatus?.state === "stale" && (
                     <span
                       data-testid="speech-stale-badge"
