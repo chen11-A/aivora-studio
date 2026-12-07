@@ -4,6 +4,7 @@ import {
   buildPositiveAntiDriftLine,
   resolveAntiDriftTrack,
 } from "../../shared/prompt-compiler";
+import type { ContinuityRenderTarget } from "../../shared/continuity-directives";
 import type { UpstreamAdoptedTakeSnapshot } from "../../shared/types/continuity";
 import type { ProjectWorkspace, Shot, VideoGenMode } from "../../shared/types/domain";
 import type { InjectedRefSummary } from "../../shared/types/jobs";
@@ -39,6 +40,7 @@ export function compileShotContinuityDirectivesSection(input: {
   workspace: ProjectWorkspace;
   shot: Shot;
   prevShot?: Shot | null;
+  target?: ContinuityRenderTarget;
   upstreamAdoptedTake?: UpstreamAdoptedTakeSnapshot | null;
   lockedRefs?: ReadonlyArray<InjectedRefSummary>;
 }): { directives: string[]; block: string } {
@@ -46,10 +48,11 @@ export function compileShotContinuityDirectivesSection(input: {
     input.workspace,
     input.shot,
     input.prevShot ?? null,
+    input.target ?? "video",
   );
   const promptParts = [...directives];
   const up = input.upstreamAdoptedTake;
-  if (up && up.usedTailAnchor && up.takeId) {
+  if (input.target !== "end_frame" && up && up.usedTailAnchor && up.takeId) {
     promptParts.push(
       `承接上一镜已采用版本：「${up.shotTitle}」v${up.takeVersion ?? 1}（采用区间 ${up.trimInSec.toFixed(2)}–${up.trimOutSec.toFixed(2)}s），严禁使用未采用的废版素材`,
     );

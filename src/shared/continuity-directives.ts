@@ -1,4 +1,4 @@
-import type { LightState } from "./types/continuity";
+import type { LightState, ShotContinuitySnapshot } from "./types/continuity";
 import type { ProjectWorkspace, Shot } from "./types/domain";
 import { isKnownValue, resolveShotEffectiveZone } from "./continuity-validator";
 
@@ -16,11 +16,49 @@ function formatLightStateChinese(state: LightState, fixture: string, note?: stri
  * `allowedChanges`, `continuityOut`, and `Scene` zone metadata.
  * Example output: 「露天码头，不回雨棚；灯笼不亮/保持熄灭；钥匙从林晚交到沈叔手上」
  */
+export type ContinuityRenderTarget = "first_frame" | "end_frame" | "video";
+
+function compileStillState(
+  workspace: ProjectWorkspace, shot: Shot, edge: "in" | "out",
+): string[] {
+  const sheet = shot.performanceSheet;
+  const snap: ShotContinuitySnapshot | undefined = edge === "out" ? sheet?.continuityOut : sheet?.continuityIn;
+  if (!snap) return [];
+  const zone = resolveShotEffectiveZone(workspace, shot, edge);
+  const label = edge === "in" ? "开场" : "收镜";
+  const clauses: string[] = [];
+  if (isKnownValue(snap.locationZoneLabel) || isKnownValue(snap.locationZoneId) || snap.sceneAssetId) {
+    if (zone.zoneLabel) clauses.push(`${label}空间区域：${zone.zoneLabel}`);
+  }
+  if (zone.excludedZoneLabels.length) clauses.push(`空间排除：${zone.excludedZoneLabels.join("、")}`);
+  const characters = (snap.characters ?? []).map((c) => {
+    const state = [isKnownValue(c.position) ? c.position : "", isKnownValue(c.facing) ? `朝向${c.facing}` : "", isKnownValue(c.posture) ? c.posture : ""].filter(Boolean);
+    return state.length ? `${c.characterName}（${state.join("、")}）` : "";
+  }).filter(Boolean);
+  if (characters.length) clauses.push(`${label}站位：${characters.join("、")}`);
+  const props = (snap.propHolders ?? []).map((prop) => {
+    const hand = prop.hand === "left" ? "左手" : prop.hand === "right" ? "右手" : prop.hand === "both" ? "双手" : "";
+    const details = [isKnownValue(prop.holder) ? `${prop.holder}持有${hand ? `（${hand}）` : ""}` : "", isKnownValue(prop.state) ? prop.state : ""].filter(Boolean);
+    return details.length ? `${prop.propName}：${details.join("，")}` : "";
+  }).filter(Boolean);
+  if (props.length) clauses.push(`${label}道具状态：${props.join("；")}`);
+  const lights = (snap.lights ?? []).map((l) => formatLightStateChinese(l.state, l.fixture, l.note)).filter(Boolean);
+  if (lights.length) clauses.push(`${label}灯光状态：${lights.join("；")}`);
+  if (clauses.length) clauses.push(`只生成${label}这一时刻的静态画面，不提前展示或重复本镜的其他动作状态`);
+  return clauses;
+}
+
 export function compileConcreteContinuityDirectives(
   workspace: ProjectWorkspace,
   shot: Shot,
   prevShot?: Shot | null,
+  target: ContinuityRenderTarget = "video",
 ): string[] {
+  if (target !== "video") {
+    const edge = target === "first_frame" ? "in" : "out";
+    if (edge === "out" || shot.performanceSheet?.continuityIn) return compileStillState(workspace, shot, edge);
+    // Preserve existing scene-only constraints for older projects without shot snapshots.
+  }
   const sheet = shot.performanceSheet;
   const cIn = sheet?.continuityIn;
   const cOut = sheet?.continuityOut;
@@ -32,7 +70,8 @@ export function compileConcreteContinuityDirectives(
 
   // 1. Concrete location zone + explicit exclusions (e.g. "露天码头，不回雨棚")
   const exclusions = new Set(curZone.excludedZoneLabels);
-  if (prevZone?.zoneLabel && curZone.zoneLabel && prevZone.zoneLabel !== curZone.zoneLabel) {
+  if (prevZone?.zoneLabel && curZone.zoneLabel && prevZone.zoneLabel !== curZone.zoneLabel &&
+      !changes.some((c) => c.kind === "zone_change" && c.toValue === prevZone.zoneLabel)) {
     exclusions.add(prevZone.zoneLabel);
   }
   const hasExplicitZoneMeta = Boolean(
@@ -138,7 +177,7 @@ export function compileConcreteContinuityDirectives(
   // 6. Concrete ending character blocking if specified
   const knownOutChars = (cOut?.characters ?? []).filter((c) => isKnownValue(c.position));
   if (knownOutChars.length > 0) {
-    const outPosStr = knownOutChars.map((c) => `${c.characterName}（${c.position}）`).join("、");
+    const outPosStr = knownOutChars.map((c) => `${c.characterName}（${[c.position, isKnownValue(c.facing) ? `朝向${c.facing}` : "", isKnownValue(c.posture) ? c.posture : ""].filter(Boolean).join("、")}）`).join("、");
     clauses.push(`收镜站位：${outPosStr}`);
   }
 

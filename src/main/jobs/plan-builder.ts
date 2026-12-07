@@ -89,6 +89,7 @@ export function buildGenerationPlan(params: {
         shot,
         input.kind === "video" || isEndFrameImage ? (confirmedFirstFrame?.mediaPath ?? null) : null,
         endFramePath,
+        isEndFrameImage ? "out" : "in",
       )
     : {
         finalPrompt: portraitInfo!.prompt,
@@ -225,7 +226,7 @@ export function buildGenerationPlan(params: {
       videoGenMode: input.kind === "video" ? videoGenMode : undefined,
       orderedReferenceItems: prepared.orderedReferenceItems,
       requiredRefAssetIds: shot.requiredRefAssetIds ?? [],
-      explicitZoneSceneAssetId: shot.performanceSheet?.continuityIn?.sceneAssetId ?? null,
+      explicitZoneSceneAssetId: (isEndFrameImage ? shot.performanceSheet?.continuityOut : shot.performanceSheet?.continuityIn)?.sceneAssetId ?? null,
       hasConfirmedFirstFrame: Boolean(confirmedFirstFrame),
       assetNameById: new Map(ws.assets.map((a) => [a.id, a.name])),
     });
@@ -273,6 +274,7 @@ export function buildGenerationPlan(params: {
           workspace: ws,
           shot,
           prevShot,
+          target: input.kind === "image" ? (isEndFrameImage ? "end_frame" : "first_frame") : "video",
           upstreamAdoptedTake,
           lockedRefs: prepared.injectedRefs,
         })
@@ -312,7 +314,7 @@ export function buildGenerationPlan(params: {
     shot && input.kind === "speech"
       ? shot.dialogue.trim() || shot.subtitle.trim()
       : shot && isEndFrameImage
-        ? buildShotEndFramePrompt(ws, shot)
+        ? `${buildShotEndFramePrompt(ws, shot)}${compiledContinuity.block}`
         : `${prepared.finalPrompt}${compiledContinuity.block}${performanceBlock}${preprod.continuityPromptSuffix}${videoDirectionSuffix}`;
   const speechVoice =
     shot && input.kind === "speech" ? resolveShotSpeechVoiceId(shot, ws.assets) : "";

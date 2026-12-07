@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { compileConcreteContinuityDirectives } from "../../shared/continuity-validator";
+import { buildShotEndFramePrompt } from "../../shared/prompt-compiler";
 import type { DirectorProposal } from "../../shared/types/jobs";
 import { OAuthManager } from "../auth/auth-manager";
 import { createSecretVault } from "../auth/secret-vault";
@@ -297,6 +299,17 @@ describe("《最后一班渡船》结构化连戏场记与旧工程兼容回归"
     const shotB = wsAfter.shots.find((s) => s.title.includes("镜B"))!;
     expect(shotB.performanceSheet?.continuityIn?.propHolders?.[0]?.holder).toBe("林晚");
     expect(shotB.performanceSheet?.continuityOut?.propHolders?.[0]?.holder).toBe("沈叔");
+
+    // First and last frames are still images at different instants, not the entire action.
+    const first = compileConcreteContinuityDirectives(wsAfter, shotB, shotA, "first_frame").join("；");
+    const last = compileConcreteContinuityDirectives(wsAfter, shotB, shotA, "end_frame").join("；");
+    const motion = compileConcreteContinuityDirectives(wsAfter, shotB, shotA, "video").join("；");
+    expect(first).toContain("钥匙：林晚持有（右手）");
+    expect(first).not.toContain("沈叔持有");
+    expect(last).toContain("钥匙：沈叔持有（右手）");
+    expect(last).not.toContain("林晚持有");
+    expect(motion).toContain("开场由林晚持有，收镜交到沈叔手上");
+    expect(buildShotEndFramePrompt(wsAfter, shotB)).toContain("目标尾帧静态画面");
   });
 
   it("2) 旧工程缺少 locationZoneId 与 continuity 字段时仍可正常打开并组装计划", () => {
