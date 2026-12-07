@@ -49,8 +49,8 @@ export function parseHttpRangeHeader(header: string | null, totalBytes: number):
 }
 
 /**
- * Confine media reads strictly to `<projectDir>/assets` or `<projectDir>/exports`,
- * rejecting symlinks, NUL bytes, drive overrides, and path traversal.
+ * Confine media reads strictly to `<projectDir>/assets`, `<projectDir>/exports`,
+ * or `<projectDir>/.cache/seam-previews`, rejecting symlinks, NUL bytes, drive overrides, and path traversal.
  */
 export function resolveConfinedMediaPath(projectDir: string, relPath: string): string | null {
   if (!relPath || relPath.length > 500 || /[\0\r\n\\]/.test(relPath) || isAbsolute(relPath)) {
@@ -59,7 +59,11 @@ export function resolveConfinedMediaPath(projectDir: string, relPath: string): s
   const normalized = relPath.replace(/^\/+/, "");
   const parts = normalized.split("/");
   const top = parts[0];
-  if (top !== "assets" && top !== "exports") return null;
+  const isAllowedSubtree =
+    top === "assets" ||
+    top === "exports" ||
+    (top === ".cache" && parts[1] === "seam-previews" && parts.length >= 3);
+  if (!isAllowedSubtree) return null;
   if (parts.some((part) => !part || part === "." || part === "..")) return null;
 
   let canonicalRoot: string;

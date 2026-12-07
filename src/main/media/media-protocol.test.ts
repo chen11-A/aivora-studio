@@ -15,9 +15,13 @@ function makeTempProject(): string {
   tempDirs.push(dir);
   mkdirSync(join(dir, "assets"), { recursive: true });
   mkdirSync(join(dir, "exports"), { recursive: true });
+  mkdirSync(join(dir, ".cache", "seam-previews"), { recursive: true });
+  mkdirSync(join(dir, ".cache", "waveforms"), { recursive: true });
   writeFileSync(join(dir, "project.db"), "secret-db");
   writeFileSync(join(dir, "assets", "clip.mp4"), Buffer.from("0123456789abcdefghij"));
   writeFileSync(join(dir, "exports", "成片 01.mp4"), Buffer.from("ABCDEFGHIJ"));
+  writeFileSync(join(dir, ".cache", "seam-previews", "seam_01.mp4"), Buffer.from("SEAM012345"));
+  writeFileSync(join(dir, ".cache", "waveforms", "wf.json"), "{}");
   return dir;
 }
 
@@ -38,7 +42,7 @@ describe("media-protocol", () => {
     expect(parseHttpRangeHeader("items=0-5", 20)).toBeNull();
   });
 
-  it("confines paths to assets/ and exports/ and rejects traversal, project.db, and symlinks", () => {
+  it("confines paths to assets/, exports/, and .cache/seam-previews/ while rejecting traversal, project.db, other .cache subtrees, and symlinks", () => {
     const dir = makeTempProject();
     const outsideFile = join(dir, "outside.txt");
     writeFileSync(outsideFile, "nope");
@@ -46,6 +50,9 @@ describe("media-protocol", () => {
 
     expect(resolveConfinedMediaPath(dir, "assets/clip.mp4")).toBeTruthy();
     expect(resolveConfinedMediaPath(dir, "exports/成片 01.mp4")).toBeTruthy();
+    expect(resolveConfinedMediaPath(dir, ".cache/seam-previews/seam_01.mp4")).toBeTruthy();
+    expect(resolveConfinedMediaPath(dir, ".cache/waveforms/wf.json")).toBeNull();
+    expect(resolveConfinedMediaPath(dir, ".cache/seam-previews")).toBeNull();
     expect(resolveConfinedMediaPath(dir, "project.db")).toBeNull();
     expect(resolveConfinedMediaPath(dir, "assets/../project.db")).toBeNull();
     expect(resolveConfinedMediaPath(dir, "../outside.txt")).toBeNull();

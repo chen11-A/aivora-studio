@@ -104,7 +104,7 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
     return () => {
       cancelled = true;
     };
-  }, [open, workspace, episodeId]);
+  }, [open, workspace?.project.id, episodeId, liveSnapshotDigest]);
 
   useEffect(() => {
     if (!exporting) setCanceling(false);
