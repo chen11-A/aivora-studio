@@ -16,12 +16,7 @@ import {
 import type { GlobalConfigStore } from "../storage/global-store";
 import { getLatestDirectorUndoToken } from "../storage/project-maintenance";
 import type { ProjectStore } from "../storage/project-store";
-import {
-  ACTION_POLISH_SYSTEM_PROMPT,
-  buildActionPolishUserPrompt,
-  buildOfflineActionPolish,
-  parseActionPolishJson,
-} from "./action-polish";
+import { runActionPolishProposal } from "./action-polish";
 import {
   applyDirectorProposalToDb,
   applyScreenwriterOutlineToDb,
@@ -443,42 +438,12 @@ export class DirectorService {
     projectId: string;
     shotId: string;
   }): Promise<{ ok: boolean; proposal?: ActionPolishProposal; message: string }> {
-    const ws = this.projects.openProject(input.projectId);
-    const shot = ws.shots.find((s) => s.id === input.shotId);
-    if (!shot) return { ok: false, message: "镜头不存在" };
-
-    const snap = this.globalConfig.getSnapshot();
-    if (!snap.vaultAvailable && (!snap.routing.script || snap.routing.script.source === "oauth")) {
-      return { ok: false, message: "未登录／本机无法安全保存凭证：无法调用 AI 动作精修。" };
-    }
-    if (!snap.routing.script) {
-      const proposal = buildOfflineActionPolish(shot, ws.assets);
-      return { ok: true, proposal, message: "已生成动作三拍精修建议（确认后采纳）" };
-    }
-
-    try {
-      const userPrompt = buildActionPolishUserPrompt(shot, ws.assets);
-      const aiRes = await this.runConfiguredTextModel({
-        projectId: input.projectId,
-        shotId: shot.id,
-        purpose: `动作精修：${shot.title}`,
-        systemPrompt: ACTION_POLISH_SYSTEM_PROMPT,
-        userPrompt,
-        maxOutputTokens: 2048,
-      });
-      if (!aiRes.ok) {
-        if (aiRes.budgetBlocked || aiRes.authBlocked) {
-          return { ok: false, message: aiRes.message };
-        }
-        const fallback = buildOfflineActionPolish(shot, ws.assets);
-        return { ok: true, proposal: fallback, message: `${aiRes.message}，已切换本地动作精修建议` };
-      }
-      const proposal = parseActionPolishJson(aiRes.rawText, shot, aiRes.providerSummary);
-      return { ok: true, proposal, message: "已生成 AI 动作精修提案（确认后采纳）" };
-    } catch {
-      const fallback = buildOfflineActionPolish(shot, ws.assets);
-      return { ok: true, proposal: fallback, message: "AI 精修解析失败，已回退本地三拍动作建议" };
-    }
+    return runActionPolishProposal({
+      workspace: this.projects.openProject(input.projectId),
+      shotId: input.shotId,
+      modelCenter: this.globalConfig.getSnapshot(),
+      runTextModel: (req) => this.runConfiguredTextModel(req),
+    });
   }
 
   async proposePerformanceSheet(input: {

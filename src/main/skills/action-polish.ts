@@ -140,3 +140,68 @@ export function parseActionPolishJson(
     keyBeatReason: String(parsed.keyBeatReason ?? shot.keyBeatReason ?? ""),
   });
 }
+
+export async function runActionPolishProposal(params: {
+  workspace: import("../../shared/types/domain").ProjectWorkspace;
+  shotId: string;
+  modelCenter: import("../../shared/types/provider").ModelCenterSnapshot;
+  runTextModel: (req: {
+    projectId: string;
+    shotId?: string | null;
+    purpose: string;
+    systemPrompt: string;
+    userPrompt: string;
+    maxOutputTokens?: number;
+  }) => Promise<import("../jobs/paid-text-service").BudgetedTextCallResult>;
+}): Promise<{ ok: boolean; proposal?: ActionPolishProposal; message: string }> {
+  const { workspace, shotId, modelCenter, runTextModel } = params;
+  const shot = workspace.shots.find((s) => s.id === shotId);
+  if (!shot) return { ok: false, message: "镜头不存在" };
+
+  if (
+    !modelCenter.vaultAvailable &&
+    (!modelCenter.routing.script || modelCenter.routing.script.source === "oauth")
+  ) {
+    return { ok: false, message: "未登录／本机无法安全保存凭证：无法调用 AI 动作精修。" };
+  }
+  if (!modelCenter.routing.script) {
+    return {
+      ok: true,
+      proposal: buildOfflineActionPolish(shot, workspace.assets),
+      message: "已生成动作三拍精修建议（确认后采纳）",
+    };
+  }
+
+  try {
+    const userPrompt = buildActionPolishUserPrompt(shot, workspace.assets);
+    const aiRes = await runTextModel({
+      projectId: workspace.project.id,
+      shotId: shot.id,
+      purpose: `动作精修：${shot.title}`,
+      systemPrompt: ACTION_POLISH_SYSTEM_PROMPT,
+      userPrompt,
+      maxOutputTokens: 2048,
+    });
+    if (!aiRes.ok) {
+      if (aiRes.budgetBlocked || aiRes.authBlocked) {
+        return { ok: false, message: aiRes.message };
+      }
+      return {
+        ok: true,
+        proposal: buildOfflineActionPolish(shot, workspace.assets),
+        message: `${aiRes.message}，已切换本地动作精修建议`,
+      };
+    }
+    return {
+      ok: true,
+      proposal: parseActionPolishJson(aiRes.rawText, shot, aiRes.providerSummary),
+      message: "已生成 AI 动作精修提案（确认后采纳）",
+    };
+  } catch {
+    return {
+      ok: true,
+      proposal: buildOfflineActionPolish(shot, workspace.assets),
+      message: "AI 精修解析失败，已回退本地三拍动作建议",
+    };
+  }
+}
