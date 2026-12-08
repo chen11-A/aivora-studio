@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
+  isAmbientOnlyPreservedAudioTake,
   isSvgPlaceholderPath,
   isVideoMediaPath,
   resolveShotTrimWindow,
@@ -93,7 +94,7 @@ export async function resolveSpeechPreservingDurationSec(params: {
     ffprobePath,
     signal,
   } = params;
-  if (speechTake) {
+  if (speechTake && !isAmbientOnlyPreservedAudioTake(speechTake)) {
     let rawSpeechDur =
       speechTake.durationSec && Number.isFinite(speechTake.durationSec) ? speechTake.durationSec : null;
     const speechAbs = resolveConfinedMediaPath(projectDir, speechTake.mediaPath);

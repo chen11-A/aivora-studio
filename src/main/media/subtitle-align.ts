@@ -1,5 +1,9 @@
 import { existsSync } from "node:fs";
-import { resolveEffectiveSpeechTake, resolveShotTrimWindow } from "../../shared/media-selection";
+import {
+  isAmbientOnlyPreservedAudioTake,
+  resolveEffectiveSpeechTake,
+  resolveShotTrimWindow,
+} from "../../shared/media-selection";
 import type { ShotTimedCue } from "../../shared/types/domain";
 import type { ProjectStore } from "../storage/project-store";
 import { detectSpeechActivityWindows } from "./audio-contract";
@@ -105,7 +109,7 @@ export async function detectShotLocalSpeechWindows(
     if (opts?.skipIfHasExplicitCues && (shot.dialogueCues?.length ?? 0) > 0) return undefined;
     if (!shot.dialogue.trim() && !shot.subtitle.trim()) return undefined;
     const speech = resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take;
-    if (!speech) return undefined;
+    if (!speech || isAmbientOnlyPreservedAudioTake(speech)) return undefined;
     const speechAbs = resolveConfinedMediaPath(ws.dirPath, speech.mediaPath);
     if (!speechAbs || !existsSync(speechAbs)) return undefined;
     const ff = await probeFfmpegStatus();

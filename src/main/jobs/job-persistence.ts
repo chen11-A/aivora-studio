@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isAmbientOnlyPreservedAudioTake } from "../../shared/media-selection";
 import type { UpstreamAdoptedTakeSnapshot } from "../../shared/types/continuity";
 import type { Job, TakeKind } from "../../shared/types/domain";
 import type { LockedReferenceMediaItem } from "../../shared/types/jobs";
@@ -358,9 +359,21 @@ export function recordSuccessfulTakeInDb(
       `SELECT selected_speech_take_id FROM shots WHERE id = ?`,
       input.shotId,
     );
-    const autoSelectFirstSpeech = input.kind === "speech" && !shotRow?.selected_speech_take_id;
+    const selectedSpeechRow = shotRow?.selected_speech_take_id
+      ? db.get<{ prompt_snapshot: string | null }>(
+          `SELECT prompt_snapshot FROM takes WHERE id = ?`,
+          shotRow.selected_speech_take_id,
+        )
+      : undefined;
+    const autoSelectFirstSpeech =
+      input.kind === "speech" &&
+      (!shotRow?.selected_speech_take_id ||
+        isAmbientOnlyPreservedAudioTake({ promptSnapshot: selectedSpeechRow?.prompt_snapshot ?? "" }));
     nextVer = Number(maxVer) + 1;
     db.transaction(() => {
+      if (autoSelectFirstSpeech) {
+        db.run(`UPDATE takes SET is_selected = 0 WHERE shot_id = ? AND kind = 'speech'`, input.shotId);
+      }
       db.run(
         `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -378,7 +391,12 @@ export function recordSuccessfulTakeInDb(
       );
       if (autoSelectFirstSpeech) {
         db.run(
-          `UPDATE shots SET selected_speech_take_id = ?, updated_at = ? WHERE id = ?`,
+          `UPDATE shots
+           SET selected_speech_take_id = ?,
+               speech_offset_sec = 0,
+               speech_trim_end_sec = NULL,
+               updated_at = ?
+           WHERE id = ?`,
           takeId,
           now,
           input.shotId,

@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   buildPreservedOriginalAudioSnapshot,
   parsePreservedOriginalAudioSnapshot,
+  parseSpeechSnapshot,
   resolveEffectiveSpeechTake,
   resolvePreviewVisualTake,
   resolveSelectedSpeechTake,
@@ -282,8 +283,8 @@ export async function renderSeamCandidateComparisonPreview(params: {
         checkPreservedSeamDuration(target, durationSec);
         next.nativeAudioEnabled = false;
         const speech = resolveEffectiveSpeechTake(target, takes, params.workspace.assets).take;
-        if (!speech && source) {
-          const held = await stageAdoptedNativeAudio(params.projectDir, target, source);
+        if (source) {
+          const held = await stageAdoptedNativeAudio(params.projectDir, target, source, speech);
           if (held) {
             const speechId = `preview_speech_${held.staged.mediaSha256}`;
             next.selectedSpeechTakeId = speechId;
@@ -291,7 +292,10 @@ export async function renderSeamCandidateComparisonPreview(params: {
             next.speechTrimEndSec = null;
             takes.push({
               ...candidate, ...held.staged, id: speechId, kind: "speech",
-              promptSnapshot: buildPreservedOriginalAudioSnapshot(target.dialogue),
+              promptSnapshot: buildPreservedOriginalAudioSnapshot(
+                target.dialogue,
+                held.mixedWithSpeech && speech ? { sourceSpeechTakeId: speech.id, sourceVoiceId: parseSpeechSnapshot(speech.promptSnapshot).voiceId } : undefined,
+              ),
               durationSec: held.durationSec,
             });
           }
@@ -300,8 +304,12 @@ export async function renderSeamCandidateComparisonPreview(params: {
         if (params.keepOriginalAudio === false) {
           next.nativeAudioEnabled = true;
           const curSpeech = resolveSelectedSpeechTake(target, takes);
-          if (curSpeech && parsePreservedOriginalAudioSnapshot(curSpeech.promptSnapshot).isPreservedOriginal) {
-            next.selectedSpeechTakeId = null;
+          const parsedCur = parsePreservedOriginalAudioSnapshot(curSpeech?.promptSnapshot);
+          if (parsedCur.isPreservedOriginal) {
+            next.selectedSpeechTakeId =
+              parsedCur.sourceSpeechTakeId && takes.some((t) => t.id === parsedCur.sourceSpeechTakeId && t.shotId === target.id && t.kind === "speech")
+                ? parsedCur.sourceSpeechTakeId
+                : null;
           }
         }
         if (durationSec !== null && resolveShotTrimWindow(target).trimOutSec > durationSec + 0.05) {

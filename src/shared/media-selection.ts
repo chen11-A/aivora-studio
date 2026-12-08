@@ -190,20 +190,45 @@ export function resolveShotSpeechVoiceId(
 
 export const PRESERVED_ORIGINAL_AUDIO_PREFIX = "[orig-video-audio]";
 
-export function buildPreservedOriginalAudioSnapshot(dialogue: string): string {
+export function buildPreservedOriginalAudioSnapshot(
+  dialogue: string,
+  opts?: { sourceSpeechTakeId?: string | null; sourceVoiceId?: string | null },
+): string {
+  const mixTag = opts?.sourceSpeechTakeId ? `:mix:${opts.sourceSpeechTakeId}` : "";
+  const prefix = `[orig-video-audio${mixTag}]`;
   const clean = dialogue.trim();
-  return clean ? `${PRESERVED_ORIGINAL_AUDIO_PREFIX} ${clean}` : PRESERVED_ORIGINAL_AUDIO_PREFIX;
+  if (!clean) return prefix;
+  const body = opts?.sourceSpeechTakeId && opts?.sourceVoiceId ? buildSpeechSnapshot(clean, opts.sourceVoiceId) : clean;
+  return `${prefix} ${body}`;
 }
 
 export function parsePreservedOriginalAudioSnapshot(raw: string | null | undefined): {
   isPreservedOriginal: boolean;
+  isMixedWithSpeech: boolean;
+  sourceSpeechTakeId: string | null;
+  sourceVoiceId: string | null;
   capturedDialogue: string;
 } {
   const trimmed = (raw ?? "").trim();
-  if (!trimmed.startsWith(PRESERVED_ORIGINAL_AUDIO_PREFIX)) {
-    return { isPreservedOriginal: false, capturedDialogue: "" };
+  const match = trimmed.match(/^\[orig-video-audio(?::mix:([^\]]+))?\](?:\s*([\s\S]*))?$/);
+  if (!match) {
+    return { isPreservedOriginal: false, isMixedWithSpeech: false, sourceSpeechTakeId: null, sourceVoiceId: null, capturedDialogue: "" };
   }
-  return { isPreservedOriginal: true, capturedDialogue: trimmed.slice(PRESERVED_ORIGINAL_AUDIO_PREFIX.length).trim() };
+  const sourceSpeechTakeId = match[1]?.trim() || null;
+  const parsedSuffix = parseSpeechSnapshot(match[2] ?? "");
+  return {
+    isPreservedOriginal: true,
+    isMixedWithSpeech: Boolean(sourceSpeechTakeId),
+    sourceSpeechTakeId,
+    sourceVoiceId: parsedSuffix.voiceId,
+    capturedDialogue: parsedSuffix.text,
+  };
+}
+
+export function isAmbientOnlyPreservedAudioTake(take: Pick<Take, "promptSnapshot"> | null | undefined): boolean {
+  if (!take) return false;
+  const parsed = parsePreservedOriginalAudioSnapshot(take.promptSnapshot);
+  return parsed.isPreservedOriginal && !parsed.capturedDialogue;
 }
 
 export function buildSpeechSnapshot(text: string, voiceId: string): string {
@@ -218,21 +243,18 @@ export function parseSpeechSnapshot(raw: string | null | undefined): { voiceId: 
 
 export type ShotSpeechFreshness = { state: "none" | "missing" | "stale" | "ready"; label: string };
 
-/**
- * Pure local (0-token) speech freshness detector:
- * Compares the shot's current dialogue/subtitle and speaker voice against the selected speech take's
- * recorded snapshot so edited lines or switched character voices are flagged as stale ("待重配").
- * Preserved original video audio (`[orig-video-audio]`) stays ready across visual swaps and voiceId changes,
- * and works even on ambient/subtitle-only shots (`capturedDialogue === ""`).
- */
+/** Pure local (0-token) speech freshness detector; ambient-only `[orig-video-audio]` never masks newly added dialogue. */
 export function evaluateShotSpeechStatus(shot: Shot, takes: Take[], assets: Asset[]): ShotSpeechFreshness {
   const curText = shot.dialogue.trim();
   const speechTake = resolveSelectedSpeechTake(shot, takes);
   const preservedOrig = parsePreservedOriginalAudioSnapshot(speechTake?.promptSnapshot);
   if (speechTake && preservedOrig.isPreservedOriginal) {
-    if (!preservedOrig.capturedDialogue) return { state: "ready", label: "已保留原声" };
+    if (!preservedOrig.capturedDialogue) return curText ? { state: "missing", label: "缺配音" } : { state: "none", label: "已保留环境声" };
     if (!curText) return { state: "none", label: "无台词" };
     if (preservedOrig.capturedDialogue !== curText) return { state: "stale", label: "台词已改·待重配" };
+    if (preservedOrig.sourceVoiceId && preservedOrig.sourceVoiceId !== resolveShotSpeechVoiceId(shot, assets)) {
+      return { state: "stale", label: "声线已改·待重配" };
+    }
     return { state: "ready", label: "已保留原声" };
   }
   if (!curText) return { state: "none", label: "无台词" };
@@ -246,52 +268,29 @@ export function evaluateShotSpeechStatus(shot: Shot, takes: Take[], assets: Asse
 }
 
 export type EffectiveSpeechResolution = {
-  /** Active TTS take eligible for playback and export (null if dialogue is blank or TTS is stale). */
   take: Take | null;
-  /** Underlying selected speech take record retained for history/recovery even if dialogue changed/cleared. */
   rawSelectedTake: Take | null;
   status: ShotSpeechFreshness;
-  /** True when dialogue was cleared while an older speech take remains preserved on the shot. */
   hasPreservedSilentSpeech: boolean;
 };
 
-/**
- * Single source of truth for speech playback, readiness, content QC, and MP4 export:
- * - Cleared dialogue (`""`): returns `take: null` (never plays/exports old TTS, keeps clip native/ambient audio,
- *   while preserving the old speech take record for recovery).
- * - Edited dialogue or switched voice (`stale`): returns `take: null` so outdated lines are never played
- *   in formal output, while keeping `rawSelectedTake` intact and surfacing `status.state === "stale"`.
- * - Matching dialogue & voice (`ready`): returns `take: rawSelectedTake`.
- */
-export function resolveEffectiveSpeechTake(
-  shot: Shot,
-  takes: Take[],
-  assets: Asset[],
-): EffectiveSpeechResolution {
+/** Single source of truth for speech playback, readiness, content QC, and MP4 export. */
+export function resolveEffectiveSpeechTake(shot: Shot, takes: Take[], assets: Asset[]): EffectiveSpeechResolution {
   const rawSelectedTake = resolveSelectedSpeechTake(shot, takes);
   const status = evaluateShotSpeechStatus(shot, takes, assets);
   if (status.state === "none") {
+    const keepAmbient = Boolean(rawSelectedTake && isAmbientOnlyPreservedAudioTake(rawSelectedTake));
     return {
-      take: null,
+      take: keepAmbient ? rawSelectedTake : null,
       rawSelectedTake,
       status,
-      hasPreservedSilentSpeech: Boolean(rawSelectedTake),
+      hasPreservedSilentSpeech: Boolean(rawSelectedTake && !keepAmbient),
     };
   }
   if (status.state === "ready" && rawSelectedTake) {
-    return {
-      take: rawSelectedTake,
-      rawSelectedTake,
-      status,
-      hasPreservedSilentSpeech: false,
-    };
+    return { take: rawSelectedTake, rawSelectedTake, status, hasPreservedSilentSpeech: false };
   }
-  return {
-    take: null,
-    rawSelectedTake,
-    status,
-    hasPreservedSilentSpeech: false,
-  };
+  return { take: null, rawSelectedTake, status, hasPreservedSilentSpeech: false };
 }
 
 export type EpisodeFormalBlockingIssue = {
@@ -395,7 +394,7 @@ export function evaluateEpisodeExportReadiness(
       });
     }
 
-    if (effectiveSpeech.take) speechCount += 1;
+    if (effectiveSpeech.take && !isAmbientOnlyPreservedAudioTake(effectiveSpeech.take)) speechCount += 1;
     if (shot.dialogue.trim()) {
       if (shot.speakerStatus !== "confirmed") {
         formalBlockingIssues.push({

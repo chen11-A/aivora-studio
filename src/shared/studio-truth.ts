@@ -132,6 +132,7 @@ export function computeEpisodeExportSnapshotDigest(
         selectedImageTakeId: shot.selectedImageTakeId,
         selectedVideoTakeId: shot.selectedVideoTakeId,
         selectedSpeechTakeId: shot.selectedSpeechTakeId,
+        nativeAudioEnabled: shot.nativeAudioEnabled ?? true,
         visualTake: visual
           ? { id: visual.id, kind: visual.kind, mediaPath: visual.mediaPath, sha: visual.mediaSha256 }
           : null,
