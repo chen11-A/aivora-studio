@@ -251,6 +251,20 @@ export type ShotTimedCue = z.infer<typeof ShotTimedCueSchema>;
 export const SubtitleAlignmentStatusSchema = z.enum(["aligned", "needs_review"]);
 export type SubtitleAlignmentStatus = z.infer<typeof SubtitleAlignmentStatusSchema>;
 
+export const PreservedNativeAudioSchema = z.object({
+  mediaPath: z.string().min(1),
+  mediaSha256: z.string().min(1),
+  sourceTakeId: z.string().nullable().optional(),
+  sourceVersionNumber: z.number().int().min(0).optional(),
+  trimInSec: z.number().min(0).max(600).default(0),
+  trimOutSec: z.number().min(0).max(600).default(0),
+  offsetSec: z.number().min(0).max(600).default(0),
+  playbackRate: z.number().min(0.5).max(2).default(1),
+  gainDb: z.number().min(-60).max(12).default(0),
+  capturedDialogue: z.string().default(""),
+});
+export type PreservedNativeAudio = z.infer<typeof PreservedNativeAudioSchema>;
+
 export const ShotSchema = z.object({
   id: z.string().min(1),
   sceneId: z.string().min(1),
@@ -282,6 +296,7 @@ export const ShotSchema = z.object({
   endFrameMediaPath: z.string().nullable().optional(),
   referenceVideoPath: z.string().nullable().optional(),
   nativeAudioEnabled: z.boolean().optional(),
+  preservedNativeAudio: PreservedNativeAudioSchema.nullable().optional(),
   seamTransitionType: ShotSeamTypeSchema.optional(),
   seamTransitionSec: z.number().min(0.3).max(0.8).optional(),
   audioJcutSec: z.number().min(-0.8).max(0.8).optional(),
@@ -398,6 +413,7 @@ export const UpdateShotInputSchema = z.object({
   endFrameMediaPath: z.string().nullable().optional(),
   referenceVideoPath: z.string().nullable().optional(),
   nativeAudioEnabled: z.boolean().optional(),
+  preservedNativeAudio: PreservedNativeAudioSchema.nullable().optional(),
   seamTransitionType: ShotSeamTypeSchema.optional(),
   seamTransitionSec: z.number().min(0.3).max(0.8).optional(),
   audioJcutSec: z.number().min(-0.8).max(0.8).optional(),

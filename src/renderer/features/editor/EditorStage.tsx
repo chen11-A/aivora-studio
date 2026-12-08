@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Frame, Monitor, Pause, Play, RotateCcw, Smartphone } from "lucide-react";
 import { resolveEffectiveEpisodeBgmCues, resolveTimelineBgmCueSpans } from "@shared/bgm-cues";
-import { evaluateEpisodeExportReadiness, isVideoMediaPath, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
+import { evaluateEpisodeExportReadiness, isVideoMediaPath, resolveActivePreservedNativeAudio, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
 import { previewDipAudioGain } from "@shared/preview-timeline";
 import { auditEpisodeSeamsContinuity } from "@shared/seam-continuity-audit";
 import { planShotSplit } from "@shared/shot-split-math";
@@ -21,7 +21,7 @@ import { computeLiveTransitionState } from "./timeline-math";
 import { useBgmPreviewSync } from "./useBgmPreviewSync";
 import { useSeamPreviewAudio } from "./useSeamPreviewAudio";
 import { useSoundscapePreviewAudio } from "./useSoundscapePreviewAudio";
-import { TimelinePreviewMedia, TimelinePreviewSpeech } from "./TimelinePreviewMedia";
+import { TimelinePreviewMedia, TimelinePreviewPreservedAudio, TimelinePreviewSpeech } from "./TimelinePreviewMedia";
 import { useFinalizedPreviewTimeline } from "./useFinalizedPreviewTimeline";
 import { useTimelinePlayback } from "./useTimelinePlayback";
 
@@ -146,6 +146,15 @@ export function EditorStage() {
   const speechSegments = playback.segments.filter((seg) =>
     playback.playheadSec >= seg.startSec && playback.playheadSec < seg.endSec && seg.speechTakeId,
   );
+  const preservedAudioSegments = playback.segments
+    .map((seg) => ({
+      seg,
+      pna: resolveActivePreservedNativeAudio(seg.shot, Boolean(seg.speechTakeId)),
+    }))
+    .filter(
+      (item): item is { seg: (typeof playback.segments)[number]; pna: NonNullable<ReturnType<typeof resolveActivePreservedNativeAudio>> } =>
+        Boolean(item.pna) && playback.playheadSec >= item.seg.startSec && playback.playheadSec < item.seg.endSec,
+    );
 
   const markTrimIn = () => {
     if (!currentShot || !currentTrim) return;
@@ -368,6 +377,12 @@ export function EditorStage() {
             const src = resolveSrc(take?.mediaPath);
             const volume = (seg === incomingSegment ? blend : 1 - blend) * dipGainFor(seg.index);
             return src ? <TimelinePreviewSpeech key={seg.shot.id} src={src} segment={seg} timeSec={playback.playheadSec} playing={playback.playing} volume={volume} /> : null;
+          })}
+          {preservedAudioSegments.map(({ seg, pna }) => {
+            const src = resolveSrc(pna.mediaPath);
+            const db = (seg.speechTakeId ? -10 : 0) + (pna.gainDb ?? 0);
+            const volume = Math.pow(10, db / 20) * (seg === incomingSegment ? blend : 1 - blend) * dipGainFor(seg.index);
+            return src ? <TimelinePreviewPreservedAudio key={`pna_${seg.shot.id}`} src={src} preserved={pna} segment={seg} timeSec={playback.playheadSec} playing={playback.playing} volume={volume} /> : null;
           })}
           {activeBgmSrc && <audio ref={bgmRef} src={activeBgmSrc} loop />}
 

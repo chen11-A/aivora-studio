@@ -32,6 +32,14 @@ export type SegmentCacheKeyInput = {
   speechSha256: string | null;
   speechOffsetSec?: number;
   speechTrimEndSec?: number | null;
+  preservedNativeAudio?: {
+    mediaSha256: string;
+    trimInSec: number;
+    trimOutSec: number;
+    offsetSec: number;
+    playbackRate: number;
+    gainDb: number;
+  } | null;
   audioContract: "native_audio" | "silent_tts" | "env_plus_tts";
   subtitleText: string;
   subtitleStyle: string;
@@ -50,10 +58,20 @@ export function computeSegmentCacheKey(input: SegmentCacheKeyInput): string {
     panX: Number(Math.max(-1, Math.min(1, input.reframe?.panX ?? 0)).toFixed(3)),
     panY: Number(Math.max(-1, Math.min(1, input.reframe?.panY ?? 0)).toFixed(3)),
   };
+  const normPna = input.preservedNativeAudio
+    ? {
+        sha: input.preservedNativeAudio.mediaSha256,
+        in: Number(Math.max(0, input.preservedNativeAudio.trimInSec).toFixed(3)),
+        out: Number(Math.max(0, input.preservedNativeAudio.trimOutSec).toFixed(3)),
+        off: Number(Math.max(0, input.preservedNativeAudio.offsetSec).toFixed(3)),
+        rate: Number(Math.max(0.5, Math.min(2, input.preservedNativeAudio.playbackRate)).toFixed(2)),
+        gain: Number(input.preservedNativeAudio.gainDb.toFixed(2)),
+      }
+    : null;
   return createHash("sha256")
     .update(
       JSON.stringify({
-        v: 5, // Selected source bounds apply before speech padding (invalidate leaking v4 renders).
+        v: 6, // Covers independent preservedNativeAudio sha, trim, offset, rate, and gainDb.
         src: input.sourceSha256,
         in: Number(input.trimInSec.toFixed(3)),
         out: Number(input.trimOutSec.toFixed(3)),
@@ -73,6 +91,7 @@ export function computeSegmentCacheKey(input: SegmentCacheKeyInput): string {
           input.speechTrimEndSec === null || input.speechTrimEndSec === undefined
             ? null
             : Number(Math.max(0, input.speechTrimEndSec).toFixed(3)),
+        preservedEnv: normPna,
         audioContract: input.audioContract,
         sub: input.subtitleText.trim(),
         subStyle: input.subtitleStyle,

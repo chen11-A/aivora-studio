@@ -1,4 +1,4 @@
-import type { Asset, ProjectWorkspace, Shot, Take } from "./types/domain";
+import type { Asset, PreservedNativeAudio, ProjectWorkspace, Shot, Take } from "./types/domain";
 
 const VIDEO_EXTS = [".mp4", ".webm", ".mov", ".m4v", ".mkv"];
 const IMAGE_EXTS = [".png", ".jpg", ".jpeg", ".webp", ".svg"];
@@ -243,10 +243,39 @@ export function parseSpeechSnapshot(raw: string | null | undefined): { voiceId: 
 
 export type ShotSpeechFreshness = { state: "none" | "missing" | "stale" | "ready"; label: string };
 
-/** Pure local (0-token) speech freshness detector; ambient-only `[orig-video-audio]` never masks newly added dialogue. */
+/** Resolves whether `shot.preservedNativeAudio` should actively sound alongside/without standalone speech. */
+export function resolveActivePreservedNativeAudio(shot: Shot, hasActiveSpeechTake: boolean): PreservedNativeAudio | null {
+  if (shot.nativeAudioEnabled !== false || !shot.preservedNativeAudio) return null;
+  const pna = shot.preservedNativeAudio;
+  if (!pna.capturedDialogue.trim()) return pna;
+  if (hasActiveSpeechTake) return null;
+  return shot.dialogue.trim() === pna.capturedDialogue.trim() ? pna : null;
+}
+
+/** Slices `PreservedNativeAudio` onto a sub-window `[windowStartTimelineSec, windowStartTimelineSec + windowDurSec]`. */
+export function slicePreservedNativeAudioForWindow(
+  pna: PreservedNativeAudio,
+  windowStartTimelineSec: number,
+  windowDurSec: number,
+): PreservedNativeAudio | null {
+  const rate = Math.max(0.5, Math.min(2, pna.playbackRate || 1));
+  const sourceSpan = Math.max(0, pna.trimOutSec - pna.trimInSec);
+  const pnaStart = Math.max(0, pna.offsetSec);
+  const pnaEnd = pnaStart + sourceSpan / rate;
+  const overlapStart = Math.max(windowStartTimelineSec, pnaStart);
+  const overlapEnd = Math.min(windowStartTimelineSec + Math.max(0, windowDurSec), pnaEnd);
+  if (overlapEnd - overlapStart <= 0.02) return null;
+  const trimInSec = Number((pna.trimInSec + (overlapStart - pnaStart) * rate).toFixed(3));
+  const trimOutSec = Number(Math.min(pna.trimOutSec, pna.trimInSec + (overlapEnd - pnaStart) * rate).toFixed(3));
+  if (trimOutSec <= trimInSec + 0.01) return null;
+  return { ...pna, trimInSec, trimOutSec, offsetSec: Number(Math.max(0, overlapStart - windowStartTimelineSec).toFixed(3)) };
+}
+
+/** Pure local (0-token) speech freshness detector; ambient-only preserved audio never masks newly added dialogue. */
 export function evaluateShotSpeechStatus(shot: Shot, takes: Take[], assets: Asset[]): ShotSpeechFreshness {
   const curText = shot.dialogue.trim();
   const speechTake = resolveSelectedSpeechTake(shot, takes);
+  const pna = shot.nativeAudioEnabled === false ? (shot.preservedNativeAudio ?? null) : null;
   const preservedOrig = parsePreservedOriginalAudioSnapshot(speechTake?.promptSnapshot);
   if (speechTake && preservedOrig.isPreservedOriginal) {
     if (!preservedOrig.capturedDialogue) return curText ? { state: "missing", label: "缺配音" } : { state: "none", label: "已保留环境声" };
@@ -257,14 +286,21 @@ export function evaluateShotSpeechStatus(shot: Shot, takes: Take[], assets: Asse
     }
     return { state: "ready", label: "已保留原声" };
   }
-  if (!curText) return { state: "none", label: "无台词" };
-  if (!speechTake) return { state: "missing", label: "缺配音" };
-  const snap = parseSpeechSnapshot(speechTake.promptSnapshot);
-  if (!snap.text) return { state: "ready", label: "已配音" };
-  const curVoice = resolveShotSpeechVoiceId(shot, assets);
-  if (snap.text !== curText) return { state: "stale", label: "台词已改·待重配" };
-  if (snap.voiceId && snap.voiceId !== curVoice) return { state: "stale", label: "声线已改·待重配" };
-  return { state: "ready", label: "已配音" };
+  if (!curText) {
+    return pna && !pna.capturedDialogue.trim() ? { state: "none", label: "已保留环境声" } : { state: "none", label: "无台词" };
+  }
+  if (speechTake) {
+    const snap = parseSpeechSnapshot(speechTake.promptSnapshot);
+    if (!snap.text) return { state: "ready", label: "已配音" };
+    if (snap.text !== curText) return { state: "stale", label: "台词已改·待重配" };
+    if (snap.voiceId && snap.voiceId !== resolveShotSpeechVoiceId(shot, assets)) return { state: "stale", label: "声线已改·待重配" };
+    return { state: "ready", label: "已配音" };
+  }
+  if (pna) {
+    if (!pna.capturedDialogue.trim()) return { state: "missing", label: "缺配音" };
+    return pna.capturedDialogue.trim() === curText ? { state: "ready", label: "已保留原声" } : { state: "stale", label: "台词已改·待重配" };
+  }
+  return { state: "missing", label: "缺配音" };
 }
 
 export type EffectiveSpeechResolution = {
@@ -293,13 +329,7 @@ export function resolveEffectiveSpeechTake(shot: Shot, takes: Take[], assets: As
   return { take: null, rawSelectedTake, status, hasPreservedSilentSpeech: false };
 }
 
-export type EpisodeFormalBlockingIssue = {
-  shotId: string;
-  shotIndex: number;
-  shotTitle: string;
-  reason: string;
-  suggestion: string;
-};
+export type EpisodeFormalBlockingIssue = { shotId: string; shotIndex: number; shotTitle: string; reason: string; suggestion: string };
 
 export type EpisodeExportReadiness = {
   totalShots: number;
@@ -329,25 +359,15 @@ export function estimateEpisodeNominalDurationSec(shots: ReadonlyArray<Shot>): n
     const sh = shots[i]!;
     if (sh.seamTransitionType !== "dissolve") continue;
     const rawSec = Math.max(0.3, Math.min(1.2, sh.seamTransitionSec ?? 0.4));
-    const maxSafe = Math.max(
-      0.3,
-      Math.min(Math.max(0.5, durs[i]!) - 0.1, Math.max(0.5, durs[i + 1]!) - 0.1),
-    );
+    const maxSafe = Math.max(0.3, Math.min(Math.max(0.5, durs[i]!) - 0.1, Math.max(0.5, durs[i + 1]!) - 0.1));
     total -= Number(Math.min(rawSec, maxSafe).toFixed(2));
   }
   return Number(Math.max(0, total).toFixed(2));
 }
 
-export function evaluateEpisodeExportReadiness(
-  workspace: ProjectWorkspace,
-  episodeId: string | null,
-): EpisodeExportReadiness {
+export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, episodeId: string | null): EpisodeExportReadiness {
   const targetEpId = episodeId ?? workspace.episodes[0]?.id ?? null;
-  const epShots = targetEpId
-    ? workspace.shots
-        .filter((s) => s.episodeId === targetEpId)
-        .sort((a, b) => a.orderIndex - b.orderIndex)
-    : [];
+  const epShots = targetEpId ? workspace.shots.filter((s) => s.episodeId === targetEpId).sort((a, b) => a.orderIndex - b.orderIndex) : [];
 
   let visualReadyCount = 0;
   let realVideoCount = 0;
@@ -357,6 +377,7 @@ export function evaluateEpisodeExportReadiness(
   let subtitleCount = 0;
   const missingVisualShots: Array<{ id: string; title: string }> = [];
   const formalBlockingIssues: EpisodeFormalBlockingIssue[] = [];
+  const hasEpisodeSrt = (workspace.episodes.find((e) => e.id === episodeId)?.subtitleCues?.length ?? 0) > 0;
 
   for (let i = 0; i < epShots.length; i += 1) {
     const shot = epShots[i]!;
@@ -376,76 +397,48 @@ export function evaluateEpisodeExportReadiness(
 
     if (!confirmedVisual) {
       formalBlockingIssues.push({
-        shotId: shot.id,
-        shotIndex,
-        shotTitle: shot.title,
+        shotId: shot.id, shotIndex, shotTitle: shot.title,
         reason: previewVisual ? "尚未选定正式画面版本" : "缺少可用画面",
-        suggestion: previewVisual
-          ? "前往分镜页点击采用确认画面版本（可先导出试片）"
-          : "前往分镜页生成或导入画面",
+        suggestion: previewVisual ? "前往分镜页点击采用确认画面版本（可先导出试片）" : "前往分镜页生成或导入画面",
       });
     } else if (isSvgPlaceholderPath(confirmedVisual.mediaPath)) {
       formalBlockingIssues.push({
-        shotId: shot.id,
-        shotIndex,
-        shotTitle: shot.title,
-        reason: "仍为占位画板",
-        suggestion: "前往分镜页生成或导入真实画面",
+        shotId: shot.id, shotIndex, shotTitle: shot.title,
+        reason: "仍为占位画板", suggestion: "前往分镜页生成或导入真实画面",
       });
     }
 
-    if (effectiveSpeech.take && !isAmbientOnlyPreservedAudioTake(effectiveSpeech.take)) speechCount += 1;
+    if (effectiveSpeech.status.state === "ready") speechCount += 1;
     if (shot.dialogue.trim()) {
       if (shot.speakerStatus !== "confirmed") {
         formalBlockingIssues.push({
-          shotId: shot.id,
-          shotIndex,
-          shotTitle: shot.title,
-          reason: "说话人待确认",
-          suggestion: "前往分镜页确认说话人角色",
+          shotId: shot.id, shotIndex, shotTitle: shot.title,
+          reason: "说话人待确认", suggestion: "前往分镜页确认说话人角色",
         });
       }
       if (effectiveSpeech.status.state === "missing") {
         formalBlockingIssues.push({
-          shotId: shot.id,
-          shotIndex,
-          shotTitle: shot.title,
-          reason: "有对白未配音",
-          suggestion: "前往分镜页生成或导入对白配音",
+          shotId: shot.id, shotIndex, shotTitle: shot.title,
+          reason: "有对白未配音", suggestion: "前往分镜页生成或导入对白配音",
         });
       } else if (effectiveSpeech.status.state === "stale") {
         formalBlockingIssues.push({
-          shotId: shot.id,
-          shotIndex,
-          shotTitle: shot.title,
-          reason: effectiveSpeech.status.label,
-          suggestion: "前往分镜页按当前对白重新配音（旧版本保留在候选列表供找回）",
+          shotId: shot.id, shotIndex, shotTitle: shot.title,
+          reason: effectiveSpeech.status.label, suggestion: "前往分镜页按当前对白重新配音（旧版本保留在候选列表供找回）",
         });
       }
     }
-    const hasEpisodeSrt =
-      (workspace.episodes.find((e) => e.id === episodeId)?.subtitleCues?.length ?? 0) > 0;
     if (shot.subtitle.trim()) subtitleCount += 1;
-    if (
-      !hasEpisodeSrt &&
-      shot.subtitleAlignmentStatus === "needs_review" &&
-      (shot.subtitle.trim() || shot.dialogue.trim())
-    ) {
+    if (!hasEpisodeSrt && shot.subtitleAlignmentStatus === "needs_review" && (shot.subtitle.trim() || shot.dialogue.trim())) {
       formalBlockingIssues.push({
-        shotId: shot.id,
-        shotIndex,
-        shotTitle: shot.title,
-        reason: "拆镜字幕待核对",
-        suggestion: "该镜由无时间戳拆镜按字数估算切分，请核对修改字幕或确认对齐后再正式出片",
+        shotId: shot.id, shotIndex, shotTitle: shot.title,
+        reason: "拆镜字幕待核对", suggestion: "该镜由无时间戳拆镜按字数估算切分，请核对修改字幕或确认对齐后再正式出片",
       });
     }
   }
 
-  const bgmAsset = workspace.project.bgmAssetId
-    ? (workspace.assets.find((a) => a.id === workspace.project.bgmAssetId) ?? null)
-    : null;
+  const bgmAsset = workspace.project.bgmAssetId ? (workspace.assets.find((a) => a.id === workspace.project.bgmAssetId) ?? null) : null;
   const totalDurationSec = estimateEpisodeNominalDurationSec(epShots);
-
   let blockingReason: string | null = null;
   if (epShots.length === 0) {
     blockingReason = "当前分集还没有镜头，请先在「分镜」页新增至少 1 个镜头。";
@@ -454,19 +447,8 @@ export function evaluateEpisodeExportReadiness(
   }
 
   return {
-    totalShots: epShots.length,
-    totalDurationSec,
-    visualReadyCount,
-    realVideoCount,
-    realImageCount,
-    placeholderCount,
-    speechCount,
-    subtitleCount,
-    bgmAsset,
-    missingVisualShots,
-    formalBlockingIssues,
-    canExport: blockingReason === null,
-    canFormalExport: blockingReason === null && formalBlockingIssues.length === 0,
-    blockingReason,
+    totalShots: epShots.length, totalDurationSec, visualReadyCount, realVideoCount, realImageCount,
+    placeholderCount, speechCount, subtitleCount, bgmAsset, missingVisualShots, formalBlockingIssues,
+    canExport: blockingReason === null, canFormalExport: blockingReason === null && formalBlockingIssues.length === 0, blockingReason,
   };
 }

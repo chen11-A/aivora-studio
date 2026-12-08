@@ -5,6 +5,7 @@ import {
   isAmbientOnlyPreservedAudioTake,
   isSvgPlaceholderPath,
   isVideoMediaPath,
+  resolveActivePreservedNativeAudio,
   resolveShotTrimWindow,
 } from "../../shared/media-selection";
 import type { AspectRatio, ColorGradePreset, Shot, Take } from "../../shared/types/domain";
@@ -147,13 +148,95 @@ function pushSpeechInputArgs(
   speechOffsetSec: number,
   speechTrimEndSec: number | null,
 ): void {
-  if (speechOffsetSec > 0.005) {
-    inputArgs.push("-ss", speechOffsetSec.toFixed(3));
-  }
+  if (speechOffsetSec > 0.005) inputArgs.push("-ss", speechOffsetSec.toFixed(3));
   if (speechTrimEndSec !== null && speechTrimEndSec > speechOffsetSec + 0.01) {
     inputArgs.push("-t", Number((speechTrimEndSec - speechOffsetSec).toFixed(3)).toFixed(3));
   }
   inputArgs.push("-i", speechAbs);
+}
+
+type ResolvedPreservedEnv = {
+  absPath: string;
+  trimInSec: number;
+  sourceDurSec: number;
+  offsetSec: number;
+  playbackRate: number;
+  gainDb: number;
+  mediaSha256: string;
+};
+
+function buildPreservedFilterBody(env: ResolvedPreservedEnv, durNum: number, extraDb: number): string {
+  const rateAf = buildPlaybackRateAudioFilter(env.playbackRate);
+  const delayMs = Math.round(env.offsetSec * 1000);
+  const totalDb = env.gainDb + extraDb;
+  return [
+    `atrim=duration=${env.sourceDurSec.toFixed(3)}`,
+    "asetpts=PTS-STARTPTS",
+    ...(rateAf ? [rateAf] : []),
+    ...(delayMs > 0 ? [`aformat=channel_layouts=stereo`, `adelay=${delayMs}|${delayMs}`] : []),
+    `apad=whole_dur=${durNum}`,
+    ...(Math.abs(totalDb) > 0.01 ? [`volume=${totalDb.toFixed(2)}dB`] : []),
+  ].join(",");
+}
+
+function appendSegmentAudioArgs(params: {
+  inputArgs: string[];
+  vf: string;
+  dur: string;
+  durNum: number;
+  audioContract: ShotAudioContract;
+  useClipEnv: boolean;
+  clipTempoPrefix: string;
+  preservedEnv: ResolvedPreservedEnv | null;
+  speechAbs: string | null;
+  speechOffsetSec: number;
+  speechTrimEndSec: number | null;
+  antiClickFade: boolean;
+}): string[] {
+  const {
+    inputArgs, vf, dur, durNum, audioContract,
+    useClipEnv, clipTempoPrefix, preservedEnv,
+    speechAbs, speechOffsetSec, speechTrimEndSec, antiClickFade,
+  } = params;
+  const fadeOutStart = Math.max(0, Number((durNum - 0.015).toFixed(3)));
+  const fadeTail = antiClickFade ? `,afade=t=in:st=0:d=0.015,afade=t=out:st=${fadeOutStart}:d=0.015` : "";
+  const pushPreservedInput = () => {
+    if (preservedEnv!.trimInSec > 0.005) inputArgs.push("-ss", preservedEnv!.trimInSec.toFixed(3));
+    inputArgs.push("-t", preservedEnv!.sourceDurSec.toFixed(3), "-i", preservedEnv!.absPath);
+  };
+
+  if (audioContract === "env_plus_tts" && speechAbs && (preservedEnv || useClipEnv)) {
+    let envChain = "";
+    let voxIdx = 1;
+    if (preservedEnv) {
+      pushPreservedInput();
+      envChain = `[1:a:0]${buildPreservedFilterBody(preservedEnv, durNum, -10)}[env]`;
+      voxIdx = 2;
+    } else {
+      envChain = `[0:a:0]${clipTempoPrefix}apad=whole_dur=${durNum},volume=-10dB[env]`;
+    }
+    pushSpeechInputArgs(inputArgs, speechAbs, speechOffsetSec, speechTrimEndSec);
+    return [
+      ...inputArgs,
+      "-filter_complex",
+      `${envChain};[${voxIdx}:a:0]asetpts=PTS-STARTPTS,apad=whole_dur=${durNum},volume=1.0[vox];[env][vox]amix=inputs=2:duration=longest:dropout_transition=0.2:normalize=0[aout]`,
+      "-map", "0:v:0", "-map", "[aout]", "-vf", vf, "-t", dur,
+    ];
+  }
+  if (audioContract === "native_audio" && preservedEnv) {
+    pushPreservedInput();
+    const af = `${buildPreservedFilterBody(preservedEnv, durNum, 0)}${fadeTail}`;
+    return [...inputArgs, "-map", "0:v:0", "-map", "1:a:0", "-vf", vf, "-af", af, "-t", dur];
+  }
+  if (audioContract !== "native_audio" && speechAbs) {
+    pushSpeechInputArgs(inputArgs, speechAbs, speechOffsetSec, speechTrimEndSec);
+    return [...inputArgs, "-map", "0:v:0", "-map", "1:a:0", "-vf", vf, "-af", `apad=whole_dur=${durNum}${fadeTail}`, "-t", dur];
+  }
+  if (audioContract === "native_audio" && useClipEnv) {
+    return [...inputArgs, "-map", "0:v:0", "-map", "0:a:0", "-vf", vf, "-af", `${clipTempoPrefix}apad=whole_dur=${durNum}${fadeTail}`, "-t", dur];
+  }
+  inputArgs.push("-f", "lavfi", "-t", dur, "-i", "anullsrc=r=48000:cl=stereo");
+  return [...inputArgs, "-map", "0:v:0", "-map", "1:a:0", "-vf", vf, "-af", `apad=whole_dur=${durNum}`, "-t", dur];
 }
 
 export async function renderShotSegment(params: {
@@ -175,21 +258,9 @@ export async function renderShotSegment(params: {
   signal?: AbortSignal;
 }): Promise<string> {
   const {
-    dir,
-    index,
-    shot,
-    take,
-    speechTake,
-    projectDir,
-    aspectRatio,
-    ffmpegPath,
-    ffprobePath,
-    overrideDurationSec,
-    colorGradePreset = "none",
-    encoderId = "libx264",
-    explicitAudioContract,
-    onCacheResult,
-    signal,
+    dir, index, shot, take, speechTake, projectDir, aspectRatio,
+    ffmpegPath, ffprobePath, overrideDurationSec,
+    colorGradePreset = "none", encoderId = "libx264", explicitAudioContract, onCacheResult, signal,
   } = params;
   const reframe = params.reframe ?? shot.reframe ?? undefined;
   const segName = `seg_${String(index).padStart(3, "0")}.mp4`;
@@ -218,8 +289,7 @@ export async function renderShotSegment(params: {
   if (speechAbs && speechTrimEndSec !== null && speechTrimEndSec <= speechOffsetSec + 0.01) {
     speechAbs = null;
   } else if (speechAbs && speechOffsetSec > 0.005) {
-    let speechDur =
-      speechTake?.durationSec && Number.isFinite(speechTake.durationSec) ? speechTake.durationSec : null;
+    let speechDur = speechTake?.durationSec && Number.isFinite(speechTake.durationSec) ? speechTake.durationSec : null;
     try {
       const sInfo = await probeMedia(speechAbs, ffprobePath, signal);
       const probed = resolveEffectiveAudioDurationSec(sInfo);
@@ -227,14 +297,33 @@ export async function renderShotSegment(params: {
     } catch {
       // Keep metadata duration fallback
     }
-    if (speechDur !== null && speechOffsetSec >= speechDur - 0.02) {
-      speechAbs = null;
+    if (speechDur !== null && speechOffsetSec >= speechDur - 0.02) speechAbs = null;
+  }
+
+  let preservedEnv: ResolvedPreservedEnv | null = null;
+  const activePreserved = resolveActivePreservedNativeAudio(shot, Boolean(speechAbs));
+  if (activePreserved) {
+    const rawPna = resolveConfinedMediaPath(projectDir, activePreserved.mediaPath);
+    if (rawPna && existsSync(rawPna)) {
+      try {
+        const pnaInfo = await probeMedia(rawPna, ffprobePath, signal);
+        const trimInSec = Math.max(0, Number(activePreserved.trimInSec ?? 0) || 0);
+        const trimOutSec = Math.max(trimInSec, Number(activePreserved.trimOutSec ?? 0) || 0);
+        const sourceDurSec = Number(Math.max(0, trimOutSec - trimInSec).toFixed(3));
+        const offsetSec = Math.max(0, Number(activePreserved.offsetSec ?? 0) || 0);
+        const playbackRate = Number(Math.max(0.5, Math.min(2, Number(activePreserved.playbackRate ?? 1) || 1)).toFixed(2));
+        const gainDb = Number.isFinite(activePreserved.gainDb) ? Number(activePreserved.gainDb) : 0;
+        if (pnaInfo.streams?.some((s) => s.codec_type === "audio") && sourceDurSec > 0.02 && offsetSec < durNum - 0.01) {
+          preservedEnv = { absPath: rawPna, trimInSec, sourceDurSec, offsetSec, playbackRate, gainDb, mediaSha256: activePreserved.mediaSha256 };
+        }
+      } catch {
+        preservedEnv = null;
+      }
     }
   }
 
   const isVideo = isVideoMediaPath(visualAbs);
   const isSvg = !isVideo && isSvgPlaceholderPath(visualAbs);
-
   let videoInfo: ProbedMediaInfo | null = null;
   let hasClipAudio = false;
   if (isVideo) {
@@ -243,11 +332,11 @@ export async function renderShotSegment(params: {
   }
 
   // FIX-07: Resolve explicit / automatic 3-way audio contract (native_audio / silent_tts / env_plus_tts)
-  // When nativeAudioEnabled === false (e.g. after 「只换画面，保留原声」), strictly mute the video clip's raw embedded audio.
-  const effectiveHasClipAudio = hasClipAudio && (shot.nativeAudioEnabled ?? true);
+  // When nativeAudioEnabled === false, strictly mute the video clip's own audio while honoring shot.preservedNativeAudio.
+  const useClipEnv = hasClipAudio && (shot.nativeAudioEnabled ?? true);
   const audioContract = resolveShotAudioContract({
     explicitContract: explicitAudioContract,
-    hasClipAudio: effectiveHasClipAudio,
+    hasClipAudio: useClipEnv || Boolean(preservedEnv),
     hasSpeechTake: Boolean(speechAbs),
   });
 
@@ -269,6 +358,16 @@ export async function renderShotSegment(params: {
     speechSha256: speechAbs ? (speechTake?.mediaSha256 ?? speechTake?.id ?? null) : null,
     speechOffsetSec: speechAbs ? speechOffsetSec : 0,
     speechTrimEndSec: speechAbs ? speechTrimEndSec : null,
+    preservedNativeAudio: preservedEnv
+      ? {
+          mediaSha256: preservedEnv.mediaSha256,
+          trimInSec: preservedEnv.trimInSec,
+          trimOutSec: Number((preservedEnv.trimInSec + preservedEnv.sourceDurSec).toFixed(3)),
+          offsetSec: preservedEnv.offsetSec,
+          playbackRate: preservedEnv.playbackRate,
+          gainDb: preservedEnv.gainDb,
+        }
+      : null,
     audioContract,
     subtitleText: isSvg ? `${shot.title}:${take.versionNumber}` : "",
     subtitleStyle: "seg-v3",
@@ -283,68 +382,28 @@ export async function renderShotSegment(params: {
   const rateVideoFilter = buildPlaybackRateVideoFilter(win.playbackRate);
   const rateAudioFilter = buildPlaybackRateAudioFilter(win.playbackRate);
   let baseArgs: string[] = [];
-  let tailArgs: string[] = [];
 
   if (isVideo && videoInfo) {
     const rawClipDur = resolveEffectiveVideoDurationSec(videoInfo) ?? 0;
     const availSource = Math.max(0, Math.min(win.sourceDurationSec, Math.max(0, rawClipDur - win.trimInSec)));
     const activeDur = availSource > 0 ? availSource / win.playbackRate : 0;
     const padSec =
-      Math.max(
-        win.freezeTailSec,
-        Number.isFinite(activeDur) && activeDur > 0 && activeDur + 0.05 < durNum
-          ? durNum - activeDur + 0.5
-          : 0,
-      ) + (win.freezeTailSec > 0.05 ? 0.5 : 0);
-
+      Math.max(win.freezeTailSec, Number.isFinite(activeDur) && activeDur > 0 && activeDur + 0.05 < durNum ? durNum - activeDur + 0.5 : 0) +
+      (win.freezeTailSec > 0.05 ? 0.5 : 0);
     const normVf = buildNormalizedVideoFilter({ aspectRatio, fps: "30", reframe, padTailSec: padSec });
-    const selectedVideo = `trim=duration=${win.sourceDurationSec},setpts=PTS-STARTPTS`;
-    const speedNormVf = [selectedVideo, rateVideoFilter, normVf].filter(Boolean).join(",");
-    const vf = appendCinematicVideoFilters(speedNormVf, {
-      aspectRatio,
-      colorGradePreset,
-      impactFx: shot.impactFx,
-    });
+    const speedNormVf = [`trim=duration=${win.sourceDurationSec},setpts=PTS-STARTPTS`, rateVideoFilter, normVf].filter(Boolean).join(",");
+    const vf = appendCinematicVideoFilters(speedNormVf, { aspectRatio, colorGradePreset, impactFx: shot.impactFx });
 
     const inputArgs: string[] = [...BASE_FFMPEG];
     if (win.trimInSec > 0.01) inputArgs.push("-ss", String(win.trimInSec));
     // Bound only the selected video/native-audio input. The following independent speech input
     // retains its full speech-preserving duration; tpad/apad extend the selected content.
-    inputArgs.push("-t", String(win.sourceDurationSec));
-    inputArgs.push("-i", visualAbs);
-
+    inputArgs.push("-t", String(win.sourceDurationSec), "-i", visualAbs);
     const clipTempoPrefix = `atrim=duration=${win.sourceDurationSec},asetpts=PTS-STARTPTS,${rateAudioFilter ? `${rateAudioFilter},` : ""}`;
-    if (audioContract === "env_plus_tts" && hasClipAudio && speechAbs) {
-      pushSpeechInputArgs(inputArgs, speechAbs, speechOffsetSec, speechTrimEndSec);
-      baseArgs = [
-        ...inputArgs,
-        "-filter_complex",
-        `[0:a:0]${clipTempoPrefix}apad=whole_dur=${durNum},volume=-10dB[env];[1:a:0]apad=whole_dur=${durNum},volume=1.0[vox];[env][vox]amix=inputs=2:duration=longest:dropout_transition=0.2:normalize=0[aout]`,
-        "-map", "0:v:0", "-map", "[aout]", "-vf", vf, "-t", dur,
-      ];
-      tailArgs = [...AUDIO_ENC, segName];
-    } else {
-      let audioSourceSpec = "1:a:0";
-      let useNativeAudio = false;
-      if (audioContract !== "native_audio" && speechAbs) {
-        pushSpeechInputArgs(inputArgs, speechAbs, speechOffsetSec, speechTrimEndSec);
-        audioSourceSpec = "1:a:0";
-      } else if (audioContract === "native_audio" && hasClipAudio) {
-        audioSourceSpec = "0:a:0";
-        useNativeAudio = true;
-      } else {
-        inputArgs.push("-f", "lavfi", "-t", dur, "-i", "anullsrc=r=48000:cl=stereo");
-        audioSourceSpec = "1:a:0";
-      }
-      const fadeOutStart = Math.max(0, Number((durNum - 0.015).toFixed(3)));
-      const antiClickAf = `${useNativeAudio ? clipTempoPrefix : ""}apad=whole_dur=${durNum},afade=t=in:st=0:d=0.015,afade=t=out:st=${fadeOutStart}:d=0.015`;
-      baseArgs = [
-        ...inputArgs,
-        "-map", "0:v:0", "-map", audioSourceSpec,
-        "-vf", vf, "-af", antiClickAf, "-t", dur,
-      ];
-      tailArgs = [...AUDIO_ENC, segName];
-    }
+    baseArgs = appendSegmentAudioArgs({
+      inputArgs, vf, dur, durNum, audioContract, useClipEnv, clipTempoPrefix,
+      preservedEnv, speechAbs, speechOffsetSec, speechTrimEndSec, antiClickFade: true,
+    });
   } else if (isSvg) {
     const { bgHex, label } = extractSvgCardMeta(visualAbs, shot, take);
     const cardAss = `card_${String(index).padStart(3, "0")}.ass`;
@@ -353,41 +412,27 @@ export async function renderShotSegment(params: {
       buildAssHeader(aspectRatio, "white", fontInfo.fontFamily) +
       `Dialogue: 0,0:00:00.00,0:59:59.00,Default,,0,0,0,,{\\an5\\pos(${Math.round(w / 2)},${Math.round(h / 2)})\\fs${aspectRatio === "9:16" ? 56 : 64}}${escapeAssText(label)}\n`;
     await writeFile(path.join(dir, cardAss), assContent, "utf8");
-    const svgVf = appendCinematicVideoFilters(buildAssFilterArg(cardAss), {
-      aspectRatio,
-      colorGradePreset,
-      impactFx: shot.impactFx,
-    });
+    const svgVf = appendCinematicVideoFilters(buildAssFilterArg(cardAss), { aspectRatio, colorGradePreset, impactFx: shot.impactFx });
     const inputArgs: string[] = [...BASE_FFMPEG, "-f", "lavfi", "-t", dur, "-i", `color=c=${bgHex}:s=${w}x${h}:r=30`];
-    if (speechAbs) pushSpeechInputArgs(inputArgs, speechAbs, speechOffsetSec, speechTrimEndSec);
-    else inputArgs.push("-f", "lavfi", "-t", dur, "-i", "anullsrc=r=48000:cl=stereo");
-    baseArgs = [...inputArgs, "-map", "0:v:0", "-map", "1:a:0", "-vf", svgVf, "-af", `apad=whole_dur=${durNum}`, "-t", dur];
-    tailArgs = [...AUDIO_ENC, segName];
+    baseArgs = appendSegmentAudioArgs({
+      inputArgs, vf: svgVf, dur, durNum, audioContract, useClipEnv: false, clipTempoPrefix: "",
+      preservedEnv, speechAbs, speechOffsetSec, speechTrimEndSec, antiClickFade: false,
+    });
   } else {
     const hasCustomReframe =
-      Boolean(reframe) &&
-      ((reframe?.zoom ?? 1) > 1.001 ||
-        Math.abs(reframe?.panX ?? 0) > 0.001 ||
-        Math.abs(reframe?.panY ?? 0) > 0.001);
-    const baseMotion = hasCustomReframe
-      ? buildNormalizedVideoFilter({ aspectRatio, fps: "30", reframe })
-      : buildRasterMotionFilter(aspectRatio, shot.cameraMove, durNum, 30);
-    const motionFilter = appendCinematicVideoFilters(baseMotion, {
-      aspectRatio,
-      colorGradePreset,
-      impactFx: shot.impactFx,
-    });
+      Boolean(reframe) && ((reframe?.zoom ?? 1) > 1.001 || Math.abs(reframe?.panX ?? 0) > 0.001 || Math.abs(reframe?.panY ?? 0) > 0.001);
+    const baseMotion = hasCustomReframe ? buildNormalizedVideoFilter({ aspectRatio, fps: "30", reframe }) : buildRasterMotionFilter(aspectRatio, shot.cameraMove, durNum, 30);
+    const motionFilter = appendCinematicVideoFilters(baseMotion, { aspectRatio, colorGradePreset, impactFx: shot.impactFx });
     const inputArgs: string[] = [...BASE_FFMPEG, "-framerate", "30", "-loop", "1", "-t", dur, "-i", visualAbs];
-    if (speechAbs) pushSpeechInputArgs(inputArgs, speechAbs, speechOffsetSec, speechTrimEndSec);
-    else inputArgs.push("-f", "lavfi", "-t", dur, "-i", "anullsrc=r=48000:cl=stereo");
-    baseArgs = [...inputArgs, "-map", "0:v:0", "-map", "1:a:0", "-vf", motionFilter, "-af", `apad=whole_dur=${durNum}`, "-t", dur];
-    tailArgs = [...AUDIO_ENC, segName];
+    baseArgs = appendSegmentAudioArgs({
+      inputArgs, vf: motionFilter, dur, durNum, audioContract, useClipEnv: false, clipTempoPrefix: "",
+      preservedEnv, speechAbs, speechOffsetSec, speechTrimEndSec, antiClickFade: false,
+    });
   }
 
+  const tailArgs = [...AUDIO_ENC, segName];
   await runWithVideoEncoderFallback({
-    ffmpegPath,
-    encoderId,
-    cwd: dir,
+    ffmpegPath, encoderId, cwd: dir,
     run: (bin, runArgs, opts) => runMediaBinary(bin, runArgs, { ...opts, signal }),
     buildArgs: (videoEncArgs) => [...baseArgs, ...videoEncArgs, ...tailArgs],
   });

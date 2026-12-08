@@ -351,6 +351,19 @@ export const V2_MIGRATIONS: ReadonlyArray<{
       }
     },
   },
+  {
+    version: "v2.8.2_014_shot_preserved_native_audio",
+    description:
+      "Add nullable preserved_native_audio_json column on shots so preserved native/ambient video audio lives independently from standalone speech takes",
+    apply: (db) => {
+      const shotCols = new Set(
+        db.all<{ name: string }>(`PRAGMA table_info(shots)`).map((c) => c.name),
+      );
+      if (!shotCols.has("preserved_native_audio_json")) {
+        db.exec(`ALTER TABLE shots ADD COLUMN preserved_native_audio_json TEXT`);
+      }
+    },
+  },
 ];
 
 export type MigrationRunReport = {

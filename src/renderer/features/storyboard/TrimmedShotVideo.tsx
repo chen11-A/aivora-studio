@@ -13,12 +13,14 @@ export function TrimmedShotVideo({
   takeId,
   src,
   speechSrc,
+  preservedAudioSrc,
   videoRef,
 }: {
   shot: Shot;
   takeId?: string;
   src: string;
   speechSrc?: string | null;
+  preservedAudioSrc?: string | null;
   videoRef: RefObject<HTMLVideoElement | null>;
 }) {
   const [rawMode, setRawMode] = useState(false);
@@ -59,14 +61,49 @@ export function TrimmedShotVideo({
     const vid = videoRef.current;
     if (!vid || !muteClipNativeAudio || !speechSrc) return;
     const audio = new Audio(speechSrc);
+    const spOffset = Math.max(0, Number(shot.speechOffsetSec ?? 0) || 0);
+    const spEnd = shot.speechTrimEndSec !== null && shot.speechTrimEndSec !== undefined ? Math.max(0, Number(shot.speechTrimEndSec)) : null;
     const syncPlay = () => {
       const rel = Math.max(0, vid.currentTime - win.trimInSec);
-      audio.currentTime = rel;
+      const target = spOffset + rel;
+      if (spEnd !== null && target >= spEnd - 0.01) {
+        audio.pause();
+        return;
+      }
+      audio.currentTime = target;
       void audio.play().catch(() => undefined);
     };
-    const syncPause = () => {
-      audio.pause();
+    const onAudioTime = () => {
+      if (spEnd !== null && audio.currentTime >= spEnd - 0.02) audio.pause();
     };
+    const syncPause = () => audio.pause();
+    vid.addEventListener("play", syncPlay);
+    vid.addEventListener("pause", syncPause);
+    vid.addEventListener("ended", syncPause);
+    audio.addEventListener("timeupdate", onAudioTime);
+    return () => {
+      audio.pause();
+      vid.removeEventListener("play", syncPlay);
+      vid.removeEventListener("pause", syncPause);
+      vid.removeEventListener("ended", syncPause);
+      audio.removeEventListener("timeupdate", onAudioTime);
+    };
+  }, [videoRef, muteClipNativeAudio, speechSrc, win.trimInSec, shot.speechOffsetSec, shot.speechTrimEndSec]);
+
+  useEffect(() => {
+    const vid = videoRef.current;
+    const pna = shot.preservedNativeAudio;
+    if (!vid || !muteClipNativeAudio || !preservedAudioSrc || !pna) return;
+    const audio = new Audio(preservedAudioSrc);
+    const pnaRate = Math.max(0.5, Math.min(2, pna.playbackRate || 1));
+    audio.playbackRate = pnaRate;
+    audio.volume = Math.max(0, Math.min(1, Math.pow(10, ((speechSrc ? -10 : 0) + (pna.gainDb ?? 0)) / 20)));
+    const syncPlay = () => {
+      const rel = Math.max(0, vid.currentTime - win.trimInSec);
+      audio.currentTime = Math.min(pna.trimOutSec, pna.trimInSec + Math.max(0, rel - pna.offsetSec) * pnaRate);
+      void audio.play().catch(() => undefined);
+    };
+    const syncPause = () => audio.pause();
     vid.addEventListener("play", syncPlay);
     vid.addEventListener("pause", syncPause);
     vid.addEventListener("ended", syncPause);
@@ -76,8 +113,9 @@ export function TrimmedShotVideo({
       vid.removeEventListener("pause", syncPause);
       vid.removeEventListener("ended", syncPause);
     };
-  }, [videoRef, muteClipNativeAudio, speechSrc, win.trimInSec]);
+  }, [videoRef, muteClipNativeAudio, preservedAudioSrc, shot.preservedNativeAudio, speechSrc, win.trimInSec]);
 
+  const hasPreservedPlayback = Boolean(speechSrc || preservedAudioSrc);
   return (
     <div className="relative w-full h-full">
       <video
@@ -90,9 +128,9 @@ export function TrimmedShotVideo({
         className="w-full h-full object-contain bg-black aivora-frame-fade"
       />
       <div className="absolute top-2 right-2 flex items-center gap-1.5 z-10">
-        {muteClipNativeAudio && speechSrc && (
+        {muteClipNativeAudio && hasPreservedPlayback && (
           <span className="px-1.5 py-1 rounded-md bg-[var(--bg-overlay-chip)] text-[10px] text-[#34d399]">
-            已静音画面·播保留原声
+            {preservedAudioSrc && speechSrc ? "已静音画面·播环境声+配音" : "已静音画面·播保留原声"}
           </span>
         )}
         <button

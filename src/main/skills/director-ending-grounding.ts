@@ -134,23 +134,35 @@ export function buildScriptFinalBeat(
   };
 }
 
-export function evaluateVisualEndingCovered(params: {
+const ACTION_NEGATION_RE =
+  /(?:没有|并未|未曾|尚未|未能|没能|没来得及|不再|绝不|无法|并非|不是|没(?:驶|离|开|走|去|动|消失|隐没|远去)|未(?:驶|离|开|走|动|消失|隐没|远去)|不(?:驶|离|开|走|动))/;
+const SCRIPT_DEPARTURE_RE =
+  /(?:驶入|驶进|驶离|驶向|驶出|驶过|开进|开向|开离|开出|离开|离岸|开走|划向|划离|航向|远去|消失|隐没|没入|渐远|渐行渐远|越行越远|淡出|消逝|漂远|划走)/;
+const OPPOSITE_STILL_RE =
+  /(?:停在|停靠|留在|滞留|停泊|返航|折返|退回|倒回|原地不动|依然停|仍停|还在码头|没有离岸|未离岸)/;
+
+function splitVisualClauses(text: string): string[] {
+  return text.split(/[，,。！？!?；;\n]+/).map((c) => c.trim()).filter(Boolean);
+}
+
+function matchesAffirmativeEndingText(params: {
+  affirmativeText: string;
   finalBeat: ScriptFinalBeat;
-  tailShots: ReadonlyArray<DirectorProposedShot>;
+  norm: string;
+  scriptIsDeparture: boolean;
+  tailCoversLastSpan: boolean;
   normalizeText: (text: string) => string;
 }): boolean {
-  const { finalBeat, tailShots, normalizeText } = params;
-  const tailVisualCorpus = normalizeText(
-    tailShots.map((s) => `${s.title} ${s.visualPrompt}`).join(" "),
-  );
-  const norm = normalizeText(finalBeat.visualPhrase);
+  const { affirmativeText, finalBeat, norm, scriptIsDeparture, tailCoversLastSpan, normalizeText } = params;
+  if (scriptIsDeparture && !SCRIPT_DEPARTURE_RE.test(affirmativeText)) return false;
+  const corpusNorm = normalizeText(affirmativeText);
+  if (!corpusNorm) return false;
   const tailSlice = norm.slice(-Math.min(6, norm.length));
   const headSlice = norm.slice(0, Math.min(6, norm.length));
   if (
-    !norm ||
-    tailVisualCorpus.includes(norm) ||
-    (tailSlice.length >= 3 && tailVisualCorpus.includes(tailSlice)) ||
-    (headSlice.length >= 4 && tailVisualCorpus.includes(headSlice))
+    corpusNorm.includes(norm) ||
+    (tailSlice.length >= 3 && corpusNorm.includes(tailSlice)) ||
+    (headSlice.length >= 4 && corpusNorm.includes(headSlice))
   ) {
     return true;
   }
@@ -158,9 +170,30 @@ export function evaluateVisualEndingCovered(params: {
   const paraBigrams = extractContentBigrams(
     normalizeText(finalBeat.lastDialogue ? finalBeat.visualPhrase : finalBeat.lastParagraphText || finalBeat.visualPhrase),
   );
-  const phraseHits = countNonOverlappingBigramHits(phraseBigrams, tailVisualCorpus);
-  const paraHits = countNonOverlappingBigramHits(paraBigrams, tailVisualCorpus);
+  const phraseHits = countNonOverlappingBigramHits(phraseBigrams, corpusNorm);
+  const paraHits = countNonOverlappingBigramHits(paraBigrams, corpusNorm);
   const requiredHits = phraseBigrams.length <= 2 ? Math.max(1, phraseBigrams.length) : 2;
+  return (
+    phraseHits >= requiredHits ||
+    paraHits >= Math.max(2, requiredHits) ||
+    (!finalBeat.lastDialogue && tailCoversLastSpan && (phraseHits >= 1 || paraHits >= 1))
+  );
+}
+
+export function evaluateVisualEndingCovered(params: {
+  finalBeat: ScriptFinalBeat;
+  tailShots: ReadonlyArray<DirectorProposedShot>;
+  normalizeText: (text: string) => string;
+}): boolean {
+  const { finalBeat, tailShots, normalizeText } = params;
+  const norm = normalizeText(finalBeat.visualPhrase);
+  if (!norm) return true;
+
+  const scriptHasNegation = ACTION_NEGATION_RE.test(finalBeat.visualPhrase);
+  const scriptIsDeparture = !scriptHasNegation && SCRIPT_DEPARTURE_RE.test(finalBeat.visualPhrase);
+  const keepClause = (clause: string) =>
+    scriptHasNegation || (!ACTION_NEGATION_RE.test(clause) && !(scriptIsDeparture && OPPOSITE_STILL_RE.test(clause)));
+
   const tailCoversLastSpan =
     finalBeat.lastStoryParagraphIndex >= 0 &&
     tailShots.some(
@@ -169,9 +202,34 @@ export function evaluateVisualEndingCovered(params: {
         s.sourceSpan !== undefined &&
         s.sourceSpan.paragraphEnd >= finalBeat.lastStoryParagraphIndex,
     );
-  return (
-    phraseHits >= requiredHits ||
-    paraHits >= Math.max(2, requiredHits) ||
-    (!finalBeat.lastDialogue && tailCoversLastSpan && (phraseHits >= 1 || paraHits >= 1))
-  );
+
+  // Title/dialogue are NEVER visual action evidence; evaluate shot.visualPrompt clauses only.
+  const lastShot = tailShots.at(-1);
+  if (lastShot && !scriptHasNegation) {
+    const lastClauses = splitVisualClauses(lastShot.visualPrompt);
+    const hasNegatedOrOpposite = lastClauses.some((c) => !keepClause(c));
+    if (hasNegatedOrOpposite) {
+      const lastAffirmative = lastClauses.filter(keepClause).join(" ");
+      return matchesAffirmativeEndingText({
+        affirmativeText: lastAffirmative,
+        finalBeat,
+        norm,
+        scriptIsDeparture,
+        tailCoversLastSpan,
+        normalizeText,
+      });
+    }
+  }
+
+  const affirmativeCorpus = tailShots
+    .flatMap((s) => splitVisualClauses(s.visualPrompt).filter(keepClause))
+    .join(" ");
+  return matchesAffirmativeEndingText({
+    affirmativeText: affirmativeCorpus,
+    finalBeat,
+    norm,
+    scriptIsDeparture,
+    tailCoversLastSpan,
+    normalizeText,
+  });
 }

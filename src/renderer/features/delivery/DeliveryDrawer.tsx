@@ -65,7 +65,7 @@ export function buildDeliveryEpisodeCards(
         }
         if (sh.dialogue.trim() && sp.status.state === "stale") {
           issues.push({ ...base, id: `${epId}-${sh.id}-stalespeech`, severity: "error", label: `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜${sp.status.label}` });
-        } else if (sh.dialogue.trim() && !sp.take) {
+        } else if (sh.dialogue.trim() && sp.status.state !== "ready") {
           issues.push({ ...base, id: `${epId}-${sh.id}-nospeech`, severity: "warn", label: `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜缺配音` });
         }
       });

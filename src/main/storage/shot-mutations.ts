@@ -220,67 +220,36 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
   const nextNativeAudio =
     input.nativeAudioEnabled !== undefined
       ? (input.nativeAudioEnabled ? 1 : 0)
-      : row.native_audio_enabled === undefined
-        ? 1
-        : Number(row.native_audio_enabled);
+      : row.native_audio_enabled === undefined ? 1 : Number(row.native_audio_enabled);
+  const nextPreservedNativeAudioJson =
+    input.preservedNativeAudio !== undefined
+      ? input.preservedNativeAudio
+        ? JSON.stringify({ ...input.preservedNativeAudio, mediaPath: sanitizeAssetRel(input.preservedNativeAudio.mediaPath)! })
+        : null
+      : input.nativeAudioEnabled === true ? null : ((row.preserved_native_audio_json as string | null) ?? null);
   const rawSeam = input.seamTransitionType ?? String(row.seam_transition_type ?? "cut");
-  const nextSeamType =
-    rawSeam === "tail_match" || rawSeam === "dissolve" || rawSeam === "dip_to_black"
-      ? rawSeam
-      : "cut";
-  const rawSeamSec =
-    input.seamTransitionSec !== undefined ? input.seamTransitionSec : Number(row.seam_transition_sec ?? 0.4);
+  const nextSeamType = rawSeam === "tail_match" || rawSeam === "dissolve" || rawSeam === "dip_to_black" ? rawSeam : "cut";
+  const rawSeamSec = input.seamTransitionSec !== undefined ? input.seamTransitionSec : Number(row.seam_transition_sec ?? 0.4);
   const nextSeamSec = Number(Math.max(0.3, Math.min(0.8, Number.isFinite(rawSeamSec) ? rawSeamSec : 0.4)).toFixed(2));
-  const rawJcut =
-    input.audioJcutSec !== undefined ? input.audioJcutSec : Number(row.audio_jcut_sec ?? 0);
+  const rawJcut = input.audioJcutSec !== undefined ? input.audioJcutSec : Number(row.audio_jcut_sec ?? 0);
   const nextAudioJcut = Number(Math.max(-0.8, Math.min(0.8, Number.isFinite(rawJcut) ? rawJcut : 0)).toFixed(2));
   const rawSfx = input.seamSfxType ?? String(row.seam_sfx_type ?? "none");
-  const nextSeamSfxType =
-    rawSfx === "whoosh" || rawSfx === "hit" || rawSfx === "riser" || rawSfx === "chime"
-      ? rawSfx
-      : "none";
-  const rawSfxVol =
-    input.seamSfxVolumeDb !== undefined
-      ? input.seamSfxVolumeDb
-      : Number(row.seam_sfx_volume_db ?? -10);
+  const nextSeamSfxType = rawSfx === "whoosh" || rawSfx === "hit" || rawSfx === "riser" || rawSfx === "chime" ? rawSfx : "none";
+  const rawSfxVol = input.seamSfxVolumeDb !== undefined ? input.seamSfxVolumeDb : Number(row.seam_sfx_volume_db ?? -10);
   const nextSeamSfxVol = Number(Math.max(-30, Math.min(0, Number.isFinite(rawSfxVol) ? rawSfxVol : -10)).toFixed(1));
-  const nextPerfSheetJson =
-    input.performanceSheet !== undefined
-      ? input.performanceSheet
-        ? JSON.stringify(input.performanceSheet)
-        : null
-      : ((row.performance_sheet_json as string | null) ?? null);
-  const nextActionSfxJson =
-    input.actionSfxCues !== undefined
-      ? JSON.stringify(input.actionSfxCues)
-      : String(row.action_sfx_json ?? "[]");
-  const nextOverlayCardJson =
-    input.overlayCard !== undefined
-      ? input.overlayCard
-        ? JSON.stringify(input.overlayCard)
-        : null
-      : ((row.overlay_card_json as string | null) ?? null);
+  const nextPerfSheetJson = input.performanceSheet !== undefined ? (input.performanceSheet ? JSON.stringify(input.performanceSheet) : null) : ((row.performance_sheet_json as string | null) ?? null);
+  const nextActionSfxJson = input.actionSfxCues !== undefined ? JSON.stringify(input.actionSfxCues) : String(row.action_sfx_json ?? "[]");
+  const nextOverlayCardJson = input.overlayCard !== undefined ? (input.overlayCard ? JSON.stringify(input.overlayCard) : null) : ((row.overlay_card_json as string | null) ?? null);
   const rawRate = input.playbackRate !== undefined ? input.playbackRate : Number(row.playback_rate ?? 1);
-  const nextPlaybackRate = Number(
-    Math.max(0.5, Math.min(2, Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1)).toFixed(2),
-  );
+  const nextPlaybackRate = Number(Math.max(0.5, Math.min(2, Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1)).toFixed(2));
   const rawFreeze = input.freezeTailSec !== undefined ? input.freezeTailSec : Number(row.freeze_tail_sec ?? 0);
-  const nextFreezeTailSec = Number(
-    Math.max(0, Math.min(3, Number.isFinite(rawFreeze) ? rawFreeze : 0)).toFixed(2),
-  );
+  const nextFreezeTailSec = Number(Math.max(0, Math.min(3, Number.isFinite(rawFreeze) ? rawFreeze : 0)).toFixed(2));
   const rawImpact = input.impactFx ?? String(row.impact_fx ?? "none");
-  const nextImpactFx =
-    rawImpact === "shake_light" || rawImpact === "shake_heavy" || rawImpact === "impact_flash"
-      ? rawImpact
-      : "none";
+  const nextImpactFx = rawImpact === "shake_light" || rawImpact === "shake_heavy" || rawImpact === "impact_flash" ? rawImpact : "none";
   const rawGrade = input.colorGradePreset ?? String(row.color_grade_preset ?? "inherit");
   const nextColorGrade =
-    rawGrade === "none" ||
-    rawGrade === "noir_suspense" ||
-    rawGrade === "warm_ancient" ||
-    rawGrade === "cyber_neon" ||
-    rawGrade === "vintage_film" ||
-    rawGrade === "bw_flashback"
+    rawGrade === "none" || rawGrade === "noir_suspense" || rawGrade === "warm_ancient" ||
+    rawGrade === "cyber_neon" || rawGrade === "vintage_film" || rawGrade === "bw_flashback"
       ? rawGrade
       : "inherit";
   const nextReframeJson =
@@ -385,7 +354,7 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
        trim_in_sec = ?, trim_out_sec = ?, speech_offset_sec = ?, speech_trim_end_sec = ?, visual_prompt = ?,
        negative_prompt = ?, dialogue = ?, speaker = ?, speaker_asset_id = ?, speaker_status = ?,
        subtitle = ?, dialogue_cues_json = ?, subtitle_alignment_status = ?, source_span_json = ?, key_beat = ?, key_beat_reason = ?, video_plan_mode = ?,
-       video_gen_mode = ?, end_frame_media_path = ?, reference_video_path = ?, native_audio_enabled = ?,
+       video_gen_mode = ?, end_frame_media_path = ?, reference_video_path = ?, native_audio_enabled = ?, preserved_native_audio_json = ?,
        seam_transition_type = ?, seam_transition_sec = ?, audio_jcut_sec = ?,
        seam_sfx_type = ?, seam_sfx_volume_db = ?, action_sfx_json = ?, overlay_card_json = ?,
        playback_rate = ?, freeze_tail_sec = ?, impact_fx = ?, color_grade_preset = ?, reframe_json = ?,
@@ -399,7 +368,7 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
       nextDialogue, nextSpeaker, nextSpeakerAssetId, nextSpeakerStatus,
       nextSubtitle, nextDialogueCuesJson, nextSubtitleAlignStatus, nextSourceSpanJson,
       nextKeyBeat, nextKeyBeatReason, nextVideoPlanMode, nextVideoGenMode,
-      nextEndFramePath, nextRefVideoPath, nextNativeAudio,
+      nextEndFramePath, nextRefVideoPath, nextNativeAudio, nextPreservedNativeAudioJson,
       nextSeamType, nextSeamSec, nextAudioJcut, nextSeamSfxType, nextSeamSfxVol,
       finalActionSfxJson, finalOverlayCardJson, nextPlaybackRate, nextFreezeTailSec,
       nextImpactFx, nextColorGrade, nextReframeJson, nextPerfSheetJson,

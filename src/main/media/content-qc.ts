@@ -148,7 +148,7 @@ export function runEpisodeContentAndSubtitleQc(input: {
         message: `${effectiveSpeech.status.label}（正式出片不可播旧对白配音）`,
         suggestion: "在分镜页按当前对白重新配音（旧配音版本仍保留在候选列表供找回）",
       });
-    } else if (shot.dialogue.trim() && !speech) {
+    } else if (shot.dialogue.trim() && effectiveSpeech.status.state !== "ready") {
       issues.push({
         id: `cqc_nospeech_${shot.id}`,
         severity: "warn",

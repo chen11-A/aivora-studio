@@ -1,38 +1,29 @@
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import { existsSync } from "node:fs";
 import {
-  buildPreservedOriginalAudioSnapshot,
   isVideoMediaPath,
   parsePreservedOriginalAudioSnapshot,
-  parseSpeechSnapshot,
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
   resolveSelectedSpeechTake,
   resolveShotTrimWindow,
 } from "../../shared/media-selection";
-import type { Shot, Take } from "../../shared/types/domain";
-import { stageContentAddressedAsset } from "../storage/cas-file";
+import type { PreservedNativeAudio, Shot, Take } from "../../shared/types/domain";
+import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { ProjectStore } from "../storage/project-store";
-import { buildPlaybackRateAudioFilter } from "./cinematic-fx";
 import { probeMedia } from "./export-segment";
-import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
-import { AUDIO_ENC, BASE_FFMPEG } from "./ffmpeg-presets";
+import { probeFfmpegStatus } from "./ffmpeg-locator";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { probeFileDurationSec } from "./motion-filters";
-import { resolveEffectiveAudioDurationSec } from "./stream-duration";
-
-const AUDIO_EXTS = new Set([".m4a", ".aac", ".wav", ".mp3"]);
 
 export type PreserveOriginalAudioOutcome = {
   preserved: boolean;
-  mode: "kept_speech_take" | "extracted_from_video" | "muted_without_source";
+  mode: "kept_preserved_audio" | "kept_speech_take" | "extracted_from_video" | "muted_without_source";
   speechTakeId: string | null;
+  preservedNativeAudio: PreservedNativeAudio | null;
   note: string;
 };
 
-/** Restores native audio (and any underlying standalone speech take) when unchecking 「只换画面，保留原声」. */
+/** Restores native audio (and any legacy `[orig-video-audio]` link) when unchecking 「只换画面，保留原声」. */
 export function restoreShotNativeAudioOnVideoSwap(params: {
   projects: ProjectStore;
   projectId: string;
@@ -43,7 +34,7 @@ export function restoreShotNativeAudioOnVideoSwap(params: {
   if (!shot) return;
   const selectedSpeech = resolveSelectedSpeechTake(shot, ws.takes);
   const parsed = parsePreservedOriginalAudioSnapshot(selectedSpeech?.promptSnapshot);
-  if (shot.nativeAudioEnabled === false || parsed.isPreservedOriginal) {
+  if (shot.nativeAudioEnabled === false || shot.preservedNativeAudio || parsed.isPreservedOriginal) {
     const restoredSpeechId =
       parsed.isPreservedOriginal &&
       parsed.sourceSpeechTakeId &&
@@ -54,17 +45,55 @@ export function restoreShotNativeAudioOnVideoSwap(params: {
       projectId: params.projectId,
       shotId: shot.id,
       nativeAudioEnabled: true,
+      preservedNativeAudio: null,
       ...(parsed.isPreservedOriginal ? { selectedSpeechTakeId: restoredSpeechId } : {}),
     });
   }
 }
 
 /**
+ * Builds an independent `PreservedNativeAudio` descriptor pointing directly to the immutable CAS
+ * source video's `[trimInSec, trimOutSec]` audio track (zero AAC re-encode priming drift).
+ * Strictly returns `null` if native audio was already disabled on `shot`.
+ */
+export async function buildPreservedNativeAudioFromTake(params: {
+  projectDir: string;
+  shot: Shot;
+  take: Take;
+  hasActiveSpeechTake: boolean;
+}): Promise<PreservedNativeAudio | null> {
+  const { projectDir, shot, take, hasActiveSpeechTake } = params;
+  if (shot.nativeAudioEnabled === false || !isVideoMediaPath(take.mediaPath)) return null;
+  const source = resolveConfinedMediaPath(projectDir, take.mediaPath);
+  if (!source || !existsSync(source)) throw new Error("旧镜头视频不存在，无法保留原声");
+  const ff = await probeFfmpegStatus();
+  if (!ff.available || !ff.ffprobePath) throw new Error("未找到可用 FFprobe，无法保留旧镜头原声");
+  const info = await probeMedia(source, ff.ffprobePath);
+  if (!info.streams?.some((s) => s.codec_type === "audio")) return null;
+
+  const win = resolveShotTrimWindow(shot);
+  const mediaSha256 = take.mediaSha256?.trim() || sha256FileSyncChunked(source);
+  const capturedDialogue = !hasActiveSpeechTake && shot.dialogue.trim() ? shot.dialogue.trim() : "";
+
+  return {
+    mediaPath: take.mediaPath,
+    mediaSha256,
+    sourceTakeId: take.id,
+    sourceVersionNumber: take.versionNumber,
+    trimInSec: win.trimInSec,
+    trimOutSec: win.trimOutSec,
+    offsetSec: 0,
+    playbackRate: win.playbackRate,
+    gainDb: 0,
+    capturedDialogue,
+  };
+}
+
+/**
  * Implements 1-click 「只换画面，保留原声」 before switching a shot's selected video take:
- * - If the previous video has enabled native audio AND an active speech take exists (`env_plus_tts`),
- *   bounces both (`[0:a:0] -10dB` + `[1:a:0] 1.0`) into one composite `speech` take and mutes the new video.
- * - If only the previous video has native audio, extracts its adopted `[trimInSec, trimOutSec]` audio track.
- * - Otherwise keeps the existing active speech take (or mutes silently if neither source exists).
+ * - Preserves the previous video's adopted audio layer into `shot.preservedNativeAudio` without
+ *   touching or baking `selectedSpeechTakeId` / `speechOffsetSec` / `speechTrimEndSec`.
+ * - Never re-enables native audio if it was already muted (`nativeAudioEnabled === false`).
  */
 export async function preserveShotOriginalAudioBeforeVideoSwap(params: {
   projects: ProjectStore;
@@ -87,152 +116,84 @@ export async function preserveShotOriginalAudioBeforeVideoSwap(params: {
   }
 
   const effectiveSpeech = resolveEffectiveSpeechTake(shot, ws.takes, ws.assets);
-  const prevVideoTake = resolveActiveVisualTake(shot, ws.takes);
-  const canExtractFromPrev = Boolean(
-    prevVideoTake &&
-      isVideoMediaPath(prevVideoTake.mediaPath) &&
-      !(params.incomingVideoTakeId && prevVideoTake.id === params.incomingVideoTakeId) &&
-      shot.nativeAudioEnabled !== false,
-  );
-  const saved = canExtractFromPrev
-    ? await stageAdoptedNativeAudio(ws.dirPath, shot, prevVideoTake!, effectiveSpeech.take)
-    : null;
 
-  if (!saved) {
-    params.projects.updateShot({ projectId: params.projectId, shotId: shot.id, nativeAudioEnabled: false });
+  if (shot.nativeAudioEnabled === false) {
+    if (shot.preservedNativeAudio) {
+      return {
+        preserved: true,
+        mode: "kept_preserved_audio",
+        speechTakeId: effectiveSpeech.take?.id ?? null,
+        preservedNativeAudio: shot.preservedNativeAudio,
+        note: "已沿用保留的旧原声/环境声并静音新画面",
+      };
+    }
     if (effectiveSpeech.take) {
       return {
         preserved: true,
         mode: "kept_speech_take",
         speechTakeId: effectiveSpeech.take.id,
-        note: "已保留当前原声/配音并静音新画面底噪",
+        preservedNativeAudio: null,
+        note: "已保留当前独立配音并维持原声静音",
       };
     }
     return {
       preserved: false,
       mode: "muted_without_source",
       speechTakeId: null,
-      note: canExtractFromPrev ? "旧镜头没有启用的原声，已静音新画面原声" : "原镜头暂无可剥离的旧视频音轨，已静音新画面原声",
+      preservedNativeAudio: null,
+      note: "旧镜头原声已静音，已维持静音",
     };
   }
 
-  const { staged, durationSec: dur, mixedWithSpeech } = saved;
-  const now = new Date().toISOString();
-  const promptSnapshot = buildPreservedOriginalAudioSnapshot(
-    shot.dialogue,
-    mixedWithSpeech && effectiveSpeech.take
-      ? { sourceSpeechTakeId: effectiveSpeech.take.id, sourceVoiceId: parseSpeechSnapshot(effectiveSpeech.take.promptSnapshot).voiceId }
-      : undefined,
+  const prevVideoTake = resolveActiveVisualTake(shot, ws.takes);
+  const canExtractFromPrev = Boolean(
+    prevVideoTake &&
+      isVideoMediaPath(prevVideoTake.mediaPath) &&
+      !(params.incomingVideoTakeId && prevVideoTake.id === params.incomingVideoTakeId),
   );
-  const providerInfo = mixedWithSpeech
-    ? `原画环境声+配音 (v${prevVideoTake!.versionNumber})`
-    : `原画面保留原声 (v${prevVideoTake!.versionNumber})`;
-  let takeId = "";
+  const pna = canExtractFromPrev
+    ? await buildPreservedNativeAudioFromTake({
+        projectDir: ws.dirPath,
+        shot,
+        take: prevVideoTake!,
+        hasActiveSpeechTake: Boolean(effectiveSpeech.take),
+      })
+    : null;
 
-  params.projects.withProjectDb(params.projectId, (db) => {
-    db.transaction(() => {
-      const existing = db.get<{ id: string }>(
-        `SELECT id FROM takes WHERE shot_id = ? AND kind = 'speech' AND media_sha256 = ? LIMIT 1`,
-        shot.id,
-        staged.mediaSha256,
-      );
-      if (existing) {
-        takeId = existing.id;
-        db.run(`UPDATE takes SET is_selected = 0 WHERE shot_id = ? AND kind = 'speech'`, shot.id);
-        db.run(`UPDATE takes SET is_selected = 1, prompt_snapshot = ?, provider_info = ? WHERE id = ?`, promptSnapshot, providerInfo, takeId);
-      } else {
-        takeId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-        const maxVer =
-          db.get<{ v: number | null }>(`SELECT MAX(version_number) AS v FROM takes WHERE shot_id = ? AND kind = 'speech'`, shot.id)?.v ?? 0;
-        db.run(`UPDATE takes SET is_selected = 0 WHERE shot_id = ? AND kind = 'speech'`, shot.id);
-        db.run(
-          `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)
-           VALUES (?, ?, 'speech', ?, ?, ?, ?, ?, 1, ?, ?)`,
-          takeId, shot.id, Number(maxVer) + 1, staged.mediaPath, staged.mediaSha256, promptSnapshot, providerInfo, dur, now,
-        );
-      }
-      db.run(
-        `UPDATE shots SET selected_speech_take_id = ?, speech_offset_sec = 0, speech_trim_end_sec = NULL, native_audio_enabled = 0, updated_at = ? WHERE id = ?`,
-        takeId, now, shot.id,
-      );
-      db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, params.projectId);
-    });
+  params.projects.updateShot({
+    projectId: params.projectId,
+    shotId: shot.id,
+    nativeAudioEnabled: false,
+    preservedNativeAudio: pna,
   });
 
+  if (pna) {
+    return {
+      preserved: true,
+      mode: "extracted_from_video",
+      speechTakeId: effectiveSpeech.take?.id ?? null,
+      preservedNativeAudio: pna,
+      note: effectiveSpeech.take
+        ? `已保留旧版 v${prevVideoTake!.versionNumber} 环境声（与独立配音分层混音）并静音新画面`
+        : `已从旧版 v${prevVideoTake!.versionNumber} 自动剥离并保留原声`,
+    };
+  }
+  if (effectiveSpeech.take) {
+    return {
+      preserved: true,
+      mode: "kept_speech_take",
+      speechTakeId: effectiveSpeech.take.id,
+      preservedNativeAudio: null,
+      note: "旧画面无内嵌音轨，已保留独立配音并静音新画面",
+    };
+  }
   return {
-    preserved: true,
-    mode: "extracted_from_video",
-    speechTakeId: takeId,
-    note: mixedWithSpeech
-      ? `已合并保留旧版 v${prevVideoTake!.versionNumber} 环境声与当前配音，并静音新画面原声`
-      : `已从旧版 v${prevVideoTake!.versionNumber} 自动剥离并保留原声`,
+    preserved: false,
+    mode: "muted_without_source",
+    speechTakeId: null,
+    preservedNativeAudio: null,
+    note: "原镜头暂无可保留的旧视频音轨，已静音新画面原声",
   };
-}
-
-/** Preview and adoption share the same source window, rate, and optional `env_plus_tts` mix; does not mutate DB. */
-export async function stageAdoptedNativeAudio(projectDir: string, shot: Shot, take: Take, speechTake?: Take | null) {
-  if (shot.nativeAudioEnabled === false || !isVideoMediaPath(take.mediaPath)) return null;
-  const source = resolveConfinedMediaPath(projectDir, take.mediaPath);
-  if (!source || !existsSync(source)) throw new Error("旧镜头视频不存在，无法保留原声");
-  const ff = await probeFfmpegStatus();
-  if (!ff.available || !ff.ffmpegPath || !ff.ffprobePath) throw new Error("未找到可用 FFmpeg，无法保留旧镜头原声");
-  const info = await probeMedia(source, ff.ffprobePath);
-  if (!info.streams?.some((s) => s.codec_type === "audio")) return null;
-
-  const speechOffsetSec = Math.max(0, Number(shot.speechOffsetSec ?? 0) || 0);
-  const speechTrimEndSec =
-    shot.speechTrimEndSec !== null && shot.speechTrimEndSec !== undefined && Number.isFinite(shot.speechTrimEndSec)
-      ? Math.max(0, Number(shot.speechTrimEndSec))
-      : null;
-  let speechAbs: string | null = null;
-  if (speechTake) {
-    const rawSpeechAbs = resolveConfinedMediaPath(projectDir, speechTake.mediaPath);
-    if (rawSpeechAbs && existsSync(rawSpeechAbs) && (speechTrimEndSec === null || speechTrimEndSec > speechOffsetSec + 0.01)) {
-      try {
-        const sInfo = await probeMedia(rawSpeechAbs, ff.ffprobePath);
-        const sDur = resolveEffectiveAudioDurationSec(sInfo) ?? (speechTake.durationSec ?? null);
-        if (sInfo.streams?.some((s) => s.codec_type === "audio") && (sDur === null || speechOffsetSec < sDur - 0.02)) {
-          speechAbs = rawSpeechAbs;
-        }
-      } catch {
-        // Ignore unusable standalone speech stream and extract video track alone
-      }
-    }
-  }
-
-  const win = resolveShotTrimWindow(shot);
-  const rate = buildPlaybackRateAudioFilter(win.playbackRate);
-  const scratch = mkdtempSync(path.join(tmpdir(), "aivora-preserve-voice-"));
-  try {
-    const dest = path.join(scratch, "preserved_voice.m4a");
-    if (speechAbs) {
-      const args = [...BASE_FFMPEG];
-      if (win.trimInSec > 0.01) args.push("-ss", String(win.trimInSec));
-      args.push("-t", String(win.sourceDurationSec), "-i", source);
-      if (speechOffsetSec > 0.005) args.push("-ss", speechOffsetSec.toFixed(3));
-      if (speechTrimEndSec !== null && speechTrimEndSec > speechOffsetSec + 0.01) {
-        args.push("-t", Number((speechTrimEndSec - speechOffsetSec).toFixed(3)).toFixed(3));
-      }
-      args.push("-i", speechAbs);
-      const tempo = `atrim=duration=${win.sourceDurationSec},asetpts=PTS-STARTPTS,${rate ? `${rate},` : ""}`;
-      args.push(
-        "-filter_complex",
-        `[0:a:0]${tempo}volume=-10dB[env];[1:a:0]asetpts=PTS-STARTPTS,volume=1.0[vox];[env][vox]amix=inputs=2:duration=longest:dropout_transition=0.2:normalize=0[aout]`,
-        "-vn", "-map", "[aout]", ...AUDIO_ENC, dest,
-      );
-      await runMediaBinary(ff.ffmpegPath, args);
-    } else {
-      await runMediaBinary(ff.ffmpegPath, [
-        ...BASE_FFMPEG, "-ss", String(win.trimInSec), "-t", String(win.sourceDurationSec), "-i", source,
-        "-vn", "-map", "0:a:0", ...(rate ? ["-af", rate] : []), ...AUDIO_ENC, dest,
-      ]);
-    }
-    const durationSec = await probeFileDurationSec(dest, "speech");
-    const staged = stageContentAddressedAsset({ projectDir, sourceFilePath: dest, allowedExts: AUDIO_EXTS, prefix: "orig_voice_" });
-    return { staged, durationSec, mixedWithSpeech: Boolean(speechAbs) };
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
 }
 
 export function checkPreservedSeamDuration(shot: Shot, durationSec: number | null): void {

@@ -7,6 +7,7 @@ import {
   resolveEffectiveSpeechTake,
   resolvePreviewVisualTake,
   resolveShotTrimWindow,
+  slicePreservedNativeAudioForWindow,
 } from "../../shared/media-selection";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import { resolveEffectiveColorGrade } from "../../shared/types/v24-cinematics";
@@ -99,6 +100,10 @@ export async function renderShotSeamPreview(params: {
       ? Number(Math.min(shotA.speechTrimEndSec, sliceASpeechOffset + durA).toFixed(3))
       : Number((sliceASpeechOffset + durA).toFixed(3));
 
+  const preservedA =
+    shotA.nativeAudioEnabled === false && shotA.preservedNativeAudio
+      ? slicePreservedNativeAudioForWindow(shotA.preservedNativeAudio, tailStartTimelineA, durA)
+      : null;
   const sliceA: Shot = {
     ...shotA,
     durationSec: Number((winA.trimOutSec - sliceATrimIn).toFixed(2)),
@@ -107,6 +112,7 @@ export async function renderShotSeamPreview(params: {
     freezeTailSec: tailFreezeSecA,
     speechOffsetSec: sliceASpeechOffset,
     speechTrimEndSec: sliceASpeechEnd,
+    preservedNativeAudio: preservedA,
   };
 
   // Align Shot B's standalone speech slice to the EXACT head timeline window [0 .. durB]
@@ -119,6 +125,10 @@ export async function renderShotSeamPreview(params: {
     shotB.speechTrimEndSec !== null && shotB.speechTrimEndSec !== undefined
       ? Number(Math.min(shotB.speechTrimEndSec, baseSpeechOffsetB + durB).toFixed(3))
       : Number((baseSpeechOffsetB + durB).toFixed(3));
+  const preservedB =
+    shotB.nativeAudioEnabled === false && shotB.preservedNativeAudio
+      ? slicePreservedNativeAudioForWindow(shotB.preservedNativeAudio, 0, durB)
+      : null;
 
   const sliceB: Shot = {
     ...shotB,
@@ -128,18 +138,20 @@ export async function renderShotSeamPreview(params: {
     freezeTailSec: headFreezeSecB,
     speechOffsetSec: baseSpeechOffsetB,
     speechTrimEndSec: sliceBSpeechEnd,
+    preservedNativeAudio: preservedB,
   };
 
   const cacheKey = createHash("sha256")
     .update(
       JSON.stringify({
-        v: 3,
+        v: 4,
         aspectRatio: params.workspace.project.aspectRatio,
         a: {
           id: shotA.id,
           take: takeA.mediaSha256 ?? takeA.id,
           speech: speechA?.mediaSha256 ?? speechA?.id ?? null,
           nativeAudio: shotA.nativeAudioEnabled ?? true,
+          preservedAudio: preservedA,
           speechIn: sliceA.speechOffsetSec,
           speechOut: sliceA.speechTrimEndSec,
           in: sliceA.trimInSec,
@@ -161,6 +173,7 @@ export async function renderShotSeamPreview(params: {
           take: takeB.mediaSha256 ?? takeB.id,
           speech: speechB?.mediaSha256 ?? speechB?.id ?? null,
           nativeAudio: shotB.nativeAudioEnabled ?? true,
+          preservedAudio: preservedB,
           speechIn: sliceB.speechOffsetSec,
           speechOut: sliceB.speechTrimEndSec,
           in: sliceB.trimInSec,

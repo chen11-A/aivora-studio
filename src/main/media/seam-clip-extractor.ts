@@ -4,9 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
-  buildPreservedOriginalAudioSnapshot,
   parsePreservedOriginalAudioSnapshot,
-  parseSpeechSnapshot,
   resolveEffectiveSpeechTake,
   resolvePreviewVisualTake,
   resolveSelectedSpeechTake,
@@ -21,7 +19,7 @@ import { BASE_FFMPEG, renderShotSegment } from "./export-segment";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { probeFileDurationSec, targetDimensions } from "./motion-filters";
-import { checkPreservedSeamDuration, stageAdoptedNativeAudio } from "./preserve-original-audio";
+import { buildPreservedNativeAudioFromTake, checkPreservedSeamDuration } from "./preserve-original-audio";
 import { renderShotSeamPreview } from "./seam-preview";
 
 function makeSliceShot(
@@ -282,27 +280,21 @@ export async function renderSeamCandidateComparisonPreview(params: {
       if (params.keepOriginalAudio) {
         checkPreservedSeamDuration(target, durationSec);
         next.nativeAudioEnabled = false;
-        const speech = resolveEffectiveSpeechTake(target, takes, params.workspace.assets).take;
-        if (source) {
-          const held = await stageAdoptedNativeAudio(params.projectDir, target, source, speech);
-          if (held) {
-            const speechId = `preview_speech_${held.staged.mediaSha256}`;
-            next.selectedSpeechTakeId = speechId;
-            next.speechOffsetSec = 0;
-            next.speechTrimEndSec = null;
-            takes.push({
-              ...candidate, ...held.staged, id: speechId, kind: "speech",
-              promptSnapshot: buildPreservedOriginalAudioSnapshot(
-                target.dialogue,
-                held.mixedWithSpeech && speech ? { sourceSpeechTakeId: speech.id, sourceVoiceId: parseSpeechSnapshot(speech.promptSnapshot).voiceId } : undefined,
-              ),
-              durationSec: held.durationSec,
-            });
-          }
+        if (target.nativeAudioEnabled !== false && source) {
+          const speech = resolveEffectiveSpeechTake(target, takes, params.workspace.assets).take;
+          next.preservedNativeAudio = await buildPreservedNativeAudioFromTake({
+            projectDir: params.projectDir,
+            shot: target,
+            take: source,
+            hasActiveSpeechTake: Boolean(speech),
+          });
+        } else {
+          next.preservedNativeAudio = target.preservedNativeAudio ?? null;
         }
       } else {
         if (params.keepOriginalAudio === false) {
           next.nativeAudioEnabled = true;
+          next.preservedNativeAudio = null;
           const curSpeech = resolveSelectedSpeechTake(target, takes);
           const parsedCur = parsePreservedOriginalAudioSnapshot(curSpeech?.promptSnapshot);
           if (parsedCur.isPreservedOriginal) {

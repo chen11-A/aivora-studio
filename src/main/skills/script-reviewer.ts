@@ -289,7 +289,8 @@ export function reviewProposalAgainstScript(input: {
       suggestion: "请核对是否为模型自行发挥，按需改回原文台词。",
     });
   }
-  if (!grounding.endingCovered && grounding.endingSnippet) {
+  if (!grounding.endingCovered) {
+    const endingLabel = grounding.endingSnippet || "原文结尾";
     pushIssue({
       severity: "error",
       category: "ending_uncovered",
@@ -298,7 +299,7 @@ export function reviewProposalAgainstScript(input: {
       shotId: null,
       paragraphIndex: Math.max(0, paragraphs.length - 1),
       locationLabel: "本集结尾",
-      message: `结尾未覆盖：末句「${grounding.endingSnippet}」未出现在末尾镜头中`,
+      message: `结尾未覆盖：末句「${endingLabel}」未出现在末尾镜头中`,
       suggestion: "请补全收尾镜头，严禁截断原文结局。",
     });
   }

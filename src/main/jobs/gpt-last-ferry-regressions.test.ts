@@ -284,10 +284,10 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
     const wsAfterV2 = projects.openProject(projectId);
     const s16AfterV2 = wsAfterV2.shots.find((s) => s.id === shot16.id)!;
     expect(s16AfterV2.nativeAudioEnabled).toBe(false);
-    expect(s16AfterV2.selectedSpeechTakeId).toBeTruthy();
+    expect(s16AfterV2.selectedSpeechTakeId).toBeNull();
+    expect(s16AfterV2.preservedNativeAudio?.capturedDialogue).toBe("谢谢。");
     const effSpeech = resolveEffectiveSpeechTake(s16AfterV2, wsAfterV2.takes, wsAfterV2.assets);
     expect(effSpeech.status).toEqual({ state: "ready", label: "已保留原声" });
-    expect(effSpeech.take?.id).toBe(s16AfterV2.selectedSpeechTakeId);
 
     // Export preview MP4 and verify Shot 16 has BLUE visual (v2) AND audible preserved audio from v1!
     const outMp4 = path.join(base, "exported_keep_voice.mp4");
@@ -317,7 +317,7 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
     expect(meanMatch).not.toBeNull();
     expect(Number(meanMatch![1])).toBeGreaterThan(-35); // Real 660Hz voice preserved loud & clear!
 
-    // Swap AGAIN to v3 via Storyboard keepOriginalAudio helper -> original speechTakeId stays preserved!
+    // Swap AGAIN to v3 via Storyboard keepOriginalAudio helper -> preservedNativeAudio stays intact!
     const wsWithV3 = projects.importShotTakeFromPath({
       projectId,
       shotId: shot16.id,
@@ -335,8 +335,8 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
       shotId: shot16.id,
       incomingVideoTakeId: v3Take.id,
     });
-    expect(secondPreserve.mode).toBe("kept_speech_take");
-    expect(secondPreserve.speechTakeId).toBe(s16AfterV2.selectedSpeechTakeId);
+    expect(secondPreserve.mode).toBe("kept_preserved_audio");
+    expect(secondPreserve.preservedNativeAudio?.mediaPath).toBe(s16AfterV2.preservedNativeAudio?.mediaPath);
 
     projects.closeAll();
   }, 120_000);
@@ -467,6 +467,30 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
       allowIncompleteEnding: true,
     });
     expect(forcedApply.ok).toBe(true);
+
+    // Negated final action & title-only departure MUST flag ending_uncovered and block backend apply; comma speech + action passes!
+    const scenes5 = JSON.parse(gemini5ShotJson).scenes;
+    nextModelReply = JSON.stringify({ assets: [], scenes: [{ ...scenes5[0], shots: [...scenes5[0].shots.slice(0, 4), { ...scenes5[0].shots[4], visualPrompt: "渡船没有驶入雨幕，停在码头" }] }] });
+    const negRes = await director.proposeSplit({ projectId, episodeId, mode: "ai", softTargetShotsPerScene: 14 });
+    expect(negRes.ok, negRes.message).toBe(true);
+    expect(negRes.proposal?.grounding?.endingCovered).toBe(false);
+    expect(negRes.proposal?.reviewReport?.issues.some((i) => i.category === "ending_uncovered")).toBe(true);
+    expect(director.applyProposal({ projectId, episodeId, proposal: negRes.proposal! }).ok).toBe(false);
+
+    nextModelReply = JSON.stringify({ assets: [], scenes: [{ ...scenes5[0], shots: [...scenes5[0].shots.slice(0, 4), { ...scenes5[0].shots[4], title: "镜 05 · 渡船驶入雨幕", visualPrompt: "沈叔站在雨棚下收拾缆绳" }] }] });
+    const titleRes = await director.proposeSplit({ projectId, episodeId, mode: "ai", softTargetShotsPerScene: 15 });
+    expect(titleRes.ok, titleRes.message).toBe(true);
+    expect(titleRes.proposal?.grounding?.endingCovered).toBe(false);
+    expect(titleRes.proposal?.reviewReport?.issues.some((i) => i.category === "ending_uncovered")).toBe(true);
+    expect(director.applyProposal({ projectId, episodeId, proposal: titleRes.proposal! }).ok).toBe(false);
+
+    projects.updateEpisode({ projectId, episodeId, scriptText: "沈叔低声说，谢谢。渡船驶入雨幕。" });
+    nextModelReply = JSON.stringify({ assets: [], scenes: [{ title: "第1场", summary: "", shots: [scenes5[0].shots[1], scenes5[0].shots[4]] }] });
+    const commaProp = await director.proposeSplit({ projectId, episodeId, mode: "ai" });
+    expect(commaProp.ok, commaProp.message).toBe(true);
+    expect(commaProp.proposal?.grounding?.endingCovered).toBe(true);
+    expect(commaProp.proposal?.grounding?.missingDialogues).toEqual([]);
+    expect(director.applyProposal({ projectId, episodeId, proposal: commaProp.proposal! }).ok).toBe(true);
 
     projects.closeAll();
     globalConfig.close();

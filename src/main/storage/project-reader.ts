@@ -1,14 +1,15 @@
-import type {
-  Asset,
-  AssetKind,
-  Episode,
-  Job,
-  Project,
-  ProjectWorkspace,
-  Scene,
-  Shot,
-  Take,
-  TakeKind,
+import {
+  PreservedNativeAudioSchema,
+  type Asset,
+  type AssetKind,
+  type Episode,
+  type Job,
+  type Project,
+  type ProjectWorkspace,
+  type Scene,
+  type Shot,
+  type Take,
+  type TakeKind,
 } from "../../shared/types/domain";
 import {
   listDeliveryRecords,
@@ -120,6 +121,15 @@ export function rowToShot(r: Record<string, unknown>): Shot {
   const rawSubAlign = String(r.subtitle_alignment_status ?? "aligned");
   const subtitleAlignmentStatus: Shot["subtitleAlignmentStatus"] =
     rawSubAlign === "needs_review" ? "needs_review" : "aligned";
+  let preservedNativeAudio: Shot["preservedNativeAudio"] = null;
+  if (r.preserved_native_audio_json) {
+    try {
+      const parsed = PreservedNativeAudioSchema.safeParse(JSON.parse(String(r.preserved_native_audio_json)));
+      if (parsed.success) preservedNativeAudio = parsed.data;
+    } catch {
+      preservedNativeAudio = null;
+    }
+  }
 
   return {
     id: String(r.id),
@@ -155,6 +165,7 @@ export function rowToShot(r: Record<string, unknown>): Shot {
     endFrameMediaPath: r.end_frame_media_path ? String(r.end_frame_media_path) : null,
     referenceVideoPath: r.reference_video_path ? String(r.reference_video_path) : null,
     nativeAudioEnabled: r.native_audio_enabled === undefined ? true : Number(r.native_audio_enabled) === 1,
+    preservedNativeAudio,
     seamTransitionType,
     seamTransitionSec: Number(r.seam_transition_sec ?? 0.4),
     audioJcutSec: Number(r.audio_jcut_sec ?? 0),

@@ -1,5 +1,6 @@
 import { useEffect, useRef, type CSSProperties } from "react";
 import { previewSegmentPosition } from "@shared/preview-timeline";
+import type { PreservedNativeAudio } from "@shared/types/domain";
 import type { TimelineSegment } from "./useTimelinePlayback";
 
 export function TimelinePreviewMedia(props: {
@@ -48,5 +49,27 @@ export function TimelinePreviewSpeech(props: { src: string; segment: TimelineSeg
     else el.pause();
   };
   useEffect(sync, [props.src, props.playing, props.segment, props.timeSec, props.volume]);
+  return <audio ref={ref} src={props.src} onLoadedMetadata={sync} />;
+}
+
+export function TimelinePreviewPreservedAudio(props: {
+  src: string; preserved: PreservedNativeAudio; segment: TimelineSegment; timeSec: number; playing: boolean; volume: number;
+}) {
+  const ref = useRef<HTMLAudioElement | null>(null);
+  const sync = () => {
+    const el = ref.current;
+    if (!el) return;
+    const rate = Math.max(0.5, Math.min(2, props.preserved.playbackRate || 1));
+    const local = Math.max(0, props.timeSec - props.segment.startSec);
+    const span = Math.max(0, props.preserved.trimOutSec - props.preserved.trimInSec);
+    const active = local >= props.preserved.offsetSec && local < props.preserved.offsetSec + span / rate;
+    const target = Math.min(props.preserved.trimOutSec, props.preserved.trimInSec + Math.max(0, local - props.preserved.offsetSec) * rate);
+    el.playbackRate = rate;
+    el.volume = Math.max(0, Math.min(1, props.volume));
+    if (el.readyState >= 1 && active && Math.abs(el.currentTime - target) > (props.playing ? 0.12 : 0.005)) el.currentTime = target;
+    if (props.playing && active) void el.play().catch(() => undefined);
+    else el.pause();
+  };
+  useEffect(sync, [props.src, props.playing, props.preserved, props.segment, props.timeSec, props.volume]);
   return <audio ref={ref} src={props.src} onLoadedMetadata={sync} />;
 }

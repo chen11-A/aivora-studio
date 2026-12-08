@@ -34,8 +34,8 @@ export async function probeShotAudioHandles(params: {
 }): Promise<Array<ShotAudioHandleInfo | null>> {
   const handles: Array<ShotAudioHandleInfo | null> = [];
   for (const item of params.items) {
-    // Only native video clip audio has true pre/post-trim handles; image+TTS clips have no hidden handles
-    if (!item.take || !isVideoMediaPath(item.take.mediaPath) || item.speechTake) {
+    // Only enabled native video clip audio has true pre/post-trim handles; muted/image+TTS clips have no hidden handles
+    if (!item.take || !isVideoMediaPath(item.take.mediaPath) || item.shot.nativeAudioEnabled === false || item.speechTake) {
       handles.push(null);
       continue;
     }

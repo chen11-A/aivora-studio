@@ -281,4 +281,51 @@ export function expectMixedEndingCoverage(originalProposal: DirectorProposal) {
   };
   expect(evaluateDirectorProposalGrounding(captionOnly, sameParagraphEnding).endingCovered).toBe(false);
   expect(evaluateDirectorProposalGrounding(captionOnly, unquotedEnding).endingCovered).toBe(false);
+
+  // Negated / opposite action in last shot ("渡船没有驶入雨幕，停在码头") MUST fail even if dialogue shot mentions ferry/rain!
+  const commaIndirectEnding = "沈叔低声说，谢谢。渡船驶入雨幕。";
+  const negatedEnding = {
+    ...covered,
+    scenes: [{
+      ...lastScene,
+      shots: [
+        { ...lastScene.shots[1]!, visualPrompt: "雨幕中沈叔在渡船甲板低头道谢" },
+        { ...lastScene.shots.at(-1)!, visualPrompt: "渡船没有驶入雨幕，停在码头，灯火微亮" },
+      ],
+    }],
+  };
+  expect(evaluateDirectorProposalGrounding(negatedEnding, sameParagraphEnding).endingCovered).toBe(false);
+  expect(evaluateDirectorProposalGrounding(negatedEnding, commaIndirectEnding).endingCovered).toBe(false);
+
+  // Title-only departure evidence ("镜 05 · 渡船驶入雨幕" while visualPrompt says something else) MUST fail!
+  const titleOnlyEnding = {
+    ...covered,
+    scenes: [{
+      ...lastScene,
+      shots: [
+        { ...lastScene.shots[1]!, visualPrompt: "沈叔接过铜钥匙低声道谢" },
+        { ...lastScene.shots.at(-1)!, title: "镜 05 · 渡船驶入雨幕", visualPrompt: "沈叔站在雨棚下默默收拾绳索" },
+      ],
+    }],
+  };
+  expect(evaluateDirectorProposalGrounding(titleOnlyEnding, commaIndirectEnding).endingCovered).toBe(false);
+  expect(evaluateDirectorProposalGrounding(titleOnlyEnding, sameParagraphEnding).endingCovered).toBe(false);
+
+  // Comma-separated unquoted indirect speech + departure ("沈叔低声说，谢谢。渡船驶入雨幕。") MUST pass with full coverage!
+  const commaRes = evaluateDirectorProposalGrounding(covered, commaIndirectEnding);
+  expect(commaRes.endingCovered).toBe(true);
+  expect(commaRes.missingDialogues).toEqual([]);
+  expect(commaRes.ok).toBe(true);
+  expect(evaluateDirectorProposalGrounding(incomplete, commaIndirectEnding).endingCovered).toBe(false);
+
+  // Preserve both positive cases: direct departure ("渡船驶入雨幕") & passing quoted sign ("驶过「老渡口」木牌")
+  const signOnlySentence = "沈叔低声说：“谢谢。”渡船缓缓驶过「老渡口」木牌。";
+  const signCovered = {
+    ...covered,
+    scenes: [{
+      ...lastScene,
+      shots: [lastScene.shots[1]!, { ...lastScene.shots.at(-1)!, visualPrompt: "远景，渡船缓缓驶过「老渡口」木牌离开" }],
+    }],
+  };
+  expect(evaluateDirectorProposalGrounding(signCovered, signOnlySentence).endingCovered).toBe(true);
 }

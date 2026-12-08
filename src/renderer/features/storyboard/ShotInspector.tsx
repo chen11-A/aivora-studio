@@ -293,7 +293,7 @@ export function ShotInspector(props: {
           {/* Progressive Speech Controls: quiet import link when silent, full card when dialogue/speech exists */}
           {!hasDialogueOrSpeech && (
             <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] px-0.5">
-              <span>无对白镜头</span>
+              <span>{speechStatus?.label === "已保留环境声" ? "无对白镜头 · 已保留环境声" : "无对白镜头"}</span>
               <button
                 type="button"
                 onClick={() => void importShotTake(currentShot.id, "speech")}
@@ -320,6 +320,10 @@ export function ShotInspector(props: {
                       </span>
                       <span>试听{measuredSpeechSec ? ` ${measuredSpeechSec}s` : ""}</span>
                     </button>
+                  ) : speechStatus?.state === "ready" ? (
+                    <span data-testid="speech-preserved-badge" className="px-1.5 py-0.5 rounded bg-[var(--accent-success-soft)] border border-[var(--accent-success-border)] text-[10px] text-[var(--accent-success-text)] shrink-0">
+                      {speechStatus.label}
+                    </span>
                   ) : speechStatus?.state !== "stale" ? (
                     <span className="text-[11px] text-[var(--text-muted)] truncate">尚未配音</span>
                   ) : null}

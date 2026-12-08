@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, ChevronLeft, Film, Grid2x2, Image as ImageIcon, Layers, LayoutGrid, Plus, Square } from "lucide-react";
-import { evaluateShotVisualStatus, isAudioMediaPath, isImageMediaPath, isVideoMediaPath, resolveEffectiveSpeechTake, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
+import { evaluateShotVisualStatus, isAudioMediaPath, isImageMediaPath, isVideoMediaPath, resolveActivePreservedNativeAudio, resolveEffectiveSpeechTake, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
 import { formatFlowPromptForShot } from "@shared/performance-sheet";
 import { evaluateEpisodePreGenQc } from "@shared/pregen-qc";
 import type { ExternalDownloadEvent } from "@shared/types/external-pack";
@@ -136,6 +136,8 @@ export function StoryboardStage() {
   const activeSrc = resolveSrc(activeTake?.mediaPath);
   const activeIsVideo = isVideoMediaPath(activeTake?.mediaPath);
   const speechSrc = resolveSrc(speechTake?.mediaPath);
+  const activePreserved = currentShot ? resolveActivePreservedNativeAudio(currentShot, Boolean(speechTake)) : null;
+  const preservedAudioSrc = resolveSrc(activePreserved?.mediaPath);
 
   function handleCanvasDrop(e: React.DragEvent) {
     e.preventDefault();
@@ -388,13 +390,7 @@ export function StoryboardStage() {
                   }`}
                 >
                   {activeSrc && activeIsVideo ? (
-                    <TrimmedShotVideo
-                      shot={currentShot}
-                      takeId={activeTake?.id}
-                      src={activeSrc}
-                      speechSrc={speechSrc}
-                      videoRef={previewVideoRef}
-                    />
+                    <TrimmedShotVideo shot={currentShot} takeId={activeTake?.id} src={activeSrc} speechSrc={speechSrc} preservedAudioSrc={preservedAudioSrc} videoRef={previewVideoRef} />
                   ) : activeSrc ? (
                     <img
                       key={`${currentShot.id}-${activeTake?.id}`}
@@ -463,38 +459,17 @@ export function StoryboardStage() {
         castAssets={castAssets}
         speechTake={speechTake}
         rawSpeechTake={speechResolution?.rawSelectedTake ?? null}
-        speechTakes={
-          currentShot
-            ? workspace.takes.filter((t) => t.shotId === currentShot.id && t.kind === "speech")
-            : []
-        }
+        speechTakes={currentShot ? workspace.takes.filter((t) => t.shotId === currentShot.id && t.kind === "speech") : []}
         speechSrc={speechSrc}
       />
 
       {activeEpisodeId && (
-        <ExternalWorkflowModal
-          open={externalModalOpen}
-          onClose={() => setExternalModalOpen(false)}
-          projectId={workspace.project.id}
-          episodeId={activeEpisodeId}
-          epShots={epShots}
-        />
+        <ExternalWorkflowModal open={externalModalOpen} onClose={() => setExternalModalOpen(false)} projectId={workspace.project.id} episodeId={activeEpisodeId} epShots={epShots} />
       )}
       {activeEpisodeId && currentShot && (
-        <GridKeyframeModal
-          open={gridModalOpen}
-          onClose={() => setGridModalOpen(false)}
-          projectId={workspace.project.id}
-          episodeId={activeEpisodeId}
-          startShotId={currentShot.id}
-          startShotLabel={currentShotLabel}
-        />
+        <GridKeyframeModal open={gridModalOpen} onClose={() => setGridModalOpen(false)} projectId={workspace.project.id} episodeId={activeEpisodeId} startShotId={currentShot.id} startShotLabel={currentShotLabel} />
       )}
-      <SkillTemplateModal
-        open={skillModalOpen}
-        onClose={() => setSkillModalOpen(false)}
-        projectId={workspace.project.id}
-      />
+      <SkillTemplateModal open={skillModalOpen} onClose={() => setSkillModalOpen(false)} projectId={workspace.project.id} />
     </div>
   );
 }
