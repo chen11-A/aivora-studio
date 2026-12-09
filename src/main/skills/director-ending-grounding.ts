@@ -138,11 +138,58 @@ const ACTION_NEGATION_RE =
   /(?:没有|并未|未曾|尚未|未能|没能|没来得及|不再|绝不|无法|并非|不是|没(?:驶|离|开|走|去|动|消失|隐没|远去)|未(?:驶|离|开|走|动|消失|隐没|远去)|不(?:驶|离|开|走|动))/;
 const SCRIPT_DEPARTURE_RE =
   /(?:驶入|驶进|驶离|驶向|驶出|驶过|开进|开向|开离|开出|离开|离岸|开走|划向|划离|航向|远去|消失|隐没|没入|渐远|渐行渐远|越行越远|淡出|消逝|漂远|划走)/;
+const SCRIPT_DEPARTURE_GLOBAL_RE = new RegExp(SCRIPT_DEPARTURE_RE.source, "g");
 const OPPOSITE_STILL_RE =
   /(?:停在|停靠|留在|滞留|停泊|返航|折返|退回|倒回|原地不动|依然停|仍停|还在码头|没有离岸|未离岸)/;
+const BARE_DEPARTURE_MODIFIERS_RE =
+  /(?:缓缓|慢慢|渐渐|逐渐|终于|悄然|静静|轻轻|默默|径直|独自|一直|已经|彻底|最终|向远处|朝远处|向远方|往远处|地|着|了|过|起来|下去|出去|进去|过来|过去)/g;
+const SUBCLAUSE_BOUNDARY_RE =
+  /[，,。！？!?；;\n]+|(?=(?:踏入|步入|走入|走进|进入|来到|回到|看见|听见|传来|照亮|目送))/;
 
 function splitVisualClauses(text: string): string[] {
-  return text.split(/[，,。！？!?；;\n]+/).map((c) => c.trim()).filter(Boolean);
+  return text.split(SUBCLAUSE_BOUNDARY_RE).map((c) => c.trim()).filter(Boolean);
+}
+
+/**
+ * Extracts non-departure subject/target bigrams from the script's final visual beat so an
+ * unrelated departure clause (e.g. "离开老钟表铺内室" in a penultimate shot) cannot satisfy
+ * a departure ending about another subject (e.g. "末班电车缓缓驶过木牌隐没雨幕").
+ */
+function buildDepartureTargetBigrams(
+  finalBeat: ScriptFinalBeat,
+  normalizeText: (text: string) => string,
+): string[] {
+  const phraseNoDep = normalizeText(finalBeat.visualPhrase.replace(SCRIPT_DEPARTURE_GLOBAL_RE, ""));
+  const phraseBigrams = extractContentBigrams(phraseNoDep);
+  if (phraseBigrams.length > 0) return phraseBigrams;
+  const paraNoDep = normalizeText(finalBeat.lastParagraphText.replace(SCRIPT_DEPARTURE_GLOBAL_RE, ""));
+  return extractContentBigrams(paraNoDep);
+}
+
+function hasEndingRelevantDepartureClause(params: {
+  clauses: ReadonlyArray<string>;
+  targetBigrams: ReadonlyArray<string>;
+  normalizeText: (text: string) => string;
+}): boolean {
+  const { clauses, targetBigrams, normalizeText } = params;
+  for (let i = 0; i < clauses.length; i += 1) {
+    const clause = clauses[i]!;
+    if (!SCRIPT_DEPARTURE_RE.test(clause)) continue;
+    if (targetBigrams.length === 0) return true;
+    const residualNorm = normalizeText(
+      clause.replace(SCRIPT_DEPARTURE_GLOBAL_RE, "").replace(BARE_DEPARTURE_MODIFIERS_RE, ""),
+    );
+    const clauseOwnBigrams = extractContentBigrams(residualNorm);
+    if (clauseOwnBigrams.length > 0) {
+      // Self-contained departure clause (has its own subject/location): MUST share target context in-clause.
+      if (countNonOverlappingBigramHits(targetBigrams, normalizeText(clause)) >= 1) return true;
+    } else {
+      // Bare motion clause (e.g. "渐行渐远" / "缓缓远去"): bind to the immediately preceding affirmative clause in the SAME shot.
+      const prevClause = i > 0 ? clauses[i - 1]! : "";
+      if (countNonOverlappingBigramHits(targetBigrams, normalizeText(`${prevClause} ${clause}`)) >= 1) return true;
+    }
+  }
+  return false;
 }
 
 function matchesAffirmativeEndingText(params: {
@@ -191,12 +238,13 @@ export function evaluateVisualEndingCovered(params: {
 
   const scriptHasNegation = ACTION_NEGATION_RE.test(finalBeat.visualPhrase);
   const scriptIsDeparture = !scriptHasNegation && SCRIPT_DEPARTURE_RE.test(finalBeat.visualPhrase);
+  const departureTargetBigrams = scriptIsDeparture ? buildDepartureTargetBigrams(finalBeat, normalizeText) : [];
   const keepClause = (clause: string) =>
     scriptHasNegation || (!ACTION_NEGATION_RE.test(clause) && !(scriptIsDeparture && OPPOSITE_STILL_RE.test(clause)));
 
-  const tailCoversLastSpan =
+  const coversLastSpan = (shots: ReadonlyArray<DirectorProposedShot>) =>
     finalBeat.lastStoryParagraphIndex >= 0 &&
-    tailShots.some(
+    shots.some(
       (s) =>
         s.sourceSpan !== null &&
         s.sourceSpan !== undefined &&
@@ -209,27 +257,54 @@ export function evaluateVisualEndingCovered(params: {
     const lastClauses = splitVisualClauses(lastShot.visualPrompt);
     const hasNegatedOrOpposite = lastClauses.some((c) => !keepClause(c));
     if (hasNegatedOrOpposite) {
-      const lastAffirmative = lastClauses.filter(keepClause).join(" ");
+      const lastAffirmativeClauses = lastClauses.filter(keepClause);
+      if (
+        scriptIsDeparture &&
+        !hasEndingRelevantDepartureClause({
+          clauses: lastAffirmativeClauses,
+          targetBigrams: departureTargetBigrams,
+          normalizeText,
+        })
+      ) {
+        return false;
+      }
       return matchesAffirmativeEndingText({
-        affirmativeText: lastAffirmative,
+        affirmativeText: lastAffirmativeClauses.join(" "),
         finalBeat,
         norm,
         scriptIsDeparture,
-        tailCoversLastSpan,
+        tailCoversLastSpan: coversLastSpan([lastShot]),
         normalizeText,
       });
     }
   }
 
-  const affirmativeCorpus = tailShots
-    .flatMap((s) => splitVisualClauses(s.visualPrompt).filter(keepClause))
-    .join(" ");
+  const shotClauseEntries = tailShots.map((shot) => ({
+    shot,
+    clauses: splitVisualClauses(shot.visualPrompt).filter(keepClause),
+  }));
+
+  const activeEntries = scriptIsDeparture
+    ? shotClauseEntries.filter((entry) =>
+        hasEndingRelevantDepartureClause({
+          clauses: entry.clauses,
+          targetBigrams: departureTargetBigrams,
+          normalizeText,
+        }),
+      )
+    : shotClauseEntries;
+
+  if (scriptIsDeparture && activeEntries.length === 0) {
+    return false;
+  }
+
+  const affirmativeCorpus = activeEntries.flatMap((entry) => entry.clauses).join(" ");
   return matchesAffirmativeEndingText({
     affirmativeText: affirmativeCorpus,
     finalBeat,
     norm,
     scriptIsDeparture,
-    tailCoversLastSpan,
+    tailCoversLastSpan: coversLastSpan(activeEntries.map((entry) => entry.shot)),
     normalizeText,
   });
 }

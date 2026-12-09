@@ -222,4 +222,112 @@ describe("director-grounding (full Wanzhao Bookstore acceptance & >16-shot merge
     expect(finalized.grounding?.ok).toBe(false);
     expect(finalized.grounding?.warnings.some((w) => w.includes("超过 16 镜上限"))).toBe(true);
   });
+
+  it("blocks unrelated penultimate departure verbs from masking a title-only missing departure ending", () => {
+    const clockmakerScript = [
+      "第二场 雾夜青石巷口",
+      "苏禾紧握着重新走动的黄铜怀表，推开木门离开老钟表铺内室，步入潮湿反光的雾夜青石巷口。顾长生立在门檐暖光下目送她走上青石长阶，低声说，走吧，别误了末班电车。",
+      "苏禾在雾雨中回头朝他挥手，转身跑向街口。那辆亮着暖黄车窗的末班电车缓缓驶过「长生修表」木牌，渐行渐远，终于隐没在漆黑的雾夜雨幕之中。",
+      "（全剧终）",
+    ].join("\n");
+
+    const buildProposal = (shot4Prompt: string, shot5Title: string, shot5Prompt: string): DirectorProposal => ({
+      sourceMode: "ai",
+      providerSummary: "mock",
+      assets: [],
+      scenes: [
+        {
+          title: "第二场 · 雾夜青石巷口",
+          summary: "",
+          shots: [
+            makeShot({
+              title: "镜 04 · 雾夜巷口门檐告别",
+              visualPrompt: shot4Prompt,
+              dialogue: "走吧，别误了末班电车。",
+              speaker: "顾长生",
+              subtitle: "走吧，别误了末班电车。",
+            }),
+            makeShot({
+              title: shot5Title,
+              visualPrompt: shot5Prompt,
+              dialogue: "",
+              speaker: "",
+              subtitle: "",
+            }),
+          ],
+        },
+      ],
+    });
+
+    // 1. Comma-separated penultimate unrelated departure ("离开老钟表铺内室") + title-only final shot -> BLOCKED
+    const bleedComma = buildProposal(
+      "离开老钟表铺内室，室外雾夜青石巷口，右侧屋檐壁灯照亮「长生修表」木牌，顾长生立在门檐暖光下目送苏禾，远处巷口传来老式电车铃声。",
+      "镜 05 · 末班电车驶过木牌隐没雨幕",
+      "雾夜青石巷口特写，潮湿反光的青石台阶与细雨滴落水洼，镜头静止在苏禾手里的黄铜怀表表盖上。",
+    );
+    expect(evaluateDirectorProposalGrounding(bleedComma, clockmakerScript).endingCovered).toBe(false);
+
+    // 2. No-comma compound transition ("离开老钟表铺内室踏入雾夜青石巷口") + title-only final shot -> BLOCKED
+    const bleedNoComma = buildProposal(
+      "苏禾离开老钟表铺内室踏入雾夜青石巷口，右侧壁灯照亮「长生修表」木牌，远处传来电车铃声。",
+      "镜 05 · 末班电车驶过木牌隐没雨幕",
+      "雨夜青石石阶静景特写。",
+    );
+    expect(evaluateDirectorProposalGrounding(bleedNoComma, clockmakerScript).endingCovered).toBe(false);
+
+    // 3. Same-paragraph spoken dialogue + unrelated departure ("沈叔离开雨棚踏入雨幕") + title-only final shot -> BLOCKED
+    const sameParaScript = "沈叔低声说：“谢谢。”渡船消失在雨幕里。";
+    const sameParaBleed: DirectorProposal = {
+      sourceMode: "ai",
+      providerSummary: "mock",
+      assets: [],
+      scenes: [
+        {
+          title: "第一场 · 渡口",
+          summary: "",
+          shots: [
+            makeShot({
+              title: "镜 04 · 告别",
+              visualPrompt: "沈叔离开雨棚踏入雨幕，在码头看着渡船低声道谢。",
+              dialogue: "谢谢。",
+              speaker: "沈叔",
+              subtitle: "谢谢。",
+            }),
+            makeShot({
+              title: "镜 05 · 渡船消失在雨幕里",
+              visualPrompt: "空码头水波轻晃，细雨滴落木桩。",
+            }),
+          ],
+        },
+      ],
+    };
+    expect(evaluateDirectorProposalGrounding(sameParaBleed, sameParaScript).endingCovered).toBe(false);
+
+    // 4. Positive: bare-motion clause bound to preceding subject clause in the SAME shot -> PASSES
+    const bareMotionValid = buildProposal(
+      "离开老钟表铺内室，顾长生在门檐下目送苏禾。",
+      "镜 05 · 末班电车远去",
+      "雾夜青石巷口远景，那辆亮着暖黄车窗的末班电车经过「长生修表」木牌，渐行渐远。",
+    );
+    expect(evaluateDirectorProposalGrounding(bareMotionValid, clockmakerScript).endingCovered).toBe(true);
+
+    // 5. Positive: legitimate 2-shot split departure where both shots film the actual ending subject -> PASSES
+    const splitDepartureScript = "那艘末班渡船缓缓驶离栈桥，终于隐没在漆黑雨幕之中。";
+    const splitDepartureProposal: DirectorProposal = {
+      sourceMode: "ai",
+      providerSummary: "mock",
+      assets: [],
+      scenes: [
+        {
+          title: "第一场 · 渡口",
+          summary: "",
+          shots: [
+            makeShot({ title: "镜 01 · 离岸", visualPrompt: "远景，末班渡船缓缓驶离栈桥。" }),
+            makeShot({ title: "镜 02 · 入雾", visualPrompt: "漆黑雨幕中船影渐行渐远。" }),
+          ],
+        },
+      ],
+    };
+    expect(evaluateDirectorProposalGrounding(splitDepartureProposal, splitDepartureScript).endingCovered).toBe(true);
+  });
 });
