@@ -1,0 +1,37 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getDesktopClient } from "../lib/desktop-client";
+import { useStudioStore } from "./useStudioStore";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  useStudioStore.setState({ workspace: null, activeEpisodeId: null, activeShotId: null, toast: null });
+});
+
+describe("useStudioStore guarded IPC actions", () => {
+  it("catches rejected importShotTake and deleteShot IPC calls and surfaces clean Chinese error toasts without unhandled rejections", async () => {
+    const client = getDesktopClient();
+    const demo = await client.openDemoProject();
+    useStudioStore.setState({
+      workspace: demo,
+      activeEpisodeId: demo.episodes[0]!.id,
+      activeShotId: demo.shots[0]!.id,
+      toast: null,
+    });
+
+    vi.spyOn(client, "importShotTake").mockRejectedValueOnce(
+      new Error("Error invoking remote method 'aivora:takes:import-file': Error: 不支持的素材文件格式：.wav"),
+    );
+    await expect(
+      useStudioStore.getState().importShotTake(demo.shots[0]!.id, "video", "/tmp/voice.wav"),
+    ).resolves.toBeUndefined();
+    expect(useStudioStore.getState().toast).toContain("不支持的素材文件格式：.wav");
+
+    vi.spyOn(client, "deleteShot").mockRejectedValueOnce(
+      new Error("Error invoking remote method 'aivora:shots:delete': Error: 当前分集至少需保留 1 个镜头"),
+    );
+    await expect(
+      useStudioStore.getState().deleteShot(demo.shots[0]!.id),
+    ).resolves.toBeUndefined();
+    expect(useStudioStore.getState().toast).toContain("当前分集至少需保留 1 个镜头");
+  });
+});

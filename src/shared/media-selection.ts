@@ -340,6 +340,7 @@ export type EpisodeExportReadiness = {
   placeholderCount: number;
   speechCount: number;
   subtitleCount: number;
+  subtitleMode: "episode_srt" | "per_shot";
   bgmAsset: Asset | null;
   missingVisualShots: Array<{ id: string; title: string }>;
   formalBlockingIssues: EpisodeFormalBlockingIssue[];
@@ -374,10 +375,14 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
   let realImageCount = 0;
   let placeholderCount = 0;
   let speechCount = 0;
-  let subtitleCount = 0;
+  let perShotSubtitleCount = 0;
   const missingVisualShots: Array<{ id: string; title: string }> = [];
   const formalBlockingIssues: EpisodeFormalBlockingIssue[] = [];
-  const hasEpisodeSrt = (workspace.episodes.find((e) => e.id === episodeId)?.subtitleCues?.length ?? 0) > 0;
+  const targetEpisode = targetEpId ? workspace.episodes.find((e) => e.id === targetEpId) : undefined;
+  const validEpisodeSrtCues = (targetEpisode?.subtitleCues ?? []).filter(
+    (c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02,
+  );
+  const hasEpisodeSrt = validEpisodeSrtCues.length > 0;
 
   for (let i = 0; i < epShots.length; i += 1) {
     const shot = epShots[i]!;
@@ -428,7 +433,7 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
         });
       }
     }
-    if (shot.subtitle.trim()) subtitleCount += 1;
+    if (shot.subtitle.trim()) perShotSubtitleCount += 1;
     if (!hasEpisodeSrt && shot.subtitleAlignmentStatus === "needs_review" && (shot.subtitle.trim() || shot.dialogue.trim())) {
       formalBlockingIssues.push({
         shotId: shot.id, shotIndex, shotTitle: shot.title,
@@ -437,6 +442,8 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
     }
   }
 
+  const subtitleMode: "episode_srt" | "per_shot" = hasEpisodeSrt ? "episode_srt" : "per_shot";
+  const subtitleCount = hasEpisodeSrt ? validEpisodeSrtCues.length : perShotSubtitleCount;
   const bgmAsset = workspace.project.bgmAssetId ? (workspace.assets.find((a) => a.id === workspace.project.bgmAssetId) ?? null) : null;
   const totalDurationSec = estimateEpisodeNominalDurationSec(epShots);
   let blockingReason: string | null = null;
@@ -448,7 +455,7 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
 
   return {
     totalShots: epShots.length, totalDurationSec, visualReadyCount, realVideoCount, realImageCount,
-    placeholderCount, speechCount, subtitleCount, bgmAsset, missingVisualShots, formalBlockingIssues,
+    placeholderCount, speechCount, subtitleCount, subtitleMode, bgmAsset, missingVisualShots, formalBlockingIssues,
     canExport: blockingReason === null, canFormalExport: blockingReason === null && formalBlockingIssues.length === 0, blockingReason,
   };
 }

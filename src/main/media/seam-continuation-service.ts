@@ -16,7 +16,7 @@ import type {
 import { sha256FileSyncChunked, stageContentAddressedAsset } from "../storage/cas-file";
 import { importShotTakeInDb } from "../storage/media-import";
 import type { ProjectStore } from "../storage/project-store";
-import { selectTakeInDb } from "../storage/shot-mutations";
+import { selectTakeInDb, syncEpisodeShotOrdinalsInDb } from "../storage/shot-mutations";
 import { markDependentDownstreamSeamsNeedsReview } from "../storage/upstream-seam-invalidation";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { probeFileDurationSec } from "./motion-filters";
@@ -257,6 +257,7 @@ export async function adoptSeamContinuationCandidate(
         bridgeTakeId, bridgeShotId, cand.mediaPath, cand.mediaSha256, cand.prompt, bridgeDur, now,
       );
       db.run(`UPDATE shots SET performance_sheet_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify(nextSheetWithAdopted), now, nextShot.id);
+      syncEpisodeShotOrdinalsInDb(db, input.episodeId);
 
       const epRow = db.get<{ subtitle_cues_json: string | null; bgm_cues_json: string | null }>(
         `SELECT subtitle_cues_json, bgm_cues_json FROM episodes WHERE id = ?`, input.episodeId,

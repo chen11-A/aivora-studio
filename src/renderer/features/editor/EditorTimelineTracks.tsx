@@ -269,37 +269,37 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
                   }
                 >
                   {Math.abs(seg.playbackRate - 1) > 0.01 && (
-                    <span className={`px-1 rounded text-[9px] font-medium tabular-nums ${active ? "bg-black/25 text-cyan-200" : "bg-cyan-500/15 text-cyan-300"}`}>
+                    <span className={`px-1 rounded text-[9px] font-semibold tabular-nums ${active ? "bg-black/30 text-cyan-100" : "bg-[var(--accent-cyan-soft)] text-[var(--accent-cyan-text)]"}`}>
                       {seg.playbackRate}x
                     </span>
                   )}
                   {seg.freezeTailSec > 0.05 && (
-                    <span className={`px-1 rounded text-[9px] font-medium ${active ? "bg-black/25 text-sky-200" : "bg-sky-500/15 text-sky-300"}`}>
+                    <span className={`px-1 rounded text-[9px] font-semibold ${active ? "bg-black/30 text-sky-100" : "bg-[var(--track-srt-badge-bg)] text-[var(--track-srt-text)]"}`}>
                       ❄
                     </span>
                   )}
                   {fxShort && (
-                    <span className={`px-1 rounded text-[9px] font-medium ${active ? "bg-black/25 text-amber-200" : "bg-amber-500/15 text-amber-300"}`}>
+                    <span className={`px-1 rounded text-[9px] font-semibold ${active ? "bg-black/30 text-amber-100" : "bg-[var(--accent-amber-soft)] text-[var(--accent-amber-text)]"}`}>
                       {fxShort}
                     </span>
                   )}
                   {hasActiveReframe(shot.reframe) && (
-                    <span className={`px-1 rounded text-[9px] font-medium ${active ? "bg-black/25 text-emerald-200" : "bg-emerald-500/15 text-emerald-300"}`}>
+                    <span className={`px-1 rounded text-[9px] font-semibold ${active ? "bg-black/30 text-emerald-100" : "bg-[var(--accent-success-soft)] text-[var(--accent-success-text)]"}`}>
                       构图
                     </span>
                   )}
                   {shot.overlayCard && (
-                    <span className={`px-1 rounded text-[9px] font-medium ${active ? "bg-black/25 text-violet-200" : "bg-violet-500/15 text-violet-300"}`}>
+                    <span className={`px-1 rounded text-[9px] font-semibold ${active ? "bg-black/30 text-violet-100" : "bg-[var(--accent-violet-soft)] text-[var(--accent-violet-text)]"}`}>
                       ✨包装
                     </span>
                   )}
                   {(shot.actionSfxCues?.length ?? 0) > 0 && (
-                    <span className={`px-1 rounded text-[9px] font-medium tabular-nums ${active ? "bg-black/25 text-sky-200" : "bg-sky-500/15 text-sky-300"}`}>
+                    <span className={`px-1 rounded text-[9px] font-semibold tabular-nums ${active ? "bg-black/30 text-sky-100" : "bg-[var(--track-srt-badge-bg)] text-[var(--track-srt-text)]"}`}>
                       🔊{shot.actionSfxCues!.length}
                     </span>
                   )}
                   {sfxLabel && (
-                    <span className={`px-1 rounded text-[9px] font-medium ${active ? "bg-black/25 text-[#fde68a]" : "bg-[var(--accent-amber-soft)] text-[var(--accent-amber-text)]"}`}>
+                    <span className={`px-1 rounded text-[9px] font-semibold ${active ? "bg-black/30 text-amber-100" : "bg-[var(--accent-amber-soft)] text-[var(--accent-amber-text)]"}`}>
                       ⚡{sfxLabel}
                     </span>
                   )}

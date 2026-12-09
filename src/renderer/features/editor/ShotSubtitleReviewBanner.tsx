@@ -48,7 +48,7 @@ export function ShotSubtitleReviewBanner(props: {
           type="button"
           data-testid="btn-confirm-subtitle-aligned"
           onClick={() => onConfirm(draft.trim())}
-          className="aivora-pressable h-7 px-2 rounded-md bg-[var(--accent-amber-text)] text-slate-950 font-semibold text-[10px] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+          className="aivora-pressable h-7 px-2 rounded-md bg-[var(--accent-amber)] hover:opacity-95 text-white font-semibold text-[10px] inline-flex items-center gap-1 shrink-0 cursor-pointer"
         >
           <Check className="w-3 h-3" />
           <span>确认对齐</span>

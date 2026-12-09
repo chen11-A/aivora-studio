@@ -1,4 +1,5 @@
 import type { AivoraDesktopApi } from "../../shared/ipc-contract";
+import { renumberShotTitleOrdinal } from "../../shared/shot-title-ordinal";
 import type {
   Asset,
   Episode,
@@ -181,6 +182,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       for (const s of epShots) if (s.orderIndex >= insertIdx) s.orderIndex += 1;
       const shot: Shot = { id: `sh_${Date.now()}`, sceneId: input.sceneId, episodeId: input.episodeId, orderIndex: insertIdx, title: `镜 ${String(insertIdx + 1).padStart(2, "0")} · 新镜头`, scale: "中景", cameraMove: "固定", durationSec: 3, trimInSec: 0, trimOutSec: 0, visualPrompt: "", negativePrompt: "", dialogue: "", speaker: "", speakerAssetId: null, speakerStatus: "none", subtitle: "", sourceSpan: null, keyBeat: false, keyBeatReason: "", videoPlanMode: "paid_video", characterAssetIds: [], selectedImageTakeId: null, selectedVideoTakeId: null, selectedSpeechTakeId: null, updatedAt: new Date().toISOString() };
       ws.shots.push(shot);
+      ws.shots.filter((s) => s.episodeId === input.episodeId).sort((a, b) => a.orderIndex - b.orderIndex).forEach((s, i) => { s.orderIndex = i; s.title = renumberShotTitleOrdinal(s.title, i + 1); });
       return structuredClone(shot);
     },
     moveShot: async (input) => {
@@ -191,7 +193,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       const swapIdx = input.direction === "up" ? idx - 1 : idx + 1;
       if (idx >= 0 && swapIdx >= 0 && swapIdx < epShots.length) {
         [epShots[idx], epShots[swapIdx]] = [epShots[swapIdx]!, epShots[idx]!];
-        epShots.forEach((s, i) => { s.orderIndex = i; });
+        epShots.forEach((s, i) => { s.orderIndex = i; s.title = renumberShotTitleOrdinal(s.title, i + 1); });
       }
       return structuredClone(ws);
     },
@@ -199,7 +201,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       const ws = getWs(input.projectId);
       const target = ws.shots.find((s) => s.id === input.shotId)!;
       ws.shots = ws.shots.filter((s) => s.id !== input.shotId);
-      ws.shots.filter((s) => s.episodeId === target.episodeId).sort((a, b) => a.orderIndex - b.orderIndex).forEach((s, i) => { s.orderIndex = i; });
+      ws.shots.filter((s) => s.episodeId === target.episodeId).sort((a, b) => a.orderIndex - b.orderIndex).forEach((s, i) => { s.orderIndex = i; s.title = renumberShotTitleOrdinal(s.title, i + 1); });
       return structuredClone(ws);
     },
     updateShot: async (input) => {

@@ -94,32 +94,39 @@ export function registerIpcHandlers(deps: {
   handle(IPC_CHANNELS.TOGGLE_ASSET_LOCK, (projectId: string, assetId: string) =>
     deps.projects.toggleAssetLock(projectId, assetId),
   );
+  const guardImport = async <T extends { ok: boolean; message: string }>(
+    fallback: string,
+    fn: () => Promise<T>,
+  ): Promise<T | { ok: false; message: string }> => {
+    try {
+      return await fn();
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : fallback };
+    }
+  };
   handle(
     IPC_CHANNELS.IMPORT_ASSET_IMAGE,
-    async (input: { projectId: string; assetId: string; sourceFilePath?: string }) => {
-      const picked = await resolveOrPickOpenFile({
-        sourceFilePath: input.sourceFilePath,
-        getWindow: deps.getWindow,
-        title: "选择角色或场景定妆参考图",
-        filters: [{ name: "图片素材", extensions: ["png", "jpg", "jpeg", "webp"] }],
-        cancelMessage: "已取消选择参考图",
-      });
-      if (!picked.ok) return { ok: false, message: picked.message };
-      const asset = deps.projects.importAssetImageFromPath({
-        projectId: input.projectId,
-        assetId: input.assetId,
-        sourceFilePath: picked.filePath,
-      });
-      const keptConfirmed =
-        asset.lockedRef && asset.candidatePaths[0] && asset.candidatePaths[0] !== asset.mediaPath;
-      return {
-        ok: true,
-        asset,
-        message: keptConfirmed
-          ? "新图片已加入候选列表，原已确认参考保持不变，请在右侧确认采用"
-          : "定妆参考图已更新并保留历史候选",
-      };
-    },
+    (input: { projectId: string; assetId: string; sourceFilePath?: string }) =>
+      guardImport("导入参考图失败", async () => {
+        const picked = await resolveOrPickOpenFile({
+          sourceFilePath: input.sourceFilePath, getWindow: deps.getWindow,
+          title: "选择角色或场景定妆参考图",
+          filters: [{ name: "图片素材", extensions: ["png", "jpg", "jpeg", "webp"] }],
+          cancelMessage: "已取消选择参考图",
+        });
+        if (!picked.ok) return { ok: false, message: picked.message };
+        const asset = deps.projects.importAssetImageFromPath({
+          projectId: input.projectId, assetId: input.assetId, sourceFilePath: picked.filePath,
+        });
+        const keptConfirmed =
+          asset.lockedRef && asset.candidatePaths[0] && asset.candidatePaths[0] !== asset.mediaPath;
+        return {
+          ok: true, asset,
+          message: keptConfirmed
+            ? "新图片已加入候选列表，原已确认参考保持不变，请在右侧确认采用"
+            : "定妆参考图已更新并保留历史候选",
+        };
+      }),
   );
   handle(
     IPC_CHANNELS.SELECT_ASSET_CANDIDATE,
@@ -169,53 +176,45 @@ export function registerIpcHandlers(deps: {
   );
   handle(
     IPC_CHANNELS.IMPORT_SHOT_TAKE,
-    async (input: { projectId: string; shotId: string; kind: TakeKind; sourceFilePath?: string }) => {
-      const picked = await resolveOrPickOpenFile({
-        sourceFilePath: input.sourceFilePath,
-        getWindow: deps.getWindow,
-        title:
-          input.kind === "video"
-            ? "导入镜头视频作为新版本"
-            : input.kind === "image"
-              ? "导入镜头图片作为新版本"
-              : "导入镜头对白配音",
-        filters:
-          input.kind === "video"
-            ? [{ name: "视频素材", extensions: ["mp4", "webm", "mov", "m4v", "mkv"] }]
-            : input.kind === "image"
-              ? [{ name: "图片素材", extensions: ["png", "jpg", "jpeg", "webp"] }]
-              : [{ name: "音频素材", extensions: ["mp3", "wav", "m4a", "aac", "ogg", "flac"] }],
-        cancelMessage: "已取消导入素材",
-      });
-      if (!picked.ok) return { ok: false, message: picked.message };
-      const durationSec =
-        input.kind === "video" || input.kind === "speech"
-          ? await probeFileDurationSec(picked.filePath, input.kind)
-          : null;
-      const workspace = deps.projects.importShotTakeFromPath({
-        projectId: input.projectId,
-        shotId: input.shotId,
-        kind: input.kind,
-        sourceFilePath: picked.filePath,
-        durationSec,
-      });
-      const durNote = durationSec ? `（实测 ${durationSec}s）` : "";
-      return { ok: true, workspace, message: `已导入本地素材${durNote}并设为当前选用版本` };
-    },
+    (input: { projectId: string; shotId: string; kind: TakeKind; sourceFilePath?: string }) =>
+      guardImport("导入本地素材失败", async () => {
+        const picked = await resolveOrPickOpenFile({
+          sourceFilePath: input.sourceFilePath, getWindow: deps.getWindow,
+          title:
+            input.kind === "video" ? "导入镜头视频作为新版本"
+              : input.kind === "image" ? "导入镜头图片作为新版本" : "导入镜头对白配音",
+          filters:
+            input.kind === "video" ? [{ name: "视频素材", extensions: ["mp4", "webm", "mov", "m4v", "mkv"] }]
+              : input.kind === "image" ? [{ name: "图片素材", extensions: ["png", "jpg", "jpeg", "webp"] }]
+                : [{ name: "音频素材", extensions: ["mp3", "wav", "m4a", "aac", "ogg", "flac"] }],
+          cancelMessage: "已取消导入素材",
+        });
+        if (!picked.ok) return { ok: false, message: picked.message };
+        const durationSec =
+          input.kind === "video" || input.kind === "speech"
+            ? await probeFileDurationSec(picked.filePath, input.kind)
+            : null;
+        const workspace = deps.projects.importShotTakeFromPath({
+          projectId: input.projectId, shotId: input.shotId, kind: input.kind,
+          sourceFilePath: picked.filePath, durationSec,
+        });
+        const durNote = durationSec ? `（实测 ${durationSec}s）` : "";
+        return { ok: true, workspace, message: `已导入本地素材${durNote}并设为当前选用版本` };
+      }),
   );
 
-  handle(IPC_CHANNELS.IMPORT_PROJECT_BGM, async (projectId: string, sourceFilePath?: string) => {
-    const picked = await resolveOrPickOpenFile({
-      sourceFilePath,
-      getWindow: deps.getWindow,
-      title: "选择项目背景音乐（BGM）",
-      filters: [{ name: "音频文件", extensions: ["mp3", "wav", "m4a", "aac", "ogg", "flac"] }],
-      cancelMessage: "已取消导入背景音乐",
-    });
-    if (!picked.ok) return { ok: false, message: picked.message };
-    const workspace = deps.projects.importProjectBgmFromPath(projectId, picked.filePath);
-    return { ok: true, workspace, message: "已导入背景音乐并绑定至配乐轨" };
-  });
+  handle(IPC_CHANNELS.IMPORT_PROJECT_BGM, (projectId: string, sourceFilePath?: string) =>
+    guardImport("导入背景音乐失败", async () => {
+      const picked = await resolveOrPickOpenFile({
+        sourceFilePath, getWindow: deps.getWindow, title: "选择项目背景音乐（BGM）",
+        filters: [{ name: "音频文件", extensions: ["mp3", "wav", "m4a", "aac", "ogg", "flac"] }],
+        cancelMessage: "已取消导入背景音乐",
+      });
+      if (!picked.ok) return { ok: false, message: picked.message };
+      const workspace = deps.projects.importProjectBgmFromPath(projectId, picked.filePath);
+      return { ok: true, workspace, message: "已导入背景音乐并绑定至配乐轨" };
+    }),
+  );
 
   handle(IPC_CHANNELS.CLEAR_PROJECT_BGM, (projectId: string) =>
     deps.projects.updateProjectSettings({ projectId, bgmAssetId: null }),

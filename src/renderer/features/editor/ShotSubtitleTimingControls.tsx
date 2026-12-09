@@ -136,7 +136,7 @@ export function ShotSubtitleTimingControls(props: {
       <div className="flex items-center justify-between gap-2">
         <span className="text-[var(--text-secondary)] flex items-center gap-1.5 font-medium truncate">
           <Clock
-            className={`w-3.5 h-3.5 shrink-0 ${isEpisodeSrtMode ? "text-sky-400" : "text-[var(--accent-amber-text)]"}`}
+            className={`w-3.5 h-3.5 shrink-0 ${isEpisodeSrtMode ? "text-[var(--track-srt-border)]" : "text-[var(--accent-amber-text)]"}`}
           />
           <span className="truncate">
             {isEpisodeSrtMode
@@ -149,7 +149,7 @@ export function ShotSubtitleTimingControls(props: {
             type="button"
             data-testid="btn-clear-episode-srt"
             onClick={() => onUpdateEpisodeCues([], "切回按镜字幕")}
-            className="aivora-pressable text-[10px] text-sky-400 hover:underline inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
+            className="aivora-pressable text-[10px] text-[var(--accent-primary-text)] hover:underline inline-flex items-center gap-0.5 shrink-0 cursor-pointer font-medium"
           >
             <RotateCcw className="w-2.5 h-2.5" />
             <span>切回按镜</span>
@@ -171,7 +171,7 @@ export function ShotSubtitleTimingControls(props: {
 
       {isEpisodeSrtMode && activeEpCue ? (
         <>
-          <div className="text-[10px] text-sky-300/90 truncate" title={activeEpCue.text}>
+          <div className="text-[10px] text-[var(--track-srt-text)] font-medium truncate" title={activeEpCue.text}>
             #{activeEpIdx + 1} · {activeEpCue.text}
           </div>
           <div className="grid grid-cols-2 gap-2 items-center">

@@ -122,6 +122,14 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     return true;
   };
 
+  const runGuarded = async (fallback: string, fn: () => Promise<void>) => {
+    try {
+      await fn();
+    } catch (err) {
+      flashToast(cleanIpcError(err, fallback));
+    }
+  };
+
   const enterWorkspace = (ws: ProjectWorkspace) => {
     useEditHistoryStore.getState().clear();
     entitySync.resetAllBuffers();
@@ -306,99 +314,94 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       const ws = get().workspace;
       const epId = get().activeEpisodeId;
       if (!ws || !epId || !(await guardFlush())) return;
-      const shot = await client.createShot({ projectId: ws.project.id, episodeId: epId, sceneId, beforeShotId });
-      const fresh = await client.openProject(ws.project.id);
-      set({ workspace: fresh, activeShotId: shot.id });
+      await runGuarded("新增镜头失败", async () => {
+        const shot = await client.createShot({ projectId: ws.project.id, episodeId: epId, sceneId, beforeShotId });
+        set({ workspace: await client.openProject(ws.project.id), activeShotId: shot.id });
+      });
     },
-
     async moveShot(shotId, direction) {
       const ws = get().workspace;
       if (!ws || !(await guardFlush())) return;
-      const fresh = await client.moveShot({ projectId: ws.project.id, shotId, direction });
-      set({ workspace: fresh, activeShotId: shotId });
+      await runGuarded("调整镜头顺序失败", async () => {
+        set({ workspace: await client.moveShot({ projectId: ws.project.id, shotId, direction }), activeShotId: shotId });
+      });
     },
-
     async deleteShot(shotId) {
       const ws = get().workspace;
       const epId = get().activeEpisodeId;
       if (!ws || !(await guardFlush())) return;
-      const fresh = await client.deleteShot({ projectId: ws.project.id, shotId });
-      const nextShot = fresh.shots.filter((s) => s.episodeId === epId).sort((a, b) => a.orderIndex - b.orderIndex)[0]?.id ?? null;
-      set({ workspace: fresh, activeShotId: nextShot });
+      await runGuarded("删除镜头失败", async () => {
+        const fresh = await client.deleteShot({ projectId: ws.project.id, shotId });
+        const nextShot = fresh.shots.filter((s) => s.episodeId === epId).sort((a, b) => a.orderIndex - b.orderIndex)[0]?.id ?? null;
+        set({ workspace: fresh, activeShotId: nextShot });
+      });
     },
-
-    editShot(patch) {
-      entitySync.editShot(patch);
-    },
-
+    editShot(patch) { entitySync.editShot(patch); },
     async selectTake(shotId, takeId, kind, options) {
       const ws = get().workspace;
       if (!ws) return;
-      const fresh = await client.selectTake({
-        projectId: ws.project.id,
-        shotId,
-        takeId,
-        kind,
-        keepOriginalAudio: options?.keepOriginalAudio,
+      await runGuarded("切换候选版本失败", async () => {
+        const fresh = await client.selectTake({
+          projectId: ws.project.id, shotId, takeId, kind, keepOriginalAudio: options?.keepOriginalAudio,
+        });
+        set({ workspace: fresh, saveState: "saved" });
+        if (kind === "video" && options?.keepOriginalAudio) {
+          flashToast("已只换画面并保留原声（新画面底噪已自动静音）");
+        }
       });
-      set({ workspace: fresh, saveState: "saved" });
-      if (kind === "video" && options?.keepOriginalAudio) {
-        flashToast("已只换画面并保留原声（新画面底噪已自动静音）");
-      }
     },
-
     async addSyntheticTake(shotId, kind, label) {
       const ws = get().workspace;
       if (!ws) return;
-      const fresh = await client.addSyntheticTake({ projectId: ws.project.id, shotId, kind, label });
-      set({ workspace: fresh, saveState: "saved" });
-      flashToast("已新增候选版本并切换使用");
+      await runGuarded("新增候选版本失败", async () => {
+        set({ workspace: await client.addSyntheticTake({ projectId: ws.project.id, shotId, kind, label }), saveState: "saved" });
+        flashToast("已新增候选版本并切换使用");
+      });
     },
-
-    editAsset(patch) {
-      entitySync.editAsset(patch);
-    },
-
+    editAsset(patch) { entitySync.editAsset(patch); },
     async importAssetImage(assetId, sourceFilePath) {
       const ws = get().workspace;
       if (!ws || !(await guardFlush())) return;
-      const res = await client.importAssetImage({ projectId: ws.project.id, assetId, sourceFilePath });
-      if (res.ok && res.asset) {
-        set({ workspace: { ...ws, assets: ws.assets.map((a) => (a.id === assetId ? res.asset! : a)) }, saveState: "saved" });
-      }
-      flashToast(res.message);
+      await runGuarded("导入定妆参考图失败", async () => {
+        const res = await client.importAssetImage({ projectId: ws.project.id, assetId, sourceFilePath });
+        if (res.ok && res.asset) set({ workspace: { ...ws, assets: ws.assets.map((a) => (a.id === assetId ? res.asset! : a)) }, saveState: "saved" });
+        flashToast(res.message);
+      });
     },
-
     async selectAssetCandidate(assetId, mediaPath) {
       const ws = get().workspace;
       if (!ws) return;
-      const updated = await client.selectAssetCandidate({ projectId: ws.project.id, assetId, mediaPath });
-      set({ workspace: { ...ws, assets: ws.assets.map((a) => (a.id === assetId ? updated : a)) }, saveState: "saved" });
-      flashToast(`已将所选定妆图设为「${updated.name}」的已确认参考`);
+      await runGuarded("切换定妆参考图失败", async () => {
+        const updated = await client.selectAssetCandidate({ projectId: ws.project.id, assetId, mediaPath });
+        set({ workspace: { ...ws, assets: ws.assets.map((a) => (a.id === assetId ? updated : a)) }, saveState: "saved" });
+        flashToast(`已将所选定妆图设为「${updated.name}」的已确认参考`);
+      });
     },
-
     async importShotTake(shotId, kind, sourceFilePath) {
       const ws = get().workspace;
       if (!ws || !(await guardFlush())) return;
-      const res = await client.importShotTake({ projectId: ws.project.id, shotId, kind, sourceFilePath });
-      if (res.ok && res.workspace) set({ workspace: res.workspace, saveState: "saved" });
-      flashToast(res.message);
+      await runGuarded("导入本地素材失败", async () => {
+        const res = await client.importShotTake({ projectId: ws.project.id, shotId, kind, sourceFilePath });
+        if (res.ok && res.workspace) set({ workspace: res.workspace, saveState: "saved" });
+        flashToast(res.message);
+      });
     },
-
     async importProjectBgm(sourceFilePath) {
       const ws = get().workspace;
       if (!ws || !(await guardFlush())) return;
-      const res = await client.importProjectBgm(ws.project.id, sourceFilePath);
-      if (res.ok && res.workspace) set({ workspace: res.workspace, saveState: "saved" });
-      flashToast(res.message);
+      await runGuarded("导入背景音乐失败", async () => {
+        const res = await client.importProjectBgm(ws.project.id, sourceFilePath);
+        if (res.ok && res.workspace) set({ workspace: res.workspace, saveState: "saved" });
+        flashToast(res.message);
+      });
     },
-
     async clearProjectBgm() {
       const ws = get().workspace;
       if (!ws || !(await guardFlush())) return;
-      const fresh = await client.clearProjectBgm(ws.project.id);
-      set({ workspace: fresh, saveState: "saved" });
-      flashToast("已移除背景音乐");
+      await runGuarded("移除背景音乐失败", async () => {
+        set({ workspace: await client.clearProjectBgm(ws.project.id), saveState: "saved" });
+        flashToast("已移除背景音乐");
+      });
     },
 
     async exportCurrentEpisode(options) {
@@ -430,7 +433,9 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     async exportArchive() {
       const ws = get().workspace;
       if (!ws || !(await guardFlush())) return;
-      flashToast((await client.exportProjectArchive(ws.project.id)).message);
+      await runGuarded("导出工程备份包失败", async () => {
+        flashToast((await client.exportProjectArchive(ws.project.id)).message);
+      });
     },
     async importArchive() {
       try {

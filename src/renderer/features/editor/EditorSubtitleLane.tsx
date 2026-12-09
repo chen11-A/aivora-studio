@@ -204,15 +204,15 @@ export function EditorSubtitleLane(props: {
     return (
       <div className="grid grid-cols-[64px_minmax(0,1fr)] items-center gap-2 h-7">
         <span
-          className="text-[11px] text-sky-300 flex items-center gap-1"
+          className="text-[11px] text-[var(--track-srt-text)] flex items-center gap-1 font-medium"
           title="整集连续 SRT 字幕轨（跨镜不断开、不重播）"
         >
-          <Subtitles className="w-3 h-3 shrink-0" /> SRT轨
+          <Subtitles className="w-3 h-3 shrink-0 text-[var(--track-srt-border)]" /> SRT轨
         </span>
         <div
           data-testid="episode-subtitle-track"
           style={{ width: `${trackWidthPx}px` }}
-          className="relative h-full rounded-md bg-[var(--bg-inset)]/60 border border-sky-400/30 overflow-hidden shrink-0"
+          className="relative h-full rounded-md bg-[var(--bg-inset)]/60 border border-[var(--track-srt-border)]/45 overflow-hidden shrink-0"
         >
           {validEpCues.map((cue, idx) => {
             const leftPx = computePlayheadX(layouts, cue.startSec);
@@ -228,10 +228,10 @@ export function EditorSubtitleLane(props: {
                 data-testid={`episode-subtitle-bar-${idx}`}
                 title={`${cue.text} (${cue.startSec.toFixed(1)}s~${cue.endSec.toFixed(1)}s${isCrossShot ? " · 跨镜连续" : ""}，拖动左右缘可调整起止)`}
                 style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
-                className={`group absolute inset-y-0 px-2 rounded-md flex items-center justify-between gap-1 overflow-hidden text-[10px] ${
+                className={`group absolute inset-y-0 px-2 rounded-md flex items-center justify-between gap-1 overflow-hidden text-[10px] font-medium ${
                   isCrossShot
-                    ? "bg-sky-500/25 border border-sky-400 text-sky-100"
-                    : "bg-amber-500/22 border border-amber-400/80 text-[var(--track-subtitle-text)]"
+                    ? "bg-[var(--track-srt-bg)] border border-[var(--track-srt-border)] text-[var(--track-srt-text)]"
+                    : "bg-[var(--track-subtitle-bg)] border border-[var(--accent-amber-border)] text-[var(--track-subtitle-text)]"
                 }`}
               >
                 {onUpdateEpisodeSubtitleCues && (
@@ -245,14 +245,14 @@ export function EditorSubtitleLane(props: {
                     onPointerMove={moveSubDrag}
                     onPointerUp={endSubDrag}
                     onPointerCancel={endSubDrag}
-                    className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize z-10 hover:bg-sky-300/80 group-hover:bg-sky-300/25 transition-colors"
+                    className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize z-10 hover:bg-sky-400/70 group-hover:bg-sky-400/20 transition-colors"
                   />
                 )}
                 <span className="block truncate min-w-0">{cue.text}</span>
                 {isCrossShot && (
                   <span
                     data-testid={`episode-subtitle-cross-badge-${idx}`}
-                    className="px-1 rounded bg-sky-400/25 text-sky-100 text-[9px] font-semibold shrink-0"
+                    className="px-1 rounded bg-[var(--track-srt-badge-bg)] text-[var(--track-srt-text)] text-[9px] font-semibold shrink-0"
                   >
                     跨镜
                   </span>
@@ -268,7 +268,7 @@ export function EditorSubtitleLane(props: {
                     onPointerMove={moveSubDrag}
                     onPointerUp={endSubDrag}
                     onPointerCancel={endSubDrag}
-                    className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize z-10 hover:bg-sky-300/80 group-hover:bg-sky-300/25 transition-colors"
+                    className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize z-10 hover:bg-sky-400/70 group-hover:bg-sky-400/20 transition-colors"
                   />
                 )}
               </div>
@@ -326,9 +326,9 @@ export function EditorSubtitleLane(props: {
                   style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
                   className={`group absolute inset-y-0 px-2 rounded-md flex items-center justify-between gap-1 overflow-hidden text-[10px] ${
                     needsReview
-                      ? "bg-amber-500/15 border border-dashed border-amber-400 text-amber-200"
+                      ? "bg-[var(--accent-amber-soft)] border border-dashed border-[var(--accent-amber)] text-[var(--accent-amber-ink)] font-medium"
                       : validCues.length > 0
-                        ? "bg-amber-500/22 border border-amber-400/80 text-[var(--track-subtitle-text)]"
+                        ? "bg-[var(--track-subtitle-bg)] border border-[var(--accent-amber)] text-[var(--track-subtitle-text)]"
                         : "bg-[var(--track-subtitle-bg)] border border-[var(--accent-amber-border)] text-[var(--track-subtitle-text)]"
                   }`}
                 >
@@ -343,14 +343,14 @@ export function EditorSubtitleLane(props: {
                       onPointerMove={moveSubDrag}
                       onPointerUp={endSubDrag}
                       onPointerCancel={endSubDrag}
-                      className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize z-10 hover:bg-amber-300/80 group-hover:bg-amber-300/25 transition-colors"
+                      className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize z-10 hover:bg-amber-400/70 group-hover:bg-amber-400/20 transition-colors"
                     />
                   )}
                   <span className="block truncate min-w-0">{label}</span>
                   {needsReview && (
                     <span
                       data-testid={`subtitle-review-badge-${idx}`}
-                      className="px-1 rounded bg-amber-400/25 text-amber-200 text-[9px] font-semibold shrink-0"
+                      className="px-1 rounded bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] text-[var(--accent-amber-text)] text-[9px] font-semibold shrink-0"
                     >
                       待核对
                     </span>

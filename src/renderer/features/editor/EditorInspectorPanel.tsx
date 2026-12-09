@@ -148,7 +148,11 @@ export function EditorInspectorPanel(props: {
           </div>
           <div className="flex items-center justify-between gap-2 text-[10px] opacity-90 tabular-nums">
             <span className="truncate">
-              画面 {readiness.visualReadyCount}/{readiness.totalShots} · 字幕 {readiness.subtitleCount} · 配音 {readiness.speechCount}
+              画面 {readiness.visualReadyCount}/{readiness.totalShots} ·{" "}
+              {readiness.subtitleMode === "episode_srt"
+                ? `整集 SRT ${readiness.subtitleCount}`
+                : `字幕 ${readiness.subtitleCount}`}{" "}
+              · 配音 {readiness.speechCount}
             </span>
             {issueCount > 0 && activeTab !== "export" && (
               <button
@@ -427,9 +431,15 @@ export function EditorInspectorPanel(props: {
                   <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] py-1.5 px-1">
                     <div className="text-[10px] text-[var(--text-muted)]">字幕</div>
                     <div className="text-[12px] font-semibold text-[var(--text-primary)]">
-                      {readiness.subtitleCount}/{readiness.totalShots}
+                      {readiness.subtitleMode === "episode_srt"
+                        ? `${readiness.subtitleCount} 条`
+                        : `${readiness.subtitleCount}/${readiness.totalShots}`}
                     </div>
-                    <div className="text-[10px] text-[var(--text-muted)]">画板 {readiness.placeholderCount}</div>
+                    <div className="text-[10px] text-[var(--text-muted)]">
+                      {readiness.subtitleMode === "episode_srt"
+                        ? "整集 SRT 轨"
+                        : `画板 ${readiness.placeholderCount}`}
+                    </div>
                   </div>
                   <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] py-1.5 px-1">
                     <div className="text-[10px] text-[var(--text-muted)]">配音</div>

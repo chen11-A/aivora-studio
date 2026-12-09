@@ -232,8 +232,10 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
               </div>
               <div className="flex justify-between gap-2">
                 <span>字幕与音量</span>
-                <span className="text-[var(--text-primary)] tabular-nums">
-                  {readiness.subtitleCount} 条字幕 ·{" "}
+                <span className="text-[var(--text-primary)] tabular-nums" data-testid="export-modal-subtitles">
+                  {readiness.subtitleMode === "episode_srt"
+                    ? `${readiness.subtitleCount} 条整集 SRT 字幕`
+                    : `${readiness.subtitleCount} 条字幕`} ·{" "}
                   {workspace.project.loudnessNormalize ? "自动音量均衡（-16 LUFS）" : "保留原音量"}
                 </span>
               </div>

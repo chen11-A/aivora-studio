@@ -15,6 +15,7 @@ import type {
   SubtitleAlignmentStatus,
 } from "../../shared/types/domain";
 import type { ShotSplitRestoreSnapshot } from "../../shared/types/v24-ipc";
+import { syncEpisodeShotOrdinalsInDb } from "./shot-mutations";
 import type { SqliteDriver } from "./sqlite-driver";
 
 export { splitTextByTimelineRatio };
@@ -63,6 +64,7 @@ export function reorderEpisodeShotsInDb(
     input.orderedShotIds.forEach((shotId, idx) => {
       db.run(`UPDATE shots SET order_index = ?, updated_at = ? WHERE id = ?`, idx, now, shotId);
     });
+    syncEpisodeShotOrdinalsInDb(db, input.episodeId);
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 }
@@ -356,6 +358,7 @@ export function splitShotAtTimeInDb(
         db.run(`UPDATE takes SET prompt_snapshot = ? WHERE id = ?`, formatSplitSpeechSnap(textSplit.partBDialogue), clonedTakes.selectedSpeechTakeId);
       }
     }
+    syncEpisodeShotOrdinalsInDb(db, episodeId);
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 
@@ -411,11 +414,7 @@ export function unsplitShotInDb(
     db.run(`DELETE FROM takes WHERE shot_id = ?`, input.secondShotId);
     db.run(`DELETE FROM shots WHERE id = ?`, input.secondShotId);
 
-    const remaining = db.all<{ id: string }>(
-      `SELECT id FROM shots WHERE episode_id = ? ORDER BY order_index ASC, id ASC`,
-      firstRow.episode_id,
-    );
-    remaining.forEach((s, idx) => db.run(`UPDATE shots SET order_index = ? WHERE id = ?`, idx, s.id));
+    syncEpisodeShotOrdinalsInDb(db, firstRow.episode_id);
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 }
@@ -476,6 +475,7 @@ export function duplicateShotInDb(
       `UPDATE shots SET selected_image_take_id = ?, selected_video_take_id = ?, selected_speech_take_id = ? WHERE id = ?`,
       clonedTakes.selectedImageTakeId, clonedTakes.selectedVideoTakeId, clonedTakes.selectedSpeechTakeId, newShotId,
     );
+    syncEpisodeShotOrdinalsInDb(db, episodeId);
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 

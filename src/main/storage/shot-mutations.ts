@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolveShotTrimWindow } from "../../shared/media-selection";
 import { reconcileShotTimingOnUpdate } from "../../shared/shot-timing-reconcile";
+import { renumberShotTitleOrdinal } from "../../shared/shot-title-ordinal";
 import {
   UpdateShotInputSchema,
   type Shot,
@@ -16,6 +17,24 @@ function takeColumn(kind: TakeKind): string {
   if (kind === "image") return "selected_image_take_id";
   if (kind === "video") return "selected_video_take_id";
   return "selected_speech_take_id";
+}
+
+/**
+ * Re-normalizes `order_index` (0..N-1) and synchronizes auto-generated `镜 XX · ...` title
+ * prefixes for every shot in an episode so insertions, moves, deletes, splits, and duplicates
+ * never produce duplicate or out-of-sync shot numbers. Custom titles without `镜 XX` are untouched.
+ */
+export function syncEpisodeShotOrdinalsInDb(db: SqliteDriver, episodeId: string): void {
+  const rows = db.all<{ id: string; order_index: number; title: string }>(
+    `SELECT id, order_index, title FROM shots WHERE episode_id = ? ORDER BY order_index ASC, id ASC`,
+    episodeId,
+  );
+  rows.forEach((row, idx) => {
+    const nextTitle = renumberShotTitleOrdinal(row.title, idx + 1);
+    if (row.order_index !== idx || nextTitle !== row.title) {
+      db.run(`UPDATE shots SET order_index = ?, title = ? WHERE id = ?`, idx, nextTitle, row.id);
+    }
+  });
 }
 
 export function createShotInDb(
@@ -50,6 +69,7 @@ export function createShotInDb(
       title,
       now,
     );
+    syncEpisodeShotOrdinalsInDb(db, input.episodeId);
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
   return {
@@ -103,6 +123,7 @@ export function moveShotInDb(
     list.forEach((item, i) => {
       db.run(`UPDATE shots SET order_index = ? WHERE id = ?`, i, item.id);
     });
+    syncEpisodeShotOrdinalsInDb(db, row.episode_id);
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 }
@@ -127,6 +148,7 @@ export function deleteShotInDb(
     remaining.forEach((item, i) => {
       db.run(`UPDATE shots SET order_index = ? WHERE id = ?`, i, item.id);
     });
+    syncEpisodeShotOrdinalsInDb(db, row.episode_id);
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 }

@@ -9,8 +9,19 @@ import {
   type PreviewTimelineWindow,
 } from "@shared/preview-timeline";
 import { planShotSplit, splitShotTextByTiming } from "@shared/shot-split-math";
+import { renumberShotTitleOrdinal } from "@shared/shot-title-ordinal";
 import type { ProjectWorkspace } from "@shared/types/domain";
 import type { V24DesktopApi } from "@shared/types/v24-cinematics";
+
+function syncPreviewEpisodeShotOrdinals(ws: ProjectWorkspace, episodeId: string): void {
+  ws.shots
+    .filter((s) => s.episodeId === episodeId)
+    .sort((a, b) => a.orderIndex - b.orderIndex)
+    .forEach((s, idx) => {
+      s.orderIndex = idx;
+      s.title = renumberShotTitleOrdinal(s.title, idx + 1);
+    });
+}
 
 export function createV24PreviewFallback(
   workspaces: Map<string, ProjectWorkspace>,
@@ -33,6 +44,7 @@ export function createV24PreviewFallback(
           ? { ...s, orderIndex: orderMap.get(s.id)! }
           : s,
       );
+      syncPreviewEpisodeShotOrdinals(ws, episodeId);
       return { ok: true, workspace: structuredClone(ws), message: "已更新镜头顺序" };
     },
     splitShotAtTime: async ({ projectId, shotId, splitOffsetSec }) => {
@@ -112,6 +124,7 @@ export function createV24PreviewFallback(
         impactFx: "none",
         freezeTailSec: win.freezeTailSec,
       });
+      syncPreviewEpisodeShotOrdinals(ws, orig.episodeId);
       return {
         ok: true,
         workspace: structuredClone(ws),
@@ -132,12 +145,7 @@ export function createV24PreviewFallback(
       if (!first) return { ok: false, message: "原前半段镜头不存在" };
       Object.assign(first, snapshot);
       ws.shots = ws.shots.filter((s) => s.id !== secondShotId);
-      ws.shots
-        .filter((s) => s.episodeId === snapshot.episodeId)
-        .sort((a, b) => a.orderIndex - b.orderIndex)
-        .forEach((s, idx) => {
-          s.orderIndex = idx;
-        });
+      syncPreviewEpisodeShotOrdinals(ws, snapshot.episodeId);
       return { ok: true, workspace: structuredClone(ws), message: "已撤销拆镜" };
     },
     duplicateShot: async ({ projectId, shotId }) => {
@@ -155,6 +163,7 @@ export function createV24PreviewFallback(
         orderIndex: orig.orderIndex + 1,
         title: `${orig.title} · 副本`,
       });
+      syncPreviewEpisodeShotOrdinals(ws, orig.episodeId);
       return { ok: true, workspace: structuredClone(ws), newShotId, message: "已复制镜头" };
     },
     probeHardwareEncoder: async () => ({
