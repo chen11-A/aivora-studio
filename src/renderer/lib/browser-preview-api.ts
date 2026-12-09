@@ -324,7 +324,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     cancelEpisodeExport: desktopOnly("浏览器预览模式无导出任务"),
     onFlushBeforeClose: noopUnsub,
     notifyFlushComplete: () => undefined,
-    getAppInfo: async () => ({ version: "2.8.1", workspaceRoot: "我的作品", sqliteEngine: "browser-preview", platform: "web" }),
+    getAppInfo: async () => ({ version: "2.8.2", workspaceRoot: "我的作品", sqliteEngine: "browser-preview", platform: "web" }),
     loadDeliveryQueue: async () => null,
     runMultiEpisodeDelivery: async () => ({ ok: false, queue: null, rerenderedCount: 0, skippedVerifiedCount: 0, failedEpisodeIds: [], mergedOutputPath: null, message: "请在桌面端执行多集交付与断点续跑" }),
     runEpisodeContentQc: async ({ episodeId }) => ({ episodeId, snapshotDigest: "preview", ok: true, requiresHumanSignOff: true, humanSignedOff: false, errorCount: 0, warnCount: 0, issues: [], highRiskSeamShotIds: [], summary: "浏览器预览模式" }),
