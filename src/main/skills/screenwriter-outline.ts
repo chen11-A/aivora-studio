@@ -4,7 +4,12 @@ import type {
   ScreenwriterOutlineProposal,
   ScreenwriterSceneDraft,
 } from "../../shared/types/story-pipeline";
-import { extractCanonicalCastAndScenes, isValidCanonicalSceneName } from "./cast-extractor";
+import {
+  cleanExtractedLocationName,
+  extractCanonicalCastAndScenes,
+  isValidCanonicalSceneName,
+  LOCATION_SUFFIX_RE,
+} from "./cast-extractor";
 
 export const SCREENWRITER_SKILL_VERSION = "1.0.0";
 
@@ -65,16 +70,16 @@ function inferSceneLocationName(lines: string[], fallbackTitle: string): string 
     const seg = headMatch[1]!.split(/[·\s\u3000—-]+/)[0]?.trim() ?? "";
     if (isValidCanonicalSceneName(seg)) return seg;
   }
+  const chapMatch = /^第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回卷节篇集][\s\u3000·:：—-]+(.+)$/.exec(first);
+  if (chapMatch) {
+    const seg = chapMatch[1]!.split(/[·\s\u3000—-]+/)[0]?.trim() ?? "";
+    if (isValidCanonicalSceneName(seg)) return seg;
+  }
   const joined = lines.slice(0, 4).join(" ");
-  const locMatch =
-    /([\u4e00-\u9fa5]{1,5}(?:书店|客栈|大殿|主殿|石碑|黑碑|断崖|山崖|悬崖|石崖|渊底|深渊|崖边|祭坛|演武场|老街|长街|巷口|庭院|书房|城门|山门|古庙|栈道|密室|渡口|石室|阁楼|酒馆|茶楼|听山堂|大堂|正堂|学堂))/.exec(
-      joined,
-    );
+  LOCATION_SUFFIX_RE.lastIndex = 0;
+  const locMatch = LOCATION_SUFFIX_RE.exec(joined);
   if (locMatch) {
-    const clean = locMatch[1]!
-      .replace(/^.*(?:压在|落在|停在|立于|位于|来到|走进|踏入|站在|回到|穿过|离开|前往|进入|走出|望向|盯着|敲打着|打着|洒在|漫过|沿着|顺着|奔向|路过|经过|走过|去|到|往|从|在|[着了])/, "")
-      .replace(/^(那家|这家|一座|一片|整个|半个|的)/, "")
-      .trim();
+    const clean = cleanExtractedLocationName(locMatch[1]!);
     if (isValidCanonicalSceneName(clean)) return clean;
   }
   return fallbackTitle.replace(/^第\s*[零一二三四五六七八九十百千万0-9]+\s*[场章回节篇集][·\s:：-]*/, "").trim().slice(0, 12);
@@ -93,9 +98,14 @@ function buildSceneDraft(params: {
   const nonHeadingLines = slice.filter((l) => !isExplicitSceneHeading(l) && !isChapterHeading(l));
   const summarySource = nonHeadingLines[0] ?? slice[0] ?? "";
   const locationName = inferSceneLocationName(slice, params.customTitle ?? "");
+  const fallbackClause = (summarySource.split(/[，。！？!?；;：:]/)[0] ?? "").trim();
+  const fallbackSnippet =
+    fallbackClause.length >= 2 && fallbackClause.length <= 14
+      ? fallbackClause
+      : summarySource.slice(0, 10).replace(/[的了着在]$/, "");
   const rawTitle =
     params.customTitle?.trim() ||
-    `第 ${params.sceneNumber} 场 · ${locationName || summarySource.slice(0, 10) || "剧情段"}`;
+    `第 ${params.sceneNumber} 场 · ${locationName || fallbackSnippet || "剧情段"}`;
   const title = rawTitle.length > 112 ? rawTitle.slice(0, 112) : rawTitle;
   const estimatedShots = Math.max(1, Math.min(28, Math.ceil(Math.max(nonHeadingLines.length, charCount / 55))));
   const warnings: string[] = [];

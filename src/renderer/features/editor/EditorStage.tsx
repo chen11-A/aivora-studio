@@ -283,10 +283,12 @@ export function EditorStage() {
     if (!workspace) return [];
     return epShots.map((shot) => {
       const win = resolveShotTrimWindow(shot);
+      const seg = playback.segments.find((segment) => segment.shot.id === shot.id);
+      const effectiveDurationSec = Number((seg?.durationSec ?? win.effectiveDurationSec).toFixed(1));
       return {
         shot, versionNumber: resolvePreviewVisualTake(shot, workspace.takes)?.versionNumber ?? null,
-        previewIssue: playback.segments.find((segment) => segment.shot.id === shot.id)?.visualIssue?.message,
-        isTrimmed: win.isTrimmed, trimInSec: win.trimInSec, trimOutSec: win.trimOutSec, effectiveDurationSec: win.effectiveDurationSec,
+        previewIssue: seg?.visualIssue?.message,
+        isTrimmed: win.isTrimmed, trimInSec: win.trimInSec, trimOutSec: win.trimOutSec, effectiveDurationSec,
       };
     });
   }, [epShots, workspace, playback.segments]);

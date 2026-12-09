@@ -9,6 +9,7 @@ import {
   Radar,
   X,
 } from "lucide-react";
+import { stripShotOrdinalPrefix } from "@shared/shot-title-ordinal";
 import type { Shot } from "@shared/types/domain";
 import type {
   DownloadWatchState,
@@ -334,11 +335,14 @@ export function ExternalWorkflowModal(props: {
                         }
                       >
                         <option value="">不导入此文件</option>
-                        {epShots.map((sh, idx) => (
-                          <option key={sh.id} value={sh.id}>
-                            镜 {String(idx + 1).padStart(2, "0")} · {sh.title}
-                          </option>
-                        ))}
+                        {epShots.map((sh, idx) => {
+                          const cleanTitle = stripShotOrdinalPrefix(sh.title) || sh.title;
+                          return (
+                            <option key={sh.id} value={sh.id}>
+                              镜 {String(idx + 1).padStart(2, "0")} · {cleanTitle}
+                            </option>
+                          );
+                        })}
                       </select>
                     )}
                   </div>

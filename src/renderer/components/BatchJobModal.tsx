@@ -95,7 +95,10 @@ export function BatchJobModal() {
                   ? `（需付费视频 ${plan.paidVideoShotsInEpisode} 镜）`
                   : ""}
                 {" · "}待补齐{" "}
-                <strong className="text-[var(--accent-primary-text)]">{plan.plans.length}</strong> 镜 · 已跳过{" "}
+                <strong className="text-[var(--accent-primary-text)]">
+                  {plan.pendingShotsCount ?? plan.plans.length}
+                </strong>{" "}
+                镜 · 已跳过{" "}
                 <strong className="text-[var(--accent-success-text)]">{plan.skippedReadyCount}</strong> 镜
               </span>
             </div>
@@ -284,7 +287,9 @@ export function BatchJobModal() {
             ) : (
               <Sparkles className="w-3.5 h-3.5" />
             )}
-            <span className="tabular-nums">开始批量补齐（{plan?.plans.length ?? 0} 镜）</span>
+            <span className="tabular-nums">
+              开始批量补齐（{plan?.canRun ? plan.plans.length : (plan?.pendingShotsCount ?? plan?.plans.length ?? 0)} 镜）
+            </span>
           </button>
         )}
       </div>

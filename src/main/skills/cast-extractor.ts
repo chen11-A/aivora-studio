@@ -46,8 +46,16 @@ const NON_CHARACTER_WORDS = new Set([
 const ACTION_VERB_EMBEDDED_RE =
   /(问|道|说|喊|吼|叫|笑|叹|惊呼|挑眉|垂眸|抬眸|抿唇|眯眼|侧目|看他|看她|看去|微愣|失声|嘶吼|沉吟|顿住|抬眼|抬头|低头|转头|回头|皱眉|咬牙|攥|推|抓|拉|扑|跪|撞|摔|砸|抄起|拔出|抽出|伸手|抬手|摆手|挥手|迈步|转身|起身|落泪|顿了顿|冷哼|望向|盯着|看向|开口|回荡|未落|街角|铭文|传闻)$/;
 
-const LOCATION_SUFFIX_RE =
-  /([\u4e00-\u9fa5]{1,5}(?:书店|客栈|大殿|主殿|偏殿|石碑|黑碑|断崖|山崖|悬崖|天渊|渊底|深渊|崖边|祭坛|演武场|药铺|茶楼|长街|老街|巷口|庭院|书房|城门|宗门|祠堂|古庙|酒馆|栈道|码头|密室|石室|地牢|山洞|竹林|渡口|广场|阁楼|城楼|车站|月台|医院|教室|操场|天台|走廊))/g;
+export const LOCATION_SUFFIX_RE =
+  /([\u4e00-\u9fa5]{1,10}(?:书店|客栈|大殿|主殿|偏殿|石碑|黑碑|断崖|山崖|悬崖|天渊|渊底|深渊|崖边|祭坛|演武场|药铺|茶楼|长街|老街|巷口|庭院|书房|城门|宗门|祠堂|古庙|酒馆|栈道|码头|密室|石室|地牢|山洞|竹林|渡口|广场|阁楼|城楼|车站|站台|月台|雨棚|医院|教室|操场|天台|走廊|听山堂|大堂|正堂|学堂))/g;
+
+export function cleanExtractedLocationName(raw: string): string {
+  return raw
+    .replace(/^.*(?:压在|落在|停在|立于|位于|来到|走进|踏入|站在|回到|穿过|离开|前往|进入|走出|望向|盯着|敲打着|打着|洒在|漫过|沿着|顺着|奔向|路过|经过|走过|砸在|去|到|往|从|在|[着了])/, "")
+    .replace(/^(?:那家|这家|一座|一片|整个|半个|前方|远处|身后|脚下|头顶|过|的)+/, "")
+    .replace(/^[\u4e00-\u9fa5]{1,5}的/, "")
+    .trim();
+}
 
 const KEY_BEAT_PATTERNS: Array<{ re: RegExp; tag: string }> = [
   { re: /(攥紧|攥住|紧攥|死攥|攥索|抓紧|死抓|扣住|勒紧|绷紧)/, tag: "关键抓握动作" },
@@ -133,28 +141,15 @@ export function detectKeyBeat(text: string): { keyBeat: boolean; reason: string 
   const hits: string[] = [];
   for (const { re, tag } of KEY_BEAT_PATTERNS) {
     const m = re.exec(clean);
-    if (m) {
-      hits.push(`${tag}「${m[1] ?? m[0]}」`);
-      if (hits.length >= 2) break;
-    }
+    if (m) { hits.push(`${tag}「${m[1] ?? m[0]}」`); if (hits.length >= 2) break; }
   }
-  if (hits.length === 0) return { keyBeat: false, reason: "" };
-  return { keyBeat: true, reason: hits.join(" · ") };
+  return hits.length === 0 ? { keyBeat: false, reason: "" } : { keyBeat: true, reason: hits.join(" · ") };
 }
 
-export function inferVideoPlanMode(shot: {
-  keyBeat?: boolean;
-  cameraMove: string;
-  dialogue: string;
-  scale: string;
-}): VideoPlanMode {
+export function inferVideoPlanMode(shot: { keyBeat?: boolean; cameraMove: string; dialogue: string; scale: string }): VideoPlanMode {
   if (shot.keyBeat) return "paid_video";
-  if (shot.cameraMove === "跟拍" || shot.cameraMove === "横摇" || shot.cameraMove === "微摇") {
-    return "paid_video";
-  }
-  if (shot.dialogue.trim() && (shot.scale === "近景" || shot.scale === "特写")) {
-    return "paid_video";
-  }
+  if (shot.cameraMove === "跟拍" || shot.cameraMove === "横摇" || shot.cameraMove === "微摇") return "paid_video";
+  if (shot.dialogue.trim() && (shot.scale === "近景" || shot.scale === "特写")) return "paid_video";
   return "still_motion";
 }
 
@@ -299,9 +294,7 @@ export function extractCanonicalCastAndScenes(
     LOCATION_SUFFIX_RE.lastIndex = 0;
     let lm: RegExpExecArray | null;
     while ((lm = LOCATION_SUFFIX_RE.exec(line)) !== null) {
-      const cleanedLoc = lm[1]!
-        .replace(/^.*(?:压在|落在|停在|立于|位于|来到|走进|踏入|站在|回到|穿过|离开|前往|进入|走出|望向|盯着|敲打着|打着|洒在|漫过|沿着|顺着|奔向|路过|经过|走过|去|到|往|从|在|[着了])/, "")
-        .replace(/^(那家|这家|一座|一片|整个|半个|前方|远处|身后|脚下|头顶|的)/, "");
+      const cleanedLoc = cleanExtractedLocationName(lm[1]!);
       if (cleanedLoc.length >= 2) recordScene(cleanedLoc, line);
     }
   }

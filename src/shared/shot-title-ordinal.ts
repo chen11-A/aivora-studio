@@ -14,3 +14,10 @@ export function renumberShotTitleOrdinal(title: string, oneBasedIndex: number): 
   const ordinal = String(Math.max(1, Math.floor(oneBasedIndex))).padStart(2, "0");
   return suffix ? `镜 ${ordinal} · ${suffix}` : `镜 ${ordinal}`;
 }
+
+export function stripShotOrdinalPrefix(title: string): string {
+  const trimmed = title.trim();
+  const match = trimmed.match(AUTO_SHOT_ORDINAL_RE);
+  if (!match) return trimmed;
+  return (match[1] ?? "").trim();
+}

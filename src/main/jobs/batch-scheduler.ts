@@ -167,6 +167,7 @@ export class BatchJobScheduler {
       stillMotionSkippedCount,
       blockedUnconfirmedSpeakerShots,
       skippedReadyCount,
+      pendingShotsCount: plans.length,
       plans: runnable,
       providerLabel: configuredDisplay.providerLabel,
       modelId: configuredDisplay.modelId,

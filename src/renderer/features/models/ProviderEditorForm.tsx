@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ClipboardPaste, ExternalLink, Plus, Save, X } from "lucide-react";
 import { COLAB_NOTEBOOK_URL, parseComfyConnectCode } from "@shared/comfy-connect";
-import type {
-  CustomProviderProtocol,
-  ProviderConfigView,
-  SaveProviderConfigInput,
+import {
+  HttpBaseUrlSchema,
+  type CustomProviderProtocol,
+  type ProviderConfigView,
+  type SaveProviderConfigInput,
 } from "@shared/types/provider";
 import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
 import { getDesktopClient } from "../../lib/desktop-client";
@@ -194,7 +195,13 @@ export function ProviderEditorForm(props: {
   async function handleSubmit() {
     setSaveError(null);
     const resolvedName = name.trim() || getProtocolDefaultName(protocol);
-    if (!baseUrl.trim()) return;
+    const trimmedUrl = baseUrl.trim();
+    if (!trimmedUrl) return;
+    const urlCheck = HttpBaseUrlSchema.safeParse(trimmedUrl);
+    if (!urlCheck.success) {
+      setSaveError(urlCheck.error.issues[0]?.message ?? "请输入有效的 http:// 或 https:// 接口地址");
+      return;
+    }
     const models = modelsText
       .split(/[,，\n]/)
       .map((m) => m.trim())
@@ -206,7 +213,7 @@ export function ProviderEditorForm(props: {
         id: editingProvider?.id,
         name: resolvedName,
         protocol,
-        baseUrl: baseUrl.trim(),
+        baseUrl: urlCheck.data,
         models,
         apiKey: apiKey.trim() || undefined,
         secondaryKey: isKling ? secondaryKey.trim() || undefined : undefined,

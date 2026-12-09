@@ -46,7 +46,9 @@ export const EditorClipsBin = memo(function EditorClipsBin(props: {
                 <span>{item.versionNumber !== null ? `版本 ${item.versionNumber}` : "缺少画面"}</span>
                 <span>
                   {item.isTrimmed
-                    ? `${item.trimInSec}~${item.trimOutSec}s`
+                    ? item.effectiveDurationSec > Number((item.trimOutSec - item.trimInSec).toFixed(1)) + 0.1
+                      ? `${item.effectiveDurationSec}s`
+                      : `${item.trimInSec}~${item.trimOutSec}s`
                     : `${item.effectiveDurationSec}s`}
                 </span>
               </div>

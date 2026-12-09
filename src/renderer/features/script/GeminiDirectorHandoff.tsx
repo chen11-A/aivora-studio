@@ -171,15 +171,15 @@ export function GeminiDirectorHandoff(props: {
             <details>
               <summary className="cursor-pointer text-sm">查看或手动复制指令</summary>
               <textarea aria-label="拆镜指令" readOnly value={handoff.prompt}
-                className="aivora-input mt-2 h-24 w-full resize-y" />
+                className="input-field mt-2 h-24 w-full resize-y" />
             </details>
             <label className="block text-sm">
               粘贴 Gemini 的完整回复
               <textarea value={reply} maxLength={MAX_WEB_DIRECTOR_REPLY} onChange={(e) => setReply(e.target.value)}
-                className="aivora-input mt-1 h-28 w-full resize-y" />
+                className="input-field mt-1 h-28 w-full resize-y" />
             </label>
           </>}
-          {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
+          {error && <p role="alert" className="text-sm text-[var(--accent-danger-text)]">{error}</p>}
           <div className="flex justify-end gap-2">
             <button type="button" className="btn-secondary" disabled={busy} onClick={() => setOpen(false)}>关闭</button>
             <button type="button" className="btn-primary" disabled={busy || !handoff || !reply.trim()}

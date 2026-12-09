@@ -84,7 +84,7 @@ export function ShotPerformanceSheetFields(props: {
                 amplitude: PERFORMANCE_PROFILE_META[nextProfile].defaultAmplitude,
               });
             }}
-            className="input-field h-6 px-1.5 text-[10px]"
+            className="input-field h-7 py-0 px-1.5 text-[11px]"
           >
             {PROFILES.map((p) => (
               <option key={p} value={p}>
@@ -99,7 +99,7 @@ export function ShotPerformanceSheetFields(props: {
             data-testid="perf-amplitude-select"
             value={activeAmp}
             onChange={(e) => onUpdateDraft({ amplitude: e.target.value as MotionAmplitude })}
-            className="input-field h-6 px-1.5 text-[10px]"
+            className="input-field h-7 py-0 px-1.5 text-[11px]"
           >
             {AMPLITUDES.map((a) => (
               <option key={a} value={a}>

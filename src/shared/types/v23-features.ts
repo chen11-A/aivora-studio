@@ -17,6 +17,7 @@ export type SharedLibraryAsset = {
   kind: Exclude<AssetKind, "voice" | "music">;
   name: string;
   description: string;
+  lightingNotes?: string;
   voiceId: string | null;
   mediaRelPath: string | null;
   mediaSha256: string | null;

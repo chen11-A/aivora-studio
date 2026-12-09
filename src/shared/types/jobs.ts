@@ -213,6 +213,7 @@ export type BatchGenerationPlan = {
   stillMotionSkippedCount?: number;
   blockedUnconfirmedSpeakerShots?: BlockedBatchShot[];
   skippedReadyCount: number;
+  pendingShotsCount?: number;
   plans: GenerationPlan[];
   providerLabel: string;
   modelId: string;

@@ -115,6 +115,7 @@ export class SharedAssetLibrary {
       kind: asset.kind,
       name: asset.name,
       description: asset.description,
+      lightingNotes: asset.lightingNotes ?? "",
       voiceId: asset.voiceId,
       mediaRelPath,
       mediaSha256,
@@ -170,27 +171,76 @@ export class SharedAssetLibrary {
     }
 
     const now = new Date().toISOString();
-    const newAssetId = `ast_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-    const candidatesJson = destMediaPath ? JSON.stringify([destMediaPath]) : "[]";
+    const lightingNotes = (item.lightingNotes ?? "").trim();
     const locked = destMediaPath ? 1 : 0;
+    let targetAssetId = `ast_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
+    let updatedExisting = false;
 
     this.projects.withProjectDb(input.projectId, (db) => {
       db.transaction(() => {
-        db.run(
-          `INSERT INTO assets (id, project_id, kind, name, description, media_path, media_sha256, candidate_paths_json, locked_ref, voice_id, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          newAssetId,
+        const existing = db.get<{
+          id: string;
+          description: string;
+          lighting_notes: string;
+          media_path: string | null;
+          media_sha256: string | null;
+          candidate_paths_json: string;
+          locked_ref: number;
+          voice_id: string | null;
+        }>(
+          `SELECT id, description, lighting_notes, media_path, media_sha256, candidate_paths_json, locked_ref, voice_id
+           FROM assets WHERE project_id = ? AND kind = ? AND LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1`,
           input.projectId,
           item.kind,
           item.name,
-          item.description,
-          destMediaPath,
-          destSha,
-          candidatesJson,
-          locked,
-          item.voiceId,
-          now,
         );
+        if (existing) {
+          updatedExisting = true;
+          targetAssetId = existing.id;
+          let prevCands: string[] = [];
+          try {
+            const parsed = JSON.parse(existing.candidate_paths_json || "[]") as unknown;
+            if (Array.isArray(parsed)) prevCands = parsed.filter((p): p is string => typeof p === "string");
+          } catch {
+            prevCands = [];
+          }
+          const mergedCands = destMediaPath
+            ? [destMediaPath, ...prevCands.filter((p) => p !== destMediaPath)]
+            : prevCands;
+          db.run(
+            `UPDATE assets
+             SET description = ?, lighting_notes = ?, media_path = ?, media_sha256 = ?,
+                 candidate_paths_json = ?, locked_ref = ?, voice_id = ?, updated_at = ?
+             WHERE id = ?`,
+            item.description || existing.description,
+            lightingNotes || existing.lighting_notes || "",
+            destMediaPath ?? existing.media_path,
+            destSha ?? existing.media_sha256,
+            JSON.stringify(mergedCands),
+            destMediaPath ? 1 : existing.locked_ref,
+            item.voiceId ?? existing.voice_id,
+            now,
+            existing.id,
+          );
+        } else {
+          const candidatesJson = destMediaPath ? JSON.stringify([destMediaPath]) : "[]";
+          db.run(
+            `INSERT INTO assets (id, project_id, kind, name, description, lighting_notes, media_path, media_sha256, candidate_paths_json, locked_ref, voice_id, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            targetAssetId,
+            input.projectId,
+            item.kind,
+            item.name,
+            item.description,
+            lightingNotes,
+            destMediaPath,
+            destSha,
+            candidatesJson,
+            locked,
+            item.voiceId,
+            now,
+          );
+        }
         db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
       });
     });
@@ -198,8 +248,10 @@ export class SharedAssetLibrary {
     const workspace = this.projects.openProject(input.projectId);
     return {
       workspace,
-      assetId: newAssetId,
-      message: `已从共享资产库引用「${item.name}」${destMediaPath ? "并锁定参考图" : ""}`,
+      assetId: targetAssetId,
+      message: updatedExisting
+        ? `已将共享资产「${item.name}」同步更新至当前作品${destMediaPath ? "并锁定参考图" : ""}`
+        : `已从共享资产库引用「${item.name}」${destMediaPath ? "并锁定参考图" : ""}`,
     };
   }
 

@@ -49,11 +49,24 @@ export const ProviderConfigViewSchema = z.object({
 });
 export type ProviderConfigView = z.infer<typeof ProviderConfigViewSchema>;
 
+export const HttpBaseUrlSchema = z
+  .string()
+  .trim()
+  .url("请输入有效的接口地址（http/https）")
+  .refine((value) => {
+    try {
+      const parsed = new URL(value);
+      return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname.length > 0;
+    } catch {
+      return false;
+    }
+  }, "接口地址仅支持 http:// 或 https:// 协议");
+
 export const SaveProviderConfigInputSchema = z.object({
   id: z.string().optional(),
   name: z.string().trim().min(1, "请输入厂家名称").max(80),
   protocol: CustomProviderProtocolSchema,
-  baseUrl: z.string().trim().url("请输入有效的接口地址（http/https）"),
+  baseUrl: HttpBaseUrlSchema,
   apiKey: z.string().optional(),
   secondaryKey: z.string().optional(),
   models: z.array(z.string().trim().min(1)).default([]),

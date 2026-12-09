@@ -109,8 +109,54 @@ describe("GeminiDirectorHandoff modal (Antigravity auto-agent + cancel + web fal
     });
     const alert = document.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("已取消导演任务");
+    expect(alert?.className).toContain("text-[var(--accent-danger-text)]");
+    expect(alert?.className).not.toContain("text-red-400");
     expect(proposeSpy).toHaveBeenCalledWith(
       expect.objectContaining({ antigravity: { kind: "cancel" } }),
     );
+  });
+
+  it("renders styled input-field textareas when preparing Gemini web handoff", async () => {
+    const baseApi = createBrowserPreviewApi();
+    const demo = await baseApi.openDemoProject();
+    useStudioStore.setState({
+      workspace: demo,
+      activeEpisodeId: demo.episodes[0]!.id,
+      saveState: "saved",
+    });
+    (window as Window & { aivora?: AivoraDesktopApi }).aivora = {
+      ...baseApi,
+      openExternalUrl: vi.fn().mockResolvedValue({ ok: true }),
+      proposeDirectorSplit: vi.fn().mockResolvedValue({
+        ok: true,
+        message: "ok",
+        webHandoff: { ticket: "t1", prompt: "测试拆镜指令" },
+      }),
+    };
+
+    await act(async () => {
+      root.render(
+        <GeminiDirectorHandoff
+          projectId={demo.project.id}
+          episodeId={demo.episodes[0]!.id}
+          disabled={false}
+          softTargetShotsPerScene={10}
+        />,
+      );
+    });
+
+    await act(async () => {
+      findButton("Google 账户拆镜（免 API）").click();
+    });
+    await act(async () => {
+      findButton("复制指令并打开 Gemini").click();
+      await Promise.resolve();
+    });
+    const textareas = [...document.querySelectorAll("textarea")];
+    expect(textareas).toHaveLength(2);
+    for (const ta of textareas) {
+      expect(ta.className).toContain("input-field");
+      expect(ta.className).not.toContain("aivora-input");
+    }
   });
 });

@@ -391,8 +391,9 @@ body,
   }
 
   select.input-field {
-    padding: 4px 10px;
-    line-height: 1.4;
+    padding: 0 8px;
+    min-height: 28px;
+    line-height: normal;
   }
 
   /* Interactive Cards */
