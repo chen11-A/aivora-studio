@@ -1,3 +1,5 @@
+import { buildScreenplayWritingPrompt, normalizeScreenplayDraft, SCREENPLAY_WRITER_SYSTEM, type ScreenplayDraftInput } from "../../shared/screenplay-writing";
+import { isCreativeBriefOnly } from "../../shared/story-intake";
 import type { DirectorSplitInput, DirectorSplitResult } from "../../shared/director-web-handoff";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import type { DirectorProposal, DirectorProposedAsset, DirectorProposedScene } from "../../shared/types/jobs";
@@ -71,6 +73,7 @@ export class DirectorService {
     if (!input.rawText.trim()) {
       return { ok: false, message: "请先粘贴小说原文或剧本正文" };
     }
+    if (isCreativeBriefOnly(input.rawText)) return { ok: false, message: "这是创意要求，请先在「从创意写剧本」里生成正文。" };
     const outline = buildScreenwriterOutline({
       rawText: input.rawText,
       defaultTitle: input.defaultTitle,
@@ -88,6 +91,7 @@ export class DirectorService {
     outline: ScreenwriterOutlineProposal;
     replaceEmptyFirstEpisode?: boolean;
     replaceEpisodeId?: string | null;
+    expectedScriptText?: string;
   }): { ok: boolean; workspace?: ProjectWorkspace; createdEpisodeIds: string[]; message: string } {
     return applyScreenwriterOutlineToDb(this.projects, input);
   }
@@ -111,19 +115,50 @@ export class DirectorService {
     );
   }
 
+  async proposeScreenplayDraft(input: ScreenplayDraftInput): Promise<{ ok: boolean; scriptText?: string; message: string }> {
+    if (typeof input.brief !== "string" || input.brief.trim().length < 4 || input.brief.length > 8000 ||
+        !Number.isInteger(input.targetSec) || input.targetSec < 15 || input.targetSec > 900) {
+      return { ok: false, message: "请填写创意，并设置 15 到 900 秒的目标片长。" };
+    }
+    const workspace = this.projects.openProject(input.projectId);
+    const episode = workspace.episodes.find((e) => e.id === input.episodeId);
+    if (!episode || episode.scriptText !== input.expectedScriptText) {
+      return { ok: false, message: "分集正文已修改，请重新打开写剧本。" };
+    }
+    try {
+      const result = await this.runConfiguredTextModel({
+        projectId: input.projectId,
+        purpose: `编剧草稿：${episode.title}`,
+        systemPrompt: SCREENPLAY_WRITER_SYSTEM,
+        userPrompt: buildScreenplayWritingPrompt(input.brief, input.targetSec, workspace.project.stylePreset),
+        maxOutputTokens: 6144,
+      });
+      if (!result.ok) return { ok: false, message: result.message };
+      const current = this.projects.openProject(input.projectId).episodes.find((e) => e.id === input.episodeId);
+      if (current?.scriptText !== input.expectedScriptText) return { ok: false, message: "生成期间分集正文已修改，请重新打开写剧本。" };
+      return { ok: true, scriptText: normalizeScreenplayDraft(result.rawText, input.brief, input.targetSec),
+        message: "剧本草稿已生成，尚未写入项目。" };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : "剧本生成失败，原稿未修改。" };
+    }
+  }
+
   /**
    * 3-Step Lightweight Chain (`分集编剧 → 导演分镜 → 原文审片`):
    * Runs per-scene generation for long episodes so 40-shot single-scene failures never wipe out a chapter.
    */
   async proposeSplit(input: DirectorSplitInput): Promise<DirectorSplitResult> {
-    if (input.antigravity) {
-      return this.antigravity.run(input, () => this.projects.openProject(input.projectId));
-    }
+    if (input.antigravity?.kind === "cancel") return this.antigravity.run(input, () => this.projects.openProject(input.projectId));
     const ws = this.projects.openProject(input.projectId);
-    if (input.webHandoff) return this.webHandoff.run(ws, input);
     const ep = ws.episodes.find((e) => e.id === input.episodeId);
     if (!ep) return { ok: false, message: "找不到指定分集" };
     if (!ep.scriptText.trim()) return { ok: false, message: "当前分集剧本为空，请先写剧本或粘贴小说" };
+
+    if (isCreativeBriefOnly(ep.scriptText)) {
+      return { ok: false, message: "当前只有创意，还没有可拆镜的剧本。请先使用「从创意写剧本」。" };
+    }
+    if (input.antigravity) return this.antigravity.run(input, () => this.projects.openProject(input.projectId));
+    if (input.webHandoff) return this.webHandoff.run(ws, input);
 
     const softTarget = Math.max(4, Math.min(40, input.softTargetShotsPerScene ?? MAX_SHOTS_PER_SCENE));
     const paragraphs = splitNovelParagraphs(ep.scriptText);

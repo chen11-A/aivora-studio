@@ -5,6 +5,7 @@ import {
   detectKeyBeat,
   extractCanonicalCastAndScenes,
   inferVideoPlanMode,
+  requiresMotion,
   isValidCanonicalCharacterName,
   resolveParagraphSpeaker,
   stripActionSpeechSuffix,
@@ -255,12 +256,14 @@ export function sanitizeDirectorProposal(
       }
 
       const videoPlanMode =
-        sh.videoPlanMode ??
-        inferVideoPlanMode({
+        sh.videoPlanMode === "still_motion" && requiresMotion(visibilityContext)
+          ? "paid_video"
+          : sh.videoPlanMode ?? inferVideoPlanMode({
           keyBeat: beat.keyBeat,
           cameraMove: sh.cameraMove,
           dialogue: sh.dialogue,
           scale: sh.scale,
+          visualPrompt: visibilityContext,
         });
 
       return {
@@ -367,6 +370,7 @@ export function buildOfflineDirectorProposal(
           cameraMove,
           dialogue: speech.dialogue,
           scale,
+          visualPrompt: text,
         });
 
         return {
@@ -379,7 +383,7 @@ export function buildOfflineDirectorProposal(
           speaker: speech.speaker,
           speakerAssetId: speech.speakerAssetId,
           speakerStatus: speech.speakerStatus,
-          subtitle: speech.dialogue || (localIdx === 0 ? text.slice(0, 28) : ""),
+          subtitle: speech.dialogue,
           sourceExcerpt: text.slice(0, 48),
           sourceSpan: { paragraphStart: pIdx, paragraphEnd: pIdx },
           keyBeat: beat.keyBeat,

@@ -1,3 +1,5 @@
+import { isScreenplayTargetHeader, paceScreenplayCuts, screenplayTargetSeconds } from "../../shared/screenplay-writing";
+import { isCreativeBriefOnly, parseUnquotedSpeech } from "../../shared/story-intake";
 import type {
   DirectorGroundingReport,
   DirectorProposal,
@@ -53,6 +55,7 @@ export function extractScriptDialogueLines(scriptText: string): string[] {
 
   const dialogues: string[] = [];
   for (const line of lines) {
+    if (isCreativeBriefOnly(line) || isScreenplayTargetHeader(line)) continue;
     // 1. Check quoted utterances (“...” or 「...」)
     const quoted: string[] = [];
     const quoteRegex = /[“「]([^”」]{1,200})[”」]/g;
@@ -68,14 +71,13 @@ export function extractScriptDialogueLines(scriptText: string): string[] {
       continue;
     }
 
+    if (isCreativeBriefOnly(line) || isScreenplayTargetHeader(line)) continue;
+
     // 2. Unquoted narrative speech with comma ("陆照问，那一声，是麒麟？" / "沈叔低声说，谢谢。渡船驶入雨幕。")
     if (/^第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回卷节篇场幕集]/.test(line)) continue;
-    const commaSpeech =
-      /^[\u4e00-\u9fa5]{2,8}(?:低声|轻声|沉声|冷声|淡声|急声)?(?:问|问道|道|说|说道|喊|喊道|吼|吼道|答|回|叹|笑|追问|反问)[，,]\s*([^。！？!?]+[。！？!?]?)/.exec(
-        line,
-      );
-    if (commaSpeech && commaSpeech[1]!.trim().length >= 2) {
-      dialogues.push(commaSpeech[1]!.trim());
+    const commaSpeech = parseUnquotedSpeech(line);
+    if (commaSpeech) {
+      dialogues.push(commaSpeech.speech);
       continue;
     }
 
@@ -399,6 +401,10 @@ export function evaluateDirectorProposalGrounding(
       : Math.round((matchedDialogueCount / scriptDialogues.length) * 100);
 
   const warnings: string[] = [];
+  const target = screenplayTargetSeconds(scriptText);
+  const planned = allShots.reduce((total, shot) => total + shot.durationSec, 0);
+  const paceIssue = target !== null && Math.abs(planned - target) > Math.max(4, Math.round(target * 0.08));
+  if (paceIssue) warnings.push(`目标片长 ${target} 秒，当前仅规划 ${planned} 秒。请补全或精简有效镜头，不用定格凑时长。`);
   const mergedFromCount = options?.mergedFromCount ?? 0;
   if (mergedFromCount > 0) {
     warnings.push(
@@ -433,7 +439,8 @@ export function evaluateDirectorProposalGrounding(
     endingCovered &&
     missingDialogues.length === 0 &&
     ungroundedDialogues.length === 0 &&
-    !hasOverflow;
+    !hasOverflow &&
+    !paceIssue;
 
   const summary = ok
     ? `拆镜验收通过 · 对白回溯 ${dialogueCoveragePct}%（${matchedDialogueCount}/${scriptDialogues.length}）· 关键节拍 ${keyBeatCount} 处 · 结尾已覆盖`
@@ -464,14 +471,22 @@ export function finalizeDirectorProposal(
   maxShotsPerScene = MAX_SHOTS_PER_SCENE,
 ): DirectorProposal {
   const merged = mergeProposalToMaxShots(proposal, maxShotsPerScene);
-  const grounding = evaluateDirectorProposalGrounding(merged.proposal, scriptText, {
+  const target = screenplayTargetSeconds(scriptText);
+  const paced = target ? paceScreenplayCuts(merged.proposal.scenes.flatMap((scene) => scene.shots), target) : null;
+  let offset = 0;
+  const pacedProposal = paced ? { ...merged.proposal, scenes: merged.proposal.scenes.map((scene) => {
+    const shots = paced.slice(offset, offset + scene.shots.length);
+    offset += shots.length;
+    return { ...scene, shots };
+  }) } : merged.proposal;
+  const grounding = evaluateDirectorProposalGrounding(pacedProposal, scriptText, {
     mergedFromCount: merged.mergedFromCount,
     softTargetShotsPerScene: maxShotsPerScene,
     overflowScenes: merged.overflowScenes,
     overflowDetails: merged.overflowDetails,
   });
   return {
-    ...merged.proposal,
+    ...pacedProposal,
     softTargetShotsPerScene: maxShotsPerScene,
     grounding,
   };

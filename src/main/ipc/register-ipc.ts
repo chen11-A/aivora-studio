@@ -401,6 +401,9 @@ export function registerIpcHandlers(deps: {
     };
   });
 
+  handle(IPC_CHANNELS.SCREENWRITER_PROPOSE_DRAFT,
+    (input: import("../../shared/screenplay-writing").ScreenplayDraftInput) => deps.director.proposeScreenplayDraft(input));
+
   handle(
     IPC_CHANNELS.SCREENWRITER_PROPOSE_OUTLINE,
     (input: { projectId: string; rawText: string; defaultTitle?: string }) =>
@@ -413,6 +416,7 @@ export function registerIpcHandlers(deps: {
       outline: import("../../shared/types/story-pipeline").ScreenwriterOutlineProposal;
       replaceEmptyFirstEpisode?: boolean;
       replaceEpisodeId?: string | null;
+    expectedScriptText?: string;
     }) => deps.director.applyScreenwriterOutline(input),
   );
   handle(

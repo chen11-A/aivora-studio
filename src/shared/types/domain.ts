@@ -381,6 +381,7 @@ export const UpdateEpisodeInputSchema = z.object({
   episodeId: z.string().min(1),
   title: z.string().trim().min(1).max(120).optional(),
   scriptText: z.string().optional(),
+  expectedScriptText: z.string().optional(),
   sourceAnchors: z.array(SourceAnchorSchema).optional(),
 });
 export type UpdateEpisodeInput = z.infer<typeof UpdateEpisodeInputSchema>;

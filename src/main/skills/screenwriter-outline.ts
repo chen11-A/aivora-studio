@@ -1,3 +1,4 @@
+import { isScreenplayTargetHeader, screenplayTargetSeconds } from "../../shared/screenplay-writing";
 import type { Asset } from "../../shared/types/domain";
 import type {
   ScreenwriterEpisodeDraft,
@@ -42,7 +43,7 @@ export function splitNovelParagraphs(rawText: string): string[] {
   return rawText
     .split(/\r?\n+/)
     .map((p) => p.trim())
-    .filter(Boolean);
+    .filter((line) => Boolean(line) && !isScreenplayTargetHeader(line));
 }
 
 export function isChapterHeading(line: string): boolean {
@@ -65,7 +66,7 @@ function normalizeHeadingTitle(raw: string, maxLen: number): string {
 
 function inferSceneLocationName(lines: string[], fallbackTitle: string): string {
   const first = lines[0] ?? "";
-  const headMatch = /^第\s*[零一二三四五六七八九十百千万0-9]+\s*[场幕][\s\u3000·:：-]+(.+)$/.exec(first);
+  const headMatch = /^第\s*[零一二三四五六七八九十百千万0-9]+\s*[场幕][\s\u3000·:：-]+(.+)$/.exec(lines.find(isExplicitSceneHeading) ?? first);
   if (headMatch) {
     const seg = headMatch[1]!.split(/[·\s\u3000—-]+/)[0]?.trim() ?? "";
     if (isValidCanonicalSceneName(seg)) return seg;
@@ -393,7 +394,7 @@ export function buildScreenwriterOutline(input: {
       paragraphStart: ep.start,
       paragraphEnd: ep.end,
       charCount,
-      scriptText: epSlice.join("\n\n"),
+      scriptText: [screenplayTargetSeconds(input.rawText) ? `目标片长：${screenplayTargetSeconds(input.rawText)} 秒` : "", ...epSlice].filter(Boolean).join("\n\n"),
       scenes,
     };
   });

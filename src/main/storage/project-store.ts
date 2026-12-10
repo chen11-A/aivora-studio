@@ -262,12 +262,15 @@ export class ProjectStore {
     const input = UpdateEpisodeInputSchema.parse(rawInput);
     const db = this.getDb(input.projectId);
     const now = new Date().toISOString();
-    const row = db.get<Record<string, unknown>>(`SELECT * FROM episodes WHERE id = ?`, input.episodeId);
-    if (!row) throw new Error("分集不存在");
-    const nextTitle = input.title ?? String(row.title);
-    const nextScript = input.scriptText ?? String(row.script_text ?? "");
-    const nextAnchors = input.sourceAnchors ?? JSON.parse(String(row.source_anchors_json ?? "[]"));
-    db.transaction(() => {
+    return db.transaction(() => {
+      const row = db.get<Record<string, unknown>>(`SELECT * FROM episodes WHERE id = ?`, input.episodeId);
+      if (!row) throw new Error("分集不存在");
+      if (input.expectedScriptText !== undefined && String(row.script_text ?? "") !== input.expectedScriptText) {
+        throw new Error("分集正文已经变化，草稿没有写入。");
+      }
+      const nextTitle = input.title ?? String(row.title);
+      const nextScript = input.scriptText ?? String(row.script_text ?? "");
+      const nextAnchors = input.sourceAnchors ?? JSON.parse(String(row.source_anchors_json ?? "[]"));
       db.run(
         `UPDATE episodes SET title = ?, script_text = ?, source_anchors_json = ?, updated_at = ? WHERE id = ?`,
         nextTitle,
@@ -277,16 +280,16 @@ export class ProjectStore {
         input.episodeId,
       );
       db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
+      return {
+        id: input.episodeId,
+        projectId: input.projectId,
+        orderIndex: Number(row.order_index),
+        title: nextTitle,
+        scriptText: nextScript,
+        sourceAnchors: nextAnchors,
+        updatedAt: now,
+      };
     });
-    return {
-      id: input.episodeId,
-      projectId: input.projectId,
-      orderIndex: Number(row.order_index),
-      title: nextTitle,
-      scriptText: nextScript,
-      sourceAnchors: nextAnchors,
-      updatedAt: now,
-    };
   }
 
   createAsset(

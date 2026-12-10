@@ -285,6 +285,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     },
     oauthStartLogin: async (providerId) => ({ ok: false, providerId, status: "disconnected", message: "请在桌面端打开系统浏览器完成网页 OAuth 授权" }),
     oauthDisconnect: async () => ({ ok: true, message: "已断开授权" }),
+    proposeScreenplayDraft: async () => ({ ok: false, message: "请在桌面端使用已配置的剧本模型。" }),
     proposeScreenwriterOutline: async ({ rawText, defaultTitle }) => ({ ok: true, outline: buildPreviewOutline(rawText, defaultTitle), message: "已生成编剧预分集/分场草案" }),
     applyScreenwriterOutline: async ({ projectId }) => ({ ok: true, workspace: cloneWs(projectId), createdEpisodeIds: [getWs(projectId).episodes[0]!.id], message: "已按预分场结构更新分集与场次" }),
     proposeDirectorSplit: async ({ projectId, episodeId, softTargetShotsPerScene, antigravity, webHandoff }) =>

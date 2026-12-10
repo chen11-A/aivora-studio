@@ -2,8 +2,7 @@ import type { Asset, SpeakerStatus, VideoPlanMode } from "../../shared/types/dom
 import type { ScreenwriterProposedAsset } from "../../shared/types/story-pipeline";
 import { extractScriptDialogueLines, isLikelyNonDialogueQuote } from "./director-grounding";
 
-export const UNQUOTED_COMMA_SPEECH_RE =
-  /^([\u4e00-\u9fa5]{2,8}(?:低声|轻声|沉声|冷声|淡声|急声)?(?:问|问道|道|说|说道|喊|喊道|吼|吼道|答|回|叹|笑|追问|反问))[，,：:]\s*(.{2,})$/;
+import { isCreativeBriefOnly, parseUnquotedSpeech } from "../../shared/story-intake";
 
 const NON_CHARACTER_HEADER_RE =
   /^(时间|地点|人物|场景|旁白说明|备注|画面|景别|石碑铭文|铭文|碑文|传闻|传说|古语|注|提示|说明)$/;
@@ -106,7 +105,8 @@ export function isValidCanonicalCharacterName(raw: string): boolean {
   // Canonical Chinese character names are typically 2-4 CJK chars (e.g. 陆照, 沈砚, 许砺, 陈伯, 顾沉舟)
   if (/^[\u4e00-\u9fa5]{2,4}$/.test(name)) {
     if (/(的|了|着|过|在|把|被|向|朝|从|往|和|与|及|于)$/.test(name)) return false;
-    if (/^(一|二|三|四|五|六|七|八|九|十|半|这|那|某|每|各|众|满|整)/.test(name)) return false;
+    if (/^(一|二|三|四|五|六|七|八|九|十|半|这|那|某|每|各|众|满|整)/.test(name) &&
+        !/^[一二三四五六七八九十][\u4e00-\u9fa5]{1,2}(?:爷|叔|伯|嫂|姐|娘|哥)$/.test(name)) return false;
     if (/^(目光|眼神|神色|神情|脸色|面色|神态|语气|语调|嗓音|声音|嘴角|唇角|眉头|眉心|眼眶|眼底|瞳孔|指尖|指节|手背|掌心|袖口|心头|心里|心中|胸口|背影|脚步|雨声|风声|灯影|夜风|大雨|细雨)/.test(name)) return false;
     return true;
   }
@@ -146,7 +146,15 @@ export function detectKeyBeat(text: string): { keyBeat: boolean; reason: string 
   return hits.length === 0 ? { keyBeat: false, reason: "" } : { keyBeat: true, reason: hits.join(" · ") };
 }
 
-export function inferVideoPlanMode(shot: { keyBeat?: boolean; cameraMove: string; dialogue: string; scale: string }): VideoPlanMode {
+const VISIBLE_MOTION_RE = /攀(?:爬|上)|翻上|迈入|走进|走入|踏入|退到|后退|跑过|奔跑|爬起|站起|站稳|起身|抬手|伸手|转身|回头|睁眼|张开.{0,5}(?:翅|翼)|振[翅翼]|(?:飞|掠)(?:出|过|入|越|向|离)|化(?:为|作).{0,4}(?:鸦|鸟|影)|(?:羽翼|翅膀).{0,5}(?:掠|展开)|(?:水滴|雨滴|水珠).{0,9}(?:落|悬)|悬停|悬住|振翅|振翼|恢复高度|拉高|转回|沿着[^，。]{0,15}走|顺着[^，。]{0,15}走|手掌一撑|撑上|拉上|扶上|扶起|拉出|救起|撑起|撑开|被拉|碰撞|相撞|施法|符轮.{0,5}(?:展开|裂|碎)|(?:光|火|烟|粒子).{0,7}(?:涌|散|熄|闪|飞|燃|崩裂)/;
+
+export function requiresMotion(text: string): boolean {
+  const positive = text.replace(/(?:并未|没有|不再|尚未|不要|不得|不会|不应|禁止)[^，。！？；,!?;]*[，。！？；,!?;]?/g, " ");
+  return VISIBLE_MOTION_RE.test(positive);
+}
+
+export function inferVideoPlanMode(shot: { keyBeat?: boolean; cameraMove: string; dialogue: string; scale: string; visualPrompt?: string }): VideoPlanMode {
+  if (requiresMotion(shot.visualPrompt ?? "")) return "paid_video";
   if (shot.keyBeat) return "paid_video";
   if (shot.cameraMove === "跟拍" || shot.cameraMove === "横摇" || shot.cameraMove === "微摇") return "paid_video";
   if (shot.dialogue.trim() && (shot.scale === "近景" || shot.scale === "特写")) return "paid_video";
@@ -154,7 +162,7 @@ export function inferVideoPlanMode(shot: { keyBeat?: boolean; cameraMove: string
 }
 
 function extractSpeechCueBeforeQuote(line: string, quoteStartIdx: number): string {
-  const prefix = line.slice(Math.max(0, quoteStartIdx - 28), quoteStartIdx);
+  const prefix = line.slice(0, quoteStartIdx);
   // Take the last clause right before the opening quote
   const parts = prefix.split(/[。！？!?；;]/);
   return (parts.at(-1) ?? "").replace(/[：:，,\s]+$/, "").trim();
@@ -277,9 +285,9 @@ export function extractCanonicalCastAndScenes(
     }
 
     // 3b. Unquoted comma-speech ("陆照问，那一声，是麒麟？" / "沈砚轻声道，小心脚下。")
-    const unquotedSpeech = UNQUOTED_COMMA_SPEECH_RE.exec(line);
+    const unquotedSpeech = parseUnquotedSpeech(line);
     if (unquotedSpeech && !/^第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回卷节篇场幕集]/.test(line)) {
-      const candidate = stripActionSpeechSuffix(unquotedSpeech[1]!);
+      const candidate = stripActionSpeechSuffix(unquotedSpeech.cue);
       if (candidate && candidate !== "旁白") recordChar(candidate, line, 2);
     }
 
@@ -358,6 +366,7 @@ export function resolveParagraphSpeaker(
   assetIdByName?: Map<string, string>,
 ): ResolvedParagraphSpeech {
   const line = paragraph.trim();
+  if (isCreativeBriefOnly(line)) return { dialogue: "", speaker: "", speakerAssetId: null, speakerStatus: "none", rawSpeakerHint: "" };
   const quoted = extractScriptDialogueLines(line);
   // Find the quote position of the actual first spoken dialogue (skipping quoted shop/book names!)
   let dialogueQuoteIdx = -1;
@@ -419,10 +428,9 @@ export function resolveParagraphSpeaker(
   }
 
   // Case 2: Unquoted narrative speech with comma ("陆照问，那一声，是麒麟？")
-  const commaSpeechMatch = UNQUOTED_COMMA_SPEECH_RE.exec(line);
+  const commaSpeechMatch = parseUnquotedSpeech(line);
   if (commaSpeechMatch && !/^第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回卷节篇场幕集]/.test(line)) {
-    const cue = commaSpeechMatch[1]!;
-    const speech = commaSpeechMatch[2]!.trim();
+    const { cue, speech } = commaSpeechMatch;
     const stripped = stripActionSpeechSuffix(cue);
     const matched =
       matchCanonicalInCue(cue, canonicalNames) ??

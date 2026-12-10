@@ -118,6 +118,7 @@ export const SeamVisualReviewSchema = z.object({
   nextTakeId: z.string().nullable().default(null),
   prevTrimSig: z.string().max(64).optional(),
   nextTrimSig: z.string().max(64).optional(),
+  visualDigest: z.string().max(64).optional(),
   note: z.string().max(240).optional(),
   updatedAt: z.string().optional(),
 });

@@ -273,6 +273,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
   oauthDisconnect: (providerId: OAuthProviderId) => Promise<{ ok: boolean; message: string }>;
 
   // 3-Step Story Pipeline: Screenwriter Outline -> Director Split -> Script Review (+ on-demand Action Polish)
+  proposeScreenplayDraft: (input: import("./screenplay-writing").ScreenplayDraftInput) => Promise<{ ok: boolean; scriptText?: string; message: string }>;
   proposeScreenwriterOutline: (input: {
     projectId: string;
     rawText: string;
@@ -287,6 +288,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     outline: import("./types/story-pipeline").ScreenwriterOutlineProposal;
     replaceEmptyFirstEpisode?: boolean;
     replaceEpisodeId?: string | null;
+    expectedScriptText?: string;
   }) => Promise<{
     ok: boolean;
     workspace?: ProjectWorkspace;
@@ -447,6 +449,7 @@ export const IPC_CHANNELS = {
   UPDATE_OAUTH_MODELS: "aivora:oauth:update-models",
   OAUTH_START_LOGIN: "aivora:oauth:start",
   OAUTH_DISCONNECT: "aivora:oauth:disconnect",
+  SCREENWRITER_PROPOSE_DRAFT: "aivora:screenwriter:propose-draft",
   SCREENWRITER_PROPOSE_OUTLINE: "aivora:screenwriter:propose-outline",
   SCREENWRITER_APPLY_OUTLINE: "aivora:screenwriter:apply-outline",
   DIRECTOR_PROPOSE: "aivora:director:propose",

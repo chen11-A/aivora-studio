@@ -1,3 +1,4 @@
+import { hasUnresolvedSeamIssue } from "../../shared/seam-continuity-audit";
 import {
   isSvgPlaceholderPath,
   resolveActiveVisualTake,
@@ -23,7 +24,8 @@ export type ContentQcIssue = {
     | "subtitle_speed"
     | "subtitle_overlap"
     | "unaligned_split_subtitle"
-    | "classified_freeze_suspect";
+    | "classified_freeze_suspect"
+    | "seam_needs_repair";
   episodeId: string;
   shotId: string;
   shotIndex: number;
@@ -73,6 +75,14 @@ export function runEpisodeContentAndSubtitleQc(input: {
 
   for (let i = 0; i < epShots.length; i += 1) {
     const shot = epShots[i]!;
+    if (hasUnresolvedSeamIssue(epShots[i - 1], shot)) {
+      issues.push({
+        id: `cqc_seam_${shot.id}`, severity: "error", category: "seam_needs_repair",
+        episodeId, shotId: shot.id, shotIndex: i + 1, shotTitle: shot.title,
+        message: "前一镜接到这里仍被标记为「画面穿帮待修」",
+        suggestion: "在剪辑页修好这处接缝，再用「看接缝」复核。也可先导出试片。",
+      });
+    }
     const win = resolveShotTrimWindow(shot);
     const startSec = cursorSec;
     const endSec = Number((cursorSec + win.effectiveDurationSec).toFixed(2));
@@ -186,7 +196,7 @@ export function runEpisodeContentAndSubtitleQc(input: {
 
     const activeEpisode = workspace.episodes.find((e) => e.id === episodeId);
     const hasEpisodeSrt = (activeEpisode?.subtitleCues?.length ?? 0) > 0;
-    const sub = shot.subtitle.trim();
+    const sub = hasEpisodeSrt ? "" : shot.subtitle.trim();
     if (!hasEpisodeSrt && shot.subtitleAlignmentStatus === "needs_review" && (sub || shot.dialogue.trim())) {
       issues.push({
         id: `cqc_subalign_${shot.id}`,

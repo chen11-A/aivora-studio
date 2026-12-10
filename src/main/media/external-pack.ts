@@ -228,6 +228,9 @@ export function exportExternalShotPack(input: {
 
   const skipSummary =
     excludedParts.length > 0 ? `，已自动过滤 ${excludedParts.join("、")}并保留原镜号` : "";
+  const missingSummary = missingFirstFramesCount > 0
+    ? `；${missingFirstFramesCount} 镜没有真实首帧，用首帧或续拍模式前请先补图`
+    : "";
   return {
     ok: true,
     outputDir,
@@ -236,7 +239,7 @@ export function exportExternalShotPack(input: {
     excludedSkipCount,
     copiedFirstFramesCount,
     missingFirstFramesCount,
-    message: `已导出 ${targetEntries.length} 镜视频外采包（含 ${copiedFirstFramesCount} 张真实首帧图${skipSummary}）`,
+    message: `已导出 ${targetEntries.length} 镜视频外采包（含 ${copiedFirstFramesCount} 张真实首帧图${skipSummary}）${missingSummary}`,
   };
 }
 

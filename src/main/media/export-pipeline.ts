@@ -390,6 +390,13 @@ export async function exportEpisodeToMp4(params: {
     }
 
     assertNotAborted();
+    if (effectiveMode === "formal" && params.projects) {
+      const current = params.projects.openProject(params.workspace.project.id);
+      const latest = runEpisodeContentAndSubtitleQc({ workspace: current, episodeId: params.episodeId });
+      if (latest.snapshotDigest !== snapshotDigest || !latest.ok) {
+        return { ok: false, exportMode: "formal", snapshotDigest, message: "导出期间作品或审片状态已变化，未发布成片。请先确认当前版本再导出。" };
+      }
+    }
     emit(98, "排他发布", "质检完成，正在排他原子发布成片…");
     const masterSha256 = sha256FileHex(masterAbs);
     if (params.projects) {

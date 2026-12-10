@@ -90,6 +90,7 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   updateOAuthModels: IPC_CHANNELS.UPDATE_OAUTH_MODELS,
   oauthStartLogin: IPC_CHANNELS.OAUTH_START_LOGIN,
   oauthDisconnect: IPC_CHANNELS.OAUTH_DISCONNECT,
+  proposeScreenplayDraft: IPC_CHANNELS.SCREENWRITER_PROPOSE_DRAFT,
   proposeScreenwriterOutline: IPC_CHANNELS.SCREENWRITER_PROPOSE_OUTLINE,
   applyScreenwriterOutline: IPC_CHANNELS.SCREENWRITER_APPLY_OUTLINE,
   proposeDirectorSplit: IPC_CHANNELS.DIRECTOR_PROPOSE,

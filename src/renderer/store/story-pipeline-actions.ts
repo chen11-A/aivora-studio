@@ -90,6 +90,8 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
   let directorReqSeq = 0;
   let undoSyncSeq = 0;
   let applyInFlight = false;
+  let outlineSeq = 0;
+  let outlineTarget: { projectId: string; episodeId: string; scriptText: string } | null = null;
 
   return {
     setSoftTargetShotsPerScene(target) {
@@ -107,6 +109,8 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
       set({ directorSplitError: null } as Partial<T>);
     },
     closeScreenwriterOutline() {
+      outlineSeq++;
+      outlineTarget = null;
       set({
         screenwriterOpen: false,
         screenwriterOutline: null,
@@ -156,8 +160,12 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
     },
 
     async proposeScreenwriterOutline(rawText, defaultTitle) {
-      const { workspace } = useStudioStore.getState();
-      if (!workspace) return;
+      const { workspace, activeEpisodeId } = useStudioStore.getState();
+      const episode = workspace?.episodes.find((e) => e.id === activeEpisodeId) ?? workspace?.episodes[0];
+      if (!workspace || !episode) return;
+      const req = ++outlineSeq;
+      outlineTarget = null;
+      set({ screenwriterOutline: null } as Partial<T>);
       const reqProjectId = workspace.project.id;
       set({ directorLoading: true } as Partial<T>);
       try {
@@ -166,7 +174,9 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
           rawText,
           defaultTitle,
         });
+        if (req !== outlineSeq) return;
         if (res.ok && res.outline && useStudioStore.getState().workspace?.project.id === reqProjectId) {
+          outlineTarget = { projectId: reqProjectId, episodeId: episode.id, scriptText: episode.scriptText };
           set({ screenwriterOutline: res.outline, screenwriterProjectId: reqProjectId } as Partial<T>);
         }
         showToast(res.message);
@@ -180,8 +190,11 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
     async applyScreenwriterOutline(replaceEmptyFirstEpisode = true) {
       const { workspace, activeEpisodeId } = useStudioStore.getState();
       const outline = get().screenwriterOutline;
+      const target = outlineTarget;
       if (!workspace || !outline || get().directorLoading) return null;
-      if (get().screenwriterProjectId && get().screenwriterProjectId !== workspace.project.id) {
+      if (!target || target.projectId !== workspace.project.id ||
+          target.episodeId !== (activeEpisodeId ?? workspace.episodes[0]?.id)) {
+        showToast("已切换分集，请重新生成分场提案。");
         return null;
       }
       set({ directorLoading: true } as Partial<T>);
@@ -192,7 +205,8 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
           projectId: workspace.project.id,
           outline: safeOutline,
           replaceEmptyFirstEpisode,
-          replaceEpisodeId: replaceEmptyFirstEpisode ? activeEpisodeId : null,
+          replaceEpisodeId: replaceEmptyFirstEpisode ? target.episodeId : null,
+          expectedScriptText: replaceEmptyFirstEpisode ? target.scriptText : undefined,
         });
         if (res.ok && res.workspace) {
           const targetEpId = res.createdEpisodeIds?.[0] ?? res.workspace.episodes[0]?.id ?? null;

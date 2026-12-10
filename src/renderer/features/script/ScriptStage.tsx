@@ -1,3 +1,5 @@
+import { isCreativeBriefOnly } from "@shared/story-intake";
+import { screenplayTargetSeconds } from "@shared/screenplay-writing";
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
@@ -17,6 +19,7 @@ import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { GeminiDirectorHandoff } from "./GeminiDirectorHandoff";
 import { DirectorProposalModal } from "./DirectorProposalModal";
+import { ScreenplayDraftModal } from "./ScreenplayDraftModal";
 import { ScreenwriterOutlineModal } from "./ScreenwriterOutlineModal";
 import { ScriptModelStatusBanner } from "./ScriptModelStatusBanner";
 
@@ -84,12 +87,13 @@ export function ScriptStage() {
     .sort((a, b) => a.orderIndex - b.orderIndex);
   const episodeShots = workspace.shots.filter((sh) => sh.episodeId === episode?.id);
   const scriptText = episode?.scriptText ?? "";
+  const briefOnly = isCreativeBriefOnly(scriptText);
   const paragraphs = scriptText
     .split(/\n+/)
     .map((line) => line.trim())
     .filter(Boolean);
   const charCount = scriptText.replace(/\s+/g, "").length;
-  const estDurationSec = charCount === 0 ? 0 : Math.max(8, Math.round(charCount / 4.2));
+  const estDurationSec = screenplayTargetSeconds(scriptText) ?? (charCount === 0 ? 0 : Math.max(8, Math.round(charCount / 4.2)));
 
   function handleJumpToIssueShot(shotId: string | null) {
     if (!shotId) return;
@@ -232,6 +236,9 @@ export function ScriptStage() {
             <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
               先预分集与场次边界，再逐场拆镜并保护关键动作，最后逐条审片定位漏段与待确认说话人。
             </p>
+            {episode && <ScreenplayDraftModal key={`${workspace.project.id}:${episode.id}`}
+              episode={episode} style={workspace.project.stylePreset} projectId={workspace.project.id} disabled={directorLoading} />}
+            {briefOnly && <p className="text-[11px] text-[var(--text-secondary)]">当前是创意，请先写成剧本再拆镜。</p>}
             <button
               type="button"
               data-testid="open-screenwriter-outline"
@@ -270,7 +277,7 @@ export function ScriptStage() {
             <button
               type="button"
               data-testid="run-director-split"
-              disabled={directorLoading || charCount === 0}
+              disabled={directorLoading || charCount === 0 || briefOnly}
               className="btn-primary w-full"
               onClick={() => void proposeDirector({ mode: "ai" })}
             >
@@ -285,7 +292,7 @@ export function ScriptStage() {
             <button
               type="button"
               data-testid="run-offline-director-split"
-              disabled={directorLoading || charCount === 0}
+              disabled={directorLoading || charCount === 0 || briefOnly}
               className="btn-secondary w-full text-[11px] h-7"
               onClick={() => void proposeDirector({ mode: "offline" })}
               title="不调用云端 AI 模型，仅按本地分镜规则生成离线预览提案"
@@ -298,7 +305,7 @@ export function ScriptStage() {
               projectId={workspace.project.id}
               episodeId={episode.id}
               softTargetShotsPerScene={softTargetShotsPerScene}
-              disabled={directorLoading || charCount === 0}
+              disabled={directorLoading || charCount === 0 || briefOnly}
             />}
             <div className="flex items-center gap-1.5">
               {episodeShots.length > 0 && (

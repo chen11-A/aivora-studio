@@ -1,3 +1,4 @@
+import { deterministicDigestHex } from "./studio-truth";
 import { resolveShotEffectiveZone, resolveUpstreamAdoptedTakeForShot, isKnownValue } from "./continuity-validator";
 import { isSvgPlaceholderPath, resolveActiveVisualTake, resolveShotTrimWindow } from "./media-selection";
 import type {
@@ -69,6 +70,26 @@ export function formatTrimSig(trimInSec: number, trimOutSec: number): string {
   return `${trimInSec.toFixed(2)}-${trimOutSec.toFixed(2)}`;
 }
 
+function seamVisualDigest(workspace: ProjectWorkspace, prev: Shot, next: Shot): string {
+  const shotKey = (shot: Shot) => {
+    const take = resolveActiveVisualTake(shot, workspace.takes);
+    const win = resolveShotTrimWindow(shot);
+    return [shot.id, take?.id, take?.mediaSha256, win.trimInSec, win.trimOutSec, win.playbackRate,
+      win.freezeTailSec, shot.reframe?.zoom ?? 1, shot.reframe?.panX ?? 0, shot.reframe?.panY ?? 0,
+      shot.cameraMove, shot.colorGradePreset, shot.impactFx, shot.overlayCard ?? null];
+  };
+  const transition = prev.seamTransitionType ?? "cut";
+  return deterministicDigestHex(JSON.stringify([
+    workspace.project.aspectRatio, workspace.episodes.find((e) => e.id === prev.episodeId)?.colorGradePreset,
+    shotKey(prev), shotKey(next), transition, transition === "cut" ? null : prev.seamTransitionSec ?? 0.4,
+  ]));
+}
+
+export function hasUnresolvedSeamIssue(prev: Shot | undefined, next: Shot): boolean {
+  const review = next.performanceSheet?.seamVisualReview;
+  return Boolean(prev && review?.status === "issue" && review.prevShotId === prev.id);
+}
+
 export function buildSeamVisualReviewSheetPatch(
   nextShot: Shot,
   review: SeamVisualReview,
@@ -123,6 +144,7 @@ export function buildSeamVisualReviewUpdate(
       nextTakeId: nextTake?.id ?? null,
       prevTrimSig: formatTrimSig(prevWin.trimInSec, prevWin.trimOutSec),
       nextTrimSig: formatTrimSig(nextWin.trimInSec, nextWin.trimOutSec),
+      visualDigest: seamVisualDigest(workspace, prevShot, nextShot),
       updatedAt: new Date().toISOString(),
     }),
   };
@@ -403,10 +425,7 @@ export function auditShotSeamContinuity(
   seamIndex: number,
   prevShotIndex: number,
 ): SeamContinuityAudit {
-  const prevTake = resolveActiveVisualTake(prevShot, workspace.takes);
   const nextTake = resolveActiveVisualTake(nextShot, workspace.takes);
-  const prevWin = resolveShotTrimWindow(prevShot);
-  const nextWin = resolveShotTrimWindow(nextShot);
   const job = findRelevantJobForShot(workspace, nextShot, nextTake?.kind);
   const parsedSnap = parseJobRequestSnapshot(job ?? undefined);
 
@@ -415,18 +434,10 @@ export function auditShotSeamContinuity(
   const planConflictCheck = evaluatePlanConflictCheck(workspace, prevShot, nextShot);
 
   const review = nextShot.performanceSheet?.seamVisualReview ?? null;
-  const curPrevTrim = formatTrimSig(prevWin.trimInSec, prevWin.trimOutSec);
-  const curNextTrim = formatTrimSig(nextWin.trimInSec, nextWin.trimOutSec);
-  const reviewMatchesCurrent = Boolean(
-    review &&
-      review.prevShotId === prevShot.id &&
-      (review.prevTakeId ?? null) === (prevTake?.id ?? null) &&
-      (review.nextTakeId ?? null) === (nextTake?.id ?? null) &&
-      (!review.prevTrimSig || review.prevTrimSig === curPrevTrim) &&
-      (!review.nextTrimSig || review.nextTrimSig === curNextTrim),
-  );
-
-  const visualStatus: SeamVisualReviewStatus = reviewMatchesCurrent ? review!.status : "pending_watch";
+  const reviewMatchesCurrent = Boolean(review?.visualDigest && review.prevShotId === prevShot.id &&
+    review.visualDigest === seamVisualDigest(workspace, prevShot, nextShot));
+  const unresolvedIssue = hasUnresolvedSeamIssue(prevShot, nextShot);
+  const visualStatus: SeamVisualReviewStatus = unresolvedIssue ? "issue" : reviewMatchesCurrent ? review!.status : "pending_watch";
   const visualInvalidated = Boolean(review && review.status !== "pending_watch" && !reviewMatchesCurrent);
   const visualLabel =
     visualStatus === "verified" ? "已看片通过" : visualStatus === "issue" ? "画面穿帮待修" : "待看片";
@@ -456,7 +467,7 @@ export function auditShotSeamContinuity(
     visualStatus,
     visualLabel,
     visualInvalidated,
-    visualNote: reviewMatchesCurrent ? (review?.note ?? "") : "",
+    visualNote: reviewMatchesCurrent || unresolvedIssue ? (review?.note ?? "") : "",
     overallTone,
   };
 }
