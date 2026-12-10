@@ -84,6 +84,22 @@ describe("创意到可交付的真实工作流", () => {
     expect(resolveParagraphSpeaker("沈青望见石灯边有一道还亮着的符痕，拉住宽袖不再出手，说：“到此为止。”", ["沈青"]).speaker).toBe("沈青");
   });
 
+  it("keeps visible approach, seated blocking and gaze beats out of static animation", () => {
+    const shots = buildOfflineDirectorProposal("第一集", [
+      "第一场 · 仙魔洞 · 内景 · 夜",
+      "暗处的鸦眼往前一步，露出漆黑的羽翼。地面暗金纹路从外圈向内闭合。李七夜退了一步。",
+      "第二场 · 河滩 · 外景 · 夜",
+      "三鬼爷先将湿衣角从水里提出来，才在他右侧坐下。少年依旧躺在卵石上。",
+      "李七夜顺着水声望向上游。他没有起身。老人的葫芦碰了一下卵石。",
+      "三鬼爷看了他一眼，指尖停在葫芦口。水从两人脚边往下游流。",
+      "河滩没有人起身。岩石安静地立在远处。",
+    ].join("\n\n")).scenes.flatMap((scene) => scene.shots);
+    for (const action of ["往前一步", "坐下", "望向上游", "看了他一眼"]) {
+      expect(shots.find((shot) => shot.visualPrompt.includes(action))?.videoPlanMode, action).toBe("paid_video");
+    }
+    expect(shots.find((shot) => shot.visualPrompt.includes("没有人起身"))?.videoPlanMode).toBe("still_motion");
+  });
+
   it("uses the configured text route for a preview only and checks edits before and after generation", async () => {
     const { store, projectId, episodeId } = fixture();
     const original = store.openProject(projectId).episodes[0]!.scriptText;

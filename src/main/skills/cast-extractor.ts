@@ -148,9 +148,11 @@ export function detectKeyBeat(text: string): { keyBeat: boolean; reason: string 
 
 const VISIBLE_MOTION_RE = /攀(?:爬|上)|翻上|迈入|走进|走入|踏入|退到|后退|跑过|奔跑|爬起|站起|站稳|起身|抬手|伸手|转身|回头|睁眼|张开.{0,5}(?:翅|翼)|振[翅翼]|(?:飞|掠)(?:出|过|入|越|向|离)|化(?:为|作).{0,4}(?:鸦|鸟|影)|(?:羽翼|翅膀).{0,5}(?:掠|展开)|(?:水滴|雨滴|水珠).{0,9}(?:落|悬)|悬停|悬住|振翅|振翼|恢复高度|拉高|转回|沿着[^，。]{0,15}走|顺着[^，。]{0,15}走|手掌一撑|撑上|拉上|扶上|扶起|拉出|救起|撑起|撑开|被拉|碰撞|相撞|施法|符轮.{0,5}(?:展开|裂|碎)|(?:光|火|烟|粒子).{0,7}(?:涌|散|熄|闪|飞|燃|崩裂)/;
 
+const CONTINUITY_MOTION_RE = /(?:往|向)[前后左右](?:迈|退|走)?(?:了)?[一两二三\d]+步|(?:迈|退|走)(?:了)?[一两二三\d]+步|坐下|(?:湿衣角|衣角).{0,12}(?:提起|提出来)|(?:视线|目光).{0,8}(?:移向|转向|落在)|望向|看了[^，。！？；]{1,8}一眼/;
+
 export function requiresMotion(text: string): boolean {
   const positive = text.replace(/(?:并未|没有|不再|尚未|不要|不得|不会|不应|禁止)[^，。！？；,!?;]*[，。！？；,!?;]?/g, " ");
-  return VISIBLE_MOTION_RE.test(positive);
+  return VISIBLE_MOTION_RE.test(positive) || CONTINUITY_MOTION_RE.test(positive);
 }
 
 export function inferVideoPlanMode(shot: { keyBeat?: boolean; cameraMove: string; dialogue: string; scale: string; visualPrompt?: string }): VideoPlanMode {
