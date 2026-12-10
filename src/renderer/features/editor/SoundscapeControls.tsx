@@ -13,7 +13,8 @@ export function SoundscapeControls(props: {
   ambiencePreset: AmbiencePreset;
   ambienceVolumeDb: number;
   currentShot: Shot | null;
-  currentOffsetSec: number;
+  currentOffsetSec?: number;
+  getCurrentOffsetSec?: () => number;
   onUpdateShotActionSfx: (shotId: string, cues: ShotActionSfx[]) => void;
 }) {
   const {
@@ -22,7 +23,8 @@ export function SoundscapeControls(props: {
     ambiencePreset,
     ambienceVolumeDb,
     currentShot,
-    currentOffsetSec,
+    currentOffsetSec = 0,
+    getCurrentOffsetSec,
     onUpdateShotActionSfx,
   } = props;
   const showToast = useStudioStore((s) => s.showToast);
@@ -54,7 +56,8 @@ export function SoundscapeControls(props: {
 
   function handleAddActionSfx() {
     if (!currentShot) return;
-    const nextOffset = Number(Math.max(0, Math.min(currentShot.durationSec - 0.1, currentOffsetSec || 0.4)).toFixed(1));
+    const liveOffset = getCurrentOffsetSec ? getCurrentOffsetSec() : currentOffsetSec;
+    const nextOffset = Number(Math.max(0, Math.min(currentShot.durationSec - 0.1, liveOffset || 0.4)).toFixed(1));
     const nextCue: ShotActionSfx = {
       id: `asfx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       kind: newKind,

@@ -116,14 +116,31 @@ export function cleanUnreferencedAssetsInProject(
   const shotCols = new Set(
     db.all<{ name: string }>(`PRAGMA table_info(shots)`).map((c) => c.name),
   );
-  if (shotCols.has("end_frame_media_path") || shotCols.has("reference_video_path")) {
+  if (
+    shotCols.has("end_frame_media_path") ||
+    shotCols.has("reference_video_path") ||
+    shotCols.has("preserved_native_audio_json")
+  ) {
     const selEnd = shotCols.has("end_frame_media_path") ? "end_frame_media_path" : "NULL AS end_frame_media_path";
     const selRef = shotCols.has("reference_video_path") ? "reference_video_path" : "NULL AS reference_video_path";
-    for (const row of db.all<{ end_frame_media_path: string | null; reference_video_path: string | null }>(
-      `SELECT ${selEnd}, ${selRef} FROM shots`,
-    )) {
+    const selPna = shotCols.has("preserved_native_audio_json")
+      ? "preserved_native_audio_json"
+      : "NULL AS preserved_native_audio_json";
+    for (const row of db.all<{
+      end_frame_media_path: string | null;
+      reference_video_path: string | null;
+      preserved_native_audio_json: string | null;
+    }>(`SELECT ${selEnd}, ${selRef}, ${selPna} FROM shots`)) {
       addRef(row.end_frame_media_path);
       addRef(row.reference_video_path);
+      if (row.preserved_native_audio_json) {
+        try {
+          const parsed = JSON.parse(String(row.preserved_native_audio_json)) as { mediaPath?: unknown };
+          if (typeof parsed.mediaPath === "string") addRef(parsed.mediaPath);
+        } catch {
+          // Ignore malformed preserved_native_audio_json
+        }
+      }
     }
   }
 
@@ -169,6 +186,35 @@ export function cleanUnreferencedAssetsInProject(
       freedBytes += st.size;
     } catch {
       // Ignore locked files
+    }
+  }
+
+  // Also reclaim rebuildable render/preview caches (safe to regenerate on demand)
+  const cacheSubdirs = [
+    path.join(projectDir, ".cache", "segments"),
+    path.join(projectDir, ".cache", "seam-previews"),
+    path.join(projectDir, ".cache", "waveforms"),
+    path.join(projectDir, "exports", ".seam-previews"),
+  ];
+  for (const cacheDir of cacheSubdirs) {
+    if (!existsSync(cacheDir)) continue;
+    for (const entry of readdirSync(cacheDir)) {
+      if (entry.startsWith(".")) continue;
+      const abs = path.join(cacheDir, entry);
+      let st;
+      try {
+        st = statSync(abs);
+      } catch {
+        continue;
+      }
+      if (!st.isFile()) continue;
+      try {
+        unlinkSync(abs);
+        removedFiles += 1;
+        freedBytes += st.size;
+      } catch {
+        // Ignore locked files
+      }
     }
   }
 

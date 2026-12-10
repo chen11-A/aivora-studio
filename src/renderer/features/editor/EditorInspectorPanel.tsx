@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { AlertTriangle, CheckCircle2, Download, Scissors } from "lucide-react";
 import { type resolveShotTrimWindow, type evaluateEpisodeExportReadiness } from "@shared/media-selection";
 import { buildSeamVisualReviewUpdate, type SeamContinuityAudit } from "@shared/seam-continuity-audit";
@@ -18,7 +19,7 @@ import type { TimelineSegment } from "./useTimelinePlayback";
 
 export type EditorInspectorTab = "video" | "subtitle" | "audio" | "export";
 
-export function EditorInspectorPanel(props: {
+export const EditorInspectorPanel = memo(function EditorInspectorPanel(props: {
   workspace: ProjectWorkspace;
   effectiveEpId: string;
   activeEpisode: Episode | undefined;
@@ -28,8 +29,8 @@ export function EditorInspectorPanel(props: {
   currentTrim: ReturnType<typeof resolveShotTrimWindow> | null;
   currentSpeech: Take | null;
   activeSegmentStartSec: number;
-  offsetInShotSec: number;
-  playheadSec: number;
+  getOffsetInShotSec: () => number;
+  activeEpisodeCueIdx?: number;
   totalSec: number;
   episodeColorGrade: ColorGradePreset;
   effectiveBgmCues: EpisodeBgmCue[];
@@ -59,8 +60,8 @@ export function EditorInspectorPanel(props: {
     currentTrim,
     currentSpeech,
     activeSegmentStartSec,
-    offsetInShotSec,
-    playheadSec,
+    getOffsetInShotSec,
+    activeEpisodeCueIdx,
     totalSec,
     episodeColorGrade,
     effectiveBgmCues,
@@ -337,7 +338,7 @@ export function EditorInspectorPanel(props: {
                   shotDurationSec={currentTrim.effectiveDurationSec}
                   shotStartSec={activeSegmentStartSec}
                   episodeDurationSec={totalSec}
-                  playheadSec={playheadSec}
+                  activeEpisodeCueIdx={activeEpisodeCueIdx}
                   hasSpeechTake={Boolean(currentSpeech)}
                   episodeSubtitleCues={activeEpisode?.subtitleCues}
                   onUpdateCues={(dialogueCues) =>
@@ -363,7 +364,7 @@ export function EditorInspectorPanel(props: {
                 ambiencePreset={activeEpisode?.ambiencePreset ?? "none"}
                 ambienceVolumeDb={activeEpisode?.ambienceVolumeDb ?? -26}
                 currentShot={currentShot}
-                currentOffsetSec={offsetInShotSec}
+                getCurrentOffsetSec={getOffsetInShotSec}
                 onUpdateShotActionSfx={(shotId, actionSfxCues) => editShot({ shotId, actionSfxCues })}
               />
               <BgmTrackControls
@@ -492,4 +493,4 @@ export function EditorInspectorPanel(props: {
       </div>
     </aside>
   );
-}
+});

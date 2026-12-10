@@ -17,7 +17,7 @@ import type {
 import { probeFfmpegStatus, runMediaBinary } from "../media/ffmpeg-locator";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
 import { buildSceneSpatialAnchorPrompt } from "./cinematic-prompt-builder";
-import { detectRasterImageMime } from "./model-registry";
+import { detectRasterImageMime, detectRasterImageMimeFromFile } from "./model-registry";
 
 export type PreparedPromptWithRefs = {
   finalPrompt: string;
@@ -187,7 +187,7 @@ function inspectRequiredReferences(
       continue;
     }
     const abs = asset.mediaPath ? resolveConfinedMediaPath(projectDir, asset.mediaPath) : null;
-    const hasRaster = Boolean(abs && existsSync(abs) && detectRasterImageMime(readFileSync(abs)));
+    const hasRaster = Boolean(abs && existsSync(abs) && detectRasterImageMimeFromFile(abs));
     if (!hasRaster) {
       seenMissing.add(reqId);
       missing.push({

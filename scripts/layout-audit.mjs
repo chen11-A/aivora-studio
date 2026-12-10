@@ -284,6 +284,7 @@ async function runAudit() {
       }
 
       await page.click('[data-testid="stage-tab-storyboard"]');
+      await page.waitForSelector('[data-testid="shot-prompt-input"]');
       await checkAndSnap("storyboard");
 
       if (vp.checkUx) {

@@ -3,12 +3,10 @@ import { Frame, Monitor, Pause, Play, RotateCcw, Smartphone } from "lucide-react
 import { resolveEffectiveEpisodeBgmCues, resolveTimelineBgmCueSpans } from "@shared/bgm-cues";
 import { evaluateEpisodeExportReadiness, isVideoMediaPath, resolveActivePreservedNativeAudio, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
 import { previewDipAudioGain } from "@shared/preview-timeline";
-import { auditEpisodeSeamsContinuity } from "@shared/seam-continuity-audit";
-import { planShotSplit } from "@shared/shot-split-math";
+import { auditEpisodeSeamsContinuity, type SeamContinuityAudit } from "@shared/seam-continuity-audit";
 import { resolveEffectiveColorGrade } from "@shared/types/v24-cinematics";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
-import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { EditorClipsBin, type EditorClipBinItem } from "./EditorClipsBin";
 import { EditorInspectorPanel, type EditorInspectorTab } from "./EditorInspectorPanel";
@@ -19,11 +17,14 @@ import { SeamContinuationModal } from "./SeamContinuationModal";
 import { EditorSubtitlePreviewBar, ShotOverlayPreview } from "./ShotOverlayPreview";
 import { computeLiveTransitionState } from "./timeline-math";
 import { useBgmPreviewSync } from "./useBgmPreviewSync";
+import { useEditorActions } from "./useEditorActions";
 import { useSeamPreviewAudio } from "./useSeamPreviewAudio";
 import { useSoundscapePreviewAudio } from "./useSoundscapePreviewAudio";
 import { TimelinePreviewMedia, TimelinePreviewPreservedAudio, TimelinePreviewSpeech } from "./TimelinePreviewMedia";
 import { useFinalizedPreviewTimeline } from "./useFinalizedPreviewTimeline";
 import { useTimelinePlayback } from "./useTimelinePlayback";
+
+const EMPTY_SEAM_AUDITS: SeamContinuityAudit[] = [];
 
 function fmtTime(sec: number): string {
   const totalTenths = Math.max(0, Math.round(sec * 10));
@@ -68,13 +69,12 @@ export function EditorStage() {
   );
   const previewPlan = useFinalizedPreviewTimeline(workspace, effectiveEpId);
   const playback = useTimelinePlayback(epShots, previewPlan.timeline);
-  const handlePlaySeam = useCallback(
-    (cutTimeSec: number, seamIndex: number) => {
-      setFocusedSeamIndex(seamIndex);
-      playback.playSeamWindow(cutTimeSec, seamIndex, 1.0);
-    },
-    [playback.playSeamWindow],
-  );
+  const playSeamWindowRef = useRef(playback.playSeamWindow);
+  playSeamWindowRef.current = playback.playSeamWindow;
+  const handlePlaySeam = useCallback((cutTimeSec: number, seamIndex: number) => {
+    setFocusedSeamIndex(seamIndex);
+    playSeamWindowRef.current(cutTimeSec, seamIndex, 1.0);
+  }, []);
   const problemSegments = useMemo(() => playback.segments.filter((segment) => segment.visualIssue), [playback.segments]);
   const client = getDesktopClient();
   const resolveSrc = (mediaPath: string | null | undefined) => {
@@ -83,7 +83,7 @@ export function EditorStage() {
   };
 
   const currentShot = playback.activeSegment?.shot ?? null;
-  const currentTrim = currentShot ? resolveShotTrimWindow(currentShot) : null;
+  const currentTrim = useMemo(() => (currentShot ? resolveShotTrimWindow(currentShot) : null), [currentShot]);
   const currentTake = workspace && currentShot ? workspace.takes.find((t) => t.id === playback.activeSegment?.visualTakeId) ?? null : null;
   const currentSpeech =
     workspace && currentShot
@@ -156,114 +156,36 @@ export function EditorStage() {
         Boolean(item.pna) && playback.playheadSec >= item.seg.startSec && playback.playheadSec < item.seg.endSec,
     );
 
-  const markTrimIn = () => {
-    if (!currentShot || !currentTrim) return;
-    const minSpan = Math.max(0.5, Number((0.5 * currentTrim.playbackRate).toFixed(2)));
-    const t = Number(Math.max(0, playback.sourceVideoTimeSec).toFixed(1));
-    const nextOut = currentTrim.trimOutSec > t + minSpan ? currentTrim.trimOutSec : Number((t + Math.max(1, minSpan)).toFixed(1));
-    editShot({ shotId: currentShot.id, trimInSec: t, trimOutSec: nextOut });
-    setTrimPulseSeq((n) => n + 1);
-  };
-  const markTrimOut = () => {
-    if (!currentShot || !currentTrim) return;
-    const minSpan = Math.max(0.5, Number((0.5 * currentTrim.playbackRate).toFixed(2)));
-    const t = Number(Math.max(currentTrim.trimInSec + minSpan, playback.sourceVideoTimeSec).toFixed(1));
-    editShot({ shotId: currentShot.id, trimInSec: currentTrim.trimInSec, trimOutSec: t });
-    setTrimPulseSeq((n) => n + 1);
-  };
-
-  const canSplitCurrentShot = Boolean(currentShot && planShotSplit(currentShot, playback.offsetInShotSec).ok);
-
-  const handleSplitCurrentShot = async () => {
-    if (!workspace || !currentShot) return;
-    const splitOffsetSec = Number(playback.offsetInShotSec.toFixed(2));
-    const res = await client.splitShotAtTime({ projectId: workspace.project.id, shotId: currentShot.id, splitOffsetSec });
-    if (res.ok && res.workspace) {
-      useStudioStore.setState({ workspace: res.workspace });
-      if (res.firstShotId && res.secondShotId && res.snapshot) {
-        useEditHistoryStore.getState().recordShotSplit({
-          projectId: workspace.project.id, episodeId: currentShot.episodeId,
-          firstShotId: res.firstShotId, secondShotId: res.secondShotId, splitOffsetSec, snapshot: res.snapshot,
-        });
-      }
-    }
-    showToast(res.message);
-  };
-
-  const handleDuplicateCurrentShot = async () => {
-    if (!workspace || !currentShot || !effectiveEpId) return;
-    const res = await client.duplicateShot({ projectId: workspace.project.id, shotId: currentShot.id });
-    if (res.ok && res.workspace) {
-      useStudioStore.setState({ workspace: res.workspace });
-      if (res.newShotId) {
-        useEditHistoryStore.getState().recordShotDuplicate({
-          projectId: workspace.project.id,
-          episodeId: effectiveEpId,
-          sourceShotId: currentShot.id,
-          duplicatedShotId: res.newShotId,
-          label: `复制「${currentShot.title}」`,
-        });
-      }
-    }
-    showToast(res.message);
-  };
-
-  const handleReorderShots = async (orderedShotIds: string[]) => {
-    if (!workspace || !effectiveEpId) return;
-    const beforeOrder = epShots.map((s) => s.id);
-    if (beforeOrder.join(",") === orderedShotIds.join(",")) return;
-    const res = await client.reorderEpisodeShots({ projectId: workspace.project.id, episodeId: effectiveEpId, orderedShotIds });
-    if (res.ok && res.workspace) {
-      useStudioStore.setState({ workspace: res.workspace });
-      useEditHistoryStore.getState().recordShotReorder({
-        projectId: workspace.project.id, episodeId: effectiveEpId, beforeOrder, afterOrder: orderedShotIds,
-      });
-    }
-    showToast(res.message);
-  };
-
-  const handleUpdateEpisodeSubtitleCues = async (subtitleCues: NonNullable<typeof activeEpisode>["subtitleCues"], label?: string) => {
-    if (!workspace || !effectiveEpId) return;
-    const nextCues = subtitleCues ?? [];
-    const prevCues = activeEpisode?.subtitleCues ?? [];
-    useEditHistoryStore.getState().recordEpisodeSubtitleCues({ projectId: workspace.project.id, episodeId: effectiveEpId, before: prevCues, after: nextCues, label });
-    useStudioStore.setState({ workspace: { ...workspace, episodes: workspace.episodes.map((e) => (e.id === effectiveEpId ? { ...e, subtitleCues: nextCues } : e)) } });
-    const res = await client.setEpisodeSubtitleCues({ projectId: workspace.project.id, episodeId: effectiveEpId, subtitleCues: nextCues });
-    if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
-    else if (!res.ok) showToast(res.message);
-  };
-
-  const hotkeyRef = useRef({ togglePlay: playback.togglePlay, markTrimIn, markTrimOut, handleSplitCurrentShot, stepBySec: playback.stepBySec, seekToTime: playback.seekToTime, seekToShot: playback.seekToShot, totalSec: playback.totalSec });
-  hotkeyRef.current = { togglePlay: playback.togglePlay, markTrimIn, markTrimOut, handleSplitCurrentShot, stepBySec: playback.stepBySec, seekToTime: playback.seekToTime, seekToShot: playback.seekToShot, totalSec: playback.totalSec };
-
-  const handleSelectShot = useCallback((index: number) => {
-    setFocusedSeamIndex(null);
-    hotkeyRef.current.seekToShot(index);
+  const handleBumpTrimPulse = useCallback(() => setTrimPulseSeq((n) => n + 1), []);
+  const handleClearFocusedSeam = useCallback(() => setFocusedSeamIndex(null), []);
+  const handleOpenSeamContinuation = useCallback((a: SeamContinuityAudit) => {
+    setContinuationSeam({ prevShotId: a.prevShotId, nextShotId: a.nextShotId });
   }, []);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"]')) return;
-      if (e.target instanceof HTMLElement && ["input", "textarea", "select"].includes(e.target.tagName.toLowerCase())) return;
-      if ((e.metaKey || e.ctrlKey) && !e.altKey) {
-        const key = e.key.toLowerCase();
-        if (key === "z" && !e.shiftKey) { e.preventDefault(); void useEditHistoryStore.getState().undo(); }
-        else if (key === "y" || (key === "z" && e.shiftKey)) { e.preventDefault(); void useEditHistoryStore.getState().redo(); }
-        return;
-      }
-      if (e.altKey) return;
-      if (e.key === " ") { e.preventDefault(); hotkeyRef.current.togglePlay(); }
-      else if (e.key === "ArrowLeft") { e.preventDefault(); hotkeyRef.current.stepBySec(e.shiftKey ? -1 : -0.1); }
-      else if (e.key === "ArrowRight") { e.preventDefault(); hotkeyRef.current.stepBySec(e.shiftKey ? 1 : 0.1); }
-      else if (e.key === "Home") { e.preventDefault(); hotkeyRef.current.seekToTime(0, "instant"); }
-      else if (e.key === "End") { e.preventDefault(); hotkeyRef.current.seekToTime(hotkeyRef.current.totalSec, "instant"); }
-      else if (e.key === "i" || e.key === "I") { e.preventDefault(); hotkeyRef.current.markTrimIn(); }
-      else if (e.key === "o" || e.key === "O") { e.preventDefault(); hotkeyRef.current.markTrimOut(); }
-      else if (e.key === "s" || e.key === "S") { e.preventDefault(); void hotkeyRef.current.handleSplitCurrentShot(); }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  const actions = useEditorActions({
+    workspace,
+    effectiveEpId,
+    activeEpisode,
+    epShots,
+    currentShot,
+    currentTrim,
+    sourceVideoTimeSec: playback.sourceVideoTimeSec,
+    offsetInShotSec: playback.offsetInShotSec,
+    totalSec: playback.totalSec,
+    togglePlay: playback.togglePlay,
+    stepBySec: playback.stepBySec,
+    seekToTime: playback.seekToTime,
+    seekToShot: playback.seekToShot,
+    onBumpTrimPulse: handleBumpTrimPulse,
+    onClearFocusedSeam: handleClearFocusedSeam,
+  });
+
+  const activeEpisodeCueIdx = useMemo(() => {
+    if (inspectorTab !== "subtitle") return -1;
+    const valid = (activeEpisode?.subtitleCues ?? []).filter((c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02);
+    if (!valid.length) return -1;
+    return valid.findIndex((c) => playback.playheadSec >= c.startSec && playback.playheadSec <= c.endSec);
+  }, [inspectorTab, activeEpisode?.subtitleCues, playback.playheadSec]);
 
   const readiness = useMemo(() => {
     if (!workspace) return null;
@@ -299,7 +221,7 @@ export function EditorStage() {
   return (
     <div className="h-full grid grid-rows-[minmax(0,1fr)_228px] min-h-0 overflow-hidden">
       <div className="aivora-editor-top min-h-0 overflow-hidden">
-        <EditorClipsBin items={clipBinItems} activeIndex={playback.activeSegment?.index ?? null} onSelectShot={handleSelectShot} />
+        <EditorClipsBin items={clipBinItems} activeIndex={playback.activeSegment?.index ?? null} onSelectShot={actions.onSelectShot} />
 
         <section className="bg-[var(--bg-canvas)] flex flex-col min-h-0 overflow-hidden">
           <div className="h-10 px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between shrink-0 gap-2">
@@ -414,10 +336,10 @@ export function EditorStage() {
             )}
             {currentShot && (
               <div className="flex items-center gap-1 pl-2 border-l border-[var(--border-subtle)]">
-                <button type="button" data-testid="btn-mark-in" onClick={markTrimIn} className="aivora-pressable h-6 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer" title="将当前位置设为本镜入点 (快捷键 I)">
+                <button type="button" data-testid="btn-mark-in" onClick={actions.onMarkTrimIn} className="aivora-pressable h-6 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer" title="将当前位置设为本镜入点 (快捷键 I)">
                   [ 设为入点
                 </button>
-                <button type="button" data-testid="btn-mark-out" onClick={markTrimOut} className="aivora-pressable h-6 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer" title="将当前位置设为本镜出点 (快捷键 O)">
+                <button type="button" data-testid="btn-mark-out" onClick={actions.onMarkTrimOut} className="aivora-pressable h-6 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer" title="将当前位置设为本镜出点 (快捷键 O)">
                   设为出点 ]
                 </button>
               </div>
@@ -435,8 +357,8 @@ export function EditorStage() {
           currentTrim={currentTrim}
           currentSpeech={currentSpeech}
           activeSegmentStartSec={playback.activeSegment?.startSec ?? 0}
-          offsetInShotSec={playback.offsetInShotSec}
-          playheadSec={playback.playheadSec}
+          getOffsetInShotSec={actions.getOffsetInShotSec}
+          activeEpisodeCueIdx={activeEpisodeCueIdx}
           totalSec={playback.totalSec}
           episodeColorGrade={episodeColorGrade}
           effectiveBgmCues={effectiveBgmCues}
@@ -445,16 +367,16 @@ export function EditorStage() {
           selectedCueId={selectedCueId}
           onSelectCue={setSelectedCueId}
           trimPulseSeq={trimPulseSeq}
-          onBumpTrimPulse={() => setTrimPulseSeq((n) => n + 1)}
+          onBumpTrimPulse={handleBumpTrimPulse}
           readiness={readiness}
           activeTab={inspectorTab}
           onTabChange={setInspectorTab}
-          onUpdateEpisodeSubtitleCues={(cues, label) => void handleUpdateEpisodeSubtitleCues(cues, label)}
-          seamAudits={seamAuditSummary?.seams ?? []}
+          onUpdateEpisodeSubtitleCues={actions.onUpdateEpisodeCues}
+          seamAudits={seamAuditSummary?.seams ?? EMPTY_SEAM_AUDITS}
           focusedSeamIndex={playback.seamWindow?.seamIndex ?? focusedSeamIndex}
           segments={playback.segments}
           onPlaySeam={handlePlaySeam}
-          onOpenSeamContinuation={(a) => setContinuationSeam({ prevShotId: a.prevShotId, nextShotId: a.nextShotId })}
+          onOpenSeamContinuation={handleOpenSeamContinuation}
         />
       </div>
 
@@ -465,14 +387,14 @@ export function EditorStage() {
         bgmAsset={bgmAsset} bgmVolumeDb={workspace.project.bgmVolumeDb}
         bgmCues={effectiveBgmCues} episodeSubtitleCues={activeEpisode?.subtitleCues} musicAssets={musicAssets} selectedCueId={selectedCueId}
         onSelectBgmCue={handleSelectBgmCue} onSeekTime={playback.seekToTime} onScrubStart={playback.pause}
-        onTrimShot={(shotId, trimInSec, trimOutSec) => { editShot({ shotId, trimInSec, trimOutSec }); setTrimPulseSeq((n) => n + 1); }}
-        onUpdateShotSubtitleCues={(shotId, dialogueCues) => editShot({ shotId, dialogueCues, subtitleAlignmentStatus: "aligned" })}
-        onUpdateEpisodeSubtitleCues={(cues) => void handleUpdateEpisodeSubtitleCues(cues)}
-        onReorderShots={(ids) => void handleReorderShots(ids)}
-        onSplitCurrentShot={() => void handleSplitCurrentShot()}
-        onDuplicateCurrentShot={() => void handleDuplicateCurrentShot()}
-        canSplitCurrentShot={canSplitCurrentShot}
-        seamAudits={seamAuditSummary?.seams ?? []}
+        onTrimShot={actions.onTrimShot}
+        onUpdateShotSubtitleCues={actions.onUpdateShotSubtitleCues}
+        onUpdateEpisodeSubtitleCues={actions.onUpdateEpisodeCues}
+        onReorderShots={actions.onReorderShots}
+        onSplitCurrentShot={actions.onSplitShot}
+        onDuplicateCurrentShot={actions.onDuplicateShot}
+        canSplitCurrentShot={actions.canSplitCurrentShot}
+        seamAudits={seamAuditSummary?.seams ?? EMPTY_SEAM_AUDITS}
         activeSeamIndex={playback.seamWindow?.seamIndex ?? focusedSeamIndex}
         onPlaySeam={handlePlaySeam}
       />

@@ -20,6 +20,7 @@ import { runMediaBinary } from "./ffmpeg-locator";
 import { AUDIO_ENC, BASE_FFMPEG } from "./ffmpeg-presets";
 import { buildAssFilterArg, resolveBundledFontInfo } from "./font-locator";
 import { runWithVideoEncoderFallback } from "./hw-encoder";
+import { probeMediaCached } from "./media-probe-cache";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { buildRasterMotionFilter } from "./motion-filters";
 import {
@@ -43,12 +44,7 @@ export async function probeMedia(
   ffprobePath: string,
   signal?: AbortSignal,
 ): Promise<ProbedMediaInfo> {
-  const { stdout } = await runMediaBinary(
-    ffprobePath,
-    ["-v", "error", "-show_streams", "-show_format", "-of", "json", path.resolve(filePath)],
-    { signal },
-  );
-  return JSON.parse(stdout) as ProbedMediaInfo;
+  return probeMediaCached(filePath, ffprobePath, signal);
 }
 
 export function fitFilter(aspectRatio: AspectRatio): string {

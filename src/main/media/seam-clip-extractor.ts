@@ -17,6 +17,7 @@ import { detectRasterImageMime } from "../providers/model-registry";
 import { sha256FileSyncChunked } from "../storage/cas-file";
 import { BASE_FFMPEG, renderShotSegment } from "./export-segment";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
+import { pruneDirectoryCache } from "./media-probe-cache";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { probeFileDurationSec, targetDimensions } from "./motion-filters";
 import { buildPreservedNativeAudioFromTake, checkPreservedSeamDuration } from "./preserve-original-audio";
@@ -440,6 +441,13 @@ export async function renderSeamCandidateComparisonPreview(params: {
       );
     }
     const finalDur = (await probeFileDurationSec(candOutAbs, "video")) ?? candDur;
+    const protect = new Set<string>([candOutAbs]);
+    if (originalMediaPath) protect.add(path.join(params.projectDir, originalMediaPath));
+    pruneDirectoryCache(previewDir, {
+      maxFiles: 36,
+      maxBytes: 256 * 1024 * 1024,
+      protectPaths: protect,
+    });
     return {
       ok: true,
       originalMediaPath,

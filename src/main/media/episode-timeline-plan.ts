@@ -8,8 +8,11 @@ import type { ColorGradePreset, ProjectWorkspace, Shot, Take } from "../../share
 import { resolveEffectiveColorGrade } from "../../shared/types/v24-cinematics";
 import type { ShotTimelineWindow } from "./export-qc";
 import { resolveSpeechPreservingDurationSec } from "./export-segment";
+import { mapWithConcurrency } from "./parallel-map";
 import { buildEpisodeSeamTransitions, realignTimelineAfterTransitions } from "./seam-plan";
 import { clampSeamTransitionSpec, type SeamTransitionSpec } from "./transition-composer";
+
+const SPEECH_PROBE_CONCURRENCY = 4;
 
 export type PlannedOutgoingTransition = {
   type: "dissolve" | "dip_to_black";
@@ -190,23 +193,31 @@ export async function buildFinalizedEpisodeTimelinePlan(params: {
   const dialogueIntervals: Array<{ shotId?: string; start: number; end: number }> = [];
   const taggedFreezeIntervals: Array<{ shotId: string; start: number; end: number }> = [];
 
+  const preparedShots = await mapWithConcurrency(
+    epShots,
+    SPEECH_PROBE_CONCURRENCY,
+    async (shot) => {
+      const confirmedTake = resolveActiveVisualTake(shot, workspace.takes);
+      const previewTake = confirmedTake ?? resolvePreviewVisualTake(shot, workspace.takes);
+      const speechTake = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets).take;
+      const win = resolveShotTrimWindow(shot);
+      const timing = await resolveSpeechPreservingDurationSec({
+        nominalDurationSec: win.effectiveDurationSec,
+        speechTake,
+        speechOffsetSec: shot.speechOffsetSec ?? 0,
+        speechTrimEndSec: shot.speechTrimEndSec ?? null,
+        dialogueText: shot.dialogue,
+        projectDir,
+        ffprobePath,
+        signal,
+      });
+      return { shot, confirmedTake, previewTake, speechTake, win, timing };
+    },
+  );
+
   let rawCursorSec = 0;
-  for (let i = 0; i < epShots.length; i += 1) {
-    const shot = epShots[i]!;
-    const confirmedTake = resolveActiveVisualTake(shot, workspace.takes);
-    const previewTake = confirmedTake ?? resolvePreviewVisualTake(shot, workspace.takes);
-    const speechTake = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets).take;
-    const win = resolveShotTrimWindow(shot);
-    const timing = await resolveSpeechPreservingDurationSec({
-      nominalDurationSec: win.effectiveDurationSec,
-      speechTake,
-      speechOffsetSec: shot.speechOffsetSec ?? 0,
-      speechTrimEndSec: shot.speechTrimEndSec ?? null,
-      dialogueText: shot.dialogue,
-      projectDir,
-      ffprobePath,
-      signal,
-    });
+  for (let i = 0; i < preparedShots.length; i += 1) {
+    const { shot, confirmedTake, previewTake, speechTake, win, timing } = preparedShots[i]!;
     const effDur = timing.renderDurationSec;
     const rawStartSec = Number(rawCursorSec.toFixed(3));
     const rawEndSec = Number((rawCursorSec + effDur).toFixed(3));

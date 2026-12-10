@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { isKnownValue, resolveShotEffectiveZone } from "../../shared/continuity-validator";
 import { isVideoMediaPath, resolveActiveVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
 import { isDepartedLocationInText, isZoneAssetExcluded, resolveShotSceneAsset, zoneMatchesAssetName } from "../../shared/prompt-compiler";
@@ -21,7 +20,7 @@ import type {
   SeamRepairPlacement,
   SeamRepairStrategy,
 } from "../../shared/types/seam-continuation";
-import { detectRasterImageMime } from "../providers/model-registry";
+import { detectRasterImageMimeFromFile } from "../providers/model-registry";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { resolveConfinedMediaPath } from "./media-protocol";
@@ -139,11 +138,7 @@ export function resolveGroundedSeamReferences(
     if (!asset.mediaPath) return;
     const abs = resolveConfinedMediaPath(projectDir, asset.mediaPath);
     if (!abs) return;
-    try {
-      if (!detectRasterImageMime(readFileSync(abs))) return;
-    } catch {
-      return;
-    }
+    if (!detectRasterImageMimeFromFile(abs)) return;
     seen.add(asset.id);
     absPathByAssetId.set(asset.id, abs);
     groundedRefs.push({ assetId: asset.id, name: asset.name, kind: expectedKind, mediaPath: asset.mediaPath });

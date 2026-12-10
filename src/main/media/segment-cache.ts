@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs
 import path from "node:path";
 import type { AspectRatio, CameraMove, Shot } from "../../shared/types/domain";
 import { resolveBundledFontInfo } from "./font-locator";
+import { pruneDirectoryCache } from "./media-probe-cache";
 import { videoDimensions } from "./subtitles";
 
 export type NormalizedFps = "30" | "24000/1001";
@@ -147,7 +148,15 @@ export function getCachedSegmentPath(cacheDir: string, cacheKey: string): string
   return existsSync(full) ? full : null;
 }
 
-export function storeCachedSegment(cacheDir: string, cacheKey: string, renderedPath: string): string {
+const DEFAULT_SEGMENT_CACHE_MAX_FILES = 240;
+const DEFAULT_SEGMENT_CACHE_MAX_BYTES = 1536 * 1024 * 1024; // 1.5 GiB
+
+export function storeCachedSegment(
+  cacheDir: string,
+  cacheKey: string,
+  renderedPath: string,
+  limits?: { maxFiles?: number; maxBytes?: number },
+): string {
   mkdirSync(cacheDir, { recursive: true });
   const target = path.join(cacheDir, `seg_${cacheKey}.mp4`);
   if (existsSync(target)) return target;
@@ -155,6 +164,11 @@ export function storeCachedSegment(cacheDir: string, cacheKey: string, renderedP
   try {
     copyFileSync(renderedPath, tmp);
     renameSync(tmp, target);
+    pruneDirectoryCache(cacheDir, {
+      maxFiles: limits?.maxFiles ?? DEFAULT_SEGMENT_CACHE_MAX_FILES,
+      maxBytes: limits?.maxBytes ?? DEFAULT_SEGMENT_CACHE_MAX_BYTES,
+      protectPaths: new Set([target]),
+    });
     return target;
   } catch (err) {
     try {

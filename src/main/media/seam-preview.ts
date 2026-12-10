@@ -19,8 +19,12 @@ import {
   resolveSpeechPreservingDurationSec,
 } from "./export-segment";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
+import { pruneDirectoryCache } from "./media-probe-cache";
 import { buildEpisodeSeamTransitions, hasEpisodeAudioSeamOverrides, realignTimelineAfterTransitions } from "./seam-plan";
 import { composeSegmentsWithTransitions } from "./transition-composer";
+
+const SEAM_PREVIEW_MAX_FILES = 36;
+const SEAM_PREVIEW_MAX_BYTES = 256 * 1024 * 1024; // 256 MiB
 
 export type ShotSeamPreviewResult = {
   ok: boolean;
@@ -315,6 +319,11 @@ export async function renderShotSeamPreview(params: {
     }
 
     copyFileSync(path.join(scratchDir, finalFile), absOut);
+    pruneDirectoryCache(previewDir, {
+      maxFiles: SEAM_PREVIEW_MAX_FILES,
+      maxBytes: SEAM_PREVIEW_MAX_BYTES,
+      protectPaths: new Set([absOut]),
+    });
     return {
       ok: true,
       mediaPath: relPath,

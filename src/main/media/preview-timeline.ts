@@ -6,7 +6,10 @@ import type { ProjectWorkspace } from "../../shared/types/domain";
 import { buildFinalizedEpisodeTimelinePlan, type FinalizedEpisodeTimelinePlan } from "./episode-timeline-plan";
 import { probeFfmpegStatus } from "./ffmpeg-locator";
 import { resolveConfinedMediaPath } from "./media-protocol";
+import { mapWithConcurrency } from "./parallel-map";
 import { probeLastIncludedVideoTimeSec } from "./video-selection-frame";
+
+const PREVIEW_PROBE_CONCURRENCY = 4;
 
 export function serializePreviewTimeline(workspace: ProjectWorkspace, plan: FinalizedEpisodeTimelinePlan): EpisodePreviewTimeline {
   return {
@@ -37,8 +40,10 @@ export async function getEpisodePreviewTimeline(input: {
     workspace: input.workspace, projectDir: input.workspace.dirPath, episodeId: input.episodeId, ffprobePath,
   });
   const timeline = serializePreviewTimeline(input.workspace, plan);
-  await Promise.all(
-    plan.shots.map(async (shot, index) => {
+  await mapWithConcurrency(
+    plan.shots,
+    PREVIEW_PROBE_CONCURRENCY,
+    async (shot, index) => {
       if (!isVideoMediaPath(shot.previewTake?.mediaPath)) return;
       const filePath = resolveConfinedMediaPath(input.workspace.dirPath, shot.previewTake!.mediaPath);
       const window = timeline.windows[index]!;
@@ -53,7 +58,7 @@ export async function getEpisodePreviewTimeline(input: {
       } catch {
         window.visualIssue = { kind: "decode_failed", message: `素材无法解码或选区内没有有效画面（${shot.previewTake!.mediaPath}）。请恢复正确文件后重试，或到分镜导入替换视频。` };
       }
-    }),
+    },
   );
   return { ok: true, timeline };
 }

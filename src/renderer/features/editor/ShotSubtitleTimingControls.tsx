@@ -21,6 +21,7 @@ export function ShotSubtitleTimingControls(props: {
   shotStartSec?: number;
   episodeDurationSec?: number;
   playheadSec?: number;
+  activeEpisodeCueIdx?: number;
   hasSpeechTake: boolean;
   episodeSubtitleCues?: EpisodeSubtitleCue[];
   onUpdateCues: (cues: ShotTimedCue[]) => void;
@@ -34,6 +35,7 @@ export function ShotSubtitleTimingControls(props: {
     shotStartSec = 0,
     episodeDurationSec = shotDurationSec,
     playheadSec = 0,
+    activeEpisodeCueIdx,
     hasSpeechTake,
     episodeSubtitleCues = [],
     onUpdateCues,
@@ -49,6 +51,13 @@ export function ShotSubtitleTimingControls(props: {
 
   const activeEpIdx = isEpisodeSrtMode
     ? (() => {
+        if (
+          activeEpisodeCueIdx !== undefined &&
+          activeEpisodeCueIdx >= 0 &&
+          activeEpisodeCueIdx < validEpCues.length
+        ) {
+          return activeEpisodeCueIdx;
+        }
         const byPlayhead = validEpCues.findIndex(
           (c) => playheadSec >= c.startSec && playheadSec <= c.endSec,
         );

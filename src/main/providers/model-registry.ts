@@ -1,3 +1,5 @@
+import { closeSync, openSync, readSync } from "node:fs";
+
 export type ModelPolicyVerdict =
   | {
       allowed: false;
@@ -162,4 +164,31 @@ export function detectRasterImageMime(bytes: Uint8Array): DetectedRasterMime | n
   }
 
   return null;
+}
+
+/**
+ * Validates PNG / JPEG / WebP magic bytes by reading ONLY the first 32 bytes of the file,
+ * avoiding O(fileSize) synchronous buffers when checking reference image integrity.
+ */
+export function detectRasterImageMimeFromFile(
+  absPath: string,
+): { mime: "image/png" | "image/jpeg" | "image/webp"; ext: ".png" | ".jpg" | ".webp" } | null {
+  let fd: number | null = null;
+  try {
+    fd = openSync(absPath, "r");
+    const header = Buffer.alloc(32);
+    const bytesRead = readSync(fd, header, 0, header.length, 0);
+    if (bytesRead < 12) return null;
+    return detectRasterImageMime(header.subarray(0, bytesRead));
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors
+      }
+    }
+  }
 }
