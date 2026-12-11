@@ -135,11 +135,16 @@ export async function exportEpisodeToMp4(params: {
 
   if (effectiveMode === "formal" && contentQc.errorCount > 0) {
     const firstErr = contentQc.issues.find((i) => i.severity === "error");
+    const errDetail = firstErr
+      ? firstErr.shotIndex > 0
+        ? `第 ${firstErr.shotIndex} 镜「${firstErr.shotTitle}」${firstErr.message}`
+        : `${firstErr.shotTitle}：${firstErr.message}`
+      : contentQc.summary;
     return {
       ok: false,
       exportMode: "formal",
       snapshotDigest,
-      message: `正式交付内容质检未通过（共 ${contentQc.errorCount} 项阻塞错误，未写入最终成片）：${firstErr ? `第 ${firstErr.shotIndex} 镜「${firstErr.shotTitle}」${firstErr.message}` : contentQc.summary}`,
+      message: `正式交付内容质检未通过（共 ${contentQc.errorCount} 项阻塞错误，未写入最终成片）：${errDetail}`,
     };
   }
 
@@ -149,7 +154,7 @@ export async function exportEpisodeToMp4(params: {
       ok: false,
       exportMode: "formal",
       snapshotDigest,
-      message: "正式交付前须先完成当前版本的人工审片确认（修改剪点/台词/素材后须重新确认）；可先导出试片。",
+      message: "正式交付前须先完成当前版本的人工审片确认（修改剧本/剪点/台词/素材后须重新确认）；可先导出试片。",
     };
   }
 

@@ -27,7 +27,7 @@ import {
 } from "./media-import";
 import { exportProjectArchive, importProjectArchive } from "./project-archive";
 import { cleanUnreferencedAssetsInProject } from "./project-maintenance";
-import { readShotByIdFromDb, readWorkspaceFromDb } from "./project-reader";
+import { readEpisodeByIdFromDb, readShotByIdFromDb, readWorkspaceFromDb } from "./project-reader";
 import { listWorkspaceProjectSummaries, scanProjectDirectories } from "./project-scanner";
 import { initProjectSchema } from "./schema";
 import {
@@ -280,7 +280,7 @@ export class ProjectStore {
         input.episodeId,
       );
       db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
-      return {
+      return readEpisodeByIdFromDb(db, input.episodeId) ?? {
         id: input.episodeId,
         projectId: input.projectId,
         orderIndex: Number(row.order_index),

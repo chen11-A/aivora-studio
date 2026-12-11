@@ -6,6 +6,7 @@ import {
   resolvePreviewVisualTake,
   resolveShotTrimWindow,
 } from "../../shared/media-selection";
+import { evaluateEpisodeScriptSyncStatus, SCRIPT_STALE_ISSUE_SHOT_ID } from "../../shared/script-sync";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import { wrapSubtitleText } from "./subtitles";
@@ -16,6 +17,7 @@ export type ContentQcIssue = {
   id: string;
   severity: ContentQcIssueSeverity;
   category:
+    | "stale_script_shots"
     | "placeholder_visual"
     | "missing_visual"
     | "unconfirmed_speaker"
@@ -51,9 +53,9 @@ const MAX_CJK_CHARS_PER_SEC = 8.5;
 
 /**
  * F14: Deterministic Content Review & Subtitle Technical QC bound to `snapshotDigest`.
- * - Checks placeholder visuals (forbidden in formal delivery), unconfirmed/missing visuals,
- *   unconfirmed speakers, stale/mismatched TTS, subtitle line wrap/safe-area, reading speed,
- *   and flags high-risk seams for optional F16-gated ContactSheet inspection.
+ * - Checks script-to-storyboard sync, placeholder visuals (forbidden in formal delivery),
+ *   unconfirmed/missing visuals, unconfirmed speakers, stale/mismatched TTS, subtitle line wrap/safe-area,
+ *   reading speed, and flags high-risk seams for optional F16-gated ContactSheet inspection.
  * - NEVER auto-approves formal delivery (`requiresHumanSignOff: true`, `humanSignedOff` controlled by user).
  */
 export function runEpisodeContentAndSubtitleQc(input: {
@@ -69,6 +71,21 @@ export function runEpisodeContentAndSubtitleQc(input: {
   const maxLineLimit = workspace.project.aspectRatio === "9:16" ? 16 : 22;
   const issues: ContentQcIssue[] = [];
   const highRiskSeamShotIds: string[] = [];
+
+  const scriptSync = evaluateEpisodeScriptSyncStatus(workspace, episodeId);
+  if (scriptSync.isStale && epShots.length > 0) {
+    issues.push({
+      id: `cqc_script_stale_${episodeId}`,
+      severity: "error",
+      category: "stale_script_shots",
+      episodeId,
+      shotId: SCRIPT_STALE_ISSUE_SHOT_ID,
+      shotIndex: 0,
+      shotTitle: "剧本改稿同步",
+      message: "本集剧本正文已改稿，当前分镜仍对应旧稿（旧审片签核已失效）",
+      suggestion: "请回「剧本」页重新拆镜并采纳新提案后再审片与正式交付（仍可先导出试片）",
+    });
+  }
 
   let cursorSec = 0;
   let prevSubEnd = -1;

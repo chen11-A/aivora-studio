@@ -151,8 +151,9 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
   }
 
   function handleLocateShot(shotId: string) {
-    selectShot(shotId);
     setOpen(false);
+    if (shotId === "__script_stale__") { void setStage("script"); return; }
+    selectShot(shotId);
     void setStage("storyboard");
   }
 
@@ -304,8 +305,8 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
                 ))}
                 {exportMode === "formal" && hardFormalIssues.slice(0, 4).map((it, i) => (
                   <div key={i} className="pl-6 text-[11px] flex items-center justify-between gap-2">
-                    <span>• 第 {it.shotIndex} 镜「{it.shotTitle}」：{it.reason}</span>
-                    <button type="button" onClick={() => handleLocateShot(it.shotId)} className="text-[var(--accent-primary-text)] hover:underline shrink-0 cursor-pointer">定位</button>
+                    <span>• {it.shotIndex > 0 ? `第 ${it.shotIndex} 镜「${it.shotTitle}」` : it.shotTitle}：{it.reason}</span>
+                    <button type="button" onClick={() => handleLocateShot(it.shotId)} className="text-[var(--accent-primary-text)] hover:underline shrink-0 cursor-pointer">{it.shotId === "__script_stale__" ? "去剧本页" : "定位"}</button>
                   </div>
                 ))}
               </div>

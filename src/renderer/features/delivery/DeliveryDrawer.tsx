@@ -6,6 +6,7 @@ import {
   resolveEffectiveSpeechTake,
   resolvePreviewVisualTake,
 } from "@shared/media-selection";
+import { evaluateEpisodeScriptSyncStatus, SCRIPT_STALE_ISSUE_SHOT_ID } from "@shared/script-sync";
 import { deriveEpisodeDeliveryEligibility, type EpisodeDeliveryTruth } from "@shared/studio-truth";
 import type { Episode, ProjectWorkspace, Shot } from "@shared/types/domain";
 import type { DeliveryQueueView, EpisodeContentQcResult } from "@shared/types/delivery";
@@ -46,6 +47,20 @@ export function buildDeliveryEpisodeCards(
       const shots = workspace.shots.filter((s) => s.episodeId === epId).sort((a, b) => a.orderIndex - b.orderIndex);
       const totalSec = finalizedDurationByEpisodeId?.get(epId) ?? estimateEpisodeNominalDurationSec(shots);
       const issues: DeliveryIssueRow[] = [];
+      const scriptSync = evaluateEpisodeScriptSyncStatus(workspace, epId);
+      if (scriptSync.isStale && shots.length > 0) {
+        issues.push({
+          id: `${epId}-script-stale`,
+          episodeId: epId,
+          episodeNumber: idx + 1,
+          episodeTitle: ep.title,
+          shotId: SCRIPT_STALE_ISSUE_SHOT_ID,
+          shotIndex: 0,
+          shotTitle: "剧本改稿同步",
+          severity: "error",
+          label: `第 ${idx + 1} 集剧本已改稿，旧分镜与旧签核已失效（需重拆）`,
+        });
+      }
       shots.forEach((sh, sIdx) => {
         const vis = resolveActiveVisualTake(sh, workspace.takes);
         const previewVis = vis ?? resolvePreviewVisualTake(sh, workspace.takes);

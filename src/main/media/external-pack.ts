@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -92,6 +93,7 @@ export function exportExternalShotPack(input: {
   const outputDir = path.join(path.resolve(input.targetDir), packFolderName);
   const framesDir = path.join(outputDir, "首帧图");
   const dropDir = path.join(outputDir, "回流放入这里");
+  rmSync(framesDir, { recursive: true, force: true });
   mkdirSync(framesDir, { recursive: true });
   mkdirSync(dropDir, { recursive: true });
 

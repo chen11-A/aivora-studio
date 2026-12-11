@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { resolveShotEffectiveZone } from "../../shared/continuity-validator";
 import { isVideoMediaPath, resolveActiveVisualTake } from "../../shared/media-selection";
@@ -87,14 +87,9 @@ export async function exportSeamContinuationFlowPack(
     return { ok: false, message: `提示词存在连戏自相矛盾：${contradictions.join("；")}` };
   }
 
-  const folderName = `${sanitizeSeg(ws.project.name, "作品")}_镜${String(analysis.prevShotIndex).padStart(2, "0")}-${String(analysis.nextShotIndex).padStart(2, "0")}_接缝包`;
-  const outputDir = path.join(path.resolve(input.targetDir), folderName);
-  const uploadDir = path.join(outputDir, "上传素材");
-  const dropDir = path.join(outputDir, "回流放入这里");
-  mkdirSync(uploadDir, { recursive: true });
-  mkdirSync(dropDir, { recursive: true });
-
-  const packedFiles: string[] = [];
+  // Extract all required source assets BEFORE clearing uploadDir so a failed extraction
+  // never wipes an existing pack, and switching modes never leaves stale reference files behind.
+  const plannedCopies: Array<{ srcAbs: string; destFileName: string }> = [];
   if (compat.includeTailClip && prevTake) {
     const clip = await extractAdoptedTailClipSegment({
       videoAbsPath: resolveConfinedMediaPath(ws.dirPath, prevTake.mediaPath)!,
@@ -104,9 +99,10 @@ export async function exportSeamContinuationFlowPack(
       trimOutSec: analysis.prevTrimOutSec,
       maxClipSec: 2.0,
     });
-    const outFile = path.join(uploadDir, "01_上镜采用尾段.mp4");
-    copyFileSync(resolveConfinedMediaPath(ws.dirPath, clip.mediaPath)!, outFile);
-    packedFiles.push(outFile);
+    plannedCopies.push({
+      srcAbs: resolveConfinedMediaPath(ws.dirPath, clip.mediaPath)!,
+      destFileName: "01_上镜采用尾段.mp4",
+    });
   }
   if (compat.includePrevTailFrame && prevTake) {
     const tailRes = await extractVideoLastFrame({
@@ -116,9 +112,10 @@ export async function exportSeamContinuationFlowPack(
       seekStartSec: analysis.prevTrimInSec,
       seekEndSec: analysis.prevTrimOutSec,
     });
-    const outFile = path.join(uploadDir, "01_首帧_上镜出点.png");
-    copyFileSync(resolveConfinedMediaPath(ws.dirPath, tailRes.mediaPath)!, outFile);
-    packedFiles.push(outFile);
+    plannedCopies.push({
+      srcAbs: resolveConfinedMediaPath(ws.dirPath, tailRes.mediaPath)!,
+      destFileName: "01_首帧_上镜出点.png",
+    });
   }
   if (compat.includeNextHeadFrame && nextTake && isVideoMediaPath(nextTake.mediaPath)) {
     const headRes = await extractAdoptedHeadFrame({
@@ -127,9 +124,10 @@ export async function exportSeamContinuationFlowPack(
       aspectRatio: ws.project.aspectRatio,
       trimInSec: analysis.nextTrimInSec,
     });
-    const outFile = path.join(uploadDir, "02_尾帧_下镜入点.png");
-    copyFileSync(resolveConfinedMediaPath(ws.dirPath, headRes.mediaPath)!, outFile);
-    packedFiles.push(outFile);
+    plannedCopies.push({
+      srcAbs: resolveConfinedMediaPath(ws.dirPath, headRes.mediaPath)!,
+      destFileName: "02_尾帧_下镜入点.png",
+    });
   }
   if (compat.includeLockedRefs) {
     groundedRefs.forEach((ref, i) => {
@@ -137,10 +135,28 @@ export async function exportSeamContinuationFlowPack(
       if (!abs) return;
       const ext = path.extname(abs) || ".png";
       const roleZh = ref.kind === "scene" ? "场景" : ref.kind === "character" ? "角色" : "道具";
-      const outFile = path.join(uploadDir, `${String(i + 1).padStart(2, "0")}_${roleZh}_${sanitizeSeg(ref.name, "参考")}${ext}`);
-      copyFileSync(abs, outFile);
-      packedFiles.push(outFile);
+      plannedCopies.push({
+        srcAbs: abs,
+        destFileName: `${String(i + 1).padStart(2, "0")}_${roleZh}_${sanitizeSeg(ref.name, "参考")}${ext}`,
+      });
     });
+  }
+
+  const folderName = `${sanitizeSeg(ws.project.name, "作品")}_镜${String(analysis.prevShotIndex).padStart(2, "0")}-${String(analysis.nextShotIndex).padStart(2, "0")}_接缝包`;
+  const outputDir = path.join(path.resolve(input.targetDir), folderName);
+  const uploadDir = path.join(outputDir, "上传素材");
+  const dropDir = path.join(outputDir, "回流放入这里");
+  // Clean ONLY uploadDir to prevent stale reference images from a previous mode leaking into Flow;
+  // never touch dropDir so previously downloaded Flow videos remain intact.
+  rmSync(uploadDir, { recursive: true, force: true });
+  mkdirSync(uploadDir, { recursive: true });
+  mkdirSync(dropDir, { recursive: true });
+
+  const packedFiles: string[] = [];
+  for (const item of plannedCopies) {
+    const outFile = path.join(uploadDir, item.destFileName);
+    copyFileSync(item.srcAbs, outFile);
+    packedFiles.push(outFile);
   }
 
   const promptFilePath = path.join(outputDir, "唯一提示词.txt");
@@ -163,12 +179,13 @@ export async function exportSeamContinuationFlowPack(
   const manifestPath = path.join(outputDir, "seam-pack.manifest.json");
   const now = new Date().toISOString();
   const candidateId = `scand_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
+  const packedReferenceLabels = compat.includeLockedRefs ? groundedRefs.map((r) => r.name) : [];
   writeFileSync(
     manifestPath,
     JSON.stringify({
       schemaVersion: 1, candidateId, projectId: input.projectId, episodeId: input.episodeId,
       prevShotId: prevShot.id, nextShotId: nextShot.id, strategy: input.strategy, placement: input.placement,
-      handoffTarget: input.handoffTarget, referenceLabels: groundedRefs.map((r) => r.name), excludedZoneLabels,
+      handoffTarget: input.handoffTarget, referenceLabels: packedReferenceLabels, excludedZoneLabels,
       sourcePrevTakeId: analysis.prevAdoptedTakeId, sourcePrevTrimInSec: analysis.prevTrimInSec, sourcePrevTrimOutSec: analysis.prevTrimOutSec,
       packedFiles: packedFiles.map((f) => path.basename(f)), createdAt: now,
     }, null, 2),

@@ -1,3 +1,4 @@
+import { evaluateEpisodeScriptSyncStatus } from "@shared/script-sync";
 import { isCreativeBriefOnly } from "@shared/story-intake";
 import { screenplayTargetSeconds } from "@shared/screenplay-writing";
 import { useEffect, useState } from "react";
@@ -88,6 +89,7 @@ export function ScriptStage() {
   const episodeShots = workspace.shots.filter((sh) => sh.episodeId === episode?.id);
   const scriptText = episode?.scriptText ?? "";
   const briefOnly = isCreativeBriefOnly(scriptText);
+  const scriptSync = episode ? evaluateEpisodeScriptSyncStatus(workspace, episode.id) : null;
   const paragraphs = scriptText
     .split(/\n+/)
     .map((line) => line.trim())
@@ -236,7 +238,7 @@ export function ScriptStage() {
             <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
               先预分集与场次边界，再逐场拆镜并保护关键动作，最后逐条审片定位漏段与待确认说话人。
             </p>
-            {episode && <ScreenplayDraftModal key={`${workspace.project.id}:${episode.id}`}
+            {episode && <ScreenplayDraftModal key={`draft:${workspace.project.id}:${episode.id}`}
               episode={episode} style={workspace.project.stylePreset} projectId={workspace.project.id} disabled={directorLoading} />}
             {briefOnly && <p className="text-[11px] text-[var(--text-secondary)]">当前是创意，请先写成剧本再拆镜。</p>}
             <button
@@ -274,6 +276,21 @@ export function ScriptStage() {
 
             <ScriptModelStatusBanner />
 
+            {scriptSync?.isStale && (
+              <div
+                data-testid="script-stale-shots-banner"
+                className="aivora-attention-in rounded-lg bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] px-2.5 py-2 text-[11px] text-[var(--accent-amber-ink)] leading-snug"
+              >
+                <div className="font-semibold flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-[var(--accent-amber-text)] shrink-0" />
+                  <span>剧本已改稿，旧分镜与旧签核已失效</span>
+                </div>
+                <p className="mt-1 opacity-90">
+                  当前 {episodeShots.length} 镜仍对应旧稿，重拆前仅可试片；未改动段落的已有素材会在重新拆镜时按锚点自动保留。
+                </p>
+              </div>
+            )}
+
             <button
               type="button"
               data-testid="run-director-split"
@@ -301,7 +318,7 @@ export function ScriptStage() {
             </button>
 
             {episode && <GeminiDirectorHandoff
-              key={`${workspace.project.id}:${episode.id}`}
+              key={`handoff:${workspace.project.id}:${episode.id}`}
               projectId={workspace.project.id}
               episodeId={episode.id}
               softTargetShotsPerScene={softTargetShotsPerScene}

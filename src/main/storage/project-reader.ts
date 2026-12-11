@@ -1,4 +1,8 @@
 import {
+  computeEpisodeScriptDigest,
+  LEGACY_SCRIPT_MISMATCH_DIGEST,
+} from "../../shared/script-sync";
+import {
   PreservedNativeAudioSchema,
   type Asset,
   type AssetKind,
@@ -15,6 +19,7 @@ import {
   listDeliveryRecords,
   listSignedOffEpisodeDigests,
 } from "../media/delivery-journal";
+import { computeScriptSha256 } from "../skills/proposal-snapshot";
 import type { SqliteDriver } from "./sqlite-driver";
 
 export function rowToShot(r: Record<string, unknown>): Shot {
@@ -194,6 +199,105 @@ export function readShotByIdFromDb(db: SqliteDriver, shotId: string): Shot | nul
   return row ? rowToShot(row) : null;
 }
 
+function resolveLatestAppliedScriptShaMap(db: SqliteDriver): Map<string, string> {
+  const map = new Map<string, string>();
+  const hasTable = Boolean(
+    db.get<{ name: string }>(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'applied_director_proposals'`,
+    ),
+  );
+  if (!hasTable) return map;
+  const rows = db.all<{ episode_id: string; script_sha256: string }>(
+    `SELECT episode_id, script_sha256 FROM applied_director_proposals ORDER BY applied_at ASC, rowid ASC`,
+  );
+  for (const row of rows) {
+    map.set(String(row.episode_id), String(row.script_sha256));
+  }
+  return map;
+}
+
+function rowToEpisode(
+  r: Record<string, unknown>,
+  latestAppliedShaByEpisode: ReadonlyMap<string, string>,
+): Episode {
+  let bgmCues: Episode["bgmCues"] = [];
+  try {
+    const parsed = JSON.parse(String(r.bgm_cues_json ?? "[]")) as unknown;
+    if (Array.isArray(parsed)) bgmCues = parsed as Episode["bgmCues"];
+  } catch {
+    bgmCues = [];
+  }
+  const rawAmb = String(r.ambience_preset ?? "none");
+  const ambiencePreset: Episode["ambiencePreset"] =
+    rawAmb === "rain_night" ||
+    rawAmb === "night_wind" ||
+    rawAmb === "ancient_street" ||
+    rawAmb === "indoor_room" ||
+    rawAmb === "tension_drone"
+      ? rawAmb
+      : "none";
+  const rawGrade = String(r.color_grade_preset ?? "none");
+  const colorGradePreset: Episode["colorGradePreset"] =
+    rawGrade === "noir_suspense" ||
+    rawGrade === "warm_ancient" ||
+    rawGrade === "cyber_neon" ||
+    rawGrade === "vintage_film" ||
+    rawGrade === "bw_flashback"
+      ? rawGrade
+      : "none";
+  let subtitleCues: NonNullable<Episode["subtitleCues"]> = [];
+  if (r.subtitle_cues_json) {
+    try {
+      const parsed = JSON.parse(String(r.subtitle_cues_json)) as unknown;
+      if (Array.isArray(parsed)) {
+        subtitleCues = parsed.filter(
+          (c): c is NonNullable<Episode["subtitleCues"]>[number] =>
+            Boolean(c) &&
+            typeof (c as { id?: unknown }).id === "string" &&
+            typeof (c as { startSec?: unknown }).startSec === "number" &&
+            typeof (c as { endSec?: unknown }).endSec === "number" &&
+            typeof (c as { text?: unknown }).text === "string",
+        );
+      }
+    } catch {
+      subtitleCues = [];
+    }
+  }
+  const id = String(r.id);
+  const scriptText = String(r.script_text ?? "");
+  let appliedScriptDigest: string | null = r.applied_script_digest ? String(r.applied_script_digest) : null;
+  if (!appliedScriptDigest) {
+    const legacySha = latestAppliedShaByEpisode.get(id);
+    if (legacySha) {
+      appliedScriptDigest =
+        computeScriptSha256(scriptText) === legacySha
+          ? computeEpisodeScriptDigest(scriptText)
+          : LEGACY_SCRIPT_MISMATCH_DIGEST;
+    }
+  }
+  return {
+    id,
+    projectId: String(r.project_id),
+    orderIndex: Number(r.order_index),
+    title: String(r.title),
+    scriptText,
+    appliedScriptDigest,
+    sourceAnchors: JSON.parse(String(r.source_anchors_json ?? "[]")),
+    bgmCues,
+    ambiencePreset,
+    ambienceVolumeDb: Number(r.ambience_volume_db ?? -26),
+    colorGradePreset,
+    subtitleCues,
+    updatedAt: String(r.updated_at),
+  };
+}
+
+export function readEpisodeByIdFromDb(db: SqliteDriver, episodeId: string): Episode | null {
+  const row = db.get<Record<string, unknown>>(`SELECT * FROM episodes WHERE id = ?`, episodeId);
+  if (!row) return null;
+  return rowToEpisode(row, resolveLatestAppliedScriptShaMap(db));
+}
+
 export function readWorkspaceFromDb(
   db: SqliteDriver,
   projectId: string,
@@ -216,67 +320,10 @@ export function readWorkspaceFromDb(
     updatedAt: String(p.updated_at),
   };
 
+  const latestAppliedShaByEpisode = resolveLatestAppliedScriptShaMap(db);
   const episodes: Episode[] = db
     .all<Record<string, unknown>>(`SELECT * FROM episodes ORDER BY order_index ASC`)
-    .map((r) => {
-      let bgmCues: Episode["bgmCues"] = [];
-      try {
-        const parsed = JSON.parse(String(r.bgm_cues_json ?? "[]")) as unknown;
-        if (Array.isArray(parsed)) bgmCues = parsed as Episode["bgmCues"];
-      } catch {
-        bgmCues = [];
-      }
-      const rawAmb = String(r.ambience_preset ?? "none");
-      const ambiencePreset: Episode["ambiencePreset"] =
-        rawAmb === "rain_night" ||
-        rawAmb === "night_wind" ||
-        rawAmb === "ancient_street" ||
-        rawAmb === "indoor_room" ||
-        rawAmb === "tension_drone"
-          ? rawAmb
-          : "none";
-      const rawGrade = String(r.color_grade_preset ?? "none");
-      const colorGradePreset: Episode["colorGradePreset"] =
-        rawGrade === "noir_suspense" ||
-        rawGrade === "warm_ancient" ||
-        rawGrade === "cyber_neon" ||
-        rawGrade === "vintage_film" ||
-        rawGrade === "bw_flashback"
-          ? rawGrade
-          : "none";
-      let subtitleCues: NonNullable<Episode["subtitleCues"]> = [];
-      if (r.subtitle_cues_json) {
-        try {
-          const parsed = JSON.parse(String(r.subtitle_cues_json)) as unknown;
-          if (Array.isArray(parsed)) {
-            subtitleCues = parsed.filter(
-              (c): c is NonNullable<Episode["subtitleCues"]>[number] =>
-                Boolean(c) &&
-                typeof (c as { id?: unknown }).id === "string" &&
-                typeof (c as { startSec?: unknown }).startSec === "number" &&
-                typeof (c as { endSec?: unknown }).endSec === "number" &&
-                typeof (c as { text?: unknown }).text === "string",
-            );
-          }
-        } catch {
-          subtitleCues = [];
-        }
-      }
-      return {
-        id: String(r.id),
-        projectId: String(r.project_id),
-        orderIndex: Number(r.order_index),
-        title: String(r.title),
-        scriptText: String(r.script_text ?? ""),
-        sourceAnchors: JSON.parse(String(r.source_anchors_json ?? "[]")),
-        bgmCues,
-        ambiencePreset,
-        ambienceVolumeDb: Number(r.ambience_volume_db ?? -26),
-        colorGradePreset,
-        subtitleCues,
-        updatedAt: String(r.updated_at),
-      };
-    });
+    .map((r) => rowToEpisode(r, latestAppliedShaByEpisode));
 
   const assets: Asset[] = db
     .all<Record<string, unknown>>(`SELECT * FROM assets ORDER BY updated_at DESC`)

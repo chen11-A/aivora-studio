@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { validateProposalContinuity } from "../../shared/continuity-validator";
+import { computeEpisodeScriptDigest } from "../../shared/script-sync";
 import {
   matchProposedScenesToExisting,
   matchProposedShotsToExisting,
@@ -436,6 +437,11 @@ export function applyDirectorProposalToDb(
           currentDepSha,
           undoToken,
           now,
+        );
+        db.run(
+          `UPDATE episodes SET applied_script_digest = ? WHERE id = ?`,
+          computeEpisodeScriptDigest(targetEp.scriptText),
+          input.episodeId,
         );
         db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
 

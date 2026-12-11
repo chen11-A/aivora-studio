@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, ChevronLeft, Film, Grid2x2, Image as ImageIcon, Layers, LayoutGrid, Plus, Square } from "lucide-react";
+import { AlertTriangle, BookOpen, ChevronLeft, Film, Grid2x2, Image as ImageIcon, Layers, LayoutGrid, Plus, Square } from "lucide-react";
 import { evaluateShotVisualStatus, isAudioMediaPath, isImageMediaPath, isVideoMediaPath, resolveActivePreservedNativeAudio, resolveEffectiveSpeechTake, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
 import { formatFlowPromptForShot } from "@shared/performance-sheet";
 import { evaluateEpisodePreGenQc } from "@shared/pregen-qc";
+import { evaluateEpisodeScriptSyncStatus } from "@shared/script-sync";
 import type { ExternalDownloadEvent } from "@shared/types/external-pack";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
@@ -36,6 +37,7 @@ export function StoryboardStage() {
   const sidebarCollapsed = useStudioStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useStudioStore((s) => s.toggleSidebar);
   const selectShot = useStudioStore((s) => s.selectShot);
+  const setStage = useStudioStore((s) => s.setStage);
   const createShot = useStudioStore((s) => s.createShot);
   const selectTake = useStudioStore((s) => s.selectTake);
   const addSyntheticTake = useStudioStore((s) => s.addSyntheticTake);
@@ -353,6 +355,16 @@ export function StoryboardStage() {
             </button>
           </div>
         </div>
+
+        {evaluateEpisodeScriptSyncStatus(workspace, activeEpisodeId).isStale && (
+          <div data-testid="storyboard-script-stale-banner" className="border-b border-[var(--accent-amber-border)] bg-[var(--accent-amber-soft)] px-4 py-1.5 text-[11px] text-[var(--accent-amber-ink)] flex items-center justify-between gap-2 shrink-0">
+            <span className="flex items-center gap-1.5 min-w-0 font-medium truncate">
+              <AlertTriangle className="w-3.5 h-3.5 text-[var(--accent-amber-text)] shrink-0" />
+              <span className="truncate">本集剧本已改稿，当前分镜与旧签核已失效（重拆前仅可试片）</span>
+            </span>
+            <button type="button" onClick={() => void setStage("script")} className="aivora-pressable px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--accent-amber-border)] text-[10px] font-medium shrink-0 cursor-pointer">回剧本页重拆</button>
+          </div>
+        )}
 
         <PreGenQcBar
           report={preGenReport}

@@ -5,7 +5,14 @@ import {
   resolveEffectiveSpeechTake,
   resolveShotTrimWindow,
 } from "./media-selection";
+import {
+  computeEpisodeScriptDigest,
+  deterministicDigestHex,
+  evaluateEpisodeScriptSyncStatus,
+} from "./script-sync";
 import type { Job, ProjectWorkspace, Shot, Take } from "./types/domain";
+
+export { computeEpisodeScriptDigest, deterministicDigestHex, evaluateEpisodeScriptSyncStatus };
 
 export type CreativeApprovalState = "draft" | "approved" | "needs_reapproval";
 export type RemoteJobTruthState = "pending" | "running" | "unknown" | "failed" | "succeeded";
@@ -34,28 +41,9 @@ export type EpisodeDeliveryTruth = {
 };
 
 /**
- * Pure synchronous deterministic digest (128-bit dual FNV-1a hex) that runs identically
- * in Node main process and Electron renderer without requiring `node:crypto`.
- */
-export function deterministicDigestHex(input: string): string {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
-  let h3 = 0x85ebca6b;
-  let h4 = 0xc2b2ae35;
-  for (let i = 0; i < input.length; i += 1) {
-    const c = input.charCodeAt(i);
-    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ ((c + i) & 0xffff), 0x01000193) >>> 0;
-    h3 = Math.imul((h3 + c + (i & 0xff)) ^ (h1 >>> 16), 0x85ebca6b) >>> 0;
-    h4 = Math.imul((h4 ^ (c * 31 + i)) + (h2 >>> 13), 0xc2b2ae35) >>> 0;
-  }
-  return [h1, h2, h3, h4].map((n) => n.toString(16).padStart(8, "0")).join("");
-}
-
-/**
  * Computes the canonical export snapshot digest for an episode from persisted workspace state.
- * Any edit to shots, trims, takes, subtitles, speaker, BGM, aspect ratio, or loudness settings
- * produces a new digest, immediately invalidating stale QC / delivery verdicts (A03 / F14).
+ * Any edit to episode script text, shots, trims, takes, subtitles, speaker, BGM, aspect ratio,
+ * or loudness settings produces a new digest, immediately invalidating stale sign-offs & QC (A03 / F14).
  */
 export function computeEpisodeExportSnapshotDigest(
   workspace: ProjectWorkspace,
@@ -82,7 +70,7 @@ export function computeEpisodeExportSnapshotDigest(
   }));
 
   const payload = {
-    v: 2,
+    v: 3,
     project: {
       aspectRatio: workspace.project.aspectRatio,
       subtitleStyle: workspace.project.subtitleStyle,
@@ -92,6 +80,7 @@ export function computeEpisodeExportSnapshotDigest(
       bgmSha: bgmAsset?.mediaSha256 ?? null,
     },
     episodeId,
+    scriptDigest: computeEpisodeScriptDigest(ep?.scriptText ?? ""),
     ambiencePreset: ep?.ambiencePreset ?? "none",
     ambienceVolumeDb: ep?.ambienceVolumeDb ?? -26,
     colorGradePreset: ep?.colorGradePreset ?? "none",
@@ -274,6 +263,25 @@ export function deriveEpisodeDeliveryEligibility(input: {
   }
 
   const reportStale = Boolean(qcReport && !isExportQcReportCurrent(qcReport, snapshotDigest));
+  const scriptSync = evaluateEpisodeScriptSyncStatus(workspace, episodeId);
+
+  if (scriptSync.isStale) {
+    return {
+      episodeId,
+      snapshotDigest,
+      eligibility: "preview_only",
+      reportStale: reportStale || hadStaleDelivery,
+      canPreviewExport: true,
+      canFormalDeliver: false,
+      humanReviewed: false,
+      formallyDelivered: false,
+      deliveredOutputPath: null,
+      svgPlaceholderCount,
+      intentionalStillCount,
+      missingVisualCount: 0,
+      reason: scriptSync.reason ?? "本集剧本正文已改稿，当前分镜与旧审片签核已失效，请重新拆镜后再正式交付。",
+    };
+  }
 
   if (svgPlaceholderCount > 0) {
     return {

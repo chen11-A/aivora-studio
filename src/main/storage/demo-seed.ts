@@ -1,4 +1,5 @@
 import { randomUUID, createHash } from "node:crypto";
+import { computeEpisodeScriptDigest } from "../../shared/script-sync";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import { ExclusiveAssetFileTracker } from "./exclusive-file-staging";
 import type { SqliteDriver } from "./sqlite-driver";
@@ -146,11 +147,17 @@ export function populateDemoProject(db: SqliteDriver, created: ProjectWorkspace)
       projectId,
     );
     db.run(
-      `INSERT INTO episodes (id, project_id, order_index, title, script_text, source_anchors_json, updated_at)
-       VALUES (?, ?, 1, '第 2 集 · 阁楼旧票', ?, '[]', ?)`,
+      `UPDATE episodes SET applied_script_digest = ? WHERE id = ?`,
+      computeEpisodeScriptDigest(DEMO_SCRIPT_EP1),
+      ep1.id,
+    );
+    db.run(
+      `INSERT INTO episodes (id, project_id, order_index, title, script_text, applied_script_digest, source_anchors_json, updated_at)
+       VALUES (?, ?, 1, '第 2 集 · 阁楼旧票', ?, ?, '[]', ?)`,
       ep2Id,
       projectId,
       DEMO_SCRIPT_EP2,
+      computeEpisodeScriptDigest(DEMO_SCRIPT_EP2),
       now,
     );
     db.run(

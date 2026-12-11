@@ -27,6 +27,7 @@ export function DeliveryStage() {
   const workspace = useStudioStore((s) => s.workspace);
   const selectEpisode = useStudioStore((s) => s.selectEpisode);
   const jumpToShot = useStudioStore((s) => s.jumpToShot);
+  const setStage = useStudioStore((s) => s.setStage);
   const showToast = useStudioStore((s) => s.showToast);
   const syncEpisodes = useDeliveryStore((s) => s.syncEpisodes);
   const patchSession = useDeliveryStore((s) => s.patchSession);
@@ -143,7 +144,7 @@ export function DeliveryStage() {
     return () => {
       cancelled = true;
     };
-  }, [projectId, activePreviewCard?.ep.id]);
+  }, [projectId, activePreviewCard?.ep.id, activePreviewCard?.truth.snapshotDigest]);
 
   if (!workspace) return null;
 
@@ -165,6 +166,7 @@ export function DeliveryStage() {
 
   async function handleJumpToIssue(issue: DeliveryIssueRow) {
     await selectEpisode(issue.episodeId);
+    if (issue.shotId === "__script_stale__") { void setStage("script"); return; }
     await jumpToShot(issue.shotId);
   }
 

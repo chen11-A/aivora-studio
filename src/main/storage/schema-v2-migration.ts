@@ -364,6 +364,19 @@ export const V2_MIGRATIONS: ReadonlyArray<{
       }
     },
   },
+  {
+    version: "v2.8.5_015_episode_applied_script_digest",
+    description:
+      "Add nullable applied_script_digest column on episodes so whole-paragraph script edits immediately mark old shots stale",
+    apply: (db) => {
+      const epCols = new Set(
+        db.all<{ name: string }>(`PRAGMA table_info(episodes)`).map((c) => c.name),
+      );
+      if (!epCols.has("applied_script_digest")) {
+        db.exec(`ALTER TABLE episodes ADD COLUMN applied_script_digest TEXT`);
+      }
+    },
+  },
 ];
 
 export type MigrationRunReport = {

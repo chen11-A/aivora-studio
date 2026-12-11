@@ -150,6 +150,7 @@ export function undoDirectorApplyInDb(
         );
       }
       db.run(`DELETE FROM applied_director_proposals WHERE undo_token = ?`, input.undoToken);
+      db.run(`UPDATE episodes SET applied_script_digest = NULL WHERE id = ?`, snap.episodeId);
       deleteDirectorUndoSnapshot(db, input.undoToken);
       db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
     });

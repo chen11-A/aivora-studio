@@ -96,7 +96,7 @@ export function createEntitySyncController(params: {
                   workspace: {
                     ...cur.workspace,
                     episodes: cur.workspace.episodes.map((ep) =>
-                      ep.id === savedEp.id ? savedEp : ep,
+                      ep.id === savedEp.id ? { ...ep, ...savedEp } : ep,
                     ),
                   },
                 }

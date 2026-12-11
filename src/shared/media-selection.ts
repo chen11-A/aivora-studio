@@ -1,3 +1,4 @@
+import { evaluateEpisodeScriptSyncStatus, SCRIPT_STALE_ISSUE_SHOT_ID } from "./script-sync";
 import type { Asset, PreservedNativeAudio, ProjectWorkspace, Shot, Take } from "./types/domain";
 
 const VIDEO_EXTS = [".mp4", ".webm", ".mov", ".m4v", ".mkv"];
@@ -379,6 +380,16 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
   const missingVisualShots: Array<{ id: string; title: string }> = [];
   const formalBlockingIssues: EpisodeFormalBlockingIssue[] = [];
   const targetEpisode = targetEpId ? workspace.episodes.find((e) => e.id === targetEpId) : undefined;
+  const scriptSync = targetEpId ? evaluateEpisodeScriptSyncStatus(workspace, targetEpId) : null;
+  if (scriptSync?.isStale && epShots.length > 0) {
+    formalBlockingIssues.push({
+      shotId: SCRIPT_STALE_ISSUE_SHOT_ID,
+      shotIndex: 0,
+      shotTitle: "剧本改稿同步",
+      reason: "剧本正文已改稿，旧分镜与旧签核已失效",
+      suggestion: "请回「剧本」页重新拆镜并采纳新提案后再正式出片（仍可先导出试片）",
+    });
+  }
   const validEpisodeSrtCues = (targetEpisode?.subtitleCues ?? []).filter(
     (c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02,
   );

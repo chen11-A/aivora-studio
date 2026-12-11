@@ -161,7 +161,9 @@ export function registerDeliveryIpcHandlers(deps: DeliveryIpcDeps): void {
         const blockingDetails = contentQc.issues
           .filter((i) => i.severity === "error")
           .slice(0, 3)
-          .map((i) => `第 ${i.shotIndex} 镜「${i.shotTitle}」${i.message}`)
+          .map((i) =>
+            i.shotIndex > 0 ? `第 ${i.shotIndex} 镜「${i.shotTitle}」${i.message}` : `${i.shotTitle}：${i.message}`,
+          )
           .join("；");
         return {
           ok: false,
@@ -176,7 +178,7 @@ export function registerDeliveryIpcHandlers(deps: DeliveryIpcDeps): void {
         ok: true,
         snapshotDigest: contentQc.snapshotDigest,
         workspace: deps.projects.openProject(input.projectId),
-        message: "已记录当前版本人工审片确认；如后续修改剪点、台词或素材，该确认将自动失效。",
+        message: "已记录当前版本人工审片确认；如后续修改剧本、剪点、台词或素材，该确认将自动失效。",
       };
     },
   );
