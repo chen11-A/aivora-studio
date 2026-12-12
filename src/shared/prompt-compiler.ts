@@ -217,7 +217,7 @@ export function isShotSilentOnScreen(workspace: ProjectWorkspace, shot: Shot): b
   const speaker = shot.speaker.trim();
   const promptText = `${shot.visualPrompt} ${shot.title}`;
   if (!dialogue) return true;
-  if (/(?:不说话|沉默|闭口|无声|没有说话|一言不发)/.test(promptText)) return true;
+  // Silence or a pause in the visual text may describe the listener or only one beat.
   if (/^(?:旁白|画外音|内心独白|独白|OS|VO|Narrator)$/i.test(speaker)) return true;
   if (/(?:画外音|门外|窗外|传音|内心独白|旁白)/.test(promptText) && speaker) {
     if (promptText.includes(speaker) || !shot.characterAssetIds.length) return true;

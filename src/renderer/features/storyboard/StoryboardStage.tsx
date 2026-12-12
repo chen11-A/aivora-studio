@@ -3,7 +3,7 @@ import { AlertTriangle, BookOpen, ChevronLeft, Film, Grid2x2, Image as ImageIcon
 import { evaluateShotVisualStatus, isAudioMediaPath, isImageMediaPath, isVideoMediaPath, resolveActivePreservedNativeAudio, resolveEffectiveSpeechTake, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
 import { formatFlowPromptForShot } from "@shared/performance-sheet";
 import { evaluateEpisodePreGenQc } from "@shared/pregen-qc";
-import { evaluateEpisodeScriptSyncStatus } from "@shared/script-sync";
+import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "@shared/script-sync";
 import type { ExternalDownloadEvent } from "@shared/types/external-pack";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
@@ -106,6 +106,10 @@ export function StoryboardStage() {
 
   async function handleCopyPromptAndOpenFlow() {
     if (!currentShot || !workspace) return;
+    if (evaluateEpisodeScriptSyncStatus(workspace, currentShot.episodeId).isStale) {
+      useStudioStore.getState().showToast(STALE_SCRIPT_GENERATION_MESSAGE, 4400);
+      return;
+    }
     if (isPerformanceSheetDraftDirty(currentShot.id)) {
       useStudioStore.getState().showToast("当前镜头表演单有未保存修改，请先点「保存表演单」后再复制（避免误用旧版本）", 4400);
       return;

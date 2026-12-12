@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { evaluatePerformanceSheetState, formatFlowPromptForShot } from "../../shared/performance-sheet";
 import {
+  buildAudioMouthContract,
   buildShotEndFramePrompt,
   compileEffectiveNegativePrompt,
   resolveShotAntiDriftRules,
@@ -61,6 +62,26 @@ afterEach(() => {
 });
 
 describe("v2.7.0 AI Video Prompt Upgrades (5-part suite)", () => {
+  it("keeps a visible speaker's line when the listener is silent or the speaker pauses", () => {
+    const base = mkdtempSync(path.join(tmpdir(), "aivora-flow-speech-"));
+    tempDirs.push(base);
+    const { projects } = trackStores(base);
+    const ws = projects.createProject({ name: "河岸对白", aspectRatio: "16:9" });
+    const elder = projects.createAsset({ projectId: ws.project.id, kind: "character", name: "三鬼爷" });
+    const boy = projects.createAsset({ projectId: ws.project.id, kind: "character", name: "李七夜" });
+    const workspace = projects.openProject(ws.project.id);
+    const shot = { ...ws.shots[0]!, speaker: elder.name, speakerAssetId: elder.id,
+      dialogue: "你也听见了？", characterAssetIds: [elder.id, boy.id] };
+    for (const visualPrompt of ["李七夜沉默，三鬼爷开口", "三鬼爷先沉默半拍，随后说出原台词"]) {
+      const testShot = { ...shot, visualPrompt };
+      expect(buildAudioMouthContract(workspace, testShot, true)).toContain("三鬼爷自然开口说原台词「你也听见了？」");
+      expect(buildAudioMouthContract(workspace, testShot, false)).toContain("三鬼爷按台词「你也听见了？」节奏自然开口");
+      expect(formatFlowPromptForShot({ workspace, shot: testShot, mode: "plain" }).prompt).toContain("你也听见了？");
+    }
+    expect(buildAudioMouthContract(workspace, { ...shot, characterAssetIds: [boy.id] }, true)).toContain("在场人物全程闭口");
+    expect(buildAudioMouthContract(workspace, { ...shot, dialogue: "" }, true)).toContain("在场人物全程闭口");
+  });
+
   it("1. recommends & builds micro_closeup / action_sequence profiles with Lead-Lag & Hold rules without leaking blink templates onto prop shots", async () => {
     const base = mkdtempSync(path.join(tmpdir(), "aivora-v270-profile-"));
     tempDirs.push(base);

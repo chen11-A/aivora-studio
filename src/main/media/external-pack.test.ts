@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { computeEpisodeScriptDigest } from "../../shared/script-sync";
 import { ProjectStore } from "../storage/project-store";
 import {
   commitExternalDropImport,
@@ -18,6 +19,33 @@ afterEach(() => {
 });
 
 describe("external web workflow pack export & drop-folder batch import", () => {
+  it("rejects stale script before writing a pack and preserves spoken lines in the current compact prompt", () => {
+    const base = mkdtempSync(path.join(tmpdir(), "aivora-flow-handoff-"));
+    tempDirs.push(base);
+    const projects = new ProjectStore(path.join(base, "ws"));
+    try {
+      const ws = projects.createProject({ name: "河岸对白", aspectRatio: "16:9" });
+      const episode = ws.episodes[0]!;
+      const shot = ws.shots[0]!;
+      const original = "三鬼爷望向河面。";
+      const current = { ...ws, episodes: [{ ...episode, scriptText: original, appliedScriptDigest: computeEpisodeScriptDigest(original) }],
+        shots: [{ ...shot, visualPrompt: "李七夜沉默，三鬼爷停半拍后开口", speaker: "三鬼爷", dialogue: "你也听见了？", videoPlanMode: "paid_video" as const }] };
+      const targetDir = path.join(base, "新外采目录");
+      const input = { projectDir: ws.dirPath, episodeId: episode.id, targetDir };
+      const stale = { ...current, episodes: [{ ...current.episodes[0]!, scriptText: "少年独自回到山脊。" }] };
+      expect(exportExternalShotPack({ ...input, workspace: stale })).toMatchObject({ ok: false, message: expect.stringContaining("重新拆镜") });
+      expect(existsSync(targetDir)).toBe(false);
+
+      const pack = exportExternalShotPack({ ...input, workspace: current });
+      expect(pack.ok).toBe(true);
+      const prompt = readFileSync(path.join(pack.outputDir!, "提示词总表.txt"), "utf8").split("Flow提示词: ").at(-1);
+      expect(prompt).toContain("三鬼爷自然开口说原台词「你也听见了？」");
+      expect(prompt).not.toContain("在场人物全程闭口");
+    } finally {
+      projects.closeAll();
+    }
+  });
+
   it("parses shot numbers from diverse web-download filenames while leaving random names unmatched", () => {
     expect(parseShotIndexFromFilename("01.mp4")).toBe(1);
     expect(parseShotIndexFromFilename("01_v2.mp4")).toBe(1);

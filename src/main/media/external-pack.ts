@@ -13,6 +13,8 @@ import {
 import path from "node:path";
 import { isSvgPlaceholderPath, resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
 import { formatFlowPromptForShot } from "../../shared/performance-sheet";
+import { buildAudioMouthContract } from "../../shared/prompt-compiler";
+import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "../../shared/script-sync";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import type {
   ExternalDropCommitInput,
@@ -66,6 +68,10 @@ export function exportExternalShotPack(input: {
     .sort((a, b) => a.orderIndex - b.orderIndex);
   if (epShots.length === 0) {
     return { ok: false, message: "当前分集尚无镜头，请先在分镜页准备镜头" };
+  }
+
+  if (evaluateEpisodeScriptSyncStatus(input.workspace, input.episodeId).isStale) {
+    return { ok: false, message: STALE_SCRIPT_GENERATION_MESSAGE };
   }
 
   const indexedShots = epShots.map((shot, idx) => ({ shot, episodeIndex: idx + 1 }));
@@ -156,6 +162,7 @@ export function exportExternalShotPack(input: {
       `Shot ${num}, ${shot.scale}, camera ${shot.cameraMove}, duration ${shot.durationSec}s.`,
       shot.visualPrompt.trim() || shot.title,
       input.workspace.project.stylePreset ? `Style: ${input.workspace.project.stylePreset}.` : "",
+      buildAudioMouthContract(input.workspace, shot, shot.nativeAudioEnabled ?? true),
     ]
       .filter(Boolean)
       .join(" ");

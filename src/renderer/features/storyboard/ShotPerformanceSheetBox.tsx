@@ -6,6 +6,7 @@ import {
   formatFlowPromptForShot,
 } from "@shared/performance-sheet";
 import { buildShotEndFramePrompt } from "@shared/prompt-compiler";
+import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "@shared/script-sync";
 import type { Shot } from "@shared/types/domain";
 import {
   recommendPerformanceProfile,
@@ -260,6 +261,10 @@ export function ShotPerformanceSheetBox(props: {
 
   async function handleCopyForFlow(useSheet: boolean, openFlow: boolean) {
     if (!workspace) return;
+    if (evaluateEpisodeScriptSyncStatus(workspace, currentShot.episodeId).isStale) {
+      showToast(STALE_SCRIPT_GENERATION_MESSAGE, 4400);
+      return;
+    }
     if (useSheet) {
       const check = guardFormalPerformanceSheetCopy({ dirty, hasSavedSheet, isPersistedStale });
       if (!check.allowed) {

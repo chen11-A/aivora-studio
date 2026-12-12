@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { resolveShotEffectiveZone } from "../../shared/continuity-validator";
 import { isVideoMediaPath, resolveActiveVisualTake } from "../../shared/media-selection";
+import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "../../shared/script-sync";
 import {
   compileSeamContinuationPrompt,
   detectPromptContradictions,
@@ -45,6 +46,10 @@ export async function exportSeamContinuationFlowPack(
 ): Promise<ExportSeamFlowPackResult> {
   const analysis = await analyzeSeamContinuationTask(deps, input);
   const ws = deps.projects.openProject(input.projectId);
+  if (evaluateEpisodeScriptSyncStatus(ws, input.episodeId).isStale) {
+    return { ok: false, message: STALE_SCRIPT_GENERATION_MESSAGE };
+  }
+  if (!analysis.ok) return { ok: false, message: analysis.message ?? "找不到对应接缝" };
   const prevShot = ws.shots.find((s) => s.id === input.prevShotId)!;
   const nextShot = ws.shots.find((s) => s.id === input.nextShotId)!;
   const prevTake = resolveActiveVisualTake(prevShot, ws.takes);

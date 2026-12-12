@@ -88,7 +88,7 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
     expect(ff.available).toBe(true);
     const ffmpegPath = ff.ffmpegPath!;
 
-    const { base, projects } = createEnv();
+    const { base, projects, globalConfig } = createEnv();
     const created = projects.createProject({ name: "帝霸改稿回归", aspectRatio: "16:9" });
     const projectId = created.project.id;
     const epId = created.episodes[0]!.id;
@@ -139,6 +139,23 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
 
     const syncAfterRewrite = evaluateEpisodeScriptSyncStatus(wsRewritten, epId);
     expect(syncAfterRewrite.isStale).toBe(true);
+
+    const stalePackDir = path.join(base, "stale seam");
+    const [prev, next] = wsRewritten.shots
+      .filter((shot) => shot.episodeId === epId)
+      .sort((a, b) => a.orderIndex - b.orderIndex);
+    const staleSeam = await exportSeamContinuationFlowPack({ projects, globalConfig }, {
+      projectId,
+      episodeId: epId,
+      prevShotId: prev!.id,
+      nextShotId: next!.id,
+      strategy: "extend_tail",
+      placement: "replace_next",
+      handoffTarget: "flow_frames",
+      targetDir: stalePackDir,
+    });
+    expect(staleSeam).toMatchObject({ ok: false, message: expect.stringContaining("重新拆镜") });
+    expect(existsSync(stalePackDir)).toBe(false);
 
     const readinessAfterRewrite = evaluateEpisodeExportReadiness(wsRewritten, epId);
     expect(readinessAfterRewrite.canExport).toBe(true);

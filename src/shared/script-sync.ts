@@ -2,6 +2,7 @@ import type { ProjectWorkspace } from "./types/domain";
 
 export const LEGACY_SCRIPT_MISMATCH_DIGEST = "__legacy_script_mismatch__";
 export const SCRIPT_STALE_ISSUE_SHOT_ID = "__script_stale__";
+export const STALE_SCRIPT_GENERATION_MESSAGE = "剧本已改稿，分镜还没同步。请回「剧本」页重新拆镜并采纳，再生成素材。";
 
 export type EpisodeScriptSyncStatus = {
   isStale: boolean;
