@@ -289,10 +289,11 @@ export class DirectorService {
         }
         collectedAssets.push(...parsed.assets);
       } else {
+        const markedParagraphs = splitNovelParagraphs(ep.scriptText, true);
         const activeChunks: Array<{ scDraft: ScreenwriterSceneDraft; rangeLabel: string; userPrompt: string }> = [];
         for (let i = 0; i < sceneDrafts.length; i++) {
           const scDraft = sceneDrafts[i]!;
-          const chunkParas = paragraphs.slice(scDraft.paragraphStart, scDraft.paragraphEnd + 1);
+          const chunkParas = markedParagraphs.slice(scDraft.paragraphStart, scDraft.paragraphEnd + 1);
           const hasBody = chunkParas.some(
             (p) => !/^第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回卷节篇场幕集]/.test(p),
           );
@@ -305,7 +306,7 @@ export class DirectorService {
             aspectRatio: ws.project.aspectRatio,
             knownCharacters,
             knownScenes,
-            sceneRangeLabel: rangeLabel,
+            sceneRangeLabel: rangeLabel, paragraphOffset: scDraft.paragraphStart, previousSceneTail: paragraphs[scDraft.paragraphStart - 1],
             softTargetShotsPerScene: softTarget,
           });
           activeChunks.push({ scDraft, rangeLabel, userPrompt });

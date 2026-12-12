@@ -1,3 +1,4 @@
+import { collectStoryObligations, stripStoryBeatMarker } from "../../shared/story-obligations";
 import type { AspectRatio, Asset } from "../../shared/types/domain";
 import { DirectorProposalSchema, type DirectorProposal, type DirectorProposedShot } from "../../shared/types/jobs";
 import type { ScreenwriterSceneDraft } from "../../shared/types/story-pipeline";
@@ -81,6 +82,7 @@ export const DIRECTOR_SYSTEM_PROMPT = `你是 AIVORA Studio 的导演：把指�
 5. 说话人与出场规范：dialogue 忠实取自原文；speaker 只允许填写规范角色名或 "旁白"，严禁写“陆照问”“沈砚抬眼”等叙述短语！如原文无法确认是谁说的，speaker 留空 "" 并标 speakerStatus: "unconfirmed"。characters 仅填写本镜画面内真实入画的角色名，严禁把画外音、门外/电话那头、仅被提及或明确不入画的角色列入 characters！
 6. 成本区分：动态关键镜标 videoPlanMode: "paid_video"；纯静态环境/定场/空镜可标 videoPlanMode: "still_motion"（导出自动静帧推拉，不浪费付费视频额度）。
 7. sourceExcerpt 摘录对应原文短句（10~35 字），不得编造原文没有的情节。
+8. 必拍段标为关键节拍，把能证明此事发生的动作或原话写进画面或对白。只写标题、引用原文或写「已覆盖」不算。输出不要带【必拍】标记。镜头要按原文顺序建立因果；换时换地建立新的空间，不延续上一场布景。
 
 只返回一个合法 JSON 对象：
 {
@@ -121,6 +123,7 @@ export function buildDirectorUserPrompt(input: {
   knownCharacters: string[];
   knownScenes?: string[];
   sceneRangeLabel?: string;
+  paragraphOffset?: number; previousSceneTail?: string;
   softTargetShotsPerScene?: number;
 }): string {
   const orientation = input.aspectRatio === "9:16" ? "9:16 竖屏" : "16:9 横屏";
@@ -142,6 +145,8 @@ export function buildDirectorUserPrompt(input: {
     `单场软目标镜头数：约 ${softTarget} 镜（关键动作/道具节拍宁可保留也不要吞并）`,
     castLine,
     sceneLine,
+    input.previousSceneTail && `上一场末态（只作承接参考，不重复拍摄）：${input.previousSceneTail}`,
+    ...collectStoryObligations(splitNovelParagraphs(input.scriptText, true), input.paragraphOffset).map(({ paragraphIndex, text }) => `必拍 · 原文第 ${paragraphIndex + 1} 段：${text}`),
     `\n剧本原文：\n${input.scriptText.trim()}`,
   ]
     .filter(Boolean)
@@ -268,6 +273,7 @@ export function sanitizeDirectorProposal(
 
       return {
         ...sh,
+        visualPrompt: stripStoryBeatMarker(sh.visualPrompt), sourceExcerpt: stripStoryBeatMarker(sh.sourceExcerpt),
         speaker,
         speakerAssetId,
         speakerStatus,

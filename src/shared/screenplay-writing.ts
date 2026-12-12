@@ -1,3 +1,4 @@
+import { findMissingBriefFacts } from "./story-obligations";
 import { isCreativeBriefOnly } from "./story-intake";
 
 const TARGET_HEADER = /^目标片长[：:]\s*(\d{2,3})\s*秒\s*$/;
@@ -18,7 +19,10 @@ export function buildScreenplayWritingPrompt(brief: string, targetSec: number, s
   return [
     SCREENPLAY_WRITER_SYSTEM,
     `目标成片约 ${targetSec} 秒${style ? `；画风基调：${style}` : ""}。`,
-    "每场用「第一场 · 地点 · 内景/外景 · 时间」格式，清楚标记换地点和时间。",
+    "先确定原作的原因、发生的事、它造成的变化；本场开头写清人物处境，结尾写清下一场需要承接的结果。不要用新设定填补原作空白。",
+    "每场用「第一场 · 地点 · 内景/外景 · 时间」格式；同地跨时也明写。跨场用观众看得见或听得见的线索交代从哪里、何时、为什么切过去。",
+    "每场把不可省略的因果、状态变化或转场证据单独成行，以【必拍】开头，后面直接写可见动作或可听台词；不要只写‘多年过去’‘气氛紧张’这种不可验证的概述。",
+    "如果创意含【必保】行，把其中事实的关键原话逐项写入对应【必拍】行。可以补能拍出来的反应与过渡，不改原作人物关系、地点、动作结果或事件顺序。",
     "动作单独成段，说明可见的起势、变化和收势；对白独立成行，格式为「姓名：对白」。关键事件只发生一次，结尾写到完整。",
     "写出足够支撑目标时长的有效动作和对话节拍，不靠长时间定格、重复动作或大量旁白。避免照抄创作要求。",
     "以下是创意：", brief.trim(),
@@ -38,6 +42,8 @@ export function normalizeScreenplayDraft(response: string, brief: string, target
       lines.filter((line) => !heading.test(line)).join("").length < 32) {
     throw new Error("没有得到完整剧本。请确认回复包含明确场次和可拍的正文，不要贴回创意或提示词。");
   }
+  const missingFacts = findMissingBriefFacts(brief, body);
+  if (missingFacts.length) throw new Error(`剧本缺少明确标注的必保事实：${missingFacts.join("；")}。请补入对应「必拍」段。`);
   return `目标片长：${targetSec} 秒\n\n${body}`;
 }
 

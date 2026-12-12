@@ -68,6 +68,7 @@ export type ScreenwriterOutlineProposal = z.infer<typeof ScreenwriterOutlineProp
 
 export const ScriptReviewCategorySchema = z.enum([
   "missing_beat",
+  "missing_required_story_beat",
   "unconfirmed_speaker",
   "wrong_speaker",
   "unregistered_character",
