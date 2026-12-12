@@ -1,4 +1,4 @@
-import { buildScreenplayWritingPrompt, normalizeScreenplayDraft, SCREENPLAY_WRITER_SYSTEM, type ScreenplayDraftInput } from "../../shared/screenplay-writing";
+import type { ScreenplayDraftInput } from "../../shared/screenplay-writing";
 import { isCreativeBriefOnly } from "../../shared/story-intake";
 import type { DirectorSplitInput, DirectorSplitResult } from "../../shared/director-web-handoff";
 import type { ProjectWorkspace } from "../../shared/types/domain";
@@ -37,6 +37,7 @@ import {
 } from "./director-prompt";
 import { runPerformanceSheetProposal } from "./performance-sheet";
 import { stampDirectorProposalSnapshot } from "./proposal-snapshot";
+import { runScreenplayDraft } from "./screenplay-draft-service";
 import { buildScreenwriterOutline, splitNovelParagraphs } from "./screenwriter-outline";
 import { reviewProposalAgainstScript, reviewWorkspaceEpisode } from "./script-reviewer";
 
@@ -115,32 +116,8 @@ export class DirectorService {
     );
   }
 
-  async proposeScreenplayDraft(input: ScreenplayDraftInput): Promise<{ ok: boolean; scriptText?: string; message: string }> {
-    if (typeof input.brief !== "string" || input.brief.trim().length < 4 || input.brief.length > 8000 ||
-        !Number.isInteger(input.targetSec) || input.targetSec < 15 || input.targetSec > 900) {
-      return { ok: false, message: "请填写创意，并设置 15 到 900 秒的目标片长。" };
-    }
-    const workspace = this.projects.openProject(input.projectId);
-    const episode = workspace.episodes.find((e) => e.id === input.episodeId);
-    if (!episode || episode.scriptText !== input.expectedScriptText) {
-      return { ok: false, message: "分集正文已修改，请重新打开写剧本。" };
-    }
-    try {
-      const result = await this.runConfiguredTextModel({
-        projectId: input.projectId,
-        purpose: `编剧草稿：${episode.title}`,
-        systemPrompt: SCREENPLAY_WRITER_SYSTEM,
-        userPrompt: buildScreenplayWritingPrompt(input.brief, input.targetSec, workspace.project.stylePreset),
-        maxOutputTokens: 6144,
-      });
-      if (!result.ok) return { ok: false, message: result.message };
-      const current = this.projects.openProject(input.projectId).episodes.find((e) => e.id === input.episodeId);
-      if (current?.scriptText !== input.expectedScriptText) return { ok: false, message: "生成期间分集正文已修改，请重新打开写剧本。" };
-      return { ok: true, scriptText: normalizeScreenplayDraft(result.rawText, input.brief, input.targetSec),
-        message: "剧本草稿已生成，尚未写入项目。" };
-    } catch (error) {
-      return { ok: false, message: error instanceof Error ? error.message : "剧本生成失败，原稿未修改。" };
-    }
+  proposeScreenplayDraft(input: ScreenplayDraftInput) {
+    return runScreenplayDraft(this.projects, (request) => this.runConfiguredTextModel(request), input);
   }
 
   /**
