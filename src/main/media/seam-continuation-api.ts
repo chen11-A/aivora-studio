@@ -18,13 +18,12 @@ import { checkModelPolicy, detectRasterImageMime } from "../providers/model-regi
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { resolveConfinedMediaPath } from "./media-protocol";
-import { extractAdoptedHeadFrame, extractAdoptedTailClipSegment } from "./seam-clip-extractor";
+import { extractSeamReferenceMedia } from "./seam-reference-media";
 import {
   analyzeSeamContinuationTask,
   resolveGroundedSeamReferences,
   upsertSeamCandidateOnNextShot,
 } from "./seam-continuation-analysis";
-import { extractVideoLastFrame } from "./frame-extractor";
 
 export async function submitSeamContinuationViaApi(
   deps: { projects: ProjectStore; globalConfig: GlobalConfigStore; jobQueue: GenerationJobQueue },
@@ -110,44 +109,18 @@ export async function submitSeamContinuationViaApi(
     return { ok: false, message: `提示词存在连戏自相矛盾：${contradictions.join("；")}` };
   }
 
-  let firstFramePath: string | null = null;
-  let lastFramePath: string | null = null;
-  let lastFrameSha: string | null = null;
-  let refVideoPath: string | null = null;
-  let refVideoSha: string | null = null;
-
-  if (compat.includePrevTailFrame && prevTake) {
-    const ext = await extractVideoLastFrame({
-      videoAbsPath: resolveConfinedMediaPath(ws.dirPath, prevTake.mediaPath)!,
-      projectDir: ws.dirPath,
-      aspectRatio: ws.project.aspectRatio,
-      seekStartSec: analysis.prevTrimInSec,
-      seekEndSec: analysis.prevTrimOutSec,
-    });
-    firstFramePath = ext.mediaPath;
-  }
-  if (compat.includeNextHeadFrame && nextTake && isVideoMediaPath(nextTake.mediaPath)) {
-    const head = await extractAdoptedHeadFrame({
-      videoAbsPath: resolveConfinedMediaPath(ws.dirPath, nextTake.mediaPath)!,
-      projectDir: ws.dirPath,
-      aspectRatio: ws.project.aspectRatio,
-      trimInSec: analysis.nextTrimInSec,
-    });
-    lastFramePath = head.mediaPath;
-    lastFrameSha = head.mediaSha256;
-  }
-  if (compat.includeTailClip && prevTake) {
-    const clip = await extractAdoptedTailClipSegment({
-      videoAbsPath: resolveConfinedMediaPath(ws.dirPath, prevTake.mediaPath)!,
-      projectDir: ws.dirPath,
-      aspectRatio: ws.project.aspectRatio,
-      trimInSec: analysis.prevTrimInSec,
-      trimOutSec: analysis.prevTrimOutSec,
-      maxClipSec: 2.5,
-    });
-    refVideoPath = clip.mediaPath;
-    refVideoSha = clip.mediaSha256;
-  }
+  const { prevTail, nextHead, tailClip } = await extractSeamReferenceMedia({
+    workspace: ws,
+    previous: prevTake && isVideoMediaPath(prevTake.mediaPath) ? { shot: prevShot, take: prevTake } : undefined,
+    next: nextTake && isVideoMediaPath(nextTake.mediaPath) ? { shot: nextShot, take: nextTake } : undefined,
+    ...compat,
+    maxClipSec: 2.5,
+  });
+  const firstFramePath = prevTail?.mediaPath ?? null;
+  const lastFramePath = nextHead?.mediaPath ?? null;
+  const lastFrameSha = nextHead?.mediaSha256 ?? null;
+  const refVideoPath = tailClip?.mediaPath ?? null;
+  const refVideoSha = tailClip?.mediaSha256 ?? null;
 
   const orderedItems: LockedReferenceMediaItem[] = [];
   if (firstFramePath && compat.effectiveVideoGenMode !== "multimodal_ref") {

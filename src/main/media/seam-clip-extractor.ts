@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -77,7 +77,7 @@ export async function extractAdoptedTailClipSegment(input: {
 
   const [w, h] = targetDimensions(input.aspectRatio);
   const vf = `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,fps=30`;
-  const tmpMp4 = path.join(tmpdir(), `aivora-tailclip-${createHash("sha256").update(`${input.videoAbsPath}:${clipStart}:${clipLen}`).digest("hex").slice(0, 10)}.mp4`);
+  const tmpMp4 = path.join(tmpdir(), `aivora-tailclip-${randomUUID()}.mp4`);
 
   try {
     // Place -ss after -i for frame-accurate clipping inside [trimIn, safeEnd) even on sparse keyframes
@@ -161,7 +161,7 @@ export async function extractAdoptedHeadFrame(input: {
   const [w, h] = targetDimensions(input.aspectRatio);
   const vf = `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1`;
   const seekSec = Math.max(0, Number(input.trimInSec ?? 0));
-  const tmpPng = path.join(tmpdir(), `aivora-head-${createHash("sha256").update(`${input.videoAbsPath}:${seekSec}`).digest("hex").slice(0, 10)}.png`);
+  const tmpPng = path.join(tmpdir(), `aivora-head-${randomUUID()}.png`);
 
   try {
     await runMediaBinary(
