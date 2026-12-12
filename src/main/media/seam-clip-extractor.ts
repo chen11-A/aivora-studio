@@ -49,7 +49,7 @@ function makeSliceShot(
 
 /**
  * Extracts a short cropped video segment ending strictly at the previous shot's adopted `trimOutSec`
- * (never leaking discarded video past trim-out), re-encoded cleanly for Flow Extend or reference_video.
+ * (never leaking discarded video past trim-out), without audio for Flow Extend or reference_video.
  */
 export async function extractAdoptedTailClipSegment(input: {
   videoAbsPath: string;
@@ -97,8 +97,7 @@ export async function extractAdoptedTailClipSegment(input: {
         vf,
         "-map",
         "0:v:0",
-        "-map",
-        "0:a?",
+        "-an",
         "-c:v",
         "libx264",
         "-preset",
@@ -107,8 +106,6 @@ export async function extractAdoptedTailClipSegment(input: {
         "18",
         "-pix_fmt",
         "yuv420p",
-        "-c:a",
-        "aac",
         "-movflags",
         "+faststart",
         tmpMp4,

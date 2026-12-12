@@ -8,6 +8,7 @@ import { resolveEffectiveVideoDurationSec } from "./stream-duration";
 import { probeMedia, renderShotSegment, resolveSpeechPreservingDurationSec } from "./export-segment";
 import { probeFfmpegStatus } from "./ffmpeg-locator";
 import { extractVideoLastFrame } from "./frame-extractor";
+import { resolveConfinedMediaPath } from "./media-protocol";
 import { extractAdoptedHeadFrame, extractAdoptedTailClipSegment } from "./seam-clip-extractor";
 
 type AdoptedVideo = { shot: Shot; take: Take };
@@ -64,6 +65,17 @@ export async function extractSeamReferenceMedia(input: {
         result.prevTail = await extractVideoLastFrame({ videoAbsPath, projectDir, aspectRatio, seekEndSec: duration });
       }
       if (includeTailClip) {
+        const sourcePath = resolveConfinedMediaPath(projectDir, previous.take.mediaPath);
+        const sourceDuration = sourcePath
+          ? resolveEffectiveVideoDurationSec(await probeMedia(sourcePath, ffprobePath))
+          : null;
+        if (sourceDuration === null) throw new Error("未能确认上一镜原片的画面时长。");
+        const window = resolveShotTrimWindow(previous.shot);
+        const movingSec = Math.max(0, Math.min(window.sourceDurationSec, sourceDuration - window.trimInSec)) / window.playbackRate;
+        // Do not hand a model an entirely synthetic hold as if it were motion evidence.
+        if (duration - input.maxClipSec >= movingSec - 1 / 30) {
+          throw new Error("上一镜最后一段只有定格，不能用来续拍动作。请改用「首尾帧」，或缩短上一镜的定格再打包。");
+        }
         result.tailClip = await extractAdoptedTailClipSegment({
           videoAbsPath, projectDir, aspectRatio, trimOutSec: duration, maxClipSec: input.maxClipSec,
         });

@@ -348,6 +348,11 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
     const [clipRed, , clipBlue] = await meanRgb(path.join(uploadDir, extFiles[0]!), "clip");
     expect(clipRed!).toBeGreaterThan(200);
     expect(clipBlue!).toBeLessThan(20);
+    const extAudio = await runMediaBinary(ff.ffprobePath!, [
+      "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+      "-of", "csv=p=0", path.join(uploadDir, extFiles[0]!),
+    ]);
+    expect(extAudio.stdout.trim()).toBe("");
 
     // Pack 3: switch SAME seam to flow_frames (extend_tail) -> MUST wipe previous MP4 so only head/tail PNGs remain!
     const packFrames = await exportSeamContinuationFlowPack(
@@ -367,6 +372,15 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
     expect(tailBlue!).toBeLessThan(20);
     const head = await meanRgb(path.join(uploadDir, frameFiles[1]!), "head");
     expect(Math.max(...head) - Math.min(...head)).toBeLessThan(15);
+
+    // A 2.5-second editor hold would fill the entire Extend tail; keep the last valid pack.
+    projects.updateShot({ projectId, shotId: shot1.id, freezeTailSec: 2.5 });
+    await expect(exportSeamContinuationFlowPack({ projects, globalConfig }, {
+      projectId, episodeId: epId, prevShotId: shot1.id, nextShotId: shot2.id,
+      strategy: "extend_tail", placement: "replace_next", handoffTarget: "flow_extend", targetDir: packRoot,
+    })).rejects.toThrow("只有定格");
+    expect(readdirSync(uploadDir).sort()).toEqual(frameFiles);
+    expect(existsSync(preservedDrop)).toBe(true);
   });
 
   it("4. clears stale first-frame PNGs in 首帧图/ on external pack re-export while preserving 回流放入这里/", async () => {

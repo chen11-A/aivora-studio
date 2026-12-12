@@ -153,7 +153,7 @@ export async function exportSeamContinuationFlowPack(
       `# 接缝补拍包：镜 ${analysis.prevShotIndex} → 镜 ${analysis.nextShotIndex}`,
       `- Flow 对应模式：**${modeLabel}**`,
       "- 提示：**打开 Google Flow 并不等于自动提交生成**；请在 Flow 上传 `上传素材/` 中的全部文件并粘贴 `唯一提示词.txt`，点击生成后将成品 MP4 保存到 `回流放入这里/`。",
-      "- 首尾参考取自剪辑采用的镜头画面，包含变速、构图和调色，不包含镜间转场及全片字幕。",
+      "- 首尾参考取自剪辑采用的镜头画面，包含变速、构图和调色，不包含镜间转场及全片字幕。尾段只带画面，不带项目声音。",
       `- 本包已严格过滤排除参考：${excludedZoneLabels.length > 0 ? excludedZoneLabels.join("、") : "无"}`,
     ].join("\n"),
     "utf8",
