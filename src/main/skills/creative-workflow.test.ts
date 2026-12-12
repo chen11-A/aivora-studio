@@ -125,6 +125,28 @@ describe("创意到可交付的真实工作流", () => {
     expect(store.openProject(projectId).episodes[0]!.scriptText).toBe("其他窗口的新稿");
   });
 
+  it("adapts the persisted episode body without requiring a second paste and refuses oversized input before contacting the provider", async () => {
+    const { store, projectId, episodeId } = fixture();
+    const source = "旧宅失火后，祖母把唯一的铜铃交给少年。三年后，少年循铃声回到渡口，才发现摆渡人认得祖母。";
+    store.updateEpisode({ projectId, episodeId, scriptText: source });
+    const call = vi.spyOn(paidText, "runBudgetedTextModelCall").mockResolvedValue({
+      ok: true, rawText: body, providerSummary: "fixture",
+    });
+    const director = new DirectorService(store, {} as GlobalConfigStore, {} as OAuthManager);
+    const args = { projectId, episodeId, brief: "", targetSec: 60, expectedScriptText: source };
+    expect((await director.proposeScreenplayDraft(args)).ok).toBe(false);
+    expect((await director.proposeScreenplayDraft({ ...args, adaptEpisodeText: true })).ok).toBe(true);
+    const request = call.mock.calls[0]![1];
+    expect(request.userPrompt).toContain(`【本集原文（仅供改编）】\n${source}`);
+    const tooLong = source.repeat(600);
+    store.updateEpisode({ projectId, episodeId, scriptText: tooLong });
+    expect((await director.proposeScreenplayDraft({
+      ...args, expectedScriptText: tooLong, adaptEpisodeText: true,
+    })).message).toContain("原文没有截断");
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(store.openProject(projectId).episodes[0]!.scriptText).toBe(tooLong);
+  });
+
   it("preserves two different scenes on identical outline apply and rejects a changed outline atomically", () => {
     const { store, projectId, episodeId, outline } = fixture();
     const before = store.openProject(projectId);

@@ -1,3 +1,4 @@
+import { stripStoryBeatMarker } from "../../shared/story-obligations";
 import { isScreenplayTargetHeader, screenplayTargetSeconds } from "../../shared/screenplay-writing";
 import type { Asset } from "../../shared/types/domain";
 import type {
@@ -39,11 +40,12 @@ const DEFAULT_MAX_PARAGRAPHS_PER_SCENE = 14;
 const DEFAULT_MAX_CHARS_PER_SCENE = 1100;
 const DEFAULT_MAX_CHARS_PER_EPISODE = 4200;
 
-export function splitNovelParagraphs(rawText: string): string[] {
+export function splitNovelParagraphs(rawText: string, keepBeatMarkers = false): string[] {
   return rawText
     .split(/\r?\n+/)
     .map((p) => p.trim())
-    .filter((line) => Boolean(line) && !isScreenplayTargetHeader(line));
+    .filter((line) => Boolean(stripStoryBeatMarker(line)) && !isScreenplayTargetHeader(line))
+    .map((line) => keepBeatMarkers ? line : stripStoryBeatMarker(line));
 }
 
 export function isChapterHeading(line: string): boolean {

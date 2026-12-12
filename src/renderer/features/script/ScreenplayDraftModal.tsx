@@ -1,5 +1,6 @@
+import { collectStoryObligations } from "@shared/story-obligations";
 import { useRef, useState } from "react";
-import { buildScreenplayWritingPrompt, normalizeScreenplayDraft, screenplayTargetSeconds } from "@shared/screenplay-writing";
+import { buildScreenplayWritingPrompt, normalizeScreenplayDraft, screenplayAdaptationSource, SCREENPLAY_SOURCE_MAX, screenplayTargetSeconds } from "@shared/screenplay-writing";
 import { isCreativeBriefOnly } from "@shared/story-intake";
 import { GEMINI_DIRECTOR_WEB_URL } from "@shared/director-web-handoff";
 import type { Episode } from "@shared/types/domain";
@@ -55,8 +56,13 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
     }
   }
 
-  const inputReady = brief.trim().length >= 4 && Number.isInteger(seconds) && seconds >= 15 && seconds <= 900;
-  const label = "从创意写剧本";
+  const source = screenplayAdaptationSource(original);
+  const sourceTooLong = source.length > SCREENPLAY_SOURCE_MAX;
+  const inputReady = !sourceTooLong && (source.length > 0 || brief.trim().length >= 4) &&
+    Number.isInteger(seconds) && seconds >= 15 && seconds <= 900;
+  const label = screenplayAdaptationSource(episode.scriptText) ? "把本集正文改成剧本" : "从创意写剧本";
+  const requiredBeatCount = collectStoryObligations(draft.split(/\r?\n/).map((line) => line.trim())).length;
+
   return <>
     <button type="button" className="btn-primary w-full" disabled={disabled} data-testid="open-screenplay-draft" onClick={show}>{label}</button>
     <ModalShell open={open} onClose={() => { if (!lock.current) setOpen(false); }} ariaLabel={label}
@@ -66,6 +72,9 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
         <p className="text-[12px] text-[var(--text-secondary)]">先看草稿，确认后才替换本集正文，不会改动已有镜头。</p>
       </header>
       <div className="panel-scroll px-5 py-3 flex flex-col gap-2.5 min-h-0">
+        {source && <p className="text-[12px] text-[var(--text-secondary)]">
+          {sourceTooLong ? "原文超过 24000 字，请先拆成几集。不会截断原文。" : `将使用本集已保存的正文（${source.length} 字）作为原文，无需重复粘贴。`}
+        </p>}
         <label className="text-[12px]">创意或改编要求
           <textarea aria-label="创意或改编要求" data-testid="screenplay-brief" value={brief} maxLength={8000} rows={3}
             className="mt-1 block w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-2"
@@ -82,14 +91,15 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
             onClick={() => void withLock(async () => {
               await ensureOriginal();
               const result = await getDesktopClient().proposeScreenplayDraft({
-                projectId, episodeId: episode.id, expectedScriptText: original, brief, targetSec: seconds,
+                projectId, episodeId: episode.id, expectedScriptText: original, brief, targetSec: seconds, adaptEpisodeText: Boolean(source),
               });
               if (result.ok && result.scriptText) setDraft(result.scriptText);
               setMessage(result.message);
             })}>{busy ? "处理中…" : "用已配置模型写草稿"}</button>
           <button type="button" className="btn-secondary" disabled={!inputReady || busy}
             onClick={() => void withLock(async () => {
-              await navigator.clipboard.writeText(buildScreenplayWritingPrompt(brief, seconds, style));
+              await ensureOriginal();
+              await navigator.clipboard.writeText(buildScreenplayWritingPrompt(brief, seconds, style, source));
               setManual(true);
               const result = await getDesktopClient().openExternalUrl(GEMINI_DIRECTOR_WEB_URL);
               setMessage(result.ok ? "创作指令已复制。请在 Gemini 网页发送，再把完整剧本贴回。" : "指令已复制。请自行打开 Gemini 网页发送，再贴回完整剧本。");
@@ -106,6 +116,9 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
             maxLength={33000} disabled={busy} onChange={(event) => setDraft(event.target.value)}
             className="mt-1 block w-full border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-2" />
         </label>}
+        {draft && <p className="text-[12px] text-[var(--text-secondary)]">
+          {requiredBeatCount ? `已标记 ${requiredBeatCount} 个必拍段，拆镜后会逐项核对。` : "这份草稿没有标记必拍段。拆镜前，请先确认关键因果和转场没有漏写。"}
+        </p>}
         {message && <p role="status" className="text-[12px] text-[var(--text-secondary)]">{message}</p>}
       </div>
       <footer className="flex justify-end gap-2 px-5 py-3 border-t border-[var(--border-subtle)] shrink-0">

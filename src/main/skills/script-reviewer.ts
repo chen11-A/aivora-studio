@@ -22,6 +22,8 @@ import {
   splitNovelParagraphs,
 } from "./screenwriter-outline";
 
+import { reviewStoryObligations } from "./story-obligation-review";
+
 export const SCRIPT_REVIEWER_SKILL_VERSION = "1.0.0";
 
 function snippetMatchesCorpus(snippet: string, corpusNorm: string): boolean {
@@ -303,6 +305,8 @@ export function reviewProposalAgainstScript(input: {
       suggestion: "请补全收尾镜头，严禁截断原文结局。",
     });
   }
+
+  reviewStoryObligations(proposal, splitNovelParagraphs(scriptText, true)).forEach(pushIssue);
 
   const errorCount = issues.filter((i) => i.severity === "error").length;
   const warnCount = issues.filter((i) => i.severity === "warn").length;
