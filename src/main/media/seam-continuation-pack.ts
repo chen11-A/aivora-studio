@@ -17,13 +17,12 @@ import type {
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { resolveConfinedMediaPath } from "./media-protocol";
-import { extractAdoptedHeadFrame, extractAdoptedTailClipSegment } from "./seam-clip-extractor";
+import { extractSeamReferenceMedia } from "./seam-reference-media";
 import {
   analyzeSeamContinuationTask,
   resolveGroundedSeamReferences,
   upsertSeamCandidateOnNextShot,
 } from "./seam-continuation-analysis";
-import { extractVideoLastFrame } from "./frame-extractor";
 
 export {
   analyzeSeamContinuationTask,
@@ -95,43 +94,21 @@ export async function exportSeamContinuationFlowPack(
   // Extract all required source assets BEFORE clearing uploadDir so a failed extraction
   // never wipes an existing pack, and switching modes never leaves stale reference files behind.
   const plannedCopies: Array<{ srcAbs: string; destFileName: string }> = [];
-  if (compat.includeTailClip && prevTake) {
-    const clip = await extractAdoptedTailClipSegment({
-      videoAbsPath: resolveConfinedMediaPath(ws.dirPath, prevTake.mediaPath)!,
-      projectDir: ws.dirPath,
-      aspectRatio: ws.project.aspectRatio,
-      trimInSec: analysis.prevTrimInSec,
-      trimOutSec: analysis.prevTrimOutSec,
-      maxClipSec: 2.0,
-    });
-    plannedCopies.push({
-      srcAbs: resolveConfinedMediaPath(ws.dirPath, clip.mediaPath)!,
-      destFileName: "01_上镜采用尾段.mp4",
-    });
-  }
-  if (compat.includePrevTailFrame && prevTake) {
-    const tailRes = await extractVideoLastFrame({
-      videoAbsPath: resolveConfinedMediaPath(ws.dirPath, prevTake.mediaPath)!,
-      projectDir: ws.dirPath,
-      aspectRatio: ws.project.aspectRatio,
-      seekStartSec: analysis.prevTrimInSec,
-      seekEndSec: analysis.prevTrimOutSec,
-    });
-    plannedCopies.push({
-      srcAbs: resolveConfinedMediaPath(ws.dirPath, tailRes.mediaPath)!,
-      destFileName: "01_首帧_上镜出点.png",
-    });
-  }
-  if (compat.includeNextHeadFrame && nextTake && isVideoMediaPath(nextTake.mediaPath)) {
-    const headRes = await extractAdoptedHeadFrame({
-      videoAbsPath: resolveConfinedMediaPath(ws.dirPath, nextTake.mediaPath)!,
-      projectDir: ws.dirPath,
-      aspectRatio: ws.project.aspectRatio,
-      trimInSec: analysis.nextTrimInSec,
-    });
-    plannedCopies.push({
-      srcAbs: resolveConfinedMediaPath(ws.dirPath, headRes.mediaPath)!,
-      destFileName: "02_尾帧_下镜入点.png",
+  const { prevTail, nextHead, tailClip } = await extractSeamReferenceMedia({
+    workspace: ws,
+    previous: prevTake && isVideoMediaPath(prevTake.mediaPath) ? { shot: prevShot, take: prevTake } : undefined,
+    next: nextTake && isVideoMediaPath(nextTake.mediaPath) ? { shot: nextShot, take: nextTake } : undefined,
+    ...compat,
+    maxClipSec: 2,
+  });
+  for (const [reference, destFileName] of [
+    [tailClip, "01_上镜采用尾段.mp4"],
+    [prevTail, "01_首帧_上镜出点.png"],
+    [nextHead, "02_尾帧_下镜入点.png"],
+  ] as const) {
+    if (reference) plannedCopies.push({
+      srcAbs: resolveConfinedMediaPath(ws.dirPath, reference.mediaPath)!,
+      destFileName,
     });
   }
   if (compat.includeLockedRefs) {
@@ -176,6 +153,7 @@ export async function exportSeamContinuationFlowPack(
       `# 接缝补拍包：镜 ${analysis.prevShotIndex} → 镜 ${analysis.nextShotIndex}`,
       `- Flow 对应模式：**${modeLabel}**`,
       "- 提示：**打开 Google Flow 并不等于自动提交生成**；请在 Flow 上传 `上传素材/` 中的全部文件并粘贴 `唯一提示词.txt`，点击生成后将成品 MP4 保存到 `回流放入这里/`。",
+      "- 首尾参考取自剪辑采用的镜头画面，包含变速、构图和调色，不包含镜间转场及全片字幕。尾段只带画面，不带项目声音。",
       `- 本包已严格过滤排除参考：${excludedZoneLabels.length > 0 ? excludedZoneLabels.join("、") : "无"}`,
     ].join("\n"),
     "utf8",

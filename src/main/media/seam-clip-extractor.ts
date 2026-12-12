@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -49,7 +49,7 @@ function makeSliceShot(
 
 /**
  * Extracts a short cropped video segment ending strictly at the previous shot's adopted `trimOutSec`
- * (never leaking discarded video past trim-out), re-encoded cleanly for Flow Extend or reference_video.
+ * (never leaking discarded video past trim-out), without audio for Flow Extend or reference_video.
  */
 export async function extractAdoptedTailClipSegment(input: {
   videoAbsPath: string;
@@ -77,7 +77,7 @@ export async function extractAdoptedTailClipSegment(input: {
 
   const [w, h] = targetDimensions(input.aspectRatio);
   const vf = `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,fps=30`;
-  const tmpMp4 = path.join(tmpdir(), `aivora-tailclip-${createHash("sha256").update(`${input.videoAbsPath}:${clipStart}:${clipLen}`).digest("hex").slice(0, 10)}.mp4`);
+  const tmpMp4 = path.join(tmpdir(), `aivora-tailclip-${randomUUID()}.mp4`);
 
   try {
     // Place -ss after -i for frame-accurate clipping inside [trimIn, safeEnd) even on sparse keyframes
@@ -97,8 +97,7 @@ export async function extractAdoptedTailClipSegment(input: {
         vf,
         "-map",
         "0:v:0",
-        "-map",
-        "0:a?",
+        "-an",
         "-c:v",
         "libx264",
         "-preset",
@@ -107,8 +106,6 @@ export async function extractAdoptedTailClipSegment(input: {
         "18",
         "-pix_fmt",
         "yuv420p",
-        "-c:a",
-        "aac",
         "-movflags",
         "+faststart",
         tmpMp4,
@@ -161,7 +158,7 @@ export async function extractAdoptedHeadFrame(input: {
   const [w, h] = targetDimensions(input.aspectRatio);
   const vf = `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1`;
   const seekSec = Math.max(0, Number(input.trimInSec ?? 0));
-  const tmpPng = path.join(tmpdir(), `aivora-head-${createHash("sha256").update(`${input.videoAbsPath}:${seekSec}`).digest("hex").slice(0, 10)}.png`);
+  const tmpPng = path.join(tmpdir(), `aivora-head-${randomUUID()}.png`);
 
   try {
     await runMediaBinary(

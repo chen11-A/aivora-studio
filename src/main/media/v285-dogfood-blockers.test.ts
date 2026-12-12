@@ -263,7 +263,10 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
     await Promise.all([
       makePng(ffmpegPath, scenePng, "#1e3a5f"),
       makePng(ffmpegPath, heroPng, "#5b21b6"),
-      makeSolidMp4(ffmpegPath, vid1, "#1e40af", 3.0),
+      runMediaBinary(ffmpegPath, [
+        ...BASE_FFMPEG, "-f", "lavfi", "-i", "color=c=blue:s=160x90:r=24:d=3,drawbox=x=0:y=0:w=80:h=90:color=red:t=fill,drawbox=x=0:y=0:w=80:h=90:color=yellow:t=fill:enable='lt(t,1.4)'",
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", vid1,
+      ]),
       makeSolidMp4(ffmpegPath, vid2, "#065f46", 3.0),
     ]);
 
@@ -285,6 +288,20 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
 
     projects.importShotTakeFromPath({ projectId, shotId: shot1.id, kind: "video", sourceFilePath: vid1, durationSec: 3 });
     projects.importShotTakeFromPath({ projectId, shotId: shot2.id, kind: "video", sourceFilePath: vid2, durationSec: 3 });
+
+    projects.updateShot({
+      projectId, shotId: shot1.id, trimInSec: 0.5, trimOutSec: 2.5, playbackRate: 0.5,
+      reframe: { zoom: 2, panX: -1, panY: 0 },
+    });
+    projects.updateShot({ projectId, shotId: shot2.id, colorGradePreset: "bw_flashback" });
+    async function meanRgb(input: string, tag: string): Promise<number[]> {
+      const output = path.join(base, `${tag}.rgb`);
+      await runMediaBinary(ffmpegPath, [
+        ...BASE_FFMPEG, "-i", input, "-vf", "scale=1:1:flags=area", "-frames:v", "1",
+        "-pix_fmt", "rgb24", "-f", "rawvideo", output,
+      ]);
+      return [...readFileSync(output)];
+    }
 
     const packRoot = path.join(base, "seam_packs");
 
@@ -328,6 +345,14 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
     expect(extManifest.referenceLabels).toEqual([]);
     expect(extManifest.packedFiles).toEqual(["01_上镜采用尾段.mp4"]);
     expect(existsSync(preservedDrop)).toBe(true);
+    const [clipRed, , clipBlue] = await meanRgb(path.join(uploadDir, extFiles[0]!), "clip");
+    expect(clipRed!).toBeGreaterThan(200);
+    expect(clipBlue!).toBeLessThan(20);
+    const extAudio = await runMediaBinary(ff.ffprobePath!, [
+      "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+      "-of", "csv=p=0", path.join(uploadDir, extFiles[0]!),
+    ]);
+    expect(extAudio.stdout.trim()).toBe("");
 
     // Pack 3: switch SAME seam to flow_frames (extend_tail) -> MUST wipe previous MP4 so only head/tail PNGs remain!
     const packFrames = await exportSeamContinuationFlowPack(
@@ -341,6 +366,20 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
     expect(packFrames.ok, packFrames.message).toBe(true);
     const frameFiles = readdirSync(uploadDir).sort();
     expect(frameFiles).toEqual(["01_首帧_上镜出点.png", "02_尾帧_下镜入点.png"]);
+    expect(existsSync(preservedDrop)).toBe(true);
+    const [tailRed, , tailBlue] = await meanRgb(path.join(uploadDir, frameFiles[0]!), "tail");
+    expect(tailRed!).toBeGreaterThan(200);
+    expect(tailBlue!).toBeLessThan(20);
+    const head = await meanRgb(path.join(uploadDir, frameFiles[1]!), "head");
+    expect(Math.max(...head) - Math.min(...head)).toBeLessThan(15);
+
+    // A 2.5-second editor hold would fill the entire Extend tail; keep the last valid pack.
+    projects.updateShot({ projectId, shotId: shot1.id, freezeTailSec: 2.5 });
+    await expect(exportSeamContinuationFlowPack({ projects, globalConfig }, {
+      projectId, episodeId: epId, prevShotId: shot1.id, nextShotId: shot2.id,
+      strategy: "extend_tail", placement: "replace_next", handoffTarget: "flow_extend", targetDir: packRoot,
+    })).rejects.toThrow("只有定格");
+    expect(readdirSync(uploadDir).sort()).toEqual(frameFiles);
     expect(existsSync(preservedDrop)).toBe(true);
   });
 
