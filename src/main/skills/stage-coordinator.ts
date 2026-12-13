@@ -17,13 +17,17 @@ function parseShotSpec(rawJson: string | null | undefined) {
   }
 }
 
+export function readShotSpecLipsync(rawSpecJson?: string | null): boolean | null {
+  const spec = parseShotSpec(rawSpecJson);
+  return spec
+    ? !spec.audioDialogue.offscreenVoice && spec.onScreenCast.mouthVisibleForSpeaker && spec.audioDialogue.lipsyncRequired
+    : null;
+}
+
 export function doesShotRequireLipsync(shot: Shot, rawSpecJson?: string | null): boolean {
   if (!shot.dialogue.trim()) return false;
-  const spec = parseShotSpec(rawSpecJson);
-  if (spec) {
-    if (spec.audioDialogue.offscreenVoice) return false;
-    return spec.onScreenCast.mouthVisibleForSpeaker && spec.audioDialogue.lipsyncRequired;
-  }
+  const explicit = readShotSpecLipsync(rawSpecJson);
+  if (explicit !== null) return explicit;
   // Conservative fallback when shot_spec_json is absent: speaker must be confirmed AND visible on-screen
   if (shot.speakerStatus !== "confirmed" || !shot.speakerAssetId) return false;
   return shot.characterAssetIds.includes(shot.speakerAssetId);

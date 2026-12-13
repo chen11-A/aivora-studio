@@ -344,20 +344,22 @@ export function buildAudioMouthContract(
   workspace: ProjectWorkspace,
   shot: Shot,
   nativeAudioEnabled: boolean,
+  suppressLipSync = false,
 ): string {
-  const silent = isShotSilentOnScreen(workspace, shot);
+  const silent = suppressLipSync || isShotSilentOnScreen(workspace, shot);
   const dialogue = shot.dialogue.trim();
   const speaker = shot.speaker.trim();
+  const offscreenDirection = silent && dialogue ? "画外对白交给后期配音，不为画外对白新增入画人物。" : "";
   if (nativeAudioEnabled) {
     if (!silent && dialogue) {
       return `音画与口型：${speaker ? `${speaker}` : "说话人"}自然开口说原台词「${dialogue}」（不得改动），非说话人保持闭口，伴随同步自然环境音，不额外叠加背景音乐。`;
     }
-    return "音画与口型：在场人物全程闭口不说话，仅保留与画面动作同步的自然环境底噪与细微物理声效，不配背景音乐与额外人声。";
+    return `音画与口型：在场人物全程闭口不说话，仅保留与画面动作同步的自然环境底噪与细微物理声效，不配背景音乐与额外人声。${offscreenDirection}`;
   }
   if (!silent && dialogue) {
     return `口型与声音：${speaker ? `${speaker}` : "说话人"}按台词「${dialogue}」节奏自然开口，非说话人全程闭口（人声由后期配音轨合成）。`;
   }
-  return "口型与声音：本镜无对白且无需生成原声，在场人物全程闭口不张嘴、不做口型循环。";
+  return `口型与声音：${offscreenDirection || "本镜无对白且无需生成原声，"}在场人物全程闭口不张嘴、不做口型循环。`;
 }
 
 /**

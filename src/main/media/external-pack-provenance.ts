@@ -115,7 +115,7 @@ function collectReferenceAssetShas(shot: Shot, workspace?: ProjectWorkspace): st
 
 export function buildShotPackEvidence(
   shot: Shot,
-  opts?: { workspace?: ProjectWorkspace; projectDir?: string; firstFrameFileName?: string | null },
+  opts?: { workspace?: ProjectWorkspace; projectDir?: string; firstFrameFileName?: string | null; finalFlowPrompt?: string },
 ): {
   shotDigest: string;
   finalPrompt: string;
@@ -125,9 +125,9 @@ export function buildShotPackEvidence(
   referenceAssetShas: string[];
 } {
   const win = resolveShotTrimWindow(shot);
-  const finalPrompt = opts?.workspace
+  const finalPrompt = opts?.finalFlowPrompt ?? (opts?.workspace
     ? formatFlowPromptForShot({ workspace: opts.workspace, shot, mode: "auto" }).prompt
-    : shot.visualPrompt.trim();
+    : shot.visualPrompt.trim());
   const finalPromptSha256 = sha256Hex(finalPrompt).slice(0, 16);
   const firstFrameSha256 = resolveFirstFrameSha(shot, opts?.workspace, opts?.projectDir);
   const referenceAssetShas = collectReferenceAssetShas(shot, opts?.workspace);
@@ -175,6 +175,7 @@ export function writeExternalPackManifest(input: {
   episodeId: string;
   provenanceState?: ExternalPackProvenanceState;
   firstFrameFilesByShotId?: Record<string, string | null>;
+  flowPromptsByShotId?: ReadonlyMap<string, string>;
   includedShotIds?: ReadonlyArray<string>;
 }): ExternalPackManifest {
   const episode = input.workspace.episodes.find((e) => e.id === input.episodeId);
@@ -192,6 +193,7 @@ export function writeExternalPackManifest(input: {
       const ev = buildShotPackEvidence(s, {
         workspace: input.workspace,
         projectDir,
+        finalFlowPrompt: input.flowPromptsByShotId?.get(s.id),
         firstFrameFileName: input.firstFrameFilesByShotId?.[s.id] ?? null,
       });
       return {

@@ -82,6 +82,7 @@ export function buildVideoDirectionSuffix(input: {
   hasLastFrame: boolean;
   hasReferenceVideo: boolean;
   nativeAudioEnabled: boolean;
+  suppressLipSync?: boolean;
   protocol?: string;
   existingConstraints?: ReadonlyArray<string>;
 }): string {
@@ -114,7 +115,7 @@ export function buildVideoDirectionSuffix(input: {
     }
   }
 
-  lines.push(buildAudioMouthContract(input.workspace, input.shot, input.nativeAudioEnabled));
+  lines.push(buildAudioMouthContract(input.workspace, input.shot, input.nativeAudioEnabled, input.suppressLipSync));
 
   return lines.length > 0 ? `\n[镜头导演与音画指令] ${lines.join(" ")}` : "";
 }

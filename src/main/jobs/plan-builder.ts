@@ -104,7 +104,7 @@ export function buildGenerationPlan(params: {
 
   const preprod = shot
     ? evaluateLivePreprodForShot({ projects, workspace: ws, shot, kind: input.kind })
-    : { blockingReason: null, continuityPromptSuffix: "", lipsyncRequired: false, inheritTailFromShotId: null };
+    : { blockingReason: null, continuityPromptSuffix: "", suppressLipSync: false, inheritTailFromShotId: null };
 
   const capability: CapabilityKey =
     input.kind === "speech" ? "tts" : input.kind === "video" ? "video" : "image";
@@ -306,6 +306,7 @@ export function buildGenerationPlan(params: {
           hasLastFrame: Boolean(endFramePath && lastFrameSha256),
           hasReferenceVideo: Boolean(refVideoPath && refVideoSha256),
           nativeAudioEnabled,
+          suppressLipSync: preprod.suppressLipSync,
           protocol,
           existingConstraints: usedPerformanceSheet ? shot.performanceSheet!.keepConstraints : [],
         })

@@ -13,16 +13,13 @@ import {
   loadSceneContinuityState,
   type ContinuityShotInput,
 } from "../skills/continuity-supervisor";
-import {
-  doesShotRequireLipsync,
-  evaluateEpisodeStageCoordinator,
-} from "../skills/stage-coordinator";
+import { evaluateEpisodeStageCoordinator, readShotSpecLipsync } from "../skills/stage-coordinator";
 import type { ProjectStore } from "../storage/project-store";
 
 export type LivePreprodEnrichment = {
   blockingReason: string | null;
   continuityPromptSuffix: string;
-  lipsyncRequired: boolean;
+  suppressLipSync: boolean;
   inheritTailFromShotId: string | null;
 };
 
@@ -265,7 +262,7 @@ export function evaluateLivePreprodForShot(params: {
     return {
       blockingReason: null,
       continuityPromptSuffix: "",
-      lipsyncRequired: false,
+      suppressLipSync: false,
       inheritTailFromShotId: null,
     };
   }
@@ -421,20 +418,12 @@ export function evaluateLivePreprodForShot(params: {
     }
   }
 
-  const lipsyncRequired = doesShotRequireLipsync(shot, dbState.shotSpecById.get(shot.id));
-  if (kind === "video" && shot.dialogue.trim()) {
-    suffixParts.push(
-      lipsyncRequired
-        ? "画内发声角色需自然口型同步"
-        : "画外音/背身台词，画面人物保持闭口聆听（不触发口型同步）",
-    );
-  }
-
   return {
     blockingReason,
     continuityPromptSuffix:
       suffixParts.length > 0 ? `\n[场记与连戏约束] ${suffixParts.join("；")}` : "",
-    lipsyncRequired,
+    // An authored back-facing/off-screen direction can veto lip-sync. Legacy missing IDs are not a veto.
+    suppressLipSync: kind === "video" && readShotSpecLipsync(dbState.shotSpecById.get(shot.id)) === false,
     inheritTailFromShotId: effectiveInheritTailFromShotId,
   };
 }

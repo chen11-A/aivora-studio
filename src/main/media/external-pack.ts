@@ -13,7 +13,6 @@ import {
 import path from "node:path";
 import { isSvgPlaceholderPath, resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
 import { formatFlowPromptForShot } from "../../shared/performance-sheet";
-import { buildAudioMouthContract } from "../../shared/prompt-compiler";
 import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "../../shared/script-sync";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import type {
@@ -106,6 +105,7 @@ export function exportExternalShotPack(input: {
   let copiedFirstFramesCount = 0;
   let missingFirstFramesCount = 0;
   const firstFrameFilesByShotId: Record<string, string | null> = {};
+  const flowPromptsByShotId = new Map<string, string>();
   const excludedParts: string[] = [];
   if (excludedStillCount > 0) excludedParts.push(`${excludedStillCount} 镜静帧推拉`);
   if (excludedSkipCount > 0) excludedParts.push(`${excludedSkipCount} 镜跳过`);
@@ -153,20 +153,11 @@ export function exportExternalShotPack(input: {
 
     const prepared = injectLockedReferences(input.workspace, input.projectDir, shot, null);
     const flowRes = formatFlowPromptForShot({ workspace: input.workspace, shot, mode: "auto" });
+    flowPromptsByShotId.set(shot.id, flowRes.prompt);
     const refSummary =
       prepared.injectedRefs.length > 0
         ? prepared.injectedRefs.map((r) => `${r.name}(${r.description || "保持一致"})`).join("；")
         : "无已确认参考";
-    const enPrompt = [
-      input.workspace.project.aspectRatio === "9:16" ? "Vertical 9:16" : "Widescreen 16:9",
-      `Shot ${num}, ${shot.scale}, camera ${shot.cameraMove}, duration ${shot.durationSec}s.`,
-      shot.visualPrompt.trim() || shot.title,
-      input.workspace.project.stylePreset ? `Style: ${input.workspace.project.stylePreset}.` : "",
-      buildAudioMouthContract(input.workspace, shot, shot.nativeAudioEnabled ?? true),
-    ]
-      .filter(Boolean)
-      .join(" ");
-
     mdLines.push(
       `## 镜 ${num} · ${shot.title}`,
       `- **建议回流文件名**：\`${num}.mp4\` 或 \`${num}_v2.mp4\``,
@@ -174,25 +165,16 @@ export function exportExternalShotPack(input: {
       `- **景别 / 运镜 / 时长**：${shot.scale} / ${shot.cameraMove} / ${shot.durationSec}s`,
       `- **已确认参考设定**：${refSummary}`,
       shot.dialogue.trim() ? `- **台词**：${shot.speaker ? `${shot.speaker}：` : ""}${shot.dialogue.trim()}` : "- **台词**：无",
-      ...(flowRes.usedPerformanceSheet
-        ? [
-            `- **单镜表演单提示词（Google Flow / 外采优先复制）**：`,
-            "```text",
-            flowRes.prompt,
-            "```",
-          ]
-        : flowRes.skippedStaleSheet
-          ? [
-              `- **表演单状态**：待复核（镜头时长、剧本、在场角色或参考已变更，本次未沿用旧表演单，请回分镜页确认或重生成）`,
-            ]
-          : []),
+      ...(flowRes.skippedStaleSheet
+        ? ["- **表演单状态**：待复核（镜头时长、剧本、在场角色或参考已变更，本次未沿用旧表演单，请回分镜页确认或重生成）"]
+        : []),
       `- **中文提示词（即梦 / 可灵推荐）**：`,
       "```text",
       prepared.finalPrompt,
       "```",
-      `- **精简英文提示词（Google Flow / Veo 推荐）**：`,
+      flowRes.usedPerformanceSheet ? "- **单镜表演单提示词（Google Flow / Veo）**：" : "- **Flow 提示词（Google Flow / Veo）**：",
       "```text",
-      enPrompt,
+      flowRes.prompt,
       "```",
       "",
     );
@@ -201,13 +183,9 @@ export function exportExternalShotPack(input: {
       `[镜 ${num}] ${shot.title} (${shot.scale} / ${shot.cameraMove} / ${shot.durationSec}s)`,
       `首帧图: ${frameNote}`,
       `回流命名: ${num}.mp4`,
-      ...(flowRes.usedPerformanceSheet
-        ? [`表演单Flow提示词:\n${flowRes.prompt}`]
-        : flowRes.skippedStaleSheet
-          ? [`表演单状态: 待复核（已按原提示词导出，未自动沿用旧单）`]
-          : []),
+      ...(flowRes.skippedStaleSheet ? ["表演单状态: 待复核（已按原提示词导出，未自动沿用旧单）"] : []),
       `中文提示词: ${prepared.finalPrompt.replace(/\n+/g, " ")}`,
-      `Flow提示词: ${enPrompt}`,
+      `Flow提示词: ${flowRes.prompt}`,
       "------------------------------------------------------------",
       "",
     );
@@ -222,6 +200,7 @@ export function exportExternalShotPack(input: {
     episodeId: input.episodeId,
     provenanceState: "planned",
     firstFrameFilesByShotId,
+    flowPromptsByShotId,
     includedShotIds: targetEntries.map((e) => e.shot.id),
   });
   writeFileSync(
