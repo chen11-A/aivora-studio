@@ -12,6 +12,8 @@ import { SceneLightingNotesBox } from "./SceneLightingNotesBox";
 import { SharedLibraryModal } from "./SharedLibraryModal";
 import { CharacterVoicePreview } from "./voice-preview";
 
+const SCENE_DESCRIPTION_EXAMPLE = "例如：入口在南侧，木栈桥从门口向外延伸，铜铃挂在北墙。可以从入口向北拍，也可从铜铃旁反拍。";
+
 const FILTERS: Array<{ id: "all" | AssetKind; label: string }> = [
   { id: "all", label: "全部" },
   { id: "character", label: "角色" },
@@ -341,7 +343,7 @@ export function CastStage() {
                 ) : (
                   <span className="text-[11px] text-[var(--text-muted)]">
                     {selected.lockedRef
-                      ? "生图与生视频时将自动参考此形象"
+                      ? (selected.kind === "scene" ? "绑定此场景的镜头参考已采用的图；候选图不会一起使用" : "生图与生视频时将自动参考此形象")
                       : "拖入图片或点下方生成，满意后点右上角「设为参考图」"}
                   </span>
                 )}
@@ -384,12 +386,21 @@ export function CastStage() {
             </div>
 
             <div className="flex flex-col gap-1">
-              <label className="text-[11px] text-[var(--text-secondary)]">外貌、服装与光线描述</label>
+              <label htmlFor="cast-asset-description" className="text-[11px] text-[var(--text-secondary)]">
+                {selected.kind === "scene" ? "固定空间与地标" : "外貌、服装与光线描述"}
+              </label>
+              {selected.kind === "scene" && (
+                <p id="cast-scene-space-help" className="text-[11px] text-[var(--text-muted)] leading-snug">
+                  写入口、两处固定地标和可拍摄方向。同一地点反拍，仍用这张场景卡；具体机位写在分镜里。
+                </p>
+              )}
               <textarea
+                id="cast-asset-description"
+                aria-describedby={selected.kind === "scene" ? "cast-scene-space-help" : undefined}
                 rows={4}
                 value={selected.description}
                 onChange={(e) => editAsset({ assetId: selected.id, description: e.target.value })}
-                placeholder="描述发型、服装、年代感与光线氛围，修改后自动保存…"
+                placeholder={selected.kind === "scene" ? SCENE_DESCRIPTION_EXAMPLE : "描述发型、服装、年代感与光线氛围，修改后自动保存…"}
                 className="input-field p-2.5 text-[12px] leading-relaxed resize-none"
               />
             </div>
@@ -465,7 +476,8 @@ export function CastStage() {
             rows={3}
             value={newDesc}
             onChange={(e) => setNewDesc(e.target.value)}
-            placeholder="描述发型、服装、年代感与光线氛围……"
+            aria-label={newKind === "scene" ? "固定空间与地标" : "描述"}
+            placeholder={newKind === "scene" ? SCENE_DESCRIPTION_EXAMPLE : "描述发型、服装、年代感与光线氛围……"}
             className="input-field p-3 text-[12px] resize-none"
           />
           <div className="flex justify-end gap-2">
