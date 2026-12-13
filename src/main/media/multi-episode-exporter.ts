@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { lstat } from "node:fs/promises";
 import path from "node:path";
 import type { ExportEpisodeResult, ExportMode } from "../../shared/ipc-contract";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
@@ -35,6 +36,7 @@ export type MultiEpisodeQueueState = {
   outputDir: string;
   mergeAll: boolean;
   mergedOutputPath: string | null;
+  mergedOutputSha256: string | null;
   items: MultiEpisodeQueueItem[];
   updatedAt: string;
 };
@@ -51,6 +53,33 @@ export type MultiEpisodeRunReport = {
 
 function sha256File(filePath: string): string {
   return sha256FileSyncChunked(filePath);
+}
+
+async function mergedOutputSha256(filePath: string): Promise<string> {
+  const stat = await lstat(filePath);
+  if (!stat.isFile() || stat.size === 0) throw new Error("合片文件为空或不是普通文件。");
+  // A compilation can be hours long. Hash it incrementally without blocking the desktop main thread.
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(filePath)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+async function getVerifiedMergedOutput(
+  previous: MultiEpisodeQueueState,
+  outputDir: string,
+): Promise<Pick<MultiEpisodeQueueState, "mergedOutputPath" | "mergedOutputSha256"> | null> {
+  const { mergedOutputPath, mergedOutputSha256: savedSha } = previous;
+  if (!mergedOutputPath || !savedSha || path.dirname(path.resolve(mergedOutputPath)) !== path.resolve(outputDir)) {
+    return null;
+  }
+  try {
+    if (await mergedOutputSha256(mergedOutputPath) === savedSha) {
+      return { mergedOutputPath, mergedOutputSha256: savedSha };
+    }
+  } catch {
+    // Missing, empty or unreadable output must be rebuilt from the verified episodes.
+  }
+  return null;
 }
 
 function isPassingTechQcReport(qcReport: ExportEpisodeResult["qcReport"]): boolean {
@@ -76,7 +105,11 @@ function persistQueueState(projects: ProjectStore, state: MultiEpisodeQueueState
       state.projectId,
       state.status,
       JSON.stringify(state.episodeOrder),
-      JSON.stringify({ items: state.items, mergedOutputPath: state.mergedOutputPath }),
+      JSON.stringify({
+        items: state.items,
+        mergedOutputPath: state.mergedOutputPath,
+        mergedOutputSha256: state.mergedOutputSha256,
+      }),
       state.outputDir,
       state.mergeAll ? 1 : 0,
       state.updatedAt,
@@ -104,6 +137,7 @@ export function loadMultiEpisodeQueue(
     const parsedItems = JSON.parse(String(row.items_json ?? "{}")) as {
       items?: MultiEpisodeQueueItem[];
       mergedOutputPath?: string | null;
+      mergedOutputSha256?: string | null;
     };
     return {
       queueId: String(row.queue_id),
@@ -113,6 +147,7 @@ export function loadMultiEpisodeQueue(
       outputDir: String(row.output_dir ?? ""),
       mergeAll: Number(row.merge_all ?? 0) === 1,
       mergedOutputPath: parsedItems.mergedOutputPath ?? null,
+      mergedOutputSha256: parsedItems.mergedOutputSha256 ?? null,
       items: parsedItems.items ?? [],
       updatedAt: String(row.updated_at ?? ""),
     };
@@ -231,11 +266,13 @@ export async function runOrResumeMultiEpisodeExport(input: {
     };
   });
 
-  const prevMergedPath = existing?.mergedOutputPath ?? null;
-  const prevOrderMatches =
-    Boolean(existing) &&
-    existing!.episodeOrder.length === input.episodeIds.length &&
-    existing!.episodeOrder.every((id, idx) => id === input.episodeIds[idx]);
+  const shouldMerge = Boolean(input.mergeAll && items.length >= 2);
+  const previousMerge = existing && shouldMerge &&
+    existing.episodeOrder.length === input.episodeIds.length &&
+    existing.episodeOrder.every((id, idx) => id === input.episodeIds[idx]) &&
+    items.every((item) => item.status === "completed")
+    ? await getVerifiedMergedOutput(existing, input.outputDir)
+    : null;
 
   const state: MultiEpisodeQueueState = {
     queueId,
@@ -244,7 +281,8 @@ export async function runOrResumeMultiEpisodeExport(input: {
     episodeOrder: [...input.episodeIds],
     outputDir: input.outputDir,
     mergeAll: Boolean(input.mergeAll),
-    mergedOutputPath: null,
+    mergedOutputPath: previousMerge?.mergedOutputPath ?? null,
+    mergedOutputSha256: previousMerge?.mergedOutputSha256 ?? null,
     items,
     updatedAt: new Date().toISOString(),
   };
@@ -264,6 +302,8 @@ export async function runOrResumeMultiEpisodeExport(input: {
 
     item.status = "running";
     item.errorMessage = null;
+    state.mergedOutputPath = null;
+    state.mergedOutputSha256 = null;
     state.updatedAt = new Date().toISOString();
     persistQueueState(input.projects, state);
 
@@ -314,9 +354,8 @@ export async function runOrResumeMultiEpisodeExport(input: {
     persistQueueState(input.projects, state);
   }
 
-  let mergedOutputPath: string | null = null;
   let mergeErrorMsg: string | null = null;
-  if (failedEpisodeIds.length === 0 && state.mergeAll && state.items.length >= 2) {
+  if (failedEpisodeIds.length === 0 && shouldMerge && !state.mergedOutputPath) {
     const ff = await probeFfmpegStatus();
     if (!ff.available || !ff.ffmpegPath || !ff.ffprobePath) {
       state.status = "partial_failed";
@@ -332,17 +371,9 @@ export async function runOrResumeMultiEpisodeExport(input: {
         message: "分集已导出，但合并成片时找不到 FFmpeg。",
       };
     }
-    // If nothing was re-rendered and the previous merged file is still intact for the same order, reuse it directly.
-    if (
-      rerenderedCount === 0 &&
-      prevOrderMatches &&
-      prevMergedPath &&
-      existsSync(prevMergedPath)
-    ) {
-      mergedOutputPath = prevMergedPath;
-    } else {
-    const listFile = path.join(input.outputDir, `.concat-${queueId}.txt`);
-    const stageMerged = path.join(input.outputDir, `.merged-${queueId}.mp4`);
+    const stageId = randomUUID();
+    const listFile = path.join(input.outputDir, `.concat-${stageId}.txt`);
+    const stageMerged = path.join(input.outputDir, `.merged-${stageId}.mp4`);
     const mergeStem = `合集成片_${queueId.slice(-6)}`;
     let finalMerged = path.join(input.outputDir, `${mergeStem}.mp4`);
     for (let seq = 2; existsSync(finalMerged) && seq <= 99; seq += 1) {
@@ -427,15 +458,19 @@ export async function runOrResumeMultiEpisodeExport(input: {
         await runMediaBinary(ff.ffmpegPath, concatArgs);
       }
 
-      const pub = await publishFileExclusively(stageMerged, finalMerged);
-      mergedOutputPath = pub.outputPath;
-      state.mergedOutputPath = mergedOutputPath;
+      let publishedSha: string | null = null;
+      const pub = await publishFileExclusively(stageMerged, finalMerged, {
+        beforeLink: async (tempPath) => {
+          publishedSha = await mergedOutputSha256(tempPath);
+        },
+      });
+      state.mergedOutputPath = pub.outputPath;
+      state.mergedOutputSha256 = publishedSha;
     } catch (err) {
       mergeErrorMsg = err instanceof Error ? err.message : String(err);
     } finally {
       try { rmSync(listFile, { force: true }); } catch { /* ignore */ }
       try { rmSync(stageMerged, { force: true }); } catch { /* ignore */ }
-    }
     }
   }
 
@@ -450,11 +485,11 @@ export async function runOrResumeMultiEpisodeExport(input: {
     rerenderedCount,
     skippedVerifiedCount,
     failedEpisodeIds,
-    mergedOutputPath,
+    mergedOutputPath: state.mergedOutputPath,
     message: mergeErrorMsg
       ? `分集已全部导出，但多集合片失败：${mergeErrorMsg}`
       : failedEpisodeIds.length === 0
-        ? `多集导出完成：本次新渲染 ${rerenderedCount} 集，复用已校验成片 ${skippedVerifiedCount} 集${mergedOutputPath ? "，并已按序合片" : ""}。`
+        ? `多集导出完成：本次新渲染 ${rerenderedCount} 集，复用已校验成片 ${skippedVerifiedCount} 集${state.mergedOutputPath ? "，并已按序合片" : ""}。`
         : `多集导出部分失败：新渲染 ${rerenderedCount} 集，复用已校验 ${skippedVerifiedCount} 集，失败 ${failedEpisodeIds.length} 集（修复后可直接续跑，不重渲已通过分集）。`,
   };
 }
