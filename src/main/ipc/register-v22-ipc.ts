@@ -216,6 +216,7 @@ export function registerV22WorkbenchIpc(deps: {
             shotId: entry.shot.id,
             kind: "image",
             sourceFilePath: cellFile,
+            preserveExistingSelection: true,
           });
           if (!assignedShotIds.includes(entry.shot.id)) assignedShotIds.push(entry.shot.id);
         }
@@ -230,7 +231,7 @@ export function registerV22WorkbenchIpc(deps: {
           workspace: deps.projects.openProject(input.projectId),
           message:
             input.mode === "multi_shot"
-              ? `已将 ${input.layout} 宫格按锁定镜头 ID 无损切分并分配给同场 ${assignedShotIds.length} 镜${missingNote}`
+              ? `已将 ${input.layout} 宫格切分为候选首帧，归入同场 ${assignedShotIds.length} 镜，未更改已采用素材${missingNote}`
               : `已将 ${input.layout} 宫格切分为 ${plan.assignments.length} 个候选首帧归入「${plan.assignments[0]!.shot.title}」`,
         };
       } catch (err) {
