@@ -18,20 +18,26 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
   const [brief, setBrief] = useState("");
   const [seconds, setSeconds] = useState(180);
   const [draft, setDraft] = useState("");
+  const [draftCurrent, setDraftCurrent] = useState(false);
   const [manualReply, setManualReply] = useState("");
   const [manual, setManual] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
 
+  function invalidateDraft() {
+    setDraftCurrent(false);
+    setMessage("");
+    setManual(false);
+    setManualReply("");
+  }
+
   function show() {
     setSnapshot(episode);
     setBrief(!episode.adaptationSourceText && isCreativeBriefOnly(episode.scriptText) ? episode.scriptText : "");
     setDraft("");
-    setManualReply("");
-    setManual(false);
+    invalidateDraft();
     setSeconds(screenplayTargetSeconds(episode.scriptText) ?? 180);
-    setMessage("");
     setOpen(true);
   }
 
@@ -87,27 +93,33 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
         <label className="text-[12px]">创意或改编要求
           <textarea aria-label="创意或改编要求" data-testid="screenplay-brief" value={brief} maxLength={8000} rows={3}
             className="mt-1 block w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-2"
-            disabled={busy} onChange={(event) => { setBrief(event.target.value); setDraft(""); }}
+            disabled={busy} onChange={(event) => { setBrief(event.target.value); invalidateDraft(); }}
             placeholder="谁在哪里遇到什么？希望故事停在哪里？" />
         </label>
         <label className="text-[12px] flex items-center gap-2">目标片长
           <input aria-label="目标片长，秒" type="number" min={15} max={900} value={seconds} disabled={busy}
-            onChange={(event) => { setSeconds(event.target.valueAsNumber || 0); setDraft(""); }}
+            onChange={(event) => { setSeconds(event.target.valueAsNumber || 0); invalidateDraft(); }}
             className="w-20 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-2 py-1" /> 秒
         </label>
         <div className="flex flex-wrap gap-2">
           <button type="button" className="btn-primary" disabled={!inputReady || busy} data-testid="generate-screenplay-draft"
             onClick={() => void withLock(async () => {
+              invalidateDraft();
               await ensureOriginal();
               const result = await getDesktopClient().proposeScreenplayDraft({
                 projectId, episodeId: episode.id, expectedScriptText: original, brief, targetSec: seconds, adaptEpisodeText: Boolean(source),
                 expectedAdaptationSourceText: savedSource,
               });
-              if (result.ok && result.scriptText) setDraft(result.scriptText);
+              await ensureOriginal();
+              if (result.ok && result.scriptText) {
+                setDraft(result.scriptText);
+                setDraftCurrent(true);
+              }
               setMessage(result.message);
             })}>{busy ? "处理中…" : "用已配置模型写草稿"}</button>
           <button type="button" className="btn-secondary" disabled={!inputReady || busy}
             onClick={() => void withLock(async () => {
+              invalidateDraft();
               await ensureOriginal();
               await navigator.clipboard.writeText(buildScreenplayWritingPrompt(brief, seconds, style, source));
               setManual(true);
@@ -117,23 +129,33 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
         </div>
         {manual && <label className="text-[12px]">粘贴网页剧本
           <textarea aria-label="粘贴网页剧本" rows={4} className="mt-1 block w-full border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-2"
-            value={manualReply} maxLength={33000} disabled={busy} onChange={(event) => setManualReply(event.target.value)} />
+            value={manualReply} maxLength={33000} disabled={busy} onChange={(event) => {
+              setManualReply(event.target.value);
+              setDraftCurrent(false);
+              setMessage("");
+            }} />
           <button type="button" className="btn-secondary mt-1" disabled={!inputReady || !manualReply.trim() || busy}
-            onClick={() => void withLock(async () => { setDraft(normalizeScreenplayDraft(manualReply, brief, seconds)); })}>预览网页草稿</button>
+            onClick={() => void withLock(async () => {
+              setDraftCurrent(false);
+              await ensureOriginal();
+              setDraft(normalizeScreenplayDraft(manualReply, brief, seconds));
+              setDraftCurrent(true);
+            })}>预览网页草稿</button>
         </label>}
-        {draft && <label className="text-[12px]">剧本草稿
+        {(draft || draftCurrent) && <label className="text-[12px]">
+          {draftCurrent ? "剧本草稿" : "上次草稿（仅供复制，请重新生成或预览后再采用）"}
           <textarea aria-label="剧本草稿" data-testid="screenplay-preview" rows={7} value={draft}
-            maxLength={33000} disabled={busy} onChange={(event) => setDraft(event.target.value)}
+            maxLength={33000} readOnly={!draftCurrent} disabled={busy} onChange={(event) => setDraft(event.target.value)}
             className="mt-1 block w-full border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-2" />
         </label>}
-        {draft && <p className="text-[12px] text-[var(--text-secondary)]">
+        {draftCurrent && draft && <p className="text-[12px] text-[var(--text-secondary)]">
           {requiredBeatCount ? `已标记 ${requiredBeatCount} 个必拍段，拆镜后会逐项核对。` : "这份草稿没有标记必拍段。拆镜前，请先确认关键因果和转场没有漏写。"}
         </p>}
         {message && <p role="status" className="text-[12px] text-[var(--text-secondary)]">{message}</p>}
       </div>
       <footer className="flex justify-end gap-2 px-5 py-3 border-t border-[var(--border-subtle)] shrink-0">
         <button type="button" className="btn-secondary" disabled={busy} onClick={() => setOpen(false)}>取消</button>
-        {draft && <button type="button" className="btn-primary" data-testid="apply-screenplay-draft" disabled={!inputReady || busy}
+        {draftCurrent && draft.trim() && <button type="button" className="btn-primary" data-testid="apply-screenplay-draft" disabled={!inputReady || busy}
           onClick={() => void withLock(async () => {
             await ensureOriginal();
             const text = normalizeScreenplayDraft(draft, brief, seconds);
