@@ -1,3 +1,4 @@
+import { sourceAfterEpisodeUpdate } from "../../shared/screenplay-writing";
 import type { AivoraDesktopApi } from "../../shared/ipc-contract";
 import { renumberShotTitleOrdinal } from "../../shared/shot-title-ordinal";
 import type {
@@ -147,6 +148,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     },
     updateEpisode: async (input) => {
       const ep = getWs(input.projectId).episodes.find((e) => e.id === input.episodeId)!;
+      ep.adaptationSourceText = sourceAfterEpisodeUpdate(ep, input);
       if (input.title !== undefined) ep.title = input.title;
       if (input.scriptText !== undefined) ep.scriptText = input.scriptText;
       ep.updatedAt = new Date().toISOString();

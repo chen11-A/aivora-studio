@@ -18,6 +18,7 @@ import {
   type UpdateProjectSettingsInput,
   type UpdateShotInput,
 } from "../../shared/types/domain";
+import { sourceAfterEpisodeUpdate } from "../../shared/screenplay-writing";
 import { DEMO_SCRIPT_EP1, populateDemoProject, writeCinematicFrameSvg } from "./demo-seed";
 import { ExclusiveAssetFileTracker } from "./exclusive-file-staging";
 import {
@@ -265,30 +266,26 @@ export class ProjectStore {
     return db.transaction(() => {
       const row = db.get<Record<string, unknown>>(`SELECT * FROM episodes WHERE id = ?`, input.episodeId);
       if (!row) throw new Error("分集不存在");
-      if (input.expectedScriptText !== undefined && String(row.script_text ?? "") !== input.expectedScriptText) {
-        throw new Error("分集正文已经变化，草稿没有写入。");
-      }
+      const source = sourceAfterEpisodeUpdate({
+        scriptText: String(row.script_text ?? ""),
+        adaptationSourceText: row.adaptation_source_text == null ? null : String(row.adaptation_source_text),
+      }, input);
       const nextTitle = input.title ?? String(row.title);
       const nextScript = input.scriptText ?? String(row.script_text ?? "");
       const nextAnchors = input.sourceAnchors ?? JSON.parse(String(row.source_anchors_json ?? "[]"));
       db.run(
-        `UPDATE episodes SET title = ?, script_text = ?, source_anchors_json = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE episodes SET title = ?, script_text = ?, adaptation_source_text = ?, source_anchors_json = ?, updated_at = ? WHERE id = ?`,
         nextTitle,
         nextScript,
+        source,
         JSON.stringify(nextAnchors),
         now,
         input.episodeId,
       );
       db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
-      return readEpisodeByIdFromDb(db, input.episodeId) ?? {
-        id: input.episodeId,
-        projectId: input.projectId,
-        orderIndex: Number(row.order_index),
-        title: nextTitle,
-        scriptText: nextScript,
-        sourceAnchors: nextAnchors,
-        updatedAt: now,
-      };
+      const updated = readEpisodeByIdFromDb(db, input.episodeId);
+      if (!updated) throw new Error("分集未保存，请重新打开作品。");
+      return updated;
     });
   }
 

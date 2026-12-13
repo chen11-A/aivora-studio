@@ -377,6 +377,17 @@ export const V2_MIGRATIONS: ReadonlyArray<{
       }
     },
   },
+  {
+    version: "v2.8.8_016_episode_adaptation_source",
+    description: "Keep the source used for an accepted adaptation separate from the editable screenplay",
+    apply: (db) => {
+      const columns = db.all<{ name: string }>("PRAGMA table_info(episodes)");
+      if (!columns.some((c) => c.name === "adaptation_source_text")) {
+        // Existing scripts may already be adaptations. Do not infer or backfill an original.
+        db.exec("ALTER TABLE episodes ADD COLUMN adaptation_source_text TEXT");
+      }
+    },
+  },
 ];
 
 export type MigrationRunReport = {

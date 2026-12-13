@@ -184,6 +184,7 @@ export const EpisodeSchema = z.object({
   orderIndex: z.number().int().min(0),
   title: z.string().min(1).max(120),
   scriptText: z.string(),
+  adaptationSourceText: z.string().nullable().optional(),
   appliedScriptDigest: z.string().nullable().optional(),
   sourceAnchors: z.array(SourceAnchorSchema).default([]),
   bgmCues: z.array(EpisodeBgmCueSchema).optional(),
@@ -383,6 +384,7 @@ export const UpdateEpisodeInputSchema = z.object({
   title: z.string().trim().min(1).max(120).optional(),
   scriptText: z.string().optional(),
   expectedScriptText: z.string().optional(),
+  adoptAdaptation: z.object({ expectedSourceText: z.string().nullable() }).optional(),
   sourceAnchors: z.array(SourceAnchorSchema).optional(),
 });
 export type UpdateEpisodeInput = z.infer<typeof UpdateEpisodeInputSchema>;

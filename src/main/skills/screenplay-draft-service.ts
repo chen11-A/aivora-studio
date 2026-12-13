@@ -13,10 +13,12 @@ export async function runScreenplayDraft(
   }
   const workspace = projects.openProject(input.projectId);
   const episode = workspace.episodes.find((e) => e.id === input.episodeId);
-  if (!episode || episode.scriptText !== input.expectedScriptText) {
+  if (!episode || episode.scriptText !== input.expectedScriptText ||
+      (input.expectedAdaptationSourceText !== undefined &&
+       (episode.adaptationSourceText ?? null) !== input.expectedAdaptationSourceText)) {
     return { ok: false, message: "分集正文已修改，请重新打开写剧本。" };
   }
-  const source = input.adaptEpisodeText === true ? screenplayAdaptationSource(episode.scriptText) : "";
+  const source = input.adaptEpisodeText === true ? screenplayAdaptationSource(episode) : "";
   if (!source && input.brief.trim().length < 4) {
     return { ok: false, message: "请粘贴本集小说原文，或填写至少 4 个字的创意。" };
   }
@@ -30,7 +32,9 @@ export async function runScreenplayDraft(
     });
     if (!result.ok) return { ok: false, message: result.message };
     const current = projects.openProject(input.projectId).episodes.find((e) => e.id === input.episodeId);
-    if (current?.scriptText !== input.expectedScriptText) return { ok: false, message: "生成期间分集正文已修改，请重新打开写剧本。" };
+    if (!current || current.scriptText !== episode.scriptText || current.adaptationSourceText !== episode.adaptationSourceText) {
+      return { ok: false, message: "生成期间分集正文或原文已修改，请重新打开写剧本。" };
+    }
     return { ok: true, scriptText: normalizeScreenplayDraft(result.rawText, input.brief, input.targetSec),
       message: "剧本草稿已生成，尚未写入项目。" };
   } catch (error) {

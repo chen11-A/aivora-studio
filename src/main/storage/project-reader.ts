@@ -281,6 +281,7 @@ function rowToEpisode(
     orderIndex: Number(r.order_index),
     title: String(r.title),
     scriptText,
+    adaptationSourceText: r.adaptation_source_text == null ? null : String(r.adaptation_source_text),
     appliedScriptDigest,
     sourceAnchors: JSON.parse(String(r.source_anchors_json ?? "[]")),
     bgmCues,

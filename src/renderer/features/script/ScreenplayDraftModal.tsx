@@ -12,7 +12,9 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
   episode: Episode; style: string; projectId: string; disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const [original, setOriginal] = useState("");
+  const [snapshot, setSnapshot] = useState(episode);
+  const original = snapshot.scriptText;
+  const savedSource = snapshot.adaptationSourceText ?? null;
   const [brief, setBrief] = useState("");
   const [seconds, setSeconds] = useState(180);
   const [draft, setDraft] = useState("");
@@ -23,8 +25,8 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
   const lock = useRef(false);
 
   function show() {
-    setOriginal(episode.scriptText);
-    setBrief(isCreativeBriefOnly(episode.scriptText) ? episode.scriptText : "");
+    setSnapshot(episode);
+    setBrief(!episode.adaptationSourceText && isCreativeBriefOnly(episode.scriptText) ? episode.scriptText : "");
     setDraft("");
     setManualReply("");
     setManual(false);
@@ -50,17 +52,19 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
     if (!(await flushPendingSaves())) throw new Error("请先保存当前正文。");
     const state = useStudioStore.getState();
     const active = state.activeEpisodeId ?? state.workspace?.episodes[0]?.id;
+    const current = state.workspace?.episodes.find((item) => item.id === episode.id);
     if (state.workspace?.project.id !== projectId || active !== episode.id ||
-        state.workspace.episodes.find((item) => item.id === episode.id)?.scriptText !== original) {
+        current?.scriptText !== original || (current.adaptationSourceText ?? null) !== savedSource) {
       throw new Error("分集或正文已变化，请重新打开写剧本，旧草稿未写入。");
     }
   }
 
-  const source = screenplayAdaptationSource(original);
+  const source = screenplayAdaptationSource(snapshot);
   const sourceTooLong = source.length > SCREENPLAY_SOURCE_MAX;
   const inputReady = !sourceTooLong && (source.length > 0 || brief.trim().length >= 4) &&
     Number.isInteger(seconds) && seconds >= 15 && seconds <= 900;
-  const label = screenplayAdaptationSource(episode.scriptText) ? "把本集正文改成剧本" : "从创意写剧本";
+  const label = episode.adaptationSourceText ? "按已保留原文重新改编" :
+    screenplayAdaptationSource(episode) ? "把本集正文改成剧本" : "从创意写剧本";
   const requiredBeatCount = collectStoryObligations(draft.split(/\r?\n/).map((line) => line.trim())).length;
 
   return <>
@@ -72,8 +76,13 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
         <p className="text-[12px] text-[var(--text-secondary)]">先看草稿，确认后才替换本集正文，不会改动已有镜头。</p>
       </header>
       <div className="panel-scroll px-5 py-3 flex flex-col gap-2.5 min-h-0">
-        {source && <p className="text-[12px] text-[var(--text-secondary)]">
-          {sourceTooLong ? "原文超过 24000 字，请先拆成几集。不会截断原文。" : `将使用本集已保存的正文（${source.length} 字）作为原文，无需重复粘贴。`}
+        {sourceTooLong ? <p role="alert" className="text-[12px] text-[var(--text-secondary)]">
+          原文超过 24000 字，请先拆成几集。不会截断原文。
+        </p> : savedSource ? <details className="text-[12px] text-[var(--text-secondary)]">
+          <summary className="cursor-pointer">使用首次保留的原文（{source.length} 字），不使用上一版剧本。点此查看原文</summary>
+          <p className="whitespace-pre-wrap break-words select-text">{savedSource}</p>
+        </details> : source && <p className="text-[12px] text-[var(--text-secondary)]">
+          将用本集正文（{source.length} 字）改编。采用草稿时，会单独保留这份原文。
         </p>}
         <label className="text-[12px]">创意或改编要求
           <textarea aria-label="创意或改编要求" data-testid="screenplay-brief" value={brief} maxLength={8000} rows={3}
@@ -92,6 +101,7 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
               await ensureOriginal();
               const result = await getDesktopClient().proposeScreenplayDraft({
                 projectId, episodeId: episode.id, expectedScriptText: original, brief, targetSec: seconds, adaptEpisodeText: Boolean(source),
+                expectedAdaptationSourceText: savedSource,
               });
               if (result.ok && result.scriptText) setDraft(result.scriptText);
               setMessage(result.message);
@@ -129,6 +139,7 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
             const text = normalizeScreenplayDraft(draft, brief, seconds);
             const updated = await getDesktopClient().updateEpisode({
               projectId, episodeId: episode.id, scriptText: text, expectedScriptText: original,
+              adoptAdaptation: source ? { expectedSourceText: savedSource } : undefined,
             });
             useStudioStore.setState((state) => {
               const workspace = state.workspace;

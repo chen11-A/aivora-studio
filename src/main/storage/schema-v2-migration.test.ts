@@ -148,6 +148,7 @@ describe("schema-v2-migration backup-first incremental migration", () => {
     // 2. Opening the project triggers backup-BEFORE-DDL -> backup preserves legacy pre-migration schema!
     const opened = store.openProject("prj_legacy");
     expect(opened.project.id).toBe("prj_legacy");
+    expect(opened.episodes[0]).toMatchObject({ scriptText: "原文台词", adaptationSourceText: null });
     const backups = listVerifiedBackups(legacyDir);
     expect(backups).toHaveLength(1);
     expect(backups[0]!.fileName).toContain("pre-v2-migrate");
