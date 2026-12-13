@@ -369,7 +369,7 @@ export function settleBudgetEntry(
 
 /**
  * F16 Crash-Restart Recovery Matrix (Cases A / B / C):
- * - Case A: Candidate take already persisted for this shot/kind/job -> `skip_already_done` (0 redo!)
+ * - Case A: The exact generating job was completed before its reservation was settled -> `skip_already_done` (0 redo!)
  * - Case B: Already dispatched to network (`dispatched_to_network = 1` or `unknown_hold`):
  *   - Has `remote_task_id` -> `get_only_query` (GET-only recovery, NEVER re-POST!)
  *   - No `remote_task_id` -> `blocked_pending_verification` (user must verify upstream billing)
@@ -391,17 +391,19 @@ export function classifyCrashRecoveryMatrix(
   for (const raw of rows) {
     const entry = rowToLedgerEntry(raw);
     if (isActiveReservation(projectId, entry.id)) continue;
-    // Check Case A: did a candidate take already land in DB after this ledger entry was created?
-    if (entry.shotId && (entry.kind === "image" || entry.kind === "video" || entry.kind === "speech")) {
-      const landedTake = db.get<{ id: string }>(
-        `SELECT id FROM takes
-         WHERE shot_id = ? AND kind = ? AND created_at >= ?
-         LIMIT 1`,
+    // A manual import or another attempt on this shot proves nothing about this request.
+    // Older databases may have committed the job immediately before a crash during settlement.
+    if (entry.jobId && entry.dispatchedToNetwork) {
+      const completed = db.get<{ id: string }>(
+        `SELECT id FROM jobs WHERE id = ? AND project_id = ? AND shot_id IS ?
+         AND kind = ? AND input_sha256 = ? AND status = 'succeeded'`,
+        entry.jobId,
+        projectId,
         entry.shotId,
         entry.kind,
-        entry.createdAt,
+        entry.inputSha256,
       );
-      if (landedTake) {
+      if (completed) {
         items.push({
           ledgerId: entry.id,
           jobId: entry.jobId,
@@ -410,7 +412,7 @@ export function classifyCrashRecoveryMatrix(
           action: "skip_already_done",
           remoteTaskId: entry.remoteTaskId,
           inputSha256: entry.inputSha256,
-          reason: `候选素材（${landedTake.id}）已落盘，恢复时跳过重做，零额外扣费。`,
+          reason: "本次任务已有完成记录，不会再次提交。",
         });
         continue;
       }

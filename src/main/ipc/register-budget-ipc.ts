@@ -53,10 +53,18 @@ export function registerBudgetIpcHandlers(deps: BudgetIpcDeps): void {
     IPC_CHANNELS.BUDGET_RESUME_PLANNED,
     async (input: ResumePlannedLedgerInput): Promise<ResumePlannedLedgerResult> => {
       deps.jobs.listJobs(input.projectId);
-      const item = deps.projects.withProjectDb(input.projectId, (db) => {
-        const matrix = classifyCrashRecoveryMatrix(db, input.projectId);
-        return matrix.find((entry) => entry.ledgerId === input.ledgerId) ?? null;
-      });
+      const item = deps.projects.withProjectDb(input.projectId, (db) =>
+        db.transaction(() => {
+          const entry = classifyCrashRecoveryMatrix(db, input.projectId)
+            .find((candidate) => candidate.ledgerId === input.ledgerId);
+          if (entry?.action === "skip_already_done") {
+            settleBudgetEntry(db, entry.ledgerId, "succeeded", {
+              note: "本次任务已完成，按预估暂记，实付金额以服务商账单为准。",
+            });
+          }
+          return entry;
+        }),
+      );
       if (!item) {
         return {
           ok: false,
@@ -65,21 +73,6 @@ export function registerBudgetIpcHandlers(deps: BudgetIpcDeps): void {
         };
       }
       if (item.action === "skip_already_done") {
-        deps.projects.withProjectDb(input.projectId, (db) => {
-          db.transaction(() => {
-            settleBudgetEntry(db, item.ledgerId, "succeeded", {
-              note: "候选素材已存在，跳过重做",
-            });
-            if (item.jobId) {
-              db.run(
-                `UPDATE jobs SET status = 'succeeded', error_message = NULL, progress = 100, updated_at = ?
-                 WHERE id = ? AND status IN ('running', 'unknown')`,
-                new Date().toISOString(),
-                item.jobId,
-              );
-            }
-          });
-        });
         return { ok: true, action: "skipped", message: item.reason };
       }
       if (item.action === "get_only_query" || item.action === "blocked_pending_verification") {

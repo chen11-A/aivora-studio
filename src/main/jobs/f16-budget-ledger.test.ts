@@ -168,10 +168,11 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
     const shC = projects.createShot({ projectId: ws.project.id, episodeId: epId, sceneId: scId });
 
     projects.withProjectDb(ws.project.id, (db) => {
-      // Case A: reserved & dispatched, candidate take landed in DB before crash -> skip_already_done (0 redo)
+      // Case A: reserved & dispatched, exact job succeeded before crash -> skip_already_done (0 redo)
       const eA = authorizeAndReserveBudget(db, {
         projectId: ws.project.id,
         shotId: shA.id,
+        jobId: "job_landed_a",
         kind: "image",
         quotedCents: 4,
         inputSha256: "sha_case_a",
@@ -180,12 +181,10 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
       });
       markBudgetEntryDispatched(db, eA.id);
       db.run(
-        `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, created_at)
-         VALUES ('tk_landed_a', ?, 'image', 9, 'assets/landed.png', 'sha_png', 'p', 'Img', 0, ?)`,
-        shA.id,
-        new Date(Date.now() + 1000).toISOString(),
+        `INSERT INTO jobs (id, project_id, shot_id, kind, status, idempotency_key, input_sha256, provider_snapshot, summary_text, progress, created_at, updated_at)
+         VALUES ('job_landed_a', ?, ?, 'image', 'succeeded', 'idem_case_a', 'sha_case_a', '{}', '候选已保存', 100, ?, ?)`,
+        ws.project.id, shA.id, eA.createdAt, eA.createdAt,
       );
-
       // Case B1: remote accepted with remoteTaskId -> get_only_query
       const eB1 = authorizeAndReserveBudget(db, {
         projectId: ws.project.id,

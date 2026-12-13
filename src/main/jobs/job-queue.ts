@@ -250,64 +250,49 @@ export class GenerationJobQueue {
       });
       remoteSucceeded = true;
 
-      if (outcome.target === "asset-portrait" && plan.assetId) {
-        recordAssetPortraitCandidateInDb(this.projects, {
-          projectId: plan.projectId,
-          assetId: plan.assetId,
-          media: outcome.media,
-        });
-        const done = updateJobRow(this.projects, plan.projectId, jobId, {
-          status: "succeeded",
-          progress: 100,
-        });
-        this.projects.withProjectDb(plan.projectId, (db) =>
-          settleBudgetEntry(db, ledgerEntry.id, "succeeded"),
-        );
-        return { ok: true, job: done, message: outcome.message };
-      }
-
-      if (outcome.target === "shot-end-frame") {
-        this.projects.updateShot({
-          projectId: plan.projectId,
-          shotId: plan.shotId,
-          endFrameMediaPath: outcome.media.mediaPath,
-          videoGenMode: "first_last",
-        });
-        const done = updateJobRow(this.projects, plan.projectId, jobId, {
-          status: "succeeded",
-          progress: 100,
-        });
-        this.projects.withProjectDb(plan.projectId, (db) =>
-          settleBudgetEntry(db, ledgerEntry.id, "succeeded"),
-        );
-        return { ok: true, job: done, message: outcome.message };
-      }
-
-      if (outcome.target === "shot-take") {
-        const durationSec =
-          outcome.kind === "video" || outcome.kind === "speech"
-            ? await probeFileDurationSec(path.join(ws.dirPath, outcome.media.mediaPath), outcome.kind)
-            : null;
-        recordSuccessfulTakeInDb(this.projects, {
-          projectId: plan.projectId,
-          shotId: plan.shotId,
-          kind: outcome.kind,
-          media: outcome.media,
-          promptSnapshot: outcome.promptSnapshotOverride ?? plan.lockedInput.finalPrompt,
-          providerInfo: `${snapshot.providerLabel} · ${snapshot.modelId}`,
-          durationSec,
-        });
-        const done = updateJobRow(this.projects, plan.projectId, jobId, {
-          status: "succeeded",
-          progress: 100,
-        });
-        this.projects.withProjectDb(plan.projectId, (db) =>
-          settleBudgetEntry(db, ledgerEntry.id, "succeeded"),
-        );
-        return { ok: true, job: done, message: outcome.message };
-      }
-
-      throw new Error("未知的生成结果类型");
+      // Keep asynchronous media work outside SQLite. A crash must not leave a candidate
+      // without the corresponding job completion and settlement (or vice versa).
+      const durationSec =
+        outcome.target === "shot-take" && (outcome.kind === "video" || outcome.kind === "speech")
+          ? await probeFileDurationSec(path.join(ws.dirPath, outcome.media.mediaPath), outcome.kind)
+          : null;
+      const finalPrompt = plan.lockedInput.finalPrompt;
+      const done = this.projects.withProjectDb(plan.projectId, (db) =>
+        db.transaction(() => {
+          if (outcome.target === "asset-portrait" && plan.assetId) {
+            recordAssetPortraitCandidateInDb(this.projects, {
+              projectId: plan.projectId,
+              assetId: plan.assetId,
+              media: outcome.media,
+            });
+          } else if (outcome.target === "shot-end-frame") {
+            this.projects.updateShot({
+              projectId: plan.projectId,
+              shotId: plan.shotId,
+              endFrameMediaPath: outcome.media.mediaPath,
+              videoGenMode: "first_last",
+            });
+          } else if (outcome.target === "shot-take") {
+            recordSuccessfulTakeInDb(this.projects, {
+              projectId: plan.projectId,
+              shotId: plan.shotId,
+              kind: outcome.kind,
+              media: outcome.media,
+              promptSnapshot: outcome.promptSnapshotOverride ?? finalPrompt,
+              providerInfo: `${snapshot.providerLabel} · ${snapshot.modelId}`,
+              durationSec,
+            });
+          } else {
+            throw new Error("未知的生成结果类型");
+          }
+          const completed = updateJobRow(this.projects, plan.projectId, jobId, {
+            status: "succeeded", progress: 100,
+          });
+          settleBudgetEntry(db, ledgerEntry.id, "succeeded");
+          return completed;
+        }),
+      );
+      return { ok: true, job: done, message: outcome.message };
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err);
       const errName = err instanceof Error ? err.name : "";
@@ -393,22 +378,34 @@ export class GenerationJobQueue {
         return { ok: false, job: keepRecoverable, message: keepRecoverable.errorMessage! };
       }
       const durationSec = await probeFileDurationSec(path.join(dir, media.mediaPath), "video");
-      recordSuccessfulTakeInDb(this.projects, {
-        projectId: input.projectId,
-        shotId: job.shotId,
-        kind: "video",
-        media,
-        promptSnapshot: job.summaryText,
-        providerInfo: `${snapshot.providerLabel} · 手动查单找回`,
-        durationSec,
-      });
-      const done = updateJobRow(this.projects, input.projectId, job.id, {
-        status: "succeeded",
-        remoteTaskId: taskId,
-        progress: 100,
-        errorMessage: null,
-      });
-      settleBudgetByJobIdInDb(this.projects, input.projectId, job.id, "succeeded", taskId);
+      const shotId = job.shotId;
+      const done = this.projects.withProjectDb(input.projectId, (db) =>
+        db.transaction(() => {
+          // Another window may already have finished this same lookup while we downloaded.
+          const current = getJobRow(this.projects, input.projectId, job.id);
+          if (current?.status === "succeeded") return current;
+          if (!current || current.status !== "unknown" && current.status !== "running") {
+            throw new Error("任务状态已变化，请刷新任务列表。");
+          }
+          recordSuccessfulTakeInDb(this.projects, {
+            projectId: input.projectId,
+            shotId,
+            kind: "video",
+            media,
+            promptSnapshot: job.summaryText,
+            providerInfo: `${snapshot.providerLabel} · 手动查单找回`,
+            durationSec,
+          });
+          const completed = updateJobRow(this.projects, input.projectId, job.id, {
+            status: "succeeded",
+            remoteTaskId: taskId,
+            progress: 100,
+            errorMessage: null,
+          });
+          settleBudgetByJobIdInDb(this.projects, input.projectId, job.id, "succeeded", taskId);
+          return completed;
+        }),
+      );
       return { ok: true, job: done, message: "查单成功！已找回视频并保存为候选版本，确认后可采用。" };
     }
     if (res.status === "failed") {

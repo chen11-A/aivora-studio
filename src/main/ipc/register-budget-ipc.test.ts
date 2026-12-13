@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import { IPC_CHANNELS } from "../../shared/ipc-contract";
 import type { ProjectBudgetOverview } from "../../shared/types/budget";
 import { OAuthManager } from "../auth/auth-manager";
 import { authorizeAndReserveBudget, markBudgetEntryDispatched } from "../jobs/budget-ledger";
+import { insertRunningJobRowInDb, settleBudgetByJobIdInDb } from "../jobs/job-persistence";
 import { GenerationJobQueue } from "../jobs/job-queue";
 import { generateProjectBgmWithBudget } from "../jobs/paid-bgm-service";
 import { runBudgetedTextModelCall } from "../jobs/paid-text-service";
@@ -97,4 +98,60 @@ it("打开任务抽屉不应把正在进行的改编和配乐标为中断；真�
   expect(jobs.hasActiveJobs()).toBe(false);
   expect(overview().summary.reservedCents).toBe(0);
   expect(overview().recoveryItems.map((item) => item.ledgerId)).toEqual([old]);
+});
+
+const onePixelPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rrsAAAAASUVORK5CYII=";
+
+it("同镜手动导图不得认领未完成的请求；找回结果也不把预估当作实付", async () => {
+  const { root, projectId, projects, shotId, jobs, overview } = setup();
+  const spec = { projectId, shotId, jobId: "job_original", kind: "image" as const, inputSha256: "original" };
+  const ledgerId = projects.withProjectDb(projectId, (db) => {
+    const entry = authorizeAndReserveBudget(db, {
+      ...spec, quotedCents: 8, providerLabel: "本地替身", modelId: "image",
+    });
+    insertRunningJobRowInDb(db, {
+      ...spec, idempotencyKey: "test", providerSnapshotJson: "{}", summaryText: "原请求",
+    });
+    markBudgetEntryDispatched(db, entry.id, "remote-123");
+    return entry.id;
+  });
+  const initial = overview();
+  expect(initial.recoveryItems[0]?.action).toBe("get_only_query");
+  const sourceFilePath = path.join(root, "另拍素材.png");
+  writeFileSync(sourceFilePath, Buffer.from(onePixelPng, "base64"));
+  projects.importShotTakeFromPath({ projectId, shotId, kind: "image", sourceFilePath });
+  expect(overview()).toEqual(initial);
+  const resume = await handlers.get(IPC_CHANNELS.BUDGET_RESUME_PLANNED)!({}, { projectId, ledgerId });
+  expect(resume).toMatchObject({ ok: false, action: "blocked_unknown" });
+  expect(jobs.listJobs(projectId)[0]?.status).toBe("unknown");
+  expect(overview().summary.unknownHoldCents).toBe(8);
+
+  settleBudgetByJobIdInDb(projects, projectId, spec.jobId, "succeeded", "remote-123");
+  expect(overview().summary).toMatchObject({ unknownHoldCents: 0, estimatedSettledCents: 8, settledCents: 0 });
+});
+
+it("任务完成写入失败时同一事务回滚候选和结算，保留已请求的待核对状态", async () => {
+  const { projectId, projects, shotId, globalConfig, oauth, overview } = setup();
+  const provider = globalConfig.saveProvider({
+    name: "本地替身", protocol: "openai-image", baseUrl: "https://api.openai.test/v1",
+    models: ["gpt-image-1"], apiKey: "test-only", enabled: true,
+  });
+  globalConfig.updateRouting({
+    script: null, image: { source: "provider", sourceId: provider.id, modelId: "gpt-image-1" },
+    video: null, tts: null,
+  });
+  projects.withProjectDb(projectId, (db) => {
+    db.exec(`CREATE TEMP TRIGGER reject_settlement BEFORE UPDATE OF status ON budget_ledger
+      WHEN NEW.status='settled_estimated' BEGIN SELECT RAISE(ABORT, '模拟结算失败'); END;`);
+  });
+  const before = projects.openProject(projectId).takes;
+  const fetcher = vi.fn(async () => Response.json({ data: [{ b64_json: onePixelPng }] }));
+  const queue = new GenerationJobQueue(projects, globalConfig, oauth, fetcher);
+  const plan = queue.preparePlan({ projectId, shotId, kind: "image" });
+  const result = await queue.confirmAndRun(plan);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(result.job.status).toBe("unknown");
+  expect(result.message).toContain("模拟结算失败");
+  expect(projects.openProject(projectId).takes).toEqual(before);
+  expect(overview().recoveryItems[0]?.action).toBe("blocked_pending_verification");
 });

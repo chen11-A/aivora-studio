@@ -1,3 +1,4 @@
+import { settleBudgetEntry } from "./budget-ledger";
 import { isActiveReservation } from "./in-flight-generation";
 import { randomUUID } from "node:crypto";
 import { isAmbientOnlyPreservedAudioTake } from "../../shared/media-selection";
@@ -422,29 +423,7 @@ export function settleBudgetByJobIdInDb(
       projectId,
       jobId,
     );
-    if (!row) return;
-    const now = new Date().toISOString();
-    if (outcome === "succeeded") {
-      db.run(
-        `UPDATE budget_ledger SET status = 'settled', settled_cents = reserved_cents, reserved_cents = 0, remote_task_id = COALESCE(?, remote_task_id), updated_at = ? WHERE id = ?`,
-        remoteTaskId ?? null,
-        now,
-        row.id,
-      );
-    } else if (outcome === "failed") {
-      db.run(
-        `UPDATE budget_ledger SET status = 'released', settled_cents = 0, reserved_cents = 0, remote_task_id = COALESCE(?, remote_task_id), updated_at = ? WHERE id = ?`,
-        remoteTaskId ?? null,
-        now,
-        row.id,
-      );
-    } else {
-      db.run(
-        `UPDATE budget_ledger SET status = 'unknown_hold', settled_cents = NULL, dispatched_to_network = 1, remote_task_id = COALESCE(?, remote_task_id), updated_at = ? WHERE id = ?`,
-        remoteTaskId ?? null,
-        now,
-        row.id,
-      );
-    }
+    // A status lookup doesn't supply an invoice. Never turn the reservation into actual spend.
+    if (row) settleBudgetEntry(db, row.id, outcome, { remoteTaskId: remoteTaskId ?? undefined });
   });
 }
