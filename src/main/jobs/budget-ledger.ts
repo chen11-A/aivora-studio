@@ -1,3 +1,4 @@
+import { isActiveReservation } from "./in-flight-generation";
 import { randomUUID } from "node:crypto";
 import type { SqliteDriver } from "../storage/sqlite-driver";
 import type { BudgetQuote, PaidActionKind } from "./budget-pricing";
@@ -389,6 +390,7 @@ export function classifyCrashRecoveryMatrix(
 
   for (const raw of rows) {
     const entry = rowToLedgerEntry(raw);
+    if (isActiveReservation(projectId, entry.id)) continue;
     // Check Case A: did a candidate take already land in DB after this ledger entry was created?
     if (entry.shotId && (entry.kind === "image" || entry.kind === "video" || entry.kind === "speech")) {
       const landedTake = db.get<{ id: string }>(

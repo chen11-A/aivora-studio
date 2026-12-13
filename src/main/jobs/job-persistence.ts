@@ -1,3 +1,4 @@
+import { isActiveReservation } from "./in-flight-generation";
 import { randomUUID } from "node:crypto";
 import { isAmbientOnlyPreservedAudioTake } from "../../shared/media-selection";
 import type { UpstreamAdoptedTakeSnapshot } from "../../shared/types/continuity";
@@ -145,7 +146,7 @@ export function reconcileOrphanRunningJobs(
         projectId,
       );
       for (const led of orphanDispatched) {
-        if (led.job_id && activeJobIds.has(led.job_id)) continue;
+        if (isActiveReservation(projectId, led.id)) continue;
         if (led.job_id) {
           const jobStillActive = db.get<{ status: string }>(`SELECT status FROM jobs WHERE id = ?`, led.job_id);
           if (jobStillActive?.status === "running") continue;

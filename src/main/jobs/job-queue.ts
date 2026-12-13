@@ -1,3 +1,4 @@
+import { activeGenerationCount, activeJobIdsForProject, trackPaidGeneration } from "./in-flight-generation";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { Job } from "../../shared/types/domain";
@@ -47,7 +48,6 @@ const MAX_PREPARED_PLAN_CACHE = 512;
  * 3. `recoverUnknownJob` performs strictly GET-only status lookup by `remoteTaskId` and settles the ledger cleanly.
  */
 export class GenerationJobQueue {
-  private readonly activeJobIds = new Set<string>();
   private readonly activeInputHashes = new Set<string>();
   private readonly preparedPlans = new Map<string, GenerationPlan>();
 
@@ -61,15 +61,15 @@ export class GenerationJobQueue {
   ) {}
 
   hasActiveJobs(): boolean {
-    return this.activeJobIds.size > 0;
+    return this.activeJobCount() > 0;
   }
 
   activeJobCount(): number {
-    return this.activeJobIds.size;
+    return activeGenerationCount();
   }
 
   listJobs(projectId: string): Job[] {
-    reconcileOrphanRunningJobs(this.projects, projectId, this.activeJobIds);
+    reconcileOrphanRunningJobs(this.projects, projectId, activeJobIdsForProject(projectId));
     return listJobRows(this.projects, projectId);
   }
 
@@ -221,7 +221,7 @@ export class GenerationJobQueue {
       }),
     );
 
-    this.activeJobIds.add(jobId);
+    const finish = trackPaidGeneration(plan.projectId, ledgerEntry.id, jobId);
     this.activeInputHashes.add(plan.inputSha256);
     let dispatched = false;
     let remoteSucceeded = false;
@@ -339,7 +339,7 @@ export class GenerationJobQueue {
       );
       return { ok: false, job: updated, message: msg };
     } finally {
-      this.activeJobIds.delete(jobId);
+      finish();
       this.activeInputHashes.delete(plan.inputSha256);
     }
   }

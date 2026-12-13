@@ -1,3 +1,4 @@
+import { trackPaidGeneration } from "./in-flight-generation";
 import { createHash } from "node:crypto";
 import type { OAuthManager } from "../auth/auth-manager";
 import { completeChatGptResponsesText } from "../auth/chatgpt-oauth";
@@ -178,6 +179,7 @@ export async function runBudgetedTextModelCall(
   }
 
   let settledOnServer = false;
+  const finish = trackPaidGeneration(input.projectId, ledgerId);
   try {
     deps.projects.withProjectDb(input.projectId, (db) => markBudgetEntryDispatched(db, ledgerId));
     let rawText = "";
@@ -254,5 +256,7 @@ export async function runBudgetedTextModelCall(
       );
     }
     throw err;
+  } finally {
+    finish();
   }
 }

@@ -264,8 +264,8 @@ function createMainWindow(): void {
             type: "warning",
             title: "有 AI 生成任务正在进行",
             message: `当前有 ${count} 个远端生成任务仍在等待结果。`,
-            detail: "现在退出不会触发重复扣费；下次打开软件后，可在右上角「任务」抽屉中凭任务号手动查单找回成片。",
-            buttons: ["留在后台等待", "直接退出（下次可查单找回）"],
+            detail: "现在退出可能收不到生成结果。下次打开后请先到「任务」核对，只有支持查单的任务才能找回。",
+            buttons: ["留在后台等待", "仍要退出"],
             defaultId: 0,
             cancelId: 0,
           });

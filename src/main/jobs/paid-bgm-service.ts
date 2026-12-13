@@ -1,3 +1,4 @@
+import { trackPaidGeneration } from "./in-flight-generation";
 import { createHash } from "node:crypto";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import { AmbiguousRemoteError } from "../providers/kling-adapter";
@@ -99,6 +100,7 @@ export async function generateProjectBgmWithBudget(
   }
 
   let remoteSucceeded = false;
+  const finish = trackPaidGeneration(input.projectId, ledgerId);
   const runner = deps.musicRunner ?? runGeminiMusicGeneration;
   try {
     deps.projects.withProjectDb(input.projectId, (db) =>
@@ -156,5 +158,7 @@ export async function generateProjectBgmWithBudget(
       ledgerId,
       message: msg,
     };
+  } finally {
+    finish();
   }
 }
