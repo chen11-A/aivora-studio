@@ -13,6 +13,7 @@ import { ExternalWorkflowModal } from "./ExternalWorkflowModal";
 import { GridKeyframeModal } from "./GridKeyframeModal";
 import { isPerformanceSheetDraftDirty } from "./performance-sheet-draft-state";
 import { PreGenQcBar } from "./PreGenQcBar";
+import { ScenePreviewButton } from "./ScenePreviewButton";
 import { ShotInspector } from "./ShotInspector";
 import { SkillTemplateModal } from "./SkillTemplateModal";
 import { StoryboardGridView } from "./StoryboardGridView";
@@ -44,6 +45,7 @@ export function StoryboardStage() {
   const importShotTake = useStudioStore((s) => s.importShotTake);
   const openBatchModal = useAiGenerationStore((s) => s.openBatchModal);
 
+  const speechPreviewRef = useRef<HTMLAudioElement | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
@@ -336,6 +338,9 @@ export function StoryboardStage() {
             ]}
           />
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {currentShot && (
+              <ScenePreviewButton workspace={workspace} shot={currentShot} pauseClip={() => { previewVideoRef.current?.pause(); speechPreviewRef.current?.pause(); }} />
+            )}
             <button
               type="button"
               data-testid="btn-open-grid-keyframe"
@@ -477,6 +482,7 @@ export function StoryboardStage() {
         rawSpeechTake={speechResolution?.rawSelectedTake ?? null}
         speechTakes={currentShot ? workspace.takes.filter((t) => t.shotId === currentShot.id && t.kind === "speech") : []}
         speechSrc={speechSrc}
+        speechPreviewRef={speechPreviewRef}
       />
 
       {activeEpisodeId && (

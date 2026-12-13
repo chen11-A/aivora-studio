@@ -1,26 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Frame, Monitor, Pause, Play, RotateCcw, Smartphone } from "lucide-react";
 import { resolveEffectiveEpisodeBgmCues, resolveTimelineBgmCueSpans } from "@shared/bgm-cues";
-import { evaluateEpisodeExportReadiness, isVideoMediaPath, resolveActivePreservedNativeAudio, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
-import { previewDipAudioGain } from "@shared/preview-timeline";
+import { evaluateEpisodeExportReadiness, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
 import { auditEpisodeSeamsContinuity, type SeamContinuityAudit } from "@shared/seam-continuity-audit";
-import { resolveEffectiveColorGrade } from "@shared/types/v24-cinematics";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
-import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
 import { EditorClipsBin, type EditorClipBinItem } from "./EditorClipsBin";
 import { EditorInspectorPanel, type EditorInspectorTab } from "./EditorInspectorPanel";
-import { EditorLivePreviewOverlay } from "./EditorLivePreviewOverlay";
-import { computeLiveCinematicPreview, EditorSafeZoneOverlay } from "./EditorSafeZoneOverlay";
 import { EditorTimeline } from "./EditorTimeline";
 import { SeamContinuationModal } from "./SeamContinuationModal";
 import { EditorSubtitlePreviewBar, ShotOverlayPreview } from "./ShotOverlayPreview";
-import { computeLiveTransitionState } from "./timeline-math";
 import { useBgmPreviewSync } from "./useBgmPreviewSync";
 import { useEditorActions } from "./useEditorActions";
 import { useSeamPreviewAudio } from "./useSeamPreviewAudio";
 import { useSoundscapePreviewAudio } from "./useSoundscapePreviewAudio";
-import { TimelinePreviewMedia, TimelinePreviewPreservedAudio, TimelinePreviewSpeech } from "./TimelinePreviewMedia";
+import { TimelinePreviewFrame } from "./TimelinePreviewFrame";
 import { useFinalizedPreviewTimeline } from "./useFinalizedPreviewTimeline";
 import { useTimelinePlayback } from "./useTimelinePlayback";
 
@@ -76,12 +70,6 @@ export function EditorStage() {
     playSeamWindowRef.current(cutTimeSec, seamIndex, 1.0);
   }, []);
   const problemSegments = useMemo(() => playback.segments.filter((segment) => segment.visualIssue), [playback.segments]);
-  const client = getDesktopClient();
-  const resolveSrc = (mediaPath: string | null | undefined) => {
-    if (!mediaPath || !workspace) return null;
-    return mediaPath.startsWith("data:") ? mediaPath : client.mediaUrl(workspace.project.id, mediaPath);
-  };
-
   const currentShot = playback.activeSegment?.shot ?? null;
   const currentTrim = useMemo(() => (currentShot ? resolveShotTrimWindow(currentShot) : null), [currentShot]);
   const currentTake = workspace && currentShot ? workspace.takes.find((t) => t.id === playback.activeSegment?.visualTakeId) ?? null : null;
@@ -89,8 +77,6 @@ export function EditorStage() {
     workspace && currentShot
       ? workspace.takes.find((t) => t.id === playback.activeSegment?.speechTakeId) ?? null
       : null;
-  const previewSrc = playback.activeSegment?.visualIssue ? null : resolveSrc(currentTake?.mediaPath);
-  const previewIsVideo = isVideoMediaPath(currentTake?.mediaPath);
   const bgmAsset = workspace?.project.bgmAssetId
     ? (workspace.assets.find((a) => a.id === workspace.project.bgmAssetId) ?? null)
     : null;
@@ -100,7 +86,6 @@ export function EditorStage() {
   );
   const activeEpisode = workspace?.episodes.find((e) => e.id === effectiveEpId);
   const episodeColorGrade = activeEpisode?.colorGradePreset ?? "none";
-  const effectiveShotGrade = resolveEffectiveColorGrade(episodeColorGrade, currentShot?.colorGradePreset);
   const effectiveBgmCues = useMemo(
     () => (workspace && effectiveEpId ? resolveEffectiveEpisodeBgmCues(workspace, effectiveEpId, epShots.length) : []),
     [workspace, effectiveEpId, epShots.length],
@@ -122,40 +107,6 @@ export function EditorStage() {
   const { lastActionSfx } = useSoundscapePreviewAudio({
     segments: playback.segments, playheadSec: playback.playheadSec, playing: playback.playing,
   });
-  const liveTransition = useMemo(
-    () => computeLiveTransitionState(playback.segments, playback.playheadSec),
-    [playback.segments, playback.playheadSec],
-  );
-  const liveCinematic = useMemo(
-    () =>
-      computeLiveCinematicPreview({
-        colorGrade: effectiveShotGrade,
-        reframe: currentShot?.reframe,
-        impactFx: currentShot?.impactFx,
-        offsetInShotSec: playback.offsetInShotSec,
-        inFreezeTail: playback.inFreezeTail,
-      }),
-    [effectiveShotGrade, currentShot?.reframe, currentShot?.impactFx, playback.offsetInShotSec, playback.inFreezeTail],
-  );
-  const incomingSegment = liveTransition.type === "dissolve"
-    ? playback.segments.find((seg) => seg.shot.id === liveTransition.incomingShotId) ?? null : null;
-  const incomingTake = workspace?.takes.find((t) => t.id === incomingSegment?.visualTakeId);
-  const incomingSrc = incomingSegment?.visualIssue ? null : resolveSrc(incomingTake?.mediaPath);
-  const blend = liveTransition.type === "dissolve" ? liveTransition.blendOpacity : 0;
-  const dipGainFor = (index: number) => previewDipAudioGain(playback.segments, index, playback.playheadSec);
-  const speechSegments = playback.segments.filter((seg) =>
-    playback.playheadSec >= seg.startSec && playback.playheadSec < seg.endSec && seg.speechTakeId,
-  );
-  const preservedAudioSegments = playback.segments
-    .map((seg) => ({
-      seg,
-      pna: resolveActivePreservedNativeAudio(seg.shot, Boolean(seg.speechTakeId)),
-    }))
-    .filter(
-      (item): item is { seg: (typeof playback.segments)[number]; pna: NonNullable<ReturnType<typeof resolveActivePreservedNativeAudio>> } =>
-        Boolean(item.pna) && playback.playheadSec >= item.seg.startSec && playback.playheadSec < item.seg.endSec,
-    );
-
   const handleBumpTrimPulse = useCallback(() => setTrimPulseSeq((n) => n + 1), []);
   const handleClearFocusedSeam = useCallback(() => setFocusedSeamIndex(null), []);
   const handleOpenSeamContinuation = useCallback((a: SeamContinuityAudit) => {
@@ -271,43 +222,19 @@ export function EditorStage() {
                 isPortrait ? "h-full max-h-[340px] aspect-[9/16]" : "w-full max-w-[600px] aspect-video"
               }`}
             >
-              {previewSrc && playback.activeSegment ? (
-                <TimelinePreviewMedia key={currentTake?.id} src={previewSrc} isVideo={previewIsVideo}
-                  segment={playback.activeSegment} timeSec={playback.playheadSec} playing={playback.playing}
-                  volume={(currentShot?.nativeAudioEnabled === false ? 0 : (currentSpeech ? Math.pow(10, -10 / 20) : 1)) * (1 - blend) * dipGainFor(playback.activeSegment.index)}
-                  style={liveCinematic.mediaStyle} alt={currentShot?.title} />
-              ) : (
-                <div className="text-[12px] text-[var(--text-muted)]">
-                  {playback.activeSegment?.visualIssue ? `${currentShot?.title}：${playback.activeSegment.visualIssue.message}` : previewPlan.error ?? (previewPlan.timeline ? "当前镜头暂无画面" : "正在同步成片时间轴…")}
-                  {previewPlan.error && <button type="button" className="ml-2 underline" onClick={previewPlan.retry}>重试预览</button>}
-                </div>
-              )}
-              {incomingSrc && incomingSegment && (
-                <div data-testid="live-transition-dissolve" className="pointer-events-none absolute inset-0 z-10" style={{ opacity: blend }}>
-                  <TimelinePreviewMedia key={incomingTake?.id} src={incomingSrc} isVideo={isVideoMediaPath(incomingTake?.mediaPath)}
-                    segment={incomingSegment} timeSec={playback.playheadSec} playing={playback.playing}
-                    volume={(incomingSegment.shot.nativeAudioEnabled === false ? 0 : (incomingSegment.speechTakeId ? Math.pow(10, -10 / 20) : 1)) * blend * dipGainFor(incomingSegment.index)} />
-                </div>
-              )}
-              <EditorLivePreviewOverlay transition={liveTransition} lastTriggeredSfx={lastTriggeredSfx} />
-              <EditorSafeZoneOverlay visible={safeZoneVisible} aspectRatio={workspace.project.aspectRatio} flashOpacity={liveCinematic.flashOpacity} inFreezeTail={playback.inFreezeTail} />
+              <TimelinePreviewFrame workspace={workspace} playback={playback} safeZoneVisible={safeZoneVisible} lastTriggeredSfx={lastTriggeredSfx}
+                fallback={(
+                  <div className="text-[12px] text-[var(--text-muted)]">
+                    {playback.activeSegment?.visualIssue ? `${currentShot?.title}：${playback.activeSegment.visualIssue.message}` : previewPlan.error ?? (previewPlan.timeline ? "当前镜头暂无画面" : "正在同步成片时间轴…")}
+                    {previewPlan.error && <button type="button" className="ml-2 underline" onClick={previewPlan.retry}>重试预览</button>}
+                  </div>
+                )}
+              />
               <ShotOverlayPreview card={currentShot?.overlayCard} offsetInShotSec={playback.offsetInShotSec} lastActionSfx={lastActionSfx} />
               <EditorSubtitlePreviewBar text="" episodeCues={previewPlan.timeline?.cues} playheadSec={playback.playheadSec} style={workspace.project.subtitleStyle} aspectRatio={workspace.project.aspectRatio} offsetInShotSec={playback.offsetInShotSec} shotDurationSec={playback.activeSegment?.durationSec ?? 0} />
             </div>
           </div>
 
-          {speechSegments.map((seg) => {
-            const take = workspace.takes.find((t) => t.id === seg.speechTakeId);
-            const src = resolveSrc(take?.mediaPath);
-            const volume = (seg === incomingSegment ? blend : 1 - blend) * dipGainFor(seg.index);
-            return src ? <TimelinePreviewSpeech key={seg.shot.id} src={src} segment={seg} timeSec={playback.playheadSec} playing={playback.playing} volume={volume} /> : null;
-          })}
-          {preservedAudioSegments.map(({ seg, pna }) => {
-            const src = resolveSrc(pna.mediaPath);
-            const db = (seg.speechTakeId ? -10 : 0) + (pna.gainDb ?? 0);
-            const volume = Math.pow(10, db / 20) * (seg === incomingSegment ? blend : 1 - blend) * dipGainFor(seg.index);
-            return src ? <TimelinePreviewPreservedAudio key={`pna_${seg.shot.id}`} src={src} preserved={pna} segment={seg} timeSec={playback.playheadSec} playing={playback.playing} volume={volume} /> : null;
-          })}
           {activeBgmSrc && <audio ref={bgmRef} src={activeBgmSrc} loop />}
 
           <div className="h-10 px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-center gap-3 shrink-0">

@@ -26,6 +26,7 @@ export function ShotInspector(props: {
   rawSpeechTake?: Take | null;
   speechTakes?: Take[];
   speechSrc: string | null;
+  speechPreviewRef?: React.RefObject<HTMLAudioElement | null>;
 }) {
   const {
     currentShot,
@@ -48,7 +49,8 @@ export function ShotInspector(props: {
 
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [speechPlaying, setSpeechPlaying] = useState(false);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const fallbackAudioRef = useRef<HTMLAudioElement | null>(null);
+  const audioRef = props.speechPreviewRef ?? fallbackAudioRef;
 
   useEffect(() => {
     setSpeechPlaying(false);
@@ -361,6 +363,7 @@ export function ShotInspector(props: {
                   ref={audioRef}
                   key={speechTake?.id}
                   src={speechSrc}
+                  onPause={() => setSpeechPlaying(false)}
                   onEnded={() => setSpeechPlaying(false)}
                 />
               )}
