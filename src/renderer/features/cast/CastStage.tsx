@@ -10,7 +10,7 @@ import { useStudioStore } from "../../store/useStudioStore";
 import { CastTurnaroundBar } from "./CastTurnaroundBar";
 import { SceneLightingNotesBox } from "./SceneLightingNotesBox";
 import { SharedLibraryModal } from "./SharedLibraryModal";
-import { previewCharacterVoice } from "./voice-preview";
+import { CharacterVoicePreview } from "./voice-preview";
 
 const FILTERS: Array<{ id: "all" | AssetKind; label: string }> = [
   { id: "all", label: "全部" },
@@ -26,7 +26,6 @@ export function CastStage() {
   const toggleAssetLock = useStudioStore((s) => s.toggleAssetLock);
   const importAssetImage = useStudioStore((s) => s.importAssetImage);
   const selectAssetCandidate = useStudioStore((s) => s.selectAssetCandidate);
-  const showToast = useStudioStore((s) => s.showToast);
   const openAssetPortraitConfirm = useAiGenerationStore((s) => s.openAssetPortraitConfirm);
 
   const [filter, setFilter] = useState<"all" | AssetKind>("all");
@@ -410,22 +409,13 @@ export function CastStage() {
                   <select
                     value={selected.voiceId ?? ""}
                     onChange={(e) => editAsset({ assetId: selected.id, voiceId: e.target.value || null })}
-                    className="input-field h-9 flex-1 py-1 px-2.5 text-[12px]"
+                    className="input-field h-9 min-w-0 flex-1 py-1 px-2.5 text-[12px]"
                   >
                     {VOICE_PRESETS.map((v) => (
                       <option key={v.id} value={v.id}>{v.label}</option>
                     ))}
                   </select>
-                  <button
-                    type="button"
-                    data-testid="btn-preview-voice"
-                    onClick={() => showToast(previewCharacterVoice(selected.voiceId, selected.name), 2200)}
-                    className="btn-secondary h-9 px-2.5 text-[11px] shrink-0"
-                    title="试听当前角色默认配音声线参考音域"
-                  >
-                    <Volume2 className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
-                    <span>试听</span>
-                  </button>
+                  <CharacterVoicePreview workspace={workspace} actor={selected} />
                 </div>
               </div>
             )}
