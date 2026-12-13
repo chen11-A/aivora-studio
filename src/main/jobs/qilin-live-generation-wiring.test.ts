@@ -201,7 +201,9 @@ describe("Audit #3 live wiring: Stage Coordinator gate, Continuity Supervisor pr
     // 5. Inspect Shot 3 (off-screen father voice) video plan -> MUST pass & explicitly mark off-screen no-lipsync & 0 father ref leak!
     const livePlanShot3 = queue.preparePlan({ projectId, shotId: sh3.id, kind: "video" });
     expect(livePlanShot3.canRun).toBe(true);
-    expect(livePlanShot3.promptPreview).toContain("不触发口型同步");
+    expect(livePlanShot3.promptPreview).toContain("在场人物全程闭口");
+    expect(livePlanShot3.promptPreview).toContain("画外对白交给后期配音");
+    expect(livePlanShot3.promptPreview).not.toMatch(/陆父.{0,5}开口/);
     expect(livePlanShot3.injectedRefs.some((r) => r.name === "陆父")).toBe(false);
 
     projects.closeAll();
