@@ -51,7 +51,7 @@ afterEach(() => {
 });
 
 describe("v1.8.0 Adversarial Audit P0/P1/P2 Regressions", () => {
-  it("P0-1: silent subtitle-only shots NEVER bypass TTS speaker guards in batch or single-shot plans", () => {
+  it("P0-1: an onscreen caption without dialogue is never treated as speech", () => {
     const { projects, globalConfig } = createEnv();
     const demo = projects.openDemoProject();
     const epId = demo.episodes[0]!.id;
@@ -80,14 +80,14 @@ describe("v1.8.0 Adversarial Audit P0/P1/P2 Regressions", () => {
     const queue = new GenerationJobQueue(projects, globalConfig, oauth);
     const batch = new BatchJobScheduler(projects, queue);
 
-    // Single-shot TTS on silent subtitle-only shot with no speaker MUST be blocked
+    // A caption never becomes dialogue, even through the single-shot entry point.
     const singleSilent = queue.preparePlan({
       projectId: demo.project.id,
       shotId: silentShot.id,
       kind: "speech",
     });
     expect(singleSilent.canRun).toBe(false);
-    expect(singleSilent.blockingReason).toContain("说话人");
+    expect(singleSilent.blockingReason).toContain("没有台词");
 
     // Batch TTS MUST skip silent Shot 1 and only queue the 2 dialogue shots (林晚 + 陈伯)
     const batchPlan = batch.prepareBatchPlan({
