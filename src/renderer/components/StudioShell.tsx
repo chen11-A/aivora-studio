@@ -49,6 +49,7 @@ export function StudioShell({ children }: { children: ReactNode }) {
   const workspace = useStudioStore((s) => s.workspace);
   const activeStage = useStudioStore((s) => s.activeStage);
   const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
+  const appVersion = useStudioStore((s) => s.appVersion);
   const saveState = useStudioStore((s) => s.saveState);
   const saveError = useStudioStore((s) => s.saveError);
   const retryFailedSaves = useStudioStore((s) => s.retryFailedSaves);
@@ -468,7 +469,7 @@ export function StudioShell({ children }: { children: ReactNode }) {
             </span>
             <span>{themeLabel}</span>
           </button>
-          <span className="tabular-nums">v2.8.5</span>
+          {appVersion && <span className="tabular-nums">v{appVersion}</span>}
         </div>
       </footer>
       <McpControlModal

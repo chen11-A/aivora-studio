@@ -8,6 +8,18 @@ afterEach(() => {
 });
 
 describe("useStudioStore guarded IPC actions", () => {
+  it("uses the installed app version returned by the desktop bridge", async () => {
+    const client = getDesktopClient();
+    const previewInfo = await client.getAppInfo();
+    expect(previewInfo.version).toBe("");
+    vi.spyOn(client, "getAppInfo").mockResolvedValueOnce({ ...previewInfo, version: "2.8.7" });
+
+    await useStudioStore.getState().bootstrap();
+    expect(useStudioStore.getState().appVersion).toBe("2.8.7");
+    await useStudioStore.getState().bootstrap();
+    expect(useStudioStore.getState().appVersion).toBe("");
+  });
+
   it("catches rejected importShotTake and deleteShot IPC calls and surfaces clean Chinese error toasts without unhandled rejections", async () => {
     const client = getDesktopClient();
     const demo = await client.openDemoProject();

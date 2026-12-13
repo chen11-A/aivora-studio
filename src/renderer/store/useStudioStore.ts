@@ -43,6 +43,7 @@ interface StudioStore {
   saveError: string | null;
   toast: string | null;
   sqliteEngine: string;
+  appVersion: string;
 
   bootstrap: () => Promise<void>;
   refreshProjects: () => Promise<void>;
@@ -157,6 +158,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     saveError: null,
     toast: null,
     sqliteEngine: "node:sqlite",
+    appVersion: "",
 
     async bootstrap() {
       const [projects, modelCenter, info, ffmpegStatus] = await Promise.all([
@@ -165,7 +167,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         client.getAppInfo(),
         client.checkFfmpegStatus(),
       ]);
-      set({ projects, modelCenter, sqliteEngine: info.sqliteEngine, ffmpegStatus });
+      set({ projects, modelCenter, sqliteEngine: info.sqliteEngine, appVersion: info.version, ffmpegStatus });
     },
 
     async refreshProjects() {
