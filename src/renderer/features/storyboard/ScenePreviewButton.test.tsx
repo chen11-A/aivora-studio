@@ -92,6 +92,21 @@ describe("本场预演", () => {
     expect(useStudioStore.getState().activeShotId).toBe("angle-b");
   });
 
+  it("时间字幕单独显示，不会沿用镜头里残留的说话人", async () => {
+    const data = await fixture();
+    const shot = data.workspace.shots.find((s) => s.id === data.a.id)!;
+    Object.assign(shot, { dialogue: "", subtitle: "十年后", speaker: "三鬼爷", selectedSpeechTakeId: null });
+    const result = buildBrowserPreviewTimeline(
+      new Map([[data.workspace.project.id, data.workspace]]), data.workspace.project.id, shot.episodeId,
+    );
+    vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue(result);
+    await openScene(data);
+    expect(modal().textContent).toContain("（无台词）");
+    expect(modal().textContent).toContain("字幕：十年后");
+    expect(modal().textContent).not.toContain("三鬼爷：十年后");
+    expect(modal().querySelector("audio")).toBeNull();
+  });
+
   it("改词后不播放过期配音，读取失败时可以原地重试", async () => {
     const data = await fixture();
     const ws = data.workspace;

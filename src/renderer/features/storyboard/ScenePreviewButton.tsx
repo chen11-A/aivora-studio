@@ -48,7 +48,8 @@ function ScenePlayer({ workspace, timeline }: { workspace: ProjectWorkspace; tim
   const label = useMemo(() => seg ? previewLabel(workspace, seg) : "", [workspace, seg]);
   if (!seg) return <p>本场暂无可预演的镜头。</p>;
   const { shot } = seg;
-  const dialogue = shot.dialogue.trim() || shot.subtitle.trim();
+  const dialogue = shot.dialogue.trim();
+  const subtitle = shot.subtitle.trim();
   return (
     <>
       <div className="flex items-center justify-between gap-3 text-xs text-[var(--text-secondary)]">
@@ -65,8 +66,13 @@ function ScenePlayer({ workspace, timeline }: { workspace: ProjectWorkspace; tim
             </div>} />
         </div>
       </div>
-      <div className="text-center text-sm min-h-10 line-clamp-2 break-words" title={dialogue}>
-        {dialogue ? (shot.speaker.trim() ? shot.speaker + "：" : "") + dialogue : "（无台词）"}
+      <div className="text-center text-sm min-h-10 break-words">
+        <div className="line-clamp-2" title={dialogue}>
+          {dialogue ? (shot.speaker.trim() ? shot.speaker + "：" : "") + dialogue : "（无台词）"}
+        </div>
+        {!dialogue && subtitle && (
+          <div className="line-clamp-1 text-xs text-[var(--text-secondary)]" title={subtitle}>字幕：{subtitle}</div>
+        )}
       </div>
       <div className="flex items-center gap-3">
         <button type="button" data-testid="scene-preview-play" onClick={player.togglePlay}
