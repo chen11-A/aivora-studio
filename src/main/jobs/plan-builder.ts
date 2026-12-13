@@ -237,7 +237,7 @@ export function buildGenerationPlan(params: {
   }
 
   if (shot && input.kind === "speech") {
-    const speechText = shot.dialogue.trim() || shot.subtitle.trim();
+    const speechText = shot.dialogue.trim();
     if (!speechText) {
       blockingReason = "当前镜头没有台词文本，请先填写台词。";
     } else if (shot.speakerStatus === "unconfirmed") {
@@ -312,7 +312,7 @@ export function buildGenerationPlan(params: {
       : "";
   const promptPreview =
     shot && input.kind === "speech"
-      ? shot.dialogue.trim() || shot.subtitle.trim()
+      ? shot.dialogue.trim()
       : shot && isEndFrameImage
         ? `${buildShotEndFramePrompt(ws, shot)}${compiledContinuity.block}`
         : `${prepared.finalPrompt}${compiledContinuity.block}${performanceBlock}${preprod.continuityPromptSuffix}${videoDirectionSuffix}`;

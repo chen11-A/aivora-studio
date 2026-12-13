@@ -9,6 +9,7 @@ import type { AspectRatio } from "../../shared/types/domain";
 import type { ProviderTestResult } from "../../shared/types/jobs";
 import { saveContentAddressedBytes } from "../storage/cas-file";
 import { fetchGeminiApi, fetchGeminiMediaBytes } from "./gemini-http";
+import { mapGeminiVoice } from "./speech-voices";
 import { checkModelPolicy } from "./model-registry";
 export {
   fetchGeminiApi,
@@ -182,17 +183,6 @@ async function resolveBlockBytes(
     return fetchGeminiMediaBytes({ uri: block.uri, baseUrl, apiKey }, fetcher);
   }
   throw new Error("Gemini 响应中缺少媒体数据（data/uri）");
-}
-
-function mapGeminiVoice(rawVoice: string): string {
-  const v = rawVoice.trim();
-  if (!v) return "Kore";
-  if (/^[A-Z][a-z]+$|^voice_[a-zA-Z0-9_-]+$/.test(v)) return v;
-  const lower = v.toLowerCase();
-  if (lower.includes("male") || lower.includes("elder") || lower.includes("onyx")) return "Charon";
-  if (lower.includes("young") || lower.includes("puck") || lower.includes("echo")) return "Puck";
-  if (lower.includes("soft") || lower.includes("zephyr")) return "Zephyr";
-  return "Kore";
 }
 
 export async function testGeminiOfficialConnection(

@@ -89,7 +89,7 @@ export function detectGenerationPlanDrift(
   }
 
   if (plan.kind === "speech") {
-    const curText = shot.dialogue.trim() || shot.subtitle.trim();
+    const curText = shot.dialogue.trim();
     const curVoice = resolveShotSpeechVoiceId(shot, ws.assets);
     if (curText !== locked.finalPrompt) reasons.push("台词");
     if (curVoice !== locked.speechVoice) reasons.push("音色");

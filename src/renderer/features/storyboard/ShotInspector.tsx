@@ -337,13 +337,15 @@ export function ShotInspector(props: {
                   )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => void openGenerationConfirm(currentShot.id, "speech")}
-                    className="aivora-pressable text-[11px] text-[var(--accent-success-text)] hover:underline cursor-pointer"
-                  >
-                    AI 配音
-                  </button>
+                  {currentShot.dialogue.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => void openGenerationConfirm(currentShot.id, "speech")}
+                      className="aivora-pressable text-[11px] text-[var(--accent-success-text)] hover:underline cursor-pointer"
+                    >
+                      AI 配音
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => void importShotTake(currentShot.id, "speech")}

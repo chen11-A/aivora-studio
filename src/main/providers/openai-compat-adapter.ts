@@ -8,6 +8,7 @@ import {
   fetchGeminiOfficialModels,
   testGeminiOfficialConnection,
 } from "./gemini-official-adapter";
+import { mapOpenAiVoice } from "./speech-voices";
 import { signKlingJwt } from "./kling-adapter";
 import { checkModelPolicy, detectRasterImageMime } from "./model-registry";
 import { normalizeSeedanceBaseUrl, testSeedanceConnectivity } from "./seedance-adapter";
@@ -403,7 +404,7 @@ export async function runOpenAiSpeechSynthesis(
       body: JSON.stringify({
         model: input.modelId,
         input: input.text,
-        voice: input.voice || "alloy",
+        voice: mapOpenAiVoice(input.baseUrl, input.voice),
         response_format: "mp3",
       }),
       signal: AbortSignal.timeout(60_000),

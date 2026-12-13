@@ -3,7 +3,7 @@ import * as React from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildSpeechSnapshot, resolveEffectiveSpeechTake } from "@shared/media-selection";
+import { buildPreservedOriginalAudioSnapshot, buildSpeechSnapshot, resolveEffectiveSpeechTake } from "@shared/media-selection";
 import type { Shot, Take } from "@shared/types/domain";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { ShotInspector } from "./ShotInspector";
@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 describe("ShotInspector stale speech badge regression", () => {
-  it("renders speech-stale-badge ('台词已改·待重配') without active <audio> when dialogue drifts from recorded take", async () => {
+  it("offers re-dubbing for stale dialogue, but only playback when only ambient audio remains", async () => {
     const ws = await getDesktopClient().openDemoProject();
     const charAsset = ws.assets.find((a) => a.kind === "character")!;
     const baseShot = ws.shots[0]!;
@@ -79,5 +79,27 @@ describe("ShotInspector stale speech badge regression", () => {
     expect(staleBadge?.textContent).toBe("台词已改·待重配");
     expect(host.querySelector('[data-testid="btn-play-speech"]')).toBeNull();
     expect(host.textContent).not.toContain("尚未配音");
+    expect(host.textContent).toContain("AI 配音");
+
+    const ambientShot = { ...shot, dialogue: "", subtitle: "十年后" };
+    const ambientTake = { ...oldSpeechTake, promptSnapshot: buildPreservedOriginalAudioSnapshot("") };
+    const ambient = resolveEffectiveSpeechTake(ambientShot, [ambientTake], ws.assets);
+    expect(ambient.take).toBe(ambientTake);
+    act(() => {
+      root.render(
+        React.createElement(ShotInspector, {
+          currentShot: ambientShot,
+          shotIndex: 0,
+          epScene: scene,
+          epShotsCount: ws.shots.length,
+          castAssets: ws.assets,
+          speechTake: ambient.take,
+          rawSpeechTake: ambient.rawSelectedTake,
+          speechSrc: "data:audio/wav;base64,UklGRg==",
+        }),
+      );
+    });
+    expect(host.querySelector('[data-testid="btn-play-speech"]')).toBeTruthy();
+    expect(host.textContent).not.toContain("AI 配音");
   });
 });
