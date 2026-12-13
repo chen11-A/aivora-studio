@@ -2,8 +2,51 @@ import type { ProjectWorkspace } from "../../shared/types/domain";
 import {
   deleteDirectorUndoSnapshot,
   loadDirectorUndoSnapshot,
+  type PersistedDirectorUndoSnapshot,
 } from "../storage/project-maintenance";
+import type { SqliteDriver, SqlParam } from "../storage/sqlite-driver";
 import type { ProjectStore } from "../storage/project-store";
+
+// Restore, don't replay an edit: updateShotInDb would retime audio/cues and
+// revalidate previously split clips against today's manual-edit limits.
+function restoreShot(db: SqliteDriver, sh: PersistedDirectorUndoSnapshot["shots"][number], now: string): void {
+  const json = (value: unknown) => value == null ? null : JSON.stringify(value);
+  // Only these static program-defined columns may enter SQL. Snapshot values are always bound.
+  const row = {
+    id: sh.id, scene_id: sh.sceneId, episode_id: sh.episodeId, order_index: sh.orderIndex,
+    title: sh.title, scale: sh.scale, camera_move: sh.cameraMove, duration_sec: sh.durationSec,
+    trim_in_sec: sh.trimInSec ?? 0, trim_out_sec: sh.trimOutSec ?? 0,
+    visual_prompt: sh.visualPrompt, negative_prompt: sh.negativePrompt,
+    dialogue: sh.dialogue, speaker: sh.speaker, speaker_asset_id: sh.speakerAssetId ?? null,
+    speaker_status: sh.speakerStatus ?? "none", subtitle: sh.subtitle,
+    source_span_json: json(sh.sourceSpan), source_anchor: sh.sourceAnchor ?? null,
+    key_beat: sh.keyBeat ? 1 : 0, key_beat_reason: sh.keyBeatReason ?? "",
+    video_plan_mode: sh.videoPlanMode ?? "paid_video",
+    character_asset_ids_json: JSON.stringify(sh.characterAssetIds ?? []),
+    prop_asset_ids_json: JSON.stringify(sh.propAssetIds ?? []),
+    required_ref_asset_ids_json: JSON.stringify(sh.requiredRefAssetIds ?? []),
+    selected_image_take_id: sh.selectedImageTakeId ?? null,
+    selected_video_take_id: sh.selectedVideoTakeId ?? null,
+    selected_speech_take_id: sh.selectedSpeechTakeId ?? null,
+    shot_spec_json: sh.shotSpecJson ?? null, approval_status: sh.approvalStatus ?? "draft",
+    end_frame_media_path: sh.endFrameMediaPath ?? null, reference_video_path: sh.referenceVideoPath ?? null,
+    video_gen_mode: sh.videoGenMode ?? "first_frame", native_audio_enabled: sh.nativeAudioEnabled === false ? 0 : 1,
+    preserved_native_audio_json: json(sh.preservedNativeAudio),
+    seam_transition_type: sh.seamTransitionType ?? "cut", seam_transition_sec: sh.seamTransitionSec ?? 0.4,
+    audio_jcut_sec: sh.audioJcutSec ?? 0, seam_sfx_type: sh.seamSfxType ?? "none",
+    seam_sfx_volume_db: sh.seamSfxVolumeDb ?? -10, action_sfx_json: JSON.stringify(sh.actionSfxCues ?? []),
+    overlay_card_json: json(sh.overlayCard), performance_sheet_json: json(sh.performanceSheet),
+    playback_rate: sh.playbackRate ?? 1, freeze_tail_sec: sh.freezeTailSec ?? 0,
+    impact_fx: sh.impactFx ?? "none", color_grade_preset: sh.colorGradePreset ?? "inherit",
+    reframe_json: json(sh.reframe), speech_offset_sec: sh.speechOffsetSec ?? 0,
+    speech_trim_end_sec: sh.speechTrimEndSec ?? null,
+    dialogue_cues_json: sh.dialogueCues?.length ? json(sh.dialogueCues) : null,
+    subtitle_alignment_status: sh.subtitleAlignmentStatus ?? "aligned",
+    updated_at: now,
+  } satisfies Record<string, SqlParam>;
+  const columns = Object.keys(row);
+  db.run(`INSERT INTO shots (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`, ...Object.values(row));
+}
 
 export function undoDirectorApplyInDb(
   projects: ProjectStore,
@@ -86,44 +129,7 @@ export function undoDirectorApplyInDb(
           sc.sourceAnchor ?? null,
         );
       }
-      for (const sh of snap.shots) {
-        db.run(
-          `INSERT INTO shots (
-             id, scene_id, episode_id, order_index, title, scale, camera_move, duration_sec,
-             trim_in_sec, trim_out_sec, visual_prompt, negative_prompt, dialogue, speaker,
-             speaker_asset_id, speaker_status, subtitle, source_span_json, source_anchor,
-             key_beat, key_beat_reason, video_plan_mode, character_asset_ids_json,
-             selected_image_take_id, selected_video_take_id, selected_speech_take_id, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          sh.id,
-          sh.sceneId,
-          sh.episodeId,
-          sh.orderIndex,
-          sh.title,
-          sh.scale,
-          sh.cameraMove,
-          sh.durationSec,
-          sh.trimInSec ?? 0,
-          sh.trimOutSec ?? 0,
-          sh.visualPrompt,
-          sh.negativePrompt,
-          sh.dialogue,
-          sh.speaker,
-          sh.speakerAssetId ?? null,
-          sh.speakerStatus ?? "none",
-          sh.subtitle,
-          sh.sourceSpan ? JSON.stringify(sh.sourceSpan) : null,
-          sh.sourceAnchor ?? null,
-          sh.keyBeat ? 1 : 0,
-          sh.keyBeatReason ?? "",
-          sh.videoPlanMode ?? "paid_video",
-          JSON.stringify(sh.characterAssetIds),
-          sh.selectedImageTakeId,
-          sh.selectedVideoTakeId,
-          sh.selectedSpeechTakeId,
-          now,
-        );
-      }
+      for (const sh of snap.shots) restoreShot(db, sh, now);
       for (const tk of snap.takes) {
         db.run(
           `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)

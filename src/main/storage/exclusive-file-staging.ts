@@ -18,6 +18,7 @@ import {
   unlink as fsUnlink,
 } from "node:fs/promises";
 import path from "node:path";
+import { directorUndoMediaPaths, type PersistedDirectorUndoSnapshot } from "./project-maintenance";
 import type { SqliteDriver } from "./sqlite-driver";
 
 export type ExclusiveAssetWriteResult = {
@@ -110,10 +111,8 @@ export function isMediaPathReferencedInDb(db: SqliteDriver, relPath: string): bo
   );
   for (const row of undoRows) {
     try {
-      const parsed = JSON.parse(String(row.snapshot_json)) as {
-        takes?: Array<{ mediaPath?: string }>;
-      };
-      if (parsed.takes?.some((tk) => tk.mediaPath === normalized)) {
+      const parsed = JSON.parse(String(row.snapshot_json)) as PersistedDirectorUndoSnapshot;
+      if (directorUndoMediaPaths(parsed).includes(normalized)) {
         return true;
       }
     } catch {

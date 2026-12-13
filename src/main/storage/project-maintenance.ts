@@ -8,7 +8,7 @@ export type PersistedDirectorUndoSnapshot = {
   episodeId: string;
   createdAssetIds: string[];
   scenes: Scene[];
-  shots: Shot[];
+  shots: (Shot & { shotSpecJson?: string | null; approvalStatus?: string })[];
   takes: Take[];
 };
 
@@ -18,6 +18,13 @@ export function saveDirectorUndoSnapshot(
   snapshot: PersistedDirectorUndoSnapshot,
 ): void {
   const now = new Date().toISOString();
+  // The workspace Shot intentionally omits these two production-only columns.
+  const production = new Map(db.all<{ id: string; shotSpecJson: string | null; approvalStatus: string }>(
+    `SELECT id, shot_spec_json AS shotSpecJson, approval_status AS approvalStatus
+     FROM shots WHERE episode_id = ?`,
+    snapshot.episodeId,
+  ).map((row) => [row.id, row]));
+  const shots = snapshot.shots.map((shot) => ({ ...shot, ...production.get(shot.id) }));
   db.run(
     `INSERT INTO director_undo_snapshots (episode_id, project_id, undo_token, snapshot_json, created_at)
      VALUES (?, ?, ?, ?, ?)
@@ -28,7 +35,7 @@ export function saveDirectorUndoSnapshot(
     snapshot.episodeId,
     snapshot.projectId,
     undoToken,
-    JSON.stringify(snapshot),
+    JSON.stringify({ ...snapshot, shots }),
     now,
   );
 }
@@ -65,6 +72,18 @@ function normalizeRelAssetPath(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim().replaceAll("\\", "/").replace(/^\/+/, "");
   return trimmed.startsWith("assets/") ? trimmed : null;
+}
+
+// The old shot may no longer be in the live timeline. Its standalone media must
+// survive both manual cleanup and a rollback of another operation until undo expires.
+export function directorUndoMediaPaths(snapshot: PersistedDirectorUndoSnapshot): string[] {
+  const paths = (snapshot.takes ?? []).map((take) => take.mediaPath);
+  for (const shot of snapshot.shots ?? []) {
+    if (shot.endFrameMediaPath) paths.push(shot.endFrameMediaPath);
+    if (shot.referenceVideoPath) paths.push(shot.referenceVideoPath);
+    if (shot.preservedNativeAudio?.mediaPath) paths.push(shot.preservedNativeAudio.mediaPath);
+  }
+  return paths;
 }
 
 /**
@@ -149,9 +168,7 @@ export function cleanUnreferencedAssetsInProject(
   )) {
     try {
       const snap = JSON.parse(String(row.snapshot_json)) as PersistedDirectorUndoSnapshot;
-      for (const tk of snap.takes ?? []) {
-        addRef(tk.mediaPath);
-      }
+      for (const mediaPath of directorUndoMediaPaths(snap)) addRef(mediaPath);
     } catch {
       // Ignore malformed snapshot
     }
