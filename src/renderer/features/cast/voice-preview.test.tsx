@@ -69,6 +69,31 @@ describe("角色页试听本集有效配音", () => {
     expect(host.querySelector("button")!.disabled).toBe(true);
   });
 
+  it("拆镜共享同一个音频时，试听只播当前台词采用的区间", async () => {
+    shot.speechOffsetSec = 2;
+    shot.speechTrimEndSec = 3.75;
+    ws.takes[1]!.durationSec = 4;
+    const btn = render();
+    const audio = host.querySelector("audio")!;
+    expect(audio.getAttribute("src")).toBe("assets/已采用.wav#t=2,3.75");
+    vi.spyOn(audio, "play").mockResolvedValue();
+    const pause = vi.spyOn(audio, "pause").mockImplementation(() => undefined);
+    await act(async () => btn.click());
+    expect(audio.currentTime).toBe(2);
+    act(() => {
+      audio.currentTime = 3.5;
+      audio.dispatchEvent(new Event("timeupdate"));
+    });
+    expect(pause).not.toHaveBeenCalled();
+    act(() => {
+      audio.currentTime = 3.75;
+      audio.dispatchEvent(new Event("timeupdate"));
+    });
+    expect(pause).toHaveBeenCalledOnce();
+    await act(async () => btn.click());
+    expect(audio.currentTime).toBe(2);
+  });
+
   it.each([
     { dialogue: "" }, { dialogue: "改了台词" }, { speakerStatus: "unconfirmed" as const },
     { speakerAssetId: "someone-else" }, { selectedSpeechTakeId: null },
