@@ -388,6 +388,16 @@ export const V2_MIGRATIONS: ReadonlyArray<{
       }
     },
   },
+  {
+    version: "v2.8.8_017_shot_speech_style",
+    description: "Keep optional vocal direction separate from dialogue and subtitles",
+    apply: (db) => {
+      const columns = db.all<{ name: string }>("PRAGMA table_info(shots)");
+      if (!columns.some((c) => c.name === "speech_style")) {
+        db.exec("ALTER TABLE shots ADD COLUMN speech_style TEXT NOT NULL DEFAULT ''");
+      }
+    },
+  },
 ];
 
 export type MigrationRunReport = {

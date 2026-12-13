@@ -2,6 +2,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parseSpeechSnapshot, resolveEffectiveSpeechTake } from "../../shared/media-selection";
+import { buildShotSubtitleCues } from "../media/episode-timeline-plan";
+import { generateSubtitles } from "../media/subtitles";
+import { splitShotAtTimeInDb, unsplitShotInDb } from "../storage/shot-timeline-ops";
 import { OAuthManager } from "../auth/auth-manager";
 import { runGeminiSpeechSynthesis } from "../providers/gemini-official-adapter";
 import { runOpenAiSpeechSynthesis } from "../providers/openai-compat-adapter";
@@ -67,30 +71,7 @@ describe("中文声线在实际请求中的映射", () => {
   });
 
   it("仅朗读确认的台词；清空台词后，即使字幕未改，单镜、旧确认单和批量都不得派发", async () => {
-    const { input, fetcher, bodies } = setup();
-    const projects = new ProjectStore(join(input.projectDir, "ws"));
-    const cfg = new GlobalConfigStore(join(input.projectDir, "settings"), {
-      isAvailable: () => true,
-      encryptToBase64: (s: string) => Buffer.from(s).toString("base64"),
-      decryptFromBase64: (s: string) => Buffer.from(s, "base64").toString(),
-    });
-    cleanups.push(() => projects.closeAll(), () => cfg.close());
-    const provider = cfg.saveProvider({
-      name: "配音测试", protocol: "gemini-official", baseUrl: gemini, models: [modelId], apiKey: input.apiKey, enabled: true,
-    });
-    cfg.updateRouting({
-      script: null, image: null, video: null, tts: { source: "provider", sourceId: provider.id, modelId },
-    });
-    const queue = new GenerationJobQueue(projects, cfg, new OAuthManager(cfg, async () => undefined), fetcher);
-    const ws = projects.createProject({ name: "单镜台词", aspectRatio: "16:9" });
-    const projectId = ws.project.id;
-    const shotId = ws.shots[0]!.id;
-    const actor = projects.createAsset({ projectId, kind: "character", name: "林晚", voiceId: "zh_female_crisp" });
-    projects.updateShot({
-      projectId, shotId, speaker: actor.name, speakerAssetId: actor.id, speakerStatus: "confirmed",
-      dialogue: text, subtitle: "十年以后", visualPrompt: "迟疑，先望向门边",
-    });
-    const prepare = () => queue.preparePlan({ projectId, shotId, kind: "speech" });
+    const { prepare, projects, projectId, shotId, queue, ws, bodies } = setupSpeech();
     const queued = prepare();
     projects.updateShot({ projectId, shotId, dialogue: "", subtitle: text });
     await expect(queue.confirmAndRun(queued)).rejects.toThrow(/台词/);
@@ -105,5 +86,112 @@ describe("中文声线在实际请求中的映射", () => {
     expect((await queue.confirmAndRun(prepare())).ok).toBe(true);
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toMatchObject({ input: text, generation_config: { speech_config: [{ voice: "Zephyr" }] } });
+  });
+});
+
+function setupSpeech(baseUrl = gemini, model = modelId) {
+  const { input, fetcher, bodies } = setup();
+  const projects = new ProjectStore(join(input.projectDir, "ws"));
+  const cfg = new GlobalConfigStore(join(input.projectDir, "settings"), {
+    isAvailable: () => true,
+    encryptToBase64: (s: string) => Buffer.from(s).toString("base64"),
+    decryptFromBase64: (s: string) => Buffer.from(s, "base64").toString(),
+  });
+  cleanups.push(() => projects.closeAll(), () => cfg.close());
+  const provider = cfg.saveProvider({
+    name: "配音测试", protocol: "gemini-official", baseUrl, models: [model], apiKey: input.apiKey, enabled: true,
+  });
+  cfg.updateRouting({
+    script: null, image: null, video: null, tts: { source: "provider", sourceId: provider.id, modelId: model },
+  });
+  const queue = new GenerationJobQueue(projects, cfg, new OAuthManager(cfg, async () => undefined), fetcher);
+  const ws = projects.createProject({ name: "单镜台词", aspectRatio: "16:9" });
+  const projectId = ws.project.id;
+  const shotId = ws.shots[0]!.id;
+  const actor = projects.createAsset({ projectId, kind: "character", name: "林晚", voiceId: "zh_female_crisp" });
+  projects.updateShot({
+    projectId, shotId, speaker: actor.name, speakerAssetId: actor.id, speakerStatus: "confirmed",
+    dialogue: text, subtitle: "十年以后", visualPrompt: "迟疑，先望向门边",
+  });
+  const prepare = () => queue.preparePlan({ projectId, shotId, kind: "speech" });
+  return { prepare, projects, projectId, shotId, queue, ws, bodies };
+}
+
+describe("读法与台词隔离", () => {
+  const style = "先压住气，问到「路」时停一下";
+  it("锁定读法，确认后改变读法拦截旧计划，重新确认仅以独立注解送出", async () => {
+    const { prepare, projects, projectId, shotId, queue, bodies } = setupSpeech();
+    const first = prepare();
+    projects.updateShot({ projectId, shotId, speechStyle: style });
+    const current = prepare();
+    expect(current.inputSha256).not.toBe(first.inputSha256);
+    await expect(queue.confirmAndRun(first)).rejects.toThrow(/读法/);
+    expect(bodies).toHaveLength(0);
+    expect(queue.listJobs(projectId)).toHaveLength(0);
+    expect(current.promptPreview).toBe(text);
+    expect(current.lockedInput).toMatchObject({ finalPrompt: text, speechStyle: style });
+    expect((await queue.confirmAndRun(current)).ok).toBe(true);
+    expect(bodies).toEqual([{
+      model: modelId, stream: false,
+      input: [{ type: "user_input", content: [
+        { type: "text", text, annotations: [{ type: "speech_metadata", style }] },
+      ] }],
+      response_format: { type: "audio" },
+      generation_config: { speech_config: [{ voice: "Zephyr" }] },
+    }]);
+
+    projects.closeAll();
+    const reopened = projects.openProject(projectId);
+    const shot = reopened.shots[0]!;
+    expect(shot).toMatchObject({ speechStyle: style, dialogue: text, subtitle: "十年以后" });
+    const subtitles = generateSubtitles(buildShotSubtitleCues(shot, 0, 3));
+    expect(subtitles.srt).toContain("十年以后");
+    expect(subtitles.srt + subtitles.ass).not.toContain(style);
+    const selected = resolveEffectiveSpeechTake(shot, reopened.takes, reopened.assets);
+    expect(selected.status).toEqual({ state: "ready", label: "已配音" });
+    expect(parseSpeechSnapshot(selected.take?.promptSnapshot)).toEqual({ voiceId: "zh_female_crisp", text, speechStyle: style });
+
+    projects.updateShot({ projectId, shotId, speechStyle: "" });
+    await expect(queue.confirmAndRun(current)).rejects.toThrow(/读法/);
+    const changed = projects.openProject(projectId);
+    const kept = resolveEffectiveSpeechTake(changed.shots[0]!, changed.takes, changed.assets);
+    expect(kept.status.styleChanged).toBe(true);
+    expect(kept.take?.id).toBe(selected.take?.id);
+    expect(new BatchJobScheduler(projects, queue).prepareBatchPlan({
+      projectId, episodeId: shot.episodeId, mode: "speech",
+    }).plans).toHaveLength(0);
+    expect(bodies).toHaveLength(1);
+  });
+
+  it.each([[gemini, "gemini-2.5-flash-preview-tts"], ["https://tts.example", modelId]])(
+    "未验证的端点或型号提示跳过，保持纯台词请求：%s %s", async (url, model) => {
+      const { prepare, projects, projectId, shotId, queue, bodies } = setupSpeech(url, model);
+      projects.updateShot({ projectId, shotId, speechStyle: style });
+      const plan = prepare();
+      expect(plan.speechStyleSkipped).toBe(true);
+      expect(plan.lockedInput.speechStyle).toBeUndefined();
+      expect((await queue.confirmAndRun(plan)).ok).toBe(true);
+      expect(bodies).toEqual([{
+        model, input: text, response_format: { type: "audio" },
+        generation_config: { speech_config: [{ voice: "Zephyr" }] }, stream: false,
+      }]);
+    },
+  );
+
+  it("拆分与撤销沿用读法，不把它拼进任一半台词或字幕", async () => {
+    const { prepare, projects, projectId, shotId, queue } = setupSpeech();
+    projects.updateShot({ projectId, shotId, speechStyle: style, durationSec: 4 });
+    expect((await queue.confirmAndRun(prepare())).ok).toBe(true);
+    const split = projects.withProjectDb(projectId, (db) => splitShotAtTimeInDb(db, { projectId, shotId, splitOffsetSec: 2 }));
+    const splitWs = projects.openProject(projectId);
+    expect(splitWs.shots).toHaveLength(2);
+    for (const shot of splitWs.shots) {
+      expect(shot.speechStyle).toBe(style);
+      expect(shot.dialogue + shot.subtitle).not.toContain(style);
+      const take = splitWs.takes.find((t) => t.id === shot.selectedSpeechTakeId);
+      expect(parseSpeechSnapshot(take?.promptSnapshot).speechStyle).toBe(style);
+    }
+    projects.withProjectDb(projectId, (db) => unsplitShotInDb(db, { projectId, ...split }));
+    expect(projects.openProject(projectId).shots[0]).toMatchObject({ speechStyle: style, dialogue: text });
   });
 });

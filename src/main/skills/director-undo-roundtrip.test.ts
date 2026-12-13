@@ -27,6 +27,7 @@ it.each(["current", "legacy"])("拆镜 → 清理 → 重启 → 撤销保留全
       projectId, shotId, trimInSec: 0.2, trimOutSec: 3.4, playbackRate: 1.5, freezeTailSec: 0.4,
       impactFx: "shake_light", colorGradePreset: "bw_flashback", reframe: { zoom: 1.25, panX: 0.1, panY: -0.2 },
       speaker: "阿云", dialogue: "是你？", subtitle: "是你？", speechOffsetSec: 0.37, speechTrimEndSec: 1.85,
+      speechStyle: "压低声音，停顿半拍再问。",
       dialogueCues: [{ startSec: 0.5, endSec: 1.5, text: "是你？" }], subtitleAlignmentStatus: "needs_review",
       endFrameMediaPath: extraPaths[0], referenceVideoPath: extraPaths[1], videoGenMode: "first_last",
       nativeAudioEnabled: false, preservedNativeAudio: {

@@ -325,7 +325,7 @@ export function applyDirectorProposalToDb(
               db.run(
                 `UPDATE shots SET
                    scene_id = ?, order_index = ?, title = ?, scale = ?, camera_move = ?,
-                   duration_sec = ?, visual_prompt = ?, dialogue = ?, speaker = ?,
+                   duration_sec = ?, visual_prompt = ?, dialogue = ?, speech_style = ?, speaker = ?,
                    speaker_asset_id = ?, speaker_status = ?, subtitle = ?, source_span_json = ?,
                    source_anchor = ?, key_beat = ?, key_beat_reason = ?, video_plan_mode = ?,
                    character_asset_ids_json = ?, updated_at = ?
@@ -338,6 +338,7 @@ export function applyDirectorProposalToDb(
                 mergedDurationSec,
                 sh.visualPrompt,
                 sh.dialogue,
+                sh.dialogue === existingShot.dialogue && cleanSpeaker === existingShot.speaker ? existingShot.speechStyle ?? "" : "",
                 cleanSpeaker,
                 speakerAssetId,
                 speakerStatus,

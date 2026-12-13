@@ -58,6 +58,7 @@ describe("schema-v2-migration backup-first incremental migration", () => {
       .all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table'`)
       .map((r) => r.name);
     expect(preTables).not.toContain("production_sheets");
+    expect(verifyBackup.all<{ name: string }>("PRAGMA table_info(shots)").some((c) => c.name === "speech_style")).toBe(false);
     verifyBackup.close();
 
     // 2. Migrated DB has v2 tables and legacy shots MUST default to 'draft' (never fake approval!)
@@ -66,6 +67,7 @@ describe("schema-v2-migration backup-first incremental migration", () => {
     );
     expect(shotRow?.approval_status).toBe("draft");
     expect(shotRow?.shot_spec_json).toBeNull();
+    expect(db.get<{ speech_style: string }>("SELECT speech_style FROM shots WHERE id = 'sh_1'")?.speech_style).toBe("");
     expect(
       db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM schema_migrations`)?.c,
     ).toBe(V2_MIGRATIONS.length);

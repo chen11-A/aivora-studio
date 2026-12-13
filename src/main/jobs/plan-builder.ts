@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolveUpstreamAdoptedTakeForShot } from "../../shared/continuity-validator";
 import { resolveConfirmedFirstFrameTake, resolveShotSpeechVoiceId } from "../../shared/media-selection";
+import { supportsSpeechStyle } from "../../shared/speech-style";
 import { evaluatePerformanceSheetState } from "../../shared/performance-sheet";
 import {
   buildCompactPerformanceBlock,
@@ -319,6 +320,8 @@ export function buildGenerationPlan(params: {
         : `${prepared.finalPrompt}${compiledContinuity.block}${performanceBlock}${preprod.continuityPromptSuffix}${videoDirectionSuffix}`;
   const speechVoice =
     shot && input.kind === "speech" ? resolveShotSpeechVoiceId(shot, ws.assets) : "";
+  const requestedStyle = input.kind === "speech" ? shot?.speechStyle?.trim() : "";
+  const speechStyle = requestedStyle && lockedSnap && supportsSpeechStyle(lockedSnap) ? requestedStyle : undefined;
   const lockedInput: LockedGenerationInput = {
     finalPrompt: promptPreview,
     negativePrompt: compiledNegativePrompt,
@@ -347,6 +350,7 @@ export function buildGenerationPlan(params: {
     continuityDirectives:
       input.kind === "speech" || isPortrait ? undefined : compiledContinuity.directives,
     speechVoice,
+    speechStyle,
   };
   if (lockedSnap && shot && !isPortrait && input.kind !== "speech") {
     lockedSnap.requestSnapshot = {
@@ -416,6 +420,7 @@ export function buildGenerationPlan(params: {
     modelId,
     estimatedSec: input.kind === "video" ? 60 : 12,
     promptPreview,
+    speechStyleSkipped: requestedStyle && !speechStyle ? true : undefined,
     injectedRefs: input.kind === "speech" ? [] : prepared.injectedRefs,
     missingRequiredRefs,
     modelPolicyNotice,

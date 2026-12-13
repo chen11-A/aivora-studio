@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildPreservedOriginalAudioSnapshot, buildSpeechSnapshot, resolveEffectiveSpeechTake } from "@shared/media-selection";
 import type { Shot, Take } from "@shared/types/domain";
+import { useStudioStore } from "../../store/useStudioStore";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { ShotInspector } from "./ShotInspector";
 
@@ -101,5 +102,36 @@ describe("ShotInspector stale speech badge regression", () => {
     });
     expect(host.querySelector('[data-testid="btn-play-speech"]')).toBeTruthy();
     expect(host.textContent).not.toContain("AI 配音");
+    expect(host.textContent).not.toContain("怎么说");
+  });
+
+  it("编辑怎么说只保存当前镜头的读法，对旧路由明确提示不生效", async () => {
+    const client = getDesktopClient();
+    const ws = await client.openDemoProject();
+    const mc = await client.getModelCenter();
+    mc.routing.tts = { source: "provider", sourceId: "test", modelId: "tts-1" };
+    const shot = { ...ws.shots[0]!, dialogue: "你去哪儿？", speechStyle: "轻声" };
+    const editShot = vi.fn();
+    const before = useStudioStore.getState();
+    try {
+      act(() => {
+        useStudioStore.setState({ modelCenter: mc, editShot });
+        root.render(React.createElement(ShotInspector, {
+          currentShot: shot, shotIndex: 0, epScene: ws.scenes[0], epShotsCount: 1, castAssets: ws.assets,
+          speechTake: null, speechSrc: null,
+        }));
+      });
+      const input = host.querySelector<HTMLInputElement>('input[placeholder^="可选，如："]')!;
+      expect(input.value).toBe("轻声");
+      expect(host.textContent).toContain("本次只读台词");
+      act(() => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+        setter.call(input, "放慢，句尾落下");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(editShot).toHaveBeenCalledExactlyOnceWith({ shotId: shot.id, speechStyle: "放慢，句尾落下" });
+    } finally {
+      act(() => useStudioStore.setState({ modelCenter: before.modelCenter, editShot: before.editShot }));
+    }
   });
 });

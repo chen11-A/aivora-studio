@@ -9,6 +9,7 @@ import type { AspectRatio } from "../../shared/types/domain";
 import type { ProviderTestResult } from "../../shared/types/jobs";
 import { saveContentAddressedBytes } from "../storage/cas-file";
 import { fetchGeminiApi, fetchGeminiMediaBytes } from "./gemini-http";
+import { supportsSpeechStyle } from "../../shared/speech-style";
 import { mapGeminiVoice } from "./speech-voices";
 import { checkModelPolicy } from "./model-registry";
 export {
@@ -377,9 +378,15 @@ export async function runGeminiImageGeneration(
 }
 
 export async function runGeminiSpeechSynthesis(
-  input: { baseUrl: string; apiKey: string; modelId: string; text: string; voice: string; projectDir: string },
+  input: { baseUrl: string; apiKey: string; modelId: string; text: string; voice: string; speechStyle?: string; projectDir: string },
   fetcher: typeof fetch = fetch,
 ): Promise<{ mediaPath: string; mediaSha256: string }> {
+  const style = input.speechStyle?.trim();
+  const spokenInput = style && supportsSpeechStyle({ ...input, protocol: "gemini-official" })
+    ? [{ type: "user_input", content: [
+        { type: "text", text: input.text, annotations: [{ type: "speech_metadata", style }] },
+      ] }]
+    : input.text;
   const res = await fetchGeminiApi(
     {
       baseUrl: input.baseUrl,
@@ -388,7 +395,7 @@ export async function runGeminiSpeechSynthesis(
       method: "POST",
       body: {
         model: input.modelId,
-        input: input.text,
+        input: spokenInput,
         response_format: { type: "audio" },
         generation_config: { speech_config: [{ voice: mapGeminiVoice(input.voice) }] },
         stream: false,

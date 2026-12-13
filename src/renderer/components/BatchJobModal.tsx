@@ -1,3 +1,4 @@
+import { SPEECH_STYLE_SKIPPED } from "@shared/speech-style";
 import { useEffect } from "react";
 import { AlertTriangle, CheckCircle2, Cpu, Layers, Loader2, Pause, ShieldCheck, Sparkles, X } from "lucide-react";
 import type { BatchGenerationMode } from "@shared/types/jobs";
@@ -240,6 +241,9 @@ export function BatchJobModal() {
             <div className="text-[11px] font-semibold text-[var(--text-secondary)] tabular-nums">
               本次将补齐以下镜头（{plan.plans.length} 镜）
             </div>
+            {plan.plans.some((p) => p.speechStyleSkipped) && (
+              <div className="text-[11px] text-[var(--accent-amber-ink)]">{SPEECH_STYLE_SKIPPED}</div>
+            )}
             <div className="max-h-40 overflow-y-auto divide-y divide-[var(--border-subtle)] text-[11px]">
               {plan.plans.map((p) => (
                 <div key={p.shotId} className="py-1.5 flex items-center justify-between gap-2">

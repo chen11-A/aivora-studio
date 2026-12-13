@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SPEECH_STYLE_MAX } from "../speech-style";
 import { ShotPerformanceSheetSchema } from "./performance-sheet";
 import {
   ColorGradePresetSchema,
@@ -283,6 +284,7 @@ export const ShotSchema = z.object({
   visualPrompt: z.string().default(""),
   negativePrompt: z.string().default(""),
   dialogue: z.string().default(""),
+  speechStyle: z.string().max(SPEECH_STYLE_MAX).optional(),
   speaker: z.string().default(""),
   speakerAssetId: z.string().nullable().default(null),
   speakerStatus: SpeakerStatusSchema.default("none"),
@@ -403,6 +405,7 @@ export const UpdateShotInputSchema = z.object({
   visualPrompt: z.string().optional(),
   negativePrompt: z.string().optional(),
   dialogue: z.string().optional(),
+  speechStyle: z.string().max(SPEECH_STYLE_MAX).optional(),
   speaker: z.string().optional(),
   speakerAssetId: z.string().nullable().optional(),
   speakerStatus: SpeakerStatusSchema.optional(),

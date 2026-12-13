@@ -120,7 +120,7 @@ function insertClonedShotRow(db: SqliteDriver, row: Record<string, unknown>, ove
     `INSERT INTO shots (
        id, scene_id, episode_id, order_index, title, scale, camera_move, duration_sec,
        trim_in_sec, trim_out_sec, speech_offset_sec, speech_trim_end_sec,
-       visual_prompt, negative_prompt, dialogue, speaker,
+       visual_prompt, negative_prompt, dialogue, speech_style, speaker,
        speaker_asset_id, speaker_status, subtitle, dialogue_cues_json, subtitle_alignment_status,
        source_span_json, key_beat, key_beat_reason,
        video_plan_mode, video_gen_mode, end_frame_media_path, reference_video_path, native_audio_enabled,
@@ -131,12 +131,12 @@ function insertClonedShotRow(db: SqliteDriver, row: Record<string, unknown>, ove
        selected_image_take_id, selected_video_take_id, selected_speech_take_id, updated_at
      ) VALUES (
        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?
+       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?
      )`,
     overrides.id, String(row.scene_id), overrides.episodeId, overrides.orderIndex, overrides.title,
     String(row.scale ?? "中景"), String(row.camera_move ?? "固定"), overrides.durationSec,
     overrides.trimInSec, overrides.trimOutSec, overrides.speechOffsetSec, overrides.speechTrimEndSec,
-    String(row.visual_prompt ?? ""), String(row.negative_prompt ?? ""), overrides.dialogue,
+    String(row.visual_prompt ?? ""), String(row.negative_prompt ?? ""), overrides.dialogue, String(row.speech_style ?? ""),
     String(row.speaker ?? ""), (row.speaker_asset_id as string | null) ?? null, overrides.speakerStatus,
     overrides.subtitle, overrides.dialogueCuesJson, overrides.subtitleAlignmentStatus,
     (row.source_span_json as string | null) ?? null, overrides.keyBeat,
@@ -278,7 +278,7 @@ export function splitShotAtTimeInDb(
   );
   const formatSplitSpeechSnap = (text: string): string => {
     if (!shouldSyncSpeechSnap || !parsedSpeechSnap) return origSpeechSnap ?? "";
-    return parsedSpeechSnap.voiceId ? buildSpeechSnapshot(text, parsedSpeechSnap.voiceId) : text.trim();
+    return parsedSpeechSnap.voiceId ? buildSpeechSnapshot(text, parsedSpeechSnap.voiceId, parsedSpeechSnap.speechStyle) : text.trim();
   };
 
   const snapshot: ShotSplitRestoreSnapshot = {

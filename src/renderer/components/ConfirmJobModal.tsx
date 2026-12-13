@@ -1,3 +1,4 @@
+import { SPEECH_STYLE_SKIPPED } from "@shared/speech-style";
 import { useRef } from "react";
 import { AlertTriangle, Cpu, Lock, ShieldCheck, Sparkles, X } from "lucide-react";
 import { PERFORMANCE_PROFILE_META } from "@shared/types/performance-sheet";
@@ -133,6 +134,10 @@ export function ConfirmJobModal() {
               <div className="pt-1.5 text-[11px] text-[var(--accent-primary-text)] border-t border-[var(--border-subtle)]">
                 {activePlan.upstreamDurationNote}
               </div>
+            )}
+            {activePlan.speechStyleSkipped && <div className="text-[var(--accent-amber-ink)]">{SPEECH_STYLE_SKIPPED}</div>}
+            {activePlan.lockedInput.speechStyle && (
+              <div className="break-words">怎么说（不朗读）：{activePlan.lockedInput.speechStyle}</div>
             )}
             {activePlan.modelPolicyNotice && (
               <div className="pt-1.5 text-[11px] text-[var(--accent-amber-ink)] border-t border-[var(--border-subtle)]">

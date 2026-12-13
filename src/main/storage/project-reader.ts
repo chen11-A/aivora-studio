@@ -155,6 +155,7 @@ export function rowToShot(r: Record<string, unknown>): Shot {
     visualPrompt: String(r.visual_prompt ?? ""),
     negativePrompt: String(r.negative_prompt ?? ""),
     dialogue: String(r.dialogue ?? ""),
+    speechStyle: String(r.speech_style ?? ""),
     speaker: String(r.speaker ?? ""),
     speakerAssetId: r.speaker_asset_id ? String(r.speaker_asset_id) : null,
     speakerStatus,

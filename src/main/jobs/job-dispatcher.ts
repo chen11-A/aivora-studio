@@ -363,14 +363,14 @@ export async function dispatchGenerationJob(ctx: {
     };
     const media =
       snapshot.protocol === "gemini-official"
-        ? await runGeminiSpeechSynthesis(ttsInput, fetcher)
+        ? await runGeminiSpeechSynthesis({ ...ttsInput, speechStyle: locked.speechStyle }, fetcher)
         : await runOpenAiSpeechSynthesis(ttsInput, fetcher);
     return {
       target: "shot-take",
       kind: "speech",
       media,
       message: "对白配音候选已生成（未覆盖当前定稿，确认后再采用）",
-      promptSnapshotOverride: buildSpeechSnapshot(locked.finalPrompt, voice),
+      promptSnapshotOverride: buildSpeechSnapshot(locked.finalPrompt, voice, locked.speechStyle),
     };
   }
 

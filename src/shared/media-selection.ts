@@ -232,17 +232,30 @@ export function isAmbientOnlyPreservedAudioTake(take: Pick<Take, "promptSnapshot
   return parsed.isPreservedOriginal && !parsed.capturedDialogue;
 }
 
-export function buildSpeechSnapshot(text: string, voiceId: string): string {
+const SPEECH_V2 = "[speech-v2]";
+
+export function buildSpeechSnapshot(text: string, voiceId: string, speechStyle?: string): string {
+  if (speechStyle?.trim()) {
+    return SPEECH_V2 + JSON.stringify({ voiceId: voiceId.trim() || "alloy", text: text.trim(), speechStyle: speechStyle.trim() });
+  }
   return `[voice:${voiceId.trim() || "alloy"}] ${text.trim()}`;
 }
 
-export function parseSpeechSnapshot(raw: string | null | undefined): { voiceId: string | null; text: string } {
+export function parseSpeechSnapshot(raw: string | null | undefined): { voiceId: string | null; text: string; speechStyle?: string } {
   const trimmed = (raw ?? "").trim();
+  if (trimmed.startsWith(SPEECH_V2)) {
+    try {
+      const snap = JSON.parse(trimmed.slice(SPEECH_V2.length));
+      if (typeof snap?.text === "string" && typeof snap.voiceId === "string" && typeof snap.speechStyle === "string") {
+        return { text: snap.text, voiceId: snap.voiceId, speechStyle: snap.speechStyle };
+      }
+    } catch { /* fall through to the legacy format */ }
+  }
   const match = trimmed.match(/^\[voice:([^\]]+)\]\s*([\s\S]*)$/);
   return match ? { voiceId: match[1]!.trim(), text: match[2]!.trim() } : { voiceId: null, text: trimmed };
 }
 
-export type ShotSpeechFreshness = { state: "none" | "missing" | "stale" | "ready"; label: string };
+export type ShotSpeechFreshness = { state: "none" | "missing" | "stale" | "ready"; label: string; styleChanged?: boolean };
 
 /** Resolves whether `shot.preservedNativeAudio` should actively sound alongside/without standalone speech. */
 export function resolveActivePreservedNativeAudio(shot: Shot, hasActiveSpeechTake: boolean): PreservedNativeAudio | null {
@@ -295,6 +308,10 @@ export function evaluateShotSpeechStatus(shot: Shot, takes: Take[], assets: Asse
     if (!snap.text) return { state: "ready", label: "已配音" };
     if (snap.text !== curText) return { state: "stale", label: "台词已改·待重配" };
     if (snap.voiceId && snap.voiceId !== resolveShotSpeechVoiceId(shot, assets)) return { state: "stale", label: "声线已改·待重配" };
+    // New direction is a suggestion for the next take, not permission to mute or regenerate the approved one.
+    if ((snap.speechStyle ?? "") !== (shot.speechStyle?.trim() ?? "")) {
+      return { state: "ready", label: "读法已改，仍使用原配音", styleChanged: true };
+    }
     return { state: "ready", label: "已配音" };
   }
   if (pna) {

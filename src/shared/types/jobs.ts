@@ -155,6 +155,7 @@ export type LockedGenerationInput = {
   referenceItems?: LockedReferenceMediaItem[];
   seamContinuationOverride?: boolean;
   speechVoice: string;
+  speechStyle?: string;
 };
 
 export type GenerationPlan = {
@@ -171,6 +172,7 @@ export type GenerationPlan = {
   modelId: string;
   estimatedSec: number;
   promptPreview: string;
+  speechStyleSkipped?: boolean;
   injectedRefs: InjectedRefSummary[];
   missingRequiredRefs?: MissingRequiredRefSummary[];
   modelPolicyNotice?: string | null;

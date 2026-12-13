@@ -18,7 +18,7 @@ function restoreShot(db: SqliteDriver, sh: PersistedDirectorUndoSnapshot["shots"
     trim_in_sec: sh.trimInSec ?? 0, trim_out_sec: sh.trimOutSec ?? 0,
     visual_prompt: sh.visualPrompt, negative_prompt: sh.negativePrompt,
     dialogue: sh.dialogue, speaker: sh.speaker, speaker_asset_id: sh.speakerAssetId ?? null,
-    speaker_status: sh.speakerStatus ?? "none", subtitle: sh.subtitle,
+    speaker_status: sh.speakerStatus ?? "none", speech_style: sh.speechStyle ?? "", subtitle: sh.subtitle,
     source_span_json: json(sh.sourceSpan), source_anchor: sh.sourceAnchor ?? null,
     key_beat: sh.keyBeat ? 1 : 0, key_beat_reason: sh.keyBeatReason ?? "",
     video_plan_mode: sh.videoPlanMode ?? "paid_video",

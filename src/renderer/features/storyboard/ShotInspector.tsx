@@ -10,6 +10,7 @@ import { useStudioStore } from "../../store/useStudioStore";
 import { ShotActionPolishBox } from "./ShotActionPolishBox";
 import { ShotAdvancedPromptBox } from "./ShotAdvancedPromptBox";
 import { ShotContinuityControls } from "./ShotContinuityControls";
+import { ShotSpeechStyle } from "./ShotSpeechStyle";
 import { ShotSpeakerWarning } from "./ShotSpeakerWarning";
 
 const SCALES: ShotScale[] = ["远景", "全景", "中景", "近景", "特写"];
@@ -114,13 +115,7 @@ export function ShotInspector(props: {
     if (!currentShot) return;
     const shouldSyncSub = !currentShot.subtitle.trim() || currentShot.subtitle === currentShot.dialogue;
     const hasSp = Boolean(currentShot.speaker.trim() || currentShot.speakerAssetId);
-    const nextSpeakerStatus = !nextDialogue.trim()
-      ? hasSp
-        ? ("confirmed" as const)
-        : ("none" as const)
-      : hasSp
-        ? ("confirmed" as const)
-        : ("unconfirmed" as const);
+    const nextSpeakerStatus = hasSp ? "confirmed" : nextDialogue.trim() ? "unconfirmed" : "none";
     editShot({
       shotId: currentShot.id,
       dialogue: nextDialogue,
@@ -358,6 +353,7 @@ export function ShotInspector(props: {
                   </button>
                 </div>
               </div>
+              {currentShot.dialogue.trim() && <ShotSpeechStyle shot={currentShot} status={speechStatus} />}
               {speechSrc && (
                 <audio
                   ref={audioRef}

@@ -93,6 +93,9 @@ export function detectGenerationPlanDrift(
     const curVoice = resolveShotSpeechVoiceId(shot, ws.assets);
     if (curText !== locked.finalPrompt) reasons.push("台词");
     if (curVoice !== locked.speechVoice) reasons.push("音色");
+    if (!plan.speechStyleSkipped && (shot.speechStyle?.trim() ?? "") !== (locked.speechStyle ?? "")) {
+      reasons.push("读法");
+    }
     if (shot.speakerStatus === "unconfirmed" || !shot.speaker.trim()) {
       reasons.push("说话人未确认");
     }
