@@ -1,3 +1,4 @@
+import { adoptedPair } from "../../shared/seam-evidence";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -29,6 +30,7 @@ const SEAM_PREVIEW_MAX_BYTES = 256 * 1024 * 1024; // 256 MiB
 export type ShotSeamPreviewResult = {
   ok: boolean;
   mediaPath?: string;
+  reviewDigest?: string;
   durationSec?: number;
   message: string;
 };
@@ -145,10 +147,12 @@ export async function renderShotSeamPreview(params: {
     preservedNativeAudio: preservedB,
   };
 
+  const reviewDigest = adoptedPair(params.workspace, shotA, shotB)?.digest;
   const cacheKey = createHash("sha256")
     .update(
       JSON.stringify({
-        v: 4,
+        v: 5,
+        reviewDigest,
         aspectRatio: params.workspace.project.aspectRatio,
         a: {
           id: shotA.id,
@@ -208,6 +212,7 @@ export async function renderShotSeamPreview(params: {
     return {
       ok: true,
       mediaPath: relPath,
+      reviewDigest,
       durationSec: estDur,
       message: `已加载缓存的真实接缝试片（${estDur.toFixed(1)}s）`,
     };
@@ -327,6 +332,7 @@ export async function renderShotSeamPreview(params: {
     return {
       ok: true,
       mediaPath: relPath,
+      reviewDigest,
       durationSec: totalDur,
       message: `已渲染真实接缝试片（${totalDur.toFixed(1)}s，与成片同管线）`,
     };

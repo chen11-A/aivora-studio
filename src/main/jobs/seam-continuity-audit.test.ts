@@ -263,7 +263,11 @@ describe("seam-continuity-audit (deterministic checks + pending visual review)",
     ws = env.projects.openProject(env.projectId);
     expect(ws.shots.find((s) => s.id === env.shot1.id)!.selectedVideoTakeId).toBe(env.v1A.takeId);
 
-    const patch = buildSeamVisualReviewUpdate(ws, seam, "verified")!;
+    const proof = { digest: seam.evidence!.digest, picture: true, action: true };
+    expect(buildSeamVisualReviewUpdate(ws, seam, "verified")).toBeNull();
+    expect(buildSeamVisualReviewUpdate(ws, seam, "verified", { ...proof, action: false })).toBeNull();
+    expect(buildSeamVisualReviewUpdate(ws, seam, "verified", { ...proof, picture: false })).toBeNull();
+    const patch = buildSeamVisualReviewUpdate(ws, seam, "verified", proof)!;
     env.projects.updateShot({ projectId: env.projectId, ...patch });
     ws = env.projects.openProject(env.projectId);
     seam = auditEpisodeSeamsContinuity(ws, env.epId).seams[0]!;
@@ -283,6 +287,7 @@ describe("seam-continuity-audit (deterministic checks + pending visual review)",
     expect(seam.visualStatus).toBe("pending_watch");
     expect(seam.visualLabel).toBe("待看片");
     expect(seam.visualInvalidated).toBe(true);
+    expect(buildSeamVisualReviewUpdate(ws, seam, "verified", proof)).toBeNull();
   });
 
   it("flags leaked excluded zone refs (雨棚) and missing required refs or plan conflicts deterministically", () => {

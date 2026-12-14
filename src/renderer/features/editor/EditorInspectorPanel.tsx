@@ -1,3 +1,4 @@
+import type { ReviewConfirmation } from "@shared/seam-evidence";
 import { memo } from "react";
 import { AlertTriangle, CheckCircle2, Download, Scissors } from "lucide-react";
 import { type resolveShotTrimWindow, type evaluateEpisodeExportReadiness } from "@shared/media-selection";
@@ -111,9 +112,9 @@ export const EditorInspectorPanel = memo(function EditorInspectorPanel(props: {
       ? Number(((segments[targetSeamIndex]!.endSec + segments[targetSeamIndex + 1]!.startSec) / 2).toFixed(3))
       : null;
 
-  function handleSetSeamVisualStatus(status: SeamVisualReviewStatus) {
+  function handleSetSeamVisualStatus(status: SeamVisualReviewStatus, proof?: ReviewConfirmation) {
     if (!targetSeamAudit) return;
-    const patch = buildSeamVisualReviewUpdate(workspace, targetSeamAudit, status);
+    const patch = buildSeamVisualReviewUpdate(workspace, targetSeamAudit, status, proof);
     if (patch) editShot(patch);
   }
 
@@ -293,6 +294,9 @@ export const EditorInspectorPanel = memo(function EditorInspectorPanel(props: {
 
               {targetSeamAudit && (
                 <ShotSeamContinuityCard
+                  key={JSON.stringify([workspace.project.id, targetSeamAudit.prevShotId, targetSeamAudit.nextShotId, targetSeamAudit.evidence?.digest])}
+                  projectId={workspace.project.id}
+                  episodeId={effectiveEpId}
                   audit={targetSeamAudit}
                   cutTimeSec={targetCutTimeSec}
                   candidateCount={workspace.shots.find((s) => s.id === targetSeamAudit.nextShotId)?.performanceSheet?.seamContinuations?.length ?? 0}
@@ -308,8 +312,6 @@ export const EditorInspectorPanel = memo(function EditorInspectorPanel(props: {
 
               {currentShot && (
                 <ShotSeamControls
-                  projectId={workspace.project.id}
-                  episodeId={effectiveEpId}
                   shot={currentShot}
                   isLastShot={activeShotIndex >= epShotsCount - 1}
                   onUpdate={(patch) => editShot({ shotId: currentShot.id, ...patch })}

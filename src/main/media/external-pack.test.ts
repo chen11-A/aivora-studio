@@ -56,7 +56,7 @@ describe("external web workflow pack export & drop-folder batch import", () => {
     expect(parseShotIndexFromFilename("flow_20261124_random.mp4")).toBeNull();
   });
 
-  it("keeps competing Flow returns and an image as candidates until the chosen clip is explicitly adopted", async () => {
+  it("keeps competing Flow returns and an image as candidates until the chosen clip is explicitly adopted", async (t) => {
     const root = mkdtempSync(path.join(tmpdir(), "aivora-候选 选版-"));
     tempDirs.push(root);
     const store = new ProjectStore(path.join(root, "作品"));
@@ -66,6 +66,7 @@ describe("external web workflow pack export & drop-folder batch import", () => {
       const episodeId = ws.episodes[0]!.id;
       const shotId = ws.shots[0]!.id;
       const { ffmpegPath } = await probeFfmpegStatus();
+      if (!ffmpegPath) return t.skip("无 FFmpeg，不能合成回片");
       const drop = path.join(root, "本次回片");
       mkdirSync(drop);
       for (const [name, color] of [
