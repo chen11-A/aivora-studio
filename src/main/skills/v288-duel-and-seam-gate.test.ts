@@ -11,7 +11,7 @@ import { OAuthManager } from "../auth/auth-manager";
 import { createSecretVault } from "../auth/secret-vault";
 import { runEpisodeContentAndSubtitleQc } from "../media/content-qc";
 import { hasEpisodeReviewSignOff, recordEpisodeReviewSignOff } from "../media/delivery-journal";
-import { exportExternalShotPack } from "../media/external-pack";
+import { commitExternalDropImport, exportExternalShotPack, scanExternalDropFolder } from "../media/external-pack";
 import { GlobalConfigStore } from "../storage/global-store";
 import { ProjectStore } from "../storage/project-store";
 import { buildOfflineDirectorProposal } from "./director-prompt";
@@ -86,7 +86,7 @@ describe("v2.8.8 《断桥试剑》实测四项回归（一句创意拦截、顾
     expect(offlineRaw.reviewReport?.issues.filter((i) => i.severity === "error").length).toBeGreaterThan(0);
   });
 
-  it("2. 《断桥试剑》 registers 顾玄 & 沈清 without fake metadata shots and schedules spellcasting/collision into Flow pack", () => {
+  it("2. 《断桥试剑》 registers 顾玄 & 沈清 + deduplicated 月下断桥 without fake metadata shots and schedules spellcasting/collision into Flow pack", async () => {
     const { root, store, director } = createHarness();
     const ws = store.createProject({ name: "断桥试剑", aspectRatio: "16:9" });
     const projectId = ws.project.id;
@@ -103,6 +103,8 @@ describe("v2.8.8 《断桥试剑》实测四项回归（一句创意拦截、顾
     const charNames = proposal.assets.filter((a) => a.kind === "character").map((a) => a.name);
     expect(charNames).toContain("顾玄");
     expect(charNames).toContain("沈清");
+    const sceneNames = proposal.assets.filter((a) => a.kind === "scene").map((a) => a.name);
+    expect(sceneNames).toEqual(["月下断桥"]);
 
     const shots = proposal.scenes[0]!.shots;
     expect(shots).toHaveLength(6);
@@ -119,6 +121,7 @@ describe("v2.8.8 《断桥试剑》实测四项回归（一句创意拦截、顾
     expect(afterWs.assets.filter((a) => a.kind === "character").map((a) => a.name)).toEqual(
       expect.arrayContaining(["顾玄", "沈清"]),
     );
+    expect(afterWs.assets.filter((a) => a.kind === "scene").map((a) => a.name)).toEqual(["月下断桥"]);
 
     const packDir = path.join(root, "flow-pack");
     const pack = exportExternalShotPack({
@@ -131,6 +134,23 @@ describe("v2.8.8 《断桥试剑》实测四项回归（一句创意拦截、顾
     const promptTable = readFileSync(path.join(pack.outputDir!, "提示词总表.txt"), "utf8");
     expect(promptTable).toContain("掐诀施法");
     expect(promptTable).toContain("碰撞");
+
+    // Verify ExternalWorkflowModal overwriteSelectedVideo=true adopts imported video immediately
+    const dropDir = path.join(pack.outputDir!, "回流放入这里");
+    const dropMp4 = path.join(dropDir, "02.mp4");
+    writeFileSync(dropMp4, Buffer.from("synthetic-flow-drop-shot02"));
+    const scan = scanExternalDropFolder({ workspace: afterWs, episodeId, folderDir: dropDir });
+    expect(scan.matchedCount).toBe(1);
+    const item = scan.items[0]!;
+    const commitRes = await commitExternalDropImport(store, {
+      projectId,
+      episodeId,
+      overwriteSelectedVideo: true,
+      items: [{ filePath: item.filePath, shotId: item.matchedShotId!, mediaKind: "video", expectedSha256: item.sha256 }],
+    });
+    expect(commitRes.ok).toBe(true);
+    const shot2After = commitRes.workspace!.shots.find((s) => s.id === item.matchedShotId)!;
+    expect(shot2After.selectedVideoTakeId).not.toBeNull();
   });
 
   it("3. marking a seam '画面穿帮待修' after sign-off immediately invalidates snapshot sign-off and blocks formal export/delivery", () => {

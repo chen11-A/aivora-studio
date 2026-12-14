@@ -189,14 +189,13 @@ export function extractCanonicalCastAndScenes(
     });
   };
 
-  const recordScene = (raw: string, evidence: string) => {
+  const explicitHeadingScenes = new Set<string>();
+  const recordScene = (raw: string, evidence: string, fromHeading = false) => {
     const clean = raw.replace(/^(在|来到|踏入|走进|走出|回到|站在|立于|停在)/, "").trim();
     if (!isValidCanonicalSceneName(clean)) return;
+    if (fromHeading) explicitHeadingScenes.add(clean);
     const prev = sceneCounts.get(clean);
-    sceneCounts.set(clean, {
-      count: (prev?.count ?? 0) + 1,
-      evidence: prev?.evidence || evidence.slice(0, 48),
-    });
+    sceneCounts.set(clean, { count: (prev?.count ?? 0) + 1, evidence: prev?.evidence || evidence.slice(0, 48) });
   };
 
   const verbAlternation = [...new Set([...SPEECH_ACTION_SUFFIXES, ...NARRATIVE_ACTION_VERBS])].join("|");
@@ -209,9 +208,7 @@ export function extractCanonicalCastAndScenes(
     if (sceneHeadMatch) {
       const segs = sceneHeadMatch[1]!.split(/[·\s\u3000—-]+/).map((s) => s.trim()).filter(Boolean);
       const locCandidate = segs[0]?.replace(/[外内前后旁中]$/, "") ?? "";
-      if (locCandidate && locCandidate.length >= 2) {
-        recordScene(locCandidate, line);
-      }
+      if (locCandidate && locCandidate.length >= 2) recordScene(locCandidate, line, true);
       continue;
     }
 
@@ -236,9 +233,7 @@ export function extractCanonicalCastAndScenes(
       }
       if (!NON_CHARACTER_META_HEADER_RE.test(rawHead)) {
         const candidate = stripActionSpeechSuffix(rawHead);
-        if (candidate !== "旁白" && isValidCanonicalCharacterName(candidate)) {
-          recordChar(candidate, line, 2);
-        }
+        if (candidate !== "旁白" && isValidCanonicalCharacterName(candidate)) recordChar(candidate, line, 2);
       }
     }
 
@@ -305,26 +300,23 @@ export function extractCanonicalCastAndScenes(
   const assets: ScreenwriterProposedAsset[] = [];
   for (const [name, info] of [...charCounts.entries()].sort((a, b) => b[1].count - a[1].count)) {
     if (info.count < 2 && !existingCharNames.has(name)) continue;
-    assets.push({
-      kind: "character",
-      name,
-      description: `原文出现 ${info.count} 次 · 出处：「${info.evidence}」`,
-      evidenceExcerpt: info.evidence,
-      mentionCount: info.count,
-    });
+    assets.push({ kind: "character", name, description: `原文出现 ${info.count} 次 · 出处：「${info.evidence}」`, evidenceExcerpt: info.evidence, mentionCount: info.count });
     if (assets.length >= 20) break;
   }
 
+  const allKnownScenes = [...new Set([...sceneCounts.keys(), ...existingSceneNames])];
   let addedScenes = 0;
-  for (const [name, info] of [...sceneCounts.entries()].sort((a, b) => b[1].count - a[1].count)) {
+  for (const [name, info] of [...sceneCounts.entries()].sort((a, b) => b[1].count - a[1].count || b[0].length - a[0].length)) {
     if (info.count < 1 && !existingSceneNames.has(name)) continue;
-    assets.push({
-      kind: "scene",
-      name,
-      description: `原文场景出处：「${info.evidence}」`,
-      evidenceExcerpt: info.evidence,
-      mentionCount: info.count,
-    });
+    if (
+      !explicitHeadingScenes.has(name) &&
+      !existingSceneNames.has(name) &&
+      name.length <= 3 &&
+      allKnownScenes.some((longer) => longer.length > name.length && longer.endsWith(name))
+    ) {
+      continue;
+    }
+    assets.push({ kind: "scene", name, description: `原文场景出处：「${info.evidence}」`, evidenceExcerpt: info.evidence, mentionCount: info.count });
     addedScenes += 1;
     if (addedScenes >= 12) break;
   }
