@@ -1,4 +1,4 @@
-import { collectStoryObligations } from "@shared/story-obligations";
+import { screenplayActionLines } from "@shared/story-obligations";
 import { useRef, useState } from "react";
 import { buildScreenplayWritingPrompt, normalizeScreenplayDraft, screenplayAdaptationSource, SCREENPLAY_SOURCE_MAX, screenplayTargetSeconds } from "@shared/screenplay-writing";
 import { isCreativeBriefOnly } from "@shared/story-intake";
@@ -71,7 +71,8 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
     Number.isInteger(seconds) && seconds >= 15 && seconds <= 900;
   const label = episode.adaptationSourceText ? "按已保留原文重新改编" :
     screenplayAdaptationSource(episode) ? "把本集正文改成剧本" : "从创意写剧本";
-  const requiredBeatCount = collectStoryObligations(draft.split(/\r?\n/).map((line) => line.trim())).length;
+  const actions = screenplayActionLines(draft);
+  const thin = actions.filter((scene) => scene.beats.length < 2);
 
   return <>
     <button type="button" className="btn-primary w-full" disabled={disabled} data-testid="open-screenplay-draft" onClick={show}>{label}</button>
@@ -148,9 +149,13 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
             maxLength={33000} readOnly={!draftCurrent} disabled={busy} onChange={(event) => setDraft(event.target.value)}
             className="mt-1 block w-full border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-2" />
         </label>}
-        {draftCurrent && draft && <p className="text-[12px] text-[var(--text-secondary)]">
-          {requiredBeatCount ? `已标记 ${requiredBeatCount} 个必拍段，拆镜后会逐项核对。` : "这份草稿没有标记必拍段。拆镜前，请先确认关键因果和转场没有漏写。"}
-        </p>}
+        {draftCurrent && draft && <details className="text-[12px] text-[var(--text-secondary)] break-words">
+          <summary className="cursor-pointer">
+            核对行动线：{thin.length ? `${thin.length} 场不足两段必拍，看看有没有跳过人物的选择` : "看得出人物为什么这样做、结果如何吗？"}
+          </summary>
+          <p>按剧本顺序列出必拍段。纯转场无需补戏，拆镜后会再核对。</p>
+          {actions.map(({ title, beats }, index) => <p key={index}><strong>{title}</strong>：{beats.join(" → ") || "未标必拍段"}</p>)}
+        </details>}
         {message && <p role="status" className="text-[12px] text-[var(--text-secondary)]">{message}</p>}
       </div>
       <footer className="flex justify-end gap-2 px-5 py-3 border-t border-[var(--border-subtle)] shrink-0">

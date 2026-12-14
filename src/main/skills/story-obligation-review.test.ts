@@ -63,3 +63,27 @@ describe("剧本必保事实交接与必拍事件审查", () => {
     expect(review()).toEqual([]);
   });
 });
+
+const chain = ["带头羊少了一只", "牧童决定进洞找羊", "魂魄被困在黑鸦体内"];
+const required = chain.map((beat) => `【必保】${beat}`).join("\n");
+const render = (beats: string[]) => ["第一场 · 洞口 · 外景 · 夜", "风吹动羊群身上的铜铃，牧童又从头数了一遍。", ...beats.map((s) => "【必拍】" + s)].join("\n");
+
+it("找羊动机和进洞决定不能缺失、倒置或用相似空镜替代", () => {
+  for (const beat of chain.slice(0, 2)) {
+    expect(() => normalizeScreenplayDraft(render(chain).replace(beat, "洞内风声响起"), required, 30)).toThrow(beat);
+  }
+  expect(() => normalizeScreenplayDraft(render([...chain].reverse()), required, 30)).toThrow("顺序");
+  expect(normalizeScreenplayDraft(render(chain), required, 30)).toContain(chain[2]);
+});
+
+it("同一镜头内结果先于触发也应提示，顺序修正后解除", () => {
+  const scriptText = render([chain.join("，")]);
+  const proposal = buildOfflineDirectorProposal("洞口", scriptText);
+  const beat = proposal.scenes[0]!.shots.find((s) => s.sourceSpan?.paragraphStart === 2)!;
+  const review = () => reviewProposalAgainstScript({ proposal, scriptText }).issues
+    .filter((issue) => issue.category === "missing_required_story_beat");
+  beat.visualPrompt = [...chain].reverse().join("。");
+  expect(review()).toHaveLength(1);
+  beat.visualPrompt = chain.join("。");
+  expect(review()).toHaveLength(0);
+});

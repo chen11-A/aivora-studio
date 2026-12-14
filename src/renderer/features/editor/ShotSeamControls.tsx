@@ -1,10 +1,7 @@
-import { useEffect, useState } from "react";
-import { Blend, Eye, Loader2, X, Zap } from "lucide-react";
+import { Blend, Zap } from "lucide-react";
 import { SEAM_SFX_OPTIONS } from "@shared/bgm-cues";
 import type { SeamSfxKind, Shot, ShotSeamType } from "@shared/types/domain";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
-import { getDesktopClient } from "../../lib/desktop-client";
-import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
 import { previewSeamSfxOnce } from "./useSeamPreviewAudio";
 
 const SEAM_TYPES: Array<{ id: ShotSeamType; label: string }> = [
@@ -15,8 +12,6 @@ const SEAM_TYPES: Array<{ id: ShotSeamType; label: string }> = [
 ];
 
 export function ShotSeamControls(props: {
-  projectId: string;
-  episodeId: string;
   shot: Shot;
   isLastShot: boolean;
   onUpdate: (patch: {
@@ -26,55 +21,13 @@ export function ShotSeamControls(props: {
     seamSfxType?: SeamSfxKind;
   }) => void;
 }) {
-  const { projectId, episodeId, shot, isLastShot, onUpdate } = props;
-  const showToast = useStudioStore((s) => s.showToast);
-  const [rendering, setRendering] = useState(false);
-  const [previewSrc, setPreviewSrc] = useState<string | null>(null);
-  const [previewNote, setPreviewNote] = useState<string | null>(null);
-
-  useEffect(() => {
-    setPreviewSrc(null);
-    setPreviewNote(null);
-  }, [
-    shot.id,
-    shot.seamTransitionType,
-    shot.seamTransitionSec,
-    shot.audioJcutSec,
-    shot.seamSfxType,
-    shot.trimInSec,
-    shot.trimOutSec,
-    shot.durationSec,
-  ]);
-
+  const { shot, isLastShot, onUpdate } = props;
   if (isLastShot) return null;
 
   const seamType: ShotSeamType = shot.seamTransitionType ?? "cut";
   const seamSec = shot.seamTransitionSec ?? 0.4;
   const jcutSec = shot.audioJcutSec ?? 0;
   const seamSfx: SeamSfxKind = shot.seamSfxType ?? "none";
-
-  async function handlePreviewSeam() {
-    const flushed = await flushPendingSaves();
-    if (!flushed) {
-      showToast("保存失败，请先重试保存后再渲染接缝试片");
-      return;
-    }
-    setRendering(true);
-    try {
-      const client = getDesktopClient();
-      const res = await client.previewShotSeam({ projectId, episodeId, shotId: shot.id });
-      if (res.ok && res.mediaPath) {
-        setPreviewSrc(`${client.mediaUrl(projectId, res.mediaPath)}?t=${Date.now()}`);
-        setPreviewNote(res.message);
-      } else {
-        showToast(res.message || "接缝试片渲染失败");
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "接缝试片渲染失败");
-    } finally {
-      setRendering(false);
-    }
-  }
 
   return (
     <div
@@ -86,44 +39,7 @@ export function ShotSeamControls(props: {
           <Blend className="w-3.5 h-3.5 text-[var(--accent-primary-text)] shrink-0" />
           <span className="truncate">接缝转场与音画错峰</span>
         </span>
-        <button
-          type="button"
-          data-testid="btn-preview-seam"
-          disabled={rendering}
-          onClick={() => void handlePreviewSeam()}
-          className="btn-secondary h-6 px-2 text-[10px] shrink-0"
-          title="使用与正式导出相同的 FFmpeg 管线渲染本接缝前后短试片（含裁切点、转场、J/L-Cut 与短音效）"
-        >
-          {rendering ? <Loader2 className="w-3 h-3 animate-spin" /> : <Eye className="w-3 h-3" />}
-          <span>{rendering ? "渲染中…" : "看接缝"}</span>
-        </button>
       </div>
-
-      {previewSrc && (
-        <div
-          data-testid="seam-preview-player"
-          className="rounded-lg overflow-hidden border border-[var(--border-strong)] bg-black flex flex-col"
-        >
-          <div className="flex items-center justify-between px-2 py-1 bg-[var(--bg-surface)] text-[10px] text-[var(--text-secondary)]">
-            <span className="truncate">{previewNote ?? "真实渲染接缝试片"}</span>
-            <button
-              type="button"
-              aria-label="关闭接缝试片"
-              onClick={() => setPreviewSrc(null)}
-              className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          </div>
-          <video
-            src={previewSrc}
-            controls
-            autoPlay
-            playsInline
-            className="w-full max-h-[160px] object-contain bg-black"
-          />
-        </div>
-      )}
 
       <SlidingSegmentedControl
         ariaLabel="接缝转场类型"

@@ -1,4 +1,4 @@
-import { deterministicDigestHex } from "./studio-truth";
+import { adoptedPair, seamVisualDigest, type ReviewConfirmation } from "./seam-evidence";
 import { resolveShotEffectiveZone, resolveUpstreamAdoptedTakeForShot, isKnownValue } from "./continuity-validator";
 import { hasUnresolvedSeamIssue, isSvgPlaceholderPath, resolveActiveVisualTake, resolveShotTrimWindow } from "./media-selection";
 import type {
@@ -49,6 +49,7 @@ export type SeamContinuityAudit = {
   visualLabel: string;
   visualInvalidated: boolean;
   visualNote: string;
+  evidence: ReturnType<typeof adoptedPair>;
   overallTone: "success" | "amber" | "danger";
 };
 
@@ -70,21 +71,6 @@ type ParsedJobRequestSnapshot = {
 
 export function formatTrimSig(trimInSec: number, trimOutSec: number): string {
   return `${trimInSec.toFixed(2)}-${trimOutSec.toFixed(2)}`;
-}
-
-function seamVisualDigest(workspace: ProjectWorkspace, prev: Shot, next: Shot): string {
-  const shotKey = (shot: Shot) => {
-    const take = resolveActiveVisualTake(shot, workspace.takes);
-    const win = resolveShotTrimWindow(shot);
-    return [shot.id, take?.id, take?.mediaSha256, win.trimInSec, win.trimOutSec, win.playbackRate,
-      win.freezeTailSec, shot.reframe?.zoom ?? 1, shot.reframe?.panX ?? 0, shot.reframe?.panY ?? 0,
-      shot.cameraMove, shot.colorGradePreset, shot.impactFx, shot.overlayCard ?? null];
-  };
-  const transition = prev.seamTransitionType ?? "cut";
-  return deterministicDigestHex(JSON.stringify([
-    workspace.project.aspectRatio, workspace.episodes.find((e) => e.id === prev.episodeId)?.colorGradePreset,
-    shotKey(prev), shotKey(next), transition, transition === "cut" ? null : prev.seamTransitionSec ?? 0.4,
-  ]));
 }
 
 export function buildSeamVisualReviewSheetPatch(
@@ -124,10 +110,13 @@ export function buildSeamVisualReviewUpdate(
   workspace: ProjectWorkspace,
   audit: Pick<SeamContinuityAudit, "prevShotId" | "nextShotId">,
   status: SeamVisualReviewStatus,
+  proof?: ReviewConfirmation,
 ): { shotId: string; performanceSheet: ShotPerformanceSheet } | null {
   const prevShot = workspace.shots.find((s) => s.id === audit.prevShotId);
   const nextShot = workspace.shots.find((s) => s.id === audit.nextShotId);
-  if (!prevShot || !nextShot) return null;
+  if (!prevShot || !nextShot || prevShot.episodeId !== nextShot.episodeId) return null;
+  const pair = adoptedPair(workspace, prevShot, nextShot);
+  if (status === "verified" && (!pair || !proof?.picture || !proof.action || proof.digest !== pair.digest)) return null;
   const prevTake = resolveActiveVisualTake(prevShot, workspace.takes);
   const nextTake = resolveActiveVisualTake(nextShot, workspace.takes);
   const prevWin = resolveShotTrimWindow(prevShot);
@@ -136,6 +125,8 @@ export function buildSeamVisualReviewUpdate(
     shotId: nextShot.id,
     performanceSheet: buildSeamVisualReviewSheetPatch(nextShot, {
       status,
+      checkedBoth: status === "verified",
+      note: status === "issue" ? proof?.problem : undefined,
       prevShotId: prevShot.id,
       prevTakeId: prevTake?.id ?? null,
       nextTakeId: nextTake?.id ?? null,
@@ -431,8 +422,9 @@ export function auditShotSeamContinuity(
   const planConflictCheck = evaluatePlanConflictCheck(workspace, prevShot, nextShot);
 
   const review = nextShot.performanceSheet?.seamVisualReview ?? null;
-  const reviewMatchesCurrent = Boolean(review?.visualDigest && review.prevShotId === prevShot.id &&
-    review.visualDigest === seamVisualDigest(workspace, prevShot, nextShot));
+  const evidence = adoptedPair(workspace, prevShot, nextShot);
+  const reviewMatchesCurrent = Boolean(evidence && review?.checkedBoth && review.prevShotId === prevShot.id &&
+    review.visualDigest === evidence.digest);
   const unresolvedIssue = hasUnresolvedSeamIssue(prevShot, nextShot);
   const visualStatus: SeamVisualReviewStatus = unresolvedIssue ? "issue" : reviewMatchesCurrent ? review!.status : "pending_watch";
   const visualInvalidated = Boolean(review && review.status !== "pending_watch" && !reviewMatchesCurrent);
@@ -461,7 +453,7 @@ export function auditShotSeamContinuity(
     refCheck,
     versionCheck,
     planConflictCheck,
-    visualStatus,
+    visualStatus, evidence,
     visualLabel,
     visualInvalidated,
     visualNote: reviewMatchesCurrent || unresolvedIssue ? (review?.note ?? "") : "",

@@ -102,3 +102,11 @@ describe("网页剧本只采用本轮有效预览", () => {
     expect(window.aivora!.updateEpisode).not.toHaveBeenCalled();
   });
 });
+
+it("改稿时逐场显示实际行动线，必拍段不足只提醒，不替过场加戏", () => {
+  expect(document.body.textContent).toContain("1 场不足两段必拍");
+  type("剧本草稿", draftA + "\n【必拍】末班船已经开走。\n【必拍】船夫收起票根，转向小路。");
+  expect(document.body.textContent).toContain("末班船已经开走。 → 船夫收起票根");
+  expect(document.body.textContent).not.toContain("不足两段必拍");
+  expect(apply()?.disabled).toBe(false);
+});

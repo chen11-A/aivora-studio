@@ -8,24 +8,45 @@ export function reviewStoryObligations(
 ): Array<Omit<ScriptReviewIssue, "id">> {
   const issues: Array<Omit<ScriptReviewIssue, "id">> = [];
   const beats = collectStoryObligations(markedParagraphs);
+  let lastScene = -1;
+  let lastShot = -1;
+  let lastChar = 0;
   for (const { paragraphIndex, text } of beats) {
     const clauses = text.split(/[。！？；，、]/).map(normalizeStoryEvidence).filter(Boolean);
     let candidateScene: number | null = null;
     const covered = proposal.scenes.some((scene, sceneIndex) => {
       if (scene.paragraphStart !== undefined && scene.paragraphEnd !== undefined &&
           (paragraphIndex < scene.paragraphStart || paragraphIndex > scene.paragraphEnd)) return false;
-      const shots = scene.shots.filter((shot) => shot.sourceSpan &&
-        shot.sourceSpan.paragraphStart <= paragraphIndex && shot.sourceSpan.paragraphEnd >= paragraphIndex);
-      if (!shots.length) return false;
-      candidateScene ??= sceneIndex;
-      const evidence = shots.flatMap((shot) => [shot.visualPrompt, shot.dialogue, ...(shot.dialogue ? [`${shot.speaker}：${shot.dialogue}`] : [])]).map(normalizeStoryEvidence);
-      return clauses.length > 0 && clauses.every((clause) => evidence.some((item) => item.includes(clause)));
+      let shotIndex = sceneIndex === lastScene ? lastShot : 0;
+      if (sceneIndex < lastScene || !clauses.length) return false;
+      let char = sceneIndex === lastScene ? lastChar : 0;
+      for (const clause of clauses) {
+        let found = false;
+        for (; shotIndex < scene.shots.length; shotIndex++, char = 0) {
+          const shot = scene.shots[shotIndex]!;
+          if (!shot.sourceSpan || shot.sourceSpan.paragraphStart > paragraphIndex ||
+              shot.sourceSpan.paragraphEnd < paragraphIndex) continue;
+          candidateScene ??= sceneIndex;
+          const evidence = [shot.visualPrompt, shot.dialogue ? `${shot.speaker}：${shot.dialogue}` : ""]
+            .map(normalizeStoryEvidence).join("\n");
+          const start = evidence.indexOf(clause, char);
+          if (start < 0) continue;
+          char = start + clause.length;
+          found = true;
+          break;
+        }
+        if (!found) return false;
+      }
+      lastScene = sceneIndex;
+      lastShot = shotIndex;
+      lastChar = char;
+      return true;
     });
     if (!covered) issues.push({
       severity: "warn", category: "missing_required_story_beat",
       sceneIndex: candidateScene, shotIndex: null, shotId: null, paragraphIndex,
       locationLabel: `原文第 ${paragraphIndex + 1} 段`,
-      message: `未在对应镜头的画面或对白中核对到必拍事件：${text.slice(0, 100)}`,
+      message: `未按原文顺序在对应镜头的画面或对白中核对到必拍事件：${text.slice(0, 100)}`,
       suggestion: "请补足事件的原因和结果。如用等义画面表达，请先看预演确认，不要只看原文段号或镜头标题。",
     });
   }
