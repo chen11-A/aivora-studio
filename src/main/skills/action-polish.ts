@@ -5,9 +5,9 @@ import {
 } from "../../shared/types/story-pipeline";
 import { detectKeyBeat } from "./cast-extractor";
 
-export const ACTION_POLISH_SKILL_VERSION = "1.0.0";
+export const ACTION_POLISH_SKILL_VERSION = "1.1.0";
 
-export const ACTION_POLISH_SYSTEM_PROMPT = `你是 AIVORA Studio 的单镜动作精修助手：仅针对一个复杂动作/情绪镜头，将其拆解为清晰的起势—发力—定格三拍视觉描述，不编造原文以外的人物或台词。只返回严格 JSON：
+export const ACTION_POLISH_SYSTEM_PROMPT = `你是 AIVORA Studio 的单镜动作精修助手：仅针对一个复杂动作/情绪镜头，将其拆解为清晰的起势—发力—定格三拍视觉描述，不编造原文以外的人物或台词。保留既定的触发者、受影响对象、动作顺序和收镜结果，不把被迫改成主动；原文未说明的动作不补写。不必移动角色或镜头来突出结果，可以通过同机位内的构图与局部光线提高可辨性。只返回严格 JSON：
 {
   "refinedVisualPrompt": "起势、过程与定格清晰的镜头画面描述",
   "suggestedScale": "近景",
@@ -34,39 +34,33 @@ export function buildActionPolishUserPrompt(shot: Shot, assets: Asset[]): string
     .join("\n");
 }
 
-export function buildOfflineActionPolish(shot: Shot, assets: Asset[]): ActionPolishProposal {
+export function buildOfflineActionPolish(
+  shot: Pick<Shot, "id" | "title" | "visualPrompt" | "characterAssetIds" | "keyBeatReason" | "scale" | "cameraMove" | "durationSec">,
+  assets: Asset[],
+): ActionPolishProposal {
   const base = shot.visualPrompt.trim() || shot.title;
   const beat = detectKeyBeat(base);
-  const clauses = base
-    .split(/[，。；;、]/)
-    .map((s) => s.trim())
-    .filter((s) => s.length >= 2);
-  const actionBeats =
-    clauses.length >= 3
-      ? [
-          `起势：${clauses[0]}`,
-          `核心动作：${clauses[1]}`,
-          `定格反应：${clauses[2]}`,
-        ]
-      : clauses.length === 2
-        ? [
-            `起势：${clauses[0]}`,
-            `核心动作：${clauses[1]}`,
-            "定格反应：保留 0.6 秒微表情与受击/承接余韵",
-          ]
-        : [
-            `起势：确立人物站位与道具空间关系（${base.slice(0, 18)}）`,
-            "核心动作：清晰呈现手部发力与身体重心变化",
-            "定格反应：保留 0.6 秒微表情与受击/承接余韵",
-          ];
+  const sentences = base
+    .split(/(?<=[。！？；;])\s*/)
+    .map((sentence) => sentence.trim())
+    .filter(Boolean);
+  const actionBeats = [
+    sentences.length > 1
+      ? `起势：${sentences[0]}`
+      : "起势：按原描述建立位置、朝向和起始状态。",
+    `过程：${sentences.length > 2 ? sentences.slice(1, -1).join("") : (sentences[1] ?? base)}`,
+    sentences.length > 2
+      ? `结果：${sentences.at(-1)}`
+      : "结果：保留原描述明确给出的收镜状态，不添加动作。",
+  ];
 
   const charNames = shot.characterAssetIds
     .map((id) => assets.find((a) => a.id === id)?.name)
     .filter(Boolean);
   const refinedVisualPrompt = [
-    `${shot.scale === "远景" ? "近景" : shot.scale}起幅，${base}`,
+    `${shot.scale}起幅，${base}`,
     charNames.length > 0 ? `焦点锁定${charNames.join("与")}的动作衔接与视线方向` : "",
-    "明确起势、发力瞬间与结尾 0.5 秒定格反应，避免画面跳切与主体模糊。",
+    "在现有景别和时长内呈现原有动作与结果，不添加动作，不强制定格。",
   ]
     .filter(Boolean)
     .join("；");
@@ -86,9 +80,9 @@ export function buildOfflineActionPolish(shot: Shot, assets: Asset[]): ActionPol
     shotId: shot.id,
     originalPrompt: base,
     refinedVisualPrompt,
-    suggestedScale: beat.keyBeat ? "近景" : shot.scale,
-    suggestedCameraMove: beat.keyBeat && shot.cameraMove === "固定" ? "跟拍" : shot.cameraMove,
-    suggestedDurationSec: Math.max(3, Math.min(8, Math.round(shot.durationSec))),
+    suggestedScale: shot.scale,
+    suggestedCameraMove: shot.cameraMove,
+    suggestedDurationSec: Math.max(1, Math.min(15, Math.round(shot.durationSec))),
     actionBeats,
     keyBeat: true,
     keyBeatReason: beat.reason || shot.keyBeatReason || "用户主动精修的核心动作镜",
