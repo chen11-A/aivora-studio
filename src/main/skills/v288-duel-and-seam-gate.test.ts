@@ -38,9 +38,11 @@ const mockVault = createSecretVault({
 
 const cleanupDirs: string[] = [];
 const stores: ProjectStore[] = [];
+const globalStores: GlobalConfigStore[] = [];
 
 afterEach(() => {
   for (const s of stores.splice(0)) s.closeAll();
+  for (const g of globalStores.splice(0)) g.close();
   for (const d of cleanupDirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
@@ -50,6 +52,7 @@ function createHarness() {
   const store = new ProjectStore(path.join(root, "projects"));
   stores.push(store);
   const globalConfig = new GlobalConfigStore(path.join(root, "global"), mockVault);
+  globalStores.push(globalConfig);
   const oauth = new OAuthManager(globalConfig, async () => undefined);
   const director = new DirectorService(store, globalConfig, oauth);
   return { root, store, director };
