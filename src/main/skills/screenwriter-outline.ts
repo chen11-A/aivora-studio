@@ -1,4 +1,5 @@
 import { stripStoryBeatMarker } from "../../shared/story-obligations";
+import { isScriptMetadataLine } from "../../shared/story-intake";
 import { isScreenplayTargetHeader, screenplayTargetSeconds } from "../../shared/screenplay-writing";
 import type { Asset } from "../../shared/types/domain";
 import type {
@@ -98,7 +99,9 @@ function buildSceneDraft(params: {
 }): ScreenwriterSceneDraft {
   const slice = params.paragraphs.slice(params.paragraphStart, params.paragraphEnd + 1);
   const charCount = slice.reduce((acc, s) => acc + s.replace(/\s+/g, "").length, 0);
-  const nonHeadingLines = slice.filter((l) => !isExplicitSceneHeading(l) && !isChapterHeading(l));
+  const nonHeadingLines = slice.filter(
+    (l) => !isExplicitSceneHeading(l) && !isChapterHeading(l) && !isScriptMetadataLine(l),
+  );
   const summarySource = nonHeadingLines[0] ?? slice[0] ?? "";
   const locationName = inferSceneLocationName(slice, params.customTitle ?? "");
   const fallbackClause = (summarySource.split(/[，。！？!?；;：:]/)[0] ?? "").trim();
@@ -154,9 +157,9 @@ function partitionRangeIntoScenes(params: {
       hasExplicitScenes = true;
       if (i > curStart) {
         const prefixSlice = paragraphs.slice(curStart, i);
-        const prefixOnlyHeadings = prefixSlice.every((l) => isChapterHeading(l));
+        const prefixOnlyHeadings = prefixSlice.every((l) => isChapterHeading(l) || isScriptMetadataLine(l));
         if (prefixOnlyHeadings && rawRanges.length === 0) {
-          // Keep leading chapter heading attached to the first explicit scene so no heading-only scene is emitted
+          // Keep leading chapter/metadata lines attached to the first explicit scene so no metadata-only scene is emitted
           curTitle = normalizeHeadingTitle(line, 112);
           continue;
         }

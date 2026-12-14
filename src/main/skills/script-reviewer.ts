@@ -1,3 +1,4 @@
+import { isCreativeBriefOnly, isScriptMetadataLine } from "../../shared/story-intake";
 import type { Asset, ProjectWorkspace } from "../../shared/types/domain";
 import type { DirectorProposal } from "../../shared/types/jobs";
 import type {
@@ -70,6 +71,19 @@ export function reviewProposalAgainstScript(input: {
   const pushIssue = (item: Omit<ScriptReviewIssue, "id">) => {
     issues.push({ id: `rev_${issueSeq++}`, ...item });
   };
+  if (isCreativeBriefOnly(scriptText)) {
+    pushIssue({
+      severity: "error",
+      category: "ending_uncovered",
+      sceneIndex: 0,
+      shotIndex: 0,
+      shotId: null,
+      paragraphIndex: 0,
+      locationLabel: input.episodeTitle || "当前创意",
+      message: "当前正文仅为一句创意或创作要求，尚未写成可拍摄剧本",
+      suggestion: "请先在「从创意写剧本」中生成并采用完整剧本正文，再执行拆镜与审片。",
+    });
+  }
 
   let keyBeatCount = 0;
   let confirmedSpeakerCount = 0;
@@ -223,7 +237,7 @@ export function reviewProposalAgainstScript(input: {
   );
   const contentParagraphIndices: number[] = [];
   paragraphs.forEach((p, pIdx) => {
-    if (isChapterHeading(p) || isExplicitSceneHeading(p) || isStoryEndMarkerParagraph(p)) return;
+    if (isChapterHeading(p) || isExplicitSceneHeading(p) || isStoryEndMarkerParagraph(p) || isScriptMetadataLine(p)) return;
     if (normalizeGroundingText(p).length < 4) return;
     contentParagraphIndices.push(pIdx);
 

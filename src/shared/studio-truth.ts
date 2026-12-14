@@ -1,5 +1,6 @@
 import type { ExportQcReport } from "./ipc-contract";
 import {
+  hasUnresolvedSeamIssue,
   isSvgPlaceholderPath,
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
@@ -86,10 +87,11 @@ export function computeEpisodeExportSnapshotDigest(
     colorGradePreset: ep?.colorGradePreset ?? "none",
     bgmCues: epBgmCues,
     subtitleCues: ep?.subtitleCues ?? [],
-    shots: epShots.map((shot) => {
+    shots: epShots.map((shot, idx) => {
       const visual = resolveActiveVisualTake(shot, workspace.takes);
       const speech = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets).take;
       const win = resolveShotTrimWindow(shot);
+      const unresolvedSeamIssue = hasUnresolvedSeamIssue(epShots[idx - 1], shot);
       return {
         id: shot.id,
         orderIndex: shot.orderIndex,
@@ -123,6 +125,7 @@ export function computeEpisodeExportSnapshotDigest(
         selectedSpeechTakeId: shot.selectedSpeechTakeId,
         nativeAudioEnabled: shot.nativeAudioEnabled ?? true,
         preservedNativeAudio: shot.preservedNativeAudio ?? null,
+        ...(unresolvedSeamIssue ? { unresolvedSeamIssue: true } : {}),
         visualTake: visual
           ? { id: visual.id, kind: visual.kind, mediaPath: visual.mediaPath, sha: visual.mediaSha256 }
           : null,
@@ -231,7 +234,12 @@ export function deriveEpisodeDeliveryEligibility(input: {
   let svgPlaceholderCount = 0;
   let intentionalStillCount = 0;
   let missingVisualCount = 0;
-  for (const shot of epShots) {
+  let unresolvedSeamIssueCount = 0;
+  for (let i = 0; i < epShots.length; i += 1) {
+    const shot = epShots[i]!;
+    if (hasUnresolvedSeamIssue(epShots[i - 1], shot)) {
+      unresolvedSeamIssueCount += 1;
+    }
     const visual = resolveActiveVisualTake(shot, workspace.takes);
     if (!visual) {
       missingVisualCount += 1;
@@ -298,6 +306,24 @@ export function deriveEpisodeDeliveryEligibility(input: {
       intentionalStillCount,
       missingVisualCount: 0,
       reason: `含 ${svgPlaceholderCount} 个画板占位镜头，仅可导出试片；正式交付须补齐真实画面素材。`,
+    };
+  }
+
+  if (unresolvedSeamIssueCount > 0) {
+    return {
+      episodeId,
+      snapshotDigest,
+      eligibility: "preview_only",
+      reportStale: reportStale || hadStaleDelivery,
+      canPreviewExport: true,
+      canFormalDeliver: false,
+      humanReviewed: false,
+      formallyDelivered: false,
+      deliveredOutputPath: null,
+      svgPlaceholderCount: 0,
+      intentionalStillCount,
+      missingVisualCount: 0,
+      reason: `含 ${unresolvedSeamIssueCount} 处标记为「画面穿帮待修」的接缝，仅可导出试片；修复并复核后方可正式交付。`,
     };
   }
 

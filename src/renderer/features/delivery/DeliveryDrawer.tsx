@@ -1,6 +1,7 @@
 import { FolderOpen, RefreshCw, ShieldCheck, X } from "lucide-react";
 import {
   estimateEpisodeNominalDurationSec,
+  hasUnresolvedSeamIssue,
   isSvgPlaceholderPath,
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
@@ -66,6 +67,14 @@ export function buildDeliveryEpisodeCards(
         const previewVis = vis ?? resolvePreviewVisualTake(sh, workspace.takes);
         const sp = resolveEffectiveSpeechTake(sh, workspace.takes, workspace.assets);
         const base = { episodeId: epId, episodeNumber: idx + 1, episodeTitle: ep.title, shotId: sh.id, shotIndex: sIdx + 1, shotTitle: sh.title };
+        if (hasUnresolvedSeamIssue(shots[sIdx - 1], sh)) {
+          issues.push({
+            ...base,
+            id: `${epId}-${sh.id}-seam-issue`,
+            severity: "error",
+            label: `第 ${idx + 1} 集 · 镜 ${String(sIdx).padStart(2, "0")}→${String(sIdx + 1).padStart(2, "0")} 已标为「画面穿帮待修」`,
+          });
+        }
         if (!vis) {
           issues.push({
             ...base,

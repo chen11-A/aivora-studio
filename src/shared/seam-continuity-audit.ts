@@ -1,6 +1,6 @@
 import { deterministicDigestHex } from "./studio-truth";
 import { resolveShotEffectiveZone, resolveUpstreamAdoptedTakeForShot, isKnownValue } from "./continuity-validator";
-import { isSvgPlaceholderPath, resolveActiveVisualTake, resolveShotTrimWindow } from "./media-selection";
+import { hasUnresolvedSeamIssue, isSvgPlaceholderPath, resolveActiveVisualTake, resolveShotTrimWindow } from "./media-selection";
 import type {
   LightState,
   SeamVisualReview,
@@ -9,6 +9,8 @@ import type {
 } from "./types/continuity";
 import type { Job, ProjectWorkspace, Shot } from "./types/domain";
 import { ShotPerformanceSheetSchema, type ShotPerformanceSheet } from "./types/performance-sheet";
+
+export { hasUnresolvedSeamIssue };
 
 export type SeamRefCheck = {
   status: "sent" | "missing_required" | "untracked";
@@ -83,11 +85,6 @@ function seamVisualDigest(workspace: ProjectWorkspace, prev: Shot, next: Shot): 
     workspace.project.aspectRatio, workspace.episodes.find((e) => e.id === prev.episodeId)?.colorGradePreset,
     shotKey(prev), shotKey(next), transition, transition === "cut" ? null : prev.seamTransitionSec ?? 0.4,
   ]));
-}
-
-export function hasUnresolvedSeamIssue(prev: Shot | undefined, next: Shot): boolean {
-  const review = next.performanceSheet?.seamVisualReview;
-  return Boolean(prev && review?.status === "issue" && review.prevShotId === prev.id);
 }
 
 export function buildSeamVisualReviewSheetPatch(

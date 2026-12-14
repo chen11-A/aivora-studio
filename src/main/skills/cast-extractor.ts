@@ -2,69 +2,31 @@ import type { Asset, SpeakerStatus, VideoPlanMode } from "../../shared/types/dom
 import type { ScreenwriterProposedAsset } from "../../shared/types/story-pipeline";
 import { extractScriptDialogueLines, isLikelyNonDialogueQuote } from "./director-grounding";
 
-import { isCreativeBriefOnly, parseUnquotedSpeech } from "../../shared/story-intake";
+import {
+  CHARACTER_ROSTER_HEADER_RE,
+  isCreativeBriefOnly,
+  isScriptMetadataLine,
+  parseUnquotedSpeech,
+} from "../../shared/story-intake";
+import {
+  ACTION_VERB_EMBEDDED_RE,
+  KEY_BEAT_PATTERNS,
+  LOCATION_SUFFIX_RE,
+  NARRATIVE_ACTION_VERBS,
+  NON_CHARACTER_META_HEADER_RE,
+  NON_CHARACTER_WORDS,
+  SPEECH_ACTION_SUFFIXES,
+} from "./cast-lexicon";
 
-const NON_CHARACTER_HEADER_RE =
-  /^(时间|地点|人物|场景|旁白说明|备注|画面|景别|石碑铭文|铭文|碑文|传闻|传说|古语|注|提示|说明)$/;
-
-const SPEECH_ACTION_SUFFIXES = [
-  "低声催促道", "沉声问道", "咬牙低吼道", "冷笑一声", "叹了口气", "顿了顿",
-  "轻声说", "低声问", "沉声道", "冷声道", "淡声道", "急声道", "厉声道",
-  "朗声道", "怒喝道", "高声喊", "轻声问", "柔声道", "微笑道", "苦笑道",
-  "嗤笑道", "冷笑道", "笑着说", "哭着说", "咬牙道", "皱眉道", "回头道",
-  "转头问", "抬眼看", "抬眼道", "抬头看", "抬头道", "开口道", "接话道",
-  "追问道", "反问道", "催促道", "提醒道", "警告道", "打断道", "喃喃道",
-  "自语道", "应声道", "回话道", "冷哼道", "喝问道", "摇头道", "点头道",
-  "起身道", "挥手道", "喊道", "吼道", "问道", "说道", "笑道", "叹道",
-  "答道", "回道", "怒道", "喝道", "叫道", "急道", "忙道", "怒问", "轻问",
-  "冷问", "惊呼", "失声", "嘶吼", "低吼", "低笑", "轻笑", "淡笑", "冷喝",
-  "怒吼", "叹息", "沉吟", "顿住", "顿声", "挑眉", "垂眸", "抬眸", "抿唇",
-  "眯眼", "侧目", "看他", "看她", "看去", "微愣", "睁眼", "闭眼", "低声",
-  "轻声", "沉声", "冷笑", "苦笑", "嗤笑", "微笑", "冷哼", "抬眼", "抬头",
-  "低头", "转头", "回头", "起身", "皱眉", "咬牙", "攥紧", "推开", "点头",
-  "摇头", "开口", "接话", "插嘴", "追问", "反问", "催促", "提醒", "警告",
-  "打断", "喃喃", "自语", "望向", "盯着", "看向", "扫过", "问", "道", "说",
-  "喊", "吼", "叫", "叹", "笑", "答", "回", "应", "喝",
-].sort((a, b) => b.length - a.length);
-
-const NON_CHARACTER_WORDS = new Set([
-  "他", "她", "它", "我", "你", "您", "咱们", "我们", "你们", "他们", "她们",
-  "众人", "大家", "人群", "有人", "那人", "此人", "来人", "旁人", "路人", "声音",
-  "风声", "雨声", "脚步", "黑影", "身影", "人影", "少年", "少女", "男子", "女子",
-  "老者", "老人", "孩子", "孩童", "时间", "地点", "人物", "场景", "备注", "画面",
-  "景别", "旁白说明", "系统", "提示", "忽然", "突然", "片刻", "此时", "这时", "原来",
-  "只见", "然而", "但是", "因为", "所以", "接着", "随即", "顿时", "刹那", "瞬息",
-  "仿佛", "似乎", "不过", "其实", "竟然", "居然", "已经", "还未", "没有", "不要",
-  "不能", "可以", "应该", "只是", "唯有", "终于", "慢慢", "缓缓", "猛地", "骤然",
-  "远处", "近处", "头顶", "脚下", "身后", "身前", "眼前", "门外", "门内", "屋外",
-  "屋内", "空中", "半空", "四周", "周围", "一旁", "一边", "另一边", "话音", "空气",
-  "夜色", "夕阳", "月光", "灯光", "火光", "石碑", "黑碑", "绳索", "铁链", "长剑",
-  "话音未落", "山谷回荡", "就在街角", "石碑铭文", "铭文", "碑文", "传闻", "传说",
-]);
-
-const ACTION_VERB_EMBEDDED_RE =
-  /(问|道|说|喊|吼|叫|笑|叹|惊呼|挑眉|垂眸|抬眸|抿唇|眯眼|侧目|看他|看她|看去|微愣|失声|嘶吼|沉吟|顿住|抬眼|抬头|低头|转头|回头|皱眉|咬牙|攥|推|抓|拉|扑|跪|撞|摔|砸|抄起|拔出|抽出|伸手|抬手|摆手|挥手|迈步|转身|起身|落泪|顿了顿|冷哼|望向|盯着|看向|开口|回荡|未落|街角|铭文|传闻)$/;
-
-export const LOCATION_SUFFIX_RE =
-  /([\u4e00-\u9fa5]{1,10}(?:书店|客栈|大殿|主殿|偏殿|石碑|黑碑|断崖|山崖|悬崖|天渊|渊底|深渊|崖边|祭坛|演武场|药铺|茶楼|长街|老街|巷口|庭院|书房|城门|宗门|祠堂|古庙|酒馆|栈道|码头|密室|石室|地牢|山洞|竹林|渡口|广场|阁楼|城楼|车站|站台|月台|雨棚|医院|教室|操场|天台|走廊|听山堂|大堂|正堂|学堂))/g;
+export { LOCATION_SUFFIX_RE };
 
 export function cleanExtractedLocationName(raw: string): string {
   return raw
-    .replace(/^.*(?:压在|落在|停在|立于|位于|来到|走进|踏入|站在|回到|穿过|离开|前往|进入|走出|望向|盯着|敲打着|打着|洒在|漫过|沿着|顺着|奔向|路过|经过|走过|砸在|去|到|往|从|在|[着了])/, "")
+    .replace(/^.*(?:既至|压在|落在|停在|立于|位于|来到|走进|踏入|站在|回到|穿过|离开|前往|进入|走出|望向|盯着|敲打着|打着|洒在|漫过|沿着|顺着|奔向|路过|经过|走过|砸在|去|到|往|从|在|至|于|与|和|[着了])/, "")
     .replace(/^(?:那家|这家|一座|一片|整个|半个|前方|远处|身后|脚下|头顶|过|的)+/, "")
     .replace(/^[\u4e00-\u9fa5]{1,5}的/, "")
     .trim();
 }
-
-const KEY_BEAT_PATTERNS: Array<{ re: RegExp; tag: string }> = [
-  { re: /(攥紧|攥住|紧攥|死攥|攥索|抓紧|死抓|扣住|勒紧|绷紧)/, tag: "关键抓握动作" },
-  { re: /(猛推|一把推|推人|推下去|推落|推倒|掀翻|撞开|踹开|扑过去)/, tag: "关键推搡冲突" },
-  { re: /(指尖错开|擦肩而过|错开|脱手|滑落|坠落|跌落|下坠|悬空)/, tag: "关键失手/错开节拍" },
-  { re: /(接住|托住|挡住|拦住|护住|救下|拉住|扯住)/, tag: "关键承接/救援动作" },
-  { re: /(黑碑|石碑|古碑|断剑|玉佩|令牌|铁索|绳索|铁棍|血印|铜铃|诗集|符箓)/, tag: "关键道具证据" },
-  { re: /(拔剑|抽出|挥剑|劈下|斩断|刺出|抄起|砸下|碎裂|炸裂|震碎)/, tag: "关键器物/爆发动作" },
-  { re: /(瞳孔骤缩|猛地抬头|骤然回头|僵住|愣在原地|失声|泪落|跪下)/, tag: "关键情绪反应" },
-];
 
 export function stripStageParenthetical(raw: string): string {
   return raw.replace(/[（(][^）)]{0,24}[）)]/g, "").trim();
@@ -98,7 +60,7 @@ export function isValidCanonicalCharacterName(raw: string): boolean {
   const name = stripStageParenthetical(raw).trim();
   if (!name) return false;
   if (name === "旁白") return false;
-  if (NON_CHARACTER_WORDS.has(name) || NON_CHARACTER_HEADER_RE.test(name)) return false;
+  if (NON_CHARACTER_WORDS.has(name) || NON_CHARACTER_META_HEADER_RE.test(name)) return false;
   if (/^第[零一二三四五六七八九十百千万0-9]+[章回卷节篇场幕集]/.test(name)) return false;
   if (/[，。！？!?：:；;“”"'「」『』（）()\s\d]/.test(name)) return false;
   if (ACTION_VERB_EMBEDDED_RE.test(name)) return false;
@@ -146,7 +108,7 @@ export function detectKeyBeat(text: string): { keyBeat: boolean; reason: string 
   return hits.length === 0 ? { keyBeat: false, reason: "" } : { keyBeat: true, reason: hits.join(" · ") };
 }
 
-const VISIBLE_MOTION_RE = /攀(?:爬|上)|翻上|迈入|走进|走入|踏入|退到|后退|跑过|奔跑|爬起|站起|站稳|起身|抬手|伸手|转身|回头|睁眼|张开.{0,5}(?:翅|翼)|振[翅翼]|(?:飞|掠)(?:出|过|入|越|向|离)|化(?:为|作).{0,4}(?:鸦|鸟|影)|(?:羽翼|翅膀).{0,5}(?:掠|展开)|(?:水滴|雨滴|水珠).{0,9}(?:落|悬)|悬停|悬住|振翅|振翼|恢复高度|拉高|转回|沿着[^，。]{0,15}走|顺着[^，。]{0,15}走|手掌一撑|撑上|拉上|扶上|扶起|拉出|救起|撑起|撑开|被拉|碰撞|相撞|施法|符轮.{0,5}(?:展开|裂|碎)|(?:光|火|烟|粒子).{0,7}(?:涌|散|熄|闪|飞|燃|崩裂)/;
+const VISIBLE_MOTION_RE = /攀(?:爬|上)|翻上|迈入|走进|走入|踏入|退到|后退|暴退|倒退|跃起|纵身|腾空|闪身|侧身|跑过|奔跑|爬起|站起|站稳|起身|抬手|伸手|转身|回头|睁眼|张开.{0,5}(?:翅|翼)|振[翅翼]|(?:飞|掠)(?:出|过|入|越|向|离)|化(?:为|作).{0,4}(?:鸦|鸟|影)|(?:羽翼|翅膀).{0,5}(?:掠|展开)|(?:水滴|雨滴|水珠).{0,9}(?:落|悬)|悬停|悬住|振翅|振翼|恢复高度|拉高|转回|沿着[^，。]{0,15}走|顺着[^，。]{0,15}走|手掌一撑|撑上|拉上|扶上|扶起|拉出|救起|撑起|撑开|被拉|碰撞|相撞|对撞|交锋|交手|斗法|试剑|过招|格挡|招架|施法|掐诀|结印|捏诀|催动|祭出|御剑|剑气|剑光|拔剑|挥剑|劈下|劈出|斩出|刺出|气浪|符轮.{0,5}(?:展开|裂|碎)|(?:光|火|烟|粒子).{0,7}(?:涌|散|熄|闪|飞|燃|崩裂)/;
 
 const CONTINUITY_MOTION_RE = /(?:往|向)[前后左右](?:迈|退|走)?(?:了)?[一两二三\d]+步|(?:迈|退|走)(?:了)?[一两二三\d]+步|坐下|(?:湿衣角|衣角).{0,12}(?:提起|提出来)|(?:视线|目光).{0,8}(?:移向|转向|落在)|望向|看了[^，。！？；]{1,8}一眼/;
 
@@ -237,8 +199,9 @@ export function extractCanonicalCastAndScenes(
     });
   };
 
-  const suffixAlternation = SPEECH_ACTION_SUFFIXES.slice(0, 45).join("|");
-  const actionSubjectRe = new RegExp(`(?:^|[，。！？!?；;\\s])([\\u4e00-\\u9fa5]{2,3})(?:${suffixAlternation})`, "g");
+  const verbAlternation = [...new Set([...SPEECH_ACTION_SUFFIXES, ...NARRATIVE_ACTION_VERBS])].join("|");
+  const actionSubjectRe = new RegExp(`(?:^|[，。！？!?；;\\s])([\\u4e00-\\u9fa5]{2,3})(?:[（(][^）)]{0,16}[）)])?(?:${verbAlternation})`, "g");
+  const coSubjectDuelRe = /(?:^|[，。！？!?；;\s])([\u4e00-\u9fa5]{2,3})[与和跟同]([\u4e00-\u9fa5]{2,3})(?:在[\u4e00-\u9fa5]{1,8})?(?:对峙|交锋|交手|斗法|试剑|过招|相视|并肩)/g;
 
   for (const line of paragraphs) {
     // 1. Scene heading location extraction (e.g. "第一场 · 天渊崖边 · 夜")
@@ -252,11 +215,26 @@ export function extractCanonicalCastAndScenes(
       continue;
     }
 
-    // 2. Strict screenplay speaker colon format ("林晚（轻声）：这家店居然还开着。")
+    // 1b. Screenplay character bio bullet ("- 顾玄（青衫剑修）：沉稳内敛")
+    const bioBullet = /^[-•*·]\s*([\u4e00-\u9fa5]{2,4})(?:[（(][^）)]{0,40}[）)])?[：:]/.exec(line);
+    if (bioBullet) {
+      recordChar(bioBullet[1]!, line, 3);
+      continue;
+    }
+
+    // 2. Strict screenplay speaker or character roster colon format ("林晚：..." or "人物：顾玄（...）、沈清（...）")
     const spColon = /^([^：:（(\s]{2,10})(?:[（(][^）)]{0,24}[）)])?[：:]\s*(.+)$/.exec(line);
     if (spColon && !/^第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回卷节篇场幕集]/.test(line)) {
       const rawHead = spColon[1]!.trim();
-      if (!NON_CHARACTER_HEADER_RE.test(rawHead)) {
+      if (CHARACTER_ROSTER_HEADER_RE.test(rawHead)) {
+        const cleanedRoster = spColon[2]!.replace(/[（(][^）)]{0,48}[）)]/g, "");
+        for (const seg of cleanedRoster.split(/[、，,；;／/|\s]+/)) {
+          const roleName = seg.split(/[—\-:：]/)[0]?.trim() ?? "";
+          if (isValidCanonicalCharacterName(roleName)) recordChar(roleName, line, 3);
+        }
+        continue;
+      }
+      if (!NON_CHARACTER_META_HEADER_RE.test(rawHead)) {
         const candidate = stripActionSpeechSuffix(rawHead);
         if (candidate !== "旁白" && isValidCanonicalCharacterName(candidate)) {
           recordChar(candidate, line, 2);
@@ -293,10 +271,16 @@ export function extractCanonicalCastAndScenes(
       if (candidate && candidate !== "旁白") recordChar(candidate, line, 2);
     }
 
-    // 4. General narrative subject + speech/action verb mentions (and off-screen voice attribution)
+    // 4. General narrative subject + speech/action verb mentions, co-subject duels, and off-screen voice attribution
     actionSubjectRe.lastIndex = 0;
     let am: RegExpExecArray | null;
     while ((am = actionSubjectRe.exec(line)) !== null) recordChar(am[1]!, line, 1);
+    coSubjectDuelRe.lastIndex = 0;
+    let dm: RegExpExecArray | null;
+    while ((dm = coSubjectDuelRe.exec(line)) !== null) {
+      recordChar(dm[1]!, line, 2);
+      recordChar(dm[2]!, line, 2);
+    }
     const offVoiceM = /(?:院外|门外|屋外|窗外|电话那头|听筒里)传来([\u4e00-\u9fa5]{2,4}?)(?:低沉|沉稳|清冷|熟悉|沙哑|焦急)?的?(?:声音|嗓音|呼喊)/.exec(line);
     if (offVoiceM) recordChar(offVoiceM[1]!, line, 2);
 
@@ -368,7 +352,9 @@ export function resolveParagraphSpeaker(
   assetIdByName?: Map<string, string>,
 ): ResolvedParagraphSpeech {
   const line = paragraph.trim();
-  if (isCreativeBriefOnly(line)) return { dialogue: "", speaker: "", speakerAssetId: null, speakerStatus: "none", rawSpeakerHint: "" };
+  if (isCreativeBriefOnly(line) || isScriptMetadataLine(line)) {
+    return { dialogue: "", speaker: "", speakerAssetId: null, speakerStatus: "none", rawSpeakerHint: "" };
+  }
   const quoted = extractScriptDialogueLines(line);
   // Find the quote position of the actual first spoken dialogue (skipping quoted shop/book names!)
   let dialogueQuoteIdx = -1;
@@ -465,7 +451,7 @@ export function resolveParagraphSpeaker(
   if (spColon && !/^第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回卷节篇场幕集]/.test(line)) {
     const rawSpeaker = spColon[1]!.trim();
     const speech = spColon[2]!.trim();
-    if (NON_CHARACTER_HEADER_RE.test(rawSpeaker)) {
+    if (NON_CHARACTER_META_HEADER_RE.test(rawSpeaker)) {
       return { dialogue: "", speaker: "", speakerAssetId: null, speakerStatus: "none", rawSpeakerHint: "" };
     }
     if (rawSpeaker === "旁白") {

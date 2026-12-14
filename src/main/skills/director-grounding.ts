@@ -1,5 +1,5 @@
 import { isScreenplayTargetHeader, paceScreenplayCuts, screenplayTargetSeconds } from "../../shared/screenplay-writing";
-import { isCreativeBriefOnly, parseUnquotedSpeech } from "../../shared/story-intake";
+import { isCreativeBriefOnly, isScriptMetadataLine, NON_CHARACTER_META_HEADER_RE, parseUnquotedSpeech } from "../../shared/story-intake";
 import type {
   DirectorGroundingReport,
   DirectorProposal,
@@ -55,7 +55,7 @@ export function extractScriptDialogueLines(scriptText: string): string[] {
 
   const dialogues: string[] = [];
   for (const line of lines) {
-    if (isCreativeBriefOnly(line) || isScreenplayTargetHeader(line)) continue;
+    if (isCreativeBriefOnly(line) || isScreenplayTargetHeader(line) || isScriptMetadataLine(line)) continue;
     // 1. Check quoted utterances (“...” or 「...」)
     const quoted: string[] = [];
     const quoteRegex = /[“「]([^”」]{1,200})[”」]/g;
@@ -71,8 +71,6 @@ export function extractScriptDialogueLines(scriptText: string): string[] {
       continue;
     }
 
-    if (isCreativeBriefOnly(line) || isScreenplayTargetHeader(line)) continue;
-
     // 2. Unquoted narrative speech with comma ("陆照问，那一声，是麒麟？" / "沈叔低声说，谢谢。渡船驶入雨幕。")
     if (/^第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回卷节篇场幕集]/.test(line)) continue;
     const commaSpeech = parseUnquotedSpeech(line);
@@ -86,12 +84,7 @@ export function extractScriptDialogueLines(scriptText: string): string[] {
     if (spMatch) {
       const speaker = spMatch[1]!.trim();
       const speech = spMatch[2]!.trim();
-      if (
-        !/^(时间|地点|人物|场景|旁白说明|备注|画面|景别|石碑铭文|铭文|碑文|传闻|传说|古语|注|提示|说明)$/.test(
-          speaker,
-        ) &&
-        speech.length >= 2
-      ) {
+      if (!NON_CHARACTER_META_HEADER_RE.test(speaker) && speech.length >= 2) {
         dialogues.push(speech);
       }
     }

@@ -1,28 +1,12 @@
 import { collectStoryObligations, stripStoryBeatMarker } from "../../shared/story-obligations";
+import { isScriptMetadataLine } from "../../shared/story-intake";
 import type { AspectRatio, Asset } from "../../shared/types/domain";
 import { DirectorProposalSchema, type DirectorProposal, type DirectorProposedShot } from "../../shared/types/jobs";
 import type { ScreenwriterSceneDraft } from "../../shared/types/story-pipeline";
-import {
-  detectKeyBeat,
-  extractCanonicalCastAndScenes,
-  inferVideoPlanMode,
-  requiresMotion,
-  isValidCanonicalCharacterName,
-  resolveParagraphSpeaker,
-  stripActionSpeechSuffix,
-} from "./cast-extractor";
+import { detectKeyBeat, extractCanonicalCastAndScenes, inferVideoPlanMode, isValidCanonicalCharacterName, requiresMotion, resolveParagraphSpeaker, stripActionSpeechSuffix } from "./cast-extractor";
 import { finalizeDirectorProposal, MAX_SHOTS_PER_SCENE } from "./director-grounding";
-import {
-  isCharacterExplicitlyOffscreen,
-  isSpeakerOffscreen,
-  resolveOnScreenCharacters,
-} from "./onscreen-characters";
-import {
-  buildScreenwriterOutline,
-  isChapterHeading,
-  isExplicitSceneHeading,
-  splitNovelParagraphs,
-} from "./screenwriter-outline";
+import { isCharacterExplicitlyOffscreen, isSpeakerOffscreen, resolveOnScreenCharacters } from "./onscreen-characters";
+import { buildScreenwriterOutline, isChapterHeading, isExplicitSceneHeading, splitNovelParagraphs } from "./screenwriter-outline";
 import { reviewProposalAgainstScript } from "./script-reviewer";
 
 export const DIRECTOR_SKILL_VERSION = "1.1.0";
@@ -261,7 +245,7 @@ export function sanitizeDirectorProposal(
       }
 
       const videoPlanMode =
-        sh.videoPlanMode === "still_motion" && requiresMotion(visibilityContext)
+        sh.videoPlanMode === "still_motion" && (beat.keyBeat || requiresMotion(visibilityContext))
           ? "paid_video"
           : sh.videoPlanMode ?? inferVideoPlanMode({
           keyBeat: beat.keyBeat,
@@ -284,6 +268,19 @@ export function sanitizeDirectorProposal(
       };
     }),
   }));
+
+  const assetCharNames = new Set(
+    cleanAssets.filter((a) => a.kind === "character").map((a) => a.name.trim()),
+  );
+  for (const name of [
+    ...canonicalCharacterNames,
+    ...cleanScenes.flatMap((sc) => sc.shots.flatMap((sh) => sh.characters)),
+  ]) {
+    if (isValidCanonicalCharacterName(name) && !assetCharNames.has(name)) {
+      assetCharNames.add(name);
+      cleanAssets.push({ kind: "character", name, description: `剧本出场角色「${name}」` });
+    }
+  }
 
   return { ...proposal, assets: cleanAssets, scenes: cleanScenes };
 }
@@ -334,7 +331,7 @@ export function buildOfflineDirectorProposal(
       for (let p = scDraft.paragraphStart; p <= Math.min(scDraft.paragraphEnd, paragraphs.length - 1); p++) {
         const line = paragraphs[p];
         if (!line) continue;
-        if (isExplicitSceneHeading(line) || isChapterHeading(line)) continue;
+        if (isExplicitSceneHeading(line) || isChapterHeading(line) || isScriptMetadataLine(line)) continue;
         slicePairs.push({ pIdx: p, text: line });
       }
       if (slicePairs.length === 0) return null;

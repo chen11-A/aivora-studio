@@ -367,6 +367,11 @@ export type EpisodeExportReadiness = {
   blockingReason: string | null;
 };
 
+export function hasUnresolvedSeamIssue(prev: Shot | undefined, next: Shot): boolean {
+  const review = next.performanceSheet?.seamVisualReview;
+  return Boolean(prev && review?.status === "issue" && review.prevShotId === prev.id);
+}
+
 /**
  * Computes episode nominal duration subtracting dissolve transition overlaps to match
  * the export timeline planner before async speech-extension probing completes.
@@ -388,33 +393,31 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
   const targetEpId = episodeId ?? workspace.episodes[0]?.id ?? null;
   const epShots = targetEpId ? workspace.shots.filter((s) => s.episodeId === targetEpId).sort((a, b) => a.orderIndex - b.orderIndex) : [];
 
-  let visualReadyCount = 0;
-  let realVideoCount = 0;
-  let realImageCount = 0;
-  let placeholderCount = 0;
-  let speechCount = 0;
-  let perShotSubtitleCount = 0;
+  let visualReadyCount = 0, realVideoCount = 0, realImageCount = 0, placeholderCount = 0, speechCount = 0, perShotSubtitleCount = 0;
   const missingVisualShots: Array<{ id: string; title: string }> = [];
   const formalBlockingIssues: EpisodeFormalBlockingIssue[] = [];
   const targetEpisode = targetEpId ? workspace.episodes.find((e) => e.id === targetEpId) : undefined;
   const scriptSync = targetEpId ? evaluateEpisodeScriptSyncStatus(workspace, targetEpId) : null;
   if (scriptSync?.isStale && epShots.length > 0) {
     formalBlockingIssues.push({
-      shotId: SCRIPT_STALE_ISSUE_SHOT_ID,
-      shotIndex: 0,
-      shotTitle: "剧本改稿同步",
+      shotId: SCRIPT_STALE_ISSUE_SHOT_ID, shotIndex: 0, shotTitle: "剧本改稿同步",
       reason: "剧本正文已改稿，旧分镜与旧签核已失效",
       suggestion: "请回「剧本」页重新拆镜并采纳新提案后再正式出片（仍可先导出试片）",
     });
   }
-  const validEpisodeSrtCues = (targetEpisode?.subtitleCues ?? []).filter(
-    (c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02,
-  );
+  const validEpisodeSrtCues = (targetEpisode?.subtitleCues ?? []).filter((c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02);
   const hasEpisodeSrt = validEpisodeSrtCues.length > 0;
 
   for (let i = 0; i < epShots.length; i += 1) {
     const shot = epShots[i]!;
     const shotIndex = i + 1;
+    if (hasUnresolvedSeamIssue(epShots[i - 1], shot)) {
+      formalBlockingIssues.push({
+        shotId: shot.id, shotIndex, shotTitle: shot.title,
+        reason: "前一镜接缝已标为「画面穿帮待修」",
+        suggestion: "回剪辑页修好该处接缝并用「看接缝」复核后再正式出片（仍可先导出试片）",
+      });
+    }
     const confirmedVisual = resolveActiveVisualTake(shot, workspace.takes);
     const previewVisual = resolvePreviewVisualTake(shot, workspace.takes);
     const effectiveSpeech = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets);
@@ -444,21 +447,12 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
     if (effectiveSpeech.status.state === "ready") speechCount += 1;
     if (shot.dialogue.trim()) {
       if (shot.speakerStatus !== "confirmed") {
-        formalBlockingIssues.push({
-          shotId: shot.id, shotIndex, shotTitle: shot.title,
-          reason: "说话人待确认", suggestion: "前往分镜页确认说话人角色",
-        });
+        formalBlockingIssues.push({ shotId: shot.id, shotIndex, shotTitle: shot.title, reason: "说话人待确认", suggestion: "前往分镜页确认说话人角色" });
       }
       if (effectiveSpeech.status.state === "missing") {
-        formalBlockingIssues.push({
-          shotId: shot.id, shotIndex, shotTitle: shot.title,
-          reason: "有对白未配音", suggestion: "前往分镜页生成或导入对白配音",
-        });
+        formalBlockingIssues.push({ shotId: shot.id, shotIndex, shotTitle: shot.title, reason: "有对白未配音", suggestion: "前往分镜页生成或导入对白配音" });
       } else if (effectiveSpeech.status.state === "stale") {
-        formalBlockingIssues.push({
-          shotId: shot.id, shotIndex, shotTitle: shot.title,
-          reason: effectiveSpeech.status.label, suggestion: "前往分镜页按当前对白重新配音（旧版本保留在候选列表供找回）",
-        });
+        formalBlockingIssues.push({ shotId: shot.id, shotIndex, shotTitle: shot.title, reason: effectiveSpeech.status.label, suggestion: "前往分镜页按当前对白重新配音（旧版本保留在候选列表供找回）" });
       }
     }
     if (shot.subtitle.trim()) perShotSubtitleCount += 1;
