@@ -56,6 +56,54 @@ describe("external web workflow pack export & drop-folder batch import", () => {
     expect(parseShotIndexFromFilename("flow_20261124_random.mp4")).toBeNull();
   });
 
+  it("keeps competing Flow returns and an image as candidates until the chosen clip is explicitly adopted", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "aivora-候选 选版-"));
+    tempDirs.push(root);
+    const store = new ProjectStore(path.join(root, "作品"));
+    try {
+      const ws = store.createProject({ name: "同一镜三条回片", aspectRatio: "16:9" });
+      const projectId = ws.project.id;
+      const episodeId = ws.episodes[0]!.id;
+      const shotId = ws.shots[0]!.id;
+      const { ffmpegPath } = await probeFfmpegStatus();
+      const drop = path.join(root, "本次回片");
+      mkdirSync(drop);
+      for (const [name, color] of [
+        ["原片.mp4", "blue"], ["原图.png", "pink"], ["01_b.mp4", "red"], ["01_c.mp4", "green"], ["01_d.png", "orange"],
+      ] as const) {
+        const old = name.startsWith("原");
+        const kind = name.endsWith(".png") ? "image" : "video";
+        const sourceFilePath = path.join(old ? root : drop, name);
+        await runMediaBinary(ffmpegPath!, [
+          "-v", "error", "-f", "lavfi", "-i", `color=${color}:s=160x90:r=24:d=1`,
+          "-threads", "1", ...(kind === "image" ? ["-frames:v", "1"] : ["-c:v", "libx264"]), sourceFilePath,
+        ]);
+        if (old) store.importShotTakeFromPath({ projectId, shotId, kind, sourceFilePath });
+      }
+      const before = store.openProject(projectId);
+      const scan = scanExternalDropFolder({ workspace: before, episodeId, folderDir: drop });
+      const items = scan.items.map(({ filePath, sha256, mediaKind }) => ({
+        filePath, shotId, mediaKind, expectedSha256: sha256,
+      }));
+      const res = await commitExternalDropImport(store, { projectId, episodeId, items, overwriteSelectedVideo: true });
+      expect(res.importedCount).toBe(3);
+      const after = store.openProject(projectId);
+      expect(after.shots[0]).toEqual(before.shots[0]);
+      expect(res.message).toContain("候选");
+      const candidates = after.takes.filter((t) => items.some((i) => i.expectedSha256 === t.mediaSha256));
+      expect(candidates).toHaveLength(3);
+      expect(candidates.every((t) => !t.isSelected)).toBe(true);
+      const chosen = candidates.find((t) => t.kind === "video")!;
+      const adopted = store.selectTake({ projectId, shotId, takeId: chosen.id, kind: "video" });
+      expect(adopted.shots[0]).toMatchObject({
+        selectedVideoTakeId: chosen.id,
+        selectedImageTakeId: before.shots[0]!.selectedImageTakeId,
+      });
+    } finally {
+      store.closeAll();
+    }
+  }, 30_000);
+
   it("exports Chinese prompt pack + real raster first frames only, scans drop folder, deduplicates SHA-256, and imports safely", async () => {
     const base = mkdtempSync(path.join(tmpdir(), "aivora-extpack-"));
     tempDirs.push(base);

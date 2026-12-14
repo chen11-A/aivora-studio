@@ -48,7 +48,8 @@ export type ExternalDropCommitInput = {
   projectId: string;
   episodeId: string;
   items: ExternalDropCommitItem[];
-  overwriteSelectedVideo: boolean;
+  /** @deprecated Ignored even for older clients; only explicit take selection can adopt a return. */
+  overwriteSelectedVideo?: boolean;
 };
 
 export type ExternalDropCommitResult = {
