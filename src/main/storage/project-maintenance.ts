@@ -82,6 +82,9 @@ export function directorUndoMediaPaths(snapshot: PersistedDirectorUndoSnapshot):
     if (shot.endFrameMediaPath) paths.push(shot.endFrameMediaPath);
     if (shot.referenceVideoPath) paths.push(shot.referenceVideoPath);
     if (shot.preservedNativeAudio?.mediaPath) paths.push(shot.preservedNativeAudio.mediaPath);
+    if (shot.spatialBlocking?.bakedRefVideoPath) paths.push(shot.spatialBlocking.bakedRefVideoPath);
+    if (shot.spatialBlocking?.bakedFirstFramePath) paths.push(shot.spatialBlocking.bakedFirstFramePath);
+    if (shot.spatialBlocking?.bakedLastFramePath) paths.push(shot.spatialBlocking.bakedLastFramePath);
   }
   return paths;
 }
@@ -89,7 +92,7 @@ export function directorUndoMediaPaths(snapshot: PersistedDirectorUndoSnapshot):
 /**
  * Safely deletes ONLY files under `<projectDir>/assets/` that are not referenced by:
  * - project cover
- * - any asset's active media_path or candidate_paths_json
+ * - any asset's active media_path or candidate_paths_json or spatial_world_json
  * - ANY historical take in `takes`
  * - any persisted director undo snapshot
  */
@@ -114,9 +117,17 @@ export function cleanUnreferencedAssetsInProject(
     addRef(row.cover_asset_path);
   }
 
-  for (const row of db.all<{ media_path: string | null; candidate_paths_json: string | null }>(
-    `SELECT media_path, candidate_paths_json FROM assets`,
-  )) {
+  const assetCols = new Set(
+    db.all<{ name: string }>(`PRAGMA table_info(assets)`).map((c) => c.name),
+  );
+  const selWorld = assetCols.has("spatial_world_json")
+    ? "spatial_world_json"
+    : "NULL AS spatial_world_json";
+  for (const row of db.all<{
+    media_path: string | null;
+    candidate_paths_json: string | null;
+    spatial_world_json: string | null;
+  }>(`SELECT media_path, candidate_paths_json, ${selWorld} FROM assets`)) {
     addRef(row.media_path);
     try {
       const candidates = JSON.parse(String(row.candidate_paths_json ?? "[]")) as unknown[];
@@ -125,6 +136,14 @@ export function cleanUnreferencedAssetsInProject(
       }
     } catch {
       // Ignore malformed JSON
+    }
+    if (row.spatial_world_json) {
+      try {
+        const parsed = JSON.parse(String(row.spatial_world_json)) as { worldAssetPath?: unknown };
+        if (typeof parsed.worldAssetPath === "string") addRef(parsed.worldAssetPath);
+      } catch {
+        // Ignore malformed spatial_world_json
+      }
     }
   }
 
@@ -138,18 +157,23 @@ export function cleanUnreferencedAssetsInProject(
   if (
     shotCols.has("end_frame_media_path") ||
     shotCols.has("reference_video_path") ||
-    shotCols.has("preserved_native_audio_json")
+    shotCols.has("preserved_native_audio_json") ||
+    shotCols.has("spatial_blocking_json")
   ) {
     const selEnd = shotCols.has("end_frame_media_path") ? "end_frame_media_path" : "NULL AS end_frame_media_path";
     const selRef = shotCols.has("reference_video_path") ? "reference_video_path" : "NULL AS reference_video_path";
     const selPna = shotCols.has("preserved_native_audio_json")
       ? "preserved_native_audio_json"
       : "NULL AS preserved_native_audio_json";
+    const selSb = shotCols.has("spatial_blocking_json")
+      ? "spatial_blocking_json"
+      : "NULL AS spatial_blocking_json";
     for (const row of db.all<{
       end_frame_media_path: string | null;
       reference_video_path: string | null;
       preserved_native_audio_json: string | null;
-    }>(`SELECT ${selEnd}, ${selRef}, ${selPna} FROM shots`)) {
+      spatial_blocking_json: string | null;
+    }>(`SELECT ${selEnd}, ${selRef}, ${selPna}, ${selSb} FROM shots`)) {
       addRef(row.end_frame_media_path);
       addRef(row.reference_video_path);
       if (row.preserved_native_audio_json) {
@@ -158,6 +182,20 @@ export function cleanUnreferencedAssetsInProject(
           if (typeof parsed.mediaPath === "string") addRef(parsed.mediaPath);
         } catch {
           // Ignore malformed preserved_native_audio_json
+        }
+      }
+      if (row.spatial_blocking_json) {
+        try {
+          const parsed = JSON.parse(String(row.spatial_blocking_json)) as {
+            bakedRefVideoPath?: unknown;
+            bakedFirstFramePath?: unknown;
+            bakedLastFramePath?: unknown;
+          };
+          if (typeof parsed.bakedRefVideoPath === "string") addRef(parsed.bakedRefVideoPath);
+          if (typeof parsed.bakedFirstFramePath === "string") addRef(parsed.bakedFirstFramePath);
+          if (typeof parsed.bakedLastFramePath === "string") addRef(parsed.bakedLastFramePath);
+        } catch {
+          // Ignore malformed spatial_blocking_json
         }
       }
     }

@@ -16,6 +16,10 @@ import {
   type TakeKind,
 } from "../../shared/types/domain";
 import {
+  SceneSpatialWorldSchema,
+  ShotSpatialBlockingSchema,
+} from "../../shared/types/spatial-stage";
+import {
   listDeliveryRecords,
   listSignedOffEpisodeDigests,
 } from "../media/delivery-journal";
@@ -136,6 +140,16 @@ export function rowToShot(r: Record<string, unknown>): Shot {
     }
   }
 
+  let spatialBlocking: Shot["spatialBlocking"] = null;
+  if (r.spatial_blocking_json) {
+    try {
+      const parsed = ShotSpatialBlockingSchema.safeParse(JSON.parse(String(r.spatial_blocking_json)));
+      if (parsed.success) spatialBlocking = parsed.data;
+    } catch {
+      spatialBlocking = null;
+    }
+  }
+
   return {
     id: String(r.id),
     sceneId: String(r.scene_id),
@@ -185,6 +199,7 @@ export function rowToShot(r: Record<string, unknown>): Shot {
     colorGradePreset,
     reframe,
     performanceSheet,
+    spatialBlocking,
     characterAssetIds: JSON.parse(String(r.character_asset_ids_json ?? "[]")),
     propAssetIds: JSON.parse(String(r.prop_asset_ids_json ?? "[]")),
     requiredRefAssetIds: JSON.parse(String(r.required_ref_asset_ids_json ?? "[]")),
@@ -343,6 +358,15 @@ export function readWorkspaceFromDb(
       if (mediaPath && !parsedCandidates.includes(mediaPath)) {
         parsedCandidates = [mediaPath, ...parsedCandidates];
       }
+      let spatialWorld: Asset["spatialWorld"] = null;
+      if (r.spatial_world_json) {
+        try {
+          const parsed = SceneSpatialWorldSchema.safeParse(JSON.parse(String(r.spatial_world_json)));
+          if (parsed.success) spatialWorld = parsed.data;
+        } catch {
+          spatialWorld = null;
+        }
+      }
       return {
         id: String(r.id),
         projectId: String(r.project_id),
@@ -350,6 +374,7 @@ export function readWorkspaceFromDb(
         name: String(r.name),
         description: String(r.description ?? ""),
         lightingNotes: String(r.lighting_notes ?? ""),
+        spatialWorld,
         mediaPath,
         mediaSha256: r.media_sha256 ? String(r.media_sha256) : null,
         candidatePaths: parsedCandidates,

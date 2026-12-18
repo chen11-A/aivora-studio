@@ -1,11 +1,17 @@
-import { useState } from "react";
-import { ChevronDown, Clapperboard, Film, ImagePlus, Link2, Sparkles, Volume2, X } from "lucide-react";
+import { lazy, Suspense, useMemo, useState } from "react";
+import { Box, ChevronDown, Clapperboard, Film, ImagePlus, Link2, Sparkles, Volume2, X } from "lucide-react";
+import {
+  isSpatialBlockingBakeStale,
+  shouldRecommendSpatialBlocking,
+} from "@shared/spatial-auto-blocking";
 import type { Shot, VideoGenMode } from "@shared/types/domain";
 import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
+
+const LazySpatialStageModal = lazy(() => import("../spatial-stage/SpatialStageModal"));
 
 const VIDEO_MODES: Array<{ id: VideoGenMode; label: string }> = [
   { id: "first_frame", label: "首帧图生" },
@@ -27,10 +33,29 @@ export function ShotContinuityControls(props: {
     Boolean(
       (currentShot.videoGenMode && currentShot.videoGenMode !== "first_frame") ||
         currentShot.endFrameMediaPath ||
-        currentShot.referenceVideoPath,
+        currentShot.referenceVideoPath ||
+        currentShot.spatialBlocking,
     ),
   );
+  const [spatialOpen, setSpatialOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const epShots = useMemo(
+    () =>
+      workspace
+        ? workspace.shots
+            .filter((s) => s.episodeId === currentShot.episodeId)
+            .sort((a, b) => a.orderIndex - b.orderIndex)
+        : [],
+    [workspace, currentShot.episodeId],
+  );
+  const prevShot = shotIndex > 0 ? (epShots[shotIndex - 1] ?? null) : null;
+  const recommend3d = useMemo(
+    () => (workspace ? shouldRecommendSpatialBlocking(currentShot, workspace.assets) : false),
+    [workspace, currentShot],
+  );
+  const hasBaked3d = Boolean(currentShot.spatialBlocking?.bakedRefVideoPath);
+  const stale3d = isSpatialBlockingBakeStale(currentShot.spatialBlocking);
 
   const mode: VideoGenMode = currentShot.videoGenMode ?? "first_frame";
   const nativeAudio = currentShot.nativeAudioEnabled ?? true;
@@ -119,7 +144,51 @@ export function ShotContinuityControls(props: {
   }
 
   return (
-    <div className="border-t border-[var(--border-subtle)] pt-2">
+    <div className="border-t border-[var(--border-subtle)] pt-2 flex flex-col gap-2">
+      <button
+        type="button"
+        data-testid="btn-open-spatial-stage"
+        onClick={() => setSpatialOpen(true)}
+        className={`aivora-pressable w-full h-8 px-2.5 rounded-lg border text-[11px] flex items-center justify-between gap-2 cursor-pointer ${
+          hasBaked3d
+            ? "bg-[var(--accent-success-soft)] border-[var(--accent-success-border)] text-[var(--accent-success-text)]"
+            : recommend3d
+              ? "bg-[var(--accent-primary-soft)] border-[var(--accent-primary-border)] text-[var(--text-primary)]"
+              : "bg-[var(--bg-inset)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+        }`}
+      >
+        <span className="inline-flex items-center gap-1.5 font-medium truncate">
+          <Box className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            {hasBaked3d
+              ? stale3d
+                ? "3D 机位沙盘（已修改待重烘）"
+                : "✓ 已锁定 3D 机位与走位参考"
+              : "3D 机位与走位沙盘"}
+          </span>
+        </span>
+        {!hasBaked3d && recommend3d && (
+          <span
+            data-testid="badge-recommend-3d-stage"
+            className="px-1.5 py-0.5 rounded bg-[var(--accent-primary)] text-white text-[10px] font-medium shrink-0"
+          >
+            建议锁轴线
+          </span>
+        )}
+      </button>
+
+      {workspace && spatialOpen && (
+        <Suspense fallback={null}>
+          <LazySpatialStageModal
+            open={spatialOpen}
+            onClose={() => setSpatialOpen(false)}
+            workspace={workspace}
+            currentShot={currentShot}
+            prevShot={prevShot}
+          />
+        </Suspense>
+      )}
+
       <button
         type="button"
         data-testid="toggle-continuity-controls"

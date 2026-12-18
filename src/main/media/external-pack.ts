@@ -32,6 +32,7 @@ import {
   parseShotIndexFromFilename,
   writeExternalPackManifest,
 } from "./external-pack-provenance";
+import { exportShotSpatialGuidesToPack } from "./spatial-pack-helper";
 
 export { parseShotIndexFromFilename } from "./external-pack-provenance";
 
@@ -151,6 +152,13 @@ export function exportExternalShotPack(input: {
       missingFirstFramesCount += 1;
     }
 
+    const spatialGuide = exportShotSpatialGuidesToPack({
+      projectDir: input.projectDir,
+      packOutputDir: outputDir,
+      shot,
+      shotNumPadded: num,
+      safeTitle,
+    });
     const prepared = injectLockedReferences(input.workspace, input.projectDir, shot, null);
     const flowRes = formatFlowPromptForShot({ workspace: input.workspace, shot, mode: "auto" });
     flowPromptsByShotId.set(shot.id, flowRes.prompt);
@@ -162,6 +170,9 @@ export function exportExternalShotPack(input: {
       `## 镜 ${num} · ${shot.title}`,
       `- **建议回流文件名**：\`${num}.mp4\` 或 \`${num}_v2.mp4\``,
       `- **对应首帧**：\`${frameNote}\``,
+      ...(spatialGuide.refVideoRelNote ? [`- **3D 运镜/走位参考视频**：\`${spatialGuide.refVideoRelNote}\``] : []),
+      ...(spatialGuide.endFrameRelNote ? [`- **对应目标尾帧**：\`${spatialGuide.endFrameRelNote}\``] : []),
+      ...(spatialGuide.staleBlockingWarning ? [`- **3D 沙盘提示**：${spatialGuide.staleBlockingWarning}`] : []),
       `- **景别 / 运镜 / 时长**：${shot.scale} / ${shot.cameraMove} / ${shot.durationSec}s`,
       `- **已确认参考设定**：${refSummary}`,
       shot.dialogue.trim() ? `- **台词**：${shot.speaker ? `${shot.speaker}：` : ""}${shot.dialogue.trim()}` : "- **台词**：无",
@@ -182,6 +193,8 @@ export function exportExternalShotPack(input: {
     txtLines.push(
       `[镜 ${num}] ${shot.title} (${shot.scale} / ${shot.cameraMove} / ${shot.durationSec}s)`,
       `首帧图: ${frameNote}`,
+      ...(spatialGuide.refVideoRelNote ? [`3D空间走位参考: ${spatialGuide.refVideoRelNote}`] : []),
+      ...(spatialGuide.endFrameRelNote ? [`目标尾帧: ${spatialGuide.endFrameRelNote}`] : []),
       `回流命名: ${num}.mp4`,
       ...(flowRes.skippedStaleSheet ? ["表演单状态: 待复核（已按原提示词导出，未自动沿用旧单）"] : []),
       `中文提示词: ${prepared.finalPrompt.replace(/\n+/g, " ")}`,

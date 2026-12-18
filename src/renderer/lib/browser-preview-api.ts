@@ -351,6 +351,27 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     ...createV23PreviewFallback(workspaces),
     ...createV24PreviewFallback(workspaces),
     ...createSeamContinuationFallback(),
+    bakeShotSpatialStage: async ({ projectId, shotId, blocking, firstFrameDataUrl, bindReferenceVideo }) => {
+      const ws = workspaces.get(projectId);
+      if (ws) {
+        ws.shots = ws.shots.map((s) =>
+          s.id === shotId
+            ? {
+                ...s,
+                spatialBlocking: { ...blocking, bakedFirstFramePath: firstFrameDataUrl },
+                ...(bindReferenceVideo ? { videoGenMode: "multimodal_ref" as const } : {}),
+              }
+            : s,
+        );
+      }
+      return {
+        ok: Boolean(ws),
+        bakedFirstFramePath: firstFrameDataUrl,
+        workspace: ws ? structuredClone(ws) : undefined,
+        message: "已在预览模式保存 3D 空间机位草稿（桌面端将通过 FFmpeg 烘焙 MP4）",
+      };
+    },
+    importSceneSpatialWorld: desktopOnly("请在桌面端导入 3D 场景空间文件（.glb / .ply / .splat）"),
     mediaUrl: (_projectId, relativePath) => relativePath,
     resolveDroppedFilePath: () => null,
   };

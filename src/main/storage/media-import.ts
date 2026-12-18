@@ -9,6 +9,7 @@ import {
   type TakeKind,
   type UpdateAssetInput,
 } from "../../shared/types/domain";
+import { SceneSpatialWorldSchema } from "../../shared/types/spatial-stage";
 import { sha256FileSyncChunked, stageContentAddressedAsset } from "./cas-file";
 import type { SqliteDriver } from "./sqlite-driver";
 
@@ -42,6 +43,15 @@ export function parseCandidatePaths(raw: unknown, currentPath?: string | null): 
 
 function rowToAsset(row: Record<string, unknown>): Asset {
   const mediaPath = row.media_path ? String(row.media_path) : null;
+  let spatialWorld: Asset["spatialWorld"] = null;
+  if (row.spatial_world_json) {
+    try {
+      const parsed = SceneSpatialWorldSchema.safeParse(JSON.parse(String(row.spatial_world_json)));
+      if (parsed.success) spatialWorld = parsed.data;
+    } catch {
+      spatialWorld = null;
+    }
+  }
   return {
     id: String(row.id),
     projectId: String(row.project_id),
@@ -49,6 +59,7 @@ function rowToAsset(row: Record<string, unknown>): Asset {
     name: String(row.name),
     description: String(row.description ?? ""),
     lightingNotes: String(row.lighting_notes ?? ""),
+    spatialWorld,
     mediaPath,
     mediaSha256: row.media_sha256 ? String(row.media_sha256) : null,
     candidatePaths: parseCandidatePaths(row.candidate_paths_json, mediaPath),
@@ -70,13 +81,31 @@ export function updateAssetInDb(db: SqliteDriver, rawInput: UpdateAssetInput): A
   const nextVoice = input.voiceId !== undefined ? input.voiceId : (row.voice_id as string | null);
   const nextLocked =
     input.lockedRef === undefined ? Number(row.locked_ref) : input.lockedRef ? 1 : 0;
+  const sanitizeWorldRel = (val: string | null | undefined): string | null => {
+    if (!val) return null;
+    const norm = val.trim().replaceAll("\\", "/");
+    if (!norm.startsWith("assets/") || norm.includes("..") || /^[a-zA-Z]:/.test(norm)) {
+      throw new Error("3D 场景空间文件路径必须位于当前工程 assets/ 目录内");
+    }
+    return norm;
+  };
+  const nextSpatialWorldJson =
+    input.spatialWorld !== undefined
+      ? input.spatialWorld
+        ? JSON.stringify({
+            ...input.spatialWorld,
+            worldAssetPath: sanitizeWorldRel(input.spatialWorld.worldAssetPath),
+          })
+        : null
+      : ((row.spatial_world_json as string | null) ?? null);
 
   db.transaction(() => {
     db.run(
-      `UPDATE assets SET name = ?, description = ?, lighting_notes = ?, voice_id = ?, locked_ref = ?, updated_at = ? WHERE id = ?`,
+      `UPDATE assets SET name = ?, description = ?, lighting_notes = ?, spatial_world_json = ?, voice_id = ?, locked_ref = ?, updated_at = ? WHERE id = ?`,
       nextName,
       nextDesc,
       nextLighting,
+      nextSpatialWorldJson,
       nextVoice,
       nextLocked,
       now,

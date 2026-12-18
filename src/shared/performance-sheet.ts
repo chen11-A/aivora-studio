@@ -9,6 +9,10 @@ import {
   resolveSceneLightingNotes,
   resolveShotSceneAsset,
 } from "./prompt-compiler";
+import {
+  compileSpatialBlockingPromptLine,
+  computeSpatialBlockingDigest,
+} from "./spatial-auto-blocking";
 import type { ProjectWorkspace, Shot } from "./types/domain";
 import {
   MOTION_AMPLITUDE_LABELS,
@@ -170,6 +174,7 @@ export function computePerformanceSheetDependencyDigest(
     firstFrameSha: firstFrame?.mediaSha256 ?? firstFrame?.mediaPath ?? "",
     endFramePath: shot.endFrameMediaPath ?? "",
     refVideoPath: shot.referenceVideoPath ?? "",
+    spatialDigest: shot.spatialBlocking ? computeSpatialBlockingDigest(shot.spatialBlocking) : "",
     nativeAudioEnabled: shot.nativeAudioEnabled ?? true,
     ...(upstreamSeam && upstreamAdopted
       ? {
@@ -221,6 +226,7 @@ export function formatPlainFlowPrompt(workspace: ProjectWorkspace, shot: Shot): 
   const lighting = resolveSceneLightingNotes(workspace, shot);
   const prevShot = findPreviousEpisodeShot(workspace, shot);
   const continuityDirectives = compileConcreteContinuityDirectives(workspace, shot, prevShot);
+  const spatialLine = compileSpatialBlockingPromptLine(shot.spatialBlocking);
   const positiveGuard = buildPositiveAntiDriftLine(workspace, shot);
   const audioContract = buildAudioMouthContract(workspace, shot, shot.nativeAudioEnabled ?? true);
   return [
@@ -231,6 +237,7 @@ export function formatPlainFlowPrompt(workspace: ProjectWorkspace, shot: Shot): 
       ? `场景空间：${locAsset.name}${locAsset.description.trim() ? `（${locAsset.description.trim()}）` : ""}`
       : "",
     lighting ? `场次光影基调：${lighting}` : "",
+    spatialLine,
     continuityDirectives.length > 0 ? `连戏约束：${continuityDirectives.join("；")}` : "",
     `${shot.scale}，${shot.cameraMove}，${shot.durationSec}秒`,
     shot.visualPrompt.trim() || shot.title,
@@ -249,6 +256,7 @@ export function compilePerformanceSheetPrompt(
   const locAsset = resolveShotSceneAsset(workspace, shot);
   const prevShot = findPreviousEpisodeShot(workspace, shot);
   const continuityDirectives = compileConcreteContinuityDirectives(workspace, shot, prevShot);
+  const spatialLine = compileSpatialBlockingPromptLine(shot.spatialBlocking);
   const visibleChars = shot.characterAssetIds
     .map((id) => workspace.assets.find((a) => a.id === id))
     .filter((a): a is NonNullable<typeof a> => Boolean(a))
@@ -277,6 +285,9 @@ export function compilePerformanceSheetPrompt(
   }
   if (lighting) {
     lines.push(`场次光影与光学基调：${lighting}（全镜光源方向与色温保持连续）。`);
+  }
+  if (spatialLine) {
+    lines.push(`${spatialLine}。`);
   }
   if (continuityDirectives.length > 0) {
     lines.push(`连戏约束：${continuityDirectives.join("；")}。`);
