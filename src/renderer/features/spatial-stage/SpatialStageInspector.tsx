@@ -30,6 +30,7 @@ type Props = {
   bindReferenceVideo: boolean;
   bindFirstFrameTake: boolean;
   bindEndFrame: boolean;
+  hasRealFirstFrame?: boolean;
   onSelectActor: (assetId: string) => void;
   onChangeBlocking: (next: ShotSpatialBlocking) => void;
   onSaveCameraBookmark: (label: string) => void;
@@ -50,6 +51,7 @@ export function SpatialStageInspector(props: Props) {
     bindReferenceVideo,
     bindFirstFrameTake,
     bindEndFrame,
+    hasRealFirstFrame = false,
     onSelectActor,
     onChangeBlocking,
     onSaveCameraBookmark,
@@ -404,7 +406,9 @@ export function SpatialStageInspector(props: Props) {
               onChange={(e) => onToggleBindFirstFrame(e.target.checked)}
               className="accent-[var(--accent-primary)]"
             />
-            <span>同步设为本镜首帧构图垫图</span>
+            <span>
+              {hasRealFirstFrame ? "追加为首帧构图候选（保留已选首帧）" : "同步设为本镜首帧构图垫图"}
+            </span>
           </label>
           <label className="flex items-center gap-2 cursor-pointer">
             <input

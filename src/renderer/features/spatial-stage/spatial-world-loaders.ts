@@ -58,6 +58,29 @@ function normalizeObjectOntoStageFloor(obj: THREE.Object3D, targetSpan = 12): vo
   obj.position.y -= scaledBox.min.y;
 }
 
+function disposeMaterial(mat: THREE.Material): void {
+  const rec = mat as unknown as Record<string, unknown>;
+  for (const val of Object.values(rec)) {
+    if (val instanceof THREE.Texture) val.dispose();
+  }
+  mat.dispose();
+}
+
+export function disposeObject3DTree(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    const geom = (obj as { geometry?: unknown }).geometry;
+    if (geom instanceof THREE.BufferGeometry) geom.dispose();
+    const mat = (obj as { material?: unknown }).material;
+    if (Array.isArray(mat)) {
+      for (const m of mat) {
+        if (m instanceof THREE.Material) disposeMaterial(m);
+      }
+    } else if (mat instanceof THREE.Material) {
+      disposeMaterial(mat);
+    }
+  });
+}
+
 /**
  * Loads the scene's 2.5D curved backdrop, depth-displaced relief mesh, `.glb` 3D mesh,
  * or `.ply` / `.splat` 3D Gaussian Splatting point cloud into `targetGroup`.
@@ -69,8 +92,10 @@ export async function populateSceneWorldLayer(input: {
   spatialWorld: SceneSpatialWorld | null | undefined;
   isDisposed: () => boolean;
   onLoaded: () => void;
+  onError?: (message: string) => void;
 }): Promise<void> {
-  const { targetGroup, sceneImageUrl, worldAssetUrl, spatialWorld, isDisposed, onLoaded } = input;
+  const { targetGroup, sceneImageUrl, worldAssetUrl, spatialWorld, isDisposed, onLoaded, onError } = input;
+  disposeObject3DTree(targetGroup);
   targetGroup.clear();
   const mode = spatialWorld?.backdropMode ?? "card_25d";
 
@@ -80,7 +105,10 @@ export async function populateSceneWorldLayer(input: {
       const loader = new GLTFLoader();
       loader.setCrossOrigin("anonymous");
       const gltf = await loader.loadAsync(worldAssetUrl);
-      if (isDisposed()) return;
+      if (isDisposed()) {
+        disposeObject3DTree(gltf.scene);
+        return;
+      }
       normalizeObjectOntoStageFloor(gltf.scene, 13);
       targetGroup.add(gltf.scene);
       onLoaded();
@@ -100,7 +128,10 @@ export async function populateSceneWorldLayer(input: {
         loader.setCrossOrigin("anonymous");
         geom = await loader.loadAsync(worldAssetUrl);
       }
-      if (isDisposed()) return;
+      if (isDisposed()) {
+        geom.dispose();
+        return;
+      }
       const hasColor = Boolean(geom.getAttribute("color"));
       const mat = new THREE.PointsMaterial({
         size: 0.065,
@@ -186,7 +217,10 @@ export async function populateSceneWorldLayer(input: {
       targetGroup.add(backdrop);
       onLoaded();
     }
-  } catch {
-    // Gracefully fall back to procedural architectural blockout when external image/mesh fails
+  } catch (err) {
+    if (!isDisposed()) {
+      const detail = err instanceof Error ? err.message : String(err);
+      onError?.(`3D 场景空间加载失败，已退回白盒舞台：${detail}`);
+    }
   }
 }

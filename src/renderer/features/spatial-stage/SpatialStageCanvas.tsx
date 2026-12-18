@@ -14,7 +14,7 @@ import {
   renderSoftwareFallback3dFrame,
   type BuiltStageRefs,
 } from "./spatial-scene-builders";
-import { populateSceneWorldLayer } from "./spatial-world-loaders";
+import { disposeObject3DTree, populateSceneWorldLayer } from "./spatial-world-loaders";
 
 export type SpatialStageViewMode = "camera" | "topdown";
 export type EditableKeyframeEdge = "start" | "end";
@@ -42,6 +42,7 @@ type Props = {
   spatialWorld: SceneSpatialWorld | null | undefined;
   onSelectActor: (assetId: string) => void;
   onChangeBlocking: (next: ShotSpatialBlocking) => void;
+  onWorldError?: (message: string | null) => void;
 };
 
 const DEPTH_OVERRIDE_MAT = new THREE.ShaderMaterial({
@@ -78,6 +79,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
       spatialWorld,
       onSelectActor,
       onChangeBlocking,
+      onWorldError,
     } = props;
 
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -153,6 +155,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
 
       return () => {
         disposed = true;
+        disposeObject3DTree(scene);
         if (webglRef.current) {
           webglRef.current.dispose();
           webglRef.current = null;
@@ -166,6 +169,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
       const refs = stageRefs.current;
       if (!refs || softwareMode) return;
       let disposed = false;
+      onWorldError?.(null);
       void populateSceneWorldLayer({
         targetGroup: refs.worldLayerGroup,
         sceneImageUrl,
@@ -173,19 +177,22 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
         spatialWorld,
         isDisposed: () => disposed,
         onLoaded: () => setWorldLoadTick((n) => n + 1),
+        onError: (msg) => onWorldError?.(msg),
       });
       return () => {
         disposed = true;
       };
-    }, [sceneImageUrl, worldAssetUrl, spatialWorld, softwareMode]);
+    }, [sceneImageUrl, worldAssetUrl, spatialWorld, softwareMode, onWorldError]);
 
     // Rebuild terrain, actors, and light gizmo when blocking structure changes
     useEffect(() => {
       const refs = stageRefs.current;
       if (!refs) return;
+      disposeObject3DTree(refs.terrainGroup);
       refs.terrainGroup.clear();
       refs.terrainGroup.add(buildTerrainGeometry(blocking.terrainPreset));
 
+      disposeObject3DTree(refs.actorsGroup);
       refs.actorsGroup.clear();
       refs.actorRigs.clear();
       for (const actor of blocking.actors) {
@@ -195,6 +202,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
         refs.actorRigs.set(actor.assetId, rig);
       }
 
+      disposeObject3DTree(refs.gizmoGroup);
       applyKeyLightAndGizmo(
         refs.keyLight,
         refs.gizmoGroup,

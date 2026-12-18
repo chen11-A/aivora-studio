@@ -98,8 +98,10 @@ export function exportExternalShotPack(input: {
   const packFolderName = `${sanitizeSegment(input.workspace.project.name, "作品")}_${sanitizeSegment(episode.title, "分集")}_外采包`;
   const outputDir = path.join(path.resolve(input.targetDir), packFolderName);
   const framesDir = path.join(outputDir, "首帧图");
+  const spatialDir = path.join(outputDir, "空间走位参考");
   const dropDir = path.join(outputDir, "回流放入这里");
   rmSync(framesDir, { recursive: true, force: true });
+  rmSync(spatialDir, { recursive: true, force: true });
   mkdirSync(framesDir, { recursive: true });
   mkdirSync(dropDir, { recursive: true });
 

@@ -99,6 +99,27 @@ export function resolveConfinedMediaPath(projectDir: string, relPath: string): s
   }
 }
 
+export function resolveAllowedMediaCorsOrigin(originHeader: string | null): string | null {
+  if (!originHeader) return null;
+  const trimmed = originHeader.trim();
+  if (trimmed === "null") return "null";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "aivora-media:" || parsed.protocol === "file:" || parsed.protocol === "app:") {
+      return trimmed;
+    }
+    if (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+    ) {
+      return parsed.origin;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Serves `aivora-media://<projectId>/<assets|exports>/...` with full HTTP 206 Range support
  * so HTML5 <video> seeking and continuous timeline playback work cleanly without disabling webSecurity.
@@ -137,6 +158,10 @@ export function createMediaProtocolHandler(
     const stat = lstatSync(filePath);
     const mime = MIME_MAP[extname(filePath).toLowerCase()] ?? "application/octet-stream";
     const rangeHeader = request.headers.get("range");
+    const allowedOrigin = resolveAllowedMediaCorsOrigin(request.headers.get("origin"));
+    const corsHeaders: Record<string, string> = allowedOrigin
+      ? { "Access-Control-Allow-Origin": allowedOrigin, Vary: "Origin" }
+      : {};
 
     if (rangeHeader) {
       const range = parseHttpRangeHeader(rangeHeader, stat.size);
@@ -152,7 +177,7 @@ export function createMediaProtocolHandler(
         "Content-Length": String(chunkLength),
         "Content-Range": `bytes ${range.start}-${range.end}/${range.total}`,
         "Accept-Ranges": "bytes",
-        "Access-Control-Allow-Origin": "*",
+        ...corsHeaders,
         "Cache-Control": "no-store",
       });
       if (request.method === "HEAD") return new Response(null, { status: 206, headers });
@@ -165,7 +190,7 @@ export function createMediaProtocolHandler(
       "Content-Type": mime,
       "Content-Length": String(stat.size),
       "Accept-Ranges": "bytes",
-      "Access-Control-Allow-Origin": "*",
+      ...corsHeaders,
       "Cache-Control": "no-store",
     });
     if (request.method === "HEAD") return new Response(null, { status: 200, headers });

@@ -77,6 +77,7 @@ export default function SpatialStageModal(props: Props) {
   const [bindReferenceVideo, setBindReferenceVideo] = useState(true);
   const [bindFirstFrameTake, setBindFirstFrameTake] = useState(!hasRealFirstFrame);
   const [bindEndFrame, setBindEndFrame] = useState(false);
+  const [worldLoadError, setWorldLoadError] = useState<string | null>(null);
 
   const canvasHandleRef = useRef<SpatialStageCanvasHandle | null>(null);
 
@@ -90,9 +91,11 @@ export default function SpatialStageModal(props: Props) {
       autoInferShotBlocking({ workspace, shot: currentShot, prevShot });
     setBlocking(initial);
     setSelectedActorId(initial.actors[0]?.assetId ?? null);
+    setBindFirstFrameTake(!hasRealFirstFrame);
+    setWorldLoadError(null);
     setPlayProgress(0);
     setActiveEdge("start");
-  }, [open, currentShot.id]);
+  }, [open, currentShot.id, hasRealFirstFrame]);
 
   // Playback animation loop
   useEffect(() => {
@@ -337,7 +340,17 @@ export default function SpatialStageModal(props: Props) {
             spatialWorld={sceneAsset?.spatialWorld}
             onSelectActor={setSelectedActorId}
             onChangeBlocking={setBlocking}
+            onWorldError={setWorldLoadError}
           />
+
+          {worldLoadError && (
+            <div
+              data-testid="spatial-world-load-error"
+              className="rounded-lg bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] px-3 py-1.5 text-[11px] text-[var(--accent-amber-ink)]"
+            >
+              {worldLoadError}
+            </div>
+          )}
 
           {/* Playback scrubber & compiled spatial prompt preview */}
           <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3 py-2 flex flex-col gap-1.5">
@@ -389,6 +402,7 @@ export default function SpatialStageModal(props: Props) {
           bindReferenceVideo={bindReferenceVideo}
           bindFirstFrameTake={bindFirstFrameTake}
           bindEndFrame={bindEndFrame}
+          hasRealFirstFrame={hasRealFirstFrame}
           onSelectActor={setSelectedActorId}
           onChangeBlocking={setBlocking}
           onSaveCameraBookmark={(label) => void handleSaveBookmark(label)}
