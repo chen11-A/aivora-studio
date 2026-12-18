@@ -141,6 +141,8 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   setEpisodeSubtitleCues: IPC_CHANNELS.EPISODE_SET_SUBTITLE_CUES,
   probeHardwareEncoder: IPC_CHANNELS.MEDIA_PROBE_HW_ENCODER,
   exportFinishingPack: IPC_CHANNELS.MEDIA_EXPORT_FINISHING_PACK,
+  bakeShotSpatialStage: IPC_CHANNELS.SPATIAL_STAGE_BAKE_SHOT,
+  importSceneSpatialWorld: IPC_CHANNELS.SPATIAL_STAGE_IMPORT_WORLD,
 };
 
 export const IPC_EVENT_SPEC: Record<

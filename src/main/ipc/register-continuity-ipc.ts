@@ -8,6 +8,7 @@ import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { createAuthorizedIpcRegistrar, resolveOrPickOpenFile } from "./ipc-helpers";
 import { registerSeamContinuationIpc } from "./register-seam-continuation-ipc";
+import { registerSpatialStageIpc } from "./register-spatial-stage-ipc";
 import { registerV22WorkbenchIpc } from "./register-v22-ipc";
 import { registerV23FeaturesIpc } from "./register-v23-ipc";
 import { registerV24CinematicsIpc } from "./register-v24-ipc";
@@ -25,6 +26,7 @@ export function registerContinuityIpcHandlers(deps: ContinuityIpcDeps): void {
   registerV22WorkbenchIpc(deps);
   registerV23FeaturesIpc(deps);
   registerV24CinematicsIpc(deps);
+  registerSpatialStageIpc(deps);
   if (deps.globalConfig && deps.jobQueue && deps.allowedRevealPaths) {
     registerSeamContinuationIpc({
       projects: deps.projects,

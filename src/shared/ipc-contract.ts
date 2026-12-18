@@ -68,11 +68,12 @@ export type * from "./types/media-export";
 export type * from "./types/budget";
 
 import { SEAM_CONTINUATION_IPC_CHANNELS, type SeamContinuationDesktopApi } from "./types/seam-continuation-ipc";
+import { SPATIAL_STAGE_IPC_CHANNELS, type SpatialStageDesktopApi } from "./types/spatial-stage-ipc";
 import { V22_IPC_CHANNELS, type AivoraV22DesktopApi } from "./types/v22-workbench";
 import { V23_IPC_CHANNELS, type AivoraV23DesktopApi } from "./types/v23-features";
 import { V24_IPC_CHANNELS, type HardwareEncoderPreference, type V24DesktopApi } from "./types/v24-ipc";
 
-export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24DesktopApi & SeamContinuationDesktopApi & {
+export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24DesktopApi & SeamContinuationDesktopApi & SpatialStageDesktopApi & {
   // Projects & workspace
   listProjects: () => Promise<ProjectSummary[]>;
   createProject: (input: CreateProjectInput) => Promise<ProjectWorkspace>;
@@ -474,4 +475,5 @@ export const IPC_CHANNELS = {
   ...V23_IPC_CHANNELS,
   ...V24_IPC_CHANNELS,
   ...SEAM_CONTINUATION_IPC_CHANNELS,
+  ...SPATIAL_STAGE_IPC_CHANNELS,
 } as const;

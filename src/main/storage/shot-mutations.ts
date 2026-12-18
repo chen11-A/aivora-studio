@@ -261,6 +261,17 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
   const rawSfxVol = input.seamSfxVolumeDb !== undefined ? input.seamSfxVolumeDb : Number(row.seam_sfx_volume_db ?? -10);
   const nextSeamSfxVol = Number(Math.max(-30, Math.min(0, Number.isFinite(rawSfxVol) ? rawSfxVol : -10)).toFixed(1));
   const nextPerfSheetJson = input.performanceSheet !== undefined ? (input.performanceSheet ? JSON.stringify(input.performanceSheet) : null) : ((row.performance_sheet_json as string | null) ?? null);
+  const nextSpatialBlockingJson =
+    input.spatialBlocking !== undefined
+      ? input.spatialBlocking
+        ? JSON.stringify({
+            ...input.spatialBlocking,
+            bakedRefVideoPath: sanitizeAssetRel(input.spatialBlocking.bakedRefVideoPath),
+            bakedFirstFramePath: sanitizeAssetRel(input.spatialBlocking.bakedFirstFramePath),
+            bakedLastFramePath: sanitizeAssetRel(input.spatialBlocking.bakedLastFramePath),
+          })
+        : null
+      : ((row.spatial_blocking_json as string | null) ?? null);
   const nextActionSfxJson = input.actionSfxCues !== undefined ? JSON.stringify(input.actionSfxCues) : String(row.action_sfx_json ?? "[]");
   const nextOverlayCardJson = input.overlayCard !== undefined ? (input.overlayCard ? JSON.stringify(input.overlayCard) : null) : ((row.overlay_card_json as string | null) ?? null);
   const rawRate = input.playbackRate !== undefined ? input.playbackRate : Number(row.playback_rate ?? 1);
@@ -381,7 +392,7 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
        seam_transition_type = ?, seam_transition_sec = ?, audio_jcut_sec = ?,
        seam_sfx_type = ?, seam_sfx_volume_db = ?, action_sfx_json = ?, overlay_card_json = ?,
        playback_rate = ?, freeze_tail_sec = ?, impact_fx = ?, color_grade_preset = ?, reframe_json = ?,
-       performance_sheet_json = ?,
+       performance_sheet_json = ?, spatial_blocking_json = ?,
        character_asset_ids_json = ?, prop_asset_ids_json = ?, required_ref_asset_ids_json = ?,
        selected_image_take_id = ?, selected_video_take_id = ?, selected_speech_take_id = ?, updated_at = ?
        WHERE id = ?`,
@@ -394,7 +405,7 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
       nextEndFramePath, nextRefVideoPath, nextNativeAudio, nextPreservedNativeAudioJson,
       nextSeamType, nextSeamSec, nextAudioJcut, nextSeamSfxType, nextSeamSfxVol,
       finalActionSfxJson, finalOverlayCardJson, nextPlaybackRate, nextFreezeTailSec,
-      nextImpactFx, nextColorGrade, nextReframeJson, nextPerfSheetJson,
+      nextImpactFx, nextColorGrade, nextReframeJson, nextPerfSheetJson, nextSpatialBlockingJson,
       nextCharIdsJson, nextPropIdsJson, nextReqRefIdsJson,
       input.selectedImageTakeId !== undefined ? input.selectedImageTakeId : (row.selected_image_take_id as string | null),
       input.selectedVideoTakeId !== undefined ? input.selectedVideoTakeId : (row.selected_video_take_id as string | null),

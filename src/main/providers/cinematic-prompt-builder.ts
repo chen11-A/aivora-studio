@@ -4,6 +4,7 @@ import {
   buildPositiveAntiDriftLine,
   resolveAntiDriftTrack,
 } from "../../shared/prompt-compiler";
+import { compileSpatialBlockingPromptLine } from "../../shared/spatial-auto-blocking";
 import type { ContinuityRenderTarget } from "../../shared/continuity-directives";
 import type { UpstreamAdoptedTakeSnapshot } from "../../shared/types/continuity";
 import type { ProjectWorkspace, Shot, VideoGenMode } from "../../shared/types/domain";
@@ -50,7 +51,8 @@ export function compileShotContinuityDirectivesSection(input: {
     input.prevShot ?? null,
     input.target ?? "video",
   );
-  const promptParts = [...directives];
+  const spatialLine = compileSpatialBlockingPromptLine(input.shot.spatialBlocking);
+  const promptParts = spatialLine ? [...directives, spatialLine] : [...directives];
   const up = input.upstreamAdoptedTake;
   if (input.target !== "end_frame" && up && up.usedTailAnchor && up.takeId) {
     promptParts.push(
@@ -65,7 +67,7 @@ export function compileShotContinuityDirectivesSection(input: {
       ? `；已锁定参考：${input.lockedRefs.map((r) => `${r.name}`).join("、")}`
       : "";
   return {
-    directives,
+    directives: spatialLine ? [...directives, spatialLine] : directives,
     block: `\n[本镜连戏编译] ${promptParts.join("；")}${refNote}。`,
   };
 }

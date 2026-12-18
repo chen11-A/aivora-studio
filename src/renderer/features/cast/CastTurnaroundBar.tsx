@@ -1,8 +1,11 @@
-import { useState } from "react";
-import { Check, Copy, FolderHeart, ImageUp, Layers } from "lucide-react";
+import { lazy, Suspense, useState } from "react";
+import { Box, Check, Copy, FolderHeart, ImageUp, Layers } from "lucide-react";
 import type { Asset } from "@shared/types/domain";
+import { SPATIAL_BACKDROP_LABELS, SPATIAL_TERRAIN_LABELS } from "@shared/types/spatial-stage";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
+
+const LazySceneSpatialWorldModal = lazy(() => import("../spatial-stage/SceneSpatialWorldModal"));
 
 export function CastTurnaroundBar(props: {
   projectId: string;
@@ -15,6 +18,7 @@ export function CastTurnaroundBar(props: {
   const [busy, setBusy] = useState(false);
   const [savingShared, setSavingShared] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [worldModalOpen, setWorldModalOpen] = useState(false);
 
   if (asset.kind !== "character" && asset.kind !== "scene" && asset.kind !== "prop") return null;
 
@@ -57,6 +61,40 @@ export function CastTurnaroundBar(props: {
 
   return (
     <div className="flex flex-col gap-2">
+      {asset.kind === "scene" && (
+        <div className="rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <span className="text-[11px] font-medium text-[var(--text-secondary)] flex items-center gap-1.5">
+              <Box className="w-3.5 h-3.5 text-[var(--accent-primary-text)] shrink-0" />
+              <span>场景 3D 空间与固定机位</span>
+            </span>
+            <span className="text-[10px] text-[var(--text-muted)] truncate block">
+              {asset.spatialWorld
+                ? `${SPATIAL_TERRAIN_LABELS[asset.spatialWorld.terrainPreset]} · ${SPATIAL_BACKDROP_LABELS[asset.spatialWorld.backdropMode]}（${asset.spatialWorld.cameraBookmarks.length} 个机位书签）`
+                : "默认按名称自动匹配 3D 地形 + 2.5D 立体景板"}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="btn-open-scene-spatial-world"
+            onClick={() => setWorldModalOpen(true)}
+            className="aivora-pressable h-6 px-2.5 rounded-md bg-[var(--accent-primary-soft)] hover:brightness-110 border border-[var(--accent-primary-border)] text-[10px] text-[var(--accent-primary-text)] font-medium cursor-pointer shrink-0"
+          >
+            配置 3D 空间
+          </button>
+          {worldModalOpen && (
+            <Suspense fallback={null}>
+              <LazySceneSpatialWorldModal
+                open={worldModalOpen}
+                onClose={() => setWorldModalOpen(false)}
+                projectId={projectId}
+                asset={asset}
+              />
+            </Suspense>
+          )}
+        </div>
+      )}
+
       {asset.kind === "character" && (
         <div className="rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">

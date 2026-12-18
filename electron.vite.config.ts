@@ -34,6 +34,18 @@ export default defineConfig({
         "@renderer": resolve("src/renderer"),
       },
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes("node_modules/three")) {
+              return "vendor-three";
+            }
+            return undefined;
+          },
+        },
+      },
+    },
     plugins: [react(), tailwindcss()],
   },
 });

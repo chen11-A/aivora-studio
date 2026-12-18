@@ -15,6 +15,10 @@ const MIME_MAP: Record<string, string> = {
   ".m4a": "audio/mp4",
   ".aac": "audio/aac",
   ".ogg": "audio/ogg",
+  ".glb": "model/gltf-binary",
+  ".gltf": "model/gltf+json",
+  ".ply": "application/octet-stream",
+  ".splat": "application/octet-stream",
 };
 
 export type ParsedRange = {
@@ -148,6 +152,7 @@ export function createMediaProtocolHandler(
         "Content-Length": String(chunkLength),
         "Content-Range": `bytes ${range.start}-${range.end}/${range.total}`,
         "Accept-Ranges": "bytes",
+        "Access-Control-Allow-Origin": "*",
         "Cache-Control": "no-store",
       });
       if (request.method === "HEAD") return new Response(null, { status: 206, headers });
@@ -160,6 +165,7 @@ export function createMediaProtocolHandler(
       "Content-Type": mime,
       "Content-Length": String(stat.size),
       "Accept-Ranges": "bytes",
+      "Access-Control-Allow-Origin": "*",
       "Cache-Control": "no-store",
     });
     if (request.method === "HEAD") return new Response(null, { status: 200, headers });

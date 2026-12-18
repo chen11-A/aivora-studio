@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { SPEECH_STYLE_MAX } from "../speech-style";
 import { ShotPerformanceSheetSchema } from "./performance-sheet";
+import { SceneSpatialWorldSchema, ShotSpatialBlockingSchema } from "./spatial-stage";
 import {
   ColorGradePresetSchema,
   ShotColorGradeOverrideSchema,
@@ -204,6 +205,7 @@ export const AssetSchema = z.object({
   name: z.string().min(1).max(120),
   description: z.string().default(""),
   lightingNotes: z.string().max(400).optional(),
+  spatialWorld: SceneSpatialWorldSchema.nullable().optional(),
   mediaPath: z.string().nullable().default(null),
   mediaSha256: z.string().nullable().default(null),
   candidatePaths: z.array(z.string()).default([]),
@@ -314,6 +316,7 @@ export const ShotSchema = z.object({
   colorGradePreset: ShotColorGradeOverrideSchema.optional(),
   reframe: ShotReframeSchema.nullable().optional(),
   performanceSheet: ShotPerformanceSheetSchema.nullable().optional(),
+  spatialBlocking: ShotSpatialBlockingSchema.nullable().optional(),
   characterAssetIds: z.array(z.string()).default([]),
   propAssetIds: z.array(z.string()).optional(),
   requiredRefAssetIds: z.array(z.string()).optional(),
@@ -434,6 +437,7 @@ export const UpdateShotInputSchema = z.object({
   colorGradePreset: ShotColorGradeOverrideSchema.optional(),
   reframe: ShotReframeSchema.nullable().optional(),
   performanceSheet: ShotPerformanceSheetSchema.nullable().optional(),
+  spatialBlocking: ShotSpatialBlockingSchema.nullable().optional(),
   characterAssetIds: z.array(z.string()).optional(),
   propAssetIds: z.array(z.string()).optional(),
   requiredRefAssetIds: z.array(z.string()).optional(),
@@ -449,6 +453,7 @@ export const UpdateAssetInputSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
   description: z.string().optional(),
   lightingNotes: z.string().max(400).optional(),
+  spatialWorld: SceneSpatialWorldSchema.nullable().optional(),
   voiceId: z.string().nullable().optional(),
   lockedRef: z.boolean().optional(),
 });
