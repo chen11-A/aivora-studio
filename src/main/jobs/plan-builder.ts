@@ -83,6 +83,11 @@ export function buildGenerationPlan(params: {
   const lastFrameSha256 = hashConfinedFile(ws.dirPath, endFramePath);
   const refVideoSha256 = hashConfinedFile(ws.dirPath, refVideoPath);
 
+  const spatialGuideImagePath =
+    shot && input.kind === "image" && !isEndFrameImage
+      ? (shot.spatialBlocking?.bakedFirstFramePath ?? null)
+      : null;
+
   const prepared = shot
     ? injectLockedReferences(
         ws,
@@ -91,6 +96,7 @@ export function buildGenerationPlan(params: {
         input.kind === "video" || isEndFrameImage ? (confirmedFirstFrame?.mediaPath ?? null) : null,
         endFramePath,
         isEndFrameImage ? "out" : "in",
+        spatialGuideImagePath,
       )
     : {
         finalPrompt: portraitInfo!.prompt,

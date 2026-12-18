@@ -292,11 +292,18 @@ export function SpatialStageInspector(props: Props) {
                       <select
                         data-testid="spatial-actor-pose-select"
                         value={activeActor.actionPose}
-                        onChange={(e) =>
-                          patchActor(activeActor.assetId, {
-                            actionPose: e.target.value as SpatialActorPose,
-                          })
-                        }
+                        onChange={(e) => {
+                          const nextPose = e.target.value as SpatialActorPose;
+                          const patch: Partial<SpatialActorTrack> = { actionPose: nextPose };
+                          if (nextPose === "fly" && activeActor.startPos[1] < 0.2 && activeActor.endPos[1] < 0.2) {
+                            patch.startPos = [activeActor.startPos[0], 2.2, activeActor.startPos[2]];
+                            patch.endPos = [activeActor.endPos[0], 2.2, activeActor.endPos[2]];
+                          } else if ((nextPose === "sit" || nextPose === "prone") && (activeActor.startPos[1] > 0 || activeActor.endPos[1] > 0)) {
+                            patch.startPos = [activeActor.startPos[0], 0, activeActor.startPos[2]];
+                            patch.endPos = [activeActor.endPos[0], 0, activeActor.endPos[2]];
+                          }
+                          patchActor(activeActor.assetId, patch);
+                        }}
                         className="input-field h-6 px-1.5 text-[10px]"
                       >
                         {(Object.keys(SPATIAL_ACTOR_POSE_LABELS) as SpatialActorPose[]).map((k) => (
@@ -357,6 +364,41 @@ export function SpatialStageInspector(props: Props) {
                         ? activeActor.startPos[0]
                         : activeActor.endPos[0]
                       ).toFixed(1)}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] text-[var(--text-muted)] w-14 shrink-0">
+                      {activeEdge === "start" ? "起镜高度Y" : "收镜高度Y"}
+                    </span>
+                    <input
+                      type="range"
+                      data-testid="spatial-actor-y-slider"
+                      aria-label="角色高度Y"
+                      min={0}
+                      max={6}
+                      step={0.2}
+                      value={
+                        activeEdge === "start"
+                          ? activeActor.startPos[1]
+                          : activeActor.endPos[1]
+                      }
+                      onChange={(e) => {
+                        const nextY = Number(e.target.value);
+                        patchActor(
+                          activeActor.assetId,
+                          activeEdge === "start"
+                            ? { startPos: [activeActor.startPos[0], nextY, activeActor.startPos[2]] }
+                            : { endPos: [activeActor.endPos[0], nextY, activeActor.endPos[2]] },
+                        );
+                      }}
+                      className="flex-1 accent-[var(--accent-primary)]"
+                    />
+                    <span className="tabular-nums text-[10px] w-9 text-right">
+                      {(activeEdge === "start"
+                        ? activeActor.startPos[1]
+                        : activeActor.endPos[1]
+                      ).toFixed(1)}m
                     </span>
                   </div>
 

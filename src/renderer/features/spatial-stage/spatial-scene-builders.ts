@@ -2,14 +2,18 @@ import * as THREE from "three";
 import type {
   ShotSpatialBlocking,
   SpatialActorTrack,
-  SpatialTerrainPreset,
   Vec3Tuple,
 } from "@shared/types/spatial-stage";
+export { buildTerrainGeometry } from "./spatial-terrain-builders";
 
 export type BuiltActorRig = {
   root: THREE.Group;
+  bodyGroup: THREE.Group;
+  baseRing: THREE.Mesh;
   rightArm: THREE.Group;
   spellRing: THREE.Mesh | null;
+  standeeMesh: THREE.Mesh | null;
+  dropLine: THREE.Line;
 };
 
 export type BuiltStageRefs = {
@@ -22,118 +26,23 @@ export type BuiltStageRefs = {
   actorRigs: Map<string, BuiltActorRig>;
 };
 
-const CLAY_FLOOR_MAT = new THREE.MeshStandardMaterial({ color: 0x263142, roughness: 0.85, metalness: 0.08 });
-const CLAY_STONE_MAT = new THREE.MeshStandardMaterial({ color: 0x3b495e, roughness: 0.78, metalness: 0.1 });
-const CLAY_WATER_MAT = new THREE.MeshStandardMaterial({ color: 0x0f1d2e, roughness: 0.35, metalness: 0.25 });
-
-export function buildTerrainGeometry(preset: SpatialTerrainPreset): THREE.Group {
-  const g = new THREE.Group();
-  const grid = new THREE.GridHelper(18, 18, 0x475569, 0x1e293b);
-  grid.position.y = 0.005;
-  g.add(grid);
-
-  if (preset === "bridge") {
-    const water = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), CLAY_WATER_MAT);
-    water.rotation.x = -Math.PI / 2;
-    water.position.y = -1.15;
-    g.add(water);
-
-    // Left and right broken/arched bridge decks meeting near x=0
-    const deckMat = CLAY_STONE_MAT;
-    const leftSpan = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.36, 2.8), deckMat);
-    leftSpan.position.set(-2.95, -0.18, 0);
-    const rightSpan = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.36, 2.8), deckMat);
-    rightSpan.position.set(2.95, -0.18, 0);
-    const centerStep = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.24, 2.3), deckMat);
-    centerStep.position.set(0, -0.15, 0);
-    g.add(leftSpan, rightSpan, centerStep);
-
-    for (const sideZ of [-1.28, 1.28]) {
-      for (const px of [-4.8, -3.2, -1.6, 1.6, 3.2, 4.8]) {
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.78, 0.18), deckMat);
-        post.position.set(px, 0.39, sideZ);
-        g.add(post);
-      }
-      const railL = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.1, 0.12), deckMat);
-      railL.position.set(-3.2, 0.68, sideZ);
-      const railR = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.1, 0.12), deckMat);
-      railR.position.set(3.2, 0.68, sideZ);
-      g.add(railL, railR);
-    }
-    return g;
-  }
-
-  if (preset === "pier") {
-    const water = new THREE.Mesh(new THREE.PlaneGeometry(26, 26), CLAY_WATER_MAT);
-    water.rotation.x = -Math.PI / 2;
-    water.position.y = -0.85;
-    g.add(water);
-
-    const pierDeck = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.32, 3.6), CLAY_STONE_MAT);
-    pierDeck.position.set(-1.2, -0.16, 0);
-    g.add(pierDeck);
-
-    for (const [bx, bz] of [[-4.2, -1.5], [-1.2, -1.5], [1.8, -1.5], [1.8, 1.5]]) {
-      const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.65, 12), CLAY_FLOOR_MAT);
-      bollard.position.set(bx!, 0.32, bz!);
-      g.add(bollard);
-    }
-    // Moored ferry hull silhouette on right water edge
-    const boatHull = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.55, 1.85), CLAY_FLOOR_MAT);
-    boatHull.position.set(4.5, -0.42, -0.4);
-    const boatCabin = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.95, 1.35), CLAY_STONE_MAT);
-    boatCabin.position.set(4.6, 0.3, -0.4);
-    g.add(boatHull, boatCabin);
-    return g;
-  }
-
-  if (preset === "indoor_room") {
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(14, 10), CLAY_FLOOR_MAT);
-    floor.rotation.x = -Math.PI / 2;
-    g.add(floor);
-    // Back wall with open north window frame
-    const wallLeft = new THREE.Mesh(new THREE.BoxGeometry(4.5, 3.6, 0.22), CLAY_STONE_MAT);
-    wallLeft.position.set(-4.2, 1.8, -3.6);
-    const wallRight = new THREE.Mesh(new THREE.BoxGeometry(4.5, 3.6, 0.22), CLAY_STONE_MAT);
-    wallRight.position.set(4.2, 1.8, -3.6);
-    const wallBottom = new THREE.Mesh(new THREE.BoxGeometry(3.9, 1.0, 0.22), CLAY_STONE_MAT);
-    wallBottom.position.set(0, 0.5, -3.6);
-    const wallTop = new THREE.Mesh(new THREE.BoxGeometry(3.9, 0.8, 0.22), CLAY_STONE_MAT);
-    wallTop.position.set(0, 3.2, -3.6);
-    const table = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.78, 0.9), CLAY_STONE_MAT);
-    table.position.set(0, 0.39, -0.6);
-    g.add(wallLeft, wallRight, wallBottom, wallTop, table);
-    return g;
-  }
-
-  if (preset === "alley") {
-    const street = new THREE.Mesh(new THREE.PlaneGeometry(9, 20), CLAY_FLOOR_MAT);
-    street.rotation.x = -Math.PI / 2;
-    g.add(street);
-    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.35, 3.4, 16), CLAY_STONE_MAT);
-    leftWall.position.set(-3.6, 1.7, -1);
-    const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.35, 3.4, 16), CLAY_STONE_MAT);
-    rightWall.position.set(3.6, 1.7, -1);
-    g.add(leftWall, rightWall);
-    return g;
-  }
-
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(18, 18), CLAY_FLOOR_MAT);
-  floor.rotation.x = -Math.PI / 2;
-  g.add(floor);
-  return g;
-}
-
-export function buildActorRig(track: SpatialActorTrack): {
+export function buildActorRig(
+  track: SpatialActorTrack,
+  standeeUrl?: string | null,
+  opts?: { isDisposed?: () => boolean; onStandeeLoaded?: () => void },
+): {
   rig: BuiltActorRig;
   pathLine: THREE.Object3D | null;
 } {
   const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+
   const color = new THREE.Color(track.colorHex);
   const bodyMat = new THREE.MeshStandardMaterial({ color, roughness: 0.45, metalness: 0.12 });
   const accentMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
 
-  // Ground ring
+  // Ground anchor ring (stays pinned at y=0.02 even when actor is airborne)
   const baseRing = new THREE.Mesh(
     new THREE.RingGeometry(0.34, 0.44, 24),
     new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }),
@@ -141,6 +50,18 @@ export function buildActorRig(track: SpatialActorTrack): {
   baseRing.rotation.x = -Math.PI / 2;
   baseRing.position.y = 0.02;
   root.add(baseRing);
+
+  // Vertical elevation tether from actor down to ground when y > 0
+  const dropGeo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0, -1, 0),
+  ]);
+  const dropLine = new THREE.Line(
+    dropGeo,
+    new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.72 }),
+  );
+  dropLine.visible = false;
+  root.add(dropLine);
 
   // Torso + head + facing nose cone
   const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.78, 8, 16), bodyMat);
@@ -150,7 +71,24 @@ export function buildActorRig(track: SpatialActorTrack): {
   const visor = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.24, 10), accentMat);
   visor.rotation.x = Math.PI / 2;
   visor.position.set(0, 1.56, 0.24);
-  root.add(torso, head, visor);
+  bodyGroup.add(torso, head, visor);
+
+  // Swept wing silhouette for airborne/flying poses
+  if (track.actionPose === "fly") {
+    const wingMat = new THREE.MeshStandardMaterial({
+      color,
+      roughness: 0.55,
+      metalness: 0.15,
+      side: THREE.DoubleSide,
+    });
+    for (const side of [-1, 1]) {
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.05, 0.34), wingMat);
+      wing.position.set(side * 0.56, 1.18, -0.06);
+      wing.rotation.z = side * -0.22;
+      wing.rotation.y = side * -0.24;
+      bodyGroup.add(wing);
+    }
+  }
 
   // Articulated right arm + prop
   const rightArm = new THREE.Group();
@@ -180,7 +118,7 @@ export function buildActorRig(track: SpatialActorTrack): {
     scroll.position.set(0, -0.28, 0.32);
     rightArm.add(scroll);
   }
-  root.add(rightArm);
+  bodyGroup.add(rightArm);
 
   let spellRing: THREE.Mesh | null = null;
   if (track.actionPose === "cast_spell") {
@@ -189,20 +127,63 @@ export function buildActorRig(track: SpatialActorTrack): {
       new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
     );
     spellRing.position.set(0, 1.22, 0.45);
-    root.add(spellRing);
+    bodyGroup.add(spellRing);
+  }
+
+  const rig: BuiltActorRig = {
+    root,
+    bodyGroup,
+    baseRing,
+    rightArm,
+    spellRing,
+    standeeMesh: null,
+    dropLine,
+  };
+
+  // Optional locked character portrait standee billboard (hidden in Z-Depth pass)
+  if (standeeUrl && typeof Image !== "undefined") {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      if (opts?.isDisposed?.()) return;
+      const tex = new THREE.Texture(img);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.needsUpdate = true;
+      const imgAspect =
+        img.naturalWidth > 0 && img.naturalHeight > 0
+          ? Math.max(0.55, Math.min(1.4, img.naturalWidth / img.naturalHeight))
+          : 0.72;
+      const cardH = 1.48;
+      const cardW = cardH * imgAspect;
+      const card = new THREE.Mesh(
+        new THREE.PlaneGeometry(cardW, cardH),
+        new THREE.MeshBasicMaterial({
+          map: tex,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.96,
+        }),
+      );
+      card.position.set(0, 0.96, 0.28);
+      root.add(card);
+      rig.standeeMesh = card;
+      opts?.onStandeeLoaded?.();
+    };
+    img.src = standeeUrl;
   }
 
   let pathLine: THREE.Object3D | null = null;
   const dx = track.endPos[0] - track.startPos[0];
+  const dy = track.endPos[1] - track.startPos[1];
   const dz = track.endPos[2] - track.startPos[2];
-  const dist = Math.hypot(dx, dz);
+  const dist = Math.hypot(dx, dy, dz);
   if (dist > 0.15) {
-    const dir = new THREE.Vector3(dx, 0, dz).normalize();
-    const origin = new THREE.Vector3(track.startPos[0], 0.05, track.startPos[2]);
+    const dir = new THREE.Vector3(dx, dy, dz).normalize();
+    const origin = new THREE.Vector3(track.startPos[0], track.startPos[1] + 0.08, track.startPos[2]);
     pathLine = new THREE.ArrowHelper(dir, origin, dist, color.getHex(), 0.26, 0.16);
   }
 
-  return { rig: { root, rightArm, spellRing }, pathLine };
+  return { rig, pathLine };
 }
 
 export function applyKeyLightAndGizmo(
@@ -239,9 +220,10 @@ export function interpolateSpatialStageAt(
   camera: THREE.PerspectiveCamera,
   blocking: ShotSpatialBlocking,
   tNorm: number,
+  isDepthPass = false,
+  isTopDown = false,
 ): void {
   const t = Math.max(0, Math.min(1, tNorm));
-  // Smooth ease-in-out for natural camera & actor acceleration
   const smooth = t * t * (3 - 2 * t);
 
   const camPos = lerp3(blocking.cameraStart.position, blocking.cameraEnd.position, smooth);
@@ -260,9 +242,26 @@ export function interpolateSpatialStageAt(
     if (!rig) continue;
     const pos = lerp3(actor.startPos, actor.endPos, smooth);
     const moved = Math.hypot(actor.endPos[0] - actor.startPos[0], actor.endPos[2] - actor.startPos[2]);
-    const bob = moved > 0.2 ? Math.abs(Math.sin(t * Math.PI * 4)) * 0.05 : 0;
-    rig.root.position.set(pos[0], pos[1] + bob, pos[2]);
+    const isFly = actor.actionPose === "fly";
+    const bob = isFly
+      ? Math.sin(t * Math.PI * 3) * 0.12
+      : moved > 0.2
+        ? Math.abs(Math.sin(t * Math.PI * 4)) * 0.05
+        : 0;
+    const worldY = Math.max(0, pos[1] + bob);
+    rig.root.position.set(pos[0], worldY, pos[2]);
     rig.root.rotation.y = (actor.yawDeg * Math.PI) / 180;
+
+    // Keep base ring pinned to y=0.02 and show tether when airborne
+    rig.baseRing.position.y = -worldY + 0.02;
+    rig.dropLine.visible = worldY > 0.15;
+    rig.dropLine.scale.y = Math.max(0.01, worldY);
+
+    // Reset body group transform before applying pose
+    rig.bodyGroup.position.set(0, 0, 0);
+    rig.bodyGroup.rotation.set(0, 0, 0);
+    rig.bodyGroup.scale.set(1, 1, 1);
+    rig.rightArm.rotation.x = 0;
 
     if (actor.actionPose === "slash") {
       rig.rightArm.rotation.x = -0.9 + smooth * 1.45;
@@ -274,11 +273,28 @@ export function interpolateSpatialStageAt(
         rig.spellRing.rotation.z = t * Math.PI * 2;
       }
     } else if (actor.actionPose === "charge") {
-      rig.root.rotation.x = 0.16;
+      rig.bodyGroup.rotation.x = 0.18;
       rig.rightArm.rotation.x = -0.35;
-    } else {
-      rig.root.rotation.x = 0;
-      rig.rightArm.rotation.x = 0;
+    } else if (actor.actionPose === "fly") {
+      rig.bodyGroup.rotation.x = 0.34;
+      rig.rightArm.rotation.x = -0.25;
+    } else if (actor.actionPose === "sit") {
+      rig.bodyGroup.position.y = -0.34;
+      rig.bodyGroup.scale.y = 0.74;
+    } else if (actor.actionPose === "prone") {
+      rig.bodyGroup.position.set(0, 0.24, -0.55);
+      rig.bodyGroup.rotation.x = Math.PI / 2;
+    }
+
+    if (rig.standeeMesh) {
+      const showStandee = !isDepthPass && !isTopDown;
+      rig.standeeMesh.visible = showStandee;
+      if (showStandee) {
+        const standeeY = actor.actionPose === "prone" ? 0.6 : actor.actionPose === "sit" ? 0.72 : 0.96;
+        const localYaw = Math.atan2(camPos[0] - pos[0], camPos[2] - pos[2]) - rig.root.rotation.y;
+        rig.standeeMesh.rotation.set(0, localYaw, 0);
+        rig.standeeMesh.position.set(Math.sin(localYaw) * 0.28, standeeY, Math.cos(localYaw) * 0.28);
+      }
     }
   }
 }
@@ -359,18 +375,33 @@ export function renderSoftwareFallback3dFrame(
   const projectedActors = blocking.actors
     .map((actor) => {
       const pos = lerp3(actor.startPos, actor.endPos, smooth);
+      const actorH = actor.actionPose === "prone" ? 0.45 : actor.actionPose === "sit" ? 1.15 : 1.68;
+      const ground = project(pos[0], 0, pos[2]);
       const foot = project(pos[0], pos[1], pos[2]);
-      const head = project(pos[0], pos[1] + 1.68, pos[2]);
-      return { actor, foot, head };
+      const head = project(pos[0], pos[1] + actorH, pos[2]);
+      return { actor, pos, ground, foot, head };
     })
-    .filter((item): item is { actor: SpatialActorTrack; foot: NonNullable<typeof item.foot>; head: NonNullable<typeof item.head> } =>
-      Boolean(item.foot && item.head),
+    .filter(
+      (item): item is {
+        actor: SpatialActorTrack;
+        pos: Vec3Tuple;
+        ground: ReturnType<typeof project>;
+        foot: NonNullable<ReturnType<typeof project>>;
+        head: NonNullable<ReturnType<typeof project>>;
+      } => Boolean(item.foot && item.head),
     )
     .sort((a, b) => b.foot.depth - a.foot.depth);
 
-  for (const { actor, foot, head } of projectedActors) {
-    const hPx = Math.max(16, Math.abs(foot.sy - head.sy));
-    const wPx = hPx * 0.34;
+  for (const { actor, pos, ground, foot, head } of projectedActors) {
+    if (pos[1] > 0.15 && ground) {
+      ctx.strokeStyle = blocking.renderPass === "depth" ? "#525252" : actor.colorHex;
+      ctx.beginPath();
+      ctx.moveTo(ground.sx, ground.sy);
+      ctx.lineTo(foot.sx, foot.sy);
+      ctx.stroke();
+    }
+    const hPx = Math.max(14, Math.abs(foot.sy - head.sy));
+    const wPx = actor.actionPose === "prone" ? hPx * 2.2 : hPx * 0.36;
     if (blocking.renderPass === "depth") {
       const shade = Math.round(Math.max(45, Math.min(245, 255 - foot.depth * 24)));
       ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
@@ -378,7 +409,7 @@ export function renderSoftwareFallback3dFrame(
       ctx.fillStyle = actor.colorHex;
     }
     ctx.beginPath();
-    ctx.roundRect(head.sx - wPx * 0.5, head.sy, wPx, hPx, wPx * 0.45);
+    ctx.roundRect(head.sx - wPx * 0.5, head.sy, wPx, hPx, Math.min(wPx, hPx) * 0.4);
     ctx.fill();
   }
 }

@@ -7,11 +7,13 @@ import {
   applyCameraRigPreset,
   autoInferShotBlocking,
   evaluate180AxisContinuity,
+  inheritPrevShotEndBlocking,
   isSpatialBlockingBakeStale,
   mirrorCameraBackToSafeAxis,
   shouldRecommendSpatialBlocking,
 } from "../../shared/spatial-auto-blocking";
 import { compileShotContinuityDirectivesSection } from "../providers/cinematic-prompt-builder";
+import { injectLockedReferences } from "../providers/ref-image-injector";
 import { applyDirectorProposalToDb } from "../skills/director-apply-proposal";
 import { buildOfflineDirectorProposal } from "../skills/director-prompt";
 import { undoDirectorApplyInDb } from "../skills/director-undo-service";
@@ -431,5 +433,113 @@ describe("3D Spatial Stage (Route 1 Auto-Blocking + 180° Axis Guard + Route 2 W
     expect(restoredShot.spatialBlocking).not.toBeNull();
     expect(restoredShot.spatialBlocking?.terrainPreset).toBe(savedBlocking.terrainPreset);
     expect(restoredShot.spatialBlocking?.cameraStart).toEqual(savedBlocking.cameraStart);
+  });
+
+  it("supports cave/ridge/riverbank terrains, fly/sit/prone Y elevation, multi-shot relay, and 3D-guided first-frame ref injection", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "aivora-3d-v29-"));
+    tempRoots.push(root);
+    const store = new ProjectStore(path.join(root, "ws"));
+    openStores.push(store);
+
+    const created = store.createProject({ name: "帝霸3D实测", aspectRatio: "16:9" });
+    const projectId = created.project.id;
+    const epId = created.episodes[0]!.id;
+    const sceneId = created.scenes[0]!.id;
+    const shot1Id = created.shots[0]!.id;
+
+    const liQiye = store.createAsset({ projectId, kind: "character", name: "李七夜", description: "黑衣少年" });
+    const caveScene = store.createAsset({ projectId, kind: "scene", name: "仙魔洞石窟", description: "幽暗溶洞石台" });
+    const ridgeScene = store.createAsset({ projectId, kind: "scene", name: "苍茫山脊崖壁", description: "悬崖山道" });
+    const riverScene = store.createAsset({ projectId, kind: "scene", name: "暴雨河滩水岸", description: "卵石河岸" });
+
+    // Materialize locked portrait & baked 3D guide files for ref-image-injector check
+    const wsDir = created.dirPath;
+    const charPng = path.join(wsDir, "assets", "li_qiye.png");
+    const guidePng = path.join(wsDir, "assets", "spatial_guide_first.png");
+    const pngBytes = Buffer.from(makeTestPngDataUrl(40, 120, 210).replace(/^data:image\/png;base64,/, ""), "base64");
+    writeFileSync(charPng, pngBytes);
+    writeFileSync(guidePng, pngBytes);
+    store.withProjectDb(projectId, (db) => {
+      db.run(`UPDATE assets SET media_path = ?, locked_ref = 1 WHERE id = ?`, "assets/li_qiye.png", liQiye.id);
+      db.run(`UPDATE assets SET media_path = ?, locked_ref = 1 WHERE id = ?`, "assets/li_qiye.png", caveScene.id);
+    });
+
+    const setScene = (title: string, locationAssetId: string) => {
+      store.withProjectDb(projectId, (db) => {
+        db.run(`UPDATE scenes SET title = ?, location_asset_id = ? WHERE id = ?`, title, locationAssetId, sceneId);
+      });
+    };
+
+    // 1. Cave + fly + dive
+    setScene("仙魔洞内", caveScene.id);
+    store.updateShot({
+      projectId,
+      shotId: shot1Id,
+      characterAssetIds: [liQiye.id],
+      visualPrompt: "阴鸦在仙魔洞高空盘旋振翅，随即俯冲落向石台",
+    });
+    const wsCave = store.openProject(projectId);
+    const bCave = autoInferShotBlocking({ workspace: wsCave, shot: wsCave.shots[0]!, prevShot: null });
+    expect(bCave.terrainPreset).toBe("cave");
+    expect(bCave.actors[0]!.actionPose).toBe("fly");
+    expect(bCave.actors[0]!.startPos[1]).toBeGreaterThanOrEqual(2.0);
+    expect(bCave.actors[0]!.endPos[1]).toBeLessThan(bCave.actors[0]!.startPos[1]);
+
+    // 2. Ridge + sit, and Riverbank + prone
+    setScene("荒岭山脊", ridgeScene.id);
+    store.updateShot({ projectId, shotId: shot1Id, visualPrompt: "少年盘坐调息，静观远山云海" });
+    const wsRidge = store.openProject(projectId);
+    const bRidge = autoInferShotBlocking({ workspace: wsRidge, shot: wsRidge.shots[0]!, prevShot: null });
+    expect(bRidge.terrainPreset).toBe("ridge");
+    expect(bRidge.actors[0]!.actionPose).toBe("sit");
+    expect(bRidge.actors[0]!.startPos[1]).toBe(0);
+
+    setScene("暴雨河滩", riverScene.id);
+    store.updateShot({ projectId, shotId: shot1Id, visualPrompt: "落水少年昏迷倒地，蜷缩在湿冷鹅卵石岸边" });
+    const wsRiver = store.openProject(projectId);
+    const bRiver = autoInferShotBlocking({ workspace: wsRiver, shot: wsRiver.shots[0]!, prevShot: null });
+    expect(bRiver.terrainPreset).toBe("riverbank");
+    expect(bRiver.actors[0]!.actionPose).toBe("prone");
+
+    // 3. Multi-shot relay: inheritPrevShotEndBlocking copies prev ending [x,y,z], yaw & same-scene lighting, keeping current camera
+    const shot2 = store.createShot({ projectId, episodeId: epId, sceneId });
+    store.updateShot({ projectId, shotId: shot2.id, characterAssetIds: [liQiye.id] });
+    const wsRelay = store.openProject(projectId);
+    const shot2Latest = wsRelay.shots.find((s) => s.id === shot2.id)!;
+    const customPrev = {
+      ...bCave,
+      lightAzimuthDeg: -65,
+      lightElevationDeg: 28,
+      actors: bCave.actors.map((a) => ({
+        ...a,
+        endPos: [2.4, 1.8, -0.7] as [number, number, number],
+        yawDeg: -120,
+      })),
+    };
+    const shot2Init = autoInferShotBlocking({ workspace: wsRelay, shot: shot2Latest, prevShot: null });
+    const inherited = inheritPrevShotEndBlocking(shot2Init, customPrev, true);
+    expect(inherited.actors[0]!.startPos).toEqual([2.4, 1.8, -0.7]);
+    expect(inherited.actors[0]!.yawDeg).toBe(-120);
+    expect(inherited.terrainPreset).toBe("cave");
+    expect(inherited.lightAzimuthDeg).toBe(-65);
+    expect(inherited.cameraStart).toEqual(shot2Init.cameraStart);
+
+    // 4. 3D composition-guided first-frame reference injection keeps locked character primary & appends 3D guide
+    const wsForRef = store.openProject(projectId);
+    const injected = injectLockedReferences(
+      wsForRef,
+      wsForRef.dirPath,
+      wsForRef.shots[0]!,
+      null,
+      null,
+      "in",
+      "assets/spatial_guide_first.png",
+    );
+    expect(injected.primaryReferenceImagePath).toContain("li_qiye.png");
+    const lastRef = injected.orderedReferenceItems[injected.orderedReferenceItems.length - 1];
+    expect(lastRef?.label).toBe("3D空间构图参考");
+    expect(lastRef?.mediaPath).toBe("assets/spatial_guide_first.png");
+    expect(injected.finalPrompt).toContain("3D构图参考约束");
+    expect(injected.finalPrompt).toContain("严禁保留灰盒白模");
   });
 });

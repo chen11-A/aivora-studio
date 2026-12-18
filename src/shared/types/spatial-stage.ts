@@ -6,6 +6,9 @@ export const SpatialTerrainPresetSchema = z.enum([
   "pier",
   "indoor_room",
   "alley",
+  "cave",
+  "ridge",
+  "riverbank",
 ]);
 export type SpatialTerrainPreset = z.infer<typeof SpatialTerrainPresetSchema>;
 
@@ -15,6 +18,9 @@ export const SPATIAL_TERRAIN_LABELS: Record<SpatialTerrainPreset, string> = {
   pier: "露天码头 / 栈桥渡船",
   indoor_room: "室内房间 / 门窗桌案",
   alley: "古风街巷 / 纵深长廊",
+  cave: "幽暗洞窟 / 石窟穹顶",
+  ridge: "山脊崖壁 / 高低台",
+  riverbank: "河滩卵石 / 水岸坡",
 };
 
 export const SpatialBackdropModeSchema = z.enum([
@@ -40,7 +46,7 @@ export const SpatialRenderPassSchema = z.enum([
 export type SpatialRenderPass = z.infer<typeof SpatialRenderPassSchema>;
 
 export const SPATIAL_RENDER_PASS_LABELS: Record<SpatialRenderPass, string> = {
-  clay_color: "灰盒白模 + 角色色块（推荐多参考运镜）",
+  clay_color: "灰盒白模 + 角色立牌（推荐多参考运镜）",
   depth: "Z-Depth 深度引导（推荐 ComfyUI / Depth）",
   backdrop_composite: "场景背景 + 走位合成（直观构图垫图）",
 };
@@ -51,6 +57,9 @@ export const SpatialActorPoseSchema = z.enum([
   "charge",
   "cast_spell",
   "slash",
+  "fly",
+  "sit",
+  "prone",
 ]);
 export type SpatialActorPose = z.infer<typeof SpatialActorPoseSchema>;
 
@@ -60,6 +69,9 @@ export const SPATIAL_ACTOR_POSE_LABELS: Record<SpatialActorPose, string> = {
   charge: "疾冲突进",
   cast_spell: "掐诀施法",
   slash: "挥剑斩击",
+  fly: "凌空飞掠 / 浮空",
+  sit: "盘坐 / 坐姿",
+  prone: "倒地 / 伏卧",
 };
 
 export const SpatialPropKindSchema = z.enum(["none", "sword", "lantern", "scroll"]);

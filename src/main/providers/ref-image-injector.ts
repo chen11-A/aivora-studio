@@ -239,6 +239,7 @@ export function injectLockedReferences(
   primaryTakeMediaPath?: string | null,
   endFrameMediaPath?: string | null,
   edge: "in" | "out" = "in",
+  spatialGuideImagePath?: string | null,
 ): PreparedPromptWithRefs {
   const lockedAssets = selectGroundedLockedAssets(workspace, shot, edge);
   const missingRequiredRefs = inspectRequiredReferences(workspace, projectDir, shot, lockedAssets);
@@ -260,16 +261,7 @@ export function injectLockedReferences(
     })
     .join("；");
 
-  const parts = [
-    orientationPrefix,
-    styleLine,
-    refLines ? `锁定参考设定：${refLines}。` : "",
-    lightingNotes ? `场次光影与光学基调：${lightingNotes}（全镜光源方向、色温与景深连续稳定）。` : "",
-    `景别：${shot.scale}，运镜：${shot.cameraMove}。`,
-    shot.visualPrompt.trim() || shot.title,
-  ].filter(Boolean);
-
-  // Collect ordered raster reference images (first_frame -> last_frame -> grounded characters -> scene -> props)
+  // Collect ordered raster reference images (first_frame -> last_frame -> grounded characters -> scene -> props -> 3D spatial guide)
   const orderedReferenceItems: LockedReferenceMediaItem[] = [];
   const seenPaths = new Set<string>();
   let primaryReferenceImageBase64: string | null = null;
@@ -280,13 +272,13 @@ export function injectLockedReferences(
   const tryAppendRef = (
     relPath: string | null | undefined,
     meta: { assetId: string | null; role: LockedReferenceMediaItem["role"]; label: string },
-  ) => {
-    if (!relPath || seenPaths.has(relPath)) return;
+  ): boolean => {
+    if (!relPath || seenPaths.has(relPath)) return false;
     const abs = resolveConfinedMediaPath(projectDir, relPath);
-    if (!abs || !existsSync(abs)) return;
+    if (!abs || !existsSync(abs)) return false;
     const rawBytes = readFileSync(abs);
     const detected = detectRasterImageMime(rawBytes);
-    if (!detected) return; // Skip SVG placeholders or non-raster files
+    if (!detected) return false; // Skip SVG placeholders or non-raster files
     seenPaths.add(relPath);
     const sha = createHash("sha256").update(rawBytes).digest("hex");
     orderedReferenceItems.push({
@@ -303,6 +295,7 @@ export function injectLockedReferences(
       primaryReferenceImagePath = abs;
       primaryReferenceImageBase64 = rawBytes.toString("base64");
     }
+    return true;
   };
 
   tryAppendRef(primaryTakeMediaPath, { assetId: null, role: "first_frame", label: "首帧" });
@@ -314,6 +307,23 @@ export function injectLockedReferences(
       label: a.name,
     });
   }
+  const appendedSpatialGuide = tryAppendRef(spatialGuideImagePath, {
+    assetId: null,
+    role: "first_frame",
+    label: "3D空间构图参考",
+  });
+
+  const parts = [
+    orientationPrefix,
+    styleLine,
+    refLines ? `锁定参考设定：${refLines}。` : "",
+    lightingNotes ? `场次光影与光学基调：${lightingNotes}（全镜光源方向、色温与景深连续稳定）。` : "",
+    appendedSpatialGuide
+      ? "3D构图参考约束：严格沿用3D空间构图参考图中的镜头透视、景别、机位俯仰与人物左右/高低空间站位；画面材质、服饰、五官与场景细节必须完全按统一画风与锁定参考图重绘为真实影视级画面，严禁保留灰盒白模、网格地面或3D人偶质感。"
+      : "",
+    `景别：${shot.scale}，运镜：${shot.cameraMove}。`,
+    shot.visualPrompt.trim() || shot.title,
+  ].filter(Boolean);
 
   return {
     finalPrompt: parts.join("\n"),

@@ -26,6 +26,7 @@ export function ShotContinuityControls(props: {
   const { currentShot, shotIndex } = props;
   const workspace = useStudioStore((s) => s.workspace);
   const editShot = useStudioStore((s) => s.editShot);
+  const selectShot = useStudioStore((s) => s.selectShot);
   const showToast = useStudioStore((s) => s.showToast);
   const openEndFrameConfirm = useAiGenerationStore((s) => s.openEndFrameConfirm);
 
@@ -185,6 +186,7 @@ export function ShotContinuityControls(props: {
             workspace={workspace}
             currentShot={currentShot}
             prevShot={prevShot}
+            onSelectShot={selectShot}
           />
         </Suspense>
       )}

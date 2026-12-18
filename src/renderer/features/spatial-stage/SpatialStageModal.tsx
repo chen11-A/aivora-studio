@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Box, CheckCircle2, Compass, Pause, Play, RotateCcw, Sparkles, X } from "lucide-react";
+import { ImagePlus, Pause, Play, Sparkles } from "lucide-react";
 import { isSvgPlaceholderPath, resolveConfirmedFirstFrameTake } from "@shared/media-selection";
 import {
   autoInferShotBlocking,
   compileSpatialBlockingPromptLine,
   evaluate180AxisContinuity,
   inferTerrainPresetFromScene,
+  inheritPrevShotEndBlocking,
   mirrorCameraBackToSafeAxis,
   resolveSceneUpstreamSpatialContext,
 } from "@shared/spatial-auto-blocking";
@@ -16,8 +17,8 @@ import {
   type SpatialCameraBookmark,
 } from "@shared/types/spatial-stage";
 import { ModalShell } from "../../components/ui/OverlayShell";
-import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
+import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import {
   SpatialStageCanvas,
@@ -25,6 +26,7 @@ import {
   type SpatialStageCanvasHandle,
   type SpatialStageViewMode,
 } from "./SpatialStageCanvas";
+import { SpatialStageHeader } from "./SpatialStageHeader";
 import { SpatialStageInspector } from "./SpatialStageInspector";
 
 type Props = {
@@ -33,12 +35,27 @@ type Props = {
   workspace: ProjectWorkspace;
   currentShot: Shot;
   prevShot: Shot | null;
+  onSelectShot?: (shotId: string) => void;
 };
 
 export default function SpatialStageModal(props: Props) {
-  const { open, onClose, workspace, currentShot, prevShot } = props;
+  const { open, onClose, workspace, currentShot, prevShot, onSelectShot } = props;
   const showToast = useStudioStore((s) => s.showToast);
   const client = getDesktopClient();
+
+  const epShots = useMemo(
+    () =>
+      workspace.shots
+        .filter((s) => s.episodeId === currentShot.episodeId)
+        .sort((a, b) => a.orderIndex - b.orderIndex),
+    [workspace.shots, currentShot.episodeId],
+  );
+  const currentShotIdx = epShots.findIndex((s) => s.id === currentShot.id);
+  const prevShotItem = currentShotIdx > 0 ? (epShots[currentShotIdx - 1] ?? null) : null;
+  const nextShotItem =
+    currentShotIdx >= 0 && currentShotIdx < epShots.length - 1
+      ? (epShots[currentShotIdx + 1] ?? null)
+      : null;
 
   const scene = workspace.scenes.find((s) => s.id === currentShot.sceneId) ?? null;
   const sceneAsset =
@@ -78,7 +95,6 @@ export default function SpatialStageModal(props: Props) {
   const [bindFirstFrameTake, setBindFirstFrameTake] = useState(!hasRealFirstFrame);
   const [bindEndFrame, setBindEndFrame] = useState(false);
   const [worldLoadError, setWorldLoadError] = useState<string | null>(null);
-
   const canvasHandleRef = useRef<SpatialStageCanvasHandle | null>(null);
 
   useEffect(() => {
@@ -97,7 +113,6 @@ export default function SpatialStageModal(props: Props) {
     setActiveEdge("start");
   }, [open, currentShot.id, hasRealFirstFrame]);
 
-  // Playback animation loop
   useEffect(() => {
     if (!playing) return;
     let rafId = 0;
@@ -106,10 +121,7 @@ export default function SpatialStageModal(props: Props) {
     const step = (now: number) => {
       const dt = now - lastTs;
       lastTs = now;
-      setPlayProgress((prev) => {
-        const next = prev + dt / durMs;
-        return next >= 1 ? 0 : next;
-      });
+      setPlayProgress((prev) => (prev + dt / durMs >= 1 ? 0 : prev + dt / durMs));
       rafId = requestAnimationFrame(step);
     };
     rafId = requestAnimationFrame(step);
@@ -129,6 +141,20 @@ export default function SpatialStageModal(props: Props) {
 
   const sceneImageUrl = resolveMediaSrc(sceneAsset?.mediaPath);
   const worldAssetUrl = resolveMediaSrc(sceneAsset?.spatialWorld?.worldAssetPath);
+  const actorImageUrls = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const asset of workspace.assets) {
+      if (asset.kind === "scene") continue;
+      const url =
+        asset.mediaPath && !isSvgPlaceholderPath(asset.mediaPath)
+          ? asset.mediaPath.startsWith("data:")
+            ? asset.mediaPath
+            : client.mediaUrl(workspace.project.id, asset.mediaPath)
+          : null;
+      if (url) out[asset.id] = url;
+    }
+    return out;
+  }, [workspace.assets, workspace.project.id, client]);
 
   async function handleSaveBookmark(label: string) {
     if (!sceneAsset) return;
@@ -149,10 +175,7 @@ export default function SpatialStageModal(props: Props) {
     });
     useStudioStore.setState((state) => ({
       workspace: state.workspace
-        ? {
-            ...state.workspace,
-            assets: state.workspace.assets.map((a) => (a.id === updated.id ? updated : a)),
-          }
+        ? { ...state.workspace, assets: state.workspace.assets.map((a) => (a.id === updated.id ? updated : a)) }
         : null,
     }));
     showToast(`已保存场景固定机位书签「${label}」`);
@@ -170,25 +193,19 @@ export default function SpatialStageModal(props: Props) {
     });
     useStudioStore.setState((state) => ({
       workspace: state.workspace
-        ? {
-            ...state.workspace,
-            assets: state.workspace.assets.map((a) => (a.id === updated.id ? updated : a)),
-          }
+        ? { ...state.workspace, assets: state.workspace.assets.map((a) => (a.id === updated.id ? updated : a)) }
         : null,
     }));
   }
 
-  async function handleBakeAndApply() {
+  async function handleBakeAndApply(opts?: { openFirstFrameGen?: boolean }) {
     if (!canvasHandleRef.current || baking) return;
     setPlaying(false);
     setBaking(true);
     try {
       const fps = 16;
       const clipSec = Math.max(2, Math.min(6, currentShot.durationSec));
-      const captured = canvasHandleRef.current.captureSequence({
-        fps,
-        durationSec: clipSec,
-      });
+      const captured = canvasHandleRef.current.captureSequence({ fps, durationSec: clipSec });
       const res = await client.bakeShotSpatialStage({
         projectId: workspace.project.id,
         shotId: currentShot.id,
@@ -198,13 +215,18 @@ export default function SpatialStageModal(props: Props) {
         firstFrameDataUrl: captured.firstFrameDataUrl,
         lastFrameDataUrl: captured.lastFrameDataUrl,
         bindReferenceVideo,
-        bindFirstFrameTake,
+        bindFirstFrameTake: opts?.openFirstFrameGen ? false : bindFirstFrameTake,
         bindEndFrame,
       });
       if (res.ok && res.workspace) {
         useStudioStore.setState({ workspace: res.workspace });
-        showToast(res.message, 3800);
         onClose();
+        if (opts?.openFirstFrameGen) {
+          showToast("3D 构图已烘焙，正在按此机位与锁定形象准备首帧生成确认…", 3800);
+          void useAiGenerationStore.getState().openGenerationConfirm(currentShot.id, "image", "first_frame");
+        } else {
+          showToast(res.message, 3800);
+        }
       } else {
         showToast(res.message || "烘焙 3D 空间参考失败", 4200);
       }
@@ -225,104 +247,50 @@ export default function SpatialStageModal(props: Props) {
       maxWidthClass="max-w-[1140px]"
       className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex flex-col max-h-[90vh]"
     >
-      {/* Header */}
-      <header className="h-12 px-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <Box className="w-4 h-4 text-[var(--accent-primary-text)] shrink-0" />
-          <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
-            3D 机位与走位沙盘 · {currentShot.title}
-          </span>
-          <span className="text-[11px] text-[var(--text-muted)] shrink-0">
-            {currentShot.scale} / {currentShot.cameraMove} / {currentShot.durationSec}s
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <SlidingSegmentedControl
-            ariaLabel="3D 视图模式"
-            size="sm"
-            tone="surface"
-            value={viewMode}
-            onChange={(v) => setViewMode(v as SpatialStageViewMode)}
-            options={[
-              { id: "camera", content: () => <span>导演取景器</span> },
-              { id: "topdown", content: () => <span>俯视摆位沙盘</span> },
-            ]}
-          />
-          <SlidingSegmentedControl
-            ariaLabel="编辑起止关键帧"
-            size="sm"
-            tone="surface"
-            value={activeEdge}
-            onChange={(edge) => {
-              setPlaying(false);
-              setActiveEdge(edge as EditableKeyframeEdge);
-              setPlayProgress(edge === "start" ? 0 : 1);
-            }}
-            options={[
-              { id: "start", content: () => <span>起镜 (0s)</span> },
-              { id: "end", content: () => <span>收镜 (尾)</span> },
-            ]}
-          />
-          <button
-            type="button"
-            data-testid="spatial-auto-reset-btn"
-            onClick={() => {
-              const inferred = autoInferShotBlocking({ workspace, shot: currentShot, prevShot });
-              setBlocking(inferred);
-              setSelectedActorId(inferred.actors[0]?.assetId ?? null);
-              showToast("已按当前剧本描述、景别与上一镜站位重新自动排布");
-            }}
-            className="aivora-pressable h-7 px-2.5 rounded-lg bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] inline-flex items-center gap-1 cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>AI 自动摆位</span>
-          </button>
-          <button
-            type="button"
-            aria-label="关闭 3D 沙盘"
-            disabled={baking}
-            onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      </header>
-
-      {/* 180-Degree Axis Continuity Guard Banner */}
-      {axisReport.violated ? (
-        <div
-          role="alert"
-          data-testid="spatial-axis-violation-banner"
-          className="px-4 py-2 bg-[var(--accent-amber-soft)] border-b border-[var(--accent-amber-border)] flex items-center justify-between gap-3 text-[11px] text-[var(--accent-amber-text)] shrink-0"
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>{axisReport.message}</span>
-          </span>
-          <button
-            type="button"
-            data-testid="spatial-fix-axis-btn"
-            onClick={() => {
-              setBlocking((curr) => mirrorCameraBackToSafeAxis(curr, prevEffectiveBlocking));
-              showToast("已将摄像机镜像回 180° 安全轴线侧，角色左右连戏已恢复一致");
-            }}
-            className="aivora-pressable h-6 px-2.5 rounded-md bg-[var(--accent-primary)] text-white font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
-          >
-            <Compass className="w-3 h-3" />
-            <span>一键镜像回正守轴机位</span>
-          </button>
-        </div>
-      ) : prevEffectiveBlocking && blocking.actors.length >= 2 ? (
-        <div
-          data-testid="spatial-axis-safe-banner"
-          className="px-4 py-1.5 bg-[var(--accent-success-soft)] border-b border-[var(--accent-success-border)] flex items-center gap-1.5 text-[11px] text-[var(--accent-success-text)] shrink-0"
-        >
-          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-          <span>180° 轴线守卫通过：本镜与上一镜角色画面左右站位连续无跳轴。</span>
-        </div>
-      ) : null}
+      <SpatialStageHeader
+        currentShot={currentShot}
+        currentShotIdx={currentShotIdx}
+        totalShots={epShots.length}
+        hasPrevShot={Boolean(prevShotItem)}
+        hasNextShot={Boolean(nextShotItem)}
+        canInheritPrev={Boolean(prevEffectiveBlocking)}
+        hasPrevEffectiveBlocking={Boolean(prevEffectiveBlocking)}
+        actorCount={blocking.actors.length}
+        viewMode={viewMode}
+        activeEdge={activeEdge}
+        baking={baking}
+        axisReport={axisReport}
+        onSelectPrevShot={onSelectShot && prevShotItem ? () => onSelectShot(prevShotItem.id) : onSelectShot ? () => {} : undefined}
+        onSelectNextShot={onSelectShot && nextShotItem ? () => onSelectShot(nextShotItem.id) : onSelectShot ? () => {} : undefined}
+        onChangeViewMode={setViewMode}
+        onChangeActiveEdge={(edge) => {
+          setPlaying(false);
+          setActiveEdge(edge);
+          setPlayProgress(edge === "start" ? 0 : 1);
+        }}
+        onInheritPrevEnd={() => {
+          if (!prevEffectiveBlocking) return;
+          setBlocking((curr) =>
+            inheritPrevShotEndBlocking(
+              curr,
+              prevEffectiveBlocking,
+              prevShot?.sceneId === currentShot.sceneId,
+            ),
+          );
+          showToast("已承接上一镜收镜终点站位与朝向（当前机位已保留）");
+        }}
+        onAutoReset={() => {
+          const inferred = autoInferShotBlocking({ workspace, shot: currentShot, prevShot });
+          setBlocking(inferred);
+          setSelectedActorId(inferred.actors[0]?.assetId ?? null);
+          showToast("已按当前剧本描述、景别与上一镜站位重新自动排布");
+        }}
+        onFixAxis={() => {
+          setBlocking((curr) => mirrorCameraBackToSafeAxis(curr, prevEffectiveBlocking));
+          showToast("已将摄像机镜像回 180° 安全轴线侧，角色左右连戏已恢复一致");
+        }}
+        onClose={onClose}
+      />
 
       {/* Main Stage + Right Inspector */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
@@ -337,6 +305,7 @@ export default function SpatialStageModal(props: Props) {
             selectedActorId={selectedActorId}
             sceneImageUrl={sceneImageUrl}
             worldAssetUrl={worldAssetUrl}
+            actorImageUrls={actorImageUrls}
             spatialWorld={sceneAsset?.spatialWorld}
             onSelectActor={setSelectedActorId}
             onChangeBlocking={setBlocking}
@@ -423,10 +392,10 @@ export default function SpatialStageModal(props: Props) {
 
       {/* Footer */}
       <footer className="h-13 px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-3 shrink-0">
-        <span className="text-[11px] text-[var(--text-muted)]">
-          无需 Blender：烘焙后自动生成恒定帧率 H.264 运镜参考 MP4，同时锁定生视频与网页外采包的空间轴线。
+        <span className="text-[11px] text-[var(--text-muted)] truncate">
+          烘焙生成 H.264 运镜参考 MP4，同时向首帧生图与生视频注入 3D 构图与 180° 空间轴线。
         </span>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             disabled={baking}
@@ -437,13 +406,24 @@ export default function SpatialStageModal(props: Props) {
           </button>
           <button
             type="button"
+            data-testid="spatial-bake-and-gen-first-frame-btn"
+            disabled={baking}
+            onClick={() => void handleBakeAndApply({ openFirstFrameGen: true })}
+            className="aivora-pressable h-8 px-3.5 rounded-lg bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--accent-primary-border)] text-[var(--accent-primary-text)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            title="烘焙 3D 构图参考后，立即打开首帧生图确认框（锁定角色+3D构图重绘成真实国漫首帧）"
+          >
+            <ImagePlus className="w-3.5 h-3.5" />
+            <span>烘焙并去生真实首帧</span>
+          </button>
+          <button
+            type="button"
             data-testid="spatial-bake-apply-btn"
             disabled={baking}
             onClick={() => void handleBakeAndApply()}
             className="aivora-pressable h-8 px-4 rounded-lg bg-[var(--accent-primary)] hover:opacity-95 text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>{baking ? "正在通过 FFmpeg 烘焙 MP4…" : "烘焙 3D 运镜参考并应用到本镜"}</span>
+            <span>{baking ? "正在烘焙 MP4…" : "烘焙 3D 运镜参考并应用"}</span>
           </button>
         </div>
       </footer>
