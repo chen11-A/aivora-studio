@@ -340,6 +340,13 @@ export function matchProposedShotsToExisting(
 
   // Pass 3: Unique verifiable sourceSpan (scoped to matched scene first, then episode-wide unique)
   const matchedScenes = options.matchedSceneByIndex;
+  const sceneIdsInPrev = new Set(prevShots.map((shot) => shot.sceneId));
+  // A content match may only displace a span if the fallback can actually take it.
+  // Preserve the legacy single-scene fallback used before scenes were separated.
+  const canMatchByContent = (item: FlatProposedShot, existing: Shot): boolean => {
+    const resolvedSceneId = matchedScenes?.get(item.sceneIndex)?.id;
+    return !resolvedSceneId || !existing.sceneId || existing.sceneId === resolvedSceneId || sceneIdsInPrev.size <= 1;
+  };
   const runSpanPass = (useSceneScope: boolean) => {
     const propSpanKeys = proposedList.map((item) => {
       if (usedProposed.has(item.flatIndex) || declaredAnchorFailed(item.shot)) return null;
@@ -374,6 +381,7 @@ export function matchProposedShotsToExisting(
           other.flatIndex !== item.flatIndex &&
           !usedProposed.has(other.flatIndex) &&
           !declaredAnchorFailed(other.shot) &&
+          canMatchByContent(other, hit) &&
           outranksSpan(scoreProposedAgainstExisting(other.shot, hit)),
       );
       const itemShifted = prevShots.some(
@@ -381,6 +389,7 @@ export function matchProposedShotsToExisting(
           otherPrev.id !== hit.id &&
           !usedExisting.has(otherPrev.id) &&
           !otherPrev.sourceAnchor?.trim() &&
+          canMatchByContent(item, otherPrev) &&
           outranksSpan(scoreProposedAgainstExisting(item.shot, otherPrev)),
       );
       if (hitShifted || itemShifted) return;
@@ -404,13 +413,8 @@ export function matchProposedShotsToExisting(
   if (legacyProposed.length > 0 && legacyPrev.length > 0) {
     const candidatePairs: Array<{ flatIndex: number; existing: Shot; score: number }> = [];
     for (const item of legacyProposed) {
-      const resolvedSceneId = matchedScenes?.get(item.sceneIndex)?.id ?? null;
       for (const existing of legacyPrev) {
-        if (resolvedSceneId && existing.sceneId && existing.sceneId !== resolvedSceneId) {
-          // If scenes were explicitly mapped and differ, do not cross-match across distinct scenes
-          const sceneIdsInPrev = new Set(prevShots.map((s) => s.sceneId));
-          if (sceneIdsInPrev.size > 1) continue;
-        }
+        if (!canMatchByContent(item, existing)) continue;
         const score = scoreProposedAgainstExisting(item.shot, existing);
         if (score >= MIN_CONTENT_MATCH_SCORE) {
           candidatePairs.push({ flatIndex: item.flatIndex, existing, score });

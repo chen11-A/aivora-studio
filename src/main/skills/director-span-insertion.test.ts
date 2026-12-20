@@ -81,3 +81,76 @@ describe("director apply persists the correct legacy shot identity after paragra
     });
   });
 });
+
+it("preserves selected takes across scene-scoped dialogue rewrites after SQLite reopen", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "aivora-director-scoped-span-"));
+  roots.push(root);
+  const projects = new ProjectStore(path.join(root, "projects"));
+  const vault = createSecretVault({
+    isEncryptionAvailable: () => true,
+    getSelectedStorageBackend: () => "dpapi",
+    encryptString: (s) => Buffer.from(s),
+    decryptString: (b) => b.toString(),
+  });
+  const config = new GlobalConfigStore(path.join(root, "config"), vault);
+  closers.push(() => { projects.closeAll(); config.close(); });
+  const director = new DirectorService(projects, config, new OAuthManager(config, async () => undefined));
+  const initial = projects.createProject({ name: "scoped-span", aspectRatio: "16:9", initialScript: "书店内。\n\n书店外。" });
+  const projectId = initial.project.id;
+  const episodeId = initial.episodes[0]!.id;
+  const sceneA = initial.scenes[0]!;
+  const sceneB = "scn_scoped_span_b";
+  projects.withProjectDb(projectId, (db) => {
+    db.run("UPDATE scenes SET title = ?, paragraph_start = ?, paragraph_end = ? WHERE id = ?", "书店内", 0, 1, sceneA.id);
+    db.run("INSERT INTO scenes (id, episode_id, order_index, title, paragraph_start, paragraph_end) VALUES (?, ?, ?, ?, ?, ?)", sceneB, episodeId, 1, "书店外", 2, 2);
+  });
+  const ids = [
+    initial.shots[0]!.id,
+    projects.createShot({ projectId, episodeId, sceneId: sceneA.id }).id,
+    projects.createShot({ projectId, episodeId, sceneId: sceneB }).id,
+  ];
+  const base: DirectorProposedShot = {
+    title: "雨夜窗边", scale: "中景", cameraMove: "固定", durationSec: 4,
+    visualPrompt: "雨夜，林晚站在书店窗边。", dialogue: "等雨停了再走", speaker: "林晚",
+    subtitle: "等雨停了再走", sourceExcerpt: "", characters: ["林晚"],
+  };
+  for (const [index, id] of ids.entries()) {
+    projects.updateShot({
+      projectId, shotId: id, title: base.title, visualPrompt: base.visualPrompt,
+      dialogue: base.dialogue, speaker: base.speaker, speakerStatus: "confirmed",
+      subtitle: `手修字幕${index + 1}`, durationSec: 4,
+      ...(index < 2 ? { sourceSpan: { paragraphStart: index, paragraphEnd: index } } : {}),
+    });
+    projects.addSyntheticTake({ projectId, shotId: id, kind: "video", label: `old-video-${index}` });
+    projects.addSyntheticTake({ projectId, shotId: id, kind: "speech", label: `old-speech-${index}` });
+  }
+  projects.updateEpisode({ projectId, episodeId, scriptText: "我先把窗关上。\n\n我先把窗关上。\n\n等雨停了再走。" });
+  const before = projects.openProject(projectId);
+  const proposal = stampDirectorProposalSnapshot(before, episodeId, parseDirectorProposalJson(JSON.stringify({
+    scenes: [
+      { title: "书店内", summary: "书店内", existingSceneId: sceneA.id, shots: [0, 1].map((i) => ({
+        ...base, dialogue: "我先把窗关上", subtitle: "不覆盖手修字幕",
+        sourceSpan: { paragraphStart: i, paragraphEnd: i },
+      })) },
+      { title: "书店外", summary: "书店外", existingSceneId: sceneB, shots: [base] },
+    ],
+  }), "local scoped regression"));
+  const result = director.applyProposal({ projectId, episodeId, proposal });
+  expect(result.ok, result.message).toBe(true);
+  expect(result.archivedTakesCount).toBe(0);
+  projects.closeAll();
+  const after = projects.openProject(projectId);
+  expect(after.shots.map((shot) => shot.id)).toEqual(ids);
+  expect(after.shots.map((shot) => shot.sceneId)).toEqual([sceneA.id, sceneA.id, sceneB]);
+  expect(after.shots.map((shot) => shot.dialogue)).toEqual(["我先把窗关上", "我先把窗关上", base.dialogue]);
+  for (const id of ids) {
+    const old = before.shots.find((shot) => shot.id === id)!;
+    const kept = after.shots.find((shot) => shot.id === id)!;
+    expect(Boolean(old.selectedVideoTakeId && old.selectedSpeechTakeId)).toBe(true);
+    expect(kept.selectedVideoTakeId).toBe(old.selectedVideoTakeId);
+    expect(kept.selectedSpeechTakeId).toBe(old.selectedSpeechTakeId);
+    expect(kept.subtitle).toBe(old.subtitle);
+    expect(after.takes.find((take) => take.id === old.selectedVideoTakeId)?.shotId).toBe(id);
+    expect(after.takes.find((take) => take.id === old.selectedSpeechTakeId)?.shotId).toBe(id);
+  }
+});
