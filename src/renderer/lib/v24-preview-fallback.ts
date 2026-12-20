@@ -1,3 +1,4 @@
+import { effectiveEpisodeSubtitleCues } from "@shared/episode-subtitle-track";
 import {
   resolveEffectiveSpeechTake,
   resolvePreviewVisualTake,
@@ -180,12 +181,13 @@ export function createV24PreviewFallback(
       ok: false,
       message: "导入 SRT 字幕时间戳需在桌面端运行",
     }),
-    setEpisodeSubtitleCues: async ({ projectId, episodeId, subtitleCues }) => {
+    setEpisodeSubtitleCues: async ({ projectId, episodeId, subtitleCues, subtitleCutDigest }) => {
       const ws = workspaces.get(projectId);
       if (!ws) return { ok: false, message: "作品不存在" };
       const ep = ws.episodes.find((e) => e.id === episodeId);
       if (!ep) return { ok: false, message: "分集不存在" };
-      ep.subtitleCues = structuredClone(subtitleCues);
+      if (subtitleCues !== undefined) ep.subtitleCues = structuredClone(subtitleCues);
+      if (subtitleCutDigest !== undefined) ep.subtitleCutDigest = subtitleCutDigest;
       return { ok: true, workspace: structuredClone(ws), message: "已更新整集字幕轨" };
     },
     exportFinishingPack: async () => ({
@@ -227,7 +229,7 @@ export function buildBrowserPreviewTimeline(
     };
   });
   const totalDurationSec = windows.length > 0 ? windows[windows.length - 1]!.endSec : 0;
-  const epCues = (ep.subtitleCues ?? []).filter((c) => c.text.trim() && c.endSec > c.startSec + 0.02);
+  const epCues = effectiveEpisodeSubtitleCues(ws, episodeId).filter((c) => c.text.trim() && c.endSec > c.startSec + 0.02);
   const cues = epCues.length > 0
     ? epCues.map((c) => ({ startSec: c.startSec, endSec: Math.min(totalDurationSec, c.endSec), text: c.text }))
     : windows.flatMap((w, i) => {

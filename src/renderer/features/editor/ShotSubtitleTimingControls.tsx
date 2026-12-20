@@ -118,7 +118,8 @@ export function ShotSubtitleTimingControls(props: {
     if (busy) return;
     setBusy(true);
     try {
-      const prevCues = structuredClone(validEpCues);
+      const prevEpisode = useStudioStore.getState().workspace?.episodes.find((e) => e.id === episodeId);
+      const prevCues = structuredClone(prevEpisode?.subtitleCues ?? validEpCues);
       const res = await getDesktopClient().importEpisodeSrtSubtitles({ projectId, episodeId });
       if (res.ok && res.workspace) {
         const nextEp = res.workspace.episodes.find((e) => e.id === episodeId);
@@ -127,6 +128,8 @@ export function ShotSubtitleTimingControls(props: {
           episodeId,
           before: prevCues,
           after: nextEp?.subtitleCues ?? [],
+          beforeCutDigest: prevEpisode?.subtitleCutDigest ?? null,
+          afterCutDigest: nextEp?.subtitleCutDigest ?? null,
           label: "导入整集 SRT 字幕",
         });
         useStudioStore.setState({ workspace: res.workspace });

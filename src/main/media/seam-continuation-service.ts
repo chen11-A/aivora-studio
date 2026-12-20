@@ -259,10 +259,10 @@ export async function adoptSeamContinuationCandidate(
       db.run(`UPDATE shots SET performance_sheet_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify(nextSheetWithAdopted), now, nextShot.id);
       syncEpisodeShotOrdinalsInDb(db, input.episodeId);
 
-      const epRow = db.get<{ subtitle_cues_json: string | null; bgm_cues_json: string | null }>(
-        `SELECT subtitle_cues_json, bgm_cues_json FROM episodes WHERE id = ?`, input.episodeId,
+      const epRow = db.get<{ subtitle_cues_json: string | null; subtitle_cut_digest: string | null; bgm_cues_json: string | null }>(
+        `SELECT subtitle_cues_json, subtitle_cut_digest, bgm_cues_json FROM episodes WHERE id = ?`, input.episodeId,
       );
-      if (input.shiftEpisodeSubtitles && epRow?.subtitle_cues_json) {
+      if (input.shiftEpisodeSubtitles && epRow?.subtitle_cues_json && !epRow.subtitle_cut_digest) {
         const shiftedSubs = (JSON.parse(epRow.subtitle_cues_json) as EpisodeSubtitleCue[]).map((c) =>
           c.startSec >= impact.cutTimeSec - 0.05
             ? { ...c, startSec: Number((c.startSec + bridgeDur).toFixed(3)), endSec: Number((c.endSec + bridgeDur).toFixed(3)) }

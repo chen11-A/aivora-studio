@@ -8,6 +8,7 @@ import {
   inferTerrainPresetFromScene,
   inheritPrevShotEndBlocking,
   mirrorCameraBackToSafeAxis,
+  resolveInitialSpatialBlocking,
   resolveSceneUpstreamSpatialContext,
 } from "@shared/spatial-auto-blocking";
 import type { ProjectWorkspace, Shot } from "@shared/types/domain";
@@ -74,8 +75,7 @@ export default function SpatialStageModal(props: Props) {
   }, [workspace, prevShot, currentShot]);
 
   const [blocking, setBlocking] = useState<ShotSpatialBlocking>(() =>
-    currentShot.spatialBlocking ??
-    autoInferShotBlocking({ workspace, shot: currentShot, prevShot }),
+    resolveInitialSpatialBlocking({ workspace, shot: currentShot, prevShot }),
   );
   const [viewMode, setViewMode] = useState<SpatialStageViewMode>("camera");
   const [activeEdge, setActiveEdge] = useState<EditableKeyframeEdge>("start");
@@ -102,9 +102,7 @@ export default function SpatialStageModal(props: Props) {
       setPlaying(false);
       return;
     }
-    const initial =
-      currentShot.spatialBlocking ??
-      autoInferShotBlocking({ workspace, shot: currentShot, prevShot });
+    const initial = resolveInitialSpatialBlocking({ workspace, shot: currentShot, prevShot });
     setBlocking(initial);
     setSelectedActorId(initial.actors[0]?.assetId ?? null);
     setBindFirstFrameTake(!hasRealFirstFrame);
@@ -198,13 +196,15 @@ export default function SpatialStageModal(props: Props) {
     }));
   }
 
+  const guideDurationSec = Math.max(2, Math.min(6, currentShot.durationSec));
+
   async function handleBakeAndApply(opts?: { openFirstFrameGen?: boolean }) {
     if (!canvasHandleRef.current || baking) return;
     setPlaying(false);
     setBaking(true);
     try {
       const fps = 16;
-      const clipSec = Math.max(2, Math.min(6, currentShot.durationSec));
+      const clipSec = guideDurationSec;
       const captured = canvasHandleRef.current.captureSequence({ fps, durationSec: clipSec });
       const res = await client.bakeShotSpatialStage({
         projectId: workspace.project.id,
@@ -347,8 +347,21 @@ export default function SpatialStageModal(props: Props) {
                 className="flex-1 accent-[var(--accent-primary)]"
               />
               <span className="tabular-nums text-[11px] text-[var(--text-secondary)] w-24 text-right">
-                {(playProgress * currentShot.durationSec).toFixed(1)}s / {currentShot.durationSec}s
+                {Math.round(playProgress * 100)}%
               </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--text-secondary)]">
+              {([["起", 0], ["中", 0.5], ["末", 1]] as const).map(([label, progress]) => (
+                <button
+                  type="button"
+                  key={label}
+                  aria-label={`查看${label}段构图`}
+                  onClick={() => { setPlaying(false); setPlayProgress(progress); }}
+                  aria-pressed={playProgress === progress}
+                  className="btn-secondary !px-2 !py-0.5"
+                >{label}</button>
+              ))}
+              <span>检查构图与走位；动作先后和停顿看表演单。镜头 {currentShot.durationSec}s；构图参考烘焙 {guideDurationSec}s。</span>
             </div>
             {promptPreview && (
               <p

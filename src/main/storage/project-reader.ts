@@ -305,6 +305,7 @@ function rowToEpisode(
     ambienceVolumeDb: Number(r.ambience_volume_db ?? -26),
     colorGradePreset,
     subtitleCues,
+    ...(r.subtitle_cut_digest ? { subtitleCutDigest: String(r.subtitle_cut_digest) } : {}),
     updatedAt: String(r.updated_at),
   };
 }

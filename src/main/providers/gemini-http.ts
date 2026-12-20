@@ -103,6 +103,9 @@ export async function fetchGeminiApi(
       signal: AbortSignal.timeout(input.timeoutMs ?? 60_000),
     });
     if (res.status >= 300 && res.status < 400) {
+      if (input.method === "POST") {
+        throw new Error(`Gemini POST 安全拦截：收到重定向（HTTP ${res.status}），为防重复提交未跟随`);
+      }
       const location = res.headers.get("location");
       if (!location) throw new Error(`Gemini 接口重定向缺少 Location (HTTP ${res.status})`);
       current = new URL(location, current);

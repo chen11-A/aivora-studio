@@ -194,6 +194,8 @@ export const EpisodeSchema = z.object({
   ambienceVolumeDb: z.number().min(-42).max(-6).optional(),
   colorGradePreset: ColorGradePresetSchema.optional(),
   subtitleCues: z.array(EpisodeSubtitleCueSchema).max(2000).optional(),
+  /** Saved cut digest; `clock-fixed` is explicit, null/missing is legacy and unverified. */
+  subtitleCutDigest: z.string().nullable().optional(),
   updatedAt: z.string(),
 });
 export type Episode = z.infer<typeof EpisodeSchema>;

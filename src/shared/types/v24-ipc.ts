@@ -147,7 +147,8 @@ export interface V24DesktopApi {
   setEpisodeSubtitleCues(input: {
     projectId: string;
     episodeId: string;
-    subtitleCues: EpisodeSubtitleCue[];
+    subtitleCues?: EpisodeSubtitleCue[];
+    subtitleCutDigest?: string | null;
   }): Promise<{
     ok: boolean;
     workspace?: ProjectWorkspace;

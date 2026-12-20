@@ -87,6 +87,7 @@ export function computeEpisodeExportSnapshotDigest(
     colorGradePreset: ep?.colorGradePreset ?? "none",
     bgmCues: epBgmCues,
     subtitleCues: ep?.subtitleCues ?? [],
+    ...(ep?.subtitleCutDigest ? { subtitleCutDigest: ep.subtitleCutDigest } : {}),
     shots: epShots.map((shot, idx) => {
       const visual = resolveActiveVisualTake(shot, workspace.takes);
       const speech = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets).take;

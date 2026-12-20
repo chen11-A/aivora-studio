@@ -1,3 +1,4 @@
+import { effectiveEpisodeSubtitleCues, isEpisodeSubtitleTrackStale } from "../../shared/episode-subtitle-track";
 import { existsSync } from "node:fs";
 import { statfs } from "node:fs/promises";
 import path from "node:path";
@@ -58,6 +59,10 @@ export async function preflightEpisodeExport(input: {
     return { ok: false, blockingIssues, warnings, shortClips, freeSpaceMb: null };
   }
 
+  const hasEpisodeSrt = effectiveEpisodeSubtitleCues(input.workspace, input.episodeId).length > 0;
+  if (isEpisodeSubtitleTrackStale(input.workspace, input.workspace.episodes.find((e) => e.id === input.episodeId))) {
+    warnings.push("当前剪辑和整集 SRT 不匹配。试片使用按镜字幕；正式出片前请重新导入，或核对后固定整集时钟。");
+  }
   let totalDurationSec = 0;
   for (const shot of shots) {
     const win = resolveShotTrimWindow(shot);
@@ -171,8 +176,6 @@ export async function preflightEpisodeExport(input: {
       }
     }
 
-    const hasEpisodeSrt =
-      (input.workspace.episodes.find((e) => e.id === input.episodeId)?.subtitleCues?.length ?? 0) > 0;
     const subtitleText = shot.subtitle.trim();
     if (
       !hasEpisodeSrt &&

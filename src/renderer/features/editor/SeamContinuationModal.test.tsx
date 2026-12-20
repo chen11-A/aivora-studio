@@ -152,8 +152,9 @@ describe("SeamContinuationModal inside Editor 看接缝", () => {
     const confirmBox = host.querySelector('[data-testid="insert-shift-confirm-box"]');
     expect(confirmBox?.textContent).toContain("顺移 1 镜");
 
+    expect(host.querySelector<HTMLInputElement>('[data-testid="checkbox-shift-episode-subtitles"]')?.checked).toBe(false);
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="btn-confirm-insert-shift"]')!.click(); });
     await flushUi();
-    expect(adoptSpy).toHaveBeenCalledWith(expect.objectContaining({ candidateId: "scand_1", confirmTimelineShift: true, shiftEpisodeSubtitles: true }));
+    expect(adoptSpy).toHaveBeenCalledWith(expect.objectContaining({ candidateId: "scand_1", confirmTimelineShift: true, shiftEpisodeSubtitles: false }));
   });
 });

@@ -1,3 +1,4 @@
+import { effectiveEpisodeSubtitleCues } from "@shared/episode-subtitle-track";
 import type { ReviewConfirmation } from "@shared/seam-evidence";
 import { memo } from "react";
 import { AlertTriangle, CheckCircle2, Download, Scissors } from "lucide-react";
@@ -342,7 +343,7 @@ export const EditorInspectorPanel = memo(function EditorInspectorPanel(props: {
                   episodeDurationSec={totalSec}
                   activeEpisodeCueIdx={activeEpisodeCueIdx}
                   hasSpeechTake={Boolean(currentSpeech)}
-                  episodeSubtitleCues={activeEpisode?.subtitleCues}
+                  episodeSubtitleCues={effectiveEpisodeSubtitleCues(workspace, effectiveEpId)}
                   onUpdateCues={(dialogueCues) =>
                     editShot({ shotId: currentShot.id, dialogueCues, subtitleAlignmentStatus: "aligned" })
                   }

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AlertTriangle, Check, CheckCircle2, Eye, FolderSearch, Loader2 } from "lucide-react";
+import { EPISODE_SUBTITLE_CLOCK_FIXED } from "@shared/episode-subtitle-track";
 import type { ProjectWorkspace } from "@shared/types/domain";
 import type {
   PreviewSeamCandidateResult,
@@ -7,6 +8,7 @@ import type {
   SeamRepairPlacement,
   SeamTimelineImpact,
 } from "@shared/types/seam-continuation";
+import { useStudioStore } from "../../store/useStudioStore";
 import { getDesktopClient } from "../../lib/desktop-client";
 
 const STATUS_BADGE: Record<SeamContinuationCandidate["status"], { label: string; cls: string }> = {
@@ -59,13 +61,16 @@ export function SeamCandidateComparePanel(props: {
     onScanPackDropDir,
   } = props;
   const client = getDesktopClient();
+  const subtitleCutMode = useStudioStore((s) =>
+    s.workspace?.episodes.find((e) => e.id === episodeId)?.subtitleCutDigest,
+  );
 
   const [comparingId, setComparingId] = useState<string | null>(null);
   const [adoptingId, setAdoptingId] = useState<string | null>(null);
   const [compareResultById, setCompareResultById] = useState<Record<string, PreviewSeamCandidateResult>>({});
   const [pendingInsertCandId, setPendingInsertCandId] = useState<string | null>(null);
   const [pendingImpact, setPendingImpact] = useState<SeamTimelineImpact | null>(null);
-  const [shiftSubtitles, setShiftSubtitles] = useState(true);
+  const [shiftSubtitles, setShiftSubtitles] = useState(false);
   const [keepOriginalAudio, setKeepOriginalAudio] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -101,7 +106,7 @@ export function SeamCandidateComparePanel(props: {
       const impact = timelineImpactByPlacement.insert_between;
       setPendingInsertCandId(cand.id);
       setPendingImpact(impact);
-      setShiftSubtitles(impact.affectedSubtitleCueCount > 0);
+      setShiftSubtitles(false);
       return;
     }
     setAdoptingId(cand.id);
@@ -114,12 +119,12 @@ export function SeamCandidateComparePanel(props: {
         candidateId: cand.id,
         keepOriginalAudio: isReplace ? keepOriginalAudio : undefined,
         confirmTimelineShift: confirmShift,
-        shiftEpisodeSubtitles: shiftSubtitles,
+        shiftEpisodeSubtitles: !subtitleCutMode && shiftSubtitles,
       });
       if (res.requiresShiftConfirmation && res.impact) {
         setPendingInsertCandId(cand.id);
         setPendingImpact(res.impact);
-        setShiftSubtitles(res.impact.affectedSubtitleCueCount > 0);
+        setShiftSubtitles(false);
         return;
       }
       if (!res.ok) {
@@ -231,7 +236,11 @@ export function SeamCandidateComparePanel(props: {
                     <AlertTriangle className="w-3.5 h-3.5 text-[var(--accent-amber-text)] shrink-0 mt-0.5" />
                     <span>{pendingImpact.summary}</span>
                   </div>
-                  <label className="flex items-center gap-2 text-[var(--text-primary)] cursor-pointer">
+                  {subtitleCutMode ? (
+                    <span>{subtitleCutMode === EPISODE_SUBTITLE_CLOCK_FIXED
+                      ? "整集 SRT 已固定时钟，插镜不顺移。"
+                      : "整集 SRT 保留原时间，插镜后需核对，不自动顺移。"}</span>
+                  ) : <label className="flex items-center gap-2 text-[var(--text-primary)] cursor-pointer">
                     <input
                       type="checkbox"
                       data-testid="checkbox-shift-episode-subtitles"
@@ -240,7 +249,7 @@ export function SeamCandidateComparePanel(props: {
                       className="accent-[#10b981]"
                     />
                     <span>同步顺移切点后受影响的 {pendingImpact.affectedSubtitleCueCount} 条整集 SRT 字幕</span>
-                  </label>
+                  </label>}
                   <div className="flex items-center justify-end gap-2">
                     <button type="button" onClick={() => setPendingInsertCandId(null)} className="btn-secondary h-6 px-2 text-[10px]">
                       取消

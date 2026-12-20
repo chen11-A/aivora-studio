@@ -8,6 +8,8 @@ import { probeFfmpegStatus, runMediaBinary } from "../media/ffmpeg-locator";
  * (network timeout, gateway 502 during poll, or download failure after remote completion).
  * Marks the job as `unknown` with `remoteTaskId` preserved so it NEVER auto-retries POST.
  */
+export class RemoteVideoTerminalError extends Error {}
+
 export class AmbiguousRemoteError extends Error {
   constructor(
     message: string,
@@ -156,7 +158,7 @@ export async function pollAsyncVideoTask<TPayload>(input: {
     }
 
     if (step.state === "failed") {
-      throw new Error(step.errorMessage);
+      throw new RemoteVideoTerminalError(step.errorMessage);
     }
 
     if (step.state === "succeeded") {

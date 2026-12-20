@@ -1,3 +1,6 @@
+import { EPISODE_SUBTITLE_CLOCK_FIXED, isEpisodeSubtitleTrackStale } from "@shared/episode-subtitle-track";
+import { getDesktopClient } from "../../lib/desktop-client";
+import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Frame, Monitor, Pause, Play, RotateCcw, Smartphone } from "lucide-react";
 import { resolveEffectiveEpisodeBgmCues, resolveTimelineBgmCueSpans } from "@shared/bgm-cues";
@@ -85,6 +88,32 @@ export function EditorStage() {
     [workspace],
   );
   const activeEpisode = workspace?.episodes.find((e) => e.id === effectiveEpId);
+  const staleEpisodeSrt = useMemo(
+    () => workspace ? isEpisodeSubtitleTrackStale(workspace, activeEpisode) : false,
+    [workspace, activeEpisode],
+  );
+  const legacyEpisodeSrt = Boolean(activeEpisode?.subtitleCues?.length && !activeEpisode.subtitleCutDigest);
+  const [savingSubtitleClock, setSavingSubtitleClock] = useState(false);
+  const pinSubtitleClock = async () => {
+    if (!workspace || !activeEpisode || savingSubtitleClock) return;
+    const cues = activeEpisode.subtitleCues ?? [];
+    setSavingSubtitleClock(true);
+    try {
+      const res = await getDesktopClient().setEpisodeSubtitleCues({
+        projectId: workspace.project.id, episodeId: activeEpisode.id, subtitleCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED,
+      });
+      if (res.ok && res.workspace && useStudioStore.getState().workspace?.project.id === workspace.project.id) {
+        useEditHistoryStore.getState().recordEpisodeSubtitleCues({
+          projectId: workspace.project.id, episodeId: activeEpisode.id, before: cues, after: cues,
+          beforeCutDigest: activeEpisode.subtitleCutDigest ?? null, afterCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED, label: "固定整集字幕时钟",
+        });
+        useStudioStore.setState({ workspace: res.workspace });
+      }
+      showToast(res.message);
+    } finally {
+      setSavingSubtitleClock(false);
+    }
+  };
   const episodeColorGrade = activeEpisode?.colorGradePreset ?? "none";
   const effectiveBgmCues = useMemo(
     () => (workspace && effectiveEpId ? resolveEffectiveEpisodeBgmCues(workspace, effectiveEpId, epShots.length) : []),
@@ -94,9 +123,12 @@ export function EditorStage() {
     () => resolveTimelineBgmCueSpans({ cues: effectiveBgmCues, windows: playback.segments, assets: musicAssets }),
     [effectiveBgmCues, playback.segments, musicAssets],
   );
-  const hasActiveDialogue = playback.segments.some((seg) =>
-    playback.playheadSec >= seg.startSec && playback.playheadSec < seg.endSec && (seg.speechTakeId || seg.shot.dialogue.trim()),
-  );
+  const dialogueIntervals = previewPlan.timeline?.dialogueIntervals;
+  const hasActiveDialogue = dialogueIntervals
+    ? dialogueIntervals.some((span) => playback.playheadSec >= span.start && playback.playheadSec < span.end)
+    : playback.segments.some((seg) =>
+      playback.playheadSec >= seg.startSec && playback.playheadSec < seg.endSec && (seg.speechTakeId || seg.shot.dialogue.trim()),
+    );
   const { activeBgmSrc } = useBgmPreviewSync({
     bgmRef, projectId: workspace?.project.id ?? "", spans: bgmSpans,
     playheadSec: playback.playheadSec, playing: playback.playing, hasActiveDialogue,
@@ -132,11 +164,11 @@ export function EditorStage() {
   });
 
   const activeEpisodeCueIdx = useMemo(() => {
-    if (inspectorTab !== "subtitle") return -1;
+    if (inspectorTab !== "subtitle" || staleEpisodeSrt) return -1;
     const valid = (activeEpisode?.subtitleCues ?? []).filter((c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02);
     if (!valid.length) return -1;
     return valid.findIndex((c) => playback.playheadSec >= c.startSec && playback.playheadSec <= c.endSec);
-  }, [inspectorTab, activeEpisode?.subtitleCues, playback.playheadSec]);
+  }, [inspectorTab, staleEpisodeSrt, activeEpisode?.subtitleCues, playback.playheadSec]);
 
   const readiness = useMemo(() => {
     if (!workspace) return null;
@@ -205,6 +237,17 @@ export function EditorStage() {
             </div>
           </div>
 
+          {(staleEpisodeSrt || legacyEpisodeSrt) && (
+            <div role="status" data-testid={staleEpisodeSrt ? "episode-srt-stale" : "episode-srt-legacy"} className="shrink-0 px-4 py-2 text-[11px] bg-[var(--accent-amber-soft)]">
+              {staleEpisodeSrt
+                ? "整集 SRT 按旧时间轴对齐，已暂停使用。当前预览按镜字幕；可重新导入匹配当前成片的 SRT。"
+                : "旧整集 SRT 未记录对应剪辑版本，仍按原时间正常使用。建议先核对或重新导入。"}
+              <button type="button" disabled={savingSubtitleClock} className="ml-2 underline"
+                onClick={() => void pinSubtitleClock()}>
+                保留原字幕时间（固定整集时钟）
+              </button>
+            </div>
+          )}
           {problemSegments.length > 0 && (
             <div role="status" data-testid="preview-media-issues" className="shrink-0 max-h-24 overflow-y-auto px-4 py-2 text-[11px] text-[var(--text-secondary)]">
               {problemSegments.map((segment) => (
@@ -312,7 +355,7 @@ export function EditorStage() {
         activeIndex={playback.activeSegment?.index ?? null} playheadSec={playback.playheadSec}
         totalSec={playback.totalSec} playing={playback.playing} seekMotion={playback.seekMotion}
         bgmAsset={bgmAsset} bgmVolumeDb={workspace.project.bgmVolumeDb}
-        bgmCues={effectiveBgmCues} episodeSubtitleCues={activeEpisode?.subtitleCues} musicAssets={musicAssets} selectedCueId={selectedCueId}
+        bgmCues={effectiveBgmCues} episodeSubtitleCues={staleEpisodeSrt ? undefined : activeEpisode?.subtitleCues} musicAssets={musicAssets} selectedCueId={selectedCueId}
         onSelectBgmCue={handleSelectBgmCue} onSeekTime={playback.seekToTime} onScrubStart={playback.pause}
         onTrimShot={actions.onTrimShot}
         onUpdateShotSubtitleCues={actions.onUpdateShotSubtitleCues}
