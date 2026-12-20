@@ -6,6 +6,7 @@ import { formatFlowPromptForShot } from "../../shared/performance-sheet";
 import {
   applyCameraRigPreset,
   autoInferShotBlocking,
+  resolveInitialSpatialBlocking,
   evaluate180AxisContinuity,
   inheritPrevShotEndBlocking,
   isSpatialBlockingBakeStale,
@@ -476,7 +477,7 @@ describe("3D Spatial Stage (Route 1 Auto-Blocking + 180° Axis Guard + Route 2 W
       projectId,
       shotId: shot1Id,
       characterAssetIds: [liQiye.id],
-      visualPrompt: "阴鸦在仙魔洞高空盘旋振翅，随即俯冲落向石台",
+      visualPrompt: "李七夜在仙魔洞高空盘旋振翅并俯冲落向石台",
     });
     const wsCave = store.openProject(projectId);
     const bCave = autoInferShotBlocking({ workspace: wsCave, shot: wsCave.shots[0]!, prevShot: null });
@@ -485,9 +486,41 @@ describe("3D Spatial Stage (Route 1 Auto-Blocking + 180° Axis Guard + Route 2 W
     expect(bCave.actors[0]!.startPos[1]).toBeGreaterThanOrEqual(2.0);
     expect(bCave.actors[0]!.endPos[1]).toBeLessThan(bCave.actors[0]!.startPos[1]);
 
+    const crow = store.createAsset({ projectId, kind: "character", name: "阴鸦", description: "纯黑鸦羽" });
+    const sketch = (visualPrompt: string, characterAssetIds: string[]) => {
+      const workspace = store.openProject(projectId);
+      return autoInferShotBlocking({ workspace, shot: { ...workspace.shots[0]!, visualPrompt, characterAssetIds } });
+    };
+    const cave = sketch(
+      "左侧李七夜的身体伏地，外力先抽出魂魄，右侧阴鸦振翅并俯冲落向石台。",
+      [liQiye.id, crow.id],
+    );
+    const body = cave.actors.find((actor) => actor.assetId === liQiye.id)!;
+    const bird = cave.actors.find((actor) => actor.assetId === crow.id)!;
+    expect(body.actionPose).toBe("prone");
+    expect(body.startPos[1]).toBe(0);
+    expect(body.endPos).toEqual(body.startPos);
+    expect(bird.actionPose).toBe("fly");
+    expect(bird.endPos[0]).toBeGreaterThan(0);
+    expect(bird.endPos[1]).toBeLessThan(bird.startPos[1]);
+
+    const negative = sketch("李七夜不飞掠，也不施法；李七夜身体伏地，阴鸦没有振翅。", [liQiye.id, crow.id]);
+    expect(negative.actors.map(({ actionPose }) => actionPose)).toEqual(["prone", "idle"]);
+    const ambiguous = sketch("外力卷起尘埃，两人尚未对撞。", [liQiye.id, crow.id]);
+    expect(ambiguous.actors.every(({ startPos, endPos }) => startPos.every((value, index) => value === endPos[index]))).toBe(true);
+    expect(sketch("迈步向前。", [liQiye.id]).actors[0]!.actionPose).toBe("walk");
+    expect(sketch("阴鸦振翅。", [liQiye.id]).actors[0]!.actionPose).toBe("idle");
+    expect(sketch("阴鸦振翅。", [crow.id]).actors[0]!.actionPose).toBe("fly");
+    const aliasShot = sketch("配角甲（化名李七夜）振翅，李七夜的身体伏地。", [liQiye.id]);
+    expect(aliasShot.actors[0]!.actionPose).toBe("prone");
+    const manual = store.openProject(projectId);
+    const manualShot = { ...manual.shots[0]!, spatialBlocking: cave, visualPrompt: "李七夜振翅。" };
+    expect(resolveInitialSpatialBlocking({ workspace: manual, shot: manualShot })).toBe(cave);
+    expect(sketch("李七夜只见一只鸟振翅。", [liQiye.id]).actors[0]!.actionPose).toBe("idle");
+
     // 2. Ridge + sit, and Riverbank + prone
     setScene("荒岭山脊", ridgeScene.id);
-    store.updateShot({ projectId, shotId: shot1Id, visualPrompt: "少年盘坐调息，静观远山云海" });
+    store.updateShot({ projectId, shotId: shot1Id, visualPrompt: "李七夜盘坐调息，静观远山云海" });
     const wsRidge = store.openProject(projectId);
     const bRidge = autoInferShotBlocking({ workspace: wsRidge, shot: wsRidge.shots[0]!, prevShot: null });
     expect(bRidge.terrainPreset).toBe("ridge");
@@ -495,7 +528,7 @@ describe("3D Spatial Stage (Route 1 Auto-Blocking + 180° Axis Guard + Route 2 W
     expect(bRidge.actors[0]!.startPos[1]).toBe(0);
 
     setScene("暴雨河滩", riverScene.id);
-    store.updateShot({ projectId, shotId: shot1Id, visualPrompt: "落水少年昏迷倒地，蜷缩在湿冷鹅卵石岸边" });
+    store.updateShot({ projectId, shotId: shot1Id, visualPrompt: "李七夜昏迷倒地，蜷缩在湿冷鹅卵石岸边" });
     const wsRiver = store.openProject(projectId);
     const bRiver = autoInferShotBlocking({ workspace: wsRiver, shot: wsRiver.shots[0]!, prevShot: null });
     expect(bRiver.terrainPreset).toBe("riverbank");
