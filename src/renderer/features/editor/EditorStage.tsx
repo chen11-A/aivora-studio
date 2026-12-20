@@ -1,4 +1,4 @@
-import { isEpisodeSubtitleTrackStale } from "@shared/episode-subtitle-track";
+import { EPISODE_SUBTITLE_CLOCK_FIXED, isEpisodeSubtitleTrackStale } from "@shared/episode-subtitle-track";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -92,6 +92,7 @@ export function EditorStage() {
     () => workspace ? isEpisodeSubtitleTrackStale(workspace, activeEpisode) : false,
     [workspace, activeEpisode],
   );
+  const legacyEpisodeSrt = Boolean(activeEpisode?.subtitleCues?.length && !activeEpisode.subtitleCutDigest);
   const [savingSubtitleClock, setSavingSubtitleClock] = useState(false);
   const pinSubtitleClock = async () => {
     if (!workspace || !activeEpisode || savingSubtitleClock) return;
@@ -99,12 +100,12 @@ export function EditorStage() {
     setSavingSubtitleClock(true);
     try {
       const res = await getDesktopClient().setEpisodeSubtitleCues({
-        projectId: workspace.project.id, episodeId: activeEpisode.id, subtitleCutDigest: null,
+        projectId: workspace.project.id, episodeId: activeEpisode.id, subtitleCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED,
       });
       if (res.ok && res.workspace && useStudioStore.getState().workspace?.project.id === workspace.project.id) {
         useEditHistoryStore.getState().recordEpisodeSubtitleCues({
           projectId: workspace.project.id, episodeId: activeEpisode.id, before: cues, after: cues,
-          beforeCutDigest: activeEpisode.subtitleCutDigest ?? null, afterCutDigest: null, label: "固定整集字幕时钟",
+          beforeCutDigest: activeEpisode.subtitleCutDigest ?? null, afterCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED, label: "固定整集字幕时钟",
         });
         useStudioStore.setState({ workspace: res.workspace });
       }
@@ -236,9 +237,11 @@ export function EditorStage() {
             </div>
           </div>
 
-          {staleEpisodeSrt && (
-            <div role="status" data-testid="episode-srt-stale" className="shrink-0 px-4 py-2 text-[11px] bg-[var(--accent-amber-soft)]">
-              整集 SRT 按旧时间轴对齐，已暂停使用。当前预览按镜字幕；可重新导入匹配当前成片的 SRT。
+          {(staleEpisodeSrt || legacyEpisodeSrt) && (
+            <div role="status" data-testid={staleEpisodeSrt ? "episode-srt-stale" : "episode-srt-legacy"} className="shrink-0 px-4 py-2 text-[11px] bg-[var(--accent-amber-soft)]">
+              {staleEpisodeSrt
+                ? "整集 SRT 按旧时间轴对齐，已暂停使用。当前预览按镜字幕；可重新导入匹配当前成片的 SRT。"
+                : "旧整集 SRT 未记录对应剪辑版本，仍按原时间正常使用。建议先核对或重新导入。"}
               <button type="button" disabled={savingSubtitleClock} className="ml-2 underline"
                 onClick={() => void pinSubtitleClock()}>
                 保留原字幕时间（固定整集时钟）

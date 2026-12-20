@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { isEpisodeSubtitleTrackStale } from "../../shared/episode-subtitle-track";
+import { EPISODE_SUBTITLE_CLOCK_FIXED, isEpisodeSubtitleTrackStale } from "../../shared/episode-subtitle-track";
 import { ProjectStore } from "../storage/project-store";
 import { runEpisodeContentAndSubtitleQc } from "./content-qc";
 import { importEpisodeSrtText } from "./episode-srt-import";
@@ -93,9 +93,15 @@ describe("episode SRT cut verification", () => {
       store.updateShot({ projectId, shotId: ids[0]!, seamTransitionType: "dissolve", seamTransitionSec: 0.4 });
       store.closeAll();
       await check(7.85, "看河面", true);
-      // Explicit fixed-clock selection leaves source cues, timing and selected takes intact.
+      // Old archives had no cut metadata. Preserve their output while explicit fixed clock
+      // remains distinguishable for the editor warning and later Undo.
       store.withProjectDb(projectId, (db) => db.run("UPDATE episodes SET subtitle_cut_digest = NULL WHERE id = ?", episodeId));
       store.closeAll();
+      expect(store.openProject(projectId).episodes[0]!.subtitleCutDigest).toBeUndefined();
+      await check(8.25, "固定整集源字幕", false);
+      store.withProjectDb(projectId, (db) => db.run("UPDATE episodes SET subtitle_cut_digest = ? WHERE id = ?", EPISODE_SUBTITLE_CLOCK_FIXED, episodeId));
+      store.closeAll();
+      expect(store.openProject(projectId).episodes[0]!.subtitleCutDigest).toBe(EPISODE_SUBTITLE_CLOCK_FIXED);
       await check(8.25, "固定整集源字幕", false);
     } finally {
       store.closeAll();

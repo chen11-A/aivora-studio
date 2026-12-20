@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AlertTriangle, Check, CheckCircle2, Eye, FolderSearch, Loader2 } from "lucide-react";
+import { EPISODE_SUBTITLE_CLOCK_FIXED } from "@shared/episode-subtitle-track";
 import type { ProjectWorkspace } from "@shared/types/domain";
 import type {
   PreviewSeamCandidateResult,
@@ -60,9 +61,9 @@ export function SeamCandidateComparePanel(props: {
     onScanPackDropDir,
   } = props;
   const client = getDesktopClient();
-  const cutBoundSubtitles = useStudioStore((s) => Boolean(
+  const subtitleCutMode = useStudioStore((s) =>
     s.workspace?.episodes.find((e) => e.id === episodeId)?.subtitleCutDigest,
-  ));
+  );
 
   const [comparingId, setComparingId] = useState<string | null>(null);
   const [adoptingId, setAdoptingId] = useState<string | null>(null);
@@ -118,7 +119,7 @@ export function SeamCandidateComparePanel(props: {
         candidateId: cand.id,
         keepOriginalAudio: isReplace ? keepOriginalAudio : undefined,
         confirmTimelineShift: confirmShift,
-        shiftEpisodeSubtitles: !cutBoundSubtitles && shiftSubtitles,
+        shiftEpisodeSubtitles: !subtitleCutMode && shiftSubtitles,
       });
       if (res.requiresShiftConfirmation && res.impact) {
         setPendingInsertCandId(cand.id);
@@ -235,8 +236,10 @@ export function SeamCandidateComparePanel(props: {
                     <AlertTriangle className="w-3.5 h-3.5 text-[var(--accent-amber-text)] shrink-0 mt-0.5" />
                     <span>{pendingImpact.summary}</span>
                   </div>
-                  {cutBoundSubtitles ? (
-                    <span>整集 SRT 保留原时间，插镜后需核对，不自动顺移。</span>
+                  {subtitleCutMode ? (
+                    <span>{subtitleCutMode === EPISODE_SUBTITLE_CLOCK_FIXED
+                      ? "整集 SRT 已固定时钟，插镜不顺移。"
+                      : "整集 SRT 保留原时间，插镜后需核对，不自动顺移。"}</span>
                   ) : <label className="flex items-center gap-2 text-[var(--text-primary)] cursor-pointer">
                     <input
                       type="checkbox"

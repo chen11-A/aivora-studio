@@ -1,6 +1,8 @@
 import { deterministicDigestHex } from "./script-sync";
 import type { Episode, ProjectWorkspace } from "./types/domain";
 
+export const EPISODE_SUBTITLE_CLOCK_FIXED = "clock-fixed";
+
 /** Only the inputs that affect cut position are included. A caption edit, BGM edit,
  * or visual selection with the same source timing must not invalidate the track. */
 export function episodeSubtitleCutDigest(workspace: ProjectWorkspace, episodeId: string): string {
@@ -23,6 +25,7 @@ export function episodeSubtitleCutDigest(workspace: ProjectWorkspace, episodeId:
 
 export function isEpisodeSubtitleTrackStale(workspace: ProjectWorkspace, episode: Episode | undefined): boolean {
   return Boolean(episode?.subtitleCues?.length && episode.subtitleCutDigest &&
+    episode.subtitleCutDigest !== EPISODE_SUBTITLE_CLOCK_FIXED &&
     episode.subtitleCutDigest !== episodeSubtitleCutDigest(workspace, episode.id));
 }
 
