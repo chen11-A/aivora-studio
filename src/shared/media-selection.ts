@@ -1,3 +1,4 @@
+import { effectiveEpisodeSubtitleCues, isEpisodeSubtitleTrackStale } from "./episode-subtitle-track";
 import { evaluateEpisodeScriptSyncStatus, SCRIPT_STALE_ISSUE_SHOT_ID } from "./script-sync";
 import type { Asset, PreservedNativeAudio, ProjectWorkspace, Shot, Take } from "./types/domain";
 
@@ -405,7 +406,14 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
       suggestion: "请回「剧本」页重新拆镜并采纳新提案后再正式出片（仍可先导出试片）",
     });
   }
-  const validEpisodeSrtCues = (targetEpisode?.subtitleCues ?? []).filter((c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02);
+  if (isEpisodeSubtitleTrackStale(workspace, targetEpisode)) {
+    formalBlockingIssues.push({
+      shotId: "__episode_srt_stale__", shotIndex: 0, shotTitle: "整集 SRT 字幕轨",
+      reason: "剪辑时间轴已改变，旧整集字幕已暂停使用；试片预览按镜字幕",
+      suggestion: "请重新导入匹配当前成片的 SRT，或核对后选择按整集时钟使用原字幕。",
+    });
+  }
+  const validEpisodeSrtCues = (targetEpId ? effectiveEpisodeSubtitleCues(workspace, targetEpId) : []).filter((c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02);
   const hasEpisodeSrt = validEpisodeSrtCues.length > 0;
 
   for (let i = 0; i < epShots.length; i += 1) {

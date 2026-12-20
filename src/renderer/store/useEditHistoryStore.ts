@@ -31,6 +31,8 @@ export type EditHistoryCommand =
       timestampMs: number;
       before: EpisodeSubtitleCue[];
       after: EpisodeSubtitleCue[];
+    beforeCutDigest?: string | null;
+    afterCutDigest?: string | null;
     }
   | {
       kind: "shot_reorder";
@@ -102,6 +104,8 @@ interface EditHistoryStore {
     episodeId: string;
     before: EpisodeSubtitleCue[];
     after: EpisodeSubtitleCue[];
+    beforeCutDigest?: string | null;
+    afterCutDigest?: string | null;
     label?: string;
   }) => void;
   recordShotReorder: (input: {
@@ -202,7 +206,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     }));
   },
 
-  recordEpisodeSubtitleCues({ projectId, episodeId, before, after, label }) {
+  recordEpisodeSubtitleCues({ projectId, episodeId, before, after, beforeCutDigest, afterCutDigest, label }) {
     if (get().replaying) return;
     const now = Date.now();
     const stack = get().undoStack;
@@ -216,7 +220,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
       top.label === resolvedLabel &&
       now - top.timestampMs <= COALESCE_MS
     ) {
-      const merged: EditHistoryCommand = { ...top, after: structuredClone(after), timestampMs: now };
+      const merged: EditHistoryCommand = { ...top, after: structuredClone(after), afterCutDigest: afterCutDigest === undefined ? top.afterCutDigest : afterCutDigest, timestampMs: now };
       set({ undoStack: [...stack.slice(0, -1), merged], redoStack: [] });
       return;
     }
@@ -228,6 +232,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
       timestampMs: now,
       before: structuredClone(before),
       after: structuredClone(after),
+      beforeCutDigest, afterCutDigest,
     };
     set({ undoStack: [...stack.slice(-(MAX_HISTORY - 1)), cmd], redoStack: [] });
   },
@@ -321,6 +326,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
           projectId: cmd.projectId,
           episodeId: cmd.episodeId,
           subtitleCues: cmd.before,
+          ...(cmd.beforeCutDigest !== undefined ? { subtitleCutDigest: cmd.beforeCutDigest } : {}),
         });
         if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
       } else {
@@ -393,6 +399,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
           projectId: cmd.projectId,
           episodeId: cmd.episodeId,
           subtitleCues: cmd.after,
+          ...(cmd.afterCutDigest !== undefined ? { subtitleCutDigest: cmd.afterCutDigest } : {}),
         });
         if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
       } else {

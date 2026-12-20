@@ -1,3 +1,4 @@
+import { effectiveEpisodeSubtitleCues, isEpisodeSubtitleTrackStale } from "../../shared/episode-subtitle-track";
 import { hasUnresolvedSeamIssue } from "../../shared/seam-continuity-audit";
 import {
   isSvgPlaceholderPath,
@@ -17,6 +18,7 @@ export type ContentQcIssue = {
   id: string;
   severity: ContentQcIssueSeverity;
   category:
+    | "stale_episode_srt"
     | "stale_script_shots"
     | "placeholder_visual"
     | "missing_visual"
@@ -72,6 +74,16 @@ export function runEpisodeContentAndSubtitleQc(input: {
   const issues: ContentQcIssue[] = [];
   const highRiskSeamShotIds: string[] = [];
 
+  const episode = workspace.episodes.find((e) => e.id === episodeId);
+  const episodeSrt = effectiveEpisodeSubtitleCues(workspace, episodeId);
+  if (isEpisodeSubtitleTrackStale(workspace, episode)) {
+    issues.push({
+      id: `cqc_srt_stale_${episodeId}`, severity: "error", category: "stale_episode_srt",
+      episodeId, shotId: "__episode_srt_stale__", shotIndex: 0, shotTitle: "整集 SRT 字幕轨",
+      message: "剪辑时间轴已改变，旧整集 SRT 字幕不再覆盖按镜字幕。",
+      suggestion: "请重新导入当前成片的 SRT，或核对后明确选择固定整集时钟。",
+    });
+  }
   const scriptSync = evaluateEpisodeScriptSyncStatus(workspace, episodeId);
   if (scriptSync.isStale && epShots.length > 0) {
     issues.push({
@@ -211,8 +223,7 @@ export function runEpisodeContentAndSubtitleQc(input: {
       }
     }
 
-    const activeEpisode = workspace.episodes.find((e) => e.id === episodeId);
-    const hasEpisodeSrt = (activeEpisode?.subtitleCues?.length ?? 0) > 0;
+    const hasEpisodeSrt = episodeSrt.length > 0;
     const sub = hasEpisodeSrt ? "" : shot.subtitle.trim();
     if (!hasEpisodeSrt && shot.subtitleAlignmentStatus === "needs_review" && (sub || shot.dialogue.trim())) {
       issues.push({
@@ -276,7 +287,7 @@ export function runEpisodeContentAndSubtitleQc(input: {
     cursorSec = endSec;
   }
 
-  const epSrtCues = (workspace.episodes.find((e) => e.id === episodeId)?.subtitleCues ?? [])
+  const epSrtCues = episodeSrt
     .filter((c) => c.text.trim().length > 0 && c.endSec > c.startSec + 0.02)
     .sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec);
   let prevEpCueEnd = -1;

@@ -379,6 +379,15 @@ export const V2_MIGRATIONS: ReadonlyArray<{
     },
   },
   ...V29_LATE_AND_SPATIAL_MIGRATIONS,
+  {
+    version: "v2.9.0_016_episode_subtitle_cut",
+    description: "Remember the cut used for an imported episode SRT",
+    apply: (db) => {
+      if (!db.all<{ name: string }>(`PRAGMA table_info(episodes)`).some((c) => c.name === "subtitle_cut_digest")) {
+        db.exec(`ALTER TABLE episodes ADD COLUMN subtitle_cut_digest TEXT`);
+      }
+    },
+  },
 ];
 
 export type MigrationRunReport = {

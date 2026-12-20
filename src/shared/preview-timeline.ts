@@ -28,6 +28,7 @@ export type EpisodePreviewTimeline = {
   totalDurationSec: number;
   windows: PreviewTimelineWindow[];
   cues: Array<{ startSec: number; endSec: number; text: string }>;
+  dialogueIntervals?: Array<{ start: number; end: number }>;
 };
 export type PreviewTimelineResult = { ok: true; timeline: EpisodePreviewTimeline } | { ok: false; message: string };
 export type PreviewSegment = Omit<PreviewTimelineWindow, "shotId"> & { shot: Shot };

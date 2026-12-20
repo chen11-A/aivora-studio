@@ -91,6 +91,28 @@ async function seek(timeSec: number) {
 const timecode = () => host.querySelector('[data-testid="editor-timecode"]')!.textContent;
 
 describe("EditorStage finalized preview entry point (DOM automation)", () => {
+  it("shows a stale imported SRT and explicitly restores the original clock without shifting cues", async () => {
+    const data = await fixture("second-speech");
+    const episode = data.workspace.episodes[0]!;
+    episode.subtitleCutDigest = "stale-cut";
+    data.timeline.snapshotKey = previewTimelineSnapshotKey(data.workspace, episode.id);
+    data.timeline.cues = [{ startSec: 5, endSec: 6, text: "按镜字幕" }];
+    const saved = structuredClone(data.workspace);
+    saved.episodes[0]!.subtitleCutDigest = null;
+    const pin = vi.spyOn(client, "setEpisodeSubtitleCues").mockResolvedValue({ ok: true, workspace: saved, message: "固定字幕时钟" });
+    vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
+    await mount(data);
+    const banner = host.querySelector('[data-testid="episode-srt-stale"]');
+    expect(banner?.textContent).toContain("已暂停使用");
+    expect(host.querySelector('[data-testid="episode-subtitle-track"]')).toBeNull();
+    await act(async () => { banner?.querySelector("button")?.click(); });
+    expect(pin).toHaveBeenCalledWith({
+      projectId: data.workspace.project.id, episodeId: episode.id,
+      subtitleCutDigest: null,
+    });
+    expect(host.querySelector('[data-testid="episode-srt-stale"]')).toBeNull();
+  });
+
   it("seeks the real timeline control to 11.5s and displays the late subtitle", async () => {
     const data = await fixture("second-speech");
     vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
