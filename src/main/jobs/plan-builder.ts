@@ -1,3 +1,4 @@
+import { quotePaidAction } from "./budget-pricing";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolveUpstreamAdoptedTakeForShot } from "../../shared/continuity-validator";
@@ -318,12 +319,17 @@ export function buildGenerationPlan(params: {
           existingConstraints: usedPerformanceSheet ? shot.performanceSheet!.keepConstraints : [],
         })
       : "";
+  const geminiOpeningRole =
+    protocol === "gemini-official" && input.kind === "video" && videoGenMode === "first_frame" &&
+    confirmedFirstFrame?.mediaPath && confirmedFirstFrame.mediaPath === prepared.primaryReferenceMediaPath
+      ? "\n唯一输入图是本镜起始构图，而不是通用人物参考；首个动作从图中状态自然延续。"
+      : "";
   const promptPreview =
     shot && input.kind === "speech"
       ? shot.dialogue.trim()
       : shot && isEndFrameImage
         ? `${buildShotEndFramePrompt(ws, shot)}${compiledContinuity.block}`
-        : `${prepared.finalPrompt}${compiledContinuity.block}${performanceBlock}${preprod.continuityPromptSuffix}${videoDirectionSuffix}`;
+        : `${prepared.finalPrompt}${compiledContinuity.block}${performanceBlock}${preprod.continuityPromptSuffix}${videoDirectionSuffix}${geminiOpeningRole}`;
   const speechVoice =
     shot && input.kind === "speech" ? resolveShotSpeechVoiceId(shot, ws.assets) : "";
   const requestedStyle = input.kind === "speech" ? shot?.speechStyle?.trim() : "";
@@ -399,7 +405,8 @@ export function buildGenerationPlan(params: {
           : "首帧图生";
     upstreamDurationNote = `即梦 Seedance（${modeLabel}）按 ${sec}s 整数档生成${nativeAudioEnabled ? "并请求原生音画同出" : ""}，成片将按本镜 ${shot.durationSec}s 区间裁切采用`;
   } else if (shot && input.kind === "video" && protocol === "gemini-official") {
-    upstreamDurationNote = `Google Gemini 异步视频按模型默认时长生成，成片将按本镜 ${shot.durationSec}s 区间裁切采用`;
+    const quote = quotePaidAction({ kind: "video", durationSec: shot.durationSec, modelId });
+    upstreamDurationNote = `Gemini 请求 ${Math.round(shot.durationSec)} 秒 · 剪辑计划 ${shot.durationSec} 秒 · 本地预估 $${(quote.quotedCents / 100).toFixed(2)}；不代表实际扣费或赠金额度资格`;
   } else if (shot && input.kind === "video" && protocol === "comfy-worker") {
     upstreamDurationNote = `将发送至已配置的 ComfyUI 算力 Worker（按 ${shot.durationSec}s 渲染）`;
   } else if (shot && isEndFrameImage) {

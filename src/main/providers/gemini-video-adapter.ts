@@ -22,14 +22,14 @@ type VideoContentBlock = {
 type VideoInteractionPayload = {
   id?: string;
   status?: string;
-  errors?: Array<{ message?: string }>;
+  errors?: Array<{ message?: string; code?: string | number }>;
   error?: { message?: string };
   outputs?: VideoContentBlock[];
   steps?: Array<{ content?: VideoContentBlock[] }>;
 };
 
 export type GeminiVideoQueryResult = {
-  status: "succeeded" | "failed" | "pending";
+  status: "succeeded" | "failed" | "pending" | "missing_media";
   videoUri: string | null;
   videoBase64: string | null;
   errorMessage: string | null;
@@ -85,7 +85,7 @@ export async function submitGeminiVideoTask(
 
   const responseFormat: Record<string, unknown> = { type: "video", aspect_ratio: input.aspectRatio };
   if (input.durationSec && Number.isFinite(input.durationSec) && input.durationSec >= 3) {
-    responseFormat.duration_seconds = Math.round(input.durationSec);
+    responseFormat.duration = `${Math.round(input.durationSec)}s`;
   }
 
   let res: Response;
@@ -110,14 +110,19 @@ export async function submitGeminiVideoTask(
   } catch (err) {
     if (err instanceof Error && err.message.startsWith("安全拦截")) throw err;
     throw new AmbiguousRemoteError(
-      `Gemini 视频提交请求超时或网络中断（${err instanceof Error ? err.message : String(err)}），为防重复扣费已暂停自动重试。`,
+      `Gemini 视频提交状态待核实（${err instanceof Error ? err.message : String(err)}），为防重复扣费已暂停自动重试。`,
     );
+  }
+  if (res.status >= 500 || res.status === 408) {
+    throw new AmbiguousRemoteError(`Gemini 提交状态待核实（HTTP ${res.status}），请勿重新提交。`);
   }
   if (!res.ok) {
     throw new Error(`Gemini 视频提交失败 (HTTP ${res.status})：${(await res.text().catch(() => "")).slice(0, 160)}`);
   }
-  const payload = (await res.json()) as VideoInteractionPayload;
-  if (!payload.id) throw new Error("Gemini 视频提交响应缺少 interaction id");
+  const payload = (await res.json().catch(() => null)) as VideoInteractionPayload | null;
+  if (typeof payload?.id !== "string" || !payload.id.trim()) {
+    throw new AmbiguousRemoteError("Gemini 已返回接收响应，但缺少可查任务号，已暂停自动重试；请先核对远端任务和费用。");
+  }
   return { taskId: payload.id };
 }
 
@@ -145,7 +150,8 @@ export async function queryGeminiVideoTask(
       status: "failed",
       videoUri: null,
       videoBase64: null,
-      errorMessage: payload.errors?.[0]?.message || payload.error?.message || `远端视频任务失败（${rawStatus}）`,
+      errorMessage: payload.errors?.map((err) => [err.code, err.message].filter(Boolean).join(": ")).filter(Boolean).join("；").slice(0, 480) ||
+        payload.error?.message || `远端视频任务失败（${rawStatus}）`,
       rawStatus,
     };
   }
@@ -153,13 +159,14 @@ export async function queryGeminiVideoTask(
     const vidBlock = collectBlocks(payload).find(
       (b) => b.type === "video" || (b.mime_type ?? b.mimeType ?? "").startsWith("video/"),
     );
-    return {
-      status: "succeeded",
-      videoUri: vidBlock?.uri ?? null,
-      videoBase64: vidBlock?.data ?? null,
-      errorMessage: null,
-      rawStatus,
-    };
+    if (rawStatus !== "completed" || !(vidBlock?.uri || vidBlock?.data)) {
+      return {
+        status: "missing_media", videoUri: null, videoBase64: null,
+        errorMessage: rawStatus === "completed" ? "远端已完成但没有返回视频" : "远端未完整完成，未采用部分输出",
+        rawStatus,
+      };
+    }
+    return { status: "succeeded", videoUri: vidBlock.uri ?? null, videoBase64: vidBlock.data ?? null, errorMessage: null, rawStatus };
   }
   return { status: "pending", videoUri: null, videoBase64: null, errorMessage: null, rawStatus };
 }
@@ -219,6 +226,9 @@ export async function pollAndDownloadGeminiVideo(
       );
       if (s.status === "failed") {
         return { state: "failed", errorMessage: s.errorMessage || "Gemini 视频生成失败" };
+      }
+      if (s.status === "missing_media") {
+        throw new AmbiguousRemoteError(`${s.errorMessage}；已保留任务号，请查单核实，切勿重发。`, input.taskId);
       }
       if (s.status === "succeeded") {
         return { state: "succeeded", payload: { videoUri: s.videoUri, videoBase64: s.videoBase64 } };

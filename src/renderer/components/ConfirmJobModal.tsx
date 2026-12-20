@@ -112,7 +112,18 @@ export function ConfirmJobModal() {
                 </span>
               </div>
             )}
-            {activePlan.firstFramePath && (
+            {activePlan.kind === "video" && activePlan.videoGenMode !== "multimodal_ref" && (
+              <div className="flex justify-between gap-2" data-testid="confirm-video-primary-reference">
+                <span>实际输入图</span>
+                {activePlan.lockedInput.referenceMediaPath ? (
+                  <span className="break-all text-right">
+                    {activePlan.firstFramePath === activePlan.lockedInput.referenceMediaPath ? "首帧构图" : "备用参考图"}
+                    {" · "}{activePlan.lockedInput.referenceMediaPath.split(/[\\/]/).pop()}
+                  </span>
+                ) : <span>无输入图</span>}
+              </div>
+            )}
+            {activePlan.kind !== "video" && activePlan.firstFramePath && (
               <div className="flex justify-between gap-2">
                 <span>首帧参考</span>
                 <span className="text-[var(--accent-success-text)]">已锚定本镜首帧图</span>

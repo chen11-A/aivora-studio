@@ -6,6 +6,7 @@ import type { GenerationPlan, JobExecutionResult } from "../../shared/types/jobs
 import type { CapabilityKey } from "../../shared/types/provider";
 import type { OAuthManager } from "../auth/auth-manager";
 import { probeFileDurationSec } from "../media/motion-filters";
+import { RemoteVideoTerminalError } from "../providers/video-task-runtime";
 import { AmbiguousRemoteError } from "../providers/kling-adapter";
 import { checkModelPolicy } from "../providers/model-registry";
 import type { GlobalConfigStore } from "../storage/global-store";
@@ -297,7 +298,7 @@ export class GenerationJobQueue {
       const rawMsg = err instanceof Error ? err.message : String(err);
       const errName = err instanceof Error ? err.name : "";
       const isPostDispatchTransportAmbiguity =
-        dispatched &&
+        dispatched && !(err instanceof RemoteVideoTerminalError) &&
         (/AbortError|TimeoutError/i.test(errName) ||
           /ECONNRESET|ETIMEDOUT|EPIPE|UND_ERR_|fetch failed|socket hang up|aborted|timed? ?out|超时/i.test(
             rawMsg,
@@ -420,7 +421,9 @@ export class GenerationJobQueue {
     const pending = updateJobRow(this.projects, input.projectId, job.id, {
       status: "unknown",
       remoteTaskId: taskId,
-      errorMessage: `远端仍在处理中（${res.rawStatusLabel}），请稍后再次点击查单，切勿重发。`,
+      errorMessage: res.status === "missing_media"
+        ? `${res.errorMessage || "远端没有可用视频"}，已保留任务号，切勿重发。`
+        : `远端仍在处理中（${res.rawStatusLabel}），请稍后再次点击查单，切勿重发。`,
     });
     return { ok: false, job: pending, message: pending.errorMessage! };
   }

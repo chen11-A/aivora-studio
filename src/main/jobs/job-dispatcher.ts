@@ -378,7 +378,7 @@ export async function dispatchGenerationJob(ctx: {
 }
 
 export type RecoveredVideoQuery = {
-  status: "succeed" | "failed" | "pending";
+  status: "succeed" | "failed" | "pending" | "missing_media";
   downloadUrl: string | null;
   inlineBase64?: string | null;
   downloadAuth: "none" | "bearer" | "gemini";
@@ -415,7 +415,7 @@ export async function queryRecoverableVideoTask(
   }
   if (snapshot.protocol === "gemini-official") {
     const res = await queryGeminiVideoTask({ baseUrl: creds.trustedBaseUrl, apiKey: creds.apiKey, taskId }, fetcher);
-    return { status: res.status === "succeeded" ? "succeed" : res.status === "failed" ? "failed" : "pending", downloadUrl: res.videoUri, inlineBase64: res.videoBase64, downloadAuth: "gemini", errorMessage: res.errorMessage, rawStatusLabel: res.rawStatus };
+    return { status: res.status === "succeeded" ? "succeed" : res.status, downloadUrl: res.videoUri, inlineBase64: res.videoBase64, downloadAuth: "gemini", errorMessage: res.errorMessage, rawStatusLabel: res.rawStatus };
   }
   if (snapshot.protocol === "comfy-worker") {
     const res = await queryComfyWorkerVideo({ baseUrl: creds.trustedBaseUrl, apiKey: creds.apiKey, taskId }, fetcher);
