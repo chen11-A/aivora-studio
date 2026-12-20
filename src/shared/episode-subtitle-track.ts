@@ -1,3 +1,4 @@
+import { isAmbientOnlyPreservedAudioTake, resolveEffectiveSpeechTake } from "./speech-selection";
 import { deterministicDigestHex } from "./script-sync";
 import type { Episode, ProjectWorkspace } from "./types/domain";
 
@@ -10,15 +11,17 @@ export function episodeSubtitleCutDigest(workspace: ProjectWorkspace, episodeId:
   const shots = workspace.shots.filter((shot) => shot.episodeId === episodeId)
     .sort((a, b) => a.orderIndex - b.orderIndex);
   return deterministicDigestHex(JSON.stringify(shots.map((shot, index) => {
-    const speech = shot.selectedSpeechTakeId ? takes.get(shot.selectedSpeechTakeId) : undefined;
+    const selected = shot.selectedSpeechTakeId ? takes.get(shot.selectedSpeechTakeId) : undefined;
+    const speech = resolveEffectiveSpeechTake(shot, selected ? [selected] : [], workspace.assets).take;
+    // The planner cannot extend the picture from an ambient-only or ineligible take.
+    const timedSpeech = speech && !isAmbientOnlyPreservedAudioTake(speech) ? speech : null;
     const dissolve = index < shots.length - 1 && shot.seamTransitionType === "dissolve";
     return [
       shot.id, shot.durationSec, shot.trimInSec, shot.trimOutSec,
       shot.playbackRate ?? 1, shot.freezeTailSec ?? 0,
       dissolve ? (shot.seamTransitionSec ?? 0.4) : 0,
-      speech ? [speech.id, speech.durationSec ?? null, shot.dialogue, shot.speaker,
-        shot.speakerAssetId, shot.speechStyle ?? null, shot.speechOffsetSec ?? 0, shot.speechTrimEndSec ?? null,
-        workspace.assets.find((asset) => asset.id === shot.speakerAssetId)?.voiceId ?? null] : null,
+      timedSpeech ? [timedSpeech.id, timedSpeech.mediaPath, timedSpeech.mediaSha256,
+        timedSpeech.durationSec ?? null, shot.speechOffsetSec ?? 0, shot.speechTrimEndSec ?? null] : null,
     ];
   })));
 }

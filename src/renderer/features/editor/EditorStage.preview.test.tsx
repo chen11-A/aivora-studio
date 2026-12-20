@@ -118,6 +118,11 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
     const banner = host.querySelector('[data-testid="episode-srt-stale"]');
     expect(banner?.textContent).toContain("已暂停使用");
     expect(host.querySelector('[data-testid="episode-subtitle-track"]')).toBeNull();
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="editor-inspector-tab-subtitle"]')?.click(); });
+    expect(host.querySelector('[data-testid="shot-subtitle-timing-controls"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="episode-srt-start-input"]')).toBeNull();
+    expect(host.querySelector('[data-testid="btn-clear-episode-srt"]')).toBeNull();
+    expect(host.querySelector('[data-testid="btn-import-srt-subtitles"]')).not.toBeNull();
     await act(async () => { banner?.querySelector("button")?.click(); });
     expect(pin).toHaveBeenCalledWith({
       projectId: data.workspace.project.id, episodeId: episode.id,
