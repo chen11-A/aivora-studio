@@ -1,10 +1,23 @@
 import { SPEECH_STYLE_SKIPPED } from "@shared/speech-style";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { AlertTriangle, Cpu, Lock, ShieldCheck, Sparkles, X } from "lucide-react";
 import { PERFORMANCE_PROFILE_META } from "@shared/types/performance-sheet";
 import { useAiGenerationStore } from "../store/useAiGenerationStore";
 import { useStudioStore } from "../store/useStudioStore";
+import { getDesktopClient } from "../lib/desktop-client";
 import { ModalShell } from "./ui/OverlayShell";
+
+/** Only request a locked project-relative image through the confined app media protocol. */
+function LockedReferenceThumbnail({ projectId, relativePath }: { projectId: string; relativePath: string }) {
+  const [failed, setFailed] = useState(false);
+  const validPath = relativePath.startsWith("assets/") &&
+    relativePath.split("/").every((segment) => segment && segment !== ".." && segment !== ".") &&
+    !relativePath.includes("\\");
+  const src = validPath && !failed ? getDesktopClient().mediaUrl(projectId, relativePath) : null;
+  return src ? (
+    <img src={src} onError={() => setFailed(true)} alt="实际锁定输入图预览" className="mt-1 h-14 w-24 self-end rounded object-contain" />
+  ) : <span className="text-[10px] text-[var(--text-muted)]">预览不可用</span>;
+}
 
 export function ConfirmJobModal() {
   const plan = useAiGenerationStore((s) => s.pendingPlan);
@@ -116,9 +129,16 @@ export function ConfirmJobModal() {
               <div className="flex justify-between gap-2" data-testid="confirm-video-primary-reference">
                 <span>实际输入图</span>
                 {activePlan.lockedInput.referenceMediaPath ? (
-                  <span className="break-all text-right">
-                    {activePlan.firstFramePath === activePlan.lockedInput.referenceMediaPath ? "首帧构图" : "备用参考图"}
-                    {" · "}{activePlan.lockedInput.referenceMediaPath.split(/[\\/]/).pop()}
+                  <span className="flex flex-col break-all text-right">
+                    <span>
+                      {activePlan.firstFramePath === activePlan.lockedInput.referenceMediaPath ? "首帧构图" : "备用参考图"}
+                      {" · "}{activePlan.lockedInput.referenceMediaPath.split(/[\\/]/).pop()}
+                    </span>
+                    <LockedReferenceThumbnail
+                      key={`${activePlan.projectId}:${activePlan.lockedInput.referenceMediaPath}:${activePlan.lockedInput.referenceMediaSha256 ?? ""}`}
+                      projectId={activePlan.projectId}
+                      relativePath={activePlan.lockedInput.referenceMediaPath}
+                    />
                   </span>
                 ) : <span>无输入图</span>}
               </div>
