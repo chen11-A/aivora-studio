@@ -17,6 +17,7 @@ export type ContinuityIpcDeps = {
   projects: ProjectStore;
   globalConfig?: GlobalConfigStore;
   jobQueue?: GenerationJobQueue;
+  fetcher?: typeof fetch;
   allowedRevealPaths?: Set<string>;
   getWindow: () => BrowserWindow | null;
   assertAuthorized: (event: IpcMainInvokeEvent) => void;

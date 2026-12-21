@@ -258,7 +258,8 @@ describe("3D Spatial Stage (Route 1 Auto-Blocking + 180° Axis Guard + Route 2 W
       payload: {
         projectId,
         shotId,
-        blocking,
+        // 审计 P0-2：只有「场景背景 + 走位合成」通道允许绑定首/尾帧
+        blocking: { ...blocking, renderPass: "backdrop_composite" },
         fps: 16,
         framesDataUrls: frames,
         firstFrameDataUrl: frames[0]!,
@@ -326,7 +327,7 @@ describe("3D Spatial Stage (Route 1 Auto-Blocking + 180° Axis Guard + Route 2 W
       payload: {
         projectId,
         shotId,
-        blocking,
+        blocking: { ...blocking, renderPass: "backdrop_composite" },
         fps: 16,
         framesDataUrls: [
           makeTestPngDataUrl(210, 40, 40),

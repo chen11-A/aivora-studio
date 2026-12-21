@@ -15,6 +15,7 @@ import {
   type BuiltStageRefs,
 } from "./spatial-scene-builders";
 import { disposeObject3DTree, populateSceneWorldLayer } from "./spatial-world-loaders";
+import { updateTopdownCameraView } from "./spatial-camera-gizmo";
 
 export type SpatialStageViewMode = "camera" | "topdown";
 export type EditableKeyframeEdge = "start" | "end";
@@ -92,8 +93,11 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
     const [softwareMode, setSoftwareMode] = useState(false);
     const [worldLoadTick, setWorldLoadTick] = useState(0);
 
-    const width = aspectRatio === "9:16" ? 540 : 960;
-    const height = aspectRatio === "9:16" ? 960 : 540;
+    // 720p 预演分辨率（审计 P1）：与主流生视频模型的参考视频输入规格对齐
+    const width = aspectRatio === "9:16" ? 720 : 1280;
+    const height = aspectRatio === "9:16" ? 1280 : 720;
+    const cameraGizmoRef = useRef<THREE.Group | null>(null);
+    const topHalfHRef = useRef(6.5);
 
     // Initialize scene + WebGLRenderer once
     useEffect(() => {
@@ -114,7 +118,10 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
       const worldLayerGroup = new THREE.Group();
       const actorsGroup = new THREE.Group();
       const gizmoGroup = new THREE.Group();
-      scene.add(worldLayerGroup, terrainGroup, actorsGroup, gizmoGroup);
+      const cameraGizmoGroup = new THREE.Group();
+      cameraGizmoGroup.visible = false;
+      cameraGizmoRef.current = cameraGizmoGroup;
+      scene.add(worldLayerGroup, terrainGroup, actorsGroup, gizmoGroup, cameraGizmoGroup);
 
       stageRefs.current = {
         scene,
@@ -234,6 +241,13 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
         return;
       }
 
+      const camGizmo = cameraGizmoRef.current;
+      if (camGizmo) {
+        camGizmo.visible = viewMode === "topdown";
+        if (viewMode === "topdown") {
+          topHalfHRef.current = updateTopdownCameraView(camGizmo, topCam, blocking, width / height);
+        }
+      }
       const isDepth = blocking.renderPass === "depth" && viewMode === "camera";
       const isTopDown = viewMode === "topdown";
       interpolateSpatialStageAt(refs, shotCam, blocking, playProgress, isDepth, isTopDown);
@@ -261,6 +275,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
         const isDepth = blocking.renderPass === "depth";
         refs.worldLayerGroup.visible = blocking.renderPass === "backdrop_composite";
         refs.gizmoGroup.visible = false; // Clean output without light-arrow helper!
+        if (cameraGizmoRef.current) cameraGizmoRef.current.visible = false;
         refs.scene.overrideMaterial = isDepth ? DEPTH_OVERRIDE_MAT : null;
         refs.scene.background = new THREE.Color(isDepth ? 0x050505 : 0x0b1220);
 
@@ -281,6 +296,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
 
         // Restore live viewport state
         refs.gizmoGroup.visible = !isDepth;
+        if (cameraGizmoRef.current) cameraGizmoRef.current.visible = viewMode === "topdown";
         refs.scene.overrideMaterial = null;
         if (webglRef.current) {
           const liveDepth = blocking.renderPass === "depth" && viewMode === "camera";
@@ -310,7 +326,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
       const nx = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
       const ny = ((clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1;
       const aspect = width / height;
-      const halfH = 6.5;
+      const halfH = topHalfHRef.current;
       return [
         Number((nx * halfH * aspect).toFixed(2)),
         Number((ny * halfH).toFixed(2)),

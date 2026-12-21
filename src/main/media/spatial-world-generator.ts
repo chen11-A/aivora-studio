@@ -1,0 +1,181 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { SceneSpatialWorldSchema, type SpatialBackdropMode } from "../../shared/types/spatial-stage";
+import { inferTerrainPresetFromScene } from "../../shared/spatial-auto-blocking";
+import type {
+  GenerateSceneSpatialWorldInput,
+  GenerateSceneSpatialWorldResult,
+} from "../../shared/types/spatial-stage-ipc";
+import {
+  isDepthModel,
+  isSpatial3dProtocol,
+  runSpatial3dGeneration,
+  type Spatial3dRunInput,
+} from "../providers/spatial3d-adapter";
+import { AmbiguousRemoteError } from "../providers/video-task-runtime";
+import { saveContentAddressedBytes } from "../storage/cas-file";
+import type { GlobalConfigStore } from "../storage/global-store";
+import type { ProjectStore } from "../storage/project-store";
+
+/** 每个场景资产同一时间只允许一个云端 3D 任务，防止双击重复计费。 */
+const inFlight = new Set<string>();
+
+const MIME_BY_EXT: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+};
+
+export type SpatialWorldRoute = {
+  providerId: string;
+  providerLabel: string;
+  protocol: Spatial3dRunInput["protocol"];
+  baseUrl: string;
+  apiKey: string;
+  secondaryKey: string | null;
+  modelId: string;
+};
+
+/** 解析「3D 空间」路由；depth 模式会在同一供应商下自动挑选深度模型。 */
+export function resolveSpatialWorldRoute(
+  globalConfig: GlobalConfigStore,
+  mode: "depth" | "mesh",
+): { ok: true; route: SpatialWorldRoute } | { ok: false; message: string } {
+  const binding = globalConfig.getSnapshot().routing.spatial3d ?? null;
+  if (!binding) {
+    return { ok: false, message: "尚未在模型中心为「3D 空间」能力绑定供应商（fal.ai / Tripo3D / 腾讯混元 3D）" };
+  }
+  if (binding.source !== "provider") {
+    return { ok: false, message: "「3D 空间」能力只支持自定义供应商接入" };
+  }
+  const creds = globalConfig.getProviderCredentials(binding.sourceId);
+  if (!creds) return { ok: false, message: "「3D 空间」路由绑定的供应商已被删除，请重新绑定" };
+  if (!creds.view.enabled) return { ok: false, message: `供应商「${creds.view.name}」已停用，请在模型中心启用` };
+  if (!creds.apiKey.trim()) return { ok: false, message: `供应商「${creds.view.name}」尚未保存 API Key` };
+  const protocol = creds.view.protocol;
+  if (!isSpatial3dProtocol(protocol)) {
+    return { ok: false, message: "「3D 空间」路由必须绑定 fal-3d / tripo-3d / hunyuan-3d 协议的供应商" };
+  }
+  let modelId = binding.modelId;
+  if (mode === "depth") {
+    if (protocol !== "fal-3d") {
+      return { ok: false, message: "真深度浮雕目前只支持 fal.ai（Depth Anything V2）；Tripo / 混元请使用「3D 主体 (.glb)」" };
+    }
+    if (!isDepthModel(modelId)) {
+      const depth = creds.view.models.find((m) => isDepthModel(m));
+      if (!depth) return { ok: false, message: "该 fal.ai 供应商未配置深度模型（如 fal-ai/image-preprocessors/depth-anything/v2）" };
+      modelId = depth;
+    }
+  } else if (isDepthModel(modelId)) {
+    const mesh = creds.view.models.find((m) => !isDepthModel(m));
+    if (!mesh) return { ok: false, message: "该供应商未配置 3D 网格模型（如 fal-ai/trellis-2）" };
+    modelId = mesh;
+  }
+  return {
+    ok: true,
+    route: {
+      providerId: creds.view.id,
+      providerLabel: creds.view.name,
+      protocol,
+      baseUrl: creds.view.baseUrl,
+      apiKey: creds.apiKey,
+      secondaryKey: creds.secondaryKey,
+      modelId,
+    },
+  };
+}
+
+export async function generateSceneSpatialWorld(deps: {
+  projects: ProjectStore;
+  globalConfig: GlobalConfigStore;
+  fetcher?: typeof fetch;
+  input: GenerateSceneSpatialWorldInput;
+  pollIntervalMs?: number;
+  maxPollRounds?: number;
+}): Promise<GenerateSceneSpatialWorldResult> {
+  const { input } = deps;
+  const ws = deps.projects.openProject(input.projectId);
+  const asset = ws.assets.find((a) => a.id === input.assetId);
+  if (!asset || asset.kind !== "scene") {
+    return { ok: false, message: "只能为「场景」资产生成 3D 空间" };
+  }
+  if (!asset.mediaPath) {
+    return { ok: false, message: `场景「${asset.name}」还没有锁定的 2D 场景图，请先生成或导入场景图` };
+  }
+  const absImage = path.resolve(ws.dirPath, asset.mediaPath);
+  if (!absImage.startsWith(path.resolve(ws.dirPath) + path.sep)) {
+    return { ok: false, message: "场景图路径不在项目目录内，已拒绝上传" };
+  }
+  const mime = MIME_BY_EXT[path.extname(absImage).toLowerCase()];
+  if (!mime) return { ok: false, message: "场景图格式不受支持（需 png / jpg / webp）" };
+
+  const resolved = resolveSpatialWorldRoute(deps.globalConfig, input.mode);
+  if (!resolved.ok) return { ok: false, message: resolved.message };
+  const { route } = resolved;
+
+  const lockKey = `${input.projectId}:${input.assetId}`;
+  if (inFlight.has(lockKey)) {
+    return { ok: false, message: "该场景已有一个云端 3D 任务在进行中，请等待完成（不会重复提交计费）" };
+  }
+  inFlight.add(lockKey);
+  try {
+    const imageBytes = readFileSync(absImage);
+    const result = await runSpatial3dGeneration(
+      {
+        protocol: route.protocol,
+        baseUrl: route.baseUrl,
+        apiKey: route.apiKey,
+        secondaryKey: route.secondaryKey,
+        modelId: route.modelId,
+        imageBytes,
+        imageMime: mime,
+        pollIntervalMs: deps.pollIntervalMs ?? 3000,
+        maxPollRounds: deps.maxPollRounds ?? 200,
+      },
+      deps.fetcher ?? fetch,
+    );
+    const saved = saveContentAddressedBytes(ws.dirPath, result.bytes, result.ext, "spatialworld_");
+    const backdropMode: SpatialBackdropMode =
+      result.kind === "depth_image" ? "depth_mesh" : result.kind === "glb" ? "glb_model" : "gaussian_splat";
+    const prevWorld =
+      asset.spatialWorld ??
+      SceneSpatialWorldSchema.parse({ terrainPreset: inferTerrainPresetFromScene(null, asset) });
+    deps.projects.updateAsset({
+      projectId: input.projectId,
+      assetId: input.assetId,
+      spatialWorld: {
+        ...prevWorld,
+        backdropMode,
+        worldAssetPath: saved.mediaPath,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+    const kindLabel = result.kind === "depth_image" ? "真深度浮雕图" : result.kind === "glb" ? "3D 主体网格 (.glb)" : "3D 点云 (.ply)";
+    return {
+      ok: true,
+      worldAssetPath: saved.mediaPath,
+      backdropMode,
+      remoteTaskId: result.remoteTaskId,
+      providerLabel: route.providerLabel,
+      workspace: deps.projects.openProject(input.projectId),
+      message: `已通过 ${route.providerLabel}（${route.modelId}）为「${asset.name}」生成${kindLabel}，分镜 3D 沙盘将直接加载`,
+    };
+  } catch (err) {
+    if (err instanceof AmbiguousRemoteError) {
+      return {
+        ok: false,
+        ambiguous: true,
+        providerLabel: route.providerLabel,
+        message: `${err.message}。为避免重复计费不会自动重试，请到供应商控制台核对任务状态后再决定是否重新生成。`,
+      };
+    }
+    return {
+      ok: false,
+      providerLabel: route.providerLabel,
+      message: `云端 3D 生成失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  } finally {
+    inFlight.delete(lockKey);
+  }
+}

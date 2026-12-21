@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Compass,
+  Globe2,
   Link2,
   RotateCcw,
   X,
@@ -34,6 +35,8 @@ type Props = {
   onInheritPrevEnd: () => void;
   onAutoReset: () => void;
   onFixAxis: () => void;
+  /** 打开本场景 3D 空间（导入 / 云端生成真深度或 3D 主体） */
+  onOpenSceneWorld?: () => void;
   onClose: () => void;
 };
 
@@ -58,6 +61,7 @@ export function SpatialStageHeader(props: Props) {
     onInheritPrevEnd,
     onAutoReset,
     onFixAxis,
+    onOpenSceneWorld,
     onClose,
   } = props;
 
@@ -145,6 +149,18 @@ export function SpatialStageHeader(props: Props) {
             <RotateCcw className="w-3.5 h-3.5" />
             <span>AI 重排</span>
           </button>
+          {onOpenSceneWorld && (
+            <button
+              type="button"
+              data-testid="spatial-open-scene-world-btn"
+              onClick={onOpenSceneWorld}
+              title="导入或云端生成本场景的真深度 / 3D 空间"
+              className="aivora-pressable h-7 px-2 rounded-lg bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Globe2 className="w-3.5 h-3.5" />
+              <span>本场 3D 空间</span>
+            </button>
+          )}
           <button
             type="button"
             aria-label="关闭 3D 沙盘"

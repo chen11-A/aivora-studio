@@ -143,6 +143,7 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   exportFinishingPack: IPC_CHANNELS.MEDIA_EXPORT_FINISHING_PACK,
   bakeShotSpatialStage: IPC_CHANNELS.SPATIAL_STAGE_BAKE_SHOT,
   importSceneSpatialWorld: IPC_CHANNELS.SPATIAL_STAGE_IMPORT_WORLD,
+  generateSceneSpatialWorld: IPC_CHANNELS.SPATIAL_STAGE_GENERATE_WORLD,
 };
 
 export const IPC_EVENT_SPEC: Record<

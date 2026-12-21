@@ -58,6 +58,46 @@ function normalizeObjectOntoStageFloor(obj: THREE.Object3D, targetSpan = 12): vo
   obj.position.y -= scaledBox.min.y;
 }
 
+async function addCycloramaBackdrop(
+  targetGroup: THREE.Group,
+  sceneImageUrl: string,
+  isDisposed: () => boolean,
+  opts: { radius?: number; opacity?: number } = {},
+): Promise<boolean> {
+  const img = await loadImageCrossOrigin(sceneImageUrl);
+  if (isDisposed()) return false;
+  const tex = new THREE.Texture(img);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  const radius = opts.radius ?? 10.5;
+  // Curved 2.5D cyclorama backdrop arc behind the stage
+  const arcGeom = new THREE.CylinderGeometry(
+    radius,
+    radius,
+    8.2,
+    48,
+    1,
+    true,
+    Math.PI * 0.65,
+    Math.PI * 0.7,
+  );
+  arcGeom.scale(-1, 1, 1);
+  const opacity = opts.opacity ?? 1;
+  const backdrop = new THREE.Mesh(
+    arcGeom,
+    new THREE.MeshBasicMaterial({
+      map: tex,
+      side: THREE.DoubleSide,
+      transparent: opacity < 1,
+      opacity,
+      depthWrite: opacity >= 1,
+    }),
+  );
+  backdrop.position.set(0, 3.5, 1.5);
+  targetGroup.add(backdrop);
+  return true;
+}
+
 function disposeMaterial(mat: THREE.Material): void {
   const rec = mat as unknown as Record<string, unknown>;
   for (const val of Object.values(rec)) {
@@ -84,6 +124,11 @@ export function disposeObject3DTree(root: THREE.Object3D): void {
 /**
  * Loads the scene's 2.5D curved backdrop, depth-displaced relief mesh, `.glb` 3D mesh,
  * or `.ply` / `.splat` 3D Gaussian Splatting point cloud into `targetGroup`.
+ *
+ * 审计 P0-3：
+ * - 深度浮雕只使用「真实深度图」（云端 Depth Anything / ComfyUI / 手动导入，且与场景原图不同）进行位移；
+ *   不再用原图亮度冒充深度（亮天空/月亮会被错误地推到最前面）。没有真深度时退化为平面场景板。
+ * - 单主体 3D（Hunyuan3D / Tripo / TRELLIS 会去背景）与 3DGS 外层补一圈原图天空环幕，避免黑底。
  */
 export async function populateSceneWorldLayer(input: {
   targetGroup: THREE.Group;
@@ -111,6 +156,7 @@ export async function populateSceneWorldLayer(input: {
       }
       normalizeObjectOntoStageFloor(gltf.scene, 13);
       targetGroup.add(gltf.scene);
+      if (sceneImageUrl) await addCycloramaBackdrop(targetGroup, sceneImageUrl, isDisposed, { radius: 14 });
       onLoaded();
       return;
     }
@@ -142,38 +188,34 @@ export async function populateSceneWorldLayer(input: {
       const points = new THREE.Points(geom, mat);
       normalizeObjectOntoStageFloor(points, 13);
       targetGroup.add(points);
+      if (sceneImageUrl) await addCycloramaBackdrop(targetGroup, sceneImageUrl, isDisposed, { radius: 14 });
       onLoaded();
       return;
     }
 
     if (mode === "depth_mesh" && (worldAssetUrl || sceneImageUrl)) {
       const colorUrl = sceneImageUrl ?? worldAssetUrl!;
-      const depthUrl = worldAssetUrl ?? sceneImageUrl!;
-      const [colorImg, depthImg] = await Promise.all([
-        loadImageCrossOrigin(colorUrl),
-        loadImageCrossOrigin(depthUrl),
-      ]);
+      const hasTrueDepth = Boolean(worldAssetUrl && worldAssetUrl !== sceneImageUrl);
+      const colorImg = await loadImageCrossOrigin(colorUrl);
+      const depthImg = hasTrueDepth ? await loadImageCrossOrigin(worldAssetUrl!) : null;
       if (isDisposed()) return;
 
       const segW = 96;
       const segH = 54;
-      const sampleCanvas = document.createElement("canvas");
-      sampleCanvas.width = segW + 1;
-      sampleCanvas.height = segH + 1;
-      const sctx = sampleCanvas.getContext("2d");
       const geom = new THREE.PlaneGeometry(15, 8.5, segW, segH);
+      const sctx = depthImg ? document.createElement("canvas").getContext("2d") : null;
 
-      if (sctx) {
+      if (depthImg && sctx) {
+        sctx.canvas.width = segW + 1;
+        sctx.canvas.height = segH + 1;
         sctx.drawImage(depthImg, 0, 0, segW + 1, segH + 1);
         const pixels = sctx.getImageData(0, 0, segW + 1, segH + 1).data;
         const pos = geom.attributes.position as THREE.BufferAttribute;
-        const relief = spatialWorld?.depthReliefScale ?? 1.4;
+        const relief = spatialWorld?.depthReliefScale ?? 1.2;
+        // Depth Anything 等单目深度模型输出「相对逆深度」：越亮越近 → 向舞台方向 (+Z) 推出
         for (let i = 0; i < pos.count; i += 1) {
-          const r = pixels[i * 4] ?? 128;
-          const g = pixels[i * 4 + 1] ?? 128;
-          const b = pixels[i * 4 + 2] ?? 128;
-          const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-          pos.setZ(i, (lum - 0.35) * relief * 2.2);
+          const near = (pixels[i * 4] ?? 0) / 255;
+          pos.setZ(i, near * relief * 2.2);
         }
         geom.computeVertexNormals();
       }
@@ -186,36 +228,14 @@ export async function populateSceneWorldLayer(input: {
         new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide }),
       );
       mesh.position.set(0, 3.6, -6.2);
+      mesh.userData.hasTrueDepth = hasTrueDepth;
       targetGroup.add(mesh);
       onLoaded();
       return;
     }
 
     if (sceneImageUrl) {
-      const img = await loadImageCrossOrigin(sceneImageUrl);
-      if (isDisposed()) return;
-      const tex = new THREE.Texture(img);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.needsUpdate = true;
-      // Curved 2.5D cyclorama backdrop arc behind the stage
-      const arcGeom = new THREE.CylinderGeometry(
-        10.5,
-        10.5,
-        8.2,
-        48,
-        1,
-        true,
-        Math.PI * 0.65,
-        Math.PI * 0.7,
-      );
-      arcGeom.scale(-1, 1, 1);
-      const backdrop = new THREE.Mesh(
-        arcGeom,
-        new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide }),
-      );
-      backdrop.position.set(0, 3.5, 1.5);
-      targetGroup.add(backdrop);
-      onLoaded();
+      if (await addCycloramaBackdrop(targetGroup, sceneImageUrl, isDisposed)) onLoaded();
     }
   } catch (err) {
     if (!isDisposed()) {

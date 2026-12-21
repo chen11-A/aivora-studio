@@ -1,0 +1,112 @@
+import { Info } from "lucide-react";
+import type { SpatialRenderPass } from "@shared/types/spatial-stage";
+
+export type VideoRefRouteSupport = {
+  hasDirectVideoRoute: boolean;
+  supportsDirectRefVideo: boolean;
+  supportsFirstLast: boolean;
+  providerLabel: string;
+};
+
+type Props = {
+  renderPass: SpatialRenderPass;
+  routeSupport: VideoRefRouteSupport;
+  bindReferenceVideo: boolean;
+  bindFirstFrameTake: boolean;
+  bindEndFrame: boolean;
+  /** 本镜已有确认的真实首帧：3D 预演帧只追加为候选 */
+  hasRealFirstFrame?: boolean;
+  onToggleBindRefVideo: (v: boolean) => void;
+  onToggleBindFirstFrame: (v: boolean) => void;
+  onToggleBindEndFrame: (v: boolean) => void;
+};
+
+/**
+ * 烘焙后绑定选项（审计 P0-1 / P0-2）：
+ * - 参考视频：只有当前直连视频模型支持参考视频输入（Seedance / ComfyUI）时才允许切换生成模式；
+ *   否则 MP4 仅存档到本镜 3D 方案，并随网页外采包导出，不会把镜头锁死在不支持的模式上。
+ * - 首帧垫图：灰盒白模画面不能当首帧（会让模型照抄灰模），仅「场景背景 + 走位合成」通道可用。
+ * - 尾帧：当前直连模型需支持首尾帧。
+ */
+export function SpatialBakeBindingPanel(props: Props) {
+  const { renderPass, routeSupport } = props;
+  const refVideoAllowed = routeSupport.supportsDirectRefVideo;
+  const firstFrameAllowed = renderPass === "backdrop_composite";
+  const endFrameAllowed = routeSupport.supportsFirstLast && renderPass === "backdrop_composite";
+
+  const row = (
+    testId: string,
+    checked: boolean,
+    allowed: boolean,
+    onChange: (v: boolean) => void,
+    label: string,
+    hint: string | null,
+  ) => (
+    <div className="flex flex-col gap-0.5">
+      <label
+        className={`flex items-center gap-2 ${allowed ? "cursor-pointer" : "cursor-not-allowed opacity-60"}`}
+      >
+        <input
+          type="checkbox"
+          data-testid={testId}
+          checked={allowed && checked}
+          disabled={!allowed}
+          onChange={(e) => onChange(e.target.checked)}
+          className="accent-[var(--accent-primary)]"
+        />
+        <span>{label}</span>
+      </label>
+      {hint && <span className="pl-5 text-[10px] leading-snug text-[var(--text-muted)]">{hint}</span>}
+    </div>
+  );
+
+  return (
+    <div
+      data-testid="spatial-bake-binding-panel"
+      className="rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 flex flex-col gap-1.5"
+    >
+      <span className="font-medium text-[var(--text-secondary)]">烘焙后自动绑定到本镜</span>
+      <span
+        data-testid="spatial-active-video-route"
+        className="inline-flex items-start gap-1 text-[10px] text-[var(--text-muted)]"
+      >
+        <Info className="w-3 h-3 mt-px shrink-0" />
+        <span>当前视频路由：{routeSupport.providerLabel}</span>
+      </span>
+      {row(
+        "spatial-bind-ref-video",
+        props.bindReferenceVideo,
+        refVideoAllowed,
+        props.onToggleBindRefVideo,
+        "绑定为多参考运镜视频",
+        refVideoAllowed
+          ? "生成时把 3D 预演 MP4 作为运镜/走位参考视频输入。"
+          : "当前直连模型不支持参考视频输入：MP4 仅存档到 3D 方案并随外采包导出，镜头生成模式保持不变。",
+      )}
+      {row(
+        "spatial-bind-first-frame",
+        props.bindFirstFrameTake,
+        firstFrameAllowed,
+        props.onToggleBindFirstFrame,
+        props.hasRealFirstFrame
+          ? "追加为首帧构图候选（3D 预演，保留已选首帧）"
+          : "设为本镜首帧构图垫图（标记为 3D 预演）",
+        firstFrameAllowed
+          ? "将带场景背景的合成帧作为首帧候选，不会覆盖已确认的首帧。"
+          : "灰盒/深度画面不宜作首帧；切换到「场景背景 + 走位合成」通道后可用。",
+      )}
+      {row(
+        "spatial-bind-end-frame",
+        props.bindEndFrame,
+        endFrameAllowed,
+        props.onToggleBindEndFrame,
+        "绑定为目标尾帧图",
+        endFrameAllowed
+          ? null
+          : !routeSupport.supportsFirstLast
+            ? "当前直连模型不支持首尾帧控制。"
+            : "仅「场景背景 + 走位合成」通道可作为尾帧。",
+      )}
+    </div>
+  );
+}

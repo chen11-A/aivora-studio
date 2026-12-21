@@ -93,13 +93,21 @@ export class GlobalConfigStore {
       `SELECT capability, source, source_id, model_id FROM model_routing`,
     );
 
-    const routing: ModelRouting = { script: null, image: null, video: null, tts: null };
+    const routing: ModelRouting = {
+      script: null,
+      image: null,
+      video: null,
+      tts: null,
+      spatial3d: null,
+    };
     for (const row of routingRows) {
-      routing[row.capability] = {
-        source: row.source,
-        sourceId: row.source_id,
-        modelId: row.model_id,
-      };
+      if (row.capability in routing) {
+        routing[row.capability] = {
+          source: row.source,
+          sourceId: row.source_id,
+          modelId: row.model_id,
+        };
+      }
     }
 
     const vaultAvailable = this.vault.isAvailable();
@@ -183,9 +191,11 @@ export class GlobalConfigStore {
   updateRouting(routing: ModelRouting): ModelRouting {
     const now = new Date().toISOString();
     this.db.transaction(() => {
-      const capabilities: CapabilityKey[] = ["script", "image", "video", "tts"];
+      const capabilities: CapabilityKey[] = ["script", "image", "video", "tts", "spatial3d"];
       for (const cap of capabilities) {
         const binding = routing[cap];
+        // 旧版调用方不带 spatial3d 键（undefined）时保持原路由不变，只有显式 null 才清除
+        if (binding === undefined) continue;
         if (!binding) {
           this.db.run(`DELETE FROM model_routing WHERE capability = ?`, cap);
         } else {

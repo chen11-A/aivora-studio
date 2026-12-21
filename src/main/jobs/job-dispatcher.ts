@@ -225,9 +225,14 @@ export async function dispatchGenerationJob(ctx: {
     return { target: "shot-take", kind: "video", media, message: "Google Gemini 视频生成成功并已自动拉回本地保存" };
   }
 
-  // 5. Google Colab / Local ComfyUI Worker async video
+  // 5. Google Colab / Local ComfyUI Worker async video (supports first_frame & multimodal_ref 3D/Depth video)
   if (plan.kind === "video" && snapshot.protocol === "comfy-worker") {
+    const mode = locked.videoGenMode ?? "first_frame";
     const refImg = await loadLockedReferenceImage(projectDir, locked);
+    const multiRefs =
+      mode === "multimodal_ref" ? await loadLockedReferenceImages(projectDir, locked) : [];
+    const refVideo =
+      mode === "multimodal_ref" ? loadLockedReferenceVideo(projectDir, locked) : null;
     const submitted = await submitComfyWorkerVideo(
       {
         baseUrl: creds.trustedBaseUrl,
@@ -237,7 +242,9 @@ export async function dispatchGenerationJob(ctx: {
         negativePrompt: locked.negativePrompt,
         durationSec: locked.durationSec,
         aspectRatio: locked.aspectRatio,
-        imageBase64: refImg?.base64 ?? null,
+        imageBase64: refImg?.base64 ?? multiRefs[0]?.base64 ?? null,
+        referenceVideoBase64: refVideo?.base64 ?? null,
+        referenceImages: multiRefs.map((r) => ({ base64: r.base64, mime: r.mime })),
       },
       fetcher,
     );

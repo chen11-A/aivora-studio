@@ -104,7 +104,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       { providerId: "grok-web", displayName: "Grok (xAI) 账号", status: "disconnected", accountLabel: null, models: [], note: "支持 OAuth 与 Device Code 登录", updatedAt: null },
     ],
     providers: [],
-    routing: { script: null, image: null, video: null, tts: null },
+    routing: { script: null, image: null, video: null, tts: null, spatial3d: null },
   };
 
   const getWs = (id: string): ProjectWorkspace => workspaces.get(id)!;
@@ -372,6 +372,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       };
     },
     importSceneSpatialWorld: desktopOnly("请在桌面端导入 3D 场景空间文件（.glb / .ply / .splat）"),
+    generateSceneSpatialWorld: desktopOnly("请在桌面端通过模型中心「3D 空间」路由云端生成场景 3D 空间"),
     mediaUrl: (_projectId, relativePath) => relativePath,
     resolveDroppedFilePath: () => null,
   };

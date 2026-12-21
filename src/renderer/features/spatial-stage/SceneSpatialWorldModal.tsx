@@ -13,6 +13,7 @@ import {
 import { ModalShell } from "../../components/ui/OverlayShell";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
+import { SpatialWorldCloudPanel } from "./SpatialWorldCloudPanel";
 
 type Props = {
   open: boolean;
@@ -165,6 +166,20 @@ export default function SceneSpatialWorldModal(props: Props) {
             <span className="tabular-nums w-8 text-right">{draft.depthReliefScale.toFixed(1)}x</span>
           </div>
         )}
+
+        {draft.backdropMode === "depth_mesh" && !draft.worldAssetPath && (
+          <p data-testid="scene-world-flat-hint" className="text-[10px] text-[var(--accent-amber-text)] leading-relaxed">
+            尚未绑定真实深度图：沙盘会以平面场景板显示（不再用原图亮度冒充深度）。可用下方「真深度浮雕」一键生成。
+          </p>
+        )}
+
+        <SpatialWorldCloudPanel
+          projectId={projectId}
+          asset={asset}
+          disabled={busy}
+          onBusyChange={setBusy}
+          onGenerated={(world) => setDraft(world)}
+        />
 
         <div className="rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-3 flex items-center justify-between gap-3 text-[11px]">
           <div className="min-w-0">

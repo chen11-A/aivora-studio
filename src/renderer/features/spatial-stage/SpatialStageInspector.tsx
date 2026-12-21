@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import type { AspectRatio } from "@shared/types/domain";
 import { ArrowLeftRight, BookmarkPlus, Camera, Sun, Trash2, User } from "lucide-react";
 import {
   applyCameraRigPreset,
@@ -20,6 +21,7 @@ import {
   type SpatialTerrainPreset,
 } from "@shared/types/spatial-stage";
 import type { EditableKeyframeEdge } from "./SpatialStageCanvas";
+import { SpatialLensControl } from "./SpatialLensControl";
 
 type Props = {
   blocking: ShotSpatialBlocking;
@@ -27,18 +29,14 @@ type Props = {
   selectedActorId: string | null;
   sceneName: string | null;
   spatialWorld: SceneSpatialWorld | null | undefined;
-  bindReferenceVideo: boolean;
-  bindFirstFrameTake: boolean;
-  bindEndFrame: boolean;
-  hasRealFirstFrame?: boolean;
+  aspectRatio: AspectRatio;
+  /** 烘焙绑定选项面板（由外层按当前视频路由能力渲染） */
+  bindingPanel: ReactNode;
   onSelectActor: (assetId: string) => void;
   onChangeBlocking: (next: ShotSpatialBlocking) => void;
   onSaveCameraBookmark: (label: string) => void;
   onDeleteCameraBookmark: (bookmarkId: string) => void;
   onApplyCameraBookmark: (bookmark: SpatialCameraBookmark) => void;
-  onToggleBindRefVideo: (v: boolean) => void;
-  onToggleBindFirstFrame: (v: boolean) => void;
-  onToggleBindEndFrame: (v: boolean) => void;
 };
 
 export function SpatialStageInspector(props: Props) {
@@ -48,18 +46,13 @@ export function SpatialStageInspector(props: Props) {
     selectedActorId,
     sceneName,
     spatialWorld,
-    bindReferenceVideo,
-    bindFirstFrameTake,
-    bindEndFrame,
-    hasRealFirstFrame = false,
+    aspectRatio,
+    bindingPanel,
     onSelectActor,
     onChangeBlocking,
     onSaveCameraBookmark,
     onDeleteCameraBookmark,
     onApplyCameraBookmark,
-    onToggleBindRefVideo,
-    onToggleBindFirstFrame,
-    onToggleBindEndFrame,
   } = props;
 
   const [bookmarkName, setBookmarkName] = useState("");
@@ -175,6 +168,12 @@ export function SpatialStageInspector(props: Props) {
               </button>
             ))}
           </div>
+          <SpatialLensControl
+            blocking={blocking}
+            activeEdge={activeEdge}
+            aspectRatio={aspectRatio}
+            onChangeBlocking={onChangeBlocking}
+          />
 
           {sceneName && (
             <div className="mt-1 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2 flex flex-col gap-1.5">
@@ -427,42 +426,8 @@ export function SpatialStageInspector(props: Props) {
           )}
         </div>
 
-        {/* 5. Bake Application Checkboxes */}
-        <div className="rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 flex flex-col gap-1.5">
-          <span className="font-medium text-[var(--text-secondary)]">烘焙后自动绑定到本镜</span>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              data-testid="spatial-bind-ref-video"
-              checked={bindReferenceVideo}
-              onChange={(e) => onToggleBindRefVideo(e.target.checked)}
-              className="accent-[var(--accent-primary)]"
-            />
-            <span>绑定为多参考运镜视频（含外采包导出）</span>
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              data-testid="spatial-bind-first-frame"
-              checked={bindFirstFrameTake}
-              onChange={(e) => onToggleBindFirstFrame(e.target.checked)}
-              className="accent-[var(--accent-primary)]"
-            />
-            <span>
-              {hasRealFirstFrame ? "追加为首帧构图候选（保留已选首帧）" : "同步设为本镜首帧构图垫图"}
-            </span>
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              data-testid="spatial-bind-end-frame"
-              checked={bindEndFrame}
-              onChange={(e) => onToggleBindEndFrame(e.target.checked)}
-              className="accent-[var(--accent-primary)]"
-            />
-            <span>同步绑定为目标尾帧图</span>
-          </label>
-        </div>
+        {/* 5. Bake Application Bindings (route-aware) */}
+        {bindingPanel}
       </div>
     </aside>
   );

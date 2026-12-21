@@ -2,8 +2,11 @@ import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
 import { IPC_CHANNELS } from "../../shared/ipc-contract";
 import type {
   BakeShotSpatialStageInput,
+  GenerateSceneSpatialWorldInput,
   ImportSceneSpatialWorldInput,
 } from "../../shared/types/spatial-stage-ipc";
+import { generateSceneSpatialWorld } from "../media/spatial-world-generator";
+import type { GlobalConfigStore } from "../storage/global-store";
 import {
   bakeShotSpatialStageToAssets,
   importSceneSpatialWorldAsset,
@@ -13,6 +16,8 @@ import { createAuthorizedIpcRegistrar, resolveOrPickOpenFile } from "./ipc-helpe
 
 export type SpatialStageIpcDeps = {
   projects: ProjectStore;
+  globalConfig?: GlobalConfigStore;
+  fetcher?: typeof fetch;
   getWindow: () => BrowserWindow | null;
   assertAuthorized: (event: IpcMainInvokeEvent) => void;
 };
@@ -27,6 +32,20 @@ export function registerSpatialStageIpc(deps: SpatialStageIpcDeps): void {
         projects: deps.projects,
         payload,
       }),
+  );
+
+  handle(
+    IPC_CHANNELS.SPATIAL_STAGE_GENERATE_WORLD,
+    async (input: GenerateSceneSpatialWorldInput) => {
+      if (!deps.globalConfig) return { ok: false, message: "模型中心尚未初始化，无法调用云端 3D 生成" };
+      if (input?.mode !== "depth" && input?.mode !== "mesh") return { ok: false, message: "未知的 3D 生成模式" };
+      return generateSceneSpatialWorld({
+        projects: deps.projects,
+        globalConfig: deps.globalConfig,
+        fetcher: deps.fetcher,
+        input,
+      });
+    },
   );
 
   handle(

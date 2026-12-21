@@ -32,6 +32,12 @@ export function getProtocolBadgeLabel(protocol: CustomProviderProtocol): string 
       return "可灵视频";
     case "comfy-worker":
       return "ComfyUI 算力";
+    case "fal-3d":
+      return "fal 3D/真深度";
+    case "tripo-3d":
+      return "Tripo 3D";
+    case "hunyuan-3d":
+      return "腾讯混元 3D";
     case "openai-chat":
       return "对话拆镜";
     case "openai-image":
@@ -51,6 +57,12 @@ export function getProtocolDefaultName(protocol: CustomProviderProtocol): string
       return "可灵 Kling 官方";
     case "comfy-worker":
       return "ComfyUI 远程算力";
+    case "fal-3d":
+      return "fal.ai 3D 与真深度网关";
+    case "tripo-3d":
+      return "Tripo3D 官方";
+    case "hunyuan-3d":
+      return "腾讯混元 3D";
     case "openai-chat":
       return "自定义对话模型";
     case "openai-image":

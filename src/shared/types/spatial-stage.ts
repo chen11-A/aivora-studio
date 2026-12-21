@@ -94,7 +94,7 @@ export type Vec3Tuple = z.infer<typeof Vec3TupleSchema>;
 export const SpatialCameraPoseSchema = z.object({
   position: Vec3TupleSchema,
   target: Vec3TupleSchema,
-  fovDeg: z.number().min(18).max(95).default(45),
+  fovDeg: z.number().min(8).max(95).default(45),
 });
 export type SpatialCameraPose = z.infer<typeof SpatialCameraPoseSchema>;
 

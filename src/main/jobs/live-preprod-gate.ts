@@ -56,7 +56,7 @@ export function checkRequiredReferenceUploadSupport(input: {
   } else if (mode === "multimodal_ref") {
     if (input.protocol === "seedance-video") {
       uploadedItems = input.orderedReferenceItems.slice(0, 9);
-    } else if (input.protocol === "gemini-official") {
+    } else if (input.protocol === "gemini-official" || input.protocol === "comfy-worker") {
       uploadedItems = input.orderedReferenceItems.slice(0, 6);
     } else {
       uploadedItems = [];
@@ -176,10 +176,11 @@ export function runLiveVideoProviderPreflight(input: {
     return v.ok ? { ok: true, notice: v.notice } : { ok: false, reason: v.reason };
   }
 
-  const supportsRefVideo = input.protocol === "seedance-video" || m.includes("seedance");
+  const isSeedance = input.protocol === "seedance-video" || m.includes("seedance");
+  const supportsRefVideo = isSeedance || input.protocol === "comfy-worker";
   const supportsMultimodalRef = supportsRefVideo || input.protocol === "gemini-official";
   const supportsFirstLast =
-    supportsRefVideo ||
+    isSeedance ||
     input.protocol === "gemini-official" ||
     input.protocol === "kling-video" ||
     m.includes("kling");
@@ -188,7 +189,7 @@ export function runLiveVideoProviderPreflight(input: {
     return {
       ok: false,
       reason:
-        "当前视频厂家/协议暂不支持上传「运镜/特效参考视频」（目前仅即梦 Seedance 协议支持），已拦截发送以防静默丢弃参考视频并扣费；请改用即梦 Seedance 或清除参考视频后再试。",
+        "当前视频厂家/协议暂不支持上传「运镜/特效参考视频」（目前仅即梦 Seedance 与 ComfyUI Worker 支持），已拦截发送以防静默丢弃参考视频并扣费；请改用即梦 Seedance / ComfyUI 或清除参考视频后再试。",
     };
   }
   if (mode === "multimodal_ref" && !supportsMultimodalRef) {

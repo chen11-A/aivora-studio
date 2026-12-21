@@ -84,6 +84,33 @@ export const PROVIDER_PROTOCOLS: Array<{
     hint: "生成配音后自动测算准确时长，方便镜头节奏贴合。",
     presetEndpoint: false,
   },
+  {
+    id: "fal-3d",
+    label: "fal.ai 真深度 / 单图转 3D 网关（推荐 · 1 个密钥兼顾深度浮雕 + .glb）",
+    defaultUrl: "https://queue.fal.run",
+    defaultModels: "fal-ai/image-preprocessors/depth-anything/v2, fal-ai/trellis-2, fal-ai/trellis",
+    keyPlaceholder: "粘贴 fal.ai API Key（key_id:key_secret）",
+    hint: "Depth Anything v2 生成整张场景的真深度图（保留天空与远景，约几美分）；TRELLIS 生成主体 .glb（会去背景，沙盘自动补原图环幕）。",
+    presetEndpoint: true,
+  },
+  {
+    id: "tripo-3d",
+    label: "Tripo3D 官方单图转 3D（v3 开放平台，直出带贴图 .glb）",
+    defaultUrl: "https://openapi.tripo3d.ai/v3",
+    defaultModels: "v3.1-20260211, P1-20260311",
+    keyPlaceholder: "粘贴 Tripo API Key（tsk_...）",
+    hint: "适合场景主体建筑/道具；输出会去背景，沙盘自动搭配原图环幕天穹防黑边。",
+    presetEndpoint: true,
+  },
+  {
+    id: "hunyuan-3d",
+    label: "腾讯混元 3D（腾讯云 API 3.0 · SubmitHunyuanTo3DProJob）",
+    defaultUrl: "https://ai3d.tencentcloudapi.com",
+    defaultModels: "hunyuan-3d-pro",
+    keyPlaceholder: "腾讯云 SecretId（AKID...）",
+    hint: "国内站 ai3d.tencentcloudapi.com；国际站改为 hunyuan.intl.tencentcloudapi.com。需同时填写 SecretKey，按 TC3-HMAC-SHA256 签名调用。",
+    presetEndpoint: false,
+  },
 ];
 
 export function ProviderEditorForm(props: {
@@ -142,6 +169,8 @@ export function ProviderEditorForm(props: {
   const activeMeta =
     PROVIDER_PROTOCOLS.find((p) => p.id === protocol) ?? PROVIDER_PROTOCOLS[0]!;
   const isKling = protocol === "kling-video";
+  const isHunyuan = protocol === "hunyuan-3d";
+  const needsSecondaryKey = isKling || isHunyuan;
   const isComfy = protocol === "comfy-worker";
   const showEndpointFields = Boolean(editingProvider) || !activeMeta.presetEndpoint || advancedOpen;
 
@@ -216,7 +245,7 @@ export function ProviderEditorForm(props: {
         baseUrl: urlCheck.data,
         models,
         apiKey: apiKey.trim() || undefined,
-        secondaryKey: isKling ? secondaryKey.trim() || undefined : undefined,
+        secondaryKey: needsSecondaryKey ? secondaryKey.trim() || undefined : undefined,
         enabled: editingProvider ? editingProvider.enabled : true,
       });
     } catch (err) {
@@ -329,14 +358,17 @@ export function ProviderEditorForm(props: {
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
         />
-        {isKling && (
+        {needsSecondaryKey && (
           <input
+            data-testid="provider-secondary-key-input"
             className="input-field text-[12px] md:col-span-2"
             type="password"
             placeholder={
               editingProvider?.hasSecret
-                ? "可灵副密钥 Secret Key（留空保留原值）"
-                : "可灵副密钥（Secret Key）"
+                ? `${isHunyuan ? "腾讯云 SecretKey" : "可灵副密钥 Secret Key"}（留空保留原值）`
+                : isHunyuan
+                  ? "腾讯云 SecretKey"
+                  : "可灵副密钥（Secret Key）"
             }
             value={secondaryKey}
             onChange={(e) => setSecondaryKey(e.target.value)}
