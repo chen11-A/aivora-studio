@@ -227,7 +227,7 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
         const res = await client.confirmAndRunJob(plan);
         const freshWs = await client.openProject(plan.projectId);
         if (useStudioStore.getState().workspace?.project.id === plan.projectId) {
-          useStudioStore.setState({ workspace: freshWs, saveState: "saved" });
+          useStudioStore.getState().applyIncomingWorkspace(freshWs);
         }
         await get().refreshJobs();
         showToast(res.message);
@@ -243,7 +243,7 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       if (!ws) return;
       const res = await client.recoverUnknownJob({ projectId: ws.project.id, jobId, remoteTaskId });
       const freshWs = await client.openProject(ws.project.id);
-      useStudioStore.setState({ workspace: freshWs, saveState: "saved" });
+      useStudioStore.getState().applyIncomingWorkspace(freshWs);
       await get().refreshJobs();
       showToast(res.message);
     },
@@ -302,7 +302,7 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       set({ batchProgress: snap && (snap.running || prevRunning) ? snap : null });
       if (snap && (snap.running || prevRunning)) {
         const freshWs = await client.openProject(ws.project.id);
-        useStudioStore.setState({ workspace: freshWs, saveState: "saved" });
+        useStudioStore.getState().applyIncomingWorkspace(freshWs);
         await get().refreshJobs();
       }
     },

@@ -85,7 +85,14 @@ export function StudioShell({ children }: { children: ReactNode }) {
   const menuPresence = useAnimatedPresence(menuOpen);
   const toastPresence = useAnimatedPresence(Boolean(toast));
 
+  const pollBatchProgress = useAiGenerationStore((s) => s.pollBatchProgress);
   const hasActiveGeneration = runningJob || batchRunning || exporting || directorLoading;
+
+  useEffect(() => {
+    if (!batchRunning) return;
+    const timer = setInterval(() => void pollBatchProgress(), 1800);
+    return () => clearInterval(timer);
+  }, [batchRunning, pollBatchProgress]);
 
   useEffect(() => {
     return subscribeTheme(() => setThemeMode(getStoredThemeMode()));
@@ -98,7 +105,7 @@ export function StudioShell({ children }: { children: ReactNode }) {
       const cur = useStudioStore.getState().workspace;
       if (cur && cur.project.id === mutatedProjectId) {
         void client.openProject(mutatedProjectId).then((fresh) => {
-          useStudioStore.setState({ workspace: fresh, saveState: "saved" });
+          useStudioStore.getState().applyIncomingWorkspace(fresh);
           useStudioStore.getState().showToast("已同步外部 MCP 协同修改", 2200);
         });
       }

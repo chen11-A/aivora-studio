@@ -9,6 +9,7 @@ import {
   type TakeKind,
   type UpdateShotInput,
 } from "../../shared/types/domain";
+import { remapEpisodeBgmCuesInDb } from "./bgm-cues-store";
 import { writeCinematicFrameSvg } from "./demo-seed";
 import { resolvePersistedShotSeamColumns } from "./shot-seam-storage";
 import type { SqliteDriver } from "./sqlite-driver";
@@ -72,36 +73,16 @@ export function createShotInDb(
       now,
     );
     syncEpisodeShotOrdinalsInDb(db, input.episodeId);
+    remapEpisodeBgmCuesInDb(db, input.episodeId, { kind: "insert", shotIndex: insertIdx, newShotCount: existing.length + 1 });
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
   return {
-    id,
-    sceneId,
-    episodeId: input.episodeId,
-    orderIndex: insertIdx,
-    title,
-    scale: "中景",
-    cameraMove: "固定",
-    durationSec: 3,
-    trimInSec: 0,
-    trimOutSec: 0,
-    visualPrompt: "",
-    negativePrompt: "",
-    dialogue: "",
-    speechStyle: "",
-    speaker: "",
-    speakerAssetId: null,
-    speakerStatus: "none",
-    subtitle: "",
-    sourceSpan: null,
-    keyBeat: false,
-    keyBeatReason: "",
-    videoPlanMode: "paid_video",
-    characterAssetIds: [],
-    selectedImageTakeId: null,
-    selectedVideoTakeId: null,
-    selectedSpeechTakeId: null,
-    updatedAt: now,
+    id, sceneId, episodeId: input.episodeId, orderIndex: insertIdx, title,
+    scale: "中景", cameraMove: "固定", durationSec: 3, trimInSec: 0, trimOutSec: 0,
+    visualPrompt: "", negativePrompt: "", dialogue: "", speechStyle: "", speaker: "",
+    speakerAssetId: null, speakerStatus: "none", subtitle: "", sourceSpan: null,
+    keyBeat: false, keyBeatReason: "", videoPlanMode: "paid_video", characterAssetIds: [],
+    selectedImageTakeId: null, selectedVideoTakeId: null, selectedSpeechTakeId: null, updatedAt: now,
   };
 }
 
@@ -144,6 +125,7 @@ export function deleteShotInDb(
   if (list.length <= 1) {
     throw new Error("当前分集至少需保留 1 个镜头");
   }
+  const delIdx = list.findIndex((s) => s.id === input.shotId);
   const remaining = list.filter((s) => s.id !== input.shotId);
   const now = new Date().toISOString();
   db.transaction(() => {
@@ -152,6 +134,9 @@ export function deleteShotInDb(
       db.run(`UPDATE shots SET order_index = ? WHERE id = ?`, i, item.id);
     });
     syncEpisodeShotOrdinalsInDb(db, row.episode_id);
+    if (delIdx >= 0) {
+      remapEpisodeBgmCuesInDb(db, row.episode_id, { kind: "delete", shotIndex: delIdx, newShotCount: remaining.length });
+    }
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 }

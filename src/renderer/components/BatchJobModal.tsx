@@ -1,5 +1,4 @@
 import { SPEECH_STYLE_SKIPPED } from "@shared/speech-style";
-import { useEffect } from "react";
 import { AlertTriangle, CheckCircle2, Cpu, Layers, Loader2, Pause, ShieldCheck, Sparkles, X } from "lucide-react";
 import type { BatchGenerationMode } from "@shared/types/jobs";
 import { useAiGenerationStore } from "../store/useAiGenerationStore";
@@ -22,18 +21,11 @@ export function BatchJobModal() {
   const selectMode = useAiGenerationStore((s) => s.selectBatchMode);
   const startRun = useAiGenerationStore((s) => s.startBatchRun);
   const pauseRun = useAiGenerationStore((s) => s.pauseBatchRun);
-  const pollProgress = useAiGenerationStore((s) => s.pollBatchProgress);
   const setModelCenterOpen = useStudioStore((s) => s.setModelCenterOpen);
   const selectShot = useStudioStore((s) => s.selectShot);
   const setStage = useStudioStore((s) => s.setStage);
 
-  useEffect(() => {
-    if (!open || !progress?.running) return;
-    const timer = setInterval(() => {
-      void pollProgress();
-    }, 1800);
-    return () => clearInterval(timer);
-  }, [open, progress?.running, pollProgress]);
+  // Root-level batch polling runs in StudioShell so closing this modal ("后台继续运行") never drops updates.
 
   const isRunning = Boolean(progress?.running);
   const activeModeMeta = MODES.find((m) => m.id === mode) ?? MODES[1]!;

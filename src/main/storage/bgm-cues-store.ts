@@ -309,3 +309,30 @@ export function applyBuiltinTrackToTarget(
     message: `已采用内置无版权配乐「${resolved.track.name}」并拷贝至当前作品目录`,
   };
 }
+
+import {
+  remapEpisodeBgmCuesOnShotTopologyChange,
+  type ShotTopologyChangeOp,
+} from "../../shared/episode-ripple-sync";
+import type { SqliteDriver } from "./sqlite-driver";
+
+export function remapEpisodeBgmCuesInDb(
+  db: SqliteDriver,
+  episodeId: string,
+  op: ShotTopologyChangeOp,
+): void {
+  const row = db.get<{ bgm_cues_json?: string | null }>(
+    `SELECT bgm_cues_json FROM episodes WHERE id = ?`,
+    episodeId,
+  );
+  if (!row?.bgm_cues_json) return;
+  try {
+    const parsed = JSON.parse(row.bgm_cues_json) as unknown;
+    if (!Array.isArray(parsed) || parsed.length === 0) return;
+    const remapped = remapEpisodeBgmCuesOnShotTopologyChange(parsed as EpisodeBgmCue[], op);
+    db.run(`UPDATE episodes SET bgm_cues_json = ? WHERE id = ?`, JSON.stringify(remapped), episodeId);
+  } catch {
+    // Keep existing JSON untouched if malformed
+  }
+}
+

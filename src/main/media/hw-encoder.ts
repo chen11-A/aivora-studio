@@ -24,22 +24,40 @@ function adaptiveCpuThreads(): string {
 
 export function buildVideoEncoderArgs(encoderId: HardwareEncoderId): string[] {
   if (encoderId === "h264_nvenc") {
-    return ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "21", "-pix_fmt", "yuv420p", "-r", "30"];
+    return ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "21", "-pix_fmt", "yuv420p", "-r", "30", "-video_track_timescale", "15360"];
   }
   if (encoderId === "h264_qsv") {
-    return ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "22", "-pix_fmt", "yuv420p", "-r", "30"];
+    return ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "22", "-pix_fmt", "yuv420p", "-r", "30", "-video_track_timescale", "15360"];
   }
   if (encoderId === "h264_amf") {
-    return ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "21", "-qp_p", "21", "-pix_fmt", "yuv420p", "-r", "30"];
+    return ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "21", "-qp_p", "21", "-pix_fmt", "yuv420p", "-r", "30", "-video_track_timescale", "15360"];
   }
   if (encoderId === "h264_vaapi") {
-    return ["-c:v", "h264_vaapi", "-qp", "21", "-r", "30"];
+    return ["-c:v", "h264_vaapi", "-qp", "21", "-r", "30", "-video_track_timescale", "15360"];
   }
   return [
     ...VIDEO_ENC.slice(0, VIDEO_ENC.indexOf("-threads")),
     "-threads",
     adaptiveCpuThreads(),
   ];
+}
+
+export function injectVaapiDeviceAndUploadArgs(args: string[], encoderId: HardwareEncoderId): string[] {
+  if (encoderId !== "h264_vaapi") return args;
+  const out = [...args];
+  if (!out.includes("-vaapi_device")) {
+    const firstInput = out.indexOf("-i");
+    const insertAt = firstInput >= 0 ? Math.max(0, firstInput - (out[firstInput - 2] === "-f" ? 2 : 0)) : 0;
+    out.splice(insertAt, 0, "-vaapi_device", "/dev/dri/renderD128");
+  }
+  const vfIdx = out.indexOf("-vf");
+  if (vfIdx >= 0 && out[vfIdx + 1] && !out[vfIdx + 1]!.includes("hwupload")) {
+    out[vfIdx + 1] = `${out[vfIdx + 1]},format=nv12,hwupload`;
+  } else if (vfIdx < 0 && !out.includes("-filter_complex") && !out.includes("-filter_complex_script")) {
+    const cvIdx = out.indexOf("-c:v");
+    if (cvIdx >= 0) out.splice(cvIdx, 0, "-vf", "format=nv12,hwupload");
+  }
+  return out;
 }
 
 async function smokeTestEncoder(
@@ -141,11 +159,11 @@ export async function runWithVideoEncoderFallback(params: {
   cwd?: string;
 }): Promise<{ encoderUsed: HardwareEncoderId }> {
   try {
-    await params.run(
-      params.ffmpegPath,
+    const hwArgs = injectVaapiDeviceAndUploadArgs(
       params.buildArgs(buildVideoEncoderArgs(params.encoderId), params.encoderId),
-      { cwd: params.cwd },
+      params.encoderId,
     );
+    await params.run(params.ffmpegPath, hwArgs, { cwd: params.cwd });
     return { encoderUsed: params.encoderId };
   } catch (err) {
     if (params.encoderId === "libx264") throw err;

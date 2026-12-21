@@ -11,6 +11,8 @@ export const VIDEO_ENC = [
   "yuv420p",
   "-r",
   "30",
+  "-video_track_timescale",
+  "15360",
   "-threads",
   "2",
 ];

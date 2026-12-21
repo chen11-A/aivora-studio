@@ -15,6 +15,7 @@ import type {
   SubtitleAlignmentStatus,
 } from "../../shared/types/domain";
 import type { ShotSplitRestoreSnapshot } from "../../shared/types/v24-ipc";
+import { remapEpisodeBgmCuesInDb } from "./bgm-cues-store";
 import { syncEpisodeShotOrdinalsInDb } from "./shot-mutations";
 import type { SqliteDriver } from "./sqlite-driver";
 
@@ -359,6 +360,7 @@ export function splitShotAtTimeInDb(
       }
     }
     syncEpisodeShotOrdinalsInDb(db, episodeId);
+    remapEpisodeBgmCuesInDb(db, episodeId, { kind: "split", shotIndex: origIdx, newShotCount: existing.length + 1 });
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 
@@ -411,10 +413,18 @@ export function unsplitShotInDb(
     if (snap.speechPromptSnapshot !== undefined && snap.speechPromptSnapshot !== null && firstRow.selected_speech_take_id) {
       db.run(`UPDATE takes SET prompt_snapshot = ? WHERE id = ?`, snap.speechPromptSnapshot, firstRow.selected_speech_take_id);
     }
+    const beforeUnsplit = db.all<{ id: string }>(
+      `SELECT id FROM shots WHERE episode_id = ? ORDER BY order_index ASC, id ASC`,
+      firstRow.episode_id,
+    );
+    const secondIdx = beforeUnsplit.findIndex((s) => s.id === input.secondShotId);
     db.run(`DELETE FROM takes WHERE shot_id = ?`, input.secondShotId);
     db.run(`DELETE FROM shots WHERE id = ?`, input.secondShotId);
 
     syncEpisodeShotOrdinalsInDb(db, firstRow.episode_id);
+    if (secondIdx >= 0 && beforeUnsplit.length - 1 > 0) {
+      remapEpisodeBgmCuesInDb(db, firstRow.episode_id, { kind: "delete", shotIndex: secondIdx, newShotCount: beforeUnsplit.length - 1 });
+    }
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 }
@@ -476,6 +486,7 @@ export function duplicateShotInDb(
       clonedTakes.selectedImageTakeId, clonedTakes.selectedVideoTakeId, clonedTakes.selectedSpeechTakeId, newShotId,
     );
     syncEpisodeShotOrdinalsInDb(db, episodeId);
+    remapEpisodeBgmCuesInDb(db, episodeId, { kind: "duplicate", shotIndex: origIdx, newShotCount: existing.length + 1 });
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 
