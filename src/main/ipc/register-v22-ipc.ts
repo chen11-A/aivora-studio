@@ -1,10 +1,9 @@
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   V22_IPC_CHANNELS,
-  type ActiveProjectSkills,
   type GridAssignMode,
   type GridLayout,
   type SkillLibrarySnapshot,
@@ -17,35 +16,10 @@ import {
   selectSameSceneGridTargets,
   splitGridImageIntoCells,
 } from "../providers/creative-presets";
+import { DEFAULT_ACTIVE_SKILLS, readActiveSkills, writeActiveSkills } from "../skills/active-skills";
 import { SkillMdRegistry } from "../skills/skill-md-registry";
 import type { ProjectStore } from "../storage/project-store";
 import { createAuthorizedIpcRegistrar, resolveOrPickOpenFile } from "./ipc-helpers";
-
-const DEFAULT_ACTIVE_SKILLS: ActiveProjectSkills = {
-  screenplaySkillId: "screenplay-default",
-  storyboardSkillId: "storyboard-default",
-};
-
-function readActiveSkills(projectDir: string): ActiveProjectSkills {
-  const filePath = path.join(projectDir, ".aivora", "active-skills.json");
-  if (!existsSync(filePath)) return { ...DEFAULT_ACTIVE_SKILLS };
-  try {
-    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Partial<ActiveProjectSkills>;
-    return {
-      screenplaySkillId: parsed.screenplaySkillId?.trim() || DEFAULT_ACTIVE_SKILLS.screenplaySkillId,
-      storyboardSkillId: parsed.storyboardSkillId?.trim() || DEFAULT_ACTIVE_SKILLS.storyboardSkillId,
-    };
-  } catch {
-    return { ...DEFAULT_ACTIVE_SKILLS };
-  }
-}
-
-function writeActiveSkills(projectDir: string, next: ActiveProjectSkills): ActiveProjectSkills {
-  const dir = path.join(projectDir, ".aivora");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, "active-skills.json"), JSON.stringify(next, null, 2), "utf8");
-  return next;
-}
 
 function buildSkillSnapshot(projectDir: string): SkillLibrarySnapshot {
   const registry = new SkillMdRegistry(path.join(projectDir, ".aivora", "skills"));

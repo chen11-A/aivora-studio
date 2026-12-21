@@ -7,6 +7,8 @@ import type {
 } from "@shared/types/v24-cinematics";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
+import { useExportV3Store } from "../../store/useExportV3Store";
+import { ExportV3ExtrasPanel } from "./ExportV3ExtrasPanel";
 
 export function ExportAdvancedOptions(props: {
   projectId: string;
@@ -163,6 +165,14 @@ export function ExportAdvancedOptions(props: {
           </div>
         )}
       </div>
+      <ExportV3ExtrasPanel
+        projectId={projectId}
+        episodeId={episodeId}
+        aigcLabeling={useExportV3Store((s) => s.aigcLabeling)}
+        autoRoomTone={useExportV3Store((s) => s.autoRoomTone)}
+        onToggleAigc={(v) => useExportV3Store.getState().setAigcLabeling(v)}
+        onToggleRoomTone={(v) => useExportV3Store.getState().setAutoRoomTone(v)}
+      />
     </div>
   );
 }

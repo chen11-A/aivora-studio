@@ -27,6 +27,7 @@ import {
 } from "../providers/cinematic-prompt-builder";
 import { checkModelPolicy } from "../providers/model-registry";
 import { buildAssetPortraitPrompt, injectLockedReferences } from "../providers/ref-image-injector";
+import { applyMotionOnlyDistillation, resolveSpatialGuideImagePath } from "./plan-prompt-shared";
 import { clampSeedanceDurationSec } from "../providers/seedance-adapter";
 import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { GlobalConfigStore } from "../storage/global-store";
@@ -84,10 +85,7 @@ export function buildGenerationPlan(params: {
   const lastFrameSha256 = hashConfinedFile(ws.dirPath, endFramePath);
   const refVideoSha256 = hashConfinedFile(ws.dirPath, refVideoPath);
 
-  const spatialGuideImagePath =
-    shot && input.kind === "image" && !isEndFrameImage
-      ? (shot.spatialBlocking?.bakedFirstFramePath ?? null)
-      : null;
+  const spatialGuideImagePath = resolveSpatialGuideImagePath(shot, input.kind, isEndFrameImage);
 
   const prepared = shot
     ? injectLockedReferences(
@@ -117,7 +115,9 @@ export function buildGenerationPlan(params: {
   const capability: CapabilityKey =
     input.kind === "speech" ? "tts" : input.kind === "video" ? "video" : "image";
   const snapshot = globalConfig.getSnapshot();
-  const binding = snapshot.routing[capability];
+  const shotOverride = shot?.modelOverride?.[capability] ?? null;
+  const binding = shotOverride ?? snapshot.routing[capability];
+  const draftQualityHint = input.kind === "video" && shot?.modelOverride?.draftQuality ? "（480p 草稿快验档）" : "";
 
   let providerLabel = "未配置模型";
   let protocol = "none";
@@ -324,12 +324,13 @@ export function buildGenerationPlan(params: {
     confirmedFirstFrame?.mediaPath && confirmedFirstFrame.mediaPath === prepared.primaryReferenceMediaPath
       ? "\n唯一输入图是本镜起始构图，而不是通用人物参考；首个动作从图中状态自然延续。"
       : "";
+  const baseVisualPrompt = applyMotionOnlyDistillation(prepared.finalPrompt, shot, input.kind, Boolean(confirmedFirstFrame));
   const promptPreview =
     shot && input.kind === "speech"
       ? shot.dialogue.trim()
       : shot && isEndFrameImage
         ? `${buildShotEndFramePrompt(ws, shot)}${compiledContinuity.block}`
-        : `${prepared.finalPrompt}${compiledContinuity.block}${performanceBlock}${preprod.continuityPromptSuffix}${videoDirectionSuffix}${geminiOpeningRole}`;
+        : `${baseVisualPrompt}${compiledContinuity.block}${performanceBlock}${preprod.continuityPromptSuffix}${videoDirectionSuffix}${geminiOpeningRole}`;
   const speechVoice =
     shot && input.kind === "speech" ? resolveShotSpeechVoiceId(shot, ws.assets) : "";
   const requestedStyle = input.kind === "speech" ? shot?.speechStyle?.trim() : "";
@@ -436,7 +437,7 @@ export function buildGenerationPlan(params: {
     speechStyleSkipped: requestedStyle && !speechStyle ? true : undefined,
     injectedRefs: input.kind === "speech" ? [] : prepared.injectedRefs,
     missingRequiredRefs,
-    modelPolicyNotice,
+    modelPolicyNotice: [modelPolicyNotice, draftQualityHint].filter(Boolean).join(" ") || null,
     videoGenMode: input.kind === "video" ? videoGenMode : undefined,
     firstFramePath: confirmedFirstFrame?.mediaPath ?? null,
     lastFramePath: endFramePath,

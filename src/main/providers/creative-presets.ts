@@ -218,7 +218,17 @@ export function buildCharacterTurnaroundPrompt(input: {
 }): string {
   const style = input.stylePreset ? `统一画风：${input.stylePreset}。` : "";
   const desc = input.asset.description.trim() || `展现「${input.asset.name}」的完整造型`;
-  return `角色设定三视图（正面站姿、正侧面站姿、背面站姿并列排布，同一身高比例，中性浅灰纯背景，无文字标签，清晰呈现发型、五官与服饰细节）。${style}角色「${input.asset.name}」：${desc}`;
+  return [
+    "角色设定三视图·16:9 横屏四格设定板（全图严格共 4 格，禁独立大主图，禁第 5 格，中性浅灰纯背景，同光源同白平衡平光，画面绝对零文字/零标签/零编号）：",
+    "格1：头部与肩部面部特写（全图唯一刻画精细五官的格子）；",
+    "格2：正面全身站姿（头顶至鞋完整入画，6.5–7.5头身，无面部五官细节以免小脸带偏下游视频）；",
+    "格3：90°正侧面全身站姿（完整入画，无面部五官细节）；",
+    "格4：背面全身站姿（完整展示发饰、背部服饰与轮廓）。",
+    style,
+    `角色「${input.asset.name}」：${desc}`,
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 export type DualTierRouteResolution = {

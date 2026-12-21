@@ -22,6 +22,7 @@ import { isValidCanonicalCharacterName, stripActionSpeechSuffix } from "./cast-e
 import {
   persistProposedShotContinuityInDb,
   persistSceneLocationZoneInDb,
+  syncSceneContinuityStatesFromAppliedEpisode,
 } from "./director-apply-continuity";
 import { computeEpisodeDependencySha256, computeScriptSha256 } from "./proposal-snapshot";
 
@@ -300,6 +301,8 @@ export function applyDirectorProposalToDb(
             const charIds = sh.characters
               .map((name) => assetNameToId.get(stripActionSpeechSuffix(name)))
               .filter((id): id is string => Boolean(id));
+            const propNames = [...(sh.continuityIn?.propHolders ?? []).map((p) => p.propName), ...(sh.continuityOut?.propHolders ?? []).map((p) => p.propName)];
+            const propIds = [...new Set([...propNames.map((n) => assetNameToId.get(n.trim())).filter((id): id is string => Boolean(id))])];
             const hasDlg = Boolean(sh.dialogue.trim());
             const cleanSpeaker = sh.speaker.trim();
             const speakerStatus =
@@ -322,13 +325,14 @@ export function applyDirectorProposalToDb(
               const hasActiveTrim = existingShot.trimOutSec > existingShot.trimInSec + 0.2;
               const mergedDurationSec = hasActiveTrim ? existingShot.durationSec : sh.durationSec;
               const mergedCharIds = charIds.length > 0 ? charIds : existingShot.characterAssetIds;
+              const mergedPropIds = propIds.length > 0 ? propIds : (existingShot.propAssetIds ?? []);
               db.run(
                 `UPDATE shots SET
                    scene_id = ?, order_index = ?, title = ?, scale = ?, camera_move = ?,
                    duration_sec = ?, visual_prompt = ?, dialogue = ?, speech_style = ?, speaker = ?,
                    speaker_asset_id = ?, speaker_status = ?, subtitle = ?, source_span_json = ?,
                    source_anchor = ?, key_beat = ?, key_beat_reason = ?, video_plan_mode = ?,
-                   character_asset_ids_json = ?, updated_at = ?
+                   character_asset_ids_json = ?, prop_asset_ids_json = ?, updated_at = ?
                  WHERE id = ?`,
                 scId,
                 idx,
@@ -349,6 +353,7 @@ export function applyDirectorProposalToDb(
                 keyBeatReason,
                 videoPlanMode,
                 JSON.stringify(mergedCharIds),
+                JSON.stringify(mergedPropIds),
                 now,
                 existingShot.id,
               );
@@ -361,8 +366,8 @@ export function applyDirectorProposalToDb(
                    id, scene_id, episode_id, order_index, title, scale, camera_move, duration_sec,
                    visual_prompt, negative_prompt, dialogue, speaker, speaker_asset_id, speaker_status,
                    subtitle, source_span_json, source_anchor, key_beat, key_beat_reason, video_plan_mode,
-                   character_asset_ids_json, updated_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                   character_asset_ids_json, prop_asset_ids_json, updated_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 shId,
                 scId,
                 input.episodeId,
@@ -383,12 +388,14 @@ export function applyDirectorProposalToDb(
                 keyBeatReason,
                 videoPlanMode,
                 JSON.stringify(charIds),
+                JSON.stringify(propIds),
                 now,
               );
             }
           }
         });
         persistProposedShotContinuityInDb(db, input.projectId, dirPath, appliedShotsForContinuity, now);
+        syncSceneContinuityStatesFromAppliedEpisode(db, input.projectId, input.episodeId, dirPath);
 
         // F02: Archive takes of any removed/split/merged unmatched shots BEFORE deleting old shots
         let archivedTakesCount = 0;

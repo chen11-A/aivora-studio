@@ -34,6 +34,10 @@ import { SpatialStageHeader } from "./SpatialStageHeader";
 import { SpatialStageInspector } from "./SpatialStageInspector";
 import { SpatialBakeBindingPanel } from "./SpatialBakeBindingPanel";
 import SceneSpatialWorldModal from "./SceneSpatialWorldModal";
+import { computeOtsReversePair } from "@shared/spatial-camera-axis";
+import { SpatialPerspectiveOverlay } from "./SpatialPerspectiveOverlay";
+import { SpatialV3ToolbarActions } from "./SpatialV3ToolbarActions";
+import { useSpatialBlockingHistory } from "./useSpatialBlockingHistory";
 
 type Props = {
   open: boolean;
@@ -81,17 +85,33 @@ export default function SpatialStageModal(props: Props) {
     );
   }, [workspace, prevShot, currentShot]);
 
-  const [blocking, setBlocking] = useState<ShotSpatialBlocking>(() =>
-    resolveInitialSpatialBlocking({ workspace, shot: currentShot, prevShot }),
-  );
   const [viewMode, setViewMode] = useState<SpatialStageViewMode>("camera");
   const [activeEdge, setActiveEdge] = useState<EditableKeyframeEdge>("start");
+  const activeEdgeRef = useRef<EditableKeyframeEdge>(activeEdge);
+  activeEdgeRef.current = activeEdge;
+  const initialBlocking = useMemo(
+    () => resolveInitialSpatialBlocking({ workspace, shot: currentShot, prevShot }),
+    [currentShot.id],
+  );
+  const history = useSpatialBlockingHistory({
+    open,
+    initial: initialBlocking,
+    transformNext: (prev, next) => (activeEdgeRef.current === "start" ? syncStaticEndKeyframes(prev, next) : next),
+  });
+  const blocking = history.blocking;
+  const setBlocking = (updater: ShotSpatialBlocking | ((prev: ShotSpatialBlocking) => ShotSpatialBlocking)) => {
+    if (typeof updater === "function") history.commit(updater(history.blocking));
+    else history.commit(updater);
+  };
+  function handleChangeBlocking(next: ShotSpatialBlocking) {
+    history.commit(next);
+  }
   const [selectedActorId, setSelectedActorId] = useState<string | null>(
     blocking.actors[0]?.assetId ?? null,
   );
   const [playProgress, setPlayProgress] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [baking, setBaking] = useState(false);
+  const [baking, setBaking] = useState(false); const [calibrating, setCalibrating] = useState(false); const [otsFlip, setOtsFlip] = useState(false);
 
   const hasRealFirstFrame = useMemo(() => {
     const firstTake = resolveConfirmedFirstFrameTake(currentShot, workspace.takes);
@@ -104,10 +124,6 @@ export default function SpatialStageModal(props: Props) {
   const [bindEndFrame, setBindEndFrame] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
   const [worldModalOpen, setWorldModalOpen] = useState(false);
-  // 编辑起镜时，固定机位 / 原地姿态的收镜关键帧自动跟随（审计 P1）
-  function handleChangeBlocking(next: ShotSpatialBlocking) {
-    setBlocking((prev) => (activeEdge === "start" ? syncStaticEndKeyframes(prev, next) : next));
-  }
   const [worldLoadError, setWorldLoadError] = useState<string | null>(null);
   const canvasHandleRef = useRef<SpatialStageCanvasHandle | null>(null);
 
@@ -117,7 +133,7 @@ export default function SpatialStageModal(props: Props) {
       return;
     }
     const initial = resolveInitialSpatialBlocking({ workspace, shot: currentShot, prevShot });
-    setBlocking(initial);
+    history.reset(initial);
     setSelectedActorId(initial.actors[0]?.assetId ?? null);
     setBindReferenceVideo(routeSupport.supportsDirectRefVideo);
     setBindFirstFrameTake(false);
@@ -212,7 +228,7 @@ export default function SpatialStageModal(props: Props) {
     }));
   }
 
-  const guideDurationSec = Math.max(2, Math.min(6, currentShot.durationSec));
+  const guideDurationSec = Math.max(2, Math.min(15, currentShot.durationSec));
 
   async function handleSaveDraft() {
     if (savingDraft || baking) return;
@@ -329,28 +345,17 @@ export default function SpatialStageModal(props: Props) {
           showToast("已将摄像机镜像回 180° 安全轴线侧，角色左右连戏已恢复一致");
         }}
         onOpenSceneWorld={sceneAsset ? () => setWorldModalOpen(true) : undefined}
+        v3Actions={<SpatialV3ToolbarActions canUndo={history.canUndo} canRedo={history.canRedo} calibrating={calibrating} hasTwoActors={blocking.actors.length >= 2} onUndo={history.undo} onRedo={history.redo} onToggleCalibrate={() => setCalibrating((v) => !v)} onReverseOts={() => { const pair = computeOtsReversePair(blocking); if (!pair) return; const pose = otsFlip ? pair.otsAtoB : pair.otsBtoA; setOtsFlip((v) => !v); setBlocking((c) => ({ ...c, cameraStart: pose, cameraEnd: pose })); showToast(otsFlip ? "已切换为 A→B 过肩正打（180° 安全轴线）" : "已切换为 B→A 过肩反打（180° 安全轴线）"); }} onExportOpenPack={() => void client.exportSpatialOpenPack({ projectId: workspace.project.id, shotId: currentShot.id }).then((r) => showToast(r.message))} />}
         onClose={onClose}
       />
 
       {/* Main Stage + Right Inspector */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <div className="flex-1 min-w-0 p-3.5 flex flex-col gap-2.5 bg-[var(--bg-canvas)]">
-          <SpatialStageCanvas
-            ref={canvasHandleRef}
-            aspectRatio={workspace.project.aspectRatio}
-            blocking={blocking}
-            playProgress={playProgress}
-            viewMode={viewMode}
-            activeEdge={activeEdge}
-            selectedActorId={selectedActorId}
-            sceneImageUrl={sceneImageUrl}
-            worldAssetUrl={worldAssetUrl}
-            actorImageUrls={actorImageUrls}
-            spatialWorld={sceneAsset?.spatialWorld}
-            onSelectActor={setSelectedActorId}
-            onChangeBlocking={handleChangeBlocking}
-            onWorldError={setWorldLoadError}
-          />
+          <div className="relative flex-1 min-h-0 flex flex-col">
+            <SpatialStageCanvas ref={canvasHandleRef} aspectRatio={workspace.project.aspectRatio} blocking={blocking} playProgress={playProgress} viewMode={viewMode} activeEdge={activeEdge} selectedActorId={selectedActorId} sceneImageUrl={sceneImageUrl} worldAssetUrl={worldAssetUrl} actorImageUrls={actorImageUrls} spatialWorld={sceneAsset?.spatialWorld} onSelectActor={setSelectedActorId} onChangeBlocking={handleChangeBlocking} onWorldError={setWorldLoadError} />
+            {calibrating && <SpatialPerspectiveOverlay widthPx={workspace.project.aspectRatio === "9:16" ? 720 : 1280} heightPx={workspace.project.aspectRatio === "9:16" ? 1280 : 720} onClose={() => setCalibrating(false)} onApply={({ vFovDeg, pitchDeg }) => { setBlocking((c) => ({ ...c, cameraStart: { ...c.cameraStart, fovDeg: Math.round(vFovDeg), position: [c.cameraStart.position[0], c.cameraStart.position[1] + Math.sin((pitchDeg * Math.PI) / 180) * 1.2, c.cameraStart.position[2]] } })); setCalibrating(false); showToast(`已按 fSpy 双灭点标定应用焦距 FOV ${vFovDeg.toFixed(1)}°`); }} />}
+          </div>
 
           {worldLoadError && (
             <div

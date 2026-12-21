@@ -300,11 +300,33 @@ export function injectLockedReferences(
 
   tryAppendRef(primaryTakeMediaPath, { assetId: null, role: "first_frame", label: "首帧" });
   tryAppendRef(endFrameMediaPath, { assetId: null, role: "last_frame", label: "尾帧" });
+  const resolveVariant = (asset: Asset) => {
+    const variants = asset.variants ?? [];
+    if (variants.length === 0) return null;
+    const explicitId = shot.assetVariantMap?.[asset.id];
+    if (explicitId) {
+      const hit = variants.find((v) => v.id === explicitId && v.mediaPath);
+      if (hit) return hit;
+    }
+    const forwardFill = variants
+      .filter(
+        (v) =>
+          v.mediaPath &&
+          ((v.startSceneId && v.startSceneId === shot.sceneId && (v.startShotOrderIndex ?? 0) <= shot.orderIndex) ||
+            (!v.startSceneId && v.startShotOrderIndex !== null && v.startShotOrderIndex !== undefined && v.startShotOrderIndex <= shot.orderIndex)),
+      )
+      .sort((a, b) => (b.startShotOrderIndex ?? 0) - (a.startShotOrderIndex ?? 0))[0];
+    return forwardFill ?? null;
+  };
+
   for (const a of lockedAssets) {
-    tryAppendRef(a.mediaPath, {
+    const variant = resolveVariant(a);
+    const usePath = variant?.mediaPath ?? a.mediaPath;
+    const label = variant ? `${a.name}（${variant.label}）` : a.name;
+    tryAppendRef(usePath, {
       assetId: a.id,
       role: a.kind as "character" | "scene" | "prop",
-      label: a.name,
+      label,
     });
   }
   const appendedSpatialGuide = tryAppendRef(spatialGuideImagePath, {

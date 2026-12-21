@@ -191,6 +191,11 @@ export async function submitComfyWorkerVideo(
     imageBase64?: string | null;
     referenceVideoBase64?: string | null;
     referenceImages?: Array<{ base64: string; mime: string }>;
+    controlVideoBase64?: string | null;
+    controlMaskBase64?: string | null;
+    depthVideoBase64?: string | null;
+    openposeVideoBase64?: string | null;
+    cameraTrajectoryJson?: string | null;
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ taskId: string }> {
@@ -206,12 +211,13 @@ export async function submitComfyWorkerVideo(
         duration_sec: input.durationSec,
         aspect_ratio: input.aspectRatio,
         image_base64: input.imageBase64 ?? null,
-        ...(input.referenceVideoBase64
-          ? { reference_video_base64: input.referenceVideoBase64 }
-          : {}),
-        ...(input.referenceImages && input.referenceImages.length > 0
-          ? { reference_images: input.referenceImages }
-          : {}),
+        ...(input.referenceVideoBase64 ? { reference_video_base64: input.referenceVideoBase64 } : {}),
+        ...(input.referenceImages && input.referenceImages.length > 0 ? { reference_images: input.referenceImages } : {}),
+        ...(input.controlVideoBase64 ? { control_video_base64: input.controlVideoBase64 } : {}),
+        ...(input.controlMaskBase64 ? { control_mask_base64: input.controlMaskBase64 } : {}),
+        ...(input.depthVideoBase64 ? { depth_video_base64: input.depthVideoBase64 } : {}),
+        ...(input.openposeVideoBase64 ? { openpose_video_base64: input.openposeVideoBase64 } : {}),
+        ...(input.cameraTrajectoryJson ? { camera_trajectory_json: input.cameraTrajectoryJson } : {}),
       }),
       signal: AbortSignal.timeout(45_000),
     });

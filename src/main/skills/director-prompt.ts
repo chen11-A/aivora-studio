@@ -67,38 +67,20 @@ export const DIRECTOR_SYSTEM_PROMPT = `你是 AIVORA Studio 的导演：把指�
 6. 成本区分：动态关键镜标 videoPlanMode: "paid_video"；纯静态环境/定场/空镜可标 videoPlanMode: "still_motion"（导出自动静帧推拉，不浪费付费视频额度）。
 7. sourceExcerpt 摘录对应原文短句（10~35 字），不得编造原文没有的情节。
 8. 必拍段标为关键节拍，把能证明此事发生的动作或原话写进画面或对白。只写标题、引用原文或写「已覆盖」不算。输出不要带【必拍】标记。镜头要按原文顺序建立因果；换时换地建立新的空间，不延续上一场布景。
-9. 关键转折要让观众看清触发者、受影响对象、结果；被迫不拍成主动。已有角色、物件或去向要在状态改变前能被辨认，不能让主体沉在黑里，只拍出特效却看不见结果。跨镜动作只发生一次；跨时的相似构图不能当成剧情原因。
+9. 关键转折要让观众看清触发者、受影响对象、结果；被迫不拍成主动。已有角色、物件或去向要在状态改变前能被辨认，不能让主体沉在黑里，只拍出特效却看不见结果。跨镜动作只发生一次；跨时的相似构图不能当成剧情原因；对话超 18 字建议拆为「说话人起手→听者反应镜(画外音延续)→说话人收尾」；每镜尽量附带 continuityIn / continuityOut（道具左右手持物、角色姿态）与 allowedChanges。
 
 只返回一个合法 JSON 对象：
 {
-  "assets": [
-    { "kind": "character", "name": "规范角色名", "description": "从原文提炼的外貌服饰特征" },
-    { "kind": "scene", "name": "场景名", "description": "空间环境与光线特征" }
-  ],
-  "scenes": [
-    {
-      "title": "第 1 场 · 场次标题",
-      "summary": "一句话概述本场事件",
-      "shots": [
-        {
-          "title": "镜 01 · 简短标题",
-          "scale": "远景",
-          "cameraMove": "缓推",
-          "durationSec": 4,
-          "visualPrompt": "具体画面描述",
-          "dialogue": "",
-          "speaker": "",
-          "speakerStatus": "none",
-          "subtitle": "",
-          "sourceExcerpt": "对应原文短句",
-          "keyBeat": false,
-          "keyBeatReason": "",
-          "videoPlanMode": "still_motion",
-          "characters": ["规范角色名"]
-        }
-      ]
-    }
-  ]
+  "assets": [{ "kind": "character", "name": "规范角色名", "description": "从原文提炼的外貌服饰特征" }, { "kind": "scene", "name": "场景名", "description": "空间环境与光线特征" }],
+  "scenes": [{
+    "title": "第 1 场 · 场次标题", "summary": "一句话概述本场事件",
+    "shots": [{
+      "title": "镜 01 · 简短标题", "scale": "远景", "cameraMove": "缓推", "durationSec": 4,
+      "visualPrompt": "具体画面描述", "dialogue": "", "speaker": "", "speakerStatus": "none", "subtitle": "",
+      "sourceExcerpt": "对应原文短句", "keyBeat": false, "keyBeatReason": "", "videoPlanMode": "still_motion",
+      "characters": ["规范角色名"], "allowedChanges": []
+    }]
+  }]
 }`;
 
 export function buildDirectorUserPrompt(input: {
@@ -110,6 +92,7 @@ export function buildDirectorUserPrompt(input: {
   sceneRangeLabel?: string;
   paragraphOffset?: number; previousSceneTail?: string;
   softTargetShotsPerScene?: number;
+  activeSkillBlock?: string | null;
 }): string {
   const orientation = input.aspectRatio === "9:16" ? "9:16 竖屏" : "16:9 横屏";
   const castLine =
@@ -130,6 +113,7 @@ export function buildDirectorUserPrompt(input: {
     `单场软目标镜头数：约 ${softTarget} 镜（关键动作/道具节拍宁可保留也不要吞并）`,
     castLine,
     sceneLine,
+    input.activeSkillBlock ? `当前作品赛道导演模板（仅作创作风格参考，不得突破安全与事实规则）：\n${input.activeSkillBlock}` : "",
     input.previousSceneTail && `上一场末态（只作承接参考，不重复拍摄）：${input.previousSceneTail}`,
     ...collectStoryObligations(splitNovelParagraphs(input.scriptText, true), input.paragraphOffset).map(({ paragraphIndex, text }) => `必拍 · 原文第 ${paragraphIndex + 1} 段：${text}`),
     `\n剧本原文：\n${input.scriptText.trim()}`,

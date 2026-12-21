@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { createVerifiedRollingBackup, type BackupEntry } from "./backup-manager";
 import { V29_LATE_AND_SPATIAL_MIGRATIONS } from "./schema-v29-spatial-migration";
+import { V3_PRODUCTION_MIGRATIONS } from "./schema-v3-migration";
 import type { SqliteDriver } from "./sqlite-driver";
 
 export const V2_MIGRATIONS: ReadonlyArray<{
@@ -388,6 +389,7 @@ export const V2_MIGRATIONS: ReadonlyArray<{
       }
     },
   },
+  ...V3_PRODUCTION_MIGRATIONS,
 ];
 
 export type MigrationRunReport = {

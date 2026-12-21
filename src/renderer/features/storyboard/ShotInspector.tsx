@@ -10,8 +10,8 @@ import { useStudioStore } from "../../store/useStudioStore";
 import { ShotActionPolishBox } from "./ShotActionPolishBox";
 import { ShotAdvancedPromptBox } from "./ShotAdvancedPromptBox";
 import { ShotContinuityControls } from "./ShotContinuityControls";
-import { ShotSpeechStyle } from "./ShotSpeechStyle";
-import { ShotSpeakerWarning } from "./ShotSpeakerWarning";
+import { ShotSpeechStyle } from "./ShotSpeechStyle"; import { ShotSpeakerWarning } from "./ShotSpeakerWarning";
+import { ShotV3ActionsPanel } from "./ShotV3ActionsPanel";
 
 const SCALES: ShotScale[] = ["远景", "全景", "中景", "近景", "特写"];
 const MOVES: CameraMove[] = ["固定", "缓推", "缓拉", "横摇", "跟拍", "微摇"];
@@ -40,9 +40,8 @@ export function ShotInspector(props: {
     speechTakes = [],
     speechSrc,
   } = props;
-  const createShot = useStudioStore((s) => s.createShot);
-  const moveShot = useStudioStore((s) => s.moveShot);
-  const deleteShot = useStudioStore((s) => s.deleteShot);
+  const workspace = useStudioStore((s) => s.workspace); const createShot = useStudioStore((s) => s.createShot);
+  const moveShot = useStudioStore((s) => s.moveShot); const deleteShot = useStudioStore((s) => s.deleteShot);
   const editShot = useStudioStore((s) => s.editShot);
   const importShotTake = useStudioStore((s) => s.importShotTake);
   const selectTake = useStudioStore((s) => s.selectTake);
@@ -484,12 +483,8 @@ export function ShotInspector(props: {
           </div>
 
           <ShotContinuityControls key={currentShot.id} currentShot={currentShot} shotIndex={shotIndex} />
-
-          <ShotAdvancedPromptBox
-            currentShot={currentShot}
-            open={advancedOpen}
-            onToggle={() => setAdvancedOpen((v) => !v)}
-          />
+          {workspace && <ShotV3ActionsPanel workspace={workspace} shot={currentShot} />}
+          <ShotAdvancedPromptBox currentShot={currentShot} open={advancedOpen} onToggle={() => setAdvancedOpen((v) => !v)} />
         </div>
       )}
     </aside>

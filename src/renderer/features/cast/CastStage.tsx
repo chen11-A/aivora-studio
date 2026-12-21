@@ -11,6 +11,7 @@ import { CastTurnaroundBar } from "./CastTurnaroundBar";
 import { SceneLightingNotesBox } from "./SceneLightingNotesBox";
 import { SharedLibraryModal } from "./SharedLibraryModal";
 import { CharacterVoicePreview } from "./voice-preview";
+import { CastV3ProfilePanel } from "./CastV3ProfilePanel";
 
 const SCENE_DESCRIPTION_EXAMPLE = "例如：入口在南侧，木栈桥从门口向外延伸，铜铃挂在北墙。可以从入口向北拍，也可从铜铃旁反拍。";
 
@@ -428,6 +429,7 @@ export function CastStage() {
                   </select>
                   <CharacterVoicePreview workspace={workspace} actor={selected} />
                 </div>
+                <CastV3ProfilePanel asset={selected} onSave={(patch) => void editAsset({ assetId: selected.id, ...patch })} />
               </div>
             )}
           </div>

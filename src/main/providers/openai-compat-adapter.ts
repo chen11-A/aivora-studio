@@ -72,6 +72,25 @@ export async function testProviderConnectivity(
       );
     }
 
+    if (
+      input.protocol === "cosyvoice-worker" ||
+      input.protocol === "lipsync-worker" ||
+      input.protocol === "sts-seedvc-worker"
+    ) {
+      const headers: Record<string, string> = {};
+      if (input.apiKey.trim()) headers.Authorization = `Bearer ${input.apiKey.trim()}`;
+      const res = await fetcher(`${cleanBase(input.baseUrl)}/health`, {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(10_000),
+      });
+      const latencyMs = Date.now() - started;
+      if (!res.ok) {
+        return { ok: false, providerId: input.providerId, latencyMs, message: diagnoseHttpError(res.status, await res.text().catch(() => "")) };
+      }
+      return { ok: true, providerId: input.providerId, latencyMs, message: `本地算力节点连通正常（${latencyMs}ms）` };
+    }
+
     if (!input.apiKey.trim()) {
       return {
         ok: false,
@@ -79,6 +98,34 @@ export async function testProviderConnectivity(
         latencyMs: 0,
         message: "尚未保存 API Key，请先填写密钥后再测试。",
       };
+    }
+
+    if (input.protocol === "elevenlabs-tts" || input.protocol === "sts-elevenlabs") {
+      const res = await fetcher(`${cleanBase(input.baseUrl)}/v1/voices`, {
+        method: "GET",
+        headers: { "xi-api-key": input.apiKey.trim() },
+        signal: AbortSignal.timeout(15_000),
+      });
+      const latencyMs = Date.now() - started;
+      return res.ok
+        ? { ok: true, providerId: input.providerId, latencyMs, message: `ElevenLabs 连通正常（${latencyMs}ms）` }
+        : { ok: false, providerId: input.providerId, latencyMs, message: diagnoseHttpError(res.status, await res.text().catch(() => "")) };
+    }
+
+    if (input.protocol === "fish-tts") {
+      const res = await fetcher(`${cleanBase(input.baseUrl)}/model`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${input.apiKey.trim()}` },
+        signal: AbortSignal.timeout(15_000),
+      });
+      const latencyMs = Date.now() - started;
+      return res.ok
+        ? { ok: true, providerId: input.providerId, latencyMs, message: `Fish Audio 连通正常（${latencyMs}ms）` }
+        : { ok: false, providerId: input.providerId, latencyMs, message: diagnoseHttpError(res.status, await res.text().catch(() => "")) };
+    }
+
+    if (input.protocol === "lipsync-cloud") {
+      return { ok: true, providerId: input.providerId, latencyMs: 0, message: "云端唇形密钥已就绪（按需发起付费对口型任务时校验配额）" };
     }
 
     if (input.protocol === "kling-video") {

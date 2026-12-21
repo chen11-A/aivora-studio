@@ -403,6 +403,41 @@ export function SpatialStageInspector(props: Props) {
 
                   <div className="flex items-center gap-2">
                     <span className="text-[10px] text-[var(--text-muted)] w-14 shrink-0">
+                      {activeEdge === "start" ? "起镜纵深Z" : "收镜纵深Z"}
+                    </span>
+                    <input
+                      type="range"
+                      data-testid="spatial-actor-z-slider"
+                      aria-label="角色纵深Z"
+                      min={-5.5}
+                      max={5.5}
+                      step={0.1}
+                      value={
+                        activeEdge === "start"
+                          ? activeActor.startPos[2]
+                          : activeActor.endPos[2]
+                      }
+                      onChange={(e) => {
+                        const nextZ = Number(e.target.value);
+                        patchActor(
+                          activeActor.assetId,
+                          activeEdge === "start"
+                            ? { startPos: [activeActor.startPos[0], activeActor.startPos[1], nextZ] }
+                            : { endPos: [activeActor.endPos[0], activeActor.endPos[1], nextZ] },
+                        );
+                      }}
+                      className="flex-1 accent-[var(--accent-primary)]"
+                    />
+                    <span className="tabular-nums text-[10px] w-9 text-right">
+                      {(activeEdge === "start"
+                        ? activeActor.startPos[2]
+                        : activeActor.endPos[2]
+                      ).toFixed(1)}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] text-[var(--text-muted)] w-14 shrink-0">
                       面朝方向
                     </span>
                     <input

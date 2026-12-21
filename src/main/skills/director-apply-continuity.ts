@@ -8,6 +8,7 @@ import {
 } from "../../shared/types/performance-sheet";
 import { readWorkspaceFromDb } from "../storage/project-reader";
 import type { SqliteDriver } from "../storage/sqlite-driver";
+import { evaluateShotContinuityChain, loadSceneContinuityState, saveSceneContinuityState } from "./continuity-supervisor";
 
 /**
  * Persists optional scene-level `locationZoneId`, `locationZoneLabel`, and `sceneReferenceAssetIds`
@@ -115,5 +116,81 @@ export function persistProposedShotContinuityInDb(
       now,
       shotId,
     );
+  }
+}
+
+/**
+ * Populates the previously-dormant `scene_continuity_states` table deterministically
+ * from accepted shots so `live-preprod-gate.ts` enforces real anatomical-side & prop continuity.
+ */
+export function syncSceneContinuityStatesFromAppliedEpisode(
+  db: SqliteDriver,
+  projectId: string,
+  episodeId: string,
+  dirPath: string,
+): void {
+  const ws = readWorkspaceFromDb(db, projectId, dirPath);
+  const epScenes = ws.scenes.filter((s) => s.episodeId === episodeId);
+  if (epScenes.length === 0) return;
+  const sceneById = new Map(epScenes.map((s) => [s.id, s]));
+  const epShots = ws.shots
+    .filter((s) => s.episodeId === episodeId)
+    .sort((a, b) => a.orderIndex - b.orderIndex);
+  if (epShots.length === 0) return;
+
+  const chainInput = epShots.map((sh) => {
+    const sc = sceneById.get(sh.sceneId);
+    const chars = sh.characterAssetIds
+      .map((id) => ws.assets.find((a) => a.id === id)?.name)
+      .filter((n): n is string => Boolean(n));
+    return {
+      shotId: sh.id,
+      sceneId: sh.sceneId,
+      sceneOrderIndex: sc?.orderIndex ?? 0,
+      shotOrderIndex: sh.orderIndex,
+      text: `${sh.visualPrompt} ${sh.dialogue}`.trim(),
+      locationName: sc?.title ?? "",
+      visibleCharacters: chars,
+      cameraMove: sh.cameraMove,
+    };
+  });
+  const decisions = evaluateShotContinuityChain(chainInput);
+  for (const sc of epScenes) {
+    const scDecisions = decisions.filter((d) => d.sceneId === sc.id);
+    if (scDecisions.length === 0) continue;
+    const scShots = epShots.filter((sh) => sh.sceneId === sc.id);
+    const propsState: Record<string, string> = {};
+    for (const sh of scShots) {
+      const holders = sh.performanceSheet?.continuityOut?.propHolders ?? sh.performanceSheet?.continuityIn?.propHolders ?? [];
+      for (const p of holders) {
+        if (p.propName && p.holder && p.holder !== "unknown") {
+          propsState[p.propName] = p.hand && p.hand !== "unknown" ? `${p.holder}(${p.hand})` : p.holder;
+        }
+      }
+    }
+    // Only write when the director actually supplied prop continuity; an empty state row would silently
+    // switch the whole episode into the strict v2 pre-production gate. Never clobber user-edited state.
+    if (Object.keys(propsState).length === 0) continue;
+    const existing = loadSceneContinuityState(db, sc.id);
+    if (existing) {
+      saveSceneContinuityState(db, { ...existing, propsState: { ...existing.propsState, ...propsState }, version: (existing.version ?? 1) + 1 });
+      continue;
+    }
+    const first = scDecisions[0]!;
+    const locAsset = sc.locationAssetId ? ws.assets.find((a) => a.id === sc.locationAssetId) : null;
+    saveSceneContinuityState(db, {
+      sceneId: sc.id,
+      episodeId,
+      locationAssetId: sc.locationAssetId ?? null,
+      transitionType: first.transitionType,
+      lightingState: locAsset?.lightingNotes ?? "",
+      weatherState: "",
+      timeOfDay: "",
+      screenLayout: [],
+      bodyPositions: [],
+      propsState,
+      wardrobeState: {},
+      version: 1,
+    });
   }
 }

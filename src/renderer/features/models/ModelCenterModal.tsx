@@ -43,6 +43,8 @@ const CAPABILITIES: Array<{ key: CapabilityKey; label: string }> = [
   { key: "video", label: "生成视频" },
   { key: "tts", label: "人物配音" },
   { key: "spatial3d", label: "3D 场景空间" },
+  { key: "lipsync", label: "口型同步 Lip-Sync" },
+  { key: "sts", label: "音色重铸 STS" },
 ];
 
 export function ModelCenterModal() {
@@ -120,6 +122,8 @@ export function ModelCenterModal() {
       video: pick("video"),
       tts: pick("tts"),
       spatial3d: snapshot.routing.spatial3d ?? null,
+      lipsync: snapshot.routing.lipsync ?? null,
+      sts: snapshot.routing.sts ?? null,
     });
   }
 

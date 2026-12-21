@@ -25,6 +25,7 @@ import {
 } from "../media/delivery-journal";
 import { computeScriptSha256 } from "../skills/proposal-snapshot";
 import type { SqliteDriver } from "./sqlite-driver";
+import { parseAssetV3Fields, parseShotV3Fields } from "./v3-row-parsers";
 
 export function rowToShot(r: Record<string, unknown>): Shot {
   let sourceSpan: Shot["sourceSpan"] = null;
@@ -207,6 +208,7 @@ export function rowToShot(r: Record<string, unknown>): Shot {
     selectedVideoTakeId: r.selected_video_take_id ? String(r.selected_video_take_id) : null,
     selectedSpeechTakeId: r.selected_speech_take_id ? String(r.selected_speech_take_id) : null,
     updatedAt: String(r.updated_at),
+    ...parseShotV3Fields(r),
   };
 }
 
@@ -382,6 +384,7 @@ export function readWorkspaceFromDb(
         lockedRef: Number(r.locked_ref) === 1,
         voiceId: r.voice_id ? String(r.voice_id) : null,
         updatedAt: String(r.updated_at),
+        ...parseAssetV3Fields(r),
       };
     });
 

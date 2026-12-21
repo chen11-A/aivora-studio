@@ -413,7 +413,8 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       set({ exporting: true, lastExportResult: null, exportProgress: { percent: 2, stage: "准备导出", detail: "请选择 MP4 成片保存路径…" } });
       const unsub = client.onExportProgress((ev) => set({ exportProgress: ev }));
       try {
-        const res = await client.exportEpisodeVideo({ projectId: ws.project.id, episodeId: epId, runQc: options?.runQc, exportMode: options?.exportMode, encoderPreference: options?.encoderPreference });
+        const v3Flags = (await import("./useExportV3Store")).useExportV3Store.getState();
+        const res = await client.exportEpisodeVideo({ projectId: ws.project.id, episodeId: epId, runQc: options?.runQc, exportMode: options?.exportMode, encoderPreference: options?.encoderPreference, aigcLabeling: v3Flags.aigcLabeling, autoRoomTone: v3Flags.autoRoomTone });
         const refreshed = await client.openProject(ws.project.id).catch(() => null);
         set({ lastExportResult: res, exporting: false, ...(refreshed ? { workspace: refreshed } : {}) });
         if (!res.canceled) flashToast(res.message);

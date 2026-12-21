@@ -13,10 +13,12 @@ export const CAPABILITY_LABELS: Record<CapabilityKey, string> = {
   video: "生成视频",
   tts: "人物配音",
   spatial3d: "3D 场景空间",
+  lipsync: "口型同步",
+  sts: "音色重铸 STS",
 };
 
 export function matchesGeminiCapability(cap: CapabilityKey, modelId: string): boolean {
-  if (cap === "spatial3d") return false;
+  if (cap === "spatial3d" || cap === "lipsync" || cap === "sts") return false;
   const lower = modelId.toLowerCase();
   if (/lyria|music|transcribe|embed/.test(lower)) return false;
   const isImage = /image|banana|imagen/.test(lower);
@@ -33,7 +35,7 @@ export function supportsOAuthModel(
   providerId: string,
   modelId: string,
 ): boolean {
-  if (cap === "spatial3d") return false;
+  if (cap === "spatial3d" || cap === "lipsync" || cap === "sts") return false;
   const lower = modelId.toLowerCase();
   const isVideo = /video|sora/.test(lower);
   const isImage = /image|dall|flux/.test(lower);
@@ -51,7 +53,23 @@ export function supportsProviderModel(
   if (cap === "spatial3d") {
     return proto === "fal-3d" || proto === "tripo-3d" || proto === "hunyuan-3d";
   }
-  if (proto === "fal-3d" || proto === "tripo-3d" || proto === "hunyuan-3d") return false;
+  if (cap === "lipsync") {
+    return proto === "lipsync-cloud" || proto === "lipsync-worker";
+  }
+  if (cap === "sts") {
+    return proto === "sts-elevenlabs" || proto === "sts-seedvc-worker";
+  }
+  if (
+    proto === "fal-3d" ||
+    proto === "tripo-3d" ||
+    proto === "hunyuan-3d" ||
+    proto === "lipsync-cloud" ||
+    proto === "lipsync-worker" ||
+    proto === "sts-elevenlabs" ||
+    proto === "sts-seedvc-worker"
+  ) {
+    return false;
+  }
   if (proto === "gemini-official") return matchesGeminiCapability(cap, modelId);
   if (cap === "script") return proto === "openai-chat";
   if (proto === "comfy-worker") {
@@ -63,7 +81,12 @@ export function supportsProviderModel(
   }
   if (cap === "image") return proto === "openai-image";
   if (cap === "video") return proto === "kling-video" || proto === "seedance-video";
-  return proto === "openai-tts";
+  return (
+    proto === "openai-tts" ||
+    proto === "fish-tts" ||
+    proto === "elevenlabs-tts" ||
+    proto === "cosyvoice-worker"
+  );
 }
 
 /**
@@ -122,7 +145,7 @@ export function computeAutoFillRouting(
 ): { next: ModelRouting; filledCaps: CapabilityKey[] } {
   const next: ModelRouting = { ...current };
   const filledCaps: CapabilityKey[] = [];
-  const caps: CapabilityKey[] = ["script", "image", "video", "tts", "spatial3d"];
+  const caps: CapabilityKey[] = ["script", "image", "video", "tts", "spatial3d", "lipsync", "sts"];
 
   for (const cap of caps) {
     if (next[cap]) continue;

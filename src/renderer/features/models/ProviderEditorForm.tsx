@@ -10,6 +10,7 @@ import {
 import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { getProtocolDefaultName } from "../../lib/human-labels";
+import { V3_DIALOGUE_PROVIDER_PROTOCOLS } from "./provider-v3-presets";
 
 export const PROVIDER_PROTOCOLS: Array<{
   id: CustomProviderProtocol;
@@ -111,6 +112,7 @@ export const PROVIDER_PROTOCOLS: Array<{
     hint: "国内站 ai3d.tencentcloudapi.com；国际站改为 hunyuan.intl.tencentcloudapi.com。需同时填写 SecretKey，按 TC3-HMAC-SHA256 签名调用。",
     presetEndpoint: false,
   },
+  ...V3_DIALOGUE_PROVIDER_PROTOCOLS,
 ];
 
 export function ProviderEditorForm(props: {

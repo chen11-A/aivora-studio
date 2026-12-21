@@ -48,6 +48,14 @@ function buildFrustum(pose: SpatialCameraPose, aspect: number, color: number): T
   g.add(body);
   const forward = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
   g.add(new THREE.ArrowHelper(forward, origin, 1.1, color, 0.3, 0.2));
+  // 目标注视点手柄（俯视图可直接拖拽）
+  const targetDot = new THREE.Mesh(
+    new THREE.RingGeometry(0.14, 0.24, 18),
+    new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }),
+  );
+  targetDot.rotation.x = -Math.PI / 2;
+  targetDot.position.set(tx, GIZMO_Y + 0.01, tz);
+  g.add(targetDot);
   return g;
 }
 

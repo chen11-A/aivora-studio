@@ -12,6 +12,7 @@ import {
 import { writeCinematicFrameSvg } from "./demo-seed";
 import type { SqliteDriver } from "./sqlite-driver";
 import { markDependentDownstreamSeamsNeedsReview } from "./upstream-seam-invalidation";
+import { persistShotV3FieldsInDb } from "./v3-row-parsers";
 
 function takeColumn(kind: TakeKind): string {
   if (kind === "image") return "selected_image_take_id";
@@ -412,6 +413,7 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
       input.selectedSpeechTakeId !== undefined ? input.selectedSpeechTakeId : (row.selected_speech_take_id as string | null),
       now, input.shotId,
     );
+    persistShotV3FieldsInDb(db, input.shotId, { dialogueTurns: input.dialogueTurns, assetVariantMap: input.assetVariantMap, modelOverride: input.modelOverride });
     const videoTakeChanged = input.selectedVideoTakeId !== undefined && input.selectedVideoTakeId !== (row.selected_video_take_id as string | null);
     const trimChanged = Math.abs(nextTrimIn - Number(row.trim_in_sec ?? 0)) > 0.05 || Math.abs(effectiveTrimOut - Number(row.trim_out_sec ?? 0)) > 0.05;
     if (videoTakeChanged || trimChanged) {

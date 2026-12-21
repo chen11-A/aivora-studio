@@ -1,4 +1,13 @@
-export type PaidActionKind = "image" | "video" | "speech" | "music" | "text" | "visual_qc";
+export type PaidActionKind =
+  | "image"
+  | "video"
+  | "speech"
+  | "music"
+  | "text"
+  | "visual_qc"
+  | "spatial3d"
+  | "lipsync"
+  | "sts";
 
 export type BudgetQuote = {
   kind: PaidActionKind;
@@ -164,6 +173,36 @@ export function quotePaidAction(input: {
       quotedCents: cents,
       pricingBasis: "estimated_unit",
       summary: `预估文本上限费用约 $${(cents / 100).toFixed(2)}（${modelTag}输出上限 ${maxOut} tokens，返回后按实测用量校对）`,
+    };
+  }
+  if (input.kind === "spatial3d") {
+    const isDepth = /depth/i.test(input.modelId ?? "");
+    const cents = isDepth ? 3 : 25;
+    return {
+      kind: "spatial3d",
+      quotedCents: cents,
+      pricingBasis: "estimated_unit",
+      summary: isDepth ? "预估真深度图费用约 $0.03（以供应商账单为准）" : "预估云端 3D 网格费用约 $0.25（以供应商账单为准）",
+    };
+  }
+  if (input.kind === "lipsync") {
+    const dur = Math.max(2, Math.min(30, Math.round(input.durationSec ?? 5)));
+    const cents = Math.max(5, dur * 4);
+    return {
+      kind: "lipsync",
+      quotedCents: cents,
+      pricingBasis: "estimated_unit",
+      summary: `预估口型同步费用约 $${(cents / 100).toFixed(2)}（${dur}s，以供应商账单为准）`,
+    };
+  }
+  if (input.kind === "sts") {
+    const dur = Math.max(2, Math.min(60, Math.round(input.durationSec ?? 5)));
+    const cents = Math.max(2, dur * 1);
+    return {
+      kind: "sts",
+      quotedCents: cents,
+      pricingBasis: "estimated_unit",
+      summary: `预估音色重铸 STS 费用约 $${(cents / 100).toFixed(2)}（${dur}s，以供应商账单为准）`,
     };
   }
   return { kind: "visual_qc", quotedCents: 3, pricingBasis: "estimated_unit", summary: "预估可选视觉抽检费用约 $0.03" };

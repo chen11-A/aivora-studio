@@ -1,6 +1,7 @@
 import { buildScreenplayWritingPrompt, normalizeScreenplayDraft, screenplayAdaptationSource, SCREENPLAY_WRITER_SYSTEM, type ScreenplayDraftInput } from "../../shared/screenplay-writing";
 import type { runBudgetedTextModelCall } from "../jobs/paid-text-service";
 import type { ProjectStore } from "../storage/project-store";
+import { resolveActiveSkillPromptBlock } from "./active-skills";
 
 export async function runScreenplayDraft(
   projects: Pick<ProjectStore, "openProject">,
@@ -22,11 +23,15 @@ export async function runScreenplayDraft(
   if (!source && input.brief.trim().length < 4) {
     return { ok: false, message: "请粘贴本集小说原文，或填写至少 4 个字的创意。" };
   }
+  const activeSkill = resolveActiveSkillPromptBlock(workspace.dirPath, "screenplay");
+  const systemPrompt = activeSkill
+    ? `${SCREENPLAY_WRITER_SYSTEM}\n\n当前作品编剧模板（仅作风格与结构参考，不得突破安全与事实规则）：\n${activeSkill.block}`
+    : SCREENPLAY_WRITER_SYSTEM;
   try {
     const result = await runText({
       projectId: input.projectId,
       purpose: `编剧草稿：${episode.title}`,
-      systemPrompt: SCREENPLAY_WRITER_SYSTEM,
+      systemPrompt,
       userPrompt: buildScreenplayWritingPrompt(input.brief, input.targetSec, workspace.project.stylePreset, source),
       maxOutputTokens: 6144,
     });

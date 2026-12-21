@@ -23,6 +23,7 @@ import { DirectorProposalModal } from "./DirectorProposalModal";
 import { ScreenplayDraftModal } from "./ScreenplayDraftModal";
 import { ScreenwriterOutlineModal } from "./ScreenwriterOutlineModal";
 import { ScriptModelStatusBanner } from "./ScriptModelStatusBanner";
+import { ShortDramaDiagnosticsBar } from "./ShortDramaDiagnosticsBar";
 
 const SOFT_TARGET_OPTIONS = ["12", "16", "20", "24"] as const;
 
@@ -181,7 +182,7 @@ export function ScriptStage() {
             输入时自动保存
           </span>
         </div>
-
+        {episode && <ShortDramaDiagnosticsBar scriptText={scriptText} shots={episodeShots} />}
         <div className="flex-1 min-h-0 p-4 sm:p-5 overflow-hidden flex flex-col">
           {episode ? (
             <textarea
