@@ -31,6 +31,9 @@ export const CustomProviderProtocolSchema = z.enum([
   "kling-video",
   "seedance-video",
   "comfy-worker",
+  "fal-3d",
+  "tripo-3d",
+  "hunyuan-3d",
 ]);
 export type CustomProviderProtocol = z.infer<typeof CustomProviderProtocolSchema>;
 
@@ -74,7 +77,7 @@ export const SaveProviderConfigInputSchema = z.object({
 });
 export type SaveProviderConfigInput = z.infer<typeof SaveProviderConfigInputSchema>;
 
-export const CapabilityKeySchema = z.enum(["script", "image", "video", "tts"]);
+export const CapabilityKeySchema = z.enum(["script", "image", "video", "tts", "spatial3d"]);
 export type CapabilityKey = z.infer<typeof CapabilityKeySchema>;
 
 export const RouteBindingSchema = z.object({
@@ -89,6 +92,8 @@ export const ModelRoutingSchema = z.object({
   image: RouteBindingSchema.nullable().default(null),
   video: RouteBindingSchema.nullable().default(null),
   tts: RouteBindingSchema.nullable().default(null),
+  // 可选：旧版本持久化的路由 / 测试夹具没有该键，视同未配置。
+  spatial3d: RouteBindingSchema.nullable().optional(),
 });
 export type ModelRouting = z.infer<typeof ModelRoutingSchema>;
 

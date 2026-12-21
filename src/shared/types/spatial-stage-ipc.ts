@@ -40,6 +40,25 @@ export type ImportSceneSpatialWorldResult = {
   message: string;
 };
 
+export type GenerateSceneSpatialWorldInput = {
+  projectId: string;
+  assetId: string;
+  /** depth = 真深度图（浮雕）；mesh = 单图转 3D 主体 .glb */
+  mode: "depth" | "mesh";
+};
+
+export type GenerateSceneSpatialWorldResult = {
+  ok: boolean;
+  worldAssetPath?: string;
+  backdropMode?: SpatialBackdropMode;
+  remoteTaskId?: string;
+  providerLabel?: string;
+  /** 计费提交状态未知：绝不自动重试 */
+  ambiguous?: boolean;
+  workspace?: ProjectWorkspace;
+  message: string;
+};
+
 /**
  * Pure zero-dependency IPC channel constants for 3D Spatial Stage.
  * Safe to import inside Electron's sandboxed preload script (NO runtime `zod` or Node imports).
@@ -47,6 +66,7 @@ export type ImportSceneSpatialWorldResult = {
 export const SPATIAL_STAGE_IPC_CHANNELS = {
   SPATIAL_STAGE_BAKE_SHOT: "aivora:spatial-stage:bake-shot",
   SPATIAL_STAGE_IMPORT_WORLD: "aivora:spatial-stage:import-world",
+  SPATIAL_STAGE_GENERATE_WORLD: "aivora:spatial-stage:generate-world",
 } as const;
 
 export type SpatialStageDesktopApi = {
@@ -56,4 +76,7 @@ export type SpatialStageDesktopApi = {
   importSceneSpatialWorld: (
     input: ImportSceneSpatialWorldInput,
   ) => Promise<ImportSceneSpatialWorldResult>;
+  generateSceneSpatialWorld: (
+    input: GenerateSceneSpatialWorldInput,
+  ) => Promise<GenerateSceneSpatialWorldResult>;
 };

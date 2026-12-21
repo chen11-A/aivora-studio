@@ -69,6 +69,13 @@ const RETIRED_MODELS: RetiredModelEntry[] = [
     sourceUrl: "https://ai.google.dev/gemini-api/docs/deprecations",
     verifiedDate: "2026-11-25",
   },
+  {
+    pattern: /^(?:worldlabs[-/])?marble(?:-1(?:\.0)?|-splat|-api)?$/i,
+    label: "World Labs Marble 旧版 API",
+    replacementHint: "fal-ai/trellis-2、fal-ai/image-preprocessors/depth-anything/v2 或 Tripo / 混元 3D",
+    sourceUrl: "https://marble.worldlabs.ai/",
+    verifiedDate: "2026-12-17",
+  },
 ];
 
 const ROUTING_NOTICES: RoutingNoticeEntry[] = [

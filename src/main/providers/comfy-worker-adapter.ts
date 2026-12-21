@@ -189,6 +189,8 @@ export async function submitComfyWorkerVideo(
     durationSec: number;
     aspectRatio: AspectRatio;
     imageBase64?: string | null;
+    referenceVideoBase64?: string | null;
+    referenceImages?: Array<{ base64: string; mime: string }>;
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ taskId: string }> {
@@ -204,6 +206,12 @@ export async function submitComfyWorkerVideo(
         duration_sec: input.durationSec,
         aspect_ratio: input.aspectRatio,
         image_base64: input.imageBase64 ?? null,
+        ...(input.referenceVideoBase64
+          ? { reference_video_base64: input.referenceVideoBase64 }
+          : {}),
+        ...(input.referenceImages && input.referenceImages.length > 0
+          ? { reference_images: input.referenceImages }
+          : {}),
       }),
       signal: AbortSignal.timeout(45_000),
     });

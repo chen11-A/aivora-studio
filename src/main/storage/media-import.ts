@@ -205,6 +205,8 @@ export function importShotTakeInDb(
     sourceFilePath: string;
     durationSec?: number | null;
     preserveExistingSelection?: boolean;
+    /** 覆盖默认的来源标签（如「[3D预演垫图]」），便于在版本列表中区分 */
+    providerInfoLabel?: string;
   },
 ): void {
   const shot = db.get<{ visual_prompt: string; dialogue: string; subtitle: string; speaker: string }>(
@@ -261,7 +263,7 @@ export function importShotTakeInDb(
         copied.mediaPath,
         copied.mediaSha256,
         input.kind === "speech" ? speechSnapshot : shot.visual_prompt,
-        input.kind === "speech" ? `候选音频 · ${copied.baseName}` : `外采回流 · ${copied.baseName}`,
+        input.kind === "speech" ? `候选音频 · ${copied.baseName}` : (input.providerInfoLabel ?? `外采回流 · ${copied.baseName}`),
         dur,
         now,
       );
@@ -302,7 +304,7 @@ export function importShotTakeInDb(
         copied.mediaPath,
         copied.mediaSha256,
         shot.visual_prompt,
-        `本地导入 · ${copied.baseName}`,
+        (input.providerInfoLabel ?? `本地导入 · ${copied.baseName}`),
         dur,
         now,
       );

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Box, CheckCircle2, Compass, Pause, Play, RotateCcw, Sparkles, X } from "lucide-react";
-import { isSvgPlaceholderPath, resolveConfirmedFirstFrameTake } from "@shared/media-selection";
+import { Box, Globe2, Pause, Play, RotateCcw, Save, Sparkles, X } from "lucide-react";
+import { isSvgPlaceholderPath } from "@shared/media-selection";
+import { syncStaticEndKeyframes } from "@shared/spatial-lens";
 import {
   autoInferShotBlocking,
   compileSpatialBlockingPromptLine,
@@ -18,6 +19,7 @@ import {
 import { ModalShell } from "../../components/ui/OverlayShell";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
+import { inspectActiveVideoRefSupport } from "../../lib/provider-auto-route";
 import { useStudioStore } from "../../store/useStudioStore";
 import {
   SpatialStageCanvas,
@@ -26,6 +28,9 @@ import {
   type SpatialStageViewMode,
 } from "./SpatialStageCanvas";
 import { SpatialStageInspector } from "./SpatialStageInspector";
+import { SpatialBakeBindingPanel } from "./SpatialBakeBindingPanel";
+import SceneSpatialWorldModal from "./SceneSpatialWorldModal";
+import { SpatialAxisBanner } from "./SpatialAxisBanner";
 
 type Props = {
   open: boolean;
@@ -38,6 +43,8 @@ type Props = {
 export default function SpatialStageModal(props: Props) {
   const { open, onClose, workspace, currentShot, prevShot } = props;
   const showToast = useStudioStore((s) => s.showToast);
+  const modelCenter = useStudioStore((s) => s.modelCenter);
+  const routeSupport = useMemo(() => inspectActiveVideoRefSupport(modelCenter), [modelCenter]);
   const client = getDesktopClient();
 
   const scene = workspace.scenes.find((s) => s.id === currentShot.sceneId) ?? null;
@@ -68,15 +75,18 @@ export default function SpatialStageModal(props: Props) {
   const [playProgress, setPlayProgress] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [baking, setBaking] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [worldModalOpen, setWorldModalOpen] = useState(false);
 
-  const hasRealFirstFrame = useMemo(() => {
-    const firstTake = resolveConfirmedFirstFrameTake(currentShot, workspace.takes);
-    return Boolean(firstTake && !isSvgPlaceholderPath(firstTake.mediaPath));
-  }, [currentShot, workspace.takes]);
-
-  const [bindReferenceVideo, setBindReferenceVideo] = useState(true);
-  const [bindFirstFrameTake, setBindFirstFrameTake] = useState(!hasRealFirstFrame);
+  // 审计 P0-1 / P0-2：参考视频默认值跟随当前直连视频模型能力；首帧垫图默认关闭。
+  const [bindReferenceVideo, setBindReferenceVideo] = useState(routeSupport.supportsDirectRefVideo);
+  const [bindFirstFrameTake, setBindFirstFrameTake] = useState(false);
   const [bindEndFrame, setBindEndFrame] = useState(false);
+
+  // 编辑起镜时，固定机位 / 原地姿态的收镜关键帧自动跟随（审计 P1）
+  function handleChangeBlocking(next: ShotSpatialBlocking) {
+    setBlocking((prev) => (activeEdge === "start" ? syncStaticEndKeyframes(prev, next) : next));
+  }
 
   const canvasHandleRef = useRef<SpatialStageCanvasHandle | null>(null);
 
@@ -92,7 +102,10 @@ export default function SpatialStageModal(props: Props) {
     setSelectedActorId(initial.actors[0]?.assetId ?? null);
     setPlayProgress(0);
     setActiveEdge("start");
-  }, [open, currentShot.id]);
+    setBindReferenceVideo(routeSupport.supportsDirectRefVideo);
+    setBindFirstFrameTake(false);
+    setBindEndFrame(false);
+  }, [open, currentShot.id, routeSupport.supportsDirectRefVideo]);
 
   // Playback animation loop
   useEffect(() => {
@@ -175,12 +188,34 @@ export default function SpatialStageModal(props: Props) {
     }));
   }
 
+  async function handleSaveDraft() {
+    if (savingDraft || baking) return;
+    setSavingDraft(true);
+    try {
+      const updated = await client.updateShot({
+        projectId: workspace.project.id,
+        shotId: currentShot.id,
+        spatialBlocking: { ...blocking, updatedAt: new Date().toISOString() },
+      });
+      useStudioStore.setState((state) => ({
+        workspace: state.workspace
+          ? { ...state.workspace, shots: state.workspace.shots.map((x) => (x.id === updated.id ? updated : x)) }
+          : null,
+      }));
+      showToast("已保存 3D 走位草稿（未烘焙，不改变本镜生成设置）");
+    } catch (err) {
+      showToast(`保存草稿失败：${err instanceof Error ? err.message : String(err)}`, 4200);
+    } finally {
+      setSavingDraft(false);
+    }
+  }
+
   async function handleBakeAndApply() {
     if (!canvasHandleRef.current || baking) return;
     setPlaying(false);
     setBaking(true);
     try {
-      const fps = 16;
+      const fps = 24;
       const clipSec = Math.max(2, Math.min(6, currentShot.durationSec));
       const captured = canvasHandleRef.current.captureSequence({
         fps,
@@ -194,9 +229,10 @@ export default function SpatialStageModal(props: Props) {
         framesDataUrls: captured.framesDataUrls,
         firstFrameDataUrl: captured.firstFrameDataUrl,
         lastFrameDataUrl: captured.lastFrameDataUrl,
-        bindReferenceVideo,
-        bindFirstFrameTake,
-        bindEndFrame,
+        bindReferenceVideo: bindReferenceVideo && routeSupport.supportsDirectRefVideo,
+        bindFirstFrameTake: bindFirstFrameTake && blocking.renderPass === "backdrop_composite",
+        bindEndFrame:
+          bindEndFrame && routeSupport.supportsFirstLast && blocking.renderPass === "backdrop_composite",
       });
       if (res.ok && res.workspace) {
         useStudioStore.setState({ workspace: res.workspace });
@@ -275,6 +311,18 @@ export default function SpatialStageModal(props: Props) {
             <RotateCcw className="w-3.5 h-3.5" />
             <span>AI 自动摆位</span>
           </button>
+          {sceneAsset && (
+            <button
+              type="button"
+              data-testid="spatial-open-scene-world-btn"
+              onClick={() => setWorldModalOpen(true)}
+              title="导入或云端生成本场景的真深度 / 3D 空间"
+              className="aivora-pressable h-7 px-2.5 rounded-lg bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Globe2 className="w-3.5 h-3.5" />
+              <span>本场 3D 空间</span>
+            </button>
+          )}
           <button
             type="button"
             aria-label="关闭 3D 沙盘"
@@ -287,39 +335,15 @@ export default function SpatialStageModal(props: Props) {
         </div>
       </header>
 
-      {/* 180-Degree Axis Continuity Guard Banner */}
-      {axisReport.violated ? (
-        <div
-          role="alert"
-          data-testid="spatial-axis-violation-banner"
-          className="px-4 py-2 bg-[var(--accent-amber-soft)] border-b border-[var(--accent-amber-border)] flex items-center justify-between gap-3 text-[11px] text-[var(--accent-amber-text)] shrink-0"
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>{axisReport.message}</span>
-          </span>
-          <button
-            type="button"
-            data-testid="spatial-fix-axis-btn"
-            onClick={() => {
-              setBlocking((curr) => mirrorCameraBackToSafeAxis(curr, prevEffectiveBlocking));
-              showToast("已将摄像机镜像回 180° 安全轴线侧，角色左右连戏已恢复一致");
-            }}
-            className="aivora-pressable h-6 px-2.5 rounded-md bg-[var(--accent-primary)] text-white font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
-          >
-            <Compass className="w-3 h-3" />
-            <span>一键镜像回正守轴机位</span>
-          </button>
-        </div>
-      ) : prevEffectiveBlocking && blocking.actors.length >= 2 ? (
-        <div
-          data-testid="spatial-axis-safe-banner"
-          className="px-4 py-1.5 bg-[var(--accent-success-soft)] border-b border-[var(--accent-success-border)] flex items-center gap-1.5 text-[11px] text-[var(--accent-success-text)] shrink-0"
-        >
-          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-          <span>180° 轴线守卫通过：本镜与上一镜角色画面左右站位连续无跳轴。</span>
-        </div>
-      ) : null}
+      <SpatialAxisBanner
+        violated={axisReport.violated}
+        message={axisReport.message}
+        showSafe={Boolean(prevEffectiveBlocking) && blocking.actors.length >= 2}
+        onFix={() => {
+          setBlocking((curr) => mirrorCameraBackToSafeAxis(curr, prevEffectiveBlocking));
+          showToast("已将摄像机镜像回 180° 安全轴线侧，角色左右连戏已恢复一致");
+        }}
+      />
 
       {/* Main Stage + Right Inspector */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
@@ -336,7 +360,7 @@ export default function SpatialStageModal(props: Props) {
             worldAssetUrl={worldAssetUrl}
             spatialWorld={sceneAsset?.spatialWorld}
             onSelectActor={setSelectedActorId}
-            onChangeBlocking={setBlocking}
+            onChangeBlocking={handleChangeBlocking}
           />
 
           {/* Playback scrubber & compiled spatial prompt preview */}
@@ -386,11 +410,21 @@ export default function SpatialStageModal(props: Props) {
           selectedActorId={selectedActorId}
           sceneName={sceneAsset?.name ?? scene?.title ?? null}
           spatialWorld={sceneAsset?.spatialWorld}
-          bindReferenceVideo={bindReferenceVideo}
-          bindFirstFrameTake={bindFirstFrameTake}
-          bindEndFrame={bindEndFrame}
+          aspectRatio={workspace.project.aspectRatio}
+          bindingPanel={
+            <SpatialBakeBindingPanel
+              renderPass={blocking.renderPass}
+              routeSupport={routeSupport}
+              bindReferenceVideo={bindReferenceVideo}
+              bindFirstFrameTake={bindFirstFrameTake}
+              bindEndFrame={bindEndFrame}
+              onToggleBindRefVideo={setBindReferenceVideo}
+              onToggleBindFirstFrame={setBindFirstFrameTake}
+              onToggleBindEndFrame={setBindEndFrame}
+            />
+          }
           onSelectActor={setSelectedActorId}
-          onChangeBlocking={setBlocking}
+          onChangeBlocking={handleChangeBlocking}
           onSaveCameraBookmark={(label) => void handleSaveBookmark(label)}
           onDeleteCameraBookmark={(id) => void handleDeleteBookmark(id)}
           onApplyCameraBookmark={(bm) => {
@@ -401,16 +435,13 @@ export default function SpatialStageModal(props: Props) {
             );
             showToast(`已调用固定机位「${bm.label}」`);
           }}
-          onToggleBindRefVideo={setBindReferenceVideo}
-          onToggleBindFirstFrame={setBindFirstFrameTake}
-          onToggleBindEndFrame={setBindEndFrame}
         />
       </div>
 
       {/* Footer */}
       <footer className="h-13 px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-3 shrink-0">
         <span className="text-[11px] text-[var(--text-muted)]">
-          无需 Blender：烘焙后自动生成恒定帧率 H.264 运镜参考 MP4，同时锁定生视频与网页外采包的空间轴线。
+          无需 Blender：烘焙为 720p/24fps H.264 运镜参考 MP4，同时锁定生视频与网页外采包的空间轴线。
         </span>
         <div className="flex items-center gap-2">
           <button
@@ -420,6 +451,16 @@ export default function SpatialStageModal(props: Props) {
             className="aivora-pressable h-8 px-3 rounded-lg bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-secondary)] cursor-pointer"
           >
             取消
+          </button>
+          <button
+            type="button"
+            data-testid="spatial-save-draft-btn"
+            disabled={baking || savingDraft}
+            onClick={() => void handleSaveDraft()}
+            className="aivora-pressable h-8 px-3 rounded-lg bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-secondary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>仅保存草稿</span>
           </button>
           <button
             type="button"
@@ -433,6 +474,14 @@ export default function SpatialStageModal(props: Props) {
           </button>
         </div>
       </footer>
+      {sceneAsset && worldModalOpen && (
+        <SceneSpatialWorldModal
+          open={worldModalOpen}
+          onClose={() => setWorldModalOpen(false)}
+          projectId={workspace.project.id}
+          asset={sceneAsset}
+        />
+      )}
     </ModalShell>
   );
 }

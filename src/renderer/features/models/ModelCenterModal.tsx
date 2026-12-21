@@ -42,6 +42,7 @@ const CAPABILITIES: Array<{ key: CapabilityKey; label: string }> = [
   { key: "image", label: "生图定妆" },
   { key: "video", label: "生成视频" },
   { key: "tts", label: "人物配音" },
+  { key: "spatial3d", label: "3D 场景空间" },
 ];
 
 export function ModelCenterModal() {
@@ -111,13 +112,14 @@ export function ModelCenterModal() {
     if (!snapshot) return;
     const pick = (cap: CapabilityKey): RouteBinding | null => {
       const m = provider.models.find((id) => matchesGeminiCapability(cap, id));
-      return m ? { source: "provider", sourceId: provider.id, modelId: m } : snapshot.routing[cap];
+      return m ? { source: "provider", sourceId: provider.id, modelId: m } : snapshot.routing[cap] ?? null;
     };
     void updateRouting({
       script: pick("script"),
       image: pick("image"),
       video: pick("video"),
       tts: pick("tts"),
+      spatial3d: snapshot.routing.spatial3d ?? null,
     });
   }
 

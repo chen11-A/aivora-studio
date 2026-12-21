@@ -104,7 +104,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       { providerId: "grok-web", displayName: "Grok (xAI) 账号", status: "disconnected", accountLabel: null, models: [], note: "支持 OAuth 与 Device Code 登录", updatedAt: null },
     ],
     providers: [],
-    routing: { script: null, image: null, video: null, tts: null },
+    routing: { script: null, image: null, video: null, tts: null, spatial3d: null },
   };
 
   const getWs = (id: string): ProjectWorkspace => workspaces.get(id)!;

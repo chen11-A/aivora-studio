@@ -405,6 +405,7 @@ export class ProjectStore {
     sourceFilePath: string;
     durationSec?: number | null;
     preserveExistingSelection?: boolean;
+    providerInfoLabel?: string;
   }): ProjectWorkspace {
     const dir = this.resolveProjectDir(input.projectId);
     if (!dir) throw new Error("作品不存在");

@@ -1,0 +1,78 @@
+import * as THREE from "three";
+import type { ShotSpatialBlocking, SpatialCameraPose } from "@shared/types/spatial-stage";
+
+/**
+ * 俯视沙盘里的摄像机可视化（审计 P1）：
+ * - 起镜 / 收镜两个机位的水平视锥（按当前 FOV 与画幅换算水平张角）；
+ * - 起 → 收的运镜轨迹箭头；
+ * 只在俯视视图显示，烘焙导出与导演取景器视图中隐藏。
+ */
+const START_COLOR = 0x22c55e;
+const END_COLOR = 0xf97316;
+const FRUSTUM_LEN = 3.2;
+const GIZMO_Y = 0.12;
+
+function horizontalHalfFov(pose: SpatialCameraPose, aspect: number): number {
+  const vHalf = (pose.fovDeg * Math.PI) / 360;
+  return Math.atan(Math.tan(vHalf) * aspect);
+}
+
+function buildFrustum(pose: SpatialCameraPose, aspect: number, color: number): THREE.Group {
+  const g = new THREE.Group();
+  const [px, , pz] = pose.position;
+  const [tx, , tz] = pose.target;
+  const yaw = Math.atan2(tx - px, tz - pz);
+  const half = horizontalHalfFov(pose, aspect);
+  const origin = new THREE.Vector3(px, GIZMO_Y, pz);
+  const edge = (angle: number) =>
+    new THREE.Vector3(
+      px + Math.sin(yaw + angle) * FRUSTUM_LEN,
+      GIZMO_Y,
+      pz + Math.cos(yaw + angle) * FRUSTUM_LEN,
+    );
+  const left = edge(half);
+  const right = edge(-half);
+  const mat = new THREE.LineBasicMaterial({ color });
+  g.add(
+    new THREE.Line(new THREE.BufferGeometry().setFromPoints([origin, left, right, origin]), mat),
+  );
+
+  // 机身：小方块 + 朝向箭头
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(0.42, 0.18, 0.3),
+    new THREE.MeshBasicMaterial({ color }),
+  );
+  body.position.copy(origin);
+  body.rotation.y = yaw;
+  g.add(body);
+  const forward = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+  g.add(new THREE.ArrowHelper(forward, origin, 1.1, color, 0.3, 0.2));
+  return g;
+}
+
+export function rebuildTopdownCameraGizmo(
+  group: THREE.Group,
+  blocking: ShotSpatialBlocking,
+  aspect: number,
+): void {
+  group.clear();
+  group.add(buildFrustum(blocking.cameraStart, aspect, START_COLOR));
+  const [sx, , sz] = blocking.cameraStart.position;
+  const [ex, , ez] = blocking.cameraEnd.position;
+  const travel = Math.hypot(ex - sx, ez - sz);
+  const fovChanged = Math.abs(blocking.cameraStart.fovDeg - blocking.cameraEnd.fovDeg) > 0.5;
+  const aimChanged =
+    Math.hypot(
+      blocking.cameraStart.target[0] - blocking.cameraEnd.target[0],
+      blocking.cameraStart.target[2] - blocking.cameraEnd.target[2],
+    ) > 0.05;
+  if (travel > 0.05 || fovChanged || aimChanged) {
+    group.add(buildFrustum(blocking.cameraEnd, aspect, END_COLOR));
+  }
+  if (travel > 0.15) {
+    const dir = new THREE.Vector3(ex - sx, 0, ez - sz).normalize();
+    group.add(
+      new THREE.ArrowHelper(dir, new THREE.Vector3(sx, GIZMO_Y, sz), travel, 0xe2e8f0, 0.28, 0.18),
+    );
+  }
+}

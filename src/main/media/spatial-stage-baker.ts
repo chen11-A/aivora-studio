@@ -14,6 +14,10 @@ import {
 import { saveContentAddressedBytes, stageContentAddressedAsset } from "../storage/cas-file";
 import type { ProjectStore } from "../storage/project-store";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
+import { isSvgPlaceholderPath, resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
+
+/** 3D 预演垫图在版本列表中的来源标签，便于与真实首帧区分 */
+export const SPATIAL_PREVIEW_TAKE_LABEL = "[3D预演垫图] 空间走位合成帧";
 
 const ALLOWED_WORLD_EXTS = new Set([
   ".glb",
@@ -150,22 +154,33 @@ export async function bakeShotSpatialStageToAssets(input: {
       updatedAt: new Date().toISOString(),
     };
 
-    if (payload.bindFirstFrameTake) {
+    // 审计 P0-2：灰盒/深度帧不能作为首帧；只有「场景背景 + 走位合成」通道允许，
+    // 且以「[3D预演垫图]」标记入库；若本镜已有确认的真实首帧，则只作为候选版本、不抢占选中。
+    const allowFrameBinding = blockingBase.renderPass === "backdrop_composite";
+    const bindFirstFrame = Boolean(payload.bindFirstFrameTake) && allowFrameBinding;
+    const bindEndFrame = Boolean(payload.bindEndFrame) && allowFrameBinding;
+    if (bindFirstFrame) {
+      const confirmed = resolveConfirmedFirstFrameTake(shot, ws.takes);
+      const hasRealFirstFrame = Boolean(confirmed && !isSvgPlaceholderPath(confirmed.mediaPath));
       projects.importShotTakeFromPath({
         projectId: payload.projectId,
         shotId: payload.shotId,
         kind: "image",
         sourceFilePath: stagedFirst.absPath,
+        preserveExistingSelection: hasRealFirstFrame,
+        providerInfoLabel: SPATIAL_PREVIEW_TAKE_LABEL,
       });
     }
 
+    // 审计 P0-1：仅在请求绑定参考视频时才切换到 multimodal_ref（渲染端按当前视频路由能力决定默认值）；
+    // 否则 MP4 只存档在 spatialBlocking.bakedRefVideoPath，外采包仍会导出，但不改变生成模式。
     const nextMode = payload.bindReferenceVideo
       ? "multimodal_ref"
-      : payload.bindEndFrame
+      : bindEndFrame
         ? "first_last"
         : shot.videoGenMode;
     const shouldPromoteToPaidVideo =
-      (payload.bindReferenceVideo || payload.bindEndFrame) &&
+      (payload.bindReferenceVideo || bindEndFrame) &&
       shot.videoPlanMode !== "paid_video";
 
     projects.updateShot({
@@ -174,14 +189,14 @@ export async function bakeShotSpatialStageToAssets(input: {
       spatialBlocking: savedBlocking,
       ...(shouldPromoteToPaidVideo ? { videoPlanMode: "paid_video" } : {}),
       ...(payload.bindReferenceVideo ? { referenceVideoPath: stagedVideo.mediaPath } : {}),
-      ...(payload.bindEndFrame ? { endFrameMediaPath: stagedLast.mediaPath } : {}),
+      ...(bindEndFrame ? { endFrameMediaPath: stagedLast.mediaPath } : {}),
       ...(nextMode ? { videoGenMode: nextMode } : {}),
     });
 
     const boundParts: string[] = [];
     if (payload.bindReferenceVideo) boundParts.push("多参考运镜视频");
-    if (payload.bindFirstFrameTake) boundParts.push("首帧构图垫图");
-    if (payload.bindEndFrame) boundParts.push("目标尾帧");
+    if (bindFirstFrame) boundParts.push("首帧构图垫图（3D预演）");
+    if (bindEndFrame) boundParts.push("目标尾帧");
 
     return {
       ok: true,
