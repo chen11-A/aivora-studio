@@ -1,3 +1,4 @@
+import { resolveShotContinuityPlan } from "./shot-seam-helpers";
 import type { Shot } from "./types/domain";
 import type { ShotContinuitySnapshot } from "./types/continuity";
 
@@ -100,8 +101,8 @@ export function runZeroTokenContinuityLint(params: {
     const cleanSpeaker = (shot.speaker ?? "").trim();
 
     // 1. Cross-shot prop hand teleportation & pose regression via continuity snapshots
-    const prevOut: ShotContinuitySnapshot | null = prevShot?.performanceSheet?.continuityOut ?? null;
-    const currIn: ShotContinuitySnapshot | null = shot.performanceSheet?.continuityIn ?? null;
+    const prevOut: ShotContinuitySnapshot | null = resolveShotContinuityPlan(prevShot)?.continuityOut ?? null;
+    const currIn: ShotContinuitySnapshot | null = resolveShotContinuityPlan(shot)?.continuityIn ?? null;
     if (prevShot && prevShot.sceneId === shot.sceneId && prevOut && currIn) {
       const allowedText = (shot.performanceSheet?.allowedChanges ?? [])
         .map((c) => `${c.kind} ${c.propName ?? ""} ${c.summary}`)

@@ -123,7 +123,7 @@ describe("preserve-original-audio & ambient rain speech-status regressions", () 
     projects.updateShot({ projectId, shotId: shot15.id, title: "镜 15", durationSec: 2.0 });
     projects.updateShot({
       projectId, shotId: shot16.id, title: "镜 16 · 雨夜道谢", durationSec: 2.4,
-      speaker: "沈叔", speakerStatus: "confirmed", dialogue: "谢谢。", subtitle: "谢谢。", nativeAudioEnabled: true,
+      speaker: "沈叔", speakerStatus: "confirmed", dialogue: "谢谢。", subtitle: "谢谢。", nativeAudioEnabled: true, audioMode: "ambient_plus_vo",
     });
 
     projects.importShotTakeFromPath({ projectId, shotId: shot15.id, kind: "video", sourceFilePath: s15Mp4, durationSec: 2.0 });

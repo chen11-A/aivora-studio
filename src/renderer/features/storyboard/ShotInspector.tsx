@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Mic, Pause, Play, Plus, Sparkles, Trash2, Video } from "lucide-react";
+import { useState } from "react";
+import { ArrowDown, ArrowUp, Plus, Sparkles, Trash2, Video } from "lucide-react";
 import { evaluateShotSpeechStatus } from "@shared/media-selection";
 import type { Asset, CameraMove, Scene, Shot, ShotScale, Take } from "@shared/types/domain";
-import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
 import { ConfirmInlineAction } from "../../components/ui/ConfirmInlineAction";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
@@ -10,7 +9,9 @@ import { useStudioStore } from "../../store/useStudioStore";
 import { ShotActionPolishBox } from "./ShotActionPolishBox";
 import { ShotAdvancedPromptBox } from "./ShotAdvancedPromptBox";
 import { ShotContinuityControls } from "./ShotContinuityControls";
-import { ShotSpeechStyle } from "./ShotSpeechStyle"; import { ShotSpeakerWarning } from "./ShotSpeakerWarning";
+import { ShotEntityBindingBar } from "./ShotEntityBindingBar";
+import { ShotSpeakerWarning } from "./ShotSpeakerWarning";
+import { ShotSpeechControlCard } from "./ShotSpeechControlCard";
 import { ShotV3ActionsPanel } from "./ShotV3ActionsPanel";
 
 const SCALES: ShotScale[] = ["远景", "全景", "中景", "近景", "特写"];
@@ -40,33 +41,14 @@ export function ShotInspector(props: {
     speechTakes = [],
     speechSrc,
   } = props;
-  const workspace = useStudioStore((s) => s.workspace); const createShot = useStudioStore((s) => s.createShot);
-  const moveShot = useStudioStore((s) => s.moveShot); const deleteShot = useStudioStore((s) => s.deleteShot);
+  const workspace = useStudioStore((s) => s.workspace);
+  const createShot = useStudioStore((s) => s.createShot);
+  const moveShot = useStudioStore((s) => s.moveShot);
+  const deleteShot = useStudioStore((s) => s.deleteShot);
   const editShot = useStudioStore((s) => s.editShot);
-  const importShotTake = useStudioStore((s) => s.importShotTake);
-  const selectTake = useStudioStore((s) => s.selectTake);
   const openGenerationConfirm = useAiGenerationStore((s) => s.openGenerationConfirm);
 
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [speechPlaying, setSpeechPlaying] = useState(false);
-  const fallbackAudioRef = useRef<HTMLAudioElement | null>(null);
-  const audioRef = props.speechPreviewRef ?? fallbackAudioRef;
-
-  useEffect(() => {
-    setSpeechPlaying(false);
-  }, [currentShot?.id, speechTake?.id]);
-
-  function toggleSpeechPlay() {
-    const el = audioRef.current;
-    if (!el || !speechSrc) return;
-    if (speechPlaying) {
-      el.pause();
-      setSpeechPlaying(false);
-    } else {
-      el.currentTime = 0;
-      void el.play().then(() => setSpeechPlaying(true)).catch(() => setSpeechPlaying(false));
-    }
-  }
 
   function toggleShotAsset(asset: Asset) {
     if (!currentShot) return;
@@ -134,7 +116,6 @@ export function ShotInspector(props: {
   const recommendedFitSec = measuredSpeechSec
     ? Math.min(15, Number(Math.max(1, Math.ceil(measuredSpeechSec * 2) / 2).toFixed(1)))
     : null;
-  const hasDialogueOrSpeech = Boolean(currentShot?.dialogue.trim() || speechSrc);
   const needsSpeakerConfirm = Boolean(
     currentShot &&
       (currentShot.speakerStatus === "unconfirmed" ||
@@ -224,32 +205,19 @@ export function ShotInspector(props: {
 
           <ShotActionPolishBox currentShot={currentShot} />
 
-          {castAssets.length > 0 && (
-            <div className="flex flex-col gap-1">
-              <label className="text-[11px] text-[var(--text-secondary)]">本镜出场角色 / 场景</label>
-              <div className="flex flex-wrap gap-1">
-                {castAssets.map((a) => {
-                  const checked = currentShot.characterAssetIds.includes(a.id);
-                  return (
-                    <button
-                      key={a.id}
-                      type="button"
-                      onClick={() => toggleShotAsset(a)}
-                      className={`aivora-pressable px-2 py-0.5 rounded-md text-[11px] border cursor-pointer ${
-                        checked
-                          ? "bg-[var(--accent-success-soft)] border-[var(--accent-success-border)] text-[var(--accent-success-text)] font-medium"
-                          : "bg-[var(--bg-inset)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
-                      }`}
-                    >
-                      {checked ? `✓ ${a.name}` : a.name}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+          <ShotEntityBindingBar
+            shot={currentShot}
+            scene={epScene}
+            assets={workspace?.assets ?? castAssets}
+            onToggleCharacterOrScene={toggleShotAsset}
+            onInsertMention={(token) => {
+              const cur = currentShot.visualPrompt;
+              const sep = cur && !/[\s，。；、]$/.test(cur) ? " " : "";
+              void editShot({ shotId: currentShot.id, visualPrompt: `${cur}${sep}${token}` });
+            }}
+          />
 
-          <div className="grid grid-cols-[88px_minmax(0,1fr)] gap-1.5">
+          <div className="grid grid-cols-[88px_minmax(0,1fr)] gap-1.5 items-start">
             <div className="flex flex-col gap-1">
               <label className="text-[11px] text-[var(--text-secondary)]">说话人</label>
               <input
@@ -269,8 +237,9 @@ export function ShotInspector(props: {
             </div>
             <div className="flex flex-col gap-1">
               <label className="text-[11px] text-[var(--text-secondary)]">本镜台词</label>
-              <input
-                className="input-field h-8 px-2 text-[11px]"
+              <textarea
+                rows={currentShot.dialogue.length > 22 ? 2 : 1}
+                className="input-field min-h-8 py-1.5 px-2 text-[11px] resize-y"
                 value={currentShot.dialogue}
                 placeholder="输入对白，自动同步字幕"
                 onChange={(e) => handleDialogueChange(e.target.value)}
@@ -286,120 +255,16 @@ export function ShotInspector(props: {
             onSelectSpeaker={handleSpeakerChange}
           />
 
-          {/* Progressive Speech Controls: quiet import link when silent, full card when dialogue/speech exists */}
-          {!hasDialogueOrSpeech && (
-            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] px-0.5">
-              <span>{speechStatus?.label === "已保留环境声" ? "无对白镜头 · 已保留环境声" : "无对白镜头"}</span>
-              <button
-                type="button"
-                onClick={() => void importShotTake(currentShot.id, "speech")}
-                className="aivora-pressable text-[var(--accent-primary-text)] hover:underline inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Mic className="w-3 h-3" />
-                <span>导入音频</span>
-              </button>
-            </div>
-          )}
-          <CollapsibleRegion open={hasDialogueOrSpeech}>
-            <div className="rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] px-2.5 py-2 flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  {speechSrc ? (
-                    <button
-                      type="button"
-                      data-testid="btn-play-speech"
-                      onClick={toggleSpeechPlay}
-                      className="aivora-pressable h-6 px-2 rounded-md bg-[var(--accent-success-soft)] border border-[var(--accent-success-border)] text-[var(--accent-success-text)] text-[11px] flex items-center gap-1 shrink-0 cursor-pointer tabular-nums"
-                    >
-                      <span key={speechPlaying ? "pause" : "play"} className="aivora-icon-pop inline-flex">
-                        {speechPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                      </span>
-                      <span>试听{measuredSpeechSec ? ` ${measuredSpeechSec}s` : ""}</span>
-                    </button>
-                  ) : speechStatus?.state === "ready" ? (
-                    <span data-testid="speech-preserved-badge" className="px-1.5 py-0.5 rounded bg-[var(--accent-success-soft)] border border-[var(--accent-success-border)] text-[10px] text-[var(--accent-success-text)] shrink-0">
-                      {speechStatus.label}
-                    </span>
-                  ) : speechStatus?.state !== "stale" ? (
-                    <span className="text-[11px] text-[var(--text-muted)] truncate">尚未配音</span>
-                  ) : null}
-                  {speechStatus?.state === "stale" && (
-                    <span
-                      data-testid="speech-stale-badge"
-                      className="px-1.5 py-0.5 rounded bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] text-[10px] text-[var(--accent-amber-text)] shrink-0"
-                    >
-                      {speechStatus.label}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {currentShot.dialogue.trim() && (
-                    <button
-                      type="button"
-                      onClick={() => void openGenerationConfirm(currentShot.id, "speech")}
-                      className="aivora-pressable text-[11px] text-[var(--accent-success-text)] hover:underline cursor-pointer"
-                    >
-                      AI 配音
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void importShotTake(currentShot.id, "speech")}
-                    className="aivora-pressable text-[11px] text-[var(--accent-primary-text)] hover:underline flex items-center gap-0.5 cursor-pointer"
-                  >
-                    <Mic className="w-3 h-3" />
-                    <span>导入</span>
-                  </button>
-                </div>
-              </div>
-              {currentShot.dialogue.trim() && <ShotSpeechStyle shot={currentShot} status={speechStatus} />}
-              {speechSrc && (
-                <audio
-                  ref={audioRef}
-                  key={speechTake?.id}
-                  src={speechSrc}
-                  onPause={() => setSpeechPlaying(false)}
-                  onEnded={() => setSpeechPlaying(false)}
-                />
-              )}
-              {(speechTakes.length > 1 || speechTakes.some((t) => t.id !== currentShot.selectedSpeechTakeId)) && (
-                <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-[var(--border-subtle)]">
-                  {speechTakes.map((tk) => {
-                    const adopted = tk.id === currentShot.selectedSpeechTakeId;
-                    return (
-                      <button
-                        key={tk.id}
-                        type="button"
-                        data-testid={`speech-take-pill-${tk.versionNumber}`}
-                        onClick={() => void selectTake(currentShot.id, tk.id, "speech")}
-                        className={`aivora-pressable h-5 px-1.5 rounded text-[10px] border cursor-pointer tabular-nums ${
-                          adopted
-                            ? "bg-[var(--accent-success-soft)] border-[var(--accent-success-border)] text-[var(--accent-success-text)] font-medium"
-                            : "bg-[var(--accent-amber-soft)] border-[var(--accent-amber-border)] text-[var(--accent-amber-text)]"
-                        }`}
-                      >
-                        配音 v{tk.versionNumber}
-                        {tk.durationSec ? ` (${tk.durationSec}s)` : ""}
-                        {adopted ? " · 使用中" : " · 点此采用"}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              {measuredSpeechSec && recommendedFitSec && measuredSpeechSec > currentShot.durationSec + 0.15 && (
-                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-subtle)] text-[11px] text-[var(--accent-amber-text)] tabular-nums">
-                  <span>配音 {measuredSpeechSec}s 长于镜头 {currentShot.durationSec}s</span>
-                  <button
-                    type="button"
-                    onClick={() => editShot({ shotId: currentShot.id, durationSec: recommendedFitSec })}
-                    className="aivora-pressable px-2 py-0.5 rounded-md bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] text-[var(--accent-amber-ink)] shrink-0 cursor-pointer font-medium"
-                  >
-                    贴合 {recommendedFitSec}s
-                  </button>
-                </div>
-              )}
-            </div>
-          </CollapsibleRegion>
+          <ShotSpeechControlCard
+            currentShot={currentShot}
+            speechTake={speechTake}
+            speechTakes={speechTakes}
+            speechSrc={speechSrc}
+            speechStatus={speechStatus}
+            measuredSpeechSec={measuredSpeechSec}
+            recommendedFitSec={recommendedFitSec}
+            speechPreviewRef={props.speechPreviewRef}
+          />
 
           <div className="flex flex-col gap-1.5">
             <label className="text-[11px] text-[var(--text-secondary)]">景别与运镜</label>
@@ -432,9 +297,26 @@ export function ShotInspector(props: {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label className="text-[11px] text-[var(--text-secondary)] tabular-nums">
-              时长（当前 {currentShot.durationSec}s）
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-[11px] text-[var(--text-secondary)] tabular-nums">
+                时长（当前 {currentShot.durationSec}s）
+              </label>
+              <input
+                type="number"
+                step={0.5}
+                min={0.5}
+                max={30}
+                aria-label="自定义镜头秒数"
+                value={currentShot.durationSec}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (Number.isFinite(v) && v >= 0.5 && v <= 30) {
+                    void editShot({ shotId: currentShot.id, durationSec: Number(v.toFixed(1)) });
+                  }
+                }}
+                className="aivora-input w-16 !py-0.5 !px-1.5 !text-[11px] tabular-nums text-right"
+              />
+            </div>
             <SlidingSegmentedControl
               ariaLabel="镜头时长预设"
               size="sm"

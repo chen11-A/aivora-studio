@@ -10,6 +10,7 @@ import {
   type UpdateShotInput,
 } from "../../shared/types/domain";
 import { writeCinematicFrameSvg } from "./demo-seed";
+import { resolvePersistedShotSeamColumns } from "./shot-seam-storage";
 import type { SqliteDriver } from "./sqlite-driver";
 import { markDependentDownstreamSeamsNeedsReview } from "./upstream-seam-invalidation";
 import { persistShotV3FieldsInDb } from "./v3-row-parsers";
@@ -161,13 +162,12 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
   const row = db.get<Record<string, unknown>>(`SELECT * FROM shots WHERE id = ?`, input.shotId);
   if (!row) throw new Error("镜头不存在");
 
-  const nextTrimIn =
-    input.trimInSec !== undefined ? input.trimInSec : Number(row.trim_in_sec ?? 0);
-  const nextTrimOut =
-    input.trimOutSec !== undefined ? input.trimOutSec : Number(row.trim_out_sec ?? 0);
+  const nextTrimIn = input.trimInSec !== undefined ? input.trimInSec : Number(row.trim_in_sec ?? 0);
+  const nextTrimOut = input.trimOutSec !== undefined ? input.trimOutSec : Number(row.trim_out_sec ?? 0);
+  const isSplitSubClip = nextTrimIn > 0 && nextTrimOut > nextTrimIn + 0.05;
   const effectiveTrimOut =
     input.durationSec !== undefined && input.trimOutSec === undefined
-      ? 0
+      ? isSplitSubClip ? Number((nextTrimIn + input.durationSec).toFixed(3)) : 0
       : nextTrimOut;
   const nextDuration =
     input.durationSec !== undefined
@@ -261,7 +261,11 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
   const nextSeamSfxType = rawSfx === "whoosh" || rawSfx === "hit" || rawSfx === "riser" || rawSfx === "chime" ? rawSfx : "none";
   const rawSfxVol = input.seamSfxVolumeDb !== undefined ? input.seamSfxVolumeDb : Number(row.seam_sfx_volume_db ?? -10);
   const nextSeamSfxVol = Number(Math.max(-30, Math.min(0, Number.isFinite(rawSfxVol) ? rawSfxVol : -10)).toFixed(1));
-  const nextPerfSheetJson = input.performanceSheet !== undefined ? (input.performanceSheet ? JSON.stringify(input.performanceSheet) : null) : ((row.performance_sheet_json as string | null) ?? null);
+  const seamCols = resolvePersistedShotSeamColumns({
+    row, inputPerformanceSheet: input.performanceSheet, inputContinuityPlan: input.continuityPlan,
+    inputSeamState: input.seamState, inputAudioMode: input.audioMode,
+  });
+  const nextPerfSheetJson = seamCols.performanceSheetJson;
   const nextSpatialBlockingJson =
     input.spatialBlocking !== undefined
       ? input.spatialBlocking
@@ -413,7 +417,10 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
       input.selectedSpeechTakeId !== undefined ? input.selectedSpeechTakeId : (row.selected_speech_take_id as string | null),
       now, input.shotId,
     );
-    persistShotV3FieldsInDb(db, input.shotId, { dialogueTurns: input.dialogueTurns, assetVariantMap: input.assetVariantMap, modelOverride: input.modelOverride });
+    persistShotV3FieldsInDb(db, input.shotId, {
+      dialogueTurns: input.dialogueTurns, assetVariantMap: input.assetVariantMap, modelOverride: input.modelOverride,
+      continuityPlanJson: seamCols.continuityPlanJson, seamStateJson: seamCols.seamStateJson, audioMode: seamCols.audioMode,
+    });
     const videoTakeChanged = input.selectedVideoTakeId !== undefined && input.selectedVideoTakeId !== (row.selected_video_take_id as string | null);
     const trimChanged = Math.abs(nextTrimIn - Number(row.trim_in_sec ?? 0)) > 0.05 || Math.abs(effectiveTrimOut - Number(row.trim_out_sec ?? 0)) > 0.05;
     if (videoTakeChanged || trimChanged) {

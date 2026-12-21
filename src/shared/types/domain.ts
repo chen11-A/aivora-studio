@@ -10,20 +10,14 @@ import {
   ShotReframeSchema,
 } from "./v24-cinematics";
 import {
-  AssetVariantSchema,
-  AssetVoiceProfileSchema,
-  DialogueTurnSchema,
-  ShotModelOverrideSchema,
+  AssetVariantSchema, AssetVoiceProfileSchema, DialogueTurnSchema, ShotAudioModeSchema,
+  ShotContinuityPlanSchema, ShotModelOverrideSchema, ShotSeamStateSchema,
 } from "./v3-production";
 export {
-  AssetVariantSchema,
-  AssetVoiceProfileSchema,
-  DialogueTurnSchema,
-  ShotModelOverrideSchema,
-  type AssetVariant,
-  type AssetVoiceProfile,
-  type DialogueTurn,
-  type ShotModelOverride,
+  AssetVariantSchema, AssetVoiceProfileSchema, DialogueTurnSchema, ShotAudioModeSchema,
+  ShotContinuityPlanSchema, ShotModelOverrideSchema, ShotSeamStateSchema,
+  type AssetVariant, type AssetVoiceProfile, type DialogueTurn, type ShotAudioMode,
+  type ShotContinuityPlan, type ShotModelOverride, type ShotSeamState,
 } from "./v3-production";
 export {
   ColorGradePresetSchema,
@@ -262,6 +256,13 @@ export const TakeSchema = z.object({
   providerInfo: z.string().default(""),
   isSelected: z.boolean().default(false),
   durationSec: z.number().positive().nullable().default(null),
+  jobId: z.string().nullable().optional(),
+  rating: z.number().int().min(0).max(5).optional(),
+  favorite: z.boolean().optional(),
+  rejected: z.boolean().optional(),
+  hasAudio: z.boolean().nullable().optional(),
+  width: z.number().int().positive().nullable().optional(),
+  height: z.number().int().positive().nullable().optional(),
   createdAt: z.string(),
 });
 export type Take = z.infer<typeof TakeSchema>;
@@ -339,6 +340,9 @@ export const ShotSchema = z.object({
   colorGradePreset: ShotColorGradeOverrideSchema.optional(),
   reframe: ShotReframeSchema.nullable().optional(),
   performanceSheet: ShotPerformanceSheetSchema.nullable().optional(),
+  continuityPlan: ShotContinuityPlanSchema.nullable().optional(),
+  seamState: ShotSeamStateSchema.nullable().optional(),
+  audioMode: ShotAudioModeSchema.optional(),
   spatialBlocking: ShotSpatialBlockingSchema.nullable().optional(),
   characterAssetIds: z.array(z.string()).default([]),
   propAssetIds: z.array(z.string()).optional(),
@@ -351,20 +355,12 @@ export const ShotSchema = z.object({
 export type Shot = z.infer<typeof ShotSchema>;
 
 export const JobSchema = z.object({
-  id: z.string().min(1),
-  projectId: z.string().min(1),
-  shotId: z.string().nullable().default(null),
-  kind: z.enum(["director_split", "image", "video", "speech", "export"]),
-  status: JobStatusSchema,
-  idempotencyKey: z.string().min(1),
-  inputSha256: z.string().min(1),
-  providerSnapshot: z.string().default(""),
-  remoteTaskId: z.string().nullable().default(null),
-  summaryText: z.string().default(""),
-  errorMessage: z.string().nullable().default(null),
-  progress: z.number().min(0).max(100).default(0),
-  createdAt: z.string(),
-  updatedAt: z.string(),
+  id: z.string().min(1), projectId: z.string().min(1), shotId: z.string().nullable().default(null),
+  kind: z.enum(["director_split", "image", "video", "speech", "export", "lipsync", "visual_qc"]),
+  status: JobStatusSchema, idempotencyKey: z.string().min(1), inputSha256: z.string().min(1),
+  providerSnapshot: z.string().default(""), remoteTaskId: z.string().nullable().default(null),
+  summaryText: z.string().default(""), errorMessage: z.string().nullable().default(null),
+  progress: z.number().min(0).max(100).default(0), createdAt: z.string(), updatedAt: z.string(),
 });
 export type Job = z.infer<typeof JobSchema>;
 
@@ -460,6 +456,7 @@ export const UpdateShotInputSchema = z.object({
   colorGradePreset: ShotColorGradeOverrideSchema.optional(),
   reframe: ShotReframeSchema.nullable().optional(),
   performanceSheet: ShotPerformanceSheetSchema.nullable().optional(),
+  continuityPlan: ShotContinuityPlanSchema.nullable().optional(), seamState: ShotSeamStateSchema.nullable().optional(), audioMode: ShotAudioModeSchema.optional(),
   spatialBlocking: ShotSpatialBlockingSchema.nullable().optional(),
   characterAssetIds: z.array(z.string()).optional(),
   propAssetIds: z.array(z.string()).optional(),

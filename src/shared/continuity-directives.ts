@@ -1,6 +1,7 @@
 import type { LightState, ShotContinuitySnapshot } from "./types/continuity";
 import type { ProjectWorkspace, Shot } from "./types/domain";
 import { isKnownValue, resolveShotEffectiveZone } from "./continuity-validator";
+import { resolveShotContinuityPlan } from "./shot-seam-helpers";
 
 function formatLightStateChinese(state: LightState, fixture: string, note?: string): string {
   const extra = note?.trim() ? `（${note.trim()}）` : "";
@@ -21,8 +22,8 @@ export type ContinuityRenderTarget = "first_frame" | "end_frame" | "video";
 function compileStillState(
   workspace: ProjectWorkspace, shot: Shot, edge: "in" | "out",
 ): string[] {
-  const sheet = shot.performanceSheet;
-  const snap: ShotContinuitySnapshot | undefined = edge === "out" ? sheet?.continuityOut : sheet?.continuityIn;
+  const plan = resolveShotContinuityPlan(shot);
+  const snap: ShotContinuitySnapshot | undefined = edge === "out" ? plan?.continuityOut : plan?.continuityIn;
   if (!snap) return [];
   const zone = resolveShotEffectiveZone(workspace, shot, edge);
   const label = edge === "in" ? "开场" : "收镜";
@@ -56,13 +57,13 @@ export function compileConcreteContinuityDirectives(
 ): string[] {
   if (target !== "video") {
     const edge = target === "first_frame" ? "in" : "out";
-    if (edge === "out" || shot.performanceSheet?.continuityIn) return compileStillState(workspace, shot, edge);
+    if (edge === "out" || resolveShotContinuityPlan(shot)?.continuityIn) return compileStillState(workspace, shot, edge);
     // Preserve existing scene-only constraints for older projects without shot snapshots.
   }
-  const sheet = shot.performanceSheet;
-  const cIn = sheet?.continuityIn;
-  const cOut = sheet?.continuityOut;
-  const changes = sheet?.allowedChanges ?? [];
+  const plan = resolveShotContinuityPlan(shot);
+  const cIn = plan?.continuityIn;
+  const cOut = plan?.continuityOut;
+  const changes = plan?.allowedChanges ?? [];
   const curZone = resolveShotEffectiveZone(workspace, shot, "in");
   const prevZone = prevShot ? resolveShotEffectiveZone(workspace, prevShot, "out") : null;
 

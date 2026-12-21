@@ -1,4 +1,5 @@
 import { isKnownValue, resolveShotEffectiveZone } from "./continuity-validator";
+import { resolveShotContinuityPlan } from "./shot-seam-helpers";
 import type { Asset, ProjectWorkspace, Shot } from "./types/domain";
 import type { AntiDriftCompileTrack } from "./types/jobs";
 import {
@@ -91,7 +92,7 @@ export function resolveShotSceneAsset(workspace: ProjectWorkspace, shot: Shot, e
 
   // 2. Scene's explicit sceneReferenceAssetIds matching explicit zoneLabel (bidirectional match)
   const explicitZoneLabel =
-    (edge === "out" ? shot.performanceSheet?.continuityOut?.locationZoneLabel : shot.performanceSheet?.continuityIn?.locationZoneLabel)?.trim() ||
+    (edge === "out" ? resolveShotContinuityPlan(shot)?.continuityOut?.locationZoneLabel : resolveShotContinuityPlan(shot)?.continuityIn?.locationZoneLabel)?.trim() ||
     scene?.locationZoneLabel?.trim() ||
     "";
   const hasExplicitZoneLabel =

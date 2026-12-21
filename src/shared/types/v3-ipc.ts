@@ -1,5 +1,8 @@
 import type { ProjectWorkspace } from "./domain";
 
+export type ShotAudioMode = "auto" | "native_dialogue" | "tts_dub" | "ambient_plus_vo";
+export type VideoQualityTier = "draft" | "final";
+
 export const V3_IPC_CHANNELS = {
   SYNC_SHOT_DURATIONS_TO_SPEECH: "aivora:v3:sync-durations-to-speech",
   INSPECT_SHOT_VISUALS: "aivora:v3:inspect-shot-visuals",

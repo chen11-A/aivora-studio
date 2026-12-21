@@ -125,6 +125,9 @@ export function persistShotV3FieldsInDb(
     dialogueTurns?: DialogueTurn[];
     assetVariantMap?: Record<string, string>;
     modelOverride?: ShotModelOverride | null;
+    continuityPlanJson?: string | null;
+    seamStateJson?: string | null;
+    audioMode?: string | null;
   },
 ): void {
   if (patch.dialogueTurns !== undefined) {
@@ -148,4 +151,18 @@ export function persistShotV3FieldsInDb(
       shotId,
     );
   }
+  if (
+    patch.continuityPlanJson !== undefined ||
+    patch.seamStateJson !== undefined ||
+    patch.audioMode !== undefined
+  ) {
+    db.run(
+      `UPDATE shots SET continuity_plan_json = ?, seam_state_json = ?, audio_mode = ? WHERE id = ?`,
+      patch.continuityPlanJson ?? null,
+      patch.seamStateJson ?? null,
+      patch.audioMode ?? null,
+      shotId,
+    );
+  }
 }
+

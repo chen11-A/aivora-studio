@@ -1,4 +1,5 @@
 import { adoptedPair, seamVisualDigest, type ReviewConfirmation } from "./seam-evidence";
+import { resolveShotContinuityPlan, resolveShotSeamState } from "./shot-seam-helpers";
 import { resolveShotEffectiveZone, resolveUpstreamAdoptedTakeForShot, isKnownValue } from "./continuity-validator";
 import { hasUnresolvedSeamIssue, isSvgPlaceholderPath, resolveActiveVisualTake, resolveShotTrimWindow } from "./media-selection";
 import type {
@@ -193,7 +194,7 @@ function evaluateRefCheck(
 
   const assetById = new Map(workspace.assets.map((a) => [a.id, a]));
   const excludedLabels = new Set(
-    (nextShot.performanceSheet?.continuityIn?.excludedZoneLabels ?? []).map((x) => x.trim()).filter(Boolean),
+    (resolveShotContinuityPlan(nextShot)?.continuityIn?.excludedZoneLabels ?? []).map((x) => x.trim()).filter(Boolean),
   );
   const firstFrameItem = parsedSnap.sentReferenceItems.find((it) => it.role === "first_frame");
   const anchoredImageJob = firstFrameItem
@@ -215,7 +216,7 @@ function evaluateRefCheck(
   const leakedLabels = sentLabels.filter((lbl) => excludedLabels.has(lbl));
 
   const expectedIds = new Set<string>();
-  const sceneAssetId = nextShot.performanceSheet?.continuityIn?.sceneAssetId;
+  const sceneAssetId = resolveShotContinuityPlan(nextShot)?.continuityIn?.sceneAssetId;
   if (sceneAssetId) expectedIds.add(sceneAssetId);
   for (const id of nextShot.requiredRefAssetIds ?? []) expectedIds.add(id);
   for (const id of [...(nextShot.characterAssetIds ?? []), ...(nextShot.propAssetIds ?? [])]) {
@@ -324,9 +325,11 @@ function evaluatePlanConflictCheck(
   prevShot: Shot,
   nextShot: Shot,
 ): SeamPlanConflictCheck {
-  const prevOut = prevShot.performanceSheet?.continuityOut ?? prevShot.performanceSheet?.continuityIn;
-  const nextIn = nextShot.performanceSheet?.continuityIn;
-  const changes = nextShot.performanceSheet?.allowedChanges ?? [];
+  const prevPlan = resolveShotContinuityPlan(prevShot);
+  const nextPlan = resolveShotContinuityPlan(nextShot);
+  const prevOut = prevPlan?.continuityOut ?? prevPlan?.continuityIn;
+  const nextIn = nextPlan?.continuityIn;
+  const changes = nextPlan?.allowedChanges ?? [];
   const prevZone = resolveShotEffectiveZone(workspace, prevShot, "out");
   const nextZone = resolveShotEffectiveZone(workspace, nextShot, "in");
 
@@ -421,7 +424,7 @@ export function auditShotSeamContinuity(
   const { versionCheck, sameZone } = evaluateVersionCheck(workspace, prevShot, nextShot, parsedSnap);
   const planConflictCheck = evaluatePlanConflictCheck(workspace, prevShot, nextShot);
 
-  const review = nextShot.performanceSheet?.seamVisualReview ?? null;
+  const review = resolveShotSeamState(nextShot)?.seamVisualReview ?? null;
   const evidence = adoptedPair(workspace, prevShot, nextShot);
   const reviewMatchesCurrent = Boolean(evidence && review?.checkedBoth && review.prevShotId === prevShot.id &&
     review.visualDigest === evidence.digest);

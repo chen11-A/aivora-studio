@@ -1,4 +1,5 @@
 import { resolveActiveVisualTake, resolveShotTrimWindow } from "./media-selection";
+import { resolveShotContinuityPlan, resolveShotSeamState } from "./shot-seam-helpers";
 import type {
   AllowedContinuityChange,
   ContinuityValidationError,
@@ -64,8 +65,8 @@ export function resolveShotEffectiveZone(
   edge: "in" | "out" = "in",
 ): { zoneId: string | null; zoneLabel: string; sceneAssetId: string | null; excludedZoneLabels: string[] } {
   const scene: Scene | undefined = workspace.scenes.find((s) => s.id === shot.sceneId);
-  const sheet = shot.performanceSheet;
-  const snap = edge === "out" ? (sheet?.continuityOut ?? sheet?.continuityIn) : sheet?.continuityIn;
+  const plan = resolveShotContinuityPlan(shot);
+  const snap = edge === "out" ? (plan?.continuityOut ?? plan?.continuityIn) : plan?.continuityIn;
   const zoneId = isKnownValue(snap?.locationZoneId)
     ? snap!.locationZoneId.trim()
     : isKnownValue(scene?.locationZoneId)
@@ -342,12 +343,12 @@ export function resolveUpstreamAdoptedTakeForShot(
     (prevZone.zoneLabel && curZone.zoneLabel && prevZone.zoneLabel !== curZone.zoneLabel) ||
     Boolean(prevZone.zoneLabel && curZone.excludedZoneLabels.includes(prevZone.zoneLabel));
   const hasZoneChangeInShot = Boolean(
-    shot.performanceSheet?.allowedChanges?.some((c) => c.kind === "zone_change"),
+    resolveShotContinuityPlan(shot)?.allowedChanges?.some((c) => c.kind === "zone_change"),
   );
   const sameScene = prevShot.sceneId === shot.sceneId;
   const sameZone = sameScene && !hasExplicitZoneConflict && !hasZoneChangeInShot;
 
-  const recordedSeam = shot.performanceSheet?.upstreamSeam;
+  const recordedSeam = resolveShotSeamState(shot)?.upstreamSeam;
   const recordedMatchesPrev = Boolean(recordedSeam && recordedSeam.sourceShotId === prevShot.id);
   const wantsTail = Boolean(
     inheritTailRequested || shot.seamTransitionType === "tail_match" || recordedMatchesPrev,

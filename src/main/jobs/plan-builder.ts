@@ -27,6 +27,7 @@ import {
 } from "../providers/cinematic-prompt-builder";
 import { checkModelPolicy } from "../providers/model-registry";
 import { buildAssetPortraitPrompt, injectLockedReferences } from "../providers/ref-image-injector";
+import { resolveShotContinuityPlan } from "../../shared/shot-seam-helpers";
 import { applyMotionOnlyDistillation, resolveSpatialGuideImagePath } from "./plan-prompt-shared";
 import { clampSeedanceDurationSec } from "../providers/seedance-adapter";
 import { sha256FileSyncChunked } from "../storage/cas-file";
@@ -234,7 +235,7 @@ export function buildGenerationPlan(params: {
       videoGenMode: input.kind === "video" ? videoGenMode : undefined,
       orderedReferenceItems: prepared.orderedReferenceItems,
       requiredRefAssetIds: shot.requiredRefAssetIds ?? [],
-      explicitZoneSceneAssetId: (isEndFrameImage ? shot.performanceSheet?.continuityOut : shot.performanceSheet?.continuityIn)?.sceneAssetId ?? null,
+      explicitZoneSceneAssetId: (isEndFrameImage ? resolveShotContinuityPlan(shot)?.continuityOut : resolveShotContinuityPlan(shot)?.continuityIn)?.sceneAssetId ?? null,
       hasConfirmedFirstFrame: Boolean(confirmedFirstFrame),
       assetNameById: new Map(ws.assets.map((a) => [a.id, a.name])),
     });

@@ -110,9 +110,15 @@ export function persistProposedShotContinuityInDb(
           updatedAt: now,
         });
 
+    const contPlan = {
+      ...(baseSheet.continuityIn !== undefined ? { continuityIn: baseSheet.continuityIn } : {}),
+      ...(baseSheet.continuityOut !== undefined ? { continuityOut: baseSheet.continuityOut } : {}),
+      ...(baseSheet.allowedChanges !== undefined ? { allowedChanges: baseSheet.allowedChanges } : {}),
+    };
     db.run(
-      `UPDATE shots SET performance_sheet_json = ?, updated_at = ? WHERE id = ?`,
+      `UPDATE shots SET performance_sheet_json = ?, continuity_plan_json = ?, updated_at = ? WHERE id = ?`,
       JSON.stringify(baseSheet),
+      JSON.stringify(contPlan),
       now,
       shotId,
     );

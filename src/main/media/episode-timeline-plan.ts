@@ -137,6 +137,9 @@ export function buildShotDialogueDuckIntervals(
       },
     ];
   }
+  if (shot.audioMode === "native_dialogue" && shot.dialogue.trim()) {
+    return [{ shotId: shot.id, start: rawStartSec, end: rawEndSec }];
+  }
   return [];
 }
 

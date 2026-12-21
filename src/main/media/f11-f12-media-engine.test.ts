@@ -215,8 +215,10 @@ describe("F11 & F12 media engine: bundled font, ContactSheet, segment cache/refr
 
     const run = (bin: string, args: string[], opts?: { cwd?: string }) => runMediaBinary(bin, args, opts);
 
-    // 1. Audio contract resolution + 4-layer mix filter
-    expect(resolveShotAudioContract({ hasClipAudio: true, hasSpeechTake: true })).toBe("env_plus_tts");
+    // 1. Audio contract resolution (default auto mutes raw AI video speech under TTS; ambient_plus_vo / preserved ambient keeps env_plus_tts)
+    expect(resolveShotAudioContract({ hasClipAudio: true, hasSpeechTake: true })).toBe("silent_tts");
+    expect(resolveShotAudioContract({ hasClipAudio: true, hasSpeechTake: true, audioMode: "ambient_plus_vo" })).toBe("env_plus_tts");
+    expect(resolveShotAudioContract({ hasClipAudio: true, hasSpeechTake: true, hasPreservedAmbient: true })).toBe("env_plus_tts");
     expect(resolveShotAudioContract({ hasClipAudio: false, hasSpeechTake: true })).toBe("silent_tts");
     expect(resolveShotAudioContract({ hasClipAudio: true, hasSpeechTake: false })).toBe("native_audio");
     const mix = buildFourLayerMixFilter({

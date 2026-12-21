@@ -57,25 +57,32 @@ export function TimelinePreviewFrame(props: {
   const audible = playback.segments.filter((seg) =>
     playback.playheadSec >= seg.startSec && playback.playheadSec < seg.endSec,
   );
+  const clipGain = (shot: typeof currentShot, hasSpeech: boolean) => {
+    if (!shot || shot.nativeAudioEnabled === false) return 0;
+    const mode = shot.audioMode ?? "auto";
+    if (mode === "native_dialogue") return 1;
+    if (mode === "ambient_plus_vo") return hasSpeech ? Math.pow(10, -10 / 20) : 1;
+    return hasSpeech ? 0 : 1;
+  };
   return (
     <>
       {previewSrc && playback.activeSegment ? (
         <TimelinePreviewMedia key={currentTake?.id} src={previewSrc} isVideo={previewIsVideo}
           segment={playback.activeSegment} timeSec={playback.playheadSec} playing={playback.playing}
-          volume={(currentShot?.nativeAudioEnabled === false ? 0 : (currentSpeech ? Math.pow(10, -10 / 20) : 1)) * (1 - blend) * dipGainFor(playback.activeSegment.index)}
+          volume={clipGain(currentShot, Boolean(currentSpeech)) * (1 - blend) * dipGainFor(playback.activeSegment.index)}
           style={liveCinematic.mediaStyle} alt={currentShot?.title} />
       ) : fallback}
       {incomingSrc && incomingSegment && (
         <div data-testid="live-transition-dissolve" className="pointer-events-none absolute inset-0 z-10" style={{ opacity: blend }}>
           <TimelinePreviewMedia key={incomingTake?.id} src={incomingSrc} isVideo={isVideoMediaPath(incomingTake?.mediaPath)}
             segment={incomingSegment} timeSec={playback.playheadSec} playing={playback.playing}
-            volume={(incomingSegment.shot.nativeAudioEnabled === false ? 0 : (incomingSegment.speechTakeId ? Math.pow(10, -10 / 20) : 1)) * blend * dipGainFor(incomingSegment.index)} />
+            volume={clipGain(incomingSegment.shot, Boolean(incomingSegment.speechTakeId)) * blend * dipGainFor(incomingSegment.index)} />
         </div>
       )}
       <EditorLivePreviewOverlay transition={liveTransition} lastTriggeredSfx={lastTriggeredSfx} />
       <EditorSafeZoneOverlay visible={safeZoneVisible} aspectRatio={workspace.project.aspectRatio} flashOpacity={liveCinematic.flashOpacity} inFreezeTail={playback.inFreezeTail} />
       {audible.map((seg) => {
-        if (!seg.speechTakeId) return null;
+        if (!seg.speechTakeId || seg.shot.audioMode === "native_dialogue") return null;
         const take = workspace.takes.find((t) => t.id === seg.speechTakeId);
         const src = resolveSrc(take?.mediaPath);
         const volume = (seg === incomingSegment ? blend : 1 - blend) * dipGainFor(seg.index);

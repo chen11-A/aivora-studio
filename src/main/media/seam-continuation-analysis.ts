@@ -47,7 +47,7 @@ export function upsertSeamCandidateOnNextShot(
   const ws = projects.openProject(projectId);
   const nextShot = ws.shots.find((s) => s.id === nextShotId);
   if (!nextShot) throw new Error("找不到接缝后镜");
-  const prevList = nextShot.performanceSheet?.seamContinuations ?? [];
+  const prevList = nextShot.seamState?.seamContinuations ?? nextShot.performanceSheet?.seamContinuations ?? [];
   const nextList = [candidate, ...prevList.filter((c) => c.id !== candidate.id)].slice(0, 12);
   const dur = Math.max(0.5, Number(nextShot.durationSec || 3)).toFixed(1);
   const baseSheet = nextShot.performanceSheet ?? {
@@ -266,6 +266,6 @@ export async function analyzeSeamContinuationTask(
     strategyReasons: rec.strategyReasons, defaultActionBeat: rec.defaultActionBeat, compiledPrompt, promptContradictions, groundedRefs,
     timelineImpactByPlacement: { replace_next: replaceImpact("replace_next"), replace_prev: replaceImpact("replace_prev"), insert_between: insertImpact },
     apiProviderConfigured, apiProviderLabel, apiProtocol, apiModelId, compatibilityByTarget,
-    candidates: nextShot.performanceSheet?.seamContinuations ?? [],
+    candidates: nextShot.seamState?.seamContinuations ?? nextShot.performanceSheet?.seamContinuations ?? [],
   };
 }
