@@ -1,3 +1,4 @@
+import { effectiveEpisodeSubtitleCues } from "../../shared/episode-subtitle-track";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -265,7 +266,7 @@ export async function exportEpisodeToMp4(params: {
       cursorSec = Math.max(0.2, Number((cursorSec - composed.totalReductionSec).toFixed(2)));
     }
     const epSubCues = resolveEpisodeSubtitleTrackCues(
-      params.workspace.episodes.find((e) => e.id === params.episodeId),
+      { subtitleCues: effectiveEpisodeSubtitleCues(params.workspace, params.episodeId) },
       cursorSec,
     );
     const activeExportCues = epSubCues.length > 0 ? epSubCues : cues;

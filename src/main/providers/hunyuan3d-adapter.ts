@@ -121,6 +121,8 @@ async function callTc(
     body: payload,
     signal: AbortSignal.timeout(timeoutMs),
   });
+  // 5xx：服务端状态未知（对计费 Submit 视为不确定，由调用方转成 AmbiguousRemoteError）
+  if (res.status >= 500) throw new Error(`HTTP ${res.status}`);
   const json = (await res.json().catch(() => ({}))) as TcResponse;
   const err = json.Response?.Error;
   if (!res.ok || err) {

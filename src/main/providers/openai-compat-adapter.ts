@@ -10,6 +10,7 @@ import {
 } from "./gemini-official-adapter";
 import { mapOpenAiVoice } from "./speech-voices";
 import { signKlingJwt } from "./kling-adapter";
+import { isSpatial3dProtocol, testSpatial3dConnectivity } from "./spatial3d-adapter";
 import { checkModelPolicy, detectRasterImageMime } from "./model-registry";
 import { normalizeSeedanceBaseUrl, testSeedanceConnectivity } from "./seedance-adapter";
 
@@ -40,6 +41,19 @@ export async function testProviderConnectivity(
     if (input.protocol === "gemini-official") {
       return await testGeminiOfficialConnection(
         { providerId: input.providerId, baseUrl: input.baseUrl, apiKey: input.apiKey },
+        fetcher,
+      );
+    }
+
+    if (isSpatial3dProtocol(input.protocol)) {
+      return await testSpatial3dConnectivity(
+        {
+          providerId: input.providerId,
+          protocol: input.protocol,
+          baseUrl: input.baseUrl,
+          apiKey: input.apiKey,
+          secondaryKey: input.secondaryKey,
+        },
         fetcher,
       );
     }

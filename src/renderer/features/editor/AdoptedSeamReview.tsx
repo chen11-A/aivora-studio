@@ -1,0 +1,80 @@
+import { useState } from "react";
+import type { SeamContinuityAudit } from "@shared/seam-continuity-audit";
+import type { ReviewConfirmation } from "@shared/seam-evidence";
+import type { SeamVisualReviewStatus } from "@shared/types/continuity";
+import { getDesktopClient } from "../../lib/desktop-client";
+import { flushPendingSaves } from "../../store/useStudioStore";
+
+export function AdoptedSeamReview({ projectId, episodeId, audit, onReview }: {
+  projectId: string;
+  episodeId: string;
+  audit: SeamContinuityAudit;
+  onReview: (status: SeamVisualReviewStatus, proof?: ReviewConfirmation) => void;
+}) {
+  const [rendering, setRendering] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [src, setSrc] = useState("");
+  const [watched, setWatched] = useState(false);
+  const [picture, setPicture] = useState(false);
+  const [action, setAction] = useState(false);
+  const digest = audit.evidence?.digest ?? "";
+
+  function clear() {
+    setSrc("");
+    setWatched(false);
+    setAction(false);
+    setPicture(false);
+  }
+
+  async function preview() {
+    clear();
+    setRendering(true);
+    setProblem("");
+    try {
+      if (!await flushPendingSaves()) throw new Error("保存失败，请先重试保存。");
+      const client = getDesktopClient();
+      const result = await client.previewShotSeam({ projectId, episodeId, shotId: audit.prevShotId });
+      if (!result.ok || !result.mediaPath) throw new Error(result.message || "接缝试片渲染失败");
+      if (digest && result.reviewDigest !== digest) throw new Error("采用区间已变化，请刷新后重看。");
+      setSrc(client.mediaUrl(projectId, result.mediaPath));
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : "接缝试片渲染失败");
+    } finally {
+      setRendering(false);
+    }
+  }
+
+  return <div className="flex flex-col gap-1.5 text-[11px]">
+    <span>{audit.evidence?.label ?? "前后镜尚未都采用视频，只能预览，不能确认动作连贯。"}</span>
+    {audit.visualNote && <span>{audit.visualNote}</span>}
+    {problem && <span role="alert">{problem}</span>}
+    {!src ? <button type="button" data-testid="btn-preview-seam" className="btn-secondary h-6 text-[11px]"
+      disabled={rendering} onClick={() => void preview()}>
+      {rendering ? "渲染中…" : digest ? "核对采用片段" : "渲染接缝试片"}
+    </button> : <>
+      <video data-testid="seam-preview-player" src={src} controls autoPlay playsInline
+        className="w-full max-h-[160px] object-contain bg-black"
+        onError={() => { clear(); setProblem("无法播放接缝，请核对原片。"); }}
+        onEnded={({ currentTarget: video }) => {
+          const ranges = video.played;
+          if (ranges.length === 1 && ranges.start(0) < 0.1 && ranges.end(0) >= video.duration - 0.1) setWatched(true);
+          else setProblem("请从头连续播放，核对剪点前后的动作。");
+        }}
+        onPlay={() => setProblem("")} />
+      {digest && <fieldset disabled={!watched} className="flex flex-col gap-1">
+        <label><input type="checkbox" checked={picture} onChange={(e) => setPicture(e.target.checked)} /> 景物、位置和方向接得上</label>
+        <label><input type="checkbox" checked={action} onChange={(e) => setAction(e.target.checked)} /> 动作有来由，没有重演或倒置</label>
+        <button type="button" data-testid="btn-seam-mark-verified" className="btn-secondary h-6 text-[11px]"
+          disabled={!watched || !picture || !action}
+          onClick={() => { onReview("verified", { digest, picture, action }); clear(); }}>确认两项通过</button>
+      </fieldset>}
+      <button type="button" onClick={clear}>关闭接缝试片</button>
+    </>}
+    <div className="flex flex-wrap gap-2">
+      {(["画面跳变", "动作因果不接"] as const).map((reason, i) =>
+        <button key={reason} type="button" data-testid={i ? "btn-seam-action-issue" : "btn-seam-mark-issue"}
+          className="btn-secondary h-6 text-[10px]"
+          onClick={() => { onReview("issue", { digest, picture, action, problem: reason }); clear(); }}>标记{reason}</button>)}
+    </div>
+  </div>;
+}

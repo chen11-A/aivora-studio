@@ -36,6 +36,7 @@ function restoreShot(db: SqliteDriver, sh: PersistedDirectorUndoSnapshot["shots"
     audio_jcut_sec: sh.audioJcutSec ?? 0, seam_sfx_type: sh.seamSfxType ?? "none",
     seam_sfx_volume_db: sh.seamSfxVolumeDb ?? -10, action_sfx_json: JSON.stringify(sh.actionSfxCues ?? []),
     overlay_card_json: json(sh.overlayCard), performance_sheet_json: json(sh.performanceSheet),
+    spatial_blocking_json: json(sh.spatialBlocking),
     playback_rate: sh.playbackRate ?? 1, freeze_tail_sec: sh.freezeTailSec ?? 0,
     impact_fx: sh.impactFx ?? "none", color_grade_preset: sh.colorGradePreset ?? "inherit",
     reframe_json: json(sh.reframe), speech_offset_sec: sh.speechOffsetSec ?? 0,

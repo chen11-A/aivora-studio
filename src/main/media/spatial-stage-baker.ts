@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { isSvgPlaceholderPath, resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
 import { computeSpatialBlockingDigest, inferTerrainPresetFromScene } from "../../shared/spatial-auto-blocking";
 import {
   SceneSpatialWorldSchema,
@@ -14,7 +15,6 @@ import {
 import { saveContentAddressedBytes, stageContentAddressedAsset } from "../storage/cas-file";
 import type { ProjectStore } from "../storage/project-store";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
-import { isSvgPlaceholderPath, resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
 
 /** 3D 预演垫图在版本列表中的来源标签，便于与真实首帧区分 */
 export const SPATIAL_PREVIEW_TAKE_LABEL = "[3D预演垫图] 空间走位合成帧";
@@ -30,6 +30,9 @@ const ALLOWED_WORLD_EXTS = new Set([
   ".webp",
 ]);
 
+const MAX_FRAME_BYTES = 4 * 1024 * 1024;
+const MAX_TOTAL_DECODED_BYTES = 64 * 1024 * 1024;
+
 function decodeImageDataUrl(dataUrl: string): { bytes: Buffer; ext: "png" | "jpg" | "webp" } {
   const match = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl.trim());
   if (!match) {
@@ -38,10 +41,27 @@ function decodeImageDataUrl(dataUrl: string): { bytes: Buffer; ext: "png" | "jpg
   const rawMime = match[1]!.toLowerCase();
   const ext = rawMime === "png" ? "png" : rawMime === "webp" ? "webp" : "jpg";
   const bytes = Buffer.from(match[2]!, "base64");
-  if (bytes.length < 32 || bytes.length > 8 * 1024 * 1024) {
-    throw new Error("3D 舞台单帧体积异常，已中止烘焙");
+  if (bytes.length < 32 || bytes.length > MAX_FRAME_BYTES) {
+    throw new Error("3D 舞台单帧体积异常（单帧上限 4MB），已中止烘焙");
   }
   return { bytes, ext };
+}
+
+function hasExternalGltfUri(filePath: string): boolean {
+  try {
+    const raw = readFileSync(filePath, "utf8");
+    const parsed = JSON.parse(raw) as {
+      buffers?: Array<{ uri?: unknown }>;
+      images?: Array<{ uri?: unknown }>;
+    };
+    const uris = [
+      ...(parsed.buffers ?? []).map((b) => b.uri),
+      ...(parsed.images ?? []).map((img) => img.uri),
+    ];
+    return uris.some((uri) => typeof uri === "string" && uri.trim().length > 0 && !uri.trim().startsWith("data:"));
+  } catch {
+    return false;
+  }
 }
 
 export async function bakeShotSpatialStageToAssets(input: {
@@ -83,10 +103,15 @@ export async function bakeShotSpatialStageToAssets(input: {
     const lastDecoded = decodeImageDataUrl(
       payload.lastFrameDataUrl || payload.framesDataUrls[payload.framesDataUrls.length - 1]!,
     );
+    let totalDecodedBytes = firstDecoded.bytes.length + lastDecoded.bytes.length;
 
     let seqExt: "png" | "jpg" | "webp" = "png";
     payload.framesDataUrls.forEach((frameUrl, idx) => {
       const decoded = decodeImageDataUrl(frameUrl);
+      totalDecodedBytes += decoded.bytes.length;
+      if (totalDecodedBytes > MAX_TOTAL_DECODED_BYTES) {
+        throw new Error("单镜 3D 烘焙序列总数据量超出上限（64MB），请缩短时长或降低画幅后重试");
+      }
       if (idx === 0) seqExt = decoded.ext;
       const framePath = path.join(workDir, `frame_${String(idx).padStart(4, "0")}.${seqExt}`);
       writeFileSync(framePath, decoded.bytes);
@@ -159,15 +184,17 @@ export async function bakeShotSpatialStageToAssets(input: {
     const allowFrameBinding = blockingBase.renderPass === "backdrop_composite";
     const bindFirstFrame = Boolean(payload.bindFirstFrameTake) && allowFrameBinding;
     const bindEndFrame = Boolean(payload.bindEndFrame) && allowFrameBinding;
+    const existingFirstFrame = resolveConfirmedFirstFrameTake(shot, ws.takes);
+    const hasConfirmedRasterFirstFrame = Boolean(
+      existingFirstFrame && !isSvgPlaceholderPath(existingFirstFrame.mediaPath),
+    );
     if (bindFirstFrame) {
-      const confirmed = resolveConfirmedFirstFrameTake(shot, ws.takes);
-      const hasRealFirstFrame = Boolean(confirmed && !isSvgPlaceholderPath(confirmed.mediaPath));
       projects.importShotTakeFromPath({
         projectId: payload.projectId,
         shotId: payload.shotId,
         kind: "image",
         sourceFilePath: stagedFirst.absPath,
-        preserveExistingSelection: hasRealFirstFrame,
+        preserveExistingSelection: hasConfirmedRasterFirstFrame,
         providerInfoLabel: SPATIAL_PREVIEW_TAKE_LABEL,
       });
     }
@@ -195,7 +222,11 @@ export async function bakeShotSpatialStageToAssets(input: {
 
     const boundParts: string[] = [];
     if (payload.bindReferenceVideo) boundParts.push("多参考运镜视频");
-    if (bindFirstFrame) boundParts.push("首帧构图垫图（3D预演）");
+    if (bindFirstFrame) {
+      boundParts.push(
+        hasConfirmedRasterFirstFrame ? "首帧构图候选（3D预演，保留原已选首帧）" : "首帧构图垫图（3D预演）",
+      );
+    }
     if (bindEndFrame) boundParts.push("目标尾帧");
 
     return {
@@ -239,6 +270,12 @@ export function importSceneSpatialWorldAsset(input: {
     return {
       ok: false,
       message: "不支持的 3D 场景文件格式（支持 .glb / .gltf / .ply / .splat 或深度图 .png/.jpg/.webp）",
+    };
+  }
+  if (ext === ".gltf" && hasExternalGltfUri(input.sourceFilePath)) {
+    return {
+      ok: false,
+      message: "该 .gltf 引用了外部 .bin 或贴图文件，单独导入会缺贴图/网格；请导出为单文件 .glb 或内嵌式 .gltf 后再导入。",
     };
   }
   const staged = stageContentAddressedAsset({

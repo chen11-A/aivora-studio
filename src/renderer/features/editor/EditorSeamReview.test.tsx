@@ -3,6 +3,7 @@ import * as React from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { auditEpisodeSeamsContinuity } from "@shared/seam-continuity-audit";
 import { evaluateEpisodeExportReadiness } from "@shared/media-selection";
 import { previewTimelineSnapshotKey, type EpisodePreviewTimeline } from "@shared/preview-timeline";
 import { computeEpisodeExportSnapshotDigest } from "@shared/studio-truth";
@@ -237,8 +238,30 @@ describe("Editor seam ±1s continuous playback, deterministic checks & 待看片
     expect(host.querySelector('[data-testid="editor-timecode"]')?.textContent).toContain("00:06.0 / 00:10.0");
     expect(host.querySelector('[data-testid="active-seam-window-badge"]')).toBeNull();
 
-    // 3. Clicking 已看片：连戏通过 marks the current pair verified
+    // 3. The timeline clock isn't proof of decoding the adopted trim. Check the rendered pair.
+    const digest = auditEpisodeSeamsContinuity(data.workspace, data.ep.id).seams[0]!.evidence!.digest;
+    const request = vi.spyOn(client, "previewShotSeam").mockResolvedValueOnce({
+      ok: true, mediaPath: "old.mp4", message: "旧版", reviewDigest: "stale",
+    }).mockResolvedValue({ ok: true, mediaPath: "seam.mp4", message: "已生成", reviewDigest: digest });
+    const renderPreview = () => host.querySelector<HTMLButtonElement>('[data-testid="btn-preview-seam"]')!;
+    await act(async () => renderPreview().click());
+    expect(host.textContent).toContain("采用区间已变化");
+    expect(host.querySelector('[data-testid="btn-seam-mark-verified"]')).toBeNull();
+    await act(async () => renderPreview().click());
+    expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ shotId: data.workspace.shots[0]!.id }));
+    const player = host.querySelector<HTMLVideoElement>('[data-testid="seam-preview-player"]')!;
+    const checks = host.querySelectorAll<HTMLInputElement>('[data-testid="shot-seam-continuity-card"] input');
+    const played = { length: 1, start: () => 4, end: () => 6 };
+    Object.defineProperty(player, "played", { value: played });
+    await act(async () => { player.dispatchEvent(new Event("ended")); });
+    expect(host.textContent).toContain("从头连续播放");
+    played.start = () => 0;
+    await act(async () => { player.dispatchEvent(new Event("ended")); });
+    await act(async () => checks[0]!.click());
     const verifyBtn = host.querySelector('[data-testid="btn-seam-mark-verified"]') as HTMLButtonElement;
+    expect(verifyBtn.disabled).toBe(true);
+    await act(async () => checks[1]!.click());
+    expect(verifyBtn.disabled).toBe(false);
     await act(async () => {
       verifyBtn.click();
     });

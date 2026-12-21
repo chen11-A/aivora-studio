@@ -140,6 +140,9 @@ async function runFal(
     );
   }
   const text = await submitRes.text().catch(() => "");
+  if (submitRes.status >= 500) {
+    throw new AmbiguousRemoteError(`fal.ai 提交返回 HTTP ${submitRes.status}，无法确认是否已扣费，已停止自动重试。`);
+  }
   if (!submitRes.ok) {
     throw new Error(`fal.ai 拒绝了请求 (HTTP ${submitRes.status})：${text.slice(0, 160)}`);
   }
@@ -219,6 +222,9 @@ async function runTripo(input: Spatial3dRunInput, fetcher: typeof fetch): Promis
     );
   }
   const subJson = (await sub.json().catch(() => ({}))) as { code?: number; data?: { task_id?: string }; message?: string };
+  if (sub.status >= 500) {
+    throw new AmbiguousRemoteError(`Tripo 提交返回 HTTP ${sub.status}，无法确认是否已扣费，已停止自动重试。`);
+  }
   if (!sub.ok || (subJson.code ?? 0) !== 0) {
     throw new Error(`Tripo 拒绝了请求 (HTTP ${sub.status}, code ${subJson.code ?? "?"}) ${subJson.message ?? ""}`.trim());
   }

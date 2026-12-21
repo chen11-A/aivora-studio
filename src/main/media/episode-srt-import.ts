@@ -1,3 +1,4 @@
+import { episodeSubtitleCutDigest } from "../../shared/episode-subtitle-track";
 import type { ProjectStore } from "../storage/project-store";
 import { buildFinalizedEpisodeTimelinePlan } from "./episode-timeline-plan";
 import { probeFfmpegStatus } from "./ffmpeg-locator";
@@ -63,12 +64,17 @@ export async function importEpisodeSrtText(input: {
     return { ok: false, message: prepared.message };
   }
 
+  const cutDigest = episodeSubtitleCutDigest(ws, input.episodeId);
+  if (cutDigest !== episodeSubtitleCutDigest(input.projects.openProject(input.projectId), input.episodeId)) {
+    return { ok: false, message: "导入期间剪辑已改变，请重新导入整集 SRT。" };
+  }
   const now = new Date().toISOString();
   input.projects.withProjectDb(input.projectId, (db) => {
     db.transaction(() => {
       db.run(
-        `UPDATE episodes SET subtitle_cues_json = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE episodes SET subtitle_cues_json = ?, subtitle_cut_digest = ?, updated_at = ? WHERE id = ?`,
         JSON.stringify(prepared.cues),
+        cutDigest,
         now,
         input.episodeId,
       );

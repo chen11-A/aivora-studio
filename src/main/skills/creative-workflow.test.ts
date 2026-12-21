@@ -12,6 +12,7 @@ import { extractScriptDialogueLines } from "./director-grounding";
 import { buildOfflineDirectorProposal } from "./director-prompt";
 import { buildScreenwriterOutline } from "./screenwriter-outline";
 import { DirectorService } from "./director-service";
+import { recordSuccessfulTakeInDb } from "../jobs/job-persistence";
 import * as paidText from "../jobs/paid-text-service";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { OAuthManager } from "../auth/auth-manager";
@@ -171,9 +172,17 @@ describe("创意到可交付的真实工作流", () => {
   it("invalidates only changed picture joins and keeps marked failures as delivery blockers", () => {
     const { store, projectId, episodeId, shots } = fixture();
     const [a, b] = shots;
+    const ids = { prevShotId: a!.id, nextShotId: b!.id };
+    expect(buildSeamVisualReviewUpdate(store.openProject(projectId), ids, "verified")).toBeNull();
+    for (const shot of shots) {
+      const { takeId } = recordSuccessfulTakeInDb(store, { projectId, shotId: shot.id, kind: "video",
+        media: { mediaPath: `assets/${shot.id}.mp4`, mediaSha256: shot.id }, promptSnapshot: "test", providerInfo: "test" });
+      store.selectTake({ projectId, shotId: shot.id, takeId, kind: "video" });
+    }
     const build = (status: "verified" | "issue") => {
       const ws = store.openProject(projectId);
-      const patch = buildSeamVisualReviewUpdate(ws, { prevShotId: a!.id, nextShotId: b!.id }, status)!;
+      const digest = auditEpisodeSeamsContinuity(ws, episodeId).seams[0]!.evidence!.digest;
+      const patch = buildSeamVisualReviewUpdate(ws, ids, status, { digest, picture: true, action: true })!;
       store.updateShot({ ...patch, projectId });
     };
     const read = () => auditEpisodeSeamsContinuity(store.openProject(projectId), episodeId).seams[0]!;

@@ -176,13 +176,11 @@ export function runLiveVideoProviderPreflight(input: {
     return v.ok ? { ok: true, notice: v.notice } : { ok: false, reason: v.reason };
   }
 
-  const supportsRefVideo =
-    input.protocol === "seedance-video" ||
-    input.protocol === "comfy-worker" ||
-    m.includes("seedance");
+  const isSeedance = input.protocol === "seedance-video" || m.includes("seedance");
+  const supportsRefVideo = isSeedance || input.protocol === "comfy-worker";
   const supportsMultimodalRef = supportsRefVideo || input.protocol === "gemini-official";
   const supportsFirstLast =
-    supportsRefVideo ||
+    isSeedance ||
     input.protocol === "gemini-official" ||
     input.protocol === "kling-video" ||
     m.includes("kling");

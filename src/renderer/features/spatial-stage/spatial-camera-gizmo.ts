@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { ShotSpatialBlocking, SpatialCameraPose } from "@shared/types/spatial-stage";
+import { disposeObject3DTree } from "./spatial-world-loaders";
 
 /**
  * 俯视沙盘里的摄像机可视化（审计 P1）：
@@ -55,6 +56,7 @@ export function rebuildTopdownCameraGizmo(
   blocking: ShotSpatialBlocking,
   aspect: number,
 ): void {
+  disposeObject3DTree(group);
   group.clear();
   group.add(buildFrustum(blocking.cameraStart, aspect, START_COLOR));
   const [sx, , sz] = blocking.cameraStart.position;
@@ -75,4 +77,28 @@ export function rebuildTopdownCameraGizmo(
       new THREE.ArrowHelper(dir, new THREE.Vector3(sx, GIZMO_Y, sz), travel, 0xe2e8f0, 0.28, 0.18),
     );
   }
+}
+
+/**
+ * 俯视视图：重建机位示意并自适应正交相机范围（保证起/收机位与视锥都在画面内）。
+ * 返回当前俯视半高，供鼠标拾取换算使用。
+ */
+export function updateTopdownCameraView(
+  group: THREE.Group,
+  topCam: THREE.OrthographicCamera,
+  blocking: ShotSpatialBlocking,
+  aspect: number,
+): number {
+  rebuildTopdownCameraGizmo(group, blocking, aspect);
+  let need = 6.5;
+  for (const pose of [blocking.cameraStart, blocking.cameraEnd]) {
+    need = Math.max(need, Math.abs(pose.position[2]) + 1.2, Math.abs(pose.position[0]) / aspect + 1.2);
+  }
+  const halfH = Math.min(16, need);
+  topCam.left = -halfH * aspect;
+  topCam.right = halfH * aspect;
+  topCam.top = halfH;
+  topCam.bottom = -halfH;
+  topCam.updateProjectionMatrix();
+  return halfH;
 }

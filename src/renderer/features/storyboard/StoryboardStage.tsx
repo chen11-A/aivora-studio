@@ -307,7 +307,7 @@ export function StoryboardStage() {
         }}
         onDrop={handleCanvasDrop}
       >
-        <div className="h-10 px-3 sm:px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 shrink-0">
+        <div className="h-10 px-2 sm:px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-1 sm:gap-2 shrink-0">
           <SlidingSegmentedControl<"detail" | "grid">
             ariaLabel="分镜视图模式"
             size="sm"
@@ -320,7 +320,7 @@ export function StoryboardStage() {
                 testId: "btn-storyboard-view-detail",
                 content: () => (
                   <>
-                    <Square className="w-3 h-3" />
+                    <Square className="w-3 h-3 hidden sm:block" />
                     <span>单镜精修</span>
                   </>
                 ),
@@ -330,14 +330,14 @@ export function StoryboardStage() {
                 testId: "btn-storyboard-view-grid",
                 content: () => (
                   <>
-                    <LayoutGrid className="w-3 h-3" />
+                    <LayoutGrid className="w-3 h-3 hidden sm:block" />
                     <span>全集总览</span>
                   </>
                 ),
               },
             ]}
           />
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             {currentShot && (
               <ScenePreviewButton workspace={workspace} shot={currentShot} pauseClip={() => { previewVideoRef.current?.pause(); speechPreviewRef.current?.pause(); }} />
             )}
@@ -346,20 +346,20 @@ export function StoryboardStage() {
               data-testid="btn-open-grid-keyframe"
               disabled={!currentShot}
               onClick={() => setGridModalOpen(true)}
-              className="aivora-pressable h-7 px-2 sm:px-2.5 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 sm:gap-1.5 cursor-pointer disabled:opacity-50"
+              className="aivora-pressable h-7 px-1.5 sm:px-2.5 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 sm:gap-1.5 cursor-pointer disabled:opacity-50"
               title="2×2 / 3×3 宫格首帧提示词与 FFmpeg 无损自动切镜"
             >
-              <Grid2x2 className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
+              <Grid2x2 className="w-3.5 h-3.5 text-[var(--accent-primary-text)] hidden sm:block" />
               <span>宫格首帧</span>
             </button>
             <button
               type="button"
               data-testid="btn-open-skill-templates"
               onClick={() => setSkillModalOpen(true)}
-              className="aivora-pressable h-7 px-2 sm:px-2.5 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 sm:gap-1.5 cursor-pointer"
+              className="aivora-pressable h-7 px-1.5 sm:px-2.5 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 sm:gap-1.5 cursor-pointer"
               title="切换内置赛道导演 SKILL.md（现代爽剧/古风仙侠/悬疑/武戏）或导入自定义模板"
             >
-              <BookOpen className="w-3.5 h-3.5 text-[var(--accent-amber-text)]" />
+              <BookOpen className="w-3.5 h-3.5 text-[var(--accent-amber-text)] hidden sm:block" />
               <span>赛道模板</span>
             </button>
           </div>

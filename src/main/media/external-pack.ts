@@ -98,8 +98,10 @@ export function exportExternalShotPack(input: {
   const packFolderName = `${sanitizeSegment(input.workspace.project.name, "作品")}_${sanitizeSegment(episode.title, "分集")}_外采包`;
   const outputDir = path.join(path.resolve(input.targetDir), packFolderName);
   const framesDir = path.join(outputDir, "首帧图");
+  const spatialDir = path.join(outputDir, "空间走位参考");
   const dropDir = path.join(outputDir, "回流放入这里");
   rmSync(framesDir, { recursive: true, force: true });
+  rmSync(spatialDir, { recursive: true, force: true });
   mkdirSync(framesDir, { recursive: true });
   mkdirSync(dropDir, { recursive: true });
 
@@ -426,14 +428,14 @@ export async function commitExternalDropImport(
       const durationSec =
         item.mediaKind === "video" ? await probeFileDurationSec(stagedPath, "video") : null;
 
-      // F04: Default (overwriteSelectedVideo=false) strictly creates candidate takes; honor explicit user opt-in checkbox when true
+      // A batch match identifies the shot, never the chosen take.
       projects.importShotTakeFromPath({
         projectId: input.projectId,
         shotId: item.shotId,
         kind: item.mediaKind,
         sourceFilePath: stagedPath,
         durationSec,
-        preserveExistingSelection: !input.overwriteSelectedVideo,
+        preserveExistingSelection: true,
       });
       shotShas.add(stagedSha);
       existingShasByShot.set(item.shotId, shotShas);
@@ -452,11 +454,7 @@ export async function commitExternalDropImport(
   const fresh = projects.openProject(input.projectId);
   const summaryParts: string[] = [];
   if (importedCount > 0) {
-    summaryParts.push(
-      input.overwriteSelectedVideo
-        ? `已回流导入并设为当前使用 ${importedCount} 个版本（旧版本已保留在历史候选）`
-        : `已安全回流导入 ${importedCount} 个候选版本`,
-    );
+    summaryParts.push(`已导入 ${importedCount} 个候选，当前版本不变。请在分镜中预览后选用。`);
   }
   if (rejectedCount > 0) summaryParts.push(`因内容变更或校验不符拦截 ${rejectedCount} 个`);
   if (skippedCount > 0) summaryParts.push(`跳过重复/缺失 ${skippedCount} 个`);

@@ -49,18 +49,13 @@ export function supportsProviderModel(
   modelId: string,
 ): boolean {
   if (cap === "spatial3d") {
-    if (proto === "fal-3d" || proto === "tripo-3d" || proto === "hunyuan-3d") return true;
-    if (proto === "comfy-worker") {
-      return /depth|3d|trellis|tripo|hunyuan3d|splat|moge/i.test(modelId);
-    }
-    return false;
+    return proto === "fal-3d" || proto === "tripo-3d" || proto === "hunyuan-3d";
   }
   if (proto === "fal-3d" || proto === "tripo-3d" || proto === "hunyuan-3d") return false;
   if (proto === "gemini-official") return matchesGeminiCapability(cap, modelId);
   if (cap === "script") return proto === "openai-chat";
   if (proto === "comfy-worker") {
     const lower = modelId.toLowerCase();
-    if (/depth|trellis|tripo|hunyuan3d|splat|moge/.test(lower)) return false;
     const isVideo = /wan|ltx|svd|cogvideo|hunyuan|mochi|i2v|t2v|video/.test(lower);
     if (cap === "video") return isVideo;
     if (cap === "image") return !isVideo;
@@ -102,12 +97,10 @@ export function inspectActiveVideoRefSupport(snapshot: ModelCenterSnapshot | nul
   }
   const prov = snapshot.providers.find((p) => p.id === binding.sourceId);
   const proto = prov?.protocol;
-  const supportsDirectRefVideo =
-    proto === "seedance-video" ||
-    proto === "comfy-worker" ||
-    /seedance/i.test(binding.modelId);
+  const isSeedance = proto === "seedance-video" || /seedance/i.test(binding.modelId);
+  const supportsDirectRefVideo = isSeedance || proto === "comfy-worker";
   const supportsFirstLast =
-    supportsDirectRefVideo ||
+    isSeedance ||
     proto === "kling-video" ||
     proto === "gemini-official" ||
     /kling/i.test(binding.modelId);

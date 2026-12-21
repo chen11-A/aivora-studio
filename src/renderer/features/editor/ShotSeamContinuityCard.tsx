@@ -1,13 +1,17 @@
-import { AlertTriangle, CheckCircle2, Eye, Film, Play, ShieldAlert } from "lucide-react";
+import type { ReviewConfirmation } from "@shared/seam-evidence";
+import { AdoptedSeamReview } from "./AdoptedSeamReview";
+import { AlertTriangle, Eye, Film, Play } from "lucide-react";
 import type { SeamContinuityAudit } from "@shared/seam-continuity-audit";
 import type { SeamVisualReviewStatus } from "@shared/types/continuity";
 
 export function ShotSeamContinuityCard(props: {
   audit: SeamContinuityAudit;
+  projectId: string;
+  episodeId: string;
   cutTimeSec: number | null;
   candidateCount?: number;
   onPlaySeam: () => void;
-  onSetVisualStatus: (status: SeamVisualReviewStatus) => void;
+  onSetVisualStatus: (status: SeamVisualReviewStatus, proof?: ReviewConfirmation) => void;
   onOpenContinuation?: () => void;
 }) {
   const { audit, cutTimeSec, candidateCount = 0, onPlaySeam, onSetVisualStatus, onOpenContinuation } = props;
@@ -104,8 +108,8 @@ export function ShotSeamContinuityCard(props: {
           <AlertTriangle className="w-3.5 h-3.5 text-[var(--accent-amber-text)] shrink-0 mt-0.5" />
           <span>
             {audit.visualInvalidated
-              ? "上一镜或本镜已换版/改裁切，旧看片记录已失效，请重新「看接缝」后确认。"
-              : "未经过人眼看片前均标「待看片」（灯笼亮灭/换手/跳景不可用 FFmpeg 技术绿灯替代）。"}
+              ? "旧记录不适用于当前镜头，请核对采用片段后再确认。"
+              : "参考图和镜头计划不能证明实片连贯。看完采用片段，再核对画面和动作。"}
           </span>
         </div>
       )}
@@ -139,33 +143,8 @@ export function ShotSeamContinuityCard(props: {
             )}
           </button>
         )}
-        <button
-          type="button"
-          data-testid="btn-seam-mark-verified"
-          onClick={() => onSetVisualStatus("verified")}
-          className={`aivora-pressable h-6 px-2 rounded-md border text-[10px] inline-flex items-center gap-1 cursor-pointer ${
-            audit.visualStatus === "verified"
-              ? "bg-[var(--accent-success-soft)] border-[var(--accent-success-border)] text-[var(--accent-success-text)] font-medium"
-              : "bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <CheckCircle2 className="w-3 h-3" />
-          <span>已看片：连戏通过</span>
-        </button>
-        <button
-          type="button"
-          data-testid="btn-seam-mark-issue"
-          onClick={() => onSetVisualStatus("issue")}
-          className={`aivora-pressable h-6 px-2 rounded-md border text-[10px] inline-flex items-center gap-1 cursor-pointer ${
-            audit.visualStatus === "issue"
-              ? "bg-[var(--accent-danger-soft)] border-[var(--accent-danger-border)] text-[var(--accent-danger-text)] font-medium"
-              : "bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <ShieldAlert className="w-3 h-3" />
-          <span>标为穿帮</span>
-        </button>
       </div>
+      <AdoptedSeamReview projectId={props.projectId} episodeId={props.episodeId} audit={audit} onReview={onSetVisualStatus} />
     </div>
   );
 }

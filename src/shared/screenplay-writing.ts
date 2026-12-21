@@ -1,4 +1,4 @@
-import { findMissingBriefFacts } from "./story-obligations";
+import { checkBriefFacts, screenplayHeading as heading } from "./story-obligations";
 import { isCreativeBriefOnly } from "./story-intake";
 import type { Episode, UpdateEpisodeInput } from "./types/domain";
 
@@ -56,7 +56,10 @@ export function buildScreenplayWritingPrompt(brief: string, targetSec: number, s
     "先在内部按「人物要什么 → 遇到什么阻碍 → 做了什么选择 → 付出什么代价」排出戏剧节拍。每场开头写清人物处境，结尾写清下一场需要承接的结果。不要输出提纲，也不要用新设定填补原作空白。",
     "每场用「第一场 · 地点 · 内景/外景 · 时间」格式；同地跨时也明写。跨场用观众看得见或听得见的线索交代从哪里、何时、为什么切过去。",
     "每场把不可省略的因果、状态变化或转场证据单独成行，以【必拍】开头，后面直接写可见动作或可听台词；不要只写‘多年过去’‘气氛紧张’这种不可验证的概述。",
-    "如果创意含【必保】行，把其中事实的关键原话逐项写入对应【必拍】行。可以补能拍出来的反应与过渡，不改原作人物关系、地点、动作结果或事件顺序。",
+    "人物做决定的场次，先写一行【必拍】交代需求或阻碍，再写一行【必拍】让人看见选择和后果。不能只换地点交代决定；纯过场不强加人物动机。",
+    "关键转折用画面交代谁或什么先触发、作用在谁身上、结果留在哪里。被迫和主动不能混写；若施力者按原文不露面，用可见结果或原有声音交代，不新增入画人物。",
+    "跨时转场交代时间确实已经过去；相似构图或同一个声音只负责接镜，不得暗示前一个物件或动作造成下一场事件。",
+    "如果创意含【必保】行，按所列顺序把其中事实的关键原话逐项写入对应【必拍】行。可以补能拍出来的反应与过渡，不改原作人物关系、地点、动作结果或事件顺序。",
     "把心理、阶层和世界规则变成可见的行为、环境或反应。对白有目的，别让人物互相讲解两人都知道的事；只让角色说自己此刻知道的内容。",
     "动作单独成段，说明可见的起势、变化和收势；对白独立成行，格式为「姓名：对白」。上一场没做完的动作可以续接，不要重演关键事件。结尾写到完整。",
     "写出足够支撑目标时长的有效动作和对话节拍，不靠长时间定格、重复动作或大量旁白。避免照抄创作要求。",
@@ -72,14 +75,12 @@ export function normalizeScreenplayDraft(response: string, brief: string, target
   const raw = response.trim().replace(/^```(?:text|markdown|md)?\s*\n/i, "").replace(/\n```\s*$/, "").trim();
   const body = raw.split(/\r?\n/).filter((line) => !isScreenplayTargetHeader(line)).join("\n").trim();
   const lines = body.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const heading = /^第[零一二三四五六七八九十百\d]+\s*[场幕][\s·:：—-]+\S/;
   if (body.length > 32_000 || body === brief.trim() || isCreativeBriefOnly(body) ||
       !lines.some((line) => heading.test(line)) ||
       lines.filter((line) => !heading.test(line)).join("").length < 32) {
     throw new Error("没有得到完整剧本。请确认回复包含明确场次和可拍的正文，不要贴回创意或提示词。");
   }
-  const missingFacts = findMissingBriefFacts(brief, body);
-  if (missingFacts.length) throw new Error(`剧本缺少明确标注的必保事实：${missingFacts.join("；")}。请补入对应「必拍」段。`);
+  checkBriefFacts(brief, body);
   return `目标片长：${targetSec} 秒\n\n${body}`;
 }
 

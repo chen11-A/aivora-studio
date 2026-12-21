@@ -156,7 +156,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     projectId: string;
     episodeId: string;
     shotId: string;
-  }) => Promise<{ ok: boolean; mediaPath?: string; durationSec?: number; message: string }>;
+  }) => Promise<{ ok: boolean; mediaPath?: string; reviewDigest?: string; durationSec?: number; message: string }>;
 
   // External web workflow pack export & drop-folder batch import
   exportExternalShotPack: (input: {

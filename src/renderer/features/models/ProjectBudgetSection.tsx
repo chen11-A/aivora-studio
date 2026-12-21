@@ -39,22 +39,24 @@ export function ProjectBudgetSection() {
   if (!projectId || !summary) return null;
 
   async function handleSaveCap() {
-    const parsed = capUsdDraft.trim() === "" ? 0 : Number(capUsdDraft);
-    if (!Number.isFinite(parsed) || parsed < 0) {
-      showToast("请输入有效的非负金额（留空或 0 表示不设上限）");
+    const draft = capUsdDraft.trim();
+    const quotedCents = Math.round(Number(draft) * 100);
+    if ((draft && !/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(draft)) ||
+        !Number.isSafeInteger(quotedCents) || quotedCents < 0) {
+      showToast("请输入最多两位小数的非负美元金额。留空或 0 会移除上限，不会禁用付费请求。");
       return;
     }
     setSaving(true);
     try {
       const next = await getDesktopClient().setProjectBudgetCap({
         projectId,
-        maxBudgetCents: Math.round(parsed * 100),
+        maxBudgetCents: quotedCents,
       });
       setSummary(next);
       setCapUsdDraft(next.maxBudgetCents > 0 ? (next.maxBudgetCents / 100).toFixed(2) : "");
       showToast(
         next.maxBudgetCents > 0
-          ? `已设置当前作品预算上限为 ${formatUsd(next.maxBudgetCents)}，所有付费调用发送前统一拦截。`
+          ? `已设置当前作品预算上限为 ${formatUsd(next.maxBudgetCents)}，按本地估算拦截超额请求，不代表服务商实际账单。`
           : "已取消当前作品预算上限。",
       );
     } finally {

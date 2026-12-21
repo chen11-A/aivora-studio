@@ -84,6 +84,9 @@ export function inferTerrainPresetFromScene(
   }
   const combined = `${scene?.title ?? ""} ${scene?.summary ?? ""} ${sceneAsset?.name ?? ""} ${sceneAsset?.description ?? ""}`;
   if (/(断桥|石桥|拱桥|木桥|桥心|桥头)/u.test(combined)) return "bridge";
+  if (/(洞窟|石窟|山洞|仙魔洞|地宫|石室|墓穴|秘境)/u.test(combined)) return "cave";
+  if (/(山脊|悬崖|绝壁|崖壁|峰顶|山巅|高台)/u.test(combined)) return "ridge";
+  if (/(河滩|卵石|浅滩|溪畔|河畔|岸滩)/u.test(combined)) return "riverbank";
   if (/(码头|渡口|栈桥|渡船|江岸|河岸|水岸|甲板)/u.test(combined)) return "pier";
   if (/(室内|屋内|书店|铺子|钟表铺|客栈|大殿|房内|阁楼|窗前)/u.test(combined)) return "indoor_room";
   if (/(街|巷|胡同|长廊|坊市|古道)/u.test(combined)) return "alley";
@@ -113,6 +116,45 @@ export function inferLightAnglesFromNotes(
   return { lightAzimuthDeg: azimuth, lightElevationDeg: elevation };
 }
 
+// Only infer blocking from attributable affirmative clauses. This is not a
+// narrative parser: uncertain subjects and unnamed group actions remain manual.
+const NEGATED_ACTION = /(?:不|未|没有|别|莫|拒绝|禁止|避免|无需|无须)/u;
+const CONVERGING_ACTION = /(?:对撞|碰撞|交锋|冲向桥心|合击|近身交手)/u;
+
+function inferActorActionClauses(text: string, onScreen: Asset[], knownActors: Asset[]) {
+  const byActor = new Map(onScreen.map((actor) => [actor.id, [] as string[]]));
+  const actorNames = [...knownActors].sort((a, b) => b.name.length - a.name.length);
+  let converging = false;
+  for (const clause of text.split(/[，。；！？、,;.!?：:\n]/u).map((part) => part.trim())) {
+    if (!clause) continue;
+    let action = clause.replace(/^(?:画面)?[左右](?:侧|边|方)?(?:的|有)?/u, "");
+    const subjects: Asset[] = [];
+    for (;;) {
+      const actor = actorNames.find(({ name }) => action.startsWith(name));
+      if (!actor) break;
+      subjects.push(actor);
+      action = action.slice(actor.name.length);
+      const conjunction = /^(?:与|和|及|跟)/u.exec(action)?.[0];
+      if (!conjunction || !actorNames.some(({ name }) => action.slice(conjunction.length).startsWith(name))) break;
+      action = action.slice(conjunction.length);
+    }
+    if (subjects.length === 0 && onScreen.length === 1 &&
+      /^(?:振翅|飞掠|飞出|俯冲|伏地|倒地|躺下|跌倒|坐下|盘坐|站起|施法|掐诀|挥剑|迈步|缓步|走向)/u.test(action)) {
+      subjects.push(onScreen[0]!);
+    }
+    if (NEGATED_ACTION.test(action) || actorNames.some(({ name }) => action.includes(name))) continue;
+    // Watching another subject act is not itself the watched action.
+    if (/^(?:只见|目睹|看见|看到|望见|听见|看着|望着|注视|发现)/u.test(action)) continue;
+    // A relative phrase ("李七夜身旁的鸟…") does not identify the named actor as mover.
+    if (/^(?:身旁|旁边|身边|背后|身后|脚下|面前|头顶|周围|的身旁|的背后)/u.test(action)) continue;
+    const namedOnScreen = subjects.filter(({ id }) => byActor.has(id));
+    for (const { id } of namedOnScreen) byActor.get(id)!.push(action);
+    if (new Set(namedOnScreen.map(({ id }) => id)).size >= 2 &&
+      namedOnScreen.length === onScreen.length && CONVERGING_ACTION.test(action)) converging = true;
+  }
+  return { byActor, converging };
+}
+
 function inferPoseAndProp(text: string, assetDesc: string): {
   pose: SpatialActorPose;
   prop: SpatialPropKind;
@@ -124,7 +166,10 @@ function inferPoseAndProp(text: string, assetDesc: string): {
   else if (/(书|卷|信|怀表|钥匙)/u.test(combined)) prop = "scroll";
 
   let pose: SpatialActorPose = "idle";
-  if (/(施法|掐诀|结印|法印|灵力|术法|符)/u.test(text)) pose = "cast_spell";
+  if (/(振翅|飞掠|掠过|飞出|俯冲|凌空|御剑|浮空|高飞)/u.test(text)) pose = "fly";
+  else if (/(倒地|躺|伏地|落水|摔倒|趴在)/u.test(text)) pose = "prone";
+  else if (/(坐下|盘坐|跪坐|席地|坐在)/u.test(text)) pose = "sit";
+  else if (/(施法|掐诀|结印|法印|灵力|术法|符)/u.test(text)) pose = "cast_spell";
   else if (/(挥剑|斩|劈|刺|剑气|出剑)/u.test(text)) pose = "slash";
   else if (/(冲|撞|对撞|突进|扑|跃)/u.test(text)) pose = "charge";
   else if (/(走|迈步|步入|登船|转身离开|缓步)/u.test(text)) pose = "walk";
@@ -248,46 +293,60 @@ function autoInferShotBlockingInternal(
   });
 
   const count = sortedChars.length;
-  const isConverging = /(对撞|碰撞|交锋|冲向桥心|合击|近身交手)/u.test(promptText);
+  const { byActor, converging: isConverging } = inferActorActionClauses(shot.visualPrompt, sortedChars, allChars);
   const actors: SpatialActorTrack[] = sortedChars.map((charAsset, idx) => {
     const prev = prevByAssetId.get(charAsset.id);
     const defaultX = count === 1 ? 0 : Number(((idx - (count - 1) / 2) * 3.2).toFixed(2));
     const startX = prev ? prev.endPos[0] : defaultX;
     const startZ = prev ? prev.endPos[2] : 0;
-    const { pose, prop } = inferPoseAndProp(promptText, charAsset.description);
+    const actorText = (byActor.get(charAsset.id) ?? []).join(" ");
+    const { pose, prop } = inferPoseAndProp(actorText, charAsset.description);
+    const startY = prev ? prev.endPos[1] : pose === "fly" ? 2.2 : 0;
     let endX = startX;
+    let endY = pose === "fly" ? Math.max(2.2, Number((startY + 0.35).toFixed(2))) : startY;
     if (isConverging && count >= 2) {
       endX = startX < 0 ? -0.65 : startX > 0 ? 0.65 : 0;
+    } else if (pose === "fly") {
+      const dx = count > 1 ? Math.min(1.6, Math.abs(startX) * 0.55) : 1.6;
+      endX = Number((startX + (startX <= 0 ? dx : -dx)).toFixed(2));
+      if (/(俯冲|降落|扑向)/u.test(actorText)) endY = 0.6;
     } else if (pose === "charge") {
       endX = startX < 0 ? Number((startX + 1.1).toFixed(2)) : Number((startX - 1.1).toFixed(2));
     } else if (pose === "walk") {
       endX = Number((startX + (startX <= 0 ? 0.65 : -0.65)).toFixed(2));
     }
-    const yawDeg = count >= 2 ? (startX <= 0 ? 90 : -90) : 0;
+    const yawDeg = prev ? prev.yawDeg : count >= 2 ? (startX <= 0 ? 90 : -90) : 0;
     const paletteIdx = Math.max(0, allChars.findIndex((c) => c.id === charAsset.id));
     return {
       assetId: charAsset.id,
       label: charAsset.name,
       colorHex: prev?.colorHex ?? ACTOR_PALETTE[paletteIdx % ACTOR_PALETTE.length]!,
-      startPos: [startX, 0, startZ],
-      endPos: [endX, 0, startZ],
+      startPos: [startX, startY, startZ],
+      endPos: [endX, endY, startZ],
       yawDeg,
       actionPose: isConverging && pose === "idle" ? "charge" : pose,
       propKind: prev && prop === "none" ? prev.propKind : prop,
     };
   });
 
+  const actorCenterY = (act: SpatialActorTrack) =>
+    Number((act.startPos[1] + (act.actionPose === "prone" ? 0.35 : act.actionPose === "sit" ? 0.85 : 1.35)).toFixed(2));
+
   const baseScale = isConverging && actors.length >= 2 && shot.scale === "特写" ? "中景" : shot.scale;
   const { dist, fovDeg, height } = cameraDistanceAndFovForScale(baseScale);
   let focusTarget: Vec3Tuple = [0, 1.32, 0];
   if (actors.length === 1) {
-    focusTarget = [actors[0]!.startPos[0], 1.35, actors[0]!.startPos[2]];
+    focusTarget = [actors[0]!.startPos[0], actorCenterY(actors[0]!), actors[0]!.startPos[2]];
   } else if (!isConverging && (shot.scale === "近景" || shot.scale === "特写") && actors.length >= 2) {
     const focused =
       actors.find((a) => shot.speaker === a.label || shot.title.includes(a.label)) ?? actors[0]!;
-    focusTarget = [focused.startPos[0], 1.4, focused.startPos[2]];
+    focusTarget = [focused.startPos[0], actorCenterY(focused), focused.startPos[2]];
+  } else if (actors.length >= 2) {
+    const avgY = actors.reduce((acc, a) => acc + actorCenterY(a), 0) / actors.length;
+    focusTarget = [0, Number(avgY.toFixed(2)), 0];
   }
-  const baseCamPos: Vec3Tuple = [focusTarget[0], height, Number((focusTarget[2] + dist).toFixed(2))];
+  const camY = Number(Math.max(height, focusTarget[1] + 0.25).toFixed(2));
+  const baseCamPos: Vec3Tuple = [focusTarget[0], camY, Number((focusTarget[2] + dist).toFixed(2))];
   const { cameraStart, cameraEnd } = buildCameraMotionPair(
     baseCamPos,
     focusTarget,
@@ -307,6 +366,49 @@ function autoInferShotBlockingInternal(
     bakedFirstFramePath: null,
     bakedLastFramePath: null,
     bakedDigest: null,
+  };
+}
+
+/**
+ * Inherits the previous shot's ending actor positions, facing yaw, and (when same scene)
+ * terrain + key-light anchor without overwriting the current shot's camera framing.
+ */
+export function inheritPrevShotEndBlocking(
+  current: ShotSpatialBlocking,
+  prev: ShotSpatialBlocking,
+  sameScene = true,
+): ShotSpatialBlocking {
+  const prevById = new Map(prev.actors.map((a) => [a.assetId, a]));
+  const nextActors = current.actors.map((actor) => {
+    const p = prevById.get(actor.assetId);
+    if (!p) return actor;
+    const dx = actor.endPos[0] - actor.startPos[0];
+    const dy = actor.endPos[1] - actor.startPos[1];
+    const dz = actor.endPos[2] - actor.startPos[2];
+    const startPos: Vec3Tuple = [p.endPos[0], p.endPos[1], p.endPos[2]];
+    const endPos: Vec3Tuple = [
+      Number((startPos[0] + dx).toFixed(2)),
+      Number(Math.max(0, startPos[1] + dy).toFixed(2)),
+      Number((startPos[2] + dz).toFixed(2)),
+    ];
+    return {
+      ...actor,
+      startPos,
+      endPos,
+      yawDeg: p.yawDeg,
+      propKind: actor.propKind === "none" ? p.propKind : actor.propKind,
+    };
+  });
+  return {
+    ...current,
+    ...(sameScene
+      ? {
+          terrainPreset: prev.terrainPreset,
+          lightAzimuthDeg: prev.lightAzimuthDeg,
+          lightElevationDeg: prev.lightElevationDeg,
+        }
+      : {}),
+    actors: nextActors,
   };
 }
 
@@ -361,4 +463,10 @@ export function autoInferShotBlocking(input: {
     upstream.latestActorById,
     upstream.latestMultiActorBlocking,
   );
+}
+
+
+// Opening the stage is a review, not a request to regenerate saved blocking.
+export function resolveInitialSpatialBlocking(input: Parameters<typeof autoInferShotBlocking>[0]): ShotSpatialBlocking {
+  return input.shot.spatialBlocking ?? autoInferShotBlocking(input);
 }

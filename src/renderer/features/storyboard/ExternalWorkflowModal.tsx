@@ -34,7 +34,6 @@ export function ExternalWorkflowModal(props: {
   const [scanning, setScanning] = useState(false);
   const [scanRes, setScanRes] = useState<ExternalDropScanResult | null>(null);
   const [manualBindings, setManualBindings] = useState<Record<string, string>>({});
-  const [overwriteSelectedVideo, setOverwriteSelectedVideo] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [watchState, setWatchState] = useState<DownloadWatchState | null>(null);
 
@@ -122,7 +121,6 @@ export function ExternalWorkflowModal(props: {
         projectId,
         episodeId,
         items: readyToCommit,
-        overwriteSelectedVideo,
       });
       if (res.workspace) {
         useStudioStore.setState({ workspace: res.workspace, saveState: "saved" });
@@ -349,14 +347,9 @@ export function ExternalWorkflowModal(props: {
                 ))}
               </div>
 
-              <label className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)] cursor-pointer pt-1">
-                <input
-                  type="checkbox"
-                  checked={overwriteSelectedVideo}
-                  onChange={(e) => setOverwriteSelectedVideo(e.target.checked)}
-                />
-                <span>导入后立即设为当前使用版本（默认保留已有选定视频）</span>
-              </label>
+              <p className="text-xs text-[var(--text-secondary)] pt-1">
+                新图片和视频只加入候选，不替换当前版本。请在分镜中预览后选用。
+              </p>
 
               <button
                 type="button"
@@ -366,7 +359,7 @@ export function ExternalWorkflowModal(props: {
                 className="btn-primary justify-center"
               >
                 {committing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                <span>{committing ? "正在入库…" : `确认批量导入 ${readyToCommit.length} 个文件`}</span>
+                <span>{committing ? "正在入库…" : `加入候选： ${readyToCommit.length} 个文件`}</span>
               </button>
             </div>
           )}

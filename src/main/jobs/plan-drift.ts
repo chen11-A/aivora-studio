@@ -160,6 +160,10 @@ export function detectGenerationPlanDrift(
     }
   }
 
+  const curSpatialGuideImagePath =
+    plan.kind === "image" && !isEndFrameImage
+      ? (shot.spatialBlocking?.bakedFirstFramePath ?? null)
+      : null;
   const prepared = injectLockedReferences(
     ws,
     ws.dirPath,
@@ -167,6 +171,7 @@ export function detectGenerationPlanDrift(
     plan.kind === "video" || isEndFrameImage ? (confirmedFirstFrame?.mediaPath ?? null) : null,
     curEndFramePath,
     isEndFrameImage ? "out" : "in",
+    curSpatialGuideImagePath,
   );
   if (isEndFrameImage) {
     const curEndPrompt = buildShotEndFramePrompt(ws, shot);

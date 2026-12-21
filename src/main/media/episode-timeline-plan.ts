@@ -1,3 +1,4 @@
+import { effectiveEpisodeSubtitleCues } from "../../shared/episode-subtitle-track";
 import {
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
@@ -314,7 +315,7 @@ export async function buildFinalizedEpisodeTimelinePlan(params: {
 
   // Authoritative episode-global SRT track (already in finalized episode coordinates):
   // preserves cross-shot continuous cues without splitting, replaying, or double-shifting.
-  const epTrackCues = resolveEpisodeSubtitleTrackCues(activeEpisode, totalDurationSec);
+  const epTrackCues = resolveEpisodeSubtitleTrackCues({ subtitleCues: effectiveEpisodeSubtitleCues(workspace, episodeId) }, totalDurationSec);
   const finalCues = epTrackCues.length > 0 ? epTrackCues : cues;
   if (epTrackCues.length > 0) {
     for (const c of epTrackCues) {

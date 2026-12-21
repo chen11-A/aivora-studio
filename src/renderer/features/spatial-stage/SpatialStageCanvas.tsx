@@ -14,8 +14,8 @@ import {
   renderSoftwareFallback3dFrame,
   type BuiltStageRefs,
 } from "./spatial-scene-builders";
-import { populateSceneWorldLayer } from "./spatial-world-loaders";
-import { rebuildTopdownCameraGizmo } from "./spatial-camera-gizmo";
+import { disposeObject3DTree, populateSceneWorldLayer } from "./spatial-world-loaders";
+import { updateTopdownCameraView } from "./spatial-camera-gizmo";
 
 export type SpatialStageViewMode = "camera" | "topdown";
 export type EditableKeyframeEdge = "start" | "end";
@@ -40,9 +40,11 @@ type Props = {
   selectedActorId: string | null;
   sceneImageUrl: string | null;
   worldAssetUrl: string | null;
+  actorImageUrls?: Record<string, string>;
   spatialWorld: SceneSpatialWorld | null | undefined;
   onSelectActor: (assetId: string) => void;
   onChangeBlocking: (next: ShotSpatialBlocking) => void;
+  onWorldError?: (message: string | null) => void;
 };
 
 const DEPTH_OVERRIDE_MAT = new THREE.ShaderMaterial({
@@ -76,9 +78,11 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
       selectedActorId,
       sceneImageUrl,
       worldAssetUrl,
+      actorImageUrls,
       spatialWorld,
       onSelectActor,
       onChangeBlocking,
+      onWorldError,
     } = props;
 
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -160,6 +164,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
 
       return () => {
         disposed = true;
+        disposeObject3DTree(scene);
         if (webglRef.current) {
           webglRef.current.dispose();
           webglRef.current = null;
@@ -173,6 +178,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
       const refs = stageRefs.current;
       if (!refs || softwareMode) return;
       let disposed = false;
+      onWorldError?.(null);
       void populateSceneWorldLayer({
         targetGroup: refs.worldLayerGroup,
         sceneImageUrl,
@@ -180,35 +186,46 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
         spatialWorld,
         isDisposed: () => disposed,
         onLoaded: () => setWorldLoadTick((n) => n + 1),
+        onError: (msg) => onWorldError?.(msg),
       });
       return () => {
         disposed = true;
       };
-    }, [sceneImageUrl, worldAssetUrl, spatialWorld, softwareMode]);
+    }, [sceneImageUrl, worldAssetUrl, spatialWorld, softwareMode, onWorldError]);
 
     // Rebuild terrain, actors, and light gizmo when blocking structure changes
     useEffect(() => {
       const refs = stageRefs.current;
       if (!refs) return;
+      let disposed = false;
+      disposeObject3DTree(refs.terrainGroup);
       refs.terrainGroup.clear();
       refs.terrainGroup.add(buildTerrainGeometry(blocking.terrainPreset));
 
+      disposeObject3DTree(refs.actorsGroup);
       refs.actorsGroup.clear();
       refs.actorRigs.clear();
       for (const actor of blocking.actors) {
-        const { rig, pathLine } = buildActorRig(actor);
+        const { rig, pathLine } = buildActorRig(actor, actorImageUrls?.[actor.assetId] ?? null, {
+          isDisposed: () => disposed,
+          onStandeeLoaded: () => setWorldLoadTick((n) => n + 1),
+        });
         refs.actorsGroup.add(rig.root);
         if (pathLine) refs.actorsGroup.add(pathLine);
         refs.actorRigs.set(actor.assetId, rig);
       }
 
+      disposeObject3DTree(refs.gizmoGroup);
       applyKeyLightAndGizmo(
         refs.keyLight,
         refs.gizmoGroup,
         blocking.lightAzimuthDeg,
         blocking.lightElevationDeg,
       );
-    }, [blocking]);
+      return () => {
+        disposed = true;
+      };
+    }, [blocking, actorImageUrls]);
 
     // Render current frame whenever blocking, playhead, viewMode, or world asset updates
     useEffect(() => {
@@ -224,35 +241,23 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
         return;
       }
 
-      interpolateSpatialStageAt(refs, shotCam, blocking, playProgress);
       const camGizmo = cameraGizmoRef.current;
       if (camGizmo) {
         camGizmo.visible = viewMode === "topdown";
         if (viewMode === "topdown") {
-          const aspect = width / height;
-          rebuildTopdownCameraGizmo(camGizmo, blocking, aspect);
-          // 俯视范围自适应：保证起/收机位与视锥都在画面内
-          let need = 6.5;
-          for (const pose of [blocking.cameraStart, blocking.cameraEnd]) {
-            need = Math.max(need, Math.abs(pose.position[2]) + 1.2, Math.abs(pose.position[0]) / aspect + 1.2);
-          }
-          const halfH = Math.min(16, need);
-          topHalfHRef.current = halfH;
-          topCam.left = -halfH * aspect;
-          topCam.right = halfH * aspect;
-          topCam.top = halfH;
-          topCam.bottom = -halfH;
-          topCam.updateProjectionMatrix();
+          topHalfHRef.current = updateTopdownCameraView(camGizmo, topCam, blocking, width / height);
         }
       }
       const isDepth = blocking.renderPass === "depth" && viewMode === "camera";
+      const isTopDown = viewMode === "topdown";
+      interpolateSpatialStageAt(refs, shotCam, blocking, playProgress, isDepth, isTopDown);
       refs.worldLayerGroup.visible =
-        viewMode === "topdown" || blocking.renderPass === "backdrop_composite";
+        isTopDown || blocking.renderPass === "backdrop_composite";
       refs.gizmoGroup.visible = !isDepth;
       refs.scene.overrideMaterial = isDepth ? DEPTH_OVERRIDE_MAT : null;
       refs.scene.background = new THREE.Color(isDepth ? 0x050505 : 0x0b1220);
 
-      webglRef.current.render(refs.scene, viewMode === "topdown" ? topCam : shotCam);
+      webglRef.current.render(refs.scene, isTopDown ? topCam : shotCam);
       refs.scene.overrideMaterial = null;
     }, [blocking, playProgress, viewMode, softwareMode, width, height, worldLoadTick]);
 
@@ -280,7 +285,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
             const ctx = canvas.getContext("2d");
             if (ctx) renderSoftwareFallback3dFrame(ctx, width, height, blocking, t);
           } else {
-            interpolateSpatialStageAt(refs, shotCam, blocking, t);
+            interpolateSpatialStageAt(refs, shotCam, blocking, t, isDepth, false);
             webglRef.current.render(refs.scene, shotCam);
           }
           framesDataUrls.push(canvas.toDataURL("image/jpeg", 0.9));
@@ -294,7 +299,8 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
         if (cameraGizmoRef.current) cameraGizmoRef.current.visible = viewMode === "topdown";
         refs.scene.overrideMaterial = null;
         if (webglRef.current) {
-          interpolateSpatialStageAt(refs, shotCam, blocking, playProgress);
+          const liveDepth = blocking.renderPass === "depth" && viewMode === "camera";
+          interpolateSpatialStageAt(refs, shotCam, blocking, playProgress, liveDepth, viewMode === "topdown");
           webglRef.current.render(
             refs.scene,
             viewMode === "topdown" && topCamRef.current ? topCamRef.current : shotCam,
@@ -372,9 +378,10 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
               if (!targetId) return;
               const nextActors = drag.origBlocking.actors.map((act) => {
                 if (act.assetId !== targetId) return act;
+                const keepY = activeEdge === "start" ? act.startPos[1] : act.endPos[1];
                 const nextPt: Vec3Tuple = [
                   Math.max(-7.5, Math.min(7.5, xz[0])),
-                  0,
+                  keepY,
                   Math.max(-5.5, Math.min(5.5, xz[1])),
                 ];
                 return activeEdge === "start"

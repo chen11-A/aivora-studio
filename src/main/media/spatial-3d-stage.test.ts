@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -6,15 +6,23 @@ import { formatFlowPromptForShot } from "../../shared/performance-sheet";
 import {
   applyCameraRigPreset,
   autoInferShotBlocking,
+  resolveInitialSpatialBlocking,
   evaluate180AxisContinuity,
+  inheritPrevShotEndBlocking,
   isSpatialBlockingBakeStale,
   mirrorCameraBackToSafeAxis,
   shouldRecommendSpatialBlocking,
 } from "../../shared/spatial-auto-blocking";
 import { compileShotContinuityDirectivesSection } from "../providers/cinematic-prompt-builder";
+import { injectLockedReferences } from "../providers/ref-image-injector";
+import { applyDirectorProposalToDb } from "../skills/director-apply-proposal";
+import { buildOfflineDirectorProposal } from "../skills/director-prompt";
+import { undoDirectorApplyInDb } from "../skills/director-undo-service";
+import { stampDirectorProposalSnapshot } from "../skills/proposal-snapshot";
 import { cleanUnreferencedAssetsInProject } from "../storage/project-maintenance";
 import { ProjectStore } from "../storage/project-store";
 import { exportExternalShotPack } from "./external-pack";
+import { resolveAllowedMediaCorsOrigin } from "./media-protocol";
 import { probeFileDurationSec } from "./motion-filters";
 import {
   bakeShotSpatialStageToAssets,
@@ -71,8 +79,16 @@ function makeTestPngDataUrl(r: number, g: number, b: number, width = 160, height
 }
 
 const tempRoots: string[] = [];
+const openStores: ProjectStore[] = [];
 
 afterEach(() => {
+  while (openStores.length > 0) {
+    try {
+      openStores.pop()!.closeAll();
+    } catch {
+      // Ignore close errors
+    }
+  }
   while (tempRoots.length > 0) {
     const dir = tempRoots.pop()!;
     try {
@@ -88,6 +104,7 @@ describe("3D Spatial Stage (Route 1 Auto-Blocking + 180° Axis Guard + Route 2 W
     const root = mkdtempSync(path.join(tmpdir(), "aivora-3d-axis-"));
     tempRoots.push(root);
     const store = new ProjectStore(root);
+    openStores.push(store);
     const ws0 = store.createProject({ name: "断桥试剑3D", aspectRatio: "16:9" });
     const projectId = ws0.project.id;
     const epId = ws0.episodes[0]!.id;
@@ -241,7 +258,8 @@ describe("3D Spatial Stage (Route 1 Auto-Blocking + 180° Axis Guard + Route 2 W
       payload: {
         projectId,
         shotId,
-        blocking,
+        // 审计 P0-2：只有「场景背景 + 走位合成」通道允许绑定首/尾帧
+        blocking: { ...blocking, renderPass: "backdrop_composite" },
         fps: 16,
         framesDataUrls: frames,
         firstFrameDataUrl: frames[0]!,
@@ -299,5 +317,263 @@ describe("3D Spatial Stage (Route 1 Auto-Blocking + 180° Axis Guard + Route 2 W
     });
     expect(existsSync(mp4Abs)).toBe(true);
     expect(existsSync(path.join(wsAfter.dirPath, worldRes.worldAssetPath!))).toBe(true);
+
+    // Audit Fix 1 (F04): baking again with bindFirstFrameTake=true when a confirmed raster first frame already exists
+    // MUST append a candidate take without overwriting selectedImageTakeId!
+    const prevSelectedImageId = wsAfter.shots.find((s) => s.id === shotId)!.selectedImageTakeId;
+    expect(prevSelectedImageId).toBeTruthy();
+    const bakeAgain = await bakeShotSpatialStageToAssets({
+      projects: store,
+      payload: {
+        projectId,
+        shotId,
+        blocking: { ...blocking, renderPass: "backdrop_composite" },
+        fps: 16,
+        framesDataUrls: [
+          makeTestPngDataUrl(210, 40, 40),
+          makeTestPngDataUrl(220, 60, 60),
+        ],
+        firstFrameDataUrl: makeTestPngDataUrl(210, 40, 40),
+        lastFrameDataUrl: makeTestPngDataUrl(220, 60, 60),
+        bindReferenceVideo: true,
+        bindFirstFrameTake: true,
+        bindEndFrame: false,
+      },
+    });
+    expect(bakeAgain.ok).toBe(true);
+    expect(bakeAgain.message).toContain("保留原已选首帧");
+    const wsAfterSecondBake = bakeAgain.workspace!;
+    expect(wsAfterSecondBake.shots.find((s) => s.id === shotId)!.selectedImageTakeId).toBe(prevSelectedImageId);
+    const imgTakes = wsAfterSecondBake.takes.filter((t) => t.shotId === shotId && t.kind === "image");
+    expect(imgTakes.length).toBeGreaterThanOrEqual(2);
+
+    // Audit Fix 2: re-exporting external pack after removing 3D ref clears stale 空间走位参考/ while keeping 回流放入这里/
+    const spatialOutDir = path.join(packRes.outputDir!, "空间走位参考");
+    expect(existsSync(spatialOutDir)).toBe(true);
+    expect(readdirSync(spatialOutDir).length).toBeGreaterThan(0);
+    const keepDrop = path.join(packRes.outputDir!, "回流放入这里", "keep_flow_clip.mp4");
+    writeFileSync(keepDrop, "keep-return", "utf8");
+    store.updateShot({
+      projectId,
+      shotId,
+      referenceVideoPath: null,
+      endFrameMediaPath: null,
+      spatialBlocking: null,
+    });
+    const wsNo3d = store.openProject(projectId);
+    const packRes2 = exportExternalShotPack({
+      workspace: wsNo3d,
+      projectDir: wsNo3d.dirPath,
+      episodeId: epId,
+      targetDir: packTarget,
+    });
+    expect(packRes2.ok).toBe(true);
+    expect(existsSync(spatialOutDir)).toBe(false);
+    expect(existsSync(keepDrop)).toBe(true);
+  });
+
+  it("preserves spatialBlocking across director undo, rejects external .gltf URIs, and restricts media CORS", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "aivora-3d-audit-"));
+    tempRoots.push(root);
+    const store = new ProjectStore(path.join(root, "ws"));
+    openStores.push(store);
+
+    const created = store.createProject({ name: "3D审计回归", aspectRatio: "16:9" });
+    const projectId = created.project.id;
+    const epId = created.episodes[0]!.id;
+    const shotId = created.shots[0]!.id;
+    const sceneAsset = store.createAsset({ projectId, kind: "scene", name: "石桥", description: "石桥" });
+
+    // Audit Fix 4a: reject non-embedded .gltf referencing external .bin
+    const extGltfPath = path.join(root, "external_scene.gltf");
+    writeFileSync(
+      extGltfPath,
+      JSON.stringify({ asset: { version: "2.0" }, buffers: [{ uri: "scene.bin", byteLength: 16 }] }),
+      "utf8",
+    );
+    const gltfRes = importSceneSpatialWorldAsset({
+      projects: store,
+      projectId,
+      assetId: sceneAsset.id,
+      sourceFilePath: extGltfPath,
+    });
+    expect(gltfRes.ok).toBe(false);
+    expect(gltfRes.message).toContain(".glb");
+
+    // Audit Fix 4b: media-protocol CORS allows local renderer origins & blocks untrusted web origins
+    expect(resolveAllowedMediaCorsOrigin("http://localhost:5173")).toBe("http://localhost:5173");
+    expect(resolveAllowedMediaCorsOrigin("http://127.0.0.1:4173")).toBe("http://127.0.0.1:4173");
+    expect(resolveAllowedMediaCorsOrigin("null")).toBe("null");
+    expect(resolveAllowedMediaCorsOrigin("file://")).toBe("file://");
+    expect(resolveAllowedMediaCorsOrigin("https://evil.example")).toBeNull();
+    expect(resolveAllowedMediaCorsOrigin(null)).toBeNull();
+
+    // Audit Fix 3: director undo restores spatial_blocking_json intact
+    const scriptText = "第一场 · 石桥 · 外景 · 夜\n顾玄立于桥头，提刀迎风。";
+    store.updateEpisode({ projectId, episodeId: epId, scriptText });
+    const wsInit = store.openProject(projectId);
+    const savedBlocking = autoInferShotBlocking({
+      workspace: wsInit,
+      shot: wsInit.shots[0]!,
+      prevShot: null,
+    });
+    store.updateShot({ projectId, shotId, spatialBlocking: savedBlocking });
+
+    const wsBeforeApply = store.openProject(projectId);
+    const proposal = stampDirectorProposalSnapshot(
+      wsBeforeApply,
+      epId,
+      buildOfflineDirectorProposal(wsBeforeApply.episodes[0]!.title, scriptText),
+    );
+    const applied = applyDirectorProposalToDb(store, { projectId, episodeId: epId, proposal });
+    expect(applied.ok, applied.message).toBe(true);
+    expect(applied.undoToken).toBeTruthy();
+
+    const undone = undoDirectorApplyInDb(store, { projectId, undoToken: applied.undoToken! });
+    expect(undone.ok, undone.message).toBe(true);
+    const restoredShot = undone.workspace!.shots.find((s) => s.id === shotId)!;
+    expect(restoredShot.spatialBlocking).not.toBeNull();
+    expect(restoredShot.spatialBlocking?.terrainPreset).toBe(savedBlocking.terrainPreset);
+    expect(restoredShot.spatialBlocking?.cameraStart).toEqual(savedBlocking.cameraStart);
+  });
+
+  it("supports cave/ridge/riverbank terrains, fly/sit/prone Y elevation, multi-shot relay, and 3D-guided first-frame ref injection", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "aivora-3d-v29-"));
+    tempRoots.push(root);
+    const store = new ProjectStore(path.join(root, "ws"));
+    openStores.push(store);
+
+    const created = store.createProject({ name: "帝霸3D实测", aspectRatio: "16:9" });
+    const projectId = created.project.id;
+    const epId = created.episodes[0]!.id;
+    const sceneId = created.scenes[0]!.id;
+    const shot1Id = created.shots[0]!.id;
+
+    const liQiye = store.createAsset({ projectId, kind: "character", name: "李七夜", description: "黑衣少年" });
+    const caveScene = store.createAsset({ projectId, kind: "scene", name: "仙魔洞石窟", description: "幽暗溶洞石台" });
+    const ridgeScene = store.createAsset({ projectId, kind: "scene", name: "苍茫山脊崖壁", description: "悬崖山道" });
+    const riverScene = store.createAsset({ projectId, kind: "scene", name: "暴雨河滩水岸", description: "卵石河岸" });
+
+    // Materialize locked portrait & baked 3D guide files for ref-image-injector check
+    const wsDir = created.dirPath;
+    const charPng = path.join(wsDir, "assets", "li_qiye.png");
+    const guidePng = path.join(wsDir, "assets", "spatial_guide_first.png");
+    const pngBytes = Buffer.from(makeTestPngDataUrl(40, 120, 210).replace(/^data:image\/png;base64,/, ""), "base64");
+    writeFileSync(charPng, pngBytes);
+    writeFileSync(guidePng, pngBytes);
+    store.withProjectDb(projectId, (db) => {
+      db.run(`UPDATE assets SET media_path = ?, locked_ref = 1 WHERE id = ?`, "assets/li_qiye.png", liQiye.id);
+      db.run(`UPDATE assets SET media_path = ?, locked_ref = 1 WHERE id = ?`, "assets/li_qiye.png", caveScene.id);
+    });
+
+    const setScene = (title: string, locationAssetId: string) => {
+      store.withProjectDb(projectId, (db) => {
+        db.run(`UPDATE scenes SET title = ?, location_asset_id = ? WHERE id = ?`, title, locationAssetId, sceneId);
+      });
+    };
+
+    // 1. Cave + fly + dive
+    setScene("仙魔洞内", caveScene.id);
+    store.updateShot({
+      projectId,
+      shotId: shot1Id,
+      characterAssetIds: [liQiye.id],
+      visualPrompt: "李七夜在仙魔洞高空盘旋振翅并俯冲落向石台",
+    });
+    const wsCave = store.openProject(projectId);
+    const bCave = autoInferShotBlocking({ workspace: wsCave, shot: wsCave.shots[0]!, prevShot: null });
+    expect(bCave.terrainPreset).toBe("cave");
+    expect(bCave.actors[0]!.actionPose).toBe("fly");
+    expect(bCave.actors[0]!.startPos[1]).toBeGreaterThanOrEqual(2.0);
+    expect(bCave.actors[0]!.endPos[1]).toBeLessThan(bCave.actors[0]!.startPos[1]);
+
+    const crow = store.createAsset({ projectId, kind: "character", name: "阴鸦", description: "纯黑鸦羽" });
+    const sketch = (visualPrompt: string, characterAssetIds: string[]) => {
+      const workspace = store.openProject(projectId);
+      return autoInferShotBlocking({ workspace, shot: { ...workspace.shots[0]!, visualPrompt, characterAssetIds } });
+    };
+    const cave = sketch(
+      "左侧李七夜的身体伏地，外力先抽出魂魄，右侧阴鸦振翅并俯冲落向石台。",
+      [liQiye.id, crow.id],
+    );
+    const body = cave.actors.find((actor) => actor.assetId === liQiye.id)!;
+    const bird = cave.actors.find((actor) => actor.assetId === crow.id)!;
+    expect(body.actionPose).toBe("prone");
+    expect(body.startPos[1]).toBe(0);
+    expect(body.endPos).toEqual(body.startPos);
+    expect(bird.actionPose).toBe("fly");
+    expect(bird.endPos[0]).toBeGreaterThan(0);
+    expect(bird.endPos[1]).toBeLessThan(bird.startPos[1]);
+
+    const negative = sketch("李七夜不飞掠，也不施法；李七夜身体伏地，阴鸦没有振翅。", [liQiye.id, crow.id]);
+    expect(negative.actors.map(({ actionPose }) => actionPose)).toEqual(["prone", "idle"]);
+    const ambiguous = sketch("外力卷起尘埃，两人尚未对撞。", [liQiye.id, crow.id]);
+    expect(ambiguous.actors.every(({ startPos, endPos }) => startPos.every((value, index) => value === endPos[index]))).toBe(true);
+    expect(sketch("迈步向前。", [liQiye.id]).actors[0]!.actionPose).toBe("walk");
+    expect(sketch("阴鸦振翅。", [liQiye.id]).actors[0]!.actionPose).toBe("idle");
+    expect(sketch("阴鸦振翅。", [crow.id]).actors[0]!.actionPose).toBe("fly");
+    const aliasShot = sketch("配角甲（化名李七夜）振翅，李七夜的身体伏地。", [liQiye.id]);
+    expect(aliasShot.actors[0]!.actionPose).toBe("prone");
+    const manual = store.openProject(projectId);
+    const manualShot = { ...manual.shots[0]!, spatialBlocking: cave, visualPrompt: "李七夜振翅。" };
+    expect(resolveInitialSpatialBlocking({ workspace: manual, shot: manualShot })).toBe(cave);
+    expect(sketch("李七夜只见一只鸟振翅。", [liQiye.id]).actors[0]!.actionPose).toBe("idle");
+
+    // 2. Ridge + sit, and Riverbank + prone
+    setScene("荒岭山脊", ridgeScene.id);
+    store.updateShot({ projectId, shotId: shot1Id, visualPrompt: "李七夜盘坐调息，静观远山云海" });
+    const wsRidge = store.openProject(projectId);
+    const bRidge = autoInferShotBlocking({ workspace: wsRidge, shot: wsRidge.shots[0]!, prevShot: null });
+    expect(bRidge.terrainPreset).toBe("ridge");
+    expect(bRidge.actors[0]!.actionPose).toBe("sit");
+    expect(bRidge.actors[0]!.startPos[1]).toBe(0);
+
+    setScene("暴雨河滩", riverScene.id);
+    store.updateShot({ projectId, shotId: shot1Id, visualPrompt: "李七夜昏迷倒地，蜷缩在湿冷鹅卵石岸边" });
+    const wsRiver = store.openProject(projectId);
+    const bRiver = autoInferShotBlocking({ workspace: wsRiver, shot: wsRiver.shots[0]!, prevShot: null });
+    expect(bRiver.terrainPreset).toBe("riverbank");
+    expect(bRiver.actors[0]!.actionPose).toBe("prone");
+
+    // 3. Multi-shot relay: inheritPrevShotEndBlocking copies prev ending [x,y,z], yaw & same-scene lighting, keeping current camera
+    const shot2 = store.createShot({ projectId, episodeId: epId, sceneId });
+    store.updateShot({ projectId, shotId: shot2.id, characterAssetIds: [liQiye.id] });
+    const wsRelay = store.openProject(projectId);
+    const shot2Latest = wsRelay.shots.find((s) => s.id === shot2.id)!;
+    const customPrev = {
+      ...bCave,
+      lightAzimuthDeg: -65,
+      lightElevationDeg: 28,
+      actors: bCave.actors.map((a) => ({
+        ...a,
+        endPos: [2.4, 1.8, -0.7] as [number, number, number],
+        yawDeg: -120,
+      })),
+    };
+    const shot2Init = autoInferShotBlocking({ workspace: wsRelay, shot: shot2Latest, prevShot: null });
+    const inherited = inheritPrevShotEndBlocking(shot2Init, customPrev, true);
+    expect(inherited.actors[0]!.startPos).toEqual([2.4, 1.8, -0.7]);
+    expect(inherited.actors[0]!.yawDeg).toBe(-120);
+    expect(inherited.terrainPreset).toBe("cave");
+    expect(inherited.lightAzimuthDeg).toBe(-65);
+    expect(inherited.cameraStart).toEqual(shot2Init.cameraStart);
+
+    // 4. 3D composition-guided first-frame reference injection keeps locked character primary & appends 3D guide
+    const wsForRef = store.openProject(projectId);
+    const injected = injectLockedReferences(
+      wsForRef,
+      wsForRef.dirPath,
+      wsForRef.shots[0]!,
+      null,
+      null,
+      "in",
+      "assets/spatial_guide_first.png",
+    );
+    expect(injected.primaryReferenceImagePath).toContain("li_qiye.png");
+    const lastRef = injected.orderedReferenceItems[injected.orderedReferenceItems.length - 1];
+    expect(lastRef?.label).toBe("3D空间构图参考");
+    expect(lastRef?.mediaPath).toBe("assets/spatial_guide_first.png");
+    expect(injected.finalPrompt).toContain("3D构图参考约束");
+    expect(injected.finalPrompt).toContain("严禁保留灰盒白模");
   });
 });

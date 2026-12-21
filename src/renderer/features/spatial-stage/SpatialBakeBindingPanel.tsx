@@ -14,6 +14,8 @@ type Props = {
   bindReferenceVideo: boolean;
   bindFirstFrameTake: boolean;
   bindEndFrame: boolean;
+  /** 本镜已有确认的真实首帧：3D 预演帧只追加为候选 */
+  hasRealFirstFrame?: boolean;
   onToggleBindRefVideo: (v: boolean) => void;
   onToggleBindFirstFrame: (v: boolean) => void;
   onToggleBindEndFrame: (v: boolean) => void;
@@ -86,7 +88,9 @@ export function SpatialBakeBindingPanel(props: Props) {
         props.bindFirstFrameTake,
         firstFrameAllowed,
         props.onToggleBindFirstFrame,
-        "设为本镜首帧构图垫图（标记为 3D 预演）",
+        props.hasRealFirstFrame
+          ? "追加为首帧构图候选（3D 预演，保留已选首帧）"
+          : "设为本镜首帧构图垫图（标记为 3D 预演）",
         firstFrameAllowed
           ? "将带场景背景的合成帧作为首帧候选，不会覆盖已确认的首帧。"
           : "灰盒/深度画面不宜作首帧；切换到「场景背景 + 走位合成」通道后可用。",

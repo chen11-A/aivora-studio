@@ -135,7 +135,7 @@ describe("v2.8.8 《断桥试剑》实测四项回归（一句创意拦截、顾
     expect(promptTable).toContain("掐诀施法");
     expect(promptTable).toContain("碰撞");
 
-    // Verify ExternalWorkflowModal overwriteSelectedVideo=true adopts imported video immediately
+    // A stale renderer may still send the retired immediate-adopt flag.
     const dropDir = path.join(pack.outputDir!, "回流放入这里");
     const dropMp4 = path.join(dropDir, "02.mp4");
     writeFileSync(dropMp4, Buffer.from("synthetic-flow-drop-shot02"));
@@ -150,7 +150,8 @@ describe("v2.8.8 《断桥试剑》实测四项回归（一句创意拦截、顾
     });
     expect(commitRes.ok).toBe(true);
     const shot2After = commitRes.workspace!.shots.find((s) => s.id === item.matchedShotId)!;
-    expect(shot2After.selectedVideoTakeId).not.toBeNull();
+    expect(shot2After.selectedVideoTakeId).toBeNull();
+    expect(commitRes.workspace!.takes.some((t) => t.shotId === shot2After.id && t.kind === "video" && !t.isSelected)).toBe(true);
   });
 
   it("3. marking a seam '画面穿帮待修' after sign-off immediately invalidates snapshot sign-off and blocks formal export/delivery", () => {

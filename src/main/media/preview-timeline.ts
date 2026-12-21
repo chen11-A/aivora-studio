@@ -25,6 +25,7 @@ export function serializePreviewTimeline(workspace: ProjectWorkspace, plan: Fina
       speechOffsetSec: p.shot.speechOffsetSec ?? 0, spokenDurationSec: p.spokenDurationSec,
       outgoingTransition: p.outgoingTransition,
     })),
+    dialogueIntervals: plan.dialogueIntervals.map(({ start, end }) => ({ start, end })),
     cues: plan.cues.map((c) => ({ startSec: c.start, endSec: c.end, text: c.text })),
   };
 }

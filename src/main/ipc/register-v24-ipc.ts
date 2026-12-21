@@ -272,7 +272,7 @@ export function registerV24CinematicsIpc(deps: {
 
   handle(
     V24_IPC_CHANNELS.EPISODE_SET_SUBTITLE_CUES,
-    (input: { projectId: string; episodeId: string; subtitleCues: EpisodeSubtitleCue[] }) => {
+    (input: { projectId: string; episodeId: string; subtitleCues?: EpisodeSubtitleCue[]; subtitleCutDigest?: string | null }) => {
       try {
         const cleaned = (input.subtitleCues ?? [])
           .map((c, idx) => ({
@@ -289,18 +289,26 @@ export function registerV24CinematicsIpc(deps: {
           .slice(0, 2000);
         const now = new Date().toISOString();
         deps.projects.withProjectDb(input.projectId, (db) => {
-          db.run(
-            `UPDATE episodes SET subtitle_cues_json = ?, updated_at = ? WHERE id = ?`,
-            cleaned.length > 0 ? JSON.stringify(cleaned) : null,
-            now,
-            input.episodeId,
-          );
+          db.transaction(() => {
+            if (input.subtitleCues !== undefined) {
+              db.run(
+                `UPDATE episodes SET subtitle_cues_json = ?, updated_at = ? WHERE id = ?`,
+                cleaned.length > 0 ? JSON.stringify(cleaned) : null,
+                now,
+                input.episodeId,
+              );
+            }
+            if (input.subtitleCutDigest !== undefined) {
+              db.run(`UPDATE episodes SET subtitle_cut_digest = ?, updated_at = ? WHERE id = ?`, input.subtitleCutDigest, now, input.episodeId);
+            }
+          });
         });
         return {
           ok: true,
           workspace: deps.projects.openProject(input.projectId),
-          message:
-            cleaned.length > 0
+          message: input.subtitleCues === undefined
+            ? "已更新整集字幕时钟；未改动原字幕"
+            : cleaned.length > 0
               ? `已更新整集 SRT 字幕轨（共 ${cleaned.length} 条）`
               : "已清除整集 SRT 字幕轨，恢复按镜字幕",
         };
