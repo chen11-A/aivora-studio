@@ -20,6 +20,7 @@ import { translateEpisodeSubtitlesForDubbing } from "../media/subtitle-translate
 import { inspectShotVisuals } from "../media/visual-review-service";
 import { extractCleanWavForSts, muxVoiceSwappedAudioLossless } from "../media/voice-stem-prep";
 import { runLipSyncRequest, runMaskedImageInpaintRequest, runStsVoiceSwapRequest } from "../providers/dialogue-media-adapters";
+import { detectRasterImageMime } from "../providers/model-registry";
 import { AmbiguousRemoteError } from "../providers/video-task-runtime";
 import { saveContentAddressedBytes } from "../storage/cas-file";
 import type { GlobalConfigStore } from "../storage/global-store";
@@ -323,5 +324,42 @@ export function registerV3IpcHandlers(deps: {
     const files = ["vace_manifest.json", "cameractrl_trajectory.txt", "uni3c_trajectory.json"];
     deps.allowedRevealPaths.add(outDir);
     return { ok: true, outputDir: outDir, files, message: `已导出开源控镜包（${files.length} 个文件：Wan VACE / CameraCtrl / Uni3C，${manifest.width}×${manifest.height} · ${manifest.frameCount}帧）` };
+  });
+
+  handle(V3_IPC_CHANNELS.IMPORT_ASSET_VARIANT_IMAGE, async (input: { projectId: string; assetId: string; variantId: string; sourceFilePath?: string }) => {
+    const ws = deps.projects.openProject(input.projectId);
+    const asset = ws.assets.find((a) => a.id === input.assetId);
+    if (!asset) return { ok: false, message: "角色/资产不存在" };
+    const variants = asset.variants ?? [];
+    const target = variants.find((v) => v.id === input.variantId);
+    if (!target) return { ok: false, message: "指定的衣橱造型不存在" };
+    let filePath = input.sourceFilePath;
+    if (!filePath) {
+      const pick = await showOpen({
+        title: `选择「${asset.name} · ${target.label}」造型定妆参考图`,
+        properties: ["openFile"],
+        filters: [{ name: "栅格图像 (PNG/JPG/WebP)", extensions: ["png", "jpg", "jpeg", "webp"] }],
+      });
+      if (pick.canceled || !pick.filePaths[0]) return { ok: false, message: "已取消导入造型参考图" };
+      filePath = pick.filePaths[0];
+    }
+    if (!existsSync(filePath)) return { ok: false, message: "所选图像文件不存在" };
+    const bytes = readFileSync(filePath);
+    const detected = detectRasterImageMime(bytes);
+    if (!detected) return { ok: false, message: "文件不是有效的 PNG / JPEG / WebP 栅格图像，已拦截导入。" };
+    const ext = detected.mime === "image/png" ? "png" : detected.mime === "image/webp" ? "webp" : "jpg";
+    const saved = saveContentAddressedBytes(ws.dirPath, bytes, ext, "wardrobe_");
+    const nextVariants = variants.map((v) =>
+      v.id === input.variantId
+        ? { ...v, mediaPath: saved.mediaPath, mediaSha256: saved.mediaSha256, locked: true, baseLookDerived: true }
+        : v,
+    );
+    deps.projects.updateAsset({ projectId: input.projectId, assetId: asset.id, variants: nextVariants });
+    return {
+      ok: true,
+      mediaPath: saved.mediaPath,
+      workspace: deps.projects.openProject(input.projectId),
+      message: `已导入并锁定造型「${target.label}」参考图`,
+    };
   });
 }

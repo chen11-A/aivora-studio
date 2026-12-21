@@ -68,13 +68,14 @@ export async function submitKlingVideoTask(
     aspectRatio: AspectRatio;
     imageBase64?: string | null;
     imageTailBase64?: string | null;
+    qualityMode?: "std" | "pro";
   },
   fetcher: typeof fetch = fetch,
 ): Promise<KlingSubmitResult> {
   const token = signKlingJwt(input.accessKey, input.secretKey);
   const mode: KlingVideoMode = input.imageBase64 ? "image2video" : "text2video";
   const endpoint = `${normalizeBaseUrl(input.baseUrl)}/v1/videos/${mode}`;
-  const duration = input.durationSec >= 7 ? "10" : "5";
+  const duration = input.durationSec > 5.05 ? "10" : "5";
 
   const body: Record<string, unknown> = {
     model_name: input.modelId || "kling-v2-master",
@@ -83,6 +84,9 @@ export async function submitKlingVideoTask(
     duration,
     aspect_ratio: input.aspectRatio,
   };
+  if (input.qualityMode) {
+    body.mode = input.qualityMode;
+  }
   if (mode === "image2video" && input.imageBase64) {
     body.image = input.imageBase64;
     if (input.imageTailBase64) {

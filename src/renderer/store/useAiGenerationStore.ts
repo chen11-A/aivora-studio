@@ -27,6 +27,8 @@ type AiGenerationStore = StoryPipelineStateSlice &
     fetchingProviderId: string | null;
     batchModalOpen: boolean;
     batchMode: BatchGenerationMode;
+    batchQualityTier: "draft" | "final";
+    batchOnlyUpgradeDrafts: boolean;
     pendingBatchPlan: BatchGenerationPlan | null;
     batchProgress: BatchProgressSnapshot | null;
 
@@ -44,6 +46,7 @@ type AiGenerationStore = StoryPipelineStateSlice &
       shotId: string,
       kind: "image" | "video" | "speech",
       targetRole?: import("@shared/types/jobs").ImageTargetRole,
+      qualityTier?: "draft" | "final",
     ) => Promise<void>;
     openEndFrameConfirm: (shotId: string) => Promise<void>;
     openAssetPortraitConfirm: (assetId: string) => Promise<void>;
@@ -53,6 +56,7 @@ type AiGenerationStore = StoryPipelineStateSlice &
     openBatchModal: (mode?: BatchGenerationMode) => Promise<void>;
     closeBatchModal: () => void;
     selectBatchMode: (mode: BatchGenerationMode) => Promise<void>;
+    setBatchVideoOptions: (opts: { qualityTier?: "draft" | "final"; onlyUpgradeDrafts?: boolean }) => Promise<void>;
     startBatchRun: () => Promise<void>;
     pauseBatchRun: () => Promise<void>;
     pollBatchProgress: () => Promise<void>;
@@ -103,6 +107,8 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
     fetchingProviderId: null,
     batchModalOpen: false,
     batchMode: "image",
+    batchQualityTier: "final",
+    batchOnlyUpgradeDrafts: false,
     pendingBatchPlan: null,
     batchProgress: null,
 
@@ -188,7 +194,7 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       }
     },
 
-    async openGenerationConfirm(shotId, kind, targetRole) {
+    async openGenerationConfirm(shotId, kind, targetRole, qualityTier) {
       if (!(await flushEdits("打开生成确认"))) return;
       const ws = useStudioStore.getState().workspace;
       if (!ws) return;
@@ -197,6 +203,7 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
         shotId,
         kind,
         ...(targetRole ? { targetRole } : {}),
+        ...(qualityTier ? { qualityTier } : {}),
       });
       set({ pendingPlan: plan });
     },
@@ -270,8 +277,29 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       }
       set({ batchMode: mode });
       if (!workspace || !epId) return;
-      const plan = await client.prepareBatchPlan({ projectId: workspace.project.id, episodeId: epId, mode });
+      const { batchQualityTier, batchOnlyUpgradeDrafts } = get();
+      const plan = await client.prepareBatchPlan({
+        projectId: workspace.project.id,
+        episodeId: epId,
+        mode,
+        ...(mode === "video"
+          ? { qualityTier: batchQualityTier, onlyUpgradeDrafts: batchOnlyUpgradeDrafts }
+          : {}),
+      });
       set({ pendingBatchPlan: plan });
+    },
+
+    async setBatchVideoOptions(opts) {
+      const nextTier = opts.qualityTier ?? get().batchQualityTier;
+      const nextUpgrade =
+        opts.onlyUpgradeDrafts !== undefined ? opts.onlyUpgradeDrafts : get().batchOnlyUpgradeDrafts;
+      set({
+        batchQualityTier: nextUpgrade ? "final" : nextTier,
+        batchOnlyUpgradeDrafts: nextUpgrade,
+      });
+      if (get().batchMode === "video") {
+        await get().selectBatchMode("video");
+      }
     },
 
     async startBatchRun() {

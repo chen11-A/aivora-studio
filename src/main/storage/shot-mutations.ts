@@ -9,6 +9,7 @@ import {
   type TakeKind,
   type UpdateShotInput,
 } from "../../shared/types/domain";
+import { computeAutoTrimOnVideoAdoption } from "../jobs/animatic-timing";
 import { remapEpisodeBgmCuesInDb } from "./bgm-cues-store";
 import { writeCinematicFrameSvg } from "./demo-seed";
 import { resolvePersistedShotSeamColumns } from "./shot-seam-storage";
@@ -424,9 +425,8 @@ export function selectTakeInDb(
   db: SqliteDriver,
   input: { projectId: string; shotId: string; takeId: string; kind: TakeKind },
 ): void {
-  const exists = db.get<{ id: string }>(
-    `SELECT id FROM takes WHERE id = ? AND shot_id = ? AND kind = ?`,
-    input.takeId, input.shotId, input.kind,
+  const exists = db.get<{ id: string; duration_sec: number | null }>(
+    `SELECT id, duration_sec FROM takes WHERE id = ? AND shot_id = ? AND kind = ?`, input.takeId, input.shotId, input.kind,
   );
   if (!exists) throw new Error("指定的候选版本不存在或不属于当前镜头");
   const now = new Date().toISOString();
@@ -434,7 +434,21 @@ export function selectTakeInDb(
   db.transaction(() => {
     db.run(`UPDATE takes SET is_selected = 0 WHERE shot_id = ? AND kind = ?`, input.shotId, input.kind);
     db.run(`UPDATE takes SET is_selected = 1 WHERE id = ? AND shot_id = ?`, input.takeId, input.shotId);
-    db.run(`UPDATE shots SET ${column} = ?, updated_at = ? WHERE id = ?`, input.takeId, now, input.shotId);
+    let autoTrim: { nextDurationSec: number; nextTrimOutSec: number } | null = null;
+    if (input.kind === "video") {
+      const sh = db.get<{ duration_sec: number; trim_in_sec: number; trim_out_sec: number; speech_offset_sec: number | null; selected_speech_take_id: string | null }>(
+        `SELECT duration_sec, trim_in_sec, trim_out_sec, speech_offset_sec, selected_speech_take_id FROM shots WHERE id = ?`, input.shotId,
+      );
+      const spDur = sh?.selected_speech_take_id ? (db.get<{ duration_sec: number | null }>(`SELECT duration_sec FROM takes WHERE id = ?`, sh.selected_speech_take_id)?.duration_sec ?? null) : null;
+      if (sh && spDur) {
+        autoTrim = computeAutoTrimOnVideoAdoption({
+          shotDurationSec: Number(sh.duration_sec ?? 3), trimInSec: Number(sh.trim_in_sec ?? 0), trimOutSec: Number(sh.trim_out_sec ?? 0),
+          speechDurationSec: spDur, speechOffsetSec: Number(sh.speech_offset_sec ?? 0), videoDurationSec: exists.duration_sec,
+        });
+      }
+    }
+    if (autoTrim) db.run(`UPDATE shots SET ${column} = ?, duration_sec = ?, trim_out_sec = ?, updated_at = ? WHERE id = ?`, input.takeId, autoTrim.nextDurationSec, autoTrim.nextTrimOutSec, now, input.shotId);
+    else db.run(`UPDATE shots SET ${column} = ?, updated_at = ? WHERE id = ?`, input.takeId, now, input.shotId);
     if (input.kind === "video" || input.kind === "image") {
       markDependentDownstreamSeamsNeedsReview(db, {
         sourceShotId: input.shotId,

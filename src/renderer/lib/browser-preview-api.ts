@@ -383,6 +383,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     exportJianyingDraft: desktopOnly("请在桌面端导出剪映专业版草稿包"),
     exportSpatialOpenPack: desktopOnly("请在桌面端导出开源 3D 控镜包（Wan VACE / CameraCtrl / Uni3C）"),
     translateEpisodeSubtitles: async () => ({ ok: false, message: "请在桌面端执行出海多语种台词译制" }),
+    importAssetVariantImage: desktopOnly("请在桌面端导入角色衣橱造型参考图"),
     mediaUrl: (_projectId, relativePath) => relativePath,
     resolveDroppedFilePath: () => null,
   };

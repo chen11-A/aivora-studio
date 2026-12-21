@@ -1,5 +1,7 @@
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
+import { resolveActiveVisualTake } from "../../shared/media-selection";
 import { resolveEffectiveSpeechTake } from "../../shared/speech-selection";
+import { computeAnimaticTargetDurationSec } from "../jobs/animatic-timing";
 import type { ProjectStore } from "../storage/project-store";
 
 export type AudioFirstSyncShotResult = {
@@ -8,6 +10,7 @@ export type AudioFirstSyncShotResult = {
   oldDurationSec: number;
   newDurationSec: number;
   speechDurationSec: number;
+  autoTrimmedOutSec?: number;
 };
 
 export type AudioFirstSyncResult = {
@@ -20,10 +23,11 @@ export type AudioFirstSyncResult = {
 };
 
 /**
- * Audio-First Batch Duration Sync:
- * Scans all shots in an episode that already have a confirmed speech take with real probed duration,
- * and updates `shots.durationSec` = ceil((speech + leadPad + tailPad) * 2) / 2 clamped [1.5, 30]
- * so downstream video generation never truncates dialogue or triggers FFmpeg `tpad` last-frame freeze.
+ * Audio-First Batch Duration Sync (Animatic Timing):
+ * Scans all shots in an episode that have a confirmed speech take with real probed duration,
+ * updates `shots.durationSec` = ceilToTenth(offset + speechDur + tailPad) clamped [1.5, 30],
+ * and if an over-long provider-bucketed video take is already selected without manual trim,
+ * lands `trimOutSec` onto the speech-paced target to eliminate 2–4s frozen statue tails.
  */
 export function syncEpisodeShotDurationsToSpeech(params: {
   projects: ProjectStore;
@@ -33,8 +37,8 @@ export function syncEpisodeShotDurationsToSpeech(params: {
   tailPadSec?: number;
   onlyExpand?: boolean;
 }): AudioFirstSyncResult {
-  const leadPad = Math.max(0, Math.min(2.0, params.leadPadSec ?? 0.25));
-  const tailPad = Math.max(0.15, Math.min(2.5, params.tailPadSec ?? 0.55));
+  const leadPad = Math.max(0, Math.min(2.0, params.leadPadSec ?? 0));
+  const tailPad = Math.max(0.1, Math.min(2.5, params.tailPadSec ?? 0.35));
   const ws = params.projects.openProject(params.projectId);
   const epShots = ws.shots
     .filter((s) => s.episodeId === params.episodeId)
@@ -50,22 +54,37 @@ export function syncEpisodeShotDurationsToSpeech(params: {
       skippedUnvoicedCount += 1;
       continue;
     }
-    const rawTarget = (shot.speechOffsetSec ?? leadPad) + speechDur + tailPad;
-    const rounded = Math.max(1.5, Math.min(30, Math.ceil(rawTarget * 2) / 2));
-    if (params.onlyExpand && rounded <= shot.durationSec + 0.05) continue;
-    if (Math.abs(rounded - shot.durationSec) < 0.05) continue;
+    const targetSec = computeAnimaticTargetDurationSec({
+      speechDurationSec: speechDur,
+      speechOffsetSec: shot.speechOffsetSec ?? leadPad,
+      tailPadSec: tailPad,
+    });
+    const nextDur = params.onlyExpand ? Math.max(shot.durationSec, targetSec) : targetSec;
+
+    const activeVisual = resolveActiveVisualTake(shot, ws.takes);
+    const videoDur = activeVisual?.kind === "video" ? (activeVisual.durationSec ?? null) : null;
+    const shouldAutoTrimVideo =
+      videoDur !== null &&
+      videoDur > nextDur + 0.15 &&
+      shot.trimInSec <= 0.01 &&
+      (shot.trimOutSec <= 0.01 || Math.abs(shot.trimOutSec - shot.durationSec) <= 0.05);
+
+    const durChanged = Math.abs(nextDur - shot.durationSec) >= 0.05;
+    if (!durChanged && !shouldAutoTrimVideo) continue;
 
     params.projects.updateShot({
       projectId: params.projectId,
       shotId: shot.id,
-      durationSec: rounded,
+      durationSec: nextDur,
+      ...(shouldAutoTrimVideo ? { trimOutSec: nextDur } : {}),
     });
     changes.push({
       shotId: shot.id,
       title: shot.title,
       oldDurationSec: shot.durationSec,
-      newDurationSec: rounded,
+      newDurationSec: nextDur,
       speechDurationSec: Number(speechDur.toFixed(2)),
+      ...(shouldAutoTrimVideo ? { autoTrimmedOutSec: nextDur } : {}),
     });
   }
 
@@ -77,7 +96,7 @@ export function syncEpisodeShotDurationsToSpeech(params: {
     workspace: params.projects.openProject(params.projectId),
     message:
       changes.length > 0
-        ? `已按真实配音时长同步 ${changes.length} 个镜头时长（含气口留白），避免出片后末帧定格`
+        ? `已按真实配音时长定拍同步 ${changes.length} 个镜头（含尾音气口留白与防雕像自动出点）`
         : "所有已配音镜头时长均已匹配，无需调整",
   };
 }

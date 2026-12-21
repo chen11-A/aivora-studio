@@ -117,6 +117,7 @@ export async function dispatchGenerationJob(ctx: {
         aspectRatio: locked.aspectRatio,
         imageBase64: refImg?.base64 ?? null,
         imageTailBase64: tailImg?.base64 ?? null,
+        qualityMode: locked.qualityTier === "draft" ? "std" : undefined,
       },
       fetcher,
     );
@@ -166,6 +167,7 @@ export async function dispatchGenerationJob(ctx: {
         referenceVideoBase64: refVideo?.base64 ?? null,
         referenceVideoMime: refVideo?.mime ?? "video/mp4",
         generateAudio: locked.nativeAudioEnabled,
+        resolution: locked.qualityTier === "draft" ? "480p" : undefined,
       },
       fetcher,
     );
@@ -276,6 +278,7 @@ export async function dispatchGenerationJob(ctx: {
         durationSec: locked.durationSec,
         aspectRatio: locked.aspectRatio,
         imageBase64: refImg?.base64 ?? null,
+        imageMime: refImg?.mime ?? null,
       },
       fetcher,
     );

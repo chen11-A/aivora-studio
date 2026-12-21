@@ -103,6 +103,7 @@ export class GenerationJobQueue {
     assetId?: string;
     kind: "image" | "video" | "speech";
     targetRole?: import("../../shared/types/jobs").ImageTargetRole;
+    qualityTier?: import("./animatic-timing").VideoQualityTier;
   }): GenerationPlan {
     const plan = buildGenerationPlan({
       projects: this.projects,
@@ -187,11 +188,19 @@ export class GenerationJobQueue {
       throw new PlanDriftError(drift.reasons);
     }
 
+    const tierResolution =
+      plan.kind === "video" &&
+      plan.lockedInput.qualityTier === "draft" &&
+      (snapshot.protocol === "seedance-video" || snapshot.protocol === "kling-video" || snapshot.protocol === "comfy-worker")
+        ? "480p"
+        : undefined;
+
     // F16 / FIX-03: Single BEGIN IMMEDIATE transaction reserves budget AND inserts running job atomically
     const quote = quotePaidAction({
       kind: plan.kind,
       durationSec: plan.lockedInput.durationSec,
       modelId: snapshot.modelId,
+      resolution: tierResolution,
     });
     const ledgerEntry = this.projects.withProjectDb(plan.projectId, (db) =>
       db.transaction(() => {
@@ -258,6 +267,10 @@ export class GenerationJobQueue {
           ? await probeFileDurationSec(path.join(ws.dirPath, outcome.media.mediaPath), outcome.kind)
           : null;
       const finalPrompt = plan.lockedInput.finalPrompt;
+      const tierTag =
+        outcome.target === "shot-take" && outcome.kind === "video" && plan.lockedInput.qualityTier === "draft"
+          ? " [tier:draft]"
+          : "";
       const done = this.projects.withProjectDb(plan.projectId, (db) =>
         db.transaction(() => {
           if (outcome.target === "asset-portrait" && plan.assetId) {
@@ -280,7 +293,7 @@ export class GenerationJobQueue {
               kind: outcome.kind,
               media: outcome.media,
               promptSnapshot: outcome.promptSnapshotOverride ?? finalPrompt,
-              providerInfo: `${snapshot.providerLabel} · ${snapshot.modelId}`,
+              providerInfo: `${snapshot.providerLabel} · ${snapshot.modelId}${tierTag}`,
               durationSec,
             });
           } else {

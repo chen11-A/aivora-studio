@@ -14,6 +14,7 @@ export const V3_IPC_CHANNELS = {
   EXPORT_JIANYING_DRAFT: "aivora:v3:export-jianying-draft",
   EXPORT_SPATIAL_OPEN_PACK: "aivora:v3:export-spatial-open-pack",
   TRANSLATE_EPISODE_SUBTITLES: "aivora:v3:translate-episode-subtitles",
+  IMPORT_ASSET_VARIANT_IMAGE: "aivora:v3:import-asset-variant-image",
 } as const;
 
 export type AudioFirstSyncShotResult = {
@@ -22,6 +23,7 @@ export type AudioFirstSyncShotResult = {
   oldDurationSec: number;
   newDurationSec: number;
   speechDurationSec: number;
+  autoTrimmedOutSec?: number;
 };
 
 export type AudioFirstSyncResult = {
@@ -114,4 +116,10 @@ export interface V3DesktopApiMethods {
     targetLang: string;
     glossary?: Record<string, string>;
   }) => Promise<{ ok: boolean; cues?: TranslatedCue[]; message: string }>;
+  importAssetVariantImage: (input: {
+    projectId: string;
+    assetId: string;
+    variantId: string;
+    sourceFilePath?: string;
+  }) => Promise<V3SimpleMediaResult>;
 }

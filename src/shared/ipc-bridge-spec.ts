@@ -154,6 +154,7 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   exportJianyingDraft: IPC_CHANNELS.EXPORT_JIANYING_DRAFT,
   exportSpatialOpenPack: IPC_CHANNELS.EXPORT_SPATIAL_OPEN_PACK,
   translateEpisodeSubtitles: IPC_CHANNELS.TRANSLATE_EPISODE_SUBTITLES,
+  importAssetVariantImage: IPC_CHANNELS.IMPORT_ASSET_VARIANT_IMAGE,
 };
 
 export const IPC_EVENT_SPEC: Record<

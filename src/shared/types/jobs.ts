@@ -129,10 +129,12 @@ export type LockedReferenceMediaItem = {
   mediaPath: string;
   mediaSha256: string;
   mime: "image/png" | "image/jpeg" | "image/webp";
+  slotIndex?: number;
 };
 
 export type ImageTargetRole = "first_frame" | "end_frame";
 export type AntiDriftCompileTrack = "negative_channel" | "positive_only";
+export type VideoQualityTier = "draft" | "final";
 
 export type LockedGenerationInput = {
   finalPrompt: string;
@@ -141,6 +143,7 @@ export type LockedGenerationInput = {
   aspectRatio: AspectRatio;
   targetRole?: ImageTargetRole;
   videoGenMode?: VideoGenMode;
+  qualityTier?: VideoQualityTier;
   firstFrameMediaPath: string | null;
   lastFrameMediaPath?: string | null;
   lastFrameMediaSha256?: string | null;
@@ -170,6 +173,7 @@ export type GenerationPlan = {
   providerLabel: string;
   protocol: string;
   modelId: string;
+  qualityTier?: VideoQualityTier;
   estimatedSec: number;
   promptPreview: string;
   speechStyleSkipped?: boolean;
@@ -210,6 +214,9 @@ export type BatchGenerationPlan = {
   projectId: string;
   episodeId: string;
   mode: BatchGenerationMode;
+  qualityTier?: VideoQualityTier;
+  onlyUpgradeDrafts?: boolean;
+  draftUpgradeCandidateCount?: number;
   totalShotsInEpisode: number;
   paidVideoShotsInEpisode?: number;
   stillMotionSkippedCount?: number;

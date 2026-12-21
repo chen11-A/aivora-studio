@@ -348,6 +348,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     assetId?: string;
     kind: "image" | "video" | "speech";
     targetRole?: import("./types/jobs").ImageTargetRole;
+    qualityTier?: "draft" | "final";
   }) => Promise<GenerationPlan>;
   confirmAndRunJob: (plan: GenerationPlan) => Promise<JobExecutionResult>;
   recoverUnknownJob: (input: {
@@ -360,6 +361,8 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     projectId: string;
     episodeId: string;
     mode: BatchGenerationMode;
+    qualityTier?: "draft" | "final";
+    onlyUpgradeDrafts?: boolean;
   }) => Promise<BatchGenerationPlan>;
   startBatchRun: (plan: BatchGenerationPlan) => Promise<BatchProgressSnapshot>;
   pauseBatchRun: (projectId: string) => Promise<{ ok: boolean; message: string }>;

@@ -30,11 +30,12 @@ export async function submitGrokVideoTask(
     durationSec: number;
     aspectRatio: AspectRatio;
     imageBase64?: string | null;
+    imageMime?: string | null;
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ taskId: string }> {
   const endpoint = `${cleanBase(input.baseUrl)}/videos/generations`;
-  const duration = Math.max(1, Math.min(15, Math.round(input.durationSec || 5)));
+  const duration = Math.max(1, Math.min(15, Math.ceil(input.durationSec || 5)));
   const body: Record<string, unknown> = {
     model: input.modelId || "grok-imagine-video",
     prompt: input.prompt,
@@ -42,7 +43,8 @@ export async function submitGrokVideoTask(
     aspect_ratio: input.aspectRatio,
   };
   if (input.imageBase64) {
-    body.image = { url: `data:image/png;base64,${input.imageBase64}` };
+    const mime = input.imageMime || "image/png";
+    body.image = { url: `data:${mime};base64,${input.imageBase64}` };
   }
 
   let res: Response;

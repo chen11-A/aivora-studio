@@ -85,7 +85,7 @@ export function validateSeedanceContract(input: {
     liveAccountVerified: false,
     normalized: {
       ratio: hasFrameAnchor ? "adaptive" : input.ratio,
-      durationSec: Math.round(input.durationSec),
+      durationSec: Math.ceil(input.durationSec),
     },
   };
 }
@@ -224,7 +224,7 @@ export function validateKlingContract(input: {
       reason: "可灵 v3/v4 高级能力尚未经真实账号实测验证，按诚实发布原则保持关闭。",
     };
   }
-  const billedDurationSec: 5 | 10 = input.durationSec >= 7 ? 10 : 5;
+  const billedDurationSec: 5 | 10 = input.durationSec > 5.05 ? 10 : 5;
   return {
     ok: true,
     liveAccountVerified: false,

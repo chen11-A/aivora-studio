@@ -12,6 +12,7 @@ import type {
   BatchProgressSnapshot,
   GenerationPlan,
 } from "../../shared/types/jobs";
+import { isDraftVideoTake } from "./animatic-timing";
 import type { ProjectStore } from "../storage/project-store";
 import type { GenerationJobQueue } from "./job-queue";
 import { formatPlanDriftPauseMessage, PlanDriftError } from "./plan-drift";
@@ -20,7 +21,7 @@ const BATCH_CONCURRENCY = 2;
 
 /**
  * Incremental episode batch scheduler:
- * - Only queues missing or stale ("待更新") shots, skipping already-ready shots.
+ * - Only queues missing or stale ("待更新") shots, skipping already-ready shots (or when `onlyUpgradeDrafts` is set, only queues adopted draft shots to upgrade to final HD!).
  * - Executes through `GenerationJobQueue.confirmAndRun` with max concurrency = 2 to avoid 429s.
  * - `pause(projectId)` immediately halts dispatching queued shots while allowing already-sent
  *   in-flight requests to finish safely without risking duplicate charges.
@@ -64,16 +65,22 @@ export class BatchJobScheduler {
     projectId: string;
     episodeId: string;
     mode: BatchGenerationMode;
+    qualityTier?: "draft" | "final";
+    onlyUpgradeDrafts?: boolean;
   }): BatchGenerationPlan {
     const ws = this.projects.openProject(input.projectId);
     const epShots = ws.shots
       .filter((s) => s.episodeId === input.episodeId)
       .sort((a, b) => a.orderIndex - b.orderIndex);
 
+    const effectiveTier: "draft" | "final" | undefined =
+      input.mode === "video" ? (input.onlyUpgradeDrafts ? "final" : (input.qualityTier ?? "final")) : undefined;
+
     const plans: GenerationPlan[] = [];
     const blockedUnconfirmedSpeakerShots: Array<{ shotId: string; shotTitle: string; reason: string }> = [];
     let skippedReadyCount = 0;
     let stillMotionSkippedCount = 0;
+    let draftUpgradeCandidateCount = 0;
     const paidVideoShotsInEpisode = epShots.filter((s) => s.videoPlanMode === "paid_video").length;
 
     for (const shot of epShots) {
@@ -114,7 +121,15 @@ export class BatchJobScheduler {
         const active = resolveActiveVisualTake(shot, ws.takes);
         const freshness = evaluateShotVisualStatus(shot, ws.takes, ws.assets);
         const hasRealVideo = Boolean(active && isVideoMediaPath(active.mediaPath));
-        if (hasRealVideo && freshness.state === "ready") {
+        const activeIsDraft = hasRealVideo && isDraftVideoTake(active);
+        if (activeIsDraft) draftUpgradeCandidateCount += 1;
+
+        if (input.onlyUpgradeDrafts) {
+          if (!activeIsDraft) {
+            skippedReadyCount += 1;
+            continue;
+          }
+        } else if (hasRealVideo && freshness.state === "ready") {
           skippedReadyCount += 1;
           continue;
         }
@@ -124,6 +139,7 @@ export class BatchJobScheduler {
         projectId: input.projectId,
         shotId: shot.id,
         kind: input.mode,
+        qualityTier: effectiveTier,
       });
       plans.push(plan);
     }
@@ -139,6 +155,8 @@ export class BatchJobScheduler {
     if (plans.length === 0) {
       if (input.mode === "speech" && blockedUnconfirmedSpeakerShots.length > 0) {
         blockingReason = `已拦截 ${blockedUnconfirmedSpeakerShots.length} 个「待确认说话人」镜头，严禁拿错声线扣费；请先在分镜右侧确认说话人后再批量配音。`;
+      } else if (input.mode === "video" && input.onlyUpgradeDrafts) {
+        blockingReason = "当前分集时间轴上没有已采用的低清样片（draft）镜头，无需升档重渲。";
       } else if (input.mode === "video" && stillMotionSkippedCount > 0 && paidVideoShotsInEpisode === 0) {
         blockingReason = `本集 ${epShots.length} 个剪辑镜头均标记为静帧推拉/跳过，无需发起付费视频生成。`;
       } else {
@@ -162,6 +180,9 @@ export class BatchJobScheduler {
       projectId: input.projectId,
       episodeId: input.episodeId,
       mode: input.mode,
+      qualityTier: effectiveTier,
+      onlyUpgradeDrafts: Boolean(input.onlyUpgradeDrafts),
+      draftUpgradeCandidateCount,
       totalShotsInEpisode: epShots.length,
       paidVideoShotsInEpisode,
       stillMotionSkippedCount,
