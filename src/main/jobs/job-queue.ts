@@ -38,19 +38,33 @@ import {
 } from "./job-persistence";
 import { buildGenerationPlan } from "./plan-builder";
 import { detectGenerationPlanDrift, PlanDriftError } from "./plan-drift";
+import {
+  defaultProviderRateLimiter,
+  ProviderRateLimiter,
+  resolveProviderConcurrencyLimit,
+} from "./provider-rate-limiter";
 
 const MAX_PREPARED_PLAN_CACHE = 512;
+
+type InFlightCancelState = {
+  projectId: string;
+  controller: AbortController;
+  dispatched: boolean;
+  cancelledByUser: boolean;
+};
 
 /**
  * Anti-Duplicate-Charge & F16 Budget-Ledger Job Queue:
  * 1. `preparePlan` produces an explicit confirmation summary with locked config & input snapshot (0 network calls).
  * 2. `confirmAndRun` atomically authorizes & reserves budget in SQLite (`BEGIN IMMEDIATE`) BEFORE any network call,
- *    verifies zero post-confirm drift, saves new outputs strictly as candidates (F04), and never estimates UNKNOWN as paid.
- * 3. `recoverUnknownJob` performs strictly GET-only status lookup by `remoteTaskId` and settles the ledger cleanly.
+ *    acquires provider concurrency slot (`comfy-worker`=1, video=2, image/tts=4), verifies zero post-confirm drift,
+ *    saves new outputs strictly as candidates (F04), and never estimates UNKNOWN as paid.
+ * 3. `cancelRunningJob` safely cancels pre-POST queued jobs (`cancelled` + budget released) while preserving `unknown` + `remoteTaskId` if `POST` already went out.
  */
 export class GenerationJobQueue {
   private readonly activeInputHashes = new Set<string>();
   private readonly preparedPlans = new Map<string, GenerationPlan>();
+  private readonly inFlightStates = new Map<string, InFlightCancelState>();
 
   constructor(
     private readonly projects: ProjectStore,
@@ -59,42 +73,29 @@ export class GenerationJobQueue {
     private readonly fetcher: typeof fetch = fetch,
     private readonly pollIntervalMs = 5000,
     private readonly maxPollRounds = 120,
+    private readonly rateLimiter: ProviderRateLimiter = defaultProviderRateLimiter,
   ) {}
 
-  hasActiveJobs(): boolean {
-    return this.activeJobCount() > 0;
-  }
+  hasActiveJobs(): boolean { return this.activeJobCount() > 0; }
 
-  activeJobCount(): number {
-    return activeGenerationCount();
-  }
+  activeJobCount(): number { return activeGenerationCount(); }
 
   listJobs(projectId: string): Job[] {
     reconcileOrphanRunningJobs(this.projects, projectId, activeJobIdsForProject(projectId));
     return listJobRows(this.projects, projectId);
   }
 
-  getConfiguredRoutingDisplay(kind: "image" | "video" | "speech"): {
-    providerLabel: string;
-    modelId: string;
-  } {
-    const capability: CapabilityKey =
-      kind === "speech" ? "tts" : kind === "video" ? "video" : "image";
+  getConfiguredRoutingDisplay(kind: "image" | "video" | "speech"): { providerLabel: string; modelId: string } {
+    const capability: CapabilityKey = kind === "speech" ? "tts" : kind === "video" ? "video" : "image";
     const snapshot = this.globalConfig.getSnapshot();
     const binding = snapshot.routing[capability];
     if (!binding) return { providerLabel: "未配置模型", modelId: "" };
     if (binding.source === "oauth") {
       const acc = snapshot.oauthAccounts.find((a) => a.providerId === binding.sourceId);
-      if (acc && acc.status === "connected") {
-        return { providerLabel: acc.displayName, modelId: binding.modelId };
-      }
-      return { providerLabel: "未配置模型", modelId: "" };
+      return acc && acc.status === "connected" ? { providerLabel: acc.displayName, modelId: binding.modelId } : { providerLabel: "未配置模型", modelId: "" };
     }
     const provider = snapshot.providers.find((p) => p.id === binding.sourceId);
-    if (provider && provider.enabled && provider.hasSecret) {
-      return { providerLabel: provider.name, modelId: binding.modelId };
-    }
-    return { providerLabel: "未配置模型", modelId: "" };
+    return provider && provider.enabled && provider.hasSecret ? { providerLabel: provider.name, modelId: binding.modelId } : { providerLabel: "未配置模型", modelId: "" };
   }
 
   preparePlan(input: {
@@ -233,14 +234,31 @@ export class GenerationJobQueue {
 
     const finish = trackPaidGeneration(plan.projectId, ledgerEntry.id, jobId);
     this.activeInputHashes.add(plan.inputSha256);
-    let dispatched = false;
+    const cancelState: InFlightCancelState = {
+      projectId: plan.projectId,
+      controller: new AbortController(),
+      dispatched: false,
+      cancelledByUser: false,
+    };
+    this.inFlightStates.set(jobId, cancelState);
+    let releaseSlot: (() => void) | null = null;
     let remoteSucceeded = false;
     try {
+      const rateKey = `${snapshot.protocol}:${snapshot.sourceId}`;
+      const limit = resolveProviderConcurrencyLimit(snapshot.protocol, plan.kind);
+      releaseSlot = await this.rateLimiter.acquire(rateKey, limit, cancelState.controller.signal);
+      if (cancelState.controller.signal.aborted) {
+        throw new Error("任务在发送前已取消（未发起扣费请求）");
+      }
+
       const creds = await resolveTrustedLockedSecrets(snapshot, this.globalConfig, this.oauth);
+      if (cancelState.controller.signal.aborted) {
+        throw new Error("任务在发送前已取消（未发起扣费请求）");
+      }
       this.projects.withProjectDb(plan.projectId, (db) =>
         markBudgetEntryDispatched(db, ledgerEntry.id),
       );
-      dispatched = true;
+      cancelState.dispatched = true;
       const outcome = await dispatchGenerationJob({
         plan,
         projectDir: ws.dirPath,
@@ -308,12 +326,24 @@ export class GenerationJobQueue {
       );
       return { ok: true, job: done, message: outcome.message };
     } catch (err) {
+      const dispatched = cancelState.dispatched;
       const rawMsg = err instanceof Error ? err.message : String(err);
       const errName = err instanceof Error ? err.name : "";
+      if (cancelState.cancelledByUser && !dispatched) {
+        const cancelMsg = "任务已在发送前安全取消，预占预算已释放（0 扣费）";
+        const updated = updateJobRow(this.projects, plan.projectId, jobId, {
+          status: "cancelled",
+          errorMessage: cancelMsg,
+        });
+        this.projects.withProjectDb(plan.projectId, (db) =>
+          settleBudgetEntry(db, ledgerEntry.id, "failed", { note: cancelMsg }),
+        );
+        return { ok: false, job: updated, message: cancelMsg };
+      }
       const isPostDispatchTransportAmbiguity =
         dispatched && !(err instanceof RemoteVideoTerminalError) &&
         (/AbortError|TimeoutError/i.test(errName) ||
-          /ECONNRESET|ETIMEDOUT|EPIPE|UND_ERR_|fetch failed|socket hang up|aborted|timed? ?out|超时/i.test(
+          /ECONNRESET|ETIMEDOUT|EPIPE|UND_ERR_|fetch failed|socket hang up|aborted|timed? ?out|超时|已停止本地/i.test(
             rawMsg,
           ));
       const isAmbiguous =
@@ -338,9 +368,23 @@ export class GenerationJobQueue {
       );
       return { ok: false, job: updated, message: msg };
     } finally {
+      releaseSlot?.();
+      this.inFlightStates.delete(jobId);
       finish();
       this.activeInputHashes.delete(plan.inputSha256);
     }
+  }
+
+  cancelRunningJob(projectId: string, jobId: string): { ok: boolean; message: string } {
+    const st = this.inFlightStates.get(jobId);
+    if (!st || st.projectId !== projectId) {
+      return { ok: false, message: "该任务当前未在本地排队或运行中" };
+    }
+    st.cancelledByUser = true;
+    st.controller.abort();
+    return st.dispatched
+      ? { ok: true, message: "远端任务已提交，已通知停止本地等待并保留任务号供稍后查单找回（防重复扣费）" }
+      : { ok: true, message: "已取消排队中的任务并释放预占预算（未发送远端请求、0 扣费）" };
   }
 
   async recoverUnknownJob(input: {

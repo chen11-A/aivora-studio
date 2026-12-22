@@ -384,6 +384,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     exportSpatialOpenPack: desktopOnly("请在桌面端导出开源 3D 控镜包（Wan VACE / CameraCtrl / Uni3C）"),
     translateEpisodeSubtitles: async () => ({ ok: false, message: "请在桌面端执行出海多语种台词译制" }),
     importAssetVariantImage: desktopOnly("请在桌面端导入角色衣橱造型参考图"),
+    cancelRunningJob: async () => ({ ok: false, message: "当前没有可取消的本地任务" }),
     mediaUrl: (_projectId, relativePath) => relativePath,
     resolveDroppedFilePath: () => null,
   };

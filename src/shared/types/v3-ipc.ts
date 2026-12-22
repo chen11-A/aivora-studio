@@ -15,6 +15,7 @@ export const V3_IPC_CHANNELS = {
   EXPORT_SPATIAL_OPEN_PACK: "aivora:v3:export-spatial-open-pack",
   TRANSLATE_EPISODE_SUBTITLES: "aivora:v3:translate-episode-subtitles",
   IMPORT_ASSET_VARIANT_IMAGE: "aivora:v3:import-asset-variant-image",
+  CANCEL_RUNNING_JOB: "aivora:v3:cancel-running-job",
 } as const;
 
 export type AudioFirstSyncShotResult = {
@@ -38,6 +39,7 @@ export type AudioFirstSyncResult = {
 export type ShotVisualReviewResult = {
   ok: boolean;
   cached?: boolean;
+  localOnly?: boolean;
   contactSheetPath?: string;
   noteText?: string;
   issues?: string[];
@@ -104,7 +106,7 @@ export interface V3DesktopApiMethods {
     projectId: string;
     episodeId: string;
     outputDir?: string;
-  }) => Promise<{ ok: boolean; draftDir?: string; trackCount?: number; message: string }>;
+  }) => Promise<{ ok: boolean; draftDir?: string; trackCount?: number; durationUs?: number; message: string }>;
   exportSpatialOpenPack: (input: {
     projectId: string;
     shotId: string;
@@ -122,4 +124,5 @@ export interface V3DesktopApiMethods {
     variantId: string;
     sourceFilePath?: string;
   }) => Promise<V3SimpleMediaResult>;
+  cancelRunningJob: (input: { projectId: string; jobId: string }) => Promise<{ ok: boolean; message: string }>;
 }

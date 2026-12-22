@@ -189,6 +189,7 @@ export function JobDrawer() {
           jobs.map((job) => {
             const isUnknown = job.status === "unknown";
             const isRunning = job.status === "running";
+            const isCancelled = job.status === "cancelled";
             const isOk = job.status === "succeeded";
             const effectiveTaskId = (manualIds[job.id] ?? job.remoteTaskId ?? "").trim();
             return (
@@ -208,7 +209,9 @@ export function JobDrawer() {
                           ? "bg-[var(--accent-primary-soft)] text-[var(--accent-primary-text)]"
                           : isUnknown
                             ? "bg-[var(--accent-amber-soft)] text-[var(--accent-amber-text)]"
-                            : "bg-[var(--accent-danger-soft)] text-[var(--accent-danger-text)]"
+                            : isCancelled
+                              ? "bg-[var(--bg-hover)] text-[var(--text-muted)]"
+                              : "bg-[var(--accent-danger-soft)] text-[var(--accent-danger-text)]"
                     }`}
                   >
                     {isOk ? (
@@ -218,7 +221,7 @@ export function JobDrawer() {
                     ) : (
                       <AlertTriangle className="w-3 h-3" />
                     )}
-                    {isOk ? "已完成" : isRunning ? "生成中" : isUnknown ? "结果待查" : "失败"}
+                    {isOk ? "已完成" : isRunning ? "生成中" : isUnknown ? "结果待查" : isCancelled ? "已取消" : "失败"}
                   </span>
                 </div>
 
@@ -228,19 +231,38 @@ export function JobDrawer() {
                       ? `任务编号：${job.remoteTaskId}`
                       : `类型：${getJobKindLabel(job.kind)}`}
                   </span>
-                  {job.shotId && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpen(false);
-                        void jumpToShot(job.shotId!);
-                      }}
-                      className="aivora-pressable text-[var(--accent-primary-text)] hover:underline inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
-                    >
-                      <span>定位镜头</span>
-                      <ArrowUpRight className="w-3 h-3" />
-                    </button>
-                  )}
+                  <div className="flex items-center gap-2 shrink-0">
+                    {isRunning && projectId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void getDesktopClient()
+                            .cancelRunningJob({ projectId, jobId: job.id })
+                            .then((res) => {
+                              showToast(res.message);
+                              void refreshJobs();
+                              void refreshOverview();
+                            });
+                        }}
+                        className="aivora-pressable text-[var(--accent-amber-text)] hover:underline cursor-pointer"
+                      >
+                        {job.remoteTaskId ? "停止本地等待" : "取消排队"}
+                      </button>
+                    )}
+                    {job.shotId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpen(false);
+                          void jumpToShot(job.shotId!);
+                        }}
+                        className="aivora-pressable text-[var(--accent-primary-text)] hover:underline inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
+                      >
+                        <span>定位镜头</span>
+                        <ArrowUpRight className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {job.errorMessage && (

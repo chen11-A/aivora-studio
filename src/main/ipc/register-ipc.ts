@@ -491,5 +491,5 @@ export function registerIpcHandlers(deps: {
   registerDeliveryIpcHandlers({ projects: deps.projects, allowedRevealPaths, assertAuthorized });
   registerBudgetIpcHandlers({ projects: deps.projects, jobs: deps.jobQueue, assertAuthorized });
   registerContinuityIpcHandlers({ projects: deps.projects, globalConfig: deps.globalConfig, jobQueue: deps.jobQueue, fetcher: deps.fetcher, allowedRevealPaths, getWindow: deps.getWindow, assertAuthorized });
-  registerV3IpcHandlers({ projects: deps.projects, globalConfig: deps.globalConfig, getWindow: deps.getWindow, allowedRevealPaths, assertAuthorized, fetcher: deps.fetcher });
+  registerV3IpcHandlers({ projects: deps.projects, globalConfig: deps.globalConfig, jobQueue: deps.jobQueue, getWindow: deps.getWindow, allowedRevealPaths, assertAuthorized, fetcher: deps.fetcher });
 }

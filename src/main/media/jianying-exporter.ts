@@ -1,22 +1,77 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { ProjectWorkspace } from "../../shared/types/domain";
-import { resolveActiveVisualTake } from "../../shared/media-selection";
+import {
+  resolveEffectiveEpisodeBgmCues,
+  resolveTimelineBgmCueSpans,
+} from "../../shared/bgm-cues";
+import { resolveActiveVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
 import { resolveEffectiveSpeechTake } from "../../shared/speech-selection";
+import type { ProjectWorkspace } from "../../shared/types/domain";
+import { resolveShotAudioContract } from "./audio-contract";
+import { resolveBuiltinAudioRoot } from "./builtin-audio";
 
 const US_PER_SEC = 1_000_000;
 
+function dbToLinearGain(db: number): number {
+  if (!Number.isFinite(db)) return 1.0;
+  return Number(Math.max(0, Math.min(2.0, 10 ** (db / 20))).toFixed(4));
+}
+
+function stagePortableMaterialFile(
+  srcAbs: string,
+  mediaDir: string,
+  copyMedia: boolean,
+): string {
+  if (!copyMedia || !srcAbs || !existsSync(srcAbs)) return srcAbs;
+  mkdirSync(mediaDir, { recursive: true });
+  const ext = path.extname(srcAbs);
+  const base = path.basename(srcAbs, ext);
+  const dst = path.join(mediaDir, `${base}${ext}`);
+  if (!existsSync(dst)) {
+    try {
+      linkSync(srcAbs, dst);
+    } catch {
+      copyFileSync(srcAbs, dst);
+    }
+  }
+  return dst;
+}
+
+function resolveBuiltinSfxAbsPath(audioRoot: string | null, kind: string): string | null {
+  if (!audioRoot || !kind || kind === "none") return null;
+  const candidates = [
+    path.join(audioRoot, "sfx", `${kind}.wav`),
+    path.join(audioRoot, "sfx", `${kind}.ogg`),
+    path.join(audioRoot, "sfx", `${kind}.mp3`),
+  ];
+  return candidates.find((p) => existsSync(p)) ?? null;
+}
+
 /**
- * Exports a Jianying Pro (剪映专业版) multi-track draft bundle (`draft_content.json` +
- * `draft_meta_info.json`) so editors can open the episode directly inside Jianying for final polish.
+ * Exports a 5-track microsecond-closed Jianying Pro (剪映专业版) draft bundle
+ * (`draft_content.json` + `draft_meta_info.json` + optional portable `media/` directory):
+ * 1. `trk_video` — trimmed video/still segments (`source_timerange`, `speed`, audio-mode anti-bleed volume, dissolve overlap)
+ * 2. `trk_voice` — character TTS / preserved dialogue audio with `speechOffsetSec`
+ * 3. `trk_bgm`   — segmented episode BGM cues with microsecond `fade_in` / `fade_out` & dB-to-linear volume
+ * 4. `trk_sfx`   — seam transition SFX + per-shot timed `actionSfxCues`
+ * 5. `trk_text`  — episode `subtitleCues` (or per-shot dialogue subtitles)
  */
 export function exportJianyingDraftBundle(params: {
   workspace: ProjectWorkspace;
   episodeId: string;
   outputDir: string;
-}): { ok: boolean; draftDir: string; draftContentPath: string; trackCount: number; message: string } {
-  const { workspace, episodeId, outputDir } = params;
+  copyMedia?: boolean;
+  audioRoot?: string | null;
+}): {
+  ok: boolean;
+  draftDir: string;
+  draftContentPath: string;
+  trackCount: number;
+  durationUs: number;
+  message: string;
+} {
+  const { workspace, episodeId, outputDir, copyMedia = true } = params;
   const ep = workspace.episodes.find((e) => e.id === episodeId);
   if (!ep) throw new Error("分集不存在");
 
@@ -27,79 +82,243 @@ export function exportJianyingDraftBundle(params: {
     .sort((a, b) => a.orderIndex - b.orderIndex);
 
   mkdirSync(outputDir, { recursive: true });
+  const mediaDir = path.join(outputDir, "media");
+  const audioRoot = params.audioRoot !== undefined ? params.audioRoot : resolveBuiltinAudioRoot();
+
   const videos: Array<Record<string, unknown>> = [];
   const audios: Array<Record<string, unknown>> = [];
   const texts: Array<Record<string, unknown>> = [];
+  const speeds: Array<Record<string, unknown>> = [];
+
   const videoSegments: Array<Record<string, unknown>> = [];
-  const audioSegments: Array<Record<string, unknown>> = [];
+  const voiceSegments: Array<Record<string, unknown>> = [];
+  const bgmSegments: Array<Record<string, unknown>> = [];
+  const sfxSegments: Array<Record<string, unknown>> = [];
   const textSegments: Array<Record<string, unknown>> = [];
 
+  const shotWindows: Array<{ startSec: number; endSec: number }> = [];
   let cursorUs = 0;
-  for (const shot of orderedShots) {
-    const durSec = Math.max(0.5, shot.durationSec);
-    const durUs = Math.round(durSec * US_PER_SEC);
+
+  for (let idx = 0; idx < orderedShots.length; idx += 1) {
+    const shot = orderedShots[idx]!;
+    const win = resolveShotTrimWindow(shot);
+    const targetDurSec = Math.max(0.5, win.effectiveDurationSec);
+    const targetDurUs = Math.round(targetDurSec * US_PER_SEC);
+    const srcStartUs = Math.round(win.trimInSec * US_PER_SEC);
+    const srcDurUs = Math.round(win.sourceDurationSec * US_PER_SEC);
+
+    const shotStartUs = cursorUs;
+    const shotEndUs = shotStartUs + targetDurUs;
+    shotWindows.push({
+      startSec: Number((shotStartUs / US_PER_SEC).toFixed(3)),
+      endSec: Number((shotEndUs / US_PER_SEC).toFixed(3)),
+    });
+
     const visualTake = resolveActiveVisualTake(shot, workspace.takes);
+    const speechTake = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets).take;
+    const audioContract = resolveShotAudioContract({
+      audioMode: shot.audioMode ?? null,
+      hasClipAudio: Boolean(visualTake?.kind === "video" && visualTake.hasAudio !== false && shot.nativeAudioEnabled !== false),
+      hasSpeechTake: Boolean(speechTake),
+      hasPreservedAmbient: Boolean(shot.preservedNativeAudio),
+    });
+    const videoVolume =
+      visualTake?.kind !== "video"
+        ? 0.0
+        : audioContract === "native_audio"
+          ? 1.0
+          : audioContract === "env_plus_tts"
+            ? dbToLinearGain(-10)
+            : 0.0;
+
+    const rawMediaAbs = visualTake ? path.resolve(workspace.dirPath, visualTake.mediaPath) : "";
+    const stagedMediaAbs = stagePortableMaterialFile(rawMediaAbs, mediaDir, copyMedia);
     const matId = `vid_${randomUUID().slice(0, 12)}`;
-    const mediaAbs = visualTake ? path.resolve(workspace.dirPath, visualTake.mediaPath) : "";
+    const speedId = `spd_${randomUUID().slice(0, 10)}`;
     videos.push({
       id: matId,
       type: visualTake?.kind === "video" ? "video" : "photo",
-      path: mediaAbs,
-      duration: durUs,
+      path: stagedMediaAbs,
+      duration: Math.max(srcStartUs + srcDurUs, targetDurUs),
       width,
       height,
       material_name: shot.title,
     });
+    speeds.push({
+      id: speedId,
+      speed: win.playbackRate,
+      type: "speed",
+    });
     videoSegments.push({
       id: `seg_v_${randomUUID().slice(0, 10)}`,
       material_id: matId,
-      source_timerange: { start: Math.round(shot.trimInSec * US_PER_SEC), duration: durUs },
-      target_timerange: { start: cursorUs, duration: durUs },
-      volume: visualTake?.kind === "video" && shot.nativeAudioEnabled ? 1.0 : 0.0,
+      extra_material_refs: [speedId],
+      speed: win.playbackRate,
+      source_timerange: { start: srcStartUs, duration: srcDurUs },
+      target_timerange: { start: shotStartUs, duration: targetDurUs },
+      volume: videoVolume,
     });
 
-    const speechTake = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets).take;
     if (speechTake) {
-      const aMatId = `aud_${randomUUID().slice(0, 12)}`;
-      const aDurUs = Math.round((speechTake.durationSec ?? durSec) * US_PER_SEC);
+      const aMatId = `voc_${randomUUID().slice(0, 12)}`;
+      const aDurUs = Math.max(100_000, Math.round((speechTake.durationSec ?? targetDurSec) * US_PER_SEC));
+      const offsetUs = Math.round(Math.max(0, shot.speechOffsetSec ?? 0) * US_PER_SEC);
+      const playUs = Math.max(100_000, Math.min(aDurUs, Math.max(100_000, targetDurUs - offsetUs)));
+      const rawSpeechAbs = path.resolve(workspace.dirPath, speechTake.mediaPath);
       audios.push({
         id: aMatId,
         type: "extract_music",
-        path: path.resolve(workspace.dirPath, speechTake.mediaPath),
+        path: stagePortableMaterialFile(rawSpeechAbs, mediaDir, copyMedia),
         duration: aDurUs,
         name: `${shot.speaker || "配音"} - ${shot.title}`,
       });
-      audioSegments.push({
-        id: `seg_a_${randomUUID().slice(0, 10)}`,
+      voiceSegments.push({
+        id: `seg_voc_${randomUUID().slice(0, 10)}`,
         material_id: aMatId,
-        source_timerange: { start: 0, duration: Math.min(aDurUs, durUs) },
-        target_timerange: { start: cursorUs + Math.round((shot.speechOffsetSec ?? 0) * US_PER_SEC), duration: Math.min(aDurUs, durUs) },
+        source_timerange: { start: 0, duration: playUs },
+        target_timerange: { start: shotStartUs + offsetUs, duration: playUs },
         volume: 1.0,
       });
     }
 
-    const subText = (shot.subtitle || shot.dialogue || "").trim();
-    if (subText) {
+    // Per-shot timed action SFX cues
+    for (const cue of shot.actionSfxCues ?? []) {
+      const sfxAbs = resolveBuiltinSfxAbsPath(audioRoot, cue.kind);
+      const sMatId = `sfx_${randomUUID().slice(0, 12)}`;
+      const sDurUs = 1_200_000;
+      const offsetUs = Math.min(Math.max(0, targetDurUs - 100_000), Math.round(cue.offsetSec * US_PER_SEC));
+      audios.push({
+        id: sMatId,
+        type: "sound",
+        path: sfxAbs ? stagePortableMaterialFile(sfxAbs, mediaDir, copyMedia) : `builtin://sfx/${cue.kind}.wav`,
+        duration: sDurUs,
+        name: `动作音效 · ${cue.kind}`,
+      });
+      sfxSegments.push({
+        id: `seg_sfx_${randomUUID().slice(0, 10)}`,
+        material_id: sMatId,
+        source_timerange: { start: 0, duration: Math.min(sDurUs, targetDurUs - offsetUs) },
+        target_timerange: { start: shotStartUs + offsetUs, duration: Math.min(sDurUs, targetDurUs - offsetUs) },
+        volume: dbToLinearGain(cue.volumeDb),
+      });
+    }
+
+    // Seam transition SFX at cut out of this shot
+    if (idx < orderedShots.length - 1 && shot.seamSfxType && shot.seamSfxType !== "none") {
+      const seamAbs = resolveBuiltinSfxAbsPath(audioRoot, shot.seamSfxType);
+      const sMatId = `seamsfx_${randomUUID().slice(0, 10)}`;
+      const sDurUs = 900_000;
+      const startAtUs = Math.max(0, shotEndUs - Math.round(sDurUs / 2));
+      audios.push({
+        id: sMatId,
+        type: "sound",
+        path: seamAbs
+          ? stagePortableMaterialFile(seamAbs, mediaDir, copyMedia)
+          : `builtin://seam-sfx/${shot.seamSfxType}.wav`,
+        duration: sDurUs,
+        name: `转场音效 · ${shot.seamSfxType}`,
+      });
+      sfxSegments.push({
+        id: `seg_seamsfx_${randomUUID().slice(0, 10)}`,
+        material_id: sMatId,
+        source_timerange: { start: 0, duration: sDurUs },
+        target_timerange: { start: startAtUs, duration: sDurUs },
+        volume: dbToLinearGain(shot.seamSfxVolumeDb ?? -10),
+      });
+    }
+
+    if (!ep.subtitleCues || ep.subtitleCues.length === 0) {
+      const subText = (shot.subtitle || shot.dialogue || "").trim();
+      if (subText) {
+        const tMatId = `txt_${randomUUID().slice(0, 12)}`;
+        texts.push({
+          id: tMatId,
+          type: "subtitle",
+          content: JSON.stringify({
+            text: subText,
+            styles: [{ size: 7, fill: { content: { solid: { color: [1, 1, 1] } } } }],
+          }),
+        });
+        textSegments.push({
+          id: `seg_t_${randomUUID().slice(0, 10)}`,
+          material_id: tMatId,
+          target_timerange: { start: shotStartUs, duration: targetDurUs },
+        });
+      }
+    }
+
+    // Dissolve seam overlap reduces timeline cursor identically to TransitionComposer
+    const isDissolveToNext = idx < orderedShots.length - 1 && shot.seamTransitionType === "dissolve";
+    const overlapUs = isDissolveToNext
+      ? Math.min(Math.round(targetDurUs * 0.45), Math.round(Math.max(0.3, Math.min(0.8, shot.seamTransitionSec ?? 0.5)) * US_PER_SEC))
+      : 0;
+    cursorUs = Math.max(shotStartUs + 100_000, shotEndUs - overlapUs);
+  }
+
+  // Episode-level SRT subtitle cues override per-shot subtitles when authored
+  if (ep.subtitleCues && ep.subtitleCues.length > 0) {
+    for (const cue of ep.subtitleCues) {
+      const startUs = Math.max(0, Math.round(cue.startSec * US_PER_SEC));
+      const endUs = Math.min(cursorUs, Math.max(startUs + 80_000, Math.round(cue.endSec * US_PER_SEC)));
+      if (startUs >= cursorUs) continue;
       const tMatId = `txt_${randomUUID().slice(0, 12)}`;
       texts.push({
         id: tMatId,
         type: "subtitle",
-        content: JSON.stringify({ text: subText, styles: [{ size: 7, fill: { content: { solid: { color: [1, 1, 1] } } } }] }),
+        content: JSON.stringify({
+          text: cue.text,
+          styles: [{ size: 7, fill: { content: { solid: { color: [1, 1, 1] } } } }],
+        }),
       });
       textSegments.push({
         id: `seg_t_${randomUUID().slice(0, 10)}`,
         material_id: tMatId,
-        target_timerange: { start: cursorUs, duration: durUs },
+        target_timerange: { start: startUs, duration: endUs - startUs },
       });
     }
+  }
 
-    cursorUs += durUs;
+  // Segmented episode BGM track
+  const bgmCues = resolveEffectiveEpisodeBgmCues(workspace, episodeId, orderedShots.length);
+  const bgmSpans = resolveTimelineBgmCueSpans({
+    cues: bgmCues,
+    windows: shotWindows,
+    assets: workspace.assets,
+  });
+  for (const span of bgmSpans) {
+    const startUs = Math.max(0, Math.round(span.startSec * US_PER_SEC));
+    const endUs = Math.min(cursorUs, Math.max(startUs + 100_000, Math.round(span.endSec * US_PER_SEC)));
+    if (startUs >= cursorUs) continue;
+    const durUs = endUs - startUs;
+    const srcOffsetUs = Math.max(0, Math.round(span.cue.startOffsetSec * US_PER_SEC));
+    const rawBgmAbs = span.asset?.mediaPath ? path.resolve(workspace.dirPath, span.asset.mediaPath) : "";
+    const bMatId = `bgm_${randomUUID().slice(0, 12)}`;
+    audios.push({
+      id: bMatId,
+      type: "music",
+      path: rawBgmAbs
+        ? stagePortableMaterialFile(rawBgmAbs, mediaDir, copyMedia)
+        : `builtin://bgm/${span.cue.mood || "default"}.ogg`,
+      duration: srcOffsetUs + durUs,
+      name: span.asset?.name || `配乐 · ${span.cue.mood || "默认"}`,
+    });
+    bgmSegments.push({
+      id: `seg_bgm_${randomUUID().slice(0, 10)}`,
+      material_id: bMatId,
+      source_timerange: { start: srcOffsetUs, duration: durUs },
+      target_timerange: { start: startUs, duration: durUs },
+      volume: dbToLinearGain(span.cue.volumeDb),
+      fade_in: Math.round(span.cue.fadeInSec * US_PER_SEC),
+      fade_out: Math.round(span.cue.fadeOutSec * US_PER_SEC),
+    });
   }
 
   const tracks: Array<Record<string, unknown>> = [
     { id: "trk_video", type: "video", segments: videoSegments },
   ];
-  if (audioSegments.length > 0) tracks.push({ id: "trk_audio", type: "audio", segments: audioSegments });
+  if (voiceSegments.length > 0) tracks.push({ id: "trk_voice", type: "audio", segments: voiceSegments });
+  if (bgmSegments.length > 0) tracks.push({ id: "trk_bgm", type: "audio", segments: bgmSegments });
+  if (sfxSegments.length > 0) tracks.push({ id: "trk_sfx", type: "audio", segments: sfxSegments });
   if (textSegments.length > 0) tracks.push({ id: "trk_text", type: "text", segments: textSegments });
 
   const nowUs = Date.now() * 1000;
@@ -109,7 +328,7 @@ export function exportJianyingDraftBundle(params: {
     duration: cursorUs,
     fps: 30,
     canvas_config: { width, height, ratio: workspace.project.aspectRatio },
-    materials: { videos, audios, texts },
+    materials: { videos, audios, texts, speeds },
     tracks,
     create_time: nowUs,
     update_time: nowUs,
@@ -132,6 +351,7 @@ export function exportJianyingDraftBundle(params: {
     draftDir: outputDir,
     draftContentPath,
     trackCount: tracks.length,
-    message: `已导出剪映专业版分层草稿（${tracks.length} 轨，${orderedShots.length} 镜）`,
+    durationUs: cursorUs,
+    message: `已导出剪映专业版分层草稿包（${tracks.length} 轨，${orderedShots.length} 镜，微秒级闭合）`,
   };
 }

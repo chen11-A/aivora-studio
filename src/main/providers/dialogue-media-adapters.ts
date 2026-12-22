@@ -90,30 +90,44 @@ export async function runLipSyncRequest(
     baseUrl: string;
     apiKey: string;
     modelId: string;
+    protocol?: string;
     videoBase64: string;
     audioBase64: string;
     audioMime: string;
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ videoBytes: Buffer; remoteTaskId: string }> {
-  const url = `${input.baseUrl.replace(/\/+$/, "")}/v1/lipsync`;
+  const isComfy = input.protocol === "comfy-worker";
+  const cleanBase = input.baseUrl.replace(/\/+$/, "");
+  const url = isComfy ? `${cleanBase}/aivora/lipsync` : `${cleanBase}/v1/lipsync`;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (input.apiKey.trim()) {
+    headers.Authorization = `Bearer ${input.apiKey.trim()}`;
+  }
   const res = await postPaidJsonOrThrow(
     url,
     {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${input.apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: input.modelId,
-        video_base64: input.videoBase64,
-        audio_base64: input.audioBase64,
-        audio_mime: input.audioMime,
-      }),
-      signal: AbortSignal.timeout(120_000),
+      headers,
+      body: JSON.stringify(
+        isComfy
+          ? {
+              workflow: input.modelId || "latentsync-1.6",
+              model: input.modelId || "latentsync-1.6",
+              video_base64: input.videoBase64,
+              audio_base64: input.audioBase64,
+              audio_mime: input.audioMime,
+            }
+          : {
+              model: input.modelId,
+              video_base64: input.videoBase64,
+              audio_base64: input.audioBase64,
+              audio_mime: input.audioMime,
+            },
+      ),
+      signal: AbortSignal.timeout(180_000),
     },
-    "Lip-Sync 对口型",
+    isComfy ? "ComfyUI 对口型（LatentSync/MuseTalk）" : "Lip-Sync 对口型",
     fetcher,
   );
   const ct = res.headers.get("content-type") ?? "";
@@ -123,19 +137,29 @@ export async function runLipSyncRequest(
       remoteTaskId: res.headers.get("x-task-id") ?? `ls_${Date.now()}`,
     };
   }
-  const data = (await res.json()) as { task_id?: string; video_base64?: string; video_url?: string };
+  const data = (await res.json()) as {
+    task_id?: string;
+    video_base64?: string;
+    video_url?: string;
+    download_url?: string;
+  };
   if (data.video_base64) {
     return {
       videoBytes: Buffer.from(data.video_base64.replace(/^data:[^,]+,/, ""), "base64"),
       remoteTaskId: data.task_id ?? `ls_${Date.now()}`,
     };
   }
-  if (data.video_url) {
-    const dl = await fetcher(data.video_url, { signal: AbortSignal.timeout(60_000) });
+  const dlTarget = data.video_url ?? data.download_url;
+  if (dlTarget) {
+    const dlUrl = dlTarget.startsWith("http") ? dlTarget : `${cleanBase}/${dlTarget.replace(/^\/+/, "")}`;
+    const dl = await fetcher(dlUrl, {
+      headers: isComfy && input.apiKey.trim() ? { Authorization: `Bearer ${input.apiKey.trim()}` } : undefined,
+      signal: AbortSignal.timeout(90_000),
+    });
     if (!dl.ok) throw new Error(`下载对口型成片失败（HTTP ${dl.status}）`);
     return { videoBytes: Buffer.from(await dl.arrayBuffer()), remoteTaskId: data.task_id ?? `ls_${Date.now()}` };
   }
-  throw new AmbiguousRemoteError(`已提交对口型任务（task_id=${data.task_id ?? "未知"}），请稍后在供应商控制台查单取回`);
+  throw new AmbiguousRemoteError(`已提交对口型任务（task_id=${data.task_id ?? "未知"}），请稍后在供应商控制台查单取回`, data.task_id ?? null);
 }
 
 export async function runStsVoiceSwapRequest(

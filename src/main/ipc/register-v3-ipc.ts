@@ -63,6 +63,7 @@ function makeShowOpen(getWindow: () => BrowserWindow | null) {
 export function registerV3IpcHandlers(deps: {
   projects: ProjectStore;
   globalConfig: GlobalConfigStore;
+  jobQueue?: import("../jobs/job-queue").GenerationJobQueue;
   getWindow: () => BrowserWindow | null;
   allowedRevealPaths: Set<string>;
   assertAuthorized: (event: IpcMainInvokeEvent) => void;
@@ -120,7 +121,7 @@ export function registerV3IpcHandlers(deps: {
       ledgerId = entry.id;
       deps.projects.withProjectDb(input.projectId, (db) => markBudgetEntryDispatched(db, entry.id));
       const res = await runLipSyncRequest({
-        baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId,
+        baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId, protocol: creds.view.protocol,
         videoBase64: readFileSync(vAbs).toString("base64"), audioBase64: readFileSync(aAbs).toString("base64"),
         audioMime: aAbs.endsWith(".wav") ? "audio/wav" : "audio/mpeg",
       }, fetcher);
@@ -361,5 +362,10 @@ export function registerV3IpcHandlers(deps: {
       workspace: deps.projects.openProject(input.projectId),
       message: `已导入并锁定造型「${target.label}」参考图`,
     };
+  });
+
+  handle(V3_IPC_CHANNELS.CANCEL_RUNNING_JOB, (input: { projectId: string; jobId: string }) => {
+    if (!deps.jobQueue) return { ok: false, message: "任务队列未就绪" };
+    return deps.jobQueue.cancelRunningJob(input.projectId, input.jobId);
   });
 }
