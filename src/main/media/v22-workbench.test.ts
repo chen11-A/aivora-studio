@@ -241,9 +241,9 @@ describe("v2.2.0 Phase A & B — Turnaround Prompt, 2x2 Grid FFmpeg Split, & Cac
       asset: makeAsset({ id: "c1", name: "沈夜", description: "墨蓝长风衣，左眉细疤" }),
       stylePreset: "国漫暗黑赛博",
     });
-    expect(turnaround).toContain("正面站姿");
-    expect(turnaround).toContain("正侧面站姿");
-    expect(turnaround).toContain("背面站姿");
+    expect(turnaround).toContain("正面全身站姿");
+    expect(turnaround).toContain("正侧面全身站姿");
+    expect(turnaround).toContain("背面全身站姿");
     expect(turnaround).toContain("沈夜");
 
     const gridPrompt = buildGridKeyframePrompt({

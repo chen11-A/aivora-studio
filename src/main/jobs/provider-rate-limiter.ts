@@ -1,8 +1,19 @@
+function isLocalLoopbackUrl(baseUrl?: string): boolean {
+  if (!baseUrl) return true;
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]" || host === "0.0.0.0";
+  } catch {
+    return true;
+  }
+}
+
 export function resolveProviderConcurrencyLimit(
   protocol: string,
   kind: "image" | "video" | "speech" | "lipsync" | "visual_qc",
+  baseUrl?: string,
 ): number {
-  if (protocol === "comfy-worker") return 1;
+  if (protocol === "comfy-worker" && isLocalLoopbackUrl(baseUrl)) return 1;
   if (kind === "video" || kind === "lipsync") return 2;
   return 4;
 }

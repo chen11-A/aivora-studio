@@ -245,7 +245,7 @@ export class GenerationJobQueue {
     let remoteSucceeded = false;
     try {
       const rateKey = `${snapshot.protocol}:${snapshot.sourceId}`;
-      const limit = resolveProviderConcurrencyLimit(snapshot.protocol, plan.kind);
+      const limit = resolveProviderConcurrencyLimit(snapshot.protocol, plan.kind, snapshot.baseUrl);
       releaseSlot = await this.rateLimiter.acquire(rateKey, limit, cancelState.controller.signal);
       if (cancelState.controller.signal.aborted) {
         throw new Error("任务在发送前已取消（未发起扣费请求）");

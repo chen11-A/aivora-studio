@@ -440,10 +440,10 @@ async function runAudit() {
         if (!playheadTransform || playheadTransform === "none") {
           runtimeErrors.push("Timeline playhead is not using GPU transform!");
         }
-        // Test direct timeline click (glide) + keyboard ArrowRight seek (instant)
-        const tlBox = await page.locator('[data-testid="editor-timeline"]').boundingBox();
-        if (tlBox) {
-          await page.mouse.click(tlBox.x + 260, tlBox.y + 60);
+        // Test direct timeline ruler click (glide) + keyboard ArrowRight seek (instant)
+        const rulerBox = await page.locator('[data-testid="timeline-timecode-ruler"]').boundingBox();
+        if (rulerBox) {
+          await page.mouse.click(rulerBox.x + 180, rulerBox.y + rulerBox.height / 2);
           await page.waitForTimeout(80);
           const clickMotion = await page.locator('[data-testid="timeline-playhead"]').getAttribute("data-motion");
           const scrubbedTime = await page.locator('[data-testid="editor-timecode"]').textContent();

@@ -163,7 +163,8 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
       onTrimDragActiveChange?.(`滑移 (Slip) · ${seg.shot.title} ${seg.trimInSec}s~${seg.trimOutSec}s`);
       return;
     }
-    onClipClick?.(seg.shot.id, Boolean(e.shiftKey || e.metaKey || e.ctrlKey));
+    const additive = Boolean(e.shiftKey || e.metaKey || e.ctrlKey);
+    onClipClick?.(seg.shot.id, additive);
   }
 
   function moveTrimDrag(e: React.PointerEvent<HTMLDivElement>) {

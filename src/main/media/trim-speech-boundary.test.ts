@@ -45,7 +45,7 @@ describe("speech extension respects selected source boundaries", () => {
     await runMediaBinary(ffmpeg, [...BASE_FFMPEG, "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=5", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=5", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", firstVideo]);
     await runMediaBinary(ffmpeg, [...BASE_FFMPEG, "-f", "lavfi", "-i", `sine=frequency=880:sample_rate=48000:duration=${speechSec}`, "-c:a", "pcm_s16le", speech]);
     store.updateShot({ projectId, shotId: first.id, durationSec: 5, trimInSec: 0, trimOutSec: 5, subtitle: "" });
-    store.updateShot({ projectId, shotId: second.id, durationSec: 5, trimInSec: trimIn, trimOutSec: trimIn + 5, playbackRate: 1, freezeTailSec: 0, dialogue: "测试配音尾句", speaker: "旁白", subtitle: "" });
+    store.updateShot({ projectId, shotId: second.id, durationSec: 5, trimInSec: trimIn, trimOutSec: trimIn + 5, playbackRate: 1, freezeTailSec: 0, dialogue: "测试配音尾句", speaker: "旁白", audioMode: "ambient_plus_vo", subtitle: "" });
     store.importShotTakeFromPath({ projectId, shotId: first.id, kind: "video", sourceFilePath: firstVideo });
     store.importShotTakeFromPath({ projectId, shotId: second.id, kind: "video", sourceFilePath: source });
     store.importShotTakeFromPath({ projectId, shotId: second.id, kind: "speech", sourceFilePath: speech });

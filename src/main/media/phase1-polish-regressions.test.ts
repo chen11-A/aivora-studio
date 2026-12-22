@@ -40,18 +40,22 @@ describe("Phase 1 Principal Engineering Regressions & Speedups", () => {
     const ws = store.createProject({ name: "SQLite 索引与缓存验证", aspectRatio: "16:9", stylePreset: "电影" });
     const shot0 = ws.shots[0]!;
 
-    // Verify O(1) updateShot returns full server-normalized Shot (trimOutSec reset & speakerStatus inference)
+    // Verify O(1) updateShot preserves split-clip offset (trimInSec + durationSec) and resets non-split trimOutSec
     store.updateShot({ projectId: ws.project.id, shotId: shot0.id, trimInSec: 1, trimOutSec: 4 });
-    const updatedShot = store.updateShot({
+    const updatedSplitShot = store.updateShot({
       projectId: ws.project.id,
       shotId: shot0.id,
       durationSec: 6,
       dialogue: "门外是谁？",
       speaker: "林晚",
     });
-    expect(updatedShot.durationSec).toBe(6);
+    expect(updatedSplitShot.durationSec).toBe(6);
+    expect(updatedSplitShot.trimOutSec).toBe(7);
+    expect(updatedSplitShot.speakerStatus).toBe("confirmed");
+
+    store.updateShot({ projectId: ws.project.id, shotId: shot0.id, trimInSec: 0, trimOutSec: 4 });
+    const updatedShot = store.updateShot({ projectId: ws.project.id, shotId: shot0.id, durationSec: 6 });
     expect(updatedShot.trimOutSec).toBe(0);
-    expect(updatedShot.speakerStatus).toBe("confirmed");
 
     store.withProjectDb(ws.project.id, (db) => {
       const syncMode = db.get<{ synchronous: number }>(`PRAGMA synchronous`)?.synchronous;

@@ -29,6 +29,7 @@ import {
   type ThemeMode,
 } from "../lib/theme";
 import { useAiGenerationStore } from "../store/useAiGenerationStore";
+import { useEditHistoryStore } from "../store/useEditHistoryStore";
 import { useStudioStore } from "../store/useStudioStore";
 import { ExternalReturnInboxTopbarWidget } from "./ExternalReturnInboxDrawer";
 import { McpControlModal } from "./McpControlModal";
@@ -109,10 +110,10 @@ export function StudioShell({ children }: { children: ReactNode }) {
         const key = e.key.toLowerCase();
         if (key === "z" && !e.shiftKey) {
           e.preventDefault();
-          void import("../store/useEditHistoryStore").then((m) => m.useEditHistoryStore.getState().undo());
+          void useEditHistoryStore.getState().undo();
         } else if (key === "y" || (key === "z" && e.shiftKey)) {
           e.preventDefault();
-          void import("../store/useEditHistoryStore").then((m) => m.useEditHistoryStore.getState().redo());
+          void useEditHistoryStore.getState().redo();
         }
       }
     };
