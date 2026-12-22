@@ -17,6 +17,11 @@ export const V3_IPC_CHANNELS = {
   IMPORT_ASSET_VARIANT_IMAGE: "aivora:v3:import-asset-variant-image",
   CANCEL_RUNNING_JOB: "aivora:v3:cancel-running-job",
   GET_MEDIA_FILMSTRIP: "aivora:v3:get-media-filmstrip",
+  INBOX_LIST_ITEMS: "aivora:v3:inbox-list",
+  INBOX_ASSIGN_ITEM: "aivora:v3:inbox-assign",
+  INBOX_DISMISS_ITEM: "aivora:v3:inbox-dismiss",
+  TAKE_UPDATE_META: "aivora:v3:take-update-meta",
+  TAKE_DELETE_CANDIDATE: "aivora:v3:take-delete-candidate",
 } as const;
 
 export type AudioFirstSyncShotResult = {
@@ -133,6 +138,29 @@ export interface V3DesktopApiMethods {
     trimInSec?: number;
     trimOutSec?: number;
   }) => Promise<MediaFilmstripResult>;
+  listExternalInbox: (input: {
+    projectId: string;
+    episodeId?: string | null;
+  }) => Promise<ExternalInboxListResult>;
+  assignExternalInboxItem: (input: {
+    projectId: string;
+    itemId: string;
+    shotId: string;
+    adoptImmediately?: boolean;
+  }) => Promise<V3SimpleMediaResult>;
+  dismissExternalInboxItem: (input: { itemId: string }) => Promise<{ ok: boolean; remainingCount: number }>;
+  updateTakeMeta: (input: {
+    projectId: string;
+    takeId: string;
+    rating?: number;
+    favorite?: boolean;
+    rejected?: boolean;
+  }) => Promise<{ ok: boolean; workspace?: ProjectWorkspace; message: string }>;
+  deleteCandidateTake: (input: {
+    projectId: string;
+    shotId: string;
+    takeId: string;
+  }) => Promise<{ ok: boolean; workspace?: ProjectWorkspace; message: string }>;
 }
 
 export type MediaFilmstripResult = {
@@ -141,4 +169,27 @@ export type MediaFilmstripResult = {
   spriteMediaPath: string | null;
   tileCount: number;
   message: string;
+};
+
+export type ExternalInboxItemView = {
+  id: string;
+  filePath: string;
+  fileName: string;
+  sizeBytes: number;
+  mediaKind: "video" | "image";
+  sha256: string;
+  detectedAt: string;
+  durationSec: number | null;
+  thumbnailDataUrl: string | null;
+  recommendedShotId: string | null;
+  recommendedShotLabel: string | null;
+  similarityPct: number | null;
+  matchReason: "filename" | "dhash" | null;
+};
+
+export type ExternalInboxListResult = {
+  ok: boolean;
+  items: ExternalInboxItemView[];
+  watchEnabled: boolean;
+  watchFolderDir: string;
 };

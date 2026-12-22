@@ -1,4 +1,4 @@
-import { Check, Download, ExternalLink, Package, Plus, Upload, X } from "lucide-react";
+import { Check, Columns2, Download, ExternalLink, Package, Plus, Star, Upload, X } from "lucide-react";
 import { isVideoMediaPath } from "@shared/media-selection";
 import type { Shot, Take } from "@shared/types/domain";
 import type { ExternalDownloadEvent } from "@shared/types/external-pack";
@@ -15,6 +15,8 @@ export function StoryboardTakeFilmstrip(props: {
   onAdoptDownload: (ev: ExternalDownloadEvent) => void;
   onCopyOpenFlow: () => void;
   onOpenExternalPack: () => void;
+  onOpenCompare?: () => void;
+  onToggleStarTake?: (take: Take) => void;
   onImportTake: (shotId: string, kind: "video" | "image") => void;
   onAddSyntheticTake: (shotId: string) => void;
   onSelectTake: (shotId: string, takeId: string, kind: Take["kind"], options?: { keepOriginalAudio?: boolean }) => void;
@@ -32,6 +34,8 @@ export function StoryboardTakeFilmstrip(props: {
     onAdoptDownload,
     onCopyOpenFlow,
     onOpenExternalPack,
+    onOpenCompare,
+    onToggleStarTake,
     onImportTake,
     onAddSyntheticTake,
     onSelectTake,
@@ -86,6 +90,18 @@ export function StoryboardTakeFilmstrip(props: {
           </span>
           {currentShot && (
             <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+              {onOpenCompare && shotTakes.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="btn-open-take-compare"
+                  onClick={onOpenCompare}
+                  className="aivora-pressable text-[11px] text-[var(--accent-primary-text)] hover:underline flex items-center gap-1 cursor-pointer"
+                  title="打开同屏 A/B 对比播放与抽卡版本管理篮"
+                >
+                  <Columns2 className="w-3 h-3" />
+                  <span>A/B对比篮</span>
+                </button>
+              )}
               {onUseStillImage && currentShot.selectedVideoTakeId && currentShot.selectedImageTakeId && (
                 <button
                   type="button"
@@ -163,8 +179,14 @@ export function StoryboardTakeFilmstrip(props: {
               !isAdopted &&
               isVid &&
               Boolean(currentShot?.selectedVideoTakeId || currentShot?.selectedSpeechTakeId);
+            const hoverTitle = [
+              `版本 ${take.versionNumber} · ${take.providerInfo || "本地候选"}`,
+              take.promptSnapshot ? `提示词快照：${take.promptSnapshot}` : "",
+            ]
+              .filter(Boolean)
+              .join("\n");
             return (
-              <div key={take.id} className="relative shrink-0 w-[128px] h-[68px]">
+              <div key={take.id} className="relative shrink-0 w-[128px] h-[68px]" title={hoverTitle}>
                 <button
                   type="button"
                   data-testid={`take-card-${take.versionNumber}`}
@@ -203,6 +225,22 @@ export function StoryboardTakeFilmstrip(props: {
                     )}
                   </div>
                 </button>
+                {onToggleStarTake && (
+                  <button
+                    type="button"
+                    data-testid={`btn-star-take-${take.versionNumber}`}
+                    aria-label={`星标收藏版本 ${take.versionNumber}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleStarTake(take);
+                    }}
+                    className={`absolute top-1 ${canKeepOriginalAudio ? "right-12" : "left-1"} z-10 p-0.5 rounded bg-black/60 cursor-pointer ${
+                      take.favorite ? "text-amber-400" : "text-white/60 hover:text-amber-300"
+                    }`}
+                  >
+                    <Star className="w-2.5 h-2.5" fill={take.favorite ? "currentColor" : "none"} />
+                  </button>
+                )}
                 {canKeepOriginalAudio && currentShot && (
                   <button
                     type="button"

@@ -391,6 +391,35 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       tileCount: 0,
       message: "浏览器预览模式跳过本地 FFmpeg 胶片缩略图",
     }),
+    listExternalInbox: async () => ({
+      ok: true,
+      items: [],
+      watchEnabled: false,
+      watchFolderDir: "Downloads",
+    }),
+    assignExternalInboxItem: desktopOnly("请在桌面端归入外采收件箱素材"),
+    dismissExternalInboxItem: async () => ({ ok: true, remainingCount: 0 }),
+    updateTakeMeta: async ({ projectId, takeId, rating, favorite, rejected }) => {
+      const ws = workspaces.get(projectId);
+      if (ws) {
+        for (const t of ws.takes) {
+          if (t.id === takeId) {
+            if (rating !== undefined) t.rating = rating;
+            if (favorite !== undefined) t.favorite = favorite;
+            if (rejected !== undefined) t.rejected = rejected;
+          }
+        }
+      }
+      return { ok: Boolean(ws), workspace: ws ? structuredClone(ws) : undefined, message: "已更新版本星标状态" };
+    },
+    deleteCandidateTake: async ({ projectId, shotId, takeId }) => {
+      const ws = workspaces.get(projectId);
+      if (!ws) return { ok: false, message: "工程未打开" };
+      const tk = ws.takes.find((t) => t.id === takeId && t.shotId === shotId);
+      if (!tk || tk.isSelected) return { ok: false, message: "使用中的版本不可删除" };
+      ws.takes = ws.takes.filter((t) => t.id !== takeId);
+      return { ok: true, workspace: structuredClone(ws), message: "已移除未选用的废片候选" };
+    },
     mediaUrl: (_projectId, relativePath) => relativePath,
     resolveDroppedFilePath: () => null,
   };

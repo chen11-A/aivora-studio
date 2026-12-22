@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
-  Archive,
   CheckCircle2,
   Clock,
   Cpu,
@@ -11,14 +10,12 @@ import {
   Loader2,
   Monitor,
   Moon,
-  MoreHorizontal,
   PackageCheck,
   Scissors,
   ScrollText,
   Sparkles,
   Sun,
   Terminal,
-  Trash2,
   Users,
   X,
 } from "lucide-react";
@@ -33,8 +30,10 @@ import {
 } from "../lib/theme";
 import { useAiGenerationStore } from "../store/useAiGenerationStore";
 import { useStudioStore } from "../store/useStudioStore";
+import { ExternalReturnInboxTopbarWidget } from "./ExternalReturnInboxDrawer";
 import { McpControlModal } from "./McpControlModal";
-import { useAnimatedPresence, useEscapeLayer } from "./ui/OverlayShell";
+import { StudioTopbarProjectMenu } from "./StudioTopbarProjectMenu";
+import { useAnimatedPresence } from "./ui/OverlayShell";
 import { SlidingSegmentedControl } from "./ui/SlidingSegmentedControl";
 
 const BASE_STAGES: Array<{ id: StageId; step: string; label: string; icon: typeof ScrollText }> = [
@@ -73,16 +72,13 @@ export function StudioShell({ children }: { children: ReactNode }) {
   const batchRunning = useAiGenerationStore((s) => Boolean(s.batchProgress?.running));
   const directorLoading = useAiGenerationStore((s) => s.directorLoading);
 
-  const [menuOpen, setMenuOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
   const [mcpRunning, setMcpRunning] = useState(false);
-  const [confirmCleanArmed, setConfirmCleanArmed] = useState(false);
+  const [mcpChangeBanner, setMcpChangeBanner] = useState<string | null>(null);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => getStoredThemeMode());
-  const menuRef = useRef<HTMLDivElement | null>(null);
   const lastToastRef = useRef<string | null>(null);
   if (toast) lastToastRef.current = toast;
   const displayToast = toast ?? lastToastRef.current;
-  const menuPresence = useAnimatedPresence(menuOpen);
   const toastPresence = useAnimatedPresence(Boolean(toast));
 
   const pollBatchProgress = useAiGenerationStore((s) => s.pollBatchProgress);
@@ -99,44 +95,65 @@ export function StudioShell({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    if (activeStage !== "cast" && activeStage !== "script") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"]')) return;
+      if (
+        e.target instanceof HTMLElement &&
+        (["input", "textarea", "select"].includes(e.target.tagName.toLowerCase()) ||
+          e.target.isContentEditable)
+      ) {
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === "z" && !e.shiftKey) {
+          e.preventDefault();
+          void import("../store/useEditHistoryStore").then((m) => m.useEditHistoryStore.getState().undo());
+        } else if (key === "y" || (key === "z" && e.shiftKey)) {
+          e.preventDefault();
+          void import("../store/useEditHistoryStore").then((m) => m.useEditHistoryStore.getState().redo());
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeStage]);
+
+  useEffect(() => {
     const client = getDesktopClient();
     void client.getMcpServerStatus().then((st) => setMcpRunning(st.running)).catch(() => undefined);
     return client.onWorkspaceExternalChanged((mutatedProjectId) => {
       const cur = useStudioStore.getState().workspace;
       if (cur && cur.project.id === mutatedProjectId) {
         void client.openProject(mutatedProjectId).then((fresh) => {
+          const changedShots = fresh.shots.filter((fs) => {
+            const old = cur.shots.find((os) => os.id === fs.id);
+            return !old || old.updatedAt !== fs.updatedAt;
+          }).length;
           useStudioStore.getState().applyIncomingWorkspace(fresh);
+          setMcpChangeBanner(
+            changedShots > 0
+              ? `外部 MCP Agent 更新了 ${changedShots} 处镜头（未保存本地草稿已受保护）`
+              : "已同步外部 MCP Agent 协同修改",
+          );
           useStudioStore.getState().showToast("已同步外部 MCP 协同修改", 2200);
         });
       }
     });
   }, []);
 
-  useEffect(() => {
-    if (!menuOpen || hasActiveGeneration) setConfirmCleanArmed(false);
-  }, [menuOpen, hasActiveGeneration]);
-
-  useEscapeLayer(menuOpen, () => {
-    if (confirmCleanArmed) {
-      setConfirmCleanArmed(false);
-    } else {
-      setMenuOpen(false);
-    }
-  });
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
-    };
-    window.addEventListener("mousedown", onPointerDown);
-    return () => {
-      window.removeEventListener("mousedown", onPointerDown);
-    };
-  }, [menuOpen]);
-
   const currentEp =
     workspace?.episodes.find((e) => e.id === activeEpisodeId) ?? workspace?.episodes[0];
+  const epShots = useMemo(
+    () =>
+      workspace && currentEp
+        ? workspace.shots
+            .filter((s) => s.episodeId === currentEp.id)
+            .sort((a, b) => a.orderIndex - b.orderIndex)
+        : [],
+    [workspace, currentEp],
+  );
   const isGenerating = runningJob || batchRunning;
   const unknownCount = jobs.filter((j) => j.status === "unknown").length;
   const hasAnyModel = Boolean(
@@ -233,6 +250,12 @@ export function StudioShell({ children }: { children: ReactNode }) {
         <div className="flex items-center justify-end gap-1 sm:gap-1.5 min-w-0">
           {workspace && (
             <>
+              <ExternalReturnInboxTopbarWidget
+                projectId={workspace.project.id}
+                episodeId={currentEp?.id ?? null}
+                epShots={epShots}
+              />
+
               <button
                 type="button"
                 className="btn-secondary relative"
@@ -271,90 +294,11 @@ export function StudioShell({ children }: { children: ReactNode }) {
                 )}
               </button>
 
-              <div ref={menuRef} className="relative">
-                <button
-                  type="button"
-                  className="btn-secondary px-2"
-                  data-testid="open-project-menu"
-                  aria-expanded={menuOpen}
-                  onClick={() => setMenuOpen((v) => !v)}
-                  title="备份工程与缓存清理"
-                >
-                  <MoreHorizontal className="w-4 h-4 shrink-0 text-[var(--text-secondary)]" />
-                </button>
-                {menuPresence.rendered && (
-                  <div
-                    role="menu"
-                    data-state={menuPresence.state}
-                    className="aivora-popover absolute right-0 top-9 z-40 w-52 rounded-xl p-1.5 flex flex-col gap-0.5 text-[12px]"
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        void exportArchive();
-                      }}
-                      className="aivora-pressable w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                    >
-                      <Archive className="w-3.5 h-3.5 text-[var(--accent-primary-text)] shrink-0" />
-                      <div className="min-w-0">
-                        <div className="font-medium">导出工程备份包</div>
-                        <div className="text-[10px] text-[var(--text-muted)]">打包脚本、设定与全部素材</div>
-                      </div>
-                    </button>
-                    {!hasActiveGeneration &&
-                      (confirmCleanArmed ? (
-                        <div
-                          data-testid="confirm-clean-assets-box"
-                          className="aivora-attention-in rounded-lg bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] p-2.5 flex flex-col gap-2"
-                        >
-                          <div className="text-[11px] font-medium text-[var(--accent-amber-ink)]">
-                            确认清理未用缓存文件？
-                          </div>
-                          <div className="text-[10px] text-[var(--accent-amber-ink)] opacity-90 leading-snug">
-                            仅删除无镜头与候选引用的孤儿缓存，绝不删历史版本与待试听配乐。
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              data-testid="confirm-clean-assets-btn"
-                              onClick={() => {
-                                setConfirmCleanArmed(false);
-                                setMenuOpen(false);
-                                void cleanUnreferencedAssets();
-                              }}
-                              className="aivora-pressable flex-1 h-7 rounded-md bg-[var(--accent-danger)] hover:bg-[var(--accent-danger-hover)] text-white text-[11px] font-semibold cursor-pointer"
-                            >
-                              确认清理
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmCleanArmed(false)}
-                              className="btn-secondary h-7 px-2.5 text-[11px]"
-                            >
-                              取消
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          data-testid="clean-assets-trigger"
-                          onClick={() => setConfirmCleanArmed(true)}
-                          className="aivora-pressable w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
-                          <div className="min-w-0">
-                            <div className="font-medium">清理未用缓存文件</div>
-                            <div className="text-[10px] text-[var(--text-muted)]">绝不删除任何历史版本</div>
-                          </div>
-                        </button>
-                      ))}
-                  </div>
-                )}
-              </div>
+              <StudioTopbarProjectMenu
+                hasActiveGeneration={hasActiveGeneration}
+                onExportArchive={() => void exportArchive()}
+                onCleanAssets={() => void cleanUnreferencedAssets()}
+              />
             </>
           )}
 
@@ -377,6 +321,30 @@ export function StudioShell({ children }: { children: ReactNode }) {
       </header>
 
       <main className="relative min-h-0 min-w-0 overflow-hidden flex flex-col">
+        {mcpChangeBanner && (
+          <div
+            data-testid="mcp-external-change-banner"
+            className="flex items-center justify-between gap-3 px-4 py-1.5 bg-[var(--accent-primary-soft)] border-b border-[var(--accent-primary-border)] text-[11px] text-[var(--text-primary)] shrink-0"
+          >
+            <span className="truncate">{mcpChangeBanner}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMcpOpen(true)}
+                className="underline cursor-pointer"
+              >
+                查看审计日志
+              </button>
+              <button
+                type="button"
+                onClick={() => setMcpChangeBanner(null)}
+                className="p-0.5 rounded hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
         {saveError && (
           <div role="alert" className="aivora-attention-in flex items-center justify-between gap-3 px-4 py-2 bg-[var(--accent-danger-soft)] border-b border-[var(--accent-danger-border)] text-[var(--accent-danger-ink)] text-[12px] shrink-0">
             <div className="flex items-center gap-2 min-w-0">

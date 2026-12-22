@@ -327,11 +327,11 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       if (!ws || !(await guardFlush())) return;
       await runGuarded("调整镜头顺序失败", async () => {
         set({ workspace: await client.moveShot({ projectId: ws.project.id, shotId, direction }), activeShotId: shotId });
+        useEditHistoryStore.getState().recordShotMove({ projectId: ws.project.id, shotId, direction });
       });
     },
     async deleteShot(shotId) {
-      const ws = get().workspace;
-      const epId = get().activeEpisodeId;
+      const ws = get().workspace; const epId = get().activeEpisodeId;
       if (!ws || !(await guardFlush())) return;
       await runGuarded("删除镜头失败", async () => {
         const fresh = await client.deleteShot({ projectId: ws.project.id, shotId });
@@ -343,14 +343,13 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     async selectTake(shotId, takeId, kind, options) {
       const ws = get().workspace;
       if (!ws) return;
+      const curShot = ws.shots.find((s) => s.id === shotId);
+      const prevTakeId = kind === "video" ? curShot?.selectedVideoTakeId ?? null : kind === "speech" ? curShot?.selectedSpeechTakeId ?? null : curShot?.selectedImageTakeId ?? null;
       await runGuarded("切换候选版本失败", async () => {
-        const fresh = await client.selectTake({
-          projectId: ws.project.id, shotId, takeId, kind, keepOriginalAudio: options?.keepOriginalAudio,
-        });
+        const fresh = await client.selectTake({ projectId: ws.project.id, shotId, takeId, kind, keepOriginalAudio: options?.keepOriginalAudio });
         get().applyIncomingWorkspace(fresh);
-        if (kind === "video" && options?.keepOriginalAudio) {
-          flashToast("已只换画面并保留原声（新画面底噪已自动静音）");
-        }
+        useEditHistoryStore.getState().recordTakeSelect({ projectId: ws.project.id, shotId, takeKind: kind, beforeTakeId: prevTakeId, afterTakeId: takeId });
+        if (kind === "video" && options?.keepOriginalAudio) flashToast("已只换画面并保留原声（新画面底噪已自动静音）");
       });
     },
     async addSyntheticTake(shotId, kind, label) {

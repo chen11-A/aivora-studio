@@ -5,64 +5,14 @@ import { getDesktopClient } from "../lib/desktop-client";
 import { useStudioStore } from "./useStudioStore";
 
 export type EditHistoryCommand =
-  | {
-      kind: "shot_patch";
-      projectId: string;
-      shotId: string;
-      label: string;
-      timestampMs: number;
-      before: Omit<UpdateShotInput, "projectId">;
-      after: Omit<UpdateShotInput, "projectId">;
-    }
-  | {
-      kind: "bgm_cues";
-      projectId: string;
-      episodeId: string;
-      label: string;
-      timestampMs: number;
-      before: EpisodeBgmCue[];
-      after: EpisodeBgmCue[];
-    }
-  | {
-      kind: "episode_subtitle_cues";
-      projectId: string;
-      episodeId: string;
-      label: string;
-      timestampMs: number;
-      before: EpisodeSubtitleCue[];
-      after: EpisodeSubtitleCue[];
-    beforeCutDigest?: string | null;
-    afterCutDigest?: string | null;
-    }
-  | {
-      kind: "shot_reorder";
-      projectId: string;
-      episodeId: string;
-      label: string;
-      timestampMs: number;
-      beforeOrder: string[];
-      afterOrder: string[];
-    }
-  | {
-      kind: "shot_split";
-      projectId: string;
-      episodeId: string;
-      firstShotId: string;
-      secondShotId: string;
-      splitOffsetSec: number;
-      snapshot: ShotSplitRestoreSnapshot;
-      label: string;
-      timestampMs: number;
-    }
-  | {
-      kind: "shot_duplicate";
-      projectId: string;
-      episodeId: string;
-      sourceShotId: string;
-      duplicatedShotId: string;
-      label: string;
-      timestampMs: number;
-    };
+  | { kind: "shot_patch"; projectId: string; shotId: string; label: string; timestampMs: number; before: Omit<UpdateShotInput, "projectId">; after: Omit<UpdateShotInput, "projectId"> }
+  | { kind: "bgm_cues"; projectId: string; episodeId: string; label: string; timestampMs: number; before: EpisodeBgmCue[]; after: EpisodeBgmCue[] }
+  | { kind: "episode_subtitle_cues"; projectId: string; episodeId: string; label: string; timestampMs: number; before: EpisodeSubtitleCue[]; after: EpisodeSubtitleCue[]; beforeCutDigest?: string | null; afterCutDigest?: string | null }
+  | { kind: "shot_reorder"; projectId: string; episodeId: string; label: string; timestampMs: number; beforeOrder: string[]; afterOrder: string[] }
+  | { kind: "shot_split"; projectId: string; episodeId: string; firstShotId: string; secondShotId: string; splitOffsetSec: number; snapshot: ShotSplitRestoreSnapshot; label: string; timestampMs: number }
+  | { kind: "shot_duplicate"; projectId: string; episodeId: string; sourceShotId: string; duplicatedShotId: string; label: string; timestampMs: number }
+  | { kind: "take_select"; projectId: string; shotId: string; takeKind: "image" | "video" | "speech"; beforeTakeId: string | null; afterTakeId: string; label: string; timestampMs: number }
+  | { kind: "shot_move"; projectId: string; shotId: string; direction: "up" | "down"; label: string; timestampMs: number };
 
 const MAX_HISTORY = 50;
 const COALESCE_MS = 750;
@@ -70,67 +20,27 @@ const COALESCE_MS = 750;
 function extractShotBeforePatch(shot: Shot, patch: Omit<UpdateShotInput, "projectId">): Omit<UpdateShotInput, "projectId"> {
   const before: Record<string, unknown> = { shotId: shot.id };
   for (const key of Object.keys(patch)) {
-    if (key === "shotId") continue;
-    before[key] = (shot as Record<string, unknown>)[key];
+    if (key !== "shotId") before[key] = (shot as Record<string, unknown>)[key];
   }
   return before as Omit<UpdateShotInput, "projectId">;
 }
 
 function samePatchKeys(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
-  const ka = Object.keys(a).sort().join(",");
-  const kb = Object.keys(b).sort().join(",");
-  return ka === kb;
+  return Object.keys(a).sort().join(",") === Object.keys(b).sort().join(",");
 }
 
 interface EditHistoryStore {
   undoStack: EditHistoryCommand[];
   redoStack: EditHistoryCommand[];
   replaying: boolean;
-  recordShotPatch: (input: {
-    projectId: string;
-    prevShot: Shot;
-    patch: Omit<UpdateShotInput, "projectId">;
-    label?: string;
-  }) => void;
-  recordBgmCues: (input: {
-    projectId: string;
-    episodeId: string;
-    before: EpisodeBgmCue[];
-    after: EpisodeBgmCue[];
-    label?: string;
-  }) => void;
-  recordEpisodeSubtitleCues: (input: {
-    projectId: string;
-    episodeId: string;
-    before: EpisodeSubtitleCue[];
-    after: EpisodeSubtitleCue[];
-    beforeCutDigest?: string | null;
-    afterCutDigest?: string | null;
-    label?: string;
-  }) => void;
-  recordShotReorder: (input: {
-    projectId: string;
-    episodeId: string;
-    beforeOrder: string[];
-    afterOrder: string[];
-    label?: string;
-  }) => void;
-  recordShotSplit: (input: {
-    projectId: string;
-    episodeId: string;
-    firstShotId: string;
-    secondShotId: string;
-    splitOffsetSec: number;
-    snapshot: ShotSplitRestoreSnapshot;
-    label?: string;
-  }) => void;
-  recordShotDuplicate: (input: {
-    projectId: string;
-    episodeId: string;
-    sourceShotId: string;
-    duplicatedShotId: string;
-    label?: string;
-  }) => void;
+  recordShotPatch: (input: { projectId: string; prevShot: Shot; patch: Omit<UpdateShotInput, "projectId">; label?: string }) => void;
+  recordBgmCues: (input: { projectId: string; episodeId: string; before: EpisodeBgmCue[]; after: EpisodeBgmCue[]; label?: string }) => void;
+  recordEpisodeSubtitleCues: (input: { projectId: string; episodeId: string; before: EpisodeSubtitleCue[]; after: EpisodeSubtitleCue[]; beforeCutDigest?: string | null; afterCutDigest?: string | null; label?: string }) => void;
+  recordShotReorder: (input: { projectId: string; episodeId: string; beforeOrder: string[]; afterOrder: string[]; label?: string }) => void;
+  recordShotSplit: (input: { projectId: string; episodeId: string; firstShotId: string; secondShotId: string; splitOffsetSec: number; snapshot: ShotSplitRestoreSnapshot; label?: string }) => void;
+  recordShotDuplicate: (input: { projectId: string; episodeId: string; sourceShotId: string; duplicatedShotId: string; label?: string }) => void;
+  recordTakeSelect: (input: { projectId: string; shotId: string; takeKind: "image" | "video" | "speech"; beforeTakeId: string | null; afterTakeId: string; label?: string }) => void;
+  recordShotMove: (input: { projectId: string; shotId: string; direction: "up" | "down"; label?: string }) => void;
   undo: () => Promise<boolean>;
   redo: () => Promise<boolean>;
   clear: () => void;
@@ -290,6 +200,34 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     }));
   },
 
+  recordTakeSelect({ projectId, shotId, takeKind, beforeTakeId, afterTakeId, label }) {
+    if (get().replaying || beforeTakeId === afterTakeId || !beforeTakeId) return;
+    const cmd: EditHistoryCommand = {
+      kind: "take_select",
+      projectId,
+      shotId,
+      takeKind,
+      beforeTakeId,
+      afterTakeId,
+      label: label ?? "切换采用版本",
+      timestampMs: Date.now(),
+    };
+    set((s) => ({ undoStack: [...s.undoStack.slice(-(MAX_HISTORY - 1)), cmd], redoStack: [] }));
+  },
+
+  recordShotMove({ projectId, shotId, direction, label }) {
+    if (get().replaying) return;
+    const cmd: EditHistoryCommand = {
+      kind: "shot_move",
+      projectId,
+      shotId,
+      direction,
+      label: label ?? (direction === "up" ? "上移镜头" : "下移镜头"),
+      timestampMs: Date.now(),
+    };
+    set((s) => ({ undoStack: [...s.undoStack.slice(-(MAX_HISTORY - 1)), cmd], redoStack: [] }));
+  },
+
   async undo() {
     const stack = get().undoStack;
     const cmd = stack[stack.length - 1];
@@ -300,6 +238,16 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     try {
       if (cmd.kind === "shot_patch") {
         useStudioStore.getState().editShot(cmd.before);
+      } else if (cmd.kind === "take_select" && cmd.beforeTakeId) {
+        const nextWs = await getDesktopClient().selectTake({
+          projectId: cmd.projectId, shotId: cmd.shotId, takeId: cmd.beforeTakeId, kind: cmd.takeKind,
+        });
+        useStudioStore.getState().applyIncomingWorkspace(nextWs);
+      } else if (cmd.kind === "shot_move") {
+        const nextWs = await getDesktopClient().moveShot({
+          projectId: cmd.projectId, shotId: cmd.shotId, direction: cmd.direction === "up" ? "down" : "up",
+        });
+        useStudioStore.setState({ workspace: nextWs, activeShotId: cmd.shotId });
       } else if (cmd.kind === "shot_reorder") {
         const res = await getDesktopClient().reorderEpisodeShots({
           projectId: cmd.projectId,
@@ -329,7 +277,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
           ...(cmd.beforeCutDigest !== undefined ? { subtitleCutDigest: cmd.beforeCutDigest } : {}),
         });
         if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
-      } else {
+      } else if (cmd.kind === "bgm_cues") {
         const res = await getDesktopClient().updateEpisodeBgmCues({
           projectId: cmd.projectId,
           episodeId: cmd.episodeId,
@@ -354,6 +302,16 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     try {
       if (cmd.kind === "shot_patch") {
         useStudioStore.getState().editShot(cmd.after);
+      } else if (cmd.kind === "take_select") {
+        const nextWs = await getDesktopClient().selectTake({
+          projectId: cmd.projectId, shotId: cmd.shotId, takeId: cmd.afterTakeId, kind: cmd.takeKind,
+        });
+        useStudioStore.getState().applyIncomingWorkspace(nextWs);
+      } else if (cmd.kind === "shot_move") {
+        const nextWs = await getDesktopClient().moveShot({
+          projectId: cmd.projectId, shotId: cmd.shotId, direction: cmd.direction,
+        });
+        useStudioStore.setState({ workspace: nextWs, activeShotId: cmd.shotId });
       } else if (cmd.kind === "shot_reorder") {
         const res = await getDesktopClient().reorderEpisodeShots({
           projectId: cmd.projectId,
@@ -402,7 +360,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
           ...(cmd.afterCutDigest !== undefined ? { subtitleCutDigest: cmd.afterCutDigest } : {}),
         });
         if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
-      } else {
+      } else if (cmd.kind === "bgm_cues") {
         const res = await getDesktopClient().updateEpisodeBgmCues({
           projectId: cmd.projectId,
           episodeId: cmd.episodeId,

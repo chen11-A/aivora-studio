@@ -157,6 +157,11 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   importAssetVariantImage: IPC_CHANNELS.IMPORT_ASSET_VARIANT_IMAGE,
   cancelRunningJob: IPC_CHANNELS.CANCEL_RUNNING_JOB,
   getMediaFilmstrip: IPC_CHANNELS.GET_MEDIA_FILMSTRIP,
+  listExternalInbox: IPC_CHANNELS.INBOX_LIST_ITEMS,
+  assignExternalInboxItem: IPC_CHANNELS.INBOX_ASSIGN_ITEM,
+  dismissExternalInboxItem: IPC_CHANNELS.INBOX_DISMISS_ITEM,
+  updateTakeMeta: IPC_CHANNELS.TAKE_UPDATE_META,
+  deleteCandidateTake: IPC_CHANNELS.TAKE_DELETE_CANDIDATE,
 };
 
 export const IPC_EVENT_SPEC: Record<

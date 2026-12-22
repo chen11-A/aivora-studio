@@ -29,6 +29,7 @@ export function ShotInspector(props: {
   speechTakes?: Take[];
   speechSrc: string | null;
   speechPreviewRef?: React.RefObject<HTMLAudioElement | null>;
+  onResizeWidthDelta?: (deltaPx: number) => void;
 }) {
   const {
     currentShot,
@@ -133,9 +134,37 @@ export function ShotInspector(props: {
   );
   const isFirst = shotIndex <= 0;
   const isLast = shotIndex >= epShotsCount - 1;
+  const [resizeStartX, setResizeStartX] = useState<number | null>(null);
 
   return (
-    <aside className="bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] flex flex-col min-h-0 overflow-hidden">
+    <aside className="relative bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] flex flex-col min-h-0 overflow-hidden">
+      {props.onResizeWidthDelta && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          data-testid="shot-inspector-resizer"
+          title="左右拖拽调节检查器宽度 (280px–460px)"
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            setResizeStartX(e.clientX);
+          }}
+          onPointerMove={(e) => {
+            if (resizeStartX === null || !props.onResizeWidthDelta) return;
+            const dx = resizeStartX - e.clientX;
+            if (Math.abs(dx) >= 2) {
+              setResizeStartX(e.clientX);
+              props.onResizeWidthDelta(dx);
+            }
+          }}
+          onPointerUp={(e) => {
+            setResizeStartX(null);
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+          }}
+          className="hidden lg:block absolute top-0 bottom-0 left-0 w-1.5 cursor-col-resize hover:bg-[var(--accent-primary)]/40 z-20"
+        />
+      )}
       <div className="h-10 px-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-1.5 shrink-0">
         <span
           key={currentShot?.id ?? "none"}

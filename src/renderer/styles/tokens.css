@@ -560,11 +560,11 @@ body,
 
   .aivora-storyboard-layout {
     display: grid;
-    grid-template-columns: 200px minmax(0, 1fr) 280px;
+    grid-template-columns: 200px minmax(0, 1fr) var(--storyboard-inspector-w, 296px);
   }
 
   .aivora-storyboard-layout[data-collapsed="true"] {
-    grid-template-columns: 56px minmax(0, 1fr) 280px;
+    grid-template-columns: 56px minmax(0, 1fr) var(--storyboard-inspector-w, 296px);
   }
 
   .aivora-editor-top {
