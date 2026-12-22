@@ -235,6 +235,7 @@ describe("M3 Animatic-First duration sync, provider legal bucket anti-statue tri
       expect(upgradeBatch.plans[0]!.qualityTier).toBe("final");
     } finally {
       projects.closeAll();
+      globalConfig.close();
     }
   });
 });

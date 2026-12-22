@@ -195,6 +195,7 @@ describe("M3 wardrobe locked look variants, [参考图1..N] explicit slot bindin
       void capturedSeedanceBody;
     } finally {
       projects.closeAll();
+      globalConfig.close();
     }
   });
 

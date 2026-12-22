@@ -35,6 +35,7 @@ import { extractCleanWavForSts, muxVoiceSwappedAudioLossless } from "./voice-ste
 import { createSecretVault } from "../auth/secret-vault";
 
 const tmpRoots: string[] = [];
+const closers: Array<() => void> = [];
 function makeTmp(prefix: string): string {
   const dir = mkdtempSync(path.join(tmpdir(), prefix));
   tmpRoots.push(dir);
@@ -42,8 +43,11 @@ function makeTmp(prefix: string): string {
 }
 
 afterEach(() => {
+  while (closers.length > 0) {
+    closers.pop()!();
+  }
   while (tmpRoots.length > 0) {
-    rmSync(tmpRoots.pop()!, { recursive: true, force: true });
+    rmSync(tmpRoots.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -155,6 +159,7 @@ describe("v3 Roadmap — Phase 0–3 End-to-End Coverage", () => {
   it("verifies schema v3 migration idempotency, persistence of variants/voiceProfile/turns/overrides, & scene_continuity_states sync", () => {
     const root = makeTmp("aivora-v3db-");
     const store = new ProjectStore(root);
+    closers.push(() => store.closeAll());
     const created = store.createProject({ name: "v3工程", aspectRatio: "16:9" });
     const pid = created.project.id;
     const ep = created.episodes[0]!;
@@ -260,12 +265,14 @@ describe("v3 Roadmap — Phase 0–3 End-to-End Coverage", () => {
   it("enforces honest errors & AmbiguousRemoteError on dialogue/vision/translate adapters", async () => {
     const root = makeTmp("aivora-http-");
     const store = new ProjectStore(root);
+    closers.push(() => store.closeAll());
     const vault = createSecretVault({
       isEncryptionAvailable: () => true,
       encryptString: (s) => Buffer.from(s, "utf8"),
       decryptString: (b) => b.toString("utf8"),
     });
     const cfg = new GlobalConfigStore(root, vault);
+    closers.push(() => cfg.close());
     const created = store.createProject({ name: "诚实测试", aspectRatio: "16:9" });
 
     // No vision route -> honest error

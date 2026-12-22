@@ -143,6 +143,7 @@ describe("M4 0-cost dHash + RGB visual continuity pre-screen, SKILL.md performan
       expect(persisted.seamState?.visualQcReport?.flaggedDrift).toBe(true);
     } finally {
       projects.closeAll();
+      globalConfig.close();
     }
   }, 30_000);
 

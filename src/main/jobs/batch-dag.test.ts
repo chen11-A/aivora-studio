@@ -204,6 +204,7 @@ describe("M4 tail_match topological DAG, comfy concurrency=1, pre-POST cancel, a
       expect(s2Body.content.some((c) => c.role === "first_frame")).toBe(true);
     } finally {
       projects.closeAll();
+      globalConfig.close();
     }
   }, 30_000);
 
