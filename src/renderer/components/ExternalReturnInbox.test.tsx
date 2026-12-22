@@ -1,0 +1,208 @@
+// @vitest-environment happy-dom
+import * as React from "react";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ExternalReturnInboxTopbarWidget } from "./ExternalReturnInboxDrawer";
+import { getDesktopClient } from "../lib/desktop-client";
+import { useStudioStore } from "../store/useStudioStore";
+import { TakeCompareModal } from "../features/storyboard/TakeCompareModal";
+
+let root: Root;
+let host: HTMLDivElement;
+const client = getDesktopClient();
+
+beforeEach(() => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  useStudioStore.setState({ workspace: null, toast: null });
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)", () => {
+  it("renders queued multi-file inbox items with dHash similarity match badge and supports candidate-only vs adopt-immediately assignment", async () => {
+    const ws = await client.openDemoProject();
+    const ep = ws.episodes[0]!;
+    const epShots = ws.shots.filter((s) => s.episodeId === ep.id);
+    const shot2 = epShots[1]!;
+
+    vi.spyOn(client, "listExternalInbox").mockResolvedValue({
+      ok: true,
+      watchEnabled: true,
+      watchFolderDir: "/home/user/Downloads",
+      items: [
+        {
+          id: "inb_flow_1",
+          filePath: "/home/user/Downloads/flow_random_uuid.mp4",
+          fileName: "flow_random_uuid.mp4",
+          sizeBytes: 2_400_000,
+          mediaKind: "video",
+          sha256: "sha_flow_1",
+          detectedAt: new Date().toISOString(),
+          durationSec: 5.2,
+          thumbnailDataUrl: "data:image/jpeg;base64,/9j/4AAQ",
+          recommendedShotId: shot2.id,
+          recommendedShotLabel: `镜 02 · ${shot2.title}`,
+          similarityPct: 96,
+          matchReason: "dhash",
+        },
+      ],
+    });
+
+    const assignSpy = vi.spyOn(client, "assignExternalInboxItem").mockResolvedValue({
+      ok: true,
+      takeId: "tk_new_cand",
+      workspace: ws,
+      message: "已归入候选篮",
+    });
+
+    await act(async () => {
+      useStudioStore.setState({ workspace: ws, activeEpisodeId: ep.id });
+      root.render(
+        React.createElement(ExternalReturnInboxTopbarWidget, {
+          projectId: ws.project.id,
+          episodeId: ep.id,
+          epShots,
+        }),
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Badge displays count = 1
+    expect(host.querySelector('[data-testid="external-inbox-count-badge"]')?.textContent).toBe("1");
+
+    // Open inbox drawer
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="btn-open-external-inbox"]')!.click();
+    });
+    expect(host.querySelector('[data-testid="external-return-inbox-drawer"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="inbox-dhash-match-badge"]')?.textContent).toContain(
+      "首帧相似度 96%",
+    );
+    expect(
+      host.querySelector<HTMLSelectElement>('[data-testid="inbox-shot-select-inb_flow_1"]')!.value,
+    ).toBe(shot2.id);
+
+    // Click "归为候选" -> adoptImmediately: false (F04 safe)
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="btn-inbox-assign-candidate-inb_flow_1"]')!
+        .click();
+    });
+    expect(assignSpy).toHaveBeenCalledWith({
+      projectId: ws.project.id,
+      itemId: "inb_flow_1",
+      shotId: shot2.id,
+      adoptImmediately: false,
+    });
+
+    // Click "归入并采用" -> adoptImmediately: true
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="btn-inbox-assign-adopt-inb_flow_1"]')!
+        .click();
+    });
+    expect(assignSpy).toHaveBeenCalledWith({
+      projectId: ws.project.id,
+      itemId: "inb_flow_1",
+      shotId: shot2.id,
+      adoptImmediately: true,
+    });
+  });
+
+  it("supports side-by-side dual-video synced A/B playback, promptSnapshot inspection, starring, and non-selected candidate deletion", async () => {
+    const ws = await client.openDemoProject();
+    const shot = ws.shots[0]!;
+    const tk1 = ws.takes.find((t) => t.shotId === shot.id)!;
+    ws.takes = ws.takes.filter((t) => t.shotId !== shot.id || t.id === tk1.id);
+    tk1.kind = "video";
+    tk1.mediaPath = "assets/v1.mp4";
+    tk1.promptSnapshot = "第一版慢推镜头提示词";
+    tk1.isSelected = true;
+    shot.selectedVideoTakeId = tk1.id;
+
+    const tk2 = {
+      ...tk1,
+      id: "tk_cand_2",
+      versionNumber: 2,
+      mediaPath: "assets/v2.mp4",
+      promptSnapshot: "第二版雨夜特写提示词",
+      isSelected: false,
+      favorite: false,
+    };
+    ws.takes.push(tk2);
+
+    const starSpy = vi.spyOn(client, "updateTakeMeta");
+    const delSpy = vi.spyOn(client, "deleteCandidateTake");
+    const onSelectTake = vi.fn();
+
+    await act(async () => {
+      useStudioStore.setState({ workspace: ws });
+      root.render(
+        React.createElement(TakeCompareModal, {
+          open: true,
+          onClose: () => {},
+          projectId: ws.project.id,
+          shot,
+          allShotTakes: ws.takes.filter((t) => t.shotId === shot.id),
+          resolveSrc: (p) => p ?? null,
+          onSelectTake,
+        }),
+      );
+    });
+
+    const modal = document.body.querySelector('[data-testid="take-compare-modal"]')!;
+    expect(modal).not.toBeNull();
+    expect(modal.querySelector('[data-testid="slot-A-prompt-snapshot"]')?.textContent).toContain(
+      "第一版慢推镜头提示词",
+    );
+    expect(modal.querySelector('[data-testid="slot-B-prompt-snapshot"]')?.textContent).toContain(
+      "第二版雨夜特写提示词",
+    );
+
+    // Synced play button triggers play on both Slot A and Slot B videos
+    await act(async () => {
+      modal.querySelector<HTMLButtonElement>('[data-testid="btn-ab-sync-play"]')!.click();
+    });
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);
+
+    // Adopt Slot B
+    await act(async () => {
+      modal.querySelector<HTMLButtonElement>('[data-testid="btn-adopt-slot-B"]')!.click();
+    });
+    expect(onSelectTake).toHaveBeenCalledWith(shot.id, "tk_cand_2", "video");
+
+    // Star & delete non-selected candidate take (while selected take has no delete button!)
+    expect(modal.querySelector(`[data-testid="btn-delete-candidate-${tk1.id}"]`)).toBeNull();
+    await act(async () => {
+      modal.querySelector<HTMLButtonElement>(`[data-testid="btn-modal-star-${tk2.id}"]`)!.click();
+    });
+    expect(starSpy).toHaveBeenCalledWith({
+      projectId: ws.project.id,
+      takeId: tk2.id,
+      favorite: true,
+    });
+
+    await act(async () => {
+      modal.querySelector<HTMLButtonElement>(`[data-testid="btn-delete-candidate-${tk2.id}"]`)!.click();
+    });
+    expect(delSpy).toHaveBeenCalledWith({
+      projectId: ws.project.id,
+      shotId: shot.id,
+      takeId: tk2.id,
+    });
+  });
+});

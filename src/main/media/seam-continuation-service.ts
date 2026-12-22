@@ -256,7 +256,8 @@ export async function adoptSeamContinuationCandidate(
          VALUES (?, ?, 'video', 1, ?, ?, ?, '接缝补拍过渡镜', 1, ?, ?)`,
         bridgeTakeId, bridgeShotId, cand.mediaPath, cand.mediaSha256, cand.prompt, bridgeDur, now,
       );
-      db.run(`UPDATE shots SET performance_sheet_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify(nextSheetWithAdopted), now, nextShot.id);
+      const nextSeamJson = JSON.stringify({ ...(nextShot.seamState ?? {}), seamContinuations: nextSheetWithAdopted.seamContinuations, seamVisualReview: nextSheetWithAdopted.seamVisualReview });
+      db.run(`UPDATE shots SET performance_sheet_json = ?, seam_state_json = ?, updated_at = ? WHERE id = ?`, JSON.stringify(nextSheetWithAdopted), nextSeamJson, now, nextShot.id);
       syncEpisodeShotOrdinalsInDb(db, input.episodeId);
 
       const epRow = db.get<{ subtitle_cues_json: string | null; subtitle_cut_digest: string | null; bgm_cues_json: string | null }>(

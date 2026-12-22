@@ -186,6 +186,131 @@ export function applyCameraRigPreset(
   }
 }
 
+/**
+ * Computes human-readable facing direction relative to the active camera from actor's true `yawDeg`.
+ */
+function describeActorFacingForCamera(yawDeg: number, actorPos: Vec3Tuple, camera: SpatialCameraPose): string {
+  const rad = (yawDeg * Math.PI) / 180;
+  const fwdX = Math.sin(rad);
+  const fwdZ = Math.cos(rad);
+  const toCamX = camera.position[0] - actorPos[0];
+  const toCamZ = camera.position[2] - actorPos[2];
+  const cLen = Math.hypot(toCamX, toCamZ) || 1;
+  const nx = toCamX / cLen;
+  const nz = toCamZ / cLen;
+
+  const camRightX = -nz;
+  const camRightZ = nx;
+  const dotFront = fwdX * nx + fwdZ * nz;
+  const dotRight = fwdX * camRightX + fwdZ * camRightZ;
+
+  if (dotFront > 0.72) return "正面朝向镜头";
+  if (dotFront < -0.72) return "背对镜头";
+  if (dotRight > 0.45) return dotFront > 0.2 ? "四分之三侧朝向画面右侧" : "面朝画面右侧";
+  if (dotRight < -0.45) return dotFront > 0.2 ? "四分之三侧朝向画面左侧" : "面朝画面左侧";
+  return dotFront >= 0 ? "侧身面向镜头" : "背侧朝外";
+}
+
+/**
+ * Translates 3D camera start->end transform delta into standard cinematography motion phrases
+ * so visual control and text prompt reinforce each other.
+ */
+export function describeCameraTrajectoryPrompt(blocking: ShotSpatialBlocking): string {
+  const s = blocking.cameraStart;
+  const e = blocking.cameraEnd;
+  const fx = s.target[0] - s.position[0];
+  const fy = s.target[1] - s.position[1];
+  const fz = s.target[2] - s.position[2];
+  const fLen = Math.hypot(fx, fy, fz) || 1;
+  const ux = fx / fLen;
+  const uz = fz / fLen;
+  const rx = -uz;
+  const rz = ux;
+
+  const dx = e.position[0] - s.position[0];
+  const dy = e.position[1] - s.position[1];
+  const dz = e.position[2] - s.position[2];
+  const dolly = dx * ux + dz * uz;
+  const truck = dx * rx + dz * rz;
+  const yawStart = Math.atan2(fx, fz);
+  const yawEnd = Math.atan2(e.target[0] - e.position[0], e.target[2] - e.position[2]);
+  let yawDelta = yawEnd - yawStart;
+  while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
+  while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
+
+  const parts: string[] = [];
+  if (Math.abs(dolly) > 0.25) parts.push(dolly > 0 ? `缓慢前推 ${Math.abs(dolly).toFixed(1)}m` : `缓慢拉远 ${Math.abs(dolly).toFixed(1)}m`);
+  if (Math.abs(truck) > 0.25) parts.push(truck > 0 ? `向右横移轨 ${Math.abs(truck).toFixed(1)}m` : `向左横移轨 ${Math.abs(truck).toFixed(1)}m`);
+  if (Math.abs(dy) > 0.25) parts.push(dy > 0 ? `升降升高 ${Math.abs(dy).toFixed(1)}m` : `升降压低 ${Math.abs(dy).toFixed(1)}m`);
+  const yawDeg = (yawDelta * 180) / Math.PI;
+  if (Math.abs(yawDeg) > 6) parts.push(yawDeg > 0 ? `左摇 ${Math.abs(Math.round(yawDeg))}°` : `右摇 ${Math.abs(Math.round(yawDeg))}°`);
+  const fovDelta = e.fovDeg - s.fovDeg;
+  if (Math.abs(fovDelta) > 2.5) parts.push(fovDelta < 0 ? "光学长焦推进变焦" : "广角拉出变焦");
+  return parts.length > 0 ? parts.join("，") : "固定机位稳定取景";
+}
+
+/**
+ * Generates an anti-albedo-leakage decoupling instruction for multi-reference video models.
+ */
+export function buildAntiClayLeakageInstruction(renderPass: ShotSpatialBlocking["renderPass"]): string {
+  if (renderPass === "depth") {
+    return "参考视频仅提供前景/背景深度层次与运镜轨迹，严禁保留黑白灰度画面。";
+  }
+  return "首帧精修图提供真实皮肤、服饰材质与光影质感；3D 参考视频仅提供摄影机运镜轨迹、构图比例与角色动作节奏，严禁继承灰模/素体塑料质感或平光色块。";
+}
+
+/**
+ * Exact OTS (Over-The-Shoulder) & Reverse OTS vector geometry keeping cameras
+ * strictly on the same world side of the 180-degree action axis.
+ */
+export function computeOtsReversePair(
+  blocking: ShotSpatialBlocking,
+  sideSign: 1 | -1 = 1,
+): { otsAtoB: SpatialCameraPose; otsBtoA: SpatialCameraPose } | null {
+  if (blocking.actors.length < 2) return null;
+  const sorted = [...blocking.actors].sort((a, b) => a.startPos[0] - b.startPos[0]);
+  const actA = sorted[0]!;
+  const actB = sorted[sorted.length - 1]!;
+  const ax = actA.startPos[0];
+  const ay = actA.startPos[1] + 1.52;
+  const az = actA.startPos[2];
+  const bx = actB.startPos[0];
+  const by = actB.startPos[1] + 1.52;
+  const bz = actB.startPos[2];
+  const len = Math.hypot(bx - ax, bz - az) || 1;
+  const ux = (bx - ax) / len;
+  const uz = (bz - az) / len;
+  // Side perpendicular on XZ plane (worldUp x u)
+  const sx = uz;
+  const sz = -ux;
+
+  const makeOts = (
+    fg: [number, number, number],
+    bg: [number, number, number],
+    fwdX: number,
+    fwdZ: number,
+    side: number,
+  ): SpatialCameraPose => ({
+    position: [
+      Number((fg[0] - fwdX * 0.85 + side * 0.42 * sx).toFixed(2)),
+      Number(Math.max(0.6, fg[1] - 0.04).toFixed(2)),
+      Number((fg[2] - fwdZ * 0.85 + side * 0.42 * sz).toFixed(2)),
+    ],
+    target: [
+      Number((fg[0] * 0.22 + bg[0] * 0.78 - side * 0.1 * sx).toFixed(2)),
+      Number((fg[1] * 0.22 + bg[1] * 0.78).toFixed(2)),
+      Number((fg[2] * 0.22 + bg[2] * 0.78 - side * 0.1 * sz).toFixed(2)),
+    ],
+    fovDeg: 36,
+  });
+
+  // Flip sign for B->A because fwd reverses, preserving same world side of the 180° line!
+  return {
+    otsAtoB: makeOts([ax, ay, az], [bx, by, bz], ux, uz, sideSign),
+    otsBtoA: makeOts([bx, by, bz], [ax, ay, az], -ux, -uz, -sideSign),
+  };
+}
+
 export function compileSpatialBlockingPromptLine(
   blocking: ShotSpatialBlocking | null | undefined,
 ): string {
@@ -206,12 +331,12 @@ export function compileSpatialBlockingPromptLine(
   const actorParts = ordered.map(({ actor }, idx) => {
     const slot = slotLabel(idx, ordered.length);
     const moved = Math.hypot(actor.endPos[0] - actor.startPos[0], actor.endPos[2] - actor.startPos[2]) > 0.35;
-    const dirHint =
-      ordered.length >= 2 ? (idx === 0 ? "面朝右侧" : idx === ordered.length - 1 ? "面朝左侧" : "正面") : "";
-    const moveHint = moved ? "并向目标位置推进" : "";
-    return `${slot}固定为${actor.label}${dirHint ? `（${dirHint}${moveHint}）` : ""}`;
+    const dirHint = describeActorFacingForCamera(actor.yawDeg, actor.startPos, blocking.cameraStart);
+    const moveHint = moved ? "，并向目标位置推进" : "";
+    return `${slot}固定为${actor.label}（${dirHint}${moveHint}）`;
   });
+  const moveDesc = describeCameraTrajectoryPrompt(blocking);
   const lightSide =
     blocking.lightAzimuthDeg < -20 ? "左方" : blocking.lightAzimuthDeg > 20 ? "右方" : "正面";
-  return `3D空间与轴线锁定：${actorParts.join("，")}；主光源自空间${lightSide}入射，全程保持左右轴线与透视恒定，严禁角色左右位置互换`;
+  return `3D空间与轴线锁定：${actorParts.join("，")}；运镜为「${moveDesc}」；主光源自空间${lightSide}入射，全程保持左右轴线与透视恒定，严禁角色左右位置互换`;
 }

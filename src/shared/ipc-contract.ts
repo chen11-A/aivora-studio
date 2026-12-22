@@ -14,6 +14,7 @@ import type {
   UpdateProjectSettingsInput,
   UpdateShotInput,
 } from "./types/domain";
+import { V3_IPC_CHANNELS, type V3DesktopApiMethods } from "./types/v3-ipc";
 import type {
   BatchGenerationMode,
   BatchGenerationPlan,
@@ -73,7 +74,7 @@ import { V22_IPC_CHANNELS, type AivoraV22DesktopApi } from "./types/v22-workbenc
 import { V23_IPC_CHANNELS, type AivoraV23DesktopApi } from "./types/v23-features";
 import { V24_IPC_CHANNELS, type HardwareEncoderPreference, type V24DesktopApi } from "./types/v24-ipc";
 
-export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24DesktopApi & SeamContinuationDesktopApi & SpatialStageDesktopApi & {
+export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24DesktopApi & SeamContinuationDesktopApi & SpatialStageDesktopApi & V3DesktopApiMethods & {
   // Projects & workspace
   listProjects: () => Promise<ProjectSummary[]>;
   createProject: (input: CreateProjectInput) => Promise<ProjectWorkspace>;
@@ -238,6 +239,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     runQc?: boolean;
     exportMode?: ExportMode;
     encoderPreference?: HardwareEncoderPreference;
+    aigcLabeling?: boolean; aigcLabelText?: string; autoRoomTone?: boolean;
   }) => Promise<ExportEpisodeResult>;
   cancelEpisodeExport: () => Promise<{ ok: boolean; message: string }>;
   onExportProgress: (listener: (event: ExportProgressEvent) => void) => () => void;
@@ -346,6 +348,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     assetId?: string;
     kind: "image" | "video" | "speech";
     targetRole?: import("./types/jobs").ImageTargetRole;
+    qualityTier?: "draft" | "final";
   }) => Promise<GenerationPlan>;
   confirmAndRunJob: (plan: GenerationPlan) => Promise<JobExecutionResult>;
   recoverUnknownJob: (input: {
@@ -358,6 +361,8 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     projectId: string;
     episodeId: string;
     mode: BatchGenerationMode;
+    qualityTier?: "draft" | "final";
+    onlyUpgradeDrafts?: boolean;
   }) => Promise<BatchGenerationPlan>;
   startBatchRun: (plan: BatchGenerationPlan) => Promise<BatchProgressSnapshot>;
   pauseBatchRun: (projectId: string) => Promise<{ ok: boolean; message: string }>;
@@ -476,4 +481,5 @@ export const IPC_CHANNELS = {
   ...V24_IPC_CHANNELS,
   ...SEAM_CONTINUATION_IPC_CHANNELS,
   ...SPATIAL_STAGE_IPC_CHANNELS,
+  ...V3_IPC_CHANNELS,
 } as const;

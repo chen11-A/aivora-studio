@@ -17,6 +17,7 @@ export interface PersistenceQueue {
   clearErrors(key?: string): void;
   hasPending(): boolean;
   hasPendingKey(key: string): boolean;
+  hasErrors(): boolean;
 }
 
 type CoalescedBatch = {
@@ -182,6 +183,13 @@ export function createPersistenceQueue(): PersistenceQueue {
     hasPendingKey(key: string): boolean {
       const entry = entries.get(key);
       return Boolean(entry && (entry.inFlight > 0 || entry.coalesced !== null));
+    },
+
+    hasErrors(): boolean {
+      for (const entry of entries.values()) {
+        if (entry.lastError !== null) return true;
+      }
+      return false;
     },
   };
 }

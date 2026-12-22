@@ -164,6 +164,13 @@ function mergeTwoShots(a: DirectorProposedShot, b: DirectorProposedShot): Direct
       ? "paid_video"
       : (a.videoPlanMode ?? b.videoPlanMode ?? "still_motion");
 
+  const seenChanges = new Set<string>();
+  const mergedAllowedChanges = [...(a.allowedChanges ?? []), ...(b.allowedChanges ?? [])].filter((c) => {
+    const key = `${c.kind}:${c.propName ?? ""}:${c.summary}`;
+    if (seenChanges.has(key)) return false;
+    seenChanges.add(key);
+    return true;
+  });
   return {
     title: a.title,
     scale,
@@ -181,6 +188,9 @@ function mergeTwoShots(a: DirectorProposedShot, b: DirectorProposedShot): Direct
     keyBeatReason: uniqueStrings([a.keyBeatReason ?? "", b.keyBeatReason ?? ""]).join(" · "),
     videoPlanMode,
     characters,
+    ...(a.continuityIn !== undefined ? { continuityIn: a.continuityIn } : {}),
+    ...(b.continuityOut !== undefined ? { continuityOut: b.continuityOut } : a.continuityOut !== undefined ? { continuityOut: a.continuityOut } : {}),
+    ...(mergedAllowedChanges.length > 0 ? { allowedChanges: mergedAllowedChanges } : {}),
   };
 }
 

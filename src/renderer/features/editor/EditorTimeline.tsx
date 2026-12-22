@@ -1,8 +1,15 @@
-import { useMemo, useRef, useState } from "react";
-import { Copy, Maximize2, Redo2, Scissors, Undo2, ZoomIn, ZoomOut } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "@shared/media-selection";
 import type { SeamContinuityAudit } from "@shared/seam-continuity-audit";
-import type { Asset, EpisodeBgmCue, EpisodeSubtitleCue, Shot, ShotTimedCue, Take } from "@shared/types/domain";
+import type {
+  Asset,
+  EpisodeBgmCue,
+  EpisodeSubtitleCue,
+  Shot,
+  ShotActionSfx,
+  ShotTimedCue,
+  Take,
+} from "@shared/types/domain";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { EditorCutSeamStrip } from "./EditorCutSeamStrip";
@@ -10,10 +17,13 @@ import { EditorTimelineTracks } from "./EditorTimelineTracks";
 import {
   BASE_PX_PER_SEC,
   LABEL_OFFSET_PX,
+  computeCursorCenteredZoom,
   computePlayheadX,
   computeSegmentLayouts,
   locateTimeAtX,
 } from "./timeline-math";
+import { EditorTimelineToolbar, TimelineTimecodeRuler } from "./TimelineRulerAndFilmstrip";
+import { usePlayheadDomBinding, type PlayheadClockBus, type ShuttleSpeed } from "./usePlayheadClock";
 import type { TimelineSegment } from "./useTimelinePlayback";
 
 function fmtTime(sec: number): string {
@@ -33,6 +43,8 @@ export function EditorTimeline(props: {
   playheadSec: number;
   totalSec: number;
   playing?: boolean;
+  shuttleSpeed?: ShuttleSpeed;
+  clockBus?: PlayheadClockBus;
   seekMotion?: "glide" | "instant";
   bgmAsset: Asset | null;
   bgmVolumeDb: number;
@@ -40,8 +52,17 @@ export function EditorTimeline(props: {
   episodeSubtitleCues?: EpisodeSubtitleCue[];
   musicAssets?: Asset[];
   selectedCueId?: string | null;
+  srtRippleEnabled?: boolean;
+  onToggleSrtRipple?: () => void;
+  onResizeHeightDelta?: (deltaY: number) => void;
   onSelectBgmCue?: (cueId: string) => void;
+  onSelectClipShot?: (shotId: string) => void;
   onTrimShot?: (shotId: string, trimInSec: number, trimOutSec: number) => void;
+  onRollTrimShots?: (
+    left: { shotId: string; trimInSec: number; trimOutSec: number },
+    right: { shotId: string; trimInSec: number; trimOutSec: number },
+  ) => void;
+  onUpdateActionSfxCues?: (shotId: string, actionSfxCues: ShotActionSfx[]) => void;
   onUpdateShotSubtitleCues?: (shotId: string, dialogueCues: ShotTimedCue[]) => void;
   onUpdateEpisodeSubtitleCues?: (cues: EpisodeSubtitleCue[]) => void;
   onReorderShots?: (orderedShotIds: string[]) => void;
@@ -62,6 +83,8 @@ export function EditorTimeline(props: {
     playheadSec,
     totalSec,
     playing = false,
+    shuttleSpeed = 1,
+    clockBus,
     seekMotion = "glide",
     bgmAsset,
     bgmVolumeDb,
@@ -69,8 +92,14 @@ export function EditorTimeline(props: {
     episodeSubtitleCues = [],
     musicAssets = [],
     selectedCueId = null,
+    srtRippleEnabled = false,
+    onToggleSrtRipple,
+    onResizeHeightDelta,
     onSelectBgmCue,
+    onSelectClipShot,
     onTrimShot,
+    onRollTrimShots,
+    onUpdateActionSfxCues,
     onUpdateShotSubtitleCues,
     onUpdateEpisodeSubtitleCues,
     onReorderShots,
@@ -86,6 +115,9 @@ export function EditorTimeline(props: {
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const trackAreaRef = useRef<HTMLDivElement | null>(null);
+  const playheadElRef = useRef<HTMLDivElement | null>(null);
+  const smpteElRef = useRef<HTMLSpanElement | null>(null);
+  const heightDragRef = useRef<number | null>(null);
   const pointerStateRef = useRef<{ active: boolean; startX: number; dragged: boolean }>({
     active: false,
     startX: 0,
@@ -93,29 +125,54 @@ export function EditorTimeline(props: {
   });
   const [scrubbing, setScrubbing] = useState(false);
   const [zoom, setZoom] = useState(1);
+  const [pendingScrollLeft, setPendingScrollLeft] = useState<number | null>(null);
   const [trimHint, setTrimHint] = useState<string | null>(null);
+  const [selectedShotIds, setSelectedShotIds] = useState<Set<string>>(() => new Set());
 
   const undoCount = useEditHistoryStore((s) => s.undoStack.length);
   const redoCount = useEditHistoryStore((s) => s.redoStack.length);
   const undo = useEditHistoryStore((s) => s.undo);
   const redo = useEditHistoryStore((s) => s.redo);
+  const editShot = useStudioStore((s) => s.editShot);
+  const showToast = useStudioStore((s) => s.showToast);
 
   const { layouts, trackTotalWidth, pxPerSec } = useMemo(
     () => computeSegmentLayouts(segments, zoom),
     [segments, zoom],
   );
 
+  usePlayheadDomBinding({
+    clockBus,
+    layouts,
+    playheadElRef,
+    smpteElRef,
+    scrollContainerRef,
+  });
+
+  useEffect(() => {
+    if (pendingScrollLeft !== null && scrollContainerRef.current) {
+      scrollContainerRef.current.scrollLeft = pendingScrollLeft;
+      setPendingScrollLeft(null);
+    }
+  }, [pendingScrollLeft, zoom]);
+
   const workspaceAssets = useStudioStore((s) => s.workspace?.assets ?? []);
 
-  const { activeVersionByShotId, sourceMediaDurationByShotId } = useMemo(() => {
+  const { activeVersionByShotId, visualMediaByShotId, sourceMediaDurationByShotId } = useMemo(() => {
     const versionMap = new Map<string, number | null>();
+    const mediaMap = new Map<string, string | null>();
     const durMap = new Map<string, number | null>();
     for (const seg of segments) {
       const tk = resolvePreviewVisualTake(seg.shot, takes);
       versionMap.set(seg.shot.id, tk ? tk.versionNumber : null);
+      mediaMap.set(seg.shot.id, tk?.mediaPath ?? null);
       durMap.set(seg.shot.id, tk?.durationSec ?? null);
     }
-    return { activeVersionByShotId: versionMap, sourceMediaDurationByShotId: durMap };
+    return {
+      activeVersionByShotId: versionMap,
+      visualMediaByShotId: mediaMap,
+      sourceMediaDurationByShotId: durMap,
+    };
   }, [segments, takes]);
 
   const speechMediaByShotId = useMemo(() => {
@@ -169,6 +226,23 @@ export function EditorTimeline(props: {
     }
   }
 
+  function handleWheelZoom(e: React.WheelEvent<HTMLDivElement>) {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    e.preventDefault();
+    const scroller = scrollContainerRef.current;
+    const rect = scroller?.getBoundingClientRect();
+    const deltaZoom = e.deltaY < 0 ? 0.25 : -0.25;
+    const { nextZoom, nextScrollLeft } = computeCursorCenteredZoom({
+      currentZoom: zoom,
+      deltaZoom,
+      cursorClientX: e.clientX,
+      containerLeftX: rect?.left ?? 0,
+      currentScrollLeft: scroller?.scrollLeft ?? 0,
+    });
+    setZoom(nextZoom);
+    setPendingScrollLeft(nextScrollLeft);
+  }
+
   function fitTimelineToView() {
     const availW = (scrollContainerRef.current?.clientWidth ?? 900) - LABEL_OFFSET_PX - 40;
     if (totalSec <= 0 || availW <= 120) {
@@ -179,117 +253,90 @@ export function EditorTimeline(props: {
     setZoom(Number(Math.max(0.25, Math.min(3, idealZoom)).toFixed(2)));
   }
 
+  function handleClipClick(shotId: string, additive: boolean) {
+    onSelectClipShot?.(shotId);
+    if (!additive) {
+      setSelectedShotIds((prev) => (prev.size > 0 ? new Set() : prev));
+      return;
+    }
+    setSelectedShotIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(shotId)) next.delete(shotId);
+      else next.add(shotId);
+      return next;
+    });
+  }
+
+  function applyBatchTransition(seamTransitionType: NonNullable<Shot["seamTransitionType"]>) {
+    if (selectedShotIds.size === 0) return;
+    for (const shotId of selectedShotIds) {
+      editShot({ shotId, seamTransitionType });
+    }
+    showToast(`已对选中的 ${selectedShotIds.size} 个镜头批量应用转场`);
+  }
+
   const useInstantPlayhead = scrubbing || playing || seekMotion === "instant";
 
   return (
     <section
-      className="bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] flex flex-col min-h-0 overflow-hidden select-none"
+      className="relative bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] flex flex-col min-h-0 overflow-hidden select-none"
       data-testid="editor-timeline"
     >
-      <div className="h-8 px-2 sm:px-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] shrink-0 overflow-x-auto">
-        <div className="flex items-center gap-2 min-w-0 shrink-0 md:shrink">
-          <span className="hidden md:inline truncate">
-            四轨时间轴 · 拖手柄调序，左右缘裁切，S 键拆镜
-          </span>
-          {trimHint && (
-            <span
-              data-testid="timeline-trim-hint"
-              className="px-1.5 py-0.5 rounded bg-[var(--accent-primary-soft)] text-[var(--accent-primary-text)] text-[10px] font-medium tabular-nums shrink-0"
-            >
-              {trimHint}
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 whitespace-nowrap">
-          {onSplitCurrentShot && (
-            <button
-              type="button"
-              data-testid="btn-timeline-split"
-              disabled={!canSplitCurrentShot}
-              onClick={onSplitCurrentShot}
-              title="在播放头位置将当前镜头无损拆分为前后两镜 (快捷键 S)"
-              className="aivora-pressable h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
-            >
-              <Scissors className="w-3 h-3 text-amber-400" />
-              <span className="text-[10px]">拆镜</span>
-            </button>
-          )}
-          {onDuplicateCurrentShot && (
-            <button
-              type="button"
-              data-testid="btn-timeline-duplicate"
-              disabled={activeIndex === null}
-              onClick={onDuplicateCurrentShot}
-              title="复制当前镜头并插入到下一位"
-              className="aivora-pressable h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
-            >
-              <Copy className="w-3 h-3 text-sky-400" />
-              <span className="text-[10px]">复制</span>
-            </button>
-          )}
-          <span className="w-px h-3.5 bg-[var(--border-subtle)] mx-0.5" />
-          <button
-            type="button"
-            data-testid="btn-editor-undo"
-            disabled={undoCount === 0}
-            onClick={() => void undo()}
-            title="撤销上一步剪辑操作 (Ctrl+Z)"
-            className="aivora-pressable h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
-          >
-            <Undo2 className="w-3 h-3" />
-            <span className="hidden sm:inline text-[10px]">撤销</span>
-          </button>
-          <button
-            type="button"
-            data-testid="btn-editor-redo"
-            disabled={redoCount === 0}
-            onClick={() => void redo()}
-            title="重做剪辑操作 (Ctrl+Y)"
-            className="aivora-pressable h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
-          >
-            <Redo2 className="w-3 h-3" />
-            <span className="hidden sm:inline text-[10px]">重做</span>
-          </button>
-          <span className="w-px h-3.5 bg-[var(--border-subtle)] mx-0.5" />
-          <button
-            type="button"
-            data-testid="timeline-zoom-out"
-            onClick={() => setZoom((z) => Number(Math.max(0.25, z - 0.25).toFixed(2)))}
-            title="缩小时间轴"
-            className="aivora-pressable h-6 w-6 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
-          >
-            <ZoomOut className="w-3 h-3" />
-          </button>
-          <span data-testid="timeline-zoom-label" className="hidden sm:inline w-9 text-center text-[10px] tabular-nums text-[var(--text-secondary)]">
-            {Math.round(zoom * 100)}%
-          </span>
-          <button
-            type="button"
-            data-testid="timeline-zoom-in"
-            onClick={() => setZoom((z) => Number(Math.min(3, z + 0.25).toFixed(2)))}
-            title="放大时间轴"
-            className="aivora-pressable h-6 w-6 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
-          >
-            <ZoomIn className="w-3 h-3" />
-          </button>
-          <button
-            type="button"
-            data-testid="timeline-zoom-fit"
-            onClick={fitTimelineToView}
-            title="自动适配全集视野"
-            className="aivora-pressable h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] text-[10px] text-[var(--text-secondary)] inline-flex items-center gap-0.5 cursor-pointer"
-          >
-            <Maximize2 className="w-2.5 h-2.5" />
-            <span>适配</span>
-          </button>
-          <span className="tabular-nums pl-1.5 border-l border-[var(--border-subtle)]">
-            <span className="hidden sm:inline">总时长：</span>
-            {fmtTime(totalSec)}
-          </span>
-        </div>
-      </div>
+      {onResizeHeightDelta && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          data-testid="timeline-height-resizer"
+          title="上下拖拽调节时间轴高度"
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            heightDragRef.current = e.clientY;
+          }}
+          onPointerMove={(e) => {
+            if (heightDragRef.current === null) return;
+            const dy = heightDragRef.current - e.clientY;
+            if (Math.abs(dy) >= 2) {
+              heightDragRef.current = e.clientY;
+              onResizeHeightDelta(dy);
+            }
+          }}
+          onPointerUp={(e) => {
+            heightDragRef.current = null;
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+          }}
+          className="absolute top-0 left-0 right-0 h-1.5 cursor-row-resize hover:bg-[var(--accent-primary)]/40 z-30"
+        />
+      )}
 
-      <div ref={scrollContainerRef} className="flex-1 min-h-0 overflow-x-auto overflow-y-hidden px-3 py-2">
+      <EditorTimelineToolbar
+        zoom={zoom}
+        totalSecFormatted={fmtTime(totalSec)}
+        trimHint={trimHint}
+        selectedCount={selectedShotIds.size}
+        srtRippleEnabled={srtRippleEnabled}
+        canSplitCurrentShot={canSplitCurrentShot}
+        hasActiveShot={activeIndex !== null}
+        undoCount={undoCount}
+        redoCount={redoCount}
+        onToggleSrtRipple={onToggleSrtRipple}
+        onSplitCurrentShot={onSplitCurrentShot}
+        onDuplicateCurrentShot={onDuplicateCurrentShot}
+        onUndo={() => void undo()}
+        onRedo={() => void redo()}
+        onZoomOut={() => setZoom((z) => Number(Math.max(0.25, z - 0.25).toFixed(2)))}
+        onZoomIn={() => setZoom((z) => Number(Math.min(3, z + 0.25).toFixed(2)))}
+        onFitView={fitTimelineToView}
+        onBatchTransition={applyBatchTransition}
+        onClearSelection={() => setSelectedShotIds(new Set())}
+      />
+
+      <div
+        ref={scrollContainerRef}
+        onWheel={handleWheelZoom}
+        className="flex-1 min-h-0 overflow-x-auto overflow-y-auto px-3 py-1.5"
+      >
         <div
           ref={trackAreaRef}
           onPointerDown={handlePointerDown}
@@ -297,11 +344,12 @@ export function EditorTimeline(props: {
           onPointerUp={finishPointer}
           onPointerCancel={finishPointer}
           onLostPointerCapture={() => finishPointer()}
-          className={`relative flex flex-col gap-1.5 ${scrubbing ? "cursor-grabbing" : "cursor-pointer"}`}
+          className={`relative flex flex-col gap-1 ${scrubbing ? "cursor-grabbing" : "cursor-pointer"}`}
           style={{ minWidth: `${trackTotalWidth + 80}px` }}
         >
           {totalSec > 0 && (
             <div
+              ref={playheadElRef}
               aria-hidden="true"
               data-testid="timeline-playhead"
               data-motion={useInstantPlayhead ? "instant" : "glide"}
@@ -313,11 +361,19 @@ export function EditorTimeline(props: {
               }}
             >
               <span
-                className="absolute -top-1 -left-[4px] w-[10px] h-[10px] rounded-full bg-[var(--accent-danger)] shadow-sm ring-2 ring-[var(--bg-surface)] transition-transform duration-[var(--dur-press)] ease-[var(--ease-out)]"
+                className="absolute -top-0.5 -left-[4px] w-[10px] h-[10px] rounded-full bg-[var(--accent-danger)] shadow-sm ring-2 ring-[var(--bg-surface)] transition-transform duration-[var(--dur-press)] ease-[var(--ease-out)]"
                 style={{ transform: scrubbing ? "scale(1.28)" : "scale(1)" }}
               />
             </div>
           )}
+
+          <TimelineTimecodeRuler
+            totalSec={totalSec}
+            pxPerSec={pxPerSec}
+            playheadSec={playheadSec}
+            shuttleSpeed={shuttleSpeed}
+            smpteElRef={smpteElRef}
+          />
 
           {onPlaySeam && segments.length > 1 && (
             <EditorCutSeamStrip
@@ -335,9 +391,11 @@ export function EditorTimeline(props: {
             layouts={layouts}
             pxPerSec={pxPerSec}
             activeVersionByShotId={activeVersionByShotId}
+            visualMediaByShotId={visualMediaByShotId}
             sourceMediaDurationByShotId={sourceMediaDurationByShotId}
             speechMediaByShotId={speechMediaByShotId}
             activeIndex={activeIndex}
+            selectedShotIds={selectedShotIds}
             bgmAsset={bgmAsset}
             bgmVolumeDb={bgmVolumeDb}
             bgmCues={bgmCues}
@@ -345,7 +403,10 @@ export function EditorTimeline(props: {
             musicAssets={musicAssets}
             selectedCueId={selectedCueId}
             onSelectBgmCue={onSelectBgmCue}
+            onClipClick={handleClipClick}
             onTrimShot={onTrimShot}
+            onRollTrimShots={onRollTrimShots}
+            onUpdateActionSfxCues={onUpdateActionSfxCues}
             onUpdateShotSubtitleCues={onUpdateShotSubtitleCues}
             onUpdateEpisodeSubtitleCues={onUpdateEpisodeSubtitleCues}
             onReorderShots={onReorderShots}

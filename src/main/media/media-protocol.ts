@@ -66,7 +66,7 @@ export function resolveConfinedMediaPath(projectDir: string, relPath: string): s
   const isAllowedSubtree =
     top === "assets" ||
     top === "exports" ||
-    (top === ".cache" && parts[1] === "seam-previews" && parts.length >= 3);
+    (top === ".cache" && (parts[1] === "seam-previews" || parts[1] === "filmstrips") && parts.length >= 3);
   if (!isAllowedSubtree) return null;
   if (parts.some((part) => !part || part === "." || part === "..")) return null;
 
@@ -163,6 +163,12 @@ export function createMediaProtocolHandler(
       ? { "Access-Control-Allow-Origin": allowedOrigin, Vary: "Origin" }
       : {};
 
+    const isImmutableCas =
+      projectId !== "__builtin__" &&
+      ((relPath.startsWith("assets/") && !relPath.endsWith(".svg")) ||
+        relPath.startsWith(".cache/filmstrips/"));
+    const cacheControl = isImmutableCas ? "public, max-age=31536000, immutable" : "no-store";
+
     if (rangeHeader) {
       const range = parseHttpRangeHeader(rangeHeader, stat.size);
       if (!range) {
@@ -178,7 +184,7 @@ export function createMediaProtocolHandler(
         "Content-Range": `bytes ${range.start}-${range.end}/${range.total}`,
         "Accept-Ranges": "bytes",
         ...corsHeaders,
-        "Cache-Control": "no-store",
+        "Cache-Control": cacheControl,
       });
       if (request.method === "HEAD") return new Response(null, { status: 206, headers });
       const nodeStream = createReadStream(filePath, { start: range.start, end: range.end });
@@ -191,7 +197,7 @@ export function createMediaProtocolHandler(
       "Content-Length": String(stat.size),
       "Accept-Ranges": "bytes",
       ...corsHeaders,
-      "Cache-Control": "no-store",
+      "Cache-Control": cacheControl,
     });
     if (request.method === "HEAD") return new Response(null, { status: 200, headers });
     const nodeStream = createReadStream(filePath);

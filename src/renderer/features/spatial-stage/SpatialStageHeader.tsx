@@ -37,6 +37,7 @@ type Props = {
   onFixAxis: () => void;
   /** 打开本场景 3D 空间（导入 / 云端生成真深度或 3D 主体） */
   onOpenSceneWorld?: () => void;
+  v3Actions?: React.ReactNode;
   onClose: () => void;
 };
 
@@ -62,6 +63,7 @@ export function SpatialStageHeader(props: Props) {
     onAutoReset,
     onFixAxis,
     onOpenSceneWorld,
+    v3Actions,
     onClose,
   } = props;
 
@@ -161,6 +163,7 @@ export function SpatialStageHeader(props: Props) {
               <span>本场 3D 空间</span>
             </button>
           )}
+          {v3Actions}
           <button
             type="button"
             aria-label="关闭 3D 沙盘"

@@ -1,0 +1,324 @@
+import { useMemo, useRef, useState } from "react";
+import { Check, Columns2, Pause, Play, RotateCcw, Star, Trash2 } from "lucide-react";
+import { isVideoMediaPath } from "@shared/media-selection";
+import type { Shot, Take } from "@shared/types/domain";
+import { ModalShell } from "../../components/ui/OverlayShell";
+import { getDesktopClient } from "../../lib/desktop-client";
+import { useStudioStore } from "../../store/useStudioStore";
+
+type FilterKind = "all" | "video" | "image" | "speech" | "favorite";
+
+export function TakeCompareModal(props: {
+  open: boolean;
+  onClose: () => void;
+  projectId: string;
+  shot: Shot;
+  allShotTakes: Take[];
+  resolveSrc: (mediaPath: string | null | undefined) => string | null;
+  onSelectTake: (shotId: string, takeId: string, kind: Take["kind"]) => void;
+}) {
+  const { open, onClose, projectId, shot, allShotTakes, resolveSrc, onSelectTake } = props;
+  const applyIncomingWorkspace = useStudioStore((s) => s.applyIncomingWorkspace);
+  const showToast = useStudioStore((s) => s.showToast);
+
+  const [filter, setFilter] = useState<FilterKind>("all");
+  const visualTakes = useMemo(
+    () => allShotTakes.filter((t) => t.kind === "video" || t.kind === "image"),
+    [allShotTakes],
+  );
+  const defaultA =
+    visualTakes.find((t) => t.id === shot.selectedVideoTakeId || t.id === shot.selectedImageTakeId)?.id ??
+    visualTakes[0]?.id ??
+    "";
+  const defaultB =
+    visualTakes.find((t) => t.id !== defaultA)?.id ?? defaultA;
+
+  const [slotAId, setSlotAId] = useState<string>(defaultA);
+  const [slotBId, setSlotBId] = useState<string>(defaultB);
+  const [syncPlaying, setSyncPlaying] = useState(false);
+
+  const videoARef = useRef<HTMLVideoElement | null>(null);
+  const videoBRef = useRef<HTMLVideoElement | null>(null);
+
+  const filteredTakes = useMemo(() => {
+    return [...allShotTakes]
+      .sort((a, b) => b.versionNumber - a.versionNumber)
+      .filter((t) => {
+        if (filter === "favorite") return Boolean(t.favorite);
+        if (filter === "all") return true;
+        return t.kind === filter;
+      });
+  }, [allShotTakes, filter]);
+
+  const takeA = visualTakes.find((t) => t.id === slotAId) ?? visualTakes[0] ?? null;
+  const takeB = visualTakes.find((t) => t.id === slotBId) ?? visualTakes[1] ?? takeA;
+
+  const toggleSyncPlay = () => {
+    const next = !syncPlaying;
+    setSyncPlaying(next);
+    for (const el of [videoARef.current, videoBRef.current]) {
+      if (!el) continue;
+      if (next) void el.play().catch(() => undefined);
+      else el.pause();
+    }
+  };
+
+  const restartSync = () => {
+    for (const el of [videoARef.current, videoBRef.current]) {
+      if (!el) continue;
+      el.currentTime = 0;
+      if (syncPlaying) void el.play().catch(() => undefined);
+    }
+  };
+
+  const isTakeSelectedOnShot = (t: Take) =>
+    t.isSelected ||
+    t.id === shot.selectedVideoTakeId ||
+    t.id === shot.selectedImageTakeId ||
+    t.id === shot.selectedSpeechTakeId;
+
+  async function handleToggleFavorite(take: Take) {
+    const res = await getDesktopClient().updateTakeMeta({
+      projectId,
+      takeId: take.id,
+      favorite: !take.favorite,
+    });
+    if (res.ok && res.workspace) applyIncomingWorkspace(res.workspace);
+    else if (!res.ok) showToast(res.message);
+  }
+
+  async function handleDeleteCandidate(take: Take) {
+    const res = await getDesktopClient().deleteCandidateTake({
+      projectId,
+      shotId: shot.id,
+      takeId: take.id,
+    });
+    if (res.ok && res.workspace) {
+      applyIncomingWorkspace(res.workspace);
+    }
+    showToast(res.message);
+  }
+
+  const renderSlot = (slotLabel: "A" | "B", take: Take | null) => {
+    if (!take) {
+      return (
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-4 flex items-center justify-center text-[12px] text-[var(--text-muted)]">
+          暂无可对比画面版本
+        </div>
+      );
+    }
+    const src = resolveSrc(take.mediaPath);
+    const isVid = isVideoMediaPath(take.mediaPath);
+    const adopted = isTakeSelectedOnShot(take);
+    return (
+      <div
+        data-testid={`ab-compare-slot-${slotLabel}`}
+        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-2.5 flex flex-col gap-2 min-w-0"
+      >
+        <div className="flex items-center justify-between gap-2 text-[11px]">
+          <span className="font-semibold text-[var(--text-primary)] truncate">
+            槽位 {slotLabel} · 版本 {take.versionNumber} ({take.kind === "video" ? "视频" : "首帧图"})
+          </span>
+          <button
+            type="button"
+            data-testid={`btn-adopt-slot-${slotLabel}`}
+            disabled={adopted}
+            onClick={() => onSelectTake(shot.id, take.id, take.kind)}
+            className={`h-6 px-2 rounded-md text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+              adopted
+                ? "bg-[var(--accent-success-soft)] text-[var(--accent-success-text)] cursor-default"
+                : "bg-[var(--accent-primary)] text-white hover:bg-[var(--accent-primary-hover)]"
+            }`}
+          >
+            <Check className="w-3 h-3" />
+            <span>{adopted ? "当前已采用" : `采用 ${slotLabel} 版`}</span>
+          </button>
+        </div>
+
+        <div className="aspect-video w-full rounded-lg bg-black overflow-hidden flex items-center justify-center">
+          {src && isVid ? (
+            <video
+              ref={slotLabel === "A" ? videoARef : videoBRef}
+              src={src}
+              loop
+              playsInline
+              controls
+              className="w-full h-full object-contain"
+            />
+          ) : src ? (
+            <img src={src} alt={`版本 ${take.versionNumber}`} className="w-full h-full object-contain" />
+          ) : null}
+        </div>
+
+        <div className="text-[10px] text-[var(--text-muted)] flex flex-col gap-0.5">
+          <div className="truncate">
+            来源：<span className="text-[var(--text-secondary)]">{take.providerInfo || "本地素材"}</span>
+            {take.durationSec ? ` · ${take.durationSec}s` : ""}
+          </div>
+          {take.promptSnapshot && (
+            <div
+              data-testid={`slot-${slotLabel}-prompt-snapshot`}
+              className="line-clamp-2 text-[var(--text-secondary)] bg-[var(--bg-surface)] rounded px-1.5 py-1 border border-[var(--border-subtle)]"
+              title={take.promptSnapshot}
+            >
+              提示词快照：{take.promptSnapshot}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      ariaLabel={`抽卡对比与版本管理 · ${shot.title}`}
+      maxWidthClass="max-w-4xl"
+    >
+      <div data-testid="take-compare-modal" className="p-4 sm:p-5 flex flex-col gap-3.5 max-h-[85vh] overflow-y-auto">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <Columns2 className="w-4 h-4 text-[var(--accent-primary-text)] shrink-0" />
+            <div className="min-w-0">
+              <h3 className="text-[14px] font-semibold text-[var(--text-primary)] truncate">
+                抽卡同屏 A/B 对比与历史版本篮 · {shot.title}
+              </h3>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                支持双画面同步播放对比、查看生成提示词快照、星标收藏与清理未采用废片
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="btn-ab-sync-play"
+              onClick={toggleSyncPlay}
+              className="aivora-pressable h-7 px-2.5 rounded-lg bg-[var(--accent-primary)] text-white text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+            >
+              {syncPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              <span>{syncPlaying ? "同步暂停" : "双屏同步播放"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={restartSync}
+              title="双屏回到 0s 重播"
+              className="btn-secondary h-7 px-2 text-[11px]"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Side-by-side A/B stage */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {renderSlot("A", takeA)}
+          {renderSlot("B", takeB)}
+        </div>
+
+        {/* Filter bar & full take table */}
+        <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]">
+          <div className="flex items-center gap-1 flex-wrap">
+            {(
+              [
+                ["all", `全部 (${allShotTakes.length})`],
+                ["video", `视频 (${allShotTakes.filter((t) => t.kind === "video").length})`],
+                ["image", `首帧图 (${allShotTakes.filter((t) => t.kind === "image").length})`],
+                ["speech", `配音 (${allShotTakes.filter((t) => t.kind === "speech").length})`],
+                ["favorite", `★收藏 (${allShotTakes.filter((t) => t.favorite).length})`],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                data-testid={`take-filter-${id}`}
+                onClick={() => setFilter(id)}
+                className={`h-6 px-2 rounded-md text-[11px] cursor-pointer border ${
+                  filter === id
+                    ? "bg-[var(--accent-primary-soft)] border-[var(--accent-primary)] text-[var(--accent-primary-text)] font-medium"
+                    : "bg-[var(--bg-inset)] border-[var(--border-subtle)] text-[var(--text-secondary)]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-1.5 max-h-52 overflow-y-auto pr-1">
+          {filteredTakes.map((t) => {
+            const adopted = isTakeSelectedOnShot(t);
+            const isVisual = t.kind === "video" || t.kind === "image";
+            return (
+              <div
+                key={t.id}
+                data-testid={`compare-take-row-${t.id}`}
+                className="px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] flex items-center justify-between gap-2 text-[11px]"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    data-testid={`btn-modal-star-${t.id}`}
+                    aria-label="星标收藏"
+                    onClick={() => void handleToggleFavorite(t)}
+                    className={`p-0.5 rounded cursor-pointer ${
+                      t.favorite ? "text-amber-400" : "text-[var(--text-muted)] hover:text-amber-300"
+                    }`}
+                  >
+                    <Star className="w-3.5 h-3.5" fill={t.favorite ? "currentColor" : "none"} />
+                  </button>
+                  <span className="font-semibold text-[var(--text-primary)] shrink-0">
+                    版本 {t.versionNumber} · {t.kind === "video" ? "视频" : t.kind === "image" ? "图片" : "配音"}
+                  </span>
+                  <span className="text-[var(--text-muted)] truncate" title={t.promptSnapshot || t.providerInfo}>
+                    {t.providerInfo || "本地"}
+                    {t.promptSnapshot ? ` · ${t.promptSnapshot}` : ""}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {isVisual && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setSlotAId(t.id)}
+                        className={`h-6 px-1.5 rounded border text-[10px] cursor-pointer ${
+                          takeA?.id === t.id
+                            ? "border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary-text)] font-semibold"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        置入 A
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSlotBId(t.id)}
+                        className={`h-6 px-1.5 rounded border text-[10px] cursor-pointer ${
+                          takeB?.id === t.id
+                            ? "border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary-text)] font-semibold"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        置入 B
+                      </button>
+                    </>
+                  )}
+                  {!adopted && (
+                    <button
+                      type="button"
+                      data-testid={`btn-delete-candidate-${t.id}`}
+                      onClick={() => void handleDeleteCandidate(t)}
+                      title="删除未采用的废片候选"
+                      className="h-6 px-1.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--accent-danger-soft)] text-[var(--accent-danger-text)] cursor-pointer inline-flex items-center"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </ModalShell>
+  );
+}

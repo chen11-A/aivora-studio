@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isVideoMediaPath, resolveShotTrimWindow } from "../../shared/media-selection";
 import type { Shot, ShotSeamType, Take } from "../../shared/types/domain";
@@ -256,10 +256,12 @@ export async function applyAudioSeamStaggering(input: {
     `[bed]${mixInputs.join("")}amix=inputs=${mixInputs.length + 1}:duration=first:dropout_transition=0:normalize=0,` +
     `atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS[aout]`;
 
+  const scriptFile = "audio_seam.filter";
+  writeFileSync(path.join(scratchDir, scriptFile), mixGraph, "utf8");
   const outFile = "stitched_jcut.mp4";
   args.push(
-    "-filter_complex",
-    mixGraph,
+    "-filter_complex_script",
+    scriptFile,
     "-map",
     "0:v:0",
     "-map",

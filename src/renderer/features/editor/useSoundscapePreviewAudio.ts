@@ -15,6 +15,10 @@ function getCtx(): AudioContext | null {
   return scCtx;
 }
 
+function dbToLinearGain(volumeDb = 0): number {
+  return Math.max(0.02, Math.min(2.5, Math.pow(10, volumeDb / 20)));
+}
+
 function makeNoise(ctx: AudioContext, durSec: number, brown = false): AudioBuffer {
   const len = Math.max(1, Math.floor(ctx.sampleRate * durSec));
   const buf = ctx.createBuffer(1, len, ctx.sampleRate);
@@ -33,13 +37,14 @@ function makeNoise(ctx: AudioContext, durSec: number, brown = false): AudioBuffe
 }
 
 /** Plays a 1.6s procedural Web Audio audition sample of an ambience bed preset. */
-export function previewAmbienceOnce(preset: AmbiencePreset): boolean {
+export function previewAmbienceOnce(preset: AmbiencePreset, volumeDb = 0): boolean {
   if (preset === "none") return false;
   try {
     const ctx = getCtx();
     if (!ctx) return false;
     const now = ctx.currentTime;
     const dur = 1.6;
+    const scale = dbToLinearGain(volumeDb);
     if (preset === "tension_drone") {
       for (const [f, a] of [[55, 0.18], [82.4, 0.09]] as const) {
         const osc = ctx.createOscillator();
@@ -47,7 +52,7 @@ export function previewAmbienceOnce(preset: AmbiencePreset): boolean {
         osc.frequency.value = f;
         const g = ctx.createGain();
         g.gain.setValueAtTime(0.001, now);
-        g.gain.linearRampToValueAtTime(a, now + 0.35);
+        g.gain.linearRampToValueAtTime(a * scale, now + 0.35);
         g.gain.linearRampToValueAtTime(0.001, now + dur);
         osc.connect(g).connect(ctx.destination);
         osc.start(now);
@@ -64,7 +69,7 @@ export function previewAmbienceOnce(preset: AmbiencePreset): boolean {
     filt.Q.value = preset === "rain_night" ? 0.5 : 1.1;
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(0.16, now + 0.3);
+    g.gain.linearRampToValueAtTime(0.16 * scale, now + 0.3);
     g.gain.linearRampToValueAtTime(0.001, now + dur);
     src.connect(filt).connect(g).connect(ctx.destination);
     src.start(now);
@@ -75,12 +80,13 @@ export function previewAmbienceOnce(preset: AmbiencePreset): boolean {
   }
 }
 
-/** Plays an instant Web Audio audition sample of any of the 6 in-shot action SFX. */
-export function previewActionSfxOnce(kind: ActionSfxKind): boolean {
+/** Plays an instant Web Audio audition sample of any of the 6 in-shot action SFX scaled by `volumeDb`. */
+export function previewActionSfxOnce(kind: ActionSfxKind, volumeDb = 0): boolean {
   try {
     const ctx = getCtx();
     if (!ctx) return false;
     const now = ctx.currentTime;
+    const scale = dbToLinearGain(volumeDb);
 
     if (kind === "sword") {
       for (const [f, a, d] of [[2480, 0.16, 0.65], [3720, 0.1, 0.52]] as const) {
@@ -89,7 +95,7 @@ export function previewActionSfxOnce(kind: ActionSfxKind): boolean {
         osc.frequency.value = f;
         const g = ctx.createGain();
         g.gain.setValueAtTime(0.001, now);
-        g.gain.linearRampToValueAtTime(a, now + 0.012);
+        g.gain.linearRampToValueAtTime(a * scale, now + 0.012);
         g.gain.exponentialRampToValueAtTime(0.001, now + d);
         osc.connect(g).connect(ctx.destination);
         osc.start(now);
@@ -107,7 +113,7 @@ export function previewActionSfxOnce(kind: ActionSfxKind): boolean {
           osc.frequency.setValueAtTime(offset === 0 ? 64 : 54, t);
           const g = ctx.createGain();
           g.gain.setValueAtTime(0.001, t);
-          g.gain.linearRampToValueAtTime(0.32, t + 0.015);
+          g.gain.linearRampToValueAtTime(0.32 * scale, t + 0.015);
           g.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
           osc.connect(g).connect(ctx.destination);
           osc.start(t);
@@ -116,7 +122,7 @@ export function previewActionSfxOnce(kind: ActionSfxKind): boolean {
           const src = ctx.createBufferSource();
           src.buffer = makeNoise(ctx, 0.14, true);
           const g = ctx.createGain();
-          g.gain.setValueAtTime(0.24, t);
+          g.gain.setValueAtTime(0.24 * scale, t);
           g.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
           src.connect(g).connect(ctx.destination);
           src.start(t);
@@ -125,7 +131,6 @@ export function previewActionSfxOnce(kind: ActionSfxKind): boolean {
       }
       return true;
     }
-    // door / thunder / impact
     const dur = kind === "thunder" ? 1.15 : 0.45;
     const src = ctx.createBufferSource();
     src.buffer = makeNoise(ctx, dur, true);
@@ -134,7 +139,7 @@ export function previewActionSfxOnce(kind: ActionSfxKind): boolean {
     lp.frequency.value = kind === "thunder" ? 320 : kind === "door" ? 720 : 1200;
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(0.34, now + 0.012);
+    g.gain.linearRampToValueAtTime(0.34 * scale, now + 0.012);
     g.gain.exponentialRampToValueAtTime(0.001, now + dur);
     src.connect(lp).connect(g).connect(ctx.destination);
     src.start(now);
@@ -146,14 +151,23 @@ export function previewActionSfxOnce(kind: ActionSfxKind): boolean {
 }
 
 /**
- * Triggers Web Audio in-shot action SFX cues in real time as the Editor playhead crosses them.
+ * Triggers Web Audio in-shot action SFX cues at their real `volumeDb` AND plays
+ * the continuous episode `ambiencePreset` bed while `playing === true`.
  */
 export function useSoundscapePreviewAudio(input: {
   segments: TimelineSegment[];
   playheadSec: number;
   playing: boolean;
+  ambiencePreset?: AmbiencePreset;
+  ambienceVolumeDb?: number;
 }): { lastActionSfx: { kind: ActionSfxKind; seq: number } | null } {
-  const { segments, playheadSec, playing } = input;
+  const {
+    segments,
+    playheadSec,
+    playing,
+    ambiencePreset = "none",
+    ambienceVolumeDb = -20,
+  } = input;
   const prevRef = useRef(playheadSec);
   const seqRef = useRef(0);
   const [lastActionSfx, setLastActionSfx] = useState<{ kind: ActionSfxKind; seq: number } | null>(null);
@@ -169,7 +183,7 @@ export function useSoundscapePreviewAudio(input: {
       for (const cue of cues) {
         const at = seg.startSec + Math.max(0, Math.min(seg.durationSec - 0.05, cue.offsetSec));
         if (prev < at && playheadSec >= at) {
-          previewActionSfxOnce(cue.kind);
+          previewActionSfxOnce(cue.kind, cue.volumeDb ?? 0);
           seqRef.current += 1;
           setLastActionSfx({ kind: cue.kind, seq: seqRef.current });
         }
@@ -177,9 +191,77 @@ export function useSoundscapePreviewAudio(input: {
     }
   }, [segments, playheadSec, playing]);
 
+  // Continuous Web Audio ambience bed during timeline playback
+  useEffect(() => {
+    if (!playing || !ambiencePreset || ambiencePreset === "none") return;
+    let stopBed: (() => void) | null = null;
+    try {
+      const ctx = getCtx();
+      if (!ctx) return;
+      const gain = ctx.createGain();
+      gain.gain.value = Math.min(0.6, 0.25 * dbToLinearGain(ambienceVolumeDb));
+      gain.connect(ctx.destination);
+      if (ambiencePreset === "tension_drone") {
+        const osc1 = ctx.createOscillator();
+        const osc2 = ctx.createOscillator();
+        osc1.type = "sine";
+        osc2.type = "sine";
+        osc1.frequency.value = 55;
+        osc2.frequency.value = 82.4;
+        osc1.connect(gain);
+        osc2.connect(gain);
+        osc1.start();
+        osc2.start();
+        stopBed = () => {
+          try {
+            osc1.stop();
+            osc2.stop();
+            gain.disconnect();
+          } catch {
+            // ignore
+          }
+        };
+      } else {
+        const src = ctx.createBufferSource();
+        src.buffer = makeNoise(
+          ctx,
+          2.5,
+          ambiencePreset === "night_wind" || ambiencePreset === "indoor_room",
+        );
+        src.loop = true;
+        const filt = ctx.createBiquadFilter();
+        filt.type = "bandpass";
+        filt.frequency.value =
+          ambiencePreset === "rain_night"
+            ? 2200
+            : ambiencePreset === "ancient_street"
+              ? 1100
+              : ambiencePreset === "night_wind"
+                ? 420
+                : 280;
+        filt.Q.value = ambiencePreset === "rain_night" ? 0.5 : 1.1;
+        src.connect(filt).connect(gain);
+        src.start();
+        stopBed = () => {
+          try {
+            src.stop();
+            gain.disconnect();
+          } catch {
+            // ignore
+          }
+        };
+      }
+    } catch {
+      // Headless DOM without Web Audio
+    }
+    return () => {
+      stopBed?.();
+    };
+  }, [playing, ambiencePreset, ambienceVolumeDb]);
+
   useEffect(() => {
     if (!lastActionSfx) return;
-    const timer = window.setTimeout(() => setLastActionSfx(null), 1100);
+    const timer = window.setTimeout(() => setLastActionSfx(null), 650);
     return () => window.clearTimeout(timer);
   }, [lastActionSfx]);
 

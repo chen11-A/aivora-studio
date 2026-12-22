@@ -227,6 +227,46 @@ function inspectRequiredReferences(
   return missing;
 }
 
+export function buildMultiRefSlotBindingHeader(
+  items: ReadonlyArray<LockedReferenceMediaItem>,
+): string {
+  if (items.length < 2) return "";
+  const roleLabel = (role: LockedReferenceMediaItem["role"]): string =>
+    role === "character"
+      ? "角色"
+      : role === "scene"
+        ? "场景"
+        : role === "prop"
+          ? "道具"
+          : role === "last_frame"
+            ? "目标尾帧"
+            : "构图/首帧";
+  const bindings = items
+    .map((it, idx) => `参考图${it.slotIndex ?? idx + 1}=${roleLabel(it.role)}「${it.label}」`)
+    .join("；");
+  return `【多图参考绑定】${bindings}。严禁将不同参考图的人物面部、服饰造型或道具交叉混穿。`;
+}
+
+function resolveActiveAssetVariant(shot: Shot, asset: Asset) {
+  const variants = asset.variants ?? [];
+  if (variants.length === 0) return null;
+  const explicitId = shot.assetVariantMap?.[asset.id];
+  if (explicitId) {
+    return variants.find((v) => v.id === explicitId) ?? null;
+  }
+  const forwardFill = variants
+    .filter(
+      (v) =>
+        (v.startSceneId && v.startSceneId === shot.sceneId && (v.startShotOrderIndex ?? 0) <= shot.orderIndex) ||
+        (!v.startSceneId &&
+          v.startShotOrderIndex !== null &&
+          v.startShotOrderIndex !== undefined &&
+          v.startShotOrderIndex <= shot.orderIndex),
+    )
+    .sort((a, b) => (b.startShotOrderIndex ?? 0) - (a.startShotOrderIndex ?? 0))[0];
+  return forwardFill ?? null;
+}
+
 /**
  * F03: Collects ONLY grounded, locked character/scene/prop assets for a shot,
  * injects their identity descriptions into the prompt, verifies magic-byte MIME on every
@@ -243,13 +283,19 @@ export function injectLockedReferences(
 ): PreparedPromptWithRefs {
   const lockedAssets = selectGroundedLockedAssets(workspace, shot, edge);
   const missingRequiredRefs = inspectRequiredReferences(workspace, projectDir, shot, lockedAssets);
-  const injectedRefs: InjectedRefSummary[] = lockedAssets.map((a) => ({
-    assetId: a.id,
-    name: a.name,
-    kind: a.kind as "character" | "scene" | "prop",
-    mediaPath: a.mediaPath,
-    description: a.description,
-  }));
+  const injectedRefs: InjectedRefSummary[] = lockedAssets.map((a) => {
+    const v = resolveActiveAssetVariant(shot, a);
+    const vHasLockedMedia = Boolean(v?.mediaPath && v.locked !== false);
+    return {
+      assetId: a.id,
+      name: v ? `${a.name}（${v.label}）` : a.name,
+      kind: a.kind as "character" | "scene" | "prop",
+      mediaPath: vHasLockedMedia ? v!.mediaPath : a.mediaPath,
+      description: v?.description
+        ? `${a.description || "保持基准五官一致"}（当前造型「${v.label}」：${v.description}）`
+        : a.description,
+    };
+  });
 
   const orientationPrefix = workspace.project.aspectRatio === "9:16" ? "竖屏 9:16 构图。" : "横屏 16:9 构图。";
   const styleLine = workspace.project.stylePreset ? `统一画风：${workspace.project.stylePreset}。` : "";
@@ -257,7 +303,13 @@ export function injectLockedReferences(
   const refLines = lockedAssets
     .map((a) => {
       const kindLabel = a.kind === "character" ? "角色" : a.kind === "scene" ? "场景" : "道具";
-      return `${kindLabel}「${a.name}」：${a.description || "保持设定一致"}`;
+      const v = resolveActiveAssetVariant(shot, a);
+      const baseDesc = a.description || "保持设定一致";
+      if (v) {
+        const varDesc = v.description ? `，当前服饰/状态为「${v.label}」（${v.description}），严格保持基准面部五官不变` : `，当前造型「${v.label}」，严格保持基准面部五官不变`;
+        return `${kindLabel}「${a.name}」：${baseDesc}${varDesc}`;
+      }
+      return `${kindLabel}「${a.name}」：${baseDesc}`;
     })
     .join("；");
 
@@ -288,6 +340,7 @@ export function injectLockedReferences(
       mediaPath: relPath,
       mediaSha256: sha,
       mime: detected.mime,
+      slotIndex: orderedReferenceItems.length + 1,
     });
     if (!primaryReferenceImagePath) {
       primaryReferenceMediaPath = relPath;
@@ -300,12 +353,27 @@ export function injectLockedReferences(
 
   tryAppendRef(primaryTakeMediaPath, { assetId: null, role: "first_frame", label: "首帧" });
   tryAppendRef(endFrameMediaPath, { assetId: null, role: "last_frame", label: "尾帧" });
+
   for (const a of lockedAssets) {
-    tryAppendRef(a.mediaPath, {
-      assetId: a.id,
-      role: a.kind as "character" | "scene" | "prop",
-      label: a.name,
-    });
+    const variant = resolveActiveAssetVariant(shot, a);
+    const variantLockedMedia =
+      variant && variant.locked !== false && variant.mediaPath ? variant.mediaPath : null;
+    // Prefer locked wardrobe variant image if valid on disk; seamlessly fall back to locked base look if missing
+    const label = variant ? `${a.name}（${variant.label}）` : a.name;
+    const appendedVariant = variantLockedMedia
+      ? tryAppendRef(variantLockedMedia, {
+          assetId: a.id,
+          role: a.kind as "character" | "scene" | "prop",
+          label,
+        })
+      : false;
+    if (!appendedVariant) {
+      tryAppendRef(a.mediaPath, {
+        assetId: a.id,
+        role: a.kind as "character" | "scene" | "prop",
+        label,
+      });
+    }
   }
   const appendedSpatialGuide = tryAppendRef(spatialGuideImagePath, {
     assetId: null,

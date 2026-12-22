@@ -9,6 +9,16 @@ import {
   ShotPlaybackRateSchema,
   ShotReframeSchema,
 } from "./v24-cinematics";
+import {
+  AssetVariantSchema, AssetVoiceProfileSchema, DialogueTurnSchema, ShotAudioModeSchema,
+  ShotContinuityPlanSchema, ShotModelOverrideSchema, ShotSeamStateSchema,
+} from "./v3-production";
+export {
+  AssetVariantSchema, AssetVoiceProfileSchema, DialogueTurnSchema, ShotAudioModeSchema,
+  ShotContinuityPlanSchema, ShotModelOverrideSchema, ShotSeamStateSchema,
+  type AssetVariant, type AssetVoiceProfile, type DialogueTurn, type ShotAudioMode,
+  type ShotContinuityPlan, type ShotModelOverride, type ShotSeamState,
+} from "./v3-production";
 export {
   ColorGradePresetSchema,
   ShotColorGradeOverrideSchema,
@@ -213,6 +223,8 @@ export const AssetSchema = z.object({
   candidatePaths: z.array(z.string()).default([]),
   lockedRef: z.boolean().default(false),
   voiceId: z.string().nullable().default(null),
+  variants: z.array(AssetVariantSchema).optional(),
+  voiceProfile: AssetVoiceProfileSchema.nullable().optional(),
   updatedAt: z.string(),
 });
 export type Asset = z.infer<typeof AssetSchema>;
@@ -244,6 +256,13 @@ export const TakeSchema = z.object({
   providerInfo: z.string().default(""),
   isSelected: z.boolean().default(false),
   durationSec: z.number().positive().nullable().default(null),
+  jobId: z.string().nullable().optional(),
+  rating: z.number().int().min(0).max(5).optional(),
+  favorite: z.boolean().optional(),
+  rejected: z.boolean().optional(),
+  hasAudio: z.boolean().nullable().optional(),
+  width: z.number().int().positive().nullable().optional(),
+  height: z.number().int().positive().nullable().optional(),
   createdAt: z.string(),
 });
 export type Take = z.infer<typeof TakeSchema>;
@@ -294,6 +313,9 @@ export const ShotSchema = z.object({
   speakerStatus: SpeakerStatusSchema.default("none"),
   subtitle: z.string().default(""),
   dialogueCues: z.array(ShotTimedCueSchema).max(64).optional(),
+  dialogueTurns: z.array(DialogueTurnSchema).max(16).optional(),
+  assetVariantMap: z.record(z.string(), z.string()).optional(),
+  modelOverride: ShotModelOverrideSchema.nullable().optional(),
   subtitleAlignmentStatus: SubtitleAlignmentStatusSchema.optional(),
   sourceSpan: SourceSpanSchema.nullable().default(null),
   sourceAnchor: z.string().nullable().optional(),
@@ -318,6 +340,9 @@ export const ShotSchema = z.object({
   colorGradePreset: ShotColorGradeOverrideSchema.optional(),
   reframe: ShotReframeSchema.nullable().optional(),
   performanceSheet: ShotPerformanceSheetSchema.nullable().optional(),
+  continuityPlan: ShotContinuityPlanSchema.nullable().optional(),
+  seamState: ShotSeamStateSchema.nullable().optional(),
+  audioMode: ShotAudioModeSchema.optional(),
   spatialBlocking: ShotSpatialBlockingSchema.nullable().optional(),
   characterAssetIds: z.array(z.string()).default([]),
   propAssetIds: z.array(z.string()).optional(),
@@ -330,20 +355,12 @@ export const ShotSchema = z.object({
 export type Shot = z.infer<typeof ShotSchema>;
 
 export const JobSchema = z.object({
-  id: z.string().min(1),
-  projectId: z.string().min(1),
-  shotId: z.string().nullable().default(null),
-  kind: z.enum(["director_split", "image", "video", "speech", "export"]),
-  status: JobStatusSchema,
-  idempotencyKey: z.string().min(1),
-  inputSha256: z.string().min(1),
-  providerSnapshot: z.string().default(""),
-  remoteTaskId: z.string().nullable().default(null),
-  summaryText: z.string().default(""),
-  errorMessage: z.string().nullable().default(null),
-  progress: z.number().min(0).max(100).default(0),
-  createdAt: z.string(),
-  updatedAt: z.string(),
+  id: z.string().min(1), projectId: z.string().min(1), shotId: z.string().nullable().default(null),
+  kind: z.enum(["director_split", "image", "video", "speech", "export", "lipsync", "visual_qc"]),
+  status: JobStatusSchema, idempotencyKey: z.string().min(1), inputSha256: z.string().min(1),
+  providerSnapshot: z.string().default(""), remoteTaskId: z.string().nullable().default(null),
+  summaryText: z.string().default(""), errorMessage: z.string().nullable().default(null),
+  progress: z.number().min(0).max(100).default(0), createdAt: z.string(), updatedAt: z.string(),
 });
 export type Job = z.infer<typeof JobSchema>;
 
@@ -439,25 +456,20 @@ export const UpdateShotInputSchema = z.object({
   colorGradePreset: ShotColorGradeOverrideSchema.optional(),
   reframe: ShotReframeSchema.nullable().optional(),
   performanceSheet: ShotPerformanceSheetSchema.nullable().optional(),
+  continuityPlan: ShotContinuityPlanSchema.nullable().optional(), seamState: ShotSeamStateSchema.nullable().optional(), audioMode: ShotAudioModeSchema.optional(),
   spatialBlocking: ShotSpatialBlockingSchema.nullable().optional(),
   characterAssetIds: z.array(z.string()).optional(),
   propAssetIds: z.array(z.string()).optional(),
   requiredRefAssetIds: z.array(z.string()).optional(),
-  selectedImageTakeId: z.string().nullable().optional(),
-  selectedVideoTakeId: z.string().nullable().optional(),
-  selectedSpeechTakeId: z.string().nullable().optional(),
+  selectedImageTakeId: z.string().nullable().optional(), selectedVideoTakeId: z.string().nullable().optional(), selectedSpeechTakeId: z.string().nullable().optional(),
+  dialogueTurns: z.array(DialogueTurnSchema).max(24).optional(), assetVariantMap: z.record(z.string(), z.string()).optional(), modelOverride: ShotModelOverrideSchema.nullable().optional(),
 });
 export type UpdateShotInput = z.infer<typeof UpdateShotInputSchema>;
-
 export const UpdateAssetInputSchema = z.object({
-  projectId: z.string().min(1),
-  assetId: z.string().min(1),
-  name: z.string().trim().min(1).max(120).optional(),
-  description: z.string().optional(),
-  lightingNotes: z.string().max(400).optional(),
-  spatialWorld: SceneSpatialWorldSchema.nullable().optional(),
-  voiceId: z.string().nullable().optional(),
-  lockedRef: z.boolean().optional(),
+  projectId: z.string().min(1), assetId: z.string().min(1), name: z.string().trim().min(1).max(120).optional(),
+  description: z.string().optional(), lightingNotes: z.string().max(400).optional(),
+  spatialWorld: SceneSpatialWorldSchema.nullable().optional(), voiceId: z.string().nullable().optional(), lockedRef: z.boolean().optional(),
+  variants: z.array(AssetVariantSchema).max(24).optional(), voiceProfile: AssetVoiceProfileSchema.nullable().optional(),
 });
 export type UpdateAssetInput = z.infer<typeof UpdateAssetInputSchema>;
 

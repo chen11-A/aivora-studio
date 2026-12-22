@@ -38,6 +38,7 @@ import { resolveEffectiveAudioDurationSec, resolveEffectiveVideoDurationSec } fr
 import { buildEpisodeOverlayAssEvents } from "./overlay-ass";
 import { generateSubtitles } from "./subtitles";
 import { composeSegmentsWithTransitions, type SeamTransitionSpec } from "./transition-composer";
+import { applyV3ExportPostPass } from "./export-v3-post";
 
 export async function exportEpisodeToMp4(params: {
   workspace: ProjectWorkspace;
@@ -47,6 +48,7 @@ export async function exportEpisodeToMp4(params: {
   runQc?: boolean;
   exportMode?: ExportMode;
   encoderPreference?: HardwareEncoderPreference;
+  aigcLabeling?: boolean; aigcLabelText?: string; autoRoomTone?: boolean;
   humanSignedOff?: boolean;
   requireHumanSignOff?: boolean;
   projects?: ProjectStore;
@@ -341,6 +343,17 @@ export async function exportEpisodeToMp4(params: {
       const repairRes = await measureAndRepairMasterAudio({ masterMp4Path: masterAbs, ffmpegPath, run: runStep, maxAttempts: 3 });
       if (repairRes.status === "failed") throw new Error(repairRes.message);
       if (repairRes.status === "not_applicable") loudnessApplied = false;
+    }
+    const v3Post = await applyV3ExportPostPass({
+      scratchDir, masterFile: "master.mp4", totalDurationSec: cursorSec,
+      sceneText: epShots.map((s) => s.title + s.visualPrompt).join(" "), ffmpegPath,
+      encoderId: resolvedEnc.encoderId, run: runStep, burnAigcWatermark: params.aigcLabeling,
+      aigcLabelText: params.aigcLabelText, embedAigcMetadata: params.aigcLabeling, autoRoomTone: params.autoRoomTone,
+    });
+    if (v3Post.encoderUsed) encoderUsed = v3Post.encoderUsed;
+    if (v3Post.roomTonePreset && loudnessApplied) {
+      const reRepair = await measureAndRepairMasterAudio({ masterMp4Path: masterAbs, ffmpegPath, run: runStep, maxAttempts: 2 });
+      if (reRepair.status === "failed") throw new Error(reRepair.message);
     }
 
     assertNotAborted();

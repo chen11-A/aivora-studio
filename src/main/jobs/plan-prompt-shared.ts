@@ -1,0 +1,54 @@
+import { distillMotionOnlyVideoPrompt } from "../../shared/prompt-distiller";
+import type { Shot } from "../../shared/types/domain";
+import type { LockedReferenceMediaItem } from "../../shared/types/jobs";
+import { buildMultiRefSlotBindingHeader } from "../providers/ref-image-injector";
+
+/**
+ * Shared between plan-builder (confirm time) and plan-drift (dispatch time).
+ * Any prompt transform applied when building a plan MUST be reproduced here,
+ * otherwise drift detection flags a phantom 「提示词」 change and pauses the shot.
+ */
+export function resolveSpatialGuideImagePath(shot: Shot | null | undefined, kind: string, isEndFrameImage: boolean): string | null {
+  if (!shot || kind !== "image" || isEndFrameImage) return null;
+  if (shot.spatialBlocking?.renderPass !== "backdrop_composite") return null;
+  return shot.spatialBlocking?.bakedFirstFramePath ?? null;
+}
+
+/** With a confirmed first frame, video prompts keep only motion/camera intent (appearance is already in the image). */
+export function applyMotionOnlyDistillation(finalPrompt: string, shot: Shot | null | undefined, kind: string, hasConfirmedFirstFrame: boolean): string {
+  if (!shot || kind !== "video" || !hasConfirmedFirstFrame) return finalPrompt;
+  const source = shot.visualPrompt.trim() || shot.title;
+  if (!source || !finalPrompt.includes(source)) return finalPrompt;
+  const distilled = distillMotionOnlyVideoPrompt({
+    visualPrompt: shot.visualPrompt,
+    cameraMove: shot.cameraMove,
+    durationSec: shot.durationSec,
+    hasLockedFirstFrame: true,
+  });
+  return distilled ? finalPrompt.replace(source, distilled) : finalPrompt;
+}
+
+/**
+ * Prepends an explicit `[参考图1..N]` slot-to-entity header whenever 2+ reference images
+ * are actually uploaded together (multi-ref image generation or `multimodal_ref` video).
+ */
+export function applyMultiRefSlotHeader(params: {
+  prompt: string;
+  kind: string;
+  protocol: string;
+  videoGenMode?: string;
+  orderedReferenceItems: ReadonlyArray<LockedReferenceMediaItem>;
+}): string {
+  const { prompt, kind, protocol, videoGenMode, orderedReferenceItems } = params;
+  let uploadedSlice: ReadonlyArray<LockedReferenceMediaItem> = [];
+  if (kind === "image" && protocol !== "comfy-worker") {
+    uploadedSlice = orderedReferenceItems;
+  } else if (kind === "video" && videoGenMode === "multimodal_ref") {
+    const cap = protocol === "seedance-video" ? 9 : protocol === "gemini-official" || protocol === "comfy-worker" ? 6 : 0;
+    uploadedSlice = cap > 0 ? orderedReferenceItems.slice(0, cap) : [];
+  }
+  if (uploadedSlice.length < 2) return prompt;
+  const reindexed = uploadedSlice.map((it, idx) => ({ ...it, slotIndex: idx + 1 }));
+  const header = buildMultiRefSlotBindingHeader(reindexed);
+  return header ? `${header}\n${prompt}` : prompt;
+}

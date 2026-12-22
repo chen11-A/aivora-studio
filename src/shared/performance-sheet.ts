@@ -10,6 +10,10 @@ import {
   resolveShotSceneAsset,
 } from "./prompt-compiler";
 import {
+  isSyntheticMetadataOnlyPerformanceSheet,
+  resolveShotSeamState,
+} from "./shot-seam-helpers";
+import {
   compileSpatialBlockingPromptLine,
   computeSpatialBlockingDigest,
 } from "./spatial-auto-blocking";
@@ -141,7 +145,7 @@ export function computePerformanceSheetDependencyDigest(
           .map((p) => p.trim())
           .filter(Boolean)[shot.sourceSpan.paragraphStart] ?? "")
       : "";
-  const upstreamSeam = shot.performanceSheet?.upstreamSeam;
+  const upstreamSeam = resolveShotSeamState(shot)?.upstreamSeam;
   const upstreamAdopted = upstreamSeam
     ? resolveUpstreamAdoptedTakeForShot(workspace, shot, false)
     : null;
@@ -196,18 +200,13 @@ export type PerformanceSheetReviewState = {
   currentDigest: string;
 };
 
-/**
- * Truthfully derives whether a shot's saved performance sheet is up-to-date (`ready`)
- * or stale (`needs_review`) after duration, script, cast, lighting, reference media,
- * or upstream adopted take changed.
- */
 export function evaluatePerformanceSheetState(
   workspace: ProjectWorkspace,
   shot: Shot,
 ): PerformanceSheetReviewState {
   const currentDigest = computePerformanceSheetDependencyDigest(workspace, shot);
   const sheet = shot.performanceSheet ?? null;
-  if (!sheet) {
+  if (!sheet || isSyntheticMetadataOnlyPerformanceSheet(sheet)) {
     return { status: "none", currentDigest };
   }
   const isFresh = Boolean(sheet.dependencyDigest) && sheet.dependencyDigest === currentDigest;

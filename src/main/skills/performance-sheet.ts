@@ -14,6 +14,7 @@ import {
   type ShotPerformanceBeat,
   type ShotPerformanceSheet,
 } from "../../shared/types/performance-sheet";
+import { resolveActiveSkillPromptBlock } from "./active-skills";
 import { isSpeakerOffscreen } from "./onscreen-characters";
 import {
   buildMicroCloseupOfflineDraft,
@@ -360,11 +361,15 @@ export async function runPerformanceSheetProposal(opts: {
     };
   }
   try {
+    const activeSkill = resolveActiveSkillPromptBlock(opts.workspace.dirPath, "storyboard");
+    const systemPrompt = activeSkill
+      ? `${PERFORMANCE_SHEET_SYSTEM_PROMPT}\n\n${activeSkill.block}`
+      : PERFORMANCE_SHEET_SYSTEM_PROMPT;
     const aiRes = await opts.runTextModel({
       projectId: opts.workspace.project.id,
       shotId: shot.id,
       purpose: `单镜表演单：${shot.title}`,
-      systemPrompt: PERFORMANCE_SHEET_SYSTEM_PROMPT,
+      systemPrompt,
       userPrompt: buildPerformanceSheetUserPrompt(opts.workspace, shot, resolvedProfile),
       maxOutputTokens: 2048,
     });

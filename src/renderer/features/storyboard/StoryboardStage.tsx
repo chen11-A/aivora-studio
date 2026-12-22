@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, BookOpen, ChevronLeft, Film, Grid2x2, Image as ImageIcon, Layers, LayoutGrid, Plus, Square } from "lucide-react";
-import { evaluateShotVisualStatus, isAudioMediaPath, isImageMediaPath, isVideoMediaPath, resolveActivePreservedNativeAudio, resolveEffectiveSpeechTake, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
+import { AlertTriangle, BookOpen, Grid2x2, Image as ImageIcon, LayoutGrid, Network, Square } from "lucide-react";
+import { isAudioMediaPath, isImageMediaPath, isVideoMediaPath, resolveActivePreservedNativeAudio, resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "@shared/media-selection";
 import { formatFlowPromptForShot } from "@shared/performance-sheet";
 import { evaluateEpisodePreGenQc } from "@shared/pregen-qc";
 import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "@shared/script-sync";
+import type { Take } from "@shared/types/domain";
 import type { ExternalDownloadEvent } from "@shared/types/external-pack";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
@@ -16,8 +17,11 @@ import { PreGenQcBar } from "./PreGenQcBar";
 import { ScenePreviewButton } from "./ScenePreviewButton";
 import { ShotInspector } from "./ShotInspector";
 import { SkillTemplateModal } from "./SkillTemplateModal";
+import { StoryboardCanvasView } from "./StoryboardCanvasView";
 import { StoryboardGridView } from "./StoryboardGridView";
+import { StoryboardShotRail } from "./StoryboardShotRail";
 import { StoryboardTakeFilmstrip } from "./StoryboardTakeFilmstrip";
+import { TakeCompareModal } from "./TakeCompareModal";
 import { TrimmedShotVideo } from "./TrimmedShotVideo";
 import { useStoryboardHotkeys } from "./useStoryboardHotkeys";
 
@@ -27,7 +31,9 @@ export function StoryboardStage() {
   const [externalModalOpen, setExternalModalOpen] = useState(false);
   const [gridModalOpen, setGridModalOpen] = useState(false);
   const [skillModalOpen, setSkillModalOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<"detail" | "grid">("detail");
+  const [compareModalOpen, setCompareModalOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<"detail" | "grid" | "canvas">("detail");
+  const [inspectorWidthPx, setInspectorWidthPx] = useState(296);
   const [detectedDownload, setDetectedDownload] = useState<ExternalDownloadEvent | null>(null);
   const [canvasDragOver, setCanvasDragOver] = useState(false);
   const [copiedFlow, setCopiedFlow] = useState(false);
@@ -43,6 +49,7 @@ export function StoryboardStage() {
   const selectTake = useStudioStore((s) => s.selectTake);
   const addSyntheticTake = useStudioStore((s) => s.addSyntheticTake);
   const importShotTake = useStudioStore((s) => s.importShotTake);
+  const applyIncomingWorkspace = useStudioStore((s) => s.applyIncomingWorkspace);
   const openBatchModal = useAiGenerationStore((s) => s.openBatchModal);
 
   const speechPreviewRef = useRef<HTMLAudioElement | null>(null);
@@ -59,9 +66,10 @@ export function StoryboardStage() {
         .filter((s) => s.episodeId === activeEpisodeId)
         .sort((a, b) => a.orderIndex - b.orderIndex)
     : [];
-  const epScene = workspace
-    ? (workspace.scenes.find((s) => s.episodeId === activeEpisodeId) ?? workspace.scenes[0])
-    : undefined;
+  const epScenes = workspace
+    ? workspace.scenes.filter((s) => s.episodeId === activeEpisodeId)
+    : [];
+  const epScene = epScenes[0] ?? workspace?.scenes[0];
   const currentShotIndex = Math.max(
     0,
     epShots.findIndex((s) => s.id === activeShotId),
@@ -72,6 +80,10 @@ export function StoryboardStage() {
       ? workspace.takes
           .filter((t) => t.shotId === currentShot.id && (t.kind === "image" || t.kind === "video"))
           .sort((a, b) => a.versionNumber - b.versionNumber)
+      : [];
+  const allCurrentShotTakes =
+    workspace && currentShot
+      ? workspace.takes.filter((t) => t.shotId === currentShot.id)
       : [];
 
   useStoryboardHotkeys({
@@ -135,6 +147,16 @@ export function StoryboardStage() {
     useStudioStore.getState().showToast(toastMsg, 4400);
   }
 
+  async function handleToggleStarTake(take: Take) {
+    if (!workspace) return;
+    const res = await client.updateTakeMeta({
+      projectId: workspace.project.id,
+      takeId: take.id,
+      favorite: !take.favorite,
+    });
+    if (res.ok && res.workspace) applyIncomingWorkspace(res.workspace);
+  }
+
   const resolveSrc = (mediaPath: string | null | undefined) => {
     if (!mediaPath) return null;
     return mediaPath.startsWith("data:") ? mediaPath : client.mediaUrl(workspace.project.id, mediaPath);
@@ -168,134 +190,22 @@ export function StoryboardStage() {
     <div
       className="h-full min-h-0 overflow-hidden aivora-stage-grid aivora-storyboard-layout"
       data-collapsed={sidebarCollapsed ? "true" : "false"}
+      style={{ ["--storyboard-inspector-w" as string]: `${inspectorWidthPx}px` }}
     >
-      {/* Left Shot List */}
-      <aside className="bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] flex flex-col min-h-0 overflow-hidden">
-        <div className="h-10 px-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-1 shrink-0">
-          {!sidebarCollapsed && (
-            <span className="text-[12px] font-semibold text-[var(--text-secondary)] truncate tabular-nums">
-              镜头 ({epShots.length})
-            </span>
-          )}
-          <div className="flex items-center gap-1 shrink-0">
-            {!sidebarCollapsed && epScene && (
-              <button
-                type="button"
-                data-testid="add-shot-btn"
-                onClick={() => void createShot(epScene.id)}
-                className="aivora-pressable p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                title="新增镜头"
-                aria-label="新增镜头"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            )}
-            {!sidebarCollapsed && (
-              <button
-                type="button"
-                data-testid="open-batch-modal-btn"
-                onClick={() => void openBatchModal("image")}
-                className="aivora-pressable h-6 px-2 rounded-md bg-[var(--accent-primary-soft)] hover:brightness-110 border border-[var(--accent-primary-border)] text-[10px] text-[var(--accent-primary-text)] font-medium flex items-center gap-1 cursor-pointer"
-                title="一键为整集补齐缺失的配音、首帧或视频"
-              >
-                <Layers className="w-3 h-3" />
-                <span>批量补齐</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={toggleSidebar}
-              className="aivora-pressable p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
-              title={sidebarCollapsed ? "展开镜头列表" : "收起镜头列表"}
-            >
-              <ChevronLeft
-                className="w-3.5 h-3.5 transition-transform duration-[var(--dur-fast)] ease-[var(--ease-standard)]"
-                style={{ transform: sidebarCollapsed ? "rotate(180deg)" : "rotate(0deg)" }}
-              />
-            </button>
-          </div>
-        </div>
+      <StoryboardShotRail
+        epShots={epShots}
+        epScene={epScene}
+        takes={workspace.takes}
+        assets={workspace.assets}
+        currentShotId={currentShot?.id ?? null}
+        sidebarCollapsed={sidebarCollapsed}
+        resolveSrc={resolveSrc}
+        onSelectShot={selectShot}
+        onCreateShot={(sceneId) => void createShot(sceneId)}
+        onOpenBatchModal={() => void openBatchModal("image")}
+        onToggleSidebar={toggleSidebar}
+      />
 
-        <div className="panel-scroll aivora-shot-rail-list flex-1 p-2 flex flex-col gap-1.5">
-          {epShots.map((shot, idx) => {
-            const take = resolvePreviewVisualTake(shot, workspace.takes);
-            const thumbSrc = resolveSrc(take?.mediaPath);
-            const active = shot.id === currentShot?.id;
-            const freshness = evaluateShotVisualStatus(shot, workspace.takes, workspace.assets);
-            const win = resolveShotTrimWindow(shot);
-            return (
-              <button
-                key={shot.id}
-                type="button"
-                data-testid={`shot-item-${idx}`}
-                onClick={() => selectShot(shot.id)}
-                className={`aivora-pressable aivora-shot-rail-item shrink-0 w-full text-left rounded-lg overflow-hidden border cursor-pointer ${
-                  active
-                    ? "bg-[var(--accent-primary-soft)] border-[var(--accent-primary)] ring-1 ring-[var(--ring-focus)]"
-                    : "bg-[var(--bg-inset)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
-                }`}
-                title={shot.title}
-              >
-                {sidebarCollapsed ? (
-                  <div className="h-9 flex items-center justify-center text-[11px] font-semibold text-[var(--text-primary)] tabular-nums">
-                    {String(idx + 1).padStart(2, "0")}
-                  </div>
-                ) : (
-                  <>
-                    <div className="aspect-video w-full bg-[var(--bg-canvas)] overflow-hidden relative">
-                      {thumbSrc && !isVideoMediaPath(take?.mediaPath) ? (
-                        <img src={thumbSrc} alt={shot.title} className="w-full h-full object-cover" />
-                      ) : thumbSrc ? (
-                        <video src={thumbSrc} muted preload="metadata" className="w-full h-full object-cover" />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-[var(--text-muted)]">
-                          <Film className="w-4 h-4" />
-                        </div>
-                      )}
-                      <div className="absolute top-1 left-1 flex items-center gap-1">
-                        {take && (
-                          <span className="px-1.5 py-0.5 rounded bg-[var(--bg-overlay-chip)] text-[10px] text-[#34d399] tabular-nums">
-                            版本 {take.versionNumber}
-                          </span>
-                        )}
-                        {freshness.state === "stale" && (
-                          <span className="px-1.5 py-0.5 rounded bg-[var(--accent-amber)] text-[10px] text-black font-semibold">
-                            待更新
-                          </span>
-                        )}
-                      </div>
-                      <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-[var(--bg-overlay-chip)] text-[10px] text-white tabular-nums">
-                        {win.effectiveDurationSec}s
-                      </span>
-                    </div>
-                    <div className="px-2 py-1.5">
-                      <div className="text-[11px] font-medium text-[var(--text-primary)] truncate">
-                        {shot.title}
-                      </div>
-                      <div className="text-[10px] text-[var(--text-muted)] truncate flex items-center gap-1">
-                        <span>
-                          {shot.scale} · {shot.cameraMove}
-                        </span>
-                        {shot.keyBeat && (
-                          <span className="text-[var(--accent-success-text)] font-medium">· 关键</span>
-                        )}
-                        {shot.videoPlanMode === "still_motion" && (
-                          <span className="opacity-80">· 静帧</span>
-                        )}
-                        {shot.speakerStatus === "unconfirmed" && (
-                          <span className="text-[var(--accent-amber-text)] font-medium">· 待定说话人</span>
-                        )}
-                      </div>
-                    </div>
-                  </>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </aside>
-
-      {/* Center Visual Preview / Grid Overview + Horizontal Take Filmstrip */}
       <section
         className="bg-[var(--bg-canvas)] flex flex-col min-h-0 min-w-0 overflow-hidden"
         onDragOver={(e) => {
@@ -308,7 +218,7 @@ export function StoryboardStage() {
         onDrop={handleCanvasDrop}
       >
         <div className="h-10 px-2 sm:px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-1 sm:gap-2 shrink-0">
-          <SlidingSegmentedControl<"detail" | "grid">
+          <SlidingSegmentedControl<"detail" | "grid" | "canvas">
             ariaLabel="分镜视图模式"
             size="sm"
             tone="surface"
@@ -332,6 +242,16 @@ export function StoryboardStage() {
                   <>
                     <LayoutGrid className="w-3 h-3 hidden sm:block" />
                     <span>全集总览</span>
+                  </>
+                ),
+              },
+              {
+                id: "canvas",
+                testId: "btn-storyboard-view-canvas",
+                content: () => (
+                  <>
+                    <Network className="w-3 h-3 hidden sm:block" />
+                    <span>节点画布</span>
                   </>
                 ),
               },
@@ -383,7 +303,23 @@ export function StoryboardStage() {
           }}
         />
 
-        {viewMode === "grid" ? (
+        {viewMode === "canvas" ? (
+          <div key="storyboard-canvas" className="aivora-panel-swap flex-1 min-h-0 flex flex-col">
+            <StoryboardCanvasView
+              scenes={epScenes.length > 0 ? epScenes : workspace.scenes}
+              shots={epShots}
+              takes={workspace.takes}
+              assets={workspace.assets}
+              activeShotId={currentShot?.id ?? null}
+              resolveSrc={resolveSrc}
+              onSelectShot={selectShot}
+              onOpenDetailShot={(shotId) => {
+                selectShot(shotId);
+                setViewMode("detail");
+              }}
+            />
+          </div>
+        ) : viewMode === "grid" ? (
           <div key="storyboard-grid" className="aivora-panel-swap flex-1 min-h-0 flex flex-col">
             <StoryboardGridView
               shots={epShots}
@@ -463,6 +399,8 @@ export function StoryboardStage() {
               }}
               onCopyOpenFlow={() => void handleCopyPromptAndOpenFlow()}
               onOpenExternalPack={() => setExternalModalOpen(true)}
+              onOpenCompare={() => setCompareModalOpen(true)}
+              onToggleStarTake={(take) => void handleToggleStarTake(take)}
               onImportTake={(shotId, kind) => void importShotTake(shotId, kind)}
               onAddSyntheticTake={(shotId) => void addSyntheticTake(shotId, "image")}
               onSelectTake={(shotId, takeId, kind, options) => void selectTake(shotId, takeId, kind, options)}
@@ -483,6 +421,7 @@ export function StoryboardStage() {
         speechTakes={currentShot ? workspace.takes.filter((t) => t.shotId === currentShot.id && t.kind === "speech") : []}
         speechSrc={speechSrc}
         speechPreviewRef={speechPreviewRef}
+        onResizeWidthDelta={(dx) => setInspectorWidthPx((w) => Math.max(280, Math.min(460, w + dx)))}
       />
 
       {activeEpisodeId && (
@@ -490,6 +429,17 @@ export function StoryboardStage() {
       )}
       {activeEpisodeId && currentShot && (
         <GridKeyframeModal open={gridModalOpen} onClose={() => setGridModalOpen(false)} projectId={workspace.project.id} episodeId={activeEpisodeId} startShotId={currentShot.id} startShotLabel={currentShotLabel} />
+      )}
+      {currentShot && (
+        <TakeCompareModal
+          open={compareModalOpen}
+          onClose={() => setCompareModalOpen(false)}
+          projectId={workspace.project.id}
+          shot={currentShot}
+          allShotTakes={allCurrentShotTakes}
+          resolveSrc={resolveSrc}
+          onSelectTake={(shotId, takeId, kind) => void selectTake(shotId, takeId, kind)}
+        />
       )}
       <SkillTemplateModal open={skillModalOpen} onClose={() => setSkillModalOpen(false)} projectId={workspace.project.id} />
     </div>

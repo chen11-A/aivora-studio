@@ -1,22 +1,36 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { rippleEpisodeSubtitleCues } from "@shared/episode-ripple-sync";
+import { EPISODE_SUBTITLE_CLOCK_FIXED } from "@shared/episode-subtitle-track";
 import type { resolveShotTrimWindow } from "@shared/media-selection";
 import { planShotSplit } from "@shared/shot-split-math";
-import type { Episode, ProjectWorkspace, Shot, ShotTimedCue } from "@shared/types/domain";
+import type {
+  Episode,
+  ProjectWorkspace,
+  Shot,
+  ShotActionSfx,
+  ShotTimedCue,
+} from "@shared/types/domain";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useStudioStore } from "../../store/useStudioStore";
+import type { TimelineSegment } from "./useTimelinePlayback";
 
 export function useEditorActions(params: {
   workspace: ProjectWorkspace | null;
   effectiveEpId: string;
   activeEpisode: Episode | undefined;
   epShots: Shot[];
+  segments: TimelineSegment[];
   currentShot: Shot | null;
   currentTrim: ReturnType<typeof resolveShotTrimWindow> | null;
   sourceVideoTimeSec: number;
   offsetInShotSec: number;
   totalSec: number;
   togglePlay: () => void;
+  shuttleForward?: () => void;
+  shuttleReverse?: () => void;
+  shuttleStop?: () => void;
+  stepFrames?: (frameDelta: number, fps?: number) => void;
   stepBySec: (delta: number) => void;
   seekToTime: (sec: number, motion?: "glide" | "instant") => void;
   seekToShot: (index: number) => void;
@@ -28,12 +42,17 @@ export function useEditorActions(params: {
     effectiveEpId,
     activeEpisode,
     epShots,
+    segments,
     currentShot,
     currentTrim,
     sourceVideoTimeSec,
     offsetInShotSec,
     totalSec,
     togglePlay,
+    shuttleForward,
+    shuttleReverse,
+    shuttleStop,
+    stepFrames,
     stepBySec,
     seekToTime,
     seekToShot,
@@ -44,6 +63,58 @@ export function useEditorActions(params: {
   const editShot = useStudioStore((s) => s.editShot);
   const showToast = useStudioStore((s) => s.showToast);
   const client = getDesktopClient();
+  const [srtRippleEnabled, setSrtRippleEnabled] = useState(false);
+
+  const handleUpdateEpisodeSubtitleCues = async (
+    subtitleCues: NonNullable<Episode["subtitleCues"]>,
+    label?: string,
+    pinClock = false,
+  ) => {
+    if (!workspace || !effectiveEpId) return;
+    const nextCues = subtitleCues ?? [];
+    const prevCues = activeEpisode?.subtitleCues ?? [];
+    const nextDigest = pinClock ? EPISODE_SUBTITLE_CLOCK_FIXED : activeEpisode?.subtitleCutDigest;
+    useEditHistoryStore.getState().recordEpisodeSubtitleCues({
+      projectId: workspace.project.id,
+      episodeId: effectiveEpId,
+      before: prevCues,
+      after: nextCues,
+      beforeCutDigest: activeEpisode?.subtitleCutDigest ?? null,
+      afterCutDigest: nextDigest ?? null,
+      label,
+    });
+    useStudioStore.setState({
+      workspace: {
+        ...workspace,
+        episodes: workspace.episodes.map((e) =>
+          e.id === effectiveEpId
+            ? { ...e, subtitleCues: nextCues, ...(pinClock ? { subtitleCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED } : {}) }
+            : e,
+        ),
+      },
+    });
+    const res = await client.setEpisodeSubtitleCues({
+      projectId: workspace.project.id,
+      episodeId: effectiveEpId,
+      subtitleCues: nextCues,
+      ...(pinClock ? { subtitleCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED } : {}),
+    });
+    if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
+    else if (!res.ok) showToast(res.message);
+  };
+
+  const maybeApplySrtRipple = (shotId: string, nextIn: number, nextOut: number) => {
+    if (!srtRippleEnabled || !activeEpisode?.subtitleCues?.length) return;
+    const seg = segments.find((s) => s.shot.id === shotId);
+    if (!seg) return;
+    const rate = Math.max(0.5, Math.min(2, seg.playbackRate || 1));
+    const oldSpan = (seg.trimOutSec - seg.trimInSec) / rate;
+    const newSpan = (nextOut - nextIn) / rate;
+    const deltaTimelineSec = Number((newSpan - oldSpan).toFixed(3));
+    if (Math.abs(deltaTimelineSec) < 0.02) return;
+    const rippled = rippleEpisodeSubtitleCues(activeEpisode.subtitleCues, seg.startSec, deltaTimelineSec);
+    void handleUpdateEpisodeSubtitleCues(rippled, "涟漪联动顺延整集字幕", true);
+  };
 
   const markTrimIn = () => {
     if (!currentShot || !currentTrim) return;
@@ -53,6 +124,7 @@ export function useEditorActions(params: {
       currentTrim.trimOutSec > t + minSpan
         ? currentTrim.trimOutSec
         : Number((t + Math.max(1, minSpan)).toFixed(1));
+    maybeApplySrtRipple(currentShot.id, t, nextOut);
     editShot({ shotId: currentShot.id, trimInSec: t, trimOutSec: nextOut });
     onBumpTrimPulse();
   };
@@ -61,6 +133,7 @@ export function useEditorActions(params: {
     if (!currentShot || !currentTrim) return;
     const minSpan = Math.max(0.5, Number((0.5 * currentTrim.playbackRate).toFixed(2)));
     const t = Number(Math.max(currentTrim.trimInSec + minSpan, sourceVideoTimeSec).toFixed(1));
+    maybeApplySrtRipple(currentShot.id, currentTrim.trimInSec, t);
     editShot({ shotId: currentShot.id, trimInSec: currentTrim.trimInSec, trimOutSec: t });
     onBumpTrimPulse();
   };
@@ -130,43 +203,19 @@ export function useEditorActions(params: {
     showToast(res.message);
   };
 
-  const handleUpdateEpisodeSubtitleCues = async (
-    subtitleCues: NonNullable<Episode["subtitleCues"]>,
-    label?: string,
-  ) => {
-    if (!workspace || !effectiveEpId) return;
-    const nextCues = subtitleCues ?? [];
-    const prevCues = activeEpisode?.subtitleCues ?? [];
-    useEditHistoryStore.getState().recordEpisodeSubtitleCues({
-      projectId: workspace.project.id,
-      episodeId: effectiveEpId,
-      before: prevCues,
-      after: nextCues,
-      label,
-    });
-    useStudioStore.setState({
-      workspace: {
-        ...workspace,
-        episodes: workspace.episodes.map((e) => (e.id === effectiveEpId ? { ...e, subtitleCues: nextCues } : e)),
-      },
-    });
-    const res = await client.setEpisodeSubtitleCues({
-      projectId: workspace.project.id,
-      episodeId: effectiveEpId,
-      subtitleCues: nextCues,
-    });
-    if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
-    else if (!res.ok) showToast(res.message);
-  };
-
   const ref = useRef({
     togglePlay,
+    shuttleForward,
+    shuttleReverse,
+    shuttleStop,
+    stepFrames,
     markTrimIn,
     markTrimOut,
     handleSplitCurrentShot,
     handleDuplicateCurrentShot,
     handleReorderShots,
     handleUpdateEpisodeSubtitleCues,
+    maybeApplySrtRipple,
     stepBySec,
     seekToTime,
     seekToShot,
@@ -175,12 +224,17 @@ export function useEditorActions(params: {
   });
   ref.current = {
     togglePlay,
+    shuttleForward,
+    shuttleReverse,
+    shuttleStop,
+    stepFrames,
     markTrimIn,
     markTrimOut,
     handleSplitCurrentShot,
     handleDuplicateCurrentShot,
     handleReorderShots,
     handleUpdateEpisodeSubtitleCues,
+    maybeApplySrtRipple,
     stepBySec,
     seekToTime,
     seekToShot,
@@ -212,6 +266,21 @@ export function useEditorActions(params: {
       if (e.key === " ") {
         e.preventDefault();
         ref.current.togglePlay();
+      } else if (e.key === "j" || e.key === "J") {
+        e.preventDefault();
+        ref.current.shuttleReverse?.();
+      } else if (e.key === "k" || e.key === "K") {
+        e.preventDefault();
+        ref.current.shuttleStop?.();
+      } else if (e.key === "l" || e.key === "L") {
+        e.preventDefault();
+        ref.current.shuttleForward?.();
+      } else if (e.key === ",") {
+        e.preventDefault();
+        ref.current.stepFrames?.(-1, 30);
+      } else if (e.key === ".") {
+        e.preventDefault();
+        ref.current.stepFrames?.(1, 30);
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
         ref.current.stepBySec(e.shiftKey ? -1 : -0.1);
@@ -252,10 +321,28 @@ export function useEditorActions(params: {
   );
   const onTrimShot = useCallback(
     (shotId: string, trimInSec: number, trimOutSec: number) => {
+      ref.current.maybeApplySrtRipple(shotId, trimInSec, trimOutSec);
       editShot({ shotId, trimInSec, trimOutSec });
       onBumpTrimPulse();
     },
     [editShot, onBumpTrimPulse],
+  );
+  const onRollTrimShots = useCallback(
+    (
+      left: { shotId: string; trimInSec: number; trimOutSec: number },
+      right: { shotId: string; trimInSec: number; trimOutSec: number },
+    ) => {
+      editShot({ shotId: left.shotId, trimInSec: left.trimInSec, trimOutSec: left.trimOutSec });
+      editShot({ shotId: right.shotId, trimInSec: right.trimInSec, trimOutSec: right.trimOutSec });
+      onBumpTrimPulse();
+    },
+    [editShot, onBumpTrimPulse],
+  );
+  const onUpdateActionSfxCues = useCallback(
+    (shotId: string, actionSfxCues: ShotActionSfx[]) => {
+      editShot({ shotId, actionSfxCues });
+    },
+    [editShot],
   );
   const onUpdateShotSubtitleCues = useCallback(
     (shotId: string, dialogueCues: ShotTimedCue[]) => {
@@ -273,6 +360,8 @@ export function useEditorActions(params: {
 
   return {
     canSplitCurrentShot,
+    srtRippleEnabled,
+    setSrtRippleEnabled,
     getOffsetInShotSec,
     onMarkTrimIn,
     onMarkTrimOut,
@@ -281,6 +370,8 @@ export function useEditorActions(params: {
     onReorderShots,
     onUpdateEpisodeCues,
     onTrimShot,
+    onRollTrimShots,
+    onUpdateActionSfxCues,
     onUpdateShotSubtitleCues,
     onSelectShot,
   };

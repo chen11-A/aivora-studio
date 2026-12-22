@@ -12,6 +12,11 @@ import type {
   BatchProgressSnapshot,
   GenerationPlan,
 } from "../../shared/types/jobs";
+import { isDraftVideoTake } from "./animatic-timing";
+import {
+  buildBatchVideoTopologicalGraph,
+  prepareTailMatchDownstreamPlanJit,
+} from "./batch-dag";
 import type { ProjectStore } from "../storage/project-store";
 import type { GenerationJobQueue } from "./job-queue";
 import { formatPlanDriftPauseMessage, PlanDriftError } from "./plan-drift";
@@ -20,7 +25,7 @@ const BATCH_CONCURRENCY = 2;
 
 /**
  * Incremental episode batch scheduler:
- * - Only queues missing or stale ("待更新") shots, skipping already-ready shots.
+ * - Only queues missing or stale ("待更新") shots, skipping already-ready shots (or when `onlyUpgradeDrafts` is set, only queues adopted draft shots to upgrade to final HD!).
  * - Executes through `GenerationJobQueue.confirmAndRun` with max concurrency = 2 to avoid 429s.
  * - `pause(projectId)` immediately halts dispatching queued shots while allowing already-sent
  *   in-flight requests to finish safely without risking duplicate charges.
@@ -64,16 +69,22 @@ export class BatchJobScheduler {
     projectId: string;
     episodeId: string;
     mode: BatchGenerationMode;
+    qualityTier?: "draft" | "final";
+    onlyUpgradeDrafts?: boolean;
   }): BatchGenerationPlan {
     const ws = this.projects.openProject(input.projectId);
     const epShots = ws.shots
       .filter((s) => s.episodeId === input.episodeId)
       .sort((a, b) => a.orderIndex - b.orderIndex);
 
+    const effectiveTier: "draft" | "final" | undefined =
+      input.mode === "video" ? (input.onlyUpgradeDrafts ? "final" : (input.qualityTier ?? "final")) : undefined;
+
     const plans: GenerationPlan[] = [];
     const blockedUnconfirmedSpeakerShots: Array<{ shotId: string; shotTitle: string; reason: string }> = [];
     let skippedReadyCount = 0;
     let stillMotionSkippedCount = 0;
+    let draftUpgradeCandidateCount = 0;
     const paidVideoShotsInEpisode = epShots.filter((s) => s.videoPlanMode === "paid_video").length;
 
     for (const shot of epShots) {
@@ -114,7 +125,15 @@ export class BatchJobScheduler {
         const active = resolveActiveVisualTake(shot, ws.takes);
         const freshness = evaluateShotVisualStatus(shot, ws.takes, ws.assets);
         const hasRealVideo = Boolean(active && isVideoMediaPath(active.mediaPath));
-        if (hasRealVideo && freshness.state === "ready") {
+        const activeIsDraft = hasRealVideo && isDraftVideoTake(active);
+        if (activeIsDraft) draftUpgradeCandidateCount += 1;
+
+        if (input.onlyUpgradeDrafts) {
+          if (!activeIsDraft) {
+            skippedReadyCount += 1;
+            continue;
+          }
+        } else if (hasRealVideo && freshness.state === "ready") {
           skippedReadyCount += 1;
           continue;
         }
@@ -124,6 +143,7 @@ export class BatchJobScheduler {
         projectId: input.projectId,
         shotId: shot.id,
         kind: input.mode,
+        qualityTier: effectiveTier,
       });
       plans.push(plan);
     }
@@ -139,6 +159,8 @@ export class BatchJobScheduler {
     if (plans.length === 0) {
       if (input.mode === "speech" && blockedUnconfirmedSpeakerShots.length > 0) {
         blockingReason = `已拦截 ${blockedUnconfirmedSpeakerShots.length} 个「待确认说话人」镜头，严禁拿错声线扣费；请先在分镜右侧确认说话人后再批量配音。`;
+      } else if (input.mode === "video" && input.onlyUpgradeDrafts) {
+        blockingReason = "当前分集时间轴上没有已采用的低清样片（draft）镜头，无需升档重渲。";
       } else if (input.mode === "video" && stillMotionSkippedCount > 0 && paidVideoShotsInEpisode === 0) {
         blockingReason = `本集 ${epShots.length} 个剪辑镜头均标记为静帧推拉/跳过，无需发起付费视频生成。`;
       } else {
@@ -162,6 +184,9 @@ export class BatchJobScheduler {
       projectId: input.projectId,
       episodeId: input.episodeId,
       mode: input.mode,
+      qualityTier: effectiveTier,
+      onlyUpgradeDrafts: Boolean(input.onlyUpgradeDrafts),
+      draftUpgradeCandidateCount,
       totalShotsInEpisode: epShots.length,
       paidVideoShotsInEpisode,
       stillMotionSkippedCount,
@@ -215,55 +240,155 @@ export class BatchJobScheduler {
     batchPlan: BatchGenerationPlan,
     snapshot: BatchProgressSnapshot,
   ): Promise<void> {
-    let cursor = 0;
+    const planByShotId = new Map(batchPlan.plans.map((p) => [p.shotId, p]));
+    const itemByShotId = new Map(snapshot.items.map((it) => [it.shotId, it]));
+    const ws0 = this.projects.openProject(batchPlan.projectId);
+    const dag =
+      batchPlan.mode === "video"
+        ? buildBatchVideoTopologicalGraph(ws0, batchPlan.plans)
+        : {
+            predecessorByShotId: new Map<string, string>(),
+            dependentsByShotId: new Map<string, string[]>(),
+            rootShotIds: batchPlan.plans.map((p) => p.shotId),
+          };
 
-    const worker = async () => {
-      while (cursor < batchPlan.plans.length) {
-        if (this.pausedProjects.has(batchPlan.projectId)) {
-          return;
-        }
-        const idx = cursor++;
-        const plan = batchPlan.plans[idx]!;
-        const item = snapshot.items[idx]!;
-        const drift = this.jobQueue.detectPlanDrift(plan);
-        if (drift.drifted) {
-          item.status = "paused";
-          item.message = formatPlanDriftPauseMessage(drift.reasons);
+    for (const [depId, predId] of dag.predecessorByShotId.entries()) {
+      const depItem = itemByShotId.get(depId);
+      const predPlan = planByShotId.get(predId);
+      if (depItem && depItem.status === "queued") {
+        depItem.message = `等待上镜「${predPlan?.shotTitle ?? predId}」出片后自动抽尾帧接龙`;
+      }
+    }
+
+    const readyQueue: string[] = [...dag.rootShotIds];
+    let inFlightCount = 0;
+    let settledNodes = 0;
+    const totalNodes = batchPlan.plans.length;
+    const wakeWaiters: Array<() => void> = [];
+    const notifyWake = () => {
+      while (wakeWaiters.length > 0) wakeWaiters.shift()!();
+    };
+
+    const cascadePauseDependents = (failedShotId: string, upstreamTitle: string) => {
+      const stack = [...(dag.dependentsByShotId.get(failedShotId) ?? [])];
+      while (stack.length > 0) {
+        const childId = stack.shift()!;
+        const childItem = itemByShotId.get(childId);
+        if (childItem && childItem.status === "queued") {
+          childItem.status = "paused";
+          childItem.message = `上游尾帧接龙镜头「${upstreamTitle}」未完成出片，已自动暂停本镜以免错帧扣费`;
           snapshot.pausedCount = (snapshot.pausedCount ?? 0) + 1;
-          continue;
+          settledNodes += 1;
         }
-        item.status = "running";
-        item.message = "正在生成…";
-        try {
-          const res = await this.jobQueue.confirmAndRun(plan);
-          if (res.ok) {
-            item.status = "succeeded";
-            item.message = res.message;
-            snapshot.completedCount += 1;
-          } else if (res.job.status === "unknown") {
-            item.status = "unknown";
-            item.message = res.message;
-            snapshot.unknownCount += 1;
-          } else {
-            item.status = "failed";
-            item.message = res.message;
-            snapshot.failedCount += 1;
-          }
-        } catch (err) {
-          if (err instanceof PlanDriftError) {
-            item.status = "paused";
-            item.message = err.message;
-            snapshot.pausedCount = (snapshot.pausedCount ?? 0) + 1;
-          } else {
-            item.status = "failed";
-            item.message = err instanceof Error ? err.message : "任务执行失败";
-            snapshot.failedCount += 1;
-          }
+        for (const grand of dag.dependentsByShotId.get(childId) ?? []) {
+          stack.push(grand);
         }
       }
     };
 
-    const workerCount = Math.min(BATCH_CONCURRENCY, batchPlan.plans.length);
+    const executeShotNode = async (shotId: string) => {
+      let plan = planByShotId.get(shotId)!;
+      const item = itemByShotId.get(shotId)!;
+      const predId = dag.predecessorByShotId.get(shotId);
+
+      if (predId && batchPlan.mode === "video") {
+        try {
+          plan = await prepareTailMatchDownstreamPlanJit({
+            projects: this.projects,
+            jobQueue: this.jobQueue,
+            projectId: batchPlan.projectId,
+            prevShotId: predId,
+            curShotId: shotId,
+            fallbackPlan: plan,
+            qualityTier: batchPlan.qualityTier,
+          });
+          planByShotId.set(shotId, plan);
+        } catch {
+          // Keep original plan if upstream video had no extractable stream (e.g. unit-test synthetic stub)
+        }
+      }
+
+      if (!plan.canRun) {
+        item.status = "paused";
+        item.message = plan.blockingReason || "尾帧接龙准备后不满足派发条件，已安全暂停";
+        snapshot.pausedCount = (snapshot.pausedCount ?? 0) + 1;
+        settledNodes += 1;
+        cascadePauseDependents(shotId, plan.shotTitle);
+        return;
+      }
+
+      const drift = this.jobQueue.detectPlanDrift(plan);
+      if (drift.drifted) {
+        item.status = "paused";
+        item.message = formatPlanDriftPauseMessage(drift.reasons);
+        snapshot.pausedCount = (snapshot.pausedCount ?? 0) + 1;
+        settledNodes += 1;
+        cascadePauseDependents(shotId, plan.shotTitle);
+        return;
+      }
+
+      item.status = "running";
+      item.message = predId ? "已承接上镜尾帧，正在生成…" : "正在生成…";
+      try {
+        const res = await this.jobQueue.confirmAndRun(plan);
+        settledNodes += 1;
+        if (res.ok) {
+          item.status = "succeeded";
+          item.message = res.message;
+          snapshot.completedCount += 1;
+          for (const childId of dag.dependentsByShotId.get(shotId) ?? []) {
+            if (!this.pausedProjects.has(batchPlan.projectId)) {
+              readyQueue.push(childId);
+            }
+          }
+        } else if (res.job.status === "unknown") {
+          item.status = "unknown";
+          item.message = res.message;
+          snapshot.unknownCount += 1;
+          cascadePauseDependents(shotId, plan.shotTitle);
+        } else {
+          item.status = "failed";
+          item.message = res.message;
+          snapshot.failedCount += 1;
+          cascadePauseDependents(shotId, plan.shotTitle);
+        }
+      } catch (err) {
+        settledNodes += 1;
+        if (err instanceof PlanDriftError) {
+          item.status = "paused";
+          item.message = err.message;
+          snapshot.pausedCount = (snapshot.pausedCount ?? 0) + 1;
+        } else {
+          item.status = "failed";
+          item.message = err instanceof Error ? err.message : "任务执行失败";
+          snapshot.failedCount += 1;
+        }
+        cascadePauseDependents(shotId, plan.shotTitle);
+      }
+    };
+
+    const worker = async () => {
+      while (true) {
+        if (this.pausedProjects.has(batchPlan.projectId)) return;
+        const nextShotId = readyQueue.shift();
+        if (nextShotId) {
+          inFlightCount += 1;
+          try {
+            await executeShotNode(nextShotId);
+          } finally {
+            inFlightCount -= 1;
+            notifyWake();
+          }
+          continue;
+        }
+        if (settledNodes >= totalNodes || (inFlightCount === 0 && readyQueue.length === 0)) {
+          return;
+        }
+        await new Promise<void>((resolve) => wakeWaiters.push(resolve));
+      }
+    };
+
+    const workerCount = Math.min(BATCH_CONCURRENCY, Math.max(1, batchPlan.plans.length));
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
     snapshot.running = false;
   }

@@ -47,19 +47,36 @@ export type BoundedLoudnessResult = {
   message: string;
 };
 
+import type { ShotAudioMode } from "../../shared/types/v3-ipc";
+
 /**
- * F12: Resolves the effective audio contract for a shot:
- * - `native_audio`: keep clip's own synced audio
- * - `silent_tts`: mute clip audio, play TTS dialogue cleanly
- * - `env_plus_tts`: duck clip's environmental audio (-10 dB) underneath TTS dialogue
+ * Resolves the effective 3-way audio contract (`native_audio` | `silent_tts` | `env_plus_tts`):
+ * - Eliminates dual-voice bleed: when `hasSpeechTake` is true in `auto` mode, defaults to `silent_tts`
+ *   (mutes raw AI video mouth gibberish completely) UNLESS the shot carries an explicitly preserved
+ *   non-dialogue ambient track (`hasPreservedAmbient === true`) or `audioMode === "ambient_plus_vo"`.
+ * - `native_dialogue`: keeps clip's own synced dialogue audio (`native_audio`).
+ * - `tts_dub`: strictly mutes clip audio and plays clean TTS (`silent_tts`).
+ * - `ambient_plus_vo`: ducks clip's environmental bed (`-10 dB`) underneath TTS (`env_plus_tts`).
  */
 export function resolveShotAudioContract(input: {
   explicitContract?: ShotAudioContract | null;
+  audioMode?: ShotAudioMode | null;
   hasClipAudio: boolean;
   hasSpeechTake: boolean;
+  hasPreservedAmbient?: boolean;
 }): ShotAudioContract {
   if (input.explicitContract) return input.explicitContract;
-  if (input.hasSpeechTake && input.hasClipAudio) return "env_plus_tts";
+  const mode = input.audioMode ?? "auto";
+  if (mode === "ambient_plus_vo") {
+    return input.hasSpeechTake && (input.hasClipAudio || input.hasPreservedAmbient)
+      ? "env_plus_tts"
+      : input.hasSpeechTake
+        ? "silent_tts"
+        : "native_audio";
+  }
+  if (mode === "tts_dub") return "silent_tts";
+  if (mode === "native_dialogue") return "native_audio";
+  if (input.hasSpeechTake && input.hasPreservedAmbient) return "env_plus_tts";
   if (input.hasSpeechTake) return "silent_tts";
   return "native_audio";
 }

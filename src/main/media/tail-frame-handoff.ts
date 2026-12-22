@@ -181,10 +181,12 @@ export async function extractPreviousShotTailFrame(input: {
         ...updatedShot,
         performanceSheet: nextSheet,
       });
+      const nextSeamState = { ...(updatedShot.seamState ?? {}), upstreamSeam };
       input.projects.withProjectDb(input.projectId, (db) => {
         db.run(
-          `UPDATE shots SET performance_sheet_json = ?, updated_at = ? WHERE id = ?`,
+          `UPDATE shots SET performance_sheet_json = ?, seam_state_json = ?, updated_at = ? WHERE id = ?`,
           JSON.stringify(nextSheet),
+          JSON.stringify(nextSeamState),
           now,
           curShot.id,
         );

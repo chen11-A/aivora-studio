@@ -1,0 +1,268 @@
+import { AmbiguousRemoteError } from "./video-task-runtime";
+
+/**
+ * Honest HTTP adapters for emotional/cloning TTS, Lip-Sync, STS voice swapping, and masked Inpaint.
+ * Contract: NEVER auto-retry billed POSTs — HTTP >= 500 or network error throws `AmbiguousRemoteError`.
+ */
+
+async function postPaidJsonOrThrow(
+  url: string,
+  init: RequestInit,
+  label: string,
+  fetcher: typeof fetch,
+): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetcher(url, init);
+  } catch (err) {
+    throw new AmbiguousRemoteError(
+      `${label} 网络异常，远端可能已计费创建任务：${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (res.status >= 500) {
+    throw new AmbiguousRemoteError(`${label} 服务端返回 HTTP ${res.status}，任务状态未知`);
+  }
+  if (!res.ok) {
+    const errText = (await res.text().catch(() => "")).slice(0, 200);
+    throw new Error(`${label} 请求失败（HTTP ${res.status}）：${errText || res.statusText}`);
+  }
+  return res;
+}
+
+export async function synthesizeFishAudioTts(
+  input: { baseUrl: string; apiKey: string; modelId?: string; referenceId?: string | null; text: string; speed?: number },
+  fetcher: typeof fetch = fetch,
+): Promise<{ audioBytes: Buffer; ext: "mp3" | "wav" }> {
+  const url = `${input.baseUrl.replace(/\/+$/, "")}/v1/tts`;
+  const res = await postPaidJsonOrThrow(
+    url,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${input.apiKey}`,
+        "Content-Type": "application/json",
+        ...(input.modelId ? { model: input.modelId } : {}),
+      },
+      body: JSON.stringify({
+        text: input.text,
+        format: "mp3",
+        ...(input.referenceId ? { reference_id: input.referenceId } : {}),
+        ...(input.speed ? { prosody: { speed: input.speed } } : {}),
+      }),
+      signal: AbortSignal.timeout(45_000),
+    },
+    "Fish Audio TTS",
+    fetcher,
+  );
+  return { audioBytes: Buffer.from(await res.arrayBuffer()), ext: "mp3" };
+}
+
+export async function synthesizeElevenLabsTts(
+  input: { baseUrl: string; apiKey: string; voiceId: string; modelId?: string; text: string; stability?: number },
+  fetcher: typeof fetch = fetch,
+): Promise<{ audioBytes: Buffer; ext: "mp3" }> {
+  const base = input.baseUrl.replace(/\/+$/, "");
+  const url = `${base}/v1/text-to-speech/${encodeURIComponent(input.voiceId)}`;
+  const res = await postPaidJsonOrThrow(
+    url,
+    {
+      method: "POST",
+      headers: {
+        "xi-api-key": input.apiKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        text: input.text,
+        model_id: input.modelId || "eleven_v3",
+        // Keep Stability in natural expressive band (0.35-0.45) so inline [sighs]/[whispers] tags trigger!
+        voice_settings: { stability: input.stability ?? 0.38, similarity_boost: 0.72 },
+      }),
+      signal: AbortSignal.timeout(45_000),
+    },
+    "ElevenLabs TTS",
+    fetcher,
+  );
+  return { audioBytes: Buffer.from(await res.arrayBuffer()), ext: "mp3" };
+}
+
+export async function runLipSyncRequest(
+  input: {
+    baseUrl: string;
+    apiKey: string;
+    modelId: string;
+    protocol?: string;
+    videoBase64: string;
+    audioBase64: string;
+    audioMime: string;
+  },
+  fetcher: typeof fetch = fetch,
+): Promise<{ videoBytes: Buffer; remoteTaskId: string }> {
+  const isComfy = input.protocol === "comfy-worker";
+  const cleanBase = input.baseUrl.replace(/\/+$/, "");
+  const url = isComfy ? `${cleanBase}/aivora/lipsync` : `${cleanBase}/v1/lipsync`;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (input.apiKey.trim()) {
+    headers.Authorization = `Bearer ${input.apiKey.trim()}`;
+  }
+  const res = await postPaidJsonOrThrow(
+    url,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(
+        isComfy
+          ? {
+              workflow: input.modelId || "latentsync-1.6",
+              model: input.modelId || "latentsync-1.6",
+              video_base64: input.videoBase64,
+              audio_base64: input.audioBase64,
+              audio_mime: input.audioMime,
+            }
+          : {
+              model: input.modelId,
+              video_base64: input.videoBase64,
+              audio_base64: input.audioBase64,
+              audio_mime: input.audioMime,
+            },
+      ),
+      signal: AbortSignal.timeout(180_000),
+    },
+    isComfy ? "ComfyUI 对口型（LatentSync/MuseTalk）" : "Lip-Sync 对口型",
+    fetcher,
+  );
+  const ct = res.headers.get("content-type") ?? "";
+  if (ct.includes("video/")) {
+    return {
+      videoBytes: Buffer.from(await res.arrayBuffer()),
+      remoteTaskId: res.headers.get("x-task-id") ?? `ls_${Date.now()}`,
+    };
+  }
+  const data = (await res.json()) as {
+    task_id?: string;
+    video_base64?: string;
+    video_url?: string;
+    download_url?: string;
+  };
+  if (data.video_base64) {
+    return {
+      videoBytes: Buffer.from(data.video_base64.replace(/^data:[^,]+,/, ""), "base64"),
+      remoteTaskId: data.task_id ?? `ls_${Date.now()}`,
+    };
+  }
+  const dlTarget = data.video_url ?? data.download_url;
+  if (dlTarget) {
+    const dlUrl = dlTarget.startsWith("http") ? dlTarget : `${cleanBase}/${dlTarget.replace(/^\/+/, "")}`;
+    const dl = await fetcher(dlUrl, {
+      headers: isComfy && input.apiKey.trim() ? { Authorization: `Bearer ${input.apiKey.trim()}` } : undefined,
+      signal: AbortSignal.timeout(90_000),
+    });
+    if (!dl.ok) throw new Error(`下载对口型成片失败（HTTP ${dl.status}）`);
+    return { videoBytes: Buffer.from(await dl.arrayBuffer()), remoteTaskId: data.task_id ?? `ls_${Date.now()}` };
+  }
+  throw new AmbiguousRemoteError(`已提交对口型任务（task_id=${data.task_id ?? "未知"}），请稍后在供应商控制台查单取回`, data.task_id ?? null);
+}
+
+export async function runStsVoiceSwapRequest(
+  input: {
+    protocol: "sts-elevenlabs" | "sts-seedvc-worker";
+    baseUrl: string;
+    apiKey: string;
+    voiceId?: string;
+    sourceWavBytes: Buffer;
+    refVoiceWavBytes?: Buffer;
+    keepBackground?: boolean;
+  },
+  fetcher: typeof fetch = fetch,
+): Promise<{ audioBytes: Buffer; ext: "mp3" | "wav" }> {
+  const base = input.baseUrl.replace(/\/+$/, "");
+  if (input.protocol === "sts-elevenlabs") {
+    const form = new FormData();
+    form.append("audio", new Blob([new Uint8Array(input.sourceWavBytes)], { type: "audio/wav" }), "source.wav");
+    form.append("model_id", "eleven_multilingual_sts_v2");
+    form.append("remove_background_noise", "false"); // 禁开内置降噪，防止切碎呼吸气口
+    const voice = input.voiceId || "default";
+    const res = await postPaidJsonOrThrow(
+      `${base}/v1/speech-to-speech/${encodeURIComponent(voice)}`,
+      {
+        method: "POST",
+        headers: { "xi-api-key": input.apiKey },
+        body: form,
+        signal: AbortSignal.timeout(90_000),
+      },
+      "ElevenLabs STS 换声",
+      fetcher,
+    );
+    return { audioBytes: Buffer.from(await res.arrayBuffer()), ext: "mp3" };
+  }
+
+  // Local / Colab ComfyUI Seed-VC Worker endpoint
+  const res = await postPaidJsonOrThrow(
+    `${base}/v1/voice-swap`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${input.apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        source_wav_base64: input.sourceWavBytes.toString("base64"),
+        ref_wav_base64: input.refVoiceWavBytes?.toString("base64") ?? null,
+        keep_background: input.keepBackground ?? true,
+        diffusion_steps: 25,
+        cfg_rate: 0.5,
+      }),
+      signal: AbortSignal.timeout(120_000),
+    },
+    "Seed-VC 本地换声",
+    fetcher,
+  );
+  const ct = res.headers.get("content-type") ?? "";
+  if (ct.includes("audio/")) {
+    return { audioBytes: Buffer.from(await res.arrayBuffer()), ext: "wav" };
+  }
+  const data = (await res.json()) as { audio_base64?: string };
+  if (!data.audio_base64) throw new Error("Seed-VC Worker 未返回音频数据");
+  return { audioBytes: Buffer.from(data.audio_base64, "base64"), ext: "wav" };
+}
+
+export async function runMaskedImageInpaintRequest(
+  input: {
+    baseUrl: string;
+    apiKey: string;
+    modelId: string;
+    imageBytes: Buffer;
+    maskBytes: Buffer;
+    prompt: string;
+  },
+  fetcher: typeof fetch = fetch,
+): Promise<{ imageBytes: Buffer; ext: "png" }> {
+  const form = new FormData();
+  form.append("model", input.modelId);
+  form.append("prompt", input.prompt);
+  form.append("image", new Blob([new Uint8Array(input.imageBytes)], { type: "image/png" }), "image.png");
+  form.append("mask", new Blob([new Uint8Array(input.maskBytes)], { type: "image/png" }), "mask.png");
+  form.append("response_format", "b64_json");
+
+  const res = await postPaidJsonOrThrow(
+    `${input.baseUrl.replace(/\/+$/, "")}/images/edits`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${input.apiKey}` },
+      body: form,
+      signal: AbortSignal.timeout(90_000),
+    },
+    "蒙版局部重绘 Inpaint",
+    fetcher,
+  );
+  const json = (await res.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
+  const first = json.data?.[0];
+  if (first?.b64_json) {
+    return { imageBytes: Buffer.from(first.b64_json, "base64"), ext: "png" };
+  }
+  if (first?.url) {
+    const dl = await fetcher(first.url, { signal: AbortSignal.timeout(45_000) });
+    if (!dl.ok) throw new Error(`下载重绘图片失败（HTTP ${dl.status}）`);
+    return { imageBytes: Buffer.from(await dl.arrayBuffer()), ext: "png" };
+  }
+  throw new Error("局部重绘接口未返回图片数据");
+}

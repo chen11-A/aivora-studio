@@ -21,7 +21,7 @@ export function normalizeSeedanceBaseUrl(baseUrl: string): string {
 
 export function clampSeedanceDurationSec(modelId: string, durationSec: number): number {
   const maxSec = /seedance-2-5/i.test(modelId) ? 30 : 15;
-  return Math.max(4, Math.min(maxSec, Math.round(durationSec || 5)));
+  return Math.max(4, Math.min(maxSec, Math.ceil(durationSec || 5)));
 }
 
 function diagnoseSeedanceError(status: number, bodyText: string): string {
@@ -127,6 +127,7 @@ export async function submitSeedanceVideoTask(
     referenceVideoBase64?: string | null;
     referenceVideoMime?: string;
     generateAudio?: boolean;
+    resolution?: "480p" | "720p" | "1080p";
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ taskId: string }> {
@@ -183,6 +184,9 @@ export async function submitSeedanceVideoTask(
     duration,
     watermark: false,
   };
+  if (input.resolution) {
+    body.resolution = input.resolution;
+  }
   if (input.generateAudio !== undefined) {
     body.generate_audio = input.generateAudio;
   }

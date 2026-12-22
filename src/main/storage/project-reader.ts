@@ -23,8 +23,10 @@ import {
   listDeliveryRecords,
   listSignedOffEpisodeDigests,
 } from "../media/delivery-journal";
+import { parseTakeMetaFields, reconcileReadShotSeamAndSheet } from "./shot-seam-storage";
 import { computeScriptSha256 } from "../skills/proposal-snapshot";
 import type { SqliteDriver } from "./sqlite-driver";
+import { parseAssetV3Fields, parseShotV3Fields } from "./v3-row-parsers";
 
 export function rowToShot(r: Record<string, unknown>): Shot {
   let sourceSpan: Shot["sourceSpan"] = null;
@@ -198,7 +200,7 @@ export function rowToShot(r: Record<string, unknown>): Shot {
     impactFx,
     colorGradePreset,
     reframe,
-    performanceSheet,
+    ...reconcileReadShotSeamAndSheet(r, performanceSheet),
     spatialBlocking,
     characterAssetIds: JSON.parse(String(r.character_asset_ids_json ?? "[]")),
     propAssetIds: JSON.parse(String(r.prop_asset_ids_json ?? "[]")),
@@ -207,6 +209,7 @@ export function rowToShot(r: Record<string, unknown>): Shot {
     selectedVideoTakeId: r.selected_video_take_id ? String(r.selected_video_take_id) : null,
     selectedSpeechTakeId: r.selected_speech_take_id ? String(r.selected_speech_take_id) : null,
     updatedAt: String(r.updated_at),
+    ...parseShotV3Fields(r),
   };
 }
 
@@ -382,6 +385,7 @@ export function readWorkspaceFromDb(
         lockedRef: Number(r.locked_ref) === 1,
         voiceId: r.voice_id ? String(r.voice_id) : null,
         updatedAt: String(r.updated_at),
+        ...parseAssetV3Fields(r),
       };
     });
 
@@ -432,6 +436,7 @@ export function readWorkspaceFromDb(
       providerInfo: String(r.provider_info ?? ""),
       isSelected: Number(r.is_selected) === 1,
       durationSec: r.duration_sec === null ? null : Number(r.duration_sec),
+      ...parseTakeMetaFields(r),
       createdAt: String(r.created_at),
     }));
 

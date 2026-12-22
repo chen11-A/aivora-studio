@@ -35,12 +35,20 @@ export function TimelinePreviewMedia(props: {
     : <img src={props.src} alt={props.alt ?? ""} style={props.style} className="w-full h-full object-cover" />;
 }
 
-export function TimelinePreviewSpeech(props: { src: string; segment: TimelineSegment; timeSec: number; playing: boolean; volume: number }) {
+export function TimelinePreviewSpeech(props: {
+  src: string;
+  segment: TimelineSegment;
+  timeSec: number;
+  playing: boolean;
+  volume: number;
+  audioStartSec?: number;
+}) {
   const ref = useRef<HTMLAudioElement | null>(null);
   const sync = () => {
     const el = ref.current;
     if (!el) return;
-    const local = Math.max(0, props.timeSec - props.segment.startSec);
+    const baseStart = props.audioStartSec ?? props.segment.startSec;
+    const local = Math.max(0, props.timeSec - baseStart);
     const target = (props.segment.speechOffsetSec ?? 0) + local;
     const ended = props.segment.spokenDurationSec != null && local >= props.segment.spokenDurationSec;
     el.volume = Math.max(0, Math.min(1, props.volume));
@@ -48,7 +56,7 @@ export function TimelinePreviewSpeech(props: { src: string; segment: TimelineSeg
     if (props.playing && !ended) void el.play().catch(() => undefined);
     else el.pause();
   };
-  useEffect(sync, [props.src, props.playing, props.segment, props.timeSec, props.volume]);
+  useEffect(sync, [props.src, props.playing, props.segment, props.timeSec, props.volume, props.audioStartSec]);
   return <audio ref={ref} src={props.src} onLoadedMetadata={sync} />;
 }
 

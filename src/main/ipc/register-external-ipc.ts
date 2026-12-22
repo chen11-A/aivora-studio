@@ -11,6 +11,7 @@ import {
   exportExternalShotPack,
   scanExternalDropFolder,
 } from "../media/external-pack";
+import { globalExternalReturnInbox } from "../media/external-return-inbox";
 import { generateProjectBgmWithBudget } from "../jobs/paid-bgm-service";
 import { fetchRemoteProviderModels } from "../providers/openai-compat-adapter";
 import {
@@ -40,6 +41,15 @@ export type ExternalIpcDeps = {
 
 let activeDownloadWatcher: DownloadFolderWatcher | null = null;
 let watchedProjectId: string | null = null;
+const lastExportedDropDirByEpisode = new Map<string, string>();
+
+export function getActiveDownloadWatchSnapshot(): { enabled: boolean; folderDir: string } {
+  const st = activeDownloadWatcher?.getState();
+  return {
+    enabled: Boolean(st?.enabled),
+    folderDir: st?.folderDir ?? getDefaultDownloadsDir(),
+  };
+}
 
 export function stopDownloadFolderWatcher(): void {
   activeDownloadWatcher?.stop();
@@ -60,6 +70,7 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
   activeDownloadWatcher = new DownloadFolderWatcher(
     defaultDownloads,
     (event) => {
+      globalExternalReturnInbox.enqueueDetectedDownload(event);
       const w = deps.getWindow();
       if (w && !w.isDestroyed()) {
         w.webContents.send(IPC_CHANNELS.EXTERNAL_DOWNLOAD_EVENT, event);
@@ -191,6 +202,10 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
       });
       if (res.ok && res.outputDir) {
         deps.allowedRevealPaths.add(path.resolve(res.outputDir));
+        lastExportedDropDirByEpisode.set(
+          `${input.projectId}:${input.episodeId}`,
+          path.join(res.outputDir, "回流放入这里"),
+        );
       }
       return res;
     },
@@ -213,8 +228,12 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
             message: "窗口不可用",
           };
         }
+        const rememberedDropDir = lastExportedDropDirByEpisode.get(
+          `${input.projectId}:${input.episodeId}`,
+        );
         const chosen = await dialog.showOpenDialog(win, {
           title: "选择网页版下载/回流文件夹",
+          ...(rememberedDropDir ? { defaultPath: rememberedDropDir } : {}),
           properties: ["openDirectory"],
         });
         if (chosen.canceled || !chosen.filePaths[0]) {

@@ -11,14 +11,34 @@ export function computeLiveCinematicPreview(input: {
   impactFx?: ShotImpactFx;
   offsetInShotSec: number;
   inFreezeTail?: boolean;
+  isStillImage?: boolean;
+  cameraMove?: string;
+  shotDurationSec?: number;
 }): {
   mediaStyle: React.CSSProperties;
   flashOpacity: number;
 } {
   const filter = getColorGradePreviewCss(input.colorGrade);
   let zoom = hasActiveReframe(input.reframe) ? Math.max(1, Math.min(2.5, input.reframe!.zoom)) : 1;
-  const txPct = hasActiveReframe(input.reframe) ? -(input.reframe!.panX * ((zoom - 1) / (2 * zoom)) * 100) : 0;
-  const tyPct = hasActiveReframe(input.reframe) ? -(input.reframe!.panY * ((zoom - 1) / (2 * zoom)) * 100) : 0;
+  let txPct = hasActiveReframe(input.reframe) ? -(input.reframe!.panX * ((zoom - 1) / (2 * zoom)) * 100) : 0;
+  let tyPct = hasActiveReframe(input.reframe) ? -(input.reframe!.panY * ((zoom - 1) / (2 * zoom)) * 100) : 0;
+
+  if (input.isStillImage && input.cameraMove && input.cameraMove !== "固定") {
+    const dur = Math.max(0.5, input.shotDurationSec ?? 4);
+    const p = Math.max(0, Math.min(1, input.offsetInShotSec / dur));
+    if (input.cameraMove === "缓推") {
+      zoom *= 1 + 0.12 * p;
+    } else if (input.cameraMove === "缓拉") {
+      zoom *= 1.12 - 0.12 * p;
+    } else if (input.cameraMove === "横摇" || input.cameraMove === "跟拍") {
+      zoom = Math.max(zoom, 1.08);
+      txPct += -3 + 6 * p;
+    } else if (input.cameraMove === "微摇") {
+      zoom = Math.max(zoom, 1.04);
+      txPct += Math.sin(input.offsetInShotSec * 1.8) * 1.1;
+      tyPct += Math.cos(input.offsetInShotSec * 1.4) * 0.7;
+    }
+  }
 
   let shakePxX = 0;
   let shakePxY = 0;

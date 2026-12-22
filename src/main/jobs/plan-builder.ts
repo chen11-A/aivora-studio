@@ -27,6 +27,13 @@ import {
 } from "../providers/cinematic-prompt-builder";
 import { checkModelPolicy } from "../providers/model-registry";
 import { buildAssetPortraitPrompt, injectLockedReferences } from "../providers/ref-image-injector";
+import { resolveShotContinuityPlan } from "../../shared/shot-seam-helpers";
+import { resolveVideoQualityTierSpec, type VideoQualityTier } from "./animatic-timing";
+import {
+  applyMotionOnlyDistillation,
+  applyMultiRefSlotHeader,
+  resolveSpatialGuideImagePath,
+} from "./plan-prompt-shared";
 import { clampSeedanceDurationSec } from "../providers/seedance-adapter";
 import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { GlobalConfigStore } from "../storage/global-store";
@@ -55,6 +62,7 @@ export function buildGenerationPlan(params: {
     assetId?: string;
     kind: "image" | "video" | "speech";
     targetRole?: ImageTargetRole;
+    qualityTier?: VideoQualityTier;
   };
 }): GenerationPlan {
   const { projects, globalConfig, activeInputHashes, input } = params;
@@ -84,10 +92,7 @@ export function buildGenerationPlan(params: {
   const lastFrameSha256 = hashConfinedFile(ws.dirPath, endFramePath);
   const refVideoSha256 = hashConfinedFile(ws.dirPath, refVideoPath);
 
-  const spatialGuideImagePath =
-    shot && input.kind === "image" && !isEndFrameImage
-      ? (shot.spatialBlocking?.bakedFirstFramePath ?? null)
-      : null;
+  const spatialGuideImagePath = resolveSpatialGuideImagePath(shot, input.kind, isEndFrameImage);
 
   const prepared = shot
     ? injectLockedReferences(
@@ -117,7 +122,12 @@ export function buildGenerationPlan(params: {
   const capability: CapabilityKey =
     input.kind === "speech" ? "tts" : input.kind === "video" ? "video" : "image";
   const snapshot = globalConfig.getSnapshot();
-  const binding = snapshot.routing[capability];
+  const shotOverride = shot?.modelOverride?.[capability] ?? null;
+  const binding = shotOverride ?? snapshot.routing[capability];
+  const qualityTier: VideoQualityTier | undefined =
+    input.kind === "video"
+      ? (input.qualityTier ?? (shot?.modelOverride?.draftQuality ? "draft" : "final"))
+      : undefined;
 
   let providerLabel = "未配置模型";
   let protocol = "none";
@@ -234,7 +244,7 @@ export function buildGenerationPlan(params: {
       videoGenMode: input.kind === "video" ? videoGenMode : undefined,
       orderedReferenceItems: prepared.orderedReferenceItems,
       requiredRefAssetIds: shot.requiredRefAssetIds ?? [],
-      explicitZoneSceneAssetId: (isEndFrameImage ? shot.performanceSheet?.continuityOut : shot.performanceSheet?.continuityIn)?.sceneAssetId ?? null,
+      explicitZoneSceneAssetId: (isEndFrameImage ? resolveShotContinuityPlan(shot)?.continuityOut : resolveShotContinuityPlan(shot)?.continuityIn)?.sceneAssetId ?? null,
       hasConfirmedFirstFrame: Boolean(confirmedFirstFrame),
       assetNameById: new Map(ws.assets.map((a) => [a.id, a.name])),
     });
@@ -324,16 +334,24 @@ export function buildGenerationPlan(params: {
     confirmedFirstFrame?.mediaPath && confirmedFirstFrame.mediaPath === prepared.primaryReferenceMediaPath
       ? "\n唯一输入图是本镜起始构图，而不是通用人物参考；首个动作从图中状态自然延续。"
       : "";
+  const baseVisualPrompt = applyMultiRefSlotHeader({
+    prompt: applyMotionOnlyDistillation(prepared.finalPrompt, shot, input.kind, Boolean(confirmedFirstFrame)),
+    kind: input.kind,
+    protocol,
+    videoGenMode,
+    orderedReferenceItems: prepared.orderedReferenceItems,
+  });
   const promptPreview =
     shot && input.kind === "speech"
       ? shot.dialogue.trim()
       : shot && isEndFrameImage
         ? `${buildShotEndFramePrompt(ws, shot)}${compiledContinuity.block}`
-        : `${prepared.finalPrompt}${compiledContinuity.block}${performanceBlock}${preprod.continuityPromptSuffix}${videoDirectionSuffix}${geminiOpeningRole}`;
+        : `${baseVisualPrompt}${compiledContinuity.block}${performanceBlock}${preprod.continuityPromptSuffix}${videoDirectionSuffix}${geminiOpeningRole}`;
   const speechVoice =
     shot && input.kind === "speech" ? resolveShotSpeechVoiceId(shot, ws.assets) : "";
   const requestedStyle = input.kind === "speech" ? shot?.speechStyle?.trim() : "";
   const speechStyle = requestedStyle && lockedSnap && supportsSpeechStyle(lockedSnap) ? requestedStyle : undefined;
+  const tierSpec = qualityTier ? resolveVideoQualityTierSpec({ protocol, modelId, tier: qualityTier }) : null;
   const lockedInput: LockedGenerationInput = {
     finalPrompt: promptPreview,
     negativePrompt: compiledNegativePrompt,
@@ -341,6 +359,7 @@ export function buildGenerationPlan(params: {
     aspectRatio: ws.project.aspectRatio,
     targetRole,
     videoGenMode: input.kind === "video" ? videoGenMode : undefined,
+    qualityTier,
     firstFrameMediaPath: confirmedFirstFrame?.mediaPath ?? null,
     lastFrameMediaPath: endFramePath,
     lastFrameMediaSha256: lastFrameSha256,
@@ -394,7 +413,7 @@ export function buildGenerationPlan(params: {
 
   let upstreamDurationNote: string | null = null;
   if (shot && input.kind === "video" && protocol === "kling-video") {
-    upstreamDurationNote = `可灵接口按 ${shot.durationSec >= 7 ? "10" : "5"}s 档计费生成${endFramePath ? "（含首尾帧闭环）" : ""}，成片将按本镜 ${shot.durationSec}s 区间裁切采用`;
+    upstreamDurationNote = `可灵接口按 ${shot.durationSec > 5.05 ? "10" : "5"}s 档计费生成${endFramePath ? "（含首尾帧闭环）" : ""}，成片将按本镜 ${shot.durationSec}s 区间裁切采用`;
   } else if (shot && input.kind === "video" && protocol === "seedance-video") {
     const sec = clampSeedanceDurationSec(modelId, shot.durationSec);
     const modeLabel =
@@ -405,8 +424,8 @@ export function buildGenerationPlan(params: {
           : "首帧图生";
     upstreamDurationNote = `即梦 Seedance（${modeLabel}）按 ${sec}s 整数档生成${nativeAudioEnabled ? "并请求原生音画同出" : ""}，成片将按本镜 ${shot.durationSec}s 区间裁切采用`;
   } else if (shot && input.kind === "video" && protocol === "gemini-official") {
-    const quote = quotePaidAction({ kind: "video", durationSec: shot.durationSec, modelId });
-    upstreamDurationNote = `Gemini 请求 ${Math.round(shot.durationSec)} 秒 · 剪辑计划 ${shot.durationSec} 秒 · 本地预估 $${(quote.quotedCents / 100).toFixed(2)}；不代表实际扣费或赠金额度资格`;
+    const quote = quotePaidAction({ kind: "video", durationSec: Math.ceil(shot.durationSec), modelId });
+    upstreamDurationNote = `Gemini 请求 ${Math.ceil(shot.durationSec)} 秒 · 剪辑计划 ${shot.durationSec} 秒 · 本地预估 $${(quote.quotedCents / 100).toFixed(2)}；不代表实际扣费或赠金额度资格`;
   } else if (shot && input.kind === "video" && protocol === "comfy-worker") {
     upstreamDurationNote = `将发送至已配置的 ComfyUI 算力 Worker（按 ${shot.durationSec}s 渲染）`;
   } else if (shot && isEndFrameImage) {
@@ -431,12 +450,13 @@ export function buildGenerationPlan(params: {
     providerLabel,
     protocol,
     modelId,
-    estimatedSec: input.kind === "video" ? 60 : 12,
+    qualityTier,
+    estimatedSec: input.kind === "video" ? (qualityTier === "draft" && tierSpec?.nativeDraftSupported ? 35 : 60) : 12,
     promptPreview,
     speechStyleSkipped: requestedStyle && !speechStyle ? true : undefined,
     injectedRefs: input.kind === "speech" ? [] : prepared.injectedRefs,
     missingRequiredRefs,
-    modelPolicyNotice,
+    modelPolicyNotice: [modelPolicyNotice, tierSpec?.notice].filter(Boolean).join(" ") || null,
     videoGenMode: input.kind === "video" ? videoGenMode : undefined,
     firstFramePath: confirmedFirstFrame?.mediaPath ?? null,
     lastFramePath: endFramePath,

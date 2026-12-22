@@ -12,6 +12,7 @@ import {
 import { SceneSpatialWorldSchema } from "../../shared/types/spatial-stage";
 import { sha256FileSyncChunked, stageContentAddressedAsset } from "./cas-file";
 import type { SqliteDriver } from "./sqlite-driver";
+import { parseAssetV3Fields, persistAssetV3FieldsInDb } from "./v3-row-parsers";
 
 const ALLOWED_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const ALLOWED_VIDEO_EXTS = new Set([".mp4", ".webm", ".mov", ".m4v", ".mkv"]);
@@ -66,6 +67,7 @@ function rowToAsset(row: Record<string, unknown>): Asset {
     lockedRef: Number(row.locked_ref) === 1,
     voiceId: row.voice_id ? String(row.voice_id) : null,
     updatedAt: String(row.updated_at),
+    ...parseAssetV3Fields(row),
   };
 }
 
@@ -111,6 +113,10 @@ export function updateAssetInDb(db: SqliteDriver, rawInput: UpdateAssetInput): A
       now,
       input.assetId,
     );
+    persistAssetV3FieldsInDb(db, input.assetId, {
+      variants: input.variants,
+      voiceProfile: input.voiceProfile,
+    });
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 

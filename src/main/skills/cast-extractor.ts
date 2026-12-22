@@ -452,27 +452,31 @@ export function resolveParagraphSpeaker(
     const stripped = stripActionSpeechSuffix(rawSpeaker);
     const matched =
       matchCanonicalInCue(rawSpeaker, canonicalNames) ??
-      (isValidCanonicalCharacterName(stripped) &&
-      (canonicalNames.length === 0 || canonicalNames.includes(stripped))
-        ? stripped
-        : null);
+      (isValidCanonicalCharacterName(stripped) && (canonicalNames.length === 0 || canonicalNames.includes(stripped)) ? stripped : null);
     if (matched) {
-      return {
-        dialogue: speech,
-        speaker: matched,
-        speakerAssetId: assetIdByName?.get(matched) ?? null,
-        speakerStatus: "confirmed",
-        rawSpeakerHint: rawSpeaker,
-      };
+      return { dialogue: speech, speaker: matched, speakerAssetId: assetIdByName?.get(matched) ?? null, speakerStatus: "confirmed", rawSpeakerHint: rawSpeaker };
     }
-    return {
-      dialogue: speech,
-      speaker: "",
-      speakerAssetId: null,
-      speakerStatus: "unconfirmed",
-      rawSpeakerHint: rawSpeaker,
-    };
+    return { dialogue: speech, speaker: "", speakerAssetId: null, speakerStatus: "unconfirmed", rawSpeakerHint: rawSpeaker };
   }
-
   return { dialogue: "", speaker: "", speakerAssetId: null, speakerStatus: "none", rawSpeakerHint: "" };
+}
+
+export function extractDialogueTurnsFromParagraph(
+  paragraph: string, canonicalNames: string[], assetIdByName?: Map<string, string>,
+): Array<{ speaker: string; speakerAssetId: string | null; text: string }> {
+  const line = paragraph.trim();
+  const turns: Array<{ speaker: string; speakerAssetId: string | null; text: string }> = [];
+  const qRe = /[“「]([^”」]{1,200})[”」]/g;
+  let qm: RegExpExecArray | null;
+  let lastSpeaker = "";
+  while ((qm = qRe.exec(line)) !== null) {
+    const text = qm[1]!.trim();
+    if (!text || isLikelyNonDialogueQuote(text, line, qm.index)) continue;
+    const before = extractSpeechCueBeforeQuote(line, qm.index);
+    const after = extractSpeechCueAfterQuote(line, qm.index + qm[0].length);
+    const matched = matchCanonicalInCue(before, canonicalNames) ?? matchCanonicalInCue(after, canonicalNames) ?? lastSpeaker;
+    if (matched) lastSpeaker = matched;
+    turns.push({ speaker: matched || "", speakerAssetId: matched ? (assetIdByName?.get(matched) ?? null) : null, text });
+  }
+  return turns;
 }

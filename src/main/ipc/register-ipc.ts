@@ -37,6 +37,7 @@ import { registerBudgetIpcHandlers } from "./register-budget-ipc";
 import { registerContinuityIpcHandlers } from "./register-continuity-ipc";
 import { registerDeliveryIpcHandlers } from "./register-delivery-ipc";
 import { registerExternalAndModelExtraIpc } from "./register-external-ipc";
+import { registerV3IpcHandlers } from "./register-v3-ipc";
 export function registerIpcHandlers(deps: {
   getWindow: () => BrowserWindow | null;
   projects: ProjectStore;
@@ -250,7 +251,7 @@ export function registerIpcHandlers(deps: {
 
   handle(
     IPC_CHANNELS.EXPORT_EPISODE_VIDEO,
-    async (input: { projectId: string; episodeId: string; runQc?: boolean; exportMode?: ExportMode; encoderPreference?: "auto" | "cpu_only" }) => {
+    async (input: { projectId: string; episodeId: string; runQc?: boolean; exportMode?: ExportMode; encoderPreference?: "auto" | "cpu_only"; aigcLabeling?: boolean; aigcLabelText?: string; autoRoomTone?: boolean }) => {
       const win = deps.getWindow();
       if (!win) return { ok: false, message: "窗口不可用" };
       if (deps.exportGuard.isExporting()) {
@@ -288,6 +289,7 @@ export function registerIpcHandlers(deps: {
           exportEpisodeToMp4({
             workspace, projectDir, episodeId: input.episodeId, outputPath: chosen.filePath!,
             runQc: requestedMode === "formal" ? true : input.runQc, exportMode: requestedMode, encoderPreference: input.encoderPreference,
+            aigcLabeling: input.aigcLabeling, aigcLabelText: input.aigcLabelText, autoRoomTone: input.autoRoomTone,
             requireHumanSignOff: requestedMode === "formal", projects: deps.projects, onProgress: emitProgress, signal,
           }),
         );
@@ -489,4 +491,5 @@ export function registerIpcHandlers(deps: {
   registerDeliveryIpcHandlers({ projects: deps.projects, allowedRevealPaths, assertAuthorized });
   registerBudgetIpcHandlers({ projects: deps.projects, jobs: deps.jobQueue, assertAuthorized });
   registerContinuityIpcHandlers({ projects: deps.projects, globalConfig: deps.globalConfig, jobQueue: deps.jobQueue, fetcher: deps.fetcher, allowedRevealPaths, getWindow: deps.getWindow, assertAuthorized });
+  registerV3IpcHandlers({ projects: deps.projects, globalConfig: deps.globalConfig, jobQueue: deps.jobQueue, getWindow: deps.getWindow, allowedRevealPaths, assertAuthorized, fetcher: deps.fetcher });
 }

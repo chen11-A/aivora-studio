@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { SceneSpatialWorldSchema, type SpatialBackdropMode } from "../../shared/types/spatial-stage";
@@ -6,6 +7,12 @@ import type {
   GenerateSceneSpatialWorldInput,
   GenerateSceneSpatialWorldResult,
 } from "../../shared/types/spatial-stage-ipc";
+import {
+  authorizeAndReserveBudget,
+  markBudgetEntryDispatched,
+  quotePaidAction,
+  settleBudgetEntry,
+} from "../jobs/budget-ledger";
 import {
   isDepthModel,
   isSpatial3dProtocol,
@@ -119,8 +126,38 @@ export async function generateSceneSpatialWorld(deps: {
     return { ok: false, message: "该场景已有一个云端 3D 任务在进行中，请等待完成（不会重复提交计费）" };
   }
   inFlight.add(lockKey);
+  let ledgerId: string | null = null;
   try {
     const imageBytes = readFileSync(absImage);
+    const inputSha256 = createHash("sha256")
+      .update(imageBytes)
+      .update(`|${route.protocol}|${route.modelId}|${input.mode}`)
+      .digest("hex");
+    const quote = quotePaidAction({ kind: "spatial3d", modelId: route.modelId });
+    try {
+      const entry = deps.projects.withProjectDb(input.projectId, (db) =>
+        authorizeAndReserveBudget(db, {
+          projectId: input.projectId,
+          kind: "spatial3d",
+          quotedCents: quote.quotedCents,
+          inputSha256,
+          providerLabel: route.providerLabel,
+          modelId: route.modelId,
+          note: `场景「${asset.name}」云端 3D 生成（${input.mode}）`,
+        }),
+      );
+      ledgerId = entry.id;
+      deps.projects.withProjectDb(input.projectId, (db) => {
+        markBudgetEntryDispatched(db, entry.id);
+      });
+    } catch (budgetErr) {
+      return {
+        ok: false,
+        providerLabel: route.providerLabel,
+        message: budgetErr instanceof Error ? budgetErr.message : String(budgetErr),
+      };
+    }
+
     const result = await runSpatial3dGeneration(
       {
         protocol: route.protocol,
@@ -151,6 +188,14 @@ export async function generateSceneSpatialWorld(deps: {
         updatedAt: new Date().toISOString(),
       },
     });
+    if (ledgerId) {
+      deps.projects.withProjectDb(input.projectId, (db) => {
+        settleBudgetEntry(db, ledgerId!, "succeeded", {
+          remoteTaskId: result.remoteTaskId,
+          note: `已生成 ${backdropMode}`,
+        });
+      });
+    }
     const kindLabel = result.kind === "depth_image" ? "真深度浮雕图" : result.kind === "glb" ? "3D 主体网格 (.glb)" : "3D 点云 (.ply)";
     return {
       ok: true,
@@ -163,12 +208,26 @@ export async function generateSceneSpatialWorld(deps: {
     };
   } catch (err) {
     if (err instanceof AmbiguousRemoteError) {
+      if (ledgerId) {
+        deps.projects.withProjectDb(input.projectId, (db) => {
+          settleBudgetEntry(db, ledgerId!, "unknown", {
+            note: err.message.slice(0, 200),
+          });
+        });
+      }
       return {
         ok: false,
         ambiguous: true,
         providerLabel: route.providerLabel,
         message: `${err.message}。为避免重复计费不会自动重试，请到供应商控制台核对任务状态后再决定是否重新生成。`,
       };
+    }
+    if (ledgerId) {
+      deps.projects.withProjectDb(input.projectId, (db) => {
+        settleBudgetEntry(db, ledgerId!, "failed", {
+          note: (err instanceof Error ? err.message : String(err)).slice(0, 200),
+        });
+      });
     }
     return {
       ok: false,

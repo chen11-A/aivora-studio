@@ -10,6 +10,8 @@ export type BuiltActorRig = {
   root: THREE.Group;
   bodyGroup: THREE.Group;
   baseRing: THREE.Mesh;
+  dirArrow: THREE.ArrowHelper;
+  contactShadow: THREE.Mesh;
   rightArm: THREE.Group;
   spellRing: THREE.Mesh | null;
   standeeMesh: THREE.Mesh | null;
@@ -19,12 +21,43 @@ export type BuiltActorRig = {
 export type BuiltStageRefs = {
   scene: THREE.Scene;
   terrainGroup: THREE.Group;
+  shadowCatcher: THREE.Mesh;
   worldLayerGroup: THREE.Group;
   actorsGroup: THREE.Group;
   gizmoGroup: THREE.Group;
   keyLight: THREE.DirectionalLight;
   actorRigs: Map<string, BuiltActorRig>;
 };
+
+let sharedContactShadowTex: THREE.CanvasTexture | null = null;
+function getContactShadowTexture(): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") return null;
+  if (sharedContactShadowTex) return sharedContactShadowTex;
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const g = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
+  g.addColorStop(0, "rgba(0,0,0,0.58)");
+  g.addColorStop(0.55, "rgba(0,0,0,0.22)");
+  g.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  sharedContactShadowTex = new THREE.CanvasTexture(canvas);
+  return sharedContactShadowTex;
+}
+
+export function computeBlockingStructureKey(
+  blocking: ShotSpatialBlocking,
+  actorImageUrls?: Record<string, string>,
+): string {
+  const actorSig = blocking.actors
+    .map((a) => `${a.assetId}:${a.actionPose}:${a.propKind}:${a.colorHex}:${actorImageUrls?.[a.assetId] ?? ""}`)
+    .join("|");
+  return `${blocking.terrainPreset}#${actorSig}`;
+}
 
 export function buildActorRig(
   track: SpatialActorTrack,
@@ -39,10 +72,11 @@ export function buildActorRig(
   root.add(bodyGroup);
 
   const color = new THREE.Color(track.colorHex);
-  const bodyMat = new THREE.MeshStandardMaterial({ color, roughness: 0.45, metalness: 0.12 });
-  const accentMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
+  // 零塑料高光（roughness=1.0, metalness=0.0），防止 3D 预演高光污染下游视频材质
+  const bodyMat = new THREE.MeshStandardMaterial({ color, roughness: 1.0, metalness: 0.0 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 1.0, metalness: 0.0 });
 
-  // Ground anchor ring (stays pinned at y=0.02 even when actor is airborne)
+  // Ground anchor ring & directional arrow (stays pinned at y=0.02 so true yawDeg is always visible)
   const baseRing = new THREE.Mesh(
     new THREE.RingGeometry(0.34, 0.44, 24),
     new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }),
@@ -50,6 +84,30 @@ export function buildActorRig(
   baseRing.rotation.x = -Math.PI / 2;
   baseRing.position.y = 0.02;
   root.add(baseRing);
+
+  const dirArrow = new THREE.ArrowHelper(
+    new THREE.Vector3(0, 0, 1),
+    new THREE.Vector3(0, 0.04, 0),
+    0.72,
+    color.getHex(),
+    0.22,
+    0.14,
+  );
+  root.add(dirArrow);
+
+  // Soft foot Contact AO shadow disc (keeps actor grounded even in overcast / backdrop_composite)
+  const contactTex = getContactShadowTexture();
+  const contactShadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.15, 1.15),
+    new THREE.MeshBasicMaterial({
+      ...(contactTex ? { map: contactTex } : { color: 0x000000, opacity: 0.28 }),
+      transparent: true,
+      depthWrite: false,
+    }),
+  );
+  contactShadow.rotation.x = -Math.PI / 2;
+  contactShadow.position.y = 0.015;
+  root.add(contactShadow);
 
   // Vertical elevation tether from actor down to ground when y > 0
   const dropGeo = new THREE.BufferGeometry().setFromPoints([
@@ -63,11 +121,13 @@ export function buildActorRig(
   dropLine.visible = false;
   root.add(dropLine);
 
-  // Torso + head + facing nose cone
+  // Torso + head + facing nose cone (matte clay value separation)
   const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.78, 8, 16), bodyMat);
   torso.position.y = 0.88;
+  torso.castShadow = true;
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 16, 16), bodyMat);
   head.position.y = 1.56;
+  head.castShadow = true;
   const visor = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.24, 10), accentMat);
   visor.rotation.x = Math.PI / 2;
   visor.position.set(0, 1.56, 0.24);
@@ -77,8 +137,8 @@ export function buildActorRig(
   if (track.actionPose === "fly") {
     const wingMat = new THREE.MeshStandardMaterial({
       color,
-      roughness: 0.55,
-      metalness: 0.15,
+      roughness: 1.0,
+      metalness: 0.0,
       side: THREE.DoubleSide,
     });
     for (const side of [-1, 1]) {
@@ -101,7 +161,7 @@ export function buildActorRig(
   if (track.propKind === "sword") {
     const blade = new THREE.Mesh(
       new THREE.BoxGeometry(0.04, 0.06, 0.98),
-      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.75, roughness: 0.2 }),
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.25, roughness: 0.8 }),
     );
     blade.position.set(0, -0.26, 0.68);
     rightArm.add(blade);
@@ -134,13 +194,15 @@ export function buildActorRig(
     root,
     bodyGroup,
     baseRing,
+    dirArrow,
+    contactShadow,
     rightArm,
     spellRing,
     standeeMesh: null,
     dropLine,
   };
 
-  // Optional locked character portrait standee billboard (hidden in Z-Depth pass)
+  // Locked character portrait standee billboard — hides capsule body behind it to prevent clipping!
   if (standeeUrl && typeof Image !== "undefined") {
     const img = new Image();
     img.crossOrigin = "anonymous";
@@ -153,7 +215,7 @@ export function buildActorRig(
         img.naturalWidth > 0 && img.naturalHeight > 0
           ? Math.max(0.55, Math.min(1.4, img.naturalWidth / img.naturalHeight))
           : 0.72;
-      const cardH = 1.48;
+      const cardH = 1.62;
       const cardW = cardH * imgAspect;
       const card = new THREE.Mesh(
         new THREE.PlaneGeometry(cardW, cardH),
@@ -161,10 +223,11 @@ export function buildActorRig(
           map: tex,
           side: THREE.DoubleSide,
           transparent: true,
-          opacity: 0.96,
+          opacity: 0.98,
         }),
       );
-      card.position.set(0, 0.96, 0.28);
+      card.position.set(0, 0.85, 0);
+      card.castShadow = true;
       root.add(card);
       rig.standeeMesh = card;
       opts?.onStandeeLoaded?.();
@@ -252,8 +315,12 @@ export function interpolateSpatialStageAt(
     rig.root.position.set(pos[0], worldY, pos[2]);
     rig.root.rotation.y = (actor.yawDeg * Math.PI) / 180;
 
-    // Keep base ring pinned to y=0.02 and show tether when airborne
+    // Keep base ring, dir arrow & soft contact AO shadow pinned to y=0.02
     rig.baseRing.position.y = -worldY + 0.02;
+    rig.dirArrow.position.y = -worldY + 0.04;
+    rig.contactShadow.position.y = -worldY + 0.015;
+    rig.contactShadow.scale.setScalar(Math.max(0.45, 1 - worldY * 0.14));
+    rig.contactShadow.visible = !isDepthPass;
     rig.dropLine.visible = worldY > 0.15;
     rig.dropLine.scale.y = Math.max(0.01, worldY);
 
@@ -286,14 +353,27 @@ export function interpolateSpatialStageAt(
       rig.bodyGroup.rotation.x = Math.PI / 2;
     }
 
+    const showStandee = Boolean(rig.standeeMesh) && !isDepthPass && !isTopDown;
+    // Hide overlapping capsule body when portrait standee is active (zero clipping!)
+    rig.bodyGroup.visible = !showStandee;
     if (rig.standeeMesh) {
-      const showStandee = !isDepthPass && !isTopDown;
       rig.standeeMesh.visible = showStandee;
       if (showStandee) {
-        const standeeY = actor.actionPose === "prone" ? 0.6 : actor.actionPose === "sit" ? 0.72 : 0.96;
-        const localYaw = Math.atan2(camPos[0] - pos[0], camPos[2] - pos[2]) - rig.root.rotation.y;
-        rig.standeeMesh.rotation.set(0, localYaw, 0);
-        rig.standeeMesh.position.set(Math.sin(localYaw) * 0.28, standeeY, Math.cos(localYaw) * 0.28);
+        const standeeY = actor.actionPose === "prone" ? 0.56 : actor.actionPose === "sit" ? 0.68 : 0.85;
+        const dx = camPos[0] - pos[0];
+        const dy = camPos[1] - (worldY + standeeY);
+        const dz = camPos[2] - pos[2];
+        const horiz = Math.max(0.2, Math.hypot(dx, dz));
+        const localYaw = Math.atan2(dx, dz) - rig.root.rotation.y;
+        const clampedPitch = Math.max(-0.38, Math.min(0.38, -Math.atan2(dy, horiz) * 0.45));
+        rig.standeeMesh.rotation.set(clampedPitch, localYaw, 0);
+        rig.standeeMesh.position.set(0, standeeY, 0);
+        // Subtle visual hint when camera looks at the actor's BACK (dim back silhouette vs front face)
+        const actorFwdX = Math.sin(rig.root.rotation.y);
+        const actorFwdZ = Math.cos(rig.root.rotation.y);
+        const dotFront = (dx * actorFwdX + dz * actorFwdZ) / horiz;
+        const mat = rig.standeeMesh.material as THREE.MeshBasicMaterial;
+        mat.color.setHex(dotFront < -0.35 ? 0x64748b : 0xffffff);
       }
     }
   }

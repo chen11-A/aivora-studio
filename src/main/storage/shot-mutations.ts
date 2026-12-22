@@ -9,9 +9,13 @@ import {
   type TakeKind,
   type UpdateShotInput,
 } from "../../shared/types/domain";
+import { computeAutoTrimOnVideoAdoption } from "../jobs/animatic-timing";
+import { remapEpisodeBgmCuesInDb } from "./bgm-cues-store";
 import { writeCinematicFrameSvg } from "./demo-seed";
+import { resolvePersistedShotSeamColumns } from "./shot-seam-storage";
 import type { SqliteDriver } from "./sqlite-driver";
 import { markDependentDownstreamSeamsNeedsReview } from "./upstream-seam-invalidation";
+import { persistShotV3FieldsInDb } from "./v3-row-parsers";
 
 function takeColumn(kind: TakeKind): string {
   if (kind === "image") return "selected_image_take_id";
@@ -70,36 +74,16 @@ export function createShotInDb(
       now,
     );
     syncEpisodeShotOrdinalsInDb(db, input.episodeId);
+    remapEpisodeBgmCuesInDb(db, input.episodeId, { kind: "insert", shotIndex: insertIdx, newShotCount: existing.length + 1 });
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
   return {
-    id,
-    sceneId,
-    episodeId: input.episodeId,
-    orderIndex: insertIdx,
-    title,
-    scale: "中景",
-    cameraMove: "固定",
-    durationSec: 3,
-    trimInSec: 0,
-    trimOutSec: 0,
-    visualPrompt: "",
-    negativePrompt: "",
-    dialogue: "",
-    speechStyle: "",
-    speaker: "",
-    speakerAssetId: null,
-    speakerStatus: "none",
-    subtitle: "",
-    sourceSpan: null,
-    keyBeat: false,
-    keyBeatReason: "",
-    videoPlanMode: "paid_video",
-    characterAssetIds: [],
-    selectedImageTakeId: null,
-    selectedVideoTakeId: null,
-    selectedSpeechTakeId: null,
-    updatedAt: now,
+    id, sceneId, episodeId: input.episodeId, orderIndex: insertIdx, title,
+    scale: "中景", cameraMove: "固定", durationSec: 3, trimInSec: 0, trimOutSec: 0,
+    visualPrompt: "", negativePrompt: "", dialogue: "", speechStyle: "", speaker: "",
+    speakerAssetId: null, speakerStatus: "none", subtitle: "", sourceSpan: null,
+    keyBeat: false, keyBeatReason: "", videoPlanMode: "paid_video", characterAssetIds: [],
+    selectedImageTakeId: null, selectedVideoTakeId: null, selectedSpeechTakeId: null, updatedAt: now,
   };
 }
 
@@ -142,6 +126,7 @@ export function deleteShotInDb(
   if (list.length <= 1) {
     throw new Error("当前分集至少需保留 1 个镜头");
   }
+  const delIdx = list.findIndex((s) => s.id === input.shotId);
   const remaining = list.filter((s) => s.id !== input.shotId);
   const now = new Date().toISOString();
   db.transaction(() => {
@@ -150,6 +135,9 @@ export function deleteShotInDb(
       db.run(`UPDATE shots SET order_index = ? WHERE id = ?`, i, item.id);
     });
     syncEpisodeShotOrdinalsInDb(db, row.episode_id);
+    if (delIdx >= 0) {
+      remapEpisodeBgmCuesInDb(db, row.episode_id, { kind: "delete", shotIndex: delIdx, newShotCount: remaining.length });
+    }
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 }
@@ -160,13 +148,12 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
   const row = db.get<Record<string, unknown>>(`SELECT * FROM shots WHERE id = ?`, input.shotId);
   if (!row) throw new Error("镜头不存在");
 
-  const nextTrimIn =
-    input.trimInSec !== undefined ? input.trimInSec : Number(row.trim_in_sec ?? 0);
-  const nextTrimOut =
-    input.trimOutSec !== undefined ? input.trimOutSec : Number(row.trim_out_sec ?? 0);
+  const nextTrimIn = input.trimInSec !== undefined ? input.trimInSec : Number(row.trim_in_sec ?? 0);
+  const nextTrimOut = input.trimOutSec !== undefined ? input.trimOutSec : Number(row.trim_out_sec ?? 0);
+  const isSplitSubClip = nextTrimIn > 0 && nextTrimOut > nextTrimIn + 0.05;
   const effectiveTrimOut =
     input.durationSec !== undefined && input.trimOutSec === undefined
-      ? 0
+      ? isSplitSubClip ? Number((nextTrimIn + input.durationSec).toFixed(3)) : 0
       : nextTrimOut;
   const nextDuration =
     input.durationSec !== undefined
@@ -260,7 +247,11 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
   const nextSeamSfxType = rawSfx === "whoosh" || rawSfx === "hit" || rawSfx === "riser" || rawSfx === "chime" ? rawSfx : "none";
   const rawSfxVol = input.seamSfxVolumeDb !== undefined ? input.seamSfxVolumeDb : Number(row.seam_sfx_volume_db ?? -10);
   const nextSeamSfxVol = Number(Math.max(-30, Math.min(0, Number.isFinite(rawSfxVol) ? rawSfxVol : -10)).toFixed(1));
-  const nextPerfSheetJson = input.performanceSheet !== undefined ? (input.performanceSheet ? JSON.stringify(input.performanceSheet) : null) : ((row.performance_sheet_json as string | null) ?? null);
+  const seamCols = resolvePersistedShotSeamColumns({
+    row, inputPerformanceSheet: input.performanceSheet, inputContinuityPlan: input.continuityPlan,
+    inputSeamState: input.seamState, inputAudioMode: input.audioMode,
+  });
+  const nextPerfSheetJson = seamCols.performanceSheetJson;
   const nextSpatialBlockingJson =
     input.spatialBlocking !== undefined
       ? input.spatialBlocking
@@ -412,6 +403,10 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
       input.selectedSpeechTakeId !== undefined ? input.selectedSpeechTakeId : (row.selected_speech_take_id as string | null),
       now, input.shotId,
     );
+    persistShotV3FieldsInDb(db, input.shotId, {
+      dialogueTurns: input.dialogueTurns, assetVariantMap: input.assetVariantMap, modelOverride: input.modelOverride,
+      continuityPlanJson: seamCols.continuityPlanJson, seamStateJson: seamCols.seamStateJson, audioMode: seamCols.audioMode,
+    });
     const videoTakeChanged = input.selectedVideoTakeId !== undefined && input.selectedVideoTakeId !== (row.selected_video_take_id as string | null);
     const trimChanged = Math.abs(nextTrimIn - Number(row.trim_in_sec ?? 0)) > 0.05 || Math.abs(effectiveTrimOut - Number(row.trim_out_sec ?? 0)) > 0.05;
     if (videoTakeChanged || trimChanged) {
@@ -430,9 +425,8 @@ export function selectTakeInDb(
   db: SqliteDriver,
   input: { projectId: string; shotId: string; takeId: string; kind: TakeKind },
 ): void {
-  const exists = db.get<{ id: string }>(
-    `SELECT id FROM takes WHERE id = ? AND shot_id = ? AND kind = ?`,
-    input.takeId, input.shotId, input.kind,
+  const exists = db.get<{ id: string; duration_sec: number | null }>(
+    `SELECT id, duration_sec FROM takes WHERE id = ? AND shot_id = ? AND kind = ?`, input.takeId, input.shotId, input.kind,
   );
   if (!exists) throw new Error("指定的候选版本不存在或不属于当前镜头");
   const now = new Date().toISOString();
@@ -440,7 +434,21 @@ export function selectTakeInDb(
   db.transaction(() => {
     db.run(`UPDATE takes SET is_selected = 0 WHERE shot_id = ? AND kind = ?`, input.shotId, input.kind);
     db.run(`UPDATE takes SET is_selected = 1 WHERE id = ? AND shot_id = ?`, input.takeId, input.shotId);
-    db.run(`UPDATE shots SET ${column} = ?, updated_at = ? WHERE id = ?`, input.takeId, now, input.shotId);
+    let autoTrim: { nextDurationSec: number; nextTrimOutSec: number } | null = null;
+    if (input.kind === "video") {
+      const sh = db.get<{ duration_sec: number; trim_in_sec: number; trim_out_sec: number; speech_offset_sec: number | null; selected_speech_take_id: string | null }>(
+        `SELECT duration_sec, trim_in_sec, trim_out_sec, speech_offset_sec, selected_speech_take_id FROM shots WHERE id = ?`, input.shotId,
+      );
+      const spDur = sh?.selected_speech_take_id ? (db.get<{ duration_sec: number | null }>(`SELECT duration_sec FROM takes WHERE id = ?`, sh.selected_speech_take_id)?.duration_sec ?? null) : null;
+      if (sh && spDur) {
+        autoTrim = computeAutoTrimOnVideoAdoption({
+          shotDurationSec: Number(sh.duration_sec ?? 3), trimInSec: Number(sh.trim_in_sec ?? 0), trimOutSec: Number(sh.trim_out_sec ?? 0),
+          speechDurationSec: spDur, speechOffsetSec: Number(sh.speech_offset_sec ?? 0), videoDurationSec: exists.duration_sec,
+        });
+      }
+    }
+    if (autoTrim) db.run(`UPDATE shots SET ${column} = ?, duration_sec = ?, trim_out_sec = ?, updated_at = ? WHERE id = ?`, input.takeId, autoTrim.nextDurationSec, autoTrim.nextTrimOutSec, now, input.shotId);
+    else db.run(`UPDATE shots SET ${column} = ?, updated_at = ? WHERE id = ?`, input.takeId, now, input.shotId);
     if (input.kind === "video" || input.kind === "image") {
       markDependentDownstreamSeamsNeedsReview(db, {
         sourceShotId: input.shotId,

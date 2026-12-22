@@ -1,0 +1,155 @@
+import { useMemo, useState } from "react";
+import { AlertTriangle, AudioLines, Eye, Paintbrush, Palette, Scissors, Sparkles, Wand2 } from "lucide-react";
+import { runZeroTokenContinuityLint } from "@shared/continuity-linter";
+import { resolveConfirmedFirstFrameTake } from "@shared/media-selection";
+import type { ProjectWorkspace, Shot } from "@shared/types/domain";
+import { getDesktopClient } from "../../lib/desktop-client";
+import { useStudioStore } from "../../store/useStudioStore";
+import { MaskInpaintModal } from "./MaskInpaintModal";
+
+export function ShotV3ActionsPanel({ workspace, shot }: { workspace: ProjectWorkspace; shot: Shot }) {
+  const showToast = useStudioStore((s) => s.showToast);
+  const editShot = useStudioStore((s) => s.editShot);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [visualNote, setVisualNote] = useState<{ score: number | null; issues: string[]; summary: string } | null>(null);
+  const [inpaintOpen, setInpaintOpen] = useState(false);
+  const [retakeIn, setRetakeIn] = useState(0);
+  const [retakeOut, setRetakeOut] = useState(Math.min(shot.durationSec, 1.5));
+
+  const epShots = useMemo(
+    () => workspace.shots.filter((s) => s.episodeId === shot.episodeId).sort((a, b) => a.orderIndex - b.orderIndex),
+    [workspace.shots, shot.episodeId],
+  );
+  const lintIssues = useMemo(
+    () => runZeroTokenContinuityLint({ shots: epShots, stylePreset: workspace.project.stylePreset }).filter((i) => i.shotId === shot.id),
+    [epShots, workspace.project.stylePreset, shot.id],
+  );
+
+  const client = getDesktopClient();
+  const firstFrameTake = resolveConfirmedFirstFrameTake(shot, workspace.takes);
+  const firstFrameUrl = firstFrameTake ? client.mediaUrl(workspace.project.id, firstFrameTake.mediaPath) : null;
+
+  async function runAction(key: string, fn: () => Promise<{ ok: boolean; workspace?: ProjectWorkspace; message: string }>) {
+    setBusyKey(key);
+    try {
+      const res = await fn();
+      if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
+      showToast(res.message);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleVisualReview() {
+    setBusyKey("vlm");
+    try {
+      const res = await client.inspectShotVisuals({ projectId: workspace.project.id, shotId: shot.id });
+      if (res.ok) {
+        setVisualNote({ score: res.score ?? null, issues: res.issues ?? [], summary: res.noteText ?? res.message });
+      }
+      showToast(res.message);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  return (
+    <div className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 flex flex-col gap-2 text-[11px]">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold text-[var(--text-primary)] inline-flex items-center gap-1">
+          <Sparkles className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
+          v3 精修与质检工具箱
+        </span>
+        <label className="inline-flex items-center gap-1 text-[10px] text-[var(--text-secondary)] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={Boolean(shot.modelOverride?.draftQuality)}
+            onChange={(e) =>
+              void editShot({
+                shotId: shot.id,
+                modelOverride: { ...(shot.modelOverride ?? {}), draftQuality: e.target.checked },
+              })
+            }
+          />
+          480p 草稿快验
+        </label>
+      </div>
+
+      {lintIssues.length > 0 && (
+        <div className="rounded-md bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] px-2 py-1 text-[10px] text-[var(--accent-amber-text)] flex flex-col gap-0.5">
+          {lintIssues.slice(0, 3).map((it, idx) => (
+            <div key={idx} className="inline-flex items-start gap-1">
+              <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+              <span>{it.message}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 gap-1.5">
+        <button type="button" disabled={busyKey !== null} onClick={() => void handleVisualReview()} className="btn-secondary !py-1 !px-2 justify-start">
+          <Eye className="w-3 h-3 shrink-0" /> {busyKey === "vlm" ? "审片中…" : "VLM 视觉审片"}
+        </button>
+        <button type="button" disabled={busyKey !== null || !firstFrameUrl} onClick={() => setInpaintOpen(true)} className="btn-secondary !py-1 !px-2 justify-start">
+          <Paintbrush className="w-3 h-3 shrink-0" /> 蒙版局部重绘
+        </button>
+        <button type="button" disabled={busyKey !== null} onClick={() => void runAction("cm", () => client.applyColorMatch({ projectId: workspace.project.id, shotId: shot.id }))} className="btn-secondary !py-1 !px-2 justify-start">
+          <Palette className="w-3 h-3 shrink-0" /> {busyKey === "cm" ? "校色中…" : "同场主镜校色"}
+        </button>
+        <button type="button" disabled={busyKey !== null} onClick={() => void runAction("lip", () => client.runLipSyncJob({ projectId: workspace.project.id, shotId: shot.id }))} className="btn-secondary !py-1 !px-2 justify-start">
+          <Wand2 className="w-3 h-3 shrink-0" /> {busyKey === "lip" ? "同步中…" : "Lip-Sync 对口型"}
+        </button>
+        <button type="button" disabled={busyKey !== null} onClick={() => void runAction("sts", () => client.runStsVoiceSwap({ projectId: workspace.project.id, shotId: shot.id }))} className="btn-secondary !py-1 !px-2 justify-start">
+          <AudioLines className="w-3 h-3 shrink-0" /> {busyKey === "sts" ? "换声中…" : "STS 原声换音色"}
+        </button>
+        <button type="button" disabled={busyKey !== null} onClick={() => void runAction("sync", () => client.syncShotDurationsToSpeech({ projectId: workspace.project.id, episodeId: shot.episodeId }))} className="btn-secondary !py-1 !px-2 justify-start">
+          <AudioLines className="w-3 h-3 shrink-0" /> {busyKey === "sync" ? "对齐中…" : "音频优先对齐时长"}
+        </button>
+      </div>
+
+      <div className="flex items-center gap-1.5 pt-1 border-t border-[var(--border-subtle)] text-[10px]">
+        <Scissors className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+        <span className="text-[var(--text-secondary)] shrink-0">局部补拍</span>
+        <input type="number" step={0.1} min={0} max={shot.durationSec} value={retakeIn} onChange={(e) => setRetakeIn(Number(e.target.value))} className="aivora-input w-12 !py-0.5 !px-1 !text-[10px] tabular-nums" />
+        <span>–</span>
+        <input type="number" step={0.1} min={0.2} max={shot.durationSec} value={retakeOut} onChange={(e) => setRetakeOut(Number(e.target.value))} className="aivora-input w-12 !py-0.5 !px-1 !text-[10px] tabular-nums" />
+        <span className="text-[var(--text-muted)]">s</span>
+        <button
+          type="button"
+          disabled={busyKey !== null}
+          onClick={() => void runAction("retake", () => client.retakeVideoSegment({ projectId: workspace.project.id, shotId: shot.id, inSec: retakeIn, outSec: retakeOut }))}
+          className="btn-secondary !py-0.5 !px-1.5 ml-auto"
+        >
+          选择片段替换
+        </button>
+      </div>
+
+      {visualNote && (
+        <div className="rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2 py-1.5 text-[10px] text-[var(--text-secondary)] flex flex-col gap-0.5">
+          <div className="font-medium text-[var(--text-primary)]">
+            审片评分：{visualNote.score ?? "—"} · {visualNote.summary}
+          </div>
+          {visualNote.issues.map((item, i) => (
+            <div key={i} className="text-[var(--accent-amber-text)]">• {item}</div>
+          ))}
+        </div>
+      )}
+
+      <MaskInpaintModal
+        open={inpaintOpen}
+        imageUrl={firstFrameUrl}
+        shotTitle={shot.title}
+        onClose={() => setInpaintOpen(false)}
+        onSubmit={async (maskPngDataUrl, prompt) => {
+          await runAction("inpaint", () =>
+            client.inpaintFirstFrame({ projectId: workspace.project.id, shotId: shot.id, maskPngDataUrl, prompt }),
+          );
+        }}
+      />
+    </div>
+  );
+}

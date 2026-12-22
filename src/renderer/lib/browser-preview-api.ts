@@ -373,6 +373,53 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     },
     importSceneSpatialWorld: desktopOnly("请在桌面端导入 3D 场景空间文件（.glb / .ply / .splat）"),
     generateSceneSpatialWorld: desktopOnly("请在桌面端通过模型中心「3D 空间」路由云端生成场景 3D 空间"),
+    syncShotDurationsToSpeech: async () => ({ ok: false, updatedCount: 0, skippedUnvoicedCount: 0, changes: [], message: "请在桌面端同步真实配音时长" }),
+    inspectShotVisuals: async () => ({ ok: false, message: "请在桌面端运行 VLM 视觉审片" }),
+    runLipSyncJob: desktopOnly("请在桌面端执行 Lip-Sync 对口型"),
+    runStsVoiceSwap: desktopOnly("请在桌面端执行 STS 换声"),
+    applyColorMatch: desktopOnly("请在桌面端执行 FFmpeg 自动校色对齐"),
+    retakeVideoSegment: desktopOnly("请在桌面端执行帧级局部补拍替换"),
+    inpaintFirstFrame: desktopOnly("请在桌面端执行蒙版局部重绘"),
+    exportJianyingDraft: desktopOnly("请在桌面端导出剪映专业版草稿包"),
+    exportSpatialOpenPack: desktopOnly("请在桌面端导出开源 3D 控镜包（Wan VACE / CameraCtrl / Uni3C）"),
+    translateEpisodeSubtitles: async () => ({ ok: false, message: "请在桌面端执行出海多语种台词译制" }),
+    importAssetVariantImage: desktopOnly("请在桌面端导入角色衣橱造型参考图"),
+    cancelRunningJob: async () => ({ ok: false, message: "当前没有可取消的本地任务" }),
+    getMediaFilmstrip: async () => ({
+      ok: false,
+      spriteMediaPath: null,
+      tileCount: 0,
+      message: "浏览器预览模式跳过本地 FFmpeg 胶片缩略图",
+    }),
+    listExternalInbox: async () => ({
+      ok: true,
+      items: [],
+      watchEnabled: false,
+      watchFolderDir: "Downloads",
+    }),
+    assignExternalInboxItem: desktopOnly("请在桌面端归入外采收件箱素材"),
+    dismissExternalInboxItem: async () => ({ ok: true, remainingCount: 0 }),
+    updateTakeMeta: async ({ projectId, takeId, rating, favorite, rejected }) => {
+      const ws = workspaces.get(projectId);
+      if (ws) {
+        for (const t of ws.takes) {
+          if (t.id === takeId) {
+            if (rating !== undefined) t.rating = rating;
+            if (favorite !== undefined) t.favorite = favorite;
+            if (rejected !== undefined) t.rejected = rejected;
+          }
+        }
+      }
+      return { ok: Boolean(ws), workspace: ws ? structuredClone(ws) : undefined, message: "已更新版本星标状态" };
+    },
+    deleteCandidateTake: async ({ projectId, shotId, takeId }) => {
+      const ws = workspaces.get(projectId);
+      if (!ws) return { ok: false, message: "工程未打开" };
+      const tk = ws.takes.find((t) => t.id === takeId && t.shotId === shotId);
+      if (!tk || tk.isSelected) return { ok: false, message: "使用中的版本不可删除" };
+      ws.takes = ws.takes.filter((t) => t.id !== takeId);
+      return { ok: true, workspace: structuredClone(ws), message: "已移除未选用的废片候选" };
+    },
     mediaUrl: (_projectId, relativePath) => relativePath,
     resolveDroppedFilePath: () => null,
   };

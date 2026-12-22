@@ -70,16 +70,16 @@ async function addCycloramaBackdrop(
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   const radius = opts.radius ?? 10.5;
-  // Curved 2.5D cyclorama backdrop arc behind the stage
+  // Wider 240° cyclorama backdrop arc so reverse / OTS angles avoid bare void edges
   const arcGeom = new THREE.CylinderGeometry(
     radius,
     radius,
-    8.2,
-    48,
+    9.2,
+    64,
     1,
     true,
-    Math.PI * 0.65,
-    Math.PI * 0.7,
+    Math.PI * 0.325,
+    Math.PI * 1.35,
   );
   arcGeom.scale(-1, 1, 1);
   const opacity = opts.opacity ?? 1;

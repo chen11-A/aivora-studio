@@ -1,5 +1,4 @@
 import { SPEECH_STYLE_SKIPPED } from "@shared/speech-style";
-import { useEffect } from "react";
 import { AlertTriangle, CheckCircle2, Cpu, Layers, Loader2, Pause, ShieldCheck, Sparkles, X } from "lucide-react";
 import type { BatchGenerationMode } from "@shared/types/jobs";
 import { useAiGenerationStore } from "../store/useAiGenerationStore";
@@ -16,24 +15,20 @@ const MODES: Array<{ id: BatchGenerationMode; label: string; desc: string }> = [
 export function BatchJobModal() {
   const open = useAiGenerationStore((s) => s.batchModalOpen);
   const mode = useAiGenerationStore((s) => s.batchMode);
+  const qualityTier = useAiGenerationStore((s) => s.batchQualityTier);
+  const onlyUpgradeDrafts = useAiGenerationStore((s) => s.batchOnlyUpgradeDrafts);
+  const setBatchVideoOptions = useAiGenerationStore((s) => s.setBatchVideoOptions);
   const plan = useAiGenerationStore((s) => s.pendingBatchPlan);
   const progress = useAiGenerationStore((s) => s.batchProgress);
   const close = useAiGenerationStore((s) => s.closeBatchModal);
   const selectMode = useAiGenerationStore((s) => s.selectBatchMode);
   const startRun = useAiGenerationStore((s) => s.startBatchRun);
   const pauseRun = useAiGenerationStore((s) => s.pauseBatchRun);
-  const pollProgress = useAiGenerationStore((s) => s.pollBatchProgress);
   const setModelCenterOpen = useStudioStore((s) => s.setModelCenterOpen);
   const selectShot = useStudioStore((s) => s.selectShot);
   const setStage = useStudioStore((s) => s.setStage);
 
-  useEffect(() => {
-    if (!open || !progress?.running) return;
-    const timer = setInterval(() => {
-      void pollProgress();
-    }, 1800);
-    return () => clearInterval(timer);
-  }, [open, progress?.running, pollProgress]);
+  // Root-level batch polling runs in StudioShell so closing this modal ("后台继续运行") never drops updates.
 
   const isRunning = Boolean(progress?.running);
   const activeModeMeta = MODES.find((m) => m.id === mode) ?? MODES[1]!;
@@ -82,6 +77,54 @@ export function BatchJobModal() {
           />
           <div className="text-[11px] text-[var(--text-muted)] px-0.5">{activeModeMeta.desc}</div>
         </div>
+
+        {mode === "video" && (
+          <div className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 flex flex-col gap-2 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--text-secondary)] font-medium">出片画质档位</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={isRunning || onlyUpgradeDrafts}
+                  onClick={() => void setBatchVideoOptions({ qualityTier: "draft", onlyUpgradeDrafts: false })}
+                  className={`px-2.5 py-1 rounded-md border cursor-pointer ${
+                    !onlyUpgradeDrafts && qualityTier === "draft"
+                      ? "bg-[var(--accent-primary-soft)] border-[var(--accent-primary)] text-[var(--accent-primary-text)] font-medium"
+                      : "border-[var(--border-subtle)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  样片预演（480p 低成本快验）
+                </button>
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  onClick={() => void setBatchVideoOptions({ qualityTier: "final", onlyUpgradeDrafts: false })}
+                  className={`px-2.5 py-1 rounded-md border cursor-pointer ${
+                    !onlyUpgradeDrafts && qualityTier === "final"
+                      ? "bg-[var(--accent-primary-soft)] border-[var(--accent-primary)] text-[var(--accent-primary-text)] font-medium"
+                      : "border-[var(--border-subtle)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  高清成片（1080p）
+                </button>
+              </div>
+            </div>
+            <label className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-subtle)] cursor-pointer text-[var(--text-secondary)]">
+              <span>
+                仅将时间轴上已采用的低清样片升档重渲为高清成片
+                {plan?.draftUpgradeCandidateCount !== undefined
+                  ? `（当前已采用样片 ${plan.draftUpgradeCandidateCount} 镜）`
+                  : ""}
+              </span>
+              <input
+                type="checkbox"
+                disabled={isRunning}
+                checked={onlyUpgradeDrafts}
+                onChange={(e) => void setBatchVideoOptions({ onlyUpgradeDrafts: e.target.checked })}
+              />
+            </label>
+          </div>
+        )}
 
         {plan && (
           <div

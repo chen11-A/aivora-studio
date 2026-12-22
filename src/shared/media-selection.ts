@@ -1,6 +1,7 @@
 import { resolveEffectiveSpeechTake } from "./speech-selection";
 import { effectiveEpisodeSubtitleCues, isEpisodeSubtitleTrackStale } from "./episode-subtitle-track";
 import { evaluateEpisodeScriptSyncStatus, SCRIPT_STALE_ISSUE_SHOT_ID } from "./script-sync";
+import { resolveShotSeamState } from "./shot-seam-helpers";
 import type { Asset, PreservedNativeAudio, ProjectWorkspace, Shot, Take } from "./types/domain";
 
 export * from "./speech-selection";
@@ -218,7 +219,7 @@ export type EpisodeExportReadiness = {
 };
 
 export function hasUnresolvedSeamIssue(prev: Shot | undefined, next: Shot): boolean {
-  const review = next.performanceSheet?.seamVisualReview;
+  const review = resolveShotSeamState(next)?.seamVisualReview;
   return Boolean(prev && review?.status === "issue" && review.prevShotId === prev.id);
 }
 
@@ -301,15 +302,21 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
       });
     }
 
-    if (effectiveSpeech.status.state === "ready") speechCount += 1;
+    const isNativeDialogueReady =
+      shot.audioMode === "native_dialogue" &&
+      (shot.nativeAudioEnabled ?? true) &&
+      Boolean(confirmedVisual && isVideoMediaPath(confirmedVisual.mediaPath) && confirmedVisual.hasAudio !== false);
+    if (effectiveSpeech.status.state === "ready" || isNativeDialogueReady) speechCount += 1;
     if (shot.dialogue.trim()) {
       if (shot.speakerStatus !== "confirmed") {
         formalBlockingIssues.push({ shotId: shot.id, shotIndex, shotTitle: shot.title, reason: "说话人待确认", suggestion: "前往分镜页确认说话人角色" });
       }
-      if (effectiveSpeech.status.state === "missing") {
-        formalBlockingIssues.push({ shotId: shot.id, shotIndex, shotTitle: shot.title, reason: "有对白未配音", suggestion: "前往分镜页生成或导入对白配音" });
-      } else if (effectiveSpeech.status.state === "stale") {
-        formalBlockingIssues.push({ shotId: shot.id, shotIndex, shotTitle: shot.title, reason: effectiveSpeech.status.label, suggestion: "前往分镜页按当前对白重新配音（旧版本保留在候选列表供找回）" });
+      if (!isNativeDialogueReady) {
+        if (effectiveSpeech.status.state === "missing") {
+          formalBlockingIssues.push({ shotId: shot.id, shotIndex, shotTitle: shot.title, reason: "有对白未配音", suggestion: "前往分镜页生成或导入对白配音（或设为原生对白直出）" });
+        } else if (effectiveSpeech.status.state === "stale") {
+          formalBlockingIssues.push({ shotId: shot.id, shotIndex, shotTitle: shot.title, reason: effectiveSpeech.status.label, suggestion: "前往分镜页按当前对白重新配音（旧版本保留在候选列表供找回）" });
+        }
       }
     }
     if (shot.subtitle.trim()) perShotSubtitleCount += 1;

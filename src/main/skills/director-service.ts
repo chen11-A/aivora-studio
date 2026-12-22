@@ -19,6 +19,7 @@ import type { GlobalConfigStore } from "../storage/global-store";
 import { getLatestDirectorUndoToken } from "../storage/project-maintenance";
 import type { ProjectStore } from "../storage/project-store";
 import { runActionPolishProposal } from "./action-polish";
+import { resolveActiveSkillPromptBlock } from "./active-skills";
 import {
   applyDirectorProposalToDb,
   applyScreenwriterOutlineToDb,
@@ -235,6 +236,7 @@ export class DirectorService {
         description: a.description,
       }));
 
+      const activeStoryboardSkill = resolveActiveSkillPromptBlock(ws.dirPath, "storyboard");
       if (!shouldChunkByScene) {
         const userPrompt = buildDirectorUserPrompt({
           episodeTitle: ep.title,
@@ -244,6 +246,7 @@ export class DirectorService {
           knownScenes,
           sceneRangeLabel: `${ep.title}（第 1–${paragraphs.length} 段）`,
           softTargetShotsPerScene: softTarget,
+          activeSkillBlock: activeStoryboardSkill?.block ?? null,
         });
         const aiRes = await this.runConfiguredTextModel({
           projectId: input.projectId,
@@ -285,6 +288,7 @@ export class DirectorService {
             knownScenes,
             sceneRangeLabel: rangeLabel, paragraphOffset: scDraft.paragraphStart, previousSceneTail: paragraphs[scDraft.paragraphStart - 1],
             softTargetShotsPerScene: softTarget,
+            activeSkillBlock: activeStoryboardSkill?.block ?? null,
           });
           activeChunks.push({ scDraft, rangeLabel, userPrompt });
         }

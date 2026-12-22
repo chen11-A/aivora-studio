@@ -148,14 +148,14 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
     vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
     await mount(data); await seek(7.11);
     expect(host.querySelector("video")?.getAttribute("src")).toContain("shot-0.mp4");
-    expect(host.querySelector("video")!.volume).toBeCloseTo(Math.pow(10, -10 / 20), 6);
+    expect(host.querySelector("video")!.volume).toBe(0);
     expect(host.querySelector("audio")!.volume).toBe(1);
     await seek(7.12);
     expect(host.querySelector("video")?.getAttribute("src")).toContain("shot-1.mp4");
     expect(host.querySelector("video")?.currentTime).toBe(0);
     expect(host.querySelector("video")!.volume).toBe(1);
   });
-  it("previews both source windows inside the exact dissolve overlap", async () => {
+  it("previews both source windows inside the exact dissolve overlap (mutes raw video under TTS by default; -10dB in ambient_plus_vo)", async () => {
     const data = await fixture("dissolve");
     vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
     await mount(data); await seek(5.7);
@@ -170,8 +170,9 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
     expect(audio[1]!.currentTime).toBeCloseTo(0.3, 3);
     expect(audio[0]!.volume).toBeCloseTo(0.5, 3);
     expect(audio[1]!.volume).toBeCloseTo(0.5, 3);
-    expect(videos[0]!.volume).toBeCloseTo(Math.pow(10, -10 / 20) * 0.5, 3);
-    expect(videos[1]!.volume).toBeCloseTo(Math.pow(10, -10 / 20) * 0.5, 3);
+    // Default auto mode mutes raw video audio completely under TTS to prevent dual-voice bleed
+    expect(videos[0]!.volume).toBe(0);
+    expect(videos[1]!.volume).toBe(0);
     await seek(6);
     expect(host.querySelectorAll("video")).toHaveLength(1);
     expect(host.querySelector("video")?.currentTime).toBeCloseTo(0.6, 3);
@@ -180,6 +181,7 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
   it.each([80, 100].flatMap((audioCrossfadeMs) => [true, false].map((withSpeech) => ({ audioCrossfadeMs, withSpeech }))))(
     "matches dip gain at both sides: $audioCrossfadeMs ms, TTS=$withSpeech", async ({ audioCrossfadeMs, withSpeech }) => {
     const data = await fixture("dissolve");
+    data.workspace.shots.forEach((shot) => { shot.audioMode = "ambient_plus_vo"; });
     data.workspace.shots[0]!.seamTransitionType = "dip_to_black";
     if (!withSpeech) {
       data.workspace.shots.forEach((shot) => { shot.selectedSpeechTakeId = null; shot.dialogue = ""; });

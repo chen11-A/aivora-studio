@@ -44,6 +44,20 @@ export function getProtocolBadgeLabel(protocol: CustomProviderProtocol): string 
       return "生图接口";
     case "openai-tts":
       return "配音接口";
+    case "fish-tts":
+      return "Fish 配音/克隆";
+    case "elevenlabs-tts":
+      return "ElevenLabs 配音";
+    case "cosyvoice-worker":
+      return "CosyVoice 本地";
+    case "lipsync-cloud":
+      return "云端对口型";
+    case "lipsync-worker":
+      return "本地对口型";
+    case "sts-elevenlabs":
+      return "ElevenLabs 换声";
+    case "sts-seedvc-worker":
+      return "Seed-VC 换声";
   }
 }
 
@@ -69,6 +83,20 @@ export function getProtocolDefaultName(protocol: CustomProviderProtocol): string
       return "自定义生图模型";
     case "openai-tts":
       return "自定义配音模型";
+    case "fish-tts":
+      return "Fish Audio 情感配音";
+    case "elevenlabs-tts":
+      return "ElevenLabs v3 配音";
+    case "cosyvoice-worker":
+      return "CosyVoice 2 本地配音";
+    case "lipsync-cloud":
+      return "云端 Lip-Sync 口型同步";
+    case "lipsync-worker":
+      return "ComfyUI 本地对口型";
+    case "sts-elevenlabs":
+      return "ElevenLabs STS 换声";
+    case "sts-seedvc-worker":
+      return "Seed-VC 零样本换声";
   }
 }
 

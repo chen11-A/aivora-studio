@@ -63,6 +63,7 @@ interface StudioStore {
   clearToast: () => void;
   retryFailedSaves: () => Promise<boolean>;
   discardFailedSaves: () => Promise<void>;
+  applyIncomingWorkspace: (incoming: ProjectWorkspace) => void;
 
   createEpisode: (title?: string) => Promise<void>;
   editEpisodeScript: (episodeId: string, scriptText: string) => void;
@@ -277,6 +278,14 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       }
       flashToast("已放弃未落盘修改，恢复为磁盘已保存版本");
     },
+    applyIncomingWorkspace(incoming) {
+      const merged = entitySync.overlayIncomingWorkspace(incoming);
+      const keepDirtyState = queue.hasPending() || queue.hasErrors();
+      set((cur) => ({
+        workspace: merged,
+        ...(keepDirtyState ? {} : { saveState: cur.saveState === "error" ? "error" : "saved" }),
+      }));
+    },
 
     async createEpisode(title) {
       const ws = get().workspace;
@@ -287,16 +296,13 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       flashToast(`已新建「${ep.title}」`);
     },
 
-    editEpisodeScript(episodeId, scriptText) {
-      entitySync.editEpisodeScript(episodeId, scriptText);
-    },
+    editEpisodeScript(episodeId, scriptText) { entitySync.editEpisodeScript(episodeId, scriptText); },
 
     async createAsset(input) {
       const ws = get().workspace;
       if (!ws) return;
       await client.createAsset({ projectId: ws.project.id, ...input });
-      const fresh = await client.openProject(ws.project.id);
-      set({ workspace: fresh });
+      get().applyIncomingWorkspace(await client.openProject(ws.project.id));
       flashToast(`已添加「${input.name}」`);
     },
 
@@ -304,12 +310,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       const ws = get().workspace;
       if (!ws) return;
       const updated = await client.toggleAssetLock(ws.project.id, assetId);
-      set({
-        workspace: {
-          ...ws,
-          assets: ws.assets.map((a) => (a.id === assetId ? updated : a)),
-        },
-      });
+      set({ workspace: { ...ws, assets: ws.assets.map((a) => (a.id === assetId ? updated : a)) } });
     },
 
     async createShot(sceneId, beforeShotId) {
@@ -326,11 +327,11 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       if (!ws || !(await guardFlush())) return;
       await runGuarded("调整镜头顺序失败", async () => {
         set({ workspace: await client.moveShot({ projectId: ws.project.id, shotId, direction }), activeShotId: shotId });
+        useEditHistoryStore.getState().recordShotMove({ projectId: ws.project.id, shotId, direction });
       });
     },
     async deleteShot(shotId) {
-      const ws = get().workspace;
-      const epId = get().activeEpisodeId;
+      const ws = get().workspace; const epId = get().activeEpisodeId;
       if (!ws || !(await guardFlush())) return;
       await runGuarded("删除镜头失败", async () => {
         const fresh = await client.deleteShot({ projectId: ws.project.id, shotId });
@@ -342,14 +343,13 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     async selectTake(shotId, takeId, kind, options) {
       const ws = get().workspace;
       if (!ws) return;
+      const curShot = ws.shots.find((s) => s.id === shotId);
+      const prevTakeId = kind === "video" ? curShot?.selectedVideoTakeId ?? null : kind === "speech" ? curShot?.selectedSpeechTakeId ?? null : curShot?.selectedImageTakeId ?? null;
       await runGuarded("切换候选版本失败", async () => {
-        const fresh = await client.selectTake({
-          projectId: ws.project.id, shotId, takeId, kind, keepOriginalAudio: options?.keepOriginalAudio,
-        });
-        set({ workspace: fresh, saveState: "saved" });
-        if (kind === "video" && options?.keepOriginalAudio) {
-          flashToast("已只换画面并保留原声（新画面底噪已自动静音）");
-        }
+        const fresh = await client.selectTake({ projectId: ws.project.id, shotId, takeId, kind, keepOriginalAudio: options?.keepOriginalAudio });
+        get().applyIncomingWorkspace(fresh);
+        useEditHistoryStore.getState().recordTakeSelect({ projectId: ws.project.id, shotId, takeKind: kind, beforeTakeId: prevTakeId, afterTakeId: takeId });
+        if (kind === "video" && options?.keepOriginalAudio) flashToast("已只换画面并保留原声（新画面底噪已自动静音）");
       });
     },
     async addSyntheticTake(shotId, kind, label) {
@@ -413,7 +413,8 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       set({ exporting: true, lastExportResult: null, exportProgress: { percent: 2, stage: "准备导出", detail: "请选择 MP4 成片保存路径…" } });
       const unsub = client.onExportProgress((ev) => set({ exportProgress: ev }));
       try {
-        const res = await client.exportEpisodeVideo({ projectId: ws.project.id, episodeId: epId, runQc: options?.runQc, exportMode: options?.exportMode, encoderPreference: options?.encoderPreference });
+        const v3Flags = (await import("./useExportV3Store")).useExportV3Store.getState();
+        const res = await client.exportEpisodeVideo({ projectId: ws.project.id, episodeId: epId, runQc: options?.runQc, exportMode: options?.exportMode, encoderPreference: options?.encoderPreference, aigcLabeling: v3Flags.aigcLabeling, autoRoomTone: v3Flags.autoRoomTone });
         const refreshed = await client.openProject(ws.project.id).catch(() => null);
         set({ lastExportResult: res, exporting: false, ...(refreshed ? { workspace: refreshed } : {}) });
         if (!res.canceled) flashToast(res.message);

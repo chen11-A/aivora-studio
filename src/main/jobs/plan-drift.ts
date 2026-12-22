@@ -14,6 +14,11 @@ import {
   buildShotEndFramePrompt,
   compileEffectiveNegativePrompt,
 } from "../../shared/prompt-compiler";
+import {
+  applyMotionOnlyDistillation,
+  applyMultiRefSlotHeader,
+  resolveSpatialGuideImagePath,
+} from "./plan-prompt-shared";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import type { GenerationPlan } from "../../shared/types/jobs";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
@@ -160,10 +165,7 @@ export function detectGenerationPlanDrift(
     }
   }
 
-  const curSpatialGuideImagePath =
-    plan.kind === "image" && !isEndFrameImage
-      ? (shot.spatialBlocking?.bakedFirstFramePath ?? null)
-      : null;
+  const curSpatialGuideImagePath = resolveSpatialGuideImagePath(shot, plan.kind, isEndFrameImage);
   const prepared = injectLockedReferences(
     ws,
     ws.dirPath,
@@ -184,7 +186,14 @@ export function detectGenerationPlanDrift(
             .split("\n[单镜表演单")[0] ?? locked.finalPrompt
         ).split("\n[场记与连戏约束]")[0] ?? locked.finalPrompt
       ).split("\n[镜头导演与音画指令]")[0] ?? locked.finalPrompt;
-    if (prepared.finalPrompt !== lockedBasePrompt) reasons.push("提示词");
+    const curBasePrompt = applyMultiRefSlotHeader({
+      prompt: applyMotionOnlyDistillation(prepared.finalPrompt, shot, plan.kind, Boolean(confirmedFirstFrame)),
+      kind: plan.kind,
+      protocol: plan.protocol,
+      videoGenMode: curVideoGenMode,
+      orderedReferenceItems: prepared.orderedReferenceItems,
+    });
+    if (curBasePrompt !== lockedBasePrompt) reasons.push("提示词");
   }
   const curEffectiveNeg = compileEffectiveNegativePrompt(ws, shot, plan.protocol);
   if (curEffectiveNeg !== locked.negativePrompt) reasons.push("反向提示词");

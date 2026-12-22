@@ -99,6 +99,8 @@ export class GlobalConfigStore {
       video: null,
       tts: null,
       spatial3d: null,
+      lipsync: null,
+      sts: null,
     };
     for (const row of routingRows) {
       if (row.capability in routing) {
@@ -191,10 +193,10 @@ export class GlobalConfigStore {
   updateRouting(routing: ModelRouting): ModelRouting {
     const now = new Date().toISOString();
     this.db.transaction(() => {
-      const capabilities: CapabilityKey[] = ["script", "image", "video", "tts", "spatial3d"];
+      const capabilities: CapabilityKey[] = ["script", "image", "video", "tts", "spatial3d", "lipsync", "sts"];
       for (const cap of capabilities) {
         const binding = routing[cap];
-        // 旧版调用方不带 spatial3d 键（undefined）时保持原路由不变，只有显式 null 才清除
+        // 旧版调用方不带新路由键（undefined）时保持原路由不变，只有显式 null 才清除
         if (binding === undefined) continue;
         if (!binding) {
           this.db.run(`DELETE FROM model_routing WHERE capability = ?`, cap);

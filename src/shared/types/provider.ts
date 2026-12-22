@@ -34,6 +34,13 @@ export const CustomProviderProtocolSchema = z.enum([
   "fal-3d",
   "tripo-3d",
   "hunyuan-3d",
+  "fish-tts",
+  "elevenlabs-tts",
+  "cosyvoice-worker",
+  "lipsync-cloud",
+  "lipsync-worker",
+  "sts-elevenlabs",
+  "sts-seedvc-worker",
 ]);
 export type CustomProviderProtocol = z.infer<typeof CustomProviderProtocolSchema>;
 
@@ -77,7 +84,7 @@ export const SaveProviderConfigInputSchema = z.object({
 });
 export type SaveProviderConfigInput = z.infer<typeof SaveProviderConfigInputSchema>;
 
-export const CapabilityKeySchema = z.enum(["script", "image", "video", "tts", "spatial3d"]);
+export const CapabilityKeySchema = z.enum(["script", "image", "video", "tts", "spatial3d", "lipsync", "sts"]);
 export type CapabilityKey = z.infer<typeof CapabilityKeySchema>;
 
 export const RouteBindingSchema = z.object({
@@ -92,8 +99,10 @@ export const ModelRoutingSchema = z.object({
   image: RouteBindingSchema.nullable().default(null),
   video: RouteBindingSchema.nullable().default(null),
   tts: RouteBindingSchema.nullable().default(null),
-  // 可选：旧版本持久化的路由 / 测试夹具没有该键，视同未配置。
+  // 可选：旧版本持久化的路由 / 测试夹具没有这些键，视同未配置。
   spatial3d: RouteBindingSchema.nullable().optional(),
+  lipsync: RouteBindingSchema.nullable().optional(),
+  sts: RouteBindingSchema.nullable().optional(),
 });
 export type ModelRouting = z.infer<typeof ModelRoutingSchema>;
 
