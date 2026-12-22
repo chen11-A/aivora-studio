@@ -4,6 +4,7 @@ import { previewDipAudioGain } from "@shared/preview-timeline";
 import type { ProjectWorkspace } from "@shared/types/domain";
 import { resolveEffectiveColorGrade } from "@shared/types/v24-cinematics";
 import { getDesktopClient } from "../../lib/desktop-client";
+import { PrewarmNextShotVideo, resolvePrewarmCandidate } from "./DualBufferedPreviewStage";
 import { EditorLivePreviewOverlay } from "./EditorLivePreviewOverlay";
 import { computeLiveCinematicPreview, EditorSafeZoneOverlay } from "./EditorSafeZoneOverlay";
 import { computeLiveTransitionState } from "./timeline-math";
@@ -45,18 +46,58 @@ export function TimelinePreviewFrame(props: {
         impactFx: currentShot?.impactFx,
         offsetInShotSec: playback.offsetInShotSec,
         inFreezeTail: playback.inFreezeTail,
+        isStillImage: Boolean(previewSrc && !previewIsVideo),
+        cameraMove: currentShot?.cameraMove,
+        shotDurationSec: playback.activeSegment?.durationSec,
       }),
-    [effectiveShotGrade, currentShot?.reframe, currentShot?.impactFx, playback.offsetInShotSec, playback.inFreezeTail],
+    [
+      effectiveShotGrade,
+      currentShot?.reframe,
+      currentShot?.impactFx,
+      currentShot?.cameraMove,
+      playback.offsetInShotSec,
+      playback.inFreezeTail,
+      playback.activeSegment?.durationSec,
+      previewSrc,
+      previewIsVideo,
+    ],
   );
   const incomingSegment = liveTransition.type === "dissolve"
     ? playback.segments.find((seg) => seg.shot.id === liveTransition.incomingShotId) ?? null : null;
   const incomingTake = workspace.takes.find((t) => t.id === incomingSegment?.visualTakeId);
   const incomingSrc = incomingSegment?.visualIssue ? null : resolveSrc(incomingTake?.mediaPath);
   const blend = liveTransition.type === "dissolve" ? liveTransition.blendOpacity : 0;
-  const dipGainFor = (index: number) => previewDipAudioGain(playback.segments, index, playback.playheadSec);
-  const audible = playback.segments.filter((seg) =>
-    playback.playheadSec >= seg.startSec && playback.playheadSec < seg.endSec,
+
+  // Dual-<video> decoder pre-warming 1.5s ahead of cut during active playback
+  const prewarmSeg = useMemo(
+    () =>
+      resolvePrewarmCandidate({
+        segments: playback.segments,
+        activeSegment: playback.activeSegment,
+        playheadSec: playback.playheadSec,
+        playing: playback.playing,
+        inDissolve: liveTransition.type === "dissolve",
+      }),
+    [playback.segments, playback.activeSegment, playback.playheadSec, playback.playing, liveTransition.type],
   );
+  const prewarmTake = prewarmSeg ? workspace.takes.find((t) => t.id === prewarmSeg.visualTakeId) : undefined;
+  const prewarmSrc = prewarmTake && isVideoMediaPath(prewarmTake.mediaPath) ? resolveSrc(prewarmTake.mediaPath) : null;
+
+  const dipGainFor = (index: number) => previewDipAudioGain(playback.segments, index, playback.playheadSec);
+
+  // J/L-Cut (`shot.audioJcutSec`) real-time audio windowing:
+  // - Negative `audioJcutSec` (J-Cut): incoming shot's dialogue enters early by `|jcut|` seconds before `seg.startSec`.
+  // - Positive `audioJcutSec` (L-Cut): current shot's dialogue trails by `+jcut` seconds past `seg.endSec`.
+  const audible = playback.segments.flatMap((seg) => {
+    const jcut = seg.shot.audioJcutSec ?? 0;
+    const audioStartSec = Math.max(0, seg.startSec + Math.min(0, jcut));
+    const audioEndSec = seg.endSec + Math.max(0, jcut);
+    if (playback.playheadSec >= audioStartSec && playback.playheadSec < audioEndSec) {
+      return [{ seg, audioStartSec }];
+    }
+    return [];
+  });
+
   const clipGain = (shot: typeof currentShot, hasSpeech: boolean) => {
     if (!shot || shot.nativeAudioEnabled === false) return 0;
     const mode = shot.audioMode ?? "auto";
@@ -64,6 +105,7 @@ export function TimelinePreviewFrame(props: {
     if (mode === "ambient_plus_vo") return hasSpeech ? Math.pow(10, -10 / 20) : 1;
     return hasSpeech ? 0 : 1;
   };
+
   return (
     <>
       {previewSrc && playback.activeSegment ? (
@@ -79,21 +121,36 @@ export function TimelinePreviewFrame(props: {
             volume={clipGain(incomingSegment.shot, Boolean(incomingSegment.speechTakeId)) * blend * dipGainFor(incomingSegment.index)} />
         </div>
       )}
+      {prewarmSeg && prewarmTake && prewarmSrc && (
+        <PrewarmNextShotVideo key={`prewarm_${prewarmTake.id}`} takeId={prewarmTake.id} src={prewarmSrc} targetStartSec={prewarmSeg.trimInSec} />
+      )}
       <EditorLivePreviewOverlay transition={liveTransition} lastTriggeredSfx={lastTriggeredSfx} />
       <EditorSafeZoneOverlay visible={safeZoneVisible} aspectRatio={workspace.project.aspectRatio} flashOpacity={liveCinematic.flashOpacity} inFreezeTail={playback.inFreezeTail} />
-      {audible.map((seg) => {
+      {audible.map(({ seg, audioStartSec }) => {
         if (!seg.speechTakeId || seg.shot.audioMode === "native_dialogue") return null;
         const take = workspace.takes.find((t) => t.id === seg.speechTakeId);
         const src = resolveSrc(take?.mediaPath);
-        const volume = (seg === incomingSegment ? blend : 1 - blend) * dipGainFor(seg.index);
-        return src ? <TimelinePreviewSpeech key={seg.shot.id} src={src} segment={seg} timeSec={playback.playheadSec} playing={playback.playing} volume={volume} /> : null;
+        const baseVol = incomingSegment ? (seg === incomingSegment ? blend : 1 - blend) : 1;
+        const volume = baseVol * dipGainFor(seg.index);
+        return src ? (
+          <TimelinePreviewSpeech
+            key={seg.shot.id}
+            src={src}
+            segment={seg}
+            audioStartSec={audioStartSec}
+            timeSec={playback.playheadSec}
+            playing={playback.playing}
+            volume={volume}
+          />
+        ) : null;
       })}
-      {audible.map((seg) => {
+      {audible.map(({ seg }) => {
         const pna = resolveActivePreservedNativeAudio(seg.shot, Boolean(seg.speechTakeId));
         if (!pna) return null;
         const src = resolveSrc(pna.mediaPath);
         const db = (seg.speechTakeId ? -10 : 0) + (pna.gainDb ?? 0);
-        const volume = Math.pow(10, db / 20) * (seg === incomingSegment ? blend : 1 - blend) * dipGainFor(seg.index);
+        const baseVol = incomingSegment ? (seg === incomingSegment ? blend : 1 - blend) : 1;
+        const volume = Math.pow(10, db / 20) * baseVol * dipGainFor(seg.index);
         return src ? <TimelinePreviewPreservedAudio key={`pna_${seg.shot.id}`} src={src} preserved={pna} segment={seg} timeSec={playback.playheadSec} playing={playback.playing} volume={volume} /> : null;
       })}
     </>

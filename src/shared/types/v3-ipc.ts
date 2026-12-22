@@ -16,6 +16,7 @@ export const V3_IPC_CHANNELS = {
   TRANSLATE_EPISODE_SUBTITLES: "aivora:v3:translate-episode-subtitles",
   IMPORT_ASSET_VARIANT_IMAGE: "aivora:v3:import-asset-variant-image",
   CANCEL_RUNNING_JOB: "aivora:v3:cancel-running-job",
+  GET_MEDIA_FILMSTRIP: "aivora:v3:get-media-filmstrip",
 } as const;
 
 export type AudioFirstSyncShotResult = {
@@ -125,4 +126,19 @@ export interface V3DesktopApiMethods {
     sourceFilePath?: string;
   }) => Promise<V3SimpleMediaResult>;
   cancelRunningJob: (input: { projectId: string; jobId: string }) => Promise<{ ok: boolean; message: string }>;
+  getMediaFilmstrip: (input: {
+    projectId: string;
+    mediaPath: string;
+    tileCount?: number;
+    trimInSec?: number;
+    trimOutSec?: number;
+  }) => Promise<MediaFilmstripResult>;
 }
+
+export type MediaFilmstripResult = {
+  ok: boolean;
+  cached?: boolean;
+  spriteMediaPath: string | null;
+  tileCount: number;
+  message: string;
+};

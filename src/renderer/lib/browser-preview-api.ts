@@ -385,6 +385,12 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     translateEpisodeSubtitles: async () => ({ ok: false, message: "请在桌面端执行出海多语种台词译制" }),
     importAssetVariantImage: desktopOnly("请在桌面端导入角色衣橱造型参考图"),
     cancelRunningJob: async () => ({ ok: false, message: "当前没有可取消的本地任务" }),
+    getMediaFilmstrip: async () => ({
+      ok: false,
+      spriteMediaPath: null,
+      tileCount: 0,
+      message: "浏览器预览模式跳过本地 FFmpeg 胶片缩略图",
+    }),
     mediaUrl: (_projectId, relativePath) => relativePath,
     resolveDroppedFilePath: () => null,
   };

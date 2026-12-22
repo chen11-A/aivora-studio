@@ -26,6 +26,7 @@ import { saveContentAddressedBytes } from "../storage/cas-file";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
+import { registerV3ExtraIpcHandlers } from "./register-v3-extra-ipc";
 
 function insertAndSelectTake(
   projects: ProjectStore,
@@ -367,5 +368,10 @@ export function registerV3IpcHandlers(deps: {
   handle(V3_IPC_CHANNELS.CANCEL_RUNNING_JOB, (input: { projectId: string; jobId: string }) => {
     if (!deps.jobQueue) return { ok: false, message: "任务队列未就绪" };
     return deps.jobQueue.cancelRunningJob(input.projectId, input.jobId);
+  });
+
+  registerV3ExtraIpcHandlers({
+    projects: deps.projects,
+    assertAuthorized: deps.assertAuthorized,
   });
 }

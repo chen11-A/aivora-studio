@@ -156,6 +156,7 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   translateEpisodeSubtitles: IPC_CHANNELS.TRANSLATE_EPISODE_SUBTITLES,
   importAssetVariantImage: IPC_CHANNELS.IMPORT_ASSET_VARIANT_IMAGE,
   cancelRunningJob: IPC_CHANNELS.CANCEL_RUNNING_JOB,
+  getMediaFilmstrip: IPC_CHANNELS.GET_MEDIA_FILMSTRIP,
 };
 
 export const IPC_EVENT_SPEC: Record<
