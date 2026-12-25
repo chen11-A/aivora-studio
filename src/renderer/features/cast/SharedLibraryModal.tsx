@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { Download, FolderHeart, Loader2, Trash2, X } from "lucide-react";
+import { Download, FolderHeart, Loader2, RotateCcw, Trash2, X } from "lucide-react";
 import type { SharedLibraryAsset } from "@shared/types/v23-features";
+import type { V33SharedImportJournalItem } from "@shared/types/v33-safety-ipc";
 import { ModalShell } from "../../components/ui/OverlayShell";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { getAssetKindLabel } from "../../lib/human-labels";
@@ -14,6 +15,7 @@ export function SharedLibraryModal(props: {
   const { open, projectId, onClose } = props;
   const showToast = useStudioStore((s) => s.showToast);
   const [items, setItems] = useState<SharedLibraryAsset[]>([]);
+  const [imports, setImports] = useState<V33SharedImportJournalItem[]>([]);
   const [filter, setFilter] = useState<"all" | "character" | "scene" | "prop">("all");
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -21,15 +23,20 @@ export function SharedLibraryModal(props: {
   const loadList = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await getDesktopClient().listSharedLibraryAssets();
-      if (res.ok) setItems(res.items);
-      else showToast(res.message || "读取共享库失败。");
+      const client = getDesktopClient();
+      const [libRes, impRes] = await Promise.all([
+        client.listSharedLibraryAssets(),
+        client.v33ListSharedImports(projectId),
+      ]);
+      if (libRes.ok) setItems(libRes.items);
+      else showToast(libRes.message || "读取共享库失败。");
+      if (impRes.ok) setImports(impRes.items);
     } catch (error) {
       showToast(error instanceof Error ? error.message : String(error));
     } finally {
       setLoading(false);
     }
-  }, [showToast]);
+  }, [projectId, showToast]);
 
   useEffect(() => {
     if (open) void loadList();
@@ -39,16 +46,41 @@ export function SharedLibraryModal(props: {
     setBusyId(item.id);
     try {
       if (!(await flushPendingSaves())) throw new Error("请先完成作品保存。");
-      const res = await getDesktopClient().importSharedAssetToProject({
+      const res = await getDesktopClient().v33ImportSharedAssetSafe({
         projectId,
         sharedAssetId: item.id,
+        conflictPolicy: "rename",
       });
       if (res.ok && res.workspace) {
         if (useStudioStore.getState().workspace?.project.id === projectId) {
           useStudioStore.getState().applyIncomingWorkspace(res.workspace);
         }
         showToast(res.message);
-        onClose();
+        await loadList();
+      } else {
+        showToast(res.message);
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleUndoImport(entry: V33SharedImportJournalItem) {
+    setBusyId(entry.id);
+    try {
+      if (!(await flushPendingSaves())) throw new Error("请先完成作品保存。");
+      const res = await getDesktopClient().v33UndoSharedImport({
+        projectId,
+        importId: entry.id,
+      });
+      if (res.ok && res.workspace) {
+        if (useStudioStore.getState().workspace?.project.id === projectId) {
+          useStudioStore.getState().applyIncomingWorkspace(res.workspace);
+        }
+        showToast(res.message);
+        await loadList();
       } else {
         showToast(res.message);
       }
@@ -73,6 +105,9 @@ export function SharedLibraryModal(props: {
   }
 
   const filtered = filter === "all" ? items : items.filter((i) => i.kind === filter);
+  const appliedImports = imports.filter(
+    (entry) => entry.status === "applied" && entry.assetAction !== "unchanged",
+  );
 
   return (
     <ModalShell
@@ -87,10 +122,10 @@ export function SharedLibraryModal(props: {
           <div>
             <h2 className="text-[15px] font-semibold text-[var(--text-primary)] flex items-center gap-2">
               <FolderHeart className="w-4 h-4 text-[var(--accent-primary-text)]" />
-              <span>跨作品共享资产库（系列剧 / 第二季一键复用）</span>
+              <span>跨作品共享资产库（系列剧 / 第二季安全复用）</span>
             </h2>
             <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-              把已锁定的角色三视图、场景设定沉淀到工作区共享库；引用到新作品会自动校验并复制文件，不影响归档迁移。
+              经临时文件 SHA-256 复核后独占写入，同名自动带哈希后缀新建，绝不覆盖已有素材并支持撤销。
             </p>
           </div>
           <button
@@ -127,7 +162,7 @@ export function SharedLibraryModal(props: {
           ))}
         </div>
 
-        <div className="panel-scroll max-h-[430px] pr-1">
+        <div className="panel-scroll max-h-[380px] pr-1">
           {loading ? (
             <div className="py-12 flex items-center justify-center gap-2 text-[12px] text-[var(--text-muted)]">
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -159,7 +194,7 @@ export function SharedLibraryModal(props: {
                         />
                       ) : (
                         <span className="text-[11px] text-[var(--text-muted)]">
-                          {item.mediaRelPath ? "图片不可用，需核对" : "纯设定卡片"}
+                          {item.mediaRelPath ? "图片校验未通过，需核对" : "纯设定卡片"}
                         </span>
                       )}
                       <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/70 text-[10px] text-white">
@@ -189,7 +224,7 @@ export function SharedLibraryModal(props: {
                           ) : (
                             <Download className="w-3 h-3" />
                           )}
-                          <span>引用到本作品</span>
+                          <span>安全引用到本作品</span>
                         </button>
                         <button
                           type="button"
@@ -208,6 +243,41 @@ export function SharedLibraryModal(props: {
             </div>
           )}
         </div>
+
+        {appliedImports.length > 0 && (
+          <div
+            data-testid="shared-library-import-history"
+            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-2.5 flex flex-col gap-1.5"
+          >
+            <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+              本作品最近导入记录（撤销仅删除本次新建且哈希未变的文件）
+            </div>
+            <div className="max-h-24 overflow-auto flex flex-col gap-1">
+              {appliedImports.slice(0, 6).map((entry) => (
+                <div
+                  key={entry.id}
+                  className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-secondary)]"
+                >
+                  <span className="truncate">
+                    {entry.message || entry.sharedAssetId}
+                    {entry.destRelPath ? ` · ${entry.destRelPath}` : ""}
+                    {entry.sourceSha256 ? ` (${entry.sourceSha256.slice(0, 8)})` : ""}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={`btn-undo-shared-import-${entry.id}`}
+                    disabled={busyId === entry.id}
+                    onClick={() => void handleUndoImport(entry)}
+                    className="btn-secondary h-6 px-2 text-[10px] shrink-0"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>撤销导入</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </ModalShell>
   );
