@@ -55,7 +55,7 @@ export function registerSpatialStageIpc(deps: SpatialStageIpcDeps): void {
         const picked = await resolveOrPickOpenFile({
           sourceFilePath: input.sourceFilePath,
           getWindow: deps.getWindow,
-          title: "选择 3D 场景空间文件（.glb / .ply / .splat 或深度图 .png）",
+          title: "选择 3D 场景空间文件（.glb / 内嵌 .gltf / .ply / .splat 或深度图 .png）",
           filters: [
             {
               name: "3D 场景与深度图",

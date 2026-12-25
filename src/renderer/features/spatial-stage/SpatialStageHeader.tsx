@@ -35,8 +35,9 @@ type Props = {
   onInheritPrevEnd: () => void;
   onAutoReset: () => void;
   onFixAxis: () => void;
-  /** 打开本场景 3D 空间（导入 / 云端生成真深度或 3D 主体） */
+  /** 打开本场景 3D 空间（导入 / 云端生成真深度或 3D 主体；未关联场景时触发就地新建/绑定） */
   onOpenSceneWorld?: () => void;
+  hasSceneAsset?: boolean;
   v3Actions?: React.ReactNode;
   onClose: () => void;
 };
@@ -63,6 +64,7 @@ export function SpatialStageHeader(props: Props) {
     onAutoReset,
     onFixAxis,
     onOpenSceneWorld,
+    hasSceneAsset = true,
     v3Actions,
     onClose,
   } = props;
@@ -154,13 +156,21 @@ export function SpatialStageHeader(props: Props) {
           {onOpenSceneWorld && (
             <button
               type="button"
-              data-testid="spatial-open-scene-world-btn"
+              data-testid={hasSceneAsset ? "spatial-open-scene-world-btn" : "spatial-bind-scene-btn"}
               onClick={onOpenSceneWorld}
-              title="导入或云端生成本场景的真深度 / 3D 空间"
-              className="aivora-pressable h-7 px-2 rounded-lg bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] inline-flex items-center gap-1 cursor-pointer"
+              title={
+                hasSceneAsset
+                  ? "导入或云端生成本场景的真深度 / 3D 空间"
+                  : "本镜尚未关联场景，点击就地新建本地场景或选择已有场景并关联"
+              }
+              className={`aivora-pressable h-7 px-2 rounded-lg border text-[11px] inline-flex items-center gap-1 cursor-pointer ${
+                hasSceneAsset
+                  ? "bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)] text-[var(--text-secondary)]"
+                  : "bg-[var(--accent-primary-soft)] hover:bg-[var(--bg-hover)] border-[var(--accent-primary-border)] text-[var(--accent-primary-text)] font-medium"
+              }`}
             >
               <Globe2 className="w-3.5 h-3.5" />
-              <span>本场 3D 空间</span>
+              <span>{hasSceneAsset ? "本场 3D 空间" : "关联/新建本地场景"}</span>
             </button>
           )}
           {v3Actions}

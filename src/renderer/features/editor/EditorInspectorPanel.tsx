@@ -9,6 +9,7 @@ import type { Asset, ColorGradePreset, Episode, EpisodeBgmCue, ProjectWorkspace,
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { useStudioStore } from "../../store/useStudioStore";
 import { BgmTrackControls } from "./BgmTrackControls";
+import { MotionReviewPanel } from "./MotionReviewPanel";
 import { ShotCinematicControls } from "./ShotCinematicControls";
 import { ShotOverlayControls } from "./ShotOverlayControls";
 import { ShotSeamContinuityCard } from "./ShotSeamContinuityCard";
@@ -290,6 +291,13 @@ export const EditorInspectorPanel = memo(function EditorInspectorPanel(props: {
                   episodeColorGrade={episodeColorGrade}
                   shot={currentShot}
                   onUpdateShot={(patch) => editShot({ shotId: currentShot.id, ...patch })}
+                />
+              )}
+
+              {currentShot && (
+                <MotionReviewPanel
+                  projectId={workspace.project.id}
+                  shot={currentShot}
                 />
               )}
 

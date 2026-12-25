@@ -89,7 +89,7 @@ export function SpatialStageInspector(props: Props) {
   const bookmarks = spatialWorld?.cameraBookmarks ?? [];
 
   return (
-    <aside className="w-[310px] shrink-0 border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col min-h-0">
+    <aside className="w-full flex-1 bg-[var(--bg-surface)] flex flex-col min-h-0">
       <div className="panel-scroll flex-1 p-3 flex flex-col gap-3 text-[11px]">
         {/* Preview selection is local to the window; capture uses the saved export pass. */}
         <div className="flex flex-col gap-1">

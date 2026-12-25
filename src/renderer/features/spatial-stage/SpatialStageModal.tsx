@@ -11,12 +11,13 @@ import {
   resolveInitialSpatialBlocking,
   resolveSceneUpstreamSpatialContext,
 } from "@shared/spatial-auto-blocking";
-import { syncStaticEndKeyframes } from "@shared/spatial-lens";
-import type { ProjectWorkspace, Shot } from "@shared/types/domain";
+import { adaptCameraPoseForAspectRatio, syncStaticEndKeyframes } from "@shared/spatial-lens";
+import type { AspectRatio, ProjectWorkspace, Shot } from "@shared/types/domain";
 import {
   SceneSpatialWorldSchema,
   type ShotSpatialBlocking,
   type SpatialCameraBookmark,
+  type SpatialRenderPass,
 } from "@shared/types/spatial-stage";
 import { ModalShell } from "../../components/ui/OverlayShell";
 import { getDesktopClient } from "../../lib/desktop-client";
@@ -33,6 +34,8 @@ import { SpatialStageFooter } from "./SpatialStageFooter";
 import { SpatialStageHeader } from "./SpatialStageHeader";
 import { SpatialStageInspector } from "./SpatialStageInspector";
 import { SpatialBakeBindingPanel } from "./SpatialBakeBindingPanel";
+import { SpatialSceneBinding } from "./SpatialSceneBinding";
+import { SceneSpatialProfilePanel } from "./SceneSpatialProfilePanel";
 import SceneSpatialWorldModal from "./SceneSpatialWorldModal";
 import { computeOtsReversePair } from "@shared/spatial-camera-axis";
 import { SpatialPerspectiveOverlay } from "./SpatialPerspectiveOverlay";
@@ -48,6 +51,8 @@ type Props = {
   onSelectShot?: (shotId: string) => void;
 };
 
+type RightSidebarTab = "stage" | "profile";
+
 export default function SpatialStageModal(props: Props) {
   const { open, onClose, workspace, currentShot, prevShot, onSelectShot } = props;
   const showToast = useStudioStore((s) => s.showToast);
@@ -61,6 +66,13 @@ export default function SpatialStageModal(props: Props) {
         .filter((s) => s.episodeId === currentShot.episodeId)
         .sort((a, b) => a.orderIndex - b.orderIndex),
     [workspace.shots, currentShot.episodeId],
+  );
+  const sceneShots = useMemo(
+    () =>
+      workspace.shots
+        .filter((s) => s.sceneId === currentShot.sceneId)
+        .sort((a, b) => a.orderIndex - b.orderIndex),
+    [workspace.shots, currentShot.sceneId],
   );
   const currentShotIdx = epShots.findIndex((s) => s.id === currentShot.id);
   const prevShotItem = currentShotIdx > 0 ? (epShots[currentShotIdx - 1] ?? null) : null;
@@ -85,7 +97,11 @@ export default function SpatialStageModal(props: Props) {
     );
   }, [workspace, prevShot, currentShot]);
 
+  const [bindingScene, setBindingScene] = useState(false);
+  const [sidebarTab, setSidebarTab] = useState<RightSidebarTab>("stage");
   const [viewMode, setViewMode] = useState<SpatialStageViewMode>("camera");
+  const [previewRenderPass, setPreviewRenderPass] = useState<SpatialRenderPass>("backdrop_composite");
+  const [previewAspect, setPreviewAspect] = useState<AspectRatio>(workspace.project.aspectRatio);
   const [activeEdge, setActiveEdge] = useState<EditableKeyframeEdge>("start");
   const activeEdgeRef = useRef<EditableKeyframeEdge>(activeEdge);
   activeEdgeRef.current = activeEdge;
@@ -106,12 +122,38 @@ export default function SpatialStageModal(props: Props) {
   function handleChangeBlocking(next: ShotSpatialBlocking) {
     history.commit(next);
   }
+
+  // R48: Same camera pose adapted across landscape (16:9) & portrait (9:16) preview ratios
+  const projectAspect = workspace.project.aspectRatio;
+  const displayBlocking = useMemo<ShotSpatialBlocking>(() => {
+    if (previewAspect === projectAspect) return blocking;
+    return {
+      ...blocking,
+      cameraStart: adaptCameraPoseForAspectRatio(blocking.cameraStart, projectAspect, previewAspect),
+      cameraEnd: adaptCameraPoseForAspectRatio(blocking.cameraEnd, projectAspect, previewAspect),
+    };
+  }, [blocking, projectAspect, previewAspect]);
+
+  function handleCanvasBlockingChange(nextFromCanvas: ShotSpatialBlocking) {
+    if (previewAspect === projectAspect) {
+      handleChangeBlocking(nextFromCanvas);
+      return;
+    }
+    handleChangeBlocking({
+      ...nextFromCanvas,
+      cameraStart: adaptCameraPoseForAspectRatio(nextFromCanvas.cameraStart, previewAspect, projectAspect),
+      cameraEnd: adaptCameraPoseForAspectRatio(nextFromCanvas.cameraEnd, previewAspect, projectAspect),
+    });
+  }
+
   const [selectedActorId, setSelectedActorId] = useState<string | null>(
     blocking.actors[0]?.assetId ?? null,
   );
   const [playProgress, setPlayProgress] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [baking, setBaking] = useState(false); const [calibrating, setCalibrating] = useState(false); const [otsFlip, setOtsFlip] = useState(false);
+  const [baking, setBaking] = useState(false);
+  const [calibrating, setCalibrating] = useState(false);
+  const [otsFlip, setOtsFlip] = useState(false);
 
   const hasRealFirstFrame = useMemo(() => {
     const firstTake = resolveConfirmedFirstFrameTake(currentShot, workspace.takes);
@@ -141,7 +183,9 @@ export default function SpatialStageModal(props: Props) {
     setWorldLoadError(null);
     setPlayProgress(0);
     setActiveEdge("start");
-  }, [open, currentShot.id, routeSupport.supportsDirectRefVideo]);
+    setPreviewRenderPass("backdrop_composite");
+    setPreviewAspect(workspace.project.aspectRatio);
+  }, [open, currentShot.id, routeSupport.supportsDirectRefVideo, workspace.project.aspectRatio]);
 
   useEffect(() => {
     if (!playing) return;
@@ -254,6 +298,10 @@ export default function SpatialStageModal(props: Props) {
 
   async function handleBakeAndApply(opts?: { openFirstFrameGen?: boolean }) {
     if (!canvasHandleRef.current || baking) return;
+    if (previewAspect !== projectAspect) {
+      showToast(`当前处于 ${previewAspect} 跨画幅预览，请先切回作品画幅 ${projectAspect} 后再烘焙。`, 4000);
+      return;
+    }
     setPlaying(false);
     setBaking(true);
     try {
@@ -315,6 +363,7 @@ export default function SpatialStageModal(props: Props) {
         activeEdge={activeEdge}
         baking={baking}
         axisReport={axisReport}
+        hasSceneAsset={Boolean(sceneAsset)}
         onSelectPrevShot={onSelectShot && prevShotItem ? () => onSelectShot(prevShotItem.id) : onSelectShot ? () => {} : undefined}
         onSelectNextShot={onSelectShot && nextShotItem ? () => onSelectShot(nextShotItem.id) : onSelectShot ? () => {} : undefined}
         onChangeViewMode={setViewMode}
@@ -344,17 +393,102 @@ export default function SpatialStageModal(props: Props) {
           setBlocking((curr) => mirrorCameraBackToSafeAxis(curr, prevEffectiveBlocking));
           showToast("已将摄像机镜像回 180° 安全轴线侧，角色左右连戏已恢复一致");
         }}
-        onOpenSceneWorld={sceneAsset ? () => setWorldModalOpen(true) : undefined}
-        v3Actions={<SpatialV3ToolbarActions canUndo={history.canUndo} canRedo={history.canRedo} calibrating={calibrating} hasTwoActors={blocking.actors.length >= 2} onUndo={history.undo} onRedo={history.redo} onToggleCalibrate={() => setCalibrating((v) => !v)} onReverseOts={() => { const pair = computeOtsReversePair(blocking); if (!pair) return; const pose = otsFlip ? pair.otsAtoB : pair.otsBtoA; setOtsFlip((v) => !v); setBlocking((c) => ({ ...c, cameraStart: pose, cameraEnd: pose })); showToast(otsFlip ? "已切换为 A→B 过肩正打（180° 安全轴线）" : "已切换为 B→A 过肩反打（180° 安全轴线）"); }} onExportOpenPack={() => void client.exportSpatialOpenPack({ projectId: workspace.project.id, shotId: currentShot.id }).then((r) => showToast(r.message))} />}
+        onOpenSceneWorld={() => (sceneAsset ? setWorldModalOpen(true) : setBindingScene(true))}
+        v3Actions={
+          <SpatialV3ToolbarActions
+            canUndo={history.canUndo}
+            canRedo={history.canRedo}
+            calibrating={calibrating}
+            hasTwoActors={blocking.actors.length >= 2}
+            onUndo={history.undo}
+            onRedo={history.redo}
+            onToggleCalibrate={() => setCalibrating((v) => !v)}
+            onReverseOts={() => {
+              const pair = computeOtsReversePair(blocking);
+              if (!pair) return;
+              const pose = otsFlip ? pair.otsAtoB : pair.otsBtoA;
+              setOtsFlip((v) => !v);
+              setBlocking((c) => ({ ...c, cameraStart: pose, cameraEnd: pose }));
+              showToast(
+                otsFlip
+                  ? "已切换为 A→B 过肩正打（180° 安全轴线）"
+                  : "已切换为 B→A 过肩反打（180° 安全轴线）",
+              );
+            }}
+            onExportOpenPack={() =>
+              void client
+                .exportSpatialOpenPack({ projectId: workspace.project.id, shotId: currentShot.id })
+                .then((r) => showToast(r.message))
+            }
+          />
+        }
         onClose={onClose}
       />
 
-      {/* Main Stage + Right Inspector */}
+      {/* R48 precision disclaimer + unassociated local scene quick binding */}
+      <div
+        data-testid="spatial-preview-disclaimer"
+        className="px-4 py-1.5 bg-[var(--bg-inset)] border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)] shrink-0"
+      >
+        <span>
+          简化点云/深度预览，不代表生成画面遵循；沙盘用于机位与遮挡预演，最终请对照真实生成画面复核。
+        </span>
+        {!sceneAsset && (
+          <button
+            type="button"
+            data-testid="spatial-inline-bind-scene-btn"
+            onClick={() => setBindingScene(true)}
+            className="aivora-pressable px-2 py-0.5 rounded bg-[var(--accent-primary-soft)] border border-[var(--accent-primary-border)] text-[var(--accent-primary-text)] text-[10px] font-medium cursor-pointer"
+          >
+            未关联场景 · 选择或新建本地场景并关联本镜
+          </button>
+        )}
+      </div>
+
+      {/* Main Stage + Right Sidebar (Stage Inspector / Scene Spatial Profile) */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <div className="flex-1 min-w-0 p-3.5 flex flex-col gap-2.5 bg-[var(--bg-canvas)]">
           <div className="relative flex-1 min-h-0 flex flex-col">
-            <SpatialStageCanvas ref={canvasHandleRef} aspectRatio={workspace.project.aspectRatio} blocking={blocking} playProgress={playProgress} viewMode={viewMode} activeEdge={activeEdge} selectedActorId={selectedActorId} sceneImageUrl={sceneImageUrl} worldAssetUrl={worldAssetUrl} actorImageUrls={actorImageUrls} spatialWorld={sceneAsset?.spatialWorld} onSelectActor={setSelectedActorId} onChangeBlocking={handleChangeBlocking} onWorldError={setWorldLoadError} />
-            {calibrating && <SpatialPerspectiveOverlay widthPx={workspace.project.aspectRatio === "9:16" ? 720 : 1280} heightPx={workspace.project.aspectRatio === "9:16" ? 1280 : 720} onClose={() => setCalibrating(false)} onApply={({ vFovDeg, pitchDeg }) => { setBlocking((c) => ({ ...c, cameraStart: { ...c.cameraStart, fovDeg: Math.round(vFovDeg), position: [c.cameraStart.position[0], c.cameraStart.position[1] + Math.sin((pitchDeg * Math.PI) / 180) * 1.2, c.cameraStart.position[2]] } })); setCalibrating(false); showToast(`已按 fSpy 双灭点标定应用焦距 FOV ${vFovDeg.toFixed(1)}°`); }} />}
+            <SpatialStageCanvas
+              ref={canvasHandleRef}
+              aspectRatio={previewAspect}
+              blocking={displayBlocking}
+              previewRenderPass={previewRenderPass}
+              playProgress={playProgress}
+              viewMode={viewMode}
+              activeEdge={activeEdge}
+              selectedActorId={selectedActorId}
+              sceneImageUrl={sceneImageUrl}
+              worldAssetUrl={worldAssetUrl}
+              actorImageUrls={actorImageUrls}
+              spatialWorld={sceneAsset?.spatialWorld}
+              onSelectActor={setSelectedActorId}
+              onChangeBlocking={handleCanvasBlockingChange}
+              onWorldError={setWorldLoadError}
+            />
+            {calibrating && (
+              <SpatialPerspectiveOverlay
+                widthPx={previewAspect === "9:16" ? 720 : 1280}
+                heightPx={previewAspect === "9:16" ? 1280 : 720}
+                onClose={() => setCalibrating(false)}
+                onApply={({ vFovDeg, pitchDeg }) => {
+                  setBlocking((c) => ({
+                    ...c,
+                    cameraStart: {
+                      ...c.cameraStart,
+                      fovDeg: Math.round(vFovDeg),
+                      position: [
+                        c.cameraStart.position[0],
+                        c.cameraStart.position[1] + Math.sin((pitchDeg * Math.PI) / 180) * 1.2,
+                        c.cameraStart.position[2],
+                      ],
+                    },
+                  }));
+                  setCalibrating(false);
+                  showToast(`已按 fSpy 双灭点标定应用焦距 FOV ${vFovDeg.toFixed(1)}°`);
+                }}
+              />
+            )}
           </div>
 
           {worldLoadError && (
@@ -366,7 +500,7 @@ export default function SpatialStageModal(props: Props) {
             </div>
           )}
 
-          {/* Playback scrubber & compiled spatial prompt preview */}
+          {/* Playback scrubber, aspect ratio check & compiled spatial prompt preview */}
           <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3 py-2 flex flex-col gap-1.5">
             <div className="flex items-center gap-2.5">
               <button
@@ -391,9 +525,31 @@ export default function SpatialStageModal(props: Props) {
                 }}
                 className="flex-1 accent-[var(--accent-primary)]"
               />
-              <span className="tabular-nums text-[11px] text-[var(--text-secondary)] w-24 text-right">
+              <span className="tabular-nums text-[11px] text-[var(--text-secondary)] w-12 text-right">
                 {Math.round(playProgress * 100)}%
               </span>
+              <div
+                className="inline-flex items-center rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5 text-[10px]"
+                role="group"
+                aria-label="横竖画幅同机位预览"
+              >
+                {(["16:9", "9:16"] as const).map((ratio) => (
+                  <button
+                    key={ratio}
+                    type="button"
+                    data-testid={`spatial-aspect-toggle-${ratio.replace(":", "-")}`}
+                    aria-pressed={previewAspect === ratio}
+                    onClick={() => setPreviewAspect(ratio)}
+                    className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                      previewAspect === ratio
+                        ? "bg-[var(--accent-primary)] text-white font-medium"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {ratio}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--text-secondary)]">
               {([["起", 0], ["中", 0.5], ["末", 1]] as const).map(([label, progress]) => (
@@ -401,58 +557,112 @@ export default function SpatialStageModal(props: Props) {
                   type="button"
                   key={label}
                   aria-label={`查看${label}段构图`}
-                  onClick={() => { setPlaying(false); setPlayProgress(progress); }}
+                  onClick={() => {
+                    setPlaying(false);
+                    setPlayProgress(progress);
+                  }}
                   aria-pressed={playProgress === progress}
                   className="btn-secondary !px-2 !py-0.5"
-                >{label}</button>
+                >
+                  {label}
+                </button>
               ))}
-              <span>检查构图与走位；动作先后和停顿看表演单。镜头 {currentShot.durationSec}s；构图参考烘焙 {guideDurationSec}s。</span>
+              <span>
+                检查构图与走位；动作先后和停顿看表演单。镜头 {currentShot.durationSec}s；构图参考烘焙 {guideDurationSec}s。
+              </span>
+              {previewAspect !== projectAspect && (
+                <span data-testid="spatial-aspect-mismatch-note" className="text-[var(--accent-amber-text)]">
+                  正在以 {previewAspect} 预览同一机位（等效焦段自动适配；烘焙请切回 {projectAspect}）。
+                </span>
+              )}
             </div>
             {promptPreview && (
               <p
                 data-testid="spatial-compiled-prompt-preview"
-                className="text-[10px] text-[var(--text-muted)] truncate"
+                className="text-[11px] text-[var(--text-secondary)] max-h-20 overflow-y-auto"
                 title={promptPreview}
               >
-                自动注入连戏锚点：{promptPreview}
+                机位与走位的文字草稿 · {promptPreview}
               </p>
             )}
           </div>
         </div>
 
-        <SpatialStageInspector
-          blocking={blocking}
-          activeEdge={activeEdge}
-          selectedActorId={selectedActorId}
-          sceneName={sceneAsset?.name ?? scene?.title ?? null}
-          spatialWorld={sceneAsset?.spatialWorld}
-          aspectRatio={workspace.project.aspectRatio}
-          bindingPanel={
-            <SpatialBakeBindingPanel
-              renderPass={blocking.renderPass}
-              routeSupport={routeSupport}
-              bindReferenceVideo={bindReferenceVideo}
-              bindFirstFrameTake={bindFirstFrameTake}
-              bindEndFrame={bindEndFrame}
-              hasRealFirstFrame={hasRealFirstFrame}
-              onToggleBindRefVideo={setBindReferenceVideo}
-              onToggleBindFirstFrame={setBindFirstFrameTake}
-              onToggleBindEndFrame={setBindEndFrame}
+        <div className="w-[310px] shrink-0 border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col min-h-0">
+          <div className="p-2 border-b border-[var(--border-subtle)] grid grid-cols-2 gap-1 text-[11px] shrink-0">
+            <button
+              type="button"
+              data-testid="spatial-sidebar-tab-stage"
+              onClick={() => setSidebarTab("stage")}
+              className={`h-7 rounded-md font-medium cursor-pointer ${
+                sidebarTab === "stage"
+                  ? "bg-[var(--accent-primary)] text-white"
+                  : "bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              机位与排布
+            </button>
+            <button
+              type="button"
+              data-testid="spatial-sidebar-tab-profile"
+              onClick={() => setSidebarTab("profile")}
+              className={`h-7 rounded-md font-medium cursor-pointer ${
+                sidebarTab === "profile"
+                  ? "bg-[var(--accent-primary)] text-white"
+                  : "bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              场景空间档案
+            </button>
+          </div>
+
+          {sidebarTab === "stage" ? (
+            <SpatialStageInspector
+              previewRenderPass={previewRenderPass}
+              onChangePreviewRenderPass={setPreviewRenderPass}
+              hasSceneImage={Boolean(sceneImageUrl)}
+              blocking={blocking}
+              activeEdge={activeEdge}
+              selectedActorId={selectedActorId}
+              sceneName={sceneAsset?.name ?? scene?.title ?? null}
+              spatialWorld={sceneAsset?.spatialWorld}
+              aspectRatio={previewAspect}
+              bindingPanel={
+                <SpatialBakeBindingPanel
+                  renderPass={blocking.renderPass}
+                  routeSupport={routeSupport}
+                  bindReferenceVideo={bindReferenceVideo}
+                  bindFirstFrameTake={bindFirstFrameTake}
+                  bindEndFrame={bindEndFrame}
+                  hasRealFirstFrame={hasRealFirstFrame}
+                  onToggleBindRefVideo={setBindReferenceVideo}
+                  onToggleBindFirstFrame={setBindFirstFrameTake}
+                  onToggleBindEndFrame={setBindEndFrame}
+                />
+              }
+              onSelectActor={setSelectedActorId}
+              onChangeBlocking={handleChangeBlocking}
+              onSaveCameraBookmark={(label) => void handleSaveBookmark(label)}
+              onDeleteCameraBookmark={(id) => void handleDeleteBookmark(id)}
+              onApplyCameraBookmark={(bm) => {
+                setBlocking((curr) =>
+                  activeEdge === "start"
+                    ? { ...curr, cameraStart: bm.pose, cameraEnd: bm.pose }
+                    : { ...curr, cameraEnd: bm.pose },
+                );
+                showToast(`已调用固定机位「${bm.label}」`);
+              }}
             />
-          }
-          onSelectActor={setSelectedActorId}
-          onChangeBlocking={handleChangeBlocking}
-          onSaveCameraBookmark={(label) => void handleSaveBookmark(label)}
-          onDeleteCameraBookmark={(id) => void handleDeleteBookmark(id)}
-          onApplyCameraBookmark={(bm) => {
-            setBlocking((curr) =>
-              activeEdge === "start"
-                ? { ...curr, cameraStart: bm.pose, cameraEnd: bm.pose }
-                : { ...curr, cameraEnd: bm.pose },
-            );
-            showToast(`已调用固定机位「${bm.label}」`);
-          }}
-        />
+          ) : (
+            <SceneSpatialProfilePanel
+              projectId={workspace.project.id}
+              sceneId={currentShot.sceneId}
+              sceneTitle={scene?.title ?? sceneAsset?.name ?? currentShot.sceneId}
+              sceneShots={sceneShots}
+              currentShotId={currentShot.id}
+            />
+          )}
+        </div>
       </div>
 
       <SpatialStageFooter
@@ -462,6 +672,16 @@ export default function SpatialStageModal(props: Props) {
         onSaveDraft={() => void handleSaveDraft()}
         onBakeAndGenFirstFrame={() => void handleBakeAndApply({ openFirstFrameGen: true })}
         onBakeAndApply={() => void handleBakeAndApply()}
+      />
+      <SpatialSceneBinding
+        open={bindingScene}
+        workspace={workspace}
+        shot={currentShot}
+        onClose={() => setBindingScene(false)}
+        onBound={() => {
+          setBindingScene(false);
+          setWorldModalOpen(true);
+        }}
       />
       {sceneAsset && worldModalOpen && (
         <SceneSpatialWorldModal
