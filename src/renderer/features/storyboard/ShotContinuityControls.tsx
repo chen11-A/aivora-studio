@@ -10,6 +10,7 @@ import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedCon
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
+import { ShotContinuityControlsRelations } from "./ShotContinuityControlsRelations";
 
 const LazySpatialStageModal = lazy(() => import("../spatial-stage/SpatialStageModal"));
 
@@ -356,6 +357,15 @@ export function ShotContinuityControls(props: {
               <span>VFX 物理联动</span>
             </button>
           </div>
+
+          {workspace && (
+            <ShotContinuityControlsRelations
+              workspace={workspace}
+              currentShot={currentShot}
+              prevShot={prevShot}
+              epShots={epShots}
+            />
+          )}
         </div>
       </CollapsibleRegion>
     </div>
