@@ -1,8 +1,15 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Scene, Shot, Take } from "../../shared/types/domain";
 import type { SqliteDriver, SqlParam } from "./sqlite-driver";
-import { cleanupPathKey, stageAssetCleanup, type AssetCleanupCandidate } from "./asset-cleanup-staging";
+import {
+  cleanupPathKey,
+  stageAssetCleanup,
+  type AssetCleanupCandidate,
+  type AssetCleanupStageOptions,
+  type AssetCleanupStageResult,
+} from "./asset-cleanup-staging";
+import { ensureV33SafetyTables, V33_SAFETY_JOURNAL_TABLES } from "./schema-v33-safety";
 import { encodeSqlRow, type SqlSnapshotRow } from "./sql-row-snapshot";
 import { snapshotShotLinkedRows, type ShotLinkedRows } from "./shot-linked-snapshot";
 
@@ -115,26 +122,75 @@ export function directorUndoMediaPaths(snapshot: PersistedDirectorUndoSnapshot):
   return paths;
 }
 
+const JOURNAL_SKIP_TABLES = new Set<string>(V33_SAFETY_JOURNAL_TABLES);
+const MAX_SIDE_SCAN_BYTES = 512 * 1024;
+const EMBEDDED_REF_RE =
+  /(?:assets|\.cache[\\/](?:segments|seam-previews|waveforms)|exports[\\/]\.seam-previews)[\\/][^\s"'<>`]+/gi;
+
+function scanTextDirectoryForRefs(
+  realProjectDir: string,
+  relDir: string,
+  allowedExts: ReadonlySet<string>,
+  onText: (content: string) => void,
+  maxDepth = 2,
+): void {
+  const startDir = path.join(realProjectDir, ...relDir.split("/"));
+  if (!existsSync(startDir)) return;
+  const walk = (dir: string, depth: number) => {
+    let dirStat;
+    try {
+      dirStat = lstatSync(dir);
+    } catch {
+      return;
+    }
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry === "." || entry === "..") continue;
+      const full = path.join(dir, entry);
+      let st;
+      try {
+        st = lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        if (depth < maxDepth && !entry.startsWith(".seam-previews")) walk(full, depth + 1);
+        continue;
+      }
+      if (!st.isFile() || st.size > MAX_SIDE_SCAN_BYTES) continue;
+      if (!allowedExts.has(path.extname(entry).toLowerCase())) continue;
+      try {
+        onText(readFileSync(full, "utf8"));
+      } catch {
+        /* ignore unreadable sidecars */
+      }
+    }
+  };
+  walk(startDir, 0);
+}
+
 /**
- * Safely deletes ONLY files under `<projectDir>/assets/` that are not referenced by:
- * - project cover
- * - any asset's active media_path or candidate_paths_json or spatial_world_json
- * - ANY historical take in `takes`
- * - any persisted director undo snapshot
+ * Merges every active/historical media reference in `project.db` (excluding v3.3 safety
+ * bookkeeping journal tables), skill templates (`.aivora/skills`), and export sidecars.
+ * Uses Windows case-insensitive keys and resolves symlink/inode targets so referenced files
+ * are never flagged for cleanup.
  */
-export function cleanUnreferencedAssetsInProject(
+export function collectProjectMediaReferences(
   projectDir: string,
   db: SqliteDriver,
-  options?: { previewOnly?: boolean; approved?: AssetCleanupCandidate[] },
-): { removedFiles: number; freedBytes: number; candidates: AssetCleanupCandidate[]; skipped: number } {
-  const assetsDir = path.join(projectDir, "assets");
-  if (!existsSync(assetsDir)) {
-    return { removedFiles: 0, freedBytes: 0, candidates: [], skipped: 0 };
-  }
-
+): { referenced: Set<string>; referencedIdentities: Set<string> } {
+  const realProjectDir = existsSync(projectDir) ? realpathSync.native(path.resolve(projectDir)) : path.resolve(projectDir);
   const referenced = new Set<string>();
   const referencedIdentities = new Set<string>();
   const resolvedPaths = new Set<string>();
+
   const addRef = (rel: string | null | undefined) => {
     const norm = normalizeRelAssetPath(rel);
     if (!norm || !rel) return;
@@ -142,28 +198,37 @@ export function cleanUnreferencedAssetsInProject(
     const diskPath = path.posix.normalize(rel.trim().replaceAll("\\", "/").replace(/^\/+/, ""));
     if (resolvedPaths.has(diskPath)) return;
     resolvedPaths.add(diskPath);
+    const abs = path.join(realProjectDir, ...diskPath.split("/"));
     try {
-      const stat = statSync(path.join(projectDir, ...diskPath.split("/")), { bigint: true });
+      const stat = statSync(abs, { bigint: true });
       if (stat.isFile() && stat.ino !== 0n && stat.dev !== 0n) {
         referencedIdentities.add(`${stat.dev}:${stat.ino}`);
+      }
+      const canonical = realpathSync.native(abs);
+      const relCanonical = path.relative(realProjectDir, canonical);
+      if (relCanonical && !relCanonical.startsWith("..") && !path.isAbsolute(relCanonical)) {
+        const canonicalNorm = normalizeRelAssetPath(relCanonical);
+        if (canonicalNorm) referenced.add(canonicalNorm);
       }
     } catch {
       // Conservatively keep normalized path in `referenced` even if file is missing on disk.
     }
   };
 
-  for (const row of db.all<{ cover_asset_path: string | null }>(
-    `SELECT cover_asset_path FROM projects`,
-  )) {
+  const extractEmbeddedRefs = (rawText: string): void => {
+    addRef(rawText);
+    const matches = rawText.match(EMBEDDED_REF_RE);
+    if (matches) {
+      for (const m of matches) addRef(m);
+    }
+  };
+
+  for (const row of db.all<{ cover_asset_path: string | null }>(`SELECT cover_asset_path FROM projects`)) {
     addRef(row.cover_asset_path);
   }
 
-  const assetCols = new Set(
-    db.all<{ name: string }>(`PRAGMA table_info(assets)`).map((c) => c.name),
-  );
-  const selWorld = assetCols.has("spatial_world_json")
-    ? "spatial_world_json"
-    : "NULL AS spatial_world_json";
+  const assetCols = new Set(db.all<{ name: string }>(`PRAGMA table_info(assets)`).map((c) => c.name));
+  const selWorld = assetCols.has("spatial_world_json") ? "spatial_world_json" : "NULL AS spatial_world_json";
   for (const row of db.all<{
     media_path: string | null;
     candidate_paths_json: string | null;
@@ -172,18 +237,16 @@ export function cleanUnreferencedAssetsInProject(
     addRef(row.media_path);
     try {
       const candidates = JSON.parse(String(row.candidate_paths_json ?? "[]")) as unknown[];
-      for (const c of candidates) {
-        if (typeof c === "string") addRef(c);
-      }
+      for (const c of candidates) if (typeof c === "string") addRef(c);
     } catch {
-      // Ignore malformed JSON
+      if (row.candidate_paths_json) extractEmbeddedRefs(row.candidate_paths_json);
     }
     if (row.spatial_world_json) {
       try {
         const parsed = JSON.parse(String(row.spatial_world_json)) as { worldAssetPath?: unknown };
         if (typeof parsed.worldAssetPath === "string") addRef(parsed.worldAssetPath);
       } catch {
-        // Ignore malformed spatial_world_json
+        extractEmbeddedRefs(row.spatial_world_json);
       }
     }
   }
@@ -192,9 +255,7 @@ export function cleanUnreferencedAssetsInProject(
     addRef(row.media_path);
   }
 
-  const shotCols = new Set(
-    db.all<{ name: string }>(`PRAGMA table_info(shots)`).map((c) => c.name),
-  );
+  const shotCols = new Set(db.all<{ name: string }>(`PRAGMA table_info(shots)`).map((c) => c.name));
   if (
     shotCols.has("end_frame_media_path") ||
     shotCols.has("reference_video_path") ||
@@ -203,12 +264,8 @@ export function cleanUnreferencedAssetsInProject(
   ) {
     const selEnd = shotCols.has("end_frame_media_path") ? "end_frame_media_path" : "NULL AS end_frame_media_path";
     const selRef = shotCols.has("reference_video_path") ? "reference_video_path" : "NULL AS reference_video_path";
-    const selPna = shotCols.has("preserved_native_audio_json")
-      ? "preserved_native_audio_json"
-      : "NULL AS preserved_native_audio_json";
-    const selSb = shotCols.has("spatial_blocking_json")
-      ? "spatial_blocking_json"
-      : "NULL AS spatial_blocking_json";
+    const selPna = shotCols.has("preserved_native_audio_json") ? "preserved_native_audio_json" : "NULL AS preserved_native_audio_json";
+    const selSb = shotCols.has("spatial_blocking_json") ? "spatial_blocking_json" : "NULL AS spatial_blocking_json";
     for (const row of db.all<{
       end_frame_media_path: string | null;
       reference_video_path: string | null;
@@ -222,7 +279,7 @@ export function cleanUnreferencedAssetsInProject(
           const parsed = JSON.parse(String(row.preserved_native_audio_json)) as { mediaPath?: unknown };
           if (typeof parsed.mediaPath === "string") addRef(parsed.mediaPath);
         } catch {
-          // Ignore malformed preserved_native_audio_json
+          extractEmbeddedRefs(row.preserved_native_audio_json);
         }
       }
       if (row.spatial_blocking_json) {
@@ -236,20 +293,18 @@ export function cleanUnreferencedAssetsInProject(
           if (typeof parsed.bakedFirstFramePath === "string") addRef(parsed.bakedFirstFramePath);
           if (typeof parsed.bakedLastFramePath === "string") addRef(parsed.bakedLastFramePath);
         } catch {
-          // Ignore malformed spatial_blocking_json
+          extractEmbeddedRefs(row.spatial_blocking_json);
         }
       }
     }
   }
 
-  for (const row of db.all<{ snapshot_json: string }>(
-    `SELECT snapshot_json FROM director_undo_snapshots`,
-  )) {
+  for (const row of db.all<{ snapshot_json: string }>(`SELECT snapshot_json FROM director_undo_snapshots`)) {
     try {
       const snap = JSON.parse(String(row.snapshot_json)) as PersistedDirectorUndoSnapshot;
       for (const mediaPath of directorUndoMediaPaths(snap)) addRef(mediaPath);
     } catch {
-      // Ignore malformed snapshot
+      extractEmbeddedRefs(row.snapshot_json);
     }
   }
 
@@ -262,40 +317,80 @@ export function cleanUnreferencedAssetsInProject(
     }
   }
 
-  // Conservatively traverse every persisted text/JSON value, including fields added
-  // by newer features and undo records. If JSON is malformed, extract any embedded path strings safely.
-  const extractEmbeddedRefs = (rawText: string): void => {
-    addRef(rawText);
-    const matches = rawText.match(/(?:assets|\.cache\/(?:segments|seam-previews|waveforms)|exports\/\.seam-previews)\/[^\s"'<>\\]+/gi);
-    if (matches) {
-      for (const m of matches) addRef(m);
-    }
-  };
   const collect = (value: unknown): void => {
     if (typeof value === "string") addRef(value);
     else if (Array.isArray(value)) value.forEach(collect);
     else if (value && typeof value === "object") {
       for (const [key, item] of Object.entries(value)) {
         if ((key.endsWith("_json") || key.endsWith("Json")) && typeof item === "string" && item.trim()) {
-          try { collect(JSON.parse(item)); } catch { extractEmbeddedRefs(item); }
-        } else collect(item);
+          try {
+            collect(JSON.parse(item));
+          } catch {
+            extractEmbeddedRefs(item);
+          }
+        } else {
+          collect(item);
+        }
       }
     }
   };
-  const tables = db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'");
+
+  const tables = db.all<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+  );
   for (const { name } of tables) {
+    if (JOURNAL_SKIP_TABLES.has(name)) continue;
     const quoted = `"${name.replaceAll('"', '""')}"`;
     for (const row of db.all<Record<string, unknown>>(`SELECT * FROM ${quoted}`)) {
       for (const [column, value] of Object.entries(row)) {
         if (typeof value !== "string") continue;
         if (column.endsWith("_json") && value.trim()) {
-          try { collect(JSON.parse(value)); } catch {
+          try {
+            collect(JSON.parse(value));
+          } catch {
             extractEmbeddedRefs(value);
           }
-        } else collect(value);
+        } else {
+          collect(value);
+        }
       }
     }
   }
 
-  return stageAssetCleanup(projectDir, referenced, options, referencedIdentities);
+  // Also scan project-local skill templates and export sidecars/subtitles for media references.
+  scanTextDirectoryForRefs(realProjectDir, ".aivora", new Set([".md", ".json", ".txt"]), extractEmbeddedRefs, 3);
+  scanTextDirectoryForRefs(realProjectDir, "exports", new Set([".srt", ".ass", ".vtt", ".json"]), extractEmbeddedRefs, 2);
+
+  return { referenced, referencedIdentities };
+}
+
+/**
+ * R05 move-first safe asset cleanup:
+ * - Preview records full identity `{relPath, size, mtimeMs, sha256, dev, ino, nlink}`.
+ * - Confirm moves each candidate to project-local quarantine FIRST, re-verifies identity and live
+ *   DB/FS references on the quarantined copy, and rolls back on any mismatch without overwriting.
+ */
+export function cleanUnreferencedAssetsInProject(
+  projectDir: string,
+  db: SqliteDriver,
+  options?: Pick<AssetCleanupStageOptions, "previewOnly" | "approved" | "onAfterMoveBeforeVerify">,
+): AssetCleanupStageResult {
+  const hasAnyFolder = ["assets", ".cache/segments", ".cache/seam-previews", ".cache/waveforms", "exports/.seam-previews"].some(
+    (rel) => existsSync(path.join(projectDir, ...rel.split("/"))),
+  );
+  if (!hasAnyFolder) {
+    return { removedFiles: 0, freedBytes: 0, candidates: [], skipped: 0, rolledBack: 0, manualReview: 0 };
+  }
+  ensureV33SafetyTables(db);
+  const initialRefs = collectProjectMediaReferences(projectDir, db);
+  return stageAssetCleanup(
+    projectDir,
+    initialRefs.referenced,
+    {
+      ...options,
+      db,
+      collectLiveRefs: () => collectProjectMediaReferences(projectDir, db),
+    },
+    initialRefs.referencedIdentities,
+  );
 }
