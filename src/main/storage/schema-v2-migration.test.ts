@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { listVerifiedBackups } from "./backup-manager";
+import { createVerifiedRollingBackup, listVerifiedBackups } from "./backup-manager";
 import { ProjectStore } from "./project-store";
 import { initProjectSchema, PROJECT_SCHEMA_SQL } from "./schema";
 import { runV2SchemaMigrations, V2_MIGRATIONS } from "./schema-v2-migration";
@@ -40,6 +40,28 @@ function createLegacyProjectDb(dir: string) {
 }
 
 describe("schema-v2-migration backup-first incremental migration", () => {
+  it("retains the original baseline across repeated partially successful upgrades", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "aivora-migration-retry-"));
+    tempDirs.push(dir);
+    const db = createLegacyProjectDb(dir);
+    const migrations = [
+      { version: "test_first", description: "first", apply: (tx: typeof db) => tx.exec("CREATE TABLE retry_first (id TEXT)") },
+      { version: "test_second", description: "fail", apply: () => { throw new Error("interrupted"); } },
+    ];
+    for (let i = 0; i < 10; i++) {
+      expect(() => runV2SchemaMigrations(db, { projectDir: dir, migrations })).toThrow("interrupted");
+    }
+    createVerifiedRollingBackup(dir, db, { keepCount: 1, label: "other" });
+    const backups = listVerifiedBackups(dir);
+    expect(backups).toHaveLength(2);
+    const baselineEntry = backups.find((backup) => backup.fileName.includes("pre-v2-migrate"));
+    expect(baselineEntry).toBeDefined();
+    const baseline = openSqlite(baselineEntry!.filePath, { readOnly: true });
+    expect(baseline.integrityCheck()).toBe(true);
+    expect(baseline.get("SELECT name FROM sqlite_master WHERE name = 'retry_first'")).toBeUndefined();
+    baseline.close();
+    db.close();
+  });
   it("creates a verified VACUUM INTO backup before migrating legacy DB, defaults legacy shots to draft, and is idempotent on replay/reopen", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "aivora-v2mig-"));
     tempDirs.push(dir);

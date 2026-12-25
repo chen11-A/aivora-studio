@@ -40,7 +40,7 @@ export function isSvgPlaceholderPath(path: string | null | undefined): boolean {
  * NEVER silently promotes an unconfirmed candidate take.
  */
 export function resolveActiveVisualTake(shot: Shot, takes: Take[]): Take | null {
-  const shotTakes = takes.filter((t) => t.shotId === shot.id);
+  const shotTakes = takes.filter((t) => t.shotId === shot.id && !t.rejected);
   if (shot.selectedVideoTakeId) {
     const video = shotTakes.find((t) => t.id === shot.selectedVideoTakeId && t.kind === "video");
     if (video) return video;
@@ -60,7 +60,7 @@ export function resolveActiveVisualTake(shot: Shot, takes: Take[]): Take | null 
 export function resolvePreviewVisualTake(shot: Shot, takes: Take[]): Take | null {
   const confirmed = resolveActiveVisualTake(shot, takes);
   if (confirmed) return confirmed;
-  const shotTakes = takes.filter((t) => t.shotId === shot.id);
+  const shotTakes = takes.filter((t) => t.shotId === shot.id && !t.rejected);
   const byLatest = (kind: "video" | "image") =>
     shotTakes
       .filter((t) => t.kind === kind)

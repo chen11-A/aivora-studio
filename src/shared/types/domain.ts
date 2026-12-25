@@ -383,6 +383,9 @@ export type FormalDeliveryRecord = z.infer<typeof FormalDeliveryRecordSchema>;
 export const ProjectWorkspaceSchema = z.object({
   project: ProjectSchema,
   dirPath: z.string(),
+  readOnlyReason: z.string().optional(),
+  archiveRecoveryWarnings: z.array(z.string()).optional(),
+  archiveRescue: z.boolean().optional(),
   episodes: z.array(EpisodeSchema),
   assets: z.array(AssetSchema),
   scenes: z.array(SceneSchema),

@@ -145,6 +145,7 @@ export type LockedGenerationInput = {
   videoGenMode?: VideoGenMode;
   qualityTier?: VideoQualityTier;
   firstFrameMediaPath: string | null;
+  firstFrameMediaSha256?: string | null;
   lastFrameMediaPath?: string | null;
   lastFrameMediaSha256?: string | null;
   referenceVideoMediaPath?: string | null;
@@ -176,6 +177,13 @@ export type GenerationPlan = {
   qualityTier?: VideoQualityTier;
   estimatedSec: number;
   promptPreview: string;
+  /** Built with the provider's upload rules, before any request has been sent. */
+  visualInputs?: {
+    verifiedTailFrame?: boolean;
+    images: LockedReferenceMediaItem[];
+    video: boolean;
+    spatial?: { text: boolean; image: boolean; motion: boolean };
+  };
   speechStyleSkipped?: boolean;
   injectedRefs: InjectedRefSummary[];
   missingRequiredRefs?: MissingRequiredRefSummary[];
@@ -211,6 +219,8 @@ export type BlockedBatchShot = {
 
 export type BatchGenerationPlan = {
   batchId: string;
+  selectedShotIds?: string[];
+  forceCandidates?: boolean;
   projectId: string;
   episodeId: string;
   mode: BatchGenerationMode;

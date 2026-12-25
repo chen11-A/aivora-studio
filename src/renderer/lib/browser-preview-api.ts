@@ -1,4 +1,5 @@
 import { sourceAfterEpisodeUpdate } from "../../shared/screenplay-writing";
+import { takeSelectionSnapshot } from "../../shared/take-selection-history";
 import type { AivoraDesktopApi } from "../../shared/ipc-contract";
 import { renumberShotTitleOrdinal } from "../../shared/shot-title-ordinal";
 import type {
@@ -212,13 +213,20 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       return structuredClone(shot);
     },
     selectTake: async (input) => {
+      if (input.candidateTiming) throw new Error("变速保留原声需要桌面端核验实际媒体，演示模式不可执行。");
       const ws = getWs(input.projectId);
+      const shot = ws.shots.find((s) => s.id === input.shotId)!;
+      if (input.selectionRestore) {
+        if (JSON.stringify(takeSelectionSnapshot(shot)) !== JSON.stringify(input.selectionRestore.expected)) throw new Error("镜头画面或声音已被修改，无法安全撤销");
+        Object.assign(shot, input.selectionRestore.target);
+        for (const take of ws.takes) if (take.shotId === input.shotId && (take.kind === "video" || take.kind === "speech")) take.isSelected = take.id === (take.kind === "video" ? shot.selectedVideoTakeId : shot.selectedSpeechTakeId);
+        return structuredClone(ws);
+      }
       for (const t of ws.takes) {
         if (t.shotId !== input.shotId) continue;
         if (input.kind === "speech" && t.kind === "speech") t.isSelected = t.id === input.takeId;
         if (input.kind !== "speech" && (t.kind === "image" || t.kind === "video")) t.isSelected = t.id === input.takeId;
       }
-      const shot = ws.shots.find((s) => s.id === input.shotId)!;
       if (input.kind === "image") { shot.selectedImageTakeId = input.takeId; shot.selectedVideoTakeId = null; }
       if (input.kind === "video") shot.selectedVideoTakeId = input.takeId;
       if (input.kind === "speech") shot.selectedSpeechTakeId = input.takeId;
@@ -228,11 +236,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       const ws = getWs(input.projectId);
       const ver = ws.takes.filter((t) => t.shotId === input.shotId && (t.kind === "image" || t.kind === "video")).length + 1;
       const id = `tk_${Date.now()}`;
-      for (const t of ws.takes) if (t.shotId === input.shotId && (t.kind === "image" || t.kind === "video")) t.isSelected = false;
-      ws.takes.push({ id, shotId: input.shotId, kind: input.kind, versionNumber: ver, mediaPath: makeDemoSvgDataUrl(`版本 ${ver}`, "新候选画面", `版本 ${ver}`, "#111C1B", "#134E4A", "#10B981"), mediaSha256: null, promptSnapshot: "", providerInfo: "本地候选", isSelected: true, durationSec: null, createdAt: new Date().toISOString() });
-      const shot = ws.shots.find((s) => s.id === input.shotId)!;
-      if (input.kind === "image") { shot.selectedImageTakeId = id; shot.selectedVideoTakeId = null; }
-      if (input.kind === "video") shot.selectedVideoTakeId = id;
+      ws.takes.push({ id, shotId: input.shotId, kind: input.kind, versionNumber: ver, mediaPath: makeDemoSvgDataUrl(`版本 ${ver}`, "新候选画面", `版本 ${ver}`, "#111C1B", "#134E4A", "#10B981"), mediaSha256: null, promptSnapshot: "", providerInfo: "本地候选", isSelected: false, durationSec: null, createdAt: new Date().toISOString() });
       return structuredClone(ws);
     },
     importShotTake: desktopOnly("请在桌面端导入本地视频/图片/音频素材"),
@@ -261,6 +265,9 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     exportProjectArchive: async () => ({ ok: true, message: "浏览器预览模式不写入磁盘" }),
     importProjectArchive: desktopOnly("请在桌面端使用工程包导入"),
     cleanUnreferencedAssets: async () => ({ ok: true, removedFiles: 0, freedBytes: 0, message: "当前作品目录干净，没有未引用的孤儿缓存文件" }),
+    previewAssetCleanup: async () => ({ ok: true, candidates: [], message: "浏览器演示没有可清理文件" }),
+    listQuarantinedAssets: async () => [],
+    restoreQuarantinedAssets: async () => ({ restored: 0, skipped: 0 }),
     getModelCenter: async () => structuredClone(modelCenter),
     saveProviderConfig: async (input) => {
       const prev = input.id ? modelCenter.providers.find((p) => p.id === input.id) : undefined;
@@ -275,7 +282,9 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     },
     deleteProviderConfig: async (id) => { modelCenter.providers = modelCenter.providers.filter((p) => p.id !== id); return { ok: true }; },
     updateModelRouting: async (routing: ModelRouting) => { modelCenter.routing = structuredClone(routing); return structuredClone(routing); },
-    testProviderConnection: async (providerId) => ({ ok: true, providerId, latencyMs: 42, message: "浏览器预览模式：接口连通模拟通过（42ms）" }),
+    testProviderConnection: async (providerId, label) => label !== undefined
+      ? { ok: false, providerId, latencyMs: 0, message: "请在桌面端核对项目。" }
+      : { ok: true, providerId, latencyMs: 42, message: "浏览器预览模式：接口连通模拟通过（42ms）" },
     fetchProviderModels: async (providerId) => {
       const p = modelCenter.providers.find((x) => x.id === providerId);
       return { ok: true, models: p?.models ?? ["gpt-4.1"], message: "浏览器预览模式：已返回当前模型列表" };
@@ -285,6 +294,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       if (acc) acc.models = [...models];
       return structuredClone(modelCenter);
     },
+    refreshChatGptModels: async () => ({ ok: false, models: [], message: "请在桌面端刷新已授权账号的模型目录" }),
     oauthStartLogin: async (providerId) => ({ ok: false, providerId, status: "disconnected", message: "请在桌面端打开系统浏览器完成网页 OAuth 授权" }),
     oauthDisconnect: async () => ({ ok: true, message: "已断开授权" }),
     proposeScreenplayDraft: async () => ({ ok: false, message: "请在桌面端使用已配置的剧本模型。" }),

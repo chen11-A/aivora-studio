@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { createVerifiedRollingBackup, type BackupEntry } from "./backup-manager";
+import type { BackupEntry } from "./backup-manager";
+import { completePreMigrationBackup, getOrCreateMigrationBaseline } from "./migration-baseline";
 import { V29_LATE_AND_SPATIAL_MIGRATIONS } from "./schema-v29-spatial-migration";
 import { V3_PRODUCTION_MIGRATIONS } from "./schema-v3-migration";
 import type { SqliteDriver } from "./sqlite-driver";
@@ -430,10 +431,7 @@ export function ensurePreMigrationBackupIfNeeded(
   );
   if (!hasExistingData) return null;
   if (!hasPendingV2Migrations(db, migrations)) return null;
-  return createVerifiedRollingBackup(projectDir, db, {
-    keepCount: 3,
-    label: "pre-v2-migrate",
-  });
+  return getOrCreateMigrationBaseline(projectDir, db);
 }
 
 /**
@@ -470,6 +468,7 @@ export function runV2SchemaMigrations(
   );
   const pending = migrations.filter((m) => !applied.has(m.version));
   if (pending.length === 0) {
+    if (!options?.backupAlreadyCreated) completePreMigrationBackup(options?.projectDir);
     return { appliedVersions: [], backupCreated };
   }
 
@@ -488,5 +487,6 @@ export function runV2SchemaMigrations(
     appliedVersions.push(mig.version);
   }
 
+  if (!options?.backupAlreadyCreated) completePreMigrationBackup(options?.projectDir);
   return { appliedVersions, backupCreated };
 }

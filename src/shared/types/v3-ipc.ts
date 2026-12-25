@@ -30,6 +30,9 @@ export type AudioFirstSyncShotResult = {
   oldDurationSec: number;
   newDurationSec: number;
   speechDurationSec: number;
+  speechTakeId: string;
+  visualTakeId: string | null;
+  visualDurationSec: number | null;
   autoTrimmedOutSec?: number;
 };
 
@@ -78,6 +81,13 @@ export interface V3DesktopApiMethods {
     leadPadSec?: number;
     tailPadSec?: number;
     onlyExpand?: boolean;
+    shotId?: string;
+    dryRun?: boolean;
+    expectedShotUpdatedAt?: string;
+    expectedSpeechTakeId?: string;
+    expectedSpeechDurationSec?: number;
+    expectedVisualTakeId?: string | null;
+    expectedVisualDurationSec?: number | null;
   }) => Promise<AudioFirstSyncResult>;
   inspectShotVisuals: (input: {
     projectId: string;
