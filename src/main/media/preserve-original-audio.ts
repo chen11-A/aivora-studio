@@ -198,6 +198,6 @@ export async function preserveShotOriginalAudioBeforeVideoSwap(params: {
 
 export function checkPreservedSeamDuration(shot: Shot, durationSec: number | null): void {
   if (durationSec === null || durationSec + 0.05 < resolveShotTrimWindow(shot).trimOutSec) {
-    throw new Error("候选画面不够长，无法按原剪点保留完整原声。请换一条足够长的候选，或取消「只换画面，保留原声」。");
+    throw new Error("候选画面不够长，无法覆盖当前源出点。请明确调整剪点或补拍，并核对原声覆盖。");
   }
 }

@@ -8,6 +8,8 @@ import {
 import { resolveActiveVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
 import { resolveEffectiveSpeechTake } from "../../shared/speech-selection";
 import type { ProjectWorkspace } from "../../shared/types/domain";
+import { pendingTimedVisualReviews } from "../../shared/timed-visual-review";
+import { timedVisualIntegrityIssues } from "./timed-visual-integrity";
 import { resolveShotAudioContract } from "./audio-contract";
 import { resolveBuiltinAudioRoot } from "./builtin-audio";
 
@@ -72,6 +74,10 @@ export function exportJianyingDraftBundle(params: {
   message: string;
 } {
   const { workspace, episodeId, outputDir, copyMedia = true } = params;
+  const pendingEffects = pendingTimedVisualReviews(workspace, episodeId);
+  if (pendingEffects.length) throw new Error(`${pendingEffects[0]}与当前视频版本的对应关系待核对，请逐项复核时码后再导出。`);
+  const integrityIssues = timedVisualIntegrityIssues(workspace, workspace.dirPath, episodeId);
+  if (integrityIssues.length) throw new Error(integrityIssues[0]);
   const ep = workspace.episodes.find((e) => e.id === episodeId);
   if (!ep) throw new Error("分集不存在");
 

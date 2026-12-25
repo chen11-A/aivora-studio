@@ -63,7 +63,7 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
   musicAssets: Asset[];
   selectedCueId: string | null;
   onSelectBgmCue?: (cueId: string) => void;
-  onClipClick?: (shotId: string, additive: boolean) => void;
+  onClipClick?: (shotId: string, additive: boolean, timeSec: number) => void;
   onTrimShot?: (shotId: string, trimInSec: number, trimOutSec: number) => void;
   onRollTrimShots?: (
     left: { shotId: string; trimInSec: number; trimOutSec: number },
@@ -164,7 +164,21 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
       return;
     }
     const additive = Boolean(e.shiftKey || e.metaKey || e.ctrlKey);
-    onClipClick?.(seg.shot.id, additive);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const fraction = rect.width > 0 ? Math.max(0, Math.min(0.999, (e.clientX - rect.left) / rect.width)) : 0;
+    const timeSec = seg.startSec + Math.floor(fraction * seg.durationSec * 30) / 30;
+    onClipClick?.(seg.shot.id, additive, timeSec);
+  }
+
+  function keyboardTrim(e: React.KeyboardEvent<HTMLDivElement>, seg: TimelineSegment, edge: "left" | "right") {
+    if (!onTrimShot || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+    e.preventDefault(); e.stopPropagation();
+    const delta = (e.key === "ArrowLeft" ? -1 : 1) * seg.playbackRate / 30;
+    const minimumSpan = Math.max(0.5 * seg.playbackRate, 0.001);
+    const sourceEnd = sourceMediaDurationByShotId?.get(seg.shot.id) ?? Math.max(seg.shot.durationSec, seg.trimOutSec);
+    const nextIn = edge === "left" ? Math.max(0, Math.min(seg.trimOutSec - minimumSpan, seg.trimInSec + delta)) : seg.trimInSec;
+    const nextOut = edge === "right" ? Math.max(seg.trimInSec + minimumSpan, Math.min(sourceEnd, seg.trimOutSec + delta)) : seg.trimOutSec;
+    onTrimShot(seg.shot.id, Number(nextIn.toFixed(3)), Number(nextOut.toFixed(3)));
   }
 
   function moveTrimDrag(e: React.PointerEvent<HTMLDivElement>) {
@@ -326,11 +340,14 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
                 {onTrimShot && (
                   <div
                     role="slider"
+                    tabIndex={0}
                     aria-label={`拖动手柄调整 ${shot.title} 入点`}
                     aria-valuenow={seg.trimInSec}
+                    aria-valuemin={0} aria-valuemax={Math.max(0, seg.trimOutSec - 0.5 * seg.playbackRate)} aria-valuetext={`${seg.trimInSec} 秒，按左右键逐成片帧调整`}
                     data-testid={`trim-handle-left-${idx}`}
                     title="左缘拖动调整入点（按住 Alt 双边滚切 Roll）"
                     onPointerDown={(e) => startTrimDrag(e, idx, "left")}
+                    onKeyDown={(e) => keyboardTrim(e, seg, "left")}
                     onPointerMove={moveTrimDrag}
                     onPointerUp={endTrimDrag}
                     onPointerCancel={endTrimDrag}
@@ -342,10 +359,19 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
                     <div
                       role="button"
                       tabIndex={0}
-                      aria-label={`按住拖动调整 ${shot.title} 顺序`}
+                      aria-label={`调整 ${shot.title} 顺序，可用左右方向键`}
                       data-testid={`clip-reorder-handle-${idx}`}
                       title="按住左右拖动调整镜头顺序"
                       onPointerDown={(e) => startReorderDrag(e, idx)}
+                      onKeyDown={(e) => {
+                        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                        e.preventDefault(); e.stopPropagation();
+                        const target = idx + (e.key === "ArrowLeft" ? -1 : 1);
+                        if (target < 0 || target >= segments.length) return;
+                        const ids = segments.map((item) => item.shot.id);
+                        [ids[idx], ids[target]] = [ids[target]!, ids[idx]!];
+                        onReorderShots(ids);
+                      }}
                       onPointerMove={moveReorderDrag}
                       onPointerUp={endReorderDrag}
                       onPointerCancel={endReorderDrag}
@@ -426,11 +452,14 @@ export const EditorTimelineTracks = memo(function EditorTimelineTracks(props: {
                 {onTrimShot && (
                   <div
                     role="slider"
+                    tabIndex={0}
                     aria-label={`拖动手柄调整 ${shot.title} 出点`}
                     aria-valuenow={seg.trimOutSec}
+                    aria-valuemin={seg.trimInSec + 0.5 * seg.playbackRate} aria-valuemax={sourceMediaDurationByShotId?.get(shot.id) ?? Math.max(shot.durationSec, seg.trimOutSec)} aria-valuetext={`${seg.trimOutSec} 秒，按左右键逐成片帧调整`}
                     data-testid={`trim-handle-right-${idx}`}
                     title="右缘拖动调整出点（按住 Alt 双边滚切 Roll）"
                     onPointerDown={(e) => startTrimDrag(e, idx, "right")}
+                    onKeyDown={(e) => keyboardTrim(e, seg, "right")}
                     onPointerMove={moveTrimDrag}
                     onPointerUp={endTrimDrag}
                     onPointerCancel={endTrimDrag}

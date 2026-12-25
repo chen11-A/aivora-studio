@@ -6,6 +6,8 @@ import { recordSuccessfulTakeInDb } from "../jobs/job-persistence";
 import { saveEpisodeBgmCues } from "../storage/bgm-cues-store";
 import { ProjectStore } from "../storage/project-store";
 import { exportJianyingDraftBundle } from "./jianying-exporter";
+import { makeTimedVisualReview } from "../../shared/timed-visual-review";
+import { sha256FileSyncChunked } from "../storage/cas-file";
 
 const tempDirs: string[] = [];
 
@@ -40,7 +42,7 @@ describe("M4 5-track microsecond-closed Jianying Pro draft bundle exporter", () 
         projectId,
         shotId: s1!.id,
         kind: "video",
-        media: { mediaPath: "assets/v1.mp4", mediaSha256: "sha_v1" },
+        media: { mediaPath: "assets/v1.mp4", mediaSha256: sha256FileSyncChunked(path.join(projDir, "assets", "v1.mp4")) },
         promptSnapshot: "p1",
         providerInfo: "Seedance",
         durationSec: 4.0,
@@ -110,6 +112,13 @@ describe("M4 5-track microsecond-closed Jianying Pro draft bundle exporter", () 
           },
         ],
       });
+
+      // Explicit author review of the cue against this selected video and timing.
+      const reviewedWorkspace = store.openProject(projectId);
+      const reviewedShot = reviewedWorkspace.shots.find((shot) => shot.id === s1!.id)!;
+      const reviewedTake = reviewedWorkspace.takes.find((take) => take.id === tVid1.takeId)!;
+      const cue = reviewedShot.actionSfxCues![0]!;
+      store.updateShot({ projectId, shotId: s1!.id, actionSfxCues: [{ ...cue, visualReview: makeTimedVisualReview(reviewedShot, reviewedTake, cue) }] });
 
       const outDir = path.join(root, "jianying_out");
       const exported = exportJianyingDraftBundle({

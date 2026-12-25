@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { ExportQcIssue, ExportQcReport } from "../../shared/ipc-contract";
 import { runMediaBinary } from "./ffmpeg-locator";
+import { addFrameJumpCandidates } from "./frame-jump-scan";
 
 export type ShotTimelineWindow = {
   shotId: string;
@@ -397,7 +398,7 @@ export async function runPostExportQc(params: {
     truePeakDbtp = metrics.truePeakDbtp;
   }
 
-  return evaluateQcSignals({
+  const report = evaluateQcSignals({
     durationSec: params.durationSec,
     hasAudioStream: params.hasAudioStream,
     blackIntervals,
@@ -412,4 +413,5 @@ export async function runPostExportQc(params: {
     dialogueIntervals: params.dialogueIntervals,
     loudnessNormalized: params.loudnessNormalized,
   });
+  return addFrameJumpCandidates({ report, ffmpegPath: params.ffmpegPath, mediaPath: absPath, durationSec: params.durationSec, windows: params.shotWindows, signal: params.signal });
 }
