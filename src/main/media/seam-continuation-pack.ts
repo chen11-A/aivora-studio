@@ -124,7 +124,7 @@ export async function exportSeamContinuationFlowPack(
     });
   }
 
-  const folderName = `${sanitizeSeg(ws.project.name, "作品")}_镜${String(analysis.prevShotIndex).padStart(2, "0")}-${String(analysis.nextShotIndex).padStart(2, "0")}_接缝包`;
+  const folderName = `${sanitizeSeg(ws.project.name, "作品")}_镜${String(analysis.prevShotIndex).padStart(2, "0")}-${String(analysis.nextShotIndex).padStart(2, "0")}_接缝包_${randomUUID().slice(0, 8)}`;
   const outputDir = path.join(path.resolve(input.targetDir), folderName);
   const uploadDir = path.join(outputDir, "上传素材");
   const dropDir = path.join(outputDir, "回流放入这里");
@@ -145,7 +145,7 @@ export async function exportSeamContinuationFlowPack(
   writeFileSync(promptFilePath, `${prompt}\n`, "utf8");
   const modeLabel =
     input.handoffTarget === "flow_extend" ? "Extend / 尾段续拍"
-      : input.handoffTarget === "flow_frames" ? "Frames to Video / 首尾帧"
+      : input.handoffTarget === "flow_frames" ? (nextHead ? "Frames to Video / 首尾帧" : "Frames to Video / 仅起帧，无目标尾帧")
       : "Ingredients to Video / 多参考图";
   writeFileSync(
     path.join(outputDir, "接缝操作说明.md"),

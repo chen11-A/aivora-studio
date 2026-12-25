@@ -41,7 +41,7 @@ export function terminateAllMediaChildren(): void {
 export async function runMediaBinary(
   binary: string,
   args: string[],
-  options: { cwd?: string; timeoutMs?: number; signal?: AbortSignal } = {},
+  options: { cwd?: string; timeoutMs?: number; signal?: AbortSignal; errorTailChars?: number } = {},
 ): Promise<{ stdout: string; stderr: string }> {
   if (options.signal?.aborted) {
     throw new MediaProcessAbortedError();
@@ -136,7 +136,7 @@ export async function runMediaBinary(
         resolve({ stdout, stderr });
         return;
       }
-      const tail = stderr.trim().slice(-400);
+      const tail = stderr.trim().slice(-Math.max(400, Math.min(4096, options.errorTailChars ?? 400)));
       reject(
         new Error(
           `媒体引擎异常退出 (code=${String(code)}, signal=${String(sig)})${tail ? `：${tail}` : ""}`,

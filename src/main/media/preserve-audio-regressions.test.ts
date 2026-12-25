@@ -229,6 +229,9 @@ describe("preserve-original-audio & ambient rain speech-status regressions", () 
       subtitleText: "", subtitleStyle: "seg-v3",
     };
     const kBase = computeSegmentCacheKey(baseKeyInput);
+    const withClip = { ...baseKeyInput, useClipAudio: true };
+    const withoutClip = { ...baseKeyInput, useClipAudio: false };
+    expect(computeSegmentCacheKey(withClip)).not.toBe(computeSegmentCacheKey(withoutClip));
     expect(computeSegmentCacheKey({ ...baseKeyInput, preservedNativeAudio: { ...baseKeyInput.preservedNativeAudio!, mediaSha256: "sha_b" } })).not.toBe(kBase);
     expect(computeSegmentCacheKey({ ...baseKeyInput, preservedNativeAudio: { ...baseKeyInput.preservedNativeAudio!, trimInSec: 0.2 } })).not.toBe(kBase);
     expect(computeSegmentCacheKey({ ...baseKeyInput, preservedNativeAudio: { ...baseKeyInput.preservedNativeAudio!, trimOutSec: 2.1 } })).not.toBe(kBase);

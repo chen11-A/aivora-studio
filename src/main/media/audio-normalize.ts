@@ -82,7 +82,9 @@ export async function buildAudioNormalizationFilter(
     `measured_thresh=${clampNum(inThresh, -99, 0)}:` +
     `offset=${clampNum(offset, -99, 99)}:linear=true`;
   return {
-    filter: `${loudnormPass},${buildTruePeakLimiterChain(-2.2)}`,
+    // Materialize input timestamp gaps before loudnorm; regenerate output PTS from
+    // emitted samples because FFmpeg loudnorm can otherwise insert timestamp holes.
+    filter: `aresample=48000:async=1:first_pts=0,${loudnormPass},${buildTruePeakLimiterChain(-2.2)},asetpts=N/SR/TB`,
     applicable: true,
   };
 }

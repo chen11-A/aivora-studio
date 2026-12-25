@@ -10,6 +10,9 @@ export type AudioFirstSyncShotResult = {
   oldDurationSec: number;
   newDurationSec: number;
   speechDurationSec: number;
+  speechTakeId: string;
+  visualTakeId: string | null;
+  visualDurationSec: number | null;
   autoTrimmedOutSec?: number;
 };
 
@@ -36,13 +39,21 @@ export function syncEpisodeShotDurationsToSpeech(params: {
   leadPadSec?: number;
   tailPadSec?: number;
   onlyExpand?: boolean;
+  shotId?: string;
+  dryRun?: boolean;
+  expectedShotUpdatedAt?: string;
+  expectedSpeechTakeId?: string;
+  expectedSpeechDurationSec?: number;
+  expectedVisualTakeId?: string | null;
+  expectedVisualDurationSec?: number | null;
 }): AudioFirstSyncResult {
   const leadPad = Math.max(0, Math.min(2.0, params.leadPadSec ?? 0));
   const tailPad = Math.max(0.1, Math.min(2.5, params.tailPadSec ?? 0.35));
   const ws = params.projects.openProject(params.projectId);
   const epShots = ws.shots
-    .filter((s) => s.episodeId === params.episodeId)
+    .filter((s) => s.episodeId === params.episodeId && (!params.shotId || s.id === params.shotId))
     .sort((a, b) => a.orderIndex - b.orderIndex);
+  if (params.shotId && epShots.length !== 1) return { ok: false, updatedCount: 0, skippedUnvoicedCount: 0, changes: [], message: "目标镜头不存在或不属于该集" };
 
   const changes: AudioFirstSyncShotResult[] = [];
   let skippedUnvoicedCount = 0;
@@ -50,6 +61,10 @@ export function syncEpisodeShotDurationsToSpeech(params: {
   for (const shot of epShots) {
     const speechTake = resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take;
     const speechDur = speechTake?.durationSec ?? null;
+    const activeVisual = resolveActiveVisualTake(shot, ws.takes);
+    const videoDur = activeVisual?.kind === "video" ? (activeVisual.durationSec ?? null) : null;
+    if (params.expectedShotUpdatedAt !== undefined && (shot.updatedAt !== params.expectedShotUpdatedAt || speechTake?.id !== params.expectedSpeechTakeId || speechDur !== params.expectedSpeechDurationSec || (activeVisual?.id ?? null) !== params.expectedVisualTakeId || videoDur !== params.expectedVisualDurationSec))
+      return { ok: false, updatedCount: 0, skippedUnvoicedCount: 0, changes: [], message: "镜头或声音版本已变化，请重新预览对齐。" };
     if (!speechTake || !speechDur || speechDur <= 0.1) {
       skippedUnvoicedCount += 1;
       continue;
@@ -61,8 +76,6 @@ export function syncEpisodeShotDurationsToSpeech(params: {
     });
     const nextDur = params.onlyExpand ? Math.max(shot.durationSec, targetSec) : targetSec;
 
-    const activeVisual = resolveActiveVisualTake(shot, ws.takes);
-    const videoDur = activeVisual?.kind === "video" ? (activeVisual.durationSec ?? null) : null;
     const shouldAutoTrimVideo =
       videoDur !== null &&
       videoDur > nextDur + 0.15 &&
@@ -72,7 +85,7 @@ export function syncEpisodeShotDurationsToSpeech(params: {
     const durChanged = Math.abs(nextDur - shot.durationSec) >= 0.05;
     if (!durChanged && !shouldAutoTrimVideo) continue;
 
-    params.projects.updateShot({
+    if (!params.dryRun) params.projects.updateShot({
       projectId: params.projectId,
       shotId: shot.id,
       durationSec: nextDur,
@@ -83,7 +96,10 @@ export function syncEpisodeShotDurationsToSpeech(params: {
       title: shot.title,
       oldDurationSec: shot.durationSec,
       newDurationSec: nextDur,
-      speechDurationSec: Number(speechDur.toFixed(2)),
+      speechDurationSec: speechDur,
+      speechTakeId: speechTake.id,
+      visualTakeId: activeVisual?.id ?? null,
+      visualDurationSec: videoDur,
       ...(shouldAutoTrimVideo ? { autoTrimmedOutSec: nextDur } : {}),
     });
   }
@@ -96,7 +112,7 @@ export function syncEpisodeShotDurationsToSpeech(params: {
     workspace: params.projects.openProject(params.projectId),
     message:
       changes.length > 0
-        ? `已按真实配音时长定拍同步 ${changes.length} 个镜头（含尾音气口留白与防雕像自动出点）`
+        ? `${params.dryRun ? "将" : "已"}按真实配音时长定拍同步 ${changes.length} 个镜头（含尾音气口留白与防雕像自动出点）`
         : "所有已配音镜头时长均已匹配，无需调整",
   };
 }

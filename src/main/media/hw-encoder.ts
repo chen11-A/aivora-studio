@@ -62,11 +62,12 @@ export function injectVaapiDeviceAndUploadArgs(args: string[], encoderId: Hardwa
 
 async function smokeTestEncoder(
   ffmpegPath: string,
-  encoderId: Exclude<HardwareEncoderId, "libx264">,
-): Promise<boolean> {
+  encoderId: HardwareEncoderId,
+): Promise<string | null> {
   try {
     const args: string[] = [
       ...BASE_FFMPEG,
+      "-v", "error",
       "-f",
       "lavfi",
       "-i",
@@ -81,13 +82,15 @@ async function smokeTestEncoder(
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 2500);
     try {
-      await runMediaBinary(ffmpegPath, args, { signal: ctrl.signal });
-      return true;
+      await runMediaBinary(ffmpegPath, args, { signal: ctrl.signal, errorTailChars: 4096 });
+      return null;
     } finally {
       clearTimeout(timer);
     }
-  } catch {
-    return false;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const useful = message.split(/\r?\n/).filter((line) => /driver does not support|minimum required|error creating|no device|not supported|cannot load|failed to initialise|failed to initialize/i.test(line));
+    return (useful.length ? useful.join(" ") : message).replace(/\s+/g, " ").slice(0, 600) || "编码测试失败，原因未知";
   }
 }
 
@@ -110,18 +113,23 @@ export async function probeHardwareEncoders(
         : [];
 
   const available: HardwareEncoderId[] = [];
+  const unavailableReasons: Partial<Record<HardwareEncoderId, string>> = {};
   for (const cand of candidates) {
-    if (await smokeTestEncoder(ffmpegPath, cand)) {
-      available.push(cand);
-    }
+    const reason = await smokeTestEncoder(ffmpegPath, cand);
+    if (reason === null) available.push(cand);
+    else unavailableReasons[cand] = reason;
   }
-  available.push("libx264");
-  const selectedAutoEncoder = available[0] ?? "libx264";
+  const cpuReason = await smokeTestEncoder(ffmpegPath, "libx264");
+  if (cpuReason === null) available.push("libx264");
+  else unavailableReasons.libx264 = cpuReason;
+  const selectedAutoEncoder = available[0];
+  if (!selectedAutoEncoder) throw new Error(`没有可用的视频编码器：${cpuReason ?? "未知原因"}`);
   const result: HardwareEncoderProbeResult = {
     availableEncoders: available,
     selectedAutoEncoder,
     label: ENCODER_LABELS[selectedAutoEncoder],
     probedAt: new Date().toISOString(),
+    unavailableReasons,
   };
   probeCache.set(ffmpegPath, result);
   return result;

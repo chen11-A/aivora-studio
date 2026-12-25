@@ -118,6 +118,8 @@ export class ExportWriteGuard {
         for (const entry of readdirSync(root, { withFileTypes: true })) {
           if (!entry.isDirectory() || !entry.name.startsWith(TEMP_PREFIX)) continue;
           const fullPath = path.resolve(root, entry.name);
+          // A user project may have an old or conflicting temporary prefix.
+          if (existsSync(path.join(fullPath, "project.db"))) continue;
           if (activeExportScratchDirs.has(fullPath)) continue;
           const ownerPid = readVerifiedOwnerPid(fullPath);
           if (ownerPid !== null) {

@@ -10,7 +10,7 @@ import type {
   ExternalInboxListResult,
   V3SimpleMediaResult,
 } from "../../shared/types/v3-ipc";
-import { stageContentAddressedAsset } from "../storage/cas-file";
+import { sha256FileSyncChunked, stageContentAddressedAsset } from "../storage/cas-file";
 import type { ProjectStore } from "../storage/project-store";
 import { parseShotIndexFromFilename } from "./external-pack-provenance";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
@@ -259,6 +259,10 @@ export class ExternalReturnInboxManager {
     if (entry.enrichmentPromise) {
       await entry.enrichmentPromise;
     }
+    try {
+      if (sha256FileSyncChunked(entry.event.filePath) !== entry.event.sha256)
+        return { ok: false, message: "下载文件内容已变化，请重新检测后再归入候选。" };
+    } catch { return { ok: false, message: "无法读取下载文件，请重试。" }; }
 
     const ws = params.projects.openProject(params.projectId);
     const shot = ws.shots.find((s) => s.id === params.shotId);
@@ -294,6 +298,7 @@ export class ExternalReturnInboxManager {
       allowedExts: ALLOWED_INBOX_EXTS,
       prefix: "inbox_",
     });
+    if (staged.mediaSha256 !== entry.event.sha256) return { ok: false, message: "复制期间下载文件已变化，请重新检测。" };
     const takeId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
     const now = new Date().toISOString();
     params.projects.withProjectDb(params.projectId, (db) => {

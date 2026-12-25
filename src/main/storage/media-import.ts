@@ -228,6 +228,7 @@ export function importShotTakeInDb(
         ? ALLOWED_IMAGE_EXTS
         : ALLOWED_AUDIO_EXTS;
   const copied = copyContentAddressedAsset(projectDir, input.sourceFilePath, allowed);
+  const originLabel = input.providerInfoLabel;
   const now = new Date().toISOString();
   const dur =
     typeof input.durationSec === "number" && Number.isFinite(input.durationSec) && input.durationSec > 0
@@ -269,7 +270,7 @@ export function importShotTakeInDb(
         copied.mediaPath,
         copied.mediaSha256,
         input.kind === "speech" ? speechSnapshot : shot.visual_prompt,
-        input.kind === "speech" ? `候选音频 · ${copied.baseName}` : (input.providerInfoLabel ?? `外采回流 · ${copied.baseName}`),
+        input.kind === "speech" ? `候选音频 · ${copied.baseName}` : (originLabel ?? `外采回流 · ${copied.baseName}`),
         dur,
         now,
       );
@@ -310,7 +311,7 @@ export function importShotTakeInDb(
         copied.mediaPath,
         copied.mediaSha256,
         shot.visual_prompt,
-        (input.providerInfoLabel ?? `本地导入 · ${copied.baseName}`),
+        (originLabel ?? `本地导入 · ${copied.baseName}`),
         dur,
         now,
       );
@@ -422,6 +423,20 @@ export function deleteProjectBgmCandidateInDb(
   );
   if (proj?.bgm_asset_id === input.assetId) {
     throw new Error("当前正在使用的背景配乐不可直接作为候选删除，请先移除背景音乐");
+  }
+  const episodes = db.all<{ bgm_cues_json: string | null }>(
+    `SELECT bgm_cues_json FROM episodes WHERE project_id = ?`, input.projectId,
+  );
+  for (const episode of episodes) {
+    if (!episode.bgm_cues_json) continue;
+    let cues: unknown;
+    try { cues = JSON.parse(episode.bgm_cues_json); } catch {
+      throw new Error("分集配乐引用无法解析，请先修复后再删除候选");
+    }
+    if (!Array.isArray(cues)) throw new Error("分集配乐引用格式无效，请先修复后再删除候选");
+    if (cues.some((cue: unknown) => typeof cue === "object" && cue !== null && "assetId" in cue && cue.assetId === input.assetId)) {
+      throw new Error("其他分集正在使用此配乐，请先移除或替换引用");
+    }
   }
   const now = new Date().toISOString();
   db.transaction(() => {

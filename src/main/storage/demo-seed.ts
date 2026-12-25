@@ -95,6 +95,9 @@ export function populateDemoProject(db: SqliteDriver, created: ProjectWorkspace)
 
   const ep2Id = `ep_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
   const sc2Id = `sc_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
+  const ep2SceneId = `sc_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
+  const ep2ShotId = `sh_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
+  const ep2TakeId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
 
   const char1Img = writeCinematicFrameSvg(dir, {
     title: "林晚 · 角色定妆",
@@ -138,6 +141,10 @@ export function populateDemoProject(db: SqliteDriver, created: ProjectWorkspace)
     palette: ["#231B15", "#4A321F", "#10B981"],
     aspectRatio: "16:9",
   });
+  const ep2Frame = writeCinematicFrameSvg(dir, {
+    title: "镜 01 · 阁楼旧票", subtitle: "林晚翻开笔记，旧车票从书页滑出", tag: "示例占位画面",
+    palette: ["#20202A", "#4B3B35", "#D9A76C"], aspectRatio: "16:9",
+  });
 
   db.transaction(() => {
     db.run(
@@ -179,6 +186,10 @@ export function populateDemoProject(db: SqliteDriver, created: ProjectWorkspace)
       sceneImg.mediaSha256,
       now,
     );
+    db.run("INSERT INTO scenes (id, episode_id, order_index, title, summary) VALUES (?, ?, 0, '第三场 · 书店阁楼', '林晚发现夹在笔记中的旧车票')", ep2SceneId, ep2Id);
+    db.run(`INSERT INTO shots (id, scene_id, episode_id, order_index, title, scale, camera_move, duration_sec, visual_prompt, dialogue, speaker, speaker_asset_id, speaker_status, subtitle, selected_image_take_id, updated_at)
+      VALUES (?, ?, ?, 0, '镜 01 · 阁楼旧票', '近景', '固定', 4, '阁楼暖光下，林晚翻开笔记，一张旧火车票从书页滑出', '原来当年父亲根本没有离开这座城……', '林晚', 'ast_linwan', 'confirmed', '原来当年父亲根本没有离开这座城……', ?, ?)`, ep2ShotId, ep2SceneId, ep2Id, ep2TakeId, now);
+    db.run("INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, created_at) VALUES (?, ?, 'image', 1, ?, ?, '阁楼旧票示例占位', '示例占位', 1, ?)", ep2TakeId, ep2ShotId, ep2Frame.mediaPath, ep2Frame.mediaSha256, now);
     db.run(
       `UPDATE scenes SET title = '第一场 · 晚照书店外', location_asset_id = 'ast_shop', summary = '雨后傍晚，林晚重返老街书店门口' WHERE id = ?`,
       sc1.id,

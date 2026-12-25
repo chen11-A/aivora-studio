@@ -40,80 +40,88 @@ import {
   updateShotInDb,
 } from "./shot-mutations";
 import { openSqlite, type SqliteDriver } from "./sqlite-driver";
-
-const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
-
-function stripControlChars(value: string): string {
-  return Array.from(value, (ch) => (ch.charCodeAt(0) < 32 ? "_" : ch)).join("");
-}
-
-export function safeFolderSegment(name: string): string {
-  const cleaned = stripControlChars(name.normalize("NFC"))
-    .replace(/[<>:"/\\|?*]/g, "_")
-    .replace(/[. ]+$/g, "")
-    .trim()
-    .slice(0, 64);
-  if (!cleaned || WINDOWS_RESERVED.test(cleaned)) {
-    return `作品_${randomUUID().slice(0, 6)}`;
-  }
-  return cleaned;
-}
-
+import { acquireProjectWriteLock } from "./project-write-lock";
+import { assertShotOwnersExist, repairCrossEpisodeScenes } from "./repair-cross-episode-scenes";
+import { listQuarantinedAssets, restoreQuarantinedAssets } from "./asset-quarantine";
+import { activeGenerationCountForProject } from "../jobs/in-flight-generation";
+import { safeFolderSegment } from "./project-folder-name";
+import { projectFileIdentity } from "./project-file-identity";
+import { hasUnknownProjectMigrations } from "./schema-compatibility";
+import { describeArchiveIssue, readArchiveReport } from "./archive-report";
+import type { AssetCleanupCandidate } from "./asset-cleanup-staging";
+export { safeFolderSegment } from "./project-folder-name";
 export class ProjectStore {
   private readonly dirByProjectId = new Map<string, string>();
   private readonly openDbs = new Map<string, SqliteDriver>();
-
+  private readonly openDirs = new Map<string, string>();
+  private readonly openFileIdentities = new Map<string, string>();
+  private readonly readOnlyProjects = new Set<string>();
+  private readonly writeLocks = new Map<string, () => void>();
+  private lockProject(projectId: string, dir: string): void {
+    if (!this.writeLocks.has(projectId)) this.writeLocks.set(projectId, acquireProjectWriteLock(dir));
+  }
   constructor(private readonly workspaceRoot: string) {
     mkdirSync(this.workspaceRoot, { recursive: true });
     this.scanProjects();
   }
-
   getWorkspaceRoot(): string {
     return this.workspaceRoot;
   }
-
   resolveProjectDir(projectId: string): string | null {
-    const cached = this.dirByProjectId.get(projectId);
-    if (cached && existsSync(join(cached, "project.db"))) return cached;
     this.scanProjects();
-    return this.dirByProjectId.get(projectId) ?? null;
+    const dir = this.dirByProjectId.get(projectId) ?? null;
+    const opened = this.openDirs.get(projectId);
+    if (opened && dir !== opened) throw new Error("作品目录冲突或已移动，已停止操作以保护数据");
+    return dir;
   }
-
   withProjectDb<T>(projectId: string, fn: (db: SqliteDriver, dirPath: string) => T): T {
     const dir = this.resolveProjectDir(projectId);
     if (!dir) throw new Error("找不到指定作品目录");
     return fn(this.getDb(projectId), dir);
   }
-
-  private getDb(projectId: string): SqliteDriver {
-    const existing = this.openDbs.get(projectId);
-    if (existing) return existing;
+  private getDb(projectId: string, writable = true): SqliteDriver {
     const dir = this.resolveProjectDir(projectId);
-    if (!dir) throw new Error("找不到指定作品目录");
-    const db = openSqlite(join(dir, "project.db"));
-    initProjectSchema(db, dir);
+    if (!dir) throw new Error("找不到作品或存在相同 ID 的多个目录，已停止操作");
+    this.lockProject(projectId, dir);
+    if (this.resolveProjectDir(projectId) !== dir) throw new Error("作品目录在获取写锁时发生变化，已停止操作");
+    const existing = this.openDbs.get(projectId);
+    if (existing) {
+      if (this.openFileIdentities.get(projectId) !== projectFileIdentity(dir)) throw new Error("作品数据库文件已被替换，已停止操作");
+      if (writable && this.readOnlyProjects.has(projectId)) throw new Error("作品包含未知数据库迁移，仅允许只读和备份。");
+      return existing;
+    }
+    const probe = openSqlite(join(dir, "project.db"), { readOnly: true });
+    let unknown: boolean;
+    try { assertShotOwnersExist(probe); unknown = hasUnknownProjectMigrations(probe); } finally { probe.close(); }
+    if (unknown && writable) throw new Error("作品包含未知数据库迁移，仅允许只读和备份。");
+    const db = openSqlite(join(dir, "project.db"), { readOnly: unknown });
+    try {
+      if (!unknown) { initProjectSchema(db, dir); repairCrossEpisodeScenes(db, dir); }
+    } catch (error) {
+      db.close();
+      throw error;
+    }
     this.openDbs.set(projectId, db);
+    this.openDirs.set(projectId, dir);
+    this.openFileIdentities.set(projectId, projectFileIdentity(dir));
+    if (unknown) this.readOnlyProjects.add(projectId);
     return db;
   }
-
   private scanProjects(): void {
     scanProjectDirectories(this.workspaceRoot, this.dirByProjectId, this.openDbs);
   }
-
   listProjects(): ProjectSummary[] {
     return listWorkspaceProjectSummaries(this.workspaceRoot, this.dirByProjectId, this.openDbs);
   }
-
   createProject(rawInput: CreateProjectInput): ProjectWorkspace {
     const input = CreateProjectInputSchema.parse(rawInput);
     const id = `prj_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
     const now = new Date().toISOString();
     const baseFolder = safeFolderSegment(input.name);
     let dirPath = join(this.workspaceRoot, baseFolder);
-    if (existsSync(dirPath)) dirPath = join(this.workspaceRoot, `${baseFolder}_${id.slice(-4)}`);
+    for (let suffix = 0; existsSync(dirPath); suffix++) dirPath = join(this.workspaceRoot, `${baseFolder}_${id.slice(-4)}${suffix ? `_${suffix}` : ""}`);
     mkdirSync(join(dirPath, "assets"), { recursive: true });
     mkdirSync(join(dirPath, "exports"), { recursive: true });
-
     const cover = writeCinematicFrameSvg(dirPath, {
       title: input.name,
       subtitle: "点击进入剧本与分镜创作",
@@ -121,17 +129,19 @@ export class ProjectStore {
       palette: ["#111827", "#1E293B", "#3B82F6"],
       aspectRatio: input.aspectRatio,
     });
-
+    const newFile = openSqlite(join(dirPath, "project.db"));
+    newFile.close();
+    this.lockProject(id, dirPath);
     const db = openSqlite(join(dirPath, "project.db"));
     initProjectSchema(db);
     this.openDbs.set(id, db);
+    this.openDirs.set(id, dirPath);
+    this.openFileIdentities.set(id, projectFileIdentity(dirPath));
     this.dirByProjectId.set(id, dirPath);
-
     const epId = `ep_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
     const scId = `sc_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
     const shotId = `sh_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
     const takeId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-
     db.transaction(() => {
       db.run(
         `INSERT INTO projects (id, name, aspect_ratio, style_preset, cover_asset_path, created_at, updated_at)
@@ -178,15 +188,11 @@ export class ProjectStore {
         now,
       );
     });
-
     return this.openProject(id);
   }
-
   openDemoProject(): ProjectWorkspace {
-    const existing = this.listProjects().find((p) => p.name === "晚照书店");
-    if (existing) return this.openProject(existing.id);
     const created = this.createProject({
-      name: "晚照书店",
+      name: "晚照书店 · 练习副本",
       aspectRatio: "16:9",
       stylePreset: "胶片电影感 · 暖金黄昏",
       initialScript: DEMO_SCRIPT_EP1,
@@ -194,24 +200,35 @@ export class ProjectStore {
     populateDemoProject(this.getDb(created.project.id), created);
     return this.openProject(created.project.id);
   }
-
   openProject(projectId: string): ProjectWorkspace {
     const dirPath = this.resolveProjectDir(projectId);
     if (!dirPath) throw new Error("作品不存在或目录已移动");
-    return readWorkspaceFromDb(this.getDb(projectId), projectId, dirPath);
+    const workspace = { ...readWorkspaceFromDb(this.getDb(projectId, false), projectId, dirPath), ...readArchiveReport(dirPath) };
+    return this.readOnlyProjects.has(projectId) ? { ...workspace, readOnlyReason: "作品包含本版本未知的迁移，仅可查看和导出备份。" } : workspace;
   }
-
   deleteProject(projectId: string): void {
     const dir = this.resolveProjectDir(projectId);
+    if (!dir) throw new Error("找不到作品或存在相同 ID 的多个目录，已停止删除");
+    this.lockProject(projectId, dir);
+    if (this.resolveProjectDir(projectId) !== dir) throw new Error("作品目录在获取写锁时发生变化，已停止删除");
+    const probe = openSqlite(join(dir, "project.db"), { readOnly: true });
+    try { if (hasUnknownProjectMigrations(probe)) throw new Error("作品包含未知数据库迁移，仅允许只读和备份。"); } finally { probe.close(); }
+    if (this.openDbs.has(projectId) && this.openFileIdentities.get(projectId) !== projectFileIdentity(dir)) {
+      throw new Error("作品数据库文件已被替换，已停止删除");
+    }
     const db = this.openDbs.get(projectId);
     if (db) {
       db.close();
       this.openDbs.delete(projectId);
+      this.openDirs.delete(projectId);
+      this.openFileIdentities.delete(projectId);
+      this.readOnlyProjects.delete(projectId);
     }
     this.dirByProjectId.delete(projectId);
     if (dir && existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+    this.writeLocks.get(projectId)?.();
+    this.writeLocks.delete(projectId);
   }
-
   updateProjectSettings(rawInput: UpdateProjectSettingsInput): ProjectWorkspace {
     const input = UpdateProjectSettingsInputSchema.parse(rawInput);
     const db = this.getDb(input.projectId);
@@ -235,7 +252,6 @@ export class ProjectStore {
     });
     return this.openProject(input.projectId);
   }
-
   createEpisode(projectId: string, title?: string): Episode {
     const db = this.getDb(projectId);
     const now = new Date().toISOString();
@@ -258,7 +274,6 @@ export class ProjectStore {
     });
     return { id: epId, projectId, orderIndex: Number(count), title: epTitle, scriptText: "", sourceAnchors: [], updatedAt: now };
   }
-
   updateEpisode(rawInput: UpdateEpisodeInput): Episode {
     const input = UpdateEpisodeInputSchema.parse(rawInput);
     const db = this.getDb(input.projectId);
@@ -288,7 +303,6 @@ export class ProjectStore {
       return updated;
     });
   }
-
   createAsset(
     input: { projectId: string; kind: AssetKind; name: string; description?: string; lightingNotes?: string; voiceId?: string | null },
     options?: { fileTracker?: ExclusiveAssetFileTracker },
@@ -330,7 +344,6 @@ export class ProjectStore {
       lockedRef: false, voiceId: input.voiceId ?? null, updatedAt: now,
     };
   }
-
   toggleAssetLock(projectId: string, assetId: string): Asset {
     const db = this.getDb(projectId);
     const now = new Date().toISOString();
@@ -347,11 +360,9 @@ export class ProjectStore {
       lockedRef: nextLocked === 1, voiceId: row.voice_id ? String(row.voice_id) : null, updatedAt: now,
     };
   }
-
   createShot(input: { projectId: string; episodeId: string; sceneId: string; beforeShotId?: string | null }): Shot {
     return createShotInDb(this.getDb(input.projectId), input);
   }
-
   moveShot(input: { projectId: string; shotId: string; direction: "up" | "down" }): ProjectWorkspace {
     moveShotInDb(this.getDb(input.projectId), input);
     return this.openProject(input.projectId);
@@ -361,7 +372,6 @@ export class ProjectStore {
     deleteShotInDb(this.getDb(input.projectId), input);
     return this.openProject(input.projectId);
   }
-
   updateShot(rawInput: UpdateShotInput): Shot {
     const db = this.getDb(rawInput.projectId);
     const shotId = updateShotInDb(db, rawInput);
@@ -370,11 +380,10 @@ export class ProjectStore {
     return updated;
   }
 
-  selectTake(input: { projectId: string; shotId: string; takeId: string; kind: TakeKind }): ProjectWorkspace {
+  selectTake(input: { projectId: string; shotId: string; takeId: string; kind: TakeKind; verifiedDurationSec?: number }): ProjectWorkspace {
     selectTakeInDb(this.getDb(input.projectId), input);
     return this.openProject(input.projectId);
   }
-
   addSyntheticTake(input: { projectId: string; shotId: string; kind: TakeKind; label?: string }): ProjectWorkspace {
     const dir = this.resolveProjectDir(input.projectId);
     if (!dir) throw new Error("作品不存在");
@@ -385,19 +394,16 @@ export class ProjectStore {
   updateAsset(rawInput: UpdateAssetInput): Asset {
     return updateAssetInDb(this.getDb(rawInput.projectId), rawInput);
   }
-
   importAssetImageFromPath(input: { projectId: string; assetId: string; sourceFilePath: string }): Asset {
     const dir = this.resolveProjectDir(input.projectId);
     if (!dir) throw new Error("作品不存在");
     return importAssetImageInDb(this.getDb(input.projectId), dir, input);
   }
-
   selectAssetCandidate(input: { projectId: string; assetId: string; mediaPath: string }): Asset {
     const dir = this.resolveProjectDir(input.projectId);
     if (!dir) throw new Error("作品不存在");
     return selectAssetCandidateInDb(this.getDb(input.projectId), dir, input);
   }
-
   importShotTakeFromPath(input: {
     projectId: string;
     shotId: string;
@@ -436,28 +442,49 @@ export class ProjectStore {
     return this.openProject(projectId);
   }
 
-  cleanUnreferencedAssets(projectId: string): { removedFiles: number; freedBytes: number } {
+  cleanUnreferencedAssets(projectId: string, approved?: AssetCleanupCandidate[], previewOnly = false) {
     const dir = this.resolveProjectDir(projectId);
     if (!dir) throw new Error("作品不存在");
-    return cleanUnreferencedAssetsInProject(dir, this.getDb(projectId));
+    const db = this.getDb(projectId);
+    if (activeGenerationCountForProject(projectId) || db.get("SELECT id FROM jobs WHERE status = 'running' LIMIT 1")) {
+      throw new Error("作品仍有生成任务运行，请等待结束后再清理素材");
+    }
+    return cleanUnreferencedAssetsInProject(dir, db, { approved, previewOnly });
   }
-
-  async exportArchiveToPath(projectId: string, outputZipPath: string): Promise<void> {
+  restoreQuarantinedAssets(projectId: string, selected: { batch: string; name: string; sha256: string }[]): { restored: number; skipped: number } {
     const dir = this.resolveProjectDir(projectId);
     if (!dir) throw new Error("作品不存在");
-    await exportProjectArchive(this.workspaceRoot, dir, this.getDb(projectId), outputZipPath);
+    this.getDb(projectId);
+    if (activeGenerationCountForProject(projectId)) throw new Error("作品仍有生成任务运行，请等待结束后再恢复素材");
+    return restoreQuarantinedAssets(dir, selected);
+  }
+  listQuarantinedAssets(projectId: string): ReturnType<typeof listQuarantinedAssets> {
+    const dir = this.resolveProjectDir(projectId);
+    if (!dir) throw new Error("作品不存在");
+    this.getDb(projectId);
+    return listQuarantinedAssets(dir);
   }
 
-  async importArchiveFromPath(zipPath: string): Promise<ProjectWorkspace> {
-    const { projectId, dirPath } = await importProjectArchive(
-      this.workspaceRoot, zipPath, (id) => Boolean(this.resolveProjectDir(id)), safeFolderSegment,
+  async exportArchiveToPath(projectId: string, outputZipPath: string, options?: { allowDamaged?: boolean; expectedDamage?: string }) {
+    const dir = this.resolveProjectDir(projectId);
+    if (!dir) throw new Error("作品不存在");
+    return exportProjectArchive(this.workspaceRoot, dir, this.getDb(projectId, false), outputZipPath, options);
+  }
+  async importArchiveFromPath(zipPath: string, options?: { allowDamaged?: boolean; expectedDamage?: string }): Promise<ProjectWorkspace> {
+    const { projectId, dirPath, issues, rescue } = await importProjectArchive(
+      this.workspaceRoot, zipPath, (id) => this.listProjects().some((project) => project.id === id), safeFolderSegment, options,
     );
     this.dirByProjectId.set(projectId, dirPath);
-    return this.openProject(projectId);
+    return { ...this.openProject(projectId), archiveRecoveryWarnings: issues.map(describeArchiveIssue), archiveRescue: rescue };
   }
 
   closeAll(): void {
     for (const db of this.openDbs.values()) db.close();
     this.openDbs.clear();
+    this.openDirs.clear();
+    this.openFileIdentities.clear();
+    this.readOnlyProjects.clear();
+    for (const release of this.writeLocks.values()) release();
+    this.writeLocks.clear();
   }
 }

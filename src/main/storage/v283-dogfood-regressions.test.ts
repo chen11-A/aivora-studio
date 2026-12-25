@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { evaluateEpisodeExportReadiness } from "../../shared/media-selection";
+import { episodeSubtitleCutDigest } from "../../shared/episode-subtitle-track";
 import { renumberShotTitleOrdinal } from "../../shared/shot-title-ordinal";
 import { ProjectStore } from "./project-store";
 import {
@@ -184,9 +185,16 @@ describe("v2.8.3 real-user dogfood regressions", () => {
     // Mark shot 1 as needs_review to also prove Episode SRT suppresses per-shot needs_review even when episodeId is null!
     wsWithSrt.shots[0]!.subtitleAlignmentStatus = "needs_review";
 
+    // Unbound legacy subtitles must not be treated as current after edit-clock validation.
+    const unbound = evaluateEpisodeExportReadiness(wsWithSrt, epId);
+    expect(unbound.subtitleMode).toBe("per_shot");
+    expect(unbound.formalBlockingIssues.some((i) => i.shotId === "__episode_srt_stale__")).toBe(true);
+    wsWithSrt.episodes[0]!.subtitleCutDigest = episodeSubtitleCutDigest(wsWithSrt, epId);
+
     const srtExplicit = evaluateEpisodeExportReadiness(wsWithSrt, epId);
     expect(srtExplicit.subtitleMode).toBe("episode_srt");
     expect(srtExplicit.subtitleCount).toBe(2);
+    expect(srtExplicit.formalBlockingIssues.some((i) => i.shotId === "__episode_srt_stale__")).toBe(false);
     expect(srtExplicit.formalBlockingIssues.some((i) => i.reason.includes("拆镜字幕待核对"))).toBe(false);
 
     const srtNullFallback = evaluateEpisodeExportReadiness(wsWithSrt, null);
