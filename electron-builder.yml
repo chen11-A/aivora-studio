@@ -4,9 +4,35 @@ copyright: Copyright © 2026 AIVORA Studio
 directories:
   buildResources: build
   output: release
+electronLanguages:
+  - zh-CN
+  - en-US
 files:
   - out/**/*
   - package.json
+  - "!out/**/*.map"
+  - "!**/*.test.*"
+  - "!**/*.spec.*"
+  - "!**/__tests__/**"
+  - "!**/__fixtures__/**"
+  - "!node_modules/lucide-react/**/*"
+  - "!node_modules/react/**/*"
+  - "!node_modules/react-dom/**/*"
+  - "!node_modules/zustand/**/*"
+  - "!node_modules/scheduler/**/*"
+  - "!node_modules/**/*.map"
+  - "!node_modules/**/*.d.ts"
+  - "!node_modules/**/*.d.cts"
+  - "!node_modules/**/*.d.mts"
+  - "!node_modules/*/README*"
+  - "!node_modules/*/CHANGELOG*"
+  - "!node_modules/*/HISTORY*"
+  - "!node_modules/*/docs/**"
+  - "!node_modules/*/examples/**"
+  - "!node_modules/*/test/**"
+  - "!node_modules/*/tests/**"
+  - "!node_modules/three/src/**"
+  - "!node_modules/zod/src/**"
 asar: true
 win:
   target:

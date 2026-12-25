@@ -1,68 +1,30 @@
-import { createHash, randomUUID } from "node:crypto";
-import {
-  closeSync,
-  constants,
-  existsSync,
-  fstatSync,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readSync,
-  realpathSync,
-  renameSync,
-  unlinkSync,
-  writeSync,
-} from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import type { SharedLibraryAsset } from "../../shared/types/v23-features";
+import type { V33SharedImportJournalItem } from "../../shared/types/v33-safety-ipc";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
-import { detectRasterImageMime } from "../providers/model-registry";
+import { cleanupPathKey } from "./asset-cleanup-staging";
+import { collectProjectMediaReferences } from "./project-maintenance";
 import type { ProjectStore } from "./project-store";
 import { acquireProjectWriteLock } from "./project-write-lock";
-
-const LIB_DIR_NAME = ".aivora-shared-library";
-const MANIFEST_FILE = "library.json";
-const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
-
-const ALLOWED_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".svg"]);
-
-function formatIdentity(stat: {
-  dev: bigint;
-  ino: bigint;
-  size: bigint;
-  mtimeNs: bigint;
-  nlink: bigint;
-}): string {
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.nlink}`;
-}
-
-function ensureSafeDir(dirPath: string, expectedParentReal: string, childName: string): string {
-  const expectedPath = path.join(expectedParentReal, childName);
-  if (!existsSync(dirPath)) {
-    mkdirSync(expectedPath, { recursive: true });
-  }
-  const lstat = lstatSync(expectedPath, { bigint: true });
-  if (lstat.isSymbolicLink() || !lstat.isDirectory()) {
-    throw new Error(`共享库目录「${childName}」存在不安全链接或非目录对象`);
-  }
-  const real = realpathSync.native(expectedPath);
-  if (real !== expectedPath) {
-    throw new Error(`共享库目录「${childName}」真实路径与预期不一致`);
-  }
-  return real;
-}
-
-function getSafeLibraryRoot(workspaceRoot: string): string {
-  const realWs = realpathSync.native(workspaceRoot);
-  const libRoot = ensureSafeDir(path.join(realWs, LIB_DIR_NAME), realWs, LIB_DIR_NAME);
-  ensureSafeDir(path.join(libRoot, "assets"), libRoot, "assets");
-  return libRoot;
-}
+import { ensureV33SafetyTables } from "./schema-v33-safety";
+import {
+  allocateNonCollidingAssetName,
+  cleanupStagedFileIfUnchanged,
+  hasAssetReferencesInDb,
+  readSafeLibraryManifest,
+  resolveConfinedLibraryMediaPath,
+  resolveSafeLibraryRoot,
+  stageSharedImageIntoProjectAssets,
+  validateSharedImageFile,
+  writeBufferExclusiveSync,
+  writeSafeLibraryManifest,
+} from "./shared-library-safe-io";
 
 function withLibraryLock<T>(workspaceRoot: string, fn: (libRoot: string) => T): T {
-  const libRoot = getSafeLibraryRoot(workspaceRoot);
+  const libRoot = resolveSafeLibraryRoot(workspaceRoot, true)!;
   const release = acquireProjectWriteLock(libRoot, undefined, ".");
   try {
     return fn(libRoot);
@@ -71,180 +33,50 @@ function withLibraryLock<T>(workspaceRoot: string, fn: (libRoot: string) => T): 
   }
 }
 
-function readSafeFileBytes(filePath: string, maxBytes: number): Buffer {
-  const before = lstatSync(filePath, { bigint: true });
-  if (before.isSymbolicLink() || !before.isFile() || before.nlink !== 1n) {
-    throw new Error("目标文件存在符号链接或硬链接，已拒绝读取");
-  }
-  if (before.size > BigInt(maxBytes)) {
-    throw new Error("目标文件超出允许大小上限");
-  }
-  const expectedId = formatIdentity(before);
-  const fd = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  try {
-    const opened = fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || opened.nlink !== 1n || formatIdentity(opened) !== expectedId) {
-      throw new Error("文件打开前后身份不一致");
-    }
-    const chunks: Buffer[] = [];
-    let total = 0;
-    const chunkBuf = Buffer.allocUnsafe(64 * 1024);
-    let n: number;
-    while ((n = readSync(fd, chunkBuf, 0, chunkBuf.length, null)) > 0) {
-      total += n;
-      if (total > maxBytes) {
-        throw new Error("文件内容超出允许大小上限");
-      }
-      chunks.push(Buffer.from(chunkBuf.subarray(0, n)));
-    }
-    const after = fstatSync(fd, { bigint: true });
-    const pathAfter = lstatSync(filePath, { bigint: true });
-    if (
-      formatIdentity(after) !== expectedId ||
-      formatIdentity(pathAfter) !== expectedId ||
-      !pathAfter.isFile() ||
-      pathAfter.isSymbolicLink()
-    ) {
-      throw new Error("读取期间文件发生变化");
-    }
-    return Buffer.concat(chunks);
-  } finally {
-    closeSync(fd);
-  }
-}
+const readSafeManifest = (libRoot: string) => readSafeLibraryManifest<SharedLibraryAsset>(libRoot);
+const writeSafeManifest = (libRoot: string, items: SharedLibraryAsset[]) => writeSafeLibraryManifest(libRoot, items);
 
-function readSafeManifest(libRoot: string): SharedLibraryAsset[] {
-  const file = path.join(libRoot, MANIFEST_FILE);
-  try {
-    lstatSync(file);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw err;
-  }
-  const buf = readSafeFileBytes(file, 16 * 1024 * 1024);
-  const parsed = JSON.parse(buf.toString("utf8")) as unknown;
-  if (!Array.isArray(parsed)) {
-    throw new Error("共享资产库清单格式无效");
-  }
-  return parsed as SharedLibraryAsset[];
-}
-
-function writeBufferExclusive(destPath: string, data: Buffer): void {
-  const fd = openSync(destPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
-  try {
-    let offset = 0;
-    while (offset < data.length) {
-      const written = writeSync(fd, data, offset, data.length - offset);
-      if (written <= 0) throw new Error("写入文件失败");
-      offset += written;
-    }
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function writeSafeManifest(libRoot: string, items: SharedLibraryAsset[]): void {
-  const manifestPath = path.join(libRoot, MANIFEST_FILE);
-  if (existsSync(manifestPath)) {
-    const stat = lstatSync(manifestPath, { bigint: true });
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1n) {
-      throw new Error("共享资产库清单存在不安全链接，已拒绝更新");
-    }
-  }
-  const tmpPath = path.join(libRoot, `.library.json.${randomUUID()}.tmp`);
-  const payload = Buffer.from(JSON.stringify(items, null, 2), "utf8");
-  try {
-    writeBufferExclusive(tmpPath, payload);
-    renameSync(tmpPath, manifestPath);
-  } catch (err) {
-    try {
-      if (existsSync(tmpPath)) unlinkSync(tmpPath);
-    } catch {
-      /* ignore cleanup */
-    }
-    throw err;
-  }
-}
-
-function validateAndReadImage(
-  filePath: string,
-  expectedSha256?: string | null,
-): { buf: Buffer; sha256: string; mime: string; ext: string } {
-  const ext = path.extname(filePath).toLowerCase();
-  if (!ALLOWED_IMAGE_EXTS.has(ext)) {
-    throw new Error("共享资产图片仅支持 PNG/JPG/WEBP/SVG 格式");
-  }
-  const buf = readSafeFileBytes(filePath, MAX_IMAGE_BYTES);
-  const sha256 = createHash("sha256").update(buf).digest("hex");
-  if (expectedSha256 && sha256 !== expectedSha256.toLowerCase()) {
-    throw new Error("共享资产图片 SHA-256 校验失败，文件可能已被篡改");
-  }
-  if (ext === ".svg") {
-    const text = buf.toString("utf8");
-    if (!/^(?:\uFEFF)?\s*(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(text)) {
-      throw new Error("无效的 SVG 图片内容");
-    }
-    return { buf, sha256, mime: "image/svg+xml", ext: ".svg" };
-  }
-  const detected = detectRasterImageMime(buf);
-  if (!detected) {
-    throw new Error("图片文件内容魔数无效");
-  }
-  const expectedNormalizedExt = ext === ".jpeg" ? ".jpg" : ext;
-  if (detected.ext !== expectedNormalizedExt) {
-    throw new Error(`图片扩展名（${ext}）与实际格式（${detected.mime}）不一致`);
-  }
-  return { buf, sha256, mime: detected.mime, ext: expectedNormalizedExt };
-}
-
-function writeContentAddressedImage(
-  assetsDir: string,
+function writeLibraryVaultImage(
+  libAssetsDir: string,
   fileName: string,
   buf: Buffer,
   sha256: string,
 ): void {
-  const destAbs = path.join(assetsDir, fileName);
+  const destAbs = path.join(libAssetsDir, fileName);
   try {
-    writeBufferExclusive(destAbs, buf);
+    writeBufferExclusiveSync(destAbs, buf);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
-      throw err;
-    }
-    const existing = validateAndReadImage(destAbs, sha256);
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    const existing = validateSharedImageFile(destAbs, { expectedSha256: sha256, allowSvg: true });
     if (existing.sha256 !== sha256) {
-      throw new Error("目标内容寻址文件摘要不匹配");
+      throw new Error("共享库内容寻址文件摘要不匹配");
     }
   }
 }
 
-function resolveConfinedLibraryMediaPath(libRoot: string, mediaRelPath: string): string {
-  const clean = mediaRelPath.replaceAll("\\", "/").replace(/^\/+/, "");
-  if (!clean.startsWith("assets/") || clean.includes("..")) {
-    throw new Error("共享资产媒体路径越界");
-  }
-  const fileName = clean.slice("assets/".length);
-  if (!fileName || fileName.includes("/") || fileName.includes("\\")) {
-    throw new Error("共享资产媒体文件名无效");
-  }
-  const libAssetsReal = realpathSync.native(path.join(libRoot, "assets"));
-  const candidate = path.join(libAssetsReal, fileName);
-  const stat = lstatSync(candidate, { bigint: true });
-  if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1n) {
-    throw new Error("共享资产媒体文件存在不安全符号链接或硬链接");
-  }
-  const realCandidate = realpathSync.native(candidate);
-  if (path.dirname(realCandidate) !== libAssetsReal) {
-    throw new Error("共享资产媒体路径逃逸出共享库目录");
-  }
-  return realCandidate;
-}
+type ImportJournalRow = {
+  id: string;
+  project_id: string;
+  origin: string;
+  shared_asset_id: string;
+  source_sha256: string | null;
+  dest_rel_path: string | null;
+  dest_created: number;
+  asset_id: string;
+  asset_action: string;
+  prior_asset_json: string | null;
+  status: string;
+  message: string | null;
+  created_at: string;
+  updated_at: string;
+};
 
 /**
- * Workspace-level shared asset library:
- * Lets creators promote character turnarounds, scenes, and props into a shared
- * workspace vault and pull them cleanly into sequels/new projects with SHA-256 deduplication
- * and cross-process file lock + symlink/hardlink/magic-byte safety enforcement.
+ * Workspace-level shared asset library (R58 hardened):
+ * - Rejects symlinks, junctions, hardlinks (nlink > 1), traversal, and SHA-256 mismatch.
+ * - Imports via temp file -> SHA-256 verification -> COPYFILE_EXCL (hash-suffixed rename on
+ *   collision), NEVER overwriting existing files or differing same-name project assets.
+ * - Persists provenance in `shared_library_import_journal` to support safe undo.
  */
 export class SharedAssetLibrary {
   constructor(private readonly projects: ProjectStore) {}
@@ -256,7 +88,11 @@ export class SharedAssetLibrary {
         if (item.mediaRelPath) {
           try {
             const abs = resolveConfinedLibraryMediaPath(libRoot, item.mediaRelPath);
-            const validated = validateAndReadImage(abs, item.mediaSha256);
+            const validated = validateSharedImageFile(abs, {
+              expectedSha256: item.mediaSha256,
+              requireExpectedSha256: true,
+              allowSvg: true,
+            });
             previewDataUrl = `data:${validated.mime};base64,${validated.buf.toString("base64")}`;
           } catch {
             previewDataUrl = null;
@@ -287,7 +123,7 @@ export class SharedAssetLibrary {
     if (asset.mediaPath) {
       const srcAbs = resolveConfinedMediaPath(projectDir, asset.mediaPath);
       if (srcAbs && existsSync(srcAbs)) {
-        validatedSource = validateAndReadImage(srcAbs);
+        validatedSource = validateSharedImageFile(srcAbs, { allowSvg: true });
       }
     }
 
@@ -297,8 +133,7 @@ export class SharedAssetLibrary {
 
       if (validatedSource) {
         const fileName = `${validatedSource.sha256.slice(0, 16)}${validatedSource.ext}`;
-        const libAssetsDir = path.join(libRoot, "assets");
-        writeContentAddressedImage(libAssetsDir, fileName, validatedSource.buf, validatedSource.sha256);
+        writeLibraryVaultImage(path.join(libRoot, "assets"), fileName, validatedSource.buf, validatedSource.sha256);
         mediaRelPath = `assets/${fileName}`;
         mediaSha256 = validatedSource.sha256;
       }
@@ -311,10 +146,7 @@ export class SharedAssetLibrary {
           x.name.trim() === asset.name.trim() &&
           x.mediaSha256 === mediaSha256,
       );
-      const cleanTags = (input.tags ?? [])
-        .map((t) => t.trim())
-        .filter((t) => t.length > 0)
-        .slice(0, 8);
+      const cleanTags = (input.tags ?? []).map((t) => t.trim()).filter((t) => t.length > 0).slice(0, 8);
       const entry: SharedLibraryAsset = {
         id: existingIdx >= 0 ? items[existingIdx]!.id : `shlib_${randomUUID().replaceAll("-", "").slice(0, 10)}`,
         kind,
@@ -329,10 +161,7 @@ export class SharedAssetLibrary {
         savedAt: now,
       };
 
-      const nextItems =
-        existingIdx >= 0
-          ? items.map((x, idx) => (idx === existingIdx ? entry : x))
-          : [entry, ...items];
+      const nextItems = existingIdx >= 0 ? items.map((x, idx) => (idx === existingIdx ? entry : x)) : [entry, ...items];
       writeSafeManifest(libRoot, nextItems);
 
       return {
@@ -350,120 +179,285 @@ export class SharedAssetLibrary {
   importIntoProject(input: {
     projectId: string;
     sharedAssetId: string;
-  }): { workspace: ProjectWorkspace; assetId: string; message: string } {
+    targetName?: string;
+    conflictPolicy?: "rename" | "reject";
+  }): {
+    workspace: ProjectWorkspace;
+    assetId: string;
+    importId: string;
+    destRelPath: string | null;
+    renamed: boolean;
+    message: string;
+  } {
     const projectDir = this.projects.resolveProjectDir(input.projectId);
     if (!projectDir) throw new Error("作品目录不存在");
 
-    const { item, destMediaPath, destSha } = withLibraryLock(
-      this.projects.getWorkspaceRoot(),
-      (libRoot) => {
-        const items = readSafeManifest(libRoot);
-        const found = items.find((x) => x.id === input.sharedAssetId);
-        if (!found) throw new Error("共享资产库中未找到该条记录");
+    const conflictPolicy = input.conflictPolicy ?? "rename";
+    const verified = withLibraryLock(this.projects.getWorkspaceRoot(), (libRoot) => {
+      const found = readSafeManifest(libRoot).find((x) => x.id === input.sharedAssetId);
+      if (!found) throw new Error("共享资产库中未找到该条记录");
+      if (!found.mediaRelPath) {
+        return { item: found, sourceAbsPath: null as string | null, sha256: null as string | null, ext: null as string | null };
+      }
+      const srcAbs = resolveConfinedLibraryMediaPath(libRoot, found.mediaRelPath);
+      const image = validateSharedImageFile(srcAbs, {
+        expectedSha256: found.mediaSha256,
+        requireExpectedSha256: true,
+        allowSvg: true,
+      });
+      return { item: found, sourceAbsPath: srcAbs, sha256: image.sha256, ext: image.ext };
+    });
 
-        let copiedRelPath: string | null = null;
-        let copiedSha: string | null = found.mediaSha256;
-        if (found.mediaRelPath) {
-          const srcAbs = resolveConfinedLibraryMediaPath(libRoot, found.mediaRelPath);
-          const validated = validateAndReadImage(srcAbs, found.mediaSha256);
-          const fileName = `${validated.sha256.slice(0, 16)}${validated.ext}`;
-          const realProjectDir = realpathSync.native(projectDir);
-          const targetAssetsDir = ensureSafeDir(
-            path.join(realProjectDir, "assets"),
-            realProjectDir,
-            "assets",
-          );
-          writeContentAddressedImage(targetAssetsDir, fileName, validated.buf, validated.sha256);
-          copiedRelPath = `assets/${fileName}`;
-          copiedSha = validated.sha256;
-        }
-        return { item: found, destMediaPath: copiedRelPath, destSha: copiedSha };
-      },
+    const { item } = verified;
+    const desiredName = (input.targetName ?? item.name).trim();
+    if (!desiredName || desiredName.length > 80 || /[\0\r\n]/.test(desiredName)) {
+      throw new Error("目标资产名称无效");
+    }
+    const lightingNotes = (item.lightingNotes ?? "").trim();
+
+    // Pre-check whether an identical asset already exists (avoids staging an unused duplicate file).
+    const existingCheck = this.projects.withProjectDb(input.projectId, (db) => {
+      ensureV33SafetyTables(db);
+      return db.get<{
+        id: string;
+        name: string;
+        description: string;
+        lighting_notes: string;
+        media_path: string | null;
+        media_sha256: string | null;
+        voice_id: string | null;
+      }>(
+        `SELECT id, name, description, lighting_notes, media_path, media_sha256, voice_id
+         FROM assets WHERE project_id = ? AND kind = ? AND LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1`,
+        input.projectId,
+        item.kind,
+        desiredName,
+      );
+    });
+
+    const isExactIdentical = Boolean(
+      existingCheck &&
+        existingCheck.description === item.description &&
+        (existingCheck.lighting_notes || "") === lightingNotes &&
+        (existingCheck.media_sha256 ?? null) === (verified.sha256 ?? null) &&
+        (existingCheck.voice_id ?? null) === (item.voiceId ?? null),
     );
 
+    if (existingCheck && !isExactIdentical && conflictPolicy === "reject") {
+      throw new Error("目标作品已有同名同类资产，请指定不同名称，不会覆盖。");
+    }
+
+    let staged: ReturnType<typeof stageSharedImageIntoProjectAssets> | null = null;
+    if (!isExactIdentical && verified.sourceAbsPath && verified.sha256 && verified.ext) {
+      staged = stageSharedImageIntoProjectAssets({
+        projectDir,
+        sourceAbsPath: verified.sourceAbsPath,
+        expectedSha256: verified.sha256,
+        ext: verified.ext,
+        preferredStem: verified.sha256.slice(0, 16),
+      });
+    }
+
     const now = new Date().toISOString();
-    const lightingNotes = (item.lightingNotes ?? "").trim();
-    const locked = destMediaPath ? 1 : 0;
-    let targetAssetId = `ast_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-    let updatedExisting = false;
+    const importId = `shimp_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    const outcome: {
+      targetAssetId: string;
+      finalAssetName: string;
+      renamed: boolean;
+      assetAction: "created" | "created_renamed" | "unchanged";
+    } = {
+      targetAssetId: existingCheck?.id ?? `ast_${randomUUID().replaceAll("-", "").slice(0, 10)}`,
+      finalAssetName: desiredName,
+      renamed: Boolean(staged?.collisionRenamed),
+      assetAction: "created",
+    };
+
+    try {
+      this.projects.withProjectDb(input.projectId, (db) => {
+        ensureV33SafetyTables(db);
+        db.transaction(() => {
+          if (isExactIdentical && existingCheck) {
+            outcome.targetAssetId = existingCheck.id;
+            outcome.assetAction = "unchanged";
+          } else {
+            const conflicting = db.get<{ id: string }>(
+              `SELECT id FROM assets WHERE project_id = ? AND kind = ? AND LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1`,
+              input.projectId,
+              item.kind,
+              desiredName,
+            );
+            if (conflicting) {
+              if (conflictPolicy === "reject") {
+                throw new Error("目标作品已有同名同类资产，请指定不同名称，不会覆盖。");
+              }
+              outcome.finalAssetName = allocateNonCollidingAssetName(
+                db,
+                input.projectId,
+                item.kind,
+                desiredName,
+                verified.sha256 ?? item.id,
+              );
+              outcome.assetAction = "created_renamed";
+              outcome.renamed = true;
+            }
+            outcome.targetAssetId = `ast_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
+            const destMediaPath = staged?.destRelPath ?? null;
+            const destSha = staged?.sha256 ?? null;
+            db.run(
+              `INSERT INTO assets (id, project_id, kind, name, description, lighting_notes, media_path, media_sha256, candidate_paths_json, locked_ref, voice_id, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              outcome.targetAssetId,
+              input.projectId,
+              item.kind,
+              outcome.finalAssetName,
+              item.description,
+              lightingNotes,
+              destMediaPath,
+              destSha,
+              JSON.stringify(destMediaPath ? [destMediaPath] : []),
+              destMediaPath ? 1 : 0,
+              item.voiceId,
+              now,
+            );
+          }
+
+          db.run(
+            `INSERT INTO shared_library_import_journal (
+               id, project_id, origin, shared_asset_id, source_sha256, dest_rel_path,
+               dest_created, asset_id, asset_action, prior_asset_json, status, message, created_at, updated_at
+             ) VALUES (?, ?, 'desktop', ?, ?, ?, ?, ?, ?, NULL, 'applied', ?, ?, ?)`,
+            importId,
+            input.projectId,
+            item.id,
+            verified.sha256,
+            staged?.destRelPath ?? existingCheck?.media_path ?? null,
+            staged?.destCreated ? 1 : 0,
+            outcome.targetAssetId,
+            outcome.assetAction,
+            outcome.finalAssetName,
+            now,
+            now,
+          );
+          db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
+        });
+      });
+    } catch (err) {
+      if (staged) {
+        cleanupStagedFileIfUnchanged(projectDir, staged.destRelPath, staged.sha256);
+      }
+      throw err;
+    }
+
+    const workspace = this.projects.openProject(input.projectId);
+    const message =
+      outcome.assetAction === "unchanged"
+        ? `当前作品已包含相同的共享资产「${item.name}」，无需重复写入`
+        : outcome.assetAction === "created_renamed"
+          ? `检测到同名资产，已以「${outcome.finalAssetName}」安全新建（绝未覆盖原资产）`
+          : `已安全引用共享资产「${outcome.finalAssetName}」${staged ? "并锁定参考图（独占写入）" : ""}`;
+
+    return {
+      workspace,
+      assetId: outcome.targetAssetId,
+      importId,
+      destRelPath: staged?.destRelPath ?? existingCheck?.media_path ?? null,
+      renamed: outcome.renamed,
+      message,
+    };
+  }
+
+  listImports(projectId: string): V33SharedImportJournalItem[] {
+    return this.projects.withProjectDb(projectId, (db) => {
+      ensureV33SafetyTables(db);
+      return db
+        .all<ImportJournalRow>(
+          `SELECT * FROM shared_library_import_journal WHERE project_id = ? ORDER BY created_at DESC LIMIT 100`,
+          projectId,
+        )
+        .map((r) => ({
+          id: r.id,
+          projectId: r.project_id,
+          origin: r.origin,
+          sharedAssetId: r.shared_asset_id,
+          sourceSha256: r.source_sha256,
+          destRelPath: r.dest_rel_path,
+          destCreated: r.dest_created === 1,
+          assetId: r.asset_id,
+          assetAction: r.asset_action,
+          status: r.status,
+          message: r.message,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        }));
+    });
+  }
+
+  undoImport(input: { projectId: string; importId: string }): {
+    workspace: ProjectWorkspace;
+    deletedFile: boolean;
+    retainedFileReason?: string;
+    message: string;
+  } {
+    const projectDir = this.projects.resolveProjectDir(input.projectId);
+    if (!projectDir) throw new Error("作品目录不存在");
+
+    let fileToCleanup: { relPath: string; sha256: string } | null = null;
+    let retainedFileReason: string | undefined;
 
     this.projects.withProjectDb(input.projectId, (db) => {
+      ensureV33SafetyTables(db);
       db.transaction(() => {
-        const existing = db.get<{
-          id: string;
-          description: string;
-          lighting_notes: string;
-          media_path: string | null;
-          media_sha256: string | null;
-          candidate_paths_json: string;
-          locked_ref: number;
-          voice_id: string | null;
-        }>(
-          `SELECT id, description, lighting_notes, media_path, media_sha256, candidate_paths_json, locked_ref, voice_id
-           FROM assets WHERE project_id = ? AND kind = ? AND LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1`,
+        const row = db.get<ImportJournalRow>(
+          `SELECT * FROM shared_library_import_journal WHERE id = ? AND project_id = ? AND status = 'applied'`,
+          input.importId,
           input.projectId,
-          item.kind,
-          item.name,
         );
-        if (existing) {
-          updatedExisting = true;
-          targetAssetId = existing.id;
-          let prevCands: string[] = [];
-          try {
-            const parsed = JSON.parse(existing.candidate_paths_json || "[]") as unknown;
-            if (Array.isArray(parsed)) prevCands = parsed.filter((p): p is string => typeof p === "string");
-          } catch {
-            prevCands = [];
+        if (!row) throw new Error("未找到可撤销的共享资产导入记录");
+
+        if (row.asset_action === "created" || row.asset_action === "created_renamed") {
+          if (hasAssetReferencesInDb(db, row.asset_id)) {
+            throw new Error("导入资产已被镜头或工程引用，不能自动撤销，请先解除引用");
           }
-          const mergedCands = destMediaPath
-            ? [destMediaPath, ...prevCands.filter((p) => p !== destMediaPath)]
-            : prevCands;
-          db.run(
-            `UPDATE assets
-             SET description = ?, lighting_notes = ?, media_path = ?, media_sha256 = ?,
-                 candidate_paths_json = ?, locked_ref = ?, voice_id = ?, updated_at = ?
-             WHERE id = ?`,
-            item.description || existing.description,
-            lightingNotes || existing.lighting_notes || "",
-            destMediaPath ?? existing.media_path,
-            destSha ?? existing.media_sha256,
-            JSON.stringify(mergedCands),
-            destMediaPath ? 1 : existing.locked_ref,
-            item.voiceId ?? existing.voice_id,
-            now,
-            existing.id,
-          );
-        } else {
-          const candidatesJson = destMediaPath ? JSON.stringify([destMediaPath]) : "[]";
-          db.run(
-            `INSERT INTO assets (id, project_id, kind, name, description, lighting_notes, media_path, media_sha256, candidate_paths_json, locked_ref, voice_id, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            targetAssetId,
-            input.projectId,
-            item.kind,
-            item.name,
-            item.description,
-            lightingNotes,
-            destMediaPath,
-            destSha,
-            candidatesJson,
-            locked,
-            item.voiceId,
-            now,
-          );
+          db.run(`DELETE FROM assets WHERE id = ? AND project_id = ?`, row.asset_id, input.projectId);
         }
+
+        if (row.dest_created === 1 && row.dest_rel_path && row.source_sha256) {
+          const remainingRefs = collectProjectMediaReferences(projectDir, db);
+          if (remainingRefs.referenced.has(cleanupPathKey(row.dest_rel_path))) {
+            retainedFileReason = "文件仍被作品其他位置引用，已保留磁盘文件";
+          } else {
+            fileToCleanup = { relPath: row.dest_rel_path, sha256: row.source_sha256 };
+          }
+        } else if (row.dest_rel_path) {
+          retainedFileReason = "非本次新建文件，撤销时保留原磁盘文件";
+        }
+
+        const now = new Date().toISOString();
+        db.run(
+          `UPDATE shared_library_import_journal SET status = 'undone', updated_at = ? WHERE id = ?`,
+          now,
+          row.id,
+        );
         db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
       });
     });
 
+    let deletedFile = false;
+    if (fileToCleanup) {
+      const res = cleanupStagedFileIfUnchanged(
+        projectDir,
+        (fileToCleanup as { relPath: string; sha256: string }).relPath,
+        (fileToCleanup as { relPath: string; sha256: string }).sha256,
+      );
+      deletedFile = res.deleted;
+      if (!res.deleted) retainedFileReason = res.reason;
+    }
+
     const workspace = this.projects.openProject(input.projectId);
-    return {
-      workspace,
-      assetId: targetAssetId,
-      message: updatedExisting
-        ? `已将共享资产「${item.name}」同步更新至当前作品${destMediaPath ? "并锁定参考图" : ""}`
-        : `已从共享资产库引用「${item.name}」${destMediaPath ? "并锁定参考图" : ""}`,
-    };
+    const message = deletedFile
+      ? "已撤销共享资产导入，并安全删除本次新建且未修改的本地文件。"
+      : `已撤销共享资产导入${retainedFileReason ? `（${retainedFileReason}）` : ""}。`;
+    return { workspace, deletedFile, retainedFileReason, message };
   }
 
   delete(sharedAssetId: string): { ok: boolean; message: string } {

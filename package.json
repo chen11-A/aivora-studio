@@ -16,6 +16,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "audit:layout": "node scripts/layout-audit.mjs",
+    "check:runtime-deps": "node scripts/check-runtime-deps.mjs",
     "build:win": "pnpm build && electron-builder --win nsis --x64 --publish never",
     "build:win:dir": "pnpm build && electron-builder --win --dir --x64 --publish never",
     "build:linux": "pnpm build && electron-builder --linux AppImage deb --x64 --publish never",

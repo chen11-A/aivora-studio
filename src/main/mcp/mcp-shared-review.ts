@@ -1,19 +1,22 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  realpathSync,
-} from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { hashConfinedFile } from "../jobs/locked-media-integrity";
-import { resolveConfinedMediaPath } from "../media/media-protocol";
-import { detectRasterImageMime } from "../providers/model-registry";
+import { cleanupPathKey } from "../storage/asset-cleanup-staging";
+import { collectProjectMediaReferences } from "../storage/project-maintenance";
 import type { ProjectStore } from "../storage/project-store";
+import { ensureV33SafetyTables } from "../storage/schema-v33-safety";
+import {
+  cleanupStagedFileIfUnchanged,
+  hasAssetReferencesInDb,
+  readSafeFileBytesWithIdentity,
+  resolveConfinedLibraryMediaPath,
+  resolveSafeLibraryRoot,
+  SHARED_LIB_MANIFEST_FILE,
+  stageSharedImageIntoProjectAssets,
+  validateSharedImageFile,
+} from "../storage/shared-library-safe-io";
 import type { SqliteDriver } from "../storage/sqlite-driver";
 
 const Item = z
@@ -37,8 +40,10 @@ const digest = (value: unknown) =>
 
 type Prepared = {
   item: z.infer<typeof Item>;
+  sourceAbsPath: string | null;
   bytes: Buffer | null;
   mime: string | null;
+  ext: string | null;
   imageDigest: string | null;
   fileIdentity: string | null;
 };
@@ -52,130 +57,40 @@ type Stored = {
   after_json: string | null;
 };
 
-function libraryRoot(projects: ProjectStore): string | null {
-  const workspace = realpathSync.native(projects.getWorkspaceRoot());
-  const root = path.join(workspace, ".aivora-shared-library");
-  if (!existsSync(root)) return null;
-  if (lstatSync(root).isSymbolicLink() || realpathSync.native(root) !== root) {
-    throw new Error("共享库目录不能是链接或重定向路径。");
-  }
-  return root;
-}
-
 function manifest(projects: ProjectStore): z.infer<typeof Item>[] {
-  const root = libraryRoot(projects);
+  const root = resolveSafeLibraryRoot(projects.getWorkspaceRoot(), false);
   if (!root) return [];
-  const file = path.join(root, "library.json");
+  const file = path.join(root, SHARED_LIB_MANIFEST_FILE);
   if (!existsSync(file)) return [];
-  const before = lstatSync(file, { bigint: true });
-  if (
-    !before.isFile() ||
-    before.ino === 0n ||
-    before.nlink !== 1n ||
-    before.size > 4n * 1024n * 1024n
-  ) {
-    throw new Error("共享库清单路径不安全或过大。");
-  }
-  const fd = openSync(file, "r");
-  let raw: string;
-  try {
-    const held = fstatSync(fd, { bigint: true });
-    if (held.dev !== before.dev || held.ino !== before.ino || held.nlink !== 1n) {
-      throw new Error("共享库清单在打开时变化。");
-    }
-    raw = readFileSync(fd, "utf8");
-    const after = fstatSync(fd, { bigint: true });
-    if (
-      after.size !== held.size ||
-      after.mtimeNs !== held.mtimeNs ||
-      after.ctimeNs !== held.ctimeNs
-    ) {
-      throw new Error("共享库清单在读取时变化。");
-    }
-  } finally {
-    closeSync(fd);
-  }
-  const final = lstatSync(file, { bigint: true });
-  if (
-    final.dev !== before.dev ||
-    final.ino !== before.ino ||
-    final.size !== before.size ||
-    final.mtimeNs !== before.mtimeNs ||
-    final.ctimeNs !== before.ctimeNs ||
-    final.nlink !== 1n
-  ) {
-    throw new Error("共享库清单已被替换。");
-  }
-  return z.array(Item).max(5000).parse(JSON.parse(raw));
+  const { buf } = readSafeFileBytesWithIdentity(file, 4 * 1024 * 1024);
+  return z.array(Item).max(5000).parse(JSON.parse(buf.toString("utf8")));
 }
 
 function readImage(projects: ProjectStore, item: z.infer<typeof Item>): Prepared {
   if (!item.mediaRelPath) {
-    return { item, bytes: null, mime: null, imageDigest: null, fileIdentity: null };
+    return { item, sourceAbsPath: null, bytes: null, mime: null, ext: null, imageDigest: null, fileIdentity: null };
   }
   if (!item.mediaSha256) {
     throw new Error("共享素材缺少可信摘要，不能安全导入。");
   }
-  const root = libraryRoot(projects);
-  const source = root && resolveConfinedMediaPath(root, item.mediaRelPath);
-  if (!source) {
-    throw new Error("共享素材路径无效、含链接或不在共享库中。");
+  const root = resolveSafeLibraryRoot(projects.getWorkspaceRoot(), false);
+  if (!root) {
+    throw new Error("共享库目录不可用或路径不安全。");
   }
-  const before = lstatSync(source, { bigint: true });
-  if (
-    !before.isFile() ||
-    before.ino === 0n ||
-    before.nlink !== 1n ||
-    before.size > 6n * 1024n * 1024n
-  ) {
-    throw new Error("共享素材必须是身份可验证、非链接且不超过 6 MiB 的图片。");
-  }
-  const fd = openSync(source, "r");
-  let bytes: Buffer;
-  try {
-    const held = fstatSync(fd, { bigint: true });
-    if (held.dev !== before.dev || held.ino !== before.ino || held.nlink !== 1n) {
-      throw new Error("共享素材在打开时变化。");
-    }
-    bytes = readFileSync(fd);
-    const after = fstatSync(fd, { bigint: true });
-    if (
-      after.size !== held.size ||
-      after.mtimeNs !== held.mtimeNs ||
-      after.ctimeNs !== held.ctimeNs
-    ) {
-      throw new Error("共享素材读取期间变化。");
-    }
-  } finally {
-    closeSync(fd);
-  }
-  const final = lstatSync(source, { bigint: true });
-  if (
-    final.dev !== before.dev ||
-    final.ino !== before.ino ||
-    final.size !== before.size ||
-    final.mtimeNs !== before.mtimeNs ||
-    final.ctimeNs !== before.ctimeNs ||
-    final.nlink !== 1n
-  ) {
-    throw new Error("共享素材在读取期间被替换。");
-  }
-  const detected = detectRasterImageMime(bytes);
-  const hash = createHash("sha256").update(bytes).digest("hex");
-  if (!detected) {
-    throw new Error("当前仅支持可验证的 PNG、JPEG 或 WebP 共享图片。");
-  }
-  if (hash !== item.mediaSha256) {
-    throw new Error("共享素材内容与清单摘要不一致。");
-  }
+  const source = resolveConfinedLibraryMediaPath(root, item.mediaRelPath);
+  const validated = validateSharedImageFile(source, {
+    expectedSha256: item.mediaSha256,
+    requireExpectedSha256: true,
+    allowSvg: false,
+  });
   return {
     item,
-    bytes,
-    mime: detected.mime,
-    imageDigest: hash,
-    fileIdentity: [before.dev, before.ino, before.size, before.mtimeNs, before.ctimeNs]
-      .map(String)
-      .join(":"),
+    sourceAbsPath: source,
+    bytes: validated.buf,
+    mime: validated.mime,
+    ext: validated.ext,
+    imageDigest: validated.sha256,
+    fileIdentity: validated.fileIdentity,
   };
 }
 
@@ -227,7 +142,7 @@ export function listSafeDesktopSharedAssets(projects: ProjectStore) {
           ? `data:${source.mime};base64,${source.bytes.toString("base64")}`
           : null,
         safetyMessage: source.bytes
-          ? "图片可本地预览，但安全目录写入尚未完成，暂不能导入。"
+          ? "图片与 SHA-256 校验通过，确认后将独占写入（同名自动加哈希后缀，绝不覆盖）并支持撤销。"
           : "仅设定文本可在确认后新建；不导入声音绑定。",
       };
     } catch (error) {
@@ -270,11 +185,10 @@ export function proposeMcpSharedImport(
     lightingNotes: source.item.lightingNotes ?? "",
     imageSha256: source.imageDigest,
     hasImage: Boolean(source.bytes),
-    canApply: !source.bytes,
-    blockedReason: source.bytes
-      ? "图片导入暂未开放：无法证明目标目录在跨进程替换时始终安全。可本地预览，不会复制或写入。"
-      : null,
-    notice: "不覆盖现有资产，不导入原作品的声音绑定；撤销只移除记录，不删除文件。",
+    canApply: true,
+    blockedReason: null,
+    notice:
+      "不覆盖现有资产或同名文件（独占创建并校验 SHA-256），不导入原作品的声音绑定；撤销仅删除本次新建且哈希未变的文件。",
   };
   const id = `mcp_${randomUUID()}`;
   const now = new Date().toISOString();
@@ -353,112 +267,129 @@ export function applyMcpSharedImport(
   sessionId: string,
   changeId: string,
 ): void {
-  projects.withProjectDb(projectId, (db) =>
-    db.transaction(() => {
-      const row = db.get<Stored>(
-        "SELECT * FROM mcp_change_reviews WHERE id = ? AND origin_project_id = ? AND session_id = ? AND kind = 'shared_asset' AND status = 'pending'",
-        changeId,
-        projectId,
-        sessionId,
-      );
-      if (!row || digest(projects.openProject(projectId)) !== row.basis_sha256) {
-        throw new Error("作品或提案已变化，请重新预览。");
-      }
-      const input = JSON.parse(row.input_json) as {
-        sharedAssetId: string;
-        targetName: string;
-        sourceDigest: string;
-        imageDigest: string | null;
-        fileIdentity: string | null;
-      };
-      const source = selected(projects, input.sharedAssetId);
-      if (
-        digest(source.item) !== input.sourceDigest ||
-        source.imageDigest !== input.imageDigest ||
-        source.fileIdentity !== input.fileIdentity
-      ) {
-        throw new Error("共享素材已变化或被替换，请重新预览。");
-      }
-      if (
-        db.get(
-          "SELECT id FROM assets WHERE project_id = ? AND kind = ? AND LOWER(TRIM(name)) = LOWER(TRIM(?))",
+  const projectDir = projects.resolveProjectDir(projectId);
+  if (!projectDir) throw new Error("目标作品目录不存在。");
+
+  let staged: ReturnType<typeof stageSharedImageIntoProjectAssets> | null = null;
+  try {
+    projects.withProjectDb(projectId, (db) => {
+      ensureV33SafetyTables(db);
+      db.transaction(() => {
+        const row = db.get<Stored>(
+          "SELECT * FROM mcp_change_reviews WHERE id = ? AND origin_project_id = ? AND session_id = ? AND kind = 'shared_asset' AND status = 'pending'",
+          changeId,
+          projectId,
+          sessionId,
+        );
+        if (!row || digest(projects.openProject(projectId)) !== row.basis_sha256) {
+          throw new Error("作品或提案已变化，请重新预览。");
+        }
+        const input = JSON.parse(row.input_json) as {
+          sharedAssetId: string;
+          targetName: string;
+          sourceDigest: string;
+          imageDigest: string | null;
+          fileIdentity: string | null;
+        };
+        const source = selected(projects, input.sharedAssetId);
+        if (
+          digest(source.item) !== input.sourceDigest ||
+          source.imageDigest !== input.imageDigest ||
+          source.fileIdentity !== input.fileIdentity
+        ) {
+          throw new Error("共享素材已变化或被替换，请重新预览。");
+        }
+        if (
+          db.get(
+            "SELECT id FROM assets WHERE project_id = ? AND kind = ? AND LOWER(TRIM(name)) = LOWER(TRIM(?))",
+            projectId,
+            source.item.kind,
+            input.targetName,
+          )
+        ) {
+          throw new Error("目标资产名称已被占用，不会覆盖。");
+        }
+
+        if (source.bytes && source.sourceAbsPath && source.imageDigest && source.ext) {
+          staged = stageSharedImageIntoProjectAssets({
+            projectDir,
+            sourceAbsPath: source.sourceAbsPath,
+            expectedSha256: source.imageDigest,
+            ext: source.ext,
+            preferredStem: source.imageDigest.slice(0, 16),
+          });
+        }
+
+        const mediaPath = staged?.destRelPath ?? null;
+        const mediaSha256 = staged?.sha256 ?? null;
+        const assetId = `ast_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+        const journalId = `shimp_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+        const now = new Date().toISOString();
+
+        db.run(
+          `INSERT INTO assets (id, project_id, kind, name, description, lighting_notes, media_path, media_sha256, candidate_paths_json, locked_ref, voice_id, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+          assetId,
           projectId,
           source.item.kind,
           input.targetName,
-        )
-      ) {
-        throw new Error("目标资产名称已被占用，不会覆盖。");
-      }
-      if (source.bytes) {
-        throw new Error("图片导入暂未开放：目标目录跨进程替换保护尚未完成；未复制文件或修改作品。");
-      }
-      const mediaPath: string | null = null;
-      const assetId = `ast_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-      const now = new Date().toISOString();
-      db.run(
-        `INSERT INTO assets (id, project_id, kind, name, description, lighting_notes, media_path, media_sha256, candidate_paths_json, locked_ref, voice_id, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
-        assetId,
-        projectId,
-        source.item.kind,
-        input.targetName,
-        source.item.description,
-        source.item.lightingNotes ?? "",
-        mediaPath,
-        input.imageDigest,
-        JSON.stringify(mediaPath ? [mediaPath] : []),
-        mediaPath ? 1 : 0,
-        now,
-      );
-      db.run("UPDATE projects SET updated_at = ? WHERE id = ?", now, projectId);
-      const after = {
-        assetId,
-        mediaPath,
-        imageDigest: input.imageDigest,
-        workspaceDigest: digest(projects.openProject(projectId)),
-      };
-      db.run(
-        "UPDATE mcp_change_reviews SET status = 'applied', after_json = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
-        JSON.stringify(after),
-        now,
-        changeId,
-      );
-      audit(db, projectId, changeId, "applied", {
-        ...after,
-        note: "用户确认导入；撤销时保留文件",
+          source.item.description,
+          source.item.lightingNotes ?? "",
+          mediaPath,
+          mediaSha256,
+          JSON.stringify(mediaPath ? [mediaPath] : []),
+          mediaPath ? 1 : 0,
+          now,
+        );
+        db.run(
+          `INSERT INTO shared_library_import_journal (
+             id, project_id, origin, shared_asset_id, source_sha256, dest_rel_path,
+             dest_created, asset_id, asset_action, prior_asset_json, status, message, created_at, updated_at
+           ) VALUES (?, ?, 'mcp', ?, ?, ?, ?, ?, 'created', NULL, 'applied', ?, ?, ?)`,
+          journalId,
+          projectId,
+          input.sharedAssetId,
+          mediaSha256,
+          mediaPath,
+          staged ? 1 : 0,
+          assetId,
+          input.targetName,
+          now,
+          now,
+        );
+        db.run("UPDATE projects SET updated_at = ? WHERE id = ?", now, projectId);
+        const after = {
+          assetId,
+          journalId,
+          mediaPath,
+          destCreated: Boolean(staged),
+          imageDigest: mediaSha256,
+          workspaceDigest: digest(projects.openProject(projectId)),
+        };
+        db.run(
+          "UPDATE mcp_change_reviews SET status = 'applied', after_json = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
+          JSON.stringify(after),
+          now,
+          changeId,
+        );
+        audit(db, projectId, changeId, "applied", {
+          ...after,
+          note: staged
+            ? "用户确认安全导入共享图片（临时文件校验+独占创建）；撤销仅删除本次新建且哈希未变的文件"
+            : "用户确认导入纯文本共享资产",
+        });
       });
-    }),
-  );
-}
-
-function hasReferences(db: SqliteDriver, assetId: string): boolean {
-  const tables = db.all<{ name: string }>(
-    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-  );
-  for (const { name } of tables) {
-    if (
-      !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name) ||
-      ["mcp_change_reviews", "mcp_change_audit"].includes(name)
-    ) {
-      continue;
+    });
+  } catch (err) {
+    if (staged) {
+      cleanupStagedFileIfUnchanged(
+        projectDir,
+        (staged as { destRelPath: string; sha256: string }).destRelPath,
+        (staged as { destRelPath: string; sha256: string }).sha256,
+      );
     }
-    const cols = db
-      .all<{ name: string; type: string }>(`PRAGMA table_info(${name})`)
-      .filter((col) => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(col.name) && /TEXT/i.test(col.type));
-    for (const col of cols) {
-      const ignoreSelf = name === "assets" ? " AND id != ?" : "";
-      const params = name === "assets" ? [`%${assetId}%`, assetId] : [`%${assetId}%`];
-      if (
-        db.get(
-          `SELECT 1 AS found FROM ${name} WHERE CAST(${col.name} AS TEXT) LIKE ?${ignoreSelf} LIMIT 1`,
-          ...params,
-        )
-      ) {
-        return true;
-      }
-    }
+    throw err;
   }
-  return false;
 }
 
 export function undoMcpSharedImport(
@@ -466,7 +397,14 @@ export function undoMcpSharedImport(
   projectId: string,
   changeId: string,
 ): void {
-  projects.withProjectDb(projectId, (db) =>
+  const projectDir = projects.resolveProjectDir(projectId);
+  if (!projectDir) throw new Error("目标作品目录不存在。");
+
+  let fileToDelete: { relPath: string; sha256: string } | null = null;
+  let retainedMediaPath: string | null = null;
+
+  projects.withProjectDb(projectId, (db) => {
+    ensureV33SafetyTables(db);
     db.transaction(() => {
       const row = db.get<Stored>(
         "SELECT * FROM mcp_change_reviews WHERE id = ? AND origin_project_id = ? AND kind = 'shared_asset' AND status = 'applied'",
@@ -478,20 +416,21 @@ export function undoMcpSharedImport(
       }
       const after = JSON.parse(row.after_json) as {
         assetId: string;
+        journalId?: string;
         mediaPath: string | null;
+        destCreated?: boolean;
         imageDigest: string | null;
         workspaceDigest: string;
       };
       if (
         digest(projects.openProject(projectId)) !== after.workspaceDigest ||
-        hasReferences(db, after.assetId)
+        hasAssetReferencesInDb(db, after.assetId)
       ) {
         throw new Error("作品或素材引用已变化，不能自动撤销，请人工核对。");
       }
       if (
         after.mediaPath &&
-        hashConfinedFile(projects.resolveProjectDir(projectId)!, after.mediaPath) !==
-          after.imageDigest
+        hashConfinedFile(projectDir, after.mediaPath) !== after.imageDigest
       ) {
         throw new Error("导入文件已变化，不能自动撤销。");
       }
@@ -503,7 +442,26 @@ export function undoMcpSharedImport(
       ) {
         throw new Error("导入资产已不存在。");
       }
+      if (after.mediaPath) {
+        const remainingRefs = collectProjectMediaReferences(projectDir, db);
+        if (
+          after.destCreated &&
+          after.imageDigest &&
+          !remainingRefs.referenced.has(cleanupPathKey(after.mediaPath))
+        ) {
+          fileToDelete = { relPath: after.mediaPath, sha256: after.imageDigest };
+        } else {
+          retainedMediaPath = after.mediaPath;
+        }
+      }
       const now = new Date().toISOString();
+      if (after.journalId) {
+        db.run(
+          "UPDATE shared_library_import_journal SET status = 'undone', updated_at = ? WHERE id = ?",
+          now,
+          after.journalId,
+        );
+      }
       db.run("UPDATE projects SET updated_at = ? WHERE id = ?", now, projectId);
       db.run(
         "UPDATE mcp_change_reviews SET status = 'undone', updated_at = ? WHERE id = ? AND status = 'applied'",
@@ -512,9 +470,18 @@ export function undoMcpSharedImport(
       );
       audit(db, projectId, changeId, "undone", {
         assetId: after.assetId,
-        retainedMediaPath: after.mediaPath,
-        note: "未删除磁盘文件",
+        deletedMediaPath: fileToDelete ? (fileToDelete as { relPath: string }).relPath : null,
+        retainedMediaPath,
+        note: fileToDelete ? "已安全删除本次新建且哈希未变的文件" : "未删除磁盘文件",
       });
-    }),
-  );
+    });
+  });
+
+  if (fileToDelete) {
+    cleanupStagedFileIfUnchanged(
+      projectDir,
+      (fileToDelete as { relPath: string; sha256: string }).relPath,
+      (fileToDelete as { relPath: string; sha256: string }).sha256,
+    );
+  }
 }
