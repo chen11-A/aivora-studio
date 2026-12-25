@@ -196,14 +196,16 @@ export function SpatialStageHeader(props: Props) {
             <span>一键镜像回正守轴机位</span>
           </button>
         </div>
-      ) : hasPrevEffectiveBlocking && actorCount >= 2 ? (
+      ) : axisReport.status === "consistent" ? (
         <div
           data-testid="spatial-axis-safe-banner"
           className="px-4 py-1.5 bg-[var(--accent-success-soft)] border-b border-[var(--accent-success-border)] flex items-center gap-1.5 text-[11px] text-[var(--accent-success-text)] shrink-0"
         >
           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-          <span>180° 轴线守卫通过：本镜与上一镜角色画面左右站位连续无跳轴。</span>
+          <span>沙盘站位未见左右反转，实际生成画面仍需复核。</span>
         </div>
+      ) : hasPrevEffectiveBlocking && actorCount >= 2 ? (
+        <div data-testid="spatial-axis-unknown-banner" className="px-4 py-1.5 text-[11px] text-[var(--text-secondary)]">{axisReport.message}</div>
       ) : null}
     </>
   );

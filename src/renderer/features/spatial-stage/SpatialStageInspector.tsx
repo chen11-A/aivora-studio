@@ -25,10 +25,13 @@ import { SpatialLensControl } from "./SpatialLensControl";
 
 type Props = {
   blocking: ShotSpatialBlocking;
+  previewRenderPass: SpatialRenderPass;
+  onChangePreviewRenderPass: (next: SpatialRenderPass) => void;
   activeEdge: EditableKeyframeEdge;
   selectedActorId: string | null;
   sceneName: string | null;
   spatialWorld: SceneSpatialWorld | null | undefined;
+  hasSceneImage: boolean;
   aspectRatio: AspectRatio;
   /** 烘焙绑定选项面板（由外层按当前视频路由能力渲染） */
   bindingPanel: ReactNode;
@@ -42,10 +45,13 @@ type Props = {
 export function SpatialStageInspector(props: Props) {
   const {
     blocking,
+    previewRenderPass,
+    onChangePreviewRenderPass,
     activeEdge,
     selectedActorId,
     sceneName,
     spatialWorld,
+    hasSceneImage,
     aspectRatio,
     bindingPanel,
     onSelectActor,
@@ -85,6 +91,16 @@ export function SpatialStageInspector(props: Props) {
   return (
     <aside className="w-[310px] shrink-0 border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col min-h-0">
       <div className="panel-scroll flex-1 p-3 flex flex-col gap-3 text-[11px]">
+        {/* Preview selection is local to the window; capture uses the saved export pass. */}
+        <div className="flex flex-col gap-1">
+          <label htmlFor="spatial-preview-pass" className="font-medium text-[var(--text-secondary)]">当前预览通道</label>
+          <select id="spatial-preview-pass" data-testid="spatial-preview-pass-select" value={previewRenderPass} onChange={(e) => onChangePreviewRenderPass(e.target.value as SpatialRenderPass)} className="input-field h-7 px-2 text-[11px]">
+            {(Object.keys(SPATIAL_RENDER_PASS_LABELS) as SpatialRenderPass[]).map((key) => <option key={key} value={key}>{SPATIAL_RENDER_PASS_LABELS[key]}</option>)}
+          </select>
+          <p className="text-[var(--text-muted)]">预览只改变当前窗口；烘焙采用下方的导出通道。灰盒隐藏场景层，角色立绘是面向镜头的平面，不能验证侧背或手指接触。</p>
+          <p data-testid="spatial-world-description" className="text-[var(--text-muted)]">{spatialWorld?.backdropMode === "glb_model" && spatialWorld.worldAssetPath ? "当前场景：导入的三维网格；遮挡依赖模型实际几何。" : spatialWorld?.backdropMode === "gaussian_splat" && spatialWorld.worldAssetPath ? "当前场景：简化点云预览，不等同完整高斯渲染。" : spatialWorld?.backdropMode === "depth_mesh" && spatialWorld.worldAssetPath ? "当前场景：基于深度的浮雕，缺少背面和独立前景。" : hasSceneImage ? "当前场景：单图 2.5D 景板，没有真实前后遮挡。" : "尚无场景图或网格；只显示简化场地和角色体块。"}</p>
+          {previewRenderPass !== blocking.renderPass && <p role="status" className="text-[var(--accent-amber-text)]">预览与导出通道不同，请在烘焙前核对。</p>}
+        </div>
         {/* 1. Render Pass */}
         <div className="flex flex-col gap-1">
           <label className="font-medium text-[var(--text-secondary)]">导出渲染通道</label>
