@@ -36,6 +36,7 @@ export const DirectorProposedShotSchema = z.object({
   durationSec: z.number().int().min(1).max(30).catch(4),
   visualPrompt: z.string().trim().min(1),
   dialogue: z.string().default(""),
+  normalizationWarnings: z.array(z.string()).optional(),
   speaker: z.string().default(""),
   speakerAssetId: z.string().nullable().optional(),
   speakerStatus: SpeakerStatusSchema.optional(),
@@ -160,6 +161,16 @@ export type LockedGenerationInput = {
   seamContinuationOverride?: boolean;
   speechVoice: string;
   speechStyle?: string;
+  speechTurns?: Array<{
+    turnId: string;
+    speaker: string;
+    text: string;
+    voiceId: string;
+    speechStyle?: string;
+    isOffScreen?: boolean;
+  }>;
+  speakerBbox?: [number, number, number, number] | null;
+  cameraPose?: { yawDeg: number; pitchDeg: number; fovDeg: number; distanceMeters?: number } | null;
 };
 
 export type GenerationPlan = {

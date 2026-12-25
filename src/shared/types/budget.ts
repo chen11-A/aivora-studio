@@ -7,6 +7,7 @@ export type BudgetSummaryView = {
   unknownHoldCents: number;
   unknownHoldCount: number;
   remainingCents: number | null;
+  hardFreeze?: boolean;
 };
 
 export type CrashRecoveryActionView =
@@ -34,6 +35,28 @@ export type ProjectBudgetOverview = {
 export type SetProjectBudgetCapInput = {
   projectId: string;
   maxBudgetCents: number;
+  hardFreeze?: boolean;
+};
+
+export type ShotFunnelTier = {
+  tier: "S" | "A" | "B";
+  count: number;
+  estimatedCents: number;
+  label: string;
+};
+
+export type EpisodeFinOpsSandbox = {
+  projectId: string;
+  episodeId: string;
+  totalShots: number;
+  tiers: ShotFunnelTier[];
+  estimatedLowCents: number;
+  estimatedMidCents: number;
+  estimatedHighCents: number;
+  maxBudgetCents: number;
+  hardFreeze: boolean;
+  remainingCents: number | null;
+  overBudget: boolean;
 };
 
 export type ResumePlannedLedgerInput = {

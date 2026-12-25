@@ -430,6 +430,72 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       ws.takes = ws.takes.filter((t) => t.id !== takeId);
       return { ok: true, workspace: structuredClone(ws), message: "已移除未选用的废片候选" };
     },
+    listInterruptedDirectorScenes: async () => [],
+    resolveInterruptedDirectorScene: desktopOnly("请在桌面端核实并恢复中断的导演分场请求"),
+    listUnknownTextLedgerReviews: async () => [],
+    confirmUnknownTextLedgerReview: desktopOnly("请在桌面端核实待确认文本计费台账"),
+    estimateEpisodeFinOpsSandbox: async ({ projectId, episodeId }) => {
+      const ws = workspaces.get(projectId);
+      const shots = ws?.shots.filter((s) => s.episodeId === episodeId) ?? [];
+      return {
+        projectId,
+        episodeId,
+        totalShots: shots.length,
+        tiers: [
+          { tier: "S", count: 0, estimatedCents: 0, label: "S 级精选高精视频" },
+          { tier: "A", count: shots.length, estimatedCents: shots.length * 40, label: "A 级常规视频生成" },
+          { tier: "B", count: 0, estimatedCents: 0, label: "B 级极速本地动态预览" },
+        ],
+        estimatedLowCents: shots.length * 25,
+        estimatedMidCents: shots.length * 40,
+        estimatedHighCents: shots.length * 70,
+        maxBudgetCents: 0,
+        hardFreeze: false,
+        remainingCents: null,
+        overBudget: false,
+      };
+    },
+    inspectJianyingDraftDiff: async ({ draftDir }) => ({
+      ok: false,
+      draftDir,
+      versionKind: "unknown",
+      encryptedDetected: false,
+      fallbackSuggested: null,
+      matchedShots: 0,
+      unmatchedSegments: 0,
+      diffSummary: { timingChangedCount: 0, textChangedCount: 0, addedCount: 0, deletedCount: 0, reorderedCount: 0 },
+      diffs: [],
+      message: "请在桌面端比对剪映草稿修改",
+    }),
+    applyJianyingDraftDiff: async () => ({
+      ok: false,
+      updatedShotCount: 0,
+      updatedSubtitleCount: 0,
+      message: "请在桌面端回写剪映草稿修订",
+    }),
+    exportFcpxmlSrtFallback: desktopOnly("请在桌面端导出 FCPXML + SRT 通用回退工程"),
+    runEpisodeOverseasQc: async ({ projectId, episodeId }) => ({
+      ok: true,
+      projectId,
+      episodeId,
+      generatedAt: new Date().toISOString(),
+      passCount: 0,
+      warningCount: 0,
+      failCount: 0,
+      items: [],
+      message: "浏览器预览模式跳过本地 FFmpeg / 质检扫描",
+    }),
+    getProjectExportOptions: async () => ({
+      options: { aigcLabeling: false, aigcLabelText: "AI生成", autoRoomTone: false, encoderPreference: "auto" },
+      revision: 0,
+      contentSha256: "",
+      updatedAt: null,
+    }),
+    saveProjectExportOptions: async () => {
+      throw new Error("请在桌面端保存项目导出合规配置");
+    },
+    listShotFeedback: async () => ({ items: [], aiTurns: [] }),
+    saveShotFeedback: async () => ({ ok: false, id: "" }),
     mediaUrl: (_projectId, relativePath) => relativePath,
     resolveDroppedFilePath: () => null,
   };

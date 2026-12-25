@@ -155,12 +155,13 @@ export class ProjectStore {
         now,
       );
       db.run(
-        `INSERT INTO episodes (id, project_id, order_index, title, script_text, source_anchors_json, updated_at)
-         VALUES (?, ?, 0, '第 1 集', ?, '[]', ?)`,
+        `INSERT INTO episodes (id, project_id, order_index, title, script_text, source_anchors_json, updated_at, content_mode)
+         VALUES (?, ?, 0, '第 1 集', ?, '[]', ?, ?)`,
         epId,
         id,
         input.initialScript ?? "",
         now,
+        input.contentMode ?? "legacy",
       );
       db.run(
         `INSERT INTO scenes (id, episode_id, order_index, title, summary) VALUES (?, ?, 0, '第一场 · 开场镜头', '故事开篇场景')`,
@@ -261,8 +262,8 @@ export class ProjectStore {
     const epTitle = title?.trim() || `第 ${Number(count) + 1} 集`;
     db.transaction(() => {
       db.run(
-        `INSERT INTO episodes (id, project_id, order_index, title, script_text, source_anchors_json, updated_at)
-         VALUES (?, ?, ?, ?, '', '[]', ?)`,
+        `INSERT INTO episodes (id, project_id, order_index, title, script_text, source_anchors_json, updated_at, content_mode)
+         VALUES (?, ?, ?, ?, '', '[]', ?, 'legacy')`,
         epId,
         projectId,
         Number(count),
@@ -272,7 +273,7 @@ export class ProjectStore {
       db.run(`INSERT INTO scenes (id, episode_id, order_index, title, summary) VALUES (?, ?, 0, '第一场', '')`, scId, epId);
       db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, projectId);
     });
-    return { id: epId, projectId, orderIndex: Number(count), title: epTitle, scriptText: "", sourceAnchors: [], updatedAt: now };
+    return { id: epId, projectId, orderIndex: Number(count), title: epTitle, scriptText: "", contentMode: "legacy" as const, sourceAnchors: [], updatedAt: now };
   }
   updateEpisode(rawInput: UpdateEpisodeInput): Episode {
     const input = UpdateEpisodeInputSchema.parse(rawInput);
@@ -289,12 +290,13 @@ export class ProjectStore {
       const nextScript = input.scriptText ?? String(row.script_text ?? "");
       const nextAnchors = input.sourceAnchors ?? JSON.parse(String(row.source_anchors_json ?? "[]"));
       db.run(
-        `UPDATE episodes SET title = ?, script_text = ?, adaptation_source_text = ?, source_anchors_json = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE episodes SET title = ?, script_text = ?, adaptation_source_text = ?, source_anchors_json = ?, updated_at = ?, content_mode = ? WHERE id = ?`,
         nextTitle,
         nextScript,
         source,
         JSON.stringify(nextAnchors),
         now,
+        input.contentMode ?? String(row.content_mode ?? "legacy"),
         input.episodeId,
       );
       db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);

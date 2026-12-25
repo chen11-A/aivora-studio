@@ -190,12 +190,16 @@ export const EpisodeSubtitleCueSchema = z.object({
 });
 export type EpisodeSubtitleCue = z.infer<typeof EpisodeSubtitleCueSchema>;
 
+export const EpisodeContentModeSchema = z.enum(["legacy", "idea", "script"]);
+export type EpisodeContentMode = z.infer<typeof EpisodeContentModeSchema>;
+
 export const EpisodeSchema = z.object({
   id: z.string().min(1),
   projectId: z.string().min(1),
   orderIndex: z.number().int().min(0),
   title: z.string().min(1).max(120),
   scriptText: z.string(),
+  contentMode: EpisodeContentModeSchema.optional(),
   adaptationSourceText: z.string().nullable().optional(),
   appliedScriptDigest: z.string().nullable().optional(),
   sourceAnchors: z.array(SourceAnchorSchema).default([]),
@@ -402,6 +406,7 @@ export const CreateProjectInputSchema = z.object({
   aspectRatio: AspectRatioSchema.default("16:9"),
   stylePreset: z.string().trim().max(120).optional(),
   initialScript: z.string().optional(),
+  contentMode: EpisodeContentModeSchema.optional(),
 });
 export type CreateProjectInput = z.infer<typeof CreateProjectInputSchema>;
 
@@ -412,6 +417,7 @@ export const UpdateEpisodeInputSchema = z.object({
   scriptText: z.string().optional(),
   expectedScriptText: z.string().optional(),
   adoptAdaptation: z.object({ expectedSourceText: z.string().nullable() }).optional(),
+  contentMode: EpisodeContentModeSchema.optional(),
   sourceAnchors: z.array(SourceAnchorSchema).optional(),
 });
 export type UpdateEpisodeInput = z.infer<typeof UpdateEpisodeInputSchema>;

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ModelDescriptorSchema, VramTierSchema } from "../model-capabilities";
 
 export const OAuthProviderIdSchema = z.enum(["chatgpt-web", "grok-web"]);
 export type OAuthProviderId = z.infer<typeof OAuthProviderIdSchema>;
@@ -99,7 +100,20 @@ export const ProviderConfigViewSchema = z.object({
   purpose: ProviderPurposeSchema.optional(),
   baseUrl: z.string().url(),
   models: z.array(z.string().min(1)),
-  workerCapabilities: z.record(z.object({ referenceImages: z.boolean(), referenceVideo: z.boolean() })).optional(),
+  workerCapabilities: z
+    .record(
+      z.object({
+        referenceImages: z.boolean(),
+        referenceVideo: z.boolean(),
+        ttsModels: z.array(z.string()).optional(),
+        lipsyncModels: z.array(z.string()).optional(),
+        vramMb: z.number().int().min(0).optional(),
+        vramTier: VramTierSchema.optional(),
+        supportsOpticalBridge: z.boolean().optional(),
+        modelDescriptors: z.array(ModelDescriptorSchema).optional(),
+      }),
+    )
+    .optional(),
   hasSecret: z.boolean(),
   keyHint: z.string().nullable(),
   enabled: z.boolean(),

@@ -49,11 +49,31 @@ import type {
 
 import type {
   BudgetSummaryView,
+  EpisodeFinOpsSandbox,
   ProjectBudgetOverview,
   ResumePlannedLedgerInput,
   ResumePlannedLedgerResult,
   SetProjectBudgetCapInput,
 } from "./types/budget";
+import { BUDGET_REVIEW_CHANNELS } from "./types/budget-review-channels";
+import type {
+  ConfirmUnknownTextLedgerReview,
+  UnknownTextLedgerReview,
+} from "./types/budget-manual-review";
+import { DIRECTOR_RECOVERY_CHANNELS } from "./types/director-recovery-channels";
+import type {
+  InterruptedDirectorScene,
+  ResolveInterruptedDirectorScene,
+} from "./types/director-recovery";
+import type {
+  EpisodeQcReport,
+  FcpxmlSrtFallbackInput,
+  FcpxmlSrtFallbackResult,
+  JianyingImportApplyInput,
+  JianyingImportApplyResult,
+  JianyingInspectResult,
+} from "./types/jianying-roundtrip";
+import type { ProjectExportOptions, ProjectExportOptionsRecord } from "./types/project-export-options";
 import type {
   ArchiveResult,
   BuiltinBgmTrack,
@@ -415,6 +435,44 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
   getBudgetOverview: (projectId: string) => Promise<ProjectBudgetOverview>;
   setProjectBudgetCap: (input: SetProjectBudgetCapInput) => Promise<BudgetSummaryView>;
   resumePlannedLedger: (input: ResumePlannedLedgerInput) => Promise<ResumePlannedLedgerResult>;
+  listInterruptedDirectorScenes: (input: { projectId: string; episodeId: string }) => Promise<InterruptedDirectorScene[]>;
+  resolveInterruptedDirectorScene: (input: ResolveInterruptedDirectorScene) => Promise<{ ok: boolean; message: string }>;
+  listUnknownTextLedgerReviews: (input: { projectId: string }) => Promise<UnknownTextLedgerReview[]>;
+  confirmUnknownTextLedgerReview: (
+    input: ConfirmUnknownTextLedgerReview,
+  ) => Promise<{ ok: boolean; message: string; summary?: BudgetSummaryView }>;
+  estimateEpisodeFinOpsSandbox: (input: { projectId: string; episodeId: string }) => Promise<EpisodeFinOpsSandbox>;
+  inspectJianyingDraftDiff: (input: {
+    projectId: string;
+    episodeId: string;
+    draftDir: string;
+  }) => Promise<JianyingInspectResult>;
+  applyJianyingDraftDiff: (input: JianyingImportApplyInput) => Promise<JianyingImportApplyResult>;
+  exportFcpxmlSrtFallback: (input: FcpxmlSrtFallbackInput) => Promise<FcpxmlSrtFallbackResult>;
+  runEpisodeOverseasQc: (input: { projectId: string; episodeId: string }) => Promise<EpisodeQcReport>;
+  getProjectExportOptions: (input: { projectId: string }) => Promise<ProjectExportOptionsRecord>;
+  saveProjectExportOptions: (input: {
+    projectId: string;
+    options: ProjectExportOptions;
+    expectedRevision?: number;
+  }) => Promise<ProjectExportOptionsRecord>;
+  listShotFeedback: (input: { projectId: string; shotId: string }) => Promise<{
+    items: Array<{ id: string; shotId: string; createdAt: string; note: string; authorRole?: string }>;
+    aiTurns: Array<{
+      id: string;
+      feedbackId: string | null;
+      status: string;
+      suggestion: string;
+      acceptedAt: string | null;
+      createdAt: string;
+    }>;
+  }>;
+  saveShotFeedback: (input: {
+    projectId: string;
+    episodeId: string;
+    shotId: string;
+    note: string;
+  }) => Promise<{ ok: boolean; id: string }>;
   mediaUrl: (projectId: string, relativePath: string) => string;
   resolveDroppedFilePath?: (file: File) => string | null;
 };
@@ -511,6 +569,17 @@ export const IPC_CHANNELS = {
   APP_FLUSH_BEFORE_CLOSE: "aivora:app:flush-before-close",
   APP_FLUSH_COMPLETE: "aivora:app:flush-complete",
   GET_APP_INFO: "aivora:app:info",
+  ESTIMATE_EPISODE_FINOPS_SANDBOX: "aivora:budget:finops-sandbox",
+  INSPECT_JIANYING_DRAFT_DIFF: "aivora:v3:inspect-jianying-draft-diff",
+  APPLY_JIANYING_DRAFT_DIFF: "aivora:v3:apply-jianying-draft-diff",
+  EXPORT_FCPXML_SRT_FALLBACK: "aivora:v3:export-fcpxml-srt-fallback",
+  RUN_EPISODE_OVERSEAS_QC: "aivora:v3:run-episode-overseas-qc",
+  GET_PROJECT_EXPORT_OPTIONS: "aivora:export:get-options",
+  SAVE_PROJECT_EXPORT_OPTIONS: "aivora:export:save-options",
+  LIST_SHOT_FEEDBACK: "aivora:shot:feedback-list",
+  SAVE_SHOT_FEEDBACK: "aivora:shot:feedback-save",
+  ...DIRECTOR_RECOVERY_CHANNELS,
+  ...BUDGET_REVIEW_CHANNELS,
   ...V22_IPC_CHANNELS,
   ...V23_IPC_CHANNELS,
   ...V24_IPC_CHANNELS,
