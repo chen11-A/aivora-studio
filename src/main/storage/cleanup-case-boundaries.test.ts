@@ -22,7 +22,9 @@ it("protects Windows case and separator aliases, hardlinks, and changed confirma
     expect(selected).toHaveLength(1);
     const renamed = path.join(dir, "CASE-TEMP.WAV");
     renameSync(orphan, path.join(dir, "intermediate.wav")); renameSync(path.join(dir, "intermediate.wav"), renamed);
-    expect(() => store.cleanUnreferencedAssets(ws.project.id, selected)).toThrow("暂不可执行");
+    const renameRes = store.cleanUnreferencedAssets(ws.project.id, selected);
+    expect(renameRes.removedFiles).toBe(0);
+    expect(renameRes.skipped).toBe(1);
     expect(existsSync(renamed)).toBe(true); expect(existsSync(voice)).toBe(true); expect(existsSync(linked)).toBe(true);
   } finally { store.closeAll(); rmSync(root, { recursive: true, force: true }); }
 });
@@ -61,7 +63,9 @@ it("does not quarantine a different file with the same path and bytes after prev
     expect(selected).toHaveLength(1); expect(selected[0]!.fileIdentity).toBeTruthy();
     const swap = spawnSync(process.execPath, ["-e", "const fs=require('node:fs');fs.renameSync(process.argv[1],process.argv[2]);fs.renameSync(process.argv[3],process.argv[1]);", file, path.join(root, "original.wav"), replacement], { encoding: "utf8", timeout: 10000 });
     expect(swap.status, swap.stderr).toBe(0);
-    expect(() => store.cleanUnreferencedAssets(ws.project.id, selected)).toThrow("暂不可执行");
+    const swapRes = store.cleanUnreferencedAssets(ws.project.id, selected);
+    expect(swapRes.removedFiles).toBe(0);
+    expect(swapRes.skipped).toBe(1);
     expect(existsSync(file)).toBe(true);
   } finally { store.closeAll(); rmSync(root, { recursive: true, force: true }); }
 });

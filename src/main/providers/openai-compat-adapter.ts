@@ -352,7 +352,11 @@ export async function runOpenAiImageGeneration(
     throw new Error(policy.reason);
   }
 
-  const size = input.aspectRatio === "9:16" ? "1024x1792" : "1792x1024";
+  const isDallE3 = /dall-e-3/i.test(input.modelId);
+  const size =
+    input.aspectRatio === "9:16"
+      ? (isDallE3 ? "1024x1792" : "1024x1536")
+      : (isDallE3 ? "1792x1024" : "1536x1024");
   const orderedRefs: OpenAiReferenceImageInput[] =
     input.referenceImages && input.referenceImages.length > 0
       ? input.referenceImages

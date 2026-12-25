@@ -435,7 +435,7 @@ export async function runOrResumeMultiEpisodeExport(input: {
         await runMediaBinary(ff.ffmpegPath, [
           ...BASE_FFMPEG,
           "-f", "concat", "-safe", "0", "-i", listFile,
-          "-c", "copy", ...(outputOptions.aigcLabeling ? buildAigcMetadataFfmpegArgs() : []), "-movflags", "+faststart", stageMerged,
+          "-c", "copy", ...(outputOptions.aigcLabeling ? buildAigcMetadataFfmpegArgs() : []), "-movflags", outputOptions.aigcLabeling ? "+faststart+use_metadata_tags" : "+faststart", stageMerged,
         ]);
       } else {
         // Normalize heterogeneous/drifted episodes via filter_complex concat so mixed GPU/CPU or AAC padding never glitches
@@ -458,7 +458,7 @@ export async function runOrResumeMultiEpisodeExport(input: {
           "-map", "[vout]", "-map", "[aout]",
           "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p",
           "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-          ...(outputOptions.aigcLabeling ? buildAigcMetadataFfmpegArgs() : []), "-movflags", "+faststart", stageMerged,
+          ...(outputOptions.aigcLabeling ? buildAigcMetadataFfmpegArgs() : []), "-movflags", outputOptions.aigcLabeling ? "+faststart+use_metadata_tags" : "+faststart", stageMerged,
         );
         await runMediaBinary(ff.ffmpegPath, concatArgs);
       }

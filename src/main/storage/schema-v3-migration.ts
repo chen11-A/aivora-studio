@@ -254,5 +254,14 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
     shot_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, take_id TEXT NOT NULL, media_sha256 TEXT NOT NULL,
     basis TEXT NOT NULL, source_motion TEXT NOT NULL, primary_executor TEXT NOT NULL, overlay_approved INTEGER NOT NULL, reviewed_at TEXT NOT NULL
   )`) },
+  {
+    version: "v3.2.10_042_hot_lookup_indexes",
+    description: "Add composite hot-lookup indexes on shots(episode_id, order_index), takes(shot_id, kind, is_selected), and takes(media_sha256)",
+    apply: (db) => db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_shots_episode_order ON shots (episode_id, order_index);
+      CREATE INDEX IF NOT EXISTS idx_takes_shot_kind_selected ON takes (shot_id, kind, is_selected);
+      CREATE INDEX IF NOT EXISTS idx_takes_media_sha256 ON takes (media_sha256);
+    `),
+  },
 ];
 

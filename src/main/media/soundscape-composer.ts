@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { ActionSfxKind, AmbiencePreset, ProjectWorkspace, Shot } from "../../shared/types/domain";
 import { AUDIO_ENC, BASE_FFMPEG } from "./ffmpeg-presets";
+import { runFfmpegWithFilterScript } from "./filter-script";
 import { buildSmoothDuckingFilter } from "./motion-filters";
 
 type ExecStep = (
@@ -184,20 +185,14 @@ export async function mixEpisodeSoundscapeLayer(input: {
       `atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS[scout]`,
   );
 
-  await input.run(input.ffmpegPath, [
-    ...BASE_FFMPEG,
-    "-filter_complex",
-    filterParts.join(";"),
-    "-map",
-    "[scout]",
-    "-c:a",
-    "pcm_s16le",
-    "-ar",
-    "48000",
-    "-ac",
-    "2",
-    soundscapeWav,
-  ]);
+  await runFfmpegWithFilterScript({
+    ffmpegPath: input.ffmpegPath,
+    scratchDir: input.scratchDir,
+    beforeFilterArgs: [...BASE_FFMPEG],
+    filterComplex: filterParts.join(";"),
+    afterFilterArgs: ["-map", "[scout]", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", soundscapeWav],
+    run: input.run,
+  });
 
   const outFile = "with_soundscape.mp4";
   await input.run(

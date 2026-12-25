@@ -18,43 +18,23 @@ import { resolveUpstreamAdoptedTakeForShot } from "../../shared/continuity-valid
 import { compileSpatialBlockingPromptLine } from "../../shared/spatial-camera-axis";
 import { resolveConfirmedFirstFrameTake, resolveShotSpeechVoiceId } from "../../shared/media-selection";
 import { evaluatePerformanceSheetState } from "../../shared/performance-sheet";
-import {
-  buildCompactPerformanceBlock,
-  buildShotEndFramePrompt,
-  compileEffectiveNegativePrompt,
-  resolveAntiDriftTrack,
-} from "../../shared/prompt-compiler";
+import { buildCompactPerformanceBlock, buildShotEndFramePrompt, compileEffectiveNegativePrompt, resolveAntiDriftTrack } from "../../shared/prompt-compiler";
 import type { ProjectWorkspace, Shot, VideoGenMode } from "../../shared/types/domain";
-import type {
-  GenerationPlan,
-  ImageTargetRole,
-  LockedGenerationInput,
-  LockedReferenceMediaItem,
-} from "../../shared/types/jobs";
+import type { GenerationPlan, ImageTargetRole, LockedGenerationInput, LockedReferenceMediaItem } from "../../shared/types/jobs";
 import type { CapabilityKey } from "../../shared/types/provider";
 import { isOmniVideo, videoQuality } from "../../shared/video-quality";
 import { GROK_API } from "../auth/grok-oauth";
-import {
-  buildVideoDirectionSuffix,
-  compileShotContinuityDirectivesSection,
-} from "../providers/cinematic-prompt-builder";
+import { buildVideoDirectionSuffix, compileShotContinuityDirectivesSection } from "../providers/cinematic-prompt-builder";
 import { checkModelPolicy } from "../providers/model-registry";
 import { buildAssetPortraitPrompt, injectLockedReferences } from "../providers/ref-image-injector";
 import { resolveShotContinuityPlan } from "../../shared/shot-seam-helpers";
 import { resolveVideoQualityTierSpec, type VideoQualityTier } from "./animatic-timing";
-import {
-  applyMotionOnlyDistillation,
-  applyMultiRefSlotHeader,
-  resolveSpatialGuideImagePath, planSpeechStyle,
-} from "./plan-prompt-shared";
+import { applyMotionOnlyDistillation, applyMultiRefSlotHeader, resolveSpatialGuideImagePath, planSpeechStyle } from "./plan-prompt-shared";
 import { buildPlanDurationNote } from "./plan-duration-note";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { hasPendingJobForInputInDb, type LockedProviderSnapshot } from "./job-persistence";
-import {
-  checkRequiredReferenceUploadSupport,
-  evaluateLivePreprodForShot,
-} from "./live-preprod-gate";
+import { checkRequiredReferenceUploadSupport, evaluateLivePreprodForShot } from "./live-preprod-gate";
 
 export function buildGenerationPlan(params: {
   projects: ProjectStore;

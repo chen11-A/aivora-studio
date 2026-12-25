@@ -151,7 +151,7 @@ export function StoryboardTakeFilmstrip(props: {
                 <Upload className="w-3 h-3" />
                 <span>导入视频候选</span>
               </button>
-              <button type="button" data-testid="import-video-and-adopt" onClick={() => onImportTake(currentShot.id, "video", true)} className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:underline">导入并采用视频</button>
+              <button type="button" data-testid="import-video-and-adopt" onClick={() => onImportTake(currentShot.id, "video", true)} className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:underline hidden sm:inline">导入并采用视频</button>
               <button
                 type="button"
                 data-testid="import-image-candidate"

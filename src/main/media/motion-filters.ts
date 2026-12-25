@@ -67,39 +67,43 @@ export function buildSmoothDuckingFilter(
     .sort((a, b) => a.start - b.start);
   if (sorted.length === 0) return baseVol;
 
-  // Merge adjacent or overlapping intervals within 0.35s
+  const ramp = 0.25;
+  // Merge intervals within 2*ramp + 0.02s (0.52s) so outer ramp windows [start-ramp, end+ramp] are strictly disjoint.
+  // Disjoint windows eliminate O(N) nested min(min(...)) recursion and prevent 0.1s volume pumping between adjacent lines.
+  const mergeGap = ramp * 2 + 0.02;
   const merged: Array<{ start: number; end: number }> = [];
   for (const iv of sorted) {
     const last = merged[merged.length - 1];
-    if (last && iv.start <= last.end + 0.35) {
+    if (last && iv.start <= last.end + mergeGap) {
       last.end = Math.max(last.end, iv.end);
     } else {
       merged.push({ start: iv.start, end: iv.end });
     }
   }
 
-  const ramp = 0.25;
   const clampedDuck = Math.max(1, Math.min(20, duckDb));
   const duckGain = Number((10 ** (-clampedDuck / 20)).toFixed(4));
-  const delta = 1 - duckGain;
+  const delta = Number((1 - duckGain).toFixed(4));
+  const rampStr = ramp.toFixed(2);
+  const deltaStr = delta.toFixed(4);
 
-  // Combine per-interval smooth multipliers via min(...) so overlapping ramps stay bounded in [0.3981, 1]
-  const terms = merged.map((iv) => {
+  // Each disjoint window evaluates to its attenuation amount in [0, delta]; flat sum has O(1) AST depth.
+  const dropTerms = merged.map((iv) => {
     const s0 = Math.max(0, iv.start - ramp).toFixed(2);
     const s1 = iv.start.toFixed(2);
     const e0 = iv.end.toFixed(2);
     const e1 = (iv.end + ramp).toFixed(2);
-    const enterExpr = `if(between(t,${s0},${s1}),1-${delta.toFixed(4)}*((t-${s0})/${ramp.toFixed(2)}),1)`;
-    const exitExpr = `if(between(t,${e0},${e1}),${duckGain.toFixed(4)}+${delta.toFixed(4)}*((t-${e0})/${ramp.toFixed(2)}),${enterExpr})`;
-    return `if(between(t,${s1},${e0}),${duckGain.toFixed(4)},${exitExpr})`;
+    const enterDrop =
+      Number(s1) > Number(s0) + 0.005
+        ? `between(t,${s0},${s1})*${deltaStr}*((t-${s0})/${rampStr})`
+        : "0";
+    const holdDrop = `gt(t,${s1})*lte(t,${e0})*${deltaStr}`;
+    const exitDrop = `gt(t,${e0})*lte(t,${e1})*${deltaStr}*(1-(t-${e0})/${rampStr})`;
+    return `(${enterDrop}+${holdDrop}+${exitDrop})`;
   });
 
-  let combined = terms[0]!;
-  for (let i = 1; i < terms.length; i += 1) {
-    combined = `min(${combined},${terms[i]!})`;
-  }
-
-  return `${baseVol},volume='${combined}':eval=frame`;
+  const flatExpr = `clip(1-(${dropTerms.join("+")}),${duckGain.toFixed(4)},1)`;
+  return `${baseVol},volume='${flatExpr}':eval=frame`;
 }
 
 /**

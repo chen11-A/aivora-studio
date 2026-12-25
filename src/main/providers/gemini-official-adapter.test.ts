@@ -603,10 +603,10 @@ describe("Google Gemini Official All-in-One Adapter", () => {
       expect(afterReg.project.bgmAssetId).toBeNull();
       expect(afterReg.assets.some((a) => a.id === assetId && a.kind === "music")).toBe(true);
 
-      // Check the candidate list itself even when filesystem moves are unavailable.
+      // Running full cleanup must preserve registered AI BGM candidates on disk
       const preview = projects.cleanUnreferencedAssets(created.project.id, undefined, true);
       expect(preview.candidates.map(c => c.path)).not.toContain(generated.mediaPath);
-      expect(() => projects.cleanUnreferencedAssets(created.project.id)).toThrow(/无法原子验证/);
+      projects.cleanUnreferencedAssets(created.project.id);
       expect(existsSync(join(created.dirPath, generated.mediaPath))).toBe(true);
       expect(absPath).toBeTruthy();
 

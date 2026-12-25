@@ -3,8 +3,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { undoDirectorApplyInDb } from "../skills/director-undo-service";
+import { directorUndoStateDigest } from "../skills/director-undo-guard";
 import { resolveActiveSkillPromptBlock } from "../skills/active-skills";
 import { saveDirectorUndoSnapshot } from "./project-maintenance";
+import { snapshotShotLinkedRows } from "./shot-linked-snapshot";
 import { ProjectStore } from "./project-store";
 import { authorizeAndReserveBudget, markBudgetEntryDispatched, settleBudgetEntry } from "../jobs/budget-ledger";
 import { confirmUnknownTextLedgerReview, listUnknownTextLedgerReviews } from "../jobs/budget-manual-review";
@@ -16,7 +18,6 @@ it("restores a same-library copy with usable undo and custom skill files, and re
   try {
     const ws = store.createProject({ name: "archive", aspectRatio: "16:9", stylePreset: "" });
     const id = ws.project.id;
-    store.withProjectDb(id, (db) => saveDirectorUndoSnapshot(db, "fixture-token", { projectId: id, episodeId: ws.episodes[0]!.id, createdAssetIds: [], scenes: ws.scenes, shots: ws.shots, takes: ws.takes }));
     store.withProjectDb(id, (db) => db.run(`INSERT INTO budget_ledger
       (id, project_id, kind, status, approval_id, dispatch_id, input_sha256, created_at, updated_at)
       VALUES ('ledger', ?, 'image', 'reserved', 'approval', 'dispatch', 'hash', ?, ?)`, id, new Date().toISOString(), new Date().toISOString()));
@@ -26,6 +27,16 @@ it("restores a same-library copy with usable undo and custom skill files, and re
     const paid = store.withProjectDb(id, (db) => { const item = authorizeAndReserveBudget(db, { projectId: id, kind: "text", quotedCents: 1, inputSha256: "reviewed", providerLabel: "stub", modelId: "text" }); markBudgetEntryDispatched(db, item.id); settleBudgetEntry(db, item.id, "unknown"); return item; });
     const review = listUnknownTextLedgerReviews(store, id).find((item) => item.ledgerId === paid.id)!;
     confirmUnknownTextLedgerReview(store, { projectId: id, ledgerId: paid.id, snapshot: review.snapshot, declaredCents: 0, evidenceNote: "测试桩无费用", providerReviewed: true, amountDeclared: true, understandsRetryRisk: true });
+    store.withProjectDb(id, (db) => saveDirectorUndoSnapshot(db, "fixture-token", {
+      projectId: id,
+      episodeId: ws.episodes[0]!.id,
+      createdAssetIds: [],
+      scenes: ws.scenes,
+      shots: ws.shots,
+      takes: ws.takes,
+      shotLinkedRows: snapshotShotLinkedRows(db, ws.episodes[0]!.id),
+      postApplyDigest: directorUndoStateDigest(db, ws.episodes[0]!.id, []),
+    }));
     const skillDir = path.join(ws.dirPath, ".aivora", "skills");
     mkdirSync(skillDir, { recursive: true });
     writeFileSync(path.join(skillDir, "custom.md"), "---\nname: Custom skill\nversion: 1.0\nstage: storyboard\ndependencies: dep\n---\nBody\n");

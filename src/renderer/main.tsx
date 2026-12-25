@@ -19,7 +19,7 @@ if (!window.aivora && !demo) {
 } else {
   void import("./App").then(({ App }) => root.render(
     <StrictMode>
-      {demo && <div role="status" style={{ position: "fixed", bottom: 0, right: 0, zIndex: 9999, background: "#78350f", color: "white", padding: "6px 12px" }}>浏览器演示：示例数据关闭后丢失</div>}
+      {demo && <div role="status" style={{ position: "fixed", bottom: 32, right: 8, zIndex: 40, pointerEvents: "none", background: "#78350f", color: "white", padding: "4px 10px", fontSize: 11, borderRadius: 6 }}>浏览器演示：示例数据关闭后丢失</div>}
       <App />
     </StrictMode>,
   )).catch(() => root.render(<main role="alert" style={{ padding: 32 }}>应用启动失败，请重启并查看日志。</main>));

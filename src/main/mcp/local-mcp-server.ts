@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { McpAuditEntry, McpServerStatus } from "../../shared/types/v23-features";
+import { isAnyExportInProgress } from "../media/export-guard";
 import type { ProjectStore } from "../storage/project-store";
 import { SharedAssetLibrary } from "../storage/shared-asset-library";
 import { applyMcpChange, listMcpChanges, rejectMcpChange, undoMcpChange } from "./mcp-change-review";
@@ -14,6 +15,12 @@ import {
 
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_AUDIT_ENTRIES = 40;
+const MCP_MUTATING_TOOLS = new Set([
+  "update_shot_edit",
+  "update_episode_soundscape",
+  "import_shared_asset_to_project",
+]);
+const MCP_EXPORT_LOCK_MSG = "当前正在导出成片，已暂时锁定 MCP 写入操作，请等待导出完成后重试。";
 
 function safeTokenMatch(provided: string, expected: string): boolean {
   const a = Buffer.from(provided, "utf8");
@@ -68,6 +75,7 @@ export class LocalMcpServer {
   constructor(
     private readonly projects: ProjectStore,
     private readonly onProjectMutated?: (projectId: string) => void,
+    private readonly isExporting: () => boolean = isAnyExportInProgress,
   ) {
     this.sharedLib = new SharedAssetLibrary(projects);
   }
@@ -170,6 +178,7 @@ export class LocalMcpServer {
   }
 
   applyChange(projectId: string, changeId: string): void {
+    if (this.isExporting()) throw new Error(MCP_EXPORT_LOCK_MSG);
     if (!this.server || !this.sessionId || projectId !== this.projectId) throw new Error("MCP 会话或选定作品已变化。");
     const row = this.projects.withProjectDb(projectId, (db) => db.get<{ kind: string }>("SELECT kind FROM mcp_change_reviews WHERE id = ? AND origin_project_id = ? AND session_id = ? AND status = 'pending'", changeId, projectId, this.sessionId));
     if (row?.kind === "shared_asset") { if (!this.allowSharedLibrary) throw new Error("共享库授权已失效。"); applyMcpSharedImport(this.projects, projectId, this.sessionId, changeId); }
@@ -178,6 +187,7 @@ export class LocalMcpServer {
   }
 
   undoChange(projectId: string, changeId: string): void {
+    if (this.isExporting()) throw new Error(MCP_EXPORT_LOCK_MSG);
     if (!this.server || projectId !== this.projectId) throw new Error("MCP 会话或选定作品已变化。");
     const row = this.projects.withProjectDb(projectId, (db) => db.get<{ kind: string }>("SELECT kind FROM mcp_change_reviews WHERE id = ? AND origin_project_id = ? AND session_id NOT LIKE 'astra:%' AND session_id NOT LIKE 'desktop-shared:%'", changeId, projectId));
     if (!row) throw new Error("该变更不属于 MCP，请使用原工具入口撤销。");
@@ -245,7 +255,7 @@ export class LocalMcpServer {
         result: {
           protocolVersion: "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "aivora-studio-local-mcp", version: "3.0.0" },
+          serverInfo: { name: "aivora-studio-local-mcp", version: "3.1.0" },
         },
       });
       return;
@@ -272,6 +282,15 @@ export class LocalMcpServer {
         parsed.params?.arguments && typeof parsed.params.arguments === "object"
           ? (parsed.params.arguments as Record<string, unknown>)
           : {};
+      if (MCP_MUTATING_TOOLS.has(toolName) && this.isExporting()) {
+        this.pushAudit({ method, toolName, ok: false, summary: MCP_EXPORT_LOCK_MSG });
+        reply({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32002, message: MCP_EXPORT_LOCK_MSG },
+        });
+        return;
+      }
       try {
         const resCall = executeMcpToolCall({
           projects: this.projects,

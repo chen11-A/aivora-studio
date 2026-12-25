@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
+import { motionReviewBasis } from "../../shared/motion-review";
+import { approveMotionReview } from "../storage/motion-review-store";
 import { ProjectStore } from "../storage/project-store";
 import {
   duplicateShotInDb,
@@ -248,6 +250,16 @@ describe("v2.4 Cinematics, Reframe, Timeline Ops, Finishing Pack v2.4 & GPU Fall
     const reviewedTake = beforeReview.takes.find((take) => take.id === reviewedShot.selectedVideoTakeId)!;
     const cue = reviewedShot.actionSfxCues![0]!, card = reviewedShot.overlayCard!;
     store.updateShot({ projectId: ws0.project.id, shotId: sh1.id, actionSfxCues: [{ ...cue, visualReview: makeTimedVisualReview(reviewedShot, reviewedTake, cue) }], overlayCard: { ...card, visualReview: makeTimedVisualReview(reviewedShot, reviewedTake, card) } });
+    const shot2 = beforeReview.shots.find((shot) => shot.id === sh2.id)!;
+    const take2 = beforeReview.takes.find((take) => take.id === shot2.selectedVideoTakeId)!;
+    approveMotionReview(store, {
+      projectId: ws0.project.id,
+      shotId: sh2.id,
+      expectedBasis: motionReviewBasis(shot2, take2),
+      sourceMotion: "still",
+      primary: "post",
+      overlayApproved: true,
+    });
     const ws = store.openProject(ws0.project.id);
     const digest = computeEpisodeExportSnapshotDigest(ws, epId);
     store.withProjectDb(ws0.project.id, (db) => {

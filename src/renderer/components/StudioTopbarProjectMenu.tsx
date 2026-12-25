@@ -86,10 +86,10 @@ export function StudioTopbarProjectMenu(props: {
                 className="aivora-attention-in rounded-lg bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] p-2.5 flex flex-col gap-2"
               >
                 <div className="text-[11px] font-medium text-[var(--accent-amber-ink)]">
-                  清理预览（暂不可执行）
+                  核对待清理文件清单
                 </div>
                 <div className="text-[10px] text-[var(--accent-amber-ink)] opacity-90 leading-snug">
-                  当前无法原子核对文件身份并移动，清理已暂停；预览不会修改文件。
+                  未引用素材将移入隔离区可恢复，仅处理下方核对后未变化的文件。
                 </div>
                 <div className="max-h-48 overflow-auto break-all" data-testid="clean-assets-preview">
                   {cleanPreviewMessage}
@@ -99,10 +99,16 @@ export function StudioTopbarProjectMenu(props: {
                   <button
                     type="button"
                     data-testid="confirm-clean-assets-btn"
-                    disabled
-                    className="aivora-pressable flex-1 h-7 rounded-md bg-[var(--accent-danger)] hover:bg-[var(--accent-danger-hover)] text-white text-[11px] font-semibold cursor-pointer"
+                    disabled={cleanCandidates.length === 0}
+                    onClick={() => {
+                      const snapshot = [...cleanCandidates];
+                      setConfirmCleanArmed(false);
+                      setMenuOpen(false);
+                      props.onCleanAssets(snapshot);
+                    }}
+                    className="aivora-pressable flex-1 h-7 rounded-md bg-[var(--accent-danger)] hover:bg-[var(--accent-danger-hover)] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-40"
                   >
-                    清理暂不可用
+                    确认清理
                   </button>
                   <button
                     type="button"
@@ -133,7 +139,7 @@ export function StudioTopbarProjectMenu(props: {
                 <Trash2 className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
                 <div className="min-w-0">
                   <div className="font-medium">清理未用缓存文件</div>
-                  <div className="text-[10px] text-[var(--text-muted)]">可预览，清理暂不可执行</div>
+                  <div className="text-[10px] text-[var(--text-muted)]">预览核对后隔离孤儿文件</div>
                 </div>
               </button>
             ))}
