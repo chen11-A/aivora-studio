@@ -4,6 +4,18 @@ import type { McpAuditEntry, McpServerStatus } from "../../shared/types/v23-feat
 import type { ProjectStore } from "../storage/project-store";
 import { SharedAssetLibrary } from "../storage/shared-asset-library";
 import {
+  applyMcpChange,
+  listMcpChanges,
+  rejectMcpChange,
+  undoMcpChange,
+  type McpReviewedChange,
+} from "./mcp-change-review";
+import {
+  applyMcpSharedImport,
+  getMcpSharedThumbnail,
+  undoMcpSharedImport,
+} from "./mcp-shared-review";
+import {
   executeMcpToolCall,
   MCP_TOOL_DEFINITIONS,
   type JsonRpcRequest,
@@ -12,6 +24,12 @@ import {
 
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_AUDIT_ENTRIES = 40;
+
+export type ReviewedMcpServerStatus = McpServerStatus & {
+  projectId: string | null;
+  allowSharedLibrary: boolean;
+  changes: McpReviewedChange[];
+};
 
 function safeTokenMatch(provided: string, expected: string): boolean {
   const a = Buffer.from(provided, "utf8");
@@ -48,15 +66,19 @@ function sendJson(res: ServerResponse, statusCode: number, body: unknown): void 
 }
 
 /**
- * Controlled Localhost MCP Server (inspired by WeftCut / Velocut):
+ * Controlled Localhost MCP Server:
  * - Off by default; user explicitly starts/stops from UI.
  * - Strictly bound to 127.0.0.1 with timing-safe per-session Bearer token authentication.
- * - Exposes only the 8 allowlisted safe tools; zero access to secrets, OAuth, or paid budget bypass.
+ * - When started with `projectId`, enforces strict single-project scoping, shared-library
+ *   disclosure gate, review-before-apply staging (`mcp_change_reviews`), and immutable audit logging.
  */
 export class LocalMcpServer {
   private server: Server | null = null;
   private port: number | null = null;
   private token: string | null = null;
+  private projectId: string | null = null;
+  private sessionId: string | null = null;
+  private allowSharedLibrary = false;
   private readonly auditLog: McpAuditEntry[] = [];
   private readonly sharedLib: SharedAssetLibrary;
 
@@ -78,7 +100,7 @@ export class LocalMcpServer {
     }
   }
 
-  getStatus(message?: string): McpServerStatus {
+  getStatus(message?: string): ReviewedMcpServerStatus {
     const running = Boolean(this.server && this.port !== null && this.token);
     return {
       running,
@@ -88,6 +110,12 @@ export class LocalMcpServer {
       token: running ? this.token : null,
       allowedTools: MCP_TOOL_DEFINITIONS.map((t) => t.name),
       auditLog: [...this.auditLog],
+      projectId: running ? this.projectId : null,
+      allowSharedLibrary: running && this.allowSharedLibrary,
+      changes:
+        running && this.projectId && this.sessionId
+          ? listMcpChanges(this.projects, this.projectId, this.sessionId)
+          : [],
       message:
         message ??
         (running
@@ -96,9 +124,26 @@ export class LocalMcpServer {
     };
   }
 
-  async start(preferredPort = 0): Promise<McpServerStatus> {
+  async start(
+    preferredPort = 0,
+    projectId?: string,
+    allowSharedLibrary = false,
+  ): Promise<ReviewedMcpServerStatus> {
     if (this.server && this.port !== null) {
+      if (projectId !== undefined && projectId !== this.projectId) {
+        throw new Error("MCP 已绑定另一作品，请先停止服务。");
+      }
+      if (allowSharedLibrary !== this.allowSharedLibrary) {
+        throw new Error("共享库授权已变化，请先停止服务再重新授权。");
+      }
       return this.getStatus("本地受控 MCP 服务已在运行中");
+    }
+
+    if (projectId !== undefined) {
+      if (!projectId || !this.projects.resolveProjectDir(projectId)) {
+        throw new Error("请先选择要授权的作品。");
+      }
+      this.projects.openProject(projectId);
     }
 
     const token = `aivora_mcp_${randomBytes(18).toString("hex")}`;
@@ -134,20 +179,88 @@ export class LocalMcpServer {
     this.server = srv;
     this.port = addr.port;
     this.token = token;
+    this.projectId = projectId ?? null;
+    this.sessionId = projectId !== undefined ? randomUUID() : null;
+    this.allowSharedLibrary = projectId !== undefined ? allowSharedLibrary : false;
     this.pushAudit({ method: "server/start", ok: true, summary: `启动于 127.0.0.1:${addr.port}` });
     return this.getStatus(`已启动受控 MCP 服务（127.0.0.1:${addr.port}）`);
   }
 
-  async stop(): Promise<McpServerStatus> {
+  async stop(): Promise<ReviewedMcpServerStatus> {
     const srv = this.server;
     this.server = null;
     this.port = null;
     this.token = null;
+    this.projectId = null;
+    this.sessionId = null;
+    this.allowSharedLibrary = false;
     if (srv) {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
       this.pushAudit({ method: "server/stop", ok: true, summary: "已手动停止 MCP 服务" });
     }
     return this.getStatus("已停止本地 MCP 服务");
+  }
+
+  applyChange(projectId: string, changeId: string): void {
+    if (!this.server || !this.sessionId || projectId !== this.projectId) {
+      throw new Error("MCP 会话或选定作品已变化。");
+    }
+    const row = this.projects.withProjectDb(projectId, (db) =>
+      db.get<{ kind: string }>(
+        "SELECT kind FROM mcp_change_reviews WHERE id = ? AND origin_project_id = ? AND session_id = ? AND status = 'pending'",
+        changeId,
+        projectId,
+        this.sessionId!,
+      ),
+    );
+    if (row?.kind === "shared_asset") {
+      if (!this.allowSharedLibrary) throw new Error("共享库授权已失效。");
+      applyMcpSharedImport(this.projects, projectId, this.sessionId, changeId);
+    } else {
+      applyMcpChange(this.projects, projectId, this.sessionId, changeId);
+    }
+    this.onProjectMutated?.(projectId);
+  }
+
+  undoChange(projectId: string, changeId: string): void {
+    if (!this.server || projectId !== this.projectId) {
+      throw new Error("MCP 会话或选定作品已变化。");
+    }
+    const row = this.projects.withProjectDb(projectId, (db) =>
+      db.get<{ kind: string }>(
+        "SELECT kind FROM mcp_change_reviews WHERE id = ? AND origin_project_id = ? AND session_id NOT LIKE 'astra:%' AND session_id NOT LIKE 'desktop-shared:%'",
+        changeId,
+        projectId,
+      ),
+    );
+    if (!row) {
+      throw new Error("该变更不属于 MCP，请使用原工具入口撤销。");
+    }
+    if (row.kind === "shared_asset") {
+      undoMcpSharedImport(this.projects, projectId, changeId);
+    } else {
+      undoMcpChange(this.projects, projectId, changeId);
+    }
+    this.onProjectMutated?.(projectId);
+  }
+
+  sharedThumbnail(projectId: string, changeId: string): string | null {
+    if (
+      !this.server ||
+      !this.sessionId ||
+      projectId !== this.projectId ||
+      !this.allowSharedLibrary
+    ) {
+      throw new Error("MCP 会话或共享库授权已失效。");
+    }
+    return getMcpSharedThumbnail(this.projects, projectId, this.sessionId, changeId);
+  }
+
+  rejectChange(projectId: string, changeId: string): void {
+    if (!this.server || !this.sessionId || projectId !== this.projectId) {
+      throw new Error("MCP 会话或选定作品已变化。");
+    }
+    rejectMcpChange(this.projects, projectId, this.sessionId, changeId);
   }
 
   private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -231,6 +344,9 @@ export class LocalMcpServer {
         const resCall = executeMcpToolCall({
           projects: this.projects,
           sharedLib: this.sharedLib,
+          authorizedProjectId: this.projectId ?? undefined,
+          sessionId: this.sessionId ?? undefined,
+          allowSharedLibrary: this.allowSharedLibrary,
           onProjectMutated: this.onProjectMutated,
           toolName,
           args: toolArgs,
