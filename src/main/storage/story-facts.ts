@@ -1,0 +1,301 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { ProjectWorkspace } from "../../shared/types/domain";
+import {
+  StoryFactEventPayloadSchema,
+  StoryFactInputSchema,
+  type StoryFactEvent,
+  type StoryFactEventPayload,
+  type StoryFactProjection,
+  type StoryFactRawInput,
+} from "../../shared/types/story-facts";
+import type { ProjectStore } from "./project-store";
+import type { SqliteDriver } from "./sqlite-driver";
+import { projectStoryFacts } from "./story-fact-projection";
+
+type StoryFactRow = {
+  id: string;
+  project_id: string;
+  branch: string;
+  story_order: number;
+  event_json: string;
+  source_digest: string;
+  created_at: string;
+  superseded_by: string | null;
+};
+
+function hasTable(db: SqliteDriver, name: string): boolean {
+  return Boolean(
+    db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", name),
+  );
+}
+
+/**
+ * Computes a narrative-only provenance digest from the referenced episode, scene, shot text,
+ * and entity names/descriptions. Deliberately excludes `updatedAt`, selected takes, trim windows,
+ * and media paths so routine media selection never falsely invalidates story facts.
+ */
+export function computeStoryFactSourceDigest(
+  ws: ProjectWorkspace,
+  payload: StoryFactEventPayload,
+): string | null {
+  const episode = ws.episodes.find((item) => item.id === payload.sourceEpisodeId);
+  if (!episode) return null;
+  const scene = payload.sourceSceneId
+    ? ws.scenes.find(
+        (item) => item.id === payload.sourceSceneId && item.episodeId === episode.id,
+      )
+    : null;
+  if (payload.sourceSceneId && !scene) return null;
+  const shot = payload.sourceShotId
+    ? ws.shots.find(
+        (item) => item.id === payload.sourceShotId && item.episodeId === episode.id,
+      )
+    : null;
+  if (payload.sourceShotId && !shot) return null;
+
+  const entityTokens = [
+    payload.object,
+    payload.holder,
+    payload.fromHolder,
+    ...payload.knowers,
+  ].filter(Boolean);
+  const referencedAssets = ws.assets
+    .filter((asset) => entityTokens.includes(asset.id) || entityTokens.includes(asset.name))
+    .map(({ id, kind, name, description }) => ({ id, kind, name, description }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        sourceEpisodeId: episode.id,
+        episodeTitle: episode.title,
+        scriptText: episode.scriptText,
+        sourceSceneId: scene?.id ?? null,
+        sceneTitle: scene?.title ?? "",
+        sceneSummary: scene?.summary ?? "",
+        sourceShotId: shot?.id ?? null,
+        shotVisualPrompt: shot?.visualPrompt ?? "",
+        shotDialogue: shot?.dialogue ?? "",
+        shotSubtitle: shot?.subtitle ?? "",
+        shotSpeaker: shot?.speaker ?? "",
+        evidence: payload.evidence,
+        referencedAssets,
+      }),
+    )
+    .digest("hex");
+}
+
+function validateEventSemantics(payload: StoryFactEventPayload): void {
+  switch (payload.kind) {
+    case "possession":
+      if (!payload.object.trim() || !payload.holder.trim()) {
+        throw new Error("持有事件须指定道具（object）与持有人（holder）。");
+      }
+      return;
+    case "handover":
+      if (!payload.object.trim() || !payload.fromHolder.trim() || !payload.holder.trim()) {
+        throw new Error("转手事件须指定道具（object）、交出人（fromHolder）与接收人（holder）。");
+      }
+      return;
+    case "return":
+      if (!payload.object.trim() || !payload.fromHolder.trim() || !payload.holder.trim()) {
+        throw new Error("归还事件须指定道具（object）、归还人（fromHolder）与接收人（holder）。");
+      }
+      return;
+    case "knowledge":
+      if (!payload.subject.trim() || payload.knowers.length === 0) {
+        throw new Error("知情事件须指定事实主题（subject）与至少一位知情角色（knowers）。");
+      }
+      return;
+    case "lie":
+      if (!payload.subject.trim() || payload.knowers.length === 0) {
+        throw new Error("谎言事件须指定谎言主题（subject）与至少一位受众角色（knowers）。");
+      }
+      return;
+    case "flashback":
+      if (!payload.subject.trim() && !payload.object.trim()) {
+        throw new Error("闪回事件须指定事实主题（subject）或道具（object）。");
+      }
+      return;
+  }
+}
+
+function parseRow(ws: ProjectWorkspace, row: StoryFactRow): StoryFactEvent {
+  const payload = StoryFactEventPayloadSchema.parse(JSON.parse(row.event_json));
+  const currentDigest = computeStoryFactSourceDigest(ws, payload);
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    branch: row.branch,
+    storyOrder: row.story_order,
+    event: payload,
+    sourceDigest: row.source_digest,
+    stale: currentDigest === null || currentDigest !== row.source_digest,
+    createdAt: row.created_at,
+    supersededBy: row.superseded_by,
+  };
+}
+
+function listInDb(
+  db: SqliteDriver,
+  ws: ProjectWorkspace,
+  branch: string,
+  beforeOrder?: number | null,
+): StoryFactProjection {
+  if (!hasTable(db, "story_fact_events")) {
+    return projectStoryFacts({
+      projectId: ws.project.id,
+      branch,
+      allActiveEvents: [],
+      history: [],
+      beforeOrder,
+    });
+  }
+  const rows = db.all<StoryFactRow>(
+    `SELECT id, project_id, branch, story_order, event_json, source_digest, created_at, superseded_by
+     FROM story_fact_events
+     WHERE project_id = ? AND branch = ?
+     ORDER BY story_order ASC, created_at ASC, id ASC`,
+    ws.project.id,
+    branch,
+  );
+  const parsed = rows.map((row) => parseRow(ws, row));
+  const active = parsed.filter((item) => !item.supersededBy);
+  const history = parsed.filter((item) => Boolean(item.supersededBy));
+  return projectStoryFacts({
+    projectId: ws.project.id,
+    branch,
+    allActiveEvents: active,
+    history,
+    beforeOrder,
+  });
+}
+
+export function listStoryFactBranches(projects: ProjectStore, projectId: string): string[] {
+  return projects.withProjectDb(projectId, (db) => {
+    if (!hasTable(db, "story_fact_events")) return ["主线"];
+    const rows = db.all<{ branch: string }>(
+      "SELECT DISTINCT branch FROM story_fact_events WHERE project_id = ? ORDER BY branch ASC",
+      projectId,
+    );
+    const branches = rows.map((row) => row.branch);
+    return branches.length > 0 ? branches : ["主线"];
+  });
+}
+
+export function listStoryFacts(
+  projects: ProjectStore,
+  projectId: string,
+  branch: string,
+  options?: { beforeOrder?: number | null; workspace?: ProjectWorkspace },
+): StoryFactProjection {
+  const cleanBranch = branch.trim();
+  if (!cleanBranch || cleanBranch.length > 80) {
+    throw new Error("请指定有效的故事分支名称。");
+  }
+  if (
+    options?.beforeOrder !== undefined &&
+    options.beforeOrder !== null &&
+    (!Number.isInteger(options.beforeOrder) || options.beforeOrder < 0)
+  ) {
+    throw new Error("时间点 beforeOrder 须为非负整数。");
+  }
+  const ws = options?.workspace ?? projects.openProject(projectId);
+  if (ws.project.id !== projectId) {
+    throw new Error("作品事实快照归属不匹配。");
+  }
+  return projects.withProjectDb(projectId, (db) =>
+    listInDb(db, ws, cleanBranch, options?.beforeOrder ?? null),
+  );
+}
+
+export function appendStoryFact(
+  projects: ProjectStore,
+  raw: StoryFactRawInput,
+): StoryFactProjection {
+  const input = StoryFactInputSchema.parse(raw);
+  validateEventSemantics(input.event);
+
+  const ws = projects.openProject(input.projectId);
+  const episode = ws.episodes.find((item) => item.id === input.event.sourceEpisodeId);
+  if (!episode) {
+    throw new Error("来源分集不存在于当前作品。");
+  }
+  let resolvedSceneId = input.event.sourceSceneId ?? null;
+  if (input.event.sourceShotId) {
+    const shot = ws.shots.find(
+      (item) => item.id === input.event.sourceShotId && item.episodeId === episode.id,
+    );
+    if (!shot) {
+      throw new Error("来源镜头不属于所选分集。");
+    }
+    if (resolvedSceneId && resolvedSceneId !== shot.sceneId) {
+      throw new Error("来源场次与来源镜头不一致。");
+    }
+    resolvedSceneId = shot.sceneId;
+  } else if (resolvedSceneId) {
+    const scene = ws.scenes.find(
+      (item) => item.id === resolvedSceneId && item.episodeId === episode.id,
+    );
+    if (!scene) {
+      throw new Error("来源场次不属于所选分集。");
+    }
+  }
+
+  const normalizedPayload: StoryFactEventPayload = {
+    ...input.event,
+    sourceSceneId: resolvedSceneId,
+  };
+  const digest = computeStoryFactSourceDigest(ws, normalizedPayload);
+  if (!digest) {
+    throw new Error("无法计算来源出处摘要。");
+  }
+
+  return projects.withProjectDb(input.projectId, (db) =>
+    db.transaction(() => {
+      const id = `fact_${randomUUID()}`;
+      const createdAt = new Date().toISOString();
+      if (input.supersedesId) {
+        const previous = db.get<{ story_order: number }>(
+          `SELECT story_order FROM story_fact_events
+           WHERE id = ? AND project_id = ? AND branch = ? AND superseded_by IS NULL`,
+          input.supersedesId,
+          input.projectId,
+          input.branch,
+        );
+        if (!previous || previous.story_order !== input.storyOrder) {
+          throw new Error("原事件不存在或已被修订；修订须保持同一分支与故事顺序。");
+        }
+        db.run(
+          "UPDATE story_fact_events SET superseded_by = ? WHERE id = ?",
+          id,
+          input.supersedesId,
+        );
+      } else {
+        const existing = db.get<{ id: string }>(
+          `SELECT id FROM story_fact_events
+           WHERE project_id = ? AND branch = ? AND story_order = ? AND superseded_by IS NULL`,
+          input.projectId,
+          input.branch,
+          input.storyOrder,
+        );
+        if (existing) {
+          throw new Error(`分支「${input.branch}」的故事顺序 ${input.storyOrder} 已有活跃事件，请改用修订或使用新顺序。`);
+        }
+      }
+      db.run(
+        `INSERT INTO story_fact_events (
+           id, project_id, branch, story_order, event_json, source_digest, created_at, superseded_by
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+        id,
+        input.projectId,
+        input.branch,
+        input.storyOrder,
+        JSON.stringify(normalizedPayload),
+        digest,
+        createdAt,
+      );
+      return listInDb(db, ws, input.branch, null);
+    }),
+  );
+}
