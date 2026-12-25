@@ -1,3 +1,7 @@
+import type {
+  DirectorCharacterResolution,
+  DirectorUndoRecordStatus,
+} from "@shared/director-v33-types";
 import type { DirectorProposal } from "@shared/types/jobs";
 import type {
   ActionPolishProposal,
@@ -28,6 +32,7 @@ export type StoryPipelineStateSlice = {
   actionPolishLoadingShotId: string | null;
   actionPolishProposal: ActionPolishProposal | null;
   lastUndoToken: string | null;
+  directorUndoStatus?: DirectorUndoRecordStatus | null;
 };
 
 export type StoryPipelineActions = {
@@ -40,12 +45,20 @@ export type StoryPipelineActions = {
   proposeScreenwriterOutline: (rawText: string, defaultTitle?: string) => Promise<void>;
   applyScreenwriterOutline: (replaceEmptyFirstEpisode?: boolean) => Promise<string | null>;
   syncDirectorUndoState: () => Promise<void>;
+  migrateLegacyDirectorUndo: () => Promise<boolean>;
   proposeDirector: (options?: {
     sceneDrafts?: ScreenwriterSceneDraft[];
     softTargetShotsPerScene?: number;
     mode?: "ai" | "offline";
+    offlineOption?: "conservative" | "compact";
   }) => Promise<void>;
-  applyDirector: (options?: { allowIncompleteEnding?: boolean }) => Promise<boolean>;
+  applyDirector: (options?: {
+    allowIncompleteEnding?: boolean;
+    allowDialogueAdaptation?: boolean;
+    allowNormalizations?: boolean;
+    shotFieldChoices?: Record<string, "keep" | "proposal">;
+    characterResolutions?: Record<string, DirectorCharacterResolution>;
+  }) => Promise<boolean>;
   undoDirector: () => Promise<void>;
   runLiveEpisodeReview: () => Promise<void>;
   clearLiveReviewReport: () => void;
@@ -131,17 +144,51 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
       const { workspace, activeEpisodeId } = useStudioStore.getState();
       const epId = activeEpisodeId ?? workspace?.episodes[0]?.id;
       if (!workspace || !epId) {
-        set({ lastUndoToken: null } as Partial<T>);
+        set({ lastUndoToken: null, directorUndoStatus: null } as Partial<T>);
         return;
       }
       const reqProjectId = workspace.project.id;
       const seq = ++undoSyncSeq;
-      const res = await client.getDirectorUndoState({ projectId: reqProjectId, episodeId: epId });
+      const [res, v33Status] = await Promise.all([
+        typeof client.getDirectorUndoState === "function"
+          ? client.getDirectorUndoState({ projectId: reqProjectId, episodeId: epId })
+          : Promise.resolve({ undoToken: null }),
+        typeof client.directorInspectUndoStatusV33 === "function"
+          ? client
+              .directorInspectUndoStatusV33({ projectId: reqProjectId, episodeId: epId })
+              .catch(() => null)
+          : Promise.resolve(null),
+      ]);
       const curState = useStudioStore.getState();
       const curEpId = curState.activeEpisodeId ?? curState.workspace?.episodes[0]?.id;
       if (seq === undoSyncSeq && curState.workspace?.project.id === reqProjectId && curEpId === epId) {
-        set({ lastUndoToken: res.undoToken } as Partial<T>);
+        const effectiveUndoToken =
+          v33Status && !v33Status.canUndo ? null : (v33Status?.undoToken ?? res.undoToken);
+        set({
+          lastUndoToken: effectiveUndoToken,
+          directorUndoStatus: v33Status,
+        } as Partial<T>);
       }
+    },
+
+    async migrateLegacyDirectorUndo() {
+      const { workspace, activeEpisodeId } = useStudioStore.getState();
+      const epId = activeEpisodeId ?? workspace?.episodes[0]?.id;
+      if (!workspace || !epId || typeof client.directorMigrateLegacyUndoV33 !== "function") {
+        return false;
+      }
+      const currentStatus = get().directorUndoStatus;
+      const res = await client.directorMigrateLegacyUndoV33({
+        projectId: workspace.project.id,
+        episodeId: epId,
+        undoToken: currentStatus?.undoToken ?? get().lastUndoToken,
+      });
+      set({
+        directorUndoStatus: res.status,
+        lastUndoToken: res.status.canUndo ? res.status.undoToken : null,
+      } as Partial<T>);
+      showToast(res.message);
+      return res.ok;
     },
 
     async openScreenwriterModal(rawText) {
@@ -260,6 +307,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
           softTargetShotsPerScene: softTarget,
           sceneDrafts: options?.sceneDrafts,
           ...(options?.mode ? { mode: options.mode } : {}),
+          ...(options?.offlineOption ? { offlineOption: options.offlineOption } : {}),
         });
         if (seq !== directorReqSeq) return;
         const curState = useStudioStore.getState();
@@ -337,12 +385,24 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
           set({ directorApplyError: flushed.errorMessage } as Partial<T>);
           return false;
         }
-        const res = await client.applyDirectorProposal({
-          projectId: targetProjectId,
-          episodeId: targetEpisodeId,
-          proposal,
-          allowIncompleteEnding: options?.allowIncompleteEnding,
-        });
+        const res =
+          typeof client.directorApplyProposalV33 === "function"
+            ? await client.directorApplyProposalV33({
+                projectId: targetProjectId,
+                episodeId: targetEpisodeId,
+                proposal,
+                allowIncompleteEnding: options?.allowIncompleteEnding,
+                allowDialogueAdaptation: options?.allowDialogueAdaptation,
+                allowNormalizations: options?.allowNormalizations,
+                shotFieldChoices: options?.shotFieldChoices,
+                characterResolutions: options?.characterResolutions,
+              })
+            : await client.applyDirectorProposal({
+                projectId: targetProjectId,
+                episodeId: targetEpisodeId,
+                proposal,
+                allowIncompleteEnding: options?.allowIncompleteEnding,
+              });
         if (res.ok && res.workspace) {
           if (useStudioStore.getState().workspace?.project.id === targetProjectId) {
             const firstShot =
@@ -364,6 +424,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
             actionPolishProposal: null,
           } as Partial<T>);
           showToast(res.message);
+          void get().syncDirectorUndoState();
           void get().runLiveEpisodeReview();
           return true;
         }
@@ -387,8 +448,14 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
       const res = await client.undoDirectorApply({ projectId: workspace.project.id, undoToken: token });
       if (res.ok && res.workspace) {
         useStudioStore.setState({ workspace: res.workspace, saveState: "saved" });
-        set({ lastUndoToken: null, liveReviewReport: null, actionPolishProposal: null } as Partial<T>);
+        set({
+          lastUndoToken: null,
+          directorUndoStatus: null,
+          liveReviewReport: null,
+          actionPolishProposal: null,
+        } as Partial<T>);
       }
+      void get().syncDirectorUndoState();
       showToast(res.message);
     },
 

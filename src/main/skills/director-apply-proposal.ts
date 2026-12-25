@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { validateProposalContinuity } from "../../shared/continuity-validator";
+import type { DirectorCharacterResolution } from "../../shared/director-v33-types";
 import { reviewPropContinuity } from "../../shared/prop-continuity";
 import { computeEpisodeScriptDigest } from "../../shared/script-sync";
 import {
@@ -27,10 +28,11 @@ import {
   persistSceneLocationZoneInDb,
   syncSceneContinuityStatesFromAppliedEpisode,
 } from "./director-apply-continuity";
-import { validateDirectorCharacterIdentity } from "./director-character-identity";
+import { resolveDirectorCharacterIdentities } from "./director-character-identity";
 import {
   directorDialogueConflicts,
   incompleteEndingMessage,
+  inspectProposalDialogueApprovals,
   isWrongSpeakerConflict,
   saveDirectorDialogueApprovals,
 } from "./director-dialogue-gate";
@@ -53,8 +55,9 @@ export type ApplyDirectorResult = {
 
 /**
  * F01 + F02 + DB2 transactional director proposal apply:
- * 1. Validates continuity transitions (unjustified zone/light/prop jumps), scope, trustworthy snapshot hashes,
- *    and idempotency BEFORE performing any disk or database side effects.
+ * 1. Validates normalizations, continuity transitions, scope, trustworthy snapshot hashes,
+ *    3-way field merge choices, R16 author character disambiguation, and R15 dialogue adaptation gates
+ *    BEFORE performing any disk or database side effects.
  * 2. Matches scenes and shots 1-to-1 by stable ID or unique verifiable anchors (never array index).
  * 3. Archives takes of removed/unmatched shots into `archived_takes` so no media history is lost.
  * 4. Tracks exclusively created placeholder SVGs so any failure rolls back DB + new SVGs cleanly
@@ -70,6 +73,7 @@ export function applyDirectorProposalToDb(
     allowDialogueAdaptation?: boolean;
     allowNormalizations?: boolean;
     shotFieldChoices?: Record<string, "keep" | "proposal">;
+    characterResolutions?: Record<string, DirectorCharacterResolution>;
   },
   hooks?: {
     beforeCommit?: (db: SqliteDriver) => void;
@@ -136,6 +140,7 @@ export function applyDirectorProposalToDb(
   const undoToken = `undo_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
   const fileTracker = new ExclusiveAssetFileTracker();
   let approvedFieldChoices: Record<string, "keep" | "proposal"> = {};
+  let preservedCharacterAssetIds: Record<string, string[]> = {};
 
   let outcome: ApplyDirectorResult | null = null;
 
@@ -200,19 +205,55 @@ export function applyDirectorProposalToDb(
           }
           valid = merged.proposal;
           approvedFieldChoices = merged.appliedChoices ?? {};
+          preservedCharacterAssetIds = merged.preservedCharacterAssetIds ?? {};
         }
+
+        // R16: Apply author character disambiguation choices and re-validate identity & provenance
+        const confirmedEpisodeSpeakers = new Set(
+          before.shots
+            .filter((s) => s.episodeId === targetEp.id && s.speakerStatus === "confirmed" && s.speaker.trim())
+            .map((s) => s.speaker.trim()),
+        );
+        const charResolution = resolveDirectorCharacterIdentities(
+          valid,
+          before.assets,
+          targetEp.scriptText,
+          confirmedEpisodeSpeakers,
+          input.characterResolutions,
+        );
+        if (!charResolution.ok) {
+          outcome = {
+            ok: false,
+            message: charResolution.error ?? "角色身份消歧校验未通过，请先完成角色消歧后再采纳。",
+          };
+          return;
+        }
+        valid = charResolution.proposal;
+
+        // R15: Dialogue integrity + existing approval invalidation gate
+        const dialogueInspection = inspectProposalDialogueApprovals(db, before, input.episodeId, valid);
         const conflicts = directorDialogueConflicts(valid, before, input.episodeId);
         const wrongSpeaker = conflicts.find(isWrongSpeakerConflict);
         if (wrongSpeaker) {
           outcome = { ok: false, message: `说话人需先更正：${wrongSpeaker.message}` };
           return;
         }
-        if (conflicts.length && !input.allowDialogueAdaptation) {
-          outcome = {
-            ok: false,
-            message: `对白与原文存在冲突，请先审阅并由作者确认改编：${conflicts[0]!.message}`,
-          };
-          return;
+        if (
+          (dialogueInspection.hasAdaptationsNeedingApproval || conflicts.length > 0) &&
+          !input.allowDialogueAdaptation
+        ) {
+          const allConflictsAlreadyValid =
+            conflicts.length > 0 && !dialogueInspection.hasAdaptationsNeedingApproval;
+          if (!allConflictsAlreadyValid) {
+            const prefix = dialogueInspection.hasInvalidatedApprovals
+              ? "原对白改编批准已失效，请重新核对并由作者确认改编："
+              : "对白与原文存在冲突，请先审阅并由作者确认改编：";
+            outcome = {
+              ok: false,
+              message: `${prefix}${conflicts[0]?.message ?? "对白或拆句组合已变化"}`,
+            };
+            return;
+          }
         }
 
         const now = new Date().toISOString();
@@ -235,6 +276,9 @@ export function applyDirectorProposalToDb(
             if (a.kind === "prop") propNameToId.set(a.name.trim(), a.id);
           }
         }
+        for (const [name, assetId] of charResolution.explicitCharacterIdsByName.entries()) {
+          charNameToId.set(name, assetId);
+        }
 
         // QL-03 / F02: Strictly filter candidate assets so unresolved names never create fake characters
         const candidateAssets = valid.assets.filter((a) =>
@@ -255,22 +299,11 @@ export function applyDirectorProposalToDb(
           }
         }
 
-        const confirmedEpisodeSpeakers = new Set(
-          before.shots
-            .filter((s) => s.episodeId === targetEp.id && s.speakerStatus === "confirmed" && s.speaker.trim())
-            .map((s) => s.speaker.trim()),
+        const hasProvTable = Boolean(
+          db.get<{ name: string }>(
+            `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'director_character_provenance'`,
+          ),
         );
-        const identityError = validateDirectorCharacterIdentity(
-          valid,
-          candidateAssets,
-          before.assets,
-          targetEp.scriptText,
-          confirmedEpisodeSpeakers,
-        );
-        if (identityError) {
-          outcome = { ok: false, message: identityError };
-          return;
-        }
 
         const createdAssetIds: string[] = [];
         for (const item of candidateAssets) {
@@ -293,6 +326,23 @@ export function applyDirectorProposalToDb(
           );
           typedMap.set(cleanName, created.id);
           createdAssetIds.push(created.id);
+
+          if (item.kind === "character" && hasProvTable) {
+            const provEntry = charResolution.approvedNewProvenanceByName.get(cleanName);
+            if (provEntry) {
+              db.run(
+                `INSERT INTO director_character_provenance
+                   (id, project_id, asset_id, character_name, provenance, resolution_action, created_at)
+                 VALUES (?, ?, ?, ?, ?, 'create_character', ?)`,
+                `cprov_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
+                input.projectId,
+                created.id,
+                cleanName,
+                provEntry.provenance,
+                now,
+              );
+            }
+          }
         }
 
         // Write undo snapshot INSIDE the transaction AFTER all validations pass
@@ -387,11 +437,26 @@ export function applyDirectorProposalToDb(
           for (const sh of sc.shots) {
             const idx = globalShotIdx++;
             const existingShot = matchedByFlatIndex.get(idx);
-            const charIds = sh.characters
-              .map((name) => charNameToId.get(stripActionSpeechSuffix(name)))
-              .filter((id): id is string => Boolean(id));
-            const propNames = [...(sh.continuityIn?.propHolders ?? []).map((p) => p.propName), ...(sh.continuityOut?.propHolders ?? []).map((p) => p.propName)];
-            const propIds = [...new Set([...propNames.map((n) => propNameToId.get(n.trim())).filter((id): id is string => Boolean(id))])];
+            const charIds = [
+              ...new Set(
+                sh.characters
+                  .map((name) => charNameToId.get(stripActionSpeechSuffix(name)))
+                  .filter((id): id is string => Boolean(id)),
+              ),
+            ];
+            const extraPropNames = charResolution.extraPropNamesByShotIndex.get(idx) ?? [];
+            const propNames = [
+              ...(sh.continuityIn?.propHolders ?? []).map((p) => p.propName),
+              ...(sh.continuityOut?.propHolders ?? []).map((p) => p.propName),
+              ...extraPropNames,
+            ];
+            const propIds = [
+              ...new Set(
+                propNames
+                  .map((n) => propNameToId.get(n.trim()))
+                  .filter((id): id is string => Boolean(id)),
+              ),
+            ];
             const hasDlg = Boolean(sh.dialogue.trim());
             const cleanSpeaker = sh.speaker.trim();
             const speakerStatus =
@@ -410,17 +475,30 @@ export function applyDirectorProposalToDb(
               keptShotIds.add(existingShot.id);
               appliedShotsForContinuity.push({ shotId: existingShot.id, proposed: sh });
               preservedShotsCount += 1;
+              const subtitleChoice = approvedFieldChoices[`${existingShot.id}:subtitle`];
               const mergedSubtitle =
-                approvedFieldChoices[`${existingShot.id}:subtitle`] === "proposal"
-                  ? sh.subtitle || sh.dialogue
-                  : resolveMergedSubtitle(sh, existingShot);
+                subtitleChoice === "keep"
+                  ? existingShot.subtitle
+                  : subtitleChoice === "proposal"
+                    ? sh.subtitle || sh.dialogue
+                    : resolveMergedSubtitle(sh, existingShot);
               const hasActiveTrim = existingShot.trimOutSec > existingShot.trimInSec + 0.2;
               const mergedDurationSec =
                 hasActiveTrim && approvedFieldChoices[`${existingShot.id}:durationSec`] !== "proposal"
                   ? existingShot.durationSec
                   : sh.durationSec;
-              const mergedCharIds = charIds.length > 0 ? charIds : existingShot.characterAssetIds;
-              const mergedPropIds = propIds.length > 0 ? propIds : (existingShot.propAssetIds ?? []);
+              const charChoice = approvedFieldChoices[`${existingShot.id}:characters`];
+              const mergedCharIds = preservedCharacterAssetIds[existingShot.id]
+                ? preservedCharacterAssetIds[existingShot.id]!
+                : charChoice === "proposal"
+                  ? charIds
+                  : charIds.length > 0
+                    ? charIds
+                    : existingShot.characterAssetIds;
+              const mergedPropIds =
+                propIds.length > 0
+                  ? [...new Set([...(existingShot.propAssetIds ?? []), ...propIds])]
+                  : (existingShot.propAssetIds ?? []);
               const turns = (sh as ProposedShotWithTurns).dialogueTurns;
               db.run(
                 `UPDATE shots SET
@@ -527,9 +605,18 @@ export function applyDirectorProposalToDb(
           archivedTakesCount += 1;
         }
 
+        const hasSplitTable = Boolean(
+          db.get<{ name: string }>(
+            `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'director_split_dialogue_approvals'`,
+          ),
+        );
+
         for (const oldShot of prevShots) {
           if (!keptShotIds.has(oldShot.id)) {
             assertNoShotLinkedRows(db, oldShot.id);
+            if (hasSplitTable) {
+              db.run(`DELETE FROM director_split_dialogue_approvals WHERE shot_id = ?`, oldShot.id);
+            }
             db.run(`DELETE FROM shots WHERE id = ?`, oldShot.id);
           }
         }

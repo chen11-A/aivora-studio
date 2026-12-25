@@ -1,5 +1,12 @@
 import type { ScreenplayDraftInput } from "../../shared/screenplay-writing";
 import { isCreativeBriefOnly } from "../../shared/story-intake";
+import type {
+  DirectorCharacterResolution,
+  DirectorProposalInspectionResult,
+  DirectorShotAssistantReply,
+  DirectorShotAssistantRequest,
+  DirectorUndoRecordStatus,
+} from "../../shared/director-v33-types";
 import type { DirectorSplitInput, DirectorSplitResult } from "../../shared/director-web-handoff";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import type { DirectorProposal, DirectorProposedAsset, DirectorProposedScene } from "../../shared/types/jobs";
@@ -23,9 +30,13 @@ import { resolveActiveSkillPromptBlock } from "./active-skills";
 import {
   applyDirectorProposalToDb,
   applyScreenwriterOutlineToDb,
+  inspectDirectorUndoStatus,
+  migrateLegacyDirectorUndoToReadOnly,
   undoDirectorApplyInDb,
   type ApplyDirectorResult,
 } from "./director-apply";
+import { runDirectorShotFeedbackAssist } from "./director-feedback-assist";
+import { inspectDirectorProposalInDb } from "./director-inspect-proposal";
 import { finalizeDirectorProposal, MAX_SHOTS_PER_SCENE } from "./director-grounding";
 import {
   alignShotSourceSpan,
@@ -210,7 +221,7 @@ export class DirectorService {
       return { ok: false, errorCode: gate.errorCode, message: gate.message };
     }
     if (gate.action === "run_offline") {
-      const offlineOpt = (input as { offlineOption?: "conservative" | "compact" }).offlineOption;
+      const offlineOpt = input.offlineOption;
       const proposal = stampDirectorProposalSnapshot(
         ws,
         ep.id,
@@ -507,6 +518,27 @@ export class DirectorService {
     }
   }
 
+  inspectProposal(input: {
+    projectId: string;
+    episodeId: string;
+    proposal: DirectorProposal;
+    characterResolutions?: Record<string, DirectorCharacterResolution>;
+  }): DirectorProposalInspectionResult {
+    return inspectDirectorProposalInDb(this.projects, input);
+  }
+
+  inspectUndoStatus(projectId: string, episodeId: string): DirectorUndoRecordStatus {
+    return inspectDirectorUndoStatus(this.projects, projectId, episodeId);
+  }
+
+  migrateLegacyUndo(input: {
+    projectId: string;
+    episodeId: string;
+    undoToken?: string | null;
+  }): { ok: boolean; status: DirectorUndoRecordStatus; message: string } {
+    return migrateLegacyDirectorUndoToReadOnly(this.projects, input);
+  }
+
   applyProposal(input: {
     projectId: string;
     episodeId: string;
@@ -515,8 +547,19 @@ export class DirectorService {
     allowDialogueAdaptation?: boolean;
     allowNormalizations?: boolean;
     shotFieldChoices?: Record<string, "keep" | "proposal">;
+    characterResolutions?: Record<string, DirectorCharacterResolution>;
   }): ApplyDirectorResult {
     return applyDirectorProposalToDb(this.projects, input);
+  }
+
+  async runShotFeedbackAssist(
+    input: DirectorShotAssistantRequest,
+  ): Promise<DirectorShotAssistantReply> {
+    return runDirectorShotFeedbackAssist(input, {
+      projects: this.projects,
+      globalConfig: this.globalConfig,
+      runTextModel: (req) => this.runConfiguredTextModel(req),
+    });
   }
 
   undoApply(input: {

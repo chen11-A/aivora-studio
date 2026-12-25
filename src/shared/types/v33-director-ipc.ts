@@ -1,14 +1,108 @@
+import type {
+  DirectorCharacterResolution,
+  DirectorProposalInspectionResult,
+  DirectorShotAssistantAttempt,
+  DirectorShotAssistantReply,
+  DirectorShotAssistantRequest,
+  DirectorShotAssistantTurn,
+  DirectorUndoRecordStatus,
+} from "../director-v33-types";
+import type { ProjectWorkspace } from "./domain";
+import type { DirectorProposal } from "./jobs";
+
 /**
  * v3.3 Director area IPC contract (owned exclusively by the director worktree).
  * Add channels to V33_DIRECTOR_IPC_CHANNELS, methods to V33DirectorDesktopApi, and the
  * method -> channel mapping to V33_DIRECTOR_INVOKE_SPEC. All three are spread into the
  * central contract automatically (ipc-contract.ts / ipc-bridge-spec.ts).
  */
-export const V33_DIRECTOR_IPC_CHANNELS = {} as const;
+export const V33_DIRECTOR_IPC_CHANNELS = {
+  INSPECT_PROPOSAL: "aivora:v33:director:inspect-proposal",
+  APPLY_PROPOSAL: "aivora:v33:director:apply-proposal",
+  INSPECT_UNDO_STATUS: "aivora:v33:director:inspect-undo-status",
+  MIGRATE_LEGACY_UNDO: "aivora:v33:director:migrate-legacy-undo",
+  ASK_SHOT_ASSISTANT: "aivora:v33:director:ask-shot-assistant",
+  LIST_SHOT_ASSISTANT_TURNS: "aivora:v33:director:list-shot-assistant-turns",
+  ACCEPT_SHOT_ASSISTANT_PROPOSAL: "aivora:v33:director:accept-shot-assistant-proposal",
+  LIST_SHOT_ASSISTANT_ATTEMPTS: "aivora:v33:director:list-shot-assistant-attempts",
+  ACK_SHOT_ASSISTANT_NO_CHARGE: "aivora:v33:director:ack-shot-assistant-no-charge",
+} as const;
 
-// eslint-disable-next-line @typescript-eslint/no-empty-interface, @typescript-eslint/no-empty-object-type
-export interface V33DirectorDesktopApi {}
+export interface V33DirectorDesktopApi {
+  directorInspectProposal: (input: {
+    projectId: string;
+    episodeId: string;
+    proposal: DirectorProposal;
+    characterResolutions?: Record<string, DirectorCharacterResolution>;
+  }) => Promise<DirectorProposalInspectionResult>;
+  directorApplyProposalV33: (input: {
+    projectId: string;
+    episodeId: string;
+    proposal: DirectorProposal;
+    allowIncompleteEnding?: boolean;
+    allowDialogueAdaptation?: boolean;
+    allowNormalizations?: boolean;
+    shotFieldChoices?: Record<string, "keep" | "proposal">;
+    characterResolutions?: Record<string, DirectorCharacterResolution>;
+  }) => Promise<{
+    ok: boolean;
+    alreadyApplied?: boolean;
+    stale?: boolean;
+    workspace?: ProjectWorkspace;
+    undoToken?: string;
+    archivedTakesCount?: number;
+    message: string;
+  }>;
+  directorInspectUndoStatusV33: (input: {
+    projectId: string;
+    episodeId: string;
+  }) => Promise<DirectorUndoRecordStatus>;
+  directorMigrateLegacyUndoV33: (input: {
+    projectId: string;
+    episodeId: string;
+    undoToken?: string | null;
+  }) => Promise<{
+    ok: boolean;
+    status: DirectorUndoRecordStatus;
+    message: string;
+  }>;
+  directorAskShotAssistantV33: (
+    input: DirectorShotAssistantRequest,
+  ) => Promise<DirectorShotAssistantReply>;
+  directorListShotAssistantTurnsV33: (input: {
+    projectId: string;
+    shotId: string;
+  }) => Promise<DirectorShotAssistantTurn[]>;
+  directorAcceptShotAssistantProposalV33: (input: {
+    projectId: string;
+    shotId: string;
+    turnId: string;
+  }) => Promise<{
+    ok: boolean;
+    workspace?: ProjectWorkspace;
+    message: string;
+  }>;
+  directorListShotAssistantAttemptsV33: (input: {
+    projectId: string;
+    shotId: string;
+  }) => Promise<DirectorShotAssistantAttempt[]>;
+  directorAckShotAssistantNoChargeV33: (input: {
+    projectId: string;
+    shotId: string;
+    attemptId: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+}
 
 export const V33_DIRECTOR_INVOKE_SPEC: {
   [K in keyof V33DirectorDesktopApi]: (typeof V33_DIRECTOR_IPC_CHANNELS)[keyof typeof V33_DIRECTOR_IPC_CHANNELS];
-} = {};
+} = {
+  directorInspectProposal: V33_DIRECTOR_IPC_CHANNELS.INSPECT_PROPOSAL,
+  directorApplyProposalV33: V33_DIRECTOR_IPC_CHANNELS.APPLY_PROPOSAL,
+  directorInspectUndoStatusV33: V33_DIRECTOR_IPC_CHANNELS.INSPECT_UNDO_STATUS,
+  directorMigrateLegacyUndoV33: V33_DIRECTOR_IPC_CHANNELS.MIGRATE_LEGACY_UNDO,
+  directorAskShotAssistantV33: V33_DIRECTOR_IPC_CHANNELS.ASK_SHOT_ASSISTANT,
+  directorListShotAssistantTurnsV33: V33_DIRECTOR_IPC_CHANNELS.LIST_SHOT_ASSISTANT_TURNS,
+  directorAcceptShotAssistantProposalV33: V33_DIRECTOR_IPC_CHANNELS.ACCEPT_SHOT_ASSISTANT_PROPOSAL,
+  directorListShotAssistantAttemptsV33: V33_DIRECTOR_IPC_CHANNELS.LIST_SHOT_ASSISTANT_ATTEMPTS,
+  directorAckShotAssistantNoChargeV33: V33_DIRECTOR_IPC_CHANNELS.ACK_SHOT_ASSISTANT_NO_CHARGE,
+};

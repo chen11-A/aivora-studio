@@ -25,6 +25,7 @@ import {
 
 import { reviewStoryObligations } from "./story-obligation-review";
 import { sourceDialogueConflict, speechTurnBlockingReason } from "../jobs/speech-turn-guard";
+import { analyzeCrossShotAndRepeatedDialogue } from "./director-dialogue-gate";
 import type { ProposedShotWithTurns } from "./offline-shot-options";
 
 export const SCRIPT_REVIEWER_SKILL_VERSION = "1.0.0";
@@ -269,6 +270,30 @@ export function reviewProposalAgainstScript(input: {
       flatShotIdx += 1;
     });
   });
+
+  // 1b. Cross-shot split sentences & repeated dialogue integrity checks (R15)
+  const crossShotAnalysis = analyzeCrossShotAndRepeatedDialogue(proposal, scriptText, existingAssets);
+  for (const finding of crossShotAnalysis.findings) {
+    const duplicateExisting = issues.some(
+      (existing) =>
+        existing.shotIndex === finding.shotIndex &&
+        existing.category === finding.category &&
+        existing.severity === finding.severity,
+    );
+    if (duplicateExisting) continue;
+    const scTitle = proposal.scenes[finding.sceneIndex]?.title ?? "本场";
+    pushIssue({
+      severity: finding.severity,
+      category: finding.category,
+      sceneIndex: finding.sceneIndex,
+      shotIndex: finding.shotIndex,
+      shotId: null,
+      paragraphIndex: finding.paragraphIndex,
+      locationLabel: `${scTitle.slice(0, 14)} · 镜 ${String(finding.shotIndex + 1).padStart(2, "0")}`,
+      message: finding.message,
+      suggestion: finding.suggestion,
+    });
+  }
 
   // 2. Check original script paragraphs for missing key beats & uncovered content paragraphs
   const allShotsCorpusNorm = normalizeGroundingText(

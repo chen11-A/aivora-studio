@@ -12,7 +12,11 @@ import { splitNovelParagraphs } from "./screenwriter-outline";
 import { screenplayTargetSeconds } from "../../shared/screenplay-writing";
 
 export { applyDirectorProposalToDb, type ApplyDirectorResult } from "./director-apply-proposal";
-export { undoDirectorApplyInDb } from "./director-undo-service";
+export {
+  inspectDirectorUndoStatus,
+  migrateLegacyDirectorUndoToReadOnly,
+  undoDirectorApplyInDb,
+} from "./director-undo-service";
 
 /**
  * Applies a Screenwriter Outline proposal (QL-01) into SQLite inside a single transaction
