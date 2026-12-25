@@ -195,7 +195,9 @@ export function checkShotRelation(relation: ShotRelation, shots: ReadonlyArray<S
     return [...violations, ...reviews];
   }
   const gated = passes.map((p) =>
-    relation.relationType === "reverse_angle" || relation.relationType === "continuous_action"
+    relation.relationType === "reverse_angle" ||
+    relation.relationType === "continuous_action" ||
+    relation.relationType === "match_cut"
       ? gateByEvidence(p, relation.evidenceKind)
       : p,
   );
