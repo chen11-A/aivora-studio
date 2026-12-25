@@ -143,6 +143,7 @@ export function exportJianyingDraftBundle(params: {
       width,
       height,
       material_name: shot.title,
+      aivora_shot_id: shot.id,
     });
     speeds.push({
       id: speedId,
@@ -157,6 +158,8 @@ export function exportJianyingDraftBundle(params: {
       source_timerange: { start: srcStartUs, duration: srcDurUs },
       target_timerange: { start: shotStartUs, duration: targetDurUs },
       volume: videoVolume,
+      aivora_shot_id: shot.id,
+      aivora_order_index: shot.orderIndex,
     });
 
     if (speechTake) {
@@ -243,6 +246,7 @@ export function exportJianyingDraftBundle(params: {
           id: `seg_t_${randomUUID().slice(0, 10)}`,
           material_id: tMatId,
           target_timerange: { start: shotStartUs, duration: targetDurUs },
+          aivora_shot_id: shot.id,
         });
       }
     }
@@ -274,6 +278,7 @@ export function exportJianyingDraftBundle(params: {
         id: `seg_t_${randomUUID().slice(0, 10)}`,
         material_id: tMatId,
         target_timerange: { start: startUs, duration: endUs - startUs },
+        aivora_cue_id: cue.id,
       });
     }
   }
@@ -332,6 +337,11 @@ export function exportJianyingDraftBundle(params: {
     tracks,
     create_time: nowUs,
     update_time: nowUs,
+    aivora_meta: {
+      formatVersion: 1,
+      projectId: workspace.project.id,
+      episodeId: ep.id,
+    },
   };
   const draftMeta = {
     draft_id: `aivora_${ep.id}`,
