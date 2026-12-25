@@ -1,4 +1,5 @@
 import { computePerformanceSheetDependencyDigest } from "../../shared/performance-sheet";
+import { resolveVisualFocus } from "../../shared/prompt-compiler";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import {
   MOTION_AMPLITUDE_LABELS,
@@ -46,6 +47,12 @@ export const PERFORMANCE_SHEET_SYSTEM_PROMPT = `你是 AIVORA Studio 的单镜�
 export function buildProfileDirective(profile: PerformanceProfile, shot: Shot): string {
   const meta = PERFORMANCE_PROFILE_META[profile];
   const defaultAmp = MOTION_AMPLITUDE_LABELS[meta.defaultAmplitude];
+  if (resolveVisualFocus(shot.visualPrompt) === "hand") {
+    return `表演档位：${meta.label}。只根据镜头描述整理手与道具的接触、遮挡、动作顺序和收镜，不加入画外面部或肩颈表演。`;
+  }
+  if (resolveVisualFocus(shot.visualPrompt) !== "face" && profile === "micro_closeup") {
+    return `表演档位：${meta.label}。仅安排画面明确可见的主体、接触和时序；主体不明确时标待确认，不补写人脸或肢体。`;
+  }
   if (profile === "micro_closeup") {
     return [
       `表演档位：${meta.label}（建议幅度：${defaultAmp}）`,

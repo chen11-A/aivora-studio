@@ -153,8 +153,14 @@ describe("F01 & DB2: Stale proposal rejection, dependency check, idempotency, an
 
   it("DB2: rolls back new assets, shots, undo snapshot, and removes newly created orphan SVGs on injected apply failure while preserving existing shared SVGs", () => {
     const { projects, director } = createTestEnv("aivora-db2-apply-");
-    const demo = projects.openDemoProject();
+    let demo = projects.openDemoProject();
     const epId = demo.episodes[0]!.id;
+    projects.updateEpisode({
+      projectId: demo.project.id,
+      episodeId: epId,
+      scriptText: `${demo.episodes[0]!.scriptText}\n新角色回滚验站在门口。`,
+    });
+    demo = projects.openProject(demo.project.id);
     const assetsDir = path.join(demo.dirPath, "assets");
     const filesBefore = new Set(readdirSync(assetsDir));
     const existingChar = demo.assets.find((a) => a.kind === "character")!;
@@ -218,7 +224,7 @@ describe("F02: Reorder without cross-wiring identical scenes/shots, reject stale
     const proj = projects.createProject({
       name: "同名同词重排测试",
       aspectRatio: "16:9",
-      initialScript: "第一段：客栈前厅对峙。\n第二段：客栈后院再峙。",
+      initialScript: "陆照：你到底是谁？\n陆照：你到底是谁？",
     });
     const epId = proj.episodes[0]!.id;
 

@@ -1,9 +1,11 @@
 import { collectStoryObligations, stripStoryBeatMarker } from "../../shared/story-obligations";
+import { addOfflineShotOptionWarnings, suggestCompactDialogueScenes, type ProposedShotWithTurns } from "./offline-shot-options";
+import { annotateDirectorNormalizations } from "./director-normalizations";
 import { isScriptMetadataLine } from "../../shared/story-intake";
 import type { AspectRatio, Asset } from "../../shared/types/domain";
 import { DirectorProposalSchema, type DirectorProposal, type DirectorProposedShot } from "../../shared/types/jobs";
 import type { ScreenwriterSceneDraft } from "../../shared/types/story-pipeline";
-import { detectKeyBeat, extractCanonicalCastAndScenes, inferVideoPlanMode, isValidCanonicalCharacterName, requiresMotion, resolveParagraphSpeaker, stripActionSpeechSuffix } from "./cast-extractor";
+import { detectKeyBeat, extractCanonicalCastAndScenes, extractDialogueTurnsFromParagraph, inferVideoPlanMode, isValidCanonicalCharacterName, requiresMotion, resolveParagraphSpeaker, stripActionSpeechSuffix } from "./cast-extractor";
 import { finalizeDirectorProposal, MAX_SHOTS_PER_SCENE } from "./director-grounding";
 import { isCharacterExplicitlyOffscreen, isSpeakerOffscreen, resolveOnScreenCharacters } from "./onscreen-characters";
 import { buildScreenwriterOutline, isChapterHeading, isExplicitSceneHeading, splitNovelParagraphs } from "./screenwriter-outline";
@@ -134,8 +136,9 @@ export function parseDirectorProposalJson(
     throw new Error("导演模型返回内容未包含合法 JSON 对象");
   }
   const parsed = JSON.parse(fenced.slice(start, end + 1)) as unknown;
+  const annotated = annotateDirectorNormalizations(parsed);
   return DirectorProposalSchema.parse({
-    ...(typeof parsed === "object" && parsed !== null ? parsed : {}),
+    ...(typeof annotated === "object" && annotated !== null ? annotated : {}),
     sourceMode: "ai",
     providerSummary,
   });
@@ -211,6 +214,16 @@ export function sanitizeDirectorProposal(
         sh.sourceSpan
           ? paragraphs.slice(sh.sourceSpan.paragraphStart, sh.sourceSpan.paragraphEnd + 1).join("\n")
           : "";
+      const extractedTurns = alignedSource
+        ? extractDialogueTurnsFromParagraph(alignedSource, canonicalCharacterNames, assetIdByName)
+        : [];
+      const normalized = (value: string) => value.replace(/[\s\p{P}\p{S}]/gu, "");
+      const dialogueTurns =
+        extractedTurns.length > 1 &&
+        extractedTurns.every((turn) => turn.speaker) &&
+        normalized(extractedTurns.map((turn) => turn.text).join("")) === normalized(sh.dialogue)
+          ? extractedTurns.map((turn, index) => ({ ...turn, id: `turn_${index + 1}` }))
+          : (sh as ProposedShotWithTurns).dialogueTurns;
       const visibilityContext = [alignedSource, sh.sourceExcerpt, sh.visualPrompt].filter(Boolean).join("\n");
       const cleanChars = [...new Set(
         sh.characters
@@ -242,6 +255,7 @@ export function sanitizeDirectorProposal(
 
       return {
         ...sh,
+        ...(dialogueTurns ? { dialogueTurns } : {}),
         visualPrompt: stripStoryBeatMarker(sh.visualPrompt), sourceExcerpt: stripStoryBeatMarker(sh.sourceExcerpt),
         speaker,
         speakerAssetId,
@@ -283,6 +297,8 @@ export function buildOfflineDirectorProposal(
     existingAssets?: Asset[];
     softTargetShotsPerScene?: number;
     sceneDrafts?: ScreenwriterSceneDraft[];
+    offlineOption?: "conservative" | "compact";
+    contentMode?: "legacy" | "idea" | "script";
   },
 ): DirectorProposal {
   const existingAssets = options?.existingAssets ?? [];
@@ -321,9 +337,18 @@ export function buildOfflineDirectorProposal(
       }
       if (slicePairs.length === 0) return null;
 
-      const shots: DirectorProposedShot[] = slicePairs.map(({ pIdx, text }, localIdx) => {
+      const shots: ProposedShotWithTurns[] = slicePairs.map(({ pIdx, text }, localIdx) => {
         globalIdx += 1;
         const speech = resolveParagraphSpeaker(text, canonicalCharacterNames, assetIdByName);
+        const extractedTurns = extractDialogueTurnsFromParagraph(
+          text,
+          canonicalCharacterNames,
+          assetIdByName,
+        );
+        const dialogueTurns =
+          extractedTurns.length > 1 && extractedTurns.every((turn) => turn.speaker)
+            ? extractedTurns.map((turn, index) => ({ ...turn, id: `turn_${index + 1}` }))
+            : undefined;
         const beat = detectKeyBeat(text);
         const scale =
           localIdx === 0 && !beat.keyBeat && !speech.dialogue
@@ -368,6 +393,7 @@ export function buildOfflineDirectorProposal(
           durationSec,
           visualPrompt: text,
           dialogue: speech.dialogue,
+          ...(dialogueTurns ? { dialogueTurns } : {}),
           speaker: speech.speaker,
           speakerAssetId: speech.speakerAssetId,
           speakerStatus: speech.speakerStatus,
@@ -430,15 +456,37 @@ export function buildOfflineDirectorProposal(
     description: a.description,
   }));
 
-  const rawProposal = DirectorProposalSchema.parse({
+  const scenesToParse =
+    options?.offlineOption === "compact"
+      ? suggestCompactDialogueScenes(safeScenes, existingAssets)
+      : safeScenes;
+  const parsedProposal = DirectorProposalSchema.parse({
     sourceMode: "offline_preview",
-    providerSummary: "本地离线结构预览（未配置剧本模型，可在模型中心接入 Gemini/ChatGPT/Grok/自定义 API）",
+    providerSummary:
+      options?.offlineOption === "compact"
+        ? "本地规则合镜候选（非 AI，镜头位置与表演需作者确认）"
+        : "本地离线结构预览（未配置剧本模型，可在模型中心接入 Gemini/ChatGPT/Grok/自定义 API）",
     softTargetShotsPerScene: softTarget,
     assets,
-    scenes: safeScenes,
+    scenes: scenesToParse,
   });
+  const rawProposal: DirectorProposal = {
+    ...parsedProposal,
+    scenes: parsedProposal.scenes.map((sc, scIdx) => ({
+      ...sc,
+      shots: sc.shots.map((sh, shIdx) => {
+        const extra = (scenesToParse[scIdx]?.shots[shIdx] ?? {}) as ProposedShotWithTurns;
+        return {
+          ...sh,
+          ...(extra.dialogueTurns ? { dialogueTurns: extra.dialogueTurns } : {}),
+          ...(extra.creativeRationale ? { creativeRationale: extra.creativeRationale } : {}),
+        };
+      }),
+    })),
+  };
 
   const finalized = finalizeDirectorProposal(rawProposal, scriptText, softTarget);
+  addOfflineShotOptionWarnings(finalized, options?.offlineOption);
   const allShots = finalized.scenes.flatMap((s) => s.shots);
   const paidCount = allShots.filter((s) => (s.videoPlanMode ?? "paid_video") === "paid_video").length;
   const directorTrace = {
@@ -471,6 +519,7 @@ export function buildOfflineDirectorProposal(
     scriptText,
     existingAssets,
     episodeTitle,
+    contentMode: options?.contentMode,
   });
 
   return {
