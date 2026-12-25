@@ -1,6 +1,7 @@
 import type { AspectRatio } from "../../shared/types/domain";
 import type { ProviderTestResult } from "../../shared/types/jobs";
 import { saveContentAddressedBytes } from "../storage/cas-file";
+import { rememberWorkerCapabilities } from "./worker-capabilities";
 import {
   AmbiguousRemoteError,
   downloadVerifiedRemoteMp4,
@@ -59,6 +60,7 @@ export async function probeComfyWorkerHealth(
     });
     const latencyMs = Date.now() - started;
     if (!res.ok) {
+      rememberWorkerCapabilities(input.baseUrl, input.apiKey, null);
       return {
         ok: false,
         gpuName: null,
@@ -71,7 +73,9 @@ export async function probeComfyWorkerHealth(
       gpu?: string;
       gpu_name?: string;
       models?: string[];
+      aivora_capabilities?: unknown;
     };
+    rememberWorkerCapabilities(input.baseUrl, input.apiKey, json.aivora_capabilities);
     const gpuName = json.gpu || json.gpu_name || "GPU Worker";
     const models = Array.isArray(json.models)
       ? json.models.filter((m): m is string => typeof m === "string" && m.trim().length > 0)
@@ -84,6 +88,7 @@ export async function probeComfyWorkerHealth(
       message: `已连通 ${gpuName}（${models.length} 个预设模型 · ${latencyMs}ms）`,
     };
   } catch (err) {
+    rememberWorkerCapabilities(input.baseUrl, input.apiKey, null);
     return {
       ok: false,
       gpuName: null,
@@ -120,6 +125,7 @@ export async function runComfyWorkerImage(
     aspectRatio: AspectRatio;
     projectDir: string;
     referenceImageBase64?: string | null;
+    onRemoteImageUrl?: (url: string) => void;
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ mediaPath: string; mediaSha256: string }> {
@@ -163,6 +169,8 @@ export async function runComfyWorkerImage(
       const targetUrl = json.url.startsWith("http")
         ? json.url
         : `${cleanBase(input.baseUrl)}${json.url.startsWith("/") ? "" : "/"}${json.url}`;
+      if (new URL(targetUrl).origin !== new URL(input.baseUrl).origin) throw new Error("安全拦截：Worker 图片地址不属于已授权的接收地址");
+      input.onRemoteImageUrl?.(targetUrl);
       const imgRes = await fetcher(targetUrl, {
         headers: authHeaders(input.apiKey),
         signal: AbortSignal.timeout(60_000),

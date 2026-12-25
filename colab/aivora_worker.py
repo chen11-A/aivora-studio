@@ -560,6 +560,9 @@ class ImageGenRequest(BaseModel):
     aspect_ratio: str = "16:9"
     reference_image_base64: Optional[str] = None
 
+    class Config:
+        extra = "forbid"
+
 
 class VideoSubmitRequest(BaseModel):
     model: str = "wan2.2-i2v-5b"
@@ -568,6 +571,9 @@ class VideoSubmitRequest(BaseModel):
     duration_sec: float = 5.0
     aspect_ratio: str = "16:9"
     image_base64: Optional[str] = None
+
+    class Config:
+        extra = "forbid"
 
 
 @app.get("/aivora/health", dependencies=[Depends(require_bearer_token)])
@@ -591,6 +597,8 @@ def health() -> JSONResponse:
 @app.post("/aivora/images/generate", dependencies=[Depends(require_bearer_token)])
 def generate_image(req: ImageGenRequest) -> Response:
     template = ensure_model_ready_and_load_template(req.model)
+    if req.reference_image_base64 and not workflow_uses_ref_image(template):
+        raise HTTPException(status_code=422, detail="当前图像工作流不支持参考图，请更换工作流或明确移除参考图。")
     width, height = resolve_image_dimensions(req.aspect_ratio)
     ref_file = (
         upload_image_to_comfy(req.reference_image_base64)
@@ -630,6 +638,8 @@ def generate_image(req: ImageGenRequest) -> Response:
 @app.post("/aivora/videos/submit", dependencies=[Depends(require_bearer_token)])
 def submit_video(req: VideoSubmitRequest) -> dict[str, str]:
     template = ensure_model_ready_and_load_template(req.model)
+    if req.image_base64 and not workflow_uses_ref_image(template):
+        raise HTTPException(status_code=422, detail="当前视频工作流不支持首帧图，请更换工作流或明确移除首帧。")
     width, height = resolve_video_dimensions(req.model, req.aspect_ratio)
     ref_file = (
         upload_image_to_comfy(req.image_base64, "aivora_firstframe")

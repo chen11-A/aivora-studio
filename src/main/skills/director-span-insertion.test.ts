@@ -2,6 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { addAndSelectSyntheticTake } from "./director-test-helpers";
 import { scoreProposedAgainstExisting } from "../../shared/shot-matcher";
 import type { DirectorProposedShot } from "../../shared/types/jobs";
 import { OAuthManager } from "../auth/auth-manager";
@@ -35,8 +36,8 @@ describe("director apply persists the correct legacy shot identity after paragra
       projects.updateShot({ projectId, shotId: oldIds[i]!, title: shot.title, visualPrompt: shot.visualPrompt, dialogue: shot.dialogue, speaker: shot.speaker,
         speakerStatus: "confirmed", durationSec: 4, sourceSpan: shot.sourceSpan, subtitle: `手修字幕${i + 1}` });
       // Synthetic take records/files test ownership, not media decoding; the database is real SQLite.
-      projects.addSyntheticTake({ projectId, shotId: oldIds[i]!, kind: "video", label: `old-video-${i}` });
-      projects.addSyntheticTake({ projectId, shotId: oldIds[i]!, kind: "speech", label: `old-speech-${i}` });
+      addAndSelectSyntheticTake(projects, { projectId, shotId: oldIds[i]!, kind: "video", label: `old-video-${i}` });
+      addAndSelectSyntheticTake(projects, { projectId, shotId: oldIds[i]!, kind: "speech", label: `old-speech-${i}` });
     });
     if (name === "stable-source-anchors") projects.withProjectDb(projectId, (db) => oldIds.forEach((id, i) => db.run("UPDATE shots SET source_anchor = ? WHERE id = ?", `stable-${i}`, id)));
     const before = projects.openProject(projectId); const oldShots = oldIds.map((id) => before.shots.find((s) => s.id === id)!);
@@ -98,6 +99,7 @@ it("preserves selected takes across scene-scoped dialogue rewrites after SQLite 
   const initial = projects.createProject({ name: "scoped-span", aspectRatio: "16:9", initialScript: "书店内。\n\n书店外。" });
   const projectId = initial.project.id;
   const episodeId = initial.episodes[0]!.id;
+  projects.createAsset({ projectId, kind: "character", name: "林晚" });
   const sceneA = initial.scenes[0]!;
   const sceneB = "scn_scoped_span_b";
   projects.withProjectDb(projectId, (db) => {
@@ -121,8 +123,8 @@ it("preserves selected takes across scene-scoped dialogue rewrites after SQLite 
       subtitle: `手修字幕${index + 1}`, durationSec: 4,
       ...(index < 2 ? { sourceSpan: { paragraphStart: index, paragraphEnd: index } } : {}),
     });
-    projects.addSyntheticTake({ projectId, shotId: id, kind: "video", label: `old-video-${index}` });
-    projects.addSyntheticTake({ projectId, shotId: id, kind: "speech", label: `old-speech-${index}` });
+    addAndSelectSyntheticTake(projects, { projectId, shotId: id, kind: "video", label: `old-video-${index}` });
+    addAndSelectSyntheticTake(projects, { projectId, shotId: id, kind: "speech", label: `old-speech-${index}` });
   }
   projects.updateEpisode({ projectId, episodeId, scriptText: "我先把窗关上。\n\n我先把窗关上。\n\n等雨停了再走。" });
   const before = projects.openProject(projectId);

@@ -12,6 +12,8 @@ export type DirectorSplitInput = {
   softTargetShotsPerScene?: number;
   sceneDrafts?: ScreenwriterSceneDraft[];
   mode?: "ai" | "offline";
+  offlineOption?: "conservative" | "compact";
+  storyFactSelection?: import("./types/story-facts").StoryFactSelection;
   antigravity?: { kind: "run" } | { kind: "cancel" };
   webHandoff?: { kind: "prepare" } | { kind: "import"; ticket: string; reply: string };
 };

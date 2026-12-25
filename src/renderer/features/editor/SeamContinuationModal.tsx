@@ -4,7 +4,7 @@ import { resolveShotEffectiveZone } from "@shared/continuity-validator";
 import { resolveActiveVisualTake } from "@shared/media-selection";
 import { compileSeamContinuationPrompt, detectPromptContradictions, resolveSeamHandoffCompatibility } from "@shared/seam-continuation-planner";
 import type { ProjectWorkspace } from "@shared/types/domain";
-import type { SeamAnalysisResult, SeamContinuationCandidate, SeamHandoffTarget, SeamRepairPlacement, SeamRepairStrategy } from "@shared/types/seam-continuation";
+import type { SeamAnalysisResult, SeamContinuationCandidate, SeamFrameReview, SeamHandoffTarget, SeamRepairPlacement, SeamRepairStrategy } from "@shared/types/seam-continuation";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { flushPendingSaves } from "../../store/useStudioStore";
 import { SeamCandidateComparePanel } from "./SeamCandidateComparePanel";
@@ -49,6 +49,11 @@ export function SeamContinuationModal(props: {
   const [promptText, setPromptText] = useState("");
   const [lastPackDir, setLastPackDir] = useState<string | null>(null);
   const [lastDropDir, setLastDropDir] = useState<string | null>(null);
+  const [framePreviews, setFramePreviews] = useState<SeamAnalysisResult["framePreviews"]>();
+  const [targetChoice, setTargetChoice] = useState("");
+  const [frameReview, setFrameReview] = useState<SeamFrameReview>();
+  const [firstLoaded, setFirstLoaded] = useState(false);
+  const [targetLoaded, setTargetLoaded] = useState(false);
 
   const loadAnalysis = useCallback(async (initSelections = true) => {
     setLoading(true);
@@ -75,6 +80,7 @@ export function SeamContinuationModal(props: {
   }, [client, workspace.project.id, episodeId, prevShotId, nextShotId]);
 
   useEffect(() => { void loadAnalysis(true); }, [loadAnalysis]);
+  useEffect(() => { setFramePreviews(undefined); setFrameReview(undefined); setTargetChoice(""); }, [workspace.project.id, prevShotId, nextShotId]);
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKeyDown);
@@ -94,6 +100,18 @@ export function SeamContinuationModal(props: {
   };
 
   const activeTarget: SeamHandoffTarget = channelTab === "api" ? "api" : flowMode;
+  const targetAsset = targetChoice.startsWith("asset:") ? workspace.assets.find((asset) => asset.id === targetChoice.slice(6)) : undefined;
+  const selectedTarget = targetChoice === "next" ? framePreviews?.next : targetAsset?.mediaPath && targetAsset.mediaSha256 ? { mediaPath: targetAsset.mediaPath, mediaSha256: targetAsset.mediaSha256 } : null;
+  const reviewCurrent = Boolean(frameReview && frameReview.strategy === strategy && frameReview.placement === placement && frameReview.prompt === promptText.trim() && frameReview.targetChoice === targetChoice && frameReview.firstSha256 === framePreviews?.first?.mediaSha256 && frameReview.targetSha256 === (selectedTarget?.mediaSha256 ?? null));
+  const inspectFrames = async () => {
+    setBusy("frames"); setErr(null); setFrameReview(undefined); setFramePreviews(undefined); setFirstLoaded(false); setTargetLoaded(false);
+    try {
+      if (!(await flushPendingSaves())) throw new Error("保存失败，请先重试。");
+      const result = await client.analyzeSeamContinuation({ projectId: workspace.project.id, episodeId, prevShotId, nextShotId, previewFrames: true });
+      setFramePreviews(result.framePreviews); setTargetChoice("");
+    } catch (error) { setErr(error instanceof Error ? error.message : "提取参考帧失败"); }
+    finally { setBusy(null); }
+  };
   const activeCompat = useMemo(() => {
     if (!analysis || !prevShot || !nextShot) return null;
     const prevZone = resolveShotEffectiveZone(workspace, prevShot, "out");
@@ -133,11 +151,12 @@ export function SeamContinuationModal(props: {
   const handleExportFlow = async () => {
     setBusy("flow"); setErr(null); setNotice(null);
     try {
-      await flushPendingSaves();
+      if (!(await flushPendingSaves())) throw new Error("保存失败，请先重试。");
       const res = await client.exportSeamFlowPack({
         projectId: workspace.project.id, episodeId, prevShotId, nextShotId,
         strategy, placement, handoffTarget: flowMode, actionBeat, promptOverride: promptText,
         flowUrl, openFlowInBrowser: true,
+        ...(frameReview && reviewCurrent ? { frameReview } : {}),
       });
       if (!res.ok) { setErr(res.message); return; }
       setLastPackDir(res.outputDir ?? null); setLastDropDir(res.dropDir ?? null);
@@ -151,10 +170,11 @@ export function SeamContinuationModal(props: {
   const handleSubmitApi = async () => {
     setBusy("api"); setErr(null); setNotice(null);
     try {
-      await flushPendingSaves();
+      if (!(await flushPendingSaves())) throw new Error("保存失败，请先重试。");
       const res = await client.submitSeamApiContinuation({
         projectId: workspace.project.id, episodeId, prevShotId, nextShotId,
         strategy, placement, actionBeat, promptOverride: promptText,
+        ...(frameReview && reviewCurrent ? { frameReview } : {}),
       });
       if (!res.ok) { setErr(res.message); return; }
       setNotice(res.message);
@@ -180,8 +200,9 @@ export function SeamContinuationModal(props: {
     finally { setBusy(null); }
   };
 
-  const liveCandidates: SeamContinuationCandidate[] =
-    nextShot?.performanceSheet?.seamContinuations ?? analysis?.candidates ?? [];
+  const liveNextShot = workspace.shots.find((item) => item.id === nextShotId);
+  const savedCandidates = liveNextShot?.seamState?.seamContinuations ?? liveNextShot?.performanceSheet?.seamContinuations;
+  const liveCandidates: SeamContinuationCandidate[] = savedCandidates?.length ? savedCandidates : (analysis?.candidates ?? []);
 
   return (
     <div role="dialog" aria-modal="true" data-testid="seam-continuation-modal" className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
@@ -291,6 +312,24 @@ export function SeamContinuationModal(props: {
                   </button>
                 </div>
 
+                {activeCompat?.includePrevTailFrame && <div className="rounded border p-2 text-xs space-y-2" data-testid="seam-frame-review">
+                  <p>先检查实际起帧与目标：旧后镜入点可能含要删除的内容。可不使用目标，或选用其他图片资产；不改变原镜头选版。</p>
+                  <button type="button" disabled={Boolean(busy)} onClick={() => void inspectFrames()}>提取并查看接缝帧</button>
+                  {framePreviews && <>
+                    {framePreviews.first && <div>起帧（前镜出点）<img alt="待确认起帧" className="max-h-36" src={client.mediaUrl(workspace.project.id, framePreviews.first.mediaPath)} onLoad={() => setFirstLoaded(true)} onError={() => setFirstLoaded(false)} /></div>}
+                    {framePreviews.next && <div>原后镜入点（可排除）<img alt="原后镜入点" className="max-h-36" src={client.mediaUrl(workspace.project.id, framePreviews.next.mediaPath)} /></div>}
+                    <label>目标帧选择 <select value={targetChoice} onChange={(event) => { setTargetChoice(event.target.value); setTargetLoaded(false); setFrameReview(undefined); }}>
+                      <option value="">请选择</option><option value="none">不使用目标帧，仅使用起帧</option>
+                      {framePreviews.next && <option value="next">使用原后镜入点</option>}
+                      {workspace.assets.filter((asset) => asset.mediaPath && asset.mediaSha256).map((asset) => <option key={asset.id} value={`asset:${asset.id}`}>使用素材：{asset.name}</option>)}
+                    </select></label>
+                    {selectedTarget && <img key={selectedTarget.mediaSha256} alt="所选目标帧" className="max-h-36" src={client.mediaUrl(workspace.project.id, selectedTarget.mediaPath)} onLoad={() => setTargetLoaded(true)} onError={() => setTargetLoaded(false)} />}
+                    <button type="button" disabled={!framePreviews.first || !firstLoaded || !targetChoice || !promptText.trim() || (targetChoice !== "none" && (!selectedTarget || !targetLoaded))} onClick={() => {
+                      if (framePreviews.first) setFrameReview({ firstSha256: framePreviews.first.mediaSha256, targetSha256: selectedTarget?.mediaSha256 ?? null, targetChoice, prompt: promptText.trim(), strategy, placement });
+                    }}>{reviewCurrent ? "本次画面已确认" : "我已核对起帧及目标选择"}</button>
+                  </>}
+                </div>}
+
                 {channelTab === "flow" ? (
                   <div className="flex flex-col gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -306,7 +345,7 @@ export function SeamContinuationModal(props: {
                     {activeCompat?.warnings.map((w, i) => <div key={i} className="text-[10px] text-[var(--accent-amber-text)]">{w}</div>)}
                     {activeCompat?.blockingReason && <div className="text-[10px] text-[var(--accent-danger-text)]">{activeCompat.blockingReason}</div>}
                     <div className="flex flex-wrap items-center gap-2">
-                      <button type="button" data-testid="btn-export-flow-seam-pack" disabled={Boolean(busy) || Boolean(activeCompat?.blockingReason)} onClick={() => void handleExportFlow()} className="btn-primary h-7 px-3 text-[11px]">
+                      <button type="button" data-testid="btn-export-flow-seam-pack" disabled={Boolean(busy) || Boolean(activeCompat?.blockingReason) || Boolean(activeCompat?.includePrevTailFrame && !reviewCurrent)} onClick={() => void handleExportFlow()} className="btn-primary h-7 px-3 text-[11px]">
                         {busy === "flow" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ExternalLink className="w-3.5 h-3.5" />}
                         <span>打包接缝素材并打开 Flow</span>
                       </button>
@@ -337,7 +376,7 @@ export function SeamContinuationModal(props: {
                     {activeCompat?.warnings.map((w, i) => <div key={i} className="text-[10px] text-[var(--accent-amber-text)]">{w}</div>)}
                     {activeCompat?.blockingReason && <div className="text-[10px] text-[var(--accent-danger-text)]">{activeCompat.blockingReason}</div>}
                     <div className="flex items-center gap-2">
-                      <button type="button" data-testid="btn-submit-seam-api" disabled={Boolean(busy) || Boolean(activeCompat?.blockingReason)} onClick={() => void handleSubmitApi()} className="btn-primary h-7 px-3 text-[11px]">
+                      <button type="button" data-testid="btn-submit-seam-api" disabled={Boolean(busy) || Boolean(activeCompat?.blockingReason) || Boolean(activeCompat?.includePrevTailFrame && !reviewCurrent)} onClick={() => void handleSubmitApi()} className="btn-primary h-7 px-3 text-[11px]">
                         {busy === "api" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
                         <span>确认并提交 API 生成</span>
                       </button>

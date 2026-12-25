@@ -1,9 +1,10 @@
-import type { Asset, Shot } from "../../shared/types/domain";
+import { CameraMoveSchema, ShotScaleSchema, type Asset, type Shot } from "../../shared/types/domain";
 import {
   ActionPolishProposalSchema,
   type ActionPolishProposal,
 } from "../../shared/types/story-pipeline";
 import { detectKeyBeat } from "./cast-extractor";
+import { shotFeedbackConnection, shotFeedbackContext } from "../../shared/shot-feedback-context";
 
 export const ACTION_POLISH_SKILL_VERSION = "1.1.0";
 
@@ -93,6 +94,7 @@ export function parseActionPolishJson(
   rawText: string,
   shot: Shot,
   providerSummary: string,
+  strictFeedback = false,
 ): ActionPolishProposal {
   const trimmed = rawText.trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1] ?? trimmed;
@@ -102,6 +104,7 @@ export function parseActionPolishJson(
     throw new Error("动作精修返回内容未包含合法 JSON");
   }
   const parsed = JSON.parse(fenced.slice(start, end + 1)) as Record<string, unknown>;
+  if (strictFeedback && (typeof parsed.refinedVisualPrompt !== "string" || !parsed.refinedVisualPrompt.trim() || !ShotScaleSchema.safeParse(parsed.suggestedScale).success || !CameraMoveSchema.safeParse(parsed.suggestedCameraMove).success || typeof parsed.suggestedDurationSec !== "number" || !Number.isFinite(parsed.suggestedDurationSec) || parsed.suggestedDurationSec < 1 || parsed.suggestedDurationSec > 15 || !Array.isArray(parsed.actionBeats) || parsed.actionBeats.length === 0 || parsed.actionBeats.some((item) => typeof item !== "string" || !item.trim()) || typeof parsed.keyBeat !== "boolean" || typeof parsed.keyBeatReason !== "string")) throw new Error("AI 回复缺少有效提案字段，请检查原始结果与费用后再决定是否重试。");
   const rawDur = Number.parseFloat(String(parsed.suggestedDurationSec ?? shot.durationSec));
   const safeDur = Number.isFinite(rawDur)
     ? Math.max(1, Math.min(15, Math.round(rawDur)))
@@ -139,6 +142,8 @@ export async function runActionPolishProposal(params: {
   workspace: import("../../shared/types/domain").ProjectWorkspace;
   shotId: string;
   modelCenter: import("../../shared/types/provider").ModelCenterSnapshot;
+  feedbackRequest?: { feedback: string; feedbackId?: string | null; parentId?: string | null; approvedHistory?: string; approvedContext: string; approvedConnection: string; approvedRoute: import("../../shared/types/provider").RouteBinding };
+  assertFeedbackCurrent?: () => void;
   runTextModel: (req: {
     projectId: string;
     shotId?: string | null;
@@ -146,11 +151,17 @@ export async function runActionPolishProposal(params: {
     systemPrompt: string;
     userPrompt: string;
     maxOutputTokens?: number;
+    beforeDispatch?: () => void;
   }) => Promise<import("../jobs/paid-text-service").BudgetedTextCallResult>;
-}): Promise<{ ok: boolean; proposal?: ActionPolishProposal; message: string }> {
-  const { workspace, shotId, modelCenter, runTextModel } = params;
+}): Promise<{ ok: boolean; proposal?: ActionPolishProposal; answer?: string; rawResponse?: string; ledgerId?: string; message: string }> {
+  const { workspace, shotId, modelCenter, runTextModel, feedbackRequest, assertFeedbackCurrent } = params;
   const shot = workspace.shots.find((s) => s.id === shotId);
   if (!shot) return { ok: false, message: "镜头不存在" };
+
+  if (feedbackRequest) {
+    if (typeof feedbackRequest.feedback !== "string" || !feedbackRequest.feedback.trim() || feedbackRequest.feedback.length > 4000 || typeof feedbackRequest.approvedContext !== "string" || !feedbackRequest.approvedRoute) return { ok: false, message: "请填写有效的镜头反馈并重新确认。" };
+    if (shotFeedbackContext(workspace, shotId) !== feedbackRequest.approvedContext || shotFeedbackConnection(modelCenter) !== feedbackRequest.approvedConnection || JSON.stringify(modelCenter.routing.script) !== JSON.stringify(feedbackRequest.approvedRoute)) return { ok: false, message: "镜头、相邻镜或模型连接已变化，请重新查看并确认。" };
+  }
 
   if (
     !modelCenter.vaultAvailable &&
@@ -159,6 +170,7 @@ export async function runActionPolishProposal(params: {
     return { ok: false, message: "未登录／本机无法安全保存凭证：无法调用 AI 动作精修。" };
   }
   if (!modelCenter.routing.script) {
+    if (feedbackRequest) return { ok: false, message: "请先连接剧本模型；此反馈需要真实 AI 推理。" };
     return {
       ok: true,
       proposal: buildOfflineActionPolish(shot, workspace.assets),
@@ -167,16 +179,20 @@ export async function runActionPolishProposal(params: {
   }
 
   try {
-    const userPrompt = buildActionPolishUserPrompt(shot, workspace.assets);
+    const userPrompt = feedbackRequest
+      ? `以下是用户已确认发送的作品和镜头文本证据：\n${feedbackRequest.approvedContext}\n已确认的历史对话：${feedbackRequest.approvedHistory || "无"}\n用户反馈：${feedbackRequest.feedback.trim()}\n证据不足请明确说明，不要编造人物、动作或台词。`
+      : buildActionPolishUserPrompt(shot, workspace.assets);
     const aiRes = await runTextModel({
       projectId: workspace.project.id,
       shotId: shot.id,
       purpose: `动作精修：${shot.title}`,
-      systemPrompt: ACTION_POLISH_SYSTEM_PROMPT,
+      systemPrompt: feedbackRequest ? `你是影视创作助手。先依据提供的文字证据直接回答用户的问题；证据不足必须明确说未知，不能假称看见视频或编造事实。仅在有合适修改建议时给可选提案；单纯提问可以没有提案。只输出 JSON：{"answer":"对用户问题的回答","proposal":null 或动作精修提案对象,"localTools":[]}。可选 localTools 仅可建议：{"kind":"read_current_shot"}、{"kind":"show_keyframe","edge":"first"或"last"}、{"kind":"preview_timeline"}、{"kind":"preview_cut","trimInSec":数字,"trimOutSec":数字}。这些是作者可选的本地工具建议，不会自动执行；你没有看到关键帧，不能把建议当工具结果或编造画面。提案对象字段要求如下：${ACTION_POLISH_SYSTEM_PROMPT.replace("只返回严格 JSON：", "提案对象字段：")}` : ACTION_POLISH_SYSTEM_PROMPT,
       userPrompt,
       maxOutputTokens: 2048,
+      ...(feedbackRequest ? { beforeDispatch: assertFeedbackCurrent } : {}),
     });
     if (!aiRes.ok) {
+      if (feedbackRequest) return { ok: false, message: aiRes.message };
       if (aiRes.budgetBlocked || aiRes.authBlocked) {
         return { ok: false, message: aiRes.message };
       }
@@ -186,12 +202,27 @@ export async function runActionPolishProposal(params: {
         message: `${aiRes.message}，已切换本地动作精修建议`,
       };
     }
+    if (feedbackRequest) {
+      const raw = aiRes.rawText.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+      const parsed = JSON.parse(raw) as { answer?: unknown; proposal?: unknown };
+      if (typeof parsed.answer !== "string" || !parsed.answer.trim()) throw new Error("AI 未返回有效回答，请核对原始结果及费用后再决定是否重试。");
+      let proposal: ActionPolishProposal | undefined;
+      let proposalWarning = "";
+      if (parsed.proposal != null) {
+        try { proposal = parseActionPolishJson(JSON.stringify(parsed.proposal), shot, aiRes.providerSummary, true); }
+        catch { proposalWarning = "模型返回的提案无效，已保留回答，未提供采纳操作。"; }
+      }
+      if (proposal) { proposal.feedbackContext = feedbackRequest.approvedContext; proposal.feedbackRawResponse = aiRes.rawText; if (aiRes.ledgerId) proposal.feedbackLedgerId = aiRes.ledgerId; }
+      return { ok: true, answer: parsed.answer.trim(), ...(proposal ? { proposal } : {}), rawResponse: aiRes.rawText, ...(aiRes.ledgerId ? { ledgerId: aiRes.ledgerId } : {}), message: proposalWarning || "AI 已回答；如有提案需单独确认。" };
+    }
+    const proposal = parseActionPolishJson(aiRes.rawText, shot, aiRes.providerSummary);
     return {
       ok: true,
-      proposal: parseActionPolishJson(aiRes.rawText, shot, aiRes.providerSummary),
+      proposal,
       message: "已生成 AI 动作精修提案（确认后采纳）",
     };
-  } catch {
+  } catch (error) {
+    if (feedbackRequest) return { ok: false, message: error instanceof Error ? error.message : "AI 镜头反馈失败，请重试。" };
     return {
       ok: true,
       proposal: buildOfflineActionPolish(shot, workspace.assets),

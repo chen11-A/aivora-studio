@@ -262,7 +262,7 @@ describe("v2.7.0 AI Video Prompt Upgrades (5-part suite)", () => {
       scale: "特写",
       cameraMove: "固定",
       durationSec: 5,
-      visualPrompt: "年轻女性极近特写，先看向镜头再移目停顿",
+      visualPrompt: "年轻女性面部极近特写，对焦眼睛，先看向镜头再移目停顿",
       negativePrompt: "多余文字",
       dialogue: "",
       nativeAudioEnabled: true,

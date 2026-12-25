@@ -30,7 +30,7 @@ export function distillMotionOnlyVideoPrompt(params: {
   return [
     motionCore,
     `${cam}${dur ? `，${dur}` : ""}`,
-    "保持首帧角色五官、服饰与场景光影完全一致，仅执行上述动作与运镜。",
+    "保持首帧可见构图、主体状态与场景光影连续，仅执行上述动作与运镜。",
   ]
     .filter(Boolean)
     .join("；");

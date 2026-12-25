@@ -22,6 +22,7 @@ import { resolveConfinedMediaPath } from "./media-protocol";
 import { probeFileDurationSec, targetDimensions } from "./motion-filters";
 import { buildPreservedNativeAudioFromTake, checkPreservedSeamDuration } from "./preserve-original-audio";
 import { renderShotSeamPreview } from "./seam-preview";
+import { renderSeamEpisodeComparison } from "./seam-episode-comparison";
 
 function makeSliceShot(
   baseShot: Shot,
@@ -215,12 +216,15 @@ export async function renderSeamCandidateComparisonPreview(params: {
   candidateMediaPath: string;
   candidateDurationSec: number | null;
   keepOriginalAudio?: boolean;
+  scope?: "seam" | "episode";
 }): Promise<{
   ok: boolean;
   originalMediaPath?: string;
   originalDurationSec?: number;
   candidateMediaPath?: string;
   candidateDurationSec?: number;
+  scope?: "seam" | "episode";
+  candidateSubtitleTrackPaused?: boolean;
   message: string;
 }> {
   const ff = await probeFfmpegStatus();
@@ -237,6 +241,7 @@ export async function renderSeamCandidateComparisonPreview(params: {
   if (!prevShot || !nextShot) {
     return { ok: false, message: "找不到接缝对应的前/后镜头。" };
   }
+  if (params.scope === "episode" && params.placement === "insert_between") return { ok: false, message: "插入过渡镜会改变整场时长，请先核对时长与字幕影响；暂不能假称同一时间码对比。" };
 
   const previewDir = path.join(params.projectDir, "exports", ".seam-previews");
   mkdirSync(previewDir, { recursive: true });
@@ -244,13 +249,13 @@ export async function renderSeamCandidateComparisonPreview(params: {
   // 1. Original active seam preview (mirrored under exports/.seam-previews for aivora-media:// playback)
   let originalMediaPath: string | undefined;
   let originalDurationSec: number | undefined;
-  const origRes = await renderShotSeamPreview({
+  const origRes = params.scope === "episode" ? null : await renderShotSeamPreview({
     workspace: params.workspace,
     projectDir: params.projectDir,
     episodeId: params.episodeId,
     shotId: prevShot.id,
   });
-  if (origRes.ok && origRes.mediaPath) {
+  if (origRes?.ok && origRes.mediaPath) {
     const rawOrigAbs = path.join(params.projectDir, origRes.mediaPath);
     if (existsSync(rawOrigAbs)) {
       const mirrorRel = `exports/.seam-previews/${path.basename(origRes.mediaPath)}`;
@@ -307,9 +312,11 @@ export async function renderSeamCandidateComparisonPreview(params: {
           next.trimInSec = Number(Math.min(target.trimInSec ?? 0, Math.max(0, next.trimOutSec - 0.5)).toFixed(2));
         }
       }
+      const candidateWorkspace = { ...params.workspace, takes, shots: params.workspace.shots.map((s) => s.id === next.id ? next : s) };
+      if (params.scope === "episode") return renderSeamEpisodeComparison({ workspace: params.workspace, candidateWorkspace, projectDir: params.projectDir, episodeId: params.episodeId });
       const b = await renderShotSeamPreview({
         ...params, shotId: prevShot.id,
-        workspace: { ...params.workspace, takes, shots: params.workspace.shots.map((s) => s.id === next.id ? next : s) },
+        workspace: candidateWorkspace,
       });
       if (!b.ok || !b.mediaPath) return { ok: false, message: b.message };
       const candidateMediaPath = `exports/.seam-previews/${path.basename(b.mediaPath)}`;

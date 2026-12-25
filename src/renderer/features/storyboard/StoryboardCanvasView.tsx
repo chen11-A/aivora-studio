@@ -22,6 +22,7 @@ import {
   resolveShotTrimWindow,
 } from "@shared/media-selection";
 import { resolveShotSeamState } from "@shared/shot-seam-helpers";
+import { computeVisualReviewInputDigest } from "@shared/visual-review-digest";
 import type { Asset, Scene, Shot, Take } from "@shared/types/domain";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
@@ -39,6 +40,8 @@ export function StoryboardCanvasView(props: {
   const { scenes, shots, takes, assets, activeShotId, resolveSrc, onSelectShot, onOpenDetailShot } = props;
   const selectTake = useStudioStore((s) => s.selectTake);
   const jumpToShot = useStudioStore((s) => s.jumpToShot);
+  const workspace = useStudioStore((s) => s.workspace);
+  const modelCenter = useStudioStore((s) => s.modelCenter);
   const openGenerationConfirm = useAiGenerationStore((s) => s.openGenerationConfirm);
 
   const [zoom, setZoom] = useState(1);
@@ -286,9 +289,11 @@ export function StoryboardCanvasView(props: {
                   const thumbSrc = resolveSrc(take?.mediaPath);
                   const isVid = isVideoMediaPath(take?.mediaPath);
                   const win = resolveShotTrimWindow(shot);
-                  const freshness = evaluateShotVisualStatus(shot, takes, assets);
+                  const freshness = evaluateShotVisualStatus(shot, takes, assets, workspace ? { projectId: workspace.project.id, visualSpecs: workspace.visualSpecs ?? [] } : undefined);
                   const seamState = resolveShotSeamState(shot);
-                  const qcFlagged = Boolean(seamState?.visualQcReport?.flaggedDrift);
+                  const visualReview = seamState?.visualQcReport;
+                  const qcStale = Boolean(visualReview && (!workspace || !modelCenter || !visualReview.inputDigest || visualReview.inputDigest !== computeVisualReviewInputDigest(workspace, shot.id, modelCenter)));
+                  const qcFlagged = Boolean(!qcStale && visualReview?.flaggedDrift);
                   const active = shot.id === activeShotId;
                   const takeCount = takes.filter(
                     (t) => t.shotId === shot.id && (t.kind === "video" || t.kind === "image"),
@@ -347,6 +352,9 @@ export function StoryboardCanvasView(props: {
                                 疑似跳帧
                               </span>
                             )}
+                            {qcStale && (
+                              <span className="px-1 py-0.5 rounded bg-amber-400 text-[9px] text-black font-semibold" title="输入或视觉服务已变化，需要重新审片">审片待复核</span>
+                            )}
                             {!qcFlagged && freshness.state === "stale" && (
                               <span className="px-1 py-0.5 rounded bg-amber-400 text-[9px] text-black font-semibold">
                                 待更新
@@ -402,7 +410,7 @@ export function StoryboardCanvasView(props: {
                           <button
                             type="button"
                             data-testid={`canvas-btn-editor-${globalIdx}`}
-                            onClick={() => void jumpToShot(shot.id).then(() => useStudioStore.getState().setStage("editor"))}
+                            onClick={() => void jumpToShot(shot.id).then((ok) => { if (ok) void useStudioStore.getState().setStage("editor"); })}
                             title="跳转到剪辑台对应时间点"
                             className="h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10px] text-[var(--text-secondary)] inline-flex items-center gap-0.5 cursor-pointer"
                           >

@@ -1,3 +1,4 @@
+import { DeliveryOutputOptions } from "./DeliveryOutputOptions";
 import { FolderOpen, RefreshCw, ShieldCheck, X } from "lucide-react";
 import {
   estimateEpisodeNominalDurationSec,
@@ -99,6 +100,7 @@ export function buildDeliveryEpisodeCards(
 }
 
 type Props = {
+  projectId: string;
   settingsOpen: boolean;
   mergeAll: boolean;
   allIssues: DeliveryIssueRow[];
@@ -115,6 +117,7 @@ type Props = {
 };
 
 export function DeliveryDrawer({
+  projectId,
   settingsOpen,
   mergeAll,
   allIssues,
@@ -147,6 +150,7 @@ export function DeliveryDrawer({
       <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-2.5 text-[12px]">
         {settingsOpen ? (
           <>
+            <DeliveryOutputOptions projectId={projectId} />
             <label className="flex items-start gap-2 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 cursor-pointer">
               <input
                 type="checkbox"

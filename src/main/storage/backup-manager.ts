@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { openSqlite, type SqliteDriver } from "./sqlite-driver";
 
@@ -86,10 +86,12 @@ export function createVerifiedRollingBackup(
 
   // Prune ONLY after new verified backup is safely on disk; keep at least `keepCount` (>= 1)
   const all = listVerifiedBackups(projectDir);
+  const marker = path.join(backupDir, ".pending-migration-baseline");
+  const pinned = existsSync(marker) ? readFileSync(marker, "utf8").trim() : null;
   if (all.length > keepCount) {
     const toRemove = all.slice(keepCount);
     for (const old of toRemove) {
-      if (old.filePath === finalPath) continue;
+      if (old.filePath === finalPath || old.fileName === pinned) continue;
       try {
         rmSync(old.filePath, { force: true });
       } catch {

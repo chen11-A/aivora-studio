@@ -1,19 +1,57 @@
 import { useEffect, useState } from "react";
 import { Check, Clapperboard, Film, Image as ImageIcon, Loader2, Sparkles, Star, Wand2, X } from "lucide-react";
 import { evaluatePerformanceSheetState } from "@shared/performance-sheet";
+import { shotFeedbackConnection, shotFeedbackContext } from "@shared/shot-feedback-context";
+import { previewTimelineSnapshotKey } from "@shared/preview-timeline";
+import { resolveActiveVisualTake } from "@shared/media-selection";
+import type { ShotFeedback } from "@shared/types/shot-feedback";
+import { feedbackConversationHistory, type ShotFeedbackAiAttempt, type ShotFeedbackAiTurn } from "@shared/types/shot-feedback-ai";
 import type { Shot } from "@shared/types/domain";
+import { getDesktopClient } from "../../lib/desktop-client";
+import { ConfirmInlineAction } from "../../components/ui/ConfirmInlineAction";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
-import { useStudioStore } from "../../store/useStudioStore";
+import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
 import { ShotPerformanceSheetBox } from "./ShotPerformanceSheetBox";
+import { AstraLocalToolsPanel } from "./AstraLocalToolsPanel";
 
 export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
   const workspace = useStudioStore((s) => s.workspace);
+  const modelCenter = useStudioStore((s) => s.modelCenter);
+  const openModelCenter = useStudioStore((s) => s.setModelCenterOpen);
   const editShot = useStudioStore((s) => s.editShot);
   const loadingShotId = useAiGenerationStore((s) => s.actionPolishLoadingShotId);
   const actionPolishProposal = useAiGenerationStore((s) => s.actionPolishProposal);
   const proposeActionPolish = useAiGenerationStore((s) => s.proposeActionPolish);
   const closeActionPolish = useAiGenerationStore((s) => s.closeActionPolish);
   const [perfOpen, setPerfOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const [savedFeedback, setSavedFeedback] = useState<ShotFeedback[]>([]);
+  const [savedTurns, setSavedTurns] = useState<ShotFeedbackAiTurn[]>([]);
+  const [attempts, setAttempts] = useState<ShotFeedbackAiAttempt[]>([]);
+  const [parentTurnId, setParentTurnId] = useState<string | null>(null);
+  const [selectedFeedbackId, setSelectedFeedbackId] = useState<string | null>(null);
+  const [applying, setApplying] = useState(false);
+
+  useEffect(() => { setFeedback(""); setSavedFeedback([]); setSavedTurns([]); setAttempts([]); setParentTurnId(null); setSelectedFeedbackId(null); setFeedbackOpen(false); }, [currentShot.id, workspace?.project.id]);
+  useEffect(() => {
+    if (!feedbackOpen || !workspace) return;
+    let cancelled = false;
+    void getDesktopClient().listShotFeedback(workspace.project.id, currentShot.id).then((items) => { if (!cancelled) setSavedFeedback(items.slice(-5).reverse()); }).catch(() => { if (!cancelled) setSavedFeedback([]); });
+    return () => { cancelled = true; };
+  }, [feedbackOpen, workspace?.project.id, currentShot.id]);
+  useEffect(() => {
+    if (!feedbackOpen || !workspace) return;
+    let cancelled = false;
+    void getDesktopClient().listShotFeedbackAiTurns(workspace.project.id, currentShot.id).then((items) => { if (!cancelled) setSavedTurns(items); }).catch(() => { if (!cancelled) setSavedTurns([]); });
+    return () => { cancelled = true; };
+  }, [feedbackOpen, workspace?.project.id, currentShot.id, actionPolishProposal?.feedbackTurnId, loadingShotId]);
+  useEffect(() => {
+    if (!feedbackOpen || !workspace) return;
+    let cancelled = false;
+    void getDesktopClient().listShotFeedbackAiAttempts(workspace.project.id, currentShot.id).then((items) => { if (!cancelled) setAttempts(items); }).catch(() => { if (!cancelled) setAttempts([]); });
+    return () => { cancelled = true; };
+  }, [feedbackOpen, workspace?.project.id, currentShot.id, loadingShotId]);
 
   useEffect(() => {
     if (actionPolishProposal && actionPolishProposal.shotId !== currentShot.id) {
@@ -29,9 +67,32 @@ export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
 
   const isPaidVideo = (currentShot.videoPlanMode ?? "paid_video") === "paid_video";
   const perfState = workspace ? evaluatePerformanceSheetState(workspace, currentShot).status : "none";
+  const feedbackContext = workspace?.shots.some((shot) => shot.id === currentShot.id) ? shotFeedbackContext(workspace, currentShot.id) : "";
+  const route = modelCenter?.routing.script ?? null;
+  let approvedHistory = "";
+  try { approvedHistory = feedbackConversationHistory(savedTurns, parentTurnId); } catch { /* stale history cannot be sent */ }
+  const provider = route?.source === "provider" ? modelCenter?.providers.find((item) => item.id === route.sourceId) : null;
+  const account = route?.source === "oauth" ? modelCenter?.oauthAccounts.find((item) => item.providerId === route.sourceId) : null;
+  const configured = route?.source === "provider" ? Boolean(provider?.enabled && provider.hasSecret && provider.models.includes(route.modelId) && ["gemini-official", "openai-chat"].includes(provider.protocol)) : Boolean(route && account?.status === "connected" && account.models.includes(route.modelId));
 
-  function applyPolish() {
+  async function applyPolish() {
     if (!activePolish) return;
+    if (activePolish.feedbackContext && activePolish.feedbackContext !== feedbackContext) {
+      useStudioStore.getState().showToast("镜头或相邻镜已变化，请重新生成提案。");
+      return;
+    }
+    if (activePolish.feedbackTurnId) {
+      if (!workspace || applying) return;
+      setApplying(true);
+      try {
+        if (!(await flushPendingSaves())) throw new Error("本地保存未完成，请重试。");
+        const updated = await getDesktopClient().acceptShotFeedbackAiTurn({ projectId: workspace.project.id, shotId: currentShot.id, turnId: activePolish.feedbackTurnId });
+        if (useStudioStore.getState().workspace?.project.id === workspace.project.id) useStudioStore.getState().applyIncomingWorkspace(updated);
+        closeActionPolish();
+      } catch (error) { useStudioStore.getState().showToast(error instanceof Error ? error.message : String(error)); }
+      finally { setApplying(false); }
+      return;
+    }
     editShot({
       shotId: currentShot.id,
       visualPrompt: activePolish.refinedVisualPrompt,
@@ -106,7 +167,7 @@ export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
           type="button"
           data-testid="btn-action-polish"
           disabled={isLoadingThisShot}
-          onClick={() => void proposeActionPolish(currentShot.id)}
+          onClick={() => setFeedbackOpen((value) => !value)}
           className="aivora-pressable h-7 px-1.5 rounded-md text-[11px] bg-[var(--bg-inset)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
           title="仅对当前复杂动作镜做起势→发力→定格三拍细化（仅给提案，不自动改写）"
         >
@@ -115,7 +176,7 @@ export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
           ) : (
             <Wand2 className="w-3 h-3 text-[var(--accent-primary-text)] shrink-0" />
           )}
-          <span className="truncate">动作精修</span>
+          <span className="truncate">镜头反馈</span>
         </button>
 
         <button
@@ -137,6 +198,22 @@ export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
           </span>
         </button>
       </div>
+
+      {feedbackOpen && (
+        <div className="rounded-lg border border-[var(--border-subtle)] p-2 flex flex-col gap-2 text-[11px]">
+          <label htmlFor="shot-feedback">告诉 AI 你希望如何调整这个镜头</label>
+          {savedFeedback.length > 0 && <div>最近剪辑意见（选择后仍需确认发送）：{savedFeedback.map((item) => <button key={item.id} type="button" className="block text-left border rounded p-1 my-1" onClick={() => { setFeedback(item.text); setSelectedFeedbackId(item.id); }}>{item.text} · 记录画面 {item.takeId ?? "未知"} · 摘要 {item.mediaSha256?.slice(0, 12) ?? "未知"} · {workspace && item.episodeDigest === previewTimelineSnapshotKey(workspace, currentShot.episodeId) && item.takeId === (resolveActiveVisualTake(currentShot, workspace.takes)?.id ?? null) ? "同分集和选版，素材仍需核验" : "旧版本或选版不同，需复核"}</button>)}</div>}
+          {savedTurns.length > 0 && <div>已保存 AI 对话：{savedTurns.slice(-8).reverse().map((turn) => <div key={turn.id} className="border rounded p-1 my-1"><span>{turn.question} · {turn.proposal ? (turn.acceptedAt ? "提案已采纳" : "提案未采纳") : "无提案"} · 费用待核对</span><p className="whitespace-pre-wrap">AI 回答：{turn.answer ?? `旧记录的原始模型结果：${turn.rawResponse}`}</p><button type="button" onClick={() => { try { feedbackConversationHistory(savedTurns, turn.id); setParentTurnId(turn.id); } catch (error) { useStudioStore.getState().showToast(error instanceof Error ? error.message : String(error)); } }}>继续此对话</button>{turn.proposal && <button type="button" onClick={() => useAiGenerationStore.setState({ actionPolishProposal: turn.proposal })}>查看提案</button>}<AstraLocalToolsPanel turn={turn} /></div>)}<button type="button" onClick={() => setParentTurnId(null)}>开始新对话</button></div>}
+          {attempts.filter((item) => item.status === "unknown" || item.status === "dispatched").map((item) => <div key={item.id} className="border rounded p-2">请求结果及费用未知：{item.request.feedback} · 模型 {item.request.approvedRoute.modelId} · 连接 {item.request.approvedConnection}。请先向供应商核对；若错误确认可能重复计费，预算账本仍需单独核对。<ConfirmInlineAction confirmLabel="确认已核对未扣费" onConfirm={async () => { if (!workspace) return; try { await getDesktopClient().acknowledgeShotFeedbackAiNoCharge({ projectId: workspace.project.id, shotId: currentShot.id, attemptId: item.id }); setAttempts(await getDesktopClient().listShotFeedbackAiAttempts(workspace.project.id, currentShot.id)); } catch (error) { useStudioStore.getState().showToast(error instanceof Error ? error.message : String(error)); } }}>我已向供应商核对</ConfirmInlineAction></div>)}
+          {parentTurnId && <details open><summary>本次还将发送以下已选历史对话</summary><pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all">{approvedHistory || "历史不可用，请重新选择"}</pre></details>}
+          <textarea id="shot-feedback" value={feedback} maxLength={4000} onChange={(event) => { setFeedback(event.target.value); setSelectedFeedbackId(null); }} className="min-h-16 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-2" />
+          <p>将发送下列作品、当前镜头和前后镜的文字，不发送图片、视频或音频。请确认不含不愿发送的内容。</p>
+          <details><summary>查看将发送的文字证据</summary><pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all">{feedbackContext}</pre></details>
+          <p>AI 看不到实际视频；未列出的原文和画面细节属于未知，请人工核对提案。</p>
+          <p>模型：{configured && route ? `${provider?.name ?? account?.displayName ?? route.sourceId} · ${route.modelId}（已配置，实际可用性待服务验证）` : "未配置或不可用"}。{provider ? `发送至 ${provider.baseUrl}。` : ""}费用预估未知，服务可能收费；实际费用以供应商账单为准。</p>
+          {!configured || !route ? <button type="button" className="btn-secondary" onClick={() => openModelCenter(true)}>连接模型</button> : <button type="button" className="btn-primary" disabled={!feedback.trim() || isLoadingThisShot || !feedbackContext || !modelCenter || Boolean(parentTurnId && !approvedHistory)} onClick={() => { if (modelCenter) void proposeActionPolish(currentShot.id, { feedback, feedbackId: selectedFeedbackId, parentId: parentTurnId, approvedHistory, approvedContext: feedbackContext, approvedConnection: shotFeedbackConnection(modelCenter), approvedRoute: route }); }}>确认发送并询问 AI</button>}
+        </div>
+      )}
 
       <ShotPerformanceSheetBox
         currentShot={currentShot}
@@ -167,6 +244,7 @@ export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
           <p className="text-[var(--text-primary)] leading-relaxed">
             {activePolish.refinedVisualPrompt}
           </p>
+          <p>来源：{activePolish.skillTrace.providerSummary}（{activePolish.skillTrace.sourceMode === "ai" ? "AI" : "本地规则"}）</p>
           {activePolish.actionBeats.length > 0 && (
             <div className="text-[11px] text-[var(--text-secondary)] leading-snug pt-0.5 border-t border-[var(--accent-primary-border)]/40">
               {activePolish.actionBeats.join(" → ")}
@@ -183,7 +261,8 @@ export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
             <button
               type="button"
               data-testid="accept-action-polish"
-              onClick={applyPolish}
+              disabled={applying}
+              onClick={() => void applyPolish()}
               className="btn-primary h-6 px-2.5 text-[11px]"
             >
               <Check className="w-3 h-3" />

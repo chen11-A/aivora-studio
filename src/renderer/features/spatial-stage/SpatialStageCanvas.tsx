@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import * as THREE from "three";
 import type { AspectRatio } from "@shared/types/domain";
-import type { SceneSpatialWorld, ShotSpatialBlocking, Vec3Tuple } from "@shared/types/spatial-stage";
+import type { SceneSpatialWorld, ShotSpatialBlocking, SpatialRenderPass, Vec3Tuple } from "@shared/types/spatial-stage";
 import {
   applyKeyLightAndGizmo,
   buildActorRig,
@@ -37,6 +37,7 @@ export type SpatialStageCanvasHandle = {
 type Props = {
   aspectRatio: AspectRatio;
   blocking: ShotSpatialBlocking;
+  previewRenderPass?: SpatialRenderPass;
   playProgress: number;
   viewMode: SpatialStageViewMode;
   activeEdge: EditableKeyframeEdge;
@@ -55,6 +56,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
     const {
       aspectRatio,
       blocking,
+      previewRenderPass = blocking.renderPass,
       playProgress,
       viewMode,
       activeEdge,
@@ -75,6 +77,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
     const topCamRef = useRef<THREE.OrthographicCamera | null>(null);
     const depthMatRef = useRef<THREE.ShaderMaterial | null>(null);
     const cameraGizmoRef = useRef<THREE.Group | null>(null);
+    const worldReadyRef = useRef(false);
     const topHalfHRef = useRef(6.5);
     const [softwareMode, setSoftwareMode] = useState(false);
     const [worldLoadTick, setWorldLoadTick] = useState(0);
@@ -169,6 +172,8 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
       const refs = stageRefs.current;
       if (!refs || softwareMode) return;
       let disposed = false;
+      let failed = false;
+      worldReadyRef.current = false;
       onWorldError?.(null);
       void populateSceneWorldLayer({
         targetGroup: refs.worldLayerGroup,
@@ -177,10 +182,11 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
         spatialWorld,
         isDisposed: () => disposed,
         onLoaded: () => setWorldLoadTick((n) => n + 1),
-        onError: (msg) => onWorldError?.(msg),
-      });
+        onError: (msg) => { failed = true; onWorldError?.(msg); },
+      }).then(() => { if (!disposed && !failed) worldReadyRef.current = true; });
       return () => {
         disposed = true;
+        worldReadyRef.current = false;
       };
     }, [sceneImageUrl, worldAssetUrl, spatialWorld, softwareMode, onWorldError]);
 
@@ -230,13 +236,13 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
 
       if (softwareMode || !webglRef.current) {
         const ctx = canvas.getContext("2d");
-        if (ctx) renderSoftwareFallback3dFrame(ctx, width, height, blocking, playProgress);
+        if (ctx) renderSoftwareFallback3dFrame(ctx, width, height, { ...blocking, renderPass: previewRenderPass }, playProgress);
         return;
       }
 
       const isTopDown = viewMode === "topdown";
-      const isDepth = blocking.renderPass === "depth" && !isTopDown;
-      const isComposite = blocking.renderPass === "backdrop_composite";
+      const isDepth = previewRenderPass === "depth" && !isTopDown;
+      const isComposite = previewRenderPass === "backdrop_composite";
 
       const camGizmo = cameraGizmoRef.current;
       if (camGizmo) {
@@ -263,7 +269,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
 
       webglRef.current.render(refs.scene, isTopDown ? topCam : shotCam);
       refs.scene.overrideMaterial = null;
-    }, [blocking, playProgress, viewMode, softwareMode, width, height, worldLoadTick, sceneImageUrl, worldAssetUrl]);
+    }, [blocking, previewRenderPass, playProgress, viewMode, softwareMode, width, height, worldLoadTick, sceneImageUrl, worldAssetUrl]);
 
     useImperativeHandle(ref, () => ({
       captureSequence: ({ fps, durationSec }) => {
@@ -272,6 +278,8 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
         const shotCam = shotCamRef.current;
         const depthMat = depthMatRef.current;
         if (!canvas || !refs || !shotCam) throw new Error("3D 舞台画布尚未就绪");
+        if (softwareMode && (sceneImageUrl || worldAssetUrl)) throw new Error("WebGL 不可用：当前仅显示简化走位示意，无法烘焙已绑定的场景或模型。请恢复 WebGL 后重试。");
+        if ((sceneImageUrl || worldAssetUrl) && !worldReadyRef.current) throw new Error("场景尚未加载完成或加载失败，不能烘焙为空白参考。请等待或检查场景素材。");
         const totalFrames = Math.max(8, Math.min(360, Math.round(fps * Math.max(1, Math.min(15, durationSec)))));
         const framesDataUrls: string[] = [];
 
@@ -300,13 +308,26 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
         }
 
         // Restore live viewport
-        refs.gizmoGroup.visible = !isDepth;
+        const liveTopDown = viewMode === "topdown";
+        const liveDepth = previewRenderPass === "depth" && !liveTopDown;
+        const liveComposite = previewRenderPass === "backdrop_composite";
+        const liveBackdropFloor = liveComposite && Boolean(sceneImageUrl) && !liveTopDown;
+        refs.terrainGroup.visible = !liveBackdropFloor;
+        refs.shadowCatcher.visible = liveBackdropFloor;
+        refs.worldLayerGroup.visible = liveTopDown || liveComposite || (liveDepth && Boolean(worldAssetUrl));
+        refs.gizmoGroup.visible = !liveDepth;
         if (cameraGizmoRef.current) cameraGizmoRef.current.visible = viewMode === "topdown";
         refs.scene.overrideMaterial = null;
         if (webglRef.current) {
-          const liveDepth = isDepth && viewMode === "camera";
           interpolateSpatialStageAt(refs, shotCam, blocking, playProgress, liveDepth, viewMode === "topdown");
+          refs.scene.overrideMaterial = liveDepth && depthMat ? depthMat : null;
+          if (liveDepth && depthMat) updateDynamicDepthRange(depthMat, blocking, shotCam);
+          refs.scene.background = new THREE.Color(liveDepth ? 0x050505 : 0x0b1220);
           webglRef.current.render(refs.scene, viewMode === "topdown" && topCamRef.current ? topCamRef.current : shotCam);
+          refs.scene.overrideMaterial = null;
+        } else {
+          const ctx = canvas.getContext("2d");
+          if (ctx) renderSoftwareFallback3dFrame(ctx, width, height, { ...blocking, renderPass: previewRenderPass }, playProgress);
         }
         return {
           framesDataUrls,
@@ -465,6 +486,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
             </span>
           ))}
         </div>
+        {softwareMode && <div role="alert" className="absolute bottom-2 left-2 right-2 rounded bg-black/85 p-2 text-xs text-white">WebGL 不可用，当前仅为简化走位示意，不显示真实场景网格、深度或角色立绘；不能据此确认遮挡。</div>}
       </div>
     );
   },

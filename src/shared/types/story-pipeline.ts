@@ -13,6 +13,7 @@ export const SkillStepTraceSchema = z.object({
   skillId: SkillStepIdSchema,
   skillName: z.string(),
   skillVersion: z.string(),
+  activeTemplate: z.object({ id: z.string(), name: z.string(), version: z.string(), sha256: z.string() }).optional(),
   sourceMode: z.enum(["ai", "offline_preview", "deterministic"]),
   providerSummary: z.string().default(""),
   inputRangeLabel: z.string().default(""),
@@ -110,6 +111,10 @@ export type ScriptReviewReport = z.infer<typeof ScriptReviewReportSchema>;
 export const ActionPolishProposalSchema = z.object({
   skillTrace: SkillStepTraceSchema,
   shotId: z.string().min(1),
+  feedbackContext: z.string().optional(),
+  feedbackTurnId: z.string().optional(),
+  feedbackRawResponse: z.string().optional(),
+  feedbackLedgerId: z.string().optional(),
   originalPrompt: z.string(),
   refinedVisualPrompt: z.string().trim().min(1),
   suggestedScale: ShotScaleSchema.catch("近景"),

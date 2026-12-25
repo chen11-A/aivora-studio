@@ -55,6 +55,7 @@ export function EditorTimeline(props: {
   srtRippleEnabled?: boolean;
   onToggleSrtRipple?: () => void;
   onResizeHeightDelta?: (deltaY: number) => void;
+  heightPx?: number;
   onSelectBgmCue?: (cueId: string) => void;
   onSelectClipShot?: (shotId: string) => void;
   onTrimShot?: (shotId: string, trimInSec: number, trimOutSec: number) => void;
@@ -95,6 +96,7 @@ export function EditorTimeline(props: {
     srtRippleEnabled = false,
     onToggleSrtRipple,
     onResizeHeightDelta,
+    heightPx = 236,
     onSelectBgmCue,
     onSelectClipShot,
     onTrimShot,
@@ -124,7 +126,14 @@ export function EditorTimeline(props: {
     dragged: false,
   });
   const [scrubbing, setScrubbing] = useState(false);
-  const [zoom, setZoom] = useState(1);
+  const zoomKey = `aivora.timeline-zoom.v1.${projectId}.${props.shots[0]?.episodeId ?? "empty"}`;
+  const readZoom = (key: string) => { try { const value = Number(localStorage.getItem(key)); return value >= 0.25 && value <= 3 ? value : 1; } catch { return 1; } };
+  const [zoom, setZoom] = useState(() => readZoom(zoomKey));
+  const zoomKeyRef = useRef(zoomKey);
+  useEffect(() => {
+    if (zoomKeyRef.current !== zoomKey) { zoomKeyRef.current = zoomKey; setZoom(readZoom(zoomKey)); return; }
+    try { localStorage.setItem(zoomKey, String(zoom)); } catch { /* storage may be unavailable */ }
+  }, [zoomKey, zoom]);
   const [pendingScrollLeft, setPendingScrollLeft] = useState<number | null>(null);
   const [trimHint, setTrimHint] = useState<string | null>(null);
   const [selectedShotIds, setSelectedShotIds] = useState<Set<string>>(() => new Set());
@@ -253,12 +262,14 @@ export function EditorTimeline(props: {
     setZoom(Number(Math.max(0.25, Math.min(3, idealZoom)).toFixed(2)));
   }
 
-  function handleClipClick(shotId: string, additive: boolean) {
-    onSelectClipShot?.(shotId);
+  function handleClipClick(shotId: string, additive: boolean, timeSec: number) {
     if (!additive) {
+      onSeekTime(timeSec, "instant");
+      onSelectClipShot?.(shotId);
       setSelectedShotIds((prev) => (prev.size > 0 ? new Set() : prev));
       return;
     }
+    onSelectClipShot?.(shotId);
     setSelectedShotIds((prev) => {
       const next = new Set(prev);
       if (next.has(shotId)) next.delete(shotId);
@@ -285,9 +296,17 @@ export function EditorTimeline(props: {
       {onResizeHeightDelta && (
         <div
           role="separator"
+          tabIndex={0}
+          aria-label="时间轴高度"
           aria-orientation="horizontal"
+          aria-valuemin={196} aria-valuemax={360} aria-valuenow={heightPx}
           data-testid="timeline-height-resizer"
           title="上下拖拽调节时间轴高度"
+          onKeyDown={(e) => {
+            const delta = e.key === "ArrowUp" ? 12 : e.key === "ArrowDown" ? -12 : e.key === "Home" ? 196 - heightPx : e.key === "End" ? 360 - heightPx : null;
+            if (delta !== null) { e.preventDefault(); e.stopPropagation(); onResizeHeightDelta(delta); }
+          }}
+          onDoubleClick={() => onResizeHeightDelta(236 - heightPx)}
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId);
             heightDragRef.current = e.clientY;

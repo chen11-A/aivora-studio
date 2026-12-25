@@ -14,6 +14,7 @@ import { useStudioStore } from "../../store/useStudioStore";
 import { ExportAdvancedOptions } from "./ExportAdvancedOptions";
 import { ExportContinuitySummaryRow, ExportQcContinuityCaveat } from "./ExportContinuityNotice";
 import { deriveExportModalStatus } from "./export-modal-status";
+import { useProjectExportOptions } from "./useProjectExportOptions";
 
 export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }) {
   const workspace = useStudioStore((s) => s.workspace);
@@ -38,6 +39,7 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
   const [encoderPreference, setEncoderPreference] = useState<HardwareEncoderPreference>("auto");
   const [signingOff, setSigningOff] = useState(false);
   const [signOffNote, setSignOffNote] = useState<string | null>(null);
+  const { optionsLoading, optionsError } = useProjectExportOptions(open, workspace?.project.id, setEncoderPreference);
 
   const episodeId = activeEpisodeId ?? workspace?.episodes[0]?.id ?? null;
 
@@ -473,6 +475,7 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
           </div>
 
           <div data-testid="export-modal-footer" className="px-5 py-3.5 border-t border-[var(--border-subtle)] flex justify-end gap-2 shrink-0 bg-[var(--bg-surface)]">
+            {optionsError && <span role="alert">输出方案读取失败：{optionsError}</span>}
             {exporting ? (
               <button type="button" disabled={canceling} data-testid="cancel-export-mp4" className="btn-secondary text-[var(--accent-danger-text)] border-[var(--accent-danger-border)]" onClick={() => void handleCancelExport()}>
                 <Square className="w-3 h-3 fill-current" />
@@ -482,7 +485,7 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
               <button type="button" className="btn-secondary" onClick={() => setOpen(false)}>关闭</button>
             )}
             <button
-              type="button" disabled={blocked || exporting || preflightLoading} data-testid="confirm-export-mp4"
+              type="button" disabled={blocked || exporting || preflightLoading || optionsLoading || Boolean(optionsError)} data-testid="confirm-export-mp4"
               onClick={() => void exportCurrentEpisode({ runQc: exportMode === "formal" ? true : runQc, exportMode, encoderPreference })}
               className="btn-primary"
             >

@@ -1,4 +1,5 @@
 import type { PreviewTimelineResult } from "./preview-timeline";
+import { WORKFLOW_CHANNELS } from "./types/workflow-channels";
 import type {
   Asset,
   AssetKind,
@@ -46,7 +47,6 @@ import type {
   ProviderConfigView,
   SaveProviderConfigInput,
 } from "./types/provider";
-
 import type {
   BudgetSummaryView,
   ProjectBudgetOverview,
@@ -64,17 +64,16 @@ import type {
   FetchModelsResult,
   FfmpegStatus,
 } from "./types/media-export";
-
 export type * from "./types/media-export";
 export type * from "./types/budget";
-
 import { SEAM_CONTINUATION_IPC_CHANNELS, type SeamContinuationDesktopApi } from "./types/seam-continuation-ipc";
 import { SPATIAL_STAGE_IPC_CHANNELS, type SpatialStageDesktopApi } from "./types/spatial-stage-ipc";
 import { V22_IPC_CHANNELS, type AivoraV22DesktopApi } from "./types/v22-workbench";
 import { V23_IPC_CHANNELS, type AivoraV23DesktopApi } from "./types/v23-features";
 import { V24_IPC_CHANNELS, type HardwareEncoderPreference, type V24DesktopApi } from "./types/v24-ipc";
-
-export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24DesktopApi & SeamContinuationDesktopApi & SpatialStageDesktopApi & V3DesktopApiMethods & {
+import type { ProjectWorkflowDesktopApi } from "./types/project-workflow-ipc";
+export type { AssetCleanupCandidate } from "./types/project-workflow-ipc";
+export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24DesktopApi & SeamContinuationDesktopApi & SpatialStageDesktopApi & V3DesktopApiMethods & ProjectWorkflowDesktopApi & {
   // Projects & workspace
   listProjects: () => Promise<ProjectSummary[]>;
   createProject: (input: CreateProjectInput) => Promise<ProjectWorkspace>;
@@ -82,7 +81,6 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
   openProject: (projectId: string) => Promise<ProjectWorkspace>;
   deleteProject: (projectId: string) => Promise<{ ok: boolean }>;
   updateProjectSettings: (input: UpdateProjectSettingsInput) => Promise<ProjectWorkspace>;
-
   // Episodes, assets, shots, takes
   createEpisode: (projectId: string, title?: string) => Promise<Episode>;
   updateEpisode: (input: UpdateEpisodeInput) => Promise<Episode>;
@@ -106,7 +104,6 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     assetId: string;
     mediaPath: string;
   }) => Promise<Asset>;
-
   createShot: (input: {
     projectId: string;
     episodeId: string;
@@ -120,12 +117,15 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
   }) => Promise<ProjectWorkspace>;
   deleteShot: (input: { projectId: string; shotId: string }) => Promise<ProjectWorkspace>;
   updateShot: (input: UpdateShotInput) => Promise<Shot>;
+  approveMotionReview: (input: { projectId: string; shotId: string; expectedBasis: string; sourceMotion: "unknown" | "still" | "moving"; primary: "source" | "post"; overlayApproved: true }) => Promise<ProjectWorkspace>;
   selectTake: (input: {
     projectId: string;
     shotId: string;
     takeId: string;
     kind: TakeKind;
     keepOriginalAudio?: boolean;
+    candidateTiming?: import("./candidate-video-timing").CandidateVideoTiming;
+    selectionRestore?: { expected: import("./take-selection-history").TakeSelectionSnapshot; target: import("./take-selection-history").TakeSelectionSnapshot };
   }) => Promise<ProjectWorkspace>;
   addSyntheticTake: (input: {
     projectId: string;
@@ -138,6 +138,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     shotId: string;
     kind: TakeKind;
     sourceFilePath?: string;
+    adoptImmediately?: boolean;
   }) => Promise<{ ok: boolean; workspace?: ProjectWorkspace; message: string }>;
   extractPrevShotTailFrame: (input: {
     projectId: string;
@@ -158,7 +159,6 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     episodeId: string;
     shotId: string;
   }) => Promise<{ ok: boolean; mediaPath?: string; reviewDigest?: string; durationSec?: number; message: string }>;
-
   // External web workflow pack export & drop-folder batch import
   exportExternalShotPack: (input: {
     projectId: string;
@@ -179,7 +179,6 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     projectId?: string;
   }) => Promise<DownloadWatchState>;
   onExternalDownloadDetected: (listener: (event: ExternalDownloadEvent) => void) => () => void;
-
   // Project BGM & real FFmpeg export
   importProjectBgm: (
     projectId: string,
@@ -208,7 +207,10 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
   }>;
   generateProjectBgm: (input: {
     projectId: string;
+    providerId: string;
+    modelId: string;
     prompt: string;
+    approvalId: string;
   }) => Promise<{
     ok: boolean;
     projectId: string;
@@ -245,7 +247,6 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
   onExportProgress: (listener: (event: ExportProgressEvent) => void) => () => void;
   revealPathInFolder: (filePath: string) => Promise<{ ok: boolean }>;
   openExternalUrl: (url: string) => Promise<{ ok: boolean; message?: string }>;
-
   // Archive, backup & maintenance
   exportProjectArchive: (projectId: string) => Promise<ArchiveResult>;
   importProjectArchive: () => Promise<{
@@ -254,31 +255,25 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     project?: ProjectWorkspace;
     message: string;
   }>;
-  cleanUnreferencedAssets: (projectId: string) => Promise<{
-    ok: boolean;
-    removedFiles: number;
-    freedBytes: number;
-    message: string;
-  }>;
-
   // Model center & OAuth (global.db)
   getModelCenter: () => Promise<ModelCenterSnapshot>;
   saveProviderConfig: (input: SaveProviderConfigInput) => Promise<ProviderConfigView>;
   deleteProviderConfig: (providerId: string) => Promise<{ ok: boolean }>;
   updateModelRouting: (routing: ModelRouting) => Promise<ModelRouting>;
-  testProviderConnection: (providerId: string) => Promise<ProviderTestResult>;
+  testProviderConnection: (providerId: string, localGoogleLabel?: string) => Promise<ProviderTestResult>;
   fetchProviderModels: (providerId: string) => Promise<FetchModelsResult>;
+  refreshChatGptModels: () => Promise<FetchModelsResult>;
   updateOAuthModels: (input: {
     providerId: OAuthProviderId;
     models: string[];
   }) => Promise<ModelCenterSnapshot>;
   oauthStartLogin: (providerId: OAuthProviderId) => Promise<OAuthLoginResult>;
   oauthDisconnect: (providerId: OAuthProviderId) => Promise<{ ok: boolean; message: string }>;
-
   // 3-Step Story Pipeline: Screenwriter Outline -> Director Split -> Script Review (+ on-demand Action Polish)
   proposeScreenplayDraft: (input: import("./screenplay-writing").ScreenplayDraftInput) => Promise<{ ok: boolean; scriptText?: string; message: string }>;
   proposeScreenwriterOutline: (input: {
     projectId: string;
+    episodeId?: string;
     rawText: string;
     defaultTitle?: string;
   }) => Promise<{
@@ -305,6 +300,9 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     episodeId: string;
     proposal: DirectorProposal;
     allowIncompleteEnding?: boolean;
+    allowDialogueAdaptation?: boolean;
+    allowNormalizations?: boolean;
+    shotFieldChoices?: Record<string, "keep" | "proposal">;
   }) => Promise<{ ok: boolean; workspace?: ProjectWorkspace; undoToken?: string; message: string }>;
   undoDirectorApply: (input: {
     projectId: string;
@@ -326,9 +324,12 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
   proposeActionPolish: (input: {
     projectId: string;
     shotId: string;
+    feedbackRequest?: { feedback: string; feedbackId?: string | null; parentId?: string | null; approvedHistory?: string; approvedContext: string; approvedConnection: string; approvedRoute: import("./types/provider").RouteBinding };
   }) => Promise<{
     ok: boolean;
     proposal?: import("./types/story-pipeline").ActionPolishProposal;
+    answer?: string;
+    turnId?: string;
     message: string;
   }>;
   proposePerformanceSheet: (input: {
@@ -340,7 +341,6 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     sheet?: import("./types/performance-sheet").ShotPerformanceSheet;
     message: string;
   }>;
-
   // Anti-duplicate-charge Job Queue & Incremental Batch Scheduler
   prepareGenerationPlan: (input: {
     projectId: string;
@@ -363,11 +363,12 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     mode: BatchGenerationMode;
     qualityTier?: "draft" | "final";
     onlyUpgradeDrafts?: boolean;
+    shotIds?: string[];
+    forceCandidates?: boolean;
   }) => Promise<BatchGenerationPlan>;
   startBatchRun: (plan: BatchGenerationPlan) => Promise<BatchProgressSnapshot>;
   pauseBatchRun: (projectId: string) => Promise<{ ok: boolean; message: string }>;
   getBatchProgress: (projectId: string) => Promise<BatchProgressSnapshot | null>;
-
   // App lifecycle, drag-and-drop & diagnostics
   onFlushBeforeClose: (listener: () => void) => () => void;
   notifyFlushComplete: (ok: boolean) => void;
@@ -406,6 +407,7 @@ export const IPC_CHANNELS = {
   MOVE_SHOT: "aivora:shots:move",
   DELETE_SHOT: "aivora:shots:delete",
   UPDATE_SHOT: "aivora:shots:update",
+  APPROVE_MOTION_REVIEW: "aivora:shots:approve-motion-review",
   SELECT_TAKE: "aivora:takes:select",
   ADD_SYNTHETIC_TAKE: "aivora:takes:add-synthetic",
   IMPORT_SHOT_TAKE: "aivora:takes:import-file",
@@ -446,6 +448,14 @@ export const IPC_CHANNELS = {
   EXPORT_ARCHIVE: "aivora:archive:export",
   IMPORT_ARCHIVE: "aivora:archive:import",
   CLEAN_UNREFERENCED_ASSETS: "aivora:maintenance:clean-assets",
+  PREVIEW_ASSET_CLEANUP: "aivora:maintenance:preview-assets",
+  LIST_QUARANTINED_ASSETS: "aivora:maintenance:list-quarantined-assets",
+  RESTORE_QUARANTINED_ASSETS: "aivora:maintenance:restore-quarantined-assets",
+  LIST_VISUAL_SPEC_VERSIONS: "aivora:visual-spec:list",
+  ...WORKFLOW_CHANNELS,
+  SAVE_VISUAL_SPEC_VERSION: "aivora:visual-spec:save",
+  READ_PROJECT_EXPORT_OPTIONS: "aivora:export-options:read",
+  SAVE_PROJECT_EXPORT_OPTIONS: "aivora:export-options:save",
   GET_MODEL_CENTER: "aivora:models:get",
   SAVE_PROVIDER_CONFIG: "aivora:models:save-provider",
   DELETE_PROVIDER_CONFIG: "aivora:models:delete-provider",
@@ -453,6 +463,7 @@ export const IPC_CHANNELS = {
   TEST_PROVIDER: "aivora:models:test-provider",
   FETCH_PROVIDER_MODELS: "aivora:models:fetch-models",
   UPDATE_OAUTH_MODELS: "aivora:oauth:update-models",
+  REFRESH_CHATGPT_MODELS: "aivora:oauth:refresh-chatgpt-models",
   OAUTH_START_LOGIN: "aivora:oauth:start",
   OAUTH_DISCONNECT: "aivora:oauth:disconnect",
   SCREENWRITER_PROPOSE_DRAFT: "aivora:screenwriter:propose-draft",

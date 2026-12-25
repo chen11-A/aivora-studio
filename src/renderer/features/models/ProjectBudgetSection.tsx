@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
-import { Check, ShieldAlert, Wallet } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, ChevronDown, ShieldAlert, Wallet } from "lucide-react";
 import type { BudgetSummaryView } from "@shared/types/budget";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
+import { UnknownTextLedgerReviewPanel } from "./UnknownTextLedgerReviewPanel";
 
 function formatUsd(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
@@ -12,12 +13,18 @@ export function ProjectBudgetSection() {
   const workspace = useStudioStore((s) => s.workspace);
   const showToast = useStudioStore((s) => s.showToast);
   const projectId = workspace?.project.id ?? "";
+  const currentProjectId = useRef(projectId); currentProjectId.current = projectId;
 
   const [summary, setSummary] = useState<BudgetSummaryView | null>(null);
   const [capUsdDraft, setCapUsdDraft] = useState("");
   const [saving, setSaving] = useState(false);
+  const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
+    setSummary(null);
+    setCapUsdDraft("");
+    setExpanded(false);
+    setSaving(false);
     if (!projectId) {
       setSummary(null);
       return;
@@ -52,6 +59,7 @@ export function ProjectBudgetSection() {
         projectId,
         maxBudgetCents: quotedCents,
       });
+      if (currentProjectId.current !== projectId) return;
       setSummary(next);
       setCapUsdDraft(next.maxBudgetCents > 0 ? (next.maxBudgetCents / 100).toFixed(2) : "");
       showToast(
@@ -60,7 +68,7 @@ export function ProjectBudgetSection() {
           : "已取消当前作品预算上限。",
       );
     } finally {
-      setSaving(false);
+      if (currentProjectId.current === projectId) setSaving(false);
     }
   }
 
@@ -69,20 +77,23 @@ export function ProjectBudgetSection() {
       data-testid="project-budget-policy-section"
       className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-3.5 flex flex-col gap-2.5"
     >
-      <div className="flex items-center justify-between gap-2">
+      <button type="button" data-testid="model-budget-toggle" aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+        className="flex items-center justify-between gap-2 cursor-pointer flex-wrap">
         <div className="flex items-center gap-1.5">
           <Wallet className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
-          <h3 className="text-[12px] font-semibold text-[var(--text-primary)]">
-            当前作品预算上限与账本（发包前统一拦截）
-          </h3>
+          <span className="text-[12px] font-semibold text-[var(--text-primary)]">作品预算与账本</span>
         </div>
-        <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+        <span className="text-xs text-[var(--text-secondary)] tabular-nums ml-auto">
           {summary.maxBudgetCents > 0
             ? `上限 ${formatUsd(summary.maxBudgetCents)} · 剩余 ${formatUsd(summary.remainingCents ?? 0)}`
             : "当前未设上限"}
         </span>
-      </div>
+        <ChevronDown className={"w-4 h-4 text-[var(--text-muted)] " + (expanded ? "rotate-180" : "")} />
+      </button>
 
+      {expanded && <>
+      <p className="text-xs text-[var(--text-secondary)]">上限仅按本地估算拦截请求。留空或填 0 会取消上限，仍可能计费。</p>
       <div className="grid grid-cols-3 gap-2 text-[11px]">
         <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2.5 py-1.5">
           <div className="text-[var(--text-muted)]">已实付确认</div>
@@ -132,10 +143,12 @@ export function ProjectBudgetSection() {
         </button>
       </div>
 
+      <UnknownTextLedgerReviewPanel key={projectId} projectId={projectId} onReviewed={() => { void getDesktopClient().getBudgetOverview(projectId).then((res) => { if (currentProjectId.current === projectId) setSummary(res.summary); }).catch((error) => { if (currentProjectId.current === projectId) showToast(`账本已核对，但刷新预算失败：${error instanceof Error ? error.message : String(error)}`); }); }} />
+      </>}
       {summary.unknownHoldCount > 0 && (
         <div className="flex items-start gap-1.5 text-[11px] text-[var(--accent-amber-text)]">
           <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-          <span>存在未决暂挂任务，为防重复扣费已占用预算额度，请前往「任务队列」先查单核对。</span>
+          <span>存在 {summary.unknownHoldCount} 笔待核账记录（包括金额未知或预留为零），已阻止重复扣费。<button type="button" onClick={() => setExpanded(true)}>查看待核记录</button></span>
         </div>
       )}
     </section>

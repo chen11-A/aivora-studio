@@ -27,7 +27,6 @@ export function DeliveryStage() {
   const workspace = useStudioStore((s) => s.workspace);
   const selectEpisode = useStudioStore((s) => s.selectEpisode);
   const jumpToShot = useStudioStore((s) => s.jumpToShot);
-  const setStage = useStudioStore((s) => s.setStage);
   const showToast = useStudioStore((s) => s.showToast);
   const syncEpisodes = useDeliveryStore((s) => s.syncEpisodes);
   const patchSession = useDeliveryStore((s) => s.patchSession);
@@ -165,8 +164,7 @@ export function DeliveryStage() {
   );
 
   async function handleJumpToIssue(issue: DeliveryIssueRow) {
-    await selectEpisode(issue.episodeId);
-    if (issue.shotId === "__script_stale__") { void setStage("script"); return; }
+    if (!(await selectEpisode(issue.episodeId))) return;
     await jumpToShot(issue.shotId);
   }
 
@@ -450,6 +448,7 @@ export function DeliveryStage() {
 
         {(session.issuesDrawerOpen || session.settingsDrawerOpen) && (
           <DeliveryDrawer
+            projectId={projectId}
             settingsOpen={session.settingsDrawerOpen}
             mergeAll={session.mergeAll}
             allIssues={allIssues}

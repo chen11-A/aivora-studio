@@ -124,6 +124,7 @@ export function computeEpisodeExportSnapshotDigest(
         selectedImageTakeId: shot.selectedImageTakeId,
         selectedVideoTakeId: shot.selectedVideoTakeId,
         selectedSpeechTakeId: shot.selectedSpeechTakeId,
+        audioMode: shot.audioMode ?? "auto",
         nativeAudioEnabled: shot.nativeAudioEnabled ?? true,
         preservedNativeAudio: shot.preservedNativeAudio ?? null,
         ...(unresolvedSeamIssue ? { unresolvedSeamIssue: true } : {}),

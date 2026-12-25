@@ -188,8 +188,8 @@ describe("GPT login credential storage failure & zero silent offline fallback", 
     const oauth = new OAuthManager(env.globalConfig, async () => undefined);
     const director = new DirectorService(env.projects, env.globalConfig, oauth, (async () =>
       new Response(
-        JSON.stringify({
-          output_text: JSON.stringify({
+        "data: " + JSON.stringify({
+          type: "response.output_text.delta", delta: JSON.stringify({
             scenes: [
               {
                 title: "第一场 · 露天码头",
@@ -223,8 +223,8 @@ describe("GPT login credential storage failure & zero silent offline fallback", 
               },
             ],
           }),
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
+        }) + '\n\ndata: {"type":"response.completed"}\n\n',
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
       )) as typeof fetch);
 
     const proposed = await director.proposeSplit({

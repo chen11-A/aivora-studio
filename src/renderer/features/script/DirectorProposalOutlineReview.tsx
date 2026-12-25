@@ -10,6 +10,7 @@ export function TraceBanner({ trace }: { trace: SkillStepTrace }) {
           {trace.skillName} v{trace.skillVersion}
         </span>
         <span className="truncate">{trace.inputRangeLabel}</span>
+        {trace.activeTemplate && <span title={trace.activeTemplate.sha256}>模板：{trace.activeTemplate.name} v{trace.activeTemplate.version} · {trace.activeTemplate.sha256.slice(0, 12)}</span>}
       </div>
       <span className="text-[var(--text-primary)] font-medium tabular-nums shrink-0">
         {trace.outputSummary}

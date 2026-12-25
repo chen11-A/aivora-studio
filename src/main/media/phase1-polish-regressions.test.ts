@@ -109,8 +109,9 @@ describe("Phase 1 Principal Engineering Regressions & Speedups", () => {
     await runMediaBinary(ff.ffmpegPath, ["-y", "-f", "lavfi", "-i", "color=c=navy:s=320x180:d=0.1", "-frames:v", "1", imgFile]);
     await runMediaBinary(ff.ffmpegPath, ["-y", "-f", "lavfi", "-i", "color=c=teal:s=320x180:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", vidFile]);
 
+    store.updateShot({ projectId: ws.project.id, shotId, durationSec: 1, trimInSec: 0, trimOutSec: 1 });
     store.importShotTakeFromPath({ projectId: ws.project.id, shotId, kind: "image", sourceFilePath: imgFile });
-    const afterBoth = store.importShotTakeFromPath({ projectId: ws.project.id, shotId, kind: "video", sourceFilePath: vidFile });
+    const afterBoth = store.importShotTakeFromPath({ projectId: ws.project.id, shotId, kind: "video", sourceFilePath: vidFile, durationSec: 1 });
     const shotWithVid = afterBoth.shots.find((s) => s.id === shotId)!;
     const vidTakeId = shotWithVid.selectedVideoTakeId!;
 

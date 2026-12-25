@@ -52,6 +52,7 @@ export function SkillTemplateModal(props: {
     skills.find((s) => s.id === selectedId) ?? skills[0] ?? null;
 
   async function handleActivate(doc: SafeSkillDocumentView) {
+    if (doc.stage !== "screenplay" && doc.stage !== "storyboard") return;
     const patch =
       doc.stage === "screenplay"
         ? { projectId, screenplaySkillId: doc.id }
@@ -85,7 +86,8 @@ export function SkillTemplateModal(props: {
   const isSelectedActive = Boolean(
     selected &&
       active &&
-      (selected.id === active.storyboardSkillId || selected.id === active.screenplaySkillId),
+      ((selected.stage === "storyboard" && selected.id === active.storyboardSkillId) ||
+       (selected.stage === "screenplay" && selected.id === active.screenplaySkillId)),
   );
 
   return (
@@ -225,7 +227,7 @@ export function SkillTemplateModal(props: {
                   <button
                     type="button"
                     data-testid="btn-activate-skill-template"
-                    disabled={isSelectedActive}
+                    disabled={isSelectedActive || (selected.stage !== "screenplay" && selected.stage !== "storyboard")}
                     onClick={() => void handleActivate(selected)}
                     className={`h-7 px-3 rounded-md text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0 ${
                       isSelectedActive
@@ -234,7 +236,7 @@ export function SkillTemplateModal(props: {
                     }`}
                   >
                     <Check className="w-3 h-3" />
-                    <span>{isSelectedActive ? "当前正在使用" : "设为本作品默认"}</span>
+                    <span>{isSelectedActive ? "当前正在使用" : selected.stage !== "screenplay" && selected.stage !== "storyboard" ? "此阶段尚不可激活" : "设为本作品默认"}</span>
                   </button>
                 </div>
                 <pre className="flex-1 rounded-lg p-3 bg-[var(--bg-inset)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed font-sans">

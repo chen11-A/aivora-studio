@@ -4,6 +4,7 @@ import type { Asset } from "@shared/types/domain";
 import type { AssetVariant, AssetVoiceProfile } from "@shared/types/v3-production";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
+import { VariantImpactPanel } from "./VariantImpactPanel";
 
 export function CastV3ProfilePanel({
   asset,
@@ -14,6 +15,7 @@ export function CastV3ProfilePanel({
 }) {
   const applyIncomingWorkspace = useStudioStore((s) => s.applyIncomingWorkspace);
   const showToast = useStudioStore((s) => s.showToast);
+  const workspace = useStudioStore((s) => s.workspace);
   const [newVariantLabel, setNewVariantLabel] = useState("");
   const [newVariantDesc, setNewVariantDesc] = useState("");
   const [importingId, setImportingId] = useState<string | null>(null);
@@ -51,6 +53,12 @@ export function CastV3ProfilePanel({
   }
 
   async function handleImportVariantImg(variantId: string) {
+    const old = variants.find((item) => item.id === variantId);
+    if (old?.mediaPath) {
+      onSave({ variants: [...variants, { ...old, id: `var_${crypto.randomUUID()}`, label: `${old.label.slice(0, 54)}（新版本）`, mediaPath: null, mediaSha256: null, locked: false }] });
+      showToast("已保留旧造型并新增空白版本，请为新版本导入图片");
+      return;
+    }
     setImportingId(variantId);
     try {
       const res = await api.importAssetVariantImage({
@@ -77,6 +85,12 @@ export function CastV3ProfilePanel({
   }
 
   function handlePickCandidateForVariant(variantId: string, mediaPath: string) {
+    const old = variants.find((item) => item.id === variantId);
+    if (old?.mediaPath && old.mediaPath !== mediaPath) {
+      onSave({ variants: [...variants, { ...old, id: `var_${crypto.randomUUID()}`, label: `${old.label.slice(0, 54)}（新版本）`, mediaPath: mediaPath || null, mediaSha256: null, locked: Boolean(mediaPath) }] });
+      showToast("已保留旧造型并新增版本；请在目标镜头中明确选择");
+      return;
+    }
     onSave({
       variants: variants.map((v) =>
         v.id === variantId
@@ -172,7 +186,10 @@ export function CastV3ProfilePanel({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onSave({ variants: variants.filter((x) => x.id !== v.id) })}
+                      onClick={() => {
+                        if (workspace?.shots.some((shot) => shot.assetVariantMap?.[asset.id] === v.id)) { showToast("此造型仍被镜头引用，请先解除引用"); return; }
+                        onSave({ variants: variants.filter((x) => x.id !== v.id) });
+                      }}
                       className="p-1 text-[var(--text-muted)] hover:text-red-400 cursor-pointer"
                       title="移除变体"
                     >
@@ -180,6 +197,7 @@ export function CastV3ProfilePanel({
                     </button>
                   </div>
                 </div>
+                {workspace && workspace.project.id === asset.projectId && <VariantImpactPanel workspace={workspace} asset={asset} variantId={v.id} />}
                 {rasterCandidates.length > 0 && (
                   <select
                     value={v.mediaPath ?? ""}

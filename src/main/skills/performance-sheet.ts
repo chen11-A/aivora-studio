@@ -1,4 +1,7 @@
+import { compileSpatialBlockingPromptLine, describeCameraTrajectoryPrompt } from "../../shared/spatial-camera-axis";
 import { isSvgPlaceholderPath, resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
+import { performanceContractConflict } from "../../shared/performance-contract";
+import { hasNoVisiblePeople, resolveVisualFocus } from "../../shared/shot-focus";
 import {
   computePerformanceSheetDependencyDigest,
   extractAlignedShotScriptText,
@@ -36,10 +39,12 @@ export function buildPerformanceSheetUserPrompt(
   const lightingNotes = resolveSceneLightingNotes(workspace, shot);
   const visibleChars = shot.characterAssetIds
     .map((id) => workspace.assets.find((a) => a.id === id))
-    .filter((a): a is NonNullable<typeof a> => Boolean(a));
+    .filter((a): a is NonNullable<typeof a> => Boolean(a && a.kind === "character"));
   const alignedScript = extractAlignedShotScriptText(workspace, shot);
   const firstFrame = resolveConfirmedFirstFrameTake(shot, workspace.takes);
   const hasRealFirstFrame = Boolean(firstFrame && !isSvgPlaceholderPath(firstFrame.mediaPath));
+  const spatialPreview = Boolean(firstFrame && (firstFrame.providerInfo.includes("[3D预演垫图]") || firstFrame.mediaPath === shot.spatialBlocking?.bakedFirstFramePath));
+  const spatialPlan = shot.spatialBlocking ? `${describeCameraTrajectoryPrompt(shot.spatialBlocking)}；${compileSpatialBlockingPromptLine(shot.spatialBlocking)}` : "";
 
   const epShots = workspace.shots
     .filter((s) => s.episodeId === shot.episodeId)
@@ -62,8 +67,9 @@ export function buildPerformanceSheetUserPrompt(
     `画幅与画风：${workspace.project.aspectRatio}${workspace.project.stylePreset ? ` · ${workspace.project.stylePreset}` : ""}`,
     `当前镜头：${shot.title}`,
     `景别 / 运镜 / 时长：${shot.scale} · ${shot.cameraMove} · ${shot.durationSec} 秒`,
+    spatialPlan ? `空间预演方案（尚非实拍事实；如与镜头运镜冲突须请作者确认）：${spatialPlan}` : "",
     buildProfileDirective(profile, shot),
-    `首帧状态：${hasRealFirstFrame ? "已有真实首帧图（外观、服装与场景基调以首帧为准）" : "暂无首帧图"}`,
+    `首帧状态：${spatialPreview ? "已选 3D 预演垫图，仅供构图参考，不是真实拍摄或最终画面" : hasRealFirstFrame ? "已有首帧素材（来源及实际内容需核对）" : "暂无首帧图"}`,
     scene
       ? `所属场次与场景：${scene.title}${locAsset ? `（已确认场景：${locAsset.name}${locAsset.description ? ` - ${locAsset.description}` : ""}）` : ""}`
       : "",
@@ -75,7 +81,7 @@ export function buildPerformanceSheetUserPrompt(
     `本镜画面描述：${shot.visualPrompt.trim() || shot.title}`,
     shot.dialogue.trim()
       ? `本镜台词（不得改动）：${shot.speaker ? `${shot.speaker}${offscreenVoice ? "（画外音，不入画）" : ""}：` : ""}${shot.dialogue.trim()}`
-      : "本镜台词：无（人物不说话）",
+      : "本镜台词：无（不得添加对白）",
     prevShot
       ? `同场上一镜参考：${prevShot.visualPrompt.trim() || prevShot.title}${prevShot.performanceSheet?.endingState ? `｜上一镜计划收镜（仅供参考，非已生成视频实拍事实）：${prevShot.performanceSheet.endingState}` : ""}`
       : "",
@@ -110,6 +116,20 @@ export function buildOfflinePerformanceSheet(
   const alignedScript = extractAlignedShotScriptText(workspace, shot);
   const combined = `${alignedScript} ${shot.visualPrompt}`.trim() || shot.title;
   const dur = Math.max(1, Number(shot.durationSec || 4));
+  if (resolveVisualFocus(shot.visualPrompt) === "hand" || resolveVisualFocus(shot.visualPrompt) === "object" || hasNoVisiblePeople(shot.visualPrompt)) {
+    const text = shot.visualPrompt.trim();
+    if (text.length > 2400) throw new Error("手部动作描述过长，请先分镜，避免遗漏原文。");
+    const chunks = text.match(/[\s\S]{1,600}/g) ?? [shot.title];
+    return ShotPerformanceSheetSchema.parse({
+      profile, amplitude: "restrained", intent: "按画面描述核对手与道具的接触、遮挡及切点；未描述的表演由作者决定。",
+      openingState: "以画面描述和参考图中的可见状态为准，接触关系待作者核对。",
+      beats: chunks.map((action, i) => ({ order: i + 1, timeRange: `${fmtSec(i * dur / chunks.length)}-${fmtSec((i + 1) * dur / chunks.length)}s`, action })),
+      keepConstraints: ["保持画面描述中的接触、遮挡与空间关系，不补写不可见人物表演。"],
+      endingState: "按画面描述确认手和道具的收镜状态，再核对接缝。",
+      sourceMode: "offline_draft", providerSummary: "本地手部动作草稿（按原描述整理，需作者确认）",
+      dependencyDigest: computePerformanceSheetDependencyDigest(workspace, shot), updatedAt: new Date().toISOString(),
+    });
+  }
   const locAsset = resolveShotSceneAsset(workspace, shot);
   const visibleNames = shot.characterAssetIds
     .map((id) => workspace.assets.find((a) => a.id === id)?.name)
@@ -381,15 +401,12 @@ export async function runPerformanceSheetProposal(opts: {
         message: `${aiRes.message}，已切换本地表演单草稿`,
       };
     }
+    const sheet = parsePerformanceSheetJson(aiRes.rawText, opts.workspace, shot, aiRes.providerSummary, resolvedProfile);
+    const conflict = performanceContractConflict(shot.visualPrompt, sheet, shot.negativePrompt);
+    if (conflict) return { ok: false, message: `AI 表演单与镜头约束冲突：${conflict}` };
     return {
       ok: true,
-      sheet: parsePerformanceSheetJson(
-        aiRes.rawText,
-        opts.workspace,
-        shot,
-        aiRes.providerSummary,
-        resolvedProfile,
-      ),
+      sheet,
       message: `已生成 AI 单镜表演单（${profileLabel} · 可编辑并采纳）`,
     };
   } catch {

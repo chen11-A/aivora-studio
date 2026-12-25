@@ -23,6 +23,10 @@ import { AmbiguousRemoteError } from "../providers/video-task-runtime";
 import { saveContentAddressedBytes } from "../storage/cas-file";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
+import type { SpatialWorldApproval } from "./spatial-world-approval";
+import { trackPaidGeneration } from "../jobs/in-flight-generation";
+import { defaultProviderRateLimiter, resolveProviderGlobalConcurrencyLimit } from "../jobs/provider-rate-limiter";
+import { resolveConfinedMediaPath } from "./media-protocol";
 
 /** 每个场景资产同一时间只允许一个云端 3D 任务，防止双击重复计费。 */
 const inFlight = new Set<string>();
@@ -64,6 +68,7 @@ export function resolveSpatialWorldRoute(
   if (!isSpatial3dProtocol(protocol)) {
     return { ok: false, message: "「3D 空间」路由必须绑定 fal-3d / tripo-3d / hunyuan-3d 协议的供应商" };
   }
+  if (!creds.view.models.includes(binding.modelId)) return { ok: false, message: "所选模型已不在供应商目录中，请重新选择。" };
   let modelId = binding.modelId;
   if (mode === "depth") {
     if (protocol !== "fal-3d") {
@@ -100,6 +105,7 @@ export async function generateSceneSpatialWorld(deps: {
   input: GenerateSceneSpatialWorldInput;
   pollIntervalMs?: number;
   maxPollRounds?: number;
+  approval?: SpatialWorldApproval;
 }): Promise<GenerateSceneSpatialWorldResult> {
   const { input } = deps;
   const ws = deps.projects.openProject(input.projectId);
@@ -110,8 +116,8 @@ export async function generateSceneSpatialWorld(deps: {
   if (!asset.mediaPath) {
     return { ok: false, message: `场景「${asset.name}」还没有锁定的 2D 场景图，请先生成或导入场景图` };
   }
-  const absImage = path.resolve(ws.dirPath, asset.mediaPath);
-  if (!absImage.startsWith(path.resolve(ws.dirPath) + path.sep)) {
+  const absImage = resolveConfinedMediaPath(ws.dirPath, asset.mediaPath);
+  if (!absImage) {
     return { ok: false, message: "场景图路径不在项目目录内，已拒绝上传" };
   }
   const mime = MIME_BY_EXT[path.extname(absImage).toLowerCase()];
@@ -127,8 +133,13 @@ export async function generateSceneSpatialWorld(deps: {
   }
   inFlight.add(lockKey);
   let ledgerId: string | null = null;
+  let dispatched = false;
+  let finish: (() => void) | null = null;
+  let releaseSlot: (() => void) | null = null;
   try {
     const imageBytes = readFileSync(absImage);
+    const sourceSha256 = createHash("sha256").update(imageBytes).digest("hex");
+    if (deps.approval && (deps.approval.projectId !== input.projectId || deps.approval.assetId !== input.assetId || deps.approval.mode !== input.mode || deps.approval.sourcePath !== asset.mediaPath || deps.approval.sourceSha256 !== sourceSha256 || deps.approval.modelId !== route.modelId || deps.approval.quotedCents !== quotePaidAction({ kind: "spatial3d", modelId: route.modelId }).quotedCents)) return { ok: false, message: "源图、模型或报价已变化，请重新确认。" };
     const inputSha256 = createHash("sha256")
       .update(imageBytes)
       .update(`|${route.protocol}|${route.modelId}|${input.mode}`)
@@ -147,10 +158,18 @@ export async function generateSceneSpatialWorld(deps: {
         }),
       );
       ledgerId = entry.id;
+      finish = trackPaidGeneration(input.projectId, entry.id);
+      releaseSlot = await defaultProviderRateLimiter.acquire(`${route.protocol}:${route.providerId}`, 4, undefined, { capability: "spatial3d", globalLimit: resolveProviderGlobalConcurrencyLimit(route.protocol, route.baseUrl) });
+      const currentAsset = deps.projects.openProject(input.projectId).assets.find((item) => item.id === input.assetId);
+      const currentRoute = resolveSpatialWorldRoute(deps.globalConfig, input.mode);
+      const routeChanged = !currentRoute.ok || JSON.stringify(currentRoute.route) !== JSON.stringify(route);
+      if (routeChanged || currentAsset?.mediaPath !== asset.mediaPath || createHash("sha256").update(readFileSync(absImage)).digest("hex") !== sourceSha256 || (deps.approval && deps.approval.expiresAt <= Date.now())) throw new Error("源图、模型或授权已变化，请重新确认。");
       deps.projects.withProjectDb(input.projectId, (db) => {
         markBudgetEntryDispatched(db, entry.id);
       });
+      dispatched = true;
     } catch (budgetErr) {
+      if (ledgerId && !dispatched) deps.projects.withProjectDb(input.projectId, (db) => settleBudgetEntry(db, ledgerId!, "failed", { note: "请求未发送" }));
       return {
         ok: false,
         providerLabel: route.providerLabel,
@@ -175,18 +194,20 @@ export async function generateSceneSpatialWorld(deps: {
     const saved = saveContentAddressedBytes(ws.dirPath, result.bytes, result.ext, "spatialworld_");
     const backdropMode: SpatialBackdropMode =
       result.kind === "depth_image" ? "depth_mesh" : result.kind === "glb" ? "glb_model" : "gaussian_splat";
-    const prevWorld =
-      asset.spatialWorld ??
-      SceneSpatialWorldSchema.parse({ terrainPreset: inferTerrainPresetFromScene(null, asset) });
+    const currentWs = deps.projects.openProject(input.projectId);
+    const currentAsset = currentWs.assets.find((item) => item.id === input.assetId && item.kind === "scene");
+    if (!currentAsset) throw new Error("结果已生成但场景已删除，请从本地素材恢复");
+    let currentSourceSha: string | null = null;
+    try {
+      const currentPath = currentAsset.mediaPath ? resolveConfinedMediaPath(currentWs.dirPath, currentAsset.mediaPath) : null;
+      if (currentPath) currentSourceSha = createHash("sha256").update(readFileSync(currentPath)).digest("hex");
+    } catch { /* missing source is not a match */ }
+    const stale = currentAsset.mediaPath !== asset.mediaPath || currentSourceSha !== sourceSha256 || JSON.stringify(currentAsset.spatialWorld) !== JSON.stringify(asset.spatialWorld);
+    const prevWorld = currentAsset.spatialWorld ?? SceneSpatialWorldSchema.parse({ terrainPreset: inferTerrainPresetFromScene(null, currentAsset) });
     deps.projects.updateAsset({
       projectId: input.projectId,
       assetId: input.assetId,
-      spatialWorld: {
-        ...prevWorld,
-        backdropMode,
-        worldAssetPath: saved.mediaPath,
-        updatedAt: new Date().toISOString(),
-      },
+      spatialWorld: stale ? { ...prevWorld, candidates: [...(prevWorld.candidates ?? []), { mediaPath: saved.mediaPath, sourcePath: asset.mediaPath, sourceSha256, modelId: route.modelId, backdropMode, createdAt: new Date().toISOString() }] } : { ...prevWorld, backdropMode, worldAssetPath: saved.mediaPath, updatedAt: new Date().toISOString() },
     });
     if (ledgerId) {
       deps.projects.withProjectDb(input.projectId, (db) => {
@@ -201,17 +222,18 @@ export async function generateSceneSpatialWorld(deps: {
       ok: true,
       worldAssetPath: saved.mediaPath,
       backdropMode,
+      candidateOnly: stale,
       remoteTaskId: result.remoteTaskId,
       providerLabel: route.providerLabel,
       workspace: deps.projects.openProject(input.projectId),
-      message: `已通过 ${route.providerLabel}（${route.modelId}）为「${asset.name}」生成${kindLabel}，分镜 3D 沙盘将直接加载`,
+      message: stale ? `源图或空间设置已变化，${kindLabel}已保存为旧源图候选，未替换当前空间。` : `已通过 ${route.providerLabel}（${route.modelId}）为「${asset.name}」生成${kindLabel}，分镜 3D 沙盘将直接加载`,
     };
   } catch (err) {
-    if (err instanceof AmbiguousRemoteError) {
+    if (err instanceof AmbiguousRemoteError || dispatched) {
       if (ledgerId) {
         deps.projects.withProjectDb(input.projectId, (db) => {
           settleBudgetEntry(db, ledgerId!, "unknown", {
-            note: err.message.slice(0, 200),
+            note: (err instanceof Error ? err.message : String(err)).slice(0, 200),
           });
         });
       }
@@ -219,7 +241,7 @@ export async function generateSceneSpatialWorld(deps: {
         ok: false,
         ambiguous: true,
         providerLabel: route.providerLabel,
-        message: `${err.message}。为避免重复计费不会自动重试，请到供应商控制台核对任务状态后再决定是否重新生成。`,
+        message: `${err instanceof Error ? err.message : String(err)}。为避免重复计费不会自动重试，请到供应商控制台核对任务状态后再决定是否重新生成。`,
       };
     }
     if (ledgerId) {
@@ -235,6 +257,8 @@ export async function generateSceneSpatialWorld(deps: {
       message: `云端 3D 生成失败：${err instanceof Error ? err.message : String(err)}`,
     };
   } finally {
+    releaseSlot?.();
+    finish?.();
     inFlight.delete(lockKey);
   }
 }

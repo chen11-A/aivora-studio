@@ -124,6 +124,7 @@ export type SeamAnalysisResult = {
   apiModelId: string;
   compatibilityByTarget: Record<SeamHandoffTarget, SeamHandoffCompatibility>;
   candidates: SeamContinuationCandidate[];
+  framePreviews?: { first: { mediaPath: string; mediaSha256: string } | null; next: { mediaPath: string; mediaSha256: string } | null };
 };
 
 export type AnalyzeSeamContinuationInput = {
@@ -131,7 +132,10 @@ export type AnalyzeSeamContinuationInput = {
   episodeId: string;
   prevShotId: string;
   nextShotId: string;
+  previewFrames?: boolean;
 };
+
+export type SeamFrameReview = { firstSha256: string; targetSha256: string | null; targetChoice: string; prompt: string; strategy: SeamRepairStrategy; placement: SeamRepairPlacement };
 
 export type ExportSeamFlowPackInput = {
   projectId: string;
@@ -147,6 +151,7 @@ export type ExportSeamFlowPackInput = {
   targetDir?: string;
   flowUrl?: string;
   openFlowInBrowser?: boolean;
+  frameReview?: SeamFrameReview;
 };
 
 export type ExportSeamFlowPackResult = {
@@ -172,6 +177,7 @@ export type SubmitSeamApiInput = {
   actionBeat?: string;
   promptOverride?: string;
   allowContradictionOverride?: boolean;
+  frameReview?: SeamFrameReview;
 };
 
 export type SubmitSeamApiResult = {
@@ -206,6 +212,7 @@ export type ImportSeamCandidateResult = {
 
 export type PreviewSeamCandidateInput = {
   keepOriginalAudio?: boolean;
+  scope?: "seam" | "episode";
   projectId: string;
   episodeId: string;
   prevShotId: string;
@@ -220,6 +227,8 @@ export type PreviewSeamCandidateResult = {
   originalDurationSec?: number;
   candidateMediaPath?: string;
   candidateDurationSec?: number;
+  scope?: "seam" | "episode";
+  candidateSubtitleTrackPaused?: boolean;
 };
 
 export type AdoptSeamCandidateInput = {
@@ -248,6 +257,8 @@ export const SEAM_CONTINUATION_IPC_CHANNELS = {
   SEAM_IMPORT_CANDIDATE: "aivora:seam:import-candidate",
   SEAM_PREVIEW_CANDIDATE: "aivora:seam:preview-candidate",
   SEAM_ADOPT_CANDIDATE: "aivora:seam:adopt-candidate",
+  SEAM_REJECT_CANDIDATE: "aivora:seam:reject-candidate",
+  SEAM_UNDO_ADOPTION: "aivora:seam:undo-adoption",
 } as const;
 
 export interface SeamContinuationDesktopApi {
@@ -257,4 +268,6 @@ export interface SeamContinuationDesktopApi {
   importSeamCandidate(input: ImportSeamCandidateInput): Promise<ImportSeamCandidateResult>;
   previewSeamCandidate(input: PreviewSeamCandidateInput): Promise<PreviewSeamCandidateResult>;
   adoptSeamCandidate(input: AdoptSeamCandidateInput): Promise<AdoptSeamCandidateResult>;
+  rejectSeamCandidate(input: { projectId: string; episodeId: string; nextShotId: string; candidateId: string }): Promise<AdoptSeamCandidateResult>;
+  undoSeamAdoption(input: { projectId: string; episodeId: string; candidateId: string }): Promise<AdoptSeamCandidateResult>;
 }

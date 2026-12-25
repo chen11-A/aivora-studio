@@ -1,4 +1,5 @@
 import { resolveShotEffectiveZone } from "../../shared/continuity-validator";
+import { hasNoVisiblePeople } from "../../shared/shot-focus";
 import { resolveShotSceneAsset } from "../../shared/prompt-compiler";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import type { LockedReferenceMediaItem } from "../../shared/types/jobs";
@@ -144,9 +145,16 @@ export function runLiveVideoProviderPreflight(input: {
   hasLastFrame?: boolean;
   hasReferenceVideo?: boolean;
   subjectImageCount: number;
+  workerCapability?: { referenceImages: boolean; referenceVideo: boolean } | null;
 }): { ok: true; notice?: string } | { ok: false; reason: string } {
   const m = input.modelId.toLowerCase();
   const mode = input.videoGenMode ?? (input.hasLastFrame ? "first_last" : "first_frame");
+  if (input.protocol === "comfy-worker" && mode === "multimodal_ref") {
+    if (!input.workerCapability || (input.subjectImageCount > 0 && !input.workerCapability.referenceImages) || (input.hasReferenceVideo && !input.workerCapability.referenceVideo)) {
+      return { ok: false, reason: "当前 Worker 未声明支持所需多参考图或运镜参考视频。请先测试连接以读取能力，或在镜头设置中明确改选「首帧图生」并重新确认。" };
+    }
+    return { ok: true, notice: "Worker 已声明接受所选参考输入；实际画面遵循仍需人工复核。" };
+  }
   if (input.protocol === "seedance-video" || m.includes("seedance")) {
     const content: Parameters<typeof validateSeedanceContract>[0]["content"] = [
       { type: "text", text: "preflight" },
@@ -363,13 +371,13 @@ export function evaluateLivePreprodForShot(params: {
       cont.weatherState ? `天气:${cont.weatherState}` : "",
     ].filter(Boolean);
     if (envBits.length > 0) suffixParts.push(`场记环境（${envBits.join("，")}）`);
-    if (cont.screenLayout.length > 0) {
+    if (!hasNoVisiblePeople(shot.visualPrompt) && cont.screenLayout.length > 0) {
       const layoutStr = cont.screenLayout
         .map((l) => `${l.characterName}@${l.screenSide}(朝向:${l.facingDirection})`)
         .join("、");
       suffixParts.push(`站位布局（${layoutStr}）`);
     }
-    if (cont.bodyPositions.length > 0) {
+    if (!hasNoVisiblePeople(shot.visualPrompt) && cont.bodyPositions.length > 0) {
       const bodyStr = cont.bodyPositions
         .map((b) => `${b.characterName}:${b.anatomicalSide}/${b.action}`)
         .join("、");
@@ -388,7 +396,7 @@ export function evaluateLivePreprodForShot(params: {
           : curScene?.title
             ? `场次:${curScene.title}`
             : "",
-      visibleNames.length > 0 ? `在场人物:${visibleNames.join("、")}` : "",
+      visibleNames.length > 0 ? `${hasNoVisiblePeople(shot.visualPrompt) ? "场景角色（本镜不入画）" : "在场人物"}:${visibleNames.join("、")}` : "",
     ].filter(Boolean);
     if (liveBits.length > 0) suffixParts.push(`场记环境（${liveBits.join("，")}）`);
   }

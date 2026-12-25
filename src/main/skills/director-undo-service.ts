@@ -6,10 +6,21 @@ import {
 } from "../storage/project-maintenance";
 import type { SqliteDriver, SqlParam } from "../storage/sqlite-driver";
 import type { ProjectStore } from "../storage/project-store";
+import { directorUndoStateDigest, hasRemainingAssetReference } from "./director-undo-guard";
+import { decodeSqlSnapshotValue } from "../storage/sql-row-snapshot";
+import { restoreShotLinkedRows } from "../storage/shot-linked-snapshot";
 
 // Restore, don't replay an edit: updateShotInDb would retime audio/cues and
 // revalidate previously split clips against today's manual-edit limits.
 function restoreShot(db: SqliteDriver, sh: PersistedDirectorUndoSnapshot["shots"][number], now: string): void {
+  if (sh.rawShotRow) {
+    const columns = db.all<{ name: string }>("PRAGMA table_info(shots)")
+      .map((column) => column.name).filter((name) => Object.hasOwn(sh.rawShotRow!, name));
+    const quoted = columns.map((name) => `"${name.replaceAll('"', '""')}"`);
+    db.run(`INSERT INTO shots (${quoted.join(",")}) VALUES (${columns.map(() => "?").join(",")})`,
+      ...columns.map((name) => decodeSqlSnapshotValue(sh.rawShotRow![name]!)));
+    return;
+  }
   const json = (value: unknown) => value == null ? null : JSON.stringify(value);
   // Only these static program-defined columns may enter SQL. Snapshot values are always bound.
   const row = {
@@ -43,10 +54,23 @@ function restoreShot(db: SqliteDriver, sh: PersistedDirectorUndoSnapshot["shots"
     speech_trim_end_sec: sh.speechTrimEndSec ?? null,
     dialogue_cues_json: sh.dialogueCues?.length ? json(sh.dialogueCues) : null,
     subtitle_alignment_status: sh.subtitleAlignmentStatus ?? "aligned",
+    dialogue_turns_json: json(sh.dialogueTurns), asset_variant_map_json: json(sh.assetVariantMap),
+    model_override_json: json(sh.modelOverride), continuity_plan_json: json(sh.continuityPlan),
+    seam_state_json: json(sh.seamState), audio_mode: sh.audioMode ?? null,
     updated_at: now,
   } satisfies Record<string, SqlParam>;
   const columns = Object.keys(row);
   db.run(`INSERT INTO shots (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`, ...Object.values(row));
+}
+
+function restoreScene(db: SqliteDriver, scene: PersistedDirectorUndoSnapshot["scenes"][number]): void {
+  if (scene.rawSceneRow) {
+    const columns = db.all<{ name: string }>("PRAGMA table_info(scenes)").map(column => column.name).filter(name => Object.hasOwn(scene.rawSceneRow!, name));
+    db.run(`INSERT INTO scenes (${columns.map(name => `"${name.replaceAll('"', '""')}"`).join(",")}) VALUES (${columns.map(() => "?").join(",")})`, ...columns.map(name => decodeSqlSnapshotValue(scene.rawSceneRow![name]!)));
+    return;
+  }
+  db.run(`INSERT INTO scenes (id, episode_id, order_index, title, location_asset_id, summary, paragraph_start, paragraph_end, source_anchor, location_zone_id, location_zone_label, scene_ref_asset_ids_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, scene.id, scene.episodeId, scene.orderIndex, scene.title, scene.locationAssetId, scene.summary, scene.paragraphStart, scene.paragraphEnd, scene.sourceAnchor ?? null, scene.locationZoneId ?? null, scene.locationZoneLabel ?? null, JSON.stringify(scene.sceneReferenceAssetIds ?? []));
 }
 
 export function undoDirectorApplyInDb(
@@ -59,6 +83,8 @@ export function undoDirectorApplyInDb(
   if (!snap || snap.projectId !== input.projectId) {
     return { ok: false, message: "撤销快照已失效或不存在" };
   }
+  if (!snap.shotLinkedRows) return { ok: false, message: "旧撤销记录缺少镜头关联快照，无法安全还原；请保留当前作品并人工处理。" };
+  if (!snap.postApplyDigest) return { ok: false, message: "旧撤销记录缺少采纳后状态，无法安全核对后续编辑；请保留当前作品并人工处理。" };
 
   const postApplyTakes = projects.withProjectDb(input.projectId, (db) => {
     const snapTakeIds = new Set(snap.takes.map((t) => t.id));
@@ -81,8 +107,10 @@ export function undoDirectorApplyInDb(
   }
 
   const now = new Date().toISOString();
+  let blocked = false;
   projects.withProjectDb(input.projectId, (db) => {
     db.transaction(() => {
+      if (directorUndoStateDigest(db, snap.episodeId, snap.createdAssetIds) !== snap.postApplyDigest) { blocked = true; return; }
       const otherEpisodeShots = db.all<{ character_asset_ids_json: string | null }>(
         `SELECT character_asset_ids_json FROM shots WHERE episode_id != ?`,
         snap.episodeId,
@@ -100,41 +128,30 @@ export function undoDirectorApplyInDb(
           // ignore malformed JSON
         }
       }
-      for (const assetId of snap.createdAssetIds) {
-        if (referencedElsewhere.has(assetId)) continue;
-        const row = db.get<{ locked_ref: number; media_path: string | null }>(
-          `SELECT locked_ref, media_path FROM assets WHERE id = ?`,
-          assetId,
-        );
-        if (!row) continue;
-        const mediaPath = row.media_path ? String(row.media_path).toLowerCase() : "";
-        const hasCustomRaster = Boolean(mediaPath) && !mediaPath.endsWith(".svg");
-        if (Number(row.locked_ref) === 1 || hasCustomRaster) continue;
-        db.run(`DELETE FROM assets WHERE id = ?`, assetId);
-      }
-
       db.run(`DELETE FROM shots WHERE episode_id = ?`, snap.episodeId);
       db.run(`DELETE FROM scenes WHERE episode_id = ?`, snap.episodeId);
-      for (const sc of snap.scenes) {
-        db.run(
-          `INSERT INTO scenes (id, episode_id, order_index, title, location_asset_id, summary, paragraph_start, paragraph_end, source_anchor)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          sc.id,
-          sc.episodeId,
-          sc.orderIndex,
-          sc.title,
-          sc.locationAssetId,
-          sc.summary,
-          sc.paragraphStart,
-          sc.paragraphEnd,
-          sc.sourceAnchor ?? null,
-        );
-      }
+      for (const sc of snap.scenes) restoreScene(db, sc);
       for (const sh of snap.shots) restoreShot(db, sh, now);
+      restoreShotLinkedRows(db, snap.shotLinkedRows ?? []);
+      for (const assetId of snap.createdAssetIds) {
+        if (referencedElsewhere.has(assetId) || hasRemainingAssetReference(db, assetId)) continue;
+        const row = db.get<{ locked_ref: number; media_path: string | null }>("SELECT locked_ref, media_path FROM assets WHERE id = ?", assetId);
+        const mediaPath = row?.media_path?.toLowerCase() ?? "";
+        if (!row || Number(row.locked_ref) === 1 || (mediaPath && !mediaPath.endsWith(".svg"))) continue;
+        db.run("DELETE FROM assets WHERE id = ?", assetId);
+      }
+      for (const approval of snap.dialogueApprovals ?? []) db.run(
+        `INSERT INTO dialogue_adaptation_approvals (shot_id, proposal_id, input_digest, approved_at) VALUES (?, ?, ?, ?)`,
+        approval.shot_id, approval.proposal_id, approval.input_digest, approval.approved_at,
+      );
+      for (const review of snap.firstFrameReviews ?? []) db.run(
+        `INSERT INTO first_frame_critical_reviews (shot_id, input_digest, conditions_json, confirmed_at) VALUES (?, ?, ?, ?)`,
+        review.shot_id, review.input_digest, review.conditions_json, review.confirmed_at,
+      );
       for (const tk of snap.takes) {
         db.run(
-          `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at, visual_spec_snapshot_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           tk.id,
           tk.shotId,
           tk.kind,
@@ -146,6 +163,7 @@ export function undoDirectorApplyInDb(
           tk.isSelected ? 1 : 0,
           tk.durationSec,
           tk.createdAt,
+          tk.visualSpecSnapshot ? JSON.stringify(tk.visualSpecSnapshot) : null,
         );
       }
       const restoredTakeIds = snap.takes.map((t) => t.id);
@@ -157,11 +175,13 @@ export function undoDirectorApplyInDb(
         );
       }
       db.run(`DELETE FROM applied_director_proposals WHERE undo_token = ?`, input.undoToken);
-      db.run(`UPDATE episodes SET applied_script_digest = NULL WHERE id = ?`, snap.episodeId);
+      db.run(`UPDATE episodes SET applied_script_digest = ? WHERE id = ?`, snap.previousAppliedScriptDigest ?? null, snap.episodeId);
       deleteDirectorUndoSnapshot(db, input.undoToken);
       db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
     });
   });
+
+  if (blocked) return { ok: false, message: "拆镜后分集、镜头、场次、素材或关联记录已修改；为保护后续工作，已阻止整集撤销。" };
 
   return {
     ok: true,

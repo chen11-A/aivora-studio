@@ -221,7 +221,7 @@ describe("v2.3.0 C3 & C4 — Cross-Project Shared Asset Library & Controlled Loc
     const mutated: string[] = [];
     const server = new LocalMcpServer(store, (pid) => mutated.push(pid));
 
-    const st = await server.start(0);
+    const st = await server.start(0, demo.project.id);
     expect(st.running).toBe(true);
     expect(st.host).toBe("127.0.0.1");
     expect(st.endpointUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
@@ -256,7 +256,7 @@ describe("v2.3.0 C3 & C4 — Cross-Project Shared Asset Library & Controlled Loc
       expect(listResp.result.tools).toHaveLength(8);
       expect(listResp.result.tools.some((t) => t.name === "update_shot_edit")).toBe(true);
 
-      // 4. update_shot_edit mutates real SQLite & fires mutation hook
+      // 4. An external edit is only a preview until the desktop author approves it.
       const shot0 = demo.shots[0]!;
       const callResp = (await (
         await fetch(st.endpointUrl!, {
@@ -279,12 +279,17 @@ describe("v2.3.0 C3 & C4 — Cross-Project Shared Asset Library & Controlled Loc
         })
       ).json()) as { result?: { content: Array<{ text: string }> }; error?: unknown };
       expect(callResp.error).toBeUndefined();
+      expect(mutated).toEqual([]);
+      expect(store.openProject(demo.project.id).shots.find((s) => s.id === shot0.id)!.overlayCard).toEqual(shot0.overlayCard);
+      const proposal = JSON.parse(callResp.result!.content[0]!.text) as { id: string };
+      server.applyChange(demo.project.id, proposal.id);
       expect(mutated).toContain(demo.project.id);
-
       const reloaded = store.openProject(demo.project.id);
       const updatedShot = reloaded.shots.find((s) => s.id === shot0.id)!;
       expect(updatedShot.overlayCard?.title).toBe("MCP 协同注入测试");
       expect(updatedShot.actionSfxCues?.[0]?.kind).toBe("sword");
+      server.undoChange(demo.project.id, proposal.id);
+      expect(store.openProject(demo.project.id).shots.find((s) => s.id === shot0.id)!.overlayCard).toEqual(shot0.overlayCard);
 
       // 5. Audit log recorded auth denial + valid calls
       const postStatus = server.getStatus();

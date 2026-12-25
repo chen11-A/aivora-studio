@@ -1,15 +1,23 @@
-import { existsSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Scene, Shot, Take } from "../../shared/types/domain";
-import type { SqliteDriver } from "./sqlite-driver";
+import type { SqliteDriver, SqlParam } from "./sqlite-driver";
+import { cleanupPathKey, stageAssetCleanup, type AssetCleanupCandidate } from "./asset-cleanup-staging";
+import { encodeSqlRow, type SqlSnapshotRow } from "./sql-row-snapshot";
+import { snapshotShotLinkedRows, type ShotLinkedRows } from "./shot-linked-snapshot";
 
 export type PersistedDirectorUndoSnapshot = {
   projectId: string;
   episodeId: string;
   createdAssetIds: string[];
-  scenes: Scene[];
-  shots: (Shot & { shotSpecJson?: string | null; approvalStatus?: string })[];
+  scenes: (Scene & { rawSceneRow?: SqlSnapshotRow })[];
+  shots: (Shot & { shotSpecJson?: string | null; approvalStatus?: string; rawShotRow?: SqlSnapshotRow })[];
   takes: Take[];
+  dialogueApprovals?: { shot_id: string; proposal_id: string; input_digest: string; approved_at: string }[];
+  firstFrameReviews?: { shot_id: string; input_digest: string; conditions_json: string; confirmed_at: string }[];
+  shotLinkedRows?: ShotLinkedRows;
+  postApplyDigest?: string;
+  previousAppliedScriptDigest?: string | null;
 };
 
 export function saveDirectorUndoSnapshot(
@@ -24,7 +32,19 @@ export function saveDirectorUndoSnapshot(
      FROM shots WHERE episode_id = ?`,
     snapshot.episodeId,
   ).map((row) => [row.id, row]));
-  const shots = snapshot.shots.map((shot) => ({ ...shot, ...production.get(shot.id) }));
+  const rawRows = new Map(db.all<Record<string, SqlParam>>(
+    `SELECT * FROM shots WHERE episode_id = ?`, snapshot.episodeId,
+  ).map((row) => [String(row.id), row]));
+  const rawSceneRows = new Map(db.all<Record<string, SqlParam>>(
+    `SELECT * FROM scenes WHERE episode_id = ?`, snapshot.episodeId,
+  ).map((row) => [String(row.id), row]));
+  const shots = snapshot.shots.map((shot) => ({ ...shot, ...production.get(shot.id), rawShotRow: rawRows.has(shot.id) ? encodeSqlRow(rawRows.get(shot.id)!) : undefined }));
+  const dialogueApprovals = db.all<{ shot_id: string; proposal_id: string; input_digest: string; approved_at: string }>(
+    `SELECT a.* FROM dialogue_adaptation_approvals a JOIN shots s ON s.id = a.shot_id WHERE s.episode_id = ?`, snapshot.episodeId,
+  );
+  const firstFrameReviews = db.all<{ shot_id: string; input_digest: string; conditions_json: string; confirmed_at: string }>(
+    `SELECT a.* FROM first_frame_critical_reviews a JOIN shots s ON s.id = a.shot_id WHERE s.episode_id = ?`, snapshot.episodeId,
+  );
   db.run(
     `INSERT INTO director_undo_snapshots (episode_id, project_id, undo_token, snapshot_json, created_at)
      VALUES (?, ?, ?, ?, ?)
@@ -35,7 +55,7 @@ export function saveDirectorUndoSnapshot(
     snapshot.episodeId,
     snapshot.projectId,
     undoToken,
-    JSON.stringify({ ...snapshot, shots }),
+    JSON.stringify({ ...snapshot, scenes: snapshot.scenes.map(scene => ({ ...scene, rawSceneRow: rawSceneRows.has(scene.id) ? encodeSqlRow(rawSceneRows.get(scene.id)!) : undefined })), shots, dialogueApprovals, firstFrameReviews, shotLinkedRows: snapshotShotLinkedRows(db, snapshot.episodeId) }),
     now,
   );
 }
@@ -70,8 +90,8 @@ export function deleteDirectorUndoSnapshot(db: SqliteDriver, undoToken: string):
 
 function normalizeRelAssetPath(raw: string | null | undefined): string | null {
   if (!raw) return null;
-  const trimmed = raw.trim().replaceAll("\\", "/").replace(/^\/+/, "");
-  return trimmed.startsWith("assets/") ? trimmed : null;
+  const normalized = cleanupPathKey(raw);
+  return ["assets/", ".cache/segments/", ".cache/seam-previews/", ".cache/waveforms/", "exports/.seam-previews/"].some((prefix) => normalized.startsWith(prefix)) ? normalized : null;
 }
 
 // The old shot may no longer be in the live timeline. Its standalone media must
@@ -99,16 +119,28 @@ export function directorUndoMediaPaths(snapshot: PersistedDirectorUndoSnapshot):
 export function cleanUnreferencedAssetsInProject(
   projectDir: string,
   db: SqliteDriver,
-): { removedFiles: number; freedBytes: number } {
+  options?: { previewOnly?: boolean; approved?: AssetCleanupCandidate[] },
+): { removedFiles: number; freedBytes: number; candidates: AssetCleanupCandidate[]; skipped: number } {
   const assetsDir = path.join(projectDir, "assets");
   if (!existsSync(assetsDir)) {
-    return { removedFiles: 0, freedBytes: 0 };
+    return { removedFiles: 0, freedBytes: 0, candidates: [], skipped: 0 };
   }
 
   const referenced = new Set<string>();
+  const referencedIdentities = new Set<string>();
+  const resolvedPaths = new Set<string>();
   const addRef = (rel: string | null | undefined) => {
     const norm = normalizeRelAssetPath(rel);
-    if (norm) referenced.add(norm);
+    if (!norm || !rel) return;
+    referenced.add(norm);
+    const diskPath = path.posix.normalize(rel.trim().replaceAll("\\", "/").replace(/^\/+/, ""));
+    if (resolvedPaths.has(diskPath)) return;
+    resolvedPaths.add(diskPath);
+    try {
+      const stat = statSync(path.join(projectDir, ...diskPath.split("/")), { bigint: true });
+      if (!stat.isFile() || stat.ino === 0n || stat.dev === 0n) throw new Error("引用不是可验证的普通文件");
+      referencedIdentities.add(`${stat.dev}:${stat.ino}`);
+    } catch { throw new Error(`无法确认素材引用「${diskPath}」的文件身份，已停止清理，请先恢复或修复引用。`); }
   };
 
   for (const row of db.all<{ cover_asset_path: string | null }>(
@@ -221,57 +253,33 @@ export function cleanUnreferencedAssetsInProject(
     }
   }
 
-  let removedFiles = 0;
-  let freedBytes = 0;
-
-  for (const entry of readdirSync(assetsDir)) {
-    const abs = path.join(assetsDir, entry);
-    let st;
-    try {
-      st = statSync(abs);
-    } catch {
-      continue;
-    }
-    if (!st.isFile()) continue;
-    const rel = `assets/${entry}`;
-    if (referenced.has(rel)) continue;
-    try {
-      unlinkSync(abs);
-      removedFiles += 1;
-      freedBytes += st.size;
-    } catch {
-      // Ignore locked files
-    }
-  }
-
-  // Also reclaim rebuildable render/preview caches (safe to regenerate on demand)
-  const cacheSubdirs = [
-    path.join(projectDir, ".cache", "segments"),
-    path.join(projectDir, ".cache", "seam-previews"),
-    path.join(projectDir, ".cache", "waveforms"),
-    path.join(projectDir, "exports", ".seam-previews"),
-  ];
-  for (const cacheDir of cacheSubdirs) {
-    if (!existsSync(cacheDir)) continue;
-    for (const entry of readdirSync(cacheDir)) {
-      if (entry.startsWith(".")) continue;
-      const abs = path.join(cacheDir, entry);
-      let st;
-      try {
-        st = statSync(abs);
-      } catch {
-        continue;
+  // Conservatively traverse every persisted text/JSON value, including fields added
+  // by newer features and undo records. If JSON cannot be read, do not guess.
+  const collect = (value: unknown): void => {
+    if (typeof value === "string") addRef(value);
+    else if (Array.isArray(value)) value.forEach(collect);
+    else if (value && typeof value === "object") {
+      for (const [key, item] of Object.entries(value)) {
+        if ((key.endsWith("_json") || key.endsWith("Json")) && typeof item === "string" && item.trim()) {
+          try { collect(JSON.parse(item)); } catch { throw new Error(`无法解析嵌套引用 ${key}，已停止素材清理`); }
+        } else collect(item);
       }
-      if (!st.isFile()) continue;
-      try {
-        unlinkSync(abs);
-        removedFiles += 1;
-        freedBytes += st.size;
-      } catch {
-        // Ignore locked files
+    }
+  };
+  const tables = db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'");
+  for (const { name } of tables) {
+    const quoted = `"${name.replaceAll('"', '""')}"`;
+    for (const row of db.all<Record<string, unknown>>(`SELECT * FROM ${quoted}`)) {
+      for (const [column, value] of Object.entries(row)) {
+        if (typeof value !== "string") continue;
+        if (column.endsWith("_json") && value.trim()) {
+          try { collect(JSON.parse(value)); } catch {
+            throw new Error(`无法解析 ${name}.${column}，已停止素材清理`);
+          }
+        } else collect(value);
       }
     }
   }
 
-  return { removedFiles, freedBytes };
+  return stageAssetCleanup(projectDir, referenced, options, referencedIdentities);
 }

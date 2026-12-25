@@ -34,7 +34,7 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
 
   function show() {
     setSnapshot(episode);
-    setBrief(!episode.adaptationSourceText && isCreativeBriefOnly(episode.scriptText) ? episode.scriptText : "");
+    setBrief(!episode.adaptationSourceText && (episode.contentMode === "idea" || ((!episode.contentMode || episode.contentMode === "legacy") && isCreativeBriefOnly(episode.scriptText))) ? episode.scriptText : "");
     setDraft("");
     invalidateDraft();
     setSeconds(screenplayTargetSeconds(episode.scriptText) ?? 180);
@@ -165,7 +165,7 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
             await ensureOriginal();
             const text = normalizeScreenplayDraft(draft, brief, seconds);
             const updated = await getDesktopClient().updateEpisode({
-              projectId, episodeId: episode.id, scriptText: text, expectedScriptText: original,
+              projectId, episodeId: episode.id, scriptText: text, expectedScriptText: original, contentMode: "script",
               adoptAdaptation: source ? { expectedSourceText: savedSource } : undefined,
             });
             useStudioStore.setState((state) => {

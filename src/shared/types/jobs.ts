@@ -9,7 +9,9 @@ import {
   ShotScaleSchema,
   SourceSpanSchema,
   SpeakerStatusSchema,
+  ShotSchema,
   VideoPlanModeSchema,
+  DialogueTurnSchema,
   type AspectRatio,
   type Job,
   type VideoGenMode,
@@ -33,9 +35,12 @@ export const DirectorProposedShotSchema = z.object({
   title: z.string().trim().min(1).max(120),
   scale: ShotScaleSchema.catch("中景"),
   cameraMove: CameraMoveSchema.catch("固定"),
-  durationSec: z.number().int().min(1).max(30).catch(4),
+  durationSec: z.number().min(0.5).max(30).catch(4),
+  normalizationWarnings: z.array(z.string()).optional(),
+  creativeRationale: z.string().max(500).optional(),
   visualPrompt: z.string().trim().min(1),
   dialogue: z.string().default(""),
+  dialogueTurns: z.array(DialogueTurnSchema).max(16).optional(),
   speaker: z.string().default(""),
   speakerAssetId: z.string().nullable().optional(),
   speakerStatus: SpeakerStatusSchema.optional(),
@@ -95,6 +100,7 @@ export const DirectorProposalSchema = z.object({
   targetScriptSha256: z.string().optional(),
   targetDependencySha256: z.string().optional(),
   sourceEvidenceDigest: z.string().optional(),
+  baselineShots: z.array(ShotSchema).optional(),
   sourceMode: z.enum(["ai", "offline_preview"]).default("ai"),
   providerSummary: z.string().default(""),
   softTargetShotsPerScene: z.number().int().min(4).max(60).optional(),
@@ -137,6 +143,8 @@ export type AntiDriftCompileTrack = "negative_channel" | "positive_only";
 export type VideoQualityTier = "draft" | "final";
 
 export type LockedGenerationInput = {
+  storyFactBinding?: import("./story-facts").StoryFactBinding | null;
+  visualSpecSnapshot?: import("./visual-spec").VisualSpecSnapshot;
   finalPrompt: string;
   negativePrompt: string;
   durationSec: number;
@@ -145,6 +153,7 @@ export type LockedGenerationInput = {
   videoGenMode?: VideoGenMode;
   qualityTier?: VideoQualityTier;
   firstFrameMediaPath: string | null;
+  firstFrameMediaSha256?: string | null;
   lastFrameMediaPath?: string | null;
   lastFrameMediaSha256?: string | null;
   referenceVideoMediaPath?: string | null;
@@ -159,6 +168,8 @@ export type LockedGenerationInput = {
   seamContinuationOverride?: boolean;
   speechVoice: string;
   speechStyle?: string;
+  speechTurns?: Array<{ id: string; speakerAssetId: string; speaker: string; text: string; voiceId: string; emotionTag: string; isOffScreen: boolean; offsetSec?: number; trimEndSec?: number | null }>;
+  speechQuotedCents?: number;
 };
 
 export type GenerationPlan = {
@@ -176,10 +187,18 @@ export type GenerationPlan = {
   qualityTier?: VideoQualityTier;
   estimatedSec: number;
   promptPreview: string;
+  /** Built with the provider's upload rules, before any request has been sent. */
+  visualInputs?: {
+    verifiedTailFrame?: boolean;
+    images: LockedReferenceMediaItem[];
+    video: boolean;
+    spatial?: { text: boolean; image: boolean; motion: boolean };
+  };
   speechStyleSkipped?: boolean;
   injectedRefs: InjectedRefSummary[];
   missingRequiredRefs?: MissingRequiredRefSummary[];
   modelPolicyNotice?: string | null;
+  storyFactNotice?: string;
   videoGenMode?: VideoGenMode;
   firstFramePath?: string | null;
   lastFramePath?: string | null;
@@ -211,6 +230,8 @@ export type BlockedBatchShot = {
 
 export type BatchGenerationPlan = {
   batchId: string;
+  selectedShotIds?: string[];
+  forceCandidates?: boolean;
   projectId: string;
   episodeId: string;
   mode: BatchGenerationMode;
@@ -221,6 +242,7 @@ export type BatchGenerationPlan = {
   paidVideoShotsInEpisode?: number;
   stillMotionSkippedCount?: number;
   blockedUnconfirmedSpeakerShots?: BlockedBatchShot[];
+  blockedVideoShots?: BlockedBatchShot[];
   skippedReadyCount: number;
   pendingShotsCount?: number;
   plans: GenerationPlan[];

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { rippleEpisodeSubtitleCues } from "@shared/episode-ripple-sync";
-import { EPISODE_SUBTITLE_CLOCK_FIXED } from "@shared/episode-subtitle-track";
+import { episodeSubtitleFixedDigest } from "@shared/episode-subtitle-track";
 import type { resolveShotTrimWindow } from "@shared/media-selection";
 import { planShotSplit } from "@shared/shot-split-math";
 import type {
@@ -22,6 +22,8 @@ export function useEditorActions(params: {
   epShots: Shot[];
   segments: TimelineSegment[];
   currentShot: Shot | null;
+  playheadShotId: string | null;
+  inFreezeTail: boolean;
   currentTrim: ReturnType<typeof resolveShotTrimWindow> | null;
   sourceVideoTimeSec: number;
   offsetInShotSec: number;
@@ -44,6 +46,8 @@ export function useEditorActions(params: {
     epShots,
     segments,
     currentShot,
+    playheadShotId,
+    inFreezeTail,
     currentTrim,
     sourceVideoTimeSec,
     offsetInShotSec,
@@ -73,7 +77,7 @@ export function useEditorActions(params: {
     if (!workspace || !effectiveEpId) return;
     const nextCues = subtitleCues ?? [];
     const prevCues = activeEpisode?.subtitleCues ?? [];
-    const nextDigest = pinClock ? EPISODE_SUBTITLE_CLOCK_FIXED : activeEpisode?.subtitleCutDigest;
+    const nextDigest = pinClock ? episodeSubtitleFixedDigest(workspace, effectiveEpId) : activeEpisode?.subtitleCutDigest;
     useEditHistoryStore.getState().recordEpisodeSubtitleCues({
       projectId: workspace.project.id,
       episodeId: effectiveEpId,
@@ -88,7 +92,7 @@ export function useEditorActions(params: {
         ...workspace,
         episodes: workspace.episodes.map((e) =>
           e.id === effectiveEpId
-            ? { ...e, subtitleCues: nextCues, ...(pinClock ? { subtitleCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED } : {}) }
+            ? { ...e, subtitleCues: nextCues, ...(pinClock ? { subtitleCutDigest: nextDigest } : {}) }
             : e,
         ),
       },
@@ -97,7 +101,7 @@ export function useEditorActions(params: {
       projectId: workspace.project.id,
       episodeId: effectiveEpId,
       subtitleCues: nextCues,
-      ...(pinClock ? { subtitleCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED } : {}),
+      ...(pinClock ? { subtitleCutDigest: nextDigest } : {}),
     });
     if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
     else if (!res.ok) showToast(res.message);
@@ -118,8 +122,10 @@ export function useEditorActions(params: {
 
   const markTrimIn = () => {
     if (!currentShot || !currentTrim) return;
+    if (currentShot.id !== playheadShotId) { showToast("播放位置不在所选镜头内，请先定位该镜头"); return; }
+    if (inFreezeTail) { showToast("定格尾段没有新的源帧，请先定位到原片画面"); return; }
     const minSpan = Math.max(0.5, Number((0.5 * currentTrim.playbackRate).toFixed(2)));
-    const t = Number(Math.max(0, sourceVideoTimeSec).toFixed(1));
+    const t = Number(Math.max(0, sourceVideoTimeSec).toFixed(3));
     const nextOut =
       currentTrim.trimOutSec > t + minSpan
         ? currentTrim.trimOutSec
@@ -131,18 +137,21 @@ export function useEditorActions(params: {
 
   const markTrimOut = () => {
     if (!currentShot || !currentTrim) return;
+    if (currentShot.id !== playheadShotId) { showToast("播放位置不在所选镜头内，请先定位该镜头"); return; }
+    if (inFreezeTail) { showToast("定格尾段没有新的源帧，请先定位到原片画面"); return; }
     const minSpan = Math.max(0.5, Number((0.5 * currentTrim.playbackRate).toFixed(2)));
-    const t = Number(Math.max(currentTrim.trimInSec + minSpan, sourceVideoTimeSec).toFixed(1));
+    const t = Number(Math.max(currentTrim.trimInSec + minSpan, sourceVideoTimeSec).toFixed(3));
     maybeApplySrtRipple(currentShot.id, currentTrim.trimInSec, t);
     editShot({ shotId: currentShot.id, trimInSec: currentTrim.trimInSec, trimOutSec: t });
     onBumpTrimPulse();
   };
 
-  const canSplitCurrentShot = Boolean(currentShot && planShotSplit(currentShot, offsetInShotSec).ok);
+  const canSplitCurrentShot = Boolean(currentShot && currentShot.id === playheadShotId && planShotSplit(currentShot, offsetInShotSec).ok);
 
   const handleSplitCurrentShot = async () => {
     if (!workspace || !currentShot) return;
-    const splitOffsetSec = Number(offsetInShotSec.toFixed(2));
+    if (currentShot.id !== playheadShotId) { showToast("播放位置不在所选镜头内，请先定位该镜头"); return; }
+    const splitOffsetSec = Number(offsetInShotSec.toFixed(3));
     const res = await client.splitShotAtTime({
       projectId: workspace.project.id,
       shotId: currentShot.id,
@@ -244,13 +253,9 @@ export function useEditorActions(params: {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.repeat) return;
       if (document.querySelector('[role="dialog"]')) return;
-      if (
-        e.target instanceof HTMLElement &&
-        ["input", "textarea", "select"].includes(e.target.tagName.toLowerCase())
-      ) {
-        return;
-      }
+      if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
         const key = e.key.toLowerCase();
         if (key === "z" && !e.shiftKey) {
@@ -262,6 +267,7 @@ export function useEditorActions(params: {
         }
         return;
       }
+      if (e.target instanceof HTMLElement && e.target.closest('button, a, [role="button"], [role="slider"]')) return;
       if (e.altKey) return;
       if (e.key === " ") {
         e.preventDefault();

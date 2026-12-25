@@ -7,6 +7,7 @@
 import type { FetchModelsResult } from "../../shared/ipc-contract";
 import type { AspectRatio } from "../../shared/types/domain";
 import type { ProviderTestResult } from "../../shared/types/jobs";
+import { GEMINI_OMNI_VIDEO_MODEL as OMNI_VIDEO_MODEL, type ProviderPurpose } from "../../shared/types/provider";
 import { saveContentAddressedBytes } from "../storage/cas-file";
 import { fetchGeminiApi, fetchGeminiMediaBytes } from "./gemini-http";
 import { supportsSpeechStyle } from "../../shared/speech-style";
@@ -28,7 +29,7 @@ export {
 export const GEMINI_CURATED_MODELS = [
   "gemini-4-hydrogen",
   "gemini-nano-banana-2.1",
-  "gemini-omni-1.2-flash",
+  OMNI_VIDEO_MODEL,
   "gemini-3.8-flash-tts",
   "lyria-3.5",
 ];
@@ -187,75 +188,77 @@ async function resolveBlockBytes(
 }
 
 export async function testGeminiOfficialConnection(
-  input: { providerId: string; baseUrl: string; apiKey: string },
+  input: { providerId: string; baseUrl: string; apiKey: string; models?: readonly string[] },
   fetcher: typeof fetch = fetch,
 ): Promise<ProviderTestResult> {
   const started = Date.now();
-  if (!input.apiKey.trim()) {
-    return { ok: false, providerId: input.providerId, latencyMs: 0, message: "请先填写 Gemini API Key。" };
-  }
+  const result = (ok: boolean, message: string): ProviderTestResult => ({
+    ok, providerId: input.providerId, latencyMs: Date.now() - started, message,
+  });
+  if (!input.apiKey.trim()) return result(false, "请先填写 Gemini API Key。");
+  const checkOmni = input.models?.length === 1 && input.models[0] === OMNI_VIDEO_MODEL;
+  const pathAndQuery = checkOmni ? `/v1beta/models/${OMNI_VIDEO_MODEL}` : "/v1beta/models?pageSize=5";
+  // The result is persisted. Keep response bodies, thrown messages and URLs out of it.
   try {
     const res = await fetchGeminiApi(
-      { baseUrl: input.baseUrl, pathAndQuery: "/v1beta/models?pageSize=5", apiKey: input.apiKey, timeoutMs: 15_000 },
+      { baseUrl: input.baseUrl, pathAndQuery, method: "GET", apiKey: input.apiKey, timeoutMs: 15_000 },
       fetcher,
     );
-    const latencyMs = Date.now() - started;
-    if (!res.ok) {
-      return {
-        ok: false,
-        providerId: input.providerId,
-        latencyMs,
-        message: diagnoseGeminiHttp(res.status, await res.text().catch(() => "")),
-      };
+    if (!res.ok) return result(false, `模型目录未确认。 ${diagnoseGeminiHttp(res.status, "")}`);
+    const metadata = await res.json().catch(() => null) as { name?: unknown; models?: unknown } | null;
+    if (checkOmni) {
+      if (metadata?.name !== `models/${OMNI_VIDEO_MODEL}`) {
+        return result(false, "模型目录未确认，返回的模型名称缺失或不匹配。未提交视频生成。");
+      }
+      return result(true, `已在模型目录确认 ${OMNI_VIDEO_MODEL}。本次仅查目录，视频结果见任务，费用及赠金见 Google 账单。`);
     }
-    return {
-      ok: true,
-      providerId: input.providerId,
-      latencyMs,
-      message: `Google Gemini 官方接口连通正常（${latencyMs}ms）`,
-    };
+    if (!Array.isArray(metadata?.models)) return result(false, "模型目录未确认，响应格式无效。");
+    return result(true, "Gemini 模型目录已连通。尚未验证指定模型、生成权限或计费。");
   } catch (err) {
-    return {
-      ok: false,
-      providerId: input.providerId,
-      latencyMs: Date.now() - started,
-      message: `Gemini 网络连接失败：${err instanceof Error ? err.message : String(err)}`,
-    };
+    if (err instanceof Error && err.message.startsWith("安全拦截")) {
+      return result(false, "模型目录未确认。已拦截非 HTTPS 地址或非同源重定向。");
+    }
+    return result(false, "模型目录未确认，请检查 Gemini 接口地址与网络连接。");
   }
 }
 
 export async function fetchGeminiOfficialModels(
-  input: { baseUrl: string; apiKey: string },
+  input: { baseUrl: string; apiKey: string; purpose?: ProviderPurpose },
   fetcher: typeof fetch = fetch,
 ): Promise<FetchModelsResult> {
   if (!input.apiKey.trim()) {
     return { ok: false, models: [], message: "请先保存 Gemini API Key 后再拉取模型列表" };
   }
-  try {
-    const res = await fetchGeminiApi(
-      { baseUrl: input.baseUrl, pathAndQuery: "/v1beta/models?pageSize=100", apiKey: input.apiKey, timeoutMs: 15_000 },
-      fetcher,
-    );
-    if (!res.ok) {
-      return {
-        ok: true,
-        models: [...GEMINI_CURATED_MODELS],
-        message: "已填充 Gemini 官方全家桶推荐模型（文本/生图/视频/配音/配乐）",
-      };
-    }
-    const json = (await res.json().catch(() => ({}))) as { models?: Array<{ name?: string }> };
-    const remote = (json.models ?? [])
-      .map((m) => String(m.name ?? "").replace(/^models\//, "").trim())
-      .filter((id) => Boolean(id) && /^(gemini|lyria|veo|imagen)/i.test(id));
-    const merged = [...new Set([...GEMINI_CURATED_MODELS, ...remote])].slice(0, 60);
-    return { ok: true, models: merged, message: `已同步 ${merged.length} 个 Gemini 官方模型` };
-  } catch (err) {
-    return {
-      ok: false,
-      models: [],
-      message: `拉取 Gemini 模型失败：${err instanceof Error ? err.message : String(err)}`,
-    };
+  if (input.purpose === "video-only") {
+    const models = [OMNI_VIDEO_MODEL];
+    const probe = await testGeminiOfficialConnection({ ...input, providerId: "catalog", models }, fetcher);
+    return { ok: probe.ok, models: probe.ok ? models : [], message: probe.message };
   }
+  const failure: FetchModelsResult = { ok: false, models: [], message: "Gemini 目录未确认，已保留原有模型。" };
+  try {
+    // A preset is not evidence of account access. Never publish a failed or partial listing.
+    const remote = new Set<string>();
+    const seen = new Set<string>();
+    let page = "";
+    do {
+      if (seen.has(page) || seen.size >= 10) return failure;
+      seen.add(page);
+      const pathAndQuery = "/v1beta/models?pageSize=100" + (page ? "&pageToken=" + encodeURIComponent(page) : "");
+      const res = await fetchGeminiApi({ baseUrl: input.baseUrl, pathAndQuery, apiKey: input.apiKey, timeoutMs: 15_000 }, fetcher);
+      if (!res.ok) return { ...failure, message: failure.message + diagnoseGeminiHttp(res.status, "") };
+      const json = await res.json() as { models?: Array<{ name?: unknown }>; nextPageToken?: unknown };
+      if (!Array.isArray(json?.models) || !json.models.length) return failure;
+      for (const model of json.models) {
+        if (typeof model?.name !== "string" || !model.name.startsWith("models/")) return failure;
+        const id = model.name.slice("models/".length);
+        if (/^(gemini|lyria|veo|imagen)[a-z0-9._-]*$/i.test(id) && !id.includes(input.apiKey.trim())) remote.add(id);
+      }
+      if (json.nextPageToken !== undefined && typeof json.nextPageToken !== "string") return failure;
+      page = json.nextPageToken ?? "";
+    } while (page);
+    if (!remote.size) return failure;
+    return { ok: true, models: [...remote], message: `已同步 ${remote.size} 个 Gemini 官方模型` };
+  } catch { return failure; }
 }
 
 export type GeminiDirectorChatResult = {
@@ -334,6 +337,7 @@ export async function runGeminiImageGeneration(
     referenceImageBase64?: string | null;
     referenceImageMime?: string;
     referenceImages?: Array<{ base64: string; mime: string }>;
+    onRemoteImageUrl?: (url: string) => void;
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ mediaPath: string; mediaSha256: string }> {
@@ -371,6 +375,7 @@ export async function runGeminiImageGeneration(
     (b) => b.type === "image" || (b.mime_type ?? b.mimeType ?? "").startsWith("image/"),
   );
   if (!imgBlock) throw new Error("Gemini 生图未返回有效图片数据");
+  if (!imgBlock.data && imgBlock.uri) input.onRemoteImageUrl?.(imgBlock.uri);
   const bytes = await resolveBlockBytes(imgBlock, input.baseUrl, input.apiKey, fetcher);
   const mime = (imgBlock.mime_type ?? imgBlock.mimeType ?? "image/png").toLowerCase();
   const ext = mime.includes("jpeg") || mime.includes("jpg") ? "jpg" : mime.includes("webp") ? "webp" : "png";

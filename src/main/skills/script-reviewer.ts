@@ -24,6 +24,7 @@ import {
 } from "./screenwriter-outline";
 
 import { reviewStoryObligations } from "./story-obligation-review";
+import { sourceDialogueConflict, speechTurnBlockingReason } from "../jobs/speech-turn-guard";
 
 export const SCRIPT_REVIEWER_SKILL_VERSION = "1.0.0";
 
@@ -53,6 +54,7 @@ export function reviewProposalAgainstScript(input: {
   scriptText: string;
   existingAssets?: Asset[];
   episodeTitle?: string;
+  contentMode?: "legacy" | "idea" | "script";
 }): ScriptReviewReport {
   const { proposal, scriptText } = input;
   const paragraphs = splitNovelParagraphs(scriptText);
@@ -60,7 +62,6 @@ export function reviewProposalAgainstScript(input: {
   const { canonicalCharacterNames } = extractCanonicalCastAndScenes(paragraphs, existingAssets);
   const knownCharSet = new Set([
     ...canonicalCharacterNames,
-    ...proposal.assets.filter((a) => a.kind === "character").map((a) => a.name.trim()),
     ...existingAssets.filter((a) => a.kind === "character").map((a) => a.name.trim()),
   ]);
 
@@ -71,7 +72,7 @@ export function reviewProposalAgainstScript(input: {
   const pushIssue = (item: Omit<ScriptReviewIssue, "id">) => {
     issues.push({ id: `rev_${issueSeq++}`, ...item });
   };
-  if (isCreativeBriefOnly(scriptText)) {
+  if (input.contentMode === "idea" || ((!input.contentMode || input.contentMode === "legacy") && isCreativeBriefOnly(scriptText))) {
     pushIssue({
       severity: "error",
       category: "ending_uncovered",
@@ -104,6 +105,12 @@ export function reviewProposalAgainstScript(input: {
 
       const hasDlg = Boolean(sh.dialogue.trim());
       if (hasDlg) {
+        const sourceConflict = (sh.dialogueTurns?.length ?? 0) > 1
+          ? speechTurnBlockingReason({ dialogue: sh.dialogue, speaker: sh.speaker, dialogueTurns: sh.dialogueTurns, sourceSpan: sh.sourceSpan ?? null }, scriptText, [...knownCharSet], false, true)
+          : sourceDialogueConflict({ dialogue: sh.dialogue, speaker: sh.speaker, sourceSpan: sh.sourceSpan ?? null }, scriptText, [...knownCharSet]);
+        if (sourceConflict) {
+          pushIssue({ severity: "error", category: sourceConflict.includes("说话人") ? "wrong_speaker" : "ungrounded_dialogue", sceneIndex: scIdx, shotIndex: flatShotIdx, shotId: null, paragraphIndex: sh.sourceSpan?.paragraphStart ?? null, locationLabel, message: sourceConflict, suggestion: "对照原文核对说话人和改编差异，再决定如何修改。" });
+        }
         const sp = sh.speaker.trim();
         const isNarrativeFake = sp !== "" && sp !== "旁白" && !isValidCanonicalCharacterName(sp);
         if (isNarrativeFake) {
@@ -452,6 +459,7 @@ export function reviewWorkspaceEpisode(input: {
       scenes: proposalScenes,
     },
     scriptText: episode.scriptText,
+    contentMode: episode.contentMode,
     existingAssets: workspace.assets,
     episodeTitle: episode.title,
   });

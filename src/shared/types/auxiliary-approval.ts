@@ -1,0 +1,9 @@
+export type AuxiliaryActionInput =
+  | { kind: "music"; projectId: string; providerId: string; modelId: string; prompt: string }
+  | { kind: "visual"; projectId: string; shotId: string; forceRefresh?: boolean }
+  | { kind: "translation"; projectId: string; episodeId: string; targetLang: string; glossary?: Record<string, string>; shotIds?: string[]; cueIds?: string[] };
+
+export type AuxiliaryActionPreview = {
+  approvalId: string; kind: AuxiliaryActionInput["kind"]; provider: string; modelId: string;
+  endpoint: string; content: string; media: string; quotedCents: number; costNote: string; expiresAt: number;
+};

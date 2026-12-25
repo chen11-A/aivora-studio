@@ -464,7 +464,7 @@ export const EditorInspectorPanel = memo(function EditorInspectorPanel(props: {
                         className="aivora-pressable w-full text-left px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--accent-amber-border)] text-[11px] text-[var(--accent-amber-text)] font-medium cursor-pointer flex items-center justify-between gap-2"
                       >
                         <span className="truncate">
-                          去修第 {issue.shotIndex} 镜：{issue.reason}
+                          {issue.shotIndex > 0 ? `去修第 ${issue.shotIndex} 镜` : `去修${issue.shotTitle}`}：{issue.reason}
                         </span>
                         <span className="text-[10px] opacity-80 shrink-0">定位 →</span>
                       </button>

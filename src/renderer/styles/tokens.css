@@ -212,11 +212,16 @@ body,
 @layer components {
   .studio-shell {
     display: grid;
-    grid-template-rows: 48px minmax(0, 1fr) 28px;
+    grid-template-rows: auto 48px minmax(0, 1fr) 28px;
     width: 100vw;
     height: 100vh;
     overflow: hidden;
     background: var(--bg-canvas);
+  }
+
+  .studio-notices {
+    max-height: 120px;
+    overflow: auto;
   }
 
   .studio-topbar {
@@ -616,8 +621,8 @@ body,
     }
 
     .aivora-editor-top {
-      grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: minmax(210px, 58%) minmax(140px, 42%);
+      grid-template-columns: minmax(0, 1fr) minmax(240px, 36%);
+      grid-template-rows: minmax(0, 1fr);
     }
 
     .aivora-hide-narrow {

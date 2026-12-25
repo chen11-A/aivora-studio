@@ -113,6 +113,7 @@ export const SceneSpatialWorldSchema = z.object({
   lightAzimuthDeg: z.number().min(-180).max(180).default(-45),
   lightElevationDeg: z.number().min(5).max(85).default(42),
   cameraBookmarks: z.array(SpatialCameraBookmarkSchema).max(24).default([]),
+  candidates: z.array(z.object({ mediaPath: z.string(), sourcePath: z.string(), sourceSha256: z.string(), modelId: z.string(), backdropMode: SpatialBackdropModeSchema, createdAt: z.string() })).optional(),
   updatedAt: z.string().optional(),
 });
 export type SceneSpatialWorld = z.infer<typeof SceneSpatialWorldSchema>;
@@ -141,6 +142,7 @@ export const ShotSpatialBlockingSchema = z.object({
   bakedFirstFramePath: z.string().nullable().default(null),
   bakedLastFramePath: z.string().nullable().default(null),
   bakedDigest: z.string().nullable().default(null),
+  bakedContextDigest: z.string().regex(/^[a-f0-9]{64}$/).nullable().optional(),
   updatedAt: z.string().optional(),
 });
 export type ShotSpatialBlocking = z.infer<typeof ShotSpatialBlockingSchema>;

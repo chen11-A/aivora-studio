@@ -7,6 +7,8 @@ import { getDesktopClient } from "../../lib/desktop-client";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { StoryboardStage } from "./StoryboardStage";
+import { StoryboardCanvasView } from "./StoryboardCanvasView";
+import { computeVisualReviewInputDigest } from "@shared/visual-review-digest";
 
 let root: Root;
 let host: HTMLDivElement;
@@ -34,6 +36,18 @@ afterEach(async () => {
 });
 
 describe("M6 StoryboardCanvasView Single-Source-of-Truth Swimlane Graph & selectTake/moveShot Undo", () => {
+  it("marks saved review stale after its visual prompt changes", async () => {
+    const ws = structuredClone(await client.openDemoProject());
+    const models = await client.getModelCenter();
+    const shot = ws.shots[0]!;
+    shot.seamState = { visualQcReport: { inputDigest: computeVisualReviewInputDigest(ws, shot.id, models), flaggedDrift: false, issues: [], summary: "抽样", checkedAt: new Date().toISOString() } };
+    const render = () => root.render(React.createElement(StoryboardCanvasView, { scenes: ws.scenes, shots: ws.shots, takes: ws.takes, assets: ws.assets, activeShotId: shot.id, resolveSrc: () => null, onSelectShot: () => {}, onOpenDetailShot: () => {} }));
+    await act(async () => { useStudioStore.setState({ workspace: ws, modelCenter: models }); render(); });
+    expect(host.textContent).not.toContain("审片待复核");
+    const updated = structuredClone(ws); updated.shots[0]!.visualPrompt += "改稿";
+    await act(async () => { useStudioStore.setState({ workspace: updated }); root.render(React.createElement(StoryboardCanvasView, { scenes: updated.scenes, shots: updated.shots, takes: updated.takes, assets: updated.assets, activeShotId: shot.id, resolveSrc: () => null, onSelectShot: () => {}, onOpenDetailShot: () => {} })); });
+    expect(host.textContent).toContain("审片待复核");
+  });
   it("switches to Canvas view, renders scene swimlanes with character wardrobe/prop anchor nodes and tail_match connectors, and supports selectTake Ctrl+Z undo", async () => {
     const ws = await client.openDemoProject();
     const ep = ws.episodes[0]!;

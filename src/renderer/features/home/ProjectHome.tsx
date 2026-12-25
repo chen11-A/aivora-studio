@@ -8,7 +8,6 @@ import {
   FolderPlus,
   Monitor,
   Smartphone,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -27,6 +26,9 @@ export function ProjectHome() {
   const importArchive = useStudioStore((s) => s.importArchive);
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [creatingDemo, setCreatingDemo] = useState(false);
+  const [demoError, setDemoError] = useState("");
   const [pendingDelete, setPendingDelete] = useState<ProjectSummary | null>(null);
   const lastDeleteRef = useRef<ProjectSummary | null>(null);
   if (pendingDelete) lastDeleteRef.current = pendingDelete;
@@ -35,6 +37,7 @@ export function ProjectHome() {
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>("16:9");
   const [stylePreset, setStylePreset] = useState("胶片电影感 · 温暖写实");
   const [initialScript, setInitialScript] = useState("");
+  const [contentMode, setContentMode] = useState<"blank" | "idea" | "script">("script");
   const [submitting, setSubmitting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const client = getDesktopClient();
@@ -55,7 +58,8 @@ export function ProjectHome() {
         name: name.trim(),
         aspectRatio,
         stylePreset: stylePreset.trim() || undefined,
-        initialScript: initialScript.trim() || undefined,
+        initialScript: contentMode === "blank" ? undefined : initialScript.trim() || undefined,
+        contentMode: contentMode === "idea" ? "idea" : "script",
       });
       setCreateOpen(false);
       setName("");
@@ -85,6 +89,7 @@ export function ProjectHome() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className="btn-secondary" data-testid="home-help" onClick={() => setHelpOpen(true)}>帮助与示例</button>
             <button
               type="button"
               className="btn-secondary"
@@ -96,15 +101,6 @@ export function ProjectHome() {
             </button>
             {projects.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  data-testid="home-open-demo"
-                  onClick={() => void openDemoProject()}
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent-amber-text)]" />
-                  <span>打开示例《晚照书店》</span>
-                </button>
                 <button
                   type="button"
                   className="btn-primary"
@@ -157,7 +153,7 @@ export function ProjectHome() {
             <div>
               <h2 className="text-[16px] font-semibold text-[var(--text-primary)]">还没有本地作品</h2>
               <p className="text-[13px] text-[var(--text-secondary)] mt-1 max-w-md">
-                可以直接新建一部 16:9 横屏或 9:16 竖屏短剧，或先打开示例《晚照书店》体验从剧本到导出的完整四步。
+                新建一部 16:9 横屏或 9:16 竖屏短剧；也可以在帮助中查看示例并创建独立练习副本。
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2.5 mt-1">
@@ -169,15 +165,6 @@ export function ProjectHome() {
               >
                 <FolderPlus className="w-3.5 h-3.5" />
                 <span>新建第一部作品</span>
-              </button>
-              <button
-                type="button"
-                className="btn-secondary"
-                data-testid="home-open-demo"
-                onClick={() => void openDemoProject()}
-              >
-                <Sparkles className="w-3.5 h-3.5 text-[var(--accent-amber-text)]" />
-                <span>体验《晚照书店》</span>
               </button>
             </div>
           </section>
@@ -255,6 +242,21 @@ export function ProjectHome() {
         )}
       </div>
 
+      <ModalShell open={helpOpen} onClose={() => setHelpOpen(false)} ariaLabel="帮助与示例" maxWidthClass="max-w-[520px]" className="p-5 flex flex-col gap-4">
+        <h2 className="text-[16px] font-semibold">帮助与示例：《晚照书店》</h2>
+        <p>只读预览：雨后傍晚，林晚走进即将停业的书店，店主陈伯与她重逢。示例展示剧本、角色、分镜与剪辑的基本结构。</p>
+        <p>创建练习副本会新建独立作品，可自由编辑；已有同名作品不会被打开或覆盖。</p>
+        {demoError && <p role="alert">{demoError}</p>}
+        <div className="flex gap-2 justify-end">
+          <button type="button" className="btn-secondary" onClick={() => setHelpOpen(false)}>关闭</button>
+          <button type="button" className="btn-primary" data-testid="home-open-demo" disabled={creatingDemo} onClick={() => {
+            setCreatingDemo(true);
+            setDemoError("");
+            void openDemoProject().then(() => setHelpOpen(false)).catch((error: unknown) => setDemoError(`创建练习副本失败：${String(error)}`)).finally(() => setCreatingDemo(false));
+          }}>创建练习副本</button>
+        </div>
+      </ModalShell>
+
       <ModalShell
         open={createOpen}
         onClose={() => setCreateOpen(false)}
@@ -282,8 +284,9 @@ export function ProjectHome() {
           }}
         >
           <div className="flex flex-col gap-1.5">
-            <label className="text-[12px] text-[var(--text-secondary)]">作品名称</label>
+            <label htmlFor="new-project-name" className="text-[12px] text-[var(--text-secondary)]">作品名称</label>
             <input
+              id="new-project-name"
               className="input-field"
               data-testid="new-project-name"
               placeholder="例如：晚照书店 第一季"
@@ -330,8 +333,9 @@ export function ProjectHome() {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label className="text-[12px] text-[var(--text-secondary)]">整体画风</label>
+            <label htmlFor="new-project-style" className="text-[12px] text-[var(--text-secondary)]">整体画风</label>
             <input
+              id="new-project-style"
               className="input-field"
               value={stylePreset}
               onChange={(e) => setStylePreset(e.target.value)}
@@ -339,13 +343,18 @@ export function ProjectHome() {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label className="text-[12px] text-[var(--text-secondary)]">剧本或小说片段（可选）</label>
+            <label htmlFor="new-project-mode" className="text-[12px] text-[var(--text-secondary)]">开工起点</label>
+            <select id="new-project-mode" value={contentMode} onChange={(e) => setContentMode(e.target.value as "blank" | "idea" | "script")} className="input-field"><option value="blank">空白作品</option><option value="idea">故事创意，先写成剧本</option><option value="script">已有剧本或小说正文</option></select>
+            {contentMode !== "blank" && <>
+            <label htmlFor="new-project-script" className="text-[12px] text-[var(--text-secondary)]">{contentMode === "idea" ? "故事创意（可选）" : "剧本或小说正文（可选）"}</label>
             <textarea
+              id="new-project-script"
               className="input-field resize-none h-24"
               placeholder="粘贴一段故事，进入后即可一键拆镜…"
               value={initialScript}
               onChange={(e) => setInitialScript(e.target.value)}
             />
+            </>}
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-1">

@@ -63,6 +63,7 @@ export const ShotContinuityPlanSchema = z.object({
 export type ShotContinuityPlan = z.infer<typeof ShotContinuityPlanSchema>;
 
 export const ShotVisualQcReportSchema = z.object({
+  inputDigest: z.string().optional(),
   firstFrameDHashDistance: z.number().min(0).max(64).nullable().optional(),
   colorShiftScore: z.number().min(0).max(1).nullable().optional(),
   flaggedDrift: z.boolean().default(false),

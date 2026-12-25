@@ -1,3 +1,4 @@
+import { assertNoShotLinkedRows, ShotLinkedDeletionError } from "../storage/shot-linked-snapshot";
 import { randomUUID } from "node:crypto";
 import { validateProposalContinuity } from "../../shared/continuity-validator";
 import { computeEpisodeScriptDigest } from "../../shared/script-sync";
@@ -11,20 +12,22 @@ import type { ContinuityValidationError } from "../../shared/types/continuity";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import { DirectorProposalSchema, type DirectorProposal, type DirectorProposedShot } from "../../shared/types/jobs";
 import { ExclusiveAssetFileTracker } from "../storage/exclusive-file-staging";
-import {
-  saveDirectorUndoSnapshot,
-  type PersistedDirectorUndoSnapshot,
-} from "../storage/project-maintenance";
+import { saveDirectorUndoSnapshot, type PersistedDirectorUndoSnapshot } from "../storage/project-maintenance";
+import { recordDirectorUndoPostApplyDigest } from "./director-undo-guard";
 import { readWorkspaceFromDb } from "../storage/project-reader";
 import type { ProjectStore } from "../storage/project-store";
 import type { SqliteDriver } from "../storage/sqlite-driver";
 import { isValidCanonicalCharacterName, stripActionSpeechSuffix } from "./cast-extractor";
+import { validateDirectorCharacterIdentity } from "./director-character-identity";
 import {
   persistProposedShotContinuityInDb,
   persistSceneLocationZoneInDb,
   syncSceneContinuityStatesFromAppliedEpisode,
 } from "./director-apply-continuity";
 import { computeEpisodeDependencySha256, computeScriptSha256 } from "./proposal-snapshot";
+import { directorDialogueConflicts, incompleteEndingMessage, isWrongSpeakerConflict, saveDirectorDialogueApprovals } from "./director-dialogue-gate";
+import { loadDirectorProposalBaseline } from "./director-proposal-baseline";
+import { mergeDirectorProposalFields } from "./director-proposal-merge";
 
 export type ApplyDirectorResult = {
   ok: boolean;
@@ -53,12 +56,17 @@ export function applyDirectorProposalToDb(
     episodeId: string;
     proposal: DirectorProposal;
     allowIncompleteEnding?: boolean;
+    allowDialogueAdaptation?: boolean; allowNormalizations?: boolean;
+    shotFieldChoices?: Record<string, "keep" | "proposal">;
   },
   hooks?: {
     beforeCommit?: (db: SqliteDriver) => void;
   },
 ): ApplyDirectorResult {
-  const valid = DirectorProposalSchema.parse(input.proposal);
+  let valid = DirectorProposalSchema.parse(input.proposal);
+  if (!input.allowNormalizations && valid.scenes.some((scene) => scene.shots.some((shot) => shot.normalizationWarnings?.length))) {
+    return { ok: false, message: "镜头建议含不支持的参数，请先检查原值和替代值并明确确认。" };
+  }
   if (valid.targetProjectId && valid.targetProjectId !== input.projectId) {
     return { ok: false, stale: true, message: "拆镜提案与当前作品不一致，已拦截写入以防跨作品覆盖。" };
   }
@@ -85,23 +93,15 @@ export function applyDirectorProposalToDb(
       message: `连戏场记校验未通过（已拦截写入）：${continuityCheck.errors[0]!.message}`,
     };
   }
-  const hasEndingUncoveredError =
-    valid.grounding?.endingCovered === false ||
-    Boolean(valid.reviewReport?.issues.some((i) => i.category === "ending_uncovered"));
-  if (hasEndingUncoveredError && !input.allowIncompleteEnding) {
-    const snippet = valid.grounding?.endingSnippet ? `「${valid.grounding.endingSnippet}」` : "收尾段落";
-    return {
-      ok: false,
-      message: `导演审片阻断：当前拆镜未覆盖剧本结尾（${snippet}），已拦截直接采纳；请重新拆镜，或在提案审片栏显式勾选强制采纳后手工补拍收尾镜。`,
-    };
-  }
+  const endingError = incompleteEndingMessage(valid, input.allowIncompleteEnding);
+  if (endingError) return { ok: false, message: endingError };
 
   const proposalId =
     valid.proposalId?.trim() || `prop_${randomUUID().replaceAll("-", "").slice(0, 14)}`;
   const undoToken = `undo_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
   const fileTracker = new ExclusiveAssetFileTracker();
-
   let outcome: ApplyDirectorResult | null = null;
+  let approvedFieldChoices: Record<string, "keep" | "proposal"> = {};
 
   projects.withProjectDb(input.projectId, (db, dirPath) => {
     try {
@@ -112,7 +112,6 @@ export function applyDirectorProposalToDb(
           outcome = { ok: false, stale: true, message: "目标分集不存在，无法写入拆镜提案。" };
           return;
         }
-
         // Idempotency guard against double-click or concurrent apply of the same proposalId
         const already = db.get<{ undo_token: string | null }>(
           `SELECT undo_token FROM applied_director_proposals WHERE proposal_id = ?`,
@@ -142,14 +141,16 @@ export function applyDirectorProposalToDb(
 
         const currentDepSha = computeEpisodeDependencySha256(before, input.episodeId);
         if (currentDepSha !== valid.targetDependencySha256) {
-          outcome = {
-            ok: false,
-            stale: true,
-            message:
-              "当前分集的场次、镜头、素材或角色设定已发生变化，旧提案已失效并已拦截写入；现有镜头、Take 与草稿均保持不变，请重新生成提案。",
-          };
-          return;
+          const baseline = loadDirectorProposalBaseline(db, valid, input.projectId, input.episodeId);
+          const merged = baseline && mergeDirectorProposalFields(valid, baseline, before, input.episodeId, input.shotFieldChoices ?? {});
+          if (!merged || !merged.proposal) { outcome = { ok: false, stale: true, message: merged?.error ?? "旧提案缺少可信基线，已阻止覆盖，请重新生成提案。" }; return; }
+          valid = merged.proposal;
+          approvedFieldChoices = merged.appliedChoices ?? {};
         }
+        const conflicts = directorDialogueConflicts(valid, before, input.episodeId);
+        const wrongSpeaker = conflicts.find(isWrongSpeakerConflict);
+        if (wrongSpeaker) { outcome = { ok: false, message: `说话人需先更正：${wrongSpeaker.message}` }; return; }
+        if (conflicts.length && !input.allowDialogueAdaptation) { outcome = { ok: false, message: `对白与原文存在冲突，请先审阅并由作者确认改编：${conflicts[0]!.message}` }; return; }
 
         const now = new Date().toISOString();
         const prevScenes = before.scenes
@@ -161,12 +162,14 @@ export function applyDirectorProposalToDb(
         const prevShotIds = new Set(prevShots.map((s) => s.id));
         const prevTakes = before.takes.filter((t) => prevShotIds.has(t.shotId));
 
-        const assetNameToId = new Map<string, string>();
         const charNameToId = new Map<string, string>();
+        const sceneNameToId = new Map<string, string>();
+        const propNameToId = new Map<string, string>();
         for (const a of before.assets) {
           if (a.kind === "character" || a.kind === "scene" || a.kind === "prop") {
-            assetNameToId.set(a.name.trim(), a.id);
             if (a.kind === "character") charNameToId.set(a.name.trim(), a.id);
+            if (a.kind === "scene") sceneNameToId.set(a.name.trim(), a.id);
+            if (a.kind === "prop") propNameToId.set(a.name.trim(), a.id);
           }
         }
 
@@ -189,10 +192,14 @@ export function applyDirectorProposalToDb(
           }
         }
 
+        const identityError = validateDirectorCharacterIdentity(valid, candidateAssets, before.assets, targetEp.scriptText);
+        if (identityError) { outcome = { ok: false, message: identityError }; return; }
+
         const createdAssetIds: string[] = [];
         for (const item of candidateAssets) {
           const cleanName = item.name.trim();
-          if (!cleanName || assetNameToId.has(cleanName)) continue;
+          const typedMap = item.kind === "character" ? charNameToId : item.kind === "scene" ? sceneNameToId : propNameToId;
+          if (!cleanName || typedMap.has(cleanName)) continue;
           const created = projects.createAsset(
             {
               projectId: input.projectId,
@@ -202,19 +209,15 @@ export function applyDirectorProposalToDb(
             },
             { fileTracker },
           );
-          assetNameToId.set(cleanName, created.id);
-          if (item.kind === "character") charNameToId.set(cleanName, created.id);
+          typedMap.set(cleanName, created.id);
           createdAssetIds.push(created.id);
         }
 
         // Write undo snapshot INSIDE the transaction AFTER all validations pass
         const undoSnapshot: PersistedDirectorUndoSnapshot = {
-          projectId: input.projectId,
-          episodeId: input.episodeId,
-          createdAssetIds,
-          scenes: prevScenes,
-          shots: prevShots,
-          takes: prevTakes,
+          projectId: input.projectId, episodeId: input.episodeId, createdAssetIds,
+          scenes: prevScenes, shots: prevShots, takes: prevTakes,
+          previousAppliedScriptDigest: targetEp.appliedScriptDigest ?? null,
         };
         saveDirectorUndoSnapshot(db, undoToken, undoSnapshot);
 
@@ -262,7 +265,7 @@ export function applyDirectorProposalToDb(
             return null;
           };
           const locAssetId = sc.locationName?.trim()
-            ? (resolveSceneAssetIdByTitle(sc.locationName) ?? assetNameToId.get(sc.locationName.trim()) ?? existingScene?.locationAssetId ?? null)
+            ? (resolveSceneAssetIdByTitle(sc.locationName) ?? sceneNameToId.get(sc.locationName.trim()) ?? existingScene?.locationAssetId ?? null)
             : (existingScene?.locationAssetId ?? resolveSceneAssetIdByTitle(sc.title) ?? null);
           const nextSceneAnchor = sc.sourceAnchor?.trim() || existingScene?.sourceAnchor || null;
 
@@ -299,10 +302,10 @@ export function applyDirectorProposalToDb(
             const idx = globalShotIdx++;
             const existingShot = matchedByFlatIndex.get(idx);
             const charIds = sh.characters
-              .map((name) => assetNameToId.get(stripActionSpeechSuffix(name)))
+              .map((name) => charNameToId.get(stripActionSpeechSuffix(name)))
               .filter((id): id is string => Boolean(id));
             const propNames = [...(sh.continuityIn?.propHolders ?? []).map((p) => p.propName), ...(sh.continuityOut?.propHolders ?? []).map((p) => p.propName)];
-            const propIds = [...new Set([...propNames.map((n) => assetNameToId.get(n.trim())).filter((id): id is string => Boolean(id))])];
+            const propIds = [...new Set([...propNames.map((n) => propNameToId.get(n.trim())).filter((id): id is string => Boolean(id))])];
             const hasDlg = Boolean(sh.dialogue.trim());
             const cleanSpeaker = sh.speaker.trim();
             const speakerStatus =
@@ -321,9 +324,9 @@ export function applyDirectorProposalToDb(
               keptShotIds.add(existingShot.id);
               appliedShotsForContinuity.push({ shotId: existingShot.id, proposed: sh });
               preservedShotsCount += 1;
-              const mergedSubtitle = resolveMergedSubtitle(sh, existingShot);
+              const mergedSubtitle = approvedFieldChoices[`${existingShot.id}:subtitle`] === "proposal" ? (sh.subtitle || sh.dialogue) : resolveMergedSubtitle(sh, existingShot);
               const hasActiveTrim = existingShot.trimOutSec > existingShot.trimInSec + 0.2;
-              const mergedDurationSec = hasActiveTrim ? existingShot.durationSec : sh.durationSec;
+              const mergedDurationSec = hasActiveTrim && approvedFieldChoices[`${existingShot.id}:durationSec`] !== "proposal" ? existingShot.durationSec : sh.durationSec;
               const mergedCharIds = charIds.length > 0 ? charIds : existingShot.characterAssetIds;
               const mergedPropIds = propIds.length > 0 ? propIds : (existingShot.propAssetIds ?? []);
               db.run(
@@ -332,7 +335,7 @@ export function applyDirectorProposalToDb(
                    duration_sec = ?, visual_prompt = ?, dialogue = ?, speech_style = ?, speaker = ?,
                    speaker_asset_id = ?, speaker_status = ?, subtitle = ?, source_span_json = ?,
                    source_anchor = ?, key_beat = ?, key_beat_reason = ?, video_plan_mode = ?,
-                   character_asset_ids_json = ?, prop_asset_ids_json = ?, updated_at = ?
+                   character_asset_ids_json = ?, prop_asset_ids_json = ?, dialogue_turns_json = ?, updated_at = ?
                  WHERE id = ?`,
                 scId,
                 idx,
@@ -354,6 +357,7 @@ export function applyDirectorProposalToDb(
                 videoPlanMode,
                 JSON.stringify(mergedCharIds),
                 JSON.stringify(mergedPropIds),
+                JSON.stringify(existingShot.dialogueTurns?.length ? existingShot.dialogueTurns : sh.dialogueTurns ?? []),
                 now,
                 existingShot.id,
               );
@@ -366,8 +370,8 @@ export function applyDirectorProposalToDb(
                    id, scene_id, episode_id, order_index, title, scale, camera_move, duration_sec,
                    visual_prompt, negative_prompt, dialogue, speaker, speaker_asset_id, speaker_status,
                    subtitle, source_span_json, source_anchor, key_beat, key_beat_reason, video_plan_mode,
-                   character_asset_ids_json, prop_asset_ids_json, updated_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                   character_asset_ids_json, prop_asset_ids_json, dialogue_turns_json, updated_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 shId,
                 scId,
                 input.episodeId,
@@ -389,6 +393,7 @@ export function applyDirectorProposalToDb(
                 videoPlanMode,
                 JSON.stringify(charIds),
                 JSON.stringify(propIds),
+                JSON.stringify(sh.dialogueTurns ?? []),
                 now,
               );
             }
@@ -407,8 +412,8 @@ export function applyDirectorProposalToDb(
             `INSERT INTO archived_takes (
                id, project_id, episode_id, original_shot_id, original_shot_title, original_scene_id,
                take_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info,
-               duration_sec, reason, archived_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'director_reapply', ?)`,
+               duration_sec, reason, archived_at, visual_spec_snapshot_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'director_reapply', ?, ?)`,
             `arch_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
             input.projectId,
             input.episodeId,
@@ -424,15 +429,19 @@ export function applyDirectorProposalToDb(
             tk.providerInfo,
             tk.durationSec,
             now,
+            tk.visualSpecSnapshot ? JSON.stringify(tk.visualSpecSnapshot) : null,
           );
           archivedTakesCount += 1;
         }
 
         for (const oldShot of prevShots) {
-          if (!keptShotIds.has(oldShot.id)) db.run(`DELETE FROM shots WHERE id = ?`, oldShot.id);
+          if (!keptShotIds.has(oldShot.id)) { assertNoShotLinkedRows(db, oldShot.id); db.run(`DELETE FROM shots WHERE id = ?`, oldShot.id); }
         }
         for (const oldScene of prevScenes) {
           if (!keptSceneIds.has(oldScene.id)) db.run(`DELETE FROM scenes WHERE id = ?`, oldScene.id);
+        }
+        if (input.allowDialogueAdaptation && conflicts.length) {
+          saveDirectorDialogueApprovals(db, input.projectId, input.episodeId, dirPath, conflicts, proposalId, now);
         }
 
         db.run(
@@ -456,6 +465,7 @@ export function applyDirectorProposalToDb(
         if (hooks?.beforeCommit) {
           hooks.beforeCommit(db);
         }
+        recordDirectorUndoPostApplyDigest(db, input.episodeId, undoToken);
 
         const assetNote =
           createdAssetIds.length > 0 ? `，自动建档 ${createdAssetIds.length} 个规范角色/场景` : "";
@@ -474,10 +484,10 @@ export function applyDirectorProposalToDb(
       fileTracker.commit();
     } catch (err) {
       fileTracker.cleanupOnRollback(db);
+      if (err instanceof ShotLinkedDeletionError) { outcome = { ok: false, message: err.message }; return; }
       throw err;
     }
   });
-
   if (!outcome) {
     return { ok: false, message: "拆镜提案未能写入，请重试。" };
   }
@@ -487,3 +497,4 @@ export function applyDirectorProposalToDb(
   }
   return finalOutcome;
 }
+

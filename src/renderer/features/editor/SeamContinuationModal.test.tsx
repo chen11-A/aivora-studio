@@ -96,7 +96,7 @@ describe("SeamContinuationModal inside Editor 看接缝", () => {
         cues: [],
       },
     });
-    vi.spyOn(client, "analyzeSeamContinuation").mockImplementation(async () => buildAnalysis());
+    vi.spyOn(client, "analyzeSeamContinuation").mockImplementation(async (input) => ({ ...buildAnalysis(), ...(input.previewFrames ? { framePreviews: { first: { mediaPath: "assets/first.png", mediaSha256: "first" }, next: { mediaPath: "assets/old.png", mediaSha256: "old" } } } : {}) }));
     vi.spyOn(client, "exportSeamFlowPack").mockImplementation(async () => {
       const cand = {
         id: "scand_1", prevShotId: s1.id, nextShotId: s2.id, strategy: "insert_bridge" as const,
@@ -156,5 +156,28 @@ describe("SeamContinuationModal inside Editor 看接缝", () => {
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="btn-confirm-insert-shift"]')!.click(); });
     await flushUi();
     expect(adoptSpy).toHaveBeenCalledWith(expect.objectContaining({ candidateId: "scand_1", confirmTimelineShift: true, shiftEpisodeSubtitles: false }));
+
+    // Frames require visible image loading, an explicit target decision, and a fresh confirmation.
+    const buttons = () => [...host.querySelectorAll<HTMLButtonElement>("button")];
+    await act(async () => { buttons().find((button) => button.textContent?.includes("同机位尾段续拍"))!.click(); });
+    const packButton = host.querySelector<HTMLButtonElement>('[data-testid="btn-export-flow-seam-pack"]')!;
+    expect(packButton.disabled).toBe(true);
+    await act(async () => { buttons().find((button) => button.textContent === "提取并查看接缝帧")!.click(); });
+    await flushUi();
+    await act(async () => { host.querySelector<HTMLImageElement>('img[alt="待确认起帧"]')!.dispatchEvent(new Event("load")); });
+    const select = host.querySelector<HTMLSelectElement>('[data-testid="seam-frame-review"] select')!;
+    await act(async () => { select.value = "none"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { buttons().find((button) => button.textContent === "我已核对起帧及目标选择")!.click(); });
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="btn-export-flow-seam-pack"]')!.disabled).toBe(false);
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="btn-export-flow-seam-pack"]')!.click(); });
+    expect(client.exportSeamFlowPack).toHaveBeenLastCalledWith(expect.objectContaining({ frameReview: expect.objectContaining({ targetChoice: "none", targetSha256: null, firstSha256: "first", placement: "replace_next" }) }));
+
+    // A completed adoption returns a fresh workspace; the dialog must not keep the earlier analysis status.
+    const adoptedWorkspace = structuredClone(ws);
+    const nextShot = adoptedWorkspace.shots.find((shot) => shot.id === s2.id)!;
+    nextShot.seamState = { ...(nextShot.seamState ?? {}), seamContinuations: [{ ...candidatesState[0]!, placement: "replace_next", status: "adopted" }] };
+    await act(async () => { useStudioStore.setState({ workspace: adoptedWorkspace }); });
+    expect(host.querySelector('[data-testid="btn-undo-seam-scand_1"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="btn-adopt-seam-candidate-scand_1"]')).toBeNull();
   });
 });

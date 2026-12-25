@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { VisualSpecSnapshotSchema, VisualSpecVersionSchema } from "./visual-spec";
 import { SPEECH_STYLE_MAX } from "../speech-style";
 import { ShotPerformanceSheetSchema } from "./performance-sheet";
 import { SceneSpatialWorldSchema, ShotSpatialBlockingSchema } from "./spatial-stage";
@@ -31,19 +32,14 @@ export {
   type ShotPlaybackRate,
   type ShotReframe,
 } from "./v24-cinematics";
-
 export const AspectRatioSchema = z.enum(["16:9", "9:16"]);
 export type AspectRatio = z.infer<typeof AspectRatioSchema>;
-
 export const StageIdSchema = z.enum(["script", "cast", "storyboard", "editor", "delivery"]);
 export type StageId = z.infer<typeof StageIdSchema>;
-
 export const AssetKindSchema = z.enum(["character", "scene", "prop", "voice", "music"]);
 export type AssetKind = z.infer<typeof AssetKindSchema>;
-
 export const TakeKindSchema = z.enum(["image", "video", "speech"]);
 export type TakeKind = z.infer<typeof TakeKindSchema>;
-
 export const JobStatusSchema = z.enum([
   "awaiting_confirm",
   "queued",
@@ -54,10 +50,8 @@ export const JobStatusSchema = z.enum([
   "unknown",
 ]);
 export type JobStatus = z.infer<typeof JobStatusSchema>;
-
 export const ShotScaleSchema = z.enum(["远景", "全景", "中景", "近景", "特写"]);
 export type ShotScale = z.infer<typeof ShotScaleSchema>;
-
 export const CameraMoveSchema = z.enum(["固定", "缓推", "缓拉", "横摇", "跟拍", "微摇"]);
 export type CameraMove = z.infer<typeof CameraMoveSchema>;
 
@@ -99,11 +93,14 @@ export const ActionSfxKindSchema = z.enum([
 ]);
 export type ActionSfxKind = z.infer<typeof ActionSfxKindSchema>;
 
+export const TimedVisualReviewSchema = z.object({ takeId: z.string().min(1), mediaSha256: z.string().nullable(), snapshot: z.string().min(1) });
+
 export const ShotActionSfxSchema = z.object({
   id: z.string().min(1),
   kind: ActionSfxKindSchema,
   offsetSec: z.number().min(0).max(30).default(0.4),
   volumeDb: z.number().min(-30).max(0).default(-10),
+  visualReview: TimedVisualReviewSchema.optional(),
 });
 export type ShotActionSfx = z.infer<typeof ShotActionSfxSchema>;
 
@@ -122,6 +119,7 @@ export const ShotOverlayCardSchema = z.object({
   accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default("#38bdf8"),
   startSec: z.number().min(0).max(30).default(0.2),
   durationSec: z.number().min(0.6).max(15).default(2.4),
+  visualReview: TimedVisualReviewSchema.optional(),
 });
 export type ShotOverlayCard = z.infer<typeof ShotOverlayCardSchema>;
 
@@ -196,6 +194,7 @@ export const EpisodeSchema = z.object({
   orderIndex: z.number().int().min(0),
   title: z.string().min(1).max(120),
   scriptText: z.string(),
+  contentMode: z.enum(["legacy", "idea", "script"]).optional(),
   adaptationSourceText: z.string().nullable().optional(),
   appliedScriptDigest: z.string().nullable().optional(),
   sourceAnchors: z.array(SourceAnchorSchema).default([]),
@@ -251,6 +250,7 @@ export const TakeSchema = z.object({
   kind: TakeKindSchema,
   versionNumber: z.number().int().min(1),
   mediaPath: z.string().min(1),
+  visualSpecSnapshot: VisualSpecSnapshotSchema.nullable().optional(),
   mediaSha256: z.string().nullable().default(null),
   promptSnapshot: z.string().default(""),
   providerInfo: z.string().default(""),
@@ -383,6 +383,10 @@ export type FormalDeliveryRecord = z.infer<typeof FormalDeliveryRecordSchema>;
 export const ProjectWorkspaceSchema = z.object({
   project: ProjectSchema,
   dirPath: z.string(),
+  readOnlyReason: z.string().optional(),
+  archiveRecoveryWarnings: z.array(z.string()).optional(),
+  archiveRescue: z.boolean().optional(),
+  visualSpecs: z.array(VisualSpecVersionSchema).optional(),
   episodes: z.array(EpisodeSchema),
   assets: z.array(AssetSchema),
   scenes: z.array(SceneSchema),
@@ -391,6 +395,9 @@ export const ProjectWorkspaceSchema = z.object({
   jobs: z.array(JobSchema),
   deliveryRecords: z.array(FormalDeliveryRecordSchema).optional(),
   signedOffEpisodeDigests: z.record(z.string()).optional(),
+  dialogueAdaptationApprovals: z.record(z.string()).optional(),
+  firstFrameCriticalReviews: z.record(z.string()).optional(),
+  motionReviews: z.record(z.object({ takeId: z.string(), mediaSha256: z.string(), basis: z.string(), sourceMotion: z.enum(["unknown", "still", "moving"]), primary: z.enum(["source", "post"]), overlayApproved: z.boolean(), reviewedAt: z.string() })).optional(),
 });
 export type ProjectWorkspace = z.infer<typeof ProjectWorkspaceSchema>;
 
@@ -399,6 +406,7 @@ export const CreateProjectInputSchema = z.object({
   aspectRatio: AspectRatioSchema.default("16:9"),
   stylePreset: z.string().trim().max(120).optional(),
   initialScript: z.string().optional(),
+  contentMode: z.enum(["idea", "script"]).optional(),
 });
 export type CreateProjectInput = z.infer<typeof CreateProjectInputSchema>;
 
@@ -407,6 +415,7 @@ export const UpdateEpisodeInputSchema = z.object({
   episodeId: z.string().min(1),
   title: z.string().trim().min(1).max(120).optional(),
   scriptText: z.string().optional(),
+  contentMode: z.enum(["idea", "script"]).optional(),
   expectedScriptText: z.string().optional(),
   adoptAdaptation: z.object({ expectedSourceText: z.string().nullable() }).optional(),
   sourceAnchors: z.array(SourceAnchorSchema).optional(),

@@ -158,31 +158,39 @@ describe("v2.6.2 QA ledger regressions (renderer: #01, #02, #04, #05, #06, #07)"
 
   it("#04: shot_duplicate command supports full Ctrl+Z undo (deleteShot) and Ctrl+Y redo (duplicateShot)", async () => {
     const ws = await client.openDemoProject();
-    const deleteSpy = vi.spyOn(client, "deleteShot").mockResolvedValue(ws);
-    const dupSpy = vi.spyOn(client, "duplicateShot").mockResolvedValue({
-      ok: true, workspace: ws, newShotId: "shot-dup-redo", message: "ok",
-    });
+    const initialDuplicate = await client.duplicateShot({ projectId: ws.project.id, shotId: ws.shots[0]!.id });
+    expect(initialDuplicate.ok).toBe(true);
+    expect(initialDuplicate.workspace).toBeDefined();
+    expect(initialDuplicate.newShotId).toBeTruthy();
+    useStudioStore.setState({ workspace: initialDuplicate.workspace!, activeEpisodeId: ws.episodes[0]!.id });
+    const deleteSpy = vi.spyOn(client, "deleteShot");
+    const dupSpy = vi.spyOn(client, "duplicateShot");
 
     useEditHistoryStore.getState().recordShotDuplicate({
       projectId: ws.project.id,
       episodeId: ws.episodes[0]!.id,
       sourceShotId: ws.shots[0]!.id,
-      duplicatedShotId: "shot-dup-1",
+      duplicatedShotId: initialDuplicate.newShotId!,
       label: "复制镜头「镜1」",
     });
     expect(useEditHistoryStore.getState().undoStack).toHaveLength(1);
 
     const undone = await useEditHistoryStore.getState().undo();
     expect(undone).toBe(true);
-    expect(deleteSpy).toHaveBeenCalledWith({ projectId: ws.project.id, shotId: "shot-dup-1" });
+    expect(deleteSpy).toHaveBeenCalledWith({ projectId: ws.project.id, shotId: initialDuplicate.newShotId });
+    expect(useStudioStore.getState().workspace!.shots.some((shot) => shot.id === initialDuplicate.newShotId)).toBe(false);
 
     const redone = await useEditHistoryStore.getState().redo();
     expect(redone).toBe(true);
     expect(dupSpy).toHaveBeenCalledWith({ projectId: ws.project.id, shotId: ws.shots[0]!.id });
+    const redoneId = (await dupSpy.mock.results[0]!.value).newShotId;
+    expect(redoneId).toBeTruthy();
+    expect(useStudioStore.getState().workspace!.shots.some((shot) => shot.id === redoneId)).toBe(true);
 
     // Second undo must delete the newly re-created duplicatedShotId
     await useEditHistoryStore.getState().undo();
-    expect(deleteSpy).toHaveBeenLastCalledWith({ projectId: ws.project.id, shotId: "shot-dup-redo" });
+    expect(deleteSpy).toHaveBeenLastCalledWith({ projectId: ws.project.id, shotId: redoneId });
+    expect(useStudioStore.getState().workspace!.shots.some((shot) => shot.id === redoneId)).toBe(false);
   });
 
   it("#05: exportCurrentEpisode strips raw Electron IPC remote-method prefix if IPC ever rejects", async () => {

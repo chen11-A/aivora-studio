@@ -312,6 +312,12 @@ describe("M5 Pro NLE Timeline, Dual-Buffered Pre-Warm, J/K/L Shuttle, Slip/Roll 
       clip1.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, shiftKey: true, button: 0 }));
     });
     expect(host.querySelector('[data-testid="timeline-multiselect-bar"]')?.textContent).toContain("已选 2 镜");
+    const beforeMismatch = useStudioStore.getState().workspace!.shots.map((shot) => shot.trimOutSec);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="btn-mark-out"]')!.click());
+    expect(useStudioStore.getState().workspace!.shots.map((shot) => shot.trimOutSec)).toEqual(beforeMismatch);
+    expect(useStudioStore.getState().toast).toContain("播放位置不在所选镜头内");
+    await act(async () => { clip1.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 })); });
+    expect(host.textContent).toContain("正在预览：专业镜2");
 
     // 6. Enable `"🔗 字幕涟漪"` and mark trim-out at 4.4s timeline (source 5.4s vs old 6.0s -> -0.6s ripple on Shot 2 SRT!)
     await act(async () => {
@@ -320,6 +326,10 @@ describe("M5 Pro NLE Timeline, Dual-Buffered Pre-Warm, J/K/L Shuttle, Slip/Roll 
     await act(async () => {
       // Select Shot 1 first so markTrimOut targets Shot 1
       clip0.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    });
+    await act(async () => {
+      area.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, pointerType: "mouse", clientX: 72 + 4.4 * 48, button: 0 }));
+      area.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, pointerType: "mouse" }));
     });
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="btn-mark-out"]')!.click();

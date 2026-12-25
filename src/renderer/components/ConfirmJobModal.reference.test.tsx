@@ -40,6 +40,57 @@ async function setPlan(lockedPath: string, confirmedPath: string) {
 }
 
 describe("locked image in video confirmation", () => {
+  it("counts an actual upstream first frame even when no character or scene asset was injected", async () => {
+    const plan = await setPlan("assets/tail.png", "assets/tail.png");
+    plan.injectedRefs = [];
+    plan.canRun = true;
+    const image = { mediaPath: "assets/tail.png", label: "上镜出点", mime: "image/png" as const,
+      mediaSha256: "fixture-only", role: "first_frame" as const, assetId: null };
+    plan.visualInputs = { images: [image], video: false };
+    await act(async () => useAiGenerationStore.setState({ pendingPlan: { ...plan } }));
+    expect(document.body.textContent).toContain("1 张图片");
+    expect(document.body.textContent).not.toContain("仅文字");
+    expect(document.body.textContent).not.toContain("0 项");
+    expect(document.body.textContent).not.toContain("按下方画面描述直接生成");
+  });
+
+  it("separates a written camera direction from images and from a motion-video attachment", async () => {
+    const plan = await setPlan("", "");
+    plan.visualInputs = { images: [], video: false, spatial: { text: true, image: false, motion: false } };
+    plan.canRun = true;
+    plan.promptPreview = "old draft";
+    plan.lockedInput.finalPrompt = "指尖触碰后再抽出纸笺";
+    await act(async () => useAiGenerationStore.setState({ pendingPlan: { ...plan } }));
+    const summary = document.querySelector('[data-testid="planned-visual-inputs"]')!;
+    expect(summary.textContent).toContain("仅文字");
+    expect(summary.textContent).toContain("没有上传上一镜画面");
+    expect(summary.textContent).toContain("机位与走位文字");
+    expect(summary.textContent).toContain("不发送沙盘视频");
+    expect(document.querySelector('[data-testid="locked-generation-prompt"]')?.textContent).toBe(plan.lockedInput.finalPrompt);
+    expect(document.body.textContent).not.toContain("old draft");
+  });
+
+  it("labels an empty first-frame slot as text-to-video when there is no input image", async () => {
+    await setPlan("", "");
+    expect(document.body.textContent).toContain("文生视频");
+    expect(document.body.textContent).toContain("无输入图");
+    expect(document.body.textContent).not.toContain("首帧图生");
+  });
+  it("shows each voice and the total quote before a multi-turn confirmation", async () => {
+    const ws = await getDesktopClient().openDemoProject();
+    const plan = buildPreviewGenerationPlan(ws, { projectId: ws.project.id, shotId: ws.shots[0]!.id, kind: "speech" });
+    plan.lockedInput.speechTurns = [
+      { id: "a", speakerAssetId: "a", speaker: "林晚", text: "灯亮吗？", voiceId: "nova", emotionTag: "", isOffScreen: false },
+      { id: "b", speakerAssetId: "b", speaker: "沈砚", text: "灭了。", voiceId: "onyx", emotionTag: "", isOffScreen: false },
+    ];
+    plan.lockedInput.speechQuotedCents = 4;
+    useAiGenerationStore.setState({ pendingPlan: plan });
+    await act(async () => root.render(<ConfirmJobModal />));
+    const section = document.querySelector('[data-testid="speech-turn-approval"]')!;
+    expect(section.textContent).toContain("$0.04");
+    expect(section.textContent).toContain("林晚 · nova：灯亮吗？");
+    expect(section.textContent).toContain("沈砚 · onyx：灭了。");
+  });
   it("uses the actual planned payload, not a different confirmed take, and shows a local-only quote", async () => {
     const mock = vi.spyOn(getDesktopClient(), "mediaUrl").mockReturnValue("aivora-media://project/assets/locked.jpg");
     const plan = await setPlan("assets/locked.jpg", "assets/not-sent.jpg");
@@ -48,6 +99,7 @@ describe("locked image in video confirmation", () => {
     const img = section.querySelector("img")!;
     expect(img.getAttribute("src")).toBe("aivora-media://project/assets/locked.jpg");
     expect(section.textContent).toContain("备用参考图 · locked.jpg");
+    expect(document.body.textContent).toContain("首帧图生");
     expect(section.textContent).not.toContain("not-sent.jpg");
     expect(document.body.textContent).toContain("本地预估 $1.12");
     expect(document.body.textContent).toContain("不代表实际扣费或赠金额度资格");

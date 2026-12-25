@@ -1,4 +1,6 @@
 import { ANTIGRAVITY_DIRECTOR_SOURCE, WEB_DIRECTOR_SOURCE } from "@shared/director-web-handoff";
+import { directorShotDifferences } from "@shared/director-shot-diff";
+import { reviewPropContinuity } from "@shared/prop-continuity";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -42,14 +44,21 @@ export function DirectorProposalModal() {
 
   const [tab, setTab] = useState<ProposalTab>("shots");
   const [allowIncompleteEnding, setAllowIncompleteEnding] = useState(false);
+  const [allowDialogueAdaptation, setAllowDialogueAdaptation] = useState(false);
+  const [acceptNormalizations, setAcceptNormalizations] = useState(false);
+  const [shotFieldChoices, setShotFieldChoices] = useState<Record<string, "keep" | "proposal">>({});
   const lastProposalRef = useRef(proposal);
   if (proposal) lastProposalRef.current = proposal;
   const activeProposal = proposal ?? lastProposalRef.current;
+  const propReview = activeProposal ? reviewPropContinuity(activeProposal) : null;
 
   useEffect(() => {
     if (proposal) {
       setTab("shots");
       setAllowIncompleteEnding(false);
+      setAllowDialogueAdaptation(false);
+      setAcceptNormalizations(false);
+      setShotFieldChoices({});
     }
   }, [proposal]);
 
@@ -96,8 +105,17 @@ export function DirectorProposalModal() {
   const matchedMap = matchProposedShotsToExisting(flatProposed, prevShots, {
     matchedSceneByIndex: matchedScenes,
   });
+  const baselineMatched = matchProposedShotsToExisting(flatProposed, activeProposal?.baselineShots ?? [], { matchedSceneByIndex: matchedScenes });
+  const fieldConflicts = flatProposed.flatMap((item) => {
+    const baseline = baselineMatched.get(item.flatIndex);
+    const current = baseline && prevShots.find((shot) => shot.id === baseline.id);
+    if (!baseline || !current) return [];
+    return directorShotDifferences(baseline, current, item.shot).filter((diff) => diff.conflict)
+      .map((diff) => ({ ...diff, shotId: current.id, shotTitle: current.title, key: `${current.id}:${diff.field}` }));
+  });
   const matchedIds = new Set([...matchedMap.values()].map((s) => s.id));
   const removedCount = prevShots.filter((s) => !matchedIds.has(s.id)).length;
+  const hasNormalizations = flatProposed.some(({ shot }) => (shot.normalizationWarnings?.length ?? 0) > 0);
   const newCount = flatProposed.length - matchedMap.size;
   const totalShots = flatProposed.length;
   const paidVideoShots =
@@ -115,9 +133,10 @@ export function DirectorProposalModal() {
   const hasEndingUncoveredError =
     activeProposal?.grounding?.endingCovered === false ||
     reviewIssues.some((i) => i.category === "ending_uncovered");
+  const hasDialogueConflict = Boolean(directorApplyError?.includes("对白与原文存在冲突")) || reviewIssues.some((i) => i.severity === "error" && (i.category === "ungrounded_dialogue" || i.category === "wrong_speaker"));
 
   async function handleAccept() {
-    const applied = await apply({ allowIncompleteEnding });
+    const applied = await apply({ allowIncompleteEnding, allowDialogueAdaptation, allowNormalizations: acceptNormalizations, shotFieldChoices });
     if (applied) {
       await setStage("storyboard");
     }
@@ -167,6 +186,11 @@ export function DirectorProposalModal() {
           </div>
 
           <div className="px-5 py-2.5 bg-[var(--bg-inset)] border-b border-[var(--border-subtle)] flex flex-col gap-2">
+            {propReview && (
+              <div data-testid="director-continuity-coverage" className="rounded-lg px-2.5 py-1.5 bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] text-[11px] text-[var(--accent-amber-ink)]">
+                {propReview.status === "conflict" ? "道具持有人或手别存在待解决冲突，采纳时将拦截。" : propReview.status === "unknown" ? "道具持有人或手别信息不足，连戏待人工核对。" : "已检查场内录入的道具持有人与手别。"} 跨场、同名身份和实际画面仍需人工核对；角色知情、误信和谎言尚未自动核验。
+              </div>
+            )}
             {directorApplyError && (
               <div
                 role="alert"
@@ -281,6 +305,15 @@ export function DirectorProposalModal() {
           </div>
 
           <div key={tab} className="panel-scroll aivora-panel-swap flex-1 p-5 flex flex-col gap-4">
+            {fieldConflicts.length > 0 && <section aria-label="镜头字段冲突" className="rounded-lg border p-3 text-[12px]">
+              <h3>作者修改与提案冲突，请逐项选择</h3>
+              {fieldConflicts.map((item) => <fieldset key={item.key} className="my-2 border-t pt-2">
+                <legend>{item.shotTitle} · {item.field}</legend>
+                <div>基线：{String(item.baseline ?? "")}</div>
+                <label><input type="radio" name={item.key} checked={shotFieldChoices[item.key] === "keep"} onChange={() => setShotFieldChoices((prev) => ({ ...prev, [item.key]: "keep" }))} /> 保留作者：{String(item.current ?? "")}</label>
+                <label className="ml-3"><input type="radio" name={item.key} checked={shotFieldChoices[item.key] === "proposal"} onChange={() => setShotFieldChoices((prev) => ({ ...prev, [item.key]: "proposal" }))} /> 使用提案：{String(item.proposed ?? "")}</label>
+              </fieldset>)}
+            </section>}
             {tab === "outline" && <DirectorProposalOutlinePanel proposal={activeProposal} />}
 
             {tab === "shots" && (
@@ -355,6 +388,8 @@ export function DirectorProposalModal() {
                                   {shot.scale} · {shot.cameraMove} · {shot.durationSec}s
                                 </span>
                               </div>
+                              {shot.normalizationWarnings?.map((warning, index) => <div key={index} className="text-[11px] text-[var(--accent-amber-text)]">模型建议调整：{warning}</div>)}
+                              {shot.creativeRationale && <div className="text-[11px] text-[var(--text-secondary)]">本地合镜理由：{shot.creativeRationale}</div>}
                               {shot.sourceExcerpt && (
                                 <div className="text-[11px] text-[var(--text-muted)] italic">
                                   原文：「{shot.sourceExcerpt}」
@@ -363,7 +398,9 @@ export function DirectorProposalModal() {
                               <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
                                 {shot.visualPrompt}
                               </p>
-                              {shot.dialogue && (
+                              {shot.dialogueTurns && shot.dialogueTurns.length > 1 ? (
+                                <div className="text-[11px] text-[var(--accent-success-text)]">{shot.dialogueTurns.map((turn) => <div key={turn.id}>{turn.speaker || "说话人待确认"}：{turn.text}</div>)}</div>
+                              ) : shot.dialogue && (
                                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                                   <span
                                     className={
@@ -397,6 +434,7 @@ export function DirectorProposalModal() {
           </div>
 
           <div className="min-h-14 py-2 px-5 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+            {hasDialogueConflict && <label className="flex items-center gap-2 text-[11px] text-[var(--accent-amber-text)]"><input type="checkbox" checked={allowDialogueAdaptation} onChange={(e) => setAllowDialogueAdaptation(e.target.checked)} />我已核对审片中的对白与说话人差异，明确同意本次改编</label>}
             {hasEndingUncoveredError ? (
               <label
                 data-testid="label-override-incomplete-ending"
@@ -414,6 +452,7 @@ export function DirectorProposalModal() {
             ) : (
               <span />
             )}
+            {hasNormalizations && <label className="text-[11px] text-[var(--accent-amber-text)]"><input data-testid="accept-normalizations" type="checkbox" checked={acceptNormalizations} onChange={(event) => setAcceptNormalizations(event.target.checked)} /> 已检查不支持的镜头建议及替代值</label>}
             <div className="flex items-center gap-2.5 ml-auto">
               <button type="button" className="btn-secondary" disabled={directorLoading} onClick={close}>
                 放弃提案
@@ -421,7 +460,7 @@ export function DirectorProposalModal() {
               <button
                 type="button"
                 data-testid="accept-director-proposal"
-                disabled={directorLoading || (hasEndingUncoveredError && !allowIncompleteEnding)}
+                disabled={directorLoading || (hasNormalizations && !acceptNormalizations) || (hasEndingUncoveredError && !allowIncompleteEnding) || (hasDialogueConflict && !allowDialogueAdaptation) || fieldConflicts.some((item) => !shotFieldChoices[item.key])}
                 onClick={() => void handleAccept()}
                 className="btn-primary"
               >

@@ -12,6 +12,7 @@ export function StoryboardShotRail(props: {
   epScene: Scene | undefined;
   takes: Take[];
   assets: Asset[];
+  visualContext?: { projectId: string; visualSpecs: import("@shared/types/visual-spec").VisualSpecVersion[] };
   currentShotId: string | null;
   sidebarCollapsed: boolean;
   resolveSrc: (mediaPath: string | null | undefined) => string | null;
@@ -25,6 +26,7 @@ export function StoryboardShotRail(props: {
     epScene,
     takes,
     assets,
+    visualContext,
     currentShotId,
     sidebarCollapsed,
     resolveSrc,
@@ -43,11 +45,11 @@ export function StoryboardShotRail(props: {
           </span>
         )}
         <div className="flex items-center gap-1 shrink-0">
-          {!sidebarCollapsed && epScene && (
+          {!sidebarCollapsed && (
             <button
               type="button"
               data-testid="add-shot-btn"
-              onClick={() => onCreateShot(epScene.id)}
+              onClick={() => onCreateShot(epScene?.id ?? "")}
               className="aivora-pressable p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
               title="新增镜头"
               aria-label="新增镜头"
@@ -86,7 +88,7 @@ export function StoryboardShotRail(props: {
           const take = resolvePreviewVisualTake(shot, takes);
           const thumbSrc = resolveSrc(take?.mediaPath);
           const active = shot.id === currentShotId;
-          const freshness = evaluateShotVisualStatus(shot, takes, assets);
+          const freshness = evaluateShotVisualStatus(shot, takes, assets, visualContext);
           const win = resolveShotTrimWindow(shot);
           return (
             <button

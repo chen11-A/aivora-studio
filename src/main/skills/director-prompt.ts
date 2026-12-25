@@ -1,16 +1,16 @@
 import { collectStoryObligations, stripStoryBeatMarker } from "../../shared/story-obligations";
+import { addOfflineShotOptionWarnings, suggestCompactDialogueScenes } from "./offline-shot-options";
 import { isScriptMetadataLine } from "../../shared/story-intake";
 import type { AspectRatio, Asset } from "../../shared/types/domain";
+import { annotateDirectorNormalizations } from "./director-normalizations";
 import { DirectorProposalSchema, type DirectorProposal, type DirectorProposedShot } from "../../shared/types/jobs";
 import type { ScreenwriterSceneDraft } from "../../shared/types/story-pipeline";
-import { detectKeyBeat, extractCanonicalCastAndScenes, inferVideoPlanMode, isValidCanonicalCharacterName, requiresMotion, resolveParagraphSpeaker, stripActionSpeechSuffix } from "./cast-extractor";
+import { detectKeyBeat, extractCanonicalCastAndScenes, extractDialogueTurnsFromParagraph, inferVideoPlanMode, isValidCanonicalCharacterName, requiresMotion, resolveParagraphSpeaker, stripActionSpeechSuffix } from "./cast-extractor";
 import { finalizeDirectorProposal, MAX_SHOTS_PER_SCENE } from "./director-grounding";
 import { isCharacterExplicitlyOffscreen, isSpeakerOffscreen, resolveOnScreenCharacters } from "./onscreen-characters";
 import { buildScreenwriterOutline, isChapterHeading, isExplicitSceneHeading, splitNovelParagraphs } from "./screenwriter-outline";
 import { reviewProposalAgainstScript } from "./script-reviewer";
-
 export const DIRECTOR_SKILL_VERSION = "1.1.0";
-
 export function alignShotSourceSpan(
   sh: {
     sourceExcerpt?: string;
@@ -55,9 +55,7 @@ export function alignShotSourceSpan(
   }
   return bestIdx >= 0 ? { paragraphStart: bestIdx, paragraphEnd: bestIdx } : null;
 }
-
 export const DIRECTOR_SYSTEM_PROMPT = `你是 AIVORA Studio 的导演：把指定场次的原文拆成结构化镜头清单，只产出严格 JSON，不输出多余解释。
-
 拆镜规范：
 1. 每场第一镜优先远景/全景交代环境；人物互动用中景；关键动作、道具和情绪高点用近景或特写。
 2. 景别仅限：远景/全景/中景/近景/特写；运镜仅限：固定/缓推/缓拉/横摇/跟拍/微摇；时长 durationSec 为 1~15 整数。
@@ -68,7 +66,6 @@ export const DIRECTOR_SYSTEM_PROMPT = `你是 AIVORA Studio 的导演：把指�
 7. sourceExcerpt 摘录对应原文短句（10~35 字），不得编造原文没有的情节。
 8. 必拍段标为关键节拍，把能证明此事发生的动作或原话写进画面或对白。只写标题、引用原文或写「已覆盖」不算。输出不要带【必拍】标记。镜头要按原文顺序建立因果；换时换地建立新的空间，不延续上一场布景。
 9. 关键转折要让观众看清触发者、受影响对象、结果；被迫不拍成主动。已有角色、物件或去向要在状态改变前能被辨认，不能让主体沉在黑里，只拍出特效却看不见结果。跨镜动作只发生一次；跨时的相似构图不能当成剧情原因；对话超 18 字建议拆为「说话人起手→听者反应镜(画外音延续)→说话人收尾」；每镜尽量附带 continuityIn / continuityOut（道具左右手持物、角色姿态）与 allowedChanges。
-
 只返回一个合法 JSON 对象：
 {
   "assets": [{ "kind": "character", "name": "规范角色名", "description": "从原文提炼的外貌服饰特征" }, { "kind": "scene", "name": "场景名", "description": "空间环境与光线特征" }],
@@ -82,7 +79,6 @@ export const DIRECTOR_SYSTEM_PROMPT = `你是 AIVORA Studio 的导演：把指�
     }]
   }]
 }`;
-
 export function buildDirectorUserPrompt(input: {
   episodeTitle: string;
   scriptText: string;
@@ -105,7 +101,6 @@ export function buildDirectorUserPrompt(input: {
       : "";
   const rangeLine = input.sceneRangeLabel ? `当前处理范围：${input.sceneRangeLabel}` : "";
   const softTarget = input.softTargetShotsPerScene ?? MAX_SHOTS_PER_SCENE;
-
   return [
     `目标画幅：${orientation}`,
     `分集标题：${input.episodeTitle}`,
@@ -133,7 +128,7 @@ export function parseDirectorProposalJson(
   if (start < 0 || end <= start) {
     throw new Error("导演模型返回内容未包含合法 JSON 对象");
   }
-  const parsed = JSON.parse(fenced.slice(start, end + 1)) as unknown;
+  const parsed = annotateDirectorNormalizations(JSON.parse(fenced.slice(start, end + 1)) as unknown);
   return DirectorProposalSchema.parse({
     ...(typeof parsed === "object" && parsed !== null ? parsed : {}),
     sourceMode: "ai",
@@ -211,6 +206,11 @@ export function sanitizeDirectorProposal(
         sh.sourceSpan
           ? paragraphs.slice(sh.sourceSpan.paragraphStart, sh.sourceSpan.paragraphEnd + 1).join("\n")
           : "";
+      const extractedTurns = alignedSource ? extractDialogueTurnsFromParagraph(alignedSource, canonicalCharacterNames, assetIdByName) : [];
+      const normalized = (value: string) => value.replace(/[\s\p{P}\p{S}]/gu, "");
+      const dialogueTurns = extractedTurns.length > 1 && extractedTurns.every((turn) => turn.speaker) &&
+        normalized(extractedTurns.map((turn) => turn.text).join("")) === normalized(sh.dialogue)
+        ? extractedTurns.map((turn, index) => ({ ...turn, id: `turn_${index + 1}` })) : undefined;
       const visibilityContext = [alignedSource, sh.sourceExcerpt, sh.visualPrompt].filter(Boolean).join("\n");
       const cleanChars = [...new Set(
         sh.characters
@@ -242,6 +242,7 @@ export function sanitizeDirectorProposal(
 
       return {
         ...sh,
+        ...(dialogueTurns ? { dialogueTurns } : {}),
         visualPrompt: stripStoryBeatMarker(sh.visualPrompt), sourceExcerpt: stripStoryBeatMarker(sh.sourceExcerpt),
         speaker,
         speakerAssetId,
@@ -283,6 +284,8 @@ export function buildOfflineDirectorProposal(
     existingAssets?: Asset[];
     softTargetShotsPerScene?: number;
     sceneDrafts?: ScreenwriterSceneDraft[];
+    offlineOption?: "conservative" | "compact";
+    contentMode?: "legacy" | "idea" | "script";
   },
 ): DirectorProposal {
   const existingAssets = options?.existingAssets ?? [];
@@ -324,6 +327,10 @@ export function buildOfflineDirectorProposal(
       const shots: DirectorProposedShot[] = slicePairs.map(({ pIdx, text }, localIdx) => {
         globalIdx += 1;
         const speech = resolveParagraphSpeaker(text, canonicalCharacterNames, assetIdByName);
+        const extractedTurns = extractDialogueTurnsFromParagraph(text, canonicalCharacterNames, assetIdByName);
+        const norm = (value: string) => value.replace(/[\s\p{P}\p{S}]/gu, "");
+        const dialogueTurns = extractedTurns.length > 1 && extractedTurns.every((turn) => turn.speaker) && norm(extractedTurns.map((turn) => turn.text).join("")) === norm(speech.dialogue)
+          ? extractedTurns.map((turn, index) => ({ ...turn, id: `turn_${index + 1}` })) : undefined;
         const beat = detectKeyBeat(text);
         const scale =
           localIdx === 0 && !beat.keyBeat && !speech.dialogue
@@ -368,6 +375,7 @@ export function buildOfflineDirectorProposal(
           durationSec,
           visualPrompt: text,
           dialogue: speech.dialogue,
+          ...(dialogueTurns ? { dialogueTurns } : {}),
           speaker: speech.speaker,
           speakerAssetId: speech.speakerAssetId,
           speakerStatus: speech.speakerStatus,
@@ -432,14 +440,15 @@ export function buildOfflineDirectorProposal(
 
   const rawProposal = DirectorProposalSchema.parse({
     sourceMode: "offline_preview",
-    providerSummary: "本地离线结构预览（未配置剧本模型，可在模型中心接入 Gemini/ChatGPT/Grok/自定义 API）",
+    providerSummary: options?.offlineOption === "compact" ? "本地规则合镜候选（非 AI，镜头位置与表演需作者确认）" : "本地离线结构预览（未配置剧本模型，可在模型中心接入 Gemini/ChatGPT/Grok/自定义 API）",
     softTargetShotsPerScene: softTarget,
     assets,
-    scenes: safeScenes,
+    scenes: options?.offlineOption === "compact" ? suggestCompactDialogueScenes(safeScenes, existingAssets) : safeScenes,
   });
 
   const finalized = finalizeDirectorProposal(rawProposal, scriptText, softTarget);
   const allShots = finalized.scenes.flatMap((s) => s.shots);
+  addOfflineShotOptionWarnings(finalized, options?.offlineOption);
   const paidCount = allShots.filter((s) => (s.videoPlanMode ?? "paid_video") === "paid_video").length;
   const directorTrace = {
     skillId: "director-split" as const,
@@ -471,6 +480,7 @@ export function buildOfflineDirectorProposal(
     scriptText,
     existingAssets,
     episodeTitle,
+    contentMode: options?.contentMode,
   });
 
   return {

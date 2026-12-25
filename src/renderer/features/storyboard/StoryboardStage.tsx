@@ -9,7 +9,7 @@ import type { ExternalDownloadEvent } from "@shared/types/external-pack";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
-import { useStudioStore } from "../../store/useStudioStore";
+import { flushPendingSaves, isCurrentStudioSession, studioSessionToken, useStudioStore } from "../../store/useStudioStore";
 import { ExternalWorkflowModal } from "./ExternalWorkflowModal";
 import { GridKeyframeModal } from "./GridKeyframeModal";
 import { isPerformanceSheetDraftDirty } from "./performance-sheet-draft-state";
@@ -35,10 +35,12 @@ export function StoryboardStage() {
   const [viewMode, setViewMode] = useState<"detail" | "grid" | "canvas">("detail");
   const [inspectorWidthPx, setInspectorWidthPx] = useState(296);
   const [detectedDownload, setDetectedDownload] = useState<ExternalDownloadEvent | null>(null);
+  const [assigningDownload, setAssigningDownload] = useState(false);
   const [canvasDragOver, setCanvasDragOver] = useState(false);
   const [copiedFlow, setCopiedFlow] = useState(false);
 
   const workspace = useStudioStore((s) => s.workspace);
+  const showToast = useStudioStore((s) => s.showToast);
   const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
   const activeShotId = useStudioStore((s) => s.activeShotId);
   const sidebarCollapsed = useStudioStore((s) => s.sidebarCollapsed);
@@ -69,7 +71,7 @@ export function StoryboardStage() {
   const epScenes = workspace
     ? workspace.scenes.filter((s) => s.episodeId === activeEpisodeId)
     : [];
-  const epScene = epScenes[0] ?? workspace?.scenes[0];
+  const epScene = epScenes[0];
   const currentShotIndex = Math.max(
     0,
     epShots.findIndex((s) => s.id === activeShotId),
@@ -197,6 +199,7 @@ export function StoryboardStage() {
         epScene={epScene}
         takes={workspace.takes}
         assets={workspace.assets}
+        visualContext={{ projectId: workspace.project.id, visualSpecs: workspace.visualSpecs ?? [] }}
         currentShotId={currentShot?.id ?? null}
         sidebarCollapsed={sidebarCollapsed}
         resolveSrc={resolveSrc}
@@ -306,7 +309,7 @@ export function StoryboardStage() {
         {viewMode === "canvas" ? (
           <div key="storyboard-canvas" className="aivora-panel-swap flex-1 min-h-0 flex flex-col">
             <StoryboardCanvasView
-              scenes={epScenes.length > 0 ? epScenes : workspace.scenes}
+              scenes={epScenes}
               shots={epShots}
               takes={workspace.takes}
               assets={workspace.assets}
@@ -325,6 +328,7 @@ export function StoryboardStage() {
               shots={epShots}
               takes={workspace.takes}
               assets={workspace.assets}
+              visualContext={{ projectId: workspace.project.id, visualSpecs: workspace.visualSpecs ?? [] }}
               activeShotId={currentShot?.id ?? null}
               isPortrait={isPortrait}
               preGenIssues={preGenReport.issues}
@@ -390,18 +394,34 @@ export function StoryboardStage() {
               shotTakes={shotTakes}
               activeTake={activeTake}
               detectedDownload={detectedDownload}
+              assigningDownload={assigningDownload}
               copiedFlow={copiedFlow}
               resolveSrc={resolveSrc}
               onDismissDownload={() => setDetectedDownload(null)}
               onAdoptDownload={(ev) => {
-                setDetectedDownload(null);
-                if (currentShot) void importShotTake(currentShot.id, ev.mediaKind, ev.filePath);
+                if (!currentShot || !workspace || assigningDownload) return;
+                if (!ev.inboxItemId) { showToast("请在收件箱中选择该文件并归入目标镜头"); return; }
+                const session = studioSessionToken(), projectId = workspace.project.id, shotId = currentShot.id;
+                setAssigningDownload(true);
+                void (async () => {
+                  try {
+                    if (!(await flushPendingSaves()) || !isCurrentStudioSession(session, projectId)) return;
+                    const res = await client.assignExternalInboxItem({ projectId, shotId, itemId: ev.inboxItemId!, adoptImmediately: false });
+                    if (!isCurrentStudioSession(session, projectId)) return;
+                    if (res.ok && res.workspace) {
+                      useStudioStore.getState().applyIncomingWorkspace(res.workspace);
+                      setDetectedDownload((current) => current?.inboxItemId === ev.inboxItemId ? null : current);
+                    }
+                    showToast(res.message);
+                  } catch (err) { if (isCurrentStudioSession(session, projectId)) showToast(err instanceof Error ? err.message : "归入候选失败"); }
+                  finally { setAssigningDownload(false); }
+                })();
               }}
               onCopyOpenFlow={() => void handleCopyPromptAndOpenFlow()}
               onOpenExternalPack={() => setExternalModalOpen(true)}
               onOpenCompare={() => setCompareModalOpen(true)}
               onToggleStarTake={(take) => void handleToggleStarTake(take)}
-              onImportTake={(shotId, kind) => void importShotTake(shotId, kind)}
+              onImportTake={(shotId, kind, adoptImmediately) => void importShotTake(shotId, kind, undefined, adoptImmediately)}
               onAddSyntheticTake={(shotId) => void addSyntheticTake(shotId, "image")}
               onSelectTake={(shotId, takeId, kind, options) => void selectTake(shotId, takeId, kind, options)}
               onUseStillImage={(shotId) => useStudioStore.getState().editShot({ shotId, selectedVideoTakeId: null })}

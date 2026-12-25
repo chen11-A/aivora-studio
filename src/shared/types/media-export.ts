@@ -35,6 +35,8 @@ export type ExportQcIssueType =
   | "black"
   | "freeze"
   | "silence"
+  | "frame_jump"
+  | "frame_scan_incomplete"
   | "no_audio"
   | "loudness"
   | "true_peak";

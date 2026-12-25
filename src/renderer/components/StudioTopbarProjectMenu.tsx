@@ -1,14 +1,27 @@
 import { useEffect, useRef, useState } from "react";
 import { Archive, MoreHorizontal, Trash2 } from "lucide-react";
 import { useAnimatedPresence, useEscapeLayer } from "./ui/OverlayShell";
+import { QuarantinedAssetsPanel } from "./QuarantinedAssetsPanel";
+import type { AssetCleanupCandidate } from "../../shared/ipc-contract";
+import { getDesktopClient } from "../lib/desktop-client";
+import { VisualSpecPanel } from "./VisualSpecPanel";
+import { StoryFactsPanel } from "./StoryFactsPanel";
 
 export function StudioTopbarProjectMenu(props: {
   hasActiveGeneration: boolean;
   onExportArchive: () => void;
-  onCleanAssets: () => void;
+  onCleanAssets: (approved: AssetCleanupCandidate[]) => void;
+  projectId: string;
 }) {
-  const { hasActiveGeneration, onExportArchive, onCleanAssets } = props;
+  const { hasActiveGeneration, onExportArchive, projectId } = props;
   const [menuOpen, setMenuOpen] = useState(false);
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [visualOpen, setVisualOpen] = useState(false);
+  const [factsOpen, setFactsOpen] = useState(false);
+  const [cleanCandidates, setCleanCandidates] = useState<AssetCleanupCandidate[]>([]);
+  const [cleanPreviewMessage, setCleanPreviewMessage] = useState("");
+  const currentProjectId = useRef(projectId);
+  currentProjectId.current = projectId;
   const [confirmCleanArmed, setConfirmCleanArmed] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const menuPresence = useAnimatedPresence(menuOpen);
@@ -16,8 +29,10 @@ export function StudioTopbarProjectMenu(props: {
   useEffect(() => {
     if (!menuOpen || hasActiveGeneration) setConfirmCleanArmed(false);
   }, [menuOpen, hasActiveGeneration]);
+  useEffect(() => { setConfirmCleanArmed(false); setCleanCandidates([]); }, [projectId]);
 
   useEscapeLayer(menuOpen, () => {
+    if (visualOpen || factsOpen) return;
     if (confirmCleanArmed) setConfirmCleanArmed(false);
     else setMenuOpen(false);
   });
@@ -25,11 +40,11 @@ export function StudioTopbarProjectMenu(props: {
   useEffect(() => {
     if (!menuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+      if (!visualOpen && !factsOpen && menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
     };
     window.addEventListener("mousedown", onPointerDown);
     return () => window.removeEventListener("mousedown", onPointerDown);
-  }, [menuOpen]);
+  }, [menuOpen, visualOpen, factsOpen]);
 
   return (
     <div ref={menuRef} className="relative">
@@ -38,7 +53,7 @@ export function StudioTopbarProjectMenu(props: {
         className="btn-secondary px-2"
         data-testid="open-project-menu"
         aria-expanded={menuOpen}
-        onClick={() => setMenuOpen((v) => !v)}
+        onClick={() => { if (!visualOpen) setMenuOpen((v) => !v); }}
         title="备份工程与缓存清理"
       >
         <MoreHorizontal className="w-4 h-4 shrink-0 text-[var(--text-secondary)]" />
@@ -71,23 +86,23 @@ export function StudioTopbarProjectMenu(props: {
                 className="aivora-attention-in rounded-lg bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] p-2.5 flex flex-col gap-2"
               >
                 <div className="text-[11px] font-medium text-[var(--accent-amber-ink)]">
-                  确认清理未用缓存文件？
+                  清理预览（暂不可执行）
                 </div>
                 <div className="text-[10px] text-[var(--accent-amber-ink)] opacity-90 leading-snug">
-                  仅删除无镜头与候选引用的孤儿缓存，绝不删历史版本与待试听配乐。
+                  当前无法原子核对文件身份并移动，清理已暂停；预览不会修改文件。
+                </div>
+                <div className="max-h-48 overflow-auto break-all" data-testid="clean-assets-preview">
+                  {cleanPreviewMessage}
+                  {cleanCandidates.map((candidate) => <div key={candidate.path}>{candidate.path}（{candidate.kind === "asset" ? "隔离" : "清理缓存"}，{candidate.size} 字节）</div>)}
                 </div>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     data-testid="confirm-clean-assets-btn"
-                    onClick={() => {
-                      setConfirmCleanArmed(false);
-                      setMenuOpen(false);
-                      onCleanAssets();
-                    }}
+                    disabled
                     className="aivora-pressable flex-1 h-7 rounded-md bg-[var(--accent-danger)] hover:bg-[var(--accent-danger-hover)] text-white text-[11px] font-semibold cursor-pointer"
                   >
-                    确认清理
+                    清理暂不可用
                   </button>
                   <button
                     type="button"
@@ -103,16 +118,32 @@ export function StudioTopbarProjectMenu(props: {
                 type="button"
                 role="menuitem"
                 data-testid="clean-assets-trigger"
-                onClick={() => setConfirmCleanArmed(true)}
+                onClick={() => {
+                  setCleanCandidates([]);
+                  setCleanPreviewMessage("正在检查文件…");
+                  setConfirmCleanArmed(true);
+                  void getDesktopClient().previewAssetCleanup(projectId).then((preview) => {
+                    if (currentProjectId.current !== projectId) return;
+                    setCleanCandidates(preview.candidates);
+                    setCleanPreviewMessage(preview.message);
+                  }).catch((error: unknown) => { if (currentProjectId.current === projectId) setCleanPreviewMessage(String(error)); });
+                }}
                 className="aivora-pressable w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
                 <div className="min-w-0">
                   <div className="font-medium">清理未用缓存文件</div>
-                  <div className="text-[10px] text-[var(--text-muted)]">绝不删除任何历史版本</div>
+                  <div className="text-[10px] text-[var(--text-muted)]">可预览，清理暂不可执行</div>
                 </div>
               </button>
             ))}
+          {!hasActiveGeneration && (restoreOpen ? <QuarantinedAssetsPanel projectId={projectId} onClose={() => setRestoreOpen(false)} /> : (
+            <button type="button" role="menuitem" className="btn-secondary" onClick={() => setRestoreOpen(true)}>预览并恢复隔离素材</button>
+          ))}
+          <button type="button" role="menuitem" className="btn-secondary" onClick={() => setVisualOpen(true)}>视觉规范与版本</button>
+          {visualOpen && <VisualSpecPanel onClose={() => setVisualOpen(false)} />}
+          <button type="button" role="menuitem" className="btn-secondary" onClick={() => setFactsOpen(true)}>作品事实与连戏</button>
+          {factsOpen && <StoryFactsPanel onClose={() => setFactsOpen(false)} />}
         </div>
       )}
     </div>

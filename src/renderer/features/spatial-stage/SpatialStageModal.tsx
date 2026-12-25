@@ -17,6 +17,7 @@ import {
   SceneSpatialWorldSchema,
   type ShotSpatialBlocking,
   type SpatialCameraBookmark,
+  type SpatialRenderPass,
 } from "@shared/types/spatial-stage";
 import { ModalShell } from "../../components/ui/OverlayShell";
 import { getDesktopClient } from "../../lib/desktop-client";
@@ -31,6 +32,7 @@ import {
 } from "./SpatialStageCanvas";
 import { SpatialStageFooter } from "./SpatialStageFooter";
 import { SpatialStageHeader } from "./SpatialStageHeader";
+import { SpatialSceneBinding } from "./SpatialSceneBinding";
 import { SpatialStageInspector } from "./SpatialStageInspector";
 import { SpatialBakeBindingPanel } from "./SpatialBakeBindingPanel";
 import SceneSpatialWorldModal from "./SceneSpatialWorldModal";
@@ -85,7 +87,9 @@ export default function SpatialStageModal(props: Props) {
     );
   }, [workspace, prevShot, currentShot]);
 
+  const [bindingScene, setBindingScene] = useState(false);
   const [viewMode, setViewMode] = useState<SpatialStageViewMode>("camera");
+  const [previewRenderPass, setPreviewRenderPass] = useState<SpatialRenderPass>("backdrop_composite");
   const [activeEdge, setActiveEdge] = useState<EditableKeyframeEdge>("start");
   const activeEdgeRef = useRef<EditableKeyframeEdge>(activeEdge);
   activeEdgeRef.current = activeEdge;
@@ -141,6 +145,7 @@ export default function SpatialStageModal(props: Props) {
     setWorldLoadError(null);
     setPlayProgress(0);
     setActiveEdge("start");
+    setPreviewRenderPass("backdrop_composite");
   }, [open, currentShot.id, routeSupport.supportsDirectRefVideo]);
 
   useEffect(() => {
@@ -344,7 +349,7 @@ export default function SpatialStageModal(props: Props) {
           setBlocking((curr) => mirrorCameraBackToSafeAxis(curr, prevEffectiveBlocking));
           showToast("已将摄像机镜像回 180° 安全轴线侧，角色左右连戏已恢复一致");
         }}
-        onOpenSceneWorld={sceneAsset ? () => setWorldModalOpen(true) : undefined}
+        onOpenSceneWorld={() => sceneAsset ? setWorldModalOpen(true) : setBindingScene(true)}
         v3Actions={<SpatialV3ToolbarActions canUndo={history.canUndo} canRedo={history.canRedo} calibrating={calibrating} hasTwoActors={blocking.actors.length >= 2} onUndo={history.undo} onRedo={history.redo} onToggleCalibrate={() => setCalibrating((v) => !v)} onReverseOts={() => { const pair = computeOtsReversePair(blocking); if (!pair) return; const pose = otsFlip ? pair.otsAtoB : pair.otsBtoA; setOtsFlip((v) => !v); setBlocking((c) => ({ ...c, cameraStart: pose, cameraEnd: pose })); showToast(otsFlip ? "已切换为 A→B 过肩正打（180° 安全轴线）" : "已切换为 B→A 过肩反打（180° 安全轴线）"); }} onExportOpenPack={() => void client.exportSpatialOpenPack({ projectId: workspace.project.id, shotId: currentShot.id }).then((r) => showToast(r.message))} />}
         onClose={onClose}
       />
@@ -353,7 +358,7 @@ export default function SpatialStageModal(props: Props) {
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <div className="flex-1 min-w-0 p-3.5 flex flex-col gap-2.5 bg-[var(--bg-canvas)]">
           <div className="relative flex-1 min-h-0 flex flex-col">
-            <SpatialStageCanvas ref={canvasHandleRef} aspectRatio={workspace.project.aspectRatio} blocking={blocking} playProgress={playProgress} viewMode={viewMode} activeEdge={activeEdge} selectedActorId={selectedActorId} sceneImageUrl={sceneImageUrl} worldAssetUrl={worldAssetUrl} actorImageUrls={actorImageUrls} spatialWorld={sceneAsset?.spatialWorld} onSelectActor={setSelectedActorId} onChangeBlocking={handleChangeBlocking} onWorldError={setWorldLoadError} />
+            <SpatialStageCanvas ref={canvasHandleRef} aspectRatio={workspace.project.aspectRatio} blocking={blocking} previewRenderPass={previewRenderPass} playProgress={playProgress} viewMode={viewMode} activeEdge={activeEdge} selectedActorId={selectedActorId} sceneImageUrl={sceneImageUrl} worldAssetUrl={worldAssetUrl} actorImageUrls={actorImageUrls} spatialWorld={sceneAsset?.spatialWorld} onSelectActor={setSelectedActorId} onChangeBlocking={handleChangeBlocking} onWorldError={setWorldLoadError} />
             {calibrating && <SpatialPerspectiveOverlay widthPx={workspace.project.aspectRatio === "9:16" ? 720 : 1280} heightPx={workspace.project.aspectRatio === "9:16" ? 1280 : 720} onClose={() => setCalibrating(false)} onApply={({ vFovDeg, pitchDeg }) => { setBlocking((c) => ({ ...c, cameraStart: { ...c.cameraStart, fovDeg: Math.round(vFovDeg), position: [c.cameraStart.position[0], c.cameraStart.position[1] + Math.sin((pitchDeg * Math.PI) / 180) * 1.2, c.cameraStart.position[2]] } })); setCalibrating(false); showToast(`已按 fSpy 双灭点标定应用焦距 FOV ${vFovDeg.toFixed(1)}°`); }} />}
           </div>
 
@@ -411,16 +416,19 @@ export default function SpatialStageModal(props: Props) {
             {promptPreview && (
               <p
                 data-testid="spatial-compiled-prompt-preview"
-                className="text-[10px] text-[var(--text-muted)] truncate"
+                className="text-[11px] text-[var(--text-secondary)] max-h-20 overflow-y-auto"
                 title={promptPreview}
               >
-                自动注入连戏锚点：{promptPreview}
+                机位与走位的文字草稿 · {promptPreview}
               </p>
             )}
           </div>
         </div>
 
         <SpatialStageInspector
+          previewRenderPass={previewRenderPass}
+          onChangePreviewRenderPass={setPreviewRenderPass}
+          hasSceneImage={Boolean(sceneImageUrl)}
           blocking={blocking}
           activeEdge={activeEdge}
           selectedActorId={selectedActorId}
@@ -463,6 +471,7 @@ export default function SpatialStageModal(props: Props) {
         onBakeAndGenFirstFrame={() => void handleBakeAndApply({ openFirstFrameGen: true })}
         onBakeAndApply={() => void handleBakeAndApply()}
       />
+      <SpatialSceneBinding open={bindingScene} workspace={workspace} shot={currentShot} onClose={() => setBindingScene(false)} onBound={() => { setBindingScene(false); setWorldModalOpen(true); }} />
       {sceneAsset && worldModalOpen && (
         <SceneSpatialWorldModal
           open={worldModalOpen}

@@ -1,8 +1,11 @@
 import { useState } from "react";
 import { Layers, Sparkles, Trash2 } from "lucide-react";
 import { buildDefaultOverlayCard, OVERLAY_PRESETS } from "@shared/soundscape";
+import { resolveActiveVisualTake } from "@shared/media-selection";
+import { isTimedVisualReviewCurrent, makeTimedVisualReview } from "@shared/timed-visual-review";
 import type { OverlayPreset, Shot, ShotOverlayCard } from "@shared/types/domain";
 import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
+import { useStudioStore } from "../../store/useStudioStore";
 
 export function ShotOverlayControls(props: {
   shot: Shot;
@@ -10,6 +13,8 @@ export function ShotOverlayControls(props: {
 }) {
   const { shot, onChange } = props;
   const card = shot.overlayCard ?? null;
+  const takes = useStudioStore((store) => store.workspace?.takes);
+  const visual = takes ? resolveActiveVisualTake(shot, takes) : null;
   const [open, setOpen] = useState(Boolean(card));
   const activeMeta = card ? OVERLAY_PRESETS.find((p) => p.id === card.preset) : null;
 
@@ -69,6 +74,7 @@ export function ShotOverlayControls(props: {
 
           {card && (
             <div className="flex flex-col gap-1.5 pt-1">
+              {visual?.kind === "video" && <button type="button" disabled={!visual.mediaSha256} onClick={() => onChange({ ...card, visualReview: makeTimedVisualReview(shot, visual, card) })}>{!visual.mediaSha256 ? "素材缺摘要，请重新导入" : isTimedVisualReviewCurrent(shot, visual, card) ? "已核对当前画面" : "核对当前画面后确认包装时码"}</button>}
               <input
                 type="text"
                 data-testid="overlay-title-input"

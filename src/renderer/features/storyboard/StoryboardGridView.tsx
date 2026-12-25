@@ -12,13 +12,14 @@ export function StoryboardGridView(props: {
   shots: Shot[];
   takes: Take[];
   assets: Asset[];
+  visualContext?: { projectId: string; visualSpecs: import("@shared/types/visual-spec").VisualSpecVersion[] };
   activeShotId: string | null;
   isPortrait: boolean;
   preGenIssues: PreGenQcIssue[];
   resolveSrc: (mediaPath: string | null | undefined) => string | null;
   onPickShot: (shotId: string) => void;
 }) {
-  const { shots, takes, assets, activeShotId, isPortrait, preGenIssues, resolveSrc, onPickShot } = props;
+  const { shots, takes, assets, visualContext, activeShotId, isPortrait, preGenIssues, resolveSrc, onPickShot } = props;
   const issueCountByShotId = new Map<string, number>();
   for (const iss of preGenIssues) {
     issueCountByShotId.set(iss.shotId, (issueCountByShotId.get(iss.shotId) ?? 0) + 1);
@@ -37,7 +38,7 @@ export function StoryboardGridView(props: {
           const take = resolvePreviewVisualTake(shot, takes);
           const src = resolveSrc(take?.mediaPath);
           const isVideo = isVideoMediaPath(take?.mediaPath);
-          const status = evaluateShotVisualStatus(shot, takes, assets);
+          const status = evaluateShotVisualStatus(shot, takes, assets, visualContext);
           const trim = resolveShotTrimWindow(shot);
           const active = shot.id === activeShotId;
           const warnCount = issueCountByShotId.get(shot.id) ?? 0;

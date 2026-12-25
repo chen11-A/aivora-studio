@@ -11,6 +11,8 @@ import {
 import { SkillMdRegistry } from "../skills/skill-md-registry";
 import type { ProjectStore } from "../storage/project-store";
 import { SharedAssetLibrary } from "../storage/shared-asset-library";
+import { proposeMcpChange } from "./mcp-change-review";
+import { listMcpSharedAssets, proposeMcpSharedImport } from "./mcp-shared-review";
 
 export type McpToolDefinition = {
   name: string;
@@ -21,7 +23,7 @@ export type McpToolDefinition = {
 export const MCP_TOOL_DEFINITIONS: ReadonlyArray<McpToolDefinition> = [
   {
     name: "list_projects",
-    description: "List AIVORA Studio projects in the local workspace (read-only, zero credentials exposed).",
+    description: "List only the project authorized for this MCP session.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -47,7 +49,7 @@ export const MCP_TOOL_DEFINITIONS: ReadonlyArray<McpToolDefinition> = [
   {
     name: "update_shot_edit",
     description:
-      "Non-destructively edit a shot's trim, seam transition, J/L-cut, seam SFX, in-shot action SFX, subtitle, or 2D overlay card.",
+      "Propose a shot edit for review and approval in AIVORA; never applies it directly.",
     inputSchema: {
       type: "object",
       properties: {
@@ -69,7 +71,7 @@ export const MCP_TOOL_DEFINITIONS: ReadonlyArray<McpToolDefinition> = [
   },
   {
     name: "update_episode_soundscape",
-    description: "Set an episode's ambient bed preset (rain_night, night_wind, ancient_street, indoor_room, tension_drone, none) and volume.",
+    description: "Propose an episode ambience change for review and approval in AIVORA.",
     inputSchema: {
       type: "object",
       properties: {
@@ -84,15 +86,15 @@ export const MCP_TOOL_DEFINITIONS: ReadonlyArray<McpToolDefinition> = [
   },
   {
     name: "list_shared_assets",
-    description: "List locked character/scene/prop assets in the cross-project workspace shared library.",
+    description: "List shared asset names and digests only when the author explicitly allowed library disclosure for this session.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "import_shared_asset_to_project",
-    description: "Pull a shared character/scene/prop asset from the workspace library into a target project.",
+    description: "Propose a new shared asset for author review; never overwrites an existing asset or imports immediately.",
     inputSchema: {
       type: "object",
-      properties: { projectId: { type: "string" }, sharedAssetId: { type: "string" } },
+      properties: { projectId: { type: "string" }, sharedAssetId: { type: "string" }, targetName: { type: "string" } },
       required: ["projectId", "sharedAssetId"],
       additionalProperties: false,
     },
@@ -119,16 +121,17 @@ const McpUpdateShotSchema = z.object({
   audioJcutSec: z.number().min(-0.8).max(0.8).optional(),
   seamSfxType: SeamSfxKindSchema.optional(),
   subtitle: z.string().max(400).optional(),
-  actionSfxCues: z.array(ShotActionSfxSchema).max(8).optional(),
-  overlayCard: ShotOverlayCardSchema.nullable().optional(),
-});
+  // External proposals may not assert the author's trusted visual-review evidence.
+  actionSfxCues: z.array(ShotActionSfxSchema.omit({ visualReview: true }).strict()).max(8).optional(),
+  overlayCard: ShotOverlayCardSchema.omit({ visualReview: true }).strict().nullable().optional(),
+}).strict();
 
 const McpSoundscapeSchema = z.object({
   projectId: z.string().min(1),
   episodeId: z.string().min(1),
   ambiencePreset: AmbiencePresetSchema,
   ambienceVolumeDb: z.number().min(-42).max(-6).default(-26),
-});
+}).strict();
 
 export type JsonRpcRequest = {
   jsonrpc?: string;
@@ -147,14 +150,20 @@ export type JsonRpcResponse = {
 export function executeMcpToolCall(deps: {
   projects: ProjectStore;
   sharedLib: SharedAssetLibrary;
+  authorizedProjectId: string;
+  sessionId: string;
+  allowSharedLibrary: boolean;
   onProjectMutated?: (projectId: string) => void;
   toolName: string;
   args: Record<string, unknown>;
 }): { ok: boolean; payload: unknown; summary: string } {
-  const { projects, sharedLib, onProjectMutated, toolName, args } = deps;
+  const { projects, authorizedProjectId, sessionId, allowSharedLibrary, toolName, args } = deps;
+  if ((toolName === "list_shared_assets" || toolName === "import_shared_asset_to_project") && !allowSharedLibrary) throw new Error("作者尚未允许本会话读取共享素材库。");
+  if (toolName === "list_shared_assets") return { ok: true, payload: { items: listMcpSharedAssets(projects) }, summary: "读取作者授权的共享库名称和摘要" };
+  if (toolName !== "list_projects" && args.projectId !== authorizedProjectId) throw new Error("本次 MCP 会话只允许访问启动时选定的作品。");
 
   if (toolName === "list_projects") {
-    const list = projects.listProjects().map((p) => ({
+    const list = projects.listProjects().filter((p) => p.id === authorizedProjectId).map((p) => ({
       id: p.id,
       name: p.name,
       aspectRatio: p.aspectRatio,
@@ -221,64 +230,28 @@ export function executeMcpToolCall(deps: {
 
   if (toolName === "update_shot_edit") {
     const parsed = McpUpdateShotSchema.parse(args);
-    const updated = projects.updateShot(parsed);
-    onProjectMutated?.(parsed.projectId);
+    const proposal = proposeMcpChange(projects, parsed.projectId, sessionId, "shot", parsed);
     return {
       ok: true,
-      payload: {
-        shotId: updated.id,
-        title: updated.title,
-        trimInSec: updated.trimInSec,
-        trimOutSec: updated.trimOutSec,
-        seamTransitionType: updated.seamTransitionType,
-        seamSfxType: updated.seamSfxType,
-        actionSfxCues: updated.actionSfxCues ?? [],
-        overlayCard: updated.overlayCard ?? null,
-        subtitle: updated.subtitle,
-      },
-      summary: `修改镜头「${updated.title}」`,
+      payload: proposal,
+      summary: "已提交镜头变更预览，等待作品作者确认",
     };
   }
 
   if (toolName === "update_episode_soundscape") {
     const parsed = McpSoundscapeSchema.parse(args);
-    const now = new Date().toISOString();
-    projects.withProjectDb(parsed.projectId, (db) => {
-      const ep = db.get<{ id: string }>(`SELECT id FROM episodes WHERE id = ?`, parsed.episodeId);
-      if (!ep) throw new Error("分集不存在");
-      db.transaction(() => {
-        db.run(
-          `UPDATE episodes SET ambience_preset = ?, ambience_volume_db = ?, updated_at = ? WHERE id = ?`,
-          parsed.ambiencePreset,
-          parsed.ambienceVolumeDb,
-          now,
-          parsed.episodeId,
-        );
-        db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, parsed.projectId);
-      });
-    });
-    onProjectMutated?.(parsed.projectId);
+    const proposal = proposeMcpChange(projects, parsed.projectId, sessionId, "soundscape", parsed);
     return {
       ok: true,
-      payload: parsed,
-      summary: `更新环境底噪为 ${parsed.ambiencePreset} (${parsed.ambienceVolumeDb} dB)`,
+      payload: proposal,
+      summary: "已提交环境声变更预览，等待作品作者确认",
     };
   }
 
-  if (toolName === "list_shared_assets") {
-    const items = sharedLib.list().map(({ previewDataUrl: _unused, ...rest }) => {
-      void _unused;
-      return rest;
-    });
-    return { ok: true, payload: { items }, summary: `列出 ${items.length} 项共享资产` };
-  }
-
   if (toolName === "import_shared_asset_to_project") {
-    const projectId = z.string().min(1).parse(args.projectId);
-    const sharedAssetId = z.string().min(1).parse(args.sharedAssetId);
-    const res = sharedLib.importIntoProject({ projectId, sharedAssetId });
-    onProjectMutated?.(projectId);
-    return { ok: true, payload: { assetId: res.assetId, message: res.message }, summary: res.message };
+    const parsed = z.object({ projectId: z.string().min(1), sharedAssetId: z.string().min(1), targetName: z.string().trim().min(1).max(80).optional() }).strict().parse(args);
+    const proposal = proposeMcpSharedImport(projects, parsed.projectId, sessionId, parsed.sharedAssetId, parsed.targetName);
+    return { ok: true, payload: { id: proposal.id, status: proposal.status, kind: proposal.kind }, summary: "已提交共享素材导入预览，等待作品作者确认" };
   }
 
   if (toolName === "list_skill_templates") {

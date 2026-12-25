@@ -56,7 +56,7 @@ export function computeSpatialBlockingDigest(blocking: ShotSpatialBlocking): str
 }
 
 export function isSpatialBlockingBakeStale(blocking: ShotSpatialBlocking | null | undefined): boolean {
-  if (!blocking || !blocking.bakedRefVideoPath) return false;
+  if (!blocking || !(blocking.bakedRefVideoPath || blocking.bakedFirstFramePath || blocking.bakedLastFramePath)) return false;
   if (!blocking.bakedDigest) return true;
   return computeSpatialBlockingDigest(blocking) !== blocking.bakedDigest;
 }

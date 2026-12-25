@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ModelRouting, ProviderConfigView } from "@shared/types/provider";
 import { getJobKindLabel, getProtocolBadgeLabel, getVoicePresetLabel } from "./human-labels";
-import { computeAutoFillRouting } from "./provider-auto-route";
+import { computeAutoFillRouting, supportsOAuthModel } from "./provider-auto-route";
 
 function makeProvider(partial: Partial<ProviderConfigView>): ProviderConfigView {
   return {
@@ -27,6 +27,23 @@ function makeProvider(partial: Partial<ProviderConfigView>): ProviderConfigView 
 }
 
 describe("UX helpers (auto-routing & plain-Chinese labels)", () => {
+  it("keeps GPT login text-only and video-only providers out of other slots", () => {
+    expect(supportsOAuthModel("script", "chatgpt-web", "gpt-6-astra")).toBe(true);
+    for (const model of ["gpt-image-1", "gpt-4o-mini-tts", "sora-2", "whisper-1", "gpt-audio"]) {
+      for (const cap of ["script", "image", "video", "tts"] as const) expect(supportsOAuthModel(cap, "chatgpt-web", model)).toBe(false);
+    }
+    expect(supportsOAuthModel("image", "grok-web", "grok-imagine-image")).toBe(true);
+    const routing: ModelRouting = {
+      script: { source: "oauth", sourceId: "chatgpt-web", modelId: "gpt-6-astra" },
+      image: null, tts: null, video: null,
+    };
+    const provider = makeProvider({ purpose: "video-only", models: ["gemini-omni-1.2-flash"] });
+    const { next, filledCaps } = computeAutoFillRouting(routing, provider);
+    expect(filledCaps).toEqual(["video"]);
+    expect(next.script).toEqual(routing.script);
+    expect(computeAutoFillRouting(routing, makeProvider({ purpose: "video-only" })).filledCaps).toEqual([]);
+  });
+
   it("auto-fills all 4 unassigned stages when saving a Gemini Official provider", () => {
     const emptyRouting: ModelRouting = { script: null, image: null, video: null, tts: null };
     const { next, filledCaps } = computeAutoFillRouting(emptyRouting, makeProvider({}));

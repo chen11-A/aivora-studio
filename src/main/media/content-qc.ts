@@ -175,7 +175,7 @@ export function runEpisodeContentAndSubtitleQc(input: {
         message: "有台词但说话人未确认",
         suggestion: "在分镜页右侧确认说话人角色并补齐配音",
       });
-    } else if (shot.dialogue.trim() && effectiveSpeech.status.state === "stale") {
+    } else if (shot.dialogue.trim() && shot.audioMode !== "native_dialogue" && effectiveSpeech.status.state === "stale") {
       issues.push({
         id: `cqc_stalespeech_${shot.id}`,
         severity: "error",
@@ -203,7 +203,7 @@ export function runEpisodeContentAndSubtitleQc(input: {
         message: "缺配音（仅有台词文本，尚未采用配音版本）",
         suggestion: "在分镜页生成或导入对白配音后采用",
       });
-    } else if (speech?.durationSec) {
+    } else if (shot.audioMode !== "native_dialogue" && speech?.durationSec) {
       const spStart = Math.max(0, shot.speechOffsetSec ?? 0);
       const spEnd =
         shot.speechTrimEndSec !== undefined &&

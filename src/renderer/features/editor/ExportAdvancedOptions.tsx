@@ -84,6 +84,7 @@ export function ExportAdvancedOptions(props: {
             {probe ? probe.label : "正在探测编码器…"}
           </span>
         </div>
+        {probe?.unavailableReasons && Object.keys(probe.unavailableReasons).length > 0 && <details className="text-[10px] text-[var(--text-muted)]"><summary>硬件编码测试详情；不可用时使用 CPU</summary>{Object.entries(probe.unavailableReasons).map(([encoder, reason]) => <div key={encoder} className="break-all">{encoder}：{reason}</div>)}</details>}
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"

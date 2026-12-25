@@ -1,0 +1,53 @@
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { expect, it } from "vitest";
+import { autoInferShotBlocking, computeSpatialBlockingDigest } from "../../shared/spatial-auto-blocking";
+import { OAuthManager } from "../auth/auth-manager";
+import { GlobalConfigStore } from "../storage/global-store";
+import { ProjectStore } from "../storage/project-store";
+import { GenerationJobQueue } from "./job-queue";
+import { ProviderRateLimiter } from "./provider-rate-limiter";
+import { detectGenerationPlanDrift } from "./plan-drift";
+import { GEMINI_OFFICIAL_BASE_URL, GEMINI_OMNI_VIDEO_MODEL } from "../../shared/types/provider";
+import { SpatialActorTrackSchema } from "../../shared/types/spatial-stage";
+import { spatialBakeContextDigest } from "./spatial-bake-context";
+
+it("discloses a renamed baked take and blocks it when its spatial binding is removed after approval", async () => {
+  const root=mkdtempSync(path.join(tmpdir(),"aivora-spatial-provenance-"));
+  const projects=new ProjectStore(path.join(root,"projects"));
+  const config=new GlobalConfigStore(path.join(root,"config"),{isAvailable:()=>true,encryptToBase64:s=>Buffer.from(s).toString("base64"),decryptFromBase64:s=>Buffer.from(s,"base64").toString()});
+  const held:Array<()=>void>=[];
+  try {
+    const ws=projects.createProject({name:"改名垫图",aspectRatio:"16:9"}),shot=ws.shots[0]!,id=ws.project.id;
+    const guide=path.join(ws.dirPath,"assets","guide.png");
+    writeFileSync(guide,Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rrsAAAAASUVORK5CYII=","base64"));
+    const imported=path.join(root,"renamed.png");copyFileSync(guide,imported);
+    const original={...autoInferShotBlocking({workspace:ws,shot}),actors:[SpatialActorTrackSchema.parse({assetId:"actor",label:"林晚",startPos:[0,0,0],endPos:[0,0,0]})],bakedFirstFramePath:"assets/guide.png",bakedLastFramePath:null,bakedRefVideoPath:null};
+    const blocking={...original,bakedDigest:computeSpatialBlockingDigest(original),bakedContextDigest:spatialBakeContextDigest(ws,shot,original)};
+    projects.updateShot({projectId:id,shotId:shot.id,spatialBlocking:blocking});
+    projects.importShotTakeFromPath({projectId:id,shotId:shot.id,kind:"image",sourceFilePath:imported});
+    expect(projects.openProject(id).takes.some(take=>take.providerInfo.includes("[3D预演垫图]"))).toBe(true);
+    const provider=config.saveProvider({name:"mock",protocol:"gemini-official",baseUrl:GEMINI_OFFICIAL_BASE_URL,apiKey:"key",models:[GEMINI_OMNI_VIDEO_MODEL],enabled:true});
+    config.updateRouting({image:null,video:{source:"provider",sourceId:provider.id,modelId:GEMINI_OMNI_VIDEO_MODEL},tts:null,script:null});
+    const limiter=new ProviderRateLimiter();let posts=0;
+    const queue=new GenerationJobQueue(projects,config,new OAuthManager(config,async()=>undefined),async()=>{posts++;throw new Error("unexpected POST")},1,2,limiter);
+    const plan=queue.preparePlan({projectId:id,shotId:shot.id,kind:"video"});
+    expect(plan.canRun,plan.blockingReason ?? "").toBe(true);
+    expect(plan.visualInputs?.images.length).toBeGreaterThan(0);
+    expect(plan.visualInputs?.spatial?.image).toBe(true);
+    expect(detectGenerationPlanDrift(projects.openProject(id),plan).reasons).toEqual([]);
+    for(let i=0;i<4;i++)held.push(await limiter.acquire(`gemini-official:${provider.id}`,4));
+    const pending=queue.confirmAndRun(plan);
+    projects.updateShot({projectId:id,shotId:shot.id,spatialBlocking:null});
+    held.splice(0).forEach(release=>release());
+    await expect(pending).resolves.toMatchObject({ok:false});
+    expect(posts).toBe(0);
+    projects.closeAll();
+    const reopened=projects.openProject(id);
+    expect(reopened.shots[0]?.spatialBlocking).toBeNull();
+    const after=queue.preparePlan({projectId:id,shotId:shot.id,kind:"video"});
+    expect(after.canRun).toBe(false);
+    expect(after.blockingReason).toMatch(/空间|烘焙|预演/);
+  } finally {held.forEach(release=>release());projects.closeAll();config.close();rmSync(root,{recursive:true,force:true});}
+});
