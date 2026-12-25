@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
+import { hasRejectedMedia } from "../../shared/rejected-media";
+import { lockedMediaIntegrityErrors } from "./locked-media-integrity";
+import { checkTailInput } from "./tail-input-check";
+import { runPlanExtensionsDrift, type PlanExtension } from "./plan-extension";
 import { existsSync, readFileSync } from "node:fs";
-import {
-  compileConcreteContinuityDirectives,
-  resolveUpstreamAdoptedTakeForShot,
-} from "../../shared/continuity-validator";
+import { resolveUpstreamAdoptedTakeForShot } from "../../shared/continuity-validator";
+import { compileShotContinuityDirectivesSection } from "../providers/cinematic-prompt-builder";
 import {
   resolveConfirmedFirstFrameTake,
   resolveShotSpeechVoiceId,
@@ -47,9 +49,13 @@ export function formatPlanDriftPauseMessage(reasons: string[]): string {
 export function detectGenerationPlanDrift(
   ws: ProjectWorkspace,
   plan: GenerationPlan,
+  options: { extensions?: ReadonlyArray<PlanExtension> } = {},
 ): { drifted: boolean; reasons: string[] } {
   const locked = plan.lockedInput;
   const reasons: string[] = [];
+  if (hasRejectedMedia(ws, [locked.firstFrameMediaSha256, locked.lastFrameMediaSha256, locked.referenceVideoMediaSha256, locked.referenceMediaSha256, ...(locked.referenceItems ?? []).map((item) => item.mediaSha256)])) reasons.push("参考素材已被拒绝");
+
+  reasons.push(...lockedMediaIntegrityErrors(ws.dirPath, locked));
 
   if (plan.assetId && plan.kind === "image") {
     const asset = ws.assets.find((a) => a.id === plan.assetId);
@@ -59,6 +65,7 @@ export function detectGenerationPlanDrift(
     const curPortrait = buildAssetPortraitPrompt(ws, plan.assetId);
     if (curPortrait.prompt !== locked.finalPrompt) reasons.push("定妆设定/提示词");
     if (ws.project.aspectRatio !== locked.aspectRatio) reasons.push("画幅比例");
+    reasons.push(...runPlanExtensionsDrift(options.extensions, { workspace: ws, plan, shot: null }));
     return { drifted: reasons.length > 0, reasons };
   }
 
@@ -66,6 +73,7 @@ export function detectGenerationPlanDrift(
   if (!shot) {
     return { drifted: true, reasons: ["镜头已删除"] };
   }
+  reasons.push(...runPlanExtensionsDrift(options.extensions, { workspace: ws, plan, shot }));
 
   if (locked.seamContinuationOverride) {
     if (ws.project.aspectRatio !== locked.aspectRatio) {
@@ -207,8 +215,8 @@ export function detectGenerationPlanDrift(
       .sort((a, b) => a.orderIndex - b.orderIndex);
     const idx = epShots.findIndex((s) => s.id === shot.id);
     const prevShot = idx > 0 ? epShots[idx - 1]! : null;
-    const curDirectives = compileConcreteContinuityDirectives(ws, shot, prevShot,
-      plan.kind === "image" ? (isEndFrameImage ? "end_frame" : "first_frame") : "video");
+    const curDirectives = compileShotContinuityDirectivesSection({ workspace: ws, shot, prevShot,
+      target: plan.kind === "image" ? (isEndFrameImage ? "end_frame" : "first_frame") : "video" }).directives;
     if (JSON.stringify(curDirectives) !== JSON.stringify(locked.continuityDirectives)) {
       reasons.push("连戏约束");
     }
@@ -220,6 +228,8 @@ export function detectGenerationPlanDrift(
   ) {
     const curUp = resolveUpstreamAdoptedTakeForShot(ws, shot, locked.upstreamAdoptedTake.usedTailAnchor);
     const prevUp = locked.upstreamAdoptedTake;
+    if (plan.kind === "video" && checkTailInput(ws.dirPath, shot, confirmedFirstFrame, curUp)?.reason)
+      reasons.push("上一镜末帧来源或文件已变化");
     if (
       !curUp ||
       curUp.shotId !== prevUp.shotId ||

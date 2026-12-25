@@ -117,6 +117,17 @@ export function quotePaidAction(input: {
 }): BudgetQuote {
   const dur = Math.max(1, Math.round(input.durationSec ?? 5));
   if (input.kind === "video") {
+    if (input.modelId === "gemini-omni-1.2-flash" && (!input.resolution || ["360p", "720p"].includes(input.resolution))) {
+      // Standard output tokens only. https://aistudio.google.com/docs/pricing#gemini-omni-1.2-flash
+      const resolutionTier = input.resolution ?? "720p";
+      const seconds = Math.max(3, Math.ceil(input.durationSec ?? 5));
+      const tokensPerSecond = resolutionTier === "360p" ? 1931 : 5792;
+      const quotedCents = Math.ceil(tokensPerSecond * seconds * 1200 / 1_000_000);
+      return {
+        kind: "video", pricingBasis: "estimated_unit", modelTier: "premium_video", resolutionTier, quotedCents,
+        summary: `视频输出预估 $${(quotedCents / 100).toFixed(2)}（${resolutionTier} · ${seconds}s）。输入等费用另计，赠金以 Google 账单为准。`,
+      };
+    }
     const { centsPerSec, modelTier, resMultiplier, resolutionTier } = resolveVideoPricingFactors(
       input.modelId,
       input.resolution,

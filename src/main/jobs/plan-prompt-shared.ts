@@ -2,6 +2,13 @@ import { distillMotionOnlyVideoPrompt } from "../../shared/prompt-distiller";
 import type { Shot } from "../../shared/types/domain";
 import type { LockedReferenceMediaItem } from "../../shared/types/jobs";
 import { buildMultiRefSlotBindingHeader } from "../providers/ref-image-injector";
+import { supportsSpeechStyle } from "../../shared/speech-style";
+
+export function planSpeechStyle(kind: string, shot: Shot | null | undefined, route: { protocol: string; modelId: string; baseUrl: string } | null) {
+  const requested = kind === "speech" ? shot?.speechStyle?.trim() : "";
+  const style = requested && route && supportsSpeechStyle(route) ? requested : undefined;
+  return { style, skipped: Boolean(requested && !style) };
+}
 
 /**
  * Shared between plan-builder (confirm time) and plan-drift (dispatch time).

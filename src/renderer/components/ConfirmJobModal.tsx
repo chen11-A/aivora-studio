@@ -2,6 +2,7 @@ import { SPEECH_STYLE_SKIPPED } from "@shared/speech-style";
 import { useRef, useState } from "react";
 import { AlertTriangle, Cpu, Lock, ShieldCheck, Sparkles, X } from "lucide-react";
 import { PERFORMANCE_PROFILE_META } from "@shared/types/performance-sheet";
+import type { GenerationPlan } from "@shared/types/jobs";
 import { useAiGenerationStore } from "../store/useAiGenerationStore";
 import { useStudioStore } from "../store/useStudioStore";
 import { getDesktopClient } from "../lib/desktop-client";
@@ -17,6 +18,48 @@ function LockedReferenceThumbnail({ projectId, relativePath }: { projectId: stri
   return src ? (
     <img src={src} onError={() => setFailed(true)} alt="实际锁定输入图预览" className="mt-1 h-14 w-24 self-end rounded object-contain" />
   ) : <span className="text-[10px] text-[var(--text-muted)]">预览不可用</span>;
+}
+
+function VisualInputSummary({ plan }: { plan: GenerationPlan }) {
+  const inputs = plan.visualInputs;
+  if (!inputs) return null;
+  const { images, spatial, video } = inputs;
+  const upstream = plan.lockedInput.upstreamAdoptedTake;
+  const spatialInputs = spatial && [
+    spatial.text && "机位与走位文字",
+    spatial.image && "沙盘参考图",
+    spatial.motion && "沙盘运镜视频",
+  ].filter(Boolean);
+  const textOnly = !images.length && !video;
+  const chosen = new Set(images.map((image) => image.mediaPath));
+  const omitted = (plan.lockedInput.referenceItems ?? []).filter((item) => !chosen.has(item.mediaPath));
+  return (
+    <section data-testid="planned-visual-inputs" className="rounded-xl border border-[var(--border-subtle)] p-3 text-[12px] text-[var(--text-secondary)] space-y-1.5">
+      <div className="font-semibold text-[var(--text-primary)]">
+        {plan.canRun ? "本次将发送" : "当前计划 · 已拦截"} · {textOnly ? "仅文字" : "文字"}
+        {images.length > 0 && <>、{images.length} 张图片</>}{video && "、1 段参考视频"}
+      </div>
+      {images.length > 0 && <div className="flex gap-2 flex-wrap">
+        {images.map((item, index) => <div key={index} className="max-w-full break-words">
+          <span>{index + 1}. {item.label}</span>
+          {(plan.kind !== "video" || plan.videoGenMode === "multimodal_ref" ||
+            item.mediaPath !== plan.lockedInput.referenceMediaPath) &&
+            <LockedReferenceThumbnail projectId={plan.projectId} relativePath={item.mediaPath} />}
+        </div>)}
+      </div>}
+      {omitted.length > 0 && <p className="text-[var(--accent-amber-text)]">本次不发送的图片 · {omitted.map((item) => item.label).join("、")}</p>}
+      {plan.kind === "video" && upstream?.usedTailAnchor && upstream.takeId && (
+        inputs.verifiedTailFrame
+          ? <p>首帧来自上一镜「{upstream.shotTitle}」v{upstream.takeVersion}，取自 {upstream.trimInSec.toFixed(2)}–{upstream.trimOutSec.toFixed(2)} 秒采用区间的最后一帧。只带入静帧，不含上一镜的动作。</p>
+          : <p>上一镜「{upstream.shotTitle}」的末帧未确认为本次输入。请核对下方参考图。</p>)}
+      {plan.kind === "video" && textOnly &&
+        <p className="text-[var(--accent-amber-text)]">没有上传上一镜画面。需要连拍效果时，请先核对上一镜末帧，再设为本镜首帧。</p>}
+      {spatialInputs && <p data-testid="spatial-input-summary">
+        3D 预演 · {spatialInputs.length ? spatialInputs.join("、") : "未带入"}
+        {!spatial?.motion && "。不发送沙盘视频"}{!spatial?.image && "。不发送沙盘图片"}
+      </p>}
+    </section>
+  );
 }
 
 export function ConfirmJobModal() {
@@ -49,12 +92,12 @@ export function ConfirmJobModal() {
       onClose={close}
       ariaLabel="确认发起 AI 生成"
       testId="confirm-job-modal"
-      maxWidthClass="max-w-[500px]"
-      className="p-5 flex flex-col gap-4"
+      maxWidthClass="max-w-[580px]"
+      className="max-h-[90vh] flex flex-col"
     >
       {activePlan && (
         <>
-          <div className="flex items-center justify-between">
+          <div className="flex shrink-0 items-center justify-between px-5 py-3 border-b border-[var(--border-subtle)]">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-[var(--accent-primary-text)]" />
               <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
@@ -71,6 +114,7 @@ export function ConfirmJobModal() {
             </button>
           </div>
 
+          <div className="panel-scroll min-h-0 overflow-y-auto px-5 py-3 space-y-3" key={activePlan.planId}>
           <div className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-3.5 text-[12px] flex flex-col gap-1.5 text-[var(--text-secondary)]">
             <div className="flex justify-between gap-2">
               <span>目标镜头</span>
@@ -94,7 +138,7 @@ export function ConfirmJobModal() {
                     ? "首尾帧桥接"
                     : activePlan.videoGenMode === "multimodal_ref"
                       ? "多模态参考"
-                      : "首帧图生"}
+                      : activePlan.lockedInput.referenceMediaPath ? "首帧图生" : "文生视频"}
                   {activePlan.nativeAudioEnabled ? " · 原生音画同出" : ""}
                 </span>
               </div>
@@ -158,7 +202,9 @@ export function ConfirmJobModal() {
             {activePlan.referenceVideoPath && (
               <div className="flex justify-between gap-2">
                 <span>运镜/特效参考视频</span>
-                <span className="text-[var(--accent-success-text)]">已绑定参考视频</span>
+                {activePlan.visualInputs && !activePlan.visualInputs.video ?
+                  <span className="text-[var(--accent-amber-text)]">已绑定，本次不发送</span> :
+                  <span>已绑定参考视频</span>}
               </div>
             )}
             {activePlan.upstreamDurationNote && (
@@ -177,17 +223,12 @@ export function ConfirmJobModal() {
             )}
           </div>
 
-          {activePlan.kind !== "speech" && (
+          {activePlan.visualInputs ? <VisualInputSummary plan={activePlan} /> : activePlan.kind !== "speech" && activePlan.injectedRefs.length > 0 && (
             <div className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-3 flex flex-col gap-1.5">
               <div className="text-[11px] font-semibold text-[var(--text-secondary)] flex items-center gap-1.5 tabular-nums">
                 <Lock className="w-3 h-3 text-[var(--accent-success-text)]" />
-                <span>自动参考的已锁定形象（{activePlan.injectedRefs.length} 项）</span>
+                <span>关联的角色、场景和道具（{activePlan.injectedRefs.length} 项）</span>
               </div>
-              {activePlan.injectedRefs.length === 0 ? (
-                <div className="text-[11px] text-[var(--text-muted)]">
-                  本镜未绑定已锁定角色/场景参考图，将按下方画面描述直接生成。
-                </div>
-              ) : (
                 <div className="flex flex-wrap gap-1.5">
                   {activePlan.injectedRefs.map((ref) => (
                     <span
@@ -198,12 +239,12 @@ export function ConfirmJobModal() {
                     </span>
                   ))}
                 </div>
-              )}
             </div>
           )}
 
-          <div className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-3 text-[11px] text-[var(--text-secondary)] max-h-28 overflow-y-auto whitespace-pre-wrap">
-            {activePlan.promptPreview}
+          <div className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-3 text-[12px] text-[var(--text-secondary)]">
+            <div className="mb-1 font-semibold text-[var(--text-primary)]">{activePlan.kind === "speech" ? "台词" : "本次生成指令"}</div>
+            <div className="whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="locked-generation-prompt">{activePlan.lockedInput.finalPrompt}</div>
             {activePlan.antiDriftTrack === "negative_channel" && activePlan.compiledNegativePrompt && (
               <div className="mt-2 pt-2 border-t border-[var(--border-subtle)] text-[10px] text-[var(--text-muted)]">
                 反向防漂移词：{activePlan.compiledNegativePrompt}
@@ -255,7 +296,8 @@ export function ConfirmJobModal() {
             </span>
           </div>
 
-          <div className="flex justify-end gap-2">
+          </div>
+          <div className="flex shrink-0 justify-end gap-2 px-5 py-3 border-t border-[var(--border-subtle)]">
             <button type="button" className="btn-secondary" onClick={close}>
               取消
             </button>

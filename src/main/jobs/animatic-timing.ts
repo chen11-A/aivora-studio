@@ -65,7 +65,7 @@ export type VideoQualityTierSpec = {
   nativeDraftSupported: boolean;
   seedanceResolution?: "480p" | "720p" | "1080p";
   klingMode?: "std" | "pro";
-  pricingResolution?: "480p" | "720p" | "1080p";
+  pricingResolution?: "360p" | "480p" | "720p" | "1080p";
   notice: string | null;
 };
 
@@ -79,6 +79,14 @@ export function resolveVideoQualityTierSpec(input: {
   tier: VideoQualityTier;
 }): VideoQualityTierSpec {
   const tier = input.tier;
+  if (input.protocol === "gemini-official" && input.modelId === "gemini-omni-1.2-flash") {
+    return {
+      tier,
+      nativeDraftSupported: true,
+      pricingResolution: tier === "draft" ? "360p" : "720p",
+      notice: tier === "draft" ? "Omni 草稿将请求 360p。费用按 Google 实际用量计算。" : null,
+    };
+  }
   if (input.protocol === "seedance-video") {
     return {
       tier,

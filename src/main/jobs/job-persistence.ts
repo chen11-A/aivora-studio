@@ -5,7 +5,7 @@ import { isAmbientOnlyPreservedAudioTake } from "../../shared/media-selection";
 import type { UpstreamAdoptedTakeSnapshot } from "../../shared/types/continuity";
 import type { Job, TakeKind } from "../../shared/types/domain";
 import type { LockedReferenceMediaItem } from "../../shared/types/jobs";
-import type { CustomProviderProtocol } from "../../shared/types/provider";
+import { CHATGPT_MEDIA_UNSUPPORTED, type CustomProviderProtocol } from "../../shared/types/provider";
 import type { OAuthManager } from "../auth/auth-manager";
 import { GROK_API } from "../auth/grok-oauth";
 import type { KlingVideoMode } from "../providers/kling-adapter";
@@ -36,16 +36,19 @@ export async function resolveTrustedLockedSecrets(
   snapshot: LockedProviderSnapshot,
   globalConfig: GlobalConfigStore,
   oauth: OAuthManager,
+  kind?: Job["kind"],
 ): Promise<{ apiKey: string; secondaryKey: string | null; trustedBaseUrl: string }> {
   const cleanUrl = (u: string) => u.trim().replace(/\/+$/, "");
 
+  // ChatGPT login is only consumed by the text Responses client, never as a media API key.
+  if (snapshot.protocol === "oauth-chatgpt" || (snapshot.source === "oauth" && snapshot.sourceId === "chatgpt-web")) {
+    throw new Error(CHATGPT_MEDIA_UNSUPPORTED);
+  }
   if (snapshot.source === "oauth") {
-    const expectedProtocol = snapshot.sourceId === "grok-web" ? "oauth-grok" : "oauth-chatgpt";
-    const canonicalBaseUrl =
-      snapshot.sourceId === "grok-web" ? cleanUrl(GROK_API) : "https://api.openai.com/v1";
+    const canonicalBaseUrl = cleanUrl(GROK_API);
     if (
-      (snapshot.sourceId !== "grok-web" && snapshot.sourceId !== "chatgpt-web") ||
-      snapshot.protocol !== expectedProtocol ||
+      snapshot.sourceId !== "grok-web" ||
+      snapshot.protocol !== "oauth-grok" ||
       cleanUrl(snapshot.baseUrl) !== canonicalBaseUrl
     ) {
       throw new Error(
@@ -56,7 +59,12 @@ export async function resolveTrustedLockedSecrets(
     return { apiKey: token, secondaryKey: null, trustedBaseUrl: canonicalBaseUrl };
   }
 
-  const creds = globalConfig.getProviderCredentials(snapshot.sourceId);
+  const creds = (
+    globalConfig.getProviderCredentials as (
+      providerId: string,
+      use?: "catalog" | { kind: "video"; modelId: string },
+    ) => ReturnType<GlobalConfigStore["getProviderCredentials"]>
+  )(snapshot.sourceId, kind === "video" ? { kind, modelId: snapshot.modelId } : undefined);
   if (!creds || !creds.apiKey) {
     throw new Error(`已锁定的厂家「${snapshot.providerLabel}」在本机未配置或凭据不可用`);
   }
