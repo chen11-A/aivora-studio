@@ -17,6 +17,7 @@ import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedCon
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useDeliveryStore, type DeliveryFilterMode } from "../../store/useDeliveryStore";
 import { useStudioStore } from "../../store/useStudioStore";
+import { useProjectExportOptions } from "../editor/useProjectExportOptions";
 import {
   buildDeliveryEpisodeCards,
   DeliveryDrawer,
@@ -45,6 +46,7 @@ export function DeliveryStage() {
   const [finalizedDurations, setFinalizedDurations] = useState<Map<string, number>>(() => new Map());
 
   const projectId = workspace?.project.id ?? "";
+  const { record: projectOptionsRecord } = useProjectExportOptions(projectId || null);
   const rawEpisodeIds = useMemo(
     () => (workspace ? [...workspace.episodes].sort((a, b) => a.orderIndex - b.orderIndex).map((e) => e.id) : []),
     [workspace],
@@ -216,6 +218,18 @@ export function DeliveryStage() {
           <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
             已选 {orderedSelectedIds.length}/{episodeCards.length} 集
           </span>
+          {projectOptionsRecord && (
+            <span
+              data-testid="delivery-options-version-badge"
+              className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--bg-inset)] border border-[var(--border-subtle)] text-[var(--text-secondary)] tabular-nums"
+              title={`批量导出将继承项目输出方案 v${projectOptionsRecord.revision}（AI标识:${projectOptionsRecord.options.aigcLabeling ? projectOptionsRecord.options.aigcLabelText || "AI生成" : "关"} / 底噪:${projectOptionsRecord.options.autoRoomTone ? "开" : "关"} / 编码:${projectOptionsRecord.options.encoderPreference}）`}
+            >
+              将使用方案 v{projectOptionsRecord.revision}
+              {projectOptionsRecord.contentSha256
+                ? ` · ${projectOptionsRecord.contentSha256.slice(0, 8)}`
+                : ""}
+            </span>
+          )}
           {(queueMessage || queueState) && (
             <span
               data-testid="delivery-queue-status"
@@ -450,6 +464,7 @@ export function DeliveryStage() {
 
         {(session.issuesDrawerOpen || session.settingsDrawerOpen) && (
           <DeliveryDrawer
+            projectId={projectId}
             settingsOpen={session.settingsDrawerOpen}
             mergeAll={session.mergeAll}
             allIssues={allIssues}

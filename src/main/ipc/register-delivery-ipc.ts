@@ -14,6 +14,7 @@ import {
   loadMultiEpisodeQueue,
   runOrResumeMultiEpisodeExport,
 } from "../media/multi-episode-exporter";
+import { readProjectExportOptionsInDb } from "../storage/project-export-options";
 import type { ProjectStore } from "../storage/project-store";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
 
@@ -91,6 +92,9 @@ export function registerDeliveryIpcHandlers(deps: DeliveryIpcDeps): void {
         mkdirSync(outputDir, { recursive: true });
         deps.allowedRevealPaths.add(path.resolve(outputDir));
 
+        const exportOptions = deps.projects.withProjectDb(input.projectId, (db) =>
+          readProjectExportOptionsInDb(db, input.projectId),
+        );
         const report = await runOrResumeMultiEpisodeExport({
           projects: deps.projects,
           projectId: input.projectId,
@@ -100,6 +104,9 @@ export function registerDeliveryIpcHandlers(deps: DeliveryIpcDeps): void {
           exportMode: requestedMode,
           runQc: effectiveRunQc,
           mergeAll: input.mergeAll,
+          outputOptions: exportOptions.options,
+          expectedOptionsRevision: exportOptions.revision,
+          expectedOptionsSha256: exportOptions.contentSha256,
         });
 
         if (report.mergedOutputPath) {

@@ -87,14 +87,38 @@ export function registerV3IpcHandlers(deps: {
     syncEpisodeShotDurationsToSpeech({ projects: deps.projects, ...input }),
   );
 
-  handle(V3_IPC_CHANNELS.INSPECT_SHOT_VISUALS, (input: { projectId: string; shotId: string; forceRefresh?: boolean }) =>
-    inspectShotVisuals({ projects: deps.projects, globalConfig: deps.globalConfig, fetcher, ...input }),
+  handle(
+    V3_IPC_CHANNELS.INSPECT_SHOT_VISUALS,
+    (input: { projectId: string; shotId: string; forceRefresh?: boolean; approvalId?: string }) =>
+      inspectShotVisuals({ projects: deps.projects, globalConfig: deps.globalConfig, fetcher, ...input }),
   );
 
-  handle(V3_IPC_CHANNELS.TRANSLATE_EPISODE_SUBTITLES, (input: { projectId: string; episodeId: string; targetLang: string; glossary?: Record<string, string> }) => {
-    const ws = deps.projects.openProject(input.projectId);
-    return translateEpisodeSubtitlesForDubbing({ workspace: ws, episodeId: input.episodeId, targetLang: input.targetLang, glossary: input.glossary, globalConfig: deps.globalConfig, fetcher });
-  });
+  handle(
+    V3_IPC_CHANNELS.TRANSLATE_EPISODE_SUBTITLES,
+    (input: {
+      projectId: string;
+      episodeId: string;
+      targetLang: string;
+      glossary?: Record<string, string>;
+      shotIds?: string[];
+      cueIds?: string[];
+      approvalId?: string;
+    }) => {
+      const ws = deps.projects.openProject(input.projectId);
+      return translateEpisodeSubtitlesForDubbing({
+        workspace: ws,
+        episodeId: input.episodeId,
+        targetLang: input.targetLang,
+        glossary: input.glossary,
+        shotIds: input.shotIds,
+        cueIds: input.cueIds,
+        approvalId: input.approvalId,
+        globalConfig: deps.globalConfig,
+        projects: deps.projects,
+        fetcher,
+      });
+    },
+  );
 
   handlePaid(V3_IPC_CHANNELS.RUN_LIPSYNC_JOB, async (input: { projectId: string; shotId: string }) => {
     const ws = deps.projects.openProject(input.projectId);

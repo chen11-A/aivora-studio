@@ -1,61 +1,125 @@
+import type { TimedTranslatedCue } from "../../shared/translated-srt";
 import type { ProjectWorkspace } from "../../shared/types/domain";
+import { consumeAuxiliaryApproval } from "../jobs/auxiliary-approval";
+import { budgetedTextFetch } from "../jobs/budgeted-fetch";
 import type { GlobalConfigStore } from "../storage/global-store";
+import type { ProjectStore } from "../storage/project-store";
+import { buildSubtitleTranslationInput } from "./subtitle-translation-input";
 
-export type TranslatedCue = {
-  shotId: string;
-  orderIndex: number;
-  speaker: string;
-  original: string;
-  translated: string;
-};
+export type TranslatedCue = TimedTranslatedCue;
 
 /**
- * Translates an episode's dialogue & subtitles into a target language for overseas short-drama
- * dubbing, locking proper-noun terminology via the project's glossary/cast names.
+ * Translates an episode's finalized timeline cues into a target language for overseas short-drama
+ * dubbing, enforcing explicit auxiliary approval, budget reservation, exact cueId identity
+ * (never deduplicating repeated lines), and missing-only retry.
  */
 export async function translateEpisodeSubtitlesForDubbing(deps: {
   workspace: ProjectWorkspace;
   episodeId: string;
   targetLang: string;
   glossary?: Record<string, string>;
+  shotIds?: string[];
+  cueIds?: string[];
+  approvalId?: string;
   globalConfig: GlobalConfigStore;
+  projects?: ProjectStore;
   fetcher?: typeof fetch;
-}): Promise<{ ok: boolean; cues?: TranslatedCue[]; message: string }> {
-  const { workspace, episodeId, targetLang, glossary = {} } = deps;
-  const shots = workspace.shots
-    .filter((s) => s.episodeId === episodeId && (s.dialogue.trim() || s.subtitle.trim()))
-    .sort((a, b) => a.orderIndex - b.orderIndex);
-  if (shots.length === 0) return { ok: false, message: "本集没有可翻译的台词或字幕" };
-
+}): Promise<{
+  ok: boolean;
+  cues?: TimedTranslatedCue[];
+  missingShotIds?: string[];
+  missingCueIds?: string[];
+  timingSnapshotKey?: string;
+  message: string;
+}> {
+  const { workspace, episodeId, targetLang, glossary } = deps;
   const snap = deps.globalConfig.getSnapshot();
   const binding = snap.routing.script;
   if (!binding || binding.source !== "provider") {
     return { ok: false, message: "请先在「模型中心 → 剧本/对话」绑定翻译可用的文本模型" };
   }
+  if (!deps.projects) {
+    return { ok: false, message: "预算账本不可用，已阻止翻译请求。" };
+  }
+
+  let assertApproval: ReturnType<typeof consumeAuxiliaryApproval>;
+  try {
+    assertApproval = consumeAuxiliaryApproval(
+      deps.projects,
+      deps.globalConfig,
+      {
+        kind: "translation",
+        projectId: workspace.project.id,
+        episodeId,
+        targetLang,
+        ...(glossary && Object.keys(glossary).length > 0 ? { glossary } : {}),
+        ...(deps.shotIds ? { shotIds: deps.shotIds } : {}),
+        ...(deps.cueIds ? { cueIds: deps.cueIds } : {}),
+      },
+      deps.approvalId,
+    );
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+
+  const subtitleSnapshot = assertApproval.subtitleSnapshot;
+  if (!subtitleSnapshot) {
+    return { ok: false, message: "缺少已确认的最终字幕时间快照，请重新预览。" };
+  }
+
+  let lines: ReturnType<typeof buildSubtitleTranslationInput>["lines"];
+  let prompt: string;
+  try {
+    ({ lines, prompt } = buildSubtitleTranslationInput(
+      subtitleSnapshot,
+      targetLang,
+      glossary ?? {},
+      deps.shotIds,
+      deps.cueIds,
+    ));
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+
   const creds = deps.globalConfig.getProviderCredentials(binding.sourceId);
   if (!creds || !creds.view.enabled || !creds.apiKey.trim()) {
     return { ok: false, message: "剧本/对话模型未启用或缺少 API Key" };
   }
 
-  const glossaryEntries = Object.entries(glossary)
-    .map(([k, v]) => `${k} => ${v}`)
-    .join("\n");
-  const lines = shots.map((s) => ({
-    shotId: s.id,
-    speaker: s.speaker,
-    text: (s.dialogue || s.subtitle).trim(),
-  }));
+  const fetcher = budgetedTextFetch({
+    projects: deps.projects,
+    projectId: workspace.project.id,
+    modelId: binding.modelId,
+    providerLabel: creds.view.name,
+    purpose: "字幕翻译",
+    prompt,
+    rateLimit: {
+      protocol: creds.view.protocol,
+      sourceId: binding.sourceId,
+      baseUrl: creds.view.baseUrl,
+      capability: "text",
+    },
+    assertCurrent: () => {
+      const currentBinding = deps.globalConfig.getSnapshot().routing.script;
+      const currentCreds = deps.globalConfig.getProviderCredentials(binding.sourceId);
+      assertApproval();
+      if (
+        currentBinding?.source !== "provider" ||
+        currentBinding.sourceId !== binding.sourceId ||
+        currentBinding.modelId !== binding.modelId ||
+        !currentCreds?.view.enabled ||
+        currentCreds.view.baseUrl !== creds.view.baseUrl ||
+        currentCreds.view.protocol !== creds.view.protocol ||
+        currentCreds.apiKey !== creds.apiKey ||
+        !currentCreds.view.models.includes(binding.modelId)
+      ) {
+        throw new Error("翻译文本、模型或授权已变化，请重新确认。");
+      }
+    },
+    fetcher: deps.fetcher ?? fetch,
+    approvalId: deps.approvalId,
+  });
 
-  const prompt = [
-    `你是专业的短剧出海译制总监。请把以下台词自然地道地翻译为「${targetLang}」，适合口语配音与字幕时长匹配（保留句首方括号情绪标签如 [sighs]）。`,
-    glossaryEntries ? `术语与专名锁定表（严禁改译）：\n${glossaryEntries}` : "",
-    `仅返回严格 JSON 数组：[{"shotId":"...","translated":"..."}]`,
-    JSON.stringify(lines),
-  ]
-    .filter(Boolean)
-    .join("\n");
-
-  const fetcher = deps.fetcher ?? fetch;
   try {
     let rawText = "";
     const base = creds.view.baseUrl.replace(/\/+$/, "");
@@ -64,36 +128,82 @@ export async function translateEpisodeSubtitlesForDubbing(deps: {
       const res = await fetcher(`${base}/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": creds.apiKey },
-        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.25 } }),
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.25 },
+        }),
         signal: AbortSignal.timeout(45_000),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
       rawText = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
     } else {
       const res = await fetcher(`${base}/chat/completions`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${creds.apiKey}` },
-        body: JSON.stringify({ model: binding.modelId, temperature: 0.25, messages: [{ role: "user", content: prompt }] }),
+        body: JSON.stringify({
+          model: binding.modelId,
+          temperature: 0.25,
+          messages: [{ role: "user", content: prompt }],
+        }),
         signal: AbortSignal.timeout(45_000),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
       rawText = data.choices?.[0]?.message?.content ?? "";
     }
+
     const match = /\[[\s\S]*\]/.exec(rawText);
     if (!match) throw new Error("翻译模型未返回合法 JSON 数组");
-    const parsed = JSON.parse(match[0]) as Array<{ shotId: string; translated: string }>;
-    const map = new Map(parsed.map((x) => [x.shotId, String(x.translated ?? "")]));
-    const cues: TranslatedCue[] = shots.map((s) => ({
-      shotId: s.id,
-      orderIndex: s.orderIndex,
-      speaker: s.speaker,
-      original: (s.dialogue || s.subtitle).trim(),
-      translated: map.get(s.id) ?? (s.dialogue || s.subtitle).trim(),
+    const parsed = JSON.parse(match[0]) as unknown;
+    if (!Array.isArray(parsed)) throw new Error("翻译结果不是数组");
+
+    const counts = new Map<string, number>();
+    const map = new Map<string, string>();
+    for (const item of parsed) {
+      if (
+        item &&
+        typeof item === "object" &&
+        typeof (item as { cueId?: unknown }).cueId === "string" &&
+        typeof (item as { translated?: unknown }).translated === "string"
+      ) {
+        const id = (item as { cueId: string }).cueId;
+        const translated = (item as { translated: string }).translated.trim();
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+        map.set(id, translated);
+      }
+    }
+
+    assertApproval();
+    const cues: TimedTranslatedCue[] = lines.map((line) => ({
+      cueId: line.cueId,
+      shotId: line.shotId,
+      orderIndex: line.orderIndex,
+      speaker: line.speaker,
+      original: line.text,
+      translated: counts.get(line.cueId) === 1 ? (map.get(line.cueId) ?? "") : "",
+      startSec: line.startSec,
+      endSec: line.endSec,
     }));
-    return { ok: true, cues, message: `已完成 ${cues.length} 条台词出海译制（${targetLang}）` };
+    const missingShotIds = [...new Set(cues.filter((cue) => !cue.translated).map((cue) => cue.shotId))];
+    const missingCueIds = cues.filter((cue) => !cue.translated).map((cue) => cue.cueId);
+
+    return {
+      ok: true,
+      cues,
+      missingShotIds,
+      missingCueIds,
+      timingSnapshotKey: subtitleSnapshot.timingSnapshotKey,
+      message: missingCueIds.length
+        ? `已译 ${cues.length - missingCueIds.length} 条，${missingCueIds.length} 条缺失；请补译后导出。`
+        : `已完成 ${cues.length} 条台词出海译制（${targetLang}）`,
+    };
   } catch (err) {
-    return { ok: false, message: `出海翻译失败：${err instanceof Error ? err.message : String(err)}` };
+    return {
+      ok: false,
+      message: `出海翻译失败：${err instanceof Error ? err.message : String(err)}`,
+    };
   }
 }
