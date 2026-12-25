@@ -1,5 +1,10 @@
 import { backfillDecoupledShotSeamColumns } from "./shot-seam-storage";
 import type { SqliteDriver } from "./sqlite-driver";
+import { V33_EXPORT_MIGRATIONS } from "./schema-v33-export";
+import { V33_DIRECTOR_MIGRATIONS } from "./schema-v33-director";
+import { V33_SPATIAL_MIGRATIONS } from "./schema-v33-spatial";
+import { V33_SAFETY_MIGRATIONS } from "./schema-v33-safety";
+import { V33_STORY_MIGRATIONS } from "./schema-v33-story";
 
 export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
   version: string;
@@ -271,5 +276,10 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
       }
     },
   },
+  ...V33_STORY_MIGRATIONS,
+  ...V33_SPATIAL_MIGRATIONS,
+  ...V33_SAFETY_MIGRATIONS,
+  ...V33_EXPORT_MIGRATIONS,
+  ...V33_DIRECTOR_MIGRATIONS,
 ];
 

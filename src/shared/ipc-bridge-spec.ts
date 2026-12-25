@@ -1,4 +1,9 @@
 import { IPC_CHANNELS, type AivoraDesktopApi } from "./ipc-contract";
+import { V33_EXPORT_INVOKE_SPEC } from "./types/v33-export-ipc";
+import { V33_DIRECTOR_INVOKE_SPEC } from "./types/v33-director-ipc";
+import { V33_SPATIAL_INVOKE_SPEC } from "./types/v33-spatial-ipc";
+import { V33_SAFETY_INVOKE_SPEC } from "./types/v33-safety-ipc";
+import { V33_STORY_INVOKE_SPEC } from "./types/v33-story-ipc";
 
 export type IpcChannelValue = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
 
@@ -179,6 +184,11 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   saveProjectExportOptions: IPC_CHANNELS.SAVE_PROJECT_EXPORT_OPTIONS,
   listShotFeedback: IPC_CHANNELS.LIST_SHOT_FEEDBACK,
   saveShotFeedback: IPC_CHANNELS.SAVE_SHOT_FEEDBACK,
+  ...V33_EXPORT_INVOKE_SPEC,
+  ...V33_DIRECTOR_INVOKE_SPEC,
+  ...V33_SPATIAL_INVOKE_SPEC,
+  ...V33_SAFETY_INVOKE_SPEC,
+  ...V33_STORY_INVOKE_SPEC,
 };
 
 export const IPC_EVENT_SPEC: Record<

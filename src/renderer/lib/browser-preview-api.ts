@@ -1,6 +1,11 @@
 import { sourceAfterEpisodeUpdate } from "../../shared/screenplay-writing";
 import { takeSelectionSnapshot } from "../../shared/take-selection-history";
 import type { AivoraDesktopApi } from "../../shared/ipc-contract";
+import { createV33ExportPreviewApi } from "./v33-export-preview";
+import { createV33DirectorPreviewApi } from "./v33-director-preview";
+import { createV33SpatialPreviewApi } from "./v33-spatial-preview";
+import { createV33SafetyPreviewApi } from "./v33-safety-preview";
+import { createV33StoryPreviewApi } from "./v33-story-preview";
 import { renumberShotTitleOrdinal } from "../../shared/shot-title-ordinal";
 import type {
   Asset,
@@ -496,6 +501,11 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     },
     listShotFeedback: async () => ({ items: [], aiTurns: [] }),
     saveShotFeedback: async () => ({ ok: false, id: "" }),
+    ...createV33ExportPreviewApi(),
+    ...createV33DirectorPreviewApi(),
+    ...createV33SpatialPreviewApi(),
+    ...createV33SafetyPreviewApi(),
+    ...createV33StoryPreviewApi(),
     mediaUrl: (_projectId, relativePath) => relativePath,
     resolveDroppedFilePath: () => null,
   };

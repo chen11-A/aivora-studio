@@ -15,6 +15,11 @@ import type {
   UpdateShotInput,
 } from "./types/domain";
 import { V3_IPC_CHANNELS, type V3DesktopApiMethods } from "./types/v3-ipc";
+import { V33_EXPORT_IPC_CHANNELS, type V33ExportDesktopApi } from "./types/v33-export-ipc";
+import { V33_DIRECTOR_IPC_CHANNELS, type V33DirectorDesktopApi } from "./types/v33-director-ipc";
+import { V33_SPATIAL_IPC_CHANNELS, type V33SpatialDesktopApi } from "./types/v33-spatial-ipc";
+import { V33_SAFETY_IPC_CHANNELS, type V33SafetyDesktopApi } from "./types/v33-safety-ipc";
+import { V33_STORY_IPC_CHANNELS, type V33StoryDesktopApi } from "./types/v33-story-ipc";
 import type {
   BatchGenerationMode,
   BatchGenerationPlan,
@@ -109,7 +114,8 @@ export type QuarantinedAssetItem = {
   conflicts: boolean;
 };
 
-export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24DesktopApi & SeamContinuationDesktopApi & SpatialStageDesktopApi & V3DesktopApiMethods & {
+export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24DesktopApi & SeamContinuationDesktopApi & SpatialStageDesktopApi & V3DesktopApiMethods
+  & V33ExportDesktopApi & V33DirectorDesktopApi & V33SpatialDesktopApi & V33SafetyDesktopApi & V33StoryDesktopApi & {
   // Projects & workspace
   listProjects: () => Promise<ProjectSummary[]>;
   createProject: (input: CreateProjectInput) => Promise<ProjectWorkspace>;
@@ -586,4 +592,9 @@ export const IPC_CHANNELS = {
   ...SEAM_CONTINUATION_IPC_CHANNELS,
   ...SPATIAL_STAGE_IPC_CHANNELS,
   ...V3_IPC_CHANNELS,
+  ...V33_EXPORT_IPC_CHANNELS,
+  ...V33_DIRECTOR_IPC_CHANNELS,
+  ...V33_SPATIAL_IPC_CHANNELS,
+  ...V33_SAFETY_IPC_CHANNELS,
+  ...V33_STORY_IPC_CHANNELS,
 } as const;

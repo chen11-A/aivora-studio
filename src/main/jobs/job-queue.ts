@@ -40,6 +40,11 @@ import {
 import { buildGenerationPlan } from "./plan-builder";
 import { createPerformanceContractV2Extension } from "./performance-contract-v2";
 import { createSpatialReferenceGuardExtension } from "../providers/spatial-reference-guard";
+import { createV33ExportPlanExtensions } from "./v33-export-extensions";
+import { createV33DirectorPlanExtensions } from "./v33-director-extensions";
+import { createV33SpatialPlanExtensions } from "./v33-spatial-extensions";
+import { createV33SafetyPlanExtensions } from "./v33-safety-extensions";
+import { createV33StoryPlanExtensions } from "./v33-story-extensions";
 import { recoverImageResult } from "./image-result-recovery";
 import { getConfiguredRoutingDisplay } from "./routing-display";
 import { lockedModelAvailability } from "./locked-model-availability";
@@ -96,6 +101,11 @@ export class GenerationJobQueue {
     const base: PlanExtension[] = [
       createPerformanceContractV2Extension(),
       createSpatialReferenceGuardExtension(),
+      ...createV33StoryPlanExtensions(),
+      ...createV33SpatialPlanExtensions(),
+      ...createV33SafetyPlanExtensions(),
+      ...createV33ExportPlanExtensions(),
+      ...createV33DirectorPlanExtensions(),
     ];
     if (!extra || extra.length === 0) return base;
     const extraIds = new Set(extra.map((ext) => ext.id));

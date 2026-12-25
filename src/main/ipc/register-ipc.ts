@@ -48,6 +48,12 @@ import { registerDeliveryIpcHandlers } from "./register-delivery-ipc";
 import { registerExternalAndModelExtraIpc } from "./register-external-ipc";
 import { registerV3IpcHandlers } from "./register-v3-ipc";
 import { registerV32IpcHandlers } from "./register-v32-ipc";
+import { registerV33ExportIpcHandlers } from "./register-v33-export-ipc";
+import { registerV33DirectorIpcHandlers } from "./register-v33-director-ipc";
+import { registerV33SpatialIpcHandlers } from "./register-v33-spatial-ipc";
+import { registerV33SafetyIpcHandlers } from "./register-v33-safety-ipc";
+import { registerV33StoryIpcHandlers } from "./register-v33-story-ipc";
+import type { V33IpcDeps } from "./v33-ipc-deps";
 export function registerIpcHandlers(deps: {
   getWindow: () => BrowserWindow | null;
   projects: ProjectStore;
@@ -526,4 +532,19 @@ export function registerIpcHandlers(deps: {
   registerContinuityIpcHandlers({ projects: deps.projects, globalConfig: deps.globalConfig, jobQueue: deps.jobQueue, fetcher: deps.fetcher, allowedRevealPaths, getWindow: deps.getWindow, assertAuthorized });
   registerV3IpcHandlers({ projects: deps.projects, globalConfig: deps.globalConfig, jobQueue: deps.jobQueue, getWindow: deps.getWindow, allowedRevealPaths, assertAuthorized, fetcher: deps.fetcher });
   registerV32IpcHandlers({ projects: deps.projects, director: deps.director, assertAuthorized });
+  const v33Deps: V33IpcDeps = {
+    projects: deps.projects,
+    globalConfig: deps.globalConfig,
+    jobQueue: deps.jobQueue,
+    director: deps.director,
+    getWindow: deps.getWindow,
+    allowedRevealPaths,
+    assertAuthorized,
+    fetcher: deps.fetcher,
+  };
+  registerV33ExportIpcHandlers(v33Deps);
+  registerV33DirectorIpcHandlers(v33Deps);
+  registerV33SpatialIpcHandlers(v33Deps);
+  registerV33SafetyIpcHandlers(v33Deps);
+  registerV33StoryIpcHandlers(v33Deps);
 }
