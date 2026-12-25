@@ -33,6 +33,7 @@ describe("ChatGPT & Grok OAuth PKCE flows", () => {
       new Response(
         JSON.stringify({
           access_token: "at_gpt_1",
+          scope: "openid offline_access chatgpt.tokens.use.direct",
           refresh_token: "rt_gpt_1",
           expires_in: 3600,
           email: "director@aivora.test",
@@ -42,6 +43,13 @@ describe("ChatGPT & Grok OAuth PKCE flows", () => {
     );
     expect(session.accessToken).toBe("at_gpt_1");
     expect(session.email).toBe("director@aivora.test");
+  });
+
+  it("does not replace an existing ChatGPT registration with a different callback client", () => {
+    const redirectUri = "http://127.0.0.1:43123/auth/callback";
+    const attempt = createChatGptAuthAttempt({ hostId: "test-host", clientId: "registered", redirectUri });
+    const state = new URL(attempt.url).searchParams.get("state");
+    expect(() => attempt.consume(`${redirectUri}?state=${state}&code=fixture&client_id=different`)).toThrow(/client_id/);
   });
 
   it("builds Grok PKCE S256 URL, validates device verification links strictly, and exchanges token", async () => {

@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSecretVault } from "../auth/secret-vault";
 import { GlobalConfigStore } from "./global-store";
+import { openSqlite } from "./sqlite-driver";
+import { GEMINI_OFFICIAL_BASE_URL, GEMINI_OMNI_VIDEO_MODEL } from "../../shared/types/provider";
 
 const tempDirs: string[] = [];
 
@@ -27,6 +29,96 @@ afterEach(() => {
 });
 
 describe("GlobalConfigStore", () => {
+  it("migrates only the exact legacy Omni preset, ignores unsafe old routes and preserves the scope after rename", () => {
+    const dir = makeTempDir();
+    const db = openSqlite(join(dir, "global.db"));
+    db.exec(`CREATE TABLE provider_configs (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL, base_url TEXT NOT NULL,
+      models_json TEXT NOT NULL DEFAULT '[]', secret_cipher_b64 TEXT, secondary_cipher_b64 TEXT,
+      key_hint TEXT, enabled INTEGER NOT NULL DEFAULT 1, last_test_ok INTEGER, last_test_message TEXT,
+      updated_at TEXT NOT NULL
+    )`);
+    for (const [id, name, models] of [
+      ["video", "Google Gemini · Omni 视频", [GEMINI_OMNI_VIDEO_MODEL]],
+      ["custom", "Gemini", [GEMINI_OMNI_VIDEO_MODEL]],
+      ["multi", "Google Gemini · Omni 视频", [GEMINI_OMNI_VIDEO_MODEL, "lyria-3.5"]],
+    ] as const) {
+      db.run("INSERT INTO provider_configs (id, name, protocol, base_url, models_json, updated_at) VALUES (?, ?, 'gemini-official', ?, ?, 'now')",
+        id, name, GEMINI_OFFICIAL_BASE_URL, JSON.stringify(models));
+    }
+    db.exec(`CREATE TABLE model_routing (capability TEXT PRIMARY KEY, source TEXT, source_id TEXT, model_id TEXT, updated_at TEXT);
+      INSERT INTO model_routing VALUES ('script','provider','video','gemini-pro','now');
+      INSERT INTO model_routing VALUES ('image','oauth','chatgpt-web','gpt-image-1','now');`);
+    db.close();
+    const store = new GlobalConfigStore(dir, mockVault);
+    try {
+      const { providers, routing } = store.getSnapshot();
+      expect(Object.fromEntries(providers.map((provider) => [provider.id, provider.purpose]))).toEqual({
+        video: "video-only", custom: "general", multi: "general",
+      });
+      expect(routing.script).toBeNull();
+      expect(routing.image).toBeNull();
+      store.saveProvider({ ...providers.find((p) => p.id === "video")!, name: "重命名", purpose: undefined });
+    } finally { store.close(); }
+    const reopened = new GlobalConfigStore(dir, mockVault);
+    try {
+      expect(reopened.getSnapshot().providers.find((p) => p.id === "video")).toMatchObject({ purpose: "video-only", name: "重命名" });
+    } finally { reopened.close(); }
+  });
+
+  it("rejects widening or redirecting a video-only key and rolls back incompatible bulk assignments", () => {
+    const store = new GlobalConfigStore(makeTempDir(), mockVault);
+    try {
+      const provider = store.saveProvider({
+        name: "Google 视频", protocol: "gemini-official", purpose: "video-only", apiKey: "isolated-demo",
+        baseUrl: GEMINI_OFFICIAL_BASE_URL, models: [GEMINI_OMNI_VIDEO_MODEL], enabled: true,
+      });
+      expect(store.getProviderCredentials(provider.id)).toBeNull();
+      expect(store.getProviderCredentials(provider.id, { kind: "video", modelId: "veo" })).toBeNull();
+      expect(store.getProviderCredentials(provider.id, { kind: "video", modelId: GEMINI_OMNI_VIDEO_MODEL })).toBeTruthy();
+      expect(() => store.saveProvider({ ...provider, purpose: "general" })).toThrow(/仅限/);
+      expect(() => store.saveProvider({ ...provider, purpose: undefined, models: ["lyria-3.5"] })).toThrow(/仅限/);
+      expect(() => store.saveProvider({ ...provider, baseUrl: "https://example.invalid" })).toThrow(/仅限/);
+      expect(() => store.saveProvider({ ...provider, protocol: "openai-chat" })).toThrow(/仅限/);
+      const video = { source: "provider" as const, sourceId: provider.id, modelId: GEMINI_OMNI_VIDEO_MODEL };
+      const script = { source: "oauth" as const, sourceId: "chatgpt-web", modelId: "gpt-4.1" };
+      const routing = store.updateRouting({ script, video, image: null, tts: null });
+      for (const cap of ["script", "image", "tts", "spatial3d", "lipsync", "sts"]) {
+        expect(() => store.updateRouting({ ...routing, script: null, [cap]: video })).toThrow(/仅可分配/);
+      }
+      expect(() => store.updateRouting({ ...routing, video: { ...video, modelId: "veo" } })).toThrow(/仅可分配/);
+      expect(() => store.updateRouting({ ...routing, image: script })).toThrow(/ChatGPT/);
+      expect(() => store.updateRouting({ ...routing, script: { ...script, modelId: "gpt-image-1" } })).toThrow(/ChatGPT/);
+      expect(store.getSnapshot().routing).toEqual(routing);
+    } finally { store.close(); }
+  });
+
+  it("keeps Gemini hints out of SQLite and invalidates checks for an old model selection", () => {
+    const dir = makeTempDir();
+    const store = new GlobalConfigStore(dir, mockVault);
+    const provider = {
+      name: "Gemini", protocol: "gemini-official" as const,
+      baseUrl: "https://generativelanguage.googleapis.com",
+      models: ["gemini-omni-1.2-flash"], enabled: true,
+    };
+    const apiKey = "test-only-credential-9Z_K";
+    try {
+      const saved = store.saveProvider({ ...provider, apiKey });
+      expect(saved).toMatchObject({ keyHint: null, hasSecret: true });
+      const tested = store.getProviderCredentials(saved.id)!;
+      expect(tested.apiKey).toBe(apiKey);
+      expect(store.recordProviderTestResultIfUnchanged(saved.id, tested, true, "目录确认")).toBe(true);
+      const edited = store.saveProvider({ ...provider, id: saved.id, models: ["gemini-4-hydrogen"] });
+      expect(edited).toMatchObject({ keyHint: null, hasSecret: true, lastTestOk: null, lastTestMessage: null });
+      expect(store.recordProviderTestResultIfUnchanged(saved.id, tested, true, "旧目录确认")).toBe(false);
+      expect(store.getProviderCredentials(saved.id)?.apiKey).toBe(apiKey);
+    } finally {
+      store.close();
+    }
+    const raw = readFileSync(join(dir, "global.db"));
+    expect(raw.includes(Buffer.from(apiKey.slice(-4)))).toBe(false);
+  });
+
   it("encrypts API keys (never writing plaintext to SQLite), persists routing, and cleans up on delete", () => {
     const dir = makeTempDir();
     const store1 = new GlobalConfigStore(dir, mockVault);
@@ -75,7 +167,7 @@ describe("GlobalConfigStore", () => {
     store2.close();
   });
 
-  it("edits existing provider while preserving encrypted API keys when key fields are omitted, and persists custom OAuth models", () => {
+  it("clears secrets on destination change and persists custom OAuth models", () => {
     const dir = makeTempDir();
     const store1 = new GlobalConfigStore(dir, mockVault);
 
@@ -88,7 +180,10 @@ describe("GlobalConfigStore", () => {
       enabled: true,
     });
 
-    // Update URL and models WITHOUT re-entering apiKey -> must keep original encrypted key!
+    store1.recordProviderTestResult(created.id, true, "连接成功");
+    const oldCredentials = store1.getProviderCredentials(created.id)!;
+
+    // Changing the recipient must never carry its old secret to the new host.
     const edited = store1.saveProvider({
       id: created.id,
       name: "Colab L4 (新隧道)",
@@ -98,12 +193,17 @@ describe("GlobalConfigStore", () => {
       enabled: true,
     });
     expect(edited.id).toBe(created.id);
+    expect(store1.getProviderCredentials(created.id)?.apiKey).toBe("");
     expect(edited.baseUrl).toBe("https://new-tunnel.trycloudflare.com");
-    expect(edited.hasSecret).toBe(true);
-    expect(edited.keyHint).toBe("••••1122");
+    expect(edited.hasSecret).toBe(false);
+    expect(edited.keyHint).toBeNull();
+    expect(edited.lastTestOk).toBeNull();
+    expect(edited.lastTestMessage).toBeNull();
+    expect(store1.recordProviderTestResultIfUnchanged(created.id, oldCredentials, true, "过期结果")).toBe(false);
+    expect(store1.getSnapshot().providers.find((p) => p.id === created.id)?.lastTestOk).toBeNull();
 
     const creds = store1.getProviderCredentials(created.id);
-    expect(creds?.apiKey).toBe("SECRET_TOKEN_1122");
+    expect(creds?.apiKey).toBe("");
 
     // Customize OAuth account models and verify persistence across reopen
     const afterOAuth = store1.updateOAuthModels("chatgpt-web", [
@@ -113,13 +213,13 @@ describe("GlobalConfigStore", () => {
     ]);
     expect(
       afterOAuth.oauthAccounts.find((a) => a.providerId === "chatgpt-web")?.models,
-    ).toEqual(["gpt-4.1", "gpt-image-1"]);
+    ).toEqual(["gpt-4.1"]);
     store1.close();
 
     const store2 = new GlobalConfigStore(dir, mockVault);
     expect(
       store2.getSnapshot().oauthAccounts.find((a) => a.providerId === "chatgpt-web")?.models,
-    ).toEqual(["gpt-4.1", "gpt-image-1"]);
+    ).toEqual(["gpt-4.1"]);
     store2.close();
   });
 });

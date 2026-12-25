@@ -44,6 +44,82 @@ afterEach(async () => {
 });
 
 describe("ModelCenterModal & ScriptStage vault failure visibility", () => {
+  it("keeps the simple Google connection on the video-only path without a second protocol picker", async () => {
+    const mc = structuredClone(await client.getModelCenter());
+    mc.vaultAvailable = true;
+    mc.providers = [];
+    mc.routing.video = null;
+    const originalSave = useStudioStore.getState().saveProvider;
+    const save = vi.fn<typeof originalSave>().mockResolvedValue(undefined);
+    try {
+      await act(async () => {
+        useStudioStore.setState({ modelCenterOpen: true, modelCenter: mc, saveProvider: save });
+        root.render(<ModelCenterModal />);
+      });
+      await act(async () => document.body.querySelector<HTMLButtonElement>('[data-testid="model-video-connect"]')!.click());
+      const input = document.body.querySelector<HTMLInputElement>("#omni-key")!;
+      expect(input.type).toBe("password");
+      expect(input.value).toBe("");
+      expect(document.body.querySelector("select")).toBeNull();
+      input.value = "offline-test-placeholder";
+      await act(async () => { input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+      expect(input.value).toBe("");
+      expect(save).toHaveBeenCalledOnce();
+      expect(save.mock.calls[0]![0]).toMatchObject({
+        purpose: "video-only", baseUrl: "https://generativelanguage.googleapis.com",
+        protocol: "gemini-official", models: ["gemini-omni-1.2-flash"],
+      });
+    } finally {
+      await act(async () => useStudioStore.setState({ saveProvider: originalSave }));
+    }
+  });
+
+  it("refreshes the account list on demand, switches by slug and preserves video", async () => {
+    const mc = structuredClone(await client.getModelCenter());
+    mc.vaultAvailable = true;
+    const account = mc.oauthAccounts.find((item) => item.providerId === "chatgpt-web")!;
+    account.status = "connected";
+    account.models = ["gpt-4.1", "gpt-4.1-mini", "gpt-5"];
+    mc.routing.script = { source: "oauth", sourceId: "chatgpt-web", modelId: "gpt-5" };
+    mc.routing.video = { source: "provider", sourceId: "video", modelId: "gemini-omni-1.2-flash" };
+    const fresh = structuredClone(mc);
+    const updated = fresh.oauthAccounts.find((item) => item.providerId === "chatgpt-web")!;
+    updated.models = [...account.models, "fourth", "fifth", "sixth"];
+    updated.catalog = { names: { sixth: "第六个文字模型" }, listedCount: 7, fetchedAt: new Date().toISOString() };
+    const refresh = vi.spyOn(client, "refreshChatGptModels").mockResolvedValue({ ok: true, models: updated.models, message: "ok" });
+    vi.spyOn(client, "getModelCenter").mockResolvedValue(fresh);
+    const change = vi.spyOn(client, "updateModelRouting").mockResolvedValue(fresh.routing);
+    await act(async () => {
+      useStudioStore.setState({ modelCenterOpen: true, modelCenter: mc });
+      root.render(<ModelCenterModal />);
+    });
+    expect(document.body.querySelector("select")).toBeNull();
+    expect(document.body.textContent).not.toContain("暂未指定");
+    expect(refresh).not.toHaveBeenCalled();
+    await act(async () => document.body.querySelector<HTMLButtonElement>('[data-testid="model-assistant-choose"]')!.click());
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(document.body.textContent).toContain("账号目录 7 个 · 可选文字模型 6 个");
+    expect(change).not.toHaveBeenCalled();
+    await act(async () => document.body.querySelector<HTMLButtonElement>('button[title="sixth"]')!.click());
+    expect(change).toHaveBeenCalledWith({ ...mc.routing, script: { ...mc.routing.script, modelId: "sixth" } });
+  });
+
+  it("offers a video-only Omni preset with an empty masked key field and the official endpoint", async () => {
+    const mc = await client.getModelCenter();
+    await act(async () => {
+      useStudioStore.setState({ modelCenterOpen: true, modelCenter: { ...mc, vaultAvailable: true } });
+      root.render(React.createElement(ModelCenterModal));
+    });
+    const field = (id: string) => document.body.querySelector<HTMLInputElement>(`[data-testid="${id}"]`)!;
+    await act(async () => field("model-advanced-toggle").click());
+    await act(async () => field("gemini-video-preset").click());
+    expect(field("provider-url-input").value).toBe("https://generativelanguage.googleapis.com");
+    expect(field("provider-models-input").value).toBe("gemini-omni-1.2-flash");
+    expect(field("provider-key-input").type).toBe("password");
+    expect(field("provider-key-input").value).toBe("");
+    expect(field("provider-save-btn").disabled).toBe(true);
+  });
+
   it("explicitly renders 未登录／本机无法安全保存凭证 on OAuth cards when vaultAvailable is false", async () => {
     const mc = await client.getModelCenter();
     mc.vaultAvailable = false;

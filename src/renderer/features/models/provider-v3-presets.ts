@@ -40,7 +40,7 @@ export const V3_DIALOGUE_PROVIDER_PROTOCOLS: ProviderProtocolPreset[] = [
   },
   {
     id: "lipsync-cloud",
-    label: "云端 Lip-Sync 口型同步（Kling / Sync 兼容接口）",
+    label: "通用云端 Lip-Sync（需兼容 /v1/lipsync）",
     defaultUrl: "https://api.sync.so",
     defaultModels: "lipsync-2, kling-lipsync",
     keyPlaceholder: "粘贴 Lip-Sync 服务 API Key",
@@ -49,11 +49,11 @@ export const V3_DIALOGUE_PROVIDER_PROTOCOLS: ProviderProtocolPreset[] = [
   },
   {
     id: "lipsync-worker",
-    label: "本地 / Colab ComfyUI 对口型（LatentSync 1.6 / Sonic）",
+    label: "通用本地对口型 Worker（/v1/lipsync）",
     defaultUrl: "http://127.0.0.1:8188",
     defaultModels: "latentsync-1.6, sonic-1024",
     keyPlaceholder: "可选 Worker Bearer Token（无鉴权填 local）",
-    hint: "针对单人特写推荐 Sonic（12-16G 显存极快），已有视频改台词重配推荐 LatentSync 1.6。",
+    hint: "需要服务端实现 /v1/lipsync；请先核实自己的 Worker 协议。",
     presetEndpoint: false,
   },
   {

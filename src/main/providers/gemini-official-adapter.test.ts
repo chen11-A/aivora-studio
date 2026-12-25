@@ -64,7 +64,50 @@ afterEach(() => {
 });
 
 describe("Google Gemini Official All-in-One Adapter", () => {
-  it("tests connectivity and fetches curated + live Gemini models with x-goog-api-key", async () => {
+  const omniProbe = {
+    providerId: "test-omni",
+    protocol: "gemini-official" as const,
+    apiKey: "test-only-credential",
+    secondaryKey: null,
+    baseUrl: GEMINI_OFFICIAL_BASE_URL,
+    models: ["gemini-omni-1.2-flash"],
+  };
+
+  it("uses a single GET for Omni metadata and reports only the verified catalog entry", async () => {
+    const requests: Array<{ url: string; init?: RequestInit }> = [];
+    const res = await testProviderConnectivity(omniProbe, async (url, init) => {
+      requests.push({ url: String(url), init });
+      return Response.json({ name: "models/gemini-omni-1.2-flash", description: omniProbe.apiKey });
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.url).toBe("https://generativelanguage.googleapis.com/v1beta/models/gemini-omni-1.2-flash");
+    expect(requests[0]?.init?.method).toBe("GET");
+    expect(requests[0]?.init?.body).toBeUndefined();
+    expect(new Headers(requests[0]?.init?.headers).get("x-goog-api-key")).toBe(omniProbe.apiKey);
+    expect(res.ok).toBe(true);
+    expect(res.message).toContain("gemini-omni-1.2-flash");
+    expect(res.message).toContain("本次仅查目录");
+    expect(res.message).not.toContain(omniProbe.apiKey);
+  });
+
+  it("rejects unrelated, missing or invalid metadata and never persists remote diagnostics", async () => {
+    const leak = `https://sensitive.invalid/path?key=${omniProbe.apiKey}`;
+    for (const probe of [
+      async () => Response.json({ name: "models/unrelated", detail: leak }),
+      async () => Response.json({ models: [{ name: "models/gemini-omni-1.2-flash" }] }),
+      async () => new Response(leak),
+      async () => new Response(leak, { status: 400 }),
+      async () => new Response(leak, { status: 404 }),
+      async () => { throw new Error(leak); },
+    ]) {
+      const result = await testProviderConnectivity(omniProbe, probe);
+      expect(result.ok).toBe(false);
+      expect(result.message).toContain("目录未确认");
+      expect(result.message).not.toMatch(/sensitive|test-only-credential|unrelated/);
+    }
+  });
+
+  it("tests connectivity and fetches only confirmed Gemini models with x-goog-api-key", async () => {
     const mockFetch = (async (url: string | URL, init?: RequestInit) => {
       const headers = new Headers(init?.headers);
       expect(headers.get("x-goog-api-key")).toBe("AIzaTestKey123");
@@ -98,9 +141,30 @@ describe("Google Gemini Official All-in-One Adapter", () => {
       mockFetch,
     );
     expect(fetched.ok).toBe(true);
-    expect(fetched.models).toContain("gemini-nano-banana-2.1");
+    expect(fetched.models).not.toContain("gemini-nano-banana-2.1");
     expect(fetched.models).toContain("gemini-2.5-pro");
     expect(fetched.models).toContain("lyria-3.5");
+  });
+
+  it("keeps the complete model list or fails without synthetic fallback or reflected secrets", async () => {
+    const input = { protocol: "gemini-official" as const, baseUrl: GEMINI_OFFICIAL_BASE_URL, apiKey: "mock-credential" };
+    const firstPage = () => Response.json({ models: [{ name: "models/gemini-2.5-pro" }], nextPageToken: "second page" });
+    const complete = await fetchRemoteProviderModels(input, async (url) =>
+      String(url).includes("pageToken=second%20page") ? Response.json({ models: [{ name: "models/lyria-3.5" }] }) : firstPage());
+    expect(complete.models).toEqual(["gemini-2.5-pro", "lyria-3.5"]);
+    for (const fetcher of [
+      async () => new Response(input.apiKey, { status: 403 }),
+      async () => { throw new Error(input.apiKey); },
+      async () => Response.json({ models: [] }),
+      async () => Response.json({ models: [{ name: "models/gemini-" + input.apiKey }] }),
+      async () => new Response("bad-json"),
+      async () => firstPage(),
+      async (url: unknown) => String(url).includes("pageToken=") ? new Response("", { status: 429 }) : firstPage(),
+    ]) {
+      const result = await fetchRemoteProviderModels(input, fetcher);
+      expect(result).toMatchObject({ ok: false, models: [] });
+      expect(result.message).not.toContain(input.apiKey);
+    }
   });
 
   it("supports end-to-end Director split, image+ref, PCM->WAV TTS, Lyria BGM, async video + ffprobe check, and GET-only UNKNOWN recovery", async () => {
@@ -282,6 +346,7 @@ describe("Google Gemini Official All-in-One Adapter", () => {
     projects.updateShot({
       projectId: ws.project.id,
       shotId,
+      durationSec: 3,
       speaker: "林晚",
       dialogue: "这家店居然还开着。",
     });
@@ -483,6 +548,7 @@ describe("Google Gemini Official All-in-One Adapter", () => {
           apiKey: "AIzaTopSecret",
           modelId: "gemini-omni-1.2-flash",
           prompt: "test",
+          durationSec: 3,
           aspectRatio: "16:9",
         },
         mockFetch,
