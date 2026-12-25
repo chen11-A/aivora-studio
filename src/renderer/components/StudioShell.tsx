@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
+  BookOpenCheck,
   CheckCircle2,
   Clock,
   Coins,
@@ -39,6 +40,7 @@ import { DirectorRecoveryModal } from "./DirectorRecoveryModal";
 import { ExternalReturnInboxTopbarWidget } from "./ExternalReturnInboxDrawer";
 import { FinOpsBudgetSandboxDrawer } from "./FinOpsBudgetSandboxPanel";
 import { JianyingRoundtripDrawer } from "./JianyingRoundtripPanel";
+import { StoryGovernanceDrawer } from "../features/story/StoryGovernanceDrawer";
 import { McpControlModal } from "./McpControlModal";
 import { StudioPlayerOverlayPortal } from "./MediaPlayerOverlay";
 import { StudioTopbarProjectMenu } from "./StudioTopbarProjectMenu";
@@ -88,6 +90,7 @@ export function StudioShell({ children }: { children: ReactNode }) {
   const [finopsOpen, setFinopsOpen] = useState(false);
   const [directorRecoveryOpen, setDirectorRecoveryOpen] = useState(false);
   const [roundtripOpen, setRoundtripOpen] = useState(false);
+  const [storyGovernanceOpen, setStoryGovernanceOpen] = useState(false);
   const [interruptedDirectorCount, setInterruptedDirectorCount] = useState(0);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => getStoredThemeMode());
   const lastToastRef = useRef<string | null>(null);
@@ -387,6 +390,16 @@ export function StudioShell({ children }: { children: ReactNode }) {
                     <FileDiff className="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)]" />
                     <span className="hidden 2xl:inline">回流质检</span>
                   </button>
+                  <button
+                    type="button"
+                    className="btn-secondary relative"
+                    data-testid="btn-open-story-governance"
+                    onClick={() => setStoryGovernanceOpen(true)}
+                    title="三级视觉规范、跨集故事事实与 Astra 本地受控工具"
+                  >
+                    <BookOpenCheck className="w-3.5 h-3.5 shrink-0 text-[var(--accent-primary-text)]" />
+                    <span className="hidden 2xl:inline">故事规范</span>
+                  </button>
                 </>
               )}
             </>
@@ -573,6 +586,13 @@ export function StudioShell({ children }: { children: ReactNode }) {
             projectId={workspace.project.id}
             episodeId={currentEp.id}
             shots={epShots}
+            activeShotId={activeShotId}
+          />
+          <StoryGovernanceDrawer
+            open={storyGovernanceOpen}
+            onClose={() => setStoryGovernanceOpen(false)}
+            workspace={workspace}
+            activeEpisodeId={currentEp.id}
             activeShotId={activeShotId}
           />
           <StudioPlayerOverlayPortal />
