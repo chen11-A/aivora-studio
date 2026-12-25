@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ClipboardPaste, ExternalLink, Plus, Save, X } from "lucide-react";
 import { COLAB_NOTEBOOK_URL, parseComfyConnectCode } from "@shared/comfy-connect";
 import {
+  GEMINI_OFFICIAL_BASE_URL,
+  GEMINI_OMNI_VIDEO_MODEL,
   HttpBaseUrlSchema,
+  isVideoOnlyProvider,
   type CustomProviderProtocol,
   type ProviderConfigView,
   type SaveProviderConfigInput,
@@ -23,12 +26,12 @@ export const PROVIDER_PROTOCOLS: Array<{
 }> = [
   {
     id: "gemini-official",
-    label: "Google Gemini 官方全家桶（推荐 · 1 个密钥全搞定）",
-    defaultUrl: "https://generativelanguage.googleapis.com",
+    label: "Google Gemini 官方服务",
+    defaultUrl: GEMINI_OFFICIAL_BASE_URL,
     defaultModels:
       "gemini-4-hydrogen, gemini-nano-banana-2.1, gemini-omni-1.2-flash, gemini-3.8-flash-tts, lyria-3.5",
-    keyPlaceholder: "粘贴 Google AI Studio 密钥（AIza...）",
-    hint: "保存后自动为你配齐剧本拆镜、生图定妆、生成视频、人物配音与 AI 配乐。",
+    keyPlaceholder: "粘贴 Google AI Studio 密钥",
+    hint: "只补齐尚未设置的默认模型。实际可用能力取决于项目权限和结算状态。",
     presetEndpoint: true,
   },
   {
@@ -174,9 +177,17 @@ export function ProviderEditorForm(props: {
   const isHunyuan = protocol === "hunyuan-3d";
   const needsSecondaryKey = isKling || isHunyuan;
   const isComfy = protocol === "comfy-worker";
+  const lockedPurpose = Boolean(editingProvider && isVideoOnlyProvider(editingProvider));
+  const videoOnly = lockedPurpose || (!editingProvider && protocol === "gemini-official" &&
+    modelsText.trim() === GEMINI_OMNI_VIDEO_MODEL && baseUrl.trim().replace(/\/+$/, "") === GEMINI_OFFICIAL_BASE_URL);
   const showEndpointFields = Boolean(editingProvider) || !activeMeta.presetEndpoint || advancedOpen;
 
   function handleProtocolChange(next: CustomProviderProtocol) {
+    if (next !== protocol) {
+      setApiKey("");
+      setSecondaryKey("");
+      setConnectCodeInput("");
+    }
     setProtocol(next);
     setConnectNotice(null);
     if (!editingProvider) {
@@ -244,6 +255,7 @@ export function ProviderEditorForm(props: {
         id: editingProvider?.id,
         name: resolvedName,
         protocol,
+        purpose: videoOnly ? "video-only" : "general",
         baseUrl: urlCheck.data,
         models,
         apiKey: apiKey.trim() || undefined,
@@ -276,7 +288,7 @@ export function ProviderEditorForm(props: {
       {editingProvider && (
         <div className="flex items-center justify-between text-[11px] text-[var(--accent-primary-text)]">
           <span>
-            正在编辑「{editingProvider.name}」· 密钥留空将自动保留原有密钥
+            正在编辑「{editingProvider.name}」· 地址或协议变更后需重新输入密钥
           </span>
           <button
             type="button"
@@ -338,6 +350,7 @@ export function ProviderEditorForm(props: {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
         <select
           data-testid="provider-protocol-select"
+          disabled={lockedPurpose}
           className="input-field h-9 text-[12px]"
           value={protocol}
           onChange={(e) => handleProtocolChange(e.target.value as CustomProviderProtocol)}
@@ -352,8 +365,11 @@ export function ProviderEditorForm(props: {
           data-testid="provider-key-input"
           className="input-field text-[12px]"
           type="password"
+          autoComplete="off"
+          spellCheck={false}
+          aria-label="服务密钥（加密保存）"
           placeholder={
-            editingProvider?.hasSecret
+            editingProvider?.hasSecret && protocol === editingProvider.protocol && baseUrl === editingProvider.baseUrl
               ? `留空保留原密钥（${editingProvider.keyHint ?? "已加密"}），或输入新密钥`
               : activeMeta.keyPlaceholder
           }
@@ -379,6 +395,22 @@ export function ProviderEditorForm(props: {
       </div>
 
       {/* Progressive disclosure: preset official endpoints auto-fill URL/models cleanly */}
+      {!editingProvider && protocol === "gemini-official" && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+          <button type="button" className="btn-secondary shrink-0" data-testid="gemini-video-preset"
+            onClick={() => {
+              setBaseUrl(activeMeta.defaultUrl);
+              setModelsText(videoOnly ? activeMeta.defaultModels : GEMINI_OMNI_VIDEO_MODEL);
+              setName(videoOnly ? getProtocolDefaultName(protocol) : "Google Gemini · Omni 视频");
+              setNameTouched(!videoOnly);
+              setAdvancedOpen(true);
+              setApiKey("");
+            }}>
+            {videoOnly ? "恢复多模型预设" : "仅连接 Omni 视频"}
+          </button>
+          {videoOnly && <span>Interactions API · 草稿 360p · 成片 720p。检测连通只查模型目录，无生成请求。</span>}
+        </div>
+      )}
       {!editingProvider && activeMeta.presetEndpoint && (
         <button
           type="button"
@@ -407,13 +439,20 @@ export function ProviderEditorForm(props: {
           />
           <input
             data-testid="provider-url-input"
+            readOnly={lockedPurpose}
             className="input-field text-[12px]"
             placeholder={`接口地址，如：${activeMeta.defaultUrl}`}
             value={baseUrl}
-            onChange={(e) => setBaseUrl(e.target.value)}
+            onChange={(e) => {
+              setBaseUrl(e.target.value);
+              setApiKey("");
+              setSecondaryKey("");
+              setConnectNotice(null);
+            }}
           />
           <input
             data-testid="provider-models-input"
+            readOnly={lockedPurpose}
             className="input-field text-[12px] md:col-span-2"
             placeholder="可用模型（逗号分隔）"
             value={modelsText}
@@ -432,7 +471,9 @@ export function ProviderEditorForm(props: {
       )}
 
       <div className="flex items-center justify-between gap-3 pt-0.5">
-        <div className="text-[11px] text-[var(--text-muted)] min-w-0">{activeMeta.hint}</div>
+        <div className="text-[11px] text-[var(--text-muted)] min-w-0">
+          {videoOnly ? "请在 AI Studio 核对项目赠金。保存此连接不会改变剧本、图片和语音的模型。" : activeMeta.hint}
+        </div>
         <button
           type="button"
           data-testid="provider-save-btn"

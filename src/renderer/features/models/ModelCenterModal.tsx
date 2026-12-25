@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  ArrowLeft,
   Check,
   CheckCircle2,
   Cpu,
@@ -23,28 +24,23 @@ import type {
   ProviderConfigView,
   RouteBinding,
 } from "@shared/types/provider";
+import { isVideoOnlyProvider } from "@shared/types/provider";
 import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
 import { ConfirmInlineAction } from "../../components/ui/ConfirmInlineAction";
 import { ModalShell } from "../../components/ui/OverlayShell";
 import { getProtocolBadgeLabel } from "../../lib/human-labels";
-import {
-  matchesGeminiCapability,
-  supportsOAuthModel,
-  supportsProviderModel,
-} from "../../lib/provider-auto-route";
+import { matchesGeminiCapability } from "../../lib/provider-auto-route";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
-import { ProjectBudgetSection } from "./ProjectBudgetSection";
+import { ModelOverview, refreshChatGptModels, type SettingsPanel } from "./ModelOverview";
+import { TASKS, routeOptionsFor, routeId } from "./model-assignments";
 import { ProviderEditorForm } from "./ProviderEditorForm";
+import { GoogleLabelCheck } from "./GoogleLabelCheck";
 
-const CAPABILITIES: Array<{ key: CapabilityKey; label: string }> = [
-  { key: "script", label: "剧本拆镜" },
-  { key: "image", label: "生图定妆" },
-  { key: "video", label: "生成视频" },
-  { key: "tts", label: "人物配音" },
-  { key: "spatial3d", label: "3D 场景空间" },
-  { key: "lipsync", label: "口型同步 Lip-Sync" },
-  { key: "sts", label: "音色重铸 STS" },
+const SETTINGS: { key: SettingsPanel; label: string }[] = [
+  { key: "providers", label: "服务连接" },
+  { key: "routes", label: "按任务分配" },
+  { key: "accounts", label: "登录管理" },
 ];
 
 export function ModelCenterModal() {
@@ -66,57 +62,43 @@ export function ModelCenterModal() {
   const fetchProviderModels = useAiGenerationStore((s) => s.fetchProviderModels);
 
   const [editingProvider, setEditingProvider] = useState<ProviderConfigView | null>(null);
+  const [panel, setPanel] = useState<SettingsPanel | null>(null);
   const [editingOAuthId, setEditingOAuthId] = useState<OAuthProviderId | null>(null);
   const [oauthModelsDraft, setOauthModelsDraft] = useState("");
+  const [geminiDraft, setGeminiDraft] = useState<{ providerId: string; providerSnapshot: string; original: ModelRouting; next: ModelRouting } | null>(null);
 
   useEffect(() => {
     if (!open) {
+      setPanel(null);
       setEditingProvider(null);
       setEditingOAuthId(null);
+      setGeminiDraft(null);
     }
   }, [open]);
 
-  const routeOptionsFor = (cap: CapabilityKey) => {
-    if (!snapshot) return [];
-    const opts: Array<{ value: string; label: string; binding: RouteBinding }> = [];
-    for (const acc of snapshot.oauthAccounts) {
-      for (const m of acc.models) {
-        if (!supportsOAuthModel(cap, acc.providerId, m)) continue;
-        opts.push({
-          value: `oauth:${acc.providerId}:${m}`,
-          label: `${acc.displayName} · ${m}`,
-          binding: { source: "oauth", sourceId: acc.providerId, modelId: m },
-        });
-      }
-    }
-    for (const p of snapshot.providers) {
-      for (const m of p.models) {
-        if (!supportsProviderModel(cap, p.protocol, m)) continue;
-        opts.push({
-          value: `provider:${p.id}:${m}`,
-          label: `${p.name} · ${m}`,
-          binding: { source: "provider", sourceId: p.id, modelId: m },
-        });
-      }
-    }
-    return opts;
-  };
+  function changePanel(next: SettingsPanel | null) {
+    setPanel(next);
+    setEditingProvider(null);
+    setEditingOAuthId(null);
+    setGeminiDraft(null);
+  }
 
   function handleRouteChange(cap: CapabilityKey, value: string) {
     if (!snapshot) return;
     const next: ModelRouting = { ...snapshot.routing };
-    const matched = routeOptionsFor(cap).find((o) => o.value === value);
+    const matched = routeOptionsFor(snapshot, cap).find((o) => o.value === value);
+    if (value && !matched) return;
     next[cap] = matched ? matched.binding : null;
-    void updateRouting(next);
+    void updateRouting(next).catch(() => useStudioStore.getState().showToast("未能保存选择，请检查模型连接。"));
   }
 
   function applyGeminiAllStages(provider: ProviderConfigView) {
-    if (!snapshot) return;
+    if (!snapshot || isVideoOnlyProvider(provider)) return;
     const pick = (cap: CapabilityKey): RouteBinding | null => {
       const m = provider.models.find((id) => matchesGeminiCapability(cap, id));
-      return m ? { source: "provider", sourceId: provider.id, modelId: m } : snapshot.routing[cap] ?? null;
+      return m ? { source: "provider", sourceId: provider.id, modelId: m } : null;
     };
-    void updateRouting({
+    const next: ModelRouting = {
       script: pick("script"),
       image: pick("image"),
       video: pick("video"),
@@ -124,7 +106,20 @@ export function ModelCenterModal() {
       spatial3d: snapshot.routing.spatial3d ?? null,
       lipsync: snapshot.routing.lipsync ?? null,
       sts: snapshot.routing.sts ?? null,
-    });
+    };
+    setGeminiDraft({ providerId: provider.id, providerSnapshot: JSON.stringify(provider), original: snapshot.routing, next });
+  }
+
+  function confirmGeminiDraft() {
+    if (!snapshot || !geminiDraft) return;
+    const currentProvider = snapshot.providers.find((item) => item.id === geminiDraft.providerId);
+    if (JSON.stringify(snapshot.routing) !== JSON.stringify(geminiDraft.original) || JSON.stringify(currentProvider) !== geminiDraft.providerSnapshot) {
+      setGeminiDraft(null);
+      useStudioStore.getState().showToast("模型配置已变化，请重新查看并确认。");
+      return;
+    }
+    void updateRouting(geminiDraft.next).catch(() => useStudioStore.getState().showToast("未能保存选择，请检查模型连接。"));
+    setGeminiDraft(null);
   }
 
   async function handleSaveOAuthModels(providerId: OAuthProviderId) {
@@ -142,16 +137,20 @@ export function ModelCenterModal() {
       onClose={() => setOpen(false)}
       ariaLabel="模型与账号中心"
       testId="model-center-modal"
-      maxWidthClass="max-w-[860px]"
+      maxWidthClass={panel ? "max-w-[860px]" : "max-w-[660px]"}
       className="max-h-[86vh] flex flex-col"
     >
       {snapshot && (
         <>
           <div className="h-12 px-5 border-b border-[var(--border-subtle)] flex items-center justify-between shrink-0 gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <Cpu className="w-4 h-4 text-[var(--accent-primary-text)] shrink-0" />
+              {panel ? (
+                <button type="button" className="btn-secondary" data-testid="model-back" onClick={() => changePanel(null)}>
+                  <ArrowLeft className="w-4 h-4" />返回
+                </button>
+              ) : <Cpu className="w-4 h-4 text-[var(--accent-primary-text)] shrink-0" />}
               <h2 className="text-[15px] font-semibold text-[var(--text-primary)] truncate">
-                模型与账号中心
+                {panel ? "高级设置" : "模型与账号中心"}
               </h2>
               {snapshot.vaultAvailable ? (
                 <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] shrink-0">
@@ -176,12 +175,19 @@ export function ModelCenterModal() {
             </button>
           </div>
 
-          <div className="panel-scroll flex-1 p-5 flex flex-col gap-5">
-            {/* API & GPU Providers (Primary fast-start section) */}
+          {panel && <nav aria-label="高级设置" className="flex px-5 gap-2 py-2 border-b border-[var(--border-subtle)] flex-wrap">
+            {SETTINGS.map(({ key, label }) => <button key={key} type="button"
+              data-testid={`model-${key}-toggle`} aria-pressed={panel === key}
+              className={panel === key ? "btn-primary" : "btn-secondary"}
+              onClick={() => changePanel(key)}>{label}</button>)}
+          </nav>}
+          <div key={panel ?? "overview"} className="panel-scroll flex-1 min-h-0 p-5">
+            {!panel && <ModelOverview snapshot={snapshot} onSettings={changePanel} />}
+            {panel === "providers" &&
             <section className="flex flex-col gap-3">
               <div className="text-[12px] font-semibold text-[var(--text-secondary)] flex items-center gap-1.5">
                 <KeyRound className="w-3.5 h-3.5 text-[var(--accent-amber-text)]" />
-                <span>接入 AI 模型（推荐 Google Gemini 全家桶，粘贴 1 个密钥即可配齐四步）</span>
+                <span>连接其他服务或管理已有连接</span>
               </div>
 
               <ProviderEditorForm
@@ -206,7 +212,7 @@ export function ModelCenterModal() {
                           <div className="text-[13px] font-medium text-[var(--text-primary)] flex items-baseline gap-1.5 flex-wrap">
                             <span>{p.name}</span>
                             <span className="text-[11px] font-normal text-[var(--text-muted)]">
-                              · {getProtocolBadgeLabel(p.protocol)}
+                              · {isVideoOnlyProvider(p) ? "仅视频" : getProtocolBadgeLabel(p.protocol)}
                             </span>
                             {p.keyHint && (
                               <span className="text-[11px] font-normal tabular-nums text-[var(--text-muted)]">
@@ -231,7 +237,7 @@ export function ModelCenterModal() {
                           )}
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                          {p.protocol === "gemini-official" && (
+                          {p.protocol === "gemini-official" && !isVideoOnlyProvider(p) && (
                             <button
                               type="button"
                               onClick={() => applyGeminiAllStages(p)}
@@ -286,33 +292,47 @@ export function ModelCenterModal() {
                             <Trash2 className="w-3.5 h-3.5" />
                           </ConfirmInlineAction>
                         </div>
+                        {isVideoOnlyProvider(p) && p.hasSecret && <GoogleLabelCheck key={p.updatedAt} providerId={p.id} />}
+                        {geminiDraft?.providerId === p.id && <div className="w-full border-t border-[var(--border-subtle)] pt-2 text-xs" data-testid="gemini-route-preview">
+                          <p>请逐项确认：匹配来自模型目录，不能证明服务可用；保留的旧供应商仍可能计费。</p>
+                          {TASKS.map(({ key, label }) => {
+                            const before = geminiDraft.original[key] ?? null;
+                            const after = geminiDraft.next[key] ?? null;
+                            const describe = (binding: RouteBinding | null) => binding ? `${snapshot.providers.find((item) => item.id === binding.sourceId)?.name ?? snapshot.oauthAccounts.find((item) => item.providerId === binding.sourceId)?.displayName ?? binding.sourceId} · ${binding.modelId}` : "停用";
+                            const same = JSON.stringify(before) === JSON.stringify(after);
+                            return <div key={key}>{label}：{describe(before)} → {describe(after)}（{same ? "保留" : after ? "变更" : "停用"}）</div>;
+                          })}
+                          <div className="flex gap-2 mt-2"><button type="button" className="btn-secondary" onClick={() => setGeminiDraft(null)}>取消</button><button type="button" className="btn-primary" disabled={!p.enabled || !p.hasSecret} onClick={confirmGeminiDraft}>确认变更及保留项</button></div>
+                        </div>}
                       </div>
                     );
                   })}
                 </div>
               )}
-            </section>
+            </section>}
 
-            {/* 4-Stage Default Model Routing */}
+            {panel === "routes" &&
             <section className="flex flex-col gap-2.5">
               <div className="text-[12px] font-semibold text-[var(--text-secondary)]">
-                各环节默认使用的模型（保存新配置时自动填入空缺项）
+                只列出已连接且支持该任务的模型。ChatGPT 会员登录可用于文字创作，生图工具未开放。
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {CAPABILITIES.map(({ key, label }) => {
+                {TASKS.map(({ key, label, fallback }) => {
                   const cur = snapshot.routing[key];
-                  const curVal = cur ? `${cur.source}:${cur.sourceId}:${cur.modelId}` : "";
-                  const capOptions = routeOptionsFor(key);
+                  const curVal = routeId(cur);
+                  const capOptions = routeOptionsFor(snapshot, key);
                   const hasCur = !curVal || capOptions.some((o) => o.value === curVal);
                   return (
-                    <div key={key} className="flex flex-col gap-1">
-                      <label className="text-[11px] text-[var(--text-muted)]">{label}</label>
-                      <select
+                    <div key={key} className="flex flex-col gap-1 min-w-0">
+                      <label htmlFor={`route-${key}`} className="text-[11px] text-[var(--text-muted)]">{label}</label>
+                      {!cur && capOptions.length === 0 ? (
+                        <span className="text-xs text-[var(--text-secondary)] py-2">{fallback} · 没有已连接的生成服务</span>
+                      ) : <select id={`route-${key}`}
                         className="input-field h-9 text-[12px]"
                         value={curVal}
                         onChange={(e) => handleRouteChange(key, e.target.value)}
                       >
-                        <option value="">暂未指定</option>
+                        <option value="">{fallback}</option>
                         {!hasCur && cur && (
                           <option value={curVal}>
                             已失效通道 · {cur.modelId}（请重选）
@@ -323,14 +343,15 @@ export function ModelCenterModal() {
                             {opt.label}
                           </option>
                         ))}
-                      </select>
+                      </select>}
                     </div>
                   );
                 })}
               </div>
-            </section>
+              <button type="button" className="btn-secondary self-start" onClick={() => changePanel("providers")}>管理服务连接</button>
+            </section>}
 
-            {/* Web Member OAuth Accounts */}
+            {panel === "accounts" &&
             <section className="flex flex-col gap-2.5">
               <div className="text-[12px] font-semibold text-[var(--text-secondary)] flex items-center gap-1.5">
                 <Globe className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
@@ -384,7 +405,12 @@ export function ModelCenterModal() {
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <button
+                          {connected && acc.providerId === "chatgpt-web" && (
+                            <button type="button" className="btn-secondary h-8 px-2 text-[11px]" data-testid="refresh-chatgpt-models" onClick={async () => {
+                              if (await refreshChatGptModels()) useStudioStore.getState().showToast("已更新 ChatGPT 账号目录");
+                            }}>刷新目录</button>
+                          )}
+                          {acc.providerId !== "chatgpt-web" && <button
                             type="button"
                             onClick={() => {
                               setEditingOAuthId(isEditingModels ? null : acc.providerId);
@@ -395,7 +421,7 @@ export function ModelCenterModal() {
                           >
                             <Pencil className="w-3 h-3" />
                             <span>模型</span>
-                          </button>
+                          </button>}
                           {connected ? (
                             <ConfirmInlineAction
                               confirmLabel="确认退出"
@@ -409,7 +435,7 @@ export function ModelCenterModal() {
                           ) : (
                             <button
                               type="button"
-                              disabled={busy}
+                              disabled={busy || vaultBlocked}
                               data-testid={`oauth-login-btn-${acc.providerId}`}
                               onClick={() => void startOAuthLogin(acc.providerId)}
                               className="btn-primary h-8 px-2.5 text-[11px]"
@@ -453,8 +479,7 @@ export function ModelCenterModal() {
                   );
                 })}
               </div>
-            </section>
-            <ProjectBudgetSection />
+            </section>}
           </div>
         </>
       )}

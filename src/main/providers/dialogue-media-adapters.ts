@@ -152,8 +152,10 @@ export async function runLipSyncRequest(
   const dlTarget = data.video_url ?? data.download_url;
   if (dlTarget) {
     const dlUrl = dlTarget.startsWith("http") ? dlTarget : `${cleanBase}/${dlTarget.replace(/^\/+/, "")}`;
+    if (isComfy && new URL(dlUrl).origin !== new URL(cleanBase).origin) throw new AmbiguousRemoteError("口型结果已返回，但下载地址不属于授权 Worker；已阻止发送令牌，请人工查单。", data.task_id ?? null);
     const dl = await fetcher(dlUrl, {
       headers: isComfy && input.apiKey.trim() ? { Authorization: `Bearer ${input.apiKey.trim()}` } : undefined,
+      ...(isComfy ? { redirect: "error" as const } : {}),
       signal: AbortSignal.timeout(90_000),
     });
     if (!dl.ok) throw new Error(`下载对口型成片失败（HTTP ${dl.status}）`);
@@ -167,6 +169,7 @@ export async function runStsVoiceSwapRequest(
     protocol: "sts-elevenlabs" | "sts-seedvc-worker";
     baseUrl: string;
     apiKey: string;
+    modelId?: string;
     voiceId?: string;
     sourceWavBytes: Buffer;
     refVoiceWavBytes?: Buffer;
@@ -178,7 +181,7 @@ export async function runStsVoiceSwapRequest(
   if (input.protocol === "sts-elevenlabs") {
     const form = new FormData();
     form.append("audio", new Blob([new Uint8Array(input.sourceWavBytes)], { type: "audio/wav" }), "source.wav");
-    form.append("model_id", "eleven_multilingual_sts_v2");
+    form.append("model_id", input.modelId || "eleven_multilingual_sts_v2");
     form.append("remove_background_noise", "false"); // 禁开内置降噪，防止切碎呼吸气口
     const voice = input.voiceId || "default";
     const res = await postPaidJsonOrThrow(
@@ -205,6 +208,7 @@ export async function runStsVoiceSwapRequest(
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
+        model_id: input.modelId,
         source_wav_base64: input.sourceWavBytes.toString("base64"),
         ref_wav_base64: input.refVoiceWavBytes?.toString("base64") ?? null,
         keep_background: input.keepBackground ?? true,
