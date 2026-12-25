@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { computeAutoFillOAuthRouting } from "../../shared/oauth-model-routing";
 import type { OAuthLoginResult } from "../../shared/types/jobs";
+import type { FetchModelsResult } from "../../shared/types/media-export";
 import type { OAuthProviderId } from "../../shared/types/provider";
 import type { GlobalConfigStore } from "../storage/global-store";
 import {
@@ -23,6 +25,7 @@ import {
   type GrokTokenSession,
 } from "./grok-oauth";
 import { startLoopbackCallback } from "./oauth-loopback";
+import { fetchOAuthAccountModels } from "./oauth-models";
 
 export class OAuthManager {
   constructor(
@@ -37,12 +40,34 @@ export class OAuthManager {
         ok: false,
         providerId,
         status: "error",
-        message: "未登录／本机无法安全保存凭证：系统加密凭据库（DPAPI / Keychain / Secret Service）不可用，已拒绝明文保存账号会话。",
+        message:
+          "未登录／本机无法安全保存凭证：系统加密凭据库（DPAPI / Keychain / Secret Service）不可用，已拒绝明文保存账号会话。",
       };
     }
 
     if (providerId === "chatgpt-web") return this.loginChatGpt();
     return this.loginGrok();
+  }
+
+  private resolveModelsWithFallback(
+    providerId: OAuthProviderId,
+    fetched: FetchModelsResult,
+  ): string[] {
+    if (fetched.ok && fetched.models.length > 0) return fetched.models;
+    const existing =
+      this.globalConfig
+        .getSnapshot()
+        .oauthAccounts.find((a) => a.providerId === providerId)?.models ?? [];
+    if (existing.length > 0) return existing;
+    return providerId === "chatgpt-web" ? CHATGPT_DEFAULT_MODELS : GROK_DEFAULT_MODELS;
+  }
+
+  private autoFillEmptyRouting(providerId: OAuthProviderId, models: string[]): void {
+    const snap = this.globalConfig.getSnapshot();
+    const { next, filledCaps } = computeAutoFillOAuthRouting(snap.routing, providerId, models);
+    if (filledCaps.length > 0) {
+      this.globalConfig.updateRouting(next);
+    }
   }
 
   private async loginChatGpt(): Promise<OAuthLoginResult> {
@@ -57,19 +82,26 @@ export class OAuthManager {
       const codeGrant = attempt.consume(rawCallback);
       const session = await exchangeChatGptToken(codeGrant, this.fetcher);
       const label = session.email || "ChatGPT 会员账号";
+      const fetched = await fetchOAuthAccountModels(
+        { providerId: "chatgpt-web", accessToken: session.accessToken },
+        this.fetcher,
+      );
+      const models = this.resolveModelsWithFallback("chatgpt-web", fetched);
       this.globalConfig.saveOAuthSession({
         providerId: "chatgpt-web",
         status: "connected",
         accountLabel: label,
-        models: CHATGPT_DEFAULT_MODELS,
+        models,
         sessionPayload: session,
       });
+      this.autoFillEmptyRouting("chatgpt-web", models);
+      const suffix = fetched.ok ? `，已自动读取 ${models.length} 个可用模型` : "";
       return {
         ok: true,
         providerId: "chatgpt-web",
         status: "connected",
         accountLabel: label,
-        message: `ChatGPT 账号已授权（${label}）`,
+        message: `ChatGPT 账号已授权（${label}）${suffix}`,
       };
     } catch (err) {
       attempt.cancel();
@@ -92,7 +124,7 @@ export class OAuthManager {
           { code, verifier: attempt.verifier, redirectUri: attempt.redirectUri },
           this.fetcher,
         );
-        return this.commitGrokSession(session);
+        return await this.commitGrokSession(session);
       } catch (err) {
         attempt.cancel();
         listener.close();
@@ -117,7 +149,7 @@ export class OAuthManager {
         },
         this.fetcher,
       );
-      return this.commitGrokSession(session);
+      return await this.commitGrokSession(session);
     } catch (deviceErr) {
       const primary = loopbackErr instanceof Error ? loopbackErr.message : "浏览器回环回调失败";
       const fallback = deviceErr instanceof Error ? deviceErr.message : "设备码授权未完成";
@@ -130,22 +162,50 @@ export class OAuthManager {
     }
   }
 
-  private commitGrokSession(session: GrokTokenSession): OAuthLoginResult {
+  private async commitGrokSession(session: GrokTokenSession): Promise<OAuthLoginResult> {
     const label = session.email || "Grok (xAI) 账号";
+    const fetched = await fetchOAuthAccountModels(
+      { providerId: "grok-web", accessToken: session.accessToken },
+      this.fetcher,
+    );
+    const models = this.resolveModelsWithFallback("grok-web", fetched);
     this.globalConfig.saveOAuthSession({
       providerId: "grok-web",
       status: "connected",
       accountLabel: label,
-      models: GROK_DEFAULT_MODELS,
+      models,
       sessionPayload: session,
     });
+    this.autoFillEmptyRouting("grok-web", models);
+    const suffix = fetched.ok ? `，已自动读取 ${models.length} 个可用模型` : "";
     return {
       ok: true,
       providerId: "grok-web",
       status: "connected",
       accountLabel: label,
-      message: `Grok 账号已授权（${label}）`,
+      message: `Grok 账号已授权（${label}）${suffix}`,
     };
+  }
+
+  async refreshAccountModels(providerId: OAuthProviderId): Promise<FetchModelsResult> {
+    let token: string;
+    try {
+      token = await this.getValidAccessToken(providerId);
+    } catch (err) {
+      return {
+        ok: false,
+        models: [],
+        message: err instanceof Error ? err.message : "账号尚未登录或授权已过期",
+      };
+    }
+    const res = await fetchOAuthAccountModels(
+      { providerId, accessToken: token },
+      this.fetcher,
+    );
+    if (res.ok && res.models.length > 0) {
+      this.globalConfig.updateOAuthModels(providerId, res.models);
+    }
+    return res;
   }
 
   disconnect(providerId: OAuthProviderId): { ok: boolean; message: string } {
@@ -171,7 +231,6 @@ export class OAuthManager {
           providerId,
           status: "connected",
           accountLabel: refreshed.email || "ChatGPT 会员账号",
-          models: CHATGPT_DEFAULT_MODELS,
           sessionPayload: refreshed,
         });
         return refreshed.accessToken;
@@ -180,7 +239,6 @@ export class OAuthManager {
           providerId,
           status: "expired",
           accountLabel: payload.email,
-          models: CHATGPT_DEFAULT_MODELS,
           sessionPayload: null,
         });
         throw err;
@@ -198,7 +256,6 @@ export class OAuthManager {
         providerId,
         status: "connected",
         accountLabel: refreshed.email || "Grok (xAI) 账号",
-        models: GROK_DEFAULT_MODELS,
         sessionPayload: refreshed,
       });
       return refreshed.accessToken;
@@ -207,7 +264,6 @@ export class OAuthManager {
         providerId,
         status: "expired",
         accountLabel: payload.email,
-        models: GROK_DEFAULT_MODELS,
         sessionPayload: null,
       });
       throw err;

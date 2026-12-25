@@ -101,4 +101,44 @@ describe("ModelCenterModal & ScriptStage vault failure visibility", () => {
     );
     expect(useAiGenerationStore.getState().directorProposal).toBeNull();
   });
+
+  it("renders synced models summary and invokes fetchOAuthModels when clicking 刷新模型 on connected OAuth card", async () => {
+    const mc = await client.getModelCenter();
+    mc.vaultAvailable = true;
+    mc.oauthAccounts = mc.oauthAccounts.map((acc) =>
+      acc.providerId === "chatgpt-web"
+        ? {
+            ...acc,
+            status: "connected",
+            accountLabel: "member@example.test",
+            models: ["gpt-6.2-sol", "gpt-6-luna"],
+          }
+        : acc,
+    );
+
+    const refreshSpy = vi.spyOn(client, "fetchOAuthModels").mockResolvedValue({
+      ok: true,
+      models: ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6-luna"],
+      message: "已从 ChatGPT 官方账号自动同步 3 个可用模型",
+    });
+
+    await act(async () => {
+      useStudioStore.setState({ modelCenterOpen: true, modelCenter: mc });
+      root.render(React.createElement(ModelCenterModal));
+    });
+
+    const summary = document.body.querySelector('[data-testid="oauth-models-summary-chatgpt-web"]');
+    expect(summary?.textContent).toContain("gpt-6.2-sol、gpt-6-luna");
+
+    const refreshBtn = document.body.querySelector(
+      '[data-testid="oauth-refresh-models-chatgpt-web"]',
+    ) as HTMLButtonElement | null;
+    expect(refreshBtn).toBeTruthy();
+
+    await act(async () => {
+      refreshBtn!.click();
+    });
+
+    expect(refreshSpy).toHaveBeenCalledWith("chatgpt-web");
+  });
 });

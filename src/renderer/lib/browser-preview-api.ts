@@ -278,7 +278,16 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     testProviderConnection: async (providerId) => ({ ok: true, providerId, latencyMs: 42, message: "浏览器预览模式：接口连通模拟通过（42ms）" }),
     fetchProviderModels: async (providerId) => {
       const p = modelCenter.providers.find((x) => x.id === providerId);
-      return { ok: true, models: p?.models ?? ["gpt-4.1"], message: "浏览器预览模式：已返回当前模型列表" };
+      return { ok: true, models: p?.models ?? ["gpt-6.2-sol"], message: "浏览器预览模式：已返回当前模型列表" };
+    },
+    fetchOAuthModels: async (providerId) => {
+      const acc = modelCenter.oauthAccounts.find((a) => a.providerId === providerId);
+      const fallback = providerId === "chatgpt-web"
+        ? ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-terra", "gpt-6-luna"]
+        : ["grok-3", "grok-2-image-1212", "grok-imagine-video"];
+      const models = acc && acc.models.length > 0 ? acc.models : fallback;
+      if (acc) acc.models = [...models];
+      return { ok: true, models, message: "浏览器预览模式：已返回官方账号可用模型列表" };
     },
     updateOAuthModels: async ({ providerId, models }) => {
       const acc = modelCenter.oauthAccounts.find((a) => a.providerId === providerId);

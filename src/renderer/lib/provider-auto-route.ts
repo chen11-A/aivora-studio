@@ -30,20 +30,10 @@ export function matchesGeminiCapability(cap: CapabilityKey, modelId: string): bo
   return !isImage && !isVideo && !isTts;
 }
 
-export function supportsOAuthModel(
-  cap: CapabilityKey,
-  providerId: string,
-  modelId: string,
-): boolean {
-  if (cap === "spatial3d" || cap === "lipsync" || cap === "sts") return false;
-  const lower = modelId.toLowerCase();
-  const isVideo = /video|sora/.test(lower);
-  const isImage = /image|dall|flux/.test(lower);
-  if (cap === "script") return !isVideo && !isImage;
-  if (cap === "image") return isImage;
-  if (cap === "video") return providerId === "grok-web" && isVideo;
-  return false;
-}
+export {
+  computeAutoFillOAuthRouting,
+  supportsOAuthModel,
+} from "@shared/oauth-model-routing";
 
 export function supportsProviderModel(
   cap: CapabilityKey,

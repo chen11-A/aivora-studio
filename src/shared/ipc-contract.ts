@@ -268,6 +268,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
   updateModelRouting: (routing: ModelRouting) => Promise<ModelRouting>;
   testProviderConnection: (providerId: string) => Promise<ProviderTestResult>;
   fetchProviderModels: (providerId: string) => Promise<FetchModelsResult>;
+  fetchOAuthModels: (providerId: OAuthProviderId) => Promise<FetchModelsResult>;
   updateOAuthModels: (input: {
     providerId: OAuthProviderId;
     models: string[];
@@ -452,6 +453,7 @@ export const IPC_CHANNELS = {
   UPDATE_MODEL_ROUTING: "aivora:models:update-routing",
   TEST_PROVIDER: "aivora:models:test-provider",
   FETCH_PROVIDER_MODELS: "aivora:models:fetch-models",
+  FETCH_OAUTH_MODELS: "aivora:oauth:fetch-models",
   UPDATE_OAUTH_MODELS: "aivora:oauth:update-models",
   OAUTH_START_LOGIN: "aivora:oauth:start",
   OAUTH_DISCONNECT: "aivora:oauth:disconnect",

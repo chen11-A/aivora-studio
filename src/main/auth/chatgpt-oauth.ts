@@ -12,7 +12,12 @@ export const CHATGPT_SCOPES =
 export const CHATGPT_DYNAMIC_CLIENT = "dynamic_agent_client";
 export const CHATGPT_CALLBACK_PATH = "/auth/callback";
 export const CHATGPT_AUTH_TTL = 10 * 60 * 1000;
-export const CHATGPT_DEFAULT_MODELS = ["gpt-4.1", "gpt-4.1-mini", "gpt-5"];
+export const CHATGPT_DEFAULT_MODELS = [
+  "gpt-6.2-sol",
+  "gpt-6.3-astra",
+  "gpt-6.1-terra",
+  "gpt-6-luna",
+];
 
 export class ChatGptAuthError extends Error {
   constructor(readonly code: string, message?: string) {

@@ -87,6 +87,7 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   updateModelRouting: IPC_CHANNELS.UPDATE_MODEL_ROUTING,
   testProviderConnection: IPC_CHANNELS.TEST_PROVIDER,
   fetchProviderModels: IPC_CHANNELS.FETCH_PROVIDER_MODELS,
+  fetchOAuthModels: IPC_CHANNELS.FETCH_OAUTH_MODELS,
   updateOAuthModels: IPC_CHANNELS.UPDATE_OAUTH_MODELS,
   oauthStartLogin: IPC_CHANNELS.OAUTH_START_LOGIN,
   oauthDisconnect: IPC_CHANNELS.OAUTH_DISCONNECT,

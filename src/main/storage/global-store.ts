@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { SecretVault } from "../auth/secret-vault";
+import { computeAutoFillOAuthRouting } from "../../shared/oauth-model-routing";
 import {
   SaveProviderConfigInputSchema,
   type CapabilityKey,
@@ -250,7 +251,7 @@ export class GlobalConfigStore {
     providerId: OAuthAccountView["providerId"];
     status: OAuthAccountView["status"];
     accountLabel: string | null;
-    models: string[];
+    models?: string[];
     sessionPayload: Record<string, unknown> | null;
     note?: string;
   }): void {
@@ -258,13 +259,14 @@ export class GlobalConfigStore {
     const cipher = input.sessionPayload
       ? this.vault.encryptToBase64(JSON.stringify(input.sessionPayload))
       : null;
+    const modelsJson = input.models !== undefined ? JSON.stringify(input.models) : null;
     this.db.run(
       `UPDATE oauth_accounts
-       SET status = ?, account_label = ?, models_json = ?, session_cipher_b64 = ?, note = COALESCE(?, note), updated_at = ?
+       SET status = ?, account_label = ?, models_json = COALESCE(?, models_json), session_cipher_b64 = ?, note = COALESCE(?, note), updated_at = ?
        WHERE provider_id = ?`,
       input.status,
       input.accountLabel,
-      JSON.stringify(input.models),
+      modelsJson,
       cipher,
       input.note ?? null,
       now,
@@ -303,7 +305,16 @@ export class GlobalConfigStore {
       now,
       providerId,
     );
-    return this.getSnapshot();
+    const snap = this.getSnapshot();
+    const acc = snap.oauthAccounts.find((a) => a.providerId === providerId);
+    if (acc?.status === "connected" && cleaned.length > 0) {
+      const { next, filledCaps } = computeAutoFillOAuthRouting(snap.routing, providerId, cleaned);
+      if (filledCaps.length > 0) {
+        this.updateRouting(next);
+        return this.getSnapshot();
+      }
+    }
+    return snap;
   }
 
   clearOAuthSession(providerId: OAuthAccountView["providerId"]): void {
