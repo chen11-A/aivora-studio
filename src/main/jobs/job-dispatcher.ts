@@ -1,5 +1,6 @@
 import { buildSpeechSnapshot } from "../../shared/media-selection";
 import type { GenerationPlan } from "../../shared/types/jobs";
+import { CHATGPT_MEDIA_UNSUPPORTED } from "../../shared/types/provider";
 import {
   downloadVerifiedComfyVideo,
   pollAndDownloadComfyWorkerVideo,
@@ -12,7 +13,6 @@ import {
   pollAndDownloadGeminiVideo,
   queryGeminiVideoTask,
   runGeminiImageGeneration,
-  runGeminiSpeechSynthesis,
   submitGeminiVideoTask,
 } from "../providers/gemini-official-adapter";
 import {
@@ -28,8 +28,9 @@ import {
 } from "../providers/kling-adapter";
 import {
   runOpenAiImageGeneration,
-  runOpenAiSpeechSynthesis,
 } from "../providers/openai-compat-adapter";
+import { runProviderSpeech } from "../providers/speech-provider";
+import { workerVideoCapabilityError } from "../providers/worker-capabilities";
 import {
   pollAndDownloadSeedanceVideo,
   querySeedanceVideoTask,
@@ -73,8 +74,12 @@ export async function dispatchGenerationJob(ctx: {
     providerSnapshot?: string;
     progress?: number;
   }) => void;
+  onRemoteImageUrl?: (url: string) => void;
 }): Promise<DispatchedJobOutcome> {
   const { plan, projectDir, snapshot, creds, fetcher, pollIntervalMs, maxPollRounds, onUpdateJob } = ctx;
+  if (snapshot.protocol === "oauth-chatgpt" || (snapshot.source === "oauth" && snapshot.sourceId === "chatgpt-web")) {
+    throw new Error(CHATGPT_MEDIA_UNSUPPORTED);
+  }
   const locked = plan.lockedInput;
 
   // 1. Asset portrait candidate generation
@@ -89,10 +94,10 @@ export async function dispatchGenerationJob(ctx: {
     };
     const media =
       snapshot.protocol === "gemini-official"
-        ? await runGeminiImageGeneration(baseInput, fetcher)
+        ? await runGeminiImageGeneration({ ...baseInput, onRemoteImageUrl: ctx.onRemoteImageUrl }, fetcher)
         : snapshot.protocol === "comfy-worker"
-          ? await runComfyWorkerImage(baseInput, fetcher)
-          : await runOpenAiImageGeneration(baseInput, fetcher);
+          ? await runComfyWorkerImage({ ...baseInput, onRemoteImageUrl: ctx.onRemoteImageUrl }, fetcher)
+          : await runOpenAiImageGeneration({ ...baseInput, onRemoteImageUrl: ctx.onRemoteImageUrl }, fetcher);
     return {
       target: "asset-portrait",
       media,
@@ -190,6 +195,11 @@ export async function dispatchGenerationJob(ctx: {
   // 4. Google Gemini Official async video (Interactions API: first/last frame or multi-subject refs)
   if (plan.kind === "video" && snapshot.protocol === "gemini-official") {
     const mode = locked.videoGenMode ?? "first_frame";
+    // Match the quoted whole-second duration without rounding a sub-minimum shot up to 3s.
+    const durationSec = snapshot.modelId === "gemini-omni-1.2-flash" &&
+      Number.isFinite(locked.durationSec) && locked.durationSec >= 3
+      ? Math.ceil(locked.durationSec)
+      : locked.durationSec;
     const refImg = mode !== "multimodal_ref" ? await loadLockedReferenceImage(projectDir, locked) : null;
     const lastImg = mode === "first_last" ? await loadLockedLastFrameImage(projectDir, locked) : null;
     const multiRefs =
@@ -201,7 +211,8 @@ export async function dispatchGenerationJob(ctx: {
         modelId: snapshot.modelId,
         prompt: locked.finalPrompt,
         aspectRatio: locked.aspectRatio,
-        durationSec: locked.durationSec,
+        durationSec,
+        qualityTier: locked.qualityTier,
         imageBase64: refImg?.base64 ?? null,
         imageMime: refImg?.mime ?? "image/jpeg",
         lastFrameBase64: lastImg?.base64 ?? null,
@@ -230,11 +241,11 @@ export async function dispatchGenerationJob(ctx: {
   // 5. Google Colab / Local ComfyUI Worker async video (supports first_frame & multimodal_ref 3D/Depth video)
   if (plan.kind === "video" && snapshot.protocol === "comfy-worker") {
     const mode = locked.videoGenMode ?? "first_frame";
+    const capabilityError = workerVideoCapabilityError(creds.trustedBaseUrl, creds.apiKey, snapshot.modelId, locked);
+    if (capabilityError) throw new Error(capabilityError);
     const refImg = await loadLockedReferenceImage(projectDir, locked);
-    const multiRefs =
-      mode === "multimodal_ref" ? await loadLockedReferenceImages(projectDir, locked) : [];
-    const refVideo =
-      mode === "multimodal_ref" ? loadLockedReferenceVideo(projectDir, locked) : null;
+    const multiRefs = mode === "multimodal_ref" ? await loadLockedReferenceImages(projectDir, locked) : [];
+    const refVideo = mode === "multimodal_ref" ? loadLockedReferenceVideo(projectDir, locked) : null;
     const submitted = await submitComfyWorkerVideo(
       {
         baseUrl: creds.trustedBaseUrl,
@@ -315,6 +326,7 @@ export async function dispatchGenerationJob(ctx: {
               referenceImageBase64: primaryRef?.base64 ?? null,
               referenceImageMime: primaryRef?.mime ?? "image/jpeg",
               referenceImages: refImgs,
+              onRemoteImageUrl: ctx.onRemoteImageUrl,
             },
             fetcher,
           )
@@ -329,6 +341,7 @@ export async function dispatchGenerationJob(ctx: {
                 aspectRatio: locked.aspectRatio,
                 projectDir,
                 referenceImageBase64: primaryRef?.base64 ?? null,
+                onRemoteImageUrl: ctx.onRemoteImageUrl,
               },
               fetcher,
             )
@@ -342,6 +355,7 @@ export async function dispatchGenerationJob(ctx: {
                 projectDir,
                 referenceImageBase64: primaryRef?.base64 ?? null,
                 referenceImages: refImgs,
+                onRemoteImageUrl: ctx.onRemoteImageUrl,
               },
               fetcher,
             );
@@ -362,6 +376,7 @@ export async function dispatchGenerationJob(ctx: {
 
   // 8. Speech TTS synthesis (Gemini Official or OpenAI-compat)
   if (plan.kind === "speech") {
+    if (locked.speechTurns && locked.speechTurns.length > 1) throw new Error("多轮对白必须通过逐句配音任务，已阻止整镜单声线请求。");
     const voice = locked.speechVoice || "alloy";
     const ttsInput = {
       baseUrl: creds.trustedBaseUrl,
@@ -371,10 +386,7 @@ export async function dispatchGenerationJob(ctx: {
       voice,
       projectDir,
     };
-    const media =
-      snapshot.protocol === "gemini-official"
-        ? await runGeminiSpeechSynthesis({ ...ttsInput, speechStyle: locked.speechStyle }, fetcher)
-        : await runOpenAiSpeechSynthesis(ttsInput, fetcher);
+    const media = await runProviderSpeech({ ...ttsInput, protocol: snapshot.protocol, speechStyle: locked.speechStyle }, fetcher);
     return {
       target: "shot-take",
       kind: "speech",

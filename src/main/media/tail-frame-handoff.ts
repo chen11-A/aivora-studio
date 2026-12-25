@@ -8,13 +8,8 @@ import {
   resolveActiveVisualTake,
   resolveShotTrimWindow,
 } from "../../shared/media-selection";
-import { computePerformanceSheetDependencyDigest } from "../../shared/performance-sheet";
+import { resolveShotSeamState } from "../../shared/shot-seam-helpers";
 import type { ProjectWorkspace } from "../../shared/types/domain";
-import {
-  recommendPerformanceProfile,
-  ShotPerformanceSheetSchema,
-  type ShotPerformanceSheet,
-} from "../../shared/types/performance-sheet";
 import type { ProjectStore } from "../storage/project-store";
 import { extractVideoLastFrame } from "./frame-extractor";
 import { resolveConfinedMediaPath } from "./media-protocol";
@@ -38,7 +33,7 @@ export type TailFrameHandoffResult =
 /**
  * Extracts the exact final frame from the previous shot's ADOPTED video take and ADOPTED trim window
  * ONLY when both shots share the same location zone and actually continue (no cross-zone jump).
- * Records `upstreamSeam` provenance onto the current shot's `performanceSheet` so subsequent upstream
+ * Records `upstreamSeam` provenance onto the current shot's `seamState` so subsequent upstream
  * take switches mark ONLY this seam `needs_review` without overwriting any selected take.
  */
 export async function extractPreviousShotTailFrame(input: {
@@ -98,9 +93,17 @@ export async function extractPreviousShotTailFrame(input: {
       seekEndSec: prevWin.trimOutSec,
     });
 
+    const latest = input.projects.openProject(input.projectId);
+    const latestShot = latest.shots.find((s) => s.id === curShot.id);
+    const latestUpstream = latestShot && resolveUpstreamAdoptedTakeForShot(latest, latestShot, true);
+    if (JSON.stringify(latestShot) !== JSON.stringify(curShot) ||
+        JSON.stringify(latestUpstream) !== JSON.stringify(upstream) || latest.project.aspectRatio !== ws.project.aspectRatio) {
+      return { ok: false, blockedReason: "error", message: "抽帧时镜头或裁点发生变化，已保留本镜原首帧。请重新抽取。" };
+    }
     const now = new Date().toISOString();
     const takeId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
     const upstreamSeam = {
+      targetFrameTakeId: takeId,
       sourceShotId: prevShot.id,
       sourceTakeId: prevTake.id,
       sourceTakeVersion: prevTake.versionNumber,
@@ -111,6 +114,9 @@ export async function extractPreviousShotTailFrame(input: {
       updatedAt: now,
     };
 
+    // Keep the selected image and its provenance atomic. Extracting a still does
+    // not author an acting sheet or approve a previously stale one.
+    const nextSeamState = { ...(resolveShotSeamState(curShot) ?? {}), upstreamSeam };
     input.projects.withProjectDb(input.projectId, (db) => {
       const maxVer =
         db.get<{ v: number | null }>(
@@ -132,66 +138,15 @@ export async function extractPreviousShotTailFrame(input: {
           now,
         );
         db.run(
-          `UPDATE shots SET selected_image_take_id = ?, updated_at = ? WHERE id = ?`,
+          `UPDATE shots SET selected_image_take_id = ?, seam_state_json = ?, updated_at = ? WHERE id = ?`,
           takeId,
+          JSON.stringify(nextSeamState),
           now,
           curShot.id,
         );
         db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
       });
     });
-
-    // Record upstreamSeam provenance & refresh digest after the new first-frame take is committed
-    const wsAfterTake = input.projects.openProject(input.projectId);
-    const updatedShot = wsAfterTake.shots.find((s) => s.id === curShot.id);
-    if (updatedShot) {
-      const shotWithSeam = {
-        ...updatedShot,
-        performanceSheet: updatedShot.performanceSheet
-          ? { ...updatedShot.performanceSheet, upstreamSeam }
-          : undefined,
-      };
-      const nextSheet: ShotPerformanceSheet = updatedShot.performanceSheet
-        ? {
-            ...updatedShot.performanceSheet,
-            upstreamSeam,
-            dependencyDigest: computePerformanceSheetDependencyDigest(wsAfterTake, shotWithSeam),
-            updatedAt: now,
-          }
-        : ShotPerformanceSheetSchema.parse({
-            profile: recommendPerformanceProfile(updatedShot),
-            intent: updatedShot.visualPrompt.trim() || updatedShot.title,
-            openingState: "",
-            beats: [
-              {
-                order: 1,
-                timeRange: `0.0-${updatedShot.durationSec.toFixed(1)}s`,
-                action: updatedShot.visualPrompt.trim() || updatedShot.title,
-              },
-            ],
-            keepConstraints: [],
-            endingState: "",
-            upstreamSeam,
-            sourceMode: "offline_draft",
-            providerSummary: "抽取上镜采用区间尾帧建立连戏接缝",
-            dependencyDigest: "",
-            updatedAt: now,
-          });
-      nextSheet.dependencyDigest = computePerformanceSheetDependencyDigest(wsAfterTake, {
-        ...updatedShot,
-        performanceSheet: nextSheet,
-      });
-      const nextSeamState = { ...(updatedShot.seamState ?? {}), upstreamSeam };
-      input.projects.withProjectDb(input.projectId, (db) => {
-        db.run(
-          `UPDATE shots SET performance_sheet_json = ?, seam_state_json = ?, updated_at = ? WHERE id = ?`,
-          JSON.stringify(nextSheet),
-          JSON.stringify(nextSeamState),
-          now,
-          curShot.id,
-        );
-      });
-    }
 
     return {
       ok: true,

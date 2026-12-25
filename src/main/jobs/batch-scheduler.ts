@@ -13,10 +13,7 @@ import type {
   GenerationPlan,
 } from "../../shared/types/jobs";
 import { isDraftVideoTake } from "./animatic-timing";
-import {
-  buildBatchVideoTopologicalGraph,
-  prepareTailMatchDownstreamPlanJit,
-} from "./batch-dag";
+import { buildBatchVideoTopologicalGraph } from "./batch-dag";
 import type { ProjectStore } from "../storage/project-store";
 import type { GenerationJobQueue } from "./job-queue";
 import { formatPlanDriftPauseMessage, PlanDriftError } from "./plan-drift";
@@ -35,6 +32,7 @@ const BATCH_CONCURRENCY = 2;
 export class BatchJobScheduler {
   private readonly snapshots = new Map<string, BatchProgressSnapshot>();
   private readonly pausedProjects = new Set<string>();
+  private readonly preparedPlans = new Map<string, { plan: BatchGenerationPlan; expiresAt: number }>();
 
   constructor(
     private readonly projects: ProjectStore,
@@ -71,21 +69,30 @@ export class BatchJobScheduler {
     mode: BatchGenerationMode;
     qualityTier?: "draft" | "final";
     onlyUpgradeDrafts?: boolean;
+    shotIds?: string[];
+    forceCandidates?: boolean;
   }): BatchGenerationPlan {
     const ws = this.projects.openProject(input.projectId);
-    const epShots = ws.shots
+    const pendingRows = this.projects.withProjectDb(input.projectId, (db) => db.all<{ input_sha256: string; status: string }>("SELECT input_sha256, status FROM jobs WHERE project_id = ? AND status IN ('running', 'unknown')", input.projectId));
+    const pendingByHash = new Map<string, string>();
+    for (const row of pendingRows) if (!pendingByHash.has(row.input_sha256) || row.status === "unknown") pendingByHash.set(row.input_sha256, row.status);
+    const workspaceSnapshot = { workspace: ws, shotsById: new Map(ws.shots.map((shot) => [shot.id, shot])), pendingByHash };
+    const allEpisodeShots = ws.shots
       .filter((s) => s.episodeId === input.episodeId)
       .sort((a, b) => a.orderIndex - b.orderIndex);
+    if (input.shotIds !== undefined && (!Array.isArray(input.shotIds) || !input.shotIds.length || new Set(input.shotIds).size !== input.shotIds.length || input.shotIds.some((id) => typeof id !== "string" || !allEpisodeShots.some((shot) => shot.id === id)))) throw new Error("所选镜头为空、重复或不属于当前分集");
+    if (input.forceCandidates && (!input.shotIds || input.mode === "speech")) throw new Error("生成新候选必须明确选择目标画面镜头");
+    const epShots = input.shotIds ? allEpisodeShots.filter((shot) => input.shotIds!.includes(shot.id)) : allEpisodeShots;
 
     const effectiveTier: "draft" | "final" | undefined =
-      input.mode === "video" ? (input.onlyUpgradeDrafts ? "final" : (input.qualityTier ?? "final")) : undefined;
+      input.mode === "video" ? (input.onlyUpgradeDrafts ? "final" : input.qualityTier) : undefined;
 
     const plans: GenerationPlan[] = [];
     const blockedUnconfirmedSpeakerShots: Array<{ shotId: string; shotTitle: string; reason: string }> = [];
     let skippedReadyCount = 0;
     let stillMotionSkippedCount = 0;
     let draftUpgradeCandidateCount = 0;
-    const paidVideoShotsInEpisode = epShots.filter((s) => s.videoPlanMode === "paid_video").length;
+    const paidVideoShotsInEpisode = allEpisodeShots.filter((s) => s.videoPlanMode === "paid_video").length;
 
     for (const shot of epShots) {
       if (input.mode === "speech") {
@@ -111,9 +118,9 @@ export class BatchJobScheduler {
         }
       } else if (input.mode === "image") {
         const active = resolveActiveVisualTake(shot, ws.takes);
-        const freshness = evaluateShotVisualStatus(shot, ws.takes, ws.assets);
+        const freshness = evaluateShotVisualStatus(shot, ws.takes, ws.assets, { projectId: ws.project.id, visualSpecs: ws.visualSpecs ?? [] });
         const isPlaceholder = active ? isSvgPlaceholderPath(active.mediaPath) : true;
-        if (active && !isPlaceholder && freshness.state === "ready") {
+        if (!input.forceCandidates && active && !isPlaceholder && freshness.state === "ready") {
           skippedReadyCount += 1;
           continue;
         }
@@ -123,7 +130,7 @@ export class BatchJobScheduler {
           continue;
         }
         const active = resolveActiveVisualTake(shot, ws.takes);
-        const freshness = evaluateShotVisualStatus(shot, ws.takes, ws.assets);
+        const freshness = evaluateShotVisualStatus(shot, ws.takes, ws.assets, { projectId: ws.project.id, visualSpecs: ws.visualSpecs ?? [] });
         const hasRealVideo = Boolean(active && isVideoMediaPath(active.mediaPath));
         const activeIsDraft = hasRealVideo && isDraftVideoTake(active);
         if (activeIsDraft) draftUpgradeCandidateCount += 1;
@@ -133,7 +140,7 @@ export class BatchJobScheduler {
             skippedReadyCount += 1;
             continue;
           }
-        } else if (hasRealVideo && freshness.state === "ready") {
+        } else if (!input.forceCandidates && hasRealVideo && freshness.state === "ready") {
           skippedReadyCount += 1;
           continue;
         }
@@ -144,7 +151,7 @@ export class BatchJobScheduler {
         shotId: shot.id,
         kind: input.mode,
         qualityTier: effectiveTier,
-      });
+      }, workspaceSnapshot);
       plans.push(plan);
     }
 
@@ -171,6 +178,10 @@ export class BatchJobScheduler {
               ? "当前分集所有镜头均已有最新首帧图，无需补齐。"
               : "当前分集所有需付费动态镜头均已有最新视频，无需补齐。";
       }
+    } else if (input.forceCandidates && epShots.some((shot) => input.mode === "image" ? !shot.selectedImageTakeId : !shot.selectedVideoTakeId)) {
+      blockingReason = "所选镜头需已有采用版本，才能保证生成结果只作为候选；请先检查镜头。";
+    } else if (input.shotIds && runnable.length !== input.shotIds.length) {
+      blockingReason = firstBlocking ?? "所选镜头中有未满足条件项，请调整选择后重新确认。";
     } else if (runnable.length === 0) {
       blockingReason = firstBlocking ?? "请先在「模型中心」配置对应环节的模型路由与密钥。";
     }
@@ -179,7 +190,7 @@ export class BatchJobScheduler {
       runnable.reduce((sum, p) => sum + p.estimatedSec, 0) / BATCH_CONCURRENCY,
     );
 
-    return {
+    const batchPlan: BatchGenerationPlan = {
       batchId: `bat_${randomUUID().replaceAll("-", "").slice(0, 10)}`,
       projectId: input.projectId,
       episodeId: input.episodeId,
@@ -187,10 +198,13 @@ export class BatchJobScheduler {
       qualityTier: effectiveTier,
       onlyUpgradeDrafts: Boolean(input.onlyUpgradeDrafts),
       draftUpgradeCandidateCount,
-      totalShotsInEpisode: epShots.length,
+      totalShotsInEpisode: allEpisodeShots.length,
       paidVideoShotsInEpisode,
       stillMotionSkippedCount,
       blockedUnconfirmedSpeakerShots,
+      blockedVideoShots: input.mode === "video" ? plans.filter((p) => !p.canRun).map((p) => ({
+        shotId: p.shotId, shotTitle: p.shotTitle, reason: p.blockingReason ?? "请检查本镜输入",
+      })) : undefined,
       skippedReadyCount,
       pendingShotsCount: plans.length,
       plans: runnable,
@@ -199,10 +213,16 @@ export class BatchJobScheduler {
       estimatedTotalSec,
       canRun: blockingReason === null && runnable.length > 0,
       blockingReason,
+      ...(input.shotIds ? { selectedShotIds: [...input.shotIds], forceCandidates: Boolean(input.forceCandidates) } : {}),
     };
+    this.preparedPlans.set(batchPlan.batchId, { plan: structuredClone(batchPlan), expiresAt: Date.now() + 15 * 60_000 });
+    if (this.preparedPlans.size > 100) this.preparedPlans.delete(this.preparedPlans.keys().next().value!);
+    return batchPlan;
   }
 
   startBatchRun(batchPlan: BatchGenerationPlan): BatchProgressSnapshot {
+    const prepared = this.preparedPlans.get(batchPlan.batchId);
+    if (!prepared || prepared.expiresAt < Date.now() || JSON.stringify(prepared.plan) !== JSON.stringify(batchPlan)) throw new Error("批量计划已过期或内容变化，请重新准备并确认。");
     if (!batchPlan.canRun || batchPlan.plans.length === 0) {
       throw new Error(batchPlan.blockingReason || "当前没有可提交的批量镜头");
     }
@@ -210,6 +230,7 @@ export class BatchJobScheduler {
     if (existing?.running) {
       throw new Error("当前作品已有批量生成正在运行中，请先等待完成或暂停。");
     }
+    this.preparedPlans.delete(batchPlan.batchId);
 
     this.pausedProjects.delete(batchPlan.projectId);
     const snapshot: BatchProgressSnapshot = {
@@ -256,7 +277,7 @@ export class BatchJobScheduler {
       const depItem = itemByShotId.get(depId);
       const predPlan = planByShotId.get(predId);
       if (depItem && depItem.status === "queued") {
-        depItem.message = `等待上镜「${predPlan?.shotTitle ?? predId}」出片后自动抽尾帧接龙`;
+        depItem.message = `等待上镜「${predPlan?.shotTitle ?? predId}」完成，沿用已确认的本镜输入`;
       }
     }
 
@@ -287,25 +308,16 @@ export class BatchJobScheduler {
     };
 
     const executeShotNode = async (shotId: string) => {
-      let plan = planByShotId.get(shotId)!;
+      const plan = planByShotId.get(shotId)!;
       const item = itemByShotId.get(shotId)!;
-      const predId = dag.predecessorByShotId.get(shotId);
-
-      if (predId && batchPlan.mode === "video") {
-        try {
-          plan = await prepareTailMatchDownstreamPlanJit({
-            projects: this.projects,
-            jobQueue: this.jobQueue,
-            projectId: batchPlan.projectId,
-            prevShotId: predId,
-            curShotId: shotId,
-            fallbackPlan: plan,
-            qualityTier: batchPlan.qualityTier,
-          });
-          planByShotId.set(shotId, plan);
-        } catch {
-          // Keep original plan if upstream video had no extractable stream (e.g. unit-test synthetic stub)
-        }
+      // Never replace approved media with a new, unselected take from another shot.
+      if (this.pausedProjects.has(batchPlan.projectId)) {
+        item.status = "paused";
+        item.message = "批量任务已暂停，未发送本镜";
+        snapshot.pausedCount = (snapshot.pausedCount ?? 0) + 1;
+        settledNodes += 1;
+        cascadePauseDependents(shotId, plan.shotTitle);
+        return;
       }
 
       if (!plan.canRun) {
@@ -328,7 +340,7 @@ export class BatchJobScheduler {
       }
 
       item.status = "running";
-      item.message = predId ? "已承接上镜尾帧，正在生成…" : "正在生成…";
+      item.message = plan.visualInputs?.verifiedTailFrame ? "已承接上镜末帧，正在生成…" : "正在生成…";
       try {
         const res = await this.jobQueue.confirmAndRun(plan);
         settledNodes += 1;

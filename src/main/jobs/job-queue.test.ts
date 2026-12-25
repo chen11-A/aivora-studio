@@ -23,6 +23,52 @@ afterEach(() => {
 });
 
 describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
+  it.each([
+    { protocol: "openai-image", baseUrl: "https://provider.test/v1", model: "image-model", url: "https://media.test/image.png?token=secret" },
+    { protocol: "comfy-worker", baseUrl: "https://worker.test", model: "flux-schnell", url: "https://worker.test/image.png?token=secret" },
+    { protocol: "gemini-official", baseUrl: "https://generativelanguage.googleapis.com", model: "gemini-2.5-flash-image", url: "https://generativelanguage.googleapis.com/image.png?token=secret" },
+  ] as const)("persists an encrypted $protocol image result and recovers after restart by GET only", async ({ protocol, baseUrl, model, url }) => {
+    const base = mkdtempSync(path.join(tmpdir(), "aivora-image-recovery-"));
+    tempDirs.push(base);
+    const projects = new ProjectStore(path.join(base, "ws"));
+    const config = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    let originalClosed = false;
+    try {
+      const provider = config.saveProvider({ name: "mock", protocol, baseUrl, models: [model], apiKey: "key", enabled: true });
+      config.updateRouting({ script: null, image: { source: "provider", sourceId: provider.id, modelId: model }, video: null, tts: null });
+      const ws = projects.openDemoProject();
+      let posts = 0;
+      let gets = 0;
+      const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
+      const fetcher: typeof fetch = async (_url, init) => {
+        if (init?.method === "POST") {
+          posts++;
+          return Response.json(protocol === "gemini-official" ? { outputs: [{ type: "image", uri: url, mime_type: "image/png" }] } : protocol === "comfy-worker" ? { url } : { data: [{ url }] });
+        }
+        gets++;
+        return gets === 1 ? new Response("forbidden", { status: 403 }) : new Response(png);
+      };
+      const queue = new GenerationJobQueue(projects, config, new OAuthManager(config, async () => undefined), fetcher);
+      const plan = queue.preparePlan({ projectId: ws.project.id, shotId: ws.shots[0]!.id, kind: "image" });
+      const failed = await queue.confirmAndRun(plan);
+      expect(failed.job.status).toBe("unknown");
+      expect(failed.job.remoteTaskId).toMatch(/^image-result:/);
+      expect(failed.job.remoteTaskId).not.toContain("token=secret");
+      expect(queue.preparePlan({ projectId: ws.project.id, shotId: ws.shots[0]!.id, kind: "image" }).canRun).toBe(false);
+      projects.closeAll();
+      config.close();
+      originalClosed = true;
+      const reopenedProjects = new ProjectStore(path.join(base, "ws"));
+      const reopenedConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+      try {
+        const reopenedQueue = new GenerationJobQueue(reopenedProjects, reopenedConfig, new OAuthManager(reopenedConfig, async () => undefined), fetcher);
+        const recovered = await reopenedQueue.recoverUnknownJob({ projectId: ws.project.id, jobId: failed.job.id });
+        expect(recovered.ok).toBe(true);
+      } finally { reopenedProjects.closeAll(); reopenedConfig.close(); }
+      expect(posts).toBe(1);
+      expect(gets).toBe(2);
+    } finally { if (!originalClosed) { projects.closeAll(); config.close(); } }
+  });
   it("locks config snapshot at confirm, blocks auto-retry on UNKNOWN, recovers strictly via GET, and never overwrites selected takes on failure", async () => {
     const base = mkdtempSync(path.join(tmpdir(), "aivora-jobs-"));
     tempDirs.push(base);

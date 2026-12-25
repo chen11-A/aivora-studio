@@ -13,6 +13,8 @@ import {
 } from "../providers/video-task-runtime";
 import { GlobalConfigStore } from "../storage/global-store";
 import { ProjectStore } from "../storage/project-store";
+import { extractPreviousShotTailFrame } from "../media/tail-frame-handoff";
+import { detectGenerationPlanDrift } from "./plan-drift";
 import { buildBatchVideoTopologicalGraph } from "./batch-dag";
 import { BatchJobScheduler } from "./batch-scheduler";
 import { GenerationJobQueue } from "./job-queue";
@@ -61,7 +63,7 @@ async function buildSampleMp4Buffer(color: string): Promise<Buffer> {
 }
 
 describe("M4 tail_match topological DAG, comfy concurrency=1, pre-POST cancel, and idempotent GET backoff/streaming", () => {
-  it("runs same-scene tail_match chain S1 -> S2 strictly serially with real FFmpeg tail-frame handoff while dispatching cross-scene S3 concurrently", async () => {
+  it("holds S2 until S1 is adopted, verifies the decoded cut and blocks stale handoffs before dispatch", async () => {
     const mp4Bytes = await buildSampleMp4Buffer("navy");
     const root = mkdtempSync(path.join(tmpdir(), "aivora-m4-dag-"));
     tempDirs.push(root);
@@ -114,7 +116,7 @@ describe("M4 tail_match topological DAG, comfy concurrency=1, pre-POST cancel, a
       projects.updateShot({
         projectId,
         shotId: s1.id,
-        title: "镜1·递钥匙",
+        title: "镜1·递钥匙", durationSec: 1.2, trimInSec: 0, trimOutSec: 1.2,
         visualPrompt: "TAG_S1 雨夜递出黄铜钥匙",
         seamTransitionType: "tail_match",
       });
@@ -171,12 +173,9 @@ describe("M4 tail_match topological DAG, comfy concurrency=1, pre-POST cancel, a
       const queue = new GenerationJobQueue(projects, globalConfig, oauth, mockFetch, 15, 5);
       const scheduler = new BatchJobScheduler(projects, queue);
       const batchPlan = scheduler.prepareBatchPlan({ projectId, episodeId: ep.id, mode: "video" });
-      expect(batchPlan.plans.map((p) => p.shotId)).toEqual([s1.id, s2.id, s3.id]);
-
-      const dag = buildBatchVideoTopologicalGraph(projects.openProject(projectId), batchPlan.plans);
-      expect(dag.predecessorByShotId.get(s2.id)).toBe(s1.id);
-      expect(dag.rootShotIds).toEqual([s1.id, s3.id]);
-
+      expect(batchPlan.plans.map((p) => p.shotId)).toEqual([s1.id, s3.id]);
+      expect(batchPlan.blockedVideoShots?.[0]).toMatchObject({ shotId: s2.id, reason: expect.stringContaining("末帧接") });
+      const before = projects.openProject(projectId).shots.find(s => s.id === s2.id)!.selectedImageTakeId;
       scheduler.startBatchRun(batchPlan);
       for (let i = 0; i < 80; i += 1) {
         if (!scheduler.getProgress(projectId)?.running) break;
@@ -185,23 +184,45 @@ describe("M4 tail_match topological DAG, comfy concurrency=1, pre-POST cancel, a
 
       const finalSnap = scheduler.getProgress(projectId)!;
       expect(finalSnap.running).toBe(false);
-      expect(finalSnap.completedCount).toBe(3);
-
-      // S1 and S3 started as parallel roots, while S2 strictly waited until S1 completed + extracted tail frame!
-      expect(submitOrder.indexOf("S1")).toBeLessThan(submitOrder.indexOf("S2"));
-      expect(submitOrder.indexOf("S3")).toBeLessThan(submitOrder.indexOf("S2"));
-
-      // Verify S2 received an extracted raster first-frame take from S1's video take AND sent `first_frame` to Seedance!
-      const wsAfter = projects.openProject(projectId);
-      const s2After = wsAfter.shots.find((s) => s.id === s2.id)!;
-      expect(s2After.selectedImageTakeId).toBeTruthy();
-      const s2ImgTake = wsAfter.takes.find((t) => t.id === s2After.selectedImageTakeId)!;
-      expect(s2ImgTake.providerInfo).toContain("承接上镜尾帧");
-      expect(s2After.seamState?.upstreamSeam?.sourceShotId).toBe(s1.id);
-
+      expect(finalSnap.completedCount, JSON.stringify(finalSnap.items)).toBe(2);
+      expect(submitOrder.sort()).toEqual(["S1", "S3"]);
+      const after = projects.openProject(projectId);
+      expect(after.shots.find(s => s.id === s2.id)!.selectedImageTakeId).toBe(before);
+      const take = after.takes.find(t => t.shotId === s1.id && t.kind === "video")!;
+      const handoff = () => extractPreviousShotTailFrame({ projects, projectId, shotId: s2.id });
+      expect((await handoff()).ok).toBe(false);
+      projects.selectTake({ projectId, shotId: s1.id, kind: "video", takeId: take.id });
+      const first = await handoff();
+      expect(first.ok, first.message).toBe(true);
+      const plan = () => queue.preparePlan({ projectId, shotId: s2.id, kind: "video" });
+      const approved = plan();
+      expect(approved.canRun, approved.blockingReason ?? "").toBe(true);
+      expect(approved.visualInputs?.verifiedTailFrame).toBe(true);
+      expect(projects.openProject(projectId).shots.find(s => s.id === s2.id)?.performanceSheet).toBeNull();
+      const verifiedDag = buildBatchVideoTopologicalGraph(projects.openProject(projectId), [...batchPlan.plans, approved]);
+      expect(verifiedDag.predecessorByShotId.get(s2.id)).toBe(s1.id);
+      expect(verifiedDag.rootShotIds).toEqual([s1.id, s3.id]);
+      const oldFrame = projects.openProject(projectId).shots.find(s => s.id === s2.id)!.selectedImageTakeId!;
+      projects.updateShot({ projectId, shotId: s1.id, trimOutSec: 1.16 });
+      expect(plan().canRun).toBe(false);
+      expect(detectGenerationPlanDrift(projects.openProject(projectId), approved).drifted).toBe(true);
+      expect(submitOrder).not.toContain("S2");
+      expect((await handoff()).ok).toBe(true);
+      const newFrame = projects.openProject(projectId).shots.find(s => s.id === s2.id)!.selectedImageTakeId!;
+      projects.selectTake({ projectId, shotId: s2.id, kind: "image", takeId: oldFrame });
+      expect(plan().canRun).toBe(false);
+      projects.selectTake({ projectId, shotId: s2.id, kind: "image", takeId: newFrame });
+      const next = scheduler.prepareBatchPlan({ projectId, episodeId: ep.id, mode: "video", shotIds: [s2.id] });
+      expect(next.canRun, next.blockingReason ?? "").toBe(true);
+      expect(next.plans[0]?.visualInputs?.verifiedTailFrame).toBe(true);
+      scheduler.startBatchRun(next);
+      for (let i = 0; i < 80 && scheduler.getProgress(projectId)?.running; i++) await new Promise(r => setTimeout(r, 40));
+      expect(scheduler.getProgress(projectId)?.completedCount).toBe(1);
       const s2TaskId = [...promptByTask.entries()].find(([, lbl]) => lbl === "S2")![0];
       const s2Body = bodyByTask.get(s2TaskId) as { content: Array<{ role?: string }> };
       expect(s2Body.content.some((c) => c.role === "first_frame")).toBe(true);
+
+      expect(submitOrder.filter(s => s === "S2")).toHaveLength(1);
     } finally {
       projects.closeAll();
       globalConfig.close();
