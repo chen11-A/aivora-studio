@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { OAuthManager } from "../auth/auth-manager";
 import { createSecretVault } from "../auth/secret-vault";
 import { probeFfmpegStatus, runMediaBinary } from "../media/ffmpeg-locator";
@@ -9,7 +9,9 @@ import { GlobalConfigStore } from "../storage/global-store";
 import { ProjectStore } from "../storage/project-store";
 import { BatchJobScheduler } from "./batch-scheduler";
 import { GenerationJobQueue } from "./job-queue";
+import { ProviderRateLimiter } from "./provider-rate-limiter";
 import { PlanDriftError } from "./plan-drift";
+import * as imageBytes from "./reference-image-bytes";
 
 const tempDirs: string[] = [];
 const openProjectStores: ProjectStore[] = [];
@@ -60,6 +62,90 @@ afterEach(() => {
 });
 
 describe("GenerationPlan drift pause & locked snapshot consistency (v1.9.3 regression)", () => {
+  it("does not POST if the approved image changes between byte snapshot and conversion", async () => {
+    const base = mkdtempSync(path.join(tmpdir(), "aivora-snapshot-convert-race-")); tempDirs.push(base);
+    const { projects, globalConfig } = trackStores(base);
+    const provider = globalConfig.saveProvider({ name: "worker", protocol: "comfy-worker", baseUrl: "https://frame.test", models: ["wan2.2-i2v-5b"], apiKey: "key", enabled: true });
+    globalConfig.updateRouting({ script: null, image: null, video: { source: "provider", sourceId: provider.id, modelId: "wan2.2-i2v-5b" }, tts: null });
+    const ws = projects.createProject({ name: "转换竞争", aspectRatio: "16:9" }), shotId = ws.shots[0]!.id, source = path.join(base, "source.png");
+    writeFileSync(source, PNG_FIRST_FRAME_A); projects.importShotTakeFromPath({ projectId: ws.project.id, shotId, kind: "image", sourceFilePath: source });
+    let posts = 0;
+    const queue = new GenerationJobQueue(projects, globalConfig, new OAuthManager(globalConfig, async () => undefined), async () => { posts++; return Response.json({}); }, 1, 2);
+    const plan = queue.preparePlan({ projectId: ws.project.id, shotId, kind: "video" }); expect(plan.canRun).toBe(true);
+    const image = path.join(ws.dirPath, plan.lockedInput.referenceMediaPath!);
+    const spy = vi.spyOn(imageBytes, "prepareReferenceImageBytes").mockImplementationOnce(async (bytes) => { expect(bytes).toEqual(PNG_FIRST_FRAME_A); writeFileSync(image, PNG_FIRST_FRAME_B); return { base64: bytes.toString("base64"), mime: "image/png", compressed: false }; });
+    try { const result = await queue.confirmAndRun(plan); expect(result.ok).toBe(false); expect(posts).toBe(0); expect(spy).toHaveBeenCalledOnce(); }
+    finally { spy.mockRestore(); }
+  });
+  it("never sends an approved first-frame after identical content is rejected", async () => {
+    const base = mkdtempSync(path.join(tmpdir(), "aivora-rejected-ref-")); tempDirs.push(base);
+    const { projects, globalConfig } = trackStores(base);
+    const provider = globalConfig.saveProvider({ name: "worker", protocol: "comfy-worker", baseUrl: "https://frame.test", models: ["wan2.2-i2v-5b"], apiKey: "key", enabled: true });
+    globalConfig.updateRouting({ script: null, image: null, video: { source: "provider", sourceId: provider.id, modelId: "wan2.2-i2v-5b" }, tts: null });
+    const ws = projects.createProject({ name: "拒绝参考", aspectRatio: "16:9" }), shotId = ws.shots[0]!.id, source = path.join(base, "frame.png");
+    writeFileSync(source, PNG_FIRST_FRAME_A);
+    projects.importShotTakeFromPath({ projectId: ws.project.id, shotId, kind: "image", sourceFilePath: source });
+    const selectedWorkspace = projects.openProject(ws.project.id), selected = selectedWorkspace.shots.find((shot) => shot.id === shotId)!.selectedImageTakeId;
+    const selectedSha = selectedWorkspace.takes.find((take) => take.id === selected)!.mediaSha256;
+    const duplicate = projects.importShotTakeFromPath({ projectId: ws.project.id, shotId, kind: "image", sourceFilePath: source, preserveExistingSelection: true }).takes.find((take) => take.shotId === shotId && take.kind === "image" && take.id !== selected && take.mediaSha256 === selectedSha)!;
+    const limiter = new ProviderRateLimiter(), releases = await Promise.all(Array.from({ length: 2 }, () => limiter.acquire(`comfy-worker:${provider.id}`, 2, undefined, { capability: "video", globalLimit: 4 })));
+    let posts = 0;
+    const queue = new GenerationJobQueue(projects, globalConfig, new OAuthManager(globalConfig, async () => undefined), async (_url, init) => { if (init?.method === "POST") posts++; return Response.json({}); }, 1, 2, limiter);
+    const plan = queue.preparePlan({ projectId: ws.project.id, shotId, kind: "video" }); expect(plan.canRun).toBe(true);
+    expect(plan.lockedInput.firstFrameMediaSha256).toBe(duplicate.mediaSha256);
+    const pending = queue.confirmAndRun(plan);
+    projects.withProjectDb(ws.project.id, (db) => db.run("UPDATE takes SET rejected = 1 WHERE id = ?", duplicate.id));
+    expect(projects.openProject(ws.project.id).takes.find((take) => take.id === duplicate.id)?.rejected).toBe(true);
+    expect(queue.detectPlanDrift(plan).reasons).toContain("参考素材已被拒绝");
+    releases.forEach((release) => release());
+    const result = await pending; expect(result.ok).toBe(false); expect(posts).toBe(0);
+    expect(queue.preparePlan({ projectId: ws.project.id, shotId, kind: "video" }).blockingReason).toContain("已拒绝");
+  });
+  it("does not post if the approved first-frame bytes change at the same path while queued", async () => {
+    const base = mkdtempSync(path.join(tmpdir(), "aivora-frame-bytes-"));
+    tempDirs.push(base);
+    const { projects, globalConfig } = trackStores(base);
+    const provider = globalConfig.saveProvider({ name: "worker", protocol: "comfy-worker", baseUrl: "https://frame.test", models: ["wan2.2-i2v-5b"], apiKey: "key", enabled: true });
+    globalConfig.updateRouting({ script: null, image: null, video: { source: "provider", sourceId: provider.id, modelId: "wan2.2-i2v-5b" }, tts: null });
+    const ws = projects.createProject({ name: "首帧校验", aspectRatio: "16:9" });
+    const shotId = ws.shots[0]!.id;
+    const source = path.join(base, "source.png");
+    writeFileSync(source, PNG_FIRST_FRAME_A);
+    projects.importShotTakeFromPath({ projectId: ws.project.id, shotId, kind: "image", sourceFilePath: source });
+    const limiter = new ProviderRateLimiter();
+    const releases = await Promise.all(Array.from({ length: 2 }, () => limiter.acquire(`comfy-worker:${provider.id}`, 2)));
+    let posts = 0;
+    const queue = new GenerationJobQueue(projects, globalConfig, new OAuthManager(globalConfig, async () => undefined), async () => { posts++; return Response.json({}); }, 1, 2, limiter);
+    const plan = queue.preparePlan({ projectId: ws.project.id, shotId, kind: "video" });
+    expect(plan.canRun).toBe(true);
+    const pending = queue.confirmAndRun(plan);
+    writeFileSync(path.join(ws.dirPath, plan.lockedInput.firstFrameMediaPath!), PNG_FIRST_FRAME_B);
+    releases.forEach((release) => release());
+    expect((await pending).ok).toBe(false);
+    expect(posts).toBe(0);
+  });
+  it("never sends an approved plan that changes while waiting for a provider slot", async () => {
+    const base = mkdtempSync(path.join(tmpdir(), "aivora-slot-drift-"));
+    tempDirs.push(base);
+    const { projects, globalConfig } = trackStores(base);
+    const oauth = new OAuthManager(globalConfig, async () => undefined);
+    const provider = globalConfig.saveProvider({ name: "test", protocol: "openai-image", baseUrl: "https://example.test/v1", models: ["test-image"], apiKey: "key", enabled: true });
+    globalConfig.updateRouting({ script: null, image: { source: "provider", sourceId: provider.id, modelId: "test-image" }, video: null, tts: null });
+    const ws = projects.openDemoProject();
+    const shot = ws.shots[0]!;
+    const limiter = new ProviderRateLimiter();
+    const releases = await Promise.all(Array.from({ length: 4 }, () => limiter.acquire(`openai-image:${provider.id}`, 4)));
+    let posts = 0;
+    const fetcher: typeof fetch = async () => { posts++; return Response.json({ data: [] }); };
+    const queue = new GenerationJobQueue(projects, globalConfig, oauth, fetcher, 1, 2, limiter);
+    const plan = queue.preparePlan({ projectId: ws.project.id, shotId: shot.id, kind: "image" });
+    expect(plan.canRun).toBe(true);
+    const result = queue.confirmAndRun(plan);
+    projects.updateShot({ projectId: ws.project.id, shotId: shot.id, visualPrompt: `${shot.visualPrompt} changed` });
+    releases.forEach((release) => release());
+    expect((await result).ok).toBe(false);
+    expect(posts).toBe(0);
+  });
   it("pauses ONLY the edited queued shot with clear reasons and lets unaffected batch shots finish normally", async () => {
     const base = mkdtempSync(path.join(tmpdir(), "aivora-driftbatch-"));
     tempDirs.push(base);
@@ -190,7 +276,15 @@ describe("GenerationPlan drift pause & locked snapshot consistency (v1.9.3 regre
     expect(batchPlan.plans.length).toBe(4);
 
     scheduler.startBatchRun(batchPlan);
-    await twoInFlight;
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([twoInFlight, new Promise<never>((_, reject) => {
+        waitTimer = setTimeout(() => reject(new Error(`等待两个任务派发超时：${JSON.stringify(scheduler.getProgress(demo.project.id))}`)), 15_000);
+      })]);
+    } catch (error) {
+      releaseFirstTwo();
+      throw error;
+    } finally { if (waitTimer) clearTimeout(waitTimer); }
 
     // Shots 3 & 4 are strictly queued while Shots 1 & 2 occupy concurrency=2 slots
     const midSnap = scheduler.getProgress(demo.project.id);

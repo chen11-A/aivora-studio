@@ -1,9 +1,16 @@
 import { createHash } from "node:crypto";
+import { hasRejectedMedia } from "../../shared/rejected-media";
+import { captureVisualSpecSnapshot } from "../skills/visual-spec-snapshot";
+import { firstFrameCriticalBlock } from "./first-frame-critical-review";
+import { staleSpatialReferenceReason } from "./spatial-reference-guard";
+import { speechTurnBlockingReason } from "./speech-turn-guard";
+import { prepareSpeechTurns } from "./speech-turn-plan";
+import { lockedMediaIntegrityErrors } from "./locked-media-integrity";
+import { checkTailInput } from "./tail-input-check";
+import { hasDialogueAdaptationApproval } from "../storage/dialogue-adaptation-approval";
 import { existsSync, readFileSync } from "node:fs";
-import {
-  compileConcreteContinuityDirectives,
-  resolveUpstreamAdoptedTakeForShot,
-} from "../../shared/continuity-validator";
+import { resolveUpstreamAdoptedTakeForShot } from "../../shared/continuity-validator";
+import { compileShotContinuityDirectivesSection } from "../providers/cinematic-prompt-builder";
 import {
   resolveConfirmedFirstFrameTake,
   resolveShotSpeechVoiceId,
@@ -47,9 +54,18 @@ export function formatPlanDriftPauseMessage(reasons: string[]): string {
 export function detectGenerationPlanDrift(
   ws: ProjectWorkspace,
   plan: GenerationPlan,
+  options: { multiTurnDispatch?: boolean } = {},
 ): { drifted: boolean; reasons: string[] } {
   const locked = plan.lockedInput;
   const reasons: string[] = [];
+  if (hasRejectedMedia(ws, [locked.firstFrameMediaSha256, locked.lastFrameMediaSha256, locked.referenceVideoMediaSha256, locked.referenceMediaSha256, ...(locked.referenceItems ?? []).map((item) => item.mediaSha256)])) reasons.push("参考素材已被拒绝");
+
+  if (plan.kind !== "speech") {
+    const visualShot = plan.assetId && plan.kind === "image" ? null : ws.shots.find((item) => item.id === plan.shotId);
+    const currentVisual = captureVisualSpecSnapshot(ws, visualShot);
+    if (locked.visualSpecSnapshot ? JSON.stringify(currentVisual) !== JSON.stringify(locked.visualSpecSnapshot) : currentVisual.layers.length > 0) reasons.push("视觉规范或其参考版本");
+  }
+  reasons.push(...lockedMediaIntegrityErrors(ws.dirPath, locked));
 
   if (plan.assetId && plan.kind === "image") {
     const asset = ws.assets.find((a) => a.id === plan.assetId);
@@ -57,7 +73,7 @@ export function detectGenerationPlanDrift(
       return { drifted: true, reasons: ["角色/场景资产已删除"] };
     }
     const curPortrait = buildAssetPortraitPrompt(ws, plan.assetId);
-    if (curPortrait.prompt !== locked.finalPrompt) reasons.push("定妆设定/提示词");
+    if (curPortrait.prompt !== locked.finalPrompt.split("\n[视觉规范]")[0]) reasons.push("定妆设定/提示词");
     if (ws.project.aspectRatio !== locked.aspectRatio) reasons.push("画幅比例");
     return { drifted: reasons.length > 0, reasons };
   }
@@ -66,6 +82,7 @@ export function detectGenerationPlanDrift(
   if (!shot) {
     return { drifted: true, reasons: ["镜头已删除"] };
   }
+  if (plan.kind === "video") { const critical = firstFrameCriticalBlock(ws, shot); if (critical) reasons.push(critical); }
 
   if (locked.seamContinuationOverride) {
     if (ws.project.aspectRatio !== locked.aspectRatio) {
@@ -94,6 +111,12 @@ export function detectGenerationPlanDrift(
   }
 
   if (plan.kind === "speech") {
+    const turnBlock = speechTurnBlockingReason(shot, ws.episodes.find((ep) => ep.id === shot.episodeId)?.scriptText ?? "", ws.assets.filter((asset) => asset.kind === "character").map((asset) => asset.name), hasDialogueAdaptationApproval(ws, shot), options.multiTurnDispatch && Boolean(locked.speechTurns));
+    if (turnBlock) reasons.push(turnBlock);
+    if (locked.speechTurns) {
+      try { if (JSON.stringify(prepareSpeechTurns(shot, ws.assets)) !== JSON.stringify(locked.speechTurns)) reasons.push("逐句角色、台词或声线"); }
+      catch { reasons.push("逐句角色或声线未确认"); }
+    }
     const curText = shot.dialogue.trim();
     const curVoice = resolveShotSpeechVoiceId(shot, ws.assets);
     if (curText !== locked.finalPrompt) reasons.push("台词");
@@ -112,6 +135,7 @@ export function detectGenerationPlanDrift(
     plan.kind === "video" || isEndFrameImage
       ? resolveConfirmedFirstFrameTake(shot, ws.takes)
       : null;
+  if (staleSpatialReferenceReason({ workspace: ws, shot, kind: plan.kind, isEndFrameImage, firstFrame: confirmedFirstFrame, projectDir: ws.dirPath })) reasons.push("空间机位烘焙参考已过期");
   const firstFrameChanged =
     (plan.kind === "video" || isEndFrameImage) &&
     (confirmedFirstFrame?.mediaPath ?? null) !== locked.firstFrameMediaPath;
@@ -177,12 +201,12 @@ export function detectGenerationPlanDrift(
   );
   if (isEndFrameImage) {
     const curEndPrompt = buildShotEndFramePrompt(ws, shot);
-    if (curEndPrompt !== locked.finalPrompt.split("\n[本镜连戏编译]")[0]) reasons.push("尾帧提示词");
+    if (curEndPrompt !== locked.finalPrompt.split("\n[视觉规范]")[0]?.split("\n[本镜连戏编译]")[0]) reasons.push("尾帧提示词");
   } else {
     const lockedBasePrompt =
       (
         (
-          (locked.finalPrompt.split("\n[本镜连戏编译]")[0] ?? locked.finalPrompt)
+          (locked.finalPrompt.split("\n[视觉规范]")[0]?.split("\n[本镜连戏编译]")[0] ?? locked.finalPrompt)
             .split("\n[单镜表演单")[0] ?? locked.finalPrompt
         ).split("\n[场记与连戏约束]")[0] ?? locked.finalPrompt
       ).split("\n[镜头导演与音画指令]")[0] ?? locked.finalPrompt;
@@ -207,8 +231,8 @@ export function detectGenerationPlanDrift(
       .sort((a, b) => a.orderIndex - b.orderIndex);
     const idx = epShots.findIndex((s) => s.id === shot.id);
     const prevShot = idx > 0 ? epShots[idx - 1]! : null;
-    const curDirectives = compileConcreteContinuityDirectives(ws, shot, prevShot,
-      plan.kind === "image" ? (isEndFrameImage ? "end_frame" : "first_frame") : "video");
+    const curDirectives = compileShotContinuityDirectivesSection({ workspace: ws, shot, prevShot,
+      target: plan.kind === "image" ? (isEndFrameImage ? "end_frame" : "first_frame") : "video" }).directives;
     if (JSON.stringify(curDirectives) !== JSON.stringify(locked.continuityDirectives)) {
       reasons.push("连戏约束");
     }
@@ -220,6 +244,8 @@ export function detectGenerationPlanDrift(
   ) {
     const curUp = resolveUpstreamAdoptedTakeForShot(ws, shot, locked.upstreamAdoptedTake.usedTailAnchor);
     const prevUp = locked.upstreamAdoptedTake;
+    if (plan.kind === "video" && checkTailInput(ws.dirPath, shot, confirmedFirstFrame, curUp)?.reason)
+      reasons.push("上一镜末帧来源或文件已变化");
     if (
       !curUp ||
       curUp.shotId !== prevUp.shotId ||

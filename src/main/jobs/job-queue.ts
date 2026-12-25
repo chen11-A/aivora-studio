@@ -3,12 +3,13 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { Job } from "../../shared/types/domain";
 import type { GenerationPlan, JobExecutionResult } from "../../shared/types/jobs";
-import type { CapabilityKey } from "../../shared/types/provider";
 import type { OAuthManager } from "../auth/auth-manager";
 import { probeFileDurationSec } from "../media/motion-filters";
 import { RemoteVideoTerminalError } from "../providers/video-task-runtime";
+import { RemoteRequestRejectedError } from "../providers/remote-rejection";
 import { AmbiguousRemoteError } from "../providers/kling-adapter";
 import { checkModelPolicy } from "../providers/model-registry";
+import { resolveVideoQualityTierSpec } from "./animatic-timing";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import {
@@ -37,21 +38,22 @@ import {
   type LockedProviderSnapshot,
 } from "./job-persistence";
 import { buildGenerationPlan } from "./plan-builder";
+import { recoverImageResult } from "./image-result-recovery";
+import { getConfiguredRoutingDisplay } from "./routing-display";
+import { lockedModelAvailability } from "./locked-model-availability";
+import { cancelQueuedJob, type InFlightCancelState } from "./cancel-job";
+import { workerVideoCapabilityError } from "../providers/worker-capabilities";
+import { executeQueuedMultiSpeech, recoverMultiSpeechJob } from "./multi-speech-job";
 import { detectGenerationPlanDrift, PlanDriftError } from "./plan-drift";
+import { storyFactPlanError } from "./story-fact-plan-guard";
 import {
   defaultProviderRateLimiter,
   ProviderRateLimiter,
   resolveProviderConcurrencyLimit,
+  resolveProviderGlobalConcurrencyLimit,
 } from "./provider-rate-limiter";
 
 const MAX_PREPARED_PLAN_CACHE = 512;
-
-type InFlightCancelState = {
-  projectId: string;
-  controller: AbortController;
-  dispatched: boolean;
-  cancelledByUser: boolean;
-};
 
 /**
  * Anti-Duplicate-Charge & F16 Budget-Ledger Job Queue:
@@ -86,16 +88,7 @@ export class GenerationJobQueue {
   }
 
   getConfiguredRoutingDisplay(kind: "image" | "video" | "speech"): { providerLabel: string; modelId: string } {
-    const capability: CapabilityKey = kind === "speech" ? "tts" : kind === "video" ? "video" : "image";
-    const snapshot = this.globalConfig.getSnapshot();
-    const binding = snapshot.routing[capability];
-    if (!binding) return { providerLabel: "未配置模型", modelId: "" };
-    if (binding.source === "oauth") {
-      const acc = snapshot.oauthAccounts.find((a) => a.providerId === binding.sourceId);
-      return acc && acc.status === "connected" ? { providerLabel: acc.displayName, modelId: binding.modelId } : { providerLabel: "未配置模型", modelId: "" };
-    }
-    const provider = snapshot.providers.find((p) => p.id === binding.sourceId);
-    return provider && provider.enabled && provider.hasSecret ? { providerLabel: provider.name, modelId: binding.modelId } : { providerLabel: "未配置模型", modelId: "" };
+    return getConfiguredRoutingDisplay(this.globalConfig, kind);
   }
 
   preparePlan(input: {
@@ -105,11 +98,12 @@ export class GenerationJobQueue {
     kind: "image" | "video" | "speech";
     targetRole?: import("../../shared/types/jobs").ImageTargetRole;
     qualityTier?: import("./animatic-timing").VideoQualityTier;
-  }): GenerationPlan {
+  }, workspaceSnapshot?: { workspace: import("../../shared/types/domain").ProjectWorkspace; shotsById: ReadonlyMap<string, import("../../shared/types/domain").Shot>; pendingByHash: ReadonlyMap<string, string> }): GenerationPlan {
     const plan = buildGenerationPlan({
       projects: this.projects,
       globalConfig: this.globalConfig,
       activeInputHashes: this.activeInputHashes,
+      workspaceSnapshot,
       input,
     });
     this.rememberPreparedPlan(plan);
@@ -145,7 +139,9 @@ export class GenerationJobQueue {
     const plan = this.resolveAuthoritativePlan(rawPlan);
     if (!plan.lockedInput) return { drifted: false, reasons: [] };
     const ws = this.projects.openProject(plan.projectId);
-    return detectGenerationPlanDrift(ws, plan);
+    const drift = detectGenerationPlanDrift(ws, plan, { multiTurnDispatch: Boolean(plan.lockedInput.speechTurns) });
+    const factError = storyFactPlanError(this.projects, plan); if (factError) drift.reasons.push(factError);
+    return { drifted: drift.reasons.length > 0, reasons: drift.reasons };
   }
 
   async confirmAndRunSeamPlan(plan: GenerationPlan): Promise<JobExecutionResult> {
@@ -183,18 +179,20 @@ export class GenerationJobQueue {
     const ws = this.projects.openProject(plan.projectId);
     const shotExists = plan.assetId ? true : ws.shots.some((s) => s.id === plan.shotId);
     if (!shotExists) throw new Error("镜头不存在");
+    const factError = storyFactPlanError(this.projects, plan); if (factError) throw new PlanDriftError([factError]);
 
-    const drift = detectGenerationPlanDrift(ws, plan);
+    const drift = detectGenerationPlanDrift(ws, plan, { multiTurnDispatch: Boolean(plan.lockedInput.speechTurns) });
     if (drift.drifted) {
       throw new PlanDriftError(drift.reasons);
     }
 
-    const tierResolution =
-      plan.kind === "video" &&
-      plan.lockedInput.qualityTier === "draft" &&
-      (snapshot.protocol === "seedance-video" || snapshot.protocol === "kling-video" || snapshot.protocol === "comfy-worker")
-        ? "480p"
-        : undefined;
+    if (plan.kind === "speech" && plan.lockedInput.speechTurns?.length) {
+      return executeQueuedMultiSpeech({ projects: this.projects, globalConfig: this.globalConfig, oauth: this.oauth, fetcher: this.fetcher, plan, snapshot, jobId, rateLimiter: this.rateLimiter, activeInputHashes: this.activeInputHashes, inFlightStates: this.inFlightStates });
+    }
+
+    const tierResolution = plan.kind === "video" && plan.lockedInput.qualityTier === "draft"
+      ? resolveVideoQualityTierSpec({ protocol: snapshot.protocol, modelId: snapshot.modelId, tier: "draft" }).pricingResolution
+      : undefined;
 
     // F16 / FIX-03: Single BEGIN IMMEDIATE transaction reserves budget AND inserts running job atomically
     const quote = quotePaidAction({
@@ -246,14 +244,23 @@ export class GenerationJobQueue {
     try {
       const rateKey = `${snapshot.protocol}:${snapshot.sourceId}`;
       const limit = resolveProviderConcurrencyLimit(snapshot.protocol, plan.kind, snapshot.baseUrl);
-      releaseSlot = await this.rateLimiter.acquire(rateKey, limit, cancelState.controller.signal);
+      releaseSlot = await this.rateLimiter.acquire(rateKey, limit, cancelState.controller.signal, { capability: plan.kind, globalLimit: resolveProviderGlobalConcurrencyLimit(snapshot.protocol, snapshot.baseUrl) });
       if (cancelState.controller.signal.aborted) {
         throw new Error("任务在发送前已取消（未发起扣费请求）");
       }
 
-      const creds = await resolveTrustedLockedSecrets(snapshot, this.globalConfig, this.oauth);
+      const creds = await resolveTrustedLockedSecrets(snapshot, this.globalConfig, this.oauth, plan.kind);
       if (cancelState.controller.signal.aborted) {
         throw new Error("任务在发送前已取消（未发起扣费请求）");
+      }
+      const finalDrift = detectGenerationPlanDrift(this.projects.openProject(plan.projectId), plan);
+      if (finalDrift.drifted) throw new PlanDriftError(finalDrift.reasons);
+      const finalFactError = storyFactPlanError(this.projects, plan); if (finalFactError) throw new PlanDriftError([finalFactError]);
+      const unavailable = lockedModelAvailability(this.globalConfig, snapshot, plan.kind);
+      if (unavailable) throw new Error(unavailable);
+      if (plan.kind === "video" && snapshot.protocol === "comfy-worker") {
+        const capabilityError = workerVideoCapabilityError(creds.trustedBaseUrl, creds.apiKey, snapshot.modelId, plan.lockedInput);
+        if (capabilityError) throw new Error(capabilityError);
       }
       this.projects.withProjectDb(plan.projectId, (db) =>
         markBudgetEntryDispatched(db, ledgerEntry.id),
@@ -264,9 +271,14 @@ export class GenerationJobQueue {
         projectDir: ws.dirPath,
         snapshot,
         creds,
-        fetcher: this.fetcher,
+        fetcher: (url, init) => this.fetcher(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, cancelState.controller.signal]) : cancelState.controller.signal }),
         pollIntervalMs: this.pollIntervalMs,
         maxPollRounds: this.maxPollRounds,
+        onRemoteImageUrl: (url) => {
+          const reference = `image-result:${this.globalConfig.encryptRecoveryReference(JSON.stringify({ url, assetId: plan.assetId ?? null, targetRole: plan.targetRole ?? "first_frame", prompt: plan.lockedInput.finalPrompt }))}`;
+          updateJobRow(this.projects, plan.projectId, jobId, { remoteTaskId: reference });
+          this.projects.withProjectDb(plan.projectId, (db) => markBudgetEntryDispatched(db, ledgerEntry.id, reference));
+        },
         onUpdateJob: (patch) => {
           updateJobRow(this.projects, plan.projectId, jobId, patch);
           if (patch.remoteTaskId) {
@@ -311,6 +323,7 @@ export class GenerationJobQueue {
               kind: outcome.kind,
               media: outcome.media,
               promptSnapshot: outcome.promptSnapshotOverride ?? finalPrompt,
+              visualSpecSnapshot: plan.lockedInput.visualSpecSnapshot,
               providerInfo: `${snapshot.providerLabel} · ${snapshot.modelId}${tierTag}`,
               durationSec,
             });
@@ -346,8 +359,10 @@ export class GenerationJobQueue {
           /ECONNRESET|ETIMEDOUT|EPIPE|UND_ERR_|fetch failed|socket hang up|aborted|timed? ?out|超时|已停止本地/i.test(
             rawMsg,
           ));
-      const isAmbiguous =
-        remoteSucceeded || err instanceof AmbiguousRemoteError || isPostDispatchTransportAmbiguity;
+      // Once dispatched, an adapter may have received a result and failed while downloading
+      // or persisting it. Unless a remote terminal failure is proven, do not release the hold.
+      const isAmbiguous = remoteSucceeded || err instanceof AmbiguousRemoteError ||
+        (dispatched && !(err instanceof RemoteVideoTerminalError) && !(err instanceof RemoteRequestRejectedError));
       const msg = remoteSucceeded
         ? `远端生成已成功，但本地保存/入库失败，已转入 UNKNOWN 防重复扣费：${rawMsg}`
         : isPostDispatchTransportAmbiguity && !(err instanceof AmbiguousRemoteError)
@@ -376,15 +391,7 @@ export class GenerationJobQueue {
   }
 
   cancelRunningJob(projectId: string, jobId: string): { ok: boolean; message: string } {
-    const st = this.inFlightStates.get(jobId);
-    if (!st || st.projectId !== projectId) {
-      return { ok: false, message: "该任务当前未在本地排队或运行中" };
-    }
-    st.cancelledByUser = true;
-    st.controller.abort();
-    return st.dispatched
-      ? { ok: true, message: "远端任务已提交，已通知停止本地等待并保留任务号供稍后查单找回（防重复扣费）" }
-      : { ok: true, message: "已取消排队中的任务并释放预占预算（未发送远端请求、0 扣费）" };
+    return cancelQueuedJob(this.inFlightStates, projectId, jobId);
   }
 
   async recoverUnknownJob(input: {
@@ -397,10 +404,15 @@ export class GenerationJobQueue {
     if (job.status !== "unknown" && job.status !== "running") {
       return { ok: false, job, message: "仅状态未知（UNKNOWN）或运行中的任务需要手动查单找回。" };
     }
+    const speechRecovery = await recoverMultiSpeechJob({ projectId: input.projectId, job, projects: this.projects, globalConfig: this.globalConfig, oauth: this.oauth, fetcher: this.fetcher });
+    if (speechRecovery) return speechRecovery;
     const taskId = (input.remoteTaskId?.trim() || job.remoteTaskId || "").trim();
     if (!taskId) {
       return { ok: false, job, message: "缺少远端任务号（remote_task_id），请填入任务号后再查单。" };
     }
+
+    const imageRecovery = await recoverImageResult(input, job, this.projects, this.globalConfig, this.oauth, this.fetcher, this.inFlightStates.has(job.id));
+    if (imageRecovery) return imageRecovery;
 
     const snapshot = JSON.parse(job.providerSnapshot) as LockedProviderSnapshot;
     if (!supportsAsyncRecovery(snapshot.protocol)) {
@@ -413,7 +425,7 @@ export class GenerationJobQueue {
 
     let creds: { apiKey: string; secondaryKey: string | null; trustedBaseUrl: string };
     try {
-      creds = await resolveTrustedLockedSecrets(snapshot, this.globalConfig, this.oauth);
+      creds = await resolveTrustedLockedSecrets(snapshot, this.globalConfig, this.oauth, job.kind);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return { ok: false, job, message: msg };

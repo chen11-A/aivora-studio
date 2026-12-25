@@ -1,6 +1,7 @@
 import { SPEECH_STYLE_SKIPPED } from "@shared/speech-style";
 import { AlertTriangle, CheckCircle2, Cpu, Layers, Loader2, Pause, ShieldCheck, Sparkles, X } from "lucide-react";
 import type { BatchGenerationMode } from "@shared/types/jobs";
+import { isOmniVideo, videoQualityLabel } from "@shared/video-quality";
 import { useAiGenerationStore } from "../store/useAiGenerationStore";
 import { useStudioStore } from "../store/useStudioStore";
 import { ModalShell } from "./ui/OverlayShell";
@@ -41,7 +42,7 @@ export function BatchJobModal() {
     <ModalShell
       open={open}
       onClose={close}
-      ariaLabel="整集增量批量补齐"
+      ariaLabel={plan?.selectedShotIds ? "所选镜头生成候选" : "整集增量批量补齐"}
       testId="batch-job-modal"
       maxWidthClass="max-w-[560px]"
       className="max-h-[84vh] flex flex-col"
@@ -49,7 +50,7 @@ export function BatchJobModal() {
       <div className="h-12 px-5 border-b border-[var(--border-subtle)] flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2">
           <Layers className="w-4 h-4 text-[var(--accent-primary-text)]" />
-          <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">整集批量补齐</h2>
+          <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">{plan?.selectedShotIds ? "仅为所选镜头生成候选" : "整集批量补齐"}</h2>
         </div>
         <button
           type="button"
@@ -62,7 +63,7 @@ export function BatchJobModal() {
       </div>
 
       <div className="panel-scroll flex-1 p-5 flex flex-col gap-4">
-        <div className="flex flex-col gap-1.5">
+        {!plan?.selectedShotIds && <div className="flex flex-col gap-1.5">
           <SlidingSegmentedControl<BatchGenerationMode>
             ariaLabel="批量补齐模式"
             tone="surface"
@@ -76,13 +77,20 @@ export function BatchJobModal() {
             }))}
           />
           <div className="text-[11px] text-[var(--text-muted)] px-0.5">{activeModeMeta.desc}</div>
-        </div>
+        </div>}
+        {plan?.selectedShotIds && <p>仅处理已选 {plan.selectedShotIds.length} 镜，使用各镜当前绑定的造型；结果先入候选，已采用版本与已发布文件保持不变。</p>}
 
         {mode === "video" && (
           <div className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 flex flex-col gap-2 text-[11px]">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[var(--text-secondary)] font-medium">出片画质档位</span>
               <div className="flex items-center gap-1">
+                <button type="button" disabled={isRunning || onlyUpgradeDrafts}
+                  onClick={() => void setBatchVideoOptions({ qualityTier: "shot", onlyUpgradeDrafts: false })}
+                  aria-pressed={!onlyUpgradeDrafts && qualityTier === "shot"}
+                  className={`px-2.5 py-1 rounded-md border cursor-pointer ${!onlyUpgradeDrafts && qualityTier === "shot"
+                    ? "bg-[var(--accent-primary-soft)] border-[var(--accent-primary)] text-[var(--accent-primary-text)]"
+                    : "border-[var(--border-subtle)] text-[var(--text-secondary)]"}`}>按分镜</button>
                 <button
                   type="button"
                   disabled={isRunning || onlyUpgradeDrafts}
@@ -93,11 +101,11 @@ export function BatchJobModal() {
                       : "border-[var(--border-subtle)] text-[var(--text-secondary)]"
                   }`}
                 >
-                  样片预演（480p 低成本快验）
+                  全部草稿
                 </button>
                 <button
                   type="button"
-                  disabled={isRunning}
+                  disabled={isRunning || onlyUpgradeDrafts}
                   onClick={() => void setBatchVideoOptions({ qualityTier: "final", onlyUpgradeDrafts: false })}
                   className={`px-2.5 py-1 rounded-md border cursor-pointer ${
                     !onlyUpgradeDrafts && qualityTier === "final"
@@ -105,10 +113,20 @@ export function BatchJobModal() {
                       : "border-[var(--border-subtle)] text-[var(--text-secondary)]"
                   }`}
                 >
-                  高清成片（1080p）
+                  全部成片
                 </button>
               </div>
             </div>
+            {plan?.mode === "video" && plan.plans.length > 0 && (
+              <details data-testid="batch-quality-summary" className="text-[var(--text-secondary)]">
+                <summary className="cursor-pointer">核对本批画质 · {Array.from(new Set(plan.plans.map((p) =>
+                  videoQualityLabel(isOmniVideo(p.protocol, p.modelId), p.lockedInput.qualityTier)))).join("、")}</summary>
+                <div className="max-h-28 panel-scroll">
+                  {plan.plans.map((p) => <p key={p.shotId}>{p.shotTitle} · {p.modelId} · {p.upstreamDurationNote ||
+                    videoQualityLabel(isOmniVideo(p.protocol, p.modelId), p.lockedInput.qualityTier)}</p>)}
+                </div>
+              </details>
+            )}
             <label className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-subtle)] cursor-pointer text-[var(--text-secondary)]">
               <span>
                 仅将时间轴上已采用的低清样片升档重渲为高清成片
@@ -158,6 +176,12 @@ export function BatchJobModal() {
                 {plan.providerLabel} {plan.modelId ? `· ${plan.modelId}` : ""}
               </span>
             </div>
+            {mode === "speech" && plan.plans.some((p) => p.lockedInput.speechTurns?.length) && (
+              <div data-testid="batch-speech-turn-approval" className="space-y-1">
+                <div>逐句配音预估 ${((plan.plans.reduce((sum, p) => sum + (p.lockedInput.speechQuotedCents ?? 0), 0)) / 100).toFixed(2)}（其余镜头费用另计，以账单为准）</div>
+                {plan.plans.flatMap((p) => (p.lockedInput.speechTurns ?? []).map((turn) => <div key={`${p.shotId}-${turn.id}`}>{p.shotTitle} · {turn.speaker} · {turn.voiceId}：{turn.text}</div>))}
+              </div>
+            )}
             <div className="flex justify-between gap-2">
               <span>预计总耗时</span>
               <span className="text-[var(--text-primary)]">约 {plan.estimatedTotalSec} 秒</span>
@@ -165,6 +189,9 @@ export function BatchJobModal() {
           </div>
         )}
 
+        {plan && mode !== "speech" && plan.plans.some((item) => item.storyFactNotice) && (
+          <details className="text-[11px] text-[var(--text-secondary)]"><summary>各镜作品事实检查与未知项</summary>{plan.plans.filter((item) => item.storyFactNotice).map((item) => <p key={item.shotId}>{item.shotTitle}：{item.storyFactNotice}</p>)}</details>
+        )}
         {mode === "speech" &&
           plan?.blockedUnconfirmedSpeakerShots &&
           plan.blockedUnconfirmedSpeakerShots.length > 0 && (
@@ -199,6 +226,12 @@ export function BatchJobModal() {
             </div>
           )}
 
+        {plan?.canRun && Boolean(plan.blockedVideoShots?.length) && !isRunning && (
+          <details open className="text-xs text-[var(--accent-amber-text)]">
+            <summary>本次跳过 {plan.blockedVideoShots?.length} 镜，调整后可重新预览</summary>
+            {plan.blockedVideoShots?.map((s) => <p key={s.shotId}>{s.shotTitle} · {s.reason}</p>)}
+          </details>
+        )}
         {plan && !plan.canRun && !isRunning && (
           <div className="aivora-attention-in rounded-xl bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] p-3 text-[12px] text-[var(--accent-amber-ink)] flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 text-[var(--accent-amber-text)] shrink-0 mt-0.5" />

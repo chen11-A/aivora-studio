@@ -1,5 +1,7 @@
 import { trackPaidGeneration } from "./in-flight-generation";
+import { defaultProviderRateLimiter, resolveProviderGlobalConcurrencyLimit } from "./provider-rate-limiter";
 import { createHash } from "node:crypto";
+import { CHATGPT_MEDIA_UNSUPPORTED, isChatGptScriptModel } from "../../shared/types/provider";
 import type { OAuthManager } from "../auth/auth-manager";
 import { completeChatGptResponsesText } from "../auth/chatgpt-oauth";
 import { GROK_API } from "../auth/grok-oauth";
@@ -79,6 +81,8 @@ export async function runBudgetedTextModelCall(
     systemPrompt: string;
     userPrompt: string;
     maxOutputTokens?: number;
+    beforeDispatch?: () => void;
+    onReserved?: (ledgerId: string) => void;
   },
 ): Promise<BudgetedTextCallResult> {
   const snap = deps.globalConfig.getSnapshot();
@@ -88,6 +92,7 @@ export async function runBudgetedTextModelCall(
   }
 
   if (binding.source === "oauth") {
+    if (binding.sourceId === "chatgpt-web" && !isChatGptScriptModel(binding.modelId)) return { ok: false, message: CHATGPT_MEDIA_UNSUPPORTED };
     let token: string;
     try {
       token = await deps.oauth.getValidAccessToken(
@@ -100,6 +105,11 @@ export async function runBudgetedTextModelCall(
         message: err instanceof Error ? err.message : "未登录／本机无法安全保存凭证",
       };
     }
+    const currentSnapshot = deps.globalConfig.getSnapshot();
+    const currentBinding = currentSnapshot.routing.script;
+    const account = currentSnapshot.oauthAccounts.find((item) => item.providerId === binding.sourceId);
+    if (currentBinding?.source !== "oauth" || currentBinding.sourceId !== binding.sourceId || currentBinding.modelId !== binding.modelId || account?.status !== "connected" || !account.models.includes(binding.modelId)) return { ok: false, authBlocked: true, message: "账号或可用模型已变化，请在模型中心重新选择。" };
+    input.beforeDispatch?.();
     if (binding.sourceId === "chatgpt-web") {
       const rawText = await completeChatGptResponsesText(
         {
@@ -129,6 +139,7 @@ export async function runBudgetedTextModelCall(
   if (!creds || !creds.apiKey) {
     return { ok: false, message: "所选剧本厂家缺少可用 API Key，请在模型中心补全" };
   }
+  if (!creds.view.enabled || !creds.view.models.includes(binding.modelId) || !["gemini-official", "openai-chat"].includes(creds.view.protocol)) return { ok: false, message: "所选文本模型不可用或协议不支持文本，请在模型中心重新选择。" };
 
   const maxOutputTokens = Math.max(
     256,
@@ -179,9 +190,18 @@ export async function runBudgetedTextModelCall(
   }
 
   let settledOnServer = false;
+  let dispatched = false;
   const finish = trackPaidGeneration(input.projectId, ledgerId);
+  let releaseSlot: (() => void) | null = null;
   try {
+    input.onReserved?.(ledgerId);
+    releaseSlot = await defaultProviderRateLimiter.acquire(`${creds.view.protocol}:${binding.sourceId}`, 4, undefined, { capability: "text", globalLimit: resolveProviderGlobalConcurrencyLimit(creds.view.protocol, creds.view.baseUrl) });
+    const current = deps.globalConfig.getProviderCredentials(binding.sourceId);
+    const currentBinding = deps.globalConfig.getSnapshot().routing.script;
+    if (!current || !current.view.enabled || current.view.protocol !== creds.view.protocol || current.view.baseUrl !== creds.view.baseUrl || current.apiKey !== creds.apiKey || currentBinding?.source !== "provider" || currentBinding.sourceId !== binding.sourceId || currentBinding.modelId !== binding.modelId || !current.view.models.includes(binding.modelId)) throw new Error("文本模型或授权已变化，请重新确认。");
+    input.beforeDispatch?.();
     deps.projects.withProjectDb(input.projectId, (db) => markBudgetEntryDispatched(db, ledgerId));
+    dispatched = true;
     let rawText = "";
     let usage: GeminiTokenUsage | null = null;
     if (creds.view.protocol === "gemini-official") {
@@ -249,7 +269,7 @@ export async function runBudgetedTextModelCall(
     if (!settledOnServer) {
       const detail = err instanceof Error ? err.message : String(err);
       const isAmbiguous =
-        err instanceof AmbiguousRemoteError ||
+        dispatched || err instanceof AmbiguousRemoteError ||
         /timeout|timed out|abort|504|ECONNRESET|ETIMEDOUT|fetch failed/i.test(detail);
       deps.projects.withProjectDb(input.projectId, (db) =>
         settleBudgetEntry(db, ledgerId, isAmbiguous ? "unknown" : "failed"),
@@ -257,6 +277,7 @@ export async function runBudgetedTextModelCall(
     }
     throw err;
   } finally {
+    releaseSlot?.();
     finish();
   }
 }

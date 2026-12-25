@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -36,12 +36,15 @@ export function JobDrawer() {
   const [resumingLedgerId, setResumingLedgerId] = useState<string | null>(null);
 
   const projectId = workspace?.project.id ?? "";
+  const latestRequest = useRef(0);
+  const jobStates = jobs.map((job) => `${job.id}:${job.status}`).join("|");
 
   const refreshOverview = useCallback(async () => {
     if (!projectId) return;
+    const request = ++latestRequest.current;
     try {
       const next = await getDesktopClient().getBudgetOverview(projectId);
-      setOverview(next);
+      if (request === latestRequest.current) setOverview(next);
     } catch {
       // ignore transient error
     }
@@ -49,7 +52,8 @@ export function JobDrawer() {
 
   useEffect(() => {
     if (open && projectId) void refreshOverview();
-  }, [open, projectId, jobs.length, refreshOverview]);
+    return () => { latestRequest.current += 1; };
+  }, [open, projectId, jobStates, refreshOverview]);
 
   const hasRunning = jobs.some((j) => j.status === "running");
   useEffect(() => {
@@ -111,7 +115,7 @@ export function JobDrawer() {
         </div>
       </div>
 
-      {overview && (
+      {overview && overview.summary.projectId === projectId && (
         <div
           data-testid="job-drawer-budget-strip"
           className="px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-inset)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)] shrink-0"
@@ -119,7 +123,7 @@ export function JobDrawer() {
           <span className="inline-flex items-center gap-1">
             <Wallet className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
             <span>
-              实付 {usd(overview.summary.settledCents)} · 暂估 {usd(overview.summary.estimatedSettledCents)} · 挂起{" "}
+              已核账 {usd(overview.summary.settledCents)} · 暂估 {usd(overview.summary.estimatedSettledCents)} · 挂起{" "}
               {usd(overview.summary.unknownHoldCents)}
             </span>
           </span>
@@ -252,10 +256,7 @@ export function JobDrawer() {
                     {job.shotId && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setOpen(false);
-                          void jumpToShot(job.shotId!);
-                        }}
+                        onClick={() => { void jumpToShot(job.shotId!).then((ok) => { if (ok) setOpen(false); }); }}
                         className="aivora-pressable text-[var(--accent-primary-text)] hover:underline inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
                       >
                         <span>定位镜头</span>
