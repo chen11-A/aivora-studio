@@ -17,7 +17,13 @@ export function directorUndoStateDigest(
   );
   const snapshot: Record<string, unknown[]> = {};
   for (const { name } of tables) {
-    if (name === "director_undo_snapshots" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
+    if (
+      name === "director_undo_snapshots" ||
+      name === "director_undo_readonly_archives" ||
+      !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
+    ) {
+      continue;
+    }
     const columns = new Set(
       db.all<{ name: string }>(`PRAGMA table_info("${name}")`).map((column) => column.name),
     );
@@ -76,7 +82,15 @@ export function hasRemainingAssetReference(db: SqliteDriver, assetId: string): b
   for (const { name } of db.all<{ name: string }>(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
   )) {
-    if (["assets", "director_undo_snapshots"].includes(name) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+    if (
+      [
+        "assets",
+        "director_undo_snapshots",
+        "director_undo_readonly_archives",
+        "director_character_provenance",
+      ].includes(name) ||
+      !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
+    ) {
       continue;
     }
     const columns = db

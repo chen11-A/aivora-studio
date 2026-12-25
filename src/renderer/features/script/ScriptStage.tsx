@@ -4,6 +4,7 @@ import { screenplayTargetSeconds } from "@shared/screenplay-writing";
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Archive,
   BookOpen,
   CheckCircle2,
   ChevronLeft,
@@ -13,11 +14,13 @@ import {
   Loader2,
   Plus,
   RotateCcw,
+  ShieldAlert,
   Sparkles,
 } from "lucide-react";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
+import { DirectorAssistantPanel } from "./DirectorAssistantPanel";
 import { GeminiDirectorHandoff } from "./GeminiDirectorHandoff";
 import { DirectorProposalModal } from "./DirectorProposalModal";
 import { ScreenplayDraftModal } from "./ScreenplayDraftModal";
@@ -40,11 +43,13 @@ export function ScriptStage() {
 
   const directorLoading = useAiGenerationStore((s) => s.directorLoading);
   const lastUndoToken = useAiGenerationStore((s) => s.lastUndoToken);
+  const directorUndoStatus = useAiGenerationStore((s) => s.directorUndoStatus);
   const softTargetShotsPerScene = useAiGenerationStore((s) => s.softTargetShotsPerScene);
   const setSoftTargetShotsPerScene = useAiGenerationStore((s) => s.setSoftTargetShotsPerScene);
   const openScreenwriterModal = useAiGenerationStore((s) => s.openScreenwriterModal);
   const proposeDirector = useAiGenerationStore((s) => s.proposeDirector);
   const undoDirector = useAiGenerationStore((s) => s.undoDirector);
+  const migrateLegacyDirectorUndo = useAiGenerationStore((s) => s.migrateLegacyDirectorUndo);
   const syncDirectorUndoState = useAiGenerationStore((s) => s.syncDirectorUndoState);
   const liveReviewReport = useAiGenerationStore((s) => s.liveReviewReport);
   const clearLiveReviewReport = useAiGenerationStore((s) => s.clearLiveReviewReport);
@@ -54,6 +59,7 @@ export function ScriptStage() {
   const directorProposalTarget = useAiGenerationStore((s) => s.directorProposalTarget);
   const closeDirectorProposal = useAiGenerationStore((s) => s.closeDirectorProposal);
   const [reviewExpanded, setReviewExpanded] = useState(false);
+  const [migratingUndo, setMigratingUndo] = useState(false);
 
   const projectId = workspace?.project.id ?? null;
   useEffect(() => {
@@ -87,7 +93,9 @@ export function ScriptStage() {
   const episodeScenes = workspace.scenes
     .filter((sc) => sc.episodeId === episode?.id)
     .sort((a, b) => a.orderIndex - b.orderIndex);
-  const episodeShots = workspace.shots.filter((sh) => sh.episodeId === episode?.id);
+  const episodeShots = workspace.shots
+    .filter((sh) => sh.episodeId === episode?.id)
+    .sort((a, b) => a.orderIndex - b.orderIndex);
   const scriptText = episode?.scriptText ?? "";
   const briefOnly = isCreativeBriefOnly(scriptText);
   const scriptSync = episode ? evaluateEpisodeScriptSyncStatus(workspace, episode.id) : null;
@@ -103,6 +111,19 @@ export function ScriptStage() {
     selectShot(shotId);
     void setStage("storyboard");
   }
+
+  async function handleMigrateLegacyUndo() {
+    if (migratingUndo) return;
+    setMigratingUndo(true);
+    try {
+      await migrateLegacyDirectorUndo();
+    } finally {
+      setMigratingUndo(false);
+    }
+  }
+
+  const canUndoLive =
+    directorUndoStatus ? directorUndoStatus.canUndo : Boolean(lastUndoToken);
 
   return (
     <div
@@ -307,16 +328,43 @@ export function ScriptStage() {
               <span>{directorLoading ? "正在逐场分析…" : "生成 AI 拆镜提案"}</span>
             </button>
 
-            <button
-              type="button"
-              data-testid="run-offline-director-split"
-              disabled={directorLoading || charCount === 0 || briefOnly}
-              className="btn-secondary w-full text-[11px] h-7"
-              onClick={() => void proposeDirector({ mode: "offline" })}
-              title="不调用云端 AI 模型，仅按本地分镜规则生成离线预览提案"
+            {/* R45: Local pacing options (Conservative / Varied compact) */}
+            <div
+              data-testid="offline-pacing-options"
+              className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-2.5 flex flex-col gap-1.5"
             >
-              <span>本地规则拆镜（离线预览）</span>
-            </button>
+              <div className="text-[11px] font-semibold text-[var(--text-primary)]">
+                本地节奏方案（保守 / 变化）
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  data-testid="run-offline-director-split"
+                  disabled={directorLoading || charCount === 0 || briefOnly}
+                  className="btn-secondary w-full text-[11px] h-7 px-2"
+                  onClick={() => void proposeDirector({ mode: "offline", offlineOption: "conservative" })}
+                  title="不调用云端 AI 模型，按本地规则逐句保留分镜"
+                >
+                  <span>保守 · 逐句方案</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="run-offline-director-compact"
+                  disabled={directorLoading || charCount === 0 || briefOnly}
+                  className="btn-secondary w-full text-[11px] h-7 px-2"
+                  onClick={() => void proposeDirector({ mode: "offline", offlineOption: "compact" })}
+                  title="不调用云端 AI 模型，按本地规则生成合镜候选（保持台词、说话人与出处不变）"
+                >
+                  <span>变化 · 合镜候选</span>
+                </button>
+              </div>
+              <p
+                data-testid="offline-pacing-disclaimer"
+                className="text-[10px] text-[var(--text-secondary)] leading-snug"
+              >
+                本地规则建议，非模型/观众评估（两者均非 AI 创作）。保守方案逐句保留；变化合镜仅合并来源与说话人明确的相邻短句，保持台词、说话人与出处不变，采纳后可撤销；有意重复可保留。
+              </p>
+            </div>
 
             {episode && <GeminiDirectorHandoff
               key={`handoff:${workspace.project.id}:${episode.id}`}
@@ -337,9 +385,10 @@ export function ScriptStage() {
                   <span>原文审片</span>
                 </button>
               )}
-              {lastUndoToken && (
+              {canUndoLive && (
                 <button
                   type="button"
+                  data-testid="btn-undo-director"
                   onClick={() => void undoDirector()}
                   className="btn-secondary flex-1 text-[11px] h-7"
                 >
@@ -348,7 +397,59 @@ export function ScriptStage() {
                 </button>
               )}
             </div>
+
+            {/* R09: Safe migration for legacy undo records lacking complete/verified snapshot */}
+            {directorUndoStatus?.canMigrateToReadOnly && (
+              <div
+                data-testid="legacy-undo-migration-card"
+                className="rounded-lg bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] p-2.5 flex flex-col gap-1.5 text-[11px] text-[var(--accent-amber-ink)]"
+              >
+                <div className="font-semibold flex items-center gap-1.5">
+                  <ShieldAlert className="w-3.5 h-3.5 text-[var(--accent-amber-text)] shrink-0" />
+                  <span>旧撤销记录缺少完整快照（已禁止自动还原）</span>
+                </div>
+                <p className="leading-snug opacity-90">{directorUndoStatus.message}</p>
+                <button
+                  type="button"
+                  data-testid="btn-migrate-legacy-undo"
+                  disabled={migratingUndo}
+                  onClick={() => void handleMigrateLegacyUndo()}
+                  className="btn-secondary h-7 text-[11px] w-full"
+                >
+                  <Archive className="w-3 h-3" />
+                  <span>{migratingUndo ? "正在安全迁移…" : "安全迁移为只读快照"}</span>
+                </button>
+              </div>
+            )}
+
+            {directorUndoStatus?.status === "migrated_readonly" && directorUndoStatus.readonlyArchive && (
+              <div
+                data-testid="readonly-undo-archive-card"
+                className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-2.5 flex flex-col gap-1 text-[11px] text-[var(--text-secondary)]"
+              >
+                <div className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <Archive className="w-3.5 h-3.5 text-[var(--accent-primary-text)] shrink-0" />
+                  <span>旧撤销记录只读归档（不自动还原）</span>
+                </div>
+                <div>{directorUndoStatus.readonlyArchive.reason}</div>
+                <div className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                  归档快照：{directorUndoStatus.readonlyArchive.sceneCount} 场 ·{" "}
+                  {directorUndoStatus.readonlyArchive.shotCount} 镜 ·{" "}
+                  {directorUndoStatus.readonlyArchive.takeCount} 版本（迁移于{" "}
+                  {directorUndoStatus.readonlyArchive.migratedAt.slice(0, 19).replace("T", " ")}）
+                </div>
+              </div>
+            )}
           </div>
+
+          {/* R57: Shot Q&A Assistant with strict Pure Answer vs Optional Proposal separation */}
+          {episodeShots.length > 0 && (
+            <DirectorAssistantPanel
+              key={`assist:${workspace.project.id}:${episode?.id ?? ""}`}
+              workspace={workspace}
+              episodeShots={episodeShots}
+            />
+          )}
 
           {liveReviewReport && (
             <div

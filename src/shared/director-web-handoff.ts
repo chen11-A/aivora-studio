@@ -12,6 +12,7 @@ export type DirectorSplitInput = {
   softTargetShotsPerScene?: number;
   sceneDrafts?: ScreenwriterSceneDraft[];
   mode?: "ai" | "offline";
+  offlineOption?: "conservative" | "compact";
   antigravity?: { kind: "run" } | { kind: "cancel" };
   webHandoff?: { kind: "prepare" } | { kind: "import"; ticket: string; reply: string };
 };
