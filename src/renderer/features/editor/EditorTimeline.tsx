@@ -10,7 +10,7 @@ import type {
   ShotTimedCue,
   Take,
 } from "@shared/types/domain";
-import { useEditHistoryStore } from "../../store/useEditHistoryStore";
+import { selectEpisodeHistorySummary, useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { EditorCutSeamStrip } from "./EditorCutSeamStrip";
 import { EditorTimelineTracks } from "./EditorTimelineTracks";
@@ -129,8 +129,13 @@ export function EditorTimeline(props: {
   const [trimHint, setTrimHint] = useState<string | null>(null);
   const [selectedShotIds, setSelectedShotIds] = useState<Set<string>>(() => new Set());
 
-  const undoCount = useEditHistoryStore((s) => s.undoStack.length);
-  const redoCount = useEditHistoryStore((s) => s.redoStack.length);
+  const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId ?? props.shots[0]?.episodeId ?? null);
+  const undoStack = useEditHistoryStore((s) => s.undoStack);
+  const redoStack = useEditHistoryStore((s) => s.redoStack);
+  const { undoCount, redoCount } = useMemo(
+    () => selectEpisodeHistorySummary({ undoStack, redoStack }, projectId, activeEpisodeId),
+    [undoStack, redoStack, projectId, activeEpisodeId],
+  );
   const undo = useEditHistoryStore((s) => s.undo);
   const redo = useEditHistoryStore((s) => s.redo);
   const editShot = useStudioStore((s) => s.editShot);

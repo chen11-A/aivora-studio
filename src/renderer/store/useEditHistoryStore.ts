@@ -5,17 +5,62 @@ import { getDesktopClient } from "../lib/desktop-client";
 import { useStudioStore } from "./useStudioStore";
 
 export type EditHistoryCommand =
-  | { kind: "shot_patch"; projectId: string; shotId: string; label: string; timestampMs: number; before: Omit<UpdateShotInput, "projectId">; after: Omit<UpdateShotInput, "projectId"> }
+  | { kind: "shot_patch"; projectId: string; episodeId?: string | null; shotId: string; label: string; timestampMs: number; before: Omit<UpdateShotInput, "projectId">; after: Omit<UpdateShotInput, "projectId"> }
   | { kind: "bgm_cues"; projectId: string; episodeId: string; label: string; timestampMs: number; before: EpisodeBgmCue[]; after: EpisodeBgmCue[] }
   | { kind: "episode_subtitle_cues"; projectId: string; episodeId: string; label: string; timestampMs: number; before: EpisodeSubtitleCue[]; after: EpisodeSubtitleCue[]; beforeCutDigest?: string | null; afterCutDigest?: string | null }
   | { kind: "shot_reorder"; projectId: string; episodeId: string; label: string; timestampMs: number; beforeOrder: string[]; afterOrder: string[] }
   | { kind: "shot_split"; projectId: string; episodeId: string; firstShotId: string; secondShotId: string; splitOffsetSec: number; snapshot: ShotSplitRestoreSnapshot; label: string; timestampMs: number }
   | { kind: "shot_duplicate"; projectId: string; episodeId: string; sourceShotId: string; duplicatedShotId: string; label: string; timestampMs: number }
-  | { kind: "take_select"; projectId: string; shotId: string; takeKind: "image" | "video" | "speech"; beforeTakeId: string | null; afterTakeId: string; label: string; timestampMs: number }
-  | { kind: "shot_move"; projectId: string; shotId: string; direction: "up" | "down"; label: string; timestampMs: number };
+  | { kind: "take_select"; projectId: string; episodeId?: string | null; shotId: string; takeKind: "image" | "video" | "speech"; beforeTakeId: string | null; afterTakeId: string; label: string; timestampMs: number }
+  | { kind: "shot_move"; projectId: string; episodeId?: string | null; shotId: string; direction: "up" | "down"; label: string; timestampMs: number };
 
 const MAX_HISTORY = 50;
 const COALESCE_MS = 750;
+
+function matchesEpisodeScope(cmd: EditHistoryCommand, projectId: string, activeEpisodeId: string | null): boolean {
+  if (cmd.projectId !== projectId) return false;
+  const cmdEp = cmd.episodeId ?? null;
+  if (activeEpisodeId == null || cmdEp == null) return true;
+  return cmdEp === activeEpisodeId;
+}
+
+function findLatestScopedIndex(stack: ReadonlyArray<EditHistoryCommand>, projectId: string, activeEpisodeId: string | null): number {
+  for (let i = stack.length - 1; i >= 0; i -= 1) {
+    if (matchesEpisodeScope(stack[i]!, projectId, activeEpisodeId)) return i;
+  }
+  return -1;
+}
+
+function clearScopedRedo(redoStack: ReadonlyArray<EditHistoryCommand>, projectId: string, episodeId: string | null): EditHistoryCommand[] {
+  return redoStack.filter((cmd) => !matchesEpisodeScope(cmd, projectId, episodeId));
+}
+
+export function selectEpisodeHistorySummary(
+  state: { undoStack: ReadonlyArray<EditHistoryCommand>; redoStack: ReadonlyArray<EditHistoryCommand> },
+  projectId: string | null,
+  activeEpisodeId: string | null,
+): { undoCount: number; redoCount: number; nextUndoLabel: string | null; nextRedoLabel: string | null } {
+  if (!projectId) return { undoCount: 0, redoCount: 0, nextUndoLabel: null, nextRedoLabel: null };
+  let undoCount = 0;
+  let nextUndoLabel: string | null = null;
+  for (let i = state.undoStack.length - 1; i >= 0; i -= 1) {
+    const c = state.undoStack[i]!;
+    if (matchesEpisodeScope(c, projectId, activeEpisodeId)) {
+      undoCount += 1;
+      if (nextUndoLabel === null) nextUndoLabel = c.label;
+    }
+  }
+  let redoCount = 0;
+  let nextRedoLabel: string | null = null;
+  for (let i = state.redoStack.length - 1; i >= 0; i -= 1) {
+    const c = state.redoStack[i]!;
+    if (matchesEpisodeScope(c, projectId, activeEpisodeId)) {
+      redoCount += 1;
+      if (nextRedoLabel === null) nextRedoLabel = c.label;
+    }
+  }
+  return { undoCount, redoCount, nextUndoLabel, nextRedoLabel };
+}
 
 function extractShotBeforePatch(shot: Shot, patch: Omit<UpdateShotInput, "projectId">): Omit<UpdateShotInput, "projectId"> {
   const before: Record<string, unknown> = { shotId: shot.id };
@@ -41,8 +86,8 @@ interface EditHistoryStore {
   recordShotDuplicate: (input: { projectId: string; episodeId: string; sourceShotId: string; duplicatedShotId: string; label?: string }) => void;
   recordTakeSelect: (input: { projectId: string; shotId: string; takeKind: "image" | "video" | "speech"; beforeTakeId: string | null; afterTakeId: string; label?: string }) => void;
   recordShotMove: (input: { projectId: string; shotId: string; direction: "up" | "down"; label?: string }) => void;
-  undo: () => Promise<boolean>;
-  redo: () => Promise<boolean>;
+  undo: (episodeIdOverride?: string | null) => Promise<boolean>;
+  redo: (episodeIdOverride?: string | null) => Promise<boolean>;
   clear: () => void;
 }
 
@@ -84,19 +129,20 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
       samePatchKeys(top.after as Record<string, unknown>, patch as Record<string, unknown>)
     ) {
       const merged: EditHistoryCommand = { ...top, after: { ...patch }, timestampMs: now };
-      set({ undoStack: [...stack.slice(0, -1), merged], redoStack: [] });
+      set({ undoStack: [...stack.slice(0, -1), merged], redoStack: clearScopedRedo(get().redoStack, projectId, prevShot.episodeId) });
       return;
     }
     const cmd: EditHistoryCommand = {
       kind: "shot_patch",
       projectId,
+      episodeId: prevShot.episodeId,
       shotId: patch.shotId,
       label: label ?? inferShotPatchLabel(patch),
       timestampMs: now,
       before,
       after: { ...patch },
     };
-    set({ undoStack: [...stack.slice(-(MAX_HISTORY - 1)), cmd], redoStack: [] });
+    set({ undoStack: [...stack.slice(-(MAX_HISTORY - 1)), cmd], redoStack: clearScopedRedo(get().redoStack, projectId, prevShot.episodeId) });
   },
 
   recordBgmCues({ projectId, episodeId, before, after, label }) {
@@ -112,7 +158,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     };
     set((s) => ({
       undoStack: [...s.undoStack.slice(-(MAX_HISTORY - 1)), cmd],
-      redoStack: [],
+      redoStack: clearScopedRedo(s.redoStack, projectId, episodeId),
     }));
   },
 
@@ -131,7 +177,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
       now - top.timestampMs <= COALESCE_MS
     ) {
       const merged: EditHistoryCommand = { ...top, after: structuredClone(after), afterCutDigest: afterCutDigest === undefined ? top.afterCutDigest : afterCutDigest, timestampMs: now };
-      set({ undoStack: [...stack.slice(0, -1), merged], redoStack: [] });
+      set({ undoStack: [...stack.slice(0, -1), merged], redoStack: clearScopedRedo(get().redoStack, projectId, episodeId) });
       return;
     }
     const cmd: EditHistoryCommand = {
@@ -144,7 +190,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
       after: structuredClone(after),
       beforeCutDigest, afterCutDigest,
     };
-    set({ undoStack: [...stack.slice(-(MAX_HISTORY - 1)), cmd], redoStack: [] });
+    set({ undoStack: [...stack.slice(-(MAX_HISTORY - 1)), cmd], redoStack: clearScopedRedo(get().redoStack, projectId, episodeId) });
   },
 
   recordShotReorder({ projectId, episodeId, beforeOrder, afterOrder, label }) {
@@ -160,7 +206,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     };
     set((s) => ({
       undoStack: [...s.undoStack.slice(-(MAX_HISTORY - 1)), cmd],
-      redoStack: [],
+      redoStack: clearScopedRedo(s.redoStack, projectId, episodeId),
     }));
   },
 
@@ -179,7 +225,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     };
     set((s) => ({
       undoStack: [...s.undoStack.slice(-(MAX_HISTORY - 1)), cmd],
-      redoStack: [],
+      redoStack: clearScopedRedo(s.redoStack, projectId, episodeId),
     }));
   },
 
@@ -196,15 +242,17 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     };
     set((s) => ({
       undoStack: [...s.undoStack.slice(-(MAX_HISTORY - 1)), cmd],
-      redoStack: [],
+      redoStack: clearScopedRedo(s.redoStack, projectId, episodeId),
     }));
   },
 
   recordTakeSelect({ projectId, shotId, takeKind, beforeTakeId, afterTakeId, label }) {
     if (get().replaying || beforeTakeId === afterTakeId || !beforeTakeId) return;
+    const episodeId = useStudioStore.getState().workspace?.shots.find((s) => s.id === shotId)?.episodeId ?? null;
     const cmd: EditHistoryCommand = {
       kind: "take_select",
       projectId,
+      episodeId,
       shotId,
       takeKind,
       beforeTakeId,
@@ -212,29 +260,37 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
       label: label ?? "切换采用版本",
       timestampMs: Date.now(),
     };
-    set((s) => ({ undoStack: [...s.undoStack.slice(-(MAX_HISTORY - 1)), cmd], redoStack: [] }));
+    set((s) => ({ undoStack: [...s.undoStack.slice(-(MAX_HISTORY - 1)), cmd], redoStack: clearScopedRedo(s.redoStack, projectId, episodeId) }));
   },
 
   recordShotMove({ projectId, shotId, direction, label }) {
     if (get().replaying) return;
+    const episodeId = useStudioStore.getState().workspace?.shots.find((s) => s.id === shotId)?.episodeId ?? null;
     const cmd: EditHistoryCommand = {
       kind: "shot_move",
       projectId,
+      episodeId,
       shotId,
       direction,
       label: label ?? (direction === "up" ? "上移镜头" : "下移镜头"),
       timestampMs: Date.now(),
     };
-    set((s) => ({ undoStack: [...s.undoStack.slice(-(MAX_HISTORY - 1)), cmd], redoStack: [] }));
+    set((s) => ({ undoStack: [...s.undoStack.slice(-(MAX_HISTORY - 1)), cmd], redoStack: clearScopedRedo(s.redoStack, projectId, episodeId) }));
   },
 
-  async undo() {
+  async undo(episodeIdOverride) {
+    const studio = useStudioStore.getState();
+    const ws = studio.workspace;
+    if (get().replaying || !ws) return false;
+    const targetEp = episodeIdOverride !== undefined
+      ? episodeIdOverride
+      : (studio.activeEpisodeId && ws.episodes.some((e) => e.id === studio.activeEpisodeId) ? studio.activeEpisodeId : null);
     const stack = get().undoStack;
-    const cmd = stack[stack.length - 1];
-    const ws = useStudioStore.getState().workspace;
-    if (!cmd || !ws || ws.project.id !== cmd.projectId) return false;
+    const idx = findLatestScopedIndex(stack, ws.project.id, targetEp);
+    const cmd = idx >= 0 ? stack[idx] : undefined;
+    if (!cmd) return false;
 
-    set({ replaying: true, undoStack: stack.slice(0, -1), redoStack: [...get().redoStack, cmd] });
+    set({ replaying: true, undoStack: stack.filter((item) => item !== cmd), redoStack: [...get().redoStack, cmd] });
     try {
       if (cmd.kind === "shot_patch") {
         useStudioStore.getState().editShot(cmd.before);
@@ -292,13 +348,19 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     }
   },
 
-  async redo() {
+  async redo(episodeIdOverride) {
+    const studio = useStudioStore.getState();
+    const ws = studio.workspace;
+    if (get().replaying || !ws) return false;
+    const targetEp = episodeIdOverride !== undefined
+      ? episodeIdOverride
+      : (studio.activeEpisodeId && ws.episodes.some((e) => e.id === studio.activeEpisodeId) ? studio.activeEpisodeId : null);
     const stack = get().redoStack;
-    const cmd = stack[stack.length - 1];
-    const ws = useStudioStore.getState().workspace;
-    if (!cmd || !ws || ws.project.id !== cmd.projectId) return false;
+    const idx = findLatestScopedIndex(stack, ws.project.id, targetEp);
+    const cmd = idx >= 0 ? stack[idx] : undefined;
+    if (!cmd) return false;
 
-    set({ replaying: true, redoStack: stack.slice(0, -1), undoStack: [...get().undoStack, cmd] });
+    set({ replaying: true, redoStack: stack.filter((item) => item !== cmd), undoStack: [...get().undoStack, cmd] });
     try {
       if (cmd.kind === "shot_patch") {
         useStudioStore.getState().editShot(cmd.after);

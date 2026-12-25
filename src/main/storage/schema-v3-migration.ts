@@ -46,5 +46,17 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
       backfillDecoupledShotSeamColumns(db);
     },
   },
+  {
+    version: "v3.2.10_042_hot_lookup_indexes",
+    description:
+      "Add idempotent hot-lookup composite indexes on shots(episode_id, order_index) and takes(shot_id, kind, is_selected / media_sha256)",
+    apply: (db) => {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_shots_episode_order ON shots(episode_id, order_index);
+        CREATE INDEX IF NOT EXISTS idx_takes_shot_kind_selected ON takes(shot_id, kind, is_selected);
+        CREATE INDEX IF NOT EXISTS idx_takes_media_sha256 ON takes(media_sha256);
+      `);
+    },
+  },
 ];
 

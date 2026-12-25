@@ -486,7 +486,7 @@ export function registerIpcHandlers(deps: {
   }));
 
   registerExternalAndModelExtraIpc({
-    projects: deps.projects, globalConfig: deps.globalConfig, oauth: deps.oauth, getWindow: deps.getWindow, allowedRevealPaths, assertAuthorized, fetcher: deps.fetcher,
+    projects: deps.projects, globalConfig: deps.globalConfig, getWindow: deps.getWindow, allowedRevealPaths, assertAuthorized, fetcher: deps.fetcher,
   });
   registerDeliveryIpcHandlers({ projects: deps.projects, allowedRevealPaths, assertAuthorized });
   registerBudgetIpcHandlers({ projects: deps.projects, jobs: deps.jobQueue, assertAuthorized });

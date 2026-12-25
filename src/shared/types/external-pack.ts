@@ -63,6 +63,7 @@ export type ExternalDropCommitResult = {
 };
 
 export type ExternalDownloadEvent = {
+  inboxItemId?: string;
   filePath: string;
   fileName: string;
   sizeBytes: number;

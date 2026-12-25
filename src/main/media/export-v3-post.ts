@@ -93,7 +93,7 @@ export async function applyV3ExportPostPass(params: {
           : ["-c:a", "copy"]),
         ...metadataArgs,
         "-movflags",
-        "+faststart",
+        embedAigcMetadata ? "+faststart+use_metadata_tags" : "+faststart",
         tmpOutName,
       ],
     });
@@ -110,7 +110,7 @@ export async function applyV3ExportPostPass(params: {
         "copy",
         ...metadataArgs,
         "-movflags",
-        "+faststart",
+        embedAigcMetadata ? "+faststart+use_metadata_tags" : "+faststart",
         tmpOutName,
       ],
       { cwd: params.scratchDir },

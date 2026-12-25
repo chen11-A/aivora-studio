@@ -6,6 +6,11 @@ const TEMP_PREFIX = ".aivora-export-";
 export const EXPORT_OWNER_FILE = ".aivora-export-owner.json";
 const DEFAULT_UNVERIFIED_STALE_MS = 24 * 60 * 60 * 1000;
 const activeExportScratchDirs = new Set<string>();
+let globalActiveExports = 0;
+
+export function isAnyExportInProgress(): boolean {
+  return globalActiveExports > 0;
+}
 
 export function buildExportTempPrefix(pid = process.pid): string {
   return `${TEMP_PREFIX}pid${pid}-`;
@@ -89,11 +94,13 @@ export class ExportWriteGuard {
   async runGuarded<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const controller = new AbortController();
     this.activeCount += 1;
+    globalActiveExports += 1;
     this.activeController = controller;
     try {
       return await task(controller.signal);
     } finally {
       this.activeCount = Math.max(0, this.activeCount - 1);
+      globalActiveExports = Math.max(0, globalActiveExports - 1);
       if (this.activeController === controller) {
         this.activeController = null;
       }

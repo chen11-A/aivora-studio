@@ -1,3 +1,4 @@
+import { allowsProviderUse, isChatGptScriptModel } from "@shared/types/provider";
 import type {
   CapabilityKey,
   CustomProviderProtocol,
@@ -30,10 +31,21 @@ export function matchesGeminiCapability(cap: CapabilityKey, modelId: string): bo
   return !isImage && !isVideo && !isTts;
 }
 
-export {
-  computeAutoFillOAuthRouting,
-  supportsOAuthModel,
-} from "@shared/oauth-model-routing";
+export function supportsOAuthModel(
+  cap: CapabilityKey,
+  providerId: string,
+  modelId: string,
+): boolean {
+  if (providerId === "chatgpt-web") return cap === "script" && isChatGptScriptModel(modelId);
+  if (cap === "spatial3d" || cap === "lipsync" || cap === "sts") return false;
+  const lower = modelId.toLowerCase();
+  const isVideo = /video|sora/.test(lower);
+  const isImage = /image|dall|flux/.test(lower);
+  if (cap === "script") return !isVideo && !isImage;
+  if (cap === "image") return isImage;
+  if (cap === "video") return providerId === "grok-web" && isVideo;
+  return false;
+}
 
 export function supportsProviderModel(
   cap: CapabilityKey,
@@ -44,7 +56,7 @@ export function supportsProviderModel(
     return proto === "fal-3d" || proto === "tripo-3d" || proto === "hunyuan-3d";
   }
   if (cap === "lipsync") {
-    return proto === "lipsync-cloud" || proto === "lipsync-worker";
+    return proto === "lipsync-cloud" || proto === "lipsync-worker" || (proto === "comfy-worker" && /latentsync|musetalk/i.test(modelId));
   }
   if (cap === "sts") {
     return proto === "sts-elevenlabs" || proto === "sts-seedvc-worker";
@@ -81,7 +93,7 @@ export function supportsProviderModel(
 
 /**
  * Checks whether the currently routed direct video provider in Model Center natively accepts
- * `referenceVideoPath` (`seedance-video` or `comfy-worker`), preventing P0 preflight blocks
+ * `referenceVideoPath` (currently verified contract: `seedance-video`), preventing P0 preflight blocks
  * when the user routes video to Kling / Gemini Veo / Grok.
  */
 export function inspectActiveVideoRefSupport(snapshot: ModelCenterSnapshot | null | undefined): {
@@ -111,7 +123,7 @@ export function inspectActiveVideoRefSupport(snapshot: ModelCenterSnapshot | nul
   const prov = snapshot.providers.find((p) => p.id === binding.sourceId);
   const proto = prov?.protocol;
   const isSeedance = proto === "seedance-video" || /seedance/i.test(binding.modelId);
-  const supportsDirectRefVideo = isSeedance || proto === "comfy-worker";
+  const supportsDirectRefVideo = isSeedance || Boolean(proto === "comfy-worker" && prov?.workerCapabilities?.[binding.modelId]?.referenceVideo);
   const supportsFirstLast =
     isSeedance ||
     proto === "kling-video" ||
@@ -140,7 +152,7 @@ export function computeAutoFillRouting(
   for (const cap of caps) {
     if (next[cap]) continue;
     const matchedModel = provider.models.find((m) =>
-      supportsProviderModel(cap, provider.protocol, m),
+      allowsProviderUse(provider, cap, m) && supportsProviderModel(cap, provider.protocol, m),
     );
     if (matchedModel) {
       const binding: RouteBinding = {

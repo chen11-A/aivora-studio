@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { McpAuditEntry, McpServerStatus } from "../../shared/types/v23-features";
 import type { ProjectStore } from "../storage/project-store";
 import { SharedAssetLibrary } from "../storage/shared-asset-library";
+import { isAnyExportInProgress } from "../media/export-guard";
 import {
   executeMcpToolCall,
   MCP_TOOL_DEFINITIONS,
@@ -12,6 +13,11 @@ import {
 
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_AUDIT_ENTRIES = 40;
+const MUTATING_MCP_TOOLS = new Set([
+  "update_shot_edit",
+  "update_episode_soundscape",
+  "import_shared_asset_to_project",
+]);
 
 function safeTokenMatch(provided: string, expected: string): boolean {
   const a = Buffer.from(provided, "utf8");
@@ -63,6 +69,7 @@ export class LocalMcpServer {
   constructor(
     private readonly projects: ProjectStore,
     private readonly onProjectMutated?: (projectId: string) => void,
+    private readonly isExporting: () => boolean = isAnyExportInProgress,
   ) {
     this.sharedLib = new SharedAssetLibrary(projects);
   }
@@ -200,7 +207,7 @@ export class LocalMcpServer {
         result: {
           protocolVersion: "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "aivora-studio-local-mcp", version: "3.0.0" },
+          serverInfo: { name: "aivora-studio-local-mcp", version: "3.1.0" },
         },
       });
       return;
@@ -227,6 +234,16 @@ export class LocalMcpServer {
         parsed.params?.arguments && typeof parsed.params.arguments === "object"
           ? (parsed.params.arguments as Record<string, unknown>)
           : {};
+      if (MUTATING_MCP_TOOLS.has(toolName) && this.isExporting()) {
+        const msg = "当前正在导出成片，已暂时锁定外部 MCP 写入（只读查询仍可用），请等待导出完成后重试";
+        this.pushAudit({ method, toolName, ok: false, summary: msg });
+        reply({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32004, message: msg },
+        });
+        return;
+      }
       try {
         const resCall = executeMcpToolCall({
           projects: this.projects,

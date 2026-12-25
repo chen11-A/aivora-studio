@@ -19,7 +19,6 @@ import {
   autoPlanEpisodeBgmCues,
   saveEpisodeBgmCues,
 } from "../storage/bgm-cues-store";
-import type { OAuthManager } from "../auth/auth-manager";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
@@ -34,7 +33,6 @@ const ALLOWED_EXTERNAL_HOSTS = new Set([
 export type ExternalIpcDeps = {
   projects: ProjectStore;
   globalConfig: GlobalConfigStore;
-  oauth?: OAuthManager;
   getWindow: () => BrowserWindow | null;
   allowedRevealPaths: Set<string>;
   assertAuthorized: (event: IpcMainInvokeEvent) => void;
@@ -169,13 +167,6 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
       });
     }
     return res;
-  });
-
-  handle(IPC_CHANNELS.FETCH_OAUTH_MODELS, async (providerId: OAuthProviderId) => {
-    if (!deps.oauth) {
-      return { ok: false, models: [], message: "账号授权服务不可用" };
-    }
-    return await deps.oauth.refreshAccountModels(providerId);
   });
 
   handle(

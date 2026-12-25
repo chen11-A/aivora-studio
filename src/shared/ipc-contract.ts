@@ -1,69 +1,12 @@
 import type { PreviewTimelineResult } from "./preview-timeline";
-import type {
-  Asset,
-  AssetKind,
-  CreateProjectInput,
-  Episode,
-  Job,
-  ProjectSummary,
-  ProjectWorkspace,
-  Shot,
-  TakeKind,
-  UpdateAssetInput,
-  UpdateEpisodeInput,
-  UpdateProjectSettingsInput,
-  UpdateShotInput,
-} from "./types/domain";
+import type { Asset, AssetKind, CreateProjectInput, Episode, Job, ProjectSummary, ProjectWorkspace, Shot, TakeKind, UpdateAssetInput, UpdateEpisodeInput, UpdateProjectSettingsInput, UpdateShotInput } from "./types/domain";
 import { V3_IPC_CHANNELS, type V3DesktopApiMethods } from "./types/v3-ipc";
-import type {
-  BatchGenerationMode,
-  BatchGenerationPlan,
-  BatchProgressSnapshot,
-  DirectorProposal,
-  GenerationPlan,
-  JobExecutionResult,
-  OAuthLoginResult,
-  ProviderTestResult,
-} from "./types/jobs";
-import type {
-  DeliveryQueueView,
-  EpisodeContentQcResult,
-  RunMultiEpisodeDeliveryInput,
-  RunMultiEpisodeDeliveryResult,
-} from "./types/delivery";
-import type {
-  DownloadWatchState,
-  ExternalDownloadEvent,
-  ExternalDropCommitInput,
-  ExternalDropCommitResult,
-  ExternalDropScanResult,
-  ExternalPackExportResult,
-} from "./types/external-pack";
-import type {
-  ModelCenterSnapshot,
-  ModelRouting,
-  OAuthProviderId,
-  ProviderConfigView,
-  SaveProviderConfigInput,
-} from "./types/provider";
-
-import type {
-  BudgetSummaryView,
-  ProjectBudgetOverview,
-  ResumePlannedLedgerInput,
-  ResumePlannedLedgerResult,
-  SetProjectBudgetCapInput,
-} from "./types/budget";
-import type {
-  ArchiveResult,
-  BuiltinBgmTrack,
-  ExportEpisodeResult,
-  ExportMode,
-  ExportPreflightReport,
-  ExportProgressEvent,
-  FetchModelsResult,
-  FfmpegStatus,
-} from "./types/media-export";
+import type { BatchGenerationMode, BatchGenerationPlan, BatchProgressSnapshot, DirectorProposal, GenerationPlan, JobExecutionResult, OAuthLoginResult, ProviderTestResult } from "./types/jobs";
+import type { DeliveryQueueView, EpisodeContentQcResult, RunMultiEpisodeDeliveryInput, RunMultiEpisodeDeliveryResult } from "./types/delivery";
+import type { DownloadWatchState, ExternalDownloadEvent, ExternalDropCommitInput, ExternalDropCommitResult, ExternalDropScanResult, ExternalPackExportResult } from "./types/external-pack";
+import type { ModelCenterSnapshot, ModelRouting, OAuthProviderId, ProviderConfigView, SaveProviderConfigInput } from "./types/provider";
+import type { BudgetSummaryView, ProjectBudgetOverview, ResumePlannedLedgerInput, ResumePlannedLedgerResult, SetProjectBudgetCapInput } from "./types/budget";
+import type { ArchiveResult, BuiltinBgmTrack, ExportEpisodeResult, ExportMode, ExportPreflightReport, ExportProgressEvent, FetchModelsResult, FfmpegStatus } from "./types/media-export";
 
 export type * from "./types/media-export";
 export type * from "./types/budget";
@@ -73,6 +16,9 @@ import { SPATIAL_STAGE_IPC_CHANNELS, type SpatialStageDesktopApi } from "./types
 import { V22_IPC_CHANNELS, type AivoraV22DesktopApi } from "./types/v22-workbench";
 import { V23_IPC_CHANNELS, type AivoraV23DesktopApi } from "./types/v23-features";
 import { V24_IPC_CHANNELS, type HardwareEncoderPreference, type V24DesktopApi } from "./types/v24-ipc";
+
+export type AssetCleanupCandidate = { path: string; kind: "asset" | "cache"; size: number; sha256: string; fileIdentity?: string };
+export type QuarantinedAssetItem = { batch: string; name: string; sha256: string; conflicts: boolean };
 
 export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24DesktopApi & SeamContinuationDesktopApi & SpatialStageDesktopApi & V3DesktopApiMethods & {
   // Projects & workspace
@@ -126,6 +72,8 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     takeId: string;
     kind: TakeKind;
     keepOriginalAudio?: boolean;
+    candidateTiming?: import("./candidate-video-timing").CandidateVideoTiming;
+    selectionRestore?: { expected: import("./take-selection-history").TakeSelectionSnapshot; target: import("./take-selection-history").TakeSelectionSnapshot };
   }) => Promise<ProjectWorkspace>;
   addSyntheticTake: (input: {
     projectId: string;
@@ -138,6 +86,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     shotId: string;
     kind: TakeKind;
     sourceFilePath?: string;
+    adoptImmediately?: boolean;
   }) => Promise<{ ok: boolean; workspace?: ProjectWorkspace; message: string }>;
   extractPrevShotTailFrame: (input: {
     projectId: string;
@@ -254,21 +203,31 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     project?: ProjectWorkspace;
     message: string;
   }>;
-  cleanUnreferencedAssets: (projectId: string) => Promise<{
+  cleanUnreferencedAssets: (projectId: string, approved?: AssetCleanupCandidate[]) => Promise<{
     ok: boolean;
     removedFiles: number;
     freedBytes: number;
     message: string;
   }>;
+  previewAssetCleanup: (projectId: string) => Promise<{
+    ok: boolean;
+    candidates: AssetCleanupCandidate[];
+    message: string;
+  }>;
+  listQuarantinedAssets: (projectId: string) => Promise<QuarantinedAssetItem[]>;
+  restoreQuarantinedAssets: (
+    projectId: string,
+    selected: { batch: string; name: string; sha256: string }[],
+  ) => Promise<{ restored: number; skipped: number }>;
 
   // Model center & OAuth (global.db)
   getModelCenter: () => Promise<ModelCenterSnapshot>;
   saveProviderConfig: (input: SaveProviderConfigInput) => Promise<ProviderConfigView>;
   deleteProviderConfig: (providerId: string) => Promise<{ ok: boolean }>;
   updateModelRouting: (routing: ModelRouting) => Promise<ModelRouting>;
-  testProviderConnection: (providerId: string) => Promise<ProviderTestResult>;
+  testProviderConnection: (providerId: string, localGoogleLabel?: string) => Promise<ProviderTestResult>;
   fetchProviderModels: (providerId: string) => Promise<FetchModelsResult>;
-  fetchOAuthModels: (providerId: OAuthProviderId) => Promise<FetchModelsResult>;
+  refreshChatGptModels: () => Promise<FetchModelsResult>;
   updateOAuthModels: (input: {
     providerId: OAuthProviderId;
     models: string[];
@@ -364,6 +323,8 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     mode: BatchGenerationMode;
     qualityTier?: "draft" | "final";
     onlyUpgradeDrafts?: boolean;
+    shotIds?: string[];
+    forceCandidates?: boolean;
   }) => Promise<BatchGenerationPlan>;
   startBatchRun: (plan: BatchGenerationPlan) => Promise<BatchProgressSnapshot>;
   pauseBatchRun: (projectId: string) => Promise<{ ok: boolean; message: string }>;
@@ -447,14 +408,17 @@ export const IPC_CHANNELS = {
   EXPORT_ARCHIVE: "aivora:archive:export",
   IMPORT_ARCHIVE: "aivora:archive:import",
   CLEAN_UNREFERENCED_ASSETS: "aivora:maintenance:clean-assets",
+  PREVIEW_ASSET_CLEANUP: "aivora:maintenance:preview-assets",
+  LIST_QUARANTINED_ASSETS: "aivora:maintenance:list-quarantined-assets",
+  RESTORE_QUARANTINED_ASSETS: "aivora:maintenance:restore-quarantined-assets",
   GET_MODEL_CENTER: "aivora:models:get",
   SAVE_PROVIDER_CONFIG: "aivora:models:save-provider",
   DELETE_PROVIDER_CONFIG: "aivora:models:delete-provider",
   UPDATE_MODEL_ROUTING: "aivora:models:update-routing",
   TEST_PROVIDER: "aivora:models:test-provider",
   FETCH_PROVIDER_MODELS: "aivora:models:fetch-models",
-  FETCH_OAUTH_MODELS: "aivora:oauth:fetch-models",
   UPDATE_OAUTH_MODELS: "aivora:oauth:update-models",
+  REFRESH_CHATGPT_MODELS: "aivora:oauth:refresh-chatgpt-models",
   OAUTH_START_LOGIN: "aivora:oauth:start",
   OAUTH_DISCONNECT: "aivora:oauth:disconnect",
   SCREENWRITER_PROPOSE_DRAFT: "aivora:screenwriter:propose-draft",

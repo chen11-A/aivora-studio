@@ -502,6 +502,10 @@ async function runAudit() {
       await page.waitForSelector('[data-testid="model-center-modal"]');
       await checkAndSnap("model-center");
       if (vp.checkUx) {
+        if (await page.locator('[data-testid="model-overview"] select').count()) {
+          runtimeErrors.push("Model center opened with advanced selectors visible");
+        }
+        await page.click('[data-testid="model-advanced-toggle"]');
         // 6c. Escape on armed ConfirmInlineAction inside ModalShell must disarm WITHOUT closing modal
         await page.fill('[data-testid="provider-key-input"]', "test-key-audit-only");
         await page.click('[data-testid="provider-save-btn"]');

@@ -35,6 +35,7 @@ export type ShotSplitRestoreSnapshot = {
   actionSfxCues: ShotActionSfx[];
   overlayCard: ShotOverlayCard | null;
   speechPromptSnapshot?: string | null;
+  dialogueTurnsJson?: string | null;
 };
 
 export type HardwareEncoderId =
@@ -51,6 +52,7 @@ export type HardwareEncoderProbeResult = {
   selectedAutoEncoder: HardwareEncoderId;
   label: string;
   probedAt: string;
+  unavailableReasons?: Partial<Record<HardwareEncoderId, string>>;
 };
 
 export type ExportFinishingPackInput = {

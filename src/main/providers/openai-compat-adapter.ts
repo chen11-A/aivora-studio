@@ -1,7 +1,7 @@
 import type { AspectRatio } from "../../shared/types/domain";
 import type { FetchModelsResult } from "../../shared/ipc-contract";
 import type { ProviderTestResult } from "../../shared/types/jobs";
-import type { CustomProviderProtocol } from "../../shared/types/provider";
+import type { CustomProviderProtocol, ProviderPurpose } from "../../shared/types/provider";
 import { saveContentAddressedBytes } from "../storage/cas-file";
 import { probeComfyWorkerHealth, testComfyWorkerConnectivity } from "./comfy-worker-adapter";
 import {
@@ -13,6 +13,7 @@ import { signKlingJwt } from "./kling-adapter";
 import { isSpatial3dProtocol, testSpatial3dConnectivity } from "./spatial3d-adapter";
 import { checkModelPolicy, detectRasterImageMime } from "./model-registry";
 import { normalizeSeedanceBaseUrl, testSeedanceConnectivity } from "./seedance-adapter";
+import { RemoteRequestRejectedError } from "./remote-rejection";
 
 function cleanBase(url: string): string {
   return url.trim().replace(/\/+$/, "");
@@ -31,6 +32,7 @@ export async function testProviderConnectivity(
     providerId: string;
     protocol: CustomProviderProtocol;
     baseUrl: string;
+    models?: readonly string[];
     apiKey: string;
     secondaryKey: string | null;
   },
@@ -40,7 +42,7 @@ export async function testProviderConnectivity(
   try {
     if (input.protocol === "gemini-official") {
       return await testGeminiOfficialConnection(
-        { providerId: input.providerId, baseUrl: input.baseUrl, apiKey: input.apiKey },
+        { providerId: input.providerId, baseUrl: input.baseUrl, apiKey: input.apiKey, models: input.models },
         fetcher,
       );
     }
@@ -193,6 +195,7 @@ export async function testProviderConnectivity(
 export async function fetchRemoteProviderModels(
   input: {
     protocol: CustomProviderProtocol;
+    purpose?: ProviderPurpose;
     baseUrl: string;
     apiKey: string;
   },
@@ -201,7 +204,7 @@ export async function fetchRemoteProviderModels(
   try {
     if (input.protocol === "gemini-official") {
       return await fetchGeminiOfficialModels(
-        { baseUrl: input.baseUrl, apiKey: input.apiKey },
+        { baseUrl: input.baseUrl, apiKey: input.apiKey, purpose: input.purpose },
         fetcher,
       );
     }
@@ -340,6 +343,7 @@ export async function runOpenAiImageGeneration(
     projectDir: string;
     referenceImageBase64?: string | null;
     referenceImages?: OpenAiReferenceImageInput[];
+    onRemoteImageUrl?: (url: string) => void;
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ mediaPath: string; mediaSha256: string }> {
@@ -348,7 +352,11 @@ export async function runOpenAiImageGeneration(
     throw new Error(policy.reason);
   }
 
-  const size = input.aspectRatio === "9:16" ? "1024x1792" : "1792x1024";
+  const isDallE3 = /dall-e-3/i.test(input.modelId);
+  const size =
+    input.aspectRatio === "9:16"
+      ? (isDallE3 ? "1024x1792" : "1024x1536")
+      : (isDallE3 ? "1792x1024" : "1536x1024");
   const orderedRefs: OpenAiReferenceImageInput[] =
     input.referenceImages && input.referenceImages.length > 0
       ? input.referenceImages
@@ -393,7 +401,7 @@ export async function runOpenAiImageGeneration(
     if (!res.ok) {
       const rawBody = await res.text().catch(() => "");
       if (res.status === 404 || res.status === 405 || res.status === 501) {
-        throw new Error(
+        throw new RemoteRequestRejectedError(
           `当前接口或模型不支持带参考图生图（/images/edits 返回 HTTP ${res.status}），已拦截发送且绝不静默降级为无图生图；如需改为无图生图或更换模型，请重新确认新计划。`,
         );
       }
@@ -431,6 +439,7 @@ export async function runOpenAiImageGeneration(
   if (first?.b64_json) {
     bytes = Buffer.from(first.b64_json, "base64");
   } else if (first?.url) {
+    input.onRemoteImageUrl?.(first.url);
     const imgRes = await fetcher(first.url, { signal: AbortSignal.timeout(60_000) });
     if (!imgRes.ok) throw new Error(`下载生成图片失败 (HTTP ${imgRes.status})`);
     bytes = Buffer.from(await imgRes.arrayBuffer());

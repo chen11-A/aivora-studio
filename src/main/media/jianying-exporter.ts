@@ -342,8 +342,10 @@ export function exportJianyingDraftBundle(params: {
     tm_draft_modified: nowUs,
   };
 
+  const draftContentJson = JSON.stringify(draftContent, null, 2);
   const draftContentPath = path.join(outputDir, "draft_content.json");
-  writeFileSync(draftContentPath, JSON.stringify(draftContent, null, 2), "utf8");
+  writeFileSync(draftContentPath, draftContentJson, "utf8");
+  writeFileSync(path.join(outputDir, "draft_info.json"), draftContentJson, "utf8");
   writeFileSync(path.join(outputDir, "draft_meta_info.json"), JSON.stringify(draftMeta, null, 2), "utf8");
 
   return {

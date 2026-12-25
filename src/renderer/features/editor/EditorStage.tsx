@@ -339,20 +339,20 @@ export function EditorStage() {
 
           {activeBgmSrc && <audio ref={bgmRef} src={activeBgmSrc} loop />}
 
-          <div className="h-10 px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-center gap-3 shrink-0">
-            <button type="button" onClick={playback.resetToStart} className="aivora-pressable p-1.5 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer" title="回到片头">
+          <div className="h-10 px-2 sm:px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-center gap-2 sm:gap-3 shrink-0 overflow-hidden">
+            <button type="button" onClick={playback.resetToStart} className="aivora-pressable p-1.5 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer shrink-0" title="回到片头">
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
             <button
               type="button" data-testid="editor-play-toggle" disabled={!previewPlan.synced} onClick={playback.togglePlay}
-              className="aivora-pressable w-7 h-7 rounded-full bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white flex items-center justify-center cursor-pointer shadow-sm"
+              className="aivora-pressable w-7 h-7 rounded-full bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white flex items-center justify-center cursor-pointer shadow-sm shrink-0"
               title={playback.playing ? "暂停预览 (Space / K)" : "连续播放成片 (Space / JKL 穿梭)"}
             >
               <span key={playback.playing ? "pause" : "play"} className="aivora-icon-pop inline-flex">
                 {playback.playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
               </span>
             </button>
-            <span className="text-[12px] font-medium text-[var(--text-primary)] tabular-nums" data-testid="editor-timecode">
+            <span className="text-[12px] font-medium text-[var(--text-primary)] tabular-nums shrink-0" data-testid="editor-timecode">
               {fmtTime(playback.playheadSec)} / {fmtTime(playback.totalSec)}
             </span>
             {playback.seamWindow && (
@@ -364,7 +364,7 @@ export function EditorStage() {
               </span>
             )}
             {currentShot && (
-              <div className="flex items-center gap-1 pl-2 border-l border-[var(--border-subtle)]">
+              <div className="hidden sm:flex items-center gap-1 pl-2 border-l border-[var(--border-subtle)]">
                 <button type="button" data-testid="btn-mark-in" onClick={actions.onMarkTrimIn} className="aivora-pressable h-6 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer" title="将当前位置设为本镜入点 (快捷键 I)">
                   [ 设为入点
                 </button>

@@ -22,7 +22,6 @@ type AiGenerationStore = StoryPipelineStateSlice &
     pendingPlan: GenerationPlan | null;
     runningJob: boolean;
     oauthBusyId: OAuthProviderId | null;
-    fetchingOAuthId: OAuthProviderId | null;
     oauthErrorByProvider: Partial<Record<OAuthProviderId, string>>;
     testingProviderId: string | null;
     fetchingProviderId: string | null;
@@ -40,7 +39,6 @@ type AiGenerationStore = StoryPipelineStateSlice &
     startOAuthLogin: (providerId: OAuthProviderId) => Promise<void>;
     disconnectOAuth: (providerId: OAuthProviderId) => Promise<void>;
     updateOAuthModels: (providerId: OAuthProviderId, models: string[]) => Promise<void>;
-    fetchOAuthModels: (providerId: OAuthProviderId) => Promise<string[] | null>;
     testProvider: (providerId: string) => Promise<void>;
     fetchProviderModels: (providerId: string) => Promise<void>;
 
@@ -104,7 +102,6 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
     actionPolishProposal: null,
     lastUndoToken: null,
     oauthBusyId: null,
-    fetchingOAuthId: null,
     oauthErrorByProvider: {},
     testingProviderId: null,
     fetchingProviderId: null,
@@ -173,22 +170,6 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       const mc = await client.updateOAuthModels({ providerId, models });
       useStudioStore.setState({ modelCenter: mc });
       showToast("已更新会员账号自定义模型列表");
-    },
-
-    async fetchOAuthModels(providerId) {
-      set({ fetchingOAuthId: providerId });
-      try {
-        const res = await client.fetchOAuthModels(providerId);
-        await syncModelCenter();
-        showToast(res.message);
-        return res.ok ? res.models : null;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "读取会员账号模型列表失败";
-        showToast(msg);
-        return null;
-      } finally {
-        set({ fetchingOAuthId: null });
-      }
     },
 
     async testProvider(providerId) {

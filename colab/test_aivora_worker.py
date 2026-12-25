@@ -35,6 +35,19 @@ ALL_CORE_AND_VHS_NODES = {
 
 
 class ColabWorkerIntegrityTests(unittest.TestCase):
+    def test_rejects_unconsumed_video_inputs_and_unsupported_image_reference(self) -> None:
+        from pydantic import ValidationError
+        with self.assertRaises(ValidationError):
+            aivora_worker.VideoSubmitRequest(**{"prompt": "x", "reference_video_base64": "eA=="})
+        with self.assertRaises(ValidationError):
+            aivora_worker.VideoSubmitRequest(**{"prompt": "x", "reference_images": [{"base64": "eA==", "mime": "image/png"}]})
+        with mock.patch.object(aivora_worker, "ensure_model_ready_and_load_template", return_value={}), \
+             mock.patch.object(aivora_worker, "workflow_uses_ref_image", return_value=False), \
+             mock.patch.object(aivora_worker, "queue_comfy_prompt") as queue:
+            with self.assertRaises(aivora_worker.HTTPException):
+                aivora_worker.generate_image(aivora_worker.ImageGenRequest(prompt="x", reference_image_base64="eA=="))
+            queue.assert_not_called()
+
     def test_bundled_workflows_are_valid_json_with_intact_links(self) -> None:
         for model_id in ("flux-schnell", "wan2.2-i2v-5b"):
             wf_path = WORKFLOWS_DIR / f"{model_id}.json"

@@ -15,6 +15,10 @@ export function activeGenerationCount(): number {
   return inFlight.size;
 }
 
+export function activeGenerationCountForProject(projectId: string): number {
+  return [...inFlight.values()].filter((owner) => owner.projectId === projectId).length;
+}
+
 export function activeJobIdsForProject(projectId: string): ReadonlySet<string> {
   const jobs = new Set<string>();
   for (const owner of inFlight.values()) {

@@ -68,6 +68,24 @@ export function isAmbientOnlyPreservedAudioTake(take: Pick<Take, "promptSnapshot
 }
 
 const SPEECH_V2 = "[speech-v2]";
+const SPEECH_V3 = "[speech-v3]";
+
+export function buildMultiSpeechSnapshot(turns: Array<{ id: string; speakerAssetId: string; speaker: string; text: string; voiceId: string; offsetSec?: number; trimEndSec?: number | null }>, cues: Array<{ turnId: string; startSec: number; endSec: number }> = []): string {
+  return SPEECH_V3 + JSON.stringify(turns.map(({ id, speakerAssetId, speaker, text, voiceId, offsetSec, trimEndSec }) => ({ id, speakerAssetId, speaker, text, voiceId, offsetSec: offsetSec ?? null, trimEndSec: trimEndSec ?? null, timing: cues.find((cue) => cue.turnId === id) ?? null })));
+}
+
+export function readMultiSpeechCues(snapshot: string): Array<{ speaker: string; text: string; startSec: number; endSec: number }> {
+  if (!snapshot.startsWith(SPEECH_V3)) return [];
+  try {
+    const data = JSON.parse(snapshot.slice(SPEECH_V3.length)) as Array<{ speaker?: unknown; text?: unknown; timing?: { startSec?: unknown; endSec?: unknown } }>;
+    if (!Array.isArray(data)) return [];
+    return data.flatMap((item) => {
+      const start = item.timing?.startSec, end = item.timing?.endSec;
+      if (typeof item.text !== "string" || typeof item.speaker !== "string" || typeof start !== "number" || typeof end !== "number" || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) return [];
+      return [{ speaker: item.speaker, text: item.text, startSec: start, endSec: end }];
+    });
+  } catch { return []; }
+}
 
 export function buildSpeechSnapshot(text: string, voiceId: string, speechStyle?: string): string {
   if (speechStyle?.trim()) {
@@ -111,6 +129,19 @@ export function evaluateShotSpeechStatus(shot: Shot, takes: Take[], assets: Asse
     return pna && !pna.capturedDialogue.trim() ? { state: "none", label: "已保留环境声" } : { state: "none", label: "无台词" };
   }
   if (speechTake) {
+    if (speechTake.promptSnapshot?.startsWith(SPEECH_V3)) {
+      try {
+        const saved = JSON.parse(speechTake.promptSnapshot.slice(SPEECH_V3.length)) as Array<{ id: string; speakerAssetId: string; text: string; voiceId: string; offsetSec?: number | null; trimEndSec?: number | null }>;
+        const turns = shot.dialogueTurns ?? [];
+        const valid = saved.length === turns.length && saved.every((item, index) => {
+          const turn = turns[index];
+          const actor = assets.find((asset) => asset.kind === "character" && asset.id === item.speakerAssetId);
+          const matches = turn?.speakerAssetId ? turn.speakerAssetId === item.speakerAssetId : Boolean(actor && turn?.speaker.trim() === actor.name && assets.filter((asset) => asset.kind === "character" && asset.name === actor.name).length === 1);
+          return turn?.id === item.id && matches && turn.text.trim() === item.text && (turn.offsetSec ?? null) === (item.offsetSec ?? null) && (turn.trimEndSec ?? null) === (item.trimEndSec ?? null) && actor?.voiceId?.trim() === item.voiceId;
+        });
+        return valid ? { state: "ready", label: "逐句配音已完成" } : { state: "stale", label: "逐句对白或声线已改·待重配" };
+      } catch { return { state: "stale", label: "逐句配音记录损坏·待重配" }; }
+    }
     const snap = parseSpeechSnapshot(speechTake.promptSnapshot);
     if (!snap.text) return { state: "ready", label: "已配音" };
     if (snap.text !== curText) return { state: "stale", label: "台词已改·待重配" };
