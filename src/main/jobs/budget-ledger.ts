@@ -1,3 +1,4 @@
+import type { BudgetSummaryView } from "../../shared/types/budget";
 import { isActiveReservation } from "./in-flight-generation";
 import { randomUUID } from "node:crypto";
 import type { SqliteDriver } from "../storage/sqlite-driver";
@@ -46,6 +47,7 @@ export type BudgetSummary = {
   unknownHoldCents: number;
   unknownHoldCount: number;
   remainingCents: number | null;
+  hardFreeze: boolean;
 };
 
 export type CrashRecoveryAction =
@@ -95,21 +97,34 @@ export function setProjectBudgetCap(
   db: SqliteDriver,
   projectId: string,
   maxBudgetCents: number,
-  currency = "USD",
-): void {
+  optionsOrCurrency: string | { currency?: string; hardFreeze?: boolean } = "USD",
+  hardFreezeArg?: boolean,
+): BudgetSummaryView {
   const now = new Date().toISOString();
+  const currency =
+    typeof optionsOrCurrency === "string"
+      ? optionsOrCurrency
+      : (optionsOrCurrency.currency ?? "USD");
+  const hardFreeze =
+    typeof optionsOrCurrency === "object" && optionsOrCurrency !== null
+      ? Boolean(optionsOrCurrency.hardFreeze)
+      : Boolean(hardFreezeArg);
+
   db.run(
-    `INSERT INTO budget_policies (project_id, max_budget_cents, currency, updated_at)
-     VALUES (?, ?, ?, ?)
+    `INSERT INTO budget_policies (project_id, max_budget_cents, currency, hard_freeze, updated_at)
+     VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(project_id) DO UPDATE SET
        max_budget_cents = excluded.max_budget_cents,
        currency = excluded.currency,
+       hard_freeze = excluded.hard_freeze,
        updated_at = excluded.updated_at`,
     projectId,
     Math.max(0, Math.round(maxBudgetCents)),
     currency,
+    hardFreeze ? 1 : 0,
     now,
   );
+  return getProjectBudgetSummary(db, projectId);
 }
 
 /**
@@ -118,13 +133,15 @@ export function setProjectBudgetCap(
  * - `estimatedSettledCents` tracks completed calls without provider billing echo (`status = 'settled_estimated'`).
  * - `unknownHoldCents` tracks uncertain/in-flight failures (`status = 'unknown_hold'`).
  * - All four (`settled + estimatedSettled + reserved + unknownHold`) count toward budget-cap headroom.
+ * - `maxBudgetCents === 0 && !hardFreeze` means unlimited (no cap); `hardFreeze === true` freezes all new paid dispatches.
  */
 export function getProjectBudgetSummary(db: SqliteDriver, projectId: string): BudgetSummary {
-  const policy = db.get<{ max_budget_cents: number }>(
-    `SELECT max_budget_cents FROM budget_policies WHERE project_id = ?`,
+  const policy = db.get<{ max_budget_cents: number; hard_freeze?: number }>(
+    `SELECT max_budget_cents, hard_freeze FROM budget_policies WHERE project_id = ?`,
     projectId,
   );
   const maxBudgetCents = Number(policy?.max_budget_cents ?? 0);
+  const hardFreeze = Number(policy?.hard_freeze ?? 0) === 1;
   const agg = db.get<{
     settled: number | null;
     estimated_settled: number | null;
@@ -148,7 +165,7 @@ export function getProjectBudgetSummary(db: SqliteDriver, projectId: string): Bu
   const unknownHoldCents = Number(agg?.unknown_hold ?? 0);
   const unknownHoldCount = Number(agg?.unknown_count ?? 0);
   const committed = settledCents + estimatedSettledCents + reservedCents + unknownHoldCents;
-  const remainingCents = maxBudgetCents > 0 ? Math.max(0, maxBudgetCents - committed) : null;
+  const remainingCents = maxBudgetCents > 0 ? Math.max(0, maxBudgetCents - committed) : (hardFreeze ? 0 : null);
   return {
     projectId,
     maxBudgetCents,
@@ -158,6 +175,7 @@ export function getProjectBudgetSummary(db: SqliteDriver, projectId: string): Bu
     unknownHoldCents,
     unknownHoldCount,
     remainingCents,
+    hardFreeze,
   };
 }
 
@@ -221,6 +239,11 @@ export function authorizeAndReserveBudget(
     }
 
     const summary = getProjectBudgetSummary(db, input.projectId);
+    if (summary.hardFreeze) {
+      throw new Error(
+        "预算已硬锁冻结（hard_freeze）：已禁止一切新付费派发，请先在预算设置中解除冻结后再试。",
+      );
+    }
     if (summary.maxBudgetCents > 0) {
       const committed =
         summary.settledCents + summary.estimatedSettledCents + summary.reservedCents + summary.unknownHoldCents;
