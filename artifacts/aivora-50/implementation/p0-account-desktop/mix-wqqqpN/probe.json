@@ -1,0 +1,35 @@
+{
+  "scope": "真实 ZIP 和真实回片的隔离副本，仅本地 FFmpeg；不调用供应商；不代表动作连贯通过",
+  "undoRedoReopen": true,
+  "audioHashes": [
+    "MD5=d96b10249dde346c798f9e8bd1d1b85f",
+    "MD5=d96b10249dde346c798f9e8bd1d1b85f"
+  ],
+  "audioIdentical": true,
+  "oldHash": "fa87010eff05b00b0eea2eaad61797ec96bed307ced7b73cab9c159ae37b4446",
+  "candidateHash": "4b21a7c5eed7646fb5510838797937113f513ebb229e53f13534212c977f1d0f",
+  "preserved": {
+    "mediaPath": "assets/fa87010eff05b00b.mp4",
+    "mediaSha256": "fa87010eff05b00b0eea2eaad61797ec96bed307ced7b73cab9c159ae37b4446",
+    "sourceTakeId": "tk_9b65bf9077",
+    "sourceVersionNumber": 2,
+    "trimInSec": 0,
+    "trimOutSec": 4,
+    "offsetSec": 0,
+    "playbackRate": 1,
+    "gainDb": 0,
+    "capturedDialogue": ""
+  },
+  "selected": {
+    "trim": [
+      0,
+      0
+    ],
+    "rate": 1,
+    "freeze": 0
+  },
+  "original": "original.mp4",
+  "changed": "letter-original-sound.mp4",
+  "exported": true,
+  "ok": true
+}

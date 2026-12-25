@@ -1,0 +1,146 @@
+{
+  "hashes": {
+    "performance-contract.ts": "8c6a44a87d1c96e90e043e70a6b304d3d48ae658a91c9001ce7fd5ec78795ab8",
+    "shot-focus.ts": "4e3049971eab6aaf4b50235de33c5053132b444704cdf013d81fa19c27da698d"
+  },
+  "rows": [
+    {
+      "id": "noEyeFocus",
+      "text": "只拍手和书，不露脸，不要对焦眼睛，焦点保持在信纸上。",
+      "allow": true,
+      "reason": "画面限制不露脸，却要求对焦眼睛；请明确画面主体。"
+    },
+    {
+      "id": "faceLater",
+      "text": "只拍手和书，不露脸。下一镜才对焦她的眼睛。",
+      "allow": true,
+      "reason": "画面限制不露脸，却要求对焦眼睛；请明确画面主体。"
+    },
+    {
+      "id": "between",
+      "text": "手部特写。先别抽信，等书页翻开之后再抽出信纸。",
+      "allow": true,
+      "reason": "「抽取」同时被要求和禁止；请核对对象与时间顺序后修改。"
+    },
+    {
+      "id": "partial",
+      "text": "只拍手部。信从书里抽出一点，不能整张抽出来。",
+      "allow": true,
+      "reason": null
+    },
+    {
+      "id": "door",
+      "text": "推开门走进书店，身后的门慢慢关上。",
+      "allow": true,
+      "reason": null
+    },
+    {
+      "id": "letterOnly",
+      "text": "仅拍夹页信，食指触到信角后停住，不抽出信纸。",
+      "allow": true,
+      "reason": null
+    },
+    {
+      "id": "holdDoor",
+      "text": "林晚的手停在把手上，门保持关着。取消之前的推门动作。",
+      "allow": true,
+      "reason": null
+    },
+    {
+      "id": "doorConflict",
+      "text": "整镜不要开门，林晚用手把门推开。",
+      "allow": false,
+      "reason": "「打开」同时被要求和禁止；请核对对象与时间顺序后修改。"
+    },
+    {
+      "id": "unseen",
+      "text": "画面无人，只拍桌上的信，镜头锁定林晚的双眼。",
+      "allow": false,
+      "reason": null
+    },
+    {
+      "id": "changed",
+      "text": "镜头从头到尾都不能移动，镜头全程向右横移。",
+      "allow": false,
+      "reason": null
+    },
+    {
+      "id": "onlyProp",
+      "text": "只拍信封，手指不能入画，手指在画面中央按住信封。",
+      "allow": false,
+      "reason": null
+    },
+    {
+      "id": "newVer",
+      "text": "只拍手和书，抽出夹页信。改为信留在书里，全程不取出来。",
+      "allow": false,
+      "reason": null
+    },
+    {
+      "id": "pause",
+      "text": "只拍手和书，指尖先停半拍，再夹住信纸抽出一点。",
+      "allow": true,
+      "reason": null
+    },
+    {
+      "id": "bounded",
+      "text": "手部特写，抽出两厘米就停，不要把信全部抽出。",
+      "allow": true,
+      "reason": null
+    },
+    {
+      "id": "sequence",
+      "text": "只拍手和书，前两秒不抽信，后两秒夹住信角抽出少许。",
+      "allow": true,
+      "reason": null
+    },
+    {
+      "id": "still",
+      "text": "只拍手和书，不抽信，只翻页看落款。",
+      "allow": true,
+      "reason": null
+    },
+    {
+      "id": "face",
+      "text": "林晚低头看信后缓慢抬眼。面部特写，焦点在眼睛。",
+      "allow": true,
+      "reason": null
+    },
+    {
+      "id": "conflict",
+      "text": "只拍手和书，夹住信角抽出两厘米。改成只看落款，不抽信。",
+      "allow": false,
+      "reason": "「抽取」同时被要求和禁止；请核对对象与时间顺序后修改。"
+    },
+    {
+      "id": "contact",
+      "text": "指尖还没有碰到信纸，信纸已经被她的手指夹起。",
+      "allow": false,
+      "reason": "接触状态同时为未接触和已经夹住，请明确动作时序。"
+    },
+    {
+      "id": "faceConflict",
+      "text": "全程只拍手和书，不露脸。镜头全程对焦她的双眼。",
+      "allow": false,
+      "reason": "画面限制不露脸，却要求对焦眼睛；请明确画面主体。"
+    },
+    {
+      "id": "other",
+      "text": "只拍手和书，不抽出书签，只抽出信纸。",
+      "allow": true,
+      "reason": null
+    },
+    {
+      "id": "stillSheet",
+      "text": "全程只拍手和书，不抽信，只翻页看落款。",
+      "allow": false,
+      "reason": "「抽取」同时被要求和禁止；请核对对象与时间顺序后修改。"
+    },
+    {
+      "id": "eyeSheet",
+      "text": "全程只拍手和书，不露脸。指尖轻触信角。",
+      "allow": false,
+      "reason": "画面限定手部或无人，但表演单要求眼神、面部或身体表演；请修改后重试。"
+    }
+  ]
+}
