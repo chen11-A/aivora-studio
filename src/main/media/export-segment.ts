@@ -368,6 +368,7 @@ export async function renderShotSegment(params: {
         }
       : null,
     audioContract,
+    useClipAudio: useClipEnv,
     subtitleText: isSvg ? `${shot.title}:${take.versionNumber}` : "",
     subtitleStyle: "seg-v3",
   });

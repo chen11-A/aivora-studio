@@ -16,6 +16,9 @@ import { buildDeliveryEpisodeCards } from "../delivery/DeliveryDrawer";
 import { DirectorProposalModal } from "../script/DirectorProposalModal";
 import { ShotPerformanceSheetBox } from "../storyboard/ShotPerformanceSheetBox";
 import { ShotPerformanceSheetFields } from "../storyboard/ShotPerformanceSheetFields";
+import { ShotV3ActionsPanel } from "../storyboard/ShotV3ActionsPanel";
+import { StoryboardStage } from "../storyboard/StoryboardStage";
+import type { ExternalDownloadEvent } from "@shared/types/external-pack";
 import { EditorStage } from "./EditorStage";
 import { EditorTimelineTracks } from "./EditorTimelineTracks";
 import { ExportModal } from "./ExportModal";
@@ -206,6 +209,43 @@ describe("v2.6.3 Editor & Studio UI regressions (#10, #13–#16, #18–#20)", ()
     expect(sceneCards.length).toBeGreaterThan(0);
   });
 
+  it("切换镜头后不显示上一镜迟到的视觉审片", async () => {
+    const { workspace } = await makeEditorFixture();
+    let finish!: (value: Awaited<ReturnType<typeof client.inspectShotVisuals>>) => void;
+    const inspect = vi.spyOn(client, "inspectShotVisuals").mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await act(async () => {
+      useStudioStore.setState({ workspace });
+      root.render(<ShotV3ActionsPanel workspace={workspace} shot={workspace.shots[0]!} />);
+    });
+    const review = [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("本地视觉初筛"))!;
+    await act(async () => { review.click(); });
+    expect(inspect).toHaveBeenCalledWith(expect.objectContaining({ shotId: workspace.shots[0]!.id }));
+    await act(async () => { root.render(<ShotV3ActionsPanel workspace={workspace} shot={workspace.shots[1]!} />); });
+    await act(async () => { finish({ ok: true, message: "旧镜结果", score: 88, issues: [], noteText: "旧镜结果" }); });
+    expect(host.textContent).not.toContain("旧镜结果");
+  });
+
+  it("音频对齐预览只作用本镜，确认可撤销", async () => {
+    const { workspace } = await makeEditorFixture();
+    const shot = workspace.shots[0]!, other = workspace.shots[1]!;
+    const changed = { ...workspace, shots: workspace.shots.map((item) => item.id === shot.id ? { ...item, durationSec: 4, trimOutSec: 4 } : item) };
+    const sync = vi.spyOn(client, "syncShotDurationsToSpeech").mockImplementation(async (req) => ({
+      ok: true, updatedCount: 1, skippedUnvoicedCount: 0, message: "已对齐", workspace: req.dryRun ? workspace : changed,
+      changes: [{ shotId: shot.id, title: shot.title, oldDurationSec: shot.durationSec, newDurationSec: 4, speechDurationSec: 3.65, speechTakeId: "voice", visualTakeId: shot.selectedVideoTakeId, visualDurationSec: 6 }],
+    }));
+    vi.spyOn(client, "updateShot").mockResolvedValue(shot);
+    await act(async () => { useStudioStore.setState({ workspace }); root.render(<ShotV3ActionsPanel workspace={workspace} shot={shot} />); });
+    const preview = [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("预览本镜音频对齐"))!;
+    await act(async () => { preview.click(); });
+    expect(sync.mock.calls[0]![0]).toMatchObject({ shotId: shot.id, dryRun: true });
+    expect(useStudioStore.getState().workspace?.shots.find((item) => item.id === shot.id)?.durationSec).toBe(shot.durationSec);
+    await act(async () => { [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("确认对齐本镜"))!.click(); });
+    expect(useStudioStore.getState().workspace?.shots.find((item) => item.id === shot.id)?.durationSec).toBe(4);
+    expect(useStudioStore.getState().workspace?.shots.find((item) => item.id === other.id)?.durationSec).toBe(other.durationSec);
+    await act(async () => { expect(await useEditHistoryStore.getState().undo()).toBe(true); });
+    expect(useStudioStore.getState().workspace?.shots.find((item) => item.id === shot.id)?.durationSec).toBe(shot.durationSec);
+  });
+
   it("#15: StudioShell toast renders at bottom-10 above the bottom status bar", async () => {
     await act(async () => {
       useStudioStore.setState({ toast: "已完成回归测试提示" });
@@ -264,6 +304,46 @@ describe("v2.6.3 Editor & Studio UI regressions (#10, #13–#16, #18–#20)", ()
     const badgeWrap = Array.from(clip0.querySelectorAll("div")).find((d) => d.textContent?.includes("⚡"));
     expect(badgeWrap).toBeTruthy();
     expect(parseInt(badgeWrap!.style.marginRight || "0", 10)).toBeGreaterThanOrEqual(28);
+  });
+
+  it("时间轴手柄可用键盘逐帧裁点和调整顺序", async () => {
+    const { workspace, ep } = await makeEditorFixture();
+    const segments: TimelineSegment[] = buildTimelineFor(workspace, ep.id).windows.map(({ shotId, ...window }) => ({ ...window, shot: workspace.shots.find((shot) => shot.id === shotId)! }));
+    const { layouts, pxPerSec } = computeSegmentLayouts(segments, 1);
+    const trim = vi.fn(), reorder = vi.fn();
+    await act(async () => root.render(<EditorTimelineTracks projectId={workspace.project.id} segments={segments} layouts={layouts} pxPerSec={pxPerSec}
+      activeVersionByShotId={new Map()} speechMediaByShotId={new Map()} activeIndex={0} bgmAsset={null} bgmVolumeDb={-18} bgmCues={[]} musicAssets={[]} selectedCueId={null}
+      onTrimShot={trim} onReorderShots={reorder} />));
+    const handle = host.querySelector<HTMLElement>('[data-testid="trim-handle-left-0"]')!;
+    expect(handle.tabIndex).toBe(0);
+    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    expect(trim).toHaveBeenCalledWith(segments[0]!.shot.id, 0.033, 6);
+    const reorderHandle = host.querySelector<HTMLElement>('[data-testid="clip-reorder-handle-0"]')!;
+    reorderHandle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    expect(reorder).toHaveBeenCalledWith([segments[1]!.shot.id, segments[0]!.shot.id]);
+  });
+
+  it("下载横幅失败保留并可切镜重试，只归入候选", async () => {
+    const { workspace, ep } = await makeEditorFixture();
+    let onDownload!: (event: ExternalDownloadEvent) => void;
+    vi.spyOn(client, "onExternalDownloadDetected").mockImplementation((callback) => { onDownload = callback; return () => undefined; });
+    const assign = vi.spyOn(client, "assignExternalInboxItem")
+      .mockResolvedValueOnce({ ok: false, message: "导入失败" })
+      .mockResolvedValueOnce({ ok: true, message: "已归入候选", workspace });
+    const ordinary = vi.spyOn(client, "importShotTake");
+    await act(async () => { useStudioStore.setState({ workspace, activeEpisodeId: ep.id, activeShotId: workspace.shots[0]!.id }); root.render(<StoryboardStage />); });
+    const event: ExternalDownloadEvent = { inboxItemId: "entry1", filePath: "local.mp4", fileName: "local.mp4", sizeBytes: 1, mediaKind: "video", sha256: "abc", detectedAt: "now" };
+    await act(async () => { onDownload(event); });
+    const button = () => host.querySelector<HTMLButtonElement>('[data-testid="btn-adopt-detected-download"]')!;
+    await act(async () => { button().click(); });
+    expect(host.querySelector('[data-testid="detected-download-banner"]')).not.toBeNull();
+    expect(assign.mock.calls[0]![0]).toMatchObject({ shotId: workspace.shots[0]!.id, adoptImmediately: false });
+    await act(async () => { useStudioStore.setState({ activeShotId: workspace.shots[1]!.id }); });
+    await act(async () => { button().click(); });
+    expect(assign.mock.calls[1]![0]).toMatchObject({ shotId: workspace.shots[1]!.id, adoptImmediately: false });
+    expect(host.querySelector('[data-testid="detected-download-banner"]')).toBeNull();
+    expect(ordinary).not.toHaveBeenCalled();
+    expect(useStudioStore.getState().workspace!.shots.map((s) => s.selectedVideoTakeId)).toEqual(workspace.shots.map((s) => s.selectedVideoTakeId));
   });
 
   it("#19: McpControlModal auto-polls getMcpServerStatus while open and running", async () => {

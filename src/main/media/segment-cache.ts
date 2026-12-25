@@ -42,6 +42,7 @@ export type SegmentCacheKeyInput = {
     gainDb: number;
   } | null;
   audioContract: "native_audio" | "silent_tts" | "env_plus_tts";
+  useClipAudio?: boolean;
   subtitleText: string;
   subtitleStyle: string;
 };
@@ -72,7 +73,7 @@ export function computeSegmentCacheKey(input: SegmentCacheKeyInput): string {
   return createHash("sha256")
     .update(
       JSON.stringify({
-        v: 6, // Covers independent preservedNativeAudio sha, trim, offset, rate, and gainDb.
+        v: 7, // Include whether the selected clip audio is actually used.
         src: input.sourceSha256,
         in: Number(input.trimInSec.toFixed(3)),
         out: Number(input.trimOutSec.toFixed(3)),
@@ -94,6 +95,7 @@ export function computeSegmentCacheKey(input: SegmentCacheKeyInput): string {
             : Number(Math.max(0, input.speechTrimEndSec).toFixed(3)),
         preservedEnv: normPna,
         audioContract: input.audioContract,
+        useClipAudio: input.useClipAudio ?? false,
         sub: input.subtitleText.trim(),
         subStyle: input.subtitleStyle,
         fontHash: font.fontHash,

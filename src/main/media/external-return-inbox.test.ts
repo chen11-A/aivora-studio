@@ -1,5 +1,6 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ProjectStore } from "../storage/project-store";
@@ -18,6 +19,20 @@ afterEach(() => {
 });
 
 describe("M6 ExternalReturnInboxManager real FFmpeg dHash auto-matching & F04 candidate safety", () => {
+  it("检测后文件变化则拒绝归入并保留收件箱条目", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "aivora-inbox-change-")); tempDirs.push(root);
+    const projects = new ProjectStore(path.join(root, "projects")), inbox = new ExternalReturnInboxManager();
+    try {
+      const ws = projects.createProject({ name: "回流", aspectRatio: "16:9" });
+      const file = path.join(root, "image.png"), original = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+      writeFileSync(file, original);
+      const id = inbox.enqueueDetectedDownload({ filePath: file, fileName: "image.png", sizeBytes: original.length, mediaKind: "image", sha256: createHash("sha256").update(original).digest("hex"), detectedAt: new Date().toISOString() });
+      writeFileSync(file, "changed");
+      const result = await inbox.assignItemToShot({ projects, projectId: ws.project.id, shotId: ws.shots[0]!.id, itemId: id, adoptImmediately: false });
+      expect(result.ok).toBe(false); expect(result.message).toContain("变化"); expect(inbox.size()).toBe(1);
+      expect(projects.openProject(ws.project.id).takes).toEqual(ws.takes);
+    } finally { projects.closeAll(); }
+  });
   it("matches a randomly named downloaded MP4 to the exact shot whose first-frame dHash matches, and preserves F04 selection on candidate import", async () => {
     const ff = await probeFfmpegStatus();
     expect(ff.available && ff.ffmpegPath).toBeTruthy();
@@ -110,7 +125,7 @@ describe("M6 ExternalReturnInboxManager real FFmpeg dHash auto-matching & F04 ca
         fileName: "flow_uuid_98a7bc.mp4",
         sizeBytes: 12000,
         mediaKind: "video",
-        sha256: "sha_flow_random_98a7bc",
+        sha256: createHash("sha256").update(readFileSync(flowMp4)).digest("hex"),
         detectedAt: new Date().toISOString(),
       });
 

@@ -1,4 +1,5 @@
 import { effectiveEpisodeSubtitleCues, isEpisodeSubtitleTrackStale } from "../../shared/episode-subtitle-track";
+import { checkVideoFileCoverage } from "./source-coverage";
 import { existsSync } from "node:fs";
 import { statfs } from "node:fs/promises";
 import path from "node:path";
@@ -86,6 +87,8 @@ export async function preflightEpisodeExport(input: {
 
     if (isVideoMediaPath(visualAbs)) {
       try {
+        const coverage = await checkVideoFileCoverage({ workspace: input.workspace, shot, file: visualAbs, ffprobePath });
+        if (coverage) blockingIssues.push(`「${shot.title}」${coverage}`);
         const info = await probeFile(ffprobePath, visualAbs);
         const hasVideo = Boolean(info.streams?.some((s) => s.codec_type === "video"));
         if (!hasVideo) {
@@ -106,9 +109,7 @@ export async function preflightEpisodeExport(input: {
               audioDur !== null && rawVideoDur !== null && audioDur - rawVideoDur > 0.5
                 ? `（画面轨 ${rawVideoDur.toFixed(1)}s，音轨 ${audioDur.toFixed(1)}s）`
                 : `（可用画面 ${videoDur.toFixed(1)}s）`;
-            warnings.push(
-              `「${shot.title}」视频画面短于镜头采用源时长 ${win.sourceDurationSec}s${trackNote}，导出将自动末帧停帧补齐，或可先回分镜页调短时长。`,
-            );
+            warnings.push(`「${shot.title}」视频画面短于镜头采用源时长 ${win.sourceDurationSec}s${trackNote}，请先调整剪点或补拍。`);
           }
         }
       } catch {

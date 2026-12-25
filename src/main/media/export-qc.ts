@@ -397,7 +397,7 @@ export async function runPostExportQc(params: {
     truePeakDbtp = metrics.truePeakDbtp;
   }
 
-  return evaluateQcSignals({
+  const report = evaluateQcSignals({
     durationSec: params.durationSec,
     hasAudioStream: params.hasAudioStream,
     blackIntervals,
@@ -412,4 +412,5 @@ export async function runPostExportQc(params: {
     dialogueIntervals: params.dialogueIntervals,
     loudnessNormalized: params.loudnessNormalized,
   });
+  return report;
 }

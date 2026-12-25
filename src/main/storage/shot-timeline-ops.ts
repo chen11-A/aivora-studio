@@ -17,18 +17,10 @@ import type {
 import type { ShotSplitRestoreSnapshot } from "../../shared/types/v24-ipc";
 import { remapEpisodeBgmCuesInDb } from "./bgm-cues-store";
 import { syncEpisodeShotOrdinalsInDb } from "./shot-mutations";
+import { partitionShotTurns, copyShotV3Bindings, writeSplitTurns, parseJsonSafe } from "./shot-clone-v3";
 import type { SqliteDriver } from "./sqlite-driver";
 
 export { splitTextByTimelineRatio };
-
-function parseJsonSafe<T>(raw: unknown, fallback: T): T {
-  if (!raw || typeof raw !== "string") return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
 
 function resolveSplitSpeakerStatus(
   text: string,
@@ -75,7 +67,7 @@ function cloneShotTakes(
   sourceShotId: string,
   targetShotId: string,
   opts: { includeSpeech: boolean; now: string },
-): { selectedImageTakeId: string | null; selectedVideoTakeId: string | null; selectedSpeechTakeId: string | null } {
+): { selectedImageTakeId: string | null; selectedVideoTakeId: string | null; selectedSpeechTakeId: string | null; idMap: Map<string, string> } {
   const takes = db.all<Record<string, unknown>>(`SELECT * FROM takes WHERE shot_id = ? ORDER BY version_number ASC`, sourceShotId);
   const idMap = new Map<string, string>();
   for (const tk of takes) {
@@ -97,6 +89,7 @@ function cloneShotTakes(
   );
   const mapOrNull = (v: unknown) => (v && idMap.has(String(v)) ? idMap.get(String(v))! : null);
   return {
+    idMap,
     selectedImageTakeId: mapOrNull(srcRow?.selected_image_take_id),
     selectedVideoTakeId: mapOrNull(srcRow?.selected_video_take_id),
     selectedSpeechTakeId: opts.includeSpeech ? mapOrNull(srcRow?.selected_speech_take_id) : null,
@@ -228,6 +221,7 @@ export function splitShotAtTimeInDb(
     splitTimelineSec,
     totalDurationSec: win.effectiveDurationSec,
   });
+  const [partATurns, partBTurns] = partitionShotTurns(row.dialogue_turns_json, textSplit.partADialogue, textSplit.partBDialogue, origDialogueCues, splitTimelineSec);
   const partASpeakerStatus = resolveSplitSpeakerStatus(
     textSplit.partADialogue,
     origSpeaker,
@@ -306,6 +300,7 @@ export function splitShotAtTimeInDb(
     actionSfxCues: origActionSfx,
     overlayCard: origOverlay,
     speechPromptSnapshot: origSpeechSnap,
+    dialogueTurnsJson: (row.dialogue_turns_json as string | null) ?? null,
   };
 
   const secondShotId = `sh_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
@@ -346,7 +341,9 @@ export function splitShotAtTimeInDb(
       actionSfxJson: JSON.stringify(partBActionSfx), overlayCardJson: partBOverlay ? JSON.stringify(partBOverlay) : null,
       performanceSheetJson: null, playbackRate: win.playbackRate, freezeTailSec: win.freezeTailSec, impactFx: "none", now,
     });
+    copyShotV3Bindings(db, row, secondShotId, false);
     const clonedTakes = cloneShotTakes(db, input.shotId, secondShotId, { includeSpeech: true, now });
+    writeSplitTurns(db, input.shotId, secondShotId, partATurns, partBTurns, clonedTakes.idMap);
     db.run(
       `UPDATE shots SET selected_image_take_id = ?, selected_video_take_id = ?, selected_speech_take_id = ? WHERE id = ?`,
       clonedTakes.selectedImageTakeId, clonedTakes.selectedVideoTakeId, clonedTakes.selectedSpeechTakeId, secondShotId,
@@ -410,6 +407,7 @@ export function unsplitShotInDb(
       JSON.stringify(snap.actionSfxCues), snap.overlayCard ? JSON.stringify(snap.overlayCard) : null,
       now, input.firstShotId,
     );
+    if (snap.dialogueTurnsJson !== undefined) db.run(`UPDATE shots SET dialogue_turns_json = ? WHERE id = ?`, snap.dialogueTurnsJson, input.firstShotId);
     if (snap.speechPromptSnapshot !== undefined && snap.speechPromptSnapshot !== null && firstRow.selected_speech_take_id) {
       db.run(`UPDATE takes SET prompt_snapshot = ? WHERE id = ?`, snap.speechPromptSnapshot, firstRow.selected_speech_take_id);
     }
@@ -480,6 +478,7 @@ export function duplicateShotInDb(
       playbackRate: Number(row.playback_rate ?? 1), freezeTailSec: Number(row.freeze_tail_sec ?? 0),
       impactFx: String(row.impact_fx ?? "none"), now,
     });
+    copyShotV3Bindings(db, row, newShotId, true);
     const clonedTakes = cloneShotTakes(db, input.shotId, newShotId, { includeSpeech: true, now });
     db.run(
       `UPDATE shots SET selected_image_take_id = ?, selected_video_take_id = ?, selected_speech_take_id = ? WHERE id = ?`,
