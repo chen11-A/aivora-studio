@@ -1,4 +1,5 @@
 import { effectiveEpisodeSubtitleCues } from "../../shared/episode-subtitle-track";
+import { readMultiSpeechCues } from "../../shared/speech-selection";
 import {
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
@@ -84,6 +85,7 @@ export function buildShotSubtitleCues(
   shot: Shot,
   rawStartSec: number,
   rawEndSec: number,
+  speechTake?: Take | null,
 ): Array<{ shotId: string; start: number; end: number; speaker: string; text: string }> {
   const shotDur = Math.max(0.05, rawEndSec - rawStartSec);
   const timedCues = (shot.dialogueCues ?? []).filter(
@@ -105,6 +107,17 @@ export function buildShotSubtitleCues(
       });
     }
     return out;
+  }
+  if (shot.audioMode !== "native_dialogue" && speechTake?.promptSnapshot) {
+    const trimStart = Math.max(0, shot.speechOffsetSec ?? 0);
+    const trimEnd = shot.speechTrimEndSec ?? Number.POSITIVE_INFINITY;
+    const out = readMultiSpeechCues(speechTake.promptSnapshot).flatMap((cue) => {
+      const start = Math.max(cue.startSec, trimStart);
+      const end = Math.min(cue.endSec, trimEnd, trimStart + shotDur);
+      if (end - start < 0.05) return [];
+      return [{ shotId: shot.id, start: Number((rawStartSec + start - trimStart).toFixed(3)), end: Number((rawStartSec + end - trimStart).toFixed(3)), speaker: cue.speaker, text: cue.text }];
+    });
+    if (out.length) return out;
   }
   if (!shot.subtitle.trim()) return [];
   return [
@@ -205,7 +218,10 @@ export async function buildFinalizedEpisodeTimelinePlan(params: {
       const previewTake = confirmedTake ?? resolvePreviewVisualTake(shot, workspace.takes);
       const speechTake = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets).take;
       const win = resolveShotTrimWindow(shot);
-      const timing = await resolveSpeechPreservingDurationSec({
+      const timing = shot.audioMode === "native_dialogue" ? {
+        renderDurationSec: win.effectiveDurationSec,
+        spokenDurationSec: null,
+      } : await resolveSpeechPreservingDurationSec({
         nominalDurationSec: win.effectiveDurationSec,
         speechTake,
         speechOffsetSec: shot.speechOffsetSec ?? 0,
@@ -258,7 +274,7 @@ export async function buildFinalizedEpisodeTimelinePlan(params: {
         end: Number((rawStartSec + win.effectiveDurationSec).toFixed(3)),
       });
     }
-    cues.push(...buildShotSubtitleCues(shot, rawStartSec, rawEndSec));
+    cues.push(...buildShotSubtitleCues(shot, rawStartSec, rawEndSec, speechTake));
     dialogueIntervals.push(
       ...buildShotDialogueDuckIntervals(shot, rawStartSec, rawEndSec, timing.spokenDurationSec),
     );

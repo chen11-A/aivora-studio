@@ -2,6 +2,8 @@ import { Check, Columns2, Download, ExternalLink, Package, Plus, Star, Upload, X
 import { isVideoMediaPath } from "@shared/media-selection";
 import type { Shot, Take } from "@shared/types/domain";
 import type { ExternalDownloadEvent } from "@shared/types/external-pack";
+import { useEffect, useState } from "react";
+import { CandidateRetimingDialog } from "./CandidateRetimingDialog";
 
 export function StoryboardTakeFilmstrip(props: {
   currentShot: Shot | null;
@@ -9,6 +11,7 @@ export function StoryboardTakeFilmstrip(props: {
   shotTakes: Take[];
   activeTake: Take | null;
   detectedDownload: ExternalDownloadEvent | null;
+  assigningDownload?: boolean;
   copiedFlow: boolean;
   resolveSrc: (mediaPath: string | null | undefined) => string | null;
   onDismissDownload: () => void;
@@ -17,17 +20,20 @@ export function StoryboardTakeFilmstrip(props: {
   onOpenExternalPack: () => void;
   onOpenCompare?: () => void;
   onToggleStarTake?: (take: Take) => void;
-  onImportTake: (shotId: string, kind: "video" | "image") => void;
+  onImportTake: (shotId: string, kind: "video" | "image", adoptImmediately?: boolean) => void;
   onAddSyntheticTake: (shotId: string) => void;
-  onSelectTake: (shotId: string, takeId: string, kind: Take["kind"], options?: { keepOriginalAudio?: boolean }) => void;
+  onSelectTake: (shotId: string, takeId: string, kind: Take["kind"], options?: { keepOriginalAudio?: boolean; candidateTiming?: import("@shared/candidate-video-timing").CandidateVideoTiming }) => void;
   onUseStillImage?: (shotId: string) => void;
 }) {
+  const [retiming, setRetiming] = useState<{ shotId: string; takeId: string } | null>(null);
+  useEffect(() => { setRetiming(null); }, [props.currentShot?.id]);
   const {
     currentShot,
     currentShotLabel,
     shotTakes,
     activeTake,
     detectedDownload,
+    assigningDownload = false,
     copiedFlow,
     resolveSrc,
     onDismissDownload,
@@ -60,6 +66,7 @@ export function StoryboardTakeFilmstrip(props: {
             <button
               type="button"
               data-testid="btn-adopt-detected-download"
+              disabled={assigningDownload}
               onClick={() => onAdoptDownload(detectedDownload)}
               className="aivora-pressable h-7 px-2.5 rounded-lg bg-[var(--accent-success)] hover:bg-[var(--accent-success-hover)] text-white text-[11px] font-semibold cursor-pointer max-w-[220px] truncate"
               title={`将 ${detectedDownload.fileName} 归入「${currentShotLabel}」（仅新增候选版本）`}
@@ -86,7 +93,7 @@ export function StoryboardTakeFilmstrip(props: {
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-semibold text-[var(--text-secondary)] truncate tabular-nums">
             候选版本（{shotTakes.length}
-            <span className="hidden sm:inline"> · ↑/↓ 切镜 · 1~9 切版</span>）
+            <span className="hidden sm:inline"> · ↑/↓ 切镜 · 候选区 1~9 聚焦版本，回车采用</span>）
           </span>
           {currentShot && (
             <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
@@ -137,20 +144,24 @@ export function StoryboardTakeFilmstrip(props: {
               </button>
               <button
                 type="button"
+                data-testid="import-video-candidate"
                 onClick={() => onImportTake(currentShot.id, "video")}
                 className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 cursor-pointer"
               >
                 <Upload className="w-3 h-3" />
-                <span>导入视频</span>
+                <span>导入视频候选</span>
               </button>
+              <button type="button" data-testid="import-video-and-adopt" onClick={() => onImportTake(currentShot.id, "video", true)} className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:underline">导入并采用视频</button>
               <button
                 type="button"
+                data-testid="import-image-candidate"
                 onClick={() => onImportTake(currentShot.id, "image")}
                 className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 cursor-pointer hidden sm:flex"
               >
                 <Upload className="w-3 h-3" />
-                <span>导入图片</span>
+                <span>导入图片候选</span>
               </button>
+              <button type="button" data-testid="import-image-and-adopt" onClick={() => onImportTake(currentShot.id, "image", true)} className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:underline hidden md:inline">导入并采用图片</button>
               <button
                 type="button"
                 data-testid="add-take-btn"
@@ -163,7 +174,7 @@ export function StoryboardTakeFilmstrip(props: {
             </div>
           )}
         </div>
-        <div className="flex items-center gap-2.5 overflow-x-auto pb-0.5">
+        <div data-take-keyboard-region tabIndex={0} aria-label="候选版本，数字键聚焦，回车采用" className="flex items-center gap-2.5 overflow-x-auto pb-0.5">
           {shotTakes.map((take) => {
             const isAdopted =
               take.kind === "video"
@@ -190,6 +201,7 @@ export function StoryboardTakeFilmstrip(props: {
                 <button
                   type="button"
                   data-testid={`take-card-${take.versionNumber}`}
+                  data-take-keyboard-item
                   onClick={() => currentShot && onSelectTake(currentShot.id, take.id, take.kind)}
                   className={`aivora-pressable relative w-full h-full rounded-lg overflow-hidden border-2 cursor-pointer ${
                     selected
@@ -242,6 +254,7 @@ export function StoryboardTakeFilmstrip(props: {
                   </button>
                 )}
                 {canKeepOriginalAudio && currentShot && (
+                  <>
                   <button
                     type="button"
                     data-testid={`btn-keep-audio-take-${take.versionNumber}`}
@@ -251,12 +264,18 @@ export function StoryboardTakeFilmstrip(props: {
                   >
                     留原声换画
                   </button>
+                  <button type="button" data-testid={`btn-retime-audio-take-${take.versionNumber}`} onClick={() => setRetiming({ shotId: currentShot.id, takeId: take.id })} className="absolute bottom-6 left-1 z-10 rounded bg-emerald-800 px-1 py-0.5 text-[9px] text-white">变速保原声</button>
+                  </>
                 )}
               </div>
             );
           })}
         </div>
       </div>
+      {retiming && currentShot?.id === retiming.shotId && (() => {
+        const take = shotTakes.find((item) => item.id === retiming.takeId);
+        return take ? <CandidateRetimingDialog key={`${currentShot.id}-${take.id}`} shot={currentShot} take={take} onClose={() => setRetiming(null)} onConfirm={(candidateTiming) => { setRetiming(null); onSelectTake(currentShot.id, take.id, "video", { keepOriginalAudio: true, candidateTiming }); }} /> : null;
+      })()}
     </>
   );
 }

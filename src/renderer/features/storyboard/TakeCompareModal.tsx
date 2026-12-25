@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Columns2, Pause, Play, RotateCcw, Star, Trash2 } from "lucide-react";
 import { isVideoMediaPath } from "@shared/media-selection";
 import type { Shot, Take } from "@shared/types/domain";
@@ -36,9 +36,34 @@ export function TakeCompareModal(props: {
   const [slotAId, setSlotAId] = useState<string>(defaultA);
   const [slotBId, setSlotBId] = useState<string>(defaultB);
   const [syncPlaying, setSyncPlaying] = useState(false);
+  const [audioSlot, setAudioSlot] = useState<"A" | "B" | "none">("A");
 
   const videoARef = useRef<HTMLVideoElement | null>(null);
   const videoBRef = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    if (!syncPlaying) return;
+    let frame = 0;
+    const check = () => {
+      const end = shot.trimOutSec > (shot.trimInSec ?? 0) ? shot.trimOutSec : shot.durationSec;
+      const players = [videoARef.current, videoBRef.current].filter((player): player is HTMLVideoElement => Boolean(player));
+      if (players.some((player) => player.currentTime >= end || player.ended)) {
+        for (const player of players) { player.pause(); if (player.currentTime > end) player.currentTime = end; }
+        setSyncPlaying(false);
+        return;
+      }
+      frame = requestAnimationFrame(check);
+    };
+    frame = requestAnimationFrame(check);
+    return () => cancelAnimationFrame(frame);
+  }, [syncPlaying, shot.trimInSec, shot.trimOutSec, shot.durationSec]);
+
+  const chooseAudio = (slot: "A" | "B" | "none") => {
+    if (videoARef.current) videoARef.current.muted = true;
+    if (videoBRef.current) videoBRef.current.muted = true;
+    const selected = slot === "A" ? videoARef.current : slot === "B" ? videoBRef.current : null;
+    if (selected) selected.muted = false;
+    setAudioSlot(slot);
+  };
 
   const filteredTakes = useMemo(() => {
     return [...allShotTakes]
@@ -58,7 +83,13 @@ export function TakeCompareModal(props: {
     setSyncPlaying(next);
     for (const el of [videoARef.current, videoBRef.current]) {
       if (!el) continue;
-      if (next) void el.play().catch(() => undefined);
+      if (next) {
+        const start = Math.max(0, shot.trimInSec ?? 0);
+        const end = shot.trimOutSec > start ? shot.trimOutSec : shot.durationSec;
+        if (el.currentTime < start || el.currentTime >= end) el.currentTime = start;
+        el.playbackRate = shot.playbackRate ?? 1;
+        void el.play().catch(() => undefined);
+      }
       else el.pause();
     }
   };
@@ -66,7 +97,7 @@ export function TakeCompareModal(props: {
   const restartSync = () => {
     for (const el of [videoARef.current, videoBRef.current]) {
       if (!el) continue;
-      el.currentTime = 0;
+      el.currentTime = Math.max(0, shot.trimInSec ?? 0);
       if (syncPlaying) void el.play().catch(() => undefined);
     }
   };
@@ -140,9 +171,17 @@ export function TakeCompareModal(props: {
             <video
               ref={slotLabel === "A" ? videoARef : videoBRef}
               src={src}
-              loop
               playsInline
               controls
+              muted={audioSlot !== slotLabel}
+              onVolumeChange={(event) => { if (!event.currentTarget.muted && audioSlot !== slotLabel) chooseAudio(slotLabel); }}
+              onTimeUpdate={(event) => {
+                const end = shot.trimOutSec > (shot.trimInSec ?? 0) ? shot.trimOutSec : shot.durationSec;
+                if (event.currentTarget.currentTime >= end) {
+                  videoARef.current?.pause(); videoBRef.current?.pause(); setSyncPlaying(false);
+                }
+              }}
+              onEnded={() => { videoARef.current?.pause(); videoBRef.current?.pause(); setSyncPlaying(false); }}
               className="w-full h-full object-contain"
             />
           ) : src ? (
@@ -187,6 +226,8 @@ export function TakeCompareModal(props: {
               <p className="text-[11px] text-[var(--text-muted)]">
                 支持双画面同步播放对比、查看生成提示词快照、星标收藏与清理未采用废片
               </p>
+              <div aria-label="对比声音" className="flex gap-2 text-xs">单镜素材原声（非整场混音）：{(["A", "B", "none"] as const).map((slot) => <button key={slot} type="button" aria-pressed={audioSlot === slot} data-testid={`ab-audio-${slot}`} onClick={() => chooseAudio(slot)}>{slot === "none" ? "静音" : `仅 ${slot}`}</button>)}</div>
+              <p className="text-[11px] text-[var(--text-muted)]">同步播放按项目入点和出点截断；先结束的一侧会停止两侧。</p>
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">

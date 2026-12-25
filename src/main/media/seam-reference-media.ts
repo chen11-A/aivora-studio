@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import { motionReviewProblems } from "./motion-review-integrity";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { resolveEffectiveSpeechTake, resolveShotTrimWindow } from "../../shared/media-selection";
@@ -26,6 +27,11 @@ export async function extractSeamReferenceMedia(input: {
 }): Promise<{ prevTail?: ReferenceMedia; nextHead?: ReferenceMedia; tailClip?: ReferenceMedia }> {
   const { workspace, previous, next, includePrevTailFrame, includeNextHeadFrame, includeTailClip } = input;
   if (!includePrevTailFrame && !includeNextHeadFrame && !includeTailClip) return {};
+  for (const selected of [previous && (includePrevTailFrame || includeTailClip) ? previous : null, next && includeNextHeadFrame ? next : null]) {
+    if (!selected) continue;
+    const problem = motionReviewProblems(workspace, selected.shot.episodeId, [selected.shot.id])[0];
+    if (problem) throw new Error(problem);
+  }
   const ff = await probeFfmpegStatus();
   if (!ff.available || !ff.ffmpegPath || !ff.ffprobePath) {
     throw new Error("未检测到 FFmpeg 或 FFprobe，无法生成接缝参考。");

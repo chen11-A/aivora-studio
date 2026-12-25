@@ -3,6 +3,10 @@ import { join } from "node:path";
 import type { ProjectSummary } from "../../shared/types/domain";
 import { openSqlite, type SqliteDriver } from "./sqlite-driver";
 
+function isInternalWorkspaceDir(name: string): boolean {
+  return name === ".aivora-locks" || /^\.import-[a-f0-9]{8}$/i.test(name) || name.startsWith(".stage-backup-");
+}
+
 function readSummaryFromDb(db: SqliteDriver, dirPath: string): ProjectSummary | null {
   const proj = db.get<Record<string, unknown>>(`SELECT * FROM projects LIMIT 1`);
   if (!proj?.id) return null;
@@ -39,16 +43,22 @@ export function scanProjectDirectories(
   }
   dirByProjectId.clear();
   if (!existsSync(workspaceRoot)) return;
+  const conflicts = new Set<string>();
+  const record = (id: string, dir: string) => {
+    if (conflicts.has(id)) return;
+    if (dirByProjectId.has(id)) { dirByProjectId.delete(id); conflicts.add(id); }
+    else dirByProjectId.set(id, dir);
+  };
 
   for (const entry of readdirSync(workspaceRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    if (!entry.isDirectory() || isInternalWorkspaceDir(entry.name)) continue;
     const dir = join(workspaceRoot, entry.name);
     const dbFile = join(dir, "project.db");
     if (!existsSync(dbFile)) continue;
 
     const alreadyOpenId = openIdByDir.get(dir);
     if (alreadyOpenId) {
-      dirByProjectId.set(alreadyOpenId, dir);
+      record(alreadyOpenId, dir);
       continue;
     }
 
@@ -56,7 +66,7 @@ export function scanProjectDirectories(
       const db = openSqlite(dbFile, { readOnly: true });
       try {
         const row = db.get<{ id: string }>(`SELECT id FROM projects LIMIT 1`);
-        if (row?.id) dirByProjectId.set(row.id, dir);
+        if (row?.id) record(row.id, dir);
       } finally {
         db.close();
       }
@@ -81,8 +91,16 @@ export function listWorkspaceProjectSummaries(
   if (!existsSync(workspaceRoot)) return [];
 
   const summaries: ProjectSummary[] = [];
+  const conflicts = new Set<string>();
+  const record = (summary: ProjectSummary, dir: string) => {
+    if (!conflicts.has(summary.id)) {
+      if (dirByProjectId.has(summary.id)) { dirByProjectId.delete(summary.id); conflicts.add(summary.id); }
+      else dirByProjectId.set(summary.id, dir);
+    }
+    summaries.push(summary);
+  };
   for (const entry of readdirSync(workspaceRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    if (!entry.isDirectory() || isInternalWorkspaceDir(entry.name)) continue;
     const dir = join(workspaceRoot, entry.name);
     const dbFile = join(dir, "project.db");
     if (!existsSync(dbFile)) continue;
@@ -92,8 +110,7 @@ export function listWorkspaceProjectSummaries(
       try {
         const summary = readSummaryFromDb(openEntry.db, dir);
         if (summary) {
-          dirByProjectId.set(summary.id, dir);
-          summaries.push(summary);
+          record(summary, dir);
         }
       } catch {
         // Keep scanning remaining projects if an open handle was concurrently closed.
@@ -106,8 +123,7 @@ export function listWorkspaceProjectSummaries(
       try {
         const summary = readSummaryFromDb(db, dir);
         if (summary) {
-          dirByProjectId.set(summary.id, dir);
-          summaries.push(summary);
+          record(summary, dir);
         }
       } finally {
         db.close();

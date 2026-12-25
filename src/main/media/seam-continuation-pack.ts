@@ -18,6 +18,9 @@ import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { extractSeamReferenceMedia } from "./seam-reference-media";
+import { checkSeamFrameReview, resolveSeamAssetTarget } from "./seam-frame-review";
+import { sha256FileSyncChunked } from "../storage/cas-file";
+import { bindSessionSeamDrop } from "./seam-session-bindings";
 import {
   analyzeSeamContinuationTask,
   resolveGroundedSeamReferences,
@@ -94,13 +97,20 @@ export async function exportSeamContinuationFlowPack(
   // Extract all required source assets BEFORE clearing uploadDir so a failed extraction
   // never wipes an existing pack, and switching modes never leaves stale reference files behind.
   const plannedCopies: Array<{ srcAbs: string; destFileName: string }> = [];
-  const { prevTail, nextHead, tailClip } = await extractSeamReferenceMedia({
+  const { prevTail, nextHead: extractedNextHead, tailClip } = await extractSeamReferenceMedia({
     workspace: ws,
     previous: prevTake && isVideoMediaPath(prevTake.mediaPath) ? { shot: prevShot, take: prevTake } : undefined,
     next: nextTake && isVideoMediaPath(nextTake.mediaPath) ? { shot: nextShot, take: nextTake } : undefined,
     ...compat,
+    includeNextHeadFrame: input.handoffTarget === "flow_frames" ? input.frameReview?.targetChoice === "next" : compat.includeNextHeadFrame,
     maxClipSec: 2,
   });
+  let nextHead = extractedNextHead;
+  if (input.handoffTarget === "flow_frames") {
+    const reviewed = checkSeamFrameReview({ first: prevTail, next: extractedNextHead, assetTarget: resolveSeamAssetTarget(ws, input.frameReview?.targetChoice), review: input.frameReview, prompt, strategy: input.strategy, placement: input.placement });
+    if (!reviewed.ok) return { ok: false, message: reviewed.message };
+    nextHead = reviewed.target ?? undefined;
+  }
   for (const [reference, destFileName] of [
     [tailClip, "01_上镜采用尾段.mp4"],
     [prevTail, "01_首帧_上镜出点.png"],
@@ -124,7 +134,7 @@ export async function exportSeamContinuationFlowPack(
     });
   }
 
-  const folderName = `${sanitizeSeg(ws.project.name, "作品")}_镜${String(analysis.prevShotIndex).padStart(2, "0")}-${String(analysis.nextShotIndex).padStart(2, "0")}_接缝包`;
+  const folderName = `${sanitizeSeg(ws.project.name, "作品")}_镜${String(analysis.prevShotIndex).padStart(2, "0")}-${String(analysis.nextShotIndex).padStart(2, "0")}_接缝包_${randomUUID().slice(0, 8)}`;
   const outputDir = path.join(path.resolve(input.targetDir), folderName);
   const uploadDir = path.join(outputDir, "上传素材");
   const dropDir = path.join(outputDir, "回流放入这里");
@@ -140,12 +150,16 @@ export async function exportSeamContinuationFlowPack(
     copyFileSync(item.srcAbs, outFile);
     packedFiles.push(outFile);
   }
+  if (input.handoffTarget === "flow_frames" && (sha256FileSyncChunked(path.join(uploadDir, "01_首帧_上镜出点.png")) !== input.frameReview?.firstSha256 || (nextHead && sha256FileSyncChunked(path.join(uploadDir, "02_尾帧_下镜入点.png")) !== input.frameReview?.targetSha256))) {
+    rmSync(outputDir, { recursive: true, force: true });
+    return { ok: false, message: "打包期间参考画面发生变化，请重新预览和确认。" };
+  }
 
   const promptFilePath = path.join(outputDir, "唯一提示词.txt");
   writeFileSync(promptFilePath, `${prompt}\n`, "utf8");
   const modeLabel =
     input.handoffTarget === "flow_extend" ? "Extend / 尾段续拍"
-      : input.handoffTarget === "flow_frames" ? "Frames to Video / 首尾帧"
+      : input.handoffTarget === "flow_frames" ? (nextHead ? "Frames to Video / 首尾帧" : "Frames to Video / 仅起帧，无目标尾帧")
       : "Ingredients to Video / 多参考图";
   writeFileSync(
     path.join(outputDir, "接缝操作说明.md"),
@@ -170,6 +184,7 @@ export async function exportSeamContinuationFlowPack(
       prevShotId: prevShot.id, nextShotId: nextShot.id, strategy: input.strategy, placement: input.placement,
       handoffTarget: input.handoffTarget, referenceLabels: packedReferenceLabels, excludedZoneLabels,
       sourcePrevTakeId: analysis.prevAdoptedTakeId, sourcePrevTrimInSec: analysis.prevTrimInSec, sourcePrevTrimOutSec: analysis.prevTrimOutSec,
+      frameReview: input.handoffTarget === "flow_frames" ? input.frameReview : undefined,
       packedFiles: packedFiles.map((f) => path.basename(f)), createdAt: now,
     }, null, 2),
     "utf8",
@@ -188,6 +203,7 @@ export async function exportSeamContinuationFlowPack(
     createdAt: now, updatedAt: now,
   };
   const nextWs = upsertSeamCandidateOnNextShot(deps.projects, input.projectId, nextShot.id, candidate);
+  bindSessionSeamDrop(dropDir, { projectId: input.projectId, episodeId: input.episodeId, prevShotId: input.prevShotId, nextShotId: input.nextShotId });
   return {
     ok: true,
     message: `已打包接缝素材（${modeLabel}），等待你在 Flow 点击生成后放回「回流放入这里」；AIVORA 未自动提交或改动原定稿。`,
