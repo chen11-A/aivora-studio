@@ -3,7 +3,9 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Coins,
   Cpu,
+  FileDiff,
   Film,
   FolderOpen,
   LayoutGrid,
@@ -13,6 +15,7 @@ import {
   PackageCheck,
   Scissors,
   ScrollText,
+  ShieldAlert,
   Sparkles,
   Sun,
   Terminal,
@@ -31,8 +34,13 @@ import {
 import { useAiGenerationStore } from "../store/useAiGenerationStore";
 import { useEditHistoryStore } from "../store/useEditHistoryStore";
 import { useStudioStore } from "../store/useStudioStore";
+import { EpisodeContentModeBadge } from "./ContentModeSwitch";
+import { DirectorRecoveryModal } from "./DirectorRecoveryModal";
 import { ExternalReturnInboxTopbarWidget } from "./ExternalReturnInboxDrawer";
+import { FinOpsBudgetSandboxDrawer } from "./FinOpsBudgetSandboxPanel";
+import { JianyingRoundtripDrawer } from "./JianyingRoundtripPanel";
 import { McpControlModal } from "./McpControlModal";
+import { StudioPlayerOverlayPortal } from "./MediaPlayerOverlay";
 import { StudioTopbarProjectMenu } from "./StudioTopbarProjectMenu";
 import { useAnimatedPresence } from "./ui/OverlayShell";
 import { SlidingSegmentedControl } from "./ui/SlidingSegmentedControl";
@@ -49,6 +57,7 @@ export function StudioShell({ children }: { children: ReactNode }) {
   const workspace = useStudioStore((s) => s.workspace);
   const activeStage = useStudioStore((s) => s.activeStage);
   const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
+  const activeShotId = useStudioStore((s) => s.activeShotId);
   const appVersion = useStudioStore((s) => s.appVersion);
   const saveState = useStudioStore((s) => s.saveState);
   const saveError = useStudioStore((s) => s.saveError);
@@ -76,6 +85,10 @@ export function StudioShell({ children }: { children: ReactNode }) {
   const [mcpOpen, setMcpOpen] = useState(false);
   const [mcpRunning, setMcpRunning] = useState(false);
   const [mcpChangeBanner, setMcpChangeBanner] = useState<string | null>(null);
+  const [finopsOpen, setFinopsOpen] = useState(false);
+  const [directorRecoveryOpen, setDirectorRecoveryOpen] = useState(false);
+  const [roundtripOpen, setRoundtripOpen] = useState(false);
+  const [interruptedDirectorCount, setInterruptedDirectorCount] = useState(0);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => getStoredThemeMode());
   const lastToastRef = useRef<string | null>(null);
   if (toast) lastToastRef.current = toast;
@@ -146,6 +159,29 @@ export function StudioShell({ children }: { children: ReactNode }) {
 
   const currentEp =
     workspace?.episodes.find((e) => e.id === activeEpisodeId) ?? workspace?.episodes[0];
+
+  useEffect(() => {
+    const projectId = workspace?.project.id;
+    const episodeId = currentEp?.id;
+    if (!projectId || !episodeId) {
+      setInterruptedDirectorCount(0);
+      return;
+    }
+    const client = getDesktopClient();
+    if (typeof client.listInterruptedDirectorScenes !== "function") return;
+    let cancelled = false;
+    void client
+      .listInterruptedDirectorScenes({ projectId, episodeId })
+      .then((list) => {
+        if (!cancelled) {
+          setInterruptedDirectorCount(list.filter((item) => item.active).length);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace?.project.id, currentEp?.id]);
   const epShots = useMemo(
     () =>
       workspace && currentEp
@@ -194,9 +230,15 @@ export function StudioShell({ children }: { children: ReactNode }) {
                   · {workspace.project.aspectRatio}
                 </span>
                 {currentEp && (
-                  <span className="text-[12px] text-[var(--text-muted)] truncate hidden xl:inline">
-                    · {currentEp.title}
-                  </span>
+                  <>
+                    <span className="text-[12px] text-[var(--text-muted)] truncate hidden xl:inline">
+                      · {currentEp.title}
+                    </span>
+                    <EpisodeContentModeBadge
+                      projectId={workspace.project.id}
+                      episode={currentEp}
+                    />
+                  </>
                 )}
               </div>
             </>
@@ -300,6 +342,53 @@ export function StudioShell({ children }: { children: ReactNode }) {
                 onExportArchive={() => void exportArchive()}
                 onCleanAssets={() => void cleanUnreferencedAssets()}
               />
+
+              {currentEp && (
+                <>
+                  <button
+                    type="button"
+                    className="btn-secondary relative"
+                    data-testid="btn-open-finops-sandbox"
+                    onClick={() => setFinopsOpen(true)}
+                    title="FinOps 分集预算沙盘、Hard-Freeze 开关与未知文本台账核销"
+                  >
+                    <Coins className="w-3.5 h-3.5 shrink-0 text-[var(--accent-primary-text)]" />
+                    <span className="hidden 2xl:inline">预算沙盘</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary relative"
+                    data-testid="btn-open-director-recovery"
+                    onClick={() => setDirectorRecoveryOpen(true)}
+                    title="导演拆镜中断核查与安全恢复"
+                  >
+                    <ShieldAlert
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        interruptedDirectorCount > 0
+                          ? "text-[var(--accent-amber-text)]"
+                          : "text-[var(--text-secondary)]"
+                      }`}
+                    />
+                    <span className="hidden 2xl:inline">导演恢复</span>
+                    {interruptedDirectorCount > 0 && (
+                      <span
+                        aria-label={`${interruptedDirectorCount} 个中断拆镜待核实`}
+                        className="w-2 h-2 rounded-full bg-[var(--accent-amber)] aivora-icon-pop"
+                      />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary relative"
+                    data-testid="btn-open-jianying-roundtrip"
+                    onClick={() => setRoundtripOpen(true)}
+                    title="剪映双轨回流 Diff、出海预检、导出合规与镜头批注"
+                  >
+                    <FileDiff className="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)]" />
+                    <span className="hidden 2xl:inline">回流质检</span>
+                  </button>
+                </>
+              )}
             </>
           )}
 
@@ -453,6 +542,42 @@ export function StudioShell({ children }: { children: ReactNode }) {
         onClose={() => setMcpOpen(false)}
         onStatusChange={setMcpRunning}
       />
+      {workspace && currentEp && (
+        <>
+          <FinOpsBudgetSandboxDrawer
+            open={finopsOpen}
+            onClose={() => setFinopsOpen(false)}
+            projectId={workspace.project.id}
+            episodeId={currentEp.id}
+          />
+          <DirectorRecoveryModal
+            open={directorRecoveryOpen}
+            onClose={() => setDirectorRecoveryOpen(false)}
+            projectId={workspace.project.id}
+            episodeId={currentEp.id}
+            onResolved={() => {
+              void getDesktopClient()
+                .listInterruptedDirectorScenes({
+                  projectId: workspace.project.id,
+                  episodeId: currentEp.id,
+                })
+                .then((list) =>
+                  setInterruptedDirectorCount(list.filter((item) => item.active).length),
+                )
+                .catch(() => undefined);
+            }}
+          />
+          <JianyingRoundtripDrawer
+            open={roundtripOpen}
+            onClose={() => setRoundtripOpen(false)}
+            projectId={workspace.project.id}
+            episodeId={currentEp.id}
+            shots={epShots}
+            activeShotId={activeShotId}
+          />
+          <StudioPlayerOverlayPortal />
+        </>
+      )}
     </div>
   );
 }
