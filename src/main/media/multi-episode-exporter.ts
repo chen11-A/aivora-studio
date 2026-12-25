@@ -5,15 +5,33 @@ import path from "node:path";
 import type { ExportEpisodeResult, ExportMode } from "../../shared/ipc-contract";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import type { ProjectWorkspace } from "../../shared/types/domain";
+import {
+  ProjectExportOptionsSchema,
+  type ProjectExportOptions,
+} from "../../shared/types/project-export-options";
 import { sha256FileSyncChunked } from "../storage/cas-file";
 import { publishFileExclusively } from "../storage/exclusive-file-staging";
+import { readProjectExportOptionsInDb } from "../storage/project-export-options";
 import type { ProjectStore } from "../storage/project-store";
+import { buildAigcMetadataFfmpegArgs } from "./aigc-compliance";
 import { hasPassedFormalDeliveryRecord } from "./delivery-journal";
 import { exportEpisodeToMp4 } from "./export-pipeline";
 import { BASE_FFMPEG } from "./export-segment";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
+import {
+  markChangedOutputItem,
+  stopChangedOutputQueue,
+  type ExpectedBatchOptionsGuard,
+} from "./multi-episode-options-guard";
+import {
+  isPassingTechQcReport,
+  scanMultiEpisodeMergedFrameJumps,
+  type MergedFrameJumpCheckResult,
+} from "./multi-episode-qc";
 
 export type MultiEpisodeItemStatus = "pending" | "running" | "completed" | "failed";
+
+export type BatchOutputOptions = ProjectExportOptions;
 
 export type MultiEpisodeQueueItem = {
   episodeId: string;
@@ -23,6 +41,8 @@ export type MultiEpisodeQueueItem = {
   snapshotDigest: string;
   exportMode?: ExportMode;
   qcVerified?: boolean;
+  optionsRevision?: number;
+  optionsContentSha256?: string;
   outputPath: string | null;
   outputSha256: string | null;
   errorMessage: string | null;
@@ -35,8 +55,12 @@ export type MultiEpisodeQueueState = {
   episodeOrder: string[];
   outputDir: string;
   mergeAll: boolean;
+  outputOptions?: BatchOutputOptions;
+  optionsRevision?: number;
+  optionsContentSha256?: string;
   mergedOutputPath: string | null;
   mergedOutputSha256: string | null;
+  mergedFrameJumpCheck?: MergedFrameJumpCheckResult | null;
   items: MultiEpisodeQueueItem[];
   updatedAt: string;
 };
@@ -48,11 +72,12 @@ export type MultiEpisodeRunReport = {
   skippedVerifiedCount: number;
   failedEpisodeIds: string[];
   mergedOutputPath: string | null;
+  mergedFrameJumpCheck?: MergedFrameJumpCheckResult | null;
   message: string;
 };
 
-function sha256File(filePath: string): string {
-  return sha256FileSyncChunked(filePath);
+function computeOptionsSha256(options: BatchOutputOptions): string {
+  return createHash("sha256").update(JSON.stringify(options)).digest("hex");
 }
 
 async function mergedOutputSha256(filePath: string): Promise<string> {
@@ -69,23 +94,21 @@ async function getVerifiedMergedOutput(
   outputDir: string,
 ): Promise<Pick<MultiEpisodeQueueState, "mergedOutputPath" | "mergedOutputSha256"> | null> {
   const { mergedOutputPath, mergedOutputSha256: savedSha } = previous;
-  if (!mergedOutputPath || !savedSha || path.dirname(path.resolve(mergedOutputPath)) !== path.resolve(outputDir)) {
+  if (
+    !mergedOutputPath ||
+    !savedSha ||
+    path.dirname(path.resolve(mergedOutputPath)) !== path.resolve(outputDir)
+  ) {
     return null;
   }
   try {
-    if (await mergedOutputSha256(mergedOutputPath) === savedSha) {
+    if ((await mergedOutputSha256(mergedOutputPath)) === savedSha) {
       return { mergedOutputPath, mergedOutputSha256: savedSha };
     }
   } catch {
     // Missing, empty or unreadable output must be rebuilt from the verified episodes.
   }
   return null;
-}
-
-function isPassingTechQcReport(qcReport: ExportEpisodeResult["qcReport"]): boolean {
-  if (!qcReport) return false;
-  if (qcReport.status === "failed" || qcReport.status === "skipped") return false;
-  return !qcReport.issues.some((i) => i.severity === "error" || i.type === "black");
 }
 
 function persistQueueState(projects: ProjectStore, state: MultiEpisodeQueueState): void {
@@ -109,6 +132,10 @@ function persistQueueState(projects: ProjectStore, state: MultiEpisodeQueueState
         items: state.items,
         mergedOutputPath: state.mergedOutputPath,
         mergedOutputSha256: state.mergedOutputSha256,
+        mergedFrameJumpCheck: state.mergedFrameJumpCheck ?? null,
+        outputOptions: state.outputOptions,
+        optionsRevision: state.optionsRevision,
+        optionsContentSha256: state.optionsContentSha256,
       }),
       state.outputDir,
       state.mergeAll ? 1 : 0,
@@ -138,6 +165,10 @@ export function loadMultiEpisodeQueue(
       items?: MultiEpisodeQueueItem[];
       mergedOutputPath?: string | null;
       mergedOutputSha256?: string | null;
+      mergedFrameJumpCheck?: MergedFrameJumpCheckResult | null;
+      outputOptions?: BatchOutputOptions;
+      optionsRevision?: number;
+      optionsContentSha256?: string;
     };
     return {
       queueId: String(row.queue_id),
@@ -148,6 +179,10 @@ export function loadMultiEpisodeQueue(
       mergeAll: Number(row.merge_all ?? 0) === 1,
       mergedOutputPath: parsedItems.mergedOutputPath ?? null,
       mergedOutputSha256: parsedItems.mergedOutputSha256 ?? null,
+      mergedFrameJumpCheck: parsedItems.mergedFrameJumpCheck ?? null,
+      outputOptions: parsedItems.outputOptions,
+      optionsRevision: parsedItems.optionsRevision,
+      optionsContentSha256: parsedItems.optionsContentSha256,
       items: parsedItems.items ?? [],
       updatedAt: String(row.updated_at ?? ""),
     };
@@ -159,14 +194,18 @@ export function loadMultiEpisodeQueue(
  * ONLY reuses a previously completed file when ALL of the following match:
  * 1. Exact same `snapshotDigest` (no script/edit/take drift).
  * 2. Exact same `exportMode` (a `preview` file can NEVER be reused for a `formal` run).
- * 3. For `formal` runs: explicit passing QC (`item.qcVerified === true`), PLUS when using the
+ * 3. Exact same `optionsContentSha256` & `optionsRevision` (any change in project export options
+ *    forces re-render without overwriting the old file).
+ * 4. For `formal` runs: explicit passing QC (`item.qcVerified === true`), PLUS when using the
  *    real exporter, a matching `published` formal record in `export_delivery_records` with passed QC.
- * 4. The file still exists on disk and its SHA-256 matches `item.outputSha256`.
+ * 5. The file still exists on disk and its SHA-256 matches `item.outputSha256`.
  */
 function isVerifiedCompletedItem(
   item: MultiEpisodeQueueItem,
   currentDigest: string,
   requiredMode: ExportMode,
+  currentOptionsSha256: string,
+  currentOptionsRevision: number | undefined,
   projects: ProjectStore,
   projectId: string,
   hasCustomExporter: boolean,
@@ -174,6 +213,14 @@ function isVerifiedCompletedItem(
   if (item.status !== "completed" || !item.outputPath || !item.outputSha256) return false;
   if (item.snapshotDigest !== currentDigest) return false;
   if (item.exportMode !== requiredMode) return false;
+  if (item.optionsContentSha256 && item.optionsContentSha256 !== currentOptionsSha256) return false;
+  if (
+    currentOptionsRevision !== undefined &&
+    item.optionsRevision !== undefined &&
+    item.optionsRevision !== currentOptionsRevision
+  ) {
+    return false;
+  }
   if (requiredMode === "formal") {
     if (item.qcVerified !== true) return false;
     if (!hasCustomExporter) {
@@ -185,7 +232,7 @@ function isVerifiedCompletedItem(
   }
   if (!existsSync(item.outputPath)) return false;
   try {
-    return sha256File(item.outputPath) === item.outputSha256;
+    return sha256FileSyncChunked(item.outputPath) === item.outputSha256;
   } catch {
     return false;
   }
@@ -200,14 +247,17 @@ export type EpisodeExportRunner = (params: {
   runQc: boolean;
   projects?: ProjectStore;
   requireHumanSignOff?: boolean;
+  outputOptions: BatchOutputOptions;
 }) => Promise<ExportEpisodeResult>;
 
 /**
- * Multi-Episode Persistent Export Queue & Crash/Failure Resume (Stage 5 Open Gate):
- * - Persists queue order, per-episode status, snapshot digest, exportMode, qcVerified, and output SHA-256 to SQLite after every episode.
- * - On resume after failure/restart, verifies every previously completed episode file on disk (SHA-256 + snapshotDigest + exportMode + formal QC record)
- *   and skips verified files with ZERO re-render, re-rendering ONLY failed/missing/modified/mode-upgraded episodes!
- * - Optionally merges all verified episodes in exact queue order into a single concatenated MP4.
+ * Multi-Episode Persistent Export Queue & Crash/Failure Resume (R39 + R41 + Stage 5 Open Gate):
+ * - Automatically inherits the project's saved `project_export_options` (`readProjectExportOptionsInDb`)
+ *   so every episode in the batch uses the exact same AIGC label text, room tone, and encoder preference.
+ * - Persists per-episode `optionsRevision` & `optionsContentSha256` alongside `snapshotDigest` and output SHA-256.
+ * - On resume: refuses reuse if saved options changed; on mid-run options change: preserves already written
+ *   files on disk and stops subsequent episodes immediately.
+ * - Optionally merges all verified episodes in order and runs chunked overlapping frame-jump scanning.
  */
 export async function runOrResumeMultiEpisodeExport(input: {
   projects: ProjectStore;
@@ -218,12 +268,40 @@ export async function runOrResumeMultiEpisodeExport(input: {
   exportMode?: ExportMode;
   runQc?: boolean;
   mergeAll?: boolean;
+  outputOptions?: BatchOutputOptions;
+  expectedOptionsRevision?: number;
+  expectedOptionsSha256?: string;
   exporter?: EpisodeExportRunner;
 }): Promise<MultiEpisodeRunReport> {
   const ws = input.projects.openProject(input.projectId);
   const exportMode: ExportMode = input.exportMode ?? "formal";
   const runQc = input.runQc ?? false;
   const hasCustomExporter = Boolean(input.exporter);
+
+  const persistedOptionsRecord = input.projects.withProjectDb(input.projectId, (db) =>
+    readProjectExportOptionsInDb(db, input.projectId),
+  );
+  const usingInheritedOptions = input.outputOptions === undefined;
+  const outputOptions = usingInheritedOptions
+    ? persistedOptionsRecord.options
+    : ProjectExportOptionsSchema.parse(input.outputOptions);
+  const optionsContentSha256 = usingInheritedOptions
+    ? persistedOptionsRecord.contentSha256
+    : computeOptionsSha256(outputOptions);
+  const optionsRevision = usingInheritedOptions
+    ? persistedOptionsRecord.revision
+    : input.expectedOptionsRevision;
+
+  const optionsGuard: ExpectedBatchOptionsGuard = {
+    projects: input.projects,
+    projectId: input.projectId,
+    expectedOptionsRevision:
+      input.expectedOptionsRevision ?? (usingInheritedOptions ? persistedOptionsRecord.revision : undefined),
+    expectedOptionsSha256:
+      input.expectedOptionsSha256 ??
+      (usingInheritedOptions ? persistedOptionsRecord.contentSha256 : undefined),
+  };
+
   const exporter: EpisodeExportRunner =
     input.exporter ??
     ((args) =>
@@ -236,6 +314,10 @@ export async function runOrResumeMultiEpisodeExport(input: {
         runQc: args.runQc,
         projects: args.projects,
         requireHumanSignOff: args.requireHumanSignOff,
+        aigcLabeling: args.outputOptions.aigcLabeling,
+        aigcLabelText: args.outputOptions.aigcLabelText,
+        autoRoomTone: args.outputOptions.autoRoomTone,
+        encoderPreference: args.outputOptions.encoderPreference,
       }));
 
   mkdirSync(input.outputDir, { recursive: true });
@@ -243,13 +325,36 @@ export async function runOrResumeMultiEpisodeExport(input: {
     ? loadMultiEpisodeQueue(input.projects, input.projectId, input.queueId)
     : null;
   const existingByEp = new Map((existing?.items ?? []).map((it) => [it.episodeId, it]));
+  const existingOptionsSha =
+    existing?.optionsContentSha256 ??
+    (existing?.outputOptions ? computeOptionsSha256(ProjectExportOptionsSchema.parse(existing.outputOptions)) : null);
+  const sameOptions = Boolean(
+    existingOptionsSha &&
+      existingOptionsSha === optionsContentSha256 &&
+      (optionsRevision === undefined ||
+        existing?.optionsRevision === undefined ||
+        existing.optionsRevision === optionsRevision),
+  );
 
   const queueId = existing?.queueId ?? `meq_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
   const items: MultiEpisodeQueueItem[] = input.episodeIds.map((epId, idx) => {
     const ep = ws.episodes.find((e) => e.id === epId);
     const prev = existingByEp.get(epId);
     const currentDigest = computeEpisodeExportSnapshotDigest(ws, epId);
-    if (prev && isVerifiedCompletedItem(prev, currentDigest, exportMode, input.projects, input.projectId, hasCustomExporter)) {
+    if (
+      prev &&
+      sameOptions &&
+      isVerifiedCompletedItem(
+        prev,
+        currentDigest,
+        exportMode,
+        optionsContentSha256,
+        optionsRevision,
+        input.projects,
+        input.projectId,
+        hasCustomExporter,
+      )
+    ) {
       return { ...prev, orderIndex: idx, episodeTitle: ep?.title ?? prev.episodeTitle };
     }
     return {
@@ -260,6 +365,8 @@ export async function runOrResumeMultiEpisodeExport(input: {
       snapshotDigest: currentDigest,
       exportMode,
       qcVerified: false,
+      optionsRevision,
+      optionsContentSha256,
       outputPath: null,
       outputSha256: null,
       errorMessage: null,
@@ -267,12 +374,15 @@ export async function runOrResumeMultiEpisodeExport(input: {
   });
 
   const shouldMerge = Boolean(input.mergeAll && items.length >= 2);
-  const previousMerge = existing && shouldMerge &&
+  const previousMerge =
+    existing &&
+    sameOptions &&
+    shouldMerge &&
     existing.episodeOrder.length === input.episodeIds.length &&
     existing.episodeOrder.every((id, idx) => id === input.episodeIds[idx]) &&
     items.every((item) => item.status === "completed")
-    ? await getVerifiedMergedOutput(existing, input.outputDir)
-    : null;
+      ? await getVerifiedMergedOutput(existing, input.outputDir)
+      : null;
 
   const state: MultiEpisodeQueueState = {
     queueId,
@@ -281,8 +391,12 @@ export async function runOrResumeMultiEpisodeExport(input: {
     episodeOrder: [...input.episodeIds],
     outputDir: input.outputDir,
     mergeAll: Boolean(input.mergeAll),
+    outputOptions,
+    optionsRevision,
+    optionsContentSha256,
     mergedOutputPath: previousMerge?.mergedOutputPath ?? null,
     mergedOutputSha256: previousMerge?.mergedOutputSha256 ?? null,
+    mergedFrameJumpCheck: previousMerge ? (existing?.mergedFrameJumpCheck ?? null) : null,
     items,
     updatedAt: new Date().toISOString(),
   };
@@ -294,8 +408,22 @@ export async function runOrResumeMultiEpisodeExport(input: {
 
   for (let i = 0; i < state.items.length; i += 1) {
     const item = state.items[i]!;
+    if (stopChangedOutputQueue(optionsGuard, state.items.slice(i), failedEpisodeIds)) {
+      break;
+    }
     const currentDigest = computeEpisodeExportSnapshotDigest(ws, item.episodeId);
-    if (isVerifiedCompletedItem(item, currentDigest, exportMode, input.projects, input.projectId, hasCustomExporter)) {
+    if (
+      isVerifiedCompletedItem(
+        item,
+        currentDigest,
+        exportMode,
+        optionsContentSha256,
+        optionsRevision,
+        input.projects,
+        input.projectId,
+        hasCustomExporter,
+      )
+    ) {
       skippedVerifiedCount += 1;
       continue;
     }
@@ -304,6 +432,7 @@ export async function runOrResumeMultiEpisodeExport(input: {
     item.errorMessage = null;
     state.mergedOutputPath = null;
     state.mergedOutputSha256 = null;
+    state.mergedFrameJumpCheck = null;
     state.updatedAt = new Date().toISOString();
     persistQueueState(input.projects, state);
 
@@ -325,6 +454,7 @@ export async function runOrResumeMultiEpisodeExport(input: {
         runQc: effectiveRunQc,
         projects: input.projects,
         requireHumanSignOff: exportMode === "formal",
+        outputOptions,
       });
       if (res.ok && res.outputPath && existsSync(res.outputPath)) {
         rerenderedCount += 1;
@@ -332,9 +462,12 @@ export async function runOrResumeMultiEpisodeExport(input: {
         item.snapshotDigest = currentDigest;
         item.exportMode = exportMode;
         item.qcVerified = isPassingTechQcReport(res.qcReport);
+        item.optionsRevision = optionsRevision;
+        item.optionsContentSha256 = optionsContentSha256;
         item.outputPath = res.outputPath;
-        item.outputSha256 = sha256File(res.outputPath);
+        item.outputSha256 = sha256FileSyncChunked(res.outputPath);
         item.errorMessage = null;
+        markChangedOutputItem(optionsGuard, item, failedEpisodeIds);
       } else {
         item.status = "failed";
         item.exportMode = exportMode;
@@ -379,18 +512,35 @@ export async function runOrResumeMultiEpisodeExport(input: {
     for (let seq = 2; existsSync(finalMerged) && seq <= 99; seq += 1) {
       finalMerged = path.join(input.outputDir, `${mergeStem}_${String(seq).padStart(2, "0")}.mp4`);
     }
+    const mergedWindows: Array<{
+      shotId: string;
+      shotIndex: number;
+      shotTitle: string;
+      startSec: number;
+      endSec: number;
+    }> = [];
+    let mergedTotalDurSec = 0;
+
     try {
       let canStreamCopy = true;
       let refSig: string | null = null;
       let refW = 1920;
       let refH = 1080;
-      for (const it of state.items) {
+      for (let idx = 0; idx < state.items.length; idx += 1) {
+        const it = state.items[idx]!;
         const probeOut = (
           await runMediaBinary(ff.ffprobePath, [
-            "-v", "error", "-show_streams", "-show_format", "-of", "json", it.outputPath!,
+            "-v",
+            "error",
+            "-show_streams",
+            "-show_format",
+            "-of",
+            "json",
+            it.outputPath!,
           ])
         ).stdout;
         const info = JSON.parse(probeOut) as {
+          format?: { duration?: string };
           streams?: Array<{
             codec_type?: string;
             codec_name?: string;
@@ -405,9 +555,20 @@ export async function runOrResumeMultiEpisodeExport(input: {
         };
         const vs = info.streams?.find((s) => s.codec_type === "video");
         const as = info.streams?.find((s) => s.codec_type === "audio");
+        const epDur = Number(info.format?.duration ?? vs?.duration ?? 0);
+        if (Number.isFinite(epDur) && epDur > 0) {
+          mergedWindows.push({
+            shotId: it.episodeId,
+            shotIndex: idx + 1,
+            shotTitle: it.episodeTitle,
+            startSec: mergedTotalDurSec,
+            endSec: mergedTotalDurSec + epDur,
+          });
+          mergedTotalDurSec += epDur;
+        }
         if (!vs || !as) {
           canStreamCopy = false;
-          break;
+          continue;
         }
         const sig = `${vs.codec_name}|${vs.width}x${vs.height}|${vs.pix_fmt}|${vs.r_frame_rate}|${as.codec_name}|${as.sample_rate}|${as.channels}`;
         if (!refSig) {
@@ -424,16 +585,31 @@ export async function runOrResumeMultiEpisodeExport(input: {
         }
       }
 
+      const aigcMetaArgs = outputOptions.aigcLabeling
+        ? buildAigcMetadataFfmpegArgs({ modelSummary: "AIVORA v3.3 Multi-Episode Batch" })
+        : [];
+
       if (canStreamCopy) {
-        const lines = state.items.map((it) => `file '${it.outputPath!.replaceAll("'", "'\\''")}'`).join("\n") + "\n";
+        const lines =
+          state.items.map((it) => `file '${it.outputPath!.replaceAll("'", "'\\''")}'`).join("\n") +
+          "\n";
         writeFileSync(listFile, lines, "utf8");
         await runMediaBinary(ff.ffmpegPath, [
           ...BASE_FFMPEG,
-          "-f", "concat", "-safe", "0", "-i", listFile,
-          "-c", "copy", "-movflags", "+faststart", stageMerged,
+          "-f",
+          "concat",
+          "-safe",
+          "0",
+          "-i",
+          listFile,
+          "-c",
+          "copy",
+          ...aigcMetaArgs,
+          "-movflags",
+          "+faststart",
+          stageMerged,
         ]);
       } else {
-        // Normalize heterogeneous/drifted episodes via filter_complex concat so mixed GPU/CPU or AAC padding never glitches
         const concatArgs: string[] = [...BASE_FFMPEG];
         const filterSteps: string[] = [];
         const concatLabels: string[] = [];
@@ -447,13 +623,36 @@ export async function runOrResumeMultiEpisodeExport(input: {
           );
           concatLabels.push(`[mv${idx}][ma${idx}]`);
         }
-        filterSteps.push(`${concatLabels.join("")}concat=n=${state.items.length}:v=1:a=1[vout][aout]`);
+        filterSteps.push(
+          `${concatLabels.join("")}concat=n=${state.items.length}:v=1:a=1[vout][aout]`,
+        );
         concatArgs.push(
-          "-filter_complex", filterSteps.join(";"),
-          "-map", "[vout]", "-map", "[aout]",
-          "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p",
-          "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-          "-movflags", "+faststart", stageMerged,
+          "-filter_complex",
+          filterSteps.join(";"),
+          "-map",
+          "[vout]",
+          "-map",
+          "[aout]",
+          "-c:v",
+          "libx264",
+          "-preset",
+          "fast",
+          "-crf",
+          "20",
+          "-pix_fmt",
+          "yuv420p",
+          "-c:a",
+          "aac",
+          "-b:a",
+          "192k",
+          "-ar",
+          "48000",
+          "-ac",
+          "2",
+          ...aigcMetaArgs,
+          "-movflags",
+          "+faststart",
+          stageMerged,
         );
         await runMediaBinary(ff.ffmpegPath, concatArgs);
       }
@@ -466,11 +665,28 @@ export async function runOrResumeMultiEpisodeExport(input: {
       });
       state.mergedOutputPath = pub.outputPath;
       state.mergedOutputSha256 = publishedSha;
+
+      if ((exportMode === "formal" || runQc) && mergedTotalDurSec > 0) {
+        state.mergedFrameJumpCheck = await scanMultiEpisodeMergedFrameJumps({
+          ffmpegPath: ff.ffmpegPath,
+          mediaPath: pub.outputPath,
+          durationSec: mergedTotalDurSec,
+          windows: mergedWindows,
+        });
+      }
     } catch (err) {
       mergeErrorMsg = err instanceof Error ? err.message : String(err);
     } finally {
-      try { rmSync(listFile, { force: true }); } catch { /* ignore */ }
-      try { rmSync(stageMerged, { force: true }); } catch { /* ignore */ }
+      try {
+        rmSync(listFile, { force: true });
+      } catch {
+        /* ignore */
+      }
+      try {
+        rmSync(stageMerged, { force: true });
+      } catch {
+        /* ignore */
+      }
     }
   }
 
@@ -486,6 +702,7 @@ export async function runOrResumeMultiEpisodeExport(input: {
     skippedVerifiedCount,
     failedEpisodeIds,
     mergedOutputPath: state.mergedOutputPath,
+    mergedFrameJumpCheck: state.mergedFrameJumpCheck ?? null,
     message: mergeErrorMsg
       ? `分集已全部导出，但多集合片失败：${mergeErrorMsg}`
       : failedEpisodeIds.length === 0

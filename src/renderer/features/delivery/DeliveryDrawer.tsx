@@ -11,6 +11,7 @@ import { evaluateEpisodeScriptSyncStatus, SCRIPT_STALE_ISSUE_SHOT_ID } from "@sh
 import { deriveEpisodeDeliveryEligibility, type EpisodeDeliveryTruth } from "@shared/studio-truth";
 import type { Episode, ProjectWorkspace, Shot } from "@shared/types/domain";
 import type { DeliveryQueueView, EpisodeContentQcResult } from "@shared/types/delivery";
+import { DeliveryOutputOptions } from "./DeliveryOutputOptions";
 
 export type DeliveryIssueRow = {
   id: string;
@@ -99,6 +100,7 @@ export function buildDeliveryEpisodeCards(
 }
 
 type Props = {
+  projectId: string;
   settingsOpen: boolean;
   mergeAll: boolean;
   allIssues: DeliveryIssueRow[];
@@ -115,6 +117,7 @@ type Props = {
 };
 
 export function DeliveryDrawer({
+  projectId,
   settingsOpen,
   mergeAll,
   allIssues,
@@ -147,6 +150,7 @@ export function DeliveryDrawer({
       <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-2.5 text-[12px]">
         {settingsOpen ? (
           <>
+            <DeliveryOutputOptions projectId={projectId} />
             <label className="flex items-start gap-2 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 cursor-pointer">
               <input
                 type="checkbox"
@@ -169,6 +173,38 @@ export function DeliveryDrawer({
                 <div className="text-[11px] text-[var(--text-muted)]">
                   状态：{queue.status === "completed" ? "全部完成" : queue.status === "partial_failed" ? "部分失败（支持续跑）" : "处理中"} · {queue.items.filter((i) => i.status === "completed").length}/{queue.items.length} 集已完成
                 </div>
+                {(() => {
+                  const ext = queue as DeliveryQueueView & {
+                    optionsRevision?: number;
+                    optionsContentSha256?: string;
+                    mergedFrameJumpCheck?: { status: "checked" | "issues" | "unchecked"; summary: string } | null;
+                  };
+                  return (
+                    <>
+                      {(ext.optionsRevision !== undefined || ext.optionsContentSha256) && (
+                        <div className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                          记录方案版本：v{ext.optionsRevision ?? 0}
+                          {ext.optionsContentSha256 ? ` · ${ext.optionsContentSha256.slice(0, 8)}` : ""}
+                        </div>
+                      )}
+                      {ext.mergedFrameJumpCheck && (
+                        <div
+                          data-testid="delivery-merged-frame-jump-status"
+                          className={`text-[10px] rounded px-2 py-1 border ${
+                            ext.mergedFrameJumpCheck.status === "unchecked"
+                              ? "bg-[var(--accent-danger-soft)] border-[var(--accent-danger-border)] text-[var(--accent-danger-ink)]"
+                              : ext.mergedFrameJumpCheck.status === "issues"
+                                ? "bg-[var(--accent-amber-soft)] border-[var(--accent-amber-border)] text-[var(--accent-amber-ink)]"
+                                : "bg-[var(--accent-success-soft)] border-[var(--accent-success-border)] text-[var(--accent-success-ink)]"
+                          }`}
+                        >
+                          {ext.mergedFrameJumpCheck.status === "unchecked" ? "【未检查】" : ""}
+                          {ext.mergedFrameJumpCheck.summary}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
                 {queue.mergedOutputPath && (
                   <button
                     type="button"

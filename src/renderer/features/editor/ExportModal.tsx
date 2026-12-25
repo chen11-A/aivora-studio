@@ -10,10 +10,13 @@ import {
 } from "@shared/studio-truth";
 import { ModalShell } from "../../components/ui/OverlayShell";
 import { getDesktopClient } from "../../lib/desktop-client";
+import { saveCurrentExportOptions } from "../../store/save-current-export-options";
+import { useExportV3Store } from "../../store/useExportV3Store";
 import { useStudioStore } from "../../store/useStudioStore";
 import { ExportAdvancedOptions } from "./ExportAdvancedOptions";
 import { ExportContinuitySummaryRow, ExportQcContinuityCaveat } from "./ExportContinuityNotice";
 import { deriveExportModalStatus } from "./export-modal-status";
+import { useProjectExportOptions } from "./useProjectExportOptions";
 
 export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }) {
   const workspace = useStudioStore((s) => s.workspace);
@@ -25,6 +28,7 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
   const exportProgress = useStudioStore((s) => s.exportProgress);
   const lastExportResult = useStudioStore((s) => s.lastExportResult);
   const exportCurrentEpisode = useStudioStore((s) => s.exportCurrentEpisode);
+  const showToast = useStudioStore((s) => s.showToast);
   const revealPath = useStudioStore((s) => s.revealPath);
   const selectShot = useStudioStore((s) => s.selectShot);
   const setStage = useStudioStore((s) => s.setStage);
@@ -38,6 +42,30 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
   const [encoderPreference, setEncoderPreference] = useState<HardwareEncoderPreference>("auto");
   const [signingOff, setSigningOff] = useState(false);
   const [signOffNote, setSignOffNote] = useState<string | null>(null);
+  const [savingOptions, setSavingOptions] = useState(false);
+
+  const {
+    record: optionsRecord,
+    loading: optionsLoading,
+    error: optionsError,
+  } = useProjectExportOptions(open && workspace ? workspace.project.id : null);
+  const aigcLabeling = useExportV3Store((s) => s.aigcLabeling);
+  const aigcLabelText = useExportV3Store((s) => s.aigcLabelText);
+  const autoRoomTone = useExportV3Store((s) => s.autoRoomTone);
+
+  useEffect(() => {
+    if (optionsRecord) {
+      setEncoderPreference(optionsRecord.options.encoderPreference);
+    }
+  }, [optionsRecord?.revision, optionsRecord?.contentSha256]);
+
+  const optionsDirty = Boolean(
+    optionsRecord &&
+      (optionsRecord.options.aigcLabeling !== aigcLabeling ||
+        optionsRecord.options.aigcLabelText !== aigcLabelText ||
+        optionsRecord.options.autoRoomTone !== autoRoomTone ||
+        optionsRecord.options.encoderPreference !== encoderPreference),
+  );
 
   const episodeId = activeEpisodeId ?? workspace?.episodes[0]?.id ?? null;
 
@@ -145,6 +173,34 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
     }
   }
 
+  async function handleSaveProjectOptions(): Promise<boolean> {
+    if (!workspace) return false;
+    setSavingOptions(true);
+    try {
+      const saved = await saveCurrentExportOptions(workspace.project.id, encoderPreference);
+      showToast(`已保存项目输出方案 v${saved.revision}（批量与单集导出共用）`);
+      return true;
+    } catch (err) {
+      showToast(`保存输出方案失败：${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    } finally {
+      setSavingOptions(false);
+    }
+  }
+
+  async function handleConfirmExport() {
+    if (!workspace) return;
+    if (optionsDirty) {
+      const ok = await handleSaveProjectOptions();
+      if (!ok) return;
+    }
+    await exportCurrentEpisode({
+      runQc: exportMode === "formal" ? true : runQc,
+      exportMode,
+      encoderPreference,
+    });
+  }
+
   async function handleCancelExport() {
     setCanceling(true);
     await getDesktopClient().cancelEpisodeExport();
@@ -238,6 +294,41 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
                     ? `${readiness.subtitleCount} 条整集 SRT 字幕`
                     : `${readiness.subtitleCount} 条字幕`} ·{" "}
                   {workspace.project.loudnessNormalize ? "自动音量均衡（-16 LUFS）" : "保留原音量"}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span>将使用的方案版本</span>
+                <span
+                  data-testid="export-modal-options-version"
+                  className="text-[var(--text-primary)] tabular-nums inline-flex items-center gap-1.5"
+                >
+                  {optionsLoading ? (
+                    "读取中…"
+                  ) : optionsError ? (
+                    <span className="text-[var(--accent-danger-text)]">读取失败</span>
+                  ) : optionsRecord ? (
+                    <>
+                      <span>
+                        方案 v{optionsRecord.revision}
+                        {optionsRecord.contentSha256
+                          ? ` · ${optionsRecord.contentSha256.slice(0, 8)}`
+                          : ""}
+                      </span>
+                      {optionsDirty && (
+                        <button
+                          type="button"
+                          disabled={exporting || savingOptions}
+                          data-testid="save-project-export-options-btn"
+                          onClick={() => void handleSaveProjectOptions()}
+                          className="btn-secondary !h-5 !px-1.5 !text-[10px]"
+                        >
+                          {savingOptions ? "保存中…" : "保存方案"}
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    "默认方案 v0"
+                  )}
                 </span>
               </div>
               <div className="flex justify-between gap-2">
@@ -449,7 +540,11 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
             {episodeId && (
               <ExportAdvancedOptions
                 projectId={workspace.project.id} episodeId={episodeId} disabled={exporting}
-                encoderPreference={encoderPreference} onEncoderPreferenceChange={setEncoderPreference}
+                encoderPreference={encoderPreference}
+                onEncoderPreferenceChange={(pref) => {
+                  setEncoderPreference(pref);
+                  useExportV3Store.getState().setEncoderPreference(pref);
+                }}
               />
             )}
 
@@ -472,7 +567,12 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
             </div>
           </div>
 
-          <div data-testid="export-modal-footer" className="px-5 py-3.5 border-t border-[var(--border-subtle)] flex justify-end gap-2 shrink-0 bg-[var(--bg-surface)]">
+          <div data-testid="export-modal-footer" className="px-5 py-3.5 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2 shrink-0 bg-[var(--bg-surface)]">
+            {optionsError && (
+              <span role="alert" className="text-[11px] text-[var(--accent-danger-text)] mr-auto">
+                输出方案读取失败：{optionsError}
+              </span>
+            )}
             {exporting ? (
               <button type="button" disabled={canceling} data-testid="cancel-export-mp4" className="btn-secondary text-[var(--accent-danger-text)] border-[var(--accent-danger-border)]" onClick={() => void handleCancelExport()}>
                 <Square className="w-3 h-3 fill-current" />
@@ -482,8 +582,10 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
               <button type="button" className="btn-secondary" onClick={() => setOpen(false)}>关闭</button>
             )}
             <button
-              type="button" disabled={blocked || exporting || preflightLoading} data-testid="confirm-export-mp4"
-              onClick={() => void exportCurrentEpisode({ runQc: exportMode === "formal" ? true : runQc, exportMode, encoderPreference })}
+              type="button"
+              disabled={blocked || exporting || preflightLoading || optionsLoading || savingOptions || Boolean(optionsError)}
+              data-testid="confirm-export-mp4"
+              onClick={() => void handleConfirmExport()}
               className="btn-primary"
             >
               <Download className="w-3.5 h-3.5" />

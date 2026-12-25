@@ -84,6 +84,16 @@ export function ExportAdvancedOptions(props: {
             {probe ? probe.label : "正在探测编码器…"}
           </span>
         </div>
+        {probe?.unavailableReasons && Object.keys(probe.unavailableReasons).length > 0 && (
+          <details className="text-[10px] text-[var(--text-muted)]">
+            <summary className="cursor-pointer">硬件编码测试详情；不可用时自动使用 CPU</summary>
+            {Object.entries(probe.unavailableReasons).map(([encoder, reason]) => (
+              <div key={encoder} className="break-all">
+                {encoder}：{reason}
+              </div>
+            ))}
+          </details>
+        )}
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
@@ -169,8 +179,10 @@ export function ExportAdvancedOptions(props: {
         projectId={projectId}
         episodeId={episodeId}
         aigcLabeling={useExportV3Store((s) => s.aigcLabeling)}
+        aigcLabelText={useExportV3Store((s) => s.aigcLabelText)}
         autoRoomTone={useExportV3Store((s) => s.autoRoomTone)}
         onToggleAigc={(v) => useExportV3Store.getState().setAigcLabeling(v)}
+        onChangeAigcLabelText={(v) => useExportV3Store.getState().setAigcLabelText(v)}
         onToggleRoomTone={(v) => useExportV3Store.getState().setAutoRoomTone(v)}
       />
     </div>

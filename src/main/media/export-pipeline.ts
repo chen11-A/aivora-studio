@@ -40,8 +40,11 @@ import { buildEpisodeOverlayAssEvents } from "./overlay-ass";
 import { generateSubtitles } from "./subtitles";
 import { composeSegmentsWithTransitions, type SeamTransitionSpec } from "./transition-composer";
 import { applyV3ExportPostPass } from "./export-v3-post";
+import { exportVisualReviewProblem } from "./export-visual-review-gate";
+import { addFrameJumpCandidates } from "./frame-jump-scan";
 import { validateNativeDialogueSources } from "./native-dialogue-gate";
 import { assertFinalDialogueAudio } from "./final-dialogue-audio";
+import { readProjectExportOptionsInDb } from "../storage/project-export-options";
 
 export async function exportEpisodeToMp4(params: {
   workspace: ProjectWorkspace;
@@ -56,6 +59,7 @@ export async function exportEpisodeToMp4(params: {
   aigcLabeling?: boolean; aigcLabelText?: string; autoRoomTone?: boolean;
   humanSignedOff?: boolean;
   requireHumanSignOff?: boolean;
+  requireTimedVisualReview?: boolean;
   projects?: ProjectStore;
   seamTransitions?: Record<number, SeamTransitionSpec>;
   onSegmentCacheResult?: (info: { shotId: string; cacheKey: string; cached: boolean }) => void;
@@ -126,6 +130,18 @@ export async function exportEpisodeToMp4(params: {
     takes: resolvedShots,
   });
   if (coverageProblem) return { ok: false, exportMode: effectiveMode, message: coverageProblem };
+
+  const timedReviewProblem = params.projects
+    ? params.projects.withProjectDb(params.workspace.project.id, (db) =>
+        exportVisualReviewProblem(params.workspace, params.projectDir, params.episodeId, {
+          db,
+          requireExplicitTimedReviews: Boolean(params.requireTimedVisualReview),
+        }),
+      )
+    : exportVisualReviewProblem(params.workspace, params.projectDir, params.episodeId, {
+        requireExplicitTimedReviews: Boolean(params.requireTimedVisualReview),
+      });
+  if (timedReviewProblem) return { ok: false, exportMode: effectiveMode, message: timedReviewProblem };
 
   const snapshotDigest = computeEpisodeExportSnapshotDigest(params.workspace, params.episodeId);
   const persistedSignedOff = Boolean(
@@ -374,11 +390,21 @@ export async function exportEpisodeToMp4(params: {
       if (repairRes.status === "failed") throw new Error(repairRes.message);
       if (repairRes.status === "not_applicable") loudnessApplied = false;
     }
+    let effectiveAigcLabelText = params.aigcLabelText;
+    if (params.aigcLabeling && !effectiveAigcLabelText && params.projects) {
+      try {
+        effectiveAigcLabelText = params.projects.withProjectDb(params.workspace.project.id, (db) =>
+          readProjectExportOptionsInDb(db, params.workspace.project.id).options.aigcLabelText,
+        );
+      } catch {
+        // Fallback to default AIGC label text if project options row is absent
+      }
+    }
     const v3Post = await applyV3ExportPostPass({
       scratchDir, masterFile: "master.mp4", totalDurationSec: cursorSec,
       sceneText: epShots.map((s) => s.title + s.visualPrompt).join(" "), ffmpegPath,
       encoderId: resolvedEnc.encoderId, run: runStep, burnAigcWatermark: params.aigcLabeling,
-      aigcLabelText: params.aigcLabelText, embedAigcMetadata: params.aigcLabeling, autoRoomTone: params.autoRoomTone,
+      aigcLabelText: effectiveAigcLabelText, embedAigcMetadata: params.aigcLabeling, autoRoomTone: params.autoRoomTone,
     });
     if (v3Post.encoderUsed) encoderUsed = v3Post.encoderUsed;
     if (v3Post.roomTonePreset && loudnessApplied) {
@@ -425,7 +451,15 @@ export async function exportEpisodeToMp4(params: {
           mp4Path: masterAbs, ffmpegPath, durationSec: actualDuration, hasAudioStream: Boolean(aStream),
           shotWindows, dialogueIntervals, exemptBlackIntervals, exemptFreezeIntervals, exemptSilenceIntervals, loudnessNormalized: loudnessApplied, signal,
         });
-        qcReport = { ...scanned, snapshotDigest };
+        const scannedWithFrameJumps = await addFrameJumpCandidates({
+          report: scanned,
+          ffmpegPath,
+          mediaPath: masterAbs,
+          durationSec: actualDuration,
+          windows: shotWindows,
+          signal,
+        });
+        qcReport = { ...scannedWithFrameJumps, snapshotDigest };
       } catch (qcErr) {
         if (qcErr instanceof MediaProcessAbortedError || signal?.aborted) throw new MediaProcessAbortedError();
         qcReport = { ...buildFailedQcReport(actualDuration, qcErr instanceof Error ? qcErr.message : String(qcErr)), snapshotDigest };
