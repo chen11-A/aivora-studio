@@ -183,8 +183,14 @@ describe("DirectorService proposal, apply, and 1-click undo", () => {
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
     const oauth = new OAuthManager(globalConfig, async () => undefined);
 
-    const demo = projects.openDemoProject();
+    let demo = projects.openDemoProject();
     const epId = demo.episodes[0]!.id;
+    projects.updateEpisode({
+      projectId: demo.project.id,
+      episodeId: epId,
+      scriptText: `${demo.episodes[0]!.scriptText}\n顾沉舟从身后走近。`,
+    });
+    demo = projects.openProject(demo.project.id);
     const beforeShots = demo.shots
       .filter((s) => s.episodeId === epId)
       .sort((a, b) => a.orderIndex - b.orderIndex);

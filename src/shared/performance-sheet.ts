@@ -2,6 +2,7 @@ import {
   compileConcreteContinuityDirectives,
   resolveUpstreamAdoptedTakeForShot,
 } from "./continuity-validator";
+export { performanceContractConflict } from "./performance-sheet-contract";
 import { resolveConfirmedFirstFrameTake } from "./media-selection";
 import {
   buildAudioMouthContract,

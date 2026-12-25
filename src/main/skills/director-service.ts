@@ -45,10 +45,23 @@ import { reviewProposalAgainstScript, reviewWorkspaceEpisode } from "./script-re
 import { AntigravityDirector } from "./antigravity-director";
 import { DirectorWebHandoff } from "./director-web-handoff";
 import { resolveDirectorSplitGate } from "./director-auth-guard";
+import { saveDirectorProposalBaseline } from "./director-proposal-baseline";
+import {
+  assertChunkSceneReferences,
+  DirectorSceneCache,
+  mergeChunkScenes,
+  reusableScenePrefix,
+  sceneChunkRequest,
+} from "./director-scene-chunks";
 
 export class DirectorService {
   private readonly webHandoff = new DirectorWebHandoff();
   private readonly antigravity = new AntigravityDirector();
+  private readonly activeSceneRuns = new Set<string>();
+
+  isSceneRunActive(projectId: string, episodeId: string): boolean {
+    return this.activeSceneRuns.has(`${projectId}:${episodeId}`);
+  }
   constructor(
     private readonly projects: ProjectStore,
     private readonly globalConfig: GlobalConfigStore,
@@ -70,12 +83,18 @@ export class DirectorService {
     projectId: string;
     rawText: string;
     defaultTitle?: string;
+    episodeId?: string;
   }): { ok: boolean; outline?: ScreenwriterOutlineProposal; message: string } {
     const ws = this.projects.openProject(input.projectId);
     if (!input.rawText.trim()) {
       return { ok: false, message: "请先粘贴小说原文或剧本正文" };
     }
-    if (isCreativeBriefOnly(input.rawText)) return { ok: false, message: "这是创意要求，请先在「从创意写剧本」里生成正文。" };
+    const ep = ws.episodes.find(
+      (item) => item.id === input.episodeId && item.scriptText === input.rawText,
+    );
+    if (ep?.contentMode === "idea" || (ep?.contentMode !== "script" && isCreativeBriefOnly(input.rawText))) {
+      return { ok: false, message: "这是创意要求，请先在「从创意写剧本」里生成正文。" };
+    }
     const outline = buildScreenwriterOutline({
       rawText: input.rawText,
       defaultTitle: input.defaultTitle,
@@ -105,6 +124,8 @@ export class DirectorService {
     systemPrompt: string;
     userPrompt: string;
     maxOutputTokens?: number;
+    beforeDispatch?: () => void;
+    onReserved?: (ledgerId: string) => void;
   }): Promise<BudgetedTextCallResult> {
     return runBudgetedTextModelCall(
       {
@@ -132,11 +153,22 @@ export class DirectorService {
     if (!ep) return { ok: false, message: "找不到指定分集" };
     if (!ep.scriptText.trim()) return { ok: false, message: "当前分集剧本为空，请先写剧本或粘贴小说" };
 
-    if (isCreativeBriefOnly(ep.scriptText)) {
+    if (
+      ep.contentMode === "idea" ||
+      ((!ep.contentMode || ep.contentMode === "legacy") && isCreativeBriefOnly(ep.scriptText))
+    ) {
       return { ok: false, message: "当前只有创意，还没有可拆镜的剧本。请先使用「从创意写剧本」。" };
     }
-    if (input.antigravity) return this.antigravity.run(input, () => this.projects.openProject(input.projectId));
-    if (input.webHandoff) return this.webHandoff.run(ws, input);
+    if (input.antigravity) {
+      const result = await this.antigravity.run(input, () => this.projects.openProject(input.projectId));
+      if (result.proposal) saveDirectorProposalBaseline(this.projects, ws, result.proposal);
+      return result;
+    }
+    if (input.webHandoff) {
+      const result = this.webHandoff.run(ws, input);
+      if (result.proposal) saveDirectorProposalBaseline(this.projects, ws, result.proposal);
+      return result;
+    }
 
     const softTarget = Math.max(4, Math.min(40, input.softTargetShotsPerScene ?? MAX_SHOTS_PER_SCENE));
     const paragraphs = splitNovelParagraphs(ep.scriptText);
@@ -178,6 +210,7 @@ export class DirectorService {
       return { ok: false, errorCode: gate.errorCode, message: gate.message };
     }
     if (gate.action === "run_offline") {
+      const offlineOpt = (input as { offlineOption?: "conservative" | "compact" }).offlineOption;
       const proposal = stampDirectorProposalSnapshot(
         ws,
         ep.id,
@@ -185,8 +218,11 @@ export class DirectorService {
           existingAssets: ws.assets,
           softTargetShotsPerScene: softTarget,
           sceneDrafts: persistedSceneDrafts,
+          offlineOption: offlineOpt,
+          contentMode: ep.contentMode,
         }),
       );
+      saveDirectorProposalBaseline(this.projects, ws, proposal);
       return {
         ok: true,
         proposal,
@@ -293,59 +329,112 @@ export class DirectorService {
           activeChunks.push({ scDraft, rangeLabel, userPrompt });
         }
 
+        const cache = new DirectorSceneCache(this.projects, input.projectId, ep.id);
+        const requestFor = (
+          chunk: (typeof activeChunks)[number],
+          preceding?: DirectorProposedScene,
+        ) =>
+          sceneChunkRequest({
+            projectId: input.projectId,
+            episodeId: ep.id,
+            ws,
+            config: snap,
+            system: DIRECTOR_SYSTEM_PROMPT,
+            draft: chunk.scDraft,
+            markedParagraphs,
+            prompt: chunk.userPrompt,
+            preceding,
+          });
+        const { count: cachedPrefix, preceding } = reusableScenePrefix(
+          activeChunks,
+          cache,
+          requestFor,
+          (scenes) => assertChunkSceneReferences(scenes, ws, ep.id),
+        );
         const headroom = checkMultiCallTextBudgetHeadroom(
           { projects: this.projects, globalConfig: this.globalConfig },
           {
             projectId: input.projectId,
-            promptLengths: activeChunks.map((c) => DIRECTOR_SYSTEM_PROMPT.length + c.userPrompt.length),
+            promptLengths: activeChunks.slice(cachedPrefix).map(
+              (chunk, index) =>
+                DIRECTOR_SYSTEM_PROMPT.length +
+                requestFor(chunk, index === 0 ? preceding : undefined).prompt.length +
+                (index === 0 ? 0 : 20000),
+            ),
             purposeLabel: `逐场导演拆镜（${ep.title}）`,
             maxOutputTokens: 8192,
           },
         );
         if (!headroom.ok) return { ok: false, message: headroom.message };
 
-        for (const { scDraft, rangeLabel, userPrompt } of activeChunks) {
-          try {
-            const aiRes = await this.runConfiguredTextModel({
-              projectId: input.projectId,
-              purpose: `逐场拆镜：${rangeLabel}`,
-              systemPrompt: DIRECTOR_SYSTEM_PROMPT,
-              userPrompt,
-              maxOutputTokens: 8192,
-            });
-            if (!aiRes.ok) return { ok: false, message: aiRes.message };
-            providerSummary = aiRes.providerSummary;
-            const parsed = parseDirectorProposalJson(aiRes.rawText, providerSummary);
-            // Flatten multi-scene AI output back into this single disjoint scDraft interval to preserve exact partition invariants
-            const mergedShots = parsed.scenes.flatMap((sc) =>
-              sc.shots.map((sh) => ({
-                ...sh,
-                sourceSpan: alignShotSourceSpan(
-                  sh,
-                  paragraphs,
-                  scDraft.paragraphStart,
-                  scDraft.paragraphEnd,
-                ),
-              })),
-            );
-            if (mergedShots.length > 0) {
-              collectedScenes.push({
-                title: parsed.scenes[0]?.title || scDraft.title,
-                locationName: parsed.scenes[0]?.locationName ?? scDraft.locationName,
-                summary: parsed.scenes[0]?.summary || scDraft.summary,
-                paragraphStart: scDraft.paragraphStart,
-                paragraphEnd: scDraft.paragraphEnd,
-                shots: mergedShots,
-              });
+        const sceneRunKey = `${input.projectId}:${ep.id}`;
+        if (this.activeSceneRuns.has(sceneRunKey)) {
+          return { ok: false, message: "该分集正在逐场拆镜，请等待当前任务结束后再重试。" };
+        }
+        this.activeSceneRuns.add(sceneRunKey);
+        try {
+          for (const chunk of activeChunks) {
+            try {
+              const { scDraft, rangeLabel } = chunk;
+              const { prompt: actualPrompt, cacheKey } = requestFor(chunk, collectedScenes.at(-1));
+              const cached = cache.get(cacheKey);
+              const assertCurrent = () => {
+                if (JSON.stringify(this.projects.openProject(input.projectId)) !== JSON.stringify(ws)) {
+                  throw new Error("作品内容已变化，请重新拆镜。");
+                }
+              };
+              assertCurrent();
+              if (!cached) {
+                cache.begin(cacheKey, rangeLabel, snap.routing.script?.modelId ?? "未知模型");
+              }
+              const aiRes = cached
+                ? null
+                : await this.runConfiguredTextModel({
+                    projectId: input.projectId,
+                    purpose: `逐场拆镜：${rangeLabel}`,
+                    systemPrompt: DIRECTOR_SYSTEM_PROMPT,
+                    userPrompt: actualPrompt,
+                    maxOutputTokens: 8192,
+                    beforeDispatch: assertCurrent,
+                    onReserved: (ledgerId) => cache.attachLedger(cacheKey, ledgerId),
+                  });
+              assertCurrent();
+              if (aiRes && !aiRes.ok) {
+                cache.finishIfUndispatched(cacheKey);
+                return { ok: false, message: aiRes.message };
+              }
+              providerSummary = cached?.providerSummary ?? aiRes!.providerSummary;
+              const parsed = cached ?? parseDirectorProposalJson(aiRes!.rawText, providerSummary);
+              assertChunkSceneReferences(parsed.scenes, ws, ep.id);
+              if (!cached) {
+                cache.put(cacheKey, {
+                  scenes: parsed.scenes,
+                  assets: parsed.assets,
+                  providerSummary,
+                });
+              }
+              collectedScenes.push(
+                ...mergeChunkScenes(parsed.scenes, scDraft, (sh) => ({
+                  ...sh,
+                  sourceSpan: alignShotSourceSpan(
+                    sh,
+                    paragraphs,
+                    scDraft.paragraphStart,
+                    scDraft.paragraphEnd,
+                  ),
+                })),
+              );
+              collectedAssets.push(...parsed.assets);
+            } catch (scErr) {
+              const detail = scErr instanceof Error ? scErr.message : "返回格式异常";
+              return {
+                ok: false,
+                message: `逐场拆镜在 ${chunk.rangeLabel} 失败（${detail}）。建议在「长小说预分场」中将该场拆小后重试，不影响其他场次原文。`,
+              };
             }
-            collectedAssets.push(...parsed.assets);
-          } catch (scErr) {
-            const detail = scErr instanceof Error ? scErr.message : "返回格式异常";
-            return {
-              ok: false,
-              message: `逐场拆镜在 ${rangeLabel} 失败（${detail}）。建议在「长小说预分场」中将该场拆小后重试，不影响其他场次原文。`,
-            };
           }
+        } finally {
+          this.activeSceneRuns.delete(sceneRunKey);
         }
       }
 
@@ -395,6 +484,7 @@ export class DirectorService {
       const reviewReport = reviewProposalAgainstScript({
         proposal: withTraces,
         scriptText: ep.scriptText,
+        contentMode: ep.contentMode,
         existingAssets: ws.assets,
         episodeTitle: ep.title,
       });
@@ -402,6 +492,8 @@ export class DirectorService {
         ...withTraces,
         reviewReport,
       });
+      saveDirectorProposalBaseline(this.projects, ws, proposal);
+      if (shouldChunkByScene) new DirectorSceneCache(this.projects, input.projectId, ep.id).clear();
       return {
         ok: true,
         proposal,
@@ -420,6 +512,9 @@ export class DirectorService {
     episodeId: string;
     proposal: DirectorProposal;
     allowIncompleteEnding?: boolean;
+    allowDialogueAdaptation?: boolean;
+    allowNormalizations?: boolean;
+    shotFieldChoices?: Record<string, "keep" | "proposal">;
   }): ApplyDirectorResult {
     return applyDirectorProposalToDb(this.projects, input);
   }
