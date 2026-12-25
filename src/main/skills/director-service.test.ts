@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { addAndSelectSyntheticTake } from "./director-test-helpers";
 import { OAuthManager } from "../auth/auth-manager";
 import { createSecretVault } from "../auth/secret-vault";
 import { GlobalConfigStore } from "../storage/global-store";
@@ -292,9 +293,9 @@ describe("DirectorService proposal, apply, and 1-click undo", () => {
     const [shot1, shot2, shot3] = [origShots[0]!, origShots[1]!, origShots[2]!];
 
     // Attach distinct selected video takes and hand-customized subtitles to all 3 shots of《晚照书店》
-    projects.addSyntheticTake({ projectId: demo.project.id, shotId: shot1.id, kind: "video", label: "v_shot1" });
-    projects.addSyntheticTake({ projectId: demo.project.id, shotId: shot2.id, kind: "video", label: "v_shot2" });
-    projects.addSyntheticTake({ projectId: demo.project.id, shotId: shot3.id, kind: "video", label: "v_shot3" });
+    addAndSelectSyntheticTake(projects, { projectId: demo.project.id, shotId: shot1.id, kind: "video", label: "v_shot1" });
+    addAndSelectSyntheticTake(projects, { projectId: demo.project.id, shotId: shot2.id, kind: "video", label: "v_shot2" });
+    addAndSelectSyntheticTake(projects, { projectId: demo.project.id, shotId: shot3.id, kind: "video", label: "v_shot3" });
 
     projects.updateShot({ projectId: demo.project.id, shotId: shot1.id, subtitle: "【手修字幕A】雨后初晴的老街" });
     projects.updateShot({ projectId: demo.project.id, shotId: shot2.id, subtitle: "【手修字幕B】林晚橱窗驻足" });
@@ -521,7 +522,7 @@ describe("DirectorService proposal, apply, and 1-click undo", () => {
     expect(applied.undoToken).toBeTruthy();
 
     // User adds a new video take to the shot AFTER accepting the director proposal
-    const afterAdd = projects.addSyntheticTake({
+    const afterAdd = addAndSelectSyntheticTake(projects, {
       projectId: demo.project.id,
       shotId: origShot0.id,
       kind: "video",

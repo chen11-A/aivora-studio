@@ -21,8 +21,11 @@ it.each(["current", "legacy"])("拆镜 → 清理 → 重启 → 撤销保留全
     const shotId = project.shots[0]!.id;
     const extraPaths = ["assets/尾帧.png", "assets/角度.mp4", "assets/脚步.wav"];
     for (const file of extraPaths) writeFileSync(path.join(project.dirPath, file), file);
-    projects.addSyntheticTake({ projectId, shotId, kind: "video", label: "原选版" });
-    projects.addSyntheticTake({ projectId, shotId, kind: "speech", label: "已采用台词" });
+    for (const kind of ["video", "speech"] as const) {
+      const created = projects.addSyntheticTake({ projectId, shotId, kind, label: "待采用版本" });
+      const take = created.takes.filter((item) => item.shotId === shotId && item.kind === kind).sort((a, b) => b.versionNumber - a.versionNumber)[0]!;
+      projects.selectTake({ projectId, shotId, takeId: take.id, kind });
+    }
     projects.updateShot({
       projectId, shotId, trimInSec: 0.2, trimOutSec: 3.4, playbackRate: 1.5, freezeTailSec: 0.4,
       impactFx: "shake_light", colorGradePreset: "bw_flashback", reframe: { zoom: 1.25, panX: 0.1, panY: -0.2 },

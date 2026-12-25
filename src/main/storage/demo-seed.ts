@@ -187,8 +187,8 @@ export function populateDemoProject(db: SqliteDriver, created: ProjectWorkspace)
       now,
     );
     db.run("INSERT INTO scenes (id, episode_id, order_index, title, summary) VALUES (?, ?, 0, '第三场 · 书店阁楼', '林晚发现夹在笔记中的旧车票')", ep2SceneId, ep2Id);
-    db.run(`INSERT INTO shots (id, scene_id, episode_id, order_index, title, scale, camera_move, duration_sec, visual_prompt, dialogue, speaker, speaker_asset_id, speaker_status, subtitle, selected_image_take_id, updated_at)
-      VALUES (?, ?, ?, 0, '镜 01 · 阁楼旧票', '近景', '固定', 4, '阁楼暖光下，林晚翻开笔记，一张旧火车票从书页滑出', '原来当年父亲根本没有离开这座城……', '林晚', 'ast_linwan', 'confirmed', '原来当年父亲根本没有离开这座城……', ?, ?)`, ep2ShotId, ep2SceneId, ep2Id, ep2TakeId, now);
+    db.run(`INSERT INTO shots (id, scene_id, episode_id, order_index, title, scale, camera_move, duration_sec, visual_prompt, dialogue, speaker, speaker_asset_id, speaker_status, subtitle, character_asset_ids_json, selected_image_take_id, updated_at)
+      VALUES (?, ?, ?, 0, '镜 01 · 阁楼旧票', '近景', '固定', 4, '阁楼暖光下，林晚翻开笔记，一张旧火车票从书页滑出', '原来当年父亲根本没有离开这座城……', '林晚', 'ast_linwan', 'confirmed', '原来当年父亲根本没有离开这座城……', '["ast_linwan"]', ?, ?)`, ep2ShotId, ep2SceneId, ep2Id, ep2TakeId, now);
     db.run("INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, created_at) VALUES (?, ?, 'image', 1, ?, ?, '阁楼旧票示例占位', '示例占位', 1, ?)", ep2TakeId, ep2ShotId, ep2Frame.mediaPath, ep2Frame.mediaSha256, now);
     db.run(
       `UPDATE scenes SET title = '第一场 · 晚照书店外', location_asset_id = 'ast_shop', summary = '雨后傍晚，林晚重返老街书店门口' WHERE id = ?`,

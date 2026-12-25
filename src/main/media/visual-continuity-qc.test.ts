@@ -92,6 +92,7 @@ describe("M4 0-cost dHash + RGB visual continuity pre-screen, SKILL.md performan
       ]);
 
       const shot = ws0.shots[0]!;
+      projects.updateShot({ projectId, shotId: shot.id, durationSec: 1.2, trimInSec: 0, trimOutSec: 1.2 });
       projects.importShotTakeFromPath({
         projectId,
         shotId: shot.id,

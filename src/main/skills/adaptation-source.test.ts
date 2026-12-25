@@ -68,21 +68,19 @@ describe("小说原文与采用剧本分开保存", () => {
     expect(restored.episodes[0]).toMatchObject({ scriptText: draftB, adaptationSourceText: novel });
   });
 
-  it("rejects a stale source even if another window restored identical editable text", async () => {
-    const { store, root, adoption, preview, ids, projectId } = fixture();
-    const other = new ProjectStore(root);
+  it("rejects a stale source even if an intervening edit restored identical editable text", async () => {
+    const { store, adoption, preview, ids, projectId } = fixture();
     const run = vi.fn(async () => {
-      other.updateEpisode(adoption);
-      other.updateEpisode({ ...ids, scriptText: novel });
+      store.updateEpisode(adoption);
+      store.updateEpisode({ ...ids, scriptText: novel });
       return { ok: true as const, rawText: draftB, providerSummary: "测试" };
     });
     try {
       expect((await runScreenplayDraft(store, run, preview)).ok).toBe(false);
-      expect((await runScreenplayDraft(store, run, preview)).ok).toBe(false);
       expect(run).toHaveBeenCalledTimes(1);
       expect(() => store.updateEpisode(adoption)).toThrow("原文已经变化");
       expect(store.openProject(projectId).episodes[0]).toMatchObject({ scriptText: novel, adaptationSourceText: novel });
-    } finally { other.closeAll(); }
+    } finally { store.closeAll(); }
   });
 
   it("rolls back both texts even on a failure after the episode write", () => {

@@ -78,9 +78,9 @@ describe("Batch 1 Audit Regressions: confirmed media, external provenance, dialo
     const vidFile = path.join(base, "cand.mp4");
     await runMediaBinary(ff.ffmpegPath!, [
       "-hide_banner", "-nostdin", "-y",
-      "-f", "lavfi", "-i", "color=c=0x224488:s=320x180:r=24:d=2",
-      "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=2",
-      "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", vidFile,
+      "-f", "lavfi", "-i", "color=c=0x224488:s=320x180:r=24:d=4",
+      "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=4",
+      "-t", "4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", vidFile,
     ]);
 
     // Import image & video takes, then explicitly clear selected IDs so ONLY unconfirmed candidates exist

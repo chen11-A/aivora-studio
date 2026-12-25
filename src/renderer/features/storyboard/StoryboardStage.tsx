@@ -10,6 +10,7 @@ import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedCon
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
+import { flushPendingSaves, isCurrentStudioSession, studioSessionToken } from "../../store/useStudioStore";
 import { ExternalWorkflowModal } from "./ExternalWorkflowModal";
 import { GridKeyframeModal } from "./GridKeyframeModal";
 import { isPerformanceSheetDraftDirty } from "./performance-sheet-draft-state";
@@ -35,10 +36,12 @@ export function StoryboardStage() {
   const [viewMode, setViewMode] = useState<"detail" | "grid" | "canvas">("detail");
   const [inspectorWidthPx, setInspectorWidthPx] = useState(296);
   const [detectedDownload, setDetectedDownload] = useState<ExternalDownloadEvent | null>(null);
+  const [assigningDownload, setAssigningDownload] = useState(false);
   const [canvasDragOver, setCanvasDragOver] = useState(false);
   const [copiedFlow, setCopiedFlow] = useState(false);
 
   const workspace = useStudioStore((s) => s.workspace);
+  const showToast = useStudioStore((s) => s.showToast);
   const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
   const activeShotId = useStudioStore((s) => s.activeShotId);
   const sidebarCollapsed = useStudioStore((s) => s.sidebarCollapsed);
@@ -390,12 +393,31 @@ export function StoryboardStage() {
               shotTakes={shotTakes}
               activeTake={activeTake}
               detectedDownload={detectedDownload}
+              assigningDownload={assigningDownload}
               copiedFlow={copiedFlow}
               resolveSrc={resolveSrc}
               onDismissDownload={() => setDetectedDownload(null)}
               onAdoptDownload={(ev) => {
-                setDetectedDownload(null);
-                if (currentShot) void importShotTake(currentShot.id, ev.mediaKind, ev.filePath);
+                if (!currentShot || !workspace || assigningDownload) return;
+                if (!ev.inboxItemId) { showToast("请在收件箱中选择该文件并归入目标镜头"); return; }
+                const session = studioSessionToken(), projectId = workspace.project.id, shotId = currentShot.id;
+                setAssigningDownload(true);
+                void (async () => {
+                  try {
+                    if (!(await flushPendingSaves()) || !isCurrentStudioSession(session, projectId)) return;
+                    const res = await client.assignExternalInboxItem({ projectId, shotId, itemId: ev.inboxItemId!, adoptImmediately: false });
+                    if (!isCurrentStudioSession(session, projectId)) return;
+                    if (res.ok && res.workspace) {
+                      useStudioStore.getState().applyIncomingWorkspace(res.workspace);
+                      setDetectedDownload((current) => (current?.inboxItemId === ev.inboxItemId ? null : current));
+                    }
+                    showToast(res.message);
+                  } catch (err) {
+                    if (isCurrentStudioSession(session, projectId)) showToast(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    if (isCurrentStudioSession(session, projectId)) setAssigningDownload(false);
+                  }
+                })();
               }}
               onCopyOpenFlow={() => void handleCopyPromptAndOpenFlow()}
               onOpenExternalPack={() => setExternalModalOpen(true)}

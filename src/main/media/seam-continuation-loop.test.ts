@@ -138,7 +138,7 @@ describe("《最后一班渡船》第 15→16 镜「看接缝 → 生成接续�
       makeTwoPhaseMp4(ffmpegPath, twoPhase15Mp4, "#00cc44", "#dd2222"),
       makeSolidMp4(ffmpegPath, shot16OrigMp4, "#666699", 3.0),
       makeSolidMp4(ffmpegPath, blueOtherMp4, "#223344", 2.0),
-      makeSolidMp4(ffmpegPath, apiReturnMp4, "#33aacc", 2.2),
+      makeSolidMp4(ffmpegPath, apiReturnMp4, "#33aacc", 3.2),
       makeSolidMp4(ffmpegPath, returnHandoverMp4, "#2277ff", 2.5),
     ]);
 

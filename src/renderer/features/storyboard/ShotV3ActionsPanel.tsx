@@ -1,20 +1,31 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, AudioLines, Eye, Paintbrush, Palette, Scissors, Sparkles, Wand2 } from "lucide-react";
 import { runZeroTokenContinuityLint } from "@shared/continuity-linter";
 import { resolveConfirmedFirstFrameTake } from "@shared/media-selection";
 import type { ProjectWorkspace, Shot } from "@shared/types/domain";
 import { getDesktopClient } from "../../lib/desktop-client";
-import { useStudioStore } from "../../store/useStudioStore";
+import { isCurrentStudioSession, studioSessionToken, useStudioStore } from "../../store/useStudioStore";
+import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { MaskInpaintModal } from "./MaskInpaintModal";
 
 export function ShotV3ActionsPanel({ workspace, shot }: { workspace: ProjectWorkspace; shot: Shot }) {
   const showToast = useStudioStore((s) => s.showToast);
   const editShot = useStudioStore((s) => s.editShot);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [visualNote, setVisualNote] = useState<{ score: number | null; issues: string[]; summary: string } | null>(null);
+  const [visualNote, setVisualNote] = useState<{ key: string; score: number | null; issues: string[]; summary: string } | null>(null);
   const [inpaintOpen, setInpaintOpen] = useState(false);
+  const [syncPreview, setSyncPreview] = useState<{ oldDurationSec: number; newDurationSec: number; autoTrimmedOutSec?: number; speechTakeId: string; speechDurationSec: number; visualTakeId: string | null; visualDurationSec: number | null; updatedAt: string } | null>(null);
   const [retakeIn, setRetakeIn] = useState(0);
   const [retakeOut, setRetakeOut] = useState(Math.min(shot.durationSec, 1.5));
+  const visualKey = JSON.stringify([workspace.project.id, shot, workspace.takes.filter((take) => take.shotId === shot.id), workspace.assets]);
+  const currentKey = useRef(visualKey);
+  const requestSequence = useRef(0);
+  currentKey.current = visualKey;
+  useEffect(() => {
+    requestSequence.current += 1;
+    setVisualNote(null); setBusyKey(null); setInpaintOpen(false); setSyncPreview(null);
+    setRetakeIn(0); setRetakeOut(Math.min(shot.durationSec, 1.5));
+  }, [workspace.project.id, shot.id]);
 
   const epShots = useMemo(
     () => workspace.shots.filter((s) => s.episodeId === shot.episodeId).sort((a, b) => a.orderIndex - b.orderIndex),
@@ -30,31 +41,67 @@ export function ShotV3ActionsPanel({ workspace, shot }: { workspace: ProjectWork
   const firstFrameUrl = firstFrameTake ? client.mediaUrl(workspace.project.id, firstFrameTake.mediaPath) : null;
 
   async function runAction(key: string, fn: () => Promise<{ ok: boolean; workspace?: ProjectWorkspace; message: string }>) {
+    const session = studioSessionToken(), projectId = workspace.project.id, requestId = ++requestSequence.current;
     setBusyKey(key);
     try {
       const res = await fn();
-      if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
+      if (!isCurrentStudioSession(session, projectId)) return;
+      if (res.ok && res.workspace) useStudioStore.getState().applyIncomingWorkspace(res.workspace);
       showToast(res.message);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
+      if (isCurrentStudioSession(session, projectId)) showToast(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusyKey(null);
+      if (isCurrentStudioSession(session, projectId) && requestSequence.current === requestId) setBusyKey(null);
     }
   }
 
   async function handleVisualReview() {
+    const session = studioSessionToken(), projectId = workspace.project.id, requestKey = currentKey.current, requestId = ++requestSequence.current;
     setBusyKey("vlm");
     try {
       const res = await client.inspectShotVisuals({ projectId: workspace.project.id, shotId: shot.id });
+      if (!isCurrentStudioSession(session, projectId) || currentKey.current !== requestKey) return;
       if (res.ok) {
-        setVisualNote({ score: res.score ?? null, issues: res.issues ?? [], summary: res.noteText ?? res.message });
+        setVisualNote({ key: requestKey, score: res.score ?? null, issues: res.issues ?? [], summary: res.noteText ?? res.message });
       }
       showToast(res.message);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
+      if (isCurrentStudioSession(session, projectId) && currentKey.current === requestKey) showToast(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusyKey(null);
+      if (isCurrentStudioSession(session, projectId) && requestSequence.current === requestId) setBusyKey(null);
     }
+  }
+
+  async function previewSync() {
+    const session = studioSessionToken(), key = currentKey.current, projectId = workspace.project.id, requestId = ++requestSequence.current;
+    setBusyKey("sync");
+    try {
+      const res = await client.syncShotDurationsToSpeech({ projectId, episodeId: shot.episodeId, shotId: shot.id, dryRun: true });
+      if (!isCurrentStudioSession(session, projectId) || currentKey.current !== key) return;
+      const change = res.ok ? res.changes[0] : undefined;
+      setSyncPreview(change ? { ...change, updatedAt: shot.updatedAt } : null);
+      if (!change) showToast(res.message);
+    } catch (err) { if (isCurrentStudioSession(session, projectId) && currentKey.current === key) showToast(err instanceof Error ? err.message : String(err)); }
+    finally { if (isCurrentStudioSession(session, projectId) && requestSequence.current === requestId) setBusyKey(null); }
+  }
+
+  async function confirmSync() {
+    if (!syncPreview) return;
+    const session = studioSessionToken(), projectId = workspace.project.id, key = currentKey.current, requestId = ++requestSequence.current;
+    setBusyKey("sync");
+    try {
+      const res = await client.syncShotDurationsToSpeech({ projectId, episodeId: shot.episodeId, shotId: shot.id,
+        expectedShotUpdatedAt: syncPreview.updatedAt, expectedSpeechTakeId: syncPreview.speechTakeId, expectedSpeechDurationSec: syncPreview.speechDurationSec, expectedVisualTakeId: syncPreview.visualTakeId, expectedVisualDurationSec: syncPreview.visualDurationSec });
+      if (!isCurrentStudioSession(session, projectId)) return;
+      if (res.ok && res.workspace && res.changes.length) {
+        const updated = res.workspace.shots.find((item) => item.id === shot.id);
+        if (updated) useEditHistoryStore.getState().recordShotPatch({ projectId, prevShot: shot, patch: { shotId: shot.id, durationSec: updated.durationSec, trimOutSec: updated.trimOutSec }, label: "按配音对齐本镜时长" });
+        useStudioStore.getState().applyIncomingWorkspace(res.workspace);
+      }
+      if (currentKey.current === key) setSyncPreview(null);
+      showToast(res.message);
+    } catch (err) { if (isCurrentStudioSession(session, projectId)) showToast(err instanceof Error ? err.message : String(err)); }
+    finally { if (isCurrentStudioSession(session, projectId) && requestSequence.current === requestId) setBusyKey(null); }
   }
 
   return (
@@ -92,7 +139,7 @@ export function ShotV3ActionsPanel({ workspace, shot }: { workspace: ProjectWork
 
       <div className="grid grid-cols-2 gap-1.5">
         <button type="button" disabled={busyKey !== null} onClick={() => void handleVisualReview()} className="btn-secondary !py-1 !px-2 justify-start">
-          <Eye className="w-3 h-3 shrink-0" /> {busyKey === "vlm" ? "审片中…" : "VLM 视觉审片"}
+          <Eye className="w-3 h-3 shrink-0" /> {busyKey === "vlm" ? "初筛中…" : "本地视觉初筛"}
         </button>
         <button type="button" disabled={busyKey !== null || !firstFrameUrl} onClick={() => setInpaintOpen(true)} className="btn-secondary !py-1 !px-2 justify-start">
           <Paintbrush className="w-3 h-3 shrink-0" /> 蒙版局部重绘
@@ -106,10 +153,15 @@ export function ShotV3ActionsPanel({ workspace, shot }: { workspace: ProjectWork
         <button type="button" disabled={busyKey !== null} onClick={() => void runAction("sts", () => client.runStsVoiceSwap({ projectId: workspace.project.id, shotId: shot.id }))} className="btn-secondary !py-1 !px-2 justify-start">
           <AudioLines className="w-3 h-3 shrink-0" /> {busyKey === "sts" ? "换声中…" : "STS 原声换音色"}
         </button>
-        <button type="button" disabled={busyKey !== null} onClick={() => void runAction("sync", () => client.syncShotDurationsToSpeech({ projectId: workspace.project.id, episodeId: shot.episodeId }))} className="btn-secondary !py-1 !px-2 justify-start">
-          <AudioLines className="w-3 h-3 shrink-0" /> {busyKey === "sync" ? "对齐中…" : "音频优先对齐时长"}
+        <button type="button" disabled={busyKey !== null} onClick={() => void previewSync()} className="btn-secondary !py-1 !px-2 justify-start">
+          <AudioLines className="w-3 h-3 shrink-0" /> {busyKey === "sync" ? "计算中…" : "预览本镜音频对齐"}
         </button>
       </div>
+
+      {syncPreview && <div className="border rounded-md p-2" role="status">本镜时长 {syncPreview.oldDurationSec}s → {syncPreview.newDurationSec}s{syncPreview.autoTrimmedOutSec !== undefined ? `，出点 → ${syncPreview.autoTrimmedOutSec}s` : ""}
+        <button type="button" disabled={busyKey !== null} onClick={() => void confirmSync()} className="btn-secondary ml-2">确认对齐本镜</button>
+        <button type="button" onClick={() => setSyncPreview(null)} className="btn-secondary ml-2">取消</button>
+      </div>}
 
       <div className="flex items-center gap-1.5 pt-1 border-t border-[var(--border-subtle)] text-[10px]">
         <Scissors className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
@@ -128,7 +180,7 @@ export function ShotV3ActionsPanel({ workspace, shot }: { workspace: ProjectWork
         </button>
       </div>
 
-      {visualNote && (
+      {visualNote && visualNote.key === visualKey && (
         <div className="rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2 py-1.5 text-[10px] text-[var(--text-secondary)] flex flex-col gap-0.5">
           <div className="font-medium text-[var(--text-primary)]">
             审片评分：{visualNote.score ?? "—"} · {visualNote.summary}

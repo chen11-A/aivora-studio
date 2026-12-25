@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { episodeSubtitleCutDigest, isEpisodeSubtitleTrackStale } from "../../shared/episode-subtitle-track";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import { ProjectStore } from "../storage/project-store";
 import { recordEpisodeReviewSignOff } from "./delivery-journal";
@@ -118,8 +119,9 @@ describe("v2.5.1 Cross-Shot Episode SRT Import -> Export -> Timestamp Round-Trip
     // Persist episode.subtitleCues to SQLite (matching EPISODE_IMPORT_SRT_SUBTITLES IPC)
     store.withProjectDb(ws0.project.id, (db) => {
       db.run(
-        `UPDATE episodes SET subtitle_cues_json = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE episodes SET subtitle_cues_json = ?, subtitle_cut_digest = ?, updated_at = ? WHERE id = ?`,
         JSON.stringify(prepared.cues),
+        episodeSubtitleCutDigest(wsBeforeImport, epId),
         new Date().toISOString(),
         epId,
       );
@@ -127,6 +129,7 @@ describe("v2.5.1 Cross-Shot Episode SRT Import -> Export -> Timestamp Round-Trip
 
     const wsAfterImport = store.openProject(ws0.project.id);
     expect(wsAfterImport.episodes[0]!.subtitleCues).toHaveLength(3);
+    expect(isEpisodeSubtitleTrackStale(wsAfterImport, wsAfterImport.episodes[0])).toBe(false);
     expect(wsAfterImport.episodes[0]!.subtitleCues![1]!.startSec).toBe(4);
     expect(wsAfterImport.episodes[0]!.subtitleCues![1]!.endSec).toBe(8);
 

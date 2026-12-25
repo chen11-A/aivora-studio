@@ -164,7 +164,7 @@ describe("v2.8.4 performance, header-only raster check, and cache lifecycle", ()
 
     const res = store.cleanUnreferencedAssets(demo.project.id);
     expect(res.removedFiles).toBe(5);
-    expect(res.freedBytes).toBeGreaterThanOrEqual(128 + 512 + 256 + 2 + 256);
+    expect(res.freedBytes).toBeGreaterThanOrEqual(512 + 256 + 2 + 256); // 128-byte asset is quarantined
     expect(existsSync(pnaAbs)).toBe(true);
     expect(existsSync(orphanAbs)).toBe(false);
     expect(existsSync(segCacheAbs)).toBe(false);

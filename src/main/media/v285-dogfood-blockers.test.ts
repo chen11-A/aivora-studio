@@ -105,10 +105,11 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
 
     // Import real video takes so the episode is fully formal-deliverable on Script V1
     const clipA = path.join(base, "clip_a.mp4");
-    await makeSolidMp4(ffmpegPath, clipA, "#224466", 2.5);
     const wsSplit = projects.openProject(projectId);
+    const sourceDuration = Math.max(4, ...wsSplit.shots.filter((s) => s.episodeId === epId).map((s) => Math.max(s.trimOutSec ?? 0, (s.trimInSec ?? 0) + s.durationSec))) + 0.2;
+    await makeSolidMp4(ffmpegPath, clipA, "#224466", sourceDuration);
     for (const shot of wsSplit.shots.filter((s) => s.episodeId === epId)) {
-      projects.importShotTakeFromPath({ projectId, shotId: shot.id, kind: "video", sourceFilePath: clipA, durationSec: 2.5 });
+      projects.importShotTakeFromPath({ projectId, shotId: shot.id, kind: "video", sourceFilePath: clipA, durationSec: sourceDuration });
       if (shot.dialogue.trim()) {
         projects.updateShot({ projectId, shotId: shot.id, dialogue: "", subtitle: "", speaker: "", speakerStatus: "none" });
       }
@@ -335,8 +336,9 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
       },
     );
     expect(packExt.ok, packExt.message).toBe(true);
-    expect(packExt.outputDir).toBe(packIng.outputDir);
-    const extFiles = readdirSync(uploadDir).sort();
+    expect(packExt.outputDir).not.toBe(packIng.outputDir);
+    const extUploadDir = path.join(packExt.outputDir!, "上传素材");
+    const extFiles = readdirSync(extUploadDir).sort();
     expect(extFiles).toEqual(["01_上镜采用尾段.mp4"]);
     const extManifest = JSON.parse(readFileSync(packExt.manifestPath!, "utf8")) as {
       referenceLabels: string[];
@@ -345,16 +347,16 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
     expect(extManifest.referenceLabels).toEqual([]);
     expect(extManifest.packedFiles).toEqual(["01_上镜采用尾段.mp4"]);
     expect(existsSync(preservedDrop)).toBe(true);
-    const [clipRed, , clipBlue] = await meanRgb(path.join(uploadDir, extFiles[0]!), "clip");
+    const [clipRed, , clipBlue] = await meanRgb(path.join(extUploadDir, extFiles[0]!), "clip");
     expect(clipRed!).toBeGreaterThan(200);
     expect(clipBlue!).toBeLessThan(20);
     const extAudio = await runMediaBinary(ff.ffprobePath!, [
       "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
-      "-of", "csv=p=0", path.join(uploadDir, extFiles[0]!),
+      "-of", "csv=p=0", path.join(extUploadDir, extFiles[0]!),
     ]);
     expect(extAudio.stdout.trim()).toBe("");
 
-    // Pack 3: switch SAME seam to flow_frames (extend_tail) -> MUST wipe previous MP4 so only head/tail PNGs remain!
+    // Pack 3: isolated output dir for flow_frames (extend_tail) -> only head/tail PNGs!
     const packFrames = await exportSeamContinuationFlowPack(
       { projects, globalConfig },
       {
@@ -364,13 +366,14 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
       },
     );
     expect(packFrames.ok, packFrames.message).toBe(true);
-    const frameFiles = readdirSync(uploadDir).sort();
+    const frameUploadDir = path.join(packFrames.outputDir!, "上传素材");
+    const frameFiles = readdirSync(frameUploadDir).sort();
     expect(frameFiles).toEqual(["01_首帧_上镜出点.png", "02_尾帧_下镜入点.png"]);
     expect(existsSync(preservedDrop)).toBe(true);
-    const [tailRed, , tailBlue] = await meanRgb(path.join(uploadDir, frameFiles[0]!), "tail");
+    const [tailRed, , tailBlue] = await meanRgb(path.join(frameUploadDir, frameFiles[0]!), "tail");
     expect(tailRed!).toBeGreaterThan(200);
     expect(tailBlue!).toBeLessThan(20);
-    const head = await meanRgb(path.join(uploadDir, frameFiles[1]!), "head");
+    const head = await meanRgb(path.join(frameUploadDir, frameFiles[1]!), "head");
     expect(Math.max(...head) - Math.min(...head)).toBeLessThan(15);
 
     // A 2.5-second editor hold would fill the entire Extend tail; keep the last valid pack.
@@ -379,7 +382,7 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
       projectId, episodeId: epId, prevShotId: shot1.id, nextShotId: shot2.id,
       strategy: "extend_tail", placement: "replace_next", handoffTarget: "flow_extend", targetDir: packRoot,
     })).rejects.toThrow("只有定格");
-    expect(readdirSync(uploadDir).sort()).toEqual(frameFiles);
+    expect(readdirSync(frameUploadDir).sort()).toEqual(frameFiles);
     expect(existsSync(preservedDrop)).toBe(true);
   });
 

@@ -70,10 +70,10 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
   activeDownloadWatcher = new DownloadFolderWatcher(
     defaultDownloads,
     (event) => {
-      globalExternalReturnInbox.enqueueDetectedDownload(event);
+      const inboxItemId = globalExternalReturnInbox.enqueueDetectedDownload(event);
       const w = deps.getWindow();
       if (w && !w.isDestroyed()) {
-        w.webContents.send(IPC_CHANNELS.EXTERNAL_DOWNLOAD_EVENT, event);
+        w.webContents.send(IPC_CHANNELS.EXTERNAL_DOWNLOAD_EVENT, { ...event, inboxItemId });
       }
     },
     (sha256) => {
@@ -144,35 +144,31 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
   });
 
   handle(IPC_CHANNELS.FETCH_PROVIDER_MODELS, async (providerId: string) => {
-    const creds = deps.globalConfig.getProviderCredentials(providerId);
+    const creds = deps.globalConfig.getProviderCredentials(providerId, "catalog");
     if (!creds) {
       return { ok: false, models: [], message: "找不到指定厂家配置" };
     }
     const res = await fetchRemoteProviderModels(
       {
         protocol: creds.view.protocol,
+        purpose: creds.view.purpose,
         baseUrl: creds.view.baseUrl,
         apiKey: creds.apiKey,
       },
       deps.fetcher,
     );
-    if (res.ok && res.models.length > 0) {
-      deps.globalConfig.saveProvider({
-        id: creds.view.id,
-        name: creds.view.name,
-        protocol: creds.view.protocol,
-        baseUrl: creds.view.baseUrl,
-        models: res.models,
-        enabled: creds.view.enabled,
-      });
+    if (res.ok && res.models.length > 0 && !deps.globalConfig.saveProviderModelsIfUnchanged(creds, res.models)) {
+      return { ok: false, models: [], message: "连接配置已更改，已忽略旧目录，请重新刷新。" };
     }
     return res;
   });
 
   handle(
     IPC_CHANNELS.UPDATE_OAUTH_MODELS,
-    (input: { providerId: OAuthProviderId; models: string[] }) =>
-      deps.globalConfig.updateOAuthModels(input.providerId, input.models),
+    (input: { providerId: OAuthProviderId; models: string[] }) => {
+      if (input.providerId === "chatgpt-web") throw new Error("ChatGPT 模型目录由已授权账号刷新，请从可用目录中选择。");
+      return deps.globalConfig.updateOAuthModels(input.providerId, input.models);
+    },
   );
 
   handle(

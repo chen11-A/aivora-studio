@@ -1,4 +1,5 @@
-import { EPISODE_SUBTITLE_CLOCK_FIXED, isEpisodeSubtitleTrackStale } from "@shared/episode-subtitle-track";
+import { episodeSubtitleFixedDigest, isEpisodeSubtitleTrackStale } from "@shared/episode-subtitle-track";
+import { cancelPlayheadRestore, pendingPlayheadRestore, savePlayhead } from "../../store/resume-playhead";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -50,6 +51,7 @@ export function EditorStage() {
   const [selectedInspectorShotId, setSelectedInspectorShotId] = useState<string | null>(null);
   const bgmRef = useRef<HTMLAudioElement | null>(null);
   const initialFocusSyncedEpRef = useRef<string>("");
+  const restoringShotRef = useRef<string | null>(null);
 
   const handleSelectBgmCue = useCallback((cueId: string | null) => {
     setSelectedCueId(cueId);
@@ -80,15 +82,31 @@ export function EditorStage() {
     initialFocusSyncedEpRef.current = effectiveEpId;
     if (!storeActiveShotId) return;
     const idx = playback.segments.findIndex((seg) => seg.shot.id === storeActiveShotId);
-    if (idx > 0) {
+    const pending = workspace && pendingPlayheadRestore(workspace.project.id, effectiveEpId, storeActiveShotId);
+    if (pending && idx >= 0) {
+      const segment = playback.segments[idx]!;
+      restoringShotRef.current = segment.shot.id;
+      cancelPlayheadRestore();
+      playback.seekToTime(Math.min(Math.max(segment.startSec, segment.endSec - 0.001), segment.startSec + pending.offset), "instant");
+    } else if (pending) {
+      cancelPlayheadRestore();
+      showToast("上次游标所在镜头无法预览，未恢复游标。");
+    } else if (idx > 0) {
+      restoringShotRef.current = playback.segments[idx]!.shot.id;
       playback.seekToShot(idx);
     }
   }, [previewPlan.timeline, playback, effectiveEpId, storeActiveShotId]);
+
+  useEffect(() => {
+    if (workspace && playback.activeSegment && !restoringShotRef.current && initialFocusSyncedEpRef.current === effectiveEpId) savePlayhead(workspace.project.id, effectiveEpId, playback.activeSegment.shot.id, playback.offsetInShotSec);
+  }, [workspace, effectiveEpId, playback.activeSegment, playback.offsetInShotSec]);
 
   // Keep global `activeShotId` synchronized as playhead enters another shot while in Editor stage
   const activeStage = useStudioStore((s) => s.activeStage);
   useEffect(() => {
     if (activeStage !== "editor") return;
+    if (restoringShotRef.current && playback.activeSegment?.shot.id !== restoringShotRef.current) return;
+    restoringShotRef.current = null;
     const id = selectedInspectorShotId ?? playback.activeSegment?.shot.id ?? null;
     if (id && useStudioStore.getState().activeShotId !== id) {
       useStudioStore.setState({ activeShotId: id });
@@ -136,12 +154,12 @@ export function EditorStage() {
     setSavingSubtitleClock(true);
     try {
       const res = await getDesktopClient().setEpisodeSubtitleCues({
-        projectId: workspace.project.id, episodeId: activeEpisode.id, subtitleCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED,
+        projectId: workspace.project.id, episodeId: activeEpisode.id, subtitleCutDigest: episodeSubtitleFixedDigest(workspace, activeEpisode.id),
       });
       if (res.ok && res.workspace && useStudioStore.getState().workspace?.project.id === workspace.project.id) {
         useEditHistoryStore.getState().recordEpisodeSubtitleCues({
           projectId: workspace.project.id, episodeId: activeEpisode.id, before: cues, after: cues,
-          beforeCutDigest: activeEpisode.subtitleCutDigest ?? null, afterCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED, label: "固定整集字幕时钟",
+          beforeCutDigest: activeEpisode.subtitleCutDigest ?? null, afterCutDigest: episodeSubtitleFixedDigest(workspace, activeEpisode.id), label: "固定整集字幕时钟",
         });
         useStudioStore.setState({ workspace: res.workspace });
       }
@@ -192,6 +210,8 @@ export function EditorStage() {
     epShots,
     segments: playback.segments,
     currentShot,
+    playheadShotId: playheadShot?.id ?? null,
+    inFreezeTail: playback.inFreezeTail,
     currentTrim,
     sourceVideoTimeSec: playback.sourceVideoTimeSec,
     offsetInShotSec: playback.offsetInShotSec,
@@ -418,9 +438,10 @@ export function EditorStage() {
         srtRippleEnabled={actions.srtRippleEnabled}
         onToggleSrtRipple={() => actions.setSrtRippleEnabled((v) => !v)}
         onResizeHeightDelta={(dy) => setTimelineHeightPx((h) => Math.max(196, Math.min(360, h + dy)))}
+        heightPx={timelineHeightPx}
         onSelectBgmCue={handleSelectBgmCue}
-        onSelectClipShot={(shotId) => setSelectedInspectorShotId(shotId)}
-        onSeekTime={(sec, motion) => { setSelectedInspectorShotId(null); playback.seekToTime(sec, motion); }}
+        onSelectClipShot={(shotId) => { cancelPlayheadRestore(); restoringShotRef.current = null; setSelectedInspectorShotId(shotId); }}
+        onSeekTime={(sec, motion) => { cancelPlayheadRestore(); restoringShotRef.current = null; setSelectedInspectorShotId(null); playback.seekToTime(sec, motion); }}
         onScrubStart={playback.pause}
         onTrimShot={actions.onTrimShot}
         onRollTrimShots={actions.onRollTrimShots}

@@ -537,7 +537,7 @@ describe("F05 exclusive export publish, A03 stale-report guard, A04 archive safe
          VALUES ('tk-f01', ?, 'video', 1, ?, 1, 2, ?)`,
         shotId, clipRel, new Date().toISOString(),
       );
-      db.run(`UPDATE shots SET selected_video_take_id = 'tk-f01' WHERE id = ?`, shotId);
+      db.run(`UPDATE shots SET selected_video_take_id = 'tk-f01', duration_sec = 2, trim_out_sec = 2 WHERE id = ?`, shotId);
     });
 
     const ws = store.openProject(created.project.id);

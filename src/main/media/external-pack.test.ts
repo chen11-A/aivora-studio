@@ -65,6 +65,7 @@ describe("external web workflow pack export & drop-folder batch import", () => {
       const projectId = ws.project.id;
       const episodeId = ws.episodes[0]!.id;
       const shotId = ws.shots[0]!.id;
+      store.updateShot({ projectId, shotId, durationSec: 1, trimInSec: 0, trimOutSec: 1 });
       const { ffmpegPath } = await probeFfmpegStatus();
       if (!ffmpegPath) return t.skip("无 FFmpeg，不能合成回片");
       const drop = path.join(root, "本次回片");

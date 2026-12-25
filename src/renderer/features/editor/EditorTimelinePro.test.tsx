@@ -3,7 +3,7 @@ import * as React from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EPISODE_SUBTITLE_CLOCK_FIXED } from "@shared/episode-subtitle-track";
+import { episodeSubtitleFixedDigest } from "@shared/episode-subtitle-track";
 import { previewTimelineSnapshotKey, type EpisodePreviewTimeline } from "@shared/preview-timeline";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
@@ -60,7 +60,7 @@ async function buildProFixture() {
   workspace.shots = workspace.shots.filter((s) => s.episodeId === ep.id).slice(0, 2);
   workspace.project.bgmAssetId = null;
   ep.bgmCues = [];
-  ep.subtitleCutDigest = EPISODE_SUBTITLE_CLOCK_FIXED;
+  ep.subtitleCutDigest = episodeSubtitleFixedDigest(workspace, ep.id);
   ep.subtitleCues = [{ id: "srt_2", startSec: 6.0, endSec: 8.5, text: "第二镜整集字幕" }];
 
   workspace.shots.forEach((s, i) => {
