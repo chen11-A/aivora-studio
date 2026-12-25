@@ -33,9 +33,9 @@ export type SpatialBackdropMode = z.infer<typeof SpatialBackdropModeSchema>;
 
 export const SPATIAL_BACKDROP_LABELS: Record<SpatialBackdropMode, string> = {
   card_25d: "2.5D 弧形立体场景板",
-  depth_mesh: "单图深度浮雕网格",
-  gaussian_splat: "3DGS 高斯点云场景 (.ply/.splat)",
-  glb_model: "3D 网格场景模型 (.glb)",
+  depth_mesh: "单图深度浮雕网格（简化预览）",
+  gaussian_splat: "简化点云预览 (.ply/.splat)",
+  glb_model: "3D 网格场景模型 (.glb / 内嵌 .gltf)",
 };
 
 export const SpatialRenderPassSchema = z.enum([

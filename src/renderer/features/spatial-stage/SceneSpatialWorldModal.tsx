@@ -108,7 +108,7 @@ export default function SceneSpatialWorldModal(props: Props) {
       <div className="p-4 flex flex-col gap-3.5 text-[12px]">
         <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
           锁定一张 2D 场景图即可直接生成 2.5D 弧形景板或单图深度浮雕立体空间；也支持直接导入单图转 3D 世界生成的{" "}
-          <code>.glb</code> 网格或 <code>.ply / .splat</code> 3DGS 高斯点云，供本场所有分镜共享真实三维机位。
+          <code>.glb / 内嵌 .gltf</code> 网格或 <code>.ply / .splat</code> 点云。点云为简化预览；.splat 最多显示 25 万个位置与颜色，不还原高斯大小、旋转和透明度。沙盘机位用于预演，不保证最终生成画面遵循。
         </p>
 
         <div className="grid grid-cols-2 gap-2.5">
@@ -201,7 +201,7 @@ export default function SceneSpatialWorldModal(props: Props) {
               className="aivora-pressable h-7 px-2.5 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--accent-primary-text)] inline-flex items-center gap-1 cursor-pointer"
             >
               <FolderUp className="w-3.5 h-3.5" />
-              <span>导入 .glb/.splat</span>
+              <span>导入本地 3D 或深度图</span>
             </button>
             {draft.worldAssetPath && (
               <button

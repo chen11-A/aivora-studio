@@ -81,7 +81,7 @@ export function SpatialBakeBindingPanel(props: Props) {
         "绑定为多参考运镜视频",
         refVideoAllowed
           ? "生成时把 3D 预演 MP4 作为运镜/走位参考视频输入。"
-          : "当前直连模型不支持参考视频输入：MP4 仅存档到 3D 方案并随外采包导出，镜头生成模式保持不变。",
+          : "当前接入方式不会发送沙盘视频。可先核对机位，再选择合适的首帧。实际输入见生成确认页。",
       )}
       {row(
         "spatial-bind-first-frame",

@@ -32,6 +32,24 @@ export function equivFocalMmToFovDeg(focalMm: number, aspectRatio: AspectRatio):
   return Math.round(Math.max(8, Math.min(95, fov)) * 10) / 10;
 }
 
+/**
+ * 横竖画幅适配同一机位（R48）：保持完全相同的相机世界坐标与目标点，
+ * 按 35mm 等效焦段换算垂直 FOV，便于在同一机位下切换 16:9 / 9:16 校验构图。
+ */
+export function adaptCameraPoseForAspectRatio(
+  pose: SpatialCameraPose,
+  fromAspect: AspectRatio,
+  toAspect: AspectRatio,
+): SpatialCameraPose {
+  if (fromAspect === toAspect) return pose;
+  const equivMm = fovDegToEquivFocalMm(pose.fovDeg, fromAspect);
+  return {
+    position: [...pose.position],
+    target: [...pose.target],
+    fovDeg: equivFocalMmToFovDeg(equivMm, toAspect),
+  };
+}
+
 function samePose(a: SpatialCameraPose, b: SpatialCameraPose): boolean {
   return (
     a.fovDeg === b.fovDeg &&
