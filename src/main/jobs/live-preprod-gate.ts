@@ -144,9 +144,16 @@ export function runLiveVideoProviderPreflight(input: {
   hasLastFrame?: boolean;
   hasReferenceVideo?: boolean;
   subjectImageCount: number;
+  workerCapability?: { referenceImages: boolean; referenceVideo: boolean } | null;
 }): { ok: true; notice?: string } | { ok: false; reason: string } {
   const m = input.modelId.toLowerCase();
   const mode = input.videoGenMode ?? (input.hasLastFrame ? "first_last" : "first_frame");
+  if (input.protocol === "comfy-worker" && mode === "multimodal_ref") {
+    if (!input.workerCapability || (input.subjectImageCount > 0 && !input.workerCapability.referenceImages) || (input.hasReferenceVideo && !input.workerCapability.referenceVideo)) {
+      return { ok: false, reason: "当前 Worker 未声明支持所需多参考图或运镜参考视频。请先测试连接以读取能力，或在镜头设置中明确改选「首帧图生」并重新确认。" };
+    }
+    return { ok: true, notice: "Worker 已声明接受所选参考输入；实际画面遵循仍需人工复核。" };
+  }
   if (input.protocol === "seedance-video" || m.includes("seedance")) {
     const content: Parameters<typeof validateSeedanceContract>[0]["content"] = [
       { type: "text", text: "preflight" },

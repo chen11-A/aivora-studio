@@ -13,6 +13,7 @@ import {
   resolveVideoQualityTierSpec,
 } from "./animatic-timing";
 import { BatchJobScheduler } from "./batch-scheduler";
+import { quotePaidAction } from "./budget-pricing";
 import { recordSuccessfulTakeInDb } from "./job-persistence";
 import { GenerationJobQueue } from "./job-queue";
 
@@ -118,6 +119,19 @@ describe("M3 Animatic-First duration sync, provider legal bucket anti-statue tri
     } finally {
       projects.closeAll();
     }
+  });
+
+  it("prices Omni video output using the requested resolution and whole-second duration", () => {
+    const modelId = "gemini-omni-1.2-flash";
+    const draft = resolveVideoQualityTierSpec({ modelId, protocol: "gemini-official", tier: "draft" });
+    const final = resolveVideoQualityTierSpec({ modelId, protocol: "gemini-official", tier: "final" });
+    expect(draft.pricingResolution).toBe("360p");
+    expect(final.pricingResolution).toBe("720p");
+    const quote = (durationSec: number, resolution?: string) => quotePaidAction({ kind: "video", modelId, resolution, durationSec });
+    expect(quote(3, draft.pricingResolution)).toMatchObject({ quotedCents: 7, resolutionTier: "360p" });
+    expect(quote(3.1, draft.pricingResolution).quotedCents).toBe(10);
+    expect(quote(4, final.pricingResolution).quotedCents).toBe(28);
+    expect(quote(4)).toEqual(quote(4, final.pricingResolution));
   });
 
   it("routes draft vs final video quality tiers honestly without fake discounts and filters only adopted draft shots on 1-click HD upgrade", () => {

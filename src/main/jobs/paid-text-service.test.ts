@@ -142,9 +142,9 @@ describe("F16 Paid Text Service: Director split (single & multi-scene) and Actio
     expect(multiBlocked.message).toContain("3 次");
     expect(fetchCount).toBe(0);
 
-    // 3. Raise cap to 30 cents: multi-scene split (3 calls, 8192 cap) + action polish (1 call, 2048 cap) succeed!
-    // Actual usage per call = 600 in + (500 out + 400 thought) => ~0.99c => 1c each (4c total vs 30c pre-reserved)!
-    projects.withProjectDb(ws.project.id, (db) => setProjectBudgetCap(db, ws.project.id, 30));
+    // 3. Raise cap to 31 cents to cover worst-case scene memory and output before any request.
+    // Actual usage per call = 600 in + (500 out + 400 thought) => ~0.99c => 1c each.
+    projects.withProjectDb(ws.project.id, (db) => setProjectBudgetCap(db, ws.project.id, 31));
     const multiOk = await director.proposeSplit({
       projectId: ws.project.id,
       episodeId: epId,
@@ -162,7 +162,7 @@ describe("F16 Paid Text Service: Director split (single & multi-scene) and Actio
       const sum = getProjectBudgetSummary(db, ws.project.id);
       expect(sum.settledCents).toBe(0); // Never fakes provider invoice
       expect(sum.estimatedSettledCents).toBe(4); // Reconciled down from pre-reserved 30c to actual-usage 4c!
-      expect(sum.remainingCents).toBe(26);
+      expect(sum.remainingCents).toBe(27);
       const rows = db.all<{ kind: string; status: string; note: string }>(
         `SELECT kind, status, note FROM budget_ledger WHERE project_id = ?`,
         ws.project.id,
@@ -187,7 +187,7 @@ describe("F16 Paid Text Service: Director split (single & multi-scene) and Actio
     projects.withProjectDb(ws.project.id, (db) => {
       const sum = getProjectBudgetSummary(db, ws.project.id);
       expect(sum.estimatedSettledCents).toBe(29); // 4c + 25c
-      expect(sum.remainingCents).toBe(1);
+      expect(sum.remainingCents).toBe(2);
     });
 
     const blockedAfterRealUsage = await director.proposeActionPolish({ projectId: ws.project.id, shotId });

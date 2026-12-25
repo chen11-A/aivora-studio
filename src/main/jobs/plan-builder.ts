@@ -1,9 +1,11 @@
-import { quotePaidAction } from "./budget-pricing";
+import { checkTailInput } from "./tail-input-check";
+import { hasRejectedMedia } from "../../shared/rejected-media";
+import { preparedVideoPreflight, videoInputBlockingReason } from "./video-input-preflight";
+import { lockedModelAvailability } from "./locked-model-availability";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { hashConfinedFile } from "./locked-media-integrity";
 import { resolveUpstreamAdoptedTakeForShot } from "../../shared/continuity-validator";
 import { resolveConfirmedFirstFrameTake, resolveShotSpeechVoiceId } from "../../shared/media-selection";
-import { supportsSpeechStyle } from "../../shared/speech-style";
 import { evaluatePerformanceSheetState } from "../../shared/performance-sheet";
 import {
   buildCompactPerformanceBlock,
@@ -11,7 +13,7 @@ import {
   compileEffectiveNegativePrompt,
   resolveAntiDriftTrack,
 } from "../../shared/prompt-compiler";
-import type { VideoGenMode } from "../../shared/types/domain";
+import type { ProjectWorkspace, Shot, VideoGenMode } from "../../shared/types/domain";
 import type {
   GenerationPlan,
   ImageTargetRole,
@@ -19,8 +21,8 @@ import type {
   LockedReferenceMediaItem,
 } from "../../shared/types/jobs";
 import type { CapabilityKey } from "../../shared/types/provider";
+import { isOmniVideo, videoQuality } from "../../shared/video-quality";
 import { GROK_API } from "../auth/grok-oauth";
-import { resolveConfinedMediaPath } from "../media/media-protocol";
 import {
   buildVideoDirectionSuffix,
   compileShotContinuityDirectivesSection,
@@ -32,30 +34,28 @@ import { resolveVideoQualityTierSpec, type VideoQualityTier } from "./animatic-t
 import {
   applyMotionOnlyDistillation,
   applyMultiRefSlotHeader,
-  resolveSpatialGuideImagePath,
+  resolveSpatialGuideImagePath, planSpeechStyle,
 } from "./plan-prompt-shared";
-import { clampSeedanceDurationSec } from "../providers/seedance-adapter";
-import { sha256FileSyncChunked } from "../storage/cas-file";
+import { buildPlanDurationNote } from "./plan-duration-note";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { hasPendingJobForInputInDb, type LockedProviderSnapshot } from "./job-persistence";
 import {
   checkRequiredReferenceUploadSupport,
   evaluateLivePreprodForShot,
-  runLiveVideoProviderPreflight,
 } from "./live-preprod-gate";
-
-function hashConfinedFile(projectDir: string, mediaPath: string | null | undefined): string | null {
-  if (!mediaPath) return null;
-  const abs = resolveConfinedMediaPath(projectDir, mediaPath);
-  if (!abs || !existsSync(abs)) return null;
-  return sha256FileSyncChunked(abs);
-}
+import {
+  runPlanExtensionsAfterBuild,
+  runPlanExtensionsBeforeBuild,
+  type PlanExtension,
+} from "./plan-extension";
 
 export function buildGenerationPlan(params: {
   projects: ProjectStore;
   globalConfig: GlobalConfigStore;
   activeInputHashes: ReadonlySet<string>;
+  extensions?: ReadonlyArray<PlanExtension>;
+  workspaceSnapshot?: { workspace: ProjectWorkspace; shotsById: ReadonlyMap<string, Shot>; pendingByHash: ReadonlyMap<string, string> };
   input: {
     projectId: string;
     shotId: string;
@@ -65,13 +65,14 @@ export function buildGenerationPlan(params: {
     qualityTier?: VideoQualityTier;
   };
 }): GenerationPlan {
-  const { projects, globalConfig, activeInputHashes, input } = params;
-  const ws = projects.openProject(input.projectId);
+  const { projects, globalConfig, activeInputHashes, extensions, input } = params;
+  const ws = params.workspaceSnapshot?.workspace ?? projects.openProject(input.projectId);
+  if (ws.project.id !== input.projectId) throw new Error("生成计划作品快照不匹配");
   const isPortrait = Boolean(input.assetId && input.kind === "image");
   const targetRole: ImageTargetRole | undefined =
     !isPortrait && input.kind === "image" ? (input.targetRole ?? "first_frame") : undefined;
   const isEndFrameImage = targetRole === "end_frame";
-  const shot = isPortrait ? null : ws.shots.find((s) => s.id === input.shotId);
+  const shot = isPortrait ? null : params.workspaceSnapshot?.shotsById.get(input.shotId) ?? ws.shots.find((s) => s.id === input.shotId);
   if (!isPortrait && !shot) throw new Error("镜头不存在");
 
   const portraitInfo = isPortrait ? buildAssetPortraitPrompt(ws, input.assetId!) : null;
@@ -124,10 +125,6 @@ export function buildGenerationPlan(params: {
   const snapshot = globalConfig.getSnapshot();
   const shotOverride = shot?.modelOverride?.[capability] ?? null;
   const binding = shotOverride ?? snapshot.routing[capability];
-  const qualityTier: VideoQualityTier | undefined =
-    input.kind === "video"
-      ? (input.qualityTier ?? (shot?.modelOverride?.draftQuality ? "draft" : "final"))
-      : undefined;
 
   let providerLabel = "未配置模型";
   let protocol = "none";
@@ -180,6 +177,23 @@ export function buildGenerationPlan(params: {
     }
   }
 
+  const qualityTier = input.kind === "video"
+    ? videoQuality(isOmniVideo(protocol, modelId), shot?.modelOverride?.draftQuality, input.qualityTier)
+    : undefined;
+  const beforeExt = runPlanExtensionsBeforeBuild(extensions, {
+    projects,
+    workspace: ws,
+    shot: shot ?? null,
+    kind: input.kind,
+    targetRole,
+    isPortrait,
+    isEndFrameImage,
+    protocol,
+    modelId,
+    qualityTier,
+  });
+  if (!blockingReason && beforeExt.blockingReason) blockingReason = beforeExt.blockingReason;
+  if (!blockingReason && lockedSnap) blockingReason = lockedModelAvailability(globalConfig, lockedSnap, input.kind);
   if (!blockingReason && modelId) {
     const policy = checkModelPolicy(modelId);
     if (!policy.allowed) blockingReason = policy.reason;
@@ -187,24 +201,11 @@ export function buildGenerationPlan(params: {
   }
 
   // Validate first_last / reference_video integrity before paid dispatch
-  if (!blockingReason && shot && input.kind === "video") {
-    if (videoGenMode === "first_last") {
-      if (!confirmedFirstFrame && !prepared.primaryReferenceMediaPath) {
-        blockingReason = "首尾帧桥接模式需要先确认本镜首帧（可先 AI 生首帧或抽取上镜尾帧）。";
-      } else if (!endFramePath || !lastFrameSha256) {
-        blockingReason = "首尾帧桥接模式缺少有效尾帧图，请先在分镜属性中导入或 AI 生成目标尾帧，或切回「首帧图生」。";
-      }
-    } else if (videoGenMode === "multimodal_ref" && refVideoPath && !refVideoSha256) {
-      blockingReason = "当前镜头绑定的参考视频文件已丢失，请重新导入或清除参考视频。";
-    }
-  }
+  if (!blockingReason && shot && input.kind === "video") blockingReason = videoInputBlockingReason({ mode: videoGenMode, hasFirst: Boolean(confirmedFirstFrame), hasReference: Boolean(prepared.primaryReferenceMediaPath), endPath: endFramePath, endHash: lastFrameSha256, referenceVideoPath: refVideoPath, referenceVideoHash: refVideoSha256 });
 
   // Audit #3 / M01-M04: Run official provider preflight contract checks (0 network calls on violation)
   if (!blockingReason && shot && input.kind === "video" && modelId) {
-    const subjectRefCount = prepared.orderedReferenceItems.filter(
-      (it) => it.role !== "first_frame" && it.role !== "last_frame",
-    ).length;
-    const preflight = runLiveVideoProviderPreflight({
+    const preflight = preparedVideoPreflight({
       protocol,
       modelId,
       aspectRatio: ws.project.aspectRatio,
@@ -213,10 +214,8 @@ export function buildGenerationPlan(params: {
       hasFirstFrame: Boolean(confirmedFirstFrame || prepared.primaryReferenceMediaPath),
       hasLastFrame: Boolean(endFramePath && lastFrameSha256),
       hasReferenceVideo: Boolean(refVideoPath && refVideoSha256),
-      subjectImageCount:
-        videoGenMode === "multimodal_ref"
-          ? prepared.orderedReferenceItems.length
-          : subjectRefCount,
+      providerId: binding?.source === "provider" ? binding.sourceId : undefined, globalConfig,
+      referenceRoles: prepared.orderedReferenceItems.map((item) => item.role),
     });
     if (!preflight.ok) blockingReason = preflight.reason;
     else if (preflight.notice && !modelPolicyNotice) modelPolicyNotice = preflight.notice;
@@ -255,6 +254,8 @@ export function buildGenerationPlan(params: {
   }
 
   if (shot && input.kind === "speech") {
+    if (protocol === "cosyvoice-worker") blockingReason = "该 CosyVoice 部署协议尚未验证，请选择已接通的配音服务。";
+    if ((protocol === "fish-tts" || protocol === "elevenlabs-tts") && !ws.assets.find((asset) => asset.id === shot.speakerAssetId && asset.kind === "character")?.voiceId?.trim()) blockingReason = "请为说话人明确选择该供应商的音色 ID。";
     const speechText = shot.dialogue.trim();
     if (!speechText) {
       blockingReason = "当前镜头没有台词文本，请先填写台词。";
@@ -267,7 +268,6 @@ export function buildGenerationPlan(params: {
     }
   }
 
-  // Assemble concrete continuity state & upstream adopted take provenance before prompt compilation
   const epShots = shot
     ? ws.shots.filter((s) => s.episodeId === shot.episodeId).sort((a, b) => a.orderIndex - b.orderIndex)
     : [];
@@ -281,11 +281,12 @@ export function buildGenerationPlan(params: {
           Boolean(preprod.inheritTailFromShotId && preprod.inheritTailFromShotId === prevShot?.id),
         )
       : null;
-  if (upstreamAdoptedTake?.seamStatus === "needs_review" && !modelPolicyNotice) {
-    modelPolicyNotice =
-      upstreamAdoptedTake.seamNote ??
-      "上一镜已更换采用版本或裁切区间，当前接缝待复核（未覆盖任何已选镜头）。";
-  }
+  const tail = shot && input.kind === "video" ? checkTailInput(ws.dirPath, shot, confirmedFirstFrame, upstreamAdoptedTake) : null;
+  if (tail?.reason && !blockingReason) blockingReason = tail.reason;
+  if (!blockingReason && input.kind === "video" && prevShot?.seamTransitionType === "tail_match" && upstreamAdoptedTake?.sameZone && !confirmedFirstFrame)
+    blockingReason = "已设置末帧接。请在上一镜采用视频，再抽取上一镜末帧，或另选本镜首帧。";
+  if (upstreamAdoptedTake?.seamStatus === "needs_review" && !modelPolicyNotice)
+    modelPolicyNotice = upstreamAdoptedTake.seamNote ?? "上一镜已更换采用版本或裁切区间，当前接缝待复核。";
   const compiledContinuity =
     shot && !isPortrait && input.kind !== "speech"
       ? compileShotContinuityDirectivesSection({
@@ -341,16 +342,34 @@ export function buildGenerationPlan(params: {
     videoGenMode,
     orderedReferenceItems: prepared.orderedReferenceItems,
   });
-  const promptPreview =
+  const basePromptPreview =
     shot && input.kind === "speech"
       ? shot.dialogue.trim()
       : shot && isEndFrameImage
         ? `${buildShotEndFramePrompt(ws, shot)}${compiledContinuity.block}`
         : `${baseVisualPrompt}${compiledContinuity.block}${performanceBlock}${preprod.continuityPromptSuffix}${videoDirectionSuffix}${geminiOpeningRole}`;
+  const afterExt = runPlanExtensionsAfterBuild(extensions, {
+    projects,
+    workspace: ws,
+    shot: shot ?? null,
+    kind: input.kind,
+    targetRole,
+    isPortrait,
+    isEndFrameImage,
+    protocol,
+    modelId,
+    qualityTier,
+    promptPreview: basePromptPreview,
+    sentReferenceItems,
+  });
+  if (!blockingReason && afterExt.blockingReason) blockingReason = afterExt.blockingReason;
+  const promptPreview = `${basePromptPreview}${afterExt.promptSuffix}`;
+  const spatial = shot?.spatialBlocking;
+  const usesMotionVideo = Boolean(refVideoPath && refVideoSha256 &&
+    (protocol === "seedance-video" || protocol === "comfy-worker"));
   const speechVoice =
     shot && input.kind === "speech" ? resolveShotSpeechVoiceId(shot, ws.assets) : "";
-  const requestedStyle = input.kind === "speech" ? shot?.speechStyle?.trim() : "";
-  const speechStyle = requestedStyle && lockedSnap && supportsSpeechStyle(lockedSnap) ? requestedStyle : undefined;
+  const { style: speechStyle, skipped: speechStyleSkipped } = planSpeechStyle(input.kind, shot, lockedSnap);
   const tierSpec = qualityTier ? resolveVideoQualityTierSpec({ protocol, modelId, tier: qualityTier }) : null;
   const lockedInput: LockedGenerationInput = {
     finalPrompt: promptPreview,
@@ -361,6 +380,7 @@ export function buildGenerationPlan(params: {
     videoGenMode: input.kind === "video" ? videoGenMode : undefined,
     qualityTier,
     firstFrameMediaPath: confirmedFirstFrame?.mediaPath ?? null,
+    firstFrameMediaSha256: hashConfinedFile(ws.dirPath, confirmedFirstFrame?.mediaPath),
     lastFrameMediaPath: endFramePath,
     lastFrameMediaSha256: lastFrameSha256,
     referenceVideoMediaPath: refVideoPath,
@@ -395,14 +415,24 @@ export function buildGenerationPlan(params: {
   }
   const targetKey = input.assetId || input.shotId;
   const inputSha256 = createHash("sha256")
-    .update(JSON.stringify({ targetKey, kind: input.kind, targetRole: targetRole ?? "", modelId, ...lockedInput }))
+    .update(JSON.stringify({
+      targetKey,
+      kind: input.kind,
+      targetRole: targetRole ?? "",
+      modelId,
+      ...beforeExt.extraInputHashParts,
+      ...afterExt.extraInputHashParts,
+      ...lockedInput,
+    }))
     .digest("hex");
 
+  if (hasRejectedMedia(ws, [lockedInput.firstFrameMediaSha256, lockedInput.lastFrameMediaSha256, lockedInput.referenceVideoMediaSha256, lockedInput.referenceMediaSha256, ...(lockedInput.referenceItems ?? []).map((item) => item.mediaSha256)])) blockingReason = "参考素材包含已拒绝的内容，请选择其他参考后重新确认。";
   if (!blockingReason && activeInputHashes.has(inputSha256)) {
     blockingReason = "相同参数的生成任务正在运行中，为防重复扣费已拦截重复提交。";
   }
   if (!blockingReason) {
-    const dbPending = hasPendingJobForInputInDb(projects, input.projectId, inputSha256);
+    const status = params.workspaceSnapshot?.pendingByHash.get(inputSha256);
+    const dbPending = params.workspaceSnapshot ? { pending: Boolean(status), status: status ?? null } : hasPendingJobForInputInDb(projects, input.projectId, inputSha256);
     if (dbPending.pending) {
       blockingReason =
         dbPending.status === "unknown"
@@ -411,28 +441,7 @@ export function buildGenerationPlan(params: {
     }
   }
 
-  let upstreamDurationNote: string | null = null;
-  if (shot && input.kind === "video" && protocol === "kling-video") {
-    upstreamDurationNote = `可灵接口按 ${shot.durationSec > 5.05 ? "10" : "5"}s 档计费生成${endFramePath ? "（含首尾帧闭环）" : ""}，成片将按本镜 ${shot.durationSec}s 区间裁切采用`;
-  } else if (shot && input.kind === "video" && protocol === "seedance-video") {
-    const sec = clampSeedanceDurationSec(modelId, shot.durationSec);
-    const modeLabel =
-      videoGenMode === "first_last"
-        ? "首尾帧桥接"
-        : videoGenMode === "multimodal_ref"
-          ? "多模态参考"
-          : "首帧图生";
-    upstreamDurationNote = `即梦 Seedance（${modeLabel}）按 ${sec}s 整数档生成${nativeAudioEnabled ? "并请求原生音画同出" : ""}，成片将按本镜 ${shot.durationSec}s 区间裁切采用`;
-  } else if (shot && input.kind === "video" && protocol === "gemini-official") {
-    const quote = quotePaidAction({ kind: "video", durationSec: Math.ceil(shot.durationSec), modelId });
-    upstreamDurationNote = `Gemini 请求 ${Math.ceil(shot.durationSec)} 秒 · 剪辑计划 ${shot.durationSec} 秒 · 本地预估 $${(quote.quotedCents / 100).toFixed(2)}；不代表实际扣费或赠金额度资格`;
-  } else if (shot && input.kind === "video" && protocol === "comfy-worker") {
-    upstreamDurationNote = `将发送至已配置的 ComfyUI 算力 Worker（按 ${shot.durationSec}s 渲染）`;
-  } else if (shot && isEndFrameImage) {
-    upstreamDurationNote = confirmedFirstFrame
-      ? "将以当前确认首帧 + 锁定形象为参考生成目标尾帧，完成后自动绑定并切换「首尾帧桥接」"
-      : "当前尚未确认首帧，将按锁定形象与收镜状态生成目标尾帧并自动绑定「首尾帧桥接」";
-  }
+  const upstreamDurationNote = buildPlanDurationNote({ shot: shot ?? null, kind: input.kind, protocol, modelId, endFramePath, videoGenMode, nativeAudioEnabled, isEndFrameImage, hasFirstFrame: Boolean(confirmedFirstFrame), resolution: tierSpec?.pricingResolution });
 
   return {
     planId: `pln_${randomUUID().replaceAll("-", "").slice(0, 10)}`,
@@ -453,10 +462,21 @@ export function buildGenerationPlan(params: {
     qualityTier,
     estimatedSec: input.kind === "video" ? (qualityTier === "draft" && tierSpec?.nativeDraftSupported ? 35 : 60) : 12,
     promptPreview,
-    speechStyleSkipped: requestedStyle && !speechStyle ? true : undefined,
+    visualInputs: shot && !isPortrait && input.kind !== "speech" ? {
+      images: sentReferenceItems,
+      verifiedTailFrame: tail?.reason === null && sentReferenceItems.some((r) => r.mediaPath === confirmedFirstFrame?.mediaPath) || undefined,
+      video: usesMotionVideo,
+      spatial: spatial ? {
+        text: Boolean(compiledContinuity.directives.some((line) => line.includes("机位") || line.includes("走位")) && compiledContinuity.block.length > 0),
+        image: sentReferenceItems.some((item) => item.mediaPath === spatial.bakedFirstFramePath ||
+          item.mediaPath === spatial.bakedLastFramePath || Boolean(confirmedFirstFrame && item.mediaPath === confirmedFirstFrame.mediaPath && (confirmedFirstFrame.providerInfo.includes("[3D预演垫图]") || (confirmedFirstFrame.mediaSha256 && confirmedFirstFrame.mediaSha256 === hashConfinedFile(ws.dirPath, spatial.bakedFirstFramePath))))),
+        motion: usesMotionVideo && refVideoPath === spatial.bakedRefVideoPath,
+      } : undefined,
+    } : undefined,
+    speechStyleSkipped: speechStyleSkipped || undefined,
     injectedRefs: input.kind === "speech" ? [] : prepared.injectedRefs,
     missingRequiredRefs,
-    modelPolicyNotice: [modelPolicyNotice, tierSpec?.notice].filter(Boolean).join(" ") || null,
+    modelPolicyNotice: [modelPolicyNotice, tierSpec?.notice, ...beforeExt.notices, ...afterExt.notices].filter(Boolean).join(" ") || null,
     videoGenMode: input.kind === "video" ? videoGenMode : undefined,
     firstFramePath: confirmedFirstFrame?.mediaPath ?? null,
     lastFramePath: endFramePath,

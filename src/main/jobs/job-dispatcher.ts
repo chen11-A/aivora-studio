@@ -1,5 +1,6 @@
 import { buildSpeechSnapshot } from "../../shared/media-selection";
 import type { GenerationPlan } from "../../shared/types/jobs";
+import { CHATGPT_MEDIA_UNSUPPORTED } from "../../shared/types/provider";
 import {
   downloadVerifiedComfyVideo,
   pollAndDownloadComfyWorkerVideo,
@@ -30,6 +31,12 @@ import {
   runOpenAiImageGeneration,
   runOpenAiSpeechSynthesis,
 } from "../providers/openai-compat-adapter";
+import {
+  synthesizeElevenLabsTts,
+  synthesizeFishAudioTts,
+} from "../providers/dialogue-media-adapters";
+import { saveContentAddressedBytes } from "../storage/cas-file";
+import { workerVideoCapabilityError } from "../providers/worker-capabilities";
 import {
   pollAndDownloadSeedanceVideo,
   querySeedanceVideoTask,
@@ -73,8 +80,12 @@ export async function dispatchGenerationJob(ctx: {
     providerSnapshot?: string;
     progress?: number;
   }) => void;
+  onRemoteImageUrl?: (url: string) => void;
 }): Promise<DispatchedJobOutcome> {
   const { plan, projectDir, snapshot, creds, fetcher, pollIntervalMs, maxPollRounds, onUpdateJob } = ctx;
+  if (snapshot.protocol === "oauth-chatgpt" || (snapshot.source === "oauth" && snapshot.sourceId === "chatgpt-web")) {
+    throw new Error(CHATGPT_MEDIA_UNSUPPORTED);
+  }
   const locked = plan.lockedInput;
 
   // 1. Asset portrait candidate generation
@@ -89,10 +100,10 @@ export async function dispatchGenerationJob(ctx: {
     };
     const media =
       snapshot.protocol === "gemini-official"
-        ? await runGeminiImageGeneration(baseInput, fetcher)
+        ? await runGeminiImageGeneration({ ...baseInput, onRemoteImageUrl: ctx.onRemoteImageUrl } as Parameters<typeof runGeminiImageGeneration>[0], fetcher)
         : snapshot.protocol === "comfy-worker"
-          ? await runComfyWorkerImage(baseInput, fetcher)
-          : await runOpenAiImageGeneration(baseInput, fetcher);
+          ? await runComfyWorkerImage({ ...baseInput, onRemoteImageUrl: ctx.onRemoteImageUrl } as Parameters<typeof runComfyWorkerImage>[0], fetcher)
+          : await runOpenAiImageGeneration({ ...baseInput, onRemoteImageUrl: ctx.onRemoteImageUrl } as Parameters<typeof runOpenAiImageGeneration>[0], fetcher);
     return {
       target: "asset-portrait",
       media,
@@ -190,6 +201,11 @@ export async function dispatchGenerationJob(ctx: {
   // 4. Google Gemini Official async video (Interactions API: first/last frame or multi-subject refs)
   if (plan.kind === "video" && snapshot.protocol === "gemini-official") {
     const mode = locked.videoGenMode ?? "first_frame";
+    // Match the quoted whole-second duration without rounding a sub-minimum shot up to 3s.
+    const durationSec = snapshot.modelId === "gemini-omni-1.2-flash" &&
+      Number.isFinite(locked.durationSec) && locked.durationSec >= 3
+      ? Math.ceil(locked.durationSec)
+      : locked.durationSec;
     const refImg = mode !== "multimodal_ref" ? await loadLockedReferenceImage(projectDir, locked) : null;
     const lastImg = mode === "first_last" ? await loadLockedLastFrameImage(projectDir, locked) : null;
     const multiRefs =
@@ -201,14 +217,15 @@ export async function dispatchGenerationJob(ctx: {
         modelId: snapshot.modelId,
         prompt: locked.finalPrompt,
         aspectRatio: locked.aspectRatio,
-        durationSec: locked.durationSec,
+        durationSec,
+        qualityTier: locked.qualityTier,
         imageBase64: refImg?.base64 ?? null,
         imageMime: refImg?.mime ?? "image/jpeg",
         lastFrameBase64: lastImg?.base64 ?? null,
         lastFrameMime: lastImg?.mime ?? "image/jpeg",
         referenceImages:
           multiRefs.length > 0 ? multiRefs.map((r) => ({ base64: r.base64, mime: r.mime })) : undefined,
-      },
+      } as Parameters<typeof submitGeminiVideoTask>[0],
       fetcher,
     );
     onUpdateJob({ remoteTaskId: submitted.taskId, progress: 35 });
@@ -230,11 +247,11 @@ export async function dispatchGenerationJob(ctx: {
   // 5. Google Colab / Local ComfyUI Worker async video (supports first_frame & multimodal_ref 3D/Depth video)
   if (plan.kind === "video" && snapshot.protocol === "comfy-worker") {
     const mode = locked.videoGenMode ?? "first_frame";
+    const capabilityError = workerVideoCapabilityError(creds.trustedBaseUrl, creds.apiKey, snapshot.modelId, locked);
+    if (capabilityError) throw new Error(capabilityError);
     const refImg = await loadLockedReferenceImage(projectDir, locked);
-    const multiRefs =
-      mode === "multimodal_ref" ? await loadLockedReferenceImages(projectDir, locked) : [];
-    const refVideo =
-      mode === "multimodal_ref" ? loadLockedReferenceVideo(projectDir, locked) : null;
+    const multiRefs = mode === "multimodal_ref" ? await loadLockedReferenceImages(projectDir, locked) : [];
+    const refVideo = mode === "multimodal_ref" ? loadLockedReferenceVideo(projectDir, locked) : null;
     const submitted = await submitComfyWorkerVideo(
       {
         baseUrl: creds.trustedBaseUrl,
@@ -315,7 +332,8 @@ export async function dispatchGenerationJob(ctx: {
               referenceImageBase64: primaryRef?.base64 ?? null,
               referenceImageMime: primaryRef?.mime ?? "image/jpeg",
               referenceImages: refImgs,
-            },
+              onRemoteImageUrl: ctx.onRemoteImageUrl,
+            } as Parameters<typeof runGeminiImageGeneration>[0],
             fetcher,
           )
         : snapshot.protocol === "comfy-worker"
@@ -329,7 +347,8 @@ export async function dispatchGenerationJob(ctx: {
                 aspectRatio: locked.aspectRatio,
                 projectDir,
                 referenceImageBase64: primaryRef?.base64 ?? null,
-              },
+                onRemoteImageUrl: ctx.onRemoteImageUrl,
+              } as Parameters<typeof runComfyWorkerImage>[0],
               fetcher,
             )
           : await runOpenAiImageGeneration(
@@ -342,7 +361,8 @@ export async function dispatchGenerationJob(ctx: {
                 projectDir,
                 referenceImageBase64: primaryRef?.base64 ?? null,
                 referenceImages: refImgs,
-              },
+                onRemoteImageUrl: ctx.onRemoteImageUrl,
+              } as Parameters<typeof runOpenAiImageGeneration>[0],
               fetcher,
             );
     if ((plan.targetRole ?? locked.targetRole) === "end_frame") {
@@ -360,7 +380,7 @@ export async function dispatchGenerationJob(ctx: {
     };
   }
 
-  // 8. Speech TTS synthesis (Gemini Official or OpenAI-compat)
+  // 8. Speech TTS synthesis (Gemini Official, OpenAI-compat, Fish Audio, or ElevenLabs)
   if (plan.kind === "speech") {
     const voice = locked.speechVoice || "alloy";
     const ttsInput = {
@@ -371,10 +391,21 @@ export async function dispatchGenerationJob(ctx: {
       voice,
       projectDir,
     };
-    const media =
-      snapshot.protocol === "gemini-official"
-        ? await runGeminiSpeechSynthesis({ ...ttsInput, speechStyle: locked.speechStyle }, fetcher)
-        : await runOpenAiSpeechSynthesis(ttsInput, fetcher);
+    let media: { mediaPath: string; mediaSha256: string };
+    if (snapshot.protocol === "gemini-official") {
+      media = await runGeminiSpeechSynthesis({ ...ttsInput, speechStyle: locked.speechStyle }, fetcher);
+    } else if (snapshot.protocol === "openai-tts") {
+      media = await runOpenAiSpeechSynthesis(ttsInput, fetcher);
+    } else if (snapshot.protocol === "fish-tts" || snapshot.protocol === "elevenlabs-tts") {
+      if (!locked.speechVoice.trim()) throw new Error("该服务要求明确选择音色 ID");
+      const result = snapshot.protocol === "fish-tts"
+        ? await synthesizeFishAudioTts({ ...ttsInput, referenceId: locked.speechVoice }, fetcher)
+        : await synthesizeElevenLabsTts({ ...ttsInput, voiceId: locked.speechVoice }, fetcher);
+      if (result.audioBytes.length < 128) throw new Error("配音服务返回音频为空或不完整");
+      media = saveContentAddressedBytes(projectDir, result.audioBytes, `.${result.ext}`);
+    } else {
+      throw new Error("此配音协议尚未验证，请选择已接通的配音服务。");
+    }
     return {
       target: "shot-take",
       kind: "speech",

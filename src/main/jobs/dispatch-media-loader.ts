@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { LockedGenerationInput } from "../../shared/types/jobs";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
-import { prepareReferenceImageForUpload } from "../providers/ref-image-injector";
+import { prepareReferenceImageBytes } from "./reference-image-bytes";
 import { sha256FileSyncChunked } from "../storage/cas-file";
 
 const MAX_REF_VIDEO_BYTES = 25 * 1024 * 1024;
@@ -12,6 +12,7 @@ export async function loadSingleReferenceImage(
   projectDir: string,
   mediaPath: string,
   expectedSha256: string | null,
+  options?: { prepareBytes?: typeof prepareReferenceImageBytes },
 ): Promise<{ base64: string; mime: "image/png" | "image/jpeg" | "image/webp"; compressed: boolean }> {
   const absPath = resolveConfinedMediaPath(projectDir, mediaPath);
   if (!absPath || !existsSync(absPath)) {
@@ -19,16 +20,17 @@ export async function loadSingleReferenceImage(
       "已确认的首帧或参考图文件已不存在，已拦截发送以避免降级为无参考图扣费，请重新确认后再生成。",
     );
   }
-  if (expectedSha256) {
-    const actualSha = sha256FileSyncChunked(absPath);
-    if (actualSha !== expectedSha256) {
-      throw new Error("已确认的首帧或参考图文件内容已变化，已拦截发送，请重新确认后再生成。");
-    }
-  }
-  const prepared = await prepareReferenceImageForUpload(absPath);
-  if (!prepared) {
-    throw new Error("参考图文件无法读取，已拦截发送。");
-  }
+  if (!expectedSha256) throw new Error("参考图缺少确认时的内容摘要，请重新预览并确认。");
+  const fd = openSync(absPath, "r"); let bytes: Buffer;
+  try {
+    const size = fstatSync(fd).size;
+    if (size > 256 * 1024 * 1024) throw new Error("参考图超过 256 MiB 的安全读取上限。");
+    bytes = readFileSync(fd);
+  } finally { closeSync(fd); }
+  if (createHash("sha256").update(bytes).digest("hex") !== expectedSha256) throw new Error("已确认的首帧或参考图文件内容已变化，已拦截发送，请重新确认后再生成。");
+  const prepared = await (options?.prepareBytes ?? prepareReferenceImageBytes)(bytes);
+  const current = resolveConfinedMediaPath(projectDir, mediaPath);
+  if (!current || !existsSync(current) || sha256FileSyncChunked(current) !== expectedSha256) throw new Error("参考图在准备发送期间变化，已拦截发送，请重新确认。");
   return prepared;
 }
 
@@ -75,21 +77,31 @@ export async function loadLockedReferenceImages(
 export function loadLockedReferenceVideo(
   projectDir: string,
   locked: LockedGenerationInput,
+  options?: { readFile?: (fd: number) => Buffer },
 ): { base64: string; mime: string } | null {
   if (!locked.referenceVideoMediaPath) return null;
   const absPath = resolveConfinedMediaPath(projectDir, locked.referenceVideoMediaPath);
   if (!absPath || !existsSync(absPath)) {
     throw new Error("已确认的运镜/特效参考视频文件已不存在，已拦截发送，请重新确认。");
   }
-  const bytes = readFileSync(absPath);
-  if (locked.referenceVideoMediaSha256) {
-    const actualSha = createHash("sha256").update(bytes).digest("hex");
-    if (actualSha !== locked.referenceVideoMediaSha256) {
-      throw new Error("参考视频文件内容已变化，已拦截发送，请重新确认后再生成。");
-    }
+  const expectedSha = locked.referenceVideoMediaSha256?.trim();
+  if (!expectedSha) {
+    throw new Error("参考视频缺少确认时的内容摘要，请重新预览并确认后再生成。");
   }
-  if (statSync(absPath).size > MAX_REF_VIDEO_BYTES) {
-    throw new Error("参考视频超过 25MB 传输上限，请裁剪为 3–10 秒短片段后再试。");
+  const fd = openSync(absPath, "r");
+  let bytes: Buffer;
+  try {
+    const size = fstatSync(fd).size;
+    if (size > MAX_REF_VIDEO_BYTES) {
+      throw new Error("参考视频超过 25MB 传输上限，请裁剪为 3–10 秒短片段后再试。");
+    }
+    bytes = (options?.readFile ?? readFileSync)(fd);
+  } finally {
+    closeSync(fd);
+  }
+  const actualSha = createHash("sha256").update(bytes).digest("hex");
+  if (actualSha !== expectedSha) {
+    throw new Error("参考视频文件内容已变化，已拦截发送，请重新确认后再生成。");
   }
   const ext = path.extname(absPath).toLowerCase();
   const mime = ext === ".webm" ? "video/webm" : ext === ".mov" ? "video/quicktime" : "video/mp4";

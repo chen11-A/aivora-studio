@@ -279,7 +279,7 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
     const ws = projects.createProject({ name: "配乐与实付诚实账本", aspectRatio: "16:9" });
 
-    globalConfig.saveProvider({
+    const bgmProvider = globalConfig.saveProvider({
       name: "Gemini Official",
       protocol: "gemini-official",
       baseUrl: "https://generativelanguage.googleapis.com",
@@ -338,14 +338,17 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
       return { mediaPath: "assets/lyria_test.wav", mediaSha256: "sha_lyria_wav" };
     };
 
+    const approve = (prompt: string) => {
+      return { projectId: ws.project.id, prompt, approvalId: `apr_${prompt}` };
+    };
     const p1 = generateProjectBgmWithBudget(
       { projects, globalConfig, musicRunner: slowRunner },
-      { projectId: ws.project.id, prompt: "古风笛声夜景" },
+      approve("古风笛声夜景"),
     );
     // Second concurrent confirm with same prompt (e.g., second window) must be rejected atomically
     const p2 = generateProjectBgmWithBudget(
       { projects, globalConfig, musicRunner: slowRunner },
-      { projectId: ws.project.id, prompt: "古风笛声夜景" },
+      approve("古风笛声夜景"),
     );
     const res2 = await p2;
     expect(res2.ok).toBe(false);
@@ -374,7 +377,7 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
     });
     const retryBlocked = await generateProjectBgmWithBudget(
       { projects, globalConfig, musicRunner: slowRunner },
-      { projectId: ws.project.id, prompt: "古风笛声夜景" },
+      approve("古风笛声夜景"),
     );
     expect(retryBlocked.ok).toBe(false);
     expect(retryBlocked.message).toContain("UNKNOWN");
@@ -383,7 +386,7 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
     // Budget cap (4 cents remaining < 10 cents Lyria quote) blocks new prompt with 0 network calls!
     const overCap = await generateProjectBgmWithBudget(
       { projects, globalConfig, musicRunner: slowRunner },
-      { projectId: ws.project.id, prompt: "全新激昂战鼓" },
+      approve("全新激昂战鼓"),
     );
     expect(overCap.ok).toBe(false);
     expect(overCap.message).toContain("预算上限拦截");
