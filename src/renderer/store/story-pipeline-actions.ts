@@ -6,7 +6,7 @@ import type {
   ScriptReviewReport,
 } from "@shared/types/story-pipeline";
 import type { AivoraDesktopApi } from "@shared/ipc-contract";
-import { flushPendingSaves, useStudioStore } from "./useStudioStore";
+import { flushPendingSaves, isCurrentStudioSession, studioSessionToken, useStudioStore } from "./useStudioStore";
 
 export type DirectorProposalTarget = {
   projectId: string;
@@ -44,12 +44,14 @@ export type StoryPipelineActions = {
     sceneDrafts?: ScreenwriterSceneDraft[];
     softTargetShotsPerScene?: number;
     mode?: "ai" | "offline";
+    offlineOption?: "conservative" | "compact";
+    storyFactSelection?: import("@shared/types/story-facts").StoryFactSelection;
   }) => Promise<void>;
-  applyDirector: (options?: { allowIncompleteEnding?: boolean }) => Promise<boolean>;
+  applyDirector: (options?: { allowIncompleteEnding?: boolean; allowDialogueAdaptation?: boolean; allowNormalizations?: boolean; shotFieldChoices?: Record<string, "keep" | "proposal"> }) => Promise<boolean>;
   undoDirector: () => Promise<void>;
   runLiveEpisodeReview: () => Promise<void>;
   clearLiveReviewReport: () => void;
-  proposeActionPolish: (shotId: string) => Promise<void>;
+  proposeActionPolish: (shotId: string, feedbackRequest?: { feedback: string; feedbackId?: string | null; parentId?: string | null; approvedHistory?: string; approvedContext: string; approvedConnection: string; approvedRoute: import("@shared/types/provider").RouteBinding }) => Promise<void>;
   closeActionPolish: () => void;
 };
 
@@ -171,6 +173,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
       try {
         const res = await client.proposeScreenwriterOutline({
           projectId: reqProjectId,
+          episodeId: episode.id,
           rawText,
           defaultTitle,
         });
@@ -189,6 +192,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
 
     async applyScreenwriterOutline(replaceEmptyFirstEpisode = true) {
       const { workspace, activeEpisodeId } = useStudioStore.getState();
+      const session = studioSessionToken();
       const outline = get().screenwriterOutline;
       const target = outlineTarget;
       if (!workspace || !outline || get().directorLoading) return null;
@@ -200,6 +204,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
       set({ directorLoading: true } as Partial<T>);
       try {
         if (!(await flushEdits("写入分集与场次")).ok) return null;
+        if (!isCurrentStudioSession(session, workspace.project.id)) return null;
         const safeOutline = normalizeOutlineForApply(outline);
         const res = await client.applyScreenwriterOutline({
           projectId: workspace.project.id,
@@ -209,16 +214,16 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
           expectedScriptText: replaceEmptyFirstEpisode ? target.scriptText : undefined,
         });
         if (res.ok && res.workspace) {
+          if (!isCurrentStudioSession(session, workspace.project.id)) return null;
           const targetEpId = res.createdEpisodeIds?.[0] ?? res.workspace.episodes[0]?.id ?? null;
           const targetShotId =
             res.workspace.shots.find((s) => s.episodeId === targetEpId)?.id ??
             res.workspace.shots[0]?.id ??
             null;
+          useStudioStore.getState().applyIncomingWorkspace(res.workspace);
           useStudioStore.setState({
-            workspace: res.workspace,
             activeEpisodeId: targetEpId,
             activeShotId: targetShotId,
-            saveState: "saved",
           });
           set({
             screenwriterOpen: false,
@@ -259,7 +264,9 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
           episodeId: epId,
           softTargetShotsPerScene: softTarget,
           sceneDrafts: options?.sceneDrafts,
+          ...(options?.storyFactSelection ? { storyFactSelection: options.storyFactSelection } : {}),
           ...(options?.mode ? { mode: options.mode } : {}),
+          ...(options?.offlineOption ? { offlineOption: options.offlineOption } : {}),
         });
         if (seq !== directorReqSeq) return;
         const curState = useStudioStore.getState();
@@ -302,6 +309,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
     async applyDirector(options) {
       if (applyInFlight || get().directorLoading) return false;
       const { workspace } = useStudioStore.getState();
+      const session = studioSessionToken();
       const proposal = get().directorProposal;
       const storedTarget = get().directorProposalTarget;
       if (!workspace || !proposal) return false;
@@ -337,25 +345,28 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
           set({ directorApplyError: flushed.errorMessage } as Partial<T>);
           return false;
         }
+        if (!isCurrentStudioSession(session, targetProjectId)) return false;
         const res = await client.applyDirectorProposal({
           projectId: targetProjectId,
           episodeId: targetEpisodeId,
           proposal,
           allowIncompleteEnding: options?.allowIncompleteEnding,
+          allowDialogueAdaptation: options?.allowDialogueAdaptation,
+          allowNormalizations: options?.allowNormalizations,
+          shotFieldChoices: options?.shotFieldChoices,
         });
         if (res.ok && res.workspace) {
-          if (useStudioStore.getState().workspace?.project.id === targetProjectId) {
+          if (isCurrentStudioSession(session, targetProjectId)) {
             const firstShot =
               res.workspace.shots.find((s) => s.episodeId === targetEpisodeId)?.id ??
               res.workspace.shots[0]?.id ??
               null;
+            useStudioStore.getState().applyIncomingWorkspace(res.workspace);
             useStudioStore.setState({
-              workspace: res.workspace,
               activeEpisodeId: targetEpisodeId,
               activeShotId: firstShot,
-              saveState: "saved",
             });
-          }
+          } else return false;
           set({
             directorProposal: null,
             directorProposalTarget: null,
@@ -384,9 +395,11 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
       const { workspace } = useStudioStore.getState();
       const token = get().lastUndoToken;
       if (!workspace || !token) return;
+      const session = studioSessionToken();
       const res = await client.undoDirectorApply({ projectId: workspace.project.id, undoToken: token });
+      if (!isCurrentStudioSession(session, workspace.project.id)) return;
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace, saveState: "saved" });
+        useStudioStore.getState().applyIncomingWorkspace(res.workspace);
         set({ lastUndoToken: null, liveReviewReport: null, actionPolishProposal: null } as Partial<T>);
       }
       showToast(res.message);
@@ -411,14 +424,14 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
       }
     },
 
-    async proposeActionPolish(shotId) {
+    async proposeActionPolish(shotId, feedbackRequest) {
       if (!(await flushEdits("单镜动作精修")).ok) return;
       const { workspace } = useStudioStore.getState();
       if (!workspace) return;
       const reqProjectId = workspace.project.id;
-      set({ actionPolishLoadingShotId: shotId } as Partial<T>);
+      set({ actionPolishLoadingShotId: shotId, actionPolishProposal: null } as Partial<T>);
       try {
-        const res = await client.proposeActionPolish({ projectId: reqProjectId, shotId });
+        const res = await client.proposeActionPolish({ projectId: reqProjectId, shotId, feedbackRequest });
         const curState = useStudioStore.getState();
         if (
           res.ok &&
@@ -429,6 +442,8 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
           set({ actionPolishProposal: res.proposal } as Partial<T>);
           showToast(res.message);
         } else if (!res.ok) {
+          showToast(res.message);
+        } else if (res.answer) {
           showToast(res.message);
         }
       } catch (err) {

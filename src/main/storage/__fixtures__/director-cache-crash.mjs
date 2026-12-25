@@ -1,0 +1,14 @@
+import fs from "node:fs";
+import path from "node:path";
+import process from "node:process";
+import { setInterval } from "node:timers";
+import { createRequire } from "node:module";
+import ts from "typescript";
+const load = createRequire(import.meta.url);
+load.extensions[".ts"] = (m, f) => m._compile(ts.transpileModule(fs.readFileSync(f, "utf8").replaceAll('from "@shared/', `from "${path.join(process.cwd(), "src/shared").replaceAll("\\", "/")}/`), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText, f);
+const { ProjectStore } = load("../project-store.ts");
+const { DirectorSceneCache } = load("../director-scene-cache.ts");
+const store = new ProjectStore(process.argv[2]);
+new DirectorSceneCache(store, process.argv[3], process.argv[4]).begin("same input");
+process.stdout.write("READY\n");
+setInterval(() => {}, 1000);

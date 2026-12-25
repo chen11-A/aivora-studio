@@ -176,6 +176,7 @@ function mergeTwoShots(a: DirectorProposedShot, b: DirectorProposedShot): Direct
     scale,
     cameraMove,
     durationSec,
+    normalizationWarnings: [...(a.normalizationWarnings ?? []), ...(b.normalizationWarnings ?? [])],
     visualPrompt,
     dialogue,
     speaker,

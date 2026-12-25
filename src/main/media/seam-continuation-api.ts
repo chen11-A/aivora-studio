@@ -19,6 +19,7 @@ import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { extractSeamReferenceMedia } from "./seam-reference-media";
+import { checkSeamFrameReview, resolveSeamAssetTarget } from "./seam-frame-review";
 import {
   analyzeSeamContinuationTask,
   resolveGroundedSeamReferences,
@@ -74,7 +75,7 @@ export async function submitSeamContinuationViaApi(
     resolveGroundedSeamReferences(ws, ws.dirPath, prevShot, nextShot, input.placement);
   const prevZone = resolveShotEffectiveZone(ws, prevShot, "out");
   const excludedPrevFromNext = Boolean(prevZone.zoneLabel && excludedZoneLabels.includes(prevZone.zoneLabel));
-  const compat = resolveSeamHandoffCompatibility({
+  let compat = resolveSeamHandoffCompatibility({
     strategy: input.strategy,
     handoffTarget: "api",
     sameZone: analysis.sameZone,
@@ -109,13 +110,21 @@ export async function submitSeamContinuationViaApi(
     return { ok: false, message: `提示词存在连戏自相矛盾：${contradictions.join("；")}` };
   }
 
-  const { prevTail, nextHead, tailClip } = await extractSeamReferenceMedia({
+  const { prevTail, nextHead: extractedNextHead, tailClip } = await extractSeamReferenceMedia({
     workspace: ws,
     previous: prevTake && isVideoMediaPath(prevTake.mediaPath) ? { shot: prevShot, take: prevTake } : undefined,
     next: nextTake && isVideoMediaPath(nextTake.mediaPath) ? { shot: nextShot, take: nextTake } : undefined,
     ...compat,
+    includeNextHeadFrame: compat.includePrevTailFrame ? input.frameReview?.targetChoice === "next" : compat.includeNextHeadFrame,
     maxClipSec: 2.5,
   });
+  let nextHead = extractedNextHead;
+  if (compat.includePrevTailFrame) {
+    const reviewed = checkSeamFrameReview({ first: prevTail, next: extractedNextHead, assetTarget: resolveSeamAssetTarget(ws, input.frameReview?.targetChoice), review: input.frameReview, prompt, strategy: input.strategy, placement: input.placement });
+    if (!reviewed.ok) return { ok: false, message: reviewed.message };
+    nextHead = reviewed.target ?? undefined;
+    compat = { ...compat, effectiveVideoGenMode: nextHead ? "first_last" : "first_frame", includeNextHeadFrame: Boolean(nextHead) };
+  }
   const firstFramePath = prevTail?.mediaPath ?? null;
   const lastFramePath = nextHead?.mediaPath ?? null;
   const lastFrameSha = nextHead?.mediaSha256 ?? null;
@@ -133,7 +142,7 @@ export async function submitSeamContinuationViaApi(
   if (lastFramePath && lastFrameSha && compat.effectiveVideoGenMode === "first_last") {
     orderedItems.push({
       assetId: null, role: "last_frame", label: "后镜采用入点帧", mediaPath: lastFramePath,
-      mediaSha256: lastFrameSha, mime: "image/png",
+      mediaSha256: lastFrameSha, mime: detectRasterImageMime(readFileSync(resolveConfinedMediaPath(ws.dirPath, lastFramePath)!))?.mime ?? "image/png",
     });
   }
   if (compat.includeLockedRefs) {

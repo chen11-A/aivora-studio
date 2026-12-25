@@ -5,6 +5,7 @@ import { useStudioStore } from "../../store/useStudioStore";
 type State = {
   error: Error | null;
   copied: boolean;
+  recoveryError: string | null;
 };
 
 /**
@@ -13,7 +14,7 @@ type State = {
  * project data remains untouched.
  */
 export class StudioErrorBoundary extends Component<{ children: ReactNode }, State> {
-  override state: State = { error: null, copied: false };
+  override state: State = { error: null, copied: false, recoveryError: null };
 
   static getDerivedStateFromError(error: Error): Partial<State> {
     return { error, copied: false };
@@ -27,15 +28,16 @@ export class StudioErrorBoundary extends Component<{ children: ReactNode }, Stat
     this.setState({ error: null, copied: false });
   };
 
-  private handleReturnHome = () => {
-    useStudioStore.setState({
-      workspace: null,
-      activeEpisodeId: null,
-      activeShotId: null,
-      exportModalOpen: false,
-      modelCenterOpen: false,
-    });
-    this.setState({ error: null, copied: false });
+  private handleReturnHome = async () => {
+    try {
+      if (!(await useStudioStore.getState().returnHome())) {
+        this.setState({ recoveryError: useStudioStore.getState().saveError ?? "仍有未保存的修改，请重试当前界面并恢复草稿。" });
+        return;
+      }
+      this.setState({ error: null, copied: false, recoveryError: null });
+    } catch (err) {
+      this.setState({ recoveryError: err instanceof Error ? err.message : "无法返回作品库" });
+    }
   };
 
   private handleCopyError = () => {
@@ -66,10 +68,12 @@ export class StudioErrorBoundary extends Component<{ children: ReactNode }, Stat
                 界面遇到意外异常
               </h1>
               <p className="text-[12px] text-[var(--text-secondary)] mt-1 leading-relaxed">
-                你的作品数据已安全保存在本地数据库中。你可以尝试恢复当前页面，或先返回作品库。
+                请重试当前页面。未完成保存的修改可能仍在内存中；返回作品库前会先检查保存状态。
               </p>
             </div>
           </div>
+
+          {this.state.recoveryError && <p role="alert">{this.state.recoveryError}</p>}
 
           <div className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] px-3 py-2.5 text-[11px] text-[var(--text-muted)] break-words max-h-28 overflow-y-auto">
             {error.message || "未知渲染异常"}

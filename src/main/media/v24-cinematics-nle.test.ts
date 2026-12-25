@@ -12,6 +12,7 @@ import {
 } from "../storage/shot-timeline-ops";
 import { recordEpisodeReviewSignOff } from "./delivery-journal";
 import { exportEpisodeToMp4 } from "./export-pipeline";
+import { makeTimedVisualReview } from "../../shared/timed-visual-review";
 import { BASE_FFMPEG, probeMedia } from "./export-segment";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { exportStandardFinishingPack } from "./finishing-pack";
@@ -242,6 +243,11 @@ describe("v2.4 Cinematics, Reframe, Timeline Ops, Finishing Pack v2.4 & GPU Fall
       subtitle: "反击开始！",
     });
 
+    const beforeReview = store.openProject(ws0.project.id);
+    const reviewedShot = beforeReview.shots.find((shot) => shot.id === sh1.id)!;
+    const reviewedTake = beforeReview.takes.find((take) => take.id === reviewedShot.selectedVideoTakeId)!;
+    const cue = reviewedShot.actionSfxCues![0]!, card = reviewedShot.overlayCard!;
+    store.updateShot({ projectId: ws0.project.id, shotId: sh1.id, actionSfxCues: [{ ...cue, visualReview: makeTimedVisualReview(reviewedShot, reviewedTake, cue) }], overlayCard: { ...card, visualReview: makeTimedVisualReview(reviewedShot, reviewedTake, card) } });
     const ws = store.openProject(ws0.project.id);
     const digest = computeEpisodeExportSnapshotDigest(ws, epId);
     store.withProjectDb(ws0.project.id, (db) => {

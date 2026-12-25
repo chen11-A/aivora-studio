@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { previewSegmentPosition } from "../../shared/preview-timeline";
+import { episodeSubtitleCutDigest } from "../../shared/episode-subtitle-track";
 import { ProjectStore } from "../storage/project-store";
 import { importEpisodeSrtText } from "./episode-srt-import";
 import { exportEpisodeToMp4 } from "./export-pipeline";
@@ -113,7 +114,14 @@ describe("speech extension respects selected source boundaries", () => {
     const root = mkdtempSync(path.join(tmpdir(), "aivora-cache-migration-")); roots.push(root);
     cpSync(path.join(baseline, "zero-in-long", "projects"), path.join(root, "projects"), { recursive: true });
     const store = new ProjectStore(path.join(root, "projects")); stores.push(store);
-    const workspace = store.openProject(meta.projectId);
+    let workspace = store.openProject(meta.projectId);
+    const blocked = await exportEpisodeToMp4({ workspace, projectDir: workspace.dirPath, episodeId: meta.episodeId, outputPath: path.join(root, "unreviewed.mp4"), exportMode: "formal" });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.message).toContain("SRT");
+    // This isolated legacy fixture has reviewed matching subtitles; persist the author's explicit rebind.
+    const approvedDigest = episodeSubtitleCutDigest(workspace, meta.episodeId);
+    store.withProjectDb(meta.projectId, (db) => db.run("UPDATE episodes SET subtitle_cut_digest = ? WHERE id = ?", approvedDigest, meta.episodeId));
+    workspace = store.openProject(meta.projectId);
     // Preserve only the real v4 entries in this isolated copy, so the migration check is repeatable.
     const cacheDir = path.join(workspace.dirPath, ".cache", "segments");
     const legacyFiles = new Set(meta.events.map((event) => `seg_${event.cacheKey}.mp4`));

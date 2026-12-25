@@ -1,0 +1,118 @@
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import { resolveActiveVisualTake, resolveConfirmedFirstFrameTake, resolvePreviewVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
+import { resolveEffectiveSpeechTake } from "../../shared/speech-selection";
+import { previewTimelineSnapshotKey } from "../../shared/preview-timeline";
+import { isEpisodeSubtitleTrackStale } from "../../shared/episode-subtitle-track";
+import type { ProjectWorkspace } from "../../shared/types/domain";
+import type { AuxiliaryActionInput, AuxiliaryActionPreview } from "../../shared/types/auxiliary-approval";
+import { isMusicProviderModel } from "../../shared/types/provider";
+import { cleanGeminiBase } from "../providers/gemini-http";
+import { resolveConfinedMediaPath } from "../media/media-protocol";
+import { buildSubtitleTranslationInput, buildSubtitleTranslationSnapshot, type SubtitleTranslationSnapshot } from "../media/subtitle-translation-input";
+import { buildFinalizedEpisodeTimelinePlan } from "../media/episode-timeline-plan";
+import { probeFfmpegStatus } from "../media/ffmpeg-locator";
+import { buildVisionPrompt } from "../media/visual-review-prompt";
+import { captureVisualSpecSnapshot, visualSpecPrompt, visualSpecReviewNotice } from "../skills/visual-spec-snapshot";
+import { sha256FileSyncChunked } from "../storage/cas-file";
+import type { GlobalConfigStore } from "../storage/global-store";
+import type { ProjectStore } from "../storage/project-store";
+import { quotePaidAction } from "./budget-pricing";
+
+type Entry = { fingerprint: string; expiresAt: number; input: AuxiliaryActionInput; subtitleSnapshot?: SubtitleTranslationSnapshot };
+const approvals = new Map<string, Entry>();
+
+function translationMediaHashes(ws: ProjectWorkspace, episodeId: string): Array<[string, string | null]> {
+  const shots = ws.shots.filter((shot) => shot.episodeId === episodeId);
+  const paths = [...new Set(shots.flatMap((shot) => [resolveActiveVisualTake(shot, ws.takes) ?? resolvePreviewVisualTake(shot, ws.takes), resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take].flatMap((take) => take ? [take.mediaPath] : [])))];
+  return paths.map((rel) => { const file = resolveConfinedMediaPath(ws.dirPath, rel); return [rel, file && existsSync(file) ? sha256FileSyncChunked(file) : null]; });
+}
+
+function inspectInput(projects: ProjectStore, config: GlobalConfigStore, input: AuxiliaryActionInput, subtitleSnapshot?: SubtitleTranslationSnapshot) {
+  const ws = projects.openProject(input.projectId);
+  const route = input.kind === "music"
+    ? { source: "provider", sourceId: input.providerId, modelId: input.modelId }
+    : config.getSnapshot().routing.script;
+  if (!route || route.source !== "provider") throw new Error("当前辅助任务需要已配置的文本服务。");
+  const creds = config.getProviderCredentials(route.sourceId);
+  if (!creds?.view.enabled || !creds.apiKey.trim() || !creds.view.models.includes(route.modelId)) throw new Error("模型连接不可用或仅限视频。请重新选择。");
+  const base = creds.view.baseUrl.replace(/\/+$/, "");
+  const url = new URL(base);
+  if (url.username || url.password || url.search || url.hash || (creds.view.protocol === "gemini-official" && url.protocol !== "https:")) throw new Error("请核对模型连接地址。");
+  if (input.kind === "music") {
+    if (!isMusicProviderModel(creds.view, input.modelId) || !input.prompt.trim()) throw new Error("请先选择可用的配乐模型并填写配乐需求。");
+    const fingerprint = createHash("sha256").update(JSON.stringify({ input, provider: creds.view, secret: creds.apiKey })).digest("hex");
+    return {
+      fingerprint, content: input.prompt.trim(), media: "仅上传配乐需求，不上传作品文件。",
+      provider: creds.view.name, modelId: input.modelId, endpoint: new URL("/v1beta/interactions", cleanGeminiBase(base)).toString(),
+      quotedCents: quotePaidAction({ kind: "music", modelId: input.modelId }).quotedCents,
+    };
+  }
+  if (!["openai-chat", "gemini-official"].includes(creds.view.protocol)) throw new Error("辅助任务需要可用的文本服务。");
+  const endpoint = creds.view.protocol === "gemini-official"
+    ? `${base}/v1beta/models/${encodeURIComponent(route.modelId.replace(/^models\//, ""))}:generateContent`
+    : `${base}/chat/completions`;
+  let content = "", media = "不上传图片、视频或音频", mediaHashes: Array<[string, string]> = [];
+  if (input.kind === "translation") {
+    if (!subtitleSnapshot) throw new Error("缺少最终字幕时间快照，请重新预览。");
+    content = buildSubtitleTranslationInput(subtitleSnapshot, input.targetLang, input.glossary, input.shotIds, input.cueIds).prompt;
+    media = "仅发送预览中的字幕或台词文本；未进入最终字幕轨的对白不会自动加入有时码 SRT。不上传图片、视频或音频。";
+  } else {
+    const shot = ws.shots.find((item) => item.id === input.shotId);
+    if (!shot) throw new Error("镜头不存在。");
+    const take = resolveActiveVisualTake(shot, ws.takes), first = resolveConfirmedFirstFrameTake(shot, ws.takes);
+    const target = take?.kind === "video" ? take : first;
+    if (!target || target.mediaPath.endsWith(".svg")) throw new Error("当前镜头没有可审阅的图片或视频。");
+    const spec = captureVisualSpecSnapshot(ws, shot), win = resolveShotTrimWindow(shot);
+    content = buildVisionPrompt({ shotTitle: shot.title, visualPrompt: shot.visualPrompt, dialogue: shot.dialogue, speaker: shot.speaker, isVideo: target.kind === "video", visualSpec: [visualSpecPrompt(spec), visualSpecReviewNotice(spec, target.visualSpecSnapshot)].filter(Boolean).join("\n"), hasVisualReferences: spec.references.length > 0 });
+    media = target.kind === "video" ? `上传所选视频裁后 ${win.trimInSec.toFixed(2)}–${win.trimOutSec.toFixed(2)} 秒的 9 帧拼图；不上传音频、整段视频或规范样张。` : "上传当前选定图片；不上传音频或规范样张。";
+    const epShots = ws.shots.filter((item) => item.episodeId === shot.episodeId).sort((a, b) => a.orderIndex - b.orderIndex);
+    const prev = epShots[epShots.findIndex((item) => item.id === shot.id) - 1];
+    const previous = prev && prev.sceneId === shot.sceneId ? resolveActiveVisualTake(prev, ws.takes) : null;
+    const paths = [...new Set([target.mediaPath, first?.mediaPath, previous?.mediaPath, ...spec.references.map((ref) => ref.mediaPath)].filter((item): item is string => Boolean(item)))];
+    mediaHashes = paths.map((rel) => { const file = resolveConfinedMediaPath(ws.dirPath, rel); if (!file || !existsSync(file)) throw new Error("审片素材或参考已丢失，请重新检查。"); return [rel, sha256FileSyncChunked(file)]; });
+  }
+  const fingerprint = createHash("sha256").update(JSON.stringify({ input, ws, route, provider: creds.view, secret: creds.apiKey, secondary: creds.secondaryKey, content, mediaHashes, subtitleSnapshot, translationMedia: input.kind === "translation" ? translationMediaHashes(ws, input.episodeId) : null })).digest("hex");
+  const quote = quotePaidAction({ kind: "text", modelId: route.modelId, inputChars: content.length, maxOutputTokens: 4096 });
+  return { fingerprint, content, media, provider: creds.view.name, endpoint, modelId: route.modelId, quotedCents: quote.quotedCents };
+}
+
+export function prepareAuxiliaryAction<T extends AuxiliaryActionInput>(projects: ProjectStore, config: GlobalConfigStore, input: T): T extends { kind: "translation" } ? Promise<AuxiliaryActionPreview> : AuxiliaryActionPreview {
+  if (input.kind === "translation") return prepareSubtitleApproval(projects, config, input) as T extends { kind: "translation" } ? Promise<AuxiliaryActionPreview> : AuxiliaryActionPreview;
+  return prepareWithSnapshot(projects, config, input) as T extends { kind: "translation" } ? Promise<AuxiliaryActionPreview> : AuxiliaryActionPreview;
+}
+
+async function prepareSubtitleApproval(projects: ProjectStore, config: GlobalConfigStore, input: Extract<AuxiliaryActionInput, { kind: "translation" }>): Promise<AuxiliaryActionPreview> {
+  const ws = projects.openProject(input.projectId), before = JSON.stringify({ ws, files: translationMediaHashes(ws, input.episodeId) });
+  if (isEpisodeSubtitleTrackStale(ws, ws.episodes.find((episode) => episode.id === input.episodeId))) throw new Error("整集字幕与当前剪辑不一致，请先核对并重新绑定字幕，再进行翻译。");
+  const ff = await probeFfmpegStatus();
+  if (!ff.ffprobePath) throw new Error("缺少 FFprobe，无法生成最终字幕时间预览。");
+  const plan = await buildFinalizedEpisodeTimelinePlan({ workspace: ws, projectDir: ws.dirPath, episodeId: input.episodeId, ffprobePath: ff.ffprobePath });
+  const latest = projects.openProject(input.projectId);
+  if (before !== JSON.stringify({ ws: latest, files: translationMediaHashes(latest, input.episodeId) })) throw new Error("字幕或素材在计算期间已变化，请重新预览。");
+  return prepareWithSnapshot(projects, config, input, buildSubtitleTranslationSnapshot(ws, input.episodeId, plan, previewTimelineSnapshotKey(ws, input.episodeId)));
+}
+
+function prepareWithSnapshot(projects: ProjectStore, config: GlobalConfigStore, input: AuxiliaryActionInput, subtitleSnapshot?: SubtitleTranslationSnapshot): AuxiliaryActionPreview {
+  // IPC callers can represent omitted optional fields as undefined. Match the execution shape.
+  if (input.kind === "translation") {
+    const { glossary, shotIds, cueIds, ...required } = input;
+    input = { ...required, ...(glossary ? { glossary } : {}), ...(shotIds ? { shotIds } : {}), ...(cueIds ? { cueIds } : {}) };
+  } else if (input.kind === "visual" && !input.forceRefresh) {
+    input = { kind: "visual", projectId: input.projectId, shotId: input.shotId };
+  }
+  const details = inspectInput(projects, config, input, subtitleSnapshot), approvalId = randomUUID(), expiresAt = Date.now() + 5 * 60_000;
+  for (const [id, entry] of approvals) if (entry.expiresAt <= Date.now()) approvals.delete(id);
+  approvals.set(approvalId, { fingerprint: details.fingerprint, expiresAt, input: structuredClone(input), subtitleSnapshot });
+  return { approvalId, kind: input.kind, provider: details.provider, modelId: details.modelId, endpoint: details.endpoint, content: details.content, media: details.media, quotedCents: details.quotedCents, costNote: input.kind === "visual" ? "仅文本预占估算，图片费用与实际账单未知。" : "预占估算，实际费用以供应商账单为准。", expiresAt };
+}
+
+export function consumeAuxiliaryApproval(projects: ProjectStore, config: GlobalConfigStore, input: AuxiliaryActionInput, approvalId?: string): (() => void) & { subtitleSnapshot?: SubtitleTranslationSnapshot } {
+  const record = approvalId ? approvals.get(approvalId) : undefined;
+  if (!approvalId || !record || record.expiresAt <= Date.now() || !isDeepStrictEqual(record.input, input)) throw new Error("请先查看模型、目的地、内容与费用并明确确认。审批不存在或已过期。");
+  approvals.delete(approvalId);
+  const assertCurrent = () => { if (record.expiresAt <= Date.now() || inspectInput(projects, config, record.input, record.subtitleSnapshot).fingerprint !== record.fingerprint) throw new Error("内容、媒体或模型连接已变化，请重新查看并确认。"); };
+  assertCurrent();
+  return Object.assign(assertCurrent, { subtitleSnapshot: record.subtitleSnapshot });
+}

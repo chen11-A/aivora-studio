@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { EPISODE_SUBTITLE_CLOCK_FIXED } from "@shared/episode-subtitle-track";
+import { episodeSubtitleFixedDigest } from "@shared/episode-subtitle-track";
 import * as React from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -92,16 +92,16 @@ async function seek(timeSec: number) {
 const timecode = () => host.querySelector('[data-testid="editor-timecode"]')!.textContent;
 
 describe("EditorStage finalized preview entry point (DOM automation)", () => {
-  it("keeps a legacy SRT active with a warning that an explicit fixed clock removes", async () => {
+  it("pauses an unbound legacy SRT until the author confirms the current visual", async () => {
     const data = await fixture("second-speech");
     vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
     await mount(data);
-    expect(host.querySelector('[data-testid="episode-srt-legacy"]')?.textContent).toContain("仍按原时间正常使用");
-    expect(host.querySelector('[data-testid="episode-subtitle-track"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="episode-srt-stale"]')?.textContent).toContain("已暂停");
+    expect(host.querySelector('[data-testid="episode-subtitle-track"]')).toBeNull();
     const fixed = structuredClone(data.workspace);
-    fixed.episodes[0]!.subtitleCutDigest = EPISODE_SUBTITLE_CLOCK_FIXED;
+    fixed.episodes[0]!.subtitleCutDigest = episodeSubtitleFixedDigest(fixed, fixed.episodes[0]!.id);
     await act(async () => { useStudioStore.setState({ workspace: fixed }); });
-    expect(host.querySelector('[data-testid="episode-srt-legacy"]')).toBeNull();
+    expect(host.querySelector('[data-testid="episode-srt-stale"]')).toBeNull();
   });
 
   it("shows a stale imported SRT and explicitly restores the original clock without shifting cues", async () => {
@@ -111,12 +111,12 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
     data.timeline.snapshotKey = previewTimelineSnapshotKey(data.workspace, episode.id);
     data.timeline.cues = [{ startSec: 5, endSec: 6, text: "按镜字幕" }];
     const saved = structuredClone(data.workspace);
-    saved.episodes[0]!.subtitleCutDigest = EPISODE_SUBTITLE_CLOCK_FIXED;
+    saved.episodes[0]!.subtitleCutDigest = episodeSubtitleFixedDigest(saved, episode.id);
     const pin = vi.spyOn(client, "setEpisodeSubtitleCues").mockResolvedValue({ ok: true, workspace: saved, message: "固定字幕时钟" });
     vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
     await mount(data);
     const banner = host.querySelector('[data-testid="episode-srt-stale"]');
-    expect(banner?.textContent).toContain("已暂停使用");
+    expect(banner?.textContent).toContain("已暂停");
     expect(host.querySelector('[data-testid="episode-subtitle-track"]')).toBeNull();
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="editor-inspector-tab-subtitle"]')?.click(); });
     expect(host.querySelector('[data-testid="shot-subtitle-timing-controls"]')).not.toBeNull();
@@ -126,7 +126,7 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
     await act(async () => { banner?.querySelector("button")?.click(); });
     expect(pin).toHaveBeenCalledWith({
       projectId: data.workspace.project.id, episodeId: episode.id,
-      subtitleCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED,
+      subtitleCutDigest: episodeSubtitleFixedDigest(data.workspace, episode.id),
     });
     expect(host.querySelector('[data-testid="episode-srt-stale"]')).toBeNull();
   });

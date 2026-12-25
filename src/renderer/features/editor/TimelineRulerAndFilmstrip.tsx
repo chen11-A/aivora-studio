@@ -51,7 +51,7 @@ export function TimelineTimecodeRuler(props: {
         <span
           ref={smpteElRef}
           data-testid="timeline-smpte-readout"
-          title="30fps 帧级时间码 (MM:SS:FF)"
+          title="成片时间轴 30fps (MM:SS:FF)；源素材裁点以秒显示，源帧率可能不同"
           className="text-[10px] font-mono font-medium tabular-nums text-[var(--text-secondary)] truncate"
         >
           {formatSmpteTimecode(playheadSec, 30)}

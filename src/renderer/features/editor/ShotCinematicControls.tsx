@@ -11,6 +11,7 @@ import {
 import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
+import { MotionReviewPanel } from "./MotionReviewPanel";
 
 export function ShotCinematicControls(props: {
   projectId: string;
@@ -174,6 +175,8 @@ export function ShotCinematicControls(props: {
               })}
             </div>
           </div>
+
+          <MotionReviewPanel key={JSON.stringify([shot.id, shot.selectedVideoTakeId, shot.trimInSec, shot.trimOutSec, shot.playbackRate, shot.freezeTailSec, shot.impactFx, shot.reframe])} projectId={projectId} shot={shot} />
 
           {/* Color Grade: Episode default + per-shot override */}
           <div className="flex flex-col gap-1.5 pt-1 border-t border-[var(--border-subtle)]">

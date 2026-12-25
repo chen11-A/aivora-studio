@@ -2,6 +2,7 @@ import { resolveEffectiveSpeechTake } from "./speech-selection";
 import { effectiveEpisodeSubtitleCues, isEpisodeSubtitleTrackStale } from "./episode-subtitle-track";
 import { evaluateEpisodeScriptSyncStatus, SCRIPT_STALE_ISSUE_SHOT_ID } from "./script-sync";
 import { resolveShotSeamState } from "./shot-seam-helpers";
+import { visualSpecNeedsReview } from "./visual-spec-freshness";
 import type { Asset, PreservedNativeAudio, ProjectWorkspace, Shot, Take } from "./types/domain";
 
 export * from "./speech-selection";
@@ -151,11 +152,13 @@ export function evaluateShotVisualStatus(
   shot: Shot,
   takes: Take[],
   assets: Asset[],
+  visualContext?: { projectId: string; visualSpecs: import("./types/visual-spec").VisualSpecVersion[] },
 ): ShotVisualFreshness {
   const take = resolveActiveVisualTake(shot, takes);
   if (!take) {
     return { state: "missing", label: "缺画面" };
   }
+  if (visualContext && visualSpecNeedsReview(shot, take, assets, visualContext)) return { state: "stale", label: "视觉规范待复审" };
   const snap = (take.promptSnapshot ?? "").trim();
   const curPrompt = shot.visualPrompt.trim();
   if (curPrompt && snap && !snap.includes(curPrompt)) {

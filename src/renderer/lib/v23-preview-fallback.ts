@@ -40,6 +40,8 @@ export function createV23PreviewFallback(
       return { ok: true, item, message: `已将「${asset.name}」沉淀到工作区共享资产库` };
     },
     importSharedAssetToProject: async () => ({ ok: false, message: "浏览器预览模式暂不支持跨作品导入" }),
+    previewSharedAssetImport: async () => ({ ok: false, message: "浏览器预览模式暂不支持跨作品导入" }),
+    undoSharedAssetImport: async () => ({ ok: false, message: "浏览器预览模式暂不支持跨作品撤销" }),
     deleteSharedLibraryAsset: async (id) => {
       const idx = sharedItems.findIndex((i) => i.id === id);
       if (idx >= 0) sharedItems.splice(idx, 1);
@@ -48,6 +50,10 @@ export function createV23PreviewFallback(
     getMcpServerStatus: async () => mcpIdle("浏览器预览模式不启动本地 MCP 服务"),
     startMcpServer: async () => mcpIdle("请在桌面客户端中使用受控本地 MCP 服务"),
     stopMcpServer: async () => mcpIdle("MCP 服务未运行"),
+    applyMcpChange: async () => { throw new Error("浏览器预览不支持 MCP 写入。"); },
+    rejectMcpChange: async () => { throw new Error("浏览器预览不支持 MCP 审阅。"); },
+    undoMcpChange: async () => { throw new Error("浏览器预览不支持 MCP 撤销。"); },
+    getMcpSharedThumbnail: async () => { throw new Error("浏览器预览不支持共享素材核对。"); },
     onWorkspaceExternalChanged: () => () => undefined,
   };
 }
@@ -61,6 +67,9 @@ function mcpIdle(message: string) {
     token: null,
     allowedTools: [],
     auditLog: [],
+    projectId: null,
+    allowSharedLibrary: false,
+    changes: [],
     message,
   };
 }

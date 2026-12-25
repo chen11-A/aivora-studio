@@ -291,6 +291,10 @@ describe("Google Gemini Official All-in-One Adapter", () => {
         if (body.response_format.type === "video" && body.background) {
           videoPostCount += 1;
           expect(Array.isArray(body.input)).toBe(true); // First-frame image injected!
+          expect(body.response_format).toMatchObject({
+            duration: videoPostCount === 1 ? "3s" : "4s",
+            resolution: videoPostCount === 1 ? "360p" : "720p",
+          });
           return new Response(
             JSON.stringify({ id: `int_vid_${videoPostCount}`, status: "queued" }),
             { status: 200 },
@@ -389,15 +393,18 @@ describe("Google Gemini Official All-in-One Adapter", () => {
     const imgTake = afterTts.takes.find((t) => t.shotId === shotId && t.kind === "image" && !t.mediaPath.endsWith(".svg"));
     expect(imgTake).toBeTruthy();
     projects.selectTake({ projectId: ws.project.id, shotId, takeId: imgTake!.id, kind: "image" });
-    const vidPlan1 = queue.preparePlan({ projectId: ws.project.id, shotId, kind: "video" });
+    const vidPlan1 = queue.preparePlan({ projectId: ws.project.id, shotId, kind: "video", qualityTier: "draft" });
     expect(vidPlan1.upstreamDurationNote).toContain("Gemini");
+    expect(vidPlan1.upstreamDurationNote).toContain("$0.07（360p · 3s）");
     const vidRes1 = await queue.confirmAndRun(vidPlan1);
     expect(vidRes1.ok).toBe(true);
     expect(videoPostCount).toBe(1);
 
     // F. Poll timeout -> UNKNOWN with remoteTaskId preserved -> GET-only recoverUnknownJob (no extra POST!)
     stayPendingOnFirstRun = true;
-    const vidPlan2 = queue.preparePlan({ projectId: ws.project.id, shotId, kind: "video" });
+    projects.updateShot({ projectId: ws.project.id, shotId, durationSec: 3.1 });
+    const vidPlan2 = queue.preparePlan({ projectId: ws.project.id, shotId, kind: "video", qualityTier: "final" });
+    expect(vidPlan2.upstreamDurationNote).toContain("$0.28（720p · 4s）");
     const timedOut = await queue.confirmAndRun(vidPlan2);
     expect(timedOut.ok).toBe(false);
     expect(timedOut.job.status).toBe("unknown");
@@ -596,9 +603,10 @@ describe("Google Gemini Official All-in-One Adapter", () => {
       expect(afterReg.project.bgmAssetId).toBeNull();
       expect(afterReg.assets.some((a) => a.id === assetId && a.kind === "music")).toBe(true);
 
-      // Running cleanUnreferencedAssets MUST preserve the auditioning candidate on disk!
-      const cleaned = projects.cleanUnreferencedAssets(created.project.id);
-      expect(cleaned.removedFiles).toBe(0);
+      // Check the candidate list itself even when filesystem moves are unavailable.
+      const preview = projects.cleanUnreferencedAssets(created.project.id, undefined, true);
+      expect(preview.candidates.map(c => c.path)).not.toContain(generated.mediaPath);
+      expect(() => projects.cleanUnreferencedAssets(created.project.id)).toThrow(/无法原子验证/);
       expect(existsSync(join(created.dirPath, generated.mediaPath))).toBe(true);
       expect(absPath).toBeTruthy();
 

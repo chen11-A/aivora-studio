@@ -21,8 +21,11 @@ it.each(["current", "legacy"])("拆镜 → 清理 → 重启 → 撤销保留全
     const shotId = project.shots[0]!.id;
     const extraPaths = ["assets/尾帧.png", "assets/角度.mp4", "assets/脚步.wav"];
     for (const file of extraPaths) writeFileSync(path.join(project.dirPath, file), file);
-    projects.addSyntheticTake({ projectId, shotId, kind: "video", label: "原选版" });
-    projects.addSyntheticTake({ projectId, shotId, kind: "speech", label: "已采用台词" });
+    for (const kind of ["video", "speech"] as const) {
+      const created = projects.addSyntheticTake({ projectId, shotId, kind, label: "待采用版本" });
+      const take = created.takes.filter((item) => item.shotId === shotId && item.kind === kind).sort((a, b) => b.versionNumber - a.versionNumber)[0]!;
+      projects.selectTake({ projectId, shotId, takeId: take.id, kind });
+    }
     projects.updateShot({
       projectId, shotId, trimInSec: 0.2, trimOutSec: 3.4, playbackRate: 1.5, freezeTailSec: 0.4,
       impactFx: "shake_light", colorGradePreset: "bw_flashback", reframe: { zoom: 1.25, panX: 0.1, panY: -0.2 },
@@ -42,8 +45,11 @@ it.each(["current", "legacy"])("拆镜 → 清理 → 重启 → 撤销保留全
       propAssetIds: ["lamp"], requiredRefAssetIds: ["street"],
     });
     const spec = JSON.stringify({ intent: "只闻脚步，尚未入画" });
+    const visualProvenance = { layers: [], effective: { palette: "冷蓝", materials: "", lighting: "", composition: "", exceptions: "", referenceAssetIds: [] }, references: [] };
     projects.withProjectDb(projectId, (db) => {
-      db.run("UPDATE shots SET shot_spec_json = ?, approval_status = 'approved' WHERE id = ?", spec, shotId);
+      db.run("UPDATE shots SET shot_spec_json = ?, approval_status = 'approved', audio_mode = 'native_dialogue', model_override_json = ?, asset_variant_map_json = ?, dialogue_turns_json = ?, seam_state_json = ? WHERE id = ?", spec, JSON.stringify({ draftQuality: true }), JSON.stringify({ actor: "coat" }), JSON.stringify([{ id: "turn1", speaker: "阿云", text: "是你？" }]), JSON.stringify({ seamContinuations: [] }), shotId);
+      db.run("INSERT INTO first_frame_critical_reviews (shot_id, input_digest, conditions_json, confirmed_at) VALUES (?, ?, ?, ?)", shotId, "original-digest", '["door_closed"]', "before");
+      db.run("UPDATE takes SET visual_spec_snapshot_json = ? WHERE shot_id = ? AND kind = 'video' AND is_selected = 1", JSON.stringify(visualProvenance), shotId);
     });
     const before = projects.openProject(projectId);
     const original = before.shots[0]!;
@@ -65,6 +71,7 @@ it.each(["current", "legacy"])("拆镜 → 清理 → 重启 → 撤销保留全
           JSON.stringify(before.shots), episodeId);
       }
       for (const file of extraPaths) expect(isMediaPathReferencedInDb(db, file)).toBe(true);
+      expect(db.get<{ visual_spec_snapshot_json: string }>("SELECT visual_spec_snapshot_json FROM archived_takes WHERE original_shot_id = ? AND kind = 'video'", shotId)?.visual_spec_snapshot_json).toBe(JSON.stringify(visualProvenance));
     });
     projects.cleanUnreferencedAssets(projectId);
     projects.closeAll();
@@ -74,6 +81,12 @@ it.each(["current", "legacy"])("拆镜 → 清理 → 重启 → 撤销保留全
     const after = projects.openProject(projectId);
     expect(after.shots).toEqual([{ ...original, updatedAt: expect.any(String) }]);
     expect(after.takes).toEqual(before.takes);
+    expect(projects.withProjectDb(projectId, (db) => db.get("SELECT input_digest, conditions_json, confirmed_at FROM first_frame_critical_reviews WHERE shot_id = ?", shotId)))
+      .toEqual({ input_digest: "original-digest", conditions_json: '["door_closed"]', confirmed_at: "before" });
+    if (version === "current") {
+      const fields = projects.withProjectDb(projectId, (db) => db.get("SELECT audio_mode, model_override_json, asset_variant_map_json, dialogue_turns_json, seam_state_json FROM shots WHERE id = ?", shotId));
+      expect(fields).toEqual({ audio_mode: "native_dialogue", model_override_json: JSON.stringify({ draftQuality: true }), asset_variant_map_json: JSON.stringify({ actor: "coat" }), dialogue_turns_json: JSON.stringify([{ id: "turn1", speaker: "阿云", text: "是你？" }]), seam_state_json: JSON.stringify({ seamContinuations: [] }) });
+    }
     for (const file of extraPaths) expect(readFileSync(path.join(project.dirPath, file), "utf8")).toBe(file);
     for (const take of after.takes) expect(readFileSync(path.join(project.dirPath, take.mediaPath)).length).toBeGreaterThan(0);
     const row = projects.withProjectDb(projectId, (db) => db.get("SELECT shot_spec_json, approval_status FROM shots WHERE id = ?", shotId));

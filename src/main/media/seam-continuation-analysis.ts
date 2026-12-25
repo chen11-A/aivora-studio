@@ -25,6 +25,8 @@ import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { probeFileDurationSec } from "./motion-filters";
+import { extractSeamReferenceMedia } from "./seam-reference-media";
+import { isSessionSeamDrop } from "./seam-session-bindings";
 
 function inferArrivedZoneLabelFromVisualText(visualText: string, excludedSet: ReadonlySet<string>): string {
   const re = /(?:来到|走到|迈向|迈入|进入|踏上|抵达|转入|前往|站在)([\u4e00-\u9fa5]{2,10}?)(?:上|边|里|内|下|前|旁|中|[，。；,\s]|$)/g;
@@ -252,6 +254,12 @@ export async function analyzeSeamContinuationTask(
     ]),
   ) as SeamAnalysisResult["compatibilityByTarget"];
 
+  const framePreviews = input.previewFrames ? await extractSeamReferenceMedia({
+    workspace: ws,
+    previous: prevTake && isVideoMediaPath(prevTake.mediaPath) ? { shot: prevShot, take: prevTake } : undefined,
+    next: nextTake && isVideoMediaPath(nextTake.mediaPath) ? { shot: nextShot, take: nextTake } : undefined,
+    includePrevTailFrame: true, includeNextHeadFrame: true, includeTailClip: false, maxClipSec: 2,
+  }) : null;
   return {
     ok: true, projectId: input.projectId, episodeId: input.episodeId,
     prevShotId: prevShot.id, nextShotId: nextShot.id, prevShotIndex: prevIdx + 1, nextShotIndex: nextIdx + 1,
@@ -266,6 +274,8 @@ export async function analyzeSeamContinuationTask(
     strategyReasons: rec.strategyReasons, defaultActionBeat: rec.defaultActionBeat, compiledPrompt, promptContradictions, groundedRefs,
     timelineImpactByPlacement: { replace_next: replaceImpact("replace_next"), replace_prev: replaceImpact("replace_prev"), insert_between: insertImpact },
     apiProviderConfigured, apiProviderLabel, apiProtocol, apiModelId, compatibilityByTarget,
-    candidates: nextShot.seamState?.seamContinuations ?? nextShot.performanceSheet?.seamContinuations ?? [],
+    candidates: (nextShot.seamState?.seamContinuations ?? nextShot.performanceSheet?.seamContinuations ?? []).map((candidate) =>
+      candidate.dropDir && isSessionSeamDrop(candidate.dropDir, input) ? candidate : { ...candidate, packDir: null, dropDir: null }),
+    ...(framePreviews ? { framePreviews: { first: framePreviews.prevTail ?? null, next: framePreviews.nextHead ?? null } } : {}),
   };
 }

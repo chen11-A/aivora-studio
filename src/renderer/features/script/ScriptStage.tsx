@@ -1,7 +1,7 @@
 import { evaluateEpisodeScriptSyncStatus } from "@shared/script-sync";
 import { isCreativeBriefOnly } from "@shared/story-intake";
 import { screenplayTargetSeconds } from "@shared/screenplay-writing";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   BookOpen,
@@ -17,17 +17,22 @@ import {
 } from "lucide-react";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
-import { useStudioStore } from "../../store/useStudioStore";
+import { flushPendingSaves, isCurrentStudioSession, studioSessionToken, useStudioStore } from "../../store/useStudioStore";
+import { getDesktopClient } from "../../lib/desktop-client";
 import { GeminiDirectorHandoff } from "./GeminiDirectorHandoff";
 import { DirectorProposalModal } from "./DirectorProposalModal";
 import { ScreenplayDraftModal } from "./ScreenplayDraftModal";
 import { ScreenwriterOutlineModal } from "./ScreenwriterOutlineModal";
 import { ScriptModelStatusBanner } from "./ScriptModelStatusBanner";
 import { ShortDramaDiagnosticsBar } from "./ShortDramaDiagnosticsBar";
+import { StoryFactSelectionPanel } from "./StoryFactSelection";
+import { DirectorInterruptedPanel } from "./DirectorInterruptedPanel";
+import type { StoryFactSelection } from "@shared/types/story-facts";
 
 const SOFT_TARGET_OPTIONS = ["12", "16", "20", "24"] as const;
 
 export function ScriptStage() {
+  const changingMode = useRef(false);
   const workspace = useStudioStore((s) => s.workspace);
   const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
   const sidebarCollapsed = useStudioStore((s) => s.sidebarCollapsed);
@@ -37,6 +42,12 @@ export function ScriptStage() {
   const editEpisodeScript = useStudioStore((s) => s.editEpisodeScript);
   const selectShot = useStudioStore((s) => s.selectShot);
   const setStage = useStudioStore((s) => s.setStage);
+  const navigationTarget = useStudioStore((s) => s.navigationTarget);
+  useEffect(() => {
+    if (navigationTarget !== "script") return;
+    const id = requestAnimationFrame(() => { document.querySelector<HTMLTextAreaElement>('[data-testid="script-editor"]')?.focus(); useStudioStore.getState().clearNavigationTarget(); });
+    return () => cancelAnimationFrame(id);
+  }, [navigationTarget]);
 
   const directorLoading = useAiGenerationStore((s) => s.directorLoading);
   const lastUndoToken = useAiGenerationStore((s) => s.lastUndoToken);
@@ -54,6 +65,7 @@ export function ScriptStage() {
   const directorProposalTarget = useAiGenerationStore((s) => s.directorProposalTarget);
   const closeDirectorProposal = useAiGenerationStore((s) => s.closeDirectorProposal);
   const [reviewExpanded, setReviewExpanded] = useState(false);
+  const [storyFactSelection, setStoryFactSelection] = useState<StoryFactSelection | undefined>();
 
   const projectId = workspace?.project.id ?? null;
   useEffect(() => {
@@ -89,7 +101,20 @@ export function ScriptStage() {
     .sort((a, b) => a.orderIndex - b.orderIndex);
   const episodeShots = workspace.shots.filter((sh) => sh.episodeId === episode?.id);
   const scriptText = episode?.scriptText ?? "";
-  const briefOnly = isCreativeBriefOnly(scriptText);
+  const briefOnly = episode?.contentMode === "idea" || ((episode?.contentMode === "legacy" || !episode?.contentMode) && isCreativeBriefOnly(scriptText));
+  async function changeContentMode(mode: "idea" | "script") {
+    if (!episode || !workspace || changingMode.current) return;
+    const projectId = workspace.project.id;
+    const session = studioSessionToken();
+    changingMode.current = true;
+    try {
+      if (!(await flushPendingSaves()) || !isCurrentStudioSession(session, projectId)) return;
+      const updated = await getDesktopClient().updateEpisode({ projectId, episodeId: episode.id, contentMode: mode });
+      if (!isCurrentStudioSession(session, projectId)) return;
+      useStudioStore.setState((state) => state.workspace?.project.id === projectId ? { workspace: { ...state.workspace, episodes: state.workspace.episodes.map((ep) => ep.id === updated.id ? { ...ep, contentMode: updated.contentMode } : ep) } } : {});
+    } catch { if (isCurrentStudioSession(session, projectId)) useStudioStore.getState().showToast("起点类型保存失败，请重试。"); }
+    finally { changingMode.current = false; }
+  }
   const scriptSync = episode ? evaluateEpisodeScriptSyncStatus(workspace, episode.id) : null;
   const paragraphs = scriptText
     .split(/\n+/)
@@ -184,6 +209,7 @@ export function ScriptStage() {
         </div>
         {episode && <ShortDramaDiagnosticsBar scriptText={scriptText} shots={episodeShots} />}
         <div className="flex-1 min-h-0 p-4 sm:p-5 overflow-hidden flex flex-col">
+          {episode && <label className="text-xs mb-2">本集内容类型 <select aria-label="本集内容类型" value={episode.contentMode === "idea" ? "idea" : episode.contentMode === "script" ? "script" : "legacy"} onChange={(event) => void changeContentMode(event.target.value as "idea" | "script")}><option value="legacy" disabled>旧作品（待选择）</option><option value="idea">故事创意</option><option value="script">剧本或小说正文</option></select></label>}
           {episode ? (
             <textarea
               data-testid="script-editor"
@@ -276,6 +302,8 @@ export function ScriptStage() {
             </div>
 
             <ScriptModelStatusBanner />
+            {episode && <DirectorInterruptedPanel projectId={workspace.project.id} episodeId={episode.id} directorLoading={directorLoading} />}
+            <StoryFactSelectionPanel key={`${workspace.project.id}:${episode?.id ?? ""}`} workspace={workspace} onChange={setStoryFactSelection} />
 
             {scriptSync?.isStale && (
               <div
@@ -297,7 +325,7 @@ export function ScriptStage() {
               data-testid="run-director-split"
               disabled={directorLoading || charCount === 0 || briefOnly}
               className="btn-primary w-full"
-              onClick={() => void proposeDirector({ mode: "ai" })}
+              onClick={() => void proposeDirector({ mode: "ai", ...(storyFactSelection ? { storyFactSelection } : {}) })}
             >
               {directorLoading ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -317,6 +345,10 @@ export function ScriptStage() {
             >
               <span>本地规则拆镜（离线预览）</span>
             </button>
+            <button type="button" data-testid="run-offline-director-compact" disabled={directorLoading || charCount === 0 || briefOnly} className="btn-secondary w-full text-[11px] h-7" onClick={() => void proposeDirector({ mode: "offline", offlineOption: "compact" })}>
+              本地合镜候选（离线规则）
+            </button>
+            <p className="text-[11px] text-[var(--text-secondary)]">逐句方案保留每句；合镜候选仅合并来源和说话人明确的相邻短句，逐句配音与取景需作者核对。两者均非 AI 创作；有意重复可保留。</p>
 
             {episode && <GeminiDirectorHandoff
               key={`handoff:${workspace.project.id}:${episode.id}`}

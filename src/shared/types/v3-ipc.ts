@@ -5,7 +5,10 @@ export type VideoQualityTier = "draft" | "final";
 
 export const V3_IPC_CHANNELS = {
   SYNC_SHOT_DURATIONS_TO_SPEECH: "aivora:v3:sync-durations-to-speech",
+  CONFIRM_FIRST_FRAME_CRITICAL_REVIEW: "aivora:v3:confirm-first-frame-critical-review",
+  PREPARE_FIRST_FRAME_CRITICAL_REVIEW: "aivora:v3:prepare-first-frame-critical-review",
   INSPECT_SHOT_VISUALS: "aivora:v3:inspect-shot-visuals",
+  PREPARE_AUXILIARY_ACTION: "aivora:v3:prepare-auxiliary-action",
   RUN_LIPSYNC_JOB: "aivora:v3:run-lipsync",
   RUN_STS_VOICE_SWAP: "aivora:v3:run-sts-voice-swap",
   APPLY_COLOR_MATCH: "aivora:v3:apply-color-match",
@@ -50,6 +53,7 @@ export type ShotVisualReviewResult = {
   cached?: boolean;
   localOnly?: boolean;
   contactSheetPath?: string;
+  sampleTimesSec?: number[];
   noteText?: string;
   issues?: string[];
   score?: number | null;
@@ -58,11 +62,14 @@ export type ShotVisualReviewResult = {
 };
 
 export type TranslatedCue = {
+  cueId: string;
   shotId: string;
   orderIndex: number;
   speaker: string;
   original: string;
   translated: string;
+  startSec: number | null;
+  endSec: number | null;
 };
 
 export type V3SimpleMediaResult = {
@@ -75,6 +82,8 @@ export type V3SimpleMediaResult = {
 };
 
 export interface V3DesktopApiMethods {
+  prepareFirstFrameCriticalReview: (input: { projectId: string; shotId: string }) => Promise<{ ok: boolean; conditions: import("../first-frame-critical").FirstFrameCriticalKind[]; digest?: string | null; mediaPath?: string; message: string }>;
+  confirmFirstFrameCriticalReview: (input: { projectId: string; shotId: string; acknowledged: import("../first-frame-critical").FirstFrameCriticalKind[]; expectedDigest: string }) => Promise<{ ok: boolean; message: string }>;
   syncShotDurationsToSpeech: (input: {
     projectId: string;
     episodeId: string;
@@ -93,7 +102,9 @@ export interface V3DesktopApiMethods {
     projectId: string;
     shotId: string;
     forceRefresh?: boolean;
+    approvalId?: string;
   }) => Promise<ShotVisualReviewResult>;
+  prepareAuxiliaryAction: (input: import("./auxiliary-approval").AuxiliaryActionInput) => Promise<{ ok: true; preview: import("./auxiliary-approval").AuxiliaryActionPreview } | { ok: false; message: string }>;
   runLipSyncJob: (input: { projectId: string; shotId: string }) => Promise<V3SimpleMediaResult>;
   runStsVoiceSwap: (input: {
     projectId: string;
@@ -133,7 +144,10 @@ export interface V3DesktopApiMethods {
     episodeId: string;
     targetLang: string;
     glossary?: Record<string, string>;
-  }) => Promise<{ ok: boolean; cues?: TranslatedCue[]; message: string }>;
+    shotIds?: string[];
+    cueIds?: string[];
+    approvalId?: string;
+  }) => Promise<{ ok: boolean; cues?: TranslatedCue[]; missingShotIds?: string[]; missingCueIds?: string[]; timingSnapshotKey?: string; message: string }>;
   importAssetVariantImage: (input: {
     projectId: string;
     assetId: string;

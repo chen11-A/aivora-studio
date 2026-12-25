@@ -178,6 +178,12 @@ describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)"
       modal.querySelector<HTMLButtonElement>('[data-testid="btn-ab-sync-play"]')!.click();
     });
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);
+    const [videoA, videoB] = [...modal.querySelectorAll("video")];
+    expect([videoA!.muted, videoB!.muted]).toEqual([false, true]);
+    await act(async () => { modal.querySelector<HTMLButtonElement>('[data-testid="ab-audio-B"]')!.click(); });
+    expect([videoA!.muted, videoB!.muted]).toEqual([true, false]);
+    await act(async () => { modal.querySelector<HTMLButtonElement>('[data-testid="ab-audio-none"]')!.click(); });
+    expect([videoA!.muted, videoB!.muted]).toEqual([true, true]);
 
     // Adopt Slot B
     await act(async () => {

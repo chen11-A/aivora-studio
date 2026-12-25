@@ -182,6 +182,13 @@ describe("3D Spatial Stage (Route 1 Auto-Blocking + 180° Axis Guard + Route 2 W
       prevShot: { ...s1, spatialBlocking: b1 },
     });
     expect(evaluate180AxisContinuity(b2, b1).violated).toBe(false);
+    expect(evaluate180AxisContinuity(b2, b1).status).toBe("consistent");
+    expect(evaluate180AxisContinuity(b2, null).status).toBe("unknown");
+    expect(evaluate180AxisContinuity({ ...b2, actors: b2.actors.map((actor, i) => ({ ...actor, assetId: `different-${i}` })) }, b1).status).toBe("unknown");
+    const lookingAway = { ...b2, cameraStart: { ...b2.cameraStart, position: [0, 1.6, 5.5] as [number, number, number], target: [0, 1.6, 10] as [number, number, number] } };
+    expect(evaluate180AxisContinuity(lookingAway, b1).status).toBe("unknown");
+    const invalidCamera = { ...b2, cameraStart: { ...b2.cameraStart, target: b2.cameraStart.position } };
+    expect(evaluate180AxisContinuity(invalidCamera, b1).status).toBe("unknown");
     // Converging duel moves both actors closer toward x = 0
     expect(Math.abs(b2.actors[0]!.endPos[0])).toBeLessThan(Math.abs(b2.actors[0]!.startPos[0]));
     expect(Math.abs(b2.actors[1]!.endPos[0])).toBeLessThan(Math.abs(b2.actors[1]!.startPos[0]));
@@ -200,6 +207,7 @@ describe("3D Spatial Stage (Route 1 Auto-Blocking + 180° Axis Guard + Route 2 W
     };
     const report = evaluate180AxisContinuity(crossed, b1);
     expect(report.violated).toBe(true);
+    expect(report.status).toBe("conflict");
     expect(report.prevOrderLabel).toContain("左：顾玄");
     expect(report.currentOrderLabel).toContain("左：沈清");
 
@@ -399,6 +407,12 @@ describe("3D Spatial Stage (Route 1 Auto-Blocking + 180° Axis Guard + Route 2 W
     });
     expect(gltfRes.ok).toBe(false);
     expect(gltfRes.message).toContain(".glb");
+    const embedded = path.join(root, "embedded.gltf");
+    writeFileSync(embedded, JSON.stringify({ asset: { version: "2.0" }, buffers: [{ uri: "data:application/octet-stream;base64,AAAAAA==", byteLength: 4 }] }));
+    const embeddedResult = importSceneSpatialWorldAsset({ projects: store, projectId, assetId: sceneAsset.id, sourceFilePath: embedded });
+    expect(embeddedResult.ok).toBe(true);
+    expect(embeddedResult.message).toContain(".gltf");
+    expect(store.openProject(projectId).assets.find((asset) => asset.id === sceneAsset.id)?.spatialWorld?.worldAssetPath).toBe(embeddedResult.worldAssetPath);
 
     // Audit Fix 4b: media-protocol CORS allows local renderer origins & blocks untrusted web origins
     expect(resolveAllowedMediaCorsOrigin("http://localhost:5173")).toBe("http://localhost:5173");

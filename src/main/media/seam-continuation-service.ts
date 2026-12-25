@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import { resolveActiveVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
+import { isVideoMediaPath, resolveActiveVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
 import { buildSeamVisualReviewSheetPatch, formatTrimSig } from "../../shared/seam-continuity-audit";
 import { computeInsertTimelineImpact } from "../../shared/seam-continuation-planner";
 import type { EpisodeBgmCue, EpisodeSubtitleCue } from "../../shared/types/domain";
@@ -26,6 +26,10 @@ import {
   restoreShotNativeAudioOnVideoSwap,
 } from "./preserve-original-audio";
 import { upsertSeamCandidateOnNextShot } from "./seam-continuation-analysis";
+import { isSessionSeamDrop } from "./seam-session-bindings";
+import { recordSeamAdoption, snapshotSeamEpisode } from "../storage/seam-adoption-history";
+import { checkVideoFileCoverage } from "./source-coverage";
+import { probeFfmpegStatus } from "./ffmpeg-locator";
 
 export { submitSeamContinuationViaApi } from "./seam-continuation-api";
 
@@ -49,10 +53,13 @@ export async function importSeamContinuationCandidate(
   const nextShot = ws.shots.find((s) => s.id === input.nextShotId);
   const prevShot = ws.shots.find((s) => s.id === input.prevShotId);
   if (!prevShot || !nextShot) return { ok: false, message: "找不到对应的接缝镜头" };
+  const existing = input.candidateId ? nextShot.performanceSheet?.seamContinuations?.find((c) => c.id === input.candidateId) : undefined;
+  if (existing?.status === "discarded") return { ok: false, message: "该候选已拒绝，不能通过回流覆盖历史；请另建并核对新候选。" };
 
   let chosenAbs = input.sourceFilePath?.trim() ? path.resolve(input.sourceFilePath) : "";
   if (!chosenAbs && input.scanDropDir) {
     const dirAbs = path.resolve(input.scanDropDir);
+    if (!isSessionSeamDrop(dirAbs, input)) return { ok: false, message: "该回流目录未在当前作品会话中绑定，请重新导出接缝包或手动选择回片。" };
     if (!existsSync(dirAbs)) return { ok: false, message: `回流目录不存在：${dirAbs}` };
     const existingShas = new Set((nextShot.performanceSheet?.seamContinuations ?? []).map((c) => c.mediaSha256).filter(Boolean));
     const files = readdirSync(dirAbs, { withFileTypes: true })
@@ -73,6 +80,8 @@ export async function importSeamContinuationCandidate(
   if (!chosenAbs || !existsSync(chosenAbs)) {
     return { ok: false, message: "未选择或找不到有效回片视频文件" };
   }
+  const incomingHash = sha256FileSyncChunked(chosenAbs);
+  if (ws.takes.some((take) => take.rejected && take.mediaSha256 === incomingHash) || ws.shots.some((shot) => (shot.seamState?.seamContinuations ?? shot.performanceSheet?.seamContinuations ?? []).some((candidate) => candidate.status === "discarded" && candidate.mediaSha256 === incomingHash))) return { ok: false, message: "这份素材已被拒绝，请选择不同回片；原记录仍在历史中。" };
 
   const dur = await probeFileDurationSec(chosenAbs, "video");
   const staged = stageContentAddressedAsset({ projectDir: ws.dirPath, sourceFilePath: chosenAbs, allowedExts: VIDEO_EXTS, prefix: "seam_" });
@@ -96,7 +105,6 @@ export async function importSeamContinuationCandidate(
 
   const now = new Date().toISOString();
   const prevWin = resolveShotTrimWindow(prevShot);
-  const existing = input.candidateId ? nextShot.performanceSheet?.seamContinuations?.find((c) => c.id === input.candidateId) : undefined;
   const cand: SeamContinuationCandidate = {
     ...(existing ?? {
       id: input.candidateId || `scand_${randomUUID().replaceAll("-", "").slice(0, 10)}`,
@@ -124,6 +132,9 @@ export async function adoptSeamContinuationCandidate(
   const nextShot = ws.shots.find((s) => s.id === input.nextShotId);
   const cand = nextShot?.performanceSheet?.seamContinuations?.find((c) => c.id === input.candidateId);
   if (!nextShot || !cand) return { ok: false, message: "找不到指定的接缝候选记录" };
+  if (nextShot.episodeId !== input.episodeId || cand.nextShotId !== nextShot.id) return { ok: false, message: "候选不属于当前分集或接缝。" };
+  if (cand.status === "discarded") return { ok: false, message: "该候选已被拒绝，不能采用。" };
+  if (cand.status === "adopted") return { ok: false, message: "该候选已采用，请先撤销后再重新操作。" };
   const candAbs = cand.mediaPath ? resolveConfinedMediaPath(ws.dirPath, cand.mediaPath) : null;
   if (!cand.mediaPath || !candAbs || !existsSync(candAbs)) {
     return { ok: false, message: "候选视频文件缺失或路径受限，无法采用" };
@@ -133,7 +144,19 @@ export async function adoptSeamContinuationCandidate(
   const now = new Date().toISOString();
 
   if (cand.placement === "replace_next" || cand.placement === "replace_prev") {
+    const before = snapshotSeamEpisode(deps.projects, input.projectId, input.episodeId);
     const targetShot = cand.placement === "replace_prev" ? prevShot : nextShot;
+    const ff = await probeFfmpegStatus();
+    if (!ff.available || !ff.ffprobePath) return { ok: false, message: "无法核验候选画面和声音覆盖。" };
+    const coverage = await checkVideoFileCoverage({ workspace: ws, shot: targetShot, file: candAbs, ffprobePath: ff.ffprobePath, keepOriginalAudio: input.keepOriginalAudio });
+    if (coverage) return { ok: false, message: coverage };
+    if (input.keepOriginalAudio && targetShot.nativeAudioEnabled !== false && !targetShot.preservedNativeAudio) {
+      const original = resolveActiveVisualTake(targetShot, ws.takes), source = original && resolveConfinedMediaPath(ws.dirPath, original.mediaPath);
+      if (source && isVideoMediaPath(source)) {
+        const originalCoverage = await checkVideoFileCoverage({ workspace: ws, shot: targetShot, file: source, ffprobePath: ff.ffprobePath });
+        if (originalCoverage) return { ok: false, message: `原声音画：${originalCoverage}` };
+      }
+    }
     const effectiveCandDur = cand.durationSec ?? (await probeFileDurationSec(candAbs, "video"));
     let audioNote = "";
     if (input.keepOriginalAudio) {
@@ -185,6 +208,7 @@ export async function adoptSeamContinuationCandidate(
       note: "已采用接缝候选版本，待人眼看片确认", updatedAt: now,
     });
     deps.projects.updateShot({ projectId: input.projectId, shotId: nextShot.id, performanceSheet: resetSheet });
+    recordSeamAdoption(deps.projects, { projectId: input.projectId, episodeId: input.episodeId, candidateId: cand.id, before });
     return {
       ok: true, workspace: deps.projects.openProject(input.projectId),
       message: `已局部采用为「${targetShot.title}」当前视频，旧版与字幕均已保留${audioNote}${trimNote}。`,

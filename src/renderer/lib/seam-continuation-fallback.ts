@@ -10,5 +10,7 @@ export function createSeamContinuationFallback(): SeamContinuationDesktopApi {
     importSeamCandidate: async () => ({ ok: false, message: "请在桌面端导入或扫描接缝回片" }),
     previewSeamCandidate: async () => ({ ok: false, message: "请在桌面端渲染双边接缝对比试片" }),
     adoptSeamCandidate: async () => ({ ok: false, message: "请在桌面端局部采用接缝候选" }),
+    rejectSeamCandidate: async () => ({ ok: false, message: "请在桌面端拒绝接缝候选" }),
+    undoSeamAdoption: async () => ({ ok: false, message: "请在桌面端撤销接缝采用" }),
   };
 }

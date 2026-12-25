@@ -27,6 +27,7 @@ import { parseTakeMetaFields, reconcileReadShotSeamAndSheet } from "./shot-seam-
 import { computeScriptSha256 } from "../skills/proposal-snapshot";
 import type { SqliteDriver } from "./sqlite-driver";
 import { parseAssetV3Fields, parseShotV3Fields } from "./v3-row-parsers";
+import { loadLatestVisualSpecs, parseTakeVisualSpec } from "./visual-spec-store";
 
 export function rowToShot(r: Record<string, unknown>): Shot {
   let sourceSpan: Shot["sourceSpan"] = null;
@@ -300,6 +301,7 @@ function rowToEpisode(
     orderIndex: Number(r.order_index),
     title: String(r.title),
     scriptText,
+    contentMode: r.content_mode === "idea" || r.content_mode === "script" ? r.content_mode : "legacy",
     adaptationSourceText: r.adaptation_source_text == null ? null : String(r.adaptation_source_text),
     appliedScriptDigest,
     sourceAnchors: JSON.parse(String(r.source_anchors_json ?? "[]")),
@@ -420,7 +422,7 @@ export function readWorkspaceFromDb(
     });
 
   const shots: Shot[] = db
-    .all<Record<string, unknown>>(`SELECT * FROM shots ORDER BY order_index ASC`)
+    .all<Record<string, unknown>>(`SELECT shots.* FROM shots JOIN episodes ON episodes.id = shots.episode_id ORDER BY episodes.order_index ASC, shots.order_index ASC, shots.id ASC`)
     .map(rowToShot);
 
   const takes: Take[] = db
@@ -431,6 +433,7 @@ export function readWorkspaceFromDb(
       kind: r.kind as TakeKind,
       versionNumber: Number(r.version_number),
       mediaPath: String(r.media_path),
+      visualSpecSnapshot: parseTakeVisualSpec(r.visual_spec_snapshot_json),
       mediaSha256: r.media_sha256 ? String(r.media_sha256) : null,
       promptSnapshot: String(r.prompt_snapshot ?? ""),
       providerInfo: String(r.provider_info ?? ""),
@@ -483,5 +486,15 @@ export function readWorkspaceFromDb(
   }
 
   const signedOffEpisodeDigests = listSignedOffEpisodeDigests(db);
-  return { project, dirPath, episodes, assets, scenes, shots, takes, jobs, deliveryRecords, signedOffEpisodeDigests };
+  const hasApprovalTable = Boolean(db.get(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'dialogue_adaptation_approvals'`));
+  const dialogueAdaptationApprovals = Object.fromEntries((hasApprovalTable ? db.all<{ shot_id: string; input_digest: string }>(
+    `SELECT shot_id, input_digest FROM dialogue_adaptation_approvals`,
+  ) : []).map((row) => [row.shot_id, row.input_digest]));
+  const hasFirstFrameReviews = Boolean(db.get(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'first_frame_critical_reviews'`));
+  const firstFrameCriticalReviews = Object.fromEntries((hasFirstFrameReviews ? db.all<{ shot_id: string; input_digest: string }>(
+    `SELECT shot_id, input_digest FROM first_frame_critical_reviews`,
+  ) : []).map((row) => [row.shot_id, row.input_digest]));
+  const hasMotionReviews = Boolean(db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'shot_motion_reviews'"));
+  const motionReviews = Object.fromEntries((hasMotionReviews ? db.all<{ shot_id: string; take_id: string; media_sha256: string; basis: string; source_motion: "unknown" | "still" | "moving"; primary_executor: "source" | "post"; overlay_approved: number; reviewed_at: string }>("SELECT * FROM shot_motion_reviews WHERE project_id = ?", projectId) : []).map(row => [row.shot_id, { takeId: row.take_id, mediaSha256: row.media_sha256, basis: row.basis, sourceMotion: row.source_motion, primary: row.primary_executor, overlayApproved: Boolean(row.overlay_approved), reviewedAt: row.reviewed_at }]));
+  return { project, dirPath, episodes, assets, scenes, shots, takes, jobs, deliveryRecords, signedOffEpisodeDigests, dialogueAdaptationApprovals, firstFrameCriticalReviews, motionReviews, visualSpecs: loadLatestVisualSpecs(db, projectId) };
 }

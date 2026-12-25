@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { CloudRain, Plus, Trash2, Volume2, Zap } from "lucide-react";
 import { ACTION_SFX_OPTIONS, AMBIENCE_PRESETS } from "@shared/soundscape";
+import { isTimedVisualReviewCurrent, makeTimedVisualReview } from "@shared/timed-visual-review";
+import { resolveActiveVisualTake } from "@shared/media-selection";
 import type { ActionSfxKind, AmbiencePreset, Shot, ShotActionSfx } from "@shared/types/domain";
 import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
 import { getDesktopClient } from "../../lib/desktop-client";
@@ -28,11 +30,13 @@ export function SoundscapeControls(props: {
     onUpdateShotActionSfx,
   } = props;
   const showToast = useStudioStore((s) => s.showToast);
+  const takes = useStudioStore((s) => s.workspace?.takes);
   const [open, setOpen] = useState(false);
   const [newKind, setNewKind] = useState<ActionSfxKind>("sword");
   const [saving, setSaving] = useState(false);
 
   const cues = currentShot?.actionSfxCues ?? [];
+  const visual = currentShot && takes ? resolveActiveVisualTake(currentShot, takes) : null;
   const activeAmb = AMBIENCE_PRESETS.find((p) => p.id === ambiencePreset) ?? AMBIENCE_PRESETS[0]!;
 
   async function saveAmbience(nextPreset: AmbiencePreset, nextDb: number) {
@@ -210,6 +214,9 @@ export function SoundscapeControls(props: {
                           />
                           <span>s</span>
                         </label>
+                        {visual?.kind === "video" && <button type="button" disabled={!visual.mediaSha256} onClick={() => onUpdateShotActionSfx(currentShot.id, cues.map((c) => c.id === cue.id ? { ...c, visualReview: makeTimedVisualReview(currentShot, visual, c) } : c))}>
+                          {!visual.mediaSha256 ? "素材缺摘要，请重新导入" : isTimedVisualReviewCurrent(currentShot, visual, cue) ? "已核对当前画面" : "核对当前画面后确认时码"}
+                        </button>}
                         <button
                           type="button"
                           aria-label="删除音效"

@@ -1,0 +1,2 @@
+export type ShotFeedbackInput = { projectId: string; shotId: string; text: string; episodeTimeSec: number | null; sourceTimeSec: number | null; expectedEpisodeDigest: string; expectedTakeId: string | null };
+export type ShotFeedback = ShotFeedbackInput & { id: string; episodeId: string; takeId: string | null; mediaSha256: string | null; previousShotId: string | null; nextShotId: string | null; episodeDigest: string; createdAt: string };

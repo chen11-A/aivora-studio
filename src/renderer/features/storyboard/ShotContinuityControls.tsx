@@ -9,7 +9,7 @@ import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
-import { useStudioStore } from "../../store/useStudioStore";
+import { flushPendingSaves, isCurrentStudioSession, studioSessionToken, useStudioStore } from "../../store/useStudioStore";
 
 const LazySpatialStageModal = lazy(() => import("../spatial-stage/SpatialStageModal"));
 
@@ -64,16 +64,22 @@ export function ShotContinuityControls(props: {
 
   async function handleExtractPrevTail() {
     if (!workspace || busy) return;
+    const session = studioSessionToken();
     setBusy(true);
     try {
+      if (!(await flushPendingSaves())) return showToast("镜头修改尚未保存，请重试后再提取末帧。");
+      if (!isCurrentStudioSession(session, workspace.project.id)) return;
       const res = await client.extractPrevShotTailFrame({
         projectId: workspace.project.id,
         shotId: currentShot.id,
       });
+      if (!isCurrentStudioSession(session, workspace.project.id)) return;
       if (res.ok && res.workspace) {
         useStudioStore.setState({ workspace: res.workspace });
       }
       showToast(res.message);
+    } catch (error) {
+      if (isCurrentStudioSession(session, workspace.project.id)) showToast(error instanceof Error ? error.message : "提取末帧失败");
     } finally {
       setBusy(false);
     }
@@ -191,6 +197,19 @@ export function ShotContinuityControls(props: {
         </Suspense>
       )}
 
+      {prevShot && (
+        <button
+          type="button"
+          data-testid="btn-extract-prev-tail"
+          disabled={busy}
+          onClick={() => void handleExtractPrevTail()}
+          className="btn-secondary w-full text-xs"
+          title={`从「${prevShot.title}」采用区间提取最后一帧。原首帧保留在候选中，不生成视频。`}
+        >
+          <Clapperboard className="w-3.5 h-3.5 shrink-0" />
+          {busy ? "处理中…" : "用上一镜末帧作本镜首帧"}
+        </button>
+      )}
       <button
         type="button"
         data-testid="toggle-continuity-controls"
@@ -224,20 +243,6 @@ export function ShotContinuityControls(props: {
               }))}
             />
           </div>
-
-          {shotIndex > 0 && (
-            <button
-              type="button"
-              data-testid="btn-extract-prev-tail"
-              disabled={busy}
-              onClick={() => void handleExtractPrevTail()}
-              className="aivora-pressable w-full h-7 px-2.5 rounded-lg bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-              title="从上一镜实际视频中抽取像素对齐的最后一帧作为本镜首帧"
-            >
-              <Clapperboard className="w-3.5 h-3.5 text-[var(--accent-primary-text)] shrink-0" />
-              <span>抽取上一镜真实尾帧作本镜首帧</span>
-            </button>
-          )}
 
           {mode === "first_last" && (
             <div className="rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] px-2.5 py-2 flex items-center justify-between gap-2 text-[11px]">

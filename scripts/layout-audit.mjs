@@ -206,8 +206,8 @@ async function runAudit() {
         }
       });
 
-      await page.goto(url, { waitUntil: "networkidle" });
-      await page.waitForSelector('[data-testid="home-open-demo"]');
+      await page.goto(`${url}?demo=1`, { waitUntil: "networkidle" });
+      await page.waitForSelector('[data-testid="home-help"]');
 
       const checkAndSnap = async (name) => {
         await page.waitForTimeout(260);
@@ -220,21 +220,23 @@ async function runAudit() {
 
       await checkAndSnap("home");
 
-      // Hands-on UX & Motion verification on primary desktop viewport
+      // Open demo project《晚照书店》
+      await page.click('[data-testid="home-help"]');
+      await page.click('[data-testid="home-open-demo"]');
+      await page.waitForSelector('[data-testid="stage-tab-script"]');
       if (vp.checkUx) {
-        // 1. Safe project delete: 1 click MUST open confirmation modal, NOT delete immediately
-        await page.click('[data-testid="delete-project-prj_demo_wanzhao"]');
+        await page.click('[data-testid="nav-home"]');
+        await page.waitForSelector('[data-testid^="project-card-"]');
+        const cards = page.locator('[data-testid^="project-card-"]');
+        await page.locator('[data-testid^="delete-project-"]').first().click();
         await page.waitForSelector('[data-testid="delete-project-confirm-modal"]');
         await page.keyboard.press("Escape");
         await page.waitForTimeout(240);
-        const cardStillExists = await page.locator('[data-testid="project-card-prj_demo_wanzhao"]').count();
-        if (cardStillExists !== 1) runtimeErrors.push("Project card disappeared after cancelling delete!");
+        if (await cards.count() !== 1) runtimeErrors.push("Project card disappeared after cancelling delete!");
         uxAssertions.push("safe-delete-project-and-esc-dismiss:ok");
+        await cards.first().locator("button").first().click();
+        await page.waitForSelector('[data-testid="stage-tab-script"]');
       }
-
-      // Open demo project《晚照书店》
-      await page.click('[data-testid="home-open-demo"]');
-      await page.waitForSelector('[data-testid="stage-tab-script"]');
       await checkAndSnap("script");
 
       if (vp.checkUx) {
@@ -502,6 +504,10 @@ async function runAudit() {
       await page.waitForSelector('[data-testid="model-center-modal"]');
       await checkAndSnap("model-center");
       if (vp.checkUx) {
+        if (await page.locator('[data-testid="model-overview"] select').count()) {
+          runtimeErrors.push("Model center opened with advanced selectors visible");
+        }
+        await page.click('[data-testid="model-advanced-toggle"]');
         // 6c. Escape on armed ConfirmInlineAction inside ModalShell must disarm WITHOUT closing modal
         await page.fill('[data-testid="provider-key-input"]', "test-key-audit-only");
         await page.click('[data-testid="provider-save-btn"]');

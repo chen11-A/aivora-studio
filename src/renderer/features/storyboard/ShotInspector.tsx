@@ -13,6 +13,7 @@ import { ShotEntityBindingBar } from "./ShotEntityBindingBar";
 import { ShotSpeakerWarning } from "./ShotSpeakerWarning";
 import { ShotSpeechControlCard } from "./ShotSpeechControlCard";
 import { ShotV3ActionsPanel } from "./ShotV3ActionsPanel";
+import { usesOmniVideo, videoQuality } from "@shared/video-quality";
 
 const SCALES: ShotScale[] = ["远景", "全景", "中景", "近景", "特写"];
 const MOVES: CameraMove[] = ["固定", "缓推", "缓拉", "横摇", "跟拍", "微摇"];
@@ -48,6 +49,7 @@ export function ShotInspector(props: {
   const deleteShot = useStudioStore((s) => s.deleteShot);
   const editShot = useStudioStore((s) => s.editShot);
   const openGenerationConfirm = useAiGenerationStore((s) => s.openGenerationConfirm);
+  const omni = useStudioStore((s) => usesOmniVideo(s.modelCenter, currentShot?.modelOverride?.video));
 
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
@@ -246,7 +248,13 @@ export function ShotInspector(props: {
             }}
           />
 
-          <div className="grid grid-cols-[88px_minmax(0,1fr)] gap-1.5 items-start">
+          {(currentShot.dialogueTurns?.length ?? 0) > 1 ? (
+            <div data-testid="shot-dialogue-turns" className="rounded-lg border border-[var(--border-subtle)] p-2 text-[11px]">
+              <div className="font-medium">本镜逐句对白</div>
+              {currentShot.dialogueTurns!.map((turn) => <div key={turn.id} className="mt-1"><strong>{turn.speaker || "说话人待确认"}：</strong>{turn.text}</div>)}
+              <p className="mt-2 text-[var(--text-secondary)]">逐句角色与来源由拆镜提案确定；需调整时请修改剧本并重新生成提案。配音前仍会逐句核对角色和声线。</p>
+            </div>
+          ) : <div className="grid grid-cols-[88px_minmax(0,1fr)] gap-1.5 items-start">
             <div className="flex flex-col gap-1">
               <label className="text-[11px] text-[var(--text-secondary)]">说话人</label>
               <input
@@ -274,15 +282,15 @@ export function ShotInspector(props: {
                 onChange={(e) => handleDialogueChange(e.target.value)}
               />
             </div>
-          </div>
+          </div>}
 
-          <ShotSpeakerWarning
+          {(currentShot.dialogueTurns?.length ?? 0) <= 1 && <ShotSpeakerWarning
             currentShot={currentShot}
             characterAssets={characterAssets}
             needsSpeakerConfirm={needsSpeakerConfirm}
             hasUnlinkedCustomSpeaker={hasUnlinkedCustomSpeaker}
             onSelectSpeaker={handleSpeakerChange}
-          />
+          />}
 
           <ShotSpeechControlCard
             currentShot={currentShot}
@@ -389,7 +397,7 @@ export function ShotInspector(props: {
               onClick={() => void openGenerationConfirm(currentShot.id, "video")}
             >
               <Video className="w-3.5 h-3.5" />
-              <span>AI 生视频</span>
+              <span>AI 生视频{omni && (videoQuality(true, currentShot.modelOverride?.draftQuality) === "draft" ? " · 360p" : " · 720p")}</span>
             </button>
           </div>
 

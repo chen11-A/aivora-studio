@@ -73,11 +73,12 @@ export function resolvePrewarmCandidate(params: {
  */
 export function InteractiveReframeStage(props: {
   className: string;
+  style?: React.CSSProperties;
   shot: Shot | null;
   onUpdateReframe?: (shotId: string, reframe: ShotReframe) => void;
   children: ReactNode;
 }) {
-  const { className, shot, onUpdateReframe, children } = props;
+  const { className, style, shot, onUpdateReframe, children } = props;
   const dragRef = useRef<{
     shotId: string;
     startX: number;
@@ -148,6 +149,7 @@ export function InteractiveReframeStage(props: {
       onPointerUp={endPointer}
       onPointerCancel={endPointer}
       className={className}
+      style={style}
     >
       {children}
     </div>

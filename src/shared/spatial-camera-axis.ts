@@ -42,30 +42,44 @@ export function projectActorScreenNdcX(point: Vec3Tuple, camera: SpatialCameraPo
 }
 
 export type AxisContinuityReport = {
+  status: "unknown" | "consistent" | "conflict";
   violated: boolean;
   prevOrderLabel: string;
   currentOrderLabel: string;
   message: string;
 };
 
+function isInFrontOfCamera(point: Vec3Tuple, camera: SpatialCameraPose): boolean {
+  const direction = camera.target.map((value, i) => value - camera.position[i]!);
+  if (![...direction, ...point, ...camera.position].every(Number.isFinite)) return false;
+  const length = Math.hypot(...direction);
+  if (length < 1e-6 || Math.hypot(direction[0]!, direction[2]!) < 1e-6) return false;
+  return point.reduce((sum, value, i) => sum + (value - camera.position[i]!) * direction[i]!, 0) / length > 0.25;
+}
+
 export function evaluate180AxisContinuity(
   current: ShotSpatialBlocking,
   prev: ShotSpatialBlocking | null | undefined,
 ): AxisContinuityReport {
   if (!prev || current.actors.length < 2 || prev.actors.length < 2) {
-    return { violated: false, prevOrderLabel: "", currentOrderLabel: "", message: "" };
+    return { status: "unknown", violated: false, prevOrderLabel: "", currentOrderLabel: "", message: "缺少前镜或两名角色站位，无法检查轴线。" };
   }
   const sharedIds = current.actors
     .map((a) => a.assetId)
     .filter((id) => prev.actors.some((p) => p.assetId === id));
   if (sharedIds.length < 2) {
-    return { violated: false, prevOrderLabel: "", currentOrderLabel: "", message: "" };
+    return { status: "unknown", violated: false, prevOrderLabel: "", currentOrderLabel: "", message: "两镜缺少相同角色的站位，无法检查轴线。" };
   }
   const [idA, idB] = [sharedIds[0]!, sharedIds[1]!];
   const prevA = prev.actors.find((a) => a.assetId === idA)!;
   const prevB = prev.actors.find((a) => a.assetId === idB)!;
   const currA = current.actors.find((a) => a.assetId === idA)!;
   const currB = current.actors.find((a) => a.assetId === idB)!;
+
+  if (![prevA.endPos, prevB.endPos].every((point) => isInFrontOfCamera(point, prev.cameraEnd)) ||
+      ![currA.startPos, currB.startPos].every((point) => isInFrontOfCamera(point, current.cameraStart))) {
+    return { status: "unknown", violated: false, prevOrderLabel: "", currentOrderLabel: "", message: "角色位于机位后方或机位方向无效，无法判断轴线；遮挡及实际画面仍需人工复核。" };
+  }
 
   const prevDiff =
     projectActorScreenNdcX(prevB.endPos, prev.cameraEnd) -
@@ -74,14 +88,18 @@ export function evaluate180AxisContinuity(
     projectActorScreenNdcX(currB.startPos, current.cameraStart) -
     projectActorScreenNdcX(currA.startPos, current.cameraStart);
 
-  if (Math.abs(prevDiff) < 0.03 || Math.abs(currDiff) < 0.03 || prevDiff * currDiff > 0) {
-    return { violated: false, prevOrderLabel: "", currentOrderLabel: "", message: "" };
+  if (Math.abs(prevDiff) < 0.03 || Math.abs(currDiff) < 0.03) {
+    return { status: "unknown", violated: false, prevOrderLabel: "", currentOrderLabel: "", message: "角色投影过近，无法判断左右顺序。" };
+  }
+  if (prevDiff * currDiff > 0) {
+    return { status: "consistent", violated: false, prevOrderLabel: "", currentOrderLabel: "", message: "沙盘角色左右顺序未见反转，实际画面仍需复核。" };
   }
   const prevOrderLabel =
     prevDiff > 0 ? `左：${prevA.label} / 右：${prevB.label}` : `左：${prevB.label} / 右：${prevA.label}`;
   const currentOrderLabel =
     currDiff > 0 ? `左：${currA.label} / 右：${currB.label}` : `左：${currB.label} / 右：${currA.label}`;
   return {
+    status: "conflict",
     violated: true,
     prevOrderLabel,
     currentOrderLabel,

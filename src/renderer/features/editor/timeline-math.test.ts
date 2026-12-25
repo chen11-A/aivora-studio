@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ProjectWorkspace, Shot } from "@shared/types/domain";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useStudioStore } from "../../store/useStudioStore";
+import { getDesktopClient } from "../../lib/desktop-client";
 import {
   computeLiveTransitionState,
   computePlayheadX,
@@ -163,15 +164,16 @@ describe("v2.2.0 Phase B — 50-Step Coalescing Undo/Redo Command Stack", () => 
     useEditHistoryStore.getState().clear();
     const baseShot = makeSeg({ id: "s1", index: 0, startSec: 0, durationSec: 4 }).shot;
     const applied: Array<Record<string, unknown>> = [];
+    const update = vi.spyOn(getDesktopClient(), "updateShot").mockImplementation(async ({ projectId: _projectId, ...patch }) => {
+      applied.push(patch);
+      return { ...baseShot, ...patch };
+    });
 
     useStudioStore.setState({
       workspace: {
         project: { id: "proj_1" },
         shots: [baseShot],
       } as unknown as ProjectWorkspace,
-      editShot: vi.fn((patch) => {
-        applied.push(patch as Record<string, unknown>);
-      }),
       showToast: vi.fn(),
     });
 
@@ -202,6 +204,7 @@ describe("v2.2.0 Phase B — 50-Step Coalescing Undo/Redo Command Stack", () => 
     useEditHistoryStore.getState().clear();
     expect(useEditHistoryStore.getState().undoStack).toHaveLength(0);
     expect(useEditHistoryStore.getState().redoStack).toHaveLength(0);
+    update.mockRestore();
   });
 });
 

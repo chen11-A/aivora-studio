@@ -3,6 +3,7 @@ import { Check, ChevronDown, ShieldAlert, Wallet } from "lucide-react";
 import type { BudgetSummaryView } from "@shared/types/budget";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
+import { UnknownTextLedgerReviewPanel } from "./UnknownTextLedgerReviewPanel";
 
 function formatUsd(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
@@ -141,6 +142,8 @@ export function ProjectBudgetSection() {
           <span>{saving ? "保存中…" : "保存上限"}</span>
         </button>
       </div>
+
+      <UnknownTextLedgerReviewPanel key={projectId} projectId={projectId} onReviewed={() => { void getDesktopClient().getBudgetOverview(projectId).then((res) => { if (currentProjectId.current === projectId) setSummary(res.summary); }).catch((error) => { if (currentProjectId.current === projectId) showToast(`账本已核对，但刷新预算失败：${error instanceof Error ? error.message : String(error)}`); }); }} />
       </>}
       {summary.unknownHoldCount > 0 && (
         <div className="flex items-start gap-1.5 text-[11px] text-[var(--accent-amber-text)]">

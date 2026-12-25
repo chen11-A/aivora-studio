@@ -1,0 +1,21 @@
+import type { Asset, Shot } from "../../shared/types/domain";
+
+export type LockedSpeechTurn = { id: string; speakerAssetId: string; speaker: string; text: string; voiceId: string; emotionTag: string; isOffScreen: boolean; offsetSec?: number; trimEndSec?: number | null };
+const comparable = (text: string) => text.replace(/[\s\p{P}\p{S}]/gu, "");
+
+/** Resolve every speaker and voice before any paid request. Ambiguity never falls back to a default voice. */
+export function prepareSpeechTurns(shot: Pick<Shot, "dialogue" | "dialogueTurns">, assets: Asset[]): LockedSpeechTurn[] {
+  const turns = shot.dialogueTurns ?? [];
+  if (!turns.length) throw new Error("缺少已确认的逐句对白");
+  if (new Set(turns.map((turn) => turn.id)).size !== turns.length) throw new Error("对白轮次 ID 重复");
+  if (comparable(turns.map((turn) => turn.text).join("")) !== comparable(shot.dialogue)) throw new Error("逐句对白与镜头对白不一致，请先核对");
+  return turns.map((turn) => {
+    if (!turn.text.trim()) throw new Error("对白轮次为空");
+    const candidates = assets.filter((asset) => asset.kind === "character" && (turn.speakerAssetId ? asset.id === turn.speakerAssetId : asset.name === turn.speaker.trim()));
+    if (candidates.length !== 1) throw new Error(`对白「${turn.id}」的角色未确认或存在歧义`);
+    const actor = candidates[0]!;
+    if (turn.speaker.trim() && turn.speaker.trim() !== actor.name) throw new Error(`对白「${turn.id}」的角色名称与身份不一致`);
+    if (!actor.voiceId?.trim()) throw new Error(`角色「${actor.name}」尚未绑定声线`);
+    return { id: turn.id, speakerAssetId: actor.id, speaker: actor.name, text: turn.text.trim(), voiceId: actor.voiceId.trim(), emotionTag: turn.emotionTag?.trim() ?? "", isOffScreen: Boolean(turn.isOffScreen), ...(turn.offsetSec !== undefined ? { offsetSec: turn.offsetSec } : {}), ...(turn.trimEndSec != null ? { trimEndSec: turn.trimEndSec } : {}) };
+  });
+}

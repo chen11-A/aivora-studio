@@ -2,6 +2,9 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ProjectWorkspace } from "../../shared/types/domain";
+import { pendingTimedVisualReviews } from "../../shared/timed-visual-review";
+import { motionReviewProblems } from "./motion-review-integrity";
+import { timedVisualIntegrityIssues } from "./timed-visual-integrity";
 import { sha256FileSyncChunked } from "../storage/cas-file";
 import { renderSeamSfxBusWav, renderSegmentedBgmBusWav } from "./bgm-sfx-composer";
 import { buildFinalizedEpisodeTimelinePlan } from "./episode-timeline-plan";
@@ -110,6 +113,12 @@ export async function exportStandardFinishingPack(input: {
   targetDir: string;
   fps?: FinishingPackFps;
 }): Promise<FinishingPackResult> {
+  const motionProblem = motionReviewProblems(input.workspace, input.episodeId)[0];
+  if (motionProblem) throw new Error(motionProblem);
+  const pendingEffects = pendingTimedVisualReviews(input.workspace, input.episodeId);
+  if (pendingEffects.length) throw new Error(`${pendingEffects[0]}与当前视频版本的对应关系待核对，请逐项复核时码后再导出。`);
+  const integrityIssues = timedVisualIntegrityIssues(input.workspace, input.projectDir, input.episodeId);
+  if (integrityIssues.length) throw new Error(integrityIssues[0]);
   const ff = await probeFfmpegStatus();
   if (!ff.available || !ff.ffmpegPath || !ff.ffprobePath) throw new Error(ff.message);
   const ffmpeg = ff.ffmpegPath;

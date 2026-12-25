@@ -2,6 +2,7 @@ import { isKnownValue, resolveShotEffectiveZone } from "./continuity-validator";
 import { resolveShotContinuityPlan } from "./shot-seam-helpers";
 import type { Asset, ProjectWorkspace, Shot } from "./types/domain";
 import type { AntiDriftCompileTrack } from "./types/jobs";
+import { hasNoVisiblePeople, resolveVisualFocus } from "./shot-focus";
 import {
   MOTION_AMPLITUDE_LABELS,
   PERFORMANCE_PROFILE_META,
@@ -16,17 +17,17 @@ export const SCENE_LIGHTING_PRESETS: ReadonlyArray<{
   {
     id: "overcast_window",
     label: "阴天窗边柔光",
-    value: "左前上方大面积阴天窗边柔光，中性略冷自然日光，暗部保留细节，对焦锁定人物眼睛不抽动",
+    value: "左前上方大面积阴天窗边柔光，中性略冷自然日光，暗部保留细节，焦平面稳定",
   },
   {
     id: "warm_indoor",
     label: "暖调室内钨丝",
-    value: "室内暖黄钨丝主光配合柔暗背景，面部明暗过渡平缓，色温稳定不偏绿，浅景深自然虚化",
+    value: "室内暖黄钨丝主光配合柔暗背景，明暗过渡平缓，色温稳定不偏绿，浅景深自然虚化",
   },
   {
     id: "night_rim",
     label: "冷夜逆光轮廓",
-    value: "冷青夜色环境光配侧后方轮廓逆光，主体面部保留低照度层次不过曝，曝光与白平衡全程稳定",
+    value: "冷青夜色环境光配侧后方轮廓逆光，主体保留低照度层次不过曝，曝光与白平衡全程稳定",
   },
   {
     id: "daylight_natural",
@@ -269,11 +270,23 @@ export function resolveShotAntiDriftRules(
     positiveLocks.push("机位与景别保持固定，背景相对位置稳定不平移");
   }
   if (shot.scale === "特写" || shot.scale === "近景") {
-    tags.push("特写防换脸磨皮");
-    negativeTokens.push("换脸变形", "斗鸡眼", "蜡像过度磨皮", "睫毛穿插");
-    positiveLocks.push("五官骨相与皮肤自然肌理连贯，对焦锁定眼睛不抽动");
+    const focus = resolveVisualFocus(shot.visualPrompt);
+    if (focus === "face") {
+      tags.push("面部特写防换脸磨皮");
+      negativeTokens.push("换脸变形", "斗鸡眼", "蜡像过度磨皮", "睫毛穿插");
+      positiveLocks.push("五官骨相与皮肤自然肌理连贯，对焦锁定眼睛不抽动");
+    } else if (focus === "hand") {
+      tags.push("手部动作对焦");
+      positiveLocks.push("对焦保持指尖及其接触的纸页或信角，接触与遮挡关系连贯");
+    } else if (focus === "object") {
+      tags.push("物体对焦");
+      positiveLocks.push("对焦沿用画面描述指定的物体位置，保持焦平面稳定");
+    } else {
+      tags.push("对焦主体待明确");
+      positiveLocks.push("对焦主体未明确，遵循画面描述与实际参考构图");
+    }
   }
-  if (isShotSilentOnScreen(workspace, shot)) {
+  if (isShotSilentOnScreen(workspace, shot) && resolveVisualFocus(shot.visualPrompt) !== "hand" && !hasNoVisiblePeople(shot.visualPrompt)) {
     tags.push("无台词全程闭口");
     negativeTokens.push("无故张嘴", "假口型循环", "多余露齿");
     positiveLocks.push("在场人物全程闭口不张嘴，无多余口型变化");
@@ -351,6 +364,11 @@ export function buildAudioMouthContract(
   const dialogue = shot.dialogue.trim();
   const speaker = shot.speaker.trim();
   const offscreenDirection = silent && dialogue ? "画外对白交给后期配音，不为画外对白新增入画人物。" : "";
+  if (silent && (resolveVisualFocus(shot.visualPrompt) === "hand" || hasNoVisiblePeople(shot.visualPrompt))) {
+    return nativeAudioEnabled
+      ? `音画：仅保留与画面动作同步的自然环境底噪与细微物理声效，不配背景音乐与额外人声。${offscreenDirection}`
+      : `音画：本镜无需生成原声。${offscreenDirection}`;
+  }
   if (nativeAudioEnabled) {
     if (!silent && dialogue) {
       return `音画与口型：${speaker ? `${speaker}` : "说话人"}自然开口说原台词「${dialogue}」（不得改动），非说话人保持闭口，伴随同步自然环境音，不额外叠加背景音乐。`;
@@ -430,15 +448,17 @@ export function buildShotEndFramePrompt(
     style,
     `目标尾帧静态画面（首尾帧桥接终点 · 景别：${shot.scale} · 运镜：${shot.cameraMove}）。`,
     changesZone
-      ? "保持首帧人物身份、发型服装一致；按剧情进入收镜目标空间，不复制首帧背景，不回退旧空间。"
-      : "严格沿用首帧参考图中的同一张脸部骨相、同一发型服装、同一室内外背景空间与同一机位透视，绝不换脸、绝不改变场景陈设。",
+      ? "保持首帧可见主体状态连续；按剧情进入收镜目标空间，不复制首帧背景，不回退旧空间。"
+      : resolveVisualFocus(shot.visualPrompt) === "face"
+        ? "严格沿用首帧参考图中的同一张脸部骨相、同一发型服装、同一室内外背景空间与同一机位透视，绝不换脸、绝不改变场景陈设。"
+        : "保持首帧可见主体、背景空间与机位透视的连续，按照收镜目标推进动作。",
     visibleChars.length > 0 ? `在场角色：${visibleChars.join("、")}。` : "",
     locAsset
       ? `场景空间：${locAsset.name}${locAsset.description.trim() ? `（${locAsset.description.trim()}）` : ""}。`
       : "",
     lighting ? `场次光影与光学基调（${changesZone || changesLight ? "以收镜状态为准" : "与首帧保持一致"}）：${lighting}。` : "",
     `本镜收镜目标姿态与落点：${ending}。`,
-    silent ? "人物保持自然闭口状态，无多余文字水印。" : "画面干净无多余文字水印。",
+    silent && resolveVisualFocus(shot.visualPrompt) === "face" ? "人物保持自然闭口状态，无多余文字水印。" : "画面干净无多余文字水印。",
   ]
     .filter(Boolean)
     .join("\n");

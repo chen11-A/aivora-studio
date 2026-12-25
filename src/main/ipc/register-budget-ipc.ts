@@ -16,6 +16,8 @@ import {
 import type { GenerationJobQueue } from "../jobs/job-queue";
 import type { ProjectStore } from "../storage/project-store";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
+import { confirmUnknownTextLedgerReview, listUnknownTextLedgerReviews } from "../jobs/budget-manual-review";
+import type { ConfirmUnknownTextLedgerReview } from "../../shared/types/budget-manual-review";
 
 export type BudgetIpcDeps = {
   projects: ProjectStore;
@@ -25,6 +27,8 @@ export type BudgetIpcDeps = {
 
 export function registerBudgetIpcHandlers(deps: BudgetIpcDeps): void {
   const handle = createAuthorizedIpcRegistrar(deps.assertAuthorized);
+  handle(IPC_CHANNELS.LIST_UNKNOWN_TEXT_LEDGER, (projectId: string) => listUnknownTextLedgerReviews(deps.projects, projectId));
+  handle(IPC_CHANNELS.CONFIRM_UNKNOWN_TEXT_LEDGER, (input: ConfirmUnknownTextLedgerReview) => confirmUnknownTextLedgerReview(deps.projects, input));
 
   handle(IPC_CHANNELS.BUDGET_GET_OVERVIEW, (projectId: string): ProjectBudgetOverview => {
     // Reconcile orphan running jobs first so ledger & job state are consistent before display

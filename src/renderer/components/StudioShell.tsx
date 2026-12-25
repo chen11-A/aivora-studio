@@ -30,7 +30,7 @@ import {
 } from "../lib/theme";
 import { useAiGenerationStore } from "../store/useAiGenerationStore";
 import { useEditHistoryStore } from "../store/useEditHistoryStore";
-import { useStudioStore } from "../store/useStudioStore";
+import { isCurrentStudioSession, studioSessionToken, useStudioStore } from "../store/useStudioStore";
 import { ExternalReturnInboxTopbarWidget } from "./ExternalReturnInboxDrawer";
 import { McpControlModal } from "./McpControlModal";
 import { StudioTopbarProjectMenu } from "./StudioTopbarProjectMenu";
@@ -127,7 +127,9 @@ export function StudioShell({ children }: { children: ReactNode }) {
     return client.onWorkspaceExternalChanged((mutatedProjectId) => {
       const cur = useStudioStore.getState().workspace;
       if (cur && cur.project.id === mutatedProjectId) {
+        const session = studioSessionToken();
         void client.openProject(mutatedProjectId).then((fresh) => {
+          if (!isCurrentStudioSession(session, mutatedProjectId)) return;
           const changedShots = fresh.shots.filter((fs) => {
             const old = cur.shots.find((os) => os.id === fs.id);
             return !old || old.updatedAt !== fs.updatedAt;
@@ -171,6 +173,10 @@ export function StudioShell({ children }: { children: ReactNode }) {
 
   return (
     <div className="studio-shell">
+      <div className="studio-notices" data-testid="studio-notices">
+        {workspace?.readOnlyReason && <div role="status" className="bg-amber-900 text-white px-3 py-1 text-xs">{workspace.readOnlyReason}</div>}
+        {Boolean(workspace?.archiveRecoveryWarnings?.length) && <details className="bg-amber-900 text-white px-3 py-1 text-xs"><summary>备份导入时记录 {workspace?.archiveRecoveryWarnings?.length} 项素材问题，点击查看</summary><ul>{workspace?.archiveRecoveryWarnings?.map((warning) => <li key={warning}>{warning}</li>)}</ul></details>}
+      </div>
       <header className="studio-topbar" data-testid="studio-topbar">
         <div className="flex items-center gap-2 min-w-0">
           {workspace ? (
@@ -296,9 +302,10 @@ export function StudioShell({ children }: { children: ReactNode }) {
               </button>
 
               <StudioTopbarProjectMenu
+                projectId={workspace.project.id}
                 hasActiveGeneration={hasActiveGeneration}
                 onExportArchive={() => void exportArchive()}
-                onCleanAssets={() => void cleanUnreferencedAssets()}
+                onCleanAssets={(approved) => void cleanUnreferencedAssets(approved)}
               />
             </>
           )}

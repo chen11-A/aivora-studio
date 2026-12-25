@@ -15,6 +15,7 @@ import {
 import { saveContentAddressedBytes, stageContentAddressedAsset } from "../storage/cas-file";
 import type { ProjectStore } from "../storage/project-store";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
+import { spatialBakeContextDigest } from "../jobs/spatial-bake-context";
 
 /** 3D 预演垫图在版本列表中的来源标签，便于与真实首帧区分 */
 export const SPATIAL_PREVIEW_TAKE_LABEL = "[3D预演垫图] 空间走位合成帧";
@@ -93,6 +94,8 @@ export async function bakeShotSpatialStageToAssets(input: {
   if (!shot) {
     return { ok: false, message: "找不到目标镜头" };
   }
+  const contextDigest = spatialBakeContextDigest(ws, shot, parsedBlocking.data);
+  if (!contextDigest) return { ok: false, message: "空间预演的场次或素材无法校验，请检查后重新烘焙。" };
 
   const fps = Math.max(8, Math.min(30, Math.round(payload.fps || 24)));
   const workDir = path.join(tmpdir(), `aivora-3d-bake-${randomUUID().slice(0, 10)}`);
@@ -148,6 +151,11 @@ export async function bakeShotSpatialStageToAssets(input: {
     if (!existsSync(outMp4)) {
       return { ok: false, message: "FFmpeg 未生成有效的 3D 运镜 MP4 文件" };
     }
+    const latest = projects.openProject(payload.projectId);
+    const latestShot = latest.shots.find((item) => item.id === payload.shotId);
+    if (!latestShot || spatialBakeContextDigest(latest, latestShot, parsedBlocking.data) !== contextDigest) {
+      return { ok: false, message: "烘焙期间场次、世界或素材已变化，请重新预演并烘焙。" };
+    }
 
     const stagedVideo = stageContentAddressedAsset({
       projectDir: ws.dirPath,
@@ -176,6 +184,7 @@ export async function bakeShotSpatialStageToAssets(input: {
       bakedFirstFramePath: stagedFirst.mediaPath,
       bakedLastFramePath: stagedLast.mediaPath,
       bakedDigest,
+      bakedContextDigest: contextDigest,
       updatedAt: new Date().toISOString(),
     };
 
@@ -305,7 +314,7 @@ export function importSceneSpatialWorldAsset(input: {
 
   const modeName =
     backdropMode === "glb_model"
-      ? "3D 网格场景 (.glb)"
+      ? `3D 网格场景 (${ext})`
       : backdropMode === "gaussian_splat"
         ? "3DGS 高斯点云场景"
         : "2.5D 深度立体浮雕图";

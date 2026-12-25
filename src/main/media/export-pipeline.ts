@@ -1,23 +1,16 @@
 import { effectiveEpisodeSubtitleCues } from "../../shared/episode-subtitle-track";
+import { exportVisualReviewProblem } from "./export-visual-review-gate";
+import { validateEpisodeSourceCoverage } from "./source-coverage";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ExportEpisodeResult, ExportMode, ExportProgressEvent } from "../../shared/ipc-contract";
-import {
-  isSvgPlaceholderPath,
-  resolveActiveVisualTake,
-  resolveEffectiveSpeechTake,
-  resolvePreviewVisualTake,
-} from "../../shared/media-selection";
+import { isSvgPlaceholderPath, resolveActiveVisualTake, resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "../../shared/media-selection";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import type { ProjectStore } from "../storage/project-store";
-import {
-  ExclusivePublishError,
-  publishFileExclusively,
-  type ExclusivePublishFsOps,
-} from "../storage/exclusive-file-staging";
+import { ExclusivePublishError, publishFileExclusively, type ExclusivePublishFsOps } from "../storage/exclusive-file-staging";
 import { measureAndRepairMasterAudio } from "./audio-contract";
 import { buildAudioNormalizationFilter } from "./audio-normalize";
 import { mixEpisodeBgmAndSeamSfx, resolveIntentionalSilenceIntervals } from "./bgm-sfx-composer";
@@ -39,6 +32,8 @@ import { buildEpisodeOverlayAssEvents } from "./overlay-ass";
 import { generateSubtitles } from "./subtitles";
 import { composeSegmentsWithTransitions, type SeamTransitionSpec } from "./transition-composer";
 import { applyV3ExportPostPass } from "./export-v3-post";
+import { validateNativeDialogueSources } from "./native-dialogue-gate";
+import { assertFinalDialogueAudio } from "./final-dialogue-audio";
 
 export async function exportEpisodeToMp4(params: {
   workspace: ProjectWorkspace;
@@ -46,6 +41,8 @@ export async function exportEpisodeToMp4(params: {
   episodeId: string;
   outputPath: string;
   runQc?: boolean;
+  /** Internal comparison previews only; never suppress subtitles in formal delivery. */
+  suppressPreviewSubtitles?: boolean;
   exportMode?: ExportMode;
   encoderPreference?: HardwareEncoderPreference;
   aigcLabeling?: boolean; aigcLabelText?: string; autoRoomTone?: boolean;
@@ -59,6 +56,8 @@ export async function exportEpisodeToMp4(params: {
   onProgress?: (event: ExportProgressEvent) => void;
   signal?: AbortSignal;
 }): Promise<ExportEpisodeResult> {
+  const visualProblem = exportVisualReviewProblem(params.workspace, params.projectDir, params.episodeId);
+  if (visualProblem) return { ok: false, message: visualProblem };
   const signal = params.signal;
   const emit = (percent: number, stage: string, detail: string) => {
     params.onProgress?.({ percent, stage, detail });
@@ -113,6 +112,8 @@ export async function exportEpisodeToMp4(params: {
     take: effectiveMode === "formal" ? item.confirmedTake : item.previewTake,
     speechTake: item.speechTake,
   }));
+  const coverageProblem = await validateEpisodeSourceCoverage({ workspace: params.workspace, projectDir: params.projectDir, episodeId: params.episodeId, ffprobePath, takes: resolvedShots });
+  if (coverageProblem) return { ok: false, exportMode: effectiveMode, message: coverageProblem };
 
   const snapshotDigest = computeEpisodeExportSnapshotDigest(params.workspace, params.episodeId);
   const persistedSignedOff = Boolean(
@@ -149,6 +150,11 @@ export async function exportEpisodeToMp4(params: {
       snapshotDigest,
       message: `正式交付内容质检未通过（共 ${contentQc.errorCount} 项阻塞错误，未写入最终成片）：${errDetail}`,
     };
+  }
+
+  if (effectiveMode === "formal") {
+    const failure = await validateNativeDialogueSources({ shots: resolvedShots, projectDir: params.projectDir, ffmpegPath, ffprobePath, signal });
+    if (failure) return { ok: false, exportMode: "formal", message: failure };
   }
 
   // Main-process formal delivery gate: enforce persisted same-snapshot human sign-off by default whenever projects is present.
@@ -245,7 +251,7 @@ export async function exportEpisodeToMp4(params: {
           end: Number((planned.rawStartSec + planned.win.effectiveDurationSec).toFixed(3)),
         });
       }
-      cues.push(...buildShotSubtitleCues(planned.shot, planned.rawStartSec, planned.rawEndSec));
+      cues.push(...buildShotSubtitleCues(planned.shot, planned.rawStartSec, planned.rawEndSec, planned.speechTake));
       dialogueIntervals.push(
         ...buildShotDialogueDuckIntervals(planned.shot, planned.rawStartSec, planned.rawEndSec, planned.spokenDurationSec),
       );
@@ -301,7 +307,7 @@ export async function exportEpisodeToMp4(params: {
     const overlayEvents = buildEpisodeOverlayAssEvents({
       epShots, shotWindows, aspectRatio: params.workspace.project.aspectRatio, fontFamily: fontInfo.fontFamily,
     });
-    const subs = generateSubtitles(activeExportCues, {
+    const subs = generateSubtitles(effectiveMode === "preview" && params.suppressPreviewSubtitles ? [] : activeExportCues, {
       aspectRatio: params.workspace.project.aspectRatio, style: params.workspace.project.subtitleStyle,
       fontFamily: fontInfo.fontFamily, extraAssEvents: overlayEvents,
     });
@@ -317,6 +323,7 @@ export async function exportEpisodeToMp4(params: {
       loudnessApplied = norm.applicable;
     }
 
+    audioFilter += `,atrim=duration=${cursorSec},asetpts=N/SR/TB`;
     assertNotAborted();
     emit(88, "封装备片", "正在烧录字幕、2D 包装层并封装 faststart MP4…");
     if (hasVisualAss) {
@@ -327,13 +334,13 @@ export async function exportEpisodeToMp4(params: {
         run: runStep,
         buildArgs: (vArgs) => [
           ...BASE_FFMPEG, "-i", preMasterFile, "-vf", buildAssFilterArg("captions.ass"),
-          ...vArgs, "-af", audioFilter, ...AUDIO_ENC, "-movflags", "+faststart", "master.mp4",
+          ...vArgs, "-af", audioFilter, ...AUDIO_ENC, "-t", String(cursorSec), "-movflags", "+faststart", "master.mp4",
         ],
       });
       encoderUsed = encRes.encoderUsed;
     } else {
       await runStep(ffmpegPath, [
-        ...BASE_FFMPEG, "-i", preMasterFile, "-c:v", "copy", "-af", audioFilter, ...AUDIO_ENC, "-movflags", "+faststart", "master.mp4",
+        ...BASE_FFMPEG, "-i", preMasterFile, "-c:v", "copy", "-af", audioFilter, ...AUDIO_ENC, "-t", String(cursorSec), "-movflags", "+faststart", "master.mp4",
       ], { cwd: scratchDir });
     }
 
@@ -365,6 +372,7 @@ export async function exportEpisodeToMp4(params: {
       throw new Error("导出成片质检未通过：缺少视频轨或音频轨");
     }
     const actualDuration = Number(probed.format?.duration ?? 0);
+    if (effectiveMode === "formal") await assertFinalDialogueAudio({ ffmpegPath, mediaPath: masterAbs, durationSec: actualDuration, shots: epShots, windows: shotWindows, signal });
     const videoTrackDur = resolveEffectiveVideoDurationSec(probed) ?? 0;
     const audioTrackDur = resolveEffectiveAudioDurationSec(probed) ?? 0;
     if (

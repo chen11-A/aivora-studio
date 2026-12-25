@@ -138,7 +138,7 @@ describe("《最后一班渡船》第 15→16 镜「看接缝 → 生成接续�
       makeTwoPhaseMp4(ffmpegPath, twoPhase15Mp4, "#00cc44", "#dd2222"),
       makeSolidMp4(ffmpegPath, shot16OrigMp4, "#666699", 3.0),
       makeSolidMp4(ffmpegPath, blueOtherMp4, "#223344", 2.0),
-      makeSolidMp4(ffmpegPath, apiReturnMp4, "#33aacc", 2.2),
+      makeSolidMp4(ffmpegPath, apiReturnMp4, "#33aacc", 3.2), // Covers the target's three-second source out-point.
       makeSolidMp4(ffmpegPath, returnHandoverMp4, "#2277ff", 2.5),
     ]);
 
@@ -347,7 +347,7 @@ describe("《最后一班渡船》第 15→16 镜「看接缝 → 生成接续�
     const adoptReplace = await adoptSeamContinuationCandidate({ projects }, {
       projectId, episodeId: epId, nextShotId: shot16.id, candidateId: apiSubmit.candidate!.id,
     });
-    expect(adoptReplace.ok).toBe(true);
+    expect(adoptReplace.ok, adoptReplace.message).toBe(true);
     const wsReplaced = adoptReplace.workspace!;
     expect(wsReplaced.shots.filter((s) => s.episodeId === epId)).toHaveLength(16);
     const shot16Replaced = wsReplaced.shots.find((s) => s.id === shot16.id)!;

@@ -1,4 +1,8 @@
-import { EPISODE_SUBTITLE_CLOCK_FIXED, isEpisodeSubtitleTrackStale } from "@shared/episode-subtitle-track";
+import { episodeSubtitleFixedDigest, isEpisodeSubtitleTrackStale } from "@shared/episode-subtitle-track";
+import { previewTimelineSnapshotKey } from "@shared/preview-timeline";
+import { previewSegmentPosition } from "@shared/preview-timeline";
+import { ShotFeedbackPanel, type FeedbackContext } from "./ShotFeedbackPanel";
+import { pendingTimedVisualReviews } from "@shared/timed-visual-review";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -21,6 +25,7 @@ import { useSoundscapePreviewAudio } from "./useSoundscapePreviewAudio";
 import { TimelinePreviewFrame } from "./TimelinePreviewFrame";
 import { useFinalizedPreviewTimeline } from "./useFinalizedPreviewTimeline";
 import { useTimelinePlayback } from "./useTimelinePlayback";
+import { cancelPlayheadRestore, pendingPlayheadRestore, savePlayhead } from "../../store/resume-playhead";
 
 const EMPTY_SEAM_AUDITS: SeamContinuityAudit[] = [];
 
@@ -39,17 +44,26 @@ export function EditorStage() {
   const updateProjectSettings = useStudioStore((s) => s.updateProjectSettings);
   const editShot = useStudioStore((s) => s.editShot);
   const showToast = useStudioStore((s) => s.showToast);
+  const navigationTarget = useStudioStore((s) => s.navigationTarget);
 
   const [trimPulseSeq, setTrimPulseSeq] = useState(0);
   const [timelineHeightPx, setTimelineHeightPx] = useState(236);
   const [selectedCueId, setSelectedCueId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<EditorInspectorTab>("video");
   const [safeZoneVisible, setSafeZoneVisible] = useState(false);
+  const [feedbackContext, setFeedbackContext] = useState<FeedbackContext | null>(null);
   const [focusedSeamIndex, setFocusedSeamIndex] = useState<number | null>(null);
   const [continuationSeam, setContinuationSeam] = useState<{ prevShotId: string; nextShotId: string } | null>(null);
   const [selectedInspectorShotId, setSelectedInspectorShotId] = useState<string | null>(null);
+  useEffect(() => {
+    if (navigationTarget !== "episodeSubtitle") return;
+    setInspectorTab("subtitle");
+    const id = requestAnimationFrame(() => { document.querySelector<HTMLElement>('[data-testid="editor-inspector-tab-subtitle"]')?.focus(); useStudioStore.getState().clearNavigationTarget(); });
+    return () => cancelAnimationFrame(id);
+  }, [navigationTarget]);
   const bgmRef = useRef<HTMLAudioElement | null>(null);
   const initialFocusSyncedEpRef = useRef<string>("");
+  const restoringShotRef = useRef<string | null>(null);
 
   const handleSelectBgmCue = useCallback((cueId: string | null) => {
     setSelectedCueId(cueId);
@@ -80,15 +94,31 @@ export function EditorStage() {
     initialFocusSyncedEpRef.current = effectiveEpId;
     if (!storeActiveShotId) return;
     const idx = playback.segments.findIndex((seg) => seg.shot.id === storeActiveShotId);
-    if (idx > 0) {
+    const pending = workspace && pendingPlayheadRestore(workspace.project.id, effectiveEpId, storeActiveShotId);
+    if (pending && idx >= 0) {
+      const segment = playback.segments[idx]!;
+      restoringShotRef.current = segment.shot.id;
+      cancelPlayheadRestore();
+      playback.seekToTime(Math.min(Math.max(segment.startSec, segment.endSec - 0.001), segment.startSec + pending.offset), "instant");
+    } else if (pending) {
+      cancelPlayheadRestore();
+      showToast("上次游标所在镜头无法预览，未恢复游标。");
+    } else if (idx > 0) {
+      restoringShotRef.current = playback.segments[idx]!.shot.id;
       playback.seekToShot(idx);
     }
   }, [previewPlan.timeline, playback, effectiveEpId, storeActiveShotId]);
+
+  useEffect(() => {
+    if (workspace && playback.activeSegment && !restoringShotRef.current && initialFocusSyncedEpRef.current === effectiveEpId) savePlayhead(workspace.project.id, effectiveEpId, playback.activeSegment.shot.id, playback.offsetInShotSec);
+  }, [workspace, effectiveEpId, playback.activeSegment, playback.offsetInShotSec]);
 
   // Keep global `activeShotId` synchronized as playhead enters another shot while in Editor stage
   const activeStage = useStudioStore((s) => s.activeStage);
   useEffect(() => {
     if (activeStage !== "editor") return;
+    if (restoringShotRef.current && playback.activeSegment?.shot.id !== restoringShotRef.current) return;
+    restoringShotRef.current = null;
     const id = selectedInspectorShotId ?? playback.activeSegment?.shot.id ?? null;
     if (id && useStudioStore.getState().activeShotId !== id) {
       useStudioStore.setState({ activeShotId: id });
@@ -136,12 +166,12 @@ export function EditorStage() {
     setSavingSubtitleClock(true);
     try {
       const res = await getDesktopClient().setEpisodeSubtitleCues({
-        projectId: workspace.project.id, episodeId: activeEpisode.id, subtitleCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED,
+        projectId: workspace.project.id, episodeId: activeEpisode.id, subtitleCutDigest: episodeSubtitleFixedDigest(workspace, activeEpisode.id),
       });
       if (res.ok && res.workspace && useStudioStore.getState().workspace?.project.id === workspace.project.id) {
         useEditHistoryStore.getState().recordEpisodeSubtitleCues({
           projectId: workspace.project.id, episodeId: activeEpisode.id, before: cues, after: cues,
-          beforeCutDigest: activeEpisode.subtitleCutDigest ?? null, afterCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED, label: "固定整集字幕时钟",
+          beforeCutDigest: activeEpisode.subtitleCutDigest ?? null, afterCutDigest: episodeSubtitleFixedDigest(workspace, activeEpisode.id), label: "固定整集字幕时钟",
         });
         useStudioStore.setState({ workspace: res.workspace });
       }
@@ -192,6 +222,8 @@ export function EditorStage() {
     epShots,
     segments: playback.segments,
     currentShot,
+    playheadShotId: playheadShot?.id ?? null,
+    inFreezeTail: playback.inFreezeTail,
     currentTrim,
     sourceVideoTimeSec: playback.sourceVideoTimeSec,
     offsetInShotSec: playback.offsetInShotSec,
@@ -260,6 +292,7 @@ export function EditorStage() {
       className="h-full grid min-h-0 overflow-hidden"
       style={{ gridTemplateRows: `minmax(0, 1fr) ${timelineHeightPx}px` }}
     >
+      <ShotFeedbackPanel context={feedbackContext} onClose={() => setFeedbackContext(null)} />
       <div className="aivora-editor-top min-h-0 overflow-hidden">
         <EditorClipsBin items={clipBinItems} activeIndex={highlightedIndex} onSelectShot={actions.onSelectShot} />
 
@@ -269,6 +302,14 @@ export function EditorStage() {
               {playheadShot && currentTake ? `正在预览：${playheadShot.title}（版本 ${currentTake.versionNumber}）` : "成片时间轴预览"}
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
+              <button type="button" data-testid="editor-shot-feedback" className="btn-secondary h-7 px-2 text-[11px]" disabled={!playback.activeSegment || !previewPlan.synced} onClick={() => {
+                const segment = playback.activeSegment;
+                if (!segment) return;
+                if (playback.playing) playback.togglePlay();
+                setFeedbackContext({ projectId: workspace.project.id, shotId: segment.shot.id, shotTitle: segment.shot.title,
+                  episodeTimeSec: playback.playheadSec, sourceTimeSec: segment.visualTakeId ? previewSegmentPosition(segment, playback.playheadSec).sourceVideoTimeSec : null,
+                  expectedTakeId: segment.visualTakeId, expectedEpisodeDigest: previewTimelineSnapshotKey(workspace, effectiveEpId) });
+              }}>记录镜头意见</button>
               <button
                 type="button"
                 data-testid="btn-toggle-safe-zone"
@@ -297,8 +338,8 @@ export function EditorStage() {
           {(staleEpisodeSrt || legacyEpisodeSrt) && (
             <div role="status" data-testid={staleEpisodeSrt ? "episode-srt-stale" : "episode-srt-legacy"} className="shrink-0 px-4 py-2 text-[11px] bg-[var(--accent-amber-soft)]">
               {staleEpisodeSrt
-                ? "整集 SRT 按旧时间轴对齐，已暂停使用。当前预览按镜字幕；可重新导入匹配当前成片的 SRT。"
-                : "旧整集 SRT 未记录对应剪辑版本，仍按原时间正常使用。建议先核对或重新导入。"}
+                ? "整集字幕与当前画面或剪辑版本不匹配，已暂停；核对后可保留原字幕时间。"
+                : "旧整集 SRT 未记录对应画面版本，已暂停；核对后可保留原字幕时间。"}
               <button type="button" disabled={savingSubtitleClock} className="ml-2 underline"
                 onClick={() => void pinSubtitleClock()}>
                 保留原字幕时间（固定整集时钟）
@@ -316,13 +357,13 @@ export function EditorStage() {
               <button type="button" data-testid="preview-issue-retry" className="underline" onClick={previewPlan.retry}>重试素材</button>
             </div>
           )}
-          <div className="flex-1 min-h-0 p-4 flex items-center justify-center overflow-hidden">
+          {pendingTimedVisualReviews(workspace, effectiveEpId).length > 0 && <div role="status" className="px-4 py-2 text-xs text-amber-600">视频版本相关时码待逐项核对；预览中的旧音效和包装仅供定位，尚不能用于导出。请在镜头检查器逐项确认。</div>}
+          <div className="flex-1 min-h-0 p-4 flex items-center justify-center overflow-hidden" style={{ containerType: "size" }}>
             <InteractiveReframeStage
               shot={playheadShot}
               onUpdateReframe={(shotId, reframe) => editShot({ shotId, reframe })}
-              className={`relative rounded-xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-2xl flex items-center justify-center ${
-                isPortrait ? "h-full max-h-[340px] aspect-[9/16]" : "w-full max-w-[600px] aspect-video"
-              }`}
+              className="relative rounded-xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-2xl flex items-center justify-center"
+              style={{ width: isPortrait ? "min(100%, 191.25px, calc(100cqh * 0.5625))" : "min(100%, 600px, calc(100cqh * 1.7777778))", aspectRatio: isPortrait ? "9 / 16" : "16 / 9" }}
             >
               <TimelinePreviewFrame workspace={workspace} playback={playback} safeZoneVisible={safeZoneVisible} lastTriggeredSfx={lastTriggeredSfx}
                 fallback={(
@@ -365,10 +406,10 @@ export function EditorStage() {
             )}
             {currentShot && (
               <div className="flex items-center gap-1 pl-2 border-l border-[var(--border-subtle)]">
-                <button type="button" data-testid="btn-mark-in" onClick={actions.onMarkTrimIn} className="aivora-pressable h-6 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer" title="将当前位置设为本镜入点 (快捷键 I)">
+                <button type="button" data-testid="btn-mark-in" onClick={actions.onMarkTrimIn} className="aivora-pressable h-7 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer" title="将当前位置设为本镜入点 (快捷键 I)">
                   [ 设为入点
                 </button>
-                <button type="button" data-testid="btn-mark-out" onClick={actions.onMarkTrimOut} className="aivora-pressable h-6 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer" title="将当前位置设为本镜出点 (快捷键 O)">
+                <button type="button" data-testid="btn-mark-out" onClick={actions.onMarkTrimOut} className="aivora-pressable h-7 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer" title="将当前位置设为本镜出点 (快捷键 O)">
                   设为出点 ]
                 </button>
               </div>
@@ -418,9 +459,10 @@ export function EditorStage() {
         srtRippleEnabled={actions.srtRippleEnabled}
         onToggleSrtRipple={() => actions.setSrtRippleEnabled((v) => !v)}
         onResizeHeightDelta={(dy) => setTimelineHeightPx((h) => Math.max(196, Math.min(360, h + dy)))}
+        heightPx={timelineHeightPx}
         onSelectBgmCue={handleSelectBgmCue}
-        onSelectClipShot={(shotId) => setSelectedInspectorShotId(shotId)}
-        onSeekTime={(sec, motion) => { setSelectedInspectorShotId(null); playback.seekToTime(sec, motion); }}
+        onSelectClipShot={(shotId) => { cancelPlayheadRestore(); restoringShotRef.current = null; setSelectedInspectorShotId(shotId); }}
+        onSeekTime={(sec, motion) => { cancelPlayheadRestore(); restoringShotRef.current = null; setSelectedInspectorShotId(null); playback.seekToTime(sec, motion); }}
         onScrubStart={playback.pause}
         onTrimShot={actions.onTrimShot}
         onRollTrimShots={actions.onRollTrimShots}

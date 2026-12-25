@@ -12,7 +12,7 @@ import { extractScriptDialogueLines } from "./director-grounding";
 import { buildOfflineDirectorProposal } from "./director-prompt";
 import { buildScreenwriterOutline } from "./screenwriter-outline";
 import { DirectorService } from "./director-service";
-import { recordSuccessfulTakeInDb } from "../jobs/job-persistence";
+import { probeFfmpegStatus, runMediaBinary } from "../media/ffmpeg-locator";
 import * as paidText from "../jobs/paid-text-service";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { OAuthManager } from "../auth/auth-manager";
@@ -169,15 +169,18 @@ describe("创意到可交付的真实工作流", () => {
     expect(store.openProject(projectId).episodes[0]!.scriptText).toContain("另一笔");
   });
 
-  it("invalidates only changed picture joins and keeps marked failures as delivery blockers", () => {
+  it("invalidates only changed picture joins and keeps marked failures as delivery blockers", async () => {
     const { store, projectId, episodeId, shots } = fixture();
     const [a, b] = shots;
     const ids = { prevShotId: a!.id, nextShotId: b!.id };
     expect(buildSeamVisualReviewUpdate(store.openProject(projectId), ids, "verified")).toBeNull();
-    for (const shot of shots) {
-      const { takeId } = recordSuccessfulTakeInDb(store, { projectId, shotId: shot.id, kind: "video",
-        media: { mediaPath: `assets/${shot.id}.mp4`, mediaSha256: shot.id }, promptSnapshot: "test", providerInfo: "test" });
-      store.selectTake({ projectId, shotId: shot.id, takeId, kind: "video" });
+    const ff = await probeFfmpegStatus(); expect(ff.ffmpegPath).toBeTruthy();
+    for (const [index, shot] of shots.entries()) {
+      const file = path.join(store.getWorkspaceRoot(), `${shot.id}.mp4`), duration = Math.max(shot.durationSec, shot.trimOutSec ?? 0) + 1;
+      await runMediaBinary(ff.ffmpegPath!, ["-y", "-f", "lavfi", "-i", `color=c=${index ? "blue" : "red"}:s=64x64:r=10:d=${duration}`, "-c:v", "libx264", "-pix_fmt", "yuv420p", file]);
+      const withCandidate = store.importShotTakeFromPath({ projectId, shotId: shot.id, kind: "video", sourceFilePath: file, durationSec: duration, preserveExistingSelection: true });
+      const take = withCandidate.takes.find((item) => item.shotId === shot.id && item.kind === "video")!;
+      store.selectTake({ projectId, shotId: shot.id, takeId: take.id, kind: "video" });
     }
     const build = (status: "verified" | "issue") => {
       const ws = store.openProject(projectId);

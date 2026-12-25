@@ -9,6 +9,7 @@ import { getDesktopClient } from "../../lib/desktop-client";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { BgmCueInspector } from "./BgmCueInspector";
+import { BgmGenerationForm, musicChoices } from "./BgmGenerationForm";
 
 export function BgmTrackControls(props: {
   projectId: string;
@@ -29,22 +30,20 @@ export function BgmTrackControls(props: {
   onClearBgm: () => void;
   onVolumeChange: (db: number) => void;
 }) {
-  const defaultPrompt = `Cinematic instrumental background music for "${props.projectName}" (${props.episodeTitle}), mood: ${props.stylePreset}, subtle warm underscore suitable behind spoken dialogue, no vocals.`;
-  const [confirmOpen, setConfirmOpen] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const choices = musicChoices(useStudioStore((s) => s.modelCenter?.providers));
   const [builtinTracks, setBuiltinTracks] = useState<BuiltinBgmTrack[]>([]);
   const [loadingLibrary, setLoadingLibrary] = useState(false);
-  const [promptDraft, setPromptDraft] = useState(defaultPrompt);
-  const [generating, setGenerating] = useState(false);
   const [busyAssetId, setBusyAssetId] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const client = getDesktopClient();
 
   useEffect(() => {
-    setConfirmOpen(false);
     setLibraryOpen(false);
-    setPromptDraft(defaultPrompt);
-  }, [props.projectId, defaultPrompt]);
+    setAiOpen(false);
+  }, [props.projectId, props.episodeId]);
 
   async function saveCues(nextCues: EpisodeBgmCue[], toastMsg?: string) {
     const beforeCues = props.bgmCues;
@@ -107,7 +106,7 @@ export function BgmTrackControls(props: {
   async function handleToggleLibrary() {
     const next = !libraryOpen;
     setLibraryOpen(next);
-    if (next) setConfirmOpen(false);
+    if (next) setAiOpen(false);
     if (next && builtinTracks.length === 0) {
       setLoadingLibrary(true);
       try {
@@ -142,44 +141,6 @@ export function BgmTrackControls(props: {
       }
     } finally {
       setBusyAssetId(null);
-    }
-  }
-
-  async function handleConfirmGenerate() {
-    if (generating) return;
-    const targetProjectId = props.projectId;
-    const targetProjectName = props.projectName;
-    setGenerating(true);
-    setConfirmOpen(false);
-    try {
-      const res = await client.generateProjectBgm({
-        projectId: targetProjectId,
-        prompt: promptDraft.trim() || defaultPrompt,
-      });
-      const stillOnSameProject =
-        useStudioStore.getState().workspace?.project.id === targetProjectId;
-      if (!stillOnSameProject) {
-        if (res.ok) {
-          useStudioStore
-            .getState()
-            .showToast(`《${targetProjectName}》的 AI 候选配乐已保存至其待试听列表`, 4200);
-        }
-        return;
-      }
-      if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
-        useStudioStore.getState().showToast(res.message);
-      } else {
-        useStudioStore.getState().showToast(res.message);
-      }
-    } catch (err) {
-      if (useStudioStore.getState().workspace?.project.id === targetProjectId) {
-        useStudioStore
-          .getState()
-          .showToast(err instanceof Error ? err.message : "AI 生成候选配乐失败");
-      }
-    } finally {
-      setGenerating(false);
     }
   }
 
@@ -301,20 +262,18 @@ export function BgmTrackControls(props: {
             <Disc3 className="w-3 h-3" />
             <span>内置配乐</span>
           </button>
-          <button
-            type="button"
-            disabled={generating}
-            onClick={() => {
-              const next = !confirmOpen;
-              setConfirmOpen(next);
-              if (next) setLibraryOpen(false);
-            }}
-            className="aivora-pressable text-[var(--accent-success-text)] hover:underline flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
-            title="用 AI 生成候选配乐，试听满意后再采用"
-          >
-            {generating ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
-            <span>{generating ? "生成中…" : "AI 配乐"}</span>
-          </button>
+          {choices.length > 0 && (
+            <button
+              type="button"
+              aria-expanded={aiOpen}
+              disabled={generating}
+              onClick={() => { setAiOpen(!aiOpen); setLibraryOpen(false); }}
+              className="aivora-pressable text-[var(--accent-primary-text)] hover:underline flex items-center gap-0.5 disabled:opacity-50"
+            >
+              {generating ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+              <span>{generating ? "生成中…" : "AI 配乐"}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => props.onImportBgm()}
@@ -338,6 +297,16 @@ export function BgmTrackControls(props: {
           )}
         </div>
       </div>
+
+      {aiOpen && choices.length > 0 && (
+        <BgmGenerationForm
+          key={JSON.stringify([props.projectId, props.episodeId, choices])}
+          projectId={props.projectId}
+          choices={choices}
+          generating={generating}
+          setGenerating={setGenerating}
+        />
+      )}
 
       <CollapsibleRegion open={libraryOpen}>
         <div
@@ -392,36 +361,6 @@ export function BgmTrackControls(props: {
               );
             })
           )}
-        </div>
-      </CollapsibleRegion>
-
-      <CollapsibleRegion open={confirmOpen}>
-        <div className="rounded-lg bg-[var(--bg-inset)] border border-[var(--accent-primary-border)] p-2 flex flex-col gap-1.5 text-[11px]">
-          <div className="text-[var(--accent-primary-text)] font-medium">
-            生成 AI 候选配乐（自动保存至待试听列表，不覆盖当前配乐）
-          </div>
-          <textarea
-            rows={2}
-            className="input-field text-[11px] resize-none"
-            value={promptDraft}
-            onChange={(e) => setPromptDraft(e.target.value)}
-          />
-          <div className="flex items-center justify-end gap-1.5">
-            <button
-              type="button"
-              onClick={() => setConfirmOpen(false)}
-              className="btn-secondary h-7 px-2 text-[11px]"
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleConfirmGenerate()}
-              className="btn-primary h-7 px-2.5 text-[11px]"
-            >
-              开始生成候选
-            </button>
-          </div>
         </div>
       </CollapsibleRegion>
 

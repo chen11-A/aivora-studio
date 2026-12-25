@@ -1,0 +1,32 @@
+import type { VisualSpecContent, VisualSpecScope, VisualSpecVersion } from "./visual-spec";
+import type { ProjectExportOptions, ProjectExportOptionsRecord } from "./project-export-options";
+
+export type AssetCleanupCandidate = { path: string; kind: "asset" | "cache"; size: number; sha256: string; fileIdentity?: string };
+export type ProjectWorkflowDesktopApi = {
+  listUnknownTextLedgerReviews: (projectId: string) => Promise<import("./budget-manual-review").UnknownTextLedgerReview[]>;
+  confirmUnknownTextLedgerReview: (input: import("./budget-manual-review").ConfirmUnknownTextLedgerReview) => Promise<void>;
+  listInterruptedDirectorScenes: (input: { projectId: string; episodeId: string }) => Promise<import("./director-recovery").InterruptedDirectorScene[]>;
+  resolveInterruptedDirectorScene: (input: import("./director-recovery").ResolveInterruptedDirectorScene) => Promise<void>;
+  listStoryFacts: (input: { projectId: string; branch: string }) => Promise<import("./story-facts").StoryFactProjection>;
+  appendStoryFact: (input: import("./story-facts").StoryFactInput) => Promise<import("./story-facts").StoryFactProjection>;
+  previewStoryFactBinding: (input: { projectId: string; shotId: string; branch: string; beforeOrder: number }) => Promise<import("./story-facts").StoryFactBinding>;
+  saveStoryFactBinding: (input: { projectId: string; shotId: string; branch: string; beforeOrder: number; expectedDigest: string }) => Promise<import("./story-facts").StoryFactBinding>;
+  saveShotFeedback: (input: import("./shot-feedback").ShotFeedbackInput) => Promise<import("./shot-feedback").ShotFeedback>;
+  listShotFeedback: (projectId: string, shotId: string) => Promise<import("./shot-feedback").ShotFeedback[]>;
+  listShotFeedbackAiTurns: (projectId: string, shotId: string) => Promise<import("./shot-feedback-ai").ShotFeedbackAiTurn[]>;
+  acceptShotFeedbackAiTurn: (input: { projectId: string; shotId: string; turnId: string }) => Promise<import("./domain").ProjectWorkspace>;
+  listShotFeedbackAiAttempts: (projectId: string, shotId: string) => Promise<import("./shot-feedback-ai").ShotFeedbackAiAttempt[]>;
+  acknowledgeShotFeedbackAiNoCharge: (input: { projectId: string; shotId: string; attemptId: string }) => Promise<void>;
+  runAstraLocalTool: (input: import("./astra-local-tools").AstraLocalToolRequest) => Promise<import("./astra-local-tools").AstraLocalToolResult>;
+  applyAstraLocalCut: (input: { projectId: string; shotId: string; turnId: string; approvalId: string }) => Promise<{ changeId: string; workspace: import("./domain").ProjectWorkspace }>;
+  undoAstraLocalCut: (input: { projectId: string; turnId: string; changeId: string }) => Promise<import("./domain").ProjectWorkspace>;
+  listAstraLocalChanges: (input: { projectId: string; turnId: string }) => Promise<Array<{ id: string; createdAt: string }>>;
+  previewAssetCleanup: (projectId: string) => Promise<{ ok: boolean; candidates: AssetCleanupCandidate[]; message: string }>;
+  cleanUnreferencedAssets: (projectId: string, approved: AssetCleanupCandidate[]) => Promise<{ ok: boolean; removedFiles: number; freedBytes: number; message: string }>;
+  listQuarantinedAssets: (projectId: string) => Promise<{ batch: string; name: string; sha256: string; conflicts: boolean }[]>;
+  restoreQuarantinedAssets: (projectId: string, selected: { batch: string; name: string; sha256: string }[]) => Promise<{ restored: number; skipped: number }>;
+  listVisualSpecVersions: (input: { projectId: string; scope: VisualSpecScope; scopeId: string }) => Promise<VisualSpecVersion[]>;
+  saveVisualSpecVersion: (input: { projectId: string; scope: VisualSpecScope; scopeId: string; expectedRevision: number; content: VisualSpecContent; reason: string }) => Promise<VisualSpecVersion>;
+  readProjectExportOptions: (projectId: string) => Promise<ProjectExportOptionsRecord>;
+  saveProjectExportOptions: (projectId: string, options: ProjectExportOptions, expectedRevision: number) => Promise<ProjectExportOptionsRecord>;
+};

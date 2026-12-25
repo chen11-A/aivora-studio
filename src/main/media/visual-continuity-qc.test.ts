@@ -4,6 +4,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSecretVault } from "../auth/secret-vault";
 import { recordSuccessfulTakeInDb } from "../jobs/job-persistence";
+import { prepareAuxiliaryAction } from "../jobs/auxiliary-approval";
+import { authorizeAndReserveBudget, setProjectBudgetCap } from "../jobs/budget-ledger";
 import { runLipSyncRequest } from "../providers/dialogue-media-adapters";
 import { writeActiveSkills } from "../skills/active-skills";
 import { runPerformanceSheetProposal } from "../skills/performance-sheet";
@@ -92,6 +94,7 @@ describe("M4 0-cost dHash + RGB visual continuity pre-screen, SKILL.md performan
       ]);
 
       const shot = ws0.shots[0]!;
+      projects.updateShot({ projectId, shotId: shot.id, durationSec: 1.2, trimInSec: 0, trimOutSec: 1.2 });
       projects.importShotTakeFromPath({
         projectId,
         shotId: shot.id,
@@ -115,6 +118,7 @@ describe("M4 0-cost dHash + RGB visual continuity pre-screen, SKILL.md performan
       expect(cleanQc.localOnly).toBe(true);
       expect(cleanQc.issues).toEqual([]);
       expect(cleanQc.visualQcReport?.flaggedDrift).toBe(false);
+      expect(cleanQc.visualQcReport?.summary).toContain("未检查完整动作");
 
       // Now switch to the jumped/color-shifted video take and run 0-cost QC again
       const badTake = recordSuccessfulTakeInDb(projects, {
@@ -141,6 +145,19 @@ describe("M4 0-cost dHash + RGB visual continuity pre-screen, SKILL.md performan
 
       const persisted = projects.openProject(projectId).shots.find((s) => s.id === shot.id)!;
       expect(persisted.seamState?.visualQcReport?.flaggedDrift).toBe(true);
+
+      const provider = globalConfig.saveProvider({ name: "mock", protocol: "openai-chat", baseUrl: "https://example.test/v1", models: ["vision-test"], apiKey: "key", enabled: true });
+      globalConfig.updateRouting({ script: { source: "provider", sourceId: provider.id, modelId: "vision-test" }, image: null, video: null, tts: null });
+      projects.withProjectDb(projectId, (db) => {
+        setProjectBudgetCap(db, projectId, 1);
+        authorizeAndReserveBudget(db, { projectId, kind: "text", quotedCents: 1, inputSha256: "hold", providerLabel: "mock", modelId: "vision-test" });
+      });
+      let requests = 0;
+      const { approvalId } = prepareAuxiliaryAction(projects, globalConfig, { kind: "visual", projectId, shotId: shot.id, forceRefresh: true });
+      const blocked = await inspectShotVisuals({ projects, globalConfig, approvalId, projectId, shotId: shot.id, forceRefresh: true, fetcher: async () => { requests++; return Response.json({}); } });
+      expect(blocked.ok).toBe(false);
+      expect(blocked.message).toContain("预算上限");
+      expect(requests).toBe(0);
     } finally {
       projects.closeAll();
       globalConfig.close();

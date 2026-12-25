@@ -20,6 +20,9 @@ import {
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
+import { rejectSeamCandidate } from "../storage/seam-candidate-rejection";
+import { undoSeamAdoption } from "../storage/seam-adoption-history";
+import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 
 const ALLOWED_FLOW_HOSTS = new Set(["flow.google.com", "labs.google"]);
 
@@ -124,7 +127,9 @@ export function registerSeamContinuationIpc(deps: SeamContinuationIpcDeps): void
       if (!cand?.mediaPath) {
         return { ok: false, message: "该接缝候选尚无回片视频文件，请先回流或导入。" };
       }
-      return renderSeamCandidateComparisonPreview({
+      if (cand.prevShotId !== input.prevShotId || cand.nextShotId !== input.nextShotId || nextShot?.episodeId !== input.episodeId) return { ok: false, message: "候选不属于当前接缝或分集。" };
+      const beforeDigest = computeEpisodeExportSnapshotDigest(ws, input.episodeId);
+      const result = await renderSeamCandidateComparisonPreview({
         workspace: ws,
         projectDir: ws.dirPath,
         episodeId: input.episodeId,
@@ -134,7 +139,13 @@ export function registerSeamContinuationIpc(deps: SeamContinuationIpcDeps): void
         candidateMediaPath: cand.mediaPath,
         candidateDurationSec: cand.durationSec,
         keepOriginalAudio: input.keepOriginalAudio,
+        scope: input.scope,
       });
+      const latest = deps.projects.openProject(input.projectId);
+      const latestShot = latest.shots.find((shot) => shot.id === input.nextShotId);
+      const latestCandidate = (latestShot?.seamState?.seamContinuations ?? latestShot?.performanceSheet?.seamContinuations)?.find((item) => item.id === input.candidateId);
+      if (computeEpisodeExportSnapshotDigest(latest, input.episodeId) !== beforeDigest || !latestCandidate || latestCandidate.mediaSha256 !== cand.mediaSha256 || latestCandidate.status !== cand.status) return { ok: false, message: "预览期间分集或候选已变化，请重新准备对比。" };
+      return result;
     },
   );
 
@@ -142,4 +153,6 @@ export function registerSeamContinuationIpc(deps: SeamContinuationIpcDeps): void
     SEAM_CONTINUATION_IPC_CHANNELS.SEAM_ADOPT_CANDIDATE,
     async (input: AdoptSeamCandidateInput) => adoptSeamContinuationCandidate({ projects: deps.projects }, input),
   );
+  handle(SEAM_CONTINUATION_IPC_CHANNELS.SEAM_REJECT_CANDIDATE, (input: { projectId: string; episodeId: string; nextShotId: string; candidateId: string }) => rejectSeamCandidate(deps.projects, input));
+  handle(SEAM_CONTINUATION_IPC_CHANNELS.SEAM_UNDO_ADOPTION, (input: { projectId: string; episodeId: string; candidateId: string }) => undoSeamAdoption(deps.projects, input));
 }

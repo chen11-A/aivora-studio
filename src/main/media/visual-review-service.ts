@@ -1,5 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
+import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
+import { computeVisualReviewInputDigest } from "../../shared/visual-review-digest";
 import {
   isVideoMediaPath,
   resolveActiveVisualTake,
@@ -11,7 +14,11 @@ import type { ShotVisualQcReport } from "../../shared/types/v3-production";
 import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
+import { budgetedTextFetch } from "../jobs/budgeted-fetch";
+import { consumeAuxiliaryApproval } from "../jobs/auxiliary-approval";
+import { captureVisualSpecSnapshot, visualSpecPrompt, visualSpecReviewNotice } from "../skills/visual-spec-snapshot";
 import { generateContactSheet, readCachedVisualNote, writeCachedVisualNote } from "./contact-sheet";
+import { buildVisionPrompt } from "./visual-review-prompt";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import {
   computeColorShiftScore,
@@ -24,6 +31,7 @@ export type ShotVisualReviewResult = {
   cached?: boolean;
   localOnly?: boolean;
   contactSheetPath?: string;
+  sampleTimesSec?: number[];
   noteText?: string;
   issues?: string[];
   score?: number | null;
@@ -33,33 +41,6 @@ export type ShotVisualReviewResult = {
 };
 
 const VISUAL_REVIEW_PROMPT_VERSION = "vlm-review-v2";
-
-function buildVisionPrompt(params: {
-  shotTitle: string;
-  visualPrompt: string;
-  dialogue: string;
-  speaker: string;
-  isVideo: boolean;
-  localIssues: string[];
-}): string {
-  const modeHint = params.isVideo
-    ? "这是一张按时间顺序抽取并烧录时间码的视频九宫格缩略图（Contact Sheet）。"
-    : "这是本镜头的首帧/关键帧静态画面。";
-  return [
-    `你是专业的 AI 短剧视觉质检师。${modeHint}`,
-    `镜头标题：${params.shotTitle}`,
-    `预期画面：${params.visualPrompt || "（未填）"}`,
-    `台词：${params.dialogue || "（无对白）"} / 说话人：${params.speaker || "（无）"}`,
-    params.localIssues.length > 0 ? `本地感知哈希初筛警报：${params.localIssues.join("；")}` : "",
-    "请严格依据你实际看到的画面检查以下问题（禁止凭空编造）：",
-    "1. 人脸/五官畸变或跨帧变脸；2. 手指/肢体多指残缺或兵器穿模；",
-    "3. 服装/伤痕/道具穿帮或消失；4. 人物左右站位跳轴或眼神死盯镜头；",
-    "5. 画面字幕/文字乱码污染；6. 若有明确台词或无台词，嘴部开合状态是否合理。",
-    '请仅返回严格 JSON：{"score": 0到100整数, "issues": ["发现的问题1"], "summary": "一句话结论与重拍建议"}',
-  ]
-    .filter(Boolean)
-    .join("\n");
-}
 
 function parseVisionJson(raw: string): { score: number | null; issues: string[]; summary: string } {
   const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/```$/i, "").trim();
@@ -118,14 +99,17 @@ export async function inspectShotVisuals(deps: {
   projectId: string;
   shotId: string;
   forceRefresh?: boolean;
+  approvalId?: string;
 }): Promise<ShotVisualReviewResult> {
   const ws = deps.projects.openProject(deps.projectId);
   const shot = ws.shots.find((s) => s.id === deps.shotId);
   if (!shot) return { ok: false, message: "镜头不存在" };
+  const visualSpec = captureVisualSpecSnapshot(ws, shot);
 
   const activeTake = resolveActiveVisualTake(shot, ws.takes);
   const videoTake = activeTake?.kind === "video" ? activeTake : null;
   const imgTake = resolveConfirmedFirstFrameTake(shot, ws.takes);
+  const specNotice = visualSpecReviewNotice(visualSpec, (videoTake ?? imgTake)?.visualSpecSnapshot);
   const targetMedia = videoTake?.mediaPath ?? imgTake?.mediaPath ?? null;
   if (!targetMedia || targetMedia.endsWith(".svg")) {
     return { ok: false, message: "当前镜头尚未生成真实图片或视频，无法进行视觉审片。" };
@@ -134,9 +118,15 @@ export async function inspectShotVisuals(deps: {
   if (!absPath || !existsSync(absPath)) {
     return { ok: false, message: "镜头媒体文件不存在，请重新生成或检查文件。" };
   }
+  let assertApproval: (() => void) | null = null;
+  if (deps.approvalId) {
+    try { assertApproval = consumeAuxiliaryApproval(deps.projects, deps.globalConfig, { kind: "visual", projectId: deps.projectId, shotId: deps.shotId, ...(deps.forceRefresh ? { forceRefresh: true } : {}) }, deps.approvalId); }
+    catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
+  }
 
   const isVideo = Boolean(videoTake?.mediaPath);
   const win = resolveShotTrimWindow(shot);
+  const evidencePaths = new Set([absPath]);
 
   // Layer 1: Zero-cost local 64-bit dHash & RGB shift pre-screen
   let firstFrameDHashDistance: number | null = null;
@@ -151,6 +141,7 @@ export async function inspectShotVisuals(deps: {
     if (isVideo && imgTake && !imgTake.mediaPath.endsWith(".svg")) {
       const anchorAbs = resolveConfinedMediaPath(ws.dirPath, imgTake.mediaPath);
       if (anchorAbs && existsSync(anchorAbs)) {
+        evidencePaths.add(anchorAbs);
         const anchorSig = await computeMediaPerceptualSignature(anchorAbs);
         firstFrameDHashDistance = hammingDistanceHex64(curOpeningSig.dHashHex, anchorSig.dHashHex);
         colorShiftScore = computeColorShiftScore(curOpeningSig.meanRgb, anchorSig.meanRgb);
@@ -175,6 +166,7 @@ export async function inspectShotVisuals(deps: {
       if (prevVisual && !prevVisual.mediaPath.endsWith(".svg")) {
         const prevAbs = resolveConfinedMediaPath(ws.dirPath, prevVisual.mediaPath);
         if (prevAbs && existsSync(prevAbs)) {
+          evidencePaths.add(prevAbs);
           const prevWin = resolveShotTrimWindow(prevShot);
           const prevSeek = isVideoMediaPath(prevVisual.mediaPath)
             ? Math.max(0, prevWin.trimOutSec - 0.08)
@@ -204,12 +196,16 @@ export async function inspectShotVisuals(deps: {
   }
 
   const sha = sha256FileSyncChunked(absPath);
+  const evidenceHashes = [...evidencePaths].map((file) => [file, file === absPath ? sha : sha256FileSyncChunked(file)] as const);
   const cacheDir = path.join(ws.dirPath, ".aivora", "contact-sheets");
+  const initialSnapshot = computeEpisodeExportSnapshotDigest(ws, shot.episodeId);
+  const initialAssets = JSON.stringify(ws.assets);
 
   let reviewImgAbs = absPath;
   let reviewMime = targetMedia.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
   let startSec = 0;
   let endSec = Math.max(1, shot.durationSec);
+  let sampleTimesSec: number[] = [];
 
   if (isVideo) {
     try {
@@ -217,6 +213,8 @@ export async function inspectShotVisuals(deps: {
         mediaAbsPath: absPath,
         mediaSha256: sha,
         cacheDir,
+        startSec: win.trimInSec,
+        endSec: win.trimOutSec,
         frameCount: 9,
         cols: 3,
         tileWidth: 320,
@@ -225,6 +223,7 @@ export async function inspectShotVisuals(deps: {
       reviewMime = "image/jpeg";
       startSec = sheet.startSec;
       endSec = sheet.endSec;
+      sampleTimesSec = sheet.frames.map((frame) => frame.timeSec);
     } catch (err) {
       return {
         ok: false,
@@ -233,25 +232,57 @@ export async function inspectShotVisuals(deps: {
     }
   }
 
+  const assertReviewCurrent = (phase: "before" | "after") => {
+    const current = deps.projects.openProject(deps.projectId);
+    const currentShot = current.shots.find((item) => item.id === shot.id);
+    const currentBinding = deps.globalConfig.getSnapshot().routing.script;
+    const currentProvider = assertApproval && currentBinding?.source === "provider" ? deps.globalConfig.getProviderCredentials(currentBinding.sourceId) : null;
+    if (!currentShot || computeEpisodeExportSnapshotDigest(current, shot.episodeId) !== initialSnapshot ||
+      currentShot.title !== shot.title || currentShot.visualPrompt !== shot.visualPrompt ||
+      JSON.stringify(current.assets) !== initialAssets || JSON.stringify(currentBinding) !== JSON.stringify(binding) ||
+      currentProvider?.view.baseUrl !== creds?.view.baseUrl || currentProvider?.view.protocol !== creds?.view.protocol || currentProvider?.view.updatedAt !== creds?.view.updatedAt || currentProvider?.apiKey !== creds?.apiKey || currentProvider?.view.enabled !== creds?.view.enabled ||
+      evidenceHashes.some(([file, hash]) => !existsSync(file) || sha256FileSyncChunked(file) !== hash) ||
+      JSON.stringify(captureVisualSpecSnapshot(current, currentShot)) !== JSON.stringify(visualSpec)) {
+      throw new Error(phase === "before" ? "审片输入已变化，本次请求未发送；请重新审片。" : "审片期间作品或素材已变化，旧结果未写入；请重新审片。");
+    }
+  };
   const buildAndSaveQcReport = (issues: string[], summary: string): ShotVisualQcReport => {
+    assertReviewCurrent("after");
     const report: ShotVisualQcReport = {
+      inputDigest: computeVisualReviewInputDigest(ws, shot.id, snap),
       firstFrameDHashDistance,
       colorShiftScore,
       flaggedDrift: issues.length > 0,
       issues,
-      summary,
+      summary: `${isVideo ? `裁后源片九帧抽样（${startSec.toFixed(2)}–${endSec.toFixed(2)} 秒），未逐帧检查；关键动作与最终成片仍需人工复核。${summary}` : `单张画面检查，最终成片仍需人工复核。${summary}`}${visualSpec.references.length ? "视觉规范参考样张未随本次审片发送，需人工核对。" : ""}${specNotice}`,
       checkedAt: new Date().toISOString(),
     };
     persistShotVisualQcReport(deps.projects, deps.projectId, deps.shotId, report);
     return report;
   };
 
+  const snap = deps.globalConfig.getSnapshot();
+  const binding = snap.routing.script;
+  const creds =
+    assertApproval && binding && binding.source === "provider"
+      ? deps.globalConfig.getProviderCredentials(binding.sourceId)
+      : null;
+  const prompt = buildVisionPrompt({
+    shotTitle: shot.title, visualPrompt: shot.visualPrompt, dialogue: shot.dialogue,
+    speaker: shot.speaker, isVideo, visualSpec: [visualSpecPrompt(visualSpec), specNotice].filter(Boolean).join("\n"), hasVisualReferences: visualSpec.references.length > 0,
+  });
+  const reviewContext = createHash("sha256").update(JSON.stringify({
+    snapshot: computeVisualReviewInputDigest(ws, shot.id, snap),
+    prompt, binding, evidenceHashes, visualSpec, protocol: creds?.view.protocol, destination: creds?.view.baseUrl,
+  })).digest("hex");
+  const promptVersion = `${VISUAL_REVIEW_PROMPT_VERSION}:${reviewContext}`;
+
   if (!deps.forceRefresh) {
     const cachedNote = readCachedVisualNote(cacheDir, {
       mediaSha256: sha,
       startSec,
       endSec,
-      promptVersion: VISUAL_REVIEW_PROMPT_VERSION,
+      promptVersion,
     });
     if (cachedNote) {
       const parsed = parseVisionJson(cachedNote.noteText);
@@ -261,7 +292,8 @@ export async function inspectShotVisuals(deps: {
         ok: true,
         cached: true,
         contactSheetPath: reviewImgAbs,
-        noteText: parsed.summary,
+        sampleTimesSec,
+        noteText: report.summary,
         issues: mergedIssues,
         score: parsed.score,
         visualQcReport: report,
@@ -270,14 +302,8 @@ export async function inspectShotVisuals(deps: {
     }
   }
 
-  const snap = deps.globalConfig.getSnapshot();
-  const binding = snap.routing.script;
-  const creds =
-    binding && binding.source === "provider"
-      ? deps.globalConfig.getProviderCredentials(binding.sourceId)
-      : null;
   const canCallVlm = Boolean(
-    binding &&
+    assertApproval && binding &&
       creds &&
       creds.view.enabled &&
       creds.apiKey.trim() &&
@@ -285,17 +311,17 @@ export async function inspectShotVisuals(deps: {
   );
 
   if (!canCallVlm) {
-    const localSummary =
-      localIssues.length > 0
-        ? `本地 0 成本感知初筛检出 ${localIssues.length} 项连戏异常`
-        : "本地 0 成本首帧 dHash 与同场色彩连续性初筛通过（未配置视觉大模型，仅执行本地像素初筛）";
-    const localScore = Math.max(40, 100 - localIssues.length * 22);
+    const localSummary = (localIssues.length > 0
+      ? `本地初筛检出 ${localIssues.length} 项连戏异常。`
+      : "本地首帧与同场色彩初筛未见可检测异常。") + "未调用云端模型，未检查完整动作或最终成片。";
+    const localScore = null;
     const report = buildAndSaveQcReport(localIssues, localSummary);
     return {
       ok: true,
       localOnly: true,
       contactSheetPath: reviewImgAbs,
-      noteText: localSummary,
+      sampleTimesSec,
+      noteText: report.summary,
       issues: localIssues,
       score: localScore,
       providerLabel: "本地 FFmpeg dHash + 色彩初筛（0 成本）",
@@ -306,16 +332,10 @@ export async function inspectShotVisuals(deps: {
 
   const proto = creds!.view.protocol;
   const imgBase64 = readFileSync(reviewImgAbs).toString("base64");
-  const prompt = buildVisionPrompt({
-    shotTitle: shot.title,
-    visualPrompt: shot.visualPrompt,
-    dialogue: shot.dialogue,
-    speaker: shot.speaker,
-    isVideo,
-    localIssues,
-  });
-
-  const fetcher = deps.fetcher ?? fetch;
+  const fetcher = budgetedTextFetch({ projects: deps.projects, projectId: deps.projectId, shotId: deps.shotId, modelId: binding!.modelId, providerLabel: creds!.view.name, purpose: "视觉审片", prompt, identity: JSON.stringify({ sha, startSec, endSec, reviewContext }), fetcher: deps.fetcher ?? fetch,
+    approvalId: deps.approvalId,
+    assertCurrent: () => { assertReviewCurrent("before"); assertApproval?.(); },
+    rateLimit: { protocol: creds!.view.protocol, sourceId: binding!.sourceId, baseUrl: creds!.view.baseUrl, capability: "visual_qc" } });
   try {
     let rawReply = "";
     if (proto === "gemini-official") {
@@ -376,7 +396,7 @@ export async function inspectShotVisuals(deps: {
       mediaSha256: sha,
       startSec,
       endSec,
-      promptVersion: VISUAL_REVIEW_PROMPT_VERSION,
+      promptVersion,
       noteText: rawReply,
     });
     const parsed = parseVisionJson(rawReply);
@@ -386,7 +406,8 @@ export async function inspectShotVisuals(deps: {
       ok: true,
       cached: false,
       contactSheetPath: reviewImgAbs,
-      noteText: parsed.summary,
+      sampleTimesSec,
+      noteText: report.summary,
       issues: mergedIssues,
       score: parsed.score,
       providerLabel: `${creds!.view.name} · ${binding!.modelId}`,
