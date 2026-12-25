@@ -38,6 +38,8 @@ import {
   type LockedProviderSnapshot,
 } from "./job-persistence";
 import { buildGenerationPlan } from "./plan-builder";
+import { createPerformanceContractV2Extension } from "./performance-contract-v2";
+import { createSpatialReferenceGuardExtension } from "../providers/spatial-reference-guard";
 import { recoverImageResult } from "./image-result-recovery";
 import { getConfiguredRoutingDisplay } from "./routing-display";
 import { lockedModelAvailability } from "./locked-model-availability";
@@ -90,6 +92,16 @@ export class GenerationJobQueue {
     return getConfiguredRoutingDisplay(this.globalConfig, kind);
   }
 
+  private resolveExtensions(extra?: ReadonlyArray<PlanExtension>): PlanExtension[] {
+    const base: PlanExtension[] = [
+      createPerformanceContractV2Extension(),
+      createSpatialReferenceGuardExtension(),
+    ];
+    if (!extra || extra.length === 0) return base;
+    const extraIds = new Set(extra.map((ext) => ext.id));
+    return [...base.filter((ext) => !extraIds.has(ext.id)), ...extra];
+  }
+
   preparePlan(input: {
     projectId: string;
     shotId: string;
@@ -102,7 +114,7 @@ export class GenerationJobQueue {
       projects: this.projects,
       globalConfig: this.globalConfig,
       activeInputHashes: this.activeInputHashes,
-      extensions,
+      extensions: this.resolveExtensions(extensions),
       workspaceSnapshot,
       input,
     });
@@ -139,7 +151,9 @@ export class GenerationJobQueue {
     const plan = this.resolveAuthoritativePlan(rawPlan);
     if (!plan.lockedInput) return { drifted: false, reasons: [] };
     const ws = this.projects.openProject(plan.projectId);
-    const drift = detectGenerationPlanDrift(ws, plan, { extensions });
+    const drift = detectGenerationPlanDrift(ws, plan, {
+      extensions: plan.lockedInput.seamContinuationOverride ? extensions : this.resolveExtensions(extensions),
+    });
     return { drifted: drift.reasons.length > 0, reasons: drift.reasons };
   }
 
@@ -179,7 +193,9 @@ export class GenerationJobQueue {
     const shotExists = plan.assetId ? true : ws.shots.some((s) => s.id === plan.shotId);
     if (!shotExists) throw new Error("镜头不存在");
 
-    const drift = detectGenerationPlanDrift(ws, plan);
+    const drift = detectGenerationPlanDrift(ws, plan, {
+      extensions: plan.lockedInput.seamContinuationOverride ? undefined : this.resolveExtensions(),
+    });
     if (drift.drifted) {
       throw new PlanDriftError(drift.reasons);
     }
@@ -251,7 +267,9 @@ export class GenerationJobQueue {
       if (cancelState.controller.signal.aborted) {
         throw new Error("任务在发送前已取消（未发起扣费请求）");
       }
-      const finalDrift = detectGenerationPlanDrift(this.projects.openProject(plan.projectId), plan);
+      const finalDrift = detectGenerationPlanDrift(this.projects.openProject(plan.projectId), plan, {
+        extensions: plan.lockedInput.seamContinuationOverride ? undefined : this.resolveExtensions(),
+      });
       if (finalDrift.drifted) throw new PlanDriftError(finalDrift.reasons);
       const unavailable = lockedModelAvailability(this.globalConfig, snapshot, plan.kind);
       if (unavailable) throw new Error(unavailable);

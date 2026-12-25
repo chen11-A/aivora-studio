@@ -8,6 +8,7 @@ export function validateDirectorCharacterIdentity(
   candidates: ReadonlyArray<{ kind: string; name: string }>,
   assets: Asset[],
   scriptText: string,
+  confirmedEpisodeSpeakers: ReadonlySet<string> = new Set(),
 ): string | null {
   const names = new Set(
     [
@@ -28,7 +29,11 @@ export function validateDirectorCharacterIdentity(
     ) {
       return `角色「${name}」与已有资产同名，请先消歧后再采纳。`;
     }
-    if (!matches.some((a) => a.kind === "character") && !scriptText.includes(name)) {
+    if (
+      !matches.some((a) => a.kind === "character") &&
+      !scriptText.includes(name) &&
+      !confirmedEpisodeSpeakers.has(name)
+    ) {
       return `角色「${name}」缺少独立原文或已确认角色依据，请先由作者确认并创建角色。`;
     }
   }

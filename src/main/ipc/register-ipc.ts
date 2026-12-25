@@ -47,6 +47,7 @@ import { registerContinuityIpcHandlers } from "./register-continuity-ipc";
 import { registerDeliveryIpcHandlers } from "./register-delivery-ipc";
 import { registerExternalAndModelExtraIpc } from "./register-external-ipc";
 import { registerV3IpcHandlers } from "./register-v3-ipc";
+import { registerV32IpcHandlers } from "./register-v32-ipc";
 export function registerIpcHandlers(deps: {
   getWindow: () => BrowserWindow | null;
   projects: ProjectStore;
@@ -524,4 +525,5 @@ export function registerIpcHandlers(deps: {
   registerBudgetIpcHandlers({ projects: deps.projects, jobs: deps.jobQueue, assertAuthorized });
   registerContinuityIpcHandlers({ projects: deps.projects, globalConfig: deps.globalConfig, jobQueue: deps.jobQueue, fetcher: deps.fetcher, allowedRevealPaths, getWindow: deps.getWindow, assertAuthorized });
   registerV3IpcHandlers({ projects: deps.projects, globalConfig: deps.globalConfig, jobQueue: deps.jobQueue, getWindow: deps.getWindow, allowedRevealPaths, assertAuthorized, fetcher: deps.fetcher });
+  registerV32IpcHandlers({ projects: deps.projects, director: deps.director, assertAuthorized });
 }

@@ -43,8 +43,10 @@ export function registerBudgetIpcHandlers(deps: BudgetIpcDeps): void {
           ? Math.max(0, Math.round(input.maxBudgetCents))
           : 0;
       return deps.projects.withProjectDb(input.projectId, (db) => {
-        setProjectBudgetCap(db, input.projectId, safeCents);
-        return getProjectBudgetSummary(db, input.projectId);
+        const current = getProjectBudgetSummary(db, input.projectId);
+        return setProjectBudgetCap(db, input.projectId, safeCents, {
+          hardFreeze: input.hardFreeze ?? current.hardFreeze,
+        });
       });
     },
   );

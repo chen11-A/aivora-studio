@@ -255,11 +255,17 @@ export function applyDirectorProposalToDb(
           }
         }
 
+        const confirmedEpisodeSpeakers = new Set(
+          before.shots
+            .filter((s) => s.episodeId === targetEp.id && s.speakerStatus === "confirmed" && s.speaker.trim())
+            .map((s) => s.speaker.trim()),
+        );
         const identityError = validateDirectorCharacterIdentity(
           valid,
           candidateAssets,
           before.assets,
           targetEp.scriptText,
+          confirmedEpisodeSpeakers,
         );
         if (identityError) {
           outcome = { ok: false, message: identityError };
