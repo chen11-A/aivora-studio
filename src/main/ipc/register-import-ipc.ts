@@ -1,4 +1,5 @@
 import { titleShot } from "../media/title-shot";
+import { applyBatchTransitions } from "../storage/batch-transitions";
 import { manageRhythmCards } from "../storage/rhythm-cards";
 import { IPC_CHANNELS } from "../../shared/ipc-contract";
 import type { TakeKind, UpdateShotInput } from "../../shared/types/domain";
@@ -56,6 +57,8 @@ export function registerImportHandlers(
   handle(IPC_CHANNELS.DELETE_SHOT, (input: { projectId: string; shotId: string }) =>
     deps.projects.deleteShot(input),
   );
+  handle(IPC_CHANNELS.BATCH_TRANSITIONS, (input: Parameters<typeof applyBatchTransitions>[1]) =>
+    applyBatchTransitions(deps.projects, input));
   handle(IPC_CHANNELS.UPDATE_SHOT, (input: UpdateShotInput) => deps.projects.updateShot(input));
   handle(IPC_CHANNELS.SAVE_CANDIDATE_REVIEW, (input: Parameters<typeof saveCandidateReview>[1]) =>
     saveCandidateReview(deps.projects, input),

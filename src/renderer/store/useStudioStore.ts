@@ -8,6 +8,7 @@ import { getDesktopClient } from "../lib/desktop-client";
 import { createPersistenceQueue, type SaveState } from "../lib/persistence-queue";
 import { createStudioSessionActions } from "./studio-session-actions";
 import { createEntitySyncController } from "./studio-entity-sync";
+import { loadTransitionJournal } from "./transition-journal";
 import { loadSelections } from "./video-selection-journal";
 import { useEditHistoryStore } from "./useEditHistoryStore";
 import { recordImportedSelection } from "./import-shot-history";
@@ -143,7 +144,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     const saved = restore ? readResumePosition(ws) : null;
     preparePlayheadRestore(ws.project.id, saved?.episodeId ?? null, saved?.shotId ?? null, saved?.stage === "editor" && !saved.warning);
     set({ exportModalOpen: false, toast: null, exporting: false, lastExportResult: null, exportProgress: null, workspace: ws, activeStage: saved?.stage ?? "script", activeEpisodeId: saved?.episodeId ?? firstEp, activeShotId: saved ? saved.shotId : firstShot, navigationTarget: null, saveState: "saved", saveError: null });
-    const history = loadSelections(ws);
+    const history = loadTransitionJournal(ws, loadSelections(ws));
     const active = splits.filter(item => item.projectId === ws.project.id);
     if (active.length) {
       history.undoStack = [...history.undoStack, ...active].sort((a, b) => a.timestampMs - b.timestampMs).slice(-50);

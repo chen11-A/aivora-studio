@@ -1,5 +1,6 @@
 import { inferShotPatchLabel } from "./shot-patch-label";
 import { assertVideoAdoption } from "../lib/candidate-review";
+import { saveTransitionJournal, type TransitionCommand } from "./transition-journal";
 import { saveSelections } from "./video-selection-journal";
 import { create } from "zustand";
 import type { EpisodeBgmCue, EpisodeSubtitleCue, Shot, UpdateShotInput } from "@shared/types/domain";
@@ -9,6 +10,7 @@ import { getDesktopClient } from "../lib/desktop-client";
 import { flushPendingSaves, useStudioStore, studioSessionToken, isCurrentStudioSession } from "./useStudioStore";
 
 export type EditHistoryCommand =
+  | TransitionCommand
   | { kind: "shot_patch"; projectId: string; episodeId?: string | null; shotId: string; label: string; timestampMs: number; before: Omit<UpdateShotInput, "projectId">; after: Omit<UpdateShotInput, "projectId"> }
   | { kind: "bgm_cues"; projectId: string; episodeId: string; label: string; timestampMs: number; before: EpisodeBgmCue[]; after: EpisodeBgmCue[] }
   | { kind: "episode_subtitle_cues"; projectId: string; episodeId: string; label: string; timestampMs: number; before: EpisodeSubtitleCue[]; after: EpisodeSubtitleCue[]; beforeCutDigest?: string | null; afterCutDigest?: string | null }
@@ -296,7 +298,10 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     try {
       if (!(await flushPendingSaves())) throw new Error("存在未保存的修改，请先重试保存");
       if (get().undoStack !== stack || !isCurrentStudioSession(session, cmd.projectId)) return false;
-      if (cmd.kind === "shot_patch") {
+      if (cmd.kind === "transition_batch") {
+        if (useStudioStore.getState().activeEpisodeId !== cmd.episodeId) return false;
+        applyHistoryWorkspace(session, cmd.projectId, (await getDesktopClient().batchTransitions(cmd.before)).workspace);
+      } else if (cmd.kind === "shot_patch") {
         if (cmd.before.selectedVideoTakeId) assertVideoAdoption(useStudioStore.getState().workspace, cmd.projectId, cmd.shotId, cmd.before.selectedVideoTakeId);
         const saved = await replayPatch(cmd.projectId, cmd.before, cmd.after);
         const current = useStudioStore.getState().workspace;
@@ -391,7 +396,10 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     try {
       if (!(await flushPendingSaves())) throw new Error("存在未保存的修改，请先重试保存");
       if (get().redoStack !== stack || !isCurrentStudioSession(session, cmd.projectId)) return false;
-      if (cmd.kind === "shot_patch") {
+      if (cmd.kind === "transition_batch") {
+        if (useStudioStore.getState().activeEpisodeId !== cmd.episodeId) return false;
+        applyHistoryWorkspace(session, cmd.projectId, (await getDesktopClient().batchTransitions(cmd.after)).workspace);
+      } else if (cmd.kind === "shot_patch") {
         if (cmd.after.selectedVideoTakeId) assertVideoAdoption(useStudioStore.getState().workspace, cmd.projectId, cmd.shotId, cmd.after.selectedVideoTakeId);
         const saved = await replayPatch(cmd.projectId, cmd.after, cmd.before);
         const current = useStudioStore.getState().workspace;
@@ -482,6 +490,7 @@ useEditHistoryStore.subscribe((state, previous) => {
   if (state.undoStack === previous.undoStack && state.redoStack === previous.redoStack) return;
   const studio = useStudioStore.getState();
   if (!studio.workspace) return;
+  if (!saveTransitionJournal(studio.workspace, state, previous)) studio.showToast("本机未能保存转场历史，重开后可能无法撤销。");
   const isVideo = (cmd: EditHistoryCommand) => cmd.kind === "take_select" && cmd.takeKind === "video";
   if (![state.undoStack, state.redoStack, previous.undoStack, previous.redoStack].some(stack => stack.some(isVideo))) return;
   if (!saveSelections(studio.workspace, state)) studio.showToast("未能保存版本切换记录，重启后可能无法撤销。");

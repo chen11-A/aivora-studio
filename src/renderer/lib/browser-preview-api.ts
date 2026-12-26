@@ -188,7 +188,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       ws.shots.filter((s) => s.episodeId === target.episodeId).sort((a, b) => a.orderIndex - b.orderIndex).forEach((s, i) => { s.orderIndex = i; s.title = renumberShotTitleOrdinal(s.title, i + 1); });
       return structuredClone(ws);
     },
-    updateShot: async (input) => {
+    batchTransitions: async () => { throw new Error("请在桌面端批改转场。"); }, updateShot: async (input) => {
       const shot = getWs(input.projectId).shots.find((s) => s.id === input.shotId)!;
       Object.assign(shot, input, { updatedAt: new Date().toISOString() });
       return structuredClone(shot);

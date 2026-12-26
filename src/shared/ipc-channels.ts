@@ -29,6 +29,7 @@ export const IPC_CHANNELS = {
   CREATE_SHOT: "aivora:shots:create",
   MOVE_SHOT: "aivora:shots:move",
   DELETE_SHOT: "aivora:shots:delete",
+  BATCH_TRANSITIONS: "aivora:shots:batch-transitions",
   UPDATE_SHOT: "aivora:shots:update",
   SELECT_TAKE: "aivora:takes:select",
   SAVE_CANDIDATE_REVIEW: "aivora:takes:save-candidate-review",

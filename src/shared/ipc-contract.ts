@@ -148,6 +148,9 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     direction: "up" | "down";
   }) => Promise<ProjectWorkspace>;
   deleteShot: (input: { projectId: string; shotId: string }) => Promise<ProjectWorkspace>;
+  batchTransitions: (input: import("./batch-transitions").BatchTransition) => Promise<{
+    inverse: import("./batch-transitions").BatchTransition; workspace: ProjectWorkspace;
+  }>;
   updateShot: (input: UpdateShotInput) => Promise<Shot>;
   saveCandidateReview: (input: import("./types/candidate-video-review").SaveCandidateReview) =>
     Promise<import("./types/candidate-video-review").CandidateVideoReview[]>;

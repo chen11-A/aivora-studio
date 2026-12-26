@@ -48,6 +48,7 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   createShot: IPC_CHANNELS.CREATE_SHOT,
   moveShot: IPC_CHANNELS.MOVE_SHOT,
   deleteShot: IPC_CHANNELS.DELETE_SHOT,
+  batchTransitions: IPC_CHANNELS.BATCH_TRANSITIONS,
   updateShot: IPC_CHANNELS.UPDATE_SHOT,
   selectTake: IPC_CHANNELS.SELECT_TAKE,
   saveCandidateReview: IPC_CHANNELS.SAVE_CANDIDATE_REVIEW,

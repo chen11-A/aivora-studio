@@ -1,3 +1,5 @@
+import { previewTransitions } from "@shared/batch-transitions";
+import { TransitionReview } from "./TransitionReview";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "@shared/media-selection";
 import type { SeamContinuityAudit } from "@shared/seam-continuity-audit";
@@ -142,7 +144,8 @@ export function EditorTimeline(props: {
   const redoCount = useEditHistoryStore((s) => s.redoStack.length);
   const undo = useEditHistoryStore((s) => s.undo);
   const redo = useEditHistoryStore((s) => s.redo);
-  const editShot = useStudioStore((s) => s.editShot);
+  const [review, setReview] = useState<ReturnType<typeof previewTransitions> | null>(null);
+  useEffect(() => { setReview(null); setSelectedShotIds(new Set()); }, [zoomKey]);
   const showToast = useStudioStore((s) => s.showToast);
 
   const { layouts, trackTotalWidth, pxPerSec } = useMemo(
@@ -280,10 +283,12 @@ export function EditorTimeline(props: {
 
   function applyBatchTransition(seamTransitionType: NonNullable<Shot["seamTransitionType"]>) {
     if (selectedShotIds.size === 0) return;
-    for (const shotId of selectedShotIds) {
-      editShot({ shotId, seamTransitionType });
+    const { workspace, activeEpisodeId } = useStudioStore.getState();
+    if (!workspace || !activeEpisodeId || workspace.project.id !== projectId || props.shots[0]?.episodeId !== activeEpisodeId) {
+      showToast("当前分集已变化，请重新选镜。");
+      return;
     }
-    showToast(`已对选中的 ${selectedShotIds.size} 个镜头批量应用转场`);
+    setReview(previewTransitions(workspace, activeEpisodeId, selectedShotIds, seamTransitionType));
   }
 
   const useInstantPlayhead = scrubbing || playing || seekMotion === "instant";
@@ -328,6 +333,9 @@ export function EditorTimeline(props: {
           className="absolute top-0 left-0 right-0 h-1.5 cursor-row-resize hover:bg-[var(--accent-primary)]/40 z-30"
         />
       )}
+
+      {review && <TransitionReview preview={review} close={() => setReview(null)}
+        saved={() => { setReview(null); setSelectedShotIds(new Set()); }} />}
 
       <EditorTimelineToolbar
         zoom={zoom}
