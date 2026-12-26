@@ -1,3 +1,6 @@
+import { firstFrameCriticalBlock } from "./first-frame-critical-review";
+import { prepareSpeechTurns } from "./speech-turn-plan";
+import { quotePaidAction } from "./budget-pricing";
 import { COMPOSITION_TRIAL_LABEL } from "../../shared/types/spatial-stage";
 import { checkTailInput } from "./tail-input-check";
 import { hasRejectedMedia } from "../../shared/rejected-media";
@@ -128,6 +131,7 @@ export function buildGenerationPlan(params: {
   const route = selectPlanProvider(globalConfig, shot, capability, flowExportOnly, Boolean(prepared.primaryReferenceMediaPath));
   const { binding, providerLabel, protocol, modelId, lockedSnap } = route;
   let blockingReason = route.blockingReason;
+  if (!blockingReason && shot && input.kind === "video") blockingReason = firstFrameCriticalBlock(ws, shot);
   let modelPolicyNotice: string | null = null;
 
   const qualityTier = input.kind === "video"
@@ -321,6 +325,12 @@ export function buildGenerationPlan(params: {
     shot && input.kind === "speech" ? resolveShotSpeechVoiceId(shot, ws.assets) : "";
   const { style: speechStyle, skipped: speechStyleSkipped } = planSpeechStyle(input.kind, shot, lockedSnap);
   const tierSpec = qualityTier ? resolveVideoQualityTierSpec({ protocol, modelId, tier: qualityTier }) : null;
+  const speechTurns = input.kind === "speech" ? afterExt.extraInputHashParts.speechTurns : undefined;
+  if (speechTurns?.length && lockedSnap && shot) {
+    lockedSnap.multiSpeechTurns = prepareSpeechTurns(shot, ws.assets);
+    lockedSnap.speechQuoteCents = speechTurns.length * quotePaidAction({ kind: "speech", modelId }).quotedCents;
+    afterExt.notices.push(`逐句配音共 ${speechTurns.length} 次请求，合计预估 $${(lockedSnap.speechQuoteCents / 100).toFixed(2)}。结果保存为候选。`);
+  }
   const lockedInput: LockedGenerationInput = {
     finalPrompt: promptPreview,
     negativePrompt: compiledNegativePrompt,
@@ -347,6 +357,7 @@ export function buildGenerationPlan(params: {
       input.kind === "speech" || isPortrait ? undefined : compiledContinuity.directives,
     speechVoice,
     speechStyle,
+    ...(speechTurns?.length ? { speechTurns } : {}),
   };
   if (lockedSnap && shot && !isPortrait && input.kind !== "speech") {
     lockedSnap.requestSnapshot = {

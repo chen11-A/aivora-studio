@@ -369,7 +369,7 @@ describe("F03 grounded reference injection & F04 adapter/candidate safety guards
     globalConfig.close();
   });
 
-  it("auto-adopts first speech take on an unvoiced shot while keeping subsequent speech generations as candidates", async () => {
+  it("keeps first speech as candidate and protects explicit adoption during regeneration", async () => {
     const base = mkdtempSync(path.join(tmpdir(), "aivora-first-speech-"));
     tempDirs.push(base);
     const { projects, globalConfig, oauth } = setupImageAndVideoProviders(base);
@@ -394,15 +394,16 @@ describe("F03 grounded reference injection & F04 adapter/candidate safety guards
     const mockFetch: typeof fetch = async () => new Response(wavBytes, { status: 200 });
     const queue = new GenerationJobQueue(projects, globalConfig, oauth, mockFetch, 1, 1);
 
-    // 1st speech generation on unvoiced shot -> auto-adopted (selectedSpeechTakeId !== null, v1 isSelected)
+    // Even the first response is a candidate until the author adopts it.
     const plan1 = queue.preparePlan({ projectId: ws0.project.id, shotId: shot.id, kind: "speech" });
     expect((await queue.confirmAndRun(plan1)).ok).toBe(true);
     const wsAfter1 = projects.openProject(ws0.project.id);
     const shotAfter1 = wsAfter1.shots.find((s) => s.id === shot.id)!;
     const spTakes1 = wsAfter1.takes.filter((t) => t.shotId === shot.id && t.kind === "speech");
     expect(spTakes1).toHaveLength(1);
-    expect(spTakes1[0]?.isSelected).toBe(true);
-    expect(shotAfter1.selectedSpeechTakeId).toBe(spTakes1[0]?.id);
+    expect(spTakes1[0]?.isSelected).toBe(false);
+    expect(shotAfter1.selectedSpeechTakeId).toBeNull();
+    projects.selectTake({ projectId: ws0.project.id, shotId: shot.id, kind: "speech", takeId: spTakes1[0]!.id });
 
     // 2nd speech generation (e.g. re-rolling speech take) -> keeps v1 adopted, saves v2 as candidate
     projects.updateShot({ projectId: ws0.project.id, shotId: shot.id, dialogue: "渡船马上起锚，你还不走吗？" });

@@ -131,6 +131,8 @@ describe("读法与台词隔离", () => {
     expect(current.promptPreview).toBe(text);
     expect(current.lockedInput).toMatchObject({ finalPrompt: text, speechStyle: style });
     expect((await queue.confirmAndRun(current)).ok).toBe(true);
+    const candidate = projects.openProject(projectId).takes.find((t) => t.kind === "speech" && t.shotId === shotId)!;
+    projects.selectTake({ projectId, shotId, kind: "speech", takeId: candidate.id });
     expect(bodies).toEqual([{
       model: modelId, stream: false,
       input: [{ type: "user_input", content: [
@@ -182,6 +184,8 @@ describe("读法与台词隔离", () => {
     const { prepare, projects, projectId, shotId, queue } = setupSpeech();
     projects.updateShot({ projectId, shotId, speechStyle: style, durationSec: 4 });
     expect((await queue.confirmAndRun(prepare())).ok).toBe(true);
+    const candidate = projects.openProject(projectId).takes.find((t) => t.kind === "speech" && t.shotId === shotId)!;
+    projects.selectTake({ projectId, shotId, kind: "speech", takeId: candidate.id });
     const split = projects.withProjectDb(projectId, (db) => splitShotAtTimeInDb(db, { projectId, shotId, splitOffsetSec: 2 }));
     const splitWs = projects.openProject(projectId);
     expect(splitWs.shots).toHaveLength(2);

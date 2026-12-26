@@ -1,3 +1,4 @@
+import { executeQueuedMultiSpeech, recoverMultiSpeechJob } from "./multi-speech-job";
 import { checkVideoRepeat, priorVideoRequest, videoRequestKey } from "./video-repeat-review";
 import { activeGenerationCount, activeJobIdsForProject, trackPaidGeneration } from "./in-flight-generation";
 import { randomUUID } from "node:crypto";
@@ -227,6 +228,17 @@ export class GenerationJobQueue {
       throw new PlanDriftError(drift.reasons);
     }
 
+    if (plan.kind === "speech") {
+      const turnCount = ws.shots.find(s => s.id === plan.shotId)?.dialogueTurns?.length ?? 0;
+      if (plan.lockedInput.speechTurns?.length) {
+        return executeQueuedMultiSpeech({
+          projects: this.projects, globalConfig: this.globalConfig, oauth: this.oauth, fetcher: this.fetcher,
+          plan, snapshot, jobId, rateLimiter: this.rateLimiter, activeInputHashes: this.activeInputHashes,
+          inFlightStates: this.inFlightStates,
+        });
+      }
+      if (turnCount > 1) throw new Error("逐句配音计划缺失，禁止使用单一声线代读，请重新准备。");
+    }
     const tierSpec = plan.kind === "video"
       ? resolveVideoQualityTierSpec({
           protocol: snapshot.protocol,
@@ -370,7 +382,7 @@ export class GenerationJobQueue {
             recordSuccessfulTakeInDb(this.projects, {
               projectId: plan.projectId,
               shotId: plan.shotId,
-              kind: outcome.kind,
+              kind: outcome.kind, candidateOnly: true,
               media: outcome.media,
               promptSnapshot: outcome.promptSnapshotOverride ?? finalPrompt,
               providerInfo: `${snapshot.providerLabel} · ${snapshot.modelId}${tierTag}`,
@@ -469,6 +481,10 @@ export class GenerationJobQueue {
     const storedId = job.remoteTaskId?.trim();
     if (storedId && suppliedId && suppliedId !== storedId) {
       return { ok: false, job, message: "远端任务号与原任务记录不匹配，请使用原记录找回。" };
+    }
+    if (job.kind === "speech") {
+      return await recoverMultiSpeechJob({ ...input, job, projects: this.projects, globalConfig: this.globalConfig, oauth: this.oauth, fetcher: this.fetcher }) ??
+        { ok: false, job, message: "该配音无可恢复的逐句记录，请先人工查单。" };
     }
     const taskId = storedId || suppliedId;
     if (!taskId) {

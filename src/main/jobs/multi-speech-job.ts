@@ -11,6 +11,8 @@ import { settleBudgetEntry } from "./budget-ledger";
 import { quotePaidAction } from "./budget-pricing";
 import { activeJobIdsForProject, trackPaidGeneration } from "./in-flight-generation";
 import {
+  getJobRow,
+  hasPendingJobForInputInDb,
   insertRunningJobRowInDb,
   recordSuccessfulTakeInDb,
   resolveTrustedLockedSecrets,
@@ -96,6 +98,9 @@ export async function recoverMultiSpeechJob(input: {
   }
   try {
     const creds = await resolveTrustedLockedSecrets(snapshot, input.globalConfig, input.oauth);
+    if (activeJobIdsForProject(projectId).has(job.id) || getJobRow(input.projects, projectId, job.id)?.status !== "unknown") {
+      throw new Error("任务已恢复或正在处理");
+    }
     return await runMultiSpeechJob({
       ...input,
       plan,
@@ -165,6 +170,7 @@ export async function executeQueuedMultiSpeech(input: {
             : cancel.controller.signal,
         }),
       newJobId: jobId,
+      expectedTotalQuotedCents: snapshot.speechQuoteCents,
       assertNotCancelled: () => {
         if (cancel.controller.signal.aborted) throw new Error("任务已停止，未发送后续对白");
       },
@@ -221,6 +227,9 @@ export async function runMultiSpeechJob(input: {
   if (!input.existingJobId) {
     projects.withProjectDb(plan.projectId, (db) =>
       db.transaction(() => {
+        if (hasPendingJobForInputInDb(projects, plan.projectId, plan.inputSha256).pending) {
+          throw new Error("相同配音已在执行或等待查单，禁止重复提交");
+        }
         insertRunningJobRowInDb(db, {
           jobId,
           projectId: plan.projectId,
@@ -248,7 +257,12 @@ export async function runMultiSpeechJob(input: {
       const unavailable = lockedModelAvailability(globalConfig, snapshot);
       if (unavailable) throw new Error(unavailable);
     }
-    const drift = detectGenerationPlanDrift(projects.openProject(plan.projectId), plan, {
+    const workspace = projects.openProject(plan.projectId);
+    const shot = workspace.shots.find((s) => s.id === plan.shotId);
+    if (!shot || JSON.stringify(prepareSpeechTurns(shot, workspace.assets)) !== JSON.stringify(turns)) {
+      throw new Error("逐句角色、台词、声线或时间已变化，请重新确认");
+    }
+    const drift = detectGenerationPlanDrift(workspace, plan, {
       extensions: [perfV2Ext],
     });
     if (drift.drifted) throw new PlanDriftError(drift.reasons);
@@ -289,7 +303,11 @@ export async function runMultiSpeechJob(input: {
     assertCurrent();
     const done = projects.withProjectDb(plan.projectId, (db) =>
       db.transaction(() => {
+        if (getJobRow(projects, plan.projectId, jobId)?.status !== (input.recoverOnly ? "unknown" : "running")) {
+          throw new Error("任务状态已变化，请刷新");
+        }
         recordSuccessfulTakeInDb(projects, {
+          candidateOnly: true,
           projectId: plan.projectId,
           shotId: plan.shotId,
           kind: "speech",
@@ -340,6 +358,10 @@ export async function runMultiSpeechJob(input: {
         )?.n ?? 0,
     );
     const message = `逐句配音未完成：${error instanceof Error ? error.message : String(error)}${count ? "；已发送或完成的轮次会保留，禁止重复提交。" : ""}`;
+    const current = getJobRow(projects, plan.projectId, jobId);
+    if (current && current.status !== (input.recoverOnly ? "unknown" : "running")) {
+      return { ok: false, job: current, message };
+    }
     const job = updateJobRow(projects, plan.projectId, jobId, {
       status: count ? "unknown" : "failed",
       errorMessage: message,

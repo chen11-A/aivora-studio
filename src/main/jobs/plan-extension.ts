@@ -3,6 +3,7 @@ import type {
   GenerationPlan,
   ImageTargetRole,
   LockedReferenceMediaItem,
+  LockedGenerationInput,
 } from "../../shared/types/jobs";
 import type { ProjectStore } from "../storage/project-store";
 import type { VideoQualityTier } from "./animatic-timing";
@@ -22,11 +23,13 @@ export interface PlanBuildContext {
   sentReferenceItems: LockedReferenceMediaItem[];
 }
 
+type InputHashParts = Record<string, unknown> & Pick<LockedGenerationInput, "speechTurns">;
+
 export interface PlanExtensionBuildResult {
   blockingReason?: string | null;
   promptSuffix?: string;
   notice?: string | null;
-  extraInputHashParts?: Record<string, unknown>;
+  extraInputHashParts?: InputHashParts;
 }
 
 export interface PlanDriftContext {
@@ -47,10 +50,10 @@ export interface PlanExtension {
 export function runPlanExtensionsBeforeBuild(
   extensions: ReadonlyArray<PlanExtension> | undefined,
   ctx: Omit<PlanBuildContext, "promptPreview" | "sentReferenceItems">,
-): { blockingReason: string | null; notices: string[]; extraInputHashParts: Record<string, unknown> } {
+): { blockingReason: string | null; notices: string[]; extraInputHashParts: InputHashParts } {
   let blockingReason: string | null = null;
   const notices: string[] = [];
-  const extraInputHashParts: Record<string, unknown> = {};
+  const extraInputHashParts: InputHashParts = {};
   if (!extensions || extensions.length === 0) {
     return { blockingReason, notices, extraInputHashParts };
   }
@@ -71,12 +74,12 @@ export function runPlanExtensionsAfterBuild(
   blockingReason: string | null;
   promptSuffix: string;
   notices: string[];
-  extraInputHashParts: Record<string, unknown>;
+  extraInputHashParts: InputHashParts;
 } {
   let blockingReason: string | null = null;
   let promptSuffix = "";
   const notices: string[] = [];
-  const extraInputHashParts: Record<string, unknown> = {};
+  const extraInputHashParts: InputHashParts = {};
   if (!extensions || extensions.length === 0) {
     return { blockingReason, promptSuffix, notices, extraInputHashParts };
   }

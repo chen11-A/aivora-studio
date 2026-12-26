@@ -1,7 +1,6 @@
 import { settleBudgetEntry } from "./budget-ledger";
 import { isActiveReservation } from "./in-flight-generation";
 import { randomUUID } from "node:crypto";
-import { isAmbientOnlyPreservedAudioTake } from "../../shared/media-selection";
 import type { UpstreamAdoptedTakeSnapshot } from "../../shared/types/continuity";
 import type { Job, TakeKind } from "../../shared/types/domain";
 import type { LockedReferenceMediaItem } from "../../shared/types/jobs";
@@ -20,6 +19,8 @@ export type LockedProviderSnapshot = {
   baseUrl: string;
   modelId: string;
   klingMode?: KlingVideoMode;
+  multiSpeechTurns?: import("./speech-turn-plan").LockedSpeechTurn[];
+  speechQuoteCents?: number;
   requestSnapshot?: {
     referenceItems: LockedReferenceMediaItem[];
     sentReferenceItems: LockedReferenceMediaItem[];
@@ -348,6 +349,7 @@ export function recordSuccessfulTakeInDb(
     promptSnapshot: string;
     providerInfo: string;
     durationSec?: number | null;
+    candidateOnly?: boolean;
   },
 ): { takeId: string; versionNumber: number } {
   const now = new Date().toISOString();
@@ -369,16 +371,8 @@ export function recordSuccessfulTakeInDb(
       `SELECT selected_speech_take_id FROM shots WHERE id = ?`,
       input.shotId,
     );
-    const selectedSpeechRow = shotRow?.selected_speech_take_id
-      ? db.get<{ prompt_snapshot: string | null }>(
-          `SELECT prompt_snapshot FROM takes WHERE id = ?`,
-          shotRow.selected_speech_take_id,
-        )
-      : undefined;
     const autoSelectFirstSpeech =
-      input.kind === "speech" &&
-      (!shotRow?.selected_speech_take_id ||
-        isAmbientOnlyPreservedAudioTake({ promptSnapshot: selectedSpeechRow?.prompt_snapshot ?? "" }));
+      !input.candidateOnly && input.kind === "speech" && !shotRow?.selected_speech_take_id;
     nextVer = Number(maxVer) + 1;
     db.transaction(() => {
       if (autoSelectFirstSpeech) {

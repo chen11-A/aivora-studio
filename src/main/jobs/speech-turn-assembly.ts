@@ -56,7 +56,7 @@ export async function assembleSpeechTurns(
     const output = path.join(scratch, "combined.wav");
     let cursor = 0;
     const cues = turns.map(({ turn }, index) => {
-      const startSec = turn.offsetSec ?? cursor;
+      const startSec = turn.offsetSec && turn.offsetSec > 0 ? turn.offsetSec : cursor;
       const endSec = startSec + durations[index]!;
       cursor = Math.max(cursor, endSec);
       return { turnId: turn.id, startSec, endSec };
