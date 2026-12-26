@@ -1,14 +1,14 @@
 # AIVORA Studio · M0 代码整合交接
 
-下一阶段统一从 `integration/m0-v33-1c7d69e` 取代码。回查原始 RC3 用 [archive/m0-rc3-1c7d69e](https://github.com/chen11-A/aivora-studio/tree/archive/m0-rc3-1c7d69e)，对应 `1c7d69ed841cab8a7a8984711a0b5aa11d4abf8b`。本次只保全、查重和整合来源代码。没有构建、产品测试、实机验收、真实账户调用或发布。任何历史通过记录均不自动沿用。
+开发统一从 [develop](https://github.com/chen11-A/aivora-studio/tree/develop) 取代码。旧整合分支已撤下，可按提交查看 [M0 快照 601cca3](https://github.com/chen11-A/aivora-studio/tree/601cca3143de4225ca1a894382825f660d2a2a59)。回查原始 RC3 用 [1c7d69e](https://github.com/chen11-A/aivora-studio/tree/1c7d69ed841cab8a7a8984711a0b5aa11d4abf8b)，对应 `1c7d69ed841cab8a7a8984711a0b5aa11d4abf8b`。本次只保全、查重和整合来源代码。没有构建、产品测试、实机验收、真实账户调用或发布。任何历史通过记录均不自动沿用。
 
 ## 另一台电脑怎么取
 
 在可访问该仓库的空目录中执行以下命令，可避开已有工程的本地修改。已有工作区可通过 Git 客户端单独检出同名分支。不要再把原来的工作快照整批合入。
 
 ```powershell
-git clone --single-branch --branch integration/m0-v33-1c7d69e https://github.com/chen11-A/aivora-studio.git aivora-m0
-git -C aivora-m0 log -1 --format="%H %T"
+git clone --single-branch --branch develop https://github.com/chen11-A/aivora-studio.git aivora-dev
+git -C aivora-dev log -1 --format="%H %T"
 ```
 
 ## 查账入口
@@ -58,4 +58,4 @@ git -C aivora-m0 log -1 --format="%H %T"
 
 ## 下一步
 
-00 保留本轮快照和清单，01 暂停后续功能开发。02 等统一版本冻结并获准后再执行集中验收。03 不操作工程或真实账户。优先核对历史协议和数据保护，再验费用审批、剪辑、回片与导出。不得用旧版本的运行记录代替本版证据。
+[M1 进度](../m1/README.md) 已接续。GitHub 仅保留 main、develop 和 handoff/research-58-20261226。其他 6 个远端分支的提交均已纳入 develop，旧名称仅用于查询历史。02 等统一版本冻结并获准后再执行集中验收。03 不操作工程或真实账户。优先核对历史协议和数据保护，再验费用审批、剪辑、回片与导出。不得用旧版本的运行记录代替本版证据。
