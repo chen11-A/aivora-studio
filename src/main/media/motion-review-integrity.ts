@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { resolveActiveVisualTake, resolvePreviewVisualTake } from "../../shared/media-selection";
 import {
+  hasRequestedPostCameraMotion,
   resolveMotionOverlayDecision,
   type MotionOverlayDecision,
   type ShotMotionReview,
@@ -31,11 +32,14 @@ export function verifyMotionReviewMediaIntegrity(
   if (take.mediaSha256 && diskSha !== take.mediaSha256) {
     const tamperedTake: Take = { ...take, mediaSha256: diskSha ?? "" };
     const decision = resolveMotionOverlayDecision(shot, tamperedTake, review);
-    if (!decision.allowOverlay) {
+    if (!decision.allowOverlay || hasRequestedPostCameraMotion(shot)) {
       const msg = `镜头「${shot.title}」已复核的视频文件在磁盘上缺失或内容哈希已变化，原运动叠加授权已失效，请重新看片复核。`;
       return {
         ...decision,
         status: "stale",
+        allowOverlay: false,
+        allowDynamicShake: false,
+        allowPostCameraMove: false,
         reviewValid: false,
         reviewInvalidated: true,
         blockingReason: msg,

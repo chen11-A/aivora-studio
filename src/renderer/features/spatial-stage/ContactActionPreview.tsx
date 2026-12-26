@@ -86,7 +86,8 @@ function Player({ shot, workspace, plan, specified, directionControl }: { shot: 
   const [left, setLeft] = useState(plan.direction !== "up" && specified === "左");
   const [chosen, setChosen] = useState(() => contactSide(shot));
   const canvas = useRef<HTMLCanvasElement>(null);
-  const scene = useRef<{ draw: (t: number) => void; dispose: () => void } | null>(null);
+  const scene = useRef<ReturnType<typeof import("./contact-action-scene").createContactScene> | null>(null);
+  const [visible, setVisible] = useState<{ inFrame: number; visible: number; at: number } | null>(null);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -103,7 +104,14 @@ function Player({ shot, workspace, plan, specified, directionControl }: { shot: 
     }).catch(() => { if (!disposed) setStatus("error"); });
     return () => { disposed = true; scene.current?.dispose(); scene.current = null; };
   }, [plan]);
-  useEffect(() => { current.current = time; scene.current?.draw(time); }, [time]);
+  useEffect(() => {
+    current.current = time;
+    scene.current?.draw(time);
+    if (!playing && status === "ready" && plan.insert) {
+      const sample = scene.current?.estimateVisibility();
+      setVisible(sample ? { ...sample, at: time } : null);
+    }
+  }, [time, playing, status, plan.insert]);
   useEffect(() => {
     if (!playing) return;
     const started = performance.now(), from = current.current;
@@ -167,6 +175,14 @@ function Player({ shot, workspace, plan, specified, directionControl }: { shot: 
       <span className="tabular-nums">{time.toFixed(2)}s</span>
     </div>
     {status === "ready" && <ContactFrameComparison shot={shot} workspace={workspace} time={time} mirrored={left}
+      onRecall={(sec, mirror) => {
+        seek(sec);
+        if (left !== mirror) {
+          setChosen(undefined);
+          rememberContactSide(shot);
+          setLeft(mirror);
+        }
+      }}
       playing={playing} capture={() => {
         seek(time);
         if (!scene.current || !canvas.current) return null;
@@ -176,7 +192,12 @@ function Player({ shot, workspace, plan, specified, directionControl }: { shot: 
     <output className="my-1 block tabular-nums" aria-live="off">
       {Math.round(state.pageAngleDeg)}° · {state.pageContact === 1 ? "已触书页" : state.pinch === 1 ? "已夹紧" : state.contact === 1 ? "已触纸" : "未接触"}
       {plan.insert && " · 已抽 " + state.pullCm.toFixed(2) + " cm"}
-      {state.exposureCm === 6 && " · 露出半张"}
+      {state.exposureCm === 6 && " · 几何露出半张"}
+      {plan.insert && <span className="block" data-testid="contact-visibility">
+        {!playing && visible?.at === time
+          ? `沙盘纸面采样 128 点 · 入框 ${visible.inFrame} · 未被遮挡 ${visible.visible}（约占整纸 ${Math.round(visible.visible * 100 / 128)}%）`
+          : "暂停可估计沙盘纸面可见程度"} · 实片可见性未知
+      </span>}
     </output>
     <div className="flex flex-wrap gap-1">
       {plan.steps.map((step, i) => <button type="button" key={i} title={step.text}

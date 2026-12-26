@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, HelpCircle, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import {
   checkShotRelations,
+  shotRelationBasis,
   SHOT_RELATION_LABELS,
   SHOT_RELATION_TYPES,
   type ShotRelation,
@@ -39,12 +40,18 @@ function badgeClass(status: SpatialCheckStatus): string {
 }
 
 export function ShotContinuityControlsRelations(props: Props) {
+  return <RelationSession key={JSON.stringify([props.workspace.dirPath, props.workspace.project.id, props.currentShot.id])}
+    {...props} />;
+}
+
+function RelationSession(props: Props) {
   const { workspace, currentShot, prevShot, epShots } = props;
   const showToast = useStudioStore((s) => s.showToast);
-  const client = getDesktopClient();
+  const client = useMemo(() => getDesktopClient(), [workspace.project.id, currentShot.id]);
 
   const [relations, setRelations] = useState<ShotRelation[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [loadProblem, setLoadProblem] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -75,7 +82,7 @@ export function ShotContinuityControlsRelations(props: Props) {
         if (!cancelled) setRelations(list);
       })
       .catch(() => {
-        if (!cancelled) setRelations([]);
+        if (!cancelled) setLoadProblem(true);
       });
     return () => {
       cancelled = true;
@@ -125,14 +132,23 @@ export function ShotContinuityControlsRelations(props: Props) {
     if (busy) return;
     setBusy(true);
     try {
+      const from = epShots.find(s => s.id === fromShotId), to = epShots.find(s => s.id === toShotId);
+      if (!from || !to || from.orderIndex >= to.orderIndex || ![from.id,to.id,relationType === "insert" ? returnToShotId : ""].includes(currentShot.id)) {
+        throw new Error("请选择包含本镜且顺序正确的前后镜。");
+      }
+      const back = relationType === "insert" && returnToShotId ? epShots.find(s => s.id === returnToShotId) : null;
+      if (relationType === "insert" && returnToShotId && (!back || back.orderIndex <= to.orderIndex)) {
+        throw new Error("回主镜必须在插镜之后。");
+      }
       const saved = await client.v33SpatialSaveShotRelation({
+        expectedBasis: shotRelationBasis(back ? [from, to, back] : [from, to]),
         projectId: workspace.project.id,
         id: editingId ?? undefined,
         fromShotId,
         toShotId,
         relationType,
         actionHandoff,
-        returnToShotId: returnToShotId || null,
+        returnToShotId: back?.id ?? null,
         timeJumpLabel,
         intentionalException,
         exceptionReason,
@@ -170,6 +186,7 @@ export function ShotContinuityControlsRelations(props: Props) {
     }
   }
 
+  if (loadProblem) return <p role="alert">无法读取镜头关系，请重新打开本镜后再登记。</p>;
   const canCreate = epShots.length >= 2;
 
   return (
@@ -320,7 +337,7 @@ export function ShotContinuityControlsRelations(props: Props) {
             type="text"
             aria-label="关系证据或匹配说明"
             data-testid="shot-relation-evidence-note-input"
-            placeholder={relationType === "match_cut" ? "匹配依据（形状/动作/构图）" : "证据说明（可选）"}
+            placeholder={relationType === "match_cut" ? "匹配依据（形状/动作/构图）" : "证据来源与画面依据（缺少时需人工复核）"}
             value={evidenceNote}
             onChange={(e) => setEvidenceNote(e.target.value)}
             className="input-field h-7 px-2 text-[10px]"
@@ -376,6 +393,7 @@ export function ShotContinuityControlsRelations(props: Props) {
         <div className="flex flex-col gap-1.5">
           {relations.map((rel) => {
             const relChecks = checkItems.filter((c) => c.relationId === rel.id);
+            const from = epShots.find(s => s.id === rel.fromShotId), to = epShots.find(s => s.id === rel.toShotId);
             return (
               <div
                 key={rel.id}
@@ -406,6 +424,9 @@ export function ShotContinuityControlsRelations(props: Props) {
                     </button>
                   </div>
                 </div>
+                <p>前镜出态 · {from?.performanceSheet?.endingState || "未知"} → 后镜入态 · {to?.performanceSheet?.openingState || "未知"}</p>
+                <p>{SPATIAL_EVIDENCE_LABELS[rel.evidenceKind]} · {rel.evidenceNote || "未填写依据"} · {rel.updatedAt.slice(0, 19)} UTC</p>
+                {rel.intentionalException && <p>例外记录 · {rel.exceptionReason || "缺少理由"}</p>}
                 {relChecks.map((chk, idx) => (
                   <div
                     key={`${chk.code}-${idx}`}

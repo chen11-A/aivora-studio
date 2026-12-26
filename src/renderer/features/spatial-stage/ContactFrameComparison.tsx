@@ -3,7 +3,14 @@ import { resolveActiveVisualTake, resolveShotTrimWindow } from "@shared/media-se
 import type { ProjectWorkspace, Shot } from "@shared/types/domain";
 import { getDesktopClient } from "../../lib/desktop-client";
 
-type Point = [number, number];
+import { alignmentBasis, REVIEW_PHASES, validPage, type PagePoint as Point, type PageAlignment } from "@shared/spatial-calibration";
+import { captureWorkspaceReply } from "../../store/studio-session";
+
+type SavedMarks = {
+  alignment?: PageAlignment;
+  save: (stage: Point[], real: Point[], sourceSec: number, stageAspect: number, witnesses: Point[], preserveThrough: boolean) => Promise<void>;
+  stageAspect: number;
+};
 type Props = {
   workspace: ProjectWorkspace;
   shot: Shot;
@@ -11,18 +18,10 @@ type Props = {
   playing: boolean;
   mirrored: boolean;
   capture: () => HTMLCanvasElement | null;
+  onRecall?: (time: number, mirrored: boolean) => void;
 };
 const button = "rounded bg-[var(--bg-hover)] px-2 py-1 disabled:opacity-40 hover:text-teal-400";
 const corners = ["左上", "右上", "右下", "左下"];
-
-function validPage(points: Point[]) {
-  if (points.length !== 4) return false;
-  return points.every(([x, y], i) => {
-    const [u, v] = points[(i + 1) % 4]!;
-    const [s, t] = points[(i + 2) % 4]!;
-    return (u - x) * (t - y) - (v - y) * (s - x) > 0.001;
-  });
-}
 
 // Solve the eight coefficients in normalized coordinates. A horizon crossing the
 // captured image would flip part of the hand behind the viewer, so reject it.
@@ -55,12 +54,12 @@ function pageProjection(from: Point[], to: Point[], w: number, h: number): strin
 export function ContactFrameComparison(props: Props) {
   const { workspace, shot, mirrored } = props;
   const [choice, setChoice] = useState("");
+  const [phase, setPhase] = useState<PageAlignment["phase"]>("夹紧");
   const versions = workspace.takes.filter(t => t.shotId === shot.id && t.kind === "video" && !t.rejected && !!t.mediaSha256);
   const active = resolveActiveVisualTake(shot, workspace.takes);
   const take = versions.find(t => t.id === (choice || active?.id));
   if (!versions.length) return <p>真实帧对照需要本镜带文件摘要的可用视频。</p>;
-  const key = JSON.stringify([workspace.project.id, shot.id, take?.id, take?.mediaSha256, take?.mediaPath,
-    resolveShotTrimWindow(shot), shot.reframe, mirrored, shot.performanceSheet, shot.visualPrompt, shot.negativePrompt]);
+  const key = JSON.stringify([phase, workspace.project.id, alignmentBasis(shot, workspace), take?.id, take?.mediaSha256, take?.mediaPath, mirrored]);
   return <>
     <label>对照底片（仅本地，不改变采用版本）
       <select aria-label="对照底片" className="ml-2 bg-[var(--bg-inset)]" value={take?.id ?? ""}
@@ -69,12 +68,54 @@ export function ContactFrameComparison(props: Props) {
         {versions.map(t => <option key={t.id} value={t.id}>v{t.versionNumber} · {t.isSelected ? "当前" : "候选"}</option>)}
       </select>
     </label>
-    {take?.mediaSha256 && <FrameSession key={key} {...props} path={take.mediaPath} hash={take.mediaSha256} />}
+    <label className="block">对照节点
+      <select aria-label="标定节点" className="ml-2 bg-[var(--bg-inset)]" value={phase}
+        onChange={e => setPhase(e.target.value as PageAlignment["phase"])}>
+        {REVIEW_PHASES.map(name => <option key={name}>{name}</option>)}
+      </select>
+    </label>
+    {take?.mediaSha256 && <FrameSession key={key} phase={phase} {...props} path={take.mediaPath} hash={take.mediaSha256} takeId={take.id} />}
   </>;
 }
 
-function FrameSession({ workspace, shot, time, playing, mirrored, capture, path, hash }: Props & { path: string; hash: string }) {
-  const [still, setStill] = useState<{ url: string; time: number } | null>(null);
+function FrameSession({ workspace, shot, time, playing, mirrored, capture, path, hash, takeId, onRecall, phase }: Props & {
+  path: string; hash: string; takeId: string; phase: PageAlignment["phase"];
+}) {
+  const [still, setStill] = useState<{ url: string; time: number; aspect: number } | null>(null);
+  const [record, setRecord] = useState<{ basis: string; version: number; alignment?: PageAlignment } | null>(null);
+  const projectId = workspace.project.id, sceneId = shot.sceneId;
+  const content = alignmentBasis(shot, workspace);
+  const reply = captureWorkspaceReply();
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      const [profile, bytes] = await Promise.all([
+        getDesktopClient().v33SpatialGetSceneProfile({ projectId, sceneId }),
+        crypto.subtle.digest("SHA-256",new TextEncoder().encode(content)),
+      ]);
+      if (!active) return;
+      const basis = Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2,"0")).join("");
+      const alignment = profile?.pageAlignments?.find(a => a.takeId === takeId && a.shotId === shot.id && a.phase === phase);
+      setRecord({ basis, version: profile?.version ?? 0, alignment });
+    }
+    void load().catch(() => { if (active) setError("无法读取标定记录，仅能临时对照。"); });
+    return () => { active = false; };
+  }, [content, sceneId, projectId, takeId, shot.id, phase]);
+  const saved = record?.alignment;
+  const usable = saved && saved.mediaSha256 === hash && saved.basis === record?.basis ? saved : undefined;
+  const sameTime = usable && usable.previewSec === time && usable.mirrored === mirrored;
+  const aligned = still && usable && sameTime && Math.abs(usable.stageAspect - still.aspect) < 0.005 ? usable : undefined;
+  async function save(stage: Point[], real: Point[], sourceSec: number, stageAspect: number, witnesses: Point[], preserveThrough: boolean) {
+    if (!record || !reply.active()) throw Error("作品已切换或档案未读取，请重新核对。");
+    const pageAlignment: PageAlignment = {
+      shotId: shot.id, takeId, mediaSha256: hash, mirrored, previewSec: time, sourceSec, stageAspect,
+      phase, stage, real, basis: record.basis, witnesses, preserveThrough,
+    };
+    const updated = await getDesktopClient().v33SpatialSaveSceneProfile({
+      projectId, sceneId, expectedVersion: record.version, pageAlignment,
+    });
+    if (reply.active()) setRecord({ basis: record.basis, version: updated.version, alignment: pageAlignment });
+  }
   const [error, setError] = useState("");
   const trim = resolveShotTrimWindow(shot);
   const active = still && !playing && still.time === time;
@@ -94,23 +135,30 @@ function FrameSession({ workspace, shot, time, playing, mirrored, capture, path,
       if (!ctx) throw Error();
       if (mirrored) ctx.setTransform(-1,0,0,1,copy.width,0);
       ctx.drawImage(canvas,0,0);
-      setStill({ url: copy.toDataURL(), time });
+      setStill({ url: copy.toDataURL(), time, aspect: copy.width / copy.height });
     } catch {
       setError("无法读取当前三维帧，请检查 WebGL 后重试。");
     }
   }
   return <section className="my-2 space-y-1 rounded-md border border-[var(--border-subtle)] p-2">
+    {saved && !usable && <p>机位、底片或动作已变化，上次标定失效。</p>}
+    {usable && !sameTime && <button type="button" className={button}
+      onClick={() => onRecall?.(usable.previewSec, usable.mirrored)}>
+      定位上次标定 · 预演 {usable.previewSec.toFixed(3)} 秒 · {usable.mirrored ? "镜像" : "正向"}
+    </button>}
+    {active && sameTime && !aligned && <p>三维裁窗已变化，请重新标记。</p>}
     <button type="button" className={button} aria-expanded={Boolean(active)}
       onClick={() => active ? setStill(null) : snapshot()}>
-      {active ? "收起并清除标定" : "暂停并对照本镜真实帧"}
+      {active ? "收起对照" : "暂停并对照本镜真实帧"}
     </button>
     {error && <p role="alert">{error}</p>}
     {active && still && <LocalClip projectId={workspace.project.id} path={path} hash={hash}
-      still={still.url} time={still.time} trim={trim} />}
+      marks={{ alignment: aligned, save, stageAspect: still.aspect }} still={still.url} time={still.time} trim={trim} />}
   </section>;
 }
 
 type ClipProps = {
+  marks: SavedMarks;
   projectId: string;
   path: string;
   hash: string;
@@ -119,7 +167,7 @@ type ClipProps = {
   trim: ReturnType<typeof resolveShotTrimWindow>;
 };
 
-function LocalClip({ projectId, path, hash, still, time, trim }: ClipProps) {
+function LocalClip({ marks, projectId, path, hash, still, time, trim }: ClipProps) {
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
@@ -146,14 +194,14 @@ function LocalClip({ projectId, path, hash, still, time, trim }: ClipProps) {
   }, [projectId, path, hash]);
   if (error) return <p role="alert" className="text-amber-400">{error}</p>;
   if (!url) return <p>正在核验本地选版…</p>;
-  return <FramePicker url={url} still={still} time={time} trim={trim} />;
+  return <FramePicker key={marks.alignment?.sourceSec ?? "new"} marks={marks} url={url} still={still} time={time} trim={trim} />;
 }
 
-function FramePicker({ url, still, time, trim }: Pick<ClipProps,"still"|"time"|"trim"> & { url: string }) {
+function FramePicker({ url, still, time, trim, marks }: Pick<ClipProps,"still"|"time"|"trim"|"marks"> & { url: string }) {
   const video = useRef<HTMLVideoElement>(null);
   const [duration, setDuration] = useState(0);
   const [error, setError] = useState("");
-  const [target, setTarget] = useState<number | null>(null);
+  const [target, setTarget] = useState<number | null>(marks.alignment?.sourceSec ?? null);
   const [frame, setFrame] = useState<{ url: string; at: number } | null>(null);
   const start = trim.trimInSec;
   const end = Math.min(duration, trim.trimOutSec);
@@ -200,15 +248,25 @@ function FramePicker({ url, still, time, trim }: Pick<ClipProps,"still"|"time"|"
       <button type="button" className={button} onClick={() => setTarget(null)}>跟随预演</button>
     </div>
     {frame && frame.at === at
-      ? <Calibration key={at} real={frame.url} still={still} />
+      ? <Calibration key={at} marks={marks} at={at} real={frame.url} still={still} />
       : <p>正在定位视频帧…</p>}
-    <p className="text-[var(--text-muted)]">仅对照本次打开的源片快照与三维示意。换帧、换版或收起会清除标定。平面叠合不能证明手指接触、遮挡或最终成片效果，不保存、不导出、不发送。</p>
+    <p className="text-[var(--text-muted)]">平面叠合仅核对书页，接触、遮挡与成片效果仍需看片。手动保存仅在本地档案记录时间、版本与标点，每版每个节点保留一组。换节点、换帧或收起会丢弃未保存的标点。</p>
   </>;
 }
 
-function Calibration({ real, still }: { real: string; still: string }) {
-  const [source, setSource] = useState<Point[]>([]);
-  const [target, setTarget] = useState<Point[]>([]);
+function Calibration({ real, still, marks, at }: { real: string; still: string; marks: SavedMarks; at: number }) {
+  const restored = marks.alignment?.sourceSec === at ? marks.alignment : null;
+  const [source, setSource] = useState<Point[]>(restored?.stage ?? []);
+  const [target, setTarget] = useState<Point[]>(restored?.real ?? []);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
+  const [witnesses, setWitnesses] = useState<Point[]>(restored?.witnesses ?? []);
+  const [preserveThrough, setPreserveThrough] = useState(restored?.preserveThrough ?? false);
+  const saved = restored && JSON.stringify([source,target,witnesses,preserveThrough]) ===
+    JSON.stringify([restored.stage,restored.real,restored.witnesses,restored.preserveThrough]);
+  const [grip, edgeA, edgeB] = witnesses;
+  const edgeVisible = edgeA && edgeB && Math.hypot(edgeA[0]-edgeB[0], edgeA[1]-edgeB[1]) > 0.025 &&
+    [edgeA,edgeB].every(p => p[0] > 0.01 && p[0] < 0.99 && p[1] > 0.01 && p[1] < 0.99);
   const [opacity, setOpacity] = useState(45);
   const [size, setSize] = useState<[number,number]>([0,0]);
   const panel = useRef<HTMLDivElement>(null);
@@ -231,25 +289,51 @@ function Calibration({ real, still }: { real: string; still: string }) {
       <strong>{pickingReal ? "① 真实帧" : pickingScene ? "② 三维帧" : "③ 四角叠合"}</strong>
       {!overlay && <span>同一书页 · {points.length}/4 · 下一点 {corners[points.length] ?? "请撤销重选"}</span>}
       <button type="button" className={button} disabled={!target.length}
-        onClick={() => source.length ? setSource(source.slice(0,-1)) : setTarget(target.slice(0,-1))}>撤销</button>
-      <button type="button" className={button} onClick={() => { setSource([]); setTarget([]); }}>重标</button>
+        onClick={() => witnesses.length ? setWitnesses(witnesses.slice(0,-1)) :
+          source.length ? setSource(source.slice(0,-1)) : setTarget(target.slice(0,-1))}>撤销</button>
+      <button type="button" className={button} onClick={() => { setSource([]); setTarget([]); setWitnesses([]); setPreserveThrough(false); }}>重标</button>
     </div>
     {!overlay && <p>在两幅图中依次点同一页的左上、右上、右下、左下角。书页弯曲或缺角时请换帧。</p>}
     <div ref={panel} className={"relative isolate overflow-hidden rounded bg-black " + (overlay ? "" : "cursor-crosshair")}
       onClick={event => {
-        if (overlay || points.length >= 4) return;
+        if (overlay ? !transform || witnesses.length >= 3 : points.length >= 4) return;
         const rect = event.currentTarget.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
-        setPoints([...points, [(event.clientX-rect.left)/rect.width,(event.clientY-rect.top)/rect.height]]);
+        const clicked: Point = [(event.clientX-rect.left)/rect.width,(event.clientY-rect.top)/rect.height];
+        if (overlay) setWitnesses([...witnesses, clicked]);
+        else setPoints([...points, clicked]);
       }}>
       <img key={pickingScene ? "scene" : "frame"} draggable={false} className="block w-full select-none" src={pickingScene ? still : real}
         alt={pickingScene ? "三维预演书页标定" : "本镜选版源片书页标定"} />
       {overlay && transform && <img draggable={false} alt="按书页四角配准的三维预演"
         className="pointer-events-none absolute inset-0 h-full w-full max-w-none"
         style={{transformOrigin:"0 0",transform,opacity:opacity/100,objectFit:"fill"}} src={still} />}
+      {overlay && <svg className="pointer-events-none absolute inset-0 h-full w-full">
+        {grip && <circle cx={grip[0]*100+"%"} cy={grip[1]*100+"%"} r={5} fill="none" stroke="#2dd4bf" strokeWidth={2} />}
+        {edgeA && <circle cx={edgeA[0]*100+"%"} cy={edgeA[1]*100+"%"} r={3} fill="#f59e0b" />}
+        {edgeA && edgeB && <line x1={edgeA[0]*100+"%"} y1={edgeA[1]*100+"%"} x2={edgeB[0]*100+"%"} y2={edgeB[1]*100+"%"}
+          stroke="#f59e0b" strokeWidth={2} />}
+      </svg>}
       {!overlay && points.map(([x,y],i) => <span key={i} className="absolute rounded-full border border-white bg-teal-700 px-1 text-white pointer-events-none"
         style={{left:x*100+"%",top:y*100+"%",transform:"translate(-50%,-50%)"}}>{i+1}</span>)}
     </div>
+    {overlay && transform && <div className="space-y-1">
+      <p>请按实片依次标记指腹夹点、压页边缘两端。可将三维透明度调为 0。看不清时留空，画框边缘不能代替夹层。</p>
+      <p className="text-amber-400">{!grip ? "夹点未知，仅示意" : !edgeVisible ? "压边不明，请重标或人工核对" :
+        `已记录实帧标点 · 夹点 ${(100*grip[0]).toFixed(1)}%, ${(100*grip[1]).toFixed(1)}%。夹持、字形遮挡仍需看片。`}</p>
+      <label className="flex items-center gap-1"><input type="checkbox" checked={preserveThrough}
+        onChange={e => setPreserveThrough(e.target.checked)} />记录保留意图至源片 {at.toFixed(3)} 秒所在帧（仅标注，不执行剪辑）</label>
+    </div>}
+    {overlay && transform && <div className="flex items-center gap-1">
+      <button type="button" className={button} disabled={Boolean(saving || saved)} onClick={() => {
+        setSaving(true);
+        setMessage("");
+        void marks.save(source, target, at, marks.stageAspect, witnesses, preserveThrough)
+          .catch((e: unknown) => setMessage(e instanceof Error ? e.message : "保存标定失败"))
+          .finally(() => setSaving(false));
+      }}>{saving ? "保存中…" : saved ? "本版标定已保存" : "保存本版四角标定"}</button>
+      {message && <span role="alert">{message}</span>}
+    </div>}
     {overlay && transform ? <label className="flex items-center gap-1">三维透明叠合
       <input type="range" className="min-w-0 flex-1 accent-teal-400" min={0} max={100} value={opacity}
         onChange={event => setOpacity(Number(event.currentTarget.value))} />

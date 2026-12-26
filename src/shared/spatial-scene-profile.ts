@@ -7,7 +7,7 @@ import {
   type SpatialCheckItem,
   type SpatialEvidenceKind,
 } from "./spatial-evidence";
-import type { ShotRelation } from "./shot-relations";
+import { relationMatches, shotRelationBasis, type ShotRelation } from "./shot-relations";
 import type { Shot } from "./types/domain";
 import type { Vec3Tuple } from "./types/spatial-stage";
 import {
@@ -48,6 +48,8 @@ export {
 
 type ShotLike = Pick<Shot, "id" | "title" | "sceneId" | "episodeId" | "orderIndex" | "visualPrompt"> & {
   spatialBlocking?: Shot["spatialBlocking"];
+  selectedImageTakeId?: string | null;
+  selectedVideoTakeId?: string | null;
 };
 
 /** Distance from point P to 3D line segment AB, plus clamped parameter t in [0, 1]. */
@@ -110,11 +112,17 @@ export function reviewSceneSpatialContinuity(input: {
     .filter((s) => s.sceneId === input.sceneId)
     .sort((a, b) => a.orderIndex - b.orderIndex);
   const profile = input.profile ?? null;
-  const evidenceKind: SpatialEvidenceKind = profile?.evidenceKind ?? "unknown";
+  const declared = profile?.evidenceKind ?? "unknown";
+  const evidenceKind: SpatialEvidenceKind = isStrongSpatialEvidence(declared) && !profile?.evidenceNote.trim()
+    ? "unknown" : declared;
   const evidenceLabel = SPATIAL_EVIDENCE_LABELS[evidenceKind];
   const relations = input.relations ?? [];
   const items: SpatialCheckItem[] = [];
 
+  if (sceneShots.length === 0 || !profile || !profile.primaryAxis.leftAnchor || !profile.primaryAxis.rightAnchor ||
+    profile.primaryAxis.cameraSide === "unknown") {
+    items.push({ code: "scene_axis_incomplete", status: "needs_review", reason: "缺少本场镜头、轴线锚点或机位侧，轴线依据不足。" });
+  }
   if (!profile) {
     items.push({
       code: "scene_profile_missing",
@@ -133,10 +141,10 @@ export function reviewSceneSpatialContinuity(input: {
   } else {
     const basisHint =
       evidenceKind === "real_generation"
-        ? "已依据实际生成画面复核"
+        ? "作者登记实际生成画面，系统未核对实片像素"
         : evidenceKind === "mesh"
-          ? "已依据导入的三维网格几何复核（仍建议与最终生成成片对照）"
-          : "已依据实拍/参考照片复核";
+          ? "作者登记三维网格，仍需与成片对照"
+          : "作者登记实拍或参考照片";
     items.push({
       code: "scene_evidence_recorded",
       status: "pass",
@@ -151,14 +159,18 @@ export function reviewSceneSpatialContinuity(input: {
   ): { marked: boolean; reason: string } => {
     const fromProfile = profile?.intentionalAxisCrossings.find((c) => c.shotId === currShotId);
     if (fromProfile) {
-      return { marked: true, reason: fromProfile.reason.trim() };
+      const before = sceneShots.find(s => s.id === prevShotId);
+      const after = sceneShots.find(s => s.id === currShotId);
+      if (fromProfile.reviewBasis === shotRelationBasis([before, after])) {
+        return { marked: true, reason: fromProfile.reason.trim() };
+      }
     }
     if (prevShotId) {
       const rel = relations.find(
         (r) =>
           r.fromShotId === prevShotId &&
           r.toShotId === currShotId &&
-          r.intentionalException,
+          r.relationType === "reverse_angle" && relationMatches(r, sceneShots) && r.intentionalException,
       );
       if (rel) {
         return { marked: true, reason: rel.exceptionReason.trim() };
@@ -245,6 +257,9 @@ export function reviewSceneSpatialContinuity(input: {
           });
           continue;
         }
+        const insufficient = !occ.position || sceneShots.some(s => !s.spatialBlocking?.actors.length);
+        if (insufficient) items.push({ code: "occluder_uncertain", status: "needs_review",
+          reason: `「${occ.label}」缺少中心点、机位或角色站位。实际遮挡程度未知，请人工复核。` });
         let blockedDetected = false;
         for (const shot of sceneShots) {
           const blocking = shot.spatialBlocking;
@@ -276,13 +291,13 @@ export function reviewSceneSpatialContinuity(input: {
             reason: `主要遮挡物「${occ.label}」（${OCCLUDER_PLACEMENT_LABELS[occ.placement]}）被标记为可能阻挡视线，同场换机位/反打时需人工复核主体露出。`,
           });
         }
-        if (!blockedDetected) {
+        if (!blockedDetected && !insufficient) {
           items.push(
             gateByEvidence(
               {
                 code: "occluder_clear",
                 status: "pass",
-                reason: `主要遮挡物「${occ.label}」（${OCCLUDER_PLACEMENT_LABELS[occ.placement]}）在同场 ${sceneShots.length} 镜中未见视线穿帮遮挡`,
+                reason: `主要遮挡物「${occ.label}」（${OCCLUDER_PLACEMENT_LABELS[occ.placement]}）在同场 ${sceneShots.length} 镜的起末中心点连线未命中，运动中段与实际遮挡仍需看片`,
               },
               evidenceKind,
             ),
@@ -298,6 +313,14 @@ export function reviewSceneSpatialContinuity(input: {
       const prev = sceneShots[i - 1]!;
       const curr = sceneShots[i]!;
       const pair = `同场镜头「${prev.title}」→「${curr.title}」`;
+      const discontinuity = relations.some(r => r.fromShotId === prev.id && r.toShotId === curr.id &&
+        ((r.relationType === "time_jump" && r.timeJumpLabel) || (r.relationType === "insert" && r.returnToShotId)) &&
+        relationMatches(r, sceneShots));
+      if (discontinuity) {
+        items.push({ code: "scene_pair_discontinuous", shotId: curr.id, status: "needs_review",
+          reason: `${pair} 已标记跳时或插镜，请按时间变化或回主镜关系复核，不推断轴线连续。` });
+        continue;
+      }
       const reverseRel = relations.find(
         (r) => r.fromShotId === prev.id && r.toShotId === curr.id && r.relationType === "reverse_angle",
       );
@@ -373,6 +396,21 @@ export function reviewSceneSpatialContinuity(input: {
     );
   }
 
+  for (const mark of profile?.intentionalAxisCrossings ?? []) {
+    const i = sceneShots.findIndex(s => s.id === mark.shotId);
+    if (i < 0 || shotRelationBasis([sceneShots[i - 1], sceneShots[i]]) !== mark.reviewBasis) {
+      items.push({ code: "scene_stale_exception", shotId: mark.shotId, status: "needs_review",
+        reason: `「${sceneShots[i]?.title ?? mark.shotId}」越轴依据缺失或镜头已变化。请重新勾选并核对：${mark.reason}` });
+    }
+  }
+  if (profile?.evidenceKind === "real_generation") {
+    for (const shot of sceneShots) {
+      if (!shot.selectedImageTakeId && !shot.selectedVideoTakeId) {
+        items.push({ code: "scene_missing_picture", shotId: shot.id, status: "needs_review",
+          reason: `「${shot.title}」没有采用画面，实际生成证据未知，请核对选版。` });
+      }
+    }
+  }
   const status = worstSpatialStatus(items);
   const warnCount = items.filter((i) => i.status === "warning").length;
   const reviewCount = items.filter((i) => i.status === "needs_review").length;

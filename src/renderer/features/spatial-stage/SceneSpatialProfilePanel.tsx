@@ -1,3 +1,4 @@
+import { SceneCameraTable } from "./SpatialFramingReadout";
 import { AlertTriangle, CheckCircle2, HelpCircle, Plus, Save, ShieldAlert, Trash2 } from "lucide-react";
 
 import {
@@ -35,7 +36,7 @@ export function SceneSpatialProfilePanel(props: Parameters<typeof useSceneSpatia
   } = model;
 
   return (
-    <div
+    <fieldset disabled={saving || loading || model.loadFailed}
       data-testid="scene-spatial-profile-panel"
       className="panel-scroll flex-1 p-3 flex flex-col gap-3 text-[11px]"
     >
@@ -51,7 +52,7 @@ export function SceneSpatialProfilePanel(props: Parameters<typeof useSceneSpatia
         <button
           type="button"
           data-testid="scene-spatial-profile-save-btn"
-          disabled={saving || loading}
+          disabled={saving || loading || model.loadFailed}
           onClick={() => void handleSave()}
           className="aivora-pressable h-7 px-2.5 rounded-md bg-[var(--accent-primary)] text-white text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
         >
@@ -60,6 +61,8 @@ export function SceneSpatialProfilePanel(props: Parameters<typeof useSceneSpatia
         </button>
       </div>
 
+      {model.loadFailed && <p role="alert">读取档案失败，已暂停保存。请重新打开空间档案。</p>}
+      <SceneCameraTable shots={sceneShots} aspect={props.aspectRatio} />
       {/* Evidence type */}
       <div className="rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 flex flex-col gap-1.5">
         <label className="font-medium text-[var(--text-secondary)]">
@@ -293,11 +296,33 @@ export function SceneSpatialProfilePanel(props: Parameters<typeof useSceneSpatia
                   <span>阻挡视线</span>
                 </label>
               </div>
+              <label className="flex gap-1 items-center">
+                <input type="checkbox" checked={Boolean(occ.position)}
+                  onChange={e => updateOccluder(occ.id, { position: e.target.checked ? [0,1,0] : null })} />
+                标记沙盘中心点（米）{!occ.position && " · 未标时遮挡未知"}
+              </label>
+              {occ.position && <div className="grid grid-cols-3 gap-1">
+                {(["X","Y","Z"] as const).map((label, i) => <label key={label}>{label}
+                  <input type="number" className="input-field w-full px-1" step={0.1}
+                    aria-label={occ.label + " " + label} value={occ.position![i]} onChange={e => {
+                      const n = e.currentTarget.valueAsNumber;
+                      if (!Number.isFinite(n)) return;
+                      const next: [number,number,number] = [...occ.position!];
+                      next[i] = Math.max(i === 1 ? -20 : -60, Math.min(i === 1 ? 40 : 60, n));
+                      updateOccluder(occ.id, { position: next });
+                    }}/>
+                </label>)}
+              </div>}
             </div>
           ))
         )}
       </div>
 
+      {draft.intentionalAxisCrossings.filter(mark => !sceneShots.some(s => s.id === mark.shotId)
+        || review.items.some(item => item.code === "scene_stale_exception" && item.shotId === mark.shotId)).map(mark =>
+        <button type="button" key={mark.shotId} onClick={() => toggleIntentionalCrossing(mark.shotId, false)}>
+          移除失效越轴记录 · {mark.shotId} · {mark.reason}
+        </button>)}
       {/* Intentional axis crossing for current shot */}
       <div className="rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 flex flex-col gap-1.5">
         <label className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)] cursor-pointer">
@@ -357,6 +382,6 @@ export function SceneSpatialProfilePanel(props: Parameters<typeof useSceneSpatia
           ))}
         </div>
       </div>
-    </div>
+    </fieldset>
   );
 }

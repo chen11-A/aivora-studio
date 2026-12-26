@@ -41,6 +41,10 @@ export function createV33SpatialPreviewApi(): V33SpatialDesktopApi {
       const input = normalizeSceneSpatialProfileInput(rawInput);
       const key = profileKey(input.projectId, input.sceneId);
       const existing = profiles.get(key);
+      if (rawInput.expectedVersion !== undefined && rawInput.expectedVersion !== (existing?.version ?? 0)) {
+        throw new Error("空间档案版本已变化，请重新打开后核对。");
+      }
+      const alignment = rawInput.pageAlignment;
       const saved: SceneSpatialProfile = {
         sceneId: input.sceneId,
         projectId: input.projectId,
@@ -50,6 +54,10 @@ export function createV33SpatialPreviewApi(): V33SpatialDesktopApi {
         intentionalAxisCrossings: input.intentionalAxisCrossings,
         evidenceKind: input.evidenceKind,
         evidenceNote: input.evidenceNote,
+        ...(alignment && existing ? existing : {}),
+        pageAlignments: alignment
+          ? [...(existing?.pageAlignments ?? []).filter(item => item.takeId !== alignment.takeId || item.phase !== alignment.phase), alignment]
+          : existing?.pageAlignments,
         version: existing ? existing.version + 1 : 1,
         updatedAt: new Date().toISOString(),
       };
@@ -94,6 +102,7 @@ export function createV33SpatialPreviewApi(): V33SpatialDesktopApi {
         exceptionReason: input.exceptionReason,
         evidenceKind: input.evidenceKind,
         evidenceNote: input.evidenceNote,
+        reviewBasis: input.expectedBasis,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       };
@@ -169,21 +178,21 @@ export function createV33SpatialPreviewApi(): V33SpatialDesktopApi {
       const review = motionReviews.get(motionKey(projectId, shotId)) ?? null;
       const decision: MotionOverlayDecision = review
         ? {
-            status: review.overlayApproved || review.sourceMotionType === "none" ? "approved" : "blocked",
-            allowOverlay: review.overlayApproved || review.sourceMotionType === "none",
-            allowPostCameraMove: review.overlayApproved || review.sourceMotionType === "none",
-            allowDynamicShake: review.overlayApproved || review.sourceMotionType === "none",
+            status: review.overlayApproved ? "approved" : "blocked",
+            allowOverlay: review.overlayApproved,
+            allowPostCameraMove: false,
+            allowDynamicShake: review.overlayApproved,
             reviewValid: true,
             reviewInvalidated: false,
             primaryExecutor: review.primaryExecutor,
             sourceMotionType: review.sourceMotionType,
             requestedPostMotions: [],
             blockingReason:
-              review.overlayApproved || review.sourceMotionType === "none"
+              review.overlayApproved
                 ? null
                 : `已标记素材含「${MOTION_SOURCE_LABELS[review.sourceMotionType]}」，未经授权不得叠加后期运镜。`,
             reason:
-              review.overlayApproved || review.sourceMotionType === "none"
+              review.overlayApproved
                 ? `已复核运动（${MOTION_SOURCE_LABELS[review.sourceMotionType]}）。`
                 : `已标记素材含「${MOTION_SOURCE_LABELS[review.sourceMotionType]}」，未经授权不得叠加后期运镜。`,
           }

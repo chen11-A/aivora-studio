@@ -1,3 +1,4 @@
+import { SpatialFramingReadout } from "./SpatialFramingReadout";
 import { Pause, Play } from "lucide-react";
 
 import { autoInferShotBlocking, inheritPrevShotEndBlocking, mirrorCameraBackToSafeAxis } from "@shared/spatial-auto-blocking";
@@ -87,7 +88,7 @@ export default function SpatialStageModal(props: Parameters<typeof useSpatialSta
         }}
         onFixAxis={() => {
           setBlocking((curr) => mirrorCameraBackToSafeAxis(curr, prevEffectiveBlocking));
-          showToast("已将摄像机镜像回 180° 安全轴线侧，角色左右连戏已恢复一致");
+          showToast("已按沙盘双人轴镜像机位，请复核左右顺序与遮挡。");
         }}
         onOpenSceneWorld={() => (sceneAsset ? setWorldModalOpen(true) : setBindingScene(true))}
         v3Actions={
@@ -98,17 +99,25 @@ export default function SpatialStageModal(props: Parameters<typeof useSpatialSta
             hasTwoActors={blocking.actors.length >= 2}
             onUndo={history.undo}
             onRedo={history.redo}
-            onToggleCalibrate={() => setCalibrating((v) => !v)}
+            onToggleCalibrate={() => {
+              if (viewMode !== "camera" || previewAspect !== projectAspect) {
+                showToast("请切回作品画幅的导演取景器，再标记透视线。");
+                return;
+              }
+              setPlaying(false);
+              setPlayProgress(activeEdge === "start" ? 0 : 1);
+              setCalibrating((v) => !v);
+            }}
             onReverseOts={() => {
               const pair = computeOtsReversePair(blocking);
-              if (!pair) return;
+              if (!pair) { showToast("两人站位重叠，反打轴线未知。"); return; }
               const pose = otsFlip ? pair.otsAtoB : pair.otsBtoA;
               setOtsFlip((v) => !v);
               setBlocking((c) => ({ ...c, cameraStart: pose, cameraEnd: pose }));
               showToast(
                 otsFlip
-                  ? "已切换为 A→B 过肩正打（180° 安全轴线）"
-                  : "已切换为 B→A 过肩反打（180° 安全轴线）",
+                  ? "已切换为 A→B 过肩正打（沙盘示意，待核遮挡）"
+                  : "已切换为 B→A 过肩反打（沙盘示意，待核遮挡）",
               );
             }}
             onExportOpenPack={() =>
@@ -162,26 +171,17 @@ export default function SpatialStageModal(props: Parameters<typeof useSpatialSta
               onChangeBlocking={handleCanvasBlockingChange}
               onWorldError={setWorldLoadError}
             />
-            {calibrating && (
-              <SpatialPerspectiveOverlay
+            {calibrating && viewMode === "camera" && previewAspect === projectAspect &&
+              !playing && playProgress === (activeEdge === "start" ? 0 : 1) && (
+              <SpatialPerspectiveOverlay key={currentShot.id + activeEdge}
                 widthPx={previewAspect === "9:16" ? 720 : 1280}
                 heightPx={previewAspect === "9:16" ? 1280 : 720}
                 onClose={() => setCalibrating(false)}
-                onApply={({ vFovDeg, pitchDeg }) => {
-                  setBlocking((c) => ({
-                    ...c,
-                    cameraStart: {
-                      ...c.cameraStart,
-                      fovDeg: Math.round(vFovDeg),
-                      position: [
-                        c.cameraStart.position[0],
-                        c.cameraStart.position[1] + Math.sin((pitchDeg * Math.PI) / 180) * 1.2,
-                        c.cameraStart.position[2],
-                      ],
-                    },
-                  }));
+                onApply={({ vFovDeg }) => {
+                  const edge = activeEdge === "start" ? "cameraStart" : "cameraEnd";
+                  setBlocking((c) => ({ ...c, [edge]: { ...c[edge], fovDeg: vFovDeg } }));
                   setCalibrating(false);
-                  showToast(`已按 fSpy 双灭点标定应用焦距 FOV ${vFovDeg.toFixed(1)}°`);
+                  showToast(`已设置${activeEdge === "start" ? "起镜" : "收镜"}估计视角 ${vFovDeg.toFixed(1)}°，俯仰和横滚仅供参考。请保存草稿以复用机位。`);
                 }}
               />
             )}
@@ -272,6 +272,8 @@ export default function SpatialStageModal(props: Parameters<typeof useSpatialSta
                 </span>
               )}
             </div>
+            <SpatialFramingReadout stage={displayBlocking} original={blocking} aspect={previewAspect}
+              projectAspect={projectAspect} progress={playProgress} topdown={viewMode === "topdown"} />
             {promptPreview && (
               <p
                 data-testid="spatial-compiled-prompt-preview"
@@ -322,7 +324,7 @@ export default function SpatialStageModal(props: Parameters<typeof useSpatialSta
               selectedActorId={selectedActorId}
               sceneName={sceneAsset?.name ?? scene?.title ?? null}
               spatialWorld={sceneAsset?.spatialWorld}
-              aspectRatio={previewAspect}
+              aspectRatio={projectAspect}
               bindingPanel={
                 <SpatialBakeBindingPanel
                   renderPass={blocking.renderPass}
@@ -350,11 +352,12 @@ export default function SpatialStageModal(props: Parameters<typeof useSpatialSta
               }}
             />
           ) : (
-            <SceneSpatialProfilePanel
+            <SceneSpatialProfilePanel key={workspace.project.id + currentShot.sceneId}
               projectId={workspace.project.id}
               sceneId={currentShot.sceneId}
               sceneTitle={scene?.title ?? sceneAsset?.name ?? currentShot.sceneId}
               sceneShots={sceneShots}
+              aspectRatio={projectAspect}
               currentShotId={currentShot.id}
             />
           )}

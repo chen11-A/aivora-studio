@@ -127,8 +127,9 @@ export function useSpatialStageModal(props: Props) {
     }
     handleChangeBlocking({
       ...nextFromCanvas,
-      cameraStart: adaptCameraPoseForAspectRatio(nextFromCanvas.cameraStart, previewAspect, projectAspect),
-      cameraEnd: adaptCameraPoseForAspectRatio(nextFromCanvas.cameraEnd, previewAspect, projectAspect),
+      // Drags move the rig, they must not round-trip a cropped/clamped preview lens.
+      cameraStart: { ...nextFromCanvas.cameraStart, fovDeg: blocking.cameraStart.fovDeg },
+      cameraEnd: { ...nextFromCanvas.cameraEnd, fovDeg: blocking.cameraEnd.fovDeg },
     });
   }
 
@@ -168,6 +169,9 @@ export function useSpatialStageModal(props: Props) {
     setBindEndFrame(false);
     setWorldLoadError(null);
     setPlayProgress(0);
+    setCalibrating(false);
+    setOtsFlip(false);
+    setPlaying(false);
     setActiveEdge("start");
     setPreviewRenderPass("backdrop_composite");
     setPreviewAspect(workspace.project.aspectRatio);

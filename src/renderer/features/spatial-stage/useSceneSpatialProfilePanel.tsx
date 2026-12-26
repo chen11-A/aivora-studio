@@ -9,7 +9,7 @@ import {
   type SceneOccluderEntry,
   type SceneSpatialProfile,
 } from "@shared/spatial-scene-profile";
-import type { Shot } from "@shared/types/domain";
+import type { AspectRatio, Shot } from "@shared/types/domain";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
 
@@ -18,6 +18,7 @@ type Props = {
   sceneId: string;
   sceneTitle: string;
   sceneShots: Shot[];
+  aspectRatio?: AspectRatio;
   currentShotId: string;
 };
 
@@ -37,19 +38,21 @@ export function statusBadgeClass(status: SpatialCheckStatus): string {
 export function useSceneSpatialProfilePanel(props: Props) {
   const { projectId, sceneId, sceneTitle, sceneShots, currentShotId } = props;
   const showToast = useStudioStore((s) => s.showToast);
-  const client = getDesktopClient();
+  const client = useMemo(() => getDesktopClient(), [projectId, sceneId]);
 
   const [draft, setDraft] = useState<SceneSpatialProfile>(() =>
     createEmptySceneSpatialProfile(projectId, sceneId),
   );
   const [savedExists, setSavedExists] = useState(false);
   const [relations, setRelations] = useState<ShotRelation[]>([]);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setLoadFailed(false);
     void Promise.all([
       client.v33SpatialGetSceneProfile({ projectId, sceneId }),
       client.v33SpatialListShotRelations({ projectId }),
@@ -67,6 +70,8 @@ export function useSceneSpatialProfilePanel(props: Props) {
       })
       .catch(() => {
         if (!cancelled) {
+          setLoadFailed(true);
+          setRelations([]);
           setDraft(createEmptySceneSpatialProfile(projectId, sceneId));
           setSavedExists(false);
         }
@@ -95,9 +100,9 @@ export function useSceneSpatialProfilePanel(props: Props) {
     const next: DoorAxisEntry = {
       id: `door_${Date.now().toString(36)}`,
       label: `门 ${draft.doors.length + 1}`,
-      hingeSide: "left",
-      opensDirection: "inward",
-      screenSide: "left",
+      hingeSide: "unknown",
+      opensDirection: "unknown",
+      screenSide: "unknown",
       notes: "",
     };
     setDraft((prev) => ({ ...prev, doors: [...prev.doors, next] }));
@@ -118,7 +123,7 @@ export function useSceneSpatialProfilePanel(props: Props) {
     const next: SceneOccluderEntry = {
       id: `occ_${Date.now().toString(36)}`,
       label: `遮挡物 ${draft.occluders.length + 1}`,
-      placement: "foreground",
+      placement: "unknown",
       blocksSightline: false,
       notes: "",
     };
@@ -156,12 +161,13 @@ export function useSceneSpatialProfilePanel(props: Props) {
   }
 
   async function handleSave() {
-    if (saving) return;
+    if (saving || loading || loadFailed) return;
     setSaving(true);
     try {
       const saved = await client.v33SpatialSaveSceneProfile({
         projectId,
         sceneId,
+        expectedVersion: draft.version,
         doors: draft.doors,
         occluders: draft.occluders,
         primaryAxis: draft.primaryAxis,
@@ -181,7 +187,7 @@ export function useSceneSpatialProfilePanel(props: Props) {
 
   const currentCrossing = draft.intentionalAxisCrossings.find((c) => c.shotId === currentShotId);
   return {
-    sceneTitle, sceneShots, currentShotId, draft, setDraft, savedExists, loading, saving, review,
+    sceneTitle, sceneShots, currentShotId, draft, setDraft, savedExists, loading, saving, review, loadFailed,
     addDoor, updateDoor, removeDoor, addOccluder, updateOccluder, removeOccluder,
     toggleIntentionalCrossing, updateCrossingReason, handleSave, currentCrossing,
   };

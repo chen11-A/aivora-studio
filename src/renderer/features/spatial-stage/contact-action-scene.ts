@@ -182,7 +182,29 @@ export function createContactScene(canvas: HTMLCanvasElement, plan: ContactActio
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
   resize();
-  return { draw, dispose() {
+  // Sample uniform areas on the slip, not the bounding box of the hand and book.
+  // Ray casts are only requested while paused. Geometry is never exported as footage.
+  function estimateVisibility() {
+    if (!letter.visible) return null;
+    const solids: T.Mesh[] = [];
+    scene.traverseVisible(o => { if (o instanceof T.Mesh) solids.push(o); });
+    const ray = new T.Raycaster();
+    ray.near = camera.near;
+    ray.far = camera.far;
+    let inFrame = 0, visible = 0;
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 16; col++) {
+        const p = point(((col+0.5)/16-0.5)*length, 0.0225, ((row+0.5)/8-0.5)*7.6);
+        p.applyMatrix4(letter.matrixWorld).project(camera);
+        if (![p.x,p.y,p.z].every(v => Number.isFinite(v) && Math.abs(v) <= 1)) continue;
+        inFrame++;
+        ray.setFromCamera(new T.Vector2(p.x,p.y),camera);
+        if (ray.intersectObjects(solids,false)[0]?.object === letter) visible++;
+      }
+    }
+    return { inFrame, visible };
+  }
+  return { draw, estimateVisibility, dispose() {
     observer.disconnect();
     scene.traverse(o => { if (o instanceof T.Mesh) { o.geometry.dispose(); o.material.dispose(); } });
     sun.shadow.dispose(); paper.dispose(); note.dispose(); renderer.dispose();

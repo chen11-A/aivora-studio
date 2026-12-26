@@ -41,9 +41,12 @@ export type ShotRelation = {
   evidenceNote: string;
   createdAt: string;
   updatedAt: string;
+  /** Frozen source IDs, cut windows and states captured at review. */
+  reviewBasis?: string;
 };
 
 export type SaveShotRelationInput = {
+  expectedBasis?: string;
   projectId: string;
   /** Omit to create; provide to update an existing relation. */
   id?: string;
@@ -72,6 +75,7 @@ export function normalizeShotRelationInput(input: SaveShotRelationInput): Requir
   const clip = (value: unknown, max: number) => String(value ?? "").trim().slice(0, max);
   return {
     id: input.id ? String(input.id) : undefined,
+    expectedBasis: String(input.expectedBasis ?? ""),
     projectId,
     fromShotId,
     toShotId,
@@ -79,7 +83,7 @@ export function normalizeShotRelationInput(input: SaveShotRelationInput): Requir
     actionHandoff: clip(input.actionHandoff, 400),
     returnToShotId: input.returnToShotId ? String(input.returnToShotId).trim() || null : null,
     timeJumpLabel: clip(input.timeJumpLabel, 120),
-    intentionalException: Boolean(input.intentionalException),
+    intentionalException: input.intentionalException === true,
     exceptionReason: clip(input.exceptionReason, 400),
     evidenceKind,
     evidenceNote: clip(input.evidenceNote, 400),
@@ -88,7 +92,22 @@ export function normalizeShotRelationInput(input: SaveShotRelationInput): Requir
 
 type ShotLike = Pick<Shot, "id" | "title" | "episodeId" | "sceneId" | "orderIndex"> & {
   spatialBlocking?: Shot["spatialBlocking"];
-};
+} & Partial<Pick<Shot, "updatedAt" | "selectedVideoTakeId" | "selectedImageTakeId" | "trimInSec" |
+  "trimOutSec" | "durationSec" | "playbackRate" | "freezeTailSec" | "performanceSheet">>;
+
+export function shotRelationBasis(shots: ReadonlyArray<ShotLike | null | undefined>): string {
+  return JSON.stringify(shots.map(s => s && [
+    s.id, s.episodeId, s.sceneId, s.orderIndex, s.updatedAt, s.selectedVideoTakeId, s.selectedImageTakeId,
+    s.trimInSec, s.trimOutSec, s.durationSec, s.playbackRate, s.freezeTailSec,
+    s.spatialBlocking?.cameraStart, s.spatialBlocking?.cameraEnd, s.spatialBlocking?.actors,
+  ]));
+}
+
+export function relationMatches(relation: ShotRelation, shots: ReadonlyArray<ShotLike>): boolean {
+  const ids = [relation.fromShotId, relation.toShotId];
+  if (relation.relationType === "insert" && relation.returnToShotId) ids.push(relation.returnToShotId);
+  return relation.reviewBasis === shotRelationBasis(ids.map(id => shots.find(shot => shot.id === id)));
+}
 
 function distance3(a: readonly number[], b: readonly number[]): number {
   return Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
@@ -114,6 +133,18 @@ export function checkShotRelation(relation: ShotRelation, shots: ReadonlyArray<S
   const passes: SpatialCheckItem[] = [];
   const reviews: SpatialCheckItem[] = [];
 
+  if (from.episodeId !== to.episodeId || from.orderIndex >= to.orderIndex) {
+    return [{ ...base, code: "relation_invalid_pair", status: "warning", reason: `${pair} 前后顺序或分集已变化，请重新指定关系。` }];
+  }
+  const current = relationMatches(relation, shots);
+  if (!current) {
+    reviews.push({ ...base, code: "relation_stale", status: "needs_review",
+      reason: `${pair} 缺少原版本或镜头已有改动，原证据与例外暂停生效。请重新核对并保存。` });
+  }
+  if (!relation.evidenceNote.trim() || !["photo", "mesh", "real_generation"].includes(relation.evidenceKind)) {
+    reviews.push({ ...base, code: "relation_evidence_missing", status: "needs_review",
+      reason: `${pair} 仅能核对标记与结构，实际画面接缝证据不足，请人工复核。` });
+  }
   switch (relation.relationType) {
     case "continuous_action": {
       if (!relation.actionHandoff) {
@@ -123,6 +154,10 @@ export function checkShotRelation(relation: ShotRelation, shots: ReadonlyArray<S
       }
       const a = from.spatialBlocking, b = to.spatialBlocking;
       if (a && b && from.sceneId === to.sceneId) {
+        if (!b.actors.some(actor => a.actors.some(prev => prev.assetId === actor.assetId))) {
+          reviews.push({ ...base, code: "continuous_action_no_actor", status: "needs_review",
+            reason: `${pair} 没有同一角色的出入站位，位置衔接未知。` });
+        }
         for (const actor of b.actors) {
           const prev = a.actors.find((p) => p.assetId === actor.assetId);
           if (!prev) continue;
@@ -131,15 +166,15 @@ export function checkShotRelation(relation: ShotRelation, shots: ReadonlyArray<S
             violations.push({ ...base, code: "continuous_action_position_jump", status: "warning", reason: `${pair} 连续动作中「${actor.label}」沙盘站位跳变约 ${jump.toFixed(1)} 米，动作可能接不上。` });
           }
         }
-      } else if (!a || !b) {
-        reviews.push({ ...base, code: "continuous_action_no_blocking", status: "needs_review", reason: `${pair} 缺少一侧沙盘站位，无法核对角色位置衔接，需人工复核。` });
+      } else {
+        reviews.push({ ...base, code: "continuous_action_no_blocking", status: "needs_review", reason: `${pair} 不在同一场景或站位不全，无法核对角色位置衔接，需人工复核。` });
       }
       break;
     }
     case "reverse_angle": {
       const a = from.spatialBlocking, b = to.spatialBlocking;
-      if (!a || !b) {
-        reviews.push({ ...base, code: "reverse_angle_no_blocking", status: "needs_review", reason: `${pair} 为反打，但缺少沙盘站位，无法检查 180° 轴线，需人工复核。` });
+      if (!a || !b || from.sceneId !== to.sceneId) {
+        reviews.push({ ...base, code: "reverse_angle_no_blocking", status: "needs_review", reason: `${pair} 为反打，但场景不同或缺少沙盘站位，无法检查 180° 轴线，需人工复核。` });
         break;
       }
       const report = evaluate180AxisContinuity(b, a);
@@ -163,7 +198,11 @@ export function checkShotRelation(relation: ShotRelation, shots: ReadonlyArray<S
       } else if (back.episodeId !== to.episodeId || back.orderIndex <= to.orderIndex) {
         violations.push({ ...base, code: "insert_return_order", status: "warning", reason: `${pair} 插镜的回主镜镜头「${back.title}」不在插镜之后，观众无法回到主镜。` });
       } else {
-        passes.push({ ...base, code: "insert_return_ok", status: "pass", reason: `${pair} 插镜之后回到主镜「${back.title}」` });
+        passes.push({ ...base, code: "insert_return_ok", status: "pass", reason: `${pair} 已指定插镜后返回「${back.title}」` });
+        if (back.sceneId !== from.sceneId) {
+          reviews.push({ ...base, code: "insert_return_scene", status: "needs_review",
+            reason: `${pair} 返回镜与原主镜场景不同，请复核回切依据。` });
+        }
       }
       break;
     }
@@ -186,21 +225,19 @@ export function checkShotRelation(relation: ShotRelation, shots: ReadonlyArray<S
   }
 
   if (violations.length > 0) {
-    if (relation.intentionalException && relation.exceptionReason) {
-      return violations.map((v) => ({ ...v, status: "exception", reason: `${v.reason}（已标记有意例外，理由：${relation.exceptionReason}）` }));
-    }
-    if (relation.intentionalException) {
-      return violations.map((v) => ({ ...v, reason: `${v.reason}（标记了有意例外，但未填写理由，仍按警告处理）` }));
-    }
-    return [...violations, ...reviews];
+    const annotated = violations.map(v => {
+      const exceptionAllowed = v.code === "continuous_action_position_jump" || v.code === "reverse_angle_axis_crossed";
+      if (exceptionAllowed && current && relation.intentionalException && relation.exceptionReason.trim()) {
+        return { ...v, status: "exception" as const, reason: `${v.reason}（有意例外，理由：${relation.exceptionReason}）` };
+      }
+      if (relation.intentionalException && !relation.exceptionReason.trim()) {
+        return { ...v, reason: `${v.reason}（有意例外缺少理由，仍按警告处理）` };
+      }
+      return v;
+    });
+    return [...annotated, ...reviews];
   }
-  const gated = passes.map((p) =>
-    relation.relationType === "reverse_angle" ||
-    relation.relationType === "continuous_action" ||
-    relation.relationType === "match_cut"
-      ? gateByEvidence(p, relation.evidenceKind)
-      : p,
-  );
+  const gated = passes.map(p => gateByEvidence(p, current && relation.evidenceNote.trim() ? relation.evidenceKind : "unknown"));
   return [...gated, ...reviews];
 }
 

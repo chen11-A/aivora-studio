@@ -34,6 +34,10 @@ export function createV33SpatialPlanExtensions(): PlanExtension[] {
         const activeVideoTake = activeTake && activeTake.kind === "video" ? activeTake : null;
         const hasRefVideo = shot.videoGenMode === "multimodal_ref" && Boolean(shot.referenceVideoPath);
 
+        if (hasDynamicPostMotion(shot) && hasRefVideo &&
+          (!activeVideoTake || activeVideoTake.mediaPath !== shot.referenceVideoPath)) {
+          return { blockingReason: "参考视频与当前采用版不同，不能沿用震屏授权。请先关闭震屏，待回片后再单独复核。" };
+        }
         if (review) {
           if (activeVideoTake) {
             const decision = verifyMotionReviewMediaIntegrity(
@@ -46,6 +50,7 @@ export function createV33SpatialPlanExtensions(): PlanExtension[] {
               return { blockingReason: decision.blockingReason ?? decision.reason };
             }
             return {
+              notice: "当前视频只保留自带推拉。新生成由视频模型执行运镜，回片震屏须按新版另行授权。",
               extraInputHashParts: {
                 v33SpatialMotionReview: `${review.takeId}:${review.mediaSha256}:${review.overlayApproved}:${review.reviewedAt}`,
               },
@@ -82,6 +87,10 @@ export function createV33SpatialPlanExtensions(): PlanExtension[] {
         const activeVideoTake = activeTake && activeTake.kind === "video" ? activeTake : null;
         const hasRefVideo = shot.videoGenMode === "multimodal_ref" && Boolean(shot.referenceVideoPath);
 
+        if (hasDynamicPostMotion(shot) && hasRefVideo &&
+          (!activeVideoTake || activeVideoTake.mediaPath !== shot.referenceVideoPath)) {
+          return ["震屏授权与参考视频版本不匹配"];
+        }
         if (review) {
           if (activeVideoTake) {
             const decision = verifyMotionReviewMediaIntegrity(

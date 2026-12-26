@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, X } from "lucide-react";
 import { solveOrthogonalPerspective, type LineSegment2D } from "@shared/spatial-perspective-solver";
 
@@ -24,6 +24,27 @@ export function SpatialPerspectiveOverlay(props: {
 }) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [segs, setSegs] = useState(DEFAULT_SEGMENTS);
+  const [edited, setEdited] = useState<Set<string>>(() => new Set());
+  const [viewport, setViewport] = useState<React.CSSProperties | null>(null);
+  // The canvas is letterboxed inside the flexible stage. Solve on its rendered rectangle only.
+  useLayoutEffect(() => {
+    const svg = svgRef.current;
+    const wrapper = svg?.parentElement;
+    const canvas = wrapper?.parentElement?.querySelector("canvas");
+    if (!canvas || !wrapper) return;
+    function measure() {
+      const outer = wrapper!.getBoundingClientRect(), inner = canvas!.getBoundingClientRect();
+      setViewport(inner.width && inner.height ? {
+        left: inner.left - outer.left, top: inner.top - outer.top,
+        width: inner.width, height: inner.height,
+      } : null);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(wrapper);
+    observer.observe(canvas);
+    measure();
+    return () => observer.disconnect();
+  }, []);
   const [dragTarget, setDragTarget] = useState<{ key: keyof typeof DEFAULT_SEGMENTS; end: "a" | "b" } | null>(null);
 
   const scaleSeg = (s: LineSegment2D): LineSegment2D => ({
@@ -42,6 +63,8 @@ export function SpatialPerspectiveOverlay(props: {
     [segs, props.widthPx, props.heightPx],
   );
   const solved = result.ok ? result.calibration : null;
+  const complete = Boolean(viewport && edited.size === 8 && solved && solved.vFovDeg <= 95 && solved.vFovDeg > 12 &&
+    Object.values(segs).every(({ a, b }) => Math.hypot(b.x - a.x, b.y - a.y) > 0.03));
 
   function toNorm(e: React.PointerEvent): Point {
     const rect = svgRef.current?.getBoundingClientRect();
@@ -58,10 +81,12 @@ export function SpatialPerspectiveOverlay(props: {
         ref={svgRef}
         viewBox="0 0 1 1"
         preserveAspectRatio="none"
-        className="w-full h-full cursor-crosshair"
+        className="absolute cursor-crosshair touch-none" style={viewport ?? { visibility: "hidden" }}
         onPointerMove={(e) => {
           if (!dragTarget) return;
           const pt = toNorm(e);
+          const point = dragTarget.key + dragTarget.end;
+          setEdited(prev => new Set(prev).add(point));
           setSegs((prev) => ({
             ...prev,
             [dragTarget.key]: { ...prev[dragTarget.key], [dragTarget.end]: pt },
@@ -96,22 +121,22 @@ export function SpatialPerspectiveOverlay(props: {
           );
         })}
       </svg>
-      <div className="absolute top-2 left-1/2 -translate-x-1/2 rounded-lg bg-[var(--bg-overlay-chip)] border border-white/15 px-3 py-1.5 flex items-center gap-2.5 text-[11px] text-white shadow-lg">
-        <span>拖动红(X)/绿(Z)透视线贴合建筑边缘</span>
+      <div className="absolute top-2 left-1/2 -translate-x-1/2 rounded-lg bg-[var(--bg-overlay-chip)] border border-white/15 px-3 py-1.5 flex flex-wrap items-center w-max max-w-full gap-2 text-[11px] text-white shadow-lg">
+        <span>沿结构边拖动红绿线两端 · {edited.size}/8</span>
         <span className="tabular-nums text-emerald-300">
-          {solved
-            ? `FOV ${solved.vFovDeg.toFixed(1)}° · 俯仰 ${solved.pitchDeg.toFixed(1)}° · 横滚 ${solved.rollDeg.toFixed(1)}°`
+          {edited.size < 8 ? "缺少标点，焦距未知" : solved && !complete ? "估算超出可用镜头范围" : solved
+            ? `估计 FOV ${solved.vFovDeg.toFixed(1)}° · 俯仰 ${solved.pitchDeg.toFixed(1)}° · 横滚 ${solved.rollDeg.toFixed(1)}°`
             : result.ok
               ? ""
               : result.message}
         </span>
         <button
           type="button"
-          disabled={!solved}
-          onClick={() => solved && props.onApply({ vFovDeg: solved.vFovDeg, pitchDeg: solved.pitchDeg, rollDeg: solved.rollDeg })}
+          disabled={!complete}
+          onClick={() => complete && solved && props.onApply({ vFovDeg: solved.vFovDeg, pitchDeg: solved.pitchDeg, rollDeg: solved.rollDeg })}
           className="h-6 px-2 rounded bg-[var(--accent-primary)] text-white inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
         >
-          <Check className="w-3 h-3" /> 应用透视
+          <Check className="w-3 h-3" /> 仅应用估计视角
         </button>
         <button
           type="button"

@@ -218,8 +218,9 @@ function describeActorFacingForCamera(yawDeg: number, actorPos: Vec3Tuple, camer
   const nx = toCamX / cLen;
   const nz = toCamZ / cLen;
 
-  const camRightX = -nz;
-  const camRightZ = nx;
+  // toCam is the inverse sightline. Looking toward -Z, screen right is +X.
+  const camRightX = nz;
+  const camRightZ = -nx;
   const dotFront = fwdX * nx + fwdZ * nz;
   const dotRight = fwdX * camRightX + fwdZ * camRightZ;
 
@@ -284,7 +285,7 @@ export function buildAntiClayLeakageInstruction(renderPass: ShotSpatialBlocking[
  */
 export function computeOtsReversePair(
   blocking: ShotSpatialBlocking,
-  sideSign: 1 | -1 = 1,
+  sideSign?: 1 | -1,
 ): { otsAtoB: SpatialCameraPose; otsBtoA: SpatialCameraPose } | null {
   if (blocking.actors.length < 2) return null;
   const sorted = [...blocking.actors].sort((a, b) => a.startPos[0] - b.startPos[0]);
@@ -296,12 +297,15 @@ export function computeOtsReversePair(
   const bx = actB.startPos[0];
   const by = actB.startPos[1] + 1.52;
   const bz = actB.startPos[2];
-  const len = Math.hypot(bx - ax, bz - az) || 1;
+  const len = Math.hypot(bx - ax, bz - az);
+  if (len < 0.05 || actA.assetId === actB.assetId) return null;
   const ux = (bx - ax) / len;
   const uz = (bz - az) / len;
   // Side perpendicular on XZ plane (worldUp x u)
   const sx = uz;
   const sz = -ux;
+  const [cx, , cz] = blocking.cameraStart.position;
+  sideSign ??= (cx - ax) * sx + (cz - az) * sz < 0 ? -1 : 1;
 
   const makeOts = (
     fg: [number, number, number],
@@ -323,10 +327,10 @@ export function computeOtsReversePair(
     fovDeg: 36,
   });
 
-  // Flip sign for B->A because fwd reverses, preserving same world side of the 180° line!
+  // sx/sz are a fixed world-space normal. Reverse the sightline only.
   return {
     otsAtoB: makeOts([ax, ay, az], [bx, by, bz], ux, uz, sideSign),
-    otsBtoA: makeOts([bx, by, bz], [ax, ay, az], -ux, -uz, -sideSign),
+    otsBtoA: makeOts([bx, by, bz], [ax, ay, az], -ux, -uz, sideSign),
   };
 }
 

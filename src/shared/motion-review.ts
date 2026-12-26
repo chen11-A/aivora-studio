@@ -1,3 +1,4 @@
+import { hasActiveReframe } from "./types/v24-cinematics";
 import { isVideoMediaPath, resolveShotTrimWindow } from "./media-selection";
 import type { Shot, Take } from "./types/domain";
 
@@ -96,7 +97,11 @@ export function requestedPostMotionLabels(shot: Pick<Shot, "cameraMove" | "impac
 export function motionReviewBasis(shot: Shot, take: Take): string {
   const win = resolveShotTrimWindow(shot);
   return JSON.stringify({
+    shotId: shot.id,
     takeId: take.id,
+    mediaPath: take.mediaPath,
+    cadence: shot.frameCadence ?? "native",
+    referenceVideo: shot.videoGenMode === "multimodal_ref" ? shot.referenceVideoPath ?? null : null,
     mediaSha256: take.mediaSha256 ?? "",
     trimInSec: win.trimInSec,
     trimOutSec: win.trimOutSec,
@@ -114,9 +119,9 @@ export function isMotionReviewCurrent(
   review: ShotMotionReview | null | undefined,
 ): boolean {
   if (!take || !review || !take.mediaSha256) return false;
-  if (review.takeId !== take.id) return false;
+  if (review.shotId !== shot.id || take.shotId !== shot.id || review.takeId !== take.id) return false;
   if (review.mediaSha256 !== take.mediaSha256) return false;
-  if (review.basis && review.basis !== motionReviewBasis(shot, take)) return false;
+  if (!review.basis || review.basis !== motionReviewBasis(shot, take)) return false;
   return true;
 }
 
@@ -142,7 +147,7 @@ function describeInvalidation(shot: Shot, take: Take, review: ShotMotionReview):
  *     - overlayApproved === true -> allowed (status "approved").
  *     - overlayApproved === false -> blocked (status "blocked").
  *   - Review says sourceMotionType === "none" (confirmed static video):
- *     - allowed as post_motion single executor (status "approved").
+ *     - never implies permission to add dynamic shake.
  * Never mutates shot, take, or review.
  */
 export function resolveMotionOverlayDecision(
@@ -150,8 +155,11 @@ export function resolveMotionOverlayDecision(
   take: Take | null | undefined,
   review: ShotMotionReview | null | undefined,
 ): MotionOverlayDecision {
-  const requested = requestedPostMotionLabels(shot);
-  const requestsPostMove = hasPostCameraMove(shot);
+  const video = take && (take.kind === "video" || isVideoMediaPath(take.mediaPath));
+  const effective = !video && take && hasActiveReframe(shot.reframe) ? { ...shot, cameraMove: "固定" as const } : shot;
+  const requested = requestedPostMotionLabels(effective).map(label =>
+    video ? label.replace("后期运镜", "模型运镜要求") : label);
+  const requestsPostMove = hasPostCameraMove(effective);
   const requestsShake = hasDynamicPostMotion(shot);
   const requestsAnyPost = requestsPostMove || requestsShake;
 
@@ -228,7 +236,7 @@ export function resolveMotionOverlayDecision(
       blockingReason: null,
       reason: invalidated
         ? `镜头「${shot.title}」当前未请求后期运镜（固定/无震屏），保留原视频运动；原复核记录因素材或参数变更已失效。`
-        : `镜头「${shot.title}」当前未请求后期运镜或动态震屏，直接保留素材原有运动（主执行者：${MOTION_SOURCE_LABELS[executor]}）。`,
+        : `镜头「${shot.title}」未请求动态叠加，剪回保留原片。${current ? "已登记主执行者为" + MOTION_SOURCE_LABELS[executor] : "原生运动类型待核。"}`,
     };
   }
 
@@ -268,19 +276,19 @@ export function resolveMotionOverlayDecision(
   }
 
   // Current, valid review exists for this exact video take + hash + parameters
-  if (review.sourceMotionType === "none") {
+  if (review.sourceMotionType === "none" && !requestsShake) {
     return {
       status: "approved",
       allowOverlay: true,
-      allowPostCameraMove: requestsPostMove,
-      allowDynamicShake: requestsShake,
+      allowPostCameraMove: false,
+      allowDynamicShake: false,
       reviewValid: true,
       reviewInvalidated: false,
       primaryExecutor: review.primaryExecutor === "none" ? "post_motion" : review.primaryExecutor,
       sourceMotionType: "none",
       requestedPostMotions: requested,
       blockingReason: null,
-      reason: `镜头「${shot.title}」已复核确认视频素材无明显原生运动，允许由后期执行${requested.join("、")}。`,
+      reason: `镜头「${shot.title}」已复核确认视频素材无明显原生运动，新生成按镜头运镜要求复核，剪回视频不再推拉。`,
     };
   }
 
@@ -288,7 +296,7 @@ export function resolveMotionOverlayDecision(
     return {
       status: "approved",
       allowOverlay: true,
-      allowPostCameraMove: requestsPostMove,
+      allowPostCameraMove: false,
       allowDynamicShake: requestsShake,
       reviewValid: true,
       reviewInvalidated: false,
@@ -300,7 +308,9 @@ export function resolveMotionOverlayDecision(
     };
   }
 
-  const blockMsg = `镜头「${shot.title}」已确认素材含「${MOTION_SOURCE_LABELS[review.sourceMotionType]}」，未经授权不得叠加${requested.join("与")}；请在运动复核面板勾选授权叠加，或将后期运镜改为固定并关闭震屏。`;
+  const blockMsg = review.sourceMotionType === "none" && requestsShake
+    ? `镜头「${shot.title}」虽记录无明显运动，仍须明确授权后期震屏。`
+    : `镜头「${shot.title}」已确认素材含「${MOTION_SOURCE_LABELS[review.sourceMotionType]}」，未经授权不得叠加${requested.join("与")}；请在运动复核面板勾选授权叠加，或将后期运镜改为固定并关闭震屏。`;
   return {
     status: "blocked",
     allowOverlay: false,

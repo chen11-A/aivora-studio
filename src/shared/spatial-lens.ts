@@ -70,7 +70,8 @@ export function syncStaticEndKeyframes(
   prev: ShotSpatialBlocking,
   next: ShotSpatialBlocking,
 ): ShotSpatialBlocking {
-  const cameraWasFixed = samePose(prev.cameraStart, prev.cameraEnd);
+  const cameraWasFixed = samePose(prev.cameraStart, prev.cameraEnd)
+    && samePose(prev.cameraEnd, next.cameraEnd);
   const actors = next.actors.map((actor) => {
     const before = prev.actors.find((a) => a.assetId === actor.assetId);
     if (!before || !STATIC_POSES.has(actor.actionPose)) return actor;

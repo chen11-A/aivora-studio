@@ -439,7 +439,7 @@ describe("R54 Shot Relations & Intentional Exceptions", () => {
       res.items.some((i) => i.relationId === rRev.id && i.status === "exception" && i.reason.includes("空间错位感")),
     ).toBe(true);
 
-    // 3. insert without returnToShotId -> warning; with returnToShotId = s4 -> pass
+    // 3. insert without returnToShotId -> warning; return target alone still needs evidence
     const rIns = saveShotRelation(projects, {
       projectId,
       fromShotId: s1.id,
@@ -461,11 +461,11 @@ describe("R54 Shot Relations & Intentional Exceptions", () => {
     });
     expect(
       checkProjectShotRelations(projects, { projectId, shotId: s3.id }).items.some(
-        (i) => i.relationId === rIns.id && i.status === "pass",
+        (i) => i.relationId === rIns.id && i.status === "needs_review",
       ),
     ).toBe(true);
 
-    // 4. time_jump unmarked -> warning; marked -> pass
+    // 4. time_jump unmarked -> warning; label alone still needs evidence
     const rJump = saveShotRelation(projects, {
       projectId,
       fromShotId: s3.id,
@@ -487,9 +487,21 @@ describe("R54 Shot Relations & Intentional Exceptions", () => {
     });
     expect(
       checkProjectShotRelations(projects, { projectId, shotId: s4.id }).items.some(
-        (i) => i.relationId === rJump.id && i.status === "pass",
+        (i) => i.relationId === rJump.id && i.status === "needs_review",
       ),
     ).toBe(true);
+
+    for (const id of [rIns.id, rJump.id]) {
+      const items = checkProjectShotRelations(projects, { projectId }).items.filter(i => i.relationId === id);
+      expect(items.some(i => i.code === "relation_evidence_missing")).toBe(true);
+      expect(items.some(i => i.status === "pass")).toBe(false);
+    }
+    saveShotRelation(projects, { projectId, id: rJump.id, fromShotId: s3.id, toShotId: s4.id,
+      relationType: "time_jump", timeJumpLabel: "三天后", evidenceKind: "real_generation",
+      evidenceNote: "已连看两个镜头，画面显示三天后" });
+    expect(checkProjectShotRelations(projects, { projectId, shotId: s4.id }).items.some(
+      i => i.relationId === rJump.id && i.code === "time_jump_marked" && i.status === "pass",
+    )).toBe(true);
 
     // 5. match_cut missing evidence downgrades to needs_review; with real_generation + basis -> pass
     const rMatch = saveShotRelation(projects, {
@@ -808,7 +820,7 @@ describe("v3.3 Spatial IPC round-trip wiring", () => {
       projectId,
       shotId: shot2.id,
     }) as { status: string; relations: ShotRelation[] };
-    expect(checkedRel.status).toBe("pass");
+    expect(checkedRel.status).toBe("needs_review");
     expect(checkedRel.relations).toHaveLength(1);
 
     // Motion review IPC

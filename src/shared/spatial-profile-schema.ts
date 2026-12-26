@@ -1,3 +1,4 @@
+import type { PageAlignment } from "./spatial-calibration";
 import { isSpatialEvidenceKind, type SpatialCheckItem, type SpatialCheckStatus, type SpatialEvidenceKind } from "./spatial-evidence";
 
 import type { Vec3Tuple } from "./types/spatial-stage";
@@ -98,11 +99,13 @@ export type ScenePrimaryAxis = {
 };
 
 export type IntentionalAxisCrossing = {
+  reviewBasis?: string;
   shotId: string;
   reason: string;
 };
 
 export type SceneSpatialProfile = {
+  pageAlignments?: PageAlignment[];
   sceneId: string;
   projectId: string;
   doors: DoorAxisEntry[];
@@ -116,6 +119,9 @@ export type SceneSpatialProfile = {
 };
 
 export type SaveSceneSpatialProfileInput = {
+  expectedVersion?: number;
+  /** Update only this take's local planar correspondence, preserving the rest of the scene. */
+  pageAlignment?: PageAlignment;
   projectId: string;
   sceneId: string;
   doors?: DoorAxisEntry[];
@@ -229,7 +235,8 @@ export function normalizeSceneSpatialProfileInput(input: SaveSceneSpatialProfile
   for (const item of Array.isArray(input.intentionalAxisCrossings) ? input.intentionalAxisCrossings : []) {
     const shotId = clipText(item?.shotId, 120);
     if (!shotId) continue;
-    crossingMap.set(shotId, { shotId, reason: clipText(item?.reason, 400) });
+    crossingMap.set(shotId, { shotId, reason: clipText(item?.reason, 400),
+      reviewBasis: typeof item?.reviewBasis === "string" ? item.reviewBasis : undefined });
   }
 
   return {

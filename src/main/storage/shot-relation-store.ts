@@ -1,6 +1,8 @@
+import { readShotByIdFromDb } from "./project-reader";
 import { randomUUID } from "node:crypto";
 import {
   checkShotRelations,
+  shotRelationBasis,
   isShotRelationType,
   normalizeShotRelationInput,
   type SaveShotRelationInput,
@@ -33,6 +35,19 @@ type ShotRelationRow = {
   updated_at: string;
 };
 
+// Keep historical free-text rows readable. A legacy row cannot grant an exception on new footage.
+function evidence(raw: string): Pick<ShotRelation, "evidenceNote" | "reviewBasis"> {
+  if (raw.startsWith("spatial-v1:")) {
+    try {
+      const value = JSON.parse(raw.slice("spatial-v1:".length)) as { note?: unknown; basis?: unknown };
+      if (typeof value.note === "string" && typeof value.basis === "string") {
+        return { evidenceNote: value.note, reviewBasis: value.basis };
+      }
+    } catch { /* Preserve the original author note on malformed data. */ }
+  }
+  return { evidenceNote: raw };
+}
+
 function rowToRelation(row: ShotRelationRow): ShotRelation {
   const relationType: ShotRelationType = isShotRelationType(row.relation_type)
     ? row.relation_type
@@ -52,7 +67,7 @@ function rowToRelation(row: ShotRelationRow): ShotRelation {
     intentionalException: Boolean(row.intentional_exception),
     exceptionReason: row.exception_reason ?? "",
     evidenceKind,
-    evidenceNote: row.evidence_note ?? "",
+    ...evidence(row.evidence_note ?? ""),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -69,9 +84,10 @@ export function listShotRelations(
                 return_to_shot_id, time_jump_label, intentional_exception, exception_reason,
                 evidence_kind, evidence_note, created_at, updated_at
          FROM shot_relations
-         WHERE project_id = ? AND (from_shot_id = ? OR to_shot_id = ?)
+         WHERE project_id = ? AND (from_shot_id = ? OR to_shot_id = ? OR return_to_shot_id = ?)
          ORDER BY created_at ASC`,
         input.projectId,
+        input.shotId,
         input.shotId,
         input.shotId,
       );
@@ -112,7 +128,21 @@ export function saveShotRelation(
             input.id,
           )
         : undefined;
-      const id = existing?.id ?? input.id ?? `srel_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+      if (input.id && !existing) throw new Error("原关系已移除或不属于当前作品，请刷新后再编辑。");
+      const from = readShotByIdFromDb(db, input.fromShotId);
+      const to = readShotByIdFromDb(db, input.toShotId);
+      if (!from || !to || from.episodeId !== to.episodeId || from.orderIndex >= to.orderIndex ||
+        !db.get("SELECT id FROM episodes WHERE id=? AND project_id=?", from.episodeId, input.projectId)) {
+        throw new Error("请选择当前作品同一分集中顺序正确的前后镜。");
+      }
+      const returnId = input.relationType === "insert" ? input.returnToShotId : null;
+      const back = returnId ? readShotByIdFromDb(db, returnId) : null;
+      if (returnId && (!back || back.episodeId !== from.episodeId || back.orderIndex <= to.orderIndex)) {
+        throw new Error("回主镜必须属于同一分集，且位于插镜之后。");
+      }
+      const basis = shotRelationBasis(back ? [from, to, back] : [from, to]);
+      if (input.expectedBasis && input.expectedBasis !== basis) throw new Error("镜头或采用版本已变，请重新核对。");
+      const id = existing?.id ?? `srel_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
       const createdAt = existing?.created_at ?? now;
       db.run(
         `INSERT OR REPLACE INTO shot_relations (
@@ -126,12 +156,12 @@ export function saveShotRelation(
         input.toShotId,
         input.relationType,
         input.actionHandoff,
-        input.returnToShotId,
+        returnId,
         input.timeJumpLabel,
         input.intentionalException ? 1 : 0,
         input.exceptionReason,
         input.evidenceKind,
-        input.evidenceNote,
+        "spatial-v1:" + JSON.stringify({ note: input.evidenceNote, basis }),
         createdAt,
         now,
       );

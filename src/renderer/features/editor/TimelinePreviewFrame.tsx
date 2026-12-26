@@ -1,3 +1,4 @@
+import { useReviewedImpact } from "./useReviewedImpact";
 import { liveRhythmSrc } from "@shared/rhythm-cards";
 import { useMemo, type ReactNode } from "react";
 import { isVideoMediaPath, resolveActivePreservedNativeAudio } from "@shared/media-selection";
@@ -52,12 +53,14 @@ export function TimelinePreviewFrame(props: {
     () => computeLiveTransitionState(playback.segments, playback.playheadSec),
     [playback.segments, playback.playheadSec],
   );
+  const reviewedImpact = useReviewedImpact(workspace.project.id, currentShot, currentTake, playback.playing);
   const liveCinematic = useMemo(
     () =>
       computeLiveCinematicPreview({
         colorGrade: effectiveShotGrade,
         reframe: currentShot?.reframe,
-        impactFx: currentShot?.impactFx,
+        impactFx: reviewedImpact,
+        aspectRatio: workspace.project.aspectRatio,
         offsetInShotSec: playback.offsetInShotSec,
         inFreezeTail: playback.inFreezeTail,
         isStillImage: Boolean(previewSrc && !previewIsVideo),
@@ -67,7 +70,8 @@ export function TimelinePreviewFrame(props: {
     [
       effectiveShotGrade,
       currentShot?.reframe,
-      currentShot?.impactFx,
+      reviewedImpact,
+      workspace.project.aspectRatio,
       currentShot?.cameraMove,
       playback.offsetInShotSec,
       playback.inFreezeTail,
@@ -81,6 +85,14 @@ export function TimelinePreviewFrame(props: {
   const incomingTake = workspace.takes.find((t) => t.id === incomingSegment?.visualTakeId);
   const incomingSrc = incomingSegment?.visualIssue ? null :
     liveRhythmSrc(incomingSegment?.shot, incomingTake, workspace.project.aspectRatio, incomingSegment?.durationSec) ?? resolveSrc(incomingTake?.mediaPath);
+  const incomingImpact = useReviewedImpact(workspace.project.id, incomingSegment?.shot, incomingTake, playback.playing);
+  const incomingStyle = incomingSegment ? computeLiveCinematicPreview({
+    colorGrade: resolveEffectiveColorGrade(episodeColorGrade, incomingSegment.shot.colorGradePreset),
+    reframe: incomingSegment.shot.reframe, impactFx: incomingImpact, aspectRatio: workspace.project.aspectRatio,
+    offsetInShotSec: Math.max(0, playback.playheadSec - incomingSegment.startSec),
+    isStillImage: !isVideoMediaPath(incomingTake?.mediaPath),
+    cameraMove: incomingSegment.shot.cameraMove, shotDurationSec: incomingSegment.durationSec,
+  }).mediaStyle : undefined;
   const blend = liveTransition.type === "dissolve" ? liveTransition.blendOpacity : 0;
 
   // Dual-<video> decoder pre-warming 1.5s ahead of cut during active playback
@@ -124,7 +136,7 @@ export function TimelinePreviewFrame(props: {
       {incomingSrc && incomingSegment && (
         <div data-testid="live-transition-dissolve" className="pointer-events-none absolute inset-0 z-10" style={{ opacity: blend }}>
           <TimelinePreviewMedia key={incomingTake?.id} src={incomingSrc} isVideo={isVideoMediaPath(incomingTake?.mediaPath)}
-            segment={incomingSegment} timeSec={playback.playheadSec} playing={playback.playing}
+            segment={incomingSegment} style={incomingStyle} timeSec={playback.playheadSec} playing={playback.playing}
             volume={clipGain(incomingSegment) * blend * dipGainFor(incomingSegment.index)} />
         </div>
       )}

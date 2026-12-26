@@ -1,3 +1,6 @@
+import { captureWorkspaceReply, studioSessionToken } from "../../store/studio-session";
+import { motionReviewEvents } from "./useReviewedImpact";
+import { hasActiveReframe } from "@shared/types/v24-cinematics";
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, Film, ShieldAlert } from "lucide-react";
 import { resolveActiveVisualTake, resolvePreviewVisualTake } from "@shared/media-selection";
@@ -43,10 +46,16 @@ const STATUS_BADGE: Record<MotionOverlayStatus, { label: string; cls: string }> 
 };
 
 export function MotionReviewPanel(props: { projectId: string; shot: Shot }) {
+  return <MotionReviewSession key={JSON.stringify([studioSessionToken(), props.projectId, props.shot.id, props.shot.selectedVideoTakeId,
+    props.shot.selectedImageTakeId])} {...props} />;
+}
+
+function MotionReviewSession(props: { projectId: string; shot: Shot }) {
   const { projectId, shot } = props;
+  const reply = captureWorkspaceReply();
   const ws = useStudioStore((s) => s.workspace);
   const showToast = useStudioStore((s) => s.showToast);
-  const client = getDesktopClient();
+  const client = useMemo(() => getDesktopClient(), [projectId, shot.id]);
 
   const take = useMemo(
     () => (ws ? resolveActiveVisualTake(shot, ws.takes) ?? resolvePreviewVisualTake(shot, ws.takes) : null),
@@ -59,18 +68,25 @@ export function MotionReviewPanel(props: { projectId: string; shot: Shot }) {
   const [approvedBasis, setApprovedBasis] = useState<string | null>(null);
   const [approvalNote, setApprovalNote] = useState("");
   const [saving, setSaving] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState("");
 
   useEffect(() => {
     let cancelled = false;
+    setLoaded(false);
+    setLoadError("");
+    setReview(null);
+    setApprovedBasis(null);
     void client
-      .v33SpatialGetMotionReview({ projectId, shotId: shot.id })
-      .then((loaded) => {
+      .v33SpatialEvaluateMotionOverlay({ projectId, shotId: shot.id })
+      .then(({review: loaded, decision: verified}) => {
         if (cancelled) return;
-        setReview(loaded);
+        setLoaded(true);
+        setReview(verified.status === "stale" && loaded ? { ...loaded, basis: "" } : loaded);
         if (loaded) {
           setSourceMotionType(loaded.sourceMotionType);
           setPrimaryExecutor(loaded.primaryExecutor);
-          setApprovedBasis(loaded.overlayApproved ? loaded.basis : null);
+          setApprovedBasis(verified.status !== "stale" && loaded.overlayApproved ? loaded.basis : null);
           setApprovalNote(loaded.approvalNote);
         } else {
           const defaultType: MotionSourceType = take?.kind === "video" ? "source_video_motion" : "none";
@@ -81,7 +97,10 @@ export function MotionReviewPanel(props: { projectId: string; shot: Shot }) {
         }
       })
       .catch(() => {
-        if (!cancelled) setReview(null);
+        if (!cancelled) {
+          setReview(null);
+          setLoadError("无法读取授权，暂不叠加运动。请重新打开本镜。");
+        }
       });
     return () => {
       cancelled = true;
@@ -102,12 +121,14 @@ export function MotionReviewPanel(props: { projectId: string; shot: Shot }) {
   const badge = STATUS_BADGE[decision.status];
 
   async function handleSave() {
-    if (saving || !take) return;
+    if (saving || !take || !loaded) return;
+    motionReviewEvents.dispatchEvent(new Event("pending"));
     setSaving(true);
     try {
       if (!(await flushPendingSaves())) {
         throw new Error("请先完成镜头参数保存后再记录运动复核。");
       }
+      if (!reply.active()) throw new Error("作品已切换，请重新核对本镜。");
       const saved = await client.v33SpatialSaveMotionReview({
         projectId,
         shotId: shot.id,
@@ -120,13 +141,14 @@ export function MotionReviewPanel(props: { projectId: string; shot: Shot }) {
       setReview(saved);
       showToast(
         saved.overlayApproved
-          ? "已保存运动复核并记录后期运镜叠加授权"
+          ? "已保存本版运动复核与授权"
           : "已保存运动复核（未授权叠加后期运镜）",
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : "保存运动复核失败", 4200);
     } finally {
       setSaving(false);
+      motionReviewEvents.dispatchEvent(new Event("saved"));
     }
   }
 
@@ -148,9 +170,17 @@ export function MotionReviewPanel(props: { projectId: string; shot: Shot }) {
         </span>
       </div>
 
-      <p className="text-[10px] text-[var(--text-muted)] leading-relaxed">
-        素材已含运镜时，后期推拉/摇移/震屏未经授权不得叠加；切换所选版本（Take）或媒体哈希变化后，原复核自动失效。
-      </p>
+      {loadError && <p role="alert">{loadError}</p>}
+      <div className="text-[10px] text-[var(--text-muted)] leading-relaxed" data-testid="motion-actual-executor">
+        {take.kind === "video" ? <>
+          <p>剪回保留视频本身的运动，{shot.cameraMove === "固定" ? "不另加推拉" : `「${shot.cameraMove}」只用于生成要求，剪回不再推拉`}。</p>
+          <p>已有运动 · {decision.reviewValid && review ? MOTION_SOURCE_LABELS[review.sourceMotionType] : "未核对"}
+            {" · "}后期震屏 · {shot.impactFx === "shake_light" || shot.impactFx === "shake_heavy"
+              ? decision.allowDynamicShake ? "已授权，输出时复核文件" : "未启用，需明确授权" : "无"}</p>
+        </> : <p>静帧 · {hasActiveReframe(shot.reframe)
+          ? "已用手动裁窗，导出不再推拉" : `后期执行「${shot.cameraMove}」`}</p>}
+        <p>切换版本、改剪点、运动参数或文件后须重核。授权随当前画面保存，不自动转给新回片。</p>
+      </div>
 
       <div
         data-testid="motion-review-decision-box"
@@ -173,7 +203,7 @@ export function MotionReviewPanel(props: { projectId: string; shot: Shot }) {
             aria-label="源运动类型"
             data-testid="motion-source-type-select"
             value={sourceMotionType}
-            onChange={(e) => setSourceMotionType(e.target.value as MotionSourceType)}
+            onChange={(e) => { setSourceMotionType(e.target.value as MotionSourceType); setApprovedBasis(null); }}
             className="input-field h-7 px-1.5 text-[10px]"
           >
             {MOTION_SOURCE_TYPES.map((t) => (
@@ -190,7 +220,7 @@ export function MotionReviewPanel(props: { projectId: string; shot: Shot }) {
             aria-label="主运动执行者"
             data-testid="motion-primary-executor-select"
             value={primaryExecutor}
-            onChange={(e) => setPrimaryExecutor(e.target.value as MotionSourceType)}
+            onChange={(e) => { setPrimaryExecutor(e.target.value as MotionSourceType); setApprovedBasis(null); }}
             className="input-field h-7 px-1.5 text-[10px]"
           >
             {MOTION_SOURCE_TYPES.map((t) => (
@@ -207,10 +237,10 @@ export function MotionReviewPanel(props: { projectId: string; shot: Shot }) {
           type="checkbox"
           data-testid="motion-overlay-approved-checkbox"
           checked={overlayApproved}
-          disabled={!canApprove || saving}
+          disabled={!loaded || !canApprove || saving}
           onChange={(e) => setApprovedBasis(e.target.checked ? basis : null)}
         />
-        <span>我已看片核实并明确授权叠加后期运镜/震屏</span>
+        <span>我已看片，确认本次运镜要求及所选震屏（若有）</span>
       </label>
 
       <input
@@ -232,7 +262,7 @@ export function MotionReviewPanel(props: { projectId: string; shot: Shot }) {
         <button
           type="button"
           data-testid="save-motion-review-btn"
-          disabled={saving}
+          disabled={!loaded || saving}
           onClick={() => void handleSave()}
           className="aivora-pressable h-7 px-2.5 rounded-md bg-[var(--accent-primary)] text-white text-[10px] font-medium cursor-pointer shrink-0 disabled:opacity-50"
         >

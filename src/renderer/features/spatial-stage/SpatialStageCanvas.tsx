@@ -188,7 +188,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
         disposed = true;
         worldReadyRef.current = false;
       };
-    }, [sceneImageUrl, worldAssetUrl, spatialWorld, softwareMode, onWorldError]);
+    }, [sceneImageUrl, worldAssetUrl, spatialWorld, softwareMode, onWorldError, width, height]);
 
     // Rebuild geometry & load standee textures ONLY when topology/pose/prop/url changes (NOT on drag!)
     useEffect(() => {
@@ -215,7 +215,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
       return () => {
         disposed = true;
       };
-    }, [structureKey]);
+    }, [structureKey, width, height]);
 
     // Lightweight light-gizmo update (no geometry rebuild of actors or terrain)
     useEffect(() => {
@@ -223,7 +223,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
       if (!refs) return;
       disposeObject3DTree(refs.gizmoGroup);
       applyKeyLightAndGizmo(refs.keyLight, refs.gizmoGroup, blocking.lightAzimuthDeg, blocking.lightElevationDeg);
-    }, [blocking.lightAzimuthDeg, blocking.lightElevationDeg]);
+    }, [blocking.lightAzimuthDeg, blocking.lightElevationDeg, width, height]);
 
     // Fast render pass update on every drag / playhead tick
     useEffect(() => {
@@ -473,7 +473,7 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
         <div className="pointer-events-none absolute top-2.5 left-3 flex items-center gap-1.5 text-[11px]">
           <span className="px-2 py-0.5 rounded-md bg-black/65 text-slate-100 border border-white/10">
             {viewMode === "camera"
-              ? `导演取景器 (${aspectRatio}) · 拖拽环绕 / 右键平移 / WASD·QE 飞行`
+              ? `简化取景器 (${aspectRatio}) · 拖拽环绕 / 右键平移 / WASD·QE 飞行`
               : `俯视沙盘 · 可拖拽角色、机位方块或目标圆环`}
           </span>
           {blocking.actors.map((act) => (
