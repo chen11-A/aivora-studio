@@ -9,7 +9,7 @@ import type {
 } from "../../shared/types/spatial-stage-ipc";
 import {
   authorizeAndReserveBudget,
-  markBudgetEntryDispatched,
+  markBudgetEntryDispatched, releaseUnsentBudget,
   quotePaidAction,
   settleBudgetEntry,
 } from "../jobs/budget-ledger";
@@ -139,7 +139,7 @@ export async function generateSceneSpatialWorld(deps: {
   try {
     const imageBytes = readFileSync(absImage);
     const sourceSha256 = createHash("sha256").update(imageBytes).digest("hex");
-    if (deps.approval && (deps.approval.projectId !== input.projectId || deps.approval.assetId !== input.assetId || deps.approval.mode !== input.mode || deps.approval.sourcePath !== asset.mediaPath || deps.approval.sourceSha256 !== sourceSha256 || deps.approval.modelId !== route.modelId || deps.approval.quotedCents !== quotePaidAction({ kind: "spatial3d", modelId: route.modelId }).quotedCents)) return { ok: false, message: "源图、模型或报价已变化，请重新确认。" };
+    if (deps.approval && (deps.approval.worldDigest !== createHash("sha256").update(JSON.stringify(asset.spatialWorld ?? null)).digest("hex") || deps.approval.projectId !== input.projectId || deps.approval.assetId !== input.assetId || deps.approval.mode !== input.mode || deps.approval.sourcePath !== asset.mediaPath || deps.approval.sourceSha256 !== sourceSha256 || deps.approval.modelId !== route.modelId || deps.approval.quotedCents !== quotePaidAction({ kind: "spatial3d", modelId: route.modelId }).quotedCents)) return { ok: false, message: "源图、模型或报价已变化，请重新确认。" };
     const inputSha256 = createHash("sha256")
       .update(imageBytes)
       .update(`|${route.protocol}|${route.modelId}|${input.mode}`)
@@ -163,13 +163,16 @@ export async function generateSceneSpatialWorld(deps: {
       const currentAsset = deps.projects.openProject(input.projectId).assets.find((item) => item.id === input.assetId);
       const currentRoute = resolveSpatialWorldRoute(deps.globalConfig, input.mode);
       const routeChanged = !currentRoute.ok || JSON.stringify(currentRoute.route) !== JSON.stringify(route);
-      if (routeChanged || currentAsset?.mediaPath !== asset.mediaPath || createHash("sha256").update(readFileSync(absImage)).digest("hex") !== sourceSha256 || (deps.approval && deps.approval.expiresAt <= Date.now())) throw new Error("源图、模型或授权已变化，请重新确认。");
+      if (routeChanged || !currentAsset?.mediaPath || currentAsset.mediaPath !== asset.mediaPath ||
+          JSON.stringify(currentAsset.spatialWorld) !== JSON.stringify(asset.spatialWorld) ||
+          resolveConfinedMediaPath(ws.dirPath, currentAsset.mediaPath) !== absImage ||
+          createHash("sha256").update(readFileSync(absImage)).digest("hex") !== sourceSha256 || (deps.approval && deps.approval.expiresAt <= Date.now())) throw new Error("源图、空间、模型或授权已变化，请重新确认。");
       deps.projects.withProjectDb(input.projectId, (db) => {
-        markBudgetEntryDispatched(db, entry.id);
+        markBudgetEntryDispatched(db, entry);
       });
       dispatched = true;
     } catch (budgetErr) {
-      if (ledgerId && !dispatched) deps.projects.withProjectDb(input.projectId, (db) => settleBudgetEntry(db, ledgerId!, "failed", { note: "请求未发送" }));
+      if (ledgerId && !dispatched) deps.projects.withProjectDb(input.projectId, (db) => releaseUnsentBudget(db, ledgerId!, "请求未发送"));
       return {
         ok: false,
         providerLabel: route.providerLabel,

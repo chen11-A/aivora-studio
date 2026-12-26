@@ -8,7 +8,7 @@ import type { ProjectStore } from "../storage/project-store";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { resolveSpatialWorldRoute } from "./spatial-world-generator";
 
-export type SpatialWorldApproval = { projectId: string; assetId: string; mode: "depth" | "mesh"; sourcePath: string; sourceSha256: string; providerLabel: string; modelId: string; quotedCents: number; routeDigest: string; expiresAt: number };
+export type SpatialWorldApproval = { projectId: string; assetId: string; mode: "depth" | "mesh"; sourcePath: string; sourceSha256: string; providerLabel: string; modelId: string; quotedCents: number; worldDigest: string; routeDigest: string; expiresAt: number };
 const prepared = new Map<string, SpatialWorldApproval>();
 
 function resolveCurrent(projects: ProjectStore, config: GlobalConfigStore, input: GenerateSceneSpatialWorldInput): SpatialWorldApproval {
@@ -20,7 +20,7 @@ function resolveCurrent(projects: ProjectStore, config: GlobalConfigStore, input
   const resolved = resolveSpatialWorldRoute(config, input.mode);
   if (!resolved.ok) throw new Error(resolved.message);
   const route = resolved.route;
-  return { projectId: input.projectId, assetId: input.assetId, mode: input.mode, sourcePath: asset.mediaPath, sourceSha256: sha256FileSyncChunked(absolute), providerLabel: route.providerLabel, modelId: route.modelId, quotedCents: quotePaidAction({ kind: "spatial3d", modelId: route.modelId }).quotedCents, routeDigest: createHash("sha256").update(JSON.stringify([route.providerId, route.protocol, route.baseUrl, route.apiKey, route.secondaryKey, route.modelId])).digest("hex"), expiresAt: Date.now() + 300_000 };
+  return { projectId: input.projectId, assetId: input.assetId, mode: input.mode, sourcePath: asset.mediaPath, worldDigest: createHash("sha256").update(JSON.stringify(asset.spatialWorld ?? null)).digest("hex"), sourceSha256: sha256FileSyncChunked(absolute), providerLabel: route.providerLabel, modelId: route.modelId, quotedCents: quotePaidAction({ kind: "spatial3d", modelId: route.modelId }).quotedCents, routeDigest: createHash("sha256").update(JSON.stringify([route.providerId, route.protocol, route.baseUrl, route.apiKey, route.secondaryKey, route.modelId])).digest("hex"), expiresAt: Date.now() + 300_000 };
 }
 
 export function prepareSpatialWorldApproval(projects: ProjectStore, config: GlobalConfigStore, input: GenerateSceneSpatialWorldInput): PrepareSceneSpatialWorldResult {
@@ -38,6 +38,6 @@ export function consumeSpatialWorldApproval(projects: ProjectStore, config: Glob
   if (input.approvalId) prepared.delete(input.approvalId);
   if (!plan || plan.expiresAt <= Date.now()) throw new Error("生成计划未确认或已过期，请重新准备。");
   const current = resolveCurrent(projects, config, input);
-  if (plan.projectId !== current.projectId || plan.assetId !== current.assetId || plan.mode !== current.mode || plan.sourcePath !== current.sourcePath || plan.sourceSha256 !== current.sourceSha256 || plan.routeDigest !== current.routeDigest || plan.quotedCents !== current.quotedCents) throw new Error("源图、模型、授权或费用已变化，请重新确认。");
+  if (plan.projectId !== current.projectId || plan.assetId !== current.assetId || plan.mode !== current.mode || plan.sourcePath !== current.sourcePath || plan.sourceSha256 !== current.sourceSha256 || plan.worldDigest !== current.worldDigest || plan.routeDigest !== current.routeDigest || plan.quotedCents !== current.quotedCents) throw new Error("源图、空间、模型、授权或费用已变化，请重新确认。");
   return plan;
 }

@@ -1,3 +1,4 @@
+import { defaultProviderRateLimiter } from "../jobs/provider-rate-limiter";
 import { SceneSpatialWorldSchema } from "../../shared/types/spatial-stage";
 import { createHash, createHmac } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -265,6 +266,42 @@ describe("方案 2：场景资产一键生成 3D 空间", () => {
     projects.importAssetImageFromPath({ projectId, assetId: scene.id, sourceFilePath: src });
     return { root, projects, config, projectId, sceneId: scene.id };
   }
+
+  it.each(["expiry","scene","source","credential"])("queued spatial %s invalidation releases the hold without sending", async change => {
+    const { projects, config, projectId, sceneId } = setup();
+    const options = { name: "fal", protocol: "fal-3d" as const, baseUrl: "https://queue.fal.run", apiKey: "fake-only", models: ["fal-ai/trellis-2", "fal-ai/image-preprocessors/depth-anything/v2"], enabled: true };
+    const p = config.saveProvider(options);
+    config.updateRouting({ ...config.getSnapshot().routing, spatial3d: { source: "provider", sourceId: p.id, modelId: "fal-ai/trellis-2" } });
+    const input = { projectId, assetId: sceneId, mode: "depth" as const };
+    const plan = prepareSpatialWorldApproval(projects, config, input);
+    const approval = consumeSpatialWorldApproval(projects, config, { ...input, approvalId: plan.approvalId });
+    const key = "fal-3d:" + p.id;
+    const slots = await Promise.all(Array.from({ length: 4 }, () => defaultProviderRateLimiter.acquire(key, 4)));
+    const ledger = () => projects.withProjectDb(projectId, db => db.get("SELECT status, dispatched_to_network, reserved_cents FROM budget_ledger WHERE kind = 'spatial3d'"));
+    let sent = 0;
+    const pending = generateSceneSpatialWorld({ projects, globalConfig: config, input, approval, fetcher: async () => { sent++; throw Error("offline"); } });
+    try {
+      expect(ledger()).toMatchObject({status: "reserved", dispatched_to_network: 0});
+      if (change === "scene") projects.updateAsset({ projectId, assetId: sceneId, spatialWorld: SceneSpatialWorldSchema.parse({ terrainPreset: "flat" }) });
+      if (change === "source") {
+        const ws = projects.openProject(projectId);
+        writeFileSync(path.join(ws.dirPath, ws.assets.find(a => a.id === sceneId)!.mediaPath!), PNG_1x1.subarray(0, 17));
+      }
+      if (change === "credential") config.saveProvider({ ...options, id: p.id, apiKey: "replaced-only" });
+      if (change === "expiry") vi.spyOn(Date, "now").mockReturnValue(approval.expiresAt + 1);
+    } finally {
+      slots.forEach(release => release());
+    }
+    try {
+      const result = await pending;
+      expect(result.ok).toBe(false);
+      expect(result.message).toContain("重新确认");
+      expect(sent).toBe(0);
+      expect(ledger()).toMatchObject({ status: "released", reserved_cents: 0, dispatched_to_network: 0 });
+      expect(defaultProviderRateLimiter.activeCount(key)).toBe(0);
+    } finally { vi.restoreAllMocks(); }
+  });
+
 
   it("protects both candidate files during cleanup, stale draft saves and explicit adoption", () => {
     const { projects, projectId, sceneId } = setup();
