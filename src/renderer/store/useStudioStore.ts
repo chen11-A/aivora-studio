@@ -45,7 +45,7 @@ export interface StudioStore {
   appVersion: string;
   bootstrap: () => Promise<void>;
   refreshProjects: () => Promise<void>;
-  createProject: (input: CreateProjectInput) => Promise<void>;
+  createProject: (input: CreateProjectInput, start?: "script" | "image" | "video") => Promise<void>;
   openDemoProject: () => Promise<void>;
   openProject: (projectId: string) => Promise<void>;
   deleteProject: (projectId: string) => Promise<void>;
@@ -188,11 +188,20 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       const projects = await client.listProjects();
       if (version === projectListVersion) set({ projects });
     },
-    async createProject(input) {
+    async createProject(input, start = "script") {
       const request = beginStudioOpen();
       const ws = await client.createProject(input);
       if (!isLatestStudioOpen(request)) return;
       enterWorkspace(ws);
+      const target = get().activeShotId;
+      if (start !== "script" && target) {
+        set({ activeStage: "storyboard" });
+        // Only the newly created workspace owns this file picker. Never adopt on import.
+        if (!isLatestStudioOpen(request) || get().workspace?.project.id !== ws.project.id) return;
+        await get().importShotTake(target, start);
+        if (isLatestStudioOpen(request)) await get().refreshProjects();
+        return;
+      }
       await get().refreshProjects();
       if (!isLatestStudioOpen(request)) return;
       flashToast(`已新建作品「${ws.project.name}」`);

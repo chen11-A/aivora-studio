@@ -74,7 +74,7 @@ describe("ModelCenterModal & ScriptStage vault failure visibility", () => {
     }
   });
 
-  it("enables the assistant on request and displays the returned route without a second routing write", async () => {
+  it("previews the refreshed directory without assigning an empty slot", async () => {
     const mc = structuredClone(await client.getModelCenter());
     mc.vaultAvailable = true;
     const account = mc.oauthAccounts.find((item) => item.providerId === "chatgpt-web")!;
@@ -84,7 +84,7 @@ describe("ModelCenterModal & ScriptStage vault failure visibility", () => {
     mc.routing.video = { source: "provider", sourceId: "video", modelId: "keep" };
     const fresh = structuredClone(mc);
     fresh.oauthAccounts.find((item) => item.providerId === "chatgpt-web")!.models = ["fresh-text"];
-    fresh.routing.script = { source: "oauth", sourceId: "chatgpt-web", modelId: "fresh-text" };
+    fresh.oauthAccounts.find(a => a.providerId === "chatgpt-web")!.catalog = { listedCount: 1, fetchedAt: new Date().toISOString(), names: {} };
     const refresh = vi.spyOn(client, "refreshChatGptModels").mockResolvedValue({ ok: true, models: ["fresh-text"], message: "ok" });
     vi.spyOn(client, "getModelCenter").mockResolvedValue(fresh);
     const write = vi.spyOn(client, "updateModelRouting");
@@ -97,9 +97,9 @@ describe("ModelCenterModal & ScriptStage vault failure visibility", () => {
     await act(async () => enable()!.click());
     expect(refresh).toHaveBeenCalledOnce();
     expect(write).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain("ChatGPT · fresh-text");
+    expect(document.body.textContent).toContain("fresh-text");
     expect(useStudioStore.getState().modelCenter?.routing.video).toEqual(mc.routing.video);
-    expect(enable()).toBeNull();
+    expect(useStudioStore.getState().modelCenter?.routing.script).toBeNull();
   });
 
   it("refreshes the account list on demand, switches by slug and preserves video", async () => {
@@ -129,7 +129,8 @@ describe("ModelCenterModal & ScriptStage vault failure visibility", () => {
     expect(document.body.textContent).toContain("账号目录 7 个 · 可选文字模型 6 个");
     expect(change).not.toHaveBeenCalled();
     await act(async () => document.body.querySelector<HTMLButtonElement>('button[title="sixth"]')!.click());
-    expect(change).toHaveBeenCalledWith({ ...mc.routing, script: { ...mc.routing.script, modelId: "sixth" } });
+    expect(change).toHaveBeenCalledWith({ script: { ...mc.routing.script, modelId: "sixth" } }, fresh.routingRevision, undefined);
+    expect(useStudioStore.getState().modelCenter?.routing.video).toEqual(mc.routing.video);
   });
 
   it("offers a video-only Omni preset with an empty masked key field and the official endpoint", async () => {
@@ -169,7 +170,7 @@ describe("ModelCenterModal & ScriptStage vault failure visibility", () => {
     expect(gptErr?.textContent).toContain("未登录／本机无法安全保存凭证");
   });
 
-  it("displays persistent director-split-error and keeps directorProposal null when AI split blocks under vault failure", async () => {
+  it("disables AI while retaining offline pacing and surfaces independent store rejection", async () => {
     const ws = await client.openDemoProject();
     const mc = await client.getModelCenter();
     mc.vaultAvailable = false;
@@ -199,6 +200,11 @@ describe("ModelCenterModal & ScriptStage vault failure visibility", () => {
       runBtn.click();
     });
 
+    expect(runBtn.disabled).toBe(true);
+    expect(splitSpy).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="offline-pacing-options"]')?.textContent).toContain("本地节奏");
+    expect(host.querySelector('[data-testid="run-offline-director-split"]')).not.toBeNull();
+    await act(async () => { await useAiGenerationStore.getState().proposeDirector({ mode: "ai" }); });
     expect(splitSpy).toHaveBeenCalledWith(expect.objectContaining({ mode: "ai" }));
     expect(host.querySelector('[data-testid="director-split-error"]')?.textContent).toContain(
       "未登录／本机无法安全保存凭证",
@@ -207,18 +213,15 @@ describe("ModelCenterModal & ScriptStage vault failure visibility", () => {
   });
 });
 
-it("refreshes Grok through account IPC and reflects only the returned routing", async () => {
+it("keeps legacy Grok visible for sign-out without refreshing or enabling a task", async () => {
   const mc = structuredClone(await client.getModelCenter());
   mc.vaultAvailable = true;
   const acc = mc.oauthAccounts.find(a => a.providerId === "grok-web")!;
   acc.status = "connected";
   acc.models = ["manual"];
-  const updated = structuredClone(mc);
-  updated.routing.image = { source: "oauth", sourceId: "grok-web", modelId: "grok-image" };
-  updated.oauthAccounts.find(a => a.providerId === "grok-web")!.models = ["grok-image", "manual"];
   const refresh = vi.spyOn(client, "refreshOAuthModels").mockResolvedValue({ ok: true, models: ["grok-image", "manual"], message: "ok" });
   const write = vi.spyOn(client, "updateModelRouting");
-  vi.spyOn(client, "getModelCenter").mockResolvedValue(updated);
+  vi.spyOn(client, "getModelCenter").mockResolvedValue(mc);
   await act(async () => {
     useStudioStore.setState({ modelCenterOpen: true, modelCenter: mc });
     root.render(<ModelCenterModal />);
@@ -226,8 +229,10 @@ it("refreshes Grok through account IPC and reflects only the returned routing", 
   const button = (id: string) => document.body.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]')!;
   await act(async () => button("model-advanced-toggle").click());
   await act(async () => button("model-accounts-toggle").click());
-  await act(async () => button("refresh-grok-models").click());
-  expect(refresh).toHaveBeenCalledWith("grok-web");
+  expect(button("refresh-grok-models")).toBeNull();
+  expect(button("oauth-login-btn-grok-web")).toBeNull();
+  expect(document.body.textContent).toContain("退出旧授权");
+  expect(refresh).not.toHaveBeenCalled();
   expect(write).not.toHaveBeenCalled();
-  expect(useStudioStore.getState().modelCenter?.routing.image).toEqual(updated.routing.image);
+  expect(useStudioStore.getState().modelCenter?.routing.image).toEqual(mc.routing.image);
 });

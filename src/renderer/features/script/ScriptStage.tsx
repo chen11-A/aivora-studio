@@ -1,3 +1,5 @@
+import { taskAvailability } from "@shared/task-availability";
+import { useStudioStore } from "../../store/useStudioStore";
 import {
   AlertTriangle,
   Archive,
@@ -26,6 +28,8 @@ import { useScriptStage, SOFT_TARGET_OPTIONS } from "./useScriptStage";
 
 export function ScriptStage() {
   const model = useScriptStage();
+  const snapshot = useStudioStore(s => s.modelCenter);
+  const assistant = taskAvailability(snapshot, "script");
   if (!model) return null;
   const {
     workspace, sidebarCollapsed, toggleSidebar, selectEpisode, createEpisode, editEpisodeScript,
@@ -228,8 +232,9 @@ export function ScriptStage() {
             <button
               type="button"
               data-testid="run-director-split"
-              disabled={directorLoading || charCount === 0 || briefOnly}
-              className="btn-primary w-full"
+              title={assistant.available ? "先检查任务范围和授权" : assistant.reason}
+              disabled={directorLoading || charCount === 0 || briefOnly || !assistant.available}
+              className={assistant.available ? "btn-primary w-full" : "btn-secondary w-full opacity-60"}
               onClick={() => void proposeDirector({ mode: "ai" })}
             >
               {directorLoading ? (
@@ -253,7 +258,7 @@ export function ScriptStage() {
                   type="button"
                   data-testid="run-offline-director-split"
                   disabled={directorLoading || charCount === 0 || briefOnly}
-                  className="btn-secondary w-full text-[11px] h-7 px-2"
+                  className={`${assistant.available ? "btn-secondary" : "btn-primary"} w-full text-[11px] h-7 px-2`}
                   onClick={() => void proposeDirector({ mode: "offline", offlineOption: "conservative" })}
                   title="不调用云端 AI 模型，按本地规则逐句保留分镜"
                 >
@@ -274,7 +279,7 @@ export function ScriptStage() {
                 data-testid="offline-pacing-disclaimer"
                 className="text-[10px] text-[var(--text-secondary)] leading-snug"
               >
-                本地规则建议，非模型/观众评估（两者均非 AI 创作）。保守方案逐句保留；变化合镜仅合并来源与说话人明确的相邻短句，保持台词、说话人与出处不变，采纳后可撤销；有意重复可保留。
+                本地规则建议，非模型/观众评估。保守方案逐句保留，变化方案仅合并出处与说话人明确的相邻短句。采纳后可撤销。去分镜页点「本集节奏」补空镜图卡，播放整集。
               </p>
             </div>
 

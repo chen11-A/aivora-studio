@@ -39,6 +39,8 @@ export function ProjectHome() {
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>("16:9");
   const [stylePreset, setStylePreset] = useState("胶片电影感 · 温暖写实");
   const [initialScript, setInitialScript] = useState("");
+  const [start, setStart] = useState<"script" | "image" | "video">("script");
+  const [creationError, setCreationError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [recovering, setRecovering] = useState(false);
@@ -78,16 +80,20 @@ export function ProjectHome() {
   async function handleCreate() {
     if (!name.trim() || submitting) return;
     setSubmitting(true);
+    setCreationError("");
     try {
       await createProject({
         name: name.trim(),
         aspectRatio,
         stylePreset: stylePreset.trim() || undefined,
         initialScript: initialScript.trim() || undefined,
-      });
+      }, start);
       setCreateOpen(false);
       setName("");
       setInitialScript("");
+      setStart("script");
+    } catch (error) {
+      setCreationError(cleanIpcError(error, "创建未完成，请先核对作品库。"));
     } finally {
       setSubmitting(false);
     }
@@ -297,23 +303,24 @@ export function ProjectHome() {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         ariaLabel="新建作品"
-        maxWidthClass="max-w-[460px]"
-        className="p-5 flex flex-col gap-4"
+        disableClose={submitting}
+        maxWidthClass="max-w-[480px]"
+        className="max-h-[calc(100dvh-2rem)] p-5 flex flex-col gap-4"
       >
         <div className="flex items-center justify-between">
-          <h2 className="text-[16px] font-semibold text-[var(--text-primary)]">新建短剧作品</h2>
+          <h2 className="text-[16px] font-semibold text-[var(--text-primary)]">新建作品</h2>
           <button
             type="button"
             aria-label="关闭"
             className="aivora-pressable p-1 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
-            onClick={() => setCreateOpen(false)}
+            disabled={submitting} onClick={() => setCreateOpen(false)}
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <form
-          className="flex flex-col gap-4"
+          className="panel-scroll min-h-0 overflow-y-auto flex flex-col gap-4 px-0.5"
           onSubmit={(e) => {
             e.preventDefault();
             void handleCreate();
@@ -368,6 +375,21 @@ export function ProjectHome() {
             </span>
           </div>
 
+          <fieldset className="flex flex-col gap-1.5" disabled={submitting}>
+            <legend className="mb-1 text-xs text-[var(--text-secondary)]">从哪里开始</legend>
+            <SlidingSegmentedControl<"script" | "image" | "video">
+              ariaLabel="创作起点" tone="surface" fullWidth value={start} onChange={setStart}
+              options={[
+                { id: "script", content: () => <span>输入故事</span> },
+                { id: "image", content: () => <span>导入图片</span> },
+                { id: "video", content: () => <span>导入视频</span> },
+              ]} />
+            <p className="text-[11px] text-[var(--text-muted)]" aria-live="polite">
+              {start === "script" ? "可以先写故事或粘贴剧本，再用本地规则拆镜，免费预演节奏。"
+                : "先建作品，再选择本地文件加入首镜候选。取消选文件仍保留作品，素材不会上传。"}
+            </p>
+          </fieldset>
+
           <div className="flex flex-col gap-1.5">
             <label htmlFor="new-project-style" className="text-[12px] text-[var(--text-secondary)]">整体画风</label>
             <input
@@ -389,8 +411,9 @@ export function ProjectHome() {
             />
           </div>
 
+          {creationError && <p role="alert" className="text-xs text-[var(--accent-danger-text)]">{creationError}</p>}
           <div className="flex items-center justify-end gap-2 pt-1">
-            <button type="button" className="btn-secondary" onClick={() => setCreateOpen(false)}>
+            <button type="button" className="btn-secondary" disabled={submitting} onClick={() => setCreateOpen(false)}>
               取消
             </button>
             <button
@@ -399,7 +422,7 @@ export function ProjectHome() {
               data-testid="confirm-create-project"
               disabled={!name.trim() || submitting}
             >
-              {submitting ? "创建中…" : "创建并进入工作台"}
+              {submitting ? "创建中…" : start === "script" ? "创建并进入工作台" : start === "image" ? "创建并选图片" : "创建并选视频"}
             </button>
           </div>
         </form>

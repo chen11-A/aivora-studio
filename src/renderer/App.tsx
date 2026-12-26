@@ -102,7 +102,7 @@ export function App() {
 
   return (
     <StudioErrorBoundary>
-      <StudioShell key={studioSessionToken()}>
+      <StudioShell key={"studio-" + studioSessionToken()}>
         <StageContainer viewKey={viewKey}>
           <Suspense fallback={null}>
             {!workspace ? (
@@ -121,7 +121,7 @@ export function App() {
           </Suspense>
         </StageContainer>
       </StudioShell>
-      <Suspense key={studioSessionToken()} fallback={null}>
+      <Suspense key={"overlay-" + studioSessionToken()} fallback={null}>
         {mountExportModal && readiness && <ExportModal readiness={readiness} />}
         {mountModelCenter && <ModelCenterModal />}
         {mountConfirmJob && <ConfirmJobModal />}
