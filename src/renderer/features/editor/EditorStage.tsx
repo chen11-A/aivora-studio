@@ -1,4 +1,4 @@
-import { previewTimelineSnapshotKey } from "@shared/preview-timeline";
+import { previewSegmentPosition } from "@shared/preview-timeline";
 import { JianyingRoundtripDrawer, type FeedbackAnchor } from "../../components/JianyingRoundtripPanel";
 import { episodeSubtitleFixedDigest, isEpisodeSubtitleTrackStale } from "@shared/episode-subtitle-track";
 import { cancelPlayheadRestore, pendingPlayheadRestore, savePlayhead } from "../../store/resume-playhead";
@@ -271,7 +271,7 @@ export function EditorStage() {
     });
   }, [epShots, workspace, playback.segments]);
 
-  const [feedback, setFeedback] = useState<{ shotId: string; episodeId: string; projectId: string; anchor: FeedbackAnchor } | null>(null);
+  const [feedback, setFeedback] = useState<{ shotId: string; episodeId: string; projectId: string; offsetSec: number } | null>(null);
   const openFeedback = () => {
     if (!workspace || !currentShot || !previewPlan.synced) return;
     const seg = playback.segments.find(s => s.shot.id === currentShot.id);
@@ -279,10 +279,19 @@ export function EditorStage() {
     if (playback.playing) playback.togglePlay();
     const atCursor = playheadShot?.id === currentShot.id;
     setFeedback({ shotId: currentShot.id, episodeId: currentShot.episodeId, projectId: workspace.project.id,
-      anchor: { episodeTimeSec: atCursor ? playback.playheadSec : seg.startSec,
-        sourceTimeSec: atCursor ? playback.sourceVideoTimeSec : seg.trimInSec,
-        expectedTakeId: seg.visualTakeId ?? null, expectedEpisodeDigest: previewTimelineSnapshotKey(workspace, currentShot.episodeId) } });
+      offsetSec: atCursor ? Math.max(0, playback.playheadSec - seg.startSec) : 0 });
   };
+  // Follow the original shot and its local offset, never a different shot at the old episode clock.
+  const feedbackAnchor = useMemo<FeedbackAnchor | null>(() => {
+    const timeline = previewPlan.timeline;
+    if (!feedback || !previewPlan.synced || !timeline || timeline.projectId !== feedback.projectId ||
+        timeline.episodeId !== feedback.episodeId) return null;
+    const segment = timeline.windows.find(w => w.shotId === feedback.shotId);
+    if (!segment) return null;
+    const episodeTimeSec = Math.min(segment.startSec + feedback.offsetSec, Math.max(segment.startSec, segment.endSec - 0.001));
+    return { episodeTimeSec, sourceTimeSec: previewSegmentPosition(segment, episodeTimeSec).sourceVideoTimeSec,
+      expectedTakeId: segment.visualTakeId, expectedEpisodeDigest: timeline.snapshotKey };
+  }, [feedback, previewPlan.timeline, previewPlan.synced]);
   if (!workspace || !readiness) return null;
   const isPortrait = workspace.project.aspectRatio === "9:16";
   const foundIdx = currentShot ? epShots.findIndex((s) => s.id === currentShot.id) : -1;
@@ -296,7 +305,7 @@ export function EditorStage() {
     >
       {feedback && feedback.projectId === workspace.project.id && feedback.episodeId === effectiveEpId &&
         <JianyingRoundtripDrawer open onClose={() => setFeedback(null)} projectId={feedback.projectId}
-          episodeId={feedback.episodeId} activeShotId={feedback.shotId} anchor={feedback.anchor} shots={epShots} />}
+          episodeId={feedback.episodeId} activeShotId={feedback.shotId} anchor={feedbackAnchor} shots={epShots} />}
       <div className="aivora-editor-top min-h-0 overflow-hidden">
         <EditorClipsBin items={clipBinItems} activeIndex={highlightedIndex} onSelectShot={actions.onSelectShot} />
 

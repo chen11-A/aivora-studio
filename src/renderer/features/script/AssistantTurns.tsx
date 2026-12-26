@@ -137,7 +137,7 @@ export function AssistantTurns(props: {
                     {applyingTurnId ? "处理中…" : "本地整场 A/B · 共用原混音（无在线费用）"}
                   </button>}
                   {comparison?.turnId === turn.id && comparison.candidateId === candidateId && <>
-                    <SeamSynchronizedCompare key={comparison.token} preview={comparison.preview}
+                    <SeamSynchronizedCompare scope="episode" key={comparison.token} preview={comparison.preview}
                       projectId={workspace.project.id} candidateId={candidateId} />
                     <button type="button" disabled={!!applyingTurnId} className="btn-primary"
                       onClick={() => void handleAcceptProposal(turn.id, "adopt")}>保留原声并采用画面与提案</button>

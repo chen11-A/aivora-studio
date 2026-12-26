@@ -73,7 +73,7 @@ export function resolveJianyingDegradationState(
 type RoundtripTab = "jianying" | "qc_export" | "feedback";
 
 export function JianyingRoundtripPanel(props: {
-  anchor?: FeedbackAnchor;
+  anchor?: FeedbackAnchor | null;
   projectId: string;
   episodeId: string;
   shots?: Shot[];
@@ -385,7 +385,7 @@ export function JianyingRoundtripPanel(props: {
 }
 
 export function JianyingRoundtripDrawer(props: {
-  anchor?: FeedbackAnchor;
+  anchor?: FeedbackAnchor | null;
   open: boolean;
   onClose: () => void;
   projectId: string;
@@ -421,7 +421,7 @@ export function JianyingRoundtripDrawer(props: {
       <div className="panel-scroll flex-1 p-4">
         {open && projectId && episodeId && (
           <JianyingRoundtripPanel
-            anchor={props.anchor} initialTab={props.anchor ? "feedback" : "jianying"}
+            anchor={props.anchor} initialTab={props.anchor !== undefined ? "feedback" : "jianying"}
             projectId={projectId}
             episodeId={episodeId}
             shots={shots}

@@ -24,7 +24,8 @@ type RoundtripTab = "jianying" | "qc_export" | "feedback";
 export type FeedbackAnchor = { episodeTimeSec: number; sourceTimeSec: number; expectedTakeId: string | null; expectedEpisodeDigest: string };
 
 export function RoundtripTools(props: {
-  anchor?: FeedbackAnchor;
+  // undefined means an unanchored note; null means a timeline selection awaiting a verified snapshot.
+  anchor?: FeedbackAnchor | null;
   projectId: string;
   episodeId: string;
   shots: Shot[];
@@ -56,6 +57,9 @@ export function RoundtripTools(props: {
     aiTurns: [],
   });
   const [feedbackNote, setFeedbackNote] = useState("");
+  const [draftDigest, setDraftDigest] = useState<string>();
+  const pending = props.anchor === null || (props.anchor !== undefined && selectedShotId !== activeShotId);
+  const changed = Boolean(feedbackNote.trim() && props.anchor && draftDigest !== props.anchor.expectedEpisodeDigest);
   const [savingFeedback, setSavingFeedback] = useState(false);
 
   const loadId = useRef(0);
@@ -89,7 +93,7 @@ export function RoundtripTools(props: {
       });
       if (requestId === loadId.current) setFeedbackState(res);
     } catch {
-      // ignore transient error
+      if (requestId === loadId.current) setFeedbackState(previous => ({ ...previous, aiTurns: [] }));
     }
   }, [projectId, selectedShotId]);
 
@@ -98,8 +102,11 @@ export function RoundtripTools(props: {
   }, [loadExportOptions]);
 
   useEffect(() => {
+    if (tab !== "feedback") return;
+    setFeedbackState(previous => ({ ...previous, aiTurns: [] }));
     void loadShotFeedback();
-  }, [loadShotFeedback]);
+    return () => { loadId.current++; };
+  }, [loadShotFeedback, tab, workspace]);
 
   async function handleRunOverseasQc() {
     setRunningQc(true);
@@ -136,6 +143,7 @@ export function RoundtripTools(props: {
   }
 
   async function handleSaveFeedback() {
+    if (pending || changed || savingFeedback) return;
     const trimmed = feedbackNote.trim();
     if (!selectedShotId) {
       showToast("请先选择一个镜头再提交批注");
@@ -162,7 +170,8 @@ export function RoundtripTools(props: {
         showToast("保存镜头批注失败");
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      showToast(message.replace(/^Error invoking remote method .*?: Error: /, ""));
     } finally {
       setSavingFeedback(false);
     }
@@ -336,7 +345,7 @@ export function RoundtripTools(props: {
               {props.anchor && <span> · 集内 {props.anchor.episodeTimeSec.toFixed(2)}s · 源片 {props.anchor.sourceTimeSec.toFixed(2)}s</span>}
             </span>
             <select
-              disabled={savingFeedback || Boolean(props.anchor)}
+              disabled={savingFeedback || props.anchor !== undefined}
               data-testid="feedback-shot-select"
               value={selectedShotId}
               onChange={(e) => setSelectedShotId(e.target.value)}
@@ -359,14 +368,22 @@ export function RoundtripTools(props: {
               disabled={savingFeedback}
               data-testid="feedback-note-input"
               value={feedbackNote}
-              onChange={(e) => setFeedbackNote(e.target.value)}
+              onChange={(e) => {
+                if (!feedbackNote.trim()) setDraftDigest(props.anchor?.expectedEpisodeDigest);
+                setFeedbackNote(e.target.value);
+              }}
               placeholder="输入针对当前镜头的修改批注（例如：台词第 2 秒处需要人物转身，请加强近景表情）"
               className="input-field resize-none h-20 text-[11px]"
             />
+            {pending && <p role="status">等待当前镜头时间轴同步。若镜头已移除，请重新选镜。</p>}
+            {changed && !pending && <button type="button" className="btn-secondary" data-testid="feedback-reanchor"
+              onClick={() => setDraftDigest(props.anchor?.expectedEpisodeDigest)}>
+              画面或时间轴已变化，确认将草稿定位到上方新时间
+            </button>}
             <button
               type="button"
               data-testid="feedback-save-btn"
-              disabled={savingFeedback || !selectedShotId}
+              disabled={savingFeedback || !selectedShotId || pending || changed}
               onClick={() => void handleSaveFeedback()}
               className="btn-primary h-8 px-3 text-[11px] self-end"
             >
@@ -414,7 +431,7 @@ export function RoundtripTools(props: {
                     className="rounded-lg bg-[var(--accent-primary-soft)] border border-[var(--accent-primary-border)] p-2 text-[11px]"
                   >
                     <div className="text-[10px] text-[var(--text-muted)]">
-                      状态：{turn.status} · {turn.createdAt}
+                      状态：{turn.acceptedAt ? "已采纳" : "未采纳"} · {turn.createdAt}
                     </div>
                     <div className="mt-0.5">{turn.suggestion}</div>
                   </div>
