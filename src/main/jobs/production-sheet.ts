@@ -53,7 +53,8 @@ export function productionSheet(
         native && movie?.hasAudio && shot.nativeAudioEnabled !== false ? " · 原声裁窗 " + win.activePlaybackSec.toFixed(2) + " 秒" : "") +
       (request !== null ? " · 视频拟请求 " + request + " 秒" : " · 本轮无视频请求");
     const deps = [ws.scenes.find(scene => scene.id === shot.sceneId)?.title ?? "场次待核"];
-    if (shot.visibleTextConstraint) deps.push(readingHint(shot));
+    const hint = readingHint(shot);
+    if (hint) deps.push(hint);
     deps.push(...audienceReview(shot));
     const technique = shot.performanceSheet?.technique;
     if (technique) deps.push("本镜技法 · " + technique.instruction, "空间复核 · " + technique.spatialCheck);

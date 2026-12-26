@@ -330,7 +330,7 @@ export function ConfirmJobModal() {
             )}
           </div>
 
-          {targetShot?.visibleTextConstraint && activePlan.kind==="video" &&
+          {targetShot && activePlan.kind==="video" &&
             <p className="text-xs text-amber-400">{readingHint(targetShot)}</p>}
           {action === "export" && (
             <section className="rounded-xl border border-[var(--border-subtle)] p-3 space-y-2 text-[12px] text-[var(--text-secondary)]">

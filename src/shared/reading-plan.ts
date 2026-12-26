@@ -6,8 +6,15 @@ export function readingTarget(text: string) {
   return Math.max(2, Math.ceil(count * 2.5) / 10);
 }
 
-export function quotedReading(shot: Shot) {
-  const raw = shot.visibleTextConstraint?.trim() ?? "";
+const readability = /可读|读清|读出|辨认|认清|看清文字|清晰可见|原文|正文|署名|落款|写着|显字|文字内容|字样/u;
+const optional = /(?:无需|不必|不用|禁止|不可|暂不|不能|不让).{0,8}(?:读|看清|辨认|显|露出)/u;
+
+function mustRead(shot: Shot) {
+  return (shot.performanceSheet?.keepConstraints ?? []).filter(line =>
+    line.trim().startsWith("本镜必须交代：") && readability.test(line) && !optional.test(line));
+}
+
+function literalReading(raw: string) {
   const parts: string[] = [];
   // Quoted text may include line breaks or semicolons. Keep those inside the literal.
   for (const part of raw.matchAll(/[「“『"]([^」”』"]+)[」”』"]|([^；;\n「“『"]+)/gu)) {
@@ -17,12 +24,27 @@ export function quotedReading(shot: Shot) {
       if (literal?.[1]?.trim()) parts.push(literal[1]);
     }
   }
-  return parts.join("").trim();
+  const text = parts.join("").trim();
+  if (text) return text;
+  // A single plain literal may also be entered without a label. Never time surrounding directions.
+  return raw && !/[；;\n「」“”"：:]/u.test(raw) &&
+    !/禁止|只露|仅露|不许|不要|不得|避免|只能|只可|字形|乱码|布局|正楷|变形|字幕|招牌|片名|必须|文字|信纸|画面|纸面|清晰|可见/u.test(raw) &&
+    !readability.test(raw) && !optional.test(raw) ? raw : "";
+}
+
+export function quotedReading(shot: Shot) {
+  const explicit = literalReading(shot.visibleTextConstraint?.trim() ?? "");
+  return explicit || mustRead(shot).map(literalReading).join("");
 }
 
 export function missingReading(shot: Shot) {
   const raw = shot.visibleTextConstraint ?? "";
-  return !quotedReading(shot) && /可读|读清|读出|辨认|认清|清晰|原文|正文|署名|落款|写着|显字|文字内容|字样/u.test(raw)
+  const required = mustRead(shot);
+  const visible = literalReading(raw.trim());
+  const audience = required.map(literalReading).join("");
+  if (visible && audience && !visible.replace(/\s/gu, "").includes(audience.replace(/\s/gu, "")))
+    return "表演单必读原文与画面文字要求不一致，请先统一。";
+  return !visible && !audience && (required.length || (readability.test(raw) && !optional.test(raw)))
     ? "请在可见文字要求中用「」或“原文：”写出完整文字，再核对阅读时间。" : null;
 }
 
