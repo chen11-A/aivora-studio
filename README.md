@@ -1,6 +1,8 @@
 # AIVORA Studio
 
-> 面向漫剧与短剧创作者的本地优先桌面工作台（Electron 36 + TypeScript + React 19 + `node:sqlite` + 内置 FFmpeg 8.1，原生支持 Windows x64 与 Linux x64）。
+> 面向漫剧与短剧创作者的本地优先桌面工作台（Electron 36 + TypeScript + React 19 + `node:sqlite`，面向 Windows x64 与 Linux x64）。
+
+媒体导出需要可用的 FFmpeg 和 FFprobe。程序依次检查 `AIVORA_FFMPEG_PATH`、`AIVORA_FFPROBE_PATH` 各自指定的路径、应用资源目录下的 `media`、工作目录下的 `resources/media` 和系统 `PATH`。源码仓库未附带这两个二进制文件。发行包是否包含它们及具体版本需以实际探测结果为准。硬件编码不可用时可使用 CPU 编码器 `libx264`。
 
 ## 核心设计原则
 

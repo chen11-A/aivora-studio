@@ -365,8 +365,22 @@ export function collectProjectMediaReferences(
   }
 
   // Also scan project-local skill templates and export sidecars/subtitles for media references.
-  scanTextDirectoryForRefs(realProjectDir, ".aivora", new Set([".md", ".json", ".txt"]), extractEmbeddedRefs, 3);
-  scanTextDirectoryForRefs(realProjectDir, "exports", new Set([".srt", ".ass", ".vtt", ".json"]), extractEmbeddedRefs, 2);
+  const collectSidecar = (text: string) => {
+    // JSON paths can contain whitespace and escaped separators. Preserve markdown
+    // links and quoted paths too, alongside the original loose token scan.
+    try { collect(JSON.parse(text)); } catch { /* free-form sidecar */ }
+    extractEmbeddedRefs(text);
+    for (const match of text.matchAll(/\]\(([^)\r\n]+)\)/g)) {
+      const target = match[1]!.trim();
+      addRef(target);
+      try { addRef(decodeURIComponent(target)); } catch { /* literal percent sign */ }
+    }
+    for (const match of text.matchAll(/(?:assets|\.cache[\\/](?:segments|seam-previews|waveforms)|exports[\\/]\.seam-previews)[\\/][^\r\n"'<>]+/gi)) {
+      addRef(match[0]);
+    }
+  };
+  scanTextDirectoryForRefs(realProjectDir, ".aivora", new Set([".md", ".json", ".txt"]), collectSidecar, 3);
+  scanTextDirectoryForRefs(realProjectDir, "exports", new Set([".srt", ".ass", ".vtt", ".json"]), collectSidecar, 2);
 
   return { referenced, referencedIdentities };
 }

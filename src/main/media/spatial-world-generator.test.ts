@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { equivFocalMmToFovDeg, fovDegToEquivFocalMm, syncStaticEndKeyframes } from "../../shared/spatial-lens";
 import { autoInferShotBlocking } from "../../shared/spatial-auto-blocking";
 import {
@@ -286,6 +286,24 @@ describe("方案 2：场景资产一键生成 3D 空间", () => {
     projects.updateAsset({ ...input, spatialWorld: { ...draft, worldAssetPath: candidate.mediaPath, backdropMode: candidate.backdropMode } });
     expect(world()?.worldAssetPath).toBe(candidate.mediaPath);
     expect(world()?.candidates).toEqual([candidate]);
+  });
+
+  it("rejects expired and cross-mode spatial approvals before submission", () => {
+    const { projects, config, projectId, sceneId } = setup();
+    const p = config.saveProvider({ name: "fal", protocol: "fal-3d", baseUrl: "https://queue.fal.run", apiKey: "key", models: ["fal-ai/trellis-2", "fal-ai/image-preprocessors/depth-anything/v2"], enabled: true });
+    config.updateRouting({ ...config.getSnapshot().routing, spatial3d: { source: "provider", sourceId: p.id, modelId: "fal-ai/trellis-2" } });
+    const input = { projectId, assetId: sceneId, mode: "depth" as const };
+    const first = prepareSpatialWorldApproval(projects, config, input);
+    expect(first.ok).toBe(true);
+    expect(() => consumeSpatialWorldApproval(projects, config, { ...input, mode: "mesh", approvalId: first.approvalId })).toThrow(/变化/);
+    expect(() => consumeSpatialWorldApproval(projects, config, { ...input, approvalId: first.approvalId })).toThrow(/过期/);
+    const second = prepareSpatialWorldApproval(projects, config, input);
+    expect(second.ok).toBe(true);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 300_001);
+    try {
+      expect(() => consumeSpatialWorldApproval(projects, config, { ...input, approvalId: second.approvalId })).toThrow(/过期/);
+    } finally { clock.mockRestore(); }
   });
 
   it("confirms the actual depth model and keeps results from a changed source as a visible candidate", async () => {
