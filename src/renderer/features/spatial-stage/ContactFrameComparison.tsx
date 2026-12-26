@@ -331,6 +331,7 @@ function Calibration({ real, still, marks, at, url, aspect, prior }: {
         }}>撤销</button>
       <button type="button" className={button} onClick={() => { changeAlignment();setPicking(undefined);setMotion(undefined);setReview(undefined);setSource([]); setTarget([]); setWitnesses([]); setPreserveThrough(false); setMarkZone(false); setZone([]); }}>重标</button>
     </div>
+    {prior?.phase==="夹紧" && prior.gripObserved!==true && <p className="text-amber-400">上一节点未确认夹持，仅用作跟踪参考。</p>}
     {!markZone && !picking && <ContactTrail key={prior ? calibrationIdentity(prior) : "none"} real={real} prior={prior} url={url}
       at={at} aspect={aspect} sight={{real:target,witnesses,motion}}
       onAdopt={suggestion=>{
@@ -415,7 +416,7 @@ function Calibration({ real, still, marks, at, url, aspect, prior }: {
           "青色虚线指向预演夹点的停留位置，按书页平面投影。镜头运动或纸张抬起会影响估算。"}</p>
         <label className="block"><input type="checkbox" checked={observed} disabled={!grip || !model || !inPicture(model.grip) || !inPicture(model.destination)}
           onChange={e=>{marks.invalidate();setObserved(e.target.checked);}}/> 已看清指腹夹住纸角，底片与简模压页方向一致</label>
-        <ContactGoalReview projectId={marks.projectId} choices={marks.choices} real={real} model={model}
+        <ContactGoalReview projectId={marks.projectId} choices={marks.choices} real={real} mirrored={marks.mirrored} model={model}
           witnesses={witnesses} paperMark={motion?.paper} zone={protectedRect} review={review}
           onChange={next=>{marks.invalidate();setReview(next);setMessage("");}}/>
       </>}

@@ -81,11 +81,23 @@ describe("local book plane and motion",()=>{
     const point=PageAlignmentSchema.parse({
       shotId:"s",takeId:"take",mediaSha256:"a".repeat(64),basis:"b".repeat(64),phase:"夹紧",mirrored:true,
       stage:page,real:page,stageAspect:1.6,previewSec:2.1,sourceSec:50.5/24,preserveThrough:true,
-      witnesses:[[.7,.4]],gripObserved:true,goalReview:{sha256:"f".repeat(64),sourcePaper:[.73,.4],
+      witnesses:[[.7,.4],[.75,.3],[.75,.7]],gripObserved:true,goalReview:{sha256:"f".repeat(64),sourcePaper:[.73,.4],
+        travel:{aspect:9/16,from:[.7,.4],to:[.5,.4]},
         points:[[.5,.4],[.53,.4],[.75,.3],[.75,.7]],checked:true,path:"must-be-dropped"},
     });
     expect(calibrationIdentity(point)).not.toContain("must-be-dropped");
     expect(contactBindingIssue(point,51,"left",2.1)).toBeNull();
+    const old={...point,goalReview:{...point.goalReview!,travel:undefined}};
+    expect(contactBindingIssue(old,51,"left",2.1)).toContain("旧标定");
+    expect(contactBindingIssue({...point,witnesses:[[.7,.4]]},51,"left",2.1)).toContain("压页");
+    const issue=(points:typeof point.witnesses)=>contactBindingIssue({
+      ...point,goalReview:{...point.goalReview!,points}
+    },51,"left",2.1);
+    expect(issue([[.5,.4],[.729,.4],[.75,.3],[.75,.7]])).toContain("抽向");
+    expect(issue([[.5,.4],[.64,.4],[.75,.3],[.75,.7]])).toContain("手纸位移");
+    expect(issue([[.5,.4],[.53,.4],[.95,.3],[.95,.7]])).toContain("压边漂移");
+    expect(issue([[.8,.4],[.83,.4],[.75,.3],[.75,.7]])).toContain("抽向");
+    expect(issue([[.5,.5],[.53,.5],[.75,.3],[.75,.7]])).toContain("偏离");
     const changed={...point,goalReview:{...point.goalReview!,checked:false,sha256:"0".repeat(64)}};
     expect(calibrationIdentity(point)).not.toEqual(calibrationIdentity(changed));
     expect(contactBindingIssue(changed,51,"left",2.1)).toContain("目标图");

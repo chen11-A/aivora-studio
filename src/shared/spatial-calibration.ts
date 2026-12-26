@@ -22,6 +22,9 @@ const pixelMark = z.tuple([coordinate,coordinate]);
 // Points are observations by the editor, not a detector result or export consent.
 const GoalReviewSchema = z.object({
   sha256:digest,
+  // The normalized guide is measured in the real frame, not the 3D canvas.
+  // Keep earlier marks readable, but ask the author to recheck missing data.
+  travel:z.object({ aspect:z.number().finite().positive().max(10), from:pixelMark, to:pixelMark }).optional(),
   sourcePaper:pixelMark.optional(),
   points:z.array(pixelMark).max(12),
   checked:z.boolean(),
@@ -83,6 +86,41 @@ export function calibrationIdentity(point: PageAlignment) {
   return JSON.stringify(PageAlignmentSchema.parse(point));
 }
 
+/** Recompute from stored landmarks at both author confirmation and handoff.
+ * All distances are fractions of source frame height. This is an authoring
+ * tolerance, not evidence of physically continuous contact between the images. */
+export function goalTravelIssue(witnesses: PagePoint[], mirrored: boolean, goal: GoalReview) {
+  const [finger,a,b] = witnesses;
+  const [end,paper,c,d] = goal.points;
+  const start = goal.sourcePaper;
+  const travel = goal.travel;
+  if (!travel) return "目标图缺少本次预演的投影或旧标定未复核，请重新打开同机位目标图。";
+  if (!finger || !start || !end || !paper || !c || !d || ![4,12].includes(goal.points.length))
+    return "请完成底片和目标图的夹点、纸角和压页标记。";
+  if (!a || !b || !visibleRetainingEdge(witnesses) || !visibleRetainingEdge([end,c,d]))
+    return "无法核对压页漂移。请在底片和目标图标明同一条可见压边，画框不能代替。";
+  const {aspect,from,to}=travel;
+  const vector=(u:PagePoint,v:PagePoint):PagePoint=>[(v[0]-u[0])*aspect,v[1]-u[1]];
+  const distance=(u:PagePoint,v:PagePoint)=>Math.hypot(...vector(u,v));
+  if (distance(finger,start)<=.005 || distance(end,paper)<=.005)
+    return "夹点和纸角共用同一位置，请分开标记。";
+  const axis=vector(from,to);
+  const hand=vector(finger,end), sheet=vector(start,paper);
+  const span=Math.hypot(...axis), side=mirrored ? -1 : 1;
+  if (span<.01 || axis[0]*side<=0) return "投影行程过短或方向和预演抽向相反，请重新标定。";
+  for (const point of [hand,sheet]) {
+    if (point[0]*side<=0 || (axis[0]*point[0]+axis[1]*point[1])/span<=.005)
+      return "手指或纸角没有沿指定抽向移动，请核对底片和目标图标点。";
+    if (Math.abs(axis[0]*point[1]-axis[1]*point[0])/span>.03)
+      return "移动偏离预演方向超过画高 3%，请核对机位或重新标点。";
+  }
+  if (Math.hypot(hand[0]-sheet[0],hand[1]-sheet[1])>.03)
+    return "手纸位移差超过画高 3%，请核对是否跟手并重新标点。";
+  if (Math.max(distance(a,c),distance(b,d))>.03)
+    return "压边漂移超过画高 3%，请核对同一条压边的标点顺序和机位。";
+  return null;
+}
+
 export function contactBindingIssue(point: PageAlignment, lockedFrames: number, side?: "left"|"right", previewSec?:number) {
   if (point.phase !== "夹紧" || Math.floor(point.sourceSec * 24 + 1e-8) !== lockedFrames - 1)
     return "请在夹紧节点对照保留段最后一帧。";
@@ -91,8 +129,9 @@ export function contactBindingIssue(point: PageAlignment, lockedFrames: number, 
   if (side !== (point.mirrored ? "left" : "right")) return "标定的预演抽向已变，请重新核对。";
   if (!point.witnesses.length) return "夹点未知，请在实帧标记后再带入。";
   if (point.gripObserved !== true) return "请看清指腹与纸角的夹持，再确认接触并保存。";
-  if (point.goalReview && (!point.goalReview.checked || !point.goalReview.sourcePaper ||
-      point.goalReview.points.length < 4 || !visibleRetainingEdge([point.goalReview.points[0]!,...point.goalReview.points.slice(2,4)])))
-    return "请核对同机位目标图上的手、纸和压页边，或移除目标对照后重新保存。";
+  if (point.goalReview) {
+    if (!point.goalReview.checked) return "请核对同机位目标图上的手、纸和压页边后重新保存。";
+    return goalTravelIssue(point.witnesses, point.mirrored, point.goalReview);
+  }
   return null;
 }
