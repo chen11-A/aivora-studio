@@ -149,7 +149,7 @@ export type RepairSheetEvidence = {
 };
 
 export type PrepareRepairSheetRequest = Pick<DirectorShotAssistantRequest,
-  "projectId" | "shotId" | "approvedContext" | "approvedRoute" | "approvedConnection"> & { candidateTakeId: string };
+  "projectId" | "shotId" | "feedbackId" | "approvedContext" | "approvedRoute" | "approvedConnection"> & { candidateTakeId: string };
 
 export type RepairSheetPreview =
   | { ok: true; previewId: string; evidence: RepairSheetEvidence; imageUrl: string }

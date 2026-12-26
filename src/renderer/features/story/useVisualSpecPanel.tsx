@@ -12,6 +12,7 @@ import type {
 
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
+import { notifyVisualSpecChange } from "./useVisualSpecReviewNotices";
 
 const EMPTY_CONTENT: VisualSpecContent = {
   palette: "",
@@ -174,6 +175,7 @@ export function useVisualSpecPanel({
         reason: reason.trim(),
         frozen: freezeOnSave,
       });
+      notifyVisualSpecChange(workspace.project.id);
       setImpact(res.impact);
       setReason("");
       setStatusMessage(
@@ -199,6 +201,7 @@ export function useVisualSpecPanel({
         scopeId,
         expectedRevision: latest.revision,
       });
+      notifyVisualSpecChange(workspace.project.id);
       setStatusMessage(
         `已冻结${SCOPE_LABELS[scope]}第 ${frozenVersion.revision} 版；冻结后该范围规范将不可修改。`,
       );

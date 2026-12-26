@@ -1,3 +1,4 @@
+import { sha256FileSyncChunked } from "./cas-file";
 import { sanitizeAnnotations } from "./feedback-annotations";
 import type { ShotFeedback, ShotFeedbackInput } from "../../shared/types/shot-feedback";
 export type { ShotFeedback, ShotFeedbackInput } from "../../shared/types/shot-feedback";
@@ -6,6 +7,7 @@ import { createReadStream } from "node:fs";
 import {
   buildDirectorAssistantHistory as feedbackConversationHistory,
   buildDirectorShotAssistantContext as buildShotFeedbackContext,
+  type DirectorFeedbackNote,
   repairTakeFromContext,
 } from "../../shared/director-assistant-context";
 import { resolveConfirmedFirstFrameTake, resolvePreviewVisualTake } from "../../shared/media-selection";
@@ -15,7 +17,7 @@ import type { ActionPolishProposal } from "../../shared/types/story-pipeline";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
 import type { ProjectStore } from "./project-store";
 import { takeSelectionSnapshot } from "../../shared/take-selection-history";
-import type { Shot } from "../../shared/types/domain";
+import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import { restoreVideoSelectionSnapshot } from "./take-selection-history";
 import { readShotByIdFromDb } from "./project-reader";
 import { selectTakeInDb, updateShotInDb } from "./shot-mutations";
@@ -189,6 +191,41 @@ export function listShotFeedback(
   );
 }
 
+/** Re-read the one selected record for preview, dispatch, comparison and adoption. */
+export function linkedShotFeedbackContext(
+  projects: ProjectStore,
+  workspace: ProjectWorkspace,
+  shotId: string,
+  { feedbackId, question, candidateTakeId }: {
+    feedbackId?: string | null; question?: string; candidateTakeId?: string;
+  },
+) {
+  if (!feedbackId) return buildShotFeedbackContext(workspace, shotId, candidateTakeId);
+  const note = listShotFeedback(projects, workspace.project.id, shotId).find(item => item.id === feedbackId);
+  const target = workspace.shots.find(s => s.id === shotId);
+  const take = target && resolvePreviewVisualTake(target, workspace.takes);
+  if (!note || !target || note.shotId !== shotId || note.episodeId !== target.episodeId ||
+      (question !== undefined && note.text !== question) || note.takeId !== (take?.id ?? null)) {
+    throw new Error("批注或目标镜头已变化，请重新选择。");
+  }
+  if (note.annotations?.length) {
+    const source = take?.mediaPath && resolveConfinedMediaPath(workspace.dirPath, take.mediaPath);
+    if (note.projectId !== workspace.project.id || note.expectedEpisodeDigest !== note.episodeDigest ||
+        note.episodeDigest !== previewTimelineSnapshotKey(workspace, target.episodeId) ||
+        note.expectedTakeId !== note.takeId || (candidateTakeId !== undefined && note.takeId !== candidateTakeId) ||
+        !take?.mediaSha256 || note.mediaSha256 !== take.mediaSha256 ||
+        !source || sha256FileSyncChunked(source) !== take.mediaSha256) {
+      throw new Error("圈注与当前画面版本不一致，请重新选择。");
+    }
+    for (const time of [note.sourceTimeSec, note.episodeTimeSec]) {
+      if (time !== null && (!Number.isFinite(time) || time < 0)) throw new Error("圈注时间无效。");
+    }
+    // Validate, but compare the exact stored values. Re-rounding could hide a change after approval.
+    sanitizeAnnotations(note.annotations);
+  }
+  return buildShotFeedbackContext(workspace, shotId, candidateTakeId, note);
+}
+
 export function listShotFeedbackAiTurns(
   projects: ProjectStore,
   projectId: string,
@@ -314,7 +351,9 @@ export function acceptShotFeedbackAiTurn(
       }
       const repairTakeId = repairTakeFromContext(turn.approvedContext);
       if (repairTakeId && action) throw new Error("局部返修只修改文字和表演单，不能同时换片。");
-      if (buildShotFeedbackContext(workspace, input.shotId, repairTakeId ?? undefined) !== turn.approvedContext) {
+      if (linkedShotFeedbackContext(projects, workspace, input.shotId, {
+        feedbackId: turn.feedbackId, question: turn.question, candidateTakeId: repairTakeId ?? undefined,
+      }) !== turn.approvedContext) {
         throw new Error("镜头、选版或相邻镜已变化，请重新生成提案。");
       }
       const before = readShotByIdFromDb(db, input.shotId);
@@ -376,7 +415,7 @@ export function listShotFeedbackBundle(
   projectId: string,
   shotId: string,
 ): {
-  items: Array<{ id: string; shotId: string; createdAt: string; note: string; episodeTimeSec?: number | null; sourceTimeSec?: number | null; authorRole?: string }>;
+  items: Array<DirectorFeedbackNote & { shotId: string; createdAt: string; authorRole?: string }>;
   aiTurns: Array<{
     id: string;
     feedbackId: string | null;
@@ -391,6 +430,7 @@ export function listShotFeedbackBundle(
     shotId: item.shotId,
     createdAt: item.createdAt,
     note: item.text, episodeTimeSec: item.episodeTimeSec, sourceTimeSec: item.sourceTimeSec,
+    ...(item.annotations?.length ? { annotations: item.annotations } : {}),
     ...(item.authorRole ? { authorRole: item.authorRole } : {}),
   }));
   const aiTurns = listShotFeedbackAiTurns(projects, projectId, shotId).map((turn) => ({

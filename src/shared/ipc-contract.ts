@@ -459,7 +459,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
   listEpisodeShotFeedback(projectId: string, episodeId: string): Promise<import("./types/shot-feedback").ShotFeedback[]>;
   updateShotFeedbackStatus(input: { projectId: string; feedbackId: string; status: "open" | "resolved" }): Promise<import("./types/shot-feedback").ShotFeedback>;
   listShotFeedback: (input: { projectId: string; shotId: string }) => Promise<{
-    items: Array<{ id: string; shotId: string; createdAt: string; note: string; episodeTimeSec?: number | null; sourceTimeSec?: number | null; authorRole?: string }>;
+    items: Array<import("./director-assistant-context").DirectorFeedbackNote & { shotId: string; createdAt: string; authorRole?: string }>;
     aiTurns: Array<{
       id: string;
       feedbackId: string | null;

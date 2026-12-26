@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { previewTimelineSnapshotKey, type EpisodePreviewTimeline, type PreviewTimelineResult } from "@shared/preview-timeline";
+import type { ShotFeedback } from "@shared/types/shot-feedback";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
 import { EditorStage } from "./EditorStage";
@@ -90,6 +91,81 @@ async function seek(timeSec: number) {
   });
 }
 const timecode = () => host.querySelector('[data-testid="editor-timecode"]')!.textContent;
+
+async function openReview(notes: (frame: ShotFeedback) => ShotFeedback[]) {
+  const data = await fixture("second-speech");
+  const { workspace, timeline } = data;
+  const segment = timeline.windows[1]!;
+  const take = workspace.takes.find(t => t.id === segment.visualTakeId)!;
+  const sha = "a".repeat(64);
+  take.mediaSha256 = sha;
+  timeline.snapshotKey = previewTimelineSnapshotKey(workspace, timeline.episodeId);
+  const frame: ShotFeedback = {
+    id: "frame", projectId: timeline.projectId, episodeId: timeline.episodeId, shotId: segment.shotId,
+    episodeDigest: timeline.snapshotKey, expectedEpisodeDigest: timeline.snapshotKey,
+    takeId: take.id, expectedTakeId: take.id, mediaSha256: sha, episodeTimeSec: 6, sourceTimeSec: 1,
+    text: "核对信纸", previousShotId: timeline.windows[0]!.shotId, nextShotId: null, createdAt: "2026-01-01",
+    annotations: [
+      { id: "rect", kind: "rect", x: 0.25, y: 0.3, w: 0.4, h: 0.5, label: "信纸" },
+      { id: "pin", kind: "pin", x: 0.6, y: 0.4, label: "指尖" },
+    ],
+  };
+  vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline });
+  vi.spyOn(client, "listEpisodeShotFeedback").mockResolvedValue(notes(frame));
+  await mount(data);
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="editor-review-playlist"]')!.click());
+}
+const locate = (id: string) => document.body.querySelector<HTMLButtonElement>(`[data-testid="review-locate-${id}"]`);
+const overlay = () => host.querySelector('[data-testid="editor-active-feedback-overlay"]');
+
+describe("Review playlist frame annotations", () => {
+  it("waits for the selected source frame and clears the overlay permanently on a same-shot seek", async () => {
+    await openReview(frame => [frame]);
+    await act(async () => locate("frame")!.click());
+    const video = host.querySelector("video")!;
+    expect(video.currentTime).toBeCloseTo(1, 6);
+    // happy-dom does not decode video. Emulate the media events independently of the playhead.
+    const landed = async (time: number) => {
+      await act(async () => {
+        video.currentTime = time;
+        Object.defineProperty(video, "seeking", { value: false, configurable: true });
+        video.dispatchEvent(new Event("seeked"));
+      });
+    };
+    await landed(0.95);
+    expect(overlay()).toBeNull();
+    await landed(1);
+    expect(overlay()?.textContent).toContain("#1 信纸");
+    expect(overlay()?.textContent).toContain("#2 指尖");
+    expect(overlay()?.textContent).toContain("核对信纸");
+    await seek(6.1);
+    expect(overlay()).toBeNull();
+    await seek(6);
+    await landed(1);
+    expect(overlay()).toBeNull();
+  });
+
+  it("rejects wrong projects, episodes, cuts, takes, source identities and both invalid clocks", async () => {
+    await openReview(frame => [
+      frame,
+      { ...frame, id: "otherProject", projectId: "elsewhere" },
+      { ...frame, id: "otherEpisode", episodeId: "elsewhere" },
+      { ...frame, id: "cut", episodeDigest: "old", expectedEpisodeDigest: "old" },
+      { ...frame, id: "take", takeId: "previous", expectedTakeId: "previous" },
+      { ...frame, id: "file", mediaSha256: "b".repeat(64) },
+      { ...frame, id: "time", episodeTimeSec: 3 },
+      { ...frame, id: "source", sourceTimeSec: 1.01 },
+      { ...frame, id: "legacy", episodeTimeSec: null, sourceTimeSec: null, annotations: [] },
+    ]);
+    expect(locate("otherProject")).toBeNull();
+    expect(locate("otherEpisode")).toBeNull();
+    for (const id of ["cut", "take", "file", "time", "source"]) expect(locate(id)?.disabled).toBe(true);
+    expect(locate("frame")?.disabled).toBe(false);
+    expect(locate("legacy")?.textContent).toContain("跳转本镜");
+    await act(async () => locate("legacy")!.click());
+    expect(overlay()).toBeNull();
+  });
+});
 
 describe("EditorStage finalized preview entry point (DOM automation)", () => {
   it("opens feedback on the playhead shot with both clocks and a fixed selection", async () => {

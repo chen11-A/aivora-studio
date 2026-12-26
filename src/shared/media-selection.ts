@@ -141,6 +141,7 @@ export function resolveShotTrimWindow(
 export type ShotVisualFreshness = {
   state: "missing" | "stale" | "ready";
   label: string;
+  notice?: string;
 };
 
 /**
@@ -151,11 +152,14 @@ export function evaluateShotVisualStatus(
   shot: Shot,
   takes: Take[],
   assets: Asset[],
+  visualNotices?: ReadonlyMap<string, string>,
 ): ShotVisualFreshness {
   const take = resolveActiveVisualTake(shot, takes);
   if (!take) {
     return { state: "missing", label: "缺画面" };
   }
+  const notice = visualNotices?.get(take.id);
+  if (notice) return { state: "stale", label: "视觉规范待复审", notice };
   const snap = (take.promptSnapshot ?? "").trim();
   const curPrompt = shot.visualPrompt.trim();
   if (curPrompt && snap && !snap.includes(curPrompt)) {

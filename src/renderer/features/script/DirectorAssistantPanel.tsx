@@ -6,6 +6,7 @@ import {
   repairTakeFromContext,
   buildDirectorShotAssistantConnection,
   buildDirectorShotAssistantContext,
+  directorFeedbackEvidence, type DirectorFeedbackNote,
 } from "@shared/director-assistant-context";
 import { isVideoMediaPath, resolveConfirmedFirstFrameTake } from "@shared/media-selection";
 import type { DirectorShotAssistantAttempt, DirectorShotAssistantTurn } from "@shared/director-v33-types";
@@ -21,7 +22,7 @@ export function DirectorAssistantPanel(props: {
   initialQuestion?: string;
   candidateTakeId?: string;
   episodeShots: Shot[];
-  notes?: { id: string; note: string }[];
+  notes?: DirectorFeedbackNote[];
 }) {
   const reply = captureWorkspaceReply();
   const { workspace, episodeShots } = props;
@@ -38,7 +39,7 @@ export function DirectorAssistantPanel(props: {
   const [question, setQuestion] = useState("");
   const [frameConsent, setFrameConsent] = useState("");
   const [feedbackId, setFeedbackId] = useState<string | null>(null);
-  const [savedNotes, setSavedNotes] = useState<{ id: string; note: string }[]>([]);
+  const [savedNotes, setSavedNotes] = useState<DirectorFeedbackNote[]>([]);
   const notes = props.notes ?? savedNotes;
   const [busy, setBusy] = useState(false);
   const [applyingTurnId, setApplyingTurnId] = useState<string | null>(null);
@@ -115,15 +116,17 @@ export function DirectorAssistantPanel(props: {
     return () => { ignore = true; };
   }, [open, currentShotId, props.notes, workspace.project.id]);
 
-  const consentKey = JSON.stringify([workspace.project.id, currentShotId,
+  const selected = notes.find(n => n.id === feedbackId && (!n.shotId || n.shotId === currentShotId) && n.note === question);
+  const evidence = directorFeedbackEvidence(selected);
+  const consentKey = JSON.stringify([workspace.project.id, currentShotId, feedbackId, evidence,
     currentShot?.selectedImageTakeId, workspace.takes.find(t => t.id === currentShot?.selectedImageTakeId)?.mediaSha256,
     modelCenter && buildDirectorShotAssistantConnection(modelCenter), open]);
   useEffect(() => { setFrameConsent(""); }, [consentKey]);
 
   const approvedContext = (() => {
-    if (!currentShot) return "";
+    if (!currentShot || (feedbackId && !selected)) return "";
     try {
-      return buildDirectorShotAssistantContext(workspace, currentShot.id, props.candidateTakeId);
+      return buildDirectorShotAssistantContext(workspace, currentShot.id, props.candidateTakeId, selected);
     } catch {
       return "";
     }
@@ -160,6 +163,8 @@ export function DirectorAssistantPanel(props: {
   );
 
   const frameKey = consentKey;
+  const pendingConsent = useRef(consentKey);
+  pendingConsent.current = consentKey;
   const attachStillFrame = frameConsent === frameKey;
   let approvedHistory = "";
   try {
@@ -172,11 +177,11 @@ export function DirectorAssistantPanel(props: {
   const prefixCount = (currentShot?.performanceSheet?.beats.length ?? 0) - 2;
   const lockBeforeLastTwo = !!target && prefixCount > 0 && prefixCount <= 3 && !!approvedContext && lockedContext === approvedContext;
   const sheet = useRepairSheet({ projectId: workspace.project.id, target, modelCenter, open, busy,
-    approvedContext, question, history: JSON.stringify([approvedHistory, lockBeforeLastTwo]) });
+    approvedContext, feedbackId, question, history: JSON.stringify([approvedHistory, lockBeforeLastTwo]) });
   if (!currentShot) return props.candidateTakeId ? <p>目标视频已失效，请重新选择。</p> : null;
 
   async function handleAsk() {
-    if (!currentShot || !modelCenter || !route || !question.trim() || busy || sheet.blocked) return;
+    if (!currentShot || !modelCenter || !route || !approvedContext || !question.trim() || busy || sheet.blocked) return;
     const client = getDesktopClient();
     if (typeof client.directorAskShotAssistantV33 !== "function") return;
     setBusy(true);
@@ -186,7 +191,7 @@ export function DirectorAssistantPanel(props: {
         setStatusMessage("本地保存未完成，已取消发送。");
         return;
       }
-      if (activeTarget.current !== targetKey) return;
+      if (activeTarget.current !== targetKey || pendingConsent.current !== consentKey) return;
       setFrameConsent("");
       const attachRepairSheet = sheet.consume();
       const res = await client.directorAskShotAssistantV33({
@@ -351,7 +356,7 @@ export function DirectorAssistantPanel(props: {
           </p>}
 
           {notes.length > 0 && <label>从当前镜头批注提问（编辑后解除关联）
-            <select data-testid="assistant-feedback" className="w-full bg-[var(--bg-surface)]"
+            <select data-testid="assistant-feedback" disabled={busy} className="w-full bg-[var(--bg-surface)]"
               value={feedbackId ?? ""} onChange={e => {
                 const item = notes.find(n => n.id === e.target.value);
                 setFeedbackId(item?.id ?? null);
@@ -362,6 +367,12 @@ export function DirectorAssistantPanel(props: {
               {notes.map(n => <option key={n.id} value={n.id}>{n.note} · {n.id.slice(-6)}</option>)}
             </select>
           </label>}
+          {feedbackId && !selected && <p role="alert">所选批注已变化，请重新选择。</p>}
+          {evidence && <div data-testid="assistant-annotations" className="break-words">
+            将随文字发送圈注，分集时间 {evidence.feedbackTimecode.episodeTimeSec ?? "未知"} 秒，
+            源片时间 {evidence.feedbackTimecode.sourceTimeSec ?? "未知"} 秒
+            {evidence.frameAnnotations.map(a => <div key={a.index}>{a.label} · {a.regionSummary}</div>)}
+          </div>}
           <span>在线提问可能收费，金额以服务商账单为准。</span>
           {canAttachChatGptStill && confirmedFrameTake && (
             <img key={frameKey} className="max-h-36 object-contain" alt="待授权首帧预览"
@@ -372,7 +383,7 @@ export function DirectorAssistantPanel(props: {
               <input
                 type="checkbox"
                 data-testid="checkbox-assistant-attach-still"
-                checked={attachStillFrame}
+                checked={attachStillFrame} disabled={busy}
                 onChange={(e) => setFrameConsent(e.target.checked ? frameKey : "")}
               />
               <span>

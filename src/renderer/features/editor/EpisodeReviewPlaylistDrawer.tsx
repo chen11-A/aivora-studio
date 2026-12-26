@@ -18,7 +18,8 @@ export function EpisodeReviewPlaylistDrawer(props: {
   shots: Shot[];
   segments: TimelineSegment[];
   seamAudits: SeamContinuityAudit[];
-  onSeekTime: (sec: number) => void;
+  frameIssue: (item: ShotFeedback) => string | null;
+  onSeekTime: (sec: number, item?: ShotFeedback) => void;
   onPlaySeam: (cutTimeSec: number, seamIndex: number) => void;
 }) {
   const { open, onClose, workspace, episodeId, shots, segments, seamAudits, onSeekTime, onPlaySeam } = props;
@@ -35,7 +36,7 @@ export function EpisodeReviewPlaylistDrawer(props: {
     void getDesktopClient()
       .listEpisodeShotFeedback(workspace.project.id, episodeId)
       .then((rows) => {
-        if (!cancelled) setFeedbackItems(rows);
+        if (!cancelled) setFeedbackItems(rows.filter(row => row.projectId === workspace.project.id && row.episodeId === episodeId));
       })
       .catch(() => {
         if (!cancelled) { setError("审片意见读取失败，请重新打开。"); setFeedbackItems([]); }
@@ -82,10 +83,11 @@ export function EpisodeReviewPlaylistDrawer(props: {
     }
   }
 
-  function jumpToShotTime(shotId: string, timeSec: number | null) {
+  function jumpToShotTime(shotId: string, timeSec: number | null, item?: ShotFeedback) {
     const seg = segmentByShot.get(shotId);
-    const targetSec = typeof timeSec === "number" && Number.isFinite(timeSec) ? timeSec : (seg?.startSec ?? 0);
-    onSeekTime(targetSec);
+    if (!seg) { setError("当前时间轴找不到该镜头，请重新核对。"); return; }
+    const targetSec = typeof timeSec === "number" && Number.isFinite(timeSec) ? timeSec : seg.startSec;
+    onSeekTime(targetSec, item);
     onClose();
   }
 
@@ -139,12 +141,13 @@ export function EpisodeReviewPlaylistDrawer(props: {
               {loading && <div className="text-[var(--text-muted)]">正在读取本集意见…</div>}
               {!loading && feedbackItems.length === 0 && (
                 <div className="rounded-lg border border-dashed border-[var(--border-subtle)] p-2.5 text-[var(--text-muted)]">
-                  暂无镜头审片意见；暂停在问题帧后点击顶部「记录镜头意见」即可拖框标注并入列。
+                  暂无镜头审片意见。暂停在问题帧后点击顶部「选镜反馈」即可拖框标注。
                 </div>
               )}
               {feedbackItems.map((item) => {
                 const entry = shotMap.get(item.shotId);
                 const resolved = (item.status ?? "open") === "resolved";
+                const frameIssue = props.frameIssue(item);
                 return (
                   <div
                     key={item.id}
@@ -176,14 +179,17 @@ export function EpisodeReviewPlaylistDrawer(props: {
                         ))}
                       </div>
                     )}
+                    {frameIssue && <p className="text-[var(--accent-amber-text)]">{frameIssue}</p>}
                     <div className="flex items-center justify-end gap-1.5 pt-0.5">
                       <button
                         type="button"
-                        onClick={() => jumpToShotTime(item.shotId, item.episodeTimeSec)}
+                        data-testid={`review-locate-${item.id}`}
+                        disabled={Boolean(frameIssue)}
+                        onClick={() => jumpToShotTime(item.shotId, item.episodeTimeSec, item)}
                         className="btn-secondary h-6 px-2 text-[10px] inline-flex items-center gap-1"
                       >
                         <Crosshair className="w-3 h-3" />
-                        <span>定位该帧</span>
+                        <span>{item.episodeTimeSec == null ? "跳转本镜" : "定位该帧"}</span>
                       </button>
                       <button
                         type="button"

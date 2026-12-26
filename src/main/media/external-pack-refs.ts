@@ -1,5 +1,6 @@
 import { constants, copyFileSync, lstatSync, mkdirSync } from "node:fs";
 import path from "node:path";
+import { resolveEffectiveVariantChain } from "../../shared/asset-variant-tree";
 import { compileConcreteContinuityDirectives } from "../../shared/continuity-directives";
 import { compileSpatialBlockingPromptLine } from "../../shared/spatial-camera-axis";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
@@ -55,7 +56,13 @@ export function prepareExternalPackRefAssets(workspace: ProjectWorkspace, projec
       // A missing or unlocked variant can fall back to the locked base image.
       // Label the file actually copied, not the unavailable wardrobe request.
       const asset = item.assetId ? assets.get(item.assetId) : undefined;
-      const label = asset?.mediaPath === item.mediaPath ? asset.name : item.label.replace(/（([^（）]+)）$/, "·$1");
+      const variantId = asset && shot.assetVariantMap?.[asset.id];
+      const chain = asset && variantId ? resolveEffectiveVariantChain(asset, variantId) : null;
+      // Never select a different file here. Attribute only the exact media locked by the injector.
+      const parent = chain?.effectiveMediaPath === item.mediaPath && item.mediaPath !== asset?.mediaPath
+        ? chain.inheritedMediaFromLabel : null;
+      const selected = asset?.mediaPath === item.mediaPath ? asset.name : item.label.replace(/（([^（）]+)）$/, "·$1");
+      const label = parent ? selected + "（沿用" + parent + "）" : selected;
       const rel = copyOnce(item, kind + "_" + label.replace("·", "_"));
       hints.push("@图像" + (hints.length + 1) + "=" + kind + "「" + label + "」（" + rel + "）");
     }

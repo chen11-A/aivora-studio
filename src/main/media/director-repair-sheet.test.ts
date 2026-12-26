@@ -4,12 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { buildDirectorShotAssistantConnection, buildDirectorShotAssistantContext } from "../../shared/director-assistant-context";
+import { previewTimelineSnapshotKey } from "../../shared/preview-timeline";
 import { OAuthManager } from "../auth/auth-manager";
 import { prepareRepairSheet } from "../skills/director-repair-sheet";
 import { DirectorService } from "../skills/director-service";
 import { GlobalConfigStore } from "../storage/global-store";
 import { ProjectStore } from "../storage/project-store";
-import { listFeedbackAttempts, listShotFeedbackAiTurns } from "../storage/shot-feedback";
+import { listFeedbackAttempts, listShotFeedbackAiTurns, saveShotFeedback } from "../storage/shot-feedback";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { sampleRepairFrames } from "./repair-contact-sheet";
 
@@ -120,6 +121,38 @@ it("blocks missing consent, forged digest, mixed first-frame and stale model evi
   f.account("A", false);
   expect((await prepareRepairSheet(f.request, f)).ok).toBe(false);
   expect(f.posts).toHaveLength(0);
+});
+
+it("binds a sheet to the selected annotation and rejects a different note with identical text and coordinates", async () => {
+  const f = await fixture();
+  const { projectId, shotId, candidateTakeId } = f.request;
+  const ws = f.projects.openProject(projectId);
+  const save = () => saveShotFeedback(f.projects, {
+    projectId, shotId, expectedTakeId: candidateTakeId, text: "留意手部", sourceTimeSec: 2.7, episodeTimeSec: 2.7,
+    expectedEpisodeDigest: previewTimelineSnapshotKey(ws, ws.shots[0]!.episodeId),
+    annotations: [{ id: "pin", kind: "pin", x: .45, y: .6, label: "指尖" }],
+  });
+  const selected = await save();
+  const other = await save();
+  const approvedContext = buildDirectorShotAssistantContext(ws, shotId, candidateTakeId, selected);
+  const request = { ...f.request, approvedContext, feedbackId: selected.id };
+  const preview = async () => {
+    const sheet = await prepareRepairSheet(request, f);
+    if (!sheet.ok) throw new Error(sheet.message);
+    const { takeId, versionNumber, mediaSha256, sheetSha256 } = sheet.evidence;
+    return { ...request, feedback: selected.text, attachRepairSheet: {
+      takeId, versionNumber, mediaSha256, sheetSha256, previewId: sheet.previewId, approved: true as const,
+    } };
+  };
+  const stale = await preview();
+  expect((await f.director.runShotFeedbackAssist({ ...stale, feedbackId: other.id })).ok).toBe(false);
+  expect(f.posts).toHaveLength(0);
+  const ask = await preview();
+  const result = await f.director.runShotFeedbackAssist(ask);
+  expect(result.ok, result.message).toBe(true);
+  const content = JSON.parse(f.posts[0]!).input[0].content;
+  expect(content[0].text).toContain(approvedContext);
+  expect(content[1].type).toBe("input_image");
 });
 
 it("checks the file again after the token wait, before dispatch", async () => {

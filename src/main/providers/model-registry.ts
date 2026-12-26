@@ -42,7 +42,7 @@ const RETIRED_MODELS: RetiredModelEntry[] = [
     verifiedDate: "2026-11-25",
   },
   {
-    pattern: /^veo-3\.(?:0|1)-(?:fast-)?generate-preview$/i,
+    pattern: /^veo-3\.(?:0|1)-(?:fast-|lite-)?generate-preview$/i,
     label: "Veo 3.x Preview",
     replacementHint: "gemini-omni-1.2-flash（Developer API）或 Cloud Veo 3.1 GA",
     sourceUrl: "https://ai.google.dev/gemini-api/docs/deprecations",

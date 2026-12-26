@@ -1,3 +1,5 @@
+import { resolveActiveVisualTake } from "../../shared/media-selection";
+import { visualSpecReviewNotice } from "../../shared/visual-spec-freshness";
 import { V33_STORY_IPC_CHANNELS } from "../../shared/types/v33-story-ipc";
 import type {
   AstraApplyChangeInput,
@@ -34,6 +36,7 @@ import {
 import {
   computeVisualSpecImpact,
   freezeVisualSpecVersion,
+  getTakeVisualSpecProvenance,
   listTakeVisualSpecProvenanceForShot,
   listVisualSpecVersions,
   loadLatestVisualSpecs,
@@ -57,12 +60,37 @@ export function registerV33StoryIpcHandlers(deps: V33IpcDeps): void {
 
   handle(
     V33_STORY_IPC_CHANNELS.STORY_PREVIEW_VISUAL_SPEC_IMPACT,
-    (input: { projectId: string; scope: VisualSpecScope; scopeId: string }) => {
+    (input: { projectId: string; scope: VisualSpecScope; scopeId: string; reviewEpisodeId?: string }) => {
       const ws = projects.openProject(input.projectId);
       const latest = projects.withProjectDb(input.projectId, (db) =>
         loadLatestVisualSpecs(db, input.projectId),
       );
-      return computeVisualSpecImpact(ws, { scope: input.scope, scopeId: input.scopeId }, latest);
+      const impact = computeVisualSpecImpact(ws, { scope: input.scope, scopeId: input.scopeId }, latest);
+      if (!input.reviewEpisodeId || input.scope !== "project" || input.scopeId !== ws.project.id || !latest.length) {
+        return impact;
+      }
+      const takeReviewNotices = projects.withProjectDb(input.projectId, (db) => {
+        const notices: Array<{ takeId: string; notice: string }> = [];
+        // 同一次读取中，相同的规范层组合共享摘要，避免每镜重复读取同一批参考文件。
+        const scopes = new Set(latest.map((layer) => layer.scope + "/" + layer.scopeId));
+        const summaries = new Map<string, ReturnType<typeof resolveEffectiveVisualSpec>>();
+        for (const shot of ws.shots) {
+          if (shot.episodeId !== input.reviewEpisodeId) continue;
+          const take = resolveActiveVisualTake(shot, ws.takes);
+          if (!take) continue;
+          const key = ["shot/" + shot.id, "scene/" + shot.sceneId, "project/" + ws.project.id]
+            .find((scope) => scopes.has(scope));
+          if (!key) continue;
+          const spec = summaries.get(key) ?? resolveEffectiveVisualSpec(ws, shot.id, { specs: latest });
+          summaries.set(key, spec);
+          const row = getTakeVisualSpecProvenance(db, take.id);
+          const provenance = row?.projectId === ws.project.id && row.shotId === shot.id ? row : null;
+          const notice = visualSpecReviewNotice(spec.digest, spec.layers.length, provenance);
+          if (notice) notices.push({ takeId: take.id, notice });
+        }
+        return notices;
+      });
+      return { ...impact, takeReviewNotices };
     },
   );
 

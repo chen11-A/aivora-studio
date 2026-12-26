@@ -10,6 +10,7 @@ import { getDesktopClient } from "../../lib/desktop-client";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { flushPendingSaves, isCurrentStudioSession, studioSessionToken } from "../../store/useStudioStore";
+import { useVisualSpecReviewNotices } from "../story/useVisualSpecReviewNotices";
 import { ExternalWorkflowModal } from "./ExternalWorkflowModal";
 import { GridKeyframeModal } from "./GridKeyframeModal";
 import { PreGenQcBar } from "./PreGenQcBar";
@@ -38,6 +39,7 @@ export function StoryboardStage() {
   const workspace = useStudioStore((s) => s.workspace);
   const showToast = useStudioStore((s) => s.showToast);
   const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
+  const visualNotices = useVisualSpecReviewNotices(workspace, activeEpisodeId);
   const activeShotId = useStudioStore((s) => s.activeShotId);
   const sidebarCollapsed = useStudioStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useStudioStore((s) => s.toggleSidebar);
@@ -168,6 +170,7 @@ export function StoryboardStage() {
         epScene={epScene}
         takes={workspace.takes}
         assets={workspace.assets}
+        visualNotices={visualNotices}
         currentShotId={currentShot?.id ?? null}
         sidebarCollapsed={sidebarCollapsed}
         resolveSrc={resolveSrc}
@@ -281,6 +284,7 @@ export function StoryboardStage() {
               shots={epShots}
               takes={workspace.takes}
               assets={workspace.assets}
+              visualNotices={visualNotices}
               activeShotId={currentShot?.id ?? null}
               resolveSrc={resolveSrc}
               onSelectShot={selectShot}
@@ -296,6 +300,7 @@ export function StoryboardStage() {
               shots={epShots}
               takes={workspace.takes}
               assets={workspace.assets}
+              visualNotices={visualNotices}
               activeShotId={currentShot?.id ?? null}
               isPortrait={isPortrait}
               preGenIssues={preGenReport.issues}

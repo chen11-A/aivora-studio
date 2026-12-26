@@ -106,7 +106,7 @@ export function ShotContinuityControls(props: {
   }
 
   async function handleImportRefVideo() {
-    if (!workspace || busy) return;
+    if (!workspace || busy || currentShot.locked) return;
     setBusy(true);
     try {
       const res = await client.importShotReferenceVideo({
@@ -210,6 +210,20 @@ export function ShotContinuityControls(props: {
         </Suspense>
       )}
 
+      {(!open || mode !== "multimodal_ref") && (
+        <button
+          type="button"
+          data-testid="btn-import-motion-ref-shortcut"
+          disabled={busy || !workspace || currentShot.locked}
+          onClick={() => void handleImportRefVideo()}
+          title="导入后切换至多参考模式。是否发送视频以生成前的输入清单为准。"
+          className="aivora-pressable flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+        >
+          <Film className="h-3 w-3 shrink-0" />
+          <span>{currentShot.referenceVideoPath ? "更换" : "导入"}真人动作或运镜参考</span>
+          {mode !== "multimodal_ref" && <span className="ml-auto">切到多参考</span>}
+        </button>
+      )}
       <button
         type="button"
         data-testid="toggle-continuity-controls"
@@ -320,7 +334,7 @@ export function ShotContinuityControls(props: {
                 <button
                   type="button"
                   data-testid="btn-import-ref-video"
-                  disabled={busy}
+                  disabled={busy || !workspace || currentShot.locked}
                   onClick={() => void handleImportRefVideo()}
                   className="aivora-pressable text-[var(--accent-primary-text)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
                 >

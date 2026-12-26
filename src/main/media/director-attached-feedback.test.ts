@@ -6,11 +6,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildDirectorShotAssistantConnection, buildDirectorShotAssistantContext } from "../../shared/director-assistant-context";
+import { previewTimelineSnapshotKey } from "../../shared/preview-timeline";
 import { OAuthManager } from "../auth/auth-manager";
 import { createSecretVault } from "../auth/secret-vault";
 import { DirectorService } from "../skills/director-service";
+import { runDirectorShotFeedbackAssist } from "../skills/director-feedback-assist";
 import { GlobalConfigStore } from "../storage/global-store";
-import { listShotFeedbackAiTurns, saveShotFeedback } from "../storage/shot-feedback";
+import { listFeedbackAttempts, listShotFeedbackAiTurns, listShotFeedbackBundle, saveShotFeedback } from "../storage/shot-feedback";
 import { ProjectStore } from "../storage/project-store";
 
 // Minimal valid 1x1 PNG bytes
@@ -92,6 +94,60 @@ function setupChatGptVisionHarness(imageInputs: Record<string, "declared" | "unk
 }
 
 describe("Shot feedback and candidate round trip", () => {
+  it("only sends the approved annotation fields and rechecks the selected note at dispatch", async () => {
+    const { projects, globalConfig, projectId, shotId, take } = setupChatGptVisionHarness({});
+    const ws = projects.openProject(projectId);
+    const anchor = { projectId, shotId, expectedTakeId: take.id, episodeTimeSec: 1.2, sourceTimeSec: 0,
+      expectedEpisodeDigest: previewTimelineSnapshotKey(ws, ws.shots[0]!.episodeId) };
+    const note = await saveShotFeedback(projects, { ...anchor, text: "调整光线", annotations: [
+      { id: "private-rect-id", kind: "rect", x: .25, y: .4, w: .2, h: .15, label: "主体" },
+      { id: "private-pin-id", kind: "pin", x: .78, y: .18, label: "高光" },
+    ] });
+    await saveShotFeedback(projects, { ...anchor, text: note.text, annotations: [
+      { id: "unselected", kind: "pin", x: .1, y: .5, label: "未选标签" },
+    ] });
+    const selected = listShotFeedbackBundle(projects, projectId, shotId).items.find(n => n.id === note.id)!;
+    const plain = buildDirectorShotAssistantContext(ws, shotId);
+    expect(plain).not.toMatch(/frameAnnotations|feedbackTimecode/);
+    const approvedContext = buildDirectorShotAssistantContext(ws, shotId, undefined, selected);
+    expect(JSON.parse(approvedContext)).toMatchObject({
+      feedbackTimecode: { episodeTimeSec: 1.2, sourceTimeSec: 0 },
+      frameAnnotations: [
+        { index: 1, kind: "rect", x: .25, y: .4, w: .2, h: .15, label: "主体", regionSummary: "矩形框(25%-45%, 40%-55%)" },
+        { index: 2, kind: "pin", x: .78, y: .18, label: "高光", regionSummary: "点位(78%, 18%)" },
+      ],
+    });
+    const snap = globalConfig.getSnapshot();
+    const request = { projectId, shotId, feedback: note.text, feedbackId: note.id, approvedContext,
+      approvedConnection: buildDirectorShotAssistantConnection(snap), approvedRoute: snap.routing.script! };
+    const sent: string[] = [];
+    let change: (() => void) | undefined;
+    const run = (input: typeof request) => runDirectorShotFeedbackAssist(input, {
+      projects, globalConfig, runTextModel: async ({ userPrompt, beforeDispatch }) => {
+        change?.();
+        beforeDispatch!();
+        sent.push(userPrompt);
+        return { ok: true, rawText: JSON.stringify({ answer: "已收到", proposal: null }), providerSummary: "mock" };
+      },
+    });
+    expect((await run({ ...request, approvedContext: plain })).ok).toBe(false);
+    expect((await run({ ...request, approvedContext: approvedContext.replace("高光", "阴影") })).ok).toBe(false);
+    expect((await run(request)).ok).toBe(true);
+    expect(sent[0]).toContain(approvedContext);
+    expect(sent[0]).not.toMatch(/private-rect-id|private-pin-id|未选标签/);
+    for (const drift of [{ sourceTimeSec: .9 }, { episodeTimeSec: 2.1 },
+      { annotations: note.annotations!.map(a => ({ ...a, x: a.x + .00001 })) },
+      { annotations: note.annotations!.map(a => ({ ...a, label: "变化" })) }]) {
+      const replace = (record: typeof note) => projects.withProjectDb(projectId, db =>
+        db.run("UPDATE shot_feedback SET record_json = ? WHERE id = ?", JSON.stringify(record), note.id));
+      change = () => { replace({ ...note, ...drift }); };
+      expect((await run(request)).ok).toBe(false);
+      replace(note);
+    }
+    expect(sent).toHaveLength(1);
+    expect(listFeedbackAttempts(projects, projectId, shotId).filter(a => a.status === "not_sent")).toHaveLength(4);
+  });
+
   it("binds verified feedback to an image request, compares real locked audio and restores the selection after reopen", async () => {
     const { root, projects, globalConfig, projectId, shotId, take, frameSha } = setupChatGptVisionHarness({ "gpt-5.4": "declared" });
     const receivedBodies: string[] = [];

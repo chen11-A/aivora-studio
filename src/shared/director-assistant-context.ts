@@ -5,6 +5,25 @@ import { computePerformanceSheetDependencyDigest } from "./performance-sheet";
 import type { ProjectWorkspace, Shot } from "./types/domain";
 import { deterministicDigestHex } from "./script-sync";
 import type { ModelCenterSnapshot } from "./types/provider";
+import type { ShotFeedback } from "./types/shot-feedback";
+
+type FeedbackAnchor = Partial<Pick<ShotFeedback, "episodeTimeSec" | "sourceTimeSec" | "annotations">>;
+export type DirectorFeedbackNote = FeedbackAnchor & { id: string; note: string; shotId?: string };
+
+/** Only the selected note's normalized coordinates and labels, never the full record or its IDs. */
+export function directorFeedbackEvidence(note?: FeedbackAnchor | null) {
+  if (!note?.annotations?.length) return undefined;
+  const percent = (value: number) => Math.round(value * 100) + "%";
+  return {
+    feedbackTimecode: { episodeTimeSec: note.episodeTimeSec ?? null, sourceTimeSec: note.sourceTimeSec ?? null },
+    frameAnnotations: note.annotations.map(({ kind, label, x, y, w, h }, i) => ({
+      index: i + 1, kind, label, x, y,
+      ...(kind === "rect" && w && h
+        ? { w, h, regionSummary: `矩形框(${percent(x)}-${percent(x + w)}, ${percent(y)}-${percent(y + h)})` }
+        : { regionSummary: `点位(${percent(x)}, ${percent(y)})` }),
+    })),
+  };
+}
 
 /**
  * Shared text-only shot context builder matching `buildShotFeedbackContext` in main storage.
@@ -14,6 +33,7 @@ export function buildDirectorShotAssistantContext(
   workspace: ProjectWorkspace,
   shotId: string,
   candidateTakeId?: string,
+  selectedFeedback?: FeedbackAnchor | null,
 ): string {
   const shot = workspace.shots.find((item) => item.id === shotId);
   if (!shot) throw new Error("镜头不存在");
@@ -106,6 +126,7 @@ export function buildDirectorShotAssistantContext(
       boundCharacters: shot.characterAssetIds
         .map((id) => workspace.assets.find((item) => item.id === id)?.name)
         .filter(Boolean),
+      ...directorFeedbackEvidence(selectedFeedback),
       subtitleTrackMetadata: {
         freshness: !episode?.subtitleCues?.length
           ? "无配置字幕条目"

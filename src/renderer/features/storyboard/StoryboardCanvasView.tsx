@@ -32,6 +32,7 @@ export function StoryboardCanvasView(props: {
   shots: Shot[];
   takes: Take[];
   assets: Asset[];
+  visualNotices?: ReadonlyMap<string, string>;
   activeShotId: string | null;
   resolveSrc: (mediaPath: string | null | undefined) => string | null;
   onSelectShot: (shotId: string) => void;
@@ -277,7 +278,7 @@ export function StoryboardCanvasView(props: {
                   const thumbSrc = resolveSrc(take?.mediaPath);
                   const isVid = isVideoMediaPath(take?.mediaPath);
                   const win = resolveShotTrimWindow(shot);
-                  const freshness = evaluateShotVisualStatus(shot, takes, assets);
+                  const freshness = evaluateShotVisualStatus(shot, takes, assets, props.visualNotices);
                   const seamState = resolveShotSeamState(shot);
                   const qcFlagged = Boolean(seamState?.visualQcReport?.flaggedDrift);
                   const active = shot.id === activeShotId;
@@ -342,8 +343,8 @@ export function StoryboardCanvasView(props: {
                               </span>
                             )}
                             {!qcFlagged && freshness.state === "stale" && (
-                              <span className="px-1 py-0.5 rounded bg-amber-400 text-[9px] text-black font-semibold">
-                                待更新
+                              <span title={freshness.notice} className="px-1 py-0.5 rounded bg-amber-400 text-[9px] text-black font-semibold">
+                                {freshness.notice ? freshness.label : "待更新"}
                               </span>
                             )}
                           </div>

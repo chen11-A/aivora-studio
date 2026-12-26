@@ -393,7 +393,7 @@ export async function runOrResumeMultiEpisodeExport(input: {
           "copy",
           ...aigcMetaArgs,
           "-movflags",
-          "+faststart",
+          outputOptions.aigcLabeling ? "+faststart+use_metadata_tags" : "+faststart",
           stageMerged,
         ]);
       } else {
@@ -438,7 +438,7 @@ export async function runOrResumeMultiEpisodeExport(input: {
           "2",
           ...aigcMetaArgs,
           "-movflags",
-          "+faststart",
+          outputOptions.aigcLabeling ? "+faststart+use_metadata_tags" : "+faststart",
           stageMerged,
         );
         await runMediaBinary(ff.ffmpegPath, concatArgs);

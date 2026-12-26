@@ -67,7 +67,10 @@ export interface V33StoryDesktopApi {
     projectId: string;
     scope: VisualSpecScope;
     scopeId: string;
-  }) => Promise<VisualSpecImpactReport>;
+    reviewEpisodeId?: string;
+  }) => Promise<VisualSpecImpactReport & {
+    takeReviewNotices?: Array<{ takeId: string; notice: string }>;
+  }>;
   saveVisualSpecVersion: (
     input: SaveVisualSpecVersionInput,
   ) => Promise<SaveVisualSpecVersionResult>;

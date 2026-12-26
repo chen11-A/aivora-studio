@@ -6,7 +6,7 @@ import { hashConfinedFile } from "../jobs/locked-media-integrity";
 import { prepareVideoPreservingAudio } from "../media/select-video-preserving-audio";
 import { renderSeamEpisodeComparison } from "../media/seam-episode-comparison";
 import type { ProjectStore } from "../storage/project-store";
-import { acceptShotFeedbackAiTurn, buildShotFeedbackContext, listShotFeedbackAiTurns } from "../storage/shot-feedback";
+import { acceptShotFeedbackAiTurn, linkedShotFeedbackContext, listShotFeedbackAiTurns } from "../storage/shot-feedback";
 import { acceptDirectorShotAssistantProposal } from "./director-feedback-assist";
 
 type Command = V33DirectorDesktopApi["directorAcceptShotAssistantProposalV33"];
@@ -26,7 +26,7 @@ export async function runFeedbackCommand(projects: ProjectStore, input: Paramete
     const take = ws.takes.find(t => t.id === candidateId && t.shotId === shotId && t.kind === "video" && !t.rejected);
     if (!shot || !take || !isVideoMediaPath(take.mediaPath) || shot.selectedVideoTakeId === candidateId)
       throw new Error("请选择本镜未采用的视频。");
-    if (!turn?.proposal || turn.acceptedAt || turn.approvedContext !== buildShotFeedbackContext(ws, shotId))
+    if (!turn?.proposal || turn.acceptedAt || turn.approvedContext !== linkedShotFeedbackContext(projects, ws, shotId, turn))
       throw new Error("提案不存在、已采用或上下文已变化。");
     const digest = previewTimelineSnapshotKey(ws, shot.episodeId);
     const binding = JSON.stringify([projectId, shotId, turnId, candidateId, digest]);

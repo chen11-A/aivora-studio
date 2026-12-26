@@ -37,7 +37,9 @@ it("binds the selected note and resets still consent on account, shot and versio
     element.dispatchEvent(new Event("change", { bubbles: true }));
   });
   const render = () => root.render(<DirectorAssistantPanel workspace={{ ...workspace }} episodeShots={shots}
-    notes={[{ id: "note", note: "调整光线" }]} />);
+    notes={[{ id: "note", note: "调整光线", sourceTimeSec: 0, episodeTimeSec: 2.5,
+      annotations: [{ id: "pin", kind: "pin", x: .25, y: .6, label: "门口" }] },
+    { id: "other", note: "另一条", annotations: [{ id: "private", kind: "pin", x: .3, y: .1, label: "未选位置" }] }]} />);
   try {
     await act(async () => { account("A"); render(); });
     await act(async () => byId("toggle-director-assistant").click());
@@ -52,10 +54,21 @@ it("binds the selected note and resets still consent on account, shot and versio
     await act(async () => frame().click());
     await act(async () => { takes[1]!.mediaSha256 = "b".repeat(64); render(); });
     expect(frame().checked).toBe(false);
+    expect(host.querySelector("pre")?.textContent).not.toContain("frameAnnotations");
+    await act(async () => frame().click());
+    await choose("assistant-feedback", "note");
+    expect(frame().checked).toBe(false);
+    expect(byId("assistant-annotations").textContent).toContain("门口 · 点位(25%, 60%)");
+    const preview = host.querySelector("pre")!.textContent!;
+    expect(JSON.parse(preview).feedbackTimecode).toEqual({ episodeTimeSec: 2.5, sourceTimeSec: 0 });
+    expect(preview).not.toContain("未选位置");
+    await choose("assistant-feedback", "");
+    expect(host.querySelector("pre")?.textContent).not.toContain("frameAnnotations");
     await choose("assistant-feedback", "note");
     await act(async () => byId("btn-send-assistant-question").click());
     expect(ask).toHaveBeenCalledWith(expect.objectContaining({ shotId: "two", feedbackId: "note", feedback: "调整光线" }));
     expect(ask.mock.calls[0]![0]).not.toHaveProperty("attachStillFrame");
+    expect(ask.mock.calls[0]![0].approvedContext).toBe(preview);
   } finally {
     await act(async () => root.unmount());
     host.remove();

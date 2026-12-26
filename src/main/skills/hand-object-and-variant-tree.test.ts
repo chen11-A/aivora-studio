@@ -10,7 +10,7 @@ import {
 import { resolveShotAntiDriftRules } from "../../shared/prompt-compiler";
 import { analyzeAssetReworkImpact } from "../../shared/rework-impact";
 import { recommendPerformanceProfile } from "../../shared/types/performance-sheet";
-import { enrichChineseExternalPrompt } from "../media/external-pack-refs";
+import { enrichChineseExternalPrompt, prepareExternalPackRefAssets } from "../media/external-pack-refs";
 import { injectLockedReferences } from "../providers/ref-image-injector";
 import { ProjectStore } from "../storage/project-store";
 import { buildOfflinePerformanceSheet } from "./performance-sheet";
@@ -211,6 +211,14 @@ describe("v3.2 P1-1 Hand-Object Contact + Visible Text Guard & P1-2 Asset Varian
       expect(impact.direct.map((i) => i.shot.id)).toContain(shotParent.id);
       expect(impact.review.map((i) => i.shot.id)).toContain(shotWet.id);
       expect(impact.keepFrozen.map((i) => i.shot.id)).toContain(shotWetLocked.id);
+
+      const packDir = path.join(root, "pack-out");
+      mkdirSync(packDir);
+      const pack = prepareExternalPackRefAssets(current, current.dirPath, packDir);
+      const hints = pack.slots(wetShotObj, prepared.orderedReferenceItems, null);
+      expect(pack.count).toBe(1);
+      expect(hints[0]).toContain("林晚·雨夜服装 · 进入书店前·湿润");
+      expect(hints[0]).toContain("沿用雨夜服装");
     } finally {
       store.closeAll();
     }

@@ -12,6 +12,7 @@ type Approval = NonNullable<DirectorShotAssistantRequest["attachRepairSheet"]>;
 
 export function useRepairSheet(input: {
   projectId: string; target: Take | null | undefined; modelCenter: ModelCenterSnapshot | null;
+  feedbackId?: string | null;
   open: boolean; busy: boolean; approvedContext: string; question: string; history: string;
 }) {
   const { target, projectId, modelCenter, open, approvedContext, busy } = input;
@@ -19,7 +20,7 @@ export function useRepairSheet(input: {
   const approvedConnection = modelCenter ? buildDirectorShotAssistantConnection(modelCenter) : "";
   const available = supportsRepairSheet(modelCenter) && !!approvedContext && !!target?.mediaSha256;
   const key = JSON.stringify([projectId, target?.id, target?.versionNumber, target?.mediaSha256,
-    approvedContext, approvedRoute, approvedConnection, available, open]);
+    input.feedbackId, approvedContext, approvedRoute, approvedConnection, available, open]);
   const [chosen, setChosen] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -67,6 +68,7 @@ export function useRepairSheet(input: {
       if (stale()) return;
       const result = await getDesktopClient().directorPrepareRepairSheetV33({
         projectId, shotId: target.shotId, candidateTakeId: target.id, approvedRoute, approvedConnection, approvedContext,
+        ...(input.feedbackId ? { feedbackId: input.feedbackId } : {}),
       });
       if (stale()) return;
       if (!result.ok) throw new Error(result.message);

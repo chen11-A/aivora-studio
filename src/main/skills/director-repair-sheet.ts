@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { buildDirectorShotAssistantConnection, buildDirectorShotAssistantContext } from "../../shared/director-assistant-context";
+import { buildDirectorShotAssistantConnection } from "../../shared/director-assistant-context";
 import { supportsRepairSheet } from "../../shared/director-repair-sheet";
 import type {
   DirectorShotAssistantRequest, PrepareRepairSheetRequest, RepairSheetEvidence, RepairSheetPreview,
@@ -9,6 +9,7 @@ import { resolveConfinedMediaPath } from "../media/media-protocol";
 import { renderRepairContactSheet } from "../media/repair-contact-sheet";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
+import { linkedShotFeedbackContext } from "../storage/shot-feedback";
 import { verifyRepairFile } from "../storage/shot-feedback-repair";
 
 type Dependencies = { projects: ProjectStore; globalConfig: GlobalConfigStore };
@@ -31,13 +32,15 @@ function source(input: PrepareRepairSheetRequest, deps: Dependencies) {
   const ws = deps.projects.openProject(projectId);
   if (!candidateTakeId || ws.project.id !== projectId || !isDeepStrictEqual(approvedRoute, snap.routing.script) ||
       approvedConnection !== buildDirectorShotAssistantConnection(snap) ||
-      approvedContext !== buildDirectorShotAssistantContext(ws, shotId, candidateTakeId)) throw new Error(stale);
+      approvedContext !== linkedShotFeedbackContext(deps.projects, ws, shotId, {
+        feedbackId: input.feedbackId, candidateTakeId,
+      })) throw new Error(stale);
   verifyRepairFile(ws, shotId, candidateTakeId);
   const take = ws.takes.find(t => t.id === candidateTakeId && t.shotId === shotId)!;
   const file = resolveConfinedMediaPath(ws.dirPath, take.mediaPath);
   if (!file || !take.mediaSha256) throw new Error(stale);
   const binding = digest(Buffer.from(JSON.stringify([projectId, shotId, candidateTakeId, file, take.mediaSha256,
-    take.versionNumber, approvedContext, approvedConnection, snap.routing.script])));
+    take.versionNumber, input.feedbackId ?? null, approvedContext, approvedConnection, snap.routing.script])));
   return { binding, file, takeId: candidateTakeId, mediaSha256: take.mediaSha256, versionNumber: take.versionNumber };
 }
 

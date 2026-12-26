@@ -9,7 +9,7 @@ import type {
   DirectorShotAssistantRequest,
   DirectorShotAssistantTurn,
 } from "../../shared/director-v33-types";
-import { resolveConfirmedFirstFrameTake, resolvePreviewVisualTake } from "../../shared/media-selection";
+import { resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
 import { allowsProviderUse } from "../../shared/types/provider";
 import { CameraMoveSchema, ShotScaleSchema } from "../../shared/types/domain";
 import { ActionPolishProposalSchema, type ActionPolishProposal } from "../../shared/types/story-pipeline";
@@ -25,11 +25,10 @@ import {
   acknowledgeFeedbackAttemptNoCharge,
   acceptShotFeedbackAiTurn,
   beginFeedbackAttempt,
-  buildShotFeedbackContext,
   feedbackConversationHistory,
   finishFeedbackAttempt,
+  linkedShotFeedbackContext,
   listFeedbackAttempts,
-  listShotFeedback,
   listShotFeedbackAiTurns,
   markFeedbackAttemptDispatched,
   saveShotFeedbackAiTurn,
@@ -165,14 +164,9 @@ export async function runDirectorShotFeedbackAssist(
   const assertCurrent = () => {
     const currentWs = deps.projects.openProject(input.projectId);
     const snap = deps.globalConfig.getSnapshot();
-    if (input.feedbackId) {
-      const note = listShotFeedback(deps.projects, input.projectId, input.shotId)
-        .find((item) => item.id === input.feedbackId);
-      const target = currentWs.shots.find(s => s.id === input.shotId);
-      if (!note || note.text !== question || !target || note.episodeId !== target.episodeId ||
-          note.takeId !== (resolvePreviewVisualTake(target, currentWs.takes)?.id ?? null)) throw new Error("批注或目标镜头已变化，请重新选择。");
-    }
-    const expectedContext = buildShotFeedbackContext(currentWs, input.shotId, input.candidateTakeId);
+    const expectedContext = linkedShotFeedbackContext(deps.projects, currentWs, input.shotId, {
+      feedbackId: input.feedbackId, question, candidateTakeId: input.candidateTakeId,
+    });
     if (input.candidateTakeId !== undefined) {
       const target = currentWs.takes.find(t => t.id === input.candidateTakeId && t.shotId === input.shotId);
       const file = target && resolveConfinedMediaPath(currentWs.dirPath, target.mediaPath);

@@ -1,8 +1,8 @@
 import { EpisodeReviewPlaylistDrawer } from "./EpisodeReviewPlaylistDrawer";
 import { fmtTime } from "./editor-time-label";
 import { captureWorkspaceReply } from "../../store/studio-session";
-import { previewSegmentPosition } from "@shared/preview-timeline";
-import { JianyingRoundtripDrawer, type FeedbackAnchor } from "../../components/JianyingRoundtripPanel";
+import { useActiveFeedback, useFeedbackAnchor } from "./ActiveFeedbackOverlay";
+import { JianyingRoundtripDrawer } from "../../components/JianyingRoundtripPanel";
 import { episodeSubtitleFixedDigest, isEpisodeSubtitleTrackStale } from "@shared/episode-subtitle-track";
 import { cancelPlayheadRestore, pendingPlayheadRestore, savePlayhead } from "../../store/resume-playhead";
 import { getDesktopClient } from "../../lib/desktop-client";
@@ -280,17 +280,12 @@ export function EditorStage() {
     setFeedback({ shotId: currentShot.id, episodeId: currentShot.episodeId, projectId: workspace.project.id,
       offsetSec: atCursor ? Math.max(0, playback.playheadSec - seg.startSec) : 0 });
   };
-  // Follow the original shot and its local offset, never a different shot at the old episode clock.
-  const feedbackAnchor = useMemo<FeedbackAnchor | null>(() => {
-    const timeline = previewPlan.timeline;
-    if (!feedback || !previewPlan.synced || !timeline || timeline.projectId !== feedback.projectId ||
-        timeline.episodeId !== feedback.episodeId) return null;
-    const segment = timeline.windows.find(w => w.shotId === feedback.shotId);
-    if (!segment) return null;
-    const episodeTimeSec = Math.min(segment.startSec + feedback.offsetSec, Math.max(segment.startSec, segment.endSec - 0.001));
-    return { episodeTimeSec, sourceTimeSec: previewSegmentPosition(segment, episodeTimeSec).sourceVideoTimeSec,
-      expectedTakeId: segment.visualTakeId, expectedEpisodeDigest: timeline.snapshotKey };
-  }, [feedback, previewPlan.timeline, previewPlan.synced]);
+  const syncedTimeline = previewPlan.synced ? previewPlan.timeline : null;
+  const feedbackAnchor = useFeedbackAnchor(feedback, syncedTimeline);
+  const review = useActiveFeedback({
+    workspace, episodeId: effectiveEpId, timeline: syncedTimeline, playback, clearSelection,
+    inspectorShotId: currentShot?.id, active: activeStage === "editor" && !feedbackAnchor,
+  });
   if (!workspace || !readiness) return null;
   const isPortrait = workspace.project.aspectRatio === "9:16";
   const foundIdx = currentShot ? epShots.findIndex((s) => s.id === currentShot.id) : -1;
@@ -302,8 +297,8 @@ export function EditorStage() {
       className="h-full grid min-h-0 overflow-hidden"
       style={{ gridTemplateRows: `minmax(0, 1fr) ${timelineHeightPx}px` }}
     >
-      {playlist && <EpisodeReviewPlaylistDrawer key={workspace.project.id + effectiveEpId} open onClose={() => setPlaylist(false)} workspace={workspace} episodeId={effectiveEpId} shots={epShots} segments={playback.segments} seamAudits={seamAuditSummary?.seams ?? EMPTY_SEAM_AUDITS}
-        onSeekTime={sec => { clearSelection(); playback.seekToTime(sec, "instant"); }} onPlaySeam={handlePlaySeam} />}
+      {playlist && <EpisodeReviewPlaylistDrawer key={review.scope} open onClose={() => setPlaylist(false)} workspace={workspace} episodeId={effectiveEpId} shots={epShots} segments={playback.segments} seamAudits={seamAuditSummary?.seams ?? EMPTY_SEAM_AUDITS}
+        frameIssue={review.frameIssue} onSeekTime={review.seek} onPlaySeam={handlePlaySeam} />}
       {feedback && feedback.projectId === workspace.project.id && feedback.episodeId === effectiveEpId &&
         <JianyingRoundtripDrawer open onClose={() => setFeedback(null)} projectId={feedback.projectId}
           episodeId={feedback.episodeId} activeShotId={feedback.shotId} anchor={feedbackAnchor} shots={epShots} />}
@@ -383,6 +378,7 @@ export function EditorStage() {
                 )}
               />
               <ShotOverlayPreview card={playheadShot?.overlayCard} offsetInShotSec={playback.offsetInShotSec} lastActionSfx={lastActionSfx} />
+              {review.overlay}
               <EditorSubtitlePreviewBar text="" episodeCues={previewPlan.timeline?.cues} playheadSec={playback.playheadSec} style={workspace.project.subtitleStyle} aspectRatio={workspace.project.aspectRatio} offsetInShotSec={playback.offsetInShotSec} shotDurationSec={playback.activeSegment?.durationSec ?? 0} />
             </InteractiveReframeStage>
           </div>
