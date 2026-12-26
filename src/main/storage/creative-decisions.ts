@@ -147,6 +147,8 @@ export function saveCreativeDecision(deps: Stores, change: CreativeChange) {
       VALUES(?,?,?,?,?,?,?,?,?)`, scope.projectId, topic, scopeId(scope), target.revision + 1, target.basis,
       target.summary, savedAt, accept ? 1 : 0, target.sampleShotId ?? null);
     db.run("UPDATE projects SET updated_at=? WHERE id=?", savedAt, scope.projectId);
+    if (topic === "voice" && !accept && target.status === "changed")
+      return current(db, dir, deps.globalConfig, scope);
     return items.map(item => item !== target ? item : {
       ...target, revision: target.revision + 1, status: accept ? "accepted" as const : "withdrawn" as const,
       previous: { summary: target.summary, basis: target.basis, savedAt },
