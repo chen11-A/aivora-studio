@@ -62,3 +62,19 @@ export async function assertOutsideInkRange(
   if (candidate.some((value, i) => (i < start || i > end) && value !== original[i]))
     throw Error("标记范围外存在画面变化，未保存候选。");
 }
+
+// Compare against the requested source indices, not the output index: an
+// intentional hold can repeat a frame and an accelerated pull can skip one.
+export function neutralFrameDrift(source: string[], control: string[], timeline: number[]) {
+  if (!source.length || source.length !== timeline.length || control.length !== timeline.length)
+    throw Error("空回贴的帧数不一致，已停止局部合成。");
+  return timeline.findIndex((n, i) => !Number.isInteger(n) || n < 0 || n >= source.length || source[n] !== control[i]);
+}
+
+export async function assertNeutralComposite(encoder: string, source: string, control: string, timeline: number[]) {
+  const expected = await hashFrames(encoder, source, timeline.length);
+  const actual = await hashFrames(encoder, control, timeline.length);
+  const drift = neutralFrameDrift(expected, actual, timeline);
+  if (drift >= 0) throw Error("空回贴从输出帧 " + drift + " 起与对应源帧 " + timeline[drift] +
+    " 的解码像素不一致（帧从零计）。请检查色彩、时基和变速，未保存候选。");
+}

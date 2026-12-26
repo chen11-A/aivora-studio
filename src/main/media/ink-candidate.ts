@@ -101,7 +101,7 @@ export async function prepareInkCandidate(projects: ProjectStore, input: Request
     const id = "tk_" + randomUUID().replaceAll("-", "").slice(0, 10);
     const next: InkProtection = { sourceTakeId: takeId, sourceSha: sha, candidateSha: digest, fps: 24,
       count: ink.count, origin: "paper-ink", start: 0, endExclusive: ink.protection.endExclusive, reading };
-    readingNote = describeInkReading(reading, !!ink.glass);
+    readingNote = "空回贴 " + ink.count + " 帧均与映射源帧像素一致。" + describeInkReading(reading, !!ink.glass);
     const metadata = JSON.stringify({ ...ink, alpha: undefined, reading });
     const label = (ink.glass ? "本地玻璃店标" : "本地纸面叠字") + " · 来源 " + takeId + " · 保留前 " + next.endExclusive + " 帧 · " + readingNote;
     const now = new Date().toISOString();

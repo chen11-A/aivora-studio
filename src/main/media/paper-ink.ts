@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { atFrame, inkFrame, inkReading, inkTimeline, type InkSample, type PaperInk } from "../../shared/paper-ink";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
-import { assertOutsideInkRange } from "./ink-comparison";
+import { assertNeutralComposite, assertOutsideInkRange } from "./ink-comparison";
 import { inspectLockedVideo } from "./locked-tail-video";
 import { renderGlassSign } from "./glass-sign";
 
@@ -42,6 +42,26 @@ export async function renderPaperInk(source: string, p: PaperInk, save: (file: s
       await assertOutsideInkRange(ffmpegPath,source,out,count,start,end);
       return save(out, reading);
     }
+    const graph=[
+      "color=black:s="+width+"x"+height+":r=24,format=yuv420p[black]",
+      "[black][1:v]alphamerge=shortest=1[ink]",
+      "[0:v:0][ink]overlay=eof_action=pass:format=yuv420:enable='between(n,"+start+","+end+")'"+clock+"[v]",
+    ].join(";");
+    const compose = (alpha:string, file:string) => runMediaBinary(ffmpegPath,["-nostdin","-n","-v","error","-xerror","-filter_complex_threads","1",
+      "-protocol_whitelist","file","-i",source,
+      "-f","rawvideo","-pixel_format","gray","-video_size",width+"x"+height,"-framerate","24","-i",alpha,
+      "-filter_complex",graph,"-map","[v]","-map","0:a:0?","-c:a","copy",
+      "-c:v","libx264","-threads","2","-preset","veryfast","-qp","0","-pix_fmt","yuv420p",...colors,file]);
+    // This compositor leaves the source on its native plane and projects
+    // only ink. Test precisely that pipeline with fully transparent ink.
+    const blankMask = path.join(dir, "blank.gray"), control = path.join(dir, "blank.mp4");
+    const empty = await open(blankMask, "wx");
+    try { await empty.truncate(width * height * count); } finally { await empty.close(); }
+    await compose(blankMask, control);
+    await check(control);
+    await assertNeutralComposite(ffmpegPath, source, control, timeline);
+    await rm(control);
+    await rm(blankMask);
     const stream=await open(mask,"wx");
     const samples = new Map<number, InkSample>();
     try {
@@ -55,16 +75,7 @@ export async function renderPaperInk(source: string, p: PaperInk, save: (file: s
       }
     } finally { await stream.close(); }
     if(!timeline.some(n => samples.get(n)?.visible)) throw Error("文字完全被遮挡或未落在纸面上。");
-    const graph=[
-      "color=black:s="+width+"x"+height+":r=24,format=yuv420p[black]",
-      "[black][1:v]alphamerge=shortest=1[ink]",
-      "[0:v:0][ink]overlay=eof_action=pass:format=yuv420:enable='between(n,"+start+","+end+")'"+clock+"[v]",
-    ].join(";");
-    await runMediaBinary(ffmpegPath,["-nostdin","-n","-v","error","-xerror","-filter_complex_threads","1",
-      "-protocol_whitelist","file","-i",source,
-      "-f","rawvideo","-pixel_format","gray","-video_size",width+"x"+height,"-framerate","24","-i",mask,
-      "-filter_complex",graph,"-map","[v]","-map","0:a:0?","-c:a","copy",
-      "-c:v","libx264","-threads","2","-preset","veryfast","-qp","0","-pix_fmt","yuv420p",...colors,out]);
+    await compose(mask,out);
     await check(out);
     await assertOutsideInkRange(ffmpegPath,source,out,count,start,end);
     return save(out, inkReading(keys, timeline, p.text, samples));

@@ -1,9 +1,11 @@
-import { open, stat, type FileHandle } from "node:fs/promises";
+import { open, rm, stat, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { printGlassLuma } from "../../shared/glass-sign";
 import { atFrame, inkFrame, inkReading, type InkSample, type PaperInk } from "../../shared/paper-ink";
 import { sha256FileSyncChunked } from "../storage/cas-file";
 import { runMediaBinary } from "./ffmpeg-locator";
+import { assertNeutralComposite } from "./ink-comparison";
+import { inspectLockedVideo } from "./locked-tail-video";
 
 const local = ["-protocol_whitelist", "file"];
 const common = ["-nostdin", "-n", "-v", "error", "-xerror"];
@@ -54,6 +56,19 @@ export async function renderGlassSign(input: {
   const stride = planeSize * 3 / 2;
   if ((await stat(raw)).size !== count * stride) throw Error("底片实际帧数与标记不符。");
 
+  const encode = (dest:string) => runMediaBinary(ffmpegPath, [...common, ...local, "-f", "rawvideo", "-pixel_format", "yuv420p",
+    "-video_size", width + "x" + height, "-framerate", "24", "-i", raw, ...local, "-i", source,
+    "-map", "0:v:0", "-map", "1:a?", "-c:a", "copy", "-c:v", "libx264", "-threads", "2",
+    "-preset", "veryfast", "-qp", "0", "-pix_fmt", "yuv420p", ...colors, dest]);
+  // Before touching any luma samples, re-encode the untouched plate through
+  // the same raw-video path. A transparent glass mark must have zero effect.
+  const control = path.join(path.dirname(out), "glass-blank.mp4");
+  await encode(control);
+  const info = await inspectLockedVideo(ffprobePath, control, true);
+  if (info.width !== width || info.height !== height) throw Error("店标空回贴的画幅发生变化。");
+  await assertNeutralComposite(ffmpegPath, source, control, Array.from({length:count}, (_,i)=>i));
+  await rm(control);
+
   const samples = new Map<number, InkSample>();
   const file = await open(raw, "r+");
   try {
@@ -74,10 +89,7 @@ export async function renderGlassSign(input: {
   if (![...samples.values()].some(s => s.visible))
     throw Error("店标被遮挡或底片明暗使字形无法显现，请重新核对。");
 
-  await runMediaBinary(ffmpegPath, [...common, ...local, "-f", "rawvideo", "-pixel_format", "yuv420p",
-    "-video_size", width + "x" + height, "-framerate", "24", "-i", raw, ...local, "-i", source,
-    "-map", "0:v:0", "-map", "1:a?", "-c:a", "copy", "-c:v", "libx264", "-threads", "2",
-    "-preset", "veryfast", "-qp", "0", "-pix_fmt", "yuv420p", ...colors, out]);
+  await encode(out);
   const decoded = await runMediaBinary(ffmpegPath, [...common, ...local, "-i", out, ...decode,
     "-f", "hash", "-hash", "sha256", "-"]);
   const digest = decoded.stdout.trim().match(/^SHA256=([a-f0-9]{64})$/i)?.[1]?.toLowerCase();

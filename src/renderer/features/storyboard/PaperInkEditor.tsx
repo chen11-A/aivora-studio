@@ -260,8 +260,11 @@ function Editor({protection,projectId,episodeId,shotId,takeId,sha,src}:Props & {
         <p>本机合成 1 条候选，无在线费用。保留第 0–{first-1} 帧。仅第 {startFrame}–{keys.at(-1)?.frame} 帧叠字
           {gain ? "并按上方映射变速" : "，不变速"}。片长 {(count/24).toFixed(3)} 秒，原选择、原声、字幕和邻镜不变。</p>
         <p>{draft?.note}</p>
+        <p>确认后先在本机做一次不加字的空回贴，逐帧对照{gain ? "变速映射后的" : ""}源画面。像素不同就停止，不存候选。
+          这项检查无法证明标点跟踪准确。{glass ? "请复看袖口、门框、高光和玻璃反射。" :
+          "请复看指腹、压页、弯折与移动阴影。"}遮挡背后的内容不会自动补全。</p>
         <button type="button" data-testid="paper-confirm" disabled={!ready || showSource || !preview?.some(a=>a>0)} onClick={()=>void submit()}>
-          {busy?"本地合成中…":"确认合成并加入候选"}
+          {busy?"正在核对空回贴并本地合成…":"确认合成并加入候选"}
         </button>
         <button type="button" onClick={()=>{setDraft(undefined);setMessage("已取消合成，未新增候选。");}}>取消合成</button>
       </div> : <button type="button" data-testid="paper-preview"
