@@ -104,7 +104,7 @@ function parseStoredTurn(turn: ShotFeedbackAiTurn): AstraToolSuggestionTurn {
   let outboundAudit: AstraOutboundPayloadAudit = {
     accessMode: "description_only",
     visualConsentGranted: false,
-    sentTextBytes: Buffer.byteLength(turn.approvedContext, "utf8"),
+    sentTextBytes: 0,
     sentImageCount: 0,
     sentVideoCount: 0,
     sentMediaSha256s: [],
@@ -288,6 +288,7 @@ export function listAstraSuggestionTurns(
   input: { projectId: string; shotId: string },
 ): AstraToolSuggestionTurn[] {
   return listShotFeedbackAiTurns(projects, input.projectId, input.shotId)
+    .filter(turn => turn.approvedRoute.sourceId === "local-astra-controlled")
     .map(parseStoredTurn)
     .filter((turn) => turn.tools.length > 0 || turn.outboundAudit.modelLabel.includes("local"))
     .reverse();
@@ -304,7 +305,7 @@ export function selectAuthorizedTool(projects: ProjectStore, req: AstraRunLocalT
   const rawTurn = listShotFeedbackAiTurns(projects, req.projectId, req.shotId).find(
     (item) => item.id === req.turnId,
   );
-  if (!rawTurn || !rawTurn.rawResponse || rawTurn.approvedContext !== buildShotFeedbackContext(ws, req.shotId)) {
+  if (!rawTurn || rawTurn.approvedRoute.sourceId !== "local-astra-controlled" || !rawTurn.rawResponse || rawTurn.approvedContext !== buildShotFeedbackContext(ws, req.shotId)) {
     throw new Error("AI 对话或镜头证据已变化，请重新生成建议并确认。");
   }
   const parsedTurn = parseStoredTurn(rawTurn);

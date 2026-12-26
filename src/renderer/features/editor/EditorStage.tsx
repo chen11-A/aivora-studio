@@ -306,7 +306,7 @@ export function EditorStage() {
               {playheadShot && currentTake ? `正在预览：${playheadShot.title}（版本 ${currentTake.versionNumber}）` : "成片时间轴预览"}
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
-              <button type="button" className="btn-secondary" data-testid="editor-shot-feedback"
+              <button type="button" className="btn-secondary" data-testid="editor-shot-feedback" accessKey="j" title="选镜反馈（Windows Alt+J）"
                 disabled={!currentShot || !previewPlan.synced} onClick={openFeedback}>选镜反馈</button>
               <button
                 type="button"

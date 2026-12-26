@@ -92,6 +92,22 @@ async function seek(timeSec: number) {
 const timecode = () => host.querySelector('[data-testid="editor-timecode"]')!.textContent;
 
 describe("EditorStage finalized preview entry point (DOM automation)", () => {
+  it("opens feedback on the playhead shot with both clocks and a fixed selection", async () => {
+    const data = await fixture("second-speech");
+    vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
+    await mount(data);
+    await seek(6);
+    const open = host.querySelector<HTMLButtonElement>('[data-testid="editor-shot-feedback"]')!;
+    expect(open.getAttribute("accesskey")).toBe("j");
+    await act(async () => open.click());
+    const panel = document.body.querySelector('[data-testid="roundtrip-feedback-section"]')!;
+    const select = panel.querySelector<HTMLSelectElement>('[data-testid="feedback-shot-select"]')!;
+    expect(select.value).toBe(data.timeline.windows[1]!.shotId);
+    expect(select.disabled).toBe(true);
+    expect(panel.textContent).toContain("集内 6.00s · 源片 1.00s");
+    expect(panel.querySelector('[data-testid="toggle-director-assistant"]')).toBeTruthy();
+  });
+
   it("pauses an unbound legacy SRT until the author confirms the current visual", async () => {
     const data = await fixture("second-speech");
     vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });

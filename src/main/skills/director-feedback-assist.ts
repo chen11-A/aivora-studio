@@ -6,7 +6,7 @@ import type {
   DirectorShotAssistantRequest,
   DirectorShotAssistantTurn,
 } from "../../shared/director-v33-types";
-import { resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
+import { resolveConfirmedFirstFrameTake, resolvePreviewVisualTake } from "../../shared/media-selection";
 import { allowsProviderUse } from "../../shared/types/provider";
 import { CameraMoveSchema, ShotScaleSchema } from "../../shared/types/domain";
 import { ActionPolishProposalSchema, type ActionPolishProposal } from "../../shared/types/story-pipeline";
@@ -163,7 +163,9 @@ export async function runDirectorShotFeedbackAssist(
     if (input.feedbackId) {
       const note = listShotFeedback(deps.projects, input.projectId, input.shotId)
         .find((item) => item.id === input.feedbackId);
-      if (!note || note.text !== question) throw new Error("批注或目标镜头已变化，请重新选择。");
+      const target = currentWs.shots.find(s => s.id === input.shotId);
+      if (!note || note.text !== question || !target || note.episodeId !== target.episodeId ||
+          note.takeId !== (resolvePreviewVisualTake(target, currentWs.takes)?.id ?? null)) throw new Error("批注或目标镜头已变化，请重新选择。");
     }
     const expectedContext = buildShotFeedbackContext(currentWs, input.shotId);
     const expectedConnection = buildDirectorShotConnectionSummary(snap);
@@ -394,11 +396,13 @@ export function listDirectorShotAssistantTurns(
   projectId: string,
   shotId: string,
 ): DirectorShotAssistantTurn[] {
-  return listShotFeedbackAiTurns(projects, projectId, shotId).map(({ undoState, ...turn }) => ({
-    canUndo: Boolean(undoState),
-    ...turn,
-    answer: turn.answer ?? turn.rawResponse,
-  }));
+  return listShotFeedbackAiTurns(projects, projectId, shotId)
+    .filter(turn => turn.approvedRoute.sourceId !== "local-astra-controlled")
+    .map(({ undoState, ...turn }) => ({
+      canUndo: Boolean(undoState),
+      ...turn,
+      answer: turn.answer ?? turn.rawResponse,
+    }));
 }
 
 export function acceptDirectorShotAssistantProposal(

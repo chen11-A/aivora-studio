@@ -183,7 +183,10 @@ describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)"
     await act(async () => {
       modal.querySelector<HTMLButtonElement>('[data-testid="btn-adopt-slot-B"]')!.click();
     });
-    expect(onSelectTake).toHaveBeenCalledWith(shot.id, "tk_cand_2", "video");
+    expect(onSelectTake).toHaveBeenCalledWith(shot.id, "tk_cand_2", "video", { keepOriginalAudio: true });
+    await act(async () => modal.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="btn-adopt-slot-B"]')!.click());
+    expect(onSelectTake).toHaveBeenLastCalledWith(shot.id, "tk_cand_2", "video");
 
     // Star & delete non-selected candidate take (while selected take has no delete button!)
     expect(modal.querySelector(`[data-testid="btn-delete-candidate-${tk1.id}"]`)).toBeNull();

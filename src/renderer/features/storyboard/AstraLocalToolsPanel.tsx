@@ -236,7 +236,7 @@ export function AstraLocalToolsPanel({
           <span>Astra 本地工具受控循环（零隐含出网）</span>
         </div>
         <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-          默认「仅读取文字描述」：文本模型看不到画面，未授权视觉访问时绝不外发图片或视频。每个建议工具须单独同意后才在本地 FFmpeg 隔离试排，确认差异后再采纳，并随时可撤销。
+          本地规划不调用在线模型。文本模型看不到画面，授权仅用于在本机核对素材。每个建议工具须单独同意后才在本地 FFmpeg 隔离试排，确认差异后再采纳，并随时可撤销。
         </p>
 
         {/* Explicit media access mode control */}
@@ -276,7 +276,7 @@ export function AstraLocalToolsPanel({
                 checked={visualConsentGranted}
                 onChange={(e) => setVisualConsentGranted(e.target.checked)}
               />
-              <span>我明确授权本次访问「{describeAstraAccessMode(accessMode)}」（未勾选则拒绝外发）</span>
+              <span>我明确授权本次访问「{describeAstraAccessMode(accessMode)}」（仅限本地，不外发）</span>
             </label>
           )}
         </div>
