@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, linkSync, mkdirSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, linkSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   resolveEffectiveEpisodeBgmCues,
@@ -33,7 +33,7 @@ function stagePortableMaterialFile(
     try {
       linkSync(srcAbs, dst);
     } catch {
-      copyFileSync(srcAbs, dst);
+      copyFileSync(srcAbs, dst, constants.COPYFILE_EXCL);
     }
   }
   return dst;
@@ -51,7 +51,7 @@ function resolveBuiltinSfxAbsPath(audioRoot: string | null, kind: string): strin
 
 /**
  * Exports a 5-track microsecond-closed Jianying Pro (剪映专业版) draft bundle
- * (`draft_content.json` + `draft_meta_info.json` + optional portable `media/` directory):
+ * (`draft_content.json` + `draft_info.json` + `draft_meta_info.json` + optional portable `media/` directory):
  * 1. `trk_video` — trimmed video/still segments (`source_timerange`, `speed`, audio-mode anti-bleed volume, dissolve overlap)
  * 2. `trk_voice` — character TTS / preserved dialogue audio with `speechOffsetSec`
  * 3. `trk_bgm`   — segmented episode BGM cues with microsecond `fade_in` / `fade_out` & dB-to-linear volume
@@ -82,6 +82,10 @@ export function exportJianyingDraftBundle(params: {
     .filter((s) => s.episodeId === episodeId)
     .sort((a, b) => a.orderIndex - b.orderIndex);
 
+  const files = ["draft_content.json", "draft_info.json", "draft_meta_info.json"];
+  if (files.some(name => existsSync(path.join(outputDir, name)))) {
+    throw new Error("该目录已有剪映草稿，请更换输出目录，原文件未覆盖。");
+  }
   mkdirSync(outputDir, { recursive: true });
   const mediaDir = path.join(outputDir, "media");
   const audioRoot = params.audioRoot !== undefined ? params.audioRoot : resolveBuiltinAudioRoot();
@@ -382,8 +386,11 @@ export function exportJianyingDraftBundle(params: {
   };
 
   const draftContentPath = path.join(outputDir, "draft_content.json");
-  writeFileSync(draftContentPath, JSON.stringify(draftContent, null, 2), "utf8");
-  writeFileSync(path.join(outputDir, "draft_meta_info.json"), JSON.stringify(draftMeta, null, 2), "utf8");
+  const serializedDraft = JSON.stringify(draftContent, null, 2);
+  const exclusive = { encoding: "utf8", flag: "wx" } as const;
+  writeFileSync(draftContentPath, serializedDraft, exclusive);
+  writeFileSync(path.join(outputDir, "draft_info.json"), serializedDraft, exclusive);
+  writeFileSync(path.join(outputDir, "draft_meta_info.json"), JSON.stringify(draftMeta, null, 2), exclusive);
 
   return {
     ok: true,
