@@ -4,8 +4,8 @@ import { allowsProviderUse, CHATGPT_MEDIA_UNSUPPORTED } from "../../shared/types
 import type { LockedProviderSnapshot } from "./job-persistence";
 
 /** A saved binding is not proof that a model remains in its connection's current catalogue. */
-export function lockedModelAvailability(config: GlobalConfigStore, locked: LockedProviderSnapshot, kind?: string): string | null {
-  const snapshot = config.getSnapshot();
+export function lockedModelAvailability(config: GlobalConfigStore, locked: LockedProviderSnapshot, kind?: string, catalog?: ReturnType<GlobalConfigStore["getSnapshot"]>): string | null {
+  const snapshot = catalog ?? config.getSnapshot();
   if (locked.source === "oauth") {
     if (locked.sourceId === "chatgpt-web" || locked.protocol === "oauth-chatgpt") return CHATGPT_MEDIA_UNSUPPORTED;
     return LEGACY_GROK;

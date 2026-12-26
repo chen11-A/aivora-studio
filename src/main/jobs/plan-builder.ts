@@ -59,12 +59,21 @@ import {
   type PlanExtension,
 } from "./plan-extension";
 
+export type BatchWorkspace = {
+  workspace: ProjectWorkspace;
+  shotsById: ReadonlyMap<string, Shot>;
+  pendingByHash: ReadonlyMap<string, string>;
+  previous?: ReadonlyMap<string, Shot>;
+  catalog?: ReturnType<GlobalConfigStore["getSnapshot"]>;
+  inspectOnly?: boolean;
+};
+
 export function buildGenerationPlan(params: {
   projects: ProjectStore;
   globalConfig: GlobalConfigStore;
   activeInputHashes: ReadonlySet<string>;
   extensions?: ReadonlyArray<PlanExtension>;
-  workspaceSnapshot?: { workspace: ProjectWorkspace; shotsById: ReadonlyMap<string, Shot>; pendingByHash: ReadonlyMap<string, string> };
+  workspaceSnapshot?: BatchWorkspace;
   input: {
     projectId: string;
     shotId: string;
@@ -134,7 +143,7 @@ export function buildGenerationPlan(params: {
     input.kind === "speech" ? "tts" : input.kind === "video" ? "video" : "image";
   const flowExportOnly = input.flowExportOnly === true;
   if (flowExportOnly && (input.assetId || input.targetRole)) throw new Error("请从分镜进入 Flow 视频导出");
-  const route = selectPlanProvider(globalConfig, shot, capability, flowExportOnly, Boolean(prepared.primaryReferenceMediaPath));
+  const route = selectPlanProvider(globalConfig, shot, capability, flowExportOnly, Boolean(prepared.primaryReferenceMediaPath), params.workspaceSnapshot?.catalog);
   const { binding, providerLabel, protocol, modelId, lockedSnap } = route;
   const scriptSync = shot ? evaluateEpisodeScriptSyncStatus(ws, shot.episodeId) : null;
   let blockingReason = route.blockingReason;
@@ -158,7 +167,7 @@ export function buildGenerationPlan(params: {
     qualityTier,
   });
   if (!blockingReason && beforeExt.blockingReason) blockingReason = beforeExt.blockingReason;
-  if (!blockingReason && lockedSnap) blockingReason = lockedModelAvailability(globalConfig, lockedSnap, input.kind);
+  if (!blockingReason && lockedSnap) blockingReason = lockedModelAvailability(globalConfig, lockedSnap, input.kind, params.workspaceSnapshot?.catalog);
   if (!blockingReason && modelId) {
     const policy = checkModelPolicy(modelId);
     if (!policy.allowed) blockingReason = policy.reason;
@@ -235,11 +244,12 @@ export function buildGenerationPlan(params: {
     }
   }
 
-  const epShots = shot
+  const epShots = shot && !params.workspaceSnapshot?.previous
     ? ws.shots.filter((s) => s.episodeId === shot.episodeId).sort((a, b) => a.orderIndex - b.orderIndex)
     : [];
   const shotIdx = shot ? epShots.findIndex((s) => s.id === shot.id) : -1;
-  const prevShot = shotIdx > 0 ? epShots[shotIdx - 1]! : null;
+  const prevShot = shot && params.workspaceSnapshot?.previous ? params.workspaceSnapshot.previous.get(shot.id) ?? null
+    : shotIdx > 0 ? epShots[shotIdx - 1]! : null;
   const upstreamAdoptedTake =
     shot && !isPortrait && input.kind !== "speech"
       ? resolveUpstreamAdoptedTakeForShot(

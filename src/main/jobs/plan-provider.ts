@@ -6,6 +6,7 @@ import type { LockedProviderSnapshot } from "./job-persistence";
 
 export function selectPlanProvider(
   globalConfig: GlobalConfigStore, shot: Shot | null | undefined, capability: "image" | "video" | "tts", flowExportOnly: boolean, hasReference: boolean,
+  catalog?: ReturnType<GlobalConfigStore["getSnapshot"]>,
 ) {
   // Flow uses Omni's input compiler without a provider or a dispatchable snapshot.
   if (flowExportOnly) {
@@ -15,7 +16,7 @@ export function selectPlanProvider(
       modelId: GEMINI_OMNI_VIDEO_MODEL, lockedSnap: null, blockingReason: null,
     };
   }
-  const snapshot = globalConfig.getSnapshot();
+  const snapshot = catalog ?? globalConfig.getSnapshot();
   const shotOverride = shot?.modelOverride?.[capability] ?? null;
   const binding = shotOverride ?? snapshot.routing[capability];
 

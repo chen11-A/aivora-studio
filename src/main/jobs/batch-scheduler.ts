@@ -76,13 +76,16 @@ export class BatchJobScheduler {
     const pendingRows = this.projects.withProjectDb(input.projectId, (db) => db.all<{ input_sha256: string; status: string }>("SELECT input_sha256, status FROM jobs WHERE project_id = ? AND status IN ('running', 'unknown')", input.projectId));
     const pendingByHash = new Map<string, string>();
     for (const row of pendingRows) if (!pendingByHash.has(row.input_sha256) || row.status === "unknown") pendingByHash.set(row.input_sha256, row.status);
-    const workspaceSnapshot = { workspace: ws, shotsById: new Map(ws.shots.map((shot) => [shot.id, shot])), pendingByHash };
     const allEpisodeShots = ws.shots
       .filter((s) => s.episodeId === input.episodeId)
       .sort((a, b) => a.orderIndex - b.orderIndex);
-    if (input.shotIds !== undefined && (!Array.isArray(input.shotIds) || !input.shotIds.length || new Set(input.shotIds).size !== input.shotIds.length || input.shotIds.some((id) => typeof id !== "string" || !allEpisodeShots.some((shot) => shot.id === id)))) throw new Error("所选镜头为空、重复或不属于当前分集");
+    const shotsById = new Map(allEpisodeShots.map(shot => [shot.id, shot]));
+    const previous = new Map(allEpisodeShots.slice(1).map((shot, i) => [shot.id, allEpisodeShots[i]!]));
+    const workspaceSnapshot = { workspace: ws, shotsById, pendingByHash, previous };
+    if (input.shotIds !== undefined && (!Array.isArray(input.shotIds) || !input.shotIds.length || new Set(input.shotIds).size !== input.shotIds.length || input.shotIds.some((id) => typeof id !== "string" || !shotsById.has(id)))) throw new Error("所选镜头为空、重复或不属于当前分集");
     if (input.forceCandidates && (!input.shotIds || input.mode === "speech")) throw new Error("生成新候选必须明确选择目标画面镜头");
-    const epShots = input.shotIds ? allEpisodeShots.filter((shot) => input.shotIds!.includes(shot.id)) : allEpisodeShots;
+    const selection = input.shotIds && new Set(input.shotIds);
+    const epShots = selection ? allEpisodeShots.filter(shot => selection.has(shot.id)) : allEpisodeShots;
 
     const effectiveTier: "draft" | "final" | undefined =
       input.mode === "video" ? (input.onlyUpgradeDrafts ? "final" : input.qualityTier) : undefined;

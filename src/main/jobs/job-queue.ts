@@ -119,7 +119,8 @@ export class GenerationJobQueue {
     kind: "image" | "video" | "speech";
     targetRole?: import("../../shared/types/jobs").ImageTargetRole;
     qualityTier?: import("./animatic-timing").VideoQualityTier;
-  }, workspaceSnapshot?: { workspace: import("../../shared/types/domain").ProjectWorkspace; shotsById: ReadonlyMap<string, import("../../shared/types/domain").Shot>; pendingByHash: ReadonlyMap<string, string> }, extensions?: ReadonlyArray<PlanExtension>): GenerationPlan {
+  }, workspaceSnapshot?: import("./plan-builder").BatchWorkspace, extensions?: ReadonlyArray<PlanExtension>): GenerationPlan {
+    if (workspaceSnapshot) workspaceSnapshot.catalog ??= this.globalConfig.getSnapshot();
     const plan = buildGenerationPlan({
       projects: this.projects,
       globalConfig: this.globalConfig,
@@ -144,7 +145,7 @@ export class GenerationJobQueue {
       plan.canRun = false;
       plan.blockingReason = error instanceof Error ? error.message : "外发授权无法核实";
     }
-    this.rememberPreparedPlan(plan, Boolean(workspaceSnapshot));
+    if (!workspaceSnapshot?.inspectOnly) this.rememberPreparedPlan(plan, Boolean(workspaceSnapshot));
     return plan;
   }
 
