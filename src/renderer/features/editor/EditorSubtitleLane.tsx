@@ -65,7 +65,7 @@ function subtitleKeys(
     "aria-valuemin": edge === "left" ? 0 : Math.min(duration, start + 0.2),
     "aria-valuemax": edge === "left" ? Math.max(0, end - 0.2) : duration,
     onKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.defaultPrevented || e.nativeEvent.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
       const delta = new Map([
         ["ArrowLeft", -0.1], ["ArrowDown", -0.1], ["ArrowRight", 0.1], ["ArrowUp", 0.1],
         ["Home", -duration], ["End", duration],
@@ -225,7 +225,7 @@ export function EditorSubtitleLane(props: {
   if (validEpCues.length > 0 && layouts.length > 0) {
     const trackWidthPx = Math.max(120, layouts[layouts.length - 1]!.startX + layouts[layouts.length - 1]!.width);
     return (
-      <div className="grid grid-cols-[64px_minmax(0,1fr)] items-center gap-2 h-7">
+      <div className="grid grid-cols-[64px_minmax(0,1fr)] items-center gap-2 h-7 sticky bottom-0 z-10 bg-[var(--bg-surface)]">
         <span
           className="text-[11px] text-[var(--track-srt-text)] flex items-center gap-1 font-medium"
           title="整集连续 SRT 字幕轨（跨镜不断开、不重播）"
@@ -313,7 +313,7 @@ export function EditorSubtitleLane(props: {
   }
 
   return (
-    <div className="grid grid-cols-[64px_minmax(0,1fr)] items-center gap-2 h-7">
+    <div className="grid grid-cols-[64px_minmax(0,1fr)] items-center gap-2 h-7 sticky bottom-0 z-10 bg-[var(--bg-surface)]">
       <span className="text-[11px] text-[var(--text-secondary)] flex items-center gap-1">
         <Subtitles className="w-3 h-3 text-[var(--accent-amber-text)]" /> 字幕
       </span>

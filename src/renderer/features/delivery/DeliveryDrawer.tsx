@@ -1,3 +1,5 @@
+import { deliverySelectionIssue } from "@shared/delivery-selection";
+import { isEpisodeSubtitleTrackStale } from "@shared/episode-subtitle-track";
 import { DialogueListeningReview } from "./DialogueListeningReview";
 import type { EpisodeReviewInput } from "@shared/dialogue-listening";
 import { FolderOpen, RefreshCw, ShieldCheck, X } from "lucide-react";
@@ -66,6 +68,11 @@ export function buildDeliveryEpisodeCards(
           label: `第 ${idx + 1} 集剧本已改稿，旧分镜与旧签核已失效（需重拆）`,
         });
       }
+      if (isEpisodeSubtitleTrackStale(workspace, ep)) issues.push({
+        id: epId + "-srt-stale", episodeId: epId, episodeNumber: idx + 1, episodeTitle: ep.title,
+        shotId: "__episode_srt_stale__", shotIndex: 0, shotTitle: "整集字幕", severity: "error",
+        label: "第 " + (idx + 1) + " 集 · 整集字幕已过期，请核对剪点。",
+      });
       shots.forEach((sh, sIdx) => {
         const vis = resolveActiveVisualTake(sh, workspace.takes);
         const previewVis = vis ?? resolvePreviewVisualTake(sh, workspace.takes);
@@ -91,6 +98,9 @@ export function buildDeliveryEpisodeCards(
         } else if (isSvgPlaceholderPath(previewVis?.mediaPath)) {
           issues.push({ ...base, id: `${epId}-${sh.id}-svg`, severity: "warn", label: `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜为画板占位（仅可试片）` });
         }
+        const issue = vis && !isSvgPlaceholderPath(vis.mediaPath) && deliverySelectionIssue(workspace, sh, true);
+        if (issue) issues.push({ ...base, id: epId + sh.id + "-delivery", severity: "error", label: sh.title + " · " + issue });
+        if (sh.audioMode === "native_dialogue" && vis?.kind === "video" && vis.hasAudio !== false && sh.nativeAudioEnabled !== false) return;
         if (sh.dialogue.trim() && sp.status.state === "stale") {
           issues.push({ ...base, id: `${epId}-${sh.id}-stalespeech`, severity: "error", label: `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜${sp.status.label}` });
         } else if (sh.dialogue.trim() && sp.status.state !== "ready") {

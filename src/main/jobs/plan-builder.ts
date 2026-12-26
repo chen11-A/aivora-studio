@@ -488,7 +488,10 @@ export function buildGenerationPlan(params: {
     upstreamDurationNote,
     idempotencyKey: `idem_${randomUUID().replaceAll("-", "").slice(0, 16)}`,
     inputSha256,
-    providerSnapshotJson: lockedSnap ? JSON.stringify(lockedSnap) : "",
+    providerSnapshotJson: lockedSnap ? JSON.stringify({ ...lockedSnap, taskOrigin: {
+      projectId: ws.project.id, episodeId: shot?.episodeId ?? null, shotId: shot?.id ?? null,
+      kind: input.kind, assetId: isPortrait ? input.assetId : null,
+    } }) : "",
     lockedInput,
     ...(flowExportOnly ? { flowExportOnly: true } : {}),
     canRun: !flowExportOnly && blockingReason === null,

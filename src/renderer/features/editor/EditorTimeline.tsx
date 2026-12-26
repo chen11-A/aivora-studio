@@ -38,6 +38,7 @@ function fmtTime(sec: number): string {
 
 export function EditorTimeline(props: {
   projectId: string;
+  stepFps?: number;
   shots: Shot[];
   takes: Take[];
   segments: TimelineSegment[];
@@ -158,6 +159,7 @@ export function EditorTimeline(props: {
     layouts,
     playheadElRef,
     smpteElRef,
+    stepFps: props.stepFps,
     scrollContainerRef,
   });
 
@@ -394,7 +396,7 @@ export function EditorTimeline(props: {
             </div>
           )}
 
-          <TimelineTimecodeRuler
+          <TimelineTimecodeRuler stepFps={props.stepFps}
             totalSec={totalSec}
             pxPerSec={pxPerSec}
             playheadSec={playheadSec}

@@ -1,3 +1,4 @@
+import { navigateIssue } from "../../store/task-navigation";
 import type { EpisodeReviewInput } from "@shared/dialogue-listening";
 import { captureWorkspaceReply } from "../../store/studio-session";
 import { useEffect, useMemo, useState } from "react";
@@ -28,8 +29,6 @@ export function useExportModal({ readiness }: { readiness: EpisodeExportReadines
   const exportCurrentEpisode = useStudioStore((s) => s.exportCurrentEpisode);
   const showToast = useStudioStore((s) => s.showToast);
   const revealPath = useStudioStore((s) => s.revealPath);
-  const selectShot = useStudioStore((s) => s.selectShot);
-  const setStage = useStudioStore((s) => s.setStage);
 
   const [preflight, setPreflight] = useState<ExportPreflightReport | null>(null);
   const [preflightLoading, setPreflightLoading] = useState(false);
@@ -203,10 +202,9 @@ export function useExportModal({ readiness }: { readiness: EpisodeExportReadines
   }
 
   function handleLocateShot(shotId: string) {
-    setOpen(false);
-    if (shotId === "__script_stale__") { void setStage("script"); return; }
-    selectShot(shotId);
-    void setStage("storyboard");
+    if (workspace && episodeId) void navigateIssue(workspace.project.id, episodeId, shotId).then(ok => {
+      if (ok) setOpen(false);
+    });
   }
   return {
     readiness, workspace, open, setOpen, ffmpegStatus, exporting, exportProgress,

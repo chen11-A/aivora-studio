@@ -262,6 +262,28 @@ describe("M5 Pro NLE Timeline, Dual-Buffered Pre-Warm, J/K/L Shuttle, Slip/Roll 
     });
     expect(host.querySelector('[data-testid="timeline-smpte-readout"]')?.textContent).toBe("00:00:01");
 
+    // The inspection timebase is independent of the output settings and keyboard focus.
+    const stepFps = host.querySelector<HTMLSelectElement>('[data-testid="editor-step-fps"]')!;
+    await act(async () => {
+      stepFps.value = "25";
+      stepFps.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Home" }));
+    });
+    await act(async () => {
+      for (let i = 0; i < 25; i++) window.dispatchEvent(new KeyboardEvent("keydown", { key: "." }));
+    });
+    expect(host.querySelector('[data-testid="timeline-smpte-readout"]')?.textContent).toBe("00:01:00");
+    await act(async () => {
+      stepFps.dispatchEvent(new KeyboardEvent("keydown", { key: ",", bubbles: true }));
+    });
+    expect(host.querySelector('[data-testid="timeline-smpte-readout"]')?.textContent).toBe("00:01:00");
+    await act(async () => {
+      stepFps.value = "30";
+      stepFps.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
     // 3. Seek to 4.4s (0.6s before the 5.0s cut -> inside J-Cut -0.8s lead-in AND inside 1.5s prewarm window!)
     const area = host.querySelector('[data-testid="timeline-playhead"]')!.parentElement!;
     await act(async () => {

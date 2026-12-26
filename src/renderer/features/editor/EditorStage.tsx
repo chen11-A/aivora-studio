@@ -1,5 +1,6 @@
 import { EpisodeReviewPlaylistDrawer } from "./EpisodeReviewPlaylistDrawer";
-import { fmtTime } from "./editor-time-label";
+import { EditorTransport } from "./EditorTransport";
+import { useEditorTaskFocus } from "./useEditorTaskFocus";
 import { captureWorkspaceReply } from "../../store/studio-session";
 import { useActiveFeedback, useFeedbackAnchor } from "./ActiveFeedbackOverlay";
 import { JianyingRoundtripDrawer } from "../../components/JianyingRoundtripPanel";
@@ -8,7 +9,7 @@ import { cancelPlayheadRestore, pendingPlayheadRestore, savePlayhead } from "../
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Frame, Monitor, Pause, Play, RotateCcw, Smartphone } from "lucide-react";
+import { Frame, Monitor, Smartphone } from "lucide-react";
 import { resolveEffectiveEpisodeBgmCues, resolveTimelineBgmCueSpans } from "@shared/bgm-cues";
 import { evaluateEpisodeExportReadiness, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
 import { auditEpisodeSeamsContinuity, type SeamContinuityAudit } from "@shared/seam-continuity-audit";
@@ -40,6 +41,7 @@ export function EditorStage() {
   const showToast = useStudioStore((s) => s.showToast);
 
   const [trimPulseSeq, setTrimPulseSeq] = useState(0);
+  const [stepFps, setStepFps] = useState(30);
   const [timelineHeightPx, setTimelineHeightPx] = useState(236);
   const [selectedCueId, setSelectedCueId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<EditorInspectorTab>("video");
@@ -72,6 +74,8 @@ export function EditorStage() {
   );
   const previewPlan = useFinalizedPreviewTimeline(workspace, effectiveEpId);
   const playback = useTimelinePlayback(epShots, previewPlan.timeline);
+  useEditorTaskFocus({ workspace, effectiveEpId, playback, synced: previewPlan.synced, inspectorTab, setInspectorTab,
+    selectedInspectorShotId, setSelectedInspectorShotId, initialFocusSyncedEpRef, restoringShotRef });
 
   useEffect(() => {
     if (!reply.active() || !previewPlan.synced || playback.segments.length === 0) return;
@@ -225,7 +229,7 @@ export function EditorStage() {
     shuttleForward: playback.shuttleForward,
     shuttleReverse: playback.shuttleReverse,
     shuttleStop: playback.shuttleStop,
-    stepFrames: playback.stepFrames,
+    stepFrames: frame => { clearSelection(); playback.stepFrames(frame, stepFps); },
     stepBySec: playback.stepBySec,
     seekToTime: (sec, motion) => { clearSelection(); playback.seekToTime(sec, motion); },
     seekToShot: (idx) => { clearSelection(); playback.seekToShot(idx); },
@@ -293,8 +297,9 @@ export function EditorStage() {
 
   return (
     <div
-      className="h-full grid min-h-0 overflow-hidden"
-      style={{ gridTemplateRows: `minmax(0, 1fr) ${timelineHeightPx}px` }}
+      className="h-full grid min-h-0 overflow-y-auto"
+      data-stage-keys="editor"
+      style={{ gridTemplateRows: `minmax(110px, 1fr) min(${timelineHeightPx}px, max(178px, calc(100% - 110px)))` }}
     >
       {playlist && <EpisodeReviewPlaylistDrawer key={review.scope} open onClose={() => setPlaylist(false)} workspace={workspace} episodeId={effectiveEpId} shots={epShots} segments={playback.segments} seamAudits={seamAuditSummary?.seams ?? EMPTY_SEAM_AUDITS}
         frameIssue={review.frameIssue} onSeekTime={review.seek} onPlaySeam={handlePlaySeam} />}
@@ -305,7 +310,7 @@ export function EditorStage() {
         <EditorClipsBin items={clipBinItems} activeIndex={highlightedIndex} onSelectShot={actions.onSelectShot} />
 
         <section className="bg-[var(--bg-canvas)] flex flex-col min-h-0 overflow-hidden">
-          <div className="h-10 px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between shrink-0 gap-2">
+          <div className="h-10 px-4 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between shrink-0 gap-2">
             <span className="text-[12px] text-[var(--text-secondary)] truncate">
               {playheadShot && currentTake ? `正在预览：${playheadShot.title}（版本 ${currentTake.versionNumber}）` : "成片时间轴预览"}
             </span>
@@ -387,41 +392,8 @@ export function EditorStage() {
 
           {activeBgmSrc && <audio ref={bgmRef} src={activeBgmSrc} loop />}
 
-          <div data-editor-transport="" className="h-10 px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-center gap-3 shrink-0">
-            <button type="button" onClick={playback.resetToStart} className="aivora-pressable p-1.5 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer" title="回到片头">
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button" data-testid="editor-play-toggle" disabled={!previewPlan.synced} onClick={playback.togglePlay}
-              className="aivora-pressable w-7 h-7 rounded-full bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white flex items-center justify-center cursor-pointer shadow-sm"
-              title={playback.playing ? "暂停预览 (Space / K)" : "连续播放成片 (Space / JKL 穿梭)"}
-            >
-              <span key={playback.playing ? "pause" : "play"} className="aivora-icon-pop inline-flex">
-                {playback.playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
-              </span>
-            </button>
-            <span className="text-[12px] font-medium text-[var(--text-primary)] tabular-nums" data-testid="editor-timecode">
-              {fmtTime(playback.playheadSec)} / {fmtTime(playback.totalSec)}
-            </span>
-            {playback.seamWindow && (
-              <span
-                data-testid="active-seam-window-badge"
-                className="px-2 py-0.5 rounded-full bg-[var(--accent-primary-soft)] border border-[var(--accent-primary-border)] text-[var(--accent-primary-text)] text-[10px] font-medium tabular-nums"
-              >
-                看接缝 ±1s ({playback.seamWindow.startSec.toFixed(1)}s–{playback.seamWindow.endSec.toFixed(1)}s)
-              </span>
-            )}
-            {currentShot && (
-              <div className="flex items-center gap-1 pl-2 border-l border-[var(--border-subtle)]">
-                <button type="button" data-testid="btn-mark-in" onClick={actions.onMarkTrimIn} className="aivora-pressable h-6 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer" title="将当前位置设为本镜入点 (快捷键 I)">
-                  [ 设为入点
-                </button>
-                <button type="button" data-testid="btn-mark-out" onClick={actions.onMarkTrimOut} className="aivora-pressable h-6 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer" title="将当前位置设为本镜出点 (快捷键 O)">
-                  设为出点 ]
-                </button>
-              </div>
-            )}
-          </div>
+          <EditorTransport playback={playback} actions={actions} synced={previewPlan.synced} hasShot={Boolean(currentShot)}
+            stepFps={stepFps} onStepFps={setStepFps} onStep={frame => { clearSelection(); playback.stepFrames(frame, stepFps); }} />
         </section>
 
         <EditorInspectorPanel
@@ -458,7 +430,7 @@ export function EditorStage() {
         />
       </div>
 
-      <EditorTimeline
+      <EditorTimeline stepFps={stepFps}
         projectId={workspace.project.id} shots={epShots} takes={workspace.takes} segments={playback.segments}
         activeIndex={highlightedIndex} playheadSec={playback.playheadSec}
         totalSec={playback.totalSec} playing={playback.playing} shuttleSpeed={playback.shuttleSpeed} clockBus={playback.clockBus} seekMotion={playback.seekMotion}

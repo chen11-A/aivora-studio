@@ -1,3 +1,4 @@
+import { focusedControl, stageKeyBlocked } from "../../lib/keyboard-focus";
 import { captureWorkspaceReply } from "../../store/studio-session";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { rippleEpisodeSubtitleCues } from "@shared/episode-ripple-sync";
@@ -285,9 +286,7 @@ export function useEditorActions(params: {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.repeat) return;
-      if (document.querySelector('[role="dialog"]')) return;
-      if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (stageKeyBlocked(e) || useStudioStore.getState().activeStage !== "editor") return;
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
         const key = e.key.toLowerCase();
         if (key === "z" && !e.shiftKey) {
@@ -299,7 +298,7 @@ export function useEditorActions(params: {
         }
         return;
       }
-      const control = e.target instanceof HTMLElement ? e.target.closest('button, a, [role="button"], [role="slider"]') : null;
+      const control = focusedControl(e);
       const transportKey = /^[,.，。jklios]$/i.test(e.key);
       if (control && !(transportKey && control.matches("button") && control.closest("[data-editor-transport]"))) return;
       if (e.altKey) return;
@@ -317,10 +316,10 @@ export function useEditorActions(params: {
         ref.current.shuttleForward?.();
       } else if (e.key === "," || e.key === "，") {
         e.preventDefault();
-        ref.current.stepFrames?.(-1, 30);
+        ref.current.stepFrames?.(-1);
       } else if (e.key === "." || e.key === "。") {
         e.preventDefault();
-        ref.current.stepFrames?.(1, 30);
+        ref.current.stepFrames?.(1);
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
         ref.current.stepBySec(e.shiftKey ? -1 : -0.1);

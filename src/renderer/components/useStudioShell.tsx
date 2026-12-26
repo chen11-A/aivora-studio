@@ -1,3 +1,4 @@
+import { stageKeyBlocked } from "../lib/keyboard-focus";
 import { captureWorkspaceReply } from "../store/studio-session";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { LayoutGrid, PackageCheck, Scissors, ScrollText, Users } from "lucide-react";
@@ -77,14 +78,7 @@ export function useStudioShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (activeStage !== "cast" && activeStage !== "script" && activeStage !== "delivery") return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"]')) return;
-      if (
-        e.target instanceof HTMLElement &&
-        (["input", "textarea", "select"].includes(e.target.tagName.toLowerCase()) ||
-          e.target.isContentEditable)
-      ) {
-        return;
-      }
+      if (stageKeyBlocked(e) || useStudioStore.getState().activeStage !== activeStage) return;
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
         const key = e.key.toLowerCase();
         if (key === "z" && !e.shiftKey) {

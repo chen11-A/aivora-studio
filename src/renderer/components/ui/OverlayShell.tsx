@@ -13,7 +13,7 @@ const focusStack: symbol[] = [];
 let globalEscapeBound = false;
 
 function handleGlobalEscape(e: KeyboardEvent) {
-  if (e.key !== "Escape" || e.defaultPrevented) return;
+  if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat) return;
   const top = escapeStack[escapeStack.length - 1];
   if (!top) return;
   e.preventDefault();
@@ -72,7 +72,9 @@ export function useEscapeLayer(
       const container = containerRef?.current;
       if (!container) return;
       const candidates = [...container.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
-        .filter((item) => !item.closest('[hidden], [inert], [aria-hidden="true"]'));
+        .filter(item => item.tabIndex >= 0 && !item.matches(":disabled") &&
+          !item.closest('[hidden], [inert], [aria-hidden="true"]') &&
+          item.checkVisibility?.({ checkVisibilityCSS: true }) !== false);
       if (!candidates.length) { event.preventDefault(); container.focus(); return; }
       const index = candidates.indexOf(document.activeElement as HTMLElement);
       if (index < 0 || (!event.shiftKey && index === candidates.length - 1) || (event.shiftKey && index === 0)) {
@@ -89,6 +91,7 @@ export function useEscapeLayer(
     return () => {
       restoreBackground();
       window.removeEventListener("keydown", trapFocus);
+      const wasTop = focusStack.at(-1) === layerId;
       const focusIndex = focusStack.indexOf(layerId);
       if (focusIndex >= 0) focusStack.splice(focusIndex, 1);
       if (focusRaf && typeof cancelAnimationFrame !== "undefined") {
@@ -99,13 +102,14 @@ export function useEscapeLayer(
         if (idx >= 0) escapeStack.splice(idx, 1);
         syncGlobalEscapeListener();
       }
-      if (restoreFocus) {
+      if (restoreFocus && wasTop) {
         const prev = prevFocusRef.current;
         prevFocusRef.current = null;
+        const activeLayer = focusStack.at(-1);
         if (prev && prev.isConnected) {
           if (typeof requestAnimationFrame !== "undefined") {
             requestAnimationFrame(() => {
-              if (prev.isConnected) prev.focus({ preventScroll: true });
+              if (prev.isConnected && focusStack.at(-1) === activeLayer && !prev.closest("[inert]")) prev.focus({ preventScroll: true });
             });
           } else {
             prev.focus({ preventScroll: true });

@@ -417,8 +417,7 @@
     }
 
     .aivora-editor-top {
-      grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: minmax(210px, 58%) minmax(140px, 42%);
+      grid-template-columns: minmax(0, 1fr) minmax(232px, 34%);
     }
 
     .aivora-hide-narrow {
@@ -426,9 +425,32 @@
     }
   }
 
+  @media (max-height: 620px), (max-width: 960px) {
+    /* Keep the inspector reachable when zoom shrinks its grid row. */
+    .aivora-editor-top > aside:last-child,
+    .aivora-editor-top > section {
+      overflow-y: auto !important;
+    }
+    .aivora-editor-top > aside:last-child .panel-scroll,
+    .aivora-editor-top > section > .flex-1 {
+      min-height: 100px;
+    }
+    .studio-topbar {
+      grid-template-columns: minmax(60px, 1fr) minmax(168px, auto) minmax(84px, 36%);
+    }
+    .studio-topbar > :last-child {
+      overflow-x: auto;
+      justify-content: flex-start;
+      scrollbar-width: thin;
+    }
+    .studio-topbar > :last-child > * {
+      flex-shrink: 0;
+    }
+  }
+
   @media (max-width: 640px) {
     .studio-topbar {
-      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-columns: 38px minmax(0, 1fr) minmax(66px, 26%);
       gap: 4px;
       padding: 0 6px;
     }
@@ -440,6 +462,8 @@
     }
 
     .studio-statusbar {
+      overflow-x: auto;
+      white-space: nowrap;
       padding: 0 8px;
       gap: 6px;
     }

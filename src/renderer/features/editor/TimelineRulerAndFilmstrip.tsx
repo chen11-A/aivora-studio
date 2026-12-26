@@ -20,6 +20,7 @@ export function TimelineTimecodeRuler(props: {
   pxPerSec: number;
   playheadSec: number;
   shuttleSpeed?: ShuttleSpeed;
+  stepFps?: number;
   smpteElRef?: RefObject<HTMLSpanElement | null>;
 }) {
   const { totalSec, pxPerSec, playheadSec, shuttleSpeed = 1, smpteElRef } = props;
@@ -51,10 +52,10 @@ export function TimelineTimecodeRuler(props: {
         <span
           ref={smpteElRef}
           data-testid="timeline-smpte-readout"
-          title="成片时间轴 30fps (MM:SS:FF)；源素材裁点以秒显示，源帧率可能不同"
+          title={`审看时间轴 ${props.stepFps ?? 30}fps (MM:SS:FF)。源素材裁点以秒显示，源帧率可能不同。`}
           className="text-[10px] font-mono font-medium tabular-nums text-[var(--text-secondary)] truncate"
         >
-          {formatSmpteTimecode(playheadSec, 30)}
+          {formatSmpteTimecode(playheadSec, props.stepFps)}
         </span>
         {shuttleSpeed !== 1 && (
           <span

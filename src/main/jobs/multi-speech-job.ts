@@ -319,7 +319,7 @@ export async function runMultiSpeechJob(input: {
           throw new Error("任务状态已变化，请刷新");
         }
         recordSuccessfulTakeInDb(projects, {
-          candidateOnly: true,
+          candidateOnly: true, jobId,
           projectId: plan.projectId,
           shotId: plan.shotId,
           kind: "speech",

@@ -1,11 +1,8 @@
+import { focusedControl, keyFocus, stageKeyBlocked } from "../../lib/keyboard-focus";
+import { useStudioStore } from "../../store/useStudioStore";
 import { useEffect } from "react";
 import type { Shot, Take } from "@shared/types/domain";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
-
-function isTypingElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return Boolean(target.closest('input, textarea, select, button, a, [role="button"], [role="slider"], [contenteditable="true"]'));
-}
 
 export function useStoryboardHotkeys(params: {
   epShots: Shot[];
@@ -19,22 +16,21 @@ export function useStoryboardHotkeys(params: {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.repeat || document.querySelector('[role="dialog"]')) return;
-      const candidateArea = e.target instanceof HTMLElement ? e.target.closest<HTMLElement>('[data-take-keyboard-region]') : null;
-      if (candidateArea && /^[1-9]$/.test(e.key) && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      const { workspace, activeStage } = useStudioStore.getState();
+      if (stageKeyBlocked(e) || (workspace && activeStage !== "storyboard")) return;
+      const candidateArea = keyFocus(e)?.closest<HTMLElement>('[data-take-keyboard-region]');
+      if (candidateArea && /^[1-9]$/.test(e.key) && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         const target = candidateArea.querySelectorAll<HTMLButtonElement>('[data-take-keyboard-item]')[Number(e.key) - 1];
         if (target) { e.preventDefault(); target.focus(); }
         return;
       }
-      const textInput = e.target instanceof HTMLElement && Boolean(e.target.closest('input, textarea, select, [contenteditable="true"]'));
-      if (textInput) return;
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
         const k = e.key.toLowerCase();
         if (k === "z" && !e.shiftKey) { e.preventDefault(); void useEditHistoryStore.getState().undo(); }
         else if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); void useEditHistoryStore.getState().redo(); }
         return;
       }
-      if (isTypingElement(e.target)) return;
+      if (focusedControl(e)) return;
       if (e.altKey || !currentShot) return;
 
       if (e.key === "ArrowUp" || e.key === "ArrowDown") {

@@ -1,3 +1,4 @@
+import { issueTargetLabel, navigateIssue } from "../../store/task-navigation";
 import { effectiveEpisodeSubtitleCues } from "@shared/episode-subtitle-track";
 import type { ReviewConfirmation } from "@shared/seam-evidence";
 import { memo } from "react";
@@ -79,7 +80,6 @@ export const EditorInspectorPanel = memo(function EditorInspectorPanel(props: {
   const updateProjectSettings = useStudioStore((s) => s.updateProjectSettings);
   const importProjectBgm = useStudioStore((s) => s.importProjectBgm);
   const clearProjectBgm = useStudioStore((s) => s.clearProjectBgm);
-  const jumpToShot = useStudioStore((s) => s.jumpToShot);
   const editShot = useStudioStore((s) => s.editShot);
   const setExportModalOpen = useStudioStore((s) => s.setExportModalOpen);
 
@@ -459,11 +459,11 @@ export const EditorInspectorPanel = memo(function EditorInspectorPanel(props: {
                         key={`${issue.shotId}-${idx}`}
                         type="button"
                         title={issue.suggestion}
-                        onClick={() => void jumpToShot(issue.shotId)}
+                        onClick={() => void navigateIssue(workspace.project.id, effectiveEpId, issue.shotId)}
                         className="aivora-pressable w-full text-left px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--accent-amber-border)] text-[11px] text-[var(--accent-amber-text)] font-medium cursor-pointer flex items-center justify-between gap-2"
                       >
                         <span className="truncate">
-                          去修第 {issue.shotIndex} 镜：{issue.reason}
+                          去修{issueTargetLabel(issue.shotId, issue.shotIndex)} · {issue.reason}
                         </span>
                         <span className="text-[10px] opacity-80 shrink-0">定位 →</span>
                       </button>

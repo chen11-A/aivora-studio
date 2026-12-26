@@ -1,3 +1,4 @@
+import { StudioGuide, ViewControls, useCostNotice, useGuidedView } from "./StudioGuide";
 import {
   AlertTriangle,
   BookOpenCheck,
@@ -48,6 +49,8 @@ export function StudioShell(props: Parameters<typeof useStudioShell>[0]) {
     displayToast, toastPresence, hasActiveGeneration, currentEp, epShots, isGenerating,
     unknownCount, hasAnyModel, toastIsError, toastIsSuccess, themeLabel,
   } = model;
+  const view = useGuidedView(workspace);
+  useCostNotice(workspace);
 
   return (
     <div className="studio-shell">
@@ -101,7 +104,7 @@ export function StudioShell(props: Parameters<typeof useStudioShell>[0]) {
           )}
         </div>
 
-        {workspace ? (
+        {workspace && view.enabled ? <StudioGuide workspace={workspace} /> : workspace ? (
           <SlidingSegmentedControl
             ariaLabel="制作流程步骤"
             value={activeStage}
@@ -342,6 +345,7 @@ export function StudioShell(props: Parameters<typeof useStudioShell>[0]) {
         <div className="flex items-center gap-3 min-w-0">
           {workspace ? (
             <>
+              <ViewControls {...view} />
               <span key={saveState} className="flex items-center gap-1.5 shrink-0">
                 {saveState === "saving" ? (
                   <>

@@ -1,3 +1,4 @@
+import { useTaskNavigation, rememberPosition, takeTaskFocus } from "../../store/task-navigation";
 import { useEffect, useRef, useState } from "react";
 import { Check, FolderHeart, ImageUp, Lock, LockOpen, Plus, Sparkles, UserCheck, Volume2, X } from "lucide-react";
 import type { AssetKind } from "@shared/types/domain";
@@ -44,6 +45,20 @@ export function CastStage() {
   const nonMusic = workspace ? workspace.assets.filter((a) => a.kind !== "music") : [];
   const visible = filter === "all" ? nonMusic : nonMusic.filter((a) => a.kind === filter);
   const selected = visible.find((a) => a.id === selectedId) ?? nonMusic.find((a) => a.id === selectedId) ?? visible[0] ?? null;
+
+  const pending = useTaskNavigation(state => state.pending);
+  useEffect(() => {
+    if (pending?.stage !== "cast" || pending.projectId !== workspace?.project.id || !pending.assetId) return;
+    takeTaskFocus(pending);
+    if (workspace.assets.some(item => item.id === pending.assetId)) {
+      setFilter("all");
+      setSelectedId(pending.assetId);
+    }
+  }, [pending, workspace]);
+  useEffect(() => {
+    if (workspace && selected) rememberPosition({ stage: "cast", projectId: workspace.project.id,
+      assetId: selected.id, episodeId: null, shotId: null });
+  }, [workspace, selected]);
 
   const lastCandHeadRef = useRef<{ assetId: string; head: string | null }>({ assetId: "", head: null });
   const selectedAssetId = selected?.id ?? "";

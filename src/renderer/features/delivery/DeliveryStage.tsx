@@ -1,3 +1,4 @@
+import { navigateIssue } from "../../store/task-navigation";
 import { DeliveryQualification } from "./DeliveryQualification";
 import { captureWorkspaceReply } from "../../store/studio-session";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -24,9 +25,6 @@ import { buildDeliveryEpisodeCards, DeliveryDrawer, type DeliveryIssueRow } from
 export function DeliveryStage() {
   const reply = captureWorkspaceReply();
   const workspace = useStudioStore((s) => s.workspace);
-  const selectEpisode = useStudioStore((s) => s.selectEpisode);
-  const jumpToShot = useStudioStore((s) => s.jumpToShot);
-  const setStage = useStudioStore((s) => s.setStage);
   const showToast = useStudioStore((s) => s.showToast);
   const syncEpisodes = useDeliveryStore((s) => s.syncEpisodes);
   const patchSession = useDeliveryStore((s) => s.patchSession);
@@ -147,9 +145,7 @@ export function DeliveryStage() {
   const queueItemByEpId = new Map((queueState?.items ?? []).map((it) => [it.episodeId, it]));
   const hasResumableFailure = queueState?.projectId === projectId && (queueState?.status === "partial_failed" || queueState?.status === "running");
   async function handleJumpToIssue(issue: DeliveryIssueRow) {
-    await selectEpisode(issue.episodeId);
-    if (issue.shotId === "__script_stale__") { void setStage("script"); return; }
-    await jumpToShot(issue.shotId);
+    await navigateIssue(projectId, issue.episodeId, issue.shotId);
   }
   async function handleRunMultiEpisodeDelivery(resumeQueueId?: string) {
     const targetIds = resumeQueueId && queueState ? queueState.episodeOrder : orderedSelectedIds;

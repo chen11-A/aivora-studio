@@ -1,3 +1,5 @@
+import { jobTargets } from "../store/task-target";
+import { navigateJob, navigateGuide } from "../store/task-navigation";
 import { WorkerReceipt } from "./WorkerReceipt";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -31,7 +33,7 @@ export function JobDrawer() {
   const refreshJobs = useAiGenerationStore((s) => s.refreshJobs);
   const recoverJob = useAiGenerationStore((s) => s.recoverJob);
   const workspace = useStudioStore((s) => s.workspace);
-  const jumpToShot = useStudioStore((s) => s.jumpToShot);
+  const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
   const showToast = useStudioStore((s) => s.showToast);
 
   const [manualIds, setManualIds] = useState<Record<string, string>>({});
@@ -39,6 +41,7 @@ export function JobDrawer() {
   const [resumingLedgerId, setResumingLedgerId] = useState<string | null>(null);
 
   const projectId = workspace?.project.id ?? "";
+  const current = workspace?.episodes.find(ep => ep.id === activeEpisodeId);
   const latestRequest = useRef(0);
   const jobStates = jobs.map((job) => `${job.id}:${job.status}`).join("|");
 
@@ -207,12 +210,31 @@ export function JobDrawer() {
           </section>
         )}
 
+        {workspace && activeEpisodeId && (
+          <button type="button" className="btn-secondary text-[11px] self-start" data-testid="job-open-delivery"
+            onClick={() => void navigateGuide({ projectId, episodeId: activeEpisodeId, shotId: null,
+              ...(workspace.episodes.length > 1 ? { stage: "delivery" as const } : { stage: "editor" as const, tab: "export" as const }) })}>
+            查看当前集交付状态
+          </button>
+        )}
+        {current && !!current.subtitleCues?.length && (
+          <select aria-label="按原句定位本集字幕" value="" className="input-field text-[11px] h-8 shrink-0"
+            onChange={event => {
+              const cue = current.subtitleCues?.find(item => item.id === event.currentTarget.value);
+              if (cue) void navigateGuide({ projectId, episodeId: current.id, stage: "editor", tab: "subtitle", shotId: null, episodeCue: cue });
+            }}>
+            <option value="" disabled>按原句定位本集字幕</option>
+            {current.subtitleCues.map((cue, index) =>
+              <option key={cue.id} value={cue.id}>{index + 1} · {cue.startSec.toFixed(2)} 秒 · {cue.text.slice(0, 32)}</option>)}
+          </select>
+        )}
         {jobs.length === 0 ? (
           <div className="py-16 text-center text-[12px] text-[var(--text-muted)]">
             当前作品还没有 AI 生成记录
           </div>
         ) : (
           jobs.map((job) => {
+            const target = workspace && jobTargets(workspace, job);
             const isUnknown = job.status === "unknown";
             const isRunning = job.status === "running";
             const isCancelled = job.status === "cancelled";
@@ -269,25 +291,24 @@ export function JobDrawer() {
                         {job.remoteTaskId ? "停止本地等待" : "取消排队或停止等待"}
                       </button>
                     )}
-                    {job.shotId && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void jumpToShot(job.shotId!).then(() => {
-                            if (useStudioStore.getState().activeShotId === job.shotId) setOpen(false);
-                          });
-                        }}
-                        className="aivora-pressable text-[var(--accent-primary-text)] hover:underline inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
-                      >
-                        <span>定位镜头</span>
-                        <ArrowUpRight className="w-3 h-3" />
-                      </button>
-                    )}
                   </div>
                 </div>
 
                 {isRunning && (
                   <span className="text-[11px] text-[var(--text-muted)]">发送前可取消排队。发出后仅停止本地等待，远端仍可能计费。</span>
+                )}
+                {target?.reason && <p className="text-[11px] text-[var(--text-muted)]">{target.reason}</p>}
+                {target && target.routes.length > 0 && (
+                  <div className="flex flex-wrap gap-2 text-[11px]">
+                    {target.routes.map(({ address, label }) => (
+                      <button type="button" key={address.turnId ?? address.stage}
+                        data-testid={"locate-job-" + job.id + "-" + (address.turnId ?? address.stage)}
+                        onClick={() => void navigateJob(job, address)}
+                        className="aivora-pressable text-[var(--accent-primary-text)] hover:underline inline-flex items-center gap-1 cursor-pointer">
+                        {label}<ArrowUpRight className="w-3 h-3" />
+                      </button>
+                    ))}
+                  </div>
                 )}
                 <WorkerReceipt job={job} />
                 {job.errorMessage && (
