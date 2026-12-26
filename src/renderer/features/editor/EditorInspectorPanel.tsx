@@ -366,6 +366,7 @@ export const EditorInspectorPanel = memo(function EditorInspectorPanel(props: {
                 ambiencePreset={activeEpisode?.ambiencePreset ?? "none"}
                 ambienceVolumeDb={activeEpisode?.ambienceVolumeDb ?? -26}
                 currentShot={currentShot}
+                durationSec={segments.find(s => s.shot.id === currentShot?.id)?.durationSec}
                 getCurrentOffsetSec={getOffsetInShotSec}
                 onUpdateShotActionSfx={(shotId, actionSfxCues) => editShot({ shotId, actionSfxCues })}
               />

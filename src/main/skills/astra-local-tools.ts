@@ -1,3 +1,5 @@
+import { frameBoundary, readFrameClock } from "../media/frame-clock";
+import { planAstraCut } from "./astra-cut";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
@@ -50,6 +52,8 @@ function relevantMedia(ws: ProjectWorkspace, episodeId: string) {
     ])
     .filter((take): take is NonNullable<typeof take> => take !== null);
   return [
+    ...ws.shots.flatMap(s => s.episodeId === episodeId && s.preservedNativeAudio
+      ? [{ path: s.preservedNativeAudio.mediaPath, expected: s.preservedNativeAudio.mediaSha256 }] : []),
     ...takes.map((t) => ({ path: t.mediaPath, expected: t.mediaSha256 })),
     ...ws.assets
       .filter((a) => a.mediaPath)
@@ -107,7 +111,7 @@ export async function runAstraLocalTool(
   projects: ProjectStore,
   req: AstraRunLocalToolInput,
 ): Promise<AstraLocalToolResult> {
-  const { ws, shot, tool, accessMode } = selectAuthorizedTool(projects, req);
+  const { ws, shot, tool, accessMode, instruction } = selectAuthorizedTool(projects, req);
   const before = verifiedSource(ws, shot.episodeId);
   const verifyUnchanged = () => {
     if (verifiedSource(projects.openProject(req.projectId), shot.episodeId) !== before) {
@@ -238,6 +242,20 @@ export async function runAstraLocalTool(
     }
   }
 
+  if (tool.kind === "preview_cut") {
+    const fps = planAstraCut(instruction, shot)?.sourceFps;
+    if (fps) {
+      const source = resolvePreviewVisualTake(shot, ws.takes);
+      const absolute = source && resolveConfinedMediaPath(ws.dirPath, source.mediaPath);
+      const ff = await probeFfmpegStatus();
+      if (!absolute || !ff.ffprobePath || source?.kind !== "video") throw Error("缺少可核对原片时基的视频。");
+      const actual = await readFrameClock(ff.ffprobePath, absolute);
+      if (actual.fps !== fps) throw Error("原片实际为 " + actual.fps + " 帧/秒，请按实测帧率重新提案。");
+      frameBoundary(tool.trimInSec, fps);
+      frameBoundary(tool.trimOutSec, fps);
+      verifyUnchanged();
+    }
+  }
   // Mutating tools: preview_cut | adjust_speed | add_subtitle
   const sessionId = `astra:${req.turnId}`;
   const patch: Record<string, unknown> =

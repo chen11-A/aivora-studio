@@ -357,6 +357,23 @@ describe("《最后一班渡船》第 15→16 镜「看接缝 → 生成接续�
     expect(existsSync(path.join(wsAfterDrop.dirPath, abPreview.candidateMediaPath!))).toBe(true);
     expect(await probeFileDurationSec(path.join(wsAfterDrop.dirPath, abPreview.candidateMediaPath!), "video")).toBeGreaterThan(1.5);
 
+    const renderGrade = (level: "episode" | "shot") => renderSeamCandidateComparisonPreview({
+      workspace: {
+        ...wsAfterDrop,
+        episodes: wsAfterDrop.episodes.map(ep => ep.id === epId && level === "episode"
+          ? { ...ep, colorGradePreset: "warm_ancient" as const } : ep),
+        shots: wsAfterDrop.shots.map(item => item.id === shot16.id && level === "shot"
+          ? { ...item, colorGradePreset: "warm_ancient" as const } : item),
+      }, projectDir: wsAfterDrop.dirPath, episodeId: epId,
+      prevShotId: shot15.id, nextShotId: shot16.id, placement: "insert_between",
+      candidateMediaPath: importedBridge.candidate!.mediaPath!, candidateDurationSec: importedBridge.candidate!.durationSec,
+    });
+    const newGrade = await renderGrade("episode");
+    const localGrade = await renderGrade("shot");
+    expect(newGrade.ok, newGrade.message).toBe(true);
+    expect(localGrade.ok, localGrade.message).toBe(true);
+    expect(new Set([abPreview.candidateMediaPath, newGrade.candidateMediaPath, localGrade.candidateMediaPath]).size).toBe(3);
+
     // Assertion 6: Local adoption replace_next switches only shot 16 video, keeps dialogue/subtitle & count=16, resets pending_watch
     const replace = { projectId, episodeId: epId, nextShotId: shot16.id, candidateId: apiSubmit.candidate!.id, keepOriginalAudio: true };
     const snapshot = () => snapshotSeamEpisode(projects, projectId, epId);

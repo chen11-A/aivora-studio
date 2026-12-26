@@ -1,3 +1,4 @@
+import { computeEpisodeExportSnapshotDigest } from "@shared/studio-truth";
 import { assertVideoAdoption } from "../../lib/candidate-review";
 import { useState } from "react";
 import { AlertTriangle, Check, CheckCircle2, Eye, FolderSearch, Loader2 } from "lucide-react";
@@ -76,6 +77,10 @@ export function SeamCandidateComparePanel(props: {
   const [keepOriginalAudio, setKeepOriginalAudio] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const snapshot = useStudioStore(s => s.workspace && s.workspace.project.id === projectId
+    ? computeEpisodeExportSnapshotDigest(s.workspace, episodeId) : "");
+  const previewKey = (cand: SeamContinuationCandidate) =>
+    JSON.stringify([projectId, episodeId, prevShotId, nextShotId, snapshot, keepOriginalAudio, cand]);
   if (candidates.length === 0) return null;
 
   async function handleCompare(cand: SeamContinuationCandidate) {
@@ -95,7 +100,7 @@ export function SeamCandidateComparePanel(props: {
       if (!res.ok) {
         setErrorMsg(res.message);
       } else {
-        setCompareResultById((prev) => ({ ...prev, [cand.id]: res }));
+        setCompareResultById((prev) => ({ ...prev, [previewKey(cand)]: res }));
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "双边对比预览失败");
@@ -201,7 +206,7 @@ export function SeamCandidateComparePanel(props: {
       <div className="flex flex-col gap-2">
         {candidates.map((cand) => {
           const badge = STATUS_BADGE[cand.status];
-          const preview = compareResultById[cand.id];
+          const preview = compareResultById[previewKey(cand)];
           const hasVideo = Boolean(cand.mediaPath);
           const isPendingShift = pendingInsertCandId === cand.id;
           return (
@@ -335,6 +340,9 @@ export function SeamCandidateComparePanel(props: {
                 </div>
               )}
 
+              {preview && <p className="text-xs">{cand.placement === "insert_between"
+                ? "B 仅供看原速构图和调色，未叠加字幕、变速或混音。"
+                : "局部剪点对照。"} 请另核整场导出的字幕、变速和最终混音。</p>}
               {preview && <SeamSynchronizedCompare key={`${cand.id}:${preview.candidateMediaPath}`} projectId={projectId} candidateId={cand.id} preview={preview} />}
             </div>
           );

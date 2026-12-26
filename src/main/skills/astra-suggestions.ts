@@ -1,3 +1,4 @@
+import { planAstraCut } from "./astra-cut";
 import { directorTools } from "./astra-director-plan";
 import { isVideoMediaPath, resolvePreviewVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
 import {
@@ -40,22 +41,8 @@ function buildOfflineLocalToolSuggestions(
 ): { answer: string; localTools: AstraLocalTool[] } {
   const text = instruction.trim();
   const tools: AstraLocalTool[] = [];
-  const win = resolveShotTrimWindow(shot);
-
-  // Trim / cut intent
-  const rangeMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:[-~–到至])\s*(\d+(?:\.\d+)?)\s*秒?/);
-  if (rangeMatch) {
-    const trimInSec = Math.max(0, Number(rangeMatch[1]));
-    const trimOutSec = Number(rangeMatch[2]);
-    if (trimOutSec > 60 || trimOutSec - trimInSec < 0.5) throw new Error("裁切区间越界。");
-    if (trimOutSec > trimInSec + 0.2) {
-      tools.push({ kind: "preview_cut", trimInSec, trimOutSec });
-    }
-  } else if (/裁切|剪短|去头|去尾|缩减/.test(text)) {
-    const start = Number(Math.max(0, win.trimInSec + 0.2).toFixed(2));
-    const end = Number(Math.max(start + 0.6, win.trimOutSec - 0.2).toFixed(2));
-    tools.push({ kind: "preview_cut", trimInSec: start, trimOutSec: end });
-  }
+  const cut = planAstraCut(text, shot);
+  if (cut) tools.push(cut.tool);
 
   // Speed adjustment intent
   const speedMatch = text.match(/(?:调速|倍速|加速|减速|速度)[^\d]{0,6}(\d+(?:\.\d+)?)/);
@@ -97,7 +84,7 @@ function buildOfflineLocalToolSuggestions(
   }
 
   return {
-    answer: `已根据本镜文字描述（未读取/上传任何画面）整理出 ${tools.length} 项本地受控工具建议；每项均需您单独同意后在本地 FFmpeg 执行预览，确认差异后再决定是否采纳。`,
+    answer: (cut?.note ?? "") + `已根据本镜文字描述（未读取/上传任何画面）整理出 ${tools.length} 项本地受控工具建议；每项均需您单独同意后在本地 FFmpeg 执行预览，确认差异后再决定是否采纳。`,
     localTools: tools.slice(0, 8),
   };
 }
@@ -222,6 +209,12 @@ export async function suggestAstraLocalTools(
   }
 
   const tools = parseAstraLocalTools(modelRawResponse);
+  if (tools.some(t => t.kind === "preview_cut")) {
+    const requested = planAstraCut(instruction, shot);
+    if (requested && tools.some(t => t.kind === "preview_cut" &&
+        (t.trimInSec !== requested.tool.trimInSec || t.trimOutSec !== requested.tool.trimOutSec)))
+      throw Error("建议与指定裁切端或时基不符，请重新确认。");
+  }
   let parsedAnswer = "";
   try {
     const obj = JSON.parse(
@@ -344,8 +337,12 @@ export function selectAuthorizedTool(projects: ProjectStore, req: AstraRunLocalT
     if (shot.locked || ws.readOnlyReason) throw new Error("镜头锁定或作品只读，不能试排修改。");
     const source = resolvePreviewVisualTake(shot, ws.takes);
     if (!source) throw new Error("缺少本镜可用素材。");
-    const end = resolveShotTrimWindow(shot).trimOutSec;
-    if (tool.kind === "preview_cut" && (tool.trimOutSec > end ||
+    const { trimInSec: start, trimOutSec: end } = resolveShotTrimWindow(shot);
+    const requested = tool.kind === "preview_cut" ? planAstraCut(rawTurn.question, shot) : null;
+    if (tool.kind === "preview_cut" && requested &&
+        (requested.tool.trimInSec !== tool.trimInSec || requested.tool.trimOutSec !== tool.trimOutSec))
+      throw Error("该建议改变了指定的裁切端或时基，请重新生成建议。");
+    if (tool.kind === "preview_cut" && (tool.trimInSec < start || tool.trimOutSec > end ||
         tool.trimOutSec - tool.trimInSec < 0.5 ||
         (source.durationSec != null && source.durationSec > 0 && tool.trimOutSec > source.durationSec))) {
       throw new Error("裁切超过当前素材范围或短于半秒，请修改建议。");
@@ -353,5 +350,5 @@ export function selectAuthorizedTool(projects: ProjectStore, req: AstraRunLocalT
     if (tool.kind === "adjust_speed" && Math.round(tool.playbackRate * 100) / 100 !== tool.playbackRate)
       throw new Error("试排速度只支持两位小数。");
   }
-  return { ws, shot, tool, accessMode: parsedTurn.outboundAudit.accessMode };
+  return { ws, shot, tool, instruction: rawTurn.question, accessMode: parsedTurn.outboundAudit.accessMode };
 }

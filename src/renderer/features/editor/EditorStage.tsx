@@ -192,7 +192,7 @@ export function EditorStage() {
   const { lastTriggeredSfx } = useSeamPreviewAudio({
     segments: playback.segments, playheadSec: playback.playheadSec, playing: playback.playing,
   });
-  const { lastActionSfx } = useSoundscapePreviewAudio({
+  const { lastActionSfx, timingError } = useSoundscapePreviewAudio({
     segments: playback.segments,
     playheadSec: playback.playheadSec,
     playing: playback.playing,
@@ -384,6 +384,7 @@ export function EditorStage() {
                   </div>
                 )}
               />
+              {timingError && <p role="alert" className="absolute top-0 z-10 bg-black/80 text-amber-300">{timingError}</p>}
               <ShotOverlayPreview card={playheadShot?.overlayCard} offsetInShotSec={playback.offsetInShotSec} lastActionSfx={lastActionSfx} />
               {review.overlay}
               <EditorSubtitlePreviewBar text="" episodeCues={previewPlan.timeline?.cues} playheadSec={playback.playheadSec} style={workspace.project.subtitleStyle} aspectRatio={workspace.project.aspectRatio} offsetInShotSec={playback.offsetInShotSec} shotDurationSec={playback.activeSegment?.durationSec ?? 0} />
@@ -407,7 +408,7 @@ export function EditorStage() {
           currentSpeech={currentSpeech}
           activeSegmentStartSec={currentShot === playheadShot ? playback.activeSegment?.startSec ?? 0 :
             playback.segments.find((seg) => seg.shot.id === currentShot?.id)?.startSec ?? 0}
-          getOffsetInShotSec={actions.getOffsetInShotSec}
+          getOffsetInShotSec={currentShot?.id === playheadShot?.id ? actions.getOffsetInShotSec : () => NaN}
           activeEpisodeCueIdx={activeEpisodeCueIdx}
           totalSec={playback.totalSec}
           episodeColorGrade={episodeColorGrade}

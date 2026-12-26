@@ -9,24 +9,26 @@ import { captureWorkspaceReply, studioSessionToken } from "../../store/studio-se
 import { useStudioStore } from "../../store/useStudioStore";
 
 const labels = { source: "已采用裁后源片", formal: "正式导出", preview: "预览导出" };
-type Props = { workspace: ProjectWorkspace; shot: Shot };
+type Props = { workspace: ProjectWorkspace; shot: Shot; onSelect?: (start: number, end: number) => void };
 
-export function ShotFrameReview({ workspace, shot }: Props) {
+export function ShotFrameReview({ workspace, shot, onSelect }: Props) {
   const models = useStudioStore(s => s.modelCenter);
   const review = useMemo(() => computeVisualReviewInputDigest(workspace, shot.id, models),
     [workspace, shot.id, models]);
   const snapshot = useMemo(() => computeEpisodeExportSnapshotDigest(workspace, shot.episodeId),
     [workspace, shot.episodeId]);
   return <FramePanel key={JSON.stringify([studioSessionToken(), workspace.project.id, shot.id, snapshot, review])}
-    workspace={workspace} shot={shot} snapshot={snapshot} />;
+    workspace={workspace} shot={shot} snapshot={snapshot} onSelect={onSelect} />;
 }
 
-function FramePanel({ workspace, shot, snapshot }: Props & { snapshot: string }) {
+function FramePanel({ workspace, shot, snapshot, onSelect }: Props & { snapshot: string }) {
   const projectId = workspace.project.id;
   const saveState = useStudioStore(s => s.saveState);
   const [result, setResult] = useState<ShotFrameResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [index, setIndex] = useState(0);
+  const [first, setFirst] = useState<number | null>(null);
+  const [selection, setSelection] = useState("");
   const [choice, setChoice] = useState("0");
   const reading = useRef(false);
   const take = resolveActiveVisualTake(shot, workspace.takes);
@@ -50,6 +52,8 @@ function FramePanel({ workspace, shot, snapshot }: Props & { snapshot: string })
     reading.current = true;
     const reply = captureWorkspaceReply();
     setBusy(true);
+    setFirst(null);
+    setSelection("");
     setResult(null);
     try {
       const data = await getDesktopClient().readShotReviewFrames({ projectId, shotId: shot.id, snapshot, target });
@@ -106,6 +110,23 @@ function FramePanel({ workspace, shot, snapshot }: Props & { snapshot: string })
         <button type="button" className="btn-secondary" disabled={index >= result.times.length - 1}
           onClick={() => setIndex(index + 1)}>下一帧</button>
       </div>
+      {result.mode === "source" && onSelect && <div className="space-y-1">
+        <p>裁后范围内逐帧选择，首末帧均计入。区间外不扩帧，接触和遮挡仍需人工判断。</p>
+        <button type="button" className="btn-secondary" onClick={() => {
+          setFirst(index); setSelection("");
+        }}>设补拍首帧{first !== null ? "（第 " + (first + 1) + " 帧）" : ""}</button>
+        <button type="button" className="btn-secondary" disabled={first === null || index < first}
+          onClick={() => {
+            if (first === null || first > index) return;
+            const start = Number((result.fileStartSec + result.times[first]!).toFixed(6));
+            const next = result.times[index + 1];
+            const end = next === undefined ? result.fileEndSec : Number((result.fileStartSec + next).toFixed(6));
+            onSelect(start, end);
+            setSelection("已带入下方局部补拍，第 " + (first + 1) + "–" + (index + 1) + " 帧，共 " +
+              (index - first + 1) + " 帧。原片 " + start + "–" + end + " 秒。");
+          }}>以本帧结束并带入</button>
+        <p role="status">{selection}</p>
+      </div>}
       {result.audio ? <>
         <p>{result.mode === "source" ? "源文件原速音轨" : "导出文件混音"} · 本镜区间单声道试听，未评音质</p>
         <audio className="w-full" controls preload="none" src={result.audio} />

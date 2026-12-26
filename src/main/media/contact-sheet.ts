@@ -1,3 +1,4 @@
+import { presentationTimes, videoArgs } from "./short-occlusion-scan";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -60,10 +61,10 @@ export function computeContactSheetCacheKey(input: {
   return createHash("sha256")
     .update(
       JSON.stringify({
-        v: 2,
+        v: 3,
         sha: input.mediaSha256,
-        start: Number(input.startSec.toFixed(3)),
-        end: Number(input.endSec.toFixed(3)),
+        start: Number(input.startSec.toFixed(6)),
+        end: Number(input.endSec.toFixed(6)),
         rv: input.renderVersion,
         n: input.frameCount,
         cols: input.cols,
@@ -87,6 +88,7 @@ export async function generateContactSheet(input: {
   endSec?: number;
   renderVersion?: string;
   frameCount?: number;
+  relativeFrameTimes?: number[];
   cols?: number;
   tileWidth?: number;
   signal?: AbortSignal;
@@ -105,22 +107,28 @@ export async function generateContactSheet(input: {
     { signal: input.signal },
   );
   const probed = JSON.parse(probeOut.stdout) as ProbedMediaInfo;
-  const totalDur = Math.max(0.2, resolveEffectiveVideoDurationSec(probed) ?? 1);
-  const startSec = Math.max(0, Math.min(totalDur - 0.1, input.startSec ?? 0));
-  const endSec = Math.max(startSec + 0.1, Math.min(totalDur, input.endSec ?? totalDur));
-  const span = Math.max(0.1, endSec - startSec);
-
-  const frameCount = Math.max(4, Math.min(12, Math.round(input.frameCount ?? 9)));
+  const totalDur = resolveEffectiveVideoDurationSec(probed);
+  const startSec = input.startSec ?? 0;
+  const endSec = input.endSec ?? totalDur;
+  if (!totalDur || !endSec || startSec < 0 || startSec >= endSec || endSec > totalDur + 0.001)
+    throw Error("裁后区间超出可核实的源片范围，未擅自改用其他画面。");
+  const span = endSec - startSec;
+  const window = { file: input.mediaAbsPath, start: startSec, end: endSec };
+  const times = input.relativeFrameTimes ?? presentationTimes((await runMediaBinary(ff.ffmpegPath,
+    [...videoArgs(window, "null"), "-f", "null", "-"], { signal: input.signal, timeoutMs: 45000 })).stderr, window);
+  const frameCount = Math.min(times.length, Math.max(4, Math.min(12, Math.round(input.frameCount ?? 9))));
+  if (!frameCount) throw Error("裁后区间没有实际解码帧。");
   const cols = Math.max(2, Math.min(4, Math.round(input.cols ?? 3)));
   const rows = Math.ceil(frameCount / cols);
   const tileWidth = Math.max(160, Math.min(480, Math.round(input.tileWidth ?? 320)));
   const renderVersion = input.renderVersion ?? "v2-cs-ts-1";
 
-  // Match FFmpeg `fps=frameCount/span:start_time=0` mid-bin sampling timestamps accurately
-  const stepSec = span / frameCount;
-  const frames: ContactSheetFrame[] = Array.from({ length: frameCount }, (_, idx) => {
-    const t = Number(Math.min(endSec, startSec + (idx + 0.5) * stepSec).toFixed(2));
-    return { index: idx, timeSec: t, timeLabel: formatTimeLabel(t) };
+  // Choose actual decoded indices. Draw on the original time base before tiling.
+  const selected = Array.from({ length: frameCount }, (_, i) =>
+    Math.floor((i + 0.5) * times.length / frameCount));
+  const frames: ContactSheetFrame[] = selected.map((n, index) => {
+    const t = Number((startSec + times[n]!).toFixed(6));
+    return { index, timeSec: t, timeLabel: formatTimeLabel(t) };
   });
 
   const cacheKey = computeContactSheetCacheKey({
@@ -153,30 +161,33 @@ export async function generateContactSheet(input: {
   const fontArg = fontInfo.fontFilePath
     ? `fontfile='${escapeDrawtextPath(fontInfo.fontFilePath)}':`
     : "";
-  const fpsRate = (frameCount / span).toFixed(4);
-  const offsetExpr = startSec.toFixed(3);
+  const select = selected.map(i => "eq(n," + i + ")").join("+");
+  const offsetExpr = startSec.toFixed(6);
   const fontSize = Math.max(14, Math.round(tileWidth / 18));
   const drawText =
     `drawtext=${fontArg}` +
-    `text='%{eif\\:floor((t+${offsetExpr})/60)\\:d\\:2}\\:%{eif\\:mod(floor(t+${offsetExpr}),60)\\:d\\:2}.%{eif\\:mod(floor((t+${offsetExpr})*10),10)\\:d\\:1}s':` +
+    `text='%{eif\\:floor((t+${offsetExpr})/60)\\:d\\:2}\\:%{eif\\:mod(floor(t+${offsetExpr}),60)\\:d\\:2}.%{eif\\:mod(floor((t+${offsetExpr})*1000),1000)\\:d\\:3}s':` +
     `x=8:y=h-th-8:fontsize=${fontSize}:fontcolor=white:box=1:boxcolor=black@0.68:boxborderw=5`;
 
   const tmpPath = path.join(input.cacheDir, `.cs_${cacheKey}_${Date.now()}.jpg`);
-  const vf = `fps=${fpsRate}:start_time=0,scale=${tileWidth}:-2:force_original_aspect_ratio=decrease,${drawText},tile=${cols}x${rows}:padding=4:margin=4:color=#14171d`;
+  const vf = "trim=start=0:end=" + span.toFixed(6) + ",select='" + select + "',scale=" + tileWidth +
+    ":-2:force_original_aspect_ratio=decrease,settb=1/1000000,showinfo=checksum=0," + drawText +
+    ",tile=" + cols + "x" + rows + ":nb_frames=" + frameCount + ":padding=4:margin=4:color=#14171d";
 
   try {
-    await runMediaBinary(
+    const rendered = await runMediaBinary(
       ff.ffmpegPath,
       [
         "-hide_banner",
         "-nostdin",
         "-y",
         "-ss",
-        startSec.toFixed(3),
+        startSec.toFixed(6),
         "-t",
-        span.toFixed(3),
+        span.toFixed(6),
         "-i",
         input.mediaAbsPath,
+        "-map", "0:v:0", "-an", "-sn", "-dn",
         "-frames:v",
         "1",
         "-vf",
@@ -187,6 +198,9 @@ export async function generateContactSheet(input: {
       ],
       { signal: input.signal, timeoutMs: 30_000 },
     );
+    const renderedTimes = presentationTimes(rendered.stderr, window);
+    if (renderedTimes.length !== selected.length || renderedTimes.some((t, i) => t !== times[selected[i]!]))
+      throw Error("抽样画面与所选帧时间戳不一致，未保存审片网格。");
     renameSync(tmpPath, imagePath);
   } catch (err) {
     try {
@@ -226,8 +240,8 @@ export function computeVisualNoteCacheKey(input: {
       JSON.stringify({
         v: 1,
         sha: input.mediaSha256,
-        start: Number(input.startSec.toFixed(3)),
-        end: Number(input.endSec.toFixed(3)),
+        start: Number(input.startSec.toFixed(6)),
+        end: Number(input.endSec.toFixed(6)),
         pv: input.promptVersion,
       }),
     )

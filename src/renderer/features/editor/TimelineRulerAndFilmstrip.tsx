@@ -188,7 +188,7 @@ export function TimelineActionSfxMarkers(props: {
   return (
     <>
       {cues.map((cue, cueIdx) => {
-        const clampedOffset = Math.max(0, Math.min(Math.max(0.1, durationSec - 0.05), cue.offsetSec));
+        const clampedOffset = Math.max(0, Math.min(durationSec, cue.offsetSec));
         const leftPx = Math.round(clampedOffset * pxPerSec);
         return (
           <div
@@ -198,30 +198,28 @@ export function TimelineActionSfxMarkers(props: {
             aria-label={`动作音效 ${cue.kind} 时间点`}
             aria-valuenow={clampedOffset}
             data-testid={`timeline-sfx-marker-${clipIndex}-${cueIdx}`}
-            title={`动作音效 ${cue.kind} @ ${clampedOffset.toFixed(1)}s（左右拖拽调整触发时刻）`}
+            title={`动作音效 ${cue.kind} @ ${clampedOffset.toFixed(3)}s（左右拖拽调整触发时刻）`}
             style={{ left: `${leftPx}px` }}
             onPointerDown={(e) => {
               if (!onUpdateCues) return;
               e.stopPropagation();
               e.currentTarget.setPointerCapture(e.pointerId);
               dragRef.current = { cueIdx, startX: e.clientX, origOffset: clampedOffset };
-              onHintChange?.(`音效 ${cue.kind} @ ${clampedOffset.toFixed(1)}s`);
+              onHintChange?.(`音效 ${cue.kind} @ ${clampedOffset.toFixed(3)}s`);
             }}
             onPointerMove={(e) => {
               const st = dragRef.current;
               if (!st || st.cueIdx !== cueIdx || !onUpdateCues) return;
               e.stopPropagation();
               const delta = (e.clientX - st.startX) / Math.max(12, pxPerSec);
-              const maxOff = Math.max(0, Number((durationSec - 0.1).toFixed(1)));
-              const nextOffset = Number(
-                (Math.round(Math.max(0, Math.min(maxOff, st.origOffset + delta)) * 10) / 10).toFixed(1),
-              );
-              if (Math.abs(nextOffset - cue.offsetSec) >= 0.05) {
+              const maxOff = Math.max(0, Math.min(30, durationSec - 0.001));
+              const nextOffset = Number(Math.max(0, Math.min(maxOff, st.origOffset + delta)).toFixed(3));
+              if (Math.abs(nextOffset - cue.offsetSec) >= 0.001) {
                 const next = cues.map((c, idx) =>
                   idx === cueIdx ? { ...c, offsetSec: nextOffset } : c,
                 );
                 onUpdateCues(shotId, next);
-                onHintChange?.(`音效 ${cue.kind} @ ${nextOffset.toFixed(1)}s`);
+                onHintChange?.(`音效 ${cue.kind} @ ${nextOffset.toFixed(3)}s`);
               }
             }}
             onPointerUp={(e) => {

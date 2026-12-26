@@ -43,7 +43,16 @@ export type InspectShotVisualsV33Input = {
   approvalId?: string;
 };
 
+export type FrameReviewCoverage = {
+  startSec: number;
+  endSec: number;
+  ptsSec: number[];
+  occlusion: "unknown";
+  warning?: string;
+};
+
 export type ShotVisualReviewRecordView = {
+  coverage?: FrameReviewCoverage;
   projectId: string;
   shotId: string;
   inputDigest: string;
@@ -64,6 +73,7 @@ export type InspectShotVisualsV33Result = {
   localOnly?: boolean;
   contactSheetPath?: string;
   sampleTimesSec?: number[];
+  coverage?: FrameReviewCoverage;
   trimInSec?: number;
   trimOutSec?: number;
   inputDigest?: string;

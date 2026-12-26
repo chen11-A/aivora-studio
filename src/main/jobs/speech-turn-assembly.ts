@@ -1,3 +1,4 @@
+import { speechEventTable } from "../../shared/audio-events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -54,13 +55,7 @@ export async function assembleSpeechTurns(
       throw new Error("逐句音频无法读取时长");
     }
     const output = path.join(scratch, "combined.wav");
-    let cursor = 0;
-    const cues = turns.map(({ turn }, index) => {
-      const startSec = turn.offsetSec && turn.offsetSec > 0 ? turn.offsetSec : cursor;
-      const endSec = startSec + durations[index]!;
-      cursor = Math.max(cursor, endSec);
-      return { turnId: turn.id, startSec, endSec };
-    });
+    const cues = speechEventTable(turns.map(item => item.turn), durations);
     const filters = files.map(
       (_, index) =>
         `[${index}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,adelay=${Math.round(cues[index]!.startSec * 1000)}:all=1[a${index}]`,

@@ -14,13 +14,14 @@ export function videoArgs({ file, start, end }: ScanWindow, filter: string) {
   const duration = (end - start).toFixed(6);
   return ["-nostdin", "-hide_banner", "-nostats", "-xerror", "-protocol_whitelist", "file,pipe",
     "-ss", start.toFixed(6), "-t", duration, "-i", file, "-map", "0:v:0", "-an", "-sn", "-dn",
-    "-vf", "trim=start=0:end=" + duration + "," + filter + ",showinfo=checksum=0",
+    "-vf", "trim=start=0:end=" + duration + "," + filter + ",settb=1/1000000,showinfo=checksum=0",
     "-fps_mode", "passthrough", "-frames:v", String(LIMIT + 1)];
 }
 
 export function presentationTimes(stderr: string, window: ScanWindow): number[] {
-  const pts = Array.from(stderr.matchAll(/showinfo[^\]]*\]\s+n:\s*(\d+)\s+pts:\s*-?\d+\s+pts_time:\s*([-+\deE.]+)/g),
-    m => ({ n: Number(m[1]), t: Number(m[2]) }));
+  const microseconds = /showinfo[^\]]*\]\s+config in time_base:\s*1\/1000000\b/.test(stderr);
+  const pts = Array.from(stderr.matchAll(/showinfo[^\]]*\]\s+n:\s*(\d+)\s+pts:\s*(-?\d+)\s+pts_time:\s*([-+\deE.]+)/g),
+    m => ({ n: Number(m[1]), t: microseconds ? Number(m[2]) / 1e6 : Number(m[3]) }));
   if (!pts.length || pts.length > LIMIT || pts.some(({ n, t }, i) => n !== i || !Number.isFinite(t) ||
     t < 0 || t >= window.end - window.start + 0.00001 || (i && t <= pts[i - 1]!.t)))
     throw new Error("帧时码不完整或区间超过 4096 帧。");
@@ -87,10 +88,16 @@ export async function sourceScreening(window: ScanWindow, rate: number, issues: 
       issues.push("疑似短遮挡或闪变 · 裁后第 " + (hint.start + 1) + "–" + (hint.end + 1) +
         " 帧，源 " + (window.start + t).toFixed(3) + " 秒，镜内约 " + (t / rate).toFixed(3) + " 秒。请逐帧核对。");
     }
-    return "本机对 " + times.length + " 个解码帧检查局部突变，发现 " + hints.length +
-      " 处线索。抽样和帧差都不能判定动作合格，仍待人工复核。";
+    return {
+      times,
+      summary: "本机对 " + times.length + " 个解码帧检查局部突变，发现 " + hints.length +
+        " 处线索。仅筛查 1–6 帧的突变，接触、持续脱手和遮挡状态未知，请人工复核。",
+      coverage: { startSec: window.start, endSec: window.end,
+        ptsSec: times.map(t => Number((window.start + t).toFixed(6))),
+        occlusion: "unknown" as const, warning },
+    };
   } catch {
     issues.push("本地帧差筛查未完成，短遮挡待复核。");
-    return "逐帧覆盖不足。";
+    return { summary: "逐帧覆盖不足，遮挡状态未知。", times: undefined, coverage: undefined };
   }
 }

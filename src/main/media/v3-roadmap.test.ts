@@ -312,7 +312,7 @@ describe("v3 Roadmap — Phase 0–3 End-to-End Coverage", () => {
     const wavOut = path.join(dir, "a.wav");
     const muxOut = path.join(dir, "mux.mp4");
 
-    await runMediaBinary(ff.ffmpegPath, ["-y", "-f", "lavfi", "-i", "color=c=0x223355:s=320x180:d=2:r=24", "-f", "lavfi", "-i", "sine=f=440:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", vidA]);
+    await runMediaBinary(ff.ffmpegPath, ["-y", "-f", "lavfi", "-i", "color=c=0x223355:s=320x180:d=4:r=24", "-f", "lavfi", "-i", "sine=f=440:d=4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", vidA]);
     await runMediaBinary(ff.ffmpegPath, ["-y", "-f", "lavfi", "-i", "color=c=0xcc9966:s=320x180:d=2:r=24", "-f", "lavfi", "-i", "sine=f=520:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", vidB]);
 
     const sA = await probeFrameColorStats(vidA);
@@ -323,8 +323,14 @@ describe("v3 Roadmap — Phase 0–3 End-to-End Coverage", () => {
     expect(cm.ok).toBe(true);
     expect(existsSync(cmOut)).toBe(true);
 
-    const rt = await spliceVideoSegmentRetake({ baseVideoAbsPath: vidA, replacementAbsPath: vidB, inSec: 0.5, outSec: 1.2, outputAbsPath: rtOut });
-    expect(rt.ok).toBe(true);
+    const rt = await spliceVideoSegmentRetake({ baseVideoAbsPath: vidA, replacementAbsPath: vidB, inSec: 60 / 24, outSec: 63 / 24, outputAbsPath: rtOut });
+    expect(rt.ok, rt.message).toBe(true);
+    expect(rt.replacedDurationSec).toBe(0.125);
+    expect(rt.message).toContain("第 61–63 帧");
+    const invalid = await spliceVideoSegmentRetake({ baseVideoAbsPath: vidA, replacementAbsPath: vidB,
+      inSec: 0.5, outSec: 1.2, outputAbsPath: path.join(dir, "off-grid.mp4") });
+    expect(invalid.ok).toBe(false);
+    expect(invalid.message).toContain("整帧");
     expect(existsSync(rtOut)).toBe(true);
 
     const ex = await extractCleanWavForSts({ videoAbsPath: vidA, outputWavAbsPath: wavOut });

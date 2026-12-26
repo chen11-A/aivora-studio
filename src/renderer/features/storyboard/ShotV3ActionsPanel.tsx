@@ -46,7 +46,8 @@ export function ShotV3ActionsPanel(props: Parameters<typeof useShotV3ActionsPane
         本地播放和导出预览不调用生成服务。在线生成草稿也可能计费，提交前请核对执行方和费用。
       </p>
 
-      <ShotFrameReview workspace={workspace} shot={shot} />
+      <ShotFrameReview workspace={workspace} shot={shot}
+        onSelect={(start, end) => { setRetakeIn(start); setRetakeOut(end); }} />
       {reviewVideoUrl && (
         <div className="border-t border-[var(--border-subtle)] pt-2">
           <button
@@ -217,37 +218,38 @@ export function ShotV3ActionsPanel(props: Parameters<typeof useShotV3ActionsPane
         </div>
       )}
 
-      <div className="flex items-center gap-1.5 pt-1 border-t border-[var(--border-subtle)] text-[10px]">
+      <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[var(--border-subtle)] text-[10px]">
         <Scissors className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
         <span className="text-[var(--text-secondary)] shrink-0">局部补拍</span>
         <input
           type="number"
-          step={0.1}
+          step={0.000001}
           min={0}
-          max={shot.durationSec}
+          max={visualTake?.durationSec ?? undefined}
           value={retakeIn}
           onChange={(e) => setRetakeIn(Number(e.target.value))}
-          className="aivora-input w-12 !py-0.5 !px-1 !text-[10px] tabular-nums"
+          className="aivora-input w-20 !py-0.5 !px-1 !text-[10px] tabular-nums"
         />
         <span>–</span>
         <input
           type="number"
-          step={0.1}
-          min={0.2}
-          max={shot.durationSec}
+          step={0.000001}
+          min={0}
+          max={visualTake?.durationSec ?? undefined}
           value={retakeOut}
           onChange={(e) => setRetakeOut(Number(e.target.value))}
-          className="aivora-input w-12 !py-0.5 !px-1 !text-[10px] tabular-nums"
+          className="aivora-input w-20 !py-0.5 !px-1 !text-[10px] tabular-nums"
         />
         <span className="text-[var(--text-muted)]">s</span>
         <button
           type="button"
-          disabled={busyKey !== null}
+          disabled={busyKey !== null || visualTake?.kind !== "video" || retakeOut <= retakeIn}
           onClick={() =>
             void runAction("retake", () =>
               client.retakeVideoSegment({
                 projectId: workspace.project.id,
                 shotId: shot.id,
+                sourceTakeId: visualTake?.id, sourceDigest: visualTake?.mediaSha256,
                 inSec: retakeIn,
                 outSec: retakeOut,
               }),
@@ -258,6 +260,9 @@ export function ShotV3ActionsPanel(props: Parameters<typeof useShotV3ActionsPane
           选择片段替换
         </button>
       </div>
+
+      <p>按原片秒数，含入点、不含出点。可从逐帧复核带入范围。支持恒定 24、25、30 帧/秒。
+        取同尺寸同帧率替换段开头的所需帧，仅生成候选。保留原片声音，忽略替换片段的声音。</p>
 
       {activeReviewNote && (
         <div
@@ -281,10 +286,13 @@ export function ShotV3ActionsPanel(props: Parameters<typeof useShotV3ActionsPane
             {activeReviewNote.stale ? "【已过期】" : ""}审片评分：{activeReviewNote.score ?? "—"} ·{" "}
             {activeReviewNote.summary}
           </div>
+          {activeReviewNote.coverage && <p>逐帧筛查覆盖源片 {activeReviewNote.coverage.startSec}–
+            {activeReviewNote.coverage.endSec} 秒，共 {activeReviewNote.coverage.ptsSec.length} 帧。
+            遮挡状态未知。{activeReviewNote.coverage.warning}</p>}
           {activeReviewNote.sampleTimesSec.length > 0 && (
             <div>
-              计划抽样源时间：
-              {activeReviewNote.sampleTimesSec.map((time) => `${time.toFixed(2)}秒`).join("、")}
+              {activeReviewNote.coverage ? "实际抽样源时间：" : "计划抽样源时间："}
+              {activeReviewNote.sampleTimesSec.map((time) => `${time.toFixed(activeReviewNote.coverage ? 6 : 2)}秒`).join("、")}
               ；实际帧号及成片映射待核验。
             </div>
           )}

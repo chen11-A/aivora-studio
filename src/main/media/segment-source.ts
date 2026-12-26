@@ -4,8 +4,8 @@ import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { ProjectStore } from "../storage/project-store";
 import { resolveConfinedMediaPath } from "./media-protocol";
 
-// Ordinary segment replacement encodes the whole video. Even a replacement
-// strictly after the protected cut cannot guarantee an identical prefix.
+// Paper locks carry independent provenance, masks and reading evidence.
+// A successful pixel comparison alone cannot renew those approvals.
 export function guardSegmentSource(projects: ProjectStore, ws: ProjectWorkspace, shot: Shot, take: Take, file: string) {
   const sha = sha256FileSyncChunked(file);
   const check = (state: ProjectWorkspace) => {
@@ -18,7 +18,7 @@ export function guardSegmentSource(projects: ProjectStore, ws: ProjectWorkspace,
     const protectedMedia = projects.withProjectDb(ws.project.id, db =>
       db.get("SELECT 1 FROM take_ink_protection WHERE take_id=? OR media_sha256=? LIMIT 1", take.id, sha));
     if (base.inkProtection !== undefined || protectedMedia)
-      throw Error("普通补拍会重编码保留帧，已停止。请用分镜中的锁定前段补拍，或在未采用的 B 版纸面叠字。");
+      throw Error("普通补拍不能继承纸面或前段保护记录，已停止。请用分镜中的锁定前段补拍，或在未采用的 B 版纸面叠字。");
   };
   check(ws);
   return () => check(projects.openProject(ws.project.id));

@@ -289,7 +289,7 @@ export function AstraLocalToolsPanel({
             <input
               type="text"
               aria-label="Astra 本地制作意图"
-              placeholder="例如：裁切 0.2-1.6 秒、调速 1.25 倍、加字幕「窗外雨声渐起」并生成预览"
+              placeholder="例如「原片 25fps 仅去尾 15 帧」或「成片仅去尾 15 帧」"
               value={instruction}
               onChange={(e) => setInstruction(e.target.value)}
               className="flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-1.5 text-[12px]"

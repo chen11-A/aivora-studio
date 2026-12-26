@@ -1,3 +1,4 @@
+import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import { adoptedPair } from "../../shared/seam-evidence";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
@@ -119,6 +120,10 @@ export async function renderShotSeamPreview(params: {
     speechOffsetSec: sliceASpeechOffset,
     speechTrimEndSec: sliceASpeechEnd,
     preservedNativeAudio: preservedA,
+    actionSfxCues: shotA.actionSfxCues?.flatMap(c => {
+      const offsetSec = Number((c.offsetSec - tailStartTimelineA).toFixed(3));
+      return offsetSec >= 0 && offsetSec < durA ? [{...c, offsetSec}] : [];
+    }),
   };
 
   // Align Shot B's standalone speech slice to the EXACT head timeline window [0 .. durB]
@@ -145,13 +150,16 @@ export async function renderShotSeamPreview(params: {
     speechOffsetSec: baseSpeechOffsetB,
     speechTrimEndSec: sliceBSpeechEnd,
     preservedNativeAudio: preservedB,
+    actionSfxCues: shotB.actionSfxCues?.filter(c => c.offsetSec >= 0 && c.offsetSec < durB),
   };
 
   const reviewDigest = adoptedPair(params.workspace, shotA, shotB)?.digest;
   const cacheKey = createHash("sha256")
     .update(
       JSON.stringify({
-        v: 5,
+        v: 6,
+        snapshot: computeEpisodeExportSnapshotDigest(params.workspace, params.episodeId),
+        cues: [sliceA.actionSfxCues, sliceB.actionSfxCues],
         reviewDigest,
         aspectRatio: params.workspace.project.aspectRatio,
         a: {
@@ -308,11 +316,14 @@ export async function renderShotSeamPreview(params: {
       });
     }
 
-    if ((sliceA.seamSfxType ?? "none") !== "none") {
+    if ((sliceA.seamSfxType ?? "none") !== "none" || sliceA.actionSfxCues?.length || sliceB.actionSfxCues?.length) {
       finalFile = await mixEpisodeBgmAndSeamSfx({
         scratchDir,
         preMasterFile: finalFile,
-        workspace: params.workspace,
+        // A two-shot excerpt does not start at episode time zero. Never
+        // replay the opening bars of the episode under a later cut.
+        workspace: { ...params.workspace, project: { ...params.workspace.project, bgmAssetId: null },
+          episodes: params.workspace.episodes.map(ep => ({ ...ep, bgmCues: [], ambiencePreset: "none" as const })) },
         projectDir: params.projectDir,
         episodeId: params.episodeId,
         epShots: [sliceA, sliceB],
@@ -336,7 +347,7 @@ export async function renderShotSeamPreview(params: {
       mediaPath: relPath,
       reviewDigest,
       durationSec: totalDur,
-      message: `已渲染真实接缝试片（${totalDur.toFixed(1)}s，与成片同管线）`,
+      message: `已渲染真实接缝试片（${totalDur.toFixed(1)}s，字幕和完整混音请另查整场导出）`,
     };
   } catch (err) {
     return {

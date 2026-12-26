@@ -19,6 +19,7 @@ type LocalVisualNote = {
   issues: string[];
   summary: string;
   sampleTimesSec: number[];
+  coverage?: ShotVisualReviewRecordView["coverage"];
 };
 
 export function useShotV3ActionsPanel({
@@ -99,7 +100,7 @@ export function useShotV3ActionsPanel({
     setSyncPreview(null);
     setRetakeIn(0);
     setRetakeOut(Math.min(shot.durationSec, 1.5));
-  }, [workspace.project.id, shot.id]);
+  }, [workspace.project.id, shot.id, shot.selectedVideoTakeId, shot.trimInSec, shot.trimOutSec]);
 
   // Hydrate persisted visual review record and check digest freshness on mount / shot edits
   useEffect(() => {
@@ -167,7 +168,7 @@ export function useShotV3ActionsPanel({
         score: visualNote.score,
         issues: visualNote.issues,
         summary: visualNote.summary,
-        sampleTimesSec: visualNote.sampleTimesSec,
+        sampleTimesSec: visualNote.sampleTimesSec, coverage: visualNote.coverage,
         stale,
         staleReason: stale
           ? "视觉审片已过期：镜头内容、选中素材、裁点或模型配置已变化，请重新审片。"
@@ -185,7 +186,7 @@ export function useShotV3ActionsPanel({
         score: persistedReview.record.score,
         issues: persistedReview.record.issues,
         summary: persistedReview.record.summary,
-        sampleTimesSec: persistedReview.record.sampleTimesSec,
+        sampleTimesSec: persistedReview.record.sampleTimesSec, coverage: persistedReview.record.coverage,
         stale,
         staleReason: stale
           ? persistedReview.staleReason ??
@@ -198,7 +199,7 @@ export function useShotV3ActionsPanel({
         score: null,
         issues: legacyQcReport.issues ?? [],
         summary: legacyQcReport.summary ?? "",
-        sampleTimesSec: [],
+        sampleTimesSec: [], coverage: undefined,
         stale: true,
         staleReason: "旧版审片结果已过期（缺少当前版本摘要绑定），请重新审片。",
       };
@@ -259,14 +260,14 @@ export function useShotV3ActionsPanel({
           score: res.score ?? null,
           issues: res.issues ?? [],
           summary: res.noteText ?? res.message,
-          sampleTimesSec: res.sampleTimesSec ?? [],
+          sampleTimesSec: res.sampleTimesSec ?? [], coverage: res.coverage,
         });
         setPersistedReview({
           record: {
             projectId,
             shotId: shot.id,
             inputDigest: effectiveDigest,
-            sampleTimesSec: res.sampleTimesSec ?? [],
+            sampleTimesSec: res.sampleTimesSec ?? [], coverage: res.coverage,
             trimInSec: res.trimInSec ?? reviewWindow.trimInSec,
             trimOutSec: res.trimOutSec ?? reviewWindow.trimOutSec,
             localOnly: Boolean(res.localOnly),

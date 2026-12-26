@@ -36,6 +36,7 @@ export type ShotVisualReviewResult = {
   localOnly?: boolean;
   contactSheetPath?: string;
   sampleTimesSec?: number[];
+  coverage?: import("../../shared/types/v33-export-ipc").FrameReviewCoverage;
   trimInSec?: number;
   trimOutSec?: number;
   inputDigest?: string;
@@ -201,7 +202,7 @@ export async function inspectShotVisuals(deps: {
   let startSec = isVideo ? win.trimInSec : 0;
   let endSec = isVideo ? win.trimOutSec : Math.max(1, shot.durationSec);
   let sampleTimesSec: number[] = [];
-  const scan = isVideo ? await sourceScreening({ file: absPath, start: startSec, end: endSec }, win.playbackRate, localIssues) : "";
+  const scan = isVideo ? await sourceScreening({ file: absPath, start: startSec, end: endSec }, win.playbackRate, localIssues) : null;
 
   if (isVideo) {
     try {
@@ -212,6 +213,7 @@ export async function inspectShotVisuals(deps: {
         startSec: win.trimInSec,
         endSec: win.trimOutSec,
         frameCount: 9,
+        relativeFrameTimes: scan?.times,
         cols: 3,
         tileWidth: 320,
         // A pre-existing on-disk sheet is not an approved upload. Render a fresh derivative.
@@ -301,7 +303,7 @@ export async function inspectShotVisuals(deps: {
     const checkedAt = new Date().toISOString();
     const basis = spec.label ? spec.label + (meta.localOnly ? "（仅记录版本，未核验风格）。" : "（按规范文字审阅）。") : "";
     const decoratedSummary = basis + (isVideo
-      ? `裁后源片九帧抽样（${startSec.toFixed(2)}–${endSec.toFixed(2)} 秒），${scan}最终调色、叠层和声音请另查导出文件。${summary}`
+      ? `裁后源片抽样（${startSec.toFixed(2)}–${endSec.toFixed(2)} 秒），${scan?.summary ?? ""}最终调色、叠层和声音请另查导出文件。${summary}`
       : `单张画面检查，最终成片仍需人工复核。${summary}`);
     const report: ShotVisualQcReport = {
       firstFrameDHashDistance,
@@ -317,7 +319,7 @@ export async function inspectShotVisuals(deps: {
       projectId: deps.projectId,
       shotId: deps.shotId,
       inputDigest,
-      sampleTimesSec,
+      sampleTimesSec, coverage: scan?.coverage,
       trimInSec: startSec,
       trimOutSec: endSec,
       localOnly: meta.localOnly,
@@ -382,7 +384,7 @@ export async function inspectShotVisuals(deps: {
         cached: true,
         localOnly: false,
         contactSheetPath: reviewImgAbs,
-        sampleTimesSec,
+        sampleTimesSec, coverage: scan?.coverage,
         trimInSec: startSec,
         trimOutSec: endSec,
         inputDigest,
@@ -411,7 +413,7 @@ export async function inspectShotVisuals(deps: {
       ok: true,
       localOnly: true,
       contactSheetPath: reviewImgAbs,
-      sampleTimesSec,
+      sampleTimesSec, coverage: scan?.coverage,
       trimInSec: startSec,
       trimOutSec: endSec,
       inputDigest,
@@ -466,7 +468,7 @@ export async function inspectShotVisuals(deps: {
       cached: false,
       localOnly: false,
       contactSheetPath: reviewImgAbs,
-      sampleTimesSec,
+      sampleTimesSec, coverage: scan?.coverage,
       trimInSec: startSec,
       trimOutSec: endSec,
       inputDigest,
@@ -481,7 +483,7 @@ export async function inspectShotVisuals(deps: {
     return {
       ok: false,
       contactSheetPath: reviewImgAbs,
-      sampleTimesSec,
+      sampleTimesSec, coverage: scan?.coverage,
       trimInSec: startSec,
       trimOutSec: endSec,
       message: `视觉审片请求失败：${err instanceof Error ? err.message : String(err)}`,

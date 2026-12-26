@@ -303,6 +303,9 @@ export function registerV3IpcHandlers(deps: {
     if (!shot) return { ok: false, message: "镜头不存在" };
     const baseTake = resolveActiveVisualTake(shot, ws.takes);
     if (!baseTake || baseTake.kind !== "video") return { ok: false, message: "当前镜头缺少可局部替换的视频版本。" };
+    if ((input.sourceTakeId !== undefined && input.sourceTakeId !== baseTake.id) ||
+        (input.sourceDigest !== undefined && input.sourceDigest !== baseTake.mediaSha256))
+      return { ok: false, message: "补拍底片已变化，请回到逐帧复核重新选择。" };
     const baseAbs = resolveConfinedMediaPath(ws.dirPath, baseTake.mediaPath);
     if (!baseAbs || !existsSync(baseAbs)) return { ok: false, message: "原视频文件不存在。" };
     const checkRetake = guardSegmentSource(deps.projects, ws, shot, baseTake, baseAbs);
@@ -319,7 +322,7 @@ export function registerV3IpcHandlers(deps: {
       if (!res.ok) return { ok: false, message: res.message };
       checkRetake();
       const saved = saveContentAddressedBytes(ws.dirPath, readFileSync(tmpOut), "mp4", "retake_");
-      const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `局部补拍 [${input.inSec.toFixed(1)}-${input.outSec.toFixed(1)}s]`, "FFmpeg 帧级拼接", res.totalDurationSec);
+      const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `局部补拍 · 底片 V${baseTake.versionNumber} · ${res.message}`, "FFmpeg 无损帧级拼接", res.totalDurationSec);
       return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: `${res.message}。已保存为候选，请对比后采用。` };
     } finally {
       rmSync(tmpOut, { force: true });

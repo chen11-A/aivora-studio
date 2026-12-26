@@ -120,6 +120,8 @@ export interface V3DesktopApiMethods {
     inSec: number;
     outSec: number;
     replacementFilePath?: string;
+    sourceTakeId?: string;
+    sourceDigest?: string | null;
     paperInk?: import("../paper-ink").PaperInk;
     paperComparison?: import("../paper-protection").InkComparison;
   }) => Promise<V3SimpleMediaResult & { inkProtection?: import("../paper-protection").InkProtection }>;

@@ -1,3 +1,4 @@
+import { requireActionEvents } from "../../shared/audio-events";
 import path from "node:path";
 import type { ActionSfxKind, AmbiencePreset, ProjectWorkspace, Shot } from "../../shared/types/domain";
 import { AUDIO_ENC, BASE_FFMPEG } from "./ffmpeg-presets";
@@ -134,24 +135,7 @@ export async function mixEpisodeSoundscapeLayer(input: {
   const ambienceVolDb = Math.max(-42, Math.min(-6, ep?.ambienceVolumeDb ?? -26));
   const hasAmbience = ambiencePreset !== "none";
 
-  const actionEvents: Array<{ kind: ActionSfxKind; atSec: number; volumeDb: number }> = [];
-  for (let i = 0; i < input.epShots.length; i += 1) {
-    const shot = input.epShots[i]!;
-    const win = input.shotWindows[i];
-    if (!win || !shot.actionSfxCues || shot.actionSfxCues.length === 0) continue;
-    const shotDur = Math.max(0.1, win.endSec - win.startSec);
-    for (const cue of shot.actionSfxCues) {
-      if (!Number.isFinite(cue.offsetSec) || cue.offsetSec < 0 || cue.offsetSec >= shotDur - 0.05) {
-        continue;
-      }
-      actionEvents.push({
-        kind: cue.kind,
-        atSec: Number((win.startSec + cue.offsetSec).toFixed(3)),
-        volumeDb: Math.max(-30, Math.min(0, cue.volumeDb ?? -10)),
-      });
-    }
-  }
-
+  const actionEvents = requireActionEvents(input.epShots, input.shotWindows);
   if (!hasAmbience && actionEvents.length === 0) {
     return { outputVideoFile: input.sourceVideoFile, hasAmbience: false, actionSfxCount: 0 };
   }
@@ -268,20 +252,7 @@ export async function renderActionSfxBusWav(input: {
   ffmpegPath: string;
   run: ExecStep;
 }): Promise<{ hasActionSfx: boolean; count: number }> {
-  const actionEvents: Array<{ kind: ActionSfxKind; atSec: number; volumeDb: number }> = [];
-  for (let i = 0; i < input.epShots.length; i += 1) {
-    const shot = input.epShots[i]!;
-    const win = input.shotWindows[i];
-    if (!win || !shot.actionSfxCues || shot.actionSfxCues.length === 0) continue;
-    const maxOffset = Math.max(0.1, win.endSec - win.startSec - 0.1);
-    for (const cue of shot.actionSfxCues) {
-      actionEvents.push({
-        kind: cue.kind,
-        atSec: Number((win.startSec + Math.min(maxOffset, Math.max(0, cue.offsetSec))).toFixed(3)),
-        volumeDb: Math.max(-30, Math.min(0, cue.volumeDb ?? -10)),
-      });
-    }
-  }
+  const actionEvents = requireActionEvents(input.epShots, input.shotWindows);
   if (actionEvents.length === 0) return { hasActionSfx: false, count: 0 };
   const totalDur = Math.max(0.2, Number(input.totalDurationSec.toFixed(3)));
   const parts: string[] = [

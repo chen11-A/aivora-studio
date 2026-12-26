@@ -51,7 +51,7 @@ export function persistShotVisualReview(
         projectId,
         shotId,
         record.inputDigest,
-        JSON.stringify(record.sampleTimesSec),
+        JSON.stringify(record.coverage ? { grid: record.sampleTimesSec, coverage: record.coverage } : record.sampleTimesSec),
         record.trimInSec,
         record.trimOutSec,
         record.localOnly ? 1 : 0,
@@ -117,10 +117,17 @@ export function readShotVisualReviewStatus(
     return { ok: true, record: null, currentDigest, isStale: false, staleReason: null };
   }
 
+  let coverage: ShotVisualReviewRecordView["coverage"];
   let sampleTimesSec: number[] = [];
   let issues: string[] = [];
   try {
-    const parsedTimes = JSON.parse(String(row.sample_times_json ?? "[]"));
+    const payload = JSON.parse(String(row.sample_times_json ?? "[]"));
+    const parsedTimes = Array.isArray(payload) ? payload : payload?.grid;
+    const scan = payload?.coverage as ShotVisualReviewRecordView["coverage"];
+    if (scan && scan.occlusion === "unknown" && Number.isFinite(scan.startSec) && Number.isFinite(scan.endSec) &&
+        Array.isArray(scan.ptsSec) && scan.ptsSec.length > 0 && scan.ptsSec.length <= 4096 &&
+        scan.ptsSec.every((t, i) => Number.isFinite(t) && t >= scan.startSec && t < scan.endSec &&
+          (i === 0 || t > scan.ptsSec[i - 1]!))) coverage = scan;
     if (Array.isArray(parsedTimes)) {
       sampleTimesSec = parsedTimes.filter((n): n is number => typeof n === "number" && Number.isFinite(n));
     }
@@ -140,7 +147,7 @@ export function readShotVisualReviewStatus(
     projectId: String(row.project_id),
     shotId: String(row.shot_id),
     inputDigest: String(row.input_digest ?? ""),
-    sampleTimesSec,
+    sampleTimesSec, coverage,
     trimInSec: Number(row.trim_in_sec ?? 0),
     trimOutSec: Number(row.trim_out_sec ?? 0),
     localOnly: Number(row.local_only ?? 1) === 1,

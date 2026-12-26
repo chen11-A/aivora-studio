@@ -1,3 +1,4 @@
+import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -40,6 +41,9 @@ function makeSliceShot(
     trimOutSec: Number((Math.max(0, opts.takeStartSec) + span).toFixed(2)),
     playbackRate: 1,
     freezeTailSec: opts.freezeTailSec ?? 0,
+    preservedNativeAudio: null,
+    nativeAudioEnabled: false,
+    actionSfxCues: [],
     dialogue: "",
     subtitle: "",
     dialogueCues: [],
@@ -324,7 +328,7 @@ export async function renderSeamCandidateComparisonPreview(params: {
       return {
         ok: true, originalMediaPath, originalDurationSec, candidateMediaPath,
         candidateDurationSec: b.durationSec,
-        message: "已按拟采用的剪点和声音渲染对比试片",
+        message: "已按拟采用的剪点和声音渲染局部对比，请另查整场字幕和最终混音",
       };
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : "无法生成接缝对比试片" };
@@ -344,7 +348,11 @@ export async function renderSeamCandidateComparisonPreview(params: {
   const cacheKey = createHash("sha256")
     .update(
       JSON.stringify({
-        v: 1,
+        v: 2,
+        snapshot: computeEpisodeExportSnapshotDigest(params.workspace, params.episodeId),
+        epGrade,
+        prevGrade: resolveEffectiveColorGrade(epGrade, prevShot.colorGradePreset),
+        nextGrade: resolveEffectiveColorGrade(epGrade, nextShot.colorGradePreset),
         aspect: params.workspace.project.aspectRatio,
         placement: params.placement,
         candSha,
@@ -367,7 +375,7 @@ export async function renderSeamCandidateComparisonPreview(params: {
       originalDurationSec,
       candidateMediaPath: candOutRel,
       candidateDurationSec: dur,
-      message: "已加载缓存的双边接缝对比试片",
+      message: "已加载插镜构图对照，仅含原速画面和调色。字幕、变速和声音请另看整场导出。",
     };
   }
 
@@ -458,7 +466,7 @@ export async function renderSeamCandidateComparisonPreview(params: {
       originalDurationSec,
       candidateMediaPath: candOutRel,
       candidateDurationSec: finalDur,
-      message: `已渲染双边接缝对比试片（候选段落 ${finalDur.toFixed(1)}s）`,
+      message: `已渲染插镜原速画面对照，字幕、变速和声音请另看整场导出（候选段落 ${finalDur.toFixed(1)}s）`,
     };
   } catch (err) {
     return { ok: false, message: `双边对比试片渲染失败：${err instanceof Error ? err.message : String(err)}` };

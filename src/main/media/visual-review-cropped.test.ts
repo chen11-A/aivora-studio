@@ -181,6 +181,11 @@ describe("R41 visual review uses cropped trimIn/trimOut range, auxiliary approva
       expect(blue.ok, blue.message).toBe(true);
       expect(blue.cached).toBe(false);
       expect(blue.sampleTimesSec).toHaveLength(9);
+      expect(blue.coverage?.occlusion).toEqual("unknown");
+      expect(blue.coverage?.ptsSec).toHaveLength(90);
+      expect(blue.sampleTimesSec!.every(t => blue.coverage?.ptsSec.includes(t))).toBe(true);
+      expect(readShotVisualReviewStatus(projects, projectId, shotId, config.getSnapshot()).record?.coverage)
+        .toEqual(blue.coverage);
       expect(blue.sampleTimesSec!.every((t) => t >= 3 && t <= 6)).toBe(true);
 
       // Verify uploaded contact sheet bytes match a [3, 6] contact sheet (NOT [0, 3])
