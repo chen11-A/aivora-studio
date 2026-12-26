@@ -45,3 +45,30 @@ it("does not inject a second filter into a file-backed VAAPI graph", () => {
     ["-i", "in.mp4", "-/filter_complex", "graph", "-c:v", "h264_vaapi"], "h264_vaapi",
   )).not.toContain("-vf");
 });
+
+import path from "node:path";
+import { runWithVideoEncoderFallback } from "./hw-encoder";
+import { MediaProcessAbortedError } from "./ffmpeg-locator";
+
+it("keeps 160 long segment and handle paths within Windows limits", async () => {
+  const cwd = path.resolve("素材和空格 ".repeat(36));
+  const paths = Array.from({ length: 160 }, (_, i) => path.join(cwd, "片段 " + i + ".mp4"));
+  const args = paths.flatMap(file => ["-i", file]);
+  expect(args.join(" ").length).toBeGreaterThan(32767);
+  await runFfmpegWithFilterScript({ ...params, cwd, beforeFilterArgs: args,
+    run: async (_, actual) => {
+      expect(actual.join(" ").length).toBeLessThan(8000);
+      expect(paths.map((_, i) => path.resolve(cwd, actual[2 * i + 1]!))).toEqual(paths);
+      return { stdout: "", stderr: "" };
+    } });
+});
+
+it.each([new MediaProcessAbortedError(), new Error("ENOSPC"), new Error("Permission denied")])(
+  "never retries cancellation or write failures on CPU", async error => {
+    let runs = 0;
+    await expect(runWithVideoEncoderFallback({
+      ffmpegPath: "ffmpeg", encoderId: "h264_nvenc", buildArgs: args => args,
+      run: async () => { runs++; throw error; },
+    })).rejects.toBe(error);
+    expect(runs).toBe(1);
+  });

@@ -174,7 +174,9 @@ export async function runWithVideoEncoderFallback(params: {
     await params.run(params.ffmpegPath, hwArgs, { cwd: params.cwd });
     return { encoderUsed: params.encoderId };
   } catch (err) {
-    if (params.encoderId === "libx264") throw err;
+    const reason = err instanceof Error ? err.name + " " + err.message : String(err);
+    if (params.encoderId === "libx264" ||
+        /AbortError|MediaProcessAbortedError|取消|ENOSPC|EACCES|EPERM|no space left|disk full|permission denied|磁盘空间/i.test(reason)) throw err;
     await params.run(
       params.ffmpegPath,
       params.buildArgs(buildVideoEncoderArgs("libx264"), "libx264"),
