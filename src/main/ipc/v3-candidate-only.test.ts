@@ -101,10 +101,16 @@ it.each([false, true])("five reverse-order returns preserve selections, manual s
   if (change) {
     projects.selectTake({ projectId, shotId, kind: "video", takeId: "manual" });
     projects.selectTake({ projectId, shotId, kind: "image", takeId: "manual-still" });
+    projects.updateShot({
+      projectId, shotId, nativeAudioEnabled: false, trimInSec: 0.25, trimOutSec: 2.75,
+      endFrameMediaPath: "assets/manual-still.png",
+    });
   }
   const read = () => projects.openProject(projectId);
   const selected = (ws: ProjectWorkspace) => ({
     ids: ws.shots.map(s => [s.id, s.selectedVideoTakeId, s.selectedImageTakeId, s.selectedSpeechTakeId]),
+    cuts: ws.shots.map(s => [s.trimInSec, s.trimOutSec, s.durationSec, s.endFrameMediaPath,
+      s.nativeAudioEnabled, s.preservedNativeAudio, s.speechOffsetSec, s.speechTrimEndSec]),
     flags: ws.takes.filter(t => t.isSelected).map(t => t.id).sort(),
   });
   const before = selected(read());
