@@ -1,7 +1,7 @@
 import { app, dialog, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import path from "node:path";
 import { GEMINI_DIRECTOR_WEB_URL } from "../../shared/director-web-handoff";
-import { IPC_CHANNELS } from "../../shared/ipc-contract";
+import { type AivoraDesktopApi, IPC_CHANNELS } from "../../shared/ipc-contract";
 import type { ExternalDropCommitInput } from "../../shared/types/external-pack";
 import type { OAuthProviderId } from "../../shared/types/provider";
 import { listBuiltinBgmTracks } from "../media/builtin-audio";
@@ -256,7 +256,7 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
 
   handle(
     IPC_CHANNELS.GENERATE_PROJECT_BGM,
-    async (input: { projectId: string; prompt: string }) =>
+    async (input: Parameters<AivoraDesktopApi["generateProjectBgm"]>[0]) =>
       generateProjectBgmWithBudget(
         { projects: deps.projects, globalConfig: deps.globalConfig, fetcher: deps.fetcher },
         input,

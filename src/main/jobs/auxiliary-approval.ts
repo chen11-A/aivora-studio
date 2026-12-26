@@ -208,8 +208,10 @@ function inspectInput(
     if (!isMusicProviderModel(creds.view, input.modelId) || !input.prompt.trim()) {
       throw new Error("请先选择可用的配乐模型并填写配乐需求。");
     }
+    const endpoint = new URL("/v1beta/interactions", cleanGeminiBase(base)).toString();
+    const { quotedCents } = quotePaidAction({ kind: "music", modelId: input.modelId });
     const fingerprint = createHash("sha256")
-      .update(JSON.stringify({ input, provider: creds.view, secret: creds.apiKey }))
+      .update(JSON.stringify({ input, provider: creds.view, secret: creds.apiKey, endpoint, quotedCents }))
       .digest("hex");
     return {
       fingerprint,
@@ -217,8 +219,8 @@ function inspectInput(
       media: "仅上传配乐需求，不上传作品文件。",
       provider: creds.view.name,
       modelId: input.modelId,
-      endpoint: new URL("/v1beta/interactions", cleanGeminiBase(base)).toString(),
-      quotedCents: quotePaidAction({ kind: "music", modelId: input.modelId }).quotedCents,
+      endpoint,
+      quotedCents,
     };
   }
 
@@ -362,7 +364,9 @@ function prepareWithSnapshot(
     costNote:
       input.kind === "visual"
         ? "仅文本预占估算，图片费用与实际账单未知。"
-        : "预占估算，实际费用以供应商账单为准。",
+        : input.kind === "music"
+          ? "本地预算预占不代表实付金额。未核实赠金抵扣，确认后可能产生实际扣费。"
+          : "预占估算，实际费用以供应商账单为准。",
     expiresAt,
   };
 }

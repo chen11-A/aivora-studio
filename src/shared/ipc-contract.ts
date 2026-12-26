@@ -252,7 +252,10 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
   }>;
   generateProjectBgm: (input: {
     projectId: string;
+    providerId: string;
+    modelId: string;
     prompt: string;
+    approvalId: string;
   }) => Promise<{
     ok: boolean;
     projectId: string;

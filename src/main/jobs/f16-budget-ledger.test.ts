@@ -17,6 +17,7 @@ import {
 } from "./budget-ledger";
 import { GenerationJobQueue } from "./job-queue";
 import { generateProjectBgmWithBudget } from "./paid-bgm-service";
+import { prepareAuxiliaryAction } from "./auxiliary-approval";
 
 const tempDirs: string[] = [];
 
@@ -339,7 +340,9 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
     };
 
     const approve = (prompt: string) => {
-      return { projectId: ws.project.id, prompt, approvalId: `apr_${prompt}` };
+      const request = { projectId: ws.project.id, providerId: bgmProvider.id, modelId: "lyria-3.5", prompt };
+      const { approvalId } = prepareAuxiliaryAction(projects, globalConfig, { kind: "music", ...request });
+      return { ...request, approvalId };
     };
     const p1 = generateProjectBgmWithBudget(
       { projects, globalConfig, musicRunner: slowRunner },
