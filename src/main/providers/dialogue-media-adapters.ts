@@ -1,3 +1,4 @@
+import { RemoteRequestRejectedError } from "./remote-rejection";
 import { AmbiguousRemoteError } from "./video-task-runtime";
 
 /**
@@ -24,7 +25,8 @@ async function postPaidJsonOrThrow(
   }
   if (!res.ok) {
     const errText = (await res.text().catch(() => "")).slice(0, 200);
-    throw new Error(`${label} 请求失败（HTTP ${res.status}）：${errText || res.statusText}`);
+    const Rejection = [400, 401, 403, 404, 413, 415, 422, 429].includes(res.status) ? RemoteRequestRejectedError : AmbiguousRemoteError;
+    throw new Rejection(`${label} 请求失败（HTTP ${res.status}）：${errText || res.statusText}`);
   }
   return res;
 }
@@ -94,6 +96,7 @@ export async function runLipSyncRequest(
     videoBase64: string;
     audioBase64: string;
     audioMime: string;
+    onReceipt?: (id: string) => void;
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ videoBytes: Buffer; remoteTaskId: string }> {
@@ -130,6 +133,8 @@ export async function runLipSyncRequest(
     isComfy ? "ComfyUI 对口型（LatentSync/MuseTalk）" : "Lip-Sync 对口型",
     fetcher,
   );
+  const headerId = res.headers.get("x-task-id");
+  if (headerId) input.onReceipt?.(headerId);
   const ct = res.headers.get("content-type") ?? "";
   if (ct.includes("video/")) {
     return {
@@ -143,6 +148,7 @@ export async function runLipSyncRequest(
     video_url?: string;
     download_url?: string;
   };
+  if (data.task_id) input.onReceipt?.(data.task_id);
   if (data.video_base64) {
     return {
       videoBytes: Buffer.from(data.video_base64.replace(/^data:[^,]+,/, ""), "base64"),
@@ -174,6 +180,7 @@ export async function runStsVoiceSwapRequest(
     sourceWavBytes: Buffer;
     refVoiceWavBytes?: Buffer;
     keepBackground?: boolean;
+    onReceipt?: (id: string) => void;
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ audioBytes: Buffer; ext: "mp3" | "wav" }> {
@@ -195,6 +202,8 @@ export async function runStsVoiceSwapRequest(
       "ElevenLabs STS 换声",
       fetcher,
     );
+    const taskId = res.headers.get("x-task-id");
+    if (taskId) input.onReceipt?.(taskId);
     return { audioBytes: Buffer.from(await res.arrayBuffer()), ext: "mp3" };
   }
 
@@ -220,11 +229,14 @@ export async function runStsVoiceSwapRequest(
     "Seed-VC 本地换声",
     fetcher,
   );
+  const headerId = res.headers.get("x-task-id");
+  if (headerId) input.onReceipt?.(headerId);
   const ct = res.headers.get("content-type") ?? "";
   if (ct.includes("audio/")) {
     return { audioBytes: Buffer.from(await res.arrayBuffer()), ext: "wav" };
   }
-  const data = (await res.json()) as { audio_base64?: string };
+  const data = (await res.json()) as { audio_base64?: string; task_id?: string };
+  if (data.task_id) input.onReceipt?.(data.task_id);
   if (!data.audio_base64) throw new Error("Seed-VC Worker 未返回音频数据");
   return { audioBytes: Buffer.from(data.audio_base64, "base64"), ext: "wav" };
 }
@@ -236,6 +248,7 @@ export async function runMaskedImageInpaintRequest(
     modelId: string;
     imageBytes: Buffer;
     maskBytes: Buffer;
+    onReceipt?: (id: string) => void;
     prompt: string;
   },
   fetcher: typeof fetch = fetch,
@@ -258,7 +271,10 @@ export async function runMaskedImageInpaintRequest(
     "蒙版局部重绘 Inpaint",
     fetcher,
   );
-  const json = (await res.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
+  const headerId = res.headers.get("x-task-id");
+  if (headerId) input.onReceipt?.(headerId);
+  const json = (await res.json()) as { task_id?: string; data?: Array<{ b64_json?: string; url?: string }> };
+  if (json.task_id) input.onReceipt?.(json.task_id);
   const first = json.data?.[0];
   if (first?.b64_json) {
     return { imageBytes: Buffer.from(first.b64_json, "base64"), ext: "png" };

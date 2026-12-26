@@ -45,9 +45,9 @@ vi.mock("../media/segment-retake", () => ({
 
 const route = (sourceId: string) => ({ source: "provider", sourceId, modelId: "test" });
 const globalConfig = {
-  getSnapshot: () => ({ routing: { lipsync: route("lip"), sts: route("sts-elevenlabs"), image: route("openai-image") } }),
+  getSnapshot: () => ({ routing: { lipsync: route("lipsync-worker"), sts: route("sts-elevenlabs"), image: route("openai-image") } }),
   getProviderCredentials: (protocol: string) => ({
-    view: { protocol, name: "fixture", enabled: true, baseUrl: "https://mock.invalid" }, apiKey: "dummy",
+    view: { protocol, models: ["test"], name: "fixture", enabled: true, baseUrl: "https://mock.invalid" }, apiKey: "dummy",
   }),
 } as unknown as GlobalConfigStore;
 

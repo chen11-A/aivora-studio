@@ -7,8 +7,7 @@ import { resolveActiveVisualTake, resolveConfirmedFirstFrameTake } from "../../s
 import { resolveEffectiveSpeechTake } from "../../shared/speech-selection";
 import { buildWanVaceManifest } from "../../shared/spatial-camera-export";
 import { V3_IPC_CHANNELS } from "../../shared/types/v3-production";
-import { authorizeAndReserveBudget, markBudgetEntryDispatched, settleBudgetEntry } from "../jobs/budget-ledger";
-import { quotePaidAction } from "../jobs/budget-pricing";
+import { runPaidMediaTool } from "../jobs/paid-media-tool";
 import { syncEpisodeShotDurationsToSpeech } from "../media/audio-first-sync";
 import { exportJianyingDraftBundle } from "../media/jianying-exporter";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
@@ -20,7 +19,6 @@ import { inspectShotVisuals } from "../media/visual-review-service";
 import { extractCleanWavForSts, muxVoiceSwappedAudioLossless } from "../media/voice-stem-prep";
 import { runLipSyncRequest, runMaskedImageInpaintRequest, runStsVoiceSwapRequest } from "../providers/dialogue-media-adapters";
 import { detectRasterImageMime } from "../providers/model-registry";
-import { AmbiguousRemoteError } from "../providers/video-task-runtime";
 import { saveContentAddressedBytes } from "../storage/cas-file";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
@@ -133,32 +131,34 @@ export function registerV3IpcHandlers(deps: {
     const vAbs = resolveConfinedMediaPath(ws.dirPath, videoTake.mediaPath);
     const aAbs = resolveConfinedMediaPath(ws.dirPath, speechTake.mediaPath);
     if (!vAbs || !aAbs || !existsSync(vAbs) || !existsSync(aAbs)) return { ok: false, message: "视频或配音文件丢失。" };
-    const quote = quotePaidAction({ kind: "lipsync", durationSec: shot.durationSec, modelId: binding.modelId });
-    const sha = createHash("sha256").update(`${videoTake.id}|${speechTake.id}|${binding.modelId}`).digest("hex");
-    let ledgerId: string | null = null;
-    try {
-      const entry = deps.projects.withProjectDb(input.projectId, (db) =>
-        authorizeAndReserveBudget(db, { projectId: input.projectId, kind: "lipsync", quotedCents: quote.quotedCents, inputSha256: sha, providerLabel: creds.view.name, modelId: binding.modelId, note: `镜头「${shot.title}」唇形同步` }),
-      );
-      ledgerId = entry.id;
-      deps.projects.withProjectDb(input.projectId, (db) => markBudgetEntryDispatched(db, entry.id));
-      const res = await runLipSyncRequest({
-        baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId, protocol: creds.view.protocol,
-        videoBase64: readFileSync(vAbs).toString("base64"), audioBase64: readFileSync(aAbs).toString("base64"),
-        audioMime: aAbs.endsWith(".wav") ? "audio/wav" : "audio/mpeg",
-      }, fetcher);
-      const saved = saveContentAddressedBytes(ws.dirPath, res.videoBytes, "mp4", "lipsync_");
-      const dur = await probeFileDurationSec(path.join(ws.dirPath, saved.mediaPath), "video").catch(() => shot.durationSec);
-      const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `Lip-Sync: ${shot.title}`, creds.view.name, dur);
-      deps.projects.withProjectDb(input.projectId, (db) => settleBudgetEntry(db, entry.id, "succeeded", { remoteTaskId: res.remoteTaskId }));
-      return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: "对口型视频已保存为候选，请对比后采用。" };
-    } catch (err) {
-      if (ledgerId) {
-        const status = err instanceof AmbiguousRemoteError ? "unknown" : "failed";
-        deps.projects.withProjectDb(input.projectId, (db) => settleBudgetEntry(db, ledgerId!, status, { note: (err instanceof Error ? err.message : String(err)).slice(0, 200) }));
-      }
-      return { ok: false, message: err instanceof Error ? err.message : String(err) };
+    if (!["lipsync-cloud", "lipsync-worker", "comfy-worker"].includes(creds.view.protocol)) {
+      return { ok: false, message: "所选协议不支持对口型，请重新选择。" };
     }
+    return runPaidMediaTool({
+      ...deps, projectId: input.projectId, shot, capability: "lipsync", ...binding, creds,
+      inputSha256: createHash("sha256").update(`${videoTake.id}|${speechTake.id}|${binding.modelId}`).digest("hex"),
+      note: `镜头「${shot.title}」唇形同步`, files: [vAbs, aAbs],
+      assertCurrent: (current, selected) => {
+        if (resolveActiveVisualTake(selected, current.takes)?.id !== videoTake.id ||
+            resolveEffectiveSpeechTake(selected, current.takes, current.assets).take?.id !== speechTake.id) {
+          throw new Error("视频或配音已变更，请重新确认。");
+        }
+      },
+      execute: async onReceipt => {
+        const res = await runLipSyncRequest({
+          baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId, protocol: creds.view.protocol,
+          videoBase64: readFileSync(vAbs).toString("base64"), audioBase64: readFileSync(aAbs).toString("base64"),
+          audioMime: aAbs.endsWith(".wav") ? "audio/wav" : "audio/mpeg", onReceipt,
+        }, fetcher);
+        const saved = saveContentAddressedBytes(ws.dirPath, res.videoBytes, "mp4", "lipsync_");
+        const dur = await probeFileDurationSec(path.join(ws.dirPath, saved.mediaPath), "video");
+        return () => ({
+          mediaPath: saved.mediaPath,
+          takeId: insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `Lip-Sync: ${shot.title}`, creds.view.name, dur),
+        });
+      },
+      message: "对口型视频已保存为候选，请对比后采用。",
+    });
   });
 
   handlePaid(V3_IPC_CHANNELS.RUN_STS_VOICE_SWAP, async (input: { projectId: string; shotId: string; targetCharacterAssetId?: string }) => {
@@ -180,37 +180,42 @@ export function registerV3IpcHandlers(deps: {
     const refAudioAbs = charAsset?.voiceProfile?.refAudioPath ? resolveConfinedMediaPath(ws.dirPath, charAsset.voiceProfile.refAudioPath) : null;
     const workDir = path.join(tmpdir(), `aivora-sts-${randomUUID().slice(0, 8)}`);
     mkdirSync(workDir, { recursive: true });
-    let ledgerId: string | null = null;
+    const protocol = creds.view.protocol;
     try {
       const srcWav = path.join(workDir, "src.wav");
       const prep = await extractCleanWavForSts({ videoAbsPath: vAbs, outputWavAbsPath: srcWav });
       if (!prep.ok) return { ok: false, message: prep.message };
-      const quote = quotePaidAction({ kind: "sts", durationSec: shot.durationSec, modelId: binding.modelId });
-      const entry = deps.projects.withProjectDb(input.projectId, (db) =>
-        authorizeAndReserveBudget(db, { projectId: input.projectId, kind: "sts", quotedCents: quote.quotedCents, inputSha256: createHash("sha256").update(`${videoTake.id}|${charAsset?.id ?? "def"}|${binding.modelId}`).digest("hex"), providerLabel: creds.view.name, modelId: binding.modelId, note: `镜头「${shot.title}」STS 换声` }),
-      );
-      ledgerId = entry.id;
-      deps.projects.withProjectDb(input.projectId, (db) => markBudgetEntryDispatched(db, entry.id));
-      const swapped = await runStsVoiceSwapRequest({
-        protocol: creds.view.protocol, baseUrl: creds.view.baseUrl, apiKey: creds.apiKey,
-        voiceId: charAsset?.voiceProfile?.voiceId || charAsset?.voiceId || undefined,
-        sourceWavBytes: readFileSync(srcWav),
-        refVoiceWavBytes: refAudioAbs && existsSync(refAudioAbs) ? readFileSync(refAudioAbs) : undefined,
-      }, fetcher);
-      const swapAudioAbs = path.join(workDir, `swap.${swapped.ext}`);
-      writeFileSync(swapAudioAbs, swapped.audioBytes);
-      const muxOut = path.join(workDir, "out.mp4");
-      await muxVoiceSwappedAudioLossless({ videoAbsPath: vAbs, swappedAudioAbsPath: swapAudioAbs, outputVideoAbsPath: muxOut });
-      const saved = saveContentAddressedBytes(ws.dirPath, readFileSync(muxOut), "mp4", "sts_");
-      const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `STS 换声: ${charAsset?.name || shot.speaker}`, creds.view.name, shot.durationSec);
-      deps.projects.withProjectDb(input.projectId, (db) => settleBudgetEntry(db, entry.id, "succeeded"));
-      return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: "STS 换声视频已保存为候选，请对比后采用。" };
-    } catch (err) {
-      if (ledgerId) {
-        const status = err instanceof AmbiguousRemoteError ? "unknown" : "failed";
-        deps.projects.withProjectDb(input.projectId, (db) => settleBudgetEntry(db, ledgerId!, status, { note: (err instanceof Error ? err.message : String(err)).slice(0, 200) }));
-      }
-      return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      return await runPaidMediaTool({
+        ...deps, projectId: input.projectId, shot, capability: "sts", ...binding, creds,
+        inputSha256: createHash("sha256").update(`${videoTake.id}|${charAsset?.id ?? "def"}|${binding.modelId}`).digest("hex"),
+        note: `镜头「${shot.title}」STS 换声`, files: [vAbs, ...(refAudioAbs ? [refAudioAbs] : [])],
+        assertCurrent: (current, selected) => {
+          if (resolveActiveVisualTake(selected, current.takes)?.id !== videoTake.id ||
+              JSON.stringify(current.assets.find(a => a.id === charAsset?.id)) !== JSON.stringify(charAsset)) {
+            throw new Error("视频或配音角色已变更，请重新确认。");
+          }
+        },
+        execute: async onReceipt => {
+          const swapped = await runStsVoiceSwapRequest({
+            protocol, baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, onReceipt,
+            voiceId: charAsset?.voiceProfile?.voiceId || charAsset?.voiceId || undefined,
+            sourceWavBytes: readFileSync(srcWav),
+            refVoiceWavBytes: refAudioAbs && existsSync(refAudioAbs) ? readFileSync(refAudioAbs) : undefined,
+          }, fetcher);
+          const swapAudioAbs = path.join(workDir, `swap.${swapped.ext}`);
+          writeFileSync(swapAudioAbs, swapped.audioBytes);
+          const muxOut = path.join(workDir, "out.mp4");
+          await muxVoiceSwappedAudioLossless({ videoAbsPath: vAbs, swappedAudioAbsPath: swapAudioAbs, outputVideoAbsPath: muxOut });
+          const saved = saveContentAddressedBytes(ws.dirPath, readFileSync(muxOut), "mp4", "sts_");
+          return () => ({
+            mediaPath: saved.mediaPath,
+            takeId: insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `STS 换声: ${charAsset?.name || shot.speaker}`, creds.view.name, shot.durationSec),
+          });
+        },
+        message: "STS 换声视频已保存为候选，请对比后采用。",
+      });
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }
@@ -286,26 +291,26 @@ export function registerV3IpcHandlers(deps: {
       return { ok: false, message: `蒙版局部重绘需要支持 \`/images/edits\` 的 OpenAI 兼容生图路由（当前为 ${creds.view.protocol}）。` };
     }
     const maskBytes = Buffer.from(input.maskPngDataUrl.replace(/^data:image\/png;base64,/, ""), "base64");
-    const quote = quotePaidAction({ kind: "image", modelId: binding.modelId });
-    let ledgerId: string | null = null;
-    try {
-      const entry = deps.projects.withProjectDb(input.projectId, (db) =>
-        authorizeAndReserveBudget(db, { projectId: input.projectId, kind: "image", quotedCents: quote.quotedCents, inputSha256: createHash("sha256").update(`${imgTake.id}|${input.prompt}`).digest("hex"), providerLabel: creds.view.name, modelId: binding.modelId, note: `镜头「${shot.title}」蒙版重绘` }),
-      );
-      ledgerId = entry.id;
-      deps.projects.withProjectDb(input.projectId, (db) => markBudgetEntryDispatched(db, entry.id));
-      const res = await runMaskedImageInpaintRequest({ baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId, imageBytes: readFileSync(imgAbs), maskBytes, prompt: input.prompt }, fetcher);
-      const saved = saveContentAddressedBytes(ws.dirPath, res.imageBytes, res.ext, "inpaint_");
-      const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, "image", saved, `蒙版重绘: ${input.prompt}`, creds.view.name, null);
-      deps.projects.withProjectDb(input.projectId, (db) => settleBudgetEntry(db, entry.id, "succeeded"));
-      return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: "局部重绘已保存为首帧候选，请对比后采用。" };
-    } catch (err) {
-      if (ledgerId) {
-        const status = err instanceof AmbiguousRemoteError ? "unknown" : "failed";
-        deps.projects.withProjectDb(input.projectId, (db) => settleBudgetEntry(db, ledgerId!, status, { note: (err instanceof Error ? err.message : String(err)).slice(0, 200) }));
-      }
-      return { ok: false, message: err instanceof Error ? err.message : String(err) };
-    }
+    return runPaidMediaTool({
+      ...deps, projectId: input.projectId, shot, capability: "image", ...binding, creds,
+      inputSha256: createHash("sha256").update(`${imgTake.id}|${input.prompt}`).digest("hex"),
+      note: `镜头「${shot.title}」蒙版重绘`, files: [imgAbs],
+      assertCurrent: (current, selected) => {
+        if (resolveConfirmedFirstFrameTake(selected, current.takes)?.id !== imgTake.id) throw new Error("首帧已变化，请重新确认。");
+      },
+      execute: async onReceipt => {
+        const res = await runMaskedImageInpaintRequest({
+          baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId,
+          imageBytes: readFileSync(imgAbs), maskBytes, prompt: input.prompt, onReceipt,
+        }, fetcher);
+        const saved = saveContentAddressedBytes(ws.dirPath, res.imageBytes, res.ext, "inpaint_");
+        return () => ({
+          mediaPath: saved.mediaPath,
+          takeId: insertCandidateTake(deps.projects, input.projectId, shot.id, "image", saved, `蒙版重绘: ${input.prompt}`, creds.view.name, null),
+        });
+      },
+      message: "局部重绘已保存为首帧候选，请对比后采用。",
+    });
   });
 
   handle(V3_IPC_CHANNELS.EXPORT_JIANYING_DRAFT, async (input: { projectId: string; episodeId: string; outputDir?: string }) => {
