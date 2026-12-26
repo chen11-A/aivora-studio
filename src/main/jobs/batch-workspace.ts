@@ -7,6 +7,9 @@ export type BatchWorkspace = {
   pendingByHash: ReadonlyMap<string, string>;
   previous?: ReadonlyMap<string, Shot>;
   catalog?: ReturnType<GlobalConfigStore["getSnapshot"]>;
+  scriptSync?: import("../../shared/script-sync").EpisodeScriptSyncStatus;
+  assetNames?: Map<string, string>;
+  visualSpecs?: import("../../shared/types/visual-spec").VisualSpecVersion[];
   inspectOnly?: boolean;
   decisions?: import("./sample-approval").DecisionIndex;
 };

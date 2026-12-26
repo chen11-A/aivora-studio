@@ -139,7 +139,7 @@ export function buildGenerationPlan(params: {
   if (flowExportOnly && (input.assetId || input.targetRole)) throw new Error("请从分镜进入 Flow 视频导出");
   const route = selectPlanProvider(globalConfig, shot, capability, flowExportOnly, Boolean(prepared.primaryReferenceMediaPath), params.workspaceSnapshot?.catalog);
   const { binding, providerLabel, protocol, modelId, lockedSnap } = route;
-  const scriptSync = shot ? evaluateEpisodeScriptSyncStatus(ws, shot.episodeId) : null;
+  const scriptSync = shot ? params.workspaceSnapshot?.scriptSync ?? evaluateEpisodeScriptSyncStatus(ws, shot.episodeId) : null;
   let blockingReason = route.blockingReason;
   if (!blockingReason && scriptSync?.isStale) blockingReason = STALE_SCRIPT_GENERATION_MESSAGE;
   if (!blockingReason && shot && input.kind === "video") blockingReason = firstFrameCriticalBlock(ws, shot);
@@ -213,7 +213,7 @@ export function buildGenerationPlan(params: {
       requiredRefAssetIds: shot.requiredRefAssetIds ?? [],
       explicitZoneSceneAssetId: (isEndFrameImage ? resolveShotContinuityPlan(shot)?.continuityOut : resolveShotContinuityPlan(shot)?.continuityIn)?.sceneAssetId ?? null,
       hasConfirmedFirstFrame: Boolean(confirmedFirstFrame),
-      assetNameById: new Map(ws.assets.map((a) => [a.id, a.name])),
+      assetNameById: params.workspaceSnapshot?.assetNames ?? new Map(ws.assets.map((a) => [a.id, a.name])),
     });
     sentReferenceItems = refSupport.uploadedItems;
     if (!blockingReason && !refSupport.ok) {
@@ -320,6 +320,7 @@ export function buildGenerationPlan(params: {
         ? `${buildShotEndFramePrompt(ws, shot)}${compiledContinuity.block}`
         : `${baseVisualPrompt}${compiledContinuity.block}${performance.block}${preprod.continuityPromptSuffix}${videoDirectionSuffix}${geminiOpeningRole}`;
   const afterExt = runPlanExtensionsAfterBuild(extensions, {
+    visualSpecs: params.workspaceSnapshot?.visualSpecs,
     projects,
     workspace: ws,
     shot: shot ?? null,

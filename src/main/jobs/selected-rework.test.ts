@@ -6,7 +6,7 @@ import type { GenerationJobQueue } from "./job-queue";
 describe("selected rework scope", () => {
   it("locks the selected shots and rejects changed or cross-episode plans before dispatch", () => {
     const shots = Array.from({ length: 8 }, (_, index) => ({ id: `s${index + 1}`, episodeId: "e1", orderIndex: index, dialogue: "", characterAssetIds: [], videoPlanMode: "paid_video", selectedImageTakeId: `take${index}`, title: `镜${index + 1}` }));
-    const projects = { openProject: () => ({ project: { id: "p", stylePreset: "漫画" }, episodes: [{ id: "e1" }], scenes: [], shots, takes: [], assets: [] }), withProjectDb: (_id: string, fn: (db: { all: () => unknown[] }) => unknown) => fn({ all: () => [], get: () => undefined } as { all: () => unknown[] }) } as unknown as ProjectStore;
+    const projects = { openProject: () => ({ project: { id: "p", stylePreset: "漫画" }, episodes: [{ id: "e1", scriptText: "", sourceAnchors: [] }], scenes: [], shots, takes: [], assets: [] }), withProjectDb: (_id: string, fn: (db: { all: () => unknown[] }) => unknown) => fn({ all: () => [], get: () => undefined } as { all: () => unknown[] }) } as unknown as ProjectStore;
     const preparePlan = vi.fn(({ shotId }: { shotId: string }) => ({ shotId, shotTitle: shotId, canRun: true, estimatedSec: 1, providerLabel: "test", modelId: "test" }));
     const confirmAndRun = vi.fn();
     const queue = { preparePlan, confirmAndRun } as unknown as GenerationJobQueue;

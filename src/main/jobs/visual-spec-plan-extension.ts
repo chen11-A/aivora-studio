@@ -26,7 +26,7 @@ export function createVisualSpecPlanExtension(): PlanExtension {
     afterBuild: (ctx) => {
       if (!ctx.shot || ctx.isPortrait || ctx.kind === "speech") return null;
       const spec = resolveEffectiveVisualSpec(ctx.workspace, ctx.shot.id, {
-        projects: ctx.projects,
+        projects: ctx.projects, specs: ctx.visualSpecs,
       });
       if (!spec.origins?.length) return null;
 

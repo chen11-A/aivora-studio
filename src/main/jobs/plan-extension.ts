@@ -9,6 +9,7 @@ import type { ProjectStore } from "../storage/project-store";
 import type { VideoQualityTier } from "./animatic-timing";
 
 export interface PlanBuildContext {
+  visualSpecs?: readonly import("../../shared/types/visual-spec").VisualSpecVersion[];
   projects: ProjectStore;
   workspace: ProjectWorkspace;
   shot: Shot | null;

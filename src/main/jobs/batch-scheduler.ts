@@ -1,3 +1,5 @@
+import { evaluateEpisodeScriptSyncStatus } from "../../shared/script-sync";
+import { loadLatestVisualSpecs } from "../storage/visual-spec-store";
 import { getProjectBudgetSummary } from "./budget-policy";
 import { productionSheet } from "./production-sheet";
 import { randomUUID } from "node:crypto";
@@ -106,7 +108,13 @@ export class BatchJobScheduler {
       .sort((a, b) => a.orderIndex - b.orderIndex);
     const shotsById = new Map(allEpisodeShots.map(shot => [shot.id, shot]));
     const previous = new Map(allEpisodeShots.slice(1).map((shot, i) => [shot.id, allEpisodeShots[i]!]));
-    const workspaceSnapshot = { workspace: ws, shotsById, pendingByHash, previous, inspectOnly };
+    const workspaceSnapshot = {
+      workspace: ws, shotsById, pendingByHash, previous, inspectOnly,
+      scriptSync: evaluateEpisodeScriptSyncStatus(ws, input.episodeId),
+      assetNames: new Map(ws.assets.map(a => [a.id, a.name])),
+      visualSpecs: input.mode === "speech" ? undefined :
+        this.projects.withProjectDb(input.projectId, db => loadLatestVisualSpecs(db, input.projectId)),
+    };
     if (input.shotIds !== undefined && (!Array.isArray(input.shotIds) || !input.shotIds.length || new Set(input.shotIds).size !== input.shotIds.length || input.shotIds.some((id) => typeof id !== "string" || !shotsById.has(id)))) throw new Error("所选镜头为空、重复或不属于当前分集");
     if (input.forceCandidates && (!input.shotIds || input.mode === "speech")) throw new Error("生成新候选必须明确选择目标画面镜头");
     const selection = input.shotIds && new Set(input.shotIds);
