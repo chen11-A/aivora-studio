@@ -1,5 +1,6 @@
 import { PaperInkEditor } from "./PaperInkEditor";
 import { hasRepair } from "@shared/repair-triage";
+import { retakeLabel } from "@shared/retake-credit";
 import { CandidateReview, failedReview, reviewKey } from "./CandidateReview";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Columns2, Pause, Play, RotateCcw, Star, Trash2 } from "lucide-react";
@@ -225,9 +226,9 @@ export function TakeCompareModal(props: {
             <div
               data-testid={`slot-${slotLabel}-prompt-snapshot`}
               className="line-clamp-2 text-[var(--text-secondary)] bg-[var(--bg-surface)] rounded px-1.5 py-1 border border-[var(--border-subtle)]"
-              title={take.promptSnapshot}
+              title={retakeLabel(take)}
             >
-              提示词快照：{take.promptSnapshot}
+              提示词快照：{retakeLabel(take)}
             </div>
           )}
         </div>
@@ -366,9 +367,9 @@ export function TakeCompareModal(props: {
                   <span className="font-semibold text-[var(--text-primary)] shrink-0">
                     版本 {t.versionNumber} · {t.kind === "video" ? "视频" : t.kind === "image" ? "图片" : "配音"}
                   </span>
-                  <span className="text-[var(--text-muted)] truncate" title={t.promptSnapshot || t.providerInfo}>
+                  <span className="text-[var(--text-muted)] truncate" title={retakeLabel(t) || t.providerInfo}>
                     {t.providerInfo || "本地"}
-                    {t.promptSnapshot ? ` · ${t.promptSnapshot}` : ""}
+                    {t.promptSnapshot ? ` · ${retakeLabel(t)}` : ""}
                   </span>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">

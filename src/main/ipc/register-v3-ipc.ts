@@ -1,3 +1,5 @@
+import { gptCatalogEvidence } from "../jobs/gpt-catalog-gate";
+import { retakeNote } from "../../shared/retake-credit";
 import { lipClockIssue } from "../../shared/delivery-selection";
 import { isEpisodeFrozen } from "../../shared/rework-impact";
 import { checkEditOrigin, prepareMaskedEdit, confirmMaskedEdit } from "../media/masked-edit";
@@ -331,7 +333,7 @@ export function registerV3IpcHandlers(deps: {
       return choice;
     }
     const patch = step?.kind === "commit" ? consumeRetake(key, step) :
-      input.replacementFilePath ? guardLegacyPatch(ws, input.replacementFilePath) : null;
+      input.replacementFilePath ? guardLegacyPatch(deps.projects, ws, input.replacementFilePath) : null;
     if (!patch) return { ok: false, message: "请先选择补片并明确原速取窗。" };
     const tmpOut = path.join(tmpdir(), `aivora-retake-out-${randomUUID().slice(0, 8)}.mp4`);
     try {
@@ -341,7 +343,7 @@ export function registerV3IpcHandlers(deps: {
       checkRetake();
       patch.verify?.();
       const saved = saveContentAddressedBytes(ws.dirPath, readFileSync(tmpOut), "mp4", "retake_");
-      const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `局部补拍 · 底片 V${baseTake.versionNumber} · ${patch.evidence}${res.message}`, "FFmpeg 无损帧级拼接", res.totalDurationSec);
+      const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, retakeNote(`局部补拍 · 底片 V${baseTake.versionNumber} · ${patch.evidence}${res.message}`, input.projectId, baseTake, saved.mediaSha256, patch.origin), "FFmpeg 无损帧级拼接", res.totalDurationSec);
       return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: `${res.message}。已保存为候选，请对比后采用。` };
     } finally {
       rmSync(tmpOut, { force: true });
@@ -372,6 +374,7 @@ export function registerV3IpcHandlers(deps: {
     const extraDigests = [maskBytes, Buffer.from(input.prompt)].map(b => createHash("sha256").update(b).digest("hex"));
     const outbound = checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, binding,
       { kinds: ["text", "image"], paths: [imgTake.mediaPath], digests: [sourceHash, ...extraDigests] });
+    const approvedCatalog = gptCatalogEvidence(snap, binding, "image");
     const approval = await confirmMaskedEdit(deps.getWindow(), shot, creds.view, binding.modelId, edit);
     if (!approval)
       return { ok: false, message: "已取消，未发送重绘请求。" };
@@ -382,6 +385,7 @@ export function registerV3IpcHandlers(deps: {
       note: `镜头「${shot.title}」蒙版重绘`, files: [imgAbs],
       assertCurrent: (current, selected) => {
         checkEditOrigin(current, selected, imgTake);
+        if (approvedCatalog !== gptCatalogEvidence(deps.globalConfig.getSnapshot(), binding, "image")) throw Error("重绘模型目录已变化，请重新确认。");
         if (Date.now() >= approval.deadline) throw new Error("重绘确认已过期，未发送。");
         if (current.dirPath !== ws.dirPath || isEpisodeFrozen(current, selected.episodeId) ||
             sha256FileSyncChunked(imgAbs) !== sourceHash || resolveConfirmedFirstFrameTake(selected, current.takes)?.id !== imgTake.id) throw new Error("首帧已变化，请重新确认。");

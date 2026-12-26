@@ -64,7 +64,8 @@ vi.mock("../media/segment-retake", () => ({
 
 const route = (sourceId: string) => ({ source: "provider", sourceId, modelId: "test" });
 const globalConfig = {
-  getSnapshot: () => ({ routing: { lipsync: route("lipsync-worker"), sts: route("sts-elevenlabs"), image: route("openai-image") } }),
+  getSnapshot: () => ({ providers: [{id: "openai-image", protocol: "openai-image", baseUrl: "https://mock.invalid"}],
+    routing: { lipsync: route("lipsync-worker"), sts: route("sts-elevenlabs"), image: route("openai-image") } }),
   getProviderCredentials: (protocol: string) => ({
     view: { protocol, models: ["test"], name: "fixture", enabled: true, baseUrl: "https://mock.invalid" }, apiKey: "dummy",
   }),
@@ -104,7 +105,9 @@ function setup() {
   seed("manual-still", "image", 2);
   registerV3IpcHandlers({ projects, globalConfig, assertAuthorized: () => {}, getWindow: () => null,
     allowedRevealPaths: new Set(), fetcher: async () => new Response() });
-  return { projectId, shotId, referenceShotId, replacementFilePath: join(ws.dirPath, media) };
+  const replacementFilePath = join(ws.dirPath, "assets", "patch.mp4");
+  writeFileSync(replacementFilePath, "patch-external");
+  return { projectId, shotId, referenceShotId, replacementFilePath, baseFilePath: join(ws.dirPath, media) };
 }
 
 it.each([false, true])("five reverse-order returns preserve selections, manual switch = %s", async change => {
@@ -175,7 +178,7 @@ it("blocks a replaced source before paid STS dispatch", async () => {
   const input = setup();
   wait.mockReset();
   const pending = handlers.get(channels.RUN_STS_VOICE_SWAP)!({}, input);
-  writeFileSync(input.replacementFilePath, "changed after extraction");
+  writeFileSync(input.baseFilePath, "changed after extraction");
   const result = await pending;
   expect(result.ok).toBe(false);
   expect(result.message).toMatch(/变更|变化/);

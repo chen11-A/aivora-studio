@@ -44,8 +44,6 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
   target: { projectId: string; episodeId: string; shotId: string }, manifest: string, video: string,
   confirm: (detail: string, readOnly: boolean, fit?:boolean) => Promise<boolean>) {
   const { projectId, episodeId, shotId } = target;
-  const originalDir = projects.resolveProjectDir(projectId);
-  if (!originalDir) throw Error("作品目录不可用。");
   regular(manifest, 1024 * 1024);
   const raw = readFileSync(manifest);
   const data = JSON.parse(raw.toString("utf8"));
@@ -54,6 +52,8 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
   if (!legacy && (b?.schema !== 1 || b.projectId !== projectId || b.episodeId !== episodeId ||
       b.shotId !== shotId || typeof b.flowExportOnly !== "boolean" || ![null, "draft", "final"].includes(b.qualityTier)))
     throw new Error("单镜包不属于当前作品、分集或镜头，未认领。");
+  const originalDir = projects.resolveProjectDir(projectId);
+  if (!originalDir) throw Error("作品目录不可用。");
   if (b?.tail !== undefined && (!b.tail || !b.flowExportOnly || typeof b.tail.takeId !== "string" ||
       !/^[a-f0-9]{64}$/.test(b.tail.sourceSha) || ![3,4].includes(b.tail.flowSec))) {
     throw new Error("末段包缺少完整的基底视频或时间信息。");

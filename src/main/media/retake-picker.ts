@@ -108,9 +108,15 @@ export function consumeRetake(key: string, step: Extract<RetakeStep, { kind: "co
       retakeJoints(step.window.first, length, targetFirst, baseFrames!).some(joint =>
         !entry.viewed.has((joint.base ? "base" : "patch") + joint.frame))))
     throw Error("请先预览接点并确认动作、遮挡及出入态连续。");
+  const verify = () => {
+    entry.binding?.verify();
+    if (sha256FileSyncChunked(entry.file) !== entry.patchSha || sha256FileSyncChunked(entry.base) !== entry.baseSha)
+      throw Error("合成后底片或补片内容已变化，未保存。");
+  };
   entries.delete(step.token);
   return { replacementAbsPath: entry.file, expectedPatchSha: entry.patchSha, expectedBaseSha: entry.baseSha,
-    window: step.window, verify: entry.binding?.verify,
+    window: step.window, verify,
+    origin: source ? { choice: entry.choice, first: step.window.first } : undefined,
     evidence: source ? "本镜 V" + entry.binding?.version + "（" + source.takeId + "，审片修订 " +
       source.revision + "）已确认本机使用和接点。" : "" };
 }

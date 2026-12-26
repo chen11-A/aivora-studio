@@ -1,9 +1,45 @@
+import { realpathSync, statSync } from "node:fs";
+import path from "node:path";
 import { retakeExclusion } from "../../shared/retake-ranking";
 import type { RetakeSource } from "../../shared/retake-window";
 import type { ProjectWorkspace, Shot, Take } from "../../shared/types/domain";
 import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { ProjectStore } from "../storage/project-store";
 import { resolveConfinedMediaPath } from "./media-protocol";
+
+function sameLocation(left: string, right: string) {
+  return path.relative(path.resolve(left), path.resolve(right)) === "";
+}
+
+// Old takes can lack digests. Check the stored spelling as well as filesystem
+// identity so a broken entry, case alias or hard link cannot become a new input.
+function knownVideo(state: ProjectWorkspace, file: string, digest: string) {
+  const actual = realpathSync.native(file);
+  const info = statSync(actual, { bigint: true });
+  return state.takes.some(t => {
+    if (t.kind !== "video") return false;
+    if (t.mediaSha256?.toLowerCase() === digest || sameLocation(path.resolve(state.dirPath, t.mediaPath), file))
+      return true;
+    if (t.mediaSha256 && /^[a-f0-9]{64}$/i.test(t.mediaSha256)) return false;
+    const existing = resolveConfinedMediaPath(state.dirPath, t.mediaPath);
+    if (!existing) return false;
+    if (sameLocation(actual, existing)) return true;
+    const old = statSync(existing, { bigint: true });
+    return info.ino !== 0n && old.ino === info.ino && old.dev === info.dev;
+  });
+}
+
+function checkExternal(projects: ProjectStore, state: ProjectWorkspace, file: string, digest: string) {
+  if (knownVideo(state, file, digest))
+    throw Error("文件已在作品内，请从本镜经过逐拍审片的版本中选择。");
+  // Keep this check independent of the current take list. Deleting a rejected
+  // or protected candidate does not remove the original review or protection.
+  if (projects.withProjectDb(state.project.id, db =>
+    db.get("SELECT 1 FROM take_ink_protection WHERE media_sha256=? COLLATE NOCASE LIMIT 1", digest) ||
+    db.get("SELECT 1 FROM candidate_video_reviews WHERE project_id=? AND media_sha256=? COLLATE NOCASE AND failed=1 LIMIT 1",
+      state.project.id, digest)))
+    throw Error("此文件有保护或退回记录，请先作为本镜候选重新核对来源和审片，不能直接作为外部补片。");
+}
 
 export function bindRetakeSource(projects: ProjectStore, ws: ProjectWorkspace, shot: Shot, base: Take,
   pick: { source: RetakeSource } | { file: string }) {
@@ -17,17 +53,16 @@ export function bindRetakeSource(projects: ProjectStore, ws: ProjectWorkspace, s
   const verify = () => {
     const state = projects.openProject(projectId);
     const current = state.shots.find(s => s.id === shot.id && s.episodeId === shot.episodeId);
-    if (!current || state.dirPath !== dirPath || current.updatedAt !== shot.updatedAt ||
+    if (!current || state.project.id !== projectId || state.dirPath !== dirPath || current.updatedAt !== shot.updatedAt ||
         current.selectedVideoTakeId !== base.id || state.readOnlyReason || state.archiveRescue)
       throw Error("目标已变化或当前工程只读，未使用补片。");
-    if (projects.withProjectDb(projectId, db =>
-      db.get("SELECT 1 FROM take_ink_protection WHERE media_sha256=? LIMIT 1", digest)))
-      throw Error("该补片带纸面或前段保护，不能用于通用选段。");
     if (!source) {
-      if (state.takes.some(t => t.kind === "video" && t.mediaSha256?.toLowerCase() === digest))
-        throw Error("文件已在作品内，请从本镜经过逐拍审片的版本中选择。");
+      checkExternal(projects, state, file, digest);
       return;
     }
+    if (projects.withProjectDb(projectId, db =>
+      db.get("SELECT 1 FROM take_ink_protection WHERE take_id=? OR media_sha256=? COLLATE NOCASE LIMIT 1", source.takeId, digest)))
+      throw Error("该补片带纸面或前段保护，不能用于通用选段。");
     const t = state.takes.find(item => item.id === source.takeId);
     if (source.confirmedLocalUse !== true || !t || source.sha !== digest ||
         t.mediaSha256?.toLowerCase() !== digest || t.candidateReview?.revision !== source.revision ||
@@ -41,11 +76,14 @@ export function bindRetakeSource(projects: ProjectStore, ws: ProjectWorkspace, s
 }
 
 // Recheck previously reviewed footage even on the legacy raw-file entry point.
-export function guardLegacyPatch(ws: ProjectWorkspace, file: string) {
+export function guardLegacyPatch(projects: ProjectStore, ws: ProjectWorkspace, file: string) {
   const digest = sha256FileSyncChunked(file);
-  if (ws.takes.some(t => t.kind === "video" && (t.mediaSha256?.toLowerCase() === digest ||
-      (!t.mediaSha256 && (t.rejected || t.inkProtection !== undefined || t.candidateReview?.blocked) &&
-       resolveConfinedMediaPath(ws.dirPath, t.mediaPath) === file))))
-    throw Error("作品内已有此文件，请从本镜的补片选窗入口核对来源。");
-  return { replacementAbsPath: file, expectedPatchSha: digest, verify: undefined, evidence: "" };
+  const verify = () => {
+    const state = projects.openProject(ws.project.id);
+    if (state.dirPath !== ws.dirPath || state.project.id !== ws.project.id || state.readOnlyReason || state.archiveRescue ||
+        sha256FileSyncChunked(file) !== digest) throw Error("补片内容或作品状态已变，未保存。");
+    checkExternal(projects, state, file, digest);
+  };
+  verify();
+  return { replacementAbsPath: file, expectedPatchSha: digest, verify, origin: undefined, evidence: "" };
 }

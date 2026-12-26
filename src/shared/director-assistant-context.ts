@@ -151,11 +151,15 @@ export function buildDirectorShotAssistantConnection(modelCenter: ModelCenterSna
   if (route.source === "provider") {
     const provider = modelCenter.providers.find((p) => p.id === route.sourceId);
     if (!provider) return `provider:${route.sourceId}:missing`;
-    return `provider:${provider.id}:${provider.protocol}:${provider.baseUrl}:${route.modelId}`;
+    const stamp = provider.catalogCheckedAt || provider.catalogError
+      ? ":" + deterministicDigestHex(JSON.stringify([provider.catalogCheckedAt, provider.catalogError, provider.catalogModels?.includes(route.modelId)]))
+      : "";
+    return `provider:${provider.id}:${provider.protocol}:${provider.baseUrl}:${route.modelId}${stamp}`;
   }
   const account = modelCenter.oauthAccounts.find((a) => a.providerId === route.sourceId);
   const binding = deterministicDigestHex(JSON.stringify([
     account?.accountLabel ?? null,
+    account?.catalog?.fetchedAt ?? null,
     account?.catalog?.imageInputs?.[route.modelId] ?? null,
   ]));
   return `oauth:${route.sourceId}:${account?.status ?? "unknown"}:${route.modelId}:${binding}`;
