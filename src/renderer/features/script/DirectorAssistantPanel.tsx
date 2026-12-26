@@ -170,6 +170,8 @@ export function DirectorAssistantPanel(props: {
         setStatusMessage("本地保存未完成，已取消发送。");
         return;
       }
+      if (activeTarget.current !== targetKey) return;
+      setFrameConsent("");
       const res = await client.directorAskShotAssistantV33({
         projectId: workspace.project.id,
         shotId: currentShot.id,
@@ -194,14 +196,11 @@ export function DirectorAssistantPanel(props: {
       if (res.ok) {
         setQuestion("");
         setFeedbackId(null);
-        setFrameConsent("");
         if (res.turnId && res.proposal) {
           setExpandedProposalTurnId(res.turnId);
         }
-        await refresh();
-      } else {
-        await refresh();
       }
+      await refresh();
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : "询问失败");
     } finally {
@@ -229,6 +228,7 @@ export function DirectorAssistantPanel(props: {
         candidateId: operation === "compare" || operation === "adopt" ? candidateId : undefined,
         previewToken: operation === "adopt" ? comparison?.token : undefined,
       });
+      if (activeTarget.current !== targetKey && !res.workspace) return;
       if (res.ok && res.preview && res.previewToken) {
         setComparison({ turnId, candidateId, token: res.previewToken, preview: res.preview });
       } else {

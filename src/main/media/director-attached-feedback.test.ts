@@ -190,6 +190,11 @@ describe("Shot feedback and candidate round trip", () => {
     const reverted = await runFeedbackCommand(projects, { ...key, operation: "undo" });
     expect(reverted.ok, reverted.message).toBe(true);
     expect(reverted.workspace!.shots[0]!.trimOutSec).toBe(original.trimOutSec);
+    const reapplied = await runFeedbackCommand(projects, key);
+    expect(reapplied.ok, reapplied.message).toBe(true);
+    projects.updateShot({ projectId, shotId, visualPrompt: "后来手动修改" });
+    expect((await runFeedbackCommand(projects, { ...key, operation: "undo" })).ok).toBe(false);
+    expect(projects.openProject(projectId).shots[0]!.visualPrompt).toBe("后来手动修改");
     const second = projects.importShotTakeFromPath({ projectId, shotId, kind: "image",
       sourceFilePath: path.join(ws.dirPath, take.mediaPath), providerInfoLabel: "new frame" });
     expect(second.shots.find(s => s.id === shotId)?.selectedImageTakeId).not.toBe(take.id);

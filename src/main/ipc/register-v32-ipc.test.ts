@@ -1,3 +1,5 @@
+import { previewTimelineSnapshotKey } from "../../shared/preview-timeline";
+import { resolvePreviewVisualTake } from "../../shared/media-selection";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -137,6 +139,22 @@ describe("v3.2 unified IPC contract & round-trip wiring", () => {
       shotId,
     }) as { items: Array<{ note: string }>; aiTurns: unknown[] };
     expect(fbList.items.some((item) => item.note.includes("安全区"))).toBe(true);
+
+    const current = projects.openProject(project.id);
+    const anchor = {
+      episodeTimeSec: 0.25, sourceTimeSec: 0.5,
+      expectedEpisodeDigest: previewTimelineSnapshotKey(current, epId),
+      expectedTakeId: resolvePreviewVisualTake(current.shots[0]!, current.takes)?.id ?? null,
+    };
+    const anchored = { projectId: project.id, episodeId: epId, shotId, anchor, note: "在这里慢一点" };
+    await handlers.get(IPC_CHANNELS.SAVE_SHOT_FEEDBACK)!(event, anchored);
+    const readBack = await handlers.get(IPC_CHANNELS.LIST_SHOT_FEEDBACK)!(event, { projectId: project.id, shotId });
+    expect(readBack).toMatchObject({ items: expect.arrayContaining([
+      expect.objectContaining({ note: anchored.note, episodeTimeSec: 0.25, sourceTimeSec: 0.5 }),
+    ]) });
+    await expect(handlers.get(IPC_CHANNELS.SAVE_SHOT_FEEDBACK)!(event, {
+      ...anchored, anchor: { ...anchor, expectedEpisodeDigest: "stale" },
+    })).rejects.toThrow(/版本已变化/);
 
     // 4. Encrypted Jianying >=6.0 draft triggers fallback cleanly without decryption
     const encryptedDraftDir = path.join(root, "jy_v6");

@@ -25,6 +25,10 @@ export function AssistantTurns(props: {
   setComparison: (value: Comparison | null) => void;
 }) {
   const { turns, workspace, currentShot, expandedProposalTurnId, setExpandedProposalTurnId, parentTurnId, setParentTurnId, applyingTurnId, handleAcceptProposal, candidateId, setCandidateId, candidates, comparison, setComparison } = props;
+  const sequence = workspace.shots.filter(s => s.episodeId === currentShot.episodeId)
+    .sort((a, b) => a.orderIndex - b.orderIndex);
+  const index = sequence.findIndex(s => s.id === currentShot.id);
+  const subtitleCount = workspace.episodes.find(ep => ep.id === currentShot.episodeId)?.subtitleCues?.length ?? 0;
   return <>
     {turns
       .slice()
@@ -116,6 +120,8 @@ export function AssistantTurns(props: {
                 <p>当前 {currentShot.scale} · {currentShot.cameraMove} · {currentShot.durationSec}s · {currentShot.visualPrompt}</p>
                 <p>关键节拍 {turn.proposal.keyBeat ? "是" : "否"} · {turn.proposal.keyBeatReason}</p>
                 {!turn.acceptedAt && <>
+                  <p>前镜 {sequence[index - 1]?.title ?? "无"} · 后镜 {sequence[index + 1]?.title ?? "无"} · 本集字幕 {subtitleCount} 条</p>
+                  <p>当前关键节拍 {currentShot.keyBeat ? "是" : "否"} · {currentShot.keyBeatReason || "无说明"}</p>
                   <p>仅采用文字提案会应用建议时长，可能改变字幕和后续镜头时间。留声换画保留原剪点与时长，需复核相邻接缝和字幕。</p>
                   <button type="button" className="btn-secondary" disabled={!!applyingTurnId}
                     onClick={() => void useStudioStore.getState().importShotTake(currentShot.id, "video", undefined, false)}>
