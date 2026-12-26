@@ -1,3 +1,4 @@
+import { assertShotUnlocked } from "./shot-lock-ops";
 import { TakeSelectionSnapshotSchema, takeSelectionSnapshot, type TakeSelectionSnapshot } from "../../shared/take-selection-history";
 import { readShotByIdFromDb } from "./project-reader";
 import type { ProjectStore } from "./project-store";
@@ -7,6 +8,7 @@ import { markDependentDownstreamSeamsNeedsReview } from "./upstream-seam-invalid
 export function restoreVideoSelectionSnapshot(projects: ProjectStore, input: { projectId: string; shotId: string; expected: TakeSelectionSnapshot; target: TakeSelectionSnapshot }) {
   const expected = TakeSelectionSnapshotSchema.parse(input.expected), target = TakeSelectionSnapshotSchema.parse(input.target);
   projects.withProjectDb(input.projectId, (db) => db.transaction(() => {
+    assertShotUnlocked(db, input.shotId, "恢复选版");
     const shot = readShotByIdFromDb(db, input.shotId);
     if (!shot || JSON.stringify(takeSelectionSnapshot(shot)) !== JSON.stringify(expected)) throw new Error("镜头画面或声音已被修改，无法安全撤销；请先检查当前版本。");
     for (const [kind, id] of [["video", target.selectedVideoTakeId], ["speech", target.selectedSpeechTakeId]] as const) {

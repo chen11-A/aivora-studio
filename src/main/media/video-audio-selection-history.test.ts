@@ -29,6 +29,10 @@ it("atomically preserves A audio with B picture, undoes and redoes both, and ref
     shot = ws.shots.find((s) => s.id === shotId)!;
     const after = takeSelectionSnapshot(shot);
     expect(after).toMatchObject({ selectedVideoTakeId: b, nativeAudioEnabled: false, preservedNativeAudio: { sourceTakeId: a.id, trimInSec: 0, trimOutSec: 2 } });
+    store.updateShot({ projectId, shotId, locked: true });
+    expect(() => restoreVideoSelectionSnapshot(store, { projectId, shotId, expected: after, target: before })).toThrow(/锁定/);
+    expect(store.openProject(projectId).shots.find(s => s.id === shotId)?.selectedVideoTakeId).toBe(after.selectedVideoTakeId);
+    store.updateShot({ projectId, shotId, locked: false });
     restoreVideoSelectionSnapshot(store, { projectId, shotId, expected: after, target: before });
     store.closeAll();
     expect(takeSelectionSnapshot(store.openProject(projectId).shots.find((s) => s.id === shotId)!)).toEqual(before);
@@ -64,6 +68,10 @@ it("atomically retimes the new video while retaining the old four-second audio t
     const result = await selectVideoPreservingAudio(store, { projectId, shotId, takeId: candidate.id, candidateTiming: { trimInSec: 0, trimOutSec: 3, playbackRate: 0.75 } });
     const after = takeSelectionSnapshot(result.shots.find((s) => s.id === shotId)!);
     expect(after).toMatchObject({ selectedVideoTakeId: candidate.id, trimOutSec: 3, playbackRate: 0.75, preservedNativeAudio: { sourceTakeId: before.selectedVideoTakeId, trimOutSec: 4, playbackRate: 1 } });
+    store.updateShot({ projectId, shotId, locked: true });
+    expect(() => restoreVideoSelectionSnapshot(store, { projectId, shotId, expected: after, target: before })).toThrow(/锁定/);
+    expect(store.openProject(projectId).shots.find(s => s.id === shotId)?.selectedVideoTakeId).toBe(after.selectedVideoTakeId);
+    store.updateShot({ projectId, shotId, locked: false });
     restoreVideoSelectionSnapshot(store, { projectId, shotId, expected: after, target: before });
     store.closeAll(); expect(takeSelectionSnapshot(store.openProject(projectId).shots.find((s) => s.id === shotId)!)).toEqual(before);
     restoreVideoSelectionSnapshot(store, { projectId, shotId, expected: before, target: after });
