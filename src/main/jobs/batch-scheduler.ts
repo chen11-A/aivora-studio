@@ -84,6 +84,20 @@ export class BatchJobScheduler {
     if (!ws.episodes.some(ep => ep.id === input.episodeId)) throw new Error("分集已失效，请重新选择");
     const budget = this.projects.withProjectDb(input.projectId, db => getProjectBudgetSummary(db, input.projectId));
     const skipped = new Map<string, string>();
+    const tiers = new Map<string, "draft" | "final">();
+    if (ws.takes.some(t => t.kind === "video" && t.jobId)) this.projects.withProjectDb(input.projectId, db => {
+      const rows = db.all<{ id: string; provider_snapshot: string }>(
+        `SELECT t.id, j.provider_snapshot FROM shots s JOIN takes t ON t.id=s.selected_video_take_id AND t.shot_id=s.id
+         JOIN jobs j ON j.id=t.job_id AND j.shot_id=t.shot_id AND j.kind=t.kind
+         WHERE j.project_id=? AND s.episode_id=? AND t.kind='video' AND j.status='succeeded'`,
+        input.projectId, input.episodeId);
+      for (const row of rows) {
+        try {
+          const tier = JSON.parse(row.provider_snapshot)?.requestedVideoTier;
+          if (tier === "draft" || tier === "final") tiers.set(row.id, tier);
+        } catch { /* Missing evidence cannot authorize an upgrade. */ }
+      }
+    });
     const pendingRows = this.projects.withProjectDb(input.projectId, (db) => db.all<{ input_sha256: string; status: string }>("SELECT input_sha256, status FROM jobs WHERE project_id = ? AND status IN ('running', 'unknown')", input.projectId));
     const pendingByHash = new Map<string, string>();
     for (const row of pendingRows) if (!pendingByHash.has(row.input_sha256) || row.status === "unknown") pendingByHash.set(row.input_sha256, row.status);
@@ -151,7 +165,7 @@ export class BatchJobScheduler {
         const active = resolveActiveVisualTake(shot, ws.takes);
         const freshness = evaluateShotVisualStatus(shot, ws.takes, ws.assets);
         const hasRealVideo = Boolean(active && isVideoMediaPath(active.mediaPath));
-        const activeIsDraft = hasRealVideo && isDraftVideoTake(active);
+        const activeIsDraft = hasRealVideo && isDraftVideoTake(active, active ? tiers.get(active.id) : undefined);
         if (activeIsDraft) draftUpgradeCandidateCount += 1;
 
         if (input.onlyUpgradeDrafts) {
@@ -179,7 +193,7 @@ export class BatchJobScheduler {
     }
 
     for (const item of blockedUnconfirmedSpeakerShots) skipped.set(item.shotId, item.reason);
-    const sheet = productionSheet(ws, epShots, input.mode, plans, skipped, budget, !!input.onlyUpgradeDrafts);
+    const sheet = productionSheet(ws, epShots, input.mode, plans, skipped, budget, !!input.onlyUpgradeDrafts, tiers);
     const staleSheets = plans.filter(p => p.skippedStalePerformanceSheet);
     const firstBlocking = plans.find((p) => !p.canRun)?.blockingReason ?? null;
     const runnable = plans.filter((p) => p.canRun);

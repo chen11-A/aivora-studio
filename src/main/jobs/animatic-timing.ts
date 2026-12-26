@@ -183,17 +183,21 @@ export function computeAutoTrimOnVideoAdoption(input: {
   return null;
 }
 
-type TierEvidence = { providerInfo?: string; width?: number | null; height?: number | null };
+type TierEvidence = { jobId?: string | null; providerInfo?: string; width?: number | null; height?: number | null };
 
-export function describeVideoTier(take: TierEvidence | null | undefined) {
+export function describeVideoTier(take: TierEvidence | null | undefined, jobTier?: VideoQualityTier) {
   if (!take) return { draft: false, label: "无采用视频" };
   const tag = take.providerInfo?.trim().match(/\[tier:(draft|final)\]$/i)?.[1]?.toLowerCase();
+  if (take.jobId) {
+    if (!jobTier || (tag && tag !== jobTier)) return { draft: false, label: "原任务档位缺失或冲突，不列入升档" };
+    return { draft: jobTier === "draft", label: (jobTier === "draft" ? "样片任务 " : "正式任务 ") + take.jobId };
+  }
   if (tag) return { draft: tag === "draft", label: tag === "draft" ? "任务标记为样片" : "任务标记为正式档" };
   const shortSide = Math.min(take.width ?? 0, take.height ?? 0);
   return { draft: false, label: shortSide > 0 && shortSide <= 540
     ? "短边 " + shortSide + "px，低清但无样片凭据，不列入升档" : "无明确档位，不列入升档" };
 }
 
-export function isDraftVideoTake(take: TierEvidence | null | undefined): boolean {
-  return describeVideoTier(take).draft;
+export function isDraftVideoTake(take: TierEvidence | null | undefined, jobTier?: VideoQualityTier): boolean {
+  return describeVideoTier(take, jobTier).draft;
 }

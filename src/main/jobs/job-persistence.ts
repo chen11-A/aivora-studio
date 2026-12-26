@@ -395,6 +395,7 @@ export function recordSuccessfulTakeInDb(
     providerInfo: string;
     durationSec?: number | null;
     candidateOnly?: boolean;
+    jobId?: string;
   },
 ): { takeId: string; versionNumber: number } {
   const now = new Date().toISOString();
@@ -424,8 +425,8 @@ export function recordSuccessfulTakeInDb(
         db.run(`UPDATE takes SET is_selected = 0 WHERE shot_id = ? AND kind = 'speech'`, input.shotId);
       }
       db.run(
-        `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at, job_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         takeId,
         input.shotId,
         input.kind,
@@ -437,6 +438,7 @@ export function recordSuccessfulTakeInDb(
         autoSelectFirstSpeech ? 1 : 0,
         dur,
         now,
+        input.jobId ?? null,
       );
       if (autoSelectFirstSpeech) {
         db.run(

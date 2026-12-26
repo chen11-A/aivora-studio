@@ -50,7 +50,7 @@ export async function recoverImageResult(input: { projectId: string; remoteTaskI
         return commitRecoveryIfCurrent(projects, job, job.remoteTaskId, () => {
           if (ref.assetId) recordAssetPortraitCandidateInDb(projects, { projectId: input.projectId, assetId: ref.assetId, media });
           else if (job.shotId && ref.targetRole === "end_frame") projects.updateShot({ projectId: input.projectId, shotId: job.shotId, endFrameMediaPath: media.mediaPath, videoGenMode: "first_last" });
-          else if (job.shotId) recordSuccessfulTakeInDb(projects, { projectId: input.projectId, shotId: job.shotId, kind: "image", media, promptSnapshot: ref.prompt, providerInfo: "远端结果找回", durationSec: null });
+          else if (job.shotId) recordSuccessfulTakeInDb(projects, { projectId: input.projectId, shotId: job.shotId, kind: "image", candidateOnly: true, jobId: job.id, media, promptSnapshot: ref.prompt, providerInfo: "远端结果找回", durationSec: null });
           else throw new Error("结果缺少目标");
           const completed = updateJobRow(projects, input.projectId, job.id, { status: "succeeded", progress: 100, errorMessage: null });
           settleBudgetByJobIdInDb(projects, input.projectId, job.id, "succeeded", job.remoteTaskId);

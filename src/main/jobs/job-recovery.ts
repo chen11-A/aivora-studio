@@ -98,7 +98,7 @@ export async function recoverVideoResult(
       recordSuccessfulTakeInDb(projects, {
         projectId: job.projectId,
         shotId,
-        kind: "video",
+        kind: "video", candidateOnly: true, jobId: job.id,
         media,
         promptSnapshot: job.summaryText,
         providerInfo: `${snapshot.providerLabel} · 手动查单找回${snapshot.requestedVideoTier ? ` [tier:${snapshot.requestedVideoTier}]` : ""}`,

@@ -365,7 +365,7 @@ export class GenerationJobQueue {
             takeId = recordSuccessfulTakeInDb(this.projects, {
               projectId: plan.projectId,
               shotId: plan.shotId,
-              kind: outcome.kind, candidateOnly: true,
+              kind: outcome.kind, candidateOnly: true, jobId,
               media: outcome.media,
               promptSnapshot: outcome.promptSnapshotOverride ?? finalPrompt,
               providerInfo: `${snapshot.providerLabel} · ${snapshot.modelId}${tierTag}`,

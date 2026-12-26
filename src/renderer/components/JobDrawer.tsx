@@ -217,7 +217,8 @@ export function JobDrawer() {
             const isRunning = job.status === "running";
             const isCancelled = job.status === "cancelled";
             const isOk = job.status === "succeeded";
-            const effectiveTaskId = (manualIds[job.id] ?? job.remoteTaskId ?? "").trim();
+            const storedImage = job.remoteTaskId?.startsWith("image-result:");
+            const effectiveTaskId = storedImage ? job.remoteTaskId! : (manualIds[job.id] ?? job.remoteTaskId ?? "").trim();
             return (
               <div
                 key={job.id}
@@ -302,7 +303,7 @@ export function JobDrawer() {
                         未拿到远端任务号，不确定是否已扣费——系统已禁止自动重发；请先核对服务商后台，若已受理再粘贴任务编号查单找回。
                       </div>
                     )}
-                    <input
+                    {!storedImage && <input
                       type="text"
                       className="input-field h-8 text-[11px] tabular-nums"
                       placeholder="粘贴或核对远端任务编号（仅用于 GET 查单）"
@@ -310,7 +311,7 @@ export function JobDrawer() {
                       onChange={(e) =>
                         setManualIds((prev) => ({ ...prev, [job.id]: e.target.value }))
                       }
-                    />
+                    />}
                     <button
                       type="button"
                       disabled={!effectiveTaskId}
@@ -318,7 +319,7 @@ export function JobDrawer() {
                       className="btn-secondary h-8 text-[11px] disabled:opacity-50"
                     >
                       <SearchCheck className="w-3.5 h-3.5 text-[var(--accent-amber-text)]" />
-                      <span>仅查单找回成片（绝不重复扣费）</span>
+                      <span>{storedImage ? "仅找回原图，不重新生成" : "仅查单找回成片"}</span>
                     </button>
                   </div>
                 )}

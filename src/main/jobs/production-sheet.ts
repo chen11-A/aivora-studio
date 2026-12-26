@@ -11,7 +11,7 @@ const roles = { first_frame: "首帧", last_frame: "尾帧", character: "角色"
 
 export function productionSheet(
   ws: ProjectWorkspace, shots: Shot[], mode: BatchGenerationMode, plans: GenerationPlan[],
-  skipped: Map<string, string>, budget: BudgetSummary, upgrade: boolean,
+  skipped: Map<string, string>, budget: BudgetSummary, upgrade: boolean, tiers: ReadonlyMap<string, "draft" | "final">,
 ): ProductionSheet {
   const byShot = new Map(plans.map(plan => [plan.shotId, plan]));
   const names = new Map(ws.assets.map(a => [a.id, a.name]));
@@ -56,7 +56,7 @@ export function productionSheet(
       : usable ? "沿用本机素材" : "先导入或补图，仅预演" : plan ? "可选，尚未批准"
       : upgrade ? "不在升档范围" : mode === "speech" && !shot.dialogue.trim() ? "无对白" : "无需补齐");
     const source = usable ? (movie ? "视频" : "图片") + " v" + usable.versionNumber +
-      (movie ? " · " + describeVideoTier(movie).label : "") : "缺正式画面，仅预演";
+      (movie ? " · " + describeVideoTier(movie, tiers.get(movie.id)).label : "") : "缺正式画面，仅预演";
     const performance = !!shot.performanceSheet || !!shot.dialogue.trim() || !!upstream?.usedTailAnchor;
     const method = shot.locked ? "保留锁定方案" : movie ? "复用实片，先看接缝与原声"
       : usable && (comic || budget.hardFreeze || budget.remainingCents === 0 || !performance)
