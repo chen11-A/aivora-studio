@@ -1,3 +1,4 @@
+import { textOutboundScope } from "./outbound-check";
 import { GEMINI_OMNI_VIDEO_MODEL } from "../../shared/types/provider";
 import { getProjectBudgetSummary } from "./budget-policy";
 import type { SqliteDriver } from "../storage/sqlite-driver";
@@ -50,7 +51,10 @@ function outboundScope(plan: GenerationPlan, snap: LockedProviderSnapshot) {
       add(input.referenceVideoMediaPath, input.referenceVideoMediaSha256);
     }
   }
-  return { kinds, paths: [...paths], digests: [...digests], assetIds: [...assetIds] };
+  const files = [...paths];
+  const prompts = [input.finalPrompt, input.negativePrompt, input.speechStyle, ...(input.speechTurns ?? []).map(t => t.text)]
+    .filter((p): p is string => !!p);
+  return { ...textOutboundScope(prompts, { kinds, paths: files, digests: [...digests], assetIds: [...assetIds] }), paths: files };
 }
 
 function checkQuoteCoverage(db: SqliteDriver, plan: GenerationPlan) {

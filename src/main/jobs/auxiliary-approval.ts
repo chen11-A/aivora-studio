@@ -31,8 +31,11 @@ import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { quotePaidAction } from "./budget-pricing";
+import { checkOutboundAccess, textOutboundScope, type OutboundBinding, type OutboundScope } from "./outbound-check";
 
 type ApprovalEntry = {
+  outbound: OutboundBinding;
+  scope: OutboundScope;
   fingerprint: string;
   endpoint: string;
   targetSha?: string;
@@ -86,6 +89,7 @@ function inspectInput(
   config: GlobalConfigStore,
   input: AuxiliaryActionInput,
   subtitleSnapshot?: SubtitleTranslationSnapshot,
+  approved?: OutboundBinding,
 ) {
   const ws = projects.openProject(input.projectId);
   const snap = config.getSnapshot();
@@ -93,6 +97,15 @@ function inspectInput(
     input.kind === "music"
       ? { source: "provider" as const, sourceId: input.providerId, modelId: input.modelId }
       : snap.routing.script;
+  if (!route) throw new Error("当前辅助任务需要已配置的文本服务。");
+  const authorize = (content: string, target?: [string, string]) => {
+    // Only the target still (or its contact sheet) leaves the machine. Neighbouring
+    // frames and audio used to compute timings are local evidence, not uploads.
+    const scope = textOutboundScope([content], target
+      ? { kinds: ["text", "image"], paths: [target[0]], digests: [target[1]] }
+      : undefined);
+    return { scope, outbound: checkOutboundAccess(projects, config, input.projectId, route, scope, approved) };
+  };
 
   if (input.kind === "visual" && route?.source === "oauth" && route.sourceId === "chatgpt-web") {
     const account = snap.oauthAccounts.find((item) => item.providerId === "chatgpt-web");
@@ -169,6 +182,7 @@ function inspectInput(
       maxOutputTokens: 4096,
     });
     return {
+      ...authorize(content, mediaHashes[0]),
       fingerprint,
       content,
       media,
@@ -211,9 +225,10 @@ function inspectInput(
     const endpoint = new URL("/v1beta/interactions", cleanGeminiBase(base)).toString();
     const { quotedCents } = quotePaidAction({ kind: "music", modelId: input.modelId });
     const fingerprint = createHash("sha256")
-      .update(JSON.stringify({ input, provider: creds.view, secret: creds.apiKey, endpoint, quotedCents }))
+      .update(JSON.stringify({ input, provider: creds.view, endpoint, quotedCents }))
       .digest("hex");
     return {
+      ...authorize(input.prompt.trim()),
       fingerprint,
       content: input.prompt.trim(),
       media: "仅上传配乐需求，不上传作品文件。",
@@ -301,8 +316,6 @@ function inspectInput(
         ws,
         route,
         provider: creds.view,
-        secret: creds.apiKey,
-        secondary: creds.secondaryKey,
         content,
         mediaHashes,
         subtitleSnapshot,
@@ -320,6 +333,7 @@ function inspectInput(
   });
 
   return {
+    ...authorize(content, mediaHashes[0]),
     fingerprint,
     content,
     media,
@@ -336,15 +350,18 @@ function prepareWithSnapshot(
   config: GlobalConfigStore,
   rawInput: AuxiliaryActionInput,
   subtitleSnapshot?: SubtitleTranslationSnapshot,
+  approved?: OutboundBinding,
 ): AuxiliaryActionPreview {
   const input = normalizeApprovalInput(rawInput);
-  const details = inspectInput(projects, config, input, subtitleSnapshot);
+  const details = inspectInput(projects, config, input, subtitleSnapshot, approved);
   const approvalId = randomUUID();
   const expiresAt = Date.now() + APPROVAL_TTL_MS;
   for (const [id, entry] of approvals) {
     if (entry.expiresAt <= Date.now()) approvals.delete(id);
   }
   approvals.set(approvalId, {
+    scope: details.scope,
+    outbound: details.outbound,
     fingerprint: details.fingerprint,
     endpoint: details.endpoint,
     targetSha: "targetSha" in details ? details.targetSha : undefined,
@@ -382,6 +399,9 @@ async function prepareSubtitleApproval(
   if (isEpisodeSubtitleTrackStale(ws, episode)) {
     throw new Error("整集字幕与当前剪辑不一致，请先核对并重新绑定字幕，再进行翻译。");
   }
+  const binding = config.getSnapshot().routing.script;
+  if (!binding || binding.source !== "provider") throw new Error("翻译需要已配置的文本服务。");
+  const access = checkOutboundAccess(projects, config, input.projectId, binding, { kinds: ["text"] });
   const ff = await probeFfmpegStatus();
   if (!ff.ffprobePath) {
     throw new Error("缺少 FFprobe，无法生成最终字幕时间预览。");
@@ -402,7 +422,7 @@ async function prepareSubtitleApproval(
     plan,
     previewTimelineSnapshotKey(ws, input.episodeId),
   );
-  return prepareWithSnapshot(projects, config, input, snapshot);
+  return prepareWithSnapshot(projects, config, input, snapshot, access);
 }
 
 export function prepareAuxiliaryAction<T extends AuxiliaryActionInput>(
@@ -429,7 +449,7 @@ export function consumeAuxiliaryApproval(
   config: GlobalConfigStore,
   rawInput: AuxiliaryActionInput,
   approvalId?: string,
-): (() => void) & { subtitleSnapshot?: SubtitleTranslationSnapshot; endpoint: string; targetSha?: string } {
+): (() => void) & Pick<ApprovalEntry, "subtitleSnapshot" | "endpoint" | "targetSha" | "outbound" | "scope"> {
   const input = normalizeApprovalInput(rawInput);
   const record = approvalId ? approvals.get(approvalId) : undefined;
   if (
@@ -444,7 +464,7 @@ export function consumeAuxiliaryApproval(
   const assertCurrent = () => {
     if (
       record.expiresAt <= Date.now() ||
-      inspectInput(projects, config, record.input, record.subtitleSnapshot).fingerprint !==
+      inspectInput(projects, config, record.input, record.subtitleSnapshot, record.outbound).fingerprint !==
         record.fingerprint
     ) {
       throw new Error("内容、媒体或模型连接已变化，请重新查看并确认。");
@@ -452,6 +472,8 @@ export function consumeAuxiliaryApproval(
   };
   assertCurrent();
   return Object.assign(assertCurrent, {
+    scope: record.scope,
+    outbound: record.outbound,
     subtitleSnapshot: record.subtitleSnapshot,
     endpoint: record.endpoint,
     targetSha: record.targetSha,

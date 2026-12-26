@@ -49,6 +49,7 @@ export function resolveVisualReviewConnection(
 
 export async function requestApprovedVisualReview(input: {
   projects: ProjectStore;
+  globalConfig: GlobalConfigStore;
   projectId: string;
   shotId: string;
   fetcher?: typeof fetch;
@@ -66,6 +67,9 @@ export async function requestApprovedVisualReview(input: {
   const { binding } = connection;
   const dispatch = budgetedTextFetch({
     projects: input.projects,
+    globalConfig: input.globalConfig,
+    outbound: assertApproval.outbound,
+    scope: { ...assertApproval.scope, digests: [...(assertApproval.scope.digests ?? []), uploadSha] },
     projectId: input.projectId,
     shotId: input.shotId,
     modelId: binding.modelId,

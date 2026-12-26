@@ -1,3 +1,4 @@
+import { checkOutboundAccess, type OutboundScope } from "../jobs/outbound-check";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -206,16 +207,25 @@ export function registerV3IpcHandlers(deps: {
       const refVoiceWavBytes = refAudioAbs ? readFileSync(refAudioAbs) : undefined;
       if (refVoiceWavBytes && !refVoiceWavBytes.length) throw new Error("参考音频为空。");
       const refHash = refVoiceWavBytes ? createHash("sha256").update(refVoiceWavBytes).digest("hex") : null;
+      const scope: OutboundScope = {
+        kinds: ["audio"], paths: [videoTake.mediaPath, ...(refAudioAbs ? [charAsset.voiceProfile!.refAudioPath!] : [])],
+        assetIds: [charAsset.id], digests: refHash ? [videoHash, refHash] : [videoHash],
+      };
+      const outbound = checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, binding, scope);
       const srcWav = path.join(workDir, "src.wav");
       const prep = await extractCleanWavForSts({ videoAbsPath: source, outputWavAbsPath: srcWav });
       if (!prep.ok) return { ok: false, message: prep.message };
       const service = { baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId };
+      checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, binding, scope, outbound);
+      const wavDigest = sha256FileSyncChunked(srcWav);
       const proof = protocol === "sts-seedvc-worker" ? await probeSeedVcCapabilities(service, fetcher) : null;
       return await runPaidMediaTool({
         ...deps, projectId: input.projectId, shot, capability: "sts", ...binding, creds,
+        outbound, assetIds: [charAsset.id], extraDigests: [wavDigest],
         inputSha256: createHash("sha256").update(JSON.stringify([videoTake.id, videoHash, refHash, charAsset.id, voiceId, protocol, binding.modelId])).digest("hex"),
         note: `镜头「${shot.title}」STS 换声`, files: [vAbs, ...(refAudioAbs ? [refAudioAbs] : [])],
         assertCurrent: (current, selected) => {
+          if (sha256FileSyncChunked(srcWav) !== wavDigest) throw new Error("提取的音频已改变，请重新确认。");
           if (proof) assertSeedVcCapability(proof, service);
           if (resolveActiveVisualTake(selected, current.takes)?.id !== videoTake.id ||
               sha256FileSyncChunked(vAbs) !== videoHash || (refAudioAbs && sha256FileSyncChunked(refAudioAbs) !== refHash) ||
@@ -354,6 +364,7 @@ export function registerV3IpcHandlers(deps: {
     const maskBytes = Buffer.from(input.maskPngDataUrl.replace(/^data:image\/png;base64,/, ""), "base64");
     return runPaidMediaTool({
       ...deps, projectId: input.projectId, shot, capability: "image", ...binding, creds,
+      extraDigests: [createHash("sha256").update(maskBytes).digest("hex"), createHash("sha256").update(input.prompt).digest("hex")],
       inputSha256: createHash("sha256").update(`${imgTake.id}|${input.prompt}`).digest("hex"),
       note: `镜头「${shot.title}」蒙版重绘`, files: [imgAbs],
       assertCurrent: (current, selected) => {

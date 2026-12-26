@@ -63,6 +63,7 @@ function setup() {
   const queue = new GenerationJobQueue(projects, globalConfig, oauth, fetcher, 1, 1);
   const actions = {
     auxiliary: () => budgetedTextFetch({
+      globalConfig,
       projects, projectId, providerLabel: provider.name, purpose: "审片", prompt: "测试", modelId, fetcher,
       assertCurrent: beforeDispatch,
       rateLimit: { protocol: provider.protocol, sourceId: provider.id, baseUrl: provider.baseUrl, capability: "visual_qc" },

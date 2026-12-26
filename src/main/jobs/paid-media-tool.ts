@@ -1,4 +1,7 @@
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
+import path from "node:path";
+import { sha256FileSyncChunked } from "../storage/cas-file";
+import { checkOutboundAccess, type OutboundBinding, type OutboundScope } from "./outbound-check";
 import { RemoteRequestRejectedError } from "../providers/remote-rejection";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
@@ -22,6 +25,9 @@ type ToolInput = {
   inputSha256: string;
   note: string;
   files: string[];
+  outbound?: OutboundBinding;
+  assetIds?: string[];
+  extraDigests?: string[];
   assertCurrent: (ws: ProjectWorkspace, current: Shot) => void;
   // Return a synchronous SQLite mutation. No I/O awaits between writing the candidate and settling.
   fetcher?: typeof fetch;
@@ -39,6 +45,27 @@ export async function runPaidMediaTool(input: ToolInput) {
   let dispatchId: string | undefined;
   let remoteTaskId: string | undefined;
   try {
+    const paths = projects.withProjectDb(projectId, (_db, dir) =>
+      input.files.map(file => path.relative(dir, file).split(path.sep).join("/")));
+    const hashes = input.files.map(file => sha256FileSyncChunked(file));
+    const scope: OutboundScope = {
+      kinds: capability === "image" ? ["text", "image"] : capability === "sts" ? ["audio"] : ["video", "audio"],
+      paths, assetIds: input.assetIds?.slice(), digests: [...hashes, ...(input.extraDigests ?? [])],
+    };
+    const outbound = checkOutboundAccess(projects, globalConfig, projectId,
+      { source: "provider", sourceId }, scope, input.outbound);
+    const assertCurrent = () => {
+      checkOutboundAccess(projects, globalConfig, projectId, outbound, scope, outbound);
+      const route = globalConfig.getSnapshot().routing[capability];
+      const ws = projects.openProject(projectId);
+      const current = ws.shots.find(item => item.id === shot.id);
+      if (!current || JSON.stringify(current) !== JSON.stringify(shot) ||
+          route?.source !== "provider" || route.sourceId !== sourceId || route.modelId !== modelId ||
+          input.files.some((file, i) => sha256FileSyncChunked(file) !== hashes[i])) {
+        throw new Error("镜头、素材或服务路由已变化，请重新确认。");
+      }
+      input.assertCurrent(ws, current);
+    };
     const entry = projects.withProjectDb(projectId, db => authorizeAndReserveBudget(db, {
       projectId, shotId: shot.id, kind: capability, quotedCents: quote.quotedCents,
       inputSha256: input.inputSha256, providerLabel: creds.view.name, modelId, note: input.note,
@@ -49,21 +76,12 @@ export async function runPaidMediaTool(input: ToolInput) {
       projectId, ledgerId: entry.id, globalConfig, sourceId, modelId,
       protocol: creds.view.protocol, baseUrl: creds.view.baseUrl, apiKey: creds.apiKey,
       secondaryKey: creds.secondaryKey, capability, files: input.files,
-      assertCurrent: () => {
-        const route = globalConfig.getSnapshot().routing[capability];
-        const ws = projects.openProject(projectId);
-        const current = ws.shots.find(item => item.id === shot.id);
-        if (!current || JSON.stringify(current) !== JSON.stringify(shot) ||
-            route?.source !== "provider" || route.sourceId !== sourceId || route.modelId !== modelId) {
-          throw new Error("镜头或服务路由已变化，请重新确认。");
-        }
-        input.assertCurrent(ws, current);
-      },
+      assertCurrent,
     });
     const send: typeof fetch = async (url, init) => {
       if (init?.method?.toUpperCase() === "POST") {
         if (dispatched) throw new Error("禁止重复派发。");
-        projects.withProjectDb(projectId, db => markBudgetEntryDispatched(db, entry));
+        projects.withProjectDb(projectId, db => markBudgetEntryDispatched(db, entry, null, assertCurrent));
         dispatched = true;
       }
       return (input.fetcher ?? fetch)(url, { ...init, redirect: "error" });

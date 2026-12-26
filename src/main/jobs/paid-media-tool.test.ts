@@ -17,6 +17,7 @@ const creds = {
   secondaryKey: null, apiKey: "fixture",
 } as typeof input.creds;
 const config = {
+  identity: { generation: () => "fixture" },
   getProviderCredentials: () => creds,
   getSnapshot: () => ({ routing: { lipsync: route } }),
 } as unknown as GlobalConfigStore;

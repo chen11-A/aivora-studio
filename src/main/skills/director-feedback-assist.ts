@@ -15,6 +15,7 @@ import { CameraMoveSchema, ShotScaleSchema } from "../../shared/types/domain";
 import { ActionPolishProposalSchema, type ActionPolishProposal } from "../../shared/types/story-pipeline";
 import type { OAuthManager } from "../auth/auth-manager";
 import { CHATGPT_RESOURCE, completeChatGptResponsesStill } from "../auth/chatgpt-oauth";
+import { checkOutboundAccess } from "../jobs/outbound-check";
 import { budgetedTextFetch } from "../jobs/budgeted-fetch";
 import type { BudgetedTextCallResult } from "../jobs/paid-text-service";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
@@ -301,8 +302,15 @@ export async function runDirectorShotFeedbackAssist(
         attachedFrame = { takeId: targetTake.id, mediaSha256: frameSha, versionNumber: targetTake.versionNumber };
       }
       const frameSha = createHash("sha256").update(frameBytes).digest("hex");
+      const sourceId = sheet?.evidence.takeId ?? attachedFrame?.takeId;
+      const source = ws.takes.find(t => t.id === sourceId && t.shotId === input.shotId);
+      if (!source?.mediaSha256 || !source.mediaPath) throw new Error("附图来源不完整，请重新预览。");
+      const scope = { kinds: ["text", "image"] as ("text" | "image")[],
+        paths: [source.mediaPath], digests: [frameSha, source.mediaSha256] };
+      const outbound = checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, route, scope);
       const accessToken = await deps.oauth.getValidAccessToken("chatgpt-web");
       const wrappedFetcher = budgetedTextFetch({
+        globalConfig: deps.globalConfig, outbound, scope,
         projects: deps.projects,
         projectId: input.projectId,
         shotId: input.shotId,

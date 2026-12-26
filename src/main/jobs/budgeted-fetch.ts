@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import type { ProjectStore } from "../storage/project-store";
+import type { GlobalConfigStore } from "../storage/global-store";
+import { assertOutboundRights } from "../storage/outbound-rights";
+import { checkOutboundAccess, textOutboundScope, type OutboundBinding, type OutboundScope } from "./outbound-check";
 import {
   authorizeAndReserveBudget,
   markBudgetEntryDispatched,
@@ -20,6 +23,9 @@ import {
  */
 export function budgetedTextFetch(input: {
   projects: ProjectStore;
+  globalConfig?: GlobalConfigStore;
+  outbound?: OutboundBinding;
+  scope?: OutboundScope;
   projectId: string;
   shotId?: string;
   modelId: string;
@@ -33,6 +39,21 @@ export function budgetedTextFetch(input: {
   assertCurrent?: () => void;
 }): typeof fetch {
   return async (url, init) => {
+    const { projects, globalConfig, projectId, rateLimit: rate, outbound } = input;
+    const scope = textOutboundScope([input.prompt], input.scope);
+    if (rate?.capability === "visual_qc" && !scope.kinds.includes("image")) scope.kinds.push("image");
+    const route = rate ? {
+      source: rate.protocol === "chatgpt-oauth" ? "oauth" as const : "provider" as const,
+      sourceId: rate.sourceId,
+    } : outbound;
+    if ((route && !globalConfig) || (input.approvalId && !outbound)) {
+      throw new Error("缺少已确认的连接身份，请重新预览。");
+    }
+    const locked = globalConfig && route
+      ? checkOutboundAccess(projects, globalConfig, projectId, route, scope, outbound)
+      : null;
+    const revision = locked?.revision ?? projects.withProjectDb(projectId, db =>
+      assertOutboundRights(db, projectId, scope));
     const quote = quotePaidAction({
       kind: "text",
       modelId: input.modelId,
@@ -70,8 +91,7 @@ export function budgetedTextFetch(input: {
     let dispatched = false;
     let release: (() => void) | null = null;
     try {
-      if (input.rateLimit) {
-        const rate = input.rateLimit;
+      if (rate) {
         release = await defaultProviderRateLimiter.acquire(
           `${rate.protocol}:${rate.sourceId}`,
           4,
@@ -83,7 +103,11 @@ export function budgetedTextFetch(input: {
         );
       }
       input.projects.withProjectDb(input.projectId, (db) =>
-        markBudgetEntryDispatched(db, entry, null, input.assertCurrent),
+        markBudgetEntryDispatched(db, entry, null, () => {
+          if (locked && globalConfig) checkOutboundAccess(projects, globalConfig, projectId, locked, scope, locked);
+          else assertOutboundRights(db, projectId, scope, revision);
+          input.assertCurrent?.();
+        }),
       );
       dispatched = true;
       // Consent covers this exact endpoint alone; never follow redirects that could leak credentials.

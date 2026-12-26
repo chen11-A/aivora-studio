@@ -68,6 +68,7 @@ function setup(channel: string) {
   }
   const route = (sourceId: string) => ({ source: "provider", sourceId, modelId: "test" });
   const globalConfig = {
+    identity: { generation: () => "fixture" },
     getSnapshot: () => ({ routing: { lipsync: route("lipsync-worker"), sts: route("sts-elevenlabs"), image: route("openai-image") } }),
     getProviderCredentials: (protocol: string) => ({
       view: { protocol, models: ["test"], name: "fixture", enabled: true, baseUrl: "https://mock.invalid" }, apiKey: "fixture",

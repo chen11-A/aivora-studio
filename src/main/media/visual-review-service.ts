@@ -244,6 +244,7 @@ export async function inspectShotVisuals(deps: {
     : baseDigest;
 
   const assertReviewCurrent = (phase: "before" | "after") => {
+    assertApproval?.();
     const current = deps.projects.openProject(deps.projectId);
     const currentShot = current.shots.find((item) => item.id === shot.id);
     const currentSnap = deps.globalConfig.getSnapshot();
@@ -343,9 +344,14 @@ export async function inspectShotVisuals(deps: {
       }),
     )
     .digest("hex");
-  const promptVersion = `${VISUAL_REVIEW_PROMPT_VERSION}:${reviewContext}`;
+  // Partition cache reuse without changing the existing UNKNOWN duplicate key.
+  const cacheContext = createHash("sha256")
+    .update(JSON.stringify([reviewContext, assertApproval?.outbound, uploadSha])).digest("hex");
+  const promptVersion = `${VISUAL_REVIEW_PROMPT_VERSION}:${cacheContext}`;
 
   if (!deps.forceRefresh && assertApproval) {
+    try { assertReviewCurrent("before"); }
+    catch (err) { return { ok: false, message: err instanceof Error ? err.message : String(err) }; }
     const cachedNote = readCachedVisualNote(cacheDir, {
       mediaSha256: sha,
       startSec,
@@ -418,6 +424,7 @@ export async function inspectShotVisuals(deps: {
   try {
     const rawReply = await requestApprovedVisualReview({
       projects: deps.projects,
+      globalConfig: deps.globalConfig,
       projectId: deps.projectId,
       shotId: deps.shotId,
       fetcher: deps.fetcher,

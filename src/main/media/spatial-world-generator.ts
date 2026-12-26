@@ -25,6 +25,7 @@ import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import type { SpatialWorldApproval } from "./spatial-world-approval";
 import { trackPaidGeneration } from "../jobs/in-flight-generation";
+import { checkOutboundAccess, type OutboundScope } from "../jobs/outbound-check";
 import { defaultProviderRateLimiter, resolveProviderGlobalConcurrencyLimit } from "../jobs/provider-rate-limiter";
 import { resolveConfinedMediaPath } from "./media-protocol";
 
@@ -47,6 +48,12 @@ export type SpatialWorldRoute = {
   secondaryKey: string | null;
   modelId: string;
 };
+
+export function spatialRouteDigest(route: SpatialWorldRoute): string {
+  return createHash("sha256").update(JSON.stringify([
+    route.providerId, route.protocol, route.baseUrl, route.modelId, route.providerLabel,
+  ])).digest("hex");
+}
 
 /** 解析「3D 空间」路由；depth 模式会在同一供应商下自动挑选深度模型。 */
 export function resolveSpatialWorldRoute(
@@ -139,6 +146,16 @@ export async function generateSceneSpatialWorld(deps: {
   try {
     const imageBytes = readFileSync(absImage);
     const sourceSha256 = createHash("sha256").update(imageBytes).digest("hex");
+    const scope: OutboundScope = { kinds: ["image"], assetIds: [asset.id], paths: [asset.mediaPath], digests: [sourceSha256] };
+    const outbound = checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId,
+      { source: "provider", sourceId: route.providerId }, scope, deps.approval?.outbound);
+    const assertAccess = () => {
+      checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, outbound, scope, outbound);
+      if (deps.approval && (deps.approval.expiresAt <= Date.now() || deps.approval.routeDigest !== spatialRouteDigest(route))) {
+        throw new Error("空间生成的连接或授权已变化，请重新确认。");
+      }
+    };
+    assertAccess();
     if (deps.approval && (deps.approval.worldDigest !== createHash("sha256").update(JSON.stringify(asset.spatialWorld ?? null)).digest("hex") || deps.approval.projectId !== input.projectId || deps.approval.assetId !== input.assetId || deps.approval.mode !== input.mode || deps.approval.sourcePath !== asset.mediaPath || deps.approval.sourceSha256 !== sourceSha256 || deps.approval.modelId !== route.modelId || deps.approval.quotedCents !== quotePaidAction({ kind: "spatial3d", modelId: route.modelId }).quotedCents)) return { ok: false, message: "源图、模型或报价已变化，请重新确认。" };
     const inputSha256 = createHash("sha256")
       .update(imageBytes)
@@ -168,7 +185,7 @@ export async function generateSceneSpatialWorld(deps: {
           resolveConfinedMediaPath(ws.dirPath, currentAsset.mediaPath) !== absImage ||
           createHash("sha256").update(readFileSync(absImage)).digest("hex") !== sourceSha256 || (deps.approval && deps.approval.expiresAt <= Date.now())) throw new Error("源图、空间、模型或授权已变化，请重新确认。");
       deps.projects.withProjectDb(input.projectId, (db) => {
-        markBudgetEntryDispatched(db, entry);
+        markBudgetEntryDispatched(db, entry, null, assertAccess);
       });
       dispatched = true;
     } catch (budgetErr) {
@@ -192,7 +209,18 @@ export async function generateSceneSpatialWorld(deps: {
         pollIntervalMs: deps.pollIntervalMs ?? 3000,
         maxPollRounds: deps.maxPollRounds ?? 200,
       },
-      deps.fetcher ?? fetch,
+      (url, init) => {
+        // Tripo uploads the frame before it submits the billed operation.
+        if (init?.method !== "POST") return (deps.fetcher ?? fetch)(url, init);
+        if (route.protocol === "tripo-3d" && String(url).endsWith("/generation/image-to-model")) {
+          const current = resolveSpatialWorldRoute(deps.globalConfig, input.mode);
+          if (!current.ok || spatialRouteDigest(current.route) !== spatialRouteDigest(route)) {
+            throw new Error("上传后空间模型已变化，已停止提交。");
+          }
+          assertAccess();
+        }
+        return (deps.fetcher ?? fetch)(url, { ...init, redirect: "error" });
+      },
     );
     const saved = saveContentAddressedBytes(ws.dirPath, result.bytes, result.ext, "spatialworld_");
     const backdropMode: SpatialBackdropMode =
@@ -236,7 +264,7 @@ export async function generateSceneSpatialWorld(deps: {
       if (ledgerId) {
         deps.projects.withProjectDb(input.projectId, (db) => {
           settleBudgetEntry(db, ledgerId!, "unknown", {
-            note: (err instanceof Error ? err.message : String(err)).slice(0, 200),
+            note: "3D 请求已发送，结果或费用待核实。",
           });
         });
       }
@@ -244,14 +272,12 @@ export async function generateSceneSpatialWorld(deps: {
         ok: false,
         ambiguous: true,
         providerLabel: route.providerLabel,
-        message: `${err instanceof Error ? err.message : String(err)}。为避免重复计费不会自动重试，请到供应商控制台核对任务状态后再决定是否重新生成。`,
+        message: "3D 请求已发送，结果或费用待核实。为避免重复计费不会自动重试，请到供应商控制台核对任务状态。",
       };
     }
     if (ledgerId) {
       deps.projects.withProjectDb(input.projectId, (db) => {
-        settleBudgetEntry(db, ledgerId!, "failed", {
-          note: (err instanceof Error ? err.message : String(err)).slice(0, 200),
-        });
+        releaseUnsentBudget(db, ledgerId!, "3D 请求在派发前被拦截");
       });
     }
     return {

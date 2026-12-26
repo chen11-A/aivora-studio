@@ -10,9 +10,10 @@ import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import {
   authorizeAndReserveBudget,
-  getProjectBudgetSummary,
+  type BudgetLedgerEntry,
   markBudgetEntryDispatched,
   quotePaidAction,
+  releaseUnsentBudget,
   settleBudgetEntry,
 } from "./budget-ledger";
 
@@ -83,9 +84,9 @@ export async function generateProjectBgmWithBudget(
     .digest("hex");
 
   const quote = quotePaidAction({ kind: "music", modelId: musicModel });
-  let ledgerId: string;
+  let entry: BudgetLedgerEntry;
   try {
-    const entry = deps.projects.withProjectDb(input.projectId, (db) =>
+    entry = deps.projects.withProjectDb(input.projectId, (db) =>
       authorizeAndReserveBudget(db, {
         projectId: input.projectId,
         kind: "music",
@@ -97,7 +98,6 @@ export async function generateProjectBgmWithBudget(
         note: "Lyria 候选配乐",
       }),
     );
-    ledgerId = entry.id;
   } catch (err) {
     return {
       ok: false,
@@ -107,6 +107,7 @@ export async function generateProjectBgmWithBudget(
     };
   }
 
+  const ledgerId = entry.id;
   let remoteSucceeded = false;
   let dispatched = false;
   let releaseSlot: (() => void) | null = null;
@@ -118,27 +119,14 @@ export async function generateProjectBgmWithBudget(
       globalLimit: resolveProviderGlobalConcurrencyLimit(creds.view.protocol, creds.view.baseUrl),
     });
     // The queue can outlive the confirmation or the connection it approved.
-    assertApproval();
     const current = deps.globalConfig.getProviderCredentials(gemini.id);
     if (!current || !isMusicProviderModel(current.view, musicModel) ||
         current.view.baseUrl !== creds.view.baseUrl || current.apiKey !== creds.apiKey) {
       throw new Error("配乐模型或授权已变化，请重新确认。");
     }
-    deps.projects.withProjectDb(input.projectId, (db) => db.transaction(() => {
-      const reservation = db.get(
-        `SELECT id FROM budget_ledger WHERE id = ? AND project_id = ? AND approval_id = ?
-         AND status = 'reserved' AND dispatched_to_network = 0 AND reserved_cents = ?`,
-        ledgerId, input.projectId, input.approvalId!, quote.quotedCents,
-      );
-      if (!reservation) throw new Error("配乐预占记录已变化，请重新确认。");
-      // Include this reservation exactly once, even if the cap was lowered while waiting.
-      const budget = getProjectBudgetSummary(db, input.projectId);
-      const committed = budget.settledCents + budget.estimatedSettledCents + budget.reservedCents + budget.unknownHoldCents;
-      if (budget.hardFreeze || (budget.maxBudgetCents > 0 && committed > budget.maxBudgetCents)) {
-        throw new Error("排队期间预算被冻结或超出上限，未发送配乐请求。");
-      }
-      markBudgetEntryDispatched(db, ledgerId);
-    }));
+    deps.projects.withProjectDb(input.projectId, (db) =>
+      markBudgetEntryDispatched(db, entry, null, assertApproval),
+    );
     dispatched = true;
     const media = await runner(
       {
@@ -185,7 +173,9 @@ export async function generateProjectBgmWithBudget(
         ? "配乐已提交，费用待核实（UNKNOWN）。请先核对供应商账单，避免重复提交。"
         : `AI 配乐未发送：${err instanceof Error ? err.message : "请重新确认。"}`;
     deps.projects.withProjectDb(input.projectId, (db) =>
-      settleBudgetEntry(db, ledgerId, isUnknown ? "unknown" : "failed", { note: msg }),
+      dispatched
+        ? settleBudgetEntry(db, ledgerId, "unknown", { note: msg })
+        : releaseUnsentBudget(db, ledgerId, "配乐请求在派发前被拦截"),
     );
     return {
       ok: false,

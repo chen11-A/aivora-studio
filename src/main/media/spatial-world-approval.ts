@@ -2,16 +2,21 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { GenerateSceneSpatialWorldInput, PrepareSceneSpatialWorldResult } from "../../shared/types/spatial-stage-ipc";
 import { quotePaidAction } from "../jobs/budget-pricing";
+import { checkOutboundAccess, type OutboundBinding } from "../jobs/outbound-check";
 import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { resolveConfinedMediaPath } from "./media-protocol";
-import { resolveSpatialWorldRoute } from "./spatial-world-generator";
+import { resolveSpatialWorldRoute, spatialRouteDigest } from "./spatial-world-generator";
 
-export type SpatialWorldApproval = { projectId: string; assetId: string; mode: "depth" | "mesh"; sourcePath: string; sourceSha256: string; providerLabel: string; modelId: string; quotedCents: number; worldDigest: string; routeDigest: string; expiresAt: number };
+export type SpatialWorldApproval = {
+  projectId: string; assetId: string; mode: "depth" | "mesh"; sourcePath: string; sourceSha256: string;
+  providerLabel: string; modelId: string; quotedCents: number; worldDigest: string; routeDigest: string;
+  expiresAt: number; outbound: OutboundBinding;
+};
 const prepared = new Map<string, SpatialWorldApproval>();
 
-function resolveCurrent(projects: ProjectStore, config: GlobalConfigStore, input: GenerateSceneSpatialWorldInput): SpatialWorldApproval {
+function resolveCurrent(projects: ProjectStore, config: GlobalConfigStore, input: GenerateSceneSpatialWorldInput, approved?: OutboundBinding): SpatialWorldApproval {
   const ws = projects.openProject(input.projectId);
   const asset = ws.assets.find((item) => item.id === input.assetId && item.kind === "scene");
   if (!asset?.mediaPath) throw new Error("场景缺少可用源图");
@@ -20,7 +25,16 @@ function resolveCurrent(projects: ProjectStore, config: GlobalConfigStore, input
   const resolved = resolveSpatialWorldRoute(config, input.mode);
   if (!resolved.ok) throw new Error(resolved.message);
   const route = resolved.route;
-  return { projectId: input.projectId, assetId: input.assetId, mode: input.mode, sourcePath: asset.mediaPath, worldDigest: createHash("sha256").update(JSON.stringify(asset.spatialWorld ?? null)).digest("hex"), sourceSha256: sha256FileSyncChunked(absolute), providerLabel: route.providerLabel, modelId: route.modelId, quotedCents: quotePaidAction({ kind: "spatial3d", modelId: route.modelId }).quotedCents, routeDigest: createHash("sha256").update(JSON.stringify([route.providerId, route.protocol, route.baseUrl, route.apiKey, route.secondaryKey, route.modelId])).digest("hex"), expiresAt: Date.now() + 300_000 };
+  const sourceSha256 = sha256FileSyncChunked(absolute);
+  const outbound = checkOutboundAccess(projects, config, input.projectId, { source: "provider", sourceId: route.providerId },
+    { kinds: ["image"], assetIds: [asset.id], paths: [asset.mediaPath], digests: [sourceSha256] }, approved);
+  return {
+    projectId: input.projectId, assetId: input.assetId, mode: input.mode, sourcePath: asset.mediaPath, sourceSha256,
+    worldDigest: createHash("sha256").update(JSON.stringify(asset.spatialWorld ?? null)).digest("hex"),
+    providerLabel: route.providerLabel, modelId: route.modelId,
+    quotedCents: quotePaidAction({ kind: "spatial3d", modelId: route.modelId }).quotedCents,
+    routeDigest: spatialRouteDigest(route), outbound, expiresAt: Date.now() + 300_000,
+  };
 }
 
 export function prepareSpatialWorldApproval(projects: ProjectStore, config: GlobalConfigStore, input: GenerateSceneSpatialWorldInput): PrepareSceneSpatialWorldResult {
@@ -37,7 +51,7 @@ export function consumeSpatialWorldApproval(projects: ProjectStore, config: Glob
   const plan = input.approvalId ? prepared.get(input.approvalId) : undefined;
   if (input.approvalId) prepared.delete(input.approvalId);
   if (!plan || plan.expiresAt <= Date.now()) throw new Error("生成计划未确认或已过期，请重新准备。");
-  const current = resolveCurrent(projects, config, input);
+  const current = resolveCurrent(projects, config, input, plan.outbound);
   if (plan.projectId !== current.projectId || plan.assetId !== current.assetId || plan.mode !== current.mode || plan.sourcePath !== current.sourcePath || plan.sourceSha256 !== current.sourceSha256 || plan.worldDigest !== current.worldDigest || plan.routeDigest !== current.routeDigest || plan.quotedCents !== current.quotedCents) throw new Error("源图、空间、模型、授权或费用已变化，请重新确认。");
   return plan;
 }

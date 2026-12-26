@@ -88,6 +88,9 @@ export async function translateEpisodeSubtitlesForDubbing(deps: {
 
   const fetcher = budgetedTextFetch({
     projects: deps.projects,
+    globalConfig: deps.globalConfig,
+    outbound: assertApproval.outbound,
+    scope: assertApproval.scope,
     projectId: workspace.project.id,
     modelId: binding.modelId,
     providerLabel: creds.view.name,
