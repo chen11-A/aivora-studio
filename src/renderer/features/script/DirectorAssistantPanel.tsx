@@ -1,3 +1,4 @@
+import { assertVideoAdoption } from "../../lib/candidate-review";
 import { AssistantTurns, type Comparison } from "./AssistantTurns";
 import {
   buildDirectorAssistantHistory,
@@ -229,6 +230,14 @@ export function DirectorAssistantPanel(props: {
       if (!(await flushPendingSaves())) {
         setStatusMessage("本地保存未完成，请重试。");
         return;
+      }
+      if (operation === "adopt") {
+        assertVideoAdoption(useStudioStore.getState().workspace, workspace.project.id, currentShot.id, candidateId);
+      } else if (operation === "undo" && original.adoptedCandidateId) {
+        const previous = JSON.parse(original.approvedContext)?.current?.selectedVisualMetadata;
+        if (previous?.kind === "video") {
+          assertVideoAdoption(useStudioStore.getState().workspace, workspace.project.id, currentShot.id, previous.id);
+        }
       }
       const res = await client.directorAcceptShotAssistantProposalV33({
         projectId: workspace.project.id,

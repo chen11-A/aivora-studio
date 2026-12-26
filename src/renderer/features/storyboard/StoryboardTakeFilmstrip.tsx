@@ -1,3 +1,5 @@
+import { failedReview, REVIEW_BLOCKED } from "../../lib/candidate-review";
+import { useStudioStore } from "../../store/useStudioStore";
 import { FlowReturnButton } from "./FlowReturnButton";
 import { Check, Columns2, Download, ExternalLink, Package, Plus, Star, Upload, X } from "lucide-react";
 import { isVideoMediaPath } from "@shared/media-selection";
@@ -25,6 +27,7 @@ export function StoryboardTakeFilmstrip(props: {
   onSelectTake: (shotId: string, takeId: string, kind: Take["kind"], options?: { keepOriginalAudio?: boolean; candidateTiming?: import("@shared/candidate-video-timing").CandidateVideoTiming }) => void;
   onUseStillImage?: (shotId: string) => void;
 }) {
+  const projectId = useStudioStore(s => s.workspace?.project.id);
   const [retiming, setRetiming] = useState<{ shotId: string; takeId: string } | null>(null);
   useEffect(() => { setRetiming(null); }, [props.currentShot?.id]);
   const {
@@ -184,8 +187,10 @@ export function StoryboardTakeFilmstrip(props: {
             const isCandidatePreview = !isAdopted && take.id === activeTake?.id;
             const src = resolveSrc(take.mediaPath);
             const isVid = isVideoMediaPath(take.mediaPath);
+            const blocked = Boolean(projectId && currentShot && take.kind === "video" &&
+              failedReview({ projectId, shot: currentShot, take }));
             const canKeepOriginalAudio =
-              !isAdopted &&
+              !blocked && !isAdopted &&
               isVid &&
               Boolean(currentShot?.selectedVideoTakeId || currentShot?.selectedSpeechTakeId);
             const hoverTitle = [
@@ -200,6 +205,8 @@ export function StoryboardTakeFilmstrip(props: {
                   type="button"
                   data-testid={`take-card-${take.versionNumber}`}
                   data-take-keyboard-item
+                  disabled={blocked}
+                  title={blocked ? REVIEW_BLOCKED : undefined}
                   onClick={() => currentShot && onSelectTake(currentShot.id, take.id, take.kind)}
                   className={`aivora-pressable relative w-full h-full rounded-lg overflow-hidden border-2 cursor-pointer ${
                     selected
@@ -223,7 +230,9 @@ export function StoryboardTakeFilmstrip(props: {
                   )}
                   <div className="absolute inset-x-0 bottom-0 px-1.5 py-0.5 bg-[var(--bg-overlay-chip)] flex items-center justify-between text-[10px]">
                     <span className="text-white font-medium tabular-nums">版本 {take.versionNumber}</span>
-                    {selected ? (
+                    {blocked ? (
+                      <span className="text-amber-300">{selected ? "使用中 · 需返修" : "需返修"}</span>
+                    ) : selected ? (
                       <span className="inline-flex items-center gap-0.5 text-[#34d399] font-semibold aivora-icon-pop">
                         <Check className="w-2.5 h-2.5" />
                         使用中

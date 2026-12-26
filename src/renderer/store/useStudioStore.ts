@@ -1,3 +1,4 @@
+import { assertVideoAdoption } from "../lib/candidate-review";
 import { create } from "zustand";
 import type { ExportEpisodeResult, ExportProgressEvent, FfmpegStatus } from "../../shared/ipc-contract";
 import type { AssetKind, CreateProjectInput, ProjectSummary, ProjectWorkspace, StageId, TakeKind, UpdateAssetInput, UpdateProjectSettingsInput, UpdateShotInput } from "../../shared/types/domain";
@@ -298,7 +299,14 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     ...createStudioSessionActions(client, get, set, guardFlush),
     editEpisodeScript(episodeId, scriptText) { entitySync.editEpisodeScript(episodeId, scriptText); },
 
-    editShot(patch) { entitySync.editShot(patch); },
+    editShot(patch) {
+      const ws = get().workspace;
+      if (ws && patch.selectedVideoTakeId) {
+        try { assertVideoAdoption(ws, ws.project.id, patch.shotId, patch.selectedVideoTakeId); }
+        catch (err) { flashToast(cleanIpcError(err, "切换候选版本失败")); return; }
+      }
+      entitySync.editShot(patch);
+    },
     async selectTake(shotId, takeId, kind, options) {
       const ws = get().workspace;
       if (!ws) return;
@@ -306,6 +314,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       const curShot = ws.shots.find((s) => s.id === shotId);
       const prevTakeId = kind === "video" ? curShot?.selectedVideoTakeId ?? null : kind === "speech" ? curShot?.selectedSpeechTakeId ?? null : curShot?.selectedImageTakeId ?? null;
       await runGuarded("切换候选版本失败", async () => {
+        if (kind === "video") assertVideoAdoption(get().workspace, ws.project.id, shotId, takeId);
         const fresh = await client.selectTake({ projectId: ws.project.id, shotId, takeId, kind, keepOriginalAudio: options?.keepOriginalAudio, candidateTiming: options?.candidateTiming });
         if (!isCurrentStudioSession(session, ws.project.id)) return;
         get().applyIncomingWorkspace(fresh);

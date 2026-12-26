@@ -1,45 +1,27 @@
 import { useState } from "react";
 import { DirectorAssistantPanel } from "../script/DirectorAssistantPanel";
 import { useStudioStore } from "../../store/useStudioStore";
-import { z } from "zod";
-import type { Shot, Take } from "@shared/types/domain";
+import {
+  candidateReviewKey, failedReview, storedVerdict, verdict, type Target, type Verdict,
+} from "../../lib/candidate-review";
+export { failedReview } from "../../lib/candidate-review";
 import { resolveShotTrimWindow } from "@shared/media-selection";
 import { getDesktopClient } from "../../lib/desktop-client";
 
-const verdict = z.object({
-  stamp: z.string(), marks: z.array(z.enum(["pass", "fail"])), note: z.string(),
-  checkedAt: z.string(), screening: z.string(),
-});
-type Verdict = z.infer<typeof verdict>;
-type Target = { projectId: string; shot: Shot; take: Take };
-
-function context({ projectId, shot, take }: Target) {
+function context(target: Target) {
+  const { shot, take } = target;
   const beats = shot.performanceSheet?.beats.length ? shot.performanceSheet.beats
     : [{ timeRange: "", action: shot.visualPrompt || "核对本镜动作和衔接" }];
-  const key = "aivora.candidate.v1:" + JSON.stringify([projectId, shot.episodeId, shot.id, take.id]);
+  const key = candidateReviewKey(target);
   const stamp = JSON.stringify([take.mediaSha256, take.mediaPath, take.createdAt, shot.visualPrompt,
     shot.selectedImageTakeId, resolveShotTrimWindow(shot), beats]);
   return { key, stamp, beats };
-}
-
-function storedVerdict(target: Target) {
-  try {
-    const record = verdict.parse(JSON.parse(localStorage.getItem(context(target).key) ?? "null"));
-    const [sha, path, created] = JSON.parse(record.stamp);
-    const take = target.take;
-    return sha === (take.mediaSha256 ?? null) && path === take.mediaPath && created === (take.createdAt ?? null) ? record : null;
-  } catch { return null; }
 }
 
 function read(target: Target) {
   const { stamp, beats } = context(target);
   const stored = storedVerdict(target);
   return stored?.stamp === stamp && stored.marks.length === beats.length ? stored : null;
-}
-
-export function failedReview(target: Target) {
-  // Updating the plan does not repair the existing video bytes.
-  return storedVerdict(target)?.marks.includes("fail") ?? false;
 }
 
 function RepairDraft({ target, result }: { target: Target; result?: Verdict }) {
@@ -149,7 +131,7 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
         placeholder="指出哪一拍、实际画面和修改要求。需返修时必填。" value={note} maxLength={1200}
         onChange={e => setNote(e.target.value)} />
       <button type="button" className={button} data-testid="save-candidate-review" disabled={!ready || !dirty} onClick={save}>保存审片结论</button>
-      <span role="status" className="ml-2">{dirty ? "逐拍确认后保存到本机" : failed ? "已记录需返修，当前对比篮暂停采用此版" : "已记录达标，可确认采用"}</span>
+      <span role="status" className="ml-2">{dirty ? "逐拍确认后保存到本机" : failed ? "已记录需返修，复审通过前暂停采用此版" : "已记录达标，可确认采用"}</span>
       {saved && failed && !dirty && <RepairDraft key={saved.checkedAt} target={props} result={saved} />}
       {!saved && storedVerdict(props) && (
         <div role="status">
