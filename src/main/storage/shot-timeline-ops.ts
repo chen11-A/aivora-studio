@@ -1,3 +1,4 @@
+import { guardEpisodeEdit, guardShotEdit } from "./frozen-edit";
 import { splitStateDigest } from "./split-undo-guard";
 import { randomUUID } from "node:crypto";
 import { buildSpeechSnapshot, parseSpeechSnapshot } from "../../shared/media-selection";
@@ -20,9 +21,7 @@ import { remapEpisodeBgmCuesInDb } from "./bgm-cues-store";
 import { syncEpisodeShotOrdinalsInDb } from "./shot-mutations";
 import { partitionShotTurns, copyShotV3Bindings, writeSplitTurns, parseJsonSafe } from "./shot-clone-v3";
 import type { SqliteDriver } from "./sqlite-driver";
-
 export { splitTextByTimelineRatio };
-
 function resolveSplitSpeakerStatus(
   text: string,
   speaker: string,
@@ -31,7 +30,6 @@ function resolveSplitSpeakerStatus(
   if (!text.trim()) return speaker.trim() || speakerAssetId ? "confirmed" : "none";
   return speaker.trim() || speakerAssetId ? "confirmed" : "unconfirmed";
 }
-
 /**
  * Atomically reorders all shots in an episode according to `orderedShotIds`.
  * Validates exact set equality so callers cannot drop or inject foreign shot IDs.
@@ -55,6 +53,7 @@ export function reorderEpisodeShotsInDb(
   }
   const now = new Date().toISOString();
   db.transaction(() => {
+    guardEpisodeEdit(db, input.projectId, input.episodeId);
     input.orderedShotIds.forEach((shotId, idx) => {
       db.run(`UPDATE shots SET order_index = ?, updated_at = ? WHERE id = ?`, idx, now, shotId);
     });
@@ -62,7 +61,6 @@ export function reorderEpisodeShotsInDb(
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 }
-
 function cloneShotTakes(
   db: SqliteDriver,
   sourceShotId: string,
@@ -97,7 +95,6 @@ function cloneShotTakes(
     selectedSpeechTakeId: opts.includeSpeech ? mapOrNull(srcRow?.selected_speech_take_id) : null,
   };
 }
-
 type ClonedShotOverrides = {
   id: string; episodeId: string; orderIndex: number; title: string;
   durationSec: number; trimInSec: number; trimOutSec: number;
@@ -110,7 +107,6 @@ type ClonedShotOverrides = {
   actionSfxJson: string; overlayCardJson: string | null; performanceSheetJson: string | null;
   playbackRate: number; freezeTailSec: number; impactFx: string; now: string;
 };
-
 function insertClonedShotRow(db: SqliteDriver, row: Record<string, unknown>, overrides: ClonedShotOverrides): void {
   db.run(
     `INSERT INTO shots (
@@ -146,7 +142,6 @@ function insertClonedShotRow(db: SqliteDriver, row: Record<string, unknown>, ove
     String(row.prop_asset_ids_json ?? "[]"), String(row.required_ref_asset_ids_json ?? "[]"), overrides.now,
   );
 }
-
 /**
  * Non-destructively splits a shot at `splitOffsetSec` (post-playback timeline offset within the shot)
  * into Part A (updated original shot) and Part B (newly inserted right-half shot) while enforcing:
@@ -169,13 +164,14 @@ export function splitShotAtTimeInDb(
   snapshot: ShotSplitRestoreSnapshot;
   subtitleAlignment: SubtitleAlignmentStatus;
 } {
-  return db.transaction(() => splitLocked(db, input));
+  return db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.shotId);
+    return splitLocked(db, input);
+  });
 }
-
 function splitLocked(db: SqliteDriver, input: Parameters<typeof splitShotAtTimeInDb>[1]) {
   const row = db.get<Record<string, unknown>>(`SELECT * FROM shots WHERE id = ?`, input.shotId);
   if (!row) throw new Error("镜头不存在");
-
   if (Number(row.locked ?? 0) === 1) throw new Error("当前镜头已锁定，无法切分，请先解锁。");
   const splitPlan = planShotSplit(
     {
@@ -384,6 +380,7 @@ export function unsplitShotInDb(
   input: { projectId: string; firstShotId: string; secondShotId: string; snapshot: ShotSplitRestoreSnapshot },
 ): void {
   db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.firstShotId);
     const snap = input.snapshot;
     if (!snap?.postSplitDigest) throw new Error("无法撤销拆镜：旧记录缺少拆分后的校验信息。");
     if (splitStateDigest(db, input.projectId, input.firstShotId, input.secondShotId, snap) !== snap.postSplitDigest) {
@@ -458,6 +455,7 @@ export function duplicateShotInDb(
       : "aligned";
 
   db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.shotId);
     for (let i = existing.length - 1; i > origIdx; i -= 1) {
       db.run(`UPDATE shots SET order_index = ? WHERE id = ?`, i + 1, existing[i]!.id);
     }

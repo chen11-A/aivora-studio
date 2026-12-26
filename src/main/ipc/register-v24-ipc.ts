@@ -1,3 +1,4 @@
+import { guardEpisodeEdit } from "../storage/frozen-edit";
 import { assertOrderEditable } from "../storage/order-permission";
 import { dialog, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { existsSync, readFileSync } from "node:fs";
@@ -42,6 +43,7 @@ export function registerV24CinematicsIpc(deps: {
           const ep = db.get<{ id: string }>(`SELECT id FROM episodes WHERE id = ?`, input.episodeId);
           if (!ep) throw new Error("分集不存在");
           db.transaction(() => {
+            guardEpisodeEdit(db, input.projectId, input.episodeId);
             db.run(
               `UPDATE episodes SET color_grade_preset = ?, updated_at = ? WHERE id = ?`,
               preset,
@@ -292,6 +294,7 @@ export function registerV24CinematicsIpc(deps: {
         const now = new Date().toISOString();
         deps.projects.withProjectDb(input.projectId, (db) => {
           db.transaction(() => {
+            guardEpisodeEdit(db, input.projectId, input.episodeId);
             if (input.subtitleCues !== undefined) {
               db.run(
                 `UPDATE episodes SET subtitle_cues_json = ?, updated_at = ? WHERE id = ?`,

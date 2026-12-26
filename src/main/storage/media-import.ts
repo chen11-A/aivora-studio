@@ -1,3 +1,4 @@
+import { guardShotEdit } from "./frozen-edit";
 import { assertShotUnlocked } from "./shot-lock-ops";
 import { isKnownSpatialImage } from "./spatial-import-origin";
 import { randomUUID } from "node:crypto";
@@ -255,6 +256,7 @@ export function importShotTakeInDb(
     }, actors);
   }
 
+  guardShotEdit(db, input.projectId, input.shotId);
   if (!input.preserveExistingSelection) assertShotUnlocked(db, input.shotId, "导入并直接采用素材");
   const allowed =
     input.kind === "video"
@@ -286,6 +288,7 @@ export function importShotTakeInDb(
   const takeId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
 
   db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.shotId);
     if (input.flowReturn) {
       if (input.kind !== "video" || !input.preserveExistingSelection ||
           copied.mediaSha256 !== input.flowReturn.expectedSha256 ||

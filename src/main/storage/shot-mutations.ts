@@ -1,3 +1,4 @@
+import { guardEpisodeEdit, guardShotEdit } from "./frozen-edit";
 import { randomUUID } from "node:crypto";
 import { isRhythmPath, resolveShotTrimWindow } from "../../shared/media-selection";
 import { reconcileShotTimingOnUpdate } from "../../shared/shot-timing-reconcile";
@@ -21,13 +22,11 @@ import { ensureShotScene } from "./shot-scene-validation";
 import { assertShotUnlocked, assertShotUpdateAllowedWhenLocked } from "./shot-lock-ops";
 import { assertStoredTakeCoverage } from "./assert-take-coverage";
 import { assertCandidateReviewAllowsSelection } from "./candidate-video-reviews";
-
 function takeColumn(kind: TakeKind): string {
   if (kind === "image") return "selected_image_take_id";
   if (kind === "video") return "selected_video_take_id";
   return "selected_speech_take_id";
 }
-
 /**
  * Re-normalizes `order_index` (0..N-1) and synchronizes auto-generated `镜 XX · ...` title
  * prefixes for every shot in an episode so insertions, moves, deletes, splits, and duplicates
@@ -45,7 +44,6 @@ export function syncEpisodeShotOrdinalsInDb(db: SqliteDriver, episodeId: string)
     }
   });
 }
-
 export function createShotInDb(
   db: SqliteDriver,
   input: { projectId: string; episodeId: string; sceneId: string; beforeShotId?: string | null },
@@ -63,8 +61,8 @@ export function createShotInDb(
   const requestedSceneId = targetIdx >= 0 ? existing[targetIdx]!.scene_id : input.sceneId;
   const sceneId = requestedSceneId || `sc_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
   const title = `镜 ${String(insertIdx + 1).padStart(2, "0")} · 新镜头`;
-
   db.transaction(() => {
+    guardEpisodeEdit(db, input.projectId, input.episodeId);
     ensureShotScene(db, input, sceneId, !requestedSceneId);
     for (let i = existing.length - 1; i >= insertIdx; i -= 1) {
       db.run(`UPDATE shots SET order_index = ? WHERE id = ?`, i + 1, existing[i]!.id);
@@ -87,7 +85,6 @@ export function createShotInDb(
     selectedImageTakeId: null, selectedVideoTakeId: null, selectedSpeechTakeId: null, updatedAt: now,
   };
 }
-
 export function moveShotInDb(
   db: SqliteDriver,
   input: { projectId: string; shotId: string; direction: "up" | "down" },
@@ -106,6 +103,7 @@ export function moveShotInDb(
   list[swapIdx] = temp;
   const now = new Date().toISOString();
   db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.shotId);
     list.forEach((item, i) => {
       db.run(`UPDATE shots SET order_index = ? WHERE id = ?`, i, item.id);
     });
@@ -113,7 +111,6 @@ export function moveShotInDb(
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 }
-
 export function deleteShotInDb(
   db: SqliteDriver,
   input: { projectId: string; shotId: string },
@@ -132,6 +129,7 @@ export function deleteShotInDb(
   const remaining = list.filter((s) => s.id !== input.shotId);
   const now = new Date().toISOString();
   db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.shotId);
     db.run(`DELETE FROM shots WHERE id = ?`, input.shotId);
     remaining.forEach((item, i) => {
       db.run(`UPDATE shots SET order_index = ? WHERE id = ?`, i, item.id);
@@ -143,7 +141,6 @@ export function deleteShotInDb(
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 }
-
 export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): string {
   const input = UpdateShotInputSchema.parse(rawInput);
   const now = new Date().toISOString();
@@ -322,7 +319,6 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
       : row.speech_trim_end_sec === null || row.speech_trim_end_sec === undefined
         ? null
         : Number(row.speech_trim_end_sec);
-
   const nextSubtitle = input.subtitle ?? String(row.subtitle ?? "");
   const subtitleEdited =
     (input.subtitle !== undefined && input.subtitle !== String(row.subtitle ?? "")) ||
@@ -345,7 +341,6 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
           : "aligned";
   let finalActionSfxJson = nextActionSfxJson;
   let finalOverlayCardJson = nextOverlayCardJson;
-
   const timingChanged =
     Math.abs(nextWin.trimInSec - prevWin.trimInSec) >= 0.01 ||
     Math.abs(nextWin.effectiveDurationSec - prevWin.effectiveDurationSec) >= 0.01 ||
@@ -378,6 +373,7 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
   }
 
   db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.shotId);
     assertShotSpeakerReferences(db, input);
     if (input.selectedVideoTakeId && input.selectedVideoTakeId !== row.selected_video_take_id) {
       assertCandidateReviewAllowsSelection(db, input.shotId, input.selectedVideoTakeId);
@@ -445,6 +441,7 @@ export function selectTakeInDb(
   const now = new Date().toISOString();
   const column = takeColumn(input.kind);
   db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.shotId);
     if (input.kind === "video") assertCandidateReviewAllowsSelection(db, input.shotId, input.takeId);
     if (input.verifiedDurationSec !== undefined) db.run("UPDATE takes SET duration_sec = ? WHERE id = ? AND shot_id = ?", input.verifiedDurationSec, input.takeId, input.shotId);
     db.run(`UPDATE takes SET is_selected = 0 WHERE shot_id = ? AND kind = ?`, input.shotId, input.kind);
@@ -486,6 +483,7 @@ export function addSyntheticTakeInDb(
   });
   const takeId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
   db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.shotId);
     db.run(
       `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, '阶段 1 本地候选', 0, ?)`,

@@ -1,3 +1,4 @@
+import { guardShotEdit } from "./frozen-edit";
 import { randomUUID } from "node:crypto";
 import { assertShotUnlocked, isShotLockedInDb } from "./shot-lock-ops";
 import { splitShotAtTimeInDb } from "./shot-timeline-ops";
@@ -114,6 +115,7 @@ export function splitShotByMultiCutPointsInDb(
   const shotIds = [input.shotId];
   const rate = Number(row.playback_rate ?? 1);
   db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.shotId);
     // Existing timeline splitter carries the selected media, speech, subtitle cues, BGM and SFX.
     db.run("UPDATE shots SET trim_out_sec = ? WHERE id = ?", baseOut, input.shotId);
     db.run("UPDATE takes SET duration_sec = ? WHERE id = ?", rawDur, selectedVideoId);
@@ -173,6 +175,7 @@ export function assignSharedTakeSegmentsToShotsInDb(
   const createdTakeIds: string[] = [];
 
   db.transaction(() => {
+    for (const item of input.assignments) guardShotEdit(db, input.projectId, item.shotId);
     for (const item of input.assignments) {
       const targetShot = db.get<{ id: string }>(`SELECT id FROM shots WHERE id = ? AND episode_id = ?`, item.shotId, String(sourceTake.episode_id));
       if (!targetShot) throw new Error("目标镜头不在当前分集，已取消整批分配。");
