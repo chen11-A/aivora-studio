@@ -188,6 +188,7 @@ export function readSafeFileBytesWithIdentity(
     const after = fstatSync(fd, { bigint: true });
     const pathAfter = lstatSync(filePath, { bigint: true });
     if (
+      BigInt(total) !== before.size || after.ctimeNs !== before.ctimeNs || pathAfter.ctimeNs !== before.ctimeNs ||
       formatSharedStatIdentity(after) !== expectedId ||
       formatSharedStatIdentity(pathAfter) !== expectedId ||
       !pathAfter.isFile() ||
