@@ -58,8 +58,8 @@ export function resolveActiveVisualTake(shot: Shot, takes: Take[]): Take | null 
 
 /**
  * Preview / rough-cut visual take selector for Storyboard/Editor playback and preview-mode
- * rough-cut exports. Prefers the confirmed take, and falls back to candidates only for preview
- * so unconfirmed shots never block rough playback or preview exports.
+ * candidate review. Prefers the confirmed take, and falls back to candidates only for preview
+ * while export uses deliveryVisual and never silently includes ordinary candidates.
  */
 export function resolvePreviewVisualTake(shot: Shot, takes: Take[]): Take | null {
   const confirmed = resolveActiveVisualTake(shot, takes);
@@ -253,6 +253,7 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
   const targetEpId = episodeId ?? workspace.episodes[0]?.id ?? null;
   const epShots = targetEpId ? workspace.shots.filter((s) => s.episodeId === targetEpId).sort((a, b) => a.orderIndex - b.orderIndex) : [];
 
+  let hasUnconfirmedCandidate = false;
   let visualReadyCount = 0, realVideoCount = 0, realImageCount = 0, placeholderCount = 0, speechCount = 0, perShotSubtitleCount = 0;
   const missingVisualShots: Array<{ id: string; title: string }> = [];
   const formalBlockingIssues: EpisodeFormalBlockingIssue[] = [];
@@ -299,10 +300,11 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
     }
 
     if (!confirmedVisual && !isRhythmPath(previewVisual?.mediaPath)) {
+      if (previewVisual) hasUnconfirmedCandidate = true;
       formalBlockingIssues.push({
         shotId: shot.id, shotIndex, shotTitle: shot.title,
         reason: previewVisual ? "尚未选定正式画面版本" : "缺少可用画面",
-        suggestion: previewVisual ? "前往分镜页点击采用确认画面版本（可先导出试片）" : "前往分镜页生成或导入画面",
+        suggestion: previewVisual ? "前往分镜页对比并采用画面，或添加节奏卡试片" : "前往分镜页生成或导入画面",
       });
     } else if (isSvgPlaceholderPath(previewVisual?.mediaPath)) {
       formalBlockingIssues.push({
@@ -348,6 +350,8 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
     blockingReason = `有 ${missingVisualShots.length} 个镜头（如「${missingVisualShots[0]!.title}」）缺少可用画面，当前版本试片与正片均需先补齐或导入画面后再导出。`;
   }
 
+  if (!blockingReason && hasUnconfirmedCandidate)
+    blockingReason = "未采用的候选仅供审看，请先采用画面或添加节奏卡。";
   return {
     totalShots: epShots.length, totalDurationSec, visualReadyCount, realVideoCount, realImageCount,
     placeholderCount, speechCount, subtitleCount, subtitleMode, bgmAsset, missingVisualShots, formalBlockingIssues,

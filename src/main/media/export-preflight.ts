@@ -35,7 +35,7 @@ async function probeFile(ffprobePath: string, filePath: string): Promise<ProbedM
 /**
  * On-demand pre-export health check (run when opening ExportModal, never during typing):
  * - Verifies every shot's selected visual & effective speech asset exists and has valid media streams
- * - Flags unconfirmed candidates (allowed in preview, blocked in formal), stale TTS, and speech > shot duration
+ * - Flags unconfirmed candidates (review only), stale TTS, and speech > shot duration
  * - Checks free disk space conservatively (fail-open if statfs is unsupported on network/virtual FS)
  */
 export async function preflightEpisodeExport(input: {
@@ -85,8 +85,8 @@ export async function preflightEpisodeExport(input: {
     if (isRhythmPath(visual.mediaPath)) {
       warnings.push(`「${shot.title}」为本地节奏占位卡，可导出试片。正式交付前请导入或生成真实画面。`);
     } else if (!confirmedVisual) {
-      warnings.push(
-        `「${shot.title}」仅有未采用的候选画面，正式交付前须先回分镜页点击采用（当前可先导出试片）。`,
+      blockingIssues.push(
+        `「${shot.title}」仅有未采用的候选画面。可在候选篮对比审看，试片导出请先采用或添加节奏卡。`,
       );
     }
     const visualAbs = resolveConfinedMediaPath(input.projectDir, visual.mediaPath);

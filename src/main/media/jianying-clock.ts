@@ -1,3 +1,6 @@
+import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
+import { resolveActiveVisualTake, resolveEffectiveSpeechTake, resolveActivePreservedNativeAudio } from "../../shared/media-selection";
+import { deliverySelectionIssue } from "../../shared/delivery-selection";
 import { createHash } from "node:crypto";
 import { isEpisodeSubtitleTrackStale } from "../../shared/episode-subtitle-track";
 import type { EpisodeSubtitleCue, ProjectWorkspace } from "../../shared/types/domain";
@@ -10,15 +13,21 @@ import { sha256FileSyncChunked } from "../storage/cas-file";
 
 function sourceRevision(ws: ProjectWorkspace, episodeId: string) {
   const shots = ws.shots.filter(s => s.episodeId === episodeId);
-  const ids = new Set(shots.flatMap(s => [s.selectedImageTakeId, s.selectedVideoTakeId, s.selectedSpeechTakeId]));
-  const paths = new Set(ws.takes.filter(t => ids.has(t.id)).map(t => t.mediaPath));
-  for (const shot of shots) if (shot.preservedNativeAudio) paths.add(shot.preservedNativeAudio.mediaPath);
-  const hashes = Array.from(paths, rel => {
-    const file = resolveConfinedMediaPath(ws.dirPath, rel);
-    if (!file) throw new Error("精剪源文件路径不可用，请重新绑定。");
-    return [rel, sha256FileSyncChunked(file)];
-  });
-  return createHash("sha256").update(JSON.stringify([ws, hashes])).digest("hex");
+  const hashes = new Map<string, string>();
+  for (const shot of shots) {
+    const speech = resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take;
+    const preserved = resolveActivePreservedNativeAudio(shot, !!speech);
+    for (const media of [resolveActiveVisualTake(shot, ws.takes), speech, preserved]) {
+      if (!media) continue;
+      const file = resolveConfinedMediaPath(ws.dirPath, media.mediaPath);
+      if (!file) throw new Error("精剪源文件路径不可用，请重新绑定。");
+      const sha = hashes.get(media.mediaPath) ?? sha256FileSyncChunked(file);
+      if (!media.mediaSha256 || media.mediaSha256 !== sha) throw new Error("精剪素材已变化或无摘要，请重新导入。");
+      hashes.set(media.mediaPath, sha);
+    }
+  }
+  return createHash("sha256").update(JSON.stringify([ws.project.id, ws.dirPath,
+    computeEpisodeExportSnapshotDigest(ws, episodeId), [...hashes]])).digest("hex");
 }
 
 /** Never keep a DB connection open across an asynchronous FFprobe call. */
@@ -28,6 +37,10 @@ export async function prepareJianyingClock(projects: ProjectStore, input: { proj
   const ep = workspace.episodes.find(e => e.id === episodeId);
   if (!ep || isEpisodeSubtitleTrackStale(workspace, ep))
     throw new Error("分集不存在或整集字幕已过期，请先核对时间轴。");
+  for (const shot of workspace.shots.filter(s => s.episodeId === episodeId)) {
+    const issue = deliverySelectionIssue(workspace, shot, true);
+    if (issue) throw new Error(shot.title + " · " + issue);
+  }
   const source = sourceRevision(workspace, episodeId);
   const { ffprobePath } = await probeFfmpegStatus();
   if (!ffprobePath) throw new Error("缺少 FFprobe，无法核对成片时码。");

@@ -1,3 +1,4 @@
+import { assertTakeMutable } from "../storage/local-rejection";
 import { isVideoMediaPath, resolveActiveVisualTake, resolveEffectiveSpeechTake, resolveShotTrimWindow } from "../../shared/media-selection";
 import { CandidateVideoTimingSchema, type CandidateVideoTiming } from "../../shared/candidate-video-timing";
 import { takeSelectionSnapshot } from "../../shared/take-selection-history";
@@ -44,6 +45,7 @@ export async function prepareVideoPreservingAudio(projects: ProjectStore, input:
 export async function selectVideoPreservingAudio(projects: ProjectStore, input: Parameters<typeof prepareVideoPreservingAudio>[1]) {
   const { before, shot, timing, preserved, verifiedDurationSec } = await prepareVideoPreservingAudio(projects, input);
   projects.withProjectDb(input.projectId, (db) => db.transaction(() => {
+    assertTakeMutable(projects.openProject(input.projectId), input.takeId);
     const current = readShotByIdFromDb(db, input.shotId);
     if (!current || JSON.stringify(takeSelectionSnapshot(current)) !== JSON.stringify(before)) throw new Error("画面或声音在准备期间已变化，请重新确认。");
     if (shot.nativeAudioEnabled !== false || timing) updateShotInDb(db, { projectId: input.projectId, shotId: input.shotId, ...(shot.nativeAudioEnabled !== false ? { nativeAudioEnabled: false, preservedNativeAudio: preserved } : {}), ...(timing ? { ...timing, freezeTailSec: 0 } : {}) });

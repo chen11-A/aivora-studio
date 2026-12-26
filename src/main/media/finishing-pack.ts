@@ -1,3 +1,4 @@
+import { deliverySelectionIssue } from "../../shared/delivery-selection";
 import { exportVisualReviewProblem } from "./export-visual-review-gate";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -113,6 +114,10 @@ export async function exportStandardFinishingPack(input: {
   targetDir: string;
   fps?: FinishingPackFps;
 }): Promise<FinishingPackResult> {
+  for (const shot of input.workspace.shots.filter(s => s.episodeId === input.episodeId)) {
+    const issue = deliverySelectionIssue(input.workspace, shot, true);
+    if (issue) throw new Error(shot.title + " · " + issue);
+  }
   const problem = input.projects
     ? input.projects.withProjectDb(input.workspace.project.id, db =>
         exportVisualReviewProblem(input.workspace, input.projectDir, input.episodeId, { db, requireExplicitTimedReviews: false }))
@@ -138,7 +143,7 @@ export async function exportStandardFinishingPack(input: {
   // A selected dub may remain available for later switching. It cannot stand in for lost source audio.
   const nativeFailure = await validateNativeDialogueSources({
     shots: plan.shots.filter(({ shot }) => shot.audioMode === "native_dialogue").map((item) => ({
-      shot: item.shot, take: item.confirmedTake ?? item.previewTake, speechTake: null,
+      shot: item.shot, take: item.confirmedTake, speechTake: null,
     })),
     projectDir: input.projectDir, ffmpegPath: ffmpeg, ffprobePath: ffprobe,
   });
@@ -171,7 +176,7 @@ export async function exportStandardFinishingPack(input: {
       const item = plan.shots[i]!;
       const { shot, win } = item;
       const dur = item.renderDurationSec;
-      const visual = item.confirmedTake ?? item.previewTake;
+      const visual = item.confirmedTake;
       const speechTake = shot.audioMode === "native_dialogue" ? null : item.speechTake;
       const evNum = String(item.index).padStart(3, "0");
       let relinkFileName = "";

@@ -1,3 +1,4 @@
+import { assertTakeMutable } from "../storage/local-rejection";
 import { titleShot } from "../media/title-shot";
 import { applyBatchTransitions } from "../storage/batch-transitions";
 import { manageRhythmCards } from "../storage/rhythm-cards";
@@ -111,6 +112,7 @@ export function registerImportHandlers(
           verifiedDurationSec = (await probeFileDurationSec(file, "video")) ?? undefined;
         }
       }
+      assertTakeMutable(deps.projects.openProject(input.projectId), input.takeId);
       return deps.projects.selectTake({ ...input, verifiedDurationSec });
     },
   );

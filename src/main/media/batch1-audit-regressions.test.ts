@@ -100,14 +100,14 @@ describe("Batch 1 Audit Regressions: confirmed media, external provenance, dialo
     expect(resolvePreviewVisualTake(shot, ws.takes)?.kind).toBe("video");
 
     const readiness = evaluateEpisodeExportReadiness(ws, epId);
-    expect(readiness.canExport).toBe(true); // Rough preview is NOT blocked
+    expect(readiness.canExport).toBe(false); // Candidate review is available without exporting.
     expect(readiness.canFormalExport).toBe(false);
     expect(readiness.formalBlockingIssues.some((i) => i.reason.includes("尚未选定正式画面"))).toBe(true);
 
     const cqc = runEpisodeContentAndSubtitleQc({ workspace: ws, episodeId: epId });
     expect(cqc.errorCount).toBeGreaterThan(0);
 
-    // Formal export MUST reject unconfirmed candidates; preview export MUST succeed!
+    // Both file exports require explicit selection unless using a preview-only rhythm card.
     const formalOut = path.join(base, "formal.mp4");
     const formalRes = await exportEpisodeToMp4({
       workspace: ws, projectDir: ws.dirPath, episodeId: epId, outputPath: formalOut,
@@ -121,8 +121,9 @@ describe("Batch 1 Audit Regressions: confirmed media, external provenance, dialo
       workspace: ws, projectDir: ws.dirPath, episodeId: epId, outputPath: previewOut,
       exportMode: "preview", runQc: false,
     });
-    expect(previewRes.ok).toBe(true);
-    expect(existsSync(previewOut)).toBe(true);
+    expect(previewRes.ok).toBe(false);
+    expect(previewRes.message).toContain("候选");
+    expect(existsSync(previewOut)).toBe(false);
 
     projects.closeAll();
   }, 45_000);
