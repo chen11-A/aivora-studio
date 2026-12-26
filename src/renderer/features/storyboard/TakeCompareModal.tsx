@@ -294,6 +294,12 @@ export function TakeCompareModal(props: {
             protection={takeB.inkProtection} versions={allShotTakes} version={takeB.versionNumber} sha={takeB.mediaSha256} src={resolveSrc(takeB.mediaPath)!} />}
         {reviewTarget && <CandidateReview key={reviewKey(reviewTarget)} {...reviewTarget}
           changed={() => refreshReview(n => n + 1)}
+          peer={reviewSlot === "A" ? takeB : takeA}
+          now={() => {
+            const video = reviewSlot === "A" ? videoARef.current : videoBRef.current;
+            if (!video || !video.paused || video.seeking || video.readyState < 2) return;
+            return video.currentTime;
+          }}
           seek={time => {
             setSyncPlaying(false);
             for (const el of [videoARef.current, videoBRef.current]) {

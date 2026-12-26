@@ -1,5 +1,6 @@
 import { isEpisodeFrozen } from "../../shared/rework-impact";
 import { observationIssue } from "../../shared/observation-check";
+import { attemptIssue } from "../../shared/attempt-review";
 import { legacyFailureMatches, reviewContext } from "../../shared/candidate-review-context";
 import { isVideoMediaPath } from "../../shared/media-selection";
 import { SaveCandidateReviewSchema, type SaveCandidateReview } from "../../shared/types/candidate-video-review";
@@ -35,7 +36,24 @@ export function saveCandidateReview(projects: ProjectStore, raw: SaveCandidateRe
     const observations = parsed.data.observations;
     const issue = observationIssue(shot, observations ?? [], failed, take.durationSec);
     if (issue) throw new Error(issue);
-    const verdict = { stamp, marks, note, screening, observations, checkedAt: legacyFailedAt ?? new Date().toISOString() };
+    const { attempts, viewing } = parsed.data;
+    const bad = attemptIssue(shot, attempts ?? [], failed, take.durationSec, observations);
+    if (bad) throw new Error(bad);
+    if (legacyFailedAt && (attempts || viewing)) throw new Error("本机旧审片不能新增片段授权。");
+    if (viewing) {
+      const ids = new Set(viewing.order.map(t => t.takeId));
+      if (ids.size !== viewing.order.length || !ids.has(takeId) ||
+          (viewing.reason === "主动比选" && ids.size !== 2))
+        throw new Error("请核对实际观看的候选和顺序。");
+      for (const item of viewing.order) {
+        const other = db.get<{ media_path: string }>(
+          "SELECT media_path FROM takes WHERE shot_id=? AND id=? AND kind='video' AND rejected=0 AND media_sha256=?",
+          shotId, item.takeId, item.hash);
+        if (!other || hashConfinedFile(dir, other.media_path) !== item.hash.toLowerCase())
+          throw new Error("对比对象已变化，请重选同镜版本并确认观看顺序。");
+      }
+    }
+    const verdict = { stamp, marks, note, screening, observations, attempts, viewing, checkedAt: legacyFailedAt ?? new Date().toISOString() };
     if (legacyFailedAt) {
       if (!legacyFailureMatches(take, verdict)) throw new Error("本机审片记录缺少原版失败依据，不能转存。");
     } else {
