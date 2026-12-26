@@ -124,13 +124,13 @@ export function useTimelinePlayback(shots: Shot[], timeline: EpisodePreviewTimel
     clockBus.publish({ playheadSec: clamped, playing, shuttleSpeed });
   };
 
-  const seekToShot = (index: number) => {
+  const seekToShot = (index: number, offsetSec = 0, motion: "glide" | "instant" = "glide") => {
     const seg = segments[index];
     if (!seg) return;
-    clearSeamWindow();
-    setSeekMotion("glide");
-    setPlayheadSec(seg.startSec);
-    clockBus.publish({ playheadSec: seg.startSec, playing, shuttleSpeed });
+    // During a dissolve the outgoing shot owns the playhead until its exclusive end.
+    // Direct shot selection must land where activeSegment resolves to this shot.
+    const firstActive = Math.max(seg.startSec, segments[index - 1]?.endSec ?? 0);
+    seekToTime(Math.max(firstActive, Math.min(seg.endSec - 0.001, seg.startSec + offsetSec)), motion);
   };
 
   const stepBySec = (deltaSec: number) => {
@@ -153,7 +153,7 @@ export function useTimelinePlayback(shots: Shot[], timeline: EpisodePreviewTimel
     setPlayheadSec((prev) => {
       const curFrame = Math.round(prev * safeFps);
       const nextSec = (curFrame + frameDelta) / safeFps;
-      return Number(Math.max(0, Math.min(totalSec, nextSec)).toFixed(4));
+      return Math.max(0, Math.min(totalSec, nextSec));
     });
   };
 

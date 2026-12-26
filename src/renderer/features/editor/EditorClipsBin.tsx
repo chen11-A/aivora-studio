@@ -33,6 +33,7 @@ export const EditorClipsBin = memo(function EditorClipsBin(props: {
             <button
               key={item.shot.id}
               type="button"
+              data-editor-transport=""
               onClick={() => onSelectShot(idx)}
               title={item.previewIssue}
               className={`aivora-pressable w-full text-left px-2.5 py-2 rounded-lg border cursor-pointer ${

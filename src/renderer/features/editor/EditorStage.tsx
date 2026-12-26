@@ -85,7 +85,7 @@ export function EditorStage() {
       const segment = playback.segments[idx]!;
       restoringShotRef.current = segment.shot.id;
       cancelPlayheadRestore();
-      playback.seekToTime(Math.min(Math.max(segment.startSec, segment.endSec - 0.001), segment.startSec + pending.offset), "instant");
+      playback.seekToShot(idx, pending.offset, "instant");
     } else if (pending) {
       cancelPlayheadRestore();
       showToast("上次游标所在镜头无法预览，未恢复游标。");
@@ -214,6 +214,7 @@ export function EditorStage() {
     segments: playback.segments,
     currentShot,
     playheadShotId: playheadShot?.id ?? null,
+    timelineSynced: previewPlan.synced,
     inFreezeTail: playback.inFreezeTail,
     currentTrim,
     sourceVideoTimeSec: playback.sourceVideoTimeSec,
@@ -223,13 +224,10 @@ export function EditorStage() {
     shuttleForward: playback.shuttleForward,
     shuttleReverse: playback.shuttleReverse,
     shuttleStop: playback.shuttleStop,
-    stepFrames: delta => { clearSelection(); playback.stepFrames(delta); },
+    stepFrames: playback.stepFrames,
     stepBySec: playback.stepBySec,
     seekToTime: (sec, motion) => { clearSelection(); playback.seekToTime(sec, motion); },
-    seekToShot: (idx) => {
-      setSelectedInspectorShotId(null);
-      playback.seekToShot(idx);
-    },
+    seekToShot: (idx) => { clearSelection(); playback.seekToShot(idx); },
     onBumpTrimPulse: handleBumpTrimPulse,
     onClearFocusedSeam: handleClearFocusedSeam,
   });
@@ -388,7 +386,7 @@ export function EditorStage() {
 
           {activeBgmSrc && <audio ref={bgmRef} src={activeBgmSrc} loop />}
 
-          <div className="h-10 px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-center gap-3 shrink-0">
+          <div data-editor-transport="" className="h-10 px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-center gap-3 shrink-0">
             <button type="button" onClick={playback.resetToStart} className="aivora-pressable p-1.5 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer" title="回到片头">
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
@@ -434,7 +432,8 @@ export function EditorStage() {
           currentShot={currentShot}
           currentTrim={currentTrim}
           currentSpeech={currentSpeech}
-          activeSegmentStartSec={playback.activeSegment?.startSec ?? 0}
+          activeSegmentStartSec={currentShot === playheadShot ? playback.activeSegment?.startSec ?? 0 :
+            playback.segments.find((seg) => seg.shot.id === currentShot?.id)?.startSec ?? 0}
           getOffsetInShotSec={actions.getOffsetInShotSec}
           activeEpisodeCueIdx={activeEpisodeCueIdx}
           totalSec={playback.totalSec}

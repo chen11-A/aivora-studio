@@ -23,7 +23,8 @@ export function useEditorActions(params: {
   epShots: Shot[];
   segments: TimelineSegment[];
   currentShot: Shot | null;
-  playheadShotId?: string | null;
+  playheadShotId: string | null;
+  timelineSynced: boolean;
   inFreezeTail?: boolean;
   currentTrim: ReturnType<typeof resolveShotTrimWindow> | null;
   sourceVideoTimeSec: number;
@@ -48,7 +49,7 @@ export function useEditorActions(params: {
     epShots,
     segments,
     currentShot,
-    playheadShotId,
+    playheadShotId, timelineSynced,
     inFreezeTail,
     currentTrim,
     sourceVideoTimeSec,
@@ -61,7 +62,7 @@ export function useEditorActions(params: {
     stepFrames,
     stepBySec,
     seekToTime,
-    seekToShot,
+    seekToShot: seekSegment,
     onBumpTrimPulse,
     onClearFocusedSeam,
   } = params;
@@ -122,9 +123,23 @@ export function useEditorActions(params: {
     void handleUpdateEpisodeSubtitleCues(rippled, "涟漪联动顺延整集字幕", true);
   };
 
+  const seekToShot = (index: number) => {
+    const segmentIndex = segments.findIndex(seg => seg.shot.id === epShots[index]?.id);
+    if (!timelineSynced || segmentIndex < 0) {
+      showToast("时间轴尚未同步，请稍后重新选择镜头");
+      return;
+    }
+    seekSegment(segmentIndex);
+  };
+
+  const canEditAtPlayhead = (shotId: string) => {
+    if (!timelineSynced) { showToast("时间轴尚未同步，请同步后再设置裁点或拆镜"); return false; }
+    if (shotId !== playheadShotId) { showToast("播放位置不在所选镜头内，请先定位该镜头"); return false; }
+    return true;
+  };
   const markTrimIn = () => {
     if (!currentShot || !currentTrim) return;
-    if (playheadShotId !== undefined && currentShot.id !== playheadShotId) { showToast("播放位置不在所选镜头内，请先定位该镜头"); return; }
+    if (!canEditAtPlayhead(currentShot.id)) return;
     if (inFreezeTail) { showToast("定格尾段没有新的源帧，请先定位到原片画面"); return; }
     const minSpan = Math.max(0.5, Number((0.5 * currentTrim.playbackRate).toFixed(2)));
     const t = Number(Math.max(0, sourceVideoTimeSec).toFixed(3));
@@ -139,7 +154,7 @@ export function useEditorActions(params: {
 
   const markTrimOut = () => {
     if (!currentShot || !currentTrim) return;
-    if (playheadShotId !== undefined && currentShot.id !== playheadShotId) { showToast("播放位置不在所选镜头内，请先定位该镜头"); return; }
+    if (!canEditAtPlayhead(currentShot.id)) return;
     if (inFreezeTail) { showToast("定格尾段没有新的源帧，请先定位到原片画面"); return; }
     const minSpan = Math.max(0.5, Number((0.5 * currentTrim.playbackRate).toFixed(2)));
     const t = Number(Math.max(currentTrim.trimInSec + minSpan, sourceVideoTimeSec).toFixed(3));
@@ -148,12 +163,12 @@ export function useEditorActions(params: {
     onBumpTrimPulse();
   };
 
-  const canSplitCurrentShot = Boolean(currentShot && (playheadShotId === undefined || currentShot.id === playheadShotId) && planShotSplit(currentShot, offsetInShotSec).ok);
+  const canSplitCurrentShot = Boolean(timelineSynced && currentShot && currentShot.id === playheadShotId && planShotSplit(currentShot, offsetInShotSec).ok);
 
   const splitting = useRef(false);
   const handleSplitCurrentShot = async () => {
     if (splitting.current || !workspace || !currentShot || !reply.active()) return;
-    if (playheadShotId !== undefined && currentShot.id !== playheadShotId) { showToast("播放位置不在所选镜头内，请先定位该镜头"); return; }
+    if (!canEditAtPlayhead(currentShot.id)) return;
     const splitOffsetSec = Number(offsetInShotSec.toFixed(3));
     splitting.current = true;
     try {
@@ -284,7 +299,9 @@ export function useEditorActions(params: {
         }
         return;
       }
-      if (e.target instanceof HTMLElement && e.target.closest('button, a, [role="button"], [role="slider"]')) return;
+      const control = e.target instanceof HTMLElement ? e.target.closest('button, a, [role="button"], [role="slider"]') : null;
+      const transportKey = /^[,.，。jklios]$/i.test(e.key);
+      if (control && !(transportKey && control.matches("button") && control.closest("[data-editor-transport]"))) return;
       if (e.altKey) return;
       if (e.key === " ") {
         e.preventDefault();
@@ -298,10 +315,10 @@ export function useEditorActions(params: {
       } else if (e.key === "l" || e.key === "L") {
         e.preventDefault();
         ref.current.shuttleForward?.();
-      } else if (e.key === ",") {
+      } else if (e.key === "," || e.key === "，") {
         e.preventDefault();
         ref.current.stepFrames?.(-1, 30);
-      } else if (e.key === ".") {
+      } else if (e.key === "." || e.key === "。") {
         e.preventDefault();
         ref.current.stepFrames?.(1, 30);
       } else if (e.key === "ArrowLeft") {
