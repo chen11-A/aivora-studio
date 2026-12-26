@@ -26,11 +26,11 @@ export function checkSelectionRestore(ws: ProjectWorkspace, shot: Shot, target: 
   if (target.selectedVideoTakeId && (!video || video.rejected || video.candidateReview?.blocked ||
       video.candidateReview?.verdict?.marks.includes("fail")))
     throw new Error("原画面已不存在、被拒绝或需返修，无法恢复。");
-  if (!hasRepair(ws.project.id, shot, ws.takes)) return null;
   const proposed = { ...shot, ...target };
   const verdict = video?.candidateReview?.verdict;
   if (video && verdict && verdict.stamp !== reviewContext({ projectId: ws.project.id, shot: proposed, take: video }).stamp)
     throw new Error("该版审片依据已变化，请先在 A/B 对比篮重新审片。");
+  if (!hasRepair(ws.project.id, shot, ws.takes)) return null;
   const problem = "本镜返修已锁定原声和剪点，无法恢复这次选版。请重新核对并保声采用。";
   if (!video || current.durationSec !== target.durationSec || current.trimInSec !== target.trimInSec ||
       current.trimOutSec !== target.trimOutSec || current.playbackRate !== target.playbackRate ||

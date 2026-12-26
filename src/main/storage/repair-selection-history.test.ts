@@ -63,6 +63,20 @@ it("rechecks a different take's new repair lock before replaying an old native-a
   expect(snapshot()).toEqual(b);
 });
 
+it("rejects obsolete approval even with no outstanding repairs", () => {
+  markC(false);
+  store.updateShot({projectId,shotId,visualPrompt:"从夹层重夹后平抽"});
+  expect(() => restore(a,{...a,selectedVideoTakeId:rejectedId})).toThrow("审片依据已变化");
+  expect(snapshot()).toEqual(a);
+});
+
+it("does not restore other fields through an unchanged picture while repairing", () => {
+  markC(true);
+  expect(() => restore(a,{...a,trimInSec:0.1})).toThrow("返修");
+  expect(() => restore(a,{...a,playbackRate:0.75})).toThrow("返修");
+  expect(snapshot()).toEqual(a);
+});
+
 it("allows the exact inverse of a pinned-audio switch but never substitutes a sound or crop", () => {
   restore(a, lockedB);
   markC(true);
