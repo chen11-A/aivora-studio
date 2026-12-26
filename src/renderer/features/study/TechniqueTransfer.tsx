@@ -114,7 +114,7 @@ export function TechniqueTransfer({ ws, shot, purpose, book, current, confirmSou
       <p>本次技法事件 · {change.after.technique?.eventId}</p>
       <p>空间检查 · {change.after.technique?.spatialCheck}</p>
       <ol>{change.after.beats.map((b,i) => <li key={i}>第 {b.order} 拍 · {b.timeRange} · {b.action}</li>)}</ol>
-      <p>将{change.before ? "保留现有节拍，替换本镜技法" : "建立本镜表演单"}。后续生成会使用原创指令，仍须确认实际输入。不会替换声音、机位或邻镜。</p>
+      <p>{change.before ? "按上方逐拍预览替换技法。原技法自动建立的单拍会同步更新" : "建立本镜表演单"}。后续生成会使用原创指令，仍须确认实际输入。不会替换声音、机位或邻镜。</p>
       <button type="button" className="btn-primary" disabled={protectedShot} onClick={() => void gate(change)}>
         {change.applied ? "撤销本次应用" : "确认写入本镜表演单"}</button>
       <button type="button" className="btn-secondary" onClick={() => {setChange(undefined); setError("");}}>

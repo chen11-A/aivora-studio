@@ -36,8 +36,15 @@ export function applyTechnique(ws: ProjectWorkspace, shot: Shot, card: Card, adj
     throw new Error("已有同一指令或含完整表演单包装，请只写本镜新增动作。");
   if (old?.technique?.instruction === instruction && old.technique.cardId === card.id)
     throw new Error("本镜已应用该技法和指令。");
+  const soleBeat = old?.beats.length === 1 ? old.beats[0] : undefined;
+  const replaceOwnBeat = soleBeat && old?.sourceMode === "offline_draft" &&
+    old.providerSummary === "本机原创技法" && old.technique &&
+    soleBeat.action.trim() === old.technique.instruction.trim();
+  if (!replaceOwnBeat && old?.technique && old.beats.some(b => b.action.trim() === old.technique!.instruction.trim()))
+    throw new Error("旧技法已写进手动节拍，请先在表演单调整对应节拍，避免新旧动作同时发出。");
   const draft = ShotPerformanceSheetSchema.parse({
     ...old,
+    ...(replaceOwnBeat ? { beats: [{ ...soleBeat, action: instruction }] } : {}),
     ...(state.status === "none" ? {
       sourceMode: "offline_draft", providerSummary: "本机原创技法",
       beats: [{ order: 1, timeRange: "0-" + shot.durationSec, action: instruction }],

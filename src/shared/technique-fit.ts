@@ -26,8 +26,10 @@ export function sourceIssue(card: FitSource, shot: Shot, now = Date.now()) {
 
 function mentions(text: string, pattern: RegExp) {
   return text.split(/[。，、；！？,.!\n]/u).some(part => {
-    const at = part.search(pattern);
-    return at >= 0 && !/(?:禁止|不许|不要|不得|避免|无须|不能|不可|不|未|没有|并非)(?:再|继续|发生|出现|让|做|在|使|其|将)?$/u.test(part.slice(0, at).trim());
+    for (const hit of part.matchAll(new RegExp(pattern.source, "gu"))) {
+      if (!/(?:禁止|不许|不要|不得|避免|无须|不能|不可|不|未|没有|并非)(?:再|继续|发生|出现|让|做|在|使|其|将)?$/u.test(part.slice(0, hit.index).trim())) return true;
+    }
+    return false;
   });
 }
 const exchange = /换手|倒手|转交|递给|递到|接过|交给|交到|递接|左手.{0,5}[递换交转].{0,3}右手|右手.{0,5}[递换交转].{0,3}左手/u;

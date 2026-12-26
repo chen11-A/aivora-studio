@@ -21,6 +21,7 @@ describe("local director decisions", () => {
     }
     expect(mismatch(example, {...target, visualPrompt: "左手夹住纸角，右手压紧书页"})).toBeUndefined();
     expect(mismatch(example, target, "纸张自行飘起")).toBeTruthy();
+    expect(mismatch(example, target, "禁止悬浮但随后允许悬浮")).toBeTruthy();
     const pendant = {...example, lesson: {...lesson, actionRule: "contact" as const, props: ["jade1"]}};
     expect(mismatch(pendant, {...target, visualPrompt: "拿起玉佩", propAssetIds: ["jade2"]})).toBeTruthy();
     expect(mismatch(pendant, {...target, visualPrompt: "拿起玉佩", propAssetIds: ["jade1"]})).toBeUndefined();
