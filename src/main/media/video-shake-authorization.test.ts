@@ -1,3 +1,4 @@
+import { motionReviewBasis } from "../../shared/motion-review";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,7 +34,10 @@ it("checks video shake approval before cache reuse and keeps unapproved camera m
     source.forEach((x,i)=>expect(Math.abs(x-(480-i*8))).toBeLessThanOrEqual(2));
     store.updateShot({projectId,shotId,impactFx:"shake_heavy"});
     await expect(render()).rejects.toThrow(/授权|复核/);
-    const review = {projectId,shotId,sourceMotionType:"source_video_motion",primaryExecutor:"source_video_motion",overlayApproved:true,approvalNote:"测试震屏"} as const;
+    const shakeWorkspace = store.openProject(projectId);
+    const shakeShot = shakeWorkspace.shots.find(s => s.id === shotId)!;
+    const shakeBasis = motionReviewBasis(shakeShot, shakeWorkspace.takes.find(t => t.id === shakeShot.selectedVideoTakeId)!);
+    const review = {projectId,shotId,expectedBasis:shakeBasis,sourceMotionType:"source_video_motion",primaryExecutor:"source_video_motion",overlayApproved:true,approvalNote:"测试震屏"} as const;
     saveShotMotionReview(store,review);
     const approved = await render();
     console.log("approved",JSON.stringify(approved));

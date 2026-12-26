@@ -1,3 +1,4 @@
+import { motionReviewBasis } from "../../shared/motion-review";
 import { saveShotMotionReview } from "../storage/motion-review-store";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -242,8 +243,12 @@ describe("v2.4 Cinematics, Reframe, Timeline Ops, Finishing Pack v2.4 & GPU Fall
       dialogue: "反击开始！",
       subtitle: "反击开始！",
     });
+    const cinemaWorkspace = store.openProject(ws0.project.id);
+    const cinemaShot = cinemaWorkspace.shots.find(s => s.id === sh2.id)!;
+    const cinemaBasis = motionReviewBasis(cinemaShot, cinemaWorkspace.takes.find(t => t.id === cinemaShot.selectedVideoTakeId)!);
     saveShotMotionReview(store, {
       projectId: ws0.project.id, shotId: sh2.id, sourceMotionType: "source_video_motion",
+      expectedBasis: cinemaBasis,
       primaryExecutor: "source_video_motion", overlayApproved: true, approvalNote: "测试镜头叠加震屏",
     });
 

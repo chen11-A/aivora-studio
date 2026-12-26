@@ -685,12 +685,16 @@ describe("R56 Motion Executor, Overlay Authorization, Take/Hash Invalidation & P
 
     // 3. Switch back to 缓推 & explicitly authorize overlay -> plan allowed & zero drift
     projects.updateShot({ projectId, shotId, cameraMove: "缓推" });
+    const pushWorkspace = projects.openProject(projectId);
+    const pushShot = pushWorkspace.shots.find(s => s.id === shotId)!;
+    const pushBasis = motionReviewBasis(pushShot, pushWorkspace.takes.find(t => t.id === pushShot.selectedVideoTakeId)!);
     const savedApproved = saveShotMotionReview(projects, {
       projectId,
       shotId,
       sourceMotionType: "model_camera_move",
       primaryExecutor: "model_camera_move",
       overlayApproved: true,
+      expectedBasis: pushBasis,
       approvalNote: "导演确认叠轻微推进",
     });
     expect(savedApproved.overlayApproved).toBe(true);
@@ -813,12 +817,16 @@ describe("v3.3 Spatial IPC round-trip wiring", () => {
     projects.importShotTakeFromPath({ projectId, shotId: shot1.id, kind: "video", sourceFilePath: vidPath, durationSec: 3 });
     projects.updateShot({ projectId, shotId: shot1.id, cameraMove: "缓推" });
 
+    const ipcWorkspace = projects.openProject(projectId);
+    const ipcShot = ipcWorkspace.shots.find(s => s.id === shot1.id)!;
+    const ipcBasis = motionReviewBasis(ipcShot, ipcWorkspace.takes.find(t => t.id === ipcShot.selectedVideoTakeId)!);
     const savedMotion = await handlers.get(V33_SPATIAL_IPC_CHANNELS.V33_SPATIAL_SAVE_MOTION_REVIEW)!(event, {
       projectId,
       shotId: shot1.id,
       sourceMotionType: "source_video_motion",
       primaryExecutor: "source_video_motion",
       overlayApproved: true,
+      expectedBasis: ipcBasis,
       approvalNote: "IPC 授权测试",
     }) as ShotMotionReview;
     expect(savedMotion.overlayApproved).toBe(true);
