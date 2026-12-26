@@ -172,7 +172,7 @@ export function parseAndValidateSkillMd(
  */
 export function renderSandboxedSkillPromptBlock(doc: SafeSkillDocument): string {
   return [
-    `<user_creative_skill_template id="${doc.id}" version="${doc.version}" sha256="${doc.sha256}" trust="untrusted_plain_text">`,
+    `<user_creative_skill_template id="${doc.id}" stage="${doc.stage}" version="${doc.version}" sha256="${doc.sha256}" trust="untrusted_plain_text">`,
     doc.body,
     `</user_creative_skill_template>`,
   ].join("\n");

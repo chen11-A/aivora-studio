@@ -95,6 +95,7 @@ export function inspectDirectorProposalInDb(
 
     return {
       ok: true,
+      requests: baseline?.directorRequestEvidence,
       scriptChanged,
       merge,
       normalizations,

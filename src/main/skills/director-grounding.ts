@@ -1,4 +1,5 @@
-import { isScreenplayTargetHeader, paceScreenplayCuts, screenplayTargetSeconds } from "../../shared/screenplay-writing";
+import { allowAutomaticMerge, paceDirectorProposal, recordMergedDirection } from "./director-normalizations";
+import { isScreenplayTargetHeader, screenplayTargetSeconds } from "../../shared/screenplay-writing";
 import { isCreativeBriefOnly, isScriptMetadataLine, NON_CHARACTER_META_HEADER_RE, parseUnquotedSpeech } from "../../shared/story-intake";
 import type {
   DirectorGroundingReport,
@@ -166,7 +167,7 @@ function mergeTwoShots(a: DirectorProposedShot, b: DirectorProposedShot): Direct
 
   const seenChanges = new Set<string>();
   const mergedAllowedChanges = [...(a.allowedChanges ?? []), ...(b.allowedChanges ?? [])].filter((c) => {
-    const key = `${c.kind}:${c.propName ?? ""}:${c.summary}`;
+    const key = JSON.stringify(c);
     if (seenChanges.has(key)) return false;
     seenChanges.add(key);
     return true;
@@ -207,6 +208,7 @@ function findBestMergeIndex(shots: DirectorProposedShot[]): number {
     const b = shots[i + 1]!;
     // QL-02: NEVER swallow or merge a protected keyBeat shot (key action, reaction, or prop)
     if (a.keyBeat || b.keyBeat || a.dialogueTurns?.length || b.dialogueTurns?.length) continue;
+    if (!allowAutomaticMerge(a) || !allowAutomaticMerge(b)) continue;
 
     const aDlg = a.dialogue.trim();
     const bDlg = b.dialogue.trim();
@@ -266,6 +268,7 @@ export type SceneOverflowDetail = {
 export function mergeProposalToMaxShots(
   proposal: DirectorProposal,
   maxShotsPerScene = MAX_SHOTS_PER_SCENE,
+  keepSourceCuts = false,
 ): {
   proposal: DirectorProposal;
   mergedFromCount: number;
@@ -280,10 +283,11 @@ export function mergeProposalToMaxShots(
   const scenes: DirectorProposedScene[] = proposal.scenes.map((scene) => {
     totalBefore += scene.shots.length;
     const shots = [...scene.shots];
-    while (shots.length > maxShotsPerScene) {
+    while (!keepSourceCuts && shots.length > maxShotsPerScene) {
       const mergeIdx = findBestMergeIndex(shots);
       if (mergeIdx < 0) break;
       const merged = mergeTwoShots(shots[mergeIdx]!, shots[mergeIdx + 1]!);
+      if (proposal.sourceMode === "ai") recordMergedDirection(shots[mergeIdx]!, shots[mergeIdx + 1]!, merged);
       shots.splice(mergeIdx, 2, merged);
     }
     totalAfter += shots.length;
@@ -293,7 +297,7 @@ export function mergeProposalToMaxShots(
       const reasons: string[] = [];
       if (keyBeatCount > 0) reasons.push(`含 ${keyBeatCount} 个受保护的关键动作/道具节拍`);
       if (distinctSpeakerDialogueCount > 0) reasons.push(`含 ${distinctSpeakerDialogueCount} 镜独立角色对白`);
-      const reason = reasons.length > 0 ? reasons.join("、") : "相邻镜头合并会超过单镜合理时长";
+      const reason = keepSourceCuts ? "保留作者选择的逐句或合镜版本" : reasons.length > 0 ? reasons.join("、") : "相邻镜头合并会超过单镜合理时长";
       overflowScenes.push({ title: scene.title, shotCount: shots.length });
       overflowDetails.push({
         title: scene.title,
@@ -476,16 +480,11 @@ export function finalizeDirectorProposal(
   proposal: DirectorProposal,
   scriptText: string,
   maxShotsPerScene = MAX_SHOTS_PER_SCENE,
+  keepSourceCuts = false,
 ): DirectorProposal {
-  const merged = mergeProposalToMaxShots(proposal, maxShotsPerScene);
-  const target = screenplayTargetSeconds(scriptText);
-  const paced = target ? paceScreenplayCuts(merged.proposal.scenes.flatMap((scene) => scene.shots), target) : null;
-  let offset = 0;
-  const pacedProposal = paced ? { ...merged.proposal, scenes: merged.proposal.scenes.map((scene) => {
-    const shots = paced.slice(offset, offset + scene.shots.length);
-    offset += shots.length;
-    return { ...scene, shots };
-  }) } : merged.proposal;
+  const merged = mergeProposalToMaxShots(proposal, maxShotsPerScene, keepSourceCuts);
+  const target = keepSourceCuts ? null : screenplayTargetSeconds(scriptText);
+  const pacedProposal = paceDirectorProposal(merged.proposal, target);
   const grounding = evaluateDirectorProposalGrounding(pacedProposal, scriptText, {
     mergedFromCount: merged.mergedFromCount,
     softTargetShotsPerScene: maxShotsPerScene,

@@ -3,7 +3,6 @@ import { writeProposalScenes } from "./write-proposal-scenes";
 import { randomUUID } from "node:crypto";
 import { validateProposalContinuity } from "../../shared/continuity-validator";
 import type { DirectorCharacterResolution } from "../../shared/director-v33-types";
-import { reviewPropContinuity } from "../../shared/prop-continuity";
 import { computeEpisodeScriptDigest } from "../../shared/script-sync";
 import { matchProposedScenesToExisting, matchProposedShotsToExisting, type FlatProposedShot } from "../../shared/shot-matcher";
 import type { ContinuityValidationError } from "../../shared/types/continuity";
@@ -25,6 +24,7 @@ import {
   isWrongSpeakerConflict,
   saveDirectorDialogueApprovals,
 } from "./director-dialogue-gate";
+import { containsUncompiledDirection } from "./director-normalizations";
 import { loadDirectorProposalBaseline } from "./director-proposal-baseline";
 import { mergeDirectorProposalFields } from "./director-proposal-merge";
 import { recordDirectorUndoPostApplyDigest } from "./director-undo-guard";
@@ -69,6 +69,9 @@ export function applyDirectorProposalToDb(
 ): ApplyDirectorResult {
   const parsed = DirectorProposalSchema.safeParse(input.proposal);
   if (!parsed.success) return { ok: false, message: "拆镜提案格式无效，请核对资产类型和逐句对白后重试。" };
+  if (containsUncompiledDirection(input.proposal)) {
+    return { ok: false, message: "镜头参数尚未完成预览与修正，请先核对原值和替代值。" };
+  }
   let valid: DirectorProposal = parsed.data;
   if (
     !input.allowNormalizations &&
@@ -92,20 +95,6 @@ export function applyDirectorProposalToDb(
       ok: false,
       stale: true,
       message: "该旧拆镜提案缺少可信的已保存剧本与依赖快照，仅可预览，请重新生成拆镜提案后再采纳。",
-    };
-  }
-  const continuityCheck = validateProposalContinuity(valid);
-  const propCheck = reviewPropContinuity(valid);
-  const propValidationErrors: ContinuityValidationError[] = propCheck.errors.map((err) => ({
-    ...err,
-    code: err.code === "UNJUSTIFIED_PROP_HAND_CHANGE" ? "UNDECLARED_PROP_TRANSFER" : err.code,
-  }));
-  const combinedContinuityErrors = [...continuityCheck.errors, ...propValidationErrors];
-  if (combinedContinuityErrors.length > 0) {
-    return {
-      ok: false,
-      continuityErrors: combinedContinuityErrors,
-      message: `连戏场记校验未通过（已拦截写入）：${combinedContinuityErrors[0]!.message}`,
     };
   }
   const endingError = incompleteEndingMessage(valid, input.allowIncompleteEnding);
@@ -212,6 +201,12 @@ export function applyDirectorProposalToDb(
           return;
         }
         valid = charResolution.proposal;
+        const continuity = validateProposalContinuity(valid, before, input.episodeId);
+        if (!continuity.ok) {
+          outcome = { ok: false, continuityErrors: continuity.errors,
+            message: "连戏场记校验未通过（已拦截写入）：" + continuity.errors[0]!.message };
+          return;
+        }
 
         // R15: Dialogue integrity + existing approval invalidation gate
         const dialogueInspection = inspectProposalDialogueApprovals(db, before, input.episodeId, valid);

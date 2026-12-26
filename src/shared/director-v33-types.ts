@@ -107,7 +107,18 @@ export type DirectorDialogueInspection = {
   items: DirectorDialogueApprovalStatusItem[];
 };
 
+export const DirectorRequestRecordSchema = z.object({
+  range: z.string(), systemPrompt: z.string(), userPrompt: z.string(),
+  rawReply: z.string(), reused: z.boolean(), ledgerId: z.string().optional(),
+  handoff: z.boolean().optional(),
+  template: z.object({
+    id: z.string(), version: z.string(), sha256: z.string(), name: z.string(),
+  }).nullable(),
+});
+export type DirectorRequestRecord = z.infer<typeof DirectorRequestRecordSchema>;
+
 export type DirectorProposalInspectionResult = {
+  requests?: DirectorRequestRecord[];
   ok: boolean;
   scriptChanged: boolean;
   merge: DirectorMergeInspection;

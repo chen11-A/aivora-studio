@@ -64,7 +64,6 @@ export function useDirectorProposalModal() {
   const lastProposalRef = useRef(proposal);
   if (proposal) lastProposalRef.current = proposal;
   const activeProposal = proposal ?? lastProposalRef.current;
-  const propReview = activeProposal ? reviewPropContinuity(activeProposal) : null;
 
   useEffect(() => {
     if (proposal) {
@@ -93,6 +92,8 @@ export function useDirectorProposalModal() {
   const isProjectMatch = !targetProjectId || !workspace || workspace.project.id === targetProjectId;
   const currentEpId = activeEpisodeId ?? workspace?.episodes[0]?.id ?? null;
   const isEpisodeMatch = !targetEpId || !currentEpId || targetEpId === currentEpId;
+  const propReview = activeProposal && isProjectMatch && isEpisodeMatch
+    ? reviewPropContinuity(activeProposal, workspace, targetEpId ?? undefined) : null;
   const isDifferentActiveEpisode = Boolean(targetEpId && currentEpId && targetEpId !== currentEpId);
 
   const runInspect = useCallback(
@@ -195,6 +196,7 @@ export function useDirectorProposalModal() {
 
   const acceptDisabled =
     directorLoading ||
+    propReview?.status === "conflict" ||
     inspectLoading ||
     Boolean(inspection?.scriptChanged) ||
     hasBlockingMergeError ||

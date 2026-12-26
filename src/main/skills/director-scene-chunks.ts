@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { ProjectWorkspace } from "../../shared/types/domain";
+import { resolveShotContinuityPlan } from "../../shared/shot-seam-helpers";
+import type { ProjectWorkspace, Scene } from "../../shared/types/domain";
 import {
   DirectorProposedAssetSchema,
   DirectorProposedSceneSchema,
@@ -9,6 +10,7 @@ import {
   type DirectorProposedShot,
 } from "../../shared/types/jobs";
 import type { ScreenwriterSceneDraft } from "../../shared/types/story-pipeline";
+import { safeDiagnostic } from "../storage/private-diagnostics";
 import type { ProjectStore } from "../storage/project-store";
 import type { SqliteDriver } from "../storage/sqlite-driver";
 
@@ -22,6 +24,8 @@ const CachedSceneSchema = z.object({
   scenes: z.array(DirectorProposedSceneSchema).min(1),
   assets: z.array(DirectorProposedAssetSchema),
   providerSummary: z.string(),
+  rawReply: z.string().optional(),
+  ledgerId: z.string().optional(),
 });
 export type CachedDirectorScene = z.infer<typeof CachedSceneSchema>;
 
@@ -41,15 +45,30 @@ export function sceneChunkRequest(input: {
 }): { prompt: string; cacheKey: string } {
   const { ws, draft } = input;
   const previousCandidate = input.preceding?.shots.at(-1)?.continuityOut;
-  const previousConfirmed = ws.shots
-    .filter(
-      (shot) =>
-        shot.episodeId === input.episodeId &&
-        shot.sourceSpan &&
-        shot.sourceSpan.paragraphEnd < draft.paragraphStart,
-    )
-    .sort((a, b) => (a.sourceSpan?.paragraphEnd ?? -1) - (b.sourceSpan?.paragraphEnd ?? -1))
-    .at(-1)?.performanceSheet?.continuityOut;
+  const saved = ws.scenes.filter((scene) => scene.episodeId === input.episodeId);
+  const current = saved.find((scene) => scene.id === draft.id &&
+    scene.paragraphStart === draft.paragraphStart && scene.paragraphEnd === draft.paragraphEnd);
+  const before = saved.filter((scene) => scene.paragraphEnd < draft.paragraphStart)
+    .sort((a, b) => b.paragraphEnd - a.paragraphEnd || b.orderIndex - a.orderIndex)[0];
+  const episodeShots = ws.shots.filter((shot) => shot.episodeId === input.episodeId)
+    .sort((a, b) => a.orderIndex - b.orderIndex);
+  const preceding = episodeShots.filter((shot) => shot.sourceSpan
+    ? shot.sourceSpan.paragraphEnd < draft.paragraphStart
+    : before && shot.sceneId === before.id).at(-1);
+  const previousConfirmed = resolveShotContinuityPlan(preceding)?.continuityOut;
+  const currentShots = current ? episodeShots.filter((shot) => shot.sceneId === current.id) : [];
+  const boundary = {
+    title: draft.title,
+    location: draft.locationName,
+    savedZone: current?.locationZoneLabel,
+    opening: resolveShotContinuityPlan(currentShots[0])?.continuityIn,
+    ending: resolveShotContinuityPlan(currentShots.at(-1))?.continuityOut,
+    transition: resolveShotContinuityPlan(currentShots[0])?.allowedChanges?.filter((change) => change.kind === "zone_change"),
+    preceding: preceding && { scene: saved.find((s) => s.id === preceding.sceneId)?.title, shot: preceding.title },
+    candidateScene: input.preceding && {
+      title: input.preceding.title, location: input.preceding.locationName, zone: input.preceding.locationZoneLabel,
+    },
+  };
   const sceneText = input.markedParagraphs
     .slice(draft.paragraphStart, draft.paragraphEnd + 1)
     .join("\n");
@@ -62,7 +81,7 @@ export function sceneChunkRequest(input: {
       description: asset.description,
       voiceStyle: asset.voiceProfile?.styleNotes,
     }));
-  const context = `\n\n本场出现的作者素材设定：${JSON.stringify(relevantAssets)}\n已确认的上一场末态（仅供核对，不能覆盖作者设定）：${JSON.stringify(previousConfirmed ?? null)}\n上一场模型候选末态（暂定，需按原文核验）：${JSON.stringify(previousCandidate ?? null)}`;
+  const context = `\n\n本场范围与已保存边界（若有，候选场未获确认）：${JSON.stringify(boundary)}\n本场出现的作者素材设定：${JSON.stringify(relevantAssets)}\n上一段已存连戏出态（缺项未知，不能覆盖作者设定）：${JSON.stringify(previousConfirmed ?? null)}\n上一场模型候选末态（暂定，需按原文核验）：${JSON.stringify(previousCandidate ?? null)}`;
   const prompt = `${input.prompt}${context}${input.facts ?? ""}`;
   return {
     prompt,
@@ -104,13 +123,19 @@ export function assertChunkSceneReferences(
     ws.scenes.filter((scene) => scene.episodeId === episodeId).map((scene) => scene.id),
   );
   const assetIds = new Set(ws.assets.filter((asset) => asset.kind === "scene").map((asset) => asset.id));
-  const zoneIds = new Set(ws.scenes.map((scene) => scene.locationZoneId).filter(Boolean));
+  const zoneIds = new Set(ws.scenes.filter((s) => s.episodeId === episodeId).map((scene) => scene.locationZoneId).filter(Boolean));
   for (const scene of scenes) {
     if (scene.existingSceneId && !sceneIds.has(scene.existingSceneId)) {
       throw new Error("模型返回了不属于本集的场次 ID，请重新拆镜。");
     }
     if (scene.sceneReferenceAssetIds?.some((id) => !assetIds.has(id))) {
       throw new Error("模型返回了未知场景参考 ID，请重新拆镜。");
+    }
+    for (const shot of scene.shots) {
+      for (const snapshot of [shot.continuityIn, shot.continuityOut]) {
+        if (snapshot?.sceneAssetId && !assetIds.has(snapshot.sceneAssetId)) throw new Error("镜头引用了未知场景素材。");
+        if (snapshot?.locationZoneId && !zoneIds.has(snapshot.locationZoneId)) throw new Error("镜头引用了本集以外或未知的区域。");
+      }
     }
     if (scene.locationZoneId && !zoneIds.has(scene.locationZoneId)) {
       throw new Error("模型返回了未知空间区域 ID，请改用区域名称并重新拆镜。");
@@ -163,7 +188,9 @@ export class DirectorSceneCache {
   }
 
   put(input: string, result: CachedDirectorScene): void {
-    const content = JSON.stringify(CachedSceneSchema.parse(result));
+    const content = JSON.stringify(CachedSceneSchema.parse({
+      ...result, rawReply: result.rawReply && safeDiagnostic(result.rawReply),
+    }));
     this.projects.withProjectDb(this.projectId, (db) =>
       db.transaction(() => {
         db.run(
@@ -260,6 +287,37 @@ export class DirectorSceneCache {
   }
 }
 
+export function preserveChunkBoundary(
+  scenes: DirectorProposedScene[], draft: ScreenwriterSceneDraft, saved: Scene[],
+): DirectorProposedScene[] {
+  // One saved scene may legitimately split into several, never copy its ID into each subscene.
+  const source = saved.find((s) => s.id === draft.id && s.paragraphStart === draft.paragraphStart && s.paragraphEnd === draft.paragraphEnd);
+  if (scenes.length !== 1) return scenes;
+  const scene = scenes[0]!;
+  if (source && scene.existingSceneId && scene.existingSceneId !== source.id) {
+    throw new Error("模型返回的场次与本场边界不一致，请复核原分场。");
+  }
+  const sameLocation = !scene.locationName || !draft.locationName || scene.locationName === draft.locationName;
+  const sameZone = (!scene.locationZoneLabel || !source?.locationZoneLabel || scene.locationZoneLabel === source.locationZoneLabel)
+    && (!scene.locationZoneId || scene.locationZoneId === source?.locationZoneId);
+  return [{
+    ...scene,
+    existingSceneId: source?.id ?? scene.existingSceneId,
+    paragraphStart: draft.paragraphStart,
+    paragraphEnd: draft.paragraphEnd,
+    locationName: scene.locationName || draft.locationName,
+    ...(source && sameLocation && sameZone ? {
+      locationZoneId: scene.locationZoneId ?? source.locationZoneId,
+      locationZoneLabel: scene.locationZoneLabel || source.locationZoneLabel,
+      sceneReferenceAssetIds: scene.sceneReferenceAssetIds ?? source.sceneReferenceAssetIds,
+    } : source ? {
+      locationZoneId: scene.locationZoneId ?? null,
+      locationZoneLabel: scene.locationZoneLabel ?? "",
+      sceneReferenceAssetIds: scene.sceneReferenceAssetIds ?? [],
+    } : {}),
+  }];
+}
+
 export function mergeChunkScenes(
   scenes: DirectorProposedScene[],
   range: { paragraphStart: number; paragraphEnd: number },
@@ -270,10 +328,10 @@ export function mergeChunkScenes(
     const spans = shots.map((shot) => shot.sourceSpan).filter((span) => span != null);
     return {
       ...scene,
-      paragraphStart: spans.length
+      paragraphStart: scenes.length > 1 && spans.length
         ? Math.min(...spans.map((span) => span.paragraphStart))
         : range.paragraphStart,
-      paragraphEnd: spans.length
+      paragraphEnd: scenes.length > 1 && spans.length
         ? Math.max(...spans.map((span) => span.paragraphEnd))
         : range.paragraphEnd,
       shots,

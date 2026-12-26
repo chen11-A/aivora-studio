@@ -19,7 +19,7 @@ import { MAX_SHOTS_PER_SCENE } from "./director-grounding";
 import { isCharacterExplicitlyOffscreen, isSpeakerOffscreen } from "./onscreen-characters";
 import { splitNovelParagraphs } from "./screenwriter-outline";
 
-export const DIRECTOR_SKILL_VERSION = "1.1.0";
+export const DIRECTOR_SKILL_VERSION = "1.2.0";
 
 export function alignShotSourceSpan(
   sh: {
@@ -86,6 +86,8 @@ export const DIRECTOR_SYSTEM_PROMPT = `你是 AIVORA Studio 的导演：把指�
 9. 关键转折要让观众看清触发者、受影响对象、结果；被迫不拍成主动。已有角色、物件或去向要在状态改变前能被辨认，不能让主体沉在黑里，只拍出特效却看不见结果。跨镜动作只发生一次；跨时的相似构图不能当成剧情原因；对话超 18 字建议拆为「说话人起手→听者反应镜(画外音延续)→说话人收尾」；每镜尽量附带 continuityIn / continuityOut（道具左右手持物、角色姿态）与 allowedChanges。
 
 10. 旁白和观众看到的信息不能直接当作角色知情。回忆或闪回只描述当时状态，回到现在时沿用当下的道具归属。未经原文证实的猜测和谎言不能当作事实。同名角色不猜 ID，逐句保留原文、说话人和顺序。
+11. 在场次字段 locationName 写地点，locationZoneLabel 写区域，换区域时用 zoneChangeJustification 引用原文依据。不要自造 ID。保存的场记、上场候选、当前段落分别核对，未证实的状态留 unknown。
+12. 道具逐镜写入 continuityIn 和 continuityOut 的 propHolders（元素含 propName、holder、hand，hand 取 left/right/both/none/unknown）。换手、递交、归还均在本镜 allowedChanges 列出 kind 为 prop_transfer 的对象，含 propName、fromHolder、fromHand、toHolder、toHand、summary、storyJustification，写明交接双方与原文依据。不要让回忆改写现时。
 只返回一个合法 JSON 对象：
 {
   "assets": [{ "kind": "character", "name": "规范角色名", "description": "从原文提炼的外貌服饰特征" }, { "kind": "scene", "name": "场景名", "description": "空间环境与光线特征" }],
@@ -155,6 +157,9 @@ export function parseDirectorProposalJson(
   return DirectorProposalSchema.parse({
     ...(typeof annotated === "object" && annotated !== null ? annotated : {}),
     sourceMode: "ai",
+    proposalId: undefined,
+    targetProjectId: undefined, targetEpisodeId: undefined, targetEpisodeTitle: undefined,
+    targetScriptSha256: undefined, targetDependencySha256: undefined, sourceEvidenceDigest: undefined,
     providerSummary,
   });
 }
@@ -187,7 +192,7 @@ export function sanitizeDirectorProposal(
 
   const cleanScenes = proposal.scenes.map((sc) => ({
     ...sc,
-    shots: sc.shots.map((sh) => {
+    shots: sc.shots.map((sh, index) => {
       const hasDlg = Boolean(sh.dialogue.trim());
       let speaker = sh.speaker.trim();
       let speakerStatus = sh.speakerStatus;
@@ -264,8 +269,24 @@ export function sanitizeDirectorProposal(
           visualPrompt: visibilityContext,
         });
 
+      const transition = sc.zoneChangeJustification?.trim();
+      const carriedChanges = index === 0 && transition &&
+        !sh.allowedChanges?.some((change) => change.kind === "zone_change" && change.storyJustification)
+        ? [...(sh.allowedChanges ?? []), {
+            kind: "zone_change" as const, summary: "换场至" + (sc.locationZoneLabel || sc.locationName || sc.title).slice(0, 180),
+            storyJustification: transition,
+          }] : sh.allowedChanges;
+      const changes = [...(sh.normalizationWarnings ?? [])];
+      if (sh.videoPlanMode && sh.videoPlanMode !== videoPlanMode) {
+        changes.push("制作方式：" + sh.videoPlanMode + " → " + videoPlanMode + "（存在关键动作，不会自动生成或扣费）");
+      }
+      if (sh.speaker && speaker !== sh.speaker) {
+        changes.push("说话人：" + sh.speaker + " → " + (speaker || "待确认") + "（角色名核对）");
+      }
       return {
         ...sh,
+        normalizationWarnings: changes,
+        allowedChanges: carriedChanges,
         ...(dialogueTurns ? { dialogueTurns } : {}),
         visualPrompt: stripStoryBeatMarker(sh.visualPrompt), sourceExcerpt: stripStoryBeatMarker(sh.sourceExcerpt),
         speaker,

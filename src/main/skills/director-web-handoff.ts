@@ -16,6 +16,7 @@ import {
   parseDirectorProposalJson,
   sanitizeDirectorProposal,
 } from "./director-prompt";
+import { recordDirectorEvidence } from "./director-proposal-baseline";
 import { stampDirectorProposalSnapshot } from "./proposal-snapshot";
 import { splitNovelParagraphs } from "./screenwriter-outline";
 import { reviewProposalAgainstScript } from "./script-reviewer";
@@ -23,7 +24,7 @@ import { reviewProposalAgainstScript } from "./script-reviewer";
 const fail = (message: string): DirectorSplitResult => ({ ok: false, message });
 
 export class DirectorWebHandoff {
-  private pending: { ticket: string; snapshot: DirectorProposal; softTarget: number } | undefined;
+  private pending: { prompt: string; ticket: string; snapshot: DirectorProposal; softTarget: number } | undefined;
 
   constructor(private readonly source = WEB_DIRECTOR_SOURCE) {}
 
@@ -55,7 +56,7 @@ export class DirectorWebHandoff {
           softTargetShotsPerScene: softTarget,
         }),
       ].join("\n\n");
-      this.pending = { ticket, snapshot, softTarget };
+      this.pending = { prompt, ticket, snapshot, softTarget };
       return { ok: true, message: agent ? "导演任务已准备好。" : "网页拆镜指令已准备好。", webHandoff: { ticket, prompt } };
     }
     const pending = this.pending;
@@ -131,7 +132,12 @@ export class DirectorWebHandoff {
         episodeTitle: ep.title,
       });
       this.pending = undefined;
-      return { ok: true, proposal: { ...proposal, reviewReport }, message: "已导入为拆镜提案，请先预览再采纳。" };
+      const reviewed = { ...proposal, reviewReport };
+      recordDirectorEvidence(reviewed, [{
+        range: ep.title, userPrompt: pending.prompt, systemPrompt: "", rawReply: request.reply,
+        template: null, reused: false, handoff: true,
+      }]);
+      return { ok: true, proposal: reviewed, message: "已导入为拆镜提案，请先预览再采纳。" };
     } catch {
       return fail(agent ? "导演 Agent 返回的提案格式不正确，请重试。" : "Gemini 回复格式不完整，请复制完整 JSON，不要只复制解释文字。");
     }

@@ -1,7 +1,7 @@
+import { reviewPropContinuity } from "./prop-continuity";
 import { resolveActiveVisualTake, resolveShotTrimWindow } from "./media-selection";
 import { resolveShotContinuityPlan, resolveShotSeamState } from "./shot-seam-helpers";
 import type {
-  AllowedContinuityChange,
   ContinuityValidationError,
   LightState,
   ShotContinuitySnapshot,
@@ -97,18 +97,6 @@ export function resolveShotEffectiveZone(
   return { zoneId, zoneLabel, sceneAssetId, excludedZoneLabels };
 }
 
-function hasJustifiedChange(
-  changes: ReadonlyArray<AllowedContinuityChange>,
-  predicate: (c: AllowedContinuityChange) => boolean,
-  requireJustification: boolean,
-): boolean {
-  return changes.some(
-    (c) =>
-      predicate(c) &&
-      (!requireJustification || Boolean(c.storyJustification?.trim()) || Boolean(c.summary.trim())),
-  );
-}
-
 function isKnownLightState(state: LightState): boolean {
   return state !== "unknown";
 }
@@ -121,7 +109,9 @@ function isKnownLightState(state: LightState): boolean {
  * - Unknown values stay unknown and never raise bogus conflicts or get fabricated.
  * - Legacy proposals without continuity fields pass untouched.
  */
-export function validateProposalContinuity(proposal: DirectorProposal): {
+export function validateProposalContinuity(
+  proposal: DirectorProposal, workspace?: ProjectWorkspace, episodeId?: string,
+): {
   ok: boolean;
   errors: ContinuityValidationError[];
 } {
@@ -240,65 +230,6 @@ export function validateProposalContinuity(proposal: DirectorProposal): {
         }
       }
 
-      // 4. Cross-shot prop holder jump check (prevOut -> cIn)
-      if (prevOut?.propHolders && cIn?.propHolders) {
-        for (const inProp of cIn.propHolders) {
-          const prevProp = prevOut.propHolders.find((p) => p.propName === inProp.propName);
-          if (
-            prevProp &&
-            isKnownValue(prevProp.holder) &&
-            isKnownValue(inProp.holder) &&
-            prevProp.holder !== inProp.holder
-          ) {
-            const justified = changes.some(
-              (c) =>
-                c.kind === "prop_transfer" &&
-                Boolean(c.storyJustification?.trim()) &&
-                (!c.propName || c.propName === inProp.propName),
-            );
-            if (!justified) {
-              errors.push({
-                code: "UNJUSTIFIED_PROP_HOLDER_JUMP",
-                sceneTitle: scene.title,
-                shotTitle: shot.title,
-                message: `镜头「${shot.title}」开场时道具「${inProp.propName}」持有人从上一镜收镜的「${prevProp.holder}」跳变为「${inProp.holder}」，缺少明确交接依据。`,
-              });
-            }
-          }
-        }
-      }
-
-      // 5. In-shot prop holder transfer check (cIn -> cOut must be declared in allowedChanges)
-      if (cIn?.propHolders && cOut?.propHolders) {
-        for (const outProp of cOut.propHolders) {
-          const inProp = cIn.propHolders.find((p) => p.propName === outProp.propName);
-          if (
-            inProp &&
-            isKnownValue(inProp.holder) &&
-            isKnownValue(outProp.holder) &&
-            inProp.holder !== outProp.holder
-          ) {
-            const declared = hasJustifiedChange(
-              changes,
-              (c) =>
-                c.kind === "prop_transfer" &&
-                (!c.propName || c.propName === outProp.propName) &&
-                (!c.fromHolder || c.fromHolder === inProp.holder) &&
-                (!c.toHolder || c.toHolder === outProp.holder),
-              false,
-            );
-            if (!declared) {
-              errors.push({
-                code: "UNDECLARED_PROP_TRANSFER",
-                sceneTitle: scene.title,
-                shotTitle: shot.title,
-                message: `镜头「${shot.title}」内道具「${outProp.propName}」持有人从「${inProp.holder}」变为「${outProp.holder}」，请在 allowedChanges 中明确声明 prop_transfer。`,
-              });
-            }
-          }
-        }
-      }
-
       // Advance tracking state to this shot's continuityOut (or fall back to continuityIn)
       const outZoneId = isKnownValue(cOut?.locationZoneId) ? cOut!.locationZoneId.trim() : curZoneId;
       const outZoneLabel = isKnownValue(cOut?.locationZoneLabel)
@@ -314,6 +245,7 @@ export function validateProposalContinuity(proposal: DirectorProposal): {
     }
   }
 
+  errors.push(...reviewPropContinuity(proposal, workspace, episodeId).errors);
   return { ok: errors.length === 0, errors };
 }
 

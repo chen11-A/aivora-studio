@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { resolveShotContinuityPlan } from "../../shared/shot-seam-helpers";
 import type { ProjectWorkspace, SourceAnchor } from "../../shared/types/domain";
 import type { DirectorProposal } from "../../shared/types/jobs";
 
@@ -51,6 +52,9 @@ export function computeEpisodeDependencySha256(
       orderIndex: s.orderIndex,
       title: s.title,
       locationAssetId: s.locationAssetId,
+      locationZoneId: s.locationZoneId ?? undefined,
+      locationZoneLabel: s.locationZoneLabel || undefined,
+      sceneReferenceAssetIds: s.sceneReferenceAssetIds?.length ? s.sceneReferenceAssetIds : undefined,
       paragraphStart: s.paragraphStart,
       paragraphEnd: s.paragraphEnd,
       sourceAnchor: s.sourceAnchor ?? null,
@@ -62,6 +66,7 @@ export function computeEpisodeDependencySha256(
     .map((s) => ({
       id: s.id,
       sceneId: s.sceneId,
+      continuityPlan: resolveShotContinuityPlan(s) ?? undefined,
       orderIndex: s.orderIndex,
       title: s.title,
       visualPrompt: s.visualPrompt,

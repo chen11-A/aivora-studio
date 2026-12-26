@@ -131,6 +131,8 @@ export type AivoraV22DesktopApi = {
     projectId: string;
     screenplaySkillId?: string;
     storyboardSkillId?: string;
+    expectedSha256?: string;
+    disable?: boolean;
   }) => Promise<{ ok: boolean; active?: ActiveProjectSkills; message: string }>;
   getAudioWaveformPeaks: (input: {
     projectId: string;

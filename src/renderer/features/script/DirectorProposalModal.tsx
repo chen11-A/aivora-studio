@@ -1,3 +1,4 @@
+import { DirectorEvidence } from "./DirectorEvidence";
 import { DirectorProposalHeader } from "./DirectorProposalHeader";
 import type { DirectorProposedShotExtra } from "@shared/director-v33-types";
 
@@ -85,7 +86,7 @@ export function DirectorProposalModal() {
                   ? "道具持有人或手别存在待解决冲突，采纳时将拦截。"
                   : propReview.status === "unknown"
                     ? "道具持有人或手别信息不足，连戏待人工核对。"
-                    : "已检查场内录入的道具持有人与手别。"}
+                    : "已核对录入的道具持有人与手别。"}
                 {" "}跨场、同名身份和实际画面仍需人工核对；角色知情、误信和谎言尚未自动核验。
               </div>
             )}
@@ -226,6 +227,7 @@ export function DirectorProposalModal() {
               />
             )}
 
+            <DirectorEvidence proposal={activeProposal} requests={inspection?.requests} review={propReview} />
             <DirectorNormalizationsPanel items={normalizationItems} />
 
             {characterIssues.length > 0 && (
@@ -268,6 +270,11 @@ export function DirectorProposalModal() {
                           {scene.shots.length} 剪辑镜 · {scenePaid} 付费视频镜
                         </span>
                       </div>
+                      {(scene.locationName || scene.locationZoneLabel || scene.zoneChangeJustification) && (
+                        <p className="px-3.5 py-2 text-[11px] text-[var(--text-secondary)]">
+                          {[scene.locationName, scene.locationZoneLabel, scene.zoneChangeJustification].filter(Boolean).join(" · ")}
+                        </p>
+                      )}
                       <div className="divide-y divide-[var(--border-subtle)]">
                         {scene.shots.map((rawShot, idx) => {
                           const shot = rawShot as DirectorProposedShotExtra;
@@ -360,8 +367,10 @@ export function DirectorProposalModal() {
                                   data-testid={`shot-dialogue-turns-${flatIdx}`}
                                   className="rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--accent-success-text)] flex flex-col gap-0.5"
                                 >
-                                  {shot.dialogueTurns.map((turn) => (
+                                  {shot.dialogueTurns.map((turn, turnIndex) => (
                                     <div key={turn.id}>
+                                      {activeProposal.sourceMode === "offline_preview" && shot.creativeRationale && shot.sourceSpan &&
+                                        <span>原文第 {shot.sourceSpan.paragraphStart + turnIndex + 1} 段 · </span>}
                                       {turn.speaker || "说话人待确认"}：{turn.text}
                                     </div>
                                   ))}
@@ -417,7 +426,7 @@ export function DirectorProposalModal() {
                     onChange={(event) => setAcceptNormalizations(event.target.checked)}
                     className="accent-[#f59e0b]"
                   />
-                  <span>已核对不支持的景别/运镜/时长原值与替代值，确认按规范化结果采纳</span>
+                  <span>已核对原始建议、镜头参数及调整理由，确认按预览结果采纳</span>
                 </label>
               )}
 

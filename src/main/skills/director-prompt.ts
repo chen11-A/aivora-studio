@@ -1,5 +1,6 @@
 import { addOfflineShotOptionWarnings, suggestCompactDialogueScenes, type ProposedShotWithTurns } from "./offline-shot-options";
 
+import { paceScreenplayCuts, screenplayTargetSeconds } from "../../shared/screenplay-writing";
 import { isScriptMetadataLine } from "../../shared/story-intake";
 import type { Asset } from "../../shared/types/domain";
 import { DirectorProposalSchema, type DirectorProposal } from "../../shared/types/jobs";
@@ -194,6 +195,14 @@ export function buildOfflineDirectorProposal(
     description: a.description,
   }));
 
+  // Apply the same source-level timing before either explicit comparison.
+  const targetSec = screenplayTargetSeconds(scriptText);
+  if (options?.offlineOption && targetSec) {
+    const sequence: ProposedShotWithTurns[] = [];
+    for (const scene of safeScenes) sequence.push(...scene.shots);
+    const paced = paceScreenplayCuts(sequence, targetSec);
+    sequence.forEach((shot, i) => { shot.durationSec = paced[i]!.durationSec; });
+  }
   const scenesToParse =
     options?.offlineOption === "compact"
       ? suggestCompactDialogueScenes(safeScenes, existingAssets)
@@ -203,7 +212,7 @@ export function buildOfflineDirectorProposal(
     providerSummary:
       options?.offlineOption === "compact"
         ? "本地规则合镜候选（非 AI，镜头位置与表演需作者确认）"
-        : "本地离线结构预览（未配置剧本模型，可在模型中心接入 Gemini/ChatGPT/Grok/自定义 API）",
+        : "本地逐句结构预览（未调用模型，未使用在线创作模板）",
     softTargetShotsPerScene: softTarget,
     assets,
     scenes: scenesToParse,
@@ -223,7 +232,7 @@ export function buildOfflineDirectorProposal(
     })),
   };
 
-  const finalized = finalizeDirectorProposal(rawProposal, scriptText, softTarget);
+  const finalized = finalizeDirectorProposal(rawProposal, scriptText, softTarget, Boolean(options?.offlineOption));
   addOfflineShotOptionWarnings(finalized, options?.offlineOption);
   const allShots = finalized.scenes.flatMap((s) => s.shots);
   const paidCount = allShots.filter((s) => (s.videoPlanMode ?? "paid_video") === "paid_video").length;

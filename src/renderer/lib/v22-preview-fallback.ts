@@ -36,14 +36,7 @@ export function createV22PreviewFallback(): AivoraV22DesktopApi {
       active: { screenplaySkillId: "screenplay-default", storyboardSkillId: "storyboard-default" },
     }),
     saveSkillTemplate: async () => ({ ok: false, message: "请在桌面端保存自定义 SKILL.md 模板" }),
-    setActiveProjectSkills: async ({ screenplaySkillId, storyboardSkillId }) => ({
-      ok: true,
-      active: {
-        screenplaySkillId: screenplaySkillId ?? "screenplay-default",
-        storyboardSkillId: storyboardSkillId ?? "storyboard-default",
-      },
-      message: "已在预览模式切换模板",
-    }),
+    setActiveProjectSkills: async () => ({ ok: false, message: "请在桌面端切换作品模板" }),
     getAudioWaveformPeaks: async ({ bins = 80 }) => ({
       ok: true,
       peaks: Array.from({ length: bins }, (_, i) => Number((0.25 + 0.5 * Math.abs(Math.sin(i * 0.45))).toFixed(3))),

@@ -1,5 +1,6 @@
 import { isCreativeBriefOnly } from "../../shared/story-intake";
 
+import type { DirectorRequestRecord } from "../../shared/director-v33-types";
 import type { DirectorSplitInput, DirectorSplitResult } from "../../shared/director-web-handoff";
 
 import type { DirectorProposal, DirectorProposedAsset, DirectorProposedScene } from "../../shared/types/jobs";
@@ -30,11 +31,12 @@ import { reviewProposalAgainstScript } from "./script-reviewer";
 import { AntigravityDirector } from "./antigravity-director";
 import { DirectorWebHandoff } from "./director-web-handoff";
 import { resolveDirectorSplitGate } from "./director-auth-guard";
-import { saveDirectorProposalBaseline } from "./director-proposal-baseline";
+import { recordDirectorEvidence, saveDirectorProposalBaseline } from "./director-proposal-baseline";
 import {
   assertChunkSceneReferences,
   DirectorSceneCache,
   mergeChunkScenes,
+  preserveChunkBoundary,
   reusableScenePrefix,
   sceneChunkRequest,
 } from "./director-scene-chunks";
@@ -104,6 +106,13 @@ export async function proposeDirectorSplit(deps: {
           }))
         : undefined;
 
+  if (input.sceneDrafts?.length && input.sceneDrafts.some((d, index, all) =>
+    !Number.isInteger(d.paragraphStart) || !Number.isInteger(d.paragraphEnd) ||
+    d.paragraphStart < 0 || d.paragraphEnd < d.paragraphStart || d.paragraphEnd >= paragraphs.length ||
+    d.paragraphStart !== (index === 0 ? 0 : all[index - 1]!.paragraphEnd + 1) ||
+    (index === all.length - 1 && d.paragraphEnd !== paragraphs.length - 1))) {
+    return { ok: false, message: "分场须从首段到末段连续覆盖本集，每段只能出现一次。请重新核对分场。" };
+  }
   const snap = deps.globalConfig.getSnapshot();
   const gate = resolveDirectorSplitGate(snap, input.mode);
   if (gate.action === "block") {
@@ -162,8 +171,8 @@ export async function proposeDirectorSplit(deps: {
     : outline.skillTrace;
 
   try {
-    const shouldChunkByScene =
-      sceneDrafts.length > 1 && (hasCustomOrSavedDrafts || ep.scriptText.length > 1600);
+    const shouldChunkByScene = sceneDrafts.length > 1 &&
+      (hasCustomOrSavedDrafts || ep.scriptText.length > 1600);
     let providerSummary = "";
     const collectedScenes: DirectorProposedScene[] = [];
     const collectedAssets: DirectorProposedAsset[] = outline.assets.map((a) => ({
@@ -173,8 +182,25 @@ export async function proposeDirectorSplit(deps: {
     }));
 
     const { skill: activeStoryboardSkill, assertCurrent: checkSkill } = prepareActiveSkill(ws.dirPath, "storyboard");
+    const requests: DirectorRequestRecord[] = [];
+    const template = activeStoryboardSkill && {
+      id: activeStoryboardSkill.id, name: activeStoryboardSkill.name,
+      version: activeStoryboardSkill.version, sha256: activeStoryboardSkill.sha256,
+    };
+    const directorBinding = () => {
+      const route = deps.globalConfig.getSnapshot().routing.script;
+      return { route, generation: route && deps.globalConfig.identity.generation(route.source, route.sourceId) };
+    };
+    const originalBinding = directorBinding();
+    const checkCurrent = () => {
+      checkSkill();
+      if (JSON.stringify(directorBinding()) !== JSON.stringify(originalBinding)) throw new Error("导演模型或授权已变化，请重新核对。");
+      if (JSON.stringify(deps.projects.openProject(input.projectId)) !== JSON.stringify(ws)) {
+        throw new Error("作品内容已变化，请重新拆镜。");
+      }
+    };
     if (!shouldChunkByScene) {
-      const userPrompt = buildDirectorUserPrompt({
+      const fullPrompt = buildDirectorUserPrompt({
         episodeTitle: ep.title,
         scriptText: ep.scriptText,
         aspectRatio: ws.project.aspectRatio,
@@ -184,19 +210,28 @@ export async function proposeDirectorSplit(deps: {
         softTargetShotsPerScene: softTarget,
         activeSkillBlock: activeStoryboardSkill?.block ?? null,
       });
+      const userPrompt = persistedSceneDrafts?.length === 1 ? sceneChunkRequest({
+        projectId: input.projectId, episodeId: ep.id, ws, config: originalBinding, system: DIRECTOR_SYSTEM_PROMPT,
+        draft: persistedSceneDrafts[0]!, markedParagraphs: splitNovelParagraphs(ep.scriptText, true), prompt: fullPrompt,
+      }).prompt : fullPrompt;
       const aiRes = await deps.runConfiguredTextModel({
         projectId: input.projectId,
         purpose: `导演拆镜：${ep.title}`,
         systemPrompt: DIRECTOR_SYSTEM_PROMPT,
         userPrompt,
         maxOutputTokens: 8192,
-        beforeDispatch: checkSkill,
+        beforeDispatch: checkCurrent,
       });
-      checkSkill();
+      checkCurrent();
       if (!aiRes.ok) return { ok: false, message: aiRes.message };
       providerSummary = aiRes.providerSummary;
       const parsed = parseDirectorProposalJson(aiRes.rawText, providerSummary);
-      for (const sc of parsed.scenes) {
+      requests.push({ range: ep.title, userPrompt, systemPrompt: DIRECTOR_SYSTEM_PROMPT,
+        rawReply: aiRes.rawText, reused: false, template, ledgerId: aiRes.ledgerId });
+      const parsedScenes = persistedSceneDrafts?.length === 1
+        ? preserveChunkBoundary(parsed.scenes, persistedSceneDrafts[0]!, savedEpisodeScenes) : parsed.scenes;
+      assertChunkSceneReferences(parsedScenes, ws, ep.id);
+      for (const sc of parsedScenes) {
         collectedScenes.push({
           ...sc,
           shots: sc.shots.map((sh) => ({
@@ -240,7 +275,7 @@ export async function proposeDirectorSplit(deps: {
           projectId: input.projectId,
           episodeId: ep.id,
           ws,
-          config: snap,
+          config: originalBinding,
           system: DIRECTOR_SYSTEM_PROMPT,
           draft: chunk.scDraft,
           markedParagraphs,
@@ -280,13 +315,7 @@ export async function proposeDirectorSplit(deps: {
             const { scDraft, rangeLabel } = chunk;
             const { prompt: actualPrompt, cacheKey } = requestFor(chunk, collectedScenes.at(-1));
             const cached = cache.get(cacheKey);
-            const assertCurrent = () => {
-              checkSkill();
-              if (JSON.stringify(deps.projects.openProject(input.projectId)) !== JSON.stringify(ws)) {
-                throw new Error("作品内容已变化，请重新拆镜。");
-              }
-            };
-            assertCurrent();
+            checkCurrent();
             if (!cached) {
               cache.begin(cacheKey, rangeLabel, snap.routing.script?.modelId ?? "未知模型");
             }
@@ -298,7 +327,7 @@ export async function proposeDirectorSplit(deps: {
                   systemPrompt: DIRECTOR_SYSTEM_PROMPT,
                   userPrompt: actualPrompt,
                   maxOutputTokens: 8192,
-                  beforeDispatch: assertCurrent,
+                  beforeDispatch: checkCurrent,
                   onReserved: (ledgerId) => cache.attachLedger(cacheKey, ledgerId),
                 }).catch((error: unknown) => {
                   // A rejected template check is a proven pre-send failure, including OAuth.
@@ -306,20 +335,27 @@ export async function proposeDirectorSplit(deps: {
                   throw error;
                 });
             if (aiRes && !aiRes.ok) {
-              cache.finishIfUndispatched(cacheKey);
+              // The paid text service returns a negative result only before dispatch.
+              // Network failures throw and retain the interruption guard.
+              cache.finishIfUndispatched(cacheKey, true);
               return { ok: false, message: aiRes.message };
             }
             providerSummary = cached?.providerSummary ?? aiRes!.providerSummary;
             const parsed = cached ?? parseDirectorProposalJson(aiRes!.rawText, providerSummary);
+            const rawReply = cached?.rawReply ?? aiRes?.rawText ?? "";
+            const ledgerId = cached?.ledgerId ?? aiRes?.ledgerId;
+            if (!cached) parsed.scenes = preserveChunkBoundary(parsed.scenes, scDraft, savedEpisodeScenes);
             assertChunkSceneReferences(parsed.scenes, ws, ep.id);
             if (!cached) {
               cache.put(cacheKey, {
                 scenes: parsed.scenes,
                 assets: parsed.assets,
-                providerSummary,
+                providerSummary, rawReply, ledgerId,
               });
             }
-            assertCurrent();
+            checkCurrent();
+            requests.push({ range: rangeLabel, userPrompt: actualPrompt, systemPrompt: DIRECTOR_SYSTEM_PROMPT,
+              rawReply, reused: Boolean(cached), template, ledgerId });
             collectedScenes.push(
               ...mergeChunkScenes(parsed.scenes, scDraft, (sh) => ({
                 ...sh,
@@ -383,7 +419,7 @@ export async function proposeDirectorSplit(deps: {
         sourceMode: "ai",
         providerSummary,
         inputRangeLabel: `${ep.title} · ${finalized.scenes.length} 场（共 ${paragraphs.length} 段）` +
-          (activeStoryboardSkill ? ` · 模板 ${activeStoryboardSkill.id} v${activeStoryboardSkill.version} · ${activeStoryboardSkill.sha256}` : ""),
+          (activeStoryboardSkill ? ` · 模板 ${activeStoryboardSkill.id} v${activeStoryboardSkill.version} · ${activeStoryboardSkill.sha256}` : " · 已停用分镜模板"),
         outputSummary: `剪辑 ${allShots.length} 镜（需付费视频 ${paidCount} 镜 · 静帧推拉 ${allShots.length - paidCount} 镜 · 软目标 ${softTarget} 镜/场）`,
         warnings: finalized.grounding?.warnings ?? [],
         executedAt: new Date().toISOString(),
@@ -400,6 +436,7 @@ export async function proposeDirectorSplit(deps: {
       ...withTraces,
       reviewReport,
     });
+    recordDirectorEvidence(proposal, requests);
     saveDirectorProposalBaseline(deps.projects, ws, proposal);
     if (shouldChunkByScene) new DirectorSceneCache(deps.projects, input.projectId, ep.id).clear();
     return {

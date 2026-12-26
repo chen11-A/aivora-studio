@@ -15,11 +15,17 @@ const NEW_SKILL_SKELETON = [
   "2. 单镜动作不超过 2 拍，情绪转折前留白 1 镜。",
 ].join("\n");
 
-export function SkillTemplateModal(props: {
+type TemplateProps = {
   open: boolean;
   onClose: () => void;
   projectId: string;
-}) {
+};
+
+export function SkillTemplateModal(props: TemplateProps) {
+  return props.open ? <ProjectSkillTemplateModal key={props.projectId} {...props} /> : null;
+}
+
+function ProjectSkillTemplateModal(props: TemplateProps) {
   const { open, onClose, projectId } = props;
   const showToast = useStudioStore((s) => s.showToast);
   const [snapshot, setSnapshot] = useState<SkillLibrarySnapshot | null>(null);
@@ -27,6 +33,7 @@ export function SkillTemplateModal(props: {
   const [createMode, setCreateMode] = useState(false);
   const [customId, setCustomId] = useState("my-drama-style");
   const [customMd, setCustomMd] = useState(NEW_SKILL_SKELETON);
+  const [busy, setBusy] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -38,11 +45,11 @@ export function SkillTemplateModal(props: {
         if (cancelled) return;
         setSnapshot(snap);
         setSelectedId(snap.active.storyboardSkillId || snap.skills[0]?.id || "storyboard-default");
-      });
+      }).catch(() => { if (!cancelled) showToast("读取模板失败，请重新打开模板库。", 3200); });
     return () => {
       cancelled = true;
     };
-  }, [open, projectId]);
+  }, [open, projectId, showToast]);
 
   if (!open) return null;
 
@@ -51,18 +58,27 @@ export function SkillTemplateModal(props: {
   const selected: SafeSkillDocumentView | null =
     skills.find((s) => s.id === selectedId) ?? skills[0] ?? null;
 
-  async function handleActivate(doc: SafeSkillDocumentView) {
+  async function handleActivate(doc: SafeSkillDocumentView, disable = false) {
     if (doc.stage !== "screenplay" && doc.stage !== "storyboard") return;
     const patch =
       doc.stage === "screenplay"
         ? { projectId, screenplaySkillId: doc.id }
         : { projectId, storyboardSkillId: doc.id };
-    const res = await getDesktopClient().setActiveProjectSkills(patch);
-    if (res.ok && res.active) {
-      setSnapshot((prev) => (prev ? { ...prev, active: res.active! } : prev));
-      showToast(`已将「${doc.name}」设为当前作品默认模板`, 3200);
-    } else {
-      showToast(res.message, 3200);
+    setBusy(true);
+    try {
+      const client = getDesktopClient();
+      const res = await client.setActiveProjectSkills({ ...patch, expectedSha256: doc.sha256, disable });
+      if (res.ok && res.active) {
+        setSnapshot(await client.listSkillTemplates(projectId));
+        showToast(res.message, 3200);
+      } else {
+        showToast(res.message, 4200);
+        setSnapshot(await client.listSkillTemplates(projectId));
+      }
+    } catch {
+      showToast("无法确认模板切换结果，请重新打开模板库核对。", 4200);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -204,6 +220,7 @@ export function SkillTemplateModal(props: {
                   </button>
                   <button
                     type="button"
+                    disabled={busy}
                     data-testid="btn-save-custom-skill"
                     onClick={() => void handleSaveCustom()}
                     className="btn-primary h-8 px-3.5 text-[12px]"
@@ -215,6 +232,12 @@ export function SkillTemplateModal(props: {
               </>
             ) : selected ? (
               <>
+                {active && (!active.screenplaySkillId || !active.storyboardSkillId) && (
+                  <p className="text-[11px] text-[var(--accent-amber-ink)]">
+                    {[!active.screenplaySkillId && "编剧", !active.storyboardSkillId && "分镜"].filter(Boolean).join("、")}
+                    未启用模板。主动停用后仅使用系统规则，版本已变化或恢复的模板需重新选择。
+                  </p>
+                )}
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">
@@ -227,7 +250,7 @@ export function SkillTemplateModal(props: {
                   <button
                     type="button"
                     data-testid="btn-activate-skill-template"
-                    disabled={isSelectedActive || (selected.stage !== "screenplay" && selected.stage !== "storyboard")}
+                    disabled={busy || isSelectedActive || (selected.stage !== "screenplay" && selected.stage !== "storyboard")}
                     onClick={() => void handleActivate(selected)}
                     className={`h-7 px-3 rounded-md text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0 ${
                       isSelectedActive
@@ -239,6 +262,13 @@ export function SkillTemplateModal(props: {
                     <span>{isSelectedActive ? "当前正在使用" : selected.stage !== "screenplay" && selected.stage !== "storyboard" ? "此阶段尚不可激活" : "设为本作品默认"}</span>
                   </button>
                 </div>
+                {isSelectedActive && (
+                  <button type="button" data-testid="btn-disable-skill-template" disabled={busy}
+                    onClick={() => void handleActivate(selected, true)}
+                    className="btn-secondary self-start px-2 py-1 text-[11px]">
+                    停用此阶段模板，仅用系统规则
+                  </button>
+                )}
                 <pre className="flex-1 rounded-lg p-3 bg-[var(--bg-inset)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed font-sans">
                   {selected.body}
                 </pre>

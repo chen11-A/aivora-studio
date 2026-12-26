@@ -38,6 +38,7 @@ export const DirectorProposedShotSchema = z.object({
   visualPrompt: z.string().trim().min(1),
   dialogue: z.string().default(""),
   normalizationWarnings: z.array(z.string()).optional(),
+  creativeRationale: z.string().optional(),
   speaker: z.string().default(""),
   speakerAssetId: z.string().nullable().optional(),
   dialogueTurns: z.array(DialogueTurnSchema.omit({ speechTakeId: true })).max(16).optional(),

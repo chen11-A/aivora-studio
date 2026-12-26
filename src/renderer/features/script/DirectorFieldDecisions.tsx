@@ -139,7 +139,7 @@ export function DirectorNormalizationsPanel(props: {
       <div className="font-semibold text-[var(--accent-amber-ink)] flex items-center gap-1.5">
         <AlertTriangle className="w-3.5 h-3.5 text-[var(--accent-amber-text)] shrink-0" />
         <span>
-          检测到 {items.length} 项不支持的景别/运镜/时长建议已被规范化（需在底部勾选确认后才可采纳）
+          检测到 {items.length} 项镜头参数调整或超出建议范围，请逐项核对后在底部确认
         </span>
       </div>
       <div className="flex flex-col gap-1.5">

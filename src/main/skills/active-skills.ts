@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ActiveProjectSkills } from "../../shared/types/v22-workbench";
@@ -13,6 +14,9 @@ export const DEFAULT_ACTIVE_SKILLS: ActiveProjectSkills = {
 };
 
 type Stage = Extract<SkillMdStage, "screenplay" | "storyboard">;
+// Empty legacy/restored slots mean "reselect". Only an explicit off pin allows template-free work.
+const offPin = (stage: Stage) => createHash("sha256").update("disabled:" + stage).digest("hex");
+const fieldOf = (stage: Stage) => stage === "screenplay" ? "screenplaySkillId" : "storyboardSkillId";
 type SavedSelection = Partial<ActiveProjectSkills> & { pins?: Partial<Record<Stage, string>> };
 
 export class SkillSelectionChanged extends Error {
@@ -35,8 +39,8 @@ function resolveSelection(projectDir: string) {
   const active = readSelection(projectDir);
   const documents = new SkillMdRegistry(path.join(projectDir, ".aivora", "skills")).listSkills();
   return (stage: Stage) => {
-    const field = stage === "screenplay" ? "screenplaySkillId" : "storyboardSkillId";
-    const id = active[field] ?? DEFAULT_ACTIVE_SKILLS[field];
+    const field = fieldOf(stage);
+    const id = active[field] === undefined ? DEFAULT_ACTIVE_SKILLS[field] : active[field];
     const doc = documents.find((item) => item.id === id && item.stage === stage);
     if (!doc) return null;
     const pin = active.pins?.[stage];
@@ -74,6 +78,59 @@ export function writeActiveSkills(
   return next;
 }
 
+// A stale preview must never pin a newer file, nor re-authorize the other slot.
+export function applyActiveSkillChoice(projectDir: string, input: {
+  screenplaySkillId?: string;
+  storyboardSkillId?: string;
+  expectedSha256?: string;
+  disable?: boolean;
+}): ActiveProjectSkills {
+  if ((input.screenplaySkillId === undefined) === (input.storyboardSkillId === undefined)) {
+    throw new Error("请一次选择一个阶段的模板。");
+  }
+  const stage: Stage = input.screenplaySkillId !== undefined ? "screenplay" : "storyboard";
+  const field = fieldOf(stage);
+  const id = input[field];
+  const dir = path.join(projectDir, ".aivora");
+  const doc = new SkillMdRegistry(path.join(dir, "skills")).listSkills()
+    .find((item) => item.stage === stage && item.id === id);
+  if (!doc) throw new Error("模板「" + String(id) + "」不存在或阶段不匹配。");
+  // Old clients may reassert an already active built-in. This never activates a replacement file.
+  if (doc.isDefault && input.expectedSha256 === undefined && input.disable === undefined) {
+    const existing = readActiveSkills(projectDir);
+    if (existing[field] === id) return existing;
+  }
+  if (doc.sha256 !== input.expectedSha256 ||
+      (input.disable !== undefined && typeof input.disable !== "boolean")) {
+    throw new SkillSelectionChanged(stage);
+  }
+  const previous = readSelection(projectDir);
+  if (input.disable && readActiveSkills(projectDir)[field] !== id) throw new SkillSelectionChanged(stage);
+  const next: SavedSelection = {
+    screenplaySkillId: previous.screenplaySkillId === undefined ? DEFAULT_ACTIVE_SKILLS.screenplaySkillId : previous.screenplaySkillId,
+    storyboardSkillId: previous.storyboardSkillId === undefined ? DEFAULT_ACTIVE_SKILLS.storyboardSkillId : previous.storyboardSkillId,
+    [field]: input.disable ? "" : id,
+    pins: {
+      screenplay: previous.pins?.screenplay,
+      storyboard: previous.pins?.storyboard,
+      [stage]: input.disable ? offPin(stage) : doc.sha256,
+    },
+  };
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "active-skills.json"), JSON.stringify(next, null, 2), "utf8");
+  const active = readActiveSkills(projectDir);
+  if (active[field] !== next[field]) throw new SkillSelectionChanged(stage);
+  return active;
+}
+
+function resolvedForExecution(projectDir: string | null | undefined, stage: Stage) {
+  const skill = resolveActiveSkillPromptBlock(projectDir, stage);
+  if (!projectDir || skill) return skill;
+  const choice = readSelection(projectDir);
+  if (choice[fieldOf(stage)] === "" && choice.pins?.[stage] === offPin(stage)) return null;
+  throw new SkillSelectionChanged(stage);
+}
+
 export function resolveActiveSkillPromptBlock(
   projectDir: string | null | undefined,
   stage: Stage,
@@ -89,12 +146,11 @@ export function resolveActiveSkillPromptBlock(
 
 /** Revalidate on the final dispatch boundary, including every queued scene. */
 export function prepareActiveSkill(projectDir: string | null | undefined, stage: Stage) {
-  const skill = resolveActiveSkillPromptBlock(projectDir, stage);
-  if (projectDir && !skill) throw new SkillSelectionChanged(stage);
+  const skill = resolvedForExecution(projectDir, stage);
   return {
     skill,
     assertCurrent: () => {
-      const live = resolveActiveSkillPromptBlock(projectDir, stage);
+      const live = resolvedForExecution(projectDir, stage);
       if (live?.id !== skill?.id || live?.sha256 !== skill?.sha256) throw new SkillSelectionChanged(stage);
     },
   };
