@@ -10,33 +10,33 @@
 
 | 编号 | 主责 | 状态 | 范围与限制 | 提交 |
 |---|---|---|---|---|
-| C05 | 01-D | 查重与实施中 | M3，R22/23、N12。核对作者意图和参考槽位，交 01-B 临发复核 H-B | 待登记 |
-| F01 | 01-C | 查重与实施中 | U04、R16/51、N14、C05。导入或按许可生成角色和场景候选，试听并锁定角色声线。按实体、版本和场次列出实际拟用的参考槽，D 负责检验输入 | 待登记 |
-| F02 | 01-C | 查重与实施中 | U03/05/06、N11、P01–P04。指定作品主工艺和逐镜选择理由，列可复用、需新做、不可变及替代 | 待登记 |
-| F03 | 01-B | 查重与实施中 | U06、R10/12、N02/03/11、P05。五类决定独立存版本与范围，F 展示差异，C 追溯依赖，A 持久化 | 待登记 |
-| F04 | 01-D | 查重与实施中 | U05/08、R32/46/55、N15、H-C/D。受限代码模板独立成镜，支持纸面四角插值、压页和手指可手调遮罩、保声候选。E 核时长 | 待登记 |
-| F05 | 01-E | 查重与实施中 | U09、R14/17/18/21/40。原声或逐句配音定长，支持授权本地配乐、环境声、对白避让与导出。线上配乐、音色重塑和口型各按真实通道单独开放 | 待登记 |
-| H-A | 01-D | 查重与实施中 | 同一书店机位下换方向或压边，重开后核对夹点、平移、可见面积、版本和保留范围 | 待登记 |
-| H-B | 01-B | 查重与实施中 | 检查真实输入槽、图和视频摘要、时间表、版本及服务回执。换同数图或时间冲突必须阻止 | 待登记 |
-| N11 | 01-B | 查重与实施中 | 制作表按作品计数，批量计划省略部分阻断镜。只读聚合每一镜的状态、真实执行方、计价方式和依赖。按 ID 冻结本次选择。 | 待登记 |
-| N12 | 01-D | 查重与实施中 | 原整集包、单镜确认包和网页槽位的保障不同。区分精确文字、首尾帧、普通参考、本地预演与网页附加指令，按唯一证据认领。 | 待登记 |
-| N13 | 01-D | 已合入待验 | 横竖画面按短边提示低清。只有明确档位才建议升级，回片规格仍需核实。 | 2312b17 |
-| R21 | 01-E | 查重与实施中 | 按服务能力登记可用声线，未接通明确禁用 | 待登记 |
-| R22 | 01-D | 查重与实施中 | 把必需参考槽与仅本地素材逐项分开，禁止静默降级 | 待登记 |
-| R23 | 01-D | 查重与实施中 | 以实际深度模型、世界版本及图片内容计算审批和排队复核 | 待登记 |
-| R35 | 01-C | 查重与实施中 | 分场带入确认状态和转场，失败仅重试漏场 | 待登记 |
-| R36 | 01-C | 查重与实施中 | 维护道具持有人、左右手和时间线例外 | 待登记 |
-| R37 | 01-C | 查重与实施中 | 保留原始导演回复及修订差异，不支持项显式确认 | 待登记 |
-| R38 | 01-C | 查重与实施中 | 模板声明、激活、执行三处同查阶段及版本 | 待登记 |
-| R43 | 01-B | 已合入待验 | 共用分集索引和本轮目录，保留临发复核。耗时及读库次数待同机比对。 | e87c95f |
-| R45 | 01-C | 查重与实施中 | 本地合镜保留句源，按节奏建议导演复核 | 待登记 |
-| R46 | 01-D | 查重与实施中 | 能力允许时用模型提出本地工具修改，执行前预览 | 待登记 |
-| R48 | 01-D | 查重与实施中 | 统一标注简化预览、实际机位和证据缺失 | 待登记 |
-| R51 | 01-C | 查重与实施中 | 规范继承可追源，变更列受影响镜和冻结例外 | 待登记 |
-| R52 | 01-D | 查重与实施中 | 记录门轴、站位、遮挡和机位依据，区分物体位移与可见程度 | 待登记 |
-| R53 | 01-C | 查重与实施中 | 区分故事真相、角色所知与作者推断，按剧内时间取状态 | 待登记 |
-| R54 | 01-D | 查重与实施中 | 按镜头关系核对接缝，作者可记录有意例外 | 待登记 |
-| R56 | 01-D | 查重与实施中 | 标明原生和新增运动执行方，防双推和方向错误 | 待登记 |
+| C05 | 01-D | 已合入待验 | 检查实际输入槽、次序、摘要和能力。无法表达的要求不能自动改成普通参考。高级多关键帧与网页传输未实测。 | [950b19b](https://github.com/chen11-A/aivora-studio/commit/950b19b029830947a643f4bfd384f23a84206ba8) / [dd7de5b](https://github.com/chen11-A/aivora-studio/commit/dd7de5ba79ef074f67d75e13f4379724b10d5624) |
+| F01 | 01-C | 已合入待验 | 逐镜列角色、场次与参考依赖。样片依据随选版、相关造型和声线变化复核。 | [f21543f](https://github.com/chen11-A/aivora-studio/commit/f21543f65d4312d0177c6650998eca6708b138bc) / [1898877](https://github.com/chen11-A/aivora-studio/commit/189887796aa2fd5f8e90a5583cfac10bec95bf65) |
+| F02 | 01-C | 已合入待验 | 依据作品风格、动作、预算和可复用素材解释逐镜建议。现有建议以本地规则为主，AI 实际取舍和作品效果待验。 | [6eaa176](https://github.com/chen11-A/aivora-studio/commit/6eaa17656ebabb441c52e162926595598baa3a31) / [4a34fa3](https://github.com/chen11-A/aivora-studio/commit/4a34fa3f0ed1bd08802fd3704f6a71c5e163ed1d) |
+| F03 | 01-B | 已合入待验 | 040 记录连续样片、意见和暂停退回。旧确认不自动续发，样片认可与付款许可分开。整场声画仍走时间轴。 | [6eaa176](https://github.com/chen11-A/aivora-studio/commit/6eaa17656ebabb441c52e162926595598baa3a31) / [f21543f](https://github.com/chen11-A/aivora-studio/commit/f21543f65d4312d0177c6650998eca6708b138bc) |
+| F04 | 01-D | 本阶段已合入待验 | 两类本地字幕模板先预览后入候选，制作单提示阅读窗与尾段变速。M4 续接纸面遮挡、保声与精修。 | [fd02c80](https://github.com/chen11-A/aivora-studio/commit/fd02c8038361fcfe317fc6ad6665cefe1ac2e747) |
+| F05 | 01-E | 本阶段已合入待验 | 按实际对白裁窗预览时长，再核版本与媒体。保留原声和既有锁定。M4 续接混音、字幕及交付审看。 | [4a34fa3](https://github.com/chen11-A/aivora-studio/commit/4a34fa3f0ed1bd08802fd3704f6a71c5e163ed1d) / [f5b70d9](https://github.com/chen11-A/aivora-studio/commit/f5b70d9f13156cdb5a34732e6e8a7de8599619be) |
+| H-A | 01-D | 已合入待验 | 同镜四节点标出书页、接触和压边，按底片及机位复核。预演可见度不能替代真实遮挡和可读性。 | [7f74d07](https://github.com/chen11-A/aivora-studio/commit/7f74d07bfa68d52e04a85c30b2457f2ca13b6c36) |
+| H-B | 01-B | 已合入待验 | 按服务核实输入。Worker 受理后可查请求及编码媒体摘要。任务号只证明受理，画面遵循另评。 | [950b19b](https://github.com/chen11-A/aivora-studio/commit/950b19b029830947a643f4bfd384f23a84206ba8) / [dd7de5b](https://github.com/chen11-A/aivora-studio/commit/dd7de5ba79ef074f67d75e13f4379724b10d5624) / [3c9e39c](https://github.com/chen11-A/aivora-studio/commit/3c9e39c179f4b6707f6b8888b38670cdb405a625) |
+| N11 | 01-B | 已合入待验 | 本集逐镜只读表列状态、执行方、估价和缺口。选镜后单独审批。选中锁镜或预算不足拒绝整批，变更不替补。 | [6eaa176](https://github.com/chen11-A/aivora-studio/commit/6eaa17656ebabb441c52e162926595598baa3a31) / [f21543f](https://github.com/chen11-A/aivora-studio/commit/f21543f65d4312d0177c6650998eca6708b138bc) |
+| N12 | 01-D | 已合入待验 | 分开首尾帧、普通参考与预演。正常和找回候选关联原单。网页槽位另核，手动认领不自动采用。 | [950b19b](https://github.com/chen11-A/aivora-studio/commit/950b19b029830947a643f4bfd384f23a84206ba8) / [dd7de5b](https://github.com/chen11-A/aivora-studio/commit/dd7de5ba79ef074f67d75e13f4379724b10d5624) / [3c9e39c](https://github.com/chen11-A/aivora-studio/commit/3c9e39c179f4b6707f6b8888b38670cdb405a625) |
+| N13 | 01-D | 已合入待验 | 横竖版按短边标低清。升级清单只认匹配原任务的档位依据，回片规格仍需核实。 | [2312b17](https://github.com/chen11-A/aivora-studio/commit/2312b1704e48260ad82ceceffc0883fd9b4da729) / [3c9e39c](https://github.com/chen11-A/aivora-studio/commit/3c9e39c179f4b6707f6b8888b38670cdb405a625) |
+| R21 | 01-E | 已合入待验 | 配音引擎和音色目录分开。Fish 和 ElevenLabs 无实际音色依据时不发，CosyVoice 暂停派发。真实服务逐家待核。 | [4a34fa3](https://github.com/chen11-A/aivora-studio/commit/4a34fa3f0ed1bd08802fd3704f6a71c5e163ed1d) |
+| R22 | 01-D | 已合入待验 | 按任务检查必需参考与运动槽。保存 Worker 实际请求和媒体摘要。外部引擎是否遵循仍需回片判断。 | [950b19b](https://github.com/chen11-A/aivora-studio/commit/950b19b029830947a643f4bfd384f23a84206ba8) / [dd7de5b](https://github.com/chen11-A/aivora-studio/commit/dd7de5ba79ef074f67d75e13f4379724b10d5624) |
+| R23 | 01-D | 已合入待验 | 复用已审深度模型、源图和世界版本。补上传后再核对、改动拒发。未访问云端或验证真实深度。 | [950b19b](https://github.com/chen11-A/aivora-studio/commit/950b19b029830947a643f4bfd384f23a84206ba8) |
+| R35 | 01-C | 已合入待验 | 按场接续确认状态与转场，复用已完成分场和账本。升级后的旧缓存命中待验证。 | [66652a7](https://github.com/chen11-A/aivora-studio/commit/66652a7faabbfb2cfbe30b310980651cf2518fa6) |
+| R36 | 01-C | 已合入待验 | 按持有人和手别核实转移，前集现时与明确标注的回忆分开。无时间线标记、同名异物留人工核对。 | [66652a7](https://github.com/chen11-A/aivora-studio/commit/66652a7faabbfb2cfbe30b310980651cf2518fa6) |
+| R37 | 01-C | 已合入待验 | 保留有效提案的原文、模板及修改差异。代换参数、台词归属和时长先复核。旧缺失或未解析回复不追补。 | [66652a7](https://github.com/chen11-A/aivora-studio/commit/66652a7faabbfb2cfbe30b310980651cf2518fa6) |
+| R38 | 01-C | 已合入待验 | 按看过的模板版本逐槽激活或停用，换版后重选。展示阶段与生效输入，网页实收另验。 | [66652a7](https://github.com/chen11-A/aivora-studio/commit/66652a7faabbfb2cfbe30b310980651cf2518fa6) |
+| R43 | 01-B | 已合入待验 | 同批复用分集索引、脚本、素材名、视觉版本和目录，临发重核。耗时及读库次数待同机比对。 | [e87c95f](https://github.com/chen11-A/aivora-studio/commit/e87c95f0dfe66d99a043e4f833ce0de1f6a23bdb) / [5650c6d](https://github.com/chen11-A/aivora-studio/commit/5650c6d02d9af7ab8421a1a3430f11f041e326c8) |
+| R45 | 01-C | 已合入待验 | 逐句和合镜沿用同一来源与原句时长，保护动作、换场和身份不明句。合镜数量按内容决定，盲评待验。 | [66652a7](https://github.com/chen11-A/aivora-studio/commit/66652a7faabbfb2cfbe30b310980651cf2518fa6) |
+| R46 | 01-D | 已合入待验 | 导演提议仅允许白名单内的本地操作。逐项试排、确认、撤回。独立字幕镜复用本机模板，未验证真实模型生成。 | [4a34fa3](https://github.com/chen11-A/aivora-studio/commit/4a34fa3f0ed1bd08802fd3704f6a71c5e163ed1d) / [fd02c80](https://github.com/chen11-A/aivora-studio/commit/fd02c8038361fcfe317fc6ad6665cefe1ac2e747) |
+| R48 | 01-D | 已合入待验 | 区分模拟场景和实帧证据。修正反打方向与横竖画幅重挂，四角校准关联源版本。不能据此断言真实机位。 | [7f74d07](https://github.com/chen11-A/aivora-studio/commit/7f74d07bfa68d52e04a85c30b2457f2ca13b6c36) |
+| R51 | 01-C | 已合入待验 | 039 锁定视觉规范上级版本，列字段来源及变更影响。生成与审片共用依据。旧冻结只能记录升级时依据。 | [1898877](https://github.com/chen11-A/aivora-studio/commit/189887796aa2fd5f8e90a5583cfac10bec95bf65) / [5650c6d](https://github.com/chen11-A/aivora-studio/commit/5650c6d02d9af7ab8421a1a3430f11f041e326c8) |
+| R52 | 01-D | 已合入待验 | 同底记录四角、夹点、压页边和保留范围，按机位及版本复核。沙盘估算入画与可见程度，实片另验。 | [7f74d07](https://github.com/chen11-A/aivora-studio/commit/7f74d07bfa68d52e04a85c30b2457f2ca13b6c36) |
+| R53 | 01-C | 已合入待验 | 分开记录真相、角色知情和本地推断。核验选版、文件、裁点与集场镜证据。画面含义仍依赖作者。 | [1898877](https://github.com/chen11-A/aivora-studio/commit/189887796aa2fd5f8e90a5583cfac10bec95bf65) |
+| R54 | 01-D | 已合入待验 | 限定同集、顺序与回主镜归属。记录例外适用范围，缺证或换版需复审。不能用例外吞掉其他问题。 | [7f74d07](https://github.com/chen11-A/aivora-studio/commit/7f74d07bfa68d52e04a85c30b2457f2ca13b6c36) |
+| R56 | 01-D | 已合入待验 | 原生运动保留，叠加震屏核授权和底片。按输出帧对齐静图推拉、横摇和微摇。逐帧误差与跨窗撤回待验。 | [7f74d07](https://github.com/chen11-A/aivora-studio/commit/7f74d07bfa68d52e04a85c30b2457f2ca13b6c36) |
 
 ## 查重与原始验收依据
 
@@ -71,3 +71,13 @@
 | R53 · U04 跨集事实、知情与入出态出处　`main/storage/story-facts.ts` | 历史 · 事实修订、记忆与分支投影有局部实现。 55c91b5　**待办** · 区分故事真相、角色所知与作者推断，按剧内时间取状态 | **原标准** · 以转手、归还、闪回、谎言检验跨集事实，持有与角色所知都能追溯到场次和证据。 **T53** · 跨集转手、归还、闪回、谎言与未采纳版本，不污染事实。 带集场镜来源的事实轨迹。待统一验收 |
 | R54 · U05 镜头关系与有意例外　`shared/shot-relations.ts` | 历史 · 有局部接缝检查和相邻状态记录。 部分　**待办** · 按镜头关系核对接缝，作者可记录有意例外 | **原标准** · 连续动作、反打、插镜和跳时分别验收，记录例外依据，缺证据时提示人工复核。 **T54** · 连续动作、反打、插镜、跳时，例外重开仍有效且可追溯。 前后镜状态、例外原因。待统一验收 |
 | R56 · U05 运动执行者、已有运动及叠加授权　`main/media/motion-review-integrity.ts` | 历史 · 已区分静图和原生视频，部分叠加授权与失效有证据。 858f3ce 44fa86e　**待办** · 标明原生和新增运动执行方，防双推和方向错误 | **原标准** · 对比标尺视频和静帧，核实已有运动与执行者，未授权不叠加，按输出帧查误差。 **T56** · 标尺视频与静帧，授权和撤销后逐帧比较，换源旧许可失效。 位移曲线及批准版本。待统一验收 |
+
+## M3 交接与后续
+
+源码止于 [5650c6d](https://github.com/chen11-A/aivora-studio/commit/5650c6d02d9af7ab8421a1a3430f11f041e326c8)，相对 a6fbcf7 共有 15 个源码提交，涉及 171 个文件。src 目录的 Git 树为 `5d9617d1b7d755383db5100e8d602e9b7f91cf6b`。迁移按 038、039、040 顺序衔接。27 条实施记录只表示范围内代码已合入。M1 到 M3 共涉及 47 个 R 编号，部分范围仍有后续工作，均待统一验收。
+
+01 已合入导演、作品设定和空间预演增量。制作方式建议和风险提示以本地规则为主，几何预演只能估算可见程度。连续样片按镜查看候选源，最终混音仍要沿时间轴连看。检查 P01–05 时需记录作者改选、实际采用版本、受影响的镜头及每条合格镜头的生成次数。
+
+OpenAI 官方 API 配置与目录筛选见 [f141008](https://github.com/chen11-A/aivora-studio/commit/f14100883fafd383becb69ea049d1552c85105e5)。升级旧版已有连接时，在模型中心按用途刷新目录。目录只表明服务列出了哪些模型，生成权限、编辑支持、回片和费用须分别验证。会员、不同 API 项目和网页积分独立授权。禁止自动变更付费来源。
+
+M4 续接局部返修、候选审看、纸面遮挡、原声保护、字幕和成片交付。M5 统一出一个版本。M6 按[统一验收清单](acceptance.md)集中验证，保留通过、失败、未测和被阻断的记录。本阶段未执行构建或项目测试。
