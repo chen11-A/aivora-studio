@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, unlinkSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -61,6 +61,24 @@ describe("project recovery boundaries", () => {
       expect(existsSync(path.join(root, "future-copy.zip"))).toBe(true);
     } finally { store.closeAll(); reopened.closeAll(); rmSync(root, { recursive: true, force: true }); }
   });
+  it("refuses a shared database inode before migration and reopens independent files twice", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "aivora-hardlink-"));
+    const store = new ProjectStore(root);
+    try {
+      const ws = store.createProject({ name: "副本", aspectRatio: "16:9" });
+      const id = ws.project.id;
+      store.closeAll();
+      const alias = path.join(root, "other.db");
+      linkSync(path.join(ws.dirPath, "project.db"), alias);
+      expect(() => store.openProject(id)).toThrow("独立文件");
+      unlinkSync(alias);
+      for (let i = 0; i < 2; i++) {
+        expect(store.openProject(id).episodes[0]!.id).toBe(ws.episodes[0]!.id);
+        store.closeAll();
+      }
+    } finally { store.closeAll(); rmSync(root, { recursive: true, force: true }); }
+  });
+
   it("freezes an open project when a duplicate ID appears", () => {
     const root = mkdtempSync(path.join(tmpdir(), "aivora-duplicate-"));
     const store = new ProjectStore(root);

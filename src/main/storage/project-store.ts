@@ -82,6 +82,7 @@ export class ProjectStore {
   private getDb(projectId: string, writable = true): SqliteDriver {
     const dir = this.resolveProjectDir(projectId);
     if (!dir) throw new Error("找不到作品或存在相同 ID 的多个目录，已停止操作");
+    const identity = projectFileIdentity(dir);
     this.lockProject(projectId, dir);
     if (this.resolveProjectDir(projectId) !== dir) throw new Error("作品目录在获取写锁时发生变化，已停止操作");
     const existing = this.openDbs.get(projectId);
@@ -96,6 +97,9 @@ export class ProjectStore {
     if (unknown && writable) throw new Error("作品包含未知数据库迁移，仅允许只读和备份。");
     const db = openSqlite(join(dir, "project.db"), { readOnly: unknown });
     try {
+      if (projectFileIdentity(dir) !== identity || db.get<{ id: string }>("SELECT id FROM projects LIMIT 1")?.id !== projectId) {
+        throw new Error("数据库身份在打开期间发生变化，已停止迁移");
+      }
       if (!unknown) { initProjectSchema(db, dir); repairCrossEpisodeScenes(db, dir); }
     } catch (error) {
       db.close();
@@ -103,7 +107,7 @@ export class ProjectStore {
     }
     this.openDbs.set(projectId, db);
     this.openDirs.set(projectId, dir);
-    this.openFileIdentities.set(projectId, projectFileIdentity(dir));
+    this.openFileIdentities.set(projectId, identity);
     if (unknown) this.readOnlyProjects.add(projectId);
     return db;
   }
@@ -210,11 +214,12 @@ export class ProjectStore {
   deleteProject(projectId: string): void {
     const dir = this.resolveProjectDir(projectId);
     if (!dir) throw new Error("找不到作品或存在相同 ID 的多个目录，已停止删除");
+    const identity = projectFileIdentity(dir);
     this.lockProject(projectId, dir);
     if (this.resolveProjectDir(projectId) !== dir) throw new Error("作品目录在获取写锁时发生变化，已停止删除");
     const probe = openSqlite(join(dir, "project.db"), { readOnly: true });
     try { if (hasUnknownProjectMigrations(probe)) throw new Error("作品包含未知数据库迁移，仅允许只读和备份。"); } finally { probe.close(); }
-    if (this.openDbs.has(projectId) && this.openFileIdentities.get(projectId) !== projectFileIdentity(dir)) {
+    if (identity !== projectFileIdentity(dir) || (this.openDbs.has(projectId) && this.openFileIdentities.get(projectId) !== identity)) {
       throw new Error("作品数据库文件已被替换，已停止删除");
     }
     const db = this.openDbs.get(projectId);
