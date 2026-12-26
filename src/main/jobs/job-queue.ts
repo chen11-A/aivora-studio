@@ -111,6 +111,7 @@ export class GenerationJobQueue {
   }
 
   preparePlan(input: {
+    flowExportOnly?: boolean;
     projectId: string;
     shotId: string;
     assetId?: string;
@@ -195,6 +196,9 @@ export class GenerationJobQueue {
   }
 
   async confirmAndRun(rawPlan: GenerationPlan, origin: "single" | "batch" = "single"): Promise<JobExecutionResult> {
+    if (rawPlan.flowExportOnly || rawPlan.planId?.startsWith("flow_") || this.preparedPlans.get(rawPlan.planId)?.flowExportOnly) {
+      throw new Error("Flow 导出计划只用于本地素材包，不可提交 API。请重新准备 API 计划。");
+    }
     const plan = this.resolveAuthoritativePlan(rawPlan);
     if (!plan.canRun || !plan.providerSnapshotJson || !plan.lockedInput) {
       throw new Error(plan.blockingReason || "任务配置不完整，无法开始生成");

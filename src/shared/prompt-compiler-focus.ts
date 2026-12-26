@@ -83,3 +83,10 @@ export function resolveVisualFocus(text: string): "face" | "hand" | "object" | "
   if (hasNoVisiblePeople(currentText)) return "object";
   return "unknown";
 }
+
+/** A character in the cast is not evidence that the camera sees a face. */
+export function suppressFaceDirection(text: string): boolean {
+  const focus = resolveVisualFocus(text);
+  return focus === "hand" || focus === "object" || hasNoVisiblePeople(text) ||
+    NO_FACE_RE.test(splitCurrentShotClauses(text).join("。"));
+}

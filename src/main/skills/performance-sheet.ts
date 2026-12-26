@@ -22,6 +22,7 @@ import {
   type ShotPerformanceSheet,
 } from "../../shared/types/performance-sheet";
 import { resolveActiveSkillPromptBlock } from "./active-skills";
+import { buildOfflineActionBeats, hasExplicitHandAction } from "./offline-action-beats";
 import { isSpeakerOffscreen } from "./onscreen-characters";
 import {
   buildMicroCloseupOfflineDraft,
@@ -53,7 +54,7 @@ export function buildPerformanceSheetUserPrompt(
         firstFrame.mediaPath === shot.spatialBlocking?.bakedFirstFramePath),
   );
   const spatialPlan = shot.spatialBlocking
-    ? `${describeCameraTrajectoryPrompt(shot.spatialBlocking)}；${compileSpatialBlockingPromptLine(shot.spatialBlocking)}`
+    ? `${describeCameraTrajectoryPrompt(shot.spatialBlocking)}；${compileSpatialBlockingPromptLine(shot.spatialBlocking, shot.visualPrompt)}`
     : "";
 
   const epShots = workspace.shots
@@ -126,28 +127,24 @@ export function buildOfflinePerformanceSheet(
   const alignedScript = extractAlignedShotScriptText(workspace, shot);
   const combined = `${alignedScript} ${shot.visualPrompt}`.trim() || shot.title;
   const dur = Math.max(1, Number(shot.durationSec || 4));
-  if (
-    resolveVisualFocus(shot.visualPrompt) === "hand" ||
-    resolveVisualFocus(shot.visualPrompt) === "object" ||
-    hasNoVisiblePeople(shot.visualPrompt)
-  ) {
-    const text = shot.visualPrompt.trim();
-    if (text.length > 2400) throw new Error("手部动作描述过长，请先分镜，避免遗漏原文。");
-    const chunks = text.match(/[\s\S]{1,600}/g) ?? [shot.title];
+  const focus = resolveVisualFocus(shot.visualPrompt);
+  const objectsOnly = hasNoVisiblePeople(shot.visualPrompt);
+  if (focus === "hand" || focus === "object" || objectsOnly ||
+      (focus === "unknown" && hasExplicitHandAction(shot.visualPrompt))) {
+    const source = shot.visualPrompt.trim() ? shot.visualPrompt : shot.title;
+    const draft = buildOfflineActionBeats(source, shot.durationSec);
     return ShotPerformanceSheetSchema.parse({
       profile,
       amplitude: "restrained",
-      intent: hasNoVisiblePeople(shot.visualPrompt) ? "只核对可见物件、遮挡与切点。" : "按画面描述核对手与道具的接触、遮挡及切点；未描述的表演由作者决定。",
+      intent: objectsOnly ? "只核对可见物件、遮挡与切点。" : "按画面描述核对接触、遮挡及切点，未描述的表演由作者决定。",
       openingState: "以画面描述和参考图中的可见状态为准，接触关系待作者核对。",
-      beats: chunks.map((action, i) => ({
-        order: i + 1,
-        timeRange: `${fmtSec((i * dur) / chunks.length)}-${fmtSec(((i + 1) * dur) / chunks.length)}s`,
-        action,
-      })),
-      keepConstraints: ["保持画面描述中的接触、遮挡与空间关系，不补写不可见人物表演。"],
-      endingState: "按画面描述确认手和道具的收镜状态，再核对接缝。",
+      beats: draft.beats,
+      keepConstraints: ["保持画面描述中的接触、遮挡与空间关系，不补写不可见人物表演。", ...draft.constraints],
+      endingState: draft.endingState || "按最后一拍确认收镜状态，再核对接缝。",
       sourceMode: "offline_draft",
-      providerSummary: "本地手部动作草稿（按原描述整理，需作者确认）",
+      providerSummary: draft.needsTimingReview
+        ? "本地动作草稿（原文时间与镜长或相邻拍不一致，请核对时间）"
+        : "本地动作草稿（按原文分拍，未指定的时长为建议值，需作者确认）",
       dependencyDigest: computePerformanceSheetDependencyDigest(workspace, shot),
       updatedAt: new Date().toISOString(),
     });
@@ -395,12 +392,15 @@ export async function runPerformanceSheetProposal(opts: {
   if (!shot) return { ok: false, message: "镜头不存在" };
   const resolvedProfile = opts.profile ?? recommendPerformanceProfile(shot);
   const profileLabel = PERFORMANCE_PROFILE_META[resolvedProfile].label;
+  const localDraft = (message: string) => {
+    try {
+      return { ok: true, sheet: buildOfflinePerformanceSheet(opts.workspace, shot, resolvedProfile), message };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : "生成本地动作草稿失败，请核对画面描述。" };
+    }
+  };
   if (!opts.hasScriptRouting) {
-    return {
-      ok: true,
-      sheet: buildOfflinePerformanceSheet(opts.workspace, shot, resolvedProfile),
-      message: `已生成本地单镜表演单草稿（${profileLabel} · 可编辑并采纳）`,
-    };
+    return localDraft(`已生成本地单镜表演单草稿（${profileLabel} · 可编辑并采纳）`);
   }
   try {
     const activeSkill = resolveActiveSkillPromptBlock(opts.workspace.dirPath, "storyboard");
@@ -417,11 +417,7 @@ export async function runPerformanceSheetProposal(opts: {
     });
     if (!aiRes.ok) {
       if (aiRes.budgetBlocked) return { ok: false, message: aiRes.message };
-      return {
-        ok: true,
-        sheet: buildOfflinePerformanceSheet(opts.workspace, shot, resolvedProfile),
-        message: `${aiRes.message}，已切换本地表演单草稿`,
-      };
+      return localDraft(`${aiRes.message}，已切换本地表演单草稿`);
     }
     const sheet = parsePerformanceSheetJson(
       aiRes.rawText,
@@ -438,11 +434,7 @@ export async function runPerformanceSheetProposal(opts: {
       message: `已生成 AI 单镜表演单（${profileLabel} · 可编辑并采纳）`,
     };
   } catch {
-    return {
-      ok: true,
-      sheet: buildOfflinePerformanceSheet(opts.workspace, shot, resolvedProfile),
-      message: "AI 表演单解析失败，已回退本地表演单草稿",
-    };
+    return localDraft("AI 表演单解析失败，已回退本地表演单草稿");
   }
 }
 

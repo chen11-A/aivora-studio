@@ -1,3 +1,5 @@
+import { suppressFaceDirection } from "./prompt-compiler-focus";
+
 /**
  * Prompt Inversion Distillation & CLEAN_GRID storyboard prompt builder:
  * - Upstream first-frame image prompts carry rich static visual DNA (appearance, wardrobe, lighting).
@@ -30,7 +32,9 @@ export function distillMotionOnlyVideoPrompt(params: {
   return [
     motionCore,
     `${cam}${dur ? `，${dur}` : ""}`,
-    "保持首帧角色五官、服饰与场景光影完全一致，仅执行上述动作与运镜。",
+    suppressFaceDirection(raw)
+      ? "延续首帧可见主体的位置、遮挡关系与光影，只执行指定动作与运镜。"
+      : "保持首帧角色五官、服饰与场景光影完全一致，仅执行上述动作与运镜。",
   ]
     .filter(Boolean)
     .join("；");

@@ -22,7 +22,7 @@ import type {
 } from "../../shared/types/jobs";
 import type { CapabilityKey } from "../../shared/types/provider";
 import { isOmniVideo, videoQuality } from "../../shared/video-quality";
-import { GROK_API } from "../auth/grok-oauth";
+import { selectPlanProvider } from "./plan-provider";
 import {
   buildVideoDirectionSuffix,
   compileShotContinuityDirectivesSection,
@@ -39,7 +39,7 @@ import {
 import { buildPlanDurationNote } from "./plan-duration-note";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
-import { hasPendingJobForInputInDb, type LockedProviderSnapshot } from "./job-persistence";
+import { hasPendingJobForInputInDb } from "./job-persistence";
 import {
   checkRequiredReferenceUploadSupport,
   evaluateLivePreprodForShot,
@@ -63,6 +63,7 @@ export function buildGenerationPlan(params: {
     kind: "image" | "video" | "speech";
     targetRole?: ImageTargetRole;
     qualityTier?: VideoQualityTier;
+    flowExportOnly?: boolean;
   };
 }): GenerationPlan {
   const { projects, globalConfig, activeInputHashes, extensions, input } = params;
@@ -122,60 +123,12 @@ export function buildGenerationPlan(params: {
 
   const capability: CapabilityKey =
     input.kind === "speech" ? "tts" : input.kind === "video" ? "video" : "image";
-  const snapshot = globalConfig.getSnapshot();
-  const shotOverride = shot?.modelOverride?.[capability] ?? null;
-  const binding = shotOverride ?? snapshot.routing[capability];
-
-  let providerLabel = "未配置模型";
-  let protocol = "none";
-  let modelId = "";
-  let lockedSnap: LockedProviderSnapshot | null = null;
-  let blockingReason: string | null = null;
+  const flowExportOnly = input.flowExportOnly === true;
+  if (flowExportOnly && (input.assetId || input.targetRole)) throw new Error("请从分镜进入 Flow 视频导出");
+  const route = selectPlanProvider(globalConfig, shot, capability, flowExportOnly, Boolean(prepared.primaryReferenceMediaPath));
+  const { binding, providerLabel, protocol, modelId, lockedSnap } = route;
+  let blockingReason = route.blockingReason;
   let modelPolicyNotice: string | null = null;
-
-  if (!binding) {
-    blockingReason = `请先在「模型中心」为「${capability === "image" ? "生图定妆" : capability === "video" ? "生成视频" : "人物配音"}」指定默认模型。`;
-  } else if (binding.source === "oauth") {
-    const acc = snapshot.oauthAccounts.find((a) => a.providerId === binding.sourceId);
-    if (!acc || acc.status !== "connected") {
-      blockingReason = "所选官方账号尚未登录或登录已过期，请前往「模型中心」重新授权。";
-    } else {
-      providerLabel = acc.displayName;
-      protocol = acc.providerId === "grok-web" ? "oauth-grok" : "oauth-chatgpt";
-      modelId = binding.modelId;
-      lockedSnap = {
-        source: "oauth",
-        sourceId: acc.providerId,
-        providerLabel: acc.displayName,
-        protocol: acc.providerId === "grok-web" ? "oauth-grok" : "oauth-chatgpt",
-        baseUrl: acc.providerId === "grok-web" ? GROK_API : "https://api.openai.com/v1",
-        modelId,
-      };
-    }
-  } else {
-    const provider = snapshot.providers.find((p) => p.id === binding.sourceId);
-    if (!provider || !provider.enabled || !provider.hasSecret) {
-      if (provider) {
-        providerLabel = provider.name;
-        protocol = provider.protocol;
-        modelId = binding.modelId;
-      }
-      blockingReason = "所选厂家未启用或尚未保存 API 密钥/令牌，请前往「模型中心」检查。";
-    } else {
-      providerLabel = provider.name;
-      protocol = provider.protocol;
-      modelId = binding.modelId;
-      lockedSnap = {
-        source: "provider",
-        sourceId: provider.id,
-        providerLabel: provider.name,
-        protocol: provider.protocol,
-        baseUrl: provider.baseUrl,
-        modelId,
-        klingMode: prepared.primaryReferenceMediaPath ? "image2video" : "text2video",
-      };
-    }
-  }
 
   const qualityTier = input.kind === "video"
     ? videoQuality(isOmniVideo(protocol, modelId), shot?.modelOverride?.draftQuality, input.qualityTier)
@@ -310,6 +263,8 @@ export function buildGenerationPlan(params: {
       ? compileEffectiveNegativePrompt(ws, shot, protocol)
       : "";
 
+  const usesMotionVideo = Boolean(refVideoPath && refVideoSha256 &&
+    (protocol === "seedance-video" || protocol === "comfy-worker"));
   const videoDirectionSuffix =
     shot && input.kind === "video"
       ? buildVideoDirectionSuffix({
@@ -318,7 +273,8 @@ export function buildGenerationPlan(params: {
           compositionTrial: confirmedFirstFrame?.providerInfo === COMPOSITION_TRIAL_LABEL,
           mode: videoGenMode,
           hasLastFrame: Boolean(endFramePath && lastFrameSha256),
-          hasReferenceVideo: Boolean(refVideoPath && refVideoSha256),
+          hasReferenceVideo: usesMotionVideo,
+          sentImageCount: sentReferenceItems.length,
           nativeAudioEnabled,
           suppressLipSync: preprod.suppressLipSync,
           protocol,
@@ -326,8 +282,8 @@ export function buildGenerationPlan(params: {
         })
       : "";
   const geminiOpeningRole =
-    protocol === "gemini-official" && input.kind === "video" && videoGenMode === "first_frame" &&
-    confirmedFirstFrame?.mediaPath && confirmedFirstFrame.mediaPath === prepared.primaryReferenceMediaPath
+    protocol === "gemini-official" && input.kind === "video" && sentReferenceItems.length === 1 &&
+    confirmedFirstFrame?.mediaPath && confirmedFirstFrame.mediaPath === sentReferenceItems[0]?.mediaPath
       ? "\n唯一输入图是本镜起始构图，而不是通用人物参考；首个动作从图中状态自然延续。"
       : "";
   const baseVisualPrompt = applyMultiRefSlotHeader({
@@ -361,8 +317,6 @@ export function buildGenerationPlan(params: {
   if (!blockingReason && afterExt.blockingReason) blockingReason = afterExt.blockingReason;
   const promptPreview = `${basePromptPreview}${afterExt.promptSuffix}`;
   const spatial = shot?.spatialBlocking;
-  const usesMotionVideo = Boolean(refVideoPath && refVideoSha256 &&
-    (protocol === "seedance-video" || protocol === "comfy-worker"));
   const speechVoice =
     shot && input.kind === "speech" ? resolveShotSpeechVoiceId(shot, ws.assets) : "";
   const { style: speechStyle, skipped: speechStyleSkipped } = planSpeechStyle(input.kind, shot, lockedSnap);
@@ -435,7 +389,7 @@ export function buildGenerationPlan(params: {
   const upstreamDurationNote = buildPlanDurationNote({ shot: shot ?? null, kind: input.kind, protocol, modelId, endFramePath, videoGenMode, nativeAudioEnabled, isEndFrameImage, hasFirstFrame: Boolean(confirmedFirstFrame), resolution: tierSpec?.pricingResolution });
 
   return {
-    planId: `pln_${randomUUID().replaceAll("-", "").slice(0, 10)}`,
+    planId: `${flowExportOnly ? "flow" : "pln"}_${randomUUID().replaceAll("-", "").slice(0, 10)}`,
     projectId: input.projectId,
     shotId: input.shotId,
     assetId: input.assetId ?? null,
@@ -467,7 +421,7 @@ export function buildGenerationPlan(params: {
     speechStyleSkipped: speechStyleSkipped || undefined,
     injectedRefs: input.kind === "speech" ? [] : prepared.injectedRefs,
     missingRequiredRefs,
-    modelPolicyNotice: [modelPolicyNotice, tierSpec?.notice, ...beforeExt.notices, ...afterExt.notices].filter(Boolean).join(" ") || null,
+    modelPolicyNotice: [modelPolicyNotice, flowExportOnly ? "仅在本机准备素材。实际模型、画质与点数以 Flow 提交前显示为准。" : tierSpec?.notice, ...beforeExt.notices, ...afterExt.notices].filter(Boolean).join(" ") || null,
     videoGenMode: input.kind === "video" ? videoGenMode : undefined,
     firstFramePath: confirmedFirstFrame?.mediaPath ?? null,
     lastFramePath: endFramePath,
@@ -484,7 +438,8 @@ export function buildGenerationPlan(params: {
     inputSha256,
     providerSnapshotJson: lockedSnap ? JSON.stringify(lockedSnap) : "",
     lockedInput,
-    canRun: blockingReason === null,
+    ...(flowExportOnly ? { flowExportOnly: true } : {}),
+    canRun: !flowExportOnly && blockingReason === null,
     blockingReason,
   };
 }

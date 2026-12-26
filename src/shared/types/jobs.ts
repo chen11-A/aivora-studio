@@ -192,6 +192,8 @@ export type LockedGenerationInput = {
 };
 
 export type GenerationPlan = {
+  /** Local handoff only. Never valid for confirmAndRun. */
+  flowExportOnly?: boolean;
   priorSucceededJobId?: string;
   regenerateForJobId?: string;
   planId: string;

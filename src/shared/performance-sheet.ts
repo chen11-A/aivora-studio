@@ -226,7 +226,7 @@ export function formatPlainFlowPrompt(workspace: ProjectWorkspace, shot: Shot): 
   const lighting = resolveSceneLightingNotes(workspace, shot);
   const prevShot = findPreviousEpisodeShot(workspace, shot);
   const continuityDirectives = compileConcreteContinuityDirectives(workspace, shot, prevShot);
-  const spatialLine = compileSpatialBlockingPromptLine(shot.spatialBlocking);
+  const spatialLine = compileSpatialBlockingPromptLine(shot.spatialBlocking, shot.visualPrompt);
   const positiveGuard = buildPositiveAntiDriftLine(workspace, shot);
   const audioContract = buildAudioMouthContract(workspace, shot, shot.nativeAudioEnabled ?? true);
   return [
@@ -256,7 +256,7 @@ export function compilePerformanceSheetPrompt(
   const locAsset = resolveShotSceneAsset(workspace, shot);
   const prevShot = findPreviousEpisodeShot(workspace, shot);
   const continuityDirectives = compileConcreteContinuityDirectives(workspace, shot, prevShot);
-  const spatialLine = compileSpatialBlockingPromptLine(shot.spatialBlocking);
+  const spatialLine = compileSpatialBlockingPromptLine(shot.spatialBlocking, shot.visualPrompt);
   const visibleChars = shot.characterAssetIds
     .map((id) => workspace.assets.find((a) => a.id === id))
     .filter((a): a is NonNullable<typeof a> => Boolean(a))

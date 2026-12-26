@@ -206,7 +206,7 @@ export default function SpatialStageModal(props: Props) {
     () => evaluate180AxisContinuity(blocking, prevEffectiveBlocking),
     [blocking, prevEffectiveBlocking],
   );
-  const promptPreview = useMemo(() => compileSpatialBlockingPromptLine(blocking), [blocking]);
+  const promptPreview = useMemo(() => compileSpatialBlockingPromptLine(blocking, currentShot.visualPrompt), [blocking, currentShot.visualPrompt]);
 
   const resolveMediaSrc = (rel: string | null | undefined) => {
     if (!rel || isSvgPlaceholderPath(rel)) return null;

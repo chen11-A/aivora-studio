@@ -1,3 +1,4 @@
+import { suppressFaceDirection } from "../../shared/prompt-compiler-focus";
 import { compileConcreteContinuityDirectives } from "../../shared/continuity-validator";
 import {
   buildAudioMouthContract,
@@ -51,7 +52,7 @@ export function compileShotContinuityDirectivesSection(input: {
     input.prevShot ?? null,
     input.target ?? "video",
   );
-  const spatialLine = compileSpatialBlockingPromptLine(input.shot.spatialBlocking);
+  const spatialLine = compileSpatialBlockingPromptLine(input.shot.spatialBlocking, input.shot.visualPrompt);
   const promptParts = spatialLine ? [...directives, spatialLine] : [...directives];
   const up = input.upstreamAdoptedTake;
   if (input.target !== "end_frame" && up && up.usedTailAnchor && up.takeId) {
@@ -84,6 +85,7 @@ export function buildVideoDirectionSuffix(input: {
   compositionTrial?: boolean;
   hasLastFrame: boolean;
   hasReferenceVideo: boolean;
+  sentImageCount: number;
   nativeAudioEnabled: boolean;
   suppressLipSync?: boolean;
   protocol?: string;
@@ -97,15 +99,18 @@ export function buildVideoDirectionSuffix(input: {
     lines.push(
       "首尾帧自然物理演进：严格从首帧姿态、光线与构图平稳过渡到尾帧目标状态，中间动作遵循惯性与物理因果，严禁画面突变或跳帧。",
     );
-  } else if (input.mode === "multimodal_ref") {
+  } else if (input.mode === "multimodal_ref" && input.sentImageCount > 1) {
     lines.push(
-      "多参考资产一致性：严格锁定所有输入参考图中的角色面部五官、服装细节与场景空间布局，不漂移、不换脸。",
+      suppressFaceDirection(input.shot.visualPrompt)
+        ? "多参考资产一致性：保持已指定的可见主体、道具和场景空间关系。"
+        : "多参考资产一致性：严格锁定所有输入参考图中的角色面部五官、服装细节与场景空间布局，不漂移、不换脸。",
     );
   }
 
   if (input.hasReferenceVideo && !input.compositionTrial) {
     lines.push(
-      "参考视频运镜与节奏：复刻参考视频的镜头运动轨迹、推进节奏与物理动态质感，主体与场景严格使用已锁定参考图。",
+      "参考视频运镜与节奏：复刻参考视频的镜头运动轨迹、推进节奏与物理动态质感。" +
+        (input.sentImageCount ? "主体与场景使用已锁定参考图。" : ""),
     );
   }
 

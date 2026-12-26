@@ -1,0 +1,102 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { GEMINI_OMNI_VIDEO_MODEL } from "../../shared/types/provider";
+import { autoInferShotBlocking, compileSpatialBlockingPromptLine } from "../../shared/spatial-auto-blocking";
+import { distillMotionOnlyVideoPrompt } from "../../shared/prompt-distiller";
+import { OAuthManager } from "../auth/auth-manager";
+import { GlobalConfigStore } from "../storage/global-store";
+import { ProjectStore } from "../storage/project-store";
+import { GenerationJobQueue } from "./job-queue";
+
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "flow-preview-"));
+  const projects = new ProjectStore(join(root, "workspace"));
+  const config = new GlobalConfigStore(join(root, "config"), {
+    isAvailable: () => true,
+    encryptToBase64: (v) => Buffer.from(v).toString("base64"),
+    decryptFromBase64: (v) => Buffer.from(v, "base64").toString(),
+  });
+  const fetcher = vi.fn(async () => { throw new Error("unexpected external request"); });
+  const queue = new GenerationJobQueue(projects, config, new OAuthManager(config, async () => undefined), fetcher);
+  const ws = projects.createProject({ name: "夜航", aspectRatio: "9:16" });
+  const shot = ws.shots[0]!;
+  const ids = { projectId: ws.project.id, shotId: shot.id };
+  projects.updateShot({ ...ids, durationSec: 4, visualPrompt: "只拍手，指尖按住船票，沿虚线撕开。", videoGenMode: "multimodal_ref" });
+  const prepare = () => queue.preparePlan({ ...ids, kind: "video", flowExportOnly: true });
+  const close = () => { projects.closeAll(); config.close(); rmSync(root, { recursive: true, force: true }); };
+  return { root, queue, config, projects, fetcher, ws, shot, ids, prepare, close };
+}
+
+it("previews Omni without a provider and never authorizes paid dispatch, even after changing flags", async () => {
+  const f = fixture();
+  try {
+    const plan = f.prepare();
+    expect(plan).toMatchObject({ flowExportOnly: true, canRun: false, blockingReason: null,
+      providerSnapshotJson: "", modelId: GEMINI_OMNI_VIDEO_MODEL, qualityTier: "draft" });
+    expect(plan.lockedInput?.finalPrompt).toContain("船票");
+    expect(f.queue.detectPlanDrift(plan)).toEqual({ drifted: false, reasons: [] });
+    expect(plan.lockedInput?.finalPrompt).not.toMatch(/纸页或信角|五官|闭口/);
+    expect(plan.lockedInput?.finalPrompt).not.toMatch(/多参考资产一致性|参考视频运镜与节奏|锁定所有输入参考/);
+    await expect(f.queue.confirmAndRun(plan)).rejects.toThrow(/Flow/);
+    await expect(f.queue.confirmAndRun({ ...plan, canRun: true, flowExportOnly: false, providerSnapshotJson: "{}" })).rejects.toThrow(/Flow/);
+    expect(f.config.getSnapshot().providers).toHaveLength(0);
+    expect(f.projects.openProject(f.ids.projectId).jobs).toHaveLength(0);
+    expect(f.fetcher).not.toHaveBeenCalled();
+  } finally { f.close(); }
+});
+
+it("uses the same compiler and first-frame bytes as a configured Omni plan without changing the route", () => {
+  const f = fixture();
+  try {
+    const file = join(f.root, "frame.png");
+    writeFileSync(file, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rrsAAAAASUVORK5CYII=", "base64"));
+    f.projects.importShotTakeFromPath({ ...f.ids, kind: "image", sourceFilePath: file });
+    f.projects.updateShot({ ...f.ids, videoGenMode: "first_frame" });
+    const manual = f.prepare();
+    expect(manual.blockingReason).toBeNull();
+    expect(manual.visualInputs?.images).toHaveLength(1);
+    expect(manual.lockedInput?.finalPrompt).not.toContain("五官");
+    const provider = f.config.saveProvider({ name: "offline", protocol: "gemini-official",
+      baseUrl: "https://generativelanguage.googleapis.com", apiKey: "fixture", models: [GEMINI_OMNI_VIDEO_MODEL], enabled: true });
+    f.config.updateRouting({ video: { source: "provider", sourceId: provider.id, modelId: GEMINI_OMNI_VIDEO_MODEL },
+      image: null, script: null, tts: null });
+    const api = f.queue.preparePlan({ ...f.ids, kind: "video", qualityTier: "draft" });
+    expect(api.canRun, api.blockingReason ?? undefined).toBe(true);
+    expect(api.lockedInput).toEqual(manual.lockedInput);
+    expect(f.prepare().providerSnapshotJson).toBe("");
+    expect(f.config.getSnapshot().routing.video?.sourceId).toBe(provider.id);
+    expect(f.queue.detectPlanDrift(manual).drifted).toBe(false);
+    f.projects.updateShot({ ...f.ids, visualPrompt: "只拍手，手指离开船票。" });
+    expect(f.queue.detectPlanDrift(manual).drifted).toBe(true);
+  } finally { f.close(); }
+});
+
+it("keeps missing-media blockers in a manual plan without advertising unprovided references", () => {
+  const f = fixture();
+  try {
+    f.projects.updateShot({ ...f.ids, videoGenMode: "first_last" });
+    expect(f.prepare().blockingReason).toMatch(/首帧|尾帧/);
+    expect(() => f.queue.preparePlan({ ...f.ids, kind: "speech", flowExportOnly: true })).toThrow();
+  } finally { f.close(); }
+});
+
+it("retains camera and lighting but omits face directions when only hands are in view", () => {
+  const f = fixture();
+  try {
+    const spatial = autoInferShotBlocking({ workspace: f.ws, shot: f.shot });
+    spatial.actors.push({
+      assetId: "pilot", label: "领航员", colorHex: "#123456", startPos: [0,0,0],
+      endPos: [0,0,0], yawDeg: 90, actionPose: "idle", propKind: "none",
+    });
+    const hand = "手部特写，指尖按住车票。";
+    const line = compileSpatialBlockingPromptLine(spatial, hand);
+    expect(line).toContain("主光源");
+    expect(line).toContain("运镜");
+    expect(line).not.toMatch(/固定为|朝向镜头/);
+    expect(compileSpatialBlockingPromptLine(spatial, "人物面部特写")).toContain("固定为");
+    expect(distillMotionOnlyVideoPrompt({ visualPrompt: hand, hasLockedFirstFrame: true })).not.toContain("五官");
+    expect(distillMotionOnlyVideoPrompt({ visualPrompt: "人物面部特写", hasLockedFirstFrame: true })).toContain("五官");
+  } finally { f.close(); }
+});

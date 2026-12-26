@@ -2,6 +2,7 @@ import { isKnownValue, resolveShotEffectiveZone } from "./continuity-validator";
 import {
   hasNoVisiblePeople,
   resolveVisualFocus,
+  suppressFaceDirection,
   visualFocusConflict,
 } from "./prompt-compiler-focus";
 import { resolveShotContinuityPlan } from "./shot-seam-helpers";
@@ -283,7 +284,7 @@ export function resolveShotAntiDriftRules(
       positiveLocks.push("五官骨相与皮肤自然肌理连贯，对焦锁定眼睛不抽动");
     } else if (focus === "hand") {
       tags.push("手部动作对焦");
-      positiveLocks.push("对焦保持指尖及其接触的纸页或信角，接触与遮挡关系连贯");
+      positiveLocks.push("对焦保持指尖及其接触的物件，接触与遮挡关系连贯");
     } else if (focus === "object") {
       tags.push("物体对焦");
       positiveLocks.push("对焦沿用画面描述指定的物体位置，保持焦平面稳定");
@@ -294,8 +295,7 @@ export function resolveShotAntiDriftRules(
   }
   if (
     isShotSilentOnScreen(workspace, shot) &&
-    resolveVisualFocus(shot.visualPrompt) !== "hand" &&
-    !hasNoVisiblePeople(shot.visualPrompt)
+    !suppressFaceDirection(shot.visualPrompt)
   ) {
     tags.push("无台词全程闭口");
     negativeTokens.push("无故张嘴", "假口型循环", "多余露齿");
@@ -376,7 +376,7 @@ export function buildAudioMouthContract(
   const offscreenDirection = silent && dialogue ? "画外对白交给后期配音，不为画外对白新增入画人物。" : "";
   if (
     silent &&
-    (resolveVisualFocus(shot.visualPrompt) === "hand" || hasNoVisiblePeople(shot.visualPrompt))
+    suppressFaceDirection(shot.visualPrompt)
   ) {
     if (nativeAudioEnabled) {
       return `音画与口型：仅保留与画面动作同步的自然环境底噪与细微物理声效，不配背景音乐与额外人声。${offscreenDirection}`;
@@ -396,8 +396,8 @@ export function buildAudioMouthContract(
 }
 
 /**
- * Formats a persisted, fresh ShotPerformanceSheet into a compact, budget-disciplined directive block
- * for direct API video models (Kling / Seedance / Veo / ComfyUI / Grok).
+ * Keep all authored beats and constraints in the text used for both submission
+ * and approval drift checks. Provider-specific limits belong in preflight.
  */
 export function buildCompactPerformanceBlock(sheet: ShotPerformanceSheet): string {
   const profileKey = sheet.profile ?? "standard";
@@ -411,13 +411,12 @@ export function buildCompactPerformanceBlock(sheet: ShotPerformanceSheet): strin
   if (sheet.intent.trim()) lines.push(`表演意图：${sheet.intent.trim()}`);
   if (sheet.openingState.trim()) lines.push(`开场起势：${sheet.openingState.trim()}`);
   const beats = sheet.beats
-    .slice(0, 5)
     .map((b, idx) => `${b.timeRange?.trim() ? `${b.timeRange.trim()}｜` : `${idx + 1}. `}${b.action.trim()}`)
     .filter(Boolean);
   if (beats.length > 0) {
     lines.push(`动作节拍：\n${beats.join("\n")}`);
   }
-  const keeps = sheet.keepConstraints.map((k) => k.trim()).filter(Boolean).slice(0, 5);
+  const keeps = sheet.keepConstraints.map((k) => k.trim()).filter(Boolean);
   if (keeps.length > 0) {
     lines.push(`守恒约束：${keeps.join("；")}`);
   }
