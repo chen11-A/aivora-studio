@@ -384,13 +384,16 @@ describe("《最后一班渡船》端到端抓包、尾帧接缝与换版保护�
     expect(flowC.prompt).toContain("钥匙始终由沈叔持有");
 
     const packOutRoot = path.join(base, "flow-pack");
+    expect(exportExternalShotPack({ workspace: wsForFlow, projectDir: wsForFlow.dirPath,
+      episodeId: epId, targetDir: packOutRoot }).message).toContain("待复核");
+    reviewSheet(shotA.id);
     const packRes = exportExternalShotPack({
-      workspace: wsForFlow,
+      workspace: projects.openProject(projectId),
       projectDir: wsForFlow.dirPath,
       episodeId: epId,
       targetDir: packOutRoot,
     });
-    expect(packRes.ok).toBe(true);
+    expect(packRes.ok, packRes.message).toBe(true);
     const manifest = readExternalPackManifest(packRes.outputDir!);
     const manifestShotB = manifest?.shots.find((s) => s.shotId === shotB.id);
     expect(manifestShotB?.referenceAssetShas.some((s) => s.includes("露天码头"))).toBe(true);

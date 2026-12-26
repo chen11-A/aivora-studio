@@ -196,11 +196,9 @@ describe("Single-shot performance sheet + Flow external-pack loop", () => {
       episodeId: epId,
       targetDir: packDirStale,
     });
-    expect(expStale.ok).toBe(true);
-    const mdStale = readFileSync(path.join(expStale.outputDir!, "提示词总表.md"), "utf8");
-    expect(mdStale).toContain("表演单状态");
-    expect(mdStale).toContain("待复核");
-    expect(mdStale).not.toContain("克制停顿后确认门外来人（用户手改）");
+    expect(expStale.ok).toBe(false);
+    expect(expStale.message).toContain("待复核");
+    expect(expStale.outputDir).toBeUndefined();
 
     // 3. Explicit user confirmation refreshes dependencyDigest -> ready again!
     const refreshedDigest = computePerformanceSheetDependencyDigest(wsStale, staleShot);

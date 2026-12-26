@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { sha256FileSyncChunked } from "../storage/cas-file";
 import { detectFirstFrameCriticalChecks, type FirstFrameCriticalKind } from "../../shared/first-frame-critical";
 import { resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
@@ -14,7 +14,7 @@ function reviewInputs(ws: ProjectWorkspace, shot: Shot): { conditions: FirstFram
   const file = take?.mediaPath && resolveConfinedMediaPath(ws.dirPath, take.mediaPath);
   if (!take || !file) return { conditions, digest: null };
   try {
-    const mediaDigest = createHash("sha256").update(readFileSync(file)).digest("hex");
+    const mediaDigest = sha256FileSyncChunked(file);
     const digest = createHash("sha256").update(JSON.stringify({ projectId: ws.project.id, shotId: shot.id, episodeId: shot.episodeId,
       prompt: shot.visualPrompt, sourceSpan: shot.sourceSpan, scriptText: episode?.scriptText ?? "", takeId: take.id, mediaDigest, conditions })).digest("hex");
     return { conditions, digest, mediaPath: take.mediaPath };

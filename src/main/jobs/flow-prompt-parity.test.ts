@@ -84,6 +84,12 @@ it.each(["plain", "confirmed sheet", "stale sheet"] as const)(
     const pack = exportExternalShotPack({
       workspace, projectDir: workspace.dirPath, targetDir: root, episodeId: shot.episodeId,
     });
+    if (variant === "stale sheet") {
+      expect(pack.ok).toBe(false);
+      expect(pack.message).toContain("待复核");
+      expect(pack.outputDir).toBeUndefined();
+      return;
+    }
     expect(pack.ok).toBe(true);
     const packDir = pack.outputDir!;
     const txt = readFileSync(path.join(packDir, "提示词总表.txt"), "utf8");
@@ -99,7 +105,7 @@ it.each(["plain", "confirmed sheet", "stale sheet"] as const)(
       finalPromptSha256: createHash("sha256").update(txtPrompt!, "utf8").digest("hex").slice(0, 16),
     });
     expect(txt).not.toContain("表演单Flow提示词:");
-    expect(md.includes("表演单状态")).toBe(variant === "stale sheet");
+    expect(md).not.toContain("表演单状态");
     const localReceipt = readFileSync(path.join(workspace.dirPath, ".aivora", "external-pack-runs", `${manifest.exportRunId}.json`), "utf8");
     expect(JSON.parse(localReceipt)).toEqual(manifest);
   }),

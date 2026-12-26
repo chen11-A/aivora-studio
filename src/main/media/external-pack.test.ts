@@ -1,3 +1,4 @@
+import { prepareFirstFrameCriticalReview, confirmFirstFrameCriticalReview } from "../jobs/first-frame-critical-review";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -144,6 +145,23 @@ describe("external web workflow pack export & drop-folder batch import", () => {
       kind: "video",
       sourceFilePath: existingVid,
     });
+    // Placeholders cannot satisfy a required visual check. Verify the stop,
+    // then supply real frames only for the flagged shots.
+    let realFrames = 1;
+    for (const shot of epShots) {
+      const id = demo.project.id;
+      const initial = prepareFirstFrameCriticalReview(projects, id, shot.id);
+      if (!initial.conditions.length) continue;
+      if (!initial.ok) {
+        expect(exportExternalShotPack({ workspace: projects.openProject(id), projectDir: demo.dirPath,
+          episodeId: epId, targetDir: base }).message).toContain("待核");
+        projects.importShotTakeFromPath({ projectId: id, shotId: shot.id, kind: "image", sourceFilePath: framePng });
+        realFrames++;
+      }
+      const preview = prepareFirstFrameCriticalReview(projects, id, shot.id);
+      expect(confirmFirstFrameCriticalReview(projects, id, shot.id, preview.conditions, preview.digest!).ok).toBe(true);
+    }
+    expect(realFrames).toBeLessThan(epShots.length);
     const wsBefore = projects.openProject(demo.project.id);
     const shot2OrigVideoTakeId = wsBefore.shots.find((s) => s.id === epShots[1]!.id)!.selectedVideoTakeId!;
 
@@ -156,10 +174,10 @@ describe("external web workflow pack export & drop-folder batch import", () => {
       episodeId: epId,
       targetDir: exportTarget,
     });
-    expect(exported.ok).toBe(true);
+    expect(exported.ok, exported.message).toBe(true);
     expect(exported.exportedShotsCount).toBe(epShots.length);
-    expect(exported.copiedFirstFramesCount).toBe(1);
-    expect(exported.missingFirstFramesCount).toBe(epShots.length - 1);
+    expect(exported.copiedFirstFramesCount).toBe(realFrames);
+    expect(exported.missingFirstFramesCount).toBe(epShots.length - realFrames);
     expect(existsSync(path.join(exported.outputDir!, "提示词总表.md"))).toBe(true);
     expect(existsSync(path.join(exported.outputDir!, "提示词总表.txt"))).toBe(true);
     expect(readFileSync(path.join(exported.outputDir!, "提示词总表.md"), "utf8")).toContain("镜 01");

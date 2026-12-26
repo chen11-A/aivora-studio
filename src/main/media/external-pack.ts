@@ -1,4 +1,4 @@
-import { firstFrameCriticalBlock } from "../jobs/first-frame-critical-review";
+import { flowDispatchBlock } from "../jobs/flow-dispatch";
 import { randomUUID } from "node:crypto";
 import {
   constants as fsConstants,
@@ -102,7 +102,7 @@ export function exportExternalShotPack(input: {
     : indexedShots.filter((e) => e.shot.videoPlanMode === "skip").length;
 
   for (const { shot } of targetEntries) {
-    const critical = firstFrameCriticalBlock(input.workspace, shot);
+    const critical = flowDispatchBlock(input.workspace, shot);
     if (critical) return { ok: false, message: shot.title + " · " + critical };
   }
   if (targetEntries.length === 0) {
@@ -195,9 +195,6 @@ export function exportExternalShotPack(input: {
       `- **景别 / 运镜 / 时长**：${shot.scale} / ${shot.cameraMove} / ${shot.durationSec}s`,
       `- **已确认参考设定**：${refSummary}`,
       shot.dialogue.trim() ? `- **台词**：${shot.speaker ? `${shot.speaker}：` : ""}${shot.dialogue.trim()}` : "- **台词**：无",
-      ...(flowRes.skippedStaleSheet
-        ? ["- **表演单状态**：待复核（镜头时长、剧本、在场角色或参考已变更，本次未沿用旧表演单，请回分镜页确认或重生成）"]
-        : []),
       `- **中文提示词（即梦 / 可灵推荐）**：`,
       "```text",
       prepared.finalPrompt,
@@ -215,7 +212,6 @@ export function exportExternalShotPack(input: {
       ...(spatialGuide.refVideoRelNote ? [`3D空间走位参考: ${spatialGuide.refVideoRelNote}`] : []),
       ...(spatialGuide.endFrameRelNote ? [`目标尾帧: ${spatialGuide.endFrameRelNote}`] : []),
       `回流命名: ${num}.mp4`,
-      ...(flowRes.skippedStaleSheet ? ["表演单状态: 待复核（已按原提示词导出，未自动沿用旧单）"] : []),
       `中文提示词: ${prepared.finalPrompt.replace(/\n+/g, " ")}`,
       `Flow提示词: ${flowRes.prompt}`,
       "------------------------------------------------------------",

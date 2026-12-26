@@ -1,3 +1,4 @@
+import { exportExternalShotPack } from "../media/external-pack";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -21,13 +22,17 @@ it("门、手、铃分别确认且绑定首帧内容，改写原文件后失效"
       db.run("UPDATE shots SET selected_image_take_id = ? WHERE id = ?", "take1", shotId);
     });
     const current = () => projects.openProject(projectId);
+    const pack = () => exportExternalShotPack({workspace: current(), projectDir: ws.dirPath, episodeId: ws.shots[0]!.episodeId, targetDir: root});
+    expect(pack().message).toContain("待核");
     expect(firstFrameCriticalBlock(current(), current().shots[0]!)).toContain("待核");
     const preview = prepareFirstFrameCriticalReview(projects, projectId, shotId);
     expect(preview.conditions).toEqual(["door_closed", "hand_contact", "bell_attachment"]);
     expect(confirmFirstFrameCriticalReview(projects, projectId, shotId, ["door_closed"], preview.digest!).ok).toBe(false);
     expect(confirmFirstFrameCriticalReview(projects, projectId, shotId, preview.conditions, preview.digest!).ok).toBe(true);
     expect(firstFrameCriticalBlock(current(), current().shots[0]!)).toBeNull();
+    expect(pack().ok).toBe(true);
     writeFileSync(file, "first frame B");
+    expect(pack().message).toContain("待核");
     expect(firstFrameCriticalBlock(current(), current().shots[0]!)).toContain("待核");
     expect(confirmFirstFrameCriticalReview(projects, projectId, shotId, preview.conditions, preview.digest!).ok).toBe(false);
   } finally { projects.closeAll(); rmSync(root, { recursive: true, force: true }); }
