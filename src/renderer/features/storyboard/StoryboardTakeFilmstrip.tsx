@@ -1,3 +1,4 @@
+import { FlowReturnButton } from "./FlowReturnButton";
 import { Check, Columns2, Download, ExternalLink, Package, Plus, Star, Upload, X } from "lucide-react";
 import { isVideoMediaPath } from "@shared/media-selection";
 import type { Shot, Take } from "@shared/types/domain";
@@ -147,6 +148,7 @@ export function StoryboardTakeFilmstrip(props: {
                 <Upload className="w-3 h-3" />
                 <span>导入视频候选</span>
               </button>
+              <FlowReturnButton shot={currentShot} />
               <button type="button" data-testid="import-video-and-adopt" onClick={() => onImportTake(currentShot.id, "video", true)} className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:underline">导入并采用视频</button>
               <button
                 type="button"

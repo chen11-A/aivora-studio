@@ -143,6 +143,10 @@ function collectActionEvents(
         const idx = m.index ?? 0;
         const before = clause.slice(0, idx);
         const after = clause.slice(idx + m[0].length);
+        // “尚未抽出的部分” names the remaining portion, not a second action.
+        // Skip only that relative clause. A verb governing it still counts.
+        if (m[0] === "抽出" && /(?:尚未|未)$/.test(before) &&
+            /^的(?:部分|那部分|另一半|一半)/.test(after)) continue;
         const isCancelled = CANCEL_CLAUSE_RE.test(before);
         const isNegatedBefore =
           /(?:不|不能|不可|不要|禁止|严禁|勿|别|未|没有|不得|尚未|绝不)(?:再|要|去|将|把|让|使|能|可)?$/.test(

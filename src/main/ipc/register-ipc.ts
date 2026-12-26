@@ -100,7 +100,8 @@ export function registerIpcHandlers(deps: {
   handle(IPC_CHANNELS.TOGGLE_ASSET_LOCK, (projectId: string, assetId: string) =>
     deps.projects.toggleAssetLock(projectId, assetId),
   );
-  registerImportHandlers(handle, deps);
+  const nativeVideoPacks = new ConfirmedVideoPacks(deps.projects, deps.jobQueue);
+  registerImportHandlers(handle, deps, nativeVideoPacks);
 
   handle(IPC_CHANNELS.CHECK_FFMPEG_STATUS, () => probeFfmpegStatus({ forceRefresh: true }));
 
@@ -308,7 +309,6 @@ export function registerIpcHandlers(deps: {
     (input: { projectId: string; shotId: string; profile?: import("../../shared/types/performance-sheet").PerformanceProfile }) =>
       deps.director.proposePerformanceSheet(input),
   );
-  const nativeVideoPacks = new ConfirmedVideoPacks(deps.projects, deps.jobQueue);
   handle(
     IPC_CHANNELS.JOB_PREPARE_PLAN,
     (input: { flowExportOnly?: boolean; projectId: string; shotId: string; assetId?: string; kind: "image" | "video" | "speech"; targetRole?: import("../../shared/types/jobs").ImageTargetRole; qualityTier?: "draft" | "final" }) =>

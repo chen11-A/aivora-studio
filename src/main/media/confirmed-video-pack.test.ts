@@ -1,3 +1,6 @@
+import { buildOfflinePerformanceSheet } from "../skills/performance-sheet";
+import { linkFlowReturn } from "./flow-return";
+import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -75,6 +78,11 @@ it.each([[false, false], [true, false], [true, true]])("official input image=%s 
       expect.objectContaining({ type: "image", data: readFileSync(path.join(dir, info.firstFrameFile!)).toString("base64") }),
       { type: "text", text: prompt },
     ] : prompt);
+    if (image && !spatial) {
+      projects.updateShot({ ...ids, visualPrompt: "只拍手，手指按住纸角，沿书页抽出信纸一半。" });
+      const edited = projects.openProject(ids.projectId);
+      projects.updateShot({ ...ids, performanceSheet: buildOfflinePerformanceSheet(edited, edited.shots[0]!) });
+    }
     const offline = queue.preparePlan({ ...ids, kind: "video", flowExportOnly: true });
     expect(offline.providerSnapshotJson).toBe("");
     expect(offline.canRun).toBe(false);
@@ -87,6 +95,70 @@ it.each([[false, false], [true, false], [true, true]])("official input image=%s 
     const local = new ConfirmedVideoPacks(projects, queue);
     local.remember(offline);
     expect((await local.save(ids.projectId, shot.episodeId, offline, root)).ok).toBe(true);
+    const manifest = JSON.parse(readFileSync(path.join(dir, info.manifestFile), "utf8"));
+    expect(manifest.binding).toMatchObject({ ...ids, episodeId: shot.episodeId,
+      lines: prompt.split(/\r?\n/).length, inputSha256: plan.inputSha256 });
+    if (image && !spatial) {
+      const ff = await probeFfmpegStatus();
+      if (!ff.ffmpegPath || !ff.ffprobePath) throw Error("FFmpeg and FFprobe required");
+      const output = await local.save(ids.projectId, shot.episodeId, offline, root);
+      const file = path.join(output.outputDir!, "manifest.json");
+      const source = path.join(root, "unrelated-name.mp4");
+      const target = { ...ids, episodeId: shot.episodeId };
+      const accept = async () => true;
+      const link = (confirm = accept) => linkFlowReturn(projects, local, target, file, source, confirm);
+      const movie = async () => runMediaBinary(ff.ffmpegPath!, ["-y", "-v", "error", "-f", "lavfi",
+        "-i", "color=blue:s=90x160:r=24:d=4", "-c:v", "libx264", source]);
+      await movie();
+      const original = readFileSync(file);
+      const parsed = JSON.parse(original.toString());
+      const { binding, ...old } = parsed;
+      expect(binding.performance.used).toBe(true);
+      expect(binding.performance.digest).toBeTruthy();
+      expect(binding.lines).toBe(offline.lockedInput.finalPrompt.split(/\r?\n/).length);
+      for (const bad of [{ projectId: "other" }, { episodeId: "other" }, { shotId: "other" }]) {
+        await expect(linkFlowReturn(projects, local, { ...target, ...bad }, file, source, accept)).rejects.toThrow(/不属于/);
+      }
+      writeFileSync(file, JSON.stringify({ ...parsed, binding: { ...binding, performance: { used: false } } }));
+      await expect(link()).rejects.toThrow(/不一致/);
+      writeFileSync(file, JSON.stringify(old));
+      expect((await link()).ok).toBe(false);
+      writeFileSync(file, JSON.stringify({ ...parsed, binding: { ...binding, shotId: "wrong" } }));
+      await expect(link()).rejects.toThrow(/不属于/);
+      writeFileSync(file, JSON.stringify({ ...parsed, model: "changed" }));
+      await expect(link()).rejects.toThrow(/不一致/);
+      writeFileSync(file, original);
+      const frame = path.join(output.outputDir!, output.nativeVideo!.firstFrameFile!);
+      const bytes = readFileSync(frame);
+      writeFileSync(frame, "changed");
+      await expect(link()).rejects.toThrow(/替换/);
+      writeFileSync(frame, bytes);
+      const txt = path.join(output.outputDir!, info.promptFile);
+      writeFileSync(txt, offline.lockedInput.finalPrompt + " ");
+      await expect(link()).rejects.toThrow(/替换/);
+      writeFileSync(txt, offline.lockedInput.finalPrompt);
+      expect((await link(async () => false)).ok).toBe(false);
+      await expect(link(async () => { writeFileSync(source, "changed"); return true; })).rejects.toThrow(/改变/);
+      await movie();
+      projects.closeAll();
+      const before = projects.openProject(ids.projectId);
+      const attempts = await Promise.allSettled([link(), link()]);
+      expect(attempts.filter(a => a.status === "fulfilled" && a.value.ok)).toHaveLength(1);
+      expect(attempts.filter(a => a.status === "rejected" && /重复认领/.test(String(a.reason)))).toHaveLength(1);
+      projects.closeAll();
+      const after = projects.openProject(ids.projectId);
+      expect(after.takes).toHaveLength(before.takes.length + 1);
+      expect(after.shots).toEqual(before.shots);
+      const candidate = after.takes.find(t => t.providerInfo.includes("Flow 手动关联"));
+      expect(candidate?.promptSnapshot).toBe(offline.lockedInput.finalPrompt);
+      expect(candidate?.durationSec).toBe(4);
+      expect(candidate?.isSelected).toBe(false);
+      await expect(link()).rejects.toThrow(/重复认领/);
+      await expect(link(async () => {
+        projects.updateShot({ ...ids, visualPrompt: "动作已改变" });
+        return true;
+      })).rejects.toThrow(/不一致|失效/);
+    }
     for (const blocked of [{ ...offline, blockingReason: "空间已变" }, { ...offline, skippedStalePerformanceSheet: true }]) {
       local.remember(blocked);
       expect((await local.save(ids.projectId, shot.episodeId, blocked, root)).ok).toBe(false);
@@ -104,4 +176,4 @@ it.each([[false, false], [true, false], [true, true]])("official input image=%s 
     config.close();
     rmSync(root, { recursive: true, force: true });
   }
-});
+}, 30_000);

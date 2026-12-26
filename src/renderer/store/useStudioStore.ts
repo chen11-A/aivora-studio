@@ -7,6 +7,7 @@ import { createPersistenceQueue, type SaveState } from "../lib/persistence-queue
 import { CAPABILITY_LABELS, computeAutoFillRouting } from "../lib/provider-auto-route";
 import { createStudioSessionActions } from "./studio-session-actions";
 import { createEntitySyncController } from "./studio-entity-sync";
+import { loadSelections } from "./video-selection-journal";
 import { useEditHistoryStore } from "./useEditHistoryStore";
 import { recordImportedSelection } from "./import-shot-history";
 import { discardFailedDrafts } from "./discard-failed-saves";
@@ -74,7 +75,7 @@ export interface StudioStore {
   editShot: (patch: Omit<UpdateShotInput, "projectId">) => void;
   selectTake: (shotId: string, takeId: string, kind: TakeKind, options?: { keepOriginalAudio?: boolean; candidateTiming?: import("../../shared/candidate-video-timing").CandidateVideoTiming }) => Promise<void>;
   addSyntheticTake: (shotId: string, kind: TakeKind, label?: string) => Promise<void>;
-  importShotTake: (shotId: string, kind: TakeKind, sourceFilePath?: string, adoptImmediately?: boolean) => Promise<void>;
+  importShotTake: (shotId: string, kind: TakeKind, sourceFilePath?: string, adoptImmediately?: boolean, flowReturnEpisodeId?: string) => Promise<void>;
   importProjectBgm: (sourceFilePath?: string) => Promise<void>;
   clearProjectBgm: () => Promise<void>;
   exportCurrentEpisode: (options?: { runQc?: boolean; exportMode?: "formal" | "preview"; encoderPreference?: "auto" | "cpu_only" }) => Promise<void>;
@@ -140,6 +141,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     const saved = restore ? readResumePosition(ws) : null;
     preparePlayheadRestore(ws.project.id, saved?.episodeId ?? null, saved?.shotId ?? null, saved?.stage === "editor");
     set({ exporting: false, lastExportResult: null, exportProgress: null, workspace: ws, activeStage: saved?.stage ?? "script", activeEpisodeId: saved?.episodeId ?? firstEp, activeShotId: saved ? saved.shotId : firstShot, navigationTarget: null, saveState: "saved", saveError: null });
+    useEditHistoryStore.setState(loadSelections(ws));
     if (saved?.warning) flashToast(saved.warning);
   };
   return {
@@ -326,12 +328,12 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       });
     },
     editAsset(patch) { entitySync.editAsset(patch); },
-    async importShotTake(shotId, kind, sourceFilePath, adoptImmediately = false) {
+    async importShotTake(shotId, kind, sourceFilePath, adoptImmediately = false, flowReturnEpisodeId) {
       const ws = get().workspace;
       if (!ws || !(await guardFlush())) return;
       const session = studioSessionToken();
       await runGuarded("导入本地素材失败", async () => {
-        const res = await client.importShotTake({ projectId: ws.project.id, shotId, kind, sourceFilePath, adoptImmediately });
+        const res = await client.importShotTake({ projectId: ws.project.id, shotId, kind, sourceFilePath, adoptImmediately, ...(flowReturnEpisodeId ? { flowReturnEpisodeId } : {}) });
         if (!isCurrentStudioSession(session, ws.project.id)) return;
         if (res.ok && res.workspace) {
           if (adoptImmediately) recordImportedSelection(ws, res.workspace, shotId, kind);

@@ -177,6 +177,7 @@ export type DirectorShotAssistantAttempt = {
 };
 
 export type DirectorShotAssistantRequest = {
+  candidateTakeId?: string;
   projectId: string;
   shotId: string;
   feedback: string;

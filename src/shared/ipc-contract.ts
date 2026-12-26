@@ -163,6 +163,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     label?: string;
   }) => Promise<ProjectWorkspace>;
   importShotTake: (input: {
+    flowReturnEpisodeId?: string;
     projectId: string;
     shotId: string;
     kind: TakeKind;

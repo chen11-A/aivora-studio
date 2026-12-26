@@ -1,3 +1,4 @@
+import { CandidateReview, failedReview, reviewKey } from "./CandidateReview";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Columns2, Pause, Play, RotateCcw, Star, Trash2 } from "lucide-react";
 import { isVideoMediaPath } from "@shared/media-selection";
@@ -81,6 +82,10 @@ export function TakeCompareModal(props: {
   const takeA = visualTakes.find((t) => t.id === slotAId) ?? visualTakes[0] ?? null;
   const takeB = visualTakes.find((t) => t.id === slotBId) ?? visualTakes[1] ?? takeA;
 
+  const [reviewSlot, setReviewSlot] = useState<"A" | "B" | null>(null);
+  const [, refreshReview] = useState(0);
+  const reviewTake = reviewSlot === "A" ? takeA : reviewSlot === "B" ? takeB : null;
+  const reviewTarget = reviewTake?.kind === "video" && !reviewTake.rejected ? { projectId, shot, take: reviewTake } : null;
   const toggleSyncPlay = () => {
     const next = !syncPlaying;
     setSyncPlaying(next);
@@ -144,6 +149,7 @@ export function TakeCompareModal(props: {
     const src = resolveSrc(take.mediaPath);
     const isVid = isVideoMediaPath(take.mediaPath);
     const adopted = isTakeSelectedOnShot(take);
+    const blocked = isVid && failedReview({ projectId, shot, take });
     return (
       <div
         data-testid={`ab-compare-slot-${slotLabel}`}
@@ -156,7 +162,8 @@ export function TakeCompareModal(props: {
           <button
             type="button"
             data-testid={`btn-adopt-slot-${slotLabel}`}
-            disabled={adopted}
+            disabled={adopted || blocked}
+            title={blocked ? "此版需返修，请先复核审片结论" : undefined}
             onClick={() => take.kind === "video" && canKeep && keepAudio
               ? onSelectTake(shot.id, take.id, take.kind, { keepOriginalAudio: true })
               : onSelectTake(shot.id, take.id, take.kind)}
@@ -171,6 +178,12 @@ export function TakeCompareModal(props: {
           </button>
         </div>
 
+        {isVid && !take.rejected && (
+          <button type="button" className="btn-secondary text-[11px]" data-testid={`review-candidate-${slotLabel}`}
+            onClick={() => setReviewSlot(reviewSlot === slotLabel ? null : slotLabel)}>
+            {reviewSlot === slotLabel ? "收起审片" : blocked ? "复核返修意见" : "审片此版本"}
+          </button>
+        )}
         <div className="aspect-video w-full rounded-lg bg-black overflow-hidden flex items-center justify-center">
           {src && isVid ? (
             <video
@@ -263,6 +276,15 @@ export function TakeCompareModal(props: {
           {renderSlot("A", takeA)}
           {renderSlot("B", takeB)}
         </div>
+
+        {reviewTarget && <CandidateReview key={reviewKey(reviewTarget)} {...reviewTarget}
+          changed={() => refreshReview(n => n + 1)}
+          seek={time => {
+            setSyncPlaying(false);
+            for (const el of [videoARef.current, videoBRef.current]) {
+              if (el) { el.pause(); el.currentTime = time; }
+            }
+          }} />}
 
         {/* Filter bar & full take table */}
         <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]">

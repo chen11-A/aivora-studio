@@ -61,6 +61,7 @@ export async function inspectShotVisuals(deps: {
   fetcher?: typeof fetch;
   projectId: string;
   shotId: string;
+  candidateTakeId?: string;
   forceRefresh?: boolean;
   approvalId?: string;
 }): Promise<ShotVisualReviewResult> {
@@ -68,7 +69,12 @@ export async function inspectShotVisuals(deps: {
   const shot = ws.shots.find((s) => s.id === deps.shotId);
   if (!shot) return { ok: false, message: "镜头不存在" };
 
-  const activeTake = resolveActiveVisualTake(shot, ws.takes);
+  const candidate = deps.candidateTakeId === undefined ? null : ws.takes.find(t =>
+    t.id === deps.candidateTakeId && t.shotId === shot.id && t.kind === "video" && !t.rejected && t.mediaPath);
+  if (deps.candidateTakeId !== undefined && (!candidate || deps.approvalId)) {
+    return { ok: false, message: "请选择本镜有效视频候选，仅支持本地初筛。" };
+  }
+  const activeTake = candidate ?? resolveActiveVisualTake(shot, ws.takes);
   const videoTake = activeTake?.kind === "video" ? activeTake : null;
   const imgTake = resolveConfirmedFirstFrameTake(shot, ws.takes);
   const targetMedia = videoTake?.mediaPath ?? imgTake?.mediaPath ?? null;
@@ -101,6 +107,9 @@ export async function inspectShotVisuals(deps: {
 
   const isVideo = Boolean(videoTake?.mediaPath);
   const win = resolveShotTrimWindow(shot);
+  if (candidate && candidate.durationSec && candidate.durationSec + 0.001 < win.trimOutSec) {
+    return { ok: false, message: "候选时长不足以覆盖当前裁点，请先核对时长。" };
+  }
   const evidencePaths = new Set([absPath]);
 
   // Layer 1: Zero-cost local 64-bit dHash & RGB shift pre-screen
@@ -171,6 +180,9 @@ export async function inspectShotVisuals(deps: {
   }
 
   const sha = sha256FileSyncChunked(absPath);
+  if (candidate?.mediaSha256 && /^[a-f0-9]{64}$/i.test(candidate.mediaSha256) && candidate.mediaSha256.toLowerCase() !== sha) {
+    return { ok: false, message: "候选文件已更换，请重新导入。" };
+  }
   if (assertApproval && sha !== assertApproval.targetSha) {
     return { ok: false, message: "已确认的审片素材发生变化，请重新预览并确认。" };
   }
@@ -226,7 +238,10 @@ export async function inspectShotVisuals(deps: {
     assertApproval && binding?.source === "oauth" && binding.sourceId === "chatgpt-web"
       ? snap.oauthAccounts.find((item) => item.providerId === "chatgpt-web") ?? null
       : null;
-  const inputDigest = computeVisualReviewInputDigest(ws, shot.id, snap);
+  const baseDigest = computeVisualReviewInputDigest(ws, shot.id, snap);
+  const inputDigest = candidate
+    ? createHash("sha256").update(JSON.stringify([baseDigest, candidate.id, sha])).digest("hex")
+    : baseDigest;
 
   const assertReviewCurrent = (phase: "before" | "after") => {
     const current = deps.projects.openProject(deps.projectId);
@@ -243,6 +258,8 @@ export async function inspectShotVisuals(deps: {
         : null;
     if (
       !currentShot ||
+      (candidate && !current.takes.some(t => t.id === candidate.id && t.shotId === shot.id && !t.rejected &&
+        t.kind === "video" && t.mediaPath === candidate.mediaPath && t.mediaSha256 === candidate.mediaSha256)) ||
       computeEpisodeExportSnapshotDigest(current, shot.episodeId) !== initialSnapshot ||
       currentShot.title !== shot.title ||
       currentShot.visualPrompt !== shot.visualPrompt ||
@@ -286,6 +303,8 @@ export async function inspectShotVisuals(deps: {
       summary: decoratedSummary,
       checkedAt,
     };
+    // A candidate review must never replace the selected take's report.
+    if (candidate) return report;
     persistShotVisualReview(deps.projects, deps.projectId, deps.shotId, report, {
       projectId: deps.projectId,
       shotId: deps.shotId,

@@ -128,3 +128,35 @@ it("keeps post-only subtitles in the local review, with one copy of each timed h
     expect(sheet.beats.map(b => b.action).join("")).toBe(visualPrompt);
   } finally { f.close(); }
 });
+
+it("sends an AI hand repair description once and preserves all author-approved beats and constraints", () => {
+  const f = fixture();
+  try {
+    const visualPrompt = "手部特写，指尖捏住纸角，沿书页缓缓抽出半张信纸。";
+    const shot = f.projects.updateShot({ ...f.ids, visualPrompt });
+    const ws = f.projects.openProject(f.ids.projectId);
+    const sheet = {
+      ...buildOfflinePerformanceSheet(ws, shot),
+      sourceMode: "ai" as const, intent: visualPrompt,
+      beats: [
+        { order: 1, timeRange: "0-2s", action: "夹紧小角" },
+        { order: 2, timeRange: "2-4s", action: "水平抽出半张" },
+      ],
+      keepConstraints: ["上页遮挡尚未抽出的部分"],
+    };
+    f.projects.updateShot({ ...f.ids, performanceSheet: sheet });
+    const plan = f.prepare();
+    expect(plan.blockingReason).toBeNull();
+    const text = plan.lockedInput!.finalPrompt;
+    expect(text.split(visualPrompt)).toHaveLength(2);
+    expect(text).toContain("表演意图：" + visualPrompt);
+    expect(text).toContain("2-4s｜水平抽出半张");
+    expect(text).toContain(sheet.keepConstraints[0]!);
+    expect(f.queue.detectPlanDrift(plan).drifted).toBe(false);
+    f.projects.updateShot({ ...f.ids, performanceSheet: { ...sheet, intent: "保留书脊在画面右侧" } });
+    expect(f.queue.detectPlanDrift(plan).drifted).toBe(true);
+    const edited = f.prepare().lockedInput!.finalPrompt;
+    expect(edited).toContain(visualPrompt);
+    expect(edited).toContain("保留书脊在画面右侧");
+  } finally { f.close(); }
+});
