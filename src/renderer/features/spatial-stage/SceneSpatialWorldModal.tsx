@@ -173,7 +173,7 @@ export default function SceneSpatialWorldModal(props: Props) {
           asset={asset}
           disabled={busy}
           onBusyChange={setBusy}
-          onGenerated={(world) => setDraft(world)}
+          onGenerated={(world) => setDraft((previous) => ({ ...previous, worldAssetPath: world.worldAssetPath, backdropMode: world.backdropMode, candidates: world.candidates }))}
         />
 
         <div className="rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-3 flex items-center justify-between gap-3 text-[11px]">
