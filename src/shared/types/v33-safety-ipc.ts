@@ -1,3 +1,4 @@
+import type { OutboundChange, OutboundPolicy } from "./outbound-rights";
 import type { ProjectWorkspace } from "./domain";
 
 /**
@@ -5,6 +6,8 @@ import type { ProjectWorkspace } from "./domain";
  * Spread automatically into IPC_CHANNELS, AivoraDesktopApi, and IPC_INVOKE_SPEC.
  */
 export const V33_SAFETY_IPC_CHANNELS = {
+  READ_OUTBOUND_POLICY: "aivora:v33:safety:readOutboundPolicy",
+  SAVE_OUTBOUND_POLICY: "aivora:v33:safety:saveOutboundPolicy",
   PREVIEW_CLEANUP: "aivora:v33:safety:previewCleanup",
   EXECUTE_CLEANUP: "aivora:v33:safety:executeCleanup",
   LIST_QUARANTINE_JOURNAL: "aivora:v33:safety:listQuarantineJournal",
@@ -141,6 +144,8 @@ export type V33UndoSharedImportResult = {
 };
 
 export interface V33SafetyDesktopApi {
+  readOutboundPolicy: (projectId: string) => Promise<OutboundPolicy>;
+  saveOutboundPolicy: (change: OutboundChange) => Promise<OutboundPolicy>;
   v33PreviewCleanup: (projectId: string) => Promise<{
     ok: boolean;
     candidates: V33CleanupCandidate[];
@@ -191,6 +196,8 @@ export interface V33SafetyDesktopApi {
 export const V33_SAFETY_INVOKE_SPEC: {
   [K in keyof V33SafetyDesktopApi]: (typeof V33_SAFETY_IPC_CHANNELS)[keyof typeof V33_SAFETY_IPC_CHANNELS];
 } = {
+  readOutboundPolicy: V33_SAFETY_IPC_CHANNELS.READ_OUTBOUND_POLICY,
+  saveOutboundPolicy: V33_SAFETY_IPC_CHANNELS.SAVE_OUTBOUND_POLICY,
   v33PreviewCleanup: V33_SAFETY_IPC_CHANNELS.PREVIEW_CLEANUP,
   v33ExecuteCleanup: V33_SAFETY_IPC_CHANNELS.EXECUTE_CLEANUP,
   v33ListQuarantineJournal: V33_SAFETY_IPC_CHANNELS.LIST_QUARANTINE_JOURNAL,

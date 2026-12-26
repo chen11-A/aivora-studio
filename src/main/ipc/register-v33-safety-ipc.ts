@@ -1,3 +1,5 @@
+import { getOutboundPolicy, saveOutboundPolicy } from "../storage/outbound-rights";
+import type { OutboundChange } from "../../shared/types/outbound-rights";
 import { importReviewedAsset } from "./shared-import-review";
 import {
   V33_SAFETY_IPC_CHANNELS,
@@ -27,6 +29,11 @@ function hasActiveProjectJobs(deps: V33IpcDeps, projectId: string): boolean {
 export function registerV33SafetyIpcHandlers(deps: V33IpcDeps): void {
   const handle = createAuthorizedIpcRegistrar(deps.assertAuthorized);
   const sharedLib = new SharedAssetLibrary(deps.projects);
+
+  handle(V33_SAFETY_IPC_CHANNELS.READ_OUTBOUND_POLICY, (projectId: string) =>
+    deps.projects.withProjectDb(projectId, db => getOutboundPolicy(db, projectId)));
+  handle(V33_SAFETY_IPC_CHANNELS.SAVE_OUTBOUND_POLICY, (change: OutboundChange) =>
+    deps.projects.withProjectDb(change.projectId, db => saveOutboundPolicy(db, change)));
 
   handle(V33_SAFETY_IPC_CHANNELS.PREVIEW_CLEANUP, (projectId: string) => {
     if (!canRunAssetCleanup(false) || hasActiveProjectJobs(deps, projectId)) {
@@ -103,14 +110,16 @@ export function registerV33SafetyIpcHandlers(deps: V33IpcDeps): void {
           (rolledBack > 0 ? `，复核不符自动回滚 ${rolledBack} 项` : "") +
           (manualReview > 0 ? `，${manualReview} 项需人工处理（已保留在隔离区）` : "");
         return {
-          ok: true,
+          ok: !res.scanIssue,
           removedFiles: res.removedFiles,
           freedBytes: res.freedBytes,
           skipped: res.skipped,
           rolledBack,
           manualReview,
           batchId: res.batchId,
-          message: `已安全处理 ${res.removedFiles} 项，跳过 ${res.skipped} 项${extra}；隔离素材可在作品菜单恢复。`,
+          message: res.scanIssue
+            ? `清理已中止。${res.scanIssue}。已隔离 ${res.removedFiles} 项${extra}，请在作品菜单复核。`
+            : `已安全处理 ${res.removedFiles} 项，跳过 ${res.skipped} 项${extra}；隔离素材可在作品菜单恢复。`,
         };
       } catch (err) {
         return {

@@ -1,7 +1,8 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Scene, Shot, Take } from "../../shared/types/domain";
 import type { SqliteDriver, SqlParam } from "./sqlite-driver";
+import { formatStatIdentity, getErrCode, readCleanupSidecar } from "./asset-cleanup-fs";
 import {
   cleanupPathKey,
   stageAssetCleanup,
@@ -127,56 +128,75 @@ const JOURNAL_SKIP_TABLES = new Set<string>([
   "mcp_change_audit",
 ]);
 const MAX_SIDE_SCAN_BYTES = 512 * 1024;
+const SIDECAR_EXTENSIONS = new Set([".md", ".json", ".txt", ".srt", ".ass", ".vtt"]);
 const EMBEDDED_REF_RE =
   /(?:assets|\.cache[\\/](?:segments|seam-previews|waveforms)|exports[\\/]\.seam-previews)[\\/][^\s"'<>`]+/gi;
 
 function scanTextDirectoryForRefs(
   realProjectDir: string,
   relDir: string,
-  allowedExts: ReadonlySet<string>,
-  onText: (content: string) => void,
+  onText: (content: string, extension: string) => void,
+  report: (relative: string, reason: string) => void,
   maxDepth = 2,
 ): void {
-  const startDir = path.join(realProjectDir, ...relDir.split("/"));
-  if (!existsSync(startDir)) return;
-  const walk = (dir: string, depth: number) => {
-    let dirStat;
+  const walk = (relative: string, depth: number) => {
+    const dir = path.join(realProjectDir, relative);
+    let before;
     try {
-      dirStat = lstatSync(dir);
-    } catch {
-      return;
+      before = lstatSync(dir, { bigint: true });
+    } catch (error) {
+      // Only the optional top-level folder may be absent.
+      if (depth === 0 && getErrCode(error) === "ENOENT") return;
+      return report(relative, "目录不可读或已移走");
     }
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
+    if (before.isSymbolicLink() || !before.isDirectory()) return report(relative, "目录为链接或类型异常");
     let entries: string[];
     try {
       entries = readdirSync(dir);
     } catch {
-      return;
+      return report(relative, "无法列出目录");
     }
     for (const entry of entries) {
-      if (entry === "." || entry === "..") continue;
       const full = path.join(dir, entry);
+      const child = relative + "/" + entry;
       let st;
       try {
-        st = lstatSync(full);
+        st = lstatSync(full, { bigint: true });
       } catch {
+        report(child, "无法读取文件信息");
         continue;
       }
-      if (st.isSymbolicLink()) continue;
+      if (st.isSymbolicLink()) {
+        report(child, "未跟随链接");
+        continue;
+      }
       if (st.isDirectory()) {
-        if (depth < maxDepth && !entry.startsWith(".seam-previews")) walk(full, depth + 1);
+        if (depth < maxDepth) walk(child, depth + 1);
+        else report(child, "超过扫描深度 " + maxDepth + " 层");
         continue;
       }
-      if (!st.isFile() || st.size > MAX_SIDE_SCAN_BYTES) continue;
-      if (!allowedExts.has(path.extname(entry).toLowerCase())) continue;
+      const ext = path.extname(entry).toLowerCase();
+      if (!SIDECAR_EXTENSIONS.has(ext)) continue;
+      if (!st.isFile() || st.size > MAX_SIDE_SCAN_BYTES) {
+        report(child, st.isFile() ? "超过 512 KiB 扫描上限" : "非常规文件");
+        continue;
+      }
       try {
-        onText(readFileSync(full, "utf8"));
+        onText(readCleanupSidecar(full, st), ext);
       } catch {
-        /* ignore unreadable sidecars */
+        report(child, "文件不可读、格式异常或读取时发生变化");
       }
     }
+    try {
+      const after = lstatSync(dir, { bigint: true });
+      if (after.ctimeNs !== before.ctimeNs || formatStatIdentity(after) !== formatStatIdentity(before)) {
+        report(relative, "扫描时目录发生变化");
+      }
+    } catch {
+      report(relative, "无法复核目录");
+    }
   };
-  walk(startDir, 0);
+  walk(relDir, 0);
 }
 
 /**
@@ -188,11 +208,17 @@ function scanTextDirectoryForRefs(
 export function collectProjectMediaReferences(
   projectDir: string,
   db: SqliteDriver,
-): { referenced: Set<string>; referencedIdentities: Set<string> } {
+): { referenced: Set<string>; referencedIdentities: Set<string>; scanIssue?: string } {
   const realProjectDir = existsSync(projectDir) ? realpathSync.native(path.resolve(projectDir)) : path.resolve(projectDir);
   const referenced = new Set<string>();
   const referencedIdentities = new Set<string>();
   const resolvedPaths = new Set<string>();
+  const issues: string[] = [];
+  let issueCount = 0;
+  const report = (relative: string, reason: string) => {
+    issueCount += 1;
+    if (issues.length < 8) issues.push(relative + "（" + reason + "）");
+  };
 
   const addRef = (rel: string | null | undefined) => {
     const norm = normalizeRelAssetPath(rel);
@@ -213,8 +239,11 @@ export function collectProjectMediaReferences(
         const canonicalNorm = normalizeRelAssetPath(relCanonical);
         if (canonicalNorm) referenced.add(canonicalNorm);
       }
-    } catch {
-      // Conservatively keep normalized path in `referenced` even if file is missing on disk.
+    } catch (error) {
+      // A missing target still protects its normalized path, including after staging.
+      if (["EACCES", "EPERM", "EIO", "ELOOP"].includes(getErrCode(error))) {
+        report(norm, "无法核对引用文件身份");
+      }
     }
   };
 
@@ -365,10 +394,13 @@ export function collectProjectMediaReferences(
   }
 
   // Also scan project-local skill templates and export sidecars/subtitles for media references.
-  const collectSidecar = (text: string) => {
+  const collectSidecar = (text: string, extension: string) => {
     // JSON paths can contain whitespace and escaped separators. Preserve markdown
     // links and quoted paths too, alongside the original loose token scan.
-    try { collect(JSON.parse(text)); } catch { /* free-form sidecar */ }
+    if (extension === ".json") collect(JSON.parse(text));
+    else {
+      try { collect(JSON.parse(text)); } catch { /* free-form sidecar */ }
+    }
     extractEmbeddedRefs(text);
     for (const match of text.matchAll(/\]\(([^)\r\n]+)\)/g)) {
       const target = match[1]!.trim();
@@ -379,10 +411,14 @@ export function collectProjectMediaReferences(
       addRef(match[0]);
     }
   };
-  scanTextDirectoryForRefs(realProjectDir, ".aivora", new Set([".md", ".json", ".txt"]), collectSidecar, 3);
-  scanTextDirectoryForRefs(realProjectDir, "exports", new Set([".srt", ".ass", ".vtt", ".json"]), collectSidecar, 2);
+  scanTextDirectoryForRefs(realProjectDir, ".aivora", collectSidecar, report, 3);
+  scanTextDirectoryForRefs(realProjectDir, "exports", collectSidecar, report, 2);
 
-  return { referenced, referencedIdentities };
+  const scanIssue = issueCount
+    ? "引用扫描不完整，已暂停清理。请核对 " + issueCount + " 处后重新预览。" +
+      issues.join("、") + (issueCount > issues.length ? " 等" : "")
+    : undefined;
+  return { referenced, referencedIdentities, scanIssue };
 }
 
 /**
@@ -396,14 +432,9 @@ export function cleanUnreferencedAssetsInProject(
   db: SqliteDriver,
   options?: Pick<AssetCleanupStageOptions, "previewOnly" | "approved" | "onAfterMoveBeforeVerify">,
 ): AssetCleanupStageResult {
-  const hasAnyFolder = ["assets", ".cache/segments", ".cache/seam-previews", ".cache/waveforms", "exports/.seam-previews"].some(
-    (rel) => existsSync(path.join(projectDir, ...rel.split("/"))),
-  );
-  if (!hasAnyFolder) {
-    return { removedFiles: 0, freedBytes: 0, candidates: [], skipped: 0, rolledBack: 0, manualReview: 0 };
-  }
-  ensureV33SafetyTables(db);
   const initialRefs = collectProjectMediaReferences(projectDir, db);
+  if (initialRefs.scanIssue) throw new Error(initialRefs.scanIssue);
+  ensureV33SafetyTables(db);
   return stageAssetCleanup(
     projectDir,
     initialRefs.referenced,

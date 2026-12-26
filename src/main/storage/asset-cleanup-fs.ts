@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  type BigIntStats,
   closeSync,
   constants,
   existsSync,
@@ -15,6 +16,7 @@ import {
   writeSync,
 } from "node:fs";
 import path from "node:path";
+import { TextDecoder } from "node:util";
 
 export type InspectedFile = {
   size: number;
@@ -59,7 +61,10 @@ export function isSafeFileSegment(seg: string): boolean {
     seg.length > 0 &&
     seg !== "." &&
     seg !== ".." &&
-    seg !== "manifest.json" &&
+    seg.toLowerCase() !== "manifest.json" &&
+    !seg.includes(":") &&
+    !seg.endsWith(".") &&
+    !seg.endsWith(" ") &&
     !seg.startsWith(".") &&
     !seg.endsWith(".tmp") &&
     !seg.includes("/") &&
@@ -106,7 +111,7 @@ export function ensureSafeChildDir(realParent: string, childName: string): strin
 
 export function resolveConfinedFilePath(realRoot: string, relPath: string): string | null {
   const norm = relPath.trim().replaceAll("\\", "/").replace(/^\/+/, "");
-  if (!norm || norm.includes("..")) return null;
+  if (!norm || norm.split("/").some(part => part === "." || part === ".." || part.includes(":"))) return null;
   const parts = norm.split("/").filter(Boolean);
   if (parts.length < 2) return null;
   let cursor = realRoot;
@@ -134,6 +139,31 @@ export function resolveConfinedFilePath(realRoot: string, relPath: string): stri
   }
 }
 
+/** The caller has checked the size limit. Never follow a swapped link or read past that size. */
+export function readCleanupSidecar(file: string, before: BigIntStats): string {
+  const verify = (st: BigIntStats) => {
+    if (!st.isFile() || st.ctimeNs !== before.ctimeNs || formatStatIdentity(st) !== formatStatIdentity(before)) {
+      throw new Error("引用文件已改变");
+    }
+  };
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    verify(fstatSync(fd, { bigint: true }));
+    const data = Buffer.alloc(Number(before.size));
+    for (let offset = 0; offset < data.length;) {
+      const n = readSync(fd, data, offset, data.length - offset, null);
+      if (n <= 0) throw new Error("引用文件读取不完整");
+      offset += n;
+    }
+    verify(fstatSync(fd, { bigint: true }));
+    verify(lstatSync(file, { bigint: true }));
+    if (data.includes(0)) throw new Error("引用文件编码异常");
+    return new TextDecoder("utf-8", { fatal: true }).decode(data);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function inspectFileFull(file: string, requireSingleLink: boolean): InspectedFile | null {
   let before;
   try {
@@ -148,16 +178,21 @@ export function inspectFileFull(file: string, requireSingleLink: boolean): Inspe
 
   const expectedId = formatStatIdentity(before);
   const hash = createHash("sha256");
-  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  let fd: number | undefined;
   try {
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     const opened = fstatSync(fd, { bigint: true });
     if (!opened.isFile() || formatStatIdentity(opened) !== expectedId) return null;
     if (requireSingleLink && opened.nlink !== 1n) return null;
     const buffer = Buffer.allocUnsafe(1024 * 1024);
     let n: number;
+    let total = 0;
     while ((n = readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      total += n;
+      if (total > before.size) return null;
       hash.update(buffer.subarray(0, n));
     }
+    if (BigInt(total) !== before.size) return null;
     const after = fstatSync(fd, { bigint: true });
     const pathAfter = lstatSync(file, { bigint: true });
     if (
@@ -177,8 +212,10 @@ export function inspectFileFull(file: string, requireSingleLink: boolean): Inspe
       nlink: Number(before.nlink),
       fileIdentity: expectedId,
     };
+  } catch {
+    return null;
   } finally {
-    closeSync(fd);
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -197,10 +234,13 @@ export function writeBufferExclusive(dest: string, data: Buffer): void {
   }
 }
 
-export function copyStreamingExclusive(srcAbs: string, destAbs: string): void {
+export function copyStreamingExclusive(srcAbs: string, destAbs: string, expected: InspectedFile): string {
   const srcFd = openSync(srcAbs, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   let destFd: number | null = null;
   try {
+    if (formatStatIdentity(fstatSync(srcFd, { bigint: true })) !== expected.fileIdentity) {
+      throw new Error("源文件身份已改变");
+    }
     destFd = openSync(destAbs, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
     const buf = Buffer.allocUnsafe(1024 * 1024);
     let n: number;
@@ -213,11 +253,15 @@ export function copyStreamingExclusive(srcAbs: string, destAbs: string): void {
       }
     }
     fsyncSync(destFd);
+    return formatStatIdentity(fstatSync(destFd, { bigint: true }));
   } catch (err) {
     if (destFd !== null) {
-      try { closeSync(destFd); } catch { /* ignore */ }
-      destFd = null;
-      try { unlinkSync(destAbs); } catch { /* ignore */ }
+      try {
+        const written = fstatSync(destFd, { bigint: true });
+        if (written.nlink === 1n && formatStatIdentity(lstatSync(destAbs, { bigint: true })) === formatStatIdentity(written)) {
+          unlinkSync(destAbs);
+        }
+      } catch { /* Leave uncertain files untouched. */ }
     }
     throw err;
   } finally {
@@ -228,21 +272,30 @@ export function copyStreamingExclusive(srcAbs: string, destAbs: string): void {
   }
 }
 
-/**
- * Atomically moves `srcAbs` to `destAbs` WITHOUT ever overwriting an existing `destAbs`.
- * Uses `linkSync` + optional SHA-256 verification + `unlinkSync`, with `O_CREAT|O_EXCL` fallback.
- */
+export function stillAtPath(file: string, identity: string): boolean {
+  try {
+    const st = lstatSync(file, { bigint: true });
+    return st.isFile() && formatStatIdentity(st) === identity && realpathSync.native(file) === file;
+  } catch {
+    return false;
+  }
+}
+
+/** Exclusive destination. Never unlink an unknown arrival when verification fails. */
 export function moveFileNonOverwriting(
   srcAbs: string,
   destAbs: string,
-  expectedSha256?: string,
+  expected: InspectedFile,
 ): { ok: true } | { ok: false; occupied: boolean; error?: string } {
+  const changed = { ok: false, occupied: false, error: "文件身份或摘要变化，请核对原路径和隔离区" } as const;
+  if (!stillAtPath(srcAbs, expected.fileIdentity)) return changed;
   try {
     lstatSync(destAbs);
     return { ok: false, occupied: true };
   } catch (err) {
     if (getErrCode(err) !== "ENOENT") return { ok: false, occupied: true };
   }
+  let copiedIdentity: string | undefined;
   try {
     linkSync(srcAbs, destAbs);
   } catch (err) {
@@ -252,25 +305,27 @@ export function moveFileNonOverwriting(
       return { ok: false, occupied: false, error: err instanceof Error ? err.message : String(err) };
     }
     try {
-      copyStreamingExclusive(srcAbs, destAbs);
+      copiedIdentity = copyStreamingExclusive(srcAbs, destAbs, expected);
     } catch (copyErr) {
       if (getErrCode(copyErr) === "EEXIST") return { ok: false, occupied: true };
       return { ok: false, occupied: false, error: copyErr instanceof Error ? copyErr.message : String(copyErr) };
     }
   }
-  if (expectedSha256) {
-    const checkBeforeUnlink = inspectFileFull(destAbs, false);
-    if (!checkBeforeUnlink || checkBeforeUnlink.sha256 !== expectedSha256) {
-      try { unlinkSync(destAbs); } catch { /* ignore */ }
-      return { ok: false, occupied: false, error: "恢复后文件 SHA-256 校验未通过，已回滚" };
-    }
+  // A successful hard link adds exactly one link until the source is removed.
+  const linkedIdentity = expected.fileIdentity.replace(/:\d+$/, ":" + (expected.nlink + 1));
+  const placed = inspectFileFull(destAbs, false);
+  if (!placed || placed.sha256 !== expected.sha256 ||
+      (copiedIdentity ? placed.nlink !== 1 || !copiedIdentity.startsWith(placed.dev + ":" + placed.ino + ":")
+        : placed.fileIdentity !== linkedIdentity) ||
+      !stillAtPath(destAbs, placed.fileIdentity) ||
+      !stillAtPath(srcAbs, copiedIdentity ? expected.fileIdentity : linkedIdentity)) return changed;
+  try {
+    unlinkSync(srcAbs);
+  } catch {
+    return { ok: false, occupied: false, error: "原路径移除失败，两处文件均已保留，请人工核对" };
   }
-  unlinkSync(srcAbs);
-  if (expectedSha256) {
-    const checkAfter = inspectFileFull(destAbs, true);
-    if (!checkAfter || checkAfter.sha256 !== expectedSha256) {
-      return { ok: false, occupied: false, error: "恢复完成后最终哈希校验未通过" };
-    }
-  }
+  const result = inspectFileFull(destAbs, false);
+  if (!result || result.sha256 !== expected.sha256 ||
+      result.fileIdentity !== (copiedIdentity ? placed.fileIdentity : expected.fileIdentity)) return changed;
   return { ok: true };
 }

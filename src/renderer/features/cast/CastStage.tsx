@@ -11,6 +11,7 @@ import { CastTurnaroundBar } from "./CastTurnaroundBar";
 import { SceneLightingNotesBox } from "./SceneLightingNotesBox";
 import { SharedLibraryModal } from "./SharedLibraryModal";
 import { CharacterVoicePreview } from "./voice-preview";
+import { OutboundPermissions } from "./OutboundPermissions";
 import { CastV3ProfilePanel } from "./CastV3ProfilePanel";
 
 const SCENE_DESCRIPTION_EXAMPLE = "例如：入口在南侧，木栈桥从门口向外延伸，铜铃挂在北墙。可以从入口向北拍，也可从铜铃旁反拍。";
@@ -103,6 +104,7 @@ export function CastStage() {
             })}
           />
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <OutboundPermissions key={workspace.project.id} projectId={workspace.project.id} assets={workspace.assets} selectedId={selected?.id} />
             <button
               type="button"
               data-testid="btn-open-shared-library"

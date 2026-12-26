@@ -460,7 +460,7 @@ export class ProjectStore {
     }
     return cleanUnreferencedAssetsInProject(dir, db, { approved, previewOnly });
   }
-  restoreQuarantinedAssets(projectId: string, selected: { batch: string; name: string; sha256: string }[]): { restored: number; skipped: number } {
+  restoreQuarantinedAssets(projectId: string, selected: { batch: string; name: string; sha256: string; fileKey: string }[]): { restored: number; skipped: number } {
     const dir = this.resolveProjectDir(projectId);
     if (!dir) throw new Error("作品不存在");
     this.getDb(projectId);

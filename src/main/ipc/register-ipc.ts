@@ -259,13 +259,14 @@ export function registerIpcHandlers(deps: {
       return { ok: false, removedFiles: 0, freedBytes: 0, message: "请先预览并确认清理文件列表" };
     try {
       const result = deps.projects.cleanUnreferencedAssets(projectId, approved);
+      if (result.scanIssue) return { ...result, ok: false, message: result.scanIssue };
       return { ok: true, ...result, message: `已处理 ${result.removedFiles} 项，跳过 ${result.skipped} 项；隔离素材可在作品菜单预览并恢复。` };
     } catch {
       return { ok: false, removedFiles: 0, freedBytes: 0, message: "清理未完成，请检查隔离区并重新预览。" };
     }
   });
   handle(IPC_CHANNELS.LIST_QUARANTINED_ASSETS, (projectId: string) => deps.projects.listQuarantinedAssets(projectId));
-  handle(IPC_CHANNELS.RESTORE_QUARANTINED_ASSETS, (projectId: string, selected: { batch: string; name: string; sha256: string }[]) => deps.projects.restoreQuarantinedAssets(projectId, selected));
+  handle(IPC_CHANNELS.RESTORE_QUARANTINED_ASSETS, (projectId: string, selected: { batch: string; name: string; sha256: string; fileKey: string }[]) => deps.projects.restoreQuarantinedAssets(projectId, selected));
 
   handle(IPC_CHANNELS.SCREENWRITER_PROPOSE_DRAFT,
     (input: import("../../shared/screenplay-writing").ScreenplayDraftInput) => deps.director.proposeScreenplayDraft(input));

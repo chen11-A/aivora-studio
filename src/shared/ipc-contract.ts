@@ -94,6 +94,7 @@ export type AssetCleanupCandidate = {
 };
 
 export type QuarantinedAssetItem = {
+  fileKey: string;
   batch: string;
   name: string;
   sha256: string;
@@ -304,7 +305,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
   listQuarantinedAssets: (projectId: string) => Promise<QuarantinedAssetItem[]>;
   restoreQuarantinedAssets: (
     projectId: string,
-    selected: { batch: string; name: string; sha256: string }[],
+    selected: { batch: string; name: string; sha256: string; fileKey: string }[],
   ) => Promise<{ restored: number; skipped: number }>;
 
   // Model center & OAuth (global.db)

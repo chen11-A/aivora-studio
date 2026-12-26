@@ -12,8 +12,10 @@ import path from "node:path";
 import {
   ensureSafeChildDir,
   inspectFileFull,
+  isSafeFileSegment,
   moveFileNonOverwriting,
   resolveConfinedExistingDir,
+  stillAtPath,
   writeBufferExclusive,
   type InspectedFile,
 } from "./asset-cleanup-fs";
@@ -42,13 +44,20 @@ export type AssetCleanupStageResult = {
   rolledBack?: number;
   manualReview?: number;
   journalEntryIds?: string[];
+  scanIssue?: string;
+};
+
+type LiveReferences = {
+  referenced: ReadonlySet<string>;
+  referencedIdentities: ReadonlySet<string>;
+  scanIssue?: string;
 };
 
 export type AssetCleanupStageOptions = {
   previewOnly?: boolean;
   approved?: AssetCleanupCandidate[];
   db?: SqliteDriver;
-  collectLiveRefs?: () => { referenced: ReadonlySet<string>; referencedIdentities: ReadonlySet<string> };
+  collectLiveRefs?: () => LiveReferences;
   onAfterMoveBeforeVerify?: (ctx: {
     srcAbs: string;
     destAbs: string;
@@ -141,11 +150,12 @@ function insertJournalRow(
 
 function matchesApproved(live: AssetCleanupCandidate, approved: AssetCleanupCandidate): boolean {
   const approvedPath = approved.relPath ?? approved.path;
-  if (live.path !== approvedPath) return false;
+  if (live.path !== approvedPath || live.path !== approved.path) return false;
   if (live.kind !== approved.kind || live.size !== approved.size || live.sha256 !== approved.sha256) {
     return false;
   }
-  if (approved.fileIdentity && live.fileIdentity !== approved.fileIdentity) return false;
+  if (!approved.fileIdentity || live.fileIdentity !== approved.fileIdentity) return false;
+  if (approved.mtimeMs !== undefined && live.mtimeMs !== approved.mtimeMs) return false;
   if (approved.dev && live.dev !== approved.dev) return false;
   if (approved.ino && live.ino !== approved.ino) return false;
   if (approved.nlink !== undefined && live.nlink !== approved.nlink) return false;
@@ -155,12 +165,13 @@ function matchesApproved(live: AssetCleanupCandidate, approved: AssetCleanupCand
 function verifyMovedInQuarantine(
   destAbs: string,
   target: AssetCleanupCandidate,
-  liveRefs: { referenced: ReadonlySet<string>; referencedIdentities: ReadonlySet<string> },
+  liveRefs: LiveReferences,
 ): { ok: true; inspected: InspectedFile } | { ok: false; reason: string; inspected: InspectedFile | null } {
   const inspected = inspectFileFull(destAbs, false);
   if (!inspected) {
     return { ok: false, reason: "移动后文件非安全普通文件或含符号链接", inspected: null };
   }
+  if (liveRefs.scanIssue) return { ok: false, reason: liveRefs.scanIssue, inspected };
   if (inspected.nlink !== 1) {
     return { ok: false, reason: `移动后检测到硬链接（nlink=${inspected.nlink}）`, inspected };
   }
@@ -170,7 +181,8 @@ function verifyMovedInQuarantine(
   if (
     (target.dev && inspected.dev !== target.dev) ||
     (target.ino && inspected.ino !== target.ino) ||
-    (target.fileIdentity && inspected.fileIdentity !== target.fileIdentity)
+    inspected.fileIdentity !== target.fileIdentity ||
+    !stillAtPath(destAbs, inspected.fileIdentity)
   ) {
     return { ok: false, reason: "移动后文件身份（dev/ino/mtime）与预览不符", inspected };
   }
@@ -199,13 +211,20 @@ export function stageAssetCleanup(
 ): AssetCleanupStageResult {
   const realProjectDir = realpathSync.native(path.resolve(projectDir));
   const candidates: AssetCleanupCandidate[] = [];
+  const liveReferences = (): LiveReferences => {
+    try {
+      return options?.collectLiveRefs?.() ?? { referenced, referencedIdentities };
+    } catch {
+      return { referenced, referencedIdentities, scanIssue: "无法复核作品引用，已暂停清理。请重新预览。" };
+    }
+  };
 
   for (const folder of CLEANUP_FOLDERS) {
     const dir = resolveConfinedExistingDir(realProjectDir, folder.rel);
     if (!dir) continue;
     for (const entry of readdirSync(dir)) {
-      if (folder.kind === "cache" && entry.startsWith(".")) continue;
-      if (entry === "." || entry === ".." || entry.includes("/") || entry.includes("\\")) continue;
+      // Reserved/hidden names cannot be safely recorded and restored by the journal.
+      if (!isSafeFileSegment(entry)) continue;
       const rel = `${folder.rel}/${entry}`;
       if (referenced.has(cleanupPathKey(rel))) continue;
       const file = path.join(dir, entry);
@@ -236,6 +255,7 @@ export function stageAssetCleanup(
         continue;
       }
       targets.push(live);
+      candidateByExactPath.delete(live.path);
     }
   } else {
     targets = candidates;
@@ -245,6 +265,7 @@ export function stageAssetCleanup(
   let freedBytes = 0;
   let rolledBack = 0;
   let manualReview = 0;
+  let scanIssue: string | undefined;
   const journalEntryIds: string[] = [];
   const batchId = `${new Date().toISOString().replaceAll(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}`;
   let quarantineBatchDir: string | null = null;
@@ -265,6 +286,17 @@ export function stageAssetCleanup(
 
   for (let i = 0; i < targets.length; i += 1) {
     const target = targets[i]!;
+    const before = liveReferences();
+    if (before.scanIssue) {
+      scanIssue = before.scanIssue;
+      skipped += targets.length - i;
+      break;
+    }
+    if (before.referenced.has(cleanupPathKey(target.path)) ||
+        before.referencedIdentities.has(target.dev + ":" + target.ino)) {
+      skipped += 1;
+      continue;
+    }
     const folderRel = path.posix.dirname(target.path);
     const baseName = path.posix.basename(target.path);
     if (!baseName || baseName === "." || baseName === ".." || baseName.includes("/") || baseName.includes("\\")) {
@@ -281,11 +313,6 @@ export function stageAssetCleanup(
     let quarantineRelPath = "";
 
     try {
-      const preMove = lstatSync(srcAbs, { bigint: true });
-      if (!preMove.isFile() || preMove.isSymbolicLink() || preMove.nlink !== 1n) {
-        skipped += 1;
-        continue;
-      }
       if (target.kind === "asset") {
         destAbs = path.join(ensureBatchDir(), baseName);
         quarantineRelPath = `.asset-quarantine/${batchId}/${baseName}`;
@@ -294,7 +321,8 @@ export function stageAssetCleanup(
         destAbs = path.join(ensureCacheStagingDir(), stagedName);
         quarantineRelPath = `.asset-quarantine/${batchId}/.cache-staging/${stagedName}`;
       }
-      if (existsSync(destAbs)) {
+      if (existsSync(destAbs) || !target.fileIdentity || !stillAtPath(srcAbs, target.fileIdentity) ||
+          resolveConfinedExistingDir(realProjectDir, path.posix.dirname(quarantineRelPath)) !== path.dirname(destAbs)) {
         skipped += 1;
         continue;
       }
@@ -306,14 +334,18 @@ export function stageAssetCleanup(
 
     try { options?.onAfterMoveBeforeVerify?.({ srcAbs, destAbs, target }); } catch { /* ignore test hook */ }
 
-    const liveRefs = options?.collectLiveRefs
-      ? options.collectLiveRefs()
-      : { referenced, referencedIdentities };
-    const check = verifyMovedInQuarantine(destAbs, target, liveRefs);
+    const liveRefs = liveReferences();
+    scanIssue = liveRefs.scanIssue;
+    const safeStaging = resolveConfinedExistingDir(realProjectDir, path.posix.dirname(quarantineRelPath)) === path.dirname(destAbs);
+    const check = safeStaging
+      ? verifyMovedInQuarantine(destAbs, target, liveRefs)
+      : { ok: false as const, reason: "隔离目录发生变化", inspected: null };
     const now = new Date().toISOString();
 
     if (!check.ok) {
-      const rb = moveFileNonOverwriting(destAbs, srcAbs);
+      const rb = check.inspected && resolveConfinedExistingDir(realProjectDir, folderRel) === safeParent
+        ? moveFileNonOverwriting(destAbs, srcAbs, check.inspected)
+        : { ok: false };
       const entryId = `quar_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
       if (rb.ok) {
         insertJournalRow(options?.db, {
@@ -334,7 +366,7 @@ export function stageAssetCleanup(
       } else {
         let manualName = baseName;
         let manualRel = quarantineRelPath;
-        if (target.kind === "cache") {
+        if (target.kind === "cache" && safeStaging && check.inspected && stillAtPath(destAbs, check.inspected.fileIdentity)) {
           manualName = `cache-${i}-${baseName}`;
           const manualAbs = path.join(ensureBatchDir(), manualName);
           if (!existsSync(manualAbs)) {
@@ -344,7 +376,7 @@ export function stageAssetCleanup(
             } catch { /* keep in staging */ }
           }
         }
-        const manualReason = `需人工处理：${check.reason}，且回滚时原路径已存在新文件（已保留在隔离区，绝不覆盖）`;
+        const manualReason = "需人工处理：" + check.reason + "。无法安全回滚，请核对原路径和隔离区。";
         const entry: QuarantineManifestEntry = {
           id: entryId,
           name: manualName,
@@ -357,7 +389,7 @@ export function stageAssetCleanup(
           quarantinedAt: now,
         };
         manifestEntries.push(entry);
-        writeManifestAtomically(ensureBatchDir(), manifestEntries);
+        if (safeStaging) writeManifestAtomically(ensureBatchDir(), manifestEntries);
         insertJournalRow(options?.db, {
           id: entryId,
           batchId,
@@ -375,6 +407,10 @@ export function stageAssetCleanup(
         manualReview += 1;
       }
       skipped += 1;
+      if (scanIssue || !safeStaging) {
+        skipped += targets.length - i - 1;
+        break;
+      }
       continue;
     }
 
@@ -426,5 +462,5 @@ export function stageAssetCleanup(
     try { if (readdirSync(quarantineBatchDir).length === 0) rmdirSync(quarantineBatchDir); } catch { /* ignore */ }
   }
 
-  return { removedFiles, freedBytes, candidates, skipped, batchId, rolledBack, manualReview, journalEntryIds };
+  return { removedFiles, freedBytes, candidates, skipped, batchId, rolledBack, manualReview, journalEntryIds, scanIssue };
 }

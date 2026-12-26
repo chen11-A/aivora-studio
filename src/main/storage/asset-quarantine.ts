@@ -14,9 +14,10 @@ import {
   writeSync,
 } from "node:fs";
 import path from "node:path";
+import { isSafeFileSegment, stillAtPath } from "./asset-cleanup-fs";
 
 /** Restore without replacing any file that has appeared since isolation. */
-export type QuarantinedAsset = { batch: string; name: string; sha256: string; conflicts: boolean };
+export type QuarantinedAsset = { batch: string; name: string; sha256: string; conflicts: boolean; fileKey: string };
 
 function formatIdentity(stat: {
   dev: bigint;
@@ -28,17 +29,8 @@ function formatIdentity(stat: {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.nlink}`;
 }
 
-function isSafeSegment(seg: string): boolean {
-  return (
-    seg.length > 0 &&
-    seg !== "." &&
-    seg !== ".." &&
-    seg !== "manifest.json" &&
-    !seg.startsWith(".") &&
-    !seg.endsWith(".tmp") &&
-    !seg.includes("/") &&
-    !seg.includes("\\")
-  );
+function fileKey(identity: string): string {
+  return identity.split(":").slice(0, 2).join(":");
 }
 
 function readVerifiedFile(file: string): { buf: Buffer; sha256: string; identity: string } | null {
@@ -76,11 +68,6 @@ function readVerifiedFile(file: string): { buf: Buffer; sha256: string; identity
   }
 }
 
-function verifyWrittenFileSha256(file: string, expectedSha256: string): boolean {
-  const loaded = readVerifiedFile(file);
-  return Boolean(loaded && loaded.sha256 === expectedSha256);
-}
-
 export function listQuarantinedAssets(projectDir: string): QuarantinedAsset[] {
   const root = path.join(projectDir, ".asset-quarantine");
   const assets = path.join(projectDir, "assets");
@@ -92,10 +79,10 @@ export function listQuarantinedAssets(projectDir: string): QuarantinedAsset[] {
   }
   const result: QuarantinedAsset[] = [];
   for (const batch of readdirSync(root, { withFileTypes: true })) {
-    if (batch.isSymbolicLink() || !batch.isDirectory() || !isSafeSegment(batch.name)) continue;
+    if (batch.isSymbolicLink() || !batch.isDirectory() || !isSafeFileSegment(batch.name)) continue;
     const batchDir = path.join(root, batch.name);
     for (const entry of readdirSync(batchDir, { withFileTypes: true })) {
-      if (entry.isSymbolicLink() || !entry.isFile() || !isSafeSegment(entry.name)) continue;
+      if (entry.isSymbolicLink() || !entry.isFile() || !isSafeFileSegment(entry.name)) continue;
       try {
         const verified = readVerifiedFile(path.join(batchDir, entry.name));
         if (!verified) continue;
@@ -103,6 +90,7 @@ export function listQuarantinedAssets(projectDir: string): QuarantinedAsset[] {
           batch: batch.name,
           name: entry.name,
           sha256: verified.sha256,
+          fileKey: fileKey(verified.identity),
           conflicts: existsSync(path.join(assets, entry.name)),
         });
       } catch {
@@ -115,7 +103,7 @@ export function listQuarantinedAssets(projectDir: string): QuarantinedAsset[] {
 
 export function restoreQuarantinedAssets(
   projectDir: string,
-  selected: { batch: string; name: string; sha256: string }[],
+  selected: { batch: string; name: string; sha256: string; fileKey?: string }[],
 ): { restored: number; skipped: number } {
   const root = path.join(projectDir, ".asset-quarantine");
   const assetsDir = path.join(projectDir, "assets");
@@ -134,7 +122,7 @@ export function restoreQuarantinedAssets(
   let skipped = 0;
 
   for (const item of selected) {
-    if (!isSafeSegment(item.batch) || !isSafeSegment(item.name) || !/^[a-f0-9]{64}$/i.test(item.sha256)) {
+    if (!isSafeFileSegment(item.batch) || !isSafeFileSegment(item.name) || !/^[a-f0-9]{64}$/i.test(item.sha256)) {
       skipped += 1;
       continue;
     }
@@ -154,7 +142,7 @@ export function restoreQuarantinedAssets(
         continue;
       }
       const loaded = readVerifiedFile(src);
-      if (!loaded || loaded.sha256 !== item.sha256.toLowerCase()) {
+      if (!loaded || loaded.sha256 !== item.sha256.toLowerCase() || fileKey(loaded.identity) !== item.fileKey) {
         skipped += 1;
         continue;
       }
@@ -165,6 +153,7 @@ export function restoreQuarantinedAssets(
       }
 
       const destFd = openSync(dest, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+      let placed: string;
       try {
         let offset = 0;
         while (offset < loaded.buf.length) {
@@ -173,16 +162,14 @@ export function restoreQuarantinedAssets(
           offset += written;
         }
         fsyncSync(destFd);
+        placed = formatIdentity(fstatSync(destFd, { bigint: true }));
       } finally {
         closeSync(destFd);
       }
 
-      if (!verifyWrittenFileSha256(dest, loaded.sha256)) {
-        try {
-          unlinkSync(dest);
-        } catch {
-          /* ignore */
-        }
+      const verified = readVerifiedFile(dest);
+      if (!verified || verified.sha256 !== loaded.sha256 || fileKey(verified.identity) !== fileKey(placed) ||
+          !stillAtPath(dest, verified.identity)) {
         skipped += 1;
         continue;
       }
@@ -194,11 +181,7 @@ export function restoreQuarantinedAssets(
         srcAfter.nlink !== 1n ||
         formatIdentity(srcAfter) !== loaded.identity
       ) {
-        try {
-          unlinkSync(dest);
-        } catch {
-          /* ignore */
-        }
+        // The destination may have been replaced too. Keep both files for review.
         skipped += 1;
         continue;
       }

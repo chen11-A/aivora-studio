@@ -456,4 +456,12 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
       if (!cols.has("visible_text_constraint")) db.exec("ALTER TABLE shots ADD COLUMN visible_text_constraint TEXT");
     },
   },
+  {
+    version: "v3.3.0_036_outbound_permissions",
+    description: "Track project and asset restrictions separately from per-request approvals",
+    apply: (db) => db.exec(`CREATE TABLE IF NOT EXISTS outbound_permissions (
+      project_id TEXT NOT NULL, revision INTEGER NOT NULL, settings TEXT NOT NULL, saved_at TEXT NOT NULL,
+      PRIMARY KEY(project_id, revision)
+    )`),
+  },
 ];

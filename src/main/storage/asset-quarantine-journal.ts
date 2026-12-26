@@ -19,6 +19,7 @@ import {
   moveFileNonOverwriting,
   resolveConfinedExistingDir,
   resolveConfinedFilePath,
+  type InspectedFile,
 } from "./asset-cleanup-fs";
 import { cleanupPathKey } from "./asset-cleanup-staging";
 import { collectProjectMediaReferences } from "./project-maintenance";
@@ -67,10 +68,10 @@ function restoreWithConflictPolicy(
   srcAbs: string,
   destDirAbs: string,
   baseName: string,
-  expectedSha256: string,
+  expected: InspectedFile,
   conflictPolicy: "rename" | "skip",
 ): { ok: true; fileName: string; renamed: boolean } | { ok: false; reason: string } {
-  const first = moveFileNonOverwriting(srcAbs, path.join(destDirAbs, baseName), expectedSha256);
+  const first = moveFileNonOverwriting(srcAbs, path.join(destDirAbs, baseName), expected);
   if (first.ok) return { ok: true, fileName: baseName, renamed: false };
   if (!first.occupied) return { ok: false, reason: first.error ?? "恢复文件失败" };
   if (conflictPolicy === "skip") {
@@ -80,7 +81,7 @@ function restoreWithConflictPolicy(
   const stem = baseName.slice(0, baseName.length - ext.length);
   for (let n = 1; n <= 9999; n += 1) {
     const altName = `${stem} (restored ${n})${ext}`;
-    const attempt = moveFileNonOverwriting(srcAbs, path.join(destDirAbs, altName), expectedSha256);
+    const attempt = moveFileNonOverwriting(srcAbs, path.join(destDirAbs, altName), expected);
     if (attempt.ok) return { ok: true, fileName: altName, renamed: true };
     if (!attempt.occupied) return { ok: false, reason: attempt.error ?? "恢复改名文件失败" };
   }
@@ -110,6 +111,8 @@ function removeReviewedFile(realRoot: string, db: SqliteDriver, item: InspectedJ
   let staging: string | undefined;
   let fd: number | undefined;
   try {
+    const before = collectProjectMediaReferences(realRoot, db);
+    if (before.scanIssue || before.referenced.has(cleanupPathKey(item.originalRelPath))) return false;
     fd = openSync(source, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     const held = fstatSync(fd, { bigint: true });
     if (!held.isFile() || held.nlink !== 1n || formatStatIdentity(held) !== item.fileIdentity) return false;
@@ -122,9 +125,17 @@ function removeReviewedFile(realRoot: string, db: SqliteDriver, item: InspectedJ
     if (resolveConfinedFilePath(realRoot, stagedRel) !== staged) return false;
     const moved = inspectFileFull(staged, true);
     if (!moved || moved.fileIdentity !== item.fileIdentity || moved.sha256 !== item.sha256.toLowerCase()) return false;
-    const refs = collectProjectMediaReferences(realRoot, db);
-    if (refs.referenced.has(cleanupPathKey(item.originalRelPath)) ||
-        refs.referencedIdentities.has(`${moved.dev}:${moved.ino}`)) return false;
+    const refs = (() => {
+      try { return collectProjectMediaReferences(realRoot, db); } catch { return null; }
+    })();
+    if (!refs || refs.scanIssue || refs.referenced.has(cleanupPathKey(item.originalRelPath)) ||
+        refs.referencedIdentities.has(`${moved.dev}:${moved.ino}`)) {
+      // Prefer the original journal path. A collision leaves a visible manual-review batch.
+      if (resolveConfinedExistingDir(realRoot, path.posix.dirname(item.quarantineRelPath)) === path.dirname(source)) {
+        moveFileNonOverwriting(staged, source, moved);
+      }
+      return false;
+    }
     if (resolveConfinedFilePath(realRoot, stagedRel) !== staged ||
         formatStatIdentity(fstatSync(fd, { bigint: true })) !== item.fileIdentity ||
         formatStatIdentity(lstatSync(staged, { bigint: true })) !== item.fileIdentity) return false;
@@ -159,6 +170,14 @@ export function listQuarantineJournal(
   db: SqliteDriver,
   options?: { retentionDays?: number; includeHistory?: boolean; nowMs?: number },
 ): InspectedJournalItem[] {
+  return inspectQuarantine(projectDir, db, options).items;
+}
+
+function inspectQuarantine(
+  projectDir: string,
+  db: SqliteDriver,
+  options?: { retentionDays?: number; includeHistory?: boolean; nowMs?: number },
+) {
   ensureV33SafetyTables(db);
   const realProjectDir = realpathSync.native(path.resolve(projectDir));
   const retentionDays = Math.max(0, options?.retentionDays ?? DEFAULT_QUARANTINE_RETENTION_DAYS);
@@ -201,7 +220,7 @@ export function listQuarantineJournal(
       sha256: row.sha256,
       fileIdentity: disk?.fileIdentity ?? "",
       status,
-      reason: row.reason,
+      reason: [row.reason, refs.scanIssue].filter(Boolean).join(" ") || null,
       restoredRelPath: row.restored_rel_path,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -210,7 +229,7 @@ export function listQuarantineJournal(
       referencedNow,
       retentionDays,
       ageDays,
-      purgeEligible: status === "quarantined" && integrityOk && !referencedNow && ageMs >= retentionMs,
+      purgeEligible: !refs.scanIssue && status === "quarantined" && integrityOk && !referencedNow && ageMs >= retentionMs,
     });
   }
 
@@ -247,7 +266,7 @@ export function listQuarantineJournal(
               sha256: disk.sha256,
               fileIdentity: disk.fileIdentity,
               status: interrupted ? "manual_review" : "quarantined",
-              reason: interrupted ? "永久删除中断或文件发生变化，已保留，请人工核对" : null,
+              reason: interrupted ? "永久删除中断或文件发生变化，已保留，请人工核对" : refs.scanIssue ?? null,
               restoredRelPath: null,
               createdAt: createdIso,
               updatedAt: createdIso,
@@ -256,7 +275,7 @@ export function listQuarantineJournal(
               referencedNow,
               retentionDays,
               ageDays: Number((ageMs / MS_PER_DAY).toFixed(2)),
-              purgeEligible: !interrupted && !referencedNow && ageMs >= retentionMs,
+              purgeEligible: !refs.scanIssue && !interrupted && !referencedNow && ageMs >= retentionMs,
             });
           }
         }
@@ -264,7 +283,7 @@ export function listQuarantineJournal(
     } catch { /* ignore unreadable legacy entries */ }
   }
 
-  return items;
+  return { items, scanIssue: refs.scanIssue };
 }
 
 /**
@@ -306,6 +325,14 @@ export function restoreQuarantineJournalEntries(
     const origRel = row?.original_rel_path ?? `assets/${req.name}`;
     const expectedSha = (row?.sha256 || req.sha256).toLowerCase();
 
+    if (!isQuarantineEntry(req.batch, qRel) || req.name !== path.posix.basename(qRel) ||
+        (row && row.batch_id !== req.batch) || (req.id && req.id !== (row?.id ?? "legacy:" + req.batch + "/" + req.name)) ||
+        !isSafeFileSegment(path.posix.basename(origRel)) || origRel !== path.posix.normalize(origRel) ||
+        origRel.includes("\\") || origRel.includes(":") || origRel.startsWith("/")) {
+      skipped += 1;
+      results.push({ id: entryId, batchId: req.batch, name: req.name, status: "skipped", reason: "隔离条目与恢复路径不匹配" });
+      continue;
+    }
     if (!/^[a-f0-9]{64}$/.test(expectedSha) || req.sha256.toLowerCase() !== expectedSha) {
       skipped += 1;
       results.push({ id: entryId, batchId: req.batch, name: req.name, status: "skipped", reason: "摘要格式或校验不匹配" });
@@ -313,9 +340,9 @@ export function restoreQuarantineJournalEntries(
     }
     const srcAbs = resolveConfinedFilePath(realProjectDir, qRel);
     const disk = srcAbs ? inspectFileFull(srcAbs, true) : null;
-    if (!srcAbs || !disk || disk.sha256 !== expectedSha) {
+    if (!srcAbs || !disk || disk.sha256 !== expectedSha || (row && disk.fileIdentity !== row.file_identity)) {
       skipped += 1;
-      results.push({ id: entryId, batchId: req.batch, name: req.name, status: "skipped", reason: "隔离文件缺失、摘要变化或存在硬链接" });
+      results.push({ id: entryId, batchId: req.batch, name: req.name, status: "skipped", reason: "隔离文件缺失、身份或摘要变化、存在硬链接" });
       continue;
     }
     const targetDir = resolveSafeTargetDir(realProjectDir, origRel);
@@ -325,7 +352,7 @@ export function restoreQuarantineJournalEntries(
       continue;
     }
 
-    const placed = restoreWithConflictPolicy(srcAbs, targetDir.dirAbs, path.posix.basename(origRel), expectedSha, conflictPolicy);
+    const placed = restoreWithConflictPolicy(srcAbs, targetDir.dirAbs, path.posix.basename(origRel), disk, conflictPolicy);
     if (!placed.ok) {
       skipped += 1;
       results.push({ id: entryId, batchId: req.batch, name: req.name, status: "skipped", reason: placed.reason });
@@ -360,7 +387,7 @@ export function previewPurgeQuarantinedAssets(
 ): InspectedPreview {
   const retentionDays = Math.max(0, options?.retentionDays ?? DEFAULT_QUARANTINE_RETENTION_DAYS);
   const realProjectDir = realpathSync.native(path.resolve(projectDir));
-  const items = listQuarantineJournal(realProjectDir, db, {
+  const { items, scanIssue } = inspectQuarantine(realProjectDir, db, {
     retentionDays,
     includeHistory: false,
     nowMs: options?.nowMs,
@@ -369,7 +396,8 @@ export function previewPurgeQuarantinedAssets(
   const eligible: InspectedJournalItem[] = [];
   const blocked: Array<{ id: string; name: string; reason: string }> = [];
   for (const item of items) {
-    if (item.purgeEligible) eligible.push(item);
+    if (scanIssue) blocked.push({ id: item.id, name: item.name, reason: scanIssue });
+    else if (item.purgeEligible) eligible.push(item);
     else if (item.status === "manual_review") blocked.push({ id: item.id, name: item.name, reason: "标记为需人工处理，禁止永久删除" });
     else if (item.referencedNow) blocked.push({ id: item.id, name: item.name, reason: "当前已被作品引用，禁止永久删除" });
     else if (!item.integrityOk) blocked.push({ id: item.id, name: item.name, reason: "隔离文件缺失、身份变化或 SHA-256 校验不通过" });
@@ -379,16 +407,15 @@ export function previewPurgeQuarantinedAssets(
   const totalBytes = eligible.reduce((acc, item) => acc + item.size, 0);
   const confirmationToken = eligible.length > 0 ? buildPurgeToken(realProjectDir, eligible) : "";
   return {
-    ok: true,
+    ok: !scanIssue,
     retentionDays,
     confirmationToken,
     eligible,
     blocked,
     totalBytes,
-    message:
-      eligible.length > 0
+    message: scanIssue ?? (eligible.length > 0
         ? `共有 ${eligible.length} 项超过 ${retentionDays} 天保留期且未被引用的隔离素材，需二次确认后才可永久删除。`
-        : `当前没有超过 ${retentionDays} 天保留期且未被引用的可删除隔离素材。`,
+        : `当前没有超过 ${retentionDays} 天保留期且未被引用的可删除隔离素材。`),
   };
 }
 
@@ -415,6 +442,7 @@ export function purgeExpiredQuarantinedAssets(
     nowMs: input.nowMs,
   });
   if (!preview.confirmationToken || input.confirmationToken !== preview.confirmationToken) {
+    if (!preview.ok) throw new Error(preview.message);
     throw new Error("隔离清单、引用状态或保留期状态已变化，请重新预览并再次确认后再永久删除。");
   }
 
