@@ -213,6 +213,7 @@ export function importShotTakeInDb(
     preserveExistingSelection?: boolean;
     /** 覆盖默认的来源标签（如「[3D预演垫图]」），便于在版本列表中区分 */
     providerInfoLabel?: string;
+    flowReturn?: { expectedSha256: string; prompt: string };
   },
 ): void {
   const shot = db.get<{ visual_prompt: string; dialogue: string; subtitle: string; speaker: string }>(
@@ -259,6 +260,13 @@ export function importShotTakeInDb(
   }
 
   db.transaction(() => {
+    if (input.flowReturn) {
+      if (input.kind !== "video" || !input.preserveExistingSelection ||
+          copied.mediaSha256 !== input.flowReturn.expectedSha256 ||
+          sha256FileSyncChunked(path.join(projectDir, copied.mediaPath)) !== copied.mediaSha256) throw new Error("回片已变化，请重新选择。");
+      if (db.get("SELECT id FROM takes WHERE kind='video' AND media_sha256=? UNION ALL SELECT id FROM archived_takes WHERE kind='video' AND media_sha256=? LIMIT 1",
+        copied.mediaSha256, copied.mediaSha256)) throw new Error("作品中已有这份视频或其归档，未重复认领。");
+    }
     if (input.preserveExistingSelection) {
       db.run(
         `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)
@@ -269,7 +277,7 @@ export function importShotTakeInDb(
         nextVer,
         copied.mediaPath,
         copied.mediaSha256,
-        input.kind === "speech" ? speechSnapshot : shot.visual_prompt,
+        input.kind === "speech" ? speechSnapshot : (input.flowReturn?.prompt ?? shot.visual_prompt),
         input.kind === "speech" ? `候选音频 · ${copied.baseName}` : (originLabel ?? `外采回流 · ${copied.baseName}`),
         dur,
         now,
