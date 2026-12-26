@@ -76,7 +76,12 @@ function validateMergeStructure(
   }
   if (
     oldShots.some(
-      (old) => !sameNonMergeableShotFields(old, currentShots.find((s) => s.id === old.id)!),
+      (old) => {
+        const now = currentShots.find((s) => s.id === old.id)!;
+        // A same-name recast is invisible to a plain text three-way merge.
+        return !sameNonMergeableShotFields(old, now) || (old.speaker === now.speaker &&
+          (old.speakerAssetId !== now.speakerAssetId || old.speakerStatus !== now.speakerStatus));
+      },
     )
   ) {
     return { error: "镜头的关联或剪辑字段已变化，请重新拆镜。" };

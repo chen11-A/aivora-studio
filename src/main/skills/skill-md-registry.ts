@@ -128,7 +128,10 @@ export function parseAndValidateSkillMd(
     if (idx <= 0) continue;
     const key = line.slice(0, idx).trim();
     const val = line.slice(idx + 1).trim();
-    if (key && val) meta[key] = val;
+    if (["name", "stage", "version"].includes(key) && Object.hasOwn(meta, key)) {
+      throw new Error(`SKILL.md 重复声明了 ${key}，请只保留一个值。`);
+    }
+    if (key) meta[key] = val;
   }
 
   const name = meta.name?.trim() ?? "";
@@ -138,6 +141,9 @@ export function parseAndValidateSkillMd(
     throw new Error("SKILL.md 元数据不完整：需要 name、version 与有效 stage（screenplay/storyboard/cast/continuity）。");
   }
 
+  if (/["'<>]/.test(version) || /<\/?user_creative_skill_template\b/i.test(rawMarkdown)) {
+    throw new Error("SKILL.md 不能包含模板边界标签或无效的版本标识。");
+  }
   const body = fmMatch[2]!.trim();
   if (!body) throw new Error("SKILL.md 正文提示词不能为空");
 
@@ -155,7 +161,7 @@ export function parseAndValidateSkillMd(
     stage,
     sha256,
     body,
-    rawMarkdown: rawMarkdown.trim(),
+    rawMarkdown,
     isDefault,
   };
 }
@@ -166,16 +172,14 @@ export function parseAndValidateSkillMd(
  */
 export function renderSandboxedSkillPromptBlock(doc: SafeSkillDocument): string {
   return [
-    `<user_creative_skill_template id="${doc.id}" version="${doc.version}" sha256="${doc.sha256.slice(0, 12)}" trust="untrusted_plain_text">`,
+    `<user_creative_skill_template id="${doc.id}" version="${doc.version}" sha256="${doc.sha256}" trust="untrusted_plain_text">`,
     doc.body,
     `</user_creative_skill_template>`,
   ].join("\n");
 }
 
 export class SkillMdRegistry {
-  constructor(private readonly skillsDir: string) {
-    mkdirSync(this.skillsDir, { recursive: true });
-  }
+  constructor(private readonly skillsDir: string) {}
 
   listSkills(): SafeSkillDocument[] {
     const map = new Map<string, SafeSkillDocument>();
@@ -188,7 +192,8 @@ export class SkillMdRegistry {
         const id = file.slice(0, -3);
         try {
           const raw = readFileSync(path.join(this.skillsDir, file), "utf8");
-          map.set(id, parseAndValidateSkillMd(id, raw, false));
+          const doc = parseAndValidateSkillMd(id, raw, false);
+          if (doc.id === id && (!map.has(id) || map.get(id)?.stage === doc.stage)) map.set(id, doc);
         } catch {
           // Ignore malformed disk files without crashing app
         }
@@ -199,17 +204,22 @@ export class SkillMdRegistry {
 
   saveSkill(id: string, rawMarkdown: string): SafeSkillDocument {
     const validated = parseAndValidateSkillMd(id, rawMarkdown, false);
+    if (validated.id !== id.trim()) throw new Error("模板 ID 只允许 1–48 位字母、数字、连字符或下划线。");
+    const previous = this.listSkills().find((doc) => doc.id.toLowerCase() === validated.id.toLowerCase());
+    if (previous && (previous.stage !== validated.stage || previous.id !== validated.id)) {
+      throw new Error("同一模板不能更换阶段或仅更改 ID 大小写，请使用新的模板 ID。");
+    }
     mkdirSync(this.skillsDir, { recursive: true });
-    writeFileSync(path.join(this.skillsDir, `${validated.id}.md`), validated.rawMarkdown + "\n", "utf8");
+    writeFileSync(path.join(this.skillsDir, `${validated.id}.md`), validated.rawMarkdown, "utf8");
     return validated;
   }
 
   resetSkillToDefault(id: string): SafeSkillDocument {
     const cleanId = sanitizeSkillId(id);
     const customPath = path.join(this.skillsDir, `${cleanId}.md`);
-    if (existsSync(customPath)) rmSync(customPath, { force: true });
-    const defMd = DEFAULT_SKILL_DOCUMENTS[cleanId];
+    const defMd = Object.hasOwn(DEFAULT_SKILL_DOCUMENTS, cleanId) && DEFAULT_SKILL_DOCUMENTS[cleanId];
     if (!defMd) throw new Error(`「${cleanId}」没有内置默认模板`);
+    if (existsSync(customPath)) rmSync(customPath, { force: true });
     return parseAndValidateSkillMd(cleanId, defMd, true);
   }
 }

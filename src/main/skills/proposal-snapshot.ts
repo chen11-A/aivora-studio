@@ -83,6 +83,8 @@ export function computeEpisodeDependencySha256(
       trimOutSec: s.trimOutSec,
       subtitle: s.subtitle,
       dialogue: s.dialogue,
+      dialogueTurns: s.dialogueTurns,
+      locked: s.locked || undefined,
       speaker: s.speaker,
       speakerStatus: s.speakerStatus,
       characterAssetIds: [...s.characterAssetIds],
@@ -94,6 +96,7 @@ export function computeEpisodeDependencySha256(
       JSON.stringify({
         projectId: workspace.project.id,
         episodeId,
+        adaptationSource: workspace.episodes?.find((episode) => episode.id === episodeId)?.adaptationSourceText ?? undefined,
         aspectRatio: workspace.project.aspectRatio,
         stylePreset: workspace.project.stylePreset,
         assets,

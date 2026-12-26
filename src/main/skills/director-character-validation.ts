@@ -4,6 +4,26 @@ import type { Asset } from "../../shared/types/domain";
 import type { DirectorProposal } from "../../shared/types/jobs";
 import { stripActionSpeechSuffix } from "./cast-extractor";
 
+/** Any ambiguous name stays unresolved until the author picks an ID. */
+export function uniqueCharacterIds(assets: readonly Asset[]): Map<string, string> {
+  const ids = new Map<string, string>();
+  const seen = new Set<string>();
+  for (const asset of assets) {
+    if (asset.kind !== "character") continue;
+    const name = asset.name.trim();
+    if (seen.has(name)) ids.delete(name);
+    else ids.set(name, asset.id);
+    seen.add(name);
+  }
+  return ids;
+}
+
+function conflictingKinds(proposal: DirectorProposal, assets: Asset[], name: string) {
+  return [...new Set([...assets, ...proposal.assets]
+    .filter((asset) => asset.kind !== "character" && asset.name.trim() === name)
+    .map((asset) => asset.kind))];
+}
+
 export type CharacterIdentityValidationContext = {
   explicitCharacterIdsByName?: ReadonlyMap<string, string>;
   approvedNewProvenanceByName?: ReadonlyMap<string, { provenance: string; originalName: string }>;
@@ -90,7 +110,7 @@ export function validateDirectorCharacterIdentity(
 
     const matches = assets.filter((a) => a.name.trim() === name);
     const charMatches = matches.filter((a) => a.kind === "character");
-    const nonCharMatches = matches.filter((a) => a.kind !== "character");
+    const nonCharMatches = conflictingKinds(proposal, matches, name);
 
     if (charMatches.length > 1 && !hasExplicitValidChar) {
       return `角色「${name}」存在多个同名角色资产，请先消歧后再采纳。`;
@@ -140,7 +160,7 @@ export function inspectDirectorCharacterIdentities(
 
     const matches = assets.filter((a) => a.name.trim() === name);
     const charMatches = matches.filter((a) => a.kind === "character");
-    const nonCharMatches = matches.filter((a) => a.kind !== "character");
+    const nonCharMatches = conflictingKinds(proposal, matches, name);
 
     const collidingAssets = matches
       .filter((a): a is Asset & { kind: "character" | "scene" | "prop" } =>
@@ -150,7 +170,7 @@ export function inspectDirectorCharacterIdentities(
 
     if (nonCharMatches.length > 0 && !hasExplicitValidChar && !hasExplicitNewProvenance) {
       const kindLabels = [
-        ...new Set(nonCharMatches.map((a) => (a.kind === "prop" ? "道具" : "场景"))),
+        ...new Set(nonCharMatches.map((kind) => kind === "prop" ? "道具" : kind === "scene" ? "场景" : "音频")),
       ].join("/");
       emittedNames.add(name);
       issues.push({

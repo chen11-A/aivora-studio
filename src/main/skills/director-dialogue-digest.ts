@@ -29,7 +29,8 @@ export type RepeatedDialogueInfo = {
 };
 
 export function dialogueAdaptationDigest(ws: ProjectWorkspace, shot: Shot): string {
-  const script = ws.episodes.find((episode) => episode.id === shot.episodeId)?.scriptText ?? "";
+  const episode = ws.episodes.find((item) => item.id === shot.episodeId);
+  const script = episode?.scriptText ?? "";
   return createHash("sha256")
     .update(
       JSON.stringify({
@@ -37,6 +38,8 @@ export function dialogueAdaptationDigest(ws: ProjectWorkspace, shot: Shot): stri
         episodeId: shot.episodeId,
         shotId: shot.id,
         script,
+        sourceAnchors: episode?.sourceAnchors?.length ? episode.sourceAnchors : undefined,
+        original: episode?.adaptationSourceText ?? undefined,
         dialogue: shot.dialogue,
         speaker: shot.speaker,
         speakerAssetId: shot.speakerAssetId,
@@ -56,7 +59,8 @@ export function dialogueAdaptationDigestForProposedShot(
   resolvedSpeakerAssetId: string | null,
   resolvedSpeakerStatus: Shot["speakerStatus"],
 ): string {
-  const script = ws.episodes.find((episode) => episode.id === episodeId)?.scriptText ?? "";
+  const episode = ws.episodes.find((item) => item.id === episodeId);
+  const script = episode?.scriptText ?? "";
   const extra = proposed as DirectorProposedShotExtra;
   return createHash("sha256")
     .update(
@@ -65,6 +69,8 @@ export function dialogueAdaptationDigestForProposedShot(
         episodeId,
         shotId,
         script,
+        sourceAnchors: episode?.sourceAnchors?.length ? episode.sourceAnchors : undefined,
+        original: episode?.adaptationSourceText ?? undefined,
         dialogue: proposed.dialogue,
         speaker: proposed.speaker.trim(),
         speakerAssetId: resolvedSpeakerAssetId,
@@ -79,7 +85,10 @@ export function dialogueAdaptationDigestForProposedShot(
 export function computeSplitDialogueGroupDigest(
   scriptText: string,
   paragraphIndex: number,
-  groupShots: ReadonlyArray<{ dialogue: string; speaker: string; dialogueTurns?: unknown }>,
+  groupShots: ReadonlyArray<{
+    id?: string; dialogue: string; speaker: string; speakerAssetId?: string | null;
+    speakerStatus?: Shot["speakerStatus"]; dialogueTurns?: unknown;
+  }>,
 ): string {
   return createHash("sha256")
     .update(
@@ -89,6 +98,9 @@ export function computeSplitDialogueGroupDigest(
         shots: groupShots.map((s) => ({
           dialogue: s.dialogue,
           speaker: s.speaker.trim(),
+          shotId: s.id ?? null,
+          speakerAssetId: s.speakerAssetId ?? null,
+          speakerStatus: s.speakerStatus ?? null,
           dialogueTurns: s.dialogueTurns ?? [],
         })),
       }),

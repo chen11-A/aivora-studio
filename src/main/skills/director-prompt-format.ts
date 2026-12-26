@@ -1,3 +1,4 @@
+import { uniqueCharacterIds } from "./director-character-validation";
 import { collectStoryObligations, stripStoryBeatMarker } from "../../shared/story-obligations";
 import { type ProposedShotWithTurns } from "./offline-shot-options";
 import { annotateDirectorNormalizations } from "./director-normalizations";
@@ -24,6 +25,7 @@ export function alignShotSourceSpan(
   sh: {
     sourceExcerpt?: string;
     dialogue?: string;
+    speaker?: string;
     visualPrompt?: string;
     sourceSpan?: { paragraphStart: number; paragraphEnd: number } | null;
   },
@@ -43,6 +45,7 @@ export function alignShotSourceSpan(
   if (probes.length === 0) return null;
   let bestIdx = -1;
   let bestScore = 0;
+  let tied = false;
   for (let pIdx = rangeStart; pIdx <= rangeEnd; pIdx++) {
     const pNorm = stripPunct(paragraphs[pIdx] ?? "");
     if (!pNorm) continue;
@@ -50,19 +53,23 @@ export function alignShotSourceSpan(
       const probe = probes[prIdx]!;
       const weight = prIdx === 0 ? 3 : prIdx === 1 ? 2 : 1;
       const head = probe.slice(0, Math.min(10, probe.length));
-      const score =
+      const overlap =
         pNorm.includes(probe) || probe.includes(pNorm)
           ? weight * 10
           : head.length >= 4 && pNorm.includes(head)
             ? weight * 5
             : 0;
+      const score = overlap && sh.speaker?.trim() && pNorm.includes(sh.speaker.trim()) ? overlap + 1 : overlap;
       if (score > bestScore) {
         bestScore = score;
         bestIdx = pIdx;
+        tied = false;
+      } else if (score > 0 && score === bestScore && bestIdx !== pIdx) {
+        tied = true;
       }
     }
   }
-  return bestIdx >= 0 ? { paragraphStart: bestIdx, paragraphEnd: bestIdx } : null;
+  return !tied && bestIdx >= 0 ? { paragraphStart: bestIdx, paragraphEnd: bestIdx } : null;
 }
 
 export const DIRECTOR_SYSTEM_PROMPT = `你是 AIVORA Studio 的导演：把指定场次的原文拆成结构化镜头清单，只产出严格 JSON，不输出多余解释。
@@ -78,6 +85,7 @@ export const DIRECTOR_SYSTEM_PROMPT = `你是 AIVORA Studio 的导演：把指�
 8. 必拍段标为关键节拍，把能证明此事发生的动作或原话写进画面或对白。只写标题、引用原文或写「已覆盖」不算。输出不要带【必拍】标记。镜头要按原文顺序建立因果；换时换地建立新的空间，不延续上一场布景。
 9. 关键转折要让观众看清触发者、受影响对象、结果；被迫不拍成主动。已有角色、物件或去向要在状态改变前能被辨认，不能让主体沉在黑里，只拍出特效却看不见结果。跨镜动作只发生一次；跨时的相似构图不能当成剧情原因；对话超 18 字建议拆为「说话人起手→听者反应镜(画外音延续)→说话人收尾」；每镜尽量附带 continuityIn / continuityOut（道具左右手持物、角色姿态）与 allowedChanges。
 
+10. 旁白和观众看到的信息不能直接当作角色知情。回忆或闪回只描述当时状态，回到现在时沿用当下的道具归属。未经原文证实的猜测和谎言不能当作事实。同名角色不猜 ID，逐句保留原文、说话人和顺序。
 只返回一个合法 JSON 对象：
 {
   "assets": [{ "kind": "character", "name": "规范角色名", "description": "从原文提炼的外貌服饰特征" }, { "kind": "scene", "name": "场景名", "description": "空间环境与光线特征" }],
@@ -164,11 +172,7 @@ export function sanitizeDirectorProposal(
 ): DirectorProposal {
   const paragraphs = splitNovelParagraphs(scriptText);
   const { canonicalCharacterNames } = extractCanonicalCastAndScenes(paragraphs, existingAssets);
-  const assetIdByName = new Map(
-    existingAssets
-      .filter((a) => a.kind === "character")
-      .map((a) => [a.name.trim(), a.id] as const),
-  );
+  const assetIdByName = uniqueCharacterIds(existingAssets);
   const canonicalPool = new Set<string>([
     ...canonicalCharacterNames,
     ...proposal.assets
@@ -197,7 +201,7 @@ export function sanitizeDirectorProposal(
           const stripped = stripActionSpeechSuffix(speaker);
           if (canonicalPool.has(stripped) || isValidCanonicalCharacterName(stripped)) {
             speaker = stripped;
-            speakerAssetId = assetIdByName.get(stripped) ?? speakerAssetId;
+            speakerAssetId ??= assetIdByName.get(stripped) ?? null;
             speakerStatus = speakerStatus === "unconfirmed" ? "unconfirmed" : "confirmed";
           } else {
             speaker = "";
@@ -226,7 +230,7 @@ export function sanitizeDirectorProposal(
         : [];
       const normalized = (value: string) => value.replace(/[\s\p{P}\p{S}]/gu, "");
       const dialogueTurns =
-        extractedTurns.length > 1 &&
+        !sh.dialogueTurns?.length && extractedTurns.length > 1 &&
         extractedTurns.every((turn) => turn.speaker) &&
         normalized(extractedTurns.map((turn) => turn.text).join("")) === normalized(sh.dialogue)
           ? extractedTurns.map((turn, index) => ({ ...turn, id: `turn_${index + 1}` }))

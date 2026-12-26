@@ -13,7 +13,8 @@ import { evaluateDirectorProposalGrounding, isStoryEndMarkerParagraph, normalize
 import { isChapterHeading, isExplicitSceneHeading, splitNovelParagraphs } from "./screenwriter-outline";
 import { reviewStoryObligations } from "./story-obligation-review";
 import { sourceDialogueConflict, speechTurnBlockingReason } from "../jobs/speech-turn-guard";
-import { analyzeCrossShotAndRepeatedDialogue } from "./director-dialogue-gate";
+import { analyzeCrossShotAndRepeatedDialogue } from "./director-dialogue-analysis";
+import { normalizeDialogueText } from "./director-dialogue-digest";
 import type { ProposedShotWithTurns } from "./offline-shot-options";
 
 export const SCRIPT_REVIEWER_SKILL_VERSION = "1.0.0";
@@ -83,6 +84,7 @@ export function reviewProposalAgainstScript(input: {
   let confirmedSpeakerCount = 0;
   let unconfirmedSpeakerCount = 0;
   const coveredParagraphSet = new Set<number>();
+  const crossShotAnalysis = analyzeCrossShotAndRepeatedDialogue(proposal, scriptText, existingAssets);
 
   // 1. Inspect every shot in every scene
   let flatShotIdx = 0;
@@ -91,7 +93,14 @@ export function reviewProposalAgainstScript(input: {
       const locationLabel = `${sc.title.slice(0, 14)} · 镜 ${String(flatShotIdx + 1).padStart(2, "0")}`;
       if (sh.keyBeat) keyBeatCount += 1;
       if (sh.sourceSpan) {
-        for (let p = sh.sourceSpan.paragraphStart; p <= sh.sourceSpan.paragraphEnd; p++) {
+        if (sh.sourceSpan.paragraphEnd >= paragraphs.length || sh.sourceSpan.paragraphStart > sh.sourceSpan.paragraphEnd) {
+          pushIssue({
+            severity: "error", category: "wrong_speaker", sceneIndex: scIdx, shotIndex: flatShotIdx,
+            shotId: null, paragraphIndex: null, locationLabel, message: "原文段落范围已失效，无法核对说话人。",
+            suggestion: "请更正对应原文段落。",
+          });
+        }
+        for (let p = sh.sourceSpan.paragraphStart; p <= Math.min(sh.sourceSpan.paragraphEnd, paragraphs.length - 1); p++) {
           coveredParagraphSet.add(p);
         }
       }
@@ -99,6 +108,21 @@ export function reviewProposalAgainstScript(input: {
       const hasDlg = Boolean(sh.dialogue.trim());
       if (hasDlg) {
         const turns = (sh as ProposedShotWithTurns).dialogueTurns;
+        const split = crossShotAnalysis.crossShotSplitShotIndices.has(flatShotIdx);
+        if (turns?.length && (
+          new Set(turns.map((turn) => turn.id)).size !== turns.length ||
+          turns.some((turn) => !turn.text.trim()) ||
+          normalizeDialogueText(turns.map((turn) => turn.text).join("")) !== normalizeDialogueText(sh.dialogue) ||
+          (turns.length === 1 && ((sh.speakerAssetId && turns[0]!.speakerAssetId && sh.speakerAssetId !== turns[0]!.speakerAssetId) ||
+            (sh.speaker.trim() && turns[0]!.speaker.trim() && sh.speaker.trim() !== turns[0]!.speaker.trim())))
+        )) {
+          pushIssue({
+            severity: "error", category: "wrong_speaker", sceneIndex: scIdx, shotIndex: flatShotIdx, shotId: null,
+            paragraphIndex: sh.sourceSpan?.paragraphStart ?? null, locationLabel,
+            message: "逐句编号、台词或说话人与镜头不一致，不能通过改编批准跳过。",
+            suggestion: "请逐句核对原文、说话人和次序。",
+          });
+        }
         const sourceConflict =
           (turns?.length ?? 0) > 1
             ? speechTurnBlockingReason(
@@ -113,7 +137,7 @@ export function reviewProposalAgainstScript(input: {
                 false,
                 true,
               )
-            : sourceDialogueConflict(
+            : split ? null : sourceDialogueConflict(
                 {
                   dialogue: sh.dialogue,
                   speaker: sh.speaker,
@@ -166,7 +190,7 @@ export function reviewProposalAgainstScript(input: {
         } else {
           confirmedSpeakerCount += 1;
           // Cross-check speaker against ALL paragraphs inside sourceSpan (supports Priority-2 merged spans!)
-          if (sh.sourceSpan && sp !== "旁白") {
+          if (sh.sourceSpan && sp !== "旁白" && !split && (turns?.length ?? 0) < 2) {
             const dlgNorm = normalizeGroundingText(sh.dialogue);
             let matchedParaIdx: number | null = null;
             let expectedSpeaker: string | null = null;
@@ -260,7 +284,6 @@ export function reviewProposalAgainstScript(input: {
   });
 
   // 1b. Cross-shot split sentences & repeated dialogue integrity checks (R15)
-  const crossShotAnalysis = analyzeCrossShotAndRepeatedDialogue(proposal, scriptText, existingAssets);
   for (const finding of crossShotAnalysis.findings) {
     const duplicateExisting = issues.some(
       (existing) =>

@@ -33,6 +33,9 @@ export function applyScreenwriterOutlineToDb(
     expectedScriptText?: string;
   },
 ): { ok: boolean; workspace?: ProjectWorkspace; createdEpisodeIds: string[]; message: string } {
+  if (input.outline.assets?.some((item) => !["character", "scene", "prop"].includes(item.kind))) {
+    return { ok: false, createdEpisodeIds: [], message: "分场提案中有未识别的资产类型，请核对后再建档。" };
+  }
   const valid = ScreenwriterOutlineProposalSchema.parse(input.outline);
   const createdEpisodeIds: string[] = [];
   let createdAssetsCount = 0;
@@ -79,16 +82,18 @@ export function applyScreenwriterOutlineToDb(
             throw new Error("本集已有分镜，不能覆盖分场。请复制到新分集后再调整，以保留已有镜头。");
           }
 
-          const assetNameToId = new Map<string, string>();
+          const assetsByKindAndName = new Map<string, string | null>();
           for (const a of before.assets) {
             if (a.kind === "character" || a.kind === "scene" || a.kind === "prop") {
-              assetNameToId.set(a.name.trim(), a.id);
+              const key = `${a.kind}:${a.name.trim()}`;
+              assetsByKindAndName.set(key, assetsByKindAndName.has(key) ? null : a.id);
             }
           }
 
           for (const item of valid.assets) {
             const cleanName = item.name.trim();
-            if (!cleanName || assetNameToId.has(cleanName)) continue;
+            const key = `${item.kind}:${cleanName}`;
+            if (!cleanName || assetsByKindAndName.has(key)) continue;
             if (item.kind === "character" && !isValidCanonicalCharacterName(cleanName)) continue;
             const created = projects.createAsset(
               {
@@ -99,7 +104,7 @@ export function applyScreenwriterOutlineToDb(
               },
               { fileTracker },
             );
-            assetNameToId.set(cleanName, created.id);
+            assetsByKindAndName.set(key, created.id);
             createdAssetsCount += 1;
           }
 
@@ -141,7 +146,7 @@ export function applyScreenwriterOutlineToDb(
             epDraft.scenes.forEach((scDraft, scIdx) => {
               const scId = `sc_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
               const locAssetId = scDraft.locationName
-                ? (assetNameToId.get(scDraft.locationName.trim()) ?? null)
+                ? (assetsByKindAndName.get(`scene:${scDraft.locationName.trim()}`) ?? null)
                 : null;
               const relStart = Math.max(0, scDraft.paragraphStart - epDraft.paragraphStart);
               const relEnd = Math.max(relStart, scDraft.paragraphEnd - epDraft.paragraphStart);

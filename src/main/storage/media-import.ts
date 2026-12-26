@@ -3,7 +3,9 @@ import { isKnownSpatialImage } from "./spatial-import-origin";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { buildSpeechSnapshot, isSvgPlaceholderPath } from "../../shared/media-selection";
+import { z } from "zod";
+import { DialogueTurnSchema } from "../../shared/types/v3-production";
+import { buildImportedSpeechSnapshot, isSvgPlaceholderPath } from "../../shared/media-selection";
 import {
   UpdateAssetInputSchema,
   type Asset,
@@ -231,11 +233,27 @@ export function importShotTakeInDb(
     flowReturn?: { expectedSha256: string; prompt: string };
   },
 ): void {
-  const shot = db.get<{ visual_prompt: string; dialogue: string; subtitle: string; speaker: string }>(
-    `SELECT visual_prompt, dialogue, subtitle, speaker FROM shots WHERE id = ?`,
-    input.shotId,
+  const shot = db.get<{
+    visual_prompt: string; dialogue: string; subtitle: string; speaker: string;
+    speaker_asset_id: string | null; speech_style: string | null; dialogue_turns_json: string | null;
+  }>(
+    `SELECT s.visual_prompt, s.dialogue, s.subtitle, s.speaker, s.speaker_asset_id, s.speech_style, s.dialogue_turns_json
+     FROM shots s JOIN episodes e ON e.id = s.episode_id WHERE s.id = ? AND e.project_id = ?`,
+    input.shotId, input.projectId,
   );
-  if (!shot) throw new Error("镜头不存在");
+  if (!shot) throw new Error("镜头不存在或不属于当前作品");
+
+  let speechSnapshot = "";
+  if (input.kind === "speech") {
+    const actors = db.all<Pick<Asset, "id" | "kind" | "name" | "voiceId">>(
+      "SELECT id, kind, name, voice_id AS voiceId FROM assets WHERE project_id = ?", input.projectId,
+    );
+    speechSnapshot = buildImportedSpeechSnapshot({
+      speaker: shot.speaker, speakerAssetId: shot.speaker_asset_id, speechStyle: shot.speech_style ?? "",
+      dialogue: shot.dialogue, subtitle: shot.subtitle,
+      dialogueTurns: z.array(DialogueTurnSchema).parse(JSON.parse(shot.dialogue_turns_json || "[]")),
+    }, actors);
+  }
 
   if (!input.preserveExistingSelection) assertShotUnlocked(db, input.shotId, "导入并直接采用素材");
   const allowed =
@@ -266,19 +284,6 @@ export function importShotTakeInDb(
     )?.v ?? 0;
   const nextVer = Number(maxVer) + 1;
   const takeId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-
-  let speechSnapshot = "";
-  if (input.kind === "speech") {
-    const speakerRow = shot.speaker.trim()
-      ? db.get<{ voice_id: string | null }>(
-          `SELECT voice_id FROM assets WHERE project_id = ? AND kind = 'character' AND TRIM(name) = ? LIMIT 1`,
-          input.projectId,
-          shot.speaker.trim(),
-        )
-      : undefined;
-    const text = shot.dialogue.trim() || shot.subtitle.trim();
-    speechSnapshot = text ? buildSpeechSnapshot(text, speakerRow?.voice_id || "alloy") : "";
-  }
 
   db.transaction(() => {
     if (input.flowReturn) {

@@ -21,7 +21,7 @@ import {
   type ShotPerformanceBeat,
   type ShotPerformanceSheet,
 } from "../../shared/types/performance-sheet";
-import { resolveActiveSkillPromptBlock } from "./active-skills";
+import { prepareActiveSkill, SkillSelectionChanged } from "./active-skills";
 import { buildOfflineActionBeats, hasExplicitHandAction } from "./offline-action-beats";
 import { isSpeakerOffscreen } from "./onscreen-characters";
 import {
@@ -162,7 +162,7 @@ export function buildOfflinePerformanceSheet(
   }
   const locAsset = resolveShotSceneAsset(workspace, shot);
   const visibleNames = shot.characterAssetIds
-    .map((id) => workspace.assets.find((a) => a.id === id)?.name)
+    .map((id) => workspace.assets.find((a) => a.id === id && a.kind === "character")?.name)
     .filter((n): n is string => Boolean(n));
   const subject = visibleNames[0] || "主体人物";
   const silentShot =
@@ -403,6 +403,7 @@ export interface PerformanceSheetTextRunner {
     systemPrompt: string;
     userPrompt: string;
     maxOutputTokens: number;
+    beforeDispatch?: () => void;
   }): Promise<
     | { ok: true; rawText: string; providerSummary: string }
     | { ok: false; message: string; budgetBlocked?: boolean }
@@ -431,7 +432,7 @@ export async function runPerformanceSheetProposal(opts: {
     return localDraft(`已生成本地单镜表演单草稿（${profileLabel} · 可编辑并采纳）`);
   }
   try {
-    const activeSkill = resolveActiveSkillPromptBlock(opts.workspace.dirPath, "storyboard");
+    const { skill: activeSkill, assertCurrent } = prepareActiveSkill(opts.workspace.dirPath, "storyboard");
     const systemPrompt = activeSkill
       ? `${PERFORMANCE_SHEET_SYSTEM_PROMPT}\n\n${activeSkill.block}`
       : PERFORMANCE_SHEET_SYSTEM_PROMPT;
@@ -442,7 +443,9 @@ export async function runPerformanceSheetProposal(opts: {
       systemPrompt,
       userPrompt: buildPerformanceSheetUserPrompt(opts.workspace, shot, resolvedProfile),
       maxOutputTokens: 2048,
+      beforeDispatch: assertCurrent,
     });
+    assertCurrent();
     if (!aiRes.ok) {
       if (aiRes.budgetBlocked) return { ok: false, message: aiRes.message };
       return localDraft(`${aiRes.message}，已切换本地表演单草稿`);
@@ -461,7 +464,8 @@ export async function runPerformanceSheetProposal(opts: {
       sheet,
       message: `已生成 AI 单镜表演单（${profileLabel} · 可编辑并采纳）`,
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof SkillSelectionChanged) return { ok: false, message: error.message };
     return localDraft("AI 表演单解析失败，已回退本地表演单草稿");
   }
 }

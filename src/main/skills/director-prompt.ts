@@ -15,6 +15,7 @@ import { finalizeDirectorProposal, MAX_SHOTS_PER_SCENE } from "./director-ground
 import { resolveOnScreenCharacters } from "./onscreen-characters";
 import { buildScreenwriterOutline, isChapterHeading, isExplicitSceneHeading, splitNovelParagraphs } from "./screenwriter-outline";
 import { reviewProposalAgainstScript } from "./script-reviewer";
+import { uniqueCharacterIds } from "./director-character-validation";
 import { DIRECTOR_SKILL_VERSION } from "./director-prompt-format";
 export {
   DIRECTOR_SKILL_VERSION,
@@ -60,11 +61,7 @@ export function buildOfflineDirectorProposal(
     paragraphs,
     existingAssets,
   );
-  const assetIdByName = new Map(
-    existingAssets
-      .filter((a) => a.kind === "character")
-      .map((a) => [a.name.trim(), a.id] as const),
-  );
+  const assetIdByName = uniqueCharacterIds(existingAssets);
 
   let globalIdx = 0;
   const scenes = sceneDrafts

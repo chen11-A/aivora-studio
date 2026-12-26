@@ -34,27 +34,20 @@ export function analyzeCrossShotAndRepeatedDialogue(
     ]),
   ];
 
-  // Count normalized dialogue occurrences in the original script
-  const scriptLineCounts = new Map<string, number>();
-  for (const para of paragraphs) {
+  // Allocate each occurrence to one source turn. Identical words by different speakers are not interchangeable.
+  const originals = new Map<string, Array<{ paragraphIndex: number; speaker: string }>>();
+  paragraphs.forEach((para, paragraphIndex) => {
     const turns = extractDialogueTurnsFromParagraph(para, knownChars);
-    if (turns.length > 0) {
-      for (const t of turns) {
-        const norm = normalizeDialogueText(t.text);
-        if (norm.length >= 2) {
-          scriptLineCounts.set(norm, (scriptLineCounts.get(norm) ?? 0) + 1);
-        }
-      }
-    } else {
-      const single = resolveParagraphSpeaker(para, knownChars);
-      if (single.dialogue) {
-        const norm = normalizeDialogueText(single.dialogue);
-        if (norm.length >= 2) {
-          scriptLineCounts.set(norm, (scriptLineCounts.get(norm) ?? 0) + 1);
-        }
-      }
+    const single = resolveParagraphSpeaker(para, knownChars);
+    const lines = turns.length ? turns : [{ speaker: single.speaker, text: single.dialogue }];
+    for (const line of lines) {
+      const norm = normalizeDialogueText(line.text);
+      if (!norm) continue;
+      const list = originals.get(norm) ?? [];
+      list.push({ paragraphIndex, speaker: line.speaker.trim() });
+      originals.set(norm, list);
     }
-  }
+  });
 
   type FlatEntry = {
     shotIndex: number;
@@ -83,15 +76,26 @@ export function analyzeCrossShotAndRepeatedDialogue(
     }
   }
 
-  const flaggedShotParagraphs = new Set<string>();
-
   for (const [pIdx, group] of bySingleParagraph.entries()) {
-    if (group.length < 2) continue;
     const para = paragraphs[pIdx];
     if (!para) continue;
+    const extractedTurns = extractDialogueTurnsFromParagraph(para, knownChars);
+    if (group.length === 1) {
+      const entry = group[0]!;
+      const source = resolveParagraphSpeaker(para, knownChars);
+      if (extractedTurns.length <= 1 && source.speakerStatus === "confirmed" && source.dialogue &&
+          normalizeDialogueText(source.dialogue) !== normalizeDialogueText(entry.shot.dialogue)) {
+        findings.push({
+          shotIndex: entry.shotIndex, sceneIndex: entry.sceneIndex, paragraphIndex: pIdx,
+          severity: "error", category: "ungrounded_dialogue",
+          message: `第 ${pIdx + 1} 段原句「${source.dialogue}」与本镜「${entry.shot.dialogue}」不同，截取片段也需核对改编。`,
+          suggestion: "请核对原句，尤其是否遗漏了否定词，或明确确认本次改编。",
+        });
+      }
+      continue;
+    }
     for (const entry of group) crossShotSplitShotIndices.add(entry.shotIndex);
 
-    const extractedTurns = extractDialogueTurnsFromParagraph(para, knownChars);
     if (extractedTurns.length >= 2) {
       const expectedCombined = extractedTurns.map((t) => normalizeDialogueText(t.text)).join("");
       const actualCombined = group.map((g) => normalizeDialogueText(g.shot.dialogue)).join("");
@@ -100,7 +104,7 @@ export function analyzeCrossShotAndRepeatedDialogue(
         for (let i = 0; i < group.length; i++) {
           const expectedSp = extractedTurns[i]!.speaker.trim();
           const actualSp = group[i]!.shot.speaker.trim();
-          if (expectedSp && actualSp && expectedSp !== actualSp) {
+          if (expectedSp && expectedSp !== actualSp) {
             speakerBad = true;
             findings.push({
               shotIndex: group[i]!.shotIndex,
@@ -114,9 +118,10 @@ export function analyzeCrossShotAndRepeatedDialogue(
             });
           }
         }
-        if (!speakerBad && actualCombined !== expectedCombined) {
+        const turnChanged = group.some((entry, i) =>
+          normalizeDialogueText(entry.shot.dialogue) !== normalizeDialogueText(extractedTurns[i]!.text));
+        if (!speakerBad && turnChanged) {
           for (const entry of group) {
-            flaggedShotParagraphs.add(`${entry.shotIndex}:${pIdx}`);
             findings.push({
               shotIndex: entry.shotIndex,
               sceneIndex: entry.sceneIndex,
@@ -129,9 +134,15 @@ export function analyzeCrossShotAndRepeatedDialogue(
             });
           }
         }
+      } else if (new Set(extractedTurns.map((turn) => turn.speaker).filter(Boolean)).size > 1) {
+        for (const entry of group) findings.push({
+          shotIndex: entry.shotIndex, sceneIndex: entry.sceneIndex, paragraphIndex: pIdx,
+          severity: "error", category: "wrong_speaker", isCrossShotSplit: true,
+          message: `第 ${pIdx + 1} 段多人对白与跨镜数量不符，无法确认逐句说话人。`,
+          suggestion: "请逐句标明原文说话人后再拆分。",
+        });
       } else if (actualCombined !== expectedCombined) {
         for (const entry of group) {
-          flaggedShotParagraphs.add(`${entry.shotIndex}:${pIdx}`);
           findings.push({
             shotIndex: entry.shotIndex,
             sceneIndex: entry.sceneIndex,
@@ -174,7 +185,6 @@ export function analyzeCrossShotAndRepeatedDialogue(
         (g) => normalizeDialogueText(g.shot.dialogue) === expectedNorm,
       );
       for (const entry of group) {
-        flaggedShotParagraphs.add(`${entry.shotIndex}:${pIdx}`);
         findings.push({
           shotIndex: entry.shotIndex,
           sceneIndex: entry.sceneIndex,
@@ -230,7 +240,8 @@ export function analyzeCrossShotAndRepeatedDialogue(
         message: `原文说话人为「${spanSpeakers[0]}」，与镜头说话人「${entry.shot.speaker.trim()}」不一致。`,
         suggestion: `请将说话人更正为「${spanSpeakers[0]}」。`,
       });
-    } else if (currentNorm && !expectedCombined.includes(currentNorm)) {
+    } else if (currentNorm && currentNorm !== expectedCombined &&
+        !spanLines.some((line) => line.speaker === entry.shot.speaker.trim() && normalizeDialogueText(line.dialogue) === currentNorm)) {
       findings.push({
         shotIndex: entry.shotIndex,
         sceneIndex: entry.sceneIndex,
@@ -244,55 +255,68 @@ export function analyzeCrossShotAndRepeatedDialogue(
   }
 
   // 3. Repeated dialogue occurrence audit across the whole proposal
-  const proposalLineShots = new Map<string, FlatEntry[]>();
+  const proposalLines = new Map<string, Array<{ entry: FlatEntry; speaker: string; text: string }>>();
   for (const entry of flatShots) {
-    const turns = entry.shot.dialogueTurns;
-    if (turns && turns.length > 1) {
-      for (const turn of turns) {
-        const norm = normalizeDialogueText(turn.text);
-        if (norm.length < 2) continue;
-        const list = proposalLineShots.get(norm) ?? [];
-        list.push(entry);
-        proposalLineShots.set(norm, list);
-      }
-    } else if (entry.shot.dialogue.trim()) {
-      const norm = normalizeDialogueText(entry.shot.dialogue);
-      if (norm.length < 2) continue;
-      const list = proposalLineShots.get(norm) ?? [];
-      list.push(entry);
-      proposalLineShots.set(norm, list);
+    const lines = entry.shot.dialogueTurns?.length ? entry.shot.dialogueTurns :
+      [{ text: entry.shot.dialogue, speaker: entry.shot.speaker }];
+    for (const line of lines) {
+      const norm = normalizeDialogueText(line.text);
+      if (!norm) continue;
+      const existing = proposalLines.get(norm) ?? [];
+      existing.push({ entry, speaker: line.speaker.trim(), text: line.text });
+      proposalLines.set(norm, existing);
     }
   }
-
-  for (const [norm, entries] of proposalLineShots.entries()) {
-    if (entries.length < 2) continue;
-    const expectedCount = scriptLineCounts.get(norm) ?? 0;
-    if (expectedCount >= entries.length) {
-      for (const entry of entries) {
-        verifiedRepeated.push({
-          shotIndex: entry.shotIndex,
-          paragraphIndex: entry.shot.sourceSpan?.paragraphStart ?? null,
-          dialogue: entry.shot.dialogue.trim(),
-          scriptOccurrenceCount: expectedCount,
-          proposalOccurrenceCount: entries.length,
+  for (const [norm, lines] of proposalLines) {
+    const source = originals.get(norm);
+    if (!source?.length) {
+      for (const { entry, speaker } of lines) {
+        if (!speaker || entry.shot.sourceSpan) continue;
+        const omitted = [...originals].find(([original, owners]) =>
+          owners.some((owner) => owner.speaker === speaker) &&
+          original.includes(norm) && /[不没无非未别莫]/.test(original.replace(norm, "")));
+        if (omitted) findings.push({
+          shotIndex: entry.shotIndex, sceneIndex: entry.sceneIndex, paragraphIndex: null, severity: "error",
+          category: "ungrounded_dialogue", message: "该句未标出处，疑似截掉了原句的否定词。",
+          suggestion: "请补全出处或明确确认改编。",
         });
       }
-    } else if (expectedCount > 0) {
-      // Only flag excess unanchored occurrences (anchored shots are already validated per paragraph in steps 1-2)
-      const unanchored = entries.filter((entry) => !entry.shot.sourceSpan);
-      const excessCount = entries.length - expectedCount;
-      for (const entry of unanchored.slice(0, excessCount)) {
-        findings.push({
-          shotIndex: entry.shotIndex,
-          sceneIndex: entry.sceneIndex,
-          paragraphIndex: null,
-          severity: "warn",
-          category: "ungrounded_dialogue",
-          message: `重复对白「${entry.shot.dialogue.trim().slice(0, 20)}」在提案中出现 ${entries.length} 次，超出原文出现次数（${expectedCount} 次），请核对是否故意重复。`,
-          suggestion: "若属刻意重复强调，可保留或确认改编；否则请删去多余重复对白。",
-          isRepeatedDialogue: true,
-        });
+      continue;
+    }
+    const remaining = [...source];
+    // Specific ranges first, so an unanchored line cannot consume another line's exact source.
+    const width = (entry: FlatEntry) => entry.shot.sourceSpan
+      ? entry.shot.sourceSpan.paragraphEnd - entry.shot.sourceSpan.paragraphStart : Number.MAX_SAFE_INTEGER;
+    lines.sort((a, b) => width(a.entry) - width(b.entry));
+    for (const { entry, speaker, text } of lines) {
+      const span = entry.shot.sourceSpan;
+      if (span && crossShotSplitShotIndices.has(entry.shotIndex)) {
+        // Fragments can coincide with a complete sentence elsewhere. Only count full source turns here.
+        if (!source.some((item) => item.paragraphIndex === span.paragraphStart)) continue;
       }
+      const inRange = (item: { paragraphIndex: number }) =>
+        !span || (item.paragraphIndex >= span.paragraphStart && item.paragraphIndex <= span.paragraphEnd);
+      const index = remaining.findIndex((item) => inRange(item) && item.speaker === speaker);
+      if (index >= 0) {
+        const matched = remaining.splice(index, 1)[0]!;
+        if (lines.length > 1 && speaker) verifiedRepeated.push({
+          shotIndex: entry.shotIndex, paragraphIndex: matched.paragraphIndex, dialogue: text,
+          scriptOccurrenceCount: source.length, proposalOccurrenceCount: lines.length,
+        });
+        continue;
+      }
+      const choices = source.filter(inRange);
+      if (!choices.length || !speaker || choices.some((item) => !item.speaker)) continue;
+      const wrong = !choices.some((item) => item.speaker === speaker) ||
+        remaining.some((item) => inRange(item) && item.speaker !== speaker);
+      findings.push({
+        shotIndex: entry.shotIndex, sceneIndex: entry.sceneIndex,
+        paragraphIndex: span?.paragraphStart ?? null, severity: "error",
+        category: wrong ? "wrong_speaker" : "ungrounded_dialogue",
+        message: wrong ? `原文说话人与「${speaker}」不一致，不能挪用他人的同句「${text}」。`
+          : `重复对白「${text}」超出「${speaker}」在该出处的原句次数，需核对改编。`,
+        suggestion: "请逐句核对出处、顺序和说话人。", isRepeatedDialogue: lines.length > 1,
+      });
     }
   }
 

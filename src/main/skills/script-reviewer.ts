@@ -1,3 +1,4 @@
+import { resolveSpeechOwner } from "../../shared/speech-selection";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 
 import type { ScriptReviewReport } from "../../shared/types/story-pipeline";
@@ -60,7 +61,7 @@ export function reviewWorkspaceEpisode(input: {
             keyBeatReason: sh.keyBeatReason,
             videoPlanMode: sh.videoPlanMode,
             characters: sh.characterAssetIds
-              .map((id) => assetById.get(id)?.name ?? "")
+              .map((id) => assetById.get(id)?.kind === "character" ? assetById.get(id)!.name : "")
               .filter(Boolean),
           };
         }),
@@ -108,9 +109,26 @@ export function reviewWorkspaceEpisode(input: {
     episodeTitle: episode.title,
   });
 
+  const shots = new Map(epShots.map((shot) => [shot.id, shot]));
+  const identityIssues = flatShotIds.flatMap((id, shotIndex) => {
+    const shot = shots.get(id)!;
+    const sceneIndex = epScenes.findIndex((scene) => scene.id === shot.sceneId);
+    const invalid = shot.characterAssetIds.some((key) => assetById.get(key)?.kind !== "character") ||
+      !resolveSpeechOwner(shot, workspace.assets) ||
+      shot.dialogueTurns?.some((turn) => !resolveSpeechOwner(turn, workspace.assets));
+    return invalid ? [{
+      id: `identity_${id}`, severity: "error" as const, category: "wrong_speaker" as const, shotIndex,
+      sceneIndex: sceneIndex >= 0 ? sceneIndex : null, shotId: id,
+      paragraphIndex: shot.sourceSpan?.paragraphStart ?? null, locationLabel: shot.title,
+      message: "出场人物或逐句说话人绑定失效、存在同名歧义或指向非角色资产。",
+      suggestion: "请按当前作品的角色 ID 重新确认出场和说话人，旁白可留空角色绑定。",
+    }] : [];
+  });
+  const summary = identityIssues.length ? `有 ${identityIssues.length} 镜角色归属待核对，请先修正绑定。` : report.summary;
   return {
-    ...report,
-    issues: report.issues.map((issue) => ({
+    ...report, summary, ok: report.ok && !identityIssues.length,
+    skillTrace: { ...report.skillTrace, outputSummary: summary },
+    issues: [...identityIssues, ...report.issues].map((issue) => ({
       ...issue,
       shotId:
         issue.shotIndex !== null && issue.shotIndex >= 0 && issue.shotIndex < flatShotIds.length

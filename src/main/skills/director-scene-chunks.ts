@@ -56,6 +56,7 @@ export function sceneChunkRequest(input: {
   const relevantAssets = ws.assets
     .filter((asset) => asset.name && sceneText.includes(asset.name))
     .map((asset) => ({
+      id: asset.id,
       kind: asset.kind,
       name: asset.name,
       description: asset.description,
@@ -224,7 +225,7 @@ export class DirectorSceneCache {
     );
   }
 
-  finishIfUndispatched(input: string): void {
+  finishIfUndispatched(input: string, rejectedBeforeDispatch = false): void {
     this.projects.withProjectDb(this.projectId, (db) =>
       db.transaction(() => {
         const row = db.get<{ status: string; dispatched_to_network: number }>(
@@ -235,6 +236,12 @@ export class DirectorSceneCache {
           this.episodeId,
           sha256(input),
         );
+        if (rejectedBeforeDispatch && !row) {
+          db.run(
+            "DELETE FROM director_scene_attempts WHERE project_id = ? AND episode_id = ? AND input_digest = ? AND ledger_id IS NULL",
+            this.projectId, this.episodeId, sha256(input),
+          );
+        }
         if (row?.status === "released" && row.dispatched_to_network === 0) {
           this.finishInDb(db, input);
         }

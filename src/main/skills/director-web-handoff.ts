@@ -107,6 +107,7 @@ export class DirectorWebHandoff {
             existingShotId: undefined,
             sourceAnchor: undefined,
             speakerAssetId: undefined,
+            dialogueTurns: shot.dialogueTurns?.map((turn) => ({ ...turn, speakerAssetId: null })),
             continuityIn: shot.continuityIn
               ? { ...shot.continuityIn, sceneAssetId: undefined, locationZoneId: undefined }
               : undefined,

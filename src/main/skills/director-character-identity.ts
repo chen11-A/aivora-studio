@@ -52,7 +52,8 @@ export function resolveDirectorCharacterIdentities(
     const choice = parsed.data;
 
     if (choice.action === "bind_existing") {
-      const target = assets.find((a) => a.id === choice.targetAssetId && a.kind === "character");
+      const target = assets.find((a) => a.id === choice.targetAssetId && a.kind === "character" &&
+        (!proposal.targetProjectId || a.projectId === proposal.targetProjectId));
       if (!target) {
         return {
           ok: false,
@@ -65,6 +66,14 @@ export function resolveDirectorCharacterIdentities(
         };
       }
       const targetName = target.name.trim();
+      const previous = explicitCharacterIdsByName.get(targetName);
+      if (previous && previous !== target.id) {
+        return {
+          ok: false, proposal: next, error: `同名角色「${targetName}」不能同时指向不同 ID，请先区分角色名称。`,
+          remainingIssues: inspectDirectorCharacterIdentities(next, assets, scriptText, confirmedEpisodeSpeakers),
+          explicitCharacterIdsByName, approvedNewProvenanceByName, extraPropNamesByShotIndex,
+        };
+      }
       explicitCharacterIdsByName.set(targetName, target.id);
       next.assets = next.assets.filter(
         (a) => !(a.kind === "character" && a.name.trim() === issueName),

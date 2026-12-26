@@ -11,7 +11,7 @@ import type { SqliteDriver } from "../storage/sqlite-driver";
 import { stripActionSpeechSuffix } from "./cast-extractor";
 import { persistSceneLocationZoneInDb } from "./director-apply-continuity";
 
-import type { ProposedShotWithTurns } from "./offline-shot-options";
+
 
 export function writeProposalScenes({
   valid, matchedScenes, db, input, dirPath, sceneNameToId, matchedByFlatIndex,
@@ -127,6 +127,10 @@ export function writeProposalScenes({
         speakerStatus === "confirmed" && cleanSpeaker && cleanSpeaker !== "旁白"
           ? (sh.speakerAssetId ?? charNameToId.get(cleanSpeaker) ?? null)
           : null;
+      const turns = sh.dialogueTurns?.map((turn) => ({
+        ...turn,
+        speakerAssetId: turn.speakerAssetId ?? charNameToId.get(turn.speaker.trim()) ?? null,
+      }));
       const sourceSpanJson = sh.sourceSpan ? JSON.stringify(sh.sourceSpan) : null;
       const nextShotAnchor = sh.sourceAnchor?.trim() || existingShot?.sourceAnchor || null;
       const keyBeatInt = sh.keyBeat ? 1 : 0;
@@ -165,7 +169,9 @@ export function writeProposalScenes({
           propIds.length > 0
             ? [...new Set([...(existingShot.propAssetIds ?? []), ...propIds])]
             : (existingShot.propAssetIds ?? []);
-        const turns = (sh as ProposedShotWithTurns).dialogueTurns;
+        const sameDialogue = sh.dialogue === existingShot.dialogue && cleanSpeaker === existingShot.speaker &&
+          speakerAssetId === existingShot.speakerAssetId;
+        const writtenTurns = turns ?? (sameDialogue ? existingShot.dialogueTurns : undefined);
         db.run(
           `UPDATE shots SET
              scene_id = ?, order_index = ?, title = ?, scale = ?, camera_move = ?,
@@ -182,7 +188,7 @@ export function writeProposalScenes({
           mergedDurationSec,
           sh.visualPrompt,
           sh.dialogue,
-          sh.dialogue === existingShot.dialogue && cleanSpeaker === existingShot.speaker ? existingShot.speechStyle ?? "" : "",
+          sameDialogue ? existingShot.speechStyle ?? "" : "",
           cleanSpeaker,
           speakerAssetId,
           speakerStatus,
@@ -194,7 +200,7 @@ export function writeProposalScenes({
           videoPlanMode,
           JSON.stringify(mergedCharIds),
           JSON.stringify(mergedPropIds),
-          JSON.stringify(existingShot.dialogueTurns?.length ? existingShot.dialogueTurns : turns ?? []),
+          JSON.stringify(writtenTurns ?? []),
           now,
           existingShot.id,
         );
@@ -202,7 +208,6 @@ export function writeProposalScenes({
         const shId = `sh_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
         keptShotIds.add(shId);
         appliedShotsForContinuity.push({ shotId: shId, proposed: sh });
-        const turns = (sh as ProposedShotWithTurns).dialogueTurns;
         db.run(
           `INSERT INTO shots (
              id, scene_id, episode_id, order_index, title, scale, camera_move, duration_sec,

@@ -13,10 +13,7 @@ import { inspectProposalDialogueApprovals } from "./director-dialogue-gate";
 import { collectDirectorNormalizations } from "./director-normalizations";
 import { loadDirectorProposalBaseline } from "./director-proposal-baseline";
 import { inspectDirectorProposalMerge } from "./director-proposal-merge";
-import type { ProposedShotWithTurns } from "./offline-shot-options";
-import { computeScriptSha256 } from "./proposal-snapshot";
-import { DialogueTurnSchema } from "../../shared/types/domain";
-import { z } from "zod";
+import { computeScriptSha256, computeSourceEvidenceDigest } from "./proposal-snapshot";
 
 export function inspectDirectorProposalInDb(
   projects: ProjectStore,
@@ -27,21 +24,7 @@ export function inspectDirectorProposalInDb(
     characterResolutions?: Record<string, DirectorCharacterResolution>;
   },
 ): DirectorProposalInspectionResult {
-  const parsed = DirectorProposalSchema.parse(input.proposal);
-  const valid: DirectorProposal = {
-    ...parsed,
-    scenes: parsed.scenes.map((sc, scIdx) => ({
-      ...sc,
-      shots: sc.shots.map((sh, shIdx) => {
-        const rawTurns = (input.proposal.scenes[scIdx]?.shots[shIdx] as ProposedShotWithTurns | undefined)
-          ?.dialogueTurns;
-        const checkedTurns = rawTurns?.length
-          ? z.array(DialogueTurnSchema).max(16).safeParse(rawTurns)
-          : null;
-        return checkedTurns?.success ? { ...sh, dialogueTurns: checkedTurns.data } : sh;
-      }),
-    })),
-  };
+  const valid = DirectorProposalSchema.parse(input.proposal);
 
   return projects.withProjectDb(input.projectId, (db, dirPath) => {
     const ws = readWorkspaceFromDb(db, input.projectId, dirPath);
@@ -72,7 +55,8 @@ export function inspectDirectorProposalInDb(
     }
 
     const scriptChanged = Boolean(
-      valid.targetScriptSha256 && computeScriptSha256(ep.scriptText) !== valid.targetScriptSha256,
+      (valid.targetScriptSha256 && computeScriptSha256(ep.scriptText) !== valid.targetScriptSha256) ||
+      (valid.sourceEvidenceDigest && computeSourceEvidenceDigest(ep.sourceAnchors ?? []) !== valid.sourceEvidenceDigest),
     );
     const baseline = loadDirectorProposalBaseline(db, valid, input.projectId, input.episodeId);
     const merge = inspectDirectorProposalMerge(valid, baseline, ws, input.episodeId);

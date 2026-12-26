@@ -6,6 +6,7 @@ import type { ScriptReviewIssue } from "../../shared/types/story-pipeline";
 import { readWorkspaceFromDb } from "../storage/project-reader";
 import type { SqliteDriver } from "../storage/sqlite-driver";
 
+import { uniqueCharacterIds } from "./director-character-validation";
 import { reviewProposalAgainstScript } from "./script-reviewer";
 import {
   dialogueAdaptationDigest,
@@ -159,11 +160,10 @@ export function inspectProposalDialogueApprovals(
     }
   }
 
-  const charNameToId = new Map(
-    ws.assets
-      .filter((a) => a.kind === "character")
-      .map((a) => [a.name.trim(), a.id] as const),
-  );
+  const charNameToId = uniqueCharacterIds(ws.assets);
+  const boundTurns = (sh: DirectorProposedShotExtra) => sh.dialogueTurns?.map((turn) => ({
+    ...turn, speakerAssetId: turn.speakerAssetId ?? charNameToId.get(turn.speaker.trim()) ?? null,
+  }));
 
   const conflictByShotIndex = new Map<number, ScriptReviewIssue[]>();
   for (const c of conflicts) {
@@ -208,7 +208,7 @@ export function inspectProposalDialogueApprovals(
           ws,
           episodeId,
           existingShot.id,
-          sh,
+          { ...sh, dialogueTurns: boundTurns(sh) },
           resolvedSpeakerAssetId,
           resolvedStatus,
         )
@@ -225,9 +225,12 @@ export function inspectProposalDialogueApprovals(
             scriptText,
             spanPara,
             splitGroup.map((g) => ({
+              id: matchedShots.get(g.flatIndex)?.id,
               dialogue: g.shot.dialogue,
               speaker: g.shot.speaker,
-              dialogueTurns: (g.shot as DirectorProposedShotExtra).dialogueTurns,
+              speakerAssetId: g.shot.speakerAssetId ?? charNameToId.get(g.shot.speaker.trim()) ?? null,
+              speakerStatus: g.shot.speakerStatus ?? (g.shot.speaker.trim() ? "confirmed" : "unconfirmed"),
+              dialogueTurns: boundTurns(g.shot),
             })),
           )
         : null;
@@ -251,10 +254,15 @@ export function inspectProposalDialogueApprovals(
 
     if (adaptationIssue) {
       if (prevApproval && proposedDigest) {
-        const singleDigestValid = prevApproval.input_digest === proposedDigest;
-        const splitDigestValid =
-          !proposedSplitDigest ||
-          (Boolean(prevSplitApproval) && prevSplitApproval!.group_digest === proposedSplitDigest);
+        const singleDigestValid = existingShot && prevApproval.input_digest === proposedDigest &&
+          dialogueAdaptationDigest(ws, existingShot) === prevApproval.input_digest;
+        const currentGroup = prevSplitApproval && prevShots.filter((saved) =>
+          saved.dialogue.trim() && saved.sourceSpan?.paragraphStart === prevSplitApproval.paragraph_index &&
+          saved.sourceSpan.paragraphEnd === prevSplitApproval.paragraph_index);
+        const splitDigestValid = proposedSplitDigest
+          ? prevSplitApproval?.group_digest === proposedSplitDigest && currentGroup &&
+            computeSplitDialogueGroupDigest(scriptText, prevSplitApproval!.paragraph_index, currentGroup) === proposedSplitDigest
+          : !prevSplitApproval;
         if (singleDigestValid && splitDigestValid) {
           items.push({
             shotIndex,
@@ -379,7 +387,7 @@ export function saveDirectorDialogueApprovals(
   for (const index of new Set(
     issues.map((issue) => issue.shotIndex).filter((idx): idx is number => idx !== null),
   )) {
-    if (shots[index]) {
+    if (shots[index] && !shots[index]!.locked) {
       saveDialogueAdaptationApproval(db, ws, shots[index]!, proposalId, now);
       approvedShotIds.add(shots[index]!.id);
     }

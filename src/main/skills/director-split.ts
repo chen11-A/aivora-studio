@@ -10,7 +10,7 @@ import type { GlobalConfigStore } from "../storage/global-store";
 
 import type { ProjectStore } from "../storage/project-store";
 
-import { resolveActiveSkillPromptBlock } from "./active-skills";
+import { prepareActiveSkill, SkillSelectionChanged } from "./active-skills";
 
 import { finalizeDirectorProposal, MAX_SHOTS_PER_SCENE } from "./director-grounding";
 import {
@@ -172,7 +172,7 @@ export async function proposeDirectorSplit(deps: {
       description: a.description,
     }));
 
-    const activeStoryboardSkill = resolveActiveSkillPromptBlock(ws.dirPath, "storyboard");
+    const { skill: activeStoryboardSkill, assertCurrent: checkSkill } = prepareActiveSkill(ws.dirPath, "storyboard");
     if (!shouldChunkByScene) {
       const userPrompt = buildDirectorUserPrompt({
         episodeTitle: ep.title,
@@ -190,7 +190,9 @@ export async function proposeDirectorSplit(deps: {
         systemPrompt: DIRECTOR_SYSTEM_PROMPT,
         userPrompt,
         maxOutputTokens: 8192,
+        beforeDispatch: checkSkill,
       });
+      checkSkill();
       if (!aiRes.ok) return { ok: false, message: aiRes.message };
       providerSummary = aiRes.providerSummary;
       const parsed = parseDirectorProposalJson(aiRes.rawText, providerSummary);
@@ -279,6 +281,7 @@ export async function proposeDirectorSplit(deps: {
             const { prompt: actualPrompt, cacheKey } = requestFor(chunk, collectedScenes.at(-1));
             const cached = cache.get(cacheKey);
             const assertCurrent = () => {
+              checkSkill();
               if (JSON.stringify(deps.projects.openProject(input.projectId)) !== JSON.stringify(ws)) {
                 throw new Error("作品内容已变化，请重新拆镜。");
               }
@@ -297,8 +300,11 @@ export async function proposeDirectorSplit(deps: {
                   maxOutputTokens: 8192,
                   beforeDispatch: assertCurrent,
                   onReserved: (ledgerId) => cache.attachLedger(cacheKey, ledgerId),
+                }).catch((error: unknown) => {
+                  // A rejected template check is a proven pre-send failure, including OAuth.
+                  cache.finishIfUndispatched(cacheKey, error instanceof SkillSelectionChanged);
+                  throw error;
                 });
-            assertCurrent();
             if (aiRes && !aiRes.ok) {
               cache.finishIfUndispatched(cacheKey);
               return { ok: false, message: aiRes.message };
@@ -313,6 +319,7 @@ export async function proposeDirectorSplit(deps: {
                 providerSummary,
               });
             }
+            assertCurrent();
             collectedScenes.push(
               ...mergeChunkScenes(parsed.scenes, scDraft, (sh) => ({
                 ...sh,
@@ -375,7 +382,8 @@ export async function proposeDirectorSplit(deps: {
         skillVersion: DIRECTOR_SKILL_VERSION,
         sourceMode: "ai",
         providerSummary,
-        inputRangeLabel: `${ep.title} · ${finalized.scenes.length} 场（共 ${paragraphs.length} 段）`,
+        inputRangeLabel: `${ep.title} · ${finalized.scenes.length} 场（共 ${paragraphs.length} 段）` +
+          (activeStoryboardSkill ? ` · 模板 ${activeStoryboardSkill.id} v${activeStoryboardSkill.version} · ${activeStoryboardSkill.sha256}` : ""),
         outputSummary: `剪辑 ${allShots.length} 镜（需付费视频 ${paidCount} 镜 · 静帧推拉 ${allShots.length - paidCount} 镜 · 软目标 ${softTarget} 镜/场）`,
         warnings: finalized.grounding?.warnings ?? [],
         executedAt: new Date().toISOString(),

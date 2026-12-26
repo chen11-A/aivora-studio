@@ -22,7 +22,7 @@ const MAX_MERGED_DIALOGUE_CHARS = 48;
 export function normalizeGroundingText(text: string): string {
   return text
     .normalize("NFKC")
-    .replace(/[\s\u3000"'“”‘’「」『』《》〈〉（）()【】[\].,，。！？!?：:；;、—\-…~·]/g, "")
+    .replace(/[\s\u3000"'“”’「」『』《》〈〉（）()【】[\].,，。！？!?：:；;、—\-…~·]/g, "")
     .toLowerCase();
 }
 
@@ -206,7 +206,7 @@ function findBestMergeIndex(shots: DirectorProposedShot[]): number {
     const a = shots[i]!;
     const b = shots[i + 1]!;
     // QL-02: NEVER swallow or merge a protected keyBeat shot (key action, reaction, or prop)
-    if (a.keyBeat || b.keyBeat) continue;
+    if (a.keyBeat || b.keyBeat || a.dialogueTurns?.length || b.dialogueTurns?.length) continue;
 
     const aDlg = a.dialogue.trim();
     const bDlg = b.dialogue.trim();
@@ -216,7 +216,7 @@ function findBestMergeIndex(shots: DirectorProposedShot[]): number {
     if (aDlg && bDlg) {
       if (a.speakerStatus === "unconfirmed" || b.speakerStatus === "unconfirmed") continue;
       const sameSpeaker =
-        a.speaker.trim() !== "" && a.speaker.trim() === b.speaker.trim();
+        a.speaker.trim() !== "" && a.speaker.trim() === b.speaker.trim() && (a.speakerAssetId ?? null) === (b.speakerAssetId ?? null);
       const combinedChars = aDlg.length + bDlg.length;
       if (!sameSpeaker || combinedChars > MAX_MERGED_DIALOGUE_CHARS || combinedDur > MAX_MERGED_DURATION_SEC) {
         continue;

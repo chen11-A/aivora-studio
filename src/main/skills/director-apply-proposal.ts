@@ -1,14 +1,13 @@
 import { persistProposedShotContinuityInDb, syncSceneContinuityStatesFromAppliedEpisode } from "./director-apply-continuity";
 import { writeProposalScenes } from "./write-proposal-scenes";
 import { randomUUID } from "node:crypto";
-import { z } from "zod";
 import { validateProposalContinuity } from "../../shared/continuity-validator";
 import type { DirectorCharacterResolution } from "../../shared/director-v33-types";
 import { reviewPropContinuity } from "../../shared/prop-continuity";
 import { computeEpisodeScriptDigest } from "../../shared/script-sync";
 import { matchProposedScenesToExisting, matchProposedShotsToExisting, type FlatProposedShot } from "../../shared/shot-matcher";
 import type { ContinuityValidationError } from "../../shared/types/continuity";
-import { DialogueTurnSchema, type ProjectWorkspace } from "../../shared/types/domain";
+import type { ProjectWorkspace } from "../../shared/types/domain";
 import { DirectorProposalSchema, type DirectorProposal } from "../../shared/types/jobs";
 import { ExclusiveAssetFileTracker } from "../storage/exclusive-file-staging";
 import { saveDirectorUndoSnapshot, type PersistedDirectorUndoSnapshot } from "../storage/project-maintenance";
@@ -29,8 +28,7 @@ import {
 import { loadDirectorProposalBaseline } from "./director-proposal-baseline";
 import { mergeDirectorProposalFields } from "./director-proposal-merge";
 import { recordDirectorUndoPostApplyDigest } from "./director-undo-guard";
-import type { ProposedShotWithTurns } from "./offline-shot-options";
-import { computeEpisodeDependencySha256, computeScriptSha256 } from "./proposal-snapshot";
+import { computeEpisodeDependencySha256, computeScriptSha256, computeSourceEvidenceDigest } from "./proposal-snapshot";
 
 export type ApplyDirectorResult = {
   ok: boolean;
@@ -69,21 +67,9 @@ export function applyDirectorProposalToDb(
     beforeCommit?: (db: SqliteDriver) => void;
   },
 ): ApplyDirectorResult {
-  const parsed = DirectorProposalSchema.parse(input.proposal);
-  let valid: DirectorProposal = {
-    ...parsed,
-    scenes: parsed.scenes.map((sc, scIdx) => ({
-      ...sc,
-      shots: sc.shots.map((sh, shIdx) => {
-        const rawTurns = (input.proposal.scenes[scIdx]?.shots[shIdx] as ProposedShotWithTurns | undefined)
-          ?.dialogueTurns;
-        const checkedTurns = rawTurns?.length
-          ? z.array(DialogueTurnSchema).max(16).safeParse(rawTurns)
-          : null;
-        return checkedTurns?.success ? { ...sh, dialogueTurns: checkedTurns.data } : sh;
-      }),
-    })),
-  };
+  const parsed = DirectorProposalSchema.safeParse(input.proposal);
+  if (!parsed.success) return { ok: false, message: "拆镜提案格式无效，请核对资产类型和逐句对白后重试。" };
+  let valid: DirectorProposal = parsed.data;
   if (
     !input.allowNormalizations &&
     valid.scenes.some((scene) => scene.shots.some((shot) => shot.normalizationWarnings?.length))
@@ -161,19 +147,26 @@ export function applyDirectorProposalToDb(
 
         // Re-read persisted script and effective dependencies INSIDE transaction before ANY side effect
         const currentScriptSha = computeScriptSha256(targetEp.scriptText);
-        if (currentScriptSha !== valid.targetScriptSha256) {
+        if (currentScriptSha !== valid.targetScriptSha256 ||
+            (valid.sourceEvidenceDigest && valid.sourceEvidenceDigest !== computeSourceEvidenceDigest(targetEp.sourceAnchors ?? []))) {
           outcome = {
             ok: false,
             stale: true,
             message:
-              "剧本正文在生成提案后已被修改（含末句或空白变化），旧提案已失效并已拦截写入；现有镜头、Take 与草稿均保持不变，请重新生成提案。",
+              "剧本正文或原文出处在生成提案后已被修改（含末句或空白变化），旧提案已失效并已拦截写入；现有镜头、Take 与草稿均保持不变，请重新生成提案。",
           };
           return;
         }
 
+        // When a main-process baseline exists, even an unchanged project cannot authorize a modified proposal.
+        const registered = db.get("SELECT 1 FROM director_proposal_baselines WHERE proposal_id = ?", proposalId);
+        const baseline = loadDirectorProposalBaseline(db, valid, input.projectId, input.episodeId);
+        if (registered && !baseline) {
+          outcome = { ok: false, stale: true, message: "提案与原始拆镜记录不一致，请重新核对原句和逐句身份。" };
+          return;
+        }
         const currentDepSha = computeEpisodeDependencySha256(before, input.episodeId);
         if (currentDepSha !== valid.targetDependencySha256) {
-          const baseline = loadDirectorProposalBaseline(db, valid, input.projectId, input.episodeId);
           const merged =
             baseline &&
             mergeDirectorProposalFields(
@@ -276,7 +269,8 @@ export function applyDirectorProposalToDb(
         );
         for (const sc of valid.scenes) {
           for (const sh of sc.shots) {
-            for (const cName of sh.characters) {
+            const spokenNames = [sh.speaker, ...(sh.dialogueTurns ?? []).map((turn) => turn.speaker)];
+            for (const cName of [...sh.characters, ...spokenNames.filter((name) => name && name.trim() !== "旁白")]) {
               const clean = stripActionSpeechSuffix(cName);
               if (
                 clean &&
