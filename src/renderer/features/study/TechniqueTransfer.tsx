@@ -13,14 +13,15 @@ import { lens, revisionStamp, techniques, type Book, type Card, type Purpose } f
 type Change = { approval: string; before: Shot["performanceSheet"]; after: ShotPerformanceSheet;
   stamp: string; session: number; applied: boolean; cardId: string };
 export function TechniqueTransfer({ ws, shot, purpose, book, current, confirmSource }: {
-  ws: ProjectWorkspace; shot: Shot; purpose: Purpose; book: Book; current: () => boolean; confirmSource: (card: Card) => Promise<boolean>;
+  ws: ProjectWorkspace; shot: Shot; purpose: Purpose; book: Book; current: () => boolean;
+  confirmSource: (card: Card, instruction?: string) => Promise<boolean>;
 }) {
   const [compare, setCompare] = useState(false);
   const [change, setChange] = useState<Change>();
   const [error, setError] = useState("");
   const [adjust, setAdjust] = useState("");
   const [verified, setVerified] = useState(false);
-  const {example, warning, reasons, notes} = localMatches(book, purpose, shot);
+  const {example, warning, reasons, notes, skipped} = localMatches(book, purpose, shot);
   const frame = lens(ws, shot);
   const approval = JSON.stringify([example, warning, book.changes[0], revisionStamp(ws, shot),
     previewTimelineSnapshotKey(ws, shot.episodeId)]);
@@ -49,7 +50,14 @@ export function TechniqueTransfer({ ws, shot, purpose, book, current, confirmSou
     if (!await flushPendingSaves()) { setError("保存队列未完成，未修改表演单。"); return; }
     if (active.current !== item || busy()) return;
     if (!item.applied) {
-      const eligible = example && await confirmSource(example).catch(() => false);
+      let eligible = false;
+      try {
+        eligible = !!example && await confirmSource(example, item.after.technique?.instruction);
+      } catch (reason) {
+        if (active.current === item) setError(reason instanceof Error && reason.message.includes("复制参考片笔记")
+          ? reason.message : "无法读取技法来源，请刷新本机笔记后重试。");
+        return;
+      }
       if (active.current !== item) return;
       if (!eligible) { setError("作品或技法来源发生变化，请重新打开确认。"); return; }
     }
@@ -76,8 +84,9 @@ export function TechniqueTransfer({ ws, shot, purpose, book, current, confirmSou
     {compare && <AlternateRehearsal key={previewTimelineSnapshotKey(ws, shot.episodeId)} ws={ws} shot={shot} purpose={purpose} />}
     {notes.map(({card}) => <p key={card.id}>{card.lesson?.kind} · {card.role} · {card.observation}（本地笔记，仅供核对）</p>)}
     {warning && <p>本剧反例提醒 · {warning.observation}。{warning.counterexample}</p>}
+    {skipped.slice(0, 3).map(reason => <p key={reason}>跳过不适用的技法 · {reason}</p>)}
     {protectedShot && <p>本镜受保护，只可查看。</p>}
-    {!example && <p>没有已启用的正例。可以先记一条技法，反例只作提醒。</p>}
+    {!example && <p>当前镜头没有可用的正例。可以先记一条技法，反例只作提醒。</p>}
     {example && !protectedShot && !change && <>
       <p>参考正例 · {example.technique}（{reasons?.join('、')}）</p>
       <p>适用 · {example.condition}　避用 · {example.counterexample}</p>
@@ -90,7 +99,7 @@ export function TechniqueTransfer({ ws, shot, purpose, book, current, confirmSou
       <button type="button" className="btn-secondary" disabled={!verified || !adjust.trim()} onClick={() => {
         try {
           if (busy()) return;
-          const after = applyTechnique(ws, shot, example, adjust);
+          const after = applyTechnique(ws, shot, example, adjust, crypto.randomUUID());
           setChange({approval, before: shot.performanceSheet, after, cardId: example.id,
             stamp: revisionStamp(ws, shot), session: studioSessionToken(), applied: false});
           setError("");
@@ -102,6 +111,7 @@ export function TechniqueTransfer({ ws, shot, purpose, book, current, confirmSou
     {change && <div className="space-y-1 break-words">
       <p>原技法 · {change.before?.technique?.instruction || "未设置"}</p>
       <p>新指令 · {change.after.technique?.instruction}</p>
+      <p>本次技法事件 · {change.after.technique?.eventId}</p>
       <p>空间检查 · {change.after.technique?.spatialCheck}</p>
       <ol>{change.after.beats.map((b,i) => <li key={i}>第 {b.order} 拍 · {b.timeRange} · {b.action}</li>)}</ol>
       <p>将{change.before ? "保留现有节拍，替换本镜技法" : "建立本镜表演单"}。后续生成会使用原创指令，仍须确认实际输入。不会替换声音、机位或邻镜。</p>

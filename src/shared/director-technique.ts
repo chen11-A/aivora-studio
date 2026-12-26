@@ -1,16 +1,18 @@
 import { isEpisodeFrozen } from "./rework-impact";
 import { evaluatePerformanceSheetState, performanceContractConflict } from "./performance-sheet";
 import { checks, techniqueIssue, techniqueLine } from "./technique-line";
+import { mismatch, repeatsEvidence, sourceIssue, type FitSource } from "./technique-fit";
 import type { ProjectWorkspace, Shot } from "./types/domain";
 import { ShotPerformanceSheetSchema, type ShotPerformanceSheet } from "./types/performance-sheet";
 
-type Card = {
+type Card = FitSource & {
   id: string; purpose: keyof typeof checks; role: string; enabled: boolean;
   retiredAt?: string; candidate?: { failed: boolean };
+  source?: string; evidence?: string; observation?: string; counterexample?: string;
 };
 
 /** Pure preview. The caller confirms the source again and saves the reviewed sheet via editShot. */
-export function applyTechnique(ws: ProjectWorkspace, shot: Shot, card: Card, adjust: string): ShotPerformanceSheet {
+export function applyTechnique(ws: ProjectWorkspace, shot: Shot, card: Card, adjust: string, eventId?: string): ShotPerformanceSheet {
   if (ws.readOnlyReason || ws.archiveRescue || shot.locked || isEpisodeFrozen(ws, shot.episodeId) ||
       !ws.shots.some(s => s.id === shot.id && s.episodeId === shot.episodeId))
     throw new Error("请回到可编辑的当前镜头。");
@@ -18,8 +20,11 @@ export function applyTechnique(ws: ProjectWorkspace, shot: Shot, card: Card, adj
     throw new Error("只可应用已启用且仍有效的正例。");
   const instruction = adjust.trim();
   if (!instruction || instruction.length > 360) throw new Error("请写 1 至 360 字的本镜原创指令。");
+  const conflictReason = sourceIssue(card, shot) ?? mismatch(card, shot) ?? mismatch(card, shot, instruction);
+  if (conflictReason) throw new Error(conflictReason);
+  if (repeatsEvidence(card, instruction)) throw new Error("指令与参考笔记重复，请只写本镜原创动作。");
   const t = { cardId: card.id, purpose: card.purpose, instruction, spatialCheck: checks[card.purpose],
-    shotId: shot.id, projectId: ws.project.id };
+    shotId: shot.id, projectId: ws.project.id, ...(eventId ? {eventId} : {}) };
   const issue = techniqueIssue(t, ws.project.id, shot.id);
   if (issue) throw new Error(issue);
   const state = evaluatePerformanceSheetState(ws, shot);

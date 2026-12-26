@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { reviewContext } from "@shared/candidate-review-context";
+import { repeatsEvidence } from "@shared/technique-fit";
 import { publishedUses } from "@shared/delivery-learning";
 import type { ProjectWorkspace, Shot } from "@shared/types/domain";
 import { projectReview } from "../../lib/candidate-review";
@@ -10,7 +11,8 @@ import { ReferenceStudyPanel } from "./ReferenceStudyPanel";
 import { TechniqueTransfer } from "./TechniqueTransfer";
 import { canLearn, observationContext } from "./experience";
 import { ExperienceFields, ExperienceEvidence } from "./ExperienceFields";
-import { draftFor, Notebook, reusable, nextBook, purposes, techniques, type Book, type Card, type Draft, type Purpose } from "./techniques";
+import { HoldoutPanel, holdoutIssue, recordHoldout } from "./HoldoutPanel";
+import { draftFor, lineageIssue, Notebook, reusable, nextBook, purposes, techniques, type Book, type Card, type Draft, type Holdout, type Purpose } from "./techniques";
 
 type Props = { workspace: ProjectWorkspace; activeShotId: string | null; activeEpisodeId: string | null };
 const field = "aivora-input w-full";
@@ -23,7 +25,7 @@ function getBook(key: string) {
 export function DirectorWorkshop(props: Props) {
   const {dirPath, project} = props.workspace;
   const session = useStudioStore(studioSessionToken);
-  const scope = JSON.stringify([dirPath, project.id, project.createdAt, session]);
+  const scope = JSON.stringify([dirPath, project.id, project.createdAt, session, props.activeEpisodeId, props.activeShotId]);
   const [loaded, setLoaded] = useState<{scope: string; key?: string; notes?: StudyNote[]}>();
   useEffect(() => {
     let active = true;
@@ -99,6 +101,25 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
   const [checked, setChecked] = useState(false);
   const [notes, setNotes] = useState(initialNotes);
   const [remove, setRemove] = useState("");
+  // A background window can revoke a card while the local proposal is still open.
+  const [, refreshTime] = useState(0);
+  useEffect(() => {
+    function reread(e: StorageEvent) {
+      if (e.key && e.key !== storage) return;
+      try { setState(getBook(storage)); } catch { setState(null); }
+      setChecked(false); setRemove("");
+    }
+    window.addEventListener("storage", reread);
+    return () => window.removeEventListener("storage", reread);
+  }, [storage]);
+  useEffect(() => {
+    const now = Date.now();
+    const expires = state?.book.cards.flatMap(c => c.lesson?.expires ? [Date.parse(c.lesson.expires)] : [])
+      .filter(t => t > now) ?? [];
+    if (!expires.length) return;
+    const timer = window.setTimeout(() => refreshTime(n => n + 1), Math.min(Math.min(...expires) - now, 2_000_000_000));
+    return () => window.clearTimeout(timer);
+  });
   const update = (change: Partial<Draft>) => { setDraft(d => ({...d, ...change})); setChecked(false); };
   const reset = (purpose: Purpose) => { setDraft(draftFor(purpose)); setChecked(false); };
   function current() {
@@ -106,6 +127,7 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
     catch { return false; }
   }
   function linked(card: Draft, evidence = notes, project = ws) {
+    if (!state || lineageIssue(state.book, card)) return false;
     if (card.source === "本机拉片") return evidence.some(n => n.edit.confirmed &&
       n.id === card.note?.id && n.revision === card.note?.revision);
     if (card.source !== "本剧复盘") return true;
@@ -120,22 +142,46 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
       (!c.failed && !take.rejected && !review?.blocked && review?.verdict?.stamp === reviewContext(target).stamp &&
        review.verdict.marks.length === reviewContext(target).beats.length && review.verdict.marks.every(m => m === "pass")));
   }
-  async function confirmSource(card: Card) {
+  async function confirmSource(card: Card, instruction?: string) {
     const reply = await getDesktopClient().referenceStudy({projectId: ws.project.id, action: "list"});
     const w = useStudioStore.getState().workspace;
-    return !!w && w.project.id === ws.project.id && w.dirPath === ws.dirPath && current() && reply.state === "notes" && "aivora.director-notes.v1." + reply.scope === storage &&
-      linked(card, reply.notes, w);
+    if (!w || w.project.id !== ws.project.id || w.dirPath !== ws.dirPath || !current() || reply.state !== "notes" ||
+        useStudioStore.getState().activeShotId !== activeShotId || useStudioStore.getState().activeEpisodeId !== activeEpisodeId ||
+        "aivora.director-notes.v1." + reply.scope !== storage) return false;
+    if (card.note && !linked(card, reply.notes, w)) { setNotes(reply.notes); return false; }
+    if (card.note && instruction) {
+      const reference = reply.notes.find(n => n.id === card.note?.id && n.revision === card.note?.revision)?.edit;
+      if (!reference) return false;
+      const privateNotes = [reference.technique, reference.condition, reference.counterexample,
+        ...reference.shots.flatMap(s => [s.observation, s.hypothesis, s.narrative ?? ""]), ...reference.marks.map(m => m.note)];
+      if (repeatsEvidence(card, instruction, privateNotes))
+        throw new Error("请改写本镜指令，不得直接复制参考片笔记。");
+    }
+    return linked(card, reply.notes, w);
   }
-  function save(card: Card, action: Parameters<typeof nextBook>[2]) {
+  async function save(card: Card, action: Parameters<typeof nextBook>[2], holdout?: Holdout) {
+    if (!state || !current()) { setError("其他窗口或作品状态已变化，请重新打开。"); return; }
     if ((action === "启用" || action === "保存") && !canLearn(card.lesson, card.role)) {
       setError("临时占位和预算折中仅可留作导演方法下的临时妥协。缺任务或参考发送依据、输入有误时不能记为模型表现。"); return;
     }
-    if ((action === "启用" || action === "保存") && !linked(card)) {
-      setError("来源已变、尚未确认或未通过审片。请从拉片或复盘重新起草，未通过的版本仅可作提醒。"); return;
+    if (action === "启用" || action === "保存") {
+      const issue = lineageIssue(state.book, card);
+      if (issue || !linked(card) || !await confirmSource(card).catch(() => false)) {
+        setError(issue ?? "来源已变、尚未确认或未通过审片。请刷新本机笔记并重新核对。"); return;
+      }
     }
-    if (!state || !current()) { setError("其他窗口或作品状态已变化，请重新打开。"); return; }
+    if (!current()) { setError("其他窗口或作品状态已变化，请重新打开。"); return; }
+    if (holdout) {
+      const live = useStudioStore.getState();
+      const target = live.workspace?.shots.find(s => s.id === holdout.shotId && s.episodeId === holdout.episodeId);
+      if (!target || !live.workspace || live.activeShotId !== target.id || live.activeEpisodeId !== target.episodeId ||
+          target.updatedAt !== holdout.shotVersion || target.sceneId !== holdout.sceneId ||
+          holdoutIssue(state.book, card, target, live.workspace)) {
+        setError("对照的场次或版本已经变化，请重新核对。"); return;
+      }
+    }
     try {
-      const book = nextBook(state.book, card, action);
+      const book = holdout ? recordHoldout(state.book, holdout) : nextBook(state.book, card, action);
       const raw = JSON.stringify(book);
       localStorage.setItem(storage, raw);
       setState({book, raw}); setError(""); setRemove(""); setChecked(false);
@@ -170,7 +216,8 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
         <label className="block" key={key}>{label}
           <textarea className={field} rows={2} value={draft[key]} readOnly={key === "evidence" && !!(draft.note || draft.candidate)} maxLength={360} onChange={e => update({[key]: e.target.value})}/>
         </label>)}
-      {lesson && <ExperienceFields lesson={lesson} update={patch => update({lesson: {...lesson, ...patch}})}/>}
+      {lesson && <ExperienceFields lesson={lesson} method={draft.purpose === "prop" ? [draft.condition, draft.technique].join("。") : undefined}
+        update={patch => update({lesson: {...lesson, ...patch}})}/>}
       <label>作者判定
         <select className={field} value={draft.role} onChange={e => update({role: e.target.value as Draft["role"]})}>
           {["正例","反例","临时妥协","尚待验证"].map(x => <option key={x}>{x}</option>)}
@@ -183,23 +230,29 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
       }}>保存为停用版本</button>
     </fieldset>
     {error && <p role="alert">{error}</p>}
-    <p>按用途、镜头范围、人物、道具及机位匹配一正一反。仅启用有效的导演方法。停用或撤回会停止后续推荐，已写入的表演单需在本镜单独复核。</p>
+    <p>按用途、镜头范围、人物、道具及机位匹配一正一反。跨题判断依照文字，仍须核实原片。撤回或删除原版本后，其修订版也停止推荐，已经写入的表演单保留，需在本镜单独复核。</p>
     {book.cards.filter(c => c.purpose === draft.purpose).map(c => <details key={c.id}>
-      <summary>{c.retiredAt ? "已撤回" : c.enabled ? "已启用" : c.role} · {c.source} · {c.technique}</summary>
+      <summary>{c.retiredAt ? "已撤回" : !linked(c) ? "来源失效" : c.enabled ? "已启用" : c.role} · {c.source} · {c.technique}</summary>
       <p>{c.created} · {c.id.slice(0, 8)} {c.parent && " · 来自 " + c.parent.slice(0,8)}</p>
       <ExperienceEvidence lesson={c.lesson} />
       {c.parent && book.cards.filter(p => p.id === c.parent).map(p =>
         <p key={p.id}>修订前 · {p.technique}（{p.condition}）。修订不会自行替换已写入的旧版。</p>)}
-      {!linked(c) && <p>来源已变，停止提案。旧卡片仅作记录。</p>}
+      {!linked(c) && <p>{lineageIssue(book, c) ?? "来源已变"}，停止提案。旧卡片仅作记录。</p>}
       <p>{c.evidence} · {c.observation}</p><p>适用 · {c.condition}　避用 · {c.counterexample}</p>
+      {shot && linked(c) && reusable(c) &&
+        <HoldoutPanel key={shot.id + "/" + shot.updatedAt + "/" + c.id} book={book} card={c} shot={shot} ws={ws}
+          record={row => void save(c, "保存", row)} />}
       {!c.retiredAt && <>
         {(c.enabled || reusable(c)) && <button type="button" className={small} disabled={!c.enabled && !linked(c)} onClick={() => save(c,c.enabled ? "停用" : "启用")}>{c.enabled ? "停用" : "启用提案"}</button>}
-        <button type="button" className={small} onClick={() => {
+        <button type="button" className={small} disabled={!linked(c)} onClick={() => {
           setDraft({note: c.note, lesson: c.lesson, candidate: c.candidate, purpose: c.purpose, source: c.source, role: "尚待验证", parent: c.id, observation: c.observation,
             technique: c.technique, evidence: c.evidence, condition: c.condition, counterexample: c.counterexample});
           setChecked(false);
         }}>修订为新版本</button>
-        <button type="button" className={small} onClick={() => save(c, "撤回")}>撤回</button>
+        <button type="button" className={small} onClick={() => {
+          if (book.cards.some(b => b.parent === c.id) && !window.confirm("撤回本条及后续修订版的推荐？已写入表演单的内容保留。")) return;
+          void save(c, "撤回");
+        }}>撤回</button>
       </>}
       <button type="button" className={small} onClick={() => remove === c.id ? save(c,"删除") : setRemove(c.id)}>
         {remove === c.id ? "确认删除本地内容" : "删除"}</button>

@@ -7,6 +7,7 @@ import {
 import { getDesktopClient } from "../../lib/desktop-client";
 import { captureWorkspaceReply, studioSessionToken } from "../../store/studio-session";
 import { StudyTimeline } from "./StudyTimeline";
+import { sameMeasurement, studyCoverage } from "./study-coverage";
 
 type Props = { workspace: ProjectWorkspace; onDraft: (input: StudyDraft, note: StudyNote) => void; onNotes?: (notes: StudyNote[]) => void };
 type Session = { id: string; scan: StudyScan; base: StudyEdit; edit: StudyEdit; undo: StudyEdit[] };
@@ -30,6 +31,7 @@ function Notebook({ workspace, onDraft, onNotes }: Props) {
   const [start, setStart] = useState("0");
   const [end, setEnd] = useState("");
   const [notes, setNotes] = useState<StudyNote[]>([]);
+  const [filter, setFilter] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [opened, setOpened] = useState<StudyNote>();
   const [session, setSession] = useState<Session>();
@@ -111,15 +113,13 @@ function Notebook({ workspace, onDraft, onNotes }: Props) {
     void call({ projectId, action: "scan", token: source.token, start: Number(start), end: Number(end) }, reply => {
       if (reply.state !== "scanned") return;
       const scan = reply.scan;
-      const matches = opened && opened.evidence.sha256 === scan.sha256 && opened.evidence.start === scan.start &&
-        opened.evidence.end === scan.end && opened.evidence.audioState === scan.audioState &&
-        JSON.stringify(opened.evidence.times) === JSON.stringify(scan.times) &&
-        JSON.stringify(opened.evidence.candidates) === JSON.stringify(scan.candidates);
-      const base = opened && matches ? opened.edit : initialStudyEdit(scan);
-      if (opened && !matches) {
-        setMessage("当前选段或逐帧测量不同，已另起笔记。旧记录保持不变。");
-        setOpened(undefined);
-      }
+      const candidates = notes.filter(n => sameMeasurement(n, scan));
+      const resume = opened && sameMeasurement(opened, scan) ? opened : candidates.length === 1 ? candidates[0] : undefined;
+      const base = resume?.edit ?? initialStudyEdit(scan);
+      setOpened(resume);
+      if (resume) setMessage("底片、窗口和测量数据一致，已恢复该笔记。修改后保存将更新这条笔记。");
+      else if (candidates.length > 1) setMessage("有多条同区间笔记，请从下方指定一条重新校对，避免重复保存。");
+      else if (opened) setMessage("当前选段或逐帧测量不同，已另起笔记。旧记录保持不变。");
       setSession({ id: reply.scanId, scan, base, edit: base, undo: [] });
     });
   }
@@ -136,6 +136,9 @@ function Notebook({ workspace, onDraft, onNotes }: Props) {
   }
   function save() {
     if (!session || !source) return;
+    if (!opened && notes.some(n => sameMeasurement(n, session.scan))) {
+      setMessage("同一选段已有相同测量的记录，请重选该笔记后校对。"); return;
+    }
     const existing = opened ? { id: opened.id, revision: opened.revision } : undefined;
     void call({ projectId, action: "save", scanId: session.id, token: source.token, edit: session.edit, existing }, reply => {
       if (reply.state !== "notes" || !reply.saved) return;
@@ -168,12 +171,17 @@ function Notebook({ workspace, onDraft, onNotes }: Props) {
 
   const edit = session?.edit;
   const approved = session && edit && validStudyEdit(session.scan, { ...edit, confirmed: true });
+  const coverage = session && source && loaded ? studyCoverage(notes, session.scan, source.duration) : undefined;
+  const following = coverage?.next;
+  const term = filter.trim().toLocaleLowerCase();
+  const filtered = term ? notes.filter(n => n.edit.confirmed &&
+    [n.edit.technique, n.edit.condition, n.edit.counterexample].some(line => line.toLocaleLowerCase().includes(term))) : notes;
   return <details className="space-y-2 border-t pt-2 text-sm" data-testid="reference-study" onToggle={e => {
     if (e.target === e.currentTarget && e.currentTarget.open && !loaded) refresh();
     if (!e.currentTarget.open) e.currentTarget.querySelector("audio")?.pause();
   }}>
     <summary className="cursor-pointer font-semibold">本机拉片 · 从参考片提炼技法</summary>
-    <p>只读本地原片，不上传、不加入素材库。画面与声音仅供本次查看。笔记单独留在本机，按作品副本隔离，不随项目打包。</p>
+    <p>只读本地原片，不上传、不加入素材库。本机分析许可不含云分析、生成引用或分享。画面与声音仅供本次查看。笔记按作品副本隔离，不随项目打包。</p>
     <span role="status">{busy ? "正在处理，请稍候…" : message}</span>
     <fieldset className="min-w-0 space-y-2" disabled={busy}>
       <label className="block"><input type="checkbox" checked={rights} onChange={e => setRights(e.target.checked)} />
@@ -197,6 +205,15 @@ function Notebook({ workspace, onDraft, onNotes }: Props) {
           <button type="button" className="btn-secondary" disabled={!validRange} onClick={analyze}>分析选段</button>
         </div>
         {!validRange && <p>请在片内选择正时长且不超过 60 秒的区间。</p>}
+        {coverage && <div className="space-y-1" data-testid="study-coverage">
+          <p>同一原片已存 {coverage.same.length} 段，合并重叠后覆盖 {coverage.covered.toFixed(3)} 秒。只按已存笔记计数，未确认也计入覆盖。</p>
+          {coverage.overlap.length > 1 && <p>有 {coverage.overlap.length} 个笔记窗口与本段重叠。观察、切点和确认仍分开保留。</p>}
+          {following && opened && <button type="button" className="btn-secondary" disabled={dirty}
+            onClick={() => { setStart(String(following.start)); setEnd(String(following.end));
+              setMessage("已填入未覆盖范围。请核对许可和区间，再点分析选段。"); }}>
+            填入未覆盖段 {following.start.toFixed(3)}–{following.end.toFixed(3)} 秒
+          </button>}
+        </div>}
         {session && (Number(start) !== session.scan.start || Number(end) !== session.scan.end) &&
           <p role="alert">选区尚未重新分析。下方仍在编辑上次读取的区间。</p>}
       </section>}
@@ -227,7 +244,12 @@ function Notebook({ workspace, onDraft, onNotes }: Props) {
       </>}
       <h5 className="border-t pt-2 font-semibold">此作品的本机笔记 {loaded && "· " + notes.length + " / 20"}</h5>
       <p>重新选片需再次确认权限。只有技法、条件、反例、短摘要和时间码可带入草稿。撤回确认不会移除已带出的内容。</p>
-      {notes.map(note => <details key={note.id} className="space-y-1 rounded border border-white/15 p-2">
+      {notes.length > 0 && <label className="block">在本作品已确认的抽象方法中查找
+        <input type="search" className="input-field w-full" value={filter} maxLength={120} placeholder="搜索技法、适用条件或反例"
+          onChange={e => setFilter(e.target.value)}/>
+      </label>}
+      {term && !filtered.length && <p>没有匹配的已确认方法。清空搜索可查看全部本机笔记。</p>}
+      {filtered.map(note => <details key={note.id} className="space-y-1 rounded border border-white/15 p-2">
         <summary className="cursor-pointer break-words">{note.evidence.sha256.slice(0, 12)} · {note.evidence.start.toFixed(3)}–
           {note.evidence.end.toFixed(3)} 秒 · {note.edit.shots.length} 镜 · {note.edit.confirmed ? "作者已确认" : "待复核"}
           {note.edit.technique ? " · " + note.edit.technique : ""}</summary>

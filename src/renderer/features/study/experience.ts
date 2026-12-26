@@ -1,6 +1,7 @@
 import { publishedUses } from "@shared/delivery-learning";
+import { mismatch } from "@shared/technique-fit";
 import type { ProjectWorkspace, Shot, Take } from "@shared/types/domain";
-import { reusable, type Book, type Card, type Lesson, type Purpose } from "./techniques";
+import { lineageIssue, reusable, type Book, type Card, type Lesson, type Purpose } from "./techniques";
 
 export function observationContext(ws: ProjectWorkspace, shot: Shot, take?: Take): Lesson {
   const rec = take?.mediaSha256 ? publishedUses(ws).get(shot.id) : undefined;
@@ -23,7 +24,7 @@ export function observationContext(ws: ProjectWorkspace, shot: Shot, take?: Take
         receipt: !!job.remoteTaskId && digest(r?.payload) && digest(r?.prompt)};
     } catch { /* Older snapshots may have no trustworthy task evidence. */ }
   }
-  return {kind: "导演方法", scope: "作品", shot: shot.id, episode: shot.episodeId,
+  return {kind: "导演方法", scope: "作品", shot: shot.id, episode: shot.episodeId, scene: shot.sceneId,
     scale: shot.scale, move: shot.cameraMove, props: shot.propAssetIds ?? [], people: shot.characterAssetIds,
     blocking: !!shot.spatialBlocking, reason: "未归因", task,
     use: span && rec ? {record: rec.record, from: span.from, to: span.to, start: span.start,
@@ -40,10 +41,11 @@ export function canLearn(l: Lesson | undefined, role: Card["role"]) {
 }
 
 export function localMatches(book: Book, purpose: Purpose, shot: Shot, now = Date.now()) {
+  const skipped: string[] = [];
   const rank = (card: Card) => {
     const l = card.lesson;
     const why = ["同一叙事目的"];
-    if (card.purpose !== purpose || card.retiredAt || (l?.expires && Date.parse(l.expires) <= now)) return;
+    if (card.purpose !== purpose || lineageIssue(book, card, now)) return;
     if (l) {
       if (l.scope === "本镜" && (l.shot !== shot.id || l.episode !== shot.episodeId)) return;
       if (l.scope === "分集" && l.episode !== shot.episodeId) return;
@@ -55,6 +57,13 @@ export function localMatches(book: Book, purpose: Purpose, shot: Shot, now = Dat
       if (l.people.some(id => shot.characterAssetIds.includes(id))) why.push("同角色");
       if (l.props.some(id => shot.propAssetIds?.includes(id))) why.push("同道具", "可对照物件状态");
     }
+    if (card.enabled && reusable(card, now)) {
+      const review = book.holdouts?.find(h => h.cardId === card.id && h.episodeId === shot.episodeId &&
+        h.sceneId === shot.sceneId && h.shotId === shot.id && h.shotVersion === shot.updatedAt);
+      const reason = mismatch(card, shot) ?? (review && review.result !== "新方法" ?
+        "本镜方案对照记录为“" + review.result + "”，不推荐此版本。" : undefined);
+      if (reason) { skipped.push(reason); return; }
+    }
     return {card, why};
   };
   const ranked = book.cards.flatMap(c => {
@@ -65,6 +74,7 @@ export function localMatches(book: Book, purpose: Purpose, shot: Shot, now = Dat
   const replaced = new Set(active.map(m => m.card.parent).filter(Boolean));
   const best = active.find(m => !replaced.has(m.card.id));
   return {
+    skipped: [...new Set(skipped)],
     example: best?.card, reasons: best?.why,
     warning: ranked.find(m => m.card.role === "反例" &&
       (!m.card.lesson || m.card.lesson.kind === "导演方法"))?.card,

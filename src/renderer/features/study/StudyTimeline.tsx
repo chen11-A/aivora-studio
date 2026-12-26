@@ -4,6 +4,7 @@ import {
 } from "@shared/reference-study";
 import { useEffect, useRef, useState } from "react";
 import { StudySignals } from "./StudySignals";
+import { cutDelta } from "./study-coverage";
 
 type TimelineProps = {
   scan: StudyScan; edit: StudyEdit;
@@ -96,6 +97,7 @@ export function StudyTimeline({ scan, edit, change }: TimelineProps) {
   const current = shots.findLastIndex(s => s.frame <= frame);
   const shot = shots[current]!;
   const interval = studyInterval(scan, shots, current);
+  const cuts = cutDelta(scan, shots);
   const tick = times[frame]!;
   const end = times.length - 1;
   useEffect(() => {
@@ -218,6 +220,20 @@ export function StudyTimeline({ scan, edit, change }: TimelineProps) {
         onChange={e => editShot({ scene: e.target.checked })} /> 本镜另起一场</label>
     </div>
     {current > 0 && !merged && <p>两镜笔记合并后超过 240 字，请先精简。</p>}
+    <details data-testid="study-cut-delta">
+      <summary>原始切点与当前剪点 · 相差两帧内 {cuts.shifts.length} 处 · 移除 {cuts.omitted.length} · 新增 {cuts.added.length}</summary>
+      <p>按选段解码顺序一对一匹配，首帧不计。当前剪点含尚未修改的自动建议，数量不能当作识别准确率。</p>
+      <div className="flex flex-wrap gap-1">
+        {cuts.shifts.filter(s => s.auto !== s.author).map(s =>
+          <button className="btn-secondary" key={"s" + s.auto} type="button" onClick={() => seek(s.author)}>
+            原第 {s.auto + 1} 帧 → 第 {s.author + 1} 帧
+          </button>)}
+        {cuts.omitted.map(i => <button className="btn-secondary" key={"o" + i} type="button" onClick={() => seek(i)}>
+          已移除 · 第 {i + 1} 帧</button>)}
+        {cuts.added.map(i => <button className="btn-secondary" key={"a" + i} type="button" onClick={() => seek(i)}>
+          手动新增 · 第 {i + 1} 帧</button>)}
+      </div>
+    </details>
     <label className="block">镜 {current + 1} · 我观察到的画面
       <textarea value={shot.observation} maxLength={240} className="input-field w-full" rows={2}
         placeholder="如，手停下后才切到对方" onChange={e => editShot({ observation: e.target.value })} /></label>

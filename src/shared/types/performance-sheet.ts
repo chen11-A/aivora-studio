@@ -104,6 +104,7 @@ export type ShotPerformanceSuggestions = z.infer<typeof ShotPerformanceSuggestio
 export const ShotPerformanceSheetSchema = z.object({
   technique: z.object({
     cardId: z.string().uuid(),
+    eventId: z.string().uuid().optional(),
     purpose: z.enum(["prop", "reaction", "glance", "animation", "sound"]),
     instruction: z.string().trim().min(1).max(360),
     spatialCheck: z.string().trim().min(1).max(160),

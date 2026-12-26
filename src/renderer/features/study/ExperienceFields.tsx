@@ -1,6 +1,9 @@
 import type { Lesson } from "./techniques";
+import { propRules, inferredRule, type PropRule } from "@shared/technique-fit";
 
-export function ExperienceFields({ lesson, update }: { lesson: Lesson; update: (patch: Partial<Lesson>) => void }) {
+export function ExperienceFields({ lesson, update, method }: {
+  lesson: Lesson; update: (patch: Partial<Lesson>) => void; method?: string;
+}) {
   return <div className="space-y-1">
     <label>如何使用这条经验
       <select className="aivora-input w-full" value={lesson.kind}
@@ -8,6 +11,14 @@ export function ExperienceFields({ lesson, update }: { lesson: Lesson; update: (
         {["导演方法", "本剧偏好", "作品事实", "模型观察"].map(x => <option key={x}>{x}</option>)}
       </select>
     </label>
+    {method !== undefined && lesson.kind === "导演方法" && <label className="block">物件动作适用范围
+      <select className="aivora-input w-full" value={lesson.actionRule ?? ""}
+        onChange={e => update({ actionRule: (e.target.value || undefined) as PropRule | undefined })}>
+        <option value="">按方法文字识别 · {propRules[inferredRule(method)]}</option>
+        {Object.entries(propRules).map(([v, text]) => <option key={v} value={v}>{text}</option>)}
+      </select>
+      夹页、换手和出鞘分别核对。隔空移动不套用手持动作。
+    </label>}
     <label>检索范围
       <select className="aivora-input w-full" value={lesson.scope}
         onChange={e => update({scope: e.target.value as Lesson["scope"]})}>
@@ -38,6 +49,7 @@ export function ExperienceEvidence({ lesson: l }: { lesson?: Lesson }) {
   if (!l) return null;
   const t = l.task;
   return <>
+    {l.actionRule && <p>物件动作 · {propRules[l.actionRule]}</p>}
     <p>{l.kind} · {l.scope} · {l.shot} · {l.scale} · {l.move} · {l.reason} ·
       {l.minutes === undefined ? "手修量未知" : "手修 " + l.minutes + " 分钟"}
       {l.expires && " · 到期 " + l.expires.slice(0,10) + " UTC"}</p>

@@ -24,9 +24,10 @@ export type Purpose = keyof typeof techniques;
 export const purposes = Object.keys(techniques) as Purpose[];
 const sentence = z.string().trim().min(1).max(360);
 export const Lessons = z.object({
+  actionRule: z.enum(["contact", "page", "exchange", "draw"]).optional(),
   kind: z.enum(["导演方法", "本剧偏好", "作品事实", "模型观察"]),
   scope: z.enum(["作品", "分集", "本镜"]),
-  episode: z.string(), shot: z.string(),
+  episode: z.string(), shot: z.string(), scene: z.string().optional(),
   reason: z.enum(["未归因", "动作", "接缝", "遮挡", "声音", "输入或交接", "预算妥协", "临时占位"]),
   scale: z.string(), move: z.string(), props: z.array(z.string()), people: z.array(z.string()),
   blocking: z.boolean(), minutes: z.number().min(0).max(60000).optional(),
@@ -48,7 +49,14 @@ const CardSchema = z.object({
   evidence: sentence, observation: sentence, technique: sentence, condition: sentence, counterexample: sentence,
   enabled: z.boolean(), retiredAt: z.string().datetime().optional(),
 }).strict();
+const HoldoutRecord = z.object({
+  cardId: z.string().uuid(), shotId: z.string(), sceneId: z.string(), episodeId: z.string(),
+  at: z.string().datetime(), shotVersion: z.string(), baseCardId: z.string().optional(),
+  result: z.enum(["原方案", "新方法", "均不适用", "证据不足"]), reason: sentence,
+}).strict();
+export type Holdout = z.infer<typeof HoldoutRecord>;
 export const Notebook = z.object({
+  holdouts: z.array(HoldoutRecord).max(250).optional(),
   cards: z.array(CardSchema).max(250),
   changes: z.array(z.object({ id: z.string(), at: z.string(), event: z.string().max(32) })).max(1000),
 });
@@ -68,18 +76,45 @@ export function reusable(card: Pick<Card, "role" | "candidate" | "lesson" | "ret
       (!l.expires || Date.parse(l.expires) > now)));
 }
 
+// Check all ancestors even when only the latest revision appears in recommendations.
+// An old, expired or withdrawn source may not come back through its descendants.
+export function lineageIssue(book: Book, card: Draft, now = Date.now()) {
+  let cursor: Draft & {retiredAt?: string} = card;
+  const seen = new Set<string>();
+  while (true) {
+    if (cursor.retiredAt) return "来源版本已撤回";
+    if (cursor.lesson?.expires && Date.parse(cursor.lesson.expires) <= now) return "来源或本版已到期";
+    if (card.role !== "临时妥协" && (cursor.role === "临时妥协" ||
+      cursor.lesson?.reason === "临时占位" || cursor.lesson?.reason === "预算妥协")) return "临时或折中方案不得修订成偏好或正例";
+    if (!cursor.parent) return;
+    if (seen.has(cursor.parent)) return "修订来源重复";
+    seen.add(cursor.parent);
+    const parent = book.cards.find(b => b.id === cursor.parent);
+    if (!parent || parent.source !== card.source || parent.purpose !== card.purpose ||
+        parent.note?.id !== card.note?.id || parent.note?.revision !== card.note?.revision ||
+        parent.candidate?.id !== card.candidate?.id || parent.candidate?.hash !== card.candidate?.hash ||
+        parent.candidate?.revision !== card.candidate?.revision) return "原版本已删除或证据不一致";
+    cursor = parent;
+  }
+}
+
 export function nextBook(book: Book, card: Card, action: "保存" | "停用" | "启用" | "撤回" | "删除"): Book {
+  if (action === "启用" || action === "保存") {
+    const issue = lineageIssue(book, card);
+    if (issue) throw new Error(issue);
+  }
   if (action === "启用" && !reusable(card)) throw new Error("仅可启用已核对的正例。");
   const now = new Date().toISOString();
   const next = action === "保存" ? [{ ...card, enabled: false }, ...book.cards] :
     action === "删除" ? book.cards.filter(c => c.id !== card.id) :
     book.cards.map(c => c.id === card.id ? { ...c, enabled: action === "启用",
       retiredAt: action === "撤回" ? now : c.retiredAt } : c);
-  return Notebook.parse({ cards: next, changes: [{id: card.id, event: action, at: now}, ...book.changes].slice(0, 1000) });
+  const holdouts = action === "删除" ? book.holdouts?.filter(h => h.cardId !== card.id && h.baseCardId !== card.id) : book.holdouts;
+  return Notebook.parse({ cards: next, holdouts, changes: [{id: card.id, event: action, at: now}, ...book.changes].slice(0, 1000) });
 }
 
 export function inspiration(book: Book, purpose: Purpose) {
-  const matching = book.cards.filter(c => !c.retiredAt && c.purpose === purpose);
+  const matching = book.cards.filter(c => !lineageIssue(book, c) && c.purpose === purpose);
   return { example: matching.find(c => c.enabled && reusable(c)), warning: matching.find(c => c.role === "反例") };
 }
 
