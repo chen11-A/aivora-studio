@@ -207,13 +207,13 @@ export function useFinOpsBudgetSandboxPanel(props: {
 
   const warningNotices = complianceNotices.filter((n) => n.severity === "warning");
 
-  async function saveBudgetPolicy(nextCapCents: number, nextHardFreeze: boolean) {
+  async function saveBudgetPolicy(nextCapCents: number, nextHardFreeze?: boolean) {
     setSavingCap(true);
     try {
       const updated = await getDesktopClient().setProjectBudgetCap({
         projectId,
         maxBudgetCents: nextCapCents,
-        hardFreeze: nextHardFreeze,
+        ...(nextHardFreeze === undefined ? {} : { hardFreeze: nextHardFreeze, freezeOnly: true }),
       });
       setHardFreezeDraft(Boolean(updated.hardFreeze));
       setCapUsdDraft(
@@ -221,7 +221,7 @@ export function useFinOpsBudgetSandboxPanel(props: {
       );
       showToast(
         updated.hardFreeze
-          ? "已启用 Hard-Freeze 硬冻结预算锁单，所有新增付费调用已拦截"
+          ? "已暂停本作品的新付费请求。已发送的任务仍可能计费。"
           : updated.maxBudgetCents === 0
             ? "已设为不限预算上限（未启用硬冻结）"
             : `已保存预算上限 ${formatCentsUsd(updated.maxBudgetCents)}`,
@@ -242,16 +242,12 @@ export function useFinOpsBudgetSandboxPanel(props: {
       return;
     }
     const cents = trimmed ? Math.round(Number(trimmed) * 100) : 0;
-    await saveBudgetPolicy(cents, hardFreezeDraft);
+    await saveBudgetPolicy(cents);
   }
 
   async function handleToggleHardFreeze() {
-    const trimmed = capUsdDraft.trim();
-    const cents =
-      trimmed && /^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(trimmed)
-        ? Math.round(Number(trimmed) * 100)
-        : (sandbox?.maxBudgetCents ?? 0);
-    await saveBudgetPolicy(cents, !hardFreezeDraft);
+    if (!sandbox || savingCap) return;
+    await saveBudgetPolicy(sandbox.maxBudgetCents, !hardFreezeDraft);
   }
 
   function updateDraft(

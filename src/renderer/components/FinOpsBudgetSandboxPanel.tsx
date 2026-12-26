@@ -136,16 +136,17 @@ export function FinOpsBudgetSandboxPanel(props: Parameters<typeof useFinOpsBudge
                 )}
                 <div>
                   <div className="font-medium text-[var(--text-primary)]">
-                    Hard-Freeze 硬冻结预算锁单
+                    暂停新付费请求
                   </div>
                   <div className="text-[10px] text-[var(--text-muted)]">
-                    开启后立即锁死全部付费请求；关闭且金额为 0 表示不设上限。
+                    此开关不会保存金额草稿。上限为 0 表示不限额，已发送的任务仍可能计费。
                   </div>
                 </div>
               </div>
               <button
                 type="button"
                 role="switch"
+                aria-label="暂停新付费请求"
                 aria-checked={hardFreezeDraft}
                 data-testid="finops-hard-freeze-toggle"
                 disabled={savingCap}
@@ -156,7 +157,7 @@ export function FinOpsBudgetSandboxPanel(props: Parameters<typeof useFinOpsBudge
                     : "bg-[var(--bg-surface)] border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                {hardFreezeDraft ? "已硬冻结" : "未冻结"}
+                {hardFreezeDraft ? "已暂停" : "未暂停"}
               </button>
             </div>
 

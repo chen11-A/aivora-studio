@@ -33,6 +33,7 @@ export type ProjectBudgetOverview = {
 };
 
 export type SetProjectBudgetCapInput = {
+  freezeOnly?: boolean;
   projectId: string;
   maxBudgetCents: number;
   hardFreeze?: boolean;

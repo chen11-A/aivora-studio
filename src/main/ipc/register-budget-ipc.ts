@@ -39,16 +39,20 @@ export function registerBudgetIpcHandlers(deps: BudgetIpcDeps): void {
   handle(
     IPC_CHANNELS.BUDGET_SET_CAP,
     (input: SetProjectBudgetCapInput): BudgetSummaryView => {
-      const safeCents =
-        typeof input.maxBudgetCents === "number" && Number.isFinite(input.maxBudgetCents)
-          ? Math.max(0, Math.round(input.maxBudgetCents))
-          : 0;
-      return deps.projects.withProjectDb(input.projectId, (db) => {
+      if (!Number.isSafeInteger(input.maxBudgetCents) || input.maxBudgetCents < 0 ||
+          (input.hardFreeze !== undefined && typeof input.hardFreeze !== "boolean") ||
+          (input.freezeOnly !== undefined && (typeof input.freezeOnly !== "boolean" || typeof input.hardFreeze !== "boolean"))) {
+        throw new Error("预算无效，未修改当前上限或暂停状态。");
+      }
+      return deps.projects.withProjectDb(input.projectId, db => db.transaction(() => {
         const current = getProjectBudgetSummary(db, input.projectId);
-        return setProjectBudgetCap(db, input.projectId, safeCents, {
+        if (input.freezeOnly && !input.hardFreeze && current.maxBudgetCents !== input.maxBudgetCents) {
+          throw new Error("预算已变化，请刷新核对后再恢复付费。");
+        }
+        return setProjectBudgetCap(db, input.projectId, input.freezeOnly ? current.maxBudgetCents : input.maxBudgetCents, {
           hardFreeze: input.hardFreeze ?? current.hardFreeze,
         });
-      });
+      }));
     },
   );
 

@@ -64,7 +64,7 @@ export function ProjectBudgetSection() {
       showToast(
         next.maxBudgetCents > 0
           ? `已设置当前作品预算上限为 ${formatUsd(next.maxBudgetCents)}，按本地估算拦截超额请求，不代表服务商实际账单。`
-          : "已取消当前作品预算上限。",
+          : next.hardFreeze ? "已取消上限，新付费请求仍暂停。" : "已取消上限，新请求仍可能计费。",
       );
     } finally {
       if (currentProjectId.current === projectId) setSaving(false);
@@ -84,7 +84,7 @@ export function ProjectBudgetSection() {
           <span className="text-[12px] font-semibold text-[var(--text-primary)]">作品预算与账本</span>
         </div>
         <span className="text-xs text-[var(--text-secondary)] tabular-nums ml-auto">
-          {summary.maxBudgetCents > 0
+          {summary.hardFreeze ? "已暂停新付费请求" : summary.maxBudgetCents > 0
             ? `上限 ${formatUsd(summary.maxBudgetCents)} · 剩余 ${formatUsd(summary.remainingCents ?? 0)}`
             : "当前未设上限"}
         </span>
@@ -92,7 +92,7 @@ export function ProjectBudgetSection() {
       </button>
 
       {expanded && <>
-      <p className="text-xs text-[var(--text-secondary)]">上限仅按本地估算拦截请求。留空或填 0 会取消上限，仍可能计费。</p>
+      <p className="text-xs text-[var(--text-secondary)]">上限仅按本地估算拦截请求。留空或填 0 会取消上限，不会切换暂停状态。要停止新付费请求，请打开顶部的预算沙盘。</p>
       <div className="grid grid-cols-3 gap-2 text-[11px]">
         <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2.5 py-1.5">
           <div className="text-[var(--text-muted)]">已实付确认</div>

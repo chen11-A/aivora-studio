@@ -184,6 +184,7 @@ describe("FinOpsBudgetSandboxPanel component", () => {
       projectId: "proj-1",
       maxBudgetCents: 0,
       hardFreeze: true,
+      freezeOnly: true,
     });
 
     // Fill & submit unknown text ledger review
