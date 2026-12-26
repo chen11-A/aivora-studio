@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { URL } from "node:url";
 import { chromium } from "playwright-core";
 import { DIST_DIR, OUT_DIR, findChromeExecutable, startStaticServer, inspectViewGeometry } from "./layout-audit-helpers.mjs";
 
@@ -83,8 +84,36 @@ async function runAudit() {
           }
         }
         report.push(res);
-        if (vp.capture) {
-          await page.screenshot({ path: join(OUT_DIR, `${name}-${res.theme}-${vp.width}x${vp.height}.png`) });
+        if (vp.capture) await page.screenshot({ path: join(OUT_DIR, `${name}-${res.theme}-${vp.width}x${vp.height}.png`) });
+        // A pointer-transparent overlay can hide labels while still passing click tests.
+        res.demoNoticeFits = await page.evaluate(() => {
+          const bar = document.querySelector('[data-testid="studio-statusbar"]');
+          const el = bar?.querySelector('[data-testid="demo-loss-notice"]');
+          if (!el?.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || bar.textContent.includes("已自动保存") ||
+              !el.innerText.includes("浏览器演示") || !el.innerText.includes("关闭后修改会丢失")) return false;
+          const n = el.getBoundingClientRect(), b = bar.getBoundingClientRect();
+          return n.width > 0 && n.height > 0 && n.left >= 0 && n.right <= window.innerWidth &&
+            n.top >= b.top && n.bottom <= b.bottom && n.top >= document.querySelector("main").getBoundingClientRect().bottom &&
+            el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight &&
+            [...bar.querySelectorAll("button")].every(btn => {
+              const r = btn.getBoundingClientRect();
+              return r.left >= n.right || r.right <= n.left || r.bottom <= n.top || r.top >= n.bottom;
+            });
+        });
+        if (!res.demoNoticeFits) res.issues.push({ kind: "demo-loss-notice", detail: "Missing, misleading, clipped or overlapping controls" });
+        const actions = name === "script" ? ["open-screenwriter-outline"] :
+          name.startsWith("storyboard") ? ["btn-generate-image", "btn-generate-video"] : [];
+        res.demoActionHits = {};
+        for (const id of actions) {
+          const button = page.getByTestId(id);
+          await button.scrollIntoViewIfNeeded();
+          await button.click({ trial: true });
+          res.demoActionHits[id] = await button.evaluate(el => {
+            const r = el.getBoundingClientRect(), x = r.left + r.width / 2;
+            return r.bottom <= document.querySelector('[data-testid="demo-loss-notice"]').getBoundingClientRect().top &&
+              [r.top + r.height / 2, r.bottom - 4].every(y => el.contains(document.elementFromPoint(x, y)));
+          });
+          if (!res.demoActionHits[id]) res.issues.push({ kind: "demo-action-obstructed", detail: id });
         }
       };
 

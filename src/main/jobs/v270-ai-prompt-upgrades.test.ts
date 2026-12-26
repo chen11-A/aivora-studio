@@ -342,7 +342,9 @@ describe("v2.7.0 AI Video Prompt Upgrades (5-part suite)", () => {
           const body = JSON.parse(String(init?.body ?? "{}")) as { prompt?: string };
           capturedImagePrompt = body.prompt ?? "";
         }
-        return new Response(JSON.stringify({ data: [{ b64_json: TINY_PNG_B64 }] }), {
+        // The generated end frame needs its own media path, distinct from first.png.
+        const endFramePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        return new Response(JSON.stringify({ data: [{ b64_json: endFramePng }] }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });

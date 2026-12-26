@@ -67,6 +67,8 @@ export function computeSegmentCacheKey(input: SegmentCacheKeyInput): string {
         in: Number(Math.max(0, input.preservedNativeAudio.trimInSec).toFixed(3)),
         out: Number(Math.max(0, input.preservedNativeAudio.trimOutSec).toFixed(3)),
         off: Number(Math.max(0, input.preservedNativeAudio.offsetSec).toFixed(3)),
+        // Invalidate old delayed beds with broken AAC timestamps without evicting unrelated segments.
+        ...(Math.round(input.preservedNativeAudio.offsetSec * 1000) > 0 ? { delayClock: "samples" } : {}),
         rate: Number(Math.max(0.5, Math.min(2, input.preservedNativeAudio.playbackRate)).toFixed(2)),
         gain: Number(input.preservedNativeAudio.gainDb.toFixed(2)),
       }

@@ -96,6 +96,11 @@ export function bindGeneration(plan: GenerationPlan, projects: ProjectStore, con
   const snap = JSON.parse(plan.providerSnapshotJson) as LockedProviderSnapshot;
   const scope = outboundScope(plan, snap);
   if (plan.kind === "image") snap.gptCatalogEvidence = gptCatalogEvidence(config.getSnapshot(), snap, "image") ?? undefined;
+  if (snap.source === "provider") {
+    const revision = config.providerCatalogRevision(snap.sourceId);
+    if (!revision) throw new Error("缺少服务目录依据，请刷新后重新确认。");
+    snap.providerCatalogRevision = revision;
+  }
   snap.credentialGeneration = config.identity.generation(snap.source, snap.sourceId);
   snap.billingProject = plan.projectId;
   if (snap.multiSpeechTurns?.length) {
@@ -160,6 +165,10 @@ export function assertGenerationCurrent(plan: GenerationPlan, snap: LockedProvid
   const problem = lockedModelAvailability(config, snap, plan.kind) ??
     (plan.kind === "speech" ? speechCatalogProblem(config.getSnapshot(), snap, plan.lockedInput) : null);
   if (problem) throw new Error(problem);
+  // A failed refresh followed by the same model returning must not revive a pending approval.
+  if (snap.source === "provider" && (!snap.providerCatalogRevision ||
+      config.providerCatalogRevision(snap.sourceId) !== snap.providerCatalogRevision))
+    throw new Error("服务目录依据已变化，请重新预览并确认。");
   projects.withProjectDb(plan.projectId, db => {
     checkQuoteCoverage(db, plan);
     assertOutboundRights(db, plan.projectId, outboundScope(plan, snap), snap.rightsRevision);

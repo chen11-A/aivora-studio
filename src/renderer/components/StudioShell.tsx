@@ -37,7 +37,7 @@ import { StudioTopbarUndoButtons } from "./StudioTopbarUndoButtons";
 import { SlidingSegmentedControl } from "./ui/SlidingSegmentedControl";
 import { useStudioShell, BASE_STAGES, DELIVERY_STAGE } from "./useStudioShell";
 
-export function StudioShell(props: Parameters<typeof useStudioShell>[0]) {
+export function StudioShell(props: Parameters<typeof useStudioShell>[0] & { demo?: boolean }) {
   const model = useStudioShell(props);
   const {
     children, workspace, activeStage, activeShotId, appVersion, saveState, saveError,
@@ -343,10 +343,16 @@ export function StudioShell(props: Parameters<typeof useStudioShell>[0]) {
       </main>
 
       <footer className="studio-statusbar" data-testid="studio-statusbar">
-        <div className="flex items-center gap-3 min-w-0">
-          {workspace ? (
+        <div className={props.demo ? "flex items-center gap-1 sm:gap-3 min-w-0" : "flex items-center gap-3 min-w-0"}>
+          {props.demo && (
+            <span role="status" data-testid="demo-loss-notice"
+              className="shrink-0 whitespace-nowrap rounded px-1 leading-[13px] text-[var(--accent-amber-ink)] bg-[var(--accent-amber-soft)]">
+              浏览器演示<span className="hidden sm:inline"> · </span><span className="block sm:inline">关闭后修改会丢失</span>
+            </span>
+          )}
+          {workspace && <ViewControls {...view} />}
+          {!props.demo && (workspace ? (
             <>
-              <ViewControls {...view} />
               <span key={saveState} className="flex items-center gap-1.5 shrink-0">
                 {saveState === "saving" ? (
                   <>
@@ -377,7 +383,7 @@ export function StudioShell(props: Parameters<typeof useStudioShell>[0]) {
             </>
           ) : (
             <span className="truncate">本机离线可用 · 所有作品与密钥仅存于当前设备</span>
-          )}
+          ))}
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
@@ -397,7 +403,7 @@ export function StudioShell(props: Parameters<typeof useStudioShell>[0]) {
                 <Monitor className="w-3 h-3" />
               )}
             </span>
-            <span>{themeLabel}</span>
+            <span className={props.demo ? "sr-only sm:not-sr-only" : undefined}>{themeLabel}</span>
           </button>
           <AboutButton appVersion={appVersion} />
         </div>

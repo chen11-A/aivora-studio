@@ -80,8 +80,13 @@ export async function requestApprovedVisualReview(input: {
     fetcher: input.fetcher ?? fetch,
     approvalId: input.approvalId,
     assertCurrent: () => {
-      assertReviewCurrent("before");
-      assertApproval();
+      try {
+        assertReviewCurrent("before");
+        assertApproval();
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new Error(reason.includes("未发送") ? reason : "审片请求未发送。" + reason);
+      }
     },
     rateLimit: connection.kind === "chatgpt"
       ? {

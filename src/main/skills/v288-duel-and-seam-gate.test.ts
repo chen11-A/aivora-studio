@@ -1,4 +1,5 @@
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cp } from "node:fs/promises";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -160,7 +161,7 @@ describe("v2.8.8 《断桥试剑》实测四项回归（一句创意拦截、顾
     expect(commitRes.workspace!.takes.some((t) => t.shotId === shot2After.id && t.kind === "video" && !t.isSelected)).toBe(true);
   });
 
-  it("3. marking a seam '画面穿帮待修' after sign-off immediately invalidates snapshot sign-off and blocks formal export/delivery", () => {
+  it("3. marking a seam '画面穿帮待修' after sign-off immediately invalidates snapshot sign-off and blocks formal export/delivery", async () => {
     const { root, store } = createHarness();
     const ws = store.createProject({ name: "穿帮拦截回归", aspectRatio: "16:9" });
     const projectId = ws.project.id;
@@ -184,7 +185,7 @@ describe("v2.8.8 《断桥试剑》实测四项回归（一句创意拦截、顾
     // Retain the actual pre-sign-off edit, in a separate workspace, before freezing the source.
     store.closeAll();
     const editRoot = path.join(root, "edit");
-    cpSync(cleanWs.dirPath, path.join(editRoot, path.basename(cleanWs.dirPath)), { recursive: true });
+    await cp(cleanWs.dirPath, path.join(editRoot, path.basename(cleanWs.dirPath)), { recursive: true });
     const editable = new ProjectStore(editRoot);
     stores.push(editable);
     expect(computeEpisodeExportSnapshotDigest(editable.openProject(projectId), episodeId)).toBe(cleanDigest);

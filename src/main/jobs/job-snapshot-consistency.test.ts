@@ -110,10 +110,15 @@ describe("GenerationPlan drift pause & locked snapshot consistency (v1.9.3 regre
     const queue = new GenerationJobQueue(projects, globalConfig, new OAuthManager(globalConfig, async () => undefined), async (_url, init) => { if (init?.method === "POST") posts++; return Response.json({}); }, 1, 2, limiter);
     const plan = queue.preparePlan({ projectId: ws.project.id, shotId, kind: "video" }); expect(plan.canRun).toBe(true);
     expect(plan.lockedInput.firstFrameMediaSha256).toBe(duplicate.mediaSha256);
+    const preview = queue.preparePlan({ projectId: ws.project.id, shotId, kind: "video" });
+    expect(preview.planId).not.toBe(plan.planId);
+    expect(preview.canRun).toBe(true);
+    expect(queue.detectPlanDrift(preview)).toEqual({ drifted: false, reasons: [] });
     const pending = queue.confirmAndRun(plan);
     projects.withProjectDb(ws.project.id, (db) => db.run("UPDATE takes SET rejected = 1 WHERE id = ?", duplicate.id));
     expect(projects.openProject(ws.project.id).takes.find((take) => take.id === duplicate.id)?.rejected).toBe(true);
     expect(detectGenerationPlanDrift(projects.openProject(ws.project.id), plan).reasons).toContain("参考素材已被拒绝");
+    expect(queue.detectPlanDrift(preview).reasons).toContain("参考素材已被拒绝");
     releases.forEach((release) => release());
     const result = await pending; expect(result.ok).toBe(false); expect(posts).toBe(0);
     expect(queue.preparePlan({ projectId: ws.project.id, shotId, kind: "video" }).blockingReason).toContain("已拒绝");

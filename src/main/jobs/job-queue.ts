@@ -289,6 +289,8 @@ export class GenerationJobQueue {
         throw new Error("任务在发送前已取消（未发起扣费请求）");
       }
 
+      // Reject approvals revoked while queued before adapters can report a network failure.
+      assertApproved();
       const creds = await resolveTrustedLockedSecrets(snapshot, this.globalConfig, this.oauth, plan.kind);
       if (cancelState.controller.signal.aborted) {
         throw new Error("任务在发送前已取消（未发起扣费请求）");

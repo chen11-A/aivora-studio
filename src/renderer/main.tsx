@@ -25,16 +25,7 @@ if (runtime === "blocked") {
   void import("./App")
     .then(({ App }) => root.render(
       <StrictMode>
-        {runtime === "demo" && (
-          <div role="status" style={{
-            position: "fixed", bottom: 32, right: 8, zIndex: 40,
-            pointerEvents: "none", background: "#78350f", color: "white",
-            padding: "4px 10px", fontSize: 11, borderRadius: 6,
-          }}>
-            浏览器演示 · 关闭后修改会丢失
-          </div>
-        )}
-        <App />
+        <App demo={runtime === "demo"} />
       </StrictMode>,
     ))
     .catch(() => root.render(

@@ -1,11 +1,9 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { OAuthManager } from "../auth/auth-manager";
-import { createSecretVault } from "../auth/secret-vault";
 import { GenerationJobQueue } from "../jobs/job-queue";
-import { probeFfmpegStatus, runMediaBinary } from "../media/ffmpeg-locator";
+import { createGeminiFixture, makeRealMp4Bytes } from "./gemini-official-fixture";
 import { DirectorService } from "../skills/director-service";
 import { GlobalConfigStore } from "../storage/global-store";
 import { ProjectStore } from "../storage/project-store";
@@ -19,51 +17,8 @@ import {
 } from "./gemini-official-adapter";
 import { fetchRemoteProviderModels, testProviderConnectivity } from "./openai-compat-adapter";
 
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-const mockVault = createSecretVault({
-  isEncryptionAvailable: () => true,
-  getSelectedStorageBackend: () => "dpapi",
-  encryptString: (plain) => Buffer.from(plain, "utf8"),
-  decryptString: (buf) => buf.toString("utf8"),
-});
-
-async function makeRealMp4Bytes(dir: string): Promise<Buffer> {
-  const ff = await probeFfmpegStatus();
-  if (ff.available && ff.ffmpegPath) {
-    const out = join(dir, "gemini-sample.mp4");
-    await runMediaBinary(ff.ffmpegPath, [
-      "-y",
-      "-f",
-      "lavfi",
-      "-i",
-      "color=c=0x0f172a:s=160x90:d=1:r=16",
-      "-c:v",
-      "libx264",
-      "-pix_fmt",
-      "yuv420p",
-      "-movflags",
-      "+faststart",
-      out,
-    ]);
-    return readFileSync(out);
-  }
-  return Buffer.concat([Buffer.from("00000018667479706d703432", "hex"), Buffer.alloc(2048, 0x22)]);
-}
-
-const closeBeforeCleanup: Array<() => void> = [];
-afterEach(() => {
-  while (closeBeforeCleanup.length) closeBeforeCleanup.pop()!();
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
-  }
-});
+const { makeTempDir, mockVault, closeBeforeCleanup, cleanup } = createGeminiFixture();
+afterEach(cleanup);
 
 describe("Google Gemini Official All-in-One Adapter", () => {
   const omniProbe = {

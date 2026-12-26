@@ -168,6 +168,11 @@ describe("GPT login credential storage failure & zero silent offline fallback", 
    */
   it("[controlled regression only] completes ChatGPT OAuth split -> apply -> reopen project when vault & token are present", async () => {
     const env = createEnv("dpapi");
+    // The mock response refers to an existing zone. Declare it on this episode only.
+    env.projects.withProjectDb(env.projectId, (db) =>
+      db.run("UPDATE scenes SET location_zone_id = ?, location_zone_label = ? WHERE episode_id = ?",
+        "zone_open_dock", "露天码头", env.epId),
+    );
     env.globalConfig.saveOAuthSession({
       providerId: "chatgpt-web",
       status: "connected",
@@ -236,7 +241,7 @@ describe("GPT login credential storage failure & zero silent offline fallback", 
       episodeId: env.epId,
       mode: "ai",
     });
-    expect(proposed.ok).toBe(true);
+    expect(proposed.ok, proposed.message).toBe(true);
     expect(proposed.proposal?.sourceMode).toBe("ai");
 
     const applied = director.applyProposal({

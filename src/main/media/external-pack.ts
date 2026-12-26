@@ -2,13 +2,14 @@ import { alreadyClaimed } from "./return-origin";
 import { importShotTakeInDb } from "../storage/media-import";
 import { enrichChineseExternalPrompt, prepareExternalPackRefAssets } from "./external-pack-refs";
 import { flowDispatchBlock } from "../jobs/flow-dispatch";
+import { rejectedMediaHashSet } from "../../shared/rejected-media";
+import { exportPackFirstFrame, prepareExternalPair, type BoundFramePair } from "./external-pack-frames";
 import { randomUUID } from "node:crypto";
 import {
   constants as fsConstants, copyFileSync, existsSync, mkdirSync, mkdtempSync,
   readdirSync, lstatSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { isSvgPlaceholderPath, resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
 import { formatFlowPromptForShot } from "../../shared/performance-sheet";
 import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "../../shared/script-sync";
 import type { ProjectWorkspace } from "../../shared/types/domain";
@@ -22,7 +23,6 @@ import type {
 import { injectLockedReferences } from "../providers/ref-image-injector";
 import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { ProjectStore } from "../storage/project-store";
-import { resolveConfinedMediaPath } from "./media-protocol";
 import { probeFileDurationSec } from "./motion-filters";
 import {
   matchExternalDropWithProvenance,
@@ -98,15 +98,20 @@ export function exportExternalShotPack(input: {
     : indexedShots.filter((e) => e.shot.videoPlanMode === "skip").length;
 
   const inputs = new Map<string, Pick<ReturnType<typeof injectLockedReferences>, "finalPrompt" | "orderedReferenceItems" | "injectedRefs">>();
+  const pairs = new Map<string, BoundFramePair>();
+  const rejected = new Set(Array.from(rejectedMediaHashSet(input.workspace), sha => sha.toLowerCase()));
   for (const { shot } of targetEntries) {
-    if (shot.videoGenMode === "first_last" && !resolveConfirmedFirstFrameTake(shot, input.workspace.takes))
-      return { ok: false, message: shot.title + " · 首尾帧桥接缺少确认首图，请先补齐。" };
     const critical = flowDispatchBlock(input.workspace, shot);
     if (critical) return { ok: false, message: shot.title + " · " + critical };
     const { missingRequiredRefs, orderedReferenceItems, finalPrompt, injectedRefs } =
       injectLockedReferences(input.workspace, input.projectDir, shot, null);
     if (missingRequiredRefs.length)
       return { ok: false, message: shot.title + " · 必需参考未齐，请核对后重新打包。" + missingRequiredRefs[0]!.reason };
+    if (shot.videoGenMode === "first_last") {
+      const pair = prepareExternalPair(input.workspace, shot, input.projectDir, orderedReferenceItems, rejected);
+      if (typeof pair === "string") return { ok: false, message: shot.title + " · " + pair };
+      pairs.set(shot.id, pair);
+    }
     inputs.set(shot.id, { orderedReferenceItems, finalPrompt, injectedRefs });
   }
   if (targetEntries.length === 0) {
@@ -156,30 +161,18 @@ export function exportExternalShotPack(input: {
   targetEntries.forEach(({ shot, episodeIndex }) => {
     const num = String(episodeIndex).padStart(2, "0");
     const safeTitle = sanitizeSegment(shot.title, `镜${num}`);
-    const firstFrameTake = resolveConfirmedFirstFrameTake(shot, input.workspace.takes);
-    let frameNote = "（暂无真实首帧图，可用文生视频或先在分镜页补首帧）";
-    firstFrameFilesByShotId[shot.id] = null;
-
-    if (firstFrameTake && !isSvgPlaceholderPath(firstFrameTake.mediaPath)) {
-      const srcAbs = resolveConfinedMediaPath(input.projectDir, firstFrameTake.mediaPath);
-      if (srcAbs && existsSync(srcAbs)) {
-        const ext = path.extname(srcAbs).toLowerCase() || ".png";
-        const frameFileName = `${num}_${safeTitle}${ext}`;
-        copyFileSync(srcAbs, path.join(framesDir, frameFileName));
-        copiedFirstFramesCount += 1;
-        frameNote = `首帧图/${frameFileName}`;
-        firstFrameFilesByShotId[shot.id] = frameNote;
-      } else {
-        missingFirstFramesCount += 1;
-      }
-    } else {
-      missingFirstFramesCount += 1;
-    }
+    const pair = pairs.get(shot.id);
+    const firstFrameFile = exportPackFirstFrame(input.workspace, shot, input.projectDir, framesDir, `${num}_${safeTitle}`, pair);
+    const frameNote = firstFrameFile ?? "（暂无真实首帧图，可用文生视频或先在分镜页补首帧）";
+    firstFrameFilesByShotId[shot.id] = firstFrameFile;
+    if (firstFrameFile) copiedFirstFramesCount += 1;
+    else missingFirstFramesCount += 1;
 
     const spatialGuide = exportShotSpatialGuidesToPack({
       projectDir: input.projectDir,
       packOutputDir: outputDir,
       shot,
+      endFrame: pair?.last,
       shotNumPadded: num,
       safeTitle,
     });

@@ -173,7 +173,8 @@ function buildPreservedFilterBody(env: ResolvedPreservedEnv, durNum: number, ext
     `atrim=duration=${env.sourceDurSec.toFixed(3)}`,
     "asetpts=PTS-STARTPTS",
     ...(rateAf ? [rateAf] : []),
-    ...(delayMs > 0 ? [`aformat=channel_layouts=stereo`, `adelay=${delayMs}|${delayMs}`] : []),
+    // adelay can emit its first silence block with no PTS. Count samples including the delay before amix.
+    ...(delayMs > 0 ? ["aformat=channel_layouts=stereo", `adelay=${delayMs}|${delayMs}`, "asetpts=N/SR/TB"] : []),
     `apad=whole_dur=${durNum}`,
     ...(Math.abs(totalDb) > 0.01 ? [`volume=${totalDb.toFixed(2)}dB`] : []),
   ].join(",");

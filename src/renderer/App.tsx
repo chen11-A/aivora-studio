@@ -48,7 +48,7 @@ function useHasOpened(open: boolean): boolean {
   return opened;
 }
 
-export function App() {
+export function App({ demo = false }: { demo?: boolean }) {
   useProductionLog();
   const workspace = useStudioStore((s) => s.workspace);
   const activeStage = useStudioStore((s) => s.activeStage);
@@ -104,7 +104,7 @@ export function App() {
 
   return (
     <StudioErrorBoundary>
-      <StudioShell key={"studio-" + studioSessionToken()}>
+      <StudioShell key={"studio-" + studioSessionToken()} demo={demo}>
         <StageContainer viewKey={viewKey}>
           <Suspense fallback={null}>
             {!workspace ? (

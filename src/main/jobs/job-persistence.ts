@@ -17,6 +17,7 @@ export type LockedProviderSnapshot = {
   billingProject?: string;
   credentialGeneration?: string;
   gptCatalogEvidence?: string;
+  providerCatalogRevision?: string;
   rightsRevision?: number;
   approvedCents?: number;
   source: "oauth" | "provider";

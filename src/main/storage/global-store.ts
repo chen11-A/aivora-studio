@@ -296,6 +296,12 @@ export class GlobalConfigStore {
     return { view, apiKey, secondaryKey };
   }
 
+  providerCatalogRevision(providerId: string): string | null {
+    return this.db.get<{ revision: string }>(
+      "SELECT revision FROM provider_catalog_evidence WHERE id = ?", providerId,
+    )?.revision ?? null;
+  }
+
   encryptRecoveryReference(value: string): string { return this.vault.encryptToBase64(value); }
   decryptRecoveryReference(value: string): string { return this.vault.decryptFromBase64(value); }
 

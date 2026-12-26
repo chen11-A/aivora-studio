@@ -3,6 +3,7 @@ import path from "node:path";
 import { isSpatialBlockingBakeStale } from "../../shared/spatial-auto-blocking";
 import type { Shot } from "../../shared/types/domain";
 import { resolveConfinedMediaPath } from "./media-protocol";
+import { writeBoundFrame, type BoundFrame } from "./external-pack-frames";
 
 export type ExportedShotSpatialGuide = {
   refVideoRelNote: string | null;
@@ -19,6 +20,7 @@ export function exportShotSpatialGuidesToPack(input: {
   projectDir: string;
   packOutputDir: string;
   shot: Shot;
+  endFrame?: BoundFrame;
   shotNumPadded: string;
   safeTitle: string;
 }): ExportedShotSpatialGuide {
@@ -43,15 +45,14 @@ export function exportShotSpatialGuidesToPack(input: {
   }
 
   if (shot.videoGenMode === "first_last" && shot.endFrameMediaPath) {
-    const endAbs = resolveConfinedMediaPath(projectDir, shot.endFrameMediaPath);
-    if (endAbs && existsSync(endAbs)) {
-      const spatialDir = path.join(packOutputDir, "空间走位参考");
-      mkdirSync(spatialDir, { recursive: true });
-      const ext = path.extname(endAbs).toLowerCase() || ".png";
-      const fileName = `${shotNumPadded}_${safeTitle}_目标尾帧${ext}`;
-      copyFileSync(endAbs, path.join(spatialDir, fileName));
-      endFrameRelNote = `空间走位参考/${fileName}`;
-    }
+    if (!input.endFrame || input.endFrame.mediaPath !== shot.endFrameMediaPath)
+      throw new Error("尾帧与本镜预检记录不一致，请重新打包。");
+    const spatialDir = path.join(packOutputDir, "空间走位参考");
+    mkdirSync(spatialDir, { recursive: true });
+    const ext = path.extname(shot.endFrameMediaPath).toLowerCase() || ".png";
+    const fileName = `${shotNumPadded}_${safeTitle}_目标尾帧${ext}`;
+    writeBoundFrame(projectDir, path.join(spatialDir, fileName), input.endFrame);
+    endFrameRelNote = `空间走位参考/${fileName}`;
   }
 
   if (refVideoRel && !refVideoRelNote || shot.videoGenMode === "first_last" && !endFrameRelNote)

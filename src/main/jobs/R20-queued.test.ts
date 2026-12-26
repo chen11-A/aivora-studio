@@ -20,7 +20,13 @@ it("rejects a queued retired model, rejects retry and accepts explicit reselecti
     config.updateRouting({ script: null, image: { source: "provider", sourceId: provider.id, modelId: "retired-image-v1" }, video: null, tts: null });
     const ws = projects.createProject({ name: "目录", aspectRatio: "16:9" });
     let sent = 0;
-    const queue = new GenerationJobQueue(projects, config, new OAuthManager(config, async () => undefined), async () => { sent++; return Response.json({}); });
+    const requests: Array<{ method?: string; model: unknown }> = [];
+    const queue = new GenerationJobQueue(projects, config, new OAuthManager(config, async () => undefined), async (_url, init) => {
+      sent++;
+      const body = init?.body;
+      requests.push({ method: init?.method, model: body instanceof FormData ? body.get("model") : JSON.parse(String(body)).model });
+      return Response.json({ data: [{ b64_json: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }] });
+    });
     const input = { projectId: ws.project.id, shotId: ws.shots[0]!.id, kind: "image" as const };
     const plan = queue.preparePlan(input);
     expect(plan.canRun).toBe(true);
@@ -45,5 +51,11 @@ it("rejects a queued retired model, rejects retry and accepts explicit reselecti
     const selected = queue.preparePlan(input);
     expect(selected.canRun).toBe(true);
     expect(selected.modelId).toBe("active-image-v2");
+    expect(sent).toBe(0);
+    const result = await queue.confirmAndRun(selected);
+    expect(result.ok, result.message).toBe(true);
+    await expect(queue.confirmAndRun(selected)).rejects.toThrow(/重新预览并确认/);
+    expect(requests).toEqual([{ method: "POST", model: "active-image-v2" }]);
+    expect(sent).toBe(1);
   } finally { projects.closeAll(); config.close(); rmSync(root, { recursive: true, force: true }); }
 });
