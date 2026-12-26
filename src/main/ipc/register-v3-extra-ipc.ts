@@ -53,6 +53,7 @@ export function registerV3ExtraIpcHandlers(deps: {
   handle(
     V3_IPC_CHANNELS.INBOX_ASSIGN_ITEM,
     async (input: {
+      episodeId: string;
       projectId: string;
       itemId: string;
       shotId: string;
@@ -62,6 +63,7 @@ export function registerV3ExtraIpcHandlers(deps: {
         projects: deps.projects,
         projectId: input.projectId,
         itemId: input.itemId,
+        episodeId: input.episodeId,
         shotId: input.shotId,
         adoptImmediately: input.adoptImmediately,
       }),

@@ -19,6 +19,44 @@ afterEach(() => {
 });
 
 describe("M6 ExternalReturnInboxManager real FFmpeg dHash auto-matching & F04 candidate safety", () => {
+  it("rejects mismatched or missing episode without consuming the item and commits concurrent claims only once", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "aivora-inbox-change-")); tempDirs.push(root);
+    const projects = new ProjectStore(path.join(root, "projects")), inbox = new ExternalReturnInboxManager();
+    try {
+      const ws = projects.createProject({ name: "回流", aspectRatio: "16:9" });
+      const file = path.join(root, "image.png"), original = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+      writeFileSync(file, original);
+      const id = inbox.enqueueDetectedDownload({ filePath: file, fileName: "image.png", sizeBytes: original.length, mediaKind: "image", sha256: createHash("sha256").update(original).digest("hex"), detectedAt: new Date().toISOString() });
+      const projectId = ws.project.id, first = ws.shots[0]!;
+      const ep = projects.createEpisode(projectId);
+      const scene = projects.openProject(projectId).scenes.find(s => s.episodeId === ep.id)!;
+      const second = projects.createShot({ projectId, episodeId: ep.id, sceneId: scene.id });
+      const key = { projects, projectId, episodeId: ep.id, shotId: first.id, itemId: id };
+      for (const adoptImmediately of [true, false]) {
+        expect((await inbox.assignItemToShot({ ...key, adoptImmediately })).ok).toBe(false);
+      }
+      expect((await inbox.assignItemToShot({ ...key, episodeId: "" })).ok).toBe(false);
+      expect(inbox.size()).toBe(1);
+      const before = projects.openProject(projectId);
+      expect(before.takes).toEqual(ws.takes);
+      const candidate = await inbox.assignItemToShot({ ...key, shotId: second.id });
+      expect(candidate.ok, candidate.message).toBe(true);
+      expect(candidate.workspace!.shots.find(s => s.id === second.id)!.selectedImageTakeId).toBe(second.selectedImageTakeId);
+      const event = { filePath: file, fileName: "01.png", mediaKind: "image" as const, sizeBytes: original.length,
+        sha256: createHash("sha256").update(original).digest("hex"), detectedAt: new Date().toISOString() };
+      const again = inbox.enqueueDetectedDownload(event);
+      expect(inbox.enqueueDetectedDownload(event)).toBe(again);
+      const adopt = () => inbox.assignItemToShot({ ...key, shotId: second.id, itemId: again, adoptImmediately: true });
+      const results = await Promise.all([adopt(), adopt()]);
+      expect(results.filter(r => r.ok)).toHaveLength(1);
+      projects.closeAll();
+      const after = projects.openProject(projectId);
+      expect(after.shots.find(s => s.id === first.id)).toEqual(first);
+      expect(after.takes.filter(t => t.shotId === first.id)).toEqual(before.takes.filter(t => t.shotId === first.id));
+      expect(after.shots.find(s => s.id === second.id)!.selectedImageTakeId).toBe(results.find(r => r.ok)!.takeId);
+    } finally { projects.closeAll(); }
+  });
+
   it("检测后文件变化则拒绝归入并保留收件箱条目", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "aivora-inbox-change-")); tempDirs.push(root);
     const projects = new ProjectStore(path.join(root, "projects")), inbox = new ExternalReturnInboxManager();
@@ -28,7 +66,7 @@ describe("M6 ExternalReturnInboxManager real FFmpeg dHash auto-matching & F04 ca
       writeFileSync(file, original);
       const id = inbox.enqueueDetectedDownload({ filePath: file, fileName: "image.png", sizeBytes: original.length, mediaKind: "image", sha256: createHash("sha256").update(original).digest("hex"), detectedAt: new Date().toISOString() });
       writeFileSync(file, "changed");
-      const result = await inbox.assignItemToShot({ projects, projectId: ws.project.id, shotId: ws.shots[0]!.id, itemId: id, adoptImmediately: false });
+      const result = await inbox.assignItemToShot({ projects, projectId: ws.project.id, episodeId: ws.shots[0]!.episodeId, shotId: ws.shots[0]!.id, itemId: id, adoptImmediately: false });
       expect(result.ok).toBe(false); expect(result.message).toContain("变化"); expect(inbox.size()).toBe(1);
       expect(projects.openProject(ws.project.id).takes).toEqual(ws.takes);
     } finally { projects.closeAll(); }
@@ -147,6 +185,7 @@ describe("M6 ExternalReturnInboxManager real FFmpeg dHash auto-matching & F04 ca
         projectId,
         itemId,
         shotId: s2.id,
+        episodeId: ep.id,
         adoptImmediately: false,
       });
       expect(assigned.ok).toBe(true);

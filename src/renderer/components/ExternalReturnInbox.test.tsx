@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ExternalReturnInboxTopbarWidget } from "./ExternalReturnInboxDrawer";
 import { getDesktopClient } from "../lib/desktop-client";
+import { advanceStudioSession } from "../store/studio-session";
 import { useStudioStore } from "../store/useStudioStore";
 import { TakeCompareModal } from "../features/storyboard/TakeCompareModal";
 
@@ -31,6 +32,68 @@ afterEach(async () => {
 });
 
 describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)", () => {
+  const listing = (recommendedShotId: string) => ({
+    ok: true, watchEnabled: false, watchFolderDir: "",
+    items: [{ id: "download", mediaKind: "video" as const, durationSec: 2, sizeBytes: 42,
+      sha256: "sha", filePath: "01.mp4", fileName: "01.mp4", detectedAt: "now",
+      thumbnailDataUrl: null, recommendedShotId, recommendedShotLabel: null, similarityPct: null, matchReason: null }],
+  });
+  const click = (id: string) => act(async () => host.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]')!.click());
+  const select = () => host.querySelector<HTMLSelectElement>("select")!;
+  const renderEpisode = async (episodeId: string, ids: string[]) => {
+    const ws = await client.openDemoProject();
+    const epShots = ids.map(id => ({ ...ws.shots[0]!, episodeId, id, title: id }));
+    await act(async () => root.render(<ExternalReturnInboxTopbarWidget projectId="p" episodeId={episodeId} epShots={epShots} />));
+  };
+
+  it.each([true, false])("uses the displayed episode after a closed-drawer switch, adopt=%s", async adopt => {
+    const assign = vi.spyOn(client, "assignExternalInboxItem").mockResolvedValue({ ok: true, message: "ok" });
+    vi.spyOn(client, "listExternalInbox").mockImplementation(async ({ episodeId }) => listing(episodeId + "s1"));
+    await renderEpisode("ep1", ["ep1s1"]);
+    await renderEpisode("ep2", ["ep2s1"]);
+    await click("btn-open-external-inbox");
+    expect(select().value).toBe("ep2s1");
+    await click(adopt ? "btn-inbox-assign-adopt-download" : "btn-inbox-assign-candidate-download");
+    expect(assign).toHaveBeenCalledExactlyOnceWith({
+      projectId: "p", episodeId: "ep2", shotId: "ep2s1", itemId: "download", adoptImmediately: adopt,
+    });
+  });
+
+  it("invalidates a deleted choice and never silently adopts a replacement after refresh", async () => {
+    vi.spyOn(client, "listExternalInbox").mockResolvedValue(listing("removed"));
+    const assign = vi.spyOn(client, "assignExternalInboxItem").mockResolvedValue({ ok: true, message: "ok" });
+    await renderEpisode("ep", ["removed", "other"]);
+    await click("btn-open-external-inbox");
+    expect(select().value).toBe("removed");
+    await renderEpisode("ep", ["other"]);
+    expect(select().value).toBe("");
+    await click("btn-inbox-assign-adopt-download");
+    expect(assign).not.toHaveBeenCalled();
+    await act(async () => { select().value = "other"; select().dispatchEvent(new Event("change", { bubbles: true })); });
+    await click("btn-inbox-assign-candidate-download");
+    expect(assign).toHaveBeenCalledWith(expect.objectContaining({ episodeId: "ep", shotId: "other" }));
+  });
+
+  it("ignores late lists, clears same-project session choices and rejects empty episodes", async () => {
+    let finish!: (result: ReturnType<typeof listing>) => void;
+    const late = new Promise<ReturnType<typeof listing>>(resolve => { finish = resolve; });
+    const list = vi.spyOn(client, "listExternalInbox").mockReturnValueOnce(late).mockResolvedValue(listing("second"));
+    await renderEpisode("ep", ["first", "second"]);
+    await click("btn-open-external-inbox");
+    await act(async () => finish({ ...listing("first"), items: [] }));
+    expect(select().value).toBe("second");
+    list.mockResolvedValue(listing("first"));
+    advanceStudioSession();
+    await renderEpisode("ep", ["first", "second"]);
+    expect(select()).toBeNull();
+    await click("btn-open-external-inbox");
+    expect(select().value).toBe("first");
+    await renderEpisode("empty", []);
+    await click("btn-open-external-inbox");
+    expect(select().disabled).toBe(true);
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="btn-inbox-assign-candidate-download"]')!.disabled).toBe(true);
+  });
+
   it("renders queued multi-file inbox items with dHash similarity match badge and supports candidate-only vs adopt-immediately assignment", async () => {
     const ws = await client.openDemoProject();
     const ep = ws.episodes[0]!;
@@ -104,6 +167,7 @@ describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)"
     });
     expect(assignSpy).toHaveBeenCalledWith({
       projectId: ws.project.id,
+      episodeId: ep.id,
       itemId: "inb_flow_1",
       shotId: shot2.id,
       adoptImmediately: false,
@@ -117,6 +181,7 @@ describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)"
     });
     expect(assignSpy).toHaveBeenCalledWith({
       projectId: ws.project.id,
+      episodeId: ep.id,
       itemId: "inb_flow_1",
       shotId: shot2.id,
       adoptImmediately: true,

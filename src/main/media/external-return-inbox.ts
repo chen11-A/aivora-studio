@@ -242,6 +242,7 @@ export class ExternalReturnInboxManager {
   }
 
   async assignItemToShot(params: {
+    episodeId: string;
     projects: ProjectStore;
     projectId: string;
     itemId: string;
@@ -264,8 +265,14 @@ export class ExternalReturnInboxManager {
         return { ok: false, message: "下载文件内容已变化，请重新检测后再归入候选。" };
     } catch { return { ok: false, message: "无法读取下载文件，请重试。" }; }
 
+    if (this.items.get(params.itemId) !== entry)
+      return { ok: false, message: "该收件箱条目已处理或已被忽略" };
     const ws = params.projects.openProject(params.projectId);
     const shot = ws.shots.find((s) => s.id === params.shotId);
+    if (!params.episodeId || !ws.episodes.some(ep => ep.id === params.episodeId) ||
+        (shot && shot.episodeId !== params.episodeId)) {
+      return { ok: false, message: "目标镜头不属于指定分集，请重新选择。" };
+    }
     if (!shot) {
       return { ok: false, message: "目标镜头不存在" };
     }
