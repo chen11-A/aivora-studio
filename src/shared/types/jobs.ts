@@ -6,6 +6,7 @@ import {
 } from "./continuity";
 import {
   CameraMoveSchema,
+  DialogueTurnSchema,
   ShotScaleSchema,
   SourceSpanSchema,
   SpeakerStatusSchema,
@@ -21,7 +22,7 @@ import {
 } from "./story-pipeline";
 
 export const DirectorProposedAssetSchema = z.object({
-  kind: z.enum(["character", "scene", "prop"]).catch("character"),
+  kind: z.enum(["character", "scene", "prop"]),
   name: z.string().trim().min(1).max(60),
   description: z.string().default(""),
 });
@@ -39,6 +40,7 @@ export const DirectorProposedShotSchema = z.object({
   normalizationWarnings: z.array(z.string()).optional(),
   speaker: z.string().default(""),
   speakerAssetId: z.string().nullable().optional(),
+  dialogueTurns: z.array(DialogueTurnSchema.omit({ speechTakeId: true })).max(16).optional(),
   speakerStatus: SpeakerStatusSchema.optional(),
   subtitle: z.string().default(""),
   sourceExcerpt: z.string().default(""),
