@@ -102,6 +102,14 @@ export type ShotPerformanceSuggestions = z.infer<typeof ShotPerformanceSuggestio
  * Never flattens into `visualPrompt`, never silently alters shot scale/camera/duration/refs.
  */
 export const ShotPerformanceSheetSchema = z.object({
+  technique: z.object({
+    cardId: z.string().uuid(),
+    purpose: z.enum(["prop", "reaction", "glance", "animation", "sound"]),
+    instruction: z.string().trim().min(1).max(360),
+    spatialCheck: z.string().trim().min(1).max(160),
+    shotId: z.string().min(1),
+    projectId: z.string().min(1),
+  }).strict().optional(),
   profile: PerformanceProfileSchema.optional(),
   amplitude: MotionAmplitudeSchema.optional(),
   intent: z.string().default(""),

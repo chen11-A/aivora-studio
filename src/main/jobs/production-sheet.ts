@@ -54,6 +54,8 @@ export function productionSheet(
     const deps = [ws.scenes.find(scene => scene.id === shot.sceneId)?.title ?? "场次待核"];
     if (shot.visibleTextConstraint) deps.push(readingHint(shot));
     deps.push(...audienceReview(shot));
+    const technique = shot.performanceSheet?.technique;
+    if (technique) deps.push("本镜技法 · " + technique.instruction, "空间复核 · " + technique.spatialCheck);
     const upstream = plan?.upstreamAdoptedTake;
     if (upstream) deps.push("上镜 " + upstream.shotTitle + (upstream.usedTailAnchor ? " · 尾帧衔接" : " · 连戏参考"));
     for (const id of new Set([...shot.characterAssetIds, ...shot.propAssetIds ?? [], ...shot.requiredRefAssetIds ?? []]))

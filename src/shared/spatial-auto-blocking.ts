@@ -258,7 +258,7 @@ function autoInferShotBlockingInternal(
   }
   const isMultiPartyAction =
     /(两人|双方|二人|两道剑光|激烈碰撞|对撞|碰撞|交锋|合击|对峙)/u.test(promptText);
-  if (shotChars.length === 0 && isMultiPartyAction) {
+  if (shotChars.length === 0 && isMultiPartyAction && shot.scale !== "近景" && shot.scale !== "特写") {
     if (latestMultiActorBlocking && latestMultiActorBlocking.actors.length >= 2) {
       shotChars = latestMultiActorBlocking.actors
         .map((act) => allChars.find((c) => c.id === act.assetId))

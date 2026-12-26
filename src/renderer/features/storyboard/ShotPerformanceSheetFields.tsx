@@ -72,6 +72,13 @@ export function ShotPerformanceSheetFields(props: {
 
   return (
     <>
+      {draft.technique && <div className="text-xs space-y-1">
+        <p>本镜技法 · {draft.technique.instruction}</p>
+        <p>空间复核 · {draft.technique.spatialCheck}</p>
+        <button type="button" className="btn-secondary" onClick={() => onUpdateDraft({ technique: undefined })}>
+          解除技法关联并保留现有节拍
+        </button>
+      </div>}
       <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-1.5">
         <label className="flex flex-col gap-0.5">
           <span className="text-[10px] font-medium text-[var(--text-secondary)]">表演档位</span>

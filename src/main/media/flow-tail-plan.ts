@@ -1,3 +1,5 @@
+import { finalDirectorReview } from "../jobs/final-director-review";
+import { techniqueLine } from "../../shared/technique-line";
 import { inspectLockedVideo } from "./locked-tail-video";
 import { describeTailEdit, editProblem, type TailEdit } from "../../shared/tail-edit";
 import { isEpisodeFrozen } from "../../shared/rework-impact";
@@ -118,7 +120,19 @@ export async function replaceWithTail(ws: ProjectWorkspace, shot: Shot, plan: Ge
       plan.modelId !== "gemini-omni-1.2-flash") throw new Error("请从本地 Flow 入口核准表演单后重试。");
   if (shot.locked || isEpisodeFrozen(ws,shot.episodeId)) throw Error("镜头或本集已冻结，请先核对编辑范围。");
   const { file, take } = tailSource(ws, shot, settings);
-  const { prompt, ...timing } = tailTiming(shot, settings.flowSec, settings.side,settings.edit);
+  const { prompt: motion, ...timing } = tailTiming(shot, settings.flowSec, settings.side,settings.edit);
+  const sheet = shot.performanceSheet!;
+  const notes = plan.editOnlyNotes ?? [];
+  const keeps = [...new Set(sheet.keepConstraints.map(c => c.trim()).filter(c => c && !notes.includes(c)))];
+  const extra = [...keeps, ...(sheet.technique && !motion.includes(sheet.technique.instruction) ?
+    [techniqueLine(sheet.technique)] : [])].filter(c => !motion.includes(c));
+  if (extra.some(c => /(?:\d+(?:\.\d+)?|[一二两三四五六七八九十半]+)\s*(?:秒|s\b|帧)/iu.test(c)))
+    throw Error("守恒或技法含原片时码，不能直接用于末段。请先确认目标时钟并调整表演单。");
+  const prompt = ["[单镜表演单 · 仅末段]", motion, ...extra].join("\n");
+  if (notes.some(n => n && prompt.includes(n))) throw Error("末段仍包含后期字幕说明，请核对节拍。");
+  // The two PNGs are source-cut and target images, never character/prop reference slots.
+  const issue = finalDirectorReview(shot, "video", prompt, [], plan.lockedInput.negativePrompt, notes, ws);
+  if (issue) throw Error(issue);
   const goal = readPng(settings.lastPath);
   const ff = await probeFfmpegStatus();
   if (!ff.ffmpegPath || !ff.ffprobePath) throw new Error("需要本机 FFmpeg 才能锁定前段。");

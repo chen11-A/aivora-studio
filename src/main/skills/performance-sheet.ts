@@ -1,6 +1,9 @@
+import { techniqueLine, techniqueIssue } from "../../shared/technique-line";
+import { suppressFaceDirection } from "../../shared/prompt-compiler-focus";
 import { compileSpatialBlockingPromptLine, describeCameraTrajectoryPrompt } from "../../shared/spatial-camera-axis";
 import { isSvgPlaceholderPath, resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
 import {
+  evaluatePerformanceSheetState,
   computePerformanceSheetDependencyDigest,
   extractAlignedShotScriptText,
   performanceContractConflict,
@@ -43,7 +46,7 @@ export function buildPerformanceSheetUserPrompt(
   const scene = workspace.scenes.find((s) => s.id === shot.sceneId);
   const locAsset = resolveShotSceneAsset(workspace, shot);
   const lightingNotes = resolveSceneLightingNotes(workspace, shot);
-  const visibleChars = hasNoVisiblePeople(shot.visualPrompt) ? [] : shot.characterAssetIds
+  const visibleChars = suppressFaceDirection(shot.visualPrompt) ? [] : shot.characterAssetIds
     .map((id) => workspace.assets.find((a) => a.id === id))
     .filter((a): a is NonNullable<typeof a> => Boolean(a && a.kind === "character"));
   const alignedScript = extractAlignedShotScriptText(workspace, shot);
@@ -55,7 +58,7 @@ export function buildPerformanceSheetUserPrompt(
         firstFrame.mediaPath === shot.spatialBlocking?.bakedFirstFramePath),
   );
   const spatialPlan = shot.spatialBlocking
-    ? `${describeCameraTrajectoryPrompt(shot.spatialBlocking)}；${compileSpatialBlockingPromptLine(shot.spatialBlocking, shot.visualPrompt)}`
+    ? `${describeCameraTrajectoryPrompt(shot.spatialBlocking)}；${compileSpatialBlockingPromptLine(shot.spatialBlocking, shot.visualPrompt, shot.characterAssetIds)}`
     : "";
 
   const epShots = workspace.shots
@@ -81,6 +84,7 @@ export function buildPerformanceSheetUserPrompt(
     `景别 / 运镜 / 时长：${shot.scale} · ${shot.cameraMove} · ${shot.durationSec} 秒`,
     spatialPlan ? `空间预演方案（尚非实拍事实；如与镜头运镜冲突须请作者确认）：${spatialPlan}` : "",
     buildProfileDirective(profile, shot),
+    shot.performanceSheet?.technique ? techniqueLine(shot.performanceSheet.technique) + "。按此安排动作，勿复制标题或复述要求。" : "",
     `首帧状态：${spatialPreview ? "已选 3D 预演垫图，仅供构图参考，不是真实拍摄或最终画面" : hasRealFirstFrame ? "已有首帧素材（来源及实际内容需核对）" : "暂无首帧图"}`,
     scene
       ? `所属场次与场景：${scene.title}${locAsset ? `（已确认场景：${locAsset.name}${locAsset.description ? ` - ${locAsset.description}` : ""}）` : ""}`
@@ -406,11 +410,12 @@ export interface PerformanceSheetTextRunner {
     beforeDispatch?: () => void;
   }): Promise<
     | { ok: true; rawText: string; providerSummary: string }
-    | { ok: false; message: string; budgetBlocked?: boolean }
+    | { ok: false; message: string; budgetBlocked?: boolean; authBlocked?: boolean }
   >;
 }
 
 export async function runPerformanceSheetProposal(opts: {
+  currentWorkspace?: () => ProjectWorkspace;
   workspace: ProjectWorkspace;
   shotId: string;
   profile?: PerformanceProfile;
@@ -419,11 +424,19 @@ export async function runPerformanceSheetProposal(opts: {
 }): Promise<{ ok: boolean; sheet?: ShotPerformanceSheet; message: string }> {
   const shot = opts.workspace.shots.find((s) => s.id === opts.shotId);
   if (!shot) return { ok: false, message: "镜头不存在" };
+  const technique = shot.performanceSheet?.technique;
+  if (technique) {
+    const issue = techniqueIssue(technique, opts.workspace.project.id, shot.id);
+    if (issue || evaluatePerformanceSheetState(opts.workspace, shot).status !== "ready")
+      return { ok: false, message: issue ?? "请先复核本镜技法与已采用表演单。" };
+  }
   const resolvedProfile = opts.profile ?? recommendPerformanceProfile(shot);
   const profileLabel = PERFORMANCE_PROFILE_META[resolvedProfile].label;
   const localDraft = (message: string) => {
     try {
-      return { ok: true, sheet: buildOfflinePerformanceSheet(opts.workspace, shot, opts.profile), message };
+      const sheet = buildOfflinePerformanceSheet(opts.workspace, shot, opts.profile);
+      if (technique) sheet.technique = technique;
+      return { ok: true, sheet, message };
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : "生成本地动作草稿失败，请核对画面描述。" };
     }
@@ -432,7 +445,17 @@ export async function runPerformanceSheetProposal(opts: {
     return localDraft(`已生成本地单镜表演单草稿（${profileLabel} · 可编辑并采纳）`);
   }
   try {
-    const { skill: activeSkill, assertCurrent } = prepareActiveSkill(opts.workspace.dirPath, "storyboard");
+    const { skill: activeSkill, assertCurrent: checkSkill } = prepareActiveSkill(opts.workspace.dirPath, "storyboard");
+    const assertCurrent = () => {
+      checkSkill();
+      if (!technique || !opts.currentWorkspace) return;
+      const ws = opts.currentWorkspace();
+      const live = ws.shots.find(s => s.id === shot.id && s.episodeId === shot.episodeId);
+      if (!live || ws.dirPath !== opts.workspace.dirPath || ws.project.id !== opts.workspace.project.id ||
+          JSON.stringify(live.performanceSheet) !== JSON.stringify(shot.performanceSheet) ||
+          evaluatePerformanceSheetState(ws, live).status !== "ready")
+        throw new Error("本镜技法或表演单已变化，请重新核对。");
+    };
     const systemPrompt = activeSkill
       ? `${PERFORMANCE_SHEET_SYSTEM_PROMPT}\n\n${activeSkill.block}`
       : PERFORMANCE_SHEET_SYSTEM_PROMPT;
@@ -447,7 +470,7 @@ export async function runPerformanceSheetProposal(opts: {
     });
     assertCurrent();
     if (!aiRes.ok) {
-      if (aiRes.budgetBlocked) return { ok: false, message: aiRes.message };
+      if (aiRes.budgetBlocked || aiRes.authBlocked) return { ok: false, message: aiRes.message };
       return localDraft(`${aiRes.message}，已切换本地表演单草稿`);
     }
     const sheet = parsePerformanceSheetJson(
@@ -457,6 +480,7 @@ export async function runPerformanceSheetProposal(opts: {
       aiRes.providerSummary,
       resolvedProfile,
     );
+    if (technique) sheet.technique = technique;
     const conflict = performanceContractConflict(shot.visualPrompt, sheet, shot.negativePrompt);
     if (conflict) return { ok: false, message: `AI 表演单与镜头约束冲突：${conflict}` };
     return {
@@ -465,8 +489,7 @@ export async function runPerformanceSheetProposal(opts: {
       message: `已生成 AI 单镜表演单（${profileLabel} · 可编辑并采纳）`,
     };
   } catch (error) {
-    if (error instanceof SkillSelectionChanged) return { ok: false, message: error.message };
+    if (error instanceof SkillSelectionChanged || technique) return { ok: false, message: error instanceof SkillSelectionChanged ? error.message : "技法或表演单请求未完成，请复核后再试。" };
     return localDraft("AI 表演单解析失败，已回退本地表演单草稿");
   }
 }
-

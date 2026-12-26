@@ -178,7 +178,7 @@ export class ConfirmedVideoPacks {
     if (!eligible(current) || current.flowExportOnly !== plan.flowExportOnly || current.modelId !== plan.modelId || current.inputSha256 !== plan.inputSha256 ||
         current.providerSnapshotJson !== plan.providerSnapshotJson || current.lockedInput.finalPrompt !== locked.finalPrompt ||
         !equal(structuredClone(current.visualInputs), visual)) throw new Error(stale.message);
-    const line = compileSpatialBlockingPromptLine(shot.spatialBlocking, shot.visualPrompt);
+    const line = compileSpatialBlockingPromptLine(shot.spatialBlocking, shot.visualPrompt, shot.characterAssetIds);
     const text = Boolean(line && locked.finalPrompt.includes(line));
     if (Boolean(visual.spatial?.text) !== text) throw new Error(stale.message);
     const image = visual.spatial?.image && images.length > 0;

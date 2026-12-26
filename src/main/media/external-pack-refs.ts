@@ -97,7 +97,7 @@ export function enrichChineseExternalPrompt(
   if (slotHints.length) {
     extras.push(`[参考素材槽位] ${slotHints.join("；")}`);
   }
-  const spatialLine = shot.spatialBlocking ? compileSpatialBlockingPromptLine(shot.spatialBlocking, shot.visualPrompt) : "";
+  const spatialLine = shot.spatialBlocking ? compileSpatialBlockingPromptLine(shot.spatialBlocking, shot.visualPrompt, shot.characterAssetIds) : "";
   if (spatialLine && !basePrompt.includes(spatialLine)) {
     extras.push(`[空间机位] ${spatialLine}`);
   }

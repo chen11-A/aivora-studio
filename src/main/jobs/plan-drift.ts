@@ -1,4 +1,5 @@
 import { approvalEditBasis } from "../jobs/approval-edit-basis";
+import { directorDisclosureProblem } from "./final-director-review";
 import { invalidShotSpeaker, speechTurnBindings } from "./speech-turn-plan";
 import { resolveSpeechOwner } from "../../shared/speech-selection";
 import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "../../shared/script-sync";
@@ -80,6 +81,8 @@ export function detectGenerationPlanDrift(
     return { drifted: true, reasons: ["镜头已删除"] };
   }
   if (shot.locked) reasons.push("镜头已单镜锁定");
+  const disclosure = directorDisclosureProblem(shot, plan.kind, ws);
+  if (disclosure) reasons.push(disclosure);
   if (plan.editBasis && plan.editBasis !== approvalEditBasis(shot)) reasons.push("声音、裁点或所属分集");
   if (evaluateEpisodeScriptSyncStatus(ws, shot.episodeId).isStale) reasons.push(STALE_SCRIPT_GENERATION_MESSAGE);
   if (plan.kind === "video") {

@@ -232,6 +232,7 @@ export class DirectorService {
   }) {
     const workspace = this.projects.openProject(input.projectId);
     return runPerformanceSheetProposal({
+      currentWorkspace: () => this.projects.openProject(input.projectId),
       workspace,
       shotId: input.shotId,
       profile: input.profile,

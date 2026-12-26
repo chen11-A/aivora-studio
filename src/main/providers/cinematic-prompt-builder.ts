@@ -52,7 +52,7 @@ export function compileShotContinuityDirectivesSection(input: {
     input.prevShot ?? null,
     input.target ?? "video",
   );
-  const spatialLine = compileSpatialBlockingPromptLine(input.shot.spatialBlocking, input.shot.visualPrompt);
+  const spatialLine = compileSpatialBlockingPromptLine(input.shot.spatialBlocking, input.shot.visualPrompt, input.shot.characterAssetIds);
   const promptParts = spatialLine ? [...directives, spatialLine] : [...directives];
   const up = input.upstreamAdoptedTake;
   if (input.target !== "end_frame" && up && up.usedTailAnchor && up.takeId) {
@@ -68,7 +68,8 @@ export function compileShotContinuityDirectivesSection(input: {
       ? `；已锁定参考：${input.lockedRefs.map((r) => `${r.name}`).join("、")}`
       : "";
   return {
-    ...(spatialLine ? { spatialLine, cameraOnly: suppressFaceDirection(input.shot.visualPrompt) } : {}),
+    ...(spatialLine ? { spatialLine, cameraOnly: suppressFaceDirection(input.shot.visualPrompt) ||
+      !input.shot.spatialBlocking?.actors.some(a => input.shot.characterAssetIds.includes(a.assetId)) } : {}),
     directives: spatialLine ? [...directives, spatialLine] : directives,
     block: `\n[本镜连戏编译] ${promptParts.join("；")}${refNote}。`,
   };

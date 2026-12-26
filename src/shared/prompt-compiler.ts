@@ -1,4 +1,5 @@
 import { isKnownValue, resolveShotEffectiveZone } from "./continuity-validator";
+import { techniqueLine } from "./technique-line";
 import {
   hasNoVisiblePeople,
   resolveVisualFocus,
@@ -414,6 +415,7 @@ export function buildCompactPerformanceBlock(sheet: ShotPerformanceSheet): strin
     `[单镜表演单 · ${profileMeta.label} · 动作幅度：${ampLabel}]`,
   ];
   if (sheet.intent.trim()) lines.push(`表演意图：${sheet.intent.trim()}`);
+  if (sheet.technique && !sheet.beats.some(b => b.action.includes(sheet.technique!.instruction))) lines.push(techniqueLine(sheet.technique));
   if (sheet.openingState.trim()) lines.push(`开场起势：${sheet.openingState.trim()}`);
   const beats = sheet.beats
     .map((b, idx) => `${b.timeRange?.trim() ? `${b.timeRange.trim()}｜` : `${idx + 1}. `}${b.action.trim()}`)
@@ -452,7 +454,7 @@ export function buildShotEndFramePrompt(
   const endingZone = resolveShotEffectiveZone(workspace, shot, "out").zoneLabel;
   const changesZone = isKnownValue(openingZone) && isKnownValue(endingZone) && openingZone !== endingZone;
   const changesLight = (shot.performanceSheet?.allowedChanges ?? []).some((c) => c.kind === "light_change");
-  const visibleChars = shot.characterAssetIds
+  const visibleChars = suppressFaceDirection(shot.visualPrompt) ? [] : shot.characterAssetIds
     .map((id) => workspace.assets.find((a) => a.id === id))
     .filter((a): a is Asset => Boolean(a))
     .map((a) => (a.description.trim() ? `${a.name}（${a.description.trim()}）` : a.name));

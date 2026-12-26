@@ -1,3 +1,4 @@
+import { suppressFaceDirection } from "./prompt-compiler-focus";
 import { sameProp, sameHolder } from "./prop-identity";
 import type { LightState, ShotContinuitySnapshot } from "./types/continuity";
 import type { ProjectWorkspace, Shot } from "./types/domain";
@@ -20,6 +21,13 @@ function formatLightStateChinese(state: LightState, fixture: string, note?: stri
  */
 export type ContinuityRenderTarget = "first_frame" | "end_frame" | "video";
 
+function inFrame(ws: ProjectWorkspace, shot: Shot, name: string) {
+  if (suppressFaceDirection(shot.visualPrompt)) return false;
+  if (shot.scale !== "近景" && shot.scale !== "特写") return true;
+  const matches = ws.assets.filter(a => a.kind === "character" && a.name === name);
+  return matches.length === 1 && shot.characterAssetIds.includes(matches[0]!.id);
+}
+
 function compileStillState(
   workspace: ProjectWorkspace, shot: Shot, edge: "in" | "out",
 ): string[] {
@@ -33,7 +41,7 @@ function compileStillState(
     if (zone.zoneLabel) clauses.push(`${label}空间区域：${zone.zoneLabel}`);
   }
   if (zone.excludedZoneLabels.length) clauses.push(`空间排除：${zone.excludedZoneLabels.join("、")}`);
-  const characters = (snap.characters ?? []).map((c) => {
+  const characters = (snap.characters ?? []).filter(c => inFrame(workspace, shot, c.characterName)).map((c) => {
     const state = [isKnownValue(c.position) ? c.position : "", isKnownValue(c.facing) ? `朝向${c.facing}` : "", isKnownValue(c.posture) ? c.posture : ""].filter(Boolean);
     return state.length ? `${c.characterName}（${state.join("、")}）` : "";
   }).filter(Boolean);
@@ -120,7 +128,7 @@ export function compileConcreteContinuityDirectives(
   }
 
   // 3. Opening character blocking (known positions only)
-  const knownInChars = (cIn?.characters ?? []).filter((c) => isKnownValue(c.position));
+  const knownInChars = (cIn?.characters ?? []).filter((c) => isKnownValue(c.position) && inFrame(workspace, shot, c.characterName));
   if (knownInChars.length > 0) {
     const posStr = knownInChars
       .map((c) => {

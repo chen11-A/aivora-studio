@@ -1,7 +1,7 @@
 import { relationTailPolicy } from "../../shared/relation-tail-policy";
 import { isKlingV3OrLater } from "../providers/kling-adapter";
 import { clampSeedanceDurationSec } from "../providers/seedance-adapter";
-import { hasNoVisiblePeople } from "../../shared/prompt-compiler-focus";
+import { suppressFaceDirection } from "../../shared/prompt-compiler-focus";
 import { resolveShotEffectiveZone } from "../../shared/continuity-validator";
 import { resolveShotSceneAsset } from "../../shared/prompt-compiler";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
@@ -337,7 +337,7 @@ export function evaluateLivePreprodForShot(params: {
     const zone = resolveShotEffectiveZone(workspace, s, "in");
     const resolvedScene = resolveShotSceneAsset(workspace, s);
     const locName = zone.zoneLabel || resolvedScene?.name || sc?.title || "";
-    const visibleCharacters = hasNoVisiblePeople(s.visualPrompt) ? [] : s.characterAssetIds
+    const visibleCharacters = suppressFaceDirection(s.visualPrompt) ? [] : s.characterAssetIds
       .filter((id) => assetById.get(id)?.kind === "character")
       .map((id) => assetById.get(id)?.name)
       .filter((n): n is string => Boolean(n));
@@ -393,21 +393,30 @@ export function evaluateLivePreprodForShot(params: {
       cont.weatherState ? `天气:${cont.weatherState}` : "",
     ].filter(Boolean);
     if (envBits.length > 0) suffixParts.push(`场记环境（${envBits.join("，")}）`);
+    const bound = new Set(shot.characterAssetIds);
+    const visible = new Set<string>();
+    if (!suppressFaceDirection(shot.visualPrompt)) {
+      for (const id of bound) {
+        const a = assetById.get(id);
+        if (a?.kind === "character" && workspace.assets.filter(x => x.kind === "character" && x.name === a.name).length === 1)
+          visible.add(a.name);
+      }
+    }
     if (cont.screenLayout.length > 0) {
-      const layoutStr = cont.screenLayout
+      const layoutStr = cont.screenLayout.filter(l => visible.has(l.characterName))
         .map((l) => `${l.characterName}@${l.screenSide}(朝向:${l.facingDirection})`)
         .join("、");
-      suffixParts.push(`站位布局（${layoutStr}）`);
+      if (layoutStr) suffixParts.push(`站位布局（${layoutStr}）`);
     }
     if (cont.bodyPositions.length > 0) {
-      const bodyStr = cont.bodyPositions
+      const bodyStr = cont.bodyPositions.filter(b => visible.has(b.characterName))
         .map((b) => `${b.characterName}:${b.anatomicalSide}/${b.action}`)
         .join("、");
-      suffixParts.push(`身体左右与动作约束（${bodyStr}）`);
+      if (bodyStr) suffixParts.push(`身体左右与动作约束（${bodyStr}）`);
     }
   } else {
     // Derive live staging context directly from existing 4-stage tables (scenes + shots + cast)
-    const visibleNames = hasNoVisiblePeople(shot.visualPrompt) ? [] : shot.characterAssetIds
+    const visibleNames = suppressFaceDirection(shot.visualPrompt) ? [] : shot.characterAssetIds
       .filter((id) => assetById.get(id)?.kind === "character")
       .map((id) => assetById.get(id)?.name)
       .filter((n): n is string => Boolean(n));
@@ -445,7 +454,7 @@ export function evaluateLivePreprodForShot(params: {
         `身体物理侧锁定:${myDecision.anatomicalSide}（银幕位置:${myDecision.screenSide}，反打严禁左右手镜像翻转）`,
       );
     }
-    if (effectiveInheritTailFromShotId && prevShot && !relation) {
+    if (effectiveInheritTailFromShotId && prevShot && !relation && !suppressFaceDirection(shot.visualPrompt)) {
       suffixParts.push(
         `承接前镜动作末态（前镜「${prevShot.title}」：${prevShot.visualPrompt.slice(0, 60)}）`,
       );

@@ -9,6 +9,7 @@ import { SpatialStageCanvas } from "./SpatialStageCanvas";
 import { SpatialStageFooter } from "./SpatialStageFooter";
 import { SpatialStageHeader } from "./SpatialStageHeader";
 import { SpatialStageInspector } from "./SpatialStageInspector";
+import { TechniqueStageCheck } from "./TechniqueStageCheck";
 import { SpatialBakeBindingPanel } from "./SpatialBakeBindingPanel";
 import { SpatialSceneBinding } from "./SpatialSceneBinding";
 import { SceneSpatialProfilePanel } from "./SceneSpatialProfilePanel";
@@ -314,6 +315,7 @@ export default function SpatialStageModal(props: Parameters<typeof useSpatialSta
             </button>
           </div>
 
+          {sidebarTab === "stage" && <TechniqueStageCheck shot={currentShot} blocking={blocking} />}
           {sidebarTab === "stage" ? (
             <SpatialStageInspector
               previewRenderPass={previewRenderPass}

@@ -337,9 +337,10 @@ export function computeOtsReversePair(
 export function compileSpatialBlockingPromptLine(
   blocking: ShotSpatialBlocking | null | undefined,
   visualPrompt = "",
+  visibleIds?: readonly string[],
 ): string {
   if (!blocking || blocking.actors.length === 0) return "";
-  const ordered = [...blocking.actors]
+  const ordered = blocking.actors.filter(actor => !visibleIds || visibleIds.includes(actor.assetId))
     .map((actor) => ({
       actor,
       ndcX: projectActorScreenNdcX(actor.startPos, blocking.cameraStart),
@@ -362,7 +363,7 @@ export function compileSpatialBlockingPromptLine(
   const moveDesc = describeCameraTrajectoryPrompt(blocking);
   const lightSide =
     blocking.lightAzimuthDeg < -20 ? "左方" : blocking.lightAzimuthDeg > 20 ? "右方" : "正面";
-  if (suppressFaceDirection(visualPrompt)) {
+  if (!ordered.length || suppressFaceDirection(visualPrompt)) {
     return `3D空间与轴线锁定：运镜为「${moveDesc}」；主光源自空间${lightSide}入射，保持原构图、轴线和透视关系`;
   }
   return `3D空间与轴线锁定：${actorParts.join("，")}；运镜为「${moveDesc}」；主光源自空间${lightSide}入射，全程保持左右轴线与透视恒定，严禁角色左右位置互换`;

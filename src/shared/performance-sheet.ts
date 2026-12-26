@@ -3,6 +3,8 @@ import {
   resolveUpstreamAdoptedTakeForShot,
 } from "./continuity-validator";
 export { performanceContractConflict } from "./performance-sheet-contract";
+import { techniqueLine } from "./technique-line";
+import { suppressFaceDirection } from "./prompt-compiler-focus";
 import { resolveConfirmedFirstFrameTake } from "./media-selection";
 import {
   buildAudioMouthContract,
@@ -219,14 +221,14 @@ export function evaluatePerformanceSheetState(
 
 export function formatPlainFlowPrompt(workspace: ProjectWorkspace, shot: Shot): string {
   const lockedRefs = workspace.assets
-    .filter((a) => a.lockedRef && shot.characterAssetIds.includes(a.id))
+    .filter((a) => !suppressFaceDirection(shot.visualPrompt) && a.lockedRef && shot.characterAssetIds.includes(a.id))
     .map((a) => `${a.name}：${a.description || "保持设定一致"}`)
     .join("；");
   const locAsset = resolveShotSceneAsset(workspace, shot);
   const lighting = resolveSceneLightingNotes(workspace, shot);
   const prevShot = findPreviousEpisodeShot(workspace, shot);
   const continuityDirectives = compileConcreteContinuityDirectives(workspace, shot, prevShot);
-  const spatialLine = compileSpatialBlockingPromptLine(shot.spatialBlocking, shot.visualPrompt);
+  const spatialLine = compileSpatialBlockingPromptLine(shot.spatialBlocking, shot.visualPrompt, shot.characterAssetIds);
   const positiveGuard = buildPositiveAntiDriftLine(workspace, shot);
   const audioContract = buildAudioMouthContract(workspace, shot, shot.nativeAudioEnabled ?? true);
   return [
@@ -256,8 +258,8 @@ export function compilePerformanceSheetPrompt(
   const locAsset = resolveShotSceneAsset(workspace, shot);
   const prevShot = findPreviousEpisodeShot(workspace, shot);
   const continuityDirectives = compileConcreteContinuityDirectives(workspace, shot, prevShot);
-  const spatialLine = compileSpatialBlockingPromptLine(shot.spatialBlocking, shot.visualPrompt);
-  const visibleChars = shot.characterAssetIds
+  const spatialLine = compileSpatialBlockingPromptLine(shot.spatialBlocking, shot.visualPrompt, shot.characterAssetIds);
+  const visibleChars = suppressFaceDirection(shot.visualPrompt) ? [] : shot.characterAssetIds
     .map((id) => workspace.assets.find((a) => a.id === id))
     .filter((a): a is NonNullable<typeof a> => Boolean(a))
     .map((a) => (a.description.trim() ? `${a.name}（${a.description.trim()}）` : a.name));
@@ -293,6 +295,7 @@ export function compilePerformanceSheetPrompt(
     lines.push(`连戏约束：${continuityDirectives.join("；")}。`);
   }
   if (sheet.intent.trim()) lines.push(`表演意图：${sheet.intent.trim()}`);
+  if (sheet.technique && !sheet.beats.some(b => b.action.includes(sheet.technique!.instruction))) lines.push(techniqueLine(sheet.technique));
   if (sheet.openingState.trim()) lines.push(`开场状态：${sheet.openingState.trim()}`);
 
   const beatLines = sheet.beats

@@ -330,7 +330,7 @@ export function buildGenerationPlan(params: {
   const promptPreview = `${basePromptPreview}${afterExt.promptSuffix}`;
   if (shot && !isPortrait && !blockingReason) {
     const conflict = finalDirectorReview(shot, input.kind, promptPreview, sentReferenceItems,
-      compiledNegativePrompt, performance.summary.editOnlyNotes);
+      compiledNegativePrompt, performance.summary.editOnlyNotes, ws);
     if (conflict) blockingReason = conflict;
   }
   if (performance.summary.editOnlyNotes?.some(note => promptPreview.includes(note))) {
