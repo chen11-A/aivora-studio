@@ -1,5 +1,5 @@
 import { dialog, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { resolveShotTrimWindow } from "../../shared/media-selection";
 import type { EpisodeSubtitleCue } from "../../shared/types/domain";
@@ -348,8 +348,8 @@ export function registerV24CinematicsIpc(deps: {
         const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
         const safeEp = (ep?.title ?? "episode").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 32);
         const targetDir = path.join(projectDir, "exports", `finishing-${safeEp}-${stamp}`);
-        mkdirSync(targetDir, { recursive: true });
         const pack = await exportStandardFinishingPack({
+          projects: deps.projects,
           workspace,
           projectDir,
           episodeId: input.episodeId,

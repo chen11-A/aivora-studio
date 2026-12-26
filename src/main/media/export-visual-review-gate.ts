@@ -1,3 +1,6 @@
+import { hasDynamicPostMotion } from "../../shared/motion-review";
+import { readShotMotionReviewFromProjectDir } from "../storage/motion-review-store";
+import { verifyMotionReviewMediaIntegrity } from "./motion-review-integrity";
 import { resolvePreviewVisualTake } from "../../shared/media-selection";
 import {
   makeTimedVisualReview,
@@ -104,6 +107,16 @@ export function exportVisualReviewProblem(
   episodeId: string,
   options?: { db?: SqliteDriver; requireExplicitTimedReviews?: boolean },
 ): string | null {
+  // Match renderShotSegment: a video keeps its native camera move; only an added shake needs review here.
+  for (const shot of workspace.shots) {
+    if (shot.episodeId !== episodeId || !hasDynamicPostMotion(shot)) continue;
+    const take = resolvePreviewVisualTake(shot, workspace.takes);
+    if (take?.kind !== "video") continue;
+    const review = readShotMotionReviewFromProjectDir(projectDir, shot.id);
+    const decision = verifyMotionReviewMediaIntegrity({ dirPath: projectDir }, shot, take, review);
+    if (!decision.allowDynamicShake || !decision.reviewValid)
+      return decision.blockingReason ?? "视频震屏授权已失效，请重新复核运动。";
+  }
   const integrity = timedVisualIntegrityIssues(workspace, projectDir, episodeId)[0];
   if (integrity) return integrity;
 

@@ -1,3 +1,4 @@
+import { exportVisualReviewProblem } from "./export-visual-review-gate";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -105,12 +106,18 @@ async function applyDipToBlackFadesIfNeeded(input: {
  *   `timeline.edl`, `timeline.json`, `TIMEBASE.md`, `CHECKSUMS.sha256`, `LICENSES.md`.
  */
 export async function exportStandardFinishingPack(input: {
+  projects?: import("../storage/project-store").ProjectStore;
   workspace: ProjectWorkspace;
   projectDir: string;
   episodeId: string;
   targetDir: string;
   fps?: FinishingPackFps;
 }): Promise<FinishingPackResult> {
+  const problem = input.projects
+    ? input.projects.withProjectDb(input.workspace.project.id, db =>
+        exportVisualReviewProblem(input.workspace, input.projectDir, input.episodeId, { db, requireExplicitTimedReviews: false }))
+    : exportVisualReviewProblem(input.workspace, input.projectDir, input.episodeId, { requireExplicitTimedReviews: false });
+  if (problem) throw new Error(problem);
   const ff = await probeFfmpegStatus();
   if (!ff.available || !ff.ffmpegPath || !ff.ffprobePath) throw new Error(ff.message);
   const ffmpeg = ff.ffmpegPath;

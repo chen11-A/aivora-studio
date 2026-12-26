@@ -119,7 +119,7 @@ export function registerIpcHandlers(deps: {
         };
       }
       const workspace = deps.projects.openProject(input.projectId);
-      return preflightEpisodeExport({ workspace, projectDir, episodeId: input.episodeId });
+      return preflightEpisodeExport({ workspace, projectDir, episodeId: input.episodeId, projects: deps.projects });
     },
   );
 

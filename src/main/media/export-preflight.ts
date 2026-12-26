@@ -1,3 +1,4 @@
+import { exportVisualReviewProblem } from "./export-visual-review-gate";
 import { effectiveEpisodeSubtitleCues, isEpisodeSubtitleTrackStale } from "../../shared/episode-subtitle-track";
 import { checkVideoFileCoverage } from "./source-coverage";
 import { existsSync } from "node:fs";
@@ -37,11 +38,17 @@ async function probeFile(ffprobePath: string, filePath: string): Promise<ProbedM
  * - Checks free disk space conservatively (fail-open if statfs is unsupported on network/virtual FS)
  */
 export async function preflightEpisodeExport(input: {
+  projects?: import("../storage/project-store").ProjectStore;
   workspace: ProjectWorkspace;
   projectDir: string;
   episodeId: string;
 }): Promise<ExportPreflightReport> {
   const blockingIssues: string[] = [];
+  const problem = input.projects
+    ? input.projects.withProjectDb(input.workspace.project.id, db =>
+        exportVisualReviewProblem(input.workspace, input.projectDir, input.episodeId, { db, requireExplicitTimedReviews: false }))
+    : exportVisualReviewProblem(input.workspace, input.projectDir, input.episodeId, { requireExplicitTimedReviews: false });
+  if (problem) blockingIssues.push(problem);
   const warnings: string[] = [];
   const shortClips: ExportPreflightReport["shortClips"] = [];
 
