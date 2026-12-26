@@ -211,8 +211,10 @@ export function registerIpcHandlers(deps: {
     deps.globalConfig.deleteProvider(providerId);
     return { ok: true };
   });
-  handle(IPC_CHANNELS.UPDATE_MODEL_ROUTING, (routing: ModelRouting) =>
-    deps.globalConfig.updateRouting(routing),
+  handle(IPC_CHANNELS.UPDATE_MODEL_ROUTING, (routing: Partial<ModelRouting>, revision?: string, suggestions?: boolean) => {
+    if (!revision || typeof revision !== "string") throw new Error("请刷新模型中心再确认分配。");
+    return deps.globalConfig.updateRouting(routing, revision, suggestions === true);
+  },
   );
   const checkLabel = createGoogleLabelCheck(deps.globalConfig);
   handle(IPC_CHANNELS.TEST_PROVIDER, async (providerId: string, localGoogleLabel?: string) => {

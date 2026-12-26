@@ -82,7 +82,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     vaultAvailable: true,
     oauthAccounts: [
       { providerId: "chatgpt-web", displayName: "ChatGPT 官方账号", status: "disconnected", accountLabel: null, models: [], note: "系统浏览器 PKCE 授权，凭据经系统加密库加密", updatedAt: null },
-      { providerId: "grok-web", displayName: "Grok (xAI) 账号", status: "disconnected", accountLabel: null, models: [], note: "支持 OAuth 与 Device Code 登录", updatedAt: null },
+      { providerId: "grok-web", displayName: "Grok (xAI) 账号", status: "disconnected", accountLabel: null, models: [], note: "旧账号只供退出和已受理任务查询", updatedAt: null },
     ],
     providers: [],
     routing: { script: null, image: null, video: null, tts: null, spatial3d: null },
@@ -262,7 +262,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       return structuredClone(saved);
     },
     deleteProviderConfig: async (id) => { modelCenter.providers = modelCenter.providers.filter((p) => p.id !== id); return { ok: true }; },
-    updateModelRouting: async (routing: ModelRouting) => { modelCenter.routing = structuredClone(routing); return structuredClone(routing); },
+    updateModelRouting: async (routing: Partial<ModelRouting>) => { Object.assign(modelCenter.routing, structuredClone(routing)); return structuredClone(modelCenter.routing); },
     testProviderConnection: async (providerId, label) => label !== undefined
       ? { ok: false, providerId, latencyMs: 0, message: "请在桌面端核对项目。" }
       : { ok: true, providerId, latencyMs: 42, message: "浏览器预览模式：接口连通模拟通过（42ms）" },

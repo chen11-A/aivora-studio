@@ -1,3 +1,4 @@
+import { listXaiModels } from "./xai-official-adapter";
 import type { AspectRatio } from "../../shared/types/domain";
 import type { FetchModelsResult } from "../../shared/ipc-contract";
 import type { ProviderTestResult } from "../../shared/types/jobs";
@@ -14,11 +15,9 @@ import { isSpatial3dProtocol, testSpatial3dConnectivity } from "./spatial3d-adap
 import { checkModelPolicy, detectRasterImageMime } from "./model-registry";
 import { normalizeSeedanceBaseUrl, testSeedanceConnectivity } from "./seedance-adapter";
 import { RemoteRequestRejectedError } from "./remote-rejection";
-
 function cleanBase(url: string): string {
   return url.trim().replace(/\/+$/, "");
 }
-
 function diagnoseHttpError(status: number, bodyText: string): string {
   const snippet = bodyText.slice(0, 160).trim();
   if (status === 401 || status === 403) return `密钥无效或无权限 (HTTP ${status})`;
@@ -26,7 +25,6 @@ function diagnoseHttpError(status: number, bodyText: string): string {
   if (status === 429) return `请求触发限流或额度不足 (HTTP 429)`;
   return `接口返回 HTTP ${status}${snippet ? `：${snippet}` : ""}`;
 }
-
 export async function testProviderConnectivity(
   input: {
     providerId: string;
@@ -40,13 +38,17 @@ export async function testProviderConnectivity(
 ): Promise<ProviderTestResult> {
   const started = Date.now();
   try {
+    if (input.protocol === "xai-official") {
+      const models = await listXaiModels(input, fetcher);
+      return { ok: !!models.length, providerId: input.providerId, latencyMs: Date.now() - started,
+        message: models.length ? "xAI 目录可读取，未发起生成。" : "当前项目没有可见模型。" };
+    }
     if (input.protocol === "gemini-official") {
       return await testGeminiOfficialConnection(
         { providerId: input.providerId, baseUrl: input.baseUrl, apiKey: input.apiKey, models: input.models },
         fetcher,
       );
     }
-
     if (isSpatial3dProtocol(input.protocol)) {
       return await testSpatial3dConnectivity(
         {
@@ -59,21 +61,18 @@ export async function testProviderConnectivity(
         fetcher,
       );
     }
-
     if (input.protocol === "comfy-worker") {
       return await testComfyWorkerConnectivity(
         { providerId: input.providerId, baseUrl: input.baseUrl, apiKey: input.apiKey },
         fetcher,
       );
     }
-
     if (input.protocol === "seedance-video") {
       return await testSeedanceConnectivity(
         { providerId: input.providerId, baseUrl: input.baseUrl, apiKey: input.apiKey },
         fetcher,
       );
     }
-
     if (
       input.protocol === "cosyvoice-worker" ||
       input.protocol === "lipsync-worker" ||
@@ -81,7 +80,7 @@ export async function testProviderConnectivity(
     ) {
       const headers: Record<string, string> = {};
       if (input.apiKey.trim()) headers.Authorization = `Bearer ${input.apiKey.trim()}`;
-      const res = await fetcher(`${cleanBase(input.baseUrl)}/health`, {
+      const res = await fetcher(`${cleanBase(input.baseUrl)}/health`, { redirect: "error",
         method: "GET",
         headers,
         signal: AbortSignal.timeout(10_000),
@@ -103,7 +102,7 @@ export async function testProviderConnectivity(
     }
 
     if (input.protocol === "elevenlabs-tts" || input.protocol === "sts-elevenlabs") {
-      const res = await fetcher(`${cleanBase(input.baseUrl)}/v1/voices`, {
+      const res = await fetcher(`${cleanBase(input.baseUrl)}/v1/voices`, { redirect: "error",
         method: "GET",
         headers: { "xi-api-key": input.apiKey.trim() },
         signal: AbortSignal.timeout(15_000),
@@ -115,7 +114,7 @@ export async function testProviderConnectivity(
     }
 
     if (input.protocol === "fish-tts") {
-      const res = await fetcher(`${cleanBase(input.baseUrl)}/model`, {
+      const res = await fetcher(`${cleanBase(input.baseUrl)}/model`, { redirect: "error",
         method: "GET",
         headers: { Authorization: `Bearer ${input.apiKey.trim()}` },
         signal: AbortSignal.timeout(15_000),
@@ -140,7 +139,7 @@ export async function testProviderConnectivity(
         };
       }
       const token = signKlingJwt(input.apiKey, input.secondaryKey);
-      const res = await fetcher(`${cleanBase(input.baseUrl)}/v1/videos/text2video?pageNum=1&pageSize=1`, {
+      const res = await fetcher(`${cleanBase(input.baseUrl)}/v1/videos/text2video?pageNum=1&pageSize=1`, { redirect: "error",
         method: "GET",
         headers: { Authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(15_000),
@@ -162,7 +161,7 @@ export async function testProviderConnectivity(
       };
     }
 
-    const res = await fetcher(`${cleanBase(input.baseUrl)}/models`, {
+    const res = await fetcher(`${cleanBase(input.baseUrl)}/models`, { redirect: "error",
       method: "GET",
       headers: { Authorization: `Bearer ${input.apiKey.trim()}` },
       signal: AbortSignal.timeout(15_000),
@@ -202,6 +201,10 @@ export async function fetchRemoteProviderModels(
   fetcher: typeof fetch = fetch,
 ): Promise<FetchModelsResult> {
   try {
+    if (input.protocol === "xai-official") {
+      const models = await listXaiModels(input, fetcher);
+      return { ok: !!models.length, models, message: models.length ? "已读取 xAI API 目录，请确认分配。" : "当前项目没有可见模型。" };
+    }
     if (input.protocol === "gemini-official") {
       return await fetchGeminiOfficialModels(
         { baseUrl: input.baseUrl, apiKey: input.apiKey, purpose: input.purpose },
@@ -224,7 +227,7 @@ export async function fetchRemoteProviderModels(
 
     if (input.protocol === "kling-video") {
       const models = ["kling-v2-master", "kling-v2-1", "kling-v1-6"];
-      return { ok: true, models, message: "已填充可灵官方常用视频模型列表" };
+      return { ok: false, models, message: "可灵仅有推荐名称，缺少账号目录证据，暂不可分配。" };
     }
 
     if (!input.apiKey.trim()) {
@@ -235,7 +238,7 @@ export async function fetchRemoteProviderModels(
       input.protocol === "seedance-video"
         ? `${normalizeSeedanceBaseUrl(input.baseUrl)}/models`
         : `${cleanBase(input.baseUrl)}/models`;
-    const res = await fetcher(modelsUrl, {
+    const res = await fetcher(modelsUrl, { redirect: "error",
       method: "GET",
       headers: { Authorization: `Bearer ${input.apiKey.trim()}` },
       signal: AbortSignal.timeout(15_000),
@@ -248,9 +251,9 @@ export async function fetchRemoteProviderModels(
           "doubao-seedance-2-5-260628",
         ];
         return {
-          ok: true,
+          ok: false,
           models: curated,
-          message: "方舟未返回公共模型目录，已填充 Seedance 2.0/2.5 常用官方 Model ID（也可手填 ep-...）",
+          message: "方舟未返回公共目录，推荐名称仍待核，未启用。",
         };
       }
       return {
@@ -269,7 +272,7 @@ export async function fetchRemoteProviderModels(
         ?.map((m) => (typeof m === "string" ? m : m.id))
         .filter((id): id is string => Boolean(id)) ?? []),
     ];
-    const unique = [...new Set(rawList.map((s) => s.trim()).filter(Boolean))].slice(0, 60);
+    const unique = [...new Set(rawList.map((s) => s.trim()).filter(id => id && !id.includes(input.apiKey.trim())))];
     if (unique.length === 0) {
       return { ok: false, models: [], message: "远端返回的模型列表为空，请手动填写模型名" };
     }
@@ -293,7 +296,7 @@ export async function runOpenAiChatCompletion(
   },
   fetcher: typeof fetch = fetch,
 ): Promise<string> {
-  const res = await fetcher(`${cleanBase(input.baseUrl)}/chat/completions`, {
+  const res = await fetcher(`${cleanBase(input.baseUrl)}/chat/completions`, { redirect: "error",
     method: "POST",
     headers: {
       Authorization: `Bearer ${input.apiKey.trim()}`,
@@ -386,7 +389,7 @@ export async function runOpenAiImageGeneration(
     });
 
     try {
-      res = await fetcher(`${cleanBase(input.baseUrl)}/images/edits`, {
+      res = await fetcher(`${cleanBase(input.baseUrl)}/images/edits`, { redirect: "error",
         method: "POST",
         headers: { Authorization: `Bearer ${input.apiKey.trim()}` },
         body: form,
@@ -408,7 +411,7 @@ export async function runOpenAiImageGeneration(
     }
   } else {
     try {
-      res = await fetcher(`${cleanBase(input.baseUrl)}/images/generations`, {
+      res = await fetcher(`${cleanBase(input.baseUrl)}/images/generations`, { redirect: "error",
         method: "POST",
         headers: {
           Authorization: `Bearer ${input.apiKey.trim()}`,
@@ -464,7 +467,7 @@ export async function runOpenAiSpeechSynthesis(
 ): Promise<{ mediaPath: string; mediaSha256: string }> {
   let res: Response;
   try {
-    res = await fetcher(`${cleanBase(input.baseUrl)}/audio/speech`, {
+    res = await fetcher(`${cleanBase(input.baseUrl)}/audio/speech`, { redirect: "error",
       method: "POST",
       headers: {
         Authorization: `Bearer ${input.apiKey.trim()}`,

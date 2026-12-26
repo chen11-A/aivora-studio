@@ -66,7 +66,7 @@ export async function recoverVideoResult(
 
   let creds: { apiKey: string; secondaryKey: string | null; trustedBaseUrl: string };
   try {
-    creds = await resolveTrustedLockedSecrets(snapshot, globalConfig, oauth, job.kind);
+    creds = await resolveTrustedLockedSecrets(snapshot, globalConfig, oauth, job.kind, Boolean(taskId.trim() && job.remoteTaskId?.trim() === taskId.trim()));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, job, message: msg };

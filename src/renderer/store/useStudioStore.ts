@@ -6,7 +6,6 @@ import type { AssetKind, CreateProjectInput, ProjectSummary, ProjectWorkspace, S
 import type { ModelCenterSnapshot, ModelRouting, SaveProviderConfigInput } from "../../shared/types/provider";
 import { getDesktopClient } from "../lib/desktop-client";
 import { createPersistenceQueue, type SaveState } from "../lib/persistence-queue";
-import { CAPABILITY_LABELS, computeAutoFillRouting } from "../lib/provider-auto-route";
 import { createStudioSessionActions } from "./studio-session-actions";
 import { createEntitySyncController } from "./studio-entity-sync";
 import { loadSelections } from "./video-selection-journal";
@@ -88,7 +87,7 @@ export interface StudioStore {
   cleanUnreferencedAssets: (approved?: import("../../shared/ipc-contract").AssetCleanupCandidate[]) => Promise<void>;
   saveProvider: (input: SaveProviderConfigInput) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
-  updateRouting: (routing: ModelRouting) => Promise<void>;
+  updateRouting: (routing: Partial<ModelRouting>, revision?: string, suggestions?: boolean) => Promise<void>;
 }
 export const useStudioStore = create<StudioStore>((set, get) => {
   const client = getDesktopClient();
@@ -436,16 +435,8 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     async saveProvider(input) {
       try {
         const saved = await client.saveProviderConfig(input);
-        let mc = await client.getModelCenter();
-        const { next, filledCaps } = computeAutoFillRouting(mc.routing, saved);
-        if (filledCaps.length > 0) {
-          await client.updateModelRouting(next);
-          mc = await client.getModelCenter();
-          flashToast(`已保存「${saved.name}」，并自动设为${filledCaps.map((c) => CAPABILITY_LABELS[c]).join("、")}默认模型`);
-        } else {
-          flashToast(`已保存「${saved.name}」`);
-        }
-        set({ modelCenter: mc });
+        set({ modelCenter: await client.getModelCenter() });
+        flashToast(`已保存「${saved.name}」，请刷新目录并确认任务分配。`);
       } catch (err) {
         const cleanMsg = cleanIpcError(err, "保存厂家配置失败");
         flashToast(`保存厂家配置失败：${cleanMsg}`);
@@ -457,8 +448,9 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       set({ modelCenter: await client.getModelCenter() });
       flashToast("已移除厂家配置");
     },
-    async updateRouting(routing) {
-      await client.updateModelRouting(routing);
+    async updateRouting(routing, revision, suggestions) {
+      try { await client.updateModelRouting(routing, revision, suggestions); }
+      catch (error) { set({ modelCenter: await client.getModelCenter() }); throw error; }
       set({ modelCenter: await client.getModelCenter() });
       flashToast("默认模型已更新");
     },

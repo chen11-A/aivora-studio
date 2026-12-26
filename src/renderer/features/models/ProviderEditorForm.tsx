@@ -1,3 +1,4 @@
+import { XAI_API_BASE } from "@shared/xai-api";
 import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ClipboardPaste, ExternalLink, Plus, Save, X } from "lucide-react";
 import { COLAB_NOTEBOOK_URL, parseComfyConnectCode } from "@shared/comfy-connect";
@@ -14,7 +15,6 @@ import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { getProtocolDefaultName } from "../../lib/human-labels";
 import { V3_DIALOGUE_PROVIDER_PROTOCOLS, type ProviderProtocolPreset } from "./provider-v3-presets";
-
 export const PROVIDER_PROTOCOLS: ProviderProtocolPreset[] = [
   {
     id: "gemini-official",
@@ -23,8 +23,13 @@ export const PROVIDER_PROTOCOLS: ProviderProtocolPreset[] = [
     defaultModels:
       "gemini-4-hydrogen, gemini-nano-banana-2.1, gemini-omni-1.2-flash, gemini-3.8-flash-tts, lyria-3.5",
     keyPlaceholder: "粘贴 Google AI Studio 密钥",
-    hint: "只补齐尚未设置的默认模型。实际可用能力取决于项目权限和结算状态。",
+    hint: "刷新目录后可勾选空白任务。实际可用能力取决于项目权限和结算状态。",
     presetEndpoint: true,
+  },
+  {
+    id: "xai-official", label: "xAI API · 独立计费", defaultUrl: XAI_API_BASE, defaultModels: "",
+    keyPlaceholder: "粘贴 xAI API Key", presetEndpoint: true,
+    hint: "保存后刷新官方目录，勾选用途。与旧 Grok 登录独立计费。",
   },
   {
     id: "seedance-video",
@@ -32,7 +37,7 @@ export const PROVIDER_PROTOCOLS: ProviderProtocolPreset[] = [
     defaultUrl: "https://ark.cn-beijing.volces.com",
     defaultModels: "doubao-seedance-2-0-260128, doubao-seedance-2-0-fast-260128",
     keyPlaceholder: "粘贴火山方舟 API Key",
-    hint: "保存后自动用于生成视频；如需使用自定义接入点（ep-...）可展开下方高级设置修改。",
+    hint: "手填名称需经目录确认；如需使用自定义接入点（ep-...）可展开下方高级设置修改。",
     presetEndpoint: true,
   },
   {
@@ -109,20 +114,17 @@ export const PROVIDER_PROTOCOLS: ProviderProtocolPreset[] = [
   },
   ...V3_DIALOGUE_PROVIDER_PROTOCOLS,
 ];
-
 type ProviderEditorProps = {
   editingProvider: ProviderConfigView | null;
   onCancelEdit: () => void;
   onSave: (input: SaveProviderConfigInput) => Promise<void>;
 };
-
 export function ProviderEditorForm(props: ProviderEditorProps) {
   // Isolate drafts by saved configuration. Late connectivity results alone do not reset the form.
   const p = props.editingProvider;
   const key = p ? JSON.stringify([p.id, p.name, p.protocol, p.baseUrl, p.purpose, p.models, p.enabled, p.hasSecret, p.keyHint]) : "new";
   return <ProviderDraft key={key} {...props} />;
 }
-
 function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditorProps) {
   const [protocol, setProtocol] = useState<CustomProviderProtocol>(editingProvider?.protocol ?? "gemini-official");
   const [name, setName] = useState(() => editingProvider?.name ?? getProtocolDefaultName("gemini-official"));
@@ -139,13 +141,11 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
   const [enableOnSave, setEnableOnSave] = useState(false);
   const pending = useRef<symbol | null>(null);
   useLayoutEffect(() => () => { pending.current = null; }, []);
-
   function invalidateSave() {
     pending.current = null;
     setSaving(false);
     setSaveError(null);
   }
-
   function clearSecrets() {
     setEnableOnSave(false);
     setApiKey("");
@@ -153,7 +153,6 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
     setConnectCodeInput("");
     setConnectNotice(null);
   }
-
   const canKeepSecret = editingProvider?.hasSecret && protocol === editingProvider.protocol && baseUrl === editingProvider.baseUrl;
   const activeMeta = PROVIDER_PROTOCOLS.find((p) => p.id === protocol) ?? PROVIDER_PROTOCOLS[0]!;
   const isHunyuan = protocol === "hunyuan-3d";
@@ -205,7 +204,7 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
     setConnectCodeInput("");
     setConnectNotice({
       ok: true,
-      text: "已自动填入地址、访问令牌与模型，点击「保存配置」即可使用！",
+      text: "已自动填入地址、访问令牌与模型，请保存后刷新目录并选择任务。",
     });
   }
 
@@ -227,7 +226,7 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
       return;
     }
     const models = modelsText.split(/[,，\n]/).map((m) => m.trim()).filter(Boolean);
-    if (models.length === 0) return;
+    if (!models.length && protocol !== "xai-official") return;
 
     const request = Symbol();
     pending.current = request;
@@ -430,7 +429,7 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
           />
           <input
             data-testid="provider-url-input"
-            readOnly={lockedPurpose}
+            readOnly={lockedPurpose || protocol === "xai-official"}
             className="input-field text-[12px]"
             placeholder={`接口地址，如：${activeMeta.defaultUrl}`}
             value={baseUrl}
@@ -441,7 +440,7 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
           />
           <input
             data-testid="provider-models-input"
-            readOnly={lockedPurpose}
+            readOnly={lockedPurpose || protocol === "xai-official"}
             className="input-field text-[12px] md:col-span-2"
             placeholder="可用模型（逗号分隔）"
             value={modelsText}
@@ -466,7 +465,7 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
               checked={canEnable && enableOnSave} onChange={(e) => setEnableOnSave(e.target.checked)} />
             保存时启用此连接
           </label>
-          <span>{!canEnable ? "请先确认接口地址并补齐密钥。" : !enableOnSave ? "未勾选将保持停用。" : "启用后会恢复已有任务关联，并补齐可用的空缺项。"}</span>
+          <span>{!canEnable ? "请先确认接口地址并补齐密钥。" : !enableOnSave ? "未勾选将保持停用。" : "启用后保留已有分配，不会更改空白任务。"}</span>
         </div>
       )}
       {saveError && (

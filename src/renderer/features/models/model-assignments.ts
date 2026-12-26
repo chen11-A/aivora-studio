@@ -1,3 +1,4 @@
+import { bindingProblem } from "@shared/task-availability";
 import {
   allowsProviderUse,
   type CapabilityKey,
@@ -18,7 +19,7 @@ export const TASKS: Array<{ key: CapabilityKey; label: string; fallback: string 
 ];
 
 export function canAssign(provider: ProviderConfigView, task: CapabilityKey, model: string) {
-  return allowsProviderUse(provider, task, model) &&
+  return Boolean(provider.catalogModels?.includes(model)) && allowsProviderUse(provider, task, model) &&
     supportsProviderModel(task, provider.protocol, model);
 }
 
@@ -29,6 +30,7 @@ export function routeId(route: RouteBinding | null | undefined) {
 export function routeOptionsFor(snapshot: ModelCenterSnapshot, task: CapabilityKey) {
   const options: { value: string; label: string; binding: RouteBinding }[] = [];
   function add(binding: RouteBinding, label: string) {
+    if (bindingProblem(snapshot, task, binding)) return;
     options.push({ value: routeId(binding), label, binding });
   }
   for (const account of snapshot.oauthAccounts) {
@@ -54,18 +56,10 @@ export function describeRoute(snapshot: ModelCenterSnapshot, task: CapabilityKey
   const { sourceId, modelId } = route;
   if (route.source === "oauth") {
     const account = snapshot.oauthAccounts.find((item) => item.providerId === sourceId);
-    const problem = !snapshot.vaultAvailable ? "安全凭据库不可用"
-      : !account || account.status !== "connected" ? "需要重新登录"
-      : !supportsOAuthModel(task, sourceId, modelId) ? "该登录方式不支持此任务"
-      : !account.models.includes(modelId) ? "账号目录中没有此模型" : null;
+    const problem = bindingProblem(snapshot, task, route);
     return { name: sourceId === "chatgpt-web" ? "ChatGPT" : account?.displayName ?? sourceId, modelId, problem };
   }
   const provider = snapshot.providers.find((item) => item.id === sourceId);
-  const problem = !provider ? "连接已移除"
-    : !provider.enabled ? "连接已停用"
-    : !provider.models.includes(modelId) || !canAssign(provider, task, modelId) ? "模型已失效，请重选"
-    : !snapshot.vaultAvailable && provider.hasSecret ? "安全凭据库不可用"
-    : !provider.hasSecret && provider.protocol === "gemini-official" ? "缺少密钥"
-    : provider.lastTestOk === false ? "上次连接检测失败" : null;
+  const problem = bindingProblem(snapshot, task, route);
   return { name: provider?.name ?? "原服务", modelId, problem };
 }

@@ -1,7 +1,6 @@
 import { allowsProviderUse, GEMINI_OMNI_VIDEO_MODEL } from "@shared/types/provider";
 import type {
   CapabilityKey,
-  CustomProviderProtocol,
   ModelCenterSnapshot,
   ModelRouting,
   ProviderConfigView,
@@ -18,65 +17,9 @@ export const CAPABILITY_LABELS: Record<CapabilityKey, string> = {
   sts: "音色重铸 STS",
 };
 
-export function matchesGeminiCapability(cap: CapabilityKey, modelId: string): boolean {
-  if (cap === "spatial3d" || cap === "lipsync" || cap === "sts") return false;
-  const lower = modelId.toLowerCase();
-  if (/lyria|music|transcribe|embed/.test(lower)) return false;
-  const isImage = /image|banana|imagen/.test(lower);
-  const isVideo = /omni|veo|video/.test(lower);
-  const isTts = /tts/.test(lower);
-  if (cap === "image") return isImage;
-  if (cap === "video") return isVideo;
-  if (cap === "tts") return isTts;
-  return !isImage && !isVideo && !isTts;
-}
-
+import { supportsProviderModel, taskAvailability } from "@shared/task-availability";
+export { matchesGeminiCapability, supportsProviderModel } from "@shared/task-availability";
 export { supportsOAuthModel } from "@shared/oauth-model-routing";
-
-export function supportsProviderModel(
-  cap: CapabilityKey,
-  proto: CustomProviderProtocol,
-  modelId: string,
-): boolean {
-  if (cap === "spatial3d") {
-    return proto === "fal-3d" || proto === "tripo-3d" || proto === "hunyuan-3d";
-  }
-  if (cap === "lipsync") {
-    if (proto === "kling-video") return modelId === "kling-lip-sync";
-    return proto === "lipsync-cloud" || proto === "lipsync-worker" || (proto === "comfy-worker" && /latentsync|musetalk/i.test(modelId));
-  }
-  if (cap === "sts") {
-    return proto === "sts-elevenlabs" || proto === "sts-seedvc-worker";
-  }
-  if (
-    proto === "fal-3d" ||
-    proto === "tripo-3d" ||
-    proto === "hunyuan-3d" ||
-    proto === "lipsync-cloud" ||
-    proto === "lipsync-worker" ||
-    proto === "sts-elevenlabs" ||
-    proto === "sts-seedvc-worker"
-  ) {
-    return false;
-  }
-  if (proto === "gemini-official") return matchesGeminiCapability(cap, modelId);
-  if (cap === "script") return proto === "openai-chat";
-  if (proto === "comfy-worker") {
-    const lower = modelId.toLowerCase();
-    const isVideo = /wan|ltx|svd|cogvideo|hunyuan|mochi|i2v|t2v|video/.test(lower);
-    if (cap === "video") return isVideo;
-    if (cap === "image") return !isVideo;
-    return false;
-  }
-  if (cap === "image") return proto === "openai-image";
-  if (cap === "video") return (proto === "kling-video" && !/lip[-_ ]?sync/i.test(modelId)) || proto === "seedance-video";
-  return (
-    proto === "openai-tts" ||
-    proto === "fish-tts" ||
-    proto === "elevenlabs-tts" ||
-    proto === "cosyvoice-worker"
-  );
-}
 
 /**
  * Checks whether the currently routed direct video provider in Model Center natively accepts
@@ -90,7 +33,7 @@ export function inspectActiveVideoRefSupport(snapshot: ModelCenterSnapshot | nul
   providerLabel: string;
 } {
   const binding = snapshot?.routing.video ?? null;
-  if (!snapshot || !binding) {
+  if (!snapshot || !binding || !taskAvailability(snapshot, "video").available) {
     return {
       hasDirectVideoRoute: false,
       supportsDirectRefVideo: false, // No verified receiver for a video attachment.

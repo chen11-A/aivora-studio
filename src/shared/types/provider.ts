@@ -43,6 +43,7 @@ export type OAuthAccountView = z.infer<typeof OAuthAccountViewSchema>;
 
 export const CustomProviderProtocolSchema = z.enum([
   "gemini-official",
+  "xai-official",
   "openai-chat",
   "openai-image",
   "openai-tts",
@@ -100,6 +101,7 @@ export const ProviderConfigViewSchema = z.object({
   purpose: ProviderPurposeSchema.optional(),
   baseUrl: z.string().url(),
   models: z.array(z.string().min(1)),
+  catalogModels: z.array(z.string()).optional(),
   workerCapabilities: z
     .record(
       z.object({
@@ -190,5 +192,7 @@ export const ModelCenterSnapshotSchema = z.object({
   oauthAccounts: z.array(OAuthAccountViewSchema),
   providers: z.array(ProviderConfigViewSchema),
   routing: ModelRoutingSchema,
+  routingRevision: z.string().optional(),
+  unavailableSlots: z.array(CapabilityKeySchema).optional(),
 });
 export type ModelCenterSnapshot = z.infer<typeof ModelCenterSnapshotSchema>;

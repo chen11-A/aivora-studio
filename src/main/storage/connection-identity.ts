@@ -24,6 +24,10 @@ export class ConnectionIdentity {
     return this.read(`${source}:${id}`);
   }
 
+  peekGeneration(source: "provider" | "oauth", id: string): string | null {
+    return this.db.get<{ generation: string }>("SELECT generation FROM connection_identity WHERE scope = ?", `${source}:${id}`)?.generation ?? null;
+  }
+
   rotate(source: "provider" | "oauth", id: string): void {
     this.db.run("INSERT OR REPLACE INTO connection_identity VALUES (?, ?)", `${source}:${id}`, randomUUID());
   }

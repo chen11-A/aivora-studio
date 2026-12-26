@@ -3,7 +3,6 @@ import path from "node:path";
 import { GEMINI_DIRECTOR_WEB_URL } from "../../shared/director-web-handoff";
 import { type AivoraDesktopApi, IPC_CHANNELS } from "../../shared/ipc-contract";
 import type { ExternalDropCommitInput } from "../../shared/types/external-pack";
-import type { OAuthProviderId } from "../../shared/types/provider";
 import { listBuiltinBgmTracks } from "../media/builtin-audio";
 import { DownloadFolderWatcher, getDefaultDownloadsDir } from "../media/download-watcher";
 import {
@@ -175,7 +174,7 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
       },
       deps.fetcher,
     );
-    if (res.ok && res.models.length > 0 && !deps.globalConfig.saveProviderModelsIfUnchanged(creds, res.models)) {
+    if (!deps.globalConfig.saveProviderModelsIfUnchanged(creds, res.ok ? res.models : [])) {
       return { ok: false, models: [], message: "连接配置已更改，已忽略旧目录，请重新刷新。" };
     }
     return res;
@@ -183,10 +182,7 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
 
   handle(
     IPC_CHANNELS.UPDATE_OAUTH_MODELS,
-    (input: { providerId: OAuthProviderId; models: string[] }) => {
-      if (input.providerId === "chatgpt-web") throw new Error("ChatGPT 模型目录由已授权账号刷新，请从可用目录中选择。");
-      return deps.globalConfig.updateOAuthModels(input.providerId, input.models);
-    },
+    () => { throw new Error("账号模型仅可通过已授权目录刷新。"); },
   );
 
   handle(

@@ -45,6 +45,7 @@ export async function resolveTrustedLockedSecrets(
   globalConfig: GlobalConfigStore,
   oauth: OAuthManager,
   kind?: Job["kind"],
+  acceptedQuery = false,
 ): Promise<{ apiKey: string; secondaryKey: string | null; trustedBaseUrl: string }> {
   const cleanUrl = (u: string) => u.trim().replace(/\/+$/, "");
 
@@ -63,7 +64,8 @@ export async function resolveTrustedLockedSecrets(
         "安全拦截：工程内记录的账号或接口地址与本机官方授权配置不匹配，已拒绝携带本机凭据发起请求。",
       );
     }
-    const token = await oauth.getValidAccessToken(snapshot.sourceId);
+    if (!acceptedQuery) throw new Error("旧 Grok 授权仅可查询已受理任务。");
+    const token = oauth.getAcceptedGrokQueryToken();
     return { apiKey: token, secondaryKey: null, trustedBaseUrl: canonicalBaseUrl };
   }
 

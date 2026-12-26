@@ -1,7 +1,8 @@
+import { taskAvailability } from "@shared/task-availability";
+import { inspectActiveVideoRefSupport } from "../../lib/provider-auto-route";
 import { useEffect, useState } from "react";
 import {
   ArrowLeft,
-  Check,
   CheckCircle2,
   Cpu,
   Globe,
@@ -14,22 +15,17 @@ import {
   RefreshCw,
   ShieldCheck,
   Trash2,
-  Wand2,
   X,
 } from "lucide-react";
 import type {
   CapabilityKey,
-  ModelRouting,
-  OAuthProviderId,
   ProviderConfigView,
-  RouteBinding,
 } from "@shared/types/provider";
 import { isVideoOnlyProvider } from "@shared/types/provider";
-import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
+import { RouteSuggestions } from "./RouteSuggestions";
 import { ConfirmInlineAction } from "../../components/ui/ConfirmInlineAction";
 import { ModalShell } from "../../components/ui/OverlayShell";
 import { getProtocolBadgeLabel } from "../../lib/human-labels";
-import { matchesGeminiCapability } from "../../lib/provider-auto-route";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { ModelOverview, refreshOAuthDirectory, type SettingsPanel } from "./ModelOverview";
@@ -57,78 +53,28 @@ export function ModelCenterModal() {
   const fetchingProviderId = useAiGenerationStore((s) => s.fetchingProviderId);
   const startOAuthLogin = useAiGenerationStore((s) => s.startOAuthLogin);
   const disconnectOAuth = useAiGenerationStore((s) => s.disconnectOAuth);
-  const updateOAuthModels = useAiGenerationStore((s) => s.updateOAuthModels);
   const testProvider = useAiGenerationStore((s) => s.testProvider);
   const fetchProviderModels = useAiGenerationStore((s) => s.fetchProviderModels);
 
   const [editingProvider, setEditingProvider] = useState<ProviderConfigView | null>(null);
   const [panel, setPanel] = useState<SettingsPanel | null>(null);
-  const [editingOAuthId, setEditingOAuthId] = useState<OAuthProviderId | null>(null);
-  const [oauthModelsDraft, setOauthModelsDraft] = useState("");
-  const [geminiDraft, setGeminiDraft] = useState<{ providerId: string; providerSnapshot: string; original: ModelRouting; next: ModelRouting } | null>(null);
-
   useEffect(() => {
     if (!open) {
       setPanel(null);
       setEditingProvider(null);
-      setEditingOAuthId(null);
-      setGeminiDraft(null);
     }
   }, [open]);
 
   function changePanel(next: SettingsPanel | null) {
     setPanel(next);
     setEditingProvider(null);
-    setEditingOAuthId(null);
-    setGeminiDraft(null);
   }
 
   function handleRouteChange(cap: CapabilityKey, value: string) {
     if (!snapshot) return;
-    const next: ModelRouting = { ...snapshot.routing };
     const matched = routeOptionsFor(snapshot, cap).find((o) => o.value === value);
     if (value && !matched) return;
-    next[cap] = matched ? matched.binding : null;
-    void updateRouting(next).catch(() => useStudioStore.getState().showToast("未能保存选择，请检查模型连接。"));
-  }
-
-  function applyGeminiAllStages(provider: ProviderConfigView) {
-    if (!snapshot || isVideoOnlyProvider(provider)) return;
-    const pick = (cap: CapabilityKey): RouteBinding | null => {
-      const m = provider.models.find((id) => matchesGeminiCapability(cap, id));
-      return m ? { source: "provider", sourceId: provider.id, modelId: m } : null;
-    };
-    const next: ModelRouting = {
-      script: pick("script"),
-      image: pick("image"),
-      video: pick("video"),
-      tts: pick("tts"),
-      spatial3d: snapshot.routing.spatial3d ?? null,
-      lipsync: snapshot.routing.lipsync ?? null,
-      sts: snapshot.routing.sts ?? null,
-    };
-    setGeminiDraft({ providerId: provider.id, providerSnapshot: JSON.stringify(provider), original: snapshot.routing, next });
-  }
-
-  function confirmGeminiDraft() {
-    if (!snapshot || !geminiDraft) return;
-    const currentProvider = snapshot.providers.find((item) => item.id === geminiDraft.providerId);
-    if (JSON.stringify(snapshot.routing) !== JSON.stringify(geminiDraft.original) || JSON.stringify(currentProvider) !== geminiDraft.providerSnapshot) {
-      setGeminiDraft(null);
-      useStudioStore.getState().showToast("模型配置已变化，请重新查看并确认。");
-      return;
-    }
-    void updateRouting(geminiDraft.next).catch(() => useStudioStore.getState().showToast("未能保存选择，请检查模型连接。"));
-    setGeminiDraft(null);
-  }
-
-  async function handleSaveOAuthModels(providerId: OAuthProviderId) {
-    const models = oauthModelsDraft
-      .split(/[,，\n]/)
-      .map((m) => m.trim())
-      .filter(Boolean);
-    await updateOAuthModels(providerId, models);
-    setEditingOAuthId(null);
+    void updateRouting({ [cap]: matched ? matched.binding : null }, snapshot.routingRevision).catch(() => useStudioStore.getState().showToast("未能保存选择，请检查模型连接。"));
   }
 
   return (
@@ -182,6 +128,7 @@ export function ModelCenterModal() {
               onClick={() => changePanel(key)}>{label}</button>)}
           </nav>}
           <div key={panel ?? "overview"} className="panel-scroll flex-1 min-h-0 p-5">
+            <RouteSuggestions key={snapshot.routingRevision} snapshot={snapshot} />
             {!panel && <ModelOverview snapshot={snapshot} onSettings={changePanel} />}
             {panel === "providers" &&
             <section className="flex flex-col gap-3">
@@ -237,17 +184,6 @@ export function ModelCenterModal() {
                           )}
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                          {p.protocol === "gemini-official" && !isVideoOnlyProvider(p) && (
-                            <button
-                              type="button"
-                              onClick={() => applyGeminiAllStages(p)}
-                              className="aivora-pressable h-8 px-2.5 rounded-lg bg-[var(--accent-primary-soft)] border border-[var(--accent-primary-border)] text-[var(--accent-primary-text)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                              title="一键将剧本/生图/视频/配音四个环节全部套用此 Gemini 全家桶"
-                            >
-                              <Wand2 className="w-3 h-3" />
-                              <span>一键套用</span>
-                            </button>
-                          )}
                           <button
                             type="button"
                             onClick={() => setEditingProvider(p)}
@@ -293,17 +229,7 @@ export function ModelCenterModal() {
                           </ConfirmInlineAction>
                         </div>
                         {isVideoOnlyProvider(p) && p.hasSecret && <GoogleLabelCheck key={p.updatedAt} providerId={p.id} />}
-                        {geminiDraft?.providerId === p.id && <div className="w-full border-t border-[var(--border-subtle)] pt-2 text-xs" data-testid="gemini-route-preview">
-                          <p>请逐项确认：匹配来自模型目录，不能证明服务可用；保留的旧供应商仍可能计费。</p>
-                          {TASKS.map(({ key, label }) => {
-                            const before = geminiDraft.original[key] ?? null;
-                            const after = geminiDraft.next[key] ?? null;
-                            const describe = (binding: RouteBinding | null) => binding ? `${snapshot.providers.find((item) => item.id === binding.sourceId)?.name ?? snapshot.oauthAccounts.find((item) => item.providerId === binding.sourceId)?.displayName ?? binding.sourceId} · ${binding.modelId}` : "停用";
-                            const same = JSON.stringify(before) === JSON.stringify(after);
-                            return <div key={key}>{label}：{describe(before)} → {describe(after)}（{same ? "保留" : after ? "变更" : "停用"}）</div>;
-                          })}
-                          <div className="flex gap-2 mt-2"><button type="button" className="btn-secondary" onClick={() => setGeminiDraft(null)}>取消</button><button type="button" className="btn-primary" disabled={!p.enabled || !p.hasSecret} onClick={confirmGeminiDraft}>确认变更及保留项</button></div>
-                        </div>}
+                        <p className="text-xs w-full">目录确认 {p.models.filter(id => p.catalogModels?.includes(id)).length} 项 · 手填或推荐待核 {p.models.filter(id => !p.catalogModels?.includes(id)).length} 项 · 目录不代表生成实测</p>
                       </div>
                     );
                   })}
@@ -344,6 +270,8 @@ export function ModelCenterModal() {
                           </option>
                         ))}
                       </select>}
+                      {cur && <span className="text-xs text-[var(--text-secondary)]">{taskAvailability(snapshot, key).reason}</span>}
+                      {key === "video" && taskAvailability(snapshot, key).available && <span className="text-xs">参考视频 {inspectActiveVideoRefSupport(snapshot).supportsDirectRefVideo ? "可传" : "未开放"} · 首尾双图 {inspectActiveVideoRefSupport(snapshot).supportsFirstLast ? "可传" : "未开放"} · 以单镜检查为准</span>}
                     </div>
                   );
                 })}
@@ -363,7 +291,10 @@ export function ModelCenterModal() {
                   const connected = !vaultBlocked && acc.status === "connected";
                   const busy = oauthBusyId === acc.providerId;
                   const oauthError = oauthErrorByProvider[acc.providerId];
-                  const isEditingModels = editingOAuthId === acc.providerId;
+                  if (acc.providerId === "grok-web") return <div key={acc.providerId} className="p-3 text-xs">
+                    Grok 官方登录待核准。旧授权仅可找回已受理任务，请使用独立计费的 xAI API 或暂不连接。
+                    {acc.status !== "disconnected" && <ConfirmInlineAction confirmLabel="确认退出" title="退出后无法继续通过原授权查单" onConfirm={() => disconnectOAuth(acc.providerId)}>退出旧授权</ConfirmInlineAction>}
+                  </div>;
                   return (
                     <div
                       key={acc.providerId}
@@ -405,23 +336,11 @@ export function ModelCenterModal() {
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {connected && !isEditingModels && (
-                            <button type="button" className="btn-secondary h-8 px-2 text-[11px]" data-testid={acc.providerId === "chatgpt-web" ? "refresh-chatgpt-models" : "refresh-grok-models"} onClick={async () => {
+                          {connected && (
+                            <button type="button" className="btn-secondary h-8 px-2 text-[11px]" data-testid="refresh-chatgpt-models" onClick={async () => {
                               if (await refreshOAuthDirectory(acc.providerId)) useStudioStore.getState().showToast("已更新账号目录");
                             }}>刷新目录</button>
                           )}
-                          {acc.providerId !== "chatgpt-web" && <button
-                            type="button"
-                            onClick={() => {
-                              setEditingOAuthId(isEditingModels ? null : acc.providerId);
-                              setOauthModelsDraft(acc.models.join(", "));
-                            }}
-                            className="btn-secondary h-8 px-2 text-[11px]"
-                            title="补充或调整该账号可用模型"
-                          >
-                            <Pencil className="w-3 h-3" />
-                            <span>模型</span>
-                          </button>}
                           {connected ? (
                             <ConfirmInlineAction
                               confirmLabel="确认退出"
@@ -457,24 +376,7 @@ export function ModelCenterModal() {
                             "未登录／本机无法安全保存凭证：系统加密凭据库不可用，已拒绝明文保存账号会话。"}
                         </div>
                       )}
-                      <CollapsibleRegion open={isEditingModels}>
-                        <div className="flex items-center gap-1.5 pt-2 border-t border-[var(--border-subtle)]">
-                          <input
-                            className="input-field h-7 px-2 text-[11px] flex-1"
-                            placeholder="逗号分隔，如：gpt-4.1, gpt-image-1"
-                            value={oauthModelsDraft}
-                            onChange={(e) => setOauthModelsDraft(e.target.value)}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => void handleSaveOAuthModels(acc.providerId)}
-                            className="aivora-pressable h-7 px-2.5 rounded-md bg-[var(--accent-primary)] text-white text-[11px] flex items-center gap-1 cursor-pointer"
-                          >
-                            <Check className="w-3 h-3" />
-                            <span>保存</span>
-                          </button>
-                        </div>
-                      </CollapsibleRegion>
+
                     </div>
                   );
                 })}

@@ -1,4 +1,3 @@
-import { customGrokModels, fetchGrokCatalog } from "./grok-models";
 import type { OAuthLoginResult } from "../../shared/types/jobs";
 import type { OAuthProviderId } from "../../shared/types/provider";
 import type { GlobalConfigStore } from "../storage/global-store";
@@ -12,23 +11,13 @@ import {
   type ChatGptImageInputs,
   type ChatGptTokenSession,
 } from "./chatgpt-oauth";
-import {
-  createGrokAuthAttempt,
-  exchangeGrokToken,
-  GrokAuthError,
-  GROK_CALLBACK_PATH,
-  GROK_LOOPBACK_PORT,
-  pollGrokDeviceToken,
-  refreshGrokToken,
-  requestGrokDeviceCode,
-  type GrokTokenSession,
-} from "./grok-oauth";
+import type { GrokTokenSession } from "./grok-oauth";
 import { startLoopbackCallback } from "./oauth-loopback";
 
 export class OAuthManager {
-  private grokSequence = 0;
+
   private catalogSequence = 0;
-  private refreshingGrok?: { token: string; promise: Promise<string> };
+
   private refreshingChatGpt?: { token: string; promise: Promise<string> };
 
   private refreshCurrentSession(session: ChatGptTokenSession): Promise<string> {
@@ -87,7 +76,7 @@ export class OAuthManager {
       try { return await this.loginChatGpt(); }
       catch { return { ok: false, providerId, status: "error", message: "无法读取账号注册或启动授权窗口，请检查系统凭据库与本机回调。" }; }
     }
-    return this.loginGrok();
+    return { ok: false, providerId, status: "disconnected", message: "Grok 官方登录待核准，请使用独立 API 或暂不连接。" };
   }
 
   private async loginChatGpt(): Promise<OAuthLoginResult> {
@@ -118,7 +107,6 @@ export class OAuthManager {
         catalog,
         sessionPayload: session,
       });
-      this.globalConfig.fillOAuthRoutes("chatgpt-web", models);
       return {
         ok: true,
         providerId: "chatgpt-web",
@@ -134,89 +122,8 @@ export class OAuthManager {
     }
   }
 
-  private async loginGrok(): Promise<OAuthLoginResult> {
-    const sequence = ++this.grokSequence;
-    let listenerStarted = false;
-    let loopbackErr: unknown = null;
-    try {
-      const listener = await startLoopbackCallback(GROK_CALLBACK_PATH, GROK_LOOPBACK_PORT);
-      listenerStarted = true;
-      const attempt = createGrokAuthAttempt({ redirectUri: listener.redirectUri });
-      try {
-        await this.openExternal(attempt.url);
-        const rawCallback = await listener.waitForCallback(180_000);
-        const { code } = attempt.consume(rawCallback);
-        const session = await exchangeGrokToken(
-          { code, verifier: attempt.verifier, redirectUri: attempt.redirectUri },
-          this.fetcher,
-        );
-        return await this.commitGrokSession(session, sequence);
-      } catch (err) {
-        attempt.cancel();
-        listener.close();
-        throw err;
-      }
-    } catch (err) {
-      if (listenerStarted) {
-        return { ok: false, providerId: "grok-web", status: "disconnected", message: "Grok 授权未通过验证，请重新登录。" };
-      }
-      loopbackErr = err;
-    }
-
-    // Automatic Device Code fallback when loopback PKCE port or redirect is unavailable
-    try {
-      const prompt = await requestGrokDeviceCode(this.fetcher);
-      await this.openExternal(prompt.verificationUrl);
-      const session = await pollGrokDeviceToken(
-        {
-          deviceCode: prompt.deviceCode,
-          intervalSec: prompt.intervalSec,
-          expiresInSec: prompt.expiresInSec,
-        },
-        this.fetcher,
-      );
-      return await this.commitGrokSession(session, sequence);
-    } catch (deviceErr) {
-      const primary = loopbackErr instanceof Error ? loopbackErr.message : "浏览器回环回调失败";
-      const fallback = deviceErr instanceof Error ? deviceErr.message : "设备码授权未完成";
-      return {
-        ok: false,
-        providerId: "grok-web",
-        status: "disconnected",
-        message: `${primary}；设备码回退失败：${fallback}`,
-      };
-    }
-  }
-
-  private grokAccount() {
-    return this.globalConfig.getSnapshot().oauthAccounts.find(a => a.providerId === "grok-web");
-  }
-
-  private async commitGrokSession(session: GrokTokenSession, sequence: number): Promise<OAuthLoginResult> {
-    const label = session.email || "Grok (xAI) 账号";
-    const fetched = await fetchGrokCatalog(session.accessToken, this.fetcher);
-    if (sequence !== this.grokSequence) return { ok: false, providerId: "grok-web", status: "disconnected", message: "授权请求已取消" };
-    const models = fetched.models;
-    this.globalConfig.saveOAuthSession({
-      providerId: "grok-web",
-      status: "connected",
-      accountLabel: label,
-      models, catalog: fetched.catalog,
-      sessionPayload: session,
-    });
-    this.globalConfig.fillOAuthRoutes("grok-web", fetched.models);
-    return {
-      ok: true,
-      providerId: "grok-web",
-      status: "connected",
-      accountLabel: label,
-      message: `Grok 账号已授权（${label}）`,
-    };
-  }
-
   disconnect(providerId: OAuthProviderId): { ok: boolean; message: string } {
     if (providerId === "chatgpt-web") this.catalogSequence++;
-    else this.grokSequence++;
     this.globalConfig.clearOAuthSession(providerId);
     const label = providerId === "chatgpt-web" ? "ChatGPT" : "Grok";
     return { ok: true, message: `已断开 ${label} 网页授权` };
@@ -224,20 +131,7 @@ export class OAuthManager {
 
   async refreshOAuthModels(providerId: OAuthProviderId) {
     if (providerId === "chatgpt-web") return this.refreshChatGptModels();
-    if (providerId !== "grok-web") throw new Error("未知账号类型");
-    const sequence = ++this.grokSequence;
-    try {
-      const token = await this.getValidAccessToken(providerId);
-      const fetched = await fetchGrokCatalog(token, this.fetcher);
-      const current = this.globalConfig.loadOAuthSession<GrokTokenSession>(providerId);
-      if (sequence !== this.grokSequence || current.status !== "connected" || current.payload?.accessToken !== token)
-        return { ok: false, models: [], message: "授权或刷新请求已变化，请重新刷新。" };
-      const models = [...new Set([...fetched.models, ...customGrokModels(this.grokAccount())])];
-      this.globalConfig.updateOAuthModels(providerId, models, fetched.catalog);
-      return { ok: true, models, message: "已更新 Grok 账号目录" };
-    } catch {
-      return { ok: false, models: [], message: "刷新失败，请检查网络及授权。已保留原目录。" };
-    }
+    return { ok: false, models: [], message: "旧 Grok 授权仅供查询已受理任务或退出。" };
   }
 
   async refreshChatGptModels(): Promise<{ ok: boolean; models: string[]; message: string; imageInputs?: ChatGptImageInputs }> {
@@ -249,7 +143,10 @@ export class OAuthManager {
       if (sequence !== this.catalogSequence || current.status !== "connected" || current.payload?.accessToken !== token) throw new Error("账号或刷新请求已变更，请重新刷新模型目录。");
       this.globalConfig.updateOAuthModels("chatgpt-web", models, catalog);
       return { ok: true, models, imageInputs, message: models.length ? `已刷新 ${models.length} 个可选模型` : "账号未返回可选模型" };
-    } catch (error) { return { ok: false, models: [], message: error instanceof Error ? error.message : String(error) }; }
+    } catch (error) {
+      if (sequence === this.catalogSequence) this.globalConfig.updateOAuthModels("chatgpt-web", []);
+      return { ok: false, models: [], message: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   async getValidAccessToken(providerId: OAuthProviderId): Promise<string> {
@@ -270,47 +167,13 @@ export class OAuthManager {
       return this.refreshCurrentSession(payload);
     }
 
-    const { status, payload } = this.globalConfig.loadOAuthSession<GrokTokenSession>(providerId);
-    if (status !== "connected" || !payload?.accessToken) {
-      throw new Error("Grok 账号尚未登录，请在模型中心完成授权或改用自定义 API。");
-    }
-    if (Date.now() < payload.expiresAtMs - 60_000) return payload.accessToken;
-    if (this.refreshingGrok?.token === payload.accessToken) return this.refreshingGrok.promise;
-    const promise = this.refreshAndSaveGrok(payload).finally(() => {
-      if (this.refreshingGrok?.promise === promise) this.refreshingGrok = undefined;
-    });
-    this.refreshingGrok = { token: payload.accessToken, promise };
-    return promise;
+    throw new Error("旧 Grok 授权不可用于新请求。");
   }
 
-  private async refreshAndSaveGrok(payload: GrokTokenSession): Promise<string> {
-    const providerId = "grok-web";
-    const stillCurrent = () => {
-      const current = this.globalConfig.loadOAuthSession<GrokTokenSession>(providerId);
-      return current.status === "connected" && JSON.stringify(current.payload) === JSON.stringify(payload);
-    };
-    try {
-      const refreshed = await refreshGrokToken(payload, this.fetcher);
-      if (!stillCurrent()) throw new Error("账号已断开或更换，请重新执行操作。");
-      const account = this.grokAccount();
-      this.globalConfig.saveOAuthSession({
-        providerId,
-        status: "connected",
-        accountLabel: account?.accountLabel || refreshed.email || "Grok (xAI) 账号",
-        models: account?.models ?? [], catalog: account?.catalog,
-        sessionPayload: refreshed, refreshOnly: true,
-      });
-      return refreshed.accessToken;
-    } catch (err) {
-      const account = this.grokAccount();
-      if (err instanceof GrokAuthError && err.code === "REAUTH_REQUIRED" && stillCurrent()) this.globalConfig.saveOAuthSession({
-        providerId,
-        status: "expired",
-        accountLabel: payload.email,
-        models: account?.models ?? [], catalog: account?.catalog,
-        sessionPayload: null,
-      });
-      throw err;
-    }
+  getAcceptedGrokQueryToken(): string {
+    const { status, payload } = this.globalConfig.loadOAuthSession<GrokTokenSession>("grok-web");
+    if (status !== "connected" || !payload?.accessToken || !(payload.expiresAtMs > Date.now() + 60_000))
+      throw new Error("原 Grok 查询权限不可用，请保留受理记录并手动核账。");
+    return payload.accessToken;
   }
 }

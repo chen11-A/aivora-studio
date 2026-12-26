@@ -92,7 +92,7 @@ function ConnectVideo({ onClose }: { onClose: () => void }) {
           {busy ? "保存中…" : "保存连接"}
         </button>
       </div>
-      <p>Google 官方接口 · {GEMINI_OMNI_VIDEO_MODEL}。保存只写入本机加密库，不会提交视频。</p>
+      <p>Google 官方接口 · {GEMINI_OMNI_VIDEO_MODEL}。保存只写入本机加密库。请在连接管理刷新目录，再确认分配。</p>
       {error && <p role="alert" className="mt-1 text-[var(--accent-danger-text)]">保存失败，请检查安全凭据库和已有连接。</p>}
     </form>
   );
@@ -112,7 +112,7 @@ export function ModelOverview({ snapshot, onSettings }: {
   const { vaultAvailable, routing } = snapshot;
   const gpt = snapshot.oauthAccounts.find((acc) => acc.providerId === "chatgpt-web");
   const connected = vaultAvailable && gpt?.status === "connected";
-  const choices = connected ? gpt.models.filter((id) => supportsOAuthModel("script", gpt.providerId, id)) : [];
+  const choices = connected && gpt.catalog ? gpt.models.filter((id) => supportsOAuthModel("script", gpt.providerId, id)) : [];
   const assistant = describeRoute(snapshot, "script");
   const video = describeRoute(snapshot, "video");
   const gptSelected = routing.script?.source === "oauth" && routing.script.sourceId === "chatgpt-web";
@@ -133,7 +133,7 @@ export function ModelOverview({ snapshot, onSettings }: {
     setCatalogStatus(await refreshOAuthDirectory() ? "ready" : "failed");
   }
 
-  // Refresh assigns the first text model only if the script route is still empty.
+  // Refresh only opens the picker.
   async function enableAssistant() {
     if (routing.script || !connected || busy || catalogStatus === "loading") return;
     await refreshChoices();
@@ -148,7 +148,7 @@ export function ModelOverview({ snapshot, onSettings }: {
     if (!binding) return;
     setBusy(true);
     try {
-      await update({ ...routing, [task]: binding });
+      await update({ [task]: binding }, snapshot.routingRevision);
       setExpanded(null);
     } catch {
       useStudioStore.getState().showToast("模型选择未保存，请检查连接。");
@@ -159,6 +159,7 @@ export function ModelOverview({ snapshot, onSettings }: {
 
   return (
     <div className="flex flex-col gap-3" data-testid="model-overview">
+      <p className="text-xs text-[var(--text-secondary)]">本地试播与导出预览不调用在线生成。在线样片和草稿也可能计费，请在发送前核对执行方、规格与估价。</p>
       <div className="divide-y divide-[var(--border-subtle)]">
         <TaskRow icon={Sparkles} title="创作助手"
           status={assistant ? [assistant.name, selectedName || assistant.modelId, assistant.problem].filter(Boolean).join(" · ") :
@@ -167,12 +168,12 @@ export function ModelOverview({ snapshot, onSettings }: {
           detail={assistant?.problem ? "已保留原选择，请检查连接或更换模型。" :
             assistant ? gptSelected ? "用 ChatGPT 拆解剧本、规划分镜、讨论镜头。看图需模型支持并由你确认。" :
               "由所选服务处理剧本拆镜与分镜规划。" :
-            connected ? "读取账号目录，使用首个可选文字模型。启用时不会发送作品内容。" :
+            connected ? "读取账号目录后由你选择文字模型。查看目录不会发送作品内容。" :
             "可直接在本机拆镜。登录 ChatGPT 后可用账号里的文字模型规划分镜，无需 API 密钥。"}
           action={!assistant && connected ?
             <button type="button" className="btn-primary" data-testid="model-assistant-enable"
               disabled={busy || catalogStatus === "loading"} onClick={() => void enableAssistant()}>
-              {catalogStatus === "loading" ? "正在读取目录…" : "启用创作助手"}
+              {catalogStatus === "loading" ? "正在读取目录…" : "选择助手模型"}
             </button> : !assistant || gptSelected ? connected ?
             <button type="button" className="btn-secondary" data-testid="model-assistant-choose"
               title="从 OpenAI 更新账号目录，不发送作品内容" aria-expanded={expanded === "script"} onClick={() => {

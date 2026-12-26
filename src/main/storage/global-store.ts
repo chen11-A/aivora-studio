@@ -1,4 +1,5 @@
-import { computeAutoFillOAuthRouting } from "../../shared/oauth-model-routing";
+import { ModelEvidence } from "./model-evidence";
+import { isXaiApiBase } from "../../shared/xai-api";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { ChatGptRegistrations } from "../auth/chatgpt-registrations";
@@ -7,7 +8,6 @@ import {
   type AccountCatalog,
   allowsProviderUse,
   HttpBaseUrlSchema,
-  CHATGPT_MEDIA_UNSUPPORTED,
   GEMINI_OMNI_VIDEO_MODEL,
   isChatGptScriptModel,
   isOmniVideoConfig,
@@ -66,6 +66,7 @@ type RoutingRow = {
 
 
 export class GlobalConfigStore {
+  private readonly evidence: ModelEvidence;
   readonly identity: ConnectionIdentity;
   readonly chatGptRegistrations: ChatGptRegistrations;
   private readonly db: SqliteDriver;
@@ -76,6 +77,7 @@ export class GlobalConfigStore {
   ) {
     this.db = openSqlite(join(appDataDir, "global.db"));
     initGlobalSchema(this.db);
+    this.evidence = new ModelEvidence(this.db);
     this.identity = new ConnectionIdentity(this.db);
     this.chatGptRegistrations = new ChatGptRegistrations(this.db, this.vault);
     this.migrateLegacyProviderPurposes();
@@ -116,7 +118,7 @@ export class GlobalConfigStore {
   private seedDefaultOAuthRows(): void {
     const defaults: Array<[OAuthAccountView["providerId"], string, string]> = [
       ["chatgpt-web", "ChatGPT 官方账号", "使用系统浏览器 PKCE 授权，凭据经系统加密库加密"],
-      ["grok-web", "Grok (xAI) 账号", "支持浏览器 OAuth 与 Device Code 登录，可用于剧本/生图/视频"],
+      ["grok-web", "Grok (xAI) 账号", "旧授权仅供已受理任务查询或退出"],
     ];
     for (const [id, name, note] of defaults) {
       this.db.run(
@@ -170,7 +172,7 @@ export class GlobalConfigStore {
     }
 
     const vaultAvailable = this.vault.isAvailable();
-    return {
+    return this.evidence.describe({
       vaultAvailable,
       oauthAccounts: oauthRows.map((row) => ({
         providerId: row.provider_id,
@@ -186,11 +188,12 @@ export class GlobalConfigStore {
       })),
       providers,
       routing,
-    };
+    });
   }
 
   saveProvider(rawInput: SaveProviderConfigInput): ProviderConfigView {
     const input = SaveProviderConfigInputSchema.parse(rawInput);
+    if (input.protocol === "xai-official" && !isXaiApiBase(input.baseUrl)) throw new Error("仅可使用 xAI 官方 API 地址");
     const now = new Date().toISOString();
     const id = input.id?.trim() || `prv_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
     const existing = this.db.get<ProviderRow>(`SELECT * FROM provider_configs WHERE id = ?`, id);
@@ -216,7 +219,7 @@ export class GlobalConfigStore {
     }
 
     this.db.transaction(() => {
-      if (!existing || credentialsChanged) this.identity.rotate("provider", id);
+      if (!existing || credentialsChanged) { this.identity.rotate("provider", id); this.evidence.record(id, []); }
       this.db.run(
         `INSERT INTO provider_configs (
            id, name, protocol, purpose, base_url, models_json, secret_cipher_b64, secondary_cipher_b64,
@@ -259,47 +262,14 @@ export class GlobalConfigStore {
   deleteProvider(providerId: string): void {
     this.db.transaction(() => {
       this.identity.rotate("provider", providerId);
+      this.evidence.record(providerId, []);
       this.db.run(`DELETE FROM provider_configs WHERE id = ?`, providerId);
       this.db.run(`DELETE FROM model_routing WHERE source = 'provider' AND source_id = ?`, providerId);
     });
   }
 
-  updateRouting(routing: ModelRouting): ModelRouting {
-    const now = new Date().toISOString();
-    this.db.transaction(() => {
-      const capabilities: CapabilityKey[] = ["script", "image", "video", "tts", "spatial3d", "lipsync", "sts"];
-      for (const cap of capabilities) {
-        const binding = routing[cap];
-        // 旧版调用方不带新路由键（undefined）时保持原路由不变，只有显式 null 才清除
-        if (binding === undefined) continue;
-        if (!binding) {
-          this.db.run(`DELETE FROM model_routing WHERE capability = ?`, cap);
-        } else {
-          if (binding.source === "oauth" && binding.sourceId === "chatgpt-web" &&
-              (cap !== "script" || !isChatGptScriptModel(binding.modelId))) throw new Error(CHATGPT_MEDIA_UNSUPPORTED);
-          if (binding.source === "provider") {
-            const row = this.db.get<ProviderRow>("SELECT * FROM provider_configs WHERE id = ?", binding.sourceId);
-            if (row?.purpose === "video-only" && !allowsProviderUse(this.toProviderView(row), cap, binding.modelId)) {
-              throw new Error("该 Google 连接仅可分配给 Omni 视频生成。");
-            }
-          }
-          this.db.run(
-            `INSERT INTO model_routing (capability, source, source_id, model_id, updated_at)
-             VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT(capability) DO UPDATE SET
-               source = excluded.source,
-               source_id = excluded.source_id,
-               model_id = excluded.model_id,
-               updated_at = excluded.updated_at`,
-            cap,
-            binding.source,
-            binding.sourceId,
-            binding.modelId,
-            now,
-          );
-        }
-      }
-    });
+  updateRouting(routing: Partial<ModelRouting>, expected?: string, suggestions = false): ModelRouting {
+    this.db.transaction(() => this.evidence.apply(this.getSnapshot(), routing, expected, suggestions));
     return this.getSnapshot().routing;
   }
 
@@ -320,6 +290,7 @@ export class GlobalConfigStore {
     const secondaryKey = row.secondary_cipher_b64
       ? this.vault.decryptFromBase64(row.secondary_cipher_b64)
       : null;
+    if (use !== "catalog") view.models = view.models.filter(id => view.catalogModels?.includes(id));
     return { view, apiKey, secondaryKey };
   }
 
@@ -346,7 +317,6 @@ export class GlobalConfigStore {
   }
 
   saveProviderModelsIfUnchanged(requested: NonNullable<ReturnType<GlobalConfigStore["getProviderCredentials"]>>, models: string[]): boolean {
-    if (!models.length) return false;
     return this.db.transaction(() => {
       const current = this.getProviderCredentials(requested.view.id, "catalog");
       if (!current || current.apiKey !== requested.apiKey || current.secondaryKey !== requested.secondaryKey) return false;
@@ -354,7 +324,8 @@ export class GlobalConfigStore {
       const old = requested.view;
       if (old.updatedAt !== updatedAt || old.name !== name || old.protocol !== protocol || old.purpose !== purpose ||
           old.baseUrl !== baseUrl || old.enabled !== enabled || JSON.stringify(old.models) !== JSON.stringify(current.view.models)) return false;
-      this.saveProvider({ id, name, protocol, purpose, baseUrl, enabled, models });
+      if (models.length) this.saveProvider({ id, name, protocol, purpose, baseUrl, enabled, models });
+      this.evidence.record(id, models);
       return true;
     });
   }
@@ -411,18 +382,6 @@ export class GlobalConfigStore {
     }
   }
 
-  fillOAuthRoutes(providerId: OAuthAccountView["providerId"], models: string[]): void {
-    const snap = this.getSnapshot();
-    if (!snap.oauthAccounts.some(a => a.providerId === providerId && a.status === "connected")) return;
-    const { next, filledCaps } = computeAutoFillOAuthRouting(snap.routing, providerId, models);
-    // Keep even the hidden legacy rows. A catalog refresh may never rewrite an existing route.
-    this.db.transaction(() => {
-      for (const cap of filledCaps) this.db.run(
-        "INSERT OR IGNORE INTO model_routing(capability,source,source_id,model_id,updated_at) VALUES(?,'oauth',?,?,?)",
-        cap, providerId, next[cap]!.modelId, new Date().toISOString());
-    });
-  }
-
   updateOAuthModels(
     providerId: OAuthAccountView["providerId"],
     models: string[],
@@ -437,7 +396,6 @@ export class GlobalConfigStore {
       now,
       providerId,
     );
-    this.fillOAuthRoutes(providerId, catalog && providerId === "grok-web" ? Object.keys(catalog.names) : cleaned);
     return this.getSnapshot();
   }
 
@@ -488,6 +446,7 @@ export class GlobalConfigStore {
       purpose: row.purpose ?? "general",
       baseUrl: address.success ? address.data : BLOCKED_BASE_URL,
       models,
+      catalogModels: this.evidence.catalog(row.id),
       ...(Object.keys(workerCapabilities).length ? { workerCapabilities } : {}),
       hasSecret: address.success && Boolean(row.secret_cipher_b64),
       keyHint: !address.success || protocol === "gemini-official" ? null : row.key_hint,
