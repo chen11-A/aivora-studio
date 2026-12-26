@@ -222,7 +222,7 @@ body,
   .studio-topbar {
     height: 48px;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) auto max-content;
     align-items: center;
     gap: 10px;
     padding: 0 14px;
@@ -231,6 +231,18 @@ body,
     transition:
       background-color var(--dur-fast) var(--ease-standard),
       border-color var(--dur-fast) var(--ease-standard);
+  }
+
+  @media (max-width: 1719px) {
+    .studio-topbar > :last-child .btn-secondary {
+      padding-inline: 6px;
+    }
+  }
+
+  @media (max-width: 1639px) {
+    .studio-topbar [role="tab"] > svg {
+      display: none !important;
+    }
   }
 
   .studio-statusbar {
