@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { AspectRatio } from "../../shared/types/domain";
 import type { ProviderTestResult } from "../../shared/types/jobs";
 import { saveContentAddressedBytes } from "../storage/cas-file";
@@ -206,13 +207,11 @@ export async function submitComfyWorkerVideo(
     cameraTrajectoryJson?: string | null;
   },
   fetcher: typeof fetch = fetch,
-): Promise<{ taskId: string }> {
+): Promise<{ taskId: string; receipt: {
+  payload: string; prompt: string; durationSec: number; images: string[]; primary: string | null; video: string | null;
+} }> {
   let res: Response;
-  try {
-    res = await fetcher(`${cleanBase(input.baseUrl)}/aivora/videos/submit`, {
-      method: "POST",
-      headers: authHeaders(input.apiKey, { "Content-Type": "application/json" }),
-      body: JSON.stringify({
+  const body = JSON.stringify({
         model: input.modelId,
         prompt: input.prompt,
         negative_prompt: input.negativePrompt || "",
@@ -226,7 +225,12 @@ export async function submitComfyWorkerVideo(
         ...(input.depthVideoBase64 ? { depth_video_base64: input.depthVideoBase64 } : {}),
         ...(input.openposeVideoBase64 ? { openpose_video_base64: input.openposeVideoBase64 } : {}),
         ...(input.cameraTrajectoryJson ? { camera_trajectory_json: input.cameraTrajectoryJson } : {}),
-      }),
+      });
+  try {
+    res = await fetcher(`${cleanBase(input.baseUrl)}/aivora/videos/submit`, {
+      method: "POST",
+      headers: authHeaders(input.apiKey, { "Content-Type": "application/json" }),
+      body,
       signal: AbortSignal.timeout(45_000),
     });
   } catch (err) {
@@ -243,7 +247,14 @@ export async function submitComfyWorkerVideo(
   if (!taskId) {
     throw new AmbiguousRemoteError("ComfyUI Worker 提交成功但未返回 task_id，已标记为状态未知。");
   }
-  return { taskId };
+  const digest = (data: string, format: "utf8" | "base64" = "utf8") =>
+    createHash("sha256").update(data, format).digest("hex");
+  return { taskId, receipt: {
+    payload: digest(body), prompt: digest(input.prompt), durationSec: input.durationSec,
+    primary: input.imageBase64 ? digest(input.imageBase64, "base64") : null,
+    images: (input.referenceImages ?? []).map(image => digest(image.base64, "base64")),
+    video: input.referenceVideoBase64 ? digest(input.referenceVideoBase64, "base64") : null,
+  } };
 }
 
 export async function queryComfyWorkerVideo(

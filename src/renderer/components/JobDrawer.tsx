@@ -1,3 +1,4 @@
+import { WorkerReceipt } from "./WorkerReceipt";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -252,7 +253,7 @@ export function JobDrawer() {
 
                 <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
                   <span className="truncate">
-                    {job.remoteTaskId
+                    {job.remoteTaskId && !job.remoteTaskId.startsWith("image-result:")
                       ? `任务编号：${job.remoteTaskId}`
                       : `类型：${getJobKindLabel(job.kind)}`}
                   </span>
@@ -287,6 +288,7 @@ export function JobDrawer() {
                 {isRunning && (
                   <span className="text-[11px] text-[var(--text-muted)]">发送前可取消排队。发出后仅停止本地等待，远端仍可能计费。</span>
                 )}
+                <WorkerReceipt job={job} />
                 {job.errorMessage && (
                   <div className="text-[11px] text-[var(--accent-danger-text)] leading-relaxed">
                     {job.errorMessage}

@@ -286,7 +286,8 @@ export async function dispatchGenerationJob(ctx: {
       },
       fetcher,
     );
-    onUpdateJob({ remoteTaskId: submitted.taskId, progress: 30 });
+    onUpdateJob({ remoteTaskId: submitted.taskId, progress: 30,
+      providerSnapshot: JSON.stringify({ ...snapshot, workerReceipt: submitted.receipt }) });
     const media = await pollAndDownloadComfyWorkerVideo(
       {
         baseUrl: creds.trustedBaseUrl,
