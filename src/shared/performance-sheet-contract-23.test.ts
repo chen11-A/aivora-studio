@@ -80,3 +80,18 @@ it("distinguishes stopping a timed extraction from a whole-shot prohibition", ()
     beats[0]!, { ...beats[1]!, timeRange: "1-2s" },
   ] })).toBeTruthy();
 });
+
+it("distinguishes the covered remainder of an object from a ban on pulling it out", () => {
+  const visual = "手指沿纸面抽出半张信纸。";
+  const constraint = "上方书页持续遮挡尚未抽出的部分。";
+  const sheet = {
+    intent: "", openingState: "", endingState: "", keepConstraints: [constraint],
+    beats: [{ order: 1, timeRange: "0-4s", action: "指尖捏紧纸角，随抽取连续移动。" }],
+  };
+  expect(performanceContractConflict(visual, sheet, "", "[单镜表演单]\n" + constraint)).toBeNull();
+  expect(performanceContractConflict(visual + "未抽出的另一半由书页遮挡。", sheet)).toBeNull();
+  for (const ban of ["全程不得抽出信纸", "不要抽出尚未抽出的部分", "不抽出的部分也要看清"]) {
+    expect(performanceContractConflict(visual, { ...sheet, keepConstraints: [constraint, ban] })).toBeTruthy();
+  }
+  expect(performanceContractConflict(visual, sheet, "禁止抽出")).toBeTruthy();
+});
