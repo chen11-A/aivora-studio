@@ -3,7 +3,8 @@ import { reviewContext } from "@shared/candidate-review-context";
 import { publishedUses } from "@shared/delivery-learning";
 import type { ProjectWorkspace, Shot } from "@shared/types/domain";
 import { projectReview } from "../../lib/candidate-review";
-import { localDigest } from "../../store/production-log";
+import { getDesktopClient } from "../../lib/desktop-client";
+import type { StudyNote } from "@shared/reference-study";
 import { studioSessionToken, useStudioStore } from "../../store/useStudioStore";
 import { ReferenceStudyPanel } from "./ReferenceStudyPanel";
 import { TechniqueTransfer } from "./TechniqueTransfer";
@@ -21,39 +22,45 @@ export function DirectorWorkshop(props: Props) {
   const {dirPath, project} = props.workspace;
   const session = useStudioStore(studioSessionToken);
   const scope = JSON.stringify([dirPath, project.id, project.createdAt, session]);
-  const [loaded, setLoaded] = useState<{scope: string; key?: string}>();
+  const [loaded, setLoaded] = useState<{scope: string; key?: string; notes?: StudyNote[]}>();
   useEffect(() => {
     let active = true;
-    void localDigest([dirPath, project.id, project.createdAt]).then(digest => {
-      if (active) setLoaded({scope, key: "aivora.director-notes.v1." + digest});
+    void getDesktopClient().referenceStudy({projectId: project.id, action: "list"}).then(reply => {
+      if (active) setLoaded(reply.state === "notes" && reply.scope
+        ? {scope, key: "aivora.director-notes.v1." + reply.scope, notes: reply.notes} : {scope});
     }).catch(() => { if (active) setLoaded({scope}); });
     return () => { active = false; };
   }, [dirPath, project.id, project.createdAt, scope]);
   if (loaded?.scope !== scope) return <p>正在定位本机作品…</p>;
   if (!loaded.key) return <p role="alert">无法确认本机作品，已停用技法库。</p>;
-  return <Workshop key={scope} {...props} storage={loaded.key} session={session} />;
+  return <Workshop key={scope} {...props} storage={loaded.key} initialNotes={loaded.notes ?? []} session={session} />;
 }
 
-function Evidence({ws, shot, collect}: { ws: ProjectWorkspace; shot: Shot; collect: (evidence: string, role: Draft["role"], observation: string) => void }) {
+function Evidence({ws, shot, collect}: { ws: ProjectWorkspace; shot: Shot; collect: (evidence: string, role: Draft["role"], observation: string, candidate: NonNullable<Draft["candidate"]>) => void }) {
   const receipt = publishedUses(ws).get(shot.id);
   const used = receipt?.episodeId === shot.episodeId ? receipt.item : undefined;
   const [seen, setSeen] = useState("");
   const [reveal, setReveal] = useState(false);
   const takes = ws.takes.filter(t => t.shotId === shot.id && t.kind === "video");
+  const [observed, setObserved] = useState("");
   return <details>
     <summary>先写看到的动作，再对照审片和正式用片</summary>
+    <label>先选刚看过的版本<select className={field} value={observed} onChange={e => {
+      setObserved(e.target.value); setSeen(""); setReveal(false);
+    }}><option value="">选择版本</option>{takes.map(t => <option key={t.id} disabled={!t.mediaSha256}
+      value={t.id + "/" + t.mediaSha256}>V{t.versionNumber} · {t.mediaSha256?.slice(0, 10) ?? "摘要待核"}</option>)}</select></label>
     <label>先原速看候选，记录时间、发生的事和不确定处
-      <textarea className={field} maxLength={360} value={seen} disabled={reveal} onChange={e => setSeen(e.target.value)} /></label>
+      <textarea className={field} maxLength={360} value={seen} disabled={reveal || !observed} onChange={e => setSeen(e.target.value)} /></label>
     <button type="button" className={small} disabled={!seen.trim()} onClick={() => setReveal(!reveal)}>
       {reveal ? "重写观察" : "对照作者意见与用片"}</button>
     {reveal && <>
       <p>本镜原意 · {shot.visualPrompt || "待填"}</p>
       <p>{used ? "最近正式导出 " + receipt?.record + " · 本集 " + used.start + "–" + used.end +
         " 秒，素材 " + used.from + "–" + used.to + " 秒，速度 " + used.rate + "，定格 " + used.freeze +
-        " 秒。画面 " + used.takeId + "，" + (used.audio ? (used.audio.preserved ? "保留原声 " : "片内原声 ") +
+        " 秒。声源为合成前选用轨道，跨镜和实际听感须核成片。画面 " + used.takeId + "，" + (used.audio ? (used.audio.preserved ? "保留原声 " : "片内原声 ") +
         (used.audio.native?.id ?? used.audio.native?.hash?.slice(0,12) ?? "无") + "，配音 " + (used.audio.speech?.id ?? "无") : "声音来源待核")
         : "没有可核对的正式用片记录。当前选择不算正式采用。"}</p>
-      {takes.map(take => {
+      {takes.filter(t => t.id + "/" + t.mediaSha256 === observed).map(take => {
         const target = {projectId: ws.project.id, shot, take};
         const record = projectReview(target);
         const verdict = record?.verdict;
@@ -70,7 +77,9 @@ function Evidence({ws, shot, collect}: { ws: ProjectWorkspace; shot: Shot; colle
           <button type="button" className={small} onClick={() => collect(
             [shot.id, take.id, take.mediaSha256?.slice(0, 12) ?? "摘要待核",
               record ? "审片记录 " + record.revision : "未审", usedHere ? receipt?.record + " 素材 " + used.from + "–" + used.to + " 秒" : "未核用片"].join(" · "),
-            declined ? "反例" : "尚待验证", seen)}>以这版和本次观察起草</button>
+            declined ? "反例" : "尚待验证", seen, {
+                id: take.id, hash: take.mediaSha256!, revision: record?.revision ?? 0, failed: Boolean(declined || !passed),
+              })}>以这版和本次观察起草</button>
         </div>;
       })}
       {!takes.length && <p>本镜暂无视频候选。</p>}
@@ -79,12 +88,13 @@ function Evidence({ws, shot, collect}: { ws: ProjectWorkspace; shot: Shot; colle
   </details>;
 }
 
-function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, session}: Props & {storage: string; session: number}) {
+function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, session, initialNotes}: Props & {storage: string; session: number; initialNotes: StudyNote[]}) {
   const shot = ws.shots.find(s => s.id === activeShotId && s.episodeId === activeEpisodeId);
   const [state, setState] = useState(() => { try { return getBook(storage); } catch { return null; } });
   const [error, setError] = useState("");
   const [draft, setDraft] = useState<Draft>(() => draftFor(purposes.find(p => techniques[p].hint.test(shot?.visualPrompt ?? "")) ?? "prop"));
   const [checked, setChecked] = useState(false);
+  const [notes, setNotes] = useState(initialNotes);
   const [remove, setRemove] = useState("");
   const update = (change: Partial<Draft>) => { setDraft(d => ({...d, ...change})); setChecked(false); };
   const reset = (purpose: Purpose) => { setDraft(draftFor(purpose)); setChecked(false); };
@@ -92,7 +102,29 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
     try { return session === studioSessionToken() && state?.raw === localStorage.getItem(storage); }
     catch { return false; }
   }
+  function linked(card: Draft, evidence = notes) {
+    if (card.source === "本机拉片") return evidence.some(n => n.edit.confirmed &&
+      n.id === card.note?.id && n.revision === card.note?.revision);
+    if (card.source !== "本剧复盘") return true;
+    const c = card.candidate;
+    if (!c) return false;
+    const take = ws.takes.find(t => t.id === c.id && t.mediaSha256 === c.hash);
+    const origin = ws.shots.find(s => s.id === take?.shotId);
+    if (!take || !origin) return false;
+    const target = {projectId: ws.project.id, take, shot: origin};
+    const review = projectReview(target);
+    return c.revision === (review?.revision ?? 0) && (card.role !== "正例" ||
+      (!c.failed && !take.rejected && !review?.blocked && review?.verdict?.stamp === reviewContext(target).stamp));
+  }
+  async function confirmSource(card: Card) {
+    const reply = await getDesktopClient().referenceStudy({projectId: ws.project.id, action: "list"});
+    return current() && reply.state === "notes" && "aivora.director-notes.v1." + reply.scope === storage &&
+      linked(card, reply.notes);
+  }
   function save(card: Card, action: Parameters<typeof nextBook>[2]) {
+    if ((action === "启用" || action === "保存") && !linked(card)) {
+      setError("来源已变、尚未确认或未通过审片。请从拉片或复盘重新起草，未通过的版本仅可作提醒。"); return;
+    }
     if (!state || !current()) { setError("其他窗口或作品状态已变化，请重新打开。"); return; }
     try {
       const book = nextBook(state.book, card, action);
@@ -110,24 +142,24 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
       <select className={field} value={draft.purpose} onChange={e => reset(e.target.value as Purpose)}>
         {purposes.map(p => <option key={p} value={p}>{techniques[p].label}</option>)}
       </select></label>
-    <ReferenceStudyPanel workspace={ws} onDraft={input => {
-      setDraft({...draftFor(draft.purpose), ...input, source: "本机拉片"}); setChecked(false);
+    <ReferenceStudyPanel workspace={ws} onNotes={setNotes} onDraft={(input, note) => {
+      setDraft({...draftFor(draft.purpose), ...input, note: {id: note.id, revision: note.revision}, source: "本机拉片"}); setChecked(false);
     }} />
     {shot && <Evidence key={shot.id + "/" + shot.selectedVideoTakeId} ws={ws} shot={shot}
-      collect={(evidence, role, observation) => {
-        setDraft({...draftFor(draft.purpose), source: "本剧复盘", evidence, role, observation}); setChecked(false);
+      collect={(evidence, role, observation, candidate) => {
+        setDraft({...draftFor(draft.purpose), source: "本剧复盘", evidence, role, observation, candidate}); setChecked(false);
       }}/>}
     <fieldset className="space-y-1 rounded border p-2">
       <legend>从观察提炼原创技法</legend>
       <select aria-label="来源" className={field} value={draft.source} onChange={e => {
         setDraft({...draftFor(draft.purpose), evidence: "", source: e.target.value as Draft["source"]}); setChecked(false);
       }}>
-        {["原创练习","公开复盘","本机拉片","本剧复盘"].map(x => <option key={x}>{x}</option>)}
+        {["原创练习","公开复盘","本机拉片","本剧复盘"].map(x => <option key={x} disabled={x === "本机拉片" || x === "本剧复盘"}>{x}</option>)}
       </select>
       {([["evidence","出处或本机证据定位"],["observation","主创原意或实际观察"],["technique","我的推论与原创手法"],
         ["condition","适用条件"],["counterexample","反例或禁用条件"]] as const).map(([key,label]) =>
         <label className="block" key={key}>{label}
-          <textarea className={field} rows={2} value={draft[key]} maxLength={360} onChange={e => update({[key]: e.target.value})}/>
+          <textarea className={field} rows={2} value={draft[key]} readOnly={key === "evidence" && !!(draft.note || draft.candidate)} maxLength={360} onChange={e => update({[key]: e.target.value})}/>
         </label>)}
       <label>作者判定
         <select className={field} value={draft.role} onChange={e => update({role: e.target.value as Draft["role"]})}>
@@ -145,11 +177,12 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
     {book.cards.filter(c => c.purpose === draft.purpose).map(c => <details key={c.id}>
       <summary>{c.retiredAt ? "已撤回" : c.enabled ? "已启用" : c.role} · {c.source} · {c.technique}</summary>
       <p>{c.created} · {c.id.slice(0, 8)} {c.parent && " · 来自 " + c.parent.slice(0,8)}</p>
+      {!linked(c) && <p>来源已变，停止提案。旧卡片仅作记录。</p>}
       <p>{c.evidence} · {c.observation}</p><p>适用 · {c.condition}　避用 · {c.counterexample}</p>
       {!c.retiredAt && <>
-        {c.role === "正例" && <button type="button" className={small} onClick={() => save(c,c.enabled ? "停用" : "启用")}>{c.enabled ? "停用" : "启用提案"}</button>}
+        {c.role === "正例" && <button type="button" className={small} disabled={!c.enabled && !linked(c)} onClick={() => save(c,c.enabled ? "停用" : "启用")}>{c.enabled ? "停用" : "启用提案"}</button>}
         <button type="button" className={small} onClick={() => {
-          setDraft({purpose: c.purpose, source: c.source, role: "尚待验证", parent: c.id, observation: c.observation,
+          setDraft({note: c.note, candidate: c.candidate, purpose: c.purpose, source: c.source, role: "尚待验证", parent: c.id, observation: c.observation,
             technique: c.technique, evidence: c.evidence, condition: c.condition, counterexample: c.counterexample});
           setChecked(false);
         }}>修订为新版本</button>
@@ -159,7 +192,7 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
         {remove === c.id ? "确认删除本地内容" : "删除"}</button>
     </details>)}
     {shot ? <TechniqueTransfer key={shot.id + "/" + draft.purpose} ws={ws} shot={shot}
-      purpose={draft.purpose} book={book} current={current}/> : <p>选择当前分集的一个镜头后，可在这里对照方案。</p>}
+      purpose={draft.purpose} book={{...book, cards: book.cards.filter(c => linked(c))}} current={current} confirmSource={confirmSource}/> : <p>选择当前分集的一个镜头后，可在这里对照方案。</p>}
     <details><summary>本机修改与撤回记录</summary>
       {book.changes.map((c,i) => <p key={i}>{c.at} · {c.id.slice(0,8)} · {c.event}</p>)}
     </details>

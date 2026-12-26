@@ -63,7 +63,7 @@ function stored(scope: string, input: Extract<StudyRequest, { action: "draft" | 
   evidence?: StudyEvidence): StudyResult {
   const file = storePath(scope);
   const notes = readNotes(file);
-  if (input.action === "list") return { state: "notes", notes };
+  if (input.action === "list") return { state: "notes", notes, scope };
   if (input.action === "save") {
     if (!evidence) throw new StudyError("请先读取选段。");
     const previous = notes.find(note => note.id === input.existing?.id);

@@ -26,6 +26,8 @@ const sentence = z.string().trim().min(1).max(360);
 const CardSchema = z.object({
   id: z.string().uuid(), parent: z.string().uuid().optional(), created: z.string().datetime(),
   purpose: z.enum(["prop", "reaction", "glance", "animation", "sound"]),
+  note: z.object({ id: z.string().uuid(), revision: z.string().uuid() }).optional(),
+  candidate: z.object({ id: z.string(), hash: z.string(), revision: z.number().int(), failed: z.boolean() }).optional(),
   source: z.enum(["本剧复盘", "公开复盘", "本机拉片", "原创练习"]),
   role: z.enum(["正例", "反例", "临时妥协", "尚待验证"]),
   evidence: sentence, observation: sentence, technique: sentence, condition: sentence, counterexample: sentence,
@@ -45,7 +47,7 @@ export function draftFor(purpose: Purpose): Draft {
 }
 
 export function nextBook(book: Book, card: Card, action: "保存" | "停用" | "启用" | "撤回" | "删除"): Book {
-  if (action === "启用" && (card.role !== "正例" || card.retiredAt)) throw new Error("仅可启用已核对的正例。");
+  if (action === "启用" && (card.role !== "正例" || card.retiredAt || card.candidate?.failed)) throw new Error("仅可启用已核对的正例。");
   const now = new Date().toISOString();
   const next = action === "保存" ? [{ ...card, enabled: false }, ...book.cards] :
     action === "删除" ? book.cards.filter(c => c.id !== card.id) :

@@ -8,7 +8,7 @@ import { getDesktopClient } from "../../lib/desktop-client";
 import { captureWorkspaceReply, studioSessionToken } from "../../store/studio-session";
 import { StudyTimeline } from "./StudyTimeline";
 
-type Props = { workspace: ProjectWorkspace; onDraft: (input: StudyDraft) => void };
+type Props = { workspace: ProjectWorkspace; onDraft: (input: StudyDraft, note: StudyNote) => void; onNotes?: (notes: StudyNote[]) => void };
 type Session = { id: string; scan: StudyScan; base: StudyEdit; edit: StudyEdit; undo: StudyEdit[] };
 
 export function ReferenceStudyPanel(props: Props) {
@@ -23,7 +23,7 @@ function release(projectId: string, token: string) {
   } catch { /* The main process expires an idle selection even after a disconnect. */ }
 }
 
-function Notebook({ workspace, onDraft }: Props) {
+function Notebook({ workspace, onDraft, onNotes }: Props) {
   const projectId = workspace.project.id;
   const [rights, setRights] = useState(false);
   const [source, setSource] = useState<StudySource>();
@@ -64,7 +64,10 @@ function Notebook({ workspace, onDraft }: Props) {
         return;
       }
       if (reply.state === "error") setMessage(reply.message);
-      else if (reply.state !== "cancelled") receive(reply);
+      else if (reply.state !== "cancelled") {
+        if (reply.state === "notes") onNotes?.(reply.notes);
+        receive(reply);
+      }
     } catch {
       if (live()) setMessage("本机拉片操作未完成，请检查桌面连接并刷新笔记。");
     } finally {
@@ -145,10 +148,10 @@ function Notebook({ workspace, onDraft }: Props) {
   }
   function manage(note: StudyNote, action: "remove" | "withdraw" | "draft") {
     if (dirty && note.id === opened?.id) return;
-    if (action === "remove" && !window.confirm("删除这条本机笔记？无法恢复。原片和已带出的草稿不受影响。")) return;
+    if (action === "remove" && !window.confirm("删除这条本机笔记？关联技法将停止提案。已写入分镜的内容和原片不变。")) return;
     void call({ projectId, action, id: note.id, revision: note.revision }, reply => {
       if (reply.state === "draft") {
-        onDraft(reply.draft);
+        onDraft(reply.draft, note);
         setMessage("已带入技法草稿。没有发送或应用到镜头。");
       }
       if (reply.state !== "notes") return;

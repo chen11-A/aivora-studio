@@ -73,7 +73,7 @@ export type StudyResult =
   | { state: "released" | "cancelled" }
   | { state: "picked"; source: StudySource }
   | { state: "scanned"; scanId: string; scan: StudyScan }
-  | { state: "notes"; notes: StudyNote[]; saved?: StudyNote };
+  | { state: "notes"; scope?: string; notes: StudyNote[]; saved?: StudyNote };
 
 export function emptyStudyShot(index: number): StudyShot {
   return { frame: index, scene: index === 0, observation: "", hypothesis: "" };
