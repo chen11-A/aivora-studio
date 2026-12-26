@@ -17,7 +17,7 @@ export const V3_DIALOGUE_PROVIDER_PROTOCOLS: ProviderProtocolPreset[] = [
     defaultUrl: "https://api.fish.audio",
     defaultModels: "s2.1-pro, drama-3",
     keyPlaceholder: "粘贴 Fish Audio API Key",
-    hint: "支持方括号副语言标签 [sighs] [whispers] [sneering] 与多语种零样本克隆（注意勿用旧版圆括号）。",
+    hint: "需刷新合成模型及音色目录。只有语音参考列表时不能派发。",
     presetEndpoint: true,
   },
   {
@@ -26,16 +26,16 @@ export const V3_DIALOGUE_PROVIDER_PROTOCOLS: ProviderProtocolPreset[] = [
     defaultUrl: "https://api.elevenlabs.io",
     defaultModels: "eleven_v3, eleven_multilingual_v2",
     keyPlaceholder: "粘贴 ElevenLabs xi-api-key",
-    hint: "默认使用低稳定度表达档（stability=0.38）以充分激活 [sighs] [laughs] [whispers] 演技。",
+    hint: "仅列支持配音的模型。刷新目录后，在角色页选择已获许可的音色。",
     presetEndpoint: true,
   },
   {
     id: "cosyvoice-worker",
-    label: "本地 / Colab CosyVoice 2 / IndexTTS2 配音服务",
+    label: "CosyVoice / IndexTTS2（未接通）",
     defaultUrl: "http://127.0.0.1:9880",
     defaultModels: "cosyvoice-2, indextts-2",
     keyPlaceholder: "可选 Worker Bearer Token（无鉴权填 local）",
-    hint: "零抽卡费本地中文情感与时长精确控长配音，支持上传参考干声克隆角色音色。",
+    hint: "未接通，不能用于配音派发。可先导入已授权的本地音频。",
     presetEndpoint: false,
   },
   {

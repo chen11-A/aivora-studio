@@ -107,6 +107,7 @@ export type ExportEpisodeResult = {
 };
 
 export type FetchModelsResult = {
+  voiceIds?: string[];
   ok: boolean;
   models: string[];
   message: string;

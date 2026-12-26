@@ -105,6 +105,7 @@ export const ProviderConfigViewSchema = z.object({
   baseUrl: z.string().url(),
   models: z.array(z.string().min(1)),
   catalogModels: z.array(z.string()).optional(),
+  voiceIds: z.array(z.string()).optional(),
   catalogCheckedAt: z.string().datetime().optional(),
   catalogError: z.string().optional(),
   workerCapabilities: z

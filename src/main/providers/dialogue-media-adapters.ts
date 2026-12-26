@@ -32,6 +32,14 @@ async function postPaidJsonOrThrow(
   return res;
 }
 
+async function readSynthesizedMp3(response: Response): Promise<Buffer> {
+  const data = Buffer.from(await response.arrayBuffer());
+  const frames = data[0] === 0xff && (data[1]! & 0xe0) === 0xe0 && (data[1]! & 6) === 2;
+  if (data.length < 128 || (!frames && data.toString("ascii", 0, 3) !== "ID3"))
+    throw new AmbiguousRemoteError("服务已返回，但未识别为完整的 MP3 配音，费用待核，请勿重发。");
+  return data;
+}
+
 export async function synthesizeFishAudioTts(
   input: { baseUrl: string; apiKey: string; modelId?: string; referenceId?: string | null; text: string; speed?: number },
   fetcher: typeof fetch = fetch,
@@ -40,7 +48,7 @@ export async function synthesizeFishAudioTts(
   const res = await postPaidJsonOrThrow(
     url,
     {
-      method: "POST",
+      method: "POST", redirect: "error",
       headers: {
         Authorization: `Bearer ${input.apiKey}`,
         "Content-Type": "application/json",
@@ -57,7 +65,7 @@ export async function synthesizeFishAudioTts(
     "Fish Audio TTS",
     fetcher,
   );
-  return { audioBytes: Buffer.from(await res.arrayBuffer()), ext: "mp3" };
+  return { audioBytes: await readSynthesizedMp3(res), ext: "mp3" };
 }
 
 export async function synthesizeElevenLabsTts(
@@ -69,7 +77,7 @@ export async function synthesizeElevenLabsTts(
   const res = await postPaidJsonOrThrow(
     url,
     {
-      method: "POST",
+      method: "POST", redirect: "error",
       headers: {
         "xi-api-key": input.apiKey,
         "Content-Type": "application/json",
@@ -85,7 +93,7 @@ export async function synthesizeElevenLabsTts(
     "ElevenLabs TTS",
     fetcher,
   );
-  return { audioBytes: Buffer.from(await res.arrayBuffer()), ext: "mp3" };
+  return { audioBytes: await readSynthesizedMp3(res), ext: "mp3" };
 }
 
 export async function runLipSyncRequest(

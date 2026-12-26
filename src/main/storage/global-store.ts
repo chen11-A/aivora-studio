@@ -318,7 +318,7 @@ export class GlobalConfigStore {
     return true;
   }
 
-  saveProviderModelsIfUnchanged(requested: NonNullable<ReturnType<GlobalConfigStore["getProviderCredentials"]>>, models: string[]): boolean {
+  saveProviderModelsIfUnchanged(requested: NonNullable<ReturnType<GlobalConfigStore["getProviderCredentials"]>>, models: string[], voiceIds?: string[]): boolean {
     return this.db.transaction(() => {
       const current = this.getProviderCredentials(requested.view.id, "catalog");
       if (!current || current.apiKey !== requested.apiKey || current.secondaryKey !== requested.secondaryKey) return false;
@@ -327,7 +327,7 @@ export class GlobalConfigStore {
       if (old.updatedAt !== updatedAt || old.name !== name || old.protocol !== protocol || old.purpose !== purpose ||
           old.baseUrl !== baseUrl || old.enabled !== enabled || JSON.stringify(old.models) !== JSON.stringify(current.view.models)) return false;
       if (models.length) this.saveProvider({ id, name, protocol, purpose, baseUrl, enabled, models });
-      this.evidence.record(id, models);
+      this.evidence.record(id, models, voiceIds);
       return true;
     });
   }

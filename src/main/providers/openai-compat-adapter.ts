@@ -1,3 +1,4 @@
+import { fetchSpeechCatalog } from "./speech-catalog";
 import { directoryForEndpoint, isOpenAiProject } from "../../shared/openai-catalog";
 import { listXaiModels } from "./xai-official-adapter";
 import type { AspectRatio } from "../../shared/types/domain";
@@ -202,6 +203,8 @@ export async function fetchRemoteProviderModels(
   fetcher: typeof fetch = fetch,
 ): Promise<FetchModelsResult> {
   try {
+    if (["fish-tts", "elevenlabs-tts", "cosyvoice-worker"].includes(input.protocol))
+      return await fetchSpeechCatalog(input, fetcher);
     if (input.protocol === "xai-official") {
       const models = await listXaiModels(input, fetcher);
       return { ok: !!models.length, models, message: models.length ? "已读取 xAI API 目录，请确认分配。" : "当前项目没有可见模型。" };

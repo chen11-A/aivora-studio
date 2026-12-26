@@ -6,16 +6,21 @@ import type { SqliteDriver } from "./sqlite-driver";
 export class ModelEvidence {
   constructor(private db: SqliteDriver) {
     db.run("CREATE TABLE IF NOT EXISTS provider_catalog_evidence (id TEXT PRIMARY KEY, models TEXT NOT NULL, revision TEXT NOT NULL)");
+    db.run("CREATE TABLE IF NOT EXISTS speech_catalog_evidence (id TEXT PRIMARY KEY, voice_ids TEXT NOT NULL)");
     db.run("CREATE TABLE IF NOT EXISTS catalog_checks (id TEXT PRIMARY KEY, checked_at TEXT NOT NULL, problem TEXT)");
     db.run("CREATE TABLE IF NOT EXISTS routing_decisions (cap TEXT PRIMARY KEY, disabled INTEGER NOT NULL, revision TEXT NOT NULL)");
   }
   catalog(id: string) {
     const row = this.db.get<{models:string;checked_at:string;problem:string|null}>(
       "SELECT models,checked_at,problem FROM provider_catalog_evidence JOIN catalog_checks USING(id) WHERE id=?", id);
-    return { catalogModels: row && !row.problem ? JSON.parse(row.models) as string[] : [],
+    const voices = row && !row.problem ? this.db.get<{voice_ids:string}>("SELECT voice_ids FROM speech_catalog_evidence WHERE id=?",id) : null;
+    return { ...(voices ? { voiceIds: JSON.parse(voices.voice_ids) as string[] } : {}), catalogModels: row && !row.problem ? JSON.parse(row.models) as string[] : [],
       catalogCheckedAt: row?.checked_at, catalogError: row?.problem ?? undefined };
   }
-  record(id: string, models?: string[]) {
+  record(id: string, models?: string[], voiceIds?: string[]) {
+    this.db.run("DELETE FROM speech_catalog_evidence WHERE id=?", id);
+    if (models?.length && voiceIds?.length)
+      this.db.run("INSERT INTO speech_catalog_evidence VALUES (?,?)",id, JSON.stringify(voiceIds));
     this.db.run("INSERT OR REPLACE INTO provider_catalog_evidence VALUES (?,?,?)", id, JSON.stringify(models ?? []), randomUUID());
     if (!models) this.db.run("DELETE FROM catalog_checks WHERE id=?", id);
     else this.db.run("INSERT OR REPLACE INTO catalog_checks VALUES (?,?,?)", id, new Date().toISOString(),

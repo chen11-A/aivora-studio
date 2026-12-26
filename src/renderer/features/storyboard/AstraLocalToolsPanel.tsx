@@ -238,7 +238,7 @@ export function AstraLocalToolsPanel({
           <span>Astra 本地工具受控循环（零隐含出网）</span>
         </div>
         <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-          本地规划不调用在线模型。文本模型看不到画面，授权仅用于在本机核对素材。每个建议工具须单独同意后才在本地 FFmpeg 隔离试排，确认差异后再采纳，并随时可撤销。
+          本地规划不出网。需要模型建议时，在当前镜头的导演助手纯文字问答中以「Astra本地工具：」开头提问，单独确认外发后回到这里。每项修改先本地试排，核对差异后才能采纳，素材未变化时可撤销。
         </p>
 
         {/* Explicit media access mode control */}
@@ -311,6 +311,15 @@ export function AstraLocalToolsPanel({
       {/* Active suggestion turn */}
       {activeTurn && (
         <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-2.5">
+          {turns.length > 1 && <select aria-label="试排建议记录" disabled={busy} value={activeTurn.id}
+            className="input-field w-full" onChange={event => {
+              setActiveTurnId(event.target.value); setResult(null); setChanges([]); setStatusMessage(""); setError("");
+            }}>
+            {turns.map(turn => <option key={turn.id} value={turn.id}>
+              {turn.outboundAudit.outboundNetworkUsed ? "导演助手" : "本地"} · {turn.instruction.slice(0, 48)}
+            </option>)}
+          </select>}
+          {activeTurn.outboundAudit.outboundNetworkUsed && <p>{activeTurn.outboundAudit.modelLabel} · {activeTurn.outboundAudit.note}</p>}
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <span className="inline-flex items-center gap-1 font-medium text-[var(--text-primary)]">
               {activeTurn.outboundAudit.sentImageCount === 0 &&

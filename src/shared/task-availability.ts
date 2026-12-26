@@ -58,8 +58,7 @@ export function supportsProviderModel(
   return (
     proto === "openai-tts" ||
     proto === "fish-tts" ||
-    proto === "elevenlabs-tts" ||
-    proto === "cosyvoice-worker"
+    proto === "elevenlabs-tts"
   );
 }
 
@@ -79,6 +78,9 @@ export function bindingProblem(snapshot: ModelCenterSnapshot, cap: CapabilityKey
   const p = snapshot.providers.find(item => item.id === sourceId);
   if (!p?.enabled) return "服务已移除或停用";
   if (!p.hasSecret) return "请先保存此连接的密钥";
+  if (cap === "tts" && p.protocol === "cosyvoice-worker") return "CosyVoice 暂未接通。";
+  if (cap === "tts" && ["fish-tts", "elevenlabs-tts"].includes(p.protocol) && !p.voiceIds?.length)
+    return "配音服务尚无已核对的音色目录，请刷新。";
   if (p.protocol === "xai-official" && !isXaiApiBase(p.baseUrl)) return "需要官方 xAI API 地址";
   if (!p.models.includes(modelId) || !p.catalogModels?.includes(modelId)) return "模型待核，请刷新服务目录后重选";
   if (!allowsProviderUse(p, cap, modelId) || !supportsProviderModel(cap, p.protocol, modelId)) return "当前协议或用途不支持此任务";

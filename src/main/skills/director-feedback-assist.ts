@@ -1,3 +1,4 @@
+import { localPlanPrompt, localPlanMessage } from "./astra-director-plan";
 import { repairInstructions } from "./director-repair-prompt";
 import { createHash } from "node:crypto";
 import { keepApprovedPrefix } from "./repair-prefix";
@@ -153,7 +154,10 @@ export async function runDirectorShotFeedbackAssist(
   },
 ): Promise<DirectorShotAssistantReply> {
   const question = input.feedback?.trim() ?? "";
-  const systemPrompt = input.candidateTakeId ? repairInstructions(Boolean(input.attachRepairSheet)) : SHOT_ASSISTANT_SYSTEM_PROMPT;
+  const localPlan = /^Astra本地工具[：:]/i.test(question);
+  if (localPlan && (input.candidateTakeId || input.feedbackId || input.attachRepairSheet || input.attachStillFrame))
+    return { ok: false, message: "本地工具建议仅接受本镜纯文字问答，请取消附件和反馈关联后重新确认。" };
+  const systemPrompt = localPlan ? localPlanPrompt : input.candidateTakeId ? repairInstructions(Boolean(input.attachRepairSheet)) : SHOT_ASSISTANT_SYSTEM_PROMPT;
   if (!question || question.length > 4000) {
     return { ok: false, message: "请输入不超过 4000 字的镜头提问或反馈。" };
   }
@@ -376,6 +380,10 @@ export async function runDirectorShotFeedbackAssist(
     }
 
     const parsed = parseShotAssistantReplyJson(aiRes.rawText, shot, aiRes.providerSummary);
+    if (localPlan) {
+      parsed.proposal = null;
+      parsed.proposalWarning = localPlanMessage(aiRes.rawText);
+    }
     if (input.candidateTakeId && parsed.proposal && (parsed.proposal.suggestedScale !== shot.scale ||
         parsed.proposal.suggestedCameraMove !== shot.cameraMove || parsed.proposal.suggestedDurationSec !== shot.durationSec)) {
       parsed.proposal = null;

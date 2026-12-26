@@ -19,6 +19,12 @@ it.each(["fish-tts", "elevenlabs-tts", "cosyvoice-worker"] as const)("checks %s 
   const config = new GlobalConfigStore(path.join(base, "config"), vault);
   try {
     const provider = config.saveProvider({ name: "mock", protocol, baseUrl: "https://mock.invalid", models: [model], apiKey: "key", enabled: true });
+    const creds = config.getProviderCredentials(provider.id, "catalog")!;
+    expect(config.saveProviderModelsIfUnchanged(creds, [model], ["nova", "onyx"])).toBe(true);
+    if (protocol === "cosyvoice-worker") {
+      expect(() => config.updateRouting({ tts: { source: "provider", sourceId: provider.id, modelId: model } })).toThrow(/CosyVoice|不支持/);
+      return;
+    }
     config.updateRouting({ script: null, image: null, video: null, tts: { source: "provider", sourceId: provider.id, modelId: model } });
     const ws = projects.createProject({ name: "逐句测试", aspectRatio: "16:9", initialScript: "第一场 · 旧灯塔 · 夜\n人物：林晚、沈砚\n林晚问：“灯亮吗？”沈砚答：“灭了。”林晚又问：“谁关的？”\n海面上只剩一片漆黑。" });
     projects.createAsset({ projectId: ws.project.id, kind: "character", name: "林晚", voiceId: "nova" });
@@ -34,8 +40,8 @@ it.each(["fish-tts", "elevenlabs-tts", "cosyvoice-worker"] as const)("checks %s 
     const shotId = shot.id;
     const ff = await probeFfmpegStatus();
     expect(ff.available && ff.ffmpegPath).toBeTruthy();
-    const fixture = path.join(base, "line.wav");
-    await runMediaBinary(ff.ffmpegPath!, ["-hide_banner", "-nostdin", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.3", "-c:a", "pcm_s16le", fixture]);
+    const fixture = path.join(base, "line.mp3");
+    await runMediaBinary(ff.ffmpegPath!, ["-hide_banner", "-nostdin", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.3", "-c:a", "libmp3lame", fixture]);
 
     const requests: {path: string; auth: string|null; text: string; voice: string; model: string}[] = [];
     const fish = protocol === "fish-tts";
@@ -48,12 +54,6 @@ it.each(["fish-tts", "elevenlabs-tts", "cosyvoice-worker"] as const)("checks %s 
     };
     const queue = new GenerationJobQueue(projects, config, oauth, fetcher);
     const plan = queue.preparePlan({ projectId: ws.project.id, shotId, kind: "speech" });
-    if (protocol === "cosyvoice-worker") {
-      expect(plan.canRun).toBe(false);
-      expect(plan.blockingReason).toMatch(/CosyVoice|不支持/);
-      expect(requests).toHaveLength(0);
-      return;
-    }
     expect(plan.canRun, plan.blockingReason ?? "").toBe(true);
     const result = await queue.confirmAndRun(plan);
     expect(result.ok, result.message).toBe(true);

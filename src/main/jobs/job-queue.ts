@@ -119,7 +119,7 @@ export class GenerationJobQueue {
     kind: "image" | "video" | "speech";
     targetRole?: import("../../shared/types/jobs").ImageTargetRole;
     qualityTier?: import("./animatic-timing").VideoQualityTier;
-  }, workspaceSnapshot?: import("./plan-builder").BatchWorkspace, extensions?: ReadonlyArray<PlanExtension>): GenerationPlan {
+  }, workspaceSnapshot?: import("./batch-workspace").BatchWorkspace, extensions?: ReadonlyArray<PlanExtension>): GenerationPlan {
     if (workspaceSnapshot) workspaceSnapshot.catalog ??= this.globalConfig.getSnapshot();
     const plan = buildGenerationPlan({
       projects: this.projects,

@@ -179,7 +179,7 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
     );
     if (refreshes.get(providerId) !== request) return { ok: false, models: [], message: "已忽略较早的目录请求。" };
     refreshes.delete(providerId);
-    if (!deps.globalConfig.saveProviderModelsIfUnchanged(creds, res.ok ? res.models : [])) {
+    if (!deps.globalConfig.saveProviderModelsIfUnchanged(creds, res.ok ? res.models : [], res.ok ? res.voiceIds : undefined)) {
       return { ok: false, models: [], message: "连接配置已更改，已忽略旧目录，请重新刷新。" };
     }
     return res;

@@ -11,6 +11,7 @@ import { assertOutboundRights } from "../storage/outbound-rights";
 import { resolveVideoQualityTierSpec } from "./animatic-timing";
 import { quotePaidAction } from "./budget-pricing";
 import type { LockedProviderSnapshot } from "./job-persistence";
+import { speechCatalogProblem } from "../../shared/speech-catalog";
 import { lockedModelAvailability } from "./locked-model-availability";
 
 export function generationQuote(plan: GenerationPlan, snap: LockedProviderSnapshot) {
@@ -124,7 +125,8 @@ export function assertGenerationCurrent(plan: GenerationPlan, snap: LockedProvid
   if (!binding || binding.source !== snap.source || binding.sourceId !== snap.sourceId ||
       binding.modelId !== snap.modelId || generationQuote(plan, snap) !== snap.approvedCents)
     throw new Error("模型、路由或报价已变化，请重新确认。");
-  const problem = lockedModelAvailability(config, snap, plan.kind);
+  const problem = lockedModelAvailability(config, snap, plan.kind) ??
+    (plan.kind === "speech" ? speechCatalogProblem(config.getSnapshot(), snap, plan.lockedInput) : null);
   if (problem) throw new Error(problem);
   projects.withProjectDb(plan.projectId, db => {
     checkQuoteCoverage(db, plan);

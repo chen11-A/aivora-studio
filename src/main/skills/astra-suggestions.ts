@@ -1,3 +1,4 @@
+import { directorTools } from "./astra-director-plan";
 import { isVideoMediaPath, resolvePreviewVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
 import {
   AstraMediaAccessModeSchema,
@@ -45,7 +46,8 @@ function buildOfflineLocalToolSuggestions(
   const rangeMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:[-~–到至])\s*(\d+(?:\.\d+)?)\s*秒?/);
   if (rangeMatch) {
     const trimInSec = Math.max(0, Number(rangeMatch[1]));
-    const trimOutSec = Math.min(60, Number(rangeMatch[2]));
+    const trimOutSec = Number(rangeMatch[2]);
+    if (trimOutSec > 60 || trimOutSec - trimInSec < 0.5) throw new Error("裁切区间越界。");
     if (trimOutSec > trimInSec + 0.2) {
       tools.push({ kind: "preview_cut", trimInSec, trimOutSec });
     }
@@ -58,7 +60,8 @@ function buildOfflineLocalToolSuggestions(
   // Speed adjustment intent
   const speedMatch = text.match(/(?:调速|倍速|加速|减速|速度)[^\d]{0,6}(\d+(?:\.\d+)?)/);
   if (speedMatch) {
-    const rate = Math.min(2, Math.max(0.5, Number(speedMatch[1])));
+    const rate = Number(speedMatch[1]);
+    if (rate < 0.5 || rate > 2) throw new Error("建议速度须在 0.5 到 2 倍之间。");
     tools.push({ kind: "adjust_speed", playbackRate: Number(rate.toFixed(2)) });
   } else if (/慢放|放慢|减速/.test(text)) {
     tools.push({ kind: "adjust_speed", playbackRate: 0.75 });
@@ -162,7 +165,7 @@ export async function suggestAstraLocalTools(
   const accessMode = AstraMediaAccessModeSchema.parse(
     rawInput.mediaAccessMode ?? "description_only",
   );
-  const visualConsentGranted = Boolean(rawInput.visualConsentGranted);
+  const visualConsentGranted = rawInput.visualConsentGranted === true;
   if (accessMode !== "description_only" && !visualConsentGranted) {
     throw new Error(
       "未授权视觉访问时绝不外发图片或视频：请保持「仅读取文字描述」模式，或先明确勾选视觉访问授权。",
@@ -283,19 +286,40 @@ export async function suggestAstraLocalTools(
   return parseStoredTurn(saved);
 }
 
+// Reuse a real, explicitly requested text-only answer. Never trust the model's audit fields.
+function fromDirector(turn: ShotFeedbackAiTurn): AstraToolSuggestionTurn | null {
+  if (!/^Astra本地工具[：:]/i.test(turn.question.trim()) || turn.feedbackId ||
+      turn.attachedFrame || turn.attachedRepairSheet || turn.proposal ||
+      turn.approvedRoute.sourceId === "local-astra-controlled") return null;
+  const tools = directorTools(turn.rawResponse);
+  if (!tools.length) return null;
+  return {
+    id: turn.id, projectId: turn.projectId, shotId: turn.shotId,
+    instruction: turn.question, answer: turn.answer ?? "", tools,
+    approvedContext: turn.approvedContext, rawResponse: JSON.stringify({ localTools: tools }),
+    createdAt: turn.createdAt,
+    outboundAudit: {
+      accessMode: "description_only", visualConsentGranted: false, sentTextBytes: 0,
+      sentImageCount: 0, sentVideoCount: 0, sentMediaSha256s: [],
+      outboundNetworkUsed: true, modelLabel: turn.approvedConnection,
+      note: "复用在镜头问答中单独批准的纯文字回复，本地试排不再次外发。原请求字节数未统计。",
+    },
+  };
+}
+
 export function listAstraSuggestionTurns(
   projects: ProjectStore,
   input: { projectId: string; shotId: string },
 ): AstraToolSuggestionTurn[] {
   return listShotFeedbackAiTurns(projects, input.projectId, input.shotId)
-    .filter(turn => turn.approvedRoute.sourceId === "local-astra-controlled")
-    .map(parseStoredTurn)
+    .map(turn => turn.approvedRoute.sourceId === "local-astra-controlled" ? parseStoredTurn(turn) : fromDirector(turn))
+    .filter((turn): turn is AstraToolSuggestionTurn => turn !== null)
     .filter((turn) => turn.tools.length > 0 || turn.outboundAudit.modelLabel.includes("local"))
     .reverse();
 }
 
 export function selectAuthorizedTool(projects: ProjectStore, req: AstraRunLocalToolInput) {
-  if (!req.consentGranted) {
+  if (req.consentGranted !== true) {
     throw new Error("每个本地工具均需用户单独明确同意后方可执行。");
   }
   if (!Number.isSafeInteger(req.toolIndex) || req.toolIndex < 0) {
@@ -305,15 +329,29 @@ export function selectAuthorizedTool(projects: ProjectStore, req: AstraRunLocalT
   const rawTurn = listShotFeedbackAiTurns(projects, req.projectId, req.shotId).find(
     (item) => item.id === req.turnId,
   );
-  if (!rawTurn || rawTurn.approvedRoute.sourceId !== "local-astra-controlled" || !rawTurn.rawResponse || rawTurn.approvedContext !== buildShotFeedbackContext(ws, req.shotId)) {
+  if (!rawTurn || !rawTurn.rawResponse || rawTurn.approvedContext !== buildShotFeedbackContext(ws, req.shotId)) {
     throw new Error("AI 对话或镜头证据已变化，请重新生成建议并确认。");
   }
-  const parsedTurn = parseStoredTurn(rawTurn);
+  const parsedTurn = rawTurn.approvedRoute.sourceId === "local-astra-controlled" ? parseStoredTurn(rawTurn) : fromDirector(rawTurn);
+  if (!parsedTurn) throw new Error("未找到明确授权的工具建议。");
   const tool = parsedTurn.tools[req.toolIndex];
   if (!tool) {
     throw new Error("建议记录中没有此项有效本地工具。");
   }
   const shot = ws.shots.find((item) => item.id === req.shotId);
   if (!shot) throw new Error("镜头不存在");
+  if (tool.kind === "preview_cut" || tool.kind === "adjust_speed" || tool.kind === "add_subtitle") {
+    if (shot.locked || ws.readOnlyReason) throw new Error("镜头锁定或作品只读，不能试排修改。");
+    const source = resolvePreviewVisualTake(shot, ws.takes);
+    if (!source) throw new Error("缺少本镜可用素材。");
+    const end = resolveShotTrimWindow(shot).trimOutSec;
+    if (tool.kind === "preview_cut" && (tool.trimOutSec > end ||
+        tool.trimOutSec - tool.trimInSec < 0.5 ||
+        (source.durationSec != null && source.durationSec > 0 && tool.trimOutSec > source.durationSec))) {
+      throw new Error("裁切超过当前素材范围或短于半秒，请修改建议。");
+    }
+    if (tool.kind === "adjust_speed" && Math.round(tool.playbackRate * 100) / 100 !== tool.playbackRate)
+      throw new Error("试排速度只支持两位小数。");
+  }
   return { ws, shot, tool, accessMode: parsedTurn.outboundAudit.accessMode };
 }

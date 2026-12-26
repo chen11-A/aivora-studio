@@ -4,6 +4,7 @@ import { evaluateFirstLastFeasibility } from "../../shared/first-last-feasibilit
 import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "../../shared/script-sync";
 import { buildPreprodChecks } from "./preprod-check-summary";
 import { firstFrameCriticalBlock } from "./first-frame-critical-review";
+import { speechCatalogProblem } from "../../shared/speech-catalog";
 import { invalidShotSpeaker, prepareSpeechTurns, speechTurnBindings } from "./speech-turn-plan";
 import { resolveSpeechOwner } from "../../shared/speech-selection";
 import { quotePaidAction } from "./budget-pricing";
@@ -22,7 +23,8 @@ import {
   compileEffectiveNegativePrompt,
   resolveAntiDriftTrack,
 } from "../../shared/prompt-compiler";
-import type { ProjectWorkspace, Shot, VideoGenMode } from "../../shared/types/domain";
+import type { BatchWorkspace } from "./batch-workspace";
+import type { VideoGenMode } from "../../shared/types/domain";
 import type {
   GenerationPlan,
   ImageTargetRole,
@@ -58,15 +60,6 @@ import {
   runPlanExtensionsBeforeBuild,
   type PlanExtension,
 } from "./plan-extension";
-
-export type BatchWorkspace = {
-  workspace: ProjectWorkspace;
-  shotsById: ReadonlyMap<string, Shot>;
-  pendingByHash: ReadonlyMap<string, string>;
-  previous?: ReadonlyMap<string, Shot>;
-  catalog?: ReturnType<GlobalConfigStore["getSnapshot"]>;
-  inspectOnly?: boolean;
-};
 
 export function buildGenerationPlan(params: {
   projects: ProjectStore;
@@ -229,7 +222,6 @@ export function buildGenerationPlan(params: {
 
   if (shot && input.kind === "speech") {
     if (protocol === "cosyvoice-worker") blockingReason = "该 CosyVoice 部署协议尚未验证，请选择已接通的配音服务。";
-    if ((protocol === "fish-tts" || protocol === "elevenlabs-tts") && !ws.assets.find((asset) => asset.id === shot.speakerAssetId && asset.kind === "character")?.voiceId?.trim()) blockingReason = "请为说话人明确选择该供应商的音色 ID。";
     const speechText = shot.dialogue.trim();
     if (!speechText) {
       blockingReason = "当前镜头没有台词文本，请先填写台词。";
@@ -385,6 +377,8 @@ export function buildGenerationPlan(params: {
     speechStyle,
     ...(speechTurns?.length ? { speechTurns } : {}),
   };
+  if (!blockingReason && input.kind === "speech" && lockedSnap)
+    blockingReason = speechCatalogProblem(params.workspaceSnapshot?.catalog ?? globalConfig.getSnapshot(), lockedSnap, lockedInput);
   if (!blockingReason && protocol === "xai-official")
     blockingReason = xaiMediaProblem(input.kind, modelId, lockedInput);
   if (lockedSnap && shot && !isPortrait && input.kind !== "speech") {

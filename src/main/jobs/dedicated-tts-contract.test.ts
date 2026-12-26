@@ -18,12 +18,14 @@ it.each([
   const config = new GlobalConfigStore(path.join(root, "config"), vault);
   try {
     const provider = config.saveProvider({ name: "mock", ...testCase, models: [testCase.model], apiKey: "secret", enabled: true });
+    const creds = config.getProviderCredentials(provider.id, "catalog")!;
+    expect(config.saveProviderModelsIfUnchanged(creds, [testCase.model], [testCase.voice])).toBe(true);
     config.updateRouting({ script: null, image: null, video: null, tts: { source: "provider", sourceId: provider.id, modelId: testCase.model } });
     const ws = projects.createProject({ name: "配音协议", aspectRatio: "16:9" });
     const actor = projects.createAsset({ projectId: ws.project.id, kind: "character", name: "林晚", voiceId: testCase.voice });
     projects.updateShot({ projectId: ws.project.id, shotId: ws.shots[0]!.id, dialogue: "你好。", speaker: "林晚", speakerAssetId: actor.id, speakerStatus: "confirmed" });
     const calls: Array<{ url: string; headers: Headers; body: Record<string, unknown> }> = [];
-    const fetcher: typeof fetch = async (url, init) => { calls.push({ url: String(url), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) }); return new Response(Buffer.alloc(256, 1)); };
+    const fetcher: typeof fetch = async (url, init) => { calls.push({ url: String(url), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) }); return new Response(Buffer.concat([Buffer.from("ID3"), Buffer.alloc(256, 1)])); };
     const queue = new GenerationJobQueue(projects, config, new OAuthManager(config, async () => undefined), fetcher);
     const plan = queue.preparePlan({ projectId: ws.project.id, shotId: ws.shots[0]!.id, kind: "speech" });
     expect(plan.canRun).toBe(true);
