@@ -1,5 +1,5 @@
 import { DirectorAssistantPanel } from "../features/script/DirectorAssistantPanel";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -90,7 +90,7 @@ export function resolveJianyingDegradationState(
 }
 
 export type ShotFeedbackState = {
-  items: Array<{ id: string; shotId: string; createdAt: string; note: string; authorRole?: string }>;
+  items: Array<{ id: string; shotId: string; createdAt: string; note: string; episodeTimeSec?: number | null; sourceTimeSec?: number | null; authorRole?: string }>;
   aiTurns: Array<{
     id: string;
     feedbackId: string | null;
@@ -103,7 +103,10 @@ export type ShotFeedbackState = {
 
 type RoundtripTab = "jianying" | "qc_export" | "feedback";
 
+export type FeedbackAnchor = { episodeTimeSec: number; sourceTimeSec: number; expectedTakeId: string | null; expectedEpisodeDigest: string };
+
 export function JianyingRoundtripPanel(props: {
+  anchor?: FeedbackAnchor;
   projectId: string;
   episodeId: string;
   shots?: Shot[];
@@ -151,10 +154,12 @@ export function JianyingRoundtripPanel(props: {
   const [feedbackNote, setFeedbackNote] = useState("");
   const [savingFeedback, setSavingFeedback] = useState(false);
 
+  const loadId = useRef(0);
+  useEffect(() => { setSelectedShotId(defaultShotId); }, [defaultShotId, projectId, episodeId]);
   useEffect(() => {
-    if (activeShotId) setSelectedShotId(activeShotId);
-    else if (!selectedShotId && shots[0]?.id) setSelectedShotId(shots[0].id);
-  }, [activeShotId, shots, selectedShotId]);
+    setFeedbackNote("");
+    setFeedbackState({ items: [], aiTurns: [] });
+  }, [selectedShotId, projectId]);
 
   const loadExportOptions = useCallback(async () => {
     if (!projectId) return;
@@ -168,6 +173,7 @@ export function JianyingRoundtripPanel(props: {
   }, [projectId]);
 
   const loadShotFeedback = useCallback(async () => {
+    const requestId = ++loadId.current;
     if (!projectId || !selectedShotId) {
       setFeedbackState({ items: [], aiTurns: [] });
       return;
@@ -177,7 +183,7 @@ export function JianyingRoundtripPanel(props: {
         projectId,
         shotId: selectedShotId,
       });
-      setFeedbackState(res);
+      if (requestId === loadId.current) setFeedbackState(res);
     } catch {
       // ignore transient error
     }
@@ -309,6 +315,7 @@ export function JianyingRoundtripPanel(props: {
         episodeId,
         shotId: selectedShotId,
         note: trimmed,
+        ...(props.anchor && selectedShotId === activeShotId ? { anchor: props.anchor } : {}),
       });
       if (res.ok) {
         setFeedbackNote("");
@@ -702,8 +709,11 @@ export function JianyingRoundtripPanel(props: {
           className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-3.5 flex flex-col gap-2.5"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold">镜头批注与审片修改单</span>
+            <span className="font-semibold">镜头批注与审片修改单
+              {props.anchor && <span> · 集内 {props.anchor.episodeTimeSec.toFixed(2)}s · 源片 {props.anchor.sourceTimeSec.toFixed(2)}s</span>}
+            </span>
             <select
+              disabled={savingFeedback || Boolean(props.anchor)}
               data-testid="feedback-shot-select"
               value={selectedShotId}
               onChange={(e) => setSelectedShotId(e.target.value)}
@@ -723,6 +733,7 @@ export function JianyingRoundtripPanel(props: {
 
           <div className="flex flex-col gap-1.5">
             <textarea
+              disabled={savingFeedback}
               data-testid="feedback-note-input"
               value={feedbackNote}
               onChange={(e) => setFeedbackNote(e.target.value)}
@@ -761,7 +772,7 @@ export function JianyingRoundtripPanel(props: {
                   >
                     <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
                       <span>{item.authorRole ?? "导演/审片"}</span>
-                      <span>{item.createdAt}</span>
+                      <span>{item.episodeTimeSec != null && "集内 " + item.episodeTimeSec.toFixed(2) + "s · 源片 " + item.sourceTimeSec?.toFixed(2) + "s · "}{item.createdAt}</span>
                     </div>
                     <div className="mt-0.5 text-[var(--text-primary)]">{item.note}</div>
                   </div>
@@ -795,6 +806,7 @@ export function JianyingRoundtripPanel(props: {
 }
 
 export function JianyingRoundtripDrawer(props: {
+  anchor?: FeedbackAnchor;
   open: boolean;
   onClose: () => void;
   projectId: string;
@@ -830,6 +842,7 @@ export function JianyingRoundtripDrawer(props: {
       <div className="panel-scroll flex-1 p-4">
         {open && projectId && episodeId && (
           <JianyingRoundtripPanel
+            anchor={props.anchor} initialTab={props.anchor ? "feedback" : "jianying"}
             projectId={projectId}
             episodeId={episodeId}
             shots={shots}

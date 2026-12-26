@@ -460,7 +460,7 @@ export function StoryboardStage() {
           shot={currentShot}
           allShotTakes={allCurrentShotTakes}
           resolveSrc={resolveSrc}
-          onSelectTake={(shotId, takeId, kind) => void selectTake(shotId, takeId, kind)}
+          onSelectTake={(shotId, takeId, kind, options) => void selectTake(shotId, takeId, kind, options)}
         />
       )}
       <SkillTemplateModal open={skillModalOpen} onClose={() => setSkillModalOpen(false)} projectId={workspace.project.id} />

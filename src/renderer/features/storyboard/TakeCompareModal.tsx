@@ -15,7 +15,7 @@ export function TakeCompareModal(props: {
   shot: Shot;
   allShotTakes: Take[];
   resolveSrc: (mediaPath: string | null | undefined) => string | null;
-  onSelectTake: (shotId: string, takeId: string, kind: Take["kind"]) => void;
+  onSelectTake: (shotId: string, takeId: string, kind: Take["kind"], options?: { keepOriginalAudio: boolean }) => void;
 }) {
   const { open, onClose, projectId, shot, allShotTakes, resolveSrc, onSelectTake } = props;
   const applyIncomingWorkspace = useStudioStore((s) => s.applyIncomingWorkspace);
@@ -33,6 +33,8 @@ export function TakeCompareModal(props: {
   const defaultB =
     visualTakes.find((t) => t.id !== defaultA)?.id ?? defaultA;
 
+  const [keepAudio, setKeepAudio] = useState(true);
+  const canKeep = Boolean(shot.selectedVideoTakeId || shot.selectedSpeechTakeId || shot.preservedNativeAudio);
   const [slotAId, setSlotAId] = useState<string>(defaultA);
   const [slotBId, setSlotBId] = useState<string>(defaultB);
   const [syncPlaying, setSyncPlaying] = useState(false);
@@ -154,7 +156,9 @@ export function TakeCompareModal(props: {
             type="button"
             data-testid={`btn-adopt-slot-${slotLabel}`}
             disabled={adopted}
-            onClick={() => onSelectTake(shot.id, take.id, take.kind)}
+            onClick={() => take.kind === "video" && canKeep && keepAudio
+              ? onSelectTake(shot.id, take.id, take.kind, { keepOriginalAudio: true })
+              : onSelectTake(shot.id, take.id, take.kind)}
             className={`h-6 px-2 rounded-md text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
               adopted
                 ? "bg-[var(--accent-success-soft)] text-[var(--accent-success-text)] cursor-default"
@@ -226,6 +230,8 @@ export function TakeCompareModal(props: {
               <p className="text-[11px] text-[var(--text-muted)]">
                 支持双画面同步播放对比、查看生成提示词快照、星标收藏与清理未采用废片
               </p>
+              {canKeep && <label className="text-xs"><input type="checkbox" checked={keepAudio}
+                onChange={e => setKeepAudio(e.target.checked)} />采用视频时保留原声</label>}
               <div aria-label="对比声音" className="flex gap-2 text-xs">单镜素材原声（非整场混音）：{(["A", "B", "none"] as const).map((slot) => <button key={slot} type="button" aria-pressed={audioSlot === slot} data-testid={`ab-audio-${slot}`} onClick={() => chooseAudio(slot)}>{slot === "none" ? "静音" : `仅 ${slot}`}</button>)}</div>
               <p className="text-[11px] text-[var(--text-muted)]">同步播放按项目入点和出点截断；先结束的一侧会停止两侧。</p>
             </div>

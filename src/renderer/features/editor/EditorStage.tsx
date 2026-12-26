@@ -1,3 +1,5 @@
+import { previewTimelineSnapshotKey } from "@shared/preview-timeline";
+import { JianyingRoundtripDrawer, type FeedbackAnchor } from "../../components/JianyingRoundtripPanel";
 import { episodeSubtitleFixedDigest, isEpisodeSubtitleTrackStale } from "@shared/episode-subtitle-track";
 import { cancelPlayheadRestore, pendingPlayheadRestore, savePlayhead } from "../../store/resume-playhead";
 import { getDesktopClient } from "../../lib/desktop-client";
@@ -269,6 +271,18 @@ export function EditorStage() {
     });
   }, [epShots, workspace, playback.segments]);
 
+  const [feedback, setFeedback] = useState<{ shotId: string; episodeId: string; projectId: string; anchor: FeedbackAnchor } | null>(null);
+  const openFeedback = () => {
+    if (!workspace || !currentShot || !previewPlan.synced) return;
+    const seg = playback.segments.find(s => s.shot.id === currentShot.id);
+    if (!seg) return;
+    if (playback.playing) playback.togglePlay();
+    const atCursor = playheadShot?.id === currentShot.id;
+    setFeedback({ shotId: currentShot.id, episodeId: currentShot.episodeId, projectId: workspace.project.id,
+      anchor: { episodeTimeSec: atCursor ? playback.playheadSec : seg.startSec,
+        sourceTimeSec: atCursor ? playback.sourceVideoTimeSec : seg.trimInSec,
+        expectedTakeId: seg.visualTakeId ?? null, expectedEpisodeDigest: previewTimelineSnapshotKey(workspace, currentShot.episodeId) } });
+  };
   if (!workspace || !readiness) return null;
   const isPortrait = workspace.project.aspectRatio === "9:16";
   const foundIdx = currentShot ? epShots.findIndex((s) => s.id === currentShot.id) : -1;
@@ -280,6 +294,9 @@ export function EditorStage() {
       className="h-full grid min-h-0 overflow-hidden"
       style={{ gridTemplateRows: `minmax(0, 1fr) ${timelineHeightPx}px` }}
     >
+      {feedback && feedback.projectId === workspace.project.id && feedback.episodeId === effectiveEpId &&
+        <JianyingRoundtripDrawer open onClose={() => setFeedback(null)} projectId={feedback.projectId}
+          episodeId={feedback.episodeId} activeShotId={feedback.shotId} anchor={feedback.anchor} shots={epShots} />}
       <div className="aivora-editor-top min-h-0 overflow-hidden">
         <EditorClipsBin items={clipBinItems} activeIndex={highlightedIndex} onSelectShot={actions.onSelectShot} />
 
@@ -289,6 +306,8 @@ export function EditorStage() {
               {playheadShot && currentTake ? `正在预览：${playheadShot.title}（版本 ${currentTake.versionNumber}）` : "成片时间轴预览"}
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
+              <button type="button" className="btn-secondary" data-testid="editor-shot-feedback"
+                disabled={!currentShot || !previewPlan.synced} onClick={openFeedback}>选镜反馈</button>
               <button
                 type="button"
                 data-testid="btn-toggle-safe-zone"

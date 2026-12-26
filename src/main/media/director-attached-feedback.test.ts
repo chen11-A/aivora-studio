@@ -1,3 +1,5 @@
+import { runFeedbackCommand } from "../skills/feedback-candidate";
+import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -89,9 +91,9 @@ function setupChatGptVisionHarness(imageInputs: Record<string, "declared" | "unk
   return { root, projects, globalConfig, projectId, shotId, take, frameSha };
 }
 
-describe("ChatGPT completeChatGptResponsesStill wired into visual review & shot feedback assistant", () => {
-  it("wires completeChatGptResponsesStill into DirectorService.runShotFeedbackAssist when user explicitly attaches a verified still frame", async () => {
-    const { projects, globalConfig, projectId, shotId, take, frameSha } = setupChatGptVisionHarness({ "gpt-5.4": "declared" });
+describe("Shot feedback and candidate round trip", () => {
+  it("binds verified feedback to an image request, compares real locked audio and restores the selection after reopen", async () => {
+    const { root, projects, globalConfig, projectId, shotId, take, frameSha } = setupChatGptVisionHarness({ "gpt-5.4": "declared" });
     const receivedBodies: string[] = [];
     const fakeFetch: typeof fetch = vi.fn(async (_url, init) => {
       receivedBodies.push(String(init?.body ?? ""));
@@ -112,7 +114,16 @@ describe("ChatGPT completeChatGptResponsesStill wired into visual review & shot 
     });
     const oauth = new OAuthManager(globalConfig, async () => undefined, fakeFetch);
     const director = new DirectorService(projects, globalConfig, oauth, fakeFetch);
-    const ws = projects.openProject(projectId);
+    const ff = await probeFfmpegStatus();
+    const clips = [path.join(root, "original.mp4"), path.join(root, "new.mp4")];
+    for (const [i, file] of clips.entries()) {
+      await runMediaBinary(ff.ffmpegPath!, ["-hide_banner", "-nostdin", "-y", "-f", "lavfi", "-i",
+        "color=c=" + (i ? "blue" : "red") + ":s=320x180:r=25:d=2", "-f", "lavfi", "-i",
+        "sine=frequency=" + (i ? 880 : 440) + ":sample_rate=48000:duration=2",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", file]);
+    }
+    projects.updateShot({ projectId, shotId, durationSec: 1, trimInSec: 0, trimOutSec: 1 });
+    const ws = projects.importShotTakeFromPath({ projectId, shotId, kind: "video", sourceFilePath: clips[0]!, durationSec: 2 });
     const snap = globalConfig.getSnapshot();
 
     // Tampered SHA must fail closed with 0 HTTP calls
@@ -145,6 +156,40 @@ describe("ChatGPT completeChatGptResponsesStill wired into visual review & shot 
     expect(listShotFeedbackAiTurns(projects, projectId, shotId)[0]).toMatchObject({
       feedbackId: note.id, attachedFrame: { takeId: take.id, mediaSha256: frameSha }
     });
+    const original = ws.shots[0]!;
+    const imported = projects.importShotTakeFromPath({ projectId, shotId, kind: "video",
+      sourceFilePath: clips[1]!, durationSec: 2, preserveExistingSelection: true });
+    const candidateId = imported.takes.find(t => t.kind === "video" && t.shotId === shotId && !t.isSelected)!.id;
+    const key = { projectId, shotId, turnId: okRes.turnId! };
+    const compare = await runFeedbackCommand(projects, { ...key, candidateId, operation: "compare" });
+    expect(compare.ok, compare.message).toBe(true);
+    expect(projects.openProject(projectId).shots[0]).toEqual(original);
+    const hash = async (file: string, stream: string) => (await runMediaBinary(ff.ffmpegPath!, [
+      "-hide_banner", "-loglevel", "error", "-i", path.join(ws.dirPath, file), "-map", stream, "-f", "md5", "-"
+    ])).stdout.trim();
+    const a = compare.preview!.originalMediaPath!, b = compare.preview!.candidateMediaPath!;
+    expect(await hash(a, "0:a")).toBe(await hash(b, "0:a"));
+    expect(await hash(a, "0:v")).not.toBe(await hash(b, "0:v"));
+    const adopt = { ...key, candidateId, operation: "adopt" as const, previewToken: compare.previewToken };
+    expect((await runFeedbackCommand(projects, { ...adopt, previewToken: "wrong" })).ok).toBe(false);
+    const accepted = await runFeedbackCommand(projects, adopt);
+    expect(accepted.ok, accepted.message).toBe(true);
+    expect(accepted.workspace!.shots[0]).toMatchObject({ selectedVideoTakeId: candidateId, durationSec: 1,
+      nativeAudioEnabled: false, visualPrompt: okRes.proposal!.refinedVisualPrompt });
+    expect(accepted.workspace!.shots[0]!.preservedNativeAudio).toBeTruthy();
+    projects.closeAll();
+    expect((await runFeedbackCommand(projects, adopt)).ok).toBe(false);
+    const undo = await runFeedbackCommand(projects, { ...key, operation: "undo" });
+    expect(undo.ok, undo.message).toBe(true);
+    expect(undo.workspace!.shots[0]).toMatchObject({ selectedVideoTakeId: original.selectedVideoTakeId,
+      visualPrompt: original.visualPrompt, durationSec: original.durationSec, nativeAudioEnabled: original.nativeAudioEnabled });
+    expect(listShotFeedbackAiTurns(projects, projectId, shotId)[0]!.acceptedAt).toBeNull();
+    const plain = await runFeedbackCommand(projects, key);
+    expect(plain.ok, plain.message).toBe(true);
+    expect(plain.workspace!.shots[0]!.durationSec).toBe(4);
+    const reverted = await runFeedbackCommand(projects, { ...key, operation: "undo" });
+    expect(reverted.ok, reverted.message).toBe(true);
+    expect(reverted.workspace!.shots[0]!.trimOutSec).toBe(original.trimOutSec);
     const second = projects.importShotTakeFromPath({ projectId, shotId, kind: "image",
       sourceFilePath: path.join(ws.dirPath, take.mediaPath), providerInfoLabel: "new frame" });
     expect(second.shots.find(s => s.id === shotId)?.selectedImageTakeId).not.toBe(take.id);
@@ -159,5 +204,5 @@ describe("ChatGPT completeChatGptResponsesStill wired into visual review & shot 
     expect(receivedBodies).toHaveLength(1);
     expect(receivedBodies[0]).toContain("input_image");
     expect(receivedBodies[0]).toContain("data:image/png;base64,");
-  });
+  }, 120_000);
 });

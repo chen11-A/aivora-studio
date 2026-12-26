@@ -6,12 +6,15 @@ import {
 } from "../../shared/director-assistant-context";
 import { resolveConfirmedFirstFrameTake, resolvePreviewVisualTake } from "../../shared/media-selection";
 import { previewTimelineSnapshotKey } from "../../shared/preview-timeline";
-import type { ProjectWorkspace } from "../../shared/types/domain";
 import type { RouteBinding } from "../../shared/types/provider";
 import type { ActionPolishProposal } from "../../shared/types/story-pipeline";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
 import type { ProjectStore } from "./project-store";
-import { updateShotInDb } from "./shot-mutations";
+import { takeSelectionSnapshot } from "../../shared/take-selection-history";
+import type { Shot } from "../../shared/types/domain";
+import { restoreVideoSelectionSnapshot } from "./take-selection-history";
+import { readShotByIdFromDb } from "./project-reader";
+import { selectTakeInDb, updateShotInDb } from "./shot-mutations";
 
 export type ShotFeedbackInput = {
   projectId: string;
@@ -44,6 +47,8 @@ export type ShotFeedback = ShotFeedbackInput & {
 };
 
 export type ShotFeedbackAiTurn = {
+  undoState?: { before: Shot; after: Shot };
+  adoptedCandidateId?: string;
   id: string;
   projectId: string;
   shotId: string;
@@ -262,9 +267,36 @@ export function saveShotFeedbackAiTurn(
   return turn;
 }
 
+type TurnKey = { projectId: string; shotId: string; turnId: string };
+
+function undoProposal(projects: ProjectStore, input: TurnKey, turn: ShotFeedbackAiTurn) {
+  const state = turn.undoState;
+  if (!state) throw new Error("此记录没有可恢复的快照。");
+  const { before, after } = state;
+  projects.withProjectDb(input.projectId, db => {
+    const current = readShotByIdFromDb(db, input.shotId);
+    if (before.id !== input.shotId || JSON.stringify(current) !== JSON.stringify(after))
+      throw new Error("采纳后镜头已变化，无法覆盖后续编辑。");
+    if (turn.adoptedCandidateId) restoreVideoSelectionSnapshot(projects, {
+      projectId: input.projectId, shotId: input.shotId,
+      expected: takeSelectionSnapshot(after), target: takeSelectionSnapshot(before),
+    });
+    const { visualPrompt, scale, cameraMove, durationSec, trimInSec, trimOutSec, keyBeat, keyBeatReason,
+      speechOffsetSec, speechTrimEndSec, subtitleAlignmentStatus } = before;
+    updateShotInDb(db, { projectId: input.projectId, shotId: input.shotId, visualPrompt, scale, cameraMove,
+      durationSec, trimInSec, trimOutSec, keyBeat, keyBeatReason, speechOffsetSec, speechTrimEndSec,
+      subtitleAlignmentStatus: subtitleAlignmentStatus ?? "aligned", dialogueCues: before.dialogueCues ?? [],
+      actionSfxCues: before.actionSfxCues ?? [], overlayCard: before.overlayCard ?? null });
+    delete turn.undoState;
+    delete turn.adoptedCandidateId;
+    db.run("UPDATE shot_feedback_ai_turns SET accepted_at = NULL, record_json = ? WHERE id = ?", JSON.stringify(turn), input.turnId);
+  });
+}
+
 export function acceptShotFeedbackAiTurn(
   projects: ProjectStore,
-  input: { projectId: string; shotId: string; turnId: string },
+  input: TurnKey,
+  action?: "undo" | { takeId: string; verifiedDurationSec: number; preserved: Shot["preservedNativeAudio"]; digest: string },
 ) {
   projects.withProjectDb(input.projectId, (db) =>
     db.transaction(() => {
@@ -274,7 +306,10 @@ export function acceptShotFeedbackAiTurn(
         input.projectId,
         input.shotId,
       );
-      if (!row || row.accepted_at) {
+      if (action === "undo" && row?.accepted_at) {
+        return undoProposal(projects, input, JSON.parse(row.record_json) as ShotFeedbackAiTurn);
+      }
+      if (!row || row.accepted_at || action === "undo") {
         throw new Error("提案不存在或已采纳。");
       }
       const turn = JSON.parse(row.record_json) as ShotFeedbackAiTurn;
@@ -282,13 +317,17 @@ export function acceptShotFeedbackAiTurn(
       if (turn.attachedFrame) {
         const shot = workspace.shots.find((s) => s.id === input.shotId);
         const frame = shot && resolveConfirmedFirstFrameTake(shot, workspace.takes);
-        if (!frame || frame.id !== turn.attachedFrame.takeId || frame.mediaSha256 !== turn.attachedFrame.mediaSha256) {
+        if (!frame || frame.rejected || frame.id !== turn.attachedFrame.takeId || frame.mediaSha256 !== turn.attachedFrame.mediaSha256) {
           throw new Error("问答使用的首帧已变化，请基于当前画面重新提问。");
         }
       }
       if (buildShotFeedbackContext(workspace, input.shotId) !== turn.approvedContext) {
         throw new Error("镜头、选版或相邻镜已变化，请重新生成提案。");
       }
+      const before = readShotByIdFromDb(db, input.shotId);
+      if (!before) throw new Error("镜头不存在");
+      if (action && previewTimelineSnapshotKey(workspace, before.episodeId) !== action.digest)
+        throw new Error("预览后分集已变化，请重新对比。");
       const proposal = turn.proposal;
       if (!proposal) {
         throw new Error("此回答没有可采纳的提案。");
@@ -299,13 +338,23 @@ export function acceptShotFeedbackAiTurn(
         visualPrompt: proposal.refinedVisualPrompt,
         scale: proposal.suggestedScale,
         cameraMove: proposal.suggestedCameraMove,
-        durationSec: proposal.suggestedDurationSec,
+        ...(action ? { nativeAudioEnabled: false, preservedNativeAudio: action.preserved ?? null }
+          : { durationSec: proposal.suggestedDurationSec }),
         keyBeat: proposal.keyBeat,
         keyBeatReason: proposal.keyBeatReason,
       });
+      if (action) {
+        selectTakeInDb(db, { projectId: input.projectId, shotId: input.shotId, kind: "video",
+          takeId: action.takeId, verifiedDurationSec: action.verifiedDurationSec });
+        turn.adoptedCandidateId = action.takeId;
+      }
+      const after = readShotByIdFromDb(db, input.shotId)!;
+      if (action && (before.durationSec !== after.durationSec || before.trimOutSec !== after.trimOutSec))
+        throw new Error("候选改变了裁点，已取消采用。");
+      turn.undoState = { before, after };
       db.run(
-        "UPDATE shot_feedback_ai_turns SET accepted_at = ? WHERE id = ?",
-        new Date().toISOString(),
+        "UPDATE shot_feedback_ai_turns SET accepted_at = ?, record_json = ? WHERE id = ?",
+        new Date().toISOString(), JSON.stringify(turn),
         input.turnId,
       );
     }),
@@ -463,7 +512,7 @@ export function listShotFeedbackBundle(
   projectId: string,
   shotId: string,
 ): {
-  items: Array<{ id: string; shotId: string; createdAt: string; note: string; authorRole?: string }>;
+  items: Array<{ id: string; shotId: string; createdAt: string; note: string; episodeTimeSec?: number | null; sourceTimeSec?: number | null; authorRole?: string }>;
   aiTurns: Array<{
     id: string;
     feedbackId: string | null;
@@ -477,7 +526,7 @@ export function listShotFeedbackBundle(
     id: item.id,
     shotId: item.shotId,
     createdAt: item.createdAt,
-    note: item.text,
+    note: item.text, episodeTimeSec: item.episodeTimeSec, sourceTimeSec: item.sourceTimeSec,
     ...(item.authorRole ? { authorRole: item.authorRole } : {}),
   }));
   const aiTurns = listShotFeedbackAiTurns(projects, projectId, shotId).map((turn) => ({

@@ -5,11 +5,11 @@ import type {
 import type { DirectorProposal } from "../../shared/types/jobs";
 import { V33_DIRECTOR_IPC_CHANNELS } from "../../shared/types/v33-director-ipc";
 import {
-  acceptDirectorShotAssistantProposal,
   acknowledgeDirectorShotAssistantNoCharge,
   listDirectorShotAssistantAttempts,
   listDirectorShotAssistantTurns,
 } from "../skills/director-feedback-assist";
+import { runFeedbackCommand } from "../skills/feedback-candidate";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
 import type { V33IpcDeps } from "./v33-ipc-deps";
 
@@ -66,8 +66,7 @@ export function registerV33DirectorIpcHandlers(deps: V33IpcDeps): void {
 
   handle(
     V33_DIRECTOR_IPC_CHANNELS.ACCEPT_SHOT_ASSISTANT_PROPOSAL,
-    (input: { projectId: string; shotId: string; turnId: string }) =>
-      acceptDirectorShotAssistantProposal(deps.projects, input),
+    (input: Parameters<typeof runFeedbackCommand>[1]) => runFeedbackCommand(deps.projects, input),
   );
 
   handle(

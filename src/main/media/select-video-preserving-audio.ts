@@ -10,7 +10,7 @@ import { buildPreservedNativeAudioFromTake, checkPreservedSeamDuration } from ".
 import { checkVideoFileCoverage } from "./source-coverage";
 import { probeFfmpegStatus } from "./ffmpeg-locator";
 
-export async function selectVideoPreservingAudio(projects: ProjectStore, input: { projectId: string; shotId: string; takeId: string; candidateTiming?: CandidateVideoTiming }) {
+export async function prepareVideoPreservingAudio(projects: ProjectStore, input: { projectId: string; shotId: string; takeId: string; candidateTiming?: CandidateVideoTiming }) {
   const ws = projects.openProject(input.projectId), shot = ws.shots.find((item) => item.id === input.shotId);
   const incoming = ws.takes.find((item) => item.id === input.takeId && item.shotId === input.shotId && item.kind === "video");
   if (!shot || !incoming) throw new Error("指定的候选视频不存在或不属于当前镜头");
@@ -38,6 +38,11 @@ export async function selectVideoPreservingAudio(projects: ProjectStore, input: 
     const problem = await checkVideoFileCoverage({ workspace: ws, shot: effectiveShot, file, ffprobePath: ff.ffprobePath, keepOriginalAudio: true });
     if (problem) throw new Error(problem);
   }
+  return { before, shot, timing, preserved, verifiedDurationSec };
+}
+
+export async function selectVideoPreservingAudio(projects: ProjectStore, input: Parameters<typeof prepareVideoPreservingAudio>[1]) {
+  const { before, shot, timing, preserved, verifiedDurationSec } = await prepareVideoPreservingAudio(projects, input);
   projects.withProjectDb(input.projectId, (db) => db.transaction(() => {
     const current = readShotByIdFromDb(db, input.shotId);
     if (!current || JSON.stringify(takeSelectionSnapshot(current)) !== JSON.stringify(before)) throw new Error("画面或声音在准备期间已变化，请重新确认。");

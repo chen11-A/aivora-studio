@@ -3,14 +3,16 @@ import {
   buildDirectorShotAssistantConnection,
   buildDirectorShotAssistantContext,
 } from "@shared/director-assistant-context";
-import { resolveConfirmedFirstFrameTake } from "@shared/media-selection";
+import { SeamSynchronizedCompare } from "../editor/SeamSynchronizedCompare";
+import type { PreviewSeamCandidateResult } from "@shared/types/seam-continuation";
+import { isVideoMediaPath, resolveConfirmedFirstFrameTake } from "@shared/media-selection";
 import type {
   DirectorShotAssistantAttempt,
   DirectorShotAssistantTurn,
 } from "@shared/director-v33-types";
 import type { ProjectWorkspace, Shot } from "@shared/types/domain";
 import { Check, ChevronDown, ChevronUp, Loader2, MessageSquareText, Sparkles } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
 
@@ -37,6 +39,8 @@ export function DirectorAssistantPanel(props: {
   const notes = props.notes ?? savedNotes;
   const [busy, setBusy] = useState(false);
   const [applyingTurnId, setApplyingTurnId] = useState<string | null>(null);
+  const [candidateId, setCandidateId] = useState("");
+  const [comparison, setComparison] = useState<{ turnId: string; candidateId: string; token: string; preview: PreviewSeamCandidateResult } | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const currentShot = useMemo(() => {
@@ -48,6 +52,9 @@ export function DirectorAssistantPanel(props: {
 
   const currentShotId = currentShot?.id ?? null;
 
+  const targetKey = JSON.stringify([workspace.project.id, currentShotId]);
+  const activeTarget = useRef(targetKey);
+  activeTarget.current = targetKey;
   const refresh = useCallback(async () => {
     if (!open || !currentShotId) return;
     const client = getDesktopClient();
@@ -66,13 +73,15 @@ export function DirectorAssistantPanel(props: {
             })
           : Promise.resolve([]),
       ]);
+      if (activeTarget.current !== targetKey) return;
       setTurns(loadedTurns);
       setAttempts(loadedAttempts);
     } catch {
+      if (activeTarget.current !== targetKey) return;
       setTurns([]);
       setAttempts([]);
     }
-  }, [open, workspace.project.id, currentShotId]);
+  }, [open, workspace.project.id, currentShotId, targetKey]);
 
   useEffect(() => {
     setParentTurnId(null);
@@ -83,6 +92,8 @@ export function DirectorAssistantPanel(props: {
     setSavedNotes([]);
     setTurns([]);
     setAttempts([]);
+    setCandidateId("");
+    setComparison(null);
     setStatusMessage(null);
   }, [workspace.project.id, currentShotId]);
 
@@ -140,7 +151,7 @@ export function DirectorAssistantPanel(props: {
       account.catalog?.imageInputs?.[route.modelId] === "declared" &&
       confirmedFrameTake &&
       confirmedFrameTake.mediaSha256 &&
-      !confirmedFrameTake.mediaPath.endsWith(".svg"),
+      !confirmedFrameTake.rejected && /\.(png|jpe?g)$/i.test(confirmedFrameTake.mediaPath),
   );
 
   const frameKey = consentKey;
@@ -182,6 +193,7 @@ export function DirectorAssistantPanel(props: {
             }
           : {}),
       });
+      if (activeTarget.current !== targetKey) return;
       setStatusMessage(res.message);
       if (res.ok) {
         setQuestion("");
@@ -201,7 +213,9 @@ export function DirectorAssistantPanel(props: {
     }
   }
 
-  async function handleAcceptProposal(turnId: string) {
+  const candidates = workspace.takes.filter(t => t.shotId === currentShot.id && t.kind === "video" &&
+    !t.rejected && t.id !== currentShot.selectedVideoTakeId && isVideoMediaPath(t.mediaPath));
+  async function handleAcceptProposal(turnId: string, operation?: "compare" | "adopt" | "undo") {
     if (!currentShot || applyingTurnId) return;
     const client = getDesktopClient();
     if (typeof client.directorAcceptShotAssistantProposalV33 !== "function") return;
@@ -215,11 +229,20 @@ export function DirectorAssistantPanel(props: {
       const res = await client.directorAcceptShotAssistantProposalV33({
         projectId: workspace.project.id,
         shotId: currentShot.id,
-        turnId,
+        turnId, operation,
+        candidateId: operation === "compare" || operation === "adopt" ? candidateId : undefined,
+        previewToken: operation === "adopt" ? comparison?.token : undefined,
       });
+      if (res.ok && res.preview && res.previewToken) {
+        setComparison({ turnId, candidateId, token: res.previewToken, preview: res.preview });
+      } else {
+        setComparison(null);
+      }
       setStatusMessage(res.message);
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace, saveState: "saved" });
+        setCandidateId("");
+        if (useStudioStore.getState().workspace?.project.id !== workspace.project.id) return;
+        useStudioStore.getState().applyIncomingWorkspace(res.workspace);
         useStudioStore.getState().showToast(res.message);
         await refresh();
       }
@@ -274,6 +297,7 @@ export function DirectorAssistantPanel(props: {
           <label className="flex flex-col gap-1">
             <span className="text-[var(--text-secondary)]">目标镜头</span>
             <select
+              disabled={busy || !!applyingTurnId}
               data-testid="assistant-shot-select"
               value={currentShot.id}
               onChange={(e) => setSelectedShotId(e.target.value)}
@@ -307,7 +331,7 @@ export function DirectorAssistantPanel(props: {
           </label>}
           <span>在线提问可能收费，金额以服务商账单为准。</span>
           {canAttachChatGptStill && confirmedFrameTake && (
-            <img className="max-h-36 object-contain" alt="待授权首帧预览"
+            <img key={frameKey} className="max-h-36 object-contain" alt="待授权首帧预览"
               src={getDesktopClient().mediaUrl(workspace.project.id, confirmedFrameTake.mediaPath)} />
           )}
           {canAttachChatGptStill && confirmedFrameTake && (
@@ -375,7 +399,7 @@ export function DirectorAssistantPanel(props: {
               </div>
 
               {turns
-                .slice(-8)
+                .slice()
                 .reverse()
                 .map((turn) => {
                   const hasProposal = Boolean(turn.proposal);
@@ -461,6 +485,32 @@ export function DirectorAssistantPanel(props: {
                           <div className="text-[var(--text-primary)] leading-relaxed">
                             {turn.proposal.refinedVisualPrompt}
                           </div>
+                          <p>当前 {currentShot.scale} · {currentShot.cameraMove} · {currentShot.durationSec}s · {currentShot.visualPrompt}</p>
+                          <p>关键节拍 {turn.proposal.keyBeat ? "是" : "否"} · {turn.proposal.keyBeatReason}</p>
+                          {!turn.acceptedAt && <>
+                            <p>仅采用文字提案会应用建议时长，可能改变字幕和后续镜头时间。留声换画保留原剪点与时长，需复核相邻接缝和字幕。</p>
+                            <button type="button" className="btn-secondary" disabled={!!applyingTurnId}
+                              onClick={() => void useStudioStore.getState().importShotTake(currentShot.id, "video", undefined, false)}>
+                              导入本镜候选视频（不采用）
+                            </button>
+                            <select aria-label="本镜候选视频" className="bg-[var(--bg-surface)]" value={candidateId}
+                              disabled={!!applyingTurnId} onChange={e => { setCandidateId(e.target.value); setComparison(null); }}>
+                              <option value="">仅采用文字提案</option>
+                              {candidates.map(t => <option key={t.id} value={t.id}>候选 v{t.versionNumber} · {t.providerInfo}</option>)}
+                            </select>
+                            {candidateId && <button type="button" disabled={!!applyingTurnId} className="btn-secondary"
+                              onClick={() => void handleAcceptProposal(turn.id, "compare")}>
+                              {applyingTurnId ? "处理中…" : "本地整场 A/B · 共用原混音（无在线费用）"}
+                            </button>}
+                            {comparison?.turnId === turn.id && comparison.candidateId === candidateId && <>
+                              <SeamSynchronizedCompare key={comparison.token} preview={comparison.preview}
+                                projectId={workspace.project.id} candidateId={candidateId} />
+                              <button type="button" disabled={!!applyingTurnId} className="btn-primary"
+                                onClick={() => void handleAcceptProposal(turn.id, "adopt")}>保留原声并采用画面与提案</button>
+                              <button type="button" disabled={!!applyingTurnId}
+                                onClick={() => { setCandidateId(""); setComparison(null); }}>放弃对比，保持原版</button>
+                            </>}
+                          </>}
                           {turn.proposal.actionBeats.length > 0 && (
                             <div className="text-[10px] text-[var(--text-secondary)]">
                               节拍：{turn.proposal.actionBeats.join(" → ")}
@@ -470,8 +520,11 @@ export function DirectorAssistantPanel(props: {
                             {turn.acceptedAt ? (
                               <span className="text-[10px] text-[var(--accent-success-text)] font-medium">
                                 已于 {turn.acceptedAt} 采纳
+                                {turn.adoptedCandidateId && <span> · 留声视频 v{workspace.takes.find(t => t.id === turn.adoptedCandidateId)?.versionNumber}</span>}
+                                {turn.canUndo && <button type="button" disabled={!!applyingTurnId} className="btn-secondary"
+                                  onClick={() => void handleAcceptProposal(turn.id, "undo")}>撤销本次采纳</button>}
                               </span>
-                            ) : (
+                            ) : candidateId ? null : (
                               <button
                                 type="button"
                                 data-testid={`btn-accept-assistant-proposal-${turn.id}`}
@@ -495,6 +548,7 @@ export function DirectorAssistantPanel(props: {
           )}
 
           <textarea
+            disabled={busy}
             data-testid="assistant-question-input"
             value={question}
             maxLength={4000}

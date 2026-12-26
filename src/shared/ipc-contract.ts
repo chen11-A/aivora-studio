@@ -463,7 +463,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     expectedRevision?: number;
   }) => Promise<ProjectExportOptionsRecord>;
   listShotFeedback: (input: { projectId: string; shotId: string }) => Promise<{
-    items: Array<{ id: string; shotId: string; createdAt: string; note: string; authorRole?: string }>;
+    items: Array<{ id: string; shotId: string; createdAt: string; note: string; episodeTimeSec?: number | null; sourceTimeSec?: number | null; authorRole?: string }>;
     aiTurns: Array<{
       id: string;
       feedbackId: string | null;
@@ -474,6 +474,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     }>;
   }>;
   saveShotFeedback: (input: {
+    anchor?: { episodeTimeSec: number; sourceTimeSec: number; expectedTakeId: string | null; expectedEpisodeDigest: string };
     projectId: string;
     episodeId: string;
     shotId: string;

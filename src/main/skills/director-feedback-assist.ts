@@ -184,7 +184,7 @@ export async function runDirectorShotFeedbackAssist(
     if (input.attachStillFrame) {
       const shot = currentWs.shots.find((item) => item.id === input.shotId);
       const frame = shot && resolveConfirmedFirstFrameTake(shot, currentWs.takes);
-      if (!frame || frame.id !== input.attachStillFrame.takeId) {
+      if (!frame || frame.rejected || frame.id !== input.attachStillFrame.takeId) {
         throw new Error("当前镜头已确认的首帧已改变，请重新预览并选择。");
       }
       if (!frame.mediaSha256 || frame.mediaSha256 !== input.attachStillFrame.mediaSha256) {
@@ -394,7 +394,8 @@ export function listDirectorShotAssistantTurns(
   projectId: string,
   shotId: string,
 ): DirectorShotAssistantTurn[] {
-  return listShotFeedbackAiTurns(projects, projectId, shotId).map((turn) => ({
+  return listShotFeedbackAiTurns(projects, projectId, shotId).map(({ undoState, ...turn }) => ({
+    canUndo: Boolean(undoState),
     ...turn,
     answer: turn.answer ?? turn.rawResponse,
   }));

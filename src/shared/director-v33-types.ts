@@ -140,6 +140,8 @@ export type DirectorUndoRecordStatus = {
 };
 
 export type DirectorShotAssistantTurn = {
+  canUndo?: boolean;
+  adoptedCandidateId?: string;
   id: string;
   projectId: string;
   shotId: string;

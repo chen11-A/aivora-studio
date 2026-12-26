@@ -77,8 +77,13 @@ export interface V33DirectorDesktopApi {
     projectId: string;
     shotId: string;
     turnId: string;
+    operation?: "compare" | "adopt" | "undo";
+    candidateId?: string;
+    previewToken?: string;
   }) => Promise<{
     ok: boolean;
+    preview?: import("./seam-continuation-ipc").PreviewSeamCandidateResult;
+    previewToken?: string;
     workspace?: ProjectWorkspace;
     message: string;
   }>;

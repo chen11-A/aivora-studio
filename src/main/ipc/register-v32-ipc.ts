@@ -156,8 +156,11 @@ export function registerV32IpcHandlers(deps: V32IpcDeps): void {
 
   handle(
     IPC_CHANNELS.SAVE_SHOT_FEEDBACK,
-    async (input: { projectId: string; episodeId: string; shotId: string; note: string }) => {
-      const saved = await saveShotFeedback(deps.projects, {
+    async (input: { projectId: string; episodeId: string; shotId: string; note: string;
+      anchor?: { episodeTimeSec: number; sourceTimeSec: number; expectedTakeId: string | null; expectedEpisodeDigest: string } }) => {
+      const saved = await saveShotFeedback(deps.projects, input.anchor ? {
+        ...input.anchor, projectId: input.projectId, shotId: input.shotId, text: input.note,
+      } : {
         projectId: input.projectId,
         episodeId: input.episodeId,
         shotId: input.shotId,
