@@ -3,18 +3,37 @@ import { reviewContext } from "./candidate-review-context";
 import { repairAdvice } from "./repair-triage";
 import type { AssessedDispatch } from "./production-measures";
 
-// Match a released version by edit record, never infer it from the current selection.
-export function publishedUses(ws: ProjectWorkspace) {
-  const latest = new Map<string, NonNullable<ProjectWorkspace["deliveryRecords"]>[number]>();
+type Delivery = NonNullable<ProjectWorkspace["deliveryRecords"]>[number];
+
+// Publication is the transition recorded by markDeliveryPublished, not the start of rendering.
+// A newer warning or ambiguous release must never resurrect an older green cut.
+export function latestReleases(ws: ProjectWorkspace) {
+  const groups = new Map<string, Delivery[]>();
   for (const rec of ws.deliveryRecords ?? []) {
-    if (rec.projectId !== ws.project.id || rec.status !== "published" || rec.exportMode !== "formal" ||
-        !rec.techQcOk || !rec.contentQcOk || !rec.outputSha256) continue;
-    const old = latest.get(rec.episodeId);
-    if (!old || old.createdAt < rec.createdAt) latest.set(rec.episodeId, rec);
+    if (rec.projectId !== ws.project.id || rec.status !== "published" || rec.exportMode !== "formal") continue;
+    const rows = groups.get(rec.episodeId) ?? [];
+    rows.push(rec);
+    groups.set(rec.episodeId, rows);
   }
+  const when = (r: Delivery) => r.updatedAt || r.createdAt;
+  return Array.from(groups, ([episodeId, rows]) => {
+    const sorted = rows.sort((a, b) => when(a) < when(b) ? 1 : when(a) > when(b) ? -1 : 0);
+    const record = sorted[0]!;
+    const issue = rows.some(r => !when(r)) ? "缺少发布时间" :
+      sorted[1] && when(sorted[1]) === when(record) ? "同一时间有多次正式发布，版本待核" :
+      !record.techQcOk || !record.contentQcOk ? "最新交付含告警或缺质检依据" :
+      !record.outputSha256 ? "最新交付缺成片摘要" :
+      !record.usage?.length ? "最新交付缺剪辑使用记录" :
+      new Set(record.usage.map(u => u.shotId)).size !== record.usage.length ? "最新交付有重复镜头记录" : "";
+    return { episodeId, record, issue };
+  });
+}
+
+export function publishedUses(ws: ProjectWorkspace) {
   const result = new Map<string, {record: string; episodeId: string;
     item: NonNullable<NonNullable<ProjectWorkspace["deliveryRecords"]>[number]["usage"]>[number]}>();
-  for (const rec of latest.values()) {
+  for (const { record: rec, issue } of latestReleases(ws)) {
+    if (issue) continue;
     for (const item of rec.usage ?? []) {
       result.set(item.shotId, { record: rec.id, episodeId: rec.episodeId, item });
     }

@@ -19,5 +19,12 @@ it("links the latest formal cut by media digest independently from the current s
   expect(stats([record])).toMatchObject({unreviewed: 1, usedSeconds: 0, firstPassed: 0});
   expect(stats([{...record, exportMode: "preview"}]).firstUsed).toBe(0);
   expect(stats([record, {...record, createdAt: "3", usage: undefined}]).unknownUse).toBe(1);
+  const warning = { ...record, createdAt: "3", techQcOk: false };
+  expect(stats([warning]).unknownUse).toBe(1);
+  expect(stats([record, warning]).unknownUse).toBe(1);
+  expect(stats([warning, record]).firstUsed).toBe(0);
+  expect(stats([record, { ...record, id: "different" }]).unknownUse).toBe(1);
+  expect(stats([{ ...record, updatedAt: "5" }, { ...warning, updatedAt: "4" }]).firstUsed).toBe(1);
+  expect(stats([record, { ...record, createdAt:"3", outputSha256:"" }]).unknownUse).toBe(1);
   expect(stats([{...record, usage: [{shotId: "s", takeId: "v", hash: "b"}]}]).firstUsed).toBe(0);
 });

@@ -1,11 +1,17 @@
 import { useMemo } from "react";
 import { directionHistory } from "@shared/direction-trace";
+import { latestReleases } from "@shared/delivery-learning";
 import type { ProjectWorkspace } from "@shared/types/domain";
 
 export function DirectionHistory({ workspace }: { workspace: ProjectWorkspace }) {
   const rows = useMemo(() => directionHistory(workspace), [workspace]);
-  if (!rows.length) return null;
-  return <details className="space-y-2" data-testid="technique-history">
+  const warnings = useMemo(() => latestReleases(workspace).filter(r => r.issue), [workspace]);
+  if (!rows.length && !warnings.length) return null;
+  return <>
+    {warnings.map(r => <p role="status" key={r.episodeId}>
+      {workspace.episodes.find(e => e.id === r.episodeId)?.title ?? r.episodeId} · {r.issue}。暂停归因，不沿用旧交付。
+    </p>)}
+    {rows.length > 0 && <details className="space-y-2" data-testid="technique-history">
     <summary>技法应用与入片 · {rows.length} 条任务</summary>
     <p>按本剧技法应用编号和任务核对。历史单、未关联的手动回片和多层合成缺少完整来源，不分摊功劳。
       正式记录显示剪辑用片区间，转场中是否清晰可见仍需回看。声音和手修文字另核。</p>
@@ -23,5 +29,5 @@ export function DirectionHistory({ workspace }: { workspace: ProjectWorkspace })
           : <p>最近正式交付无本候选的匹配区间。</p>}
       </li>)}
     </ol>
-  </details>;
+  </details>}</>;
 }
