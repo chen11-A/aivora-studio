@@ -192,6 +192,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       Object.assign(shot, input, { updatedAt: new Date().toISOString() });
       return structuredClone(shot);
     },
+    saveCandidateReview: async () => { throw new Error("请在桌面端核验原片并保存审片意见。"); },
     selectTake: async (input) => {
       if (input.candidateTiming) throw new Error("变速保留原声需要桌面端核验实际媒体，演示模式不可执行。");
       const ws = getWs(input.projectId);

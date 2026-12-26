@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CandidateVideoReviewSchema } from "./candidate-video-review";
 import { SPEECH_STYLE_MAX } from "../speech-style";
 import { ShotPerformanceSheetSchema } from "./performance-sheet";
 import { SceneSpatialWorldSchema, ShotSpatialBlockingSchema } from "./spatial-stage";
@@ -250,6 +251,7 @@ export const SceneSchema = z.object({
 export type Scene = z.infer<typeof SceneSchema>;
 
 export const TakeSchema = z.object({
+  candidateReview: CandidateVideoReviewSchema.optional(),
   id: z.string().min(1),
   shotId: z.string().min(1),
   kind: TakeKindSchema,

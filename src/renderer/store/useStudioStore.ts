@@ -1,4 +1,4 @@
-import { assertVideoAdoption } from "../lib/candidate-review";
+import { assertVideoAdoption, migrateLocalFailures } from "../lib/candidate-review";
 import { create } from "zustand";
 import type { ExportEpisodeResult, ExportProgressEvent, FfmpegStatus } from "../../shared/ipc-contract";
 import type { AssetKind, CreateProjectInput, ProjectSummary, ProjectWorkspace, StageId, TakeKind, UpdateAssetInput, UpdateProjectSettingsInput, UpdateShotInput } from "../../shared/types/domain";
@@ -199,7 +199,10 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       const ws = await client.openProject(projectId);
       if (!isLatestStudioOpen(request)) return;
       if (ws.project.id !== projectId) throw new Error("作品与打开请求不匹配，已停止切换。");
-      enterWorkspace(ws, true);
+      const migrated = await migrateLocalFailures(ws, client, () => isLatestStudioOpen(request));
+      if (!isLatestStudioOpen(request)) return;
+      enterWorkspace(migrated.workspace, true);
+      if (migrated.incomplete) flashToast("部分旧审片意见未能转存到作品，请在 A/B 对比篮重新核对。");
     },
     async deleteProject(projectId) {
       await client.deleteProject(projectId);

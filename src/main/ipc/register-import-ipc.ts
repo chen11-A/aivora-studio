@@ -8,6 +8,7 @@ import { resolveConfinedMediaPath } from "../media/media-protocol";
 import { isVideoMediaPath } from "../../shared/media-selection";
 import { selectVideoPreservingAudio } from "../media/select-video-preserving-audio";
 import { restoreVideoSelectionSnapshot } from "../storage/take-selection-history";
+import { saveCandidateReview } from "../storage/save-candidate-review";
 import type { TakeSelectionSnapshot } from "../../shared/take-selection-history";
 
 import { importAssetImage, importShotTake } from "./import-local-media";
@@ -54,6 +55,9 @@ export function registerImportHandlers(
     deps.projects.deleteShot(input),
   );
   handle(IPC_CHANNELS.UPDATE_SHOT, (input: UpdateShotInput) => deps.projects.updateShot(input));
+  handle(IPC_CHANNELS.SAVE_CANDIDATE_REVIEW, (input: Parameters<typeof saveCandidateReview>[1]) =>
+    saveCandidateReview(deps.projects, input),
+  );
   handle(
     IPC_CHANNELS.SELECT_TAKE,
     async (input: {

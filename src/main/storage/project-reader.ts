@@ -1,3 +1,5 @@
+import { readCandidateVideoReviews } from "./candidate-video-reviews";
+import { safeDiagnostic } from "./private-diagnostics";
 import {
   computeEpisodeScriptDigest,
   LEGACY_SCRIPT_MISMATCH_DIGEST,
@@ -443,9 +445,10 @@ export function readWorkspaceFromDb(
     .all<Record<string, unknown>>(`SELECT * FROM shots ORDER BY order_index ASC`)
     .map(rowToShot);
 
+  const reviews = readCandidateVideoReviews(db, projectId);
   const takes: Take[] = db
     .all<Record<string, unknown>>(`SELECT * FROM takes ORDER BY version_number ASC`)
-    .map(rowToTake);
+    .map(rowToTake).map(t => reviews.has(t.id) ? { ...t, candidateReview: reviews.get(t.id) } : t);
 
   const jobs: Job[] = db
     .all<Record<string, unknown>>(`SELECT * FROM jobs ORDER BY created_at DESC LIMIT 100`)
@@ -460,7 +463,7 @@ export function readWorkspaceFromDb(
       providerSnapshot: String(r.provider_snapshot ?? ""),
       remoteTaskId: r.remote_task_id ? String(r.remote_task_id) : null,
       summaryText: String(r.summary_text ?? ""),
-      errorMessage: r.error_message ? String(r.error_message) : null,
+      errorMessage: r.error_message ? safeDiagnostic(String(r.error_message)) : null,
       progress: Number(r.progress ?? 0),
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),

@@ -50,6 +50,7 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   deleteShot: IPC_CHANNELS.DELETE_SHOT,
   updateShot: IPC_CHANNELS.UPDATE_SHOT,
   selectTake: IPC_CHANNELS.SELECT_TAKE,
+  saveCandidateReview: IPC_CHANNELS.SAVE_CANDIDATE_REVIEW,
   addSyntheticTake: IPC_CHANNELS.ADD_SYNTHETIC_TAKE,
   importShotTake: IPC_CHANNELS.IMPORT_SHOT_TAKE,
   extractPrevShotTailFrame: IPC_CHANNELS.SHOT_EXTRACT_PREV_TAIL_FRAME,

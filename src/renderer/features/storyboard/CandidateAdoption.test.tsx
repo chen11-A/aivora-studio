@@ -19,7 +19,7 @@ const button = (id: string) => host.querySelector<HTMLButtonElement>('[data-test
 const history = () => useEditHistoryStore.getState();
 const studio = () => useStudioStore.getState();
 
-function review(take: Take, fail: boolean) {
+async function review(take: Take, fail: boolean) {
   act(() => root.render(<CandidateReview key={take.id} projectId={ws.project.id}
     shot={shot} take={take} seek={vi.fn()} changed={vi.fn()} />));
   act(() => button(fail ? "fail-beat-0" : "pass-beat-0").click());
@@ -28,7 +28,11 @@ function review(take: Take, fail: boolean) {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(note, "动作中断");
     note.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  act(() => button("save-candidate-review").click());
+  await act(async () => button("save-candidate-review").click());
+  ws = studio().workspace!;
+  a = ws.takes.find(t => t.id === a.id)!;
+  b = ws.takes.find(t => t.id === b.id)!;
+  expect(take.id === b.id ? b.candidateReview?.blocked : a.candidateReview?.blocked).toBe(fail);
   act(() => root.render(null));
 }
 
@@ -54,7 +58,11 @@ beforeEach(async () => {
     next.shots[0]!.selectedVideoTakeId = input.takeId;
     return next;
   });
-  review(b, true);
+  vi.spyOn(client, "saveCandidateReview").mockImplementation(async input => [{
+    ...input, revision: input.expectedRevision + 1, blocked: input.marks.includes("fail"),
+    verdict: { ...input, checkedAt: new Date().toISOString() },
+  }]);
+  await review(b, true);
 });
 
 afterEach(() => {
@@ -85,7 +93,7 @@ it("已打开控件在点击时复核，改稿不解锁，复审通过才允许�
   expect(client.selectTake).not.toHaveBeenCalled();
   expect(studio().toast).toContain("需返修");
   expect(history().undoStack).toHaveLength(0);
-  review(b, false);
+  await review(b, false);
   await studio().selectTake(shot.id, b.id, "video");
   expect(client.selectTake).toHaveBeenCalledOnce();
   expect(studio().workspace!.shots[0]!.selectedVideoTakeId).toBe(b.id);
@@ -100,9 +108,9 @@ it("只校验撤销和重做的目标，允许换走旧版，失败不移动历�
   expect(await history().redo()).toBe(false);
   expect(history().redoStack).toHaveLength(1);
   expect(client.selectTake).toHaveBeenCalledOnce();
-  review(b, false);
+  await review(b, false);
   expect(await history().redo()).toBe(true);
-  review(a, true);
+  await review(a, true);
   expect(await history().undo()).toBe(false);
   expect(history().undoStack).toHaveLength(1);
   expect(client.selectTake).toHaveBeenCalledTimes(2);

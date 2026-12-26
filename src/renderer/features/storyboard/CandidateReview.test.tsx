@@ -24,16 +24,26 @@ const click = (id: string) => act(() => el(id).click());
 function render() {
   act(() => root.render(<CandidateReview {...target} seek={seek} changed={changed} />));
 }
-beforeEach(() => {
+beforeEach(async () => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   localStorage.clear();
   host = document.createElement("div");
   root = createRoot(host);
+  const client = getDesktopClient();
+  const ws = await client.openDemoProject();
+  delete target.take.candidateReview;
+  useStudioStore.setState({ workspace: { ...ws, project: { ...ws.project, id: "p" },
+    shots: [target.shot], takes: [target.take] } });
+  vi.spyOn(client, "saveCandidateReview").mockImplementation(async input => [{
+    ...input, revision: input.expectedRevision + 1, blocked: input.marks.includes("fail"),
+    verdict: { ...input, checkedAt: new Date().toISOString() },
+  }]);
   render();
 });
 afterEach(() => {
   act(() => root.unmount());
+  useStudioStore.setState({ workspace: null });
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -56,7 +66,10 @@ it("requires explicit decisions and notes, then invalidates the verdict on input
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(note, "未放下");
     note.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  click("save-candidate-review");
+  await act(async () => el("save-candidate-review").click());
+  target.take = useStudioStore.getState().workspace!.takes[0]!;
+  expect(target.take.candidateReview?.verdict?.note).toBe("未放下");
+  localStorage.clear();
   expect(failedReview(target)).toBe(true);
   act(() => root.render(null));
   render();
@@ -98,6 +111,19 @@ it("requires explicit decisions and notes, then invalidates the verdict on input
   expect(host.querySelector("textarea")!.value).toBe("");
   render();
   click("pass-beat-1");
-  click("save-candidate-review");
+  await act(async () => el("save-candidate-review").click());
+  target.take = useStudioStore.getState().workspace!.takes[0]!;
+  expect(target.take.candidateReview?.revision).toBe(2);
   expect(failedReview(target)).toBe(false);
+});
+
+it("keeps the unsaved note and never reports success when the project refuses the write", async () => {
+  vi.mocked(getDesktopClient().saveCandidateReview).mockRejectedValueOnce(new Error("视频内容已变化"));
+  click("pass-beat-0");
+  click("pass-beat-1");
+  await act(async () => el("save-candidate-review").click());
+  expect(host.textContent).toContain("视频内容已变化");
+  expect(host.textContent).not.toContain("已记录达标");
+  expect(el("save-candidate-review").disabled).toBe(false);
+  expect(useStudioStore.getState().workspace!.takes[0]!.candidateReview).toBeUndefined();
 });

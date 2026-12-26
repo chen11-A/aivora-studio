@@ -148,6 +148,8 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
   }) => Promise<ProjectWorkspace>;
   deleteShot: (input: { projectId: string; shotId: string }) => Promise<ProjectWorkspace>;
   updateShot: (input: UpdateShotInput) => Promise<Shot>;
+  saveCandidateReview: (input: import("./types/candidate-video-review").SaveCandidateReview) =>
+    Promise<import("./types/candidate-video-review").CandidateVideoReview[]>;
   selectTake: (input: {
     projectId: string;
     shotId: string;

@@ -1,4 +1,5 @@
 import { assertShotUnlocked } from "./shot-lock-ops";
+import { assertCandidateReviewAllowsSelection } from "./candidate-video-reviews";
 import { TakeSelectionSnapshotSchema, takeSelectionSnapshot, type TakeSelectionSnapshot } from "../../shared/take-selection-history";
 import { readShotByIdFromDb } from "./project-reader";
 import type { ProjectStore } from "./project-store";
@@ -13,6 +14,7 @@ export function restoreVideoSelectionSnapshot(projects: ProjectStore, input: { p
     if (!shot || JSON.stringify(takeSelectionSnapshot(shot)) !== JSON.stringify(expected)) throw new Error("镜头画面或声音已被修改，无法安全撤销；请先检查当前版本。");
     for (const [kind, id] of [["video", target.selectedVideoTakeId], ["speech", target.selectedSpeechTakeId]] as const) {
       if (id && !db.get<{ id: string }>("SELECT id FROM takes WHERE id = ? AND shot_id = ? AND kind = ? AND rejected = 0", id, input.shotId, kind)) throw new Error("原画面或配音版本已不存在或已被拒绝，无法安全恢复。");
+      if (kind === "video" && id && id !== shot.selectedVideoTakeId) assertCandidateReviewAllowsSelection(db, input.shotId, id);
       db.run("UPDATE takes SET is_selected = CASE WHEN id = ? THEN 1 ELSE 0 END WHERE shot_id = ? AND kind = ?", id, input.shotId, kind);
     }
     const now = new Date().toISOString();

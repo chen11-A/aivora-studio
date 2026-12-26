@@ -1,27 +1,22 @@
 import { useState } from "react";
 import { DirectorAssistantPanel } from "../script/DirectorAssistantPanel";
-import { useStudioStore } from "../../store/useStudioStore";
+import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
+import { captureWorkspaceReply, cleanIpcError } from "../../store/studio-session";
 import {
-  candidateReviewKey, failedReview, storedVerdict, verdict, type Target, type Verdict,
+  failedReview, mergeCandidateReviews, projectReview, storedVerdict, type Target, type Verdict,
 } from "../../lib/candidate-review";
 export { failedReview } from "../../lib/candidate-review";
+import { reviewContext as context } from "@shared/candidate-review-context";
+import { SaveCandidateReviewSchema } from "@shared/types/candidate-video-review";
 import { resolveShotTrimWindow } from "@shared/media-selection";
 import { getDesktopClient } from "../../lib/desktop-client";
 
-function context(target: Target) {
-  const { shot, take } = target;
-  const beats = shot.performanceSheet?.beats.length ? shot.performanceSheet.beats
-    : [{ timeRange: "", action: shot.visualPrompt || "核对本镜动作和衔接" }];
-  const key = candidateReviewKey(target);
-  const stamp = JSON.stringify([take.mediaSha256, take.mediaPath, take.createdAt, shot.visualPrompt,
-    shot.selectedImageTakeId, resolveShotTrimWindow(shot), beats]);
-  return { key, stamp, beats };
-}
-
 function read(target: Target) {
   const { stamp, beats } = context(target);
-  const stored = storedVerdict(target);
-  return stored?.stamp === stamp && stored.marks.length === beats.length ? stored : null;
+  const review = projectReview(target);
+  const stored = review?.verdict;
+  return stored?.stamp === stamp && stored.marks.length === beats.length &&
+    review?.blocked === stored.marks.includes("fail") ? stored : null;
 }
 
 function RepairDraft({ target, result }: { target: Target; result?: Verdict }) {
@@ -63,17 +58,20 @@ function RepairDraft({ target, result }: { target: Target; result?: Verdict }) {
 
 export function CandidateReview(props: Target & { seek: (time: number) => void; changed: () => void }) {
   const { projectId, shot, take } = props;
-  const { key, stamp, beats } = context(props);
+  const { stamp, beats } = context(props);
+  const historical = storedVerdict(props);
   const [saved, setSaved] = useState<Verdict | null>(() => read(props));
   const [marks, setMarks] = useState<string[]>(() => saved?.marks ?? beats.map(() => ""));
   const [note, setNote] = useState(saved?.note ?? "");
   const [screening, setScreening] = useState(saved?.screening ?? "");
   const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const win = resolveShotTrimWindow(shot);
   const dirty = !saved || saved.note !== note || saved.screening !== screening || saved.marks.join() !== marks.join();
   const failed = marks.includes("fail");
-  const ready = !busy && marks.every(Boolean) && (!failed || note.trim());
+  const verified = take.mediaSha256 && /^[a-f0-9]{64}$/i.test(take.mediaSha256);
+  const ready = verified && !busy && !saving && marks.every(Boolean) && (!failed || note.trim());
   const button = "btn-secondary text-[11px] px-2 py-1 disabled:opacity-50";
 
   async function inspect() {
@@ -87,22 +85,35 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
     finally { setBusy(false); }
   }
 
-  function save() {
+  async function save() {
     if (!ready) return;
+    const reply = captureWorkspaceReply();
+    setSaving(true);
     try {
-      const result = verdict.parse({ stamp, marks, note, checkedAt: new Date().toISOString(), screening });
-      localStorage.setItem(key, JSON.stringify(result));
+      const parsed = SaveCandidateReviewSchema.safeParse({
+        projectId, episodeId: shot.episodeId, shotId: shot.id, takeId: take.id,
+        mediaSha256: take.mediaSha256, stamp, marks, note, screening,
+        expectedRevision: projectReview(props)?.revision ?? 0,
+      });
+      if (!parsed.success) throw new Error("审片资料不完整或过长，请检查意见和逐拍结论。");
+      if (!(await flushPendingSaves())) throw new Error("请先保存镜头修改，再保存审片意见。");
+      if (!reply.active() || useStudioStore.getState().workspace?.project.id !== projectId) return;
+      const reviews = await getDesktopClient().saveCandidateReview(parsed.data);
+      const result = reviews.find(r => r.takeId === take.id)?.verdict;
+      if (result?.stamp !== stamp) throw new Error("未收到此版的审片记录，请重新打开作品核对。");
+      if (!reply.update(ws => mergeCandidateReviews(ws, parsed.data, reviews))) return;
       setSaved(result);
       props.changed();
       setError("");
-    } catch { setError("未能保存审片记录，请检查本机存储空间。"); }
+    } catch (e) { setError(cleanIpcError(e, "未能保存审片记录，请检查作品目录。")); }
+    finally { setSaving(false); }
   }
 
   return (
     <section data-testid="candidate-review" className="rounded-lg border border-[var(--border-subtle)] p-3 space-y-2 text-xs">
       <div className="flex items-center gap-2">
         <strong>版本 {take.versionNumber} · 逐拍审片</strong>
-        <button type="button" className={button} disabled={busy} onClick={inspect} data-testid="candidate-local-qc">
+        <button type="button" className={button} disabled={busy || saving} onClick={inspect} data-testid="candidate-local-qc">
           {busy ? "正在抽帧…" : "初筛此版本"}
         </button>
         <span className="text-[var(--text-muted)]">仅检查连戏和色彩，动作由作者确认</span>
@@ -118,7 +129,7 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
             </button>
             <span className="flex-1 whitespace-pre-wrap">{beat.action}</span>
             {(["pass", "fail"] as const).map(value => (
-              <button key={value} type="button" data-testid={`${value}-beat-${i}`} aria-pressed={marks[i] === value}
+              <button key={value} type="button" disabled={saving} data-testid={`${value}-beat-${i}`} aria-pressed={marks[i] === value}
                 className={button + " shrink-0 aria-pressed:bg-[var(--accent-primary)] aria-pressed:text-white"}
                 onClick={() => setMarks(marks.map((v, n) => n === i ? value : v))}>
                 {value === "pass" ? "达标" : "需返修"}
@@ -129,13 +140,17 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
       })}
       <textarea data-testid="candidate-review-note" aria-label="审片意见" className="input-field w-full"
         placeholder="指出哪一拍、实际画面和修改要求。需返修时必填。" value={note} maxLength={1200}
-        onChange={e => setNote(e.target.value)} />
+        disabled={saving} onChange={e => setNote(e.target.value)} />
       <button type="button" className={button} data-testid="save-candidate-review" disabled={!ready || !dirty} onClick={save}>保存审片结论</button>
-      <span role="status" className="ml-2">{dirty ? "逐拍确认后保存到本机" : failed ? "已记录需返修，复审通过前暂停采用此版" : "已记录达标，可确认采用"}</span>
+      <span role="status" className="ml-2">{!verified ? "缺少视频摘要，请重新导入原片后审片。"
+        : saving ? "正在核验原片并保存…" : dirty ? "逐拍确认后保存到作品"
+          : failed ? "已记录需返修，复审通过前暂停采用此版" : "已记录达标，可确认采用"}</span>
       {saved && failed && !dirty && <RepairDraft key={saved.checkedAt} target={props} result={saved} />}
-      {!saved && storedVerdict(props) && (
+      {!saved && (historical || failedReview(props)) && (
         <div role="status">
-          画面描述、节拍或裁点已变化，请重新审片。{failedReview(props) && "旧视频仍需返修。"}
+          此前结论与当前作品或画面要求不一致，请重新审片。{failedReview(props) && "复审前暂停采用此版。"}
+          {historical && <p className="whitespace-pre-wrap">上次逐拍意见 · {historical.marks.map((mark, i) =>
+            `第${i + 1}拍${mark === "fail" ? "需返修" : "达标"}`).join("，")}。{historical.note}</p>}
           <RepairDraft target={props} />
         </div>
       )}
@@ -145,6 +160,5 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
 }
 
 export function reviewKey(target: Target) {
-  const { key, stamp } = context(target);
-  return key + stamp;
+  return context(target).stamp + ":" + (projectReview(target)?.revision ?? 0);
 }

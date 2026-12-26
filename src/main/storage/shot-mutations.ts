@@ -20,6 +20,7 @@ import { persistShotV3FieldsInDb } from "./v3-row-parsers";
 import { ensureShotScene } from "./shot-scene-validation";
 import { assertShotUnlocked, assertShotUpdateAllowedWhenLocked } from "./shot-lock-ops";
 import { assertStoredTakeCoverage } from "./assert-take-coverage";
+import { assertCandidateReviewAllowsSelection } from "./candidate-video-reviews";
 
 function takeColumn(kind: TakeKind): string {
   if (kind === "image") return "selected_image_take_id";
@@ -375,6 +376,9 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
 
   db.transaction(() => {
     assertShotSpeakerReferences(db, input);
+    if (input.selectedVideoTakeId && input.selectedVideoTakeId !== row.selected_video_take_id) {
+      assertCandidateReviewAllowsSelection(db, input.shotId, input.selectedVideoTakeId);
+    }
     db.run(
       `UPDATE shots SET title = ?, scale = ?, camera_move = ?, duration_sec = ?,
        trim_in_sec = ?, trim_out_sec = ?, speech_offset_sec = ?, speech_trim_end_sec = ?, visual_prompt = ?,
@@ -437,6 +441,7 @@ export function selectTakeInDb(
   const now = new Date().toISOString();
   const column = takeColumn(input.kind);
   db.transaction(() => {
+    if (input.kind === "video") assertCandidateReviewAllowsSelection(db, input.shotId, input.takeId);
     if (input.verifiedDurationSec !== undefined) db.run("UPDATE takes SET duration_sec = ? WHERE id = ? AND shot_id = ?", input.verifiedDurationSec, input.takeId, input.shotId);
     db.run(`UPDATE takes SET is_selected = 0 WHERE shot_id = ? AND kind = ?`, input.shotId, input.kind);
     db.run(`UPDATE takes SET is_selected = 1 WHERE id = ? AND shot_id = ?`, input.takeId, input.shotId);

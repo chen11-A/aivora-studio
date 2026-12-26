@@ -1,3 +1,4 @@
+import { installCandidateVideoReviews } from "./candidate-video-reviews";
 import { backfillDecoupledShotSeamColumns } from "./shot-seam-storage";
 import type { SqliteDriver } from "./sqlite-driver";
 import { V33_EXPORT_MIGRATIONS } from "./schema-v33-export";
@@ -455,6 +456,11 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
       if (!cols.has("frame_cadence")) db.exec("ALTER TABLE shots ADD COLUMN frame_cadence TEXT");
       if (!cols.has("visible_text_constraint")) db.exec("ALTER TABLE shots ADD COLUMN visible_text_constraint TEXT");
     },
+  },
+  {
+    version: "v3.3.0_035_candidate_video_reviews",
+    description: "Persist per-take author reviews and guard video adoption in the same SQLite transaction",
+    apply: installCandidateVideoReviews,
   },
   {
     version: "v3.3.0_036_outbound_permissions",
