@@ -196,6 +196,20 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
       if (native && (!input.confirmedVideoPlan || input.targetDir !== undefined || !deps.nativeVideoPacks)) {
         return { ok: false, message: "请从单镜确认页重新选择导出目录" };
       }
+      let tail;
+      if (input.tailRepair !== undefined) {
+        const request = input.tailRepair;
+        const win = deps.getWindow();
+        if (!native || !input.confirmedVideoPlan?.flowExportOnly || !request || ![3, 4].includes(request.flowSec) ||
+            (request.side !== undefined && !["left", "right"].includes(request.side)) ||
+            !request.takeId || !/^[a-f0-9]{64}$/i.test(request.sourceSha) || !win)
+          return { ok:false, message:"请从本地 Flow 入口选择补拍。" };
+        const pick = await dialog.showOpenDialog(win, {
+          title:"选择末两拍的同机位目标尾帧", properties:["openFile"], filters:[{ name:"目标尾帧", extensions:["png"] }],
+        });
+        if (pick.canceled || !pick.filePaths[0]) return {ok:false, message:"已取消局部导出。"};
+        tail = { side:request.side, flowSec: request.flowSec, takeId: request.takeId, sourceSha: request.sourceSha, lastPath: pick.filePaths[0] };
+      }
       let targetDir = input.targetDir;
       if (!targetDir) {
         const win = deps.getWindow();
@@ -210,7 +224,7 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
         targetDir = chosen.filePaths[0];
       }
       if (native) {
-        const result = await deps.nativeVideoPacks!.save(input.projectId, input.episodeId, input.confirmedVideoPlan!, targetDir);
+        const result = await deps.nativeVideoPacks!.save(input.projectId, input.episodeId, input.confirmedVideoPlan!, targetDir, tail);
         if (result.ok && result.outputDir) deps.allowedRevealPaths.add(path.resolve(result.outputDir));
         return result;
       }

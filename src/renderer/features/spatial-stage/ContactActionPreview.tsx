@@ -6,6 +6,8 @@ import { compileContactAction, contactLabels, sampleContactAction, type ContactA
 import { studioSessionToken, useStudioStore } from "../../store/useStudioStore";
 import { isPerformanceSheetDraftDirty } from "../storyboard/performance-sheet-draft-state";
 
+import { contactSide, rememberContactSide } from "./contact-tail-direction";
+
 const fps = 24;
 const handRule = (side: string) => `手部入画方向：手从画${side}进入`;
 const isHandRule = (text: string) => text === handRule("左") || text === handRule("右");
@@ -73,14 +75,15 @@ export function ContactActionPreview({ shot, workspace }: { shot: Shot; workspac
       <strong className="text-[var(--text-primary)]">手与纸张 · 3D 局部预演</strong>
       <span>{plan.source === "sheet" ? "表演单节拍" : "镜头描述"} · {durationSec}s</span>
     </div>
-    {plan.steps.length > 0 && <Player key={JSON.stringify([session, shot.id, plan, specified, visualPrompt, performanceSheet])}
-      plan={plan} specified={specified} directionControl={directionControl} />}
+    {plan.steps.length > 0 && <Player key={JSON.stringify([session, shot.id, shot.updatedAt, shot.selectedVideoTakeId, shot.trimInSec, shot.trimOutSec, plan, specified, visualPrompt, performanceSheet])}
+      shot={shot} plan={plan} specified={specified} directionControl={directionControl} />}
     {plan.gaps.map(g => <p className="mt-1 text-amber-400" key={g}>{g}</p>)}
   </section>;
 }
 
-function Player({ plan, specified, directionControl }: { plan: ContactActionPlan; specified?: string; directionControl: (left: boolean) => React.ReactNode }) {
+function Player({ shot, plan, specified, directionControl }: { shot: Shot; plan: ContactActionPlan; specified?: string; directionControl: (left: boolean) => React.ReactNode }) {
   const [left, setLeft] = useState(plan.direction !== "up" && specified === "左");
+  const [chosen, setChosen] = useState(() => contactSide(shot));
   const canvas = useRef<HTMLCanvasElement>(null);
   const scene = useRef<{ draw: (t: number) => void; dispose: () => void } | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -120,12 +123,27 @@ function Player({ plan, specified, directionControl }: { plan: ContactActionPlan
       <div className="mt-2 flex flex-wrap items-center gap-1" role="group" aria-label="仅预演手部入画方向">
         {(["左", "右"] as const).map(side => <button type="button" key={side}
           data-testid={side === "左" ? "contact-hand-left" : "contact-hand-right"}
-          aria-pressed={left === (side === "左")} onClick={() => setLeft(side === "左")}
+          aria-pressed={left === (side === "左")} onClick={() => {
+            setLeft(side === "左");
+            setChosen(undefined);
+            rememberContactSide(shot);
+          }}
           className={button + (left === (side === "左") ? " bg-teal-500/20 text-teal-400" : " bg-[var(--bg-hover)]")}>
           手从画{side}进入
         </button>)}
         <span>{specified ? "原文从画" + specified + "进入 · " : ""}镜像只影响预演</span>
         {directionControl(left)}
+        {status === "ready" && plan.insert && !plan.gaps.length && plan.steps.some(s => s.kind === "pull") &&
+          <div className="basis-full flex items-center gap-2" data-testid="contact-tail-side">
+            <span>末段补拍 · 纸张抽取方向（独立选择）</span>
+            {(["left", "right"] as const).map(side =>
+              <button key={side} type="button" className="btn-secondary text-xs" aria-pressed={chosen === side}
+                onClick={() => {
+                  const next = chosen === side ? undefined : side;
+                  rememberContactSide(shot, next);
+                  setChosen(next);
+                }}>{chosen === side ? "已选 · 再点取消" : ""}向{side === "left" ? "左" : "右"}抽取</button>)}
+          </div>}
       </div>}
     <div className="relative my-2 overflow-hidden rounded-md">
       <canvas ref={canvas} style={{ transform: left ? "scaleX(-1)" : undefined }}
@@ -160,6 +178,6 @@ function Player({ plan, specified, directionControl }: { plan: ContactActionPlan
       </button>)}
     </div>
     <p className="mt-1 text-[var(--text-muted)]">24 帧/秒 · {plan.insert ? "示意纸长 12 cm，" + (plan.direction === "up" ? "向上" : left ? "镜像示意向左" : "示意向右") + "抽取。" : ""}
-      镜像会同时翻转示意画面，不能据此判断原稿抽取方向。</p>
+      镜像会同时翻转示意画面，不改变原稿抽取方向。本地预演不上传，切镜或切换镜像后需重选末段抽向。</p>
   </>;
 }

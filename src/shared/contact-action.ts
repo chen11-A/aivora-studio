@@ -19,7 +19,7 @@ export type ContactActionPlan = {
   gaps: string[];
   relevant: boolean;
   insert: boolean;
-  direction: "right" | "up";
+  direction: "right" | "up" | "left";
   initialExposureCm: number;
   sleeveColor: number;
 };
@@ -57,7 +57,9 @@ export function compileContactAction(shot: Input): ContactActionPlan {
     source: beats ? "sheet" : "prompt", durationSec, steps: [], gaps: [],
     relevant: /书页|纸|翻书|翻页|夹页|信角|信件|信封|抽信/.test(text),
     insert: /夹页信|信纸|纸条|纸片|信角|旧纸|信笺|抽信|信件|纸张|夹页|纸边|纸角|便签/.test(text),
-    direction: /向上|往上|朝上|上方抽/.test(actions) ? "up" : "right",
+    direction: /向上|往上|朝上|上方抽/.test(actions) ? "up" :
+      /(?:向|往|朝)(?:画面|画|屏幕)?左(?:侧|方|边)?[^，。]{0,16}(?:平移|滑|拉|抽|移动)|(?:抽出|滑出|拉出)[^，。]{0,10}(?:向|往|朝)(?:画面|画|屏幕)?左/.test(actions)
+        ? "left" : "right",
     initialExposureCm: /纸角|信角|露出.{0,5}角|露.{0,3}角/.test(text) ? 1.4 : 1.8,
     sleeveColor: /(?:酒红|枣红|暗红|深红)(?:色)?袖/.test(text) ? 0x742d3b : 0x455e69,
   };
@@ -105,7 +107,8 @@ export function compileContactAction(shot: Input): ContactActionPlan {
           distanceCm = halfVisible ? 6 - plan.initialExposureCm - total : distance(clause);
           if (!gripped) gap("抽取前没有明确夹紧动作，纸张保持原位。");
           if (!distanceCm || distanceCm + total > 12) gap("请明确抽取距离，示意纸长 12 厘米，支持厘米、毫米或半张。");
-          if (/向左|往左|向下|往下|斜向/.test(clause)) { gap("当前仅支持向右或向上抽取。"); continue; }
+          if (/向下|往下|斜向/.test(clause)) { gap("当前仅支持水平或向上抽取。"); continue; }
+          if (/(?:向|往|朝)(?:画面|画|屏幕)?左/.test(clause)) plan.direction = "left";
           if (!gripped || !distanceCm || distanceCm + total > 12) continue;
           total += distanceCm;
         }
