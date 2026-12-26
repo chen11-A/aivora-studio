@@ -14,6 +14,7 @@ import type {
   ExportSeamFlowPackResult,
   SeamContinuationCandidate,
 } from "../../shared/types/seam-continuation";
+import { captureSeamSource, checkSeamSourceSnapshot, seamSourceError } from "../jobs/seam-source";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { resolveConfinedMediaPath } from "./media-protocol";
@@ -43,11 +44,17 @@ export async function exportSeamContinuationFlowPack(
   deps: { projects: ProjectStore; globalConfig: GlobalConfigStore },
   input: ExportSeamFlowPackInput & { targetDir: string },
 ): Promise<ExportSeamFlowPackResult> {
-  const analysis = await analyzeSeamContinuationTask(deps, input);
   const ws = deps.projects.openProject(input.projectId);
   if (evaluateEpisodeScriptSyncStatus(ws, input.episodeId).isStale) {
     return { ok: false, message: STALE_SCRIPT_GENERATION_MESSAGE };
   }
+  let source;
+  try {
+    source = captureSeamSource(ws, input);
+  } catch (error) {
+    return { ok: false, message: seamSourceError(error) };
+  }
+  const analysis = await analyzeSeamContinuationTask(deps, input);
   if (!analysis.ok) return { ok: false, message: analysis.message ?? "找不到对应接缝" };
   const prevShot = ws.shots.find((s) => s.id === input.prevShotId)!;
   const nextShot = ws.shots.find((s) => s.id === input.nextShotId)!;
@@ -101,6 +108,12 @@ export async function exportSeamContinuationFlowPack(
     ...compat,
     maxClipSec: 2,
   });
+  const latest = deps.projects.openProject(input.projectId);
+  if (evaluateEpisodeScriptSyncStatus(latest, input.episodeId).isStale) {
+    return { ok: false, message: STALE_SCRIPT_GENERATION_MESSAGE };
+  }
+  const drift = checkSeamSourceSnapshot(latest, source);
+  if (drift) return { ok: false, message: drift };
   for (const [reference, destFileName] of [
     [tailClip, "01_上镜采用尾段.mp4"],
     [prevTail, "01_首帧_上镜出点.png"],
