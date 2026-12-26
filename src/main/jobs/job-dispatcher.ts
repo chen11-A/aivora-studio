@@ -210,7 +210,9 @@ export async function dispatchGenerationJob(ctx: {
     const refImg = mode !== "multimodal_ref" ? await loadLockedReferenceImage(projectDir, locked) : null;
     const lastImg = mode === "first_last" ? await loadLockedLastFrameImage(projectDir, locked) : null;
     const multiRefs =
-      mode === "multimodal_ref" ? await loadLockedReferenceImages(projectDir, locked) : [];
+      mode === "multimodal_ref" ? await loadLockedReferenceImages(projectDir, {
+        ...locked, referenceItems: locked.referenceItems?.slice(0, 6),
+      }) : [];
     const controls = googleVideoProof(plan, snapshot, refImg, lastImg, multiRefs, fetcher);
     const submitted = await submitGeminiVideoTask(
       {

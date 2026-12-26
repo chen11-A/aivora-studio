@@ -14,7 +14,13 @@ export function sampleDependencies(ws: ProjectWorkspace, shot: Shot) {
   for (const id of ids) {
     const current = ws.shots.find(s => s.id === id && s.episodeId === shot.episodeId);
     const upstream = current?.seamState?.upstreamSeam ?? current?.performanceSheet?.upstreamSeam;
+    if (!current) continue;
     if (upstream) ids.add(upstream.sourceShotId);
+    for (const relation of ws.shotRelations ?? []) {
+      if (relation.projectId !== ws.project.id) continue;
+      if ((relation.relationType === "continuous_action" && relation.toShotId === id) ||
+          (relation.relationType === "insert" && relation.returnToShotId === id)) ids.add(relation.fromShotId);
+    }
   }
   return ids;
 }

@@ -1,3 +1,4 @@
+import { isVideoMediaPath } from "@shared/media-selection";
 import { readingHint } from "@shared/reading-plan";
 import { OutboundReview } from "./OutboundReview";
 import { LockedReferenceThumbnail, VisualInputSummary } from "./VisualInputSummary";
@@ -71,6 +72,11 @@ export function ConfirmJobModal() {
     t.kind === "video" && !t.rejected && !!t.mediaSha256);
   const canRepairTail = versions.length > 0 && (tailShot?.performanceSheet?.beats.length ?? 0) >= 3;
 
+  const previous = activePlan?.priorSucceededJobId && workspace?.project.id === activePlan.projectId
+    ? workspace.takes.find(t => t.jobId === activePlan.priorSucceededJobId && t.shotId === activePlan.shotId &&
+        t.kind === "video" && t.mediaPath.startsWith("assets/") && isVideoMediaPath(t.mediaPath) &&
+        !t.mediaPath.includes("\\") && !t.mediaPath.split("/").some(p => !p || p === "." || p === ".."))
+    : undefined;
   const targetShot=workspace?.shots.find(s=>s.id===activePlan?.shotId);
 
   async function handleFlow(openWebsite = false) {
@@ -415,12 +421,17 @@ export function ConfirmJobModal() {
           </div>}
 
           </div>
+          {!activePlan.flowExportOnly && previous && <div className="flex items-center gap-3 px-5 text-xs">
+            <video key={previous.id} controls preload="metadata" className="h-24 max-w-[50%]"
+              src={getDesktopClient().mediaUrl(activePlan.projectId, previous.mediaPath)} />
+            上次成功 V{previous.versionNumber} · {previous.rejected ? "已拒绝" : previous.isSelected ? "已采用" : "候选"}
+          </div>}
           {!activePlan.flowExportOnly && activePlan.priorSucceededJobId && (
             <label className="flex items-start gap-2 px-5 py-2 text-xs text-[var(--accent-amber-text)]">
               <input type="checkbox" data-testid="confirm-video-regenerate"
                 checked={repeatPlanId === activePlan.planId}
                 onChange={e => setRepeatPlanId(e.target.checked ? activePlan.planId : null)} />
-              相同请求已成功（{activePlan.priorSucceededJobId}）。可取消并查看原候选。我仍要重新生成，可能再次收费。
+              相同请求已成功（{activePlan.priorSucceededJobId}）。{!previous && "原候选当前不可预览。"}我仍要重新生成，可能再次收费。
             </label>
           )}
           <div className="flex shrink-0 justify-end gap-2 px-5 py-3 border-t border-[var(--border-subtle)]">

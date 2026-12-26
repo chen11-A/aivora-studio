@@ -1,3 +1,4 @@
+import { requestedSeconds } from "./plan-duration-note";
 import { createHash } from "node:crypto";
 import type { GenerationPlan, LockedReferenceMediaItem } from "../../shared/types/jobs";
 import type { LockedProviderSnapshot } from "./job-persistence";
@@ -48,7 +49,7 @@ export function googleVideoProof(plan: GenerationPlan, snapshot: LockedProviderS
   const encoded = mode === "multimodal_ref" ? multi : [first, last].filter((x): x is Encoded => !!x);
   if (!slots || slots.length !== encoded.length || encoded.length > 6) throw fail();
   if (mode === "multimodal_ref") {
-    if (first || last || sources.length !== slots.length || slots.some((r,i) => !same(r, sources[i]))) throw fail();
+    if (first || last || Math.min(sources.length, 6) !== slots.length || slots.some((r,i) => !same(r, sources[i]))) throw fail();
   } else {
     if (multi.length || !!first !== !!locked.referenceMediaPath ||
         (first && (!slots[0] || !same(slots[0], sources[0]) || slots[0].mediaPath !== locked.referenceMediaPath ||
@@ -66,6 +67,8 @@ export function googleVideoProof(plan: GenerationPlan, snapshot: LockedProviderS
     if (init?.method !== "POST" || typeof init.body !== "string") throw fail();
     const body = JSON.parse(init.body);
     const parts = Array.isArray(body.input) ? body.input : [];
+    const seconds = requestedSeconds(snapshot.protocol, snapshot.modelId, locked.durationSec);
+    if (seconds >= 3 && body.response_format?.duration !== seconds + "s") throw fail();
     if (body.model !== snapshot.modelId || body.response_format?.type !== "video" ||
         (encoded.length ? parts.length !== encoded.length + 1 || parts.at(-1)?.type !== "text" ||
           parts.at(-1)?.text !== locked.finalPrompt : body.input !== locked.finalPrompt) ||
