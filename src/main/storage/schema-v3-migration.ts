@@ -1,4 +1,4 @@
-import { createCreativeJournal } from "./creative-migration";
+import { createCreativeJournal, createCreativeDetails } from "./creative-migration";
 import { installCandidateVideoReviews } from "./candidate-video-reviews";
 import { backfillDecoupledShotSeamColumns } from "./shot-seam-storage";
 import type { SqliteDriver } from "./sqlite-driver";
@@ -488,4 +488,5 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
     description: "Keep creative decisions independent from dispatch approval and protect locked character voices",
     apply: createCreativeJournal,
   },
+  { version: "v3.3.0_040_creative_details", description: "Store sample ranges and author responses", apply: createCreativeDetails },
 ];

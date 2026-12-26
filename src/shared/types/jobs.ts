@@ -209,6 +209,8 @@ export type LockedGenerationInput = {
 
 export type GenerationPlan = {
   editBasis?: string;
+  creativeBasis?: string;
+  creativeNotes?: string[];
   outbound?: { reusedTurns?: string[]; notice?: string; kinds: string[]; files: string[]; recipient: string; generation: string; quotedCents: number };
   /** Local handoff only. Never valid for confirmAndRun. */
   flowExportOnly?: boolean;

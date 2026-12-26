@@ -104,7 +104,7 @@ export async function prepareReferenceImageForUpload(
  * Never attaches actors/locations merely mentioned in dialogue, off-screen speakers, exited characters,
  * or same-name unrelated locations.
  */
-function selectGroundedLockedAssets(workspace: ProjectWorkspace, shot: Shot, edge: "in" | "out"): Asset[] {
+export function selectGroundedLockedAssets(workspace: ProjectWorkspace, shot: Shot, edge: "in" | "out"): Asset[] {
   const assetById = new Map(workspace.assets.map((a) => [a.id, a]));
   const selected: Asset[] = [];
   const seen = new Set<string>();
@@ -248,7 +248,7 @@ export function buildMultiRefSlotBindingHeader(
   return `【多图参考绑定】${bindings}。严禁将不同参考图的人物面部、服饰造型或道具交叉混穿。`;
 }
 
-function resolveActiveAssetVariant(shot: Shot, asset: Asset) {
+export function resolveActiveAssetVariant(shot: Shot, asset: Asset) {
   const variants = asset.variants ?? [];
   if (variants.length === 0) return null;
   const explicitId = shot.assetVariantMap?.[asset.id];

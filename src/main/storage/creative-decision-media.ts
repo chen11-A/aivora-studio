@@ -46,5 +46,5 @@ export function decisionMedia(dir: string) {
       ? "样片文件无法核验或内容已更换，请重新导入并选择。" : undefined };
   }
 
-  return { voice, sample };
+  return { voice, sample, read };
 }

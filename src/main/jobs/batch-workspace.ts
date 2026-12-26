@@ -8,4 +8,5 @@ export type BatchWorkspace = {
   previous?: ReadonlyMap<string, Shot>;
   catalog?: ReturnType<GlobalConfigStore["getSnapshot"]>;
   inspectOnly?: boolean;
+  decisions?: import("./sample-approval").DecisionIndex;
 };

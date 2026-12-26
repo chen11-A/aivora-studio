@@ -1,3 +1,4 @@
+import { shotDecisionBasis } from "./sample-approval";
 import { xaiMediaProblem } from "../../shared/xai-api";
 import { approvalEditBasis } from "../jobs/approval-edit-basis";
 import { evaluateFirstLastFeasibility } from "../../shared/first-last-feasibility";
@@ -428,6 +429,7 @@ export function buildGenerationPlan(params: {
     projectId: input.projectId,
     shotId: input.shotId,
     assetId: input.assetId ?? null,
+    ...(shot && !flowExportOnly ? shotDecisionBasis(projects, ws, shot, params.workspaceSnapshot) : {}),
     editBasis: shot ? approvalEditBasis(shot) : undefined,
     shotTitle: portraitInfo
       ? portraitInfo.title

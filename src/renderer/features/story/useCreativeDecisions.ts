@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { CreativeDecision, CreativeScope } from "@shared/types/creative-decision";
+import type { CreativeDecision, CreativeScope, CreativeResponse } from "@shared/types/creative-decision";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { captureWorkspaceReply, cleanIpcError } from "../../store/studio-session";
 import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
@@ -29,7 +29,7 @@ export function useCreativeDecisions(scope: CreativeScope) {
     return () => { ++epoch.current; };
   }, [scope, workspace, saveState, revision]);
 
-  async function record(item: CreativeDecision, accept: boolean) {
+  async function record(item: CreativeDecision, accept: boolean, response?: CreativeResponse, note?: string) {
     if (busy || !rows.includes(item)) return;
     const reply = captureWorkspaceReply();
     const seq = epoch.current;
@@ -40,7 +40,7 @@ export function useCreativeDecisions(scope: CreativeScope) {
       if (!(await flushPendingSaves())) throw new Error("请先完成保存。");
       if (!valid()) return;
       const next = await getDesktopClient().saveCreativeDecision({
-        scope, topic: item.topic, expectedRevision: item.revision, expectedBasis: item.basis, accept,
+        scope, topic: item.topic, expectedRevision: item.revision, expectedBasis: item.basis, accept, response, note,
       });
       if (valid()) setRows(next);
     } catch (err) {

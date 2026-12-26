@@ -21,3 +21,10 @@ export function createCreativeJournal(db: SqliteDriver): void {
     END;
   `);
 }
+
+// Existing decisions, including voice locks, retain their original accepted flag.
+export function createCreativeDetails(db: SqliteDriver): void {
+  if (!db.all<{ name: string }>("PRAGMA table_info(creative_decisions)").some(column => column.name === "detail_json")) {
+    db.exec("ALTER TABLE creative_decisions ADD COLUMN detail_json TEXT");
+  }
+}

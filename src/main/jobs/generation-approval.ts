@@ -1,3 +1,4 @@
+import { shotDecisionBasis } from "./sample-approval";
 import { estimateXaiMedia, xaiMediaProblem } from "../../shared/xai-api";
 import { speechReuse } from "./speech-partial";
 import { textOutboundScope } from "./outbound-check";
@@ -119,8 +120,10 @@ export function assertGenerationCurrent(plan: GenerationPlan, snap: LockedProvid
   if (paused?.() || Date.now() >= expiresAt) throw new Error("任务已暂停或批准已过期，请重新确认。");
   assertBillingIdentity(config, snap, plan.projectId);
   const capability = plan.kind === "speech" ? "tts" : plan.kind;
-  const shot = plan.assetId || plan.lockedInput.seamContinuationOverride ? null
-    : projects.openProject(plan.projectId).shots.find(s => s.id === plan.shotId);
+  const ws = plan.assetId || plan.lockedInput.seamContinuationOverride ? null : projects.openProject(plan.projectId);
+  const shot = ws?.shots.find(s => s.id === plan.shotId);
+  if (plan.creativeBasis && (!ws || !shot || plan.creativeBasis !== shotDecisionBasis(projects, ws, shot).creativeBasis))
+    throw new Error("本镜的创作决定或样片依据已变化，请重新核对订单。");
   const binding = shot?.modelOverride?.[capability] ?? config.getSnapshot().routing[capability];
   if (!binding || binding.source !== snap.source || binding.sourceId !== snap.sourceId ||
       binding.modelId !== snap.modelId || generationQuote(plan, snap) !== snap.approvedCents)

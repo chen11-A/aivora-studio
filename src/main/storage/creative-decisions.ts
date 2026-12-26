@@ -1,9 +1,11 @@
-import { createHash } from "node:crypto";
+import { z } from "zod";
+import { sampleRisksForShot } from "../../shared/creative-risks";
+import type { ProjectWorkspace } from "../../shared/types/domain";
+import type { CreativeDependency, SampleCoverage } from "../../shared/types/creative-decision";
+import { digest, shotDependencies } from "./creative-shot-dependencies";
+import { inspectSample, sampleRange } from "./creative-sample";
 import type { CreativeChange, CreativeDecision, CreativeScope, CreativeTopic } from "../../shared/types/creative-decision";
 import type { RouteBinding } from "../../shared/types/provider";
-import { resolveShotEffectiveZone } from "../../shared/continuity-validator";
-import { resolveShotSceneAsset } from "../../shared/prompt-compiler";
-import { resolveActiveVisualTake } from "../../shared/media-selection";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import type { GlobalConfigStore } from "./global-store";
 import type { ProjectStore } from "./project-store";
@@ -14,17 +16,73 @@ import { rowToAsset } from "./media-import";
 import { decisionMedia } from "./creative-decision-media";
 
 type Stores = { projects: ProjectStore; globalConfig: GlobalConfigStore };
-type RecordRow = { accepted: number; revision: number; basis: string; summary: string; saved_at: string };
+type RecordRow = { detail_json: string | null; accepted: number; revision: number; basis: string; summary: string; saved_at: string };
 
 function scopeId(scope: CreativeScope): string {
   return "actorId" in scope ? scope.actorId : scope.episodeId;
 }
 
-function digest(value: unknown) {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const detailSchema = z.object({
+  note: z.string().max(400).optional(),
+  response: z.enum(["returned", "paused"]).optional(),
+  sampleShotIds: z.array(z.string().min(1)).optional(),
+  dependencies: z.array(z.object({ shotId: z.string(), basis: z.string() })).optional(),
+});
+function parseDetail(raw: string | null | undefined): z.infer<typeof detailSchema> {
+  if (!raw) return {};
+  try { return detailSchema.parse(JSON.parse(raw)); }
+  catch { throw new Error("创作记录无法解析，请先核对作品备份。"); }
 }
 
-function current(db: SqliteDriver, dir: string, config: GlobalConfigStore, scope: CreativeScope) {
+type SampleRow = RecordRow & { sample_shot_id: string | null };
+function sampleHistory(db: SqliteDriver, projectId: string, episodeId: string) {
+  const rows = db.all<SampleRow>(
+    "SELECT * FROM creative_decisions WHERE project_id=? AND topic='sample' AND scope_id=? ORDER BY revision DESC",
+    projectId, episodeId);
+  const seen = new Set<string>();
+  return rows.map(row => {
+    const detail = parseDetail(row.detail_json);
+    const ids = detail.sampleShotIds ?? (row.sample_shot_id ? [row.sample_shot_id] : []);
+    return { row, detail, ids };
+  }).filter(({ ids }) => {
+    const key = JSON.stringify(ids);
+    if (!ids.length || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+function coverageFor(ws: ProjectWorkspace, episodeId: string, history: ReturnType<typeof sampleHistory>,
+  media: ReturnType<typeof decisionMedia>, dependencies: CreativeDependency[]): SampleCoverage[] {
+  const projectId = ws.project.id;
+  const ep = ws.episodes.find(e => e.id === episodeId && e.projectId === projectId);
+  if (!ep) throw new Error("请核对样片所属分集。");
+  const shots = ws.shots.filter(s => s.episodeId === episodeId).sort((a, b) => a.orderIndex - b.orderIndex);
+  const script = digest([ep.scriptText, ep.contentMode, ep.adaptationSourceText]);
+  return history.map(({ row, ids, detail }) => {
+    const range = sampleRange({ projectId, episodeId }, shots, ids);
+    const sample = inspectSample(ws, episodeId, range, media, dependencies);
+    const basis = digest([projectId, "sample", episodeId, [script, sample.body]]);
+    const risks = [...new Set(range.flatMap((s, i) => sampleRisksForShot(s, range[i - 1])))];
+    return { shotIds: ids, revision: row.revision, summary: row.summary, note: detail.note, basis, risks,
+      status: !row.accepted ? (detail.response ?? "withdrawn") :
+        row.basis !== basis || sample.blocked ? "changed" : "accepted" };
+  });
+}
+
+// Read-only. Never infer permission from a different clip or from a renderer's previous result.
+export function readSampleCoverage(db: SqliteDriver, ws: ProjectWorkspace, episodeId: string,
+  shotIds?: readonly string[]): SampleCoverage[] {
+  const history = sampleHistory(db, ws.project.id, episodeId)
+    .filter(({ ids }) => !shotIds || ids.some(id => shotIds.includes(id)));
+  if (!history.length) return [];
+  const included = new Set(history.flatMap(s => s.ids));
+  const shots = ws.shots.filter(s => s.episodeId === episodeId && included.has(s.id));
+  const media = decisionMedia(ws.dirPath);
+  const dependencies = shotDependencies(ws, shots, loadLatestVisualSpecs(db, ws.project.id), media);
+  return coverageFor(ws, episodeId, history, media, dependencies);
+}
+
+function current(db: SqliteDriver, dir: string, config: GlobalConfigStore, scope: CreativeScope): CreativeDecision[] {
   const { projectId } = scope;
   const media = decisionMedia(dir);
   function item(topic: CreativeTopic, summary: string, body: unknown, blocked?: string): CreativeDecision {
@@ -32,10 +90,17 @@ function current(db: SqliteDriver, dir: string, config: GlobalConfigStore, scope
     const row = db.get<RecordRow>(
       "SELECT * FROM creative_decisions WHERE project_id=? AND topic=? AND scope_id=? ORDER BY revision DESC LIMIT 1",
       projectId, topic, scopeId(scope));
+    const prior = parseDetail(row?.detail_json);
+    const responses = topic === "voice" ? undefined : db.all<RecordRow>(
+      "SELECT * FROM creative_decisions WHERE project_id=? AND topic=? AND scope_id=? AND accepted=0 AND detail_json IS NOT NULL ORDER BY revision DESC",
+      projectId, topic, scopeId(scope)).flatMap(old => {
+        const { response, note } = parseDetail(old.detail_json);
+        return response ? [{ revision: old.revision, summary: old.summary, savedAt: old.saved_at, response, note }] : [];
+      });
     return {
-      topic, summary, basis, blocked, revision: row?.revision ?? 0,
-      status: !row ? "pending" : !row.accepted ? "withdrawn" : row.basis !== basis || blocked ? "changed" : "accepted",
-      ...(row ? { previous: { basis: row.basis, summary: row.summary, savedAt: row.saved_at } } : {}),
+      topic, summary, basis, blocked, responses, revision: row?.revision ?? 0,
+      status: !row ? "pending" : !row.accepted ? (prior.response ?? "withdrawn") : row.basis !== basis || blocked ? "changed" : "accepted",
+      ...(row ? { previous: { basis: row.basis, summary: row.summary, savedAt: row.saved_at, note: prior.note, response: prior.response } } : {}),
     };
   }
   if ("actorId" in scope) {
@@ -60,50 +125,38 @@ function current(db: SqliteDriver, dir: string, config: GlobalConfigStore, scope
   const ws = readWorkspaceFromDb(db, projectId, dir);
   const ep = ws.episodes.find(e => e.id === scope.episodeId && e.projectId === projectId);
   if (!ep) throw new Error("分集已变化，请重新打开。");
-  const shots = ws.shots.filter(s => s.episodeId === ep.id);
+  const shots = ws.shots.filter(s => s.episodeId === ep.id).sort((a, b) => a.orderIndex - b.orderIndex);
   const scenes = ws.scenes.filter(s => s.episodeId === ep.id);
-  const saved = db.get<{ sample_shot_id: string | null }>(
-    "SELECT sample_shot_id FROM creative_decisions WHERE project_id=? AND topic='sample' AND scope_id=? ORDER BY revision DESC LIMIT 1",
-    projectId, ep.id);
-  const shot = shots.find(s => s.id === (scope.shotId ?? saved?.sample_shot_id));
-  if (scope.shotId !== undefined && !shot) throw new Error("样片不在当前分集。");
+  const history = sampleHistory(db, projectId, ep.id);
+  const recorded = history[0]?.ids ?? [];
+  const range = sampleRange(scope, shots, recorded);
   const specs = loadLatestVisualSpecs(db, projectId).filter(v =>
     v.scope === "project" || (v.scope === "scene" ? scenes : shots).some(s => s.id === v.scopeId));
-  // Preserve per-shot assignments, not just the episode's set of asset IDs.
-  // Scene and order also select implicit variants, even without an explicit map.
-  const assignments = shots.map(s => ({
-    id: s.id, scene: s.sceneId, order: s.orderIndex,
-    characters: s.characterAssetIds, props: s.propAssetIds ?? [], required: s.requiredRefAssetIds ?? [],
-    variants: Object.entries(s.assetVariantMap ?? {}).sort(([a], [b]) => a.localeCompare(b)),
-    zones: (["in", "out"] as const).map(edge => ({
-      zone: resolveShotEffectiveZone(ws, s, edge),
-      assetId: resolveShotSceneAsset(ws, s, edge)?.id,
-    })),
-    speaker: s.speakerAssetId,
-    turns: (s.dialogueTurns ?? []).map(t => [t.id, t.speakerAssetId, t.isOffScreen]),
-    first: s.selectedImageTakeId, last: s.endFrameMediaPath, motion: s.referenceVideoPath,
-  }));
-  const refs = new Set([
-    ...specs.flatMap(v => v.content.referenceAssetIds),
-    ...scenes.flatMap(s => [s.locationAssetId, ...(s.sceneReferenceAssetIds ?? [])]),
-    ...assignments.flatMap(a => a.zones.flatMap(z => [z.zone.sceneAssetId, z.assetId])),
-    ...shots.flatMap(s => [
-      ...s.characterAssetIds, ...(s.propAssetIds ?? []), ...(s.requiredRefAssetIds ?? []),
-      s.speakerAssetId, ...(s.dialogueTurns ?? []).map(t => t.speakerAssetId),
-    ]),
-  ]);
-  const assets = ws.assets.filter(a => refs.has(a.id)).sort((a, b) => a.id.localeCompare(b.id));
+  const dependencies = shotDependencies(ws, shots, specs, media);
+  const savedStyle = db.get<{ detail_json: string | null }>(
+    "SELECT detail_json FROM creative_decisions WHERE project_id=? AND topic='style' AND scope_id=? ORDER BY revision DESC LIMIT 1",
+    projectId, ep.id);
+  const old = parseDetail(savedStyle?.detail_json).dependencies;
+  const prior = new Map(old?.map(d => [d.shotId, d.basis]));
   const style = digest([ws.project.stylePreset, ws.project.aspectRatio,
-    specs.map(v => [v.scope, v.scopeId, v.revision, v.contentSha256, v.frozen]),
-    scenes.map(s => [s.id, s.locationAssetId, s.sceneReferenceAssetIds, s.locationZoneId, s.locationZoneLabel]),
-    assignments,
-    assets.map(a => [a.id, a.kind, a.name, a.description, a.lightingNotes, a.lockedRef, a.mediaPath, a.mediaSha256, a.variants])]);
+    dependencies.map(d => [d.shotId, d.basis]),
+    !shots.length ? specs.map(v => [v.scopeId, v.contentSha256]) : null]);
   const script = digest([ep.scriptText, ep.contentMode, ep.adaptationSourceText]);
   const cut = computeEpisodeExportSnapshotDigest(ws, ep.id);
-  const voices = assets.filter(a => a.kind === "character").map(a => [a.id, ...media.voice(a).body]);
-  const production = digest([script, style, cut, voices]);
-  const visual = shot && resolveActiveVisualTake(shot, ws.takes);
-  const sample = media.sample(visual);
+  const production = digest([script, style, cut, shots.map(s => [s.speechStyle, s.performanceSheet, s.spatialBlocking,
+    s.continuityPlan, s.visualPrompt, s.negativePrompt, s.videoGenMode, s.locked])]);
+  const sample = inspectSample(ws, ep.id, range, media, dependencies);
+  const sampleShotIds = range.map(s => s.id);
+  const coverage = coverageFor(ws, ep.id, history, media, dependencies);
+  const selected = history.find(e => JSON.stringify(e.ids) === JSON.stringify(sampleShotIds));
+  const selectedStatus = coverage.find(c => c.revision === selected?.row.revision);
+  // The episode revision remains the compare-and-swap token even when editing an older range.
+  const sampleItem = item("sample", sample.summary, [script, sample.body], sample.blocked);
+  if (sampleShotIds.length) {
+    sampleItem.status = selectedStatus?.status ?? "pending";
+    sampleItem.previous = selected ? { summary: selected.row.summary, basis: selected.row.basis,
+      savedAt: selected.row.saved_at, note: selected.detail.note, response: selected.detail.response } : undefined;
+  }
   const policy = db.get<{ max_budget_cents: number; hard_freeze: number; currency: string }>(
     "SELECT max_budget_cents,hard_freeze,currency FROM budget_policies WHERE project_id=?", projectId);
   const cap = policy?.max_budget_cents ?? 0;
@@ -117,11 +170,10 @@ function current(db: SqliteDriver, dir: string, config: GlobalConfigStore, scope
   return [
     item("script", `${ep.title} · ${ep.scriptText.length} 字`, script,
       !ep.scriptText.trim() || ep.contentMode === "idea" ? "请先保存剧本。" : undefined),
-    item("style", `${ws.project.stylePreset} · ${ws.project.aspectRatio} · ${specs.length} 项视觉规范`, style),
-    { ...item("sample", shot && visual ? `${shot.title} · 已采用 V${visual.versionNumber}` : "本集代表镜",
-      [production, shot?.id, visual?.id, visual?.mediaPath, visual?.mediaSha256, sample.sha],
-      sample.blocked),
-      sampleShotId: shot?.id },
+    { ...item("style", `${ws.project.stylePreset} · ${ws.project.aspectRatio} · ${specs.length} 项视觉规范`, style),
+      dependencies: dependencies.map(d => ({ ...d, changed: !!old && prior.get(d.shotId) !== d.basis })),
+      removedShotIds: old?.filter(d => !dependencies.some(c => c.shotId === d.shotId)).map(d => d.shotId) },
+    { ...sampleItem, sampleShotId: range[0]?.id, sampleShotIds, coverage },
     item("budget", `作品上限 · ${budget} · 仅记录本集意向`, [production, policy, routes, overrides]),
     item("final", `${shots.length} 镜 · ${signed ? "本版已有审片签核" : "待审片签核"}`,
       [production, signed], signed && shots.length ? undefined : "请先在交付流程签核当前版本。"),
@@ -133,25 +185,31 @@ export function readCreativeDecisions(deps: Stores, scope: CreativeScope) {
 }
 
 export function saveCreativeDecision(deps: Stores, change: CreativeChange) {
-  const { scope, topic, accept } = change;
+  const { scope, topic, accept, response, note } = change;
+  if (response !== undefined && (accept !== false || topic === "voice" ||
+      (response !== "returned" && response !== "paused")))
+    throw new Error("当前决定不能退回或暂停。");
+  if (note !== undefined && (typeof note !== "string" || note.length > 400))
+    throw new Error("意见最多 400 字。");
+  if (response === "returned" && !note?.trim()) throw new Error("请填写需要修改之处。");
   return deps.projects.withProjectDb(scope.projectId, (db, dir) => db.transaction(() => {
     const items = current(db, dir, deps.globalConfig, scope);
     const target = items.find(item => item.topic === topic);
     if (!target || typeof accept !== "boolean" || target.revision !== change.expectedRevision ||
         target.basis !== change.expectedBasis) throw new Error("依据或确认记录已变化，请刷新后再决定。");
     if (accept && target.blocked) throw new Error(target.blocked);
-    if (accept ? target.status === "accepted" : !["accepted", "changed"].includes(target.status))
+    if (topic === "sample" && !target.sampleShotIds?.length)
+      throw new Error("请先指定本集连续样片范围。");
+    if (!response && (accept ? target.status === "accepted" : !["accepted", "changed", "paused", "returned"].includes(target.status)))
       throw new Error("确认状态已变化，请刷新。");
     const savedAt = new Date().toISOString();
-    db.run(`INSERT INTO creative_decisions(project_id,topic,scope_id,revision,basis,summary,saved_at,accepted,sample_shot_id)
-      VALUES(?,?,?,?,?,?,?,?,?)`, scope.projectId, topic, scopeId(scope), target.revision + 1, target.basis,
-      target.summary, savedAt, accept ? 1 : 0, target.sampleShotId ?? null);
+    const detail = JSON.stringify({ response, note: response ? note?.trim() : undefined,
+      sampleShotIds: target.sampleShotIds,
+      dependencies: target.dependencies?.map(({ shotId, basis }) => ({ shotId, basis })) });
+    db.run(`INSERT INTO creative_decisions(project_id,topic,scope_id,revision,basis,summary,saved_at,accepted,sample_shot_id,detail_json)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`, scope.projectId, topic, scopeId(scope), target.revision + 1, target.basis,
+      target.summary, savedAt, accept ? 1 : 0, target.sampleShotId ?? null, detail);
     db.run("UPDATE projects SET updated_at=? WHERE id=?", savedAt, scope.projectId);
-    if (topic === "voice" && !accept && target.status === "changed")
-      return current(db, dir, deps.globalConfig, scope);
-    return items.map(item => item !== target ? item : {
-      ...target, revision: target.revision + 1, status: accept ? "accepted" as const : "withdrawn" as const,
-      previous: { summary: target.summary, basis: target.basis, savedAt },
-    });
+    return current(db, dir, deps.globalConfig, scope);
   }));
 }
