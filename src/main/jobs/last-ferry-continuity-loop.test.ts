@@ -309,6 +309,15 @@ describe("《最后一班渡船》结构化连戏场记与旧工程兼容回归"
     expect(last).toContain("钥匙：沈叔持有（右手）");
     expect(last).not.toContain("林晚持有");
     expect(motion).toContain("开场由林晚持有，收镜交到沈叔手上");
+    const switched = structuredClone(shotB);
+    const sheet = switched.performanceSheet!;
+    sheet.allowedChanges = [];
+    sheet.continuityOut!.propHolders = [{ ...sheet.continuityIn!.propHolders![0]!, hand: "left" }];
+    const handoff = compileConcreteContinuityDirectives(wsAfter, switched, shotA, "video").join("；");
+    expect(handoff).toContain("始终由林晚持有");
+    expect(handoff).toContain("开场林晚·右手");
+    expect(handoff).toContain("收镜林晚·左手");
+    expect(handoff).not.toContain("不换手");
     expect(buildShotEndFramePrompt(wsAfter, shotB)).toContain("目标尾帧静态画面");
   });
 

@@ -157,10 +157,12 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
     input.durationSec !== undefined && input.trimOutSec === undefined
       ? isSplitSubClip ? Number((nextTrimIn + input.durationSec).toFixed(3)) : 0
       : nextTrimOut;
+  // A performance-sheet or metadata save must preserve an explicit shot length even when the source cut is shorter.
+  const editingTrim = input.trimInSec !== undefined || input.trimOutSec !== undefined;
   const nextDuration =
     input.durationSec !== undefined
       ? input.durationSec
-      : effectiveTrimOut > nextTrimIn + 0.2
+      : editingTrim && effectiveTrimOut > nextTrimIn + 0.2
         ? Number((effectiveTrimOut - nextTrimIn).toFixed(2))
         : Number(row.duration_sec ?? 3);
   const nextCharIdsJson =

@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { formatFlowPromptForShot } from "../../shared/performance-sheet";
+import { evaluatePerformanceSheetState, formatFlowPromptForShot } from "../../shared/performance-sheet";
 import { OAuthManager } from "../auth/auth-manager";
 import { createSecretVault } from "../auth/secret-vault";
 import { exportExternalShotPack } from "../media/external-pack";
@@ -240,9 +240,39 @@ describe("《最后一班渡船》端到端抓包、尾帧接缝与换版保护�
 
     const queue = new GenerationJobQueue(projects, globalConfig, oauth, mockFetch, 1, 2);
 
+    // These hand-written sheets predate the tail selection. Exercise the real
+    // review barrier, then explicitly keep the beats against the current takes.
+    const reviewSheet = (shotId: string) => {
+      const workspace = projects.openProject(projectId);
+      const shot = workspace.shots.find((s) => s.id === shotId)!;
+      const { currentDigest } = evaluatePerformanceSheetState(workspace, shot);
+      projects.updateShot({
+        projectId, shotId,
+        performanceSheet: { ...shot.performanceSheet!, dependencyDigest: currentDigest, updatedAt: new Date().toISOString() },
+      });
+      const reviewed = projects.openProject(projectId);
+      const saved = reviewed.shots.find((s) => s.id === shotId)!;
+      expect(saved.durationSec).toBe(shot.durationSec);
+      expect(saved.trimInSec).toBe(shot.trimInSec);
+      expect(saved.trimOutSec).toBe(shot.trimOutSec);
+      expect(saved.performanceSheet?.dependencyDigest).toBe(currentDigest);
+      expect(saved.performanceSheet?.beats).toEqual(shot.performanceSheet?.beats);
+      expect(evaluatePerformanceSheetState(reviewed, saved).status).toBe("ready");
+    };
+    const unreviewed = queue.preparePlan({ projectId, shotId: shotB.id, kind: "video" });
+    expect(unreviewed.canRun).toBe(false);
+    expect(unreviewed.blockingReason).toContain("已采用的表演单待复核");
+    expect(capturedRequests).toHaveLength(0);
+    expect(projects.openProject(projectId).shots.find((s) => s.id === shotB.id)).toMatchObject({
+      durationSec: 5, trimInSec: 1, trimOutSec: 3.5,
+    });
+    reviewSheet(shotB.id);
+    reviewSheet(shotC.id);
+
     // ---- 3A-1. Dispatch REAL Seedance multimodal_ref request for 镜B (露天码头交接钥匙) ----
     const planB = queue.preparePlan({ projectId, shotId: shotB.id, kind: "video" });
-    expect(planB.canRun).toBe(true);
+    expect(planB.canRun, planB.blockingReason ?? undefined).toBe(true);
+    expect(planB.usedPerformanceSheet).toBe(true);
     expect(planB.injectedRefs.map((r) => r.name)).toContain("露天码头");
     expect(planB.injectedRefs.map((r) => r.name)).not.toContain("雨棚");
     expect(planB.continuityDirectives).toEqual(
@@ -288,7 +318,8 @@ describe("《最后一班渡船》端到端抓包、尾帧接缝与换版保护�
 
     // ---- 3A-2. Dispatch REAL Seedance multimodal_ref request for 镜C (沈叔持钥匙目送) ----
     const planC = queue.preparePlan({ projectId, shotId: shotC.id, kind: "video" });
-    expect(planC.canRun).toBe(true);
+    expect(planC.canRun, planC.blockingReason ?? undefined).toBe(true);
+    expect(planC.usedPerformanceSheet).toBe(true);
     expect(planC.upstreamAdoptedTake?.shotId).toBe(shotB.id);
     expect(planC.upstreamAdoptedTake?.takeId).toBe(takeBV1.id);
     expect(planC.upstreamAdoptedTake?.trimInSec).toBe(1.0);
