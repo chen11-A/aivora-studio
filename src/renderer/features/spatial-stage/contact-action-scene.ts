@@ -128,17 +128,20 @@ export function createContactScene(canvas: HTMLCanvasElement, plan: ContactActio
     link(hand, point(3.3 + 0.3 * i, 1.42, z), point(3.1 + 0.3 * i, 0.48, z), 0.41 - i * 0.026);
   }
   ellipsoid(hand, point(10, 1, -0.4), point(4.6, 1.5, 2.15), plan.sleeveColor);
-  const hasFingers = plan.steps.some(s => s.kind === "touch" || s.kind === "pinch");
+  ellipsoid(hand, point(20, 1.1, -0.4), point(12, 1.45, 2.1), plan.sleeveColor);
+  const hasFingers = plan.steps.some(s => s.kind === "touch" || s.kind === "pinch" || s.kind === "turn");
   hand.visible = hasFingers;
   let time = 0;
   function draw(seconds: number) {
     time = seconds;
-    const { leafAngles, contact, pinch, pullCm, offsetCm } = sampleContactAction(plan, time);
+    const { leafAngles, pageContact, contact, pinch, pullCm, offsetCm } = sampleContactAction(plan, time);
+    const tip = point(0, 0, 0);
     leaves.forEach((leaf, index) => {
       const angle = (leafAngles[index] ?? 0) * Math.PI / 180;
       const strips = pageSections(angle);
       const coords = leaf.geometry.getAttribute("position");
       leaf.position.y = 0.32 - 0.06 * index * Math.cos(angle);
+      if (index === leafAngles.length - 1) tip.copy(strips[divisions]!).add(leaf.position);
       for (let j = 0; j < 2; j++) strips.forEach((v, i) =>
         coords.setXYZ(i + j * (divisions + 1), v.x, v.y, (j - 0.5) * depth));
       coords.needsUpdate = true;
@@ -150,7 +153,19 @@ export function createContactScene(canvas: HTMLCanvasElement, plan: ContactActio
       (plan.insert ? 0.09 : leafAngles.length < turns ? 0.325 : 0.19) + 1.35 * (1 - contact), 1.7);
     thumb.visible = plan.insert;
     thumb.rotation.z = 0.21 * (1 - pinch) + 0.33 * (1 - contact);
-    const focus = point(up ? 5 : 7.6, 0.65, up ? -4.8 : -1);
+    // The pad centre is 0.465 cm above the local origin, with radius 0.44.
+    // Follow the rendered strip endpoint, including its bend and stack height.
+    hand.rotation.y = -(Math.PI / 2 + edge.rotation.y) * pageContact;
+    if (pageContact > 0) {
+      tip.z = 3.9;
+      tip.y -= 0.025;
+      edge.updateMatrixWorld();
+      hand.position.lerp(edge.worldToLocal(tip), pageContact);
+      hand.position.y += 2.5 * Math.sin(Math.PI * pageContact);
+      thumb.rotation.z *= 1 - pageContact;
+      thumb.visible = pageContact < 0.15 && plan.insert;
+    }
+    const focus = point(up ? 5 : turns ? 3 : 7.6, 0.65, up ? -4.8 : -1);
     camera.position.copy(focus).add(point(2, 35, 23));
     camera.lookAt(focus);
     renderer.render(scene, camera);
@@ -158,7 +173,7 @@ export function createContactScene(canvas: HTMLCanvasElement, plan: ContactActio
   const resize = () => {
     const w = Math.max(1, canvas.clientWidth), h = Math.max(1, canvas.clientHeight);
     renderer.setSize(w, h, false);
-    const half = Math.max(up ? 12 : 9, 16 * h / w);
+    const half = Math.max(up ? 12 : 9, (turns ? 19 : 16) * h / w);
     camera.left = -half * w / h; camera.right = -camera.left;
     camera.top = half; camera.bottom = -half;
     camera.updateProjectionMatrix();

@@ -10,6 +10,18 @@ function compile(visualPrompt: string, ...actions: string[]) {
 }
 
 describe("paper contact preview", () => {
+  it("seats the finger on the free edge before either page moves, independently of the insert", () => {
+    const plan = compile("翻书后抽出纸条", "翻开书页", "翻到夹页", "夹紧纸角", "抽出两厘米");
+    for (const start of [0, 1]) {
+      expect(sampleContactAction(plan, start + 0.13)).toMatchObject({ pageAngleDeg: 0, pageContact: 1, pinch: 0 });
+      for (let frame = 0; frame < 24; frame++) {
+        const s = sampleContactAction(plan, start + frame / 24);
+        if (s.pageAngleDeg > 0 && s.pageAngleDeg < 180) expect(s.pageContact).toBe(1);
+        expect([s.contact, s.pinch, s.pullCm]).toEqual([0, 0, 0]);
+      }
+    }
+    expect(sampleContactAction(plan, 3)).toMatchObject({ pageContact: 0, pinch: 1, pullCm: 0 });
+  });
   it("keeps a covered insert still until a pinch, then exposes half and holds", () => {
     const sheet = ShotPerformanceSheetSchema.parse({ sourceMode: "ai",
       keepConstraints: ["上层纸遮住尚未抽出的部分"],
@@ -40,6 +52,17 @@ describe("paper contact preview", () => {
     expect(sampleContactAction(plan, 3)).toMatchObject({ contact: 1, pinch: 1, pullCm: 0 });
     expect(sampleContactAction(plan, 4).pullCm).toBe(2);
     expect(sampleContactAction(plan, 3.5).pullCm).toBe(1);
+  });
+  it("distinguishes an already open book from an instruction to turn another page", () => {
+    const plan = compile("已翻开的书本，指尖夹住纸角抽出半张。",
+      "保留原有手位和已翻开的书本状态", "书页保持平稳，仅露出纸角",
+      "拇指与食指夹紧纸角", "带动纸张滑出，露出约半张");
+    expect(plan.steps.map(s => s.kind)).toEqual(["hold", "hold", "pinch", "pull"]);
+    expect(plan.gaps).toEqual([]);
+    expect(sampleContactAction(plan, 1.5)).toMatchObject({ leafAngles: [], pinch: 0, pullCm: 0 });
+    expect(sampleContactAction(plan, 4).exposureCm).toBeCloseTo(6);
+    const turn = compile("手指按在已经翻开的书页上，随后翻开下一页。");
+    expect(turn.steps.filter(s => s.kind === "turn")).toHaveLength(1);
   });
   it("does not invent a pull from turning or pausing", () => {
     const p = compile("翻书，手指在页上轻轻停顿，不叠加悬浮纸笺。");

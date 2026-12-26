@@ -87,6 +87,7 @@ export function compileContactAction(shot: Input): ContactActionPlan {
         if (forbidden.test(prefix) || /^(?:钥匙|门|书签|手机|杯子|剑)/.test(clause.slice(m.index! + m[0].length))) continue;
         const kind = kindOf(m[0]);
         if (kind === "turn") {
+          if (/(?:已|已经|早已|早就)(?:被)?$/.test(prefix) && m[0] === "翻开") continue;
           if (parts.at(-1)?.kind === "turn") continue;
           if (turns >= 2 || gripped) { gap("仅支持夹纸前连续翻两页。"); continue; }
           turns++;
@@ -111,6 +112,11 @@ export function compileContactAction(shot: Input): ContactActionPlan {
         if (parts.at(-1)?.kind !== kind || kind === "pull") parts.push({ kind, text: clause, distanceCm });
       }
     }
+    // A settled page describes a state. Do not add another turn or allocate
+    // time to a pause when this beat also contains a real movement.
+    if (!parts.length && /已(?:经)?(?:被)?翻开|保持(?:原位|平稳|不动|原状)|维持原状/.test(beat.action)) {
+      parts.push({ kind: "hold", text: beat.action });
+    }
     if (!parts.length) {
       if (beats) gap(beat.timeRange + " 未识别可演动作，保持上一状态。");
       continue;
@@ -132,6 +138,7 @@ export function sampleContactAction(plan: ContactActionPlan, timeSec: number) {
   const t = Math.max(0, Math.min(plan.durationSec, timeSec));
   let pageAngleDeg = 0, contact = 0, pinch = 0, pullCm = 0;
   const leafAngles: number[] = [];
+  let pageContact = 0;
   let active: ContactStep | null = null;
   const ease = (x: number) => x >= 1 ? 1 : x * x * (3 - 2 * x);
   for (const step of plan.steps) {
@@ -139,7 +146,13 @@ export function sampleContactAction(plan: ContactActionPlan, timeSec: number) {
     if (t < step.endSec || t === step.endSec && t === plan.durationSec) active = step;
     const u = (t - step.startSec) / (step.endSec - step.startSec);
     switch (step.kind) {
-      case "turn": pageAngleDeg = 180 * ease(u); leafAngles.push(pageAngleDeg); break;
+      case "turn": {
+        // Seat the finger pad before lifting. The letter remains independent.
+        pageContact = ease(Math.max(0, Math.min(u / 0.12, (1 - u) / 0.12)));
+        pageAngleDeg = 180 * ease(Math.max(0, (u - 0.15) / 0.7));
+        leafAngles.push(pageAngleDeg);
+        break;
+      }
       case "touch": contact += (1 - contact) * ease(u); break;
       case "pinch":
         contact += (1 - contact) * ease(u * 2);
@@ -153,5 +166,5 @@ export function sampleContactAction(plan: ContactActionPlan, timeSec: number) {
   const lastTurn = plan.steps.filter(s => s.kind === "turn").length;
   const covered = lastTurn > 0 && (leafAngles[lastTurn - 1] ?? 0) < 90;
   const exposureCm = covered ? 0 : offsetCm;
-  return { pageAngleDeg, leafAngles, contact, pinch, pullCm, offsetCm, exposureCm, active };
+  return { pageAngleDeg, leafAngles, pageContact, contact, pinch, pullCm, offsetCm, exposureCm, active };
 }

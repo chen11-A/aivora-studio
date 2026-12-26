@@ -13,6 +13,10 @@ export function ContactActionPreview({ shot, workspace }: { shot: Shot; workspac
     [visualPrompt, durationSec, performanceSheet, negativePrompt]);
   const stale = useMemo(() => plan.relevant && plan.source === "sheet" &&
     evaluatePerformanceSheetState(workspace, shot).status === "needs_review", [plan, workspace, shot]);
+  const description = [visualPrompt, ...(performanceSheet?.beats.map(b => b.action) ?? [])].join("，");
+  const entry = description.split(/[，。；,;\n]/).filter(c => !/不|禁止|勿|下一镜|上一镜/.test(c))
+    .map(c => c.match(/(?:手|指尖|指头|袖口)(?:部|指)?(?:由|自|从)(?:画面|画|屏幕|镜头)?(左|右)(?:侧|边)?(?:缓缓|慢慢|轻轻)?(?:入画|进入|伸入|伸进|探入)/)?.[1]).filter(Boolean);
+  const specified = new Set(entry).size === 1 ? entry[0] : undefined;
   if (!plan.relevant) return null;
   if (stale) return <p className="text-[11px] text-amber-400" data-testid="contact-action-stale">
     表演单待复核。请先确认沿用或更新表演单，再查看 3D 局部预演。
@@ -22,12 +26,13 @@ export function ContactActionPreview({ shot, workspace }: { shot: Shot; workspac
       <strong className="text-[var(--text-primary)]">手与纸张 · 3D 局部预演</strong>
       <span>{plan.source === "sheet" ? "表演单节拍" : "镜头描述"} · {durationSec}s</span>
     </div>
-    {plan.steps.length > 0 && <Player key={shot.id + JSON.stringify(plan)} plan={plan} />}
+    {plan.steps.length > 0 && <Player key={shot.id + JSON.stringify(plan) + specified} plan={plan} specified={specified} />}
     {plan.gaps.map(g => <p className="mt-1 text-amber-400" key={g}>{g}</p>)}
   </section>;
 }
 
-function Player({ plan }: { plan: ContactActionPlan }) {
+function Player({ plan, specified }: { plan: ContactActionPlan; specified?: string }) {
+  const [left, setLeft] = useState(plan.direction !== "up" && specified === "左");
   const canvas = useRef<HTMLCanvasElement>(null);
   const scene = useRef<{ draw: (t: number) => void; dispose: () => void } | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -63,8 +68,19 @@ function Player({ plan }: { plan: ContactActionPlan }) {
   const seek = (t: number) => { setPlaying(false); setTime(Math.min(durationSec, Math.max(0, t))); };
   const button = "cursor-pointer p-1 rounded hover:bg-[var(--bg-hover)] disabled:opacity-40";
   return <>
+    {plan.direction !== "up" && plan.steps.some(s => s.kind === "touch" || s.kind === "pinch") &&
+      <div className="mt-2 flex flex-wrap items-center gap-1" role="group" aria-label="仅预演手部入画方向">
+        {(["左", "右"] as const).map(side => <button type="button" key={side}
+          data-testid={side === "左" ? "contact-hand-left" : "contact-hand-right"}
+          aria-pressed={left === (side === "左")} onClick={() => setLeft(side === "左")}
+          className={button + (left === (side === "左") ? " bg-teal-500/20 text-teal-400" : " bg-[var(--bg-hover)]")}>
+          手从画{side}进入
+        </button>)}
+        <span>{specified ? "原文从画" + specified + "进入 · " : ""}仅镜像预演，不改导出</span>
+      </div>}
     <div className="relative my-2 overflow-hidden rounded-md">
-      <canvas ref={canvas} aria-label="纸页、手指和夹层的三维示意" className="block w-full aspect-[16/10]" />
+      <canvas ref={canvas} style={{ transform: left ? "scaleX(-1)" : undefined }}
+        aria-label="纸页、手指和夹层的三维示意" className="block w-full aspect-[16/10]" />
       {status !== "ready" && <div className="absolute inset-0 grid place-content-center p-3">
         {status === "error" ? "三维画面不可用，请检查 WebGL。仍可核对下方节拍。" : "正在准备三维画面…"}
       </div>}
@@ -83,7 +99,7 @@ function Player({ plan }: { plan: ContactActionPlan }) {
       <span className="tabular-nums">{time.toFixed(2)}s</span>
     </div>
     <output className="my-1 block tabular-nums" aria-live="off">
-      {Math.round(state.pageAngleDeg)}° · {state.pinch === 1 ? "已夹紧" : state.contact === 1 ? "已触纸" : "未接触"}
+      {Math.round(state.pageAngleDeg)}° · {state.pageContact === 1 ? "已触书页" : state.pinch === 1 ? "已夹紧" : state.contact === 1 ? "已触纸" : "未接触"}
       {plan.insert && " · 已抽 " + state.pullCm.toFixed(2) + " cm"}
       {state.exposureCm === 6 && " · 露出半张"}
     </output>
@@ -94,7 +110,7 @@ function Player({ plan }: { plan: ContactActionPlan }) {
         {step.startSec.toFixed(2)}s {contactLabels[step.kind]}
       </button>)}
     </div>
-    <p className="mt-1 text-[var(--text-muted)]">24 帧/秒 · {plan.insert ? "示意纸长 12 cm，" + (plan.direction === "up" ? "向上" : "向右") + "抽取。" : ""}
+    <p className="mt-1 text-[var(--text-muted)]">24 帧/秒 · {plan.insert ? "示意纸长 12 cm，" + (plan.direction === "up" ? "向上" : left ? "向左" : "向右") + "抽取。" : ""}
       只供核对动作，不写入镜头或发送给模型。</p>
   </>;
 }
