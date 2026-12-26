@@ -1,3 +1,4 @@
+import { defaultProviderRateLimiter } from "./provider-rate-limiter";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import path from "node:path";
 import { sha256FileSyncChunked } from "../storage/cas-file";
@@ -84,7 +85,8 @@ export async function runPaidMediaTool(input: ToolInput) {
         projects.withProjectDb(projectId, db => markBudgetEntryDispatched(db, entry, null, assertCurrent));
         dispatched = true;
       }
-      return (input.fetcher ?? fetch)(url, { ...init, redirect: "error" });
+      const transport = defaultProviderRateLimiter.monitor(`${creds.view.protocol}:${sourceId}`, capability, input.fetcher ?? fetch);
+      return transport(url, { ...init, redirect: "error" });
     };
     const commit = await input.execute(id => {
       if (!id.trim()) return;

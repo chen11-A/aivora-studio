@@ -17,6 +17,7 @@ import { getDesktopClient } from "../lib/desktop-client";
 import { getJobKindLabel } from "../lib/human-labels";
 import { useAiGenerationStore } from "../store/useAiGenerationStore";
 import { useStudioStore } from "../store/useStudioStore";
+import { isCurrentStudioSession, studioSessionToken } from "../store/studio-session";
 import { DrawerShell } from "./ui/OverlayShell";
 
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
@@ -41,10 +42,11 @@ export function JobDrawer() {
 
   const refreshOverview = useCallback(async () => {
     if (!projectId) return;
+    const token = studioSessionToken();
     const request = ++latestRequest.current;
     try {
       const next = await getDesktopClient().getBudgetOverview(projectId);
-      if (request === latestRequest.current) setOverview(next);
+      if (request === latestRequest.current && isCurrentStudioSession(token, projectId)) setOverview(next);
     } catch {
       // ignore transient error
     }
@@ -54,6 +56,20 @@ export function JobDrawer() {
     if (open && projectId) void refreshOverview();
     return () => { latestRequest.current += 1; };
   }, [open, projectId, jobStates, refreshOverview]);
+
+  const stopWaiting = async (jobId: string) => {
+    const token = studioSessionToken();
+    if (!isCurrentStudioSession(token, projectId)) return;
+    try {
+      const result = await getDesktopClient().cancelRunningJob({ projectId, jobId });
+      if (!isCurrentStudioSession(token, projectId)) return;
+      showToast(result.message);
+      void refreshJobs();
+      void refreshOverview();
+    } catch {
+      if (isCurrentStudioSession(token, projectId)) showToast("停止请求未得到确认，请刷新任务和账本，勿重复提交。");
+    }
+  };
 
   const hasRunning = jobs.some((j) => j.status === "running");
   useEffect(() => {
@@ -225,7 +241,7 @@ export function JobDrawer() {
                     ) : (
                       <AlertTriangle className="w-3 h-3" />
                     )}
-                    {isOk ? "已完成" : isRunning ? "生成中" : isUnknown ? "结果待查" : isCancelled ? "已取消" : "失败"}
+                    {isOk ? "已完成" : isRunning ? "排队或执行中" : isUnknown ? "结果与费用待核" : isCancelled ? "已取消" : "失败"}
                   </span>
                 </div>
 
@@ -239,18 +255,11 @@ export function JobDrawer() {
                     {isRunning && projectId && (
                       <button
                         type="button"
-                        onClick={() => {
-                          void getDesktopClient()
-                            .cancelRunningJob({ projectId, jobId: job.id })
-                            .then((res) => {
-                              showToast(res.message);
-                              void refreshJobs();
-                              void refreshOverview();
-                            });
-                        }}
+                        onClick={() => void stopWaiting(job.id)}
+                        title="未发送时取消排队。已发送时只停止本地等待，服务方仍可能计费。"
                         className="aivora-pressable text-[var(--accent-amber-text)] hover:underline cursor-pointer"
                       >
-                        {job.remoteTaskId ? "停止本地等待" : "取消排队"}
+                        {job.remoteTaskId ? "停止本地等待" : "取消排队或停止等待"}
                       </button>
                     )}
                     {job.shotId && (
@@ -270,6 +279,9 @@ export function JobDrawer() {
                   </div>
                 </div>
 
+                {isRunning && (
+                  <span className="text-[11px] text-[var(--text-muted)]">发送前可取消排队。发出后仅停止本地等待，远端仍可能计费。</span>
+                )}
                 {job.errorMessage && (
                   <div className="text-[11px] text-[var(--accent-danger-text)] leading-relaxed">
                     {job.errorMessage}

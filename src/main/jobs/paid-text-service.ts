@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import { CHATGPT_MEDIA_UNSUPPORTED, isChatGptScriptModel } from "../../shared/types/provider";
 import type { OAuthManager } from "../auth/auth-manager";
 import { completeChatGptResponsesText } from "../auth/chatgpt-oauth";
-import { GROK_API } from "../auth/grok-oauth";
 import {
   DEFAULT_GEMINI_DIRECTOR_MAX_OUTPUT_TOKENS,
   runGeminiDirectorChatWithUsage,
@@ -123,36 +122,39 @@ export async function runBudgetedTextModelCall(
   };
 
   if (binding.source === "oauth") {
-    if (binding.sourceId === "chatgpt-web" && !isChatGptScriptModel(binding.modelId)) return { ok: false, message: CHATGPT_MEDIA_UNSUPPORTED };
+    if (binding.sourceId !== "chatgpt-web") {
+      return { ok: false, authBlocked: true, message: "此会员登录尚未开放文字调用，请重新选择已授权的连接。" };
+    }
+    if (!isChatGptScriptModel(binding.modelId)) return { ok: false, message: CHATGPT_MEDIA_UNSUPPORTED };
     const checkBudget = () => deps.projects.withProjectDb(input.projectId, db =>
       textBudgetStop(getProjectBudgetSummary(db, input.projectId)),
     );
+    const available = () => {
+      const state = deps.globalConfig.getSnapshot();
+      const route = state.routing.script;
+      const account = state.oauthAccounts.find(item => item.providerId === binding.sourceId);
+      return route?.source === "oauth" && route.sourceId === binding.sourceId && route.modelId === binding.modelId &&
+        account?.status === "connected" && !!account.catalog && account.models.includes(binding.modelId);
+    };
+    const changed = { ok: false, authBlocked: true, message: "账号或可用目录已变化，请重新读取并确认文字模型。" } as const;
+    if (!available()) return changed;
     const blocked = checkBudget();
     if (blocked) return blocked;
-    let token: string;
+    const key = `chatgpt-oauth:${binding.sourceId}`;
+    const release = await defaultProviderRateLimiter.acquire(key, 4, undefined, { capability: "text", globalLimit: 4 });
     try {
-      token = await deps.oauth.getValidAccessToken(
-        binding.sourceId as "chatgpt-web" | "grok-web",
-      );
-    } catch (err) {
-      return {
-        ok: false,
-        authBlocked: true,
-        message: err instanceof Error ? err.message : "未登录／本机无法安全保存凭证",
-      };
-    }
-    const currentSnapshot = deps.globalConfig.getSnapshot();
-    const currentBinding = currentSnapshot.routing.script;
-    const account = currentSnapshot.oauthAccounts.find((item) => item.providerId === binding.sourceId);
-    if (currentBinding?.source !== "oauth" || currentBinding.sourceId !== binding.sourceId || currentBinding.modelId !== binding.modelId || account?.status !== "connected" || !account.models.includes(binding.modelId)) return { ok: false, authBlocked: true, message: "账号或可用模型已变化，请在模型中心重新选择。" };
-    try {
-      const stopped = checkBudget();
-      if (stopped) return stopped;
-      beforeDispatch();
-    } catch (error) {
-      return { ok: false, authBlocked: true, message: error instanceof Error ? error.message : "授权已变化。" };
-    }
-    if (binding.sourceId === "chatgpt-web") {
+      let token: string;
+      try {
+        if (!available()) return changed;
+        checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, binding, scope, outbound);
+        token = await deps.oauth.getValidAccessToken("chatgpt-web");
+        if (!available()) return changed;
+        const stopped = checkBudget();
+        if (stopped) return stopped;
+        beforeDispatch();
+      } catch (error) {
+        return { ok: false, authBlocked: true, message: error instanceof Error ? error.message : "登录或授权已变化。" };
+      }
       const rawText = await completeChatGptResponsesText(
         {
           model: binding.modelId,
@@ -160,21 +162,14 @@ export async function runBudgetedTextModelCall(
           instructions: input.systemPrompt,
           accessToken: token,
         },
-        deps.fetcher,
+        defaultProviderRateLimiter.monitor(key, "text", deps.fetcher),
       );
+      if (!available()) throw new Error("请求返回时账号或模型已变化，未采用该结果，请先核对原任务。");
+      checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, binding, scope, outbound);
       return { ok: true, rawText, providerSummary: `ChatGPT 网页账号 · ${binding.modelId}` };
+    } finally {
+      release();
     }
-    const rawText = await runOpenAiChatCompletion(
-      {
-        baseUrl: GROK_API,
-        apiKey: token,
-        modelId: binding.modelId,
-        systemPrompt: input.systemPrompt,
-        userPrompt: input.userPrompt,
-      },
-      deps.fetcher,
-    );
-    return { ok: true, rawText, providerSummary: `Grok (xAI) · ${binding.modelId}` };
   }
 
   const creds = deps.globalConfig.getProviderCredentials(binding.sourceId);
@@ -257,7 +252,7 @@ export async function runBudgetedTextModelCall(
           userPrompt: input.userPrompt,
           maxOutputTokens,
         },
-        deps.fetcher,
+        defaultProviderRateLimiter.monitor(`${creds.view.protocol}:${binding.sourceId}`, "text", deps.fetcher),
       );
       rawText = gemRes.text;
       usage = gemRes.usage;
@@ -294,7 +289,7 @@ export async function runBudgetedTextModelCall(
           systemPrompt: input.systemPrompt,
           userPrompt: input.userPrompt,
         },
-        deps.fetcher,
+        defaultProviderRateLimiter.monitor(`${creds.view.protocol}:${binding.sourceId}`, "text", deps.fetcher),
       );
       deps.projects.withProjectDb(input.projectId, (db) =>
         settleBudgetEntry(db, ledgerId, "succeeded"),

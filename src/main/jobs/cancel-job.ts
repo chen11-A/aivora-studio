@@ -6,6 +6,6 @@ export function cancelQueuedJob(states: Map<string, InFlightCancelState>, projec
   state.cancelledByUser = true;
   state.controller.abort();
   return state.dispatched
-    ? { ok: true, message: "远端任务已提交，已通知停止本地等待并保留任务号供稍后查单找回（防重复扣费）" }
-    : { ok: true, message: "已取消排队中的任务并释放预占预算（未发送远端请求、0 扣费）" };
+    ? { ok: true, message: "已请求停止本地等待。服务方可能仍在处理和计费，请核对原任务，不要重复提交。" }
+    : { ok: true, message: "已请求取消排队，本次尚未发送。请以任务和预算记录为准。" };
 }

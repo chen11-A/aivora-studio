@@ -102,6 +102,7 @@ export function budgetedTextFetch(input: {
           },
         );
       }
+      if (init?.signal?.aborted) throw new Error("任务已在发送前停止。");
       input.projects.withProjectDb(input.projectId, (db) =>
         markBudgetEntryDispatched(db, entry, null, () => {
           if (locked && globalConfig) checkOutboundAccess(projects, globalConfig, projectId, locked, scope, locked);
@@ -111,7 +112,10 @@ export function budgetedTextFetch(input: {
       );
       dispatched = true;
       // Consent covers this exact endpoint alone; never follow redirects that could leak credentials.
-      const response = await input.fetcher(url, { ...init, redirect: "error" });
+      const send = rate
+        ? defaultProviderRateLimiter.monitor(`${rate.protocol}:${rate.sourceId}`, rate.capability, input.fetcher)
+        : input.fetcher;
+      const response = await send(url, { ...init, redirect: "error" });
       input.projects.withProjectDb(input.projectId, (db) =>
         settleBudgetEntry(db, entry.id, "unknown", {
           note: "请求已发送，实际费用需人工核账后方可重试相同请求",

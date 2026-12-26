@@ -136,7 +136,7 @@ export async function generateProjectBgmWithBudget(
         prompt: normalizedPrompt,
         projectDir,
       },
-      deps.fetcher,
+      defaultProviderRateLimiter.monitor(`${creds.view.protocol}:${gemini.id}`, "music", deps.fetcher ?? fetch),
     );
     remoteSucceeded = true;
 

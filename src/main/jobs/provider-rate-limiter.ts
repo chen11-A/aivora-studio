@@ -28,7 +28,7 @@ type Waiter = {
   cap: number;
   scope?: Scope;
   grant: () => void;
-  cancel: (err: Error) => void;
+  defer: () => void;
 };
 
 /**
@@ -43,6 +43,38 @@ export class ProviderRateLimiter {
   private readonly activeScopes = new Map<string, Map<string, number>>();
   private readonly queueByKey = new Map<string, Waiter[]>();
 
+  private readonly cooldowns = new Map<string, Map<string, number>>();
+  private readonly wakeups = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /** Throttle subsequent jobs only. A response is never permission to repeat a POST. */
+  monitor(key: string, capability: string, send: typeof fetch): typeof fetch {
+    return async (input, init) => {
+      const response = await send(input, init);
+      if (response.status === 429) {
+        const now = Date.now();
+        const hint = response.headers?.get?.("retry-after")?.trim();
+        const until = hint && /^\d+$/.test(hint) ? now + Number(hint) * 1000
+          : hint ? Date.parse(hint) : NaN;
+        const resumeAt = Number.isSafeInteger(until) && until > now ? until : now + 5000;
+        const group = this.cooldowns.get(key) ?? new Map<string, number>();
+        group.set(capability, Math.max(group.get(capability) ?? 0, resumeAt));
+        this.cooldowns.set(key, group);
+        this.grantAvailable(key);
+      }
+      return response;
+    };
+  }
+
+  private resumeAt(key: string, scope: Scope | undefined, now: number): number {
+    const group = this.cooldowns.get(key);
+    if (!group || !scope) return 0;
+    const until = group.get(scope.capability) ?? 0;
+    if (until > now) return until;
+    group.delete(scope.capability);
+    if (!group.size) this.cooldowns.delete(key);
+    return 0;
+  }
+
   activeCount(key: string): number {
     return this.activeByKey.get(key) ?? 0;
   }
@@ -50,7 +82,7 @@ export class ProviderRateLimiter {
   async acquire(key: string, limit: number, signal?: AbortSignal, scope?: Scope): Promise<() => void> {
     const cap = Math.max(1, Math.floor(limit));
     if (signal?.aborted) {
-      throw new Error("任务在排队等待发送前已取消（未发起远端请求、未扣费）");
+      throw new Error("任务在排队等待发送前已取消（本次未发送）");
     }
 
     if (this.canGrant(key, cap, scope) && !this.queueByKey.get(key)?.length) {
@@ -77,13 +109,17 @@ export class ProviderRateLimiter {
           if (idx >= 0) list.splice(idx, 1);
           if (list.length === 0) this.queueByKey.delete(key);
         }
-        reject(new Error("任务在排队等待发送前已取消（未发起远端请求、未扣费）"));
+        reject(new Error("任务在排队等待发送前已取消（本次未发送）"));
         this.grantAvailable(key);
       };
 
       const waiter: Waiter = {
         cap,
         scope,
+        defer: () => {
+          signal?.removeEventListener("abort", onAbort);
+          reject(new Error("该连接的此项能力仍在限流，请稍后重新确认。本次未发送。"));
+        },
         grant: () => {
           signal?.removeEventListener("abort", onAbort);
           let released = false;
@@ -93,20 +129,18 @@ export class ProviderRateLimiter {
             this.releaseOne(key, scope);
           });
         },
-        cancel: (err) => {
-          signal?.removeEventListener("abort", onAbort);
-          reject(err);
-        },
       };
 
       signal?.addEventListener("abort", onAbort, { once: true });
       waiterList.push(waiter);
+      this.grantAvailable(key);
     });
   }
 
-  private canGrant(key: string, cap: number, scope?: Scope): boolean {
+  private canGrant(key: string, cap: number, scope?: Scope, now = Date.now()): boolean {
     const total = this.activeByKey.get(key) ?? 0;
     if (!scope) return total < cap;
+    if (this.resumeAt(key, scope, now)) return false;
     const groups = this.activeScopes.get(key);
     const grouped = [...(groups?.values() ?? [])].reduce((sum, value) => sum + value, 0);
     const unknown = Math.max(0, total - grouped);
@@ -136,12 +170,39 @@ export class ProviderRateLimiter {
   }
 
   private grantAvailable(key: string): void {
+    const timer = this.wakeups.get(key);
+    if (timer) clearTimeout(timer);
+    this.wakeups.delete(key);
     const list = this.queueByKey.get(key);
-    while (list && list.length > 0 && this.canGrant(key, list[0]!.cap, list[0]!.scope)) {
-      const next = list.shift()!;
-      if (list.length === 0) this.queueByKey.delete(key);
-      this.recordGrant(key, next.scope);
-      next.grant();
+    if (!list) return;
+
+    // FIFO within a capability. A throttled video must not strand an eligible image.
+    const now = Date.now();
+    const waiting = new Set<string>();
+    let wakeAt = Infinity;
+    let retained = 0;
+    for (const next of list) {
+      const capability = next.scope?.capability ?? "";
+      if (!waiting.has(capability) && this.canGrant(key, next.cap, next.scope, now)) {
+        this.recordGrant(key, next.scope);
+        next.grant();
+      } else {
+        const until = this.resumeAt(key, next.scope, now);
+        // A long Retry-After must not silently hold an approval or its budget.
+        if (until - now > 60_000) {
+          next.defer();
+          continue;
+        }
+        list[retained++] = next;
+        waiting.add(capability);
+        if (until) wakeAt = Math.min(wakeAt, until);
+      }
+    }
+    list.length = retained;
+    if (!retained) this.queueByKey.delete(key);
+    if (Number.isFinite(wakeAt)) {
+      const delay = Math.max(1, Math.min(wakeAt - Date.now(), 2_147_483_647));
+      this.wakeups.set(key, setTimeout(() => this.grantAvailable(key), delay));
     }
   }
 }

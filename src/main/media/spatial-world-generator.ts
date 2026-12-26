@@ -219,7 +219,8 @@ export async function generateSceneSpatialWorld(deps: {
           }
           assertAccess();
         }
-        return (deps.fetcher ?? fetch)(url, { ...init, redirect: "error" });
+        const send = defaultProviderRateLimiter.monitor(`${route.protocol}:${route.providerId}`, "spatial3d", deps.fetcher ?? fetch);
+        return send(url, { ...init, redirect: "error" });
       },
     );
     const saved = saveContentAddressedBytes(ws.dirPath, result.bytes, result.ext, "spatialworld_");

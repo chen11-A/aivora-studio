@@ -273,16 +273,14 @@ export class GenerationJobQueue {
     const finish = trackPaidGeneration(plan.projectId, ledgerEntry.id, jobId);
     this.activeInputHashes.add(plan.inputSha256);
     const cancelState: InFlightCancelState = {
-      projectId: plan.projectId,
-      controller: new AbortController(),
-      dispatched: false,
-      cancelledByUser: false,
+      projectId: plan.projectId, controller: new AbortController(), dispatched: false, cancelledByUser: false,
     };
     this.inFlightStates.set(jobId, cancelState);
     let releaseSlot: (() => void) | null = null;
     let remoteSucceeded = false;
     try {
       const rateKey = `${snapshot.protocol}:${snapshot.sourceId}`;
+      const send = this.rateLimiter.monitor(rateKey, plan.kind, this.fetcher);
       const limit = resolveProviderConcurrencyLimit(snapshot.protocol, plan.kind, snapshot.baseUrl);
       releaseSlot = await this.rateLimiter.acquire(rateKey, limit, cancelState.controller.signal, { capability: plan.kind, globalLimit: resolveProviderGlobalConcurrencyLimit(snapshot.protocol, snapshot.baseUrl) });
       if (cancelState.controller.signal.aborted) {
@@ -311,7 +309,7 @@ export class GenerationJobQueue {
             this.projects.withProjectDb(plan.projectId, db => markBudgetEntryDispatched(db, ledgerEntry));
             cancelState.dispatched = true;
           }
-          return this.fetcher(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, cancelState.controller.signal]) : cancelState.controller.signal });
+          return send(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, cancelState.controller.signal]) : cancelState.controller.signal });
         },
         pollIntervalMs: this.pollIntervalMs,
         maxPollRounds: this.maxPollRounds,
@@ -390,14 +388,11 @@ export class GenerationJobQueue {
       const rawMsg = safeDiagnostic(err instanceof Error ? err.message : String(err));
       const errName = err instanceof Error ? err.name : "";
       if (cancelState.cancelledByUser && !dispatched) {
-        const cancelMsg = "任务已在发送前安全取消，预占预算已释放（0 扣费）";
-        const updated = updateJobRow(this.projects, plan.projectId, jobId, {
-          status: "cancelled",
-          errorMessage: cancelMsg,
-        });
-        this.projects.withProjectDb(plan.projectId, (db) =>
-          releaseUnsentBudget(db, ledgerEntry.id, cancelMsg),
-        );
+        const cancelMsg = "任务已在发送前取消，本次未发起远端请求。";
+        const updated = this.projects.withProjectDb(plan.projectId, db => db.transaction(() => {
+          releaseUnsentBudget(db, ledgerEntry.id, cancelMsg);
+          return updateJobRow(this.projects, plan.projectId, jobId, { status: "cancelled", errorMessage: cancelMsg });
+        }));
         return { ok: false, job: updated, message: cancelMsg };
       }
       const isPostDispatchTransportAmbiguity =
@@ -411,7 +406,7 @@ export class GenerationJobQueue {
       const isDefinitiveRejection =
         err instanceof RemoteRequestRejectedError ||
         (dispatched &&
-          !(err instanceof AmbiguousRemoteError) &&
+          !cancelState.cancelledByUser && !(err instanceof AmbiguousRemoteError) &&
           !(err instanceof RemoteVideoTerminalError) &&
           !/下载|拉回|download/i.test(rawMsg) &&
           (/绝不静默降级/.test(rawMsg) ||
@@ -420,7 +415,9 @@ export class GenerationJobQueue {
         remoteSucceeded ||
         err instanceof AmbiguousRemoteError ||
         (dispatched && !(err instanceof RemoteVideoTerminalError) && !isDefinitiveRejection);
-      const msg = remoteSucceeded
+      const msg = cancelState.cancelledByUser && isAmbiguous && !remoteSucceeded
+        ? "已停止本地等待。未确认远端取消，结果和费用待核实（UNKNOWN）。请先查原单。"
+        : remoteSucceeded
         ? `远端生成已成功，但本地保存/入库失败，已转入 UNKNOWN 防重复扣费：${rawMsg}`
         : isPostDispatchTransportAmbiguity && !(err instanceof AmbiguousRemoteError)
           ? `请求已发出但网络中断/超时，结果未知（UNKNOWN），为防重复扣费已暂停自动重试：${rawMsg}`

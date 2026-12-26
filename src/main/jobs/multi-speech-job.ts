@@ -160,17 +160,21 @@ export async function executeQueuedMultiSpeech(input: {
         globalLimit: resolveProviderGlobalConcurrencyLimit(snapshot.protocol, snapshot.baseUrl),
       },
     );
+    if (cancel.controller.signal.aborted) throw new Error("取消排队，本次未发送。");
+    const send = input.rateLimiter.monitor(`${snapshot.protocol}:${snapshot.sourceId}`, "speech", input.fetcher);
     const creds = await resolveTrustedLockedSecrets(snapshot, input.globalConfig, input.oauth);
+    if (cancel.controller.signal.aborted) throw new Error("取消排队，本次未发送。");
     return await runMultiSpeechJob({
       ...input,
       creds,
       fetcher: (url, init) =>
-        input.fetcher(url, {
+        send(url, {
           ...init,
           signal: init?.signal
             ? AbortSignal.any([init.signal, cancel.controller.signal])
             : cancel.controller.signal,
         }),
+      cancelled: () => cancel.cancelledByUser,
       newJobId: jobId,
       expectedTotalQuotedCents: snapshot.speechQuoteCents,
       assertApproved: input.assertApproved,
@@ -198,6 +202,7 @@ export async function runMultiSpeechJob(input: {
   existingJobId?: string;
   recoverOnly?: boolean;
   newJobId?: string;
+  cancelled?: () => boolean;
   assertNotCancelled?: () => void;
   assertApproved?: () => void;
   onDispatch?: () => void;
@@ -366,13 +371,18 @@ export async function runMultiSpeechJob(input: {
     );
     const partial = !input.recoverOnly && projects.withProjectDb(plan.projectId, db =>
       partialSpeech(db, plan.projectId, plan.shotId, plan.planId, turns.length));
-    const message = partial ? "配音中断，重新准备计划后只补未发送或明确拒绝的句子。" : `逐句配音未完成：${error instanceof Error ? error.message : String(error)}${count ? "；已发送或完成的轮次会保留，禁止重复提交。" : ""}`;
+    const userStopped = input.cancelled?.() ?? false;
+    const message = userStopped && !count
+      ? "已停止本地配音，请核对逐句任务记录。"
+      : userStopped && !partial
+        ? "已停止本地等待。已发送的对白可能仍在计费，请核对原任务。"
+        : partial ? "配音中断，重新准备计划后只补未发送或明确拒绝的句子。" : `逐句配音未完成：${error instanceof Error ? error.message : String(error)}${count ? "；已发送或完成的轮次会保留，禁止重复提交。" : ""}`;
     const current = getJobRow(projects, plan.projectId, jobId);
     if (current && current.status !== (input.recoverOnly ? "unknown" : "running")) {
       return { ok: false, job: current, message };
     }
     const job = updateJobRow(projects, plan.projectId, jobId, {
-      status: count && !partial ? "unknown" : "failed",
+      status: count && !partial ? "unknown" : userStopped && !count ? "cancelled" : "failed",
       errorMessage: message,
     });
     return { ok: false, job, message };
