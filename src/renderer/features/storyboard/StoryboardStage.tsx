@@ -405,7 +405,7 @@ export function StoryboardStage() {
                 void (async () => {
                   try {
                     if (!(await flushPendingSaves()) || !isCurrentStudioSession(session, projectId)) return;
-                    const res = await client.assignExternalInboxItem({ projectId, shotId, itemId: ev.inboxItemId!, adoptImmediately: false });
+                    const res = await client.assignExternalInboxItem({ projectId, episodeId: currentShot.episodeId, shotId, itemId: ev.inboxItemId!, adoptImmediately: false });
                     if (!isCurrentStudioSession(session, projectId)) return;
                     if (res.ok && res.workspace) {
                       useStudioStore.getState().applyIncomingWorkspace(res.workspace);

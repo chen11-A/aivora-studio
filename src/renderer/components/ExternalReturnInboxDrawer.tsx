@@ -1,17 +1,32 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, Download, FolderOpen, Inbox, Radar, Sparkles, Video, Image as ImageIcon, X } from "lucide-react";
 import type { Shot } from "@shared/types/domain";
 import type { ExternalInboxItemView } from "@shared/types/v3-ipc";
 import { getDesktopClient } from "../lib/desktop-client";
-import { useStudioStore } from "../store/useStudioStore";
+import { studioSessionToken, useStudioStore } from "../store/useStudioStore";
 import { useEscapeLayer } from "./ui/OverlayShell";
 
-export function ExternalReturnInboxTopbarWidget(props: {
+type InboxProps = {
   projectId: string;
   episodeId: string | null;
   epShots: Shot[];
-}) {
-  const { projectId, episodeId, epShots } = props;
+};
+
+export function ExternalReturnInboxTopbarWidget(props: InboxProps) {
+  const session = useStudioStore(studioSessionToken);
+  return <EpisodeInbox key={JSON.stringify([session, props.projectId, props.episodeId])} {...props} session={session} />;
+}
+
+function EpisodeInbox(props: InboxProps & { session: number }) {
+  const { projectId, episodeId, session } = props;
+  const epShots = useMemo(() => props.epShots.filter(shot => shot.episodeId === episodeId), [props.epShots, episodeId]);
+  const validIds = useMemo(() => new Set(epShots.map(s => s.id)), [epShots]);
+  const revision = useRef(0);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; revision.current++; };
+  }, []);
   const activeShotId = useStudioStore((s) => s.activeShotId);
   const applyIncomingWorkspace = useStudioStore((s) => s.applyIncomingWorkspace);
   const showToast = useStudioStore((s) => s.showToast);
@@ -24,25 +39,40 @@ export function ExternalReturnInboxTopbarWidget(props: {
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
 
   const refreshInbox = useCallback(async () => {
+    const request = ++revision.current;
     try {
       const res = await getDesktopClient().listExternalInbox({ projectId, episodeId });
-      if (!res.ok) return;
+      if (!mounted.current || request !== revision.current || session !== studioSessionToken() || !res.ok) return;
       setItems(res.items);
       setWatchEnabled(res.watchEnabled);
       setWatchFolderDir(res.watchFolderDir);
-      setSelectedShotByItem((prev) => {
-        const next = { ...prev };
-        for (const it of res.items) {
-          if (!next[it.id]) {
-            next[it.id] = it.recommendedShotId ?? activeShotId ?? epShots[0]?.id ?? "";
-          }
+      setSelectedShotByItem(prev => {
+        const next: Record<string, string> = {};
+        for (const item of res.items) {
+          const previous = prev[item.id];
+          // A removed target requires a new choice, even if a different recommendation exists.
+          next[item.id] = previous !== undefined
+            ? (validIds.has(previous) ? previous : "")
+            : [item.recommendedShotId, activeShotId, epShots[0]?.id]
+                .find(id => id && validIds.has(id)) ?? "";
         }
         return next;
       });
     } catch {
-      // ignore transient IPC error
+      if (mounted.current && request === revision.current) setItems([]);
     }
-  }, [projectId, episodeId, activeShotId, epShots]);
+  }, [projectId, episodeId, activeShotId, epShots, validIds, session]);
+
+  useLayoutEffect(() => {
+    revision.current++;
+    setSelectedShotByItem(prev => {
+      const invalid = Object.keys(prev).filter(key => prev[key] && !validIds.has(prev[key]!));
+      if (!invalid.length) return prev;
+      const next = { ...prev };
+      for (const key of invalid) next[key] = "";
+      return next;
+    });
+  }, [validIds]);
 
   useEffect(() => {
     void refreshInbox();
@@ -77,25 +107,29 @@ export function ExternalReturnInboxTopbarWidget(props: {
     void refreshInbox();
   }
 
-  async function handleAssign(item: ExternalInboxItemView, adoptImmediately: boolean) {
-    const shotId = selectedShotByItem[item.id] || item.recommendedShotId || activeShotId || epShots[0]?.id;
-    if (!shotId) {
-      showToast("当前分集尚无镜头可归入");
+  async function handleAssign(item: ExternalInboxItemView, shotId: string, adoptImmediately: boolean) {
+    if (!mounted.current || session !== studioSessionToken() || busyItemId) return;
+    if (!episodeId || !validIds.has(shotId)) {
+      showToast("请重新选择当前分集的镜头");
       return;
     }
     setBusyItemId(item.id);
     try {
       const res = await getDesktopClient().assignExternalInboxItem({
         projectId,
+        episodeId,
         itemId: item.id,
         shotId,
         adoptImmediately,
       });
+      if (!mounted.current || session !== studioSessionToken()) return;
       if (res.ok && res.workspace) {
         applyIncomingWorkspace(res.workspace);
       }
       showToast(res.message);
       await refreshInbox();
+    } catch {
+      if (mounted.current) showToast("归入失败，请刷新收件箱后重试");
     } finally {
       setBusyItemId(null);
     }
@@ -205,9 +239,9 @@ export function ExternalReturnInboxTopbarWidget(props: {
               </div>
             ) : (
               items.map((item) => {
-                const targetShotId =
-                  selectedShotByItem[item.id] ?? item.recommendedShotId ?? activeShotId ?? epShots[0]?.id ?? "";
-                const busy = busyItemId === item.id;
+                const selected = selectedShotByItem[item.id] ?? "";
+                const targetShotId = validIds.has(selected) ? selected : "";
+                const busy = busyItemId !== null;
                 return (
                   <div
                     key={item.id}
@@ -268,11 +302,14 @@ export function ExternalReturnInboxTopbarWidget(props: {
                         aria-label="归入目标镜头"
                         data-testid={`inbox-shot-select-${item.id}`}
                         value={targetShotId}
-                        onChange={(e) =>
-                          setSelectedShotByItem((prev) => ({ ...prev, [item.id]: e.target.value }))
-                        }
+                        disabled={busy || !epShots.length}
+                        onChange={(e) => {
+                          const id = e.target.value;
+                          setSelectedShotByItem(prev => ({ ...prev, [item.id]: id }));
+                        }}
                         className="input-field h-7 px-2 text-[11px] flex-1 min-w-0"
                       >
+                        {!targetShotId && <option value="">{epShots.length ? "请重新选择镜头" : "本集暂无镜头"}</option>}
                         {epShots.map((s, idx) => (
                           <option key={s.id} value={s.id}>
                             镜 {String(idx + 1).padStart(2, "0")} · {s.title}
@@ -281,9 +318,9 @@ export function ExternalReturnInboxTopbarWidget(props: {
                       </select>
                       <button
                         type="button"
-                        disabled={busy || epShots.length === 0}
+                        disabled={busy || !targetShotId}
                         data-testid={`btn-inbox-assign-candidate-${item.id}`}
-                        onClick={() => void handleAssign(item, false)}
+                        onClick={() => void handleAssign(item, targetShotId, false)}
                         title="仅作为新候选版本入库，不覆盖当前已采用画面（F04 安全模式）"
                         className="aivora-pressable h-7 px-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-primary)] cursor-pointer shrink-0 disabled:opacity-40"
                       >
@@ -291,9 +328,9 @@ export function ExternalReturnInboxTopbarWidget(props: {
                       </button>
                       <button
                         type="button"
-                        disabled={busy || epShots.length === 0}
+                        disabled={busy || !targetShotId}
                         data-testid={`btn-inbox-assign-adopt-${item.id}`}
-                        onClick={() => void handleAssign(item, true)}
+                        onClick={() => void handleAssign(item, targetShotId, true)}
                         title="归入目标镜头并立即设为当前采用版本"
                         className="aivora-pressable h-7 px-2 rounded-md bg-[var(--accent-success)] hover:bg-[var(--accent-success-hover)] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-40"
                       >

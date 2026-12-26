@@ -153,6 +153,7 @@ export interface V3DesktopApiMethods {
     episodeId?: string | null;
   }) => Promise<ExternalInboxListResult>;
   assignExternalInboxItem: (input: {
+    episodeId: string;
     projectId: string;
     itemId: string;
     shotId: string;
