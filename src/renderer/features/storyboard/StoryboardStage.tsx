@@ -131,17 +131,23 @@ export function StoryboardStage() {
       useStudioStore.getState().showToast("当前镜头表演单有未保存修改，请先点「保存表演单」后再复制（避免误用旧版本）", 4400);
       return;
     }
+    const session = studioSessionToken();
+    const active = () => isCurrentStudioSession(session, workspace.project.id);
     const resolved = formatFlowPromptForShot({ workspace, shot: currentShot, mode: "auto" });
     try {
       await navigator.clipboard.writeText(resolved.prompt);
     } catch {
+      if (!active()) return;
       useStudioStore.getState().showToast("剪贴板写入失败，已取消打开 Flow（避免带入上一次提示词）", 4400);
       return;
     }
+    if (!active()) return;
     setCopiedFlow(true);
     setTimeout(() => setCopiedFlow(false), 2000);
     await client.configureDownloadWatch({ enabled: true, projectId: workspace.project.id });
+    if (!active()) return;
     await client.openExternalUrl(GOOGLE_FLOW_URL);
+    if (!active()) return;
     const toastMsg = resolved.usedPerformanceSheet
       ? `已复制「${currentShotLabel}」已保存表演单并打开 Flow，下载完成后将提示归入`
       : resolved.skippedStaleSheet
@@ -152,12 +158,13 @@ export function StoryboardStage() {
 
   async function handleToggleStarTake(take: Take) {
     if (!workspace) return;
+    const session = studioSessionToken();
     const res = await client.updateTakeMeta({
       projectId: workspace.project.id,
       takeId: take.id,
       favorite: !take.favorite,
     });
-    if (res.ok && res.workspace) applyIncomingWorkspace(res.workspace);
+    if (res.ok && res.workspace && isCurrentStudioSession(session, workspace.project.id)) applyIncomingWorkspace(res.workspace);
   }
 
   const resolveSrc = (mediaPath: string | null | undefined) => {
