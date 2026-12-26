@@ -74,6 +74,34 @@ describe("ModelCenterModal & ScriptStage vault failure visibility", () => {
     }
   });
 
+  it("enables the assistant on request and displays the returned route without a second routing write", async () => {
+    const mc = structuredClone(await client.getModelCenter());
+    mc.vaultAvailable = true;
+    const account = mc.oauthAccounts.find((item) => item.providerId === "chatgpt-web")!;
+    account.status = "connected";
+    account.models = ["cached"];
+    mc.routing.script = null;
+    mc.routing.video = { source: "provider", sourceId: "video", modelId: "keep" };
+    const fresh = structuredClone(mc);
+    fresh.oauthAccounts.find((item) => item.providerId === "chatgpt-web")!.models = ["fresh-text"];
+    fresh.routing.script = { source: "oauth", sourceId: "chatgpt-web", modelId: "fresh-text" };
+    const refresh = vi.spyOn(client, "refreshChatGptModels").mockResolvedValue({ ok: true, models: ["fresh-text"], message: "ok" });
+    vi.spyOn(client, "getModelCenter").mockResolvedValue(fresh);
+    const write = vi.spyOn(client, "updateModelRouting");
+    await act(async () => {
+      useStudioStore.setState({ modelCenterOpen: true, modelCenter: mc });
+      root.render(<ModelCenterModal />);
+    });
+    const enable = () => document.body.querySelector<HTMLButtonElement>('[data-testid="model-assistant-enable"]');
+    expect(refresh).not.toHaveBeenCalled();
+    await act(async () => enable()!.click());
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(write).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("ChatGPT · fresh-text");
+    expect(useStudioStore.getState().modelCenter?.routing.video).toEqual(mc.routing.video);
+    expect(enable()).toBeNull();
+  });
+
   it("refreshes the account list on demand, switches by slug and preserves video", async () => {
     const mc = structuredClone(await client.getModelCenter());
     mc.vaultAvailable = true;

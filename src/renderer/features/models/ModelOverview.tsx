@@ -123,7 +123,7 @@ export function ModelOverview({ snapshot, onSettings }: {
     omni.lastTestOk !== false && canAssign(omni, "video", GEMINI_OMNI_VIDEO_MODEL);
   const videoName = video?.name === "Google Gemini · Omni 视频" && usingPreset ? "Google" : video?.name;
   const toggle = (key: typeof expanded) => setExpanded((value) => value === key ? null : key);
-  const optional = TASKS.filter(({ key }) => !["script", "video", "spatial3d"].includes(key)).map((task) =>
+  const optional = TASKS.filter(({ key }) => !["script", "video"].includes(key)).map((task) =>
     ({ ...task, route: describeRoute(snapshot, task.key) }));
   const missing = optional.filter(({ route }) => route?.problem);
   const assigned = optional.filter(({ route }) => route);
@@ -131,6 +131,13 @@ export function ModelOverview({ snapshot, onSettings }: {
     if (busy || !connected || catalogStatus === "loading") return;
     setCatalogStatus("loading");
     setCatalogStatus(await refreshChatGptModels() ? "ready" : "failed");
+  }
+
+  // Refresh assigns the first text model only if the script route is still empty.
+  async function enableAssistant() {
+    if (routing.script || !connected || busy || catalogStatus === "loading") return;
+    await refreshChoices();
+    if (!useStudioStore.getState().modelCenter?.routing.script) setExpanded("script");
   }
 
   async function apply(task: "script" | "video", modelId: string) {
@@ -154,12 +161,19 @@ export function ModelOverview({ snapshot, onSettings }: {
     <div className="flex flex-col gap-3" data-testid="model-overview">
       <div className="divide-y divide-[var(--border-subtle)]">
         <TaskRow icon={Sparkles} title="创作助手"
-          status={assistant?.problem ?? (assistant ? assistant.name + " · " + (selectedName || assistant.modelId) : connected ? "ChatGPT 已登录" : "本地规则拆镜")}
+          status={assistant ? [assistant.name, selectedName || assistant.modelId, assistant.problem].filter(Boolean).join(" · ") :
+            connected ? "ChatGPT 已登录 · 尚未启用" : "本地规则拆镜"}
           warning={Boolean(assistant?.problem)}
-          detail={assistant && !assistant.problem ? "拆解剧本、规划分镜，讨论镜头修改意见。" :
-            connected ? choices.length ? "从账号目录中选择文字模型。" : "账号未返回可选的文字模型，请刷新目录。" :
-            "登录 ChatGPT 后可用 AI 拆镜和修改剧本。"}
-          action={!assistant || gptSelected ? connected ?
+          detail={assistant?.problem ? "已保留原选择，请检查连接或更换模型。" :
+            assistant ? gptSelected ? "用 ChatGPT 拆解剧本、规划分镜、讨论镜头。看图需模型支持并由你确认。" :
+              "由所选服务处理剧本拆镜与分镜规划。" :
+            connected ? "读取账号目录，使用首个可选文字模型。启用时不会发送作品内容。" :
+            "可直接在本机拆镜。登录 ChatGPT 后可用账号里的文字模型规划分镜，无需 API 密钥。"}
+          action={!assistant && connected ?
+            <button type="button" className="btn-primary" data-testid="model-assistant-enable"
+              disabled={busy || catalogStatus === "loading"} onClick={() => void enableAssistant()}>
+              {catalogStatus === "loading" ? "正在读取目录…" : "启用创作助手"}
+            </button> : !assistant || gptSelected ? connected ?
             <button type="button" className="btn-secondary" data-testid="model-assistant-choose"
               title="从 OpenAI 更新账号目录，不发送作品内容" aria-expanded={expanded === "script"} onClick={() => {
                 toggle("script");
@@ -180,6 +194,8 @@ export function ModelOverview({ snapshot, onSettings }: {
                   catalogStatus === "failed" ? <span className="text-[var(--accent-amber-text)]">刷新失败，{choices.length ? "仅显示本机缓存" : "没有本机缓存"}</span> :
                   gpt.catalog ? <span>账号目录 {gpt.catalog.listedCount} 个 · 可选文字模型 {choices.length} 个</span> :
                   <span>本机缓存 · 尚未核实账号目录</span>}
+                {!assistant && catalogStatus === "ready" && !choices.length &&
+                  <p role="status">账号未返回可用的文字模型，仍可在本机拆镜。</p>}
                 {gpt.catalog && <p className="mt-1 text-[11px] text-[var(--text-muted)]">上次更新 {new Date(gpt.catalog.fetchedAt).toLocaleString("zh-CN", { hour12: false })}</p>}
               </div>
               <button type="button" disabled={busy || catalogStatus === "loading"} className="btn-secondary shrink-0"
@@ -227,7 +243,7 @@ export function ModelOverview({ snapshot, onSettings }: {
         <button type="button" data-testid="model-optional-toggle" aria-expanded={expanded === "optional"}
           className="w-full flex items-center gap-2 text-left px-3.5 py-3 cursor-pointer"
           onClick={() => toggle("optional")}>
-          <span className="font-medium text-[var(--text-primary)] shrink-0">图片与声音</span>
+          <span className="font-medium text-[var(--text-primary)] shrink-0">图片、声音与 3D</span>
           <span className={missing.length ? "text-[var(--accent-amber-text)]" : "text-[var(--text-secondary)]"}>
             {missing.length ? missing.map((item) => item.label).join("、") + "需检查" :
               assigned.length ? "已配置" + assigned.map((item) => item.label).join("、") : "导入图片、保留原声，其他功能按需开启"}
@@ -235,7 +251,7 @@ export function ModelOverview({ snapshot, onSettings }: {
           <ChevronDown className={"w-4 h-4 ml-auto shrink-0 " + (expanded === "optional" ? "rotate-180" : "")} />
         </button>
         {expanded === "optional" && <div className="px-3.5 pb-3 text-[var(--text-secondary)] space-y-2">
-          <p>ChatGPT 会员登录不开放生图工具。自动生图、配音、口型和换声需要各自支持的服务。</p>
+          <p>ChatGPT 登录仅用于创作助手。可导入已有素材，按需连接其他生成服务。</p>
           {optional.map(({ key, label, fallback, route }) =>
             <div className="flex gap-3" key={key}>
               <span className="shrink-0">{label}</span>

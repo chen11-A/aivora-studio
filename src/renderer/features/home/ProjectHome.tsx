@@ -19,6 +19,7 @@ import { useStudioStore } from "../../store/useStudioStore";
 
 export function ProjectHome() {
   const projects = useStudioStore((s) => s.projects);
+  const setModelCenterOpen = useStudioStore((s) => s.setModelCenterOpen);
   const createProject = useStudioStore((s) => s.createProject);
   const openDemoProject = useStudioStore((s) => s.openDemoProject);
   const openProject = useStudioStore((s) => s.openProject);
@@ -151,7 +152,7 @@ export function ProjectHome() {
             <div>
               <h2 className="text-[16px] font-semibold text-[var(--text-primary)]">还没有本地作品</h2>
               <p className="text-[13px] text-[var(--text-secondary)] mt-1 max-w-md">
-                新建一部 16:9 横屏或 9:16 竖屏短剧；也可以在帮助中查看示例并创建独立练习副本。
+                无需登录即可新建横屏或竖屏短剧，在本机拆镜、导入素材。想用 AI 规划分镜？可以登录 ChatGPT，无需另填 API 密钥。
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2.5 mt-1">
@@ -163,6 +164,10 @@ export function ProjectHome() {
               >
                 <FolderPlus className="w-3.5 h-3.5" />
                 <span>新建第一部作品</span>
+              </button>
+              <button type="button" className="btn-secondary" data-testid="home-assistant"
+                onClick={() => setModelCenterOpen(true)}>
+                设置创作助手
               </button>
             </div>
           </section>
