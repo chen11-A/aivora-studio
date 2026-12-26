@@ -1,5 +1,6 @@
 import { assertVideoAdoption } from "../../lib/candidate-review";
 import { AssistantTurns, type Comparison } from "./AssistantTurns";
+import { useRepairSheet } from "./useRepairSheet";
 import {
   buildDirectorAssistantHistory,
   repairTakeFromContext,
@@ -119,9 +120,8 @@ export function DirectorAssistantPanel(props: {
     modelCenter && buildDirectorShotAssistantConnection(modelCenter), open]);
   useEffect(() => { setFrameConsent(""); }, [consentKey]);
 
-  if (!currentShot) return props.candidateTakeId ? <p>目标视频已失效，请重新选择。</p> : null;
-
   const approvedContext = (() => {
+    if (!currentShot) return "";
     try {
       return buildDirectorShotAssistantContext(workspace, currentShot.id, props.candidateTakeId);
     } catch {
@@ -148,7 +148,7 @@ export function DirectorAssistantPanel(props: {
         )
       : Boolean(route && account?.status === "connected" && account.models.includes(route.modelId));
 
-  const confirmedFrameTake = resolveConfirmedFirstFrameTake(currentShot, workspace.takes);
+  const confirmedFrameTake = currentShot && !target ? resolveConfirmedFirstFrameTake(currentShot, workspace.takes) : null;
   const canAttachChatGptStill = Boolean(
     route?.source === "oauth" &&
       route.sourceId === "chatgpt-web" &&
@@ -168,8 +168,15 @@ export function DirectorAssistantPanel(props: {
     approvedHistory = "";
   }
 
+  const [lockedContext, setLockedContext] = useState("");
+  const prefixCount = (currentShot?.performanceSheet?.beats.length ?? 0) - 2;
+  const lockBeforeLastTwo = !!target && prefixCount > 0 && prefixCount <= 3 && !!approvedContext && lockedContext === approvedContext;
+  const sheet = useRepairSheet({ projectId: workspace.project.id, target, modelCenter, open, busy,
+    approvedContext, question, history: JSON.stringify([approvedHistory, lockBeforeLastTwo]) });
+  if (!currentShot) return props.candidateTakeId ? <p>目标视频已失效，请重新选择。</p> : null;
+
   async function handleAsk() {
-    if (!currentShot || !modelCenter || !route || !question.trim() || busy) return;
+    if (!currentShot || !modelCenter || !route || !question.trim() || busy || sheet.blocked) return;
     const client = getDesktopClient();
     if (typeof client.directorAskShotAssistantV33 !== "function") return;
     setBusy(true);
@@ -181,6 +188,7 @@ export function DirectorAssistantPanel(props: {
       }
       if (activeTarget.current !== targetKey) return;
       setFrameConsent("");
+      const attachRepairSheet = sheet.consume();
       const res = await client.directorAskShotAssistantV33({
         projectId: workspace.project.id,
         shotId: currentShot.id,
@@ -192,6 +200,8 @@ export function DirectorAssistantPanel(props: {
         approvedContext,
         approvedConnection: buildDirectorShotAssistantConnection(modelCenter),
         approvedRoute: route,
+        ...(lockBeforeLastTwo ? { lockBeforeLastTwo: true as const } : {}),
+        ...(attachRepairSheet ? { attachRepairSheet } : {}),
         ...(attachStillFrame && canAttachChatGptStill && confirmedFrameTake?.mediaSha256
           ? {
               attachStillFrame: {
@@ -204,6 +214,7 @@ export function DirectorAssistantPanel(props: {
       if (activeTarget.current !== targetKey) return;
       setStatusMessage(res.message);
       if (res.ok) {
+        sheet.cancel();
         setQuestion("");
         setFeedbackId(null);
         if (res.turnId && res.proposal) {
@@ -328,11 +339,16 @@ export function DirectorAssistantPanel(props: {
             </select>
           </label>
 
-          <p className="text-[var(--text-muted)] leading-snug">
+          {target && prefixCount > 0 && prefixCount <= 3 && <label className="flex gap-2 items-start">
+            <input type="checkbox" data-testid="assistant-lock-prefix" disabled={busy || !approvedContext}
+              checked={lockBeforeLastTwo} onChange={e => setLockedContext(e.target.checked ? approvedContext : "")} />
+            <span>保留前 {prefixCount} 拍原文和全部时间点，只让 AI 返修最后两拍。画面需另选同一版本导出末段。</span>
+          </label>}
+          {target ? sheet.view : <p className="text-[var(--text-muted)] leading-snug">
             {attachStillFrame && canAttachChatGptStill
               ? "已勾选发送本镜已确认静帧（仅一张本地 PNG/JPEG 静帧 + 镜头文字证据，不发送整段视频或音频）；AI 将基于真实静帧回答并可选提出修改提案。"
               : "纯回答与可选修改提案分离展示：默认仅发送所选镜头及前后镜文字证据，不发送图片、视频或音频；如需 AI 看图，请先使用已声明支持图片的 ChatGPT 模型并显式勾选下方静帧选项。"}
-          </p>
+          </p>}
 
           {notes.length > 0 && <label>从当前镜头批注提问（编辑后解除关联）
             <select data-testid="assistant-feedback" className="w-full bg-[var(--bg-surface)]"
@@ -450,12 +466,12 @@ export function DirectorAssistantPanel(props: {
             <button
               type="button"
               data-testid="btn-send-assistant-question"
-              disabled={busy || !question.trim() || !approvedContext || Boolean(parentTurnId && !approvedHistory)}
+              disabled={busy || sheet.blocked || !question.trim() || !approvedContext || Boolean(parentTurnId && !approvedHistory)}
               onClick={() => void handleAsk()}
               className="btn-primary h-7 text-[11px] w-full"
             >
               {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
-              <span>{busy ? "正在询问 AI…" : "确认发送并询问 AI"}</span>
+              <span>{busy ? "正在询问 AI…" : sheet.chosen ? "确认发送拼图和文字" : "确认发送并询问 AI"}</span>
             </button>
           )}
 

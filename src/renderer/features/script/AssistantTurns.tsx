@@ -46,9 +46,12 @@ export function AssistantTurns(props: {
           >
             <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
               <span className="font-semibold text-[var(--text-primary)] truncate">
+                {turn.retainedBeatCount ? <span>已锁定前 {turn.retainedBeatCount} 拍及原时码 · </span> : null}
                 问：{turn.question}
                 {turn.feedbackId && <span title={turn.feedbackId}> · 批注 {turn.feedbackId.slice(-6)}</span>}
-                <span>{turn.attachedFrame ? " · 已附首帧 v" + turn.attachedFrame.versionNumber + " · " + turn.attachedFrame.mediaSha256.slice(0, 8)
+                <span>{turn.attachedRepairSheet
+                  ? ` · 已附 v${turn.attachedRepairSheet.versionNumber} 的 ${turn.attachedRepairSheet.timesSec.length} 帧拼图 · ${turn.attachedRepairSheet.sheetSha256.slice(0, 8)}`
+                  : turn.attachedFrame ? " · 已附首帧 v" + turn.attachedFrame.versionNumber + " · " + turn.attachedFrame.mediaSha256.slice(0, 8)
                   : " · 无附图记录"}</span>
               </span>
               <span
