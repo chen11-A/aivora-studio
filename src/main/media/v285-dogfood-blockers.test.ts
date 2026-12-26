@@ -423,7 +423,10 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
     const ws2 = projects.openProject(projectId);
     const res2 = exportExternalShotPack({ workspace: ws2, projectDir: ws2.dirPath, episodeId: epId, targetDir: packRoot });
     expect(res2.ok, res2.message).toBe(true);
-    const remaining = readdirSync(framesDir);
+    expect(res2.outputDir).not.toBe(res1.outputDir);
+    expect(readdirSync(framesDir)).toHaveLength(2);
+    expect(existsSync(path.join(res2.outputDir!, "回流放入这里", "01_returned.mp4"))).toBe(false);
+    const remaining = readdirSync(path.join(res2.outputDir!, "首帧图"));
     expect(remaining).toHaveLength(1);
     expect(remaining[0]).toMatch(/^01_/);
     expect(existsSync(dropFile)).toBe(true);

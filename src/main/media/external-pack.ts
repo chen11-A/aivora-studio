@@ -4,8 +4,8 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
-  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -52,6 +52,21 @@ function sanitizeSegment(raw: string, fallback: string): string {
   return cleaned || fallback;
 }
 
+function createPackDirectory(parent: string, name: string): string {
+  const root = path.resolve(parent);
+  mkdirSync(root, { recursive: true });
+  const preferred = path.join(root, name);
+  try {
+    // Atomically reserve the legacy name for the first run only.
+    mkdirSync(preferred);
+    return preferred;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    // Each run owns its manifest and returns. Never empty or reuse an earlier pack.
+    return mkdtempSync(`${preferred}_`);
+  }
+}
+
 export function exportExternalShotPack(input: {
   workspace: ProjectWorkspace;
   projectDir: string;
@@ -96,14 +111,11 @@ export function exportExternalShotPack(input: {
   }
 
   const packFolderName = `${sanitizeSegment(input.workspace.project.name, "作品")}_${sanitizeSegment(episode.title, "分集")}_外采包`;
-  const outputDir = path.join(path.resolve(input.targetDir), packFolderName);
+  const outputDir = createPackDirectory(input.targetDir, packFolderName);
   const framesDir = path.join(outputDir, "首帧图");
-  const spatialDir = path.join(outputDir, "空间走位参考");
   const dropDir = path.join(outputDir, "回流放入这里");
-  rmSync(framesDir, { recursive: true, force: true });
-  rmSync(spatialDir, { recursive: true, force: true });
-  mkdirSync(framesDir, { recursive: true });
-  mkdirSync(dropDir, { recursive: true });
+  mkdirSync(framesDir);
+  mkdirSync(dropDir);
 
   let copiedFirstFramesCount = 0;
   let missingFirstFramesCount = 0;
