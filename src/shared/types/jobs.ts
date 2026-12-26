@@ -147,7 +147,19 @@ type SeamShotSource = {
   approvalDigest: string;
 };
 
+export type PreprodCheckStatus = "passed" | "warning" | "blocked" | "not_evaluated";
+export type PreprodCheckRepairStage = "script" | "cast" | "storyboard" | "model_center";
+export type PreprodCheckItem = {
+  id: string;
+  label: string;
+  status: PreprodCheckStatus;
+  detail: string;
+  repairStage?: PreprodCheckRepairStage;
+};
+
 export type LockedGenerationInput = {
+  draftSourceTaskId?: string | null;
+  returnLastFrame?: boolean;
   finalPrompt: string;
   negativePrompt: string;
   durationSec: number;
@@ -220,6 +232,7 @@ export type GenerationPlan = {
   speechStyleSkipped?: boolean;
   injectedRefs: InjectedRefSummary[];
   missingRequiredRefs?: MissingRequiredRefSummary[];
+  preprodChecks?: PreprodCheckItem[];
   modelPolicyNotice?: string | null;
   videoGenMode?: VideoGenMode;
   firstFramePath?: string | null;

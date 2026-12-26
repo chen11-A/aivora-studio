@@ -1,3 +1,4 @@
+import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "../../shared/script-sync";
 import { firstFrameCriticalBlock } from "../jobs/first-frame-critical-review";
 import { COMPOSITION_TRIAL_LABEL } from "../../shared/types/spatial-stage";
 import { createHash } from "node:crypto";
@@ -75,6 +76,7 @@ export function detectGenerationPlanDrift(
   if (!shot) {
     return { drifted: true, reasons: ["镜头已删除"] };
   }
+  if (evaluateEpisodeScriptSyncStatus(ws, shot.episodeId).isStale) reasons.push(STALE_SCRIPT_GENERATION_MESSAGE);
   if (plan.kind === "video") {
     const critical = firstFrameCriticalBlock(ws, shot);
     if (critical) reasons.push(critical);

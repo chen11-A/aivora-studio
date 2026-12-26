@@ -5,6 +5,7 @@ import type { Shot } from "../../shared/types/domain";
 import type { EpisodeQcReport } from "../../shared/types/jianying-roundtrip";
 import type { ProjectExportOptions, ProjectExportOptionsRecord } from "../../shared/types/project-export-options";
 import { getDesktopClient } from "../lib/desktop-client";
+import { ShotReworkImpactCard } from "./ShotReworkImpactCard";
 import { useStudioStore } from "../store/useStudioStore";
 
 export type ShotFeedbackState = {
@@ -363,6 +364,9 @@ export function RoundtripTools(props: {
             </select>
           </div>
 
+          {!pending && workspace?.project.id === projectId && shots.some(s => s.id === selectedShotId && s.episodeId === episodeId) && (
+            <ShotReworkImpactCard workspace={workspace} shotId={selectedShotId} />
+          )}
           <div className="flex flex-col gap-1.5">
             <textarea
               disabled={savingFeedback}

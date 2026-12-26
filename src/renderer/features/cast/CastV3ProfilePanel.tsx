@@ -1,3 +1,4 @@
+import { VariantImpactPanel } from "./VariantImpactPanel";
 import { captureWorkspaceReply } from "../../store/studio-session";
 import { useState } from "react";
 import { ImagePlus, Layers, Lock, Mic2, Plus, Trash2, Unlock } from "lucide-react";
@@ -14,6 +15,7 @@ export function CastV3ProfilePanel({
   onSave: (patch: { variants?: AssetVariant[]; voiceProfile?: AssetVoiceProfile | null }) => void;
 }) {
   const reply = captureWorkspaceReply();
+  const workspace = useStudioStore(s => s.workspace);
   const showToast = useStudioStore((s) => s.showToast);
   const [newVariantLabel, setNewVariantLabel] = useState("");
   const [newVariantDesc, setNewVariantDesc] = useState("");
@@ -181,6 +183,7 @@ export function CastV3ProfilePanel({
                     </button>
                   </div>
                 </div>
+                {workspace && <VariantImpactPanel workspace={workspace} asset={asset} variantId={v.id} />}
                 {rasterCandidates.length > 0 && (
                   <select
                     value={v.mediaPath ?? ""}

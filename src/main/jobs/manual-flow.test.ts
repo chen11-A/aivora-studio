@@ -160,3 +160,19 @@ it("sends an AI hand repair description once and preserves all author-approved b
     expect(edited).toContain("保留书脊在画面右侧");
   } finally { f.close(); }
 });
+
+it("reports local Flow as unverified and stops dispatch if script sync changes while queued", () => {
+  const f = fixture();
+  try {
+    const plan = f.prepare();
+    expect(plan.preprodChecks?.find(c => c.id === "provider_contract")?.status).toBe("not_evaluated");
+    f.projects.withProjectDb(f.ids.projectId, db => db.run(
+      "UPDATE episodes SET applied_script_digest = 'obsolete' WHERE id = ?", f.shot.episodeId,
+    ));
+    const stale = f.prepare();
+    expect(stale.preprodChecks?.find(c => c.id === "script_sync")?.status).toBe("blocked");
+    expect(stale.blockingReason).toContain("已改稿");
+    expect(f.queue.detectPlanDrift(plan).drifted).toBe(true);
+    expect(f.fetcher).not.toHaveBeenCalled();
+  } finally { f.close(); }
+});

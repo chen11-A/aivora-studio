@@ -4,6 +4,7 @@ import { evaluatePerformanceSheetState } from "@shared/performance-sheet";
 import type { Shot } from "@shared/types/domain";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
+import { ShotReworkImpactCard } from "../../components/ShotReworkImpactCard";
 import { ShotPerformanceSheetBox } from "./ShotPerformanceSheetBox";
 
 export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
@@ -192,6 +193,7 @@ export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
           </div>
         </div>
       )}
+      {workspace && <ShotReworkImpactCard workspace={workspace} shotId={currentShot.id} />}
     </div>
   );
 }

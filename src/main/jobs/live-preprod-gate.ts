@@ -1,3 +1,5 @@
+import { isKlingV3OrLater } from "../providers/kling-adapter";
+import { clampSeedanceDurationSec } from "../providers/seedance-adapter";
 import { hasNoVisiblePeople } from "../../shared/prompt-compiler-focus";
 import { resolveShotEffectiveZone } from "../../shared/continuity-validator";
 import { resolveShotSceneAsset } from "../../shared/prompt-compiler";
@@ -22,6 +24,12 @@ export type LivePreprodEnrichment = {
   continuityPromptSuffix: string;
   suppressLipSync: boolean;
   inheritTailFromShotId: string | null;
+  audit?: {
+    hasV2PreprodState: boolean;
+    hasSceneContinuity: boolean;
+    stageGatePassed: boolean | null;
+    stageGateBlocker: string | null;
+  };
 };
 
 /**
@@ -59,6 +67,8 @@ export function checkRequiredReferenceUploadSupport(input: {
       uploadedItems = input.orderedReferenceItems.slice(0, 9);
     } else if (input.protocol === "gemini-official" || input.protocol === "comfy-worker") {
       uploadedItems = input.orderedReferenceItems.slice(0, 6);
+    } else if (input.protocol === "kling-video" && isKlingV3OrLater(input.modelId)) {
+      uploadedItems = input.orderedReferenceItems.slice(0, 4);
     } else {
       uploadedItems = [];
     }
@@ -114,7 +124,8 @@ export function checkRequiredReferenceUploadSupport(input: {
     };
   }
 
-  const supportsMultiRef = input.protocol === "seedance-video" || input.protocol === "gemini-official";
+  const supportsMultiRef = input.protocol === "seedance-video" || input.protocol === "gemini-official" ||
+    (input.protocol === "kling-video" && isKlingV3OrLater(input.modelId));
   const modeLabel = mode === "first_last" ? "首尾帧桥接" : mode === "multimodal_ref" ? "多参考图+视频" : "首帧图生";
   if (supportsMultiRef && mode !== "multimodal_ref") {
     return {
@@ -174,11 +185,10 @@ export function runLiveVideoProviderPreflight(input: {
         content.push({ type: "image_url", role: "last_frame", url: "data:image/png;base64,AA==" });
       }
     }
-    const maxSec = /seedance-2-5/i.test(input.modelId) ? 30 : 15;
     const v = validateSeedanceContract({
       modelId: input.modelId,
       ratio: mode !== "multimodal_ref" && input.hasFirstFrame ? "adaptive" : input.aspectRatio,
-      durationSec: Math.max(4, Math.min(maxSec, Math.round(input.durationSec || 5))),
+      durationSec: clampSeedanceDurationSec(input.modelId, input.durationSec),
       content,
     });
     return v.ok ? { ok: true, notice: v.notice } : { ok: false, reason: v.reason };
@@ -186,7 +196,14 @@ export function runLiveVideoProviderPreflight(input: {
 
   const isSeedance = input.protocol === "seedance-video" || m.includes("seedance");
   const supportsRefVideo = isSeedance || input.protocol === "comfy-worker";
-  const supportsMultimodalRef = supportsRefVideo || input.protocol === "gemini-official";
+  const klingElements = input.protocol === "kling-video" && isKlingV3OrLater(input.modelId);
+  if (input.protocol === "kling-video" && /lip[-_ ]?sync/i.test(m)) {
+    return { ok: false, reason: "对口型模型不可用作视频生成模型。" };
+  }
+  if (klingElements && mode === "multimodal_ref" && input.subjectImageCount > 4) {
+    return { ok: false, reason: "可灵多主体参考图最多 4 张，请减少参考图后重新确认。" };
+  }
+  const supportsMultimodalRef = supportsRefVideo || input.protocol === "gemini-official" || klingElements;
   const supportsFirstLast =
     isSeedance ||
     input.protocol === "gemini-official" ||
@@ -204,7 +221,7 @@ export function runLiveVideoProviderPreflight(input: {
     return {
       ok: false,
       reason:
-        "当前视频厂家/协议暂不支持「多参考图+视频」模式（目前仅即梦 Seedance 与 Google Gemini 支持），已拦截发送以防静默丢弃参考图；请切换支持模型或改选「首帧图生」。",
+        "当前视频厂家/协议暂不支持「多参考图+视频」模式（请使用支持此模式且已校验参考能力的模型），已拦截发送以防静默丢弃参考图；请切换支持模型或改选「首帧图生」。",
     };
   }
   if (mode === "first_last" && input.hasLastFrame && !supportsFirstLast) {
@@ -341,10 +358,12 @@ export function evaluateLivePreprodForShot(params: {
 
   // 2. Enforce Stage Coordinator pre-production gate on live video dispatch when v2 preprod state is active
   let blockingReason: string | null = null;
+  let stageGatePassed: boolean | null = null;
   if (kind === "video" && dbState.hasV2PreprodState) {
     const coord = evaluateEpisodeStageCoordinator(workspace, shot.episodeId, dbState.shotSpecById);
     const animaticGate = coord.gates.find((g) => g.gate === "animatic_timing");
     const artGate = coord.gates.find((g) => g.gate === "art_locked");
+    if (artGate && animaticGate) stageGatePassed = artGate.passed && animaticGate.passed;
     if (animaticGate && !animaticGate.passed && animaticGate.blockers[0]) {
       blockingReason = `前期分镜门禁拦截（动态故事板未审完）：${animaticGate.blockers[0].message}`;
     } else if (artGate && !artGate.passed && artGate.blockers[0]) {
@@ -436,5 +455,11 @@ export function evaluateLivePreprodForShot(params: {
     // An authored back-facing/off-screen direction can veto lip-sync. Legacy missing IDs are not a veto.
     suppressLipSync: kind === "video" && readShotSpecLipsync(dbState.shotSpecById.get(shot.id)) === false,
     inheritTailFromShotId: effectiveInheritTailFromShotId,
+    audit: {
+      hasV2PreprodState: dbState.hasV2PreprodState,
+      hasSceneContinuity: Boolean(dbState.continuityState),
+      stageGatePassed,
+      stageGateBlocker: blockingReason,
+    },
   };
 }

@@ -1,3 +1,5 @@
+import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "../../shared/script-sync";
+import { buildPreprodChecks } from "./preprod-check-summary";
 import { firstFrameCriticalBlock } from "./first-frame-critical-review";
 import { prepareSpeechTurns } from "./speech-turn-plan";
 import { quotePaidAction } from "./budget-pricing";
@@ -130,7 +132,9 @@ export function buildGenerationPlan(params: {
   if (flowExportOnly && (input.assetId || input.targetRole)) throw new Error("请从分镜进入 Flow 视频导出");
   const route = selectPlanProvider(globalConfig, shot, capability, flowExportOnly, Boolean(prepared.primaryReferenceMediaPath));
   const { binding, providerLabel, protocol, modelId, lockedSnap } = route;
+  const scriptSync = shot ? evaluateEpisodeScriptSyncStatus(ws, shot.episodeId) : null;
   let blockingReason = route.blockingReason;
+  if (!blockingReason && scriptSync?.isStale) blockingReason = STALE_SCRIPT_GENERATION_MESSAGE;
   if (!blockingReason && shot && input.kind === "video") blockingReason = firstFrameCriticalBlock(ws, shot);
   let modelPolicyNotice: string | null = null;
 
@@ -436,6 +440,16 @@ export function buildGenerationPlan(params: {
     speechStyleSkipped: speechStyleSkipped || undefined,
     injectedRefs: input.kind === "speech" ? [] : prepared.injectedRefs,
     missingRequiredRefs,
+    preprodChecks: buildPreprodChecks({
+      kind: input.kind, isPortrait, scriptStale: Boolean(scriptSync?.isStale),
+      hasScriptDigest: Boolean(scriptSync?.appliedScriptDigest),
+      injectedRefs: prepared.injectedRefs, missingRequiredRefs, preprod,
+      continuityDirectives: compiledContinuity.directives,
+      hasVisualSpec: Boolean(afterExt.extraInputHashParts.visualSpecDigest),
+      storyFactBound: Boolean(afterExt.extraInputHashParts.storyFactBindingDigest),
+      storyFactMessage: afterExt.notices.find(n => /故事事实|知情|事实分支/.test(n)),
+      modelId, modelPolicyNotice, blockingReason, flowExportOnly,
+    }),
     modelPolicyNotice: [modelPolicyNotice, flowExportOnly ? "仅在本机准备素材。实际模型、画质与点数以 Flow 提交前显示为准。" : tierSpec?.notice, ...beforeExt.notices, ...afterExt.notices].filter(Boolean).join(" ") || null,
     videoGenMode: input.kind === "video" ? videoGenMode : undefined,
     firstFramePath: confirmedFirstFrame?.mediaPath ?? null,

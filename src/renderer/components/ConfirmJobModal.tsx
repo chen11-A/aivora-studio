@@ -8,6 +8,7 @@ import { useAiGenerationStore } from "../store/useAiGenerationStore";
 import { useStudioStore } from "../store/useStudioStore";
 import { isCurrentStudioSession, studioSessionToken } from "../store/studio-session";
 import { getDesktopClient } from "../lib/desktop-client";
+import { PreprodCheckList } from "./PreprodCheckList";
 import { ModalShell } from "./ui/OverlayShell";
 
 /** Only request a locked project-relative image through the confined app media protocol. */
@@ -395,6 +396,14 @@ export function ConfirmJobModal() {
             </section>
           )}
 
+          <PreprodCheckList
+            checks={activePlan.preprodChecks}
+            onRepair={(stage) => {
+              close();
+              if (stage === "model_center") setModelCenterOpen(true);
+              else void setStage(stage);
+            }}
+          />
           {!activePlan.canRun && activePlan.blockingReason && (
             <div className="rounded-xl bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] p-3 text-[12px] text-[var(--accent-amber-ink)] flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 text-[var(--accent-amber-text)] shrink-0 mt-0.5" />
