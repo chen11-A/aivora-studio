@@ -126,7 +126,8 @@ export interface V3DesktopApiMethods {
     paperInk?: import("../paper-ink").PaperInk;
     paperComparison?: import("../paper-protection").InkComparison;
   }) => Promise<V3SimpleMediaResult & { inkProtection?: import("../paper-protection").InkProtection;
-    choice?: import("../retake-window").RetakeChoice; frameUrl?: string }>;
+    choice?: import("../retake-window").RetakeChoice; frameUrl?: string;
+    trials?: import("../retake-window").RetakeTrials }>;
   inpaintFirstFrame: (input: {
     projectId: string;
     shotId: string;

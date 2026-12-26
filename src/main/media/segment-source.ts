@@ -1,3 +1,5 @@
+import { failedDeliveryReview } from "../../shared/media-selection";
+import { checkDerivation } from "../../shared/retake-ranking";
 import { isEpisodeFrozen } from "../../shared/rework-impact";
 import type { ProjectWorkspace, Shot, Take } from "../../shared/types/domain";
 import { sha256FileSyncChunked } from "../storage/cas-file";
@@ -6,21 +8,28 @@ import { resolveConfinedMediaPath } from "./media-protocol";
 
 // Paper locks carry independent provenance, masks and reading evidence.
 // A successful pixel comparison alone cannot renew those approvals.
-export function guardSegmentSource(projects: ProjectStore, ws: ProjectWorkspace, shot: Shot, take: Take, file: string, pinned = false) {
+export function guardSegmentSource(projects: ProjectStore, ws: ProjectWorkspace, shot: Shot, take: Take, file: string, pinned = true) {
   const sha = sha256FileSyncChunked(file);
-  const check = (state: ProjectWorkspace) => {
+  const updatedAt = shot.updatedAt;
+  const revision = take.candidateReview?.revision;
+  const check = (state: ProjectWorkspace, requireSelection: boolean) => {
     const current = state.shots.find(s => s.id === shot.id && s.episodeId === shot.episodeId);
     const base = state.takes.find(t => t.id === take.id && t.shotId === shot.id && t.kind === "video");
-    if (!current || (pinned && (current.selectedVideoTakeId !== take.id || current.updatedAt !== shot.updatedAt)) ||
-        !base || base.rejected || current.locked || state.dirPath !== ws.dirPath ||
+    if (failedDeliveryReview(base)) throw Error("当前底片已退回，请先复审通过或换版，不能沿用其余画面。");
+    if (!current || (requireSelection && (current.selectedVideoTakeId !== take.id || current.updatedAt !== updatedAt)) ||
+        !base || base.rejected || base.candidateReview?.revision !== revision || current.locked ||
+        state.readOnlyReason || state.archiveRescue || state.project.id !== ws.project.id || state.dirPath !== ws.dirPath ||
         isEpisodeFrozen(state, shot.episodeId) || resolveConfinedMediaPath(state.dirPath,base.mediaPath) !== file ||
         (base.mediaSha256 && base.mediaSha256 !== sha) || sha256FileSyncChunked(file) !== sha)
       throw Error("底片已更换、锁定或分集已冻结，请重新核对。");
+    checkDerivation(state.takes, base, sha);
     const protectedMedia = projects.withProjectDb(ws.project.id, db =>
-      db.get("SELECT 1 FROM take_ink_protection WHERE take_id=? OR media_sha256=? LIMIT 1", take.id, sha));
+      db.get("SELECT 1 FROM take_ink_protection WHERE take_id=? OR media_sha256=? COLLATE NOCASE LIMIT 1", take.id, sha));
     if (base.inkProtection !== undefined || protectedMedia)
       throw Error("普通补拍不能继承纸面或前段保护记录，已停止。请用分镜中的锁定前段补拍，或在未采用的 B 版纸面叠字。");
   };
-  check(ws);
-  return () => check(projects.openProject(ws.project.id));
+  check(ws, true);
+  // Legacy file-only imports may finish as unselected candidates after a
+  // manual switch. Always recheck the original source, never its successor.
+  return () => check(projects.openProject(ws.project.id), pinned);
 }

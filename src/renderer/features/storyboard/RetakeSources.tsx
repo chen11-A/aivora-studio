@@ -39,7 +39,7 @@ export function RetakeSources({ projectId, takes, shot, base, pick, saved, purpo
   const ranked = shown.filter(i => i.pick);
   return <details className="space-y-1">
     <summary className="cursor-pointer">先从本镜选段 · {items.filter(i => !i.issue).length} 版可核对</summary>
-    <p>逐拍合格才参与。选用时确认有权在本机剪辑。按任务分别标出必保动作和声点，软件会在本次编辑中比较已标版本的接缝。切换任务不会沿用另一组标记。</p>
+    <p>整版逐拍合格才可手动选窗。退回版中单独获批的动作，请用“按已核动作试排”。手动标记与声点按本次任务分别保留。</p>
     <div className="flex flex-wrap gap-1">
       {["无对白动作", "逐句对白", "反应"].map(value =>
         <button type="button" key={value} aria-pressed={purpose.startsWith(value)}

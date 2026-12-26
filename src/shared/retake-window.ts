@@ -4,6 +4,17 @@ export type RetakeAnchor = { source: number; target: number };
 export type RetakeWindow = { first: number; actionFirst: number; actionLast: number; anchors?: RetakeAnchor[] };
 export type RetakeSource = { takeId: string; sha: string; revision: number; confirmedLocalUse: true };
 export type RetakeRank = { first: number; difference: number; boundaries: number };
+export type RetakeCue = { event: "contact" | "motion"; baseFrame: number };
+export type RetakeStyle = "保留犹豫" | "直接成功";
+export type RetakePlan = {
+  style: RetakeStyle; attemptId: string; action: string; window: RetakeWindow; rank: RetakeRank;
+  version: number; takeId: string; attemptNumber: number; limited: boolean; contact: number; motion: number;
+};
+export type RetakeTrial = RetakePlan & { choice: RetakeChoice; videoUrl: string };
+export type RetakeTrials = {
+  clips: RetakeTrial[]; ranked: RetakePlan[]; gaps: string[];
+  durationSec: number; sound: string;
+};
 export type RetakeChoice = {
   token: string;
   fps: number;
@@ -12,14 +23,17 @@ export type RetakeChoice = {
   targetFirst: number;
   label: string;
   baseFrames?: number;
+  previewRange?: { first: number; last: number };
   source?: RetakeSource;
   ranked?: RetakeRank[];
 };
 export type RetakeStep =
   | { kind: "pick"; source?: RetakeSource }
+  | { kind: "rehearse"; sources: RetakeSource[]; action: string; cues: RetakeCue[]; scope: string }
+  | { kind: "discard"; tokens: string[] }
   | { kind: "rank"; token: string; window: RetakeWindow }
   | { kind: "view"; token: string; frame: number; base?: boolean }
-  | { kind: "commit"; token: string; window: RetakeWindow; checkedContinuity?: boolean };
+  | { kind: "commit"; token: string; window: RetakeWindow; checkedContinuity?: boolean; watchedTrial?: boolean };
 
 export function retakeWindowIssue(frames: number, length: number, window?: RetakeWindow) {
   if (!Number.isSafeInteger(frames) || !Number.isSafeInteger(length) || length < 1 || frames < length)

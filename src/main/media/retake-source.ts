@@ -1,6 +1,8 @@
 import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
-import { retakeExclusion } from "../../shared/retake-ranking";
+import { checkDerivation, retakeExclusion } from "../../shared/retake-ranking";
+import { trialAttempts } from "../../shared/retake-trials";
+import type { ActionAttempt } from "../../shared/types/candidate-video-review";
 import type { RetakeSource } from "../../shared/retake-window";
 import type { ProjectWorkspace, Shot, Take } from "../../shared/types/domain";
 import { sha256FileSyncChunked } from "../storage/cas-file";
@@ -42,7 +44,7 @@ function checkExternal(projects: ProjectStore, state: ProjectWorkspace, file: st
 }
 
 export function bindRetakeSource(projects: ProjectStore, ws: ProjectWorkspace, shot: Shot, base: Take,
-  pick: { source: RetakeSource } | { file: string }) {
+  pick: { source: RetakeSource } | { file: string }, trial?: ActionAttempt) {
   const source = "source" in pick ? pick.source : undefined;
   const candidate = source && ws.takes.find(t => t.id === source.takeId && t.shotId === shot.id);
   const file = "file" in pick ? pick.file :
@@ -56,6 +58,7 @@ export function bindRetakeSource(projects: ProjectStore, ws: ProjectWorkspace, s
     if (!current || state.project.id !== projectId || state.dirPath !== dirPath || current.updatedAt !== shot.updatedAt ||
         current.selectedVideoTakeId !== base.id || state.readOnlyReason || state.archiveRescue)
       throw Error("目标已变化或当前工程只读，未使用补片。");
+    if (trial && !source) throw Error("试排须绑定本镜已核实的动作版本。");
     if (!source) {
       checkExternal(projects, state, file, digest);
       return;
@@ -68,11 +71,19 @@ export function bindRetakeSource(projects: ProjectStore, ws: ProjectWorkspace, s
         t.mediaSha256?.toLowerCase() !== digest || t.candidateReview?.revision !== source.revision ||
         resolveConfinedMediaPath(state.dirPath, t.mediaPath) !== file)
       throw Error("补片权限、内容或审片版本已变，请重新核对。");
+    checkDerivation(state.takes, t, digest);
+    if (trial) {
+      const { list } = trialAttempts(projectId, current, t, base);
+      const reviewed = list.find(a => a.id === trial.id);
+      if (!reviewed || JSON.stringify(reviewed) !== JSON.stringify(trial))
+        throw Error("动作复审或单独许可已变，请重新试排。");
+      return;
+    }
     const issue = retakeExclusion(projectId, current, t, base);
     if (issue) throw Error(issue);
   };
   verify();
-  return { file, digest, verify, source, version: candidate?.versionNumber };
+  return { file, digest, verify, source, version: candidate?.versionNumber, trial };
 }
 
 // Recheck previously reviewed footage even on the legacy raw-file entry point.

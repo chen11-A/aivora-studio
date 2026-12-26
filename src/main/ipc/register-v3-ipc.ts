@@ -21,6 +21,7 @@ import { prepareJianyingClock } from "../media/jianying-clock";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
 import { probeFileDurationSec } from "../media/motion-filters";
 import { pickRetake, viewRetake, consumeRetake, rankRetake } from "../media/retake-picker";
+import { rehearseRetakes } from "../media/retake-rehearsal";
 import { bindRetakeSource, guardLegacyPatch } from "../media/retake-source";
 import { guardSegmentSource } from "../media/segment-source";
 import { prepareInkCandidate } from "../media/ink-candidate";
@@ -303,7 +304,7 @@ export function registerV3IpcHandlers(deps: {
   handlePaid(V3_IPC_CHANNELS.RETAKE_VIDEO_SEGMENT, async (input: Parameters<V3DesktopApiMethods["retakeVideoSegment"]>[0]) => {
     const step = input.retakeStep;
     if (step !== undefined && (!step || input.paperInk !== undefined || input.paperComparison !== undefined ||
-        input.replacementFilePath !== undefined || !["pick", "view", "rank", "commit"].includes(step.kind)))
+        input.replacementFilePath !== undefined || !["pick", "view", "rank", "commit", "rehearse", "discard"].includes(step.kind)))
       return { ok: false, message: "请单独选择补片和原速范围。" };
     if (input.paperInk !== undefined || input.paperComparison !== undefined) return prepareInkCandidate(deps.projects, input);
     const ws = deps.projects.openProject(input.projectId);
@@ -317,12 +318,11 @@ export function registerV3IpcHandlers(deps: {
     const baseAbs = resolveConfinedMediaPath(ws.dirPath, baseTake.mediaPath);
     if (!baseAbs || !existsSync(baseAbs)) return { ok: false, message: "原视频文件不存在。" };
     const checkRetake = guardSegmentSource(deps.projects, ws, shot, baseTake, baseAbs, !!step);
-    const key = JSON.stringify([ws.dirPath, input.projectId, shot.episodeId, shot.id, shot.updatedAt,
-      baseTake.id, baseTake.mediaSha256, input.inSec, input.outSec]);
-    if (step && (input.sourceTakeId !== baseTake.id || input.sourceDigest !== baseTake.mediaSha256))
-      return { ok: false, message: "请重新确认底片版本。" };
+    const key = JSON.stringify([ws.dirPath, input.projectId, shot.episodeId, shot.id, shot.updatedAt, baseTake.id, baseTake.mediaSha256, baseTake.candidateReview?.revision, input.inSec, input.outSec]);
+    if (step && (input.sourceTakeId !== baseTake.id || input.sourceDigest !== baseTake.mediaSha256)) return { ok: false, message: "请重新确认底片版本。" };
     if (step?.kind === "view") return viewRetake(key, step);
     if (step?.kind === "rank") return rankRetake(key, step, shot, ws.shots);
+    if (step?.kind === "rehearse" || step?.kind === "discard") return rehearseRetakes(key, step, deps.projects, ws, shot, baseTake, baseAbs, input.inSec, input.outSec, checkRetake);
     if (step?.kind === "pick") {
       const pick = step.source ? undefined : await showOpen({ title: "选择用于局部补拍替换的视频片段", filters: [{ name: "视频", extensions: ["mp4", "mov", "webm", "mkv"] }], properties: ["openFile"] });
       if (!step.source && (!pick || pick.canceled || !pick.filePaths[0])) return { ok: false, message: "已取消选择替换片段" };
@@ -349,7 +349,6 @@ export function registerV3IpcHandlers(deps: {
       rmSync(tmpOut, { force: true });
     }
   });
-
   handlePaid(V3_IPC_CHANNELS.INPAINT_FIRST_FRAME, async (input: { projectId: string; shotId: string } & Parameters<typeof prepareMaskedEdit>[0]) => {
     const ws = deps.projects.openProject(input.projectId);
     const shot = ws.shots.find((s) => s.id === input.shotId);

@@ -1,4 +1,5 @@
 import { reviewContext } from "./candidate-review-context";
+import { isRestrictedRetake } from "./retake-credit";
 import { isVideoMediaPath, resolveShotTrimWindow } from "./media-selection";
 import { alignedStarts, type RetakeRank, type RetakeWindow, type RetakeChoice } from "./retake-window";
 import type { Shot, Take } from "./types/domain";
@@ -6,30 +7,46 @@ import type { Shot, Take } from "./types/domain";
 // Each candidate needs its own, current review. A good mark on the same bytes
 // under another take, or a passed beat inside a rejected film, isn't a release.
 export function retakeExclusion(projectId: string, shot: Shot, take: Take, base: Take) {
-  if (take.shotId !== shot.id || take.kind !== "video" || take.id === base.id ||
-      !isVideoMediaPath(take.mediaPath)) return "不属于本镜的可用补片";
-  if (take.rejected) return "已标废";
-  if (take.inkProtection !== undefined) return "带保护区，请用专用返修";
-  if (!take.mediaSha256 || !/^[0-9a-f]{64}$/i.test(take.mediaSha256)) return "来源摘要缺失";
-  if (take.mediaSha256.toLowerCase() === base.mediaSha256?.toLowerCase()) return "与底片相同";
+  const issue = retakeMediaIssue(shot, take, base);
+  if (issue) return issue;
   const review = take.candidateReview;
   if (review?.blocked || review?.verdict?.marks.includes("fail")) return "含未通过节拍，整版不参与";
   if (!review?.verdict) return "请先在 A/B 对比篮逐拍审片";
   const { stamp, beats } = reviewContext({ projectId, shot, take });
   if (review.projectId !== projectId || review.takeId !== take.id || review.shotId !== shot.id ||
-      review.episodeId !== shot.episodeId || review.mediaSha256.toLowerCase() !== take.mediaSha256.toLowerCase() ||
+      review.episodeId !== shot.episodeId || review.mediaSha256.toLowerCase() !== take.mediaSha256!.toLowerCase() ||
       review.verdict.stamp !== stamp || review.verdict.marks.length !== beats.length ||
       !review.verdict.marks.every(m => m === "pass")) return "审片依据已变，请重新核对";
   return null;
 }
 
-export function retakeJoints(first: number, length: number, targetFirst: number, count: number) {
+// A limited excerpt release does not remove asset-level restrictions.
+export function retakeMediaIssue(shot: Shot, take: Take, base: Take) {
+  if (take.shotId !== shot.id || take.kind !== "video" || take.id === base.id ||
+      !isVideoMediaPath(take.mediaPath)) return "不属于本镜的可用补片";
+  if (take.rejected) return "已标废";
+  if (isRestrictedRetake(take)) return restrictedRetakeMessage;
+  if (take.inkProtection !== undefined) return "带保护区，请用专用返修";
+  if (!take.mediaSha256 || !/^[0-9a-f]{64}$/i.test(take.mediaSha256)) return "来源摘要缺失";
+  if (take.mediaSha256.toLowerCase() === base.mediaSha256?.toLowerCase()) return "与底片相同";
+  return null;
+}
+
+export const restrictedRetakeMessage = "另批片段生成的候选只限本次选版，请回到原版重新试排。";
+
+export function checkDerivation(takes: readonly Take[], take: Take, digest: string) {
+  if (isRestrictedRetake(take) || takes.some(t => t.kind === "video" &&
+      t.mediaSha256?.toLowerCase() === digest && isRestrictedRetake(t))) throw Error(restrictedRetakeMessage);
+}
+
+export function retakeJoints(first: number, length: number, targetFirst: number, count: number,
+  range?: RetakeChoice["previewRange"]) {
   const end = targetFirst + length;
   return [
-    ...(targetFirst > 1 ? [{base: true, frame: targetFirst - 1}] : []),
+    ...(targetFirst > (range?.first ?? 1) ? [{base: true, frame: targetFirst - 1}] : []),
     {base: false, frame: first},
     ...(length > 1 ? [{base: false, frame: first + length - 1}] : []),
-    ...(end <= count ? [{base: true, frame: end}] : []),
+    ...(end <= (range?.last ?? count) ? [{base: true, frame: end}] : []),
   ];
 }
 

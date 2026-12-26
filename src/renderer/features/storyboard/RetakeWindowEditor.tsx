@@ -1,7 +1,11 @@
 import { useState } from "react";
 import { alignedStarts, retakeWindowIssue, type RetakeChoice, type RetakeSource, type RetakeWindow } from "@shared/retake-window";
-import { retakeJoints, retakeVisibility, visibleStarts } from "@shared/retake-ranking";
+import { restrictedRetakeMessage, retakeJoints, retakeVisibility, visibleStarts } from "@shared/retake-ranking";
+import { isRestrictedRetake } from "@shared/retake-credit";
 import { RetakeSources, retakeBasis, type SavedWindow } from "./RetakeSources";
+import { RetakeTrialEditor } from "./RetakeTrialEditor";
+import { rehearsalScope } from "@shared/preview-timeline";
+import { failedDeliveryReview } from "@shared/media-selection";
 import { getDesktopClient } from "../../lib/desktop-client";
 import type { useShotV3ActionsPanel } from "./useShotV3ActionsPanel";
 
@@ -18,6 +22,7 @@ export function RetakeWindowEditor({ model }: { model: Model }) {
   const [joints, preview] = useState<{base:boolean; frame:number; src:string}[]>([]);
   const [reviewed, confirm] = useState(false);
   const [busy, wait] = useState(false);
+  const [trial, switchMode] = useState(false);
   const request = { projectId: workspace.project.id, shotId: shot.id, sourceTakeId: visualTake?.id,
     sourceDigest: visualTake?.mediaSha256, inSec: retakeIn, outSec: retakeOut };
   const input = getDesktopClient();
@@ -95,7 +100,18 @@ export function RetakeWindowEditor({ model }: { model: Model }) {
   const bounds = choice && alignedStarts(choice.frames, choice.length, window);
   const pairs = window.anchors ?? [];
   const labels = { actionFirst: "必保首帧", actionLast: "必保末帧", first: "补片起帧" };
+  if (failedDeliveryReview(visualTake)) return <p role="status">已采用的底片需返修。请先复审通过或换版，再做局部补拍。</p>;
+  if (visualTake && isRestrictedRetake(visualTake)) return <p role="status">{restrictedRetakeMessage}</p>;
+  if (trial && visualTake) {
+    const scope = rehearsalScope(workspace, shot.episodeId, shot.id);
+    return <RetakeTrialEditor model={model} base={visualTake} key={scope} scope={scope}
+      disabled={disabled} close={() => switchMode(false)} />;
+  }
   return <fieldset disabled={disabled} className="w-full space-y-2">
+    <button type="button" className="btn-secondary" onClick={() => {
+      select(undefined); clearPreview(); report(""); switchMode(true);
+    }}>按已核动作试排 · 比较停顿</button>
+    {choice && <p>切换到动作试排会重新选窗，手动对齐点需按已核动作重新标记。</p>}
     {visualTake && <RetakeSources projectId={workspace.project.id} takes={workspace.takes}
       shot={shot} base={visualTake} pick={(source, prior) => void read(undefined, source, prior)}
       purpose={purpose} saved={saved} setPurpose={value => {

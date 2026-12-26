@@ -8,6 +8,7 @@ import { installInkProtection } from "../storage/ink-protection";
 import type { ProjectStore } from "../storage/project-store";
 import { openSqlite, type SqliteDriver } from "../storage/sqlite-driver";
 import { bindRetakeSource, guardLegacyPatch } from "./retake-source";
+import { guardSegmentSource } from "./segment-source";
 
 const shot = { id:"s", episodeId:"e", selectedVideoTakeId:"base", updatedAt:"v1" } as Shot;
 const base = { id:"base", shotId:"s", kind:"video", mediaPath:"assets/base.mp4" } as Take;
@@ -53,4 +54,22 @@ it("does not reuse old file approval after an in-place change", () => {
   const patch = guardLegacyPatch(projects, state, file);
   writeFileSync(file, "different");
   expect(patch.verify).toThrow(/状态已变/);
+});
+
+it("keeps legacy unselected returns after a switch but never inherits a failed base", () => {
+  const path = join(dir,base.mediaPath);
+  const current = guardSegmentSource(projects,state,shot,base,path);
+  const legacy = guardSegmentSource(projects,state,shot,base,path,false);
+  const replacement = {...base,id:"replacement"};
+  state.takes = [base,replacement];
+  state.shots = [{...shot,selectedVideoTakeId:replacement.id,updatedAt:"v2"}];
+  expect(current).toThrow(/更换/);
+  expect(legacy).not.toThrow();
+  const failed = {...base,candidateReview:{ projectId:"p",episodeId:"e",shotId:"s",takeId:"base",
+    mediaSha256:sha256FileSyncChunked(path),blocked:true,revision:1 }};
+  state.takes = [failed,replacement];
+  expect(legacy).toThrow(/退回/);
+  state.shots = [shot];
+  expect(() => guardSegmentSource(projects,state,shot,failed,path,false)).toThrow(/退回/);
+  expect(() => guardSegmentSource(projects,state,shot,failed,path)).toThrow(/退回/);
 });
