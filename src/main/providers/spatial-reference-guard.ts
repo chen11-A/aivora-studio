@@ -37,6 +37,12 @@ export function spatialBakeContextDigest(
       const asset = ws.assets.find((item) => item.id === actor.assetId);
       return { assetId: actor.assetId, kind: asset?.kind ?? null, image: media(asset?.mediaPath) };
     });
+    const world = sceneAsset?.spatialWorld;
+    const activeDepth = world?.backdropMode === "depth_mesh"
+      ? world.candidates?.find(item => item.mediaPath === world.worldAssetPath)
+      : undefined;
+    const source = media(activeDepth?.sourcePath ?? sceneAsset?.mediaPath);
+    if (activeDepth && source?.sha !== activeDepth.sourceSha256) return null;
     const context = {
       version: 1,
       episodeId: shot.episodeId,
@@ -45,8 +51,8 @@ export function spatialBakeContextDigest(
       sceneAsset: sceneAsset
         ? {
             id: sceneAsset.id,
-            image: media(sceneAsset.mediaPath),
-            world: sceneAsset.spatialWorld ?? null,
+            image: source,
+            world: world ? { ...world, candidates: undefined } : null,
             worldFile: media(sceneAsset.spatialWorld?.worldAssetPath),
           }
         : null,

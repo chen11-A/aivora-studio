@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { autoInferShotBlocking, computeSpatialBlockingDigest } from "../../shared/spatial-auto-blocking";
-import { COMPOSITION_TRIAL_LABEL } from "../../shared/types/spatial-stage";
+import { COMPOSITION_TRIAL_LABEL, SceneSpatialWorldSchema } from "../../shared/types/spatial-stage";
 import { spatialBakeContextDigest } from "../providers/spatial-reference-guard";
 import { ProjectStore } from "./project-store";
 
@@ -41,6 +42,37 @@ it("keeps spatial provenance after renaming and refuses stale or replaced compos
     expect(choose(trial.id).shots[0]!.selectedImageTakeId).toBe(trial.id);
     writeFileSync(join(ws.dirPath, trial.mediaPath), "changed");
     expect(() => choose(trial.id)).toThrow(/变化|匹配/);
+  } finally {
+    projects.closeAll();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("binds an adopted depth map to its original image and ignores unrelated pending candidates", () => {
+  const root = mkdtempSync(join(tmpdir(), "depth-origin-"));
+  const projects = new ProjectStore(join(root, "ws"));
+  try {
+    const ws = projects.createProject({ name: "场景来源", aspectRatio: "16:9" });
+    const scene = projects.createAsset({ projectId: ws.project.id, kind: "scene", name: "码头" });
+    const shot = ws.shots[0]!;
+    const blocking = autoInferShotBlocking({ workspace: ws, shot });
+    const candidate = { mediaPath: "assets/depth.png", sourcePath: "assets/old.png",
+      sourceSha256: createHash("sha256").update("source").digest("hex"),
+      backdropMode: "depth_mesh" as const, modelId: "depth", createdAt: "now" };
+    writeFileSync(join(ws.dirPath, candidate.sourcePath), "source");
+    writeFileSync(join(ws.dirPath, candidate.mediaPath), "map");
+    const context = (extra: typeof candidate[] = []) => spatialBakeContextDigest({
+      ...ws,
+      scenes: ws.scenes.map(s => s.id === shot.sceneId ? { ...s, locationAssetId: scene.id } : s),
+      assets: [{ ...scene, spatialWorld: SceneSpatialWorldSchema.parse({
+        backdropMode: "depth_mesh", worldAssetPath: candidate.mediaPath, candidates: [candidate, ...extra],
+      }) }],
+    }, shot, blocking);
+    const initial = context();
+    expect(initial).toMatch(/^[0-9a-f]{64}$/);
+    expect(context([{ ...candidate, mediaPath: "assets/other.png" }])).toBe(initial);
+    writeFileSync(join(ws.dirPath, candidate.sourcePath), "new bytes");
+    expect(context()).toBeNull();
   } finally {
     projects.closeAll();
     rmSync(root, { recursive: true, force: true });
