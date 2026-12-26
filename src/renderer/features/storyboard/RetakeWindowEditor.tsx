@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { retakeWindowIssue, type RetakeChoice, type RetakeWindow } from "@shared/retake-window";
+import { alignedStarts, retakeWindowIssue, type RetakeChoice, type RetakeWindow } from "@shared/retake-window";
 import { getDesktopClient } from "../../lib/desktop-client";
 import type { useShotV3ActionsPanel } from "./useShotV3ActionsPanel";
 
@@ -37,6 +37,8 @@ export function RetakeWindowEditor({ model }: { model: Model }) {
     } finally { wait(false); }
   }
   const issue = choice && retakeWindowIssue(choice.frames, choice.length, window);
+  const bounds = choice && alignedStarts(choice.frames, choice.length, window);
+  const pairs = window.anchors ?? [];
   const labels = { actionFirst: "必保首帧", actionLast: "必保末帧", first: "补片起帧" };
   return <fieldset disabled={disabled} className="w-full space-y-2">
     <button type="button" className="btn-secondary" onClick={() => void read()}>
@@ -60,6 +62,30 @@ export function RetakeWindowEditor({ model }: { model: Model }) {
           value={window[k] || ""} onChange={e => setWindow({ ...window, [k]: Number(e.target.value) })} /></label>
         {still && <button type="button" onClick={() => setWindow({ ...window, [k]: still.frame })}>用第 {still.frame} 帧</button>}
       </div>)}
+      <details className="space-y-2">
+        <summary>按底片声点对齐动作（可选，已标 {pairs.length} 处）</summary>
+        <p>按原速底片的帧号标记听到的纸响、铃声等。这里只核对手动时点，不自动辨认声音。没有可信依据时请留空。</p>
+        {pairs.map((pair,i) => {
+          const change = (source: number, target: number) => setWindow({...window, anchors:
+            pairs.map((v,j) => j === i ? {source, target} : v)});
+          return <div className="flex flex-wrap gap-1" key={i}>
+            <label>补片动作帧 <input className="aivora-input w-20" type="number" min={1} max={choice.frames}
+              value={pair.source || ""} onChange={e => change(Number(e.target.value), pair.target)} /></label>
+            <label>底片声点帧 <input className="aivora-input w-20" type="number" min={choice.targetFirst}
+              max={choice.targetFirst + choice.length - 1} value={pair.target ? choice.targetFirst + pair.target - 1 : ""}
+              onChange={e => change(pair.source, e.target.value ? Number(e.target.value) - choice.targetFirst + 1 : 0)}/></label>
+            <button type="button" onClick={() => setWindow({...window, anchors:pairs.filter((_,j) => i !== j)})}>移除该点</button>
+          </div>;
+        })}
+        <button type="button" className="btn-secondary" disabled={pairs.length >= 2} onClick={() =>
+          setWindow({...window, anchors: [...pairs, {source: still?.frame ?? 0, target: 0}]})}>增加对齐点</button>
+      </details>
+      {bounds && !bounds.problem && <div>
+        共有 {bounds.high - bounds.low + 1} 个原速窗口，起帧 {bounds.low}–{bounds.high}。
+        {bounds.low === bounds.high && bounds.low !== window.first &&
+          <button className="btn-secondary" type="button" onClick={() => setWindow({...window, first: bounds.low})}>
+            用唯一可行起帧 {bounds.low}</button>}
+      </div>}
       {issue ? <p role="status">{issue}</p> : <p>原速取补片 {window.first}–{window.first + choice.length - 1} 帧。
         舍去开头 {window.first - 1} 帧、结尾 {choice.frames - window.first - choice.length + 1} 帧。请核对两个接点。</p>}
       <button type="button" className="btn-primary" disabled={!!issue} onClick={() => {

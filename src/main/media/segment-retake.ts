@@ -76,7 +76,7 @@ export async function spliceVideoSegmentRetake(params: {
     if (source.audio.length > 1) throw Error("多音轨原片暂不支持局部补拍。");
     if (patch.fps !== fps || patch.video.width !== video.width || patch.video.height !== video.height)
       throw Error("替换段须与原片尺寸及帧率相同。未自动变速、裁边或补帧。");
-    const window = params.window === undefined && patch.count === length
+    const window: RetakeWindow | undefined = params.window === undefined && patch.count === length
       ? { first: 1, actionFirst: 1, actionLast: length } : params.window;
     const issue = retakeWindowIssue(patch.count, length, window);
     if (issue || !window) throw Error(issue ?? "补片取窗无效。");
@@ -121,6 +121,8 @@ export async function spliceVideoSegmentRetake(params: {
       message: "按原片 " + fps + " 帧/秒替换第 " + (start + 1) + "–" + end + " 帧（从 1 数，含两端），" +
         "原速采用补片第 " + window.first + "–" + (offset + length) + " 帧，必保动作 " +
         window.actionFirst + "–" + window.actionLast + " 帧，补片 SHA256 " + replacementSha + "。" +
+        (window.anchors?.length ? "手标声画对齐（补片→底片）" +
+          window.anchors.map(pair => pair.source + "→" + (start + pair.target)).join("、") + "。" : "") +
         "已核对区间内 " + length + " 帧和其余 " + (count - length) + " 帧。" +
         (source.audio.length ? "原片音轨已逐样本核对" : "原片无音轨，候选仍静音"),
     };
