@@ -31,7 +31,7 @@ async function fixture() {
     providerId: "chatgpt-web", status: "connected", accountLabel, models: ["gpt-5.4"],
     catalog: { names: { "gpt-5.4": "GPT-5.4" }, fetchedAt: new Date().toISOString(),
       listedCount: 1, imageInputs: { "gpt-5.4": declared ? "declared" : "unknown" } },
-    sessionPayload: { accessToken: "fake-token", refreshToken: "fake-refresh", expiresAtMs: Date.now() + 3600000 },
+    sessionPayload: { subject: accountLabel, clientId: "fixture_" + accountLabel.replace(/[^a-z0-9]/gi, "_"), email: null, scopes: ["openid", "resource.invoke", "chatgpt.tokens.use.direct"], accessToken: "fake-token", refreshToken: "fake-refresh", expiresAtMs: Date.now() + 3600000 },
   });
   account("A");
   globalConfig.updateRouting({ ...globalConfig.getSnapshot().routing,

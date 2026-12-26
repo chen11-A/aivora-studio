@@ -1,6 +1,7 @@
 import { computeAutoFillOAuthRouting } from "../../shared/oauth-model-routing";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { ChatGptRegistrations } from "../auth/chatgpt-registrations";
 import type { SecretVault } from "../auth/secret-vault";
 import {
   type AccountCatalog,
@@ -66,6 +67,7 @@ type RoutingRow = {
 
 export class GlobalConfigStore {
   readonly identity: ConnectionIdentity;
+  readonly chatGptRegistrations: ChatGptRegistrations;
   private readonly db: SqliteDriver;
 
   constructor(
@@ -75,6 +77,7 @@ export class GlobalConfigStore {
     this.db = openSqlite(join(appDataDir, "global.db"));
     initGlobalSchema(this.db);
     this.identity = new ConnectionIdentity(this.db);
+    this.chatGptRegistrations = new ChatGptRegistrations(this.db, this.vault);
     this.migrateLegacyProviderPurposes();
     this.seedDefaultOAuthRows();
   }
@@ -133,6 +136,7 @@ export class GlobalConfigStore {
        WHERE provider_id IN ('chatgpt-web', 'grok-web')
        ORDER BY provider_id ASC`,
     );
+    this.chatGptRegistrations.flagLegacySession(oauthRows);
     const providerRows = this.db.all<ProviderRow>(
       `SELECT * FROM provider_configs ORDER BY updated_at DESC`,
     );
@@ -370,6 +374,7 @@ export class GlobalConfigStore {
       ? this.vault.encryptToBase64(JSON.stringify(input.sessionPayload))
       : null;
     this.db.transaction(() => {
+      if (input.providerId === "chatgpt-web" && input.sessionPayload?.subject) this.chatGptRegistrations.remember(input.sessionPayload);
       if (!input.refreshOnly || input.status !== "connected") this.identity.rotate("oauth", input.providerId);
       this.db.run(
         `UPDATE oauth_accounts

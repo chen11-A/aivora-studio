@@ -1,3 +1,4 @@
+import { checkedPlanScopes, validateChatGptIdentity } from "./chatgpt-identity";
 import { sessionExpiry } from "./session-expiry";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { CHATGPT_MEDIA_UNSUPPORTED, isChatGptScriptModel, type AccountCatalog } from "../../shared/types/provider";
@@ -49,6 +50,8 @@ function equalSecret(a: string, b: string): boolean {
 }
 
 export type ChatGptTokenSession = {
+  subject?: string;
+  scopes?: string[];
   accessToken: string;
   refreshToken: string | null;
   clientId: string;
@@ -62,6 +65,7 @@ export type ChatGptAuthAttempt = {
     code: string;
     clientId: string;
     verifier: string;
+    nonce: string;
     redirectUri: string;
   };
   cancel(): void;
@@ -132,13 +136,13 @@ export function createChatGptAuthAttempt(
       if (!safeString(code, 4096)) {
         throw new ChatGptAuthError("AUTH_CODE_MISSING", "回调缺少授权码");
       }
-      return { code, clientId, verifier, redirectUri: input.redirectUri };
+      return { code, clientId, verifier, nonce, redirectUri: input.redirectUri };
     },
   };
 }
 
 export async function exchangeChatGptToken(
-  input: { code: string; clientId: string; verifier: string; redirectUri: string },
+  input: { code: string; clientId: string; verifier: string; redirectUri: string; nonce?: string; subject?: string },
   fetcher: typeof fetch = fetch,
 ): Promise<ChatGptTokenSession> {
   const res = await fetcher(CHATGPT_TOKEN, {
@@ -163,12 +167,15 @@ export async function exchangeChatGptToken(
     throw new ChatGptAuthError("PLAN_ACCESS_DENIED", "登录授权未包含 ChatGPT 用量权限，无法启用账号模型。");
   const accessToken = typeof data.access_token === "string" ? data.access_token : "";
   if (!accessToken) throw new ChatGptAuthError("TOKEN_MISSING", "响应中缺少 access_token");
+  if (!input.nonce || !issuedClient(input.clientId)) throw new ChatGptAuthError("AUTH_ATTEMPT_EXPIRED", "请重新发起登录。");
+  const scopes = checkedPlanScopes(data.scope);
+  const identity = await validateChatGptIdentity(data.id_token, input.clientId, fetcher, { nonce: input.nonce, subject: input.subject });
   return {
     accessToken,
     refreshToken: typeof data.refresh_token === "string" ? data.refresh_token : null,
     clientId: input.clientId,
     expiresAtMs: sessionExpiry(data.expires_in),
-    email: typeof data.email === "string" ? data.email : null,
+    ...identity, scopes,
   };
 }
 
@@ -176,7 +183,7 @@ export async function refreshChatGptToken(
   session: ChatGptTokenSession,
   fetcher: typeof fetch = fetch,
 ): Promise<ChatGptTokenSession> {
-  if (!session.refreshToken) {
+  if (!session.refreshToken || !session.subject || !session.scopes?.length) {
     throw new ChatGptAuthError("REAUTH_REQUIRED", "ChatGPT 会话已过期，请重新网页授权登录");
   }
   const res = await fetcher(CHATGPT_TOKEN, {
@@ -204,11 +211,16 @@ export async function refreshChatGptToken(
     throw new ChatGptAuthError("PLAN_ACCESS_DENIED", "当前授权未包含 ChatGPT 用量权限，请核对账号授权。");
   const accessToken = typeof data.access_token === "string" ? data.access_token : "";
   if (!accessToken) throw new ChatGptAuthError("INVALID_REFRESH_RESPONSE", "刷新响应缺少令牌，已保留原会话。");
+  const scopes = data.scope === undefined ? session.scopes : checkedPlanScopes(data.scope);
+  if (data.id_token !== undefined) {
+    await validateChatGptIdentity(data.id_token, session.clientId, fetcher, { subject: session.subject });
+  }
   return {
     accessToken,
     refreshToken:
       typeof data.refresh_token === "string" ? data.refresh_token : session.refreshToken,
     clientId: session.clientId,
+    subject: session.subject, scopes,
     expiresAtMs: sessionExpiry(data.expires_in),
     email: session.email,
   };

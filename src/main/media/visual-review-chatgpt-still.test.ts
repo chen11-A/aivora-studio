@@ -80,7 +80,7 @@ function setupChatGptVisionHarness(imageInputs: Record<string, "declared" | "unk
       imageInputs,
     },
     sessionPayload: {
-      accessToken: "fake-chatgpt-token",
+      subject: "fixture", scopes: ["openid", "resource.invoke", "chatgpt.tokens.use.direct"], clientId: "fixture", accessToken: "fake-chatgpt-token",
       refreshToken: "fake-refresh",
       expiresAtMs: Date.now() + 3_600_000,
       email: "tester@example.com",

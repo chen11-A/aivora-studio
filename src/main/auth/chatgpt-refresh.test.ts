@@ -16,7 +16,7 @@ function fixture(fetcher: typeof fetch) {
     decryptFromBase64: s => Buffer.from(s, "base64").toString(),
   });
   cleanup.push(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
-  const session = { accessToken: "old", refreshToken: "local", clientId: "fixture", expiresAtMs: 0, email: null };
+  const session = { subject: "fixture", scopes: ["openid", "resource.invoke", "chatgpt.tokens.use.direct"], accessToken: "old", refreshToken: "local", clientId: "fixture", expiresAtMs: 0, email: null };
   store.saveOAuthSession({
     providerId: "chatgpt-web", status: "connected", accountLabel: "cached", models: ["previous"],
     catalog: { listedCount: 1, fetchedAt: new Date().toISOString(), names: { previous: "Previous" } },

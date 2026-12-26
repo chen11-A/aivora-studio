@@ -51,7 +51,7 @@ it("refreshes an existing account and discards a late response after logout", as
   const vault = createSecretVault({ isEncryptionAvailable: () => true, getSelectedStorageBackend: () => "dpapi", encryptString: (s) => Buffer.from(s), decryptString: (b) => b.toString() });
   const store = new GlobalConfigStore(root, vault);
   try {
-    const session = { accessToken: "token", refreshToken: null, clientId: "client", expiresAtMs: Date.now() + 3_600_000, email: null };
+    const session = { subject: "fixture", scopes: ["openid", "resource.invoke", "chatgpt.tokens.use.direct"], accessToken: "token", refreshToken: null, clientId: "client", expiresAtMs: Date.now() + 3_600_000, email: null };
     store.saveOAuthSession({ providerId: "chatgpt-web", status: "connected", accountLabel: "test", models: ["old"], sessionPayload: session });
     const manager = new OAuthManager(store, async () => undefined, async () => Response.json({ models: [
       { slug: "gpt-image-1", visibility: "list" }, { slug: "gpt-4o-mini-tts", visibility: "list" },
@@ -83,7 +83,7 @@ for (const providerId of ["chatgpt-web", "grok-web"] as const) {
       const vault = createSecretVault({ isEncryptionAvailable: () => true, getSelectedStorageBackend: () => "dpapi", encryptString: (s) => Buffer.from(s), decryptString: (b) => b.toString() });
       const store = new GlobalConfigStore(root, vault);
       try {
-        const session = { accessToken: "old", refreshToken: "refresh", clientId: "client", expiresAtMs: 0, email: "old@example.test" };
+        const session = { subject: "fixture", scopes: ["openid", "resource.invoke", "chatgpt.tokens.use.direct"], accessToken: "old", refreshToken: "refresh", clientId: "client", expiresAtMs: 0, email: "old@example.test" };
         store.saveOAuthSession({ providerId, status: "connected", accountLabel: "old", models: ["old-model"], sessionPayload: session });
         let respond!: (response: Response) => void;
         const manager = new OAuthManager(store, async () => undefined, async () => new Promise<Response>((resolve) => { respond = resolve; }));

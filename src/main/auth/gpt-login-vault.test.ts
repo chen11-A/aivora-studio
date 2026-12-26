@@ -171,7 +171,7 @@ describe("GPT login credential storage failure & zero silent offline fallback", 
       accountLabel: "director@example.test",
       models: ["gpt-4.1"],
       sessionPayload: {
-        accessToken: "mock_gpt_token",
+        subject: "fixture", scopes: ["openid", "resource.invoke", "chatgpt.tokens.use.direct"], accessToken: "mock_gpt_token",
         refreshToken: "mock_refresh",
         clientId: "cid_mock",
         expiresAtMs: Date.now() + 3_600_000,

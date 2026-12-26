@@ -83,22 +83,30 @@ export class OAuthManager {
       };
     }
 
-    if (providerId === "chatgpt-web") return this.loginChatGpt();
+    if (providerId === "chatgpt-web") {
+      try { return await this.loginChatGpt(); }
+      catch { return { ok: false, providerId, status: "error", message: "无法读取账号注册或启动授权窗口，请检查系统凭据库与本机回调。" }; }
+    }
     return this.loginGrok();
   }
 
   private async loginChatGpt(): Promise<OAuthLoginResult> {
     const sequence = ++this.catalogSequence;
+    const registration = await this.globalConfig.chatGptRegistrations.choose();
+    if (registration === undefined || sequence !== this.catalogSequence) {
+      return { ok: false, providerId: "chatgpt-web", status: "disconnected", message: "已取消登录，原账号未更改。" };
+    }
+    const hostId = this.globalConfig.identity.hostId();
     const listener = await startLoopbackCallback(CHATGPT_CALLBACK_PATH, 0);
     const attempt = createChatGptAuthAttempt({
-      hostId: this.globalConfig.identity.hostId(),
+      hostId, clientId: registration?.clientId,
       redirectUri: listener.redirectUri,
     });
     try {
       await this.openExternal(attempt.url);
       const rawCallback = await listener.waitForCallback(180_000);
       const codeGrant = attempt.consume(rawCallback);
-      const session = await exchangeChatGptToken(codeGrant, this.fetcher);
+      const session = await exchangeChatGptToken({ ...codeGrant, subject: registration?.subject }, this.fetcher);
       const label = session.email || "ChatGPT 会员账号";
       const { models, catalog } = await fetchChatGptAccountCatalog(session.accessToken, this.fetcher);
       if (sequence !== this.catalogSequence) throw new Error("登录请求已取消或账号已切换，请重新登录。");
@@ -253,6 +261,10 @@ export class OAuthManager {
       const { status, payload } = this.globalConfig.loadOAuthSession<ChatGptTokenSession>(providerId);
       if (status !== "connected" || !payload?.accessToken) {
         throw new Error("ChatGPT 账号尚未登录，请在模型中心完成授权或改用自定义 API。");
+      }
+      if (!payload.subject || !this.globalConfig.chatGptRegistrations.matches(payload.clientId, payload.subject) ||
+          !payload.scopes?.includes("chatgpt.tokens.use.direct") || !payload.scopes.includes("resource.invoke")) {
+        throw new Error("旧版 ChatGPT 登录未完成身份复核，请在模型中心重新授权。");
       }
       if (Date.now() < payload.expiresAtMs - 60_000) return payload.accessToken;
       return this.refreshCurrentSession(payload);
