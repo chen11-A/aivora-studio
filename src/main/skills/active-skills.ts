@@ -45,7 +45,7 @@ export function writeActiveSkills(
 export function resolveActiveSkillPromptBlock(
   projectDir: string | null | undefined,
   stage: Extract<SkillMdStage, "screenplay" | "storyboard">,
-): { id: string; name: string; block: string } | null {
+): { id: string; name: string; version: string; sha256: string; block: string } | null {
   if (!projectDir) return null;
   try {
     const active = readActiveSkills(projectDir);
@@ -53,10 +53,12 @@ export function resolveActiveSkillPromptBlock(
     if (!skillId) return null;
     const registry = new SkillMdRegistry(path.join(projectDir, ".aivora", "skills"));
     const doc = registry.listSkills().find((s) => s.id === skillId);
-    if (!doc) return null;
+    if (!doc || doc.stage !== stage) return null;
     return {
       id: doc.id,
       name: doc.name,
+      version: doc.version,
+      sha256: doc.sha256,
       block: renderSandboxedSkillPromptBlock(doc),
     };
   } catch {

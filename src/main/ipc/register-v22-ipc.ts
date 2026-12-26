@@ -257,14 +257,14 @@ export function registerV22WorkbenchIpc(deps: {
         const projectDir = deps.projects.resolveProjectDir(input.projectId);
         if (!projectDir) return { ok: false, message: "作品目录不存在" };
         const registry = new SkillMdRegistry(path.join(projectDir, ".aivora", "skills"));
-        const knownIds = new Set(registry.listSkills().map((s) => s.id));
+        const knownSkills = new Map(registry.listSkills().map((skill) => [skill.id, skill]));
         const reqScreenplay = input.screenplaySkillId?.trim();
         const reqStoryboard = input.storyboardSkillId?.trim();
-        if (reqScreenplay && !knownIds.has(reqScreenplay)) {
-          return { ok: false, message: `找不到编剧创作模板「${reqScreenplay}」，请先保存有效模板后再切换` };
+        if (reqScreenplay && knownSkills.get(reqScreenplay)?.stage !== "screenplay") {
+          return { ok: false, message: `编剧模板「${reqScreenplay}」不存在或阶段不匹配，请选择编剧阶段模板` };
         }
-        if (reqStoryboard && !knownIds.has(reqStoryboard)) {
-          return { ok: false, message: `找不到分镜创作模板「${reqStoryboard}」，请先保存有效模板后再切换` };
+        if (reqStoryboard && knownSkills.get(reqStoryboard)?.stage !== "storyboard") {
+          return { ok: false, message: `分镜模板「${reqStoryboard}」不存在或阶段不匹配，请选择分镜阶段模板` };
         }
         const prev = readActiveSkills(projectDir);
         const next = writeActiveSkills(projectDir, {

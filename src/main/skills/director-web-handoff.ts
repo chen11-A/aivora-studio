@@ -125,6 +125,7 @@ export class DirectorWebHandoff {
       const reviewReport = reviewProposalAgainstScript({
         proposal,
         scriptText: ep.scriptText,
+        contentMode: ep.contentMode,
         existingAssets: ws.assets,
         episodeTitle: ep.title,
       });
