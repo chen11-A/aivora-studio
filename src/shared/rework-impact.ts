@@ -1,3 +1,4 @@
+import { collectDescendantVariantIds } from "./asset-variant-tree";
 import { computeEpisodeExportSnapshotDigest } from "./studio-truth";
 import type { Asset, ProjectWorkspace, Shot } from "./types/domain";
 
@@ -242,6 +243,7 @@ export function analyzeAssetReworkImpact(
   if (!asset) return null;
 
   const variant = variantId ? asset.variants?.find((v) => v.id === variantId) ?? null : null;
+  const descendantIds = variantId ? collectDescendantVariantIds(asset, variantId) : new Set<string>();
   const epTitleById = new Map(workspace.episodes.map((e) => [e.id, e.title]));
   const sceneById = new Map(workspace.scenes.map((sc) => [sc.id, sc]));
   const frozenByEp = new Map(workspace.episodes.map((e) => [e.id, isEpisodeFrozen(workspace, e.id)]));
@@ -287,6 +289,33 @@ export function analyzeAssetReworkImpact(
           viaShotIds: [],
           reasons: [variant ? `镜头明确绑定造型「${variant.label}」` : `镜头明确引用「${asset.name}」`],
           evidenceRef: `asset:${asset.id}${variantId ? `:${variantId}` : ""}->${shot.id}`,
+        });
+      }
+      continue;
+    }
+
+    if (variantId && boundVariantId && descendantIds.has(boundVariantId)) {
+      seen.add(shot.id);
+      const childVar = asset.variants?.find((v) => v.id === boundVariantId);
+      if (epFrozen) {
+        keepFrozen.push({
+          shot,
+          episodeId: shot.episodeId,
+          episodeTitle: epTitle,
+          effect: "keep_frozen",
+          viaShotIds: [],
+          reasons: [shot.locked ? `绑定衍生子状态「${childVar?.label ?? boundVariantId}」但该镜头已锁定，保持原样` : `绑定衍生子状态「${childVar?.label ?? boundVariantId}」但分集已冻结，保持原样`],
+          evidenceRef: `frozen-child-variant:${asset.id}:${boundVariantId}->${shot.id}`,
+        });
+      } else {
+        review.push({
+          shot,
+          episodeId: shot.episodeId,
+          episodeTitle: epTitle,
+          effect: "review",
+          viaShotIds: [],
+          reasons: [`绑定了继承自「${variant?.label ?? variantId}」的衍生子状态「${childVar?.label ?? boundVariantId}」，父造型修改后建议复核`],
+          evidenceRef: `child-variant:${asset.id}:${boundVariantId}->${shot.id}`,
         });
       }
       continue;

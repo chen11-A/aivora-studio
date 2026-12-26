@@ -11,6 +11,7 @@ export const PerformanceProfileSchema = z.enum([
   "standard",
   "micro_closeup",
   "action_sequence",
+  "hand_object_contact",
 ]);
 export type PerformanceProfile = z.infer<typeof PerformanceProfileSchema>;
 
@@ -39,6 +40,12 @@ export const PERFORMANCE_PROFILE_META: Record<
     hint: "锁死多阶段道具/走位先后因果、接触落点与反作用力",
     defaultAmplitude: "moderate",
   },
+  hand_object_contact: {
+    label: "手物精细接触",
+    shortLabel: "手物接触",
+    hint: "4 阶段物理接触：来源静止 → 触碰建立 → 随手联动位移 → 定格留白（防悬空穿模）",
+    defaultAmplitude: "restrained",
+  },
 };
 
 export const MOTION_AMPLITUDE_LABELS: Record<MotionAmplitude, string> = {
@@ -57,8 +64,14 @@ export function recommendPerformanceProfile(shot: {
   title?: string;
 }): PerformanceProfile {
   const text = `${shot.visualPrompt ?? ""} ${shot.title ?? ""}`;
+  const isCloseFrame = shot.scale === "特写" || shot.scale === "近景";
+  const isFineHandContact =
+    /(?:信纸|信角|信封|书页|揭开|抽出|夹在|捏住|指尖|手指|拇指|食指|翻开|拆开|拧开)/.test(text);
+  const isClosePropContact =
+    isCloseFrame && /(?:钥匙|门把|茶杯|水杯|递给|递出|推给|掏出|握紧|攥紧)/.test(text);
+  if (isFineHandContact || isClosePropContact) return "hand_object_contact";
   const isPropOrAction =
-    /(?:放在|放下|放钥匙|摆在|递给|递出|推给|掏出|拿起|捡起|合上|推开|关上|握紧|攥紧|收手|拔剑|挥|奔跑|追逐|打斗|倒茶|翻开|摔|撞|推门|起身走)/.test(
+    /(?:放在|放下|放钥匙|摆在|递给|递出|推给|掏出|拿起|捡起|合上|推开|关上|握紧|攥紧|收手|拔剑|挥|奔跑|追逐|打斗|倒茶|摔|撞|推门|起身走)/.test(
       text,
     );
   if (isPropOrAction) return "action_sequence";

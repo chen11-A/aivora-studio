@@ -2,6 +2,7 @@ import { episodeSubtitleFixedDigest, isEpisodeSubtitleTrackStale } from "@shared
 import { previewTimelineSnapshotKey } from "@shared/preview-timeline";
 import { previewSegmentPosition } from "@shared/preview-timeline";
 import { ShotFeedbackPanel, type FeedbackContext } from "./ShotFeedbackPanel";
+import { EpisodeReviewPlaylistDrawer } from "./EpisodeReviewPlaylistDrawer";
 import { pendingTimedVisualReviews } from "@shared/timed-visual-review";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
@@ -52,6 +53,7 @@ export function EditorStage() {
   const [inspectorTab, setInspectorTab] = useState<EditorInspectorTab>("video");
   const [safeZoneVisible, setSafeZoneVisible] = useState(false);
   const [feedbackContext, setFeedbackContext] = useState<FeedbackContext | null>(null);
+  const [reviewPlaylistOpen, setReviewPlaylistOpen] = useState(false);
   const [focusedSeamIndex, setFocusedSeamIndex] = useState<number | null>(null);
   const [continuationSeam, setContinuationSeam] = useState<{ prevShotId: string; nextShotId: string } | null>(null);
   const [selectedInspectorShotId, setSelectedInspectorShotId] = useState<string | null>(null);
@@ -293,6 +295,7 @@ export function EditorStage() {
       style={{ gridTemplateRows: `minmax(0, 1fr) ${timelineHeightPx}px` }}
     >
       <ShotFeedbackPanel context={feedbackContext} onClose={() => setFeedbackContext(null)} />
+      <EpisodeReviewPlaylistDrawer open={reviewPlaylistOpen} onClose={() => setReviewPlaylistOpen(false)} workspace={workspace} episodeId={effectiveEpId} shots={epShots} segments={playback.segments} seamAudits={seamAuditSummary?.seams ?? EMPTY_SEAM_AUDITS} onSeekTime={(sec) => { setSelectedInspectorShotId(null); playback.seekToTime(sec, "instant"); }} onPlaySeam={handlePlaySeam} />
       <div className="aivora-editor-top min-h-0 overflow-hidden">
         <EditorClipsBin items={clipBinItems} activeIndex={highlightedIndex} onSelectShot={actions.onSelectShot} />
 
@@ -302,6 +305,7 @@ export function EditorStage() {
               {playheadShot && currentTake ? `正在预览：${playheadShot.title}（版本 ${currentTake.versionNumber}）` : "成片时间轴预览"}
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
+              <button type="button" data-testid="editor-review-playlist" className="btn-secondary h-7 px-2 text-[11px]" onClick={() => setReviewPlaylistOpen(true)}>审片清单</button>
               <button type="button" data-testid="editor-shot-feedback" className="btn-secondary h-7 px-2 text-[11px]" disabled={!playback.activeSegment || !previewPlan.synced} onClick={() => {
                 const segment = playback.activeSegment;
                 if (!segment) return;

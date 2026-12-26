@@ -20,6 +20,7 @@ import {
 import { resolveActiveSkillPromptBlock } from "./active-skills";
 import { isSpeakerOffscreen } from "./onscreen-characters";
 import {
+  buildHandObjectContactOfflineDraft,
   buildMicroCloseupOfflineDraft,
   buildProfileDirective,
   parsePerformanceSheetJson,
@@ -116,6 +117,16 @@ export function buildOfflinePerformanceSheet(
   const alignedScript = extractAlignedShotScriptText(workspace, shot);
   const combined = `${alignedScript} ${shot.visualPrompt}`.trim() || shot.title;
   const dur = Math.max(1, Number(shot.durationSec || 4));
+  if (requestedProfile === "hand_object_contact") {
+    const contact = buildHandObjectContactOfflineDraft({ shot, dur, keepConstraints: [] });
+    return ShotPerformanceSheetSchema.parse({
+      ...contact,
+      sourceMode: "offline_draft",
+      providerSummary: "本地手物接触 4 阶段模板（需作者复核）",
+      dependencyDigest: computePerformanceSheetDependencyDigest(workspace, shot),
+      updatedAt: new Date().toISOString(),
+    });
+  }
   if (resolveVisualFocus(shot.visualPrompt) === "hand" || resolveVisualFocus(shot.visualPrompt) === "object" || hasNoVisiblePeople(shot.visualPrompt)) {
     const text = shot.visualPrompt.trim();
     if (text.length > 2400) throw new Error("手部动作描述过长，请先分镜，避免遗漏原文。");
@@ -188,6 +199,23 @@ export function buildOfflinePerformanceSheet(
   let openingState: string;
   let beats: ShotPerformanceBeat[];
   let endingState: string;
+
+  if (
+    profile === "hand_object_contact" &&
+    !isCompositeSequence &&
+    !eyesOnly &&
+    !forbidHeadTurn &&
+    !isSoundTrigger
+  ) {
+    const contact = buildHandObjectContactOfflineDraft({ shot, dur, keepConstraints });
+    return ShotPerformanceSheetSchema.parse({
+      ...contact,
+      sourceMode: "offline_draft",
+      providerSummary: "本地手物接触 4 阶段模板（需作者复核）",
+      dependencyDigest: computePerformanceSheetDependencyDigest(workspace, shot),
+      updatedAt: new Date().toISOString(),
+    });
+  }
 
   if (isCompositeSequence) {
     const activeClauses = orderedClauses.slice(0, 4);

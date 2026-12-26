@@ -1,17 +1,30 @@
 import type {
   AspectRatio,
   ColorGradePreset,
+  ShotFrameCadence,
   ShotImpactFx,
 } from "../../shared/types/domain";
 import { videoDimensions } from "./subtitles";
 
 /**
- * Builds deterministic FFmpeg video filters for v2.4 cinematic controls:
+ * Builds deterministic FFmpeg video filters for v2.4/v3.2 cinematic controls:
  * - Speed ramping (`0.5x`–`2.0x`) via `setpts`
+ * - Stylized stop-motion frame cadence (`12fps` / `8fps` step-hold on the normalized export timeline with zero audio drift)
  * - Impact FX (`shake_light` / `shake_heavy` bounded crop + `impact_flash` opening white flash)
  * - 5 cinematic color grades (`noir_suspense` / `warm_ancient` / `cyber_neon` / `vintage_film` / `bw_flashback`)
  * - Intentional tail freeze hold (`tpad=stop_mode=clone`)
  */
+export function buildFrameCadenceFilter(
+  cadence: ShotFrameCadence | undefined,
+  targetFps = 30,
+): string | null {
+  if (!cadence || cadence === "native") return null;
+  const outFps = Number.isFinite(targetFps) && targetFps > 0 ? Math.round(targetFps) : 30;
+  if (cadence === "stop_motion_12fps") return `fps=12,fps=${outFps}`;
+  if (cadence === "stop_motion_8fps") return `fps=8,fps=${outFps}`;
+  return null;
+}
+
 export function buildPlaybackRateVideoFilter(playbackRate: number | undefined): string | null {
   const rate = Number(playbackRate ?? 1);
   if (!Number.isFinite(rate) || Math.abs(rate - 1) < 0.01) return null;
@@ -72,8 +85,8 @@ export function buildImpactFxFilter(
 }
 
 /**
- * Appends optional v2.4 cinematic filters (color grade + impact FX) to an already-normalized
- * WxH yuv420p filter chain while keeping final pixel format strictly `yuv420p`.
+ * Appends optional v2.4/v3.2 cinematic filters (stop-motion cadence + color grade + impact FX) to an
+ * already-normalized WxH yuv420p filter chain while keeping final pixel format strictly `yuv420p`.
  */
 export function appendCinematicVideoFilters(
   baseFilter: string,
@@ -81,9 +94,12 @@ export function appendCinematicVideoFilters(
     aspectRatio: AspectRatio;
     colorGradePreset?: ColorGradePreset;
     impactFx?: ShotImpactFx;
+    frameCadence?: ShotFrameCadence;
   },
 ): string {
   const extra: string[] = [];
+  const cadence = buildFrameCadenceFilter(opts.frameCadence);
+  if (cadence) extra.push(cadence);
   const grade = buildColorGradeFilter(opts.colorGradePreset);
   if (grade) extra.push(grade);
   const fx = buildImpactFxFilter(opts.impactFx, opts.aspectRatio);

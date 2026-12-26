@@ -181,6 +181,35 @@ export function ShotCinematicControls(props: {
             </div>
           </div>
 
+          {/* Stylized Stop-Motion Frame Cadence (v3.2 P1-3) */}
+          <div className="flex flex-col gap-1">
+            <span className="text-[10px] text-[var(--text-muted)]">风格化抽帧定格（导出时零漂移保持原时长）</span>
+            <div className="grid grid-cols-3 gap-1">
+              {([
+                ["native", "原生流畅"],
+                ["stop_motion_12fps", "12fps 一拍二"],
+                ["stop_motion_8fps", "8fps 强定格"],
+              ] as const).map(([id, label]) => {
+                const active = (shot.frameCadence ?? "native") === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    data-testid={`frame-cadence-${id}`}
+                    onClick={() => onUpdateShot({ frameCadence: id })}
+                    className={`h-6 px-1 rounded border text-[10px] truncate cursor-pointer ${
+                      active
+                        ? "bg-[var(--accent-primary-soft)] border-[var(--accent-primary)] text-[var(--text-primary)] font-medium"
+                        : "bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <MotionReviewPanel key={JSON.stringify([shot.id, shot.selectedVideoTakeId, shot.trimInSec, shot.trimOutSec, shot.playbackRate, shot.freezeTailSec, shot.impactFx, shot.reframe])} projectId={projectId} shot={shot} />
 
           {/* Color Grade: Episode default + per-shot override */}

@@ -302,6 +302,8 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     listShotFeedbackAiAttempts: async () => [],
     acknowledgeShotFeedbackAiNoCharge: async () => { throw new Error("演示模式无法处理费用待核请求。"); },
     listShotFeedback: async () => [],
+    listEpisodeShotFeedback: async () => [],
+    updateShotFeedbackStatus: async () => { throw new Error("演示模式无法更新意见状态，请使用桌面作品。"); },
     readProjectExportOptions: async (projectId) => structuredClone(demoExportOptions.get(projectId) ?? { options: ProjectExportOptionsSchema.parse({}), revision: 0, contentSha256: "demo", updatedAt: null }),
     saveProjectExportOptions: async (projectId, options, expectedRevision) => {
       const current = demoExportOptions.get(projectId);

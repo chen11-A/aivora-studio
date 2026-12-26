@@ -1,6 +1,8 @@
 export const SHOT_FEEDBACK_CHANNELS = {
   SAVE_SHOT_FEEDBACK: "aivora:shot-feedback:save",
   LIST_SHOT_FEEDBACK: "aivora:shot-feedback:list",
+  LIST_EPISODE_SHOT_FEEDBACK: "aivora:shot-feedback:list-episode",
+  UPDATE_SHOT_FEEDBACK_STATUS: "aivora:shot-feedback:update-status",
   LIST_SHOT_FEEDBACK_AI: "aivora:shot-feedback-ai:list",
   ACCEPT_SHOT_FEEDBACK_AI: "aivora:shot-feedback-ai:accept",
   LIST_SHOT_FEEDBACK_AI_ATTEMPTS: "aivora:shot-feedback-ai:attempts",

@@ -97,6 +97,8 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   saveVisualSpecVersion: IPC_CHANNELS.SAVE_VISUAL_SPEC_VERSION,
   saveShotFeedback: IPC_CHANNELS.SAVE_SHOT_FEEDBACK,
   listShotFeedback: IPC_CHANNELS.LIST_SHOT_FEEDBACK,
+  listEpisodeShotFeedback: IPC_CHANNELS.LIST_EPISODE_SHOT_FEEDBACK,
+  updateShotFeedbackStatus: IPC_CHANNELS.UPDATE_SHOT_FEEDBACK_STATUS,
   listShotFeedbackAiTurns: IPC_CHANNELS.LIST_SHOT_FEEDBACK_AI,
   acceptShotFeedbackAiTurn: IPC_CHANNELS.ACCEPT_SHOT_FEEDBACK_AI,
   listShotFeedbackAiAttempts: IPC_CHANNELS.LIST_SHOT_FEEDBACK_AI_ATTEMPTS,

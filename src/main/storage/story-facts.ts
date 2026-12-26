@@ -46,6 +46,8 @@ export function appendStoryFact(projects: ProjectStore, raw: StoryFactInput): St
   if (!episode || !shot) throw new Error("来源镜头不属于所选分集");
   if (![episode.scriptText, shot.visualPrompt, shot.dialogue, shot.subtitle].some((text) => text.includes(input.evidence))) throw new Error("出处须逐字存在于来源剧本或镜头文本中");
   const isProp = ["observe_prop", "transfer_prop", "unknown_prop"].includes(input.kind);
+  const isEmotion = input.kind === "character_emotion";
+  const isRelation = input.kind === "character_relation";
   const isCharacter = (id: string | null) => id === null || ws.assets.some((asset) => asset.id === id && asset.kind === "character");
   if (!isCharacter(input.fromCharacterId) || !isCharacter(input.toCharacterId) || !isCharacter(input.subjectCharacterId)) throw new Error("角色 ID 不属于当前作品角色素材");
   if (isProp && !ws.assets.some((asset) => asset.id === input.propId && asset.kind === "prop")) throw new Error("请选择当前作品的道具素材");
@@ -53,9 +55,18 @@ export function appendStoryFact(projects: ProjectStore, raw: StoryFactInput): St
   if (input.kind === "transfer_prop" && (!input.fromCharacterId || !input.toCharacterId || !input.fromHand || !input.toHand || input.fromHand === "unknown" || input.toHand === "unknown")) throw new Error("交接须指定双方及手别");
   if (input.kind === "unknown_prop" && (input.fromCharacterId || input.toCharacterId || input.fromHand || input.toHand)) throw new Error("未知持有不能同时声明持有人或手别");
   if (isProp && (input.subjectCharacterId || input.factKey || input.factValue)) throw new Error("道具事件不能混入角色知情字段");
-  if (!isProp && (input.propId || input.fromCharacterId || input.toCharacterId || input.fromHand || input.toHand)) throw new Error("知识事件不能混入道具交接字段");
-  if (input.kind === "world_fact" && input.subjectCharacterId) throw new Error("世界事实不能指定角色视角");
-  if (!isProp && (!input.factKey || !input.factValue || (input.kind === "character_belief" && !input.subjectCharacterId))) throw new Error("事实须指定命题、取值及角色视角");
+  if (isEmotion) {
+    if (input.propId || input.fromCharacterId || input.toCharacterId || input.fromHand || input.toHand) throw new Error("角色情绪事件不能混入道具字段");
+    if (!input.subjectCharacterId || !(input.stateLabel?.trim() || input.factKey.trim())) throw new Error("角色情绪事件须指定角色与情绪状态");
+  } else if (isRelation) {
+    if (input.propId || input.fromHand || input.toHand || input.subjectCharacterId) throw new Error("人物关系事件不能混入道具或手别字段");
+    if (!input.fromCharacterId || !input.toCharacterId || input.fromCharacterId === input.toCharacterId) throw new Error("人物关系事件须指定两个不同角色");
+    if (!input.factKey.trim() || !input.stateLabel?.trim()) throw new Error("人物关系事件须指定关系维度与当前状态");
+  } else if (!isProp) {
+    if (input.propId || input.fromCharacterId || input.toCharacterId || input.fromHand || input.toHand) throw new Error("知识事件不能混入道具交接字段");
+    if (input.kind === "world_fact" && input.subjectCharacterId) throw new Error("世界事实不能指定角色视角");
+    if (!input.factKey || !input.factValue || (input.kind === "character_belief" && !input.subjectCharacterId)) throw new Error("事实须指定命题、取值及角色视角");
+  }
   const digest = sourceDigest(ws, input)!;
   return projects.withProjectDb(input.projectId, (db) => db.transaction(() => {
     const beforeConflicts = new Set(listInDb(db, ws, input.branch).props.filter((prop) => prop.status === "conflict").map((prop) => prop.propId));

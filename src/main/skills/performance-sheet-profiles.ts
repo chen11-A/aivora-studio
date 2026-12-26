@@ -25,7 +25,7 @@ export const PERFORMANCE_SHEET_SYSTEM_PROMPT = `你是 AIVORA Studio 的单镜�
 
 只返回一个合法 JSON 对象：
 {
-  "profile": "standard | micro_closeup | action_sequence",
+  "profile": "standard | micro_closeup | action_sequence | hand_object_contact",
   "amplitude": "restrained | moderate | expressive",
   "intent": "本镜表演意图（观众通过可见动作感受到什么心理或事件推进）",
   "openingState": "开拍瞬间的静止/起始状态（人物姿态、朝向、手部与道具位置）",
@@ -47,6 +47,12 @@ export const PERFORMANCE_SHEET_SYSTEM_PROMPT = `你是 AIVORA Studio 的单镜�
 export function buildProfileDirective(profile: PerformanceProfile, shot: Shot): string {
   const meta = PERFORMANCE_PROFILE_META[profile];
   const defaultAmp = MOTION_AMPLITUDE_LABELS[meta.defaultAmplitude];
+  if (profile === "hand_object_contact") {
+    return [
+      `表演档位：${meta.label}（建议幅度：${defaultAmp}）`,
+      "档位要求：按 4 阶段手物物理接触法则编排：① 建立物体明确来源且未接触前严格保持原位静止（禁止物体提前移动或悬空）→ ② 指尖/手掌接近并建立真实接触与遮挡、短暂停顿确认受力 → ③ 夹稳/握紧后物体严格随手同步移动（手指不穿模变形）→ ④ 停稳定格并留出阅读/情绪时间。",
+    ].join("\n");
+  }
   if (resolveVisualFocus(shot.visualPrompt) === "hand") return `表演档位：${meta.label}。只根据镜头描述整理手与道具的接触、遮挡、动作顺序和收镜，不加入画外面部或肩颈表演。`;
   if (resolveVisualFocus(shot.visualPrompt) !== "face" && profile === "micro_closeup") return `表演档位：${meta.label}。仅安排画面明确可见的主体、接触和时序；主体不明确时标待确认，不补写人脸或肢体。`;
   if (profile === "micro_closeup") {
@@ -69,6 +75,50 @@ export function buildProfileDirective(profile: PerformanceProfile, shot: Shot): 
 
 function fmtSec(n: number): string {
   return Number(n.toFixed(1)).toFixed(1);
+}
+
+/**
+ * Generates a grounded 4-stage Hand-Object Contact Choreography draft (v3.2 P1-1):
+ * Source anchored -> Contact established -> Linked displacement -> Hold & read.
+ */
+export function buildHandObjectContactOfflineDraft(input: {
+  shot: Shot;
+  dur: number;
+  keepConstraints: string[];
+}): {
+  profile: PerformanceProfile;
+  amplitude: MotionAmplitude;
+  intent: string;
+  openingState: string;
+  beats: ShotPerformanceBeat[];
+  keepConstraints: string[];
+  endingState: string;
+} {
+  const { shot, dur } = input;
+  const q1 = fmtSec(dur * 0.25);
+  const q2 = fmtSec(dur * 0.5);
+  const q3 = fmtSec(dur * 0.78);
+  const q4 = fmtSec(dur);
+  const cue = (shot.visualPrompt.trim() || shot.title).slice(0, 40);
+  const keepConstraints = [
+    ...input.keepConstraints,
+    "手未接触物体前，物体严格保持在原位静止，绝不提前滑动或凭空悬浮",
+    "指尖与物体接触面建立清晰遮挡与受力关系，移动期间手指数量与形态稳定不穿模",
+  ];
+  return {
+    profile: "hand_object_contact",
+    amplitude: "restrained",
+    intent: `围绕「${cue}」清晰呈现手与物体的物理接触因果，避免物体悬空或瞬移`,
+    openingState: `物体位于明确物理支撑或来源位置保持静止，手部处于起势准备位（${shot.scale} · ${shot.cameraMove}）`,
+    beats: [
+      { order: 1, timeRange: `0.0-${q1}s`, action: `起势建立来源：手部向目标靠近，物体仍稳定留在原位不动（核验：物体有明确来源且未提前位移）` },
+      { order: 2, timeRange: `${q1}-${q2}s`, action: `建立真实接触：指尖/手掌贴合接触物体表面并短暂停顿受力，建立清晰前后遮挡` },
+      { order: 3, timeRange: `${q2}-${q3}s`, action: `手物联动位移：夹稳或握紧后按「${cue}」方向平稳移动，物体严格随手同步运动` },
+      { order: 4, timeRange: `${q3}-${q4}s`, action: `收势定格留白：手与物体减速停稳在落点，保留清晰阅读与情绪呼吸时间` },
+    ],
+    keepConstraints: Array.from(new Set(keepConstraints)),
+    endingState: `手与物体在「${cue}」完成落点处平稳定格，接触关系清晰可复核`,
+  };
 }
 
 /**
@@ -157,7 +207,7 @@ export function parsePerformanceSheetJson(
     throw new Error("表演单模型返回内容未包含合法 JSON");
   }
   const parsed = JSON.parse(fenced.slice(start, end + 1)) as Record<string, unknown>;
-  const validProfiles = new Set<PerformanceProfile>(["standard", "micro_closeup", "action_sequence"]);
+  const validProfiles = new Set<PerformanceProfile>(["standard", "micro_closeup", "action_sequence", "hand_object_contact"]);
   const validAmps = new Set<MotionAmplitude>(["restrained", "moderate", "expressive"]);
   const parsedProfile: PerformanceProfile =
     typeof parsed.profile === "string" && validProfiles.has(parsed.profile as PerformanceProfile)

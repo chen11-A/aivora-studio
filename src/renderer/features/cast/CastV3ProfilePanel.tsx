@@ -1,10 +1,23 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ImagePlus, Layers, Lock, Mic2, Plus, Trash2, Unlock } from "lucide-react";
+import { buildAssetVariantTree, type AssetVariantTreeNode } from "@shared/asset-variant-tree";
 import type { Asset } from "@shared/types/domain";
 import type { AssetVariant, AssetVoiceProfile } from "@shared/types/v3-production";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
 import { VariantImpactPanel } from "./VariantImpactPanel";
+
+function flattenVariantTree(nodes: AssetVariantTreeNode[]): Array<{ variant: AssetVariant; depth: number }> {
+  const out: Array<{ variant: AssetVariant; depth: number }> = [];
+  const visit = (list: AssetVariantTreeNode[]) => {
+    for (const node of list) {
+      out.push({ variant: node.variant, depth: node.depth });
+      if (node.children.length > 0) visit(node.children);
+    }
+  };
+  visit(nodes);
+  return out;
+}
 
 export function CastV3ProfilePanel({
   asset,
@@ -18,6 +31,7 @@ export function CastV3ProfilePanel({
   const workspace = useStudioStore((s) => s.workspace);
   const [newVariantLabel, setNewVariantLabel] = useState("");
   const [newVariantDesc, setNewVariantDesc] = useState("");
+  const [newParentVariantId, setNewParentVariantId] = useState("");
   const [importingId, setImportingId] = useState<string | null>(null);
   const [voiceId, setVoiceId] = useState(asset.voiceProfile?.voiceId ?? asset.voiceId ?? "");
   const [refAudioPath, setRefAudioPath] = useState(asset.voiceProfile?.refAudioPath ?? "");
@@ -30,6 +44,8 @@ export function CastV3ProfilePanel({
 
   const api = getDesktopClient();
   const variants = asset.variants ?? [];
+  const orderedVariants = useMemo(() => flattenVariantTree(buildAssetVariantTree(variants)), [variants]);
+  const variantById = useMemo(() => new Map(variants.map((v) => [v.id, v])), [variants]);
   const rasterCandidates = (asset.candidatePaths ?? []).filter((p) => !p.endsWith(".svg"));
 
   function handleAddVariant() {
@@ -45,11 +61,13 @@ export function CastV3ProfilePanel({
         mediaSha256: null,
         locked: false,
         baseLookDerived: true,
+        ...(newParentVariantId ? { parentVariantId: newParentVariantId } : {}),
       },
     ];
     onSave({ variants: next });
     setNewVariantLabel("");
     setNewVariantDesc("");
+    setNewParentVariantId("");
   }
 
   async function handleImportVariantImg(variantId: string) {
@@ -129,11 +147,13 @@ export function CastV3ProfilePanel({
             <Layers className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
             <span>角色衣橱 / 状态变体（换装不换脸 · 独立锁定图）</span>
           </div>
-          {variants.map((v) => {
+          {orderedVariants.map(({ variant: v, depth }) => {
             const isLocked = Boolean(v.mediaPath && v.locked !== false);
+            const parent = v.parentVariantId ? variantById.get(v.parentVariantId) : null;
             return (
               <div
                 key={v.id}
+                style={depth > 0 ? { marginLeft: `${Math.min(depth, 3) * 12}px` } : undefined}
                 className="flex flex-col gap-1.5 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2"
               >
                 <div className="flex items-center justify-between gap-2">
@@ -150,8 +170,13 @@ export function CastV3ProfilePanel({
                       </div>
                     )}
                     <div className="min-w-0">
-                      <div className="font-medium text-[var(--text-primary)] truncate flex items-center gap-1">
-                        <span>{v.label}</span>
+                      <div className="font-medium text-[var(--text-primary)] truncate flex items-center gap-1 flex-wrap">
+                        <span>{depth > 0 ? `↳ ${v.label}` : v.label}</span>
+                        {parent && (
+                          <span className="px-1 py-0.2 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-muted)] text-[9px]">
+                            继承：{parent.label}
+                          </span>
+                        )}
                         {isLocked && (
                           <span className="px-1 py-0.2 rounded bg-[var(--accent-success-soft)] text-[var(--accent-success-text)] text-[9px]">
                             已锁图
@@ -188,6 +213,7 @@ export function CastV3ProfilePanel({
                       type="button"
                       onClick={() => {
                         if (workspace?.shots.some((shot) => shot.assetVariantMap?.[asset.id] === v.id)) { showToast("此造型仍被镜头引用，请先解除引用"); return; }
+                        if (variants.some((x) => x.parentVariantId === v.id)) { showToast("此造型下仍有子状态变体，请先移除子变体"); return; }
                         onSave({ variants: variants.filter((x) => x.id !== v.id) });
                       }}
                       className="p-1 text-[var(--text-muted)] hover:text-red-400 cursor-pointer"
@@ -205,7 +231,7 @@ export function CastV3ProfilePanel({
                     className="aivora-input !py-0.5 !text-[10px]"
                     aria-label={`${v.label}选用候选定妆图`}
                   >
-                    <option value="">不单独指定图片（沿用基准定妆图 + 造型文字）</option>
+                    <option value="">不单独指定图片（沿用基准/父级定妆图 + 造型文字）</option>
                     {rasterCandidates.map((candPath, idx) => (
                       <option key={candPath} value={candPath}>
                         选用候选定妆图 #{idx + 1}（{candPath.split("/").pop()}）
@@ -216,11 +242,26 @@ export function CastV3ProfilePanel({
               </div>
             );
           })}
+          {variants.length > 0 && (
+            <select
+              aria-label="继承父级造型"
+              value={newParentVariantId}
+              onChange={(e) => setNewParentVariantId(e.target.value)}
+              className="aivora-input !py-1 !text-[10px]"
+            >
+              <option value="">继承层级：直接衍生自基准定妆</option>
+              {orderedVariants.map(({ variant: v, depth }) => (
+                <option key={v.id} value={v.id}>
+                  {"  ".repeat(depth)}↳ 衍生自：{v.label}
+                </option>
+              ))}
+            </select>
+          )}
           <div className="flex gap-1.5">
             <input
               value={newVariantLabel}
               onChange={(e) => setNewVariantLabel(e.target.value)}
-              placeholder="如：雨夜蓑衣 / 战损状态"
+              placeholder="如：雨夜蓑衣 / 进入书店前·湿润"
               className="aivora-input flex-1 !py-1 !text-[11px]"
             />
             <button type="button" onClick={handleAddVariant} className="btn-secondary !px-2 !py-1">
@@ -230,7 +271,7 @@ export function CastV3ProfilePanel({
           <input
             value={newVariantDesc}
             onChange={(e) => setNewVariantDesc(e.target.value)}
-            placeholder="仅描述服装/妆造/伤痕差异（保留基准五官）"
+            placeholder="仅描述服装/妆造/湿润或伤痕状态差异（保留基准五官）"
             className="aivora-input !py-1 !text-[11px]"
           />
         </div>

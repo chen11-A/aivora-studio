@@ -296,10 +296,10 @@ export function ShotContinuityControls(props: {
               <div className="min-w-0 truncate text-[var(--text-secondary)]">
                 {currentShot.referenceVideoPath ? (
                   <span className="text-[var(--accent-success-text)]">
-                    ✓ 运镜/特效参考：{currentShot.referenceVideoPath.split("/").pop()}
+                    ✓ 运镜/真人动作参考：{currentShot.referenceVideoPath.split("/").pop()}
                   </span>
                 ) : (
-                  <span className="text-[var(--text-muted)]">可选：导入参考视频复刻运镜/特效</span>
+                  <span className="text-[var(--text-muted)]">可选：导入运镜或真人表演参考视频（动作复用）</span>
                 )}
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
