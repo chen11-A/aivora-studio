@@ -1,3 +1,4 @@
+import { OPENAI_API_BASE, isOpenAiProject } from "@shared/openai-catalog";
 import { XAI_API_BASE } from "@shared/xai-api";
 import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ClipboardPaste, ExternalLink, Plus, Save, X } from "lucide-react";
@@ -60,30 +61,30 @@ export const PROVIDER_PROTOCOLS: ProviderProtocolPreset[] = [
   },
   {
     id: "openai-chat",
-    label: "OpenAI 兼容对话模型（DeepSeek / OpenRouter 等）",
-    defaultUrl: "https://api.openai.com/v1",
-    defaultModels: "gpt-4.1, deepseek-chat",
+    label: "OpenAI API · 剧本对话（含兼容服务）",
+    defaultUrl: OPENAI_API_BASE,
+    defaultModels: "",
     keyPlaceholder: "粘贴 API Key（加密保存至本机）",
     hint: "兼容 OpenAI、DeepSeek、OpenRouter、硅基流动及任意兼容中转站。",
-    presetEndpoint: false,
+    presetEndpoint: true,
   },
   {
     id: "openai-image",
-    label: "OpenAI 兼容生图接口（定妆 / 首帧）",
-    defaultUrl: "https://api.openai.com/v1",
-    defaultModels: "gpt-image-1, flux-pro",
+    label: "OpenAI API · 生图与编辑（含兼容服务）",
+    defaultUrl: OPENAI_API_BASE,
+    defaultModels: "",
     keyPlaceholder: "粘贴 API Key（加密保存至本机）",
     hint: "支持自动带参考图生图，过大参考图会自动无损压缩。",
-    presetEndpoint: false,
+    presetEndpoint: true,
   },
   {
     id: "openai-tts",
-    label: "OpenAI 兼容配音接口",
-    defaultUrl: "https://api.openai.com/v1",
-    defaultModels: "gpt-4o-mini-tts, tts-1",
+    label: "OpenAI API · 配音（含兼容服务）",
+    defaultUrl: OPENAI_API_BASE,
+    defaultModels: "",
     keyPlaceholder: "粘贴 API Key（加密保存至本机）",
     hint: "生成配音后自动测算准确时长，方便镜头节奏贴合。",
-    presetEndpoint: false,
+    presetEndpoint: true,
   },
   {
     id: "fal-3d",
@@ -155,6 +156,7 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
   }
   const canKeepSecret = editingProvider?.hasSecret && protocol === editingProvider.protocol && baseUrl === editingProvider.baseUrl;
   const activeMeta = PROVIDER_PROTOCOLS.find((p) => p.id === protocol) ?? PROVIDER_PROTOCOLS[0]!;
+  const official = isOpenAiProject(protocol, baseUrl);
   const isHunyuan = protocol === "hunyuan-3d";
   const needsSecondaryKey = protocol === "kling-video" || isHunyuan;
   const disabled = editingProvider?.enabled === false;
@@ -217,7 +219,7 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
   async function handleSubmit() {
     if (pending.current || connectCodeInput.trim()) return;
     setSaveError(null);
-    const resolvedName = name.trim() || getProtocolDefaultName(protocol);
+    const resolvedName = official && !nameTouched ? "OpenAI API · " + (protocol === "openai-image" ? "生图" : protocol === "openai-tts" ? "配音" : "剧本") : name.trim() || getProtocolDefaultName(protocol);
     const trimmedUrl = baseUrl.trim();
     if (!trimmedUrl) return;
     const urlCheck = HttpBaseUrlSchema.safeParse(trimmedUrl);
@@ -226,7 +228,7 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
       return;
     }
     const models = modelsText.split(/[,，\n]/).map((m) => m.trim()).filter(Boolean);
-    if (!models.length && protocol !== "xai-official") return;
+    if (!models.length && !official && protocol !== "xai-official") { setSaveError("请填写该服务的模型名称。"); return; }
 
     const request = Symbol();
     pending.current = request;
@@ -479,7 +481,7 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
 
       <div className="flex items-center justify-between gap-3 pt-0.5">
         <div className="text-[11px] text-[var(--text-muted)] min-w-0">
-          {videoOnly ? "请在 AI Studio 核对项目赠金。保存此连接不会改变剧本、图片和语音的模型。" : (!disabled || enableOnSave) && activeMeta.hint}
+          {videoOnly ? "请在 AI Studio 核对项目赠金。保存此连接不会改变剧本、图片和语音的模型。" : official ? "OpenAI 官方 API · api.openai.com。使用项目密钥，和 ChatGPT 登录分开。保存后刷新目录再选用途。请核对赠金期限，用尽后可能消耗付费余额。" : (!disabled || enableOnSave) && activeMeta.hint}
         </div>
         <button
           type="button"

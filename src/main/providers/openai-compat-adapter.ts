@@ -1,3 +1,4 @@
+import { directoryForEndpoint, isOpenAiProject } from "../../shared/openai-catalog";
 import { listXaiModels } from "./xai-official-adapter";
 import type { AspectRatio } from "../../shared/types/domain";
 import type { FetchModelsResult } from "../../shared/ipc-contract";
@@ -19,7 +20,7 @@ function cleanBase(url: string): string {
   return url.trim().replace(/\/+$/, "");
 }
 function diagnoseHttpError(status: number, bodyText: string): string {
-  const snippet = bodyText.slice(0, 160).trim();
+  const snippet = bodyText.replace(/sk-[\w-]{10,}|Bearer\s+\S+/gi, "[已隐藏]").slice(0, 160).trim();
   if (status === 401 || status === 403) return `密钥无效或无权限 (HTTP ${status})`;
   if (status === 404) return `接口地址不正确，请核对 Base URL (HTTP 404)`;
   if (status === 429) return `请求触发限流或额度不足 (HTTP 429)`;
@@ -273,6 +274,7 @@ export async function fetchRemoteProviderModels(
         .filter((id): id is string => Boolean(id)) ?? []),
     ];
     const unique = [...new Set(rawList.map((s) => s.trim()).filter(id => id && !id.includes(input.apiKey.trim())))];
+    if (isOpenAiProject(input.protocol, input.baseUrl)) return directoryForEndpoint(input.protocol, input.baseUrl, unique);
     if (unique.length === 0) {
       return { ok: false, models: [], message: "远端返回的模型列表为空，请手动填写模型名" };
     }
@@ -304,7 +306,7 @@ export async function runOpenAiChatCompletion(
     },
     body: JSON.stringify({
       model: input.modelId,
-      temperature: 0.4,
+      ...(isOpenAiProject("openai-chat", input.baseUrl) ? {} : { temperature: 0.4 }),
       messages: [
         { role: "system", content: input.systemPrompt },
         { role: "user", content: input.userPrompt },

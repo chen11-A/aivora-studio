@@ -1,3 +1,4 @@
+import { matchesOpenAiEndpoint } from "../openai-catalog";
 import { z } from "zod";
 import { ModelDescriptorSchema, VramTierSchema } from "../model-capabilities";
 
@@ -91,6 +92,7 @@ export function isVideoOnlyProvider(provider: ProviderScope): boolean {
 }
 
 export function allowsProviderUse(provider: ProviderScope, capability: string | undefined, modelId: string): boolean {
+  if (!matchesOpenAiEndpoint(provider.protocol, provider.baseUrl, modelId)) return false;
   return !isVideoOnlyProvider(provider) ||
     (capability === "video" && isOmniVideoConfig(provider) && modelId === GEMINI_OMNI_VIDEO_MODEL);
 }

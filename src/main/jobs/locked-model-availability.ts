@@ -12,7 +12,7 @@ export function lockedModelAvailability(config: GlobalConfigStore, locked: Locke
   } else {
     const provider = snapshot.providers.find((item) => item.id === locked.sourceId);
     if (!provider || !provider.enabled || !provider.hasSecret || provider.protocol !== locked.protocol || provider.baseUrl !== locked.baseUrl) return "模型服务或授权已变更，请重新确认。";
-    if (!allowsProviderUse(provider, kind, locked.modelId)) return "该 Google 连接仅供 Omni 视频生成，请重新选择模型。";
+    if (!allowsProviderUse(provider, kind, locked.modelId)) return "该模型与当前连接的用途或接口不匹配，请重新选择模型。";
     if (kind === "image" || kind === "video" || kind === "speech" || !kind) return bindingProblem(snapshot, kind === "image" || kind === "video" ? kind : "tts", locked);
     if (!provider.catalogModels?.includes(locked.modelId) || !provider.models.includes(locked.modelId)) return "模型已不在当前服务目录中，请在模型中心重新选择。";
   }

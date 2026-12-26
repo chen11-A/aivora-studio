@@ -1,3 +1,4 @@
+import { isOpenAiProject, matchesOpenAiEndpoint } from "../../shared/openai-catalog";
 import { ModelEvidence } from "./model-evidence";
 import { isXaiApiBase } from "../../shared/xai-api";
 import { randomUUID } from "node:crypto";
@@ -205,12 +206,13 @@ export class GlobalConfigStore {
     const destinationChanged = Boolean(existing && (existing.protocol !== input.protocol || existing.base_url !== input.baseUrl || existing.purpose !== purpose));
     const credentialsChanged = destinationChanged || Boolean(input.apiKey?.trim() || input.secondaryKey?.trim());
     const google = input.protocol === "gemini-official";
+    const hideKey = google || isOpenAiProject(input.protocol, input.baseUrl);
     const resetTest = credentialsChanged || existing?.purpose !== purpose || (google && existing?.models_json !== JSON.stringify(input.models));
     let secretCipher = destinationChanged ? null : existing?.secret_cipher_b64 ?? null;
-    let keyHint = destinationChanged || google ? null : existing?.key_hint ?? null;
+    let keyHint = destinationChanged || hideKey ? null : existing?.key_hint ?? null;
     if (input.apiKey && input.apiKey.trim()) {
       secretCipher = this.vault.encryptToBase64(input.apiKey.trim());
-      if (!google) keyHint = makeKeyHint(input.apiKey);
+      if (!hideKey) keyHint = makeKeyHint(input.apiKey);
     }
 
     let secondaryCipher = destinationChanged ? null : existing?.secondary_cipher_b64 ?? null;
@@ -290,7 +292,7 @@ export class GlobalConfigStore {
     const secondaryKey = row.secondary_cipher_b64
       ? this.vault.decryptFromBase64(row.secondary_cipher_b64)
       : null;
-    if (use !== "catalog") view.models = view.models.filter(id => view.catalogModels?.includes(id));
+    if (use !== "catalog") view.models = view.models.filter(id => view.catalogModels?.includes(id) && matchesOpenAiEndpoint(view.protocol, view.baseUrl, id));
     return { view, apiKey, secondaryKey };
   }
 
@@ -449,7 +451,7 @@ export class GlobalConfigStore {
       ...this.evidence.catalog(row.id),
       ...(Object.keys(workerCapabilities).length ? { workerCapabilities } : {}),
       hasSecret: address.success && Boolean(row.secret_cipher_b64),
-      keyHint: !address.success || protocol === "gemini-official" ? null : row.key_hint,
+      keyHint: !address.success || protocol === "gemini-official" || isOpenAiProject(protocol, row.base_url) ? null : row.key_hint,
       enabled: address.success && row.enabled === 1,
       lastTestOk: !address.success || row.last_test_ok === null ? null : row.last_test_ok === 1,
       lastTestMessage: address.success ? row.last_test_message : "旧接口地址已隐藏，请重新填写安全地址和密钥。",
