@@ -89,10 +89,10 @@ export function SpatialBakeBindingPanel(props: Props) {
         firstFrameAllowed,
         props.onToggleBindFirstFrame,
         props.hasRealFirstFrame
-          ? "追加为首帧构图候选（3D 预演，保留已选首帧）"
-          : "设为本镜首帧构图垫图（标记为 3D 预演）",
+          ? "允许构图试验（追加候选，保留已选首帧）"
+          : "允许构图试验（用占位图作视频首帧）",
         firstFrameAllowed
-          ? "将带场景背景的合成帧作为首帧候选，不会覆盖已确认的首帧。"
+          ? "仅验证机位、遮挡和走位。占位图不能代表演员外貌。生成仍需单独确认，可能收费；制作成片请换用真实首帧。"
           : "灰盒/深度画面不宜作首帧；切换到「场景背景 + 走位合成」通道后可用。",
       )}
       {row(

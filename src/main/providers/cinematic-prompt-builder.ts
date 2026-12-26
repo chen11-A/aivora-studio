@@ -81,6 +81,7 @@ export function buildVideoDirectionSuffix(input: {
   workspace: ProjectWorkspace;
   shot: Shot;
   mode: VideoGenMode;
+  compositionTrial?: boolean;
   hasLastFrame: boolean;
   hasReferenceVideo: boolean;
   nativeAudioEnabled: boolean;
@@ -90,7 +91,9 @@ export function buildVideoDirectionSuffix(input: {
 }): string {
   const lines: string[] = [];
 
-  if (input.mode === "first_last" && input.hasLastFrame) {
+  if (input.compositionTrial) {
+    lines.push("仅核对构图、遮挡与走位，不将代理人外观作为角色依据。");
+  } else if (input.mode === "first_last" && input.hasLastFrame) {
     lines.push(
       "首尾帧自然物理演进：严格从首帧姿态、光线与构图平稳过渡到尾帧目标状态，中间动作遵循惯性与物理因果，严禁画面突变或跳帧。",
     );
@@ -100,13 +103,13 @@ export function buildVideoDirectionSuffix(input: {
     );
   }
 
-  if (input.hasReferenceVideo) {
+  if (input.hasReferenceVideo && !input.compositionTrial) {
     lines.push(
       "参考视频运镜与节奏：复刻参考视频的镜头运动轨迹、推进节奏与物理动态质感，主体与场景严格使用已锁定参考图。",
     );
   }
 
-  if (resolveAntiDriftTrack(input.protocol) === "positive_only") {
+  if (!input.compositionTrial && resolveAntiDriftTrack(input.protocol) === "positive_only") {
     const positiveGuard = buildPositiveAntiDriftLine(
       input.workspace,
       input.shot,

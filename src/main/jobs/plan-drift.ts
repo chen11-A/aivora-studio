@@ -1,3 +1,4 @@
+import { COMPOSITION_TRIAL_LABEL } from "../../shared/types/spatial-stage";
 import { createHash } from "node:crypto";
 import { hasRejectedMedia } from "../../shared/rejected-media";
 import { lockedMediaIntegrityErrors } from "./locked-media-integrity";
@@ -195,7 +196,8 @@ export function detectGenerationPlanDrift(
         ).split("\n[场记与连戏约束]")[0] ?? locked.finalPrompt
       ).split("\n[镜头导演与音画指令]")[0] ?? locked.finalPrompt;
     const curBasePrompt = applyMultiRefSlotHeader({
-      prompt: applyMotionOnlyDistillation(prepared.finalPrompt, shot, plan.kind, Boolean(confirmedFirstFrame)),
+      prompt: applyMotionOnlyDistillation(prepared.finalPrompt, shot, plan.kind, Boolean(confirmedFirstFrame),
+        confirmedFirstFrame?.providerInfo === COMPOSITION_TRIAL_LABEL),
       kind: plan.kind,
       protocol: plan.protocol,
       videoGenMode: curVideoGenMode,

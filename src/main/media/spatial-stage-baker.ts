@@ -1,3 +1,4 @@
+import { COMPOSITION_TRIAL_LABEL } from "../../shared/types/spatial-stage";
 import { spatialBakeContextDigest } from "../providers/spatial-reference-guard";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -18,7 +19,7 @@ import type { ProjectStore } from "../storage/project-store";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 
 /** 3D 预演垫图在版本列表中的来源标签，便于与真实首帧区分 */
-export const SPATIAL_PREVIEW_TAKE_LABEL = "[3D预演垫图] 空间走位合成帧";
+export const SPATIAL_PREVIEW_TAKE_LABEL = COMPOSITION_TRIAL_LABEL;
 
 const ALLOWED_WORLD_EXTS = new Set([
   ".glb",
@@ -185,6 +186,8 @@ export async function bakeShotSpatialStageToAssets(input: {
       bakedLastFramePath: stagedLast.mediaPath,
       bakedDigest,
       bakedContextDigest,
+      compositionTrialSha256: payload.bindFirstFrameTake && blockingBase.renderPass === "backdrop_composite"
+        ? stagedFirst.mediaSha256 : null,
       updatedAt: new Date().toISOString(),
     };
 

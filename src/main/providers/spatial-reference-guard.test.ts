@@ -166,6 +166,7 @@ describe("Spatial Reference Guard & PlanExtension", () => {
       copyFileSync(png, path.join(wsAfterImport.dirPath, "assets", "guide.png"));
       const base = {
         ...autoInferShotBlocking({ workspace: wsAfterImport, shot: importedShot }),
+        renderPass: "backdrop_composite" as const,
         bakedFirstFramePath: "assets/guide.png",
         bakedRefVideoPath: null,
         bakedLastFramePath: null,
@@ -181,17 +182,53 @@ describe("Spatial Reference Guard & PlanExtension", () => {
           bakedContextDigest: digest,
         },
       };
-      expect(
+      const checkFirst = (take: typeof firstTake, spatialBlocking: NonNullable<typeof importedShot.spatialBlocking> = shotWithValidContext.spatialBlocking) =>
         staleSpatialReferenceReason({
-          workspace: wsAfterImport,
-          shot: shotWithValidContext,
-          kind: "video",
-          isEndFrameImage: false,
-          firstFrame: firstTake,
-          projectDir: wsAfterImport.dirPath,
-        }),
-      ).toBeNull();
+          workspace: wsAfterImport, shot: { ...importedShot, spatialBlocking },
+          kind: "video", isEndFrameImage: false, firstFrame: take, projectDir: wsAfterImport.dirPath,
+        });
+      expect(checkFirst(firstTake)).toContain("构图试验");
+      const trial = { ...firstTake, providerInfo: "[3D预演垫图] 仅构图试验" };
+      const approved = { ...shotWithValidContext.spatialBlocking,
+        compositionTrialSha256: firstTake.mediaSha256 };
+      expect(checkFirst(trial)).toContain("构图试验");
+      expect(checkFirst(trial, approved)).toBeNull();
+      expect(checkFirst({ ...trial, providerInfo: "导入" }, approved)).toContain("构图试验");
+      expect(checkFirst({ ...trial, providerInfo: "导入", mediaSha256: "f".repeat(64) })).toBeNull();
+      expect(checkFirst(trial, { ...approved, compositionTrialSha256: "0".repeat(64) })).toBeTruthy();
 
+      const config = new GlobalConfigStore(path.join(root, "cfg"), mockVault);
+      try {
+        const modelId = "gemini-omni-1.1-flash";
+        const provider = config.saveProvider({
+          name: "offline", protocol: "gemini-official", baseUrl: "https://example.invalid",
+          apiKey: "dummy", models: [modelId], enabled: true,
+        });
+        config.updateRouting({
+          video: { source: "provider", sourceId: provider.id, modelId },
+          image: null, script: null, tts: null,
+        });
+        const queue = new GenerationJobQueue(projects, config,
+          new OAuthManager(config, async () => undefined), async () => { throw Error("offline"); });
+        const ext = createSpatialReferenceGuardExtension();
+        const ids = { projectId: ws.project.id, shotId: shot.id };
+        const plan = () => queue.preparePlan({ ...ids, kind: "video" }, undefined, [ext]);
+        projects.updateShot({ ...ids, visualPrompt: "林晚站在桌后等待。", videoGenMode: "multimodal_ref",
+          spatialBlocking: shotWithValidContext.spatialBlocking });
+        expect(plan().blockingReason).toContain("构图试验");
+        projects.withProjectDb(ws.project.id, db => db.run("UPDATE takes SET provider_info=? WHERE id=?", trial.providerInfo, firstTake.id));
+        projects.updateShot({ ...ids, spatialBlocking: approved });
+        projects.closeAll();
+        const locked = plan();
+        expect(locked.canRun, locked.blockingReason ?? "").toBe(true);
+        expect(locked.lockedInput.finalPrompt).toContain("仅构图试验");
+        expect(locked.lockedInput.finalPrompt).not.toMatch(/保持首帧角色五官|多参考资产一致性/);
+        expect(queue.detectPlanDrift(locked, [ext]).drifted).toBe(false);
+        projects.updateShot({ ...ids, spatialBlocking: shotWithValidContext.spatialBlocking });
+        expect(queue.detectPlanDrift(locked, [ext]).drifted).toBe(true);
+      } finally {
+        config.close();
+      }
       // Mismatched bakedContextDigest -> blocked
       const shotWithStaleContext = {
         ...importedShot,

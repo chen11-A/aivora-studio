@@ -1,3 +1,4 @@
+import { COMPOSITION_TRIAL_LABEL } from "../../shared/types/spatial-stage";
 import { checkTailInput } from "./tail-input-check";
 import { hasRejectedMedia } from "../../shared/rejected-media";
 import { preparedVideoPreflight, videoInputBlockingReason } from "./video-input-preflight";
@@ -321,6 +322,7 @@ export function buildGenerationPlan(params: {
       ? buildVideoDirectionSuffix({
           workspace: ws,
           shot,
+          compositionTrial: confirmedFirstFrame?.providerInfo === COMPOSITION_TRIAL_LABEL,
           mode: videoGenMode,
           hasLastFrame: Boolean(endFramePath && lastFrameSha256),
           hasReferenceVideo: Boolean(refVideoPath && refVideoSha256),
@@ -336,7 +338,8 @@ export function buildGenerationPlan(params: {
       ? "\n唯一输入图是本镜起始构图，而不是通用人物参考；首个动作从图中状态自然延续。"
       : "";
   const baseVisualPrompt = applyMultiRefSlotHeader({
-    prompt: applyMotionOnlyDistillation(prepared.finalPrompt, shot, input.kind, Boolean(confirmedFirstFrame)),
+    prompt: applyMotionOnlyDistillation(prepared.finalPrompt, shot, input.kind, Boolean(confirmedFirstFrame),
+        confirmedFirstFrame?.providerInfo === COMPOSITION_TRIAL_LABEL),
     kind: input.kind,
     protocol,
     videoGenMode,

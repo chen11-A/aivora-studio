@@ -1,3 +1,4 @@
+import { COMPOSITION_TRIAL_LABEL } from "../../shared/types/spatial-stage";
 import { createHash } from "node:crypto";
 import { resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
 import {
@@ -133,6 +134,12 @@ export function staleSpatialReferenceReason(input: {
     isSpatialBlockingBakeStale(spatial) ||
     (hasBakeArtifact &&
       (!spatial.bakedDigest || computeSpatialBlockingDigest(spatial) !== spatial.bakedDigest));
+  if (!bakeStale && (usesFirst || markedFirst) &&
+      (input.kind !== "video" || spatial.renderPass !== "backdrop_composite" ||
+       input.firstFrame?.providerInfo !== COMPOSITION_TRIAL_LABEL ||
+       !firstHash || spatial.compositionTrialSha256 !== firstHash)) {
+    return "预演占位图不能作为成片首帧。请选择真实首帧，或在沙盘明确勾选构图试验并重新烘焙，仅用于视频站位验证。";
+  }
   if (!bakeStale) return null;
 
   return usesGuide || usesFirst || usesLast || usesVideo

@@ -410,6 +410,10 @@ describe("审计 P0-1 / P0-2：烘焙绑定规则", () => {
     expect(comp.ok).toBe(true);
     const takes = comp.workspace!.takes.filter((t) => t.shotId === shot.id);
     expect(takes).toHaveLength(baseTakes + 1);
-    expect(takes.some((t) => JSON.stringify(t).includes(SPATIAL_PREVIEW_TAKE_LABEL))).toBe(true);
+    expect(afterClay.spatialBlocking?.compositionTrialSha256).toBeNull();
+    const trial = takes.find(t => t.providerInfo === SPATIAL_PREVIEW_TAKE_LABEL);
+    expect(trial?.mediaSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(comp.workspace!.shots.find(s => s.id === shot.id)?.spatialBlocking?.compositionTrialSha256)
+      .toBe(trial!.mediaSha256);
   });
 });

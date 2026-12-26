@@ -129,6 +129,8 @@ export const SpatialActorTrackSchema = z.object({
 });
 export type SpatialActorTrack = z.infer<typeof SpatialActorTrackSchema>;
 
+export const COMPOSITION_TRIAL_LABEL = "[3D预演垫图] 仅构图试验";
+
 export const ShotSpatialBlockingSchema = z.object({
   terrainPreset: SpatialTerrainPresetSchema.default("flat"),
   renderPass: SpatialRenderPassSchema.default("clay_color"),
@@ -140,6 +142,7 @@ export const ShotSpatialBlockingSchema = z.object({
   bakedRefVideoPath: z.string().nullable().default(null),
   bakedFirstFramePath: z.string().nullable().default(null),
   bakedLastFramePath: z.string().nullable().default(null),
+  compositionTrialSha256: z.string().regex(/^[a-f0-9]{64}$/).nullable().optional(),
   bakedContextDigest: z.string().nullable().optional(),
   bakedDigest: z.string().nullable().default(null),
   updatedAt: z.string().optional(),
