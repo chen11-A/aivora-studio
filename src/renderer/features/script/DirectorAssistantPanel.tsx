@@ -1,6 +1,7 @@
 import { AssistantTurns, type Comparison } from "./AssistantTurns";
 import {
   buildDirectorAssistantHistory,
+  repairTakeFromContext,
   buildDirectorShotAssistantConnection,
   buildDirectorShotAssistantContext,
 } from "@shared/director-assistant-context";
@@ -14,6 +15,8 @@ import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
 
 export function DirectorAssistantPanel(props: {
   workspace: ProjectWorkspace;
+  initialQuestion?: string;
+  candidateTakeId?: string;
   episodeShots: Shot[];
   notes?: { id: string; note: string }[];
 }) {
@@ -22,7 +25,7 @@ export function DirectorAssistantPanel(props: {
   const modelCenter = useStudioStore((s) => s.modelCenter);
   const setModelCenterOpen = useStudioStore((s) => s.setModelCenterOpen);
 
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(props.candidateTakeId || props.initialQuestion));
   const [selectedShotId, setSelectedShotId] = useState<string>("");
   const [turns, setTurns] = useState<DirectorShotAssistantTurn[]>([]);
   const [attempts, setAttempts] = useState<DirectorShotAssistantAttempt[]>([]);
@@ -39,16 +42,19 @@ export function DirectorAssistantPanel(props: {
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  const target = props.candidateTakeId ? workspace.takes.find(t => t.id === props.candidateTakeId &&
+    !t.rejected && t.kind === "video" && isVideoMediaPath(t.mediaPath)) : null;
   const currentShot = useMemo(() => {
+    if (props.candidateTakeId) return episodeShots.find(s => s.id === target?.shotId) ?? null;
     const bySelected = episodeShots.find((s) => s.id === selectedShotId);
     if (bySelected) return bySelected;
     const byActive = episodeShots.find((s) => s.id === activeShotId);
     return byActive ?? episodeShots[0] ?? null;
-  }, [episodeShots, selectedShotId, activeShotId]);
+  }, [episodeShots, selectedShotId, activeShotId, target?.shotId, props.candidateTakeId]);
 
   const currentShotId = currentShot?.id ?? null;
 
-  const targetKey = JSON.stringify([workspace.project.id, currentShotId]);
+  const targetKey = JSON.stringify([workspace.project.id, currentShotId, props.candidateTakeId, target?.mediaSha256]);
   const activeTarget = useRef(targetKey);
   activeTarget.current = targetKey;
   const refresh = useCallback(async () => {
@@ -83,7 +89,7 @@ export function DirectorAssistantPanel(props: {
     setParentTurnId(null);
     setExpandedProposalTurnId(null);
     setFrameConsent("");
-    setQuestion("");
+    setQuestion(props.initialQuestion ?? "");
     setFeedbackId(null);
     setSavedNotes([]);
     setTurns([]);
@@ -91,7 +97,7 @@ export function DirectorAssistantPanel(props: {
     setCandidateId("");
     setComparison(null);
     setStatusMessage(null);
-  }, [workspace.project.id, currentShotId]);
+  }, [targetKey, props.initialQuestion]);
 
   useEffect(() => {
     void refresh();
@@ -110,11 +116,11 @@ export function DirectorAssistantPanel(props: {
     modelCenter && buildDirectorShotAssistantConnection(modelCenter), open]);
   useEffect(() => { setFrameConsent(""); }, [consentKey]);
 
-  if (!currentShot) return null;
+  if (!currentShot) return props.candidateTakeId ? <p>目标视频已失效，请重新选择。</p> : null;
 
   const approvedContext = (() => {
     try {
-      return buildDirectorShotAssistantContext(workspace, currentShot.id);
+      return buildDirectorShotAssistantContext(workspace, currentShot.id, props.candidateTakeId);
     } catch {
       return "";
     }
@@ -175,6 +181,7 @@ export function DirectorAssistantPanel(props: {
       const res = await client.directorAskShotAssistantV33({
         projectId: workspace.project.id,
         shotId: currentShot.id,
+        candidateTakeId: props.candidateTakeId,
         feedback: question.trim(),
         feedbackId,
         parentId: parentTurnId,
@@ -212,6 +219,8 @@ export function DirectorAssistantPanel(props: {
     !t.rejected && t.id !== currentShot.selectedVideoTakeId && isVideoMediaPath(t.mediaPath));
   async function handleAcceptProposal(turnId: string, operation?: "compare" | "adopt" | "undo") {
     if (!currentShot || applyingTurnId) return;
+    const original = turns.find(t => t.id === turnId);
+    if (!original || (props.candidateTakeId && repairTakeFromContext(original.approvedContext) !== props.candidateTakeId)) return;
     const client = getDesktopClient();
     if (typeof client.directorAcceptShotAssistantProposalV33 !== "function") return;
     setApplyingTurnId(turnId);
@@ -279,7 +288,7 @@ export function DirectorAssistantPanel(props: {
       >
         <span className="font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5">
           <MessageSquareText className="w-3.5 h-3.5 text-[var(--accent-primary-text)] shrink-0" />
-          <span>镜头问答助手（纯回答 / 提案分离）</span>
+          <span>{target ? "局部返修 · v" + target.versionNumber : "镜头问答助手（纯回答 / 提案分离）"}</span>
         </span>
         {open ? (
           <ChevronUp className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
@@ -290,10 +299,11 @@ export function DirectorAssistantPanel(props: {
 
       {open && (
         <div className="flex flex-col gap-2 pt-1 border-t border-[var(--border-subtle)]">
+          {target && <p data-testid="repair-target">只修改本镜描述和表演单，保留视频、原声、机位与剪点。默认发送文字，不上传候选视频。</p>}
           <label className="flex flex-col gap-1">
             <span className="text-[var(--text-secondary)]">目标镜头</span>
             <select
-              disabled={busy || !!applyingTurnId}
+              disabled={busy || !!applyingTurnId || Boolean(target)}
               data-testid="assistant-shot-select"
               value={currentShot.id}
               onChange={(e) => setSelectedShotId(e.target.value)}
@@ -350,6 +360,7 @@ export function DirectorAssistantPanel(props: {
             </summary>
             <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all text-[10px] text-[var(--text-muted)]">
               {approvedContext}
+              {approvedHistory && "\n已选历史对话\n" + approvedHistory}
             </pre>
           </details>
 
@@ -394,7 +405,7 @@ export function DirectorAssistantPanel(props: {
                 )}
               </div>
 
-              <AssistantTurns {...{ turns, workspace, currentShot, expandedProposalTurnId, setExpandedProposalTurnId, parentTurnId, setParentTurnId, applyingTurnId, handleAcceptProposal, candidateId, setCandidateId, candidates, comparison, setComparison }} />
+              <AssistantTurns {...{ turns: target ? turns.filter(t => repairTakeFromContext(t.approvedContext) === target.id) : turns, workspace, currentShot, expandedProposalTurnId, setExpandedProposalTurnId, parentTurnId, setParentTurnId, applyingTurnId, handleAcceptProposal, candidateId, setCandidateId, candidates, comparison, setComparison }} />
             </div>
           )}
 
@@ -404,7 +415,7 @@ export function DirectorAssistantPanel(props: {
             value={question}
             maxLength={4000}
             onChange={(e) => { setFeedbackId(null); setQuestion(e.target.value); }}
-            placeholder="提问镜头细节（纯问答不生成提案），或提出具体修改建议…"
+            placeholder={target ? "哪里不满意？说明时间、希望改变的动作和要保留的部分" : "提问镜头细节（纯问答不生成提案），或提出具体修改建议…"}
             className="min-h-16 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
           />
 

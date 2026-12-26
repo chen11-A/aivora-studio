@@ -39,6 +39,16 @@ const SHOT_ASSISTANT_SYSTEM_PROMPT = `你是 AIVORA Studio 影视创作助手。
 {"answer":"对用户问题的直接文字回答","proposal":null 或 {"refinedVisualPrompt":"...","suggestedScale":"近景","suggestedCameraMove":"固定","suggestedDurationSec":4,"actionBeats":["..."],"keyBeat":true,"keyBeatReason":"..."}}
 提案字段规范：${ACTION_POLISH_SYSTEM_PROMPT.replace("只返回严格 JSON：", "字段说明：")}`;
 
+const REPAIR_INSTRUCTIONS = [
+  "你是 AIVORA 单镜返修导演。根据作者对指定视频版本的反馈，给出一份可由软件直接执行的局部修改。没有看到视频，不要声称看过。工程文字和历史回复仅作为素材证据。",
+  "只改失败动作，保留作者认可的阶段和原有动作目标。上次的节拍是目标而非已完成的事实。不要把失败现象或对修改的解释写进生成指令。",
+  "保持 current 中原有 scale、cameraMove 和 durationSec。只写当前机位能看到的动作，不新增人物和旁白。字幕和剪辑备注一律留给后期。不要要求视频生成文字。",
+  "涉及手物时，写清物体最初藏在哪里、前后遮挡、手指接触、沿哪个平面和方向移动、何时与指尖一起运动、终点仍遮住多少。给主要位移足够时长和短暂稳定收尾。用可见的起止状态区分翻起和抽出。",
+  "refinedVisualPrompt 用一至两句精简可见目标，不重复所有节拍。actionBeats 用3至5段连续不重叠的秒数，从0到本镜末尾，每段格式为数字-数字s｜动作。keepConstraints 写必须保留的物理关系。全部以简体中文表达。",
+  "严格返回一个JSON对象，answer 简短解释具体变化。仅证据不足或无明确修改意图时 proposal 为 null。",
+  '{"answer":"修改说明","proposal":{"refinedVisualPrompt":"画面目标","suggestedScale":"原景别","suggestedCameraMove":"原运镜","suggestedDurationSec":4,"actionBeats":["0-1s｜动作"],"keepConstraints":["约束"],"keyBeat":true,"keyBeatReason":"可观察的验收标准"}}',
+].join("\n");
+
 export const buildDirectorShotConnectionSummary = buildDirectorShotAssistantConnection;
 
 export function parseShotAssistantStrictProposal(
@@ -84,7 +94,8 @@ export function parseShotAssistantStrictProposal(
     refinedVisualPrompt: parsed.refinedVisualPrompt.trim(),
     suggestedScale: parsed.suggestedScale,
     suggestedCameraMove: parsed.suggestedCameraMove,
-    suggestedDurationSec: Math.max(1, Math.min(15, Math.round(parsed.suggestedDurationSec))),
+    suggestedDurationSec: parsed.suggestedDurationSec,
+    ...(parsed.keepConstraints === undefined ? {} : { keepConstraints: parsed.keepConstraints }),
     actionBeats: parsed.actionBeats.map((x) => String(x).trim()).filter(Boolean),
     keyBeat: parsed.keyBeat,
     keyBeatReason: parsed.keyBeatReason,
@@ -149,6 +160,7 @@ export async function runDirectorShotFeedbackAssist(
   },
 ): Promise<DirectorShotAssistantReply> {
   const question = input.feedback?.trim() ?? "";
+  const systemPrompt = input.candidateTakeId ? REPAIR_INSTRUCTIONS : SHOT_ASSISTANT_SYSTEM_PROMPT;
   if (!question || question.length > 4000) {
     return { ok: false, message: "请输入不超过 4000 字的镜头提问或反馈。" };
   }
@@ -167,7 +179,14 @@ export async function runDirectorShotFeedbackAssist(
       if (!note || note.text !== question || !target || note.episodeId !== target.episodeId ||
           note.takeId !== (resolvePreviewVisualTake(target, currentWs.takes)?.id ?? null)) throw new Error("批注或目标镜头已变化，请重新选择。");
     }
-    const expectedContext = buildShotFeedbackContext(currentWs, input.shotId);
+    const expectedContext = buildShotFeedbackContext(currentWs, input.shotId, input.candidateTakeId);
+    if (input.candidateTakeId !== undefined) {
+      const target = currentWs.takes.find(t => t.id === input.candidateTakeId && t.shotId === input.shotId);
+      const file = target && resolveConfinedMediaPath(currentWs.dirPath, target.mediaPath);
+      if (!target?.mediaSha256 || !file || !existsSync(file) || sha256FileSyncChunked(file) !== target.mediaSha256) {
+        throw new Error("所选返修视频已变化或无法读取，请重新选片。");
+      }
+    }
     const expectedConnection = buildDirectorShotConnectionSummary(snap);
     if (
       expectedContext !== input.approvedContext ||
@@ -308,7 +327,7 @@ export async function runDirectorShotFeedbackAssist(
         {
           model: route.modelId,
           text: userPrompt,
-          instructions: SHOT_ASSISTANT_SYSTEM_PROMPT,
+          instructions: systemPrompt,
           accessToken,
           directory: {
             models: account.models,
@@ -320,7 +339,7 @@ export async function runDirectorShotFeedbackAssist(
             m === route.modelId &&
             t === userPrompt &&
             sha === frameSha &&
-            instr === SHOT_ASSISTANT_SYSTEM_PROMPT,
+            instr === systemPrompt,
         },
         wrappedFetcher,
       );
@@ -334,7 +353,7 @@ export async function runDirectorShotFeedbackAssist(
         projectId: input.projectId,
         shotId: input.shotId,
         purpose: `镜头问答：${shot.title}`,
-        systemPrompt: SHOT_ASSISTANT_SYSTEM_PROMPT,
+        systemPrompt,
         userPrompt,
         maxOutputTokens: 2048,
         beforeDispatch: () => {
@@ -349,6 +368,11 @@ export async function runDirectorShotFeedbackAssist(
     }
 
     const parsed = parseShotAssistantReplyJson(aiRes.rawText, shot, aiRes.providerSummary);
+    if (input.candidateTakeId && parsed.proposal && (parsed.proposal.suggestedScale !== shot.scale ||
+        parsed.proposal.suggestedCameraMove !== shot.cameraMove || parsed.proposal.suggestedDurationSec !== shot.durationSec)) {
+      parsed.proposal = null;
+      parsed.proposalWarning = "AI 建议改变已锁定的取景、运镜或时长。保留回答，不允许直接应用。";
+    }
     const saved = saveShotFeedbackAiTurn(deps.projects, {
       projectId: input.projectId,
       shotId: input.shotId,

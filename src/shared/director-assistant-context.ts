@@ -1,6 +1,7 @@
 import type { DirectorShotAssistantTurn } from "./director-v33-types";
 import { isEpisodeSubtitleTrackStale } from "./episode-subtitle-track";
-import { resolveActiveVisualTake } from "./media-selection";
+import { isVideoMediaPath, resolveActiveVisualTake } from "./media-selection";
+import { computePerformanceSheetDependencyDigest } from "./performance-sheet";
 import type { ProjectWorkspace, Shot } from "./types/domain";
 import { deterministicDigestHex } from "./script-sync";
 import type { ModelCenterSnapshot } from "./types/provider";
@@ -12,9 +13,31 @@ import type { ModelCenterSnapshot } from "./types/provider";
 export function buildDirectorShotAssistantContext(
   workspace: ProjectWorkspace,
   shotId: string,
+  candidateTakeId?: string,
 ): string {
   const shot = workspace.shots.find((item) => item.id === shotId);
   if (!shot) throw new Error("镜头不存在");
+  const candidate = candidateTakeId !== undefined
+    ? workspace.takes.find(t => t.id === candidateTakeId && t.shotId === shot.id &&
+        t.kind === "video" && !t.rejected && isVideoMediaPath(t.mediaPath)) : null;
+  if (candidateTakeId !== undefined && (!candidate || !candidate.mediaSha256 ||
+      !/^[a-f\d]{64}$/i.test(candidate.mediaSha256))) {
+    throw new Error("返修版本不存在、未校验、已拒绝或属于其他镜头，请重新选择。");
+  }
+  const repair = candidate ? {
+    takeId: candidate.id, versionNumber: candidate.versionNumber, mediaSha256: candidate.mediaSha256,
+    durationSec: candidate.durationSec, adopted: shot.selectedVideoTakeId === candidate.id,
+    dependencyDigest: computePerformanceSheetDependencyDigest(workspace, shot),
+    sheetDigest: deterministicDigestHex(JSON.stringify(shot.performanceSheet ?? null)),
+    frameId: shot.selectedImageTakeId,
+    heldAudio: deterministicDigestHex(JSON.stringify(shot.preservedNativeAudio ?? null)),
+    previousDirection: shot.performanceSheet ? {
+      beats: shot.performanceSheet.beats.map(b => ({ time: b.timeRange, action: b.action })),
+      constraints: shot.performanceSheet.keepConstraints,
+      ending: shot.performanceSheet.endingState,
+    } : null,
+    scope: "所选版本的返修。上轮节拍是原目标，实际缺陷由作者描述。只调整本镜动作，锁定声音、景别、镜长、相邻镜头和机位。禁止把后期字幕混入生成画面。",
+  } : undefined;
   const episode = workspace.episodes.find((item) => item.id === shot.episodeId);
   const scene = workspace.scenes.find((item) => item.id === shot.sceneId);
   const shots = workspace.shots
@@ -72,6 +95,7 @@ export function buildDirectorShotAssistantContext(
       : [];
   return JSON.stringify(
     {
+      repair,
       project: workspace.project.name,
       episode: episode?.title ?? null,
       scene: scene ? { title: scene.title, summary: scene.summary } : null,
@@ -141,4 +165,13 @@ export function buildDirectorAssistantHistory(
     null,
     2,
   );
+}
+
+export function repairTakeFromContext(raw: string): string | null {
+  try {
+    const repair = JSON.parse(raw)?.repair;
+    return typeof repair?.takeId === "string" && repair.takeId ? repair.takeId : null;
+  } catch {
+    return null;
+  }
 }
