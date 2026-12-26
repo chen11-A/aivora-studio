@@ -181,7 +181,7 @@ export async function refreshGrokToken(
   });
   if (!res.ok) {
     const body = await res.json().catch(() => null);
-    if (body?.error !== "invalid_grant") throw new GrokAuthError("REFRESH_FAILED", "授权刷新失败，请稍后重试");
+    if (!body || typeof body !== "object" || !("error" in body) || body.error !== "invalid_grant") throw new GrokAuthError("REFRESH_FAILED", "授权刷新失败，请稍后重试");
     throw new GrokAuthError("REAUTH_REQUIRED", "Grok 授权已失效，请重新登录或切换自定义 API");
   }
   const data = (await res.json()) as Record<string, unknown>;

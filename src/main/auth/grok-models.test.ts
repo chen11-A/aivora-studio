@@ -63,11 +63,14 @@ it("keeps an expired-token session and all custom models on transient infrastruc
 });
 
 it("rotating a token never resets a manually customized catalog", async () => {
+  let calls = 0;
   const { store, manager } = fixture(async url => {
+    calls++;
     expect(String(url)).toBe(GROK_TOKEN);
     return Response.json({ access_token: "fresh", expires_in: 3600 });
   }, true);
-  expect(await manager.getValidAccessToken(id)).toBe("fresh");
+  expect(await Promise.all([manager.getValidAccessToken(id), manager.getValidAccessToken(id)])).toEqual(["fresh", "fresh"]);
+  expect(calls).toBe(1);
   expect(store.getSnapshot().oauthAccounts.find(a => a.providerId === id)?.models).toEqual(["grok-old", "extra-custom"]);
 });
 
@@ -93,4 +96,11 @@ it("manual Grok model update fills empty routes only and ChatGPT cannot claim me
   expect(next.script?.modelId).toBe("grok-custom");
   expect(next.tts).toBeNull();
   expect(store.updateOAuthModels(id, ["grok-4"]).routing.script).toEqual(next.script);
+});
+
+it("expires only terminal grants and preserves manually configured model names", async () => {
+  const { store, manager } = fixture(async () => Response.json({ error: "invalid_grant" }, { status: 400 }), true);
+  expect((await manager.refreshOAuthModels(id)).ok).toBe(false);
+  expect(store.loadOAuthSession(id)).toEqual({ status: "expired", payload: null });
+  expect(store.getSnapshot().oauthAccounts.find(a => a.providerId === id)?.models).toContain("extra-custom");
 });

@@ -153,7 +153,6 @@ export class OAuthManager {
         throw err;
       }
     } catch (err) {
-      const account = this.grokAccount();
       if (err instanceof GrokAuthError && err.code === "AUTH_DENIED") {
         return { ok: false, providerId: "grok-web", status: "disconnected", message: err.message };
       }

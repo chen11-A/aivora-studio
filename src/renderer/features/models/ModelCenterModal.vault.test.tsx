@@ -206,3 +206,28 @@ describe("ModelCenterModal & ScriptStage vault failure visibility", () => {
     expect(useAiGenerationStore.getState().directorProposal).toBeNull();
   });
 });
+
+it("refreshes Grok through account IPC and reflects only the returned routing", async () => {
+  const mc = structuredClone(await client.getModelCenter());
+  mc.vaultAvailable = true;
+  const acc = mc.oauthAccounts.find(a => a.providerId === "grok-web")!;
+  acc.status = "connected";
+  acc.models = ["manual"];
+  const updated = structuredClone(mc);
+  updated.routing.image = { source: "oauth", sourceId: "grok-web", modelId: "grok-image" };
+  updated.oauthAccounts.find(a => a.providerId === "grok-web")!.models = ["grok-image", "manual"];
+  const refresh = vi.spyOn(client, "refreshOAuthModels").mockResolvedValue({ ok: true, models: ["grok-image", "manual"], message: "ok" });
+  const write = vi.spyOn(client, "updateModelRouting");
+  vi.spyOn(client, "getModelCenter").mockResolvedValue(updated);
+  await act(async () => {
+    useStudioStore.setState({ modelCenterOpen: true, modelCenter: mc });
+    root.render(<ModelCenterModal />);
+  });
+  const button = (id: string) => document.body.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]')!;
+  await act(async () => button("model-advanced-toggle").click());
+  await act(async () => button("model-accounts-toggle").click());
+  await act(async () => button("refresh-grok-models").click());
+  expect(refresh).toHaveBeenCalledWith("grok-web");
+  expect(write).not.toHaveBeenCalled();
+  expect(useStudioStore.getState().modelCenter?.routing.image).toEqual(updated.routing.image);
+});
