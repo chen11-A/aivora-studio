@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { JoinProbe } from "@shared/hybrid-join";
 import { HybridJoinReview } from "./HybridJoinReview";
 import type { SeamContinuityAudit } from "@shared/seam-continuity-audit";
@@ -18,12 +18,20 @@ export function AdoptedSeamReview({ projectId, episodeId, audit, onReview }: {
   const [rendering, setRendering] = useState(false);
   const [problem, setProblem] = useState("");
   const [src, setSrc] = useState("");
+  const [reviewPath, setReviewPath] = useState("");
+  const [notice, setNotice] = useState("");
+  const request = useRef(0);
+  useEffect(() => () => { request.current++; }, []);
   const [watched, setWatched] = useState(false);
   const [picture, setPicture] = useState(false);
   const [action, setAction] = useState(false);
   const digest = audit.evidence?.digest ?? "";
 
   function clear() {
+    request.current++;
+    setRendering(false);
+    setReviewPath("");
+    setNotice("");
     setSrc("");
     setProbe(undefined);
     setWatched(false);
@@ -33,20 +41,47 @@ export function AdoptedSeamReview({ projectId, episodeId, audit, onReview }: {
 
   async function preview(measure = false) {
     clear();
+    const token = request.current;
     setRendering(true);
     setProblem("");
     try {
       if (!await flushPendingSaves()) throw new Error("保存失败，请先重试保存。");
+      if (request.current !== token) return;
       const client = getDesktopClient();
       const result = await client.previewShotSeam({ ...(measure ? {measure:true} : {}), projectId, episodeId, shotId: audit.prevShotId });
+      if (request.current !== token) return;
       if (!result.ok || !result.mediaPath) throw new Error(result.message || "接缝试片渲染失败");
-      if (digest && result.reviewDigest !== digest) throw new Error("采用区间已变化，请刷新后重看。");
+      if (digest && result.reviewDigest && result.reviewDigest !== digest) throw new Error("采用区间已变化，请刷新后重看。");
+      if (digest && result.reviewDigest === digest) setReviewPath(result.mediaPath);
+      else if (digest) setNotice(result.message.includes("普通预览") ? result.message : "普通预览。未核实所选素材与试片，不能确认通过。");
       if (measure) setProbe(result.probe ?? null);
       setSrc(client.mediaUrl(projectId, result.mediaPath));
     } catch (error) {
-      setProblem(error instanceof Error ? error.message : "接缝试片渲染失败");
+      if (request.current === token) setProblem(error instanceof Error ? error.message : "接缝试片渲染失败");
     } finally {
-      setRendering(false);
+      if (request.current === token) setRendering(false);
+    }
+  }
+
+  async function confirmReview() {
+    if (rendering || !reviewPath || !digest || !watched || !picture || !action) return;
+    const token = ++request.current;
+    setRendering(true);
+    try {
+      if (!await flushPendingSaves()) throw new Error("保存失败，请先重试保存。");
+      if (request.current !== token) return;
+      // Recheck both source and output bytes after playback. A regenerated clip needs its own viewing.
+      const result = await getDesktopClient().previewShotSeam({ projectId, episodeId, shotId: audit.prevShotId });
+      if (request.current !== token) return;
+      if (!result.ok || result.reviewDigest !== digest || result.mediaPath !== reviewPath) {
+        throw new Error("素材、声音或接缝试片已变化或无法核实，未确认通过。请重新看片。");
+      }
+      onReview("verified", { digest, picture, action });
+      clear();
+    } catch (error) {
+      if (request.current !== token) return;
+      clear();
+      setProblem(error instanceof Error ? error.message : "无法复核接缝，请重新看片。");
     }
   }
 
@@ -73,12 +108,13 @@ export function AdoptedSeamReview({ projectId, episodeId, audit, onReview }: {
       {probe && <HybridJoinReview probe={probe} video={() => player.current} />}
       {probe === null && <p>本段取样不足或时长不符，未形成测量结果，请人工复核。</p>}
       <p>接缝试片只含局部声音，整集字幕、配乐和环境声请另看混音版。</p>
-      {digest && <fieldset disabled={!watched} className="flex flex-col gap-1">
+      {notice && <p role="status">{notice}</p>}
+      {reviewPath && <fieldset disabled={!watched || rendering} className="flex flex-col gap-1">
         <label><input type="checkbox" checked={picture} onChange={(e) => setPicture(e.target.checked)} /> 景物、位置和方向接得上</label>
         <label><input type="checkbox" checked={action} onChange={(e) => setAction(e.target.checked)} /> 动作有来由，没有重演或倒置</label>
         <button type="button" data-testid="btn-seam-mark-verified" className="btn-secondary h-6 text-[11px]"
-          disabled={!watched || !picture || !action}
-          onClick={() => { onReview("verified", { digest, picture, action }); clear(); }}>确认两项通过</button>
+          disabled={rendering || !watched || !picture || !action}
+          onClick={() => void confirmReview()}>{rendering ? "核对源文件中…" : "确认两项通过"}</button>
       </fieldset>}
       <button type="button" onClick={clear}>关闭接缝试片</button>
     </>}

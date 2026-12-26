@@ -1,29 +1,23 @@
 import { measureJoin } from "./hybrid-join";
-import { joinClock, type JoinProbe } from "../../shared/hybrid-join";
+import { joinClock, type JoinClock, type JoinProbe } from "../../shared/hybrid-join";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { mergedOutputSha256 } from "./multi-episode-queue";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import { adoptedPair } from "../../shared/seam-evidence";
-import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { constants, copyFileSync, mkdirSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  resolveEffectiveSpeechTake,
-  resolvePreviewVisualTake,
-  resolveShotTrimWindow,
-  slicePreservedNativeAudioForWindow,
-} from "../../shared/media-selection";
-import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
-import { resolveEffectiveColorGrade } from "../../shared/types/v24-cinematics";
+import type { ProjectWorkspace, Take } from "../../shared/types/domain";
+import { isVideoMediaPath } from "../../shared/media-selection";
+import { hasDynamicPostMotion } from "../../shared/motion-review";
+import { readShotMotionReviewFromProjectDir } from "../storage/motion-review-store";
+import { buildFinalizedEpisodeTimelinePlan } from "./episode-timeline-plan";
+import { resolveEffectiveAudioDurationSec, resolveEffectiveVideoDurationSec } from "./stream-duration";
 import { applyAudioSeamStaggering, probeShotAudioHandles } from "./audio-seam";
 import { mixEpisodeBgmAndSeamSfx } from "./bgm-sfx-composer";
-import {
-  BASE_FFMPEG,
-  renderShotSegment,
-  resolveSpeechPreservingDurationSec,
-} from "./export-segment";
+import { AUDIO_ENC, BASE_FFMPEG, VIDEO_ENC, probeMedia, renderShotSegment } from "./export-segment";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { pruneDirectoryCache } from "./media-probe-cache";
 import { buildEpisodeSeamTransitions, hasEpisodeAudioSeamOverrides, realignTimelineAfterTransitions } from "./seam-plan";
@@ -42,6 +36,41 @@ export type ShotSeamPreviewResult = {
 };
 
 const SEAM_HALF_WINDOW_SEC = 2.0;
+
+// An existing path alone does not prove that the file is the preview we rendered.
+// A new process regenerates the clip before offering review evidence.
+type PreviewReceipt = { mediaPath: string; sha256: string; clock: JoinClock };
+const receipts = new Map<string, PreviewReceipt>();
+
+type Source = Pick<Take, "mediaPath" | "mediaSha256">;
+
+async function inspectSources(projectDir: string, sources: Array<Source | null | undefined>) {
+  const hashes = new Map<string, string>();
+  let verified = true;
+  for (const source of sources) {
+    if (!source) continue;
+    if (!hashes.has(source.mediaPath)) {
+      const file = resolveConfinedMediaPath(projectDir, source.mediaPath);
+      hashes.set(source.mediaPath, file ? await mergedOutputSha256(file).catch(() => "") : "");
+    }
+    const actual = hashes.get(source.mediaPath);
+    if (!actual || actual !== source.mediaSha256?.toLowerCase()) verified = false;
+  }
+  // When ordinary playback is still possible, don't reuse a segment cached under the old hash.
+  // Only change the transient render inputs. The stored source remains the authority for review.
+  function forPlayback<T extends Source>(source: T): T {
+    const hash = hashes.get(source.mediaPath);
+    return hash && hash !== source.mediaSha256 ? { ...source, mediaSha256: hash } : source;
+  }
+  return { verified, forPlayback };
+}
+
+async function matchesWindow(file: string, ffprobePath: string, expected: number) {
+  const info = await probeMedia(file, ffprobePath).catch(() => null);
+  if (!info?.streams?.some(s => s.codec_type === "video") || !info.streams.some(s => s.codec_type === "audio")) return false;
+  return [resolveEffectiveVideoDurationSec(info), resolveEffectiveAudioDurationSec(info)]
+    .every(duration => duration !== null && Math.abs(duration - expected) <= .08);
+}
 
 /**
  * Renders a real short FFmpeg preview MP4 (~3–4s) covering the exact adopted tail of shot `i`
@@ -71,190 +100,87 @@ export async function renderShotSeamPreview(params: {
 
   const shotA = epShots[idx]!;
   const shotB = epShots[idx + 1]!;
-  const takeA = resolvePreviewVisualTake(shotA, params.workspace.takes);
-  const takeB = resolvePreviewVisualTake(shotB, params.workspace.takes);
+  // Keep the original motion, cadence, freeze, speech extension and audio offsets.
+  // The composer supplies the actual overlap after probing the rendered segments.
+  const plan = await buildFinalizedEpisodeTimelinePlan({
+    workspace: { ...params.workspace, shots: [shotA, shotB] },
+    projectDir: params.projectDir, episodeId: params.episodeId, ffprobePath, seamTransitions: {},
+  });
+  const a = plan.shots[0]!, b = plan.shots[1]!;
+  const takeA = a.previewTake, takeB = b.previewTake;
   if (!takeA || !takeB) {
     return { ok: false, message: "接缝两侧镜头均需已有画面版本，才能渲染真实接缝试片。" };
   }
-
-  const epColorGrade =
-    params.workspace.episodes.find((e) => e.id === params.episodeId)?.colorGradePreset ?? "none";
-  const gradeA = resolveEffectiveColorGrade(epColorGrade, shotA.colorGradePreset);
-  const gradeB = resolveEffectiveColorGrade(epColorGrade, shotB.colorGradePreset);
-
-  const speechA = resolveEffectiveSpeechTake(shotA, params.workspace.takes, params.workspace.assets).take;
-  const speechB = resolveEffectiveSpeechTake(shotB, params.workspace.takes, params.workspace.assets).take;
-
-  const winA = resolveShotTrimWindow(shotA);
-  const winB = resolveShotTrimWindow(shotB);
-  const baseSpeechOffsetA = Math.max(0, shotA.speechOffsetSec ?? 0);
-  const timingA = await resolveSpeechPreservingDurationSec({
-    nominalDurationSec: winA.effectiveDurationSec,
-    speechTake: speechA,
-    speechOffsetSec: baseSpeechOffsetA,
-    speechTrimEndSec: shotA.speechTrimEndSec ?? null,
-    dialogueText: shotA.dialogue,
-    projectDir: params.projectDir,
-    ffprobePath,
-  });
-  const totalDurA = timingA.renderDurationSec;
-  const durA = Number(Math.min(SEAM_HALF_WINDOW_SEC, totalDurA).toFixed(2));
-  const durB = Number(Math.min(SEAM_HALF_WINDOW_SEC, winB.effectiveDurationSec).toFixed(2));
-
-  // Align Shot A's standalone speech slice to the EXACT tail timeline window [totalDurA - durA .. totalDurA]
-  const tailStartTimelineA = Number(Math.max(0, totalDurA - durA).toFixed(3));
-  const tailActiveSecA = Math.max(0, winA.activePlaybackSec - Math.min(tailStartTimelineA, winA.activePlaybackSec));
-  const tailFreezeSecA = Number(Math.max(0, durA - tailActiveSecA).toFixed(2));
-  const tailSourceDeltaA = Math.max(0.04, Number((tailActiveSecA * winA.playbackRate).toFixed(2)));
-  const sliceATrimIn = Number(Math.max(winA.trimInSec, winA.trimOutSec - tailSourceDeltaA).toFixed(2));
-  const sliceASpeechOffset = Number((baseSpeechOffsetA + tailStartTimelineA).toFixed(3));
-  const sliceASpeechEnd =
-    shotA.speechTrimEndSec !== null && shotA.speechTrimEndSec !== undefined
-      ? Number(Math.min(shotA.speechTrimEndSec, sliceASpeechOffset + durA).toFixed(3))
-      : Number((sliceASpeechOffset + durA).toFixed(3));
-
-  const preservedA =
-    shotA.nativeAudioEnabled === false && shotA.preservedNativeAudio
-      ? slicePreservedNativeAudioForWindow(shotA.preservedNativeAudio, tailStartTimelineA, durA)
-      : null;
-  const sliceA: Shot = {
-    ...shotA,
-    durationSec: Number((winA.trimOutSec - sliceATrimIn).toFixed(2)),
-    trimInSec: sliceATrimIn,
-    trimOutSec: winA.trimOutSec,
-    freezeTailSec: tailFreezeSecA,
-    speechOffsetSec: sliceASpeechOffset,
-    speechTrimEndSec: sliceASpeechEnd,
-    preservedNativeAudio: preservedA,
-    actionSfxCues: shotA.actionSfxCues?.flatMap(c => {
-      const offsetSec = Number((c.offsetSec - tailStartTimelineA).toFixed(3));
-      return offsetSec >= 0 && offsetSec < durA ? [{...c, offsetSec}] : [];
-    }),
-  };
-
-  // Align Shot B's standalone speech slice to the EXACT head timeline window [0 .. durB]
-  const headActiveSecB = Math.min(durB, winB.activePlaybackSec);
-  const headFreezeSecB = Number(Math.max(0, durB - headActiveSecB).toFixed(2));
-  const headSourceDeltaB = Math.max(0.04, Number((headActiveSecB * winB.playbackRate).toFixed(2)));
-  const sliceBTrimOut = Number(Math.min(winB.trimOutSec, winB.trimInSec + headSourceDeltaB).toFixed(2));
-  const baseSpeechOffsetB = Math.max(0, shotB.speechOffsetSec ?? 0);
-  const sliceBSpeechEnd =
-    shotB.speechTrimEndSec !== null && shotB.speechTrimEndSec !== undefined
-      ? Number(Math.min(shotB.speechTrimEndSec, baseSpeechOffsetB + durB).toFixed(3))
-      : Number((baseSpeechOffsetB + durB).toFixed(3));
-  const preservedB =
-    shotB.nativeAudioEnabled === false && shotB.preservedNativeAudio
-      ? slicePreservedNativeAudioForWindow(shotB.preservedNativeAudio, 0, durB)
-      : null;
-
-  const sliceB: Shot = {
-    ...shotB,
-    durationSec: Number((sliceBTrimOut - winB.trimInSec).toFixed(2)),
-    trimInSec: winB.trimInSec,
-    trimOutSec: sliceBTrimOut,
-    freezeTailSec: headFreezeSecB,
-    speechOffsetSec: baseSpeechOffsetB,
-    speechTrimEndSec: sliceBSpeechEnd,
-    preservedNativeAudio: preservedB,
-    actionSfxCues: shotB.actionSfxCues?.filter(c => c.offsetSec >= 0 && c.offsetSec < durB),
-  };
-
-  const reviewDigest = adoptedPair(params.workspace, shotA, shotB)?.digest;
-  const checkSources = async () => {
-    const seen = new Map<string, string>();
-    for (const source of [takeA, takeB, speechA, speechB, preservedA, preservedB]) {
-      if (!source) continue;
-      const file = resolveConfinedMediaPath(params.projectDir, source.mediaPath);
-      if (!file || !source.mediaSha256) return false;
-      if (!seen.has(file)) seen.set(file, await mergedOutputSha256(file));
-      if (source.mediaSha256.toLowerCase() !== seen.get(file)) return false;
-    }
-    return true;
-  };
-  const invalid = {ok: false, message: "素材或声音缺少可核实的摘要，或内容已变。请重新核对选版。"};
-  if (params.measure && !await checkSources()) return invalid;
-  const cacheKey = createHash("sha256")
-    .update(
-      JSON.stringify({
-        v: 7,
-        measuring: params.measure === true,
-        snapshot: computeEpisodeExportSnapshotDigest(params.workspace, params.episodeId),
-        cues: [sliceA.actionSfxCues, sliceB.actionSfxCues],
-        reviewDigest,
-        aspectRatio: params.workspace.project.aspectRatio,
-        a: {
-          id: shotA.id,
-          take: takeA.mediaSha256 ?? takeA.id,
-          speech: speechA?.mediaSha256 ?? speechA?.id ?? null,
-          nativeAudio: shotA.nativeAudioEnabled ?? true,
-          preservedAudio: preservedA,
-          speechIn: sliceA.speechOffsetSec,
-          speechOut: sliceA.speechTrimEndSec,
-          in: sliceA.trimInSec,
-          out: sliceA.trimOutSec,
-          rate: winA.playbackRate,
-          freeze: sliceA.freezeTailSec,
-          fx: shotA.impactFx ?? "none",
-          cadence: shotA.frameCadence ?? "native",
-          grade: gradeA,
-          reframe: shotA.reframe ?? null,
-          move: shotA.cameraMove,
-          seam: shotA.seamTransitionType ?? "cut",
-          seamSec: shotA.seamTransitionSec ?? 0.4,
-          jcut: shotA.audioJcutSec ?? 0,
-          sfx: shotA.seamSfxType ?? "none",
-          sfxDb: shotA.seamSfxVolumeDb ?? -10,
-        },
-        b: {
-          id: shotB.id,
-          take: takeB.mediaSha256 ?? takeB.id,
-          speech: speechB?.mediaSha256 ?? speechB?.id ?? null,
-          nativeAudio: shotB.nativeAudioEnabled ?? true,
-          preservedAudio: preservedB,
-          speechIn: sliceB.speechOffsetSec,
-          speechOut: sliceB.speechTrimEndSec,
-          in: sliceB.trimInSec,
-          out: sliceB.trimOutSec,
-          rate: winB.playbackRate,
-          freeze: sliceB.freezeTailSec,
-          fx: shotB.impactFx ?? "none",
-          cadence: shotB.frameCadence ?? "native",
-          grade: gradeB,
-          reframe: shotB.reframe ?? null,
-          move: shotB.cameraMove,
-        },
-      }),
-    )
-    .digest("hex")
-    .slice(0, 16);
+  const durA = a.renderDurationSec, durB = b.renderDurationSec;
+  const windowA = Math.min(SEAM_HALF_WINDOW_SEC, durA);
+  const windowB = Math.min(SEAM_HALF_WINDOW_SEC, durB);
+  const sources = [takeA, takeB, a.speechTake, b.speechTake,
+    shotA.nativeAudioEnabled === false ? shotA.preservedNativeAudio : null,
+    shotB.nativeAudioEnabled === false ? shotB.preservedNativeAudio : null];
+  const inspected = await inspectSources(params.projectDir, sources);
+  const invalid = { ok: false, message: "素材或声音缺少可核实的摘要，或内容已变。请重新核对选版。" };
+  if (params.measure && !inspected.verified) return invalid;
+  const digest = adoptedPair(params.workspace, shotA, shotB)?.digest;
+  const motionReviews = () => [shotA, shotB].map(shot => hasDynamicPostMotion(shot)
+    ? readShotMotionReviewFromProjectDir(params.projectDir, shot.id) : null);
+  const motion = JSON.stringify(motionReviews());
+  const cacheKey = createHash("sha256").update(JSON.stringify({
+    v: 8, projectDir: params.projectDir, aspectRatio: params.workspace.project.aspectRatio,
+    snapshot: computeEpisodeExportSnapshotDigest(params.workspace, params.episodeId),
+    shots: plan.shots, digest, motion,
+  })).digest("hex");
 
   const previewDir = path.join(params.projectDir, ".cache", "seam-previews");
   mkdirSync(previewDir, { recursive: true });
-  const relPath = `.cache/seam-previews/seam_${cacheKey}.mp4`;
-  const absOut = path.join(params.projectDir, relPath);
-  const seamTransitions = buildEpisodeSeamTransitions([sliceA, sliceB]);
-  const clock = (reduction?: number) => joinClock(durA, durB, shotA.seamTransitionType ?? "cut",
-    shotA.seamTransitionSec ?? .4, reduction);
-  const estDur = clock().durationSec;
-  if (!params.measure && existsSync(absOut)) {
+  const seamTransitions = buildEpisodeSeamTransitions([shotA, shotB]);
+
+  async function finish(receipt: PreviewReceipt, cached: boolean, segmentsOk: boolean): Promise<ShotSeamPreviewResult> {
+    const { mediaPath, sha256, clock } = receipt;
+    const file = resolveConfinedMediaPath(params.projectDir, mediaPath);
+    if (!file) return { ok: false, message: "试片文件已失效，请重新预览。" };
+    const timingOk = segmentsOk && await matchesWindow(file, ffprobePath, clock.durationSec);
+    const probe = params.measure && timingOk ? await measureJoin(ffmpegPath, file, clock,
+      shotA, shotB, params.workspace.project.aspectRatio === "9:16") : undefined;
+    const verified = inspected.verified && (await inspectSources(params.projectDir, sources)).verified;
+    if (params.measure && !verified) return invalid;
+    if (motion !== JSON.stringify(motionReviews()) || await mergedOutputSha256(file).catch(() => "") !== sha256) {
+      return { ok: false, message: "试片或运动授权已变化，请重新预览。" };
+    }
+    const reviewable = verified && timingOk && (!params.measure || !!probe);
+    if (!cached && verified && timingOk) {
+      if (receipts.size >= SEAM_PREVIEW_MAX_FILES) receipts.delete(receipts.keys().next().value!);
+      receipts.set(cacheKey, receipt);
+    }
     return {
-      ok: true,
-      mediaPath: relPath,
-      reviewDigest,
-      durationSec: estDur,
-      message: `已加载缓存的真实接缝试片（${estDur.toFixed(1)}s）`,
+      ok: true, mediaPath, probe, reviewDigest: reviewable ? digest : undefined, durationSec: clock.durationSec,
+      message: !verified ? "普通预览。素材或声音摘要未核实，不能确认通过。"
+        : !reviewable ? "普通预览。接缝时长或取样未核实，不能确认通过。"
+        : `已${cached ? "加载" : "渲染"}接缝试片（${clock.durationSec.toFixed(1)}s，字幕和完整混音请另查整场导出）`,
     };
+  }
+
+  const cached = inspected.verified && receipts.get(cacheKey);
+  if (cached) {
+    const file = resolveConfinedMediaPath(params.projectDir, cached.mediaPath);
+    if (file && await mergedOutputSha256(file).catch(() => "") === cached.sha256) return finish(cached, true, true);
+    receipts.delete(cacheKey);
   }
 
   const scratchDir = await mkdtemp(path.join(tmpdir(), "aivora-seam-preview-"));
   try {
-    const items = [
-      { shot: sliceA, take: takeA, speechTake: speechA, grade: gradeA, dur: durA },
-      { shot: sliceB, take: takeB, speechTake: speechB, grade: gradeB, dur: durB },
-    ];
+    const items = plan.shots.map(({ shot, previewTake, speechTake, effectiveColorGrade, renderDurationSec }) => ({
+      shot: shot.preservedNativeAudio && shot.nativeAudioEnabled === false
+        ? { ...shot, preservedNativeAudio: inspected.forPlayback(shot.preservedNativeAudio) } : shot,
+      // Keep the original motion authorization check on the adopted source.
+      take: hasDynamicPostMotion(shot) && isVideoMediaPath(previewTake!.mediaPath)
+        ? previewTake! : inspected.forPlayback(previewTake!),
+      speechTake: speechTake ? inspected.forPlayback(speechTake) : null,
+      grade: effectiveColorGrade, dur: renderDurationSec,
+    }));
     const segmentFiles: string[] = [];
     const segmentCacheKeys: string[] = [];
     const segmentDurations = [durA, durB];
+    let segmentsOk = true;
 
     for (let i = 0; i < items.length; i += 1) {
       const it = items[i]!;
@@ -275,14 +201,13 @@ export async function renderShotSeamPreview(params: {
           segKey = info.cacheKey;
         },
       });
+      // Cropping a long pair to the requested length can conceal a shifted cut.
+      if (!await matchesWindow(path.join(scratchDir, seg), ffprobePath, it.dur)) segmentsOk = false;
       segmentFiles.push(seg);
       segmentCacheKeys.push(segKey);
     }
 
-    const shotWindows = [
-      { shotId: sliceA.id, shotIndex: idx + 1, shotTitle: sliceA.title, startSec: 0, endSec: durA },
-      { shotId: sliceB.id, shotIndex: idx + 2, shotTitle: sliceB.title, startSec: durA, endSec: Number((durA + durB).toFixed(2)) },
-    ];
+    const shotWindows = plan.shotWindows.map(w => ({ ...w, shotIndex: idx + w.shotIndex }));
     const composed = await composeSegmentsWithTransitions({
       scratchDir,
       segmentFiles,
@@ -291,7 +216,7 @@ export async function renderShotSeamPreview(params: {
       seamTransitions,
       cacheDir: path.join(params.projectDir, ".cache", "transitions"),
     });
-    let totalDur = Number((durA + durB).toFixed(2));
+    let totalDur = plan.rawTotalDurationSec;
     if (composed.totalReductionSec > 0) {
       realignTimelineAfterTransitions({
         shotWindows,
@@ -314,7 +239,7 @@ export async function renderShotSeamPreview(params: {
     );
 
     let finalFile = "stitched.mp4";
-    if (hasEpisodeAudioSeamOverrides([sliceA, sliceB])) {
+    if (hasEpisodeAudioSeamOverrides([shotA, shotB])) {
       const handles = await probeShotAudioHandles({
         items,
         projectDir: params.projectDir,
@@ -325,8 +250,8 @@ export async function renderShotSeamPreview(params: {
         stitchedVideoFile: "stitched.mp4",
         segmentFiles,
         shotWindows,
-        jcutOffsetsSec: [sliceA.audioJcutSec ?? 0, 0],
-        seamTypes: [sliceA.seamTransitionType ?? "cut", "cut"],
+        jcutOffsetsSec: [shotA.audioJcutSec ?? 0, 0],
+        seamTypes: [shotA.seamTransitionType ?? "cut", "cut"],
         sourceAudioHandles: handles,
         totalDurationSec: totalDur,
         ffmpegPath,
@@ -334,7 +259,7 @@ export async function renderShotSeamPreview(params: {
       });
     }
 
-    if ((sliceA.seamSfxType ?? "none") !== "none" || sliceA.actionSfxCues?.length || sliceB.actionSfxCues?.length) {
+    if ((shotA.seamSfxType ?? "none") !== "none" || shotA.actionSfxCues?.length || shotB.actionSfxCues?.length) {
       finalFile = await mixEpisodeBgmAndSeamSfx({
         scratchDir,
         preMasterFile: finalFile,
@@ -344,7 +269,7 @@ export async function renderShotSeamPreview(params: {
           episodes: params.workspace.episodes.map(ep => ({ ...ep, bgmCues: [], ambiencePreset: "none" as const })) },
         projectDir: params.projectDir,
         episodeId: params.episodeId,
-        epShots: [sliceA, sliceB],
+        epShots: [shotA, shotB],
         shotWindows,
         dialogueIntervals: [],
         totalDurationSec: totalDur,
@@ -354,22 +279,28 @@ export async function renderShotSeamPreview(params: {
       });
     }
 
-    const probe = params.measure ? await measureJoin(ffmpegPath, path.join(scratchDir, finalFile),
-      clock(composed.totalReductionSec), sliceA, sliceB, params.workspace.project.aspectRatio === "9:16") : undefined;
-    if (params.measure && !await checkSources()) return invalid;
-    copyFileSync(path.join(scratchDir, finalFile), absOut);
+    // Crop both tracks only after the full pair, J/L handles and action cues have been mixed.
+    // A tail consisting entirely of freeze frames must never become a new 0.5s source clip.
+    const clock = joinClock(windowA, windowB, shotA.seamTransitionType ?? "cut",
+      shotA.seamTransitionSec ?? .4, composed.totalReductionSec);
+    if (durA > windowA || durB > windowB) {
+      await runMediaBinary(ffmpegPath, [
+        ...BASE_FFMPEG, "-i", finalFile, "-ss", (durA - windowA).toFixed(3), "-t", clock.durationSec.toFixed(3),
+        "-map", "0:v:0", "-map", "0:a:0", ...VIDEO_ENC, ...AUDIO_ENC, "window.mp4",
+      ], { cwd: scratchDir });
+      finalFile = "window.mp4";
+    }
+    const rendered = path.join(scratchDir, finalFile);
+    const sha256 = await mergedOutputSha256(rendered);
+    const mediaPath = `.cache/seam-previews/seam_${randomUUID()}.mp4`;
+    const absOut = path.join(params.projectDir, mediaPath);
+    copyFileSync(rendered, absOut, constants.COPYFILE_EXCL);
     pruneDirectoryCache(previewDir, {
       maxFiles: SEAM_PREVIEW_MAX_FILES,
       maxBytes: SEAM_PREVIEW_MAX_BYTES,
       protectPaths: new Set([absOut]),
     });
-    return {
-      ok: true,
-      mediaPath: relPath,
-      reviewDigest,
-      durationSec: totalDur, probe,
-      message: `已渲染真实接缝试片（${totalDur.toFixed(1)}s，字幕和完整混音请另查整场导出）`,
-    };
+    return await finish({ mediaPath, sha256, clock }, false, segmentsOk);
   } catch (err) {
     return {
       ok: false,
