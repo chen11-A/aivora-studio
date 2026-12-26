@@ -9,6 +9,8 @@ import { captureWorkspaceReply } from "../../store/studio-session";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
 
+import { CandidateEpisodeComparison, useCandidateActions } from "./CandidateActions";
+
 type FilterKind = "all" | "video" | "image" | "speech" | "favorite";
 
 export function TakeCompareModal(props: {
@@ -24,6 +26,7 @@ export function TakeCompareModal(props: {
   const { open, onClose, projectId, shot, allShotTakes, resolveSrc, onSelectTake } = props;
   const showToast = useStudioStore((s) => s.showToast);
 
+  const actions = useCandidateActions(projectId, shot);
   const [filter, setFilter] = useState<FilterKind>("all");
   const visualTakes = useMemo(
     () => allShotTakes.filter((t) => t.kind === "video" || t.kind === "image"),
@@ -151,6 +154,7 @@ export function TakeCompareModal(props: {
     const isVid = isVideoMediaPath(take.mediaPath);
     const adopted = isTakeSelectedOnShot(take);
     const blocked = isVid && failedReview({ projectId, shot, take });
+    const locked = actions.frozen || !!take.rejected;
     return (
       <div
         data-testid={`ab-compare-slot-${slotLabel}`}
@@ -163,7 +167,7 @@ export function TakeCompareModal(props: {
           <button
             type="button"
             data-testid={`btn-adopt-slot-${slotLabel}`}
-            disabled={adopted || blocked}
+            disabled={locked || adopted || blocked || actions.busy}
             title={blocked ? "此版需返修，请先复核审片结论" : undefined}
             onClick={() => take.kind === "video" && canKeep && keepAudio
               ? onSelectTake(shot.id, take.id, take.kind, { keepOriginalAudio: true })
@@ -175,7 +179,7 @@ export function TakeCompareModal(props: {
             }`}
           >
             <Check className="w-3 h-3" />
-            <span>{adopted ? "当前已采用" : `采用 ${slotLabel} 版`}</span>
+            <span>{adopted ? "当前已采用" : take.rejected ? "已拒绝" : actions.frozen ? "冻结中" : `采用 ${slotLabel} 版`}</span>
           </button>
         </div>
 
@@ -292,6 +296,17 @@ export function TakeCompareModal(props: {
             }
           }} />}
 
+        {actions.impact && <p className="text-xs" data-testid="candidate-impact">
+          {actions.frozen ? "本镜受保护，暂停改动。" : "采用和撤销均在本地，无在线费用。"}
+          {keepAudio && canKeep ? "保留原声、时长和剪点。" : "直接换版可能改变原声，需复核剪点。"}
+          {actions.impact.episodeNotes.join(" ")} 需复核的接缝或邻镜
+          {[...actions.impact.direct, ...actions.impact.review].filter(i => i.shot.id !== shot.id).map(i => i.shot.title).join("、") || "无"}。
+          采用后核对本镜字幕。拒绝保留素材及已存审片意见。
+        </p>}
+        {open && (shot.selectedVideoTakeId || shot.selectedImageTakeId) && takeB?.kind === "video" && !isTakeSelectedOnShot(takeB) && !takeB.rejected &&
+          <CandidateEpisodeComparison key={JSON.stringify([actions.snapshot,takeB.id])} projectId={projectId}
+            shot={shot} take={takeB} snapshot={actions.snapshot}
+            pause={() => { setSyncPlaying(false); videoARef.current?.pause(); videoBRef.current?.pause(); }} />}
         {/* Filter bar & full take table */}
         <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]">
           <div className="flex items-center gap-1 flex-wrap">
@@ -334,6 +349,7 @@ export function TakeCompareModal(props: {
                 <div className="flex items-center gap-2 min-w-0">
                   <button
                     type="button"
+                    disabled={actions.frozen || actions.busy}
                     data-testid={`btn-modal-star-${t.id}`}
                     aria-label="星标收藏"
                     onClick={() => void handleToggleFavorite(t)}
@@ -378,8 +394,11 @@ export function TakeCompareModal(props: {
                       </button>
                     </>
                   )}
-                  {!adopted && (
-                    <button
+                  {!adopted && t.kind === "video" && <button type="button" className="btn-secondary text-xs"
+                    data-testid={`toggle-rejection-${t.id}`} disabled={actions.busy || actions.frozen || !t.mediaSha256}
+                    onClick={() => void actions.toggle(t)}>{t.rejected ? "撤销拒绝" : "拒绝本版"}</button>}
+                  {!adopted && !t.rejected && (
+                    <button disabled={actions.frozen || actions.busy}
                       type="button"
                       data-testid={`btn-delete-candidate-${t.id}`}
                       onClick={() => void handleDeleteCandidate(t)}

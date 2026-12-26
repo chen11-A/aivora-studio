@@ -1,3 +1,4 @@
+import { assertTakeMutable, updateLocalRejection, type LocalRejectionScope } from "../storage/local-rejection";
 import { alreadyClaimed } from "./return-origin";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -362,8 +363,12 @@ export function updateTakeMetaInProject(
     rating?: number;
     favorite?: boolean;
     rejected?: boolean;
+    decision?: LocalRejectionScope;
   },
 ): { ok: boolean; workspace?: ProjectWorkspace; message: string } {
+  if (input.rejected !== undefined) return updateLocalRejection(projects, input);
+  try { assertTakeMutable(projects.openProject(input.projectId), input.takeId); }
+  catch (e) { return { ok: false, message: (e as Error).message }; }
   let found = false;
   projects.withProjectDb(input.projectId, (db) => {
     const row = db.get<{ rating: number | null; favorite: number | null; rejected: number | null }>(
@@ -378,13 +383,10 @@ export function updateTakeMetaInProject(
         : Number(row.rating ?? 0);
     const nextFav =
       input.favorite !== undefined ? (input.favorite ? 1 : 0) : Number(row.favorite ?? 0);
-    const nextRej =
-      input.rejected !== undefined ? (input.rejected ? 1 : 0) : Number(row.rejected ?? 0);
     db.run(
-      `UPDATE takes SET rating = ?, favorite = ?, rejected = ? WHERE id = ?`,
+      `UPDATE takes SET rating = ?, favorite = ? WHERE id = ?`,
       nextRating,
       nextFav,
-      nextRej,
       input.takeId,
     );
   });
@@ -429,6 +431,8 @@ export function deleteCandidateTakeInProject(
       return;
     }
     db.transaction(() => {
+      try { assertTakeMutable(projects.openProject(input.projectId), input.takeId, true); }
+      catch (e) { errMsg = (e as Error).message; return; }
       db.run(`DELETE FROM takes WHERE id = ? AND shot_id = ?`, input.takeId, input.shotId);
       db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, new Date().toISOString(), input.projectId);
     });

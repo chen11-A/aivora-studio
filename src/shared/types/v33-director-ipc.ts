@@ -81,7 +81,10 @@ export interface V33DirectorDesktopApi {
     projectId: string;
     shotId: string;
     turnId: string;
-    operation?: "compare" | "adopt" | "undo";
+    operation?: "compare" | "adopt" | "undo" | "preview_candidate";
+    /** Preview only. No proposal, no adoption token, no database mutation. */
+    episodeId?: string;
+    expectedTimeline?: string;
     candidateId?: string;
     previewToken?: string;
   }) => Promise<{

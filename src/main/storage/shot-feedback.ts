@@ -1,3 +1,4 @@
+import { isEpisodeFrozen } from "../../shared/rework-impact";
 import { sha256FileSyncChunked } from "./cas-file";
 import { sanitizeAnnotations } from "./feedback-annotations";
 import type { ShotFeedback, ShotFeedbackInput } from "../../shared/types/shot-feedback";
@@ -97,6 +98,7 @@ export async function saveShotFeedback(
   if (!shot) {
     throw new Error("镜头不存在。");
   }
+  if (shot.locked || isEpisodeFrozen(workspace, shot.episodeId)) throw new Error("镜头或分集已冻结，批注仅供查看。");
   if (!isStrict && input.episodeId && shot.episodeId !== input.episodeId) {
     throw new Error("镜头不属于指定分集。");
   }
@@ -134,7 +136,8 @@ export async function saveShotFeedback(
   }
 
   const latest = projects.openProject(input.projectId);
-  if (previewTimelineSnapshotKey(latest, shot.episodeId) !== episodeDigest) {
+  if (latest.dirPath !== workspace.dirPath || isEpisodeFrozen(latest, shot.episodeId) ||
+      previewTimelineSnapshotKey(latest, shot.episodeId) !== episodeDigest) {
     throw new Error("镜头或分集版本已变化，请重新定位并填写意见。");
   }
 
@@ -218,13 +221,15 @@ export function linkedShotFeedbackContext(
       (question !== undefined && note.text !== question) || note.takeId !== (take?.id ?? null)) {
     throw new Error("批注或目标镜头已变化，请重新选择。");
   }
-  if (note.annotations?.length) {
+  if (candidateTakeId !== undefined && candidateTakeId !== note.takeId)
+    throw new Error("请在原版本使用这条批注。");
+  if (note.annotations?.length || note.episodeTimeSec != null || note.sourceTimeSec != null) {
     const source = take?.mediaPath && resolveConfinedMediaPath(workspace.dirPath, take.mediaPath);
     if (note.projectId !== workspace.project.id || note.expectedEpisodeDigest !== note.episodeDigest ||
         note.episodeDigest !== previewTimelineSnapshotKey(workspace, target.episodeId) ||
-        note.expectedTakeId !== note.takeId || (candidateTakeId !== undefined && note.takeId !== candidateTakeId) ||
-        !take?.mediaSha256 || note.mediaSha256 !== take.mediaSha256 ||
-        !source || sha256FileSyncChunked(source) !== take.mediaSha256) {
+        note.expectedTakeId !== note.takeId || (!take && note.annotations?.length) ||
+        (take && (!take.mediaSha256 || note.mediaSha256 !== take.mediaSha256 ||
+          !source || sha256FileSyncChunked(source) !== take.mediaSha256))) {
       throw new Error("圈注与当前画面版本不一致，请重新选择。");
     }
     for (const time of [note.sourceTimeSec, note.episodeTimeSec]) {
@@ -338,6 +343,10 @@ export function acceptShotFeedbackAiTurn(
 ) {
   projects.withProjectDb(input.projectId, (db) =>
     db.transaction(() => {
+      const workspace = projects.openProject(input.projectId);
+      const target = workspace.shots.find(s => s.id === input.shotId);
+      if (!target || target.locked || isEpisodeFrozen(workspace, target.episodeId))
+        throw new Error("本镜或分集已冻结，无法更改或撤销提案。");
       const row = db.get<{ record_json: string; accepted_at: string | null }>(
         "SELECT record_json, accepted_at FROM shot_feedback_ai_turns WHERE id = ? AND project_id = ? AND shot_id = ?",
         input.turnId,
@@ -351,7 +360,6 @@ export function acceptShotFeedbackAiTurn(
         throw new Error("提案不存在或已采纳。");
       }
       const turn = JSON.parse(row.record_json) as ShotFeedbackAiTurn;
-      const workspace = projects.openProject(input.projectId);
       if (turn.attachedFrame) {
         const shot = workspace.shots.find((s) => s.id === input.shotId);
         const frame = shot && resolveConfirmedFirstFrameTake(shot, workspace.takes);
@@ -440,6 +448,7 @@ export function listShotFeedbackBundle(
     shotId: item.shotId,
     createdAt: item.createdAt,
     note: item.text, episodeTimeSec: item.episodeTimeSec, sourceTimeSec: item.sourceTimeSec,
+    episodeId: item.episodeId, takeId: item.takeId, episodeDigest: item.episodeDigest,
     ...(item.annotations?.length ? { annotations: item.annotations } : {}),
     ...(item.authorRole ? { authorRole: item.authorRole } : {}),
   }));

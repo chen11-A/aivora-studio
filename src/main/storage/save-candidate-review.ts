@@ -1,3 +1,4 @@
+import { isEpisodeFrozen } from "../../shared/rework-impact";
 import { legacyFailureMatches, reviewContext } from "../../shared/candidate-review-context";
 import { isVideoMediaPath } from "../../shared/media-selection";
 import { SaveCandidateReviewSchema, type SaveCandidateReview } from "../../shared/types/candidate-video-review";
@@ -24,6 +25,8 @@ export function saveCandidateReview(projects: ProjectStore, raw: SaveCandidateRe
     if (!shot || !take || take.mediaSha256 !== mediaSha256 || !isVideoMediaPath(take.mediaPath)) {
       throw new Error("候选视频或所属镜头已变化，请重新选择。");
     }
+    if (shot.locked || isEpisodeFrozen(projects.openProject(projectId), episodeId))
+      throw new Error("镜头或分集已冻结，审片意见仅供查看。");
     const previous = readCandidateVideoReviews(db, projectId, shotId).get(takeId);
     if ((previous?.revision ?? 0) !== expectedRevision || (legacyFailedAt && previous?.verdict)) {
       throw new Error("此版本已有更新的意见，请重新打开作品后复审。");

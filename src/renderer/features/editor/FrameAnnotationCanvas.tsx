@@ -26,6 +26,12 @@ export function FrameAnnotationCanvas(props: {
   const [draftLabel, setDraftLabel] = useState("");
   const [drag, setDrag] = useState<DragState | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const [videoReady, setVideoReady] = useState(false);
+  const waiting = !!previewImageUrl && props.videoSec !== undefined && !videoReady;
+  function checkFrame(video: HTMLVideoElement) {
+    setVideoReady(!video.seeking && !video.error && video.readyState >= 2 && props.videoSec !== undefined &&
+      Math.abs(video.currentTime - props.videoSec) < 0.00001 && video.currentTime < video.duration);
+  }
 
   function toNormalizedPoint(event: PointerEvent<HTMLDivElement>): { x: number; y: number } {
     const rect = surfaceRef.current?.getBoundingClientRect();
@@ -37,7 +43,7 @@ export function FrameAnnotationCanvas(props: {
   }
 
   function handlePointerDown(event: PointerEvent<HTMLDivElement>) {
-    if (annotations.length >= 12) return;
+    if (waiting || annotations.length >= 12) return;
     const pt = toNormalizedPoint(event);
     if (tool === "pin") {
       const label = draftLabel.trim() || `点位 ${annotations.length + 1}`;
@@ -148,6 +154,7 @@ export function FrameAnnotationCanvas(props: {
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={() => setDrag(null)}
           className="relative rounded-md overflow-hidden border border-[var(--border-strong)] bg-slate-950 select-none cursor-crosshair"
           style={{
             width: isPortrait ? "132px" : "260px",
@@ -157,7 +164,9 @@ export function FrameAnnotationCanvas(props: {
           {previewImageUrl && props.videoSec !== undefined ? (
             <video muted preload="auto" className="absolute inset-0 h-full w-full object-contain pointer-events-none"
               src={previewImageUrl} key={previewImageUrl + props.videoSec}
-              onLoadedMetadata={e => { e.currentTarget.currentTime = Math.min(props.videoSec!, Math.max(0, e.currentTarget.duration - 0.001)); }} />
+              onSeeking={() => setVideoReady(false)} onError={() => setVideoReady(false)}
+              onLoadedData={e => checkFrame(e.currentTarget)} onSeeked={e => checkFrame(e.currentTarget)}
+              onLoadedMetadata={e => { if (props.videoSec! < e.currentTarget.duration) e.currentTarget.currentTime = props.videoSec!; }} />
           ) : previewImageUrl ? (
             <img
               src={previewImageUrl}
@@ -170,7 +179,8 @@ export function FrameAnnotationCanvas(props: {
               {tool === "rect" ? "在画面上拖拽框选问题区域" : "点击画面落点标注问题位置"}
             </div>
           )}
-          {annotations.map((ann, idx) =>
+          {waiting && <span role="status" className="absolute inset-0 grid place-items-center text-center bg-black/70 text-white">等待当前帧解码，暂不可圈注</span>}
+          {!waiting && annotations.map((ann, idx) =>
             ann.kind === "rect" && ann.w && ann.h ? (
               <div
                 key={ann.id}

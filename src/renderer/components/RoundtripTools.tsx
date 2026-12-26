@@ -1,7 +1,9 @@
 import { FrameAnnotationCanvas } from "../features/editor/FrameAnnotationCanvas";
-import type { ShotFeedbackAnnotation } from "@shared/types/shot-feedback";
+import { useFeedbackDraft } from "../lib/feedback-draft";
+import { previewTimelineSnapshotKey } from "@shared/preview-timeline";
+import type { DirectorFeedbackNote } from "@shared/director-assistant-context";
 import { DirectorAssistantPanel } from "../features/script/DirectorAssistantPanel";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Cpu, RefreshCw, Save, Shield, Volume2 } from "lucide-react";
 import type { Shot } from "../../shared/types/domain";
 import type { EpisodeQcReport } from "../../shared/types/jianying-roundtrip";
@@ -11,7 +13,7 @@ import { ShotReworkImpactCard } from "./ShotReworkImpactCard";
 import { useStudioStore } from "../store/useStudioStore";
 
 export type ShotFeedbackState = {
-  items: Array<{ id: string; shotId: string; createdAt: string; note: string; episodeTimeSec?: number | null; sourceTimeSec?: number | null; authorRole?: string }>;
+  items: Array<DirectorFeedbackNote & { shotId: string; createdAt: string; authorRole?: string }>;
   aiTurns: Array<{
     id: string;
     feedbackId: string | null;
@@ -59,21 +61,24 @@ export function RoundtripTools(props: {
     items: [],
     aiTurns: [],
   });
-  const [feedbackNote, setFeedbackNote] = useState("");
-  const [annotations, setAnnotations] = useState<ShotFeedbackAnnotation[]>([]);
+  const [handoff, setHandoff] = useState<string>();
+  const version = useMemo(() => props.anchor === undefined && workspace?.project.id === projectId
+    ? previewTimelineSnapshotKey(workspace, episodeId) : props.anchor, [props.anchor, workspace, projectId, episodeId]);
+  const { draft, key, setDraft, clearSaved, changed } = useFeedbackDraft(projectId, episodeId, selectedShotId, version);
+  const { text: feedbackNote, marks: annotations } = draft;
+  const currentKey = useRef(key);
+  currentKey.current = key;
   const frame = workspace?.takes.find(t => t.id === props.anchor?.expectedTakeId && t.shotId === selectedShotId);
-  const [draftDigest, setDraftDigest] = useState<string>();
   const pending = props.anchor === null || (props.anchor !== undefined && selectedShotId !== activeShotId);
-  const changed = Boolean((feedbackNote.trim() || annotations.length) && props.anchor && draftDigest !== props.anchor.expectedEpisodeDigest);
+  const inFlight = useRef(false);
   const [savingFeedback, setSavingFeedback] = useState(false);
 
   const loadId = useRef(0);
   useEffect(() => { setSelectedShotId(defaultShotId); }, [defaultShotId, projectId, episodeId]);
   useEffect(() => {
-    setFeedbackNote("");
-    setAnnotations([]);
+    setHandoff(undefined);
     setFeedbackState({ items: [], aiTurns: [] });
-  }, [selectedShotId, projectId]);
+  }, [selectedShotId, projectId, episodeId]);
 
   const loadExportOptions = useCallback(async () => {
     if (!projectId) return;
@@ -148,8 +153,8 @@ export function RoundtripTools(props: {
     }
   }
 
-  async function handleSaveFeedback() {
-    if (pending || changed || savingFeedback) return;
+  async function handleSaveFeedback(prepare = false) {
+    if (pending || changed || inFlight.current || !shots.some(s => s.id === selectedShotId && s.episodeId === episodeId)) return;
     const trimmed = feedbackNote.trim();
     if (!selectedShotId) {
       showToast("请先选择一个镜头再提交批注");
@@ -159,6 +164,7 @@ export function RoundtripTools(props: {
       showToast("请输入镜头修改批注内容");
       return;
     }
+    inFlight.current = true;
     setSavingFeedback(true);
     try {
       const res = await getDesktopClient().saveShotFeedback({
@@ -169,11 +175,12 @@ export function RoundtripTools(props: {
         ...(annotations.length ? { annotations } : {}),
         ...(props.anchor && selectedShotId === activeShotId ? { anchor: props.anchor } : {}),
       });
+      if (res.ok) clearSaved();
+      if (currentKey.current !== key) return;
       if (res.ok) {
-        setFeedbackNote("");
-        setAnnotations([]);
-        showToast("已保存镜头审片批注");
+        showToast(prepare ? "已保存，等待你核对提问范围。尚未发送。" : "已保存镜头审片批注");
         await loadShotFeedback();
+        if (prepare && currentKey.current === key) setHandoff(res.id);
       } else {
         showToast("保存镜头批注失败");
       }
@@ -181,6 +188,7 @@ export function RoundtripTools(props: {
       const message = err instanceof Error ? err.message : String(err);
       showToast(message.replace(/^Error invoking remote method .*?: Error: /, ""));
     } finally {
+      inFlight.current = false;
       setSavingFeedback(false);
     }
   }
@@ -371,9 +379,9 @@ export function RoundtripTools(props: {
             </select>
           </div>
 
-          {!pending && !changed && props.anchor && workspace?.project.id === projectId && frame && <FrameAnnotationCanvas
-            key={frame.id} aspectRatio={workspace.project.aspectRatio} annotations={annotations}
-            onChange={next => { setDraftDigest(props.anchor?.expectedEpisodeDigest); setAnnotations(next); }}
+          {!savingFeedback && !pending && !changed && props.anchor && workspace?.project.id === projectId && frame && <FrameAnnotationCanvas
+            key={JSON.stringify([frame.id, props.anchor.sourceTimeSec])} aspectRatio={workspace.project.aspectRatio} annotations={annotations}
+            onChange={next => setDraft(feedbackNote, next)}
             videoSec={frame.kind === "video" ? props.anchor.sourceTimeSec : undefined}
             previewImageUrl={getDesktopClient().mediaUrl(projectId, frame.mediaPath)} />}
           {!pending && workspace?.project.id === projectId && shots.some(s => s.id === selectedShotId && s.episodeId === episodeId) && (
@@ -381,20 +389,23 @@ export function RoundtripTools(props: {
           )}
           <div className="flex flex-col gap-1.5">
             <textarea
-              disabled={savingFeedback}
+              disabled={savingFeedback || changed || pending} maxLength={4000}
               data-testid="feedback-note-input"
               value={feedbackNote}
-              onChange={(e) => {
-                if (!feedbackNote.trim() && !annotations.length) setDraftDigest(props.anchor?.expectedEpisodeDigest);
-                setFeedbackNote(e.target.value);
+              onChange={e => setDraft(e.target.value, annotations)}
+              onKeyDown={e => {
+                if (e.key !== "Enter" || e.altKey || (!e.ctrlKey && !e.metaKey) || e.nativeEvent.isComposing || e.repeat || e.defaultPrevented) return;
+                e.preventDefault();
+                e.stopPropagation();
+                void handleSaveFeedback(e.shiftKey);
               }}
               placeholder="输入针对当前镜头的修改批注（例如：台词第 2 秒处需要人物转身，请加强近景表情）"
               className="input-field resize-none h-20 text-[11px]"
             />
             {pending && <p role="status">等待当前镜头时间轴同步。若镜头已移除，请重新选镜。</p>}
             {changed && !pending && <button type="button" className="btn-secondary" data-testid="feedback-reanchor"
-              onClick={() => { setAnnotations([]); setDraftDigest(props.anchor?.expectedEpisodeDigest); }}>
-              画面或时间轴已变化，确认将草稿定位到上方新时间
+              onClick={() => setDraft(feedbackNote, [], true)}>
+              时间或版本已变化，确认保留文字、清除旧圈注并绑定当前选择
             </button>}
             <button
               type="button"
@@ -405,6 +416,10 @@ export function RoundtripTools(props: {
             >
               {savingFeedback ? "提交中…" : "保存镜头批注"}
             </button>
+            <button type="button" data-testid="feedback-prepare" className="btn-secondary text-xs"
+              disabled={savingFeedback || !selectedShotId || pending || changed || !feedbackNote.trim()}
+              onClick={() => void handleSaveFeedback(true)}>保存并带入本镜问答（不发送）</button>
+            <p>Ctrl + Enter 保存，加 Shift 同时带入问答。草稿仅在本次打开作品期间保留。</p>
           </div>
 
           <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-col gap-2">
@@ -412,7 +427,8 @@ export function RoundtripTools(props: {
               历史批注（{feedbackState.items.length}）
             </div>
             {workspace?.project.id === projectId && selectedShotId && (
-              <DirectorAssistantPanel key={selectedShotId} workspace={workspace}
+              <DirectorAssistantPanel key={key} workspace={workspace}
+                initialFeedback={feedbackState.items.find(n => n.id === handoff && n.shotId === selectedShotId)}
                 episodeShots={workspace.shots.filter(s => s.id === selectedShotId && s.episodeId === episodeId)}
                 notes={feedbackState.items.filter(item => item.shotId === selectedShotId)} />
             )}
@@ -431,6 +447,10 @@ export function RoundtripTools(props: {
                       <span>{item.episodeTimeSec != null && "集内 " + item.episodeTimeSec.toFixed(2) + "s · 源片 " + item.sourceTimeSec?.toFixed(2) + "s · "}{item.createdAt}</span>
                     </div>
                     <div className="mt-0.5 text-[var(--text-primary)]">{item.note}</div>
+                    <button type="button" className="btn-secondary text-xs" disabled={pending || savingFeedback}
+                      onClick={() => setHandoff(item.id)}>
+                      带入本镜问答{item.annotations?.length ? " · " + item.annotations.length + " 处圈注" : ""}
+                    </button>
                   </div>
                 ))}
               </div>

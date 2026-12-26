@@ -179,6 +179,7 @@ export interface V3DesktopApiMethods {
     rating?: number;
     favorite?: boolean;
     rejected?: boolean;
+    decision?: { shotId: string; episodeId: string; expectedTimeline: string };
   }) => Promise<{ ok: boolean; workspace?: ProjectWorkspace; message: string }>;
   deleteCandidateTake: (input: {
     projectId: string;
