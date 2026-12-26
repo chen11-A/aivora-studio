@@ -8,7 +8,9 @@ import type { StudyNote } from "@shared/reference-study";
 import { studioSessionToken, useStudioStore } from "../../store/useStudioStore";
 import { ReferenceStudyPanel } from "./ReferenceStudyPanel";
 import { TechniqueTransfer } from "./TechniqueTransfer";
-import { draftFor, Notebook, nextBook, purposes, techniques, type Book, type Card, type Draft, type Purpose } from "./techniques";
+import { canLearn, observationContext } from "./experience";
+import { ExperienceFields, ExperienceEvidence } from "./ExperienceFields";
+import { draftFor, Notebook, reusable, nextBook, purposes, techniques, type Book, type Card, type Draft, type Purpose } from "./techniques";
 
 type Props = { workspace: ProjectWorkspace; activeShotId: string | null; activeEpisodeId: string | null };
 const field = "aivora-input w-full";
@@ -33,7 +35,7 @@ export function DirectorWorkshop(props: Props) {
   }, [dirPath, project.id, project.createdAt, scope]);
   if (loaded?.scope !== scope) return <p>正在定位本机作品…</p>;
   if (!loaded.key) return <p role="alert">无法确认本机作品，已停用技法库。</p>;
-  return <Workshop key={scope} {...props} storage={loaded.key} initialNotes={loaded.notes ?? []} session={session} />;
+  return <Workshop key={JSON.stringify([scope, props.activeEpisodeId, props.activeShotId])} {...props} storage={loaded.key} initialNotes={loaded.notes ?? []} session={session} />;
 }
 
 function Evidence({ws, shot, collect}: { ws: ProjectWorkspace; shot: Shot; collect: (evidence: string, role: Draft["role"], observation: string, candidate: NonNullable<Draft["candidate"]>) => void }) {
@@ -93,6 +95,7 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
   const [state, setState] = useState(() => { try { return getBook(storage); } catch { return null; } });
   const [error, setError] = useState("");
   const [draft, setDraft] = useState<Draft>(() => draftFor(purposes.find(p => techniques[p].hint.test(shot?.visualPrompt ?? "")) ?? "prop"));
+  const lesson = draft.lesson ?? (shot ? observationContext(ws, shot) : undefined);
   const [checked, setChecked] = useState(false);
   const [notes, setNotes] = useState(initialNotes);
   const [remove, setRemove] = useState("");
@@ -102,26 +105,31 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
     try { return session === studioSessionToken() && state?.raw === localStorage.getItem(storage); }
     catch { return false; }
   }
-  function linked(card: Draft, evidence = notes) {
+  function linked(card: Draft, evidence = notes, project = ws) {
     if (card.source === "本机拉片") return evidence.some(n => n.edit.confirmed &&
       n.id === card.note?.id && n.revision === card.note?.revision);
     if (card.source !== "本剧复盘") return true;
     const c = card.candidate;
     if (!c) return false;
-    const take = ws.takes.find(t => t.id === c.id && t.mediaSha256 === c.hash);
-    const origin = ws.shots.find(s => s.id === take?.shotId);
+    const take = project.takes.find(t => t.id === c.id && t.mediaSha256 === c.hash);
+    const origin = project.shots.find(s => s.id === take?.shotId);
     if (!take || !origin) return false;
-    const target = {projectId: ws.project.id, take, shot: origin};
+    const target = {projectId: project.project.id, take, shot: origin};
     const review = projectReview(target);
     return c.revision === (review?.revision ?? 0) && (card.role !== "正例" ||
-      (!c.failed && !take.rejected && !review?.blocked && review?.verdict?.stamp === reviewContext(target).stamp));
+      (!c.failed && !take.rejected && !review?.blocked && review?.verdict?.stamp === reviewContext(target).stamp &&
+       review.verdict.marks.length === reviewContext(target).beats.length && review.verdict.marks.every(m => m === "pass")));
   }
   async function confirmSource(card: Card) {
     const reply = await getDesktopClient().referenceStudy({projectId: ws.project.id, action: "list"});
-    return current() && reply.state === "notes" && "aivora.director-notes.v1." + reply.scope === storage &&
-      linked(card, reply.notes);
+    const w = useStudioStore.getState().workspace;
+    return !!w && w.project.id === ws.project.id && w.dirPath === ws.dirPath && current() && reply.state === "notes" && "aivora.director-notes.v1." + reply.scope === storage &&
+      linked(card, reply.notes, w);
   }
   function save(card: Card, action: Parameters<typeof nextBook>[2]) {
+    if ((action === "启用" || action === "保存") && !canLearn(card.lesson, card.role)) {
+      setError("临时占位和预算折中仅可留作导演方法下的临时妥协。缺任务或参考发送依据、输入有误时不能记为模型表现。"); return;
+    }
     if ((action === "启用" || action === "保存") && !linked(card)) {
       setError("来源已变、尚未确认或未通过审片。请从拉片或复盘重新起草，未通过的版本仅可作提醒。"); return;
     }
@@ -137,7 +145,7 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
   const book: Book = state.book;
   return <div className="space-y-3 text-xs break-words" data-testid="director-workshop">
     <h3 className="font-semibold">导演学习 · 只供本机本作品</h3>
-    <p>拉片观察和创作证据留在本地，不随作品迁移。只有明确写入分镜的原创描述才会进入今后确认的请求。</p>
+    <p>拉片观察和创作证据留在本地，不随作品迁移。只有确认写入表演单的本镜原创指令才会参与后续制作。</p>
     <label>本镜叙事目的
       <select className={field} value={draft.purpose} onChange={e => reset(e.target.value as Purpose)}>
         {purposes.map(p => <option key={p} value={p}>{techniques[p].label}</option>)}
@@ -147,7 +155,8 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
     }} />
     {shot && <Evidence key={shot.id + "/" + shot.selectedVideoTakeId} ws={ws} shot={shot}
       collect={(evidence, role, observation, candidate) => {
-        setDraft({...draftFor(draft.purpose), source: "本剧复盘", evidence, role, observation, candidate}); setChecked(false);
+        setDraft({...draftFor(draft.purpose), source: "本剧复盘", evidence, role, observation, candidate,
+          lesson: observationContext(ws, shot, ws.takes.find(t => t.shotId === shot.id && t.id === candidate.id && t.mediaSha256 === candidate.hash))}); setChecked(false);
       }}/>}
     <fieldset className="space-y-1 rounded border p-2">
       <legend>从观察提炼原创技法</legend>
@@ -161,6 +170,7 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
         <label className="block" key={key}>{label}
           <textarea className={field} rows={2} value={draft[key]} readOnly={key === "evidence" && !!(draft.note || draft.candidate)} maxLength={360} onChange={e => update({[key]: e.target.value})}/>
         </label>)}
+      {lesson && <ExperienceFields lesson={lesson} update={patch => update({lesson: {...lesson, ...patch}})}/>}
       <label>作者判定
         <select className={field} value={draft.role} onChange={e => update({role: e.target.value as Draft["role"]})}>
           {["正例","反例","临时妥协","尚待验证"].map(x => <option key={x}>{x}</option>)}
@@ -169,20 +179,23 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
       <label><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)}/>
         已核对依据和使用权，只保留抽象方法，不带原台词、脸、画面或声音</label>
       <button type="button" className="btn-primary" disabled={!checked} onClick={() => {
-        save({...draft, id: crypto.randomUUID(), created: new Date().toISOString(), enabled: false}, "保存");
+        save({...draft, lesson, id: crypto.randomUUID(), created: new Date().toISOString(), enabled: false}, "保存");
       }}>保存为停用版本</button>
     </fieldset>
     {error && <p role="alert">{error}</p>}
-    <p>本目的下优先显示最近保存且已启用的正例和最近反例。停用只影响后续提案。</p>
+    <p>按用途、镜头范围、人物、道具及机位匹配一正一反。仅启用有效的导演方法。停用或撤回会停止后续推荐，已写入的表演单需在本镜单独复核。</p>
     {book.cards.filter(c => c.purpose === draft.purpose).map(c => <details key={c.id}>
       <summary>{c.retiredAt ? "已撤回" : c.enabled ? "已启用" : c.role} · {c.source} · {c.technique}</summary>
       <p>{c.created} · {c.id.slice(0, 8)} {c.parent && " · 来自 " + c.parent.slice(0,8)}</p>
+      <ExperienceEvidence lesson={c.lesson} />
+      {c.parent && book.cards.filter(p => p.id === c.parent).map(p =>
+        <p key={p.id}>修订前 · {p.technique}（{p.condition}）。修订不会自行替换已写入的旧版。</p>)}
       {!linked(c) && <p>来源已变，停止提案。旧卡片仅作记录。</p>}
       <p>{c.evidence} · {c.observation}</p><p>适用 · {c.condition}　避用 · {c.counterexample}</p>
       {!c.retiredAt && <>
-        {c.role === "正例" && <button type="button" className={small} disabled={!c.enabled && !linked(c)} onClick={() => save(c,c.enabled ? "停用" : "启用")}>{c.enabled ? "停用" : "启用提案"}</button>}
+        {(c.enabled || reusable(c)) && <button type="button" className={small} disabled={!c.enabled && !linked(c)} onClick={() => save(c,c.enabled ? "停用" : "启用")}>{c.enabled ? "停用" : "启用提案"}</button>}
         <button type="button" className={small} onClick={() => {
-          setDraft({note: c.note, candidate: c.candidate, purpose: c.purpose, source: c.source, role: "尚待验证", parent: c.id, observation: c.observation,
+          setDraft({note: c.note, lesson: c.lesson, candidate: c.candidate, purpose: c.purpose, source: c.source, role: "尚待验证", parent: c.id, observation: c.observation,
             technique: c.technique, evidence: c.evidence, condition: c.condition, counterexample: c.counterexample});
           setChecked(false);
         }}>修订为新版本</button>

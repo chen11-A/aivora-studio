@@ -1,4 +1,6 @@
 import type { ProjectWorkspace } from "./types/domain";
+import { reviewContext } from "./candidate-review-context";
+import { repairAdvice } from "./repair-triage";
 import type { AssessedDispatch } from "./production-measures";
 
 // Match a released version by edit record, never infer it from the current selection.
@@ -26,8 +28,11 @@ export function measureDelivery(ws: ProjectWorkspace, rows: AssessedDispatch[]) 
   const targets = new Set<string>();
   const qualifiedRanges = new Map<string, Array<[number, number]>>();
   const groups = new Map<string, { returned: number; declined: number; passed: number; missing: number;
-    generated: number; qualified: number; first: number; firstUsed: number; unknownUse: number; repeated: number; firstPassed: number; unreviewed: number; usedSeconds: number }>();
+    generated: number; qualified: number; first: number; firstUsed: number; unknownUse: number; repeated: number; sameInput: number; unclassified: number; firstPassed: number; unreviewed: number; usedSeconds: number }>();
   const declined = new Set<string>();
+  const incidents = new Map<string, Set<string>>();
+  const shots = new Map(ws.shots.map(s => [s.id, s]));
+  const jobs = new Map((ws.jobs ?? []).map(j => [j.id, j]));
   for (const take of ws.takes) {
     if (!take.jobId || take.kind !== "video") continue;
     const prior = byJob.get(take.jobId) ?? [];
@@ -39,7 +44,7 @@ export function measureDelivery(ws: ProjectWorkspace, rows: AssessedDispatch[]) 
     if (row.kind !== "video" || !row.shotId) continue;
     const group = [row.channel, row.modelGroup ?? "未知模型", modes[row.inputMode ?? ""] ?? "输入待核"].join(" · ");
     const g = groups.get(group) ?? { returned: 0, declined: 0, passed: 0, missing: 0, generated: 0,
-      qualified: 0, first: 0, firstUsed: 0, unknownUse: 0, repeated: 0, firstPassed: 0, unreviewed: 0, usedSeconds: 0 };
+      qualified: 0, first: 0, firstUsed: 0, unknownUse: 0, repeated: 0, sameInput: 0, unclassified: 0, firstPassed: 0, unreviewed: 0, usedSeconds: 0 };
     groups.set(group, g);
     const candidates = row.jobId ? byJob.get(row.jobId) : undefined;
     const take = candidates?.length === 1 && candidates[0]?.shotId === row.shotId ? candidates[0] : undefined;
@@ -79,6 +84,28 @@ export function measureDelivery(ws: ProjectWorkspace, rows: AssessedDispatch[]) 
       g.declined++;
       if (declined.has(row.shotId)) g.repeated++;
       declined.add(row.shotId);
+      const job = row.jobId && jobs.get(row.jobId);
+      const shot = shots.get(row.shotId);
+      const review = take?.candidateReview;
+      const v = review?.verdict;
+      const clues = v ? repairAdvice(v.note) : [];
+      if (shot && take && v && review?.blocked && review.projectId === ws.project.id &&
+          review.shotId === shot.id && review.episodeId === shot.episodeId && review.takeId === take.id &&
+          review.mediaSha256 === take.mediaSha256 && job && job.projectId === ws.project.id &&
+          job.kind === "video" && job.status === "succeeded" && job.shotId === shot.id &&
+          row.modelGroup && row.inputMode && modes[row.inputMode] && row.channel && row.channel !== "渠道未注明" &&
+          /^[a-f0-9]{64}$/i.test(job.inputSha256) && clues.length === 1 &&
+          reviewContext({projectId: ws.project.id, shot, take}).stamp === v.stamp &&
+          v.marks.length === (shot.performanceSheet?.beats.length || 1) &&
+          v.marks.filter(m => m === "fail").length === 1) {
+        const key = JSON.stringify([shot.id, row.channel, row.modelGroup, row.inputMode,
+          job.inputSha256, clues[0]!.kind, v.marks.indexOf("fail")]);
+        const seen = incidents.get(key) ?? new Set<string>();
+        const hash = review.mediaSha256.toLowerCase();
+        if (seen.size && !seen.has(hash)) g.sameInput++;
+        seen.add(hash);
+        incidents.set(key, seen);
+      } else g.unclassified++;
     }
     if (row.decision === "pass") g.passed++;
     if (!take?.durationSec) { g.missing++; continue; }

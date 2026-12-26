@@ -23,7 +23,22 @@ export const techniques = {
 export type Purpose = keyof typeof techniques;
 export const purposes = Object.keys(techniques) as Purpose[];
 const sentence = z.string().trim().min(1).max(360);
+export const Lessons = z.object({
+  kind: z.enum(["导演方法", "本剧偏好", "作品事实", "模型观察"]),
+  scope: z.enum(["作品", "分集", "本镜"]),
+  episode: z.string(), shot: z.string(),
+  reason: z.enum(["未归因", "动作", "接缝", "遮挡", "声音", "输入或交接", "预算妥协", "临时占位"]),
+  scale: z.string(), move: z.string(), props: z.array(z.string()), people: z.array(z.string()),
+  blocking: z.boolean(), minutes: z.number().min(0).max(60000).optional(),
+  expires: z.string().datetime().optional(),
+  use: z.object({ record: z.string(), from: z.number(), to: z.number(), rate: z.number(), start: z.number(),
+    end: z.number(), freeze: z.number() }).optional(),
+  task: z.object({ id: z.string(), model: z.string(), protocol: z.string(), input: z.string(),
+    mode: z.string(), receipt: z.boolean() }).optional(),
+}).strict();
+export type Lesson = z.infer<typeof Lessons>;
 const CardSchema = z.object({
+  lesson: Lessons.optional(),
   id: z.string().uuid(), parent: z.string().uuid().optional(), created: z.string().datetime(),
   purpose: z.enum(["prop", "reaction", "glance", "animation", "sound"]),
   note: z.object({ id: z.string().uuid(), revision: z.string().uuid() }).optional(),
@@ -46,8 +61,15 @@ export function draftFor(purpose: Purpose): Draft {
     observation: "", technique, condition, counterexample };
 }
 
+export function reusable(card: Pick<Card, "role" | "candidate" | "lesson" | "retiredAt">, now = Date.now()) {
+  const l = card.lesson;
+  return card.role === "正例" && !card.retiredAt && !card.candidate?.failed &&
+    (!l || (l.kind === "导演方法" && l.reason !== "临时占位" && l.reason !== "预算妥协" &&
+      (!l.expires || Date.parse(l.expires) > now)));
+}
+
 export function nextBook(book: Book, card: Card, action: "保存" | "停用" | "启用" | "撤回" | "删除"): Book {
-  if (action === "启用" && (card.role !== "正例" || card.retiredAt || card.candidate?.failed)) throw new Error("仅可启用已核对的正例。");
+  if (action === "启用" && !reusable(card)) throw new Error("仅可启用已核对的正例。");
   const now = new Date().toISOString();
   const next = action === "保存" ? [{ ...card, enabled: false }, ...book.cards] :
     action === "删除" ? book.cards.filter(c => c.id !== card.id) :
@@ -58,7 +80,7 @@ export function nextBook(book: Book, card: Card, action: "保存" | "停用" | "
 
 export function inspiration(book: Book, purpose: Purpose) {
   const matching = book.cards.filter(c => !c.retiredAt && c.purpose === purpose);
-  return { example: matching.find(c => c.enabled && c.role === "正例"), warning: matching.find(c => c.role === "反例") };
+  return { example: matching.find(c => c.enabled && reusable(c)), warning: matching.find(c => c.role === "反例") };
 }
 
 export function lens(ws: ProjectWorkspace, shot: Shot) {

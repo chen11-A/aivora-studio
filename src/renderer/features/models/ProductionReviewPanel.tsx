@@ -151,8 +151,9 @@ export function ProductionReviewPanel({ workspace }: { workspace: ProjectWorkspa
           <p>以下比较每镜首次有唯一候选及摘要的回片，按派发顺序，与本集最近正式发布记录核对。未形成有效回片的镜头不进入比较，未发布或缺用片记录另列。这里记录导出时的剪辑选择，无法证明观众看懂。</p>
           {records.map(([group, g]) => <p key={group}>{group} · 首个有效回片合格 {percent(g.firstPassed, g.first)} · 同组入片 {percent(g.firstUsed, g.first)} · 其中未审 {g.unreviewed}
             （另有 {g.unknownUse} 镜待核） · 回片 {g.returned} · 原速确认合格 {g.passed} · 退回 {g.declined}
-            （其中同镜再次退回 {g.repeated}） · 每合格秒消耗的回片秒数 {g.missing || !g.qualified ? "未知" : (g.generated / g.qualified).toFixed(2)}
+            （跨组同镜累计再退 {g.repeated}，同条件同类再退 {g.sameInput}，归因待核 {g.unclassified}） · 每合格秒消耗的回片秒数 {g.missing || !g.qualified ? "未知" : (g.generated / g.qualified).toFixed(2)}
             {g.missing > 0 && "，缺少完整时长"} · 每合格入片秒消耗回片秒数 {g.missing || g.usedSeconds <= 0 ? "未知" : (g.generated / g.usedSeconds).toFixed(2)}</p>)}
+          <p>同镜再退跨渠道累计。同条件再退只计同渠道、模型组、模式、输入摘要、失败拍和单一意见分类下的不同源片。分类取自当前审片意见，不能归责模型。</p>
           <p>合格入片秒数按组对同一源片区间求并集，不计定格与重复使用。模型按本作品匿名分组。回片时长按关联候选计，不代表平台计费秒数。模型判断、人工认可、入片和观众理解分开记录。</p>
         </details>
         {stats.costs.map(c => <p key={c.channel}>{c.channel} · {c.calls} 次
