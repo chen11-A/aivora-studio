@@ -16,4 +16,3 @@ it("does not offer a shifted or truncated action sheet", () => {
   expect(keepApprovedPrefix(beats, reply.map(x => x.replace("2.1", "2.2")))).toBeNull();
   expect(keepApprovedPrefix(beats, [...reply.slice(0, 4), "空"])).toBeNull();
 });
-
