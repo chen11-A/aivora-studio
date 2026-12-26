@@ -373,13 +373,6 @@ describe("v2.4.1 Speed-Split Duration Invariance & Honest Subtitle Split Alignme
     const pf = await preflightEpisodeExport({ workspace: wsSplit, projectDir: wsSplit.dirPath, episodeId: epId });
     expect(pf.warnings.filter((w) => w.includes("字幕尚未与配音对齐"))).toHaveLength(2);
 
-    // Confirming/editing both halves clears needs_review and unlocks formal export!
-    store.updateShot({ projectId: ws0.project.id, shotId: partA.id, subtitle: "别回头，", subtitleAlignmentStatus: "aligned" });
-    store.updateShot({ projectId: ws0.project.id, shotId: partB.id, subtitle: "钥匙还在蓝布袋里。", subtitleAlignmentStatus: "aligned" });
-    const wsReviewed = store.openProject(ws0.project.id);
-    expect(evaluateEpisodeExportReadiness(wsReviewed, epId).canFormalExport).toBe(true);
-    expect(runEpisodeContentAndSubtitleQc({ workspace: wsReviewed, episodeId: epId }).ok).toBe(true);
-
     // Ctrl+Z unsplit restores original aligned state atomically!
     store.withProjectDb(ws0.project.id, (db) =>
       unsplitShotInDb(db, {
@@ -393,5 +386,19 @@ describe("v2.4.1 Speed-Split Duration Invariance & Honest Subtitle Split Alignme
     const restored = wsUndone.shots.find((s) => s.id === sh1.id)!;
     expect(restored.subtitle).toBe("别回头，钥匙还在蓝布袋里。");
     expect(restored.subtitleAlignmentStatus).toBe("aligned");
+
+    // Re-split, then protect the independently reviewed subtitles from stale undo.
+    const second = store.withProjectDb(ws0.project.id, db =>
+      splitShotAtTimeInDb(db, { projectId: ws0.project.id, shotId: sh1.id, splitOffsetSec: 2.0 }));
+    // Confirming/editing both halves clears needs_review and unlocks formal export!
+    store.updateShot({ projectId: ws0.project.id, shotId: partA.id, subtitle: "别回头，", subtitleAlignmentStatus: "aligned" });
+    store.updateShot({ projectId: ws0.project.id, shotId: second.secondShotId, subtitle: "钥匙还在蓝布袋里。", subtitleAlignmentStatus: "aligned" });
+    const wsReviewed = store.openProject(ws0.project.id);
+    expect(evaluateEpisodeExportReadiness(wsReviewed, epId).canFormalExport).toBe(true);
+    expect(runEpisodeContentAndSubtitleQc({ workspace: wsReviewed, episodeId: epId }).ok).toBe(true);
+
+    expect(() => store.withProjectDb(ws0.project.id, db =>
+      unsplitShotInDb(db, { projectId: ws0.project.id, ...second }))).toThrow(/撤销拆镜/);
+    expect(store.openProject(ws0.project.id).shots).toEqual(wsReviewed.shots);
   }, 45_000);
 });

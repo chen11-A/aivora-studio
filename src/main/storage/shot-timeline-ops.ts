@@ -1,3 +1,4 @@
+import { splitStateDigest } from "./split-undo-guard";
 import { randomUUID } from "node:crypto";
 import { buildSpeechSnapshot, parseSpeechSnapshot } from "../../shared/media-selection";
 import {
@@ -167,6 +168,10 @@ export function splitShotAtTimeInDb(
   snapshot: ShotSplitRestoreSnapshot;
   subtitleAlignment: SubtitleAlignmentStatus;
 } {
+  return db.transaction(() => splitLocked(db, input));
+}
+
+function splitLocked(db: SqliteDriver, input: Parameters<typeof splitShotAtTimeInDb>[1]) {
   const row = db.get<Record<string, unknown>>(`SELECT * FROM shots WHERE id = ?`, input.shotId);
   if (!row) throw new Error("镜头不存在");
 
@@ -358,6 +363,7 @@ export function splitShotAtTimeInDb(
     }
     syncEpisodeShotOrdinalsInDb(db, episodeId);
     remapEpisodeBgmCuesInDb(db, episodeId, { kind: "split", shotIndex: origIdx, newShotCount: existing.length + 1 });
+    snapshot.postSplitDigest = splitStateDigest(db, input.projectId, input.shotId, secondShotId, snapshot);
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 
@@ -374,19 +380,20 @@ export function unsplitShotInDb(
   db: SqliteDriver,
   input: { projectId: string; firstShotId: string; secondShotId: string; snapshot: ShotSplitRestoreSnapshot },
 ): void {
-  const firstRow = db.get<{ id: string; episode_id: string; selected_speech_take_id: string | null }>(
-    `SELECT id, episode_id, selected_speech_take_id FROM shots WHERE id = ?`,
-    input.firstShotId,
-  );
-  if (!firstRow) throw new Error("无法撤销拆镜：原前半段镜头已不存在");
-  const now = new Date().toISOString();
-  const snap = input.snapshot;
-  const restoredCuesJson =
-    snap.dialogueCues && snap.dialogueCues.length > 0 ? JSON.stringify(snap.dialogueCues) : null;
-  const restoredAlign: SubtitleAlignmentStatus =
-    snap.subtitleAlignmentStatus === "needs_review" ? "needs_review" : "aligned";
-
   db.transaction(() => {
+    const snap = input.snapshot;
+    if (!snap?.postSplitDigest) throw new Error("无法撤销拆镜：旧记录缺少拆分后的校验信息。");
+    if (splitStateDigest(db, input.projectId, input.firstShotId, input.secondShotId, snap) !== snap.postSplitDigest) {
+      throw new Error("无法撤销拆镜：拆分后镜头、候选或关联记录已变化，已保留现有内容和撤销记录。");
+    }
+    const firstRow = db.get<{ episode_id: string; selected_speech_take_id: string | null }>(
+      `SELECT episode_id, selected_speech_take_id FROM shots WHERE id = ?`, input.firstShotId,
+    )!;
+    const now = new Date().toISOString();
+    const restoredCuesJson =
+      snap.dialogueCues && snap.dialogueCues.length > 0 ? JSON.stringify(snap.dialogueCues) : null;
+    const restoredAlign: SubtitleAlignmentStatus =
+      snap.subtitleAlignmentStatus === "needs_review" ? "needs_review" : "aligned";
     db.run(
       `UPDATE shots
        SET title = ?, duration_sec = ?, trim_in_sec = ?, trim_out_sec = ?,
@@ -409,7 +416,7 @@ export function unsplitShotInDb(
     );
     if (snap.dialogueTurnsJson !== undefined) db.run(`UPDATE shots SET dialogue_turns_json = ? WHERE id = ?`, snap.dialogueTurnsJson, input.firstShotId);
     if (snap.speechPromptSnapshot !== undefined && snap.speechPromptSnapshot !== null && firstRow.selected_speech_take_id) {
-      db.run(`UPDATE takes SET prompt_snapshot = ? WHERE id = ?`, snap.speechPromptSnapshot, firstRow.selected_speech_take_id);
+      db.run(`UPDATE takes SET prompt_snapshot = ? WHERE id = ? AND shot_id = ?`, snap.speechPromptSnapshot, firstRow.selected_speech_take_id, input.firstShotId);
     }
     const beforeUnsplit = db.all<{ id: string }>(
       `SELECT id FROM shots WHERE episode_id = ? ORDER BY order_index ASC, id ASC`,
