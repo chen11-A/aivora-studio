@@ -307,6 +307,9 @@ export function buildGenerationPlan(params: {
   const skippedStalePerformanceSheet = Boolean(
     shot && input.kind === "video" && shot.performanceSheet && perfState?.status === "needs_review",
   );
+  if (skippedStalePerformanceSheet && !blockingReason) {
+    blockingReason = "已采用的表演单待复核，不能静默省略节拍。请到分镜表演单确认继续沿用、修改或明确清除后再准备生成。";
+  }
   const performanceBlock =
     usedPerformanceSheet && shot?.performanceSheet
       ? `\n${buildCompactPerformanceBlock(shot.performanceSheet)}`
@@ -488,6 +491,8 @@ export function buildGenerationPlan(params: {
     usedPerformanceSheet: input.kind === "video" ? usedPerformanceSheet : undefined,
     performanceProfile:
       usedPerformanceSheet && shot?.performanceSheet ? shot.performanceSheet.profile : undefined,
+    omittedPerformanceBlock: skippedStalePerformanceSheet && shot?.performanceSheet
+      ? buildCompactPerformanceBlock(shot.performanceSheet) : undefined,
     skippedStalePerformanceSheet:
       input.kind === "video" ? skippedStalePerformanceSheet : undefined,
     antiDriftTrack,

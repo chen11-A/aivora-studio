@@ -1,3 +1,5 @@
+import { BatchJobScheduler } from "./batch-scheduler";
+import { computePerformanceSheetDependencyDigest } from "../../shared/performance-sheet";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -380,6 +382,34 @@ describe("v2.7.0 AI Video Prompt Upgrades (5-part suite)", () => {
     expect(driftAfterClear.drifted).toBe(true);
     expect(driftAfterClear.reasons).toContain("单镜表演单");
 
+    const bare = queue.preparePlan({ projectId, shotId: shotId.id, kind: "video" });
+    expect(bare.canRun).toBe(true);
+    projects.updateShot({ projectId, shotId: shotId.id,
+      performanceSheet: { ...shCur.performanceSheet!, dependencyDigest: "0".repeat(64) } });
+    const stale = queue.preparePlan({ projectId, shotId: shotId.id, kind: "video" });
+    expect(stale.skippedStalePerformanceSheet).toBe(true);
+    expect(stale.canRun).toBe(false);
+    expect(stale.blockingReason).toContain("复核");
+    expect(queue.detectPlanDrift(bare).drifted).toBe(true);
+    expect(stale.omittedPerformanceBlock).toContain("嘴角微收闭口");
+    const scheduler = new BatchJobScheduler(projects, queue);
+    const batch = scheduler.prepareBatchPlan({ projectId, episodeId: shCur.episodeId,
+      mode: "video", shotIds: [shCur.id] });
+    expect(batch.canRun).toBe(false);
+    expect(batch.blockingReason).toContain("复核");
+    expect(() => scheduler.startBatchRun(batch)).toThrow(/复核/);
+
+    projects.createShot({ projectId, episodeId: shCur.episodeId, sceneId: scId });
+    const other = projects.openProject(projectId).shots.find(s => s.id !== shCur.id)!;
+    projects.updateShot({ projectId, shotId: other.id, videoPlanMode: "paid_video", visualPrompt: "窗前下雨" });
+    projects.importShotTakeFromPath({ projectId, shotId: other.id, kind: "image", sourceFilePath: pngPath });
+    const mixed = scheduler.prepareBatchPlan({ projectId, episodeId: shCur.episodeId, mode: "video" });
+    expect(mixed.plans.some(p => p.shotId === other.id)).toBe(true);
+    expect(mixed.canRun).toBe(false);
+    expect(mixed.blockingReason).toContain("复核");
+    expect(scheduler.prepareBatchPlan({ projectId, episodeId: shCur.episodeId, mode: "video",
+      shotIds: [other.id] }).canRun).toBe(true);
+
     // Restore sheet for Seedance + End-Frame tests
     projects.updateShot({ projectId, shotId: shotId.id, performanceSheet: shCur.performanceSheet! });
 
@@ -425,7 +455,13 @@ describe("v2.7.0 AI Video Prompt Upgrades (5-part suite)", () => {
     expect(shAfterEnd.endFrameMediaPath).toBeTruthy();
     expect(shAfterEnd.videoGenMode).toBe("first_last");
 
-    // Now first_last video plan is ready with BOTH firstFramePath and lastFramePath!
+    // New end frame changes the approved context. Simulate explicit author review.
+    const unreviewed = queue.preparePlan({ projectId, shotId: shotId.id, kind: "video" });
+    expect(unreviewed.blockingReason).toContain("复核");
+    projects.updateShot({ projectId, shotId: shotId.id, performanceSheet: {
+      ...shAfterEnd.performanceSheet!,
+      dependencyDigest: computePerformanceSheetDependencyDigest(wsAfterEnd, shAfterEnd),
+    } });
     const firstLastPlan = queue.preparePlan({ projectId, shotId: shotId.id, kind: "video" });
     expect(firstLastPlan.canRun).toBe(true);
     expect(firstLastPlan.videoGenMode).toBe("first_last");

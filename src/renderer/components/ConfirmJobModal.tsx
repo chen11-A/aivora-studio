@@ -155,7 +155,8 @@ export function ConfirmJobModal() {
               <div className="flex justify-between gap-2" data-testid="confirm-plan-perf-stale">
                 <span>单镜表演单</span>
                 <span className="text-[var(--accent-amber-text)]">
-                  旧单待复核 · 已回退原描述
+                  旧单待复核，已暂停提交。下列内容未进入本次指令
+                  <span className="block whitespace-pre-wrap">{activePlan.omittedPerformanceBlock}</span>
                 </span>
               </div>
             )}

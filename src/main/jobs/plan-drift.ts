@@ -159,8 +159,9 @@ export function detectGenerationPlanDrift(
     ) {
       reasons.push("原生音画开关");
     }
-    if (locked.performanceSheetDigest !== undefined) {
+    if (locked.performanceSheetDigest !== undefined || shot.performanceSheet) {
       const perfState = evaluatePerformanceSheetState(ws, shot);
+      if (perfState.status === "needs_review") reasons.push("表演单待复核");
       const curPerfDigest =
         shot.performanceSheet && perfState.status === "ready"
           ? `${perfState.currentDigest}:${createHash("sha256")

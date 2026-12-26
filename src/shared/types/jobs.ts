@@ -207,6 +207,7 @@ export type GenerationPlan = {
   usedPerformanceSheet?: boolean;
   performanceProfile?: import("./performance-sheet").PerformanceProfile;
   skippedStalePerformanceSheet?: boolean;
+  omittedPerformanceBlock?: string;
   antiDriftTrack?: AntiDriftCompileTrack;
   compiledNegativePrompt?: string;
   upstreamAdoptedTake?: UpstreamAdoptedTakeSnapshot | null;

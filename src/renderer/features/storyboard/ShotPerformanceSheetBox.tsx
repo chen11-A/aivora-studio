@@ -413,7 +413,7 @@ export function ShotPerformanceSheetBox(props: {
           <div className="flex items-start gap-1.5 leading-snug">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span>
-              本镜时长、剧本、光影、在场角色或参考素材已变更，旧表演单已保留但不会自动沿用。请复核后确认继续用、重新生成，或走原流程。
+              本镜时长、剧本、光影、在场角色或参考素材已变更，旧表演单已保留但不会自动沿用。视频生成已暂停。请核对下方节拍后确认继续沿用、修改或清除表演单。复制原描述不会解除暂停。
             </span>
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">

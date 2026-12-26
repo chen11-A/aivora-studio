@@ -155,6 +155,7 @@ export class BatchJobScheduler {
       plans.push(plan);
     }
 
+    const staleSheets = plans.filter(p => p.skippedStalePerformanceSheet);
     const firstBlocking = plans.find((p) => !p.canRun)?.blockingReason ?? null;
     const runnable = plans.filter((p) => p.canRun);
     const firstPlan = plans[0];
@@ -163,7 +164,9 @@ export class BatchJobScheduler {
       : this.jobQueue.getConfiguredRoutingDisplay(input.mode);
 
     let blockingReason: string | null = null;
-    if (plans.length === 0) {
+    if (staleSheets.length) {
+      blockingReason = `表演单待复核：${staleSheets.map(p => p.shotTitle).join("、")}。请先在分镜确认沿用、清除旧单，或仅选择其他镜头。`;
+    } else if (plans.length === 0) {
       if (input.mode === "speech" && blockedUnconfirmedSpeakerShots.length > 0) {
         blockingReason = `已拦截 ${blockedUnconfirmedSpeakerShots.length} 个「待确认说话人」镜头，严禁拿错声线扣费；请先在分镜右侧确认说话人后再批量配音。`;
       } else if (input.mode === "video" && input.onlyUpgradeDrafts) {

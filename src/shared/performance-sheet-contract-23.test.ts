@@ -66,3 +66,17 @@ describe("23-case director & performance prompt semantic contract", () => {
     }
   });
 });
+
+it("distinguishes stopping a timed extraction from a whole-shot prohibition", () => {
+  const beats = [
+    { order: 1, timeRange: "2-3s", action: "夹稳后沿书面向上抽出两厘米，信纸下半仍被书页遮挡" },
+    { order: 2, timeRange: "3-4s", action: "手停在信纸左边，留出右侧落款，不再继续抽纸" },
+  ];
+  const sheet = { intent: "", openingState: "", beats, keepConstraints: [], endingState: "" };
+  const compiled = "[单镜表演单]\n" + beats.map(b => b.timeRange + "｜" + b.action).join("\n");
+  expect(performanceContractConflict("先碰纸再抽出一部分。", sheet, "", compiled)).toBeNull();
+  expect(performanceContractConflict("全程禁止抽出信纸。", sheet, "", compiled)).toBeTruthy();
+  expect(performanceContractConflict("先碰纸再抽出。", { ...sheet, beats: [
+    beats[0]!, { ...beats[1]!, timeRange: "1-2s" },
+  ] })).toBeTruthy();
+});

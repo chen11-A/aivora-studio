@@ -44,9 +44,9 @@ export function ShotPerformanceSheetFooter(props: {
               disabled={saving}
               onClick={onClear}
               className="btn-secondary h-6 px-2 text-[10px] text-[var(--text-muted)]"
-              title="删除本镜表演单，恢复按原描述外采"
+              title="永久清除本镜表演单，后续生成使用原画面描述"
             >
-              清除
+              清除并改用原描述
             </button>
           )}
           {dirty && (

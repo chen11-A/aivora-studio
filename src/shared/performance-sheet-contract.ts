@@ -205,6 +205,23 @@ export function performanceContractConflict(
   compiledPrompt = "",
 ): string | null {
   const currentVisual = splitCurrentShotClauses(visualPrompt).join("。");
+  // A timed stop ends an earlier action. Never discard a global prohibition,
+  // an unordered beat, or a prohibition concerning a different prop.
+  const completedStops = new Set<string>();
+  let lastExtractionEnd = -1;
+  for (const beat of sheet?.beats ?? []) {
+    const range = /^(\d+(?:\.\d+)?)\s*[-–~]\s*(\d+(?:\.\d+)?)\s*(?:s|秒)?$/.exec(beat.timeRange.trim());
+    if (!range || Number(range[2]) <= Number(range[1])) continue;
+    if (lastExtractionEnd >= 0 && Number(range[1]) >= lastExtractionEnd &&
+        !WHOLE_SHOT_SCOPE_RE.test(beat.action) && !/书签|卡片/.test(beat.action) &&
+        /不再继续抽(?:纸|信|出)/.test(beat.action)) {
+      completedStops.add(beat.action);
+    }
+    if (!/书签|卡片/.test(beat.action) &&
+        collectActionEvents("sheet", beat.action, /抽出|抽走|抽取|抽(?=纸|信)/g).some(e => !e.negative)) {
+      lastExtractionEnd = Number(range[2]);
+    }
+  }
   const authored = sheet
     ? [
         sheet.intent,
@@ -222,6 +239,10 @@ export function performanceContractConflict(
     .map((block) => block.split(/\n\s*\[/)[0] ?? "")
     .map((block) => splitCurrentShotClauses(block).join("。")).join("。");
   const sheetText = [splitCurrentShotClauses(authored).join("。"), rendered].filter(Boolean).join("。");
+  let actionText = sheetText;
+  for (const stop of completedStops) {
+    actionText = actionText.replaceAll(stop, stop.replace(/不再继续抽(?:纸|信|出)/g, "停住"));
+  }
   const noFaceVisual =
     resolveVisualFocus(currentVisual) === "hand" ||
     hasNoVisiblePeople(currentVisual) ||
@@ -263,7 +284,7 @@ export function performanceContractConflict(
   for (const { label, pattern } of ACTION_FAMILIES) {
     const events: ActionEvent[] = [
       ...collectActionEvents("visual", currentVisual, pattern),
-      ...(sheetText ? collectActionEvents("sheet", sheetText, pattern) : []),
+      ...(sheetText ? collectActionEvents("sheet", actionText, pattern) : []),
     ];
     if (negativePrompt && new RegExp(pattern.source).test(negativePrompt)) {
       events.push({
