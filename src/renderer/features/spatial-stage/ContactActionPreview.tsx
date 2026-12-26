@@ -3,20 +3,67 @@ import { ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
 import { evaluatePerformanceSheetState } from "@shared/performance-sheet";
 import type { ProjectWorkspace, Shot } from "@shared/types/domain";
 import { compileContactAction, contactLabels, sampleContactAction, type ContactActionPlan } from "@shared/contact-action";
+import { studioSessionToken, useStudioStore } from "../../store/useStudioStore";
+import { isPerformanceSheetDraftDirty } from "../storyboard/performance-sheet-draft-state";
 
 const fps = 24;
+const handRule = (side: string) => `手部入画方向：手从画${side}进入`;
+const isHandRule = (text: string) => text === handRule("左") || text === handRule("右");
 
-/** Local inspection only. No shot mutation, approval, baking, or generation. */
+/** Mirroring stays local until the author explicitly edits the saved sheet. */
 export function ContactActionPreview({ shot, workspace }: { shot: Shot; workspace: ProjectWorkspace }) {
   const { visualPrompt, durationSec, performanceSheet, negativePrompt } = shot;
   const plan = useMemo(() => compileContactAction({ visualPrompt, durationSec, performanceSheet, negativePrompt }),
     [visualPrompt, durationSec, performanceSheet, negativePrompt]);
   const stale = useMemo(() => plan.relevant && plan.source === "sheet" &&
     evaluatePerformanceSheetState(workspace, shot).status === "needs_review", [plan, workspace, shot]);
-  const description = [visualPrompt, ...(performanceSheet?.beats.map(b => b.action) ?? [])].join("，");
+  const rules = performanceSheet?.keepConstraints.filter(isHandRule) ?? [];
+  const description = [visualPrompt, performanceSheet?.intent, performanceSheet?.openingState,
+    ...(performanceSheet?.beats.map(b => b.action) ?? []), performanceSheet?.endingState,
+    ...(performanceSheet?.keepConstraints.filter(k => !isHandRule(k)) ?? [])].join("，");
   const entry = description.split(/[，。；,;\n]/).filter(c => !/不|禁止|勿|下一镜|上一镜/.test(c))
-    .map(c => c.match(/(?:手|指尖|指头|袖口)(?:部|指)?(?:由|自|从)(?:画面|画|屏幕|镜头)?(左|右)(?:侧|边)?(?:缓缓|慢慢|轻轻)?(?:入画|进入|伸入|伸进|探入)/)?.[1]).filter(Boolean);
-  const specified = new Set(entry).size === 1 ? entry[0] : undefined;
+    .flatMap(c => Array.from(c.matchAll(/(?:手|指尖|指头|袖口)(?:部|指)?(?:由|自|从)(?:画面|画|屏幕|镜头)?(左|右)(?:侧|边)?(?:缓缓|慢慢|轻轻)?(?:入画|进入|伸入|伸进|探入)/g), m => m[1]));
+  const specified = rules.length === 1 ? (rules[0] === handRule("左") ? "左" : "右")
+    : new Set(entry).size === 1 ? entry[0] : undefined;
+  const session = studioSessionToken();
+  function directionControl(left: boolean) {
+    if (!performanceSheet || plan.source !== "sheet") return <span>请先保存表演单，才能应用入画方向。</span>;
+    const side = left ? "左" : "右";
+    const conflict = rules.length > 1 || entry.some(value => value !== side) ||
+      new RegExp("(?:禁止|不要|不得|勿|不能|不可)[^，。；,;]{0,8}(?:从|由|自)(?:画面|画|屏幕|镜头)?" + side + "(?:侧|边)?(?:入画|进入|伸入|伸进|探入)").test(description);
+
+    function change(remove: boolean) {
+      const { workspace: ws, activeShotId, activeEpisodeId, saveState, editShot, showToast } = useStudioStore.getState();
+      const current = ws?.shots.find(s => s.id === shot.id);
+      if (!ws || !current?.performanceSheet || studioSessionToken() !== session ||
+          ws.project.id !== workspace.project.id || activeShotId !== shot.id || activeEpisodeId !== shot.episodeId ||
+          current.episodeId !== shot.episodeId || current.visualPrompt !== visualPrompt ||
+          JSON.stringify(current.performanceSheet) !== JSON.stringify(performanceSheet) ||
+          evaluatePerformanceSheetState(ws, current).status !== "ready") {
+        showToast("镜头或表演单已变化，请重新核对入画方向");
+        return;
+      }
+      if (saveState === "saving" || saveState === "error" || isPerformanceSheetDraftDirty(shot.id)) {
+        showToast("请先保存当前修改，再调整入画方向");
+        return;
+      }
+      if (remove ? rules.length !== 1 : conflict || rules.length > 0 || entry.length > 0) return;
+      const sheet = current.performanceSheet;
+      const keepConstraints = remove ? sheet.keepConstraints.filter(k => !isHandRule(k))
+        : [...sheet.keepConstraints, handRule(side)];
+      editShot({ shotId: shot.id, performanceSheet: { ...sheet, keepConstraints, updatedAt: new Date().toISOString() } });
+    }
+    return <div className="basis-full space-y-1">
+      <p>只修改表演单的手部入画方向，纸张抽取方向沿用原稿。{rules.length === 1 && specified !== side && "请先撤回原约束再切换方向。"}</p>
+      {conflict ? <p>入画方向与原稿冲突，请先核对画面描述和表演单。</p>
+        : rules.length === 0 && entry.length === 0 ?
+          <button type="button" data-testid="contact-hand-apply" className="text-teal-400" onClick={() => change(false)}>
+            应用到表演单 · 手从画{side}进入
+          </button> : null}
+      {rules.length === 1 && <button type="button" data-testid="contact-hand-revert"
+        className="text-teal-400 disabled:opacity-40" onClick={() => change(true)}>撤回约束 · {rules[0]}</button>}
+    </div>;
+  }
   if (!plan.relevant) return null;
   if (stale) return <p className="text-[11px] text-amber-400" data-testid="contact-action-stale">
     表演单待复核。请先确认沿用或更新表演单，再查看 3D 局部预演。
@@ -26,12 +73,13 @@ export function ContactActionPreview({ shot, workspace }: { shot: Shot; workspac
       <strong className="text-[var(--text-primary)]">手与纸张 · 3D 局部预演</strong>
       <span>{plan.source === "sheet" ? "表演单节拍" : "镜头描述"} · {durationSec}s</span>
     </div>
-    {plan.steps.length > 0 && <Player key={shot.id + JSON.stringify(plan) + specified} plan={plan} specified={specified} />}
+    {plan.steps.length > 0 && <Player key={JSON.stringify([session, shot.id, plan, specified, visualPrompt, performanceSheet])}
+      plan={plan} specified={specified} directionControl={directionControl} />}
     {plan.gaps.map(g => <p className="mt-1 text-amber-400" key={g}>{g}</p>)}
   </section>;
 }
 
-function Player({ plan, specified }: { plan: ContactActionPlan; specified?: string }) {
+function Player({ plan, specified, directionControl }: { plan: ContactActionPlan; specified?: string; directionControl: (left: boolean) => React.ReactNode }) {
   const [left, setLeft] = useState(plan.direction !== "up" && specified === "左");
   const canvas = useRef<HTMLCanvasElement>(null);
   const scene = useRef<{ draw: (t: number) => void; dispose: () => void } | null>(null);
@@ -76,7 +124,8 @@ function Player({ plan, specified }: { plan: ContactActionPlan; specified?: stri
           className={button + (left === (side === "左") ? " bg-teal-500/20 text-teal-400" : " bg-[var(--bg-hover)]")}>
           手从画{side}进入
         </button>)}
-        <span>{specified ? "原文从画" + specified + "进入 · " : ""}仅镜像预演，不改导出</span>
+        <span>{specified ? "原文从画" + specified + "进入 · " : ""}镜像只影响预演</span>
+        {directionControl(left)}
       </div>}
     <div className="relative my-2 overflow-hidden rounded-md">
       <canvas ref={canvas} style={{ transform: left ? "scaleX(-1)" : undefined }}
@@ -110,7 +159,7 @@ function Player({ plan, specified }: { plan: ContactActionPlan; specified?: stri
         {step.startSec.toFixed(2)}s {contactLabels[step.kind]}
       </button>)}
     </div>
-    <p className="mt-1 text-[var(--text-muted)]">24 帧/秒 · {plan.insert ? "示意纸长 12 cm，" + (plan.direction === "up" ? "向上" : left ? "向左" : "向右") + "抽取。" : ""}
-      只供核对动作，不写入镜头或发送给模型。</p>
+    <p className="mt-1 text-[var(--text-muted)]">24 帧/秒 · {plan.insert ? "示意纸长 12 cm，" + (plan.direction === "up" ? "向上" : left ? "镜像示意向左" : "示意向右") + "抽取。" : ""}
+      镜像会同时翻转示意画面，不能据此判断原稿抽取方向。</p>
   </>;
 }
