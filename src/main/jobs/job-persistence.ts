@@ -16,6 +16,7 @@ import type { ProjectStore } from "../storage/project-store";
 export type LockedProviderSnapshot = {
   billingProject?: string;
   credentialGeneration?: string;
+  gptCatalogEvidence?: string;
   rightsRevision?: number;
   approvedCents?: number;
   source: "oauth" | "provider";

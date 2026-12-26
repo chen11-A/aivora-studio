@@ -1,3 +1,4 @@
+import { gptCatalogEvidence } from "./gpt-catalog-gate";
 import { isXaiApiBase, supportsXaiModel } from "../../shared/xai-api";
 import { runXaiText } from "../providers/xai-http";
 import { trackPaidGeneration } from "./in-flight-generation";
@@ -62,6 +63,8 @@ export function checkMultiCallTextBudgetHeadroom(
   );
   const stop = textBudgetStop(summary);
   if (stop) return stop;
+  try { gptCatalogEvidence(snap, binding, "script"); }
+  catch (err) { return { ok: false, budgetBlocked: true, message: (err as Error).message }; }
   if (binding.source === "oauth") return { ok: true, totalQuotedCents: 0 };
   if (summary.maxBudgetCents > 0 &&
       snap.providers.some(p => p.id === binding.sourceId && p.protocol === "xai-official"))
@@ -118,13 +121,17 @@ export async function runBudgetedTextModelCall(
 
   const scope = textOutboundScope([input.systemPrompt, input.userPrompt], input.scope);
   let outbound: OutboundBinding;
+  let observed: string | null;
   try {
+    observed = gptCatalogEvidence(snap, binding, "script");
     outbound = checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, binding, scope, input.outbound);
   } catch (error) {
     return { ok: false, authBlocked: true, message: error instanceof Error ? error.message : "外发授权不可用。" };
   }
   const beforeDispatch = () => {
     checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, binding, scope, outbound);
+    if (observed !== gptCatalogEvidence(deps.globalConfig.getSnapshot(), binding, "script"))
+      throw Error("GPT 目录依据已变化，请重新确认。");
     input.beforeDispatch?.();
   };
 

@@ -69,13 +69,18 @@ export class ConfirmedVideoPacks {
       throw Error("底片、标定、锁帧、抽向或机位已变化，请重新核对夹紧帧。");
     return mark;
   }
-  private readonly plans = new Map<string, GenerationPlan>();
+  private readonly plans = new Map<string, { plan: GenerationPlan; expires: number }>();
+  private livePlan(id: string) {
+    const item = this.plans.get(id);
+    return item && Date.now() < item.expires ? item.plan : undefined;
+  }
   constructor(private readonly projects: ProjectStore,
     private readonly queue: Pick<GenerationJobQueue, "preparePlan" | "detectPlanDrift">) {}
 
   remember(plan: GenerationPlan) {
     if (plan.kind === "video" && !plan.assetId && plan.protocol === "gemini-official") {
-      this.plans.set(plan.planId, structuredClone(plan));
+      if (!this.plans.has(plan.planId))
+        this.plans.set(plan.planId, { plan: structuredClone(plan), expires: Date.now() + 15 * 60_000 });
       if (this.plans.size > 32) this.plans.delete(this.plans.keys().next().value!);
     }
     return plan;
@@ -111,6 +116,7 @@ export class ConfirmedVideoPacks {
       }
       const tail=review?.input;
       const built = await this.assemble(projectId, episodeId, supplied, tail);
+      if (this.livePlan(supplied.planId) !== built.plan) throw Error(stale.message);
       const { files, nativeVideo } = built;
       const manifest=String(files.get(nativeVideo.manifestFile));
       if (review && (Date.now()>=review.expires || sha(manifest)!==review.signature))
@@ -150,7 +156,7 @@ export class ConfirmedVideoPacks {
   }
 
   private async assemble(projectId: string, episodeId: string, supplied: GenerationPlan, tail?: TailInput) {
-    const plan = this.plans.get(supplied.planId);
+    const plan = this.livePlan(supplied.planId);
     if (!plan || !equal(plan, structuredClone(supplied)) || plan.projectId !== projectId ||
         !eligible(plan) || !plan.lockedInput.finalPrompt.trim() ||
         !matchesUpload(plan) || this.queue.detectPlanDrift(plan).drifted) throw new Error(stale.message);
@@ -173,9 +179,9 @@ export class ConfirmedVideoPacks {
     const ws = this.projects.openProject(projectId);
     const shot = ws.shots.find(s => s.id === plan.shotId && s.episodeId === episodeId);
     if (!shot || ws.dirPath !== dir || evaluateEpisodeScriptSyncStatus(ws, episodeId).isStale ||
-        this.plans.get(plan.planId) !== plan || this.queue.detectPlanDrift(plan).drifted) throw new Error(stale.message);
+        this.livePlan(plan.planId) !== plan || this.queue.detectPlanDrift(plan).drifted) throw new Error(stale.message);
     const current = this.queue.preparePlan({ projectId, shotId: shot.id, kind: "video", qualityTier: plan.qualityTier, flowExportOnly: plan.flowExportOnly });
-    if (!eligible(current) || current.flowExportOnly !== plan.flowExportOnly || current.modelId !== plan.modelId || current.inputSha256 !== plan.inputSha256 ||
+    if (!eligible(current) || current.protocol !== plan.protocol || current.flowExportOnly !== plan.flowExportOnly || current.modelId !== plan.modelId || current.inputSha256 !== plan.inputSha256 ||
         current.providerSnapshotJson !== plan.providerSnapshotJson || current.lockedInput.finalPrompt !== locked.finalPrompt ||
         !equal(structuredClone(current.visualInputs), visual)) throw new Error(stale.message);
     const line = compileSpatialBlockingPromptLine(shot.spatialBlocking, shot.visualPrompt, shot.characterAssetIds);
@@ -188,10 +194,16 @@ export class ConfirmedVideoPacks {
       spatialUse: image ? (text ? "text+image" : "image") : text ? "text" : "none",
     };
     const up = plan.upstreamAdoptedTake;
+    // Only the local route digest leaves the app. It does not attest to the web account.
+    const route = plan.flowExportOnly ? null : JSON.parse(plan.providerSnapshotJson);
+    const handoff = { channel: "google-flow-manual", routeSha256: sha(JSON.stringify([
+      plan.protocol, plan.modelId, plan.flowExportOnly ? "manual" : "configured",
+      route?.source, route?.sourceId, route?.baseUrl, route?.credentialGeneration,
+    ])) };
     files.set(nativeVideo.manifestFile, JSON.stringify({
       ...nativeVideo, images,
       binding: {
-        schema: 1, projectId, episodeId, shotId: shot.id, inputSha256: plan.inputSha256,
+        schema: 1, handoff, projectId, episodeId, shotId: shot.id, inputSha256: plan.inputSha256,
         flowExportOnly: Boolean(plan.flowExportOnly), qualityTier: plan.qualityTier ?? null,
         lines: locked.finalPrompt.split(/\r?\n/).length,
         performance: { used: Boolean(plan.usedPerformanceSheet), digest: locked.performanceSheetDigest ?? null },
@@ -221,6 +233,7 @@ export class ConfirmedVideoPacks {
       if (!Buffer.isBuffer(goal) || !goal.length) throw Error("缺少实际末帧图片，请重新选取。");
       if (mark?.goalReview && sha(goal) !== mark.goalReview.sha256)
         throw Error("标定所审目标图已变化，请回到接触预演重新核对。");
+      if (this.livePlan(plan.planId) !== plan) throw Error(stale.message);
       return { files, ...result, plan, mark };
     }
     return { files, nativeVideo, plan, tail: undefined, mark:undefined };

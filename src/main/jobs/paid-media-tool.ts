@@ -1,3 +1,4 @@
+import { gptCatalogEvidence } from "./gpt-catalog-gate";
 import { isEpisodeFrozen } from "../../shared/rework-impact";
 import { randomUUID } from "node:crypto";
 import { defaultProviderRateLimiter } from "./provider-rate-limiter";
@@ -58,6 +59,9 @@ export async function runPaidMediaTool(input: ToolInput) {
     };
     const outbound = checkOutboundAccess(projects, globalConfig, projectId,
       { source: "provider", sourceId }, scope, input.outbound);
+    const evidence = () => capability === "image" ? gptCatalogEvidence(globalConfig.getSnapshot(),
+      { source: "provider", sourceId, modelId }, "image") : null;
+    const observed = evidence();
     const assertCurrent = () => {
       checkOutboundAccess(projects, globalConfig, projectId, outbound, scope, outbound);
       const route = globalConfig.getSnapshot().routing[capability];
@@ -69,6 +73,7 @@ export async function runPaidMediaTool(input: ToolInput) {
         throw new Error("镜头、素材或服务路由已变化，请重新确认。");
       }
       input.assertCurrent(ws, current);
+      if (observed !== evidence()) throw Error("图片目录依据已变化，请重新确认。");
     };
     const entry = projects.withProjectDb(projectId, db => authorizeAndReserveBudget(db, {
       projectId, shotId: shot.id, kind: capability, quotedCents: quote.quotedCents,

@@ -4,7 +4,7 @@ import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { SpatialActorTrackSchema } from "../../shared/types/spatial-stage";
 import { autoInferShotBlocking } from "../../shared/spatial-auto-blocking";
 import { OAuthManager } from "../auth/auth-manager";
@@ -93,6 +93,14 @@ it.each([[false, false], [true, false], [true, true]])("official input image=%s 
     }
     expect((await save(offline)).ok).toBe(false);
     const local = new ConfirmedVideoPacks(projects, queue);
+    const expired = new ConfirmedVideoPacks(projects, queue);
+    expired.remember(offline);
+    const later = Date.now() + 16 * 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    try {
+      expired.remember(offline);
+      expect((await expired.save(ids.projectId, shot.episodeId, offline, root)).ok).toBe(false);
+    } finally { clock.mockRestore(); }
     local.remember(offline);
     expect((await local.save(ids.projectId, shot.episodeId, offline, root)).ok).toBe(true);
     const manifest = JSON.parse(readFileSync(path.join(dir, info.manifestFile), "utf8"));
@@ -113,6 +121,22 @@ it.each([[false, false], [true, false], [true, true]])("official input image=%s 
       const original = readFileSync(file);
       const parsed = JSON.parse(original.toString());
       const { binding, ...old } = parsed;
+      expect(binding.handoff.channel).toBe("google-flow-manual");
+      writeFileSync(file, JSON.stringify({ ...parsed, binding: { ...binding,
+        handoff: { ...binding.handoff, channel: "other" } } }));
+      await expect(link()).rejects.toThrow(/不一致/);
+      writeFileSync(file, original);
+      let detail = "";
+      await linkFlowReturn(projects, local, target, file, source, async message => { detail = message; return false; });
+      expect(detail).toContain("归属待核");
+      expect(detail).toContain("不会自动重发");
+      const time = vi.spyOn(Date, "now");
+      try {
+        await expect(link(async () => {
+          time.mockReturnValue(Date.now() + 16 * 60_000);
+          return true;
+        })).rejects.toThrow(/过期/);
+      } finally { time.mockRestore(); }
       expect(binding.performance.used).toBe(true);
       expect(binding.performance.digest).toBeTruthy();
       expect(binding.lines).toBe(offline.lockedInput.finalPrompt.split(/\r?\n/).length);
@@ -150,6 +174,7 @@ it.each([[false, false], [true, false], [true, true]])("official input image=%s 
       expect(after.takes).toHaveLength(before.takes.length + 1);
       expect(after.shots).toEqual(before.shots);
       const candidate = after.takes.find(t => t.providerInfo.includes("Flow 手动关联"));
+      expect(candidate?.providerInfo).toContain("归属待核");
       expect(candidate?.promptSnapshot).toBe(offline.lockedInput.finalPrompt);
       expect(candidate?.durationSec).toBe(4);
       expect(candidate?.isSelected).toBe(false);

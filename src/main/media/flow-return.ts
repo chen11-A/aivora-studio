@@ -44,6 +44,8 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
   target: { projectId: string; episodeId: string; shotId: string }, manifest: string, video: string,
   confirm: (detail: string, readOnly: boolean, fit?:boolean) => Promise<boolean>) {
   const { projectId, episodeId, shotId } = target;
+  const originalDir = projects.resolveProjectDir(projectId);
+  if (!originalDir) throw Error("作品目录不可用。");
   regular(manifest, 1024 * 1024);
   const raw = readFileSync(manifest);
   const data = JSON.parse(raw.toString("utf8"));
@@ -56,6 +58,9 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
       !/^[a-f0-9]{64}$/.test(b.tail.sourceSha) || ![3,4].includes(b.tail.flowSec))) {
     throw new Error("末段包缺少完整的基底视频或时间信息。");
   }
+  // Schema 1 packages predate the channel digest. Only the fixed Flow route can
+  // still be reconstructed without knowing which configured connection was used.
+  const readOnly = legacy || (b.handoff === undefined && !b.flowExportOnly);
   const verifyTailScope = () => {
     const ws = projects.openProject(projectId);
     const shot = ws.shots.find(s => s.id === shotId && s.episodeId === episodeId);
@@ -70,6 +75,7 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
   const verify = (built: Awaited<ReturnType<typeof rebuild>>) => {
     const expected = JSON.parse(String(built.files.get(built.nativeVideo.manifestFile)));
     if (legacy) delete expected.binding;
+    else if (b.handoff === undefined) delete expected.binding.handoff;
     if (data.localTaskId !== undefined) {
       if (typeof data.localTaskId!=="string" || !/^[a-f0-9-]{36}$/.test(data.localTaskId)) throw Error("任务标识无效。");
       expected.localTaskId = data.localTaskId;
@@ -93,6 +99,15 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
   if (tail && Math.abs(length - tail.flowSec) > 0.06) throw new Error("回片时长与补拍计划不一致。");
   const title = first.plan.shotTitle;
   const note = packs.findTask(projectId,episodeId,shotId,sha(raw),data.localTaskId);
+  const receipt = note?.receipt;
+  if (note && (note.model !== data.model || note.seconds !== data.durationSec || note.promptSha !== data.promptSha256 ||
+      !isDeepStrictEqual(note.slots, data.images.map((i: {role:string;sha256:string}) => i.role + "/" + i.sha256.slice(0,12)))))
+    throw Error("待核单与清单的模型、时长、提示或图片槽位不一致，请重新核对。");
+  if (receipt?.status === "not-sent") throw Error("本机记录为未发送，请先人工核对并修正记录，勿重复提交。");
+  const pending = !b?.handoff || !receipt?.remoteId || !receipt.account || !receipt.project ||
+    receipt.output === undefined || !receipt.slotsChecked || !receipt.contextChecked ||
+    receipt.status === "unknown" || Math.abs(length - data.durationSec) > 0.06;
+  const attribution = pending ? "归属待核" : "仅有人工记录";
   const overlap=tail ? await compareCut(verifyTailScope().file,tail.firstFrameIndex,
     video,edit?.mode==="native"?edit.startFrame:0) : "";
   const summary = [
@@ -101,7 +116,12 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
     "首帧 " + (data.images.find((i: {role:string}) => i.role === "first_frame")?.sha256.slice(0, 12) ?? "无"),
     ...data.images.map((i: {role:string;sha256:string}, index: number) =>
       "图片槽 " + (index + 1) + " · " + i.role + " · " + i.sha256.slice(0, 12)),
-    "网页额外指令与上传顺序无法自动核实，请按槽位人工比对。",
+    "Flow 网页手工交接 · " + attribution + "。不会自动重发或采用。请勿按文件名或下载顺序认领。",
+    "账号 " + (receipt?.account ?? "待核") + " · 项目 " + (receipt?.project ?? "待核") +
+      " · 全局指令与历史 " + (receipt?.contextChecked ? "手填已核" : "待核") +
+      " · 上传槽位 " + (receipt?.slotsChecked ? "手填已核" : "待核"),
+    ...(Math.abs(length - data.durationSec) > 0.06 ? ["实际时长与交接计划不符，请确认来源与裁切。"] : []),
+    ...(readOnly ? ["旧包缺少镜头或渠道依据，仅供核对。"] : []),
     note ? "本机待核单 " + note.id.slice(0,8) + " · 手填记录 " + (note.receipt?.remoteId ?? "无任务号") +
       " · 输出 " + (note.receipt?.output ?? "未知") + " · 点数 " + (note.receipt?.credits ?? "未知") +
       "。请逐项核实，不据此自动认领。" : "没有对应的本机记录。仅可人工核实归属。",
@@ -112,8 +132,14 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
     "回片 " + path.basename(video) + " · " + length.toFixed(2) + " 秒 · " + digest.slice(0, 12),
     "仅核对本地文件。无法证明网页使用了这些输入、实际模型或费用。",
   ].join("\n");
-  const agreed = await confirm(summary, legacy, Boolean(tail && edit?.mode!=="native"));
-  if (legacy || !agreed) return { ok: false, message: legacy ? "旧包内容已核对，缺少镜头绑定，未导入。" : "已取消关联。" };
+  const expires = Date.now() + 15 * 60_000;
+  const checkApproval = () => {
+    if (Date.now() >= expires || projects.resolveProjectDir(projectId) !== originalDir)
+      throw Error("回片确认已过期或作品目录已变化，请重新核对。");
+  };
+  const agreed = await confirm(summary, readOnly, Boolean(tail && edit?.mode!=="native"));
+  if (readOnly || !agreed) return { ok: false, message: readOnly ? "旧包缺少镜头绑定或渠道依据，未导入。" : "已取消关联。" };
+  checkApproval();
   const cache = tail ? mkdtempSync(path.join(tmpdir(), "aivora-tail-")) : null;
   try {
     const sourceFilePath = cache ? path.join(cache,"replacement.mp4") : video;
@@ -140,10 +166,12 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
       if (!isDeepStrictEqual(note,packs.findTask(projectId,episodeId,shotId,sha(raw),data.localTaskId)))
         throw Error("手填核对记录有变，请重新核对。");
       if (alreadyClaimed(db, digest)) throw new Error("这条回片已归入本作品，未重复认领。");
+      checkApproval();
+      if (dir !== originalDir) throw Error("作品路径已变化。");
       importShotTakeInDb(db, dir, {
         ...target, kind: "video", sourceFilePath, durationSec: tail?.durationSec ?? length, preserveExistingSelection: true,
         flowReturn: { expectedSha256, prompt },
-        providerInfoLabel: ["Flow 手动关联（云端未核实）", "计划 " + data.model, "包 " + sha(raw),
+        providerInfoLabel: ["Flow 手动关联（云端未核实）", attribution, "计划 " + data.model, "包 " + sha(raw),
           "提示 " + data.promptSha256, "首帧 " + (data.images.find((i: {role:string}) => i.role === "first_frame")?.sha256 ?? "无"),
           ...(tail ? ["尾帧 " + data.images[1].sha256, "回片 " + digest, "保留 " + tail.sourceSha + " 前 " + (tail.firstFrameIndex + 1) + " 帧"] : []),
           ...(tail ? [edit ? tail.cut : "旧包手动确认整段适配",overlap] : []),

@@ -1,3 +1,4 @@
+import { gptCatalogEvidence } from "./gpt-catalog-gate";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
@@ -99,6 +100,7 @@ function inspectInput(
       ? { source: "provider" as const, sourceId: input.providerId, modelId: input.modelId }
       : snap.routing.script;
   if (!route) throw new Error("当前辅助任务需要已配置的文本服务。");
+  const catalog = input.kind === "music" ? null : gptCatalogEvidence(snap, route, "script", input.kind === "visual");
   const authorize = (content: string, target?: [string, string]) => {
     // Only the target still (or its contact sheet) leaves the machine. Neighbouring
     // frames and audio used to compute timings are local evidence, not uploads.
@@ -169,7 +171,7 @@ function inspectInput(
             status: account.status,
             accountLabel: account.accountLabel,
             models: account.models,
-            imageInputs: account.catalog.imageInputs,
+            fetchedAt: account.catalog.fetchedAt, imageInputs: account.catalog.imageInputs,
           },
           content,
           mediaHashes,
@@ -310,7 +312,7 @@ function inspectInput(
         input,
         ws,
         route,
-        provider: creds.view,
+        provider: creds.view, catalog,
         content,
         mediaHashes,
         subtitleSnapshot,
@@ -461,7 +463,7 @@ export function consumeAuxiliaryApproval(
     if (
       record.expiresAt <= Date.now() ||
       inspectInput(projects, config, record.input, record.subtitleSnapshot, record.outbound).fingerprint !==
-        record.fingerprint
+        record.fingerprint || record.expiresAt <= Date.now()
     ) {
       throw new Error("内容、媒体或模型连接已变化，请重新查看并确认。");
     }

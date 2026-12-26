@@ -1,3 +1,4 @@
+import { gptCatalogEvidence } from "./gpt-catalog-gate";
 import { CHATGPT_RESOURCE } from "../auth/chatgpt-oauth";
 import { getProjectBudgetSummary } from "./budget-policy";
 import { createHash, randomUUID } from "node:crypto";
@@ -65,6 +66,10 @@ async function metered<T>(input: TextRequest, run: (send: typeof fetch) => Promi
   if ((route && !globalConfig) || (input.approvalId && !outbound)) {
     throw new Error("缺少已确认的连接身份，请重新预览。");
   }
+  const evidence = () => globalConfig && route && rate?.capability === "visual_qc"
+    ? gptCatalogEvidence(globalConfig.getSnapshot(), { source: route.source, sourceId: route.sourceId,
+        modelId: input.modelId }, "script", true) : null;
+  const observed = evidence();
   const locked = globalConfig && route
     ? checkOutboundAccess(projects, globalConfig, projectId, route, scope, outbound)
     : null;
@@ -140,6 +145,7 @@ async function metered<T>(input: TextRequest, run: (send: typeof fetch) => Promi
             throw new Error("作品预算已用尽，已停止会员请求。");
           if (locked && globalConfig) checkOutboundAccess(projects, globalConfig, projectId, locked, scope, locked);
           else assertOutboundRights(db, projectId, scope, revision);
+          if (observed !== evidence()) throw Error("看图目录依据已变化，请重新确认。");
           input.assertCurrent?.();
         }),
       );

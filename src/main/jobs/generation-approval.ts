@@ -1,3 +1,4 @@
+import { gptCatalogEvidence } from "./gpt-catalog-gate";
 import { isOpenAiProject } from "../../shared/openai-catalog";
 import { requestedSeconds } from "./plan-duration-note";
 import { repeatedRepair } from "../../shared/repair-triage";
@@ -94,6 +95,7 @@ export function bindGeneration(plan: GenerationPlan, projects: ProjectStore, con
   if (!plan.canRun || !plan.providerSnapshotJson || plan.flowExportOnly) return;
   const snap = JSON.parse(plan.providerSnapshotJson) as LockedProviderSnapshot;
   const scope = outboundScope(plan, snap);
+  if (plan.kind === "image") snap.gptCatalogEvidence = gptCatalogEvidence(config.getSnapshot(), snap, "image") ?? undefined;
   snap.credentialGeneration = config.identity.generation(snap.source, snap.sourceId);
   snap.billingProject = plan.projectId;
   if (snap.multiSpeechTurns?.length) {
@@ -153,6 +155,8 @@ export function assertGenerationCurrent(plan: GenerationPlan, snap: LockedProvid
   if (!binding || binding.source !== snap.source || binding.sourceId !== snap.sourceId ||
       binding.modelId !== snap.modelId || generationQuote(plan, snap) !== snap.approvedCents)
     throw new Error("模型、路由或报价已变化，请重新确认。");
+  if (plan.kind === "image" && (snap.gptCatalogEvidence ?? null) !== gptCatalogEvidence(config.getSnapshot(), snap, "image"))
+    throw Error("生图目录依据已变化，请重新确认。");
   const problem = lockedModelAvailability(config, snap, plan.kind) ??
     (plan.kind === "speech" ? speechCatalogProblem(config.getSnapshot(), snap, plan.lockedInput) : null);
   if (problem) throw new Error(problem);
