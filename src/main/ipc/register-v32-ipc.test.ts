@@ -90,6 +90,27 @@ describe("v3.2 unified IPC contract & round-trip wiring", () => {
     expect(IPC_INVOKE_SPEC.importAssetImage).toBe(IPC_CHANNELS.IMPORT_ASSET_IMAGE);
   });
 
+  it("protects both added actions with the same frame check and refuses absent approval or target", async () => {
+    const { projects, event } = createHarness();
+    const ws = projects.createProject({ name: "核对 IPC", aspectRatio: "9:16" });
+    const projectId = ws.project.id;
+    for (const channel of [
+      IPC_INVOKE_SPEC.prepareSceneSpatialWorld, IPC_INVOKE_SPEC.generateSceneSpatialWorld,
+      IPC_INVOKE_SPEC.rejectSeamCandidate, IPC_INVOKE_SPEC.importShotTake,
+    ]) {
+      expect(() => handlers.get(channel)!({ ...event, senderFrame: {} }, {})).toThrow("未授权");
+    }
+    const request = { projectId, assetId: "missing", mode: "mesh" };
+    expect(await handlers.get(IPC_INVOKE_SPEC.prepareSceneSpatialWorld)!(event, request)).toMatchObject({ ok: false });
+    expect(await handlers.get(IPC_INVOKE_SPEC.generateSceneSpatialWorld)!(event, request)).toMatchObject({
+      ok: false, message: expect.stringContaining("未确认"),
+    });
+    expect(await handlers.get(IPC_INVOKE_SPEC.rejectSeamCandidate)!(event, {
+      projectId, episodeId: ws.episodes[0]!.id, nextShotId: ws.shots[0]!.id, candidateId: "missing",
+    })).toMatchObject({ ok: false });
+    expect(projects.openProject(projectId).takes).toEqual(ws.takes);
+  });
+
   it("wires FinOps sandbox, budget hardFreeze, Jianying roundtrip, overseas QC, export options, and shot feedback end-to-end", async () => {
     const { root, projects, event } = createHarness();
     const { project, episodes, shots } = projects.createProject({ name: "v32 集成验收", aspectRatio: "9:16" });

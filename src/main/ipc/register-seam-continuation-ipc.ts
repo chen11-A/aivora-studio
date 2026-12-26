@@ -15,6 +15,7 @@ import { analyzeSeamContinuationTask, exportSeamContinuationFlowPack } from "../
 import {
   adoptSeamContinuationCandidate,
   importSeamContinuationCandidate,
+  rejectSeamCandidate,
   submitSeamContinuationViaApi,
 } from "../media/seam-continuation-service";
 import type { GlobalConfigStore } from "../storage/global-store";
@@ -139,6 +140,16 @@ export function registerSeamContinuationIpc(deps: SeamContinuationIpcDeps): void
     },
   );
 
+  handle(
+    SEAM_CONTINUATION_IPC_CHANNELS.SEAM_REJECT_CANDIDATE,
+    async (input: Parameters<typeof rejectSeamCandidate>[1]) => {
+      try {
+        return rejectSeamCandidate({ projects: deps.projects }, input);
+      } catch (error) {
+        return { ok: false, message: error instanceof Error ? error.message : "无法拒绝接缝候选" };
+      }
+    },
+  );
   handle(
     SEAM_CONTINUATION_IPC_CHANNELS.SEAM_UNDO_ADOPTION,
     async (input: Parameters<typeof undoSeamAdoption>[1]) => {

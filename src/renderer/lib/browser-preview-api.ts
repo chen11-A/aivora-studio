@@ -363,6 +363,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       };
     },
     importSceneSpatialWorld: desktopOnly("请在桌面端导入 3D 场景空间文件（.glb / .ply / .splat）"),
+    prepareSceneSpatialWorld: async () => ({ ok: false, message: "请在桌面端准备云端 3D 生成" }),
     generateSceneSpatialWorld: desktopOnly("请在桌面端通过模型中心「3D 空间」路由云端生成场景 3D 空间"),
     confirmFirstFrameCriticalReview: desktopOnly("请在桌面端确认首帧关键条件"),
     prepareFirstFrameCriticalReview: async () => ({ ok: false, conditions: [], message: "请在桌面端核对首帧关键条件" }),
