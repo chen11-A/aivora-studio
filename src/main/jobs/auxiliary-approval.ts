@@ -25,6 +25,7 @@ import {
   type SubtitleTranslationSnapshot,
 } from "../media/subtitle-translation-input";
 import { buildVisionPrompt } from "../media/visual-review-prompt";
+import { CHATGPT_RESOURCE } from "../auth/chatgpt-oauth";
 import { cleanGeminiBase } from "../providers/gemini-http";
 import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { GlobalConfigStore } from "../storage/global-store";
@@ -85,10 +86,97 @@ function inspectInput(
   subtitleSnapshot?: SubtitleTranslationSnapshot,
 ) {
   const ws = projects.openProject(input.projectId);
+  const snap = config.getSnapshot();
   const route =
     input.kind === "music"
       ? { source: "provider" as const, sourceId: input.providerId, modelId: input.modelId }
-      : config.getSnapshot().routing.script;
+      : snap.routing.script;
+
+  if (input.kind === "visual" && route?.source === "oauth" && route.sourceId === "chatgpt-web") {
+    const account = snap.oauthAccounts.find((item) => item.providerId === "chatgpt-web");
+    if (!account || account.status !== "connected" || !account.models.includes(route.modelId)) {
+      throw new Error("ChatGPT 账号未连接或所选模型不在账号目录中，请刷新模型目录后重试。");
+    }
+    if (account.catalog?.imageInputs?.[route.modelId] !== "declared") {
+      throw new Error("当前 ChatGPT 账号目录尚未确认该模型支持图片输入，未发送画面。");
+    }
+    const shot = ws.shots.find((item) => item.id === input.shotId);
+    if (!shot) throw new Error("镜头不存在。");
+    const take = resolveActiveVisualTake(shot, ws.takes);
+    const first = resolveConfirmedFirstFrameTake(shot, ws.takes);
+    const target = take?.kind === "video" ? take : first;
+    if (!target || target.mediaPath.endsWith(".svg")) {
+      throw new Error("当前镜头没有可审阅的图片或视频。");
+    }
+    const win = resolveShotTrimWindow(shot);
+    const trimRangeLabel = `${win.trimInSec.toFixed(2)}–${win.trimOutSec.toFixed(2)} 秒`;
+    const content = buildVisionPrompt({
+      shotTitle: shot.title,
+      visualPrompt: shot.visualPrompt,
+      dialogue: shot.dialogue,
+      speaker: shot.speaker,
+      isVideo: target.kind === "video",
+      trimRangeLabel: target.kind === "video" ? trimRangeLabel : undefined,
+    });
+    const media =
+      target.kind === "video"
+        ? `通过 ChatGPT 静帧视觉接口上传所选视频裁后 ${trimRangeLabel} 的 9 帧拼图；不上传音频或整段视频。`
+        : "通过 ChatGPT 静帧视觉接口上传当前选定静帧图片；不上传音频。";
+    const epShots = ws.shots
+      .filter((item) => item.episodeId === shot.episodeId)
+      .sort((a, b) => a.orderIndex - b.orderIndex);
+    const prev = epShots[epShots.findIndex((item) => item.id === shot.id) - 1];
+    const previous =
+      prev && prev.sceneId === shot.sceneId ? resolveActiveVisualTake(prev, ws.takes) : null;
+    const paths = [
+      ...new Set(
+        [target.mediaPath, first?.mediaPath, previous?.mediaPath].filter((item): item is string =>
+          Boolean(item),
+        ),
+      ),
+    ];
+    const mediaHashes: Array<[string, string]> = paths.map((rel) => {
+      const file = resolveConfinedMediaPath(ws.dirPath, rel);
+      if (!file || !existsSync(file)) {
+        throw new Error("审片素材或参考已丢失，请重新检查。");
+      }
+      return [rel, sha256FileSyncChunked(file)];
+    });
+    const fingerprint = createHash("sha256")
+      .update(
+        JSON.stringify({
+          input,
+          ws,
+          route,
+          oauth: {
+            providerId: account.providerId,
+            status: account.status,
+            accountLabel: account.accountLabel,
+            models: account.models,
+            imageInputs: account.catalog.imageInputs,
+          },
+          content,
+          mediaHashes,
+        }),
+      )
+      .digest("hex");
+    const quote = quotePaidAction({
+      kind: "text",
+      modelId: route.modelId,
+      inputChars: content.length,
+      maxOutputTokens: 4096,
+    });
+    return {
+      fingerprint,
+      content,
+      media,
+      provider: `ChatGPT (${account.accountLabel || "会员账号"})`,
+      endpoint: `${CHATGPT_RESOURCE}/responses`,
+      modelId: route.modelId,
+      quotedCents: quote.quotedCents,
+    };
+  }
+
   if (!route || route.source !== "provider") {
     throw new Error("当前辅助任务需要已配置的文本服务。");
   }

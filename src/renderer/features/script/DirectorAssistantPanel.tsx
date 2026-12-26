@@ -3,6 +3,7 @@ import {
   buildDirectorShotAssistantConnection,
   buildDirectorShotAssistantContext,
 } from "@shared/director-assistant-context";
+import { resolveConfirmedFirstFrameTake } from "@shared/media-selection";
 import type {
   DirectorShotAssistantAttempt,
   DirectorShotAssistantTurn,
@@ -29,6 +30,7 @@ export function DirectorAssistantPanel(props: {
   const [parentTurnId, setParentTurnId] = useState<string | null>(null);
   const [expandedProposalTurnId, setExpandedProposalTurnId] = useState<string | null>(null);
   const [question, setQuestion] = useState("");
+  const [attachStillFrame, setAttachStillFrame] = useState(false);
   const [busy, setBusy] = useState(false);
   const [applyingTurnId, setApplyingTurnId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -71,6 +73,7 @@ export function DirectorAssistantPanel(props: {
   useEffect(() => {
     setParentTurnId(null);
     setExpandedProposalTurnId(null);
+    setAttachStillFrame(false);
     setStatusMessage(null);
   }, [workspace.project.id, currentShotId]);
 
@@ -107,6 +110,17 @@ export function DirectorAssistantPanel(props: {
         )
       : Boolean(route && account?.status === "connected" && account.models.includes(route.modelId));
 
+  const confirmedFrameTake = resolveConfirmedFirstFrameTake(currentShot, workspace.takes);
+  const canAttachChatGptStill = Boolean(
+    route?.source === "oauth" &&
+      route.sourceId === "chatgpt-web" &&
+      account?.status === "connected" &&
+      account.catalog?.imageInputs?.[route.modelId] === "declared" &&
+      confirmedFrameTake &&
+      confirmedFrameTake.mediaSha256 &&
+      !confirmedFrameTake.mediaPath.endsWith(".svg"),
+  );
+
   let approvedHistory = "";
   try {
     approvedHistory = buildDirectorAssistantHistory(turns, parentTurnId);
@@ -134,6 +148,14 @@ export function DirectorAssistantPanel(props: {
         approvedContext,
         approvedConnection: buildDirectorShotAssistantConnection(modelCenter),
         approvedRoute: route,
+        ...(attachStillFrame && canAttachChatGptStill && confirmedFrameTake?.mediaSha256
+          ? {
+              attachStillFrame: {
+                takeId: confirmedFrameTake.id,
+                mediaSha256: confirmedFrameTake.mediaSha256,
+              },
+            }
+          : {}),
       });
       setStatusMessage(res.message);
       if (res.ok) {
@@ -239,8 +261,24 @@ export function DirectorAssistantPanel(props: {
           </label>
 
           <p className="text-[var(--text-muted)] leading-snug">
-            纯回答与可选修改提案分离展示：仅发送所选镜头及前后镜文字证据，不发送图片、视频或音频；AI 看不到实际画面，费用预估未知以供应商账单为准。
+            {attachStillFrame && canAttachChatGptStill
+              ? "已勾选发送本镜已确认静帧（仅一张本地 PNG/JPEG 静帧 + 镜头文字证据，不发送整段视频或音频）；AI 将基于真实静帧回答并可选提出修改提案。"
+              : "纯回答与可选修改提案分离展示：默认仅发送所选镜头及前后镜文字证据，不发送图片、视频或音频；如需 AI 看图，请先使用已声明支持图片的 ChatGPT 模型并显式勾选下方静帧选项。"}
           </p>
+
+          {canAttachChatGptStill && confirmedFrameTake && (
+            <label className="flex items-center gap-1.5 rounded border border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] px-2 py-1.5 text-[11px] text-[var(--text-primary)] cursor-pointer">
+              <input
+                type="checkbox"
+                data-testid="checkbox-assistant-attach-still"
+                checked={attachStillFrame}
+                onChange={(e) => setAttachStillFrame(e.target.checked)}
+              />
+              <span>
+                显式附带当前镜已确认静帧（版本 v{confirmedFrameTake.versionNumber}）供 ChatGPT 看图分析
+              </span>
+            </label>
+          )}
 
           <details className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
             <summary className="cursor-pointer text-[var(--text-secondary)]">

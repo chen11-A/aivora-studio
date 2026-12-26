@@ -59,6 +59,12 @@ function isPidAlive(pid: number): boolean {
  * 3. Cleans up `.aivora-export-*` directories ONLY when owner PID is confirmed dead (crash leftover)
  *    or an unverified legacy directory is older than `unverifiedStaleMs` (default 24h).
  */
+let globalActiveExports = 0;
+
+export function isAnyExportInProgress(): boolean {
+  return globalActiveExports > 0;
+}
+
 export class ExportWriteGuard {
   private activeCount = 0;
   private activeController: AbortController | null = null;
@@ -89,11 +95,13 @@ export class ExportWriteGuard {
   async runGuarded<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const controller = new AbortController();
     this.activeCount += 1;
+    globalActiveExports += 1;
     this.activeController = controller;
     try {
       return await task(controller.signal);
     } finally {
       this.activeCount = Math.max(0, this.activeCount - 1);
+      globalActiveExports = Math.max(0, globalActiveExports - 1);
       if (this.activeController === controller) {
         this.activeController = null;
       }

@@ -17,6 +17,7 @@ import { extractProjectZip, writeProjectZip } from "./zip-archive";
 import { inspectArchiveMedia, type ArchiveMediaIssue } from "./archive-media-validation";
 import { validateArchiveSkillManifest, writeArchiveSkillManifest } from "./archive-skill-manifest";
 import { unbindRestoredExternalPaths, unbindRestoredSnapshot } from "./archive-external-bindings";
+import { directorUndoStateDigest } from "../skills/director-undo-guard";
 
 /**
  * Recursive directory copy via `mkdirSync` + `readdirSync` + `copyFileSync`.
@@ -60,10 +61,6 @@ export async function exportProjectArchive(
     }
 
     const assetsSrc = join(projectDir, "assets");
-    if (existsSync(assetsSrc)) {
-      const assetsDst = join(stage, "assets");
-      copyDirRecursiveSync(assetsSrc, assetsDst);
-    }
     const skillSrc = join(projectDir, ".aivora", "skills");
     const activeSkills = join(projectDir, ".aivora", "active-skills.json");
     if (existsSync(skillSrc)) copyDirRecursiveSync(skillSrc, join(stage, ".aivora", "skills"));
@@ -74,12 +71,18 @@ export async function exportProjectArchive(
     writeArchiveSkillManifest(stage);
     const snapshot = openSqlite(cleanDbPath, { readOnly: true });
     let issues: ArchiveMediaIssue[];
-    try { issues = inspectArchiveMedia(snapshot, stage); } finally { snapshot.close(); }
+    try { issues = inspectArchiveMedia(snapshot, projectDir); } finally { snapshot.close(); }
     const damaged = issues.filter((issue) => issue.kind !== "unverified");
     if (damaged.length && !options?.allowDamaged) throw new Error(`[DAMAGED_CONFIRM]${JSON.stringify(damaged)}`);
     if (damaged.length && options?.expectedDamage && options.expectedDamage !== JSON.stringify(damaged)) throw new Error("素材损坏清单已变化，请重新预览后再导出。");
     writeFileSync(join(stage, ".aivora-backup-report.json"), JSON.stringify({ format: 1, rescue: damaged.length > 0, issues }, null, 2));
-    await writeProjectZip(stage, resolve(outputZipPath));
+    await writeProjectZip(
+      [
+        { zipPrefix: "", diskPath: stage },
+        ...(existsSync(assetsSrc) ? [{ zipPrefix: "assets", diskPath: assetsSrc }] : []),
+      ],
+      resolve(outputZipPath),
+    );
     return { issues, rescue: damaged.length > 0 };
   } finally {
     rmSync(stage, { recursive: true, force: true });
@@ -122,6 +125,18 @@ export async function importProjectArchive(
       if (!row) throw new Error("备份包中找不到作品主记录");
       projectId = row.id;
       projectName = row.name;
+      const validUndoTokens = new Set<string>();
+      for (const snapRow of db.all<{ undo_token: string; snapshot_json: string }>(
+        "SELECT undo_token, snapshot_json FROM director_undo_snapshots WHERE project_id = ?",
+        projectId,
+      )) {
+        try {
+          const parsed = JSON.parse(snapRow.snapshot_json) as { episodeId?: string; createdAssetIds?: string[]; postApplyDigest?: string };
+          if (parsed.episodeId && parsed.postApplyDigest && directorUndoStateDigest(db, parsed.episodeId, parsed.createdAssetIds ?? []) === parsed.postApplyDigest) {
+            validUndoTokens.add(snapRow.undo_token);
+          }
+        } catch { /* validated below during re-key */ }
+      }
       {
         const duplicate = hasProjectId(projectId);
         let newId: string;
@@ -136,14 +151,37 @@ export async function importProjectArchive(
             );
             for (const { name } of tables) {
               // Immutable reviews bind the original project and must not authorize the restored copy.
-              if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name) || name === "director_proposal_baselines" || name === "budget_manual_reviews") continue;
+              // `visual_spec_versions` has an append-only UPDATE trigger, so it is re-keyed via INSERT+DELETE below.
+              if (
+                !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name) ||
+                name === "director_proposal_baselines" ||
+                name === "budget_manual_reviews" ||
+                name === "director_attempt_reviews" ||
+                name === "visual_spec_versions"
+              ) continue;
               const cols = db.all<{ name: string }>(`PRAGMA table_info(${name})`);
               if (cols.some((c) => c.name === "project_id")) {
                 db.run(`UPDATE ${name} SET project_id = ? WHERE project_id = ?`, newId, projectId);
               }
             }
             if (tables.some((t) => t.name === "visual_spec_versions")) {
-              db.run("UPDATE visual_spec_versions SET scope_id = ? WHERE project_id = ? AND scope_type = 'project' AND scope_id = ?", newId, newId, projectId);
+              const vsCols = new Set(db.all<{ name: string }>(`PRAGMA table_info(visual_spec_versions)`).map((c) => c.name));
+              if (vsCols.has("frozen")) {
+                db.run(
+                  `INSERT INTO visual_spec_versions (project_id, scope_type, scope_id, revision, content_json, content_sha256, reason, frozen, created_at)
+                   SELECT ?, scope_type, CASE WHEN scope_type = 'project' AND scope_id = ? THEN ? ELSE scope_id END, revision, content_json, content_sha256, reason, frozen, created_at
+                   FROM visual_spec_versions WHERE project_id = ?`,
+                  newId, projectId, newId, projectId,
+                );
+              } else {
+                db.run(
+                  `INSERT INTO visual_spec_versions (project_id, scope_type, scope_id, revision, content_json, content_sha256, reason, created_at)
+                   SELECT ?, scope_type, CASE WHEN scope_type = 'project' AND scope_id = ? THEN ? ELSE scope_id END, revision, content_json, content_sha256, reason, created_at
+                   FROM visual_spec_versions WHERE project_id = ?`,
+                  newId, projectId, newId, projectId,
+                );
+              }
+              db.run(`DELETE FROM visual_spec_versions WHERE project_id = ?`, projectId);
             }
             unbindRestoredExternalPaths(db);
             if (tables.some((t) => t.name === "director_undo_snapshots")) {
@@ -172,6 +210,15 @@ export async function importProjectArchive(
           note = CASE WHEN note = '' THEN '备份恢复：原授权需人工核对' ELSE note || '；备份恢复：原授权需人工核对' END
           WHERE status = 'reserved'`);
         db.run(`UPDATE jobs SET status = 'unknown', error_message = '备份恢复：原任务状态需核对，禁止直接重发' WHERE status = 'running'`);
+        for (const token of validUndoTokens) {
+          const snapRow = db.get<{ snapshot_json: string }>("SELECT snapshot_json FROM director_undo_snapshots WHERE undo_token = ?", token);
+          if (!snapRow) continue;
+          const parsed = JSON.parse(snapRow.snapshot_json) as { episodeId?: string; createdAssetIds?: string[]; postApplyDigest?: string };
+          if (parsed.episodeId) {
+            parsed.postApplyDigest = directorUndoStateDigest(db, parsed.episodeId, parsed.createdAssetIds ?? []);
+            db.run("UPDATE director_undo_snapshots SET snapshot_json = ? WHERE undo_token = ?", JSON.stringify(parsed), token);
+          }
+        }
       });
     } finally {
       db.close();

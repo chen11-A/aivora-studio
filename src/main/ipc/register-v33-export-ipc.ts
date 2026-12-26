@@ -56,6 +56,7 @@ export function registerV33ExportIpcHandlers(deps: V33IpcDeps): void {
       inspectShotVisuals({
         projects: deps.projects,
         globalConfig: deps.globalConfig,
+        oauth: deps.oauth,
         fetcher,
         projectId: input.projectId,
         shotId: input.shotId,

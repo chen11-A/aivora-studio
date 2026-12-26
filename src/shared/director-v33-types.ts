@@ -183,6 +183,11 @@ export type DirectorShotAssistantRequest = {
   approvedContext: string;
   approvedConnection: string;
   approvedRoute: RouteBinding;
+  /** Optional explicit user consent to send a single local PNG/JPEG still frame to ChatGPT vision. */
+  attachStillFrame?: {
+    takeId: string;
+    mediaSha256: string;
+  } | null;
 };
 
 export type DirectorShotAssistantReply = {

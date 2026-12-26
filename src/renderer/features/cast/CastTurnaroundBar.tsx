@@ -152,10 +152,10 @@ export function CastTurnaroundBar(props: {
         disabled={savingShared}
         onClick={() => void handleSaveToSharedLibrary()}
         className="btn-secondary h-8 w-full justify-center text-[11px]"
-        title="共享库写入暂不可用：跨进程目录与清单安全保护尚未完成"
+        title="将当前角色/场景/道具安全保存到跨作品共享素材库（含目录与同名哈希保护）"
       >
         <FolderHeart className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
-        <span>{savingShared ? "检查中…" : "共享库写入暂不可用（查看原因）"}</span>
+        <span>{savingShared ? "保存中…" : "保存到共享素材库"}</span>
       </button>
     </div>
   );

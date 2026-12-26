@@ -44,6 +44,7 @@ import { StoryGovernanceDrawer } from "../features/story/StoryGovernanceDrawer";
 import { McpControlModal } from "./McpControlModal";
 import { StudioPlayerOverlayPortal } from "./MediaPlayerOverlay";
 import { StudioTopbarProjectMenu } from "./StudioTopbarProjectMenu";
+import { StudioTopbarUndoButtons } from "./StudioTopbarUndoButtons";
 import { useAnimatedPresence } from "./ui/OverlayShell";
 import { SlidingSegmentedControl } from "./ui/SlidingSegmentedControl";
 
@@ -112,7 +113,7 @@ export function StudioShell({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (activeStage !== "cast" && activeStage !== "script") return;
+    if (activeStage !== "cast" && activeStage !== "script" && activeStage !== "delivery") return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (document.querySelector('[role="dialog"]')) return;
       if (
@@ -296,6 +297,7 @@ export function StudioShell({ children }: { children: ReactNode }) {
         <div className="flex items-center justify-end gap-1 sm:gap-1.5 min-w-0">
           {workspace && (
             <>
+              <StudioTopbarUndoButtons />
               <ExternalReturnInboxTopbarWidget
                 projectId={workspace.project.id}
                 episodeId={currentEp?.id ?? null}
