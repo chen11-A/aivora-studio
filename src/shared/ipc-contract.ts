@@ -1,4 +1,4 @@
-import type { PreviewTimelineResult } from "./preview-timeline";
+import type { PreviewTimelineRequest, PreviewTimelineResult } from "./preview-timeline";
 import type {
   Asset,
   AssetKind,
@@ -274,7 +274,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     assetId: string;
   }) => Promise<{ ok: boolean; projectId: string; workspace?: ProjectWorkspace; message: string }>;
   clearProjectBgm: (projectId: string) => Promise<ProjectWorkspace>;
-  getEpisodePreviewTimeline: (input: { projectId: string; episodeId: string }) => Promise<PreviewTimelineResult>;
+  getEpisodePreviewTimeline: (input: PreviewTimelineRequest) => Promise<PreviewTimelineResult>;
   checkFfmpegStatus: () => Promise<FfmpegStatus>;
   preflightExportEpisode: (input: {
     projectId: string;

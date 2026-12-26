@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ProjectWorkspaceSchema } from "@shared/types/domain";
-import { previewSegmentPosition, previewTimelineSnapshotKey, type EpisodePreviewTimeline } from "@shared/preview-timeline";
-import { isDetailFrame, rehearsalSources, singleShotRehearsal } from "./alternate-rehearsal";
+import { previewSegmentPosition, previewTimelineSnapshotKey, rehearsalScope, type EpisodePreviewTimeline } from "@shared/preview-timeline";
+import { isDetailFrame, rehearsalSources, singleShotRehearsal, verifiedTrialPlan } from "./alternate-rehearsal";
 
 function source() {
   const stamp = "2026-12-26T01:00:00Z";
@@ -34,6 +34,16 @@ function source() {
 }
 
 describe("single-transport local rehearsal", () => {
+  it("does not mount a plain editor reply or a verification for another shot", () => {
+    const { ws, shot, timeline } = source();
+    const reply = { ok: true as const, timeline };
+    expect(() => verifiedTrialPlan(ws, shot, reply)).toThrow(/本机文件/);
+    expect(() => verifiedTrialPlan(ws, shot, { ...reply, verifiedRehearsalScope: rehearsalScope(ws, "e", "other") }))
+      .toThrow(/本机文件/);
+    expect(verifiedTrialPlan(ws, shot, { ...reply, verifiedRehearsalScope: rehearsalScope(ws, "e", "s") })
+      .sources.visual.id).toBe("v5");
+  });
+
   it("reverses the crop at the same cut without changing source frames, original sound or the saved timeline", () => {
     const { ws, shot, timeline } = source();
     const before = JSON.stringify([ws, timeline]);

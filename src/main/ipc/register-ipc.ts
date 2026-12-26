@@ -18,6 +18,8 @@ import type { GenerationJobQueue } from "../jobs/job-queue";
 import type { ExportWriteGuard } from "../media/export-guard";
 import { exportEpisodeToMp4 } from "../media/export-pipeline";
 import { getEpisodePreviewTimeline } from "../media/preview-timeline";
+import { verifiedRehearsalTimeline } from "../media/alternate-rehearsal";
+import type { PreviewTimelineRequest } from "../../shared/preview-timeline";
 import { preflightEpisodeExport } from "../media/export-preflight";
 import { probeFfmpegStatus } from "../media/ffmpeg-locator";
 
@@ -67,8 +69,10 @@ export function registerIpcHandlers(deps: {
     confirmFirstFrameCriticalReview(deps.projects, input.projectId, input.shotId, input.acknowledged, input.expectedDigest));
   handle(IPC_CHANNELS.PREPARE_FIRST_FRAME_CRITICAL_REVIEW, (input: { projectId: string; shotId: string }) =>
     prepareFirstFrameCriticalReview(deps.projects, input.projectId, input.shotId));
-  handle(IPC_CHANNELS.GET_EPISODE_PREVIEW_TIMELINE, (input: { projectId: string; episodeId: string }) =>
-    getEpisodePreviewTimeline({ workspace: deps.projects.openProject(input.projectId), episodeId: input.episodeId }),
+  handle(IPC_CHANNELS.GET_EPISODE_PREVIEW_TIMELINE, (input: PreviewTimelineRequest) =>
+    input.rehearsal === undefined
+      ? getEpisodePreviewTimeline({ workspace: deps.projects.openProject(input.projectId), episodeId: input.episodeId })
+      : verifiedRehearsalTimeline(input, () => deps.projects.openProject(input.projectId)),
   );
   handle(IPC_CHANNELS.LIST_PROJECTS, () => deps.projects.listProjects());
   handle(IPC_CHANNELS.CREATE_PROJECT, (input: CreateProjectInput) =>

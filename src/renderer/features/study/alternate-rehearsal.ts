@@ -2,7 +2,9 @@ import {
   isAudioMediaPath, isImageMediaPath, isSvgPlaceholderPath, isVideoMediaPath,
   resolveActivePreservedNativeAudio, resolveActiveVisualTake, resolveEffectiveSpeechTake,
 } from "@shared/media-selection";
-import { previewTimelineSnapshotKey, type EpisodePreviewTimeline } from "@shared/preview-timeline";
+import {
+  previewTimelineSnapshotKey, rehearsalScope, type EpisodePreviewTimeline, type PreviewTimelineResult,
+} from "@shared/preview-timeline";
 import type { ProjectWorkspace, Shot } from "@shared/types/domain";
 import { failedReview } from "../../lib/candidate-review";
 import type { Purpose } from "./techniques";
@@ -62,6 +64,14 @@ export function rehearsalSources(ws: ProjectWorkspace, shot: Shot) {
   const notice = !speech && shot.audioMode !== "native_dialogue" && status.state === "stale" ?
     "原配音或保留原声与当前台词不一致，请在剪辑页核对。" : "";
   return { visual, speech, preserved, notice, silent: !sounds.length, sound: sounds.join(" + ") || "无启用的可用声轨，本次静音" };
+}
+
+export function verifiedTrialPlan(ws: ProjectWorkspace, shot: Shot, reply: PreviewTimelineResult) {
+  if (!reply.ok) throw new Error(reply.message);
+  if (reply.verifiedRehearsalScope !== rehearsalScope(ws, shot.episodeId, shot.id)) {
+    throw new Error("没有收到本镜画面与声源的本机文件核对结果，请在新版桌面端重新确认。");
+  }
+  return singleShotRehearsal(ws, shot, reply.timeline);
 }
 
 export function singleShotRehearsal(ws: ProjectWorkspace, shot: Shot, timeline: EpisodePreviewTimeline) {
