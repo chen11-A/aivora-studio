@@ -25,6 +25,7 @@ export function bindVideoControls(plan: GenerationPlan, snapshot: LockedProvider
       spatialText: spatial?.text === true, spatialImage: spatial?.image === true,
       spatialMotion: spatial?.motion === true, slotsRecorded: !!slots,
       motion: motion ? locked.referenceVideoMediaSha256 ?? null : null,
+      direction: plan.visualInputs?.direction,
       prompt: digest(locked.finalPrompt),
     },
   });

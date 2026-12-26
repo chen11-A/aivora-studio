@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { spatialRoles } from "@shared/direction-trace";
 import type { GenerationPlan } from "@shared/types/jobs";
 import { getDesktopClient } from "../lib/desktop-client";
 
@@ -25,8 +26,15 @@ export function VisualInputSummary({ plan }: { plan: GenerationPlan }) {
     spatial.motion && "沙盘运镜视频",
   ].filter(Boolean);
   const textOnly = !images.length && !video;
-  const chosen = new Set(images.map((image) => image.mediaPath));
-  const omitted = (plan.lockedInput.referenceItems ?? []).filter((item) => !chosen.has(item.mediaPath));
+  const local = inputs.direction ? spatialRoles(inputs.direction) : [];
+  const remaining = [...images];
+  const omitted = (plan.lockedInput.referenceItems ?? []).filter(item => {
+    const i = remaining.findIndex(image => image.mediaPath === item.mediaPath &&
+      image.mediaSha256 === item.mediaSha256 && image.role === item.role && image.assetId === item.assetId);
+    if (i < 0) return true;
+    remaining.splice(i, 1);
+    return false;
+  });
   return (
     <section data-testid="planned-visual-inputs" className="rounded-xl border border-[var(--border-subtle)] p-3 text-[12px] text-[var(--text-secondary)] space-y-1.5">
       <div className="font-semibold text-[var(--text-primary)]">
@@ -48,6 +56,10 @@ export function VisualInputSummary({ plan }: { plan: GenerationPlan }) {
           : <p>上一镜「{upstream.shotTitle}」的末帧未确认为本次输入。请核对下方参考图。</p>)}
       {plan.kind === "video" && textOnly &&
         <p className="text-[var(--accent-amber-text)]">没有上传上一镜画面。需要连拍效果时，请先核对上一镜末帧，再设为本镜首帧。</p>}
+      {inputs.direction?.eventId && <p>技法应用记录 {inputs.direction.eventId.slice(0, 8)} · 编号仅存本机</p>}
+      {local.length > 0 && <p>本地沙盘 · {local.join("、")}。模型文件不随请求发送。</p>}
+      {plan.kind === "video" && images.some(image => image.role === "last_frame") &&
+        <p>尾图是结束构图参考。请核实是否为同机位实图，无法单凭首尾两图保证中间夹持动作。</p>}
       {spatialInputs && <p data-testid="spatial-input-summary">
         3D 预演 · {spatialInputs.length ? spatialInputs.join("、") : "未带入"}
         {!spatial?.motion && "。不发送沙盘视频"}{!spatial?.image && "。不发送沙盘图片"}

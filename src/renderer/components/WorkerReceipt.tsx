@@ -1,4 +1,5 @@
 import type { Job } from "@shared/types/domain";
+import { spatialRoles } from "@shared/direction-trace";
 
 const sha = (value: unknown): string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value) ? value : "";
 const role = (value: unknown) => value === "first_frame" ? "首图" : value === "last_frame" ? "尾图" :
@@ -12,6 +13,8 @@ export function WorkerReceipt({ job }: { job: Job }) {
     const google = snap?.protocol === "gemini-official";
     const plan = snap?.controlPlan;
     const proof = worker ? snap.workerReceipt : google ? snap.googleControlReceipt : undefined;
+    const local = plan?.direction ? spatialRoles(plan.direction) : [];
+    const event = plan?.direction?.eventId;
     const prepared = snap?.requestSnapshot?.referenceItems;
     const slots = snap?.requestSnapshot?.sentReferenceItems;
     if (!plan && !proof && !Array.isArray(slots)) return null;
@@ -23,6 +26,8 @@ export function WorkerReceipt({ job }: { job: Job }) {
       sha(plan.motion) !== sha(proof.video)));
     return <details className="break-all text-xs">
       <summary>{worker ? "Worker" : google ? "Google" : "视频"} 控制证据 · {job.remoteTaskId ? "已记录任务号" : "受理待核"}</summary>
+      {typeof event === "string" && /^[a-f0-9-]{36}$/i.test(event) && <p>技法应用记录 {event.slice(0, 8)}</p>}
+      {local.length > 0 && <p>本地布置 · {local.join("、")}。下方只按发送摘要判断输入。</p>}
       <p>本地 · {Array.isArray(prepared) ? prepared.length + " 张备选参考" : "未记录参考清单"}。
         {plan?.hasSpatialPlan ? "已记录空间方案，简化预演不等于实拍或回片。" : "空间预演来源待核。"}</p>
       <p>批准 · {Array.isArray(slots) ? slots.length + " 个拟发图片槽" : "旧任务缺槽位记录"}。

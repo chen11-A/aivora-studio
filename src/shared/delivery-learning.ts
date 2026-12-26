@@ -25,9 +25,11 @@ export function publishedUses(ws: ProjectWorkspace) {
 export function measureDelivery(ws: ProjectWorkspace, rows: AssessedDispatch[]) {
   const byJob = new Map<string, typeof ws.takes>();
   const used = publishedUses(ws);
+  const outputs = new Map(ws.takes.map(t => [t.id,t]));
   const targets = new Set<string>();
   const qualifiedRanges = new Map<string, Array<[number, number]>>();
   const groups = new Map<string, { returned: number; declined: number; passed: number; missing: number;
+    attempts: number; costCents: number; pendingCost: number; membership: boolean; incomplete: boolean;
     generated: number; qualified: number; first: number; firstUsed: number; unknownUse: number; repeated: number; sameInput: number; unclassified: number; firstPassed: number; unreviewed: number; usedSeconds: number }>();
   const declined = new Set<string>();
   const incidents = new Map<string, Set<string>>();
@@ -44,15 +46,27 @@ export function measureDelivery(ws: ProjectWorkspace, rows: AssessedDispatch[]) 
     if (row.kind !== "video" || !row.shotId) continue;
     const group = [row.channel, row.modelGroup ?? "未知模型", modes[row.inputMode ?? ""] ?? "输入待核"].join(" · ");
     const g = groups.get(group) ?? { returned: 0, declined: 0, passed: 0, missing: 0, generated: 0,
+      attempts: 0, costCents: 0, pendingCost: 0, membership: false, incomplete: false,
       qualified: 0, first: 0, firstUsed: 0, unknownUse: 0, repeated: 0, sameInput: 0, unclassified: 0, firstPassed: 0, unreviewed: 0, usedSeconds: 0 };
     groups.set(group, g);
+    g.attempts++;
+    g.membership ||= row.membership;
+    if (row.cents != null && Number.isFinite(row.cents) && row.cents >= 0 && row.outcome !== "pending")
+      g.costCents += row.cents;
+    else g.pendingCost++;
+    if (!row.jobId || !row.modelGroup || !modes[row.inputMode ?? ""] || !row.channel || row.channel === "渠道未注明")
+      g.incomplete = true;
     const candidates = row.jobId ? byJob.get(row.jobId) : undefined;
     const take = candidates?.length === 1 && candidates[0]?.shotId === row.shotId ? candidates[0] : undefined;
     if (row.outcome !== "returned") continue;
     const match = used.get(row.shotId);
-    const known = match && match.episodeId === ws.shots.find(s => s.id === row.shotId)?.episodeId &&
+    const known = match && match.episodeId === shots.get(row.shotId)?.episodeId &&
       match.item.hash && take?.mediaSha256;
     const included = known && match && take && match.item.takeId === take.id && match.item.hash === take.mediaSha256;
+    if (!take || !known || row.decision === "unseen") g.incomplete = true;
+    const output = match && outputs.get(match.item.takeId);
+    if (!output || output.shotId !== row.shotId || output.mediaSha256 !== match?.item.hash ||
+        output.providerInfo === "FFmpeg 无损帧级拼接" || output.inkProtection !== undefined) g.incomplete = true;
     if (!targets.has(row.shotId) && take?.mediaSha256) {
       targets.add(row.shotId);
       if (!known) g.unknownUse++;
@@ -63,6 +77,9 @@ export function measureDelivery(ws: ProjectWorkspace, rows: AssessedDispatch[]) 
         if (row.decision === "unseen") g.unreviewed++;
       }
     }
+    if (included && row.decision === "pass" && (!take?.durationSec || !match ||
+      !Number.isFinite(match.item.from) || !Number.isFinite(match.item.to) ||
+      match.item.from < 0 || match.item.to <= match.item.from || match.item.to > take.durationSec + .001)) g.incomplete = true;
     if (included && match && row.decision === "pass" && take?.durationSec) {
       const interval: [number, number] = [Math.max(0, match.item.from), Math.min(take.durationSec, match.item.to)];
       if (interval[1] > interval[0]) {

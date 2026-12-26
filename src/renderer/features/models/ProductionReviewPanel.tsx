@@ -1,4 +1,5 @@
 import { AudienceReview } from "./AudienceReview";
+import { DirectionHistory } from "./DirectionHistory";
 import { measureDelivery } from "@shared/delivery-learning";
 import { useEffect, useMemo, useState } from "react";
 import type { ProjectWorkspace } from "@shared/types/domain";
@@ -142,6 +143,7 @@ export function ProductionReviewPanel({ workspace }: { workspace: ProjectWorkspa
         try { localStorage.removeItem(key); setLog(undefined); } catch { setError("无法删除附加记录。"); }
       }}>清除此作品附加记录（账本保留）</button>}
       <button type="button" className="btn-secondary" onClick={() => setRefresh(v => v + 1)}>刷新作品账本</button>
+      {open && <DirectionHistory workspace={workspace} />}
       <AudienceReview key={key} workspace={workspace} recording={recording && Boolean(key)} log={log} save={save}/>
       {rows && <>
         <p>累计派发 {stats.total} · 返回 {stats.returned} · 待核 {stats.pending} · 取消 {stats.cancelled} · 失败或释放 {percent(stats.failed, stats.returned + stats.failed)}（仅计终态，排除取消）</p>
@@ -152,7 +154,12 @@ export function ProductionReviewPanel({ workspace }: { workspace: ProjectWorkspa
           {records.map(([group, g]) => <p key={group}>{group} · 首个有效回片合格 {percent(g.firstPassed, g.first)} · 同组入片 {percent(g.firstUsed, g.first)} · 其中未审 {g.unreviewed}
             （另有 {g.unknownUse} 镜待核） · 回片 {g.returned} · 原速确认合格 {g.passed} · 退回 {g.declined}
             （跨组同镜累计再退 {g.repeated}，同条件同类再退 {g.sameInput}，归因待核 {g.unclassified}） · 每合格秒消耗的回片秒数 {g.missing || !g.qualified ? "未知" : (g.generated / g.qualified).toFixed(2)}
-            {g.missing > 0 && "，缺少完整时长"} · 每合格入片秒消耗回片秒数 {g.missing || g.usedSeconds <= 0 ? "未知" : (g.generated / g.usedSeconds).toFixed(2)}</p>)}
+            {g.missing > 0 && "，缺少完整时长"} · 每合格入片秒消耗回片秒数 {g.missing || g.usedSeconds <= 0 ? "未知" : (g.generated / g.usedSeconds).toFixed(2)}
+            {" · "}共 {g.attempts} 次视频尝试 · 每合格入片秒费用 {g.membership ? "会员额度另计" :
+              g.incomplete || g.pendingCost || g.missing || !(g.usedSeconds > 0) ? "待核" :
+              "$" + (g.costCents / 100 / g.usedSeconds).toFixed(4)}
+            {g.first < 3 && " · 样本少，不作排名"}</p>)}
+          <p>费用按该组所有视频尝试的已结金额除以合格入片的原速秒数，含废片成本。未审、未发布、局部拼接、纸面合成或金额不全时不算单价。人工、积分与后期修字分开。</p>
           <p>同镜再退跨渠道累计。同条件再退只计同渠道、模型组、模式、输入摘要、失败拍和单一意见分类下的不同源片。分类取自当前审片意见，不能归责模型。</p>
           <p>合格入片秒数按组对同一源片区间求并集，不计定格与重复使用。模型按本作品匿名分组。回片时长按关联候选计，不代表平台计费秒数。模型判断、人工认可、入片和观众理解分开记录。</p>
         </details>
@@ -174,7 +181,7 @@ export function ProductionReviewPanel({ workspace }: { workspace: ProjectWorkspa
                 }} /></label> : <> · 自报退款（美分） {log?.refunds?.[c.channel] ?? "未知"}</>}
           </>}
         </p>)}
-        <p>同名服务合并匿名显示。每镜成本包含本作品该渠道所有尝试，除以已有合格版的目标镜数。未知金额不按零计。会员、网页积分单列。退款仅作自报，未改变账本。</p>
+        <p>同名服务合并匿名显示。每镜成本包含本作品该渠道所有尝试，除以全作品已有合格版的目标镜数，用于分摊全片开支，不能当作该模型单价。未知金额不按零计。会员、网页积分单列。退款仅作自报，未改变账本。</p>
         <details><summary>逐次明细与原速确认</summary>
           <ol className="max-h-56 space-y-2 overflow-y-auto break-words">
             {assessed.map((row, i) => {

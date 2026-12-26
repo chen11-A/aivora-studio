@@ -1,3 +1,4 @@
+import { directionTrace } from "../../shared/direction-trace";
 import { shotDecisionBasis } from "./sample-approval";
 import { xaiMediaProblem } from "../../shared/xai-api";
 import { approvalEditBasis } from "../jobs/approval-edit-basis";
@@ -445,6 +446,7 @@ export function buildGenerationPlan(params: {
     estimatedSec: input.kind === "video" ? (qualityTier === "draft" && tierSpec?.nativeDraftSupported ? 35 : 60) : 12,
     promptPreview,
     visualInputs: shot && !isPortrait && input.kind !== "speech" ? {
+      direction: input.kind === "video" ? directionTrace(ws, shot, performance.summary.usedPerformanceSheet) : undefined,
       images: sentReferenceItems,
       verifiedTailFrame: tail?.reason === null && sentReferenceItems.some((r) => r.mediaPath === confirmedFirstFrame?.mediaPath) || undefined,
       video: usesMotionVideo,

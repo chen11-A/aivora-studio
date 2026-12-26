@@ -150,6 +150,10 @@ export function detectGenerationPlanDrift(
 
   const isEndFrameImage = plan.kind === "image" && (plan.targetRole ?? locked.targetRole) === "end_frame";
   const performance = preparePerformanceSheet(ws, shot, plan.kind);
+  if (plan.kind === "video" && plan.visualInputs?.direction?.eventId !==
+    (performance.summary.usedPerformanceSheet ? shot.performanceSheet?.technique?.eventId : undefined)) {
+    reasons.push("导演技法已更换或撤回");
+  }
   const confirmedFirstFrame =
     plan.kind === "video" || isEndFrameImage
       ? resolveConfirmedFirstFrameTake(shot, ws.takes)

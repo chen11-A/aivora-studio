@@ -234,6 +234,7 @@ export type GenerationPlan = {
   promptPreview: string;
   /** Built with the provider's upload rules, before any request has been sent. */
   visualInputs?: {
+    direction?: import("../direction-trace").DirectionTrace;
     verifiedTailFrame?: boolean;
     images: LockedReferenceMediaItem[];
     video: boolean;
