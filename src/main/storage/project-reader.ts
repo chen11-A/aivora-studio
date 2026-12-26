@@ -320,6 +320,64 @@ export function readEpisodeByIdFromDb(db: SqliteDriver, episodeId: string): Epis
   return rowToEpisode(row, resolveLatestAppliedScriptShaMap(db));
 }
 
+export function rowToAsset(r: Record<string, unknown>): Asset {
+  const mediaPath = r.media_path ? String(r.media_path) : null;
+  let parsedCandidates: string[] = [];
+  try {
+    const arr = JSON.parse(String(r.candidate_paths_json ?? "[]")) as unknown;
+    if (Array.isArray(arr)) {
+      parsedCandidates = arr.filter((v): v is string => typeof v === "string" && v.length > 0);
+    }
+  } catch {
+    parsedCandidates = [];
+  }
+  if (mediaPath && !parsedCandidates.includes(mediaPath)) {
+    parsedCandidates = [mediaPath, ...parsedCandidates];
+  }
+  let spatialWorld: Asset["spatialWorld"] = null;
+  if (r.spatial_world_json) {
+    try {
+      const parsed = SceneSpatialWorldSchema.safeParse(JSON.parse(String(r.spatial_world_json)));
+      if (parsed.success) spatialWorld = parsed.data;
+    } catch {
+      spatialWorld = null;
+    }
+  }
+  return {
+    id: String(r.id),
+    projectId: String(r.project_id),
+    kind: r.kind as AssetKind,
+    name: String(r.name),
+    description: String(r.description ?? ""),
+    lightingNotes: String(r.lighting_notes ?? ""),
+    spatialWorld,
+    mediaPath,
+    mediaSha256: r.media_sha256 ? String(r.media_sha256) : null,
+    candidatePaths: parsedCandidates,
+    lockedRef: Number(r.locked_ref) === 1,
+    voiceId: r.voice_id ? String(r.voice_id) : null,
+    updatedAt: String(r.updated_at),
+    ...parseAssetV3Fields(r),
+  };
+}
+
+export function rowToTake(r: Record<string, unknown>): Take {
+  return {
+    id: String(r.id),
+    shotId: String(r.shot_id),
+    kind: r.kind as TakeKind,
+    versionNumber: Number(r.version_number),
+    mediaPath: String(r.media_path),
+    mediaSha256: r.media_sha256 ? String(r.media_sha256) : null,
+    promptSnapshot: String(r.prompt_snapshot ?? ""),
+    providerInfo: String(r.provider_info ?? ""),
+    isSelected: Number(r.is_selected) === 1,
+    durationSec: r.duration_sec === null ? null : Number(r.duration_sec),
+    ...parseTakeMetaFields(r),
+    createdAt: String(r.created_at),
+  };
+}
+
 export function readWorkspaceFromDb(
   db: SqliteDriver,
   projectId: string,
@@ -349,46 +407,7 @@ export function readWorkspaceFromDb(
 
   const assets: Asset[] = db
     .all<Record<string, unknown>>(`SELECT * FROM assets ORDER BY updated_at DESC`)
-    .map((r) => {
-      const mediaPath = r.media_path ? String(r.media_path) : null;
-      let parsedCandidates: string[] = [];
-      try {
-        const arr = JSON.parse(String(r.candidate_paths_json ?? "[]")) as unknown;
-        if (Array.isArray(arr)) {
-          parsedCandidates = arr.filter((v): v is string => typeof v === "string" && v.length > 0);
-        }
-      } catch {
-        parsedCandidates = [];
-      }
-      if (mediaPath && !parsedCandidates.includes(mediaPath)) {
-        parsedCandidates = [mediaPath, ...parsedCandidates];
-      }
-      let spatialWorld: Asset["spatialWorld"] = null;
-      if (r.spatial_world_json) {
-        try {
-          const parsed = SceneSpatialWorldSchema.safeParse(JSON.parse(String(r.spatial_world_json)));
-          if (parsed.success) spatialWorld = parsed.data;
-        } catch {
-          spatialWorld = null;
-        }
-      }
-      return {
-        id: String(r.id),
-        projectId: String(r.project_id),
-        kind: r.kind as AssetKind,
-        name: String(r.name),
-        description: String(r.description ?? ""),
-        lightingNotes: String(r.lighting_notes ?? ""),
-        spatialWorld,
-        mediaPath,
-        mediaSha256: r.media_sha256 ? String(r.media_sha256) : null,
-        candidatePaths: parsedCandidates,
-        lockedRef: Number(r.locked_ref) === 1,
-        voiceId: r.voice_id ? String(r.voice_id) : null,
-        updatedAt: String(r.updated_at),
-        ...parseAssetV3Fields(r),
-      };
-    });
+    .map(rowToAsset);
 
   const scenes: Scene[] = db
     .all<Record<string, unknown>>(`SELECT * FROM scenes ORDER BY order_index ASC`)
@@ -426,20 +445,7 @@ export function readWorkspaceFromDb(
 
   const takes: Take[] = db
     .all<Record<string, unknown>>(`SELECT * FROM takes ORDER BY version_number ASC`)
-    .map((r) => ({
-      id: String(r.id),
-      shotId: String(r.shot_id),
-      kind: r.kind as TakeKind,
-      versionNumber: Number(r.version_number),
-      mediaPath: String(r.media_path),
-      mediaSha256: r.media_sha256 ? String(r.media_sha256) : null,
-      promptSnapshot: String(r.prompt_snapshot ?? ""),
-      providerInfo: String(r.provider_info ?? ""),
-      isSelected: Number(r.is_selected) === 1,
-      durationSec: r.duration_sec === null ? null : Number(r.duration_sec),
-      ...parseTakeMetaFields(r),
-      createdAt: String(r.created_at),
-    }));
+    .map(rowToTake);
 
   const jobs: Job[] = db
     .all<Record<string, unknown>>(`SELECT * FROM jobs ORDER BY created_at DESC LIMIT 100`)

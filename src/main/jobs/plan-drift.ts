@@ -1,4 +1,5 @@
-import { invalidShotSpeaker } from "./speech-turn-plan";
+import { invalidShotSpeaker, speechTurnBindings } from "./speech-turn-plan";
+import { resolveSpeechOwner } from "../../shared/speech-selection";
 import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "../../shared/script-sync";
 import { firstFrameCriticalBlock } from "../jobs/first-frame-critical-review";
 import { COMPOSITION_TRIAL_LABEL } from "../../shared/types/spatial-stage";
@@ -120,15 +121,23 @@ export function detectGenerationPlanDrift(
     if ((shot.dialogueTurns?.length ?? 0) !== (locked.speechTurns?.length ?? 0)) {
       reasons.push("逐句对白轮次");
     }
+    const owner = shot.dialogueTurns?.length ? null : resolveSpeechOwner(shot, ws.assets);
+    if (!shot.dialogueTurns?.length && (!owner || !locked.speechOwner ||
+        owner.speaker !== locked.speechOwner.speaker || owner.speakerAssetId !== locked.speechOwner.speakerAssetId)) {
+      reasons.push("说话人身份");
+    }
+    if (locked.speechTurnBindings !== undefined && locked.speechTurnBindings !== speechTurnBindings(shot, ws.assets)) {
+      reasons.push("逐句身份或裁点");
+    }
     if (invalidShotSpeaker(shot, ws.assets)) reasons.push("说话人绑定");
     const curText = shot.dialogue.trim();
-    const curVoice = resolveShotSpeechVoiceId(shot, ws.assets);
+    const curVoice = owner?.voiceId ?? resolveShotSpeechVoiceId(shot, ws.assets);
     if (curText !== locked.finalPrompt) reasons.push("台词");
     if (curVoice !== locked.speechVoice) reasons.push("音色");
     if (!plan.speechStyleSkipped && (shot.speechStyle?.trim() ?? "") !== (locked.speechStyle ?? "")) {
       reasons.push("读法");
     }
-    if (shot.speakerStatus === "unconfirmed" || !shot.speaker.trim()) {
+    if (shot.speakerStatus !== "confirmed" || !shot.speaker.trim()) {
       reasons.push("说话人未确认");
     }
     return { drifted: reasons.length > 0, reasons };

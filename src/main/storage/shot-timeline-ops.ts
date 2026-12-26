@@ -280,7 +280,7 @@ function splitLocked(db: SqliteDriver, input: Parameters<typeof splitShotAtTimeI
   );
   const formatSplitSpeechSnap = (text: string): string => {
     if (!shouldSyncSpeechSnap || !parsedSpeechSnap) return origSpeechSnap ?? "";
-    return parsedSpeechSnap.voiceId ? buildSpeechSnapshot(text, parsedSpeechSnap.voiceId, parsedSpeechSnap.speechStyle) : text.trim();
+    return parsedSpeechSnap.voiceId ? buildSpeechSnapshot(text, parsedSpeechSnap.voiceId, parsedSpeechSnap.speechStyle, parsedSpeechSnap.owner ?? undefined) : text.trim();
   };
 
   const snapshot: ShotSplitRestoreSnapshot = {

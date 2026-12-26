@@ -120,7 +120,7 @@ export function computeEpisodeExportSnapshotDigest(
         overlayCard: shot.overlayCard ?? null,
         speaker: shot.speaker,
         ...(needsDialogueListening(shot) ? {
-          listeningVersion: 1,
+          listeningVersion: (shot.dialogueTurns?.filter(turn => turn.text.trim()).length ?? 0) > 1 ? 2 : 1,
           speakerAssetId: shot.speakerAssetId ?? null,
           speakerStatus: shot.speakerStatus,
           dialogueTurns: shot.dialogueTurns ?? [],

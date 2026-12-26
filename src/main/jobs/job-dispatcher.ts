@@ -411,7 +411,7 @@ export async function dispatchGenerationJob(ctx: {
       kind: "speech",
       media,
       message: "对白配音候选已生成（未覆盖当前定稿，确认后再采用）",
-      promptSnapshotOverride: buildSpeechSnapshot(locked.finalPrompt, voice, locked.speechStyle),
+      promptSnapshotOverride: buildSpeechSnapshot(locked.finalPrompt, voice, locked.speechStyle, locked.speechOwner),
     };
   }
 

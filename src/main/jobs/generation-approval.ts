@@ -16,7 +16,7 @@ export function generationQuote(plan: GenerationPlan, snap: LockedProviderSnapsh
 }
 
 // Match the dispatcher branches. Speech sends text and voice identifiers, not a local audio file.
-function outboundScope(plan: GenerationPlan) {
+function outboundScope(plan: GenerationPlan, snap: LockedProviderSnapshot) {
   const input = plan.lockedInput;
   const kinds: ("text" | "image" | "video")[] = ["text"];
   const paths = new Set<string>(), digests = new Set<string>(), assetIds = new Set<string>();
@@ -26,7 +26,13 @@ function outboundScope(plan: GenerationPlan) {
     if (digest) digests.add(digest);
     if (asset) assetIds.add(asset);
   };
+  if (plan.assetId) assetIds.add(plan.assetId);
+  for (const ref of plan.injectedRefs) assetIds.add(ref.assetId);
+  if (input.speechOwner?.speakerAssetId) assetIds.add(input.speechOwner.speakerAssetId);
+  for (const turn of snap.multiSpeechTurns ?? []) if (turn.speakerAssetId) assetIds.add(turn.speakerAssetId);
   if (!plan.assetId && plan.kind !== "speech") {
+    for (const ref of snap.requestSnapshot?.sentReferenceItems ?? [])
+      add(ref.mediaPath, ref.mediaSha256, ref.assetId);
     const multi = plan.kind === "image" || (input.videoGenMode === "multimodal_ref" && plan.protocol !== "oauth-grok");
     const refs = multi ? input.referenceItems ?? [] : [];
     for (const ref of refs) add(ref.mediaPath, ref.mediaSha256, ref.assetId);
@@ -47,7 +53,7 @@ function outboundScope(plan: GenerationPlan) {
 export function bindGeneration(plan: GenerationPlan, projects: ProjectStore, config: GlobalConfigStore) {
   if (!plan.canRun || !plan.providerSnapshotJson || plan.flowExportOnly) return;
   const snap = JSON.parse(plan.providerSnapshotJson) as LockedProviderSnapshot;
-  const scope = outboundScope(plan);
+  const scope = outboundScope(plan, snap);
   snap.credentialGeneration = config.identity.generation(snap.source, snap.sourceId);
   snap.billingProject = plan.projectId;
   snap.approvedCents = generationQuote(plan, snap);
@@ -76,6 +82,6 @@ export function assertGenerationCurrent(plan: GenerationPlan, snap: LockedProvid
     throw new Error("模型、路由或报价已变化，请重新确认。");
   const problem = lockedModelAvailability(config, snap, plan.kind);
   if (problem) throw new Error(problem);
-  projects.withProjectDb(plan.projectId, db => assertOutboundRights(db, plan.projectId, outboundScope(plan), snap.rightsRevision));
+  projects.withProjectDb(plan.projectId, db => assertOutboundRights(db, plan.projectId, outboundScope(plan, snap), snap.rightsRevision));
   if (Date.now() >= expiresAt) throw new Error("批准已过期，请重新确认。");
 }

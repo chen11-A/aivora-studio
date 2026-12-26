@@ -189,6 +189,8 @@ export type LockedGenerationInput = {
     previous: SeamShotSource;
     next: SeamShotSource;
   };
+  speechOwner?: Pick<NonNullable<ReturnType<typeof import("../speech-selection").resolveSpeechOwner>>, "speaker" | "speakerAssetId">;
+  speechTurnBindings?: string;
   speechVoice: string;
   speechStyle?: string;
   speechTurns?: Array<{

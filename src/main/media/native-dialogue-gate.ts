@@ -49,7 +49,8 @@ export async function validateNativeDialogueSources(input: {
       const speech = resolveConfinedMediaPath(input.projectDir, speechTake.mediaPath);
       if (!speech || !existsSync(speech)) return `镜头「${shot.title}」的配音文件不存在。`;
       try {
-        if (speechTake.mediaSha256 && sha256FileSyncChunked(speech) !== speechTake.mediaSha256) {
+        if (!speechTake.mediaSha256?.trim()) return `镜头「${shot.title}」缺少配音文件摘要，请重新导入并试听。`;
+        if (sha256FileSyncChunked(speech) !== speechTake.mediaSha256) {
           return `镜头「${shot.title}」的配音文件已变化，请重新导入并试听。`;
         }
         const offset = Math.max(0, shot.speechOffsetSec ?? 0);
@@ -76,8 +77,9 @@ export async function validateNativeDialogueSources(input: {
       return `镜头「${shot.title}」的原声对白没有可用音源，请选择有声视频或切换配音。`;
     }
     try {
-      const expected = voicedPreserved?.mediaSha256 ?? take?.mediaSha256;
-      if (expected && sha256FileSyncChunked(source) !== expected) {
+      const expected = voicedPreserved ? voicedPreserved.mediaSha256 : take?.mediaSha256;
+      if (!expected?.trim()) return `镜头「${shot.title}」缺少原声文件摘要，请重新导入并试听。`;
+      if (sha256FileSyncChunked(source) !== expected) {
         return `镜头「${shot.title}」的原声文件已变化，请重新导入并试听。`;
       }
       const sourceInfo = await probeMedia(source, input.ffprobePath, input.signal);

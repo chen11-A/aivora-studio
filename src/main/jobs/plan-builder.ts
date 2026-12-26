@@ -2,7 +2,8 @@ import { evaluateFirstLastFeasibility } from "../../shared/first-last-feasibilit
 import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "../../shared/script-sync";
 import { buildPreprodChecks } from "./preprod-check-summary";
 import { firstFrameCriticalBlock } from "./first-frame-critical-review";
-import { invalidShotSpeaker, prepareSpeechTurns } from "./speech-turn-plan";
+import { invalidShotSpeaker, prepareSpeechTurns, speechTurnBindings } from "./speech-turn-plan";
+import { resolveSpeechOwner } from "../../shared/speech-selection";
 import { quotePaidAction } from "./budget-pricing";
 import { COMPOSITION_TRIAL_LABEL } from "../../shared/types/spatial-stage";
 import { checkTailInput } from "./tail-input-check";
@@ -223,7 +224,7 @@ export function buildGenerationPlan(params: {
       blockingReason = "当前镜头没有台词文本，请先填写台词。";
     } else if (invalidShotSpeaker(shot, ws.assets)) {
       blockingReason = "说话人绑定失效或与角色名称不符，请重新选择角色。";
-    } else if (shot.speakerStatus === "unconfirmed") {
+    } else if (shot.speakerStatus !== "confirmed" && shot.speaker.trim()) {
       blockingReason =
         "当前镜头说话人为「待确认」，为防错配声线扣费已拦截配音；请先在分镜右侧确认说话人角色。";
     } else if (!shot.speaker.trim()) {
@@ -333,8 +334,8 @@ export function buildGenerationPlan(params: {
     blockingReason ??= "后期字幕说明仍混在视频指令中，请核对分镜原文和表演单后再试。";
   }
   const spatial = shot?.spatialBlocking;
-  const speechVoice =
-    shot && input.kind === "speech" ? resolveShotSpeechVoiceId(shot, ws.assets) : "";
+  const owner = shot && input.kind === "speech" && !shot.dialogueTurns?.length ? resolveSpeechOwner(shot, ws.assets) : null;
+  const speechVoice = owner?.voiceId ?? (shot && input.kind === "speech" ? resolveShotSpeechVoiceId(shot, ws.assets) : "");
   const { style: speechStyle, skipped: speechStyleSkipped } = planSpeechStyle(input.kind, shot, lockedSnap);
   const tierSpec = qualityTier ? resolveVideoQualityTierSpec({ protocol, modelId, tier: qualityTier }) : null;
   const speechTurns = input.kind === "speech" ? afterExt.extraInputHashParts.speechTurns : undefined;
@@ -367,6 +368,8 @@ export function buildGenerationPlan(params: {
     upstreamAdoptedTake: input.kind === "speech" || isPortrait ? null : upstreamAdoptedTake,
     continuityDirectives:
       input.kind === "speech" || isPortrait ? undefined : compiledContinuity.directives,
+    ...(owner ? { speechOwner: { speaker: owner.speaker, speakerAssetId: owner.speakerAssetId } } : {}),
+    ...(speechTurns?.length && shot ? { speechTurnBindings: speechTurnBindings(shot, ws.assets) } : {}),
     speechVoice,
     speechStyle,
     ...(speechTurns?.length ? { speechTurns } : {}),

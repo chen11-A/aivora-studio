@@ -1,3 +1,4 @@
+import { resolveSpeechOwner } from "../../shared/speech-selection";
 import type { Asset, Shot } from "../../shared/types/domain";
 
 export type LockedSpeechTurn = {
@@ -15,10 +16,20 @@ export type LockedSpeechTurn = {
 const comparable = (text: string) => text.replace(/[\s\p{P}\p{S}]/gu, "");
 
 /** Legacy rows remain editable, but an invalid explicit ID must not fall back to a namesake's voice. */
-export function invalidShotSpeaker(shot: Pick<Shot, "speaker" | "speakerAssetId">, assets: Asset[]): boolean {
+export function invalidShotSpeaker(shot: Pick<Shot, "speaker" | "speakerAssetId" | "dialogueTurns">, assets: Asset[]): boolean {
+  if (!shot.dialogueTurns?.length) return !resolveSpeechOwner(shot, assets);
   return Boolean(shot.speakerAssetId) && !assets.some(
     actor => actor.kind === "character" && actor.id === shot.speakerAssetId && actor.name.trim() === shot.speaker.trim(),
   );
+}
+
+/** Include the resolved cast and trim in the plan hash, including legacy name-only turns. */
+export function speechTurnBindings(shot: Shot, assets: Asset[]): string {
+  return JSON.stringify((shot.dialogueTurns ?? []).map(turn => {
+    const matches = assets.filter(actor => actor.kind === "character" && actor.name.trim() === turn.speaker.trim());
+    const id = turn.speakerAssetId || (matches.length === 1 ? matches[0]!.id : null);
+    return [turn.id, id, turn.offsetSec ?? null, turn.trimEndSec ?? null];
+  }));
 }
 
 /** Resolve every speaker and voice before any paid request. Ambiguity never falls back to a default voice. */
