@@ -5,8 +5,9 @@ import { DrawerShell } from "../../components/ui/OverlayShell";
 import { StoryFactSelectionPanel } from "../script/StoryFactSelection";
 import { AstraLocalToolsPanel } from "../storyboard/AstraLocalToolsPanel";
 import { VisualSpecPanel } from "./VisualSpecPanel";
+import { CreativeProgress } from "./CreativeProgress";
 
-export type StoryGovernanceTab = "visual-spec" | "story-facts" | "astra-tools";
+export type StoryGovernanceTab = "visual-spec" | "story-facts" | "astra-tools" | "creative";
 
 export function StoryGovernanceDrawer({
   open,
@@ -53,7 +54,9 @@ export function StoryGovernanceDrawer({
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] shrink-0">
+          <button type="button" aria-pressed={tab === "creative"} onClick={() => setTab("creative")}
+            className={tab === "creative" ? "btn-primary text-[11px]" : "btn-secondary text-[11px]"}>本集创作确认</button>
           <button
             type="button"
             data-testid="story-tab-visual-spec"
@@ -87,6 +90,9 @@ export function StoryGovernanceDrawer({
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto p-4">
+          {open && tab === "creative" && (activeEpisodeId ?
+            <CreativeProgress key={`${workspace.project.id}:${activeEpisodeId}`} workspace={workspace}
+              episodeId={activeEpisodeId} activeShotId={activeShotId} /> : <p>请选择分集。</p>)}
           {tab === "visual-spec" && (
             <VisualSpecPanel
               workspace={workspace}

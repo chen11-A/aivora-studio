@@ -1,3 +1,4 @@
+import type { CreativeChange, CreativeDecision, CreativeScope } from "./creative-decision";
 import type { OutboundChange, OutboundPolicy } from "./outbound-rights";
 import type { ProjectWorkspace } from "./domain";
 
@@ -6,6 +7,8 @@ import type { ProjectWorkspace } from "./domain";
  * Spread automatically into IPC_CHANNELS, AivoraDesktopApi, and IPC_INVOKE_SPEC.
  */
 export const V33_SAFETY_IPC_CHANNELS = {
+  READ_CREATIVE_DECISIONS: "aivora:v33:safety:readCreativeDecisions",
+  SAVE_CREATIVE_DECISION: "aivora:v33:safety:saveCreativeDecision",
   READ_OUTBOUND_POLICY: "aivora:v33:safety:readOutboundPolicy",
   SAVE_OUTBOUND_POLICY: "aivora:v33:safety:saveOutboundPolicy",
   PREVIEW_CLEANUP: "aivora:v33:safety:previewCleanup",
@@ -144,6 +147,8 @@ export type V33UndoSharedImportResult = {
 };
 
 export interface V33SafetyDesktopApi {
+  readCreativeDecisions: (scope: CreativeScope) => Promise<CreativeDecision[]>;
+  saveCreativeDecision: (change: CreativeChange) => Promise<CreativeDecision[]>;
   readOutboundPolicy: (projectId: string) => Promise<OutboundPolicy>;
   saveOutboundPolicy: (change: OutboundChange) => Promise<OutboundPolicy>;
   v33PreviewCleanup: (projectId: string) => Promise<{
@@ -196,6 +201,8 @@ export interface V33SafetyDesktopApi {
 export const V33_SAFETY_INVOKE_SPEC: {
   [K in keyof V33SafetyDesktopApi]: (typeof V33_SAFETY_IPC_CHANNELS)[keyof typeof V33_SAFETY_IPC_CHANNELS];
 } = {
+  readCreativeDecisions: V33_SAFETY_IPC_CHANNELS.READ_CREATIVE_DECISIONS,
+  saveCreativeDecision: V33_SAFETY_IPC_CHANNELS.SAVE_CREATIVE_DECISION,
   readOutboundPolicy: V33_SAFETY_IPC_CHANNELS.READ_OUTBOUND_POLICY,
   saveOutboundPolicy: V33_SAFETY_IPC_CHANNELS.SAVE_OUTBOUND_POLICY,
   v33PreviewCleanup: V33_SAFETY_IPC_CHANNELS.PREVIEW_CLEANUP,

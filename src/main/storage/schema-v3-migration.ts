@@ -1,3 +1,4 @@
+import { createCreativeJournal } from "./creative-migration";
 import { installCandidateVideoReviews } from "./candidate-video-reviews";
 import { backfillDecoupledShotSeamColumns } from "./shot-seam-storage";
 import type { SqliteDriver } from "./sqlite-driver";
@@ -481,5 +482,10 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
       digest TEXT NOT NULL, snapshot_json TEXT NOT NULL,
       UNIQUE(project_id, second_id)
     )`),
+  },
+  {
+    version: "v3.3.0_038_creative_decisions",
+    description: "Keep creative decisions independent from dispatch approval and protect locked character voices",
+    apply: createCreativeJournal,
   },
 ];

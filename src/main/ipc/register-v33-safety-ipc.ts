@@ -1,3 +1,5 @@
+import { readCreativeDecisions, saveCreativeDecision } from "../storage/creative-decisions";
+import type { CreativeChange, CreativeScope } from "../../shared/types/creative-decision";
 import { getOutboundPolicy, saveOutboundPolicy } from "../storage/outbound-rights";
 import type { OutboundChange } from "../../shared/types/outbound-rights";
 import { importReviewedAsset } from "./shared-import-review";
@@ -30,6 +32,10 @@ export function registerV33SafetyIpcHandlers(deps: V33IpcDeps): void {
   const handle = createAuthorizedIpcRegistrar(deps.assertAuthorized);
   const sharedLib = new SharedAssetLibrary(deps.projects);
 
+  handle(V33_SAFETY_IPC_CHANNELS.READ_CREATIVE_DECISIONS, (scope: CreativeScope) =>
+    readCreativeDecisions(deps, scope));
+  handle(V33_SAFETY_IPC_CHANNELS.SAVE_CREATIVE_DECISION, (change: CreativeChange) =>
+    saveCreativeDecision(deps, change));
   handle(V33_SAFETY_IPC_CHANNELS.READ_OUTBOUND_POLICY, (projectId: string) =>
     deps.projects.withProjectDb(projectId, db => getOutboundPolicy(db, projectId)));
   handle(V33_SAFETY_IPC_CHANNELS.SAVE_OUTBOUND_POLICY, (change: OutboundChange) =>

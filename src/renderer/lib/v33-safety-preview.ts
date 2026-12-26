@@ -3,6 +3,8 @@ import type { V33SafetyDesktopApi } from "../../shared/types/v33-safety-ipc";
 /** Browser / happy-dom preview stubs for v3.3 Safety area methods. */
 export function createV33SafetyPreviewApi(): V33SafetyDesktopApi {
   return {
+    readCreativeDecisions: async () => { throw new Error("创作确认仅在桌面作品中可用。"); },
+    saveCreativeDecision: async () => { throw new Error("创作确认仅在桌面作品中可用。"); },
     readOutboundPolicy: async () => { throw new Error("外发权限只能在桌面作品中读取"); },
     saveOutboundPolicy: async () => { throw new Error("外发权限只能在桌面作品中保存"); },
     v33PreviewCleanup: async () => ({

@@ -24,8 +24,10 @@ import { useStudioStore } from "../../store/useStudioStore";
 export function CastV3ProfilePanel({
   asset,
   onSave,
+  voiceDisabled = false,
 }: {
   asset: Asset;
+  voiceDisabled?: boolean;
   onSave: (patch: { variants?: AssetVariant[]; voiceProfile?: AssetVoiceProfile | null }) => void;
 }) {
   const reply = captureWorkspaceReply();
@@ -268,7 +270,7 @@ export function CastV3ProfilePanel({
       )}
 
       {asset.kind === "character" && (
-        <div className="flex flex-col gap-1.5 pt-2 border-t border-[var(--border-subtle)]">
+        <fieldset disabled={voiceDisabled} className="flex min-w-0 flex-col gap-1.5 pt-2 border-t border-[var(--border-subtle)]">
           <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
             <Mic2 className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
             <span>定制音色档案 / 零样本克隆与多音字词典</span>
@@ -309,7 +311,7 @@ export function CastV3ProfilePanel({
           <button type="button" onClick={handleSaveVoiceProfile} className="btn-secondary !py-1 self-end">
             保存音色档案
           </button>
-        </div>
+        </fieldset>
       )}
     </div>
   );
