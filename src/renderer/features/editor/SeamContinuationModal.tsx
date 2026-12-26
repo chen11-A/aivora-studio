@@ -164,12 +164,13 @@ export function SeamContinuationModal(props: {
     finally { setBusy(null); }
   };
 
-  const handleImportCandidate = async (scanDir?: string) => {
+  const handleImportCandidate = async (scanDir?: string, packed?: SeamContinuationCandidate) => {
     setBusy("import"); setErr(null); setNotice(null);
     try {
       const res = await client.importSeamCandidate({
         projectId: workspace.project.id, episodeId, prevShotId, nextShotId,
-        strategy, placement, handoffTarget: activeTarget, actionBeat, prompt: promptText,
+        strategy: packed?.strategy ?? strategy, placement: packed?.placement ?? placement,
+        handoffTarget: packed?.handoffTarget ?? activeTarget, actionBeat, prompt: promptText, candidateId: packed?.id,
         scanDropDir: scanDir,
       });
       if (!res.ok) { setErr(res.message); return; }
@@ -181,7 +182,7 @@ export function SeamContinuationModal(props: {
   };
 
   const liveCandidates: SeamContinuationCandidate[] =
-    nextShot?.performanceSheet?.seamContinuations ?? analysis?.candidates ?? [];
+    nextShot?.seamState?.seamContinuations ?? nextShot?.performanceSheet?.seamContinuations ?? analysis?.candidates ?? [];
 
   return (
     <div role="dialog" aria-modal="true" data-testid="seam-continuation-modal" className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
@@ -354,7 +355,7 @@ export function SeamContinuationModal(props: {
                 projectId={workspace.project.id} episodeId={episodeId} prevShotId={prevShotId} nextShotId={nextShotId}
                 candidates={liveCandidates} timelineImpactByPlacement={analysis.timelineImpactByPlacement}
                 onWorkspaceUpdated={onWorkspaceUpdated}
-                onScanPackDropDir={(c) => void handleImportCandidate(c.dropDir ?? undefined)}
+                onScanPackDropDir={(c) => void handleImportCandidate(c.dropDir ?? undefined, c)}
               />
             </>
           )}

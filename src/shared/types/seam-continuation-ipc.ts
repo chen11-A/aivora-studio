@@ -247,6 +247,7 @@ export const SEAM_CONTINUATION_IPC_CHANNELS = {
   SEAM_SUBMIT_API: "aivora:seam:submit-api",
   SEAM_IMPORT_CANDIDATE: "aivora:seam:import-candidate",
   SEAM_PREVIEW_CANDIDATE: "aivora:seam:preview-candidate",
+  SEAM_UNDO_ADOPTION: "aivora:seam:undo-adoption",
   SEAM_ADOPT_CANDIDATE: "aivora:seam:adopt-candidate",
 } as const;
 
@@ -256,5 +257,6 @@ export interface SeamContinuationDesktopApi {
   submitSeamApiContinuation(input: SubmitSeamApiInput): Promise<SubmitSeamApiResult>;
   importSeamCandidate(input: ImportSeamCandidateInput): Promise<ImportSeamCandidateResult>;
   previewSeamCandidate(input: PreviewSeamCandidateInput): Promise<PreviewSeamCandidateResult>;
+  undoSeamAdoption(input: Omit<AdoptSeamCandidateInput, "nextShotId">): Promise<AdoptSeamCandidateResult>;
   adoptSeamCandidate(input: AdoptSeamCandidateInput): Promise<AdoptSeamCandidateResult>;
 }

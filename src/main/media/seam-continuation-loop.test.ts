@@ -1,3 +1,4 @@
+import { snapshotSeamEpisode, undoSeamAdoption } from "../storage/seam-adoption-history";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -305,6 +306,17 @@ describe("《最后一班渡船》第 15→16 镜「看接缝 → 生成接续�
       return new Response(new Uint8Array(fakeMp4), { status: 200 });
     });
     const queue = new GenerationJobQueue(projects, globalConfig, oauth, stubFetch, 1, 5);
+    // Simulate another task returning on this shot before the seam continuation consumes its own result.
+    const run = queue.confirmAndRunSeamPlan.bind(queue);
+    let expectedSeamTake: string | undefined;
+    vi.spyOn(queue, "confirmAndRunSeamPlan").mockImplementation(async (plan) => {
+      const result = await run(plan);
+      expectedSeamTake = result.takeId;
+      projects.importShotTakeFromPath({
+        projectId, shotId: shot16.id, kind: "video", sourceFilePath: returnHandoverMp4, preserveExistingSelection: true,
+      });
+      return result;
+    });
     const shot16SelectedBeforeApi = projects.openProject(projectId).shots.find((s) => s.id === shot16.id)!.selectedVideoTakeId;
     const apiSubmit = await submitSeamContinuationViaApi({ projects, globalConfig, jobQueue: queue }, {
       projectId, episodeId: epId, prevShotId: shot15.id, nextShotId: shot16.id,
@@ -312,6 +324,8 @@ describe("《最后一班渡船》第 15→16 镜「看接缝 → 生成接续�
       actionBeat: "多参考重拍递钥匙反应切入",
     });
     expect(apiSubmit.ok).toBe(true);
+    expect(expectedSeamTake).toBeTruthy();
+    expect(apiSubmit.candidate?.candidateTakeId).toBe(expectedSeamTake);
     expect(apiSubmit.candidate?.status).toBe("returned_candidate");
     expect(apiSubmit.workspace!.shots.find((s) => s.id === shot16.id)!.selectedVideoTakeId).toBe(shot16SelectedBeforeApi);
 
@@ -344,10 +358,21 @@ describe("《最后一班渡船》第 15→16 镜「看接缝 → 生成接续�
     expect(await probeFileDurationSec(path.join(wsAfterDrop.dirPath, abPreview.candidateMediaPath!), "video")).toBeGreaterThan(1.5);
 
     // Assertion 6: Local adoption replace_next switches only shot 16 video, keeps dialogue/subtitle & count=16, resets pending_watch
-    const adoptReplace = await adoptSeamContinuationCandidate({ projects }, {
-      projectId, episodeId: epId, nextShotId: shot16.id, candidateId: apiSubmit.candidate!.id,
-    });
-    expect(adoptReplace.ok).toBe(true);
+    const replace = { projectId, episodeId: epId, nextShotId: shot16.id, candidateId: apiSubmit.candidate!.id, keepOriginalAudio: true };
+    const snapshot = () => snapshotSeamEpisode(projects, projectId, epId);
+    const beforeReplace = snapshot();
+    expect((await adoptSeamContinuationCandidate({ projects }, { ...replace, episodeId: "another" })).ok).toBe(false);
+    projects.withProjectDb(projectId, (db) => db.exec(`
+      CREATE TRIGGER fail_seam BEFORE UPDATE OF is_selected ON takes
+      WHEN (SELECT native_audio_enabled FROM shots WHERE id = OLD.shot_id) = 0
+      BEGIN SELECT RAISE(ABORT, 'injected after audio'); END;`));
+    const failed = await adoptSeamContinuationCandidate({ projects }, replace);
+    expect(failed.message).toContain("injected after audio");
+    expect(snapshot()).toBe(beforeReplace);
+    projects.withProjectDb(projectId, (db) => db.exec("DROP TRIGGER fail_seam"));
+    const adoptReplace = await adoptSeamContinuationCandidate({ projects }, replace);
+    expect(adoptReplace.ok, adoptReplace.message).toBe(true);
+    expect(() => undoSeamAdoption(projects, { ...replace, episodeId: "another" })).toThrow();
     const wsReplaced = adoptReplace.workspace!;
     expect(wsReplaced.shots.filter((s) => s.episodeId === epId)).toHaveLength(16);
     const shot16Replaced = wsReplaced.shots.find((s) => s.id === shot16.id)!;
@@ -368,6 +393,7 @@ describe("《最后一班渡船》第 15→16 镜「看接缝 → 生成接续�
     expect(blockedShift.impact!.affectedSubtitleCueCount).toBe(1);
     expect(blockedShift.impact!.affectedBgmCueCount).toBe(1);
 
+    const beforeInsert = snapshot();
     const confirmedInsert = await adoptSeamContinuationCandidate({ projects }, {
       projectId, episodeId: epId, nextShotId: shot16.id, candidateId: importedBridge.candidate!.id,
       confirmTimelineShift: true, shiftEpisodeSubtitles: true,
@@ -390,5 +416,21 @@ describe("《最后一班渡船》第 15→16 镜「看接缝 → 生成接续�
     expect(finalSeams[14]!.visualStatus).toBe("pending_watch");
     expect(finalSeams[15]!.planConflictCheck.status).toBe("consistent");
     expect(finalSeams[15]!.visualStatus).toBe("pending_watch");
+
+    projects.closeAll();
+    const insert = { projectId, episodeId: epId, candidateId: importedBridge.candidate!.id };
+    expect(() => undoSeamAdoption(projects, { ...insert, episodeId: "another" })).toThrow();
+    expect(() => undoSeamAdoption(projects, replace)).toThrow(/新工作/);
+    projects.withProjectDb(projectId, (db) => {
+      db.exec("CREATE TABLE seam_test_dependencies (shot_id TEXT)");
+      db.run("INSERT INTO seam_test_dependencies VALUES (?)", confirmedInsert.insertedShotId!);
+    });
+    expect(() => undoSeamAdoption(projects, insert)).toThrow(/关联数据/);
+    projects.withProjectDb(projectId, (db) => db.exec("DROP TABLE seam_test_dependencies"));
+    expect(undoSeamAdoption(projects, insert).ok).toBe(true);
+    expect(snapshot()).toBe(beforeInsert);
+    expect(undoSeamAdoption(projects, replace).ok).toBe(true);
+    expect(snapshot()).toBe(beforeReplace);
+    expect(() => undoSeamAdoption(projects, replace)).toThrow();
   }, 120_000);
 });

@@ -313,6 +313,7 @@ export type ProviderTestResult = {
 };
 
 export type JobExecutionResult = {
+  takeId?: string;
   ok: boolean;
   job: Job;
   message: string;

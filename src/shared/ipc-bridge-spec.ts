@@ -59,6 +59,7 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   submitSeamApiContinuation: IPC_CHANNELS.SEAM_SUBMIT_API,
   importSeamCandidate: IPC_CHANNELS.SEAM_IMPORT_CANDIDATE,
   previewSeamCandidate: IPC_CHANNELS.SEAM_PREVIEW_CANDIDATE,
+  undoSeamAdoption: IPC_CHANNELS.SEAM_UNDO_ADOPTION,
   adoptSeamCandidate: IPC_CHANNELS.SEAM_ADOPT_CANDIDATE,
   importShotEndFrame: IPC_CHANNELS.SHOT_IMPORT_END_FRAME,
   importShotReferenceVideo: IPC_CHANNELS.SHOT_IMPORT_REF_VIDEO,

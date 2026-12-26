@@ -8,7 +8,7 @@ import type {
   SeamRepairPlacement,
   SeamTimelineImpact,
 } from "@shared/types/seam-continuation";
-import { isCurrentStudioSession, studioSessionToken, useStudioStore } from "../../store/useStudioStore";
+import { flushPendingSaves, isCurrentStudioSession, studioSessionToken, useStudioStore } from "../../store/useStudioStore";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { SeamSynchronizedCompare } from "./SeamSynchronizedCompare";
 
@@ -103,6 +103,27 @@ export function SeamCandidateComparePanel(props: {
     }
   }
 
+  async function handleUndo(candidateId: string) {
+    const session = studioSessionToken();
+    setErrorMsg(null);
+    setAdoptingId(candidateId);
+    try {
+      await flushPendingSaves();
+      if (!isCurrentStudioSession(session, projectId)) return;
+      const res = await client.undoSeamAdoption({ projectId, episodeId, candidateId });
+      if (!isCurrentStudioSession(session, projectId)) return;
+      if (!res.ok || !res.workspace) return setErrorMsg(res.message);
+      setPendingInsertCandId(null);
+      setPendingImpact(null);
+      setCompareResultById({});
+      onWorkspaceUpdated(res.workspace, res.message);
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : "撤销接缝采用失败");
+    } finally {
+      setAdoptingId(null);
+    }
+  }
+
   async function handleAdopt(cand: SeamContinuationCandidate, confirmShift = false) {
     const session = studioSessionToken();
     setErrorMsg(null);
@@ -115,6 +136,8 @@ export function SeamCandidateComparePanel(props: {
     }
     setAdoptingId(cand.id);
     try {
+      await flushPendingSaves();
+      if (!isCurrentStudioSession(session, projectId)) return;
       const isReplace = cand.placement === "replace_next" || cand.placement === "replace_prev";
       const res = await client.adoptSeamCandidate({
         projectId,
@@ -219,11 +242,22 @@ export function SeamCandidateComparePanel(props: {
                       <span>只换画面，保留原声</span>
                     </label>
                   )}
-                  {hasVideo && cand.status !== "discarded" && cand.status !== "adopted" && (
+                  {cand.status === "adopted" && (
+                    <button
+                      type="button"
+                      data-testid={`btn-undo-seam-${cand.id}`}
+                      disabled={adoptingId !== null}
+                      onClick={() => void handleUndo(cand.id)}
+                      className="btn-secondary h-6 px-2 text-[10px]"
+                    >
+                      撤销采用
+                    </button>
+                  )}
+                  {hasVideo && cand.status === "returned_candidate" && (
                     <button
                       type="button"
                       data-testid={`btn-adopt-seam-candidate-${cand.id}`}
-                      disabled={adoptingId === cand.id}
+                      disabled={adoptingId !== null}
                       onClick={() => void handleAdopt(cand, false)}
                       className="btn-primary h-6 px-2.5 text-[10px]"
                     >
@@ -265,7 +299,7 @@ export function SeamCandidateComparePanel(props: {
                     <button
                       type="button"
                       data-testid="btn-confirm-insert-shift"
-                      disabled={adoptingId === cand.id}
+                      disabled={adoptingId !== null}
                       onClick={() => void handleAdopt(cand, true)}
                       className="btn-primary h-6 px-2.5 text-[10px]"
                     >

@@ -16,6 +16,8 @@ import type {
 import { sha256FileSyncChunked, stageContentAddressedAsset } from "../storage/cas-file";
 import { importShotTakeInDb } from "../storage/media-import";
 import type { ProjectStore } from "../storage/project-store";
+import { recordSeamAdoption, snapshotSeamEpisode } from "../storage/seam-adoption-history";
+import type { SqliteDriver } from "../storage/sqlite-driver";
 import { selectTakeInDb, syncEpisodeShotOrdinalsInDb } from "../storage/shot-mutations";
 import { markDependentDownstreamSeamsNeedsReview } from "../storage/upstream-seam-invalidation";
 import { resolveConfinedMediaPath } from "./media-protocol";
@@ -48,7 +50,7 @@ export async function importSeamContinuationCandidate(
   const ws = deps.projects.openProject(input.projectId);
   const nextShot = ws.shots.find((s) => s.id === input.nextShotId);
   const prevShot = ws.shots.find((s) => s.id === input.prevShotId);
-  if (!prevShot || !nextShot) return { ok: false, message: "找不到对应的接缝镜头" };
+  if (!prevShot || !nextShot || nextShot.episodeId !== input.episodeId || prevShot.episodeId !== input.episodeId) return { ok: false, message: "找不到对应的接缝镜头" };
 
   let chosenAbs = input.sourceFilePath?.trim() ? path.resolve(input.sourceFilePath) : "";
   if (!chosenAbs && input.scanDropDir) {
@@ -75,6 +77,12 @@ export async function importSeamContinuationCandidate(
   }
 
   const dur = await probeFileDurationSec(chosenAbs, "video");
+  const latest = deps.projects.openProject(input.projectId).shots.find((s) => s.id === nextShot.id);
+  const existing = (latest?.seamState?.seamContinuations ?? latest?.performanceSheet?.seamContinuations)?.find((c) => c.id === input.candidateId);
+  if (input.candidateId && (!existing || existing.prevShotId !== prevShot.id || existing.nextShotId !== nextShot.id ||
+      existing.placement !== input.placement || existing.status !== "packed_awaiting_manual_flow")) {
+    return { ok: false, message: "接缝包已回流或镜头不匹配，请重新核对。" };
+  }
   const staged = stageContentAddressedAsset({ projectDir: ws.dirPath, sourceFilePath: chosenAbs, allowedExts: VIDEO_EXTS, prefix: "seam_" });
   let candidateTakeId: string | null = null;
   let finalMediaPath = staged.mediaPath;
@@ -96,7 +104,6 @@ export async function importSeamContinuationCandidate(
 
   const now = new Date().toISOString();
   const prevWin = resolveShotTrimWindow(prevShot);
-  const existing = input.candidateId ? nextShot.performanceSheet?.seamContinuations?.find((c) => c.id === input.candidateId) : undefined;
   const cand: SeamContinuationCandidate = {
     ...(existing ?? {
       id: input.candidateId || `scand_${randomUUID().replaceAll("-", "").slice(0, 10)}`,
@@ -120,85 +127,112 @@ export async function adoptSeamContinuationCandidate(
   deps: { projects: ProjectStore },
   input: AdoptSeamCandidateInput,
 ): Promise<AdoptSeamCandidateResult> {
+  try {
+    return await adoptChecked(deps, input);
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : "接缝采用失败" };
+  }
+}
+
+async function adoptChecked(
+  deps: { projects: ProjectStore },
+  input: AdoptSeamCandidateInput,
+): Promise<AdoptSeamCandidateResult> {
   const ws = deps.projects.openProject(input.projectId);
   const nextShot = ws.shots.find((s) => s.id === input.nextShotId);
-  const cand = nextShot?.performanceSheet?.seamContinuations?.find((c) => c.id === input.candidateId);
+  const candidates = nextShot?.seamState?.seamContinuations ?? nextShot?.performanceSheet?.seamContinuations ?? [];
+  const cand = candidates.find((c) => c.id === input.candidateId);
   if (!nextShot || !cand) return { ok: false, message: "找不到指定的接缝候选记录" };
   const candAbs = cand.mediaPath ? resolveConfinedMediaPath(ws.dirPath, cand.mediaPath) : null;
   if (!cand.mediaPath || !candAbs || !existsSync(candAbs)) {
     return { ok: false, message: "候选视频文件缺失或路径受限，无法采用" };
   }
   const prevShot = ws.shots.find((s) => s.id === cand.prevShotId);
-  if (!prevShot) return { ok: false, message: "找不到接缝前镜" };
+  const shots = ws.shots.filter((s) => s.episodeId === input.episodeId).sort((a, b) => a.orderIndex - b.orderIndex);
+  if (!prevShot || prevShot.episodeId !== input.episodeId || cand.nextShotId !== nextShot.id ||
+      shots[shots.indexOf(prevShot) + 1]?.id !== nextShot.id || cand.status !== "returned_candidate") {
+    throw new Error("接缝候选状态已变或不属于本集相邻的两镜。");
+  }
+  const trim = resolveShotTrimWindow(prevShot);
+  if ((cand.sourcePrevTakeId && resolveActiveVisualTake(prevShot, ws.takes)?.id !== cand.sourcePrevTakeId) ||
+      (cand.sourcePrevTrimOutSec > 0 && (trim.trimInSec !== cand.sourcePrevTrimInSec || trim.trimOutSec !== cand.sourcePrevTrimOutSec))) {
+    throw new Error("接缝前镜版本或剪点已变，请重新核对。");
+  }
+  const bound = cand.candidateTakeId ? ws.takes.find((t) => t.id === cand.candidateTakeId) : undefined;
+  if (cand.candidateTakeId && (!bound || bound.kind !== "video" || bound.rejected ||
+      bound.shotId !== (cand.placement === "replace_prev" ? prevShot.id : nextShot.id) ||
+      bound.mediaPath !== cand.mediaPath || bound.mediaSha256 !== cand.mediaSha256)) {
+    throw new Error("接缝候选已拒绝、缺失或与镜头素材不匹配。");
+  }
+  const before = snapshotSeamEpisode(deps.projects, input.projectId, input.episodeId);
+  const duration = await probeFileDurationSec(candAbs, "video");
+  if (!duration || !Number.isFinite(duration) || duration <= 0) throw new Error("无法验证候选视频时长。");
   const now = new Date().toISOString();
+  const commit = (write: (db: SqliteDriver) => void, insertedShotId?: string) =>
+    deps.projects.withProjectDb(input.projectId, (db) => db.transaction(() => {
+      if (snapshotSeamEpisode(deps.projects, input.projectId, input.episodeId) !== before ||
+          !cand.mediaSha256 || sha256FileSyncChunked(candAbs) !== cand.mediaSha256) {
+        throw new Error("核验期间分集或候选素材已改变，请刷新后重试。");
+      }
+      write(db);
+      recordSeamAdoption(deps.projects, { ...input, before, insertedShotId });
+    }));
 
   if (cand.placement === "replace_next" || cand.placement === "replace_prev") {
     const targetShot = cand.placement === "replace_prev" ? prevShot : nextShot;
-    const effectiveCandDur = cand.durationSec ?? (await probeFileDurationSec(candAbs, "video"));
-    let audioNote = "";
-    if (input.keepOriginalAudio) {
-      try { checkPreservedSeamDuration(targetShot, effectiveCandDur); }
-      catch (error) { return { ok: false, message: error instanceof Error ? error.message : "无法保留原声" }; }
-      const audioOutcome = await preserveShotOriginalAudioBeforeVideoSwap({
-        projects: deps.projects,
-        projectId: input.projectId,
-        shotId: targetShot.id,
-        incomingVideoTakeId: cand.candidateTakeId,
-      });
-      audioNote = `（${audioOutcome.note}）`;
-    } else if (input.keepOriginalAudio === false) {
-      restoreShotNativeAudioOnVideoSwap({ projects: deps.projects, projectId: input.projectId, shotId: targetShot.id });
-    }
-    let takeId = cand.candidateTakeId;
-    if (!takeId && cand.mediaSha256) takeId = findCandidateTakeId(deps.projects, input.projectId, targetShot.id, cand.mediaSha256, cand.mediaPath);
-    deps.projects.withProjectDb(input.projectId, (db) => {
-      if (!takeId) {
-        takeId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-        const maxVer = db.get<{ v: number | null }>(`SELECT MAX(version_number) AS v FROM takes WHERE shot_id = ? AND kind IN ('image','video')`, targetShot.id)?.v ?? 0;
-        db.run(
-          `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)
-           VALUES (?, ?, 'video', ?, ?, ?, ?, '接缝回片候选', 0, ?, ?)`,
-          takeId, targetShot.id, Number(maxVer) + 1, cand.mediaPath, cand.mediaSha256, cand.prompt, effectiveCandDur, now,
-        );
+    checkPreservedSeamDuration(targetShot, duration);
+    const takeId = bound?.id ?? ws.takes.find((t) => t.shotId === targetShot.id && t.kind === "video" &&
+      t.mediaPath === cand.mediaPath && t.mediaSha256 === cand.mediaSha256)?.id;
+    if (!takeId) throw new Error("指定的接缝候选版本不存在。");
+    const audio = input.keepOriginalAudio ? await preserveShotOriginalAudioBeforeVideoSwap({
+      projects: deps.projects, projectId: input.projectId, shotId: targetShot.id,
+      incomingVideoTakeId: takeId, prepareOnly: true,
+    }) : null;
+    const audioNote = audio ? "（" + audio.note + "）" : "";
+    commit((db) => {
+      if (audio && targetShot.nativeAudioEnabled !== false) {
+        const source = audio.preservedNativeAudio;
+        if (source) {
+          const file = resolveConfinedMediaPath(ws.dirPath, source.mediaPath);
+          if (!file || sha256FileSyncChunked(file) !== source.mediaSha256) throw new Error("原声素材已改变。");
+        }
+        deps.projects.updateShot({
+          projectId: input.projectId, shotId: targetShot.id,
+          nativeAudioEnabled: false, preservedNativeAudio: source,
+        });
+      } else if (input.keepOriginalAudio === false) {
+        restoreShotNativeAudioOnVideoSwap({ projects: deps.projects, projectId: input.projectId, shotId: targetShot.id });
       }
-      selectTakeInDb(db, { projectId: input.projectId, shotId: targetShot.id, takeId, kind: "video" });
-    });
+      selectTakeInDb(db, { projectId: input.projectId, shotId: targetShot.id, takeId, kind: "video", verifiedDurationSec: duration });
 
-    let trimNote = "";
-    const win = resolveShotTrimWindow(targetShot);
-    if (effectiveCandDur && win.trimOutSec > effectiveCandDur + 0.05) {
-      const nextOut = Number(Math.max(0.5, effectiveCandDur).toFixed(2));
-      const nextIn = Number(Math.min(win.trimInSec, Math.max(0, nextOut - 0.5)).toFixed(2));
-      deps.projects.updateShot({ projectId: input.projectId, shotId: targetShot.id, trimInSec: nextIn, trimOutSec: nextOut });
-      trimNote = `（原出点 ${win.trimOutSec}s 超出新回片时长，已顺修为 ${nextOut}s）`;
-    }
-
-    const updatedWs0 = upsertSeamCandidateOnNextShot(deps.projects, input.projectId, nextShot.id, { ...cand, status: "adopted", updatedAt: now });
-    const latestNext = updatedWs0.shots.find((s) => s.id === nextShot.id)!;
-    const latestPrev = updatedWs0.shots.find((s) => s.id === prevShot.id)!;
-    const resetSheet = buildSeamVisualReviewSheetPatch(latestNext, {
-      status: "pending_watch", prevShotId: prevShot.id,
-      prevTakeId: resolveActiveVisualTake(latestPrev, updatedWs0.takes)?.id ?? null,
-      nextTakeId: resolveActiveVisualTake(latestNext, updatedWs0.takes)?.id ?? null,
-      prevTrimSig: formatTrimSig(resolveShotTrimWindow(latestPrev).trimInSec, resolveShotTrimWindow(latestPrev).trimOutSec),
-      nextTrimSig: formatTrimSig(resolveShotTrimWindow(latestNext).trimInSec, resolveShotTrimWindow(latestNext).trimOutSec),
-      note: "已采用接缝候选版本，待人眼看片确认", updatedAt: now,
+      const updatedWs0 = upsertSeamCandidateOnNextShot(deps.projects, input.projectId, nextShot.id, { ...cand, status: "adopted", updatedAt: now });
+      const latestNext = updatedWs0.shots.find((s) => s.id === nextShot.id)!;
+      const latestPrev = updatedWs0.shots.find((s) => s.id === prevShot.id)!;
+      const resetSheet = buildSeamVisualReviewSheetPatch(latestNext, {
+        status: "pending_watch", prevShotId: prevShot.id,
+        prevTakeId: resolveActiveVisualTake(latestPrev, updatedWs0.takes)?.id ?? null,
+        nextTakeId: resolveActiveVisualTake(latestNext, updatedWs0.takes)?.id ?? null,
+        prevTrimSig: formatTrimSig(resolveShotTrimWindow(latestPrev).trimInSec, resolveShotTrimWindow(latestPrev).trimOutSec),
+        nextTrimSig: formatTrimSig(resolveShotTrimWindow(latestNext).trimInSec, resolveShotTrimWindow(latestNext).trimOutSec),
+        note: "已采用接缝候选版本，待人眼看片确认", updatedAt: now,
+      });
+      deps.projects.updateShot({ projectId: input.projectId, shotId: nextShot.id, performanceSheet: resetSheet });
     });
-    deps.projects.updateShot({ projectId: input.projectId, shotId: nextShot.id, performanceSheet: resetSheet });
     return {
       ok: true, workspace: deps.projects.openProject(input.projectId),
-      message: `已局部采用为「${targetShot.title}」当前视频，旧版与字幕均已保留${audioNote}${trimNote}。`,
+      message: `已局部采用为「${targetShot.title}」当前视频，旧版与字幕均已保留${audioNote}。`,
     };
   }
 
-  const impact = computeInsertTimelineImpact(ws, input.episodeId, prevShot.id, cand.durationSec ?? 3);
+  if (duration < 0.5) throw new Error("过渡镜不足 0.5 秒，无法插入。");
+  const impact = computeInsertTimelineImpact(ws, input.episodeId, prevShot.id, duration);
   if (!input.confirmTimelineShift) {
     return { ok: false, requiresShiftConfirmation: true, impact, message: `插入过渡镜将顺移时间线，请确认影响范围后再采用：${impact.summary}` };
   }
 
   const bridgeShotId = `sh_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
   const bridgeTakeId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-  const bridgeDur = Number(Math.max(0.5, cand.durationSec ?? 3).toFixed(2));
+  const bridgeDur = Number(Math.max(0.5, duration).toFixed(2));
   const charIds = Array.from(new Set([...nextShot.characterAssetIds, ...prevShot.characterAssetIds]));
   const propIds = Array.from(new Set([...(nextShot.propAssetIds ?? []), ...(prevShot.propAssetIds ?? [])]));
   const prevCont = prevShot.performanceSheet?.continuityOut ?? prevShot.performanceSheet?.continuityIn;
@@ -227,13 +261,12 @@ export async function adoptSeamContinuationCandidate(
   };
   const nextSheetWithAdopted = ShotPerformanceSheetSchema.parse({
     ...(nextShot.performanceSheet ?? fallbackSheet),
-    seamContinuations: (nextShot.performanceSheet?.seamContinuations ?? []).map((c) => (c.id === cand.id ? { ...c, status: "adopted" as const, updatedAt: now } : c)),
+    seamContinuations: candidates.map((c) => (c.id === cand.id ? { ...c, status: "adopted" as const, updatedAt: now } : c)),
     seamVisualReview: { status: "pending_watch", prevShotId: bridgeShotId, prevTakeId: bridgeTakeId, nextTakeId: resolveActiveVisualTake(nextShot, ws.takes)?.id ?? null, note: "前序已插入补拍过渡镜，待人眼看片确认", updatedAt: now },
     updatedAt: now,
   });
 
-  deps.projects.withProjectDb(input.projectId, (db) => {
-    db.transaction(() => {
+  commit((db) => {
       const rows = db.all<{ id: string }>(`SELECT id FROM shots WHERE episode_id = ? ORDER BY order_index ASC, id ASC`, input.episodeId);
       const prevIdx = rows.findIndex((r) => r.id === prevShot.id);
       if (prevIdx < 0) throw new Error("找不到前镜排序位置");
@@ -281,8 +314,7 @@ export async function adoptSeamContinuationCandidate(
       }
       markDependentDownstreamSeamsNeedsReview(db, { sourceShotId: bridgeShotId, reason: "已插入接缝过渡镜，请重新看片确认", now });
       db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
-    });
-  });
+  }, bridgeShotId);
 
   return {
     ok: true, insertedShotId: bridgeShotId, impact, workspace: deps.projects.openProject(input.projectId),

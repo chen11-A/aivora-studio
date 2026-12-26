@@ -351,7 +351,7 @@ export class GenerationJobQueue {
         },
       });
       remoteSucceeded = true;
-
+      let takeId: string | undefined;
       // Keep asynchronous media work outside SQLite. A crash must not leave a candidate
       // without the corresponding job completion and settlement (or vice versa).
       const durationSec =
@@ -379,7 +379,7 @@ export class GenerationJobQueue {
               videoGenMode: "first_last",
             });
           } else if (outcome.target === "shot-take") {
-            recordSuccessfulTakeInDb(this.projects, {
+            takeId = recordSuccessfulTakeInDb(this.projects, {
               projectId: plan.projectId,
               shotId: plan.shotId,
               kind: outcome.kind, candidateOnly: true,
@@ -387,7 +387,7 @@ export class GenerationJobQueue {
               promptSnapshot: outcome.promptSnapshotOverride ?? finalPrompt,
               providerInfo: `${snapshot.providerLabel} · ${snapshot.modelId}${tierTag}`,
               durationSec,
-            });
+            }).takeId;
           } else {
             throw new Error("未知的生成结果类型");
           }
@@ -398,7 +398,7 @@ export class GenerationJobQueue {
           return completed;
         }),
       );
-      return { ok: true, job: done, message: outcome.message };
+      return { ok: true, job: done, message: outcome.message, takeId };
     } catch (err) {
       const dispatched = cancelState.dispatched;
       const rawMsg = err instanceof Error ? err.message : String(err);

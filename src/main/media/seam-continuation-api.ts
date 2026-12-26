@@ -227,12 +227,11 @@ export async function submitSeamContinuationViaApi(
     inputSha256, providerSnapshotJson: JSON.stringify(lockedSnap), lockedInput, canRun: true, blockingReason: null,
   };
 
-  const prevTakeIds = new Set(ws.takes.filter((t) => t.shotId === targetShot.id && t.kind === "video").map((t) => t.id));
   const execRes = await deps.jobQueue.confirmAndRunSeamPlan(plan);
   const wsAfter = deps.projects.openProject(input.projectId);
-  const newTake = wsAfter.takes
-    .filter((t) => t.shotId === targetShot.id && t.kind === "video" && !prevTakeIds.has(t.id))
-    .sort((a, b) => b.versionNumber - a.versionNumber)[0] ?? null;
+  const newTake = wsAfter.takes.find((t) =>
+    t.id === execRes.takeId && t.shotId === targetShot.id && t.kind === "video",
+  );
 
   if (!execRes.ok && execRes.job.status !== "unknown") {
     return { ok: false, message: execRes.message || "接缝 API 生成失败" };

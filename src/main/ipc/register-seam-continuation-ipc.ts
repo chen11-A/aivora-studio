@@ -19,6 +19,7 @@ import {
 } from "../media/seam-continuation-service";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
+import { undoSeamAdoption } from "../storage/seam-adoption-history";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
 
 const ALLOWED_FLOW_HOSTS = new Set(["flow.google.com", "labs.google"]);
@@ -120,7 +121,7 @@ export function registerSeamContinuationIpc(deps: SeamContinuationIpcDeps): void
     async (input: PreviewSeamCandidateInput) => {
       const ws = deps.projects.openProject(input.projectId);
       const nextShot = ws.shots.find((s) => s.id === input.nextShotId);
-      const cand = nextShot?.performanceSheet?.seamContinuations?.find((c) => c.id === input.candidateId);
+      const cand = (nextShot?.seamState?.seamContinuations ?? nextShot?.performanceSheet?.seamContinuations)?.find((c) => c.id === input.candidateId);
       if (!cand?.mediaPath) {
         return { ok: false, message: "该接缝候选尚无回片视频文件，请先回流或导入。" };
       }
@@ -135,6 +136,17 @@ export function registerSeamContinuationIpc(deps: SeamContinuationIpcDeps): void
         candidateDurationSec: cand.durationSec,
         keepOriginalAudio: input.keepOriginalAudio,
       });
+    },
+  );
+
+  handle(
+    SEAM_CONTINUATION_IPC_CHANNELS.SEAM_UNDO_ADOPTION,
+    async (input: Parameters<typeof undoSeamAdoption>[1]) => {
+      try {
+        return undoSeamAdoption(deps.projects, input);
+      } catch (error) {
+        return { ok: false, message: error instanceof Error ? error.message : "无法撤销接缝采用" };
+      }
     },
   );
 

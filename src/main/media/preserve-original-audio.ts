@@ -102,6 +102,8 @@ export async function preserveShotOriginalAudioBeforeVideoSwap(params: {
   shotId: string;
   incomingVideoTakeId?: string | null;
   enforceDurationCheck?: boolean;
+  /** Defer the DB write until the caller can atomically swap audio and video. */
+  prepareOnly?: boolean;
 }): Promise<PreserveOriginalAudioOutcome> {
   const ws = params.projects.openProject(params.projectId);
   const shot = ws.shots.find((s) => s.id === params.shotId);
@@ -161,7 +163,7 @@ export async function preserveShotOriginalAudioBeforeVideoSwap(params: {
       })
     : null;
 
-  params.projects.updateShot({
+  if (!params.prepareOnly) params.projects.updateShot({
     projectId: params.projectId,
     shotId: shot.id,
     nativeAudioEnabled: false,

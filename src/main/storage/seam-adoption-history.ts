@@ -20,7 +20,7 @@ function snapshot(db: SqliteDriver, episodeId: string): Snapshot {
   };
 }
 
-const digest = (value: Snapshot) =>
+const digest = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 export function snapshotSeamEpisode(
@@ -33,21 +33,36 @@ export function snapshotSeamEpisode(
 
 export function recordSeamAdoption(
   projects: ProjectStore,
-  input: { projectId: string; episodeId: string; candidateId: string; before: string },
+  input: { projectId: string; episodeId: string; candidateId: string; before: string; insertedShotId?: string },
 ): void {
   projects.withProjectDb(input.projectId, (db) => {
     const current = snapshot(db, input.episodeId);
+    const payload = JSON.stringify({ ...JSON.parse(input.before), insertedShotId: input.insertedShotId });
     db.run(
-      `INSERT OR REPLACE INTO seam_adoption_undo (candidate_id, project_id, episode_id, before_json, after_digest, created_at)
+      `INSERT INTO seam_adoption_undo (candidate_id, project_id, episode_id, before_json, after_digest, created_at)
        VALUES (?, ?, ?, ?, ?, ?)`,
       input.candidateId,
       input.projectId,
       input.episodeId,
-      input.before,
-      digest(current),
+      payload,
+      "v2:" + digest([input.candidateId, payload, current]),
       new Date().toISOString(),
     );
   });
+}
+
+function ensureNoBridgeDependents(db: SqliteDriver, shotId: string, takeId: string) {
+  const tables = db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
+  const identifier = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+  for (const { name } of tables) {
+    if (name === "shots" || name === "takes" || !identifier.test(name)) continue;
+    for (const { name: col } of db.all<{ name: string }>(`PRAGMA table_info("${name}")`)) {
+      if (!identifier.test(col) || !/(^|_)(shot|take|scope|target)_id$/.test(col)) continue;
+      if (db.get(`SELECT 1 FROM "${name}" WHERE "${col}" IN (?, ?) LIMIT 1`, shotId, takeId)) {
+        throw new Error("过渡镜已有任务或关联数据，无法安全撤销。");
+      }
+    }
+  }
 }
 
 export function undoSeamAdoption(
@@ -67,16 +82,38 @@ export function undoSeamAdoption(
         throw new Error("没有可安全恢复的接缝采用记录。");
       }
       const current = snapshot(db, input.episodeId);
-      if (digest(current) !== entry.after_digest) {
+      const legacy = !entry.after_digest.startsWith("v2:");
+      const checksum = legacy ? digest(current) : "v2:" + digest([input.candidateId, entry.before_json, current]);
+      if (checksum !== entry.after_digest) {
         throw new Error("采用后分集或素材已修改，撤销会覆盖新工作；请先人工核对。");
       }
-      const before = JSON.parse(entry.before_json) as Snapshot;
+      const before = JSON.parse(entry.before_json) as Snapshot & { insertedShotId?: string };
+      if (current.episode.project_id !== input.projectId || before.episode.id !== input.episodeId ||
+          before.episode.project_id !== input.projectId || before.shots.some((s) => s.episode_id !== input.episodeId)) {
+        throw new Error("撤销记录与工程或分集不匹配。");
+      }
       const columns = new Set(
         db.all<{ name: string }>("PRAGMA table_info(shots)").map((row) => row.name),
       );
       const expectedIds = new Set(before.shots.map((row) => String(row.id)));
-      if (current.shots.some((row) => !expectedIds.has(String(row.id)))) {
-        throw new Error("插入镜头的撤销尚需单独核对，未更改工程。");
+      const bridge = before.insertedShotId;
+      const extra = current.shots.filter((row) => !expectedIds.has(String(row.id)));
+      if (expectedIds.size !== before.shots.length || current.shots.length !== expectedIds.size + extra.length ||
+          (bridge ? legacy || extra.length !== 1 || extra[0]?.id !== bridge : extra.length !== 0)) {
+        throw new Error("接缝镜头与记录不匹配，未更改工程。");
+      }
+      if (bridge) {
+        const inserted = current.takes.filter((row) => row.shot_id === bridge);
+        if (inserted.length !== 1 || inserted[0]?.id !== extra[0]?.selected_video_take_id) {
+          throw new Error("插入镜头的版本已改变，无法撤销。");
+        }
+        ensureNoBridgeDependents(db, bridge, String(inserted[0]!.id));
+        db.run("DELETE FROM takes WHERE shot_id = ?", bridge);
+        db.run("DELETE FROM shots WHERE id = ? AND episode_id = ?", bridge, input.episodeId);
+        db.run(
+          "UPDATE episodes SET subtitle_cues_json = ?, bgm_cues_json = ?, updated_at = ? WHERE id = ?",
+          before.episode.subtitle_cues_json!, before.episode.bgm_cues_json!, before.episode.updated_at!, input.episodeId,
+        );
       }
       for (const row of before.shots) {
         const keys = Object.keys(row).filter(
@@ -95,11 +132,15 @@ export function undoSeamAdoption(
       );
       for (const row of before.takes) {
         db.run(
-          "UPDATE takes SET is_selected = ? WHERE id = ? AND shot_id = ?",
-          row.is_selected!,
+          "UPDATE takes SET is_selected = ?, duration_sec = ? WHERE id = ? AND shot_id = ?",
+          row.is_selected!, row.duration_sec!,
           row.id!,
           row.shot_id!,
         );
+      }
+      const restored = snapshot(db, input.episodeId);
+      if (digest(restored) !== digest({ episode: before.episode, shots: before.shots, takes: before.takes })) {
+        throw new Error("未能完整恢复接缝采用前的分集，已回滚。");
       }
       db.run(
         "DELETE FROM seam_adoption_undo WHERE candidate_id = ? AND project_id = ?",

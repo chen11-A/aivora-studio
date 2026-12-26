@@ -7,6 +7,7 @@ import { previewTimelineSnapshotKey } from "@shared/preview-timeline";
 import type { SeamAnalysisResult } from "@shared/types/seam-continuation";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
+import { SeamCandidateComparePanel } from "./SeamCandidateComparePanel";
 import { EditorStage } from "./EditorStage";
 
 let root: Root;
@@ -156,5 +157,18 @@ describe("SeamContinuationModal inside Editor 看接缝", () => {
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="btn-confirm-insert-shift"]')!.click(); });
     await flushUi();
     expect(adoptSpy).toHaveBeenCalledWith(expect.objectContaining({ candidateId: "scand_1", confirmTimelineShift: true, shiftEpisodeSubtitles: false }));
+
+    const undo = vi.spyOn(client, "undoSeamAdoption").mockResolvedValue({ ok: true, workspace: ws, message: "撤销成功" });
+    const updated = vi.fn();
+    await act(async () => root.render(React.createElement(SeamCandidateComparePanel, {
+      projectId: ws.project.id, episodeId: ep.id, prevShotId: s1.id, nextShotId: s2.id,
+      candidates: [{ ...candidatesState[0]!, status: "adopted" }],
+      timelineImpactByPlacement: buildAnalysis().timelineImpactByPlacement,
+      onWorkspaceUpdated: updated, onScanPackDropDir: vi.fn(),
+    })));
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="btn-undo-seam-scand_1"]')!.click(); });
+    await flushUi();
+    expect(undo).toHaveBeenCalledWith({ projectId: ws.project.id, episodeId: ep.id, candidateId: "scand_1" });
+    expect(updated).toHaveBeenCalledWith(ws, "撤销成功");
   });
 });
