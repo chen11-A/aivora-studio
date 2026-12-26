@@ -7,7 +7,8 @@ import { resolveActiveVisualTake, resolveConfirmedFirstFrameTake } from "../../s
 import { resolveEffectiveSpeechTake } from "../../shared/speech-selection";
 import { buildWanVaceManifest } from "../../shared/spatial-camera-export";
 import { V3_IPC_CHANNELS } from "../../shared/types/v3-production";
-import { authorizeAndReserveBudget, markBudgetEntryDispatched, settleBudgetEntry } from "../jobs/budget-ledger";
+import { authorizeAndReserveBudget, markBudgetEntryDispatched, releaseUnsentBudget, settleBudgetEntry } from "../jobs/budget-ledger";
+import { trackPaidGeneration } from "../jobs/in-flight-generation";
 import { quotePaidAction } from "../jobs/budget-pricing";
 import { syncEpisodeShotDurationsToSpeech } from "../media/audio-first-sync";
 import { exportJianyingDraftBundle } from "../media/jianying-exporter";
@@ -70,6 +71,61 @@ export function registerV3IpcHandlers(deps: {
   const handle = createAuthorizedIpcRegistrar(deps.assertAuthorized);
   const fetcher = deps.fetcher ?? fetch;
   const showOpen = makeShowOpen(deps.getWindow);
+
+  // These adapters post once, then may download a result. A failed download, decode or local
+  // mux does not prove the provider waived the charge. Never persist raw transport errors.
+  async function runPaidMedia(
+    reservation: Parameters<typeof authorizeAndReserveBudget>[1],
+    run: (send: typeof fetch) => Promise<{ mediaPath: string; takeId: string; message: string; remoteTaskId?: string }>,
+  ) {
+    const { projectId } = reservation;
+    let entry;
+    try {
+      entry = deps.projects.withProjectDb(projectId, db => authorizeAndReserveBudget(db, reservation));
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : "未能预占预算，未发送请求。" };
+    }
+    const finish = trackPaidGeneration(projectId, entry.id);
+    let dispatched = false;
+    let blocked = false;
+    const settlePending = (outcome: "succeeded" | "unknown", remoteTaskId?: string | null, note?: string) =>
+      deps.projects.withProjectDb(projectId, db => db.transaction(() => {
+        const pending = db.get(
+          "SELECT 1 FROM budget_ledger WHERE id = ? AND project_id = ? AND dispatch_id = ? AND status = 'reserved' AND dispatched_to_network = 1",
+          entry.id, projectId, entry.dispatchId,
+        );
+        if (pending) settleBudgetEntry(db, entry.id, outcome, { remoteTaskId, note });
+      }));
+    const send: typeof fetch = async (url, init) => {
+      if (init?.method?.toUpperCase() === "POST") {
+        try {
+          deps.projects.withProjectDb(projectId, db => markBudgetEntryDispatched(db, entry));
+        } catch (error) {
+          blocked = true;
+          throw error;
+        }
+        dispatched = true;
+      }
+      return fetcher(url, { ...init, redirect: "error" });
+    };
+    try {
+      const { remoteTaskId, ...result } = await run(send);
+      const workspace = deps.projects.openProject(projectId);
+      if (dispatched) settlePending("succeeded", remoteTaskId);
+      return { ok: true, ...result, workspace };
+    } catch (error) {
+      if (dispatched) {
+        const message = "请求已发送，结果或费用待核实。请先核对服务方账单，再决定是否重试。";
+        settlePending("unknown", error instanceof AmbiguousRemoteError ? error.remoteTaskId : null, message);
+        return { ok: false, message };
+      }
+      return { ok: false, message: blocked ? "预算或预占已变化，未重复发送。请核对预算记录。" : "准备素材失败，未发送请求。" };
+    } finally {
+      finish();
+      if (!dispatched) deps.projects.withProjectDb(projectId, db => releaseUnsentBudget(db, entry.id, "未派发请求"));
+    }
+  }
+
   // Paid/heavy per-shot ops: reject double-clicks while a billed request is in flight (never auto-retry).
   const inFlight = new Set<string>();
   const handlePaid = <I extends { projectId: string; shotId: string }>(channel: string, fn: (input: I) => Promise<{ ok: boolean; message?: string } & Record<string, unknown>>) =>
@@ -135,30 +191,17 @@ export function registerV3IpcHandlers(deps: {
     if (!vAbs || !aAbs || !existsSync(vAbs) || !existsSync(aAbs)) return { ok: false, message: "视频或配音文件丢失。" };
     const quote = quotePaidAction({ kind: "lipsync", durationSec: shot.durationSec, modelId: binding.modelId });
     const sha = createHash("sha256").update(`${videoTake.id}|${speechTake.id}|${binding.modelId}`).digest("hex");
-    let ledgerId: string | null = null;
-    try {
-      const entry = deps.projects.withProjectDb(input.projectId, (db) =>
-        authorizeAndReserveBudget(db, { projectId: input.projectId, kind: "lipsync", quotedCents: quote.quotedCents, inputSha256: sha, providerLabel: creds.view.name, modelId: binding.modelId, note: `镜头「${shot.title}」唇形同步` }),
-      );
-      ledgerId = entry.id;
-      deps.projects.withProjectDb(input.projectId, (db) => markBudgetEntryDispatched(db, entry.id));
+    return runPaidMedia({ projectId: input.projectId, shotId: shot.id, kind: "lipsync", quotedCents: quote.quotedCents, inputSha256: sha, providerLabel: creds.view.name, modelId: binding.modelId, note: `镜头「${shot.title}」唇形同步` }, async send => {
       const res = await runLipSyncRequest({
         baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId, protocol: creds.view.protocol,
         videoBase64: readFileSync(vAbs).toString("base64"), audioBase64: readFileSync(aAbs).toString("base64"),
         audioMime: aAbs.endsWith(".wav") ? "audio/wav" : "audio/mpeg",
-      }, fetcher);
+      }, send);
       const saved = saveContentAddressedBytes(ws.dirPath, res.videoBytes, "mp4", "lipsync_");
       const dur = await probeFileDurationSec(path.join(ws.dirPath, saved.mediaPath), "video").catch(() => shot.durationSec);
       const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `Lip-Sync: ${shot.title}`, creds.view.name, dur);
-      deps.projects.withProjectDb(input.projectId, (db) => settleBudgetEntry(db, entry.id, "succeeded", { remoteTaskId: res.remoteTaskId }));
-      return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: "对口型视频已保存为候选，请对比后采用。" };
-    } catch (err) {
-      if (ledgerId) {
-        const status = err instanceof AmbiguousRemoteError ? "unknown" : "failed";
-        deps.projects.withProjectDb(input.projectId, (db) => settleBudgetEntry(db, ledgerId!, status, { note: (err instanceof Error ? err.message : String(err)).slice(0, 200) }));
-      }
-      return { ok: false, message: err instanceof Error ? err.message : String(err) };
-    }
+      return { mediaPath: saved.mediaPath, takeId, remoteTaskId: res.remoteTaskId, message: "对口型视频已保存为候选，请对比后采用。" };
+    });
   });
 
   handlePaid(V3_IPC_CHANNELS.RUN_STS_VOICE_SWAP, async (input: { projectId: string; shotId: string; targetCharacterAssetId?: string }) => {
@@ -178,39 +221,31 @@ export function registerV3IpcHandlers(deps: {
     if (!vAbs || !existsSync(vAbs)) return { ok: false, message: "视频文件不存在。" };
     const charAsset = ws.assets.find((a) => a.id === (input.targetCharacterAssetId || shot.speakerAssetId));
     const refAudioAbs = charAsset?.voiceProfile?.refAudioPath ? resolveConfinedMediaPath(ws.dirPath, charAsset.voiceProfile.refAudioPath) : null;
+    const protocol = creds.view.protocol;
     const workDir = path.join(tmpdir(), `aivora-sts-${randomUUID().slice(0, 8)}`);
     mkdirSync(workDir, { recursive: true });
-    let ledgerId: string | null = null;
     try {
       const srcWav = path.join(workDir, "src.wav");
       const prep = await extractCleanWavForSts({ videoAbsPath: vAbs, outputWavAbsPath: srcWav });
       if (!prep.ok) return { ok: false, message: prep.message };
       const quote = quotePaidAction({ kind: "sts", durationSec: shot.durationSec, modelId: binding.modelId });
-      const entry = deps.projects.withProjectDb(input.projectId, (db) =>
-        authorizeAndReserveBudget(db, { projectId: input.projectId, kind: "sts", quotedCents: quote.quotedCents, inputSha256: createHash("sha256").update(`${videoTake.id}|${charAsset?.id ?? "def"}|${binding.modelId}`).digest("hex"), providerLabel: creds.view.name, modelId: binding.modelId, note: `镜头「${shot.title}」STS 换声` }),
-      );
-      ledgerId = entry.id;
-      deps.projects.withProjectDb(input.projectId, (db) => markBudgetEntryDispatched(db, entry.id));
-      const swapped = await runStsVoiceSwapRequest({
-        protocol: creds.view.protocol, baseUrl: creds.view.baseUrl, apiKey: creds.apiKey,
-        voiceId: charAsset?.voiceProfile?.voiceId || charAsset?.voiceId || undefined,
-        sourceWavBytes: readFileSync(srcWav),
-        refVoiceWavBytes: refAudioAbs && existsSync(refAudioAbs) ? readFileSync(refAudioAbs) : undefined,
-      }, fetcher);
-      const swapAudioAbs = path.join(workDir, `swap.${swapped.ext}`);
-      writeFileSync(swapAudioAbs, swapped.audioBytes);
-      const muxOut = path.join(workDir, "out.mp4");
-      await muxVoiceSwappedAudioLossless({ videoAbsPath: vAbs, swappedAudioAbsPath: swapAudioAbs, outputVideoAbsPath: muxOut });
-      const saved = saveContentAddressedBytes(ws.dirPath, readFileSync(muxOut), "mp4", "sts_");
-      const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `STS 换声: ${charAsset?.name || shot.speaker}`, creds.view.name, shot.durationSec);
-      deps.projects.withProjectDb(input.projectId, (db) => settleBudgetEntry(db, entry.id, "succeeded"));
-      return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: "STS 换声视频已保存为候选，请对比后采用。" };
-    } catch (err) {
-      if (ledgerId) {
-        const status = err instanceof AmbiguousRemoteError ? "unknown" : "failed";
-        deps.projects.withProjectDb(input.projectId, (db) => settleBudgetEntry(db, ledgerId!, status, { note: (err instanceof Error ? err.message : String(err)).slice(0, 200) }));
-      }
-      return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      return await runPaidMedia({ projectId: input.projectId, shotId: shot.id, kind: "sts", quotedCents: quote.quotedCents, inputSha256: createHash("sha256").update(`${videoTake.id}|${charAsset?.id ?? "def"}|${binding.modelId}`).digest("hex"), providerLabel: creds.view.name, modelId: binding.modelId, note: `镜头「${shot.title}」STS 换声` }, async send => {
+        const swapped = await runStsVoiceSwapRequest({
+          protocol, baseUrl: creds.view.baseUrl, apiKey: creds.apiKey,
+          voiceId: charAsset?.voiceProfile?.voiceId || charAsset?.voiceId || undefined,
+          sourceWavBytes: readFileSync(srcWav),
+          refVoiceWavBytes: refAudioAbs && existsSync(refAudioAbs) ? readFileSync(refAudioAbs) : undefined,
+        }, send);
+        const swapAudioAbs = path.join(workDir, `swap.${swapped.ext}`);
+        writeFileSync(swapAudioAbs, swapped.audioBytes);
+        const muxOut = path.join(workDir, "out.mp4");
+        await muxVoiceSwappedAudioLossless({ videoAbsPath: vAbs, swappedAudioAbsPath: swapAudioAbs, outputVideoAbsPath: muxOut });
+        const saved = saveContentAddressedBytes(ws.dirPath, readFileSync(muxOut), "mp4", "sts_");
+        const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `STS 换声: ${charAsset?.name || shot.speaker}`, creds.view.name, shot.durationSec);
+        return { mediaPath: saved.mediaPath, takeId, message: "STS 换声视频已保存为候选，请对比后采用。" };
+      });
+    } catch {
+      return { ok: false, message: "音频准备或台账处理失败，请检查素材及预算记录。" };
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }
@@ -287,25 +322,12 @@ export function registerV3IpcHandlers(deps: {
     }
     const maskBytes = Buffer.from(input.maskPngDataUrl.replace(/^data:image\/png;base64,/, ""), "base64");
     const quote = quotePaidAction({ kind: "image", modelId: binding.modelId });
-    let ledgerId: string | null = null;
-    try {
-      const entry = deps.projects.withProjectDb(input.projectId, (db) =>
-        authorizeAndReserveBudget(db, { projectId: input.projectId, kind: "image", quotedCents: quote.quotedCents, inputSha256: createHash("sha256").update(`${imgTake.id}|${input.prompt}`).digest("hex"), providerLabel: creds.view.name, modelId: binding.modelId, note: `镜头「${shot.title}」蒙版重绘` }),
-      );
-      ledgerId = entry.id;
-      deps.projects.withProjectDb(input.projectId, (db) => markBudgetEntryDispatched(db, entry.id));
-      const res = await runMaskedImageInpaintRequest({ baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId, imageBytes: readFileSync(imgAbs), maskBytes, prompt: input.prompt }, fetcher);
+    return runPaidMedia({ projectId: input.projectId, shotId: shot.id, kind: "image", quotedCents: quote.quotedCents, inputSha256: createHash("sha256").update(`${imgTake.id}|${input.prompt}`).digest("hex"), providerLabel: creds.view.name, modelId: binding.modelId, note: `镜头「${shot.title}」蒙版重绘` }, async send => {
+      const res = await runMaskedImageInpaintRequest({ baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId, imageBytes: readFileSync(imgAbs), maskBytes, prompt: input.prompt }, send);
       const saved = saveContentAddressedBytes(ws.dirPath, res.imageBytes, res.ext, "inpaint_");
       const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, "image", saved, `蒙版重绘: ${input.prompt}`, creds.view.name, null);
-      deps.projects.withProjectDb(input.projectId, (db) => settleBudgetEntry(db, entry.id, "succeeded"));
-      return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: "局部重绘已保存为首帧候选，请对比后采用。" };
-    } catch (err) {
-      if (ledgerId) {
-        const status = err instanceof AmbiguousRemoteError ? "unknown" : "failed";
-        deps.projects.withProjectDb(input.projectId, (db) => settleBudgetEntry(db, ledgerId!, status, { note: (err instanceof Error ? err.message : String(err)).slice(0, 200) }));
-      }
-      return { ok: false, message: err instanceof Error ? err.message : String(err) };
-    }
+      return { mediaPath: saved.mediaPath, takeId, message: "局部重绘已保存为首帧候选，请对比后采用。" };
+    });
   });
 
   handle(V3_IPC_CHANNELS.EXPORT_JIANYING_DRAFT, async (input: { projectId: string; episodeId: string; outputDir?: string }) => {
