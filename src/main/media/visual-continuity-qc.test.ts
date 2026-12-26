@@ -127,6 +127,15 @@ describe("M4 0-cost dHash + RGB visual continuity pre-screen, SKILL.md performan
         providerInfo: "Seedance",
         durationSec: 1.2,
       });
+      const before = projects.openProject(projectId).shots[0]!;
+      const review = { projects, globalConfig, projectId, shotId: shot.id, candidateTakeId: badTake.takeId };
+      expect((await inspectShotVisuals({ ...review, candidateTakeId: "unknown" })).ok).toBe(false);
+      expect((await inspectShotVisuals({ ...review, approvalId: "not-for-candidates" })).ok).toBe(false);
+      const candidate = await inspectShotVisuals(review);
+      expect(candidate.localOnly).toBe(true);
+      expect(candidate.visualQcReport?.flaggedDrift).toBe(true);
+      expect(candidate.inputDigest).not.toBe(cleanQc.inputDigest);
+      expect(projects.openProject(projectId).shots[0]).toEqual(before);
       projects.selectTake({ projectId, shotId: shot.id, takeId: badTake.takeId, kind: "video" });
 
       const driftQc = await inspectShotVisuals({
