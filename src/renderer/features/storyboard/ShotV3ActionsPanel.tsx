@@ -1,3 +1,4 @@
+import { RetakeWindowEditor } from "./RetakeWindowEditor";
 import { RepairTriage } from "./RepairTriage";
 import { ShotFrameReview } from "./ShotFrameReview";
 import { FirstFrameCriticalPanel } from "./FirstFrameCriticalPanel";
@@ -242,24 +243,8 @@ export function ShotV3ActionsPanel(props: Parameters<typeof useShotV3ActionsPane
           className="aivora-input w-20 !py-0.5 !px-1 !text-[10px] tabular-nums"
         />
         <span className="text-[var(--text-muted)]">s</span>
-        <button
-          type="button"
-          disabled={busyKey !== null || visualTake?.kind !== "video" || retakeOut <= retakeIn}
-          onClick={() =>
-            void runAction("retake", () =>
-              client.retakeVideoSegment({
-                projectId: workspace.project.id,
-                shotId: shot.id,
-                sourceTakeId: visualTake?.id, sourceDigest: visualTake?.mediaSha256,
-                inSec: retakeIn,
-                outSec: retakeOut,
-              }),
-            )
-          }
-          className="btn-secondary !py-0.5 !px-1.5 ml-auto"
-        >
-          选择片段替换
-        </button>
+        <RetakeWindowEditor model={model}
+          key={JSON.stringify([workspace.project.id, shot.id, shot.updatedAt, visualTake?.id, visualTake?.mediaSha256, retakeIn, retakeOut])} />
       </div>
 
       <p>按原片秒数，含入点、不含出点。可从逐帧复核带入范围。支持恒定 24、25、30 帧/秒。

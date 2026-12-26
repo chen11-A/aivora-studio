@@ -323,7 +323,12 @@ describe("v3 Roadmap — Phase 0–3 End-to-End Coverage", () => {
     expect(cm.ok).toBe(true);
     expect(existsSync(cmOut)).toBe(true);
 
-    const rt = await spliceVideoSegmentRetake({ baseVideoAbsPath: vidA, replacementAbsPath: vidB, inSec: 60 / 24, outSec: 63 / 24, outputAbsPath: rtOut });
+    const choice = { baseVideoAbsPath: vidA, replacementAbsPath: vidB, inSec: 60 / 24, outSec: 63 / 24, outputAbsPath: rtOut };
+    expect((await spliceVideoSegmentRetake(choice)).ok).toBe(false);
+    expect((await spliceVideoSegmentRetake({ ...choice, window: { first: 45, actionFirst: 45, actionLast: 48 } })).message).toContain("原速无解");
+    expect(existsSync(rtOut)).toBe(false);
+    const rt = await spliceVideoSegmentRetake({ ...choice, window: { first: 46, actionFirst: 46, actionLast: 48 } });
+    expect(rt.message).toContain("补片第 46–48 帧");
     expect(rt.ok, rt.message).toBe(true);
     expect(rt.replacedDurationSec).toBe(0.125);
     expect(rt.message).toContain("第 61–63 帧");

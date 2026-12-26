@@ -120,11 +120,13 @@ export interface V3DesktopApiMethods {
     inSec: number;
     outSec: number;
     replacementFilePath?: string;
+    retakeStep?: import("../retake-window").RetakeStep;
     sourceTakeId?: string;
     sourceDigest?: string | null;
     paperInk?: import("../paper-ink").PaperInk;
     paperComparison?: import("../paper-protection").InkComparison;
-  }) => Promise<V3SimpleMediaResult & { inkProtection?: import("../paper-protection").InkProtection }>;
+  }) => Promise<V3SimpleMediaResult & { inkProtection?: import("../paper-protection").InkProtection;
+    choice?: import("../retake-window").RetakeChoice; frameUrl?: string }>;
   inpaintFirstFrame: (input: {
     projectId: string;
     shotId: string;

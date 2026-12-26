@@ -18,6 +18,7 @@ import { exportJianyingDraftBundle } from "../media/jianying-exporter";
 import { prepareJianyingClock } from "../media/jianying-clock";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
 import { probeFileDurationSec } from "../media/motion-filters";
+import { pickRetake, viewRetake, consumeRetake } from "../media/retake-picker";
 import { guardSegmentSource } from "../media/segment-source";
 import { prepareInkCandidate } from "../media/ink-candidate";
 import type { V3DesktopApiMethods } from "../../shared/types/v3-ipc";
@@ -297,6 +298,10 @@ export function registerV3IpcHandlers(deps: {
     }
   });
   handlePaid(V3_IPC_CHANNELS.RETAKE_VIDEO_SEGMENT, async (input: Parameters<V3DesktopApiMethods["retakeVideoSegment"]>[0]) => {
+    const step = input.retakeStep;
+    if (step !== undefined && (!step || input.paperInk !== undefined || input.paperComparison !== undefined ||
+        input.replacementFilePath !== undefined || !["pick", "view", "commit"].includes(step.kind)))
+      return { ok: false, message: "请单独选择补片和原速范围。" };
     if (input.paperInk !== undefined || input.paperComparison !== undefined) return prepareInkCandidate(deps.projects, input);
     const ws = deps.projects.openProject(input.projectId);
     const shot = ws.shots.find((s) => s.id === input.shotId);
@@ -308,17 +313,27 @@ export function registerV3IpcHandlers(deps: {
       return { ok: false, message: "补拍底片已变化，请回到逐帧复核重新选择。" };
     const baseAbs = resolveConfinedMediaPath(ws.dirPath, baseTake.mediaPath);
     if (!baseAbs || !existsSync(baseAbs)) return { ok: false, message: "原视频文件不存在。" };
-    const checkRetake = guardSegmentSource(deps.projects, ws, shot, baseTake, baseAbs);
-    let repAbs = input.replacementFilePath;
-    if (!repAbs) {
+    const checkRetake = guardSegmentSource(deps.projects, ws, shot, baseTake, baseAbs, !!step);
+    const key = JSON.stringify([ws.dirPath, input.projectId, shot.episodeId, shot.id, shot.updatedAt,
+      baseTake.id, baseTake.mediaSha256, input.inSec, input.outSec]);
+    if (step && (input.sourceTakeId !== baseTake.id || input.sourceDigest !== baseTake.mediaSha256))
+      return { ok: false, message: "请重新确认底片版本。" };
+    if (step?.kind === "view") return viewRetake(key, step);
+    if (step?.kind === "pick") {
       const pick = await showOpen({ title: "选择用于局部补拍替换的视频片段", filters: [{ name: "视频", extensions: ["mp4", "mov", "webm", "mkv"] }], properties: ["openFile"] });
       if (pick.canceled || !pick.filePaths[0]) return { ok: false, message: "已取消选择替换片段" };
-      repAbs = pick.filePaths[0];
+      checkRetake();
+      const choice = await pickRetake(key, pick.filePaths[0], baseAbs, input.inSec, input.outSec);
+      checkRetake();
+      return choice;
     }
+    const patch = step?.kind === "commit" ? consumeRetake(key, step) :
+      input.replacementFilePath ? { replacementAbsPath: input.replacementFilePath } : null;
+    if (!patch) return { ok: false, message: "请先选择补片并明确原速取窗。" };
     const tmpOut = path.join(tmpdir(), `aivora-retake-out-${randomUUID().slice(0, 8)}.mp4`);
     try {
       checkRetake();
-      const res = await spliceVideoSegmentRetake({ baseVideoAbsPath: baseAbs, replacementAbsPath: repAbs, inSec: input.inSec, outSec: input.outSec, outputAbsPath: tmpOut });
+      const res = await spliceVideoSegmentRetake({ baseVideoAbsPath: baseAbs, ...patch, inSec: input.inSec, outSec: input.outSec, outputAbsPath: tmpOut });
       if (!res.ok) return { ok: false, message: res.message };
       checkRetake();
       const saved = saveContentAddressedBytes(ws.dirPath, readFileSync(tmpOut), "mp4", "retake_");

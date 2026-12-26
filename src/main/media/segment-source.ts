@@ -6,12 +6,13 @@ import { resolveConfinedMediaPath } from "./media-protocol";
 
 // Paper locks carry independent provenance, masks and reading evidence.
 // A successful pixel comparison alone cannot renew those approvals.
-export function guardSegmentSource(projects: ProjectStore, ws: ProjectWorkspace, shot: Shot, take: Take, file: string) {
+export function guardSegmentSource(projects: ProjectStore, ws: ProjectWorkspace, shot: Shot, take: Take, file: string, pinned = false) {
   const sha = sha256FileSyncChunked(file);
   const check = (state: ProjectWorkspace) => {
     const current = state.shots.find(s => s.id === shot.id && s.episodeId === shot.episodeId);
     const base = state.takes.find(t => t.id === take.id && t.shotId === shot.id && t.kind === "video");
-    if (!current || !base || base.rejected || current.locked || state.dirPath !== ws.dirPath ||
+    if (!current || (pinned && (current.selectedVideoTakeId !== take.id || current.updatedAt !== shot.updatedAt)) ||
+        !base || base.rejected || current.locked || state.dirPath !== ws.dirPath ||
         isEpisodeFrozen(state, shot.episodeId) || resolveConfinedMediaPath(state.dirPath,base.mediaPath) !== file ||
         (base.mediaSha256 && base.mediaSha256 !== sha) || sha256FileSyncChunked(file) !== sha)
       throw Error("底片已更换、锁定或分集已冻结，请重新核对。");
