@@ -18,11 +18,12 @@ vi.mock("electron", () => ({
 }));
 vi.mock("./register-v3-extra-ipc", () => ({ registerV3ExtraIpcHandlers: vi.fn() }));
 vi.mock("../providers/dialogue-media-adapters", () => ({
-  runLipSyncRequest: async () => { await wait("lip"); return { videoBytes: Buffer.from("lip") }; },
-  runStsVoiceSwapRequest: async (input: object) => {
+  runLipSyncRequest: async (_: object, send: typeof fetch) => { await send("https://mock.invalid", { method: "POST" }); await wait("lip"); return { videoBytes: Buffer.from("lip") }; },
+  runStsVoiceSwapRequest: async (input: object, send: typeof fetch) => {
+    await send("https://mock.invalid", { method: "POST" });
     expect(input).toMatchObject({ voiceId: "actor-1", modelId: "test" });
     await wait("sts"); return { audioBytes: Buffer.from("voice"), ext: "wav" }; },
-  runMaskedImageInpaintRequest: async () => { await wait("paint"); return { imageBytes: Buffer.from("paint"), ext: "png" }; },
+  runMaskedImageInpaintRequest: async (_: object, send: typeof fetch) => { await send("https://mock.invalid", { method: "POST" }); await wait("paint"); return { imageBytes: Buffer.from("paint"), ext: "png" }; },
 }));
 vi.mock("../media/motion-filters", () => ({ probeFileDurationSec: async () => 5 }));
 vi.mock("../media/voice-stem-prep", () => ({
@@ -88,7 +89,7 @@ function setup() {
   seed("manual", "video", 2);
   seed("manual-still", "image", 2);
   registerV3IpcHandlers({ projects, globalConfig, assertAuthorized: () => {}, getWindow: () => null,
-    allowedRevealPaths: new Set(), fetcher: async () => { throw Error("network disabled"); } });
+    allowedRevealPaths: new Set(), fetcher: async () => new Response() });
   return { projectId, shotId, referenceShotId, replacementFilePath: join(ws.dirPath, media) };
 }
 

@@ -24,7 +24,8 @@ type ToolInput = {
   files: string[];
   assertCurrent: (ws: ProjectWorkspace, current: Shot) => void;
   // Return a synchronous SQLite mutation. No I/O awaits between writing the candidate and settling.
-  execute: (onReceipt: (id: string) => void) => Promise<() => { takeId: string; mediaPath: string }>;
+  fetcher?: typeof fetch;
+  execute: (onReceipt: (id: string) => void, send: typeof fetch) => Promise<() => { takeId: string; mediaPath: string }>;
   message: string;
 };
 
@@ -34,6 +35,7 @@ export async function runPaidMediaTool(input: ToolInput) {
   let ledgerId: string | undefined;
   let release: (() => void) | undefined;
   let dispatched = false;
+  let dispatchId: string | undefined;
   let remoteTaskId: string | undefined;
   try {
     const entry = projects.withProjectDb(projectId, db => authorizeAndReserveBudget(db, {
@@ -41,6 +43,7 @@ export async function runPaidMediaTool(input: ToolInput) {
       inputSha256: input.inputSha256, providerLabel: creds.view.name, modelId, note: input.note,
     }));
     ledgerId = entry.id;
+    dispatchId = entry.dispatchId;
     release = await acquireDirectPaidSlot({
       projectId, ledgerId: entry.id, globalConfig, sourceId, modelId,
       protocol: creds.view.protocol, baseUrl: creds.view.baseUrl, apiKey: creds.apiKey,
@@ -56,29 +59,36 @@ export async function runPaidMediaTool(input: ToolInput) {
         input.assertCurrent(ws, current);
       },
     });
-    projects.withProjectDb(projectId, db => markBudgetEntryDispatched(db, entry));
-    dispatched = true;
+    const send: typeof fetch = async (url, init) => {
+      if (init?.method?.toUpperCase() === "POST") {
+        if (dispatched) throw new Error("禁止重复派发。");
+        projects.withProjectDb(projectId, db => markBudgetEntryDispatched(db, entry));
+        dispatched = true;
+      }
+      return (input.fetcher ?? fetch)(url, { ...init, redirect: "error" });
+    };
     const commit = await input.execute(id => {
       if (!id.trim()) return;
       remoteTaskId = id.trim();
       projects.withProjectDb(projectId, db => attachBudgetRemoteTaskId(db, entry.id, remoteTaskId!));
-    });
+    }, send);
+    if (!dispatched) throw new Error("未派发请求。");
     return projects.withProjectDb(projectId, db => db.transaction(() => {
-      const current = db.get<{status: string}>("SELECT status FROM budget_ledger WHERE id = ?", entry.id);
+      const current = db.get<{status: string}>("SELECT status FROM budget_ledger WHERE id = ? AND project_id = ? AND dispatch_id = ? AND dispatched_to_network = 1", entry.id, projectId, entry.dispatchId);
       if (current?.status !== "reserved") throw new Error("任务已核账，请复核状态。");
       const result = commit();
       settleBudgetEntry(db, entry.id, "succeeded", { remoteTaskId });
       return { ok: true, ...result, workspace: projects.openProject(projectId), message: input.message };
     }));
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+    const reason = !ledgerId && error instanceof Error ? error.message : dispatched ? "服务请求或回片处理失败。" : "预算、路由或素材已变化，未派发请求。";
     const unknown = dispatched && (!!remoteTaskId || !(error instanceof RemoteRequestRejectedError));
     const message = unknown ? reason + "；费用待核实，请先查单，不可重复提交。" : reason;
     if (ledgerId) {
       const id = ledgerId;
       projects.withProjectDb(projectId, db => db.transaction(() => {
         if (!dispatched) return releaseUnsentBudget(db, id, reason.slice(0, 200));
-        const current = db.get<{status: string}>("SELECT status FROM budget_ledger WHERE id = ?", id);
+        const current = db.get<{status: string}>("SELECT status FROM budget_ledger WHERE id = ? AND project_id = ? AND dispatch_id = ? AND dispatched_to_network = 1", id, projectId, dispatchId);
         if (current?.status === "reserved") {
           settleBudgetEntry(db, id, unknown ? "unknown" : "failed", { remoteTaskId, note: message.slice(0, 200) });
         }

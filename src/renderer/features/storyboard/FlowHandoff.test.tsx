@@ -25,8 +25,8 @@ const review = (location: "sheet" | "bar" = "bar") => {
   const container = host.querySelector(location === "sheet" ? '[data-testid="performance-sheet-box"]' : '[data-testid="take-filmstrip"]')!;
   const buttons = Array.from(container.querySelectorAll("button")).filter(b => b.textContent?.includes("Flow"));
   expect(buttons.map(b => b.textContent)).toEqual(location === "sheet"
-    ? ["核对本镜并转交 Flow"]
-    : ["核对本镜并转交 Flow", "关联 Flow 回片"]);
+    ? ["核对本镜并转交 Flow"] : ["核对本镜并转交 Flow", "关联 Flow 回片"]);
+  if (location === "bar") expect(buttons[1]?.dataset.testid).toBe("link-flow-return");
   return buttons[0]!;
 };
 const click = (target: HTMLButtonElement) => act(async () => target.click());

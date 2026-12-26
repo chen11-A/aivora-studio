@@ -23,6 +23,7 @@ import type {
   SeamRepairPlacement,
   SeamRepairStrategy,
 } from "../../shared/types/seam-continuation";
+import { reviewedSeamPerformance } from "../jobs/seam-source";
 import { detectRasterImageMimeFromFile } from "../providers/model-registry";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
@@ -192,6 +193,8 @@ export async function analyzeSeamContinuationTask(
 
   const prevShot = epShots[prevIdx]!;
   const nextShot = epShots[nextIdx]!;
+  reviewedSeamPerformance(ws, prevShot);
+  reviewedSeamPerformance(ws, nextShot);
   const audit = auditEpisodeSeamsContinuity(ws, input.episodeId).seams[prevIdx]!;
   const prevTake = resolveActiveVisualTake(prevShot, ws.takes);
   const nextTake = resolveActiveVisualTake(nextShot, ws.takes);

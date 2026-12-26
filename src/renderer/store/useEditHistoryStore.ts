@@ -1,3 +1,4 @@
+import { assertVideoAdoption } from "../lib/candidate-review";
 import { saveSelections } from "./video-selection-journal";
 import { create } from "zustand";
 import type { EpisodeBgmCue, EpisodeSubtitleCue, Shot, UpdateShotInput } from "@shared/types/domain";
@@ -298,11 +299,13 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
       if (!(await flushPendingSaves())) throw new Error("存在未保存的修改，请先重试保存");
       if (!isCurrentStudioSession(session, cmd.projectId)) return false;
       if (cmd.kind === "shot_patch") {
+        if (cmd.before.selectedVideoTakeId) assertVideoAdoption(useStudioStore.getState().workspace, cmd.projectId, cmd.shotId, cmd.before.selectedVideoTakeId);
         const saved = await getDesktopClient().updateShot({ projectId: cmd.projectId, ...cmd.before });
         const current = useStudioStore.getState().workspace;
         if (!current || !isCurrentStudioSession(session, cmd.projectId)) throw new Error("作品已切换");
         useStudioStore.getState().applyIncomingWorkspace({ ...current, shots: current.shots.map((shot) => shot.id === saved.id ? saved : shot) });
       } else if (cmd.kind === "take_select" && cmd.beforeTakeId) {
+        if (cmd.takeKind === "video") assertVideoAdoption(useStudioStore.getState().workspace, cmd.projectId, cmd.shotId, cmd.beforeTakeId);
         const nextWs = await getDesktopClient().selectTake({
           projectId: cmd.projectId, shotId: cmd.shotId, takeId: cmd.beforeTakeId, kind: cmd.takeKind,
           ...(cmd.beforeState && cmd.afterState ? { selectionRestore: { expected: cmd.afterState, target: cmd.beforeState } } : {}),
@@ -387,11 +390,13 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
       if (!(await flushPendingSaves())) throw new Error("存在未保存的修改，请先重试保存");
       if (!isCurrentStudioSession(session, cmd.projectId)) return false;
       if (cmd.kind === "shot_patch") {
+        if (cmd.after.selectedVideoTakeId) assertVideoAdoption(useStudioStore.getState().workspace, cmd.projectId, cmd.shotId, cmd.after.selectedVideoTakeId);
         const saved = await getDesktopClient().updateShot({ projectId: cmd.projectId, ...cmd.after });
         const current = useStudioStore.getState().workspace;
         if (!current || !isCurrentStudioSession(session, cmd.projectId)) throw new Error("作品已切换");
         useStudioStore.getState().applyIncomingWorkspace({ ...current, shots: current.shots.map((shot) => shot.id === saved.id ? saved : shot) });
       } else if (cmd.kind === "take_select") {
+        if (cmd.takeKind === "video") assertVideoAdoption(useStudioStore.getState().workspace, cmd.projectId, cmd.shotId, cmd.afterTakeId);
         const nextWs = await getDesktopClient().selectTake({
           projectId: cmd.projectId, shotId: cmd.shotId, takeId: cmd.afterTakeId, kind: cmd.takeKind,
           ...(cmd.beforeState && cmd.afterState ? { selectionRestore: { expected: cmd.beforeState, target: cmd.afterState } } : {}),

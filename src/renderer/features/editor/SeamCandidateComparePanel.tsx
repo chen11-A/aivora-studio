@@ -1,3 +1,4 @@
+import { assertVideoAdoption } from "../../lib/candidate-review";
 import { useState } from "react";
 import { AlertTriangle, Check, CheckCircle2, Eye, FolderSearch, Loader2 } from "lucide-react";
 import { EPISODE_SUBTITLE_CLOCK_FIXED } from "@shared/episode-subtitle-track";
@@ -142,6 +143,16 @@ export function SeamCandidateComparePanel(props: {
       await flushPendingSaves();
       if (!isCurrentStudioSession(session, projectId)) return;
       const isReplace = cand.placement === "replace_next" || cand.placement === "replace_prev";
+      if (isReplace) {
+        const ws = useStudioStore.getState().workspace;
+        const shotId = cand.placement === "replace_prev" ? cand.prevShotId : nextShotId;
+        // Older seam records resolve to the newest matching video in the main process.
+        const takeId = cand.candidateTakeId ?? (cand.mediaSha256 && ws?.takes
+          .filter(t => t.shotId === shotId && t.kind === "video" &&
+            (t.mediaSha256 === cand.mediaSha256 || t.mediaPath === cand.mediaPath))
+          .sort((a, b) => b.versionNumber - a.versionNumber)[0]?.id);
+        if (takeId) assertVideoAdoption(ws, projectId, shotId, takeId);
+      }
       const res = await client.adoptSeamCandidate({
         projectId,
         episodeId,

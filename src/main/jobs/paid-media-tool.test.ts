@@ -43,11 +43,7 @@ it.each(["lost", "503", "full disk", "reject", "ok"])("accounts for one billed s
   let posts = 0;
   const run = () => runPaidMediaTool({
     ...input, projects,
-    execute: async onReceipt => {
-      await runLipSyncRequest({
-        apiKey: creds.apiKey, baseUrl: creds.view.baseUrl, modelId: route.modelId,
-        videoBase64: "video", audioBase64: "audio", audioMime: "audio/wav", onReceipt,
-      }, async (_url, init) => {
+    fetcher: async (_url, init) => {
         if (init?.method === "POST") {
           posts++;
           expect(row()).toMatchObject({ dispatched_to_network: 1, status: "reserved" });
@@ -57,7 +53,12 @@ it.each(["lost", "503", "full disk", "reject", "ok"])("accounts for one billed s
         }
         expect(row()).toMatchObject({ remote_task_id: "task-1", status: "reserved" });
         return new Response("mp4", { status: mode === "503" ? 503 : 200 });
-      });
+      },
+    execute: async (onReceipt, send) => {
+      await runLipSyncRequest({
+        apiKey: creds.apiKey, baseUrl: creds.view.baseUrl, modelId: route.modelId,
+        videoBase64: "video", audioBase64: "audio", audioMime: "audio/wav", onReceipt,
+      }, send);
       return () => {
         projects.withProjectDb(input.projectId, db => db.run("UPDATE projects SET name = 'returned'"));
         if (mode === "full disk") throw Error("ENOSPC");
@@ -86,9 +87,10 @@ it("does not overwrite a late reconciliation or charge an invalidated source", a
     ...input, assertCurrent: () => { throw Error("stale"); },
     execute: async () => { throw Error("must not dispatch"); },
   })).ok).toBe(false);
-  expect(row()).toMatchObject({ dispatched_to_network: 0, status: "released", note: "stale" });
+  expect(row()).toMatchObject({ dispatched_to_network: 0, status: "released", note: expect.stringContaining("未派发") });
   const late = await runPaidMediaTool({
-    ...input, execute: async () => {
+    ...input, fetcher: async () => new Response(), execute: async (_, send) => {
+      await send("https://mock.invalid", { method: "POST" });
       projects.withProjectDb(input.projectId, db => db.run("UPDATE budget_ledger SET status = 'settled', settled_cents = 7 WHERE status = 'reserved'"));
       throw Error("late error");
     },

@@ -150,12 +150,12 @@ export function registerV3IpcHandlers(deps: {
           throw new Error("视频或配音已变更，请重新确认。");
         }
       },
-      execute: async onReceipt => {
+      execute: async (onReceipt, send) => {
         const res = await runLipSyncRequest({
           baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, secondaryKey: creds.secondaryKey, modelId: binding.modelId, protocol: creds.view.protocol,
           videoBase64: readFileSync(vAbs).toString("base64"), audioBase64: readFileSync(aAbs).toString("base64"),
           audioMime: aAbs.endsWith(".wav") ? "audio/wav" : "audio/mpeg", onReceipt,
-        }, fetcher);
+        }, send);
         const saved = saveContentAddressedBytes(ws.dirPath, res.videoBytes, "mp4", "lipsync_");
         const dur = await probeFileDurationSec(path.join(ws.dirPath, saved.mediaPath), "video");
         return () => ({
@@ -220,11 +220,11 @@ export function registerV3IpcHandlers(deps: {
             throw new Error("视频或配音角色已变更，请重新确认。");
           }
         },
-        execute: async onReceipt => {
+        execute: async (onReceipt, send) => {
           const swapped = await runStsVoiceSwapRequest({
             protocol, ...service, onReceipt, voiceId, refVoiceWavBytes,
             sourceWavBytes: readFileSync(srcWav),
-          }, fetcher);
+          }, send);
           const swapAudioAbs = path.join(workDir, `swap.${swapped.ext}`);
           writeFileSync(swapAudioAbs, swapped.audioBytes);
           const muxOut = path.join(workDir, "out.mp4");
@@ -323,11 +323,11 @@ export function registerV3IpcHandlers(deps: {
       assertCurrent: (current, selected) => {
         if (resolveConfirmedFirstFrameTake(selected, current.takes)?.id !== imgTake.id) throw new Error("首帧已变化，请重新确认。");
       },
-      execute: async onReceipt => {
+      execute: async (onReceipt, send) => {
         const res = await runMaskedImageInpaintRequest({
           baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId,
           imageBytes: readFileSync(imgAbs), maskBytes, prompt: input.prompt, onReceipt,
-        }, fetcher);
+        }, send);
         const saved = saveContentAddressedBytes(ws.dirPath, res.imageBytes, res.ext, "inpaint_");
         return () => ({
           mediaPath: saved.mediaPath,

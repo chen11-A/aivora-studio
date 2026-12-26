@@ -167,20 +167,18 @@ export function resolveDirectorCharacterIdentities(
                 ),
               ),
             ];
-            if (sh.speaker.trim() === issueName) {
-              sh.speaker = effectiveName;
-              sh.speakerAssetId = null;
-            }
-            const extra = sh as DirectorProposedShotExtra;
-            if (extra.dialogueTurns?.length) {
-              extra.dialogueTurns = extra.dialogueTurns.map((turn) =>
-                turn.speaker.trim() === issueName
-                  ? { ...turn, speaker: effectiveName, speakerAssetId: null }
-                  : turn,
-              );
-            }
-          } else if (sh.speaker.trim() === issueName) {
+          }
+          if (sh.speaker.trim() === issueName) {
+            sh.speaker = effectiveName;
             sh.speakerAssetId = null;
+          }
+          const extra = sh as DirectorProposedShotExtra;
+          if (extra.dialogueTurns?.length) {
+            extra.dialogueTurns = extra.dialogueTurns.map((turn) =>
+              turn.speaker.trim() === issueName
+                ? { ...turn, speaker: effectiveName, speakerAssetId: null }
+                : turn,
+            );
           }
         }
       }

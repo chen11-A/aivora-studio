@@ -15,6 +15,7 @@ import type {
   ExportSeamFlowPackResult,
   SeamContinuationCandidate,
 } from "../../shared/types/seam-continuation";
+import { captureSeamSource, checkSeamSourceSnapshot, seamSourceError } from "../jobs/seam-source";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { resolveConfinedMediaPath } from "./media-protocol";
@@ -45,11 +46,17 @@ export async function exportSeamContinuationFlowPack(
   deps: { projects: ProjectStore; globalConfig: GlobalConfigStore },
   input: ExportSeamFlowPackInput & { targetDir: string },
 ): Promise<ExportSeamFlowPackResult> {
-  const analysis = await analyzeSeamContinuationTask(deps, input);
   const ws = deps.projects.openProject(input.projectId);
   if (evaluateEpisodeScriptSyncStatus(ws, input.episodeId).isStale) {
     return { ok: false, message: STALE_SCRIPT_GENERATION_MESSAGE };
   }
+  let source;
+  try {
+    source = captureSeamSource(ws, input);
+  } catch (error) {
+    return { ok: false, message: seamSourceError(error) };
+  }
+  const analysis = await analyzeSeamContinuationTask(deps, input);
   if (!analysis.ok) return { ok: false, message: analysis.message ?? "找不到对应接缝" };
   const prevShot = ws.shots.find((s) => s.id === input.prevShotId)!;
   const nextShot = ws.shots.find((s) => s.id === input.nextShotId)!;
@@ -106,11 +113,17 @@ export async function exportSeamContinuationFlowPack(
     includeNextHeadFrame: compat.includePrevTailFrame ? input.frameReview?.targetChoice === "next" : compat.includeNextHeadFrame,
     maxClipSec: 2,
   });
+  const latest = deps.projects.openProject(input.projectId);
+  if (evaluateEpisodeScriptSyncStatus(latest, input.episodeId).isStale) {
+    return { ok: false, message: STALE_SCRIPT_GENERATION_MESSAGE };
+  }
+  const drift = checkSeamSourceSnapshot(latest, source);
+  if (drift) return { ok: false, message: drift };
   let nextHead = extractedNextHead;
   if (compat.includePrevTailFrame) {
     const reviewed = checkSeamFrameReview({
       first: prevTail, next: extractedNextHead,
-      assetTarget: resolveSeamAssetTarget(deps.projects.openProject(input.projectId), input.frameReview?.targetChoice),
+      assetTarget: resolveSeamAssetTarget(latest, input.frameReview?.targetChoice),
       review: input.frameReview, prompt, strategy: input.strategy, placement: input.placement,
     });
     if (!reviewed.ok) return { ok: false, message: reviewed.message };
