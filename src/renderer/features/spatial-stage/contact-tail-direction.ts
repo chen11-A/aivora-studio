@@ -26,4 +26,3 @@ export function rememberContactSide(shot: Shot, side?: "left" | "right") {
 export function contactSide(shot: Shot) {
   return last?.key === identity(shot) ? last.side : undefined;
 }
-

@@ -30,4 +30,3 @@ it("rejects a conflicting handoff, a trim or a gap", () => {
   shot.performanceSheet!.beats[3]!.timeRange = "2.3-3.5s";
   expect(() => tailTiming(shot,3)).toThrow(/连续/);
 });
-

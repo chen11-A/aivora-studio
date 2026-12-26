@@ -146,4 +146,3 @@ export async function replaceWithTail(ws: ProjectWorkspace, shot: Shot, plan: Ge
     return { nativeVideo, tail };
   } finally { rmSync(temp,{recursive:true,force:true}); }
 }
-

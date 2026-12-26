@@ -92,7 +92,7 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
   try {
     const sourceFilePath = cache ? path.join(cache,"replacement.mp4") : video;
     let expectedSha256 = digest;
-    if (cache) {
+    if (cache && tail) {
       const ws = projects.openProject(projectId);
       const shot = ws.shots.find(s => s.id === shotId && s.episodeId === episodeId);
       if (!shot) throw new Error("补拍镜头已失效。");

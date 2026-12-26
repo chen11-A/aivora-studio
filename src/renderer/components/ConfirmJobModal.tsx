@@ -1,3 +1,4 @@
+import { LockedReferenceThumbnail, VisualInputSummary } from "./VisualInputSummary";
 import { isPerformanceSheetDraftDirty } from "../features/storyboard/performance-sheet-draft-state";
 import { SPEECH_STYLE_SKIPPED } from "@shared/speech-style";
 import { useRef, useState } from "react";
@@ -13,60 +14,6 @@ import { isCurrentStudioSession, studioSessionToken } from "../store/studio-sess
 import { getDesktopClient } from "../lib/desktop-client";
 import { PreprodCheckList } from "./PreprodCheckList";
 import { ModalShell } from "./ui/OverlayShell";
-
-/** Only request a locked project-relative image through the confined app media protocol. */
-function LockedReferenceThumbnail({ projectId, relativePath }: { projectId: string; relativePath: string }) {
-  const [failed, setFailed] = useState(false);
-  const validPath = relativePath.startsWith("assets/") &&
-    relativePath.split("/").every((segment) => segment && segment !== ".." && segment !== ".") &&
-    !relativePath.includes("\\");
-  const src = validPath && !failed ? getDesktopClient().mediaUrl(projectId, relativePath) : null;
-  return src ? (
-    <img src={src} onError={() => setFailed(true)} alt="实际锁定输入图预览" className="mt-1 h-14 w-24 self-end rounded object-contain" />
-  ) : <span className="text-[10px] text-[var(--text-muted)]">预览不可用</span>;
-}
-
-function VisualInputSummary({ plan }: { plan: GenerationPlan }) {
-  const inputs = plan.visualInputs;
-  if (!inputs) return null;
-  const { images, spatial, video } = inputs;
-  const upstream = plan.lockedInput.upstreamAdoptedTake;
-  const spatialInputs = spatial && [
-    spatial.text && (spatial.cameraOnly ? "仅运镜、光向和轴线文字，无人物走位或手部动作示范" : "机位与走位文字"),
-    spatial.image && "沙盘参考图",
-    spatial.motion && "沙盘运镜视频",
-  ].filter(Boolean);
-  const textOnly = !images.length && !video;
-  const chosen = new Set(images.map((image) => image.mediaPath));
-  const omitted = (plan.lockedInput.referenceItems ?? []).filter((item) => !chosen.has(item.mediaPath));
-  return (
-    <section data-testid="planned-visual-inputs" className="rounded-xl border border-[var(--border-subtle)] p-3 text-[12px] text-[var(--text-secondary)] space-y-1.5">
-      <div className="font-semibold text-[var(--text-primary)]">
-        {plan.flowExportOnly ? "本地文件内容" : plan.canRun ? "本次将发送" : "当前计划 · 已拦截"} · {textOnly ? "仅文字" : "文字"}
-        {images.length > 0 && <>、{images.length} 张图片</>}{video && "、1 段参考视频"}
-      </div>
-      {images.length > 0 && <div className="flex gap-2 flex-wrap">
-        {images.map((item, index) => <div key={index} className="max-w-full break-words">
-          <span>{index + 1}. {item.label}</span>
-          {(plan.kind !== "video" || plan.videoGenMode === "multimodal_ref" ||
-            item.mediaPath !== plan.lockedInput.referenceMediaPath) &&
-            <LockedReferenceThumbnail projectId={plan.projectId} relativePath={item.mediaPath} />}
-        </div>)}
-      </div>}
-      {omitted.length > 0 && <p className="text-[var(--accent-amber-text)]">本次不发送的图片 · {omitted.map((item) => item.label).join("、")}</p>}
-      {plan.kind === "video" && upstream?.usedTailAnchor && upstream.takeId && (
-        inputs.verifiedTailFrame
-          ? <p>首帧来自上一镜「{upstream.shotTitle}」v{upstream.takeVersion}，取自 {upstream.trimInSec.toFixed(2)}–{upstream.trimOutSec.toFixed(2)} 秒采用区间的最后一帧。只带入静帧，不含上一镜的动作。</p>
-          : <p>上一镜「{upstream.shotTitle}」的末帧未确认为本次输入。请核对下方参考图。</p>)}
-      {plan.kind === "video" && textOnly &&
-        <p className="text-[var(--accent-amber-text)]">没有上传上一镜画面。需要连拍效果时，请先核对上一镜末帧，再设为本镜首帧。</p>}
-      {spatialInputs && <p data-testid="spatial-input-summary">
-        3D 预演 · {spatialInputs.length ? spatialInputs.join("、") : "未带入"}
-        {!spatial?.motion && "。不发送沙盘视频"}{!spatial?.image && "。不发送沙盘图片"}
-      </p>}
-    </section>
-  );
-}
 
 function flowAction(plan: GenerationPlan | null) {
   if (!plan || plan.kind !== "video" || plan.capability !== "video" || plan.assetId || plan.skippedStalePerformanceSheet) return null;
@@ -160,6 +107,10 @@ export function ConfirmJobModal() {
         } else {
           message = "未取得本镜的免密导出计划，请重新准备。";
         }
+        return;
+      }
+      if (tail && (!source?.mediaSha256 || !tailShot || side !== contactSide(tailShot))) {
+        message = "底片或补拍方向已变化，请重新核对本镜。";
         return;
       }
       const result = await getDesktopClient().exportExternalShotPack({
@@ -404,6 +355,7 @@ export function ConfirmJobModal() {
               {canRepairTail && <details data-testid="tail-repair-options" className="rounded-lg bg-[var(--bg-inset)] p-2">
                 <summary className="cursor-pointer font-medium">保留前段，只补拍末两拍</summary>
                 <p className="my-2">只保留基底视频前 {locked} 拍。用保留段最后一帧接目标尾图，替换整镜稿和原参考图。支持 24 帧原速整镜。关联后按剩余时长适配，作为静音候选加入。</p>
+                <p>若做过 3D 对照，请核对基底视频与对照底片的版本一致。{source && "当前基底 v" + source.versionNumber}</p>
                 {side && <p>沿用 3D 局部预演方向，向画{side === "left" ? "左" : "右"}抽取。</p>}
                 <select aria-label="保留前段的基底视频" className="mr-2 bg-[var(--bg-inset)]" value={source?.id ?? ""}
                   disabled={handoff?.busy} onChange={e => { if (plan) setBase({plan, id:e.target.value}); setHandoff(null); }}>

@@ -1,3 +1,4 @@
+import { ContactFrameComparison } from "./ContactFrameComparison";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
 import { evaluatePerformanceSheetState } from "@shared/performance-sheet";
@@ -76,12 +77,12 @@ export function ContactActionPreview({ shot, workspace }: { shot: Shot; workspac
       <span>{plan.source === "sheet" ? "表演单节拍" : "镜头描述"} · {durationSec}s</span>
     </div>
     {plan.steps.length > 0 && <Player key={JSON.stringify([session, shot.id, shot.updatedAt, shot.selectedVideoTakeId, shot.trimInSec, shot.trimOutSec, plan, specified, visualPrompt, performanceSheet])}
-      shot={shot} plan={plan} specified={specified} directionControl={directionControl} />}
+      shot={shot} workspace={workspace} plan={plan} specified={specified} directionControl={directionControl} />}
     {plan.gaps.map(g => <p className="mt-1 text-amber-400" key={g}>{g}</p>)}
   </section>;
 }
 
-function Player({ shot, plan, specified, directionControl }: { shot: Shot; plan: ContactActionPlan; specified?: string; directionControl: (left: boolean) => React.ReactNode }) {
+function Player({ shot, workspace, plan, specified, directionControl }: { shot: Shot; workspace: ProjectWorkspace; plan: ContactActionPlan; specified?: string; directionControl: (left: boolean) => React.ReactNode }) {
   const [left, setLeft] = useState(plan.direction !== "up" && specified === "左");
   const [chosen, setChosen] = useState(() => contactSide(shot));
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -165,6 +166,13 @@ function Player({ shot, plan, specified, directionControl }: { shot: Shot; plan:
         min={0} max={durationSec} step="any" value={time} onChange={e => seek(Number(e.target.value))}/>
       <span className="tabular-nums">{time.toFixed(2)}s</span>
     </div>
+    {status === "ready" && <ContactFrameComparison shot={shot} workspace={workspace} time={time} mirrored={left}
+      playing={playing} capture={() => {
+        seek(time);
+        if (!scene.current || !canvas.current) return null;
+        scene.current.draw(time);
+        return canvas.current;
+      }} />}
     <output className="my-1 block tabular-nums" aria-live="off">
       {Math.round(state.pageAngleDeg)}° · {state.pageContact === 1 ? "已触书页" : state.pinch === 1 ? "已夹紧" : state.contact === 1 ? "已触纸" : "未接触"}
       {plan.insert && " · 已抽 " + state.pullCm.toFixed(2) + " cm"}

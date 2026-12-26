@@ -27,4 +27,3 @@ export function TailReceiptReview({ receipt }: { receipt: TailReceipt }) {
     <span role="status" className="ml-2">{status}</span>
   </section>;
 }
-
