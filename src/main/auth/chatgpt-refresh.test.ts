@@ -25,7 +25,7 @@ function fixture(fetcher: typeof fetch) {
   return { session, store, manager: new OAuthManager(store, async () => undefined, fetcher) };
 }
 
-it.each(["offline", "503", "malformed", "invalid_client"])("keeps the session and cached catalog on %s", async kind => {
+it.each(["offline", "503", "malformed", "invalid_client"])("keeps the session and routing but withdraws dispatch evidence on %s", async kind => {
   const { store, session, manager } = fixture(async (url, init) => {
     expect(String(url)).toBe(CHATGPT_TOKEN);
     expect(init?.redirect).toBe("error");
@@ -35,7 +35,8 @@ it.each(["offline", "503", "malformed", "invalid_client"])("keeps the session an
   });
   const before = store.getSnapshot();
   expect((await manager.refreshChatGptModels()).ok).toBe(false);
-  expect(store.getSnapshot()).toEqual(before);
+  expect(store.getSnapshot().routing).toEqual(before.routing);
+  expect(store.getSnapshot().oauthAccounts.find(a => a.providerId === "chatgpt-web")?.catalog).toBeUndefined();
   expect(store.loadOAuthSession("chatgpt-web").payload).toEqual(session);
 });
 

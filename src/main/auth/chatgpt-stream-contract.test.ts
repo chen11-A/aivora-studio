@@ -58,12 +58,20 @@ it("refreshes an existing account and discards a late response after logout", as
       { slug: "sora-2", visibility: "list" }, { slug: "new", visibility: "list" },
     ] }));
     expect((await manager.refreshChatGptModels()).models).toEqual(["new"]);
-    expect(store.getSnapshot().routing.script?.modelId).toBe("new");
+    const preview = store.getSnapshot();
+    expect(preview.routing.script).toBeNull();
+    const pick = { script: { source: "oauth" as const, sourceId: "chatgpt-web", modelId: "new" } };
+    store.updateRouting(pick, preview.routingRevision, true);
+    expect(store.getSnapshot().routing.script).toEqual(pick.script);
+    expect(() => store.updateRouting(pick, preview.routingRevision, true)).toThrow(/变化/);
+    store.updateRouting({ script: null }, store.getSnapshot().routingRevision);
+    expect(() => store.updateRouting(pick, store.getSnapshot().routingRevision, true)).toThrow(/失效/);
     const cached = store.getSnapshot().oauthAccounts.find((account) => account.providerId === "chatgpt-web");
     expect(cached?.catalog?.listedCount).toBe(4);
     const offline = new OAuthManager(store, async () => undefined, async () => new Response("", { status: 503 }));
     expect((await offline.refreshChatGptModels()).ok).toBe(false);
-    expect(store.getSnapshot().oauthAccounts.find((item) => item.providerId === "chatgpt-web")).toEqual(cached);
+    expect(store.getSnapshot().oauthAccounts.find((item) => item.providerId === "chatgpt-web")?.catalog).toBeUndefined();
+    expect(store.getSnapshot().routing.script).toBeNull();
     let resolveResponse!: (response: Response) => void;
     const delayed = new OAuthManager(store, async () => undefined, async () => new Promise<Response>((resolve) => { resolveResponse = resolve; }));
     const pending = delayed.refreshChatGptModels();

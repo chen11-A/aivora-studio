@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { GlobalConfigStore } from "../storage/global-store";
 import { OAuthManager } from "./auth-manager";
-import { GROK_API, GROK_TOKEN } from "./grok-oauth";
+import { GROK_TOKEN } from "./grok-oauth";
 import { computeAutoFillOAuthRouting } from "../../shared/oauth-model-routing";
 
 const cleanup: Array<() => void> = [];
@@ -26,22 +26,21 @@ function fixture(fetcher: typeof fetch, expired = false) {
   return { store, manager: new OAuthManager(store, async () => undefined, fetcher) };
 }
 
-it("refreshes actual Grok models, preserves manual IDs, and fills only empty compatible routes", async () => {
+it("blocks legacy login and catalog refresh while retaining only unexpired lookup access", async () => {
   const calls: Array<[string, string | null, unknown]> = [];
   const { store, manager } = fixture(async (url, init) => {
     calls.push([String(url), new Headers(init?.headers).get("Authorization"), init?.redirect]);
     return Response.json({ data: ["grok-4", "grok-4", "grok-image", "grok-image-video", "grok-tts", "unsafe id"].map(id => ({ id })) });
   });
-  const script = { source: "oauth" as const, sourceId: "chatgpt-web", modelId: "gpt-5" };
-  store.updateRouting({ ...store.getSnapshot().routing, script });
-  const result = await manager.refreshOAuthModels(id);
-  expect(result.ok).toBe(true);
-  expect(result.models.sort()).toEqual(["extra-custom", "grok-4", "grok-image", "grok-image-video"]);
-  expect(calls).toEqual([[GROK_API + "/models", "Bearer old", "error"]]);
-  expect(store.getSnapshot().routing).toMatchObject({
-    script, image: { source: "oauth", sourceId: id, modelId: "grok-image" },
-    video: { modelId: "grok-image-video" }, tts: null,
-  });
+  const before = store.getSnapshot();
+  expect((await manager.startLogin(id)).ok).toBe(false);
+  expect((await manager.refreshOAuthModels(id)).ok).toBe(false);
+  expect(manager.getAcceptedGrokQueryToken()).toBe("old");
+  expect(() => store.updateRouting({ script: { source: "oauth", sourceId: id, modelId: "grok-old" } })).toThrow(/Grok/);
+  expect(store.getSnapshot()).toEqual(before);
+  manager.disconnect(id);
+  expect(() => manager.getAcceptedGrokQueryToken()).toThrow();
+  expect(calls).toHaveLength(0);
 });
 
 it.each(["offline", "malformed", "empty", "503"])("does not clear a Grok catalog or replace routes on %s", async kind => {
@@ -62,15 +61,15 @@ it("keeps an expired-token session and all custom models on transient infrastruc
   expect(store.getSnapshot()).toEqual(before);
 });
 
-it("rotating a token never resets a manually customized catalog", async () => {
+it("concurrent requests cannot rotate legacy credentials or reset the catalog", async () => {
   let calls = 0;
   const { store, manager } = fixture(async url => {
     calls++;
     expect(String(url)).toBe(GROK_TOKEN);
     return Response.json({ access_token: "fresh", expires_in: 3600 });
   }, true);
-  expect(await Promise.all([manager.getValidAccessToken(id), manager.getValidAccessToken(id)])).toEqual(["fresh", "fresh"]);
-  expect(calls).toBe(1);
+  await expect(Promise.all([manager.getValidAccessToken(id), manager.getValidAccessToken(id)])).rejects.toThrow(/旧 Grok/);
+  expect(calls).toBe(0);
   expect(store.getSnapshot().oauthAccounts.find(a => a.providerId === id)?.models).toEqual(["grok-old", "extra-custom"]);
 });
 
@@ -88,19 +87,19 @@ it("does not revive a disconnected account when a late response arrives", async 
   expect(store.updateOAuthModels(id, ["grok-custom"]).routing.script).toBeNull();
 });
 
-it("manual Grok model update fills empty routes only and ChatGPT cannot claim media", () => {
+it("manual Grok model update cannot activate routes and ChatGPT cannot claim media", () => {
   const { store } = fixture(async () => { throw new Error("unexpected"); });
   const initial = store.getSnapshot().routing;
   expect(computeAutoFillOAuthRouting(initial, "chatgpt-web", ["gpt-image", "sora", "gpt-5"]).filledCaps).toEqual(["script"]);
   const next = store.updateOAuthModels(id, ["grok-custom", "grok-tts"]).routing;
-  expect(next.script?.modelId).toBe("grok-custom");
+  expect(next).toEqual(initial);
   expect(next.tts).toBeNull();
   expect(store.updateOAuthModels(id, ["grok-4"]).routing.script).toEqual(next.script);
 });
 
-it("expires only terminal grants and preserves manually configured model names", async () => {
+it("never queries or refreshes expired legacy permissions and preserves the old model names", async () => {
   const { store, manager } = fixture(async () => Response.json({ error: "invalid_grant" }, { status: 400 }), true);
   expect((await manager.refreshOAuthModels(id)).ok).toBe(false);
-  expect(store.loadOAuthSession(id)).toEqual({ status: "expired", payload: null });
+  expect(() => manager.getAcceptedGrokQueryToken()).toThrow(/查询权限/);
   expect(store.getSnapshot().oauthAccounts.find(a => a.providerId === id)?.models).toContain("extra-custom");
 });
