@@ -44,7 +44,13 @@ describe("StudioErrorBoundary", () => {
     const fallback = host.querySelector('[data-testid="studio-error-boundary"]');
     expect(fallback).not.toBeNull();
     expect(fallback?.textContent).toContain("界面遇到意外异常");
-    expect(fallback?.textContent).toContain("模拟渲染异常：时间轴状态损坏");
+    expect(fallback?.textContent).not.toContain("模拟渲染异常：时间轴状态损坏");
+    const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="error-boundary-copy"]')!.click());
+    expect(document.querySelector<HTMLSelectElement>('[data-testid="issue-category"]')?.value).toBe("界面异常或闪退");
+    expect(document.body.textContent).not.toContain("模拟渲染异常");
+    expect(copy).not.toHaveBeenCalled();
+    act(() => document.querySelector<HTMLButtonElement>('[data-testid="issue-cancel"]')!.click());
 
     shouldThrow = false;
     const retryBtn = host.querySelector<HTMLButtonElement>('[data-testid="error-boundary-retry"]');

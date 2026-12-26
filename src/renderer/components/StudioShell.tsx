@@ -1,4 +1,5 @@
 import { StudioGuide, ViewControls, useCostNotice, useGuidedView } from "./StudioGuide";
+import { AboutButton } from "../features/about/AboutButton";
 import {
   AlertTriangle,
   BookOpenCheck,
@@ -398,7 +399,7 @@ export function StudioShell(props: Parameters<typeof useStudioShell>[0]) {
             </span>
             <span>{themeLabel}</span>
           </button>
-          {appVersion && <span className="tabular-nums">v{appVersion}</span>}
+          <AboutButton appVersion={appVersion} />
         </div>
       </footer>
       <McpControlModal
