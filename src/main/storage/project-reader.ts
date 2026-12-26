@@ -1,3 +1,4 @@
+import { endFrameCandidates } from "./end-frame-candidates";
 import { attachInkProtections } from "./ink-protection";
 import { readCandidateVideoReviews } from "./candidate-video-reviews";
 import { safeDiagnostic } from "./private-diagnostics";
@@ -495,5 +496,5 @@ export function readWorkspaceFromDb(
   const firstFrameCriticalReviews = db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='first_frame_critical_reviews'")
     ? Object.fromEntries(db.all<{ shot_id: string; input_digest: string }>("SELECT shot_id, input_digest FROM first_frame_critical_reviews")
         .map(row => [row.shot_id, row.input_digest])) : {};
-  return { project, dirPath, firstFrameCriticalReviews, episodes, assets, scenes, shots, takes, jobs, deliveryRecords, signedOffEpisodeDigests };
+  return { project, dirPath, endFrameCandidates: endFrameCandidates(db), firstFrameCriticalReviews, episodes, assets, scenes, shots, takes, jobs, deliveryRecords, signedOffEpisodeDigests };
 }

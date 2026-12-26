@@ -22,6 +22,6 @@ export function buildPlanDurationNote(input: { shot: Shot | null; kind: Generati
     return `Gemini 请求 ${Math.ceil(shot.durationSec)} 秒 · 剪辑计划 ${shot.durationSec} 秒 · ${quote.summary}`;
   }
   if (kind === "video" && protocol === "comfy-worker") return `将发送至已配置的 ComfyUI 算力 Worker（按 ${shot.durationSec}s 渲染）`;
-  if (input.isEndFrameImage) return input.hasFirstFrame ? "将以当前确认首帧 + 锁定形象为参考生成目标尾帧，完成后自动绑定并切换「首尾帧桥接」" : "当前尚未确认首帧，将按锁定形象与收镜状态生成目标尾帧并自动绑定「首尾帧桥接」";
+  if (input.isEndFrameImage) return input.hasFirstFrame ? "将以当前确认首帧 + 锁定形象为参考生成目标尾帧，仅加入尾帧候选" : "当前尚未确认首帧，将按锁定形象与收镜状态生成目标尾帧候选，采用后才会切换模式";
   return null;
 }

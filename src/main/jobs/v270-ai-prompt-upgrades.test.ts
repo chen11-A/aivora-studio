@@ -1,3 +1,4 @@
+import { applyEndFrame } from "../storage/apply-end-frame";
 import { BatchJobScheduler } from "./batch-scheduler";
 import { computePerformanceSheetDependencyDigest } from "../../shared/performance-sheet";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -431,8 +432,9 @@ describe("v2.7.0 AI Video Prompt Upgrades (5-part suite)", () => {
     expect(seedancePlan.lockedInput.finalPrompt).not.toContain("斗鸡眼");
     expect(seedancePlan.lockedInput.negativePrompt).toBe("多余文字");
 
-    // C. AI End-Frame generation -> auto-binds endFrameMediaPath + switches to first_last without overwriting first frame!
-    const firstFrameTakeBefore = wsCur.shots.find((s) => s.id === shotId.id)!.selectedImageTakeId;
+    // C. End frames stay separate until the author chooses a binding.
+    const beforeEnd = projects.openProject(projectId).shots.find(s => s.id === shotId.id)!;
+    const firstFrameTakeBefore = beforeEnd.selectedImageTakeId;
     const endFramePlan = queue.preparePlan({
       projectId,
       shotId: shotId.id,
@@ -449,7 +451,17 @@ describe("v2.7.0 AI Video Prompt Upgrades (5-part suite)", () => {
     expect(endFrameRes.ok).toBe(true);
     expect(capturedImagePrompt).toContain("人物眼神回到镜头左上方定格");
 
-    const wsAfterEnd = projects.openProject(projectId);
+    const pending = projects.openProject(projectId);
+    const unchanged = pending.shots.find(s => s.id === shotId.id)!;
+    expect(unchanged.endFrameMediaPath).toBe(beforeEnd.endFrameMediaPath);
+    expect(unchanged.videoGenMode).toBe(beforeEnd.videoGenMode);
+    expect(unchanged.selectedImageTakeId).toBe(firstFrameTakeBefore);
+    const candidate = pending.endFrameCandidates!.find(f => f.shotId === shotId.id)!;
+    const choice = { projectId, shotId: unchanged.id, episodeId: unchanged.episodeId, sha: candidate.mediaSha256,
+      expectedUpdatedAt: unchanged.updatedAt, previous: unchanged.endFrameMediaPath ?? null,
+      mode: unchanged.videoGenMode ?? "first_frame" };
+    expect(() => applyEndFrame(projects, { ...choice, expectedUpdatedAt: "stale" })).toThrow();
+    const wsAfterEnd = applyEndFrame(projects, choice);
     const shAfterEnd = wsAfterEnd.shots.find((s) => s.id === shotId.id)!;
     expect(shAfterEnd.selectedImageTakeId).toBe(firstFrameTakeBefore);
     expect(shAfterEnd.endFrameMediaPath).toBeTruthy();

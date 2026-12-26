@@ -1,3 +1,4 @@
+import { retainEndFrame } from "../storage/end-frame-candidates";
 import type { Job } from "../../shared/types/domain";
 import type { JobExecutionResult } from "../../shared/types/jobs";
 import type { GlobalConfigStore } from "../storage/global-store";
@@ -49,12 +50,12 @@ export async function recoverImageResult(input: { projectId: string; remoteTaskI
         const media = saveContentAddressedBytes(dir, bytes, mime.ext);
         return commitRecoveryIfCurrent(projects, job, job.remoteTaskId, () => {
           if (ref.assetId) recordAssetPortraitCandidateInDb(projects, { projectId: input.projectId, assetId: ref.assetId, media });
-          else if (job.shotId && ref.targetRole === "end_frame") projects.updateShot({ projectId: input.projectId, shotId: job.shotId, endFrameMediaPath: media.mediaPath, videoGenMode: "first_last" });
+          else if (job.shotId && ref.targetRole === "end_frame") projects.withProjectDb(input.projectId, db => retainEndFrame(db, job.shotId!, media));
           else if (job.shotId) recordSuccessfulTakeInDb(projects, { projectId: input.projectId, shotId: job.shotId, kind: "image", candidateOnly: true, jobId: job.id, media, promptSnapshot: ref.prompt, providerInfo: "远端结果找回", durationSec: null });
           else throw new Error("结果缺少目标");
           const completed = updateJobRow(projects, input.projectId, job.id, { status: "succeeded", progress: 100, errorMessage: null });
           settleBudgetByJobIdInDb(projects, input.projectId, job.id, "succeeded", job.remoteTaskId);
-          return { ok: true, job: completed, message: "已找回远端图片，未重新提交生成请求。" };
+          return { ok: true, job: completed, message: ref.targetRole === "end_frame" ? "尾帧已找回至候选，原绑定未变。" : "已找回远端图片，未重新提交生成请求。" };
         });
       } catch (error) {
         const message = `远端结果已保留，找回失败，请勿重新提交：${error instanceof Error ? error.message : String(error)}`;

@@ -287,6 +287,8 @@ export function collectProjectMediaReferences(
     }
   }
 
+  if (db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='end_frame_candidates'"))
+    for (const row of db.all<{media_path:string}>("SELECT media_path FROM end_frame_candidates")) addRef(row.media_path);
   for (const row of db.all<{ media_path: string }>(`SELECT media_path FROM takes`)) {
     addRef(row.media_path);
   }

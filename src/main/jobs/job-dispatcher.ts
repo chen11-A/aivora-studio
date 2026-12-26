@@ -357,7 +357,7 @@ export async function dispatchGenerationJob(ctx: {
       return {
         target: "shot-end-frame",
         media,
-        message: "目标尾帧图已生成并自动绑定，已切换为「首尾帧桥接」模式",
+        message: "已生成尾帧候选，请在镜头下方选作尾帧。原绑定与模式未变。",
       };
     }
     return {

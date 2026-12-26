@@ -183,6 +183,8 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     projectId: string;
     shotId: string;
   }) => Promise<{ ok: boolean; mediaPath?: string; workspace?: ProjectWorkspace; message: string }>;
+  applyEndFrame: (input: { projectId: string; episodeId: string; shotId: string; sha: string;
+    expectedUpdatedAt: string; previous: string | null; mode: string }) => Promise<ProjectWorkspace>;
   importShotEndFrame: (input: {
     projectId: string;
     shotId: string;

@@ -219,7 +219,7 @@ export function ShotPerformanceSheetFields(props: {
                 data-testid="btn-generate-end-frame-from-sheet"
                 onClick={onGenerateEndFrame}
                 className="aivora-pressable px-1.5 py-0.5 rounded bg-[var(--accent-primary-soft)] hover:bg-[var(--accent-primary)]/20 border border-[var(--accent-primary-border)] text-[10px] text-[var(--accent-primary-text)] font-medium inline-flex items-center gap-0.5 cursor-pointer"
-                title="以首帧+锁定形象为参考，按收镜状态 AI 生成目标尾帧并自动绑定首尾帧模式"
+                title="以首帧+锁定形象为参考，按收镜状态 AI 生成尾帧候选，选作尾帧后才切换模式"
               >
                 <Sparkles className="w-2.5 h-2.5" />
                 <span>AI 生尾帧</span>

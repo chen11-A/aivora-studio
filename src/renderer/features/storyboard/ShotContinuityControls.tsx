@@ -1,3 +1,4 @@
+import { EndFrameChoices } from "./EndFrameChoices";
 import { captureWorkspaceReply } from "../../store/studio-session";
 import { lazy, Suspense, useMemo, useState } from "react";
 import { Box, ChevronDown, Clapperboard, Film, ImagePlus, Link2, Sparkles, Volume2, X } from "lucide-react";
@@ -155,6 +156,7 @@ export function ShotContinuityControls(props: {
 
   return (
     <div className="border-t border-[var(--border-subtle)] pt-2 flex flex-col gap-2">
+      {workspace && <EndFrameChoices ws={workspace} shot={currentShot} />}
       <button
         type="button"
         data-testid="btn-open-spatial-stage"
@@ -290,7 +292,7 @@ export function ShotContinuityControls(props: {
                   disabled={busy}
                   onClick={() => void openEndFrameConfirm(currentShot.id)}
                   className="aivora-pressable text-[var(--accent-primary-text)] hover:underline inline-flex items-center gap-0.5 cursor-pointer font-medium"
-                  title="以首帧+锁定形象为参考，按收镜状态 AI 生成目标尾帧并自动绑定"
+                  title="以首帧+锁定形象为参考，按收镜状态 AI 生成尾帧候选，选作尾帧后才切换模式"
                 >
                   <Sparkles className="w-3 h-3" />
                   <span>AI 生尾帧</span>

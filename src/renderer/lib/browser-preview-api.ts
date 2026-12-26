@@ -20,7 +20,6 @@ import { createV23PreviewFallback } from "./v23-preview-fallback";
 import { buildBrowserPreviewTimeline, createV24PreviewFallback } from "./v24-preview-fallback";
 import { createSeamContinuationFallback } from "./seam-continuation-fallback";
 import { makeDemoSvgDataUrl, desktopOnly, projectDesktopOnly, noopUnsub } from "./browser-preview-helpers";
-
 export function createBrowserPreviewApi(): AivoraDesktopApi {
   const now = new Date().toISOString();
   const demoId = "prj_demo_wanzhao";
@@ -335,6 +334,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     resumePlannedLedger: async () => ({ ok: false, action: "blocked_unknown", message: "请在桌面端执行中断任务续跑" }),
     extractPrevShotTailFrame: desktopOnly("请在桌面端抽取上一镜真实尾帧"),
     previewShotSeam: desktopOnly("请在桌面端渲染真实接缝试片"),
+    applyEndFrame: async () => { throw new Error("请在桌面端采用尾帧。"); },
     importShotEndFrame: desktopOnly("请在桌面端导入尾帧图片"),
     importShotReferenceVideo: desktopOnly("请在桌面端导入运镜/特效参考视频"),
     updateEpisodeBgmCues: async ({ projectId, episodeId, bgmCues }) => {

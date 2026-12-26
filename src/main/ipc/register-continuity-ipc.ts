@@ -1,3 +1,6 @@
+import { applyEndFrame, type EndFrameChoice } from "../storage/apply-end-frame";
+import { retainEndFrame } from "../storage/end-frame-candidates";
+import { isEpisodeFrozen } from "../../shared/rework-impact";
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
 import { IPC_CHANNELS } from "../../shared/ipc-contract";
 import type { GenerationJobQueue } from "../jobs/job-queue";
@@ -55,6 +58,7 @@ export function registerContinuityIpcHandlers(deps: ContinuityIpcDeps): void {
       }),
   );
 
+  handle(IPC_CHANNELS.APPLY_END_FRAME, (input: EndFrameChoice) => applyEndFrame(deps.projects, input));
   handle(
     IPC_CHANNELS.SHOT_IMPORT_END_FRAME,
     async (input: { projectId: string; shotId: string; sourceFilePath?: string }) => {
@@ -73,17 +77,16 @@ export function registerContinuityIpcHandlers(deps: ContinuityIpcDeps): void {
           sourceFilePath: picked.filePath,
           kind: "image",
         });
-        deps.projects.updateShot({
-          projectId: input.projectId,
-          shotId: input.shotId,
-          endFrameMediaPath: imported.mediaPath,
-          videoGenMode: "first_last",
-        });
+        const current = deps.projects.openProject(input.projectId);
+        const shot = current.shots.find(s => s.id === input.shotId);
+        if (!shot || current.dirPath !== ws.dirPath || shot.locked || isEpisodeFrozen(current, shot.episodeId))
+          throw new Error("目标镜头已变化或被锁定。");
+        deps.projects.withProjectDb(input.projectId, db => retainEndFrame(db, input.shotId, imported));
         return {
           ok: true,
           mediaPath: imported.mediaPath,
           workspace: deps.projects.openProject(input.projectId),
-          message: "已导入本镜目标尾帧，并自动切换为「首尾帧桥接」模式",
+          message: "图片已加入尾帧候选，选作尾帧后才会切换模式。",
         };
       } catch (err) {
         return {

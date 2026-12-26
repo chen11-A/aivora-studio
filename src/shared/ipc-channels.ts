@@ -38,6 +38,7 @@ export const IPC_CHANNELS = {
   ADD_SYNTHETIC_TAKE: "aivora:takes:add-synthetic",
   IMPORT_SHOT_TAKE: "aivora:takes:import-file",
   SHOT_EXTRACT_PREV_TAIL_FRAME: "aivora:shots:extract-prev-tail-frame",
+  APPLY_END_FRAME: "aivora:shots:apply-end-frame",
   SHOT_IMPORT_END_FRAME: "aivora:shots:import-end-frame",
   SHOT_IMPORT_REF_VIDEO: "aivora:shots:import-ref-video",
   SHOT_PREVIEW_SEAM: "aivora:shots:preview-seam",

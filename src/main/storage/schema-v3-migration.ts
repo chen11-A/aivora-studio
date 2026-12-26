@@ -1,3 +1,4 @@
+import { installEndFrames } from "./end-frame-candidates";
 import { installLocalRejectionJournal } from "./local-rejection";
 import { installInkProtection } from "./ink-protection";
 import { createVisualPins } from "./schema-visual-pins";
@@ -495,4 +496,5 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
   { version: "v3.3.0_040_creative_details", description: "Store sample ranges and author responses", apply: createCreativeDetails },
   { version: "v3.3.0_041_ink_protection", description: "Bind the protected prefix to the decoded take", apply: installInkProtection },
   { version: "v3.3.0_042_local_rejection", description: "Keep reversible local candidate decisions", apply: installLocalRejectionJournal },
+  { version: "v3.3.0_043_end_frames", description: "Separate end-frame candidates from first-frame takes", apply: installEndFrames },
 ];

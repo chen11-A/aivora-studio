@@ -1,3 +1,4 @@
+import { retainEndFrame } from "../storage/end-frame-candidates";
 import { recordGeneratedVisualSpec } from "../storage/visual-spec-store";
 import { safeDiagnostic } from "../storage/private-diagnostics";
 import { assertBillingIdentity, assertGenerationCurrent, bindGeneration, generationQuote } from "./generation-approval";
@@ -320,7 +321,7 @@ export class GenerationJobQueue {
             this.globalConfig as GlobalConfigStore & { encryptRecoveryReference?: (value: string) => string }
           ).encryptRecoveryReference;
           if (!encryptRecovery) return;
-          const reference = `image-result:${encryptRecovery.call(this.globalConfig, JSON.stringify({ url, assetId: plan.assetId ?? null, targetRole: plan.targetRole ?? "first_frame", prompt: plan.lockedInput.finalPrompt }))}`;
+          const reference = `image-result:${encryptRecovery.call(this.globalConfig, JSON.stringify({ url, assetId: plan.assetId ?? null, targetRole: plan.targetRole ?? plan.lockedInput.targetRole ?? "first_frame", prompt: plan.lockedInput.finalPrompt }))}`;
           updateJobRow(this.projects, plan.projectId, jobId, { remoteTaskId: reference });
           this.projects.withProjectDb(plan.projectId, (db) => attachBudgetRemoteTaskId(db, ledgerEntry.id, reference));
         },
@@ -355,12 +356,7 @@ export class GenerationJobQueue {
               media: outcome.media,
             });
           } else if (outcome.target === "shot-end-frame") {
-            this.projects.updateShot({
-              projectId: plan.projectId,
-              shotId: plan.shotId,
-              endFrameMediaPath: outcome.media.mediaPath,
-              videoGenMode: "first_last",
-            });
+            retainEndFrame(db, plan.shotId, outcome.media);
           } else if (outcome.target === "shot-take") {
             takeId = recordSuccessfulTakeInDb(this.projects, {
               projectId: plan.projectId,

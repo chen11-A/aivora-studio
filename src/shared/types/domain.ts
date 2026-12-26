@@ -31,7 +31,6 @@ export {
   type ShotPlaybackRate,
   type ShotReframe,
 } from "./v24-cinematics";
-
 export const AspectRatioSchema = z.enum(["16:9", "9:16"]);
 export type AspectRatio = z.infer<typeof AspectRatioSchema>;
 
@@ -399,6 +398,7 @@ export const ProjectWorkspaceSchema = z.object({
   shots: z.array(ShotSchema),
   takes: z.array(TakeSchema),
   jobs: z.array(JobSchema),
+  endFrameCandidates: z.array(z.object({ shotId: z.string(), episodeId: z.string(), mediaPath: z.string(), mediaSha256: z.string() })).optional(),
   deliveryRecords: z.array(FormalDeliveryRecordSchema).optional(),
   firstFrameCriticalReviews: z.record(z.string()).optional(),
   signedOffEpisodeDigests: z.record(z.string()).optional(),
