@@ -97,6 +97,7 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   fetchProviderModels: IPC_CHANNELS.FETCH_PROVIDER_MODELS,
   updateOAuthModels: IPC_CHANNELS.UPDATE_OAUTH_MODELS,
   refreshChatGptModels: IPC_CHANNELS.REFRESH_CHATGPT_MODELS,
+  refreshOAuthModels: IPC_CHANNELS.REFRESH_OAUTH_MODELS,
   oauthStartLogin: IPC_CHANNELS.OAUTH_START_LOGIN,
   oauthDisconnect: IPC_CHANNELS.OAUTH_DISCONNECT,
   proposeScreenplayDraft: IPC_CHANNELS.SCREENWRITER_PROPOSE_DRAFT,

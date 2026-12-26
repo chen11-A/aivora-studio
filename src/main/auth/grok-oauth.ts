@@ -171,7 +171,7 @@ export async function refreshGrokToken(
     throw new GrokAuthError("REAUTH_REQUIRED", "Grok 登录已过期，请重新授权");
   }
   const res = await fetcher(GROK_TOKEN, {
-    method: "POST",
+    method: "POST", redirect: "error",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       grant_type: "refresh_token",
@@ -180,11 +180,13 @@ export async function refreshGrokToken(
     }).toString(),
   });
   if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    if (body?.error !== "invalid_grant") throw new GrokAuthError("REFRESH_FAILED", "授权刷新失败，请稍后重试");
     throw new GrokAuthError("REAUTH_REQUIRED", "Grok 授权已失效，请重新登录或切换自定义 API");
   }
   const data = (await res.json()) as Record<string, unknown>;
   const accessToken = String(data.access_token ?? "");
-  if (!accessToken) throw new GrokAuthError("REAUTH_REQUIRED", "刷新响应缺少令牌");
+  if (!accessToken) throw new GrokAuthError("REFRESH_FAILED", "刷新响应缺少令牌");
   return {
     accessToken,
     refreshToken:

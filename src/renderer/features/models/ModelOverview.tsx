@@ -14,10 +14,10 @@ import { ProjectBudgetSection } from "./ProjectBudgetSection";
 
 export type SettingsPanel = "providers" | "routes" | "accounts";
 
-export async function refreshChatGptModels() {
+export async function refreshOAuthDirectory(providerId: "chatgpt-web" | "grok-web" = "chatgpt-web") {
   const client = getDesktopClient();
   try {
-    const result = await client.refreshChatGptModels();
+    const result = providerId === "chatgpt-web" ? await client.refreshChatGptModels() : await client.refreshOAuthModels(providerId);
     useStudioStore.setState({ modelCenter: await client.getModelCenter() });
     if (!result.ok) useStudioStore.getState().showToast(result.message, 3600);
     return result.ok;
@@ -130,7 +130,7 @@ export function ModelOverview({ snapshot, onSettings }: {
   async function refreshChoices() {
     if (busy || !connected || catalogStatus === "loading") return;
     setCatalogStatus("loading");
-    setCatalogStatus(await refreshChatGptModels() ? "ready" : "failed");
+    setCatalogStatus(await refreshOAuthDirectory() ? "ready" : "failed");
   }
 
   // Refresh assigns the first text model only if the script route is still empty.

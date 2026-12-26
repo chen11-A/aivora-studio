@@ -1,3 +1,4 @@
+import { customGrokModels, fetchGrokCatalog } from "./grok-models";
 import { randomUUID } from "node:crypto";
 import type { OAuthLoginResult } from "../../shared/types/jobs";
 import type { AccountCatalog, OAuthProviderId } from "../../shared/types/provider";
@@ -27,7 +28,9 @@ import {
 import { startLoopbackCallback } from "./oauth-loopback";
 
 export class OAuthManager {
+  private grokSequence = 0;
   private catalogSequence = 0;
+  private refreshingGrok?: { token: string; promise: Promise<string> };
   private refreshingChatGpt?: { token: string; promise: Promise<string> };
 
   private refreshCurrentSession(session: ChatGptTokenSession): Promise<string> {
@@ -113,10 +116,7 @@ export class OAuthManager {
         catalog,
         sessionPayload: session,
       });
-      if (models.length > 0) {
-        const routing = this.globalConfig.getSnapshot().routing;
-        if (!routing.script) this.globalConfig.updateRouting({ ...routing, script: { source: "oauth", sourceId: "chatgpt-web", modelId: models[0]! } });
-      }
+      this.globalConfig.fillOAuthRoutes("chatgpt-web", models);
       return {
         ok: true,
         providerId: "chatgpt-web",
@@ -133,6 +133,7 @@ export class OAuthManager {
   }
 
   private async loginGrok(): Promise<OAuthLoginResult> {
+    const sequence = ++this.grokSequence;
     let loopbackErr: unknown = null;
     try {
       const listener = await startLoopbackCallback(GROK_CALLBACK_PATH, GROK_LOOPBACK_PORT);
@@ -145,13 +146,14 @@ export class OAuthManager {
           { code, verifier: attempt.verifier, redirectUri: attempt.redirectUri },
           this.fetcher,
         );
-        return this.commitGrokSession(session);
+        return this.commitGrokSession(session, sequence);
       } catch (err) {
         attempt.cancel();
         listener.close();
         throw err;
       }
     } catch (err) {
+      const account = this.grokAccount();
       if (err instanceof GrokAuthError && err.code === "AUTH_DENIED") {
         return { ok: false, providerId: "grok-web", status: "disconnected", message: err.message };
       }
@@ -170,7 +172,7 @@ export class OAuthManager {
         },
         this.fetcher,
       );
-      return this.commitGrokSession(session);
+      return this.commitGrokSession(session, sequence);
     } catch (deviceErr) {
       const primary = loopbackErr instanceof Error ? loopbackErr.message : "浏览器回环回调失败";
       const fallback = deviceErr instanceof Error ? deviceErr.message : "设备码授权未完成";
@@ -183,29 +185,56 @@ export class OAuthManager {
     }
   }
 
-  private commitGrokSession(session: GrokTokenSession): OAuthLoginResult {
+  private grokAccount() {
+    return this.globalConfig.getSnapshot().oauthAccounts.find(a => a.providerId === "grok-web");
+  }
+
+  private async commitGrokSession(session: GrokTokenSession, sequence: number): Promise<OAuthLoginResult> {
     const label = session.email || "Grok (xAI) 账号";
+    const fetched = await fetchGrokCatalog(session.accessToken, this.fetcher).catch(() => null);
+    if (sequence !== this.grokSequence) return { ok: false, providerId: "grok-web", status: "disconnected", message: "授权请求已取消" };
+    const models = [...new Set([...(fetched?.models ?? GROK_DEFAULT_MODELS), ...customGrokModels(this.grokAccount())])];
     this.globalConfig.saveOAuthSession({
       providerId: "grok-web",
       status: "connected",
       accountLabel: label,
-      models: GROK_DEFAULT_MODELS,
+      models, catalog: fetched?.catalog,
       sessionPayload: session,
     });
+    if (fetched) this.globalConfig.fillOAuthRoutes("grok-web", fetched.models);
     return {
       ok: true,
       providerId: "grok-web",
       status: "connected",
       accountLabel: label,
-      message: `Grok 账号已授权（${label}）`,
+      message: `Grok 账号已授权（${label}）${fetched ? "" : "，请稍后刷新目录，暂未自动分配模型"}`,
     };
   }
 
   disconnect(providerId: OAuthProviderId): { ok: boolean; message: string } {
     if (providerId === "chatgpt-web") this.catalogSequence++;
+    else this.grokSequence++;
     this.globalConfig.clearOAuthSession(providerId);
     const label = providerId === "chatgpt-web" ? "ChatGPT" : "Grok";
     return { ok: true, message: `已断开 ${label} 网页授权` };
+  }
+
+  async refreshOAuthModels(providerId: OAuthProviderId) {
+    if (providerId === "chatgpt-web") return this.refreshChatGptModels();
+    if (providerId !== "grok-web") throw new Error("未知账号类型");
+    const sequence = ++this.grokSequence;
+    try {
+      const token = await this.getValidAccessToken(providerId);
+      const fetched = await fetchGrokCatalog(token, this.fetcher);
+      const current = this.globalConfig.loadOAuthSession<GrokTokenSession>(providerId);
+      if (sequence !== this.grokSequence || current.status !== "connected" || current.payload?.accessToken !== token)
+        return { ok: false, models: [], message: "授权或刷新请求已变化，请重新刷新。" };
+      const models = [...new Set([...fetched.models, ...customGrokModels(this.grokAccount())])];
+      this.globalConfig.updateOAuthModels(providerId, models, fetched.catalog);
+      return { ok: true, models, message: "已更新 Grok 账号目录" };
+    } catch {
+      return { ok: false, models: [], message: "刷新失败，请检查网络及授权。已保留原目录。" };
+    }
   }
 
   async refreshChatGptModels(): Promise<{ ok: boolean; models: string[]; message: string; imageInputs?: ChatGptImageInputs }> {
@@ -216,8 +245,6 @@ export class OAuthManager {
       const current = this.globalConfig.loadOAuthSession<ChatGptTokenSession>("chatgpt-web");
       if (sequence !== this.catalogSequence || current.status !== "connected" || current.payload?.accessToken !== token) throw new Error("账号或刷新请求已变更，请重新刷新模型目录。");
       this.globalConfig.updateOAuthModels("chatgpt-web", models, catalog);
-      const routing = this.globalConfig.getSnapshot().routing;
-      if (!routing.script && models.length) this.globalConfig.updateRouting({ ...routing, script: { source: "oauth", sourceId: "chatgpt-web", modelId: models[0]! } });
       return { ok: true, models, imageInputs, message: models.length ? `已刷新 ${models.length} 个可选模型` : "账号未返回可选模型" };
     } catch (error) { return { ok: false, models: [], message: error instanceof Error ? error.message : String(error) }; }
   }
@@ -241,6 +268,16 @@ export class OAuthManager {
       throw new Error("Grok 账号尚未登录，请在模型中心完成授权或改用自定义 API。");
     }
     if (Date.now() < payload.expiresAtMs - 60_000) return payload.accessToken;
+    if (this.refreshingGrok?.token === payload.accessToken) return this.refreshingGrok.promise;
+    const promise = this.refreshAndSaveGrok(payload).finally(() => {
+      if (this.refreshingGrok?.promise === promise) this.refreshingGrok = undefined;
+    });
+    this.refreshingGrok = { token: payload.accessToken, promise };
+    return promise;
+  }
+
+  private async refreshAndSaveGrok(payload: GrokTokenSession): Promise<string> {
+    const providerId = "grok-web";
     const stillCurrent = () => {
       const current = this.globalConfig.loadOAuthSession<GrokTokenSession>(providerId);
       return current.status === "connected" && JSON.stringify(current.payload) === JSON.stringify(payload);
@@ -248,20 +285,22 @@ export class OAuthManager {
     try {
       const refreshed = await refreshGrokToken(payload, this.fetcher);
       if (!stillCurrent()) throw new Error("账号已断开或更换，请重新执行操作。");
+      const account = this.grokAccount();
       this.globalConfig.saveOAuthSession({
         providerId,
         status: "connected",
-        accountLabel: refreshed.email || "Grok (xAI) 账号",
-        models: GROK_DEFAULT_MODELS,
+        accountLabel: account?.accountLabel || refreshed.email || "Grok (xAI) 账号",
+        models: account?.models ?? [], catalog: account?.catalog,
         sessionPayload: refreshed,
       });
       return refreshed.accessToken;
     } catch (err) {
-      if (stillCurrent()) this.globalConfig.saveOAuthSession({
+      const account = this.grokAccount();
+      if (err instanceof GrokAuthError && err.code === "REAUTH_REQUIRED" && stillCurrent()) this.globalConfig.saveOAuthSession({
         providerId,
         status: "expired",
         accountLabel: payload.email,
-        models: GROK_DEFAULT_MODELS,
+        models: account?.models ?? [], catalog: account?.catalog,
         sessionPayload: null,
       });
       throw err;

@@ -313,6 +313,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
   testProviderConnection: (providerId: string, localGoogleLabel?: string) => Promise<ProviderTestResult>;
   fetchProviderModels: (providerId: string) => Promise<FetchModelsResult>;
   refreshChatGptModels: () => Promise<FetchModelsResult>;
+  refreshOAuthModels: (providerId: OAuthProviderId) => Promise<FetchModelsResult>;
   updateOAuthModels: (input: {
     providerId: OAuthProviderId;
     models: string[];

@@ -32,7 +32,7 @@ import { getProtocolBadgeLabel } from "../../lib/human-labels";
 import { matchesGeminiCapability } from "../../lib/provider-auto-route";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
-import { ModelOverview, refreshChatGptModels, type SettingsPanel } from "./ModelOverview";
+import { ModelOverview, refreshOAuthDirectory, type SettingsPanel } from "./ModelOverview";
 import { TASKS, routeOptionsFor, routeId } from "./model-assignments";
 import { ProviderEditorForm } from "./ProviderEditorForm";
 import { GoogleLabelCheck } from "./GoogleLabelCheck";
@@ -405,9 +405,9 @@ export function ModelCenterModal() {
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {connected && acc.providerId === "chatgpt-web" && (
-                            <button type="button" className="btn-secondary h-8 px-2 text-[11px]" data-testid="refresh-chatgpt-models" onClick={async () => {
-                              if (await refreshChatGptModels()) useStudioStore.getState().showToast("已更新 ChatGPT 账号目录");
+                          {connected && !isEditingModels && (
+                            <button type="button" className="btn-secondary h-8 px-2 text-[11px]" data-testid={acc.providerId === "chatgpt-web" ? "refresh-chatgpt-models" : "refresh-grok-models"} onClick={async () => {
+                              if (await refreshOAuthDirectory(acc.providerId)) useStudioStore.getState().showToast("已更新账号目录");
                             }}>刷新目录</button>
                           )}
                           {acc.providerId !== "chatgpt-web" && <button

@@ -81,6 +81,7 @@ export const IPC_CHANNELS = {
   FETCH_PROVIDER_MODELS: "aivora:models:fetch-models",
   UPDATE_OAUTH_MODELS: "aivora:oauth:update-models",
   REFRESH_CHATGPT_MODELS: "aivora:oauth:refresh-chatgpt-models",
+  REFRESH_OAUTH_MODELS: "aivora:oauth:refresh-models",
   OAUTH_START_LOGIN: "aivora:oauth:start",
   OAUTH_DISCONNECT: "aivora:oauth:disconnect",
   SCREENWRITER_PROPOSE_DRAFT: "aivora:screenwriter:propose-draft",

@@ -1,4 +1,4 @@
-import { allowsProviderUse, isChatGptScriptModel } from "@shared/types/provider";
+import { allowsProviderUse } from "@shared/types/provider";
 import type {
   CapabilityKey,
   CustomProviderProtocol,
@@ -31,21 +31,7 @@ export function matchesGeminiCapability(cap: CapabilityKey, modelId: string): bo
   return !isImage && !isVideo && !isTts;
 }
 
-export function supportsOAuthModel(
-  cap: CapabilityKey,
-  providerId: string,
-  modelId: string,
-): boolean {
-  if (providerId === "chatgpt-web") return cap === "script" && isChatGptScriptModel(modelId);
-  if (cap === "spatial3d" || cap === "lipsync" || cap === "sts") return false;
-  const lower = modelId.toLowerCase();
-  const isVideo = /video|sora/.test(lower);
-  const isImage = /image|dall|flux/.test(lower);
-  if (cap === "script") return !isVideo && !isImage;
-  if (cap === "image") return isImage;
-  if (cap === "video") return providerId === "grok-web" && isVideo;
-  return false;
-}
+export { supportsOAuthModel } from "@shared/oauth-model-routing";
 
 export function supportsProviderModel(
   cap: CapabilityKey,

@@ -1,3 +1,4 @@
+import { computeAutoFillOAuthRouting } from "../../shared/oauth-model-routing";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { SecretVault } from "../auth/secret-vault";
@@ -409,6 +410,18 @@ export class GlobalConfigStore {
     }
   }
 
+  fillOAuthRoutes(providerId: OAuthAccountView["providerId"], models: string[]): void {
+    const snap = this.getSnapshot();
+    if (!snap.oauthAccounts.some(a => a.providerId === providerId && a.status === "connected")) return;
+    const { next, filledCaps } = computeAutoFillOAuthRouting(snap.routing, providerId, models);
+    // Keep even the hidden legacy rows. A catalog refresh may never rewrite an existing route.
+    this.db.transaction(() => {
+      for (const cap of filledCaps) this.db.run(
+        "INSERT OR IGNORE INTO model_routing(capability,source,source_id,model_id,updated_at) VALUES(?,'oauth',?,?,?)",
+        cap, providerId, next[cap]!.modelId, new Date().toISOString());
+    });
+  }
+
   updateOAuthModels(
     providerId: OAuthAccountView["providerId"],
     models: string[],
@@ -423,6 +436,7 @@ export class GlobalConfigStore {
       now,
       providerId,
     );
+    this.fillOAuthRoutes(providerId, catalog && providerId === "grok-web" ? Object.keys(catalog.names) : cleaned);
     return this.getSnapshot();
   }
 
