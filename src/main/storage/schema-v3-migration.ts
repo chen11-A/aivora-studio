@@ -2,7 +2,7 @@ import { backfillDecoupledShotSeamColumns } from "./shot-seam-storage";
 import type { SqliteDriver } from "./sqlite-driver";
 import { V33_EXPORT_MIGRATIONS } from "./schema-v33-export";
 import { V33_DIRECTOR_MIGRATIONS } from "./schema-v33-director";
-import { V33_SPATIAL_MIGRATIONS } from "./schema-v33-spatial";
+import { reconcileRemoteMotionReviews, V33_SPATIAL_MIGRATIONS } from "./schema-v33-spatial";
 import { V33_SAFETY_MIGRATIONS } from "./schema-v33-safety";
 import { V33_STORY_MIGRATIONS } from "./schema-v33-story";
 
@@ -409,6 +409,32 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
         CREATE INDEX IF NOT EXISTS idx_shots_episode_order ON shots (episode_id, order_index);
         CREATE INDEX IF NOT EXISTS idx_takes_shot_kind_selected ON takes (shot_id, kind, is_selected);
         CREATE INDEX IF NOT EXISTS idx_takes_media_sha256 ON takes (media_sha256);
+      `);
+    },
+  },
+  {
+    version: "v3.3.0_032_write_compatible_motion_reviews",
+    description: "Retire the required legacy motion column and translate remote motion review classifications",
+    apply: reconcileRemoteMotionReviews,
+  },
+  {
+    version: "v3.3.0_033_import_remote_take_visual_snapshots",
+    description: "Preserve remote 028 per-take visual snapshots without inventing v3.3 provenance digests",
+    apply: (db) => {
+      const columns = db.all<{ name: string }>("PRAGMA table_info(takes)");
+      if (!columns.some((column) => column.name === "visual_spec_snapshot_json")) return;
+      // The remote snapshot predates frozen layers. Keep the exact bytes and
+      // mark the comparable digest unknown, never infer it from today's spec.
+      db.exec(`
+        INSERT INTO take_visual_spec_provenance (
+          take_id, project_id, shot_id, effective_spec_digest, snapshot_json, resolved_at
+        )
+        SELECT t.id, e.project_id, t.shot_id, '', t.visual_spec_snapshot_json, t.created_at
+        FROM takes t
+        JOIN shots s ON s.id = t.shot_id
+        JOIN episodes e ON e.id = s.episode_id
+        WHERE t.visual_spec_snapshot_json IS NOT NULL AND TRIM(t.visual_spec_snapshot_json) != ''
+        ON CONFLICT(take_id) DO NOTHING;
       `);
     },
   },

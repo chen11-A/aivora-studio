@@ -126,6 +126,13 @@ describe("dual-lineage SQLite migration compatibility (remote 3d85319 <-> local 
         now,
       );
 
+      db.exec(`
+        ALTER TABLE takes ADD COLUMN visual_spec_snapshot_json TEXT;
+        INSERT INTO takes (id, shot_id, kind, version_number, media_path, created_at, visual_spec_snapshot_json)
+        VALUES ('tk_1', 'sh_rem', 'video', 1, 'assets/test.mp4', 'T', '{"layers":[], "references":[]}'),
+               ('tk_2', 'sh_rem', 'video', 2, 'assets/test2.mp4', 'T', NULL);
+      `);
+
       // Must NOT lock the DB as unknown migration!
       expect(hasUnknownProjectMigrations(db)).toBe(false);
       expect(() => assertKnownProjectMigrations(db)).not.toThrow();
@@ -148,6 +155,23 @@ describe("dual-lineage SQLite migration compatibility (remote 3d85319 <-> local 
       expect(mrRow?.source_motion_type).toBe("model_camera_move");
       expect(mrRow?.approval_note).toBe("");
 
+      expect(db.all("SELECT * FROM take_visual_spec_provenance")).toEqual([{
+        take_id: "tk_1",
+        project_id: "p_rem",
+        shot_id: "sh_rem",
+        snapshot_json: '{"layers":[], "references":[]}',
+        effective_spec_digest: "",
+        resolved_at: "T",
+      }]);
+      // A v3.3 review recorded after the earlier migration must win over remote evidence.
+      db.exec(`
+        UPDATE take_visual_spec_provenance SET effective_spec_digest = 'new', snapshot_json = '{"new":true}';
+        DELETE FROM schema_migrations WHERE version = 'v3.3.0_033_import_remote_take_visual_snapshots';
+      `);
+      initProjectSchema(db);
+      expect(db.get("SELECT effective_spec_digest, snapshot_json FROM take_visual_spec_provenance"))
+        .toEqual({ effective_spec_digest: "new", snapshot_json: '{"new":true}' });
+
       // Verify hot lookup indexes exist
       const idxNames = db
         .all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'index'`)
@@ -165,6 +189,50 @@ describe("dual-lineage SQLite migration compatibility (remote 3d85319 <-> local 
         `SELECT id, original_project_id FROM director_attempt_reviews WHERE id = 'dar_1'`,
       );
       expect(preserved).toEqual({ id: "dar_1", original_project_id: "p_rem" });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("repairs databases that already applied 031, preserving old reviews and allowing v3.3 writes", () => {
+    const db = openSqlite(":memory:");
+    try {
+      initProjectSchema(db);
+      db.exec(`
+        DELETE FROM schema_migrations WHERE version = 'v3.3.0_032_write_compatible_motion_reviews';
+        INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p', 'Test', 'T', 'T');
+        DROP TABLE shot_motion_reviews;
+        CREATE TABLE shot_motion_reviews (
+          shot_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, take_id TEXT NOT NULL, media_sha256 TEXT NOT NULL,
+          basis TEXT NOT NULL, source_motion TEXT NOT NULL, primary_executor TEXT NOT NULL,
+          overlay_approved INTEGER NOT NULL, reviewed_at TEXT NOT NULL,
+          source_motion_type TEXT NOT NULL DEFAULT 'none', approval_note TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX idx_shot_motion_reviews_project ON shot_motion_reviews(project_id);
+        INSERT INTO shot_motion_reviews VALUES
+          ('s1','p','t1','sha1','old1','still','post',1,'T','source_video_motion','note'),
+          ('s2','p','t2','sha2','old2','moving','source',1,'T','source_video_motion',''),
+          ('s3','p','t3','sha3','old3','unknown','post',1,'T','source_video_motion','');
+      `);
+
+      initProjectSchema(db);
+      expect(db.all("SELECT source_motion_type, primary_executor, overlay_approved, approval_note FROM shot_motion_reviews ORDER BY shot_id"))
+        .toEqual([
+          { source_motion_type: "none", primary_executor: "post_motion", overlay_approved: 1, approval_note: "note" },
+          { source_motion_type: "source_video_motion", primary_executor: "source_video_motion", overlay_approved: 1, approval_note: "" },
+          { source_motion_type: "source_video_motion", primary_executor: "post_motion", overlay_approved: 0, approval_note: "" },
+        ]);
+      // Same columns as saveShotMotionReview. Remote 041 left source_motion NOT NULL.
+      db.run(`INSERT OR REPLACE INTO shot_motion_reviews (
+        shot_id, project_id, take_id, media_sha256, basis,
+        source_motion_type, primary_executor, overlay_approved, approval_note, reviewed_at
+      ) VALUES ('s1','p','new','sha4','new basis','model_camera_move','post_motion',1,'ok','T2')`);
+      initProjectSchema(db);
+      expect(db.get("SELECT approval_note FROM shot_motion_reviews WHERE shot_id = 's1'")).toEqual({ approval_note: "ok" });
+      expect(db.all("PRAGMA foreign_key_check")).toEqual([]);
+      expect(db.get("SELECT COUNT(*) AS n FROM shot_motion_reviews")).toEqual({ n: 3 });
+      db.run("DELETE FROM projects WHERE id = 'p'");
+      expect(db.get("SELECT COUNT(*) AS n FROM shot_motion_reviews")).toEqual({ n: 0 });
     } finally {
       db.close();
     }

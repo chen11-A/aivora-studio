@@ -63,24 +63,65 @@ export const V33_SPATIAL_MIGRATIONS: ReadonlyArray<{
     version: "v3.3.0_027_shot_motion_reviews",
     description:
       "Create shot_motion_reviews (R56 source motion classification, primary executor, overlay authorization, take/hash binding)",
-    apply: (db) => {
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS shot_motion_reviews (
-          shot_id TEXT PRIMARY KEY,
-          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-          take_id TEXT NOT NULL,
-          media_sha256 TEXT NOT NULL,
-          basis TEXT NOT NULL DEFAULT '',
-          source_motion_type TEXT NOT NULL DEFAULT 'none',
-          primary_executor TEXT NOT NULL DEFAULT 'source_video_motion',
-          overlay_approved INTEGER NOT NULL DEFAULT 0,
-          approval_note TEXT NOT NULL DEFAULT '',
-          reviewed_at TEXT NOT NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_shot_motion_reviews_project
-          ON shot_motion_reviews(project_id);
-      `);
-    },
+    apply: createShotMotionReviews,
   },
 ];
+
+function createShotMotionReviews(db: SqliteDriver): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS shot_motion_reviews (
+      shot_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      take_id TEXT NOT NULL,
+      media_sha256 TEXT NOT NULL,
+      basis TEXT NOT NULL DEFAULT '',
+      source_motion_type TEXT NOT NULL DEFAULT 'none',
+      primary_executor TEXT NOT NULL DEFAULT 'source_video_motion',
+      overlay_approved INTEGER NOT NULL DEFAULT 0,
+      approval_note TEXT NOT NULL DEFAULT '',
+      reviewed_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_shot_motion_reviews_project
+      ON shot_motion_reviews(project_id);
+  `);
+}
+
+/**
+ * Remote 041 stored still/moving/unknown in a required source_motion column.
+ * Migration 031 added source_motion_type but left the old NOT NULL in place.
+ * Rebuild inside the migration transaction so both fresh and already-upgraded
+ * projects accept the columns used by saveShotMotionReview.
+ */
+export function reconcileRemoteMotionReviews(db: SqliteDriver): void {
+  const cols = db.all<{ name: string }>("PRAGMA table_info(shot_motion_reviews)");
+  if (!cols.some((column) => column.name === "source_motion")) return;
+
+  db.exec(`
+    ALTER TABLE shot_motion_reviews RENAME TO shot_motion_reviews__remote_041;
+    DROP INDEX IF EXISTS idx_shot_motion_reviews_project;
+  `);
+  createShotMotionReviews(db);
+  db.exec(`
+    INSERT INTO shot_motion_reviews (
+      shot_id, project_id, take_id, media_sha256, basis,
+      source_motion_type, primary_executor, overlay_approved, approval_note, reviewed_at
+    )
+    SELECT shot_id, project_id, take_id, media_sha256, basis,
+      CASE source_motion
+        WHEN 'still' THEN 'none'
+        WHEN 'moving' THEN 'source_video_motion'
+        ELSE source_motion_type
+      END,
+      CASE primary_executor
+        WHEN 'source' THEN 'source_video_motion'
+        WHEN 'model' THEN 'model_camera_move'
+        WHEN 'post' THEN 'post_motion'
+        ELSE primary_executor
+      END,
+      CASE WHEN source_motion = 'unknown' OR TRIM(basis) = '' THEN 0 ELSE overlay_approved END,
+      approval_note, reviewed_at
+    FROM shot_motion_reviews__remote_041;
+    DROP TABLE shot_motion_reviews__remote_041;
+  `);
+}
