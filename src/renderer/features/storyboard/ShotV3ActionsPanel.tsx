@@ -244,11 +244,13 @@ export function ShotV3ActionsPanel(props: Parameters<typeof useShotV3ActionsPane
         />
         <span className="text-[var(--text-muted)]">s</span>
         <RetakeWindowEditor model={model}
-          key={JSON.stringify([workspace.project.id, shot.id, shot.updatedAt, visualTake?.id, visualTake?.mediaSha256, retakeIn, retakeOut])} />
+          key={JSON.stringify([workspace.dirPath, workspace.project.id, shot.id, shot.updatedAt, visualTake?.id,
+            visualTake?.mediaSha256, retakeIn, retakeOut, workspace.takes.filter(t => t.shotId === shot.id &&
+              t.kind === "video").map(t => [t.id, t.mediaSha256, t.rejected, t.candidateReview?.revision])])} />
       </div>
 
       <p>按原片秒数，含入点、不含出点。可从逐帧复核带入范围。支持恒定 24、25、30 帧/秒。
-        取同尺寸同帧率替换段开头的所需帧，仅生成候选。保留原片声音，忽略替换片段的声音。</p>
+        可从本镜审过的版本或本地补片选原速窗口，仅加入候选。保留底片音轨，忽略补片声音，另在整场核对实际混音。</p>
 
       {activeReviewNote && (
         <div

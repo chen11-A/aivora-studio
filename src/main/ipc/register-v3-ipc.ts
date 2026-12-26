@@ -18,7 +18,8 @@ import { exportJianyingDraftBundle } from "../media/jianying-exporter";
 import { prepareJianyingClock } from "../media/jianying-clock";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
 import { probeFileDurationSec } from "../media/motion-filters";
-import { pickRetake, viewRetake, consumeRetake } from "../media/retake-picker";
+import { pickRetake, viewRetake, consumeRetake, rankRetake } from "../media/retake-picker";
+import { bindRetakeSource, guardLegacyPatch } from "../media/retake-source";
 import { guardSegmentSource } from "../media/segment-source";
 import { prepareInkCandidate } from "../media/ink-candidate";
 import type { V3DesktopApiMethods } from "../../shared/types/v3-ipc";
@@ -300,7 +301,7 @@ export function registerV3IpcHandlers(deps: {
   handlePaid(V3_IPC_CHANNELS.RETAKE_VIDEO_SEGMENT, async (input: Parameters<V3DesktopApiMethods["retakeVideoSegment"]>[0]) => {
     const step = input.retakeStep;
     if (step !== undefined && (!step || input.paperInk !== undefined || input.paperComparison !== undefined ||
-        input.replacementFilePath !== undefined || !["pick", "view", "commit"].includes(step.kind)))
+        input.replacementFilePath !== undefined || !["pick", "view", "rank", "commit"].includes(step.kind)))
       return { ok: false, message: "请单独选择补片和原速范围。" };
     if (input.paperInk !== undefined || input.paperComparison !== undefined) return prepareInkCandidate(deps.projects, input);
     const ws = deps.projects.openProject(input.projectId);
@@ -319,16 +320,18 @@ export function registerV3IpcHandlers(deps: {
     if (step && (input.sourceTakeId !== baseTake.id || input.sourceDigest !== baseTake.mediaSha256))
       return { ok: false, message: "请重新确认底片版本。" };
     if (step?.kind === "view") return viewRetake(key, step);
+    if (step?.kind === "rank") return rankRetake(key, step);
     if (step?.kind === "pick") {
-      const pick = await showOpen({ title: "选择用于局部补拍替换的视频片段", filters: [{ name: "视频", extensions: ["mp4", "mov", "webm", "mkv"] }], properties: ["openFile"] });
-      if (pick.canceled || !pick.filePaths[0]) return { ok: false, message: "已取消选择替换片段" };
+      const pick = step.source ? undefined : await showOpen({ title: "选择用于局部补拍替换的视频片段", filters: [{ name: "视频", extensions: ["mp4", "mov", "webm", "mkv"] }], properties: ["openFile"] });
+      if (!step.source && (!pick || pick.canceled || !pick.filePaths[0])) return { ok: false, message: "已取消选择替换片段" };
       checkRetake();
-      const choice = await pickRetake(key, pick.filePaths[0], baseAbs, input.inSec, input.outSec);
+      const binding = bindRetakeSource(deps.projects, ws, shot, baseTake, step.source ? { source: step.source } : { file: pick!.filePaths[0]! });
+      const choice = await pickRetake(key, binding.file, baseAbs, input.inSec, input.outSec, binding);
       checkRetake();
       return choice;
     }
     const patch = step?.kind === "commit" ? consumeRetake(key, step) :
-      input.replacementFilePath ? { replacementAbsPath: input.replacementFilePath } : null;
+      input.replacementFilePath ? guardLegacyPatch(ws, input.replacementFilePath) : null;
     if (!patch) return { ok: false, message: "请先选择补片并明确原速取窗。" };
     const tmpOut = path.join(tmpdir(), `aivora-retake-out-${randomUUID().slice(0, 8)}.mp4`);
     try {
@@ -336,8 +339,9 @@ export function registerV3IpcHandlers(deps: {
       const res = await spliceVideoSegmentRetake({ baseVideoAbsPath: baseAbs, ...patch, inSec: input.inSec, outSec: input.outSec, outputAbsPath: tmpOut });
       if (!res.ok) return { ok: false, message: res.message };
       checkRetake();
+      patch.verify?.();
       const saved = saveContentAddressedBytes(ws.dirPath, readFileSync(tmpOut), "mp4", "retake_");
-      const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `局部补拍 · 底片 V${baseTake.versionNumber} · ${res.message}`, "FFmpeg 无损帧级拼接", res.totalDurationSec);
+      const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `局部补拍 · 底片 V${baseTake.versionNumber} · ${patch.evidence}${res.message}`, "FFmpeg 无损帧级拼接", res.totalDurationSec);
       return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: `${res.message}。已保存为候选，请对比后采用。` };
     } finally {
       rmSync(tmpOut, { force: true });

@@ -5,10 +5,13 @@ import { sha256FileSyncChunked } from "../storage/cas-file";
 import { frameBoundary, localVideo, readFrameClock } from "./frame-clock";
 import { probeFfmpegStatus, runMediaBinaryBuffer } from "./ffmpeg-locator";
 import { validateRetakeFormat } from "./segment-retake";
+import { rankRetakeWindows, retakeJoints } from "../../shared/retake-ranking";
+import type { bindRetakeSource } from "./retake-source";
 
 type Entry = {
   key: string; expires: number; choice: RetakeChoice;
   file: string; patchSha: string; baseSha: string;
+  base: string; viewed: Set<string>; binding?: ReturnType<typeof bindRetakeSource>;
 };
 const entries = new Map<string, Entry>();
 
@@ -16,17 +19,20 @@ function current(key: string, token: string) {
   const entry = entries.get(token);
   if (!entry || entry.expires <= Date.now() || entry.key !== key)
     throw Error("补片选择已过期或目标已变，请重新选片。");
-  if (entry.patchSha !== sha256FileSyncChunked(entry.file)) {
+  entry.binding?.verify();
+  if (entry.patchSha !== sha256FileSyncChunked(entry.file) || entry.baseSha !== sha256FileSyncChunked(entry.base)) {
     entries.delete(token);
     throw Error("补片内容已变，请重新选片。");
   }
   return entry;
 }
 
-export async function pickRetake(key: string, file: string, base: string, inSec: number, outSec: number) {
+export async function pickRetake(key: string, file: string, base: string, inSec: number, outSec: number,
+  binding?: ReturnType<typeof bindRetakeSource>) {
   const { ffprobePath } = await probeFfmpegStatus();
   if (!ffprobePath) throw Error("本机缺少 FFprobe，无法核对帧率。");
   const patchSha = sha256FileSyncChunked(file);
+  if (binding && binding.digest !== patchSha) throw Error("选片时补片内容变化。");
   const baseSha = sha256FileSyncChunked(base);
   const source = await readFrameClock(ffprobePath, base);
   const patch = await readFrameClock(ffprobePath, file);
@@ -46,16 +52,22 @@ export async function pickRetake(key: string, file: string, base: string, inSec:
     if (old.key === key || old.expires <= Date.now()) entries.delete(token);
   }
   if (entries.size >= 24) entries.delete(entries.keys().next().value!);
-  const choice = { token: randomUUID(), fps, frames: patch.count, length, targetFirst: start + 1, label: path.basename(file) };
-  entries.set(choice.token, { key, file, choice, patchSha, baseSha, expires: Date.now() + 30 * 60_000 });
+  binding?.verify();
+  const choice: RetakeChoice = { token: randomUUID(), fps, frames: patch.count, baseFrames: source.count,
+    length, targetFirst: start + 1, source: binding?.source,
+    label: binding?.version ? "本镜 V" + binding.version : path.basename(file) };
+  entries.set(choice.token, { key, file, base, choice, patchSha, baseSha, binding, viewed: new Set(),
+    expires: Date.now() + 30 * 60_000 });
   return { ok: true, choice, message: "已核对帧率和尺寸，请标明要保留的动作和补片起帧。" };
 }
 
 export async function viewRetake(key: string, step: Extract<RetakeStep, { kind: "view" }>) {
   const { ffmpegPath } = await probeFfmpegStatus();
   if (!ffmpegPath) throw Error("本机缺少 FFmpeg，无法查看补片。");
-  const { file, choice } = current(key, step.token);
-  if (!Number.isSafeInteger(step.frame) || step.frame < 1 || step.frame > choice.frames)
+  const entry = current(key, step.token);
+  const file = step.base ? entry.base : entry.file;
+  const frames = step.base ? entry.choice.baseFrames ?? 0 : entry.choice.frames;
+  if (!Number.isSafeInteger(step.frame) || step.frame < 1 || step.frame > frames)
     throw Error("请指定补片范围内的帧号。");
   const filter = "trim=start_frame=" + (step.frame - 1) + ":end_frame=" + step.frame +
     ",scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
@@ -64,15 +76,41 @@ export async function viewRetake(key: string, step: Extract<RetakeStep, { kind: 
     "-threads:v", "1", "-q:v", "3", "-f", "mjpeg", "pipe:1"], { maxBytes: 2 * 1024 * 1024, timeoutMs: 30000 });
   if (stdout.length < 4 || stdout.readUInt16BE(0) !== 0xffd8 || stdout.readUInt16BE(stdout.length - 2) !== 0xffd9)
     throw Error("补片帧读取失败。");
-  current(key, step.token);
+  current(key, step.token).viewed.add((step.base ? "base" : "patch") + step.frame);
   return { ok: true, frameUrl: "data:image/jpeg;base64," + stdout.toString("base64"), message: "已读取补片画面。" };
+}
+
+export async function rankRetake(key: string, step: Extract<RetakeStep, { kind: "rank" }>) {
+  const { ffmpegPath } = await probeFfmpegStatus();
+  if (!ffmpegPath) throw Error("本机缺少 FFmpeg，无法比较接缝。");
+  const { file, base, choice } = current(key, step.token);
+  const stride = 16 * 16 * 3;
+  async function signatures(path: string, count: number) {
+    const { stdout } = await runMediaBinaryBuffer(ffmpegPath!, ["-v", "error", "-nostdin", "-xerror", ...localVideo,
+      "-i", path, "-map", "0:v:0", "-an", "-vf", "scale=16:16:flags=area,format=rgb24", "-fps_mode", "passthrough",
+      "-c:v", "rawvideo", "-threads:v", "1", "-f", "rawvideo", "pipe:1"],
+      { maxBytes: count * stride, timeoutMs: 30_000 });
+    if (stdout.length !== count * stride) throw Error("解码帧数与选片时不一致，未推荐起帧。");
+    return stdout;
+  }
+  const ranked = rankRetakeWindows(await signatures(base, choice.baseFrames!), await signatures(file, choice.frames),
+    stride, choice.targetFirst, choice.length, step.window);
+  current(key, step.token);
+  return { ok: true, choice: { ...choice, ranked }, message: "已按原速标记和接缝画面差异排序。" };
 }
 
 export function consumeRetake(key: string, step: Extract<RetakeStep, { kind: "commit" }>) {
   const entry = current(key, step.token);
   const issue = retakeWindowIssue(entry.choice.frames, entry.choice.length, step.window);
   if (issue) throw Error(issue);
+  const { source, length, targetFirst, baseFrames } = entry.choice;
+  if (source && (step.checkedContinuity !== true ||
+      retakeJoints(step.window.first, length, targetFirst, baseFrames!).some(joint =>
+        !entry.viewed.has((joint.base ? "base" : "patch") + joint.frame))))
+    throw Error("请先预览接点并确认动作、遮挡及出入态连续。");
   entries.delete(step.token);
   return { replacementAbsPath: entry.file, expectedPatchSha: entry.patchSha, expectedBaseSha: entry.baseSha,
-    window: step.window };
+    window: step.window, verify: entry.binding?.verify,
+    evidence: source ? "本镜 V" + entry.binding?.version + "（" + source.takeId + "，审片修订 " +
+      source.revision + "）已确认本机使用和接点。" : "" };
 }

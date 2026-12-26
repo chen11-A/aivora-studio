@@ -2,6 +2,8 @@
 // target is relative to the replacement window, including its first frame.
 export type RetakeAnchor = { source: number; target: number };
 export type RetakeWindow = { first: number; actionFirst: number; actionLast: number; anchors?: RetakeAnchor[] };
+export type RetakeSource = { takeId: string; sha: string; revision: number; confirmedLocalUse: true };
+export type RetakeRank = { first: number; difference: number; boundaries: number };
 export type RetakeChoice = {
   token: string;
   fps: number;
@@ -9,11 +11,15 @@ export type RetakeChoice = {
   length: number;
   targetFirst: number;
   label: string;
+  baseFrames?: number;
+  source?: RetakeSource;
+  ranked?: RetakeRank[];
 };
 export type RetakeStep =
-  | { kind: "pick" }
-  | { kind: "view"; token: string; frame: number }
-  | { kind: "commit"; token: string; window: RetakeWindow };
+  | { kind: "pick"; source?: RetakeSource }
+  | { kind: "rank"; token: string; window: RetakeWindow }
+  | { kind: "view"; token: string; frame: number; base?: boolean }
+  | { kind: "commit"; token: string; window: RetakeWindow; checkedContinuity?: boolean };
 
 export function retakeWindowIssue(frames: number, length: number, window?: RetakeWindow) {
   if (!Number.isSafeInteger(frames) || !Number.isSafeInteger(length) || length < 1 || frames < length)
