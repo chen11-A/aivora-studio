@@ -67,17 +67,17 @@ export function detectGenerationPlanDrift(
     const curPortrait = buildAssetPortraitPrompt(ws, plan.assetId);
     if (curPortrait.prompt !== locked.finalPrompt) reasons.push("定妆设定/提示词");
     if (ws.project.aspectRatio !== locked.aspectRatio) reasons.push("画幅比例");
-    if (plan.kind === "video") {
-    const critical = firstFrameCriticalBlock(ws, shot);
-    if (critical) reasons.push(critical);
-  }
-  reasons.push(...runPlanExtensionsDrift(options.extensions, { workspace: ws, plan, shot: null }));
+    reasons.push(...runPlanExtensionsDrift(options.extensions, { workspace: ws, plan, shot: null }));
     return { drifted: reasons.length > 0, reasons };
   }
 
   const shot = ws.shots.find((s) => s.id === plan.shotId);
   if (!shot) {
     return { drifted: true, reasons: ["镜头已删除"] };
+  }
+  if (plan.kind === "video") {
+    const critical = firstFrameCriticalBlock(ws, shot);
+    if (critical) reasons.push(critical);
   }
   reasons.push(...runPlanExtensionsDrift(options.extensions, { workspace: ws, plan, shot }));
 
