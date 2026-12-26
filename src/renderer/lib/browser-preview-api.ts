@@ -1,6 +1,6 @@
 import { sourceAfterEpisodeUpdate } from "../../shared/screenplay-writing";
 import { createPreviewPractice } from "./preview-practice";
-import { takeSelectionSnapshot } from "../../shared/take-selection-history";
+import { checkSelectionRestore, takeSelectionSnapshot } from "../../shared/take-selection-history";
 import type { AivoraDesktopApi } from "../../shared/ipc-contract";
 import { createV33ExportPreviewApi } from "./v33-export-preview";
 import { createV33DirectorPreviewApi } from "./v33-director-preview";
@@ -11,8 +11,7 @@ import { renumberShotTitleOrdinal } from "../../shared/shot-title-ordinal";
 import type { Asset, Episode, ProjectSummary, ProjectWorkspace, Shot } from "../../shared/types/domain";
 import type { ModelCenterSnapshot, ModelRouting, ProviderConfigView } from "../../shared/types/provider";
 import {
-  buildPreviewActionPolish, buildPreviewDirectorProposal, buildPreviewGenerationPlan,
-  buildPreviewOutline,
+  buildPreviewActionPolish, buildPreviewDirectorProposal, buildPreviewGenerationPlan, buildPreviewOutline,
   buildPreviewReviewReport,
 } from "./browser-preview-story";
 import { createV22PreviewFallback } from "./v22-preview-fallback";
@@ -199,6 +198,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       const shot = ws.shots.find((s) => s.id === input.shotId)!;
       if (input.selectionRestore) {
         if (JSON.stringify(takeSelectionSnapshot(shot)) !== JSON.stringify(input.selectionRestore.expected)) throw new Error("镜头画面或声音已被修改，无法安全撤销");
+        checkSelectionRestore(ws, shot, input.selectionRestore.target);
         Object.assign(shot, input.selectionRestore.target);
         for (const take of ws.takes) if (take.shotId === input.shotId && (take.kind === "video" || take.kind === "speech")) take.isSelected = take.id === (take.kind === "video" ? shot.selectedVideoTakeId : shot.selectedSpeechTakeId);
         return structuredClone(ws);

@@ -80,13 +80,15 @@ export function registerImportHandlers(
       let audioProbe: { digest: string; present: boolean } | undefined;
       let verifiedDurationSec: number | undefined;
       if (input.selectionRestore) {
-        if (input.kind !== "video" || input.selectionRestore.target.selectedVideoTakeId !== input.takeId) {
+        if (input.kind !== "video" || !input.takeId || input.keepOriginalAudio || input.candidateTiming ||
+            input.selectionRestore.target?.selectedVideoTakeId !== input.takeId) {
           throw new Error("视频恢复目标不匹配");
         }
         return restoreVideoSelectionSnapshot(deps.projects, {
           projectId: input.projectId,
           shotId: input.shotId,
-          ...input.selectionRestore,
+          expected: input.selectionRestore.expected,
+          target: input.selectionRestore.target,
         });
       }
       if (input.candidateTiming && (input.kind !== "video" || !input.keepOriginalAudio)) {

@@ -1,7 +1,9 @@
 import { isEpisodeFrozen } from "../../shared/rework-impact";
 import { assertShotUnlocked } from "./shot-lock-ops";
 import { assertCandidateReviewAllowsSelection } from "./candidate-video-reviews";
-import { TakeSelectionSnapshotSchema, takeSelectionSnapshot, type TakeSelectionSnapshot } from "../../shared/take-selection-history";
+import { checkSelectionRestore, TakeSelectionSnapshotSchema, takeSelectionSnapshot, type TakeSelectionSnapshot } from "../../shared/take-selection-history";
+import { assertStoredTakeCoverage } from "./assert-take-coverage";
+import { hashConfinedFile } from "../jobs/locked-media-integrity";
 import { readShotByIdFromDb } from "./project-reader";
 import type { ProjectStore } from "./project-store";
 import { markDependentDownstreamSeamsNeedsReview } from "./upstream-seam-invalidation";
@@ -12,8 +14,17 @@ export function restoreVideoSelectionSnapshot(projects: ProjectStore, input: { p
   projects.withProjectDb(input.projectId, (db) => db.transaction(() => {
     assertShotUnlocked(db, input.shotId, "恢复选版");
     const shot = readShotByIdFromDb(db, input.shotId);
-    if (shot && isEpisodeFrozen(projects.openProject(input.projectId), shot.episodeId)) throw new Error("冻结分集不可撤销选版。");
+    const workspace = projects.openProject(input.projectId);
+    if (shot && isEpisodeFrozen(workspace, shot.episodeId)) throw new Error("冻结分集不可撤销选版。");
     if (!shot || JSON.stringify(takeSelectionSnapshot(shot)) !== JSON.stringify(expected)) throw new Error("镜头画面或声音已被修改，无法安全撤销；请先检查当前版本。");
+    const repair = checkSelectionRestore(workspace, shot, target);
+    if (repair) {
+      assertStoredTakeCoverage(db, shot.id, repair.video.mediaPath, repair.video.durationSec);
+      for (const media of [repair.video, repair.speech, repair.source]) {
+        if (media && (!media.mediaSha256 || hashConfinedFile(workspace.dirPath, media.mediaPath) !== media.mediaSha256.toLowerCase()))
+          throw new Error("返修画面或声音文件已变化，无法恢复选版。");
+      }
+    }
     for (const [kind, id] of [["video", target.selectedVideoTakeId], ["speech", target.selectedSpeechTakeId]] as const) {
       if (id && !db.get<{ id: string }>("SELECT id FROM takes WHERE id = ? AND shot_id = ? AND kind = ? AND rejected = 0", id, input.shotId, kind)) throw new Error("原画面或配音版本已不存在或已被拒绝，无法安全恢复。");
       if (kind === "video" && id && id !== shot.selectedVideoTakeId) assertCandidateReviewAllowsSelection(db, input.shotId, id);
