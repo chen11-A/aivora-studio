@@ -14,7 +14,7 @@ import { exportEpisodeToMp4 } from "./export-pipeline";
 import { BASE_FFMPEG } from "./export-segment";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { markChangedOutputItem, stopChangedOutputQueue, type ExpectedBatchOptionsGuard } from "./multi-episode-options-guard";
-import { isPassingTechQcReport, scanMultiEpisodeMergedFrameJumps } from "./multi-episode-qc";
+import { verifyMergedTracks, isPassingTechQcReport, scanMultiEpisodeMergedFrameJumps } from "./multi-episode-qc";
 import {
   type BatchOutputOptions,
   type MultiEpisodeQueueItem,
@@ -37,8 +37,6 @@ export {
   loadMultiEpisodeQueue,
   type EpisodeExportRunner,
 } from "./multi-episode-queue";
-
-
 export async function runOrResumeMultiEpisodeExport(input: {
   projects: ProjectStore;
   projectId: string;
@@ -294,13 +292,7 @@ export async function runOrResumeMultiEpisodeExport(input: {
     for (let seq = 2; existsSync(finalMerged) && seq <= 99; seq += 1) {
       finalMerged = path.join(input.outputDir, `${mergeStem}_${String(seq).padStart(2, "0")}.mp4`);
     }
-    const mergedWindows: Array<{
-      shotId: string;
-      shotIndex: number;
-      shotTitle: string;
-      startSec: number;
-      endSec: number;
-    }> = [];
+    const mergedWindows: Parameters<typeof scanMultiEpisodeMergedFrameJumps>[0]["windows"] = [];
     let mergedTotalDurSec = 0;
 
     try {
@@ -440,6 +432,9 @@ export async function runOrResumeMultiEpisodeExport(input: {
       }
 
       if (mergedWindows.length !== state.items.length) throw new Error("缺少分集时长，无法核对合片范围。");
+      await verifyMergedTracks(ff.ffprobePath, stageMerged, mergedTotalDurSec);
+      recheckBatch(optionsGuard, state, failedEpisodeIds, hasCustomExporter);
+      if (failedEpisodeIds.length) throw new Error("合片期间分集已变化，未发布。");
       let publishedSha: string | null = null;
       const pub = await publishFileExclusively(stageMerged, finalMerged, {
         beforeLink: async (tempPath) => {
@@ -475,6 +470,10 @@ export async function runOrResumeMultiEpisodeExport(input: {
 
   if (state.mergedOutputPath && !previousMerge) {
     recheckBatch(optionsGuard, state, failedEpisodeIds, hasCustomExporter);
+    if (state.mergedOutputPath && !await getVerifiedMergedOutput(state, input.outputDir)) {
+      state.mergedOutputPath = state.mergedOutputSha256 = null;
+      mergeErrorMsg = "合片文件在核验期间已变化，请续跑。";
+    }
     if ((exportMode === "formal" || runQc) && state.mergedFrameJumpCheck?.status !== "checked")
       mergeErrorMsg ||= state.mergedFrameJumpCheck?.summary ?? "合片未完成帧间扫描。";
   }

@@ -69,6 +69,8 @@ export function registerDeliveryIpcHandlers(deps: DeliveryIpcDeps): void {
         const existingQueue = input.queueId
           ? loadMultiEpisodeQueue(deps.projects, input.projectId, input.queueId)
           : null;
+        if (existingQueue?.items.some(it => it.outputPath && path.dirname(path.resolve(it.outputPath)) !== path.resolve(existingQueue.outputDir)))
+          throw new Error("原批次分集路径不在该批次目录，请新建批次。");
         const requestedMode = input.exportMode ?? "preview";
         if (requestedMode !== "preview" && requestedMode !== "formal") throw new Error("导出模式无效。");
         if (input.queueId && (!existingQueue || existingQueue.mergeAll !== input.mergeAll ||
@@ -172,7 +174,7 @@ export function registerDeliveryIpcHandlers(deps: DeliveryIpcDeps): void {
         episodeId: input.episodeId,
         humanSignedOff: persistedSignedOff,
       });
-      return input.verifyDelivery ? { ...report, verification: verifyDeliveryStatus(deps.projects, ws, report) } : report;
+      return input.verifyDelivery ? { ...report, verification: verifyDeliveryStatus(deps.projects, ws, report, deps.allowedRevealPaths) } : report;
     },
   );
 

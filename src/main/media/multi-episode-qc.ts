@@ -1,3 +1,5 @@
+import { probeMedia } from "./export-segment";
+import { resolveStreamDurationSec } from "./stream-duration";
 import type { ExportEpisodeResult } from "../../shared/ipc-contract";
 import type { ExportQcIssue, ExportQcReport } from "../../shared/types/media-export";
 import { addFrameJumpCandidates } from "./frame-jump-scan";
@@ -78,4 +80,13 @@ export async function scanMultiEpisodeMergedFrameJumps(input: {
     issues: [],
     summary: "合片分段重叠帧差扫描完成，未见高变化跳变（关键动作仍需人工复核）。",
   };
+}
+
+export async function verifyMergedTracks(ffprobe: string, file: string, expected: number) {
+  const { streams = [] } = await probeMedia(file, ffprobe);
+  const video = resolveStreamDurationSec(streams.find(s => s.codec_type === "video"));
+  const audio = resolveStreamDurationSec(streams.find(s => s.codec_type === "audio"));
+  if (!video || !audio || Math.abs(video - audio) > 0.08 || Math.abs(video - expected) > 0.08) {
+    throw new Error("合片音画轨缺失或时长不符，已保留分集文件，请核对接缝后续跑。");
+  }
 }
