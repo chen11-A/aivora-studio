@@ -3,6 +3,7 @@ import { createReadStream } from "node:fs";
 import {
   buildDirectorAssistantHistory as feedbackConversationHistory,
   buildDirectorShotAssistantContext as buildShotFeedbackContext,
+  repairTakeFromContext,
 } from "../../shared/director-assistant-context";
 import { resolveConfirmedFirstFrameTake, resolvePreviewVisualTake } from "../../shared/media-selection";
 import { previewTimelineSnapshotKey } from "../../shared/preview-timeline";
@@ -15,6 +16,7 @@ import type { Shot } from "../../shared/types/domain";
 import { restoreVideoSelectionSnapshot } from "./take-selection-history";
 import { readShotByIdFromDb } from "./project-reader";
 import { selectTakeInDb, updateShotInDb } from "./shot-mutations";
+import { buildRepairDraft, verifyRepairFile, writeRepairDraft } from "./shot-feedback-repair";
 
 export type ShotFeedbackInput = {
   projectId: string;
@@ -275,18 +277,22 @@ function undoProposal(projects: ProjectStore, input: TurnKey, turn: ShotFeedback
   const { before, after } = state;
   projects.withProjectDb(input.projectId, db => {
     const current = readShotByIdFromDb(db, input.shotId);
-    if (before.id !== input.shotId || JSON.stringify(current) !== JSON.stringify(after))
+    if (!current || before.id !== input.shotId || JSON.stringify(current) !== JSON.stringify(after))
       throw new Error("采纳后镜头已变化，无法覆盖后续编辑。");
-    if (turn.adoptedCandidateId) restoreVideoSelectionSnapshot(projects, {
-      projectId: input.projectId, shotId: input.shotId,
-      expected: takeSelectionSnapshot(after), target: takeSelectionSnapshot(before),
-    });
-    const { visualPrompt, scale, cameraMove, durationSec, trimInSec, trimOutSec, keyBeat, keyBeatReason,
-      speechOffsetSec, speechTrimEndSec, subtitleAlignmentStatus } = before;
-    updateShotInDb(db, { projectId: input.projectId, shotId: input.shotId, visualPrompt, scale, cameraMove,
-      durationSec, trimInSec, trimOutSec, keyBeat, keyBeatReason, speechOffsetSec, speechTrimEndSec,
-      subtitleAlignmentStatus: subtitleAlignmentStatus ?? "aligned", dialogueCues: before.dialogueCues ?? [],
-      actionSfxCues: before.actionSfxCues ?? [], overlayCard: before.overlayCard ?? null });
+    if (repairTakeFromContext(turn.approvedContext)) {
+      writeRepairDraft(db, input.projectId, current, before);
+    } else {
+      if (turn.adoptedCandidateId) restoreVideoSelectionSnapshot(projects, {
+        projectId: input.projectId, shotId: input.shotId,
+        expected: takeSelectionSnapshot(after), target: takeSelectionSnapshot(before),
+      });
+      const { visualPrompt, scale, cameraMove, durationSec, trimInSec, trimOutSec, keyBeat, keyBeatReason,
+        speechOffsetSec, speechTrimEndSec, subtitleAlignmentStatus } = before;
+      updateShotInDb(db, { projectId: input.projectId, shotId: input.shotId, visualPrompt, scale, cameraMove,
+        durationSec, trimInSec, trimOutSec, keyBeat, keyBeatReason, speechOffsetSec, speechTrimEndSec,
+        subtitleAlignmentStatus: subtitleAlignmentStatus ?? "aligned", dialogueCues: before.dialogueCues ?? [],
+        actionSfxCues: before.actionSfxCues ?? [], overlayCard: before.overlayCard ?? null });
+    }
     delete turn.undoState;
     delete turn.adoptedCandidateId;
     db.run("UPDATE shot_feedback_ai_turns SET accepted_at = NULL, record_json = ? WHERE id = ?", JSON.stringify(turn), input.turnId);
@@ -321,7 +327,9 @@ export function acceptShotFeedbackAiTurn(
           throw new Error("问答使用的首帧已变化，请基于当前画面重新提问。");
         }
       }
-      if (buildShotFeedbackContext(workspace, input.shotId) !== turn.approvedContext) {
+      const repairTakeId = repairTakeFromContext(turn.approvedContext);
+      if (repairTakeId && action) throw new Error("局部返修只修改文字和表演单，不能同时换片。");
+      if (buildShotFeedbackContext(workspace, input.shotId, repairTakeId ?? undefined) !== turn.approvedContext) {
         throw new Error("镜头、选版或相邻镜已变化，请重新生成提案。");
       }
       const before = readShotByIdFromDb(db, input.shotId);
@@ -332,21 +340,27 @@ export function acceptShotFeedbackAiTurn(
       if (!proposal) {
         throw new Error("此回答没有可采纳的提案。");
       }
-      updateShotInDb(db, {
-        projectId: input.projectId,
-        shotId: input.shotId,
-        visualPrompt: proposal.refinedVisualPrompt,
-        scale: proposal.suggestedScale,
-        cameraMove: proposal.suggestedCameraMove,
-        ...(action ? { nativeAudioEnabled: false, preservedNativeAudio: action.preserved ?? null }
-          : { durationSec: proposal.suggestedDurationSec }),
-        keyBeat: proposal.keyBeat,
-        keyBeatReason: proposal.keyBeatReason,
-      });
-      if (action) {
-        selectTakeInDb(db, { projectId: input.projectId, shotId: input.shotId, kind: "video",
-          takeId: action.takeId, verifiedDurationSec: action.verifiedDurationSec });
-        turn.adoptedCandidateId = action.takeId;
+      if (repairTakeId) {
+        const draft = buildRepairDraft(workspace, before, proposal);
+        verifyRepairFile(workspace, input.shotId, repairTakeId);
+        writeRepairDraft(db, input.projectId, before, draft);
+      } else {
+        updateShotInDb(db, {
+          projectId: input.projectId,
+          shotId: input.shotId,
+          visualPrompt: proposal.refinedVisualPrompt,
+          scale: proposal.suggestedScale,
+          cameraMove: proposal.suggestedCameraMove,
+          ...(action ? { nativeAudioEnabled: false, preservedNativeAudio: action.preserved ?? null }
+            : { durationSec: proposal.suggestedDurationSec }),
+          keyBeat: proposal.keyBeat,
+          keyBeatReason: proposal.keyBeatReason,
+        });
+        if (action) {
+          selectTakeInDb(db, { projectId: input.projectId, shotId: input.shotId, kind: "video",
+            takeId: action.takeId, verifiedDurationSec: action.verifiedDurationSec });
+          turn.adoptedCandidateId = action.takeId;
+        }
       }
       const after = readShotByIdFromDb(db, input.shotId)!;
       if (action && (before.durationSec !== after.durationSec || before.trimOutSec !== after.trimOutSec))
