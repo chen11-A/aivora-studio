@@ -1,0 +1,122 @@
+{
+  "version": "3.3.0-rc.3",
+  "commit": "c9bb26689ca2e3760819e7dbecae935b3b17267e",
+  "srcTree": "6e6f4b4154722467c6d7bb5266772b34bc4d3b34",
+  "gitTree": "fd6bbd7f00c04344aa6d88395150c630d31e2c51",
+  "node": "v24.13.1",
+  "electron": "36.9.5",
+  "frozenAt": "2026-12-26T14:49:25.970Z",
+  "artifacts": {
+    "AIVORA-Studio-Setup-3.3.0-rc.3-win-x64.exe": {
+      "bytes": 232213975,
+      "sha256": "a8f25a0617c3bef6fd9a064717b96a7ea3739f3fc73531eb1fb2e958a0604c12"
+    },
+    "win-unpacked/AIVORA Studio.exe": {
+      "bytes": 202705408,
+      "sha256": "7f80a80440c724c4f0470929e857e1b8565751213f2c324eefa1f7bf7909701c"
+    },
+    "win-unpacked/resources/app.asar": {
+      "bytes": 17366697,
+      "sha256": "c3b44bbf468b96358787fb3fe664a556ded9849d2905bb4643b69c8ee51d2791"
+    },
+    "win-unpacked/resources/RELEASE.json": {
+      "bytes": 11670,
+      "sha256": "795794929b8ccef7eb6ec9f90236c6e18a138dedbeacc407281a41928d5b3ec5"
+    }
+  },
+  "freezeSha256": "df221208036ea753e80c08be045ef0c7dcbb4e44006fd14228d4ecb87ba1ce9b",
+  "checks": [
+    {
+      "check": "funding",
+      "exit": 0,
+      "start": "2026-12-26T22:49:40.5048685+08:00",
+      "seconds": 2.4
+    },
+    {
+      "check": "packed",
+      "exit": 0,
+      "start": "2026-12-26T22:49:42.9731703+08:00",
+      "seconds": 3.3
+    },
+    {
+      "check": "node-tsc",
+      "exit": 0,
+      "start": "2026-12-26T22:49:27.1987329+08:00",
+      "seconds": 21.9
+    },
+    {
+      "check": "web-tsc",
+      "exit": 0,
+      "start": "2026-12-26T22:49:49.1919875+08:00",
+      "seconds": 32.5
+    },
+    {
+      "check": "eslint",
+      "exit": 0,
+      "start": "2026-12-26T22:50:21.6722794+08:00",
+      "seconds": 32.9
+    },
+    {
+      "check": "p0",
+      "exit": 0,
+      "start": "2026-12-26T22:50:54.5752201+08:00",
+      "seconds": 3.4
+    },
+    {
+      "check": "layout",
+      "exit": 0,
+      "start": "2026-12-26T22:49:27.1974216+08:00",
+      "seconds": 69.1
+    },
+    {
+      "check": "desktop",
+      "exit": 0,
+      "start": "2026-12-26T22:50:36.3710652+08:00",
+      "seconds": 21.2
+    },
+    {
+      "check": "all",
+      "exit": 0,
+      "start": "2026-12-26T22:49:27.2564361+08:00",
+      "seconds": 514.8
+    }
+  ],
+  "full": {
+    "numTotalTests": 1590,
+    "numPassedTests": 1590,
+    "numFailedTests": 0,
+    "numPendingTests": 0,
+    "numTodoTests": 0
+  },
+  "files": 422,
+  "originalCases": 217,
+  "rc2Remaining": 8,
+  "unverified": [
+    "formal delivery",
+    "installer lifecycle",
+    "first-view comprehension",
+    "provider per-request billing",
+    "new image after prompt revision",
+    "third-party editing import"
+  ],
+  "localEvidenceSha256": {
+    "unified/funding.log": "9eb2c68854e7439bac94630114122baf98c48579391b5cc5f02a7eb30187c154",
+    "unified/packed.log": "5a7f18d9626dca7b09663b0d839e38e5ec43c8708d45b3f353675d06447b0a53",
+    "unified/node-tsc.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "unified/web-tsc.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "unified/eslint.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "unified/p0.log": "01bc9d624f865731a12ae5011046168e17b6099097518fc3bccf4975a873e15c",
+    "unified/layout.log": "6b7c63ae4cb039392c7582214c607b52f1cf76737f08079faf1c93581b002c66",
+    "unified/desktop.log": "052c970b1d675b3324f82c7d7e4db15d39683b575720cce030da90bc6b119664",
+    "unified/all.log": "b5229245bcf75925c23299eae692c72766928eea834747fa6138c93dd47df24f",
+    "unified/all.json": "dc38586121c16d56048a0de0b6fce8899683a886ec718f626847c24974a31bd0",
+    "letter/final-c9bb2668/trial-screen-XPOi0I/B.mp4": "51ca741dd2482712f200fccae38b32aa4b2490a5151798cf44a490e1c7e3fa56",
+    "letter/final-c9bb2668/proof-YkdMUw/proof.json": "d86664ebd94f7b22f29571de5933ae3bdf7a249962d211e32dfde20b2dd526a9",
+    "letter/final-c9bb2668/proof-YkdMUw/v8-preview-17-24.mp4": "55882753b4d3ac7f73033cbc4cbd53ee9e9d1ace7bb46fe3f5c10baa4ab12f98",
+    "authorized/bookshop-rehearsal.mp4": "ffbb65c9f6399ca84139bca2e1810a9a9d77b853305afaaaaaf8ed0009cefe9c",
+    "authorized/cut-receipt.json": "71781fdf5068da118a9bcc676b22bc32c48e9d92ad27908098d70da6119705ee",
+    "authorized/cut-3.3.0-rc.3-c9bb2668-XGMjz8-timeline.mp4": "6a0e09257005a190b02d6d679abe96d7be4c41de8986d08e36044131faa03c57",
+    "02/run-rc3-c9bb2668-q42rbt6e/result.json": "002d6745988b6d3850b937cb52720b826b0430a1d2542d689f6d2ced75aa9594",
+    "02/verify-rc3-c9bb2668-_j1rm7kz/result.json": "bfa24831b266759e75421c568c4bb88a1b7e01e6ca333dc6499bec666a540a58"
+  }
+}
