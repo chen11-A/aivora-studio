@@ -4,7 +4,7 @@ import { previewDipAudioGain } from "@shared/preview-timeline";
 import type { ProjectWorkspace } from "@shared/types/domain";
 import { resolveEffectiveColorGrade } from "@shared/types/v24-cinematics";
 import { getDesktopClient } from "../../lib/desktop-client";
-import { PrewarmNextShotVideo, resolvePrewarmCandidate } from "./DualBufferedPreviewStage";
+import { resolvePrewarmCandidate } from "./DualBufferedPreviewStage";
 import { EditorLivePreviewOverlay } from "./EditorLivePreviewOverlay";
 import { computeLiveCinematicPreview, EditorSafeZoneOverlay } from "./EditorSafeZoneOverlay";
 import { computeLiveTransitionState } from "./timeline-math";
@@ -126,7 +126,9 @@ export function TimelinePreviewFrame(props: {
         </div>
       )}
       {prewarmSeg && prewarmTake && prewarmSrc && (
-        <PrewarmNextShotVideo key={`prewarm_${prewarmTake.id}`} takeId={prewarmTake.id} src={prewarmSrc} targetStartSec={prewarmSeg.trimInSec} />
+        // Reuse the keyed decoder at the cut.
+        <TimelinePreviewMedia key={prewarmTake.id} src={prewarmSrc} isVideo prewarm
+          segment={prewarmSeg} timeSec={prewarmSeg.startSec} playing={false} volume={0} />
       )}
       <EditorLivePreviewOverlay transition={liveTransition} lastTriggeredSfx={lastTriggeredSfx} />
       <EditorSafeZoneOverlay visible={safeZoneVisible} aspectRatio={workspace.project.aspectRatio} flashOpacity={liveCinematic.flashOpacity} inFreezeTail={playback.inFreezeTail} />

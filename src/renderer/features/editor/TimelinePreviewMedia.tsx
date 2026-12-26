@@ -5,7 +5,7 @@ import type { TimelineSegment } from "./useTimelinePlayback";
 
 export function TimelinePreviewMedia(props: {
   src: string; isVideo: boolean; segment: TimelineSegment; timeSec: number;
-  playing: boolean; volume?: number; style?: CSSProperties; alt?: string;
+  playing: boolean; prewarm?: boolean; volume?: number; style?: CSSProperties; alt?: string;
 }) {
   const ref = useRef<HTMLVideoElement | null>(null);
   const heldFrameRef = useRef<{ src: string; target: number } | null>(null);
@@ -37,7 +37,10 @@ export function TimelinePreviewMedia(props: {
   };
   useEffect(sync, [props.src, props.playing, props.segment, props.timeSec, props.volume]);
   return props.isVideo
-    ? <video ref={ref} src={props.src} playsInline onLoadedMetadata={sync} onLoadedData={sync} style={props.style} className="w-full h-full object-contain bg-black" />
+    ? <video ref={ref} src={props.src} playsInline muted={!!props.prewarm}
+        preload={props.prewarm ? "auto" : undefined} aria-hidden={props.prewarm}
+        data-testid={props.prewarm ? "prewarm-next-video" : undefined} data-prewarm={props.prewarm}
+        onLoadedMetadata={sync} onLoadedData={sync} style={props.style} className={props.prewarm ? "pointer-events-none absolute inset-0 opacity-0 -z-10" : "w-full h-full object-contain bg-black"} />
     : <img src={props.src} alt={props.alt ?? ""} style={props.style} className="w-full h-full object-cover" />;
 }
 

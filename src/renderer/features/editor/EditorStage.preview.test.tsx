@@ -236,6 +236,28 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
     await mount(data); await seek(6.5);
     expect(host.querySelector("video")!.currentTime).toBeCloseTo(0.3, 6);
   });
+  it("promotes the decoded element across a hard cut without loading the next clip again", async () => {
+    const frames = new Map<number, FrameRequestCallback>(); let frameId = 0;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.set(++frameId, callback); return frameId; });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames.delete(id); });
+    const advance = async (now: number) => {
+      const entry = frames.entries().next().value;
+      expect(entry).toBeDefined();
+      const [id, callback] = entry!; frames.delete(id);
+      await act(async () => { callback(now); });
+    };
+    const data = await fixture("second-speech");
+    vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
+    await mount(data); await seek(4.99);
+    await act(async () => { (host.querySelector('[data-testid="editor-play-toggle"]') as HTMLButtonElement).click(); });
+    await advance(1000);
+    const next = host.querySelector<HTMLVideoElement>('[data-prewarm="true"]');
+    expect(next).not.toBeNull();
+    expect(next!.muted).toBe(true);
+    await advance(1035);
+    expect(host.querySelector("video:not([data-prewarm])")).toBe(next);
+    expect(next!.muted).toBe(false);
+  });
   it.each([{ direction: "ahead", mediaTime: 5.020 }, { direction: "behind", mediaTime: 4.900 }])(
     "continuous Play enters hold exactly when media is slightly $direction", async ({ mediaTime }) => {
     const frames = new Map<number, FrameRequestCallback>(); let frameId = 0;
