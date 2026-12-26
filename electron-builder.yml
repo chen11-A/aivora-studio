@@ -41,6 +41,9 @@ win:
         - x64
   artifactName: AIVORA-Studio-Setup-${version}-win-${arch}.${ext}
 nsis:
+  include: build/installer.nsh
+  allowElevation: false
+  runAfterFinish: false
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
@@ -70,4 +73,15 @@ extraResources:
   - from: resources
     to: .
     filter:
-      - "**/*"
+      - "media/ffmpeg"
+      - "media/ffprobe"
+      - "media/ffmpeg.exe"
+      - "media/ffprobe.exe"
+      - "audio/manifest.json"
+      - "audio/music/*.ogg"
+      - "audio/LICENSES.md"
+      - "audio/licenses/*.txt"
+      - "fonts/NotoSansCJK-Regular.ttc"
+      - "fonts/OFL-1.1-LICENSE.txt"
+      - "RELEASE.json"
+      - "MEDIA-NOTICE.txt"

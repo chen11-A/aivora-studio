@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, shell } from "electron";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { IPC_CHANNELS } from "../shared/ipc-contract";
 import { OAuthManager } from "./auth/auth-manager";
 import { createSecretVault } from "./auth/secret-vault";
@@ -16,6 +16,10 @@ import { createDesktopFetcher } from "./providers/desktop-fetch";
 import { DirectorService } from "./skills/director-service";
 import { GlobalConfigStore } from "./storage/global-store";
 import { ProjectStore } from "./storage/project-store";
+
+// Match the existing Windows shortcut identity. Keep Electron's profile name
+// and safeStorage in place across upgrades, including explicit isolated profiles.
+if (process.platform === "win32" && app.isPackaged) app.setAppUserModelId("com.aivora.studio");
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -72,6 +76,28 @@ function resolveWorkspaceRoot(): string {
   return join(app.getPath("documents"), "AIVORA Studio 作品");
 }
 
+// A stale test environment must never turn a normal first launch into a write
+// to the default library. CI creates a fresh workspace and a new JSON per run.
+function isSmokeWorkspace(workspace: string, report: string): boolean {
+  if (!process.env.AIVORA_WORKSPACE_DIR?.trim() || !isAbsolute(workspace) ||
+      !isAbsolute(report) || !report.toLowerCase().endsWith(".json") || existsSync(report)) return false;
+  try {
+    const library = join(app.getPath("documents"), "AIVORA Studio 作品");
+    const inLibrary = (root: string, dir: string) => {
+      const rel = relative(root, dir);
+      return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep);
+    };
+    if (inLibrary(library, workspace) || inLibrary(library, report)) return false;
+    mkdirSync(workspace, { recursive: true });
+    if (existsSync(library) && inLibrary(realpathSync(library), realpathSync(workspace))) return false;
+    return process.env.AIVORA_SMOKE_VERIFY_EXISTING === "1"
+      ? existsSync(join(workspace, ".smoke-backup.zip"))
+      : readdirSync(workspace).length === 0;
+  } catch {
+    return false;
+  }
+}
+
 async function runHeadlessSmokeTest(workspaceRoot: string, reportPath: string): Promise<void> {
   if (process.env.AIVORA_SMOKE_VERIFY_EXISTING === "1") {
     const existingStore = new ProjectStore(workspaceRoot);
@@ -94,7 +120,7 @@ async function runHeadlessSmokeTest(workspaceRoot: string, reportPath: string): 
           null,
           2,
         ),
-        "utf8",
+        { encoding: "utf8", flag: "wx" },
       );
       app.exit(ok ? 0 : 1);
       return;
@@ -102,7 +128,7 @@ async function runHeadlessSmokeTest(workspaceRoot: string, reportPath: string): 
       writeFileSync(
         reportPath,
         JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }),
-        "utf8",
+        { encoding: "utf8", flag: "wx" },
       );
       app.exit(1);
       return;
@@ -184,7 +210,7 @@ async function runHeadlessSmokeTest(workspaceRoot: string, reportPath: string): 
         exportOk,
         exportedPath,
       };
-      writeFileSync(reportPath, JSON.stringify(report, null, 2), "utf8");
+      writeFileSync(reportPath, JSON.stringify(report, null, 2), { encoding: "utf8", flag: "wx" });
       app.exit(ok ? 0 : 1);
     } finally {
       reopenedStore.closeAll();
@@ -193,7 +219,7 @@ async function runHeadlessSmokeTest(workspaceRoot: string, reportPath: string): 
     writeFileSync(
       reportPath,
       JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }),
-      "utf8",
+      { encoding: "utf8", flag: "wx" },
     );
     app.exit(1);
   }
@@ -217,9 +243,9 @@ function createMainWindow(): void {
     },
   });
 
+  const devUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL;
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   mainWindow.webContents.on("will-navigate", (event, targetUrl) => {
-    const devUrl = process.env.ELECTRON_RENDERER_URL;
     if (devUrl && targetUrl.startsWith(devUrl)) return;
     if (targetUrl.startsWith("file://")) return;
     event.preventDefault();
@@ -303,7 +329,6 @@ function createMainWindow(): void {
     mainWindow = null;
   });
 
-  const devUrl = process.env.ELECTRON_RENDERER_URL;
   if (devUrl) {
     void mainWindow.loadURL(devUrl);
   } else {
@@ -313,14 +338,19 @@ function createMainWindow(): void {
 
 app.whenReady().then(() => {
   const workspaceRoot = resolveWorkspaceRoot();
-  exportGuard.cleanupStaleTempDirs([workspaceRoot]);
-
   const smokeReport = process.env.AIVORA_SMOKE_REPORT?.trim();
   if (smokeReport) {
-    void runHeadlessSmokeTest(workspaceRoot, smokeReport);
+    if (!isSmokeWorkspace(workspaceRoot, smokeReport)) {
+      app.exit(1);
+      return;
+    }
+    void runHeadlessSmokeTest(workspaceRoot, smokeReport).catch(() => app.exit(1));
     return;
   }
 
+  // A directory name and age alone do not establish ownership of a project
+  // or a legacy backup. Only sweep abandoned, marked scratch space in TEMP.
+  exportGuard.cleanupStaleTempDirs([], { unverifiedStaleMs: Number.POSITIVE_INFINITY });
   projects = new ProjectStore(workspaceRoot);
   const vault = createSecretVault(safeStorage);
   globalConfig = new GlobalConfigStore(join(app.getPath("userData"), "app-data"), vault);
@@ -359,6 +389,12 @@ app.whenReady().then(() => {
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
   });
+}).catch(() => {
+  // Never fall back to a new profile or recreate a failed database silently.
+  if (!process.env.AIVORA_SMOKE_REPORT?.trim()) {
+    dialog.showErrorBox("AIVORA Studio 启动失败", "无法初始化工作区或应用配置。请保留现有数据，检查磁盘空间和目录权限后重试。");
+  }
+  app.exit(1);
 });
 
 app.on("before-quit", () => {
