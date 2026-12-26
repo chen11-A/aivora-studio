@@ -84,6 +84,7 @@ export function createV33DirectorPreviewApi(): V33DirectorDesktopApi {
       },
       message: "请在桌面端迁移旧撤销记录。",
     }),
+    directorPrepareRepairSheetV33: async () => ({ ok: false, message: "请在桌面端生成返修拼图。" }),
     directorAskShotAssistantV33: async () => ({
       ok: false,
       message: "请在桌面端连接剧本模型后使用镜头问答助手。",

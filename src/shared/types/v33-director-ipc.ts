@@ -6,6 +6,8 @@ import type {
   DirectorShotAssistantRequest,
   DirectorShotAssistantTurn,
   DirectorUndoRecordStatus,
+  PrepareRepairSheetRequest,
+  RepairSheetPreview,
 } from "../director-v33-types";
 import type { ProjectWorkspace } from "./domain";
 import type { DirectorProposal } from "./jobs";
@@ -22,6 +24,7 @@ export const V33_DIRECTOR_IPC_CHANNELS = {
   INSPECT_UNDO_STATUS: "aivora:v33:director:inspect-undo-status",
   MIGRATE_LEGACY_UNDO: "aivora:v33:director:migrate-legacy-undo",
   ASK_SHOT_ASSISTANT: "aivora:v33:director:ask-shot-assistant",
+  PREPARE_REPAIR_SHEET: "aivora:v33:director:prepare-repair-sheet",
   LIST_SHOT_ASSISTANT_TURNS: "aivora:v33:director:list-shot-assistant-turns",
   ACCEPT_SHOT_ASSISTANT_PROPOSAL: "aivora:v33:director:accept-shot-assistant-proposal",
   LIST_SHOT_ASSISTANT_ATTEMPTS: "aivora:v33:director:list-shot-assistant-attempts",
@@ -66,6 +69,7 @@ export interface V33DirectorDesktopApi {
     status: DirectorUndoRecordStatus;
     message: string;
   }>;
+  directorPrepareRepairSheetV33: (input: PrepareRepairSheetRequest) => Promise<RepairSheetPreview>;
   directorAskShotAssistantV33: (
     input: DirectorShotAssistantRequest,
   ) => Promise<DirectorShotAssistantReply>;
@@ -106,6 +110,7 @@ export const V33_DIRECTOR_INVOKE_SPEC: {
   directorInspectUndoStatusV33: V33_DIRECTOR_IPC_CHANNELS.INSPECT_UNDO_STATUS,
   directorMigrateLegacyUndoV33: V33_DIRECTOR_IPC_CHANNELS.MIGRATE_LEGACY_UNDO,
   directorAskShotAssistantV33: V33_DIRECTOR_IPC_CHANNELS.ASK_SHOT_ASSISTANT,
+  directorPrepareRepairSheetV33: V33_DIRECTOR_IPC_CHANNELS.PREPARE_REPAIR_SHEET,
   directorListShotAssistantTurnsV33: V33_DIRECTOR_IPC_CHANNELS.LIST_SHOT_ASSISTANT_TURNS,
   directorAcceptShotAssistantProposalV33: V33_DIRECTOR_IPC_CHANNELS.ACCEPT_SHOT_ASSISTANT_PROPOSAL,
   directorListShotAssistantAttemptsV33: V33_DIRECTOR_IPC_CHANNELS.LIST_SHOT_ASSISTANT_ATTEMPTS,

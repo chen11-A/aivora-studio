@@ -139,6 +139,22 @@ export type DirectorUndoRecordStatus = {
   readonlyArchive?: DirectorUndoArchiveSummary | null;
 };
 
+export type RepairSheetEvidence = {
+  takeId: string;
+  versionNumber: number;
+  mediaSha256: string;
+  sheetSha256: string;
+  timesSec: number[];
+  columns: number;
+};
+
+export type PrepareRepairSheetRequest = Pick<DirectorShotAssistantRequest,
+  "projectId" | "shotId" | "approvedContext" | "approvedRoute" | "approvedConnection"> & { candidateTakeId: string };
+
+export type RepairSheetPreview =
+  | { ok: true; previewId: string; evidence: RepairSheetEvidence; imageUrl: string }
+  | { ok: false; message: string };
+
 export type DirectorShotAssistantTurn = {
   canUndo?: boolean;
   adoptedCandidateId?: string;
@@ -150,6 +166,8 @@ export type DirectorShotAssistantTurn = {
   question: string;
   approvedContext: string;
   attachedFrame?: { takeId: string; mediaSha256: string; versionNumber: number };
+  retainedBeatCount?: number;
+  attachedRepairSheet?: RepairSheetEvidence;
   approvedConnection: string;
   approvedRoute: RouteBinding;
   answer: string;
@@ -178,6 +196,8 @@ export type DirectorShotAssistantAttempt = {
 
 export type DirectorShotAssistantRequest = {
   candidateTakeId?: string;
+  lockBeforeLastTwo?: true;
+  attachRepairSheet?: Omit<RepairSheetEvidence, "timesSec" | "columns"> & { previewId: string; approved: true };
   projectId: string;
   shotId: string;
   feedback: string;

@@ -10,6 +10,7 @@ import {
   listDirectorShotAssistantTurns,
 } from "../skills/director-feedback-assist";
 import { runFeedbackCommand } from "../skills/feedback-candidate";
+import { prepareRepairSheet } from "../skills/director-repair-sheet";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
 import type { V33IpcDeps } from "./v33-ipc-deps";
 
@@ -51,6 +52,11 @@ export function registerV33DirectorIpcHandlers(deps: V33IpcDeps): void {
     V33_DIRECTOR_IPC_CHANNELS.MIGRATE_LEGACY_UNDO,
     (input: { projectId: string; episodeId: string; undoToken?: string | null }) =>
       deps.director.migrateLegacyUndo(input),
+  );
+
+  handle(
+    V33_DIRECTOR_IPC_CHANNELS.PREPARE_REPAIR_SHEET,
+    (input: Parameters<typeof prepareRepairSheet>[0]) => prepareRepairSheet(input, deps),
   );
 
   handle(

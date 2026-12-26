@@ -16,6 +16,7 @@ import type { Shot } from "../../shared/types/domain";
 import { restoreVideoSelectionSnapshot } from "./take-selection-history";
 import { readShotByIdFromDb } from "./project-reader";
 import { selectTakeInDb, updateShotInDb } from "./shot-mutations";
+import { keepApprovedPrefix } from "../skills/repair-prefix";
 import { buildRepairDraft, verifyRepairFile, writeRepairDraft } from "./shot-feedback-repair";
 
 export type ShotFeedbackInput = {
@@ -59,6 +60,8 @@ export type ShotFeedbackAiTurn = {
   question: string;
   approvedContext: string;
   attachedFrame?: { takeId: string; mediaSha256: string; versionNumber: number };
+  retainedBeatCount?: number;
+  attachedRepairSheet?: import("../../shared/director-v33-types").RepairSheetEvidence;
   approvedConnection: string;
   approvedRoute: RouteBinding;
   proposal: (ActionPolishProposal & { feedbackTurnId?: string }) | null;
@@ -341,6 +344,14 @@ export function acceptShotFeedbackAiTurn(
         throw new Error("此回答没有可采纳的提案。");
       }
       if (repairTakeId) {
+        if (turn.retainedBeatCount !== undefined) {
+          const beats = before.performanceSheet?.beats ?? [];
+          const locked = keepApprovedPrefix(beats, proposal.actionBeats);
+          if (!locked || beats.length !== turn.retainedBeatCount + 2 ||
+              locked.some((beat, i) => proposal.actionBeats[i] !== beat)) {
+            throw new Error("已锁定的动作或时间点改变，请重新核对返修提案。");
+          }
+        }
         const draft = buildRepairDraft(workspace, before, proposal);
         verifyRepairFile(workspace, input.shotId, repairTakeId);
         writeRepairDraft(db, input.projectId, before, draft);
