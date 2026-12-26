@@ -172,9 +172,15 @@ describe("M4 tail_match topological DAG, comfy concurrency=1, pre-POST cancel, a
 
       const queue = new GenerationJobQueue(projects, globalConfig, oauth, mockFetch, 15, 5);
       const scheduler = new BatchJobScheduler(projects, queue);
-      const batchPlan = scheduler.prepareBatchPlan({ projectId, episodeId: ep.id, mode: "video" });
+      const overview = scheduler.prepareBatchPlan({ projectId, episodeId: ep.id, mode: "video" });
+      expect(overview.canRun).toBe(false);
+      expect(() => scheduler.startBatchRun(overview)).toThrow();
+      const batchPlan = scheduler.prepareBatchPlan({
+        projectId: overview.projectId, episodeId: overview.episodeId, mode: overview.mode,
+        shotIds: overview.plans.map(p => p.shotId),
+      });
       expect(batchPlan.plans.map((p) => p.shotId)).toEqual([s1.id, s3.id]);
-      expect(batchPlan.pendingShotsCount).toBe(3);
+      expect(overview.pendingShotsCount).toBe(3);
       expect(queue.preparePlan({ projectId, shotId: s2.id, kind: "video" }).blockingReason).toContain("末帧接");
       const before = projects.openProject(projectId).shots.find(s => s.id === s2.id)!.selectedImageTakeId;
       scheduler.startBatchRun(batchPlan);

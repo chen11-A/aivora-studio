@@ -267,10 +267,16 @@ describe("GenerationPlan drift pause & locked snapshot consistency (v1.9.3 regre
     const queue = new GenerationJobQueue(projects, globalConfig, oauth, mockFetch, 1, 5);
     const scheduler = new BatchJobScheduler(projects, queue);
 
-    const batchPlan = scheduler.prepareBatchPlan({
+    const overview = scheduler.prepareBatchPlan({
       projectId: demo.project.id,
       episodeId: epId,
       mode: "video",
+    });
+    expect(overview.canRun).toBe(false);
+    expect(() => scheduler.startBatchRun(overview)).toThrow();
+    const batchPlan = scheduler.prepareBatchPlan({
+      projectId: overview.projectId, episodeId: overview.episodeId, mode: overview.mode,
+      shotIds: overview.plans.map(p => p.shotId),
     });
     expect(batchPlan.canRun).toBe(true);
     expect(batchPlan.plans.length).toBe(4);

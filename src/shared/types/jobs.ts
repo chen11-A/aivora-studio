@@ -272,6 +272,8 @@ export type BlockedBatchShot = {
 };
 
 export type BatchGenerationPlan = {
+  sheet?: import("./production-sheet").ProductionSheet;
+  inspectOnly?: boolean;
   batchId: string;
   selectedShotIds?: string[];
   forceCandidates?: boolean;

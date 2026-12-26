@@ -243,7 +243,10 @@ describe("M3 Animatic-First duration sync, provider legal bucket anti-statue tri
         mode: "video",
         onlyUpgradeDrafts: true,
       });
-      expect(upgradeBatch.canRun).toBe(true);
+      expect(upgradeBatch.canRun).toBe(false);
+      expect(scheduler.prepareBatchPlan({
+        projectId, episodeId: ep.id, mode: "video", onlyUpgradeDrafts: true, shotIds: [shot1!.id],
+      }).canRun).toBe(true);
       expect(upgradeBatch.plans).toHaveLength(1);
       expect(upgradeBatch.plans[0]!.shotId).toBe(shot1!.id);
       expect(upgradeBatch.plans[0]!.qualityTier).toBe("final");

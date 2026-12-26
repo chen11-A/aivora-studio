@@ -339,9 +339,15 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
     });
     const scheduler = new BatchJobScheduler(projects, queue);
 
-    const batchPlan = scheduler.prepareBatchPlan({ projectId: demo.project.id, episodeId: epId, mode: "image" });
+    const overview = scheduler.prepareBatchPlan({ projectId: demo.project.id, episodeId: epId, mode: "image" });
+    expect(overview.canRun).toBe(false);
+    expect(() => scheduler.startBatchRun(overview)).toThrow();
+    const batchPlan = scheduler.prepareBatchPlan({
+      projectId: overview.projectId, episodeId: overview.episodeId, mode: overview.mode,
+      shotIds: overview.plans.map(p => p.shotId),
+    });
     expect(batchPlan.canRun).toBe(true);
-    expect(batchPlan.skippedReadyCount).toBe(1);
+    expect(overview.skippedReadyCount).toBe(1);
     expect(batchPlan.plans).toHaveLength(4);
 
     // Start batch (concurrency 2) and pause immediately -> remaining 2 queued items must NOT be dispatched

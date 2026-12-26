@@ -1,3 +1,4 @@
+import { ProductionSheetPanel } from "./ProductionSheetPanel";
 import { OutboundReview } from "./OutboundReview";
 import { SPEECH_STYLE_SKIPPED } from "@shared/speech-style";
 import { AlertTriangle, CheckCircle2, Cpu, Layers, Loader2, Pause, ShieldCheck, Sparkles, X } from "lucide-react";
@@ -43,7 +44,7 @@ export function BatchJobModal() {
     <ModalShell
       open={open}
       onClose={close}
-      ariaLabel={plan?.selectedShotIds ? "所选镜头生成候选" : "整集增量批量补齐"}
+      ariaLabel={plan?.selectedShotIds ? "所选镜头生成候选" : "整集制作单"}
       testId="batch-job-modal"
       maxWidthClass="max-w-[560px]"
       className="max-h-[84vh] flex flex-col"
@@ -51,7 +52,7 @@ export function BatchJobModal() {
       <div className="h-12 px-5 border-b border-[var(--border-subtle)] flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2">
           <Layers className="w-4 h-4 text-[var(--accent-primary-text)]" />
-          <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">{plan?.selectedShotIds ? "仅为所选镜头生成候选" : "整集批量补齐"}</h2>
+          <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">{plan?.selectedShotIds ? "仅为所选镜头生成候选" : "整集制作单"}</h2>
         </div>
         <button
           type="button"
@@ -81,7 +82,7 @@ export function BatchJobModal() {
         </div>}
         {plan?.selectedShotIds && <p>仅处理已选 {plan.selectedShotIds.length} 镜，使用各镜当前绑定的造型；结果先入候选，已采用版本与已发布文件保持不变。</p>}
 
-        {mode === "video" && (
+        {mode === "video" && !plan?.selectedShotIds && (
           <div className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 flex flex-col gap-2 text-[11px]">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[var(--text-secondary)] font-medium">出片画质档位</span>
@@ -145,7 +146,8 @@ export function BatchJobModal() {
           </div>
         )}
 
-        {plan && (
+        {plan && !isRunning && <ProductionSheetPanel key={plan.batchId} plan={plan} />}
+        {plan && !plan.inspectOnly && (
           <div
             key={plan.mode}
             className="aivora-panel-swap rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-3.5 text-[12px] flex flex-col gap-1.5 text-[var(--text-secondary)] tabular-nums"
@@ -218,7 +220,7 @@ export function BatchJobModal() {
             </div>
           )}
 
-        {plan && !plan.canRun && !isRunning && (
+        {plan && !plan.inspectOnly && !plan.canRun && !isRunning && (
           <div className="aivora-attention-in rounded-xl bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] p-3 text-[12px] text-[var(--accent-amber-ink)] flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 text-[var(--accent-amber-text)] shrink-0 mt-0.5" />
             <div className="flex-1">
@@ -298,7 +300,7 @@ export function BatchJobModal() {
               ))}
             </div>
           </div>
-        ) : plan && plan.plans.length > 0 ? (
+        ) : plan && !plan.inspectOnly && plan.plans.length > 0 ? (
           <div className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-3 flex flex-col gap-1.5">
             <div className="text-[11px] font-semibold text-[var(--text-secondary)] tabular-nums">
               本次将补齐以下镜头（{plan.plans.length} 镜）
@@ -341,7 +343,7 @@ export function BatchJobModal() {
             <Pause className="w-3.5 h-3.5" />
             <span>暂停后续派发</span>
           </button>
-        ) : (
+        ) : plan?.inspectOnly ? <span className="text-xs">只读预览 · 未发单</span> : (
           <button
             type="button"
             data-testid="confirm-batch-run"
@@ -355,7 +357,7 @@ export function BatchJobModal() {
               <Sparkles className="w-3.5 h-3.5" />
             )}
             <span className="tabular-nums">
-              开始批量补齐（{plan?.canRun ? plan.plans.length : (plan?.pendingShotsCount ?? plan?.plans.length ?? 0)} 镜）
+              确认外发并执行（{plan?.canRun ? plan.plans.length : (plan?.pendingShotsCount ?? plan?.plans.length ?? 0)} 镜）
             </span>
           </button>
         )}

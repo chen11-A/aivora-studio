@@ -59,7 +59,7 @@ type AiGenerationStore = StoryPipelineStateSlice &
     openBatchModal: (mode?: BatchGenerationMode) => Promise<void>;
     openSelectedRework: (episodeId: string, shotIds: string[]) => Promise<void>;
     closeBatchModal: () => void;
-    selectBatchMode: (mode: BatchGenerationMode) => Promise<void>;
+    selectBatchMode: (mode: BatchGenerationMode, shotIds?: string[]) => Promise<void>;
     setBatchVideoOptions: (opts: { qualityTier?: "draft" | "final" | "shot"; onlyUpgradeDrafts?: boolean }) => Promise<void>;
     startBatchRun: () => Promise<void>;
     pauseBatchRun: () => Promise<void>;
@@ -350,13 +350,16 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       set({ batchModalOpen: false, pendingBatchPlan: null });
     },
 
-    async selectBatchMode(mode) {
+    async selectBatchMode(mode, shotIds) {
       const sequence = ++batchPreparationSequence;
       const before = useStudioStore.getState().workspace, session = studioSessionToken();
       pendingBatchSession = null;
+      const source = get().pendingBatchPlan;
       set({ batchMode: mode, pendingBatchPlan: null });
       if (!before) return;
-      if (!(await flushEdits("准备批量补齐"))) return;
+      if (shotIds && (!source?.inspectOnly || source.mode !== mode || source.projectId !== before.project.id ||
+          source.episodeId !== (useStudioStore.getState().activeEpisodeId ?? before.episodes[0]?.id))) return;
+      if (shotIds && !(await flushEdits("准备所选订单"))) return;
       if (sequence !== batchPreparationSequence || !isCurrentStudioSession(session, before.project.id)) return;
       const { workspace, activeEpisodeId } = useStudioStore.getState();
       const epId = activeEpisodeId ?? workspace?.episodes[0]?.id;
@@ -365,16 +368,21 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       }
       if (!workspace || !epId) return;
       const { batchQualityTier, batchOnlyUpgradeDrafts } = get();
+      if (shotIds && epId !== source?.episodeId) return;
       const plan = await client.prepareBatchPlan({
-        projectId: workspace.project.id,
+        shotIds, projectId: workspace.project.id,
         episodeId: epId,
         mode,
         ...(mode === "video"
           ? { qualityTier: batchQualityTier === "shot" ? undefined : batchQualityTier, onlyUpgradeDrafts: batchOnlyUpgradeDrafts }
           : {}),
+      }).catch(error => {
+        if (sequence === batchPreparationSequence && isCurrentStudioSession(session, workspace.project.id))
+          showToast(error instanceof Error ? error.message : "制作单读取失败，请重新打开。");
+        return null;
       });
       const current = get();
-      if (sequence === batchPreparationSequence && current.batchMode === mode && current.batchQualityTier === batchQualityTier && current.batchOnlyUpgradeDrafts === batchOnlyUpgradeDrafts && isCurrentStudioSession(session, workspace.project.id) && useStudioStore.getState().activeEpisodeId === activeEpisodeId) {
+      if (plan && sequence === batchPreparationSequence && current.batchMode === mode && current.batchQualityTier === batchQualityTier && current.batchOnlyUpgradeDrafts === batchOnlyUpgradeDrafts && isCurrentStudioSession(session, workspace.project.id) && useStudioStore.getState().activeEpisodeId === activeEpisodeId) {
         pendingBatchSession = session;
         set({ pendingBatchPlan: plan });
       }
@@ -396,11 +404,16 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
 
     async startBatchRun() {
       const plan = get().pendingBatchPlan;
-      if (!plan || !plan.canRun) return;
+      if (!plan || !plan.canRun || !plan.selectedShotIds?.length || plan.inspectOnly) return;
+      const sameEpisode = () => {
+        const { activeEpisodeId, workspace } = useStudioStore.getState();
+        return (activeEpisodeId ?? workspace?.episodes[0]?.id) === plan.episodeId;
+      };
+      if (!sameEpisode()) { set({ pendingBatchPlan: null }); return; }
       if (pendingBatchSession === null || !isCurrentStudioSession(pendingBatchSession, plan.projectId)) { set({ pendingBatchPlan: null }); return; }
       const session = pendingBatchSession;
       if (!(await flushEdits("确认批量生成")) || get().pendingBatchPlan !== plan ||
-          pendingBatchSession !== session || !isCurrentStudioSession(session, plan.projectId)) return;
+          pendingBatchSession !== session || !sameEpisode() || !isCurrentStudioSession(session, plan.projectId)) return;
       pendingBatchSession = null;
       try {
         const snap = await client.startBatchRun(plan);

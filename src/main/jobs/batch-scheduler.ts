@@ -1,3 +1,5 @@
+import { getProjectBudgetSummary } from "./budget-policy";
+import { productionSheet } from "./production-sheet";
 import { randomUUID } from "node:crypto";
 import {
   evaluateShotSpeechStatus,
@@ -72,7 +74,16 @@ export class BatchJobScheduler {
     shotIds?: string[];
     forceCandidates?: boolean;
   }): BatchGenerationPlan {
+    if (!["speech", "image", "video"].includes(input.mode) ||
+        (input.qualityTier !== undefined && !["draft", "final"].includes(input.qualityTier)) ||
+        (input.onlyUpgradeDrafts !== undefined && typeof input.onlyUpgradeDrafts !== "boolean") ||
+        (input.forceCandidates !== undefined && typeof input.forceCandidates !== "boolean"))
+      throw new Error("批量生成范围或画质无效");
+    const inspectOnly = input.shotIds === undefined;
     const ws = this.projects.openProject(input.projectId);
+    if (!ws.episodes.some(ep => ep.id === input.episodeId)) throw new Error("分集已失效，请重新选择");
+    const budget = this.projects.withProjectDb(input.projectId, db => getProjectBudgetSummary(db, input.projectId));
+    const skipped = new Map<string, string>();
     const pendingRows = this.projects.withProjectDb(input.projectId, (db) => db.all<{ input_sha256: string; status: string }>("SELECT input_sha256, status FROM jobs WHERE project_id = ? AND status IN ('running', 'unknown')", input.projectId));
     const pendingByHash = new Map<string, string>();
     for (const row of pendingRows) if (!pendingByHash.has(row.input_sha256) || row.status === "unknown") pendingByHash.set(row.input_sha256, row.status);
@@ -81,7 +92,7 @@ export class BatchJobScheduler {
       .sort((a, b) => a.orderIndex - b.orderIndex);
     const shotsById = new Map(allEpisodeShots.map(shot => [shot.id, shot]));
     const previous = new Map(allEpisodeShots.slice(1).map((shot, i) => [shot.id, allEpisodeShots[i]!]));
-    const workspaceSnapshot = { workspace: ws, shotsById, pendingByHash, previous };
+    const workspaceSnapshot = { workspace: ws, shotsById, pendingByHash, previous, inspectOnly };
     if (input.shotIds !== undefined && (!Array.isArray(input.shotIds) || !input.shotIds.length || new Set(input.shotIds).size !== input.shotIds.length || input.shotIds.some((id) => typeof id !== "string" || !shotsById.has(id)))) throw new Error("所选镜头为空、重复或不属于当前分集");
     if (input.forceCandidates && (!input.shotIds || input.mode === "speech")) throw new Error("生成新候选必须明确选择目标画面镜头");
     const selection = input.shotIds && new Set(input.shotIds);
@@ -104,7 +115,7 @@ export class BatchJobScheduler {
         continue;
       }
       if (input.mode === "speech") {
-        if (!shot.dialogue.trim()) {
+        if (shot.audioMode === "native_dialogue" || !shot.dialogue.trim()) {
           skippedReadyCount += 1;
           continue;
         }
@@ -113,7 +124,7 @@ export class BatchJobScheduler {
           skippedReadyCount += 1;
           continue;
         }
-        if (shot.speakerStatus === "unconfirmed" || !shot.speaker.trim()) {
+        if (!shot.dialogueTurns?.length && (shot.speakerStatus === "unconfirmed" || !shot.speaker.trim())) {
           blockedUnconfirmedSpeakerShots.push({
             shotId: shot.id,
             shotTitle: shot.title,
@@ -154,20 +165,27 @@ export class BatchJobScheduler {
         }
       }
 
-      const plan = this.jobQueue.preparePlan({
-        projectId: input.projectId,
-        shotId: shot.id,
-        kind: input.mode,
-        qualityTier: effectiveTier,
-      }, workspaceSnapshot);
-      plans.push(plan);
+      try {
+        const plan = this.jobQueue.preparePlan({
+          projectId: input.projectId,
+          shotId: shot.id,
+          kind: input.mode,
+          qualityTier: effectiveTier,
+        }, workspaceSnapshot);
+        plans.push(plan);
+      } catch (error) {
+        skipped.set(shot.id, error instanceof Error ? error.message : "缺少制作依据，请检查本镜。");
+      }
     }
 
+    for (const item of blockedUnconfirmedSpeakerShots) skipped.set(item.shotId, item.reason);
+    const sheet = productionSheet(ws, epShots, input.mode, plans, skipped, budget, !!input.onlyUpgradeDrafts);
     const staleSheets = plans.filter(p => p.skippedStalePerformanceSheet);
     const firstBlocking = plans.find((p) => !p.canRun)?.blockingReason ?? null;
     const runnable = plans.filter((p) => p.canRun);
     const firstPlan = plans[0];
-    const configuredDisplay = firstPlan
+    const mixed = plans.some(p => p.modelId !== firstPlan?.modelId || p.providerLabel !== firstPlan?.providerLabel);
+    const configuredDisplay = mixed ? { providerLabel: "逐镜指定，见下方", modelId: "" } : firstPlan
       ? { providerLabel: firstPlan.providerLabel, modelId: firstPlan.modelId }
       : this.jobQueue.getConfiguredRoutingDisplay(input.mode);
 
@@ -194,17 +212,26 @@ export class BatchJobScheduler {
       }
     } else if (input.forceCandidates && epShots.some((shot) => !shot.locked && (input.mode === "image" ? !shot.selectedImageTakeId : !shot.selectedVideoTakeId))) {
       blockingReason = "所选镜头需已有采用版本，才能保证生成结果只作为候选；请先检查镜头。";
-    } else if (input.shotIds && runnable.length !== input.shotIds.length - skippedLockedCount) {
+    } else if (input.shotIds && runnable.length !== input.shotIds.length) {
       blockingReason = firstBlocking ?? "所选镜头中有未满足条件项，请调整选择后重新确认。";
     } else if (runnable.length === 0) {
       blockingReason = firstBlocking ?? "请先在「模型中心」配置对应环节的模型路由与密钥。";
     }
 
+    const cost = runnable.reduce((sum, p) => sum + (p.outbound?.quotedCents ?? 0), 0);
+    if (!inspectOnly) {
+      if (skipped.size) blockingReason = [...skipped.values()][0]!;
+      else if (skippedLockedCount) blockingReason = "所选镜头中有锁镜，请重新选镜。";
+      else if (budget.hardFreeze) blockingReason = "已暂停付费，未发送。";
+      else if (budget.remainingCents !== null && cost > budget.remainingCents)
+        blockingReason = "所选镜头的预估合计超过可用预算，请减少选择。";
+    }
     const estimatedTotalSec = Math.ceil(
       runnable.reduce((sum, p) => sum + p.estimatedSec, 0) / BATCH_CONCURRENCY,
     );
 
     const batchPlan: BatchGenerationPlan = {
+      sheet, inspectOnly,
       batchId: `bat_${randomUUID().replaceAll("-", "").slice(0, 10)}`,
       projectId: input.projectId,
       episodeId: input.episodeId,
@@ -222,10 +249,11 @@ export class BatchJobScheduler {
       providerLabel: configuredDisplay.providerLabel,
       modelId: configuredDisplay.modelId,
       estimatedTotalSec,
-      canRun: blockingReason === null && runnable.length > 0,
+      canRun: !inspectOnly && blockingReason === null && runnable.length > 0,
       blockingReason,
       ...(input.shotIds ? { selectedShotIds: [...input.shotIds], forceCandidates: Boolean(input.forceCandidates) } : {}),
     };
+    if (inspectOnly) return batchPlan;
     this.preparedPlans.set(batchPlan.batchId, { plan: structuredClone(batchPlan), expiresAt: Date.now() + 15 * 60_000 });
     if (this.preparedPlans.size > 100) this.preparedPlans.delete(this.preparedPlans.keys().next().value!);
     return batchPlan;
