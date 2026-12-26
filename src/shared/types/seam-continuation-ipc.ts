@@ -124,9 +124,22 @@ export type SeamAnalysisResult = {
   apiModelId: string;
   compatibilityByTarget: Record<SeamHandoffTarget, SeamHandoffCompatibility>;
   candidates: SeamContinuationCandidate[];
+  framePreviews?: { first: SeamPreviewFrame | null; next: SeamPreviewFrame | null };
+};
+
+export type SeamPreviewFrame = { mediaPath: string; mediaSha256: string };
+
+export type SeamFrameReview = {
+  firstSha256: string;
+  targetSha256: string | null;
+  targetChoice: string;
+  prompt: string;
+  strategy: SeamRepairStrategy;
+  placement: SeamRepairPlacement;
 };
 
 export type AnalyzeSeamContinuationInput = {
+  previewFrames?: boolean;
   projectId: string;
   episodeId: string;
   prevShotId: string;
@@ -144,6 +157,7 @@ export type ExportSeamFlowPackInput = {
   actionBeat?: string;
   promptOverride?: string;
   allowContradictionOverride?: boolean;
+  frameReview?: SeamFrameReview;
   targetDir?: string;
   flowUrl?: string;
   openFlowInBrowser?: boolean;
@@ -172,6 +186,7 @@ export type SubmitSeamApiInput = {
   actionBeat?: string;
   promptOverride?: string;
   allowContradictionOverride?: boolean;
+  frameReview?: SeamFrameReview;
 };
 
 export type SubmitSeamApiResult = {
