@@ -10,6 +10,7 @@ const keySchema = z.object({
 const claimsSchema = z.object({
   iss: z.literal(issuer), sub: identifier, aud: z.union([identifier, z.array(identifier).nonempty()]),
   azp: identifier.optional(), exp: z.number().finite(), iat: z.number().finite(), nbf: z.number().finite().optional(),
+  "https://api.openai.com/auth": z.object({ chatgpt_account_id: identifier.optional() }).optional(),
   nonce: identifier.optional(), email: z.string().max(320).optional(), email_verified: z.boolean().optional(),
 });
 function segment(encoded: string): unknown {
@@ -48,7 +49,9 @@ export async function validateChatGptIdentity(
         claims.exp <= now || claims.iat > now + 60 || claims.exp <= claims.iat || (claims.nbf ?? 0) > now + 60 ||
         (check.nonce !== undefined && claims.nonce !== check.nonce) ||
         (check.subject !== undefined && claims.sub !== check.subject)) throw invalid;
-    return { subject: claims.sub, email: claims.email_verified === true ? claims.email ?? null : null };
+    // Optional signed account marker only. It is neither a media entitlement nor proof of a workspace.
+    const planAccount = claims["https://api.openai.com/auth"]?.chatgpt_account_id;
+    return { ...(planAccount ? { planAccount } : {}), subject: claims.sub, email: claims.email_verified === true ? claims.email ?? null : null };
   } catch {
     // Never include the token, decoded claims or a validation payload in diagnostics.
     throw invalid;

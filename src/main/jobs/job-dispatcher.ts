@@ -1,5 +1,6 @@
 import { requestedSeconds } from "./plan-duration-note";
 import { dispatchXaiMedia, downloadXaiVideo, queryXaiVideo } from "../providers/xai-official-adapter";
+import { googleVideoProof } from "./video-control-proof";
 import type { XaiReceipt } from "../providers/xai-http";
 import { buildSpeechSnapshot } from "../../shared/media-selection";
 import type { GenerationPlan } from "../../shared/types/jobs";
@@ -210,6 +211,7 @@ export async function dispatchGenerationJob(ctx: {
     const lastImg = mode === "first_last" ? await loadLockedLastFrameImage(projectDir, locked) : null;
     const multiRefs =
       mode === "multimodal_ref" ? await loadLockedReferenceImages(projectDir, locked) : [];
+    const controls = googleVideoProof(plan, snapshot, refImg, lastImg, multiRefs, fetcher);
     const submitted = await submitGeminiVideoTask(
       {
         baseUrl: creds.trustedBaseUrl,
@@ -226,9 +228,10 @@ export async function dispatchGenerationJob(ctx: {
         referenceImages:
           multiRefs.length > 0 ? multiRefs.map((r) => ({ base64: r.base64, mime: r.mime })) : undefined,
       } as Parameters<typeof submitGeminiVideoTask>[0],
-      fetcher,
+      controls.fetcher,
     );
-    onUpdateJob({ remoteTaskId: submitted.taskId, progress: 35 });
+    onUpdateJob({ remoteTaskId: submitted.taskId, progress: 35,
+      providerSnapshot: JSON.stringify({ ...snapshot, googleControlReceipt: controls.receipt() }) });
     const media = await pollAndDownloadGeminiVideo(
       {
         baseUrl: creds.trustedBaseUrl,

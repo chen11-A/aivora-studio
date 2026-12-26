@@ -3,6 +3,7 @@ import { isEpisodeFrozen } from "../../shared/rework-impact";
 import { readSampleCoverage } from "../storage/creative-decisions";
 import { sampleDependencies, batchSampleProblem, shotDecisionBasis } from "./sample-approval";
 import { estimateXaiMedia, xaiMediaProblem } from "../../shared/xai-api";
+import { bindVideoControls } from "./video-control-proof";
 import { speechReuse } from "./speech-partial";
 import { textOutboundScope } from "./outbound-check";
 import { GEMINI_OMNI_VIDEO_MODEL } from "../../shared/types/provider";
@@ -107,6 +108,7 @@ export function bindGeneration(plan: GenerationPlan, projects: ProjectStore, con
     checkQuoteCoverage(db, plan);
     return assertOutboundRights(db, plan.projectId, scope);
   });
+  bindVideoControls(plan, snap);
   plan.providerSnapshotJson = JSON.stringify(snap);
   plan.outbound = { kinds: scope.kinds, files: scope.paths, quotedCents: snap.approvedCents,
     reusedTurns: snap.speechRetry?.reuse.map(r => r.turn_id),

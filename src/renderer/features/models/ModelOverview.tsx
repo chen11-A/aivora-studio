@@ -1,3 +1,4 @@
+import { ConnectionBoundaries } from "./ConnectionBoundaries";
 import { AssistantDirectory } from "./AssistantDirectory";
 import { useState, type ReactNode } from "react";
 import { ChevronDown, Clapperboard, Settings2, Sparkles, type LucideIcon } from "lucide-react";
@@ -170,6 +171,7 @@ export function ModelOverview({ snapshot, onSettings }: {
         在剧本中用本地规则拆镜，分镜里给空镜补临时图卡，或导入已有图片、视频和原声。
         本地试播与导出预览不调用在线生成。临时图卡只能预演，正式交付前需换成可用画面。
       </div>
+      <ConnectionBoundaries account={connected ? gpt : undefined} />
       <div className="divide-y divide-[var(--border-subtle)]">
         <TaskRow icon={Sparkles} title="创作助手"
           status={assistant ? [assistant.name, selectedName || assistant.modelId, assistant.problem].filter(Boolean).join(" · ") :

@@ -50,6 +50,7 @@ function equalSecret(a: string, b: string): boolean {
 }
 
 export type ChatGptTokenSession = {
+  planAccount?: string;
   subject?: string;
   scopes?: string[];
   accessToken: string;
@@ -213,13 +214,16 @@ export async function refreshChatGptToken(
   if (!accessToken) throw new ChatGptAuthError("INVALID_REFRESH_RESPONSE", "刷新响应缺少令牌，已保留原会话。");
   const scopes = data.scope === undefined ? session.scopes : checkedPlanScopes(data.scope);
   if (data.id_token !== undefined) {
-    await validateChatGptIdentity(data.id_token, session.clientId, fetcher, { subject: session.subject });
+    const current = await validateChatGptIdentity(data.id_token, session.clientId, fetcher, { subject: session.subject });
+    if (session.planAccount !== current.planAccount)
+      throw new ChatGptAuthError("REAUTH_REQUIRED", "授权账号标识已变化，请核对工作区并重新登录。");
   }
   return {
     accessToken,
     refreshToken:
       typeof data.refresh_token === "string" ? data.refresh_token : session.refreshToken,
     clientId: session.clientId,
+    ...(session.planAccount ? { planAccount: session.planAccount } : {}),
     subject: session.subject, scopes,
     expiresAtMs: sessionExpiry(data.expires_in),
     email: session.email,

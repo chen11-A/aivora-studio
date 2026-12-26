@@ -1,3 +1,4 @@
+import { RefreshInProgress } from "./chatgpt-operations";
 import type { OAuthLoginResult } from "../../shared/types/jobs";
 import type { OAuthProviderId } from "../../shared/types/provider";
 import type { GlobalConfigStore } from "../storage/global-store";
@@ -32,28 +33,37 @@ export class OAuthManager {
 
   private async refreshAndSaveChatGpt(payload: ChatGptTokenSession): Promise<string> {
     const providerId = "chatgpt-web";
+    const operations = this.globalConfig.chatGptRegistrations.operations;
+    const lease = operations.begin("refresh");
     const stillCurrent = () => {
       const current = this.globalConfig.loadOAuthSession<ChatGptTokenSession>(providerId);
       return current.status === "connected" && JSON.stringify(current.payload) === JSON.stringify(payload);
     };
     try {
-      const refreshed = await refreshChatGptToken(payload, this.fetcher);
       if (!stillCurrent()) throw new Error("账号已断开或更换，请重新执行操作。");
-      const account = this.globalConfig.getSnapshot().oauthAccounts.find((item) => item.providerId === providerId);
-      this.globalConfig.saveOAuthSession({
-        providerId, status: "connected", accountLabel: account?.accountLabel || refreshed.email || "ChatGPT 会员账号",
-        models: account?.models ?? [], catalog: account?.catalog, sessionPayload: refreshed, refreshOnly: true,
+      const refreshed = await refreshChatGptToken(payload, this.fetcher);
+      return operations.guarded(lease, () => {
+        if (!stillCurrent()) throw new Error("账号已断开或更换，请重新执行操作。");
+        const account = this.globalConfig.getSnapshot().oauthAccounts.find((item) => item.providerId === providerId);
+        this.globalConfig.saveOAuthSession({
+          providerId, status: "connected", accountLabel: account?.accountLabel || refreshed.email || "ChatGPT 会员账号",
+          models: account?.models ?? [], catalog: account?.catalog, sessionPayload: refreshed, refreshOnly: true,
+        });
+        return refreshed.accessToken;
       });
-      return refreshed.accessToken;
     } catch (err) {
       // Only terminal grant errors invalidate the encrypted session. A failed network
       // check must leave the current login and its last verified catalog untouched.
-      if (err instanceof ChatGptAuthError && err.code === "REAUTH_REQUIRED" && stillCurrent()) {
-        this.globalConfig.saveOAuthSession({
-          providerId, status: "expired", accountLabel: payload.email, models: [], sessionPayload: null,
+      if (err instanceof ChatGptAuthError && err.code === "REAUTH_REQUIRED") {
+        operations.guarded(lease, () => {
+          if (stillCurrent()) this.globalConfig.saveOAuthSession({
+            providerId, status: "expired", accountLabel: payload.email, models: [], sessionPayload: null,
+          });
         });
       }
       throw err;
+    } finally {
+      operations.end(lease);
     }
   }
   constructor(
@@ -81,6 +91,8 @@ export class OAuthManager {
 
   private async loginChatGpt(): Promise<OAuthLoginResult> {
     const sequence = ++this.catalogSequence;
+    const operations = this.globalConfig.chatGptRegistrations.operations;
+    const lease = operations.begin("login");
     const registration = await this.globalConfig.chatGptRegistrations.choose();
     if (registration === undefined || sequence !== this.catalogSequence) {
       return { ok: false, providerId: "chatgpt-web", status: "disconnected", message: "已取消登录，原账号未更改。" };
@@ -96,17 +108,20 @@ export class OAuthManager {
       const rawCallback = await listener.waitForCallback(180_000);
       const codeGrant = attempt.consume(rawCallback);
       const session = await exchangeChatGptToken({ ...codeGrant, subject: registration?.subject }, this.fetcher);
+      if (registration?.planAccount && registration.planAccount !== session.planAccount)
+        throw new Error("本次签发的账号与原注册不符，请选择添加账号或工作区。");
       const label = session.email || "ChatGPT 会员账号";
       const { models, catalog } = await fetchChatGptAccountCatalog(session.accessToken, this.fetcher);
       if (sequence !== this.catalogSequence) throw new Error("登录请求已取消或账号已切换，请重新登录。");
-      this.globalConfig.saveOAuthSession({
+      operations.guarded(lease, () => this.globalConfig.saveOAuthSession({
         providerId: "chatgpt-web",
         status: "connected",
         accountLabel: label,
         models,
         catalog,
         sessionPayload: session,
-      });
+        note: session.planAccount ? "已记录签发账号标识，工作区和资费请另行核对。" : "未取得独立账号标识，工作区与资费待核。",
+      }));
       return {
         ok: true,
         providerId: "chatgpt-web",
@@ -136,15 +151,27 @@ export class OAuthManager {
 
   async refreshChatGptModels(): Promise<{ ok: boolean; models: string[]; message: string; imageInputs?: ChatGptImageInputs }> {
     const sequence = ++this.catalogSequence;
+    const operations = this.globalConfig.chatGptRegistrations.operations;
+    const lease = operations.begin("catalog");
+    let token: string | undefined;
+    const currentToken = () => this.globalConfig.loadOAuthSession<ChatGptTokenSession>("chatgpt-web").payload?.accessToken;
     try {
-      const token = await this.getValidAccessToken("chatgpt-web");
+      token = currentToken();
+      token = await this.getValidAccessToken("chatgpt-web");
       const { models, catalog, imageInputs } = await fetchChatGptAccountCatalog(token, this.fetcher);
-      const current = this.globalConfig.loadOAuthSession<ChatGptTokenSession>("chatgpt-web");
-      if (sequence !== this.catalogSequence || current.status !== "connected" || current.payload?.accessToken !== token) throw new Error("账号或刷新请求已变更，请重新刷新模型目录。");
-      this.globalConfig.updateOAuthModels("chatgpt-web", models, catalog);
+      operations.guarded(lease, () => {
+        if (sequence !== this.catalogSequence || currentToken() !== token) throw new Error("账号或刷新请求已变更，请重新刷新模型目录。");
+        this.globalConfig.updateOAuthModels("chatgpt-web", models, catalog);
+      });
       return { ok: true, models, imageInputs, message: models.length ? `已刷新 ${models.length} 个可选模型` : "账号未返回可选模型" };
     } catch (error) {
-      if (sequence === this.catalogSequence) this.globalConfig.updateOAuthModels("chatgpt-web", []);
+      if (sequence === this.catalogSequence && token && !(error instanceof RefreshInProgress)) {
+        try {
+          operations.guarded(lease, () => {
+            if (currentToken() === token) this.globalConfig.updateOAuthModels("chatgpt-web", []);
+          });
+        } catch { /* Never clear another account's directory on a late error. */ }
+      }
       return { ok: false, models: [], message: error instanceof Error ? error.message : String(error) };
     }
   }
@@ -159,7 +186,7 @@ export class OAuthManager {
       if (status !== "connected" || !payload?.accessToken) {
         throw new Error("ChatGPT 账号尚未登录，请在模型中心完成授权或改用自定义 API。");
       }
-      if (!payload.subject || !this.globalConfig.chatGptRegistrations.matches(payload.clientId, payload.subject) ||
+      if (!payload.subject || !this.globalConfig.chatGptRegistrations.matches(payload.clientId, payload.subject, payload.planAccount) ||
           !payload.scopes?.includes("chatgpt.tokens.use.direct") || !payload.scopes.includes("resource.invoke")) {
         throw new Error("旧版 ChatGPT 登录未完成身份复核，请在模型中心重新授权。");
       }
