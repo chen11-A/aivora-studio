@@ -131,3 +131,46 @@ it("returns an actionable local proposal error on a clause that cannot be repres
   expect(result).toMatchObject({ ok: false, message: expect.stringContaining("先分句") });
   expect(runTextModel).not.toHaveBeenCalled();
 });
+
+const original = "原始翻书动作连续保留，手指在页上轻轻停顿。用父亲的留言字幕衔接她低头的反应，不叠加悬浮纸笺。";
+const revision = "保留同一本米色旧书、酒红袖口和原机位。翻到夹页时只露出一角旧纸，手指停一下，再轻轻抽出半张。纸贴在页上，手指应挡住纸边。保持四秒，末帧仍低头看书。不要悬浮卡片，不要在镜头里生成文字。";
+
+it.each(["", "\n"])("segments the two existing project paragraphs joined with %j without inventing actions", async (joiner) => {
+  const source = original + joiner + revision;
+  const ws = project(source, 4);
+  const runTextModel = vi.fn();
+  const result = await runPerformanceSheetProposal({ workspace: ws, shotId: "s", hasScriptRouting: false, runTextModel });
+  expect(runTextModel).not.toHaveBeenCalled();
+  expect(result.ok).toBe(true);
+  const sheet = result.sheet!;
+  expect(sheet.beats.map((beat) => beat.action).join("")).toBe(source);
+  expect(sheet.beats.map((b) => b.timeRange)).toEqual(["0.0-1.0s", "1.0-2.0s", "2.0-3.0s", "3.0-4.0s"]);
+  const visible = ["手指在页上轻轻停顿", "翻到夹页时只露出一角旧纸", "手指停一下", "再轻轻抽出半张"];
+  expect(sheet.beats.map((b) => b.action)).toEqual(visible.map((v) => expect.stringContaining(v)));
+  expect(sheet.endingState).toBe("末帧仍低头看书");
+  expect(sheet.keepConstraints).toEqual(expect.arrayContaining([
+    "原始翻书动作连续保留", "用父亲的留言字幕衔接她低头的反应", "不叠加悬浮纸笺",
+    "保留同一本米色旧书、酒红袖口和原机位", "翻到夹页时只露出一角旧纸",
+    "纸贴在页上", "手指应挡住纸边", "保持四秒", "不要悬浮卡片", "不要在镜头里生成文字",
+  ]));
+  const compiled = compilePerformanceSheetPrompt(ws, ws.shots[0]!, sheet);
+  expect(performanceContractConflict(source, sheet, "", "[单镜表演单]\n" + compiled)).toBeNull();
+});
+
+it("keeps a simple source intent intact but separates the ordered revision", () => {
+  expect(draft(original).beats).toHaveLength(1);
+  expect(draft(revision).beats.map((b) => b.action)).toEqual([
+    expect.stringContaining("翻到夹页"), "手指停一下，", expect.stringContaining("再轻轻抽出半张"),
+  ]);
+});
+
+it("keeps subtitle and continuity directions out of an unrelated physical sequence", () => {
+  const text = "手部特写。指尖轻触面板。字幕写着先按下，再松开。保持原始按压动作，手指停一停，随后滑到右侧。末帧保持原位。禁止转动。";
+  const sheet = draft(text);
+  expect(sheet.beats.map((b) => b.action)).toEqual([
+    expect.stringContaining("指尖轻触面板"), "手指停一停，", expect.stringContaining("随后滑到右侧"),
+  ]);
+  expect(sheet.endingState).toBe("末帧保持原位");
+  expect(sheet.keepConstraints).toContain("字幕写着先按下，再松开。");
+  expect(sheet.keepConstraints).not.toContain("再松开");
+});

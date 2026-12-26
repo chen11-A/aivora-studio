@@ -412,7 +412,8 @@ export function buildGenerationPlan(params: {
       verifiedTailFrame: tail?.reason === null && sentReferenceItems.some((r) => r.mediaPath === confirmedFirstFrame?.mediaPath) || undefined,
       video: usesMotionVideo,
       spatial: spatial ? {
-        text: Boolean(compiledContinuity.directives.some((line) => line.includes("机位") || line.includes("走位")) && compiledContinuity.block.length > 0),
+        text: Boolean(compiledContinuity.spatialLine && promptPreview.includes(compiledContinuity.spatialLine)),
+        cameraOnly: compiledContinuity.cameraOnly || undefined,
         image: sentReferenceItems.some((item) => item.mediaPath === spatial.bakedFirstFramePath ||
           item.mediaPath === spatial.bakedLastFramePath || Boolean(confirmedFirstFrame && item.mediaPath === confirmedFirstFrame.mediaPath && (confirmedFirstFrame.providerInfo.includes("[3D预演垫图]") || (confirmedFirstFrame.mediaSha256 && confirmedFirstFrame.mediaSha256 === hashConfinedFile(ws.dirPath, spatial.bakedFirstFramePath))))),
         motion: usesMotionVideo && refVideoPath === spatial.bakedRefVideoPath,

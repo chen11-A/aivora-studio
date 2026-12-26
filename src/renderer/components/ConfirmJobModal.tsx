@@ -27,7 +27,7 @@ function VisualInputSummary({ plan }: { plan: GenerationPlan }) {
   const { images, spatial, video } = inputs;
   const upstream = plan.lockedInput.upstreamAdoptedTake;
   const spatialInputs = spatial && [
-    spatial.text && "机位与走位文字",
+    spatial.text && (spatial.cameraOnly ? "仅运镜、光向和轴线文字，无人物走位或手部动作示范" : "机位与走位文字"),
     spatial.image && "沙盘参考图",
     spatial.motion && "沙盘运镜视频",
   ].filter(Boolean);
@@ -139,7 +139,8 @@ export function ConfirmJobModal() {
       });
       const pack = result.nativeVideo;
       if (result.ok && result.outputDir && pack) {
-        const spatial = { none: "未带入", text: "机位与走位文字", image: "沙盘参考图", "text+image": "机位与走位文字、沙盘参考图" };
+        const direction = plan.visualInputs?.spatial?.cameraOnly ? "运镜、光向和轴线文字" : "机位与走位文字";
+        const spatial = { none: "未带入", text: direction, image: "沙盘参考图", "text+image": direction + "、沙盘参考图" };
         const count = plan.visualInputs!.images.length;
         const images = count ? `${count} 张（见 ${pack.manifestFile}）` : "无";
         message = `已保存到 ${result.outputDir}。原文：${pack.promptFile}。参考图：${images}。3D 预演：${spatial[pack.spatialUse]}。`;

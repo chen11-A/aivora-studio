@@ -83,6 +83,7 @@ export class ConfirmedVideoPacks {
           !equal(structuredClone(current.visualInputs), visual)) return stale;
       const line = compileSpatialBlockingPromptLine(shot.spatialBlocking, shot.visualPrompt);
       const text = Boolean(line && locked.finalPrompt.includes(line));
+      if (Boolean(visual.spatial?.text) !== text) return stale;
       const image = visual.spatial?.image && images.length > 0;
       const firstFrameFile = images.find(i => i.role === "first_frame")?.file ?? null;
       const nativeVideo: NonNullable<ExternalPackExportResult["nativeVideo"]> = {
@@ -91,7 +92,9 @@ export class ConfirmedVideoPacks {
       };
       const up = plan.upstreamAdoptedTake;
       files.set(nativeVideo.manifestFile, JSON.stringify({
-        ...nativeVideo, images, model: plan.modelId, aspectRatio: locked.aspectRatio,
+        ...nativeVideo, images,
+        spatialText: text ? (visual.spatial?.cameraOnly ? "仅运镜、光向和轴线，不含人物走位或手部动作示范" : "机位与走位") : undefined,
+        model: plan.modelId, aspectRatio: locked.aspectRatio,
         durationSec: plan.modelId === "gemini-omni-1.2-flash" ? Math.ceil(locked.durationSec) : locked.durationSec,
         firstFrameSource: !firstFrameFile ? null : visual.verifiedTailFrame ? "前镜裁后尾帧" :
           image ? "含空间预演参考，请核对构图" : "本镜首帧",

@@ -42,7 +42,9 @@ it.each([[false, false], [true, false], [true, true]])("official input image=%s 
       spatialBlocking.actors = [SpatialActorTrackSchema.parse({
         assetId: "person", label: "林晚", startPos: [0, 0, 0], endPos: [1, 0, 0],
       })];
-      projects.updateShot({ ...ids, spatialBlocking });
+      spatialBlocking.cameraEnd.position = [0, 1.2, 2];
+      spatialBlocking.cameraStart.position = [0, 1.2, 4];
+      projects.updateShot({ ...ids, spatialBlocking, visualPrompt: "手部特写，只拍手翻书页。" });
     }
     const packs = new ConfirmedVideoPacks(projects, queue);
     const plan = queue.preparePlan({ ...ids, kind: "video" });
@@ -73,10 +75,16 @@ it.each([[false, false], [true, false], [true, true]])("official input image=%s 
       expect.objectContaining({ type: "image", data: readFileSync(path.join(dir, info.firstFrameFile!)).toString("base64") }),
       { type: "text", text: prompt },
     ] : prompt);
-    const offline = { ...plan, flowExportOnly: true, canRun: false, providerSnapshotJson: "" };
+    const offline = queue.preparePlan({ ...ids, kind: "video", flowExportOnly: true });
+    expect(offline.providerSnapshotJson).toBe("");
+    expect(offline.canRun).toBe(false);
+    if (spatial) {
+      expect(offline.lockedInput.finalPrompt).toContain("3D空间");
+      expect(offline.visualInputs?.spatial?.text).toBe(true);
+      expect(offline.visualInputs?.spatial?.cameraOnly).toBe(true);
+    }
     expect((await save(offline)).ok).toBe(false);
-    const local = new ConfirmedVideoPacks(projects, { detectPlanDrift: queue.detectPlanDrift.bind(queue),
-      preparePlan: input => input.flowExportOnly ? offline : plan });
+    const local = new ConfirmedVideoPacks(projects, queue);
     local.remember(offline);
     expect((await local.save(ids.projectId, shot.episodeId, offline, root)).ok).toBe(true);
     for (const blocked of [{ ...offline, blockingReason: "空间已变" }, { ...offline, skippedStalePerformanceSheet: true }]) {

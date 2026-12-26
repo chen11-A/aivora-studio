@@ -16,14 +16,18 @@ function maskQuoted(text: string): string {
 const VISIBLE = new RegExp([
   "靠近|接近|移到|移向|移动|挪动|伸入|探入|伸向|伸出|进入|入画|轻触|触碰|碰触|触到|触及|接触|碰到|贴上|贴住",
   "压下|压住|按下|按住|按压|捏住|捏紧|夹住|夹起|夹紧|夹稳|夹牢|抓住|扶住|扶稳|托起|托住|握紧|握住|扣住|扣上|握稳|攥紧",
-  "抬起|提起|拿起|拾起|捡起|拔出|取出|掏出|抽出|拉出|拉开|滑出|划过|滑过|滑动|上移|下移|滑入|推入|推进|抽离",
-  "转动|拧动|扭动|旋转|翻转|揭开|翻开|翻过|掀起|掀开|翻页|展开|打开|推开|合上|关上|关闭|递出|递给|放下|放回|放在|放置",
-  "松开|松手|松脱|收回|收手|撤回|撤出|离开|退出|落下|落回|回落|落稳|停在|停住|停留|停顿|停半拍|顿住|定格",
+  "抬起|提起|拿起|拾起|捡起|拔出|取出|掏出|抽出|拉出|拉开|滑出|划过|滑过|滑动|滑到|滑向|上移|下移|滑入|推入|推进|抽离",
+  "转动|拧动|扭动|旋转|翻转|揭开|翻开|翻过|翻到|翻至|翻动|掀起|掀开|翻页|展开|打开|推开|合上|关上|关闭|递出|递给|放下|放回|放在|放置",
+  "松开|松手|松脱|收回|收手|撤回|撤出|离开|退出|落下|落回|回落|落稳|停在|停住|停留|停顿|停半拍|停一下|停一停|停片刻|顿一下|顿住|定格",
 ].join("|"));
 const NEGATIVE = /不要|禁止|避免|不许|不能|不得|不可|没有|尚未|未曾|未|不|别|勿|取消|撤销|作废/;
-const STILL = /停住|停在|停留|定格|落稳|静止|保持不动|就停/;
+const STILL = /停住|停在|停留|停顿|停一下|停一停|定格|落稳|静止|保持不动|就停/;
 const ENDING = /收镜|结束时|末态|末帧|尾帧|最后|最终/;
 const OCCLUSION = /遮挡|遮住|挡住|覆盖|不露出|只露出|仍被|露出一角/;
+const CONTACT = /贴在|贴着|压在|靠在|紧贴|平贴|保持接触/;
+const CONTINUITY = /^(?:保留|保持|维持|延续|沿用)|(?:动作|状态|姿势|位置|机位)(?:连续|始终)?(?:保留|保持|不变)/;
+const EDITORIAL = /字幕|字卡|画外音|旁白|后期|音效|配乐/;
+const SENTENCE_END = /[。！？!?；;\n]/;
 const GLOBAL = /全程|整镜|始终|从头到尾|一直/;
 const FUTURE = /下一镜|下个镜头|下一场|下镜|下个画面|之后那镜/;
 
@@ -116,7 +120,9 @@ export function buildOfflineActionBeats(text: string, duration: number) {
   const cuts: Cut[] = [];
   const constraints = new Set<string>();
   let endingState = "";
+  let endingIndex = -1;
   let future = false;
+  let captionStart: number | undefined;
   for (const [i, index] of starts.entries()) {
     const end = starts[i + 1] ?? text.length;
     const clause = masked.slice(index, end).trim();
@@ -126,7 +132,12 @@ export function buildOfflineActionBeats(text: string, duration: number) {
       if (/[。！？!?；;\n]/.test(masked.slice(index, end))) future = false;
       continue;
     }
-    const span = explicitSpan(clause, duration);
+    // Production notes stay verbatim in the source span. They are not new
+    // movements, even if an unquoted caption contains imperative verbs.
+    const editorial = EDITORIAL.test(clause);
+    const caption = captionStart !== undefined;
+    const continuity = CONTINUITY.test(clause);
+    const span = editorial || caption ? undefined : explicitSpan(clause, duration);
     const verb = clause.search(VISIBLE);
     const negated = NEGATIVE.test(verb < 0 ? clause : clause.slice(0, verb));
     const otherHand = /^(?:右手|左手|另一只手)/.test(clause) && !/(?:先|再|之后|才)/.test(clause) &&
@@ -134,18 +145,35 @@ export function buildOfflineActionBeats(text: string, duration: number) {
     const concurrent = otherHand || /同时|一边|一起|依旧|依然|仍|继续保持/.test(clause);
     const global = GLOBAL.test(clause);
     const camera = /^(?:镜头|机位|焦点|对焦|构图|景别)/.test(clause);
-    const action = verb >= 0 && !negated && !concurrent && !global && !camera;
+    const action = verb >= 0 && !negated && !concurrent && !global && !camera && !continuity && !editorial && !caption;
     const description = raw.replace(/[，,。！？!?；;]+$/, "");
 
+    if (editorial || caption) {
+      // Keep the scope of "字幕写着先…，再…" through the sentence boundary.
+      if (caption || /(?:字幕|字卡|画外音|旁白)(?:中|上)?(?:写|显示|内容|为|是|[：:])/.test(clause)) {
+        captionStart ??= index;
+        if (end === text.length || SENTENCE_END.test(masked.slice(index, end))) {
+          constraints.add(text.slice(captionStart, end).trim());
+          captionStart = undefined;
+        }
+      } else if (description) constraints.add(description);
+      continue;
+    }
+    const scopedVisibility = OCCLUSION.test(clause) && (!action || /时|之后|以后/.test(clause));
     if (!span && !/(?:起初|一开始|先|随后|接着|最后|不再|才|之后)/.test(clause) &&
-      (negated || (OCCLUSION.test(clause) && !action) || global)) constraints.add(description);
+      (negated || scopedVisibility || CONTACT.test(clause) || global || continuity)) constraints.add(description);
     if (action || span) {
       const pause = /(?:停住|停顿|停留|定格|静止|停)\s*(\d+(?:\.\d+)?|[半一二两三四五六七八九十])\s*秒/.exec(clause);
       cuts.push({ index: cuts.length ? index : 0, span, hold: pause ? seconds(pause[1]!) : undefined });
       endingState = "";
     }
-    if (!camera && (ENDING.test(clause) || (!negated && STILL.test(clause)))) endingState = description;
-    else if (endingState && (OCCLUSION.test(clause) || negated)) endingState += "，" + description;
+    if (!camera && (ENDING.test(clause) || (!negated && STILL.test(clause)))) {
+      endingState = description;
+      endingIndex = index;
+    } else if (endingState && (OCCLUSION.test(clause) || negated) &&
+        !SENTENCE_END.test(masked.slice(endingIndex, index))) {
+      endingState = text.slice(endingIndex, index) + description;
+    }
   }
   if (!cuts.length) cuts.push({ index: 0 });
 

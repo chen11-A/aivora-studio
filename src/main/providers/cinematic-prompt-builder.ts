@@ -45,7 +45,7 @@ export function compileShotContinuityDirectivesSection(input: {
   target?: ContinuityRenderTarget;
   upstreamAdoptedTake?: UpstreamAdoptedTakeSnapshot | null;
   lockedRefs?: ReadonlyArray<InjectedRefSummary>;
-}): { directives: string[]; block: string } {
+}): { directives: string[]; block: string; spatialLine?: string; cameraOnly?: boolean } {
   const directives = compileConcreteContinuityDirectives(
     input.workspace,
     input.shot,
@@ -68,6 +68,7 @@ export function compileShotContinuityDirectivesSection(input: {
       ? `；已锁定参考：${input.lockedRefs.map((r) => `${r.name}`).join("、")}`
       : "";
   return {
+    ...(spatialLine ? { spatialLine, cameraOnly: suppressFaceDirection(input.shot.visualPrompt) } : {}),
     directives: spatialLine ? [...directives, spatialLine] : directives,
     block: `\n[本镜连戏编译] ${promptParts.join("；")}${refNote}。`,
   };

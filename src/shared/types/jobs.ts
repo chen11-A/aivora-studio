@@ -215,7 +215,7 @@ export type GenerationPlan = {
     verifiedTailFrame?: boolean;
     images: LockedReferenceMediaItem[];
     video: boolean;
-    spatial?: { text: boolean; image: boolean; motion: boolean };
+    spatial?: { text: boolean; image: boolean; motion: boolean; cameraOnly?: boolean };
   };
   speechStyleSkipped?: boolean;
   injectedRefs: InjectedRefSummary[];
