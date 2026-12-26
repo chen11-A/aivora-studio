@@ -25,7 +25,7 @@ export function isTranslatedSrtReady(cues: ReadonlyArray<TimedTranslatedCue>): b
     (cue, index) =>
       cue.orderIndex === index &&
       Boolean(cue.cueId) &&
-      cue.translated.trim().length > 0 && !/\n\s*\n|\u0000|-->|\r/.test(cue.translated) &&
+      cue.translated.trim().length > 0 && !cue.translated.includes("\u0000") && !/\n\s*\n|-->|\r/.test(cue.translated) &&
       typeof cue.startSec === "number" &&
       Number.isFinite(cue.startSec) &&
       cue.startSec >= 0 &&

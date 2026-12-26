@@ -86,7 +86,7 @@ export function StudioGuide({ workspace }: { workspace: ProjectWorkspace }) {
           {stages.map(({ id, label, step }) => (
             <button className="w-full text-left p-3 rounded-lg bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)]"
               type="button" key={id} data-testid={"guide-stage-" + id} onClick={() => void visit(id)}>
-              <strong>{step}　{label}{stage === id ? " · 当前页" : ""}</strong>
+              <strong>{step}{"\u3000"}{label}{stage === id ? " · 当前页" : ""}</strong>
               <div className="text-[var(--text-secondary)] mt-1">{notes[id]}</div>
             </button>
           ))}

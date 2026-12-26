@@ -78,7 +78,7 @@ function RepairDraft({ target, result }: { target: Target; result?: Verdict }) {
     ? [`第${i + 1}拍 ${beat.timeRange} ${beat.action}`] : []);
   const stop = workspace?.project.id === projectId && repeatedRepair(projectId, shot, workspace.takes);
   const order = result && repairOrder(result);
-  const advice = repairAdvice(result?.note ?? "").filter(t => !order || t.kind === "口型" || t.kind === "接缝")
+  const advice: string[] = repairAdvice(result?.note ?? "").filter(t => !order || t.kind === "口型" || t.kind === "接缝")
     .map(t => t.kind === "口型"
     ? "按句复核实际说话人，画外音和反应镜不得给画内人补口型。" : t.advice);
   if (order) advice.unshift(order);

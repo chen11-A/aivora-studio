@@ -126,7 +126,7 @@ export function ProductionReviewPanel({ workspace }: { workspace: ProjectWorkspa
       {log && <>
         <p>可播故事板（自报） {elapsed(log, log.firstWatch)} · 首次单集试片导出 {elapsed(log, log.firstPreview)} · 首次原速确认合格 {elapsed(log, log.firstGood)}</p>
         <details><summary>阶段记录{log.truncated && "（最近 80 次）"}</summary>
-          {log.path.map((p, i) => <span key={i}>{stages[p.stage]} +{elapsed(log, p.at)}　</span>)}
+          {log.path.map((p, i) => <span key={i}>{stages[p.stage]} +{elapsed(log, p.at)}{"\u3000"}</span>)}
         </details>
       </>}
       {recording && <div className="flex flex-wrap gap-2 items-center">

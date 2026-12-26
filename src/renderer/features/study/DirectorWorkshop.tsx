@@ -262,7 +262,7 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
       {c.parent && book.cards.filter(p => p.id === c.parent).map(p =>
         <p key={p.id}>修订前 · {p.technique}（{p.condition}）。修订不会自行替换已写入的旧版。</p>)}
       {!linked(c) && <p>{lineageIssue(book, c) ?? "来源已变"}，停止提案。旧卡片仅作记录。</p>}
-      <p>{c.evidence} · {c.observation}</p><p>适用 · {c.condition}　避用 · {c.counterexample}</p>
+      <p>{c.evidence} · {c.observation}</p><p>适用 · {c.condition}{"\u3000"}避用 · {c.counterexample}</p>
       {shot && linked(c) && reusable(c) &&
         <HoldoutPanel key={shot.id + "/" + shot.updatedAt + "/" + c.id} book={book} card={c} shot={shot} ws={ws}
           record={row => void save(c, "保存", row)} />}

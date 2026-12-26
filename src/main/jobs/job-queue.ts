@@ -159,7 +159,8 @@ export class GenerationJobQueue {
 
   private resolveAuthoritativePlan(plan: GenerationPlan, batch?: boolean) {
     const cached = this.preparedPlans.get(plan.planId);
-    const { regenerateForJobId: _repeat, ...submitted } = plan;
+    const submitted = { ...plan };
+    delete submitted.regenerateForJobId;
     if (!cached || Date.now() >= cached.expiresAt || (batch !== undefined && cached.batch !== batch) ||
         JSON.stringify(cached.plan) !== JSON.stringify(submitted)) {
       throw new PlanDriftError(["计划不存在、已过期或内容不符，请重新预览并确认。"]);

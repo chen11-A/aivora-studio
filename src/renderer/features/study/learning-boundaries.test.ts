@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Shot } from "@shared/types/domain";
+import { ShotSchema } from "@shared/types/domain";
 import { mismatch, repeatsEvidence, sourceIssue } from "@shared/technique-fit";
 import { localMatches } from "./experience";
 import { draftFor, lineageIssue, nextBook, type Book, type Card, type Lesson } from "./techniques";
@@ -9,8 +9,10 @@ const lesson: Lesson = {scope: "作品", kind: "导演方法", reason: "动作",
 const example: Card = {...draftFor("prop"), role: "正例", enabled: true, observation: "拉到半张停下", lesson,
   id: "d777d0cd-27c1-4739-a18f-c5d4b111ff7c", created: "2026-12-26T00:00:00Z"};
 const revision: Card = {...example, id: "34e8a31a-6442-4d68-b305-6ab8301c91c7", parent: example.id};
-const target = {episodeId: "B", sceneId: "2", id: "b", updatedAt: "t1", characterAssetIds: [],
-  propAssetIds: ["paper"], visualPrompt: "手指夹紧信纸，沿书页抽出一半。不要悬浮。"} as Shot;
+const target = ShotSchema.parse({
+  episodeId: "B", sceneId: "2", id: "b", updatedAt: "t1", orderIndex: 0, title: "镜头 B",
+  characterAssetIds: [], propAssetIds: ["paper"], visualPrompt: "手指夹紧信纸，沿书页抽出一半。不要悬浮。",
+});
 const book: Book = { cards: [revision, example], changes: [] };
 
 describe("local director decisions", () => {

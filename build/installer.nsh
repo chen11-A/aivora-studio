@@ -82,6 +82,12 @@
       StrCmp $3 "vk_swiftshader_icd.json" owned
       StrCmp $3 "vulkan-1.dll" owned
       StrCmp $3 "resources\app.asar" owned
+      ; RC1 shipped this development shell without a receipt. Never let a
+      ; legacy recursive uninstaller claim this formerly unknown filename.
+      ${If} $AivoraMode == "legacy"
+        StrCmp $3 "resources\default_app.asar" unsafe
+      ${EndIf}
+      StrCmp $3 "resources\default_app.asar" owned
       StrCmp $3 "resources\app-update.yml" owned
       StrCmp $3 "resources\elevate.exe" owned
       StrCmp $3 "resources\.gitkeep" owned

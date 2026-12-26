@@ -43,7 +43,7 @@ export function HoldoutPanel({book, card, shot, ws, record}: Props) {
     {issue || !base ? <p>{issue || "本镜缺少可对照的原方案。"}</p> : <>
       <p>仅核对本地文字，不能据此认定回片成功。每次只对本镜当前版本生效，不自动启用、推广或改镜。</p>
       <p>原方案 · {shot.title} · {base}</p>
-      <p>新方法 · {card.technique}　适用 · {card.condition}　反例 · {card.counterexample}</p>
+      <p>新方法 · {card.technique}{"\u3000"}适用 · {card.condition}{"\u3000"}反例 · {card.counterexample}</p>
       {conflict && <p>需避免的反例 · {conflict}</p>}
       <label>本镜判断<select className="input-field w-full" value={result}
         onChange={e => { setResult(e.target.value as Holdout["result"]); setVerified(false); }}>

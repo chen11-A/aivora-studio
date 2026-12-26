@@ -1,3 +1,4 @@
+import { proposeMcpSharedImport } from "./mcp-shared-review";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -279,6 +280,11 @@ it("authorizes shared-library disclosure separately and previews a verified impo
     writeFileSync(manifestPath, manifestOriginal);
 
     projects.createAsset({ projectId: target.project.id, kind: "character", name: "共享角色" });
+    const frozen = () => ({
+      assets: projects.openProject(target.project.id).assets,
+      rows: projects.withProjectDb(target.project.id, db => db.get("SELECT COUNT(*) AS n FROM mcp_change_reviews WHERE origin_project_id = ?",target.project.id)),
+    });
+    const beforeName = frozen();
     expect(
       (
         await call("import_shared_asset_to_project", {
@@ -286,7 +292,9 @@ it("authorizes shared-library disclosure separately and previews a verified impo
           sharedAssetId: shared.id,
         })
       ).error?.message,
-    ).toContain("同名");
+    ).toBe("请求已拒绝，请在桌面核对外发权限与作品状态。");
+    expect(()=>proposeMcpSharedImport(projects,target.project.id,'local-case',shared.id,undefined)).toThrow(/同名/);
+    expect(frozen()).toEqual(beforeName);
 
     const first = await call("import_shared_asset_to_project", {
       projectId: target.project.id,

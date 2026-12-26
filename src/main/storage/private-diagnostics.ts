@@ -1,6 +1,6 @@
 import type { SqliteDriver } from "./sqlite-driver";
 
-const suspect = /(?:\bbearer\s+[a-z0-9._+\/=~-]{6,}|\b(?:sk-|xai-|aivora_mcp_|AIza)[a-z0-9._-]{10,}|\b(?:x-api-key|api[_-]?key|secondary[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|authorization|password|x-amz-signature|x-goog-signature)["']?\s*[:=]\s*["']?[^\s"',}&]{4,}|[?&](?:key|sig|token)=[^\s&"]+|-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|https?:\/\/[^/\s]+@)/i;
+const suspect = /(?:\bbearer\s+[a-z0-9._+/=~-]{6,}|\b(?:sk-|xai-|aivora_mcp_|AIza)[a-z0-9._-]{10,}|\b(?:x-api-key|api[_-]?key|secondary[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|authorization|password|x-amz-signature|x-goog-signature)["']?\s*[:=]\s*["']?[^\s"',}&]{4,}|[?&](?:key|sig|token)=[^\s&"]+|-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|https?:\/\/[^/\s]+@)/i;
 
 export function safeDiagnostic(message: string) {
   return suspect.test(message) ? "服务响应可能含凭据，已隐藏。请核对原任务状态。" : message;

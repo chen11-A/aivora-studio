@@ -85,7 +85,7 @@ export function rhythmSvg(shot: Shot, aspect: AspectRatio, duration?: number) {
     <text x="88" y="96" fill="#99f6e4" font-size="30">${caption.tag}</text>
     <text x="64" y="${titleY}" fill="#f8fafc" font-size="44" font-weight="bold">${escapeSvg(title)}</text>
     ${body.map((s, i) => `<text x="64" y="${titleY + 82 + i * 54}" font-size="36" fill="#dbeafe">${escapeSvg(s)}</text>`).join("")}
-    <text x="64" y="${h - 75}" font-size="24" fill="#94a3b8">${escapeSvg(shot.scale)} · ${escapeSvg(shot.cameraMove)}　仅供本地试片</text>
+    <text x="64" y="${h - 75}" font-size="24" fill="#94a3b8">${escapeSvg(shot.scale)} · ${escapeSvg(shot.cameraMove)}\u3000仅供本地试片</text>
   </g>
 </svg>`;
 }

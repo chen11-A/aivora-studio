@@ -1,23 +1,33 @@
 import { expect, it } from "vitest";
 import { addressProblem, issueAddress, issueTargetLabel, jobTargets } from "./task-target";
-import type { ProjectWorkspace, Job } from "@shared/types/domain";
+import { JobSchema, ProjectWorkspaceSchema } from "@shared/types/domain";
 import { buildMultiSpeechSnapshot } from "@shared/speech-selection";
 
 function fixture() {
   const turns = ["one", "two"].map(id => ({ id, text: "同一句", speaker: "甲", speakerAssetId: "a", voiceId: "voice" }));
-  const ws = {
-    project: { id: "p" },
-    episodes: [{ id: "e", projectId: "p" }, { id: "other", projectId: "p" }],
-    shots: [{ id: "s", episodeId: "e", dialogueTurns: turns, selectedSpeechTakeId: "voice", speechOffsetSec: 0.5 }],
-    takes: [{ id: "voice", shotId: "s", kind: "speech", jobId: "j",
+  const updatedAt = "2026-12-26T00:00:00Z";
+  const origin = { projectId: "p", episodeId: "e", shotId: "s", assetId: null, kind: "speech" };
+  const job = JobSchema.parse({
+    id: "j", projectId: origin.projectId, shotId: origin.shotId, kind: origin.kind, status: "succeeded",
+    providerSnapshot: JSON.stringify({ taskOrigin: origin }), idempotencyKey: "speech-j",
+    inputSha256: "a".repeat(64), progress: 100, createdAt: updatedAt, updatedAt,
+  });
+  const ws = ProjectWorkspaceSchema.parse({
+    dirPath: "fixture", project: { id: "p", name: "定位测试", createdAt: updatedAt, updatedAt }, jobs: [job],
+    episodes: ["e", "other"].map((id, orderIndex) => ({
+      id, projectId: "p", orderIndex, title: id, scriptText: "", updatedAt,
+    })),
+    scenes: [{ id: "scene", episodeId: "e", orderIndex: 0, title: "场景" }],
+    shots: [{ id: "s", episodeId: "e", sceneId: "scene", orderIndex: 0, title: "镜头", updatedAt,
+      dialogueTurns: turns, selectedSpeechTakeId: "voice", speechOffsetSec: 0.5 }],
+    takes: [{ id: "voice", shotId: "s", kind: "speech", jobId: job.id, versionNumber: 1,
+      mediaPath: "voice.wav", isSelected: true, createdAt: updatedAt,
       promptSnapshot: buildMultiSpeechSnapshot(turns, [
         { turnId: "one", startSec: 0, endSec: 0.8 },
         { turnId: "two", startSec: 1.7, endSec: 2.6 },
       ]) }],
-    assets: [{ id: "a", projectId: "p", kind: "character" }],
-  } as unknown as ProjectWorkspace;
-  const origin = { projectId: "p", episodeId: "e", shotId: "s", assetId: null, kind: "speech" };
-  const job = { ...origin, id: "j", providerSnapshot: JSON.stringify({ taskOrigin: origin }) } as Job;
+    assets: [{ id: "a", projectId: "p", kind: "character", name: "甲", updatedAt }],
+  });
   return { ws, job };
 }
 

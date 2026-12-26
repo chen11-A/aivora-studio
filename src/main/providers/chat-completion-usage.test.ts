@@ -24,6 +24,15 @@ it.each([
   expect(result.usage).toMatchObject({ inputTokens: 12, outputTokens: 5, thoughtTokens: 3, totalTokens: 20 });
 });
 
+it("validates unknown reply shapes and never settles malformed usage", () => {
+  for (const value of [null, { choices: {} }, { choices: [{ message: { content: [1] } }] }]) {
+    expect(() => readChatCompletion(value, 8)).toThrow(/文本结构/);
+  }
+  for (const detail of [null, [], "invalid", { reasoning_tokens: -1 }]) {
+    expect(readChatCompletion({ choices, usage: { ...usage, completion_tokens_details: detail } }, 8).usage).toBeNull();
+  }
+});
+
 it("does not invent usage or accept a truncated proposal", () => {
   expect(readChatCompletion({ choices }, 10).usage).toBeNull();
   expect(readChatCompletion({ choices, usage: { ...usage, total_tokens: 19 } }, 10).usage).toBeNull();

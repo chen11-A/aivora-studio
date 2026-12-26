@@ -213,7 +213,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       if (input.kind === "speech") shot.selectedSpeechTakeId = input.takeId;
       return structuredClone(ws);
     },
-    manageRhythmCards: desktopOnly("请在桌面端修改分镜节奏卡。"), titleShot: desktopOnly("请在桌面端制作文字镜头。"),
+    manageRhythmCards: desktopOnly("请在桌面端修改分镜节奏卡。"), titleShot: async () => { throw new Error("请在桌面端制作文字镜头。"); },
     addSyntheticTake: async (input) => {
       const ws = getWs(input.projectId);
       const ver = ws.takes.filter((t) => t.shotId === input.shotId && (t.kind === "image" || t.kind === "video")).length + 1;
@@ -246,7 +246,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     },
     exportProjectArchive: async () => ({ ok: true, message: "浏览器预览模式不写入磁盘" }),
     importProjectArchive: desktopOnly("请在桌面端使用工程包导入"),
-    recoverProjectFolder: desktopOnly("请在桌面端找回作品目录"), relinkArchiveMedia: desktopOnly("请在桌面端核验缺件"),
+    recoverProjectFolder: desktopOnly("请在桌面端找回作品目录"), relinkArchiveMedia: async () => { throw new Error("请在桌面端核验缺件"); },
     cleanUnreferencedAssets: async () => ({ ok: true, removedFiles: 0, freedBytes: 0, message: "当前作品目录干净，没有未引用的孤儿缓存文件" }),
     previewAssetCleanup: async () => ({ ok: true, candidates: [], message: "浏览器演示没有可清理文件" }),
     listQuarantinedAssets: async () => [],
@@ -330,7 +330,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     signOffEpisodeReview: async () => ({ ok: false, snapshotDigest: "preview", message: "请在桌面端确认审片" }),
     getBudgetOverview: async (projectId) => ({ summary: { projectId, maxBudgetCents: 0, settledCents: 0, estimatedSettledCents: 0, reservedCents: 0, unknownHoldCents: 0, unknownHoldCount: 0, remainingCents: null }, recoveryItems: [] }),
     setProjectBudgetCap: async ({ projectId, maxBudgetCents }) => ({ projectId, maxBudgetCents, settledCents: 0, estimatedSettledCents: 0, reservedCents: 0, unknownHoldCents: 0, unknownHoldCount: 0, remainingCents: maxBudgetCents > 0 ? maxBudgetCents : null }),
-    confirmMediaCharge: desktopOnly("请在桌面端核对媒体账单"),
+    confirmMediaCharge: async () => { throw new Error("请在桌面端核对媒体账单"); },
     resumePlannedLedger: async () => ({ ok: false, action: "blocked_unknown", message: "请在桌面端执行中断任务续跑" }),
     extractPrevShotTailFrame: desktopOnly("请在桌面端抽取上一镜真实尾帧"),
     previewShotSeam: desktopOnly("请在桌面端渲染真实接缝试片"),

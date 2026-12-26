@@ -177,7 +177,7 @@ export async function translateEpisodeSubtitlesForDubbing(deps: {
         const value = (item as { translated?: unknown }).translated;
         const translated = typeof value === "string" ? value.trim().replace(/\r\n?/g, "\n") : "";
         counts.set(id, (counts.get(id) ?? 0) + 1);
-        map.set(id, /\n\s*\n|\u0000|-->/.test(translated) ? "" : translated);
+        map.set(id, translated.includes("\u0000") || /\n\s*\n|-->/.test(translated) ? "" : translated);
       }
     }
 

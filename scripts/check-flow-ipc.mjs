@@ -21,6 +21,9 @@ export async function checkFlowIpc(app, page, dir) {
     const shot = ws.shots[0];
     const ids = { projectId: project.id, shotId: shot.id };
     await api.updateShot({ ...ids, visualPrompt: "窗边一只纸船随水轻轻摇动。", durationSec: 4, videoGenMode: "multimodal_ref" });
+    const missing = await api.prepareGenerationPlan({ ...ids, kind: "video", flowExportOnly: true });
+    if (missing.canRun || !missing.blockingReason?.includes("多参考模式缺少")) throw Error("missing multimodal input must be rejected");
+    await api.updateShot({ ...ids, videoGenMode: "first_frame" });
     const plan = await api.prepareGenerationPlan({ ...ids, kind: "video", flowExportOnly: true });
     if (plan.canRun || !plan.flowExportOnly || plan.blockingReason) throw Error(plan.blockingReason || "Unexpected paid route");
     const result = await api.exportExternalShotPack({

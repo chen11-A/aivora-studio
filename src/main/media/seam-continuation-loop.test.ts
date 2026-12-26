@@ -296,6 +296,9 @@ describe("《最后一班渡船》第 15→16 镜「看接缝 → 生成接续�
     expect(klingBlocked.blockingReason).toContain("不支持多参考图");
 
     globalConfig.saveProvider({ id: "prov_seed", name: "Seedance", protocol: "seedance-video", baseUrl: "https://ark.example.com/api/v3", models: ["doubao-seedance-2-0"], apiKey: "k_test", enabled: true });
+    const seed = globalConfig.getProviderCredentials("prov_seed", "catalog");
+    expect(seed).toBeTruthy();
+    expect(globalConfig.saveProviderModelsIfUnchanged(seed!, ["doubao-seedance-2-0"])).toBe(true);
     globalConfig.updateRouting({ script: null, image: null, video: { source: "provider", sourceId: "prov_seed", modelId: "doubao-seedance-2-0" }, tts: null });
     const fakeMp4 = readFileSync(apiReturnMp4);
     const oauth = new OAuthManager(globalConfig, async () => undefined);
@@ -309,8 +312,8 @@ describe("《最后一班渡船》第 15→16 镜「看接缝 → 生成接续�
     // Simulate another task returning on this shot before the seam continuation consumes its own result.
     const run = queue.confirmAndRunSeamPlan.bind(queue);
     let expectedSeamTake: string | undefined;
-    vi.spyOn(queue, "confirmAndRunSeamPlan").mockImplementation(async (plan) => {
-      const result = await run(plan);
+    vi.spyOn(queue, "confirmAndRunSeamPlan").mockImplementation(async (plan, approve) => {
+      const result = await run(plan, approve);
       expectedSeamTake = result.takeId;
       projects.importShotTakeFromPath({
         projectId, shotId: shot16.id, kind: "video", sourceFilePath: returnHandoverMp4, preserveExistingSelection: true,
@@ -318,12 +321,14 @@ describe("《最后一班渡船》第 15→16 镜「看接缝 → 生成接续�
       return result;
     });
     const shot16SelectedBeforeApi = projects.openProject(projectId).shots.find((s) => s.id === shot16.id)!.selectedVideoTakeId;
-    const apiSubmit = await submitSeamContinuationViaApi({ projects, globalConfig, jobQueue: queue }, {
+    const approve = vi.fn(async () => true);
+    const apiSubmit = await submitSeamContinuationViaApi({ projects, globalConfig, jobQueue: queue, approve }, {
       projectId, episodeId: epId, prevShotId: shot15.id, nextShotId: shot16.id,
       strategy: "new_angle", placement: "replace_next",
       actionBeat: "多参考重拍递钥匙反应切入",
     });
-    expect(apiSubmit.ok).toBe(true);
+    expect(apiSubmit.ok, apiSubmit.message).toBe(true);
+    expect(approve).toHaveBeenCalledOnce();
     expect(expectedSeamTake).toBeTruthy();
     expect(apiSubmit.candidate?.candidateTakeId).toBe(expectedSeamTake);
     expect(apiSubmit.candidate?.status).toBe("returned_candidate");

@@ -26,7 +26,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$CandidateVersion = '3.3.0-rc.1'
+$CandidateVersion = '3.3.0-rc.2'
 $manualChecks = @(
     '确认离线虚拟机快照、专用未使用账户、两个安装包及摘要来源。无法核实则停止。',
     '核对安装向导、快捷方式、关于页版本和源码提交。用隔离样例人工检查预览、声音、导出与归档恢复。',

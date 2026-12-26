@@ -89,7 +89,7 @@ export function TechniqueTransfer({ ws, shot, purpose, book, current, confirmSou
     {!example && <p>当前镜头没有可用的正例。可以先记一条技法，反例只作提醒。</p>}
     {example && !protectedShot && !change && <>
       <p>参考正例 · {example.technique}（{reasons?.join('、')}）</p>
-      <p>适用 · {example.condition}　避用 · {example.counterexample}</p>
+      <p>适用 · {example.condition}{"\u3000"}避用 · {example.counterexample}</p>
       <label>将方法改写成本镜动作、机位或切点。仅填写原创指令
         <textarea className="aivora-input w-full" maxLength={360} value={adjust} onChange={e => {
           setAdjust(e.target.value); setVerified(false);
