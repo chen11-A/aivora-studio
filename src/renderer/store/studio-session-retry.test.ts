@@ -79,8 +79,8 @@ it("UI-02 clears acknowledged failed dialogue, asset and script before an extern
   store().editShot({ shotId: "s", trimInSec: 0.2 });
   store().editAsset({ assetId: "a", name: "new" });
   expect(await flushPendingSaves()).toBe(true);
-  expect.soft(client.updateShot.mock.calls[2]![0]).toEqual({ projectId: "P", shotId: "s", trimInSec: 0.2 });
-  expect(client.updateAsset.mock.calls[2]![0]).toEqual({ projectId: "P", assetId: "a", name: "new" });
+  expect.soft(client.updateShot.mock.calls[2]![0]).toEqual({ projectId: "P", shotId: "s", trimInSec: 0.2, expectedFields: { trimInSec: 0 } });
+  expect(client.updateAsset.mock.calls[2]![0]).toEqual({ projectId: "P", assetId: "a", name: "new", expectedFields: { name: "actor" } });
 });
 
 it("UI-02 preserves all three newer drafts typed during retry and stops carrying acknowledged fields forward", async () => {
@@ -107,9 +107,9 @@ it("UI-02 preserves all three newer drafts typed during retry and stops carrying
   release.resolve();
   expect(await retry).toBe(true);
   expect(textOf(current())).toEqual(["local", "local", "newer"]);
-  expect.soft(client.updateShot.mock.calls[2]![0]).toEqual({ projectId: "P", shotId: "s", trimInSec: 0.5 });
-  expect.soft(client.updateAsset.mock.calls[2]![0]).toEqual({ projectId: "P", assetId: "a", name: "newer" });
-  expect(client.updateEpisode.mock.calls[2]![0]).toEqual({ projectId: "P", episodeId: "Pep", scriptText: "newer" });
+  expect.soft(client.updateShot.mock.calls[2]![0]).toEqual({ projectId: "P", shotId: "s", trimInSec: 0.5, expectedFields: { trimInSec: 0 } });
+  expect.soft(client.updateAsset.mock.calls[2]![0]).toEqual({ projectId: "P", assetId: "a", name: "newer", expectedFields: { name: "actor" } });
+  expect(client.updateEpisode.mock.calls[2]![0]).toEqual({ projectId: "P", episodeId: "Pep", scriptText: "newer", expectedScriptText: "local" });
 });
 
 it("UI-02 neither replays a settled failure after editing again nor masks the new script", async () => {
@@ -288,4 +288,20 @@ it("a stale component response cannot overwrite an identical project after reope
   expect(reply.apply(workspace("P", "late"))).toBe(false);
   expect(reply.update(() => workspace("P", "late"))).toBe(false);
   expect(textOf(current())).toEqual(["original", "original", "original"]);
+});
+
+it("retains the first field basis and local draft across a conflicting MCP refresh and retry", async () => {
+  client.updateShot.mockRejectedValue(new Error("其他操作已更改字段 dialogue"));
+  store().editShot({ shotId: "s", dialogue: "local" });
+  expect(await flushPendingSaves()).toBe(false);
+  store().applyIncomingWorkspace(workspace("P", "MCP"));
+  expect(await store().retryFailedSaves()).toBe(false);
+  expect(client.updateShot.mock.calls[1]?.[0]).toMatchObject({
+    dialogue: "local", expectedFields: { dialogue: "original" },
+  });
+  expect(current().shots[0]?.dialogue).toBe("local");
+  expect(store().saveState).toBe("error");
+  client.openProject.mockResolvedValueOnce(workspace("P", "MCP"));
+  await store().discardFailedSaves();
+  expect(current().shots[0]?.dialogue).toBe("MCP");
 });

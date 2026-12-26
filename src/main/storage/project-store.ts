@@ -1,3 +1,4 @@
+import { saveShotEdit, saveAssetEdit, type GuardedEdit } from "./guarded-edits";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -24,11 +25,11 @@ import { ExclusiveAssetFileTracker } from "./exclusive-file-staging";
 import {
   applyProjectBgmAssetInDb, deleteProjectBgmCandidateInDb, importAssetImageInDb,
   importProjectBgmInDb, importShotTakeInDb, parseCandidatePaths,
-  registerProjectBgmCandidateInDb, selectAssetCandidateInDb, updateAssetInDb,
+  registerProjectBgmCandidateInDb, selectAssetCandidateInDb,
 } from "./media-import";
 import { exportProjectArchive, importProjectArchive } from "./project-archive";
 import { cleanUnreferencedAssetsInProject } from "./project-maintenance";
-import { readEpisodeByIdFromDb, readShotByIdFromDb, readWorkspaceFromDb } from "./project-reader";
+import { readEpisodeByIdFromDb, readWorkspaceFromDb } from "./project-reader";
 import { listWorkspaceProjectSummaries, scanProjectDirectories } from "./project-scanner";
 import { initProjectSchema } from "./schema";
 import {
@@ -37,7 +38,6 @@ import {
   deleteShotInDb,
   moveShotInDb,
   selectTakeInDb,
-  updateShotInDb,
 } from "./shot-mutations";
 import { openSqlite, type SqliteDriver } from "./sqlite-driver";
 import { acquireProjectWriteLock } from "./project-write-lock";
@@ -287,6 +287,10 @@ export class ProjectStore {
     return db.transaction(() => {
       const row = db.get<Record<string, unknown>>(`SELECT * FROM episodes WHERE id = ?`, input.episodeId);
       if (!row) throw new Error("分集不存在");
+      if (input.expectedScriptText !== undefined && input.scriptText === row.script_text && !input.adoptAdaptation &&
+          input.title === undefined && input.contentMode === undefined && input.sourceAnchors === undefined) {
+        return readEpisodeByIdFromDb(db, input.episodeId)!;
+      }
       const source = sourceAfterEpisodeUpdate({
         scriptText: String(row.script_text ?? ""),
         adaptationSourceText: row.adaptation_source_text == null ? null : String(row.adaptation_source_text),
@@ -379,12 +383,8 @@ export class ProjectStore {
     deleteShotInDb(this.getDb(input.projectId), input);
     return this.openProject(input.projectId);
   }
-  updateShot(rawInput: UpdateShotInput): Shot {
-    const db = this.getDb(rawInput.projectId);
-    const shotId = updateShotInDb(db, rawInput);
-    const updated = readShotByIdFromDb(db, shotId);
-    if (!updated) throw new Error("镜头保存后读取失败");
-    return updated;
+  updateShot(rawInput: GuardedEdit<UpdateShotInput>): Shot {
+    return saveShotEdit(this.getDb(rawInput.projectId), rawInput);
   }
 
   selectTake(input: { projectId: string; shotId: string; takeId: string; kind: TakeKind; verifiedDurationSec?: number }): ProjectWorkspace {
@@ -398,8 +398,8 @@ export class ProjectStore {
     return this.openProject(input.projectId);
   }
 
-  updateAsset(rawInput: UpdateAssetInput): Asset {
-    return updateAssetInDb(this.getDb(rawInput.projectId), rawInput);
+  updateAsset(rawInput: GuardedEdit<UpdateAssetInput>): Asset {
+    return saveAssetEdit(this.getDb(rawInput.projectId), rawInput);
   }
   importAssetImageFromPath(input: { projectId: string; assetId: string; sourceFilePath: string }): Asset {
     const dir = this.resolveProjectDir(input.projectId);

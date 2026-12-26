@@ -42,7 +42,7 @@ export function parseCandidatePaths(raw: unknown, currentPath?: string | null): 
   return list.slice(0, 8);
 }
 
-function rowToAsset(row: Record<string, unknown>): Asset {
+export function rowToAsset(row: Record<string, unknown>): Asset {
   const mediaPath = row.media_path ? String(row.media_path) : null;
   let spatialWorld: Asset["spatialWorld"] = null;
   if (row.spatial_world_json) {

@@ -13,10 +13,11 @@ import { overlayPendingOptimisticPatches } from "./workspace-optimistic-merge";
 type ShotPatch = Omit<UpdateShotInput, "projectId">;
 type AssetPatch = Omit<UpdateAssetInput, "projectId">;
 
+type EditBasis = Record<string, unknown>;
 export interface EntitySyncClient {
   updateEpisode(input: UpdateEpisodeInput): Promise<Episode>;
-  updateShot(input: UpdateShotInput): Promise<Shot>;
-  updateAsset(input: UpdateAssetInput): Promise<Asset>;
+  updateShot(input: UpdateShotInput & { expectedFields?: EditBasis }): Promise<Shot>;
+  updateAsset(input: UpdateAssetInput & { expectedFields?: EditBasis }): Promise<Asset>;
 }
 
 export type EntitySyncStoreSlice = {
@@ -77,11 +78,22 @@ export function createEntitySyncController(params: {
   const pendingEpisodeScripts = new Map<string, string>();
   const lastEpisodeScripts = new Map<string, string>();
 
+  // The first pre-edit value stays frozen through retries, including MCP refreshes.
+  const bases = new Map<string, EditBasis>();
+  function remember(key: string, row: Entity | undefined, fields: object) {
+    const base = bases.get(key) ?? {};
+    for (const field of Object.keys(fields)) {
+      if (!Object.hasOwn(base, field)) base[field] = row ? Reflect.get(row, field) ?? null : null;
+    }
+    bases.set(key, base);
+  }
+
   let generation = 0;
   let latestSaveError: string | null = null;
 
   const resetAllBuffers = () => {
     generation += 1;
+    bases.clear();
     pendingShotPatches.clear();
     lastShotPayloads.clear();
     pendingAssetPatches.clear();
@@ -129,7 +141,7 @@ export function createEntitySyncController(params: {
     pending: Map<string, P>, unconfirmed: Map<string, P>,
     combine: (previous: P | undefined, next: P) => P,
     rows: (workspace: ProjectWorkspace) => T[],
-    write: (payload: P) => Promise<T>,
+    write: (payload: P, expectedFields: EditBasis) => Promise<T>,
     update: (workspace: ProjectWorkspace, saved: T[]) => ProjectWorkspace,
   ) {
     const token = generation;
@@ -144,15 +156,26 @@ export function createEntitySyncController(params: {
       pending.delete(id);
       unconfirmed.set(id, payload);
       const base = rows(getState().workspace!).find((row) => row.id === id);
+      const expected = { ...bases.get(key) };
       let saved: T;
       try {
-        saved = await write(payload);
+        saved = await write(payload, expected);
       } catch (error) {
         if (active()) throw error;
         return;
       }
       if (!active() || unconfirmed.get(id) !== payload) return;
       unconfirmed.delete(id);
+      const waiting = pending.get(id);
+      const basis = bases.get(key);
+      if (waiting === undefined) bases.delete(key);
+      else if (basis) {
+        for (const field of Object.keys(expected)) {
+          if (typeof waiting === "string" || Object.hasOwn(waiting as object, field)) {
+            basis[field] = Reflect.get(saved, field) ?? null;
+          } else delete basis[field];
+        }
+      }
       const current = getState().workspace!;
       const refreshed = update(current, mergeReceipt(rows(current), base, saved));
       setState({ workspace: overlayIncomingWorkspace(refreshed) });
@@ -170,6 +193,7 @@ export function createEntitySyncController(params: {
     if (!ws) return;
     const projectId = ws.project.id;
     const key = `episode:${episodeId}`;
+    remember(key, ws.episodes.find(ep => ep.id === episodeId), { scriptText });
     pendingEpisodeScripts.set(episodeId, scriptText);
     setState({
       saveState: "saving",
@@ -181,7 +205,7 @@ export function createEntitySyncController(params: {
     });
     persist(projectId, key, episodeId, "剧本写入失败", pendingEpisodeScripts, lastEpisodeScripts,
       (_, next) => next, (current) => current.episodes,
-      (text) => client.updateEpisode({ projectId, episodeId, scriptText: text }),
+      (text, expected) => client.updateEpisode({ projectId, episodeId, scriptText: text, expectedScriptText: expected.scriptText as string }),
       (current, episodes) => ({ ...current, episodes }));
   };
 
@@ -192,6 +216,7 @@ export function createEntitySyncController(params: {
     const { shotId, ...fields } = patch;
     const key = `shot:${shotId}`;
     const prevShot = ws.shots.find((s) => s.id === shotId);
+    remember(key, prevShot, fields);
     if (prevShot) onBeforeShotPatch?.({ projectId, prevShot, patch });
     const prevMerged = pendingShotPatches.get(shotId);
     pendingShotPatches.set(shotId, prevMerged ? { ...prevMerged, ...patch } : { ...patch });
@@ -207,7 +232,7 @@ export function createEntitySyncController(params: {
 
     persist(projectId, key, shotId, "镜头写入失败", pendingShotPatches, lastShotPayloads,
       (previous, next) => ({ ...previous, ...next }), (current) => current.shots,
-      (payload) => client.updateShot({ projectId, ...payload }),
+      (payload, expectedFields) => client.updateShot({ projectId, ...payload, expectedFields }),
       (current, shots) => ({ ...current, shots }));
   };
 
@@ -217,6 +242,7 @@ export function createEntitySyncController(params: {
     const projectId = ws.project.id;
     const { assetId, ...fields } = patch;
     const key = `asset:${assetId}`;
+    remember(key, ws.assets.find(asset => asset.id === assetId), fields);
     const prevMerged = pendingAssetPatches.get(assetId);
     pendingAssetPatches.set(assetId, prevMerged ? { ...prevMerged, ...patch } : { ...patch });
 
@@ -231,7 +257,7 @@ export function createEntitySyncController(params: {
 
     persist(projectId, key, assetId, "资产写入失败", pendingAssetPatches, lastAssetPayloads,
       (previous, next) => ({ ...previous, ...next }), (current) => current.assets,
-      (payload) => client.updateAsset({ projectId, ...payload }),
+      (payload, expectedFields) => client.updateAsset({ projectId, ...payload, expectedFields }),
       (current, assets) => ({ ...current, assets }));
   };
 
