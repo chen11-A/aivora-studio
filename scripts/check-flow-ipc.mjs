@@ -58,4 +58,38 @@ export async function checkFlowIpc(app, page, dir) {
   assert.equal(saved.candidates.length, 1);
   assert.equal(saved.candidates[0].promptSnapshot, pack.prompt);
   assert.equal(saved.candidates[0].isSelected, false);
+  const check = await page.evaluate(async ({ projectId, shotId, takeId }) => {
+    const api = window.aivora;
+    const ids = { projectId, shotId };
+    const selected = await api.selectTake({ ...ids, takeId, kind: "video" });
+    const original = selected.shots.find(s => s.id === shotId);
+    const request = { ...ids, expectedTakeId: takeId, expectedTrimInSec: original.trimInSec,
+      expectedTrimOutSec: original.trimOutSec, cutPointsSec: [1, 2.5] };
+    const refused = async input => {
+      try { await api.splitLongTakeMultiCut(input); return ""; }
+      catch (error) { return String(error); }
+    };
+    const stale = await refused({ ...request, expectedTrimInSec: 0.25 });
+    await api.updateShot({ ...ids, locked: true });
+    const locked = await refused(request);
+    await api.updateShot({ ...ids, locked: false });
+    const split = await api.splitLongTakeMultiCut(request);
+    if (!split.ok || split.shotIds.length !== 3) throw Error(split.message);
+    const [, target, skip] = split.shotIds;
+    const previous = split.workspace.shots.find(s => s.id === target).selectedVideoTakeId;
+    await api.updateShot({ projectId, shotId: skip, locked: true });
+    const assigned = await api.assignSharedTakeSegments({ projectId, sourceTakeId: takeId, assignments: [
+      { shotId: target, trimInSec: 0, trimOutSec: 1 },
+      { shotId: skip, trimInSec: 1, trimOutSec: 2 },
+    ] });
+    const ws = await api.openProject(projectId);
+    return { stale, locked, count: ws.shots.length - selected.shots.length,
+      preserved: !!previous && ws.shots.find(s => s.id === target).selectedVideoTakeId === previous,
+      candidate: ws.takes.some(t => t.shotId === target && !t.isSelected && !split.workspace.takes.some(old => old.id === t.id)),
+      assigned: assigned.ok && assigned.assignedShotIds.join() === target && assigned.skippedLockedShotIds.join() === skip };
+  }, { projectId: pack.projectId, shotId: pack.shotId, takeId: saved.candidates[0].id });
+  assert.match(check.stale, /裁切范围已变化/);
+  assert.match(check.locked, /锁定/);
+  assert.equal(check.count, 2);
+  assert.ok(check.preserved && check.candidate && check.assigned, JSON.stringify(check));
 }

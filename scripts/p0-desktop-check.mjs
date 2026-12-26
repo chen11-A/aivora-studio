@@ -67,6 +67,7 @@ try {
   checks.push("desktop action starts one-project MCP without shared library and stops it");
   await checkFlowIpc(app, page, dir);
   checks.push("offline Flow export, guarded pairing, cancellation and one candidate without selection");
+  checks.push("stale and locked cuts refused, three segments saved, shared candidate preserves selection and skips lock");
   const otherWindow = app.waitForEvent("window", { timeout: 10000 });
   await app.evaluate(async ({ BrowserWindow }, file) => {
     const window = new BrowserWindow({

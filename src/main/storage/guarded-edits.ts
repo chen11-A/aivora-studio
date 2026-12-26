@@ -13,8 +13,9 @@ export type GuardedEdit<T> = T & { expectedFields?: Record<string, unknown> };
 function assertUnchanged(input: GuardedEdit<object>, row: object) {
   const expected = z.record(z.unknown()).parse(input.expectedFields);
   const changed = Object.keys(expected).filter(key => {
-    const current = Reflect.get(row, key) ?? null;
-    return !isDeepStrictEqual(current, expected[key] ?? null) &&
+    const empty = key === "locked" ? false : null;
+    const current = Reflect.get(row, key) ?? empty;
+    return !isDeepStrictEqual(current, expected[key] ?? empty) &&
       !(Object.hasOwn(input, key) && isDeepStrictEqual(current, Reflect.get(input, key)));
   });
   if (changed.length) throw new Error(

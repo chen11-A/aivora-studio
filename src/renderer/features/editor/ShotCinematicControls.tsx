@@ -1,6 +1,7 @@
 import { captureWorkspaceReply } from "../../store/studio-session";
+import { LongTakeSplitModal } from "./LongTakeSplitModal";
 import { useState } from "react";
-import { Crop, Flame, Gauge, Palette, RotateCcw, Snowflake } from "lucide-react";
+import { Crop, Flame, Gauge, Palette, RotateCcw, Scissors, Snowflake } from "lucide-react";
 import type { ColorGradePreset, Shot, ShotColorGradeOverride, ShotReframe } from "@shared/types/domain";
 import {
   COLOR_GRADE_OPTIONS,
@@ -22,6 +23,12 @@ export function ShotCinematicControls(props: {
 }) {
   const reply = captureWorkspaceReply();
   const { projectId, episodeId, episodeColorGrade, shot, onUpdateShot } = props;
+  const workspace = useStudioStore((s) => s.workspace);
+  const selectedVideoTake = workspace?.project.id === projectId && shot.episodeId === episodeId
+    ? workspace.takes.find((t) => t.id === shot.selectedVideoTakeId && t.kind === "video" && t.shotId === shot.id)
+    : undefined;
+  const sourceKey = JSON.stringify([projectId, episodeId, shot.id, shot.selectedVideoTakeId, shot.trimInSec, shot.trimOutSec, selectedVideoTake?.durationSec]);
+  const [splitSource, setSplitSource] = useState<string | null>(null);
   const showToast = useStudioStore((s) => s.showToast);
 
   const playbackRate = shot.playbackRate ?? 1;
@@ -92,7 +99,7 @@ export function ShotCinematicControls(props: {
       >
         <span className="text-[11px] font-medium text-[var(--text-secondary)] flex items-center gap-1.5 truncate">
           <Flame className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-          <span className="truncate">变速、特效、调色与重构</span>
+          <span className="truncate">变速、调色、特效与拆镜</span>
         </span>
         <span className="text-[10px] text-[var(--accent-primary-text)] shrink-0 truncate max-w-[130px]">
           {summaryBits.length > 0 ? summaryBits.join(" · ") : "标准直出"}
@@ -285,8 +292,33 @@ export function ShotCinematicControls(props: {
               </label>
             </div>
           </div>
+          {workspace && selectedVideoTake && (
+            <div className="pt-1.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
+              <span className="text-[10px] text-[var(--text-muted)]">
+                长原片共享切分（零复制）
+              </span>
+              <button
+                type="button"
+                data-testid="btn-open-long-take-split"
+                onClick={() => setSplitSource(sourceKey)}
+                className="btn-secondary h-6 px-2 text-[10px] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Scissors className="w-3 h-3" /> 多切点拆镜
+              </button>
+            </div>
+          )}
         </div>
       </CollapsibleRegion>
+
+      {workspace && selectedVideoTake && splitSource === sourceKey && (
+        <LongTakeSplitModal
+          open
+          workspace={workspace}
+          shot={shot}
+          videoTake={selectedVideoTake}
+          onClose={() => setSplitSource(null)}
+        />
+      )}
     </div>
   );
 }

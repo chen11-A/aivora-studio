@@ -90,11 +90,16 @@ export class BatchJobScheduler {
     const plans: GenerationPlan[] = [];
     const blockedUnconfirmedSpeakerShots: Array<{ shotId: string; shotTitle: string; reason: string }> = [];
     let skippedReadyCount = 0;
+    let skippedLockedCount = 0;
     let stillMotionSkippedCount = 0;
     let draftUpgradeCandidateCount = 0;
     const paidVideoShotsInEpisode = allEpisodeShots.filter((s) => s.videoPlanMode === "paid_video").length;
 
     for (const shot of epShots) {
+      if (shot.locked) {
+        skippedLockedCount += 1;
+        continue;
+      }
       if (input.mode === "speech") {
         if (!shot.dialogue.trim()) {
           skippedReadyCount += 1;
@@ -167,23 +172,26 @@ export class BatchJobScheduler {
     if (staleSheets.length) {
       blockingReason = `表演单待复核：${staleSheets.map(p => p.shotTitle).join("、")}。请先在分镜确认沿用、清除旧单，或仅选择其他镜头。`;
     } else if (plans.length === 0) {
-      if (input.mode === "speech" && blockedUnconfirmedSpeakerShots.length > 0) {
+      if (skippedLockedCount > 0 && skippedLockedCount === epShots.length) {
+        blockingReason = `所选 ${skippedLockedCount} 个镜头均已单镜锁定，批量任务已自动跳过；如需重拍请先解锁。`;
+      } else if (input.mode === "speech" && blockedUnconfirmedSpeakerShots.length > 0) {
         blockingReason = `已拦截 ${blockedUnconfirmedSpeakerShots.length} 个「待确认说话人」镜头，严禁拿错声线扣费；请先在分镜右侧确认说话人后再批量配音。`;
       } else if (input.mode === "video" && input.onlyUpgradeDrafts) {
         blockingReason = "当前分集时间轴上没有已采用的低清样片（draft）镜头，无需升档重渲。";
       } else if (input.mode === "video" && stillMotionSkippedCount > 0 && paidVideoShotsInEpisode === 0) {
         blockingReason = `本集 ${epShots.length} 个剪辑镜头均标记为静帧推拉/跳过，无需发起付费视频生成。`;
       } else {
+        const lockedSuffix = skippedLockedCount > 0 ? `（另有 ${skippedLockedCount} 镜已锁定跳过）` : "";
         blockingReason =
           input.mode === "speech"
-            ? "当前分集所有已确认说话人的台词镜头均已有最新配音，无需补齐。"
+            ? `当前分集所有已确认说话人的台词镜头均已有最新配音，无需补齐。${lockedSuffix}`
             : input.mode === "image"
-              ? "当前分集所有镜头均已有最新首帧图，无需补齐。"
-              : "当前分集所有需付费动态镜头均已有最新视频，无需补齐。";
+              ? `当前分集所有镜头均已有最新首帧图，无需补齐。${lockedSuffix}`
+              : `当前分集所有需付费动态镜头均已有最新视频，无需补齐。${lockedSuffix}`;
       }
-    } else if (input.forceCandidates && epShots.some((shot) => input.mode === "image" ? !shot.selectedImageTakeId : !shot.selectedVideoTakeId)) {
+    } else if (input.forceCandidates && epShots.some((shot) => !shot.locked && (input.mode === "image" ? !shot.selectedImageTakeId : !shot.selectedVideoTakeId))) {
       blockingReason = "所选镜头需已有采用版本，才能保证生成结果只作为候选；请先检查镜头。";
-    } else if (input.shotIds && runnable.length !== input.shotIds.length) {
+    } else if (input.shotIds && runnable.length !== input.shotIds.length - skippedLockedCount) {
       blockingReason = firstBlocking ?? "所选镜头中有未满足条件项，请调整选择后重新确认。";
     } else if (runnable.length === 0) {
       blockingReason = firstBlocking ?? "请先在「模型中心」配置对应环节的模型路由与密钥。";

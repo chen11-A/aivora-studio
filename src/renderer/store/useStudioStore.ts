@@ -304,6 +304,10 @@ export const useStudioStore = create<StudioStore>((set, get) => {
 
     editShot(patch) {
       const ws = get().workspace;
+      if (ws?.shots.find(shot => shot.id === patch.shotId)?.locked && patch.locked !== false) {
+        flashToast("当前镜头已锁定，请先解锁后再编辑。");
+        return;
+      }
       if (ws && patch.selectedVideoTakeId) {
         try { assertVideoAdoption(ws, ws.project.id, patch.shotId, patch.selectedVideoTakeId); }
         catch (err) { flashToast(cleanIpcError(err, "切换候选版本失败")); return; }

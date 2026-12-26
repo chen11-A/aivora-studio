@@ -1,26 +1,10 @@
+import { evaluateTwoPersonDialogueScene } from "./dialogue-scene-director";
+import { estimateShotActionBeatCount, evaluateFirstLastFeasibility, formatFirstLastRecommendations } from "./first-last-feasibility";
 import { isSvgPlaceholderPath, resolveShotTrimWindow } from "./media-selection";
 import type { ProjectWorkspace } from "./types/domain";
 import type { PreGenQcIssue, PreGenQcReport } from "./types/v22-workbench";
 
-const ACTION_CLAUSE_SPLIT = /[，。；、！？,;.!?]+|\s*(?:随后|然后|接着|突然|紧接着|同时|再)\s*/;
-const ACTION_VERB_RE = /转身|推门|拔剑|冲|扑|抬手|举|抓|摔|跑|跃|挥|踢|抱|拉|拍|砸|递|倒|落泪|冷笑|瞪|点头|摇头|起身|坐下|走近|后退|掀|扔|躲/;
-
-/**
- * Counts distinct chronological visual beats in a shot (either from saved Performance Sheet
- * beats or action clauses in visualPrompt) to catch AI-video motion overload BEFORE paying compute.
- */
-export function estimateShotActionBeatCount(visualPrompt: string, perfBeatCount: number): number {
-  if (perfBeatCount > 0) return perfBeatCount;
-  const clauses = visualPrompt
-    .split(ACTION_CLAUSE_SPLIT)
-    .map((s) => s.trim())
-    .filter((s) => s.length >= 2);
-  let activeClauses = 0;
-  for (const c of clauses) {
-    if (ACTION_VERB_RE.test(c)) activeClauses += 1;
-  }
-  return activeClauses;
-}
+export { estimateShotActionBeatCount };
 
 /**
  * Deterministic pre-generation anti-crash QC (inspired by industrial short-drama rulebooks):
@@ -132,6 +116,35 @@ export function evaluateEpisodePreGenQc(
         suggestion: "精简台词至每 3 秒 ≤ 18 字，或提前调长本镜时长",
       });
     }
+
+    // 4b. First-last bridging anti-crossfade feasibility check
+    const fl = evaluateFirstLastFeasibility(workspace, shot);
+    if (fl.applicable && fl.risk !== "low") {
+      issues.push({
+        id: `pg_fl_${shot.id}`,
+        severity: fl.risk === "high" ? "warn" : "info",
+        category: "first_last_crossfade_risk",
+        shotId: shot.id,
+        shotIndex: i + 1,
+        shotTitle: shot.title,
+        message: fl.reasons[0] ?? fl.summary,
+        suggestion: `建议：${formatFirstLastRecommendations(fl.recommendations)}`,
+      });
+    }
+  }
+
+  // 4c. Two-person dialogue scene staging & rhythm checks (eyeline, speaker/listener, reaction, J-Cut)
+  for (const dlgIssue of evaluateTwoPersonDialogueScene(workspace, effectiveEpId)) {
+    issues.push({
+      id: dlgIssue.id,
+      severity: dlgIssue.severity,
+      category: "dialogue_staging_risk",
+      shotId: dlgIssue.shotId,
+      shotIndex: dlgIssue.shotIndex,
+      shotTitle: dlgIssue.shotTitle,
+      message: dlgIssue.message,
+      suggestion: dlgIssue.suggestion,
+    });
   }
 
   // 5. Golden 3-second opening hook check on Shot 1
@@ -174,7 +187,7 @@ export function evaluateEpisodePreGenQc(
   const infoCount = issues.filter((x) => x.severity === "info").length;
   const summary =
     issues.length === 0
-      ? "生成前防崩体检全通（构图节奏、动作密度、参考锁定与台词时长均合理）"
+      ? "生成前防崩体检全通（构图节奏、动作密度、首尾帧连续性、双人对白与参考锁定均合理）"
       : `发现 ${warnCount} 项防崩预警${infoCount > 0 ? ` · ${infoCount} 项节奏建议` : ""}（点击定位修复可少抽废卡）`;
 
   return {

@@ -176,3 +176,22 @@ it("reports local Flow as unverified and stops dispatch if script sync changes w
     expect(f.fetcher).not.toHaveBeenCalled();
   } finally { f.close(); }
 });
+
+it("rechecks the locked shot after a first-last bridge review, before any dispatch", () => {
+  const f = fixture();
+  try {
+    const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rrsAAAAASUVORK5CYII=", "base64");
+    const file = join(f.root, "start.png");
+    writeFileSync(file, bytes);
+    f.projects.importShotTakeFromPath({ ...f.ids, kind: "image", sourceFilePath: file });
+    writeFileSync(join(f.ws.dirPath, "assets/end.png"), bytes);
+    f.projects.updateShot({ ...f.ids, videoGenMode: "first_last", endFrameMediaPath: "assets/end.png" });
+    const plan = f.prepare();
+    expect(plan.lockedInput.finalPrompt).toContain("[首尾帧物理桥接]");
+    expect(plan.preprodChecks?.some(check => check.id === "first_last_feasibility")).toBe(true);
+    expect(f.queue.detectPlanDrift(plan)).toEqual({ drifted: false, reasons: [] });
+    f.projects.updateShot({ ...f.ids, locked: true });
+    expect(f.queue.detectPlanDrift(plan).reasons).toContain("镜头已单镜锁定");
+    expect(f.fetcher).not.toHaveBeenCalled();
+  } finally { f.close(); }
+});

@@ -1,14 +1,16 @@
 import { useEffect, useState } from "react";
-import { Check, Clapperboard, Film, Image as ImageIcon, Loader2, Sparkles, Star, Wand2, X } from "lucide-react";
+import { Check, Clapperboard, Film, Image as ImageIcon, Loader2, Lock, Sparkles, Star, Unlock, Wand2, X } from "lucide-react";
 import { evaluatePerformanceSheetState } from "@shared/performance-sheet";
 import type { Shot } from "@shared/types/domain";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
+import { DialogueDirectorStrip } from "./DialogueDirectorStrip";
 import { ShotReworkImpactCard } from "../../components/ShotReworkImpactCard";
 import { ShotPerformanceSheetBox } from "./ShotPerformanceSheetBox";
 
 export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
   const workspace = useStudioStore((s) => s.workspace);
+  const saving = useStudioStore((s) => s.saveState === "saving" || s.saveState === "error");
   const editShot = useStudioStore((s) => s.editShot);
   const loadingShotId = useAiGenerationStore((s) => s.actionPolishLoadingShotId);
   const actionPolishProposal = useAiGenerationStore((s) => s.actionPolishProposal);
@@ -29,6 +31,7 @@ export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
       : null;
 
   const isPaidVideo = (currentShot.videoPlanMode ?? "paid_video") === "paid_video";
+  const isLocked = Boolean(currentShot.locked);
   const perfState = workspace ? evaluatePerformanceSheetState(workspace, currentShot).status : "none";
 
   function applyPolish() {
@@ -50,7 +53,23 @@ export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
       <div className="grid grid-cols-2 gap-1.5">
         <button
           type="button"
-          data-testid="toggle-shot-key-beat"
+          data-testid="toggle-shot-lock"
+          aria-pressed={isLocked}
+          disabled={saving}
+          onClick={() => editShot({ shotId: currentShot.id, locked: !isLocked })}
+          title={saving ? "请先完成当前修改的保存" : isLocked ? "已单镜锁定：批量生图/生视频、导演重拆、删除和选版改动都会跳过本镜（点击解锁）" : "锁定已满意的镜头，防止批量重拍或导演重拆误改本镜"}
+          className={`col-span-2 aivora-pressable h-7 px-2 rounded-md text-[11px] border inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+            isLocked
+              ? "bg-[var(--accent-amber-soft)] border-[var(--accent-amber-border)] text-[var(--accent-amber-text)] font-medium"
+              : "bg-[var(--bg-inset)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+          }`}
+        >
+          {isLocked ? <Lock className="w-3 h-3 shrink-0" /> : <Unlock className="w-3 h-3 shrink-0" />}
+          <span className="truncate">{isLocked ? "已单镜锁定（点击解锁）" : "锁定本镜防误改"}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="toggle-shot-key-beat" disabled={isLocked}
           onClick={() =>
             editShot({
               shotId: currentShot.id,
@@ -75,7 +94,7 @@ export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
 
         <button
           type="button"
-          data-testid="toggle-shot-video-mode"
+          data-testid="toggle-shot-video-mode" disabled={isLocked}
           onClick={() =>
             editShot({
               shotId: currentShot.id,
@@ -106,7 +125,7 @@ export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
         <button
           type="button"
           data-testid="btn-action-polish"
-          disabled={isLoadingThisShot}
+          disabled={isLoadingThisShot || isLocked}
           onClick={() => void proposeActionPolish(currentShot.id)}
           className="aivora-pressable h-7 px-1.5 rounded-md text-[11px] bg-[var(--bg-inset)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
           title="仅对当前复杂动作镜做起势→发力→定格三拍细化（仅给提案，不自动改写）"
@@ -183,7 +202,7 @@ export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
             </button>
             <button
               type="button"
-              data-testid="accept-action-polish"
+              data-testid="accept-action-polish" disabled={isLocked}
               onClick={applyPolish}
               className="btn-primary h-6 px-2.5 text-[11px]"
             >
@@ -193,6 +212,7 @@ export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
           </div>
         </div>
       )}
+      {workspace && <DialogueDirectorStrip workspace={workspace} shot={currentShot} />}
       {workspace && <ShotReworkImpactCard workspace={workspace} shotId={currentShot.id} />}
     </div>
   );

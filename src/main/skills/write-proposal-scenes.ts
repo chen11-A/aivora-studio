@@ -135,8 +135,12 @@ export function writeProposalScenes({
 
       if (existingShot) {
         keptShotIds.add(existingShot.id);
-        appliedShotsForContinuity.push({ shotId: existingShot.id, proposed: sh });
         preservedShotsCount += 1;
+        if (existingShot.locked) {
+          if (existingShot.sceneId !== scId || existingShot.orderIndex !== idx) throw new Error("已锁定镜头不能被导演重拆移动，请先解锁。");
+          continue;
+        }
+        appliedShotsForContinuity.push({ shotId: existingShot.id, proposed: sh });
         const subtitleChoice = approvedFieldChoices[`${existingShot.id}:subtitle`];
         const mergedSubtitle =
           subtitleChoice === "keep"

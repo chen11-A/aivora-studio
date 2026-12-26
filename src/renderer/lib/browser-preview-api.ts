@@ -485,6 +485,8 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     ...createV33SpatialPreviewApi(),
     ...createV33SafetyPreviewApi(),
     ...createV33StoryPreviewApi(),
+    splitLongTakeMultiCut: desktopOnly("请在桌面端使用长原片多切点拆分"),
+    assignSharedTakeSegments: desktopOnly("请在桌面端分发共享长原片候选"),
     mediaUrl: (_projectId, relativePath) => relativePath,
     resolveDroppedFilePath: () => null,
   };

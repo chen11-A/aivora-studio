@@ -90,15 +90,19 @@ describe("v3.2 unified IPC contract & round-trip wiring", () => {
     expect(IPC_INVOKE_SPEC.importAssetImage).toBe(IPC_CHANNELS.IMPORT_ASSET_IMAGE);
   });
 
-  it("protects both added actions with the same frame check and refuses absent approval or target", async () => {
+  it("protects added actions with the same frame check and refuses absent approval or target", async () => {
     const { projects, event } = createHarness();
     const ws = projects.createProject({ name: "核对 IPC", aspectRatio: "9:16" });
     const projectId = ws.project.id;
     for (const channel of [
       IPC_INVOKE_SPEC.prepareSceneSpatialWorld, IPC_INVOKE_SPEC.generateSceneSpatialWorld,
+      IPC_INVOKE_SPEC.splitLongTakeMultiCut, IPC_INVOKE_SPEC.assignSharedTakeSegments,
       IPC_INVOKE_SPEC.rejectSeamCandidate, IPC_INVOKE_SPEC.importShotTake,
     ]) {
       expect(() => handlers.get(channel)!({ ...event, senderFrame: {} }, {})).toThrow("未授权");
+    }
+    for (const key of ["splitLongTakeMultiCut", "assignSharedTakeSegments"] as const) {
+      await expect(handlers.get(IPC_INVOKE_SPEC[key])!(event, { projectId })).rejects.toThrow();
     }
     const request = { projectId, assetId: "missing", mode: "mesh" };
     expect(await handlers.get(IPC_INVOKE_SPEC.prepareSceneSpatialWorld)!(event, request)).toMatchObject({ ok: false });

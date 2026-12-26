@@ -1,3 +1,4 @@
+import { assertShotUnlocked } from "./shot-lock-ops";
 import { isKnownSpatialImage } from "./spatial-import-origin";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -236,6 +237,7 @@ export function importShotTakeInDb(
   );
   if (!shot) throw new Error("镜头不存在");
 
+  if (!input.preserveExistingSelection) assertShotUnlocked(db, input.shotId, "导入并直接采用素材");
   const allowed =
     input.kind === "video"
       ? ALLOWED_VIDEO_EXTS

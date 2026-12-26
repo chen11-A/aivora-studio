@@ -84,7 +84,7 @@ function setup(channel: string) {
   const rows = () => projects.withProjectDb(projectId, db => db.all(
     "SELECT status, reserved_cents, settled_cents, dispatched_to_network, remote_task_id, note FROM budget_ledger",
   ));
-  return { projectId, submit, send, rows, dir: ws.dirPath };
+  return { projectId, shotId, submit, send, rows, dir: ws.dirPath };
 }
 
 it.each(actions)("%s 预占后改价或冻结均不得派发", async channel => {
@@ -165,4 +165,12 @@ it("已核实的结算不被迟到的下载错误覆写", async () => {
   });
   expect((await submit()).ok).toBe(false);
   expect(rows()[0]).toMatchObject({ status: "settled", settled_cents: 3 });
+});
+
+it.each(actions)("%s 锁定镜头不预占也不发送", async channel => {
+  const { projectId, shotId, submit, send, rows } = setup(channel);
+  projects.updateShot({ projectId, shotId, locked: true });
+  expect(await submit()).toMatchObject({ ok: false, message: expect.stringContaining("锁定") });
+  expect(send).not.toHaveBeenCalled();
+  expect(rows()).toHaveLength(0);
 });

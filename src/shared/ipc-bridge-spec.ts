@@ -181,6 +181,8 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   dismissExternalInboxItem: IPC_CHANNELS.INBOX_DISMISS_ITEM,
   updateTakeMeta: IPC_CHANNELS.TAKE_UPDATE_META,
   deleteCandidateTake: IPC_CHANNELS.TAKE_DELETE_CANDIDATE,
+  splitLongTakeMultiCut: IPC_CHANNELS.SPLIT_LONG_TAKE_MULTI_CUT,
+  assignSharedTakeSegments: IPC_CHANNELS.ASSIGN_SHARED_TAKE_SEGMENTS,
   listInterruptedDirectorScenes: IPC_CHANNELS.LIST_INTERRUPTED_DIRECTOR_SCENES,
   resolveInterruptedDirectorScene: IPC_CHANNELS.RESOLVE_INTERRUPTED_DIRECTOR_SCENE,
   listUnknownTextLedgerReviews: IPC_CHANNELS.LIST_UNKNOWN_TEXT_LEDGER,

@@ -68,7 +68,7 @@ export function selectEpisodeHistorySummary(
 function extractShotBeforePatch(shot: Shot, patch: Omit<UpdateShotInput, "projectId">): Omit<UpdateShotInput, "projectId"> {
   const before: Record<string, unknown> = { shotId: shot.id };
   for (const key of Object.keys(patch)) {
-    if (key !== "shotId") before[key] = (shot as Record<string, unknown>)[key];
+    if (key !== "shotId") before[key] = key === "locked" ? Boolean(shot.locked) : (shot as Record<string, unknown>)[key];
   }
   return before as Omit<UpdateShotInput, "projectId">;
 }
@@ -101,6 +101,7 @@ interface EditHistoryStore {
 }
 
 function inferShotPatchLabel(patch: Omit<UpdateShotInput, "projectId">): string {
+  if ("locked" in patch) return patch.locked ? "锁定镜头" : "解锁镜头";
   if ("trimInSec" in patch || "trimOutSec" in patch) return "裁切入出点";
   if ("playbackRate" in patch) return "调整镜头变速";
   if ("freezeTailSec" in patch) return "调整末帧定格";

@@ -139,17 +139,20 @@ export function analyzeShotReworkImpact(
     const depShot = workspace.shots.find((s) => s.id === depId);
     if (!depShot || classifiedIds.has(depId)) continue;
     classifiedIds.add(depId);
-    const depFrozen = frozenByEp.get(depShot.episodeId) ?? false;
+    const depFrozen = (frozenByEp.get(depShot.episodeId) ?? false) && depShot.episodeId !== episodeId;
+    const isProtected = depFrozen || Boolean(depShot.locked);
     const item: ReworkImpactItem = {
       shot: depShot,
       episodeId: depShot.episodeId,
       episodeTitle: epTitleById.get(depShot.episodeId) ?? "未知分集",
-      effect: depFrozen && depShot.episodeId !== episodeId ? "keep_frozen" : "direct",
+      effect: isProtected ? "keep_frozen" : "direct",
       viaShotIds: via,
       reasons: [
-        depFrozen && depShot.episodeId !== episodeId
-          ? "所属分集已正式签核冻结，保持原样不自动改动"
-          : "首帧/接缝链直接承接目标镜末帧，换画后建议一并核对或重做候选",
+        depShot.locked
+          ? "已单镜锁定保护，保持原样不自动改动"
+          : depFrozen
+            ? "所属分集已正式签核冻结，保持原样不自动改动"
+            : "首帧/接缝链直接承接目标镜末帧，换画后建议一并核对或重做候选",
       ],
       evidenceRef: `seam:${via.join("->")}->${depShot.id}`,
     };
@@ -257,7 +260,8 @@ export function analyzeAssetReworkImpact(
   const seen = new Set<string>();
 
   for (const shot of workspace.shots) {
-    const epFrozen = frozenByEp.get(shot.episodeId) ?? false;
+    const epFrozen = (frozenByEp.get(shot.episodeId) ?? false) || Boolean(shot.locked);
+    const frozenReason = shot.locked ? "该镜头已单镜锁定保护，保持原版本不动（零写入）" : "该分集已正式签核/交付冻结，保持原版本不动（零写入）";
     const epTitle = epTitleById.get(shot.episodeId) ?? "未知分集";
     const boundVariantId = shot.assetVariantMap?.[asset.id] ?? null;
     const directAssetRef =
@@ -275,7 +279,7 @@ export function analyzeAssetReworkImpact(
           episodeTitle: epTitle,
           effect: "keep_frozen",
           viaShotIds: [],
-          reasons: ["该分集已正式签核/交付冻结，保持原版本不动（零写入）"],
+          reasons: [frozenReason],
           evidenceRef: `frozen:${shot.episodeId}:${shot.id}`,
         });
       } else {
@@ -302,7 +306,7 @@ export function analyzeAssetReworkImpact(
           episodeTitle: epTitle,
           effect: "keep_frozen",
           viaShotIds: [],
-          reasons: ["引用角色但所属分集已签核冻结，保持原样"],
+          reasons: [shot.locked ? "引用角色但该镜头已单镜锁定，保持原样" : "引用角色但所属分集已签核冻结，保持原样"],
           evidenceRef: `frozen:${shot.episodeId}:${shot.id}`,
         });
       } else {
@@ -326,7 +330,7 @@ export function analyzeAssetReworkImpact(
     const depShot = workspace.shots.find((s) => s.id === depId);
     if (!depShot) continue;
     seen.add(depId);
-    const epFrozen = frozenByEp.get(depShot.episodeId) ?? false;
+    const epFrozen = (frozenByEp.get(depShot.episodeId) ?? false) || Boolean(depShot.locked);
     const epTitle = epTitleById.get(depShot.episodeId) ?? "未知分集";
     if (epFrozen) {
       keepFrozen.push({
@@ -335,7 +339,7 @@ export function analyzeAssetReworkImpact(
         episodeTitle: epTitle,
         effect: "keep_frozen",
         viaShotIds: via,
-        reasons: ["下游接缝依赖，但所属分集已签核冻结，保持原样"],
+        reasons: [depShot.locked ? "下游接缝依赖，但该镜头已单镜锁定，保持原样" : "下游接缝依赖，但所属分集已签核冻结，保持原样"],
         evidenceRef: `frozen-seam:${via.join("->")}->${depShot.id}`,
       });
     } else {

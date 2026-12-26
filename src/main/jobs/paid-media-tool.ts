@@ -31,6 +31,7 @@ type ToolInput = {
 
 export async function runPaidMediaTool(input: ToolInput) {
   const { projects, globalConfig, projectId, shot, capability, sourceId, modelId, creds } = input;
+  if (shot.locked) return { ok: false, message: "当前镜头已锁定，请先解锁再提交付费处理。" };
   const quote = quotePaidAction({ kind: capability, durationSec: shot.durationSec, modelId });
   let ledgerId: string | undefined;
   let release: (() => void) | undefined;
@@ -88,7 +89,7 @@ export async function runPaidMediaTool(input: ToolInput) {
       const id = ledgerId;
       projects.withProjectDb(projectId, db => db.transaction(() => {
         if (!dispatched) return releaseUnsentBudget(db, id, reason.slice(0, 200));
-        const current = db.get<{status: string}>("SELECT status FROM budget_ledger WHERE id = ? AND project_id = ? AND dispatch_id = ? AND dispatched_to_network = 1", id, projectId, dispatchId);
+        const current = db.get<{status: string}>("SELECT status FROM budget_ledger WHERE id = ? AND project_id = ? AND dispatch_id = ? AND dispatched_to_network = 1", id, projectId, dispatchId ?? null);
         if (current?.status === "reserved") {
           settleBudgetEntry(db, id, unknown ? "unknown" : "failed", { remoteTaskId, note: message.slice(0, 200) });
         }

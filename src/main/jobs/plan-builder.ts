@@ -1,3 +1,4 @@
+import { evaluateFirstLastFeasibility } from "../../shared/first-last-feasibility";
 import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "../../shared/script-sync";
 import { buildPreprodChecks } from "./preprod-check-summary";
 import { firstFrameCriticalBlock } from "./first-frame-critical-review";
@@ -296,9 +297,11 @@ export function buildGenerationPlan(params: {
       : "";
   const baseVisualPrompt = applyMultiRefSlotHeader({
     prompt: applyMotionOnlyDistillation(prepared.finalPrompt, shot, input.kind, Boolean(confirmedFirstFrame),
-        confirmedFirstFrame?.providerInfo === COMPOSITION_TRIAL_LABEL, performance.coversSource),
+        confirmedFirstFrame?.providerInfo === COMPOSITION_TRIAL_LABEL, performance.coversSource,
+        videoGenMode, Boolean(endFramePath), Boolean(performance.digest)),
     kind: input.kind,
     protocol,
+    modelId,
     videoGenMode,
     orderedReferenceItems: prepared.orderedReferenceItems,
   });
@@ -390,6 +393,7 @@ export function buildGenerationPlan(params: {
     .digest("hex");
 
   if (hasRejectedMedia(ws, [lockedInput.firstFrameMediaSha256, lockedInput.lastFrameMediaSha256, lockedInput.referenceVideoMediaSha256, lockedInput.referenceMediaSha256, ...(lockedInput.referenceItems ?? []).map((item) => item.mediaSha256)])) blockingReason = "参考素材包含已拒绝的内容，请选择其他参考后重新确认。";
+  if (!blockingReason && shot?.locked) blockingReason = "当前镜头已单镜锁定，请解锁后再生成新候选。";
   if (!blockingReason && activeInputHashes.has(inputSha256)) {
     blockingReason = "相同参数的生成任务正在运行中，为防重复扣费已拦截重复提交。";
   }
@@ -447,6 +451,7 @@ export function buildGenerationPlan(params: {
       continuityDirectives: compiledContinuity.directives,
       hasVisualSpec: Boolean(afterExt.extraInputHashParts.visualSpecDigest),
       storyFactBound: Boolean(afterExt.extraInputHashParts.storyFactBindingDigest),
+      firstLastFeasibility: shot && input.kind === "video" ? evaluateFirstLastFeasibility(ws, shot) : null,
       storyFactMessage: afterExt.notices.find(n => /故事事实|知情|事实分支/.test(n)),
       modelId, modelPolicyNotice, blockingReason, flowExportOnly,
     }),

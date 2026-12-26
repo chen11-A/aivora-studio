@@ -24,6 +24,8 @@ export const V3_IPC_CHANNELS = {
   INBOX_DISMISS_ITEM: "aivora:v3:inbox-dismiss",
   TAKE_UPDATE_META: "aivora:v3:take-update-meta",
   TAKE_DELETE_CANDIDATE: "aivora:v3:take-delete-candidate",
+  SPLIT_LONG_TAKE_MULTI_CUT: "aivora:v3:split-long-take-multi-cut",
+  ASSIGN_SHARED_TAKE_SEGMENTS: "aivora:v3:assign-shared-take-segments",
 } as const;
 
 export type AudioFirstSyncShotResult = {
@@ -177,6 +179,19 @@ export interface V3DesktopApiMethods {
     shotId: string;
     takeId: string;
   }) => Promise<{ ok: boolean; workspace?: ProjectWorkspace; message: string }>;
+  splitLongTakeMultiCut: (input: {
+    projectId: string;
+    shotId: string;
+    expectedTakeId: string;
+    expectedTrimInSec: number;
+    expectedTrimOutSec: number;
+    cutPointsSec: number[];
+  }) => Promise<{ ok: boolean; shotIds?: string[]; workspace?: ProjectWorkspace; message: string }>;
+  assignSharedTakeSegments: (input: {
+    projectId: string;
+    sourceTakeId: string;
+    assignments: Array<{ shotId: string; trimInSec: number; trimOutSec: number }>;
+  }) => Promise<{ ok: boolean; assignedShotIds?: string[]; skippedLockedShotIds?: string[]; workspace?: ProjectWorkspace; message: string }>;
 }
 
 export type MediaFilmstripResult = {

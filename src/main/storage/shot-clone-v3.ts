@@ -12,6 +12,8 @@ export function copyShotV3Bindings(db: SqliteDriver, source: Record<string, unkn
   db.run(`UPDATE shots SET audio_mode = ?, asset_variant_map_json = ?, model_override_json = ?, seam_state_json = ? WHERE id = ?`,
     (source.audio_mode as string | null) ?? null, (source.asset_variant_map_json as string | null) ?? null,
     (source.model_override_json as string | null) ?? null, (source.seam_state_json as string | null) ?? null, targetId);
+  db.run("UPDATE shots SET frame_cadence = ?, visible_text_constraint = ? WHERE id = ?",
+    (source.frame_cadence as string | null) ?? null, (source.visible_text_constraint as string | null) ?? null, targetId);
   if (duplicate) db.run(`UPDATE shots SET dialogue_turns_json = ?, continuity_plan_json = ? WHERE id = ?`,
     (source.dialogue_turns_json as string | null) ?? null, (source.continuity_plan_json as string | null) ?? null, targetId);
 }

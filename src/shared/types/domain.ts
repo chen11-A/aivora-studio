@@ -11,13 +11,13 @@ import {
 } from "./v24-cinematics";
 import {
   AssetVariantSchema, AssetVoiceProfileSchema, DialogueTurnSchema, ShotAudioModeSchema,
-  ShotContinuityPlanSchema, ShotModelOverrideSchema, ShotSeamStateSchema,
+  ShotContinuityPlanSchema, ShotFrameCadenceSchema, ShotModelOverrideSchema, ShotSeamStateSchema,
 } from "./v3-production";
 export {
   AssetVariantSchema, AssetVoiceProfileSchema, DialogueTurnSchema, ShotAudioModeSchema,
-  ShotContinuityPlanSchema, ShotModelOverrideSchema, ShotSeamStateSchema,
+  ShotContinuityPlanSchema, ShotFrameCadenceSchema, ShotModelOverrideSchema, ShotSeamStateSchema,
   type AssetVariant, type AssetVoiceProfile, type DialogueTurn, type ShotAudioMode,
-  type ShotContinuityPlan, type ShotModelOverride, type ShotSeamState,
+  type ShotContinuityPlan, type ShotFrameCadence, type ShotModelOverride, type ShotSeamState,
 } from "./v3-production";
 export {
   ColorGradePresetSchema,
@@ -354,6 +354,7 @@ export const ShotSchema = z.object({
   selectedImageTakeId: z.string().nullable().default(null),
   selectedVideoTakeId: z.string().nullable().default(null),
   selectedSpeechTakeId: z.string().nullable().default(null),
+  locked: z.boolean().optional(), frameCadence: ShotFrameCadenceSchema.optional(), visibleTextConstraint: z.string().max(240).optional(),
   updatedAt: z.string(),
 });
 export type Shot = z.infer<typeof ShotSchema>;
@@ -473,6 +474,7 @@ export const UpdateShotInputSchema = z.object({
   requiredRefAssetIds: z.array(z.string()).optional(),
   selectedImageTakeId: z.string().nullable().optional(), selectedVideoTakeId: z.string().nullable().optional(), selectedSpeechTakeId: z.string().nullable().optional(),
   dialogueTurns: z.array(DialogueTurnSchema).max(24).optional(), assetVariantMap: z.record(z.string(), z.string()).optional(), modelOverride: ShotModelOverrideSchema.nullable().optional(),
+  locked: z.boolean().optional(), frameCadence: ShotFrameCadenceSchema.optional(), visibleTextConstraint: z.string().max(240).optional(),
 });
 export type UpdateShotInput = z.infer<typeof UpdateShotInputSchema>;
 export const UpdateAssetInputSchema = z.object({

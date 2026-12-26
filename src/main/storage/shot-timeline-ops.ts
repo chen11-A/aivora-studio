@@ -77,11 +77,12 @@ function cloneShotTakes(
     const newId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
     idMap.set(String(tk.id), newId);
     db.run(
-      `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at, rejected, has_audio, width, height, rating, favorite)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       newId, targetShotId, kind, Number(tk.version_number ?? 1), String(tk.media_path),
       (tk.media_sha256 as string | null) ?? null, String(tk.prompt_snapshot ?? ""), String(tk.provider_info ?? ""),
       Number(tk.is_selected ?? 0), tk.duration_sec === null || tk.duration_sec === undefined ? null : Number(tk.duration_sec), opts.now,
+      Number(tk.rejected ?? 0), tk.has_audio as number | null, tk.width as number | null, tk.height as number | null, Number(tk.rating ?? 0), Number(tk.favorite ?? 0),
     );
   }
   const srcRow = db.get<Record<string, unknown>>(
@@ -175,6 +176,7 @@ function splitLocked(db: SqliteDriver, input: Parameters<typeof splitShotAtTimeI
   const row = db.get<Record<string, unknown>>(`SELECT * FROM shots WHERE id = ?`, input.shotId);
   if (!row) throw new Error("镜头不存在");
 
+  if (Number(row.locked ?? 0) === 1) throw new Error("当前镜头已锁定，无法切分，请先解锁。");
   const splitPlan = planShotSplit(
     {
       durationSec: Number(row.duration_sec ?? 3),

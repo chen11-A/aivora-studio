@@ -40,6 +40,40 @@ export function distillMotionOnlyVideoPrompt(params: {
     .join("；");
 }
 
+/**
+ * Mode-specific prompt builder for `first_last` bridging (v3.2 P0-2):
+ * Focuses strictly on the continuous physical transition path from the locked start frame to the
+ * locked end frame, explicitly discouraging morphing / crossfade shortcuts.
+ */
+export function compileFirstLastBridgePrompt(params: {
+  visualPrompt: string;
+  openingState?: string;
+  endingState?: string;
+  cameraMove?: string;
+  durationSec?: number;
+}): string {
+  const raw = params.visualPrompt.trim();
+  const stripped = raw
+    .replace(STATIC_APPEARANCE_CLAUSES, "")
+    .replace(/[，,；;]{2,}/g, "，")
+    .replace(/^[，,；;、\s]+|[，,；;、\s]+$/g, "")
+    .trim();
+  const motionCore = stripped.length >= 6 ? stripped : raw;
+  const cam = params.cameraMove && params.cameraMove !== "固定" ? `镜头${params.cameraMove}` : "固定机位";
+  const dur = params.durationSec ? `在 ${params.durationSec}s 内` : "";
+  const stateLine =
+    params.openingState?.trim() && params.endingState?.trim()
+      ? `从「${params.openingState.trim()}」自然连续过渡到「${params.endingState.trim()}」`
+      : "";
+  return [
+    `[首尾帧物理桥接] ${cam}${dur ? `，${dur}` : ""}完成连续物理运动：${motionCore}`,
+    stateLine,
+    "首尾帧之间必须通过真实肢体位移与物体因果运动衔接，保持背景透视与光影连续，禁止画面交叉淡化、叠化或瞬间跳切。",
+  ]
+    .filter(Boolean)
+    .join("；");
+}
+
 export function buildCleanGridStoryboardPrompt(params: {
   layout: "2x2" | "3x3";
   sceneTitle: string;

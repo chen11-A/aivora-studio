@@ -76,6 +76,7 @@ export function detectGenerationPlanDrift(
   if (!shot) {
     return { drifted: true, reasons: ["镜头已删除"] };
   }
+  if (shot.locked) reasons.push("镜头已单镜锁定");
   if (evaluateEpisodeScriptSyncStatus(ws, shot.episodeId).isStale) reasons.push(STALE_SCRIPT_GENERATION_MESSAGE);
   if (plan.kind === "video") {
     const critical = firstFrameCriticalBlock(ws, shot);
@@ -203,9 +204,11 @@ export function detectGenerationPlanDrift(
       ).split("\n[镜头导演与音画指令]")[0] ?? locked.finalPrompt;
     const curBasePrompt = applyMultiRefSlotHeader({
       prompt: applyMotionOnlyDistillation(prepared.finalPrompt, shot, plan.kind, Boolean(confirmedFirstFrame),
-        confirmedFirstFrame?.providerInfo === COMPOSITION_TRIAL_LABEL, performance.coversSource),
+        confirmedFirstFrame?.providerInfo === COMPOSITION_TRIAL_LABEL, performance.coversSource,
+        curVideoGenMode, Boolean(curEndFramePath), Boolean(performance.digest)),
       kind: plan.kind,
       protocol: plan.protocol,
+      modelId: plan.modelId,
       videoGenMode: curVideoGenMode,
       orderedReferenceItems: prepared.orderedReferenceItems,
     });

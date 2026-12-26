@@ -407,6 +407,7 @@ export function applyDirectorProposalToDb(
 
         for (const oldShot of prevShots) {
           if (!keptShotIds.has(oldShot.id)) {
+            if (oldShot.locked) throw new Error(`已锁定镜头「${oldShot.title}」不能被导演重拆删除，请先解锁后再应用提案。`);
             assertNoShotLinkedRows(db, oldShot.id);
             if (hasSplitTable) {
               db.run(`DELETE FROM director_split_dialogue_approvals WHERE shot_id = ?`, oldShot.id);
