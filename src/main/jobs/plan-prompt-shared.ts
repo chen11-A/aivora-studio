@@ -22,11 +22,14 @@ export function resolveSpatialGuideImagePath(shot: Shot | null | undefined, kind
 }
 
 /** With a confirmed first frame, video prompts keep only motion/camera intent (appearance is already in the image). */
-export function applyMotionOnlyDistillation(finalPrompt: string, shot: Shot | null | undefined, kind: string, hasConfirmedFirstFrame: boolean, compositionTrial = false): string {
+export function applyMotionOnlyDistillation(finalPrompt: string, shot: Shot | null | undefined, kind: string, hasConfirmedFirstFrame: boolean, compositionTrial = false, coveredByBeats = false): string {
   if (!shot || kind !== "video" || !hasConfirmedFirstFrame) return finalPrompt;
   if (compositionTrial) return "【仅构图试验】首帧为占位示意，仅验证机位、站位和运动，不能据此确定角色身份或造型。\n" + finalPrompt;
   const source = shot.visualPrompt.trim() || shot.title;
   if (!source || !finalPrompt.includes(source)) return finalPrompt;
+  if (coveredByBeats) {
+    return finalPrompt.replace(source, "手部动作依照下方完整节拍，延续首帧可见主体的位置、遮挡关系与光影。保持取景范围，画外人物状态不需要另切镜头或抬镜露脸。整镜时长 " + shot.durationSec + " 秒。");
+  }
   const distilled = distillMotionOnlyVideoPrompt({
     visualPrompt: shot.visualPrompt,
     cameraMove: shot.cameraMove,

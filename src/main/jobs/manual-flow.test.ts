@@ -1,3 +1,5 @@
+import { scopeHandActions } from "./scoped-video-action";
+import { buildOfflinePerformanceSheet } from "../skills/performance-sheet";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -98,5 +100,23 @@ it("retains camera and lighting but omits face directions when only hands are in
     expect(compileSpatialBlockingPromptLine(spatial, "人物面部特写")).toContain("固定为");
     expect(distillMotionOnlyVideoPrompt({ visualPrompt: hand, hasLockedFirstFrame: true })).not.toContain("五官");
     expect(distillMotionOnlyVideoPrompt({ visualPrompt: "人物面部特写", hasLockedFirstFrame: true })).toContain("五官");
+  } finally { f.close(); }
+});
+
+it("keeps post-only subtitles in the local review, with one copy of each timed hand action", () => {
+  const f = fixture();
+  try {
+    const visualPrompt = "手部特写，手指轻触纸条。用结尾字幕衔接下一幕，翻到夹页时只露出一角旧纸，手指停一下，再抽出半张。纸贴在页上，手指应挡住纸边。保持四秒，末帧仍低头看书。不要在镜头里生成文字。";
+    const shot = f.projects.updateShot({ ...f.ids, visualPrompt });
+    const ws = f.projects.openProject(f.ids.projectId);
+    const sheet = buildOfflinePerformanceSheet(ws, shot);
+    const scoped = scopeHandActions(shot, sheet);
+    expect(scoped?.postNotes).toEqual(["用结尾字幕衔接下一幕"]);
+    expect(scoped?.sheet.beats.map(b => b.action).join("")).not.toMatch(/保持四秒|字幕/);
+    expect(scoped?.sheet.keepConstraints).toContain("手指应挡住纸边");
+    expect(scopeHandActions(shot, { ...sheet, sourceMode: "ai" })).toBeNull();
+    expect(scopeHandActions(shot, { ...sheet, beats: sheet.beats.slice(1) })).toBeNull();
+    expect(scopeHandActions({ ...shot, visualPrompt: "“" + visualPrompt + "”" }, sheet)).toBeNull();
+    expect(sheet.beats.map(b => b.action).join("")).toBe(visualPrompt);
   } finally { f.close(); }
 });

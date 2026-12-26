@@ -12,9 +12,8 @@ import {
   resolveConfirmedFirstFrameTake,
   resolveShotSpeechVoiceId,
 } from "../../shared/media-selection";
-import { evaluatePerformanceSheetState } from "../../shared/performance-sheet";
+import { preparePerformanceSheet } from "./plan-performance-sheet";
 import {
-  buildCompactPerformanceBlock,
   buildShotEndFramePrompt,
   compileEffectiveNegativePrompt,
 } from "../../shared/prompt-compiler";
@@ -123,6 +122,7 @@ export function detectGenerationPlanDrift(
   }
 
   const isEndFrameImage = plan.kind === "image" && (plan.targetRole ?? locked.targetRole) === "end_frame";
+  const performance = preparePerformanceSheet(ws, shot, plan.kind);
   const confirmedFirstFrame =
     plan.kind === "video" || isEndFrameImage
       ? resolveConfirmedFirstFrameTake(shot, ws.takes)
@@ -166,16 +166,8 @@ export function detectGenerationPlanDrift(
       reasons.push("原生音画开关");
     }
     if (locked.performanceSheetDigest !== undefined || shot.performanceSheet) {
-      const perfState = evaluatePerformanceSheetState(ws, shot);
-      if (perfState.status === "needs_review") reasons.push("表演单待复核");
-      const curPerfDigest =
-        shot.performanceSheet && perfState.status === "ready"
-          ? `${perfState.currentDigest}:${createHash("sha256")
-              .update(`\n${buildCompactPerformanceBlock(shot.performanceSheet)}`)
-              .digest("hex")
-              .slice(0, 16)}`
-          : null;
-      if (curPerfDigest !== locked.performanceSheetDigest) {
+      if (performance.blockingReason) reasons.push("表演单待复核");
+      if (performance.digest !== locked.performanceSheetDigest) {
         reasons.push("单镜表演单");
       }
     }
@@ -204,7 +196,7 @@ export function detectGenerationPlanDrift(
       ).split("\n[镜头导演与音画指令]")[0] ?? locked.finalPrompt;
     const curBasePrompt = applyMultiRefSlotHeader({
       prompt: applyMotionOnlyDistillation(prepared.finalPrompt, shot, plan.kind, Boolean(confirmedFirstFrame),
-        confirmedFirstFrame?.providerInfo === COMPOSITION_TRIAL_LABEL),
+        confirmedFirstFrame?.providerInfo === COMPOSITION_TRIAL_LABEL, performance.coversSource),
       kind: plan.kind,
       protocol: plan.protocol,
       videoGenMode: curVideoGenMode,

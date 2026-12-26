@@ -288,7 +288,7 @@ export function buildGenerationPlan(params: {
       : "";
   const baseVisualPrompt = applyMultiRefSlotHeader({
     prompt: applyMotionOnlyDistillation(prepared.finalPrompt, shot, input.kind, Boolean(confirmedFirstFrame),
-        confirmedFirstFrame?.providerInfo === COMPOSITION_TRIAL_LABEL),
+        confirmedFirstFrame?.providerInfo === COMPOSITION_TRIAL_LABEL, performance.coversSource),
     kind: input.kind,
     protocol,
     videoGenMode,

@@ -226,6 +226,7 @@ export type GenerationPlan = {
   lastFramePath?: string | null;
   referenceVideoPath?: string | null;
   nativeAudioEnabled?: boolean;
+  editOnlyNotes?: string[];
   usedPerformanceSheet?: boolean;
   performanceProfile?: import("./performance-sheet").PerformanceProfile;
   skippedStalePerformanceSheet?: boolean;

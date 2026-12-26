@@ -225,6 +225,11 @@ export function ConfirmJobModal() {
                 </span>
               </div>
             )}
+            {activePlan.editOnlyNotes?.map((note) => (
+              <p key={note} data-testid="post-production-note" className="text-[var(--accent-amber-text)]">
+                仅供后期，未发给视频模型，尚需核对字幕轨 · {note}
+              </p>
+            ))}
             {activePlan.kind === "video" && activePlan.usedPerformanceSheet && (
               <div className="flex justify-between gap-2" data-testid="confirm-plan-perf-sheet">
                 <span>单镜表演单</span>
