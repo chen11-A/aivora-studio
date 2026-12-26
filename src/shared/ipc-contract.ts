@@ -196,10 +196,9 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     sourceFilePath?: string;
   }) => Promise<{ ok: boolean; mediaPath?: string; workspace?: ProjectWorkspace; message: string }>;
   previewShotSeam: (input: {
-    projectId: string;
-    episodeId: string;
-    shotId: string;
-  }) => Promise<{ ok: boolean; mediaPath?: string; reviewDigest?: string; durationSec?: number; message: string }>;
+    projectId: string; episodeId: string;
+    shotId: string; measure?: boolean;
+  }) => Promise<{ ok: boolean; mediaPath?: string; reviewDigest?: string; durationSec?: number; probe?: import("./hybrid-join").JoinProbe; message: string }>;
 
   // External web workflow pack export & drop-folder batch import
   exportExternalShotPack: (input: {

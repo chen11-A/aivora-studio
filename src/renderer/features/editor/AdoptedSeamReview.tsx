@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import type { JoinProbe } from "@shared/hybrid-join";
+import { HybridJoinReview } from "./HybridJoinReview";
 import type { SeamContinuityAudit } from "@shared/seam-continuity-audit";
 import type { ReviewConfirmation } from "@shared/seam-evidence";
 import type { SeamVisualReviewStatus } from "@shared/types/continuity";
@@ -11,6 +13,8 @@ export function AdoptedSeamReview({ projectId, episodeId, audit, onReview }: {
   audit: SeamContinuityAudit;
   onReview: (status: SeamVisualReviewStatus, proof?: ReviewConfirmation) => void;
 }) {
+  const player = useRef<HTMLVideoElement>(null);
+  const [probe, setProbe] = useState<JoinProbe | null>();
   const [rendering, setRendering] = useState(false);
   const [problem, setProblem] = useState("");
   const [src, setSrc] = useState("");
@@ -21,21 +25,23 @@ export function AdoptedSeamReview({ projectId, episodeId, audit, onReview }: {
 
   function clear() {
     setSrc("");
+    setProbe(undefined);
     setWatched(false);
     setAction(false);
     setPicture(false);
   }
 
-  async function preview() {
+  async function preview(measure = false) {
     clear();
     setRendering(true);
     setProblem("");
     try {
       if (!await flushPendingSaves()) throw new Error("保存失败，请先重试保存。");
       const client = getDesktopClient();
-      const result = await client.previewShotSeam({ projectId, episodeId, shotId: audit.prevShotId });
+      const result = await client.previewShotSeam({ ...(measure ? {measure:true} : {}), projectId, episodeId, shotId: audit.prevShotId });
       if (!result.ok || !result.mediaPath) throw new Error(result.message || "接缝试片渲染失败");
       if (digest && result.reviewDigest !== digest) throw new Error("采用区间已变化，请刷新后重看。");
+      if (measure) setProbe(result.probe ?? null);
       setSrc(client.mediaUrl(projectId, result.mediaPath));
     } catch (error) {
       setProblem(error instanceof Error ? error.message : "接缝试片渲染失败");
@@ -48,11 +54,14 @@ export function AdoptedSeamReview({ projectId, episodeId, audit, onReview }: {
     <span>{audit.evidence?.label ?? "前后镜尚未都采用视频，只能预览，不能确认动作连贯。"}</span>
     {audit.visualNote && <span>{audit.visualNote}</span>}
     {problem && <span role="alert">{problem}</span>}
-    {!src ? <button type="button" data-testid="btn-preview-seam" className="btn-secondary h-6 text-[11px]"
-      disabled={rendering} onClick={() => void preview()}>
+    {!src ? <><button type="button" data-testid="btn-preview-seam" className="btn-secondary h-6 text-[11px]"
+      disabled={rendering} onClick={() => void preview(false)}>
       {rendering ? "渲染中…" : digest ? "核对采用片段" : "渲染接缝试片"}
-    </button> : <>
-      <video data-testid="seam-preview-player" src={src} controls autoPlay playsInline
+    </button>
+      <button type="button" disabled={rendering} className="btn-secondary h-6 text-[11px]" onClick={() => void preview(true)}>
+        比较接缝光影与声画间隔
+      </button></> : <>
+      <video ref={player} data-testid="seam-preview-player" src={src} controls autoPlay playsInline
         className="w-full max-h-[160px] object-contain bg-black"
         onError={() => { clear(); setProblem("无法播放接缝，请核对原片。"); }}
         onEnded={({ currentTarget: video }) => {
@@ -61,6 +70,9 @@ export function AdoptedSeamReview({ projectId, episodeId, audit, onReview }: {
           else setProblem("请从头连续播放，核对剪点前后的动作。");
         }}
         onPlay={() => setProblem("")} />
+      {probe && <HybridJoinReview probe={probe} video={() => player.current} />}
+      {probe === null && <p>本段取样不足或时长不符，未形成测量结果，请人工复核。</p>}
+      <p>接缝试片只含局部声音，整集字幕、配乐和环境声请另看混音版。</p>
       {digest && <fieldset disabled={!watched} className="flex flex-col gap-1">
         <label><input type="checkbox" checked={picture} onChange={(e) => setPicture(e.target.checked)} /> 景物、位置和方向接得上</label>
         <label><input type="checkbox" checked={action} onChange={(e) => setAction(e.target.checked)} /> 动作有来由，没有重演或倒置</label>

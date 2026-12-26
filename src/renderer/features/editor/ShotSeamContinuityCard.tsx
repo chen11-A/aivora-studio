@@ -1,3 +1,4 @@
+import { useStudioStore } from "../../store/useStudioStore";
 import type { ReviewConfirmation } from "@shared/seam-evidence";
 import { AdoptedSeamReview } from "./AdoptedSeamReview";
 import { AlertTriangle, Eye, Film, Play } from "lucide-react";
@@ -16,6 +17,13 @@ export function ShotSeamContinuityCard(props: {
 }) {
   const { audit, cutTimeSec, candidateCount = 0, onPlaySeam, onSetVisualStatus, onOpenContinuation } = props;
 
+  const sourceKey = useStudioStore(s => {
+    const w = s.workspace;
+    if (!w || w.project.id !== props.projectId) return "";
+    const target = (id: string) => w.shots.find(t => t.episodeId === props.episodeId && t.id === id);
+    return JSON.stringify([w.dirPath, target(audit.prevShotId), target(audit.nextShotId),
+      w.episodes.find(e => e.id === props.episodeId)?.colorGradePreset, audit.evidence?.digest]);
+  });
   const badgeCls =
     audit.visualStatus === "verified"
       ? "bg-[var(--accent-success-soft)] border-[var(--accent-success-border)] text-[var(--accent-success-text)]"
@@ -144,7 +152,7 @@ export function ShotSeamContinuityCard(props: {
           </button>
         )}
       </div>
-      <AdoptedSeamReview projectId={props.projectId} episodeId={props.episodeId} audit={audit} onReview={onSetVisualStatus} />
+      <AdoptedSeamReview key={sourceKey} projectId={props.projectId} episodeId={props.episodeId} audit={audit} onReview={onSetVisualStatus} />
     </div>
   );
 }

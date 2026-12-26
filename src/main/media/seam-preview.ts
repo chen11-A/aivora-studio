@@ -1,3 +1,7 @@
+import { measureJoin } from "./hybrid-join";
+import { joinClock, type JoinProbe } from "../../shared/hybrid-join";
+import { resolveConfinedMediaPath } from "./media-protocol";
+import { mergedOutputSha256 } from "./multi-episode-queue";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import { adoptedPair } from "../../shared/seam-evidence";
 import { createHash } from "node:crypto";
@@ -32,6 +36,7 @@ export type ShotSeamPreviewResult = {
   ok: boolean;
   mediaPath?: string;
   reviewDigest?: string;
+  probe?: JoinProbe;
   durationSec?: number;
   message: string;
 };
@@ -48,6 +53,7 @@ export async function renderShotSeamPreview(params: {
   projectDir: string;
   episodeId: string;
   shotId: string;
+  measure?: boolean;
 }): Promise<ShotSeamPreviewResult> {
   const ff = await probeFfmpegStatus();
   if (!ff.available || !ff.ffmpegPath || !ff.ffprobePath) {
@@ -154,10 +160,24 @@ export async function renderShotSeamPreview(params: {
   };
 
   const reviewDigest = adoptedPair(params.workspace, shotA, shotB)?.digest;
+  const checkSources = async () => {
+    const seen = new Map<string, string>();
+    for (const source of [takeA, takeB, speechA, speechB, preservedA, preservedB]) {
+      if (!source) continue;
+      const file = resolveConfinedMediaPath(params.projectDir, source.mediaPath);
+      if (!file || !source.mediaSha256) return false;
+      if (!seen.has(file)) seen.set(file, await mergedOutputSha256(file));
+      if (source.mediaSha256.toLowerCase() !== seen.get(file)) return false;
+    }
+    return true;
+  };
+  const invalid = {ok: false, message: "素材或声音缺少可核实的摘要，或内容已变。请重新核对选版。"};
+  if (params.measure && !await checkSources()) return invalid;
   const cacheKey = createHash("sha256")
     .update(
       JSON.stringify({
-        v: 6,
+        v: 7,
+        measuring: params.measure === true,
         snapshot: computeEpisodeExportSnapshotDigest(params.workspace, params.episodeId),
         cues: [sliceA.actionSfxCues, sliceB.actionSfxCues],
         reviewDigest,
@@ -213,12 +233,10 @@ export async function renderShotSeamPreview(params: {
   const relPath = `.cache/seam-previews/seam_${cacheKey}.mp4`;
   const absOut = path.join(params.projectDir, relPath);
   const seamTransitions = buildEpisodeSeamTransitions([sliceA, sliceB]);
-  const plannedReduction =
-    (shotA.seamTransitionType === "dissolve" || shotA.seamTransitionType === "dip_to_black")
-      ? Math.min(shotA.seamTransitionSec ?? 0.4, Math.min(durA, durB) * 0.45)
-      : 0;
-  const estDur = Number(Math.max(0.5, durA + durB - plannedReduction).toFixed(2));
-  if (existsSync(absOut)) {
+  const clock = (reduction?: number) => joinClock(durA, durB, shotA.seamTransitionType ?? "cut",
+    shotA.seamTransitionSec ?? .4, reduction);
+  const estDur = clock().durationSec;
+  if (!params.measure && existsSync(absOut)) {
     return {
       ok: true,
       mediaPath: relPath,
@@ -336,6 +354,9 @@ export async function renderShotSeamPreview(params: {
       });
     }
 
+    const probe = params.measure ? await measureJoin(ffmpegPath, path.join(scratchDir, finalFile),
+      clock(composed.totalReductionSec), sliceA, sliceB, params.workspace.project.aspectRatio === "9:16") : undefined;
+    if (params.measure && !await checkSources()) return invalid;
     copyFileSync(path.join(scratchDir, finalFile), absOut);
     pruneDirectoryCache(previewDir, {
       maxFiles: SEAM_PREVIEW_MAX_FILES,
@@ -346,7 +367,7 @@ export async function renderShotSeamPreview(params: {
       ok: true,
       mediaPath: relPath,
       reviewDigest,
-      durationSec: totalDur,
+      durationSec: totalDur, probe,
       message: `已渲染真实接缝试片（${totalDur.toFixed(1)}s，字幕和完整混音请另查整场导出）`,
     };
   } catch (err) {

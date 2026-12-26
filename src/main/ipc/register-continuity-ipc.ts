@@ -138,10 +138,11 @@ export function registerContinuityIpcHandlers(deps: ContinuityIpcDeps): void {
 
   handle(
     IPC_CHANNELS.SHOT_PREVIEW_SEAM,
-    async (input: { projectId: string; episodeId: string; shotId: string }) => {
+    async (input: { projectId: string; episodeId: string; shotId: string; measure?: boolean }) => {
       try {
         const ws = deps.projects.openProject(input.projectId);
         return await renderShotSeamPreview({
+          measure: input.measure === true,
           workspace: ws,
           projectDir: ws.dirPath,
           episodeId: input.episodeId,
