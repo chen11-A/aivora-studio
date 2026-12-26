@@ -5,7 +5,7 @@ export type GreyFrame = { w:number; h:number; light:Uint8Array };
 type Boundary = { slope:number; at:number; votes:number };
 const clamp=(n:number,a:number,b:number)=>Math.max(a,Math.min(n,b));
 
-export function sampleFrame(image:HTMLImageElement,w:number,h:number):GreyFrame {
+export function sampleFrame(image:HTMLImageElement|HTMLVideoElement,w:number,h:number):GreyFrame {
   const canvas=document.createElement("canvas");
   canvas.width=w; canvas.height=h;
   const ctx=canvas.getContext("2d");

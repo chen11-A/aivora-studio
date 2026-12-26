@@ -1,6 +1,8 @@
 import { calibrationIdentity, contactBindingIssue, visibleRetainingEdge } from "@shared/spatial-calibration";
 import { tailWindow } from "@shared/reading-plan";
 import { contactSide, contactLink, rememberContactSide } from "./contact-tail-direction";
+import { ContactTrail } from "./ContactTrail";
+import { priorMarks, type Landmark } from "./contact-trail";
 import { ContactGoalReview } from "./ContactGoalReview";
 import { guidedMotion, inPicture, pageTransform, type ContactGuide } from "./contact-projection";
 import { ContrastSuggestion, PageSuggestion } from "./ContrastSuggestion";
@@ -19,7 +21,9 @@ type SavedMarks = {
   projectId:string;
   choices:NonNullable<ProjectWorkspace["endFrameCandidates"]>;
   alignment?: PageAlignment;
-  save: (stage: Point[], real: Point[], sourceSec: number, stageAspect: number, witnesses: Point[], preserveThrough: boolean, protectedRect?: PageAlignment["protectedRect"], gripObserved?:boolean, goalReview?:GoalReview) => Promise<void>;
+  phases: PageAlignment[];
+  phase: PageAlignment["phase"];
+  save: (stage: Point[], real: Point[], sourceSec: number, stageAspect: number, witnesses: Point[], preserveThrough: boolean, protectedRect?: PageAlignment["protectedRect"], gripObserved?:boolean, goalReview?:GoalReview, motion?:PageAlignment["motion"]) => Promise<void>;
   stageAspect: number;
   bind?: () => Promise<string>;
   invalidate:()=>void;
@@ -71,7 +75,7 @@ function FrameSession({ workspace, shot, time, playing, mirrored, capture, readG
   path: string; hash: string; takeId: string; phase: PageAlignment["phase"];
 }) {
   const [still, setStill] = useState<{ url: string; time: number; aspect: number; guide?:ContactGuide } | null>(null);
-  const [record, setRecord] = useState<{ basis: string; version: number; alignment?: PageAlignment } | null>(null);
+  const [record, setRecord] = useState<{ basis: string; version: number; phases:PageAlignment[] } | null>(null);
   const projectId = workspace.project.id, sceneId = shot.sceneId;
   const content = alignmentBasis(shot, workspace);
   const reply = captureWorkspaceReply();
@@ -86,13 +90,14 @@ function FrameSession({ workspace, shot, time, playing, mirrored, capture, readG
       ]);
       if (!active) return;
       const basis = Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2,"0")).join("");
-      const alignment = profile?.pageAlignments?.find(a => a.takeId === takeId && a.shotId === shot.id && a.phase === phase);
-      setRecord({ basis, version: profile?.version ?? 0, alignment });
+      const phases = profile?.pageAlignments?.filter(a => a.takeId === takeId && a.shotId === shot.id) ?? [];
+      setRecord({ basis, version: profile?.version ?? 0, phases });
     }
     void load().catch(() => { if (active) setError("无法读取标定记录，仅能临时对照。"); });
     return () => { active = false; };
   }, [content, sceneId, projectId, takeId, shot.id, phase]);
-  const saved = record?.alignment;
+  const saved = record?.phases.find(a=>a.phase===phase);
+  const phases = record?.phases.filter(a=>a.mediaSha256===hash && a.basis===record?.basis && a.mirrored===mirrored) ?? [];
   const usable = saved && saved.mediaSha256 === hash && saved.basis === record?.basis ? saved : undefined;
   const sameTime = usable && usable.previewSec === time && usable.mirrored === mirrored;
   const aligned = still && usable && sameTime && Math.abs(usable.stageAspect - still.aspect) < 0.005 ? usable : undefined;
@@ -107,17 +112,18 @@ function FrameSession({ workspace, shot, time, playing, mirrored, capture, readG
       n=>n.toString(16).padStart(2,"0")).join(""),frame:tail.locked-1,edgeSeen:visibleRetainingEdge(usable.witnesses)});
     return "已绑定对照底片与抽向。请在本镜 Flow 确认页复核。";
   }
-  async function save(stage: Point[], real: Point[], sourceSec: number, stageAspect: number, witnesses: Point[], preserveThrough: boolean, protectedRect?: PageAlignment["protectedRect"], gripObserved?:boolean, goalReview?:GoalReview) {
+  async function save(stage: Point[], real: Point[], sourceSec: number, stageAspect: number, witnesses: Point[], preserveThrough: boolean, protectedRect?: PageAlignment["protectedRect"], gripObserved?:boolean, goalReview?:GoalReview, motion?:PageAlignment["motion"]) {
     if (!record || !reply.active()) throw Error("作品已切换或档案未读取，请重新核对。");
     const pageAlignment: PageAlignment = {
       shotId: shot.id, takeId, mediaSha256: hash, mirrored, previewSec: time, sourceSec, stageAspect,
-      phase, stage, real, basis: record.basis, witnesses, preserveThrough, protectedRect, gripObserved, goalReview,
+      phase, stage, real, basis: record.basis, witnesses, preserveThrough, protectedRect, gripObserved, goalReview, motion,
     };
     const updated = await getDesktopClient().v33SpatialSaveSceneProfile({
       projectId, sceneId, expectedVersion: record.version, pageAlignment,
     });
     if (reply.active() && contactLink(shot)?.takeId===takeId) rememberContactSide(shot,contactSide(shot));
-    if (reply.active()) setRecord({ basis: record.basis, version: updated.version, alignment: pageAlignment });
+    if (reply.active()) setRecord({ basis: record.basis, version: updated.version,
+      phases:[...record.phases.filter(a=>a.phase!==phase), pageAlignment] });
   }
   const [error, setError] = useState("");
   const trim = resolveShotTrimWindow(shot);
@@ -144,6 +150,7 @@ function FrameSession({ workspace, shot, time, playing, mirrored, capture, readG
     }
   }
   return <section className="my-2 space-y-1 rounded-md border border-[var(--border-subtle)] p-2">
+    {!!phases.length && <p>本版同向标点 · {phases.map(m=>m.phase+" "+m.sourceSec.toFixed(3)+"s").join(" / ")}</p>}
     {saved && !usable && <p>机位、底片或动作已变化，上次标定失效。</p>}
     {usable && !sameTime && <button type="button" className={button}
       onClick={() => onRecall?.(usable.previewSec, usable.mirrored)}>
@@ -158,7 +165,7 @@ function FrameSession({ workspace, shot, time, playing, mirrored, capture, readG
     {active && still && <LocalClip projectId={workspace.project.id} path={path} hash={hash}
       marks={{ guide:still.guide,projectId,mirrored,contact:phase==="夹紧",
         choices:workspace.endFrameCandidates?.filter(f=>f.shotId===shot.id && f.episodeId===shot.episodeId) ?? [],
-        alignment: aligned, save, stageAspect: still.aspect, bind, bindingIssue,
+        alignment: aligned, phase, phases, save, stageAspect: still.aspect, bind, bindingIssue,
         invalidate:()=>{revision.current++;if(contactLink(shot)) rememberContactSide(shot,side);},
         frame: tail && phase==="夹紧" ? tail.locked-1 : undefined }} still={still.url} time={still.time} trim={trim} />}
   </section>;
@@ -209,7 +216,7 @@ function FramePicker({ url, still, time, trim, marks }: Pick<ClipProps,"still"|"
   const [duration, setDuration] = useState(0);
   const [error, setError] = useState("");
   const [target, setTarget] = useState<number | null>(marks.alignment?.sourceSec ?? null);
-  const [frame, setFrame] = useState<{ url: string; at: number } | null>(null);
+  const [frame, setFrame] = useState<{ url: string; at: number; aspect:number } | null>(null);
   const start = trim.trimInSec;
   const end = Math.min(duration, trim.trimOutSec);
   const last = Math.max(start, end - 0.001);
@@ -226,7 +233,7 @@ function FramePicker({ url, still, time, trim, marks }: Pick<ClipProps,"still"|"
       const ctx = image.getContext("2d");
       if (!ctx || !image.width || !image.height) throw Error();
       ctx.drawImage(v,0,0,image.width,image.height);
-      setFrame({url:image.toDataURL(),at});
+      setFrame({url:image.toDataURL(),at,aspect:image.width/image.height});
     } catch { setError("无法解码这一帧，请检查本地视频。"); }
   }, [at, duration]);
   useEffect(() => {
@@ -257,19 +264,25 @@ function FramePicker({ url, still, time, trim, marks }: Pick<ClipProps,"still"|"
       <button type="button" className={button} onClick={() => {marks.invalidate();setTarget(null);}}>跟随预演</button>
     </div>
     {frame && frame.at === at
-      ? <Calibration key={at} marks={marks} at={at} real={frame.url} still={still} />
+      ? <Calibration key={at} marks={marks} at={at} real={frame.url} still={still} url={url}
+          aspect={frame.aspect} prior={priorMarks(marks.phases.filter(m=>m.sourceSec>=start && m.sourceSec<end &&
+            Math.abs(m.stageAspect-marks.stageAspect)<.005),marks.phase,time,at)} />
       : <p>正在定位视频帧…</p>}
     <p className="text-[var(--text-muted)]">平面叠合仅核对书页，接触、遮挡与成片效果仍需看片。手动保存仅在本地档案记录时间、版本与标点，每版每个节点保留一组。换节点、换帧或收起会丢弃未保存的标点。</p>
   </>;
 }
 
-function Calibration({ real, still, marks, at }: { real: string; still: string; marks: SavedMarks; at: number }) {
+function Calibration({ real, still, marks, at, url, aspect, prior }: {
+  real:string; still:string; marks:SavedMarks; at:number; url:string; aspect:number; prior?:PageAlignment;
+}) {
   const restored = marks.alignment?.sourceSec === at ? marks.alignment : null;
   const [source, setSource] = useState<Point[]>(restored?.stage ?? []);
   const [target, setTarget] = useState<Point[]>(restored?.real ?? []);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [witnesses, setWitnesses] = useState<Point[]>(restored?.witnesses ?? []);
+  const [motion,setMotion]=useState<PageAlignment["motion"]>(restored?.motion);
+  const [picking,setPicking]=useState<Landmark>();
   const [observed,setObserved]=useState(restored?.gripObserved??false);
   const [review,setReview]=useState<GoalReview|undefined>(restored?.goalReview);
   const [preserveThrough, setPreserveThrough] = useState(restored?.preserveThrough ?? false);
@@ -277,8 +290,8 @@ function Calibration({ real, still, marks, at }: { real: string; still: string; 
   const [markZone,setMarkZone] = useState(false);
   const protectedRect:PageAlignment["protectedRect"] = zone[0] && zone[1] ? [zone[0],zone[1]] : undefined;
   const observedGrip=marks.contact ? observed : undefined;
-  const saved = restored && !markZone && JSON.stringify([source,target,witnesses,preserveThrough,protectedRect,observedGrip,review]) ===
-    JSON.stringify([restored.stage,restored.real,restored.witnesses,restored.preserveThrough,restored.protectedRect,restored.gripObserved,restored.goalReview]);
+  const saved = restored && !markZone && !picking && JSON.stringify([source,target,witnesses,preserveThrough,protectedRect,observedGrip,review,motion]) ===
+    JSON.stringify([restored.stage,restored.real,restored.witnesses,restored.preserveThrough,restored.protectedRect,restored.gripObserved,restored.goalReview,restored.motion]);
   const [grip, edgeA, edgeB] = witnesses;
   const edgeVisible = visibleRetainingEdge(witnesses);
   const [opacity, setOpacity] = useState(45);
@@ -312,12 +325,25 @@ function Calibration({ real, still, marks, at }: { real: string; still: string; 
       {!overlay && <span>同一书页 · {points.length}/4 · 下一点 {corners[points.length] ?? "请撤销重选"}</span>}
       <button type="button" className={button} disabled={!target.length || markZone}
         onClick={() => {
-          changeAlignment();
+          changeAlignment();setPicking(undefined);
           if(witnesses.length) setWitnesses(witnesses.slice(0,-1));
-          else if(source.length) setSource(source.slice(0,-1)); else setTarget(target.slice(0,-1));
+          else { setMotion(undefined); if(source.length) setSource(source.slice(0,-1)); else setTarget(target.slice(0,-1)); }
         }}>撤销</button>
-      <button type="button" className={button} onClick={() => { changeAlignment();setReview(undefined);setSource([]); setTarget([]); setWitnesses([]); setPreserveThrough(false); setMarkZone(false); setZone([]); }}>重标</button>
+      <button type="button" className={button} onClick={() => { changeAlignment();setPicking(undefined);setMotion(undefined);setReview(undefined);setSource([]); setTarget([]); setWitnesses([]); setPreserveThrough(false); setMarkZone(false); setZone([]); }}>重标</button>
     </div>
+    {!markZone && !picking && <ContactTrail key={prior ? calibrationIdentity(prior) : "none"} real={real} prior={prior} url={url}
+      at={at} aspect={aspect} sight={{real:target,witnesses,motion}}
+      onAdopt={suggestion=>{
+        changeAlignment();
+        if(!target.length && validPage(suggestion.real)){
+          setTarget(suggestion.real);
+          if(stage && validPage(stage) && stage.every(inPicture)) setSource(stage);
+        }
+        if(!witnesses.length) setWitnesses(suggestion.witnesses);
+        const spine=motion?.spine ?? suggestion.motion?.spine;
+        const paper=motion?.paper ?? suggestion.motion?.paper;
+        if(spine || paper) setMotion({spine,paper});
+      }}/>}
     {!overlay && <p>在两幅图中依次点同一页的左上、右上、右下、左下角。局部特写可手标同一平面上可对应的四点。书页弯曲或对应不明时请换帧。</p>}
     {!target.length && <PageSuggestion real={real} page={stage} mirrored={marks.mirrored}
       onPick={(real,scene)=>{changeAlignment();setTarget(real);setSource(scene);}}/>}
@@ -326,12 +352,15 @@ function Calibration({ real, still, marks, at }: { real: string; still: string; 
     {!source.length && !pickingScene && <ContrastSuggestion real={real} points={target} onPick={p=>{changeAlignment();setTarget([...target.slice(0,-1),p]);}}/>}
     <div ref={panel} className={"relative isolate overflow-hidden rounded bg-black " + (overlay ? "" : "cursor-crosshair")}
       onClick={event => {
-        if (overlay ? !transform || (!markZone && witnesses.length >= 3) : points.length >= 4) return;
+        if (overlay ? !transform || (!picking && !markZone && witnesses.length >= 3) : points.length >= 4) return;
         const rect = event.currentTarget.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
         changeAlignment(!markZone);
         const clicked: Point = [(event.clientX-rect.left)/rect.width,(event.clientY-rect.top)/rect.height];
-        if (overlay && markZone) {
+        if (overlay && picking) {
+          setMotion({...motion,[picking]:clicked});
+          setPicking(undefined);
+        } else if (overlay && markZone) {
           const [origin]=zone;
           if (origin && (clicked[0]-origin[0]<0.01 || clicked[1]-origin[1]<0.01)) return;
           setZone([...zone,clicked]);
@@ -345,6 +374,8 @@ function Calibration({ real, still, marks, at }: { real: string; still: string; 
         className="pointer-events-none absolute inset-0 h-full w-full max-w-none"
         style={{transformOrigin:"0 0",transform,opacity:opacity/100,objectFit:"fill"}} src={still} />}
       {overlay && <svg className="pointer-events-none absolute inset-0 h-full w-full">
+        {motion?.spine && <circle cx={motion.spine[0]*100+"%"} cy={motion.spine[1]*100+"%"} r={4} fill="#93c5fd"/>}
+        {motion?.paper && <circle cx={motion.paper[0]*100+"%"} cy={motion.paper[1]*100+"%"} r={4} fill="#fb7185"/>}
         {protectedRect && <rect x={protectedRect[0][0]*100+"%"} y={protectedRect[0][1]*100+"%"}
           width={(protectedRect[1][0]-protectedRect[0][0])*100+"%"} height={(protectedRect[1][1]-protectedRect[0][1])*100+"%"}
           fill="none" stroke="#f0abfc" strokeWidth={2}/>}
@@ -362,7 +393,15 @@ function Calibration({ real, still, marks, at }: { real: string; still: string; 
         style={{left:x*100+"%",top:y*100+"%",transform:"translate(-50%,-50%)"}}>{i+1}</span>)}
     </div>
     {overlay && transform && <div className="space-y-1">
-      <button type="button" className={button} onClick={()=>{changeAlignment(false);setZone([]);setMarkZone(!markZone);}}>
+      {!markZone && <div className="flex flex-wrap gap-1">
+        {(["spine","paper"] as const).map(id=><button type="button" key={id} className={button} aria-pressed={picking===id}
+          onClick={()=>{setOpacity(0);setPicking(picking===id?undefined:id);}}>
+          {picking===id?"取消":motion?.[id]?"重标":"标"}{id==="spine"?"书脊固定点（蓝）":"可见纸角（红）"}
+        </button>)}
+        {motion && <button type="button" className={button} onClick={()=>{changeAlignment();setMotion(undefined);setPicking(undefined);}}>清除跟踪点</button>}
+        {picking && <p>点击上方原图{picking==="spine"?"书脊上能重复辨认的固定特征":"区别于夹点的同一纸角"}，遮挡时请取消。</p>}
+      </div>}
+      <button type="button" className={button} disabled={!!picking} onClick={()=>{changeAlignment(false);setZone([]);setMarkZone(!markZone);}}>
         {markZone ? "取消保护区标注" : zone.length ? "重画保护区" : "标原图保护区"}
       </button>
       {markZone ? <p>依次点不可改区域左上、右下角 · {zone.length}/2</p> :
@@ -377,17 +416,17 @@ function Calibration({ real, still, marks, at }: { real: string; still: string; 
         <label className="block"><input type="checkbox" checked={observed} disabled={!grip || !model || !inPicture(model.grip) || !inPicture(model.destination)}
           onChange={e=>{marks.invalidate();setObserved(e.target.checked);}}/> 已看清指腹夹住纸角，底片与简模压页方向一致</label>
         <ContactGoalReview projectId={marks.projectId} choices={marks.choices} real={real} model={model}
-          witnesses={witnesses} zone={protectedRect} review={review}
+          witnesses={witnesses} paperMark={motion?.paper} zone={protectedRect} review={review}
           onChange={next=>{marks.invalidate();setReview(next);setMessage("");}}/>
       </>}
       <label className="flex items-center gap-1"><input type="checkbox" checked={preserveThrough}
         onChange={e => {marks.invalidate();setPreserveThrough(e.target.checked);}} />记录保留意图至源片 {at.toFixed(3)} 秒所在帧（仅标注，不执行剪辑）</label>
     </div>}
     {overlay && transform && <div className="flex flex-wrap items-center gap-1">
-      <button type="button" className={button} disabled={Boolean(saving || saved || markZone)} onClick={() => {
+      <button type="button" className={button} disabled={Boolean(saving || saved || markZone || picking)} onClick={() => {
         setSaving(true);
         setMessage("");
-        void marks.save(source, target, at, marks.stageAspect, witnesses, preserveThrough, protectedRect, observedGrip,review)
+        void marks.save(source, target, at, marks.stageAspect, witnesses, preserveThrough, protectedRect, observedGrip,review,motion)
           .catch((e: unknown) => setMessage(e instanceof Error ? e.message : "保存标定失败"))
           .finally(() => setSaving(false));
       }}>{saving ? "保存中…" : saved ? "本版标定已保存" : "保存本版四角标定"}</button>

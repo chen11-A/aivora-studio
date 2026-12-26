@@ -38,6 +38,8 @@ export const PageAlignmentSchema = z.object({
   phase: z.enum(REVIEW_PHASES),
   // Optional real-frame points: finger pad, first and second end of the retaining page edge.
   witnesses: z.array(z.tuple([coordinate, coordinate])).max(3),
+  // Only visible, author-selected reference points. Old profiles have no track.
+  motion: z.object({ spine: pixelMark.optional(), paper: pixelMark.optional() }).optional(),
   preserveThrough: z.boolean(),
   gripObserved: z.boolean().optional(),
   goalReview: GoalReviewSchema.optional(),
@@ -88,7 +90,7 @@ export function contactBindingIssue(point: PageAlignment, lockedFrames: number, 
     return "请将预演停在末两拍起点，并核对夹住纸角的动作。";
   if (side !== (point.mirrored ? "left" : "right")) return "标定的预演抽向已变，请重新核对。";
   if (!point.witnesses.length) return "夹点未知，请在实帧标记后再带入。";
-  if (point.gripObserved === false) return "请看清指腹与纸角的夹持，再确认接触并保存。";
+  if (point.gripObserved !== true) return "请看清指腹与纸角的夹持，再确认接触并保存。";
   if (point.goalReview && (!point.goalReview.checked || !point.goalReview.sourcePaper ||
       point.goalReview.points.length < 4 || !visibleRetainingEdge([point.goalReview.points[0]!,...point.goalReview.points.slice(2,4)])))
     return "请核对同机位目标图上的手、纸和压页边，或移除目标对照后重新保存。";

@@ -11,6 +11,7 @@ type ReviewProps = {
   real:string;
   model:ReturnType<typeof guidedMotion>;
   witnesses:Point[];
+  paperMark?:Point;
   zone?:PageAlignment["protectedRect"];
   review?:GoalReview;
   onChange:(review?:GoalReview)=>void;
@@ -67,7 +68,7 @@ function pointer(event:React.MouseEvent<HTMLElement>):Point {
   return [(event.clientX-rect.left)/rect.width,(event.clientY-rect.top)/rect.height];
 }
 
-export function ContactGoalReview({projectId,choices,real,model,witnesses,zone,review,onChange}:ReviewProps) {
+export function ContactGoalReview({projectId,choices,real,model,witnesses,paperMark,zone,review,onChange}:ReviewProps) {
   const [photo,setPhoto]=useState<Awaited<ReturnType<typeof compare>>>();
   const [message,setMessage]=useState("");
   const [mix,setMix]=useState(100);
@@ -119,6 +120,8 @@ export function ContactGoalReview({projectId,choices,real,model,witnesses,zone,r
       <button type="button" className={btn} onClick={()=>{counter.current++;setMessage("");setPhoto(undefined);onChange();}}>移除目标对照</button>
     </div>}
     {pair && photo && review && <>
+      {paperMark && origin && !sourcePaper && <button className={btn} type="button"
+        onClick={()=>{revise({sourcePaper:paperMark});setMix(100);}}>沿用上方底片的红色纸角</button>}
       <p>首帧与目标图不作自动平移。先找固定书脊和页角，用滑杆核对重影。</p>
       <label className="flex items-center">底片
         <input type="range" min={0} max={100} value={mix} aria-label="原片和目标图叠合比"
@@ -170,6 +173,9 @@ export function ContactGoalReview({projectId,choices,real,model,witnesses,zone,r
       {visibility?<p>按目标图手标估算，压页遮住 {pct(visibility.hidden/visibility.total)}，指腹挡住 {pct(visibility.finger/visibility.total)}，
         出框 {pct(visibility.clipped/visibility.total)}，可见 {pct(visibility.visible/visibility.total)}。请看片核对文字和连续夹持。</p>:
         <p>实际可见面积未知。{points.length===12 && "请确认纸面和指腹四角为顺时针，夹点在两者内且离开压边。"}</p>}
+      {report && ((report.slip??0)>.03 || (report.edge??0)>.03) && <p className="text-amber-400">
+        手纸位移差或压边漂移超过画高 3%，请先复核同一标点和机位，再确认目标图。
+      </p>}
       <label className="block"><input type="checkbox" disabled={!canReview} checked={review.checked && canReview}
         onChange={e=>onChange({...review,checked:e.target.checked})}/> 我已核对写实图同机位、纸随手移动且有压页遮挡</label>
     </>}
