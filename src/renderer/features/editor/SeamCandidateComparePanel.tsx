@@ -103,14 +103,17 @@ export function SeamCandidateComparePanel(props: {
     }
   }
 
-  async function handleUndo(candidateId: string) {
+  async function handleDecision(candidateId: string, reject = false) {
+    if (reject && !window.confirm("拒绝此候选及作品内同内容版本？将保留文件和历史，拒绝后不能再采用。")) return;
     const session = studioSessionToken();
     setErrorMsg(null);
     setAdoptingId(candidateId);
     try {
-      await flushPendingSaves();
+      if (!await flushPendingSaves()) return setErrorMsg("请先保存未写入的修改");
       if (!isCurrentStudioSession(session, projectId)) return;
-      const res = await client.undoSeamAdoption({ projectId, episodeId, candidateId });
+      const res = reject
+        ? await client.rejectSeamCandidate({ projectId, episodeId, nextShotId, candidateId })
+        : await client.undoSeamAdoption({ projectId, episodeId, candidateId });
       if (!isCurrentStudioSession(session, projectId)) return;
       if (!res.ok || !res.workspace) return setErrorMsg(res.message);
       setPendingInsertCandId(null);
@@ -118,7 +121,7 @@ export function SeamCandidateComparePanel(props: {
       setCompareResultById({});
       onWorkspaceUpdated(res.workspace, res.message);
     } catch (error) {
-      setErrorMsg(error instanceof Error ? error.message : "撤销接缝采用失败");
+      setErrorMsg(error instanceof Error ? error.message : "更新接缝候选失败");
     } finally {
       setAdoptingId(null);
     }
@@ -242,12 +245,23 @@ export function SeamCandidateComparePanel(props: {
                       <span>只换画面，保留原声</span>
                     </label>
                   )}
+                  {hasVideo && cand.status === "returned_candidate" && (
+                    <button
+                      type="button"
+                      data-testid={`btn-reject-seam-${cand.id}`}
+                      disabled={adoptingId !== null}
+                      onClick={() => void handleDecision(cand.id, true)}
+                      className="btn-secondary h-6 px-2 text-[10px]"
+                    >
+                      拒绝候选
+                    </button>
+                  )}
                   {cand.status === "adopted" && (
                     <button
                       type="button"
                       data-testid={`btn-undo-seam-${cand.id}`}
                       disabled={adoptingId !== null}
-                      onClick={() => void handleUndo(cand.id)}
+                      onClick={() => void handleDecision(cand.id)}
                       className="btn-secondary h-6 px-2 text-[10px]"
                     >
                       撤销采用

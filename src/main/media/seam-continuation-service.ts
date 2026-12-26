@@ -32,6 +32,7 @@ import { upsertSeamCandidateOnNextShot } from "./seam-continuation-analysis";
 
 import { isSessionSeamDrop } from "./seam-session-bindings";
 
+export { rejectSeamCandidate } from "../storage/seam-candidate-rejection";
 export { submitSeamContinuationViaApi } from "./seam-continuation-api";
 
 const VIDEO_EXTS = new Set([".mp4", ".mov", ".webm", ".m4v", ".mkv"]);
