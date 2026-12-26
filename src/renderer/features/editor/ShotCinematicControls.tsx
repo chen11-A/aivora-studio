@@ -42,6 +42,7 @@ export function ShotCinematicControls(props: {
   const hasAnyActive =
     Math.abs(playbackRate - 1) > 0.01 ||
     freezeTailSec > 0.01 ||
+    (shot.frameCadence ?? "native") !== "native" ||
     impactFx !== "none" ||
     effGrade !== "none" ||
     reframeActive;
@@ -52,6 +53,7 @@ export function ShotCinematicControls(props: {
   const summaryBits: string[] = [];
   if (Math.abs(playbackRate - 1) > 0.01) summaryBits.push(`${playbackRate}x`);
   if (freezeTailSec > 0.01) summaryBits.push(`定格${freezeTailSec}s`);
+  if (shot.frameCadence && shot.frameCadence !== "native") summaryBits.push(shot.frameCadence === "stop_motion_12fps" ? "12fps" : "8fps");
   if (impactFx !== "none") {
     summaryBits.push(IMPACT_FX_OPTIONS.find((o) => o.id === impactFx)?.shortLabel ?? "");
   }
@@ -178,6 +180,36 @@ export function ShotCinematicControls(props: {
                     }`}
                   >
                     {fx.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Stylized Stop-Motion Frame Cadence (v3.2 P1-3) */}
+          <div className="flex flex-col gap-1">
+            <span className="text-[10px] text-[var(--text-muted)]">风格化抽帧定格（导出时生效）</span>
+            <div className="grid grid-cols-3 gap-1">
+              {([
+                ["native", "原生流畅"],
+                ["stop_motion_12fps", "12fps 定格"],
+                ["stop_motion_8fps", "8fps 强定格"],
+              ] as const).map(([id, label]) => {
+                const active = (shot.frameCadence ?? "native") === id;
+                return (
+                  <button
+                    key={id}
+                    aria-pressed={active}
+                    type="button"
+                    data-testid={`frame-cadence-${id}`}
+                    onClick={() => onUpdateShot({ frameCadence: id })}
+                    className={`h-6 px-1 rounded border text-[10px] truncate cursor-pointer ${
+                      active
+                        ? "bg-[var(--accent-primary-soft)] border-[var(--accent-primary)] text-[var(--text-primary)] font-medium"
+                        : "bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                    }`}
+                  >
+                    {label}
                   </button>
                 );
               })}

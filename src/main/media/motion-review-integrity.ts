@@ -17,7 +17,7 @@ import { resolveConfinedMediaPath } from "./media-protocol";
  * without silently mutating any shot or take records.
  */
 export function verifyMotionReviewMediaIntegrity(
-  workspace: ProjectWorkspace,
+  workspace: Pick<ProjectWorkspace, "dirPath">,
   shot: Shot,
   take: Take | null | undefined,
   review: ShotMotionReview | null | undefined,

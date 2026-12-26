@@ -1,3 +1,6 @@
+import { hasDynamicPostMotion } from "../../shared/motion-review";
+import { readShotMotionReviewFromProjectDir } from "../storage/motion-review-store";
+import { verifyMotionReviewMediaIntegrity } from "./motion-review-integrity";
 import { copyFileSync, existsSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -322,6 +325,14 @@ export async function renderShotSegment(params: {
   }
 
   const isVideo = isVideoMediaPath(visualAbs);
+  // Video preserves source camera movement. Recheck any added shake even on a cache hit.
+  if (isVideo && hasDynamicPostMotion(shot)) {
+    const review = readShotMotionReviewFromProjectDir(projectDir, shot.id);
+    const decision = verifyMotionReviewMediaIntegrity({ dirPath: projectDir }, shot, take, review);
+    if (!decision.allowDynamicShake || !decision.reviewValid) {
+      throw new Error(decision.blockingReason ?? "视频震屏授权已失效，请重新复核运动。");
+    }
+  }
   const isSvg = !isVideo && isSvgPlaceholderPath(visualAbs);
   let videoInfo: ProbedMediaInfo | null = null;
   let hasClipAudio = false;
@@ -355,6 +366,7 @@ export async function renderShotSegment(params: {
     playbackRate: win.playbackRate,
     freezeTailSec: win.freezeTailSec,
     impactFx: shot.impactFx ?? "none",
+    frameCadence: shot.frameCadence ?? "native",
     colorGradePreset,
     speechSha256: speechAbs ? (speechTake?.mediaSha256 ?? speechTake?.id ?? null) : null,
     speechOffsetSec: speechAbs ? speechOffsetSec : 0,
@@ -394,7 +406,7 @@ export async function renderShotSegment(params: {
       (win.freezeTailSec > 0.05 ? 0.5 : 0);
     const normVf = buildNormalizedVideoFilter({ aspectRatio, fps: "30", reframe, padTailSec: padSec });
     const speedNormVf = [`trim=duration=${win.sourceDurationSec},setpts=PTS-STARTPTS`, rateVideoFilter, normVf].filter(Boolean).join(",");
-    const vf = appendCinematicVideoFilters(speedNormVf, { aspectRatio, colorGradePreset, impactFx: shot.impactFx });
+    const vf = appendCinematicVideoFilters(speedNormVf, { aspectRatio, colorGradePreset, impactFx: shot.impactFx, frameCadence: shot.frameCadence });
 
     const inputArgs: string[] = [...BASE_FFMPEG];
     if (win.trimInSec > 0.01) inputArgs.push("-ss", String(win.trimInSec));
@@ -414,7 +426,7 @@ export async function renderShotSegment(params: {
       buildAssHeader(aspectRatio, "white", fontInfo.fontFamily) +
       `Dialogue: 0,0:00:00.00,0:59:59.00,Default,,0,0,0,,{\\an5\\pos(${Math.round(w / 2)},${Math.round(h / 2)})\\fs${aspectRatio === "9:16" ? 56 : 64}}${escapeAssText(label)}\n`;
     await writeFile(path.join(dir, cardAss), assContent, "utf8");
-    const svgVf = appendCinematicVideoFilters(buildAssFilterArg(cardAss), { aspectRatio, colorGradePreset, impactFx: shot.impactFx });
+    const svgVf = appendCinematicVideoFilters(buildAssFilterArg(cardAss), { aspectRatio, colorGradePreset, impactFx: shot.impactFx, frameCadence: shot.frameCadence });
     const inputArgs: string[] = [...BASE_FFMPEG, "-f", "lavfi", "-t", dur, "-i", `color=c=${bgHex}:s=${w}x${h}:r=30`];
     baseArgs = appendSegmentAudioArgs({
       inputArgs, vf: svgVf, dur, durNum, audioContract, useClipEnv: false, clipTempoPrefix: "",
@@ -424,7 +436,7 @@ export async function renderShotSegment(params: {
     const hasCustomReframe =
       Boolean(reframe) && ((reframe?.zoom ?? 1) > 1.001 || Math.abs(reframe?.panX ?? 0) > 0.001 || Math.abs(reframe?.panY ?? 0) > 0.001);
     const baseMotion = hasCustomReframe ? buildNormalizedVideoFilter({ aspectRatio, fps: "30", reframe }) : buildRasterMotionFilter(aspectRatio, shot.cameraMove, durNum, 30);
-    const motionFilter = appendCinematicVideoFilters(baseMotion, { aspectRatio, colorGradePreset, impactFx: shot.impactFx });
+    const motionFilter = appendCinematicVideoFilters(baseMotion, { aspectRatio, colorGradePreset, impactFx: shot.impactFx, frameCadence: shot.frameCadence });
     const inputArgs: string[] = [...BASE_FFMPEG, "-framerate", "30", "-loop", "1", "-t", dur, "-i", visualAbs];
     baseArgs = appendSegmentAudioArgs({
       inputArgs, vf: motionFilter, dur, durNum, audioContract, useClipEnv: false, clipTempoPrefix: "",

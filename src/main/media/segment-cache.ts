@@ -29,6 +29,7 @@ export type SegmentCacheKeyInput = {
   playbackRate?: number;
   freezeTailSec?: number;
   impactFx?: string;
+  frameCadence?: string;
   colorGradePreset?: string;
   speechSha256: string | null;
   speechOffsetSec?: number;
@@ -73,7 +74,7 @@ export function computeSegmentCacheKey(input: SegmentCacheKeyInput): string {
   return createHash("sha256")
     .update(
       JSON.stringify({
-        v: 7, // Include whether the selected clip audio is actually used.
+        v: 8, // Include v3.2 stop-motion frame cadence in segment cache key.
         src: input.sourceSha256,
         in: Number(input.trimInSec.toFixed(3)),
         out: Number(input.trimOutSec.toFixed(3)),
@@ -85,6 +86,7 @@ export function computeSegmentCacheKey(input: SegmentCacheKeyInput): string {
         rate: Number((input.playbackRate ?? 1).toFixed(2)),
         freeze: Number((input.freezeTailSec ?? 0).toFixed(2)),
         fx: input.impactFx ?? "none",
+        cadence: input.frameCadence ?? "native",
         grade: input.colorGradePreset ?? "none",
         color: "bt709-tv-yuv420p",
         speech: input.speechSha256,

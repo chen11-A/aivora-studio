@@ -17,11 +17,17 @@ export function TimelinePreviewMedia(props: {
     el.volume = Math.max(0, Math.min(1, props.volume ?? 1));
     // trimOut is exclusive. Use the actual decoded frame PTS supplied by main, even when
     // the source continues after the selection or uses a variable frame rate.
-    const target = Math.min(position.sourceVideoTimeSec, props.segment.lastIncludedVideoTimeSec ?? props.segment.trimInSec);
+    // A rounded PTS can land just before the last frame. Keep paused seeks
+    // inside the requested frame while respecting the exclusive trim boundary.
+    const last = props.segment.lastIncludedVideoTimeSec;
+    const stepping = !props.playing && !position.inFreezeTail && last != null &&
+      position.sourceVideoTimeSec < props.segment.trimOutSec;
+    const target = stepping ? position.sourceVideoTimeSec :
+      Math.min(position.sourceVideoTimeSec, last ?? props.segment.trimInSec);
     const enteringHold = position.inFreezeTail &&
       (heldFrameRef.current?.src !== props.src || heldFrameRef.current.target !== target);
     if (!position.inFreezeTail) heldFrameRef.current = null;
-    const tolerance = props.playing && !position.inFreezeTail ? 0.12 : 0.005;
+    const tolerance = stepping ? 0.000001 : props.playing && !position.inFreezeTail ? 0.12 : 0.005;
     if (el.readyState >= 1) {
       if (enteringHold || Math.abs(el.currentTime - target) > tolerance) el.currentTime = target;
       if (enteringHold) heldFrameRef.current = { src: props.src, target };

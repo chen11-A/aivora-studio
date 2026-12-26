@@ -108,6 +108,9 @@ describe("ExportModal formal preflight status consistency (unvoiced native-audio
     const signOffBtn = document.body.querySelector('[data-testid="export-modal-signoff-btn"]') as HTMLButtonElement;
     const exportBtn = document.body.querySelector('[data-testid="confirm-export-mp4"]') as HTMLButtonElement;
     expect(signOffBtn.disabled).toBe(false);
+    expect(document.body.textContent).toContain("环境声也可能通过");
+    expect(document.body.textContent).toContain("核对说话人、台词和句尾");
+    expect(signOffSpy).not.toHaveBeenCalled();
     expect(exportBtn.disabled).toBe(true); // still gated on human sign-off before click
 
     // 4. Clicking sign-off records confirmation and unlocks formal export while preserving advisory visibility

@@ -68,11 +68,20 @@ export function selectEpisodeHistorySummary(
 function extractShotBeforePatch(shot: Shot, patch: Omit<UpdateShotInput, "projectId">): Omit<UpdateShotInput, "projectId"> {
   const before: Record<string, unknown> = { shotId: shot.id };
   for (const key of Object.keys(patch)) {
-    if (key !== "shotId") before[key] = key === "locked" ? Boolean(shot.locked) : (shot as Record<string, unknown>)[key];
+    if (key === "frameCadence") before[key] = shot.frameCadence ?? "native";
+    else if (key === "visibleTextConstraint") before[key] = shot.visibleTextConstraint ?? "";
+    else if (key !== "shotId") before[key] = key === "locked" ? Boolean(shot.locked) : (shot as Record<string, unknown>)[key];
   }
   return before as Omit<UpdateShotInput, "projectId">;
 }
 
+function replayPatch(projectId: string, target: Omit<UpdateShotInput, "projectId">, basis: Omit<UpdateShotInput, "projectId">) {
+  const expectedFields: Record<string, unknown> = Object.fromEntries(Object.entries(basis).filter(([key]) => key !== "shotId"));
+  if (expectedFields.frameCadence === "native") expectedFields.frameCadence = undefined;
+  if (basis.visibleTextConstraint !== undefined) expectedFields.visibleTextConstraint = basis.visibleTextConstraint.trim() || undefined;
+  const input = { projectId, ...target, expectedFields };
+  return getDesktopClient().updateShot(input);
+}
 function samePatchKeys(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
   return Object.keys(a).sort().join(",") === Object.keys(b).sort().join(",");
 }
@@ -105,6 +114,7 @@ function inferShotPatchLabel(patch: Omit<UpdateShotInput, "projectId">): string 
   if ("trimInSec" in patch || "trimOutSec" in patch) return "裁切入出点";
   if ("playbackRate" in patch) return "调整镜头变速";
   if ("freezeTailSec" in patch) return "调整末帧定格";
+  if ("frameCadence" in patch) return "修改定格帧率";
   if ("impactFx" in patch) return "修改冲击特效";
   if ("colorGradePreset" in patch) return "修改单镜调色";
   if ("reframe" in patch) return "调整焦距构图";
@@ -301,7 +311,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
       if (!isCurrentStudioSession(session, cmd.projectId)) return false;
       if (cmd.kind === "shot_patch") {
         if (cmd.before.selectedVideoTakeId) assertVideoAdoption(useStudioStore.getState().workspace, cmd.projectId, cmd.shotId, cmd.before.selectedVideoTakeId);
-        const saved = await getDesktopClient().updateShot({ projectId: cmd.projectId, ...cmd.before });
+        const saved = await replayPatch(cmd.projectId, cmd.before, cmd.after);
         const current = useStudioStore.getState().workspace;
         if (!current || !isCurrentStudioSession(session, cmd.projectId)) throw new Error("作品已切换");
         useStudioStore.getState().applyIncomingWorkspace({ ...current, shots: current.shots.map((shot) => shot.id === saved.id ? saved : shot) });
@@ -392,7 +402,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
       if (!isCurrentStudioSession(session, cmd.projectId)) return false;
       if (cmd.kind === "shot_patch") {
         if (cmd.after.selectedVideoTakeId) assertVideoAdoption(useStudioStore.getState().workspace, cmd.projectId, cmd.shotId, cmd.after.selectedVideoTakeId);
-        const saved = await getDesktopClient().updateShot({ projectId: cmd.projectId, ...cmd.after });
+        const saved = await replayPatch(cmd.projectId, cmd.after, cmd.before);
         const current = useStudioStore.getState().workspace;
         if (!current || !isCurrentStudioSession(session, cmd.projectId)) throw new Error("作品已切换");
         useStudioStore.getState().applyIncomingWorkspace({ ...current, shots: current.shots.map((shot) => shot.id === saved.id ? saved : shot) });

@@ -16,7 +16,8 @@ export function seamVisualDigest(workspace: ProjectWorkspace, prev: Shot, next: 
     return [shot.id, take?.id, take?.mediaPath, take?.mediaSha256, shot.visualPrompt, shot.dialogue,
       shot.performanceSheet?.endingState ?? "", shot.performanceSheet?.openingState ?? "", win.trimInSec, win.trimOutSec, win.playbackRate,
       win.freezeTailSec, shot.reframe?.zoom ?? 1, shot.reframe?.panX ?? 0, shot.reframe?.panY ?? 0,
-      shot.cameraMove, shot.colorGradePreset, shot.impactFx, shot.overlayCard ?? null];
+      shot.cameraMove, shot.colorGradePreset, shot.impactFx, shot.overlayCard ?? null,
+      ...(shot.frameCadence && shot.frameCadence !== "native" ? [shot.frameCadence] : [])];
   };
   const transition = prev.seamTransitionType ?? "cut";
   return deterministicDigestHex(JSON.stringify([

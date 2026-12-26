@@ -105,6 +105,7 @@ export function computeEpisodeExportSnapshotDigest(
         playbackRate: win.playbackRate,
         freezeTailSec: win.freezeTailSec,
         impactFx: shot.impactFx ?? "none",
+        ...(shot.frameCadence && shot.frameCadence !== "native" ? { frameCadence: shot.frameCadence } : {}),
         colorGradePreset: shot.colorGradePreset ?? "inherit",
         reframe: shot.reframe ?? null,
         videoPlanMode: shot.videoPlanMode,

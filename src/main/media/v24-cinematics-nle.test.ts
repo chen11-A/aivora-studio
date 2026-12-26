@@ -1,3 +1,4 @@
+import { saveShotMotionReview } from "../storage/motion-review-store";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -240,6 +241,10 @@ describe("v2.4 Cinematics, Reframe, Timeline Ops, Finishing Pack v2.4 & GPU Fall
       speaker: "林晚",
       dialogue: "反击开始！",
       subtitle: "反击开始！",
+    });
+    saveShotMotionReview(store, {
+      projectId: ws0.project.id, shotId: sh2.id, sourceMotionType: "source_video_motion",
+      primaryExecutor: "source_video_motion", overlayApproved: true, approvalNote: "测试镜头叠加震屏",
     });
 
     const ws = store.openProject(ws0.project.id);

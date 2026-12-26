@@ -56,6 +56,29 @@ function rescaleCuesToBounds(
   });
 }
 
+function subtitleKeys(
+  start: number, end: number, duration: number, edge: "left" | "right",
+  update: (start: number, end: number) => void,
+) {
+  return {
+    tabIndex: 0,
+    "aria-valuemin": edge === "left" ? 0 : Math.min(duration, start + 0.2),
+    "aria-valuemax": edge === "left" ? Math.max(0, end - 0.2) : duration,
+    onKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const delta = new Map([
+        ["ArrowLeft", -0.1], ["ArrowDown", -0.1], ["ArrowRight", 0.1], ["ArrowUp", 0.1],
+        ["Home", -duration], ["End", duration],
+      ]).get(e.key);
+      if (delta == null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const next = computeSubtitleCueDragPatch(start, end, duration, edge, delta);
+      if (next.startSec !== start || next.endSec !== end) update(next.startSec, next.endSec);
+    },
+  };
+}
+
 /**
  * Interactive Editor Timeline Subtitle Lane:
  * - In Episode SRT mode (`episodeSubtitleCues.length > 0`): renders a continuous full-episode lane
@@ -239,13 +262,18 @@ export function EditorSubtitleLane(props: {
                     role="slider"
                     aria-label={`拖动调整整集字幕 ${idx + 1} 开始时间`}
                     aria-valuenow={cue.startSec}
+                    {...subtitleKeys(cue.startSec, cue.endSec, Math.max(episodeTotalSec, cue.endSec), "left",
+                      (startSec, endSec) => onUpdateEpisodeSubtitleCues(
+                        validEpCues.map((c, i) => i === idx ? { ...c, startSec, endSec } : c),
+                      ),
+                    )}
                     data-testid={`episode-subtitle-handle-left-${idx}`}
-                    title="左缘拖动调整出现时间（0.1s 吸附）"
+                    title="左缘拖动调整出现时间（方向键微调 0.1s）"
                     onPointerDown={(e) => startEpSubDrag(e, idx, "left")}
                     onPointerMove={moveSubDrag}
                     onPointerUp={endSubDrag}
                     onPointerCancel={endSubDrag}
-                    className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize z-10 hover:bg-sky-400/70 group-hover:bg-sky-400/20 transition-colors"
+                    className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize z-10 focus-visible:bg-white/80 hover:bg-sky-400/70 group-hover:bg-sky-400/20 transition-colors"
                   />
                 )}
                 <span className="block truncate min-w-0">{cue.text}</span>
@@ -262,13 +290,18 @@ export function EditorSubtitleLane(props: {
                     role="slider"
                     aria-label={`拖动调整整集字幕 ${idx + 1} 结束时间`}
                     aria-valuenow={cue.endSec}
+                    {...subtitleKeys(cue.startSec, cue.endSec, Math.max(episodeTotalSec, cue.endSec), "right",
+                      (startSec, endSec) => onUpdateEpisodeSubtitleCues(
+                        validEpCues.map((c, i) => i === idx ? { ...c, startSec, endSec } : c),
+                      ),
+                    )}
                     data-testid={`episode-subtitle-handle-right-${idx}`}
-                    title="右缘拖动调整结束时间（0.1s 吸附）"
+                    title="右缘拖动调整结束时间（方向键微调 0.1s）"
                     onPointerDown={(e) => startEpSubDrag(e, idx, "right")}
                     onPointerMove={moveSubDrag}
                     onPointerUp={endSubDrag}
                     onPointerCancel={endSubDrag}
-                    className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize z-10 hover:bg-sky-400/70 group-hover:bg-sky-400/20 transition-colors"
+                    className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize z-10 focus-visible:bg-white/80 hover:bg-sky-400/70 group-hover:bg-sky-400/20 transition-colors"
                   />
                 )}
               </div>
@@ -337,13 +370,18 @@ export function EditorSubtitleLane(props: {
                       role="slider"
                       aria-label={`拖动调整 ${shot.title} 字幕开始时间`}
                       aria-valuenow={cueStart}
+                      {...subtitleKeys(cueStart, cueEnd, seg.durationSec, "left",
+                        (start, end) => onUpdateShotSubtitleCues(shot.id, rescaleCuesToBounds(
+                          validCues, shot.subtitle || shot.dialogue, cueStart, cueEnd, start, end,
+                        )),
+                      )}
                       data-testid={`subtitle-handle-left-${idx}`}
-                      title="左缘拖动调整字幕出现时间（0.1s 吸附）"
+                      title="左缘拖动调整字幕出现时间（方向键微调 0.1s）"
                       onPointerDown={(e) => startShotSubDrag(e, seg, "left", cueStart, cueEnd, validCues)}
                       onPointerMove={moveSubDrag}
                       onPointerUp={endSubDrag}
                       onPointerCancel={endSubDrag}
-                      className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize z-10 hover:bg-amber-400/70 group-hover:bg-amber-400/20 transition-colors"
+                      className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize z-10 focus-visible:bg-white/80 hover:bg-amber-400/70 group-hover:bg-amber-400/20 transition-colors"
                     />
                   )}
                   <span className="block truncate min-w-0">{label}</span>
@@ -360,13 +398,18 @@ export function EditorSubtitleLane(props: {
                       role="slider"
                       aria-label={`拖动调整 ${shot.title} 字幕结束时间`}
                       aria-valuenow={cueEnd}
+                      {...subtitleKeys(cueStart, cueEnd, seg.durationSec, "right",
+                        (start, end) => onUpdateShotSubtitleCues(shot.id, rescaleCuesToBounds(
+                          validCues, shot.subtitle || shot.dialogue, cueStart, cueEnd, start, end,
+                        )),
+                      )}
                       data-testid={`subtitle-handle-right-${idx}`}
-                      title="右缘拖动调整字幕结束时间（0.1s 吸附）"
+                      title="右缘拖动调整字幕结束时间（方向键微调 0.1s）"
                       onPointerDown={(e) => startShotSubDrag(e, seg, "right", cueStart, cueEnd, validCues)}
                       onPointerMove={moveSubDrag}
                       onPointerUp={endSubDrag}
                       onPointerCancel={endSubDrag}
-                      className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize z-10 hover:bg-amber-300/80 group-hover:bg-amber-300/25 transition-colors"
+                      className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize z-10 focus-visible:bg-white/80 hover:bg-amber-300/80 group-hover:bg-amber-300/25 transition-colors"
                     />
                   )}
                 </div>

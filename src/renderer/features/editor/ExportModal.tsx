@@ -159,6 +159,13 @@ export function ExportModal(props: Parameters<typeof useExportModal>[0]) {
                 </span>
               </div>
               <ExportContinuitySummaryRow workspace={workspace} episodeId={episodeId} />
+              {exportMode === "formal" && !isHumanSignedOff && workspace?.shots.some(
+                (shot) => shot.episodeId === episodeId && shot.dialogue.trim(),
+              ) && (
+                <p className="text-[11px] text-[var(--text-primary)]">
+                  签核前请试听每句对白，核对说话人、台词和句尾。自动检查能发现全段静音，环境声也可能通过，无法确认有人说话或台词正确。
+                </p>
+              )}
               {exportMode === "formal" && (
                 <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]">
                   <span>人工审片确认</span>
