@@ -554,6 +554,10 @@ export function undoDirectorApplyInDb(
         }
         db.run(`DELETE FROM assets WHERE id = ?`, assetId);
       }
+      for (const review of snap.firstFrameReviews ?? []) {
+        db.run("INSERT INTO first_frame_critical_reviews (shot_id,input_digest,conditions_json,confirmed_at) VALUES (?,?,?,?)",
+          review.shot_id, review.input_digest, review.conditions_json, review.confirmed_at);
+      }
       for (const approval of snap.dialogueApprovals ?? []) {
         db.run(
           `INSERT INTO dialogue_adaptation_approvals (shot_id, proposal_id, input_digest, approved_at) VALUES (?, ?, ?, ?)`,

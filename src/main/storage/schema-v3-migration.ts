@@ -52,6 +52,14 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
     },
   },
   {
+    version: "v3.1.5_026_first_frame_critical_review",
+    description: "Store author confirmation bound to exact first-frame bytes and critical conditions",
+    apply: (db) => db.exec(`CREATE TABLE IF NOT EXISTS first_frame_critical_reviews (
+      shot_id TEXT PRIMARY KEY REFERENCES shots(id) ON DELETE CASCADE,
+      input_digest TEXT NOT NULL, conditions_json TEXT NOT NULL, confirmed_at TEXT NOT NULL
+    )`),
+  },
+  {
     version: "v3.2.0_021_director_and_dialogue_guard",
     description:
       "Persist dialogue adaptation approvals, speech turn jobs, director proposal baselines, scene cache/attempts, and immutable director attempt reviews",

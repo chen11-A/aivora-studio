@@ -55,6 +55,8 @@ import { registerV33SpatialIpcHandlers } from "./register-v33-spatial-ipc";
 import { registerV33SafetyIpcHandlers } from "./register-v33-safety-ipc";
 import { registerV33StoryIpcHandlers } from "./register-v33-story-ipc";
 import type { V33IpcDeps } from "./v33-ipc-deps";
+import { confirmFirstFrameCriticalReview, prepareFirstFrameCriticalReview } from "../jobs/first-frame-critical-review";
+import type { FirstFrameCriticalKind } from "../../shared/first-frame-critical";
 export function registerIpcHandlers(deps: {
   getWindow: () => BrowserWindow | null;
   projects: ProjectStore;
@@ -75,6 +77,10 @@ export function registerIpcHandlers(deps: {
     }
   };
   const handle = createAuthorizedIpcRegistrar(assertAuthorized);
+  handle(IPC_CHANNELS.CONFIRM_FIRST_FRAME_CRITICAL_REVIEW, (input: { projectId: string; shotId: string; acknowledged: FirstFrameCriticalKind[]; expectedDigest: string }) =>
+    confirmFirstFrameCriticalReview(deps.projects, input.projectId, input.shotId, input.acknowledged, input.expectedDigest));
+  handle(IPC_CHANNELS.PREPARE_FIRST_FRAME_CRITICAL_REVIEW, (input: { projectId: string; shotId: string }) =>
+    prepareFirstFrameCriticalReview(deps.projects, input.projectId, input.shotId));
   handle(IPC_CHANNELS.GET_EPISODE_PREVIEW_TIMELINE, (input: { projectId: string; episodeId: string }) =>
     getEpisodePreviewTimeline({ workspace: deps.projects.openProject(input.projectId), episodeId: input.episodeId }),
   );

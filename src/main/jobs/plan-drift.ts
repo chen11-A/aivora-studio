@@ -1,3 +1,4 @@
+import { firstFrameCriticalBlock } from "../jobs/first-frame-critical-review";
 import { COMPOSITION_TRIAL_LABEL } from "../../shared/types/spatial-stage";
 import { createHash } from "node:crypto";
 import { hasRejectedMedia } from "../../shared/rejected-media";
@@ -66,7 +67,11 @@ export function detectGenerationPlanDrift(
     const curPortrait = buildAssetPortraitPrompt(ws, plan.assetId);
     if (curPortrait.prompt !== locked.finalPrompt) reasons.push("定妆设定/提示词");
     if (ws.project.aspectRatio !== locked.aspectRatio) reasons.push("画幅比例");
-    reasons.push(...runPlanExtensionsDrift(options.extensions, { workspace: ws, plan, shot: null }));
+    if (plan.kind === "video") {
+    const critical = firstFrameCriticalBlock(ws, shot);
+    if (critical) reasons.push(critical);
+  }
+  reasons.push(...runPlanExtensionsDrift(options.extensions, { workspace: ws, plan, shot: null }));
     return { drifted: reasons.length > 0, reasons };
   }
 

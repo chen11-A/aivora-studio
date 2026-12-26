@@ -1,3 +1,4 @@
+import { FirstFrameCriticalPanel } from "./FirstFrameCriticalPanel";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -401,6 +402,7 @@ export function ShotV3ActionsPanel({
 
   return (
     <div className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 flex flex-col gap-2 text-[11px]">
+      <FirstFrameCriticalPanel workspace={workspace} shot={shot} />
       <div className="flex items-center justify-between gap-2">
         <span className="font-semibold text-[var(--text-primary)] inline-flex items-center gap-1">
           <Sparkles className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />

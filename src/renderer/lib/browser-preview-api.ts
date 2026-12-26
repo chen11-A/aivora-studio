@@ -388,6 +388,8 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     },
     importSceneSpatialWorld: desktopOnly("请在桌面端导入 3D 场景空间文件（.glb / .ply / .splat）"),
     generateSceneSpatialWorld: desktopOnly("请在桌面端通过模型中心「3D 空间」路由云端生成场景 3D 空间"),
+    confirmFirstFrameCriticalReview: desktopOnly("请在桌面端确认首帧关键条件"),
+    prepareFirstFrameCriticalReview: async () => ({ ok: false, conditions: [], message: "请在桌面端核对首帧关键条件" }),
     syncShotDurationsToSpeech: async () => ({ ok: false, updatedCount: 0, skippedUnvoicedCount: 0, changes: [], message: "请在桌面端同步真实配音时长" }),
     inspectShotVisuals: async () => ({ ok: false, message: "请在桌面端运行 VLM 视觉审片" }),
     runLipSyncJob: desktopOnly("请在桌面端执行 Lip-Sync 对口型"),

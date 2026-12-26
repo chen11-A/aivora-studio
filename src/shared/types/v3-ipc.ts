@@ -4,6 +4,8 @@ export type ShotAudioMode = "auto" | "native_dialogue" | "tts_dub" | "ambient_pl
 export type VideoQualityTier = "draft" | "final";
 
 export const V3_IPC_CHANNELS = {
+  CONFIRM_FIRST_FRAME_CRITICAL_REVIEW: "aivora:v3:confirm-first-frame-critical-review",
+  PREPARE_FIRST_FRAME_CRITICAL_REVIEW: "aivora:v3:prepare-first-frame-critical-review",
   SYNC_SHOT_DURATIONS_TO_SPEECH: "aivora:v3:sync-durations-to-speech",
   INSPECT_SHOT_VISUALS: "aivora:v3:inspect-shot-visuals",
   RUN_LIPSYNC_JOB: "aivora:v3:run-lipsync",
@@ -75,6 +77,8 @@ export type V3SimpleMediaResult = {
 };
 
 export interface V3DesktopApiMethods {
+  prepareFirstFrameCriticalReview: (input: { projectId: string; shotId: string }) => Promise<{ ok: boolean; conditions: import("../first-frame-critical").FirstFrameCriticalKind[]; digest?: string | null; mediaPath?: string; message: string }>;
+  confirmFirstFrameCriticalReview: (input: { projectId: string; shotId: string; acknowledged: import("../first-frame-critical").FirstFrameCriticalKind[]; expectedDigest: string }) => Promise<{ ok: boolean; message: string }>;
   syncShotDurationsToSpeech: (input: {
     projectId: string;
     episodeId: string;

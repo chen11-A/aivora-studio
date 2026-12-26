@@ -1,3 +1,4 @@
+import { firstFrameCriticalBlock } from "../jobs/first-frame-critical-review";
 import { randomUUID } from "node:crypto";
 import {
   constants as fsConstants,
@@ -100,6 +101,10 @@ export function exportExternalShotPack(input: {
     ? 0
     : indexedShots.filter((e) => e.shot.videoPlanMode === "skip").length;
 
+  for (const { shot } of targetEntries) {
+    const critical = firstFrameCriticalBlock(input.workspace, shot);
+    if (critical) return { ok: false, message: shot.title + " · " + critical };
+  }
   if (targetEntries.length === 0) {
     return {
       ok: false,
