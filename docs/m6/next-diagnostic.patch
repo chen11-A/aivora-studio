@@ -1,0 +1,154 @@
+diff --git a/src/main/skills/v288-duel-and-seam-gate.test.ts b/src/main/skills/v288-duel-and-seam-gate.test.ts
+--- a/src/main/skills/v288-duel-and-seam-gate.test.ts
++++ b/src/main/skills/v288-duel-and-seam-gate.test.ts
+@@ -1,4 +1,5 @@
+-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { cp } from "node:fs/promises";
++import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import path from "node:path";
+ import { afterEach, describe, expect, it } from "vitest";
+@@ -160,7 +161,7 @@
+     expect(commitRes.workspace!.takes.some((t) => t.shotId === shot2After.id && t.kind === "video" && !t.isSelected)).toBe(true);
+   });
+
+-  it("3. marking a seam '画面穿帮待修' after sign-off immediately invalidates snapshot sign-off and blocks formal export/delivery", () => {
++  it("3. marking a seam '画面穿帮待修' after sign-off immediately invalidates snapshot sign-off and blocks formal export/delivery", async () => {
+     const { root, store } = createHarness();
+     const ws = store.createProject({ name: "穿帮拦截回归", aspectRatio: "16:9" });
+     const projectId = ws.project.id;
+@@ -184,7 +185,7 @@
+     // Retain the actual pre-sign-off edit, in a separate workspace, before freezing the source.
+     store.closeAll();
+     const editRoot = path.join(root, "edit");
+-    cpSync(cleanWs.dirPath, path.join(editRoot, path.basename(cleanWs.dirPath)), { recursive: true });
++    await cp(cleanWs.dirPath, path.join(editRoot, path.basename(cleanWs.dirPath)), { recursive: true });
+     const editable = new ProjectStore(editRoot);
+     stores.push(editable);
+     expect(computeEpisodeExportSnapshotDigest(editable.openProject(projectId), episodeId)).toBe(cleanDigest);
+diff --git a/src/main/media/export-segment.ts b/src/main/media/export-segment.ts
+--- a/src/main/media/export-segment.ts
++++ b/src/main/media/export-segment.ts
+@@ -173,7 +173,8 @@
+     `atrim=duration=${env.sourceDurSec.toFixed(3)}`,
+     "asetpts=PTS-STARTPTS",
+     ...(rateAf ? [rateAf] : []),
+-    ...(delayMs > 0 ? [`aformat=channel_layouts=stereo`, `adelay=${delayMs}|${delayMs}`] : []),
++    // adelay can emit its first silence block with no PTS. Count samples including the delay before amix.
++    ...(delayMs > 0 ? ["aformat=channel_layouts=stereo", `adelay=${delayMs}|${delayMs}`, "asetpts=N/SR/TB"] : []),
+     `apad=whole_dur=${durNum}`,
+     ...(Math.abs(totalDb) > 0.01 ? [`volume=${totalDb.toFixed(2)}dB`] : []),
+   ].join(",");
+diff --git a/src/main/media/segment-cache.ts b/src/main/media/segment-cache.ts
+--- a/src/main/media/segment-cache.ts
++++ b/src/main/media/segment-cache.ts
+@@ -67,6 +67,8 @@
+         in: Number(Math.max(0, input.preservedNativeAudio.trimInSec).toFixed(3)),
+         out: Number(Math.max(0, input.preservedNativeAudio.trimOutSec).toFixed(3)),
+         off: Number(Math.max(0, input.preservedNativeAudio.offsetSec).toFixed(3)),
++        // Invalidate old delayed beds with broken AAC timestamps without evicting unrelated segments.
++        ...(Math.round(input.preservedNativeAudio.offsetSec * 1000) > 0 ? { delayClock: "samples" } : {}),
+         rate: Number(Math.max(0.5, Math.min(2, input.preservedNativeAudio.playbackRate)).toFixed(2)),
+         gain: Number(input.preservedNativeAudio.gainDb.toFixed(2)),
+       }
+diff --git a/src/main/skills/cast-lexicon.ts b/src/main/skills/cast-lexicon.ts
+--- a/src/main/skills/cast-lexicon.ts
++++ b/src/main/skills/cast-lexicon.ts
+@@ -5,7 +5,7 @@
+ export const SPEECH_ACTION_SUFFIXES = [
+   "又说道", "又问道", "又说", "又问", "又答",
+   "低声催促道", "沉声问道", "咬牙低吼道", "冷笑一声", "叹了口气", "顿了顿",
+-  "轻声说", "低声问", "沉声道", "冷声道", "淡声道", "急声道", "厉声道",
++  "轻声说", "低声说", "低声问", "沉声道", "冷声道", "淡声道", "急声道", "厉声道",
+   "朗声道", "怒喝道", "高声喊", "轻声问", "柔声道", "微笑道", "苦笑道",
+   "嗤笑道", "冷笑道", "笑着说", "哭着说", "咬牙道", "皱眉道", "回头道",
+   "转头问", "抬眼看", "抬眼道", "抬头看", "抬头道", "开口道", "接话道",
+diff --git a/src/main/media/visual-review-transport.ts b/src/main/media/visual-review-transport.ts
+--- a/src/main/media/visual-review-transport.ts
++++ b/src/main/media/visual-review-transport.ts
+@@ -80,8 +80,13 @@
+     fetcher: input.fetcher ?? fetch,
+     approvalId: input.approvalId,
+     assertCurrent: () => {
+-      assertReviewCurrent("before");
+-      assertApproval();
++      try {
++        assertReviewCurrent("before");
++        assertApproval();
++      } catch (error) {
++        const reason = error instanceof Error ? error.message : String(error);
++        throw new Error(reason.includes("未发送") ? reason : "审片请求未发送。" + reason);
++      }
+     },
+     rateLimit: connection.kind === "chatgpt"
+       ? {
+diff --git a/src/main/auth/gpt-login-vault.test.ts b/src/main/auth/gpt-login-vault.test.ts
+--- a/src/main/auth/gpt-login-vault.test.ts
++++ b/src/main/auth/gpt-login-vault.test.ts
+@@ -168,6 +168,11 @@
+    */
+   it("[controlled regression only] completes ChatGPT OAuth split -> apply -> reopen project when vault & token are present", async () => {
+     const env = createEnv("dpapi");
++    // The mock response refers to an existing zone. Declare it on this episode only.
++    env.projects.withProjectDb(env.projectId, (db) =>
++      db.run("UPDATE scenes SET location_zone_id = ?, location_zone_label = ? WHERE episode_id = ?",
++        "zone_open_dock", "露天码头", env.epId),
++    );
+     env.globalConfig.saveOAuthSession({
+       providerId: "chatgpt-web",
+       status: "connected",
+@@ -236,7 +241,7 @@
+       episodeId: env.epId,
+       mode: "ai",
+     });
+-    expect(proposed.ok).toBe(true);
++    expect(proposed.ok, proposed.message).toBe(true);
+     expect(proposed.proposal?.sourceMode).toBe("ai");
+
+     const applied = director.applyProposal({
+diff --git a/src/main/jobs/v270-ai-prompt-upgrades.test.ts b/src/main/jobs/v270-ai-prompt-upgrades.test.ts
+--- a/src/main/jobs/v270-ai-prompt-upgrades.test.ts
++++ b/src/main/jobs/v270-ai-prompt-upgrades.test.ts
+@@ -342,7 +342,9 @@
+           const body = JSON.parse(String(init?.body ?? "{}")) as { prompt?: string };
+           capturedImagePrompt = body.prompt ?? "";
+         }
+-        return new Response(JSON.stringify({ data: [{ b64_json: TINY_PNG_B64 }] }), {
++        // The generated end frame needs its own media path, distinct from first.png.
++        const endFramePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
++        return new Response(JSON.stringify({ data: [{ b64_json: endFramePng }] }), {
+           status: 200,
+           headers: { "Content-Type": "application/json" },
+         });
+diff --git a/src/main/skills/qilin-novel-pipeline.test.ts b/src/main/skills/qilin-novel-pipeline.test.ts
+--- a/src/main/skills/qilin-novel-pipeline.test.ts
++++ b/src/main/skills/qilin-novel-pipeline.test.ts
+@@ -304,7 +304,9 @@
+       kind: "speech",
+     });
+     expect(blockedSingle.canRun).toBe(false);
+-    expect(blockedSingle.blockingReason).toContain("待确认");
++    expect(dbUnconfirmedShot.speaker.trim()).toBe("");
++    expect(blockedSingle.blockingReason).toContain("尚未指定说话人");
++    expect(blockedSingle.blockingReason).toContain("已拦截配音");
+
+     const allowedSingle = queue.preparePlan({
+       projectId: ws.project.id,
+@@ -320,6 +322,7 @@
+       mode: "speech",
+     });
+     expect(batchSpeechPlan.blockedUnconfirmedSpeakerShots?.length).toBe(1);
++    expect(batchSpeechPlan.blockedUnconfirmedSpeakerShots?.[0]?.reason).toContain("待确认");
+     expect(batchSpeechPlan.blockedUnconfirmedSpeakerShots?.[0]?.shotId).toBe(dbUnconfirmedShot.id);
+     expect(batchSpeechPlan.plans.some((p) => p.shotId === dbUnconfirmedShot.id)).toBe(false);
+     expect(batchSpeechPlan.plans.some((p) => p.shotId === dbLuShot.id)).toBe(true);
+diff --git a/scripts/layout-audit.mjs b/scripts/layout-audit.mjs
+index 0c1c375..1f101ad 100644
+--- a/scripts/layout-audit.mjs
++++ b/scripts/layout-audit.mjs
+@@ -1,4 +1,5 @@
+ import { existsSync, mkdirSync } from "node:fs";
+ import { join } from "node:path";
++import { URL } from "node:url";
+ import { chromium } from "playwright-core";
+ import { DIST_DIR, OUT_DIR, findChromeExecutable, startStaticServer, inspectViewGeometry } from "./layout-audit-helpers.mjs";
