@@ -1,6 +1,18 @@
 import type { VideoPlanMode } from "./domain";
 
 export type ProductionRow = {
+  director?: {
+    path: "locked" | "reuse" | "local" | "review" | "generate" | "import";
+    target?: VideoPlanMode;
+    shotUpdatedAt: string;
+    triggers: string[];
+    conflicts: string[];
+    uncovered: string[];
+    spatial: string;
+    method: string;
+    alternative: string;
+    order: boolean;
+  };
   shotId: string;
   title: string;
   locked: boolean;
@@ -17,6 +29,8 @@ export type ProductionRow = {
 };
 
 export type ProductionSheet = {
+  sample?: { shotId: string; context: string[]; risks: string[]; uncovered: string[];
+    order: boolean; reason: string; estimatedCents?: number };
   direction: string;
   remainingCents: number | null;
   frozen: boolean;

@@ -1,3 +1,4 @@
+import { readSampleCoverage } from "../storage/creative-decisions";
 import { batchSampleProblem } from "./sample-approval";
 import { evaluateEpisodeScriptSyncStatus } from "../../shared/script-sync";
 import { loadLatestVisualSpecs } from "../storage/visual-spec-store";
@@ -213,7 +214,9 @@ export class BatchJobScheduler {
     }
 
     for (const item of blockedUnconfirmedSpeakerShots) skipped.set(item.shotId, item.reason);
-    const sheet = productionSheet(ws, epShots, input.mode, plans, skipped, budget, !!input.onlyUpgradeDrafts, tiers);
+    const sheet = productionSheet(ws, epShots, input.mode, plans, skipped, budget, !!input.onlyUpgradeDrafts, tiers,
+      workspaceSnapshot.decisions?.samples ?? (inspectOnly ? this.projects.withProjectDb(input.projectId,
+        db => readSampleCoverage(db, ws, input.episodeId)) : []));
     const staleSheets = plans.filter(p => p.skippedStalePerformanceSheet);
     const firstBlocking = plans.find((p) => !p.canRun)?.blockingReason ?? null;
     const runnable = plans.filter((p) => p.canRun);
