@@ -1,3 +1,5 @@
+import type { LockedReferenceMediaItem } from "../../shared/types/jobs";
+import { injectLockedReferences } from "../providers/ref-image-injector";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -115,7 +117,7 @@ function collectReferenceAssetShas(shot: Shot, workspace?: ProjectWorkspace): st
 
 export function buildShotPackEvidence(
   shot: Shot,
-  opts?: { workspace?: ProjectWorkspace; projectDir?: string; firstFrameFileName?: string | null; finalFlowPrompt?: string },
+  opts?: { workspace?: ProjectWorkspace; projectDir?: string; firstFrameFileName?: string | null; finalFlowPrompt?: string; referenceItems?: LockedReferenceMediaItem[] },
 ): {
   shotDigest: string;
   finalPrompt: string;
@@ -131,6 +133,14 @@ export function buildShotPackEvidence(
   const finalPromptSha256 = sha256Hex(finalPrompt).slice(0, 16);
   const firstFrameSha256 = resolveFirstFrameSha(shot, opts?.workspace, opts?.projectDir);
   const referenceAssetShas = collectReferenceAssetShas(shot, opts?.workspace);
+  // Keep the legacy asset metadata and bind the actual ordered raster slots too.
+  // A new wardrobe image can replace the bytes at the same path without changing the base asset.
+  const items = opts?.referenceItems ?? (opts?.workspace
+    ? injectLockedReferences(opts.workspace, opts.projectDir ?? opts.workspace.dirPath, shot).orderedReferenceItems
+    : []);
+  for (const item of items) {
+    referenceAssetShas.push(JSON.stringify([item.assetId, item.role, item.label, item.mediaSha256]));
+  }
 
   const shotDigest = sha256Hex(
     JSON.stringify({
@@ -175,6 +185,7 @@ export function writeExternalPackManifest(input: {
   episodeId: string;
   provenanceState?: ExternalPackProvenanceState;
   firstFrameFilesByShotId?: Record<string, string | null>;
+  referenceItemsByShot?: ReadonlyMap<string, LockedReferenceMediaItem[]>;
   flowPromptsByShotId?: ReadonlyMap<string, string>;
   includedShotIds?: ReadonlyArray<string>;
 }): ExternalPackManifest {
@@ -193,6 +204,7 @@ export function writeExternalPackManifest(input: {
       const ev = buildShotPackEvidence(s, {
         workspace: input.workspace,
         projectDir,
+        referenceItems: input.referenceItemsByShot?.get(s.id),
         finalFlowPrompt: input.flowPromptsByShotId?.get(s.id),
         firstFrameFileName: input.firstFrameFilesByShotId?.[s.id] ?? null,
       });
@@ -285,6 +297,7 @@ export function matchExternalDropWithProvenance(input: {
   const currentById = new Map(currentShots.map((s, idx) => [s.id, { shot: s, index: idx + 1 }]));
 
   const decisions: ProvenanceMatchDecision[] = [];
+  const digests = new Map<string, string>();
 
   for (const filePath of input.filePaths) {
     const fileName = path.basename(filePath);
@@ -350,10 +363,11 @@ export function matchExternalDropWithProvenance(input: {
         });
         continue;
       }
-      const curDigest = computeShotPackDigest(curEntry.shot, {
+      const curDigest = digests.get(curEntry.shot.id) ?? computeShotPackDigest(curEntry.shot, {
         workspace: input.workspace,
         projectDir: input.workspace.dirPath,
       });
+      digests.set(curEntry.shot.id, curDigest);
       if (curDigest !== manifestShot.shotDigest) {
         decisions.push({
           filePath,

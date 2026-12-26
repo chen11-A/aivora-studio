@@ -1,3 +1,4 @@
+import { enrichChineseExternalPrompt, prepareExternalPackRefAssets } from "./external-pack-refs";
 import { flowDispatchBlock } from "../jobs/flow-dispatch";
 import { randomUUID } from "node:crypto";
 import {
@@ -121,6 +122,7 @@ export function exportExternalShotPack(input: {
   const dropDir = path.join(outputDir, "回流放入这里");
   mkdirSync(framesDir);
   mkdirSync(dropDir);
+  const refs = prepareExternalPackRefAssets(input.workspace, input.projectDir, outputDir);
 
   let copiedFirstFramesCount = 0;
   let missingFirstFramesCount = 0;
@@ -179,6 +181,8 @@ export function exportExternalShotPack(input: {
       safeTitle,
     });
     const prepared = injectLockedReferences(input.workspace, input.projectDir, shot, null);
+    const slots = refs.slots(shot, prepared.orderedReferenceItems, firstFrameFilesByShotId[shot.id] ?? null);
+    const chinesePrompt = enrichChineseExternalPrompt(input.workspace, shot, epShots[episodeIndex - 2] ?? null, prepared.finalPrompt, slots);
     const flowRes = formatFlowPromptForShot({ workspace: input.workspace, shot, mode: "auto" });
     flowPromptsByShotId.set(shot.id, flowRes.prompt);
     const refSummary =
@@ -197,7 +201,7 @@ export function exportExternalShotPack(input: {
       shot.dialogue.trim() ? `- **台词**：${shot.speaker ? `${shot.speaker}：` : ""}${shot.dialogue.trim()}` : "- **台词**：无",
       `- **中文提示词（即梦 / 可灵推荐）**：`,
       "```text",
-      prepared.finalPrompt,
+      chinesePrompt,
       "```",
       flowRes.usedPerformanceSheet ? "- **单镜表演单提示词（Google Flow / Veo）**：" : "- **Flow 提示词（Google Flow / Veo）**：",
       "```text",
@@ -212,7 +216,7 @@ export function exportExternalShotPack(input: {
       ...(spatialGuide.refVideoRelNote ? [`3D空间走位参考: ${spatialGuide.refVideoRelNote}`] : []),
       ...(spatialGuide.endFrameRelNote ? [`目标尾帧: ${spatialGuide.endFrameRelNote}`] : []),
       `回流命名: ${num}.mp4`,
-      `中文提示词: ${prepared.finalPrompt.replace(/\n+/g, " ")}`,
+      `中文提示词: ${chinesePrompt.replace(/\n+/g, " ")}`,
       `Flow提示词: ${flowRes.prompt}`,
       "------------------------------------------------------------",
       "",
@@ -229,6 +233,7 @@ export function exportExternalShotPack(input: {
     provenanceState: "planned",
     firstFrameFilesByShotId,
     flowPromptsByShotId,
+    referenceItemsByShot: refs.itemsByShot,
     includedShotIds: targetEntries.map((e) => e.shot.id),
   });
   writeFileSync(
@@ -244,6 +249,7 @@ export function exportExternalShotPack(input: {
 
   const skipSummary =
     excludedParts.length > 0 ? `，已自动过滤 ${excludedParts.join("、")}并保留原镜号` : "";
+  const refSummary = refs.count ? `、${refs.count} 张锁定参考资产` : "";
   const missingSummary = missingFirstFramesCount > 0
     ? `；${missingFirstFramesCount} 镜没有真实首帧，用首帧或续拍模式前请先补图`
     : "";
@@ -255,7 +261,7 @@ export function exportExternalShotPack(input: {
     excludedSkipCount,
     copiedFirstFramesCount,
     missingFirstFramesCount,
-    message: `已导出 ${targetEntries.length} 镜视频外采包（含 ${copiedFirstFramesCount} 张真实首帧图${skipSummary}）${missingSummary}`,
+    message: `已导出 ${targetEntries.length} 镜视频外采包（含 ${copiedFirstFramesCount} 张真实首帧图${refSummary}${skipSummary}）${missingSummary}`,
   };
 }
 
