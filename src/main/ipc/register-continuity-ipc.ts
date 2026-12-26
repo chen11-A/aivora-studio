@@ -101,7 +101,7 @@ export function registerContinuityIpcHandlers(deps: ContinuityIpcDeps): void {
         const picked = await resolveOrPickOpenFile({
           sourceFilePath: input.sourceFilePath,
           getWindow: deps.getWindow,
-          title: "选择运镜/特效参考视频（Seedance 多模态参考）",
+          title: "选择真人表演动作 / 运镜参考视频（自动切多参考模式）",
           filters: [{ name: "视频", extensions: ["mp4", "mov", "webm", "m4v", "mkv"] }],
           cancelMessage: "已取消选择参考视频",
         });
@@ -122,7 +122,7 @@ export function registerContinuityIpcHandlers(deps: ContinuityIpcDeps): void {
           ok: true,
           mediaPath: imported.mediaPath,
           workspace: deps.projects.openProject(input.projectId),
-          message: `已导入运镜/特效参考视频${imported.durationSec ? `（${imported.durationSec}s）` : ""}，并自动切换为「多参考图+视频」模式`,
+          message: `已导入真人动作/运镜参考视频${imported.durationSec ? `（${imported.durationSec}s）` : ""}，并自动切换为「多参考图+视频」模式`,
         };
       } catch (err) {
         return {

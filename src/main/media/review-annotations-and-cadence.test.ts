@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolvePreviewVisualTake } from "../../shared/media-selection";
 import { previewTimelineSnapshotKey } from "../../shared/preview-timeline";
+import { shotFeedbackContext } from "../../shared/shot-feedback-context";
 import { ProjectStore } from "../storage/project-store";
 import {
   listEpisodeShotFeedback,
@@ -94,6 +95,18 @@ describe("v3.2 P1-3 Kitsu frame annotations, episode review playlist & stop-moti
       // Reopen f1
       const reopened = updateShotFeedbackStatus(store, ws.project.id, f1.id, "open");
       expect(reopened.status).toBe("open");
+
+      // AI polish text context includes frameAnnotations & feedbackTimecode only when annotated feedback is linked
+      const ctxPlain = JSON.parse(shotFeedbackContext(current, shot1.id)) as Record<string, unknown>;
+      expect(ctxPlain.frameAnnotations).toBeUndefined();
+      const ctxAnnotated = JSON.parse(shotFeedbackContext(current, shot1.id, f1)) as {
+        feedbackTimecode?: { episodeTimeSec: number | null; sourceTimeSec: number | null };
+        frameAnnotations?: Array<{ kind: string; label: string; regionSummary: string }>;
+      };
+      expect(ctxAnnotated.feedbackTimecode).toEqual({ episodeTimeSec: 1.2, sourceTimeSec: 1.2 });
+      expect(ctxAnnotated.frameAnnotations).toHaveLength(2);
+      expect(ctxAnnotated.frameAnnotations?.[0]?.regionSummary).toContain("矩形框(25%-45%, 40%-55%)");
+      expect(ctxAnnotated.frameAnnotations?.[1]?.regionSummary).toContain("点位(78%, 18%)");
     } finally {
       store.closeAll();
     }

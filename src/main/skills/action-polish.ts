@@ -143,6 +143,7 @@ export async function runActionPolishProposal(params: {
   shotId: string;
   modelCenter: import("../../shared/types/provider").ModelCenterSnapshot;
   feedbackRequest?: { feedback: string; feedbackId?: string | null; parentId?: string | null; approvedHistory?: string; approvedContext: string; approvedConnection: string; approvedRoute: import("../../shared/types/provider").RouteBinding };
+  selectedFeedback?: import("../../shared/types/shot-feedback").ShotFeedback | null;
   assertFeedbackCurrent?: () => void;
   runTextModel: (req: {
     projectId: string;
@@ -154,13 +155,13 @@ export async function runActionPolishProposal(params: {
     beforeDispatch?: () => void;
   }) => Promise<import("../jobs/paid-text-service").BudgetedTextCallResult>;
 }): Promise<{ ok: boolean; proposal?: ActionPolishProposal; answer?: string; rawResponse?: string; ledgerId?: string; message: string }> {
-  const { workspace, shotId, modelCenter, runTextModel, feedbackRequest, assertFeedbackCurrent } = params;
+  const { workspace, shotId, modelCenter, runTextModel, feedbackRequest, selectedFeedback, assertFeedbackCurrent } = params;
   const shot = workspace.shots.find((s) => s.id === shotId);
   if (!shot) return { ok: false, message: "镜头不存在" };
 
   if (feedbackRequest) {
     if (typeof feedbackRequest.feedback !== "string" || !feedbackRequest.feedback.trim() || feedbackRequest.feedback.length > 4000 || typeof feedbackRequest.approvedContext !== "string" || !feedbackRequest.approvedRoute) return { ok: false, message: "请填写有效的镜头反馈并重新确认。" };
-    if (shotFeedbackContext(workspace, shotId) !== feedbackRequest.approvedContext || shotFeedbackConnection(modelCenter) !== feedbackRequest.approvedConnection || JSON.stringify(modelCenter.routing.script) !== JSON.stringify(feedbackRequest.approvedRoute)) return { ok: false, message: "镜头、相邻镜或模型连接已变化，请重新查看并确认。" };
+    if (shotFeedbackContext(workspace, shotId, selectedFeedback) !== feedbackRequest.approvedContext || shotFeedbackConnection(modelCenter) !== feedbackRequest.approvedConnection || JSON.stringify(modelCenter.routing.script) !== JSON.stringify(feedbackRequest.approvedRoute)) return { ok: false, message: "镜头、相邻镜或模型连接已变化，请重新查看并确认。" };
   }
 
   if (

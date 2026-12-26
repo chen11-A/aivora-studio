@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
+import { resolveEffectiveVariantChain } from "../../shared/asset-variant-tree";
 import { compileConcreteContinuityDirectives } from "../../shared/continuity-directives";
 import { isSvgPlaceholderPath } from "../../shared/media-selection";
 import { compileSpatialBlockingPromptLine } from "../../shared/spatial-camera-axis";
@@ -30,9 +31,12 @@ function kindPrefix(kind: Asset["kind"]): string {
 function resolveAssetMediaForShot(asset: Asset, shot: Shot): { mediaPath: string | null; labelSuffix: string } {
   const variantId = shot.assetVariantMap?.[asset.id];
   if (variantId && asset.variants?.length) {
-    const variant = asset.variants.find((v) => v.id === variantId);
-    if (variant?.mediaPath && !isSvgPlaceholderPath(variant.mediaPath)) {
-      return { mediaPath: variant.mediaPath, labelSuffix: `_${variant.label}` };
+    const chain = resolveEffectiveVariantChain(asset, variantId);
+    if (chain?.effectiveMediaPath && !isSvgPlaceholderPath(chain.effectiveMediaPath)) {
+      const suffix = chain.inheritedMediaFromLabel
+        ? `_${chain.combinedLabel}（沿用${chain.inheritedMediaFromLabel}）`
+        : `_${chain.combinedLabel}`;
+      return { mediaPath: chain.effectiveMediaPath, labelSuffix: suffix };
     }
   }
   return { mediaPath: asset.mediaPath, labelSuffix: "" };

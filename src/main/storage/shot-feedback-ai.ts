@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { shotFeedbackContext } from "../../shared/shot-feedback-context";
 import { feedbackConversationHistory, type ShotFeedbackAiTurn } from "../../shared/types/shot-feedback-ai";
+import type { ShotFeedback } from "../../shared/types/shot-feedback";
 import type { ProjectStore } from "./project-store";
 import { updateShotInDb } from "./shot-mutations";
 
@@ -27,7 +28,11 @@ export function acceptShotFeedbackAiTurn(projects: ProjectStore, input: { projec
     const row = db.get<{ record_json: string; accepted_at: string | null }>("SELECT record_json, accepted_at FROM shot_feedback_ai_turns WHERE id = ? AND project_id = ? AND shot_id = ?", input.turnId, input.projectId, input.shotId);
     if (!row || row.accepted_at) throw new Error("提案不存在或已采纳。");
     const turn = JSON.parse(row.record_json) as ShotFeedbackAiTurn;
-    if (shotFeedbackContext(projects.openProject(input.projectId), input.shotId) !== turn.approvedContext) throw new Error("镜头、选版或相邻镜已变化，请重新生成提案。");
+    const fbRow = turn.feedbackId
+      ? db.get<{ record_json: string }>("SELECT record_json FROM shot_feedback WHERE id = ? AND project_id = ? AND shot_id = ?", turn.feedbackId, input.projectId, input.shotId)
+      : null;
+    const linkedFeedback = fbRow ? (JSON.parse(fbRow.record_json) as ShotFeedback) : null;
+    if (shotFeedbackContext(projects.openProject(input.projectId), input.shotId, linkedFeedback) !== turn.approvedContext) throw new Error("镜头、选版或相邻镜已变化，请重新生成提案。");
     const proposal = turn.proposal;
     if (!proposal) throw new Error("此回答没有可采纳的提案。");
     updateShotInDb(db, { projectId: input.projectId, shotId: input.shotId, visualPrompt: proposal.refinedVisualPrompt, scale: proposal.suggestedScale, cameraMove: proposal.suggestedCameraMove, durationSec: proposal.suggestedDurationSec, keyBeat: proposal.keyBeat, keyBeatReason: proposal.keyBeatReason });

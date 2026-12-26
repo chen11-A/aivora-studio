@@ -10,7 +10,7 @@ import {
 import { resolveShotAntiDriftRules } from "../../shared/prompt-compiler";
 import { analyzeAssetReworkImpact } from "../../shared/rework-impact";
 import { recommendPerformanceProfile } from "../../shared/types/performance-sheet";
-import { enrichChineseExternalPrompt } from "../media/external-pack-refs";
+import { enrichChineseExternalPrompt, prepareExternalPackRefAssets } from "../media/external-pack-refs";
 import { injectLockedReferences } from "../providers/ref-image-injector";
 import { ProjectStore } from "../storage/project-store";
 import { buildOfflinePerformanceSheet } from "./performance-sheet";
@@ -211,6 +211,18 @@ describe("v3.2 P1-1 Hand-Object Contact + Visible Text Guard & P1-2 Asset Varian
       expect(impact.direct.map((i) => i.shot.id)).toContain(shotParent.id);
       expect(impact.review.map((i) => i.shot.id)).toContain(shotWet.id);
       expect(impact.keepFrozen.map((i) => i.shot.id)).toContain(shotWetLocked.id);
+
+      // 5. External web shot pack inherits parent locked costume image & surfaces combined label
+      const packDir = path.join(root, "pack-out");
+      const refBundle = prepareExternalPackRefAssets({
+        workspace: current,
+        projectDir: current.dirPath,
+        packOutputDir: packDir,
+      });
+      const wetPackRefs = refBundle.resolveForShot(wetShotObj, null);
+      expect(wetPackRefs.copiedCount).toBe(1);
+      expect(wetPackRefs.slotHints[0]).toContain("林晚·雨夜服装 · 进入书店前·湿润");
+      expect(wetPackRefs.slotHints[0]).toContain("沿用雨夜服装");
     } finally {
       store.closeAll();
     }

@@ -12,6 +12,7 @@ import { resolveConfinedMediaPath } from "../media/media-protocol";
 import { getEpisodePreviewTimeline } from "../media/preview-timeline";
 import { renderShotSeamPreview } from "../media/seam-preview";
 import { probeLastIncludedVideoTimeSec } from "../media/video-selection-frame";
+import { listShotFeedback } from "../storage/shot-feedback";
 import { listShotFeedbackAiTurns } from "../storage/shot-feedback-ai";
 import type { ProjectStore } from "../storage/project-store";
 
@@ -44,16 +45,17 @@ function stageMedia(ws: ProjectWorkspace, episodeId: string, destination: string
 function selectedTurn(projects: ProjectStore, req: Request) {
   if (!Number.isSafeInteger(req.toolIndex) || req.toolIndex < 0) throw new Error("工具序号无效");
   const ws = projects.openProject(req.projectId), turn = listShotFeedbackAiTurns(projects, req.projectId, req.shotId).find((item) => item.id === req.turnId);
-  if (!turn || !turn.rawResponse || turn.approvedContext !== shotFeedbackContext(ws, req.shotId)) throw new Error("AI 对话或镜头证据已变化，请重新提问并确认。");
+  const linkedFeedback = turn?.feedbackId ? listShotFeedback(projects, req.projectId, req.shotId).find((item) => item.id === turn.feedbackId) ?? null : null;
+  if (!turn || !turn.rawResponse || turn.approvedContext !== shotFeedbackContext(ws, req.shotId, linkedFeedback)) throw new Error("AI 对话或镜头证据已变化，请重新提问并确认。");
   const tool = parseAstraLocalTools(turn.rawResponse)[req.toolIndex];
   if (!tool) throw new Error("真实模型回复中没有此项有效工具建议。");
   const shot = ws.shots.find((item) => item.id === req.shotId); if (!shot) throw new Error("镜头不存在");
-  return { ws, shot, tool };
+  return { ws, shot, tool, linkedFeedback };
 }
 export async function runAstraLocalTool(projects: ProjectStore, req: Request) {
-  const { ws, shot, tool } = selectedTurn(projects, req), before = verifiedSource(ws, shot.episodeId);
+  const { ws, shot, tool, linkedFeedback } = selectedTurn(projects, req), before = verifiedSource(ws, shot.episodeId);
   const verify = () => { if (verifiedSource(projects.openProject(req.projectId), shot.episodeId) !== before) throw new Error("作品或素材在本地处理期间变化，请重新确认。"); };
-  if (tool.kind === "read_current_shot") return { kind: tool.kind, text: shotFeedbackContext(ws, req.shotId), message: "已本地读取文字与选版元数据；没有上传媒体。" };
+  if (tool.kind === "read_current_shot") return { kind: tool.kind, text: shotFeedbackContext(ws, req.shotId, linkedFeedback), message: "已本地读取文字与选版元数据；没有上传媒体。" };
   if (tool.kind === "preview_timeline") {
     const timeline = await getEpisodePreviewTimeline({ workspace: ws, episodeId: shot.episodeId }); verify();
     if (!timeline.ok) throw new Error(timeline.message);

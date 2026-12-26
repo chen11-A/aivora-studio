@@ -3,6 +3,7 @@ import type { ProjectWorkspace } from "../../shared/types/domain";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { beginFeedbackAttempt, finishFeedbackAttempt, markFeedbackAttemptDispatched } from "../storage/shot-feedback-ai-attempts";
+import { listShotFeedback } from "../storage/shot-feedback";
 import { runActionPolishProposal } from "./action-polish";
 import { assertShotFeedbackCurrent, persistShotFeedbackResult } from "./shot-feedback-current";
 
@@ -13,8 +14,11 @@ export async function runTrackedShotFeedback(input: { projectId: string; shotId:
   try {
     assertShotFeedbackCurrent(deps.projects, deps.globalConfig, input);
     const req = input.feedbackRequest;
+    const selectedFeedback = req.feedbackId
+      ? listShotFeedback(deps.projects, input.projectId, input.shotId).find((item) => item.id === req.feedbackId) ?? null
+      : null;
     attemptId = beginFeedbackAttempt(deps.projects, input.projectId, input.shotId, { feedback: req.feedback.trim(), parentId: req.parentId ?? null, approvedHistory: req.approvedHistory ?? "", approvedContext: req.approvedContext, approvedConnection: req.approvedConnection, approvedRoute: req.approvedRoute });
-    const result = await runActionPolishProposal({ workspace: deps.workspace, shotId: input.shotId, modelCenter: deps.modelCenter, feedbackRequest: req, runTextModel: deps.runTextModel, assertFeedbackCurrent: () => { assertShotFeedbackCurrent(deps.projects, deps.globalConfig, input); markFeedbackAttemptDispatched(deps.projects, input.projectId, attemptId!); } });
+    const result = await runActionPolishProposal({ workspace: deps.workspace, shotId: input.shotId, modelCenter: deps.modelCenter, feedbackRequest: req, selectedFeedback, runTextModel: deps.runTextModel, assertFeedbackCurrent: () => { assertShotFeedbackCurrent(deps.projects, deps.globalConfig, input); markFeedbackAttemptDispatched(deps.projects, input.projectId, attemptId!); } });
     const stored = persistShotFeedbackResult(deps.projects, input, result);
     turnId = "turnId" in stored ? stored.turnId ?? null : null;
     return stored;

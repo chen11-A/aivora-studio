@@ -12,7 +12,11 @@ import { hashConfinedFile } from "../jobs/locked-media-integrity";
 export function assertShotFeedbackCurrent(projects: ProjectStore, config: GlobalConfigStore, input: { projectId: string; shotId: string; feedbackRequest?: { feedback: string; feedbackId?: string | null; parentId?: string | null; approvedHistory?: string; approvedContext: string; approvedConnection: string; approvedRoute: RouteBinding } }): void {
   const current = projects.openProject(input.projectId);
   const snapshot = config.getSnapshot();
-  if (!input.feedbackRequest || shotFeedbackContext(current, input.shotId) !== input.feedbackRequest.approvedContext || shotFeedbackConnection(snapshot) !== input.feedbackRequest.approvedConnection || JSON.stringify(snapshot.routing.script) !== JSON.stringify(input.feedbackRequest.approvedRoute)) throw new Error("镜头、相邻镜或模型连接已变化，请重新查看并确认。");
+  const request = input.feedbackRequest;
+  const savedFeedback = request?.feedbackId
+    ? listShotFeedback(projects, input.projectId, input.shotId).find((item) => item.id === request.feedbackId) ?? null
+    : null;
+  if (!request || shotFeedbackContext(current, input.shotId, savedFeedback) !== request.approvedContext || shotFeedbackConnection(snapshot) !== request.approvedConnection || JSON.stringify(snapshot.routing.script) !== JSON.stringify(request.approvedRoute)) throw new Error("镜头、相邻镜或模型连接已变化，请重新查看并确认。");
   const target = current.shots.find((shot) => shot.id === input.shotId)!;
   const ordered = current.shots.filter((shot) => shot.episodeId === target.episodeId).sort((a, b) => a.orderIndex - b.orderIndex);
   const index = ordered.findIndex((shot) => shot.id === target.id);
@@ -20,8 +24,7 @@ export function assertShotFeedbackCurrent(projects: ProjectStore, config: Global
     const take = resolveActiveVisualTake(shot, current.takes);
     if (take?.mediaSha256 && hashConfinedFile(current.dirPath, take.mediaPath) !== take.mediaSha256) throw new Error("镜头或相邻镜已选素材与记录摘要不一致，请重新核对后确认。");
   }
-  const request = input.feedbackRequest;
-  if (request.feedbackId && !listShotFeedback(projects, input.projectId, input.shotId).some((item) => item.id === request.feedbackId && item.text === request.feedback.trim())) throw new Error("关联意见已变化，请重新选择。");
+  if (request.feedbackId && (!savedFeedback || savedFeedback.text !== request.feedback.trim())) throw new Error("关联意见已变化，请重新选择。");
   if (feedbackConversationHistory(listShotFeedbackAiTurns(projects, input.projectId, input.shotId), request.parentId ?? null) !== (request.approvedHistory ?? "")) throw new Error("对话历史已变化，请重新查看并确认。");
 }
 

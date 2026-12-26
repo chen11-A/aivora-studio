@@ -212,6 +212,28 @@ export function ShotContinuityControls(props: {
       )}
       <button
         type="button"
+        data-testid="btn-import-motion-ref-shortcut"
+        disabled={busy}
+        onClick={() => void handleImportRefVideo()}
+        className={`aivora-pressable w-full h-7 px-2 rounded-md border text-[11px] flex items-center justify-between gap-1.5 cursor-pointer ${
+          currentShot.referenceVideoPath
+            ? "bg-[var(--accent-success-soft)] border-[var(--accent-success-border)] text-[var(--accent-success-text)]"
+            : "bg-[var(--bg-inset)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+        }`}
+        title="导入真人表演或运镜参考视频（自动切换多参考模式并绑定至当前镜头）"
+      >
+        <span className="inline-flex items-center gap-1.5 truncate">
+          <Film className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
+            {currentShot.referenceVideoPath
+              ? `✓ 真人动作/运镜参考：${currentShot.referenceVideoPath.split("/").pop()}`
+              : "导入真人动作 / 运镜参考视频"}
+          </span>
+        </span>
+        <span className="text-[10px] shrink-0 opacity-80">{currentShot.referenceVideoPath ? "更换" : "导入"}</span>
+      </button>
+      <button
+        type="button"
         data-testid="toggle-continuity-controls"
         onClick={() => setOpen((v) => !v)}
         className="aivora-pressable w-full flex items-center justify-between text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer py-0.5"

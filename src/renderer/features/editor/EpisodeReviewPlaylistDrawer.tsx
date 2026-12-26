@@ -18,7 +18,7 @@ export function EpisodeReviewPlaylistDrawer(props: {
   shots: Shot[];
   segments: TimelineSegment[];
   seamAudits: SeamContinuityAudit[];
-  onSeekTime: (sec: number) => void;
+  onSeekTime: (sec: number, feedback?: ShotFeedback | null) => void;
   onPlaySeam: (cutTimeSec: number, seamIndex: number) => void;
 }) {
   const { open, onClose, workspace, episodeId, shots, segments, seamAudits, onSeekTime, onPlaySeam } = props;
@@ -81,10 +81,10 @@ export function EpisodeReviewPlaylistDrawer(props: {
     }
   }
 
-  function jumpToShotTime(shotId: string, timeSec: number | null) {
+  function jumpToShotTime(shotId: string, timeSec: number | null, feedback?: ShotFeedback | null) {
     const seg = segmentByShot.get(shotId);
     const targetSec = typeof timeSec === "number" && Number.isFinite(timeSec) ? timeSec : (seg?.startSec ?? 0);
-    onSeekTime(targetSec);
+    onSeekTime(targetSec, feedback ?? null);
     onClose();
   }
 
@@ -177,7 +177,7 @@ export function EpisodeReviewPlaylistDrawer(props: {
                     <div className="flex items-center justify-end gap-1.5 pt-0.5">
                       <button
                         type="button"
-                        onClick={() => jumpToShotTime(item.shotId, item.episodeTimeSec)}
+                        onClick={() => jumpToShotTime(item.shotId, item.episodeTimeSec, item)}
                         className="btn-secondary h-6 px-2 text-[10px] inline-flex items-center gap-1"
                       >
                         <Crosshair className="w-3 h-3" />

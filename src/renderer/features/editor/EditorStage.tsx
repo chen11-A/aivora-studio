@@ -3,6 +3,7 @@ import { previewTimelineSnapshotKey } from "@shared/preview-timeline";
 import { previewSegmentPosition } from "@shared/preview-timeline";
 import { ShotFeedbackPanel, type FeedbackContext } from "./ShotFeedbackPanel";
 import { EpisodeReviewPlaylistDrawer } from "./EpisodeReviewPlaylistDrawer";
+import { ActiveFeedbackOverlay } from "./ActiveFeedbackOverlay";
 import { pendingTimedVisualReviews } from "@shared/timed-visual-review";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
@@ -54,6 +55,7 @@ export function EditorStage() {
   const [safeZoneVisible, setSafeZoneVisible] = useState(false);
   const [feedbackContext, setFeedbackContext] = useState<FeedbackContext | null>(null);
   const [reviewPlaylistOpen, setReviewPlaylistOpen] = useState(false);
+  const [activeFeedbackOverlay, setActiveFeedbackOverlay] = useState<import("@shared/types/shot-feedback").ShotFeedback | null>(null);
   const [focusedSeamIndex, setFocusedSeamIndex] = useState<number | null>(null);
   const [continuationSeam, setContinuationSeam] = useState<{ prevShotId: string; nextShotId: string } | null>(null);
   const [selectedInspectorShotId, setSelectedInspectorShotId] = useState<string | null>(null);
@@ -295,7 +297,7 @@ export function EditorStage() {
       style={{ gridTemplateRows: `minmax(0, 1fr) ${timelineHeightPx}px` }}
     >
       <ShotFeedbackPanel context={feedbackContext} onClose={() => setFeedbackContext(null)} />
-      <EpisodeReviewPlaylistDrawer open={reviewPlaylistOpen} onClose={() => setReviewPlaylistOpen(false)} workspace={workspace} episodeId={effectiveEpId} shots={epShots} segments={playback.segments} seamAudits={seamAuditSummary?.seams ?? EMPTY_SEAM_AUDITS} onSeekTime={(sec) => { setSelectedInspectorShotId(null); playback.seekToTime(sec, "instant"); }} onPlaySeam={handlePlaySeam} />
+      <EpisodeReviewPlaylistDrawer open={reviewPlaylistOpen} onClose={() => setReviewPlaylistOpen(false)} workspace={workspace} episodeId={effectiveEpId} shots={epShots} segments={playback.segments} seamAudits={seamAuditSummary?.seams ?? EMPTY_SEAM_AUDITS} onSeekTime={(sec, fb) => { setSelectedInspectorShotId(null); setActiveFeedbackOverlay(fb ?? null); playback.seekToTime(sec, "instant"); }} onPlaySeam={handlePlaySeam} />
       <div className="aivora-editor-top min-h-0 overflow-hidden">
         <EditorClipsBin items={clipBinItems} activeIndex={highlightedIndex} onSelectShot={actions.onSelectShot} />
 
@@ -378,6 +380,7 @@ export function EditorStage() {
                 )}
               />
               <ShotOverlayPreview card={playheadShot?.overlayCard} offsetInShotSec={playback.offsetInShotSec} lastActionSfx={lastActionSfx} />
+              <ActiveFeedbackOverlay feedback={activeFeedbackOverlay} activeShotId={playheadShot?.id ?? null} onDismiss={() => setActiveFeedbackOverlay(null)} />
               <EditorSubtitlePreviewBar text="" episodeCues={previewPlan.timeline?.cues} playheadSec={playback.playheadSec} style={workspace.project.subtitleStyle} aspectRatio={workspace.project.aspectRatio} offsetInShotSec={playback.offsetInShotSec} shotDurationSec={playback.activeSegment?.durationSec ?? 0} />
             </InteractiveReframeStage>
           </div>
