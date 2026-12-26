@@ -7,7 +7,31 @@ export function readingTarget(text: string) {
 }
 
 export function quotedReading(shot: Shot) {
-  return [...(shot.visibleTextConstraint ?? "").matchAll(/[「“『"]([^」”』"]+)[」”』"]/gu)].map(m => m[1]).join("").trim();
+  const raw = shot.visibleTextConstraint?.trim() ?? "";
+  const parts: string[] = [];
+  // Quoted text may include line breaks or semicolons. Keep those inside the literal.
+  for (const part of raw.matchAll(/[「“『"]([^」”』"]+)[」”』"]|([^；;\n「“『"]+)/gu)) {
+    if (part[1]) parts.push(part[1]);
+    else {
+      const literal = part[2]?.match(/(?:原文|正文|文字|内容|落款|署名|信纸|纸面|字样|写着|读清|读出|显示)\s*[：:]\s*(.+)$/u);
+      if (literal?.[1]?.trim()) parts.push(literal[1]);
+    }
+  }
+  return parts.join("").trim();
+}
+
+export function missingReading(shot: Shot) {
+  const raw = shot.visibleTextConstraint ?? "";
+  return !quotedReading(shot) && /可读|读清|读出|辨认|认清|清晰|原文|正文|署名|落款|写着|显字|文字内容|字样/u.test(raw)
+    ? "请在可见文字要求中用「」或“原文：”写出完整文字，再核对阅读时间。" : null;
+}
+
+export function inkTextIssue(shot: Shot, actual: unknown) {
+  const compact = (v: string) => v.normalize("NFC").replace(/\s+/gu, "");
+  const expected = quotedReading(shot);
+  if (expected && (typeof actual !== "string" || compact(expected) !== compact(actual)))
+    return "纸面叠字与当前要求的原文不一致，请核对文字及标点后重新合成。";
+  return missingReading(shot);
 }
 
 export const frameAtOrAfter = (seconds: number) => Math.ceil(seconds * 24 - 1e-8);
@@ -41,6 +65,8 @@ export function tailWindow(shot: Shot) {
 
 export function readingHint(shot: Shot, flowSec?: number) {
   const t = tailWindow(shot);
+  const missing = missingReading(shot);
+  if (missing) return missing;
   if (flowSec && !t) return "请核对保留区间，无法估计末段。";
   const text = quotedReading(shot);
   const info = text ? readingInterval(shot, Math.round(shot.durationSec * 24), readingTarget(text)) : null;

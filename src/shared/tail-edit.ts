@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { frameAtOrAfter, tailWindow } from "./reading-plan";
+import { frameAtOrAfter, tailWindow, missingReading, readingInterval } from "./reading-plan";
 import type { Shot } from "./types/domain";
 
 export const TailEditSchema = z.discriminatedUnion("mode", [
@@ -21,7 +21,11 @@ export type TailSelection = z.infer<typeof TailSelectionSchema>;
 export function editProblem(shot: Shot, flowSec: number, edit: TailEdit) {
   const t = tailWindow(shot);
   if (!t || Math.abs(t.total - shot.durationSec * 24) > 1e-6) return "末两拍需完整、连续的 24 帧时间轴。";
+  const issue = missingReading(shot);
+  if (issue) return issue;
   if (t.missing) return "末段原速阅读还差 " + t.missing + " 帧，请先核对保护范围和文字要求。";
+  if (t.target && readingInterval(shot, t.total, t.target, "0".repeat(t.locked) + "1".repeat(t.available)).missing)
+    return "裁切或变速后末段无法容纳完整阅读时间，请先调整。";
   if (t.available > flowSec * 24) return "回片长度不足，请重新选择生成时长。";
   if (!TailEditSchema.safeParse(edit).success ||
     (edit.mode === "native" && edit.startFrame + t.available > flowSec * 24)) return "原速取窗超出预计回片范围，请重新选择起点。";

@@ -1,4 +1,4 @@
-import { quotedReading, readingInterval, readingTarget } from "./reading-plan";
+import { inkTextIssue, quotedReading, readingInterval, readingTarget } from "./reading-plan";
 import { resolveShotTrimWindow, isRhythmPath, isSvgPlaceholderPath, resolveActiveVisualTake, resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "./media-selection";
 import type { ProjectWorkspace, Shot } from "./types/domain";
 
@@ -30,6 +30,12 @@ export function deliverySelectionIssue(ws: ProjectWorkspace, shot: Shot, formal:
     const ticks = reading.clearTicks;
     if (!ticks || ticks.length !== lock.count) return "缺少逐帧可读区间，请重新标记遮挡。";
     const text = quotedReading(shot);
+    let ink;
+    try { ink = JSON.parse(visual.promptSnapshot); } catch { ink = null; }
+    const issue = inkTextIssue(shot, ink?.text);
+    if (issue) return issue;
+    if (text && (ink?.takeId !== lock.sourceTakeId || ink.sha !== lock.sourceSha))
+      return "叠字原片与阅读证据不一致，请重新核对。";
     const target = Math.max(reading.targetSec, text ? readingTarget(text) : 0);
     const interval = readingInterval(shot, lock.count, target, ticks);
     if (interval.missing || reading.clearFrames < interval.required)

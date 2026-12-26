@@ -1,4 +1,4 @@
-import { framesToRead, quotedReading, readingInterval, readingTarget } from "@shared/reading-plan";
+import { framesToRead, inkTextIssue, quotedReading, readingInterval, readingTarget } from "@shared/reading-plan";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { atFrame, convex, inkFrame, inkTimeline, inkReading, describeInkReading, readingWindow, validEdge,
   PaperInkSchema, type InkKey, type InkSample, type PaperInk, type Point } from "@shared/paper-ink";
@@ -73,6 +73,8 @@ function Editor({protection,projectId,episodeId,shotId,takeId,sha,src}:Props & {
     stop.current=task;
     setBusy(true);setMessage("正在逐帧核对遮挡…");
     try {
+      const issue = shot && inkTextIssue(shot, text);
+      if (issue) throw Error(issue);
       const timeline = inkTimeline(keys,count,readFrame);
       const samples = new Map<number,InkSample>();
       for (const n of new Set(timeline)) {

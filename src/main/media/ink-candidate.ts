@@ -1,3 +1,4 @@
+import { inkTextIssue } from "../../shared/reading-plan";
 import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
@@ -77,6 +78,8 @@ export async function prepareInkCandidate(projects: ProjectStore, input: Request
     throw Error("叠字区间与关键帧不符。");
   const source = () => {
     const current = resolve();
+    const issue = inkTextIssue(current.target, ink.text);
+    if (issue) throw Error(issue);
     const lock = current.take.inkProtection;
     const first = firstInkFrame(lock, sha);
     if (!lock || !isDeepStrictEqual(lock, ink.protection) || lock.count !== ink.count ||
