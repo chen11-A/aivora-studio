@@ -35,10 +35,7 @@ function computeLedgerSnapshot(row: LedgerReviewRow): string {
   return createHash("sha256").update(JSON.stringify(row)).digest("hex");
 }
 
-/**
- * Lists ONLY `text` (`kind = 'text'`) `unknown_hold` ledger entries eligible for manual review.
- * Never includes `music`/`bgm` or media job entries so they cannot be misclassified or forced through text review.
- */
+/** Only orphan text and explicitly tagged direct masked edits can use this manual reconciliation. */
 export function listUnknownTextLedgerReviews(
   projects: ProjectStore,
   projectId: string,
@@ -47,7 +44,8 @@ export function listUnknownTextLedgerReviews(
     db
       .all<LedgerReviewRow>(
         `SELECT ${LEDGER_REVIEW_FIELDS} FROM budget_ledger
-         WHERE project_id = ? AND kind = 'text' AND status = 'unknown_hold'
+         WHERE project_id = ? AND status = 'unknown_hold' AND
+           (kind = 'text' OR (kind = 'image' AND job_id IS NULL AND shot_id IS NOT NULL AND dispatch_id GLOB 'masked_edit_*'))
          ORDER BY created_at ASC, id ASC`,
         projectId,
       )
@@ -61,6 +59,7 @@ export function listUnknownTextLedgerReviews(
         createdAt: row.created_at,
         reservedCents: row.reserved_cents,
         remoteTaskId: row.remote_task_id,
+        maskedEdit: row.kind === "image",
         membership: row.dispatch_id.startsWith("member_vision_"),
         active: isActiveReservation(projectId, row.id),
         unavailableReason: row.job_id
@@ -103,7 +102,7 @@ export function confirmUnknownTextLedgerReview(
       );
       if (
         !row ||
-        row.kind !== "text" ||
+        (row.kind !== "text" && !(row.kind === "image" && row.shot_id && row.dispatch_id.startsWith("masked_edit_"))) ||
         row.status !== "unknown_hold" ||
         row.dispatched_to_network !== 1 ||
         row.job_id ||

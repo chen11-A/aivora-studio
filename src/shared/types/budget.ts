@@ -56,7 +56,7 @@ export type ProductionDispatch = {
   membership: boolean;
   shotId: string | null;
   jobId: string | null;
-  outcome: "returned" | "failed" | "pending";
+  outcome: "returned" | "failed" | "cancelled" | "pending";
   cents: number | null;
   estimate: number | null;
 };

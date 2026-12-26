@@ -273,6 +273,7 @@ export async function runMaskedImageInpaintRequest(
     modelId: string;
     imageBytes: Buffer;
     maskBytes: Buffer;
+    editSize?: string;
     onReceipt?: (id: string) => void;
     prompt: string;
   },
@@ -287,6 +288,7 @@ export async function runMaskedImageInpaintRequest(
   form.append("mask", new Blob([new Uint8Array(input.maskBytes)], { type: "image/png" }), "mask.png");
   if (official) {
     form.append("output_format", "png");
+    if (input.editSize) form.append("size", input.editSize);
     if (/^gpt-image-2\.[56]-flare(?:-|$)/.test(input.modelId)) form.append("quality", "low");
   } else form.append("response_format", "b64_json");
 
@@ -301,8 +303,10 @@ export async function runMaskedImageInpaintRequest(
     "蒙版局部重绘 Inpaint",
     fetcher,
   );
+  const requestId = official && res.headers.get("x-request-id");
   const headerId = res.headers.get("x-task-id");
   if (headerId) input.onReceipt?.(headerId);
+  else if (requestId && /^req_[a-zA-Z0-9_-]{1,96}$/.test(requestId)) input.onReceipt?.("receipt:" + requestId);
   const json = (await res.json()) as { task_id?: string; data?: Array<{ b64_json?: string; url?: string }> };
   if (json.task_id) input.onReceipt?.(json.task_id);
   const first = json.data?.[0];

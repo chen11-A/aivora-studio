@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { defaultProviderRateLimiter } from "./provider-rate-limiter";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import path from "node:path";
@@ -24,6 +25,7 @@ type ToolInput = {
   modelId: string;
   creds: NonNullable<ReturnType<GlobalConfigStore["getProviderCredentials"]>>;
   inputSha256: string;
+  maskedEdit?: boolean;
   note: string;
   files: string[];
   outbound?: OutboundBinding;
@@ -69,6 +71,7 @@ export async function runPaidMediaTool(input: ToolInput) {
     };
     const entry = projects.withProjectDb(projectId, db => authorizeAndReserveBudget(db, {
       projectId, shotId: shot.id, kind: capability, quotedCents: quote.quotedCents,
+      ...(capability === "image" && input.maskedEdit ? { dispatchId: "masked_edit_" + randomUUID() } : {}),
       inputSha256: input.inputSha256, providerLabel: creds.view.name, modelId, note: input.note,
     }));
     ledgerId = entry.id;

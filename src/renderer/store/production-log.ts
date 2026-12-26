@@ -6,6 +6,9 @@ import { useStudioStore } from "./useStudioStore";
 const time = z.number().int().nonnegative();
 const RecordSchema = z.object({
   started: time,
+  home: time.optional(),
+  waiting: z.number().nonnegative().max(1_000_000).optional(),
+  refunds: z.record(z.string().max(32), z.number().int().nonnegative().max(100_000_000)).optional(),
   path: z.array(z.object({ at: time, stage: StageIdSchema })).max(80),
   truncated: z.boolean().default(false),
   firstWatch: time.optional(),
@@ -48,9 +51,16 @@ export function updateLog(key: string, change: (old: ProductionLog) => Productio
 // Additional timing is opt-in, local to this computer and never included in archives.
 export function useProductionLog() {
   useEffect(() => {
+    let home = !useStudioStore.getState().workspace && enabled() ? Date.now() : undefined;
     const off = useStudioStore.subscribe((state, prev) => {
       const ws = state.workspace;
       const start = ws && (prev.workspace?.dirPath !== ws.dirPath || prev.workspace?.project.id !== ws.project.id);
+      if (!ws) {
+        if (prev.workspace) home = enabled() ? Date.now() : undefined;
+        return;
+      }
+      const homeAt = start ? home : undefined;
+      if (start) home = undefined;
       const stage = state.activeStage;
       const preview = state.lastExportResult;
       const exported = preview !== prev.lastExportResult && preview?.ok && preview.outputPath && preview.exportMode === "preview";
@@ -60,6 +70,7 @@ export function useProductionLog() {
         const current = useStudioStore.getState().workspace;
         if (current?.project.id !== ws.project.id || current?.dirPath !== ws.dirPath || !enabled()) return;
         updateLog(key, log => {
+          if (!log.path.length && homeAt !== undefined && homeAt <= at) log.home = homeAt;
           log.started = Math.min(log.started, at);
           if (exported) log.firstPreview ??= at;
           if (start || stage !== log.path.at(-1)?.stage) {

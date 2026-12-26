@@ -231,14 +231,14 @@ export function FinOpsBudgetSandboxPanel(props: Parameters<typeof useFinOpsBudge
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 font-semibold">
             <ShieldAlert className="w-3.5 h-3.5 text-[var(--accent-amber-text)]" />
-            <span>待核对的文本费用和会员用量（{reviews.length}）</span>
+            <span>待核对的文本、蒙版重绘与会员用量（{reviews.length}）</span>
           </div>
         </div>
 
         {reviews.length === 0 ? (
           <div className="py-3 text-[11px] text-[var(--text-muted)] flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5 text-[var(--accent-success-text)]" />
-            <span>当前没有挂起的未知文本扣费台账。</span>
+            <span>当前没有待核的文本、重绘或会员记录。</span>
           </div>
         ) : (
           reviews.map((item) => {
@@ -265,7 +265,7 @@ export function FinOpsBudgetSandboxPanel(props: Parameters<typeof useFinOpsBudge
                   </span>
                 </div>
                 <div className="text-[11px] text-[var(--text-secondary)] leading-snug">
-                  {item.note || "文本推理响应中断，需人工核对服务商扣费状态后解锁。"}
+                  {item.maskedEdit ? "蒙版重绘 · 金额声明不代表已收到图片，核对后不会重发。" : item.note || "文本推理响应中断，需人工核对服务商扣费状态后解锁。"}
                 </div>
                 {item.unavailableReason && (
                   <div className="text-[11px] text-[var(--accent-danger-text)]">

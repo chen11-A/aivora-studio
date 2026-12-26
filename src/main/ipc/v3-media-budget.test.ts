@@ -20,7 +20,8 @@ vi.mock("../media/masked-edit", async () => {
   const { readFileSync } = await import("node:fs");
   const { createHash } = await import("node:crypto");
   return {
-    confirmMaskedEdit: async () => true,
+    checkEditOrigin: () => undefined,
+    confirmMaskedEdit: async () => ({ deadline: Date.now() + 900_000 }),
     prepareMaskedEdit: (_: unknown, path: string) => {
       const imageBytes = readFileSync(path);
       return { imageBytes, maskBytes: Buffer.from("mask"), sourceHash: createHash("sha256").update(imageBytes).digest("hex"),

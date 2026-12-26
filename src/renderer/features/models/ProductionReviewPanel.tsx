@@ -11,11 +11,11 @@ import { useStudioStore } from "../../store/useStudioStore";
 
 const money = (cents: number) => "$" + (cents / 100).toFixed(2);
 const stages = { script: "剧本", cast: "定妆", storyboard: "分镜", editor: "剪辑", delivery: "交付" };
-const events = { returned: "已返回", failed: "失败或释放", pending: "待核" };
+const events = { cancelled: "已取消", returned: "已返回", failed: "失败或释放", pending: "待核" };
 const types: Record<string, string> = { video: "视频", image: "图片", text: "文本或审片", speech: "配音",
   music: "音乐", lipsync: "口型", spatial3d: "空间", sts: "声音重塑", visual_qc: "审片" };
 const elapsed = (log: ProductionLog | undefined, at?: number) =>
-  log && at && at >= log.started ? Math.round((at - log.started) / 1000) + " 秒" : "未知";
+  log && at && at >= (log.home ?? log.started) ? Math.round((at - (log.home ?? log.started)) / 1000) + " 秒" : "未知";
 
 function candidates(workspace: ProjectWorkspace, rows: ProductionDispatch[]) {
   const shots = new Map(workspace.shots.map(s => [s.id, s]));
@@ -116,7 +116,7 @@ export function ProductionReviewPanel({ workspace }: { workspace: ProjectWorkspa
           } catch { setError("无法更改本机记录设置。"); }
         }} />本机记录创作阶段与用时（所有作品，默认关闭）
       </label>
-      <p>开启后从首次进入作品或开启时计时，含离开和暂停时间。关闭后停止追加。只保存在本机，不上传。</p>
+      <p>计时起点为{log?.home ? "作品库首页" : "进入作品或开启记录时（首页耗时未知）"}，含离开和暂停时间。关闭后停止追加。只保存在本机，不上传。</p>
       {error && <p role="alert">{error}</p>}
       {log && <>
         <p>可播故事板（自报） {elapsed(log, log.firstWatch)} · 首次单集试片导出 {elapsed(log, log.firstPreview)} · 首次原速确认合格 {elapsed(log, log.firstGood)}</p>
@@ -126,29 +126,42 @@ export function ProductionReviewPanel({ workspace }: { workspace: ProjectWorkspa
       </>}
       {recording && <div className="flex flex-wrap gap-2 items-center">
         {!log?.firstWatch && <button type="button" className="btn-secondary" onClick={() => save(old => ({ ...old, firstWatch: Date.now() }))}>刚刚首次播通故事板</button>}
-        {(["minutes","points"] as const).map(field => <label key={field}>
-          {field === "minutes" ? "自报人工分钟 " : "自报 Flow 点数 "}
+        {(["minutes","waiting","points"] as const).map(field => <label key={field}>
+          {field === "minutes" ? "自报人工分钟 " : field === "waiting" ? "自报等待分钟 " : "自报 Flow 点数 "}
           <input type="number" min="0" max="1000000" step={field === "points" ? 1 : "any"}
             className="aivora-input w-24" placeholder="未知" value={log?.[field] ?? ""}
             onChange={e => { const value = e.target.value; if (e.target.validity.valid)
               save(old => ({ ...old, [field]: value === "" ? undefined : Number(value) })); }}/>
         </label>)}
       </div>}
-      {!recording && log && <p>自报人工分钟 {log.minutes ?? "未知"} · Flow 点数 {log.points ?? "未知"}</p>}
+      {!recording && log && <p>自报人工分钟 {log.minutes ?? "未知"} · 等待分钟 {log.waiting ?? "未知"} · Flow 点数 {log.points ?? "未知"}</p>}
       {!recording && log && <button type="button" className="btn-secondary" onClick={() => {
         try { localStorage.removeItem(key); setLog(undefined); } catch { setError("无法删除附加记录。"); }
       }}>清除此作品附加记录（账本保留）</button>}
       <button type="button" className="btn-secondary" onClick={() => setRefresh(v => v + 1)}>刷新作品账本</button>
       {rows && <>
-        <p>累计派发 {stats.total} · 返回 {stats.returned} · 待核 {stats.pending} · 失败或释放 {percent(stats.failed, stats.total)}</p>
-        <p>视频首条确认合格 {percent(stats.first, stats.targets)} · 已有合格版 {stats.accepted} 镜 · 追加 {stats.retried} 次 · 退回 {stats.rejected} 条 · 返回未评 {stats.unseen} 条 · 无镜号 {stats.unlinked} 条</p>
+        <p>累计派发 {stats.total} · 返回 {stats.returned} · 待核 {stats.pending} · 取消 {stats.cancelled} · 失败或释放 {percent(stats.failed, stats.returned + stats.failed)}（仅计终态，排除取消）</p>
+        <p>视频首条确认合格 {percent(stats.first, stats.targets)} · 已有合格版 {stats.accepted} 镜 · 追加 {stats.retried} 次 · 已评退回率 {percent(stats.rejected, stats.reviewed)} · 返回未评 {stats.unseen} 条 · 无镜号 {stats.unlinked} 条</p>
         <p>按账本首次预占顺序，分母包含已派发但失败或待核的视频目标镜。仅计有逐拍通过记录且人工确认原速看过的当前版本。无镜号、网页外采和本地渲染不计入比率。</p>
         {stats.costs.map(c => <p key={c.channel}>{c.channel} · {c.calls} 次
           {!c.membership && <> · 已确认 {c.unknown === c.calls ? "未知" : money(c.known)} · 金额未核 {c.unknown} 笔
             {c.estimateCount > 0 && <>（其中暂估 {money(c.estimates)}）</>}
-            · 每合格镜 {c.perShot === null ? "未知" : money(c.perShot)}</>}
+            · 每合格镜（退款前） {c.perShot === null ? "未知" : money(c.perShot)}
+            {recording ? <label className="block">自报退款（美分）
+              <input className="aivora-input w-24" type="number" min={0} max={100000000} step={1}
+                value={log?.refunds?.[c.channel] ?? ""} placeholder="未知" onChange={e => {
+                  if (!e.target.validity.valid) return;
+                  const raw = e.target.value;
+                  save(old => {
+                    const refunds = { ...old.refunds };
+                    if (raw) refunds[c.channel] = Number(raw);
+                    else delete refunds[c.channel];
+                    return { ...old, refunds };
+                  });
+                }} /></label> : <> · 自报退款（美分） {log?.refunds?.[c.channel] ?? "未知"}</>}
+          </>}
         </p>)}
-        <p>同名服务合并匿名显示。每镜成本包含本作品该渠道所有尝试，除以已有合格版的目标镜数。未知金额不按零计。会员、网页积分单列。</p>
+        <p>同名服务合并匿名显示。每镜成本包含本作品该渠道所有尝试，除以已有合格版的目标镜数。未知金额不按零计。会员、网页积分单列。退款仅作自报，未改变账本。</p>
         <details><summary>逐次明细与原速确认</summary>
           <ol className="max-h-56 space-y-2 overflow-y-auto break-words">
             {assessed.map((row, i) => {

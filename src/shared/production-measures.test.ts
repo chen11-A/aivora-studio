@@ -24,3 +24,8 @@ it("never substitutes a dollar bill for membership, estimates or missing outcome
   expect(r.costs.map(c => c.perShot)).toEqual([10, null, null]);
   expect(measureProduction([{ ...fixture, shotId: null }]).costs[0]?.perShot).toBeNull();
 });
+it("keeps cancelled and pending out of terminal failure rates without dropping their targets", () => {
+  const r = measureProduction([fixture, { ...fixture, shotId: "b", outcome: "cancelled", decision: "unseen" },
+    { ...fixture, shotId: "c", outcome: "pending", decision: "unseen" }]);
+  expect(r).toMatchObject({ targets: 3, returned: 1, reviewed: 1, failed: 0, cancelled: 1, pending: 1, first: 1 });
+});

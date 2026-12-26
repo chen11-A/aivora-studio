@@ -1,5 +1,5 @@
 import { isEpisodeFrozen } from "../../shared/rework-impact";
-import { prepareMaskedEdit, confirmMaskedEdit } from "../media/masked-edit";
+import { checkEditOrigin, prepareMaskedEdit, confirmMaskedEdit } from "../media/masked-edit";
 import { checkOutboundAccess, type OutboundScope } from "../jobs/outbound-check";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -341,26 +341,30 @@ export function registerV3IpcHandlers(deps: {
     }
     if (shot.locked || isEpisodeFrozen(ws, shot.episodeId) || !creds.view.models.includes(binding.modelId))
       return { ok: false, message: "请先确认分集和镜头未锁定，并刷新生图模型目录。" };
+    checkEditOrigin(ws, shot, imgTake);
     const edit = prepareMaskedEdit(input, imgAbs, imgTake);
     const { imageBytes, maskBytes, sourceHash } = edit;
     const extraDigests = [maskBytes, Buffer.from(input.prompt)].map(b => createHash("sha256").update(b).digest("hex"));
     const outbound = checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, binding,
       { kinds: ["text", "image"], paths: [imgTake.mediaPath], digests: [sourceHash, ...extraDigests] });
-    if (!await confirmMaskedEdit(deps.getWindow(), shot, creds.view, binding.modelId, edit))
+    const approval = await confirmMaskedEdit(deps.getWindow(), shot, creds.view, binding.modelId, edit);
+    if (!approval)
       return { ok: false, message: "已取消，未发送重绘请求。" };
     return runPaidMediaTool({
       ...deps, projectId: input.projectId, shot, capability: "image", ...binding, creds,
-      outbound, extraDigests,
+      outbound, extraDigests, maskedEdit: true,
       inputSha256: createHash("sha256").update(`${imgTake.id}|${input.prompt}`).digest("hex"), // Preserve legacy pending-order guard.
       note: `镜头「${shot.title}」蒙版重绘`, files: [imgAbs],
       assertCurrent: (current, selected) => {
+        checkEditOrigin(current, selected, imgTake);
+        if (Date.now() >= approval.deadline) throw new Error("重绘确认已过期，未发送。");
         if (current.dirPath !== ws.dirPath || isEpisodeFrozen(current, selected.episodeId) ||
             sha256FileSyncChunked(imgAbs) !== sourceHash || resolveConfirmedFirstFrameTake(selected, current.takes)?.id !== imgTake.id) throw new Error("首帧已变化，请重新确认。");
       },
       execute: async (onReceipt, send) => {
         const res = await runMaskedImageInpaintRequest({
           baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId,
-          imageBytes, maskBytes, prompt: input.prompt, onReceipt,
+          imageBytes, maskBytes, editSize: approval.size, prompt: input.prompt, onReceipt,
         }, send);
         const fresh = deps.projects.openProject(input.projectId);
         if (fresh.dirPath !== ws.dirPath || isEpisodeFrozen(fresh, shot.episodeId) ||

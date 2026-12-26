@@ -23,10 +23,11 @@ export function measureProduction(rows: AssessedDispatch[]) {
   const first = shots.filter(t => passed(t[0]!)).length;
   const count = (outcome: ProductionDispatch["outcome"]) => rows.filter(r => r.outcome === outcome).length;
   return {
-    total: rows.length, pending: count("pending"), failed: count("failed"), returned: count("returned"),
+    total: rows.length, cancelled: count("cancelled"), pending: count("pending"), failed: count("failed"), returned: count("returned"),
     unlinked, accepted, first, targets: shots.length,
     retried: shots.reduce((n, t) => n + t.length - 1, 0),
-    rejected: rows.filter(r => r.kind === "video" && r.decision === "fail").length,
+    rejected: rows.filter(r => r.kind === "video" && r.outcome === "returned" && r.decision === "fail").length,
+    reviewed: rows.filter(r => r.kind === "video" && r.outcome === "returned" && r.decision !== "unseen").length,
     unseen: rows.filter(r => r.kind === "video" && r.outcome === "returned" && r.decision === "unseen").length,
     costs: [...channels].map(([channel, entries]) => {
       const membership = entries.some(e => e.membership);
