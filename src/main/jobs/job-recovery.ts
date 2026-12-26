@@ -101,7 +101,7 @@ export async function recoverVideoResult(
         kind: "video",
         media,
         promptSnapshot: job.summaryText,
-        providerInfo: `${snapshot.providerLabel} · 手动查单找回`,
+        providerInfo: `${snapshot.providerLabel} · 手动查单找回${snapshot.requestedVideoTier ? ` [tier:${snapshot.requestedVideoTier}]` : ""}`,
         durationSec,
       });
       const completed = updateJobRow(projects, job.projectId, job.id, {

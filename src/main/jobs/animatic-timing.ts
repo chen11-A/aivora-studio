@@ -183,16 +183,17 @@ export function computeAutoTrimOnVideoAdoption(input: {
   return null;
 }
 
-export function isDraftVideoTake(
-  take: { providerInfo?: string; width?: number | null; height?: number | null } | null | undefined,
-): boolean {
-  if (!take) return false;
-  if (/\[tier:draft\]/i.test(take.providerInfo ?? "")) return true;
-  if (typeof take.height === "number" && take.height > 0 && take.height <= 540) {
-    if (typeof take.width === "number" && take.width > 0) {
-      return Math.min(take.width, take.height) <= 540;
-    }
-    return true;
-  }
-  return false;
+type TierEvidence = { providerInfo?: string; width?: number | null; height?: number | null };
+
+export function describeVideoTier(take: TierEvidence | null | undefined) {
+  if (!take) return { draft: false, label: "无采用视频" };
+  const tag = take.providerInfo?.trim().match(/\[tier:(draft|final)\]$/i)?.[1]?.toLowerCase();
+  if (tag) return { draft: tag === "draft", label: tag === "draft" ? "任务标记为样片" : "任务标记为正式档" };
+  const shortSide = Math.min(take.width ?? 0, take.height ?? 0);
+  return { draft: false, label: shortSide > 0 && shortSide <= 540
+    ? "短边 " + shortSide + "px，低清但无样片凭据，不列入升档" : "无明确档位，不列入升档" };
+}
+
+export function isDraftVideoTake(take: TierEvidence | null | undefined): boolean {
+  return describeVideoTier(take).draft;
 }

@@ -378,6 +378,7 @@ export function buildGenerationPlan(params: {
   if (!blockingReason && protocol === "xai-official")
     blockingReason = xaiMediaProblem(input.kind, modelId, lockedInput);
   if (lockedSnap && shot && !isPortrait && input.kind !== "speech") {
+    if (tierSpec?.nativeDraftSupported) lockedSnap.requestedVideoTier = tierSpec.tier;
     lockedSnap.requestSnapshot = {
       referenceItems: prepared.orderedReferenceItems,
       sentReferenceItems,

@@ -345,10 +345,7 @@ export class GenerationJobQueue {
           ? await probeFileDurationSec(path.join(ws.dirPath, outcome.media.mediaPath), outcome.kind)
           : null;
       const finalPrompt = plan.lockedInput.finalPrompt;
-      const tierTag =
-        outcome.target === "shot-take" && outcome.kind === "video" && plan.lockedInput.qualityTier === "draft"
-          ? " [tier:draft]"
-          : "";
+      const tierTag = outcome.target === "shot-take" && outcome.kind === "video" && snapshot.requestedVideoTier ? ` [tier:${snapshot.requestedVideoTier}]` : "";
       const done = this.projects.withProjectDb(plan.projectId, (db) =>
         db.transaction(() => {
           if (outcome.target === "asset-portrait" && plan.assetId) {

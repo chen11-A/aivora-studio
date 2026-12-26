@@ -28,6 +28,7 @@ export type LockedProviderSnapshot = {
   multiSpeechTurns?: import("./speech-turn-plan").LockedSpeechTurn[];
   speechQuoteCents?: number;
   speechRetry?: ReturnType<typeof speechReuse>;
+  requestedVideoTier?: "draft" | "final";
   requestSnapshot?: {
     referenceItems: LockedReferenceMediaItem[];
     sentReferenceItems: LockedReferenceMediaItem[];
