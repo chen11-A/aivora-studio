@@ -21,7 +21,7 @@ export function AuxiliaryApprovalCard({
       </p>
       <p>{preview.media}</p>
       <p>
-        预占估算 ${(preview.quotedCents / 100).toFixed(2)}。{preview.costNote}
+        {preview.billingSource === "membership" ? "会员额度 · " : `预占估算 ${(preview.quotedCents / 100).toFixed(2)}。`}{preview.costNote}
       </p>
       <details open>
         <summary className="cursor-pointer font-medium text-[var(--text-primary)]">

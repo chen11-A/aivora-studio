@@ -175,12 +175,6 @@ function inspectInput(
         }),
       )
       .digest("hex");
-    const quote = quotePaidAction({
-      kind: "text",
-      modelId: route.modelId,
-      inputChars: content.length,
-      maxOutputTokens: 4096,
-    });
     return {
       ...authorize(content, mediaHashes[0]),
       fingerprint,
@@ -190,7 +184,7 @@ function inspectInput(
       provider: `ChatGPT (${account.accountLabel || "会员账号"})`,
       endpoint: `${CHATGPT_RESOURCE}/responses`,
       modelId: route.modelId,
-      quotedCents: quote.quotedCents,
+      quotedCents: 0,
     };
   }
 
@@ -378,8 +372,9 @@ function prepareWithSnapshot(
     content: details.content,
     media: details.media,
     quotedCents: details.quotedCents,
-    costNote:
-      input.kind === "visual"
+    billingSource: details.outbound.source === "oauth" ? "membership" : "api",
+    costNote: details.outbound.source === "oauth" ? "计入 ChatGPT 套餐用量，额度与限制以登录账号为准。"
+      : input.kind === "visual"
         ? "仅文本预占估算，图片费用与实际账单未知。"
         : input.kind === "music"
           ? "本地预算预占不代表实付金额。未核实赠金抵扣，确认后可能产生实际扣费。"

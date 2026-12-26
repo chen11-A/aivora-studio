@@ -142,6 +142,7 @@ export function DirectorAssistantPanel(props: {
     route?.source === "oauth"
       ? modelCenter?.oauthAccounts.find((a) => a.providerId === route.sourceId)
       : null;
+  const gptPlan = route?.source === "oauth" && route.sourceId === "chatgpt-web";
   const configured = taskAvailability(modelCenter, "script").available;
 
   const confirmedFrameTake = currentShot && !target ? resolveConfirmedFirstFrameTake(currentShot, workspace.takes) : null;
@@ -475,6 +476,7 @@ export function DirectorAssistantPanel(props: {
               className="btn-primary h-7 text-[11px] w-full"
             >
               {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
+              {gptPlan && <span>使用 ChatGPT 套餐额度 · </span>}
               <span>{busy ? "正在询问 AI…" : sheet.chosen ? "确认发送拼图和文字" : "确认发送并询问 AI"}</span>
             </button>
           )}

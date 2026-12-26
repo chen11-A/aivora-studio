@@ -8,6 +8,7 @@ export type UnknownTextLedgerReview = {
   createdAt: string;
   reservedCents: number;
   remoteTaskId: string | null;
+  membership?: boolean;
   active: boolean;
   unavailableReason: string | null;
 };

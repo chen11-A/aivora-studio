@@ -61,6 +61,7 @@ export function listUnknownTextLedgerReviews(
         createdAt: row.created_at,
         reservedCents: row.reserved_cents,
         remoteTaskId: row.remote_task_id,
+        membership: row.dispatch_id.startsWith("member_vision_"),
         active: isActiveReservation(projectId, row.id),
         unavailableReason: row.job_id
           ? `该账本关联任务 ${row.job_id}，请在任务队列核对。`
@@ -114,6 +115,9 @@ export function confirmUnknownTextLedgerReview(
         throw new Error("该请求仍在处理，不能核对或重发。");
       }
 
+      const membership = row.dispatch_id.startsWith("member_vision_");
+      if (membership && (row.quoted_cents !== 0 || row.reserved_cents !== 0 || input.declaredCents !== 0))
+        throw new Error("套餐额度核对不能填入 API 金额。");
       db.run(
         `INSERT INTO budget_manual_reviews
           (id, project_id, ledger_id, ledger_snapshot_json, snapshot_sha256, declared_cents, evidence_note, reviewed_at)
@@ -128,6 +132,11 @@ export function confirmUnknownTextLedgerReview(
         new Date().toISOString(),
       );
 
+      if (membership) {
+        db.run("UPDATE budget_ledger SET status='settled',settled_cents=NULL,note=?,updated_at=? WHERE id=?",
+          "已人工核对 ChatGPT 套餐用量，未记录 API 费用。", new Date().toISOString(), row.id);
+        return;
+      }
       settleBudgetEntry(db, row.id, "succeeded", {
         reconciledEstimatedCents: input.declaredCents,
         note: "用户声明已向供应商核对金额；非供应商账单证明，详见人工核对审计。",

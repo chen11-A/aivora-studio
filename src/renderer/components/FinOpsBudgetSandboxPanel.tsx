@@ -231,7 +231,7 @@ export function FinOpsBudgetSandboxPanel(props: Parameters<typeof useFinOpsBudge
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 font-semibold">
             <ShieldAlert className="w-3.5 h-3.5 text-[var(--accent-amber-text)]" />
-            <span>待核销文本扣费台账（{reviews.length}）</span>
+            <span>待核对的文本费用和会员用量（{reviews.length}）</span>
           </div>
         </div>
 
@@ -261,7 +261,7 @@ export function FinOpsBudgetSandboxPanel(props: Parameters<typeof useFinOpsBudge
                     {item.providerLabel} · {item.modelId}
                   </span>
                   <span className="text-[10px] text-[var(--accent-amber-text)] tabular-nums shrink-0">
-                    暂挂 {formatCentsUsd(item.reservedCents)}
+                    {item.membership ? "套餐用量待核对" : "暂挂 " + formatCentsUsd(item.reservedCents)}
                   </span>
                 </div>
                 <div className="text-[11px] text-[var(--text-secondary)] leading-snug">
@@ -273,10 +273,11 @@ export function FinOpsBudgetSandboxPanel(props: Parameters<typeof useFinOpsBudge
                   </div>
                 )}
 
-                {item.active && (
+                {item.active && <span>请求仍在处理中，请稍后刷新。</span>}
+                {!item.active && !item.unavailableReason && (
                   <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-col gap-2">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <label className="flex flex-col gap-1 text-[11px]">
+                      {!item.membership && <label className="flex flex-col gap-1 text-[11px]">
                         <span className="text-[var(--text-muted)]">核定实付金额（美元）</span>
                         <input
                           type="number"
@@ -289,7 +290,7 @@ export function FinOpsBudgetSandboxPanel(props: Parameters<typeof useFinOpsBudge
                           }
                           className="input-field h-8 text-[11px] tabular-nums"
                         />
-                      </label>
+                      </label>}
                       <label className="flex flex-col gap-1 text-[11px]">
                         <span className="text-[var(--text-muted)]">凭证 / 账单说明（必填）</span>
                         <input
@@ -326,7 +327,7 @@ export function FinOpsBudgetSandboxPanel(props: Parameters<typeof useFinOpsBudge
                             updateDraft(item, { amountDeclared: e.target.checked })
                           }
                         />
-                        <span>确认以上声明金额准确并写入本地台账</span>
+                        <span>{item.membership ? "确认记录套餐用量核对结果，不计入美元费用" : "确认以上声明金额准确并写入本地台账"}</span>
                       </label>
                       <label className="inline-flex items-center gap-1.5 cursor-pointer">
                         <input
@@ -339,7 +340,7 @@ export function FinOpsBudgetSandboxPanel(props: Parameters<typeof useFinOpsBudge
                             })
                           }
                         />
-                        <span>已知晓如未核实准确，重试可能引发二次计费</span>
+                        <span>已知晓如未核实准确，重试可能再次消耗额度或产生费用</span>
                       </label>
                     </div>
 

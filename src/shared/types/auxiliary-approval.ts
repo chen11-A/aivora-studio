@@ -19,6 +19,7 @@ export type AuxiliaryActionPreview = {
   endpoint: string;
   content: string;
   media: string;
+  billingSource?: "membership" | "api";
   quotedCents: number;
   costNote: string;
   expiresAt: number;

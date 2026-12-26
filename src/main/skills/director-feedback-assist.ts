@@ -16,7 +16,7 @@ import { ActionPolishProposalSchema, type ActionPolishProposal } from "../../sha
 import type { OAuthManager } from "../auth/auth-manager";
 import { CHATGPT_RESOURCE, completeChatGptResponsesStill } from "../auth/chatgpt-oauth";
 import { checkOutboundAccess } from "../jobs/outbound-check";
-import { budgetedTextFetch } from "../jobs/budgeted-fetch";
+import { runMemberVision } from "../jobs/budgeted-fetch";
 import type { BudgetedTextCallResult } from "../jobs/paid-text-service";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
 import { sha256FileSyncChunked } from "../storage/cas-file";
@@ -309,7 +309,8 @@ export async function runDirectorShotFeedbackAssist(
         paths: [source.mediaPath], digests: [frameSha, source.mediaSha256] };
       const outbound = checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, route, scope);
       const accessToken = await deps.oauth.getValidAccessToken("chatgpt-web");
-      const wrappedFetcher = budgetedTextFetch({
+      const directory = { models: account.models, catalog: account.catalog, imageInputs: account.catalog.imageInputs };
+      const rawText = await runMemberVision({
         globalConfig: deps.globalConfig, outbound, scope,
         projects: deps.projects,
         projectId: input.projectId,
@@ -334,18 +335,13 @@ export async function runDirectorShotFeedbackAssist(
           baseUrl: CHATGPT_RESOURCE,
           capability: "visual_qc",
         },
-      });
-      const rawText = await completeChatGptResponsesStill(
+      }, wrappedFetcher => completeChatGptResponsesStill(
         {
           model: route.modelId,
           text: userPrompt,
           instructions: systemPrompt,
           accessToken,
-          directory: {
-            models: account.models,
-            catalog: account.catalog,
-            imageInputs: account.catalog.imageInputs,
-          },
+          directory,
           frame: frameBytes,
           isApproved: (m, t, sha, instr) =>
             m === route.modelId &&
@@ -354,7 +350,7 @@ export async function runDirectorShotFeedbackAssist(
             instr === systemPrompt,
         },
         wrappedFetcher,
-      );
+      ));
       aiRes = {
         ok: true,
         rawText,

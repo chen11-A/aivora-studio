@@ -4,7 +4,7 @@ import type { OAuthAccountView, RouteBinding } from "../../shared/types/provider
 import type { OAuthManager } from "../auth/auth-manager";
 import { CHATGPT_RESOURCE, completeChatGptResponsesStill } from "../auth/chatgpt-oauth";
 import type { consumeAuxiliaryApproval } from "../jobs/auxiliary-approval";
-import { budgetedTextFetch } from "../jobs/budgeted-fetch";
+import { budgetedTextFetch, runMemberVision } from "../jobs/budgeted-fetch";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 
@@ -39,7 +39,7 @@ export function resolveVisualReviewConnection(
   if (
     binding.source === "provider" &&
     creds?.view.enabled &&
-    creds.apiKey.trim() &&
+    creds.apiKey.trim() && creds.view.models.includes(binding.modelId) &&
     (creds.view.protocol === "openai-chat" || creds.view.protocol === "gemini-official")
   ) {
     return { kind: "provider" as const, binding, providerName: creds.view.name, creds };
@@ -65,7 +65,7 @@ export async function requestApprovedVisualReview(input: {
 }): Promise<string> {
   const { connection, assertApproval, assertReviewCurrent, prompt, reviewImgAbs, reviewMime, uploadSha } = input;
   const { binding } = connection;
-  const dispatch = budgetedTextFetch({
+  const request: Parameters<typeof budgetedTextFetch>[0] = {
     projects: input.projects,
     globalConfig: input.globalConfig,
     outbound: assertApproval.outbound,
@@ -96,13 +96,13 @@ export async function requestApprovedVisualReview(input: {
           baseUrl: connection.creds.view.baseUrl,
           capability: "visual_qc",
         },
-  });
+  };
 
   const fetcher: typeof fetch = async (url, init) => {
     if (String(url) !== assertApproval.endpoint) {
       throw new Error("审片服务地址与确认页不一致，未发送画面。");
     }
-    return dispatch(url, init);
+    return budgetedTextFetch(request)(url, init);
   };
   assertApproval();
   const frameBytes = readFileSync(reviewImgAbs);
@@ -113,7 +113,8 @@ export async function requestApprovedVisualReview(input: {
   if (connection.kind === "chatgpt") {
     const { oauth, directory } = connection;
     const accessToken = await oauth.getValidAccessToken("chatgpt-web");
-    rawReply = await completeChatGptResponsesStill(
+    if (assertApproval.endpoint !== CHATGPT_RESOURCE + "/responses") throw new Error("审片地址与授权不匹配。");
+    rawReply = await runMemberVision(request, send => completeChatGptResponsesStill(
       {
         model: binding.modelId,
         text: prompt,
@@ -126,8 +127,8 @@ export async function requestApprovedVisualReview(input: {
           return m === binding.modelId && t === prompt && frameSha === uploadSha;
         },
       },
-      fetcher,
-    );
+      send,
+    ));
   } else if (connection.creds.view.protocol === "gemini-official") {
     const imgBase64 = frameBytes.toString("base64");
     const cleanBase = connection.creds.view.baseUrl.replace(/\/+$/, "");
