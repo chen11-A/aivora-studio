@@ -3,6 +3,8 @@ import * as React from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SeamSynchronizedCompare } from "../features/editor/SeamSynchronizedCompare";
+import { useStudioStore } from "../store/useStudioStore";
 import type { Shot } from "../../shared/types/domain";
 import type { JianyingInspectResult } from "../../shared/types/jianying-roundtrip";
 import { getDesktopClient } from "../lib/desktop-client";
@@ -124,6 +126,65 @@ describe("JianyingRoundtripPanel component", () => {
     host.remove();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("keeps episode mix labels distinct from local seam playback", async () => {
+    const render = (scope?: "episode") => act(async () => root.render(
+      <SeamSynchronizedCompare projectId="p" candidateId="b" scope={scope} preview={{ ok: true, message: "" }} />,
+    ));
+    await render();
+    expect(host.textContent).toContain("接缝局部时间");
+    await render("episode");
+    expect(host.textContent).toContain("整场时间");
+    expect(host.textContent).not.toContain("接缝");
+  });
+
+  it("blocks unanchored fallback, preserves drafts and requires approval after rebinding", async () => {
+    const save = vi.spyOn(client, "saveShotFeedback").mockResolvedValue({ ok: true, id: "saved" });
+    vi.spyOn(client, "listShotFeedback").mockResolvedValue({ items: [], aiTurns: [] });
+    const render = (digest: string | null) => act(async () => root.render(
+      <JianyingRoundtripPanel initialTab="feedback" projectId="proj-1" episodeId="ep-1"
+        shots={[sampleShot]} activeShotId="shot-1" anchor={digest === null ? null : {
+          expectedEpisodeDigest: digest, expectedTakeId: digest, episodeTimeSec: 3, sourceTimeSec: 1,
+        }} />,
+    ));
+    await render("old");
+    const note = host.querySelector<HTMLTextAreaElement>('[data-testid="feedback-note-input"]')!;
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="feedback-save-btn"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(note, "保留草稿");
+      note.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await render(null);
+    expect(button.disabled).toBe(true);
+    await render("new");
+    expect(note.value).toBe("保留草稿");
+    expect(button.disabled).toBe(true);
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="feedback-reanchor"]')!.click());
+    await act(async () => button.click());
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ note: "保留草稿",
+      anchor: expect.objectContaining({ expectedEpisodeDigest: "new", expectedTakeId: "new" }) }));
+  });
+
+  it("reloads the summary after undo and ignores a late accepted response", async () => {
+    const original = useStudioStore.getState().workspace;
+    const ws = await client.openDemoProject();
+    const turn = { id: "turn", feedbackId: null, status: "accepted", suggestion: "调整", acceptedAt: "now", createdAt: "then" };
+    let finish!: (bundle: { items: []; aiTurns: typeof turn[] }) => void;
+    const late = new Promise<{ items: []; aiTurns: typeof turn[] }>(resolve => { finish = resolve; });
+    vi.spyOn(client, "listShotFeedback").mockReturnValueOnce(late)
+      .mockResolvedValue({ items: [], aiTurns: [{ ...turn, status: "pending", acceptedAt: null }] });
+    try {
+      await act(async () => root.render(<JianyingRoundtripPanel initialTab="feedback" projectId="proj-1"
+        episodeId="ep-1" activeShotId="shot-1" shots={[sampleShot]} />));
+      await act(async () => useStudioStore.setState({ workspace: ws }));
+      await act(async () => finish({ items: [], aiTurns: [turn] }));
+      expect(host.textContent).toContain("状态：未采纳");
+      expect(host.textContent).not.toContain("状态：已采纳");
+    } finally {
+      await act(async () => useStudioStore.setState({ workspace: original }));
+    }
   });
 
   it("handles v5.9 plaintext apply and v6.0+ encrypted auto-fallback to FCPXML+SRT", async () => {
