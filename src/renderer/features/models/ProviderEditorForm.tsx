@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ClipboardPaste, ExternalLink, Plus, Save, X } from "lucide-react";
 import { COLAB_NOTEBOOK_URL, parseComfyConnectCode } from "@shared/comfy-connect";
 import {
@@ -118,59 +118,49 @@ export const PROVIDER_PROTOCOLS: Array<{
   ...V3_DIALOGUE_PROVIDER_PROTOCOLS,
 ];
 
-export function ProviderEditorForm(props: {
+type ProviderEditorProps = {
   editingProvider: ProviderConfigView | null;
   onCancelEdit: () => void;
   onSave: (input: SaveProviderConfigInput) => Promise<void>;
-}) {
-  const { editingProvider, onCancelEdit, onSave } = props;
-  const [protocol, setProtocol] = useState<CustomProviderProtocol>("gemini-official");
-  const [name, setName] = useState(() => getProtocolDefaultName("gemini-official"));
-  const [nameTouched, setNameTouched] = useState(false);
-  const [baseUrl, setBaseUrl] = useState("https://generativelanguage.googleapis.com");
+};
+
+export function ProviderEditorForm(props: ProviderEditorProps) {
+  // Isolate drafts by saved configuration. Late connectivity results alone do not reset the form.
+  const p = props.editingProvider;
+  const key = p ? JSON.stringify([p.id, p.name, p.protocol, p.baseUrl, p.purpose, p.models, p.enabled, p.hasSecret, p.keyHint]) : "new";
+  return <ProviderDraft key={key} {...props} />;
+}
+
+function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditorProps) {
+  const [protocol, setProtocol] = useState<CustomProviderProtocol>(editingProvider?.protocol ?? "gemini-official");
+  const [name, setName] = useState(() => editingProvider?.name ?? getProtocolDefaultName("gemini-official"));
+  const [nameTouched, setNameTouched] = useState(Boolean(editingProvider));
+  const [baseUrl, setBaseUrl] = useState(editingProvider?.baseUrl ?? GEMINI_OFFICIAL_BASE_URL);
   const [apiKey, setApiKey] = useState("");
   const [secondaryKey, setSecondaryKey] = useState("");
-  const [modelsText, setModelsText] = useState(
-    "gemini-4-hydrogen, gemini-nano-banana-2.1, gemini-omni-1.2-flash, gemini-3.8-flash-tts, lyria-3.5",
-  );
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [modelsText, setModelsText] = useState(() => editingProvider?.models.join(", ") ?? PROVIDER_PROTOCOLS[0]!.defaultModels);
+  const [advancedOpen, setAdvancedOpen] = useState(Boolean(editingProvider));
   const [connectCodeInput, setConnectCodeInput] = useState("");
   const [connectNotice, setConnectNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const prevEditingIdRef = useRef<string | null>(editingProvider?.id ?? null);
+  const [saving, setSaving] = useState(false);
+  const pending = useRef<symbol | null>(null);
+  useLayoutEffect(() => () => { pending.current = null; }, []);
 
-  function resetToCreate() {
-    setProtocol("gemini-official");
-    setName(getProtocolDefaultName("gemini-official"));
-    setNameTouched(false);
-    setBaseUrl("https://generativelanguage.googleapis.com");
-    setModelsText(PROVIDER_PROTOCOLS[0]!.defaultModels);
+  function invalidateSave() {
+    pending.current = null;
+    setSaving(false);
+    setSaveError(null);
+  }
+
+  function clearSecrets() {
     setApiKey("");
     setSecondaryKey("");
-    setAdvancedOpen(false);
     setConnectCodeInput("");
     setConnectNotice(null);
   }
 
-  useEffect(() => {
-    const nextId = editingProvider?.id ?? null;
-    if (editingProvider) {
-      setName(editingProvider.name);
-      setNameTouched(true);
-      setProtocol(editingProvider.protocol);
-      setBaseUrl(editingProvider.baseUrl);
-      setModelsText(editingProvider.models.join(", "));
-      setApiKey("");
-      setSecondaryKey("");
-      setAdvancedOpen(true);
-      setConnectCodeInput("");
-      setConnectNotice(null);
-    } else if (prevEditingIdRef.current !== null) {
-      resetToCreate();
-    }
-    prevEditingIdRef.current = nextId;
-  }, [editingProvider]);
-
+  const canKeepSecret = editingProvider?.hasSecret && protocol === editingProvider.protocol && baseUrl === editingProvider.baseUrl;
   const activeMeta =
     PROVIDER_PROTOCOLS.find((p) => p.id === protocol) ?? PROVIDER_PROTOCOLS[0]!;
   const isKling = protocol === "kling-video";
@@ -183,27 +173,21 @@ export function ProviderEditorForm(props: {
   const showEndpointFields = Boolean(editingProvider) || !activeMeta.presetEndpoint || advancedOpen;
 
   function handleProtocolChange(next: CustomProviderProtocol) {
-    if (next !== protocol) {
-      setApiKey("");
-      setSecondaryKey("");
-      setConnectCodeInput("");
-    }
+    if (next === protocol) return;
+    clearSecrets();
     setProtocol(next);
-    setConnectNotice(null);
-    if (!editingProvider) {
-      const preset = PROVIDER_PROTOCOLS.find((p) => p.id === next);
-      if (preset) {
-        setBaseUrl(preset.defaultUrl);
-        setModelsText(preset.defaultModels);
-        if (!nameTouched || !name.trim()) {
-          setName(getProtocolDefaultName(next));
-        }
-        setAdvancedOpen(!preset.presetEndpoint);
-      }
-    }
+    const preset = PROVIDER_PROTOCOLS.find((p) => p.id === next);
+    if (!preset) return;
+    // Never pair the new protocol's key placeholder with the previous protocol's address.
+    const original = editingProvider?.protocol === next ? editingProvider : null;
+    setBaseUrl(original?.baseUrl ?? preset.defaultUrl);
+    setModelsText(original?.models.join(", ") ?? preset.defaultModels);
+    if (!nameTouched || !name.trim()) setName(getProtocolDefaultName(next));
+    setAdvancedOpen(!preset.presetEndpoint);
   }
 
   function applyConnectCode(raw: string) {
+    setApiKey("");
     setConnectCodeInput(raw);
     if (!raw.trim()) {
       setConnectNotice(null);
@@ -229,12 +213,13 @@ export function ProviderEditorForm(props: {
   }
 
   function handleCancelEdit() {
-    resetToCreate();
-    setSaveError(null);
+    invalidateSave();
+    clearSecrets();
     onCancelEdit();
   }
 
   async function handleSubmit() {
+    if (pending.current || connectCodeInput.trim()) return;
     setSaveError(null);
     const resolvedName = name.trim() || getProtocolDefaultName(protocol);
     const trimmedUrl = baseUrl.trim();
@@ -250,6 +235,9 @@ export function ProviderEditorForm(props: {
       .filter(Boolean);
     if (models.length === 0) return;
 
+    const request = Symbol();
+    pending.current = request;
+    setSaving(true);
     try {
       await onSave({
         id: editingProvider?.id,
@@ -263,16 +251,18 @@ export function ProviderEditorForm(props: {
         enabled: editingProvider ? editingProvider.enabled : true,
       });
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : String(err));
+      if (pending.current === request) {
+        invalidateSave();
+        setSaveError(err instanceof Error ? err.message : String(err));
+      }
       return;
     }
-    setApiKey("");
-    setSecondaryKey("");
-    setConnectCodeInput("");
-    setConnectNotice(null);
+    if (pending.current !== request) return;
     if (editingProvider) {
       handleCancelEdit();
     } else {
+      invalidateSave();
+      clearSecrets();
       setNameTouched(false);
       setName(getProtocolDefaultName(protocol));
     }
@@ -284,6 +274,7 @@ export function ProviderEditorForm(props: {
         editingProvider ? "border-[var(--accent-primary)]" : "border-[var(--border-subtle)]"
       }`}
       data-testid="provider-editor-form"
+      onChangeCapture={invalidateSave}
     >
       {editingProvider && (
         <div className="flex items-center justify-between text-[11px] text-[var(--accent-primary-text)]">
@@ -329,6 +320,9 @@ export function ProviderEditorForm(props: {
             <ClipboardPaste className="w-3.5 h-3.5 text-[var(--accent-primary-text)] shrink-0" />
             <input
               data-testid="comfy-connect-code-input"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
               className="input-field h-8 text-[11px] flex-1"
               placeholder="粘贴连接码（AIVORA-COMFY::...），松手自动填入"
               value={connectCodeInput}
@@ -369,7 +363,7 @@ export function ProviderEditorForm(props: {
           spellCheck={false}
           aria-label="服务密钥（加密保存）"
           placeholder={
-            editingProvider?.hasSecret && protocol === editingProvider.protocol && baseUrl === editingProvider.baseUrl
+            canKeepSecret
               ? `留空保留原密钥（${editingProvider.keyHint ?? "已加密"}），或输入新密钥`
               : activeMeta.keyPlaceholder
           }
@@ -381,8 +375,10 @@ export function ProviderEditorForm(props: {
             data-testid="provider-secondary-key-input"
             className="input-field text-[12px] md:col-span-2"
             type="password"
+            autoComplete="off"
+            spellCheck={false}
             placeholder={
-              editingProvider?.hasSecret
+              canKeepSecret
                 ? `${isHunyuan ? "腾讯云 SecretKey" : "可灵副密钥 Secret Key"}（留空保留原值）`
                 : isHunyuan
                   ? "腾讯云 SecretKey"
@@ -399,12 +395,13 @@ export function ProviderEditorForm(props: {
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)]">
           <button type="button" className="btn-secondary shrink-0" data-testid="gemini-video-preset"
             onClick={() => {
+              invalidateSave();
+              clearSecrets();
               setBaseUrl(activeMeta.defaultUrl);
               setModelsText(videoOnly ? activeMeta.defaultModels : GEMINI_OMNI_VIDEO_MODEL);
               setName(videoOnly ? getProtocolDefaultName(protocol) : "Google Gemini · Omni 视频");
               setNameTouched(!videoOnly);
               setAdvancedOpen(true);
-              setApiKey("");
             }}>
             {videoOnly ? "恢复多模型预设" : "仅连接 Omni 视频"}
           </button>
@@ -445,9 +442,7 @@ export function ProviderEditorForm(props: {
             value={baseUrl}
             onChange={(e) => {
               setBaseUrl(e.target.value);
-              setApiKey("");
-              setSecondaryKey("");
-              setConnectNotice(null);
+              clearSecrets();
             }}
           />
           <input
@@ -477,12 +472,12 @@ export function ProviderEditorForm(props: {
         <button
           type="button"
           data-testid="provider-save-btn"
-          disabled={!baseUrl.trim() || (!editingProvider && !apiKey.trim() && activeMeta.presetEndpoint)}
+          disabled={saving || !!connectCodeInput.trim() || !baseUrl.trim() || (!editingProvider && !apiKey.trim() && activeMeta.presetEndpoint)}
           onClick={() => void handleSubmit()}
           className="btn-primary shrink-0"
         >
           {editingProvider ? <Save className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-          <span>{editingProvider ? "更新配置" : "保存配置"}</span>
+          <span>{saving ? "保存中…" : editingProvider ? "更新配置" : "保存配置"}</span>
         </button>
       </div>
     </div>
