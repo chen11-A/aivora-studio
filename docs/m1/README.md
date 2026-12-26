@@ -2,42 +2,44 @@
 
 统一开发分支 [develop](https://github.com/chen11-A/aivora-studio/tree/develop)，起点 [601cca3](https://github.com/chen11-A/aivora-studio/commit/601cca3143de4225ca1a894382825f660d2a2a59)。[M0 保全和差异处置](../m0/README.md)记录原始快照。GitHub 只保留 main、develop 和 [58 项研究资料](https://github.com/chen11-A/aivora-studio/tree/handoff/research-58-20261226)。其余六个已合入的远端分支均已移除，main 保持原提交。
 
-2026-12-26 · 复用待验 2，已合入待验 25，部分合入 3。本阶段 20 个 R（含前置的 R50）、9 个 N、F03 的授权部分。补充项不重复计入原 58 项。
+2026-12-26 · 复用待验 2，已合入待验 28。本阶段 20 个 R（含前置的 R50）、9 个 N、F03 的授权部分。补充项不重复计入原 58 项。
+
+本轮源代码截至 [5f3059b](https://github.com/chen11-A/aivora-studio/commit/5f3059b6c35e0eae1c057621fa38beac5b394e62)。相对 601cca3 共 20 次源码提交，涉及 src 下 157 个文件，含测试源码。统计仅反映 Git 差异。M2 开拍与模型能力、M3 跨镜制作、M4 局改与交付尚待推进，M5 统一出包后再进入 M6 集中验收。
 
 00 负责范围与进展。01 统一合入，独占共享 IPC、ConfirmJobModal、useStudioStore 与迁移排序。02 先准备验收条件，在改动整合完成、唯一版本冻结后集中验收。03 仅复核公开能力与适用条件。全部条目尚未执行本版验收，未关闭。
 
 | 需求 | 目标与依赖 | 主责 | 源码进展 | 提交或复用依据 |
 |---|---|---|---|---|
-| R01 恢复任务可能重新提交活动订单 | U07 | 01-A | 复用待验 · 作品写锁、打开连接复查和预算派发抢占保留 | 601cca3 / f6395b8 |
-| R02 磁盘副本串用数据库与素材目录 | U11 | 01-A | 已合入待验 · 打开库与实际作品身份复核 | a7cf4a5 |
-| R03 升级失败挤掉原始备份 | U11 | 01-A | 已合入待验 · 中断时优先读取首次迁移基线 | a7cf4a5 |
-| R04 桌面桥接失效时内存保存 | U11 | 01-A | 已合入待验 · 桌面桥失联时限制演示回退 | a7cf4a5 |
-| R05 清理误删有效素材 | U11 | 01-A | 已合入待验 · 扫描不全中止，隔离项复核文件身份 | 3b0a2c3 |
-| R06 跨集镜头和配乐失联 | U04 | 01-A | 复用待验 · 保留跨集修复、全剧音轨引用检查，核对项目与配乐归属 | 601cca3 / a7cf4a5 |
-| R07 监视器和出点落在不同镜头 | U09 | 01-E | 部分合入 · 基本目标保护已接，溶解区与切镜期间的出点和快捷键另补 | 43ccd4d |
-| R08 重读或撤销失败仍提示成功 | U08 | 01-A | 已合入待验 · 成功回执后再记历史 | 4e4f952 |
-| R09 拆镜与撤销覆盖创作 | U08 | 01-A | 已合入待验 · 撤销前复核双段与候选，持久化最近 50 次拆镜。旧内存历史不可追溯，重做限当次会话 | 4e4f952 / 1e9d379 |
-| R10 预算耗尽仍能发送 | U06 | 01-B | 已合入待验 · 付费与辅助入口复核。冻结独立于金额编辑，0 为不限额。Omni 输入总价未知，有上限或冻结时拒发 | aa7aa98 / 4fcb633 / 512e196 |
-| R11 下载失败丢失远端结果 | U07 | 01-B | 已合入待验 · 原单恢复只查询，逐次核付款身份。历史无代次需原账号人工查单 | f6395b8 / aa7aa98 |
-| R12 排队后仍发送已失效方案 | U06 | 01-B | 已合入待验 · 版本、声音、裁点、路由及授权临发重核 | f6395b8 / f55cc57 |
-| R13 切换服务后保留待提交密钥 | U02 | 01-B | 已合入待验 · 地址和凭据代次隔离，ChatGPT 旧版登录需重授权 | 4f56bca / f539124 |
-| R14 同段问答由同一演员念完 | U09 | 01-E | 部分合入 · 演员和逐句声音快照绑定，缺句补发保护待收口 | 43ccd4d / 3d9253c |
-| R15 审片没有守住原意 | U03 | 01-C | 已合入待验 · 逐句原文、重句与拆句提案校验，改编许可独立于视觉意见 | 86caf5e / 3d9253c |
-| R16 角色引用可能指向道具 | U04 | 01-C | 已合入待验 · 类型和 ID 判定，重名、无效角色不套用首个声线 | 86caf5e / 3d9253c |
-| R17 无原声也能通过对白交付 | U10 | 01-E | 已合入待验 · 试听逐镜复核，辨别语义仍需人工 | 43ccd4d |
-| R18 未启用配音拉长原声镜头 | U09 | 01-E | 已合入待验 · 采用画面时按生效音源判定长度 | 43ccd4d |
-| R50 外部协作的写入与审计边界 | U11 | 01-A | 已合入待验 · 限定授权作品，隔离诊断与备份；仅核 M1 范围。共享库未开放能力不作放行 | 28b05e5 |
-| R58 旧桌面共享库导入同名覆盖及路径边界待核 | U11 | 01-A | 已合入待验 · 共享库目录身份及同名显式改名 | a7cf4a5 |
-| N01 身份验证与注册连续性 | U02 · R13/19 | 01-B | 已合入待验 · 复用本机注册，校验签名、签发方、受众、时效、随机数与授权。跨进程刷新及真实准入仍待核 | 4f56bca / f539124 |
-| N02 批准绑定付费身份 | U06 · R10/12/13 | 01-B | 已合入待验 · 凭据代次及外发范围绑定，切换后原单不跟新账号 | 4f56bca / f6395b8 / 4fcb633 |
-| N03 可信审批和恢复 | U06/07 · R01/11/12 | 01-B | 已合入待验 · 单次有效计划与批次分离，中断不直接重发 | f6395b8 |
-| N04 附件扫描完整度 | U11 · R05/58 | 01-A | 已合入待验 · 超限、不可读及扫描中变更阻断清理 | 3b0a2c3 |
-| N05 失败意见随作品保存 | U08/11 · R08/26/55 | 01-D | 已合入待验 · 逐版意见入库，迁入可核失败。恢复项目不继承通过，未审不算通过 | e46ebbe |
-| N06 换画后仍按有效声音定长 | U09 · R14/18 | 01-E | 已合入待验 · 禁用的配音不再参与换画定长 | 43ccd4d |
-| N07 技能错槽与原意追溯 | U03 · R15/37/38 | 01-C | 已合入待验 · 模板编号和摘要在执行前复核。旧自定义模板缺摘要需重选 | 3d9253c |
-| N14 实体归属与知情关系 | U04 · R14/16/36/53 | 01-C | 部分合入 · 演员、资产 ID 与声音消歧，叙述及知情的事件处理待接 | 3d9253c |
-| N19 作品与外发的边界 | U06/11 · R12/13/26/50 | 01-A | 已合入待验 · 作品外发范围和单素材限制，撤回按版本重核。MCP、脱敏、辅助工具独立复核，不控制手动网页 | 28b05e5 / 3b0a2c3 / 4fcb633 |
-| F03 五类决定独立授权（M1 部分） | U06 · R10/12、N02/03/11、P05 | 01-B | 已合入待验 · 仅本阶段执行授权与创作认可分离，绑定编辑版本和费用身份。五类决定完整界面及持久化续 M2–M3 | f6395b8 / f55cc57 |
+| R01 恢复任务可能重新提交活动订单 | U07 | 01-A | 复用待验 · 作品写锁、打开连接复查和预算派发抢占保留 | [601cca3](https://github.com/chen11-A/aivora-studio/commit/601cca3143de4225ca1a894382825f660d2a2a59) / [f6395b8](https://github.com/chen11-A/aivora-studio/commit/f6395b83843d685083aec42f759477fdc79eee7e) |
+| R02 磁盘副本串用数据库与素材目录 | U11 | 01-A | 已合入待验 · 打开库与实际作品身份复核 | [a7cf4a5](https://github.com/chen11-A/aivora-studio/commit/a7cf4a56c65101c5cc1d98e742d593aa735031b3) |
+| R03 升级失败挤掉原始备份 | U11 | 01-A | 已合入待验 · 中断时优先读取首次迁移基线 | [a7cf4a5](https://github.com/chen11-A/aivora-studio/commit/a7cf4a56c65101c5cc1d98e742d593aa735031b3) |
+| R04 桌面桥接失效时内存保存 | U11 | 01-A | 已合入待验 · 桌面桥失联时限制演示回退 | [a7cf4a5](https://github.com/chen11-A/aivora-studio/commit/a7cf4a56c65101c5cc1d98e742d593aa735031b3) |
+| R05 清理误删有效素材 | U11 | 01-A | 已合入待验 · 扫描不全中止，隔离项复核文件身份 | [3b0a2c3](https://github.com/chen11-A/aivora-studio/commit/3b0a2c30d63c52e4bf0331f89eed712bcb08e4ce) |
+| R06 跨集镜头和配乐失联 | U04 | 01-A | 复用待验 · 保留跨集修复、全剧音轨引用检查，核对项目与配乐归属 | [601cca3](https://github.com/chen11-A/aivora-studio/commit/601cca3143de4225ca1a894382825f660d2a2a59) / [a7cf4a5](https://github.com/chen11-A/aivora-studio/commit/a7cf4a56c65101c5cc1d98e742d593aa735031b3) |
+| R07 监视器和出点落在不同镜头 | U09 | 01-E | 已合入待验 · 切镜、溶解或变速更新中校验编辑目标，限制裁点和拆镜。补齐中英文逐帧键，前台声画同步待实测 | [43ccd4d](https://github.com/chen11-A/aivora-studio/commit/43ccd4deb2b1d8f6a34bd7d3900f1103d6036753) / [6c748bd](https://github.com/chen11-A/aivora-studio/commit/6c748bd287d9f7c930e583bcd202e2f376a24d29) |
+| R08 重读或撤销失败仍提示成功 | U08 | 01-A | 已合入待验 · 成功回执后再记历史 | [4e4f952](https://github.com/chen11-A/aivora-studio/commit/4e4f9523386ed52af56c5f40f6a5f3f7fda6af3a) |
+| R09 拆镜与撤销覆盖创作 | U08 | 01-A | 已合入待验 · 撤销前复核双段与候选，持久化最近 50 次拆镜。旧内存历史不可追溯，重做限当次会话 | [4e4f952](https://github.com/chen11-A/aivora-studio/commit/4e4f9523386ed52af56c5f40f6a5f3f7fda6af3a) / [1e9d379](https://github.com/chen11-A/aivora-studio/commit/1e9d37969de5a9c7e1525e66d3e004b78289d9d8) |
+| R10 预算耗尽仍能发送 | U06 | 01-B | 已合入待验 · 付费与辅助入口复核。冻结独立于金额编辑，0 为不限额。Omni 输入总价未知，有上限或冻结时拒发 | [aa7aa98](https://github.com/chen11-A/aivora-studio/commit/aa7aa980962288662fc35a5b475ca4da504139e6) / [4fcb633](https://github.com/chen11-A/aivora-studio/commit/4fcb6332b636349022b767c8b407ec4514a93958) / [512e196](https://github.com/chen11-A/aivora-studio/commit/512e19684b49edc0264d86e71cd51b38883e7565) |
+| R11 下载失败丢失远端结果 | U07 | 01-B | 已合入待验 · 原单恢复只查询，逐次核付款身份。历史无代次需原账号人工查单 | [f6395b8](https://github.com/chen11-A/aivora-studio/commit/f6395b83843d685083aec42f759477fdc79eee7e) / [aa7aa98](https://github.com/chen11-A/aivora-studio/commit/aa7aa980962288662fc35a5b475ca4da504139e6) |
+| R12 排队后仍发送已失效方案 | U06 | 01-B | 已合入待验 · 版本、声音、裁点、路由及授权临发重核 | [f6395b8](https://github.com/chen11-A/aivora-studio/commit/f6395b83843d685083aec42f759477fdc79eee7e) / [f55cc57](https://github.com/chen11-A/aivora-studio/commit/f55cc57c0677dbe88885d14e33a63e2dd40debcf) |
+| R13 切换服务后保留待提交密钥 | U02 | 01-B | 已合入待验 · 地址和凭据代次隔离，ChatGPT 旧版登录需重授权 | [4f56bca](https://github.com/chen11-A/aivora-studio/commit/4f56bca0f64fe2fc9de803236bb944c5cc33b203) / [f539124](https://github.com/chen11-A/aivora-studio/commit/f5391248c8a2135537a2314218e3548769405f99) |
+| R14 同段问答由同一演员念完 | U09 | 01-E | 已合入待验 · 逐句绑定演员与音色。同一项目、身份和输入下复用已完成句，明确未发或拒绝的句子重新确认后再补，账本缺失、对白不符或结果未明时拦截 | [43ccd4d](https://github.com/chen11-A/aivora-studio/commit/43ccd4deb2b1d8f6a34bd7d3900f1103d6036753) / [3d9253c](https://github.com/chen11-A/aivora-studio/commit/3d9253ce8b63cf25ea9e35f3487a543a824fc656) / [17e208b](https://github.com/chen11-A/aivora-studio/commit/17e208b00728d2c980bc8368138df44850570070) / [5f3059b](https://github.com/chen11-A/aivora-studio/commit/5f3059b6c35e0eae1c057621fa38beac5b394e62) |
+| R15 审片没有守住原意 | U03 | 01-C | 已合入待验 · 逐句原文、重句与拆句提案校验，改编许可独立于视觉意见 | [86caf5e](https://github.com/chen11-A/aivora-studio/commit/86caf5e0b715ac18faa4f7b97f2fd22457806018) / [3d9253c](https://github.com/chen11-A/aivora-studio/commit/3d9253ce8b63cf25ea9e35f3487a543a824fc656) |
+| R16 角色引用可能指向道具 | U04 | 01-C | 已合入待验 · 类型和 ID 判定，重名、无效角色不套用首个声线 | [86caf5e](https://github.com/chen11-A/aivora-studio/commit/86caf5e0b715ac18faa4f7b97f2fd22457806018) / [3d9253c](https://github.com/chen11-A/aivora-studio/commit/3d9253ce8b63cf25ea9e35f3487a543a824fc656) |
+| R17 无原声也能通过对白交付 | U10 | 01-E | 已合入待验 · 试听逐镜复核，辨别语义仍需人工 | [43ccd4d](https://github.com/chen11-A/aivora-studio/commit/43ccd4deb2b1d8f6a34bd7d3900f1103d6036753) |
+| R18 未启用配音拉长原声镜头 | U09 | 01-E | 已合入待验 · 采用画面时按生效音源判定长度 | [43ccd4d](https://github.com/chen11-A/aivora-studio/commit/43ccd4deb2b1d8f6a34bd7d3900f1103d6036753) |
+| R50 外部协作的写入与审计边界 | U11 | 01-A | 已合入待验 · 限定授权作品，隔离诊断与备份；仅核 M1 范围。共享库未开放能力不作放行 | [28b05e5](https://github.com/chen11-A/aivora-studio/commit/28b05e5d514a4105ea5fbc02c6f91a079ece8373) |
+| R58 旧桌面共享库导入同名覆盖及路径边界待核 | U11 | 01-A | 已合入待验 · 共享库目录身份及同名显式改名 | [a7cf4a5](https://github.com/chen11-A/aivora-studio/commit/a7cf4a56c65101c5cc1d98e742d593aa735031b3) |
+| N01 身份验证与注册连续性 | U02 · R13/19 | 01-B | 已合入待验 · 复用本机注册，校验签名、签发方、受众、时效、随机数与授权。跨进程刷新及真实准入仍待核 | [4f56bca](https://github.com/chen11-A/aivora-studio/commit/4f56bca0f64fe2fc9de803236bb944c5cc33b203) / [f539124](https://github.com/chen11-A/aivora-studio/commit/f5391248c8a2135537a2314218e3548769405f99) |
+| N02 批准绑定付费身份 | U06 · R10/12/13 | 01-B | 已合入待验 · 凭据代次及外发范围绑定，切换后原单不跟新账号 | [4f56bca](https://github.com/chen11-A/aivora-studio/commit/4f56bca0f64fe2fc9de803236bb944c5cc33b203) / [f6395b8](https://github.com/chen11-A/aivora-studio/commit/f6395b83843d685083aec42f759477fdc79eee7e) / [4fcb633](https://github.com/chen11-A/aivora-studio/commit/4fcb6332b636349022b767c8b407ec4514a93958) |
+| N03 可信审批和恢复 | U06/07 · R01/11/12 | 01-B | 已合入待验 · 单次有效计划与批次分离，中断不直接重发 | [f6395b8](https://github.com/chen11-A/aivora-studio/commit/f6395b83843d685083aec42f759477fdc79eee7e) |
+| N04 附件扫描完整度 | U11 · R05/58 | 01-A | 已合入待验 · 超限、不可读及扫描中变更阻断清理 | [3b0a2c3](https://github.com/chen11-A/aivora-studio/commit/3b0a2c30d63c52e4bf0331f89eed712bcb08e4ce) |
+| N05 失败意见随作品保存 | U08/11 · R08/26/55 | 01-D | 已合入待验 · 逐版意见入库，迁入可核失败。恢复项目不继承通过，未审不算通过 | [e46ebbe](https://github.com/chen11-A/aivora-studio/commit/e46ebbe14e83d41ca782259ababd285a6d52d1ea) |
+| N06 换画后仍按有效声音定长 | U09 · R14/18 | 01-E | 已合入待验 · 禁用的配音不再参与换画定长 | [43ccd4d](https://github.com/chen11-A/aivora-studio/commit/43ccd4deb2b1d8f6a34bd7d3900f1103d6036753) |
+| N07 技能错槽与原意追溯 | U03 · R15/37/38 | 01-C | 已合入待验 · 模板编号和摘要在执行前复核。旧自定义模板缺摘要需重选 | [3d9253c](https://github.com/chen11-A/aivora-studio/commit/3d9253ce8b63cf25ea9e35f3487a543a824fc656) |
+| N14 实体归属与知情关系 | U04 · R14/16/36/53 | 01-C | 已合入待验 · 按角色 ID、讲述顺序与故事时间核对知情和出处，作者例外随证据变更失效。旧调用未传镜头和截止点时无法推断时间限制，尚未发现该旧用法对外开放 | [3d9253c](https://github.com/chen11-A/aivora-studio/commit/3d9253ce8b63cf25ea9e35f3487a543a824fc656) / [c01e2bf](https://github.com/chen11-A/aivora-studio/commit/c01e2bfe0a680fa659abbf85c4d9d5612397aa32) |
+| N19 作品与外发的边界 | U06/11 · R12/13/26/50 | 01-A | 已合入待验 · 作品外发范围和单素材限制，撤回按版本重核。MCP、脱敏、辅助工具独立复核，不控制手动网页 | [28b05e5](https://github.com/chen11-A/aivora-studio/commit/28b05e5d514a4105ea5fbc02c6f91a079ece8373) / [3b0a2c3](https://github.com/chen11-A/aivora-studio/commit/3b0a2c30d63c52e4bf0331f89eed712bcb08e4ce) / [4fcb633](https://github.com/chen11-A/aivora-studio/commit/4fcb6332b636349022b767c8b407ec4514a93958) |
+| F03 五类决定独立授权（M1 部分） | U06 · R10/12、N02/03/11、P05 | 01-B | 已合入待验 · 仅本阶段执行授权与创作认可分离，绑定编辑版本和费用身份。五类决定完整界面及持久化续 M2–M3 | [f6395b8](https://github.com/chen11-A/aivora-studio/commit/f6395b83843d685083aec42f759477fdc79eee7e) / [f55cc57](https://github.com/chen11-A/aivora-studio/commit/f55cc57c0677dbe88885d14e33a63e2dd40debcf) |
 
 ## 原判据与后续集中验收
 
