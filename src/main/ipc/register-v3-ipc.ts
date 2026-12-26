@@ -1,3 +1,4 @@
+import { lipClockIssue } from "../../shared/delivery-selection";
 import { isEpisodeFrozen } from "../../shared/rework-impact";
 import { checkEditOrigin, prepareMaskedEdit, confirmMaskedEdit } from "../media/masked-edit";
 import { checkOutboundAccess, type OutboundScope } from "../jobs/outbound-check";
@@ -133,6 +134,8 @@ export function registerV3IpcHandlers(deps: {
     const shot = ws.shots.find((s) => s.id === input.shotId);
     if (!shot) return { ok: false, message: "镜头不存在" };
     const snap = deps.globalConfig.getSnapshot();
+    const timing = lipClockIssue(shot);
+    if (timing) return { ok: false, message: timing };
     const binding = snap.routing.lipsync;
     if (!binding || binding.source !== "provider") return { ok: false, message: "请先在「模型中心 → 对口型 Lip-Sync」配置云端或本地对口型服务。" };
     const creds = deps.globalConfig.getProviderCredentials(binding.sourceId);
@@ -174,7 +177,7 @@ export function registerV3IpcHandlers(deps: {
         const dur = await probeFileDurationSec(path.join(ws.dirPath, saved.mediaPath), "video");
         return () => ({
           mediaPath: saved.mediaPath,
-          takeId: insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `Lip-Sync [${speechTake.mediaSha256}] ${shot.title}`, creds.view.name, dur),
+          takeId: insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, JSON.stringify({ operation: "lipsync-v1", shotId: shot.id, speechSha: speechTake.mediaSha256, videoSha: saved.mediaSha256 }), creds.view.name, dur),
         });
       },
       message: "对口型视频已保存为候选，请对比后采用。",

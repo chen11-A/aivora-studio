@@ -1,3 +1,4 @@
+import { isEpisodeFrozen } from "../../shared/rework-impact";
 import { shotDecisionBasis } from "./sample-approval";
 import { estimateXaiMedia, xaiMediaProblem } from "../../shared/xai-api";
 import { speechReuse } from "./speech-partial";
@@ -122,6 +123,8 @@ export function assertGenerationCurrent(plan: GenerationPlan, snap: LockedProvid
   const capability = plan.kind === "speech" ? "tts" : plan.kind;
   const ws = plan.assetId || plan.lockedInput.seamContinuationOverride ? null : projects.openProject(plan.projectId);
   const shot = ws?.shots.find(s => s.id === plan.shotId);
+  if (ws && shot && plan.kind === "image" && (shot.locked || isEpisodeFrozen(ws, shot.episodeId)))
+    throw new Error("本镜已锁定或分集已冻结，未提交生图请求。");
   if (plan.creativeBasis && (!ws || !shot || plan.creativeBasis !== shotDecisionBasis(projects, ws, shot).creativeBasis))
     throw new Error("本镜的创作决定或样片依据已变化，请重新核对订单。");
   const binding = shot?.modelOverride?.[capability] ?? config.getSnapshot().routing[capability];

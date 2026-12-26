@@ -1,3 +1,4 @@
+import { isEpisodeFrozen } from "../../shared/rework-impact";
 import { randomUUID } from "node:crypto";
 import { defaultProviderRateLimiter } from "./provider-rate-limiter";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
@@ -62,7 +63,7 @@ export async function runPaidMediaTool(input: ToolInput) {
       const route = globalConfig.getSnapshot().routing[capability];
       const ws = projects.openProject(projectId);
       const current = ws.shots.find(item => item.id === shot.id);
-      if (!current || JSON.stringify(current) !== JSON.stringify(shot) ||
+      if (!current || isEpisodeFrozen(ws, current.episodeId) || JSON.stringify(current) !== JSON.stringify(shot) ||
           route?.source !== "provider" || route.sourceId !== sourceId || route.modelId !== modelId ||
           input.files.some((file, i) => sha256FileSyncChunked(file) !== hashes[i])) {
         throw new Error("镜头、素材或服务路由已变化，请重新确认。");

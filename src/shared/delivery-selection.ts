@@ -1,6 +1,13 @@
 import { resolveShotTrimWindow, isRhythmPath, isSvgPlaceholderPath, resolveActiveVisualTake, resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "./media-selection";
 import type { ProjectWorkspace, Shot } from "./types/domain";
 
+// The adapter sends whole files. It cannot align a retimed or independently offset dub.
+export function lipClockIssue(shot: Shot) {
+  const win = resolveShotTrimWindow(shot);
+  return win.playbackRate !== 1 || Math.abs(win.trimInSec - (shot.speechOffsetSec ?? 0)) > 1 / 60
+    ? "口型服务使用原速整片，需将画面与配音裁入对齐并恢复原速。" : null;
+}
+
 export function deliveryVisual(ws: ProjectWorkspace, shot: Shot) {
   const active = resolveActiveVisualTake(shot, ws.takes);
   if (active) return active;
@@ -33,7 +40,12 @@ export function deliverySelectionIssue(ws: ProjectWorkspace, shot: Shot, formal:
   if (visual.kind !== "video") return "制作单要求对口型，请采用有口型的视频。";
   const speech = shot.audioMode === "native_dialogue" ? null : resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take;
   if (speech) {
-    if (!speech.mediaSha256 || !visual.promptSnapshot?.startsWith("Lip-Sync [" + speech.mediaSha256 + "] ")) {
+    const timing = lipClockIssue(shot);
+    if (timing) return timing;
+    let binding;
+    try { binding = JSON.parse(visual.promptSnapshot); } catch { binding = null; }
+    if (!speech.mediaSha256 || !visual.mediaSha256 || binding?.operation !== "lipsync-v1" ||
+        binding.shotId !== shot.id || binding.speechSha !== speech.mediaSha256 || binding.videoSha !== visual.mediaSha256) {
       return "制作单要求对口型，普通配音不能代替。请对当前配音完成口型同步并采用对应视频。";
     }
   } else if (shot.nativeAudioEnabled === false || visual.hasAudio === false ||
