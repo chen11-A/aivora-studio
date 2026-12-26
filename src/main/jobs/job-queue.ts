@@ -15,6 +15,8 @@ import type { ProjectStore } from "../storage/project-store";
 import {
   authorizeAndReserveBudget,
   markBudgetEntryDispatched,
+  attachBudgetRemoteTaskId,
+  releaseUnsentBudget,
   quotePaidAction,
   settleBudgetEntry,
 } from "./budget-ledger";
@@ -283,7 +285,7 @@ export class GenerationJobQueue {
         if (capabilityError) throw new Error(capabilityError);
       }
       this.projects.withProjectDb(plan.projectId, (db) =>
-        markBudgetEntryDispatched(db, ledgerEntry.id),
+        markBudgetEntryDispatched(db, ledgerEntry),
       );
       cancelState.dispatched = true;
       const outcome = await dispatchGenerationJob({
@@ -301,13 +303,13 @@ export class GenerationJobQueue {
           if (!encryptRecovery) return;
           const reference = `image-result:${encryptRecovery.call(this.globalConfig, JSON.stringify({ url, assetId: plan.assetId ?? null, targetRole: plan.targetRole ?? "first_frame", prompt: plan.lockedInput.finalPrompt }))}`;
           updateJobRow(this.projects, plan.projectId, jobId, { remoteTaskId: reference });
-          this.projects.withProjectDb(plan.projectId, (db) => markBudgetEntryDispatched(db, ledgerEntry.id, reference));
+          this.projects.withProjectDb(plan.projectId, (db) => attachBudgetRemoteTaskId(db, ledgerEntry.id, reference));
         },
         onUpdateJob: (patch) => {
           updateJobRow(this.projects, plan.projectId, jobId, patch);
           if (patch.remoteTaskId) {
             this.projects.withProjectDb(plan.projectId, (db) =>
-              markBudgetEntryDispatched(db, ledgerEntry.id, patch.remoteTaskId),
+              attachBudgetRemoteTaskId(db, ledgerEntry.id, patch.remoteTaskId!),
             );
           }
         },
@@ -372,7 +374,7 @@ export class GenerationJobQueue {
           errorMessage: cancelMsg,
         });
         this.projects.withProjectDb(plan.projectId, (db) =>
-          settleBudgetEntry(db, ledgerEntry.id, "failed", { note: cancelMsg }),
+          releaseUnsentBudget(db, ledgerEntry.id, cancelMsg),
         );
         return { ok: false, job: updated, message: cancelMsg };
       }
@@ -409,10 +411,9 @@ export class GenerationJobQueue {
         remoteTaskId,
       });
       this.projects.withProjectDb(plan.projectId, (db) =>
-        settleBudgetEntry(db, ledgerEntry.id, isAmbiguous ? "unknown" : "failed", {
-          remoteTaskId,
-          note: msg,
-        }),
+        dispatched
+          ? settleBudgetEntry(db, ledgerEntry.id, isAmbiguous ? "unknown" : "failed", { remoteTaskId, note: msg })
+          : releaseUnsentBudget(db, ledgerEntry.id, msg),
       );
       return { ok: false, job: updated, message: msg };
     } finally {

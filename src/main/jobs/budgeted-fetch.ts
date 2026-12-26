@@ -3,6 +3,7 @@ import type { ProjectStore } from "../storage/project-store";
 import {
   authorizeAndReserveBudget,
   markBudgetEntryDispatched,
+  releaseUnsentBudget,
   quotePaidAction,
   settleBudgetEntry,
 } from "./budget-ledger";
@@ -81,9 +82,8 @@ export function budgetedTextFetch(input: {
           },
         );
       }
-      input.assertCurrent?.();
       input.projects.withProjectDb(input.projectId, (db) =>
-        markBudgetEntryDispatched(db, entry.id),
+        markBudgetEntryDispatched(db, entry, null, input.assertCurrent),
       );
       dispatched = true;
       // Consent covers this exact endpoint alone; never follow redirects that could leak credentials.
@@ -96,9 +96,9 @@ export function budgetedTextFetch(input: {
       return response;
     } catch (error) {
       input.projects.withProjectDb(input.projectId, (db) =>
-        settleBudgetEntry(db, entry.id, dispatched ? "unknown" : "failed", {
-          note: dispatched ? "请求已发出但结果或费用待核实（UNKNOWN）" : "发送前已拦截，未产生远端请求",
-        }),
+        dispatched
+          ? settleBudgetEntry(db, entry.id, "unknown", { note: "请求已发出但结果或费用待核实（UNKNOWN）" })
+          : releaseUnsentBudget(db, entry.id, "发送前已拦截，未产生远端请求"),
       );
       throw error;
     } finally {

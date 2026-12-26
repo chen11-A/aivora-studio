@@ -10,7 +10,6 @@ import {
   runGeminiDirectorChatWithUsage,
   type GeminiTokenUsage,
 } from "../providers/gemini-official-adapter";
-import { AmbiguousRemoteError } from "../providers/kling-adapter";
 import { runOpenAiChatCompletion } from "../providers/openai-compat-adapter";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
@@ -18,6 +17,8 @@ import {
   authorizeAndReserveBudget,
   getProjectBudgetSummary,
   markBudgetEntryDispatched,
+  releaseUnsentBudget,
+  type BudgetLedgerEntry,
   quotePaidAction,
   settleBudgetEntry,
 } from "./budget-ledger";
@@ -166,9 +167,9 @@ export async function runBudgetedTextModelCall(
     )
     .digest("hex");
 
-  let ledgerId: string;
+  let entry: BudgetLedgerEntry;
   try {
-    const entry = deps.projects.withProjectDb(input.projectId, (db) =>
+    entry = deps.projects.withProjectDb(input.projectId, (db) =>
       authorizeAndReserveBudget(db, {
         projectId: input.projectId,
         shotId: input.shotId ?? null,
@@ -180,7 +181,6 @@ export async function runBudgetedTextModelCall(
         note: input.purpose.slice(0, 100),
       }),
     );
-    ledgerId = entry.id;
   } catch (err) {
     return {
       ok: false,
@@ -189,6 +189,7 @@ export async function runBudgetedTextModelCall(
     };
   }
 
+  const ledgerId = entry.id;
   let settledOnServer = false;
   let dispatched = false;
   const finish = trackPaidGeneration(input.projectId, ledgerId);
@@ -199,8 +200,9 @@ export async function runBudgetedTextModelCall(
     const current = deps.globalConfig.getProviderCredentials(binding.sourceId);
     const currentBinding = deps.globalConfig.getSnapshot().routing.script;
     if (!current || !current.view.enabled || current.view.protocol !== creds.view.protocol || current.view.baseUrl !== creds.view.baseUrl || current.apiKey !== creds.apiKey || currentBinding?.source !== "provider" || currentBinding.sourceId !== binding.sourceId || currentBinding.modelId !== binding.modelId || !current.view.models.includes(binding.modelId)) throw new Error("文本模型或授权已变化，请重新确认。");
-    input.beforeDispatch?.();
-    deps.projects.withProjectDb(input.projectId, (db) => markBudgetEntryDispatched(db, ledgerId));
+    deps.projects.withProjectDb(input.projectId, (db) =>
+      markBudgetEntryDispatched(db, entry, null, input.beforeDispatch),
+    );
     dispatched = true;
     let rawText = "";
     let usage: GeminiTokenUsage | null = null;
@@ -267,12 +269,10 @@ export async function runBudgetedTextModelCall(
     };
   } catch (err) {
     if (!settledOnServer) {
-      const detail = err instanceof Error ? err.message : String(err);
-      const isAmbiguous =
-        dispatched || err instanceof AmbiguousRemoteError ||
-        /timeout|timed out|abort|504|ECONNRESET|ETIMEDOUT|fetch failed/i.test(detail);
       deps.projects.withProjectDb(input.projectId, (db) =>
-        settleBudgetEntry(db, ledgerId, isAmbiguous ? "unknown" : "failed"),
+        dispatched
+          ? settleBudgetEntry(db, ledgerId, "unknown")
+          : releaseUnsentBudget(db, ledgerId, "发送前已拦截，未产生远端请求"),
       );
     }
     throw err;
