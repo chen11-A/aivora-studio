@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Shot, Take } from "@shared/types/domain";
+import { useStudioStore } from "../../store/useStudioStore";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { CandidateReview, failedReview, reviewKey } from "./CandidateReview";
 
@@ -12,7 +13,7 @@ const target = {
   shot: { id: "s", episodeId: "e", trimInSec: 1, trimOutSec: 5, durationSec: 4, selectedVideoTakeId: "old",
     performanceSheet: { beats: [{ timeRange: "0-2s", action: "伸手" }, { timeRange: "2-4s", action: "放下" }] },
   } as Shot,
-  take: { id: "new", versionNumber: 3, mediaSha256: "hash", shotId: "s" } as Take,
+  take: { id: "new", versionNumber: 3, kind: "video", mediaPath: "candidate.mp4", mediaSha256: "a".repeat(64), shotId: "s" } as Take,
 };
 let root: Root;
 let host: HTMLDivElement;
@@ -46,7 +47,7 @@ it("screens only the explicitly named version and does not mark an action as pas
   expect(seek).toHaveBeenCalledWith(3);
 });
 
-it("requires explicit decisions and notes, then invalidates the verdict on input changes", () => {
+it("requires explicit decisions and notes, then invalidates the verdict on input changes", async () => {
   click("pass-beat-0");
   click("fail-beat-1");
   expect(el("save-candidate-review").disabled).toBe(true);
@@ -69,6 +70,26 @@ it("requires explicit decisions and notes, then invalidates the verdict on input
   ]) {
     expect(reviewKey(alt)).not.toBe(reviewKey(target));
     expect(failedReview(alt)).toBe(false);
+  }
+  const prior = useStudioStore.getState();
+  const client = getDesktopClient();
+  const ws = await client.openDemoProject();
+  const send = vi.spyOn(client, "directorAskShotAssistantV33");
+  vi.spyOn(client, "listShotFeedback").mockResolvedValue({ items: [], aiTurns: [] });
+  vi.spyOn(client, "directorListShotAssistantTurnsV33").mockResolvedValue([]);
+  try {
+    await act(async () => {
+      useStudioStore.setState({ workspace: { ...ws, project: { ...ws.project, id: "p" },
+        shots: [target.shot], takes: [target.take] } });
+      el("candidate-review-repair").click();
+    });
+    const value = el("assistant-question-input").value;
+    expect(value).toContain("未放下");
+    expect(value).toContain("第2拍 2-4s 放下");
+    expect(value).not.toContain("伸手");
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    act(() => useStudioStore.setState(prior, true));
   }
   click("pass-beat-1");
   click("save-candidate-review");
