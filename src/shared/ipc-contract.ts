@@ -441,6 +441,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
   signOffEpisodeReview: (input: import("./dialogue-listening").EpisodeReviewInput) => Promise<{ ok: boolean; snapshotDigest: string; workspace?: ProjectWorkspace; message: string }>;
   getBudgetOverview: (projectId: string) => Promise<ProjectBudgetOverview>;
   setProjectBudgetCap: (input: SetProjectBudgetCapInput) => Promise<BudgetSummaryView>;
+  confirmMediaCharge: (input: import("./types/budget").ConfirmMediaCharge) => Promise<void>;
   resumePlannedLedger: (input: ResumePlannedLedgerInput) => Promise<ResumePlannedLedgerResult>;
   listInterruptedDirectorScenes: (input: { projectId: string; episodeId: string }) => Promise<InterruptedDirectorScene[]>;
   resolveInterruptedDirectorScene: (input: ResolveInterruptedDirectorScene) => Promise<{ ok: boolean; message: string }>;

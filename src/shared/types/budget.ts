@@ -16,7 +16,28 @@ export type CrashRecoveryActionView =
   | "blocked_pending_verification"
   | "resumable_if_zero_drift";
 
+export type MediaChargePreview = {
+  snapshot: string;
+  kind: "image" | "video";
+  providerLabel: string;
+  modelId: string;
+  connectionTag: string;
+  createdAt: string;
+  reservedCents: number;
+};
+
+export type ConfirmMediaCharge = {
+  projectId: string;
+  ledgerId: string;
+  snapshot: string;
+  declaredCents: number;
+  statementDate: string;
+  providerReviewed: boolean;
+  understandsRisk: boolean;
+};
+
 export type CrashRecoveryItemView = {
+  mediaReview?: MediaChargePreview;
   ledgerId: string;
   jobId: string | null;
   shotId: string | null;

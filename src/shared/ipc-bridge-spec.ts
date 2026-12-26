@@ -130,6 +130,7 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   signOffEpisodeReview: IPC_CHANNELS.DELIVERY_SIGN_OFF_EPISODE,
   getBudgetOverview: IPC_CHANNELS.BUDGET_GET_OVERVIEW,
   setProjectBudgetCap: IPC_CHANNELS.BUDGET_SET_CAP,
+  confirmMediaCharge: IPC_CHANNELS.BUDGET_CONFIRM_MEDIA_CHARGE,
   resumePlannedLedger: IPC_CHANNELS.BUDGET_RESUME_PLANNED,
   buildTurnaroundPrompt: IPC_CHANNELS.CREATIVE_TURNAROUND_PROMPT,
   buildGridKeyframePrompt: IPC_CHANNELS.CREATIVE_GRID_PROMPT,

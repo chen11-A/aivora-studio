@@ -66,6 +66,7 @@ export const IPC_CHANNELS = {
   DELIVERY_SIGN_OFF_EPISODE: "aivora:delivery:sign-off-episode",
   BUDGET_GET_OVERVIEW: "aivora:budget:overview",
   BUDGET_SET_CAP: "aivora:budget:set-cap",
+  BUDGET_CONFIRM_MEDIA_CHARGE: "aivora:budget:confirm-media-charge",
   BUDGET_RESUME_PLANNED: "aivora:budget:resume-planned",
   REVEAL_PATH: "aivora:shell:reveal-path",
   OPEN_EXTERNAL_URL: "aivora:shell:open-external-url",

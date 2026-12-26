@@ -18,6 +18,7 @@ import { getJobKindLabel } from "../lib/human-labels";
 import { useAiGenerationStore } from "../store/useAiGenerationStore";
 import { useStudioStore } from "../store/useStudioStore";
 import { isCurrentStudioSession, studioSessionToken } from "../store/studio-session";
+import { MediaChargeReview } from "./MediaChargeReview";
 import { DrawerShell } from "./ui/OverlayShell";
 
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
@@ -94,7 +95,7 @@ export function JobDrawer() {
     }
   }
 
-  const recoveryItems = overview?.recoveryItems ?? [];
+  const recoveryItems = overview?.summary.projectId === projectId ? overview.recoveryItems : [];
 
   return (
     <DrawerShell
@@ -159,7 +160,7 @@ export function JobDrawer() {
           >
             <div className="font-semibold text-[var(--accent-amber-text)] flex items-center gap-1.5">
               <ShieldAlert className="w-3.5 h-3.5" />
-              <span>中断任务三态恢复（严防重复扣费）</span>
+              <span>中断恢复与费用核对</span>
             </div>
             {recoveryItems.map((item) => (
               <div
@@ -169,7 +170,7 @@ export function JobDrawer() {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-[var(--text-primary)]">
-                    {item.action === "get_only_query"
+                    {item.mediaReview ? "候选已保存，费用待核对" : item.action === "get_only_query"
                       ? "仅查单找回"
                       : item.action === "blocked_pending_verification"
                         ? "冻结防重发（不确定是否已扣费）"
@@ -177,13 +178,17 @@ export function JobDrawer() {
                           ? "未发送，可释放预占"
                           : "候选已落盘（跳过重做）"}
                   </span>
-                  {item.remoteTaskId && (
+                  {item.remoteTaskId && !item.remoteTaskId.startsWith("image-result:") && (
                     <span className="text-[10px] text-[var(--text-muted)] tabular-nums truncate max-w-[140px]">
                       {item.remoteTaskId}
                     </span>
                   )}
                 </div>
                 <div className="text-[var(--text-muted)] leading-relaxed">{item.reason}</div>
+                {item.mediaReview && (
+                  <MediaChargeReview key={item.mediaReview.snapshot} review={item.mediaReview}
+                    ledgerId={item.ledgerId} projectId={projectId} refresh={refreshOverview} />
+                )}
                 {item.action === "resumable_if_zero_drift" && (
                   <button
                     type="button"

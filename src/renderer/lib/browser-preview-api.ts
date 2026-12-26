@@ -331,6 +331,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     signOffEpisodeReview: async () => ({ ok: false, snapshotDigest: "preview", message: "请在桌面端确认审片" }),
     getBudgetOverview: async (projectId) => ({ summary: { projectId, maxBudgetCents: 0, settledCents: 0, estimatedSettledCents: 0, reservedCents: 0, unknownHoldCents: 0, unknownHoldCount: 0, remainingCents: null }, recoveryItems: [] }),
     setProjectBudgetCap: async ({ projectId, maxBudgetCents }) => ({ projectId, maxBudgetCents, settledCents: 0, estimatedSettledCents: 0, reservedCents: 0, unknownHoldCents: 0, unknownHoldCount: 0, remainingCents: maxBudgetCents > 0 ? maxBudgetCents : null }),
+    confirmMediaCharge: desktopOnly("请在桌面端核对媒体账单"),
     resumePlannedLedger: async () => ({ ok: false, action: "blocked_unknown", message: "请在桌面端执行中断任务续跑" }),
     extractPrevShotTailFrame: desktopOnly("请在桌面端抽取上一镜真实尾帧"),
     previewShotSeam: desktopOnly("请在桌面端渲染真实接缝试片"),

@@ -2,6 +2,7 @@ import type { IpcMainInvokeEvent } from "electron";
 import { IPC_CHANNELS } from "../../shared/ipc-contract";
 import type {
   BudgetSummaryView,
+  ConfirmMediaCharge,
   ProjectBudgetOverview,
   ResumePlannedLedgerInput,
   ResumePlannedLedgerResult,
@@ -14,6 +15,7 @@ import {
   settleBudgetEntry,
   releaseUnsentBudget,
 } from "../jobs/budget-ledger";
+import { previewMediaCharge, confirmMediaCharge } from "../jobs/xai-charge-review";
 import type { GenerationJobQueue } from "../jobs/job-queue";
 import type { ProjectStore } from "../storage/project-store";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
@@ -32,7 +34,11 @@ export function registerBudgetIpcHandlers(deps: BudgetIpcDeps): void {
     deps.jobs.listJobs(projectId);
     return deps.projects.withProjectDb(projectId, (db) => ({
       summary: getProjectBudgetSummary(db, projectId),
-      recoveryItems: classifyCrashRecoveryMatrix(db, projectId),
+      recoveryItems: classifyCrashRecoveryMatrix(db, projectId).map((item) => {
+        if (item.action !== "skip_already_done" || !["video", "image"].includes(item.kind)) return item;
+        const mediaReview = previewMediaCharge(db, projectId, item.ledgerId);
+        return mediaReview ? { ...item, mediaReview, reason: "生成已完成，未收到金额回执。请用原账号核对账单。" } : item;
+      }),
     }));
   });
 
@@ -56,6 +62,9 @@ export function registerBudgetIpcHandlers(deps: BudgetIpcDeps): void {
     },
   );
 
+  handle(IPC_CHANNELS.BUDGET_CONFIRM_MEDIA_CHARGE, (input: ConfirmMediaCharge) =>
+    deps.projects.withProjectDb(input.projectId, (db) => confirmMediaCharge(db, input)));
+
   handle(
     IPC_CHANNELS.BUDGET_RESUME_PLANNED,
     async (input: ResumePlannedLedgerInput): Promise<ResumePlannedLedgerResult> => {
@@ -65,6 +74,11 @@ export function registerBudgetIpcHandlers(deps: BudgetIpcDeps): void {
           const entry = classifyCrashRecoveryMatrix(db, input.projectId)
             .find((candidate) => candidate.ledgerId === input.ledgerId);
           if (entry?.action === "skip_already_done") {
+            if (db.get("SELECT 1 FROM budget_ledger WHERE id=? AND project_id=? AND status='unknown_hold'",
+              entry.ledgerId, input.projectId)) {
+              return { ...entry, action: "blocked_pending_verification" as const,
+                reason: "费用仍待核对，未重发或改账。" };
+            }
             settleBudgetEntry(db, entry.ledgerId, "succeeded", {
               note: "本次任务已完成，按预估暂记，实付金额以服务商账单为准。",
             });
