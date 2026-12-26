@@ -1,3 +1,4 @@
+import { isLikelyNonDialogueQuote } from "./written-message";
 import { allowAutomaticMerge, paceDirectorProposal, recordMergedDirection } from "./director-normalizations";
 import { isScreenplayTargetHeader, screenplayTargetSeconds } from "../../shared/screenplay-writing";
 import { isCreativeBriefOnly, isScriptMetadataLine, NON_CHARACTER_META_HEADER_RE, parseUnquotedSpeech } from "../../shared/story-intake";
@@ -27,21 +28,7 @@ export function normalizeGroundingText(text: string): string {
     .toLowerCase();
 }
 
-export function isLikelyNonDialogueQuote(quoteText: string, fullLine: string, matchIndex: number): boolean {
-  const trimmed = quoteText.trim();
-  if (!trimmed) return true;
-  // Dialogue quotes with sentence punctuation are almost always speech
-  if (/[。！？!?，,…；;]/.test(trimmed)) return false;
-  const before = fullLine.slice(Math.max(0, matchIndex - 6), matchIndex);
-  const after = fullLine.slice(matchIndex + quoteText.length + 2, matchIndex + quoteText.length + 8);
-  // Proper nouns / shop names / signs (e.g. 那家“晚照书店” / 「晚照书店」的招牌 / 驶过「老渡口」木牌)
-  if (/(那家|一家|这家|名叫|名为|叫做|牌子|招牌|写着|贴着|刻着|印着|挂着|驶过|路过|经过|穿过)$/.test(before)) return true;
-  if (/^(的|这|那)?(招牌|木牌|石碑|牌匾|牌子|牌坊|路牌|站牌|标牌|灯牌|纸条|字样|大字|小字|二字|两字|三字|四字)/.test(after)) return true;
-  // Onomatopoeia / sound effects (e.g. 门铃“叮”地响了一声 / 铁棍“当啷”落地)
-  if (/^(地|的|一声|声|落地|作响|响)/.test(after) && trimmed.length <= 4) return true;
-  if (/(门铃|铁棍|铃声|传来|发出)$/.test(before) && trimmed.length <= 4) return true;
-  return false;
-}
+export { isLikelyNonDialogueQuote };
 
 /**
  * Extracts spoken dialogue lines from either screenplay format (`角色：台词`)

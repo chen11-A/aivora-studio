@@ -170,3 +170,20 @@
     transform: none !important;
   }
 }
+
+/* Keep transient notices in the layout above the 28px status bar on editing screens. */
+.studio-shell > main:has(.aivora-storyboard-layout, .aivora-script-layout) > .aivora-toast {
+  position: static;
+  align-self: flex-end;
+  flex: none;
+  margin: 0 1rem calc(2.5rem - 28px);
+  max-width: min(420px, calc(100% - 2rem));
+  overflow-wrap: anywhere;
+  max-height: min(120px, 25%);
+  overflow-y: auto;
+}
+
+/* Leave room for the action row in the inspector at laptop heights. */
+.aivora-storyboard-layout > section + aside > .panel-scroll {
+  row-gap: 0.5rem;
+}

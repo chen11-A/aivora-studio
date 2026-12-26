@@ -197,6 +197,9 @@ describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)"
   it("supports side-by-side dual-video synced A/B playback, promptSnapshot inspection, starring, and non-selected candidate deletion", async () => {
     const ws = await client.openDemoProject();
     const shot = ws.shots[0]!;
+    shot.trimInSec = 0;
+    shot.trimOutSec = 4;
+    shot.durationSec = 4;
     const tk1 = ws.takes.find((t) => t.shotId === shot.id)!;
     ws.takes = ws.takes.filter((t) => t.shotId !== shot.id || t.id === tk1.id);
     tk1.kind = "video";
@@ -249,6 +252,30 @@ describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)"
       modal.querySelector<HTMLButtonElement>('[data-testid="btn-ab-sync-play"]')!.click();
     });
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);
+
+    const sync = modal.querySelector<HTMLButtonElement>('[data-testid="btn-ab-sync-play"]')!;
+    const a = modal.querySelector<HTMLVideoElement>('[data-testid="ab-compare-slot-A"] video')!;
+    const b = modal.querySelector<HTMLVideoElement>('[data-testid="ab-compare-slot-B"] video')!;
+    a.currentTime = 1.25;
+    b.currentTime = 1.31;
+    await act(async () => sync.click());
+    expect([a.currentTime, b.currentTime]).toEqual([1.25, 1.31]); // Manual pause must not seek.
+    await act(async () => sync.click());
+    await act(async () => {
+      a.currentTime = 3.948292;
+      b.currentTime = 4;
+      b.dispatchEvent(new Event("timeupdate"));
+    });
+    expect([a.currentTime, b.currentTime]).toEqual([4, 4]);
+    await act(async () => sync.click());
+    expect([a.currentTime, b.currentTime]).toEqual([0, 0]);
+    await act(async () => {
+      a.currentTime = 3;
+      b.currentTime = 2.95;
+      Object.defineProperty(a, "duration", { configurable: true, value: 3 });
+      a.dispatchEvent(new Event("ended"));
+    });
+    expect([a.currentTime, b.currentTime]).toEqual([3, 3]); // Real media shorter than trim.
 
     // Adopt Slot B
     await act(async () => {

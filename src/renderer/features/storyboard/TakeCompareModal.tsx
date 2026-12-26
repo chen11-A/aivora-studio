@@ -2,7 +2,7 @@ import { PaperInkEditor } from "./PaperInkEditor";
 import { hasRepair } from "@shared/repair-triage";
 import { retakeLabel } from "@shared/retake-credit";
 import { CandidateReview, failedReview, reviewKey, ReviewDraftNotice } from "./CandidateReview";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Columns2, Pause, Play, RotateCcw, Star, Trash2 } from "lucide-react";
 import { isVideoMediaPath } from "@shared/media-selection";
 import type { Shot, Take } from "@shared/types/domain";
@@ -53,22 +53,29 @@ export function TakeCompareModal(props: {
 
   const videoARef = useRef<HTMLVideoElement | null>(null);
   const videoBRef = useRef<HTMLVideoElement | null>(null);
+  const finish = useCallback((ended?: HTMLVideoElement) => {
+    const end = shot.trimOutSec > (shot.trimInSec ?? 0) ? shot.trimOutSec : shot.durationSec;
+    const players = [videoARef.current, videoBRef.current].filter((v): v is HTMLVideoElement => !!v);
+    const first = ended ?? players.find((v) => v.ended);
+    if (!first && !players.some((v) => v.currentTime >= end)) return false;
+    const at = first ? Math.min(end, Number.isFinite(first.duration) ? first.duration : first.currentTime) : end;
+    for (const v of players) v.pause();
+    if (syncPlaying) {
+      for (const v of players) if (v.currentTime !== at) v.currentTime = at;
+    }
+    setSyncPlaying(false);
+    return true;
+  }, [syncPlaying, shot.trimInSec, shot.trimOutSec, shot.durationSec]);
   useEffect(() => {
     if (!syncPlaying) return;
     let frame = 0;
     const check = () => {
-      const end = shot.trimOutSec > (shot.trimInSec ?? 0) ? shot.trimOutSec : shot.durationSec;
-      const players = [videoARef.current, videoBRef.current].filter((player): player is HTMLVideoElement => Boolean(player));
-      if (players.some((player) => player.currentTime >= end || player.ended)) {
-        for (const player of players) { player.pause(); if (player.currentTime > end) player.currentTime = end; }
-        setSyncPlaying(false);
-        return;
-      }
+      if (finish()) return;
       frame = requestAnimationFrame(check);
     };
     frame = requestAnimationFrame(check);
     return () => cancelAnimationFrame(frame);
-  }, [syncPlaying, shot.trimInSec, shot.trimOutSec, shot.durationSec]);
+  }, [syncPlaying, finish]);
 
   const chooseAudio = (slot: "A" | "B" | "none") => {
     if (videoARef.current) videoARef.current.muted = true;
@@ -205,11 +212,9 @@ export function TakeCompareModal(props: {
               onVolumeChange={(event) => { if (!event.currentTarget.muted && audioSlot !== slotLabel) chooseAudio(slotLabel); }}
               onTimeUpdate={(event) => {
                 const end = shot.trimOutSec > (shot.trimInSec ?? 0) ? shot.trimOutSec : shot.durationSec;
-                if (event.currentTarget.currentTime >= end) {
-                  videoARef.current?.pause(); videoBRef.current?.pause(); setSyncPlaying(false);
-                }
+                if (event.currentTarget.currentTime >= end) finish();
               }}
-              onEnded={() => { videoARef.current?.pause(); videoBRef.current?.pause(); setSyncPlaying(false); }}
+              onEnded={(event) => finish(event.currentTarget)}
               className="w-full h-full object-contain"
             />
           ) : src ? (

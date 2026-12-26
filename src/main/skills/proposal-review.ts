@@ -1,3 +1,4 @@
+import { writtenOnlyLines } from "./written-message";
 import { isCreativeBriefOnly, isScriptMetadataLine } from "../../shared/story-intake";
 import type { Asset } from "../../shared/types/domain";
 import type { DirectorProposal } from "../../shared/types/jobs";
@@ -9,7 +10,7 @@ import {
   isValidCanonicalCharacterName,
   resolveParagraphSpeaker,
 } from "./cast-extractor";
-import { evaluateDirectorProposalGrounding, isStoryEndMarkerParagraph, normalizeGroundingText } from "./director-grounding";
+import { extractScriptDialogueLines, evaluateDirectorProposalGrounding, isStoryEndMarkerParagraph, normalizeGroundingText } from "./director-grounding";
 import { isChapterHeading, isExplicitSceneHeading, splitNovelParagraphs } from "./screenwriter-outline";
 import { reviewStoryObligations } from "./story-obligation-review";
 import { sourceDialogueConflict, speechTurnBlockingReason } from "../jobs/speech-turn-guard";
@@ -87,6 +88,7 @@ export function reviewProposalAgainstScript(input: {
   const crossShotAnalysis = analyzeCrossShotAndRepeatedDialogue(proposal, scriptText, existingAssets);
 
   // 1. Inspect every shot in every scene
+  const messages = writtenOnlyLines(scriptText, extractScriptDialogueLines(scriptText), normalizeGroundingText);
   let flatShotIdx = 0;
   proposal.scenes.forEach((sc, scIdx) => {
     sc.shots.forEach((sh, localIdx) => {
@@ -108,6 +110,14 @@ export function reviewProposalAgainstScript(input: {
       const hasDlg = Boolean(sh.dialogue.trim());
       if (hasDlg) {
         const turns = (sh as ProposedShotWithTurns).dialogueTurns;
+        if ([sh.dialogue, ...(turns ?? []).map(t => t.text)].some(t => messages.has(normalizeGroundingText(t)))) {
+          pushIssue({
+            severity: "error", category: "ungrounded_dialogue", sceneIndex: scIdx, shotIndex: flatShotIdx,
+            shotId: null, paragraphIndex: sh.sourceSpan?.paragraphStart ?? null, locationLabel,
+            message: "原文只写了看到的留言，尚无朗读或对白依据。",
+            suggestion: "保留纸面文字和揭示时机。需要朗读时请先在剧本中明确说话人和台词。",
+          });
+        }
         const split = crossShotAnalysis.crossShotSplitShotIndices.has(flatShotIdx);
         if (turns?.length && (
           new Set(turns.map((turn) => turn.id)).size !== turns.length ||

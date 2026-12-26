@@ -1,4 +1,5 @@
 import { directorCatalog, directorScope, guardAgent } from "./director-outbound";
+import { DirectorChangeKindError } from "./director-normalizations";
 import { checkOutboundAccess } from "../jobs/outbound-check";
 import { assertOutboundRights } from "../storage/outbound-rights";
 import { prepareAuthorizedStoryContext } from "./authorized-story-context";
@@ -395,6 +396,8 @@ export async function proposeDirectorSplit(deps: {
             );
             collectedAssets.push(...parsed.assets);
           } catch (scErr) {
+            if (scErr instanceof DirectorChangeKindError)
+              return { ok: false, message: chunk.rangeLabel + " · " + scErr.message };
             const detail = scErr instanceof Error ? scErr.message : "返回格式异常";
             if (detail.includes("导演目录依据已变化")) return { ok: false, message: detail };
             return {

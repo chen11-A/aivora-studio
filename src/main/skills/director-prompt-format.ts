@@ -2,6 +2,7 @@ import { uniqueCharacterIds } from "./director-character-validation";
 import { collectStoryObligations, stripStoryBeatMarker } from "../../shared/story-obligations";
 import { type ProposedShotWithTurns } from "./offline-shot-options";
 import { annotateDirectorNormalizations } from "./director-normalizations";
+import { AllowedContinuityChangeKindSchema } from "../../shared/types/continuity";
 
 import type { AspectRatio, Asset } from "../../shared/types/domain";
 import { DirectorProposalSchema, type DirectorProposal } from "../../shared/types/jobs";
@@ -88,6 +89,8 @@ export const DIRECTOR_SYSTEM_PROMPT = `你是 AIVORA Studio 的导演：把指�
 10. 旁白和观众看到的信息不能直接当作角色知情。回忆或闪回只描述当时状态，回到现在时沿用当下的道具归属。未经原文证实的猜测和谎言不能当作事实。同名角色不猜 ID，逐句保留原文、说话人和顺序。
 11. 在场次字段 locationName 写地点，locationZoneLabel 写区域，换区域时用 zoneChangeJustification 引用原文依据。不要自造 ID。保存的场记、上场候选、当前段落分别核对，未证实的状态留 unknown。
 12. 道具逐镜写入 continuityIn 和 continuityOut 的 propHolders（元素含 propName、holder、hand，hand 取 left/right/both/none/unknown）。换手、递交、归还均在本镜 allowedChanges 列出 kind 为 prop_transfer 的对象，含 propName、fromHolder、fromHand、toHolder、toHand、summary、storyJustification，写明交接双方与原文依据。手别只认持有人身体左右，不按画面左右推断。有明确素材 ID 时附 propAssetId、holderAssetId，交接附 propAssetId、fromHolderAssetId、toHolderAssetId，同名须区分，切勿编造 ID。不要让回忆改写现时。
+13. 每镜 allowedChanges 数组中的 kind 只能填写 ${AllowedContinuityChangeKindSchema.options.join("、")}。人物移动或站位变化用 position_change，换区域用 zone_change，光源改变用 light_change，道具交接用 prop_transfer。仅有原文明确的其他变化才用 other。每项须写非空 summary（不超过 200 字），没有变化填 []。
+14. 明确写在纸上或被默读的书面留言，原文没有朗读依据时，只在 visualPrompt 中写明原句和观众可见的时机，dialogue、speaker、subtitle 均填空字符串，不能转为旁白。
 只返回一个合法 JSON 对象：
 {
   "assets": [{ "kind": "character", "name": "规范角色名", "description": "从原文提炼的外貌服饰特征" }, { "kind": "scene", "name": "场景名", "description": "空间环境与光线特征" }],

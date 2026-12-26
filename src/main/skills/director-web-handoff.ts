@@ -17,6 +17,7 @@ import {
   sanitizeDirectorProposal,
 } from "./director-prompt";
 import { recordDirectorEvidence } from "./director-proposal-baseline";
+import { DirectorChangeKindError } from "./director-normalizations";
 import { stampDirectorProposalSnapshot } from "./proposal-snapshot";
 import { splitNovelParagraphs } from "./screenwriter-outline";
 import { reviewProposalAgainstScript } from "./script-reviewer";
@@ -138,7 +139,8 @@ export class DirectorWebHandoff {
         template: null, reused: false, handoff: true,
       }]);
       return { ok: true, proposal: reviewed, message: "已导入为拆镜提案，请先预览再采纳。" };
-    } catch {
+    } catch (error) {
+      if (error instanceof DirectorChangeKindError) return fail(error.message);
       return fail(agent ? "导演 Agent 返回的提案格式不正确，请重试。" : "Gemini 回复格式不完整，请复制完整 JSON，不要只复制解释文字。");
     }
   }

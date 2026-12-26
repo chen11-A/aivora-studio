@@ -64,10 +64,15 @@ it("revokes queued approvals on failed catalogue IPC and ignores late success ev
     let sent = 0;
     const queue = new GenerationJobQueue(projects, config, new OAuthManager(config, async () => undefined),
       async () => { sent++; return Response.json({}); }, 1, 2, limiter);
-    const prepare = () => queue.preparePlan({ projectId: ws.project.id, shotId: ws.shots[0]!.id, kind: "image" });
+    // Keep the unconsumed approval independent of the queued input's duplicate guard.
+    const { id, episodeId, sceneId } = ws.shots[0]!;
+    const other = projects.createShot({ projectId: ws.project.id, episodeId, sceneId });
+    projects.updateShot({ projectId: ws.project.id, shotId: other.id, visualPrompt: "雨后的河岸，远景" });
+    const prepare = (shotId = id) => queue.preparePlan({ projectId: ws.project.id, shotId, kind: "image" });
     const queued = prepare();
-    const unconsumed = prepare();
+    const unconsumed = prepare(other.id);
     expect(queued.canRun && unconsumed.canRun).toBe(true);
+    expect(unconsumed.inputSha256).not.toBe(queued.inputSha256);
     const slots = await Promise.all(Array.from({ length: 4 }, () => limiter.acquire("openai-image:" + provider.id, 4)));
     const pending = queue.confirmAndRun(queued);
     try {
@@ -81,7 +86,7 @@ it("revokes queued approvals on failed catalogue IPC and ignores late success ev
       expect(await earlier).toMatchObject({ ok: false, message: expect.stringContaining("较早") });
       expect(config.providerCatalogRevision(provider.id)).toBe(revoked);
       expect(view().catalogModels).toEqual([]);
-      const blocked = prepare();
+      const blocked = prepare(other.id);
       expect(blocked.canRun).toBe(false);
       expect(blocked.blockingReason).toContain("刷新服务目录后重选");
       await expect(queue.confirmAndRun(unconsumed)).rejects.toThrow(/刷新服务目录后重选/);
