@@ -148,12 +148,12 @@ export function ProductionReviewPanel({ workspace }: { workspace: ProjectWorkspa
         <p>视频首条确认合格 {percent(stats.first, stats.targets)} · 已有合格版 {stats.accepted} 镜 · 追加 {stats.retried} 次 · 已评退回率 {percent(stats.rejected, stats.reviewed)} · 返回未评 {stats.unseen} 条 · 无镜号 {stats.unlinked} 条</p>
         <p>按账本首次预占顺序，分母包含已派发但失败或待核的视频目标镜。仅计有逐拍通过记录且人工确认原速看过的当前版本。无镜号、网页外采和本地渲染不计入比率。</p>
         <details data-testid="published-usage"><summary>合格与入片 · 按视频模型和请求方式</summary>
-          <p>按每镜首笔派发和本集最近一次通过质检的正式发布记录比对。未发布、旧版无用片记录、首单未回片或来源有歧义，另列待核。这里记录导出时的剪辑选择，无法证明观众看懂。</p>
-          {records.map(([group, g]) => <p key={group}>{group} · 首条入片 {percent(g.firstUsed, g.first)}
+          <p>以下比较每镜首次有唯一候选及摘要的回片，按派发顺序，与本集最近正式发布记录核对。未形成有效回片的镜头不进入比较，未发布或缺用片记录另列。这里记录导出时的剪辑选择，无法证明观众看懂。</p>
+          {records.map(([group, g]) => <p key={group}>{group} · 首个有效回片合格 {percent(g.firstPassed, g.first)} · 同组入片 {percent(g.firstUsed, g.first)} · 其中未审 {g.unreviewed}
             （另有 {g.unknownUse} 镜待核） · 回片 {g.returned} · 原速确认合格 {g.passed} · 退回 {g.declined}
             （其中同镜再次退回 {g.repeated}） · 每合格秒消耗的回片秒数 {g.missing || !g.qualified ? "未知" : (g.generated / g.qualified).toFixed(2)}
-            {g.missing > 0 && "，缺少完整时长"}</p>)}
-          <p>模型按本作品匿名分组。回片时长按关联候选计，不代表平台计费秒数。模型判断、人工认可、入片和观众理解分开记录。</p>
+            {g.missing > 0 && "，缺少完整时长"} · 每合格入片秒消耗回片秒数 {g.missing || g.usedSeconds <= 0 ? "未知" : (g.generated / g.usedSeconds).toFixed(2)}</p>)}
+          <p>合格入片秒数按组对同一源片区间求并集，不计定格与重复使用。模型按本作品匿名分组。回片时长按关联候选计，不代表平台计费秒数。模型判断、人工认可、入片和观众理解分开记录。</p>
         </details>
         {stats.costs.map(c => <p key={c.channel}>{c.channel} · {c.calls} 次
           {!c.membership && <> · 已确认 {c.unknown === c.calls ? "未知" : money(c.known)} · 金额未核 {c.unknown} 笔

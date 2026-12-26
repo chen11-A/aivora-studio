@@ -16,6 +16,7 @@ const stats = (records: unknown[]) => measureDelivery({
 it("links the latest formal cut by media digest independently from the current selection and verdict", () => {
   expect(stats([record])).toMatchObject({firstUsed: 1, passed: 0, generated: 4, qualified: 0});
   expect(stats([{...record, status: "publishing"}]).unknownUse).toBe(1);
+  expect(stats([record])).toMatchObject({unreviewed: 1, usedSeconds: 0, firstPassed: 0});
   expect(stats([{...record, exportMode: "preview"}]).firstUsed).toBe(0);
   expect(stats([record, {...record, createdAt: "3", usage: undefined}]).unknownUse).toBe(1);
   expect(stats([{...record, usage: [{shotId: "s", takeId: "v", hash: "b"}]}]).firstUsed).toBe(0);
