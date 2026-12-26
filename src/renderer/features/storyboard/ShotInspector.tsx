@@ -235,7 +235,7 @@ export function ShotInspector(props: {
             <SeamActionPreview shotId={currentShot.id} />
           </div>
 
-          {workspace && <ActiveTakeRepair key={currentShot.id} workspace={workspace} shot={currentShot} />}
+          {workspace && <ActiveTakeRepair key={"repair-" + currentShot.id} workspace={workspace} shot={currentShot} />}
           <ShotActionPolishBox currentShot={currentShot} />
 
           <ShotEntityBindingBar
