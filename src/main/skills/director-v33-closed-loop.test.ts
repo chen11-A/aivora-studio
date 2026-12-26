@@ -92,7 +92,7 @@ describe("v3.3 Director closed-loop (R09 / R37 / R16 / R15 / R57)", () => {
 
     const charLin = projects.createAsset({ projectId, kind: "character", name: "林晚" });
     const charShen = projects.createAsset({ projectId, kind: "character", name: "沈砚" });
-    const charGu = projects.createAsset({ projectId, kind: "character", name: "顾舟" });
+    projects.createAsset({ projectId, kind: "character", name: "顾舟" });
     projects.updateShot({
       projectId,
       shotId,

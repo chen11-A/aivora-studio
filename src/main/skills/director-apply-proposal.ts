@@ -1,33 +1,23 @@
+import { persistProposedShotContinuityInDb, syncSceneContinuityStatesFromAppliedEpisode } from "./director-apply-continuity";
+import { writeProposalScenes } from "./write-proposal-scenes";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { validateProposalContinuity } from "../../shared/continuity-validator";
 import type { DirectorCharacterResolution } from "../../shared/director-v33-types";
 import { reviewPropContinuity } from "../../shared/prop-continuity";
 import { computeEpisodeScriptDigest } from "../../shared/script-sync";
-import {
-  matchProposedScenesToExisting,
-  matchProposedShotsToExisting,
-  resolveMergedSubtitle,
-  type FlatProposedShot,
-} from "../../shared/shot-matcher";
+import { matchProposedScenesToExisting, matchProposedShotsToExisting, type FlatProposedShot } from "../../shared/shot-matcher";
 import type { ContinuityValidationError } from "../../shared/types/continuity";
 import { DialogueTurnSchema, type ProjectWorkspace } from "../../shared/types/domain";
-import { DirectorProposalSchema, type DirectorProposal, type DirectorProposedShot } from "../../shared/types/jobs";
+import { DirectorProposalSchema, type DirectorProposal } from "../../shared/types/jobs";
 import { ExclusiveAssetFileTracker } from "../storage/exclusive-file-staging";
-import {
-  saveDirectorUndoSnapshot,
-  type PersistedDirectorUndoSnapshot,
-} from "../storage/project-maintenance";
+import { saveDirectorUndoSnapshot, type PersistedDirectorUndoSnapshot } from "../storage/project-maintenance";
 import { readWorkspaceFromDb } from "../storage/project-reader";
 import type { ProjectStore } from "../storage/project-store";
 import { assertNoShotLinkedRows, ShotLinkedDeletionError } from "../storage/shot-linked-snapshot";
 import type { SqliteDriver } from "../storage/sqlite-driver";
 import { isValidCanonicalCharacterName, stripActionSpeechSuffix } from "./cast-extractor";
-import {
-  persistProposedShotContinuityInDb,
-  persistSceneLocationZoneInDb,
-  syncSceneContinuityStatesFromAppliedEpisode,
-} from "./director-apply-continuity";
+
 import { resolveDirectorCharacterIdentities } from "./director-character-identity";
 import {
   directorDialogueConflicts,
@@ -369,212 +359,16 @@ export function applyDirectorProposalToDb(
           matchedSceneByIndex: matchedScenes,
         });
 
-        const keptSceneIds = new Set<string>();
-        const keptShotIds = new Set<string>();
-        const appliedShotsForContinuity: Array<{ shotId: string; proposed: DirectorProposedShot }> = [];
-        let preservedShotsCount = 0;
-        let globalShotIdx = 0;
+        const { appliedShotsForContinuity, keptShotIds, keptSceneIds, preservedShotsCount } =
+          writeProposalScenes({
+            valid, matchedScenes, db, input, dirPath, sceneNameToId, matchedByFlatIndex,
+            charNameToId, charResolution, propNameToId, approvedFieldChoices, preservedCharacterAssetIds, now,
+          });
 
-        valid.scenes.forEach((sc, scIdx) => {
-          const existingScene = matchedScenes.get(scIdx);
-          const scId = existingScene?.id ?? `sc_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-          keptSceneIds.add(scId);
-          const allSceneAssets = readWorkspaceFromDb(db, input.projectId, dirPath).assets.filter(
-            (a) => a.kind === "scene",
-          );
-          const resolveSceneAssetIdByTitle = (rawTitle: string): string | null => {
-            const t = rawTitle.trim();
-            if (!t) return null;
-            const exact = allSceneAssets.filter((a) => a.name.trim() === t);
-            if (exact.length === 1) return exact[0]!.id;
-            if (exact.length > 1) return null;
-            const contained = allSceneAssets
-              .filter((a) => a.name.trim().length >= 2 && (t.includes(a.name.trim()) || a.name.trim().includes(t)))
-              .sort((a, b) => b.name.trim().length - a.name.trim().length);
-            if (contained.length === 1) return contained[0]!.id;
-            if (
-              contained.length > 1 &&
-              contained.every((a) => contained[0]!.name.trim().includes(a.name.trim()))
-            ) {
-              return contained[0]!.id;
-            }
-            return null;
-          };
-          const locAssetId = sc.locationName?.trim()
-            ? (resolveSceneAssetIdByTitle(sc.locationName) ?? sceneNameToId.get(sc.locationName.trim()) ?? existingScene?.locationAssetId ?? null)
-            : (existingScene?.locationAssetId ?? resolveSceneAssetIdByTitle(sc.title) ?? null);
-          const nextSceneAnchor = sc.sourceAnchor?.trim() || existingScene?.sourceAnchor || null;
-
-          if (existingScene) {
-            db.run(
-              `UPDATE scenes SET order_index = ?, title = ?, location_asset_id = ?, summary = ?, paragraph_start = ?, paragraph_end = ?, source_anchor = ? WHERE id = ?`,
-              scIdx,
-              sc.title,
-              locAssetId,
-              sc.summary,
-              sc.paragraphStart ?? existingScene.paragraphStart ?? 0,
-              sc.paragraphEnd ?? existingScene.paragraphEnd ?? 0,
-              nextSceneAnchor,
-              scId,
-            );
-          } else {
-            db.run(
-              `INSERT INTO scenes (id, episode_id, order_index, title, location_asset_id, summary, paragraph_start, paragraph_end, source_anchor)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-              scId,
-              input.episodeId,
-              scIdx,
-              sc.title,
-              locAssetId,
-              sc.summary,
-              sc.paragraphStart ?? 0,
-              sc.paragraphEnd ?? 0,
-              nextSceneAnchor,
-            );
-          }
-          persistSceneLocationZoneInDb(db, scId, sc);
-
-          for (const sh of sc.shots) {
-            const idx = globalShotIdx++;
-            const existingShot = matchedByFlatIndex.get(idx);
-            const charIds = [
-              ...new Set(
-                sh.characters
-                  .map((name) => charNameToId.get(stripActionSpeechSuffix(name)))
-                  .filter((id): id is string => Boolean(id)),
-              ),
-            ];
-            const extraPropNames = charResolution.extraPropNamesByShotIndex.get(idx) ?? [];
-            const propNames = [
-              ...(sh.continuityIn?.propHolders ?? []).map((p) => p.propName),
-              ...(sh.continuityOut?.propHolders ?? []).map((p) => p.propName),
-              ...extraPropNames,
-            ];
-            const propIds = [
-              ...new Set(
-                propNames
-                  .map((n) => propNameToId.get(n.trim()))
-                  .filter((id): id is string => Boolean(id)),
-              ),
-            ];
-            const hasDlg = Boolean(sh.dialogue.trim());
-            const cleanSpeaker = sh.speaker.trim();
-            const speakerStatus =
-              sh.speakerStatus ?? (hasDlg ? (cleanSpeaker ? "confirmed" : "unconfirmed") : "none");
-            const speakerAssetId =
-              speakerStatus === "confirmed" && cleanSpeaker && cleanSpeaker !== "旁白"
-                ? (sh.speakerAssetId ?? charNameToId.get(cleanSpeaker) ?? null)
-                : null;
-            const sourceSpanJson = sh.sourceSpan ? JSON.stringify(sh.sourceSpan) : null;
-            const nextShotAnchor = sh.sourceAnchor?.trim() || existingShot?.sourceAnchor || null;
-            const keyBeatInt = sh.keyBeat ? 1 : 0;
-            const keyBeatReason = sh.keyBeatReason ?? "";
-            const videoPlanMode = sh.videoPlanMode ?? "paid_video";
-
-            if (existingShot) {
-              keptShotIds.add(existingShot.id);
-              appliedShotsForContinuity.push({ shotId: existingShot.id, proposed: sh });
-              preservedShotsCount += 1;
-              const subtitleChoice = approvedFieldChoices[`${existingShot.id}:subtitle`];
-              const mergedSubtitle =
-                subtitleChoice === "keep"
-                  ? existingShot.subtitle
-                  : subtitleChoice === "proposal"
-                    ? sh.subtitle || sh.dialogue
-                    : resolveMergedSubtitle(sh, existingShot);
-              const hasActiveTrim = existingShot.trimOutSec > existingShot.trimInSec + 0.2;
-              const mergedDurationSec =
-                hasActiveTrim && approvedFieldChoices[`${existingShot.id}:durationSec`] !== "proposal"
-                  ? existingShot.durationSec
-                  : sh.durationSec;
-              const charChoice = approvedFieldChoices[`${existingShot.id}:characters`];
-              const mergedCharIds = preservedCharacterAssetIds[existingShot.id]
-                ? preservedCharacterAssetIds[existingShot.id]!
-                : charChoice === "proposal"
-                  ? charIds
-                  : charIds.length > 0
-                    ? charIds
-                    : existingShot.characterAssetIds;
-              const mergedPropIds =
-                propIds.length > 0
-                  ? [...new Set([...(existingShot.propAssetIds ?? []), ...propIds])]
-                  : (existingShot.propAssetIds ?? []);
-              const turns = (sh as ProposedShotWithTurns).dialogueTurns;
-              db.run(
-                `UPDATE shots SET
-                   scene_id = ?, order_index = ?, title = ?, scale = ?, camera_move = ?,
-                   duration_sec = ?, visual_prompt = ?, dialogue = ?, speech_style = ?, speaker = ?,
-                   speaker_asset_id = ?, speaker_status = ?, subtitle = ?, source_span_json = ?,
-                   source_anchor = ?, key_beat = ?, key_beat_reason = ?, video_plan_mode = ?,
-                   character_asset_ids_json = ?, prop_asset_ids_json = ?, dialogue_turns_json = ?, updated_at = ?
-                 WHERE id = ?`,
-                scId,
-                idx,
-                sh.title,
-                sh.scale,
-                sh.cameraMove,
-                mergedDurationSec,
-                sh.visualPrompt,
-                sh.dialogue,
-                sh.dialogue === existingShot.dialogue && cleanSpeaker === existingShot.speaker ? existingShot.speechStyle ?? "" : "",
-                cleanSpeaker,
-                speakerAssetId,
-                speakerStatus,
-                mergedSubtitle,
-                sourceSpanJson,
-                nextShotAnchor,
-                keyBeatInt,
-                keyBeatReason,
-                videoPlanMode,
-                JSON.stringify(mergedCharIds),
-                JSON.stringify(mergedPropIds),
-                JSON.stringify(existingShot.dialogueTurns?.length ? existingShot.dialogueTurns : turns ?? []),
-                now,
-                existingShot.id,
-              );
-            } else {
-              const shId = `sh_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-              keptShotIds.add(shId);
-              appliedShotsForContinuity.push({ shotId: shId, proposed: sh });
-              const turns = (sh as ProposedShotWithTurns).dialogueTurns;
-              db.run(
-                `INSERT INTO shots (
-                   id, scene_id, episode_id, order_index, title, scale, camera_move, duration_sec,
-                   visual_prompt, negative_prompt, dialogue, speaker, speaker_asset_id, speaker_status,
-                   subtitle, source_span_json, source_anchor, key_beat, key_beat_reason, video_plan_mode,
-                   character_asset_ids_json, prop_asset_ids_json, dialogue_turns_json, updated_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                shId,
-                scId,
-                input.episodeId,
-                idx,
-                sh.title,
-                sh.scale,
-                sh.cameraMove,
-                sh.durationSec,
-                sh.visualPrompt,
-                sh.dialogue,
-                cleanSpeaker,
-                speakerAssetId,
-                speakerStatus,
-                sh.subtitle || sh.dialogue,
-                sourceSpanJson,
-                nextShotAnchor,
-                keyBeatInt,
-                keyBeatReason,
-                videoPlanMode,
-                JSON.stringify(charIds),
-                JSON.stringify(propIds),
-                JSON.stringify(turns ?? []),
-                now,
-              );
-            }
-          }
-        });
         persistProposedShotContinuityInDb(db, input.projectId, dirPath, appliedShotsForContinuity, now);
         syncSceneContinuityStatesFromAppliedEpisode(db, input.projectId, input.episodeId, dirPath);
 
-        // F02: Archive takes of any removed/split/merged unmatched shots BEFORE deleting old shots
+        // Archive takes of unmatched shots before deleting their records.
         let archivedTakesCount = 0;
         const prevShotById = new Map(prevShots.map((s) => [s.id, s]));
         for (const tk of prevTakes) {

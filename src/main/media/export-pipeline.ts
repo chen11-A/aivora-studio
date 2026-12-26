@@ -1,32 +1,40 @@
+import { prepareExportInputs } from "./export-inputs";
 import { effectiveEpisodeSubtitleCues } from "../../shared/episode-subtitle-track";
-import { validateEpisodeSourceCoverage } from "./source-coverage";
-import { existsSync } from "node:fs";
+
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ExportEpisodeResult, ExportMode, ExportProgressEvent } from "../../shared/ipc-contract";
-import {
-  isSvgPlaceholderPath,
-  resolveActiveVisualTake,
-  resolveEffectiveSpeechTake,
-  resolvePreviewVisualTake,
-} from "../../shared/media-selection";
-import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
+
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import type { ProjectStore } from "../storage/project-store";
-import {
-  ExclusivePublishError,
-  publishFileExclusively,
-  type ExclusivePublishFsOps,
-} from "../storage/exclusive-file-staging";
+import { ExclusivePublishError, publishFileExclusively, type ExclusivePublishFsOps } from "../storage/exclusive-file-staging";
 import { measureAndRepairMasterAudio } from "./audio-contract";
 import { buildAudioNormalizationFilter } from "./audio-normalize";
 import { mixEpisodeBgmAndSeamSfx, resolveIntentionalSilenceIntervals } from "./bgm-sfx-composer";
-import { runEpisodeContentAndSubtitleQc, type ContentQcReport } from "./content-qc";
-import { beginDeliveryPublishJournal, hasEpisodeReviewSignOff, markDeliveryAborted, markDeliveryPublished, releaseActiveDeliveryJournalId, sha256FileHex } from "./delivery-journal";
-import { buildFinalizedEpisodeTimelinePlan, buildShotDialogueDuckIntervals, buildShotSubtitleCues, resolveEpisodeSubtitleTrackCues, shiftIntervalsByShotReductions } from "./episode-timeline-plan";
+import { runEpisodeContentAndSubtitleQc } from "./content-qc";
+import {
+  beginDeliveryPublishJournal,
+  markDeliveryAborted,
+  markDeliveryPublished,
+  releaseActiveDeliveryJournalId,
+  sha256FileHex,
+} from "./delivery-journal";
+import {
+  buildFinalizedEpisodeTimelinePlan,
+  buildShotDialogueDuckIntervals,
+  buildShotSubtitleCues,
+  resolveEpisodeSubtitleTrackCues,
+  shiftIntervalsByShotReductions,
+} from "./episode-timeline-plan";
 import { buildExportTempPrefix, markExportScratchDirOwner, unregisterActiveExportScratchDir } from "./export-guard";
-import { buildFailedQcReport, buildSkippedQcReport, resolveExportResultMessage, runPostExportQc, type ShotTimelineWindow } from "./export-qc";
+import {
+  buildFailedQcReport,
+  buildSkippedQcReport,
+  resolveExportResultMessage,
+  runPostExportQc,
+  type ShotTimelineWindow,
+} from "./export-qc";
 import { AUDIO_ENC, BASE_FFMPEG, probeMedia, renderShotSegment } from "./export-segment";
 import { MediaProcessAbortedError, probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { type HardwareEncoderPreference } from "../../shared/types/v24-cinematics";
@@ -40,9 +48,9 @@ import { buildEpisodeOverlayAssEvents } from "./overlay-ass";
 import { generateSubtitles } from "./subtitles";
 import { composeSegmentsWithTransitions, type SeamTransitionSpec } from "./transition-composer";
 import { applyV3ExportPostPass } from "./export-v3-post";
-import { exportVisualReviewProblem } from "./export-visual-review-gate";
+
 import { addFrameJumpCandidates } from "./frame-jump-scan";
-import { validateNativeDialogueSources } from "./native-dialogue-gate";
+
 import { assertFinalDialogueAudio } from "./final-dialogue-audio";
 import { readProjectExportOptionsInDb } from "../storage/project-export-options";
 
@@ -84,131 +92,9 @@ export async function exportEpisodeToMp4(params: {
   }
   const { ffmpegPath, ffprobePath } = ff;
 
-  const epShots = params.workspace.shots
-    .filter((s) => s.episodeId === params.episodeId)
-    .sort((a, b) => a.orderIndex - b.orderIndex);
-  if (epShots.length === 0) {
-    return { ok: false, message: "当前分集没有任何镜头，无法导出。" };
-  }
-
-  const shotSelections = epShots.map((shot) => {
-    const confirmedTake = resolveActiveVisualTake(shot, params.workspace.takes);
-    const previewTake = confirmedTake ?? resolvePreviewVisualTake(shot, params.workspace.takes);
-    const effectiveSpeech = resolveEffectiveSpeechTake(shot, params.workspace.takes, params.workspace.assets);
-    return { shot, confirmedTake, previewTake, speechTake: effectiveSpeech.take };
-  });
-  const missingAnyVisual = shotSelections.filter((item) => !item.previewTake);
-  if (missingAnyVisual.length > 0) {
-    return {
-      ok: false,
-      message: `镜头「${missingAnyVisual[0]!.shot.title}」缺少可用画面版本，请先回到分镜页选定或导入素材。`,
-    };
-  }
-  const unconfirmedShots = shotSelections.filter((item) => !item.confirmedTake);
-  const placeholderShots = shotSelections.filter((item) => isSvgPlaceholderPath(item.previewTake?.mediaPath));
-  const effectiveMode: ExportMode =
-    params.exportMode ?? (placeholderShots.length > 0 || unconfirmedShots.length > 0 ? "preview" : "formal");
-
-  if (effectiveMode === "formal" && unconfirmedShots.length > 0) {
-    return {
-      ok: false,
-      exportMode: "formal",
-      message: `包含 ${unconfirmedShots.length} 个尚未选定正式画面的镜头（如「${unconfirmedShots[0]!.shot.title}」），正式交付不会自动替选候选素材；请回分镜页点击采用或改选「导出试片」。`,
-    };
-  }
-
-  const resolvedShots = shotSelections.map((item) => ({
-    shot: item.shot,
-    take: effectiveMode === "formal" ? item.confirmedTake : item.previewTake,
-    speechTake: item.speechTake,
-  }));
-  const coverageProblem = await validateEpisodeSourceCoverage({
-    workspace: params.workspace,
-    projectDir: params.projectDir,
-    episodeId: params.episodeId,
-    ffprobePath,
-    takes: resolvedShots,
-  });
-  if (coverageProblem) return { ok: false, exportMode: effectiveMode, message: coverageProblem };
-
-  const timedReviewProblem = params.projects
-    ? params.projects.withProjectDb(params.workspace.project.id, (db) =>
-        exportVisualReviewProblem(params.workspace, params.projectDir, params.episodeId, {
-          db,
-          requireExplicitTimedReviews: Boolean(params.requireTimedVisualReview),
-        }),
-      )
-    : exportVisualReviewProblem(params.workspace, params.projectDir, params.episodeId, {
-        requireExplicitTimedReviews: Boolean(params.requireTimedVisualReview),
-      });
-  if (timedReviewProblem) return { ok: false, exportMode: effectiveMode, message: timedReviewProblem };
-
-  const snapshotDigest = computeEpisodeExportSnapshotDigest(params.workspace, params.episodeId);
-  const persistedSignedOff = Boolean(
-    params.projects &&
-      params.projects.withProjectDb(params.workspace.project.id, (db) =>
-        hasEpisodeReviewSignOff(db, params.episodeId, snapshotDigest),
-      ),
-  );
-  const contentQc: ContentQcReport = runEpisodeContentAndSubtitleQc({
-    workspace: params.workspace,
-    episodeId: params.episodeId,
-    humanSignedOff: params.projects ? persistedSignedOff : params.humanSignedOff,
-  });
-
-  if (effectiveMode === "formal" && placeholderShots.length > 0) {
-    return {
-      ok: false,
-      exportMode: "formal",
-      snapshotDigest,
-      message: `包含 ${placeholderShots.length} 个占位画板镜头（如「${placeholderShots[0]!.shot.title}」），不可作为正式成片交付；请补齐真实画面素材或改选「导出试片」。`,
-    };
-  }
-
-  if (effectiveMode === "formal" && contentQc.errorCount > 0) {
-    const firstErr = contentQc.issues.find((i) => i.severity === "error");
-    const errDetail = firstErr
-      ? firstErr.shotIndex > 0
-        ? `第 ${firstErr.shotIndex} 镜「${firstErr.shotTitle}」${firstErr.message}`
-        : `${firstErr.shotTitle}：${firstErr.message}`
-      : contentQc.summary;
-    return {
-      ok: false,
-      exportMode: "formal",
-      snapshotDigest,
-      message: `正式交付内容质检未通过（共 ${contentQc.errorCount} 项阻塞错误，未写入最终成片）：${errDetail}`,
-    };
-  }
-
-  if (effectiveMode === "formal") {
-    const failure = await validateNativeDialogueSources({
-      shots: resolvedShots,
-      projectDir: params.projectDir,
-      ffmpegPath,
-      ffprobePath,
-      signal,
-    });
-    if (failure) return { ok: false, exportMode: "formal", message: failure };
-  }
-
-  // Main-process formal delivery gate: enforce persisted same-snapshot human sign-off by default whenever projects is present.
-  if (effectiveMode === "formal" && params.projects && params.requireHumanSignOff !== false && !persistedSignedOff) {
-    return {
-      ok: false,
-      exportMode: "formal",
-      snapshotDigest,
-      message: "正式交付前须先完成当前版本的人工审片确认（修改剧本/剪点/台词/素材后须重新确认）；可先导出试片。",
-    };
-  }
-
-  if (!params.fsOps && existsSync(path.resolve(params.outputPath))) {
-    return {
-      ok: false,
-      targetAlreadyExists: true,
-      exportMode: effectiveMode,
-      message: `目标文件已存在（${path.basename(params.outputPath)}），为防覆盖已有成片已拒绝写入，请另选新文件名保存。`,
-    };
-  }
+  const prepared = await prepareExportInputs(params, ffmpegPath, ffprobePath);
+  if (!prepared.ok) return prepared;
+  const { epShots, effectiveMode, resolvedShots, snapshotDigest, contentQc } = prepared;
 
   const scratchDir = await mkdtemp(path.join(tmpdir(), buildExportTempPrefix()));
   markExportScratchDirOwner(scratchDir);
