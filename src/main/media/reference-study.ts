@@ -3,6 +3,7 @@ import path from "node:path";
 import { STUDY_LIMIT, STUDY_SHOTS, type StudyScan } from "../../shared/reference-study";
 import { probeFfmpegStatus, runMediaBinaryBuffer } from "./ffmpeg-locator";
 import { mergedOutputSha256 } from "./multi-episode-queue";
+import { measureStudyFrames } from "./study-frame-metrics";
 import { presentationTimes, videoArgs, type ScanWindow } from "./short-occlusion-scan";
 
 export class StudyError extends Error {}
@@ -167,5 +168,6 @@ export async function scanStudySource(source: LocalStudySource, start: number, e
     track && Math.abs(track.duration - (end - start)) > 0.1 ? "声音覆盖不全，请核对音轨起止。" : "",
   ].filter(Boolean).join(" ");
   return { ...cuts, images, times, start, end, sha256, warning, audio: track?.audio, rms: track?.rms ?? [],
+    metrics: measureStudyFrames(stdout), audioDuration: track?.duration,
     audioState: !source.hasAudio ? "absent" : track ? "decoded" : "unreadable" };
 }

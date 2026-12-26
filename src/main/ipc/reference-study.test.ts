@@ -19,6 +19,7 @@ vi.mock("../media/reference-study", () => ({
   scanStudySource: async () => ({
     sha256: "c".repeat(64), start: 0, end: 2, times: [0, 1], candidates: [1], audioState: "decoded",
     images: ["private-frame", "private-frame"], audio: "private-audio", rms: [0], warning: "", differences: [0, 50],
+    metrics: ["private-measurements"], audioDuration: 1.7,
   }),
 }));
 
@@ -47,18 +48,24 @@ it("keeps notes outside the project, checks revisions, handles revocation and is
     const edit = { ...initialStudyEdit(scanned.scan), technique: "先动作后反应",
       condition: "因果明确", counterexample: "情绪先行", confirmed: true };
     edit.shots[0]!.observation = "只存在笔记的观察";
+    edit.shots[0]!.narrative = "只存在笔记的叙事段落";
+    edit.marks.push({ kind: "sound", from: 0.6, to: 1.2, note: "本机跨镜标记" });
+    expect((await handle({ projectId, action: "save", token, scanId: scanned.scanId,
+      edit: { ...edit, metrics: [] } } as unknown as Parameters<typeof handle>[0])).state).toBe("error");
     const saved = await handle({ projectId, action: "save", token, scanId: scanned.scanId, edit });
     if (saved.state !== "notes" || !saved.saved) throw new Error("save failed");
     const key = { projectId, id: saved.saved.id, revision: saved.saved.revision };
     const dir = path.join(root, "reference-study-v1");
     expect(readFileSync(path.join(dir, readdirSync(dir)[0]!), "utf8")).not.toContain("private-");
     expect(readdirSync(path.join(root, name))).toEqual(["project.db"]);
+    expect(saved.saved.edit.shots[0]?.narrative).toBe("只存在笔记的叙事段落");
+    expect(saved.saved.evidence).not.toHaveProperty("audioDuration");
     const reopened = make();
     const draft = await reopened({ ...key, action: "draft" });
     expect(draft.state).toBe("draft");
-    expect(JSON.stringify(draft)).not.toContain("只存在笔记的观察");
+    expect(JSON.stringify(draft)).not.toMatch(/只存在笔记|本机跨镜标记|private-|metrics/);
     name = "cold";
-    expect(await reopened({ projectId, action: "list" })).toEqual({ state: "notes", notes: [] });
+    expect(await reopened({ projectId, action: "list" })).toEqual({ state: "notes", notes: [], scope: expect.stringMatching(/^[a-f0-9]{64}$/) });
     expect((await handle({ projectId, action: "scan", token, start: 0, end: 2 })).state).toBe("error");
     name = "original";
     const withdrawn = await reopened({ ...key, action: "withdraw" });

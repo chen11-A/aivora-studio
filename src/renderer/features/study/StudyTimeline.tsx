@@ -3,14 +3,15 @@ import {
   type StudyEdit, type StudyMark, type StudyScan,
 } from "@shared/reference-study";
 import { useEffect, useRef, useState } from "react";
+import { StudySignals } from "./StudySignals";
 
 type TimelineProps = {
   scan: StudyScan; edit: StudyEdit;
   change: (next: StudyEdit) => void;
 };
 
-function StudyMarkers({ scan, edit, change, frame, seek }: TimelineProps & {
-  frame: number; seek: (index: number) => void;
+function StudyMarkers({ scan, edit, change, frame, seek, current }: TimelineProps & {
+  frame: number; current: number; seek: (index: number, source?: number) => void;
 }) {
   const [kind, setKind] = useState<StudyMark["kind"]>("action");
   const [from, setFrom] = useState(String(scan.times[0]));
@@ -22,7 +23,17 @@ function StudyMarkers({ scan, edit, change, frame, seek }: TimelineProps & {
   const valid = from.trim() && to.trim() && Number.isFinite(first) && first >= scan.start &&
     Number.isFinite(last) && last <= scan.end && last > first && note.trim() && (editingIndex >= 0 || edit.marks.length < STUDY_MARKS);
   const remove = (id: number) => change({ ...edit, marks: edit.marks.filter((_, i) => i !== id) });
+  function locate(track: StudyMark["kind"], start: number, end: number) {
+    if ((editing || note) && !window.confirm("放弃标记编辑框中的草稿并取用建议时点？已保存的标记不变。")) return;
+    setEditing(undefined);
+    setKind(track);
+    setFrom(String(start));
+    setTo(String(end));
+    setNote("");
+    seek(studyAt(scan.times, start), start);
+  }
   return <section className="space-y-2 border-t pt-2">
+    <StudySignals scan={scan} edit={edit} change={change} current={current} seek={seek} locate={locate} />
     <h5 className="font-semibold">独立的动作和声音标记</h5>
     <p>标记按源片秒数保存，可跨镜头。请概括动作或声音变化，不录入原对白。</p>
     {(["action", "sound"] as const).map(track =>
@@ -32,7 +43,7 @@ function StudyMarkers({ scan, edit, change, frame, seek }: TimelineProps & {
           .sort((a, b) => a.m.from - b.m.from).map(({ m, i }) =>
             <div className="flex flex-wrap items-center gap-1" key={i}>
               <button type="button" className="btn-secondary"
-                onClick={() => seek(studyAt(scan.times, m.from))}>{m.from.toFixed(3)}–{m.to.toFixed(3)} 秒</button>
+                onClick={() => seek(studyAt(scan.times, m.from), m.from)}>{m.from.toFixed(3)}–{m.to.toFixed(3)} 秒</button>
               <span className="min-w-0 flex-1 break-words">{m.note}</span>
               <button type="button" className="btn-secondary" onClick={() => {
                 setEditing(m); setKind(m.kind); setFrom(String(m.from)); setTo(String(m.to)); setNote(m.note);
@@ -119,13 +130,14 @@ export function StudyTimeline({ scan, edit, change }: TimelineProps) {
   const editShot = (value: Partial<typeof shot>) => {
     change({ ...edit, shots: shots.map((s, i) => i === current ? { ...s, ...value } : s) });
   };
-  function seek(index: number) {
+  function seek(index: number, source = times[index]!) {
     setSilentStart(null);
+    setWithAudio(false);
     setFrame(index);
     const player = audio.current;
     if (player && player.readyState >= 1) {
       player.pause();
-      player.currentTime = Math.min(times[index]! - scan.start, player.duration);
+      player.currentTime = Math.min(Math.max(0, source - scan.start), player.duration);
     }
   }
   let scene = 0;
@@ -150,7 +162,8 @@ export function StudyTimeline({ scan, edit, change }: TimelineProps) {
     <div className="flex flex-wrap items-center justify-center gap-2">
       <img className="max-h-72 max-w-full" alt={"选段第 " + (frame + 1) + " 帧"} src={images[frame]} />
       <div className="space-y-1">
-        <p>源 {tick.toFixed(4)} 秒 · 选段第 {frame + 1} 帧</p>
+        <p>源片 {tick.toFixed(6)} 秒 · 选段第 {frame + 1} 帧</p>
+        <p>选段解码 PTS {(tick - scan.start).toFixed(6)} 秒 · 加上选段起点换算源片时间</p>
         <p>{frame ? "前帧色差 " + differences[frame]!.toFixed(1) + " / 255" : "选段首帧"}
           {candidates.includes(frame) ? " · 自动切点候选" : ""}</p>
         <div className="flex flex-wrap gap-1">
@@ -211,6 +224,6 @@ export function StudyTimeline({ scan, edit, change }: TimelineProps) {
     <label className="block">我对这一剪点的推断
       <textarea value={shot.hypothesis} maxLength={240} className="input-field w-full" rows={2}
         placeholder="如，留出辨认动作的时间" onChange={e => editShot({ hypothesis: e.target.value })} /></label>
-    <StudyMarkers scan={scan} edit={edit} change={change} frame={frame} seek={seek} />
+    <StudyMarkers scan={scan} edit={edit} change={change} current={current} frame={frame} seek={seek} />
   </section>;
 }

@@ -201,6 +201,7 @@ function Notebook({ workspace, onDraft, onNotes }: Props) {
           <p role="alert">选区尚未重新分析。下方仍在编辑上次读取的区间。</p>}
       </section>}
       {session && edit && <>
+        <p>自动分析只提供本机线索。先核对声画时点与分场，再写下观察和推论。原片、波形和逐帧分析值不会进入技法。</p>
         <StudyTimeline key={session.id} scan={session.scan} edit={edit} change={change} />
         <h5 className="border-t pt-2 font-semibold">提炼为原创拍摄方法</h5>
         <p>只写可迁移的方法和适用边界。不要复制台词、人物、原作情节或文件地址。可先留空保存观察。</p>
@@ -235,7 +236,8 @@ function Notebook({ workspace, onDraft, onNotes }: Props) {
           {note.edit.shots.map((shot, i) => {
             const slot = studyInterval(note.evidence, note.edit.shots, i);
             return <li className="break-words" key={shot.frame}>{shot.scene ? "新场 · " : ""}镜 {i + 1} ·
-              {slot.start.toFixed(3)}–{slot.end.toFixed(3)} 秒 · 观察 {shot.observation || "未填"} · 推断 {shot.hypothesis || "未填"}</li>;
+              {slot.start.toFixed(3)}–{slot.end.toFixed(3)} 秒 · 观察 {shot.observation || "未填"} · 推断 {shot.hypothesis || "未填"}
+              {shot.narrative && " · 叙事 " + shot.narrative}</li>;
           })}
           {note.edit.marks.map((mark, i) => <li key={"m" + i} className="break-words">
             {mark.kind === "action" ? "动作" : "声音"} · {mark.from.toFixed(3)}–{mark.to.toFixed(3)} 秒 · {mark.note}</li>)}

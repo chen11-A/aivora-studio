@@ -8,7 +8,7 @@ const frame = z.number().int().min(0).max(4095);
 const sec = z.number().finite().min(0).max(86400);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const boundary = z.object({
-  frame, keyframe: frame.optional(), scene: z.boolean(), observation: text, hypothesis: text,
+  frame, keyframe: frame.optional(), scene: z.boolean(), observation: text, hypothesis: text, narrative: text.optional(),
 }).strict();
 const mark = z.object({
   kind: z.enum(["action", "sound"]), from: sec, to: sec, note: text,
@@ -30,7 +30,14 @@ export type StudyDraft = Pick<StudyEdit, "technique" | "condition" | "counterexa
 export type StudySource = {
   token: string; shortHash: string; duration: number; width: number; height: number; hasAudio: boolean;
 };
+// The analysis inputs never enter the persisted evidence or the transfer object.
+export type StudyFrameMetrics = {
+  light: number; contrast: number; rightMinusLeft: number;
+  gutter: "horizontal" | "vertical" | null;
+  dx: number; dy: number; changedPercent: number; hotspot: number; localDelta: number;
+};
 export type StudyScan = StudyEvidence & {
+  metrics?: StudyFrameMetrics[]; audioDuration?: number;
   images: string[]; differences: number[]; audio?: string; rms: number[]; warning: string;
 };
 
@@ -112,8 +119,10 @@ export function mergeStudyShots(shots: StudyShot[], index: number): StudyShot[] 
   if (!a || !b) return;
   const observation = [a.observation, b.observation].filter(Boolean).join(" / ");
   const hypothesis = [a.hypothesis, b.hypothesis].filter(Boolean).join(" / ");
-  if (observation.length > 240 || hypothesis.length > 240) return;
-  return [...shots.slice(0, index - 1), { ...a, observation, hypothesis }, ...shots.slice(index + 1)];
+  const narrative = [a.narrative, b.narrative].filter(Boolean).join(" / ");
+  if (observation.length > 240 || hypothesis.length > 240 || narrative.length > 240) return;
+  return [...shots.slice(0, index - 1), { ...a, observation, hypothesis, ...(narrative ? { narrative } : {}) },
+    ...shots.slice(index + 1)];
 }
 
 // The transfer surface is deliberately narrow. No observation, filename, media, transcript,
