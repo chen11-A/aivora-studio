@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import {
   isVideoMediaPath,
@@ -7,19 +7,11 @@ import {
   resolveConfirmedFirstFrameTake,
   resolveShotTrimWindow,
 } from "../../shared/media-selection";
-import { resolveShotSeamState } from "../../shared/shot-seam-helpers";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
-import type { ModelCenterSnapshot } from "../../shared/types/provider";
 import type { ShotVisualQcReport } from "../../shared/types/v3-production";
-import type {
-  GetShotVisualReviewResult,
-  ShotVisualReviewRecordView,
-} from "../../shared/types/v33-export-ipc";
 import { computeVisualReviewInputDigest } from "../../shared/visual-review-digest";
 import type { OAuthManager } from "../auth/auth-manager";
-import { completeChatGptResponsesStill } from "../auth/chatgpt-oauth";
 import { consumeAuxiliaryApproval } from "../jobs/auxiliary-approval";
-import { budgetedTextFetch } from "../jobs/budgeted-fetch";
 import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
@@ -31,6 +23,10 @@ import {
   hammingDistanceHex64,
 } from "./perceptual-frame-hash";
 import { buildVisionPrompt } from "./visual-review-prompt";
+import { persistShotVisualReview } from "./visual-review-records";
+import { parseVisionJson, requestApprovedVisualReview, resolveVisualReviewConnection } from "./visual-review-transport";
+
+export { readShotVisualReviewStatus } from "./visual-review-records";
 
 export type ShotVisualReviewResult = {
   ok: boolean;
@@ -50,187 +46,6 @@ export type ShotVisualReviewResult = {
 };
 
 const VISUAL_REVIEW_PROMPT_VERSION = "vlm-review-v3";
-
-function parseVisionJson(raw: string): { score: number | null; issues: string[]; summary: string } {
-  const trimmed = raw
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/```$/i, "")
-    .trim();
-  const match = /\{[\s\S]*\}/.exec(trimmed);
-  if (!match) {
-    return { score: null, issues: [], summary: trimmed.slice(0, 320) };
-  }
-  try {
-    const obj = JSON.parse(match[0]) as { score?: unknown; issues?: unknown; summary?: unknown };
-    const score =
-      typeof obj.score === "number" && Number.isFinite(obj.score)
-        ? Math.max(0, Math.min(100, Math.round(obj.score)))
-        : null;
-    const issues = Array.isArray(obj.issues)
-      ? obj.issues
-          .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
-          .slice(0, 8)
-      : [];
-    const summary =
-      typeof obj.summary === "string" && obj.summary.trim() ? obj.summary.trim() : "已完成画面审片";
-    return { score, issues, summary };
-  } catch {
-    return { score: null, issues: [], summary: trimmed.slice(0, 320) };
-  }
-}
-
-function persistShotVisualReview(
-  projects: ProjectStore,
-  projectId: string,
-  shotId: string,
-  report: ShotVisualQcReport,
-  record: ShotVisualReviewRecordView,
-): void {
-  const ws = projects.openProject(projectId);
-  const cur = ws.shots.find((s) => s.id === shotId);
-  if (!cur) return;
-  const nextSeamState = {
-    ...(resolveShotSeamState(cur) ?? {}),
-    visualQcReport: report,
-  };
-  projects.withProjectDb(projectId, (db) => {
-    db.transaction(() => {
-      // Update seam_state_json directly so persisting a QC note never mutates shot.durationSec/trims.
-      db.run(
-        `UPDATE shots SET seam_state_json = ? WHERE id = ?`,
-        JSON.stringify(nextSeamState),
-        shotId,
-      );
-      db.run(
-        `INSERT INTO shot_visual_review_records
-          (project_id, shot_id, input_digest, sample_times_json, trim_in_sec, trim_out_sec,
-           local_only, provider_label, score, issues_json, summary, checked_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(project_id, shot_id) DO UPDATE SET
-           input_digest = excluded.input_digest,
-           sample_times_json = excluded.sample_times_json,
-           trim_in_sec = excluded.trim_in_sec,
-           trim_out_sec = excluded.trim_out_sec,
-           local_only = excluded.local_only,
-           provider_label = excluded.provider_label,
-           score = excluded.score,
-           issues_json = excluded.issues_json,
-           summary = excluded.summary,
-           checked_at = excluded.checked_at`,
-        projectId,
-        shotId,
-        record.inputDigest,
-        JSON.stringify(record.sampleTimesSec),
-        record.trimInSec,
-        record.trimOutSec,
-        record.localOnly ? 1 : 0,
-        record.providerLabel,
-        record.score,
-        JSON.stringify(record.issues),
-        record.summary,
-        record.checkedAt,
-      );
-    });
-  });
-}
-
-export function readShotVisualReviewStatus(
-  projects: ProjectStore,
-  projectId: string,
-  shotId: string,
-  models?: ModelCenterSnapshot | null,
-): GetShotVisualReviewResult {
-  const ws = projects.openProject(projectId);
-  const shot = ws.shots.find((s) => s.id === shotId);
-  if (!shot) {
-    return {
-      ok: false,
-      record: null,
-      currentDigest: "",
-      isStale: false,
-      staleReason: "镜头不存在",
-    };
-  }
-  const currentDigest = computeVisualReviewInputDigest(ws, shotId, models);
-  const row = projects.withProjectDb(projectId, (db) =>
-    db.get<Record<string, unknown>>(
-      `SELECT * FROM shot_visual_review_records WHERE project_id = ? AND shot_id = ?`,
-      projectId,
-      shotId,
-    ),
-  );
-  if (!row) {
-    const legacy = resolveShotSeamState(shot)?.visualQcReport;
-    if (legacy) {
-      return {
-        ok: true,
-        record: {
-          projectId,
-          shotId,
-          inputDigest: "",
-          sampleTimesSec: [],
-          trimInSec: resolveShotTrimWindow(shot).trimInSec,
-          trimOutSec: resolveShotTrimWindow(shot).trimOutSec,
-          localOnly: true,
-          providerLabel: null,
-          score: null,
-          issues: legacy.issues ?? [],
-          summary: legacy.summary ?? "",
-          checkedAt: legacy.checkedAt,
-        },
-        currentDigest,
-        isStale: true,
-        staleReason: "旧版审片记录缺少版本摘要绑定，请重新审片以确认当前裁点与素材。",
-      };
-    }
-    return { ok: true, record: null, currentDigest, isStale: false, staleReason: null };
-  }
-
-  let sampleTimesSec: number[] = [];
-  let issues: string[] = [];
-  try {
-    const parsedTimes = JSON.parse(String(row.sample_times_json ?? "[]"));
-    if (Array.isArray(parsedTimes)) {
-      sampleTimesSec = parsedTimes.filter((n): n is number => typeof n === "number" && Number.isFinite(n));
-    }
-  } catch {
-    sampleTimesSec = [];
-  }
-  try {
-    const parsedIssues = JSON.parse(String(row.issues_json ?? "[]"));
-    if (Array.isArray(parsedIssues)) {
-      issues = parsedIssues.filter((s): s is string => typeof s === "string");
-    }
-  } catch {
-    issues = [];
-  }
-
-  const record: ShotVisualReviewRecordView = {
-    projectId: String(row.project_id),
-    shotId: String(row.shot_id),
-    inputDigest: String(row.input_digest ?? ""),
-    sampleTimesSec,
-    trimInSec: Number(row.trim_in_sec ?? 0),
-    trimOutSec: Number(row.trim_out_sec ?? 0),
-    localOnly: Number(row.local_only ?? 1) === 1,
-    providerLabel: row.provider_label ? String(row.provider_label) : null,
-    score: row.score === null || row.score === undefined ? null : Number(row.score),
-    issues,
-    summary: String(row.summary ?? ""),
-    checkedAt: String(row.checked_at ?? ""),
-  };
-  const isStale = record.inputDigest !== currentDigest;
-  return {
-    ok: true,
-    record,
-    currentDigest,
-    isStale,
-    staleReason: isStale
-      ? "视觉审片已过期：镜头内容、选中素材、裁点或模型配置已变更，请重新审片。"
-      : null,
-  };
-}
 
 /**
  * M4 + v3.3 Cropped Visual Review:
@@ -265,7 +80,7 @@ export async function inspectShotVisuals(deps: {
     return { ok: false, message: "镜头媒体文件不存在，请重新生成或检查文件。" };
   }
 
-  let assertApproval: (() => void) | null = null;
+  let assertApproval: ReturnType<typeof consumeAuxiliaryApproval> | null = null;
   if (deps.approvalId) {
     try {
       assertApproval = consumeAuxiliaryApproval(
@@ -356,6 +171,9 @@ export async function inspectShotVisuals(deps: {
   }
 
   const sha = sha256FileSyncChunked(absPath);
+  if (assertApproval && sha !== assertApproval.targetSha) {
+    return { ok: false, message: "已确认的审片素材发生变化，请重新预览并确认。" };
+  }
   const evidenceHashes = [...evidencePaths].map(
     (file) => [file, file === absPath ? sha : sha256FileSyncChunked(file)] as const,
   );
@@ -380,6 +198,8 @@ export async function inspectShotVisuals(deps: {
         frameCount: 9,
         cols: 3,
         tileWidth: 320,
+        // A pre-existing on-disk sheet is not an approved upload. Render a fresh derivative.
+        ...(deps.approvalId ? { renderVersion: `review-${deps.approvalId}` } : {}),
       });
       reviewImgAbs = sheet.imagePath;
       reviewMime = "image/jpeg";
@@ -394,6 +214,8 @@ export async function inspectShotVisuals(deps: {
     }
   }
 
+  // Match the digest of the actual bytes passed to the transport, even across token refresh.
+  const uploadSha = assertApproval && isVideo ? sha256FileSyncChunked(reviewImgAbs) : sha;
   const snap = deps.globalConfig.getSnapshot();
   const binding = snap.routing.script;
   const creds =
@@ -432,6 +254,7 @@ export async function inspectShotVisuals(deps: {
       currentProvider?.apiKey !== creds?.apiKey ||
       currentProvider?.view.enabled !== creds?.view.enabled ||
       currentChatGpt?.status !== chatGptAccount?.status ||
+      JSON.stringify(currentChatGpt?.models) !== JSON.stringify(chatGptAccount?.models) ||
       currentChatGpt?.accountLabel !== chatGptAccount?.accountLabel ||
       JSON.stringify(currentChatGpt?.catalog?.imageInputs ?? null) !==
         JSON.stringify(chatGptAccount?.catalog?.imageInputs ?? null) ||
@@ -494,6 +317,7 @@ export async function inspectShotVisuals(deps: {
         snapshot: inputDigest,
         prompt,
         binding,
+        account: chatGptAccount?.accountLabel,
         evidenceHashes,
         protocol: creds?.view.protocol,
         destination: creds?.view.baseUrl,
@@ -513,7 +337,9 @@ export async function inspectShotVisuals(deps: {
       const parsed = parseVisionJson(cachedNote.noteText);
       const mergedIssues = [...new Set([...localIssues, ...parsed.issues])];
       const providerLabel =
-        binding && creds ? `${creds.view.name} · ${binding.modelId}` : null;
+        binding && chatGptAccount
+          ? `ChatGPT (${chatGptAccount.accountLabel || "会员账号"}) · ${binding.modelId}`
+          : binding && creds ? `${creds.view.name} · ${binding.modelId}` : null;
       const report = buildAndSaveQcReport(mergedIssues, parsed.summary, {
         localOnly: false,
         score: parsed.score,
@@ -538,29 +364,7 @@ export async function inspectShotVisuals(deps: {
     }
   }
 
-  const canCallChatGptStill = Boolean(
-    assertApproval &&
-      deps.oauth &&
-      binding?.source === "oauth" &&
-      binding.sourceId === "chatgpt-web" &&
-      chatGptAccount?.status === "connected" &&
-      chatGptAccount.catalog?.imageInputs &&
-      chatGptAccount.models.includes(binding.modelId) &&
-      chatGptAccount.catalog.imageInputs[binding.modelId] === "declared",
-  );
-
-  const canCallProviderVlm = Boolean(
-    assertApproval &&
-      binding &&
-      creds &&
-      creds.view.enabled &&
-      creds.apiKey.trim() &&
-      (creds.view.protocol === "openai-chat" || creds.view.protocol === "gemini-official"),
-  );
-
-  const canCallVlm = canCallChatGptStill || canCallProviderVlm;
-
-  if (!canCallVlm) {
+  if (!assertApproval || !deps.approvalId) {
     const localSummary =
       (localIssues.length > 0
         ? `本地初筛检出 ${localIssues.length} 项连戏异常。`
@@ -588,123 +392,26 @@ export async function inspectShotVisuals(deps: {
     };
   }
 
-  const resolvedProviderName = canCallChatGptStill
-    ? `ChatGPT (${chatGptAccount!.accountLabel || "会员账号"})`
-    : creds!.view.name;
-  const fetcher = budgetedTextFetch({
-    projects: deps.projects,
-    projectId: deps.projectId,
-    shotId: deps.shotId,
-    modelId: binding!.modelId,
-    providerLabel: resolvedProviderName,
-    purpose: "视觉审片",
-    prompt,
-    identity: JSON.stringify({ sha, startSec, endSec, reviewContext }),
-    fetcher: deps.fetcher ?? fetch,
-    approvalId: deps.approvalId,
-    assertCurrent: () => {
-      assertReviewCurrent("before");
-      assertApproval?.();
-    },
-    rateLimit: canCallChatGptStill
-      ? {
-          protocol: "chatgpt-oauth",
-          sourceId: "chatgpt-web",
-          baseUrl: "https://chatgpt.com/backend-api/codex",
-          capability: "visual_qc",
-        }
-      : {
-          protocol: creds!.view.protocol,
-          sourceId: binding!.sourceId,
-          baseUrl: creds!.view.baseUrl,
-          capability: "visual_qc",
-        },
-  });
-
+  const connection = resolveVisualReviewConnection(binding, chatGptAccount, creds, deps.oauth);
+  if (!connection) {
+    return { ok: false, message: "已确认的审片连接不可用，未发送画面，请重新选择模型。" };
+  }
   try {
-    let rawReply = "";
-    if (canCallChatGptStill) {
-      const accessToken = await deps.oauth!.getValidAccessToken("chatgpt-web");
-      const frameBytes = new Uint8Array(readFileSync(reviewImgAbs));
-      const expectedFrameSha = createHash("sha256").update(frameBytes).digest("hex");
-      rawReply = await completeChatGptResponsesStill(
-        {
-          model: binding!.modelId,
-          text: prompt,
-          accessToken,
-          directory: {
-            models: chatGptAccount!.models,
-            catalog: chatGptAccount!.catalog!,
-            imageInputs: chatGptAccount!.catalog!.imageInputs!,
-          },
-          frame: frameBytes,
-          isApproved: (m, t, frameSha) => {
-            assertReviewCurrent("before");
-            assertApproval?.();
-            return m === binding!.modelId && t === prompt && frameSha === expectedFrameSha;
-          },
-        },
-        fetcher,
-      );
-    } else if (creds!.view.protocol === "gemini-official") {
-      const imgBase64 = readFileSync(reviewImgAbs).toString("base64");
-      const cleanBase = creds!.view.baseUrl.replace(/\/+$/, "");
-      const modelId = binding!.modelId.replace(/^models\//, "");
-      const res = await fetcher(
-        `${cleanBase}/v1beta/models/${encodeURIComponent(modelId)}:generateContent`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-goog-api-key": creds!.apiKey },
-          body: JSON.stringify({
-            contents: [
-              {
-                role: "user",
-                parts: [
-                  { text: prompt },
-                  { inlineData: { mimeType: reviewMime, data: imgBase64 } },
-                ],
-              },
-            ],
-            generationConfig: { temperature: 0.2 },
-          }),
-          signal: AbortSignal.timeout(45_000),
-        },
-      );
-      if (!res.ok) throw new Error(`Gemini 视觉接口返回 HTTP ${res.status}`);
-      const json = (await res.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      rawReply = json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("\n") ?? "";
-    } else {
-      const imgBase64 = readFileSync(reviewImgAbs).toString("base64");
-      const cleanBase = creds!.view.baseUrl.replace(/\/+$/, "");
-      const res = await fetcher(`${cleanBase}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${creds!.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: binding!.modelId,
-          temperature: 0.2,
-          messages: [
-            {
-              role: "user",
-              content: [
-                { type: "text", text: prompt },
-                { type: "image_url", image_url: { url: `data:${reviewMime};base64,${imgBase64}` } },
-              ],
-            },
-          ],
-        }),
-        signal: AbortSignal.timeout(45_000),
-      });
-      if (!res.ok) throw new Error(`视觉审片接口返回 HTTP ${res.status}`);
-      const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-      rawReply = json.choices?.[0]?.message?.content ?? "";
-    }
-
-    if (!rawReply.trim()) throw new Error("视觉模型返回了空内容");
+    const rawReply = await requestApprovedVisualReview({
+      projects: deps.projects,
+      projectId: deps.projectId,
+      shotId: deps.shotId,
+      fetcher: deps.fetcher,
+      approvalId: deps.approvalId,
+      assertApproval,
+      assertReviewCurrent,
+      connection,
+      identity: JSON.stringify({ sha, startSec, endSec, reviewContext }),
+      prompt,
+      reviewImgAbs,
+      reviewMime,
+      uploadSha,
+    });
     assertReviewCurrent("after");
     writeCachedVisualNote(cacheDir, {
       mediaSha256: sha,
@@ -715,7 +422,7 @@ export async function inspectShotVisuals(deps: {
     });
     const parsed = parseVisionJson(rawReply);
     const mergedIssues = [...new Set([...localIssues, ...parsed.issues])];
-    const providerLabel = `${resolvedProviderName} · ${binding!.modelId}`;
+    const providerLabel = `${connection.providerName} · ${connection.binding.modelId}`;
     const report = buildAndSaveQcReport(mergedIssues, parsed.summary, {
       localOnly: false,
       score: parsed.score,

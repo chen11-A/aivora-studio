@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { crc32, deflateSync } from "node:zlib";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildDirectorShotAssistantConnection, buildDirectorShotAssistantContext } from "../../shared/director-assistant-context";
@@ -33,7 +34,25 @@ function makeSseResponse(text: string): Response {
   return new Response(sse, { status: 200, headers: { "Content-Type": "text/event-stream" } });
 }
 
-function setupChatGptVisionHarness(imageInputs: Record<string, "declared" | "unknown">) {
+function solidPng(rgb: [number, number, number]) {
+  const chunk = (tag: string, data: Buffer) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const block = Buffer.concat([Buffer.from(tag), data]);
+    const checksum = Buffer.alloc(4);
+    checksum.writeUInt32BE(crc32(block));
+    return Buffer.concat([length, block, checksum]);
+  };
+  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(32 * 3, Buffer.from(rgb))]);
+  return Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"),
+    chunk("IHDR", Buffer.from("00000020000000200802000000", "hex")),
+    chunk("IDAT", deflateSync(Buffer.concat(Array<Buffer>(32).fill(row)))),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+function setupChatGptVisionHarness(imageInputs: Record<string, "declared" | "unknown">, frame = TINY_PNG) {
   const root = mkdtempSync(path.join(tmpdir(), "aivora-gpt-still-"));
   const projects = new ProjectStore(path.join(root, "ws"));
   const vault = createSecretVault({
@@ -76,7 +95,7 @@ function setupChatGptVisionHarness(imageInputs: Record<string, "declared" | "unk
   const projectId = ws.project.id;
   const shotId = ws.shots[0]!.id;
   const pngPath = path.join(root, "frame.png");
-  writeFileSync(pngPath, TINY_PNG);
+  writeFileSync(pngPath, frame);
   const imported = projects.importShotTakeFromPath({
     projectId,
     shotId,
@@ -85,7 +104,7 @@ function setupChatGptVisionHarness(imageInputs: Record<string, "declared" | "unk
     providerInfoLabel: "test-still",
   });
   const take = imported.takes.find((t) => t.shotId === shotId && t.kind === "image" && t.isSelected)!;
-  const frameSha = createHash("sha256").update(TINY_PNG).digest("hex");
+  const frameSha = createHash("sha256").update(frame).digest("hex");
 
   return { root, projects, globalConfig, projectId, shotId, take, frameSha };
 }
@@ -107,7 +126,7 @@ describe("ChatGPT completeChatGptResponsesStill wired into visual review & shot 
       projectId,
       shotId,
     });
-    expect(preview.endpoint).toBe("https://chatgpt.com/backend-api/codex/responses");
+    expect(preview.endpoint).toBe("https://api.openai.com/v1/responses");
     expect(preview.provider).toContain("ChatGPT");
 
     const result = await inspectShotVisuals({
@@ -124,9 +143,65 @@ describe("ChatGPT completeChatGptResponsesStill wired into visual review & shot 
     expect(result.localOnly).toBe(false);
     expect(result.score).toBe(91);
     expect(result.issues).toContain("人物手部轻微偏暗");
-    expect(receivedUrls).toEqual(["https://chatgpt.com/backend-api/codex/responses"]);
+    expect(receivedUrls).toEqual([preview.endpoint]);
     expect(receivedBodies[0]).toContain("input_image");
     expect(receivedBodies[0]).toContain("data:image/png;base64,");
+  });
+
+  it("keeps identical approved prompts but sends exact red/blue frames once each, with no provider fallback", async () => {
+    const prompts: string[] = [];
+    const images: string[] = [];
+    for (const frame of [solidPng([255, 0, 0]), solidPng([0, 0, 255])]) {
+      const { projects, globalConfig, projectId, shotId } = setupChatGptVisionHarness({ "gpt-5.4": "declared" }, frame);
+      const preview = prepareAuxiliaryAction(projects, globalConfig, { kind: "visual", projectId, shotId });
+      const fetcher: typeof fetch = vi.fn(async (url, init) => {
+        const request = JSON.parse(String(init?.body));
+        expect(url).toBe(preview.endpoint);
+        expect(init?.redirect).toBe("error");
+        expect(request.model).toBe(preview.modelId);
+        expect(request.input).toHaveLength(1);
+        expect(request.input[0].content).toEqual([
+          { type: "input_text", text: preview.content },
+          { type: "input_image", image_url: `data:image/png;base64,${frame.toString("base64")}` },
+        ]);
+        prompts.push(request.input[0].content[0].text);
+        images.push(request.input[0].content[1].image_url);
+        return makeSseResponse(JSON.stringify({ score: 80, issues: [], summary: "模拟回包" }));
+      });
+      const oauth = new OAuthManager(globalConfig, async () => undefined, fetcher);
+      const args = { projects, globalConfig, projectId, shotId, oauth, fetcher, approvalId: preview.approvalId };
+      const result = await inspectShotVisuals(args);
+      expect(result.ok, result.message).toBe(true);
+      expect((await inspectShotVisuals(args)).ok).toBe(false);
+      const fresh = prepareAuxiliaryAction(projects, globalConfig, { kind: "visual", projectId, shotId });
+      const cached = await inspectShotVisuals({ ...args, approvalId: fresh.approvalId });
+      expect(cached.cached).toBe(true);
+      expect(cached.providerLabel).toBe(result.providerLabel);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    }
+    expect(prompts[0]).toBe(prompts[1]);
+    expect(images[0]).not.toBe(images[1]);
+  });
+
+  it("blocks image replacement, account capability drift and missing OAuth before dispatch", async () => {
+    const { projects, globalConfig, projectId, shotId, take } = setupChatGptVisionHarness({ "gpt-5.4": "declared" });
+    const fetcher: typeof fetch = vi.fn(async () => makeSseResponse("unexpected"));
+    const oauth = new OAuthManager(globalConfig, async () => undefined, fetcher);
+    const args = { projects, globalConfig, projectId, shotId, fetcher };
+    const approve = () => prepareAuxiliaryAction(projects, globalConfig, { kind: "visual", projectId, shotId }).approvalId;
+    expect((await inspectShotVisuals({ ...args, approvalId: approve() })).ok).toBe(false);
+    const approved = approve();
+    const target = path.join(projects.openProject(projectId).dirPath, take.mediaPath);
+    writeFileSync(target, solidPng([255, 0, 0]));
+    expect((await inspectShotVisuals({ ...args, oauth, approvalId: approved })).ok).toBe(false);
+    writeFileSync(target, TINY_PNG);
+    const beforeRefresh = approve();
+    globalConfig.updateOAuthModels("chatgpt-web", ["gpt-5.4"], {
+      names: { "gpt-5.4": "GPT-5.4" }, fetchedAt: new Date().toISOString(), listedCount: 1,
+      imageInputs: { "gpt-5.4": "unsupported" },
+    });
+    expect((await inspectShotVisuals({ ...args, oauth, approvalId: beforeRefresh })).ok).toBe(false);
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it("blocks visual review auxiliary approval when ChatGPT model does not declare imageInputs (0 network calls)", async () => {
@@ -138,6 +213,43 @@ describe("ChatGPT completeChatGptResponsesStill wired into visual review & shot 
         shotId,
       }),
     ).toThrow(/尚未确认该模型支持图片输入/);
+  });
+
+  it("rejects an unselected still from the same shot even when its SHA is correct, with zero requests", async () => {
+    const { root, projects, globalConfig, projectId, shotId, take, frameSha } =
+      setupChatGptVisionHarness({ "gpt-5.4": "declared" }, solidPng([255, 0, 0]));
+    const replacement = path.join(root, "blue.png");
+    writeFileSync(replacement, solidPng([0, 0, 255]));
+    const ws = projects.importShotTakeFromPath({
+      projectId,
+      shotId,
+      kind: "image",
+      sourceFilePath: replacement,
+      providerInfoLabel: "current-still",
+    });
+    const previous = ws.takes.find((item) => item.id === take.id);
+    const current = ws.takes.find((item) => item.id === ws.shots.find((shot) => shot.id === shotId)?.selectedImageTakeId);
+    expect(previous).toMatchObject({ shotId, isSelected: false, mediaSha256: frameSha });
+    expect(current).toMatchObject({ shotId, isSelected: true, kind: "image" });
+    expect(current!.mediaSha256).not.toBe(frameSha);
+
+    const fetcher: typeof fetch = vi.fn(async () => makeSseResponse("unexpected"));
+    const oauth = new OAuthManager(globalConfig, async () => undefined, fetcher);
+    const director = new DirectorService(projects, globalConfig, oauth, fetcher);
+    const snap = globalConfig.getSnapshot();
+    // Approve the current text and route. Only the attached take is stale.
+    const result = await director.runShotFeedbackAssist({
+      projectId,
+      shotId,
+      feedback: "请看这张首帧",
+      approvedContext: buildDirectorShotAssistantContext(ws, shotId),
+      approvedConnection: buildDirectorShotAssistantConnection(snap),
+      approvedRoute: snap.routing.script!,
+      attachStillFrame: { takeId: take.id, mediaSha256: frameSha },
+    });
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("已确认的首帧已改变");
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it("wires completeChatGptResponsesStill into DirectorService.runShotFeedbackAssist when user explicitly attaches a verified still frame", async () => {

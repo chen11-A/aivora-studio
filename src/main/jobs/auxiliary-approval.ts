@@ -15,7 +15,8 @@ import type {
   AuxiliaryActionPreview,
 } from "../../shared/types/auxiliary-approval";
 import type { ProjectWorkspace } from "../../shared/types/domain";
-import { isMusicProviderModel } from "../../shared/types/provider";
+import { allowsProviderUse, isChatGptScriptModel, isMusicProviderModel } from "../../shared/types/provider";
+import { CHATGPT_RESOURCE } from "../auth/chatgpt-oauth";
 import { buildFinalizedEpisodeTimelinePlan } from "../media/episode-timeline-plan";
 import { probeFfmpegStatus } from "../media/ffmpeg-locator";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
@@ -33,6 +34,8 @@ import { quotePaidAction } from "./budget-pricing";
 
 type ApprovalEntry = {
   fingerprint: string;
+  endpoint: string;
+  targetSha?: string;
   expiresAt: number;
   input: AuxiliaryActionInput;
   subtitleSnapshot?: SubtitleTranslationSnapshot;
@@ -96,7 +99,7 @@ function inspectInput(
     if (!account || account.status !== "connected" || !account.models.includes(route.modelId)) {
       throw new Error("ChatGPT 账号未连接或所选模型不在账号目录中，请刷新模型目录后重试。");
     }
-    if (account.catalog?.imageInputs?.[route.modelId] !== "declared") {
+    if (!isChatGptScriptModel(route.modelId) || account.catalog?.imageInputs?.[route.modelId] !== "declared") {
       throw new Error("当前 ChatGPT 账号目录尚未确认该模型支持图片输入，未发送画面。");
     }
     const shot = ws.shots.find((item) => item.id === input.shotId);
@@ -169,8 +172,9 @@ function inspectInput(
       fingerprint,
       content,
       media,
+      targetSha: mediaHashes[0]?.[1],
       provider: `ChatGPT (${account.accountLabel || "会员账号"})`,
-      endpoint: "https://chatgpt.com/backend-api/codex/responses",
+      endpoint: `${CHATGPT_RESOURCE}/responses`,
       modelId: route.modelId,
       quotedCents: quote.quotedCents,
     };
@@ -183,7 +187,8 @@ function inspectInput(
   if (
     !creds?.view.enabled ||
     !creds.apiKey.trim() ||
-    !creds.view.models.includes(route.modelId)
+    !creds.view.models.includes(route.modelId) ||
+    !allowsProviderUse(creds.view, input.kind, route.modelId)
   ) {
     throw new Error("模型连接不可用或仅限视频。请重新选择。");
   }
@@ -316,6 +321,7 @@ function inspectInput(
     fingerprint,
     content,
     media,
+    targetSha: mediaHashes[0]?.[1],
     provider: creds.view.name,
     endpoint,
     modelId: route.modelId,
@@ -338,6 +344,8 @@ function prepareWithSnapshot(
   }
   approvals.set(approvalId, {
     fingerprint: details.fingerprint,
+    endpoint: details.endpoint,
+    targetSha: "targetSha" in details ? details.targetSha : undefined,
     expiresAt,
     input: structuredClone(input),
     subtitleSnapshot,
@@ -417,7 +425,7 @@ export function consumeAuxiliaryApproval(
   config: GlobalConfigStore,
   rawInput: AuxiliaryActionInput,
   approvalId?: string,
-): (() => void) & { subtitleSnapshot?: SubtitleTranslationSnapshot } {
+): (() => void) & { subtitleSnapshot?: SubtitleTranslationSnapshot; endpoint: string; targetSha?: string } {
   const input = normalizeApprovalInput(rawInput);
   const record = approvalId ? approvals.get(approvalId) : undefined;
   if (
@@ -439,5 +447,9 @@ export function consumeAuxiliaryApproval(
     }
   };
   assertCurrent();
-  return Object.assign(assertCurrent, { subtitleSnapshot: record.subtitleSnapshot });
+  return Object.assign(assertCurrent, {
+    subtitleSnapshot: record.subtitleSnapshot,
+    endpoint: record.endpoint,
+    targetSha: record.targetSha,
+  });
 }
