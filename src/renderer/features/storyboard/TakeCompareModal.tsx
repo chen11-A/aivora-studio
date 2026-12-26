@@ -1,3 +1,5 @@
+import { firstInkFrame } from "@shared/paper-ink";
+import { PaperInkEditor } from "./PaperInkEditor";
 import { CandidateReview, failedReview, reviewKey } from "./CandidateReview";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Columns2, Pause, Play, RotateCcw, Star, Trash2 } from "lucide-react";
@@ -277,6 +279,11 @@ export function TakeCompareModal(props: {
           {renderSlot("B", takeB)}
         </div>
 
+        {takeB?.kind === "video" && takeB.mediaSha256 && !takeB.isSelected && !takeB.rejected &&
+          shot.selectedVideoTakeId !== takeB.id && resolveSrc(takeB.mediaPath) &&
+          <PaperInkEditor key={JSON.stringify([projectId,shot.episodeId,shot.id,takeB.id,takeB.mediaSha256,takeB.providerInfo])}
+            projectId={projectId} episodeId={shot.episodeId} shotId={shot.id} takeId={takeB.id}
+            first={firstInkFrame(takeB.providerInfo)} version={takeB.versionNumber} sha={takeB.mediaSha256} src={resolveSrc(takeB.mediaPath)!} />}
         {reviewTarget && <CandidateReview key={reviewKey(reviewTarget)} {...reviewTarget}
           changed={() => refreshReview(n => n + 1)}
           seek={time => {

@@ -12,6 +12,8 @@ import { syncEpisodeShotDurationsToSpeech } from "../media/audio-first-sync";
 import { exportJianyingDraftBundle } from "../media/jianying-exporter";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
 import { probeFileDurationSec } from "../media/motion-filters";
+import { firstInkFrame, PaperInkSchema, type PaperInk } from "../../shared/paper-ink";
+import { renderPaperInk, saveInkCandidate } from "../media/paper-ink";
 import { spliceVideoSegmentRetake } from "../media/segment-retake";
 import { matchShotMediaColorToReference } from "../media/shot-color-match";
 import { translateEpisodeSubtitlesForDubbing } from "../media/subtitle-translate-service";
@@ -273,10 +275,43 @@ export function registerV3IpcHandlers(deps: {
     }
   });
 
-  handlePaid(V3_IPC_CHANNELS.RETAKE_VIDEO_SEGMENT, async (input: { projectId: string; shotId: string; inSec: number; outSec: number; replacementFilePath?: string }) => {
+  handlePaid(V3_IPC_CHANNELS.RETAKE_VIDEO_SEGMENT, async (input: { projectId: string; shotId: string; inSec: number; outSec: number; replacementFilePath?: string; paperInk?: PaperInk }) => {
     const ws = deps.projects.openProject(input.projectId);
     const shot = ws.shots.find((s) => s.id === input.shotId);
     if (!shot) return { ok: false, message: "镜头不存在" };
+    if (input.paperInk !== undefined) {
+      if (input.replacementFilePath !== undefined) throw Error("叠字不能同时替换视频。");
+      const p = PaperInkSchema.parse(input.paperInk);
+      if (input.inSec !== p.keys[0]!.frame / 24 || input.outSec !== (p.keys[p.keys.length-1]!.frame + 1) / 24)
+        throw Error("叠字区间与关键帧不符。");
+      const resolveSource = () => {
+        const state = deps.projects.openProject(input.projectId);
+        const target = state.shots.find(s => s.id === shot.id && s.episodeId === p.episodeId);
+        const take = state.takes.find(t => t.id === p.takeId && t.shotId === shot.id && t.kind === "video");
+        const file = take && resolveConfinedMediaPath(state.dirPath, take.mediaPath);
+        if (state.project.id !== input.projectId || state.dirPath !== ws.dirPath || !target ||
+            !take || take.rejected || take.isSelected || target.selectedVideoTakeId === take.id ||
+            !file || take.mediaSha256 !== p.sha || sha256FileSyncChunked(file) !== p.sha)
+          throw Error("原候选已更换、被采用或不可用，请重新打开。");
+        const first = firstInkFrame(take.providerInfo);
+        if (p.keys[0]!.frame < first) throw Error("叠字范围进入保留前段，请重新标记。");
+        return { file, first };
+      };
+      const { file: source, first } = resolveSource();
+      const takeId = await renderPaperInk(source, p, file => {
+        const current = resolveSource();
+        if (current.file !== source || current.first !== first) throw Error("候选文件已变化。");
+        const digest = sha256FileSyncChunked(file);
+        const duplicate = deps.projects.openProject(input.projectId).takes.some(t =>
+          t.shotId === shot.id && t.kind === "video" && t.mediaSha256 === digest);
+        if (duplicate) throw Error("本镜已有相同合成结果，请查看版本列表。");
+        const saved = saveInkCandidate(ws.dirPath, file, digest);
+        const metadata = { ...p, alpha: undefined };
+        return insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved,
+          JSON.stringify(metadata), "本地纸面叠字 · 来源 " + p.takeId + " · 保留 " + p.sha + " 前 " + first + " 帧", p.count / 24);
+      });
+      return { ok: true, takeId, workspace: deps.projects.openProject(input.projectId), message: "纸面叠字已加入候选，原选版和保声未变。" };
+    }
     const baseTake = resolveActiveVisualTake(shot, ws.takes);
     if (!baseTake || baseTake.kind !== "video") return { ok: false, message: "当前镜头缺少可局部替换的视频版本。" };
     const baseAbs = resolveConfinedMediaPath(ws.dirPath, baseTake.mediaPath);

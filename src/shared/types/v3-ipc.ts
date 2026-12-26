@@ -118,6 +118,7 @@ export interface V3DesktopApiMethods {
     inSec: number;
     outSec: number;
     replacementFilePath?: string;
+    paperInk?: import("../paper-ink").PaperInk;
   }) => Promise<V3SimpleMediaResult>;
   inpaintFirstFrame: (input: {
     projectId: string;

@@ -374,7 +374,8 @@ export function ConfirmJobModal() {
               {!current?.receipt && !activePlan.visualInputs?.spatial && <p>3D 预演未带入。</p>}
               {current?.directory && <button type="button" className="btn-secondary" data-testid="locate-flow-files"
                 onClick={() => void getDesktopClient().revealPathInFolder(current.directory!).catch(() => undefined)}>定位本镜文件</button>}
-              <p>下载回片后，回到本镜选择「导入视频候选」。</p>
+              <p data-testid="flow-linked-return-help">下载后回到本镜，点「关联 Flow 回片」，先选本次导出的 manifest.json，再选原始下载视频。核对镜头和版本后点「仅加入候选」。</p>
+              {current?.receipt && <p>末段补拍需要原清单才能保留前段并拼接，请勿直接导入短片。</p>}
               {current?.message && <p role="status" className="[overflow-wrap:anywhere]">{current.message}</p>}
             </section>
           )}

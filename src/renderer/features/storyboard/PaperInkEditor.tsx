@@ -1,0 +1,155 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { atFrame, convex, inkFrame, PaperInkSchema, type InkKey, type PaperInk, type Point } from "@shared/paper-ink";
+import { getDesktopClient } from "../../lib/desktop-client";
+import { captureWorkspaceReply } from "../../store/studio-session";
+import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
+
+type Props = { first:number; projectId:string; episodeId:string; shotId:string; takeId:string; version:number; sha:string; src:string };
+
+export function PaperInkEditor(props: Props) {
+  const [open,setOpen]=useState(false);
+  return <details onToggle={e=>setOpen(e.currentTarget.open)} className="p-2 text-xs" data-testid="paper-ink">
+    <summary className="cursor-pointer">B 版 v{props.version} · 纸面叠字（关闭或换版清除标记）</summary>
+    {open && <Editor {...props}/>}
+  </details>;
+}
+
+function Editor({first,projectId,episodeId,shotId,takeId,sha,src}:Props) {
+  const video=useRef<HTMLVideoElement>(null), canvas=useRef<HTMLCanvasElement>(null);
+  const [meta,setMeta]=useState({width:0,height:0,count:0});
+  const [frame,setFrame]=useState(1), [ready,setReady]=useState(false);
+  const [keys,setKeys]=useState<InkKey[]>([]), [points,setPoints]=useState<Point[]>([]);
+  const [mask,setMask]=useState(true), [text,setText]=useState("");
+  const [face,setFace]=useState<PaperInk["face"]>("楷体");
+  const [size,setSize]=useState(54), [x,setX]=useState(28), [y,setY]=useState(42);
+  const [guides,setGuides]=useState(false);
+  const [busy,setBusy]=useState(false), [message,setMessage]=useState("");
+  const {width,height,count}=meta;
+  const reply=captureWorkspaceReply();
+  const texture=useMemo(()=>{
+    if(!text.trim()) return null;
+    const c=document.createElement("canvas"); c.width=512;c.height=256;
+    const ctx=c.getContext("2d")!;
+    ctx.font=size+'px "' + face + '", serif';
+    ctx.textBaseline="top";
+    const lines=text.split("\n");
+    if(lines.some(l=>ctx.measureText(l).width+x>512) || y+lines.length*size*1.2>256) return null;
+    lines.forEach((l,i)=>ctx.fillText(l,x,y+i*size*1.2));
+    const data=ctx.getImageData(0,0,512,256).data;
+    return Uint8Array.from({length:512*256},(_,i)=>Math.round(data[4*i+3]!*0.83));
+  },[text,size,face,x,y]);
+  const needed=mask?8:4;
+  const marking={frame,corners:points.slice(0,4),mask:points.slice(4)};
+  const valid=points.length===needed && convex(marking.corners) && (!mask || convex(marking.mask));
+  const sample=atFrame(keys,frame);
+  const preview=useMemo(()=>{
+    const k=atFrame(keys,frame);
+    if(!texture || !k || !width) return null;
+    try { return inkFrame(k,texture,width,height); } catch { return null; }
+  },[keys,frame,texture,width,height]);
+  useEffect(()=>{
+    const ctx=canvas.current?.getContext("2d");
+    if(!ctx || !width) return;
+    ctx.clearRect(0,0,width,height);
+    if(!ready) return;
+    if(preview && !points.length){
+      const img=ctx.createImageData(width,height);
+      preview.forEach((a,i)=>{img.data[i*4+3]=a;});
+      ctx.putImageData(img,0,0);
+    }
+    const draw=(list:Point[],color:string)=>{
+      ctx.strokeStyle=color; ctx.fillStyle=color;
+      ctx.lineWidth=Math.max(1,width/600);
+      ctx.beginPath();
+      list.forEach(([u,v],i)=>{
+        if(i)ctx.lineTo(u*width,v*height); else ctx.moveTo(u*width,v*height);
+        ctx.fillRect(u*width-2,v*height-2,4,4);
+      });
+      if(list.length===4)ctx.closePath();
+      ctx.stroke();
+    };
+    if(points.length || !preview || guides){
+      draw(points.length?marking.corners:sample?.corners??[],"#00ddbb");
+      draw(points.length?marking.mask:sample?.mask??[],"#ff7755");
+    }
+  },[width,height,points,sample,preview,ready,guides,marking.corners,marking.mask]);
+
+  function seek(n:number) {
+    if(!video.current || n<first || n>=count || n===frame) return;
+    setPoints([]);setFrame(n);setReady(false);video.current.currentTime=(n+.25)/24;
+  }
+  async function submit(){
+    if(!texture || !preview?.some(a=>a>0) || !ready || points.length || busy || keys.length<2) return;
+    setBusy(true);setMessage("");
+    try{
+      let binary="";
+      for(let i=0;i<texture.length;i+=4096)binary+=String.fromCharCode(...texture.subarray(i,i+4096));
+      const paperInk=PaperInkSchema.parse({...meta,episodeId,takeId,sha,keys,face,size,x,y,text,alpha:btoa(binary)});
+      if(!await flushPendingSaves() || !reply.active() || !video.current ||
+        useStudioStore.getState().activeShotId!==shotId || useStudioStore.getState().activeEpisodeId!==episodeId) throw Error("请先保存当前镜头，或重新打开候选。");
+      const result=await getDesktopClient().retakeVideoSegment({projectId,shotId,paperInk,
+        inSec:keys[0]!.frame/24,outSec:(keys[keys.length-1]!.frame+1)/24});
+      if(!reply.active() || !video.current || useStudioStore.getState().activeShotId!==shotId ||
+        useStudioStore.getState().activeEpisodeId!==episodeId)return;
+      if(result.ok && result.workspace)reply.apply(result.workspace);
+      setMessage(result.message);
+      if(result.ok)setKeys([]);
+    }catch(err){ setMessage(err instanceof Error?err.message:"合成失败"); }
+    finally{setBusy(false);}
+  }
+
+  return <fieldset disabled={busy} className="space-y-2 mt-2 [&_button]:rounded [&_button]:border [&_button]:p-1 [&_button:disabled]:opacity-40">
+    <p>仅支持从零开始的 24 帧/秒、方形像素、无旋转的 YUV420P 源片。前 {first} 帧受保护。至少保存两个关键帧，区间内逐帧插值，区间外无字。切帧前请保存标记。</p>
+    <div className="relative mx-auto" style={{width:width?Math.min(560,440*width/height):240,maxWidth:"100%"}}>
+      <video className="block w-full" muted playsInline preload="auto" ref={video} src={src}
+        onError={()=>setMessage("源片无法播放。")}
+        onLoadedMetadata={e=>{
+          const v=e.currentTarget,n=Math.round(v.duration*24);
+          if(!Number.isFinite(n)||n<3||n>240||!v.videoWidth||!v.videoHeight||Math.max(v.videoWidth,v.videoHeight)>1920||
+            v.videoWidth*v.videoHeight*n>124416000){setMessage("仅支持 10 秒内、最长边 1920、总计不超过 1.24 亿像素的短片。");return;}
+          if(n-first<2){setMessage("保留前段后不足两个可标记帧。");return;}
+          setMeta({width:v.videoWidth,height:v.videoHeight,count:n});
+          const start=Math.max(first,Math.floor(n*.6));setFrame(start);v.currentTime=(start+.25)/24;
+        }}
+        onSeeked={e=>setReady(Math.floor(e.currentTarget.currentTime*24)===frame)}/>
+      <canvas data-testid="paper-plane" className="absolute inset-0 w-full h-full cursor-crosshair" width={width} height={height} ref={canvas}
+        onClick={e=>{
+          if(!ready || busy || points.length>=needed)return;
+          const r=e.currentTarget.getBoundingClientRect();
+          setPoints([...points,[(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height]]);
+        }}/>
+    </div>
+    {count>0 && <>
+      <div className="flex items-center gap-2">
+        <button type="button" disabled={!!points.length || frame<=first} onClick={()=>seek(frame-1)}>上一帧</button>
+        <input aria-label="纸面源片帧" type="range" className="flex-1" min={first} max={count-1} disabled={!!points.length} value={frame} onChange={e=>seek(+e.target.value)}/>
+        <button type="button" disabled={!!points.length || frame>=count-1} onClick={()=>seek(frame+1)}>下一帧</button>
+        第 {frame} 帧（从零计） · {(frame/24).toFixed(3)} 秒
+      </div>
+      <label><input type="checkbox" checked={mask} disabled={!!keys.length || !!points.length} onChange={e=>setMask(e.target.checked)}/> 手指或压页遮挡区</label>
+      <label><input type="checkbox" checked={guides} onChange={e=>setGuides(e.target.checked)}/> 显示插值轮廓</label>
+      <p>依次点击左上、右上、右下、左下。{points.length===needed?(valid?"可以保存当前帧。":"四角顺序错误或面积过小。"):
+        (points.length<4?"信纸":"前景遮挡")+" · "+["左上","右上","右下","左下"][points.length%4]}</p>
+      <div className="flex gap-2 flex-wrap">
+        <button type="button" disabled={!sample || !!points.length} onClick={()=>{if(sample)setPoints([...sample.corners,...sample.mask]);}}>复制当前轮廓到标记</button>
+        <button type="button" onClick={()=>setPoints(points.slice(0,-1))}>撤回一点</button>
+        <button type="button" onClick={()=>setPoints([])}>清空未存点</button>
+        <button type="button" disabled={!ready || !valid || (keys.length>=48 && !keys.some(k=>k.frame===frame))}
+          onClick={()=>{setKeys([...keys.filter(k=>k.frame!==frame),marking].sort((a,b)=>a.frame-b.frame));setPoints([]);}}>保存或替换本帧</button>
+        {keys.map(k=><button type="button" disabled={!!points.length} key={k.frame} onClick={()=>seek(k.frame)}>帧 {k.frame}</button>)}
+        <button type="button" disabled={!keys.some(k=>k.frame===frame)} onClick={()=>setKeys(keys.filter(k=>k.frame!==frame))}>移除本帧</button>
+      </div>
+      <textarea rows={2} maxLength={80} placeholder="输入纸面文字" className="w-full bg-transparent border" value={text} onChange={e=>setText(e.target.value)}/>
+      <select aria-label="字形" className="bg-[var(--bg-inset)]" value={face} onChange={e=>setFace(e.target.value as PaperInk["face"])}>
+        {["楷体","宋体","微软雅黑"].map(f=><option key={f}>{f}</option>)}
+      </select>
+      {([["字号",size,setSize,12,128],["横偏移",x,setX,0,500],["纵偏移",y,setY,0,244]] as const).map(([label,n,set,min,max])=>
+        <label key={label}>{label} {n}<input type="range" value={n} min={min} max={max} onChange={e=>set(+e.target.value)}/></label>)}
+      <p>{!texture?"请输入文字，超出纸面请换行或缩小字号。":!preview?.some(a=>a>0)?"请定位到能看见文字的有效关键帧区间内预览。":"请逐帧检查文字和遮挡，确认后仅新增候选。"}</p>
+      <button type="button" data-testid="paper-confirm" disabled={!ready || !preview?.some(a=>a>0) || !!points.length || keys.length<2} onClick={()=>void submit()}>
+        {busy?"本地合成中…":"确认合成并加入候选"}
+      </button>
+    </>}
+    <output className="block" role="status">{message}</output>
+  </fieldset>;
+}

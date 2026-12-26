@@ -10,6 +10,8 @@ type Video = {
   side_data_list?: { rotation?: number }[];
 };
 
+export { inspect as inspectLockedVideo };
+
 async function inspect(probe: string, file: string, locked: boolean) {
   if (!path.isAbsolute(file) || !(await stat(file)).isFile()) throw new Error("请选择本地视频文件。");
   const { stdout } = await runMediaBinary(probe, [

@@ -1,0 +1,75 @@
+import { constants, copyFileSync, lstatSync, mkdirSync } from "node:fs";
+import { sha256FileSyncChunked } from "../storage/cas-file";
+import { resolveConfinedMediaPath } from "./media-protocol";
+import { mkdtemp, rm, open } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { atFrame, inkFrame, type PaperInk } from "../../shared/paper-ink";
+import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
+import { inspectLockedVideo } from "./locked-tail-video";
+
+export async function renderPaperInk(source: string, p: PaperInk, save: (file: string) => string) {
+  const { ffmpegPath, ffprobePath } = await probeFfmpegStatus();
+  if (!ffmpegPath || !ffprobePath) throw Error("纸面合成需要本机 FFmpeg 和 FFprobe。");
+  const {width,height,count,keys} = p;
+  const start=keys[0]!.frame, end=keys[keys.length-1]!.frame;
+  if (width*height*count > 124416000 || end>=count ||
+    keys.some((k,i)=>k.mask.length!==keys[0]!.mask.length || (i>0 && keys[i-1]!.frame>=k.frame)))
+    throw Error("请缩短素材、按时间标记关键帧并保持遮挡点数量一致。");
+  const check=async(file:string)=>{
+    const info=await inspectLockedVideo(ffprobePath,file,true);
+    if(info.width!==width || info.height!==height || info.count!==count) throw Error("视频尺寸或帧数与预览不符。");
+    return info;
+  };
+  const input=await check(source);
+  const texture=Buffer.from(p.alpha,"base64");
+  if(texture.length!==512*256 || texture.toString("base64")!==p.alpha) throw Error("字形数据损坏。");
+  const dir=await mkdtemp(path.join(tmpdir(),"aivora-paper-"));
+  try {
+    const mask=path.join(dir,"mask.gray"), out=path.join(dir,"candidate.mp4");
+    const stream=await open(mask,"wx");
+    let visible=false;
+    try {
+      const blank=new Uint8Array(width*height);
+      for(let frame=0;frame<count;frame++){
+        const k=atFrame(keys,frame);
+        const pixels=k?inkFrame(k,texture,width,height):blank;
+        if(k && pixels.some(a=>a>0)) visible=true;
+        await stream.writeFile(pixels);
+      }
+    } finally { await stream.close(); }
+    if(!visible) throw Error("文字完全被遮挡或未落在纸面上。");
+    const colors=[["-colorspace",input.color_space],["-color_primaries",input.color_primaries],
+      ["-color_trc",input.color_transfer],["-color_range",input.color_range]]
+      .flatMap(([flag,value])=>flag && value && value!=="unknown" ? [flag,value] : []);
+    const graph=[
+      "color=black:s="+width+"x"+height+":r=24,format=yuv420p[black]",
+      "[black][1:v]alphamerge=shortest=1[ink]",
+      "[0:v:0][ink]overlay=eof_action=pass:format=yuv420:enable='between(n,"+start+","+end+")'[v]",
+    ].join(";");
+    await runMediaBinary(ffmpegPath,["-nostdin","-n","-v","error","-xerror","-filter_complex_threads","1",
+      "-protocol_whitelist","file","-i",source,
+      "-f","rawvideo","-pixel_format","gray","-video_size",width+"x"+height,"-framerate","24","-i",mask,
+      "-filter_complex",graph,"-map","[v]","-map","0:a:0?","-c:a","copy",
+      "-c:v","libx264","-threads","2","-preset","veryfast","-qp","0","-pix_fmt","yuv420p",...colors,out]);
+    await check(out);
+    return save(out);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+}
+
+export function saveInkCandidate(dir: string, file: string, mediaSha256: string) {
+  const assets = path.join(dir, "assets");
+  mkdirSync(assets, { recursive: true });
+  const stat = lstatSync(assets);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw Error("项目素材目录不可用。");
+  const mediaPath = "assets/paper_" + mediaSha256 + ".mp4";
+  try {
+    copyFileSync(file, path.join(dir, mediaPath), constants.COPYFILE_EXCL);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  const saved = resolveConfinedMediaPath(dir, mediaPath);
+  if (!saved || sha256FileSyncChunked(saved) !== mediaSha256)
+    throw Error("同名文件内容不一致或不可用，未覆盖原文件。");
+  return { mediaPath, mediaSha256 };
+}
