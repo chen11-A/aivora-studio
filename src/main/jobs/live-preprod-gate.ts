@@ -1,3 +1,4 @@
+import { hasNoVisiblePeople } from "../../shared/prompt-compiler-focus";
 import { resolveShotEffectiveZone } from "../../shared/continuity-validator";
 import { resolveShotSceneAsset } from "../../shared/prompt-compiler";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
@@ -318,7 +319,8 @@ export function evaluateLivePreprodForShot(params: {
     const zone = resolveShotEffectiveZone(workspace, s, "in");
     const resolvedScene = resolveShotSceneAsset(workspace, s);
     const locName = zone.zoneLabel || resolvedScene?.name || sc?.title || "";
-    const visibleCharacters = s.characterAssetIds
+    const visibleCharacters = hasNoVisiblePeople(s.visualPrompt) ? [] : s.characterAssetIds
+      .filter((id) => assetById.get(id)?.kind === "character")
       .map((id) => assetById.get(id)?.name)
       .filter((n): n is string => Boolean(n));
     return {
@@ -384,7 +386,8 @@ export function evaluateLivePreprodForShot(params: {
     }
   } else {
     // Derive live staging context directly from existing 4-stage tables (scenes + shots + cast)
-    const visibleNames = shot.characterAssetIds
+    const visibleNames = hasNoVisiblePeople(shot.visualPrompt) ? [] : shot.characterAssetIds
+      .filter((id) => assetById.get(id)?.kind === "character")
       .map((id) => assetById.get(id)?.name)
       .filter((n): n is string => Boolean(n));
     const liveBits = [

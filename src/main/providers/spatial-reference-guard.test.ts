@@ -50,6 +50,7 @@ describe("Spatial Reference Guard & PlanExtension", () => {
         bakedLastFramePath: null,
       };
       const fresh = {
+        bakedContextDigest: spatialBakeContextDigest(ws, shot, base),
         ...base,
         bakedDigest: computeSpatialBlockingDigest(base),
       };
@@ -81,6 +82,14 @@ describe("Spatial Reference Guard & PlanExtension", () => {
         },
       );
 
+      projects.updateShot({ projectId: ws.project.id, shotId: shot.id,
+        spatialBlocking: { ...fresh, bakedContextDigest: undefined } });
+      expect(queue.preparePlan({ projectId: ws.project.id, shotId: shot.id, kind: "image" },
+        undefined, [ext]).blockingReason).toContain("来源待核");
+      projects.updateShot({ projectId: ws.project.id, shotId: shot.id, spatialBlocking: fresh });
+      projects.closeAll();
+      expect(projects.openProject(ws.project.id).shots.find(s => s.id === shot.id)
+        ?.spatialBlocking?.bakedContextDigest).toBe(fresh.bakedContextDigest);
       const freshPlan = queue.preparePlan(
         { projectId: ws.project.id, shotId: shot.id, kind: "image" },
         undefined,

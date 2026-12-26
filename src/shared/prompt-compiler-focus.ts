@@ -25,6 +25,10 @@ export function stripNegatedFocusDirectives(text: string): string {
 
 /** Only explicit visual focus is evidence; scene cast or shot scale does not establish visibility. */
 export function hasNoVisiblePeople(text: string): boolean {
+  const current = splitCurrentShotClauses(text).join("。");
+  const objectsOnly = /(?:只拍|仅拍|只展示|只显示|画面只有|画面仅有)(?:[^，。；]{0,12})(?:书页|纸页|信纸|信笺|信封|纸张|书本|书脊|茶杯|杯沿|道具|物件)(?:[，。；]|$)/;
+  if (objectsOnly.test(current) &&
+      !/(?:手|人物|人脸|面部|指尖|指头|随后转向|再转向|切到|移向)/.test(current)) return true;
   return /(?:没有|不出现|不显示|不见|无)(?:任何|其他|在场)?(?:人物|人脸|角色|人(?:物)?入画)|无人入画|画面无人/.test(
     text,
   );
@@ -76,5 +80,6 @@ export function resolveVisualFocus(text: string): "face" | "hand" | "object" | "
   if (/(?:焦点|对焦)(?:停在|落在|锁定于?|于|在)[^，。；;,.!?！？\s]{1,20}/.test(positive)) {
     return "object";
   }
+  if (hasNoVisiblePeople(currentText)) return "object";
   return "unknown";
 }

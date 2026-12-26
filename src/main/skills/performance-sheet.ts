@@ -41,7 +41,7 @@ export function buildPerformanceSheetUserPrompt(
   const scene = workspace.scenes.find((s) => s.id === shot.sceneId);
   const locAsset = resolveShotSceneAsset(workspace, shot);
   const lightingNotes = resolveSceneLightingNotes(workspace, shot);
-  const visibleChars = shot.characterAssetIds
+  const visibleChars = hasNoVisiblePeople(shot.visualPrompt) ? [] : shot.characterAssetIds
     .map((id) => workspace.assets.find((a) => a.id === id))
     .filter((a): a is NonNullable<typeof a> => Boolean(a && a.kind === "character"));
   const alignedScript = extractAlignedShotScriptText(workspace, shot);
@@ -137,7 +137,7 @@ export function buildOfflinePerformanceSheet(
     return ShotPerformanceSheetSchema.parse({
       profile,
       amplitude: "restrained",
-      intent: "按画面描述核对手与道具的接触、遮挡及切点；未描述的表演由作者决定。",
+      intent: hasNoVisiblePeople(shot.visualPrompt) ? "只核对可见物件、遮挡与切点。" : "按画面描述核对手与道具的接触、遮挡及切点；未描述的表演由作者决定。",
       openingState: "以画面描述和参考图中的可见状态为准，接触关系待作者核对。",
       beats: chunks.map((action, i) => ({
         order: i + 1,

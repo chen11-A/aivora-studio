@@ -140,12 +140,15 @@ export function compileConcreteContinuityDirectives(
   const propNotes: string[] = [];
   for (const p of inProps) {
     const outMatch = outProps.find((o) => o.propName === p.propName);
-    if (outMatch && outMatch.holder !== p.holder) {
-      propNotes.push(`${p.propName}开场由${p.holder}持有，收镜交到${outMatch.holder}手上`);
-    } else {
-      const handText = p.hand && p.hand !== "unknown" && p.hand !== "none" ? `（${p.hand}手）` : "";
-      propNotes.push(`${p.propName}始终由${p.holder}持有${handText}，不换手`);
-    }
+    const describe = (item: typeof p) => {
+      const hand = item.hand === "left" ? "左手" : item.hand === "right" ? "右手"
+        : item.hand === "both" ? "双手" : "";
+      return [item.holder, hand, isKnownValue(item.state) ? item.state : ""].filter(Boolean).join("·");
+    };
+    const start = describe(p);
+    propNotes.push(outMatch
+      ? `${p.propName}开场由${start}持有，收镜由${describe(outMatch)}持有`
+      : `${p.propName}开场由${start}持有`);
   }
   for (const outP of outProps) {
     if (!inProps.some((i) => i.propName === outP.propName)) {

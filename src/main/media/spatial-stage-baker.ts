@@ -1,3 +1,4 @@
+import { spatialBakeContextDigest } from "../providers/spatial-reference-guard";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -94,6 +95,8 @@ export async function bakeShotSpatialStageToAssets(input: {
     return { ok: false, message: "找不到目标镜头" };
   }
 
+  const bakedContextDigest = spatialBakeContextDigest(ws, shot, parsedBlocking.data);
+  if (!bakedContextDigest) return { ok: false, message: "无法核实场景和素材，请检查后重新烘焙。" };
   const fps = Math.max(8, Math.min(30, Math.round(payload.fps || 24)));
   const workDir = path.join(tmpdir(), `aivora-3d-bake-${randomUUID().slice(0, 10)}`);
   mkdirSync(workDir, { recursive: true });
@@ -169,6 +172,11 @@ export async function bakeShotSpatialStageToAssets(input: {
     );
 
     const blockingBase = parsedBlocking.data;
+    const current = projects.openProject(payload.projectId);
+    const live = current.shots.find((s) => s.id === payload.shotId);
+    if (!live || spatialBakeContextDigest(current, live, blockingBase) !== bakedContextDigest) {
+      return { ok: false, message: "烘焙期间场景或素材已变化，请刷新后重试。" };
+    }
     const bakedDigest = computeSpatialBlockingDigest(blockingBase);
     const savedBlocking = {
       ...blockingBase,
@@ -176,6 +184,7 @@ export async function bakeShotSpatialStageToAssets(input: {
       bakedFirstFramePath: stagedFirst.mediaPath,
       bakedLastFramePath: stagedLast.mediaPath,
       bakedDigest,
+      bakedContextDigest,
       updatedAt: new Date().toISOString(),
     };
 

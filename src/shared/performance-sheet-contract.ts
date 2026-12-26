@@ -205,7 +205,7 @@ export function performanceContractConflict(
   compiledPrompt = "",
 ): string | null {
   const currentVisual = splitCurrentShotClauses(visualPrompt).join("。");
-  const sheetText = sheet
+  const authored = sheet
     ? [
         sheet.intent,
         sheet.openingState,
@@ -217,19 +217,31 @@ export function performanceContractConflict(
         .join("。")
     : "";
 
+  // Recheck the actual compiled performance block, excluding neighbouring shots.
+  const rendered = compiledPrompt.split(/\[单镜表演单[^\]]*\]/).slice(1)
+    .map((block) => block.split(/\n\s*\[/)[0] ?? "")
+    .map((block) => splitCurrentShotClauses(block).join("。")).join("。");
+  const sheetText = [splitCurrentShotClauses(authored).join("。"), rendered].filter(Boolean).join("。");
   const noFaceVisual =
     resolveVisualFocus(currentVisual) === "hand" ||
     hasNoVisiblePeople(currentVisual) ||
     /不露脸|不露面部|不出现脸/.test(currentVisual);
 
+  const airborneBeforeTouch = /(?:还未|尚未|没有|未曾|还没)(?:接触|碰到|触碰|触到)[^。；]{0,12}(?:信纸?|纸张?|信笺|信封|书页)(?:却|就|便|已经|已){0,3}(?:飘到|飘起|浮起|升起|悬起|飞起|被抽出)/;
+  const reversedContact = /(?:纸张|信纸|纸角|信角|信笺)(?:先|首先)(?:自行|自己)?(?:升起|悬起|浮起|飘起).{0,18}(?:随后|然后|之后|才).{0,8}(?:触到|碰到|接触|触碰)/;
+  if (/(?:先|首先)(?:触碰|碰|接触|触到)/.test(currentVisual) &&
+      sheetText.split(/[。；\n]/).some((line) => !/(?:禁止|不要|不可|避免|不得|不能)/.test(line) && (reversedContact.test(line) || airborneBeforeTouch.test(line)))) {
+    return "要求先接触纸张，但表演指令让纸张先升起，请明确动作次序。";
+  }
+
   if (noFaceVisual && sheetText) {
     const positiveSheet = stripNegatedFocusDirectives(
       sheetText.replace(
-        /(?:不|不要|禁止|勿|严禁|别|不可|不能)(?:出现|露出|显示|拍摄|动|转|移动)?(?:眼神|眼睛|双眼|面部|五官|肩颈|额发|双唇|脸|抬头)/g,
+        /(?:不|不要|禁止|勿|严禁|别|不可|不能)(?:出现|露出|显示|拍摄|动|转|移动)?(?:眼神|眼睛|双眼|双眸|脸庞|抬眼|面部|五官|肩颈|额发|双唇|脸|抬头)/g,
         "",
       ),
     );
-    if (/眼神|眼睛|双眼|面部|五官|肩颈|额发|双唇|视线|抬头/.test(positiveSheet)) {
+    if (/眼神|眼睛|双眼|双眸|脸庞|抬眼|面部|五官|肩颈|额发|双唇|视线|抬头/.test(positiveSheet)) {
       return "画面限定手部或无人，但表演单要求眼神、面部或身体表演；请修改后重试。";
     }
   }

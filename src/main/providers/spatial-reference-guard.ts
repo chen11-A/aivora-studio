@@ -119,7 +119,7 @@ export function staleSpatialReferenceReason(input: {
     return null;
   }
 
-  if (spatial.bakedContextDigest !== undefined) {
+  {
     const context = spatialBakeContextDigest(input.workspace, shot, spatial);
     if (!spatial.bakedContextDigest || !context || context !== spatial.bakedContextDigest) {
       return "空间预演的场次、世界或参考素材已变化或来源待核；请重新烘焙或移除参考。";

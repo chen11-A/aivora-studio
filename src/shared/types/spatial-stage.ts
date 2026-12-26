@@ -140,6 +140,7 @@ export const ShotSpatialBlockingSchema = z.object({
   bakedRefVideoPath: z.string().nullable().default(null),
   bakedFirstFramePath: z.string().nullable().default(null),
   bakedLastFramePath: z.string().nullable().default(null),
+  bakedContextDigest: z.string().nullable().optional(),
   bakedDigest: z.string().nullable().default(null),
   updatedAt: z.string().optional(),
 });
