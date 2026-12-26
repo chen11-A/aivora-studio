@@ -1,4 +1,3 @@
-import { captureWorkspaceReply } from "../../store/studio-session";
 import { AssistantTurns, type Comparison } from "./AssistantTurns";
 import {
   buildDirectorAssistantHistory,
@@ -10,6 +9,7 @@ import type { DirectorShotAssistantAttempt, DirectorShotAssistantTurn } from "@s
 import type { ProjectWorkspace, Shot } from "@shared/types/domain";
 import { ChevronDown, ChevronUp, Loader2, MessageSquareText } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
 
