@@ -227,6 +227,10 @@ function parseStoredTurn(turn: ShotFeedbackAiTurn): AstraToolSuggestionTurn {
     if (typeof parsed.answer === "string") answer = parsed.answer;
     if (parsed.outboundAudit && typeof parsed.outboundAudit === "object") {
       outboundAudit = parsed.outboundAudit;
+      if (outboundAudit.outboundNetworkUsed === false && !outboundAudit.preparedMediaSha256s) {
+        outboundAudit = { ...outboundAudit, preparedMediaSha256s: outboundAudit.sentMediaSha256s,
+          sentTextBytes: 0, sentImageCount: 0, sentVideoCount: 0, sentMediaSha256s: [], note: "本地规划，未外发" };
+      }
     }
   } catch {
     // Keep defaults
@@ -336,16 +340,17 @@ export async function suggestAstraLocalTools(
   const outboundAudit: AstraOutboundPayloadAudit = {
     accessMode,
     visualConsentGranted,
-    sentTextBytes: Buffer.byteLength(approvedContext, "utf8") + Buffer.byteLength(instruction, "utf8"),
-    sentImageCount: payload.images.length,
-    sentVideoCount: payload.videos.length,
-    sentMediaSha256s: [
+    sentTextBytes: 0,
+    sentImageCount: 0,
+    sentVideoCount: 0,
+    sentMediaSha256s: [],
+    preparedMediaSha256s: [
       ...payload.images.map((item) => item.sha256),
       ...payload.videos.map((item) => item.sha256),
     ],
     outboundNetworkUsed: false,
     modelLabel,
-    note: `${describeAstraAccessMode(accessMode)}；发送文本 ${Buffer.byteLength(approvedContext, "utf8")} 字节，图片 ${payload.images.length} 张，视频 ${payload.videos.length} 段，无隐含出网。`,
+    note: `${describeAstraAccessMode(accessMode)}；仅本地准备文本 ${Buffer.byteLength(approvedContext, "utf8")} 字节，图片 ${payload.images.length} 张，视频 ${payload.videos.length} 段，未外发，未调用在线模型。`,
   };
 
   const normalizedRaw = JSON.stringify(

@@ -1,3 +1,4 @@
+import { DirectorAssistantPanel } from "../features/script/DirectorAssistantPanel";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -140,6 +141,7 @@ export function JianyingRoundtripPanel(props: {
   const [savingExportOpts, setSavingExportOpts] = useState(false);
 
   // Shot Feedback State
+  const workspace = useStudioStore((s) => s.workspace);
   const defaultShotId = activeShotId || shots[0]?.id || "";
   const [selectedShotId, setSelectedShotId] = useState(defaultShotId);
   const [feedbackState, setFeedbackState] = useState<ShotFeedbackState>({
@@ -742,6 +744,11 @@ export function JianyingRoundtripPanel(props: {
             <div className="text-[11px] font-medium text-[var(--text-secondary)]">
               历史批注（{feedbackState.items.length}）
             </div>
+            {workspace?.project.id === projectId && selectedShotId && (
+              <DirectorAssistantPanel key={selectedShotId} workspace={workspace}
+                episodeShots={workspace.shots.filter(s => s.id === selectedShotId && s.episodeId === episodeId)}
+                notes={feedbackState.items.filter(item => item.shotId === selectedShotId)} />
+            )}
             {feedbackState.items.length === 0 ? (
               <div className="text-[11px] text-[var(--text-muted)]">当前镜头暂无批注记录</div>
             ) : (

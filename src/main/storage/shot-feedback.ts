@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { isEpisodeSubtitleTrackStale } from "../../shared/episode-subtitle-track";
-import { resolveActiveVisualTake, resolvePreviewVisualTake } from "../../shared/media-selection";
+import {
+  buildDirectorAssistantHistory as feedbackConversationHistory,
+  buildDirectorShotAssistantContext as buildShotFeedbackContext,
+} from "../../shared/director-assistant-context";
+import { resolveConfirmedFirstFrameTake, resolvePreviewVisualTake } from "../../shared/media-selection";
 import { previewTimelineSnapshotKey } from "../../shared/preview-timeline";
-import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
+import type { ProjectWorkspace } from "../../shared/types/domain";
 import type { RouteBinding } from "../../shared/types/provider";
 import type { ActionPolishProposal } from "../../shared/types/story-pipeline";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
@@ -48,6 +51,7 @@ export type ShotFeedbackAiTurn = {
   feedbackId: string | null;
   question: string;
   approvedContext: string;
+  attachedFrame?: { takeId: string; mediaSha256: string; versionNumber: number };
   approvedConnection: string;
   approvedRoute: RouteBinding;
   proposal: (ActionPolishProposal & { feedbackTurnId?: string }) | null;
@@ -74,119 +78,7 @@ export type ShotFeedbackAiAttempt = {
   };
 };
 
-export function feedbackConversationHistory(
-  turns: ShotFeedbackAiTurn[],
-  parentId: string | null,
-): string {
-  if (!parentId) return "";
-  const byId = new Map(turns.map((turn) => [turn.id, turn]));
-  const chain: ShotFeedbackAiTurn[] = [];
-  const seen = new Set<string>();
-  let current: string | null = parentId;
-  while (current) {
-    if (seen.has(current) || chain.length >= 8) {
-      throw new Error("历史对话过长或存在循环，请开始新对话。");
-    }
-    seen.add(current);
-    const turn = byId.get(current);
-    if (!turn) {
-      throw new Error("历史对话不存在或已变化，请重新选择。");
-    }
-    chain.unshift(turn);
-    current = turn.parentId;
-  }
-  return JSON.stringify(
-    chain.map((turn) => ({ question: turn.question, response: turn.rawResponse })),
-    null,
-    2,
-  );
-}
-
-export function buildShotFeedbackContext(workspace: ProjectWorkspace, shotId: string): string {
-  const shot = workspace.shots.find((item) => item.id === shotId);
-  if (!shot) throw new Error("镜头不存在");
-  const episode = workspace.episodes.find((item) => item.id === shot.episodeId);
-  const scene = workspace.scenes.find((item) => item.id === shot.sceneId);
-  const shots = workspace.shots
-    .filter((item) => item.episodeId === shot.episodeId)
-    .sort((a, b) => a.orderIndex - b.orderIndex);
-  const index = shots.findIndex((item) => item.id === shotId);
-  const describe = (item: Shot | undefined) => {
-    if (!item) return null;
-    const take = resolveActiveVisualTake(item, workspace.takes);
-    return {
-      title: item.title,
-      authorIntent: item.visualPrompt,
-      dialogue: item.dialogue,
-      speaker: item.speaker,
-      scale: item.scale,
-      cameraMove: item.cameraMove,
-      durationSec: item.durationSec,
-      trimInSec: item.trimInSec,
-      trimOutSec: item.trimOutSec,
-      playbackRate: item.playbackRate ?? 1,
-      freezeTailSec: item.freezeTailSec ?? 0,
-      seamTransitionType: item.seamTransitionType ?? "cut",
-      seamTransitionSec: item.seamTransitionSec ?? 0.4,
-      selectedVisualMetadata: take
-        ? {
-            id: take.id,
-            kind: take.kind,
-            sha256: take.mediaSha256,
-            version: take.versionNumber,
-            durationSec: take.durationSec,
-            hasAudio: take.hasAudio ?? null,
-          }
-        : null,
-      overlayConfiguration: item.overlayCard
-        ? {
-            title: item.overlayCard.title,
-            subtitle: item.overlayCard.subtitle,
-            startSec: item.overlayCard.startSec,
-            durationSec: item.overlayCard.durationSec,
-          }
-        : null,
-      shotSubtitleText: item.subtitle,
-      dialogueCues: item.dialogueCues ?? [],
-    };
-  };
-  const anchors =
-    shot.sourceSpan && episode
-      ? episode.sourceAnchors
-          .filter(
-            (item) =>
-              item.paragraphIndex >= shot.sourceSpan!.paragraphStart &&
-              item.paragraphIndex <= shot.sourceSpan!.paragraphEnd,
-          )
-          .map((item) => item.excerpt)
-      : [];
-  return JSON.stringify(
-    {
-      project: workspace.project.name,
-      episode: episode?.title ?? null,
-      scene: scene ? { title: scene.title, summary: scene.summary } : null,
-      sourceExcerpts: anchors,
-      previous: describe(shots[index - 1]),
-      current: describe(shot),
-      next: describe(shots[index + 1]),
-      boundCharacters: shot.characterAssetIds
-        .map((id) => workspace.assets.find((item) => item.id === id)?.name)
-        .filter(Boolean),
-      subtitleTrackMetadata: {
-        freshness: !episode?.subtitleCues?.length
-          ? "无配置字幕条目"
-          : isEpisodeSubtitleTrackStale(workspace, episode)
-            ? "已过期，不能作为当前成片字幕"
-            : "已配置，尚未核验实际导出文件",
-        configuredCues: episode?.subtitleCues ?? [],
-      },
-      evidenceLimits:
-        "只读取工程文本及选版元数据，未读取或上传画面、声音、外部字幕文件；摘要为工程记录，缺失时未知，这些配置不能证明成片实际内容。",
-    },
-    null,
-    2,
-  );
-}
+export { feedbackConversationHistory, buildShotFeedbackContext };
 
 export async function saveShotFeedback(
   projects: ProjectStore,
@@ -386,7 +278,15 @@ export function acceptShotFeedbackAiTurn(
         throw new Error("提案不存在或已采纳。");
       }
       const turn = JSON.parse(row.record_json) as ShotFeedbackAiTurn;
-      if (buildShotFeedbackContext(projects.openProject(input.projectId), input.shotId) !== turn.approvedContext) {
+      const workspace = projects.openProject(input.projectId);
+      if (turn.attachedFrame) {
+        const shot = workspace.shots.find((s) => s.id === input.shotId);
+        const frame = shot && resolveConfirmedFirstFrameTake(shot, workspace.takes);
+        if (!frame || frame.id !== turn.attachedFrame.takeId || frame.mediaSha256 !== turn.attachedFrame.mediaSha256) {
+          throw new Error("问答使用的首帧已变化，请基于当前画面重新提问。");
+        }
+      }
+      if (buildShotFeedbackContext(workspace, input.shotId) !== turn.approvedContext) {
         throw new Error("镜头、选版或相邻镜已变化，请重新生成提案。");
       }
       const proposal = turn.proposal;

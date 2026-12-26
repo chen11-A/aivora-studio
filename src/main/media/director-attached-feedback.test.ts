@@ -1,0 +1,163 @@
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildDirectorShotAssistantConnection, buildDirectorShotAssistantContext } from "../../shared/director-assistant-context";
+import { OAuthManager } from "../auth/auth-manager";
+import { createSecretVault } from "../auth/secret-vault";
+import { DirectorService } from "../skills/director-service";
+import { GlobalConfigStore } from "../storage/global-store";
+import { listShotFeedbackAiTurns, saveShotFeedback } from "../storage/shot-feedback";
+import { ProjectStore } from "../storage/project-store";
+
+// Minimal valid 1x1 PNG bytes
+const TINY_PNG = Buffer.from(
+  "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cf000001050101e226059b0000000049454e44ae426082",
+  "hex",
+);
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  while (cleanups.length) cleanups.pop()!();
+});
+
+function makeSseResponse(text: string): Response {
+  const sse = [
+    `data: ${JSON.stringify({ type: "response.output_text.delta", delta: text })}`,
+    `data: ${JSON.stringify({ type: "response.completed", response: { output: [{ content: [{ type: "output_text", text }] }] } })}`,
+    "data: [DONE]",
+    "",
+  ].join("\n\n");
+  return new Response(sse, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+}
+
+function setupChatGptVisionHarness(imageInputs: Record<string, "declared" | "unknown">) {
+  const root = mkdtempSync(path.join(tmpdir(), "aivora-gpt-still-"));
+  const projects = new ProjectStore(path.join(root, "ws"));
+  const vault = createSecretVault({
+    isEncryptionAvailable: () => true,
+    getSelectedStorageBackend: () => "dpapi",
+    encryptString: (s) => Buffer.from(s),
+    decryptString: (b) => b.toString(),
+  });
+  const globalConfig = new GlobalConfigStore(path.join(root, "config"), vault);
+  cleanups.push(() => {
+    projects.closeAll();
+    globalConfig.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  globalConfig.saveOAuthSession({
+    providerId: "chatgpt-web",
+    status: "connected",
+    accountLabel: "tester@example.com",
+    models: ["gpt-5.4"],
+    catalog: {
+      names: { "gpt-5.4": "GPT-5.4" },
+      fetchedAt: new Date().toISOString(),
+      listedCount: 1,
+      imageInputs,
+    },
+    sessionPayload: {
+      accessToken: "fake-chatgpt-token",
+      refreshToken: "fake-refresh",
+      expiresAtMs: Date.now() + 3_600_000,
+      email: "tester@example.com",
+    },
+  });
+  globalConfig.updateRouting({
+    ...globalConfig.getSnapshot().routing,
+    script: { source: "oauth", sourceId: "chatgpt-web", modelId: "gpt-5.4" },
+  });
+
+  const ws = projects.createProject({ name: "晚照书店看图测试", aspectRatio: "16:9" });
+  const projectId = ws.project.id;
+  const shotId = ws.shots[0]!.id;
+  const pngPath = path.join(root, "frame.png");
+  writeFileSync(pngPath, TINY_PNG);
+  const imported = projects.importShotTakeFromPath({
+    projectId,
+    shotId,
+    kind: "image",
+    sourceFilePath: pngPath,
+    providerInfoLabel: "test-still",
+  });
+  const take = imported.takes.find((t) => t.shotId === shotId && t.kind === "image" && t.isSelected)!;
+  const frameSha = createHash("sha256").update(TINY_PNG).digest("hex");
+
+  return { root, projects, globalConfig, projectId, shotId, take, frameSha };
+}
+
+describe("ChatGPT completeChatGptResponsesStill wired into visual review & shot feedback assistant", () => {
+  it("wires completeChatGptResponsesStill into DirectorService.runShotFeedbackAssist when user explicitly attaches a verified still frame", async () => {
+    const { projects, globalConfig, projectId, shotId, take, frameSha } = setupChatGptVisionHarness({ "gpt-5.4": "declared" });
+    const receivedBodies: string[] = [];
+    const fakeFetch: typeof fetch = vi.fn(async (_url, init) => {
+      receivedBodies.push(String(init?.body ?? ""));
+      return makeSseResponse(
+        JSON.stringify({
+          answer: "从静帧看主体偏暗，建议补一束暖色侧逆光突出人物轮廓。",
+          proposal: {
+            refinedVisualPrompt: "暖色侧逆光照亮林晚轮廓，书店木门玻璃微反光。",
+            suggestedScale: "近景",
+            suggestedCameraMove: "缓推",
+            suggestedDurationSec: 4,
+            actionBeats: ["推开木门", "侧身收伞"],
+            keyBeat: true,
+            keyBeatReason: "开场建立人物状态",
+          },
+        }),
+      );
+    });
+    const oauth = new OAuthManager(globalConfig, async () => undefined, fakeFetch);
+    const director = new DirectorService(projects, globalConfig, oauth, fakeFetch);
+    const ws = projects.openProject(projectId);
+    const snap = globalConfig.getSnapshot();
+
+    // Tampered SHA must fail closed with 0 HTTP calls
+    const badRes = await director.runShotFeedbackAssist({
+      projectId,
+      shotId,
+      feedback: "请看图提修改建议",
+      approvedContext: buildDirectorShotAssistantContext(ws, shotId),
+      approvedConnection: buildDirectorShotAssistantConnection(snap),
+      approvedRoute: snap.routing.script!,
+      attachStillFrame: { takeId: take.id, mediaSha256: "0".repeat(64) },
+    });
+    expect(badRes.ok).toBe(false);
+    expect(badRes.message).toContain("哈希已变化");
+    expect(receivedBodies).toHaveLength(0);
+
+    const note = await saveShotFeedback(projects, { projectId, shotId, episodeId: ws.shots[0]!.episodeId,
+      note: "请看图分析光线并给出修改提案" });
+    // Verified SHA calls completeChatGptResponsesStill with input_image and returns separated answer + proposal
+    const okRes = await director.runShotFeedbackAssist({
+      projectId,
+      shotId,
+      feedback: note.text, feedbackId: note.id,
+      approvedContext: buildDirectorShotAssistantContext(ws, shotId),
+      approvedConnection: buildDirectorShotAssistantConnection(snap),
+      approvedRoute: snap.routing.script!,
+      attachStillFrame: { takeId: take.id, mediaSha256: frameSha },
+    });
+    expect(okRes.ok, okRes.message).toBe(true);
+    expect(listShotFeedbackAiTurns(projects, projectId, shotId)[0]).toMatchObject({
+      feedbackId: note.id, attachedFrame: { takeId: take.id, mediaSha256: frameSha }
+    });
+    const second = projects.importShotTakeFromPath({ projectId, shotId, kind: "image",
+      sourceFilePath: path.join(ws.dirPath, take.mediaPath), providerInfoLabel: "new frame" });
+    expect(second.shots.find(s => s.id === shotId)?.selectedImageTakeId).not.toBe(take.id);
+    const request = { projectId, shotId, feedback: note.text,
+      approvedContext: buildDirectorShotAssistantContext(second, shotId),
+      approvedConnection: buildDirectorShotAssistantConnection(snap), approvedRoute: snap.routing.script! };
+    expect((await director.runShotFeedbackAssist({ ...request,
+      attachStillFrame: { takeId: take.id, mediaSha256: frameSha } })).ok).toBe(false);
+    expect((await director.runShotFeedbackAssist({ ...request, feedbackId: "other" })).ok).toBe(false);
+    expect(okRes.answer).toContain("暖色侧逆光");
+    expect(okRes.proposal?.refinedVisualPrompt).toContain("林晚轮廓");
+    expect(receivedBodies).toHaveLength(1);
+    expect(receivedBodies[0]).toContain("input_image");
+    expect(receivedBodies[0]).toContain("data:image/png;base64,");
+  });
+});

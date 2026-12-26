@@ -312,7 +312,7 @@ describe("R46 Astra local tools controlled loop (local fake text model + real FF
     });
     expect(afterUndoSub.shots.find((s) => s.id === shot1Id)!.subtitle).toBe(origShot.subtitle);
 
-    // 8. Explicit authorized_full_video mode records sent video SHA256 transparently
+    // 8. Explicit authorized_full_video mode records locally prepared video SHA256 transparently
     const videoAuthTurn = await suggestAstraLocalTools(
       store,
       {
@@ -325,9 +325,11 @@ describe("R46 Astra local tools controlled loop (local fake text model + real FF
       { localTextModel: fakeTextModel },
     );
     expect(videoAuthTurn.outboundAudit.accessMode).toBe("authorized_full_video");
-    expect(videoAuthTurn.outboundAudit.sentVideoCount).toBe(1);
+    expect(videoAuthTurn.outboundAudit.sentVideoCount).toBe(0);
+    expect(videoAuthTurn.outboundAudit.sentTextBytes).toBe(0);
+    expect(videoAuthTurn.outboundAudit.preparedMediaSha256s).toHaveLength(1);
     expect(videoAuthTurn.outboundAudit.sentImageCount).toBe(0);
-    expect(videoAuthTurn.outboundAudit.sentMediaSha256s).toHaveLength(1);
+    expect(videoAuthTurn.outboundAudit.sentMediaSha256s).toHaveLength(0);
 
     // Zero outbound network calls across the entire test!
     expect(fetchSpy).not.toHaveBeenCalled();

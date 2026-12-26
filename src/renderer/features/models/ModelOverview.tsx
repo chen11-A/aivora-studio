@@ -201,7 +201,7 @@ export function ModelOverview({ snapshot, onSettings }: {
                  "账号目录未确认当前模型能否看图。"}
               </p>
             )}
-            <p className="text-[var(--text-muted)] mt-2">这里选择文字助手。镜头讨论只发送文字，当前登录通道不提供生图、视频生成或配音。</p>
+            <p className="text-[var(--text-muted)] mt-2">这里选择文字助手。镜头讨论默认仅发文字，支持看图的模型可经确认附带一张首帧。当前登录通道不提供生图、视频生成或配音。</p>
           </div>}
         </TaskRow>
 

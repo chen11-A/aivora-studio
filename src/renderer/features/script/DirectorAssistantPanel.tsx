@@ -17,6 +17,7 @@ import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
 export function DirectorAssistantPanel(props: {
   workspace: ProjectWorkspace;
   episodeShots: Shot[];
+  notes?: { id: string; note: string }[];
 }) {
   const { workspace, episodeShots } = props;
   const activeShotId = useStudioStore((s) => s.activeShotId);
@@ -30,7 +31,10 @@ export function DirectorAssistantPanel(props: {
   const [parentTurnId, setParentTurnId] = useState<string | null>(null);
   const [expandedProposalTurnId, setExpandedProposalTurnId] = useState<string | null>(null);
   const [question, setQuestion] = useState("");
-  const [attachStillFrame, setAttachStillFrame] = useState(false);
+  const [frameConsent, setFrameConsent] = useState("");
+  const [feedbackId, setFeedbackId] = useState<string | null>(null);
+  const [savedNotes, setSavedNotes] = useState<{ id: string; note: string }[]>([]);
+  const notes = props.notes ?? savedNotes;
   const [busy, setBusy] = useState(false);
   const [applyingTurnId, setApplyingTurnId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -73,13 +77,31 @@ export function DirectorAssistantPanel(props: {
   useEffect(() => {
     setParentTurnId(null);
     setExpandedProposalTurnId(null);
-    setAttachStillFrame(false);
+    setFrameConsent("");
+    setQuestion("");
+    setFeedbackId(null);
+    setSavedNotes([]);
+    setTurns([]);
+    setAttempts([]);
     setStatusMessage(null);
   }, [workspace.project.id, currentShotId]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    if (!open || !currentShotId || props.notes) return;
+    let ignore = false;
+    getDesktopClient().listShotFeedback?.({ projectId: workspace.project.id, shotId: currentShotId })
+      ?.then(result => { if (!ignore) setSavedNotes(result.items); }).catch(() => {});
+    return () => { ignore = true; };
+  }, [open, currentShotId, props.notes, workspace.project.id]);
+
+  const consentKey = JSON.stringify([workspace.project.id, currentShotId,
+    currentShot?.selectedImageTakeId, workspace.takes.find(t => t.id === currentShot?.selectedImageTakeId)?.mediaSha256,
+    modelCenter && buildDirectorShotAssistantConnection(modelCenter), open]);
+  useEffect(() => { setFrameConsent(""); }, [consentKey]);
 
   if (!currentShot) return null;
 
@@ -121,6 +143,8 @@ export function DirectorAssistantPanel(props: {
       !confirmedFrameTake.mediaPath.endsWith(".svg"),
   );
 
+  const frameKey = consentKey;
+  const attachStillFrame = frameConsent === frameKey;
   let approvedHistory = "";
   try {
     approvedHistory = buildDirectorAssistantHistory(turns, parentTurnId);
@@ -143,6 +167,7 @@ export function DirectorAssistantPanel(props: {
         projectId: workspace.project.id,
         shotId: currentShot.id,
         feedback: question.trim(),
+        feedbackId,
         parentId: parentTurnId,
         approvedHistory,
         approvedContext,
@@ -160,6 +185,8 @@ export function DirectorAssistantPanel(props: {
       setStatusMessage(res.message);
       if (res.ok) {
         setQuestion("");
+        setFeedbackId(null);
+        setFrameConsent("");
         if (res.turnId && res.proposal) {
           setExpandedProposalTurnId(res.turnId);
         }
@@ -266,13 +293,30 @@ export function DirectorAssistantPanel(props: {
               : "纯回答与可选修改提案分离展示：默认仅发送所选镜头及前后镜文字证据，不发送图片、视频或音频；如需 AI 看图，请先使用已声明支持图片的 ChatGPT 模型并显式勾选下方静帧选项。"}
           </p>
 
+          {notes.length > 0 && <label>从当前镜头批注提问（编辑后解除关联）
+            <select data-testid="assistant-feedback" className="w-full bg-[var(--bg-surface)]"
+              value={feedbackId ?? ""} onChange={e => {
+                const item = notes.find(n => n.id === e.target.value);
+                setFeedbackId(item?.id ?? null);
+                setQuestion(item?.note ?? "");
+                setParentTurnId(null);
+              }}>
+              <option value="">自行输入</option>
+              {notes.map(n => <option key={n.id} value={n.id}>{n.note} · {n.id.slice(-6)}</option>)}
+            </select>
+          </label>}
+          <span>在线提问可能收费，金额以服务商账单为准。</span>
+          {canAttachChatGptStill && confirmedFrameTake && (
+            <img className="max-h-36 object-contain" alt="待授权首帧预览"
+              src={getDesktopClient().mediaUrl(workspace.project.id, confirmedFrameTake.mediaPath)} />
+          )}
           {canAttachChatGptStill && confirmedFrameTake && (
             <label className="flex items-center gap-1.5 rounded border border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] px-2 py-1.5 text-[11px] text-[var(--text-primary)] cursor-pointer">
               <input
                 type="checkbox"
                 data-testid="checkbox-assistant-attach-still"
                 checked={attachStillFrame}
-                onChange={(e) => setAttachStillFrame(e.target.checked)}
+                onChange={(e) => setFrameConsent(e.target.checked ? frameKey : "")}
               />
               <span>
                 显式附带当前镜已确认静帧（版本 v{confirmedFrameTake.versionNumber}）供 ChatGPT 看图分析
@@ -345,6 +389,9 @@ export function DirectorAssistantPanel(props: {
                       <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
                         <span className="font-semibold text-[var(--text-primary)] truncate">
                           问：{turn.question}
+                          {turn.feedbackId && <span title={turn.feedbackId}> · 批注 {turn.feedbackId.slice(-6)}</span>}
+                          <span>{turn.attachedFrame ? " · 已附首帧 v" + turn.attachedFrame.versionNumber + " · " + turn.attachedFrame.mediaSha256.slice(0, 8)
+                            : " · 无附图记录"}</span>
                         </span>
                         <span
                           data-testid={`assistant-turn-badge-${turn.id}`}
@@ -451,7 +498,7 @@ export function DirectorAssistantPanel(props: {
             data-testid="assistant-question-input"
             value={question}
             maxLength={4000}
-            onChange={(e) => setQuestion(e.target.value)}
+            onChange={(e) => { setFeedbackId(null); setQuestion(e.target.value); }}
             placeholder="提问镜头细节（纯问答不生成提案），或提出具体修改建议…"
             className="min-h-16 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
           />

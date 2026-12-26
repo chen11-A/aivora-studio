@@ -147,6 +147,7 @@ export type DirectorShotAssistantTurn = {
   feedbackId: string | null;
   question: string;
   approvedContext: string;
+  attachedFrame?: { takeId: string; mediaSha256: string; versionNumber: number };
   approvedConnection: string;
   approvedRoute: RouteBinding;
   answer: string;

@@ -320,7 +320,7 @@ export function AstraLocalToolsPanel({
               <span>{describeAstraAccessMode(activeTurn.outboundAudit.accessMode)}</span>
             </span>
             <span className="text-[10px] text-[var(--text-muted)]" data-testid="astra-outbound-audit">
-              图片外发 {activeTurn.outboundAudit.sentImageCount} · 视频外发{" "}
+              本地准备 {activeTurn.outboundAudit.preparedMediaSha256s?.length ?? 0} 项 · 图片外发 {activeTurn.outboundAudit.sentImageCount} · 视频外发{" "}
               {activeTurn.outboundAudit.sentVideoCount} · 出网{" "}
               {activeTurn.outboundAudit.outboundNetworkUsed ? "是" : "否"}
             </span>

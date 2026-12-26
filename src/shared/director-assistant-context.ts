@@ -2,6 +2,7 @@ import type { DirectorShotAssistantTurn } from "./director-v33-types";
 import { isEpisodeSubtitleTrackStale } from "./episode-subtitle-track";
 import { resolveActiveVisualTake } from "./media-selection";
 import type { ProjectWorkspace, Shot } from "./types/domain";
+import { deterministicDigestHex } from "./script-sync";
 import type { ModelCenterSnapshot } from "./types/provider";
 
 /**
@@ -87,10 +88,11 @@ export function buildDirectorShotAssistantContext(
           : isEpisodeSubtitleTrackStale(workspace, episode)
             ? "已过期，不能作为当前成片字幕"
             : "已配置，尚未核验实际导出文件",
-        configuredCues: episode?.subtitleCues ?? [],
+        // The episode track has no shot ID. Never send the full track for a local question.
+        cueCount: episode?.subtitleCues?.length ?? 0,
       },
       evidenceLimits:
-        "只读取工程文本及选版元数据，未读取或上传画面、声音、外部字幕文件；摘要为工程记录，缺失时未知，这些配置不能证明成片实际内容。",
+        "这部分仅为镜头文字和选版记录，不能证明成片内容。若附有首帧，只能描述该图可见的内容，无法判断整段动作或声音。",
     },
     null,
     2,
@@ -106,7 +108,11 @@ export function buildDirectorShotAssistantConnection(modelCenter: ModelCenterSna
     return `provider:${provider.id}:${provider.protocol}:${provider.baseUrl}:${route.modelId}`;
   }
   const account = modelCenter.oauthAccounts.find((a) => a.providerId === route.sourceId);
-  return `oauth:${route.sourceId}:${account?.status ?? "unknown"}:${route.modelId}`;
+  const binding = deterministicDigestHex(JSON.stringify([
+    account?.accountLabel ?? null,
+    account?.catalog?.imageInputs?.[route.modelId] ?? null,
+  ]));
+  return `oauth:${route.sourceId}:${account?.status ?? "unknown"}:${route.modelId}:${binding}`;
 }
 
 export function buildDirectorAssistantHistory(

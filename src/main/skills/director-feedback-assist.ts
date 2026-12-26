@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { buildDirectorShotAssistantConnection } from "../../shared/director-assistant-context";
 import type {
   DirectorShotAssistantReply,
@@ -7,10 +7,11 @@ import type {
   DirectorShotAssistantTurn,
 } from "../../shared/director-v33-types";
 import { resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
+import { allowsProviderUse } from "../../shared/types/provider";
 import { CameraMoveSchema, ShotScaleSchema } from "../../shared/types/domain";
 import { ActionPolishProposalSchema, type ActionPolishProposal } from "../../shared/types/story-pipeline";
 import type { OAuthManager } from "../auth/auth-manager";
-import { completeChatGptResponsesStill } from "../auth/chatgpt-oauth";
+import { CHATGPT_RESOURCE, completeChatGptResponsesStill } from "../auth/chatgpt-oauth";
 import { budgetedTextFetch } from "../jobs/budgeted-fetch";
 import type { BudgetedTextCallResult } from "../jobs/paid-text-service";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
@@ -25,6 +26,7 @@ import {
   feedbackConversationHistory,
   finishFeedbackAttempt,
   listFeedbackAttempts,
+  listShotFeedback,
   listShotFeedbackAiTurns,
   markFeedbackAttemptDispatched,
   saveShotFeedbackAiTurn,
@@ -154,9 +156,15 @@ export async function runDirectorShotFeedbackAssist(
   let attemptId: string | null = null;
   let turnId: string | null = null;
 
+  let attachedFrame: DirectorShotAssistantTurn["attachedFrame"];
   const assertCurrent = () => {
     const currentWs = deps.projects.openProject(input.projectId);
     const snap = deps.globalConfig.getSnapshot();
+    if (input.feedbackId) {
+      const note = listShotFeedback(deps.projects, input.projectId, input.shotId)
+        .find((item) => item.id === input.feedbackId);
+      if (!note || note.text !== question) throw new Error("批注或目标镜头已变化，请重新选择。");
+    }
     const expectedContext = buildShotFeedbackContext(currentWs, input.shotId);
     const expectedConnection = buildDirectorShotConnectionSummary(snap);
     if (
@@ -165,6 +173,23 @@ export async function runDirectorShotFeedbackAssist(
       JSON.stringify(snap.routing.script) !== JSON.stringify(input.approvedRoute)
     ) {
       throw new Error("镜头、相邻镜或模型连接已变化，请重新查看文字证据并确认后再发送。");
+    }
+    const route = snap.routing.script;
+    if (route?.source === "provider") {
+      const provider = snap.providers.find((p) => p.id === route.sourceId);
+      if (!provider || !allowsProviderUse(provider, "script", route.modelId)) {
+        throw new Error("请为镜头问答选择可用的文字模型。视频专用连接不能用于问答。");
+      }
+    }
+    if (input.attachStillFrame) {
+      const shot = currentWs.shots.find((item) => item.id === input.shotId);
+      const frame = shot && resolveConfirmedFirstFrameTake(shot, currentWs.takes);
+      if (!frame || frame.id !== input.attachStillFrame.takeId) {
+        throw new Error("当前镜头已确认的首帧已改变，请重新预览并选择。");
+      }
+      if (!frame.mediaSha256 || frame.mediaSha256 !== input.attachStillFrame.mediaSha256) {
+        throw new Error("首帧哈希已变化，未发送画面，请重新确认。");
+      }
     }
     const existingTurns = listShotFeedbackAiTurns(deps.projects, input.projectId, input.shotId);
     const expectedHistory = feedbackConversationHistory(existingTurns, input.parentId ?? null);
@@ -185,11 +210,15 @@ export async function runDirectorShotFeedbackAssist(
 
     attemptId = beginFeedbackAttempt(deps.projects, input.projectId, input.shotId, {
       feedback: question,
+      feedbackId: input.feedbackId ?? null,
       parentId: input.parentId ?? null,
       approvedHistory: input.approvedHistory ?? "",
       approvedContext: input.approvedContext,
       approvedConnection: input.approvedConnection,
       approvedRoute: input.approvedRoute,
+      ...(input.attachStillFrame ? { attachStillFrame: {
+        takeId: input.attachStillFrame.takeId, mediaSha256: input.attachStillFrame.mediaSha256,
+      } } : {}),
     });
 
     const userPrompt = [
@@ -224,25 +253,30 @@ export async function runDirectorShotFeedbackAssist(
           message: "当前 ChatGPT 账号目录尚未确认该模型支持图片输入，未发送画面。",
         };
       }
-      const targetTake =
-        ws.takes.find((t) => t.id === input.attachStillFrame!.takeId && t.shotId === shot.id && t.kind === "image") ??
-        resolveConfirmedFirstFrameTake(shot, ws.takes);
+      const targetTake = resolveConfirmedFirstFrameTake(shot, ws.takes);
       if (!targetTake || targetTake.id !== input.attachStillFrame.takeId) {
-        return { ok: false, message: "所选静帧版本已变更或不存在，请重新确认后再发送。" };
+        return { ok: false, message: "首帧版本已变化，请重新选择。" };
       }
       const absFramePath = resolveConfinedMediaPath(ws.dirPath, targetTake.mediaPath);
       if (!absFramePath || !existsSync(absFramePath)) {
-        return { ok: false, message: "本地静帧文件不存在，无法发送画面。" };
+        return { ok: false, message: "找不到本地首帧，请重新选择。" };
       }
-      const actualFileSha = sha256FileSyncChunked(absFramePath);
-      if (actualFileSha !== input.attachStillFrame.mediaSha256) {
-        return { ok: false, message: "静帧文件哈希已变化，已拦截发送；请刷新画面后重新确认。" };
+      const fd = openSync(absFramePath, "r");
+      let frameBytes: Buffer;
+      try {
+        const stat = fstatSync(fd);
+        if (!stat.isFile() || stat.size <= 0 || stat.size > 8 * 1024 * 1024) {
+          return { ok: false, message: "首帧应为 8 MiB 以内的 PNG 或 JPEG 文件。" };
+        }
+        frameBytes = readFileSync(fd);
+      } finally {
+        closeSync(fd);
       }
-      const frameBytes = new Uint8Array(readFileSync(absFramePath));
       const frameSha = createHash("sha256").update(frameBytes).digest("hex");
       if (frameSha !== input.attachStillFrame.mediaSha256) {
-        return { ok: false, message: "静帧字节校验不一致，未发送画面。" };
+        return { ok: false, message: "静帧文件哈希已变化，未发送画面。" };
       }
+      attachedFrame = { takeId: targetTake.id, mediaSha256: frameSha, versionNumber: targetTake.versionNumber };
       const accessToken = await deps.oauth.getValidAccessToken("chatgpt-web");
       const wrappedFetcher = budgetedTextFetch({
         projects: deps.projects,
@@ -264,7 +298,7 @@ export async function runDirectorShotFeedbackAssist(
         rateLimit: {
           protocol: "chatgpt-oauth",
           sourceId: "chatgpt-web",
-          baseUrl: "https://chatgpt.com/backend-api/codex",
+          baseUrl: CHATGPT_RESOURCE,
           capability: "visual_qc",
         },
       });
@@ -322,6 +356,7 @@ export async function runDirectorShotFeedbackAssist(
       approvedContext: input.approvedContext,
       approvedConnection: input.approvedConnection,
       approvedRoute: input.approvedRoute,
+      ...(attachedFrame ? { attachedFrame } : {}),
       answer: parsed.answer,
       proposal: parsed.proposal,
       rawResponse: aiRes.rawText,

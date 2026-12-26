@@ -53,6 +53,7 @@ export const AstraLocalToolSchema = z
 export type AstraLocalTool = z.infer<typeof AstraLocalToolSchema>;
 
 export type AstraOutboundPayloadAudit = {
+  preparedMediaSha256s?: string[];
   accessMode: AstraMediaAccessMode;
   visualConsentGranted: boolean;
   sentTextBytes: number;
