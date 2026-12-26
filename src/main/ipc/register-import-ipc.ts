@@ -1,3 +1,4 @@
+import { manageRhythmCards } from "../storage/rhythm-cards";
 import { IPC_CHANNELS } from "../../shared/ipc-contract";
 import type { TakeKind, UpdateShotInput } from "../../shared/types/domain";
 
@@ -108,6 +109,9 @@ export function registerImportHandlers(
       }
       return deps.projects.selectTake({ ...input, verifiedDurationSec });
     },
+  );
+  handle(IPC_CHANNELS.MANAGE_RHYTHM_CARDS, (input: Parameters<typeof manageRhythmCards>[1]) =>
+    manageRhythmCards(deps.projects, input),
   );
   handle(
     IPC_CHANNELS.ADD_SYNTHETIC_TAKE,

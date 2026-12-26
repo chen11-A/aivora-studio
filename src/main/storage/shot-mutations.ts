@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { resolveShotTrimWindow } from "../../shared/media-selection";
+import { isRhythmPath, resolveShotTrimWindow } from "../../shared/media-selection";
 import { reconcileShotTimingOnUpdate } from "../../shared/shot-timing-reconcile";
 import { renumberShotTitleOrdinal } from "../../shared/shot-title-ordinal";
 import {
@@ -150,6 +150,8 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
   const row = db.get<Record<string, unknown>>(`SELECT * FROM shots WHERE id = ?`, input.shotId);
   if (!row) throw new Error("镜头不存在");
   assertShotUpdateAllowedWhenLocked(row, input);
+  if (input.selectedImageTakeId && isRhythmPath(db.get<{ media_path: string }>("SELECT media_path FROM takes WHERE id=?", input.selectedImageTakeId)?.media_path))
+    throw new Error("本地节奏占位只能预演，不能设为首帧。");
   const nextTrimIn = input.trimInSec !== undefined ? input.trimInSec : Number(row.trim_in_sec ?? 0);
   const nextTrimOut = input.trimOutSec !== undefined ? input.trimOutSec : Number(row.trim_out_sec ?? 0);
   const isSplitSubClip = nextTrimIn > 0 && nextTrimOut > nextTrimIn + 0.05;
@@ -213,6 +215,7 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
   const sanitizeAssetRel = (val: string | null | undefined): string | null => {
     if (!val) return null;
     const norm = val.trim().replaceAll("\\", "/");
+    if (isRhythmPath(norm)) throw new Error("节奏占位不能作为镜头参考。");
     if (!norm.startsWith("assets/") || norm.includes("..") || /^[a-zA-Z]:/.test(norm)) {
       throw new Error("镜头辅助素材路径必须位于当前工程 assets/ 目录内");
     }
@@ -436,6 +439,7 @@ export function selectTakeInDb(
     `SELECT id, duration_sec, rejected, media_path FROM takes WHERE id = ? AND shot_id = ? AND kind = ?`, input.takeId, input.shotId, input.kind,
   );
   if (!exists) throw new Error("指定的候选版本不存在或不属于当前镜头");
+  if (isRhythmPath(exists.media_path)) throw new Error("本地节奏占位只能预演，不能采用。");
   if (exists.rejected) throw new Error("该候选已被拒绝，不能采用。");
   if (input.kind === "video") assertStoredTakeCoverage(db, input.shotId, exists.media_path, input.verifiedDurationSec ?? exists.duration_sec);
   const now = new Date().toISOString();

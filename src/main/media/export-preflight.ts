@@ -7,6 +7,7 @@ import path from "node:path";
 import type { ExportPreflightReport } from "../../shared/ipc-contract";
 import {
   isSvgPlaceholderPath,
+  isRhythmPath,
   isVideoMediaPath,
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
@@ -81,7 +82,9 @@ export async function preflightEpisodeExport(input: {
       blockingIssues.push(`镜头「${shot.title}」缺少画面版本。`);
       continue;
     }
-    if (!confirmedVisual) {
+    if (isRhythmPath(visual.mediaPath)) {
+      warnings.push(`「${shot.title}」为本地节奏占位卡，可导出试片。正式交付前请导入或生成真实画面。`);
+    } else if (!confirmedVisual) {
       warnings.push(
         `「${shot.title}」仅有未采用的候选画面，正式交付前须先回分镜页点击采用（当前可先导出试片）。`,
       );

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, BookOpen, Grid2x2, Image as ImageIcon, LayoutGrid, Network, Square } from "lucide-react";
+import { AlertTriangle, BookOpen, Grid2x2, LayoutGrid, Network, Square } from "lucide-react";
 import { isAudioMediaPath, isImageMediaPath, isVideoMediaPath, resolveActivePreservedNativeAudio, resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "@shared/media-selection";
 import { evaluateEpisodePreGenQc } from "@shared/pregen-qc";
 import { evaluateEpisodeScriptSyncStatus } from "@shared/script-sync";
@@ -14,6 +14,8 @@ import { useVisualSpecReviewNotices } from "../story/useVisualSpecReviewNotices"
 import { ExternalWorkflowModal } from "./ExternalWorkflowModal";
 import { GridKeyframeModal } from "./GridKeyframeModal";
 import { PreGenQcBar } from "./PreGenQcBar";
+import { rhythmReceipt, rhythmThumbnails } from "@shared/rhythm-cards";
+import { RhythmCardsButton } from "./RhythmCardsButton";
 import { ScenePreviewButton } from "./ScenePreviewButton";
 import { ShotInspector } from "./ShotInspector";
 import { SkillTemplateModal } from "./SkillTemplateModal";
@@ -22,7 +24,7 @@ import { StoryboardGridView } from "./StoryboardGridView";
 import { StoryboardShotRail } from "./StoryboardShotRail";
 import { StoryboardTakeFilmstrip } from "./StoryboardTakeFilmstrip";
 import { TakeCompareModal } from "./TakeCompareModal";
-import { TrimmedShotVideo } from "./TrimmedShotVideo";
+import { ShotLocalOptions } from "./ShotLocalOptions";
 import { useStoryboardHotkeys } from "./useStoryboardHotkeys";
 
 export function StoryboardStage() {
@@ -39,6 +41,7 @@ export function StoryboardStage() {
   const workspace = useStudioStore((s) => s.workspace);
   const showToast = useStudioStore((s) => s.showToast);
   const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
+  const rhythmThumbs = useMemo(() => rhythmThumbnails(workspace, activeEpisodeId), [workspace, activeEpisodeId]);
   const visualNotices = useVisualSpecReviewNotices(workspace, activeEpisodeId);
   const activeShotId = useStudioStore((s) => s.activeShotId);
   const sidebarCollapsed = useStudioStore((s) => s.sidebarCollapsed);
@@ -90,7 +93,7 @@ export function StoryboardStage() {
   useStoryboardHotkeys({
     epShots,
     currentShot,
-    shotTakes,
+    shotTakes: shotTakes.filter(t => !rhythmReceipt(t)),
     onSelectShot: selectShot,
     onSelectTake: (shotId, takeId, kind) => void selectTake(shotId, takeId, kind),
     onTogglePlay: () => {
@@ -132,12 +135,15 @@ export function StoryboardStage() {
 
   const resolveSrc = (mediaPath: string | null | undefined) => {
     if (!mediaPath) return null;
+    const thumb = rhythmThumbs.get(mediaPath);
+    if (thumb) return thumb;
     return mediaPath.startsWith("data:") ? mediaPath : client.mediaUrl(workspace.project.id, mediaPath);
   };
 
   const isPortrait = workspace.project.aspectRatio === "9:16";
-  const activeSrc = resolveSrc(activeTake?.mediaPath);
-  const activeIsVideo = isVideoMediaPath(activeTake?.mediaPath);
+  const reviewFlow = () => {
+    if (currentShot) void openGenerationConfirm(currentShot.id, "video", undefined, undefined, { flowExportOnly: true });
+  };
   const speechSrc = resolveSrc(speechTake?.mediaPath);
   const activePreserved = currentShot ? resolveActivePreservedNativeAudio(currentShot, Boolean(speechTake)) : null;
   const preservedAudioSrc = resolveSrc(activePreserved?.mediaPath);
@@ -191,7 +197,7 @@ export function StoryboardStage() {
         }}
         onDrop={handleCanvasDrop}
       >
-        <div className="h-10 px-2 sm:px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-1 sm:gap-2 shrink-0">
+        <div className="h-10 overflow-x-auto px-2 sm:px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-1 sm:gap-2 shrink-0">
           <SlidingSegmentedControl<"detail" | "grid" | "canvas">
             ariaLabel="分镜视图模式"
             size="sm"
@@ -232,6 +238,7 @@ export function StoryboardStage() {
             ]}
           />
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+            {currentShot && <RhythmCardsButton pauseClip={() => { previewVideoRef.current?.pause(); speechPreviewRef.current?.pause(); }} />}
             {currentShot && (
               <ScenePreviewButton workspace={workspace} shot={currentShot} pauseClip={() => { previewVideoRef.current?.pause(); speechPreviewRef.current?.pause(); }} />
             )}
@@ -313,57 +320,24 @@ export function StoryboardStage() {
           </div>
         ) : (
           <div key="storyboard-detail" className="aivora-panel-swap flex-1 min-h-0 flex flex-col">
-            <div className="flex-1 min-h-0 p-4 sm:p-5 flex items-center justify-center overflow-hidden">
-              {currentShot ? (
-                <div
-                  className={`relative rounded-xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-2xl flex items-center justify-center transition-[border-color,box-shadow] duration-[var(--dur-fast)] ease-[var(--ease-out)] ${
-                    canvasDragOver ? "aivora-drop-active" : ""
-                  } ${
-                    isPortrait ? "h-full max-h-[460px] aspect-[9/16]" : "w-full max-w-[780px] aspect-video"
-                  }`}
-                >
-                  {activeSrc && activeIsVideo ? (
-                    <TrimmedShotVideo shot={currentShot} takeId={activeTake?.id} src={activeSrc} speechSrc={speechSrc} preservedAudioSrc={preservedAudioSrc} videoRef={previewVideoRef} />
-                  ) : activeSrc ? (
-                    <img
-                      key={`${currentShot.id}-${activeTake?.id}`}
-                      src={activeSrc}
-                      alt={currentShot.title}
-                      className="w-full h-full object-cover aivora-frame-fade"
-                    />
-                  ) : (
-                    <div className="flex flex-col items-center gap-2 text-[var(--text-muted)]">
-                      <ImageIcon className="w-8 h-8" />
-                      <span className="text-[12px]">拖入视频 / 图片 / 音频，或点击右侧生成</span>
-                    </div>
-                  )}
-                  {canvasDragOver && (
-                    <div className="aivora-attention-in absolute inset-0 bg-[var(--accent-primary)]/20 backdrop-blur-xs flex items-center justify-center pointer-events-none">
-                      <span className="px-4 py-2 rounded-xl bg-[var(--bg-overlay-chip)] text-white text-[13px] font-semibold">
-                        松手导入至「{currentShot.title}」（自动识别视频 / 图片 / 配音）
-                      </span>
-                    </div>
-                  )}
-                  {currentShot.subtitle && (
-                    <div
-                      data-testid="storyboard-subtitle-overlay"
-                      className={`absolute ${isVideoMediaPath(activeTake?.mediaPath) ? "bottom-14" : "bottom-3"} inset-x-4 text-center pointer-events-none`}
-                    >
-                      <span className="inline-block px-3 py-1 rounded-md bg-black/72 text-[13px] text-white font-medium">
-                        {currentShot.subtitle}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="text-[var(--text-muted)]">当前分集还没有镜头</div>
-              )}
-            </div>
+            {currentShot ? (
+              <ShotLocalOptions
+                key={JSON.stringify([studioSessionToken(), workspace.project.id, currentShot.episodeId, currentShot.id,
+                  currentShot.selectedImageTakeId, currentShot.selectedVideoTakeId, currentShot.videoPlanMode, !shotTakes.length])}
+                shot={currentShot} takes={shotTakes} activeTake={activeTake} resolveSrc={resolveSrc}
+                portrait={isPortrait} dragging={canvasDragOver} videoRef={previewVideoRef}
+                speechSrc={speechSrc} preservedAudioSrc={preservedAudioSrc}
+                onImport={(kind) => void importShotTake(currentShot.id, kind)}
+                onReviewFlow={reviewFlow}
+              />
+            ) : (
+              <div className="flex-1 flex items-center justify-center text-[var(--text-muted)]">当前分集还没有镜头</div>
+            )}
 
             <StoryboardTakeFilmstrip
               currentShot={currentShot}
               currentShotLabel={currentShotLabel}
-              shotTakes={shotTakes}
+              shotTakes={shotTakes.filter(t => !rhythmReceipt(t))}
               activeTake={activeTake}
               detectedDownload={detectedDownload}
               assigningDownload={assigningDownload}
@@ -391,13 +365,11 @@ export function StoryboardStage() {
                   }
                 })();
               }}
-              onReviewFlow={() => {
-                if (currentShot) void openGenerationConfirm(currentShot.id, "video", undefined, undefined, { flowExportOnly: true });
-              }}
+              onReviewFlow={reviewFlow}
               onOpenExternalPack={() => setExternalModalOpen(true)}
               onOpenCompare={() => setCompareModalOpen(true)}
               onToggleStarTake={(take) => void handleToggleStarTake(take)}
-              onImportTake={(shotId, kind) => void importShotTake(shotId, kind)}
+              onImportTake={(shotId, kind, adopt) => void importShotTake(shotId, kind, undefined, adopt)}
               onAddSyntheticTake={(shotId) => void addSyntheticTake(shotId, "image")}
               onSelectTake={(shotId, takeId, kind, options) => void selectTake(shotId, takeId, kind, options)}
               onUseStillImage={(shotId) => useStudioStore.getState().editShot({ shotId, selectedVideoTakeId: null })}
@@ -432,7 +404,7 @@ export function StoryboardStage() {
           onClose={() => setCompareModalOpen(false)}
           projectId={workspace.project.id}
           shot={currentShot}
-          allShotTakes={allCurrentShotTakes}
+          allShotTakes={allCurrentShotTakes.filter(t => !rhythmReceipt(t))}
           resolveSrc={resolveSrc}
           onSelectTake={(shotId, takeId, kind, options) => void selectTake(shotId, takeId, kind, options)}
         />

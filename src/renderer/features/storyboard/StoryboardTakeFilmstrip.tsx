@@ -3,6 +3,7 @@ import { useStudioStore } from "../../store/useStudioStore";
 import { FlowReturnButton } from "./FlowReturnButton";
 import { Check, Columns2, Download, ExternalLink, Package, Plus, Star, Upload, X } from "lucide-react";
 import { isVideoMediaPath } from "@shared/media-selection";
+import { trialStill } from "./shot-local-options";
 import type { Shot, Take } from "@shared/types/domain";
 import type { ExternalDownloadEvent } from "@shared/types/external-pack";
 import { useEffect, useState } from "react";
@@ -50,6 +51,9 @@ export function StoryboardTakeFilmstrip(props: {
     onUseStillImage,
   } = props;
 
+  const usableStill = currentShot && shotTakes.find((t) => t.shotId === currentShot.id && t.kind === "image" &&
+    t.id === currentShot.selectedImageTakeId && trialStill(t));
+
   return (
     <>
       {detectedDownload && currentShot && (
@@ -89,11 +93,11 @@ export function StoryboardTakeFilmstrip(props: {
       )}
 
       <div
-        className="h-[118px] shrink-0 bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] px-3 sm:px-4 py-2.5 flex flex-col gap-2"
+        className="min-h-[118px] shrink-0 bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] px-3 sm:px-4 py-2.5 flex flex-col gap-2"
         data-testid="take-filmstrip"
       >
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold text-[var(--text-secondary)] truncate tabular-nums">
+        <div className="flex items-center justify-between gap-2 overflow-x-auto shrink-0">
+          <span className="shrink-0 text-[11px] font-semibold text-[var(--text-secondary)] truncate tabular-nums">
             候选版本（{shotTakes.length}
             <span className="hidden sm:inline"> · ↑/↓ 切镜 · 候选区 1~9 聚焦版本，回车采用</span>）
           </span>
@@ -111,11 +115,11 @@ export function StoryboardTakeFilmstrip(props: {
                   <span>A/B对比篮</span>
                 </button>
               )}
-              {onUseStillImage && currentShot.selectedVideoTakeId && currentShot.selectedImageTakeId && (
+              {onUseStillImage && currentShot.selectedVideoTakeId && usableStill && (
                 <button
                   type="button"
                   data-testid="btn-use-still-image"
-                  onClick={() => onUseStillImage(currentShot.id)}
+                  disabled={currentShot.locked} onClick={() => onUseStillImage(currentShot.id)}
                   className="aivora-pressable text-[11px] text-[var(--accent-amber-text)] hover:underline cursor-pointer"
                   title="停用当前成片视频，改用已选首帧图片作为本镜画面（视频候选仍保留可随时切回）"
                 >
@@ -152,17 +156,17 @@ export function StoryboardTakeFilmstrip(props: {
                 <span>导入视频候选</span>
               </button>
               <FlowReturnButton shot={currentShot} />
-              <button type="button" data-testid="import-video-and-adopt" onClick={() => onImportTake(currentShot.id, "video", true)} className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:underline">导入并采用视频</button>
+              <button type="button" data-testid="import-video-and-adopt" disabled={currentShot.locked} onClick={() => onImportTake(currentShot.id, "video", true)} className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:underline">导入并采用视频</button>
               <button
                 type="button"
                 data-testid="import-image-candidate"
                 onClick={() => onImportTake(currentShot.id, "image")}
-                className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 cursor-pointer hidden sm:flex"
+                className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 cursor-pointer"
               >
                 <Upload className="w-3 h-3" />
                 <span>导入图片候选</span>
               </button>
-              <button type="button" data-testid="import-image-and-adopt" onClick={() => onImportTake(currentShot.id, "image", true)} className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:underline hidden md:inline">导入并采用图片</button>
+              <button type="button" data-testid="import-image-and-adopt" disabled={currentShot.locked} onClick={() => onImportTake(currentShot.id, "image", true)} className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:underline">导入并采用图片</button>
               <button
                 type="button"
                 data-testid="add-take-btn"

@@ -1,3 +1,4 @@
+import { liveRhythmSrc } from "@shared/rhythm-cards";
 import { useMemo, type ReactNode } from "react";
 import { isVideoMediaPath, resolveActivePreservedNativeAudio } from "@shared/media-selection";
 import { previewDipAudioGain } from "@shared/preview-timeline";
@@ -43,7 +44,8 @@ export function TimelinePreviewFrame(props: {
   const currentShot = playback.activeSegment?.shot ?? null;
   const currentTake = workspace.takes.find((t) => t.id === playback.activeSegment?.visualTakeId);
   const episodeColorGrade = workspace.episodes.find((e) => e.id === currentShot?.episodeId)?.colorGradePreset ?? "none";
-  const previewSrc = playback.activeSegment?.visualIssue ? null : resolveSrc(currentTake?.mediaPath);
+  const previewSrc = playback.activeSegment?.visualIssue ? null :
+    liveRhythmSrc(currentShot, currentTake, workspace.project.aspectRatio, playback.activeSegment?.durationSec) ?? resolveSrc(currentTake?.mediaPath);
   const previewIsVideo = isVideoMediaPath(currentTake?.mediaPath);
   const effectiveShotGrade = resolveEffectiveColorGrade(episodeColorGrade, currentShot?.colorGradePreset);
   const liveTransition = useMemo(
@@ -77,7 +79,8 @@ export function TimelinePreviewFrame(props: {
   const incomingSegment = liveTransition.type === "dissolve"
     ? playback.segments.find((seg) => seg.shot.id === liveTransition.incomingShotId) ?? null : null;
   const incomingTake = workspace.takes.find((t) => t.id === incomingSegment?.visualTakeId);
-  const incomingSrc = incomingSegment?.visualIssue ? null : resolveSrc(incomingTake?.mediaPath);
+  const incomingSrc = incomingSegment?.visualIssue ? null :
+    liveRhythmSrc(incomingSegment?.shot, incomingTake, workspace.project.aspectRatio, incomingSegment?.durationSec) ?? resolveSrc(incomingTake?.mediaPath);
   const blend = liveTransition.type === "dissolve" ? liveTransition.blendOpacity : 0;
 
   // Dual-<video> decoder pre-warming 1.5s ahead of cut during active playback

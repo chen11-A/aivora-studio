@@ -5,6 +5,7 @@ import path from "node:path";
 import type { ExportMode } from "../../shared/ipc-contract";
 import {
   isSvgPlaceholderPath,
+  isRhythmPath,
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
   resolvePreviewVisualTake,
@@ -49,6 +50,9 @@ export async function prepareExportInputs(
   const effectiveMode: ExportMode =
     params.exportMode ?? (placeholderShots.length > 0 || unconfirmedShots.length > 0 ? "preview" : "formal");
 
+  if (effectiveMode === "formal" && placeholderShots.some(item => isRhythmPath(item.previewTake?.mediaPath))) {
+    return { ok: false as const, exportMode: "formal" as const, message: "本集仍有本地节奏占位卡，请先补齐真实画面或选择导出试片。" };
+  }
   if (effectiveMode === "formal" && unconfirmedShots.length > 0) {
     return {
       ok: false as const,

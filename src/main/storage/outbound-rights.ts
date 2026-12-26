@@ -1,3 +1,4 @@
+import { isRhythmPath } from "../../shared/media-selection";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { z } from "zod";
@@ -115,6 +116,11 @@ export function assertOutboundRights(db: SqliteDriver, projectId: string, scope:
     ...(scope.paths ?? []).filter(Boolean).map(pathToken),
     ...(scope.digests ?? []).filter(Boolean).map(d => "sha:" + d.toLowerCase()),
   ]);
+  if (scope.paths?.some(isRhythmPath) || (scope.digests?.length && db.all<{ media_path: string; media_sha256: string }>(
+    "SELECT media_path, media_sha256 FROM takes WHERE media_path LIKE 'assets/rhythm-%.svg'",
+  ).some(row => isRhythmPath(row.media_path) && tokens.has("sha:" + String(row.media_sha256).toLowerCase())))) {
+    throw new Error("节奏占位卡仅供本地预演，不能随请求发送。");
+  }
   for (const blocked of policy.rules) {
     if (!blocked.localOnly) continue;
     if (scope.assetIds?.includes(blocked.id)) throw new Error("引用了仅限本机使用的素材，已停止外发。");

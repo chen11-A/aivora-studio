@@ -32,6 +32,7 @@ export const IPC_CHANNELS = {
   UPDATE_SHOT: "aivora:shots:update",
   SELECT_TAKE: "aivora:takes:select",
   SAVE_CANDIDATE_REVIEW: "aivora:takes:save-candidate-review",
+  MANAGE_RHYTHM_CARDS: "aivora:takes:rhythm-cards",
   ADD_SYNTHETIC_TAKE: "aivora:takes:add-synthetic",
   IMPORT_SHOT_TAKE: "aivora:takes:import-file",
   SHOT_EXTRACT_PREV_TAIL_FRAME: "aivora:shots:extract-prev-tail-frame",

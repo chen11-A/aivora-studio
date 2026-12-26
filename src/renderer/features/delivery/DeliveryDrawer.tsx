@@ -5,6 +5,7 @@ import {
   estimateEpisodeNominalDurationSec,
   hasUnresolvedSeamIssue,
   isSvgPlaceholderPath,
+  isRhythmPath,
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
   resolvePreviewVisualTake,
@@ -78,7 +79,7 @@ export function buildDeliveryEpisodeCards(
             label: `第 ${idx + 1} 集 · 镜 ${String(sIdx).padStart(2, "0")}→${String(sIdx + 1).padStart(2, "0")} 已标为「画面穿帮待修」`,
           });
         }
-        if (!vis) {
+        if (!vis && !isRhythmPath(previewVis?.mediaPath)) {
           issues.push({
             ...base,
             id: `${epId}-${sh.id}-novis`,
@@ -87,7 +88,7 @@ export function buildDeliveryEpisodeCards(
               ? `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜未选定正式画面（仅有候选）`
               : `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜缺少画面`,
           });
-        } else if (isSvgPlaceholderPath(vis.mediaPath)) {
+        } else if (isSvgPlaceholderPath(previewVis?.mediaPath)) {
           issues.push({ ...base, id: `${epId}-${sh.id}-svg`, severity: "warn", label: `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜为画板占位（仅可试片）` });
         }
         if (sh.dialogue.trim() && sp.status.state === "stale") {

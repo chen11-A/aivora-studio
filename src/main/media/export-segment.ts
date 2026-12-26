@@ -1,3 +1,4 @@
+import { rhythmCaption, rhythmReceipt } from "../../shared/rhythm-cards";
 import { hasDynamicPostMotion } from "../../shared/motion-review";
 import { readShotMotionReviewFromProjectDir } from "../storage/motion-review-store";
 import { verifyMotionReviewMediaIntegrity } from "./motion-review-integrity";
@@ -334,6 +335,12 @@ export async function renderShotSegment(params: {
     }
   }
   const isSvg = !isVideo && isSvgPlaceholderPath(visualAbs);
+  const card = isSvg && rhythmReceipt(take) ? rhythmCaption(shot, durNum) : null;
+  const cardText = card ? [card.tag, card.title, card.text].map(value => {
+    const cap = aspectRatio === "9:16" ? 18 : 32;
+    const chars = Array.from(value.replace(/\s+/gu, " ").trim());
+    return chars.length > cap ? chars.slice(0, cap - 1).join("") + "…" : chars.join("");
+  }) : null;
   let videoInfo: ProbedMediaInfo | null = null;
   let hasClipAudio = false;
   if (isVideo) {
@@ -383,7 +390,7 @@ export async function renderShotSegment(params: {
       : null,
     audioContract,
     useClipAudio: useClipEnv,
-    subtitleText: isSvg ? `${shot.title}:${take.versionNumber}` : "",
+    subtitleText: cardText ? JSON.stringify(cardText) : isSvg ? `${shot.title}:${take.versionNumber}` : "",
     subtitleStyle: "seg-v3",
   });
   const cachedPath = getCachedSegmentPath(cacheDir, cacheKey);
@@ -424,7 +431,7 @@ export async function renderShotSegment(params: {
     const fontInfo = resolveBundledFontInfo();
     const assContent =
       buildAssHeader(aspectRatio, "white", fontInfo.fontFamily) +
-      `Dialogue: 0,0:00:00.00,0:59:59.00,Default,,0,0,0,,{\\an5\\pos(${Math.round(w / 2)},${Math.round(h / 2)})\\fs${aspectRatio === "9:16" ? 56 : 64}}${escapeAssText(label)}\n`;
+      `Dialogue: 0,0:00:00.00,0:59:59.00,Default,,0,0,0,,{\\an5\\pos(${Math.round(w / 2)},${Math.round(h / 2)})\\fs${aspectRatio === "9:16" ? 56 : 64}}${cardText ? cardText.map(escapeAssText).join("\\N") : escapeAssText(label)}\n`;
     await writeFile(path.join(dir, cardAss), assContent, "utf8");
     const svgVf = appendCinematicVideoFilters(buildAssFilterArg(cardAss), { aspectRatio, colorGradePreset, impactFx: shot.impactFx, frameCadence: shot.frameCadence });
     const inputArgs: string[] = [...BASE_FFMPEG, "-f", "lavfi", "-t", dur, "-i", `color=c=${bgHex}:s=${w}x${h}:r=30`];

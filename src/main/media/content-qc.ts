@@ -2,6 +2,7 @@ import { effectiveEpisodeSubtitleCues, isEpisodeSubtitleTrackStale } from "../..
 import { hasUnresolvedSeamIssue } from "../../shared/seam-continuity-audit";
 import {
   isSvgPlaceholderPath,
+  isRhythmPath,
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
   resolvePreviewVisualTake,
@@ -120,7 +121,7 @@ export function runEpisodeContentAndSubtitleQc(input: {
     const effectiveSpeech = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets);
     const speech = effectiveSpeech.take;
 
-    if (!visual) {
+    if (!visual && !isRhythmPath(previewVisual?.mediaPath)) {
       issues.push({
         id: `cqc_miss_${shot.id}`,
         severity: "error",
@@ -136,7 +137,7 @@ export function runEpisodeContentAndSubtitleQc(input: {
           ? "前往分镜页点击采用确认画面版本，或先导出试片预演"
           : "前往分镜页生成或导入画面素材",
       });
-    } else if (isSvgPlaceholderPath(visual.mediaPath)) {
+    } else if (isSvgPlaceholderPath(previewVisual?.mediaPath)) {
       issues.push({
         id: `cqc_svg_${shot.id}`,
         severity: "error",
@@ -148,7 +149,7 @@ export function runEpisodeContentAndSubtitleQc(input: {
         message: "仍在使用占位画板，不可作为正式成片交付",
         suggestion: "生成或导入真实画面素材，或先导出快速试片",
       });
-    } else if (visual.kind === "video" && visual.durationSec && visual.durationSec + 0.5 < win.sourceDurationSec) {
+    } else if (visual?.kind === "video" && visual.durationSec && visual.durationSec + 0.5 < win.sourceDurationSec) {
       highRiskSeamShotIds.push(shot.id);
       issues.push({
         id: `cqc_freeze_${shot.id}`,

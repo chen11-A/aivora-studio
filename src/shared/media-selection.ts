@@ -28,6 +28,10 @@ export function isAudioMediaPath(path: string | null | undefined): boolean {
   return hasExt(path, AUDIO_EXTS);
 }
 
+export function isRhythmPath(path: string | null | undefined): boolean {
+  return !!path && /(?:^|[\\/])rhythm-[a-f0-9]{20}-[1-9]\d*-[a-f0-9]{20}-[a-f0-9]{24}\.svg(?:[?#].*)?$/i.test(path);
+}
+
 export function isSvgPlaceholderPath(path: string | null | undefined): boolean {
   if (!path) return false;
   return path.startsWith("data:image/svg") || path.toLowerCase().endsWith(".svg");
@@ -40,7 +44,7 @@ export function isSvgPlaceholderPath(path: string | null | undefined): boolean {
  * NEVER silently promotes an unconfirmed candidate take.
  */
 export function resolveActiveVisualTake(shot: Shot, takes: Take[]): Take | null {
-  const shotTakes = takes.filter((t) => t.shotId === shot.id && !t.rejected);
+  const shotTakes = takes.filter((t) => t.shotId === shot.id && !t.rejected && !isRhythmPath(t.mediaPath));
   if (shot.selectedVideoTakeId) {
     const video = shotTakes.find((t) => t.id === shot.selectedVideoTakeId && t.kind === "video");
     if (video) return video;
@@ -156,6 +160,7 @@ export function evaluateShotVisualStatus(
 ): ShotVisualFreshness {
   const take = resolveActiveVisualTake(shot, takes);
   if (!take) {
+    if (isRhythmPath(resolvePreviewVisualTake(shot, takes)?.mediaPath)) return { state: "missing", label: "节奏占位" };
     return { state: "missing", label: "缺画面" };
   }
   const notice = visualNotices?.get(take.id);
@@ -293,13 +298,13 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
       missingVisualShots.push({ id: shot.id, title: shot.title });
     }
 
-    if (!confirmedVisual) {
+    if (!confirmedVisual && !isRhythmPath(previewVisual?.mediaPath)) {
       formalBlockingIssues.push({
         shotId: shot.id, shotIndex, shotTitle: shot.title,
         reason: previewVisual ? "尚未选定正式画面版本" : "缺少可用画面",
         suggestion: previewVisual ? "前往分镜页点击采用确认画面版本（可先导出试片）" : "前往分镜页生成或导入画面",
       });
-    } else if (isSvgPlaceholderPath(confirmedVisual.mediaPath)) {
+    } else if (isSvgPlaceholderPath(previewVisual?.mediaPath)) {
       formalBlockingIssues.push({
         shotId: shot.id, shotIndex, shotTitle: shot.title,
         reason: "仍为占位画板", suggestion: "前往分镜页生成或导入真实画面",

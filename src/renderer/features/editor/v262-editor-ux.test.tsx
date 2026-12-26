@@ -203,6 +203,7 @@ describe("v2.6.2 QA ledger regressions (renderer: #01, #02, #04, #05, #06, #07)"
     const ws = await client.openDemoProject();
     const ep = ws.episodes[0]!;
     const shot = ws.shots.find((s) => s.episodeId === ep.id)!;
+    shot.videoPlanMode = "paid_video"; // This case inspects the adopted clip and its controls.
     shot.subtitle = "分镜字幕测试";
     const take = ws.takes.find((t) => t.shotId === shot.id)!;
     take.kind = "video";

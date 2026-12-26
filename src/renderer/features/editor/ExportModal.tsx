@@ -79,7 +79,7 @@ export function ExportModal(props: Parameters<typeof useExportModal>[0]) {
                 }`}
               >
                 <div className="font-medium">快速试片</div>
-                <div className="text-[11px] opacity-80">允许占位画板，但每镜仍须有可用画面（暂不自动补空镜画板）</div>
+                <div className="text-[11px] opacity-80">允许本地占位画板。缺画面时，可到分镜的「本集节奏」补空镜。</div>
               </button>
             </div>
 

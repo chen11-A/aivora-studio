@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { isVideoMediaPath } from "../../shared/media-selection";
+import { isVideoMediaPath, resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "../../shared/media-selection";
 import type { EpisodePreviewTimeline, PreviewTimelineResult } from "../../shared/preview-timeline";
 import { previewTimelineSnapshotKey } from "../../shared/preview-timeline";
 import type { ProjectWorkspace } from "../../shared/types/domain";
@@ -35,8 +35,15 @@ export async function getEpisodePreviewTimeline(input: {
   workspace: ProjectWorkspace; episodeId: string; ffprobePath?: string;
 }): Promise<PreviewTimelineResult> {
   if (!input.workspace.episodes.some((e) => e.id === input.episodeId)) return { ok: false, message: "找不到指定分集" };
-  const ffprobePath = input.ffprobePath ?? (await probeFfmpegStatus()).ffprobePath;
-  if (!ffprobePath) return { ok: false, message: "未检测到 FFprobe，无法读取成片最终预览时间轴" };
+  // A static, silent board has nothing to probe. Keep exactly the same time
+  // planner as the editor, even on a machine without the optional media tools.
+  const ws = input.workspace;
+  const requiresProbe = ws.shots.some(s => s.episodeId === input.episodeId && (
+    isVideoMediaPath(resolvePreviewVisualTake(s, ws.takes)?.mediaPath) ||
+    s.preservedNativeAudio || resolveEffectiveSpeechTake(s, ws.takes, ws.assets).take
+  ));
+  const ffprobePath = input.ffprobePath ?? (requiresProbe ? (await probeFfmpegStatus()).ffprobePath : "") ?? "";
+  if (requiresProbe && !ffprobePath) return { ok: false, message: "未检测到 FFprobe，无法读取成片最终预览时间轴" };
   const plan = await buildFinalizedEpisodeTimelinePlan({
     workspace: input.workspace, projectDir: input.workspace.dirPath, episodeId: input.episodeId, ffprobePath,
   });

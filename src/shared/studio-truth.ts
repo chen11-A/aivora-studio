@@ -3,6 +3,8 @@ import type { ExportQcReport } from "./ipc-contract";
 import {
   hasUnresolvedSeamIssue,
   isSvgPlaceholderPath,
+  isRhythmPath,
+  resolvePreviewVisualTake,
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
   resolveShotTrimWindow,
@@ -252,7 +254,8 @@ export function deriveEpisodeDeliveryEligibility(input: {
     }
     const visual = resolveActiveVisualTake(shot, workspace.takes);
     if (!visual) {
-      missingVisualCount += 1;
+      if (isRhythmPath(resolvePreviewVisualTake(shot, workspace.takes)?.mediaPath)) svgPlaceholderCount += 1;
+      else missingVisualCount += 1;
       continue;
     }
     if (isSvgPlaceholderPath(visual.mediaPath)) {

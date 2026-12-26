@@ -11,9 +11,7 @@ import { renumberShotTitleOrdinal } from "../../shared/shot-title-ordinal";
 import type { Asset, Episode, ProjectSummary, ProjectWorkspace, Shot } from "../../shared/types/domain";
 import type { ModelCenterSnapshot, ModelRouting, ProviderConfigView } from "../../shared/types/provider";
 import {
-  buildPreviewActionPolish,
-  buildPreviewDirectorProposal,
-  buildPreviewGenerationPlan,
+  buildPreviewActionPolish, buildPreviewDirectorProposal, buildPreviewGenerationPlan,
   buildPreviewOutline,
   buildPreviewReviewReport,
 } from "./browser-preview-story";
@@ -216,6 +214,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       if (input.kind === "speech") shot.selectedSpeechTakeId = input.takeId;
       return structuredClone(ws);
     },
+    manageRhythmCards: desktopOnly("请在桌面端修改分镜节奏卡。"),
     addSyntheticTake: async (input) => {
       const ws = getWs(input.projectId);
       const ver = ws.takes.filter((t) => t.shotId === input.shotId && (t.kind === "image" || t.kind === "video")).length + 1;

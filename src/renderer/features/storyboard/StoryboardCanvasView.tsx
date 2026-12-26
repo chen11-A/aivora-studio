@@ -1,3 +1,4 @@
+import { rhythmReceipt } from "@shared/rhythm-cards";
 import { failedReview, REVIEW_BLOCKED } from "../../lib/candidate-review";
 import { useMemo, useRef, useState } from "react";
 import {
@@ -282,7 +283,7 @@ export function StoryboardCanvasView(props: {
                   const seamState = resolveShotSeamState(shot);
                   const qcFlagged = Boolean(seamState?.visualQcReport?.flaggedDrift);
                   const active = shot.id === activeShotId;
-                  const versions = takes.filter(t => t.shotId === shot.id && !t.rejected &&
+                  const versions = takes.filter(t => t.shotId === shot.id && !t.rejected && !rhythmReceipt(t) &&
                     (t.kind === "video" || t.kind === "image")).sort((a, b) => a.versionNumber - b.versionNumber);
                   const takeCount = versions.length;
                   const next = takeCount > 1 ? versions[(versions.findIndex(t => t.id === take?.id) + 1) % takeCount] : null;

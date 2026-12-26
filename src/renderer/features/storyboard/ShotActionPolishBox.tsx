@@ -103,8 +103,8 @@ export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
           }
           title={
             isPaidVideo
-              ? "当前计入付费动态视频（点击改为静帧推拉以节省视频费用）"
-              : "当前为静帧推拉，批量生视频时自动跳过省费（点击切回付费动态视频）"
+              ? "改用静帧计划，批量生视频会跳过本镜。只改计划，现有选版不变。"
+              : "改为动态计划，批量生视频将计入本镜。只改计划，生成前另行确认。"
           }
           className={`aivora-pressable h-7 px-1.5 rounded-md text-[11px] border inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
             isPaidVideo
@@ -119,7 +119,7 @@ export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
               <ImageIcon className="w-3 h-3 shrink-0" />
             )}
           </span>
-          <span className="truncate">{isPaidVideo ? "付费动态" : "静帧推拉"}</span>
+          <span className="truncate">{isPaidVideo ? "动态计划" : currentShot.videoPlanMode === "skip" ? "跳过生成" : "静帧计划"}</span>
         </button>
 
         <button
