@@ -1,18 +1,37 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { OAuthManager } from "../auth/auth-manager";
 import { createSecretVault } from "../auth/secret-vault";
 import { GenerationJobQueue } from "../jobs/job-queue";
 import { probeFfmpegStatus, runMediaBinary } from "../media/ffmpeg-locator";
 import { GlobalConfigStore } from "../storage/global-store";
 import { ProjectStore } from "../storage/project-store";
-import { probeComfyWorkerHealth } from "./comfy-worker-adapter";
+import { probeComfyWorkerHealth, runComfyWorkerImage, submitComfyWorkerVideo } from "./comfy-worker-adapter";
+import { getWorkerCapabilities } from "./worker-capabilities";
 import { fetchRemoteProviderModels } from "./openai-compat-adapter";
 import { prepareReferenceImageForUpload } from "./ref-image-injector";
 
 const tempDirs: string[] = [];
+
+// Keep the Python worker's distinction between static descriptors and ready workflows.
+function workerHealth() {
+  return {
+    ok: true, comfy_reachable: true,
+    gpu: "NVIDIA L4, 24576 MiB",
+    models: ["flux-schnell", "wan2.2-i2v-5b"],
+    aivora_capabilities: {
+      version: "aivora-worker-capabilities-v2", referenceImages: true, referenceVideo: true,
+      modelDescriptors: [
+        { id: "wan2.1-vace", label: "VACE", capability: "video", supportedModes: ["first_frame", "multimodal_ref"],
+          supportsReferenceImages: true, supportsReferenceVideo: true },
+        { id: "wan2.2-i2v-5b", label: "Wan", capability: "video", supportedModes: ["first_frame"] },
+        { id: "flux-schnell", label: "Flux", capability: "image", supportedModes: ["text2img"] },
+      ],
+    },
+  };
+}
 
 const mockVault = createSecretVault({
   isEncryptionAvailable: () => true,
@@ -31,14 +50,7 @@ describe("ComfyUI GPU Worker adapter, model fetching, and >4MB reference image a
     const mockFetch: typeof fetch = async (_url, init) => {
       const headers = init?.headers as Record<string, string> | undefined;
       seenAuth = headers?.Authorization ?? "";
-      return new Response(
-        JSON.stringify({
-          ok: true,
-          gpu: "NVIDIA L4, 24576 MiB",
-          models: ["flux-schnell", "wan2.2-i2v-5b"],
-        }),
-        { status: 200 },
-      );
+      return Response.json(workerHealth());
     };
 
     const health = await probeComfyWorkerHealth(
@@ -56,6 +68,56 @@ describe("ComfyUI GPU Worker adapter, model fetching, and >4MB reference image a
     );
     expect(fetched.ok).toBe(true);
     expect(fetched.models).toEqual(["flux-schnell", "wan2.2-i2v-5b"]);
+  });
+
+  it("checks v2 ready workflows and exact upload fields before generation", async () => {
+    const client = { baseUrl: "https://contract.test", apiKey: "test" };
+    const input = { ...client, prompt: "abc", modelId: "wan2.2-i2v-5b", durationSec: 4, aspectRatio: "16:9" as const };
+    const post = vi.fn<typeof fetch>(async () => Response.json({ task_id: "job" }));
+    const health = await probeComfyWorkerHealth(client, async () => Response.json(workerHealth()));
+    expect(health.ok).toBe(true);
+    expect(getWorkerCapabilities(client.baseUrl, client.apiKey, input.modelId))
+      .toEqual({ referenceImages: false, referenceVideo: false });
+    await expect(submitComfyWorkerVideo({ ...input, modelId: "wan2.1-vace" }, post)).rejects.toThrow("未验证");
+    await expect(submitComfyWorkerVideo({ ...input, referenceVideoBase64: "AQ==" }, post)).rejects.toThrow("参考输入");
+    await expect(submitComfyWorkerVideo({ ...input, depthVideoBase64: "AQ==" }, post)).rejects.toThrow("控制通道");
+    await expect(runComfyWorkerImage({ ...input, modelId: "flux-schnell", projectDir: ".", referenceImageBase64: "AQ==" }, post))
+      .rejects.toThrow("图像输入");
+    expect(post).not.toHaveBeenCalled();
+    await expect(submitComfyWorkerVideo({ ...input, imageBase64: "AQ==" }, post)).resolves.toMatchObject({ taskId: "job" });
+    expect(post).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(post.mock.calls[0]![1]?.body))).toEqual({
+      model: input.modelId, prompt: "abc", negative_prompt: "", duration_sec: 4, aspect_ratio: "16:9", image_base64: "AQ==",
+    });
+  });
+
+  it.each([
+    { aivora_capabilities: undefined },
+    { aivora_capabilities: { ...workerHealth().aivora_capabilities, version: "aivora-worker-capabilities-v3" } },
+    { aivora_capabilities: { ...workerHealth().aivora_capabilities, modelDescriptors:
+      [...workerHealth().aivora_capabilities.modelDescriptors, ...workerHealth().aivora_capabilities.modelDescriptors] } },
+    { ok: false }, { ok: undefined }, { comfy_reachable: false }, { models: [] }, { not_ready: { "flux-schnell": ["missing"] } },
+  ])("revokes the last known contract when the next HTTP 200 is incompatible (%#)", async override => {
+    const client = { baseUrl: "https://revoked.test", apiKey: "test" };
+    await probeComfyWorkerHealth(client, async () => Response.json(workerHealth()));
+    const failed = await probeComfyWorkerHealth(client, async () => Response.json({ ...workerHealth(), ...override }));
+    expect(failed).toMatchObject({ ok: false, models: [] });
+    expect(failed.message).toContain("刷新目录");
+    const post = vi.fn(async () => Response.json({ task_id: "unexpected" }));
+    const input = { ...client, prompt: "abc", aspectRatio: "16:9" as const };
+    await expect(submitComfyWorkerVideo({ ...input, modelId: "wan2.2-i2v-5b", durationSec: 4 }, post)).rejects.toThrow("未验证");
+    await expect(runComfyWorkerImage({ ...input, modelId: "flux-schnell", projectDir: "." }, post)).rejects.toThrow("待核");
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("does not let a late older probe restore a superseded worker", async () => {
+    const client = { baseUrl: "https://changed.test", apiKey: "test" };
+    let finish!: (r: Response) => void;
+    const slow = probeComfyWorkerHealth(client, () => new Promise<Response>(resolve => { finish = resolve; }));
+    await probeComfyWorkerHealth(client, async () => Response.json({}));
+    finish(Response.json(workerHealth()));
+    expect((await slow).ok).toBe(false);
+    expect(getWorkerCapabilities(client.baseUrl, client.apiKey, "wan2.2-i2v-5b")).toBeNull();
   });
 
   it("runs ComfyUI Worker image + async video + GET-only UNKNOWN recovery end-to-end", async () => {
@@ -87,6 +149,11 @@ describe("ComfyUI GPU Worker adapter, model fetching, and >4MB reference image a
       apiKey: "secret-colab-token",
       enabled: true,
     });
+    const catalog = globalConfig.getProviderCredentials(worker.id, "catalog")!;
+    const health = await probeComfyWorkerHealth(
+      { baseUrl: worker.baseUrl, apiKey: catalog.apiKey }, async () => Response.json(workerHealth()),
+    );
+    expect(globalConfig.saveProviderModelsIfUnchanged(catalog, health.models)).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: { source: "provider", sourceId: worker.id, modelId: "flux-schnell" },
@@ -94,7 +161,7 @@ describe("ComfyUI GPU Worker adapter, model fetching, and >4MB reference image a
       tts: null,
     });
 
-    const demo = projects.openDemoProject();
+    const demo = projects.createProject({ name: "Worker 兼容性", aspectRatio: "16:9" });
     const shotId = demo.shots[0]!.id;
     let videoPostCount = 0;
     let videoReady = false;

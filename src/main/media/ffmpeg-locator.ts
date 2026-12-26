@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { findMediaPair, mediaLocations } from "./media-tool-pair";
 import path from "node:path";
 import type { FfmpegStatus } from "../../shared/ipc-contract";
 
@@ -214,91 +214,27 @@ export async function runMediaBinaryBuffer(
   });
 }
 
-function candidateBinaries(kind: "ffmpeg" | "ffprobe"): string[] {
-  const ext = process.platform === "win32" ? ".exe" : "";
-  const envKey = kind === "ffmpeg" ? process.env.AIVORA_FFMPEG_PATH : process.env.AIVORA_FFPROBE_PATH;
-  const list: string[] = [];
-  if (envKey?.trim()) list.push(envKey.trim());
-
-  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
-  if (resourcesPath) {
-    list.push(path.join(resourcesPath, "media", `${kind}${ext}`));
-  }
-  list.push(path.resolve("resources", "media", `${kind}${ext}`));
-  list.push(`${kind}${ext}`);
-  if (ext) list.push(kind);
-  return list;
-}
-
-async function resolveBinary(kind: "ffmpeg" | "ffprobe"): Promise<{ path: string; version: string } | null> {
-  for (const candidate of candidateBinaries(kind)) {
-    if ((candidate.includes("/") || candidate.includes("\\")) && !existsSync(candidate)) {
-      continue;
-    }
-    try {
-      const { stdout } = await runMediaBinary(candidate, ["-version"], { timeoutMs: 8000 });
-      const firstLine = stdout.split(/\r?\n/)[0]?.trim() || "available";
-      return { path: candidate, version: firstLine };
-    } catch {
-      // Try next candidate
-    }
-  }
-  return null;
-}
-
-let cachedFfmpegProbe: { key: string; status: FfmpegStatus } | null = null;
+let cachedFfmpegProbe: Awaited<ReturnType<typeof findMediaPair>> | undefined;
 let inflightFfmpegProbe: { key: string; promise: Promise<FfmpegStatus> } | null = null;
 
-function buildFfmpegProbeCacheKey(): string {
-  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? "";
-  return `${process.env.AIVORA_FFMPEG_PATH ?? ""}|${process.env.AIVORA_FFPROBE_PATH ?? ""}|${resourcesPath}`;
-}
-
-function isCachedBinaryStillPresent(binPath: string | null): boolean {
-  if (!binPath) return false;
-  if (binPath.includes("/") || binPath.includes("\\")) return existsSync(binPath);
-  return true;
-}
-
 export async function probeFfmpegStatus(options?: { forceRefresh?: boolean }): Promise<FfmpegStatus> {
-  const key = buildFfmpegProbeCacheKey();
-  if (
-    !options?.forceRefresh &&
-    cachedFfmpegProbe &&
-    cachedFfmpegProbe.key === key &&
-    cachedFfmpegProbe.status.available &&
-    isCachedBinaryStillPresent(cachedFfmpegProbe.status.ffmpegPath) &&
-    isCachedBinaryStillPresent(cachedFfmpegProbe.status.ffprobePath)
-  ) {
-    return cachedFfmpegProbe.status;
-  }
-  if (!options?.forceRefresh && inflightFfmpegProbe && inflightFfmpegProbe.key === key) {
-    return inflightFfmpegProbe.promise;
-  }
-
-  const runProbe = async (): Promise<FfmpegStatus> => {
-    const [ffmpeg, ffprobe] = await Promise.all([resolveBinary("ffmpeg"), resolveBinary("ffprobe")]);
-    if (!ffmpeg || !ffprobe) {
-      return {
-        available: false,
-        ffmpegPath: ffmpeg?.path ?? null,
-        ffprobePath: ffprobe?.path ?? null,
-        version: null,
-        message: "未检测到可用的 FFmpeg / FFprobe，请安装 FFmpeg 或放入 resources/media 目录。",
-      };
-    }
-    const status: FfmpegStatus = {
-      available: true,
-      ffmpegPath: ffmpeg.path,
-      ffprobePath: ffprobe.path,
-      version: ffmpeg.version,
-      message: "FFmpeg 导出引擎已就绪",
-    };
-    cachedFfmpegProbe = { key, status };
-    return status;
-  };
-
-  const promise = runProbe().finally(() => {
+  const runtime = process as NodeJS.Process & { resourcesPath?: string; defaultApp?: boolean };
+  const locations = mediaLocations({
+    resources: runtime.resourcesPath,
+    winRelease: process.platform === "win32" && process.arch === "x64" && !!runtime.resourcesPath && !runtime.defaultApp,
+    ffmpeg: process.env.AIVORA_FFMPEG_PATH,
+    ffprobe: process.env.AIVORA_FFPROBE_PATH,
+    searchPath: process.env.PATH ?? "",
+  });
+  const key = JSON.stringify(locations);
+  if (!options?.forceRefresh && inflightFfmpegProbe?.key === key) return inflightFfmpegProbe.promise;
+  if (options?.forceRefresh) cachedFfmpegProbe = undefined;
+  const probe = (file: string) => runMediaBinary(file, ["-version"], { timeoutMs: 8000 }).then(r => r.stdout);
+  const promise: Promise<FfmpegStatus> = findMediaPair(locations, probe, cachedFfmpegProbe).then(result => {
+    if (inflightFfmpegProbe?.promise === promise)
+      cachedFfmpegProbe = result.status.available ? result : undefined;
+    return result.status;
+  }).finally(() => {
     if (inflightFfmpegProbe?.promise === promise) inflightFfmpegProbe = null;
   });
   inflightFfmpegProbe = { key, promise };

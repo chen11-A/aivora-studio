@@ -113,6 +113,7 @@ describe("Worker Capability Registry v2 & Open-Source Compliance Stack", () => {
     vi.useFakeTimers();
     try {
       const caps = rememberWorkerCapabilitiesV2("https://worker.test/", "token-1", {
+        version: "aivora-worker-capabilities-v2",
         referenceImages: true,
         referenceVideo: true,
         ttsModels: ["cosyvoice-2.0", "gpt-sovits"],
@@ -147,12 +148,17 @@ describe("Worker Capability Registry v2 & Open-Source Compliance Stack", () => {
       expect(checkWorkerCapabilityMode(caps, "cosyvoice-2.0", "tts", "zero_shot_clone").supported).toBe(true);
       expect(checkWorkerCapabilityMode(caps, "gpt-sovits", "tts").supported).toBe(true);
       expect(checkWorkerCapabilityMode(caps, "musetalk-1.5", "lipsync").supported).toBe(true);
-      expect(checkWorkerCapabilityMode(caps, "rife-v4.25", "video", "optical_bridge").supported).toBe(true);
+      expect(checkWorkerCapabilityMode(caps, "rife-v4.25", "video", "optical_bridge").supported).toBe(false);
+      expect(checkWorkerCapabilityMode(caps, "unknown", "video", "multimodal_ref").supported).toBe(false);
 
       vi.advanceTimersByTime(300_001);
       expect(getWorkerCapabilitiesV2("https://worker.test", "token-1")).toBeNull();
 
-      rememberWorkerCapabilitiesV2("https://worker.test", "token-1", { ttsModels: ["cosyvoice-2.0"] });
+      expect(rememberWorkerCapabilitiesV2("https://worker.test", "token-1", { ttsModels: ["cosyvoice-2.0"] })).toBeNull();
+      rememberWorkerCapabilitiesV2("https://worker.test", "token-1", {
+        version: "aivora-worker-capabilities-v2", ttsModels: ["cosyvoice-2.0"],
+      });
+      expect(getWorkerCapabilitiesV2("https://worker.test", "token-1")).not.toBeNull();
       clearWorkerCapabilitiesV2("https://worker.test", "token-1");
       expect(getWorkerCapabilitiesV2("https://worker.test", "token-1")).toBeNull();
     } finally {

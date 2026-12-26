@@ -6,6 +6,7 @@ import type {
 } from "../../shared/types/v24-cinematics";
 import { runMediaBinary } from "./ffmpeg-locator";
 import { BASE_FFMPEG, VIDEO_ENC } from "./ffmpeg-presets";
+import { mediaFileRevision } from "./media-tool-pair";
 
 const ENCODER_LABELS: Record<HardwareEncoderId, string> = {
   h264_nvenc: "NVIDIA NVENC 硬件加速",
@@ -15,7 +16,7 @@ const ENCODER_LABELS: Record<HardwareEncoderId, string> = {
   libx264: "CPU 确定性软编（libx264）",
 };
 
-const probeCache = new Map<string, HardwareEncoderProbeResult>();
+const probeCache = new Map<string, { revision: string; result: HardwareEncoderProbeResult }>();
 
 function adaptiveCpuThreads(): string {
   const count = Math.max(2, Math.min(6, cpus().length || 2));
@@ -102,9 +103,10 @@ export async function probeHardwareEncoders(
   ffmpegPath: string,
   forceRefresh = false,
 ): Promise<HardwareEncoderProbeResult> {
-  if (!forceRefresh && probeCache.has(ffmpegPath)) {
-    return probeCache.get(ffmpegPath)!;
-  }
+  const revision = mediaFileRevision(ffmpegPath);
+  const cached = probeCache.get(ffmpegPath);
+  if (!forceRefresh && revision && cached?.revision === revision) return cached.result;
+  probeCache.delete(ffmpegPath);
   const candidates: Array<Exclude<HardwareEncoderId, "libx264">> =
     process.platform === "win32"
       ? ["h264_nvenc", "h264_qsv", "h264_amf"]
@@ -123,7 +125,8 @@ export async function probeHardwareEncoders(
   if (cpuReason === null) available.push("libx264");
   else unavailableReasons.libx264 = cpuReason;
   const selectedAutoEncoder = available[0];
-  if (!selectedAutoEncoder) throw new Error(`没有可用的视频编码器：${cpuReason ?? "未知原因"}`);
+  if (!selectedAutoEncoder)
+    throw new Error(`硬件编码和 CPU 编码均不可用，请修复带 libx264 的 FFmpeg 后重新检测。原因：${cpuReason ?? "未知原因"}`);
   const result: HardwareEncoderProbeResult = {
     availableEncoders: available,
     selectedAutoEncoder,
@@ -131,7 +134,11 @@ export async function probeHardwareEncoders(
     probedAt: new Date().toISOString(),
     unavailableReasons,
   };
-  probeCache.set(ffmpegPath, result);
+  if (revision) {
+    if (mediaFileRevision(ffmpegPath) !== revision)
+      throw new Error("检测期间 FFmpeg 文件发生变化，请重新检测。");
+    probeCache.set(ffmpegPath, { revision, result });
+  }
   return result;
 }
 

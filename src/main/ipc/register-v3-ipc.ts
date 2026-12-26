@@ -145,6 +145,7 @@ export function registerV3IpcHandlers(deps: {
     if (!binding || binding.source !== "provider") return { ok: false, message: "请先在「模型中心 → 对口型 Lip-Sync」配置云端或本地对口型服务。" };
     const creds = deps.globalConfig.getProviderCredentials(binding.sourceId);
     if (!creds || !creds.view.enabled) return { ok: false, message: "对口型服务未启用。" };
+    if (creds.view.protocol === "comfy-worker") return { ok: false, message: "ComfyUI Worker 未验证正式口型能力，请在模型中心另选对口型服务。" };
     const videoTake = resolveActiveVisualTake(shot, ws.takes);
     const speechTake = resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take;
     if (!videoTake || videoTake.kind !== "video") return { ok: false, message: "请先为该镜头生成或导入视频。" };
@@ -158,8 +159,7 @@ export function registerV3IpcHandlers(deps: {
     if (isKling && (binding.modelId !== "kling-lip-sync" || !creds.apiKey.trim() || !creds.secondaryKey?.trim())) {
       return { ok: false, message: "可灵对口型需要显式配置 kling-lip-sync 模型和完整的双密钥。" };
     }
-    if (!creds.view.models.includes(binding.modelId) || (!isKling &&
-        !["lipsync-cloud", "lipsync-worker", "comfy-worker"].includes(creds.view.protocol))) {
+    if (!creds.view.models.includes(binding.modelId) || (!isKling && !["lipsync-cloud", "lipsync-worker"].includes(creds.view.protocol))) {
       return { ok: false, message: "所选协议不支持对口型，请重新选择。" };
     }
     return runPaidMediaTool({

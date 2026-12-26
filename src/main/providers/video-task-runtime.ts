@@ -123,19 +123,14 @@ async function verifyTempMp4WithFfprobe(
 ): Promise<void> {
   if (skipProbe) return;
   const ff = await probeFfmpegStatus();
-  if (ff.available && ff.ffprobePath) {
-    const { stdout } = await runMediaBinary(ff.ffprobePath, [
-      "-v",
-      "error",
-      "-show_streams",
-      "-of",
-      "json",
-      tmpPath,
-    ]);
-    const parsed = JSON.parse(stdout) as { streams?: Array<{ codec_type?: string }> };
-    if (!parsed.streams?.some((s) => s.codec_type === "video")) {
-      throw new Error(invalidStreamMessage ?? "下载的视频文件经 ffprobe 校验缺少有效视频流");
-    }
+  if (!ff.available || !ff.ffprobePath)
+    throw new Error(`回片未完成验流。${ff.message} 请恢复后查原单，勿重复提交。`);
+  const { stdout } = await runMediaBinary(ff.ffprobePath, [
+    "-v", "error", "-show_streams", "-of", "json", tmpPath,
+  ]);
+  const parsed = JSON.parse(stdout) as { streams?: Array<{ codec_type?: string }> };
+  if (!parsed.streams?.some((s) => s.codec_type === "video")) {
+    throw new Error(invalidStreamMessage ?? "下载的视频文件经 ffprobe 校验缺少有效视频流");
   }
 }
 
@@ -162,14 +157,9 @@ export async function saveAndVerifyMp4Bytes(input: {
   const fileName = `${sha.slice(0, 16)}.mp4`;
   const target = path.join(assetsDir, fileName);
 
-  if (existsSync(target)) {
-    try {
-      if (statSync(target).size >= minBytes) {
-        return { mediaPath: `assets/${fileName}`, mediaSha256: sha };
-      }
-    } catch {
-      // Fall through to fresh temp write + verification
-    }
+  if (existsSync(target) && statSync(target).size >= minBytes) {
+    await verifyTempMp4WithFfprobe(target, input.skipProbe, input.invalidStreamMessage);
+    return { mediaPath: `assets/${fileName}`, mediaSha256: sha };
   }
 
   const tmpPath = path.join(assetsDir, `.vid_${randomUUID().slice(0, 8)}_${fileName}`);

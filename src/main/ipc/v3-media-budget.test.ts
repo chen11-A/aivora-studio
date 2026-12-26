@@ -64,7 +64,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function setup(channel: string) {
+function setup(channel: string, lipProtocol = "lipsync-worker") {
   base = mkdtempSync(join(tmpdir(), "budget-v3-"));
   projects = new ProjectStore(base);
   const ws = projects.createProject({ name: "预算隔离", aspectRatio: "16:9" });
@@ -83,7 +83,7 @@ function setup(channel: string) {
   const route = (sourceId: string) => ({ source: "provider", sourceId, modelId: "test" });
   const globalConfig = {
     identity: { generation: () => "fixture" },
-    getSnapshot: () => ({ routing: { lipsync: route("lipsync-worker"), sts: route("sts-elevenlabs"), image: route("openai-image") } }),
+    getSnapshot: () => ({ routing: { lipsync: route(lipProtocol), sts: route("sts-elevenlabs"), image: route("openai-image") } }),
     getProviderCredentials: (protocol: string) => ({
       view: { protocol, models: ["test"], name: "fixture", enabled: true, baseUrl: "https://mock.invalid" }, apiKey: "fixture",
     }),
@@ -101,6 +101,13 @@ function setup(channel: string) {
   ));
   return { projectId, shotId, submit, send, rows, dir: ws.dirPath };
 }
+
+it("旧 ComfyUI 口型绑定不预占、不发送", async () => {
+  const { submit, send, rows } = setup(channels.RUN_LIPSYNC_JOB, "comfy-worker");
+  expect(await submit()).toMatchObject({ ok: false, message: expect.stringContaining("未验证正式口型能力") });
+  expect(send).not.toHaveBeenCalled();
+  expect(rows()).toHaveLength(0);
+});
 
 it.each(actions)("%s 预占后改价或冻结均不得派发", async channel => {
   const { projectId, submit, send, rows } = setup(channel);

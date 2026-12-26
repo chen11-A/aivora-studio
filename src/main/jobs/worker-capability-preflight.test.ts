@@ -38,6 +38,8 @@ it("blocks the real desktop plan before POST and accepts explicit first-frame re
   const config = new GlobalConfigStore(path.join(root, "config"), vault);
   try {
     const provider = config.saveProvider({ name: "Worker", protocol: "comfy-worker", baseUrl: "https://worker.test", models: ["wan2.2-i2v-5b"], apiKey: "key", enabled: true });
+    const catalog = config.getProviderCredentials(provider.id, "catalog")!;
+    expect(config.saveProviderModelsIfUnchanged(catalog, provider.models)).toBe(true);
     config.updateRouting({ script: null, image: null, video: { source: "provider", sourceId: provider.id, modelId: "wan2.2-i2v-5b" }, tts: null });
     const ws = projects.createProject({ name: "Worker 模式", aspectRatio: "16:9" });
     const shotId = ws.shots[0]!.id;
@@ -70,5 +72,9 @@ it("blocks the real desktop plan before POST and accepts explicit first-frame re
     expect(sent[0]!.body.reference_video_base64).toBe(referenceBytes.toString("base64"));
     projects.updateShot({ projectId: ws.project.id, shotId, videoGenMode: "first_frame", referenceVideoPath: null });
     expect(queue.preparePlan({ projectId: ws.project.id, shotId, kind: "video" }).canRun).toBe(true);
+    await probeComfyWorkerHealth({ baseUrl: "https://worker.test", apiKey: "key" }, async () =>
+      Response.json({ ok: true, models: provider.models, aivora_capabilities: { version: "future" } }));
+    expect(queue.preparePlan({ projectId: ws.project.id, shotId, kind: "video" }).canRun).toBe(false);
+    expect(sent).toHaveLength(1);
   } finally { projects.closeAll(); config.close(); rmSync(root, { recursive: true, force: true }); }
 });

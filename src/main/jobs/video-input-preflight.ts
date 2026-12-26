@@ -2,7 +2,7 @@ import type { VideoGenMode } from "../../shared/types/domain";
 import type { GlobalConfigStore } from "../storage/global-store";
 import { clampSeedanceDurationSec } from "../providers/seedance-adapter";
 import { clampKlingDurationStr } from "../providers/kling-adapter";
-import { getWorkerCapabilities } from "../providers/worker-capabilities";
+import { workerVideoCapabilityError } from "../providers/worker-capabilities";
 import { runLiveVideoProviderPreflight } from "./live-preprod-gate";
 
 export function videoInputBlockingReason(input: { mode: VideoGenMode; hasFirst: boolean; hasReference: boolean; endPath: string | null; endHash: string | null; referenceVideoPath: string | null; referenceVideoHash: string | null }): string | null {
@@ -26,19 +26,23 @@ export function preparedVideoPreflight(input: Omit<Parameters<typeof runLiveVide
   if (input.protocol === "gemini-official" && mode === "multimodal_ref" && input.referenceRoles.length > 6)
     return { ok: false as const, reason: "当前 Google 接口最多提交 6 张参考图，请减少后重新确认。" };
   if (input.protocol === "comfy-worker") {
-    if (mode === "first_last") return { ok: false as const, reason: "Worker 当前没有独立的尾帧槽，请明确改选后重新确认。" };
-    if (mode === "multimodal_ref" && input.referenceRoles.length > 6)
-      return { ok: false as const, reason: "当前 Worker 对接最多列明 6 张参考图，请减少后重新确认，不会自动截断。" };
-    if (mode === "first_frame") return { ok: true as const, notice: "Worker 仅发送主图和文字，不发送其他图片或运动参考。" };
+    const creds = input.providerId ? input.globalConfig.getProviderCredentials(input.providerId) : null;
+    if (!creds) return { ok: false as const, reason: "Worker 连接待核，请在模型中心刷新目录。" };
+    const reason = workerVideoCapabilityError(creds.view.baseUrl, creds.apiKey, input.modelId, {
+      videoGenMode: mode, referenceItems: input.referenceRoles, hasReferenceVideo: input.hasReferenceVideo,
+      hasPrimary: input.hasFirstFrame,
+    });
+    if (reason) return { ok: false as const, reason };
+    return { ok: true as const, notice: mode === "first_frame"
+      ? "Worker 仅发送主图和文字，不发送其他图片或运动参考。"
+      : "Worker 已声明接受所选参考输入，实际画面遵循仍需人工复核。" };
   }
   if (input.protocol === "seedance-video" && (input.durationSec > clampSeedanceDurationSec(input.modelId, input.durationSec) ||
       (mode === "multimodal_ref" && input.referenceRoles.length > 9)))
     return { ok: false as const, reason: "即梦生成时长或参考数量超出当前档位，请先拆镜或减少参考图。" };
   if (input.protocol === "kling-video" && input.durationSec > Number(clampKlingDurationStr(input.modelId, input.durationSec)))
     return { ok: false as const, reason: "可灵当前档位生成长度不足，请先拆镜或缩短时长。" };
-  const creds = input.protocol === "comfy-worker" && input.providerId ? input.globalConfig.getProviderCredentials(input.providerId) : null;
   return runLiveVideoProviderPreflight({ ...input,
-    workerCapability: creds ? getWorkerCapabilities(creds.view.baseUrl, creds.apiKey, input.modelId) : null,
     subjectImageCount: input.videoGenMode === "multimodal_ref" ? input.referenceRoles.length : input.referenceRoles.filter((role) => role !== "first_frame" && role !== "last_frame").length,
   });
 }

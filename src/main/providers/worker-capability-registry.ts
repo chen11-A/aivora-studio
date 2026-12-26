@@ -14,9 +14,11 @@ import {
 import type { CapabilityKey } from "../../shared/types/provider";
 
 const DEFAULT_TTL_MS = 5 * 60_000;
+export const WORKER_CAPS_V1 = "aivora-worker-capabilities-v1";
+export const WORKER_CAPS_V2 = "aivora-worker-capabilities-v2";
 const capabilityRegistryCache = new Map<string, { expiresAt: number; capabilities: WorkerCapabilitiesV2 }>();
 
-function registryCacheKey(baseUrl: string, apiKey: string): string {
+export function registryCacheKey(baseUrl: string, apiKey: string): string {
   return createHash("sha256")
     .update(JSON.stringify([baseUrl.trim().replace(/\/+$/, ""), apiKey]))
     .digest("hex");
@@ -75,42 +77,45 @@ function extractLegacyVideoInputFlags(rawCaps: Record<string, unknown> | null): 
  * Preserves backward compatibility with v1 `referenceImages` / `referenceVideo` and `models[].video_inputs`.
  */
 export function parseWorkerHealthV2(raw: unknown): WorkerCapabilitiesV2 | null {
-  const root = asRecord(raw);
-  if (!root) return null;
-  const nestedCaps = asRecord(root.aivora_capabilities);
+  const response = asRecord(raw);
+  if (!response || response.ok === false || response.comfy_reachable === false) return null;
+  // A health envelope may mirror the descriptor fields. Only its versioned payload is authoritative.
+  const nestedCaps = asRecord(response.aivora_capabilities);
+  if ("aivora_capabilities" in response && !nestedCaps) return null;
+  const root = nestedCaps ?? response;
+  if (root.version !== undefined && root.version !== WORKER_CAPS_V1 && root.version !== WORKER_CAPS_V2) return null;
+  if (nestedCaps && !root.version) return null;
 
-  const rawDescriptors = root.modelDescriptors ?? nestedCaps?.modelDescriptors;
+  const rawDescriptors = root.modelDescriptors;
   const modelDescriptors = parseDescriptors(rawDescriptors);
+  if (rawDescriptors !== undefined && (!Array.isArray(rawDescriptors) || !modelDescriptors ||
+      modelDescriptors.length !== rawDescriptors.length ||
+      new Set(modelDescriptors.map(item => item.id)).size !== modelDescriptors.length)) return null;
 
-  const rawTtsModels = root.ttsModels ?? root.tts_models ?? nestedCaps?.ttsModels ?? nestedCaps?.tts_models;
+  const rawTtsModels = root.ttsModels ?? root.tts_models;
   const ttsModels = stringListOrUndefined(rawTtsModels);
 
-  const rawLipsyncModels =
-    root.lipsyncModels ?? root.lipsync_models ?? nestedCaps?.lipsyncModels ?? nestedCaps?.lipsync_models;
+  const rawLipsyncModels = root.lipsyncModels ?? root.lipsync_models;
   const lipsyncModels = stringListOrUndefined(rawLipsyncModels);
 
-  const rawVramMb = root.vramMb ?? root.vram_mb ?? nestedCaps?.vramMb ?? nestedCaps?.vram_mb;
+  const rawVramMb = root.vramMb ?? root.vram_mb;
   const vramMb =
     typeof rawVramMb === "number" && Number.isFinite(rawVramMb) && rawVramMb >= 0
       ? Math.round(rawVramMb)
       : undefined;
 
-  const rawVramTier = root.vramTier ?? root.vram_tier ?? nestedCaps?.vramTier ?? nestedCaps?.vram_tier;
+  const rawVramTier = root.vramTier ?? root.vram_tier;
   const parsedTier = VramTierSchema.safeParse(rawVramTier);
   const vramTier: VramTier | undefined = parsedTier.success
     ? parsedTier.data
     : (inferVramTierFromMb(vramMb) ?? undefined);
 
-  const rawOpticalBridge =
-    root.supportsOpticalBridge ??
-    root.supports_optical_bridge ??
-    nestedCaps?.supportsOpticalBridge ??
-    nestedCaps?.supports_optical_bridge;
+  const rawOpticalBridge = root.supportsOpticalBridge ?? root.supports_optical_bridge;
   const supportsOpticalBridge = typeof rawOpticalBridge === "boolean" ? rawOpticalBridge : undefined;
 
-  const legacyFlags = extractLegacyVideoInputFlags(nestedCaps ?? root);
-  const explicitRefImages = root.referenceImages ?? nestedCaps?.referenceImages;
-  const explicitRefVideo = root.referenceVideo ?? nestedCaps?.referenceVideo;
+  const legacyFlags = extractLegacyVideoInputFlags(root);
+  const explicitRefImages = root.referenceImages;
+  const explicitRefVideo = root.referenceVideo;
 
   const referenceImages =
     typeof explicitRefImages === "boolean"
@@ -143,7 +148,9 @@ export function rememberWorkerCapabilitiesV2(
 ): WorkerCapabilitiesV2 | null {
   const key = registryCacheKey(baseUrl, apiKey);
   capabilityRegistryCache.delete(key);
-  if (raw === null || raw === undefined) return null;
+  const root = asRecord(raw);
+  const payload = asRecord(root?.aivora_capabilities) ?? root;
+  if (payload?.version !== WORKER_CAPS_V2 && payload?.version !== WORKER_CAPS_V1) return null;
   const parsed = parseWorkerHealthV2(raw);
   if (!parsed) return null;
   capabilityRegistryCache.set(key, {
@@ -254,20 +261,11 @@ export function checkWorkerCapabilityMode(
 
   const descriptorHit = caps.modelDescriptors?.find((d) => d.id === modelId);
   if (descriptorHit) {
+    if (requiredMode && !descriptorHit.supportedModes.includes(requiredMode))
+      return { supported: false, reason: `模型「${modelId}」未声明支持 ${requiredMode}。` };
     const descriptorMatchesTts = requiredCapability === "tts" && descriptorHit.capability === "speech";
     const descriptorMatchesScript = requiredCapability === "script" && descriptorHit.capability === "text";
-    if (descriptorMatchesTts || descriptorMatchesScript) {
-      const modeOk =
-        !requiredMode ||
-        descriptorHit.supportedModes.length === 0 ||
-        descriptorHit.supportedModes.includes(requiredMode);
-      return modeOk
-        ? { supported: true }
-        : {
-            supported: false,
-            reason: `模型「${modelId}」不支持能力 ${requiredCapability}${requiredMode ? ` (${requiredMode})` : ""}。`,
-          };
-    }
+    if (descriptorMatchesTts || descriptorMatchesScript) return { supported: true };
 
     const descriptorVerdict = modelSupportsCapabilityMode(
       caps.modelDescriptors,
@@ -296,14 +294,10 @@ export function checkWorkerCapabilityMode(
   }
   if (requiredCapability === "video") {
     if (requiredMode === "optical_bridge" || requiredMode === "vfi") {
-      return caps.supportsOpticalBridge
-        ? { supported: true }
-        : { supported: false, reason: "Worker 未开启 RIFE 光流补帧/转场桥接。" };
+      return { supported: false, reason: "Worker 未声明该模型的光流补帧/转场桥接能力。" };
     }
     if (requiredMode === "multimodal_ref") {
-      return caps.referenceImages || caps.referenceVideo
-        ? { supported: true }
-        : { supported: false, reason: "Worker 未声明支持多参考输入。" };
+      return { supported: false, reason: "Worker 未声明该模型支持多参考输入。" };
     }
   }
   return { supported: null };

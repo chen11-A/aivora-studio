@@ -331,12 +331,7 @@ export function registerV24CinematicsIpc(deps: {
     async (): Promise<HardwareEncoderProbeResult> => {
       const ff = await probeFfmpegStatus();
       if (!ff.available || !ff.ffmpegPath) {
-        return {
-          availableEncoders: ["libx264"],
-          selectedAutoEncoder: "libx264",
-          label: "CPU 确定性软编（libx264）",
-          probedAt: new Date().toISOString(),
-        };
+        throw new Error(ff.message || "未找到配套媒体工具，不能确认编码器。");
       }
       return probeHardwareEncoders(ff.ffmpegPath);
     },

@@ -22,6 +22,7 @@ export function ExportAdvancedOptions(props: {
   const showToast = useStudioStore((s) => s.showToast);
 
   const [probe, setProbe] = useState<HardwareEncoderProbeResult | null>(null);
+  const [probeFailed, setProbeFailed] = useState(false);
   const [packExporting, setPackExporting] = useState(false);
   const [packResult, setPackResult] = useState<ExportFinishingPackResponse | null>(null);
 
@@ -32,7 +33,7 @@ export function ExportAdvancedOptions(props: {
       .then((res) => {
         if (!cancelled) setProbe(res);
       })
-      .catch(() => undefined);
+      .catch(() => { if (!cancelled) setProbeFailed(true); });
     return () => {
       cancelled = true;
     };
@@ -81,7 +82,7 @@ export function ExportAdvancedOptions(props: {
             data-testid="hw-encoder-probe-badge"
             className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]"
           >
-            {probe ? probe.label : "正在探测编码器…"}
+            {probe ? probe.label : probeFailed ? "无法确认编码器，请检查 FFmpeg 与 FFprobe 后重新打开" : "正在探测编码器…"}
           </span>
         </div>
         {probe?.unavailableReasons && Object.keys(probe.unavailableReasons).length > 0 && (
