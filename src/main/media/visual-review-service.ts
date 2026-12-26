@@ -9,7 +9,7 @@ import {
 } from "../../shared/media-selection";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import type { ShotVisualQcReport } from "../../shared/types/v3-production";
-import { computeVisualReviewInputDigest } from "../../shared/visual-review-digest";
+import { computeVisualReviewInputDigest, visualReviewLedgerDigest } from "../../shared/visual-review-digest";
 import type { OAuthManager } from "../auth/auth-manager";
 import { consumeAuxiliaryApproval } from "../jobs/auxiliary-approval";
 import { sha256FileSyncChunked } from "../storage/cas-file";
@@ -22,6 +22,7 @@ import {
   computeMediaPerceptualSignature,
   hammingDistanceHex64,
 } from "./perceptual-frame-hash";
+import { sourceScreening } from "./short-occlusion-scan";
 import { visualReviewSpec } from "../skills/visual-spec-snapshot";
 import { buildVisionPrompt } from "./visual-review-prompt";
 import { persistShotVisualReview } from "./visual-review-records";
@@ -182,8 +183,8 @@ export async function inspectShotVisuals(deps: {
   }
 
   const sha = sha256FileSyncChunked(absPath);
-  if (candidate?.mediaSha256 && /^[a-f0-9]{64}$/i.test(candidate.mediaSha256) && candidate.mediaSha256.toLowerCase() !== sha) {
-    return { ok: false, message: "候选文件已更换，请重新导入。" };
+  if (activeTake?.mediaSha256 && /^[a-f0-9]{64}$/i.test(activeTake.mediaSha256) && activeTake.mediaSha256.toLowerCase() !== sha) {
+    return { ok: false, message: candidate ? "候选文件已更换，请重新导入。" : "采用文件已更换，请重新导入并复核。" };
   }
   if (assertApproval && sha !== assertApproval.targetSha) {
     return { ok: false, message: "已确认的审片素材发生变化，请重新预览并确认。" };
@@ -200,6 +201,7 @@ export async function inspectShotVisuals(deps: {
   let startSec = isVideo ? win.trimInSec : 0;
   let endSec = isVideo ? win.trimOutSec : Math.max(1, shot.durationSec);
   let sampleTimesSec: number[] = [];
+  const scan = isVideo ? await sourceScreening({ file: absPath, start: startSec, end: endSec }, win.playbackRate, localIssues) : "";
 
   if (isVideo) {
     try {
@@ -261,6 +263,7 @@ export async function inspectShotVisuals(deps: {
         : null;
     if (
       !currentShot ||
+      computeVisualReviewInputDigest(current, shot.id, currentSnap) + spec.digestSuffix !== baseDigest ||
       (candidate && !current.takes.some(t => t.id === candidate.id && t.shotId === shot.id && !t.rejected &&
         t.kind === "video" && t.mediaPath === candidate.mediaPath && t.mediaSha256 === candidate.mediaSha256)) ||
       computeEpisodeExportSnapshotDigest(current, shot.episodeId) !== initialSnapshot ||
@@ -298,7 +301,7 @@ export async function inspectShotVisuals(deps: {
     const checkedAt = new Date().toISOString();
     const basis = spec.label ? spec.label + (meta.localOnly ? "（仅记录版本，未核验风格）。" : "（按规范文字审阅）。") : "";
     const decoratedSummary = basis + (isVideo
-      ? `裁后源片九帧抽样（${startSec.toFixed(2)}–${endSec.toFixed(2)} 秒），未逐帧检查；关键动作与最终成片仍需人工复核。${summary}`
+      ? `裁后源片九帧抽样（${startSec.toFixed(2)}–${endSec.toFixed(2)} 秒），${scan}最终调色、叠层和声音请另查导出文件。${summary}`
       : `单张画面检查，最终成片仍需人工复核。${summary}`);
     const report: ShotVisualQcReport = {
       firstFrameDHashDistance,
@@ -338,7 +341,7 @@ export async function inspectShotVisuals(deps: {
   const reviewContext = createHash("sha256")
     .update(
       JSON.stringify({
-        snapshot: inputDigest,
+        snapshot: visualReviewLedgerDigest(ws, shot.id, snap) + spec.digestSuffix,
         prompt,
         binding,
         account: chatGptAccount?.accountLabel,
@@ -350,7 +353,7 @@ export async function inspectShotVisuals(deps: {
     .digest("hex");
   // Partition cache reuse without changing the existing UNKNOWN duplicate key.
   const cacheContext = createHash("sha256")
-    .update(JSON.stringify([reviewContext, assertApproval?.outbound, uploadSha])).digest("hex");
+    .update(JSON.stringify([reviewContext, assertApproval?.outbound, uploadSha, inputDigest])).digest("hex");
   const promptVersion = `${VISUAL_REVIEW_PROMPT_VERSION}:${cacheContext}`;
 
   if (!deps.forceRefresh && assertApproval) {
@@ -396,9 +399,9 @@ export async function inspectShotVisuals(deps: {
   if (!assertApproval || !deps.approvalId) {
     const localSummary =
       (localIssues.length > 0
-        ? `本地初筛检出 ${localIssues.length} 项连戏异常。`
+        ? `本地初筛有 ${localIssues.length} 项待复核。`
         : "本地首帧与同场色彩初筛未见可检测异常。") + "未调用云端模型，未检查完整动作或最终成片。";
-    const providerLabel = "本地 FFmpeg dHash + 色彩初筛（0 成本）";
+    const providerLabel = "本地 FFmpeg 画面初筛（0 成本）";
     const report = buildAndSaveQcReport(localIssues, localSummary, {
       localOnly: true,
       score: null,
@@ -472,7 +475,7 @@ export async function inspectShotVisuals(deps: {
       score: parsed.score,
       providerLabel,
       visualQcReport: report,
-      message: parsed.score !== null ? `视觉审片完成（${parsed.score} 分）` : "视觉审片完成",
+      message: parsed.score !== null ? `抽样审阅 ${parsed.score} 分，仍待复核` : "抽样完成，仍待复核",
     };
   } catch (err) {
     return {

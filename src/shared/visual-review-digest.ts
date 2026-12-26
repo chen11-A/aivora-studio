@@ -12,6 +12,28 @@ export function computeVisualReviewInputDigest(
   shotId: string,
   models?: ModelCenterSnapshot | null,
 ): string {
+  const shot = ws.shots.find(s => s.id === shotId);
+  if (!shot) return "";
+  const route = models?.routing.script;
+  const account = route?.source === "oauth" ? models?.oauthAccounts?.find(a => a.providerId === route.sourceId) : null;
+  return deterministicDigestHex(JSON.stringify({
+    version: 2, previous: visualReviewLedgerDigest(ws, shotId, models),
+    project: ws.project.id, target: shot.id, style: ws.project.stylePreset,
+    cast: shot.characterAssetIds, props: shot.propAssetIds, required: shot.requiredRefAssetIds,
+    variants: shot.assetVariantMap, performance: shot.performanceSheet, spatial: shot.spatialBlocking,
+    visibleText: shot.visibleTextConstraint, continuity: shot.continuityPlan,
+    scene: ws.scenes.find(s => s.id === shot.sceneId),
+    account: account && [account.accountLabel, account.status, account.models, account.catalog?.imageInputs],
+  }));
+}
+
+// Preserve the original dispatch identity across review upgrades. A pending provider
+// charge must still block a repeat submission even if the local scanner changed.
+export function visualReviewLedgerDigest(
+  ws: ProjectWorkspace,
+  shotId: string,
+  models?: ModelCenterSnapshot | null,
+): string {
   const shot = ws.shots.find((item) => item.id === shotId);
   if (!shot) return "";
   const binding = models?.routing.script ?? null;

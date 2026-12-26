@@ -9,6 +9,7 @@ import type { ShotVisualQcReport } from "./v3-production";
  * central contract automatically (ipc-contract.ts / ipc-bridge-spec.ts).
  */
 export const V33_EXPORT_IPC_CHANNELS = {
+  READ_SHOT_REVIEW_FRAMES: "aivora:v33:export:read-shot-review-frames",
   PREPARE_AUXILIARY_ACTION: "aivora:v33:export:prepare-auxiliary-action",
   TRANSLATE_EPISODE_SUBTITLES_V33: "aivora:v33:export:translate-subtitles",
   INSPECT_SHOT_VISUALS_V33: "aivora:v33:export:inspect-shot-visuals",
@@ -83,6 +84,8 @@ export type GetShotVisualReviewResult = {
 };
 
 export interface V33ExportDesktopApi {
+  readShotReviewFrames: (input: import("./shot-review-frames").ShotFrameRequest) =>
+    Promise<import("./shot-review-frames").ShotFrameResult>;
   prepareAuxiliaryAction: (input: AuxiliaryActionInput) => Promise<PrepareAuxiliaryActionResult>;
   translateEpisodeSubtitlesV33: (
     input: TranslateEpisodeSubtitlesV33Input,
@@ -104,6 +107,7 @@ export const V33_EXPORT_INVOKE_SPEC: {
   [K in keyof V33ExportDesktopApi]: (typeof V33_EXPORT_IPC_CHANNELS)[keyof typeof V33_EXPORT_IPC_CHANNELS];
 } = {
   prepareAuxiliaryAction: V33_EXPORT_IPC_CHANNELS.PREPARE_AUXILIARY_ACTION,
+  readShotReviewFrames: V33_EXPORT_IPC_CHANNELS.READ_SHOT_REVIEW_FRAMES,
   translateEpisodeSubtitlesV33: V33_EXPORT_IPC_CHANNELS.TRANSLATE_EPISODE_SUBTITLES_V33,
   inspectShotVisualsV33: V33_EXPORT_IPC_CHANNELS.INSPECT_SHOT_VISUALS_V33,
   getShotVisualReview: V33_EXPORT_IPC_CHANNELS.GET_SHOT_VISUAL_REVIEW,

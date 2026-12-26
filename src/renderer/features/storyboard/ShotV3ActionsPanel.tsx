@@ -1,3 +1,4 @@
+import { ShotFrameReview } from "./ShotFrameReview";
 import { FirstFrameCriticalPanel } from "./FirstFrameCriticalPanel";
 
 import { AlertTriangle, AudioLines, Eye, Paintbrush, Palette, Scissors, Sparkles, Wand2 } from "lucide-react";
@@ -45,6 +46,7 @@ export function ShotV3ActionsPanel(props: Parameters<typeof useShotV3ActionsPane
         本地播放和导出预览不调用生成服务。在线生成草稿也可能计费，提交前请核对执行方和费用。
       </p>
 
+      <ShotFrameReview workspace={workspace} shot={shot} />
       {reviewVideoUrl && (
         <div className="border-t border-[var(--border-subtle)] pt-2">
           <button

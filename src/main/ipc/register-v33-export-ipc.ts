@@ -5,6 +5,7 @@ import {
   type TranslateEpisodeSubtitlesV33Input,
 } from "../../shared/types/v33-export-ipc";
 import { prepareAuxiliaryAction } from "../jobs/auxiliary-approval";
+import { readShotReviewFrames } from "../media/shot-review-frames";
 import { confirmTimedVisualReviewInDb } from "../media/export-visual-review-gate";
 import { translateEpisodeSubtitlesForDubbing } from "../media/subtitle-translate-service";
 import { inspectShotVisuals, readShotVisualReviewStatus } from "../media/visual-review-service";
@@ -14,6 +15,8 @@ import type { V33IpcDeps } from "./v33-ipc-deps";
 /** Registers v3.3 Export area ipcMain handlers via createAuthorizedIpcRegistrar(deps.assertAuthorized). */
 export function registerV33ExportIpcHandlers(deps: V33IpcDeps): void {
   const handle = createAuthorizedIpcRegistrar(deps.assertAuthorized);
+  handle(V33_EXPORT_IPC_CHANNELS.READ_SHOT_REVIEW_FRAMES,
+    (input: import("../../shared/types/shot-review-frames").ShotFrameRequest) => readShotReviewFrames(deps, input));
   const fetcher = deps.fetcher ?? fetch;
 
   handle(
