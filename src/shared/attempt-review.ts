@@ -5,6 +5,10 @@ import type { Shot, Take } from "./types/domain";
 
 export function attemptIssue(shot: Shot, rows: ActionAttempt[], failed: boolean,
   duration?: number | null, observations: ReviewObservation[] = []) {
+  if (!failed && shot.performanceSheet?.profile === "hand_object_contact" &&
+      !rows.some(a => a.outcome === "完成") &&
+      !observations.some(o => o.dimension === "动作" && o.finding === "相符"))
+    return "手物接触请至少记录一个实际动作时点或独立完成的尝试。单个时点仅供人工复看。";
   if (!rows.length) return;
   if (!duration || !Number.isFinite(duration)) return "缺少候选源片时长，不能登记动作区间。";
   const trim = resolveShotTrimWindow(shot);
@@ -32,6 +36,15 @@ export function attemptIssue(shot: Shot, rows: ActionAttempt[], failed: boolean,
         rows.some(b => b !== a && b.outcome !== "完成" && b.start < permit.to && b.end > permit.from) ||
         observations.some(o => o.finding !== "相符" && o.at >= permit.from && o.at < permit.to)))
       return "单独许可只限退回版内已完成的局部动作，范围须覆盖该次表演且排除失败、未知与偏差，不能批准整条。";
+  }
+}
+
+export function checkAttemptFrames(attempts: ActionAttempt[], fps:number, count:number) {
+  const at = (t:number) => Math.floor(t * fps + 1e-5);
+  for (const a of attempts) {
+    if (a.outcome !== "完成") continue;
+    if (at(a.contact) >= at(a.motion) || at(a.motion) >= count || a.end*fps > count + 1e-5)
+      throw Error("夹持与带动须在两帧独立画面中，且结束点不能超出实片。请重新定位。");
   }
 }
 

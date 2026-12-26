@@ -1,6 +1,7 @@
 import type { VideoPlanMode } from "./domain";
 
 export type ProductionRow = {
+  performance?: {fixed:string[]; choices:string[]; gaps:string[]; sources:string[]; questions:string[]};
   director?: {
     path: "locked" | "reuse" | "local" | "review" | "generate" | "import";
     target?: VideoPlanMode;

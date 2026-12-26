@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { attemptIssue, authorizedAttempts, reusableAttempts } from "./attempt-review";
+import { attemptIssue, authorizedAttempts, checkAttemptFrames, reusableAttempts } from "./attempt-review";
 import { reviewContext } from "./candidate-review-context";
 import type { ActionAttempt } from "./types/candidate-video-review";
 import type { Shot, Take } from "./types/domain";
@@ -19,10 +19,20 @@ function record(rows:ActionAttempt[], blocked:boolean):Take {
 
 it("never borrows a contact from another attempt or treats an occluded interval as observed", () => {
   expect(attemptIssue(shot,[a,b],false,4)).toBeUndefined();
+  expect(() => checkAttemptFrames([{...b,contact:2.001,motion:2.020}],24,96)).toThrow("两帧");
+  expect(() => checkAttemptFrames([b],24,96)).not.toThrow();
   expect(attemptIssue(shot,[a,{...b,contact:1.1}],false,4)).toBeTruthy();
   expect(attemptIssue(shot,[a,{...b,pauseFrom:1.3}],false,4)).toBeTruthy();
   expect(attemptIssue(shot,[a,b],true,4,[{at:2.2, dimension:"动作", finding:"未知", voice:"未判定", detail:"挡住"}])).toBeTruthy();
   expect(reusableAttempts("p",shot,record([a,b],false))).toEqual([b]);
+});
+
+it("requires a real observation for a new hand-object pass, without promoting a point to a continuous action", () => {
+  const prop = {...shot, performanceSheet:{profile:"hand_object_contact"}} as Shot;
+  expect(attemptIssue(prop,[],false,4)).toBeTruthy();
+  expect(attemptIssue(prop,[],true,4)).toBeUndefined();
+  expect(attemptIssue(prop,[],false,4,[{at:2, dimension:"动作",finding:"相符",voice:"未判定",detail:"夹住"}])).toBeUndefined();
+  expect(attemptIssue(prop,[a],false,4)).toBeTruthy();
 });
 
 it("keeps the full take blocked and revokes the separate excerpt on revision, trim or project change", () => {

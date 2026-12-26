@@ -1,6 +1,9 @@
 import { isEpisodeFrozen } from "../../shared/rework-impact";
 import { observationIssue } from "../../shared/observation-check";
-import { attemptIssue } from "../../shared/attempt-review";
+import { attemptIssue, checkAttemptFrames } from "../../shared/attempt-review";
+import { readFrameClock } from "../media/frame-clock";
+import { probeFfmpegStatus } from "../media/ffmpeg-locator";
+import { resolveConfinedMediaPath } from "../media/media-protocol";
 import { legacyFailureMatches, reviewContext } from "../../shared/candidate-review-context";
 import { isVideoMediaPath } from "../../shared/media-selection";
 import { SaveCandidateReviewSchema, type SaveCandidateReview } from "../../shared/types/candidate-video-review";
@@ -8,6 +11,23 @@ import { hashConfinedFile } from "../jobs/locked-media-integrity";
 import { readCandidateVideoReviews } from "./candidate-video-reviews";
 import { readShotByIdFromDb } from "./project-reader";
 import type { ProjectStore } from "./project-store";
+
+export async function saveReviewedVideo(projects: ProjectStore, raw: SaveCandidateReview) {
+  const data = SaveCandidateReviewSchema.parse(raw);
+  if (!data.attempts?.some(a => a.outcome === "完成")) return saveCandidateReview(projects,data);
+  const ws = projects.openProject(data.projectId);
+  const t = ws.takes.find(x => x.shotId === data.shotId && x.id === data.takeId && x.kind === "video" &&
+    x.mediaSha256 === data.mediaSha256 && !x.rejected);
+  const file = t && resolveConfinedMediaPath(ws.dirPath,t.mediaPath);
+  if (!file || !t || hashConfinedFile(ws.dirPath,t.mediaPath) !== data.mediaSha256.toLowerCase())
+    throw Error("视频来源已变化，请重选原片。");
+  const { ffprobePath } = await probeFfmpegStatus();
+  if (!ffprobePath) throw Error("无法核实动作帧。可先记录独立时点，待有 FFprobe 再核完成动作。");
+  const clock = await readFrameClock(ffprobePath,file);
+  checkAttemptFrames(data.attempts,clock.fps,clock.count);
+  if (projects.openProject(data.projectId).dirPath !== ws.dirPath) throw Error("作品目录已变化，请重新审片。");
+  return saveCandidateReview(projects,data);
+}
 
 export function saveCandidateReview(projects: ProjectStore, raw: SaveCandidateReview) {
   const parsed = SaveCandidateReviewSchema.safeParse(raw);
@@ -43,6 +63,7 @@ export function saveCandidateReview(projects: ProjectStore, raw: SaveCandidateRe
     if (viewing) {
       const ids = new Set(viewing.order.map(t => t.takeId));
       if (ids.size !== viewing.order.length || !ids.has(takeId) ||
+          new Set(viewing.order.map(t => t.hash.toLowerCase())).size !== ids.size ||
           (viewing.reason === "主动比选" && ids.size !== 2))
         throw new Error("请核对实际观看的候选和顺序。");
       for (const item of viewing.order) {

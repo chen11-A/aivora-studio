@@ -16,7 +16,8 @@ export function ActionAttempts(p: Props) {
   const { rows, take, peer, viewing } = p;
   const me = { takeId: take.id, hash: take.mediaSha256 ?? "" };
   const other = peer && peer.id !== take.id && peer.shotId === take.shotId && peer.kind === "video" &&
-    !peer.rejected && peer.mediaSha256 ? { takeId: peer.id, hash: peer.mediaSha256 } : null;
+    !peer.rejected && peer.mediaSha256 && peer.mediaSha256.toLowerCase() !== me.hash.toLowerCase()
+      ? { takeId: peer.id, hash: peer.mediaSha256 } : null;
   function update(a: ActionAttempt, delta: Partial<ActionAttempt>) {
     p.change(rows.map(r => r.id === a.id ? { ...r, localUse: undefined, ...delta } : r));
   }

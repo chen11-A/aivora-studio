@@ -68,6 +68,16 @@ export function ProductionSheetPanel({ plan }: { plan: BatchGenerationPlan }) {
       </label>
       <p>{row.source} · {row.audio}</p>
       <p>当前{modes[row.mode]} · {row.method}</p>
+      {row.performance && Object.values(row.performance).some(list => list.length) &&
+        <details className="rounded border border-[var(--border-subtle)] p-2">
+          <summary className="cursor-pointer">本镜表演 · {row.performance.sources.length} 段可复看 · {row.performance.questions.length} 项待决定</summary>
+          {row.performance.fixed.map((s,n) => <p key={"fixed"+n}>{s}</p>)}
+          {row.performance.choices.map((s,n) => <p key={"choice"+n}>允许变化 · {s}</p>)}
+          {row.performance.gaps.map((s,n) => <p key={"gap"+n}>该版未达标 · {s}</p>)}
+          {row.performance.sources.map((s,n) => <p key={"source"+n}>候选源片 · {s}</p>)}
+          {row.performance.questions.map((s,n) => <p key={"q"+n}>待决定 · {s}</p>)}
+          {!!row.performance.sources.length && <p>回到本镜，在局部补拍中选择动作试排。尚未确认剪点或采用。</p>}
+        </details>}
       {row.director && <>
         <p>依据 · {row.director.triggers.join("、")}</p>
         {!!row.director.uncovered.length && <p>本镜未覆盖风险 · {row.director.uncovered.join("、")}</p>}

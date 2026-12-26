@@ -4,6 +4,7 @@ import { sampleRisksForShot } from "../../shared/creative-risks";
 import { returnedRanges, suggestSample, type SampleOrder } from "../../shared/director-sample";
 import type { SampleCoverage } from "../../shared/types/creative-decision";
 import { chooseMethod } from "./director-method";
+import { performanceBrief } from "./production-performance";
 import { audienceReview } from "../../shared/audience-cues";
 import { readingHint } from "../../shared/reading-plan";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
@@ -23,6 +24,13 @@ export function productionSheet(
 ): ProductionSheet {
   const byShot = new Map(plans.map(plan => [plan.shotId, plan]));
   const names = new Map(ws.assets.map(a => [a.id, a.name]));
+  const reviewed = new Map<string, typeof ws.takes>();
+  for (const t of ws.takes) {
+    if (!t.candidateReview?.verdict) continue;
+    const items = reviewed.get(t.shotId) ?? [];
+    items.push(t);
+    reviewed.set(t.shotId,items);
+  }
   const style = ws.project.stylePreset;
   const film = /电影|写实|实拍/.test(style);
   const comic = /漫画|漫剧|动态漫|插画/.test(style);
@@ -85,6 +93,8 @@ export function productionSheet(
     const director = chooseMethod(ws, shot, mode, restricted, upgrade, sec, state === "available");
     if (request !== null && request + 1 / 60 < win.trimOutSec)
       director.conflicts.push("拟请求时长不足以覆盖源片裁出点，请核对裁窗和供应商时长档");
+    const performance = performanceBrief(ws.project.id,shot,reviewed.get(shot.id) ?? [],visual);
+    if (mode === "video" && !upgrade && performance.sources.length) director.order = false;
     const acknowledged = coverage.filter(c => c.status === "accepted" && c.shotIds.includes(shot.id));
     const risks = sampleRisksForShot(shot, shots[index - 1]);
     director.uncovered = risks.filter(r => !acknowledged.some(c => c.risks.includes(r)));
@@ -94,7 +104,7 @@ export function productionSheet(
     const executor = plan ? [plan.providerLabel, plan.modelId, mode === "video" ? "按视频时长估算" :
       mode === "speech" ? "按待发请求估算" : "按图估算"].filter(Boolean).join(" · ") : "无外发";
     return { shotId: shot.id, title: shot.title, locked: !!shot.locked, mode: shot.videoPlanMode, state,
-      reason, method, alternative, director, source, audio, executor, dependencies: deps, estimatedCents: price };
+      reason, method, alternative, director, performance, source, audio, executor, dependencies: deps, estimatedCents: price };
   });
   const orders = new Map<string, SampleOrder>();
   for (const row of rows) {
