@@ -18,12 +18,7 @@ import {
   quotePaidAction,
   settleBudgetEntry,
 } from "./budget-ledger";
-import {
-  dispatchGenerationJob,
-  downloadRecoveredVideo,
-  queryRecoverableVideoTask,
-  supportsAsyncRecovery,
-} from "./job-dispatcher";
+import { dispatchGenerationJob } from "./job-dispatcher";
 import {
   getJobRow,
   hasPendingJobForInputInDb,
@@ -33,7 +28,6 @@ import {
   recordAssetPortraitCandidateInDb,
   recordSuccessfulTakeInDb,
   resolveTrustedLockedSecrets,
-  settleBudgetByJobIdInDb,
   updateJobRow,
   type LockedProviderSnapshot,
 } from "./job-persistence";
@@ -46,6 +40,7 @@ import { createV33SpatialPlanExtensions } from "./v33-spatial-extensions";
 import { createV33SafetyPlanExtensions } from "./v33-safety-extensions";
 import { createV33StoryPlanExtensions } from "./v33-story-extensions";
 import { recoverImageResult } from "./image-result-recovery";
+import { recoverVideoResult } from "./job-recovery";
 import { getConfiguredRoutingDisplay } from "./routing-display";
 import { lockedModelAvailability } from "./locked-model-availability";
 import { cancelQueuedJob, type InFlightCancelState } from "./cancel-job";
@@ -438,11 +433,19 @@ export class GenerationJobQueue {
     remoteTaskId?: string;
   }): Promise<JobExecutionResult> {
     const job = getJobRow(this.projects, input.projectId, input.jobId);
-    if (!job) throw new Error("找不到指定任务记录");
-    if (job.status !== "unknown" && job.status !== "running") {
-      return { ok: false, job, message: "仅状态未知（UNKNOWN）或运行中的任务需要手动查单找回。" };
+    if (!job || job.projectId !== input.projectId) throw new Error("找不到指定任务记录");
+    if (job.status === "running" || this.inFlightStates.has(job.id) || activeJobIdsForProject(input.projectId).has(job.id)) {
+      return { ok: false, job, message: "原任务仍在运行，请等待完成或刷新任务列表后再找回。" };
     }
-    const taskId = (input.remoteTaskId?.trim() || job.remoteTaskId || "").trim();
+    if (job.status !== "unknown") {
+      return { ok: false, job, message: "仅状态未知（UNKNOWN）的任务需要手动查单找回。" };
+    }
+    const suppliedId = input.remoteTaskId?.trim();
+    const storedId = job.remoteTaskId?.trim();
+    if (storedId && suppliedId && suppliedId !== storedId) {
+      return { ok: false, job, message: "远端任务号与原任务记录不匹配，请使用原记录找回。" };
+    }
+    const taskId = storedId || suppliedId;
     if (!taskId) {
       return { ok: false, job, message: "缺少远端任务号（remote_task_id），请填入任务号后再查单。" };
     }
@@ -450,86 +453,6 @@ export class GenerationJobQueue {
     const imageRecovery = await recoverImageResult(input, job, this.projects, this.globalConfig, this.oauth, this.fetcher, this.inFlightStates.has(job.id));
     if (imageRecovery) return imageRecovery;
 
-    const snapshot = JSON.parse(job.providerSnapshot) as LockedProviderSnapshot;
-    if (!supportsAsyncRecovery(snapshot.protocol)) {
-      return {
-        ok: false,
-        job,
-        message: "当前仅 Google Gemini、可灵、即梦 Seedance、Grok 与 ComfyUI 异步视频任务支持凭任务号查单找回。",
-      };
-    }
-
-    let creds: { apiKey: string; secondaryKey: string | null; trustedBaseUrl: string };
-    try {
-      creds = await resolveTrustedLockedSecrets(snapshot, this.globalConfig, this.oauth, job.kind);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { ok: false, job, message: msg };
-    }
-
-    const res = await queryRecoverableVideoTask(snapshot, creds, taskId, this.fetcher);
-
-    if (res.status === "succeed" && (res.downloadUrl || res.inlineBase64) && job.shotId) {
-      const dir = this.projects.resolveProjectDir(input.projectId)!;
-      let media: { mediaPath: string; mediaSha256: string };
-      try {
-        media = await downloadRecoveredVideo(res, creds, dir, this.fetcher);
-      } catch (err) {
-        const dlErr = err instanceof Error ? err.message : String(err);
-        const keepRecoverable = updateJobRow(this.projects, input.projectId, job.id, {
-          status: "unknown",
-          remoteTaskId: taskId,
-          errorMessage: `远端已生成成功，但拉回本地失败（${dlErr}），任务号已保留，请稍后再次点击「查单找回」重新下载，切勿重发。`,
-        });
-        return { ok: false, job: keepRecoverable, message: keepRecoverable.errorMessage! };
-      }
-      const durationSec = await probeFileDurationSec(path.join(dir, media.mediaPath), "video");
-      const shotId = job.shotId;
-      const done = this.projects.withProjectDb(input.projectId, (db) =>
-        db.transaction(() => {
-          // Another window may already have finished this same lookup while we downloaded.
-          const current = getJobRow(this.projects, input.projectId, job.id);
-          if (current?.status === "succeeded") return current;
-          if (!current || current.status !== "unknown" && current.status !== "running") {
-            throw new Error("任务状态已变化，请刷新任务列表。");
-          }
-          recordSuccessfulTakeInDb(this.projects, {
-            projectId: input.projectId,
-            shotId,
-            kind: "video",
-            media,
-            promptSnapshot: job.summaryText,
-            providerInfo: `${snapshot.providerLabel} · 手动查单找回`,
-            durationSec,
-          });
-          const completed = updateJobRow(this.projects, input.projectId, job.id, {
-            status: "succeeded",
-            remoteTaskId: taskId,
-            progress: 100,
-            errorMessage: null,
-          });
-          settleBudgetByJobIdInDb(this.projects, input.projectId, job.id, "succeeded", taskId);
-          return completed;
-        }),
-      );
-      return { ok: true, job: done, message: "查单成功！已找回视频并保存为候选版本，确认后可采用。" };
-    }
-    if (res.status === "failed") {
-      const failed = updateJobRow(this.projects, input.projectId, job.id, {
-        status: "failed",
-        remoteTaskId: taskId,
-        errorMessage: res.errorMessage || "远端任务执行失败",
-      });
-      settleBudgetByJobIdInDb(this.projects, input.projectId, job.id, "failed", taskId);
-      return { ok: false, job: failed, message: failed.errorMessage || "远端任务已失败" };
-    }
-    const pending = updateJobRow(this.projects, input.projectId, job.id, {
-      status: "unknown",
-      remoteTaskId: taskId,
-      errorMessage: res.status === "missing_media"
-        ? `${res.errorMessage || "远端没有可用视频"}，已保留任务号，切勿重发。`
-        : `远端仍在处理中（${res.rawStatusLabel}），请稍后再次点击查单，切勿重发。`,
-    });
-    return { ok: false, job: pending, message: pending.errorMessage! };
+    return recoverVideoResult(job, taskId, this.projects, this.globalConfig, this.oauth, this.fetcher);
   }
 }

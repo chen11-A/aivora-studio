@@ -5,12 +5,14 @@ import type { ProjectStore } from "../storage/project-store";
 import { detectRasterImageMime } from "../providers/model-registry";
 import { saveContentAddressedBytes } from "../storage/cas-file";
 import { fetchGeminiMediaBytes } from "../providers/gemini-http";
-import { getJobRow, recordAssetPortraitCandidateInDb, recordSuccessfulTakeInDb, resolveTrustedLockedSecrets, settleBudgetByJobIdInDb, updateJobRow, type LockedProviderSnapshot } from "./job-persistence";
+import { recordAssetPortraitCandidateInDb, recordSuccessfulTakeInDb, resolveTrustedLockedSecrets, settleBudgetByJobIdInDb, updateJobRow, type LockedProviderSnapshot } from "./job-persistence";
 import type { OAuthManager } from "../auth/auth-manager";
+import { activeJobIdsForProject } from "./in-flight-generation";
+import { commitRecoveryIfCurrent } from "./job-recovery";
 
 export async function recoverImageResult(input: { projectId: string; remoteTaskId?: string }, job: Job, projects: ProjectStore, globalConfig: GlobalConfigStore, oauth: OAuthManager, fetcher: typeof fetch, active: boolean): Promise<JobExecutionResult | null> {
     if (job.remoteTaskId?.startsWith("image-result:")) {
-      if (active) {
+      if (active || job.status === "running" || activeJobIdsForProject(input.projectId).has(job.id)) {
         return { ok: false, job, message: "原任务仍在运行，请等待完成后再找回。" };
       }
       if (input.remoteTaskId && input.remoteTaskId.trim() !== job.remoteTaskId) {
@@ -45,23 +47,21 @@ export async function recoverImageResult(input: { projectId: string; remoteTaskI
         const dir = projects.resolveProjectDir(input.projectId);
         if (!dir) throw new Error("作品目录不存在");
         const media = saveContentAddressedBytes(dir, bytes, mime.ext);
-        const done = projects.withProjectDb(input.projectId, (db) => db.transaction(() => {
-          const current = getJobRow(projects, input.projectId, job.id);
-          if (current?.status === "succeeded") return current;
-          if (!current || (current.status !== "unknown" && current.status !== "running")) throw new Error("任务状态已变化");
+        return commitRecoveryIfCurrent(projects, job, job.remoteTaskId, () => {
           if (ref.assetId) recordAssetPortraitCandidateInDb(projects, { projectId: input.projectId, assetId: ref.assetId, media });
           else if (job.shotId && ref.targetRole === "end_frame") projects.updateShot({ projectId: input.projectId, shotId: job.shotId, endFrameMediaPath: media.mediaPath, videoGenMode: "first_last" });
           else if (job.shotId) recordSuccessfulTakeInDb(projects, { projectId: input.projectId, shotId: job.shotId, kind: "image", media, promptSnapshot: ref.prompt, providerInfo: "远端结果找回", durationSec: null });
           else throw new Error("结果缺少目标");
           const completed = updateJobRow(projects, input.projectId, job.id, { status: "succeeded", progress: 100, errorMessage: null });
           settleBudgetByJobIdInDb(projects, input.projectId, job.id, "succeeded", job.remoteTaskId);
-          return completed;
-        }));
-        return { ok: true, job: done, message: "已找回远端图片，未重新提交生成请求。" };
+          return { ok: true, job: completed, message: "已找回远端图片，未重新提交生成请求。" };
+        });
       } catch (error) {
         const message = `远端结果已保留，找回失败，请勿重新提交：${error instanceof Error ? error.message : String(error)}`;
-        const pending = updateJobRow(projects, input.projectId, job.id, { status: "unknown", errorMessage: message });
-        return { ok: false, job: pending, message };
+        return commitRecoveryIfCurrent(projects, job, job.remoteTaskId, () => {
+          const pending = updateJobRow(projects, input.projectId, job.id, { status: "unknown", errorMessage: message });
+          return { ok: false, job: pending, message };
+        });
       }
     }
 
