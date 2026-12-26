@@ -2,12 +2,12 @@ import { repairAdvice, repeatedRepair } from "@shared/repair-triage";
 import type { Shot } from "@shared/types/domain";
 import { useStudioStore } from "../../store/useStudioStore";
 
-export function RepairTriage({ projectId, shot, issues, ranges = [] }: {
-  projectId: string; shot: Shot; issues: string[]; ranges?: string[];
+export function RepairTriage({ projectId, shot, issues, ranges = [], priority }: {
+  projectId: string; shot: Shot; issues: string[]; ranges?: string[]; priority?: string;
 }) {
   const ws = useStudioStore(s => s.workspace);
   const stop = ws?.project.id === projectId && repeatedRepair(projectId, shot, ws.takes);
-  const tips = repairAdvice(issues.join("。"));
+  const tips = repairAdvice(issues.join("。")).filter(t => !priority || t.kind === "口型" || t.kind === "接缝");
   const turns = shot.dialogueTurns ?? [];
   const off = shot.audioMode === "ambient_plus_vo" || (turns.length > 0 && turns.every(t => t.isOffScreen));
   return (
@@ -15,7 +15,8 @@ export function RepairTriage({ projectId, shot, issues, ranges = [] }: {
       <strong>最小返修建议 · 待作者确认</strong>
       {stop && <p role="alert">{stop}</p>}
       <p>{ranges.length ? "仅核对 " + ranges.join("、") : "请先定位异常帧和区域，暂不扩大到整镜。"}</p>
-      {!tips.length && <p>缺少可分类的偏差，请先记下画面实见和时间。</p>}
+      {priority && <p>{priority}</p>}
+      {!priority && !tips.length && <p>缺少可分类的偏差，请先记下画面实见和时间。</p>}
       {tips.map(t => <p key={t.kind}>{t.kind} · {t.kind === "口型" && off
         ? "先复听画外音，不给反应人物补口型。" : t.advice}</p>)}
       <p>计划发声人 · {turns.length ? turns.map((t, i) =>

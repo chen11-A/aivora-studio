@@ -1,5 +1,6 @@
 import { reviewContext } from "./candidate-review-context";
 import type { Shot, Take } from "./types/domain";
+import type { CandidateVerdict } from "./types/candidate-video-review";
 
 const rules = [
   ["遮挡", /遮挡|遮罩|穿帮|穿模|压页|挡住|露字|前后层/, "只校正接触区的遮罩和层序，逐帧核对显露边缘。"],
@@ -15,6 +16,38 @@ export function repairAdvice(note: string) {
     !/未发现|未见|没有|无需|无异常|已通过|已达标|表现正常/.test(item)).join(" ");
   return rules.filter(([, pattern]) => pattern.test(clues))
     .map(([kind, , advice]) => ({ kind, advice }));
+}
+
+// Route only from the author's observations. Never use a target pose or a
+// screening result as proof of a completed performance.
+export function repairOrder({ note, attempts = [], observations = [] }:
+  Pick<CandidateVerdict, "note" | "attempts" | "observations">) {
+  const issue = observations.find(o => o.finding === "未知" && ["动作","空间","视觉"].includes(o.dimension));
+  if (issue) return "先复看源片 " + issue.at + " 秒的" + issue.dimension +
+    "。证据不足，先标明可见范围和遮挡，暂缓改画或补拍。";
+  const failed = observations.filter(o => o.finding === "偏差");
+  const clues = [note, ...failed.map(o => o.detail)].join("。");
+  const ink = /错字|字形|乱码|笔迹|信面|落款|露字|手写字|文字错误|文字不对|字写错/.test(clues);
+  const movement = failed.some(o => o.dimension === "动作" || o.dimension === "空间");
+  const contact = /手指|指腹|压页|遮挡|遮罩|穿帮|穿模|袖口|阴影|反射/.test(clues);
+  const motionGap = movement || /没有抽出|只提角|只掀|未夹|没夹|未抽|滑落后未恢复|错手|反向移动/.test(clues);
+  const hasEnd = attempts.some(a => a.outcome === "完成");
+  const incomplete = attempts.filter(a => a.outcome !== "完成");
+  if (motionGap || (!hasEnd && incomplete.length)) {
+    return "先核对失败的那一次接触与结果，修字无法补足缺失动作。先找同镜已许可的完整表演做原速试排，仍缺画面才预演最小补拍范围。";
+  }
+  if (ink && hasEnd) {
+    const again = incomplete.some(a => !attempts.some(b => b.outcome === "完成" &&
+      b.action.trim() === a.action.trim() && b.start >= a.end));
+    if (again) return "另有未完成或未知的动作，请逐次核对后再决定是否只改字。";
+    return "先保留已完成动作和原声，核实是否只需修字。空回贴对齐后，" +
+      (contact ? "逐帧圈出手、压页、反射或阴影涉及的范围，无法分离时暂停叠字。" :
+        "检查前景遮挡与连续可读时间，仅调整文字层。");
+  }
+  if (ink) return "先复看文字出现前后的动作和遮挡，动作成立再做空回贴对照。不凭文字问题重拍整镜。";
+  if (attempts.some(a => a.outcome === "完成" && a.pauseFrom != null && a.pauseChoice === "待比较"))
+    return "保留已完成的动作，先比较保留犹豫和直接完成的原速同声方案。无可用窗口就说明冲突。";
+  return undefined;
 }
 
 function currentReviews(projectId: string, shot: Shot, takes: readonly Take[]) {

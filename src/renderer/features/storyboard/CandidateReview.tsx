@@ -1,4 +1,4 @@
-import { repairAdvice, repeatedRepair } from "@shared/repair-triage";
+import { repairAdvice, repairOrder, repeatedRepair } from "@shared/repair-triage";
 import { attemptIssue, attemptText } from "@shared/attempt-review";
 import { ActionAttempts } from "./ActionAttempts";
 import { RepairTriage } from "./RepairTriage";
@@ -77,18 +77,21 @@ function RepairDraft({ target, result }: { target: Target; result?: Verdict }) {
   const requested = beats.flatMap((beat, i) => result?.marks[i] === "fail"
     ? [`第${i + 1}拍 ${beat.timeRange} ${beat.action}`] : []);
   const stop = workspace?.project.id === projectId && repeatedRepair(projectId, shot, workspace.takes);
-  const advice = repairAdvice(result?.note ?? "").map(t => t.kind === "口型"
+  const order = result && repairOrder(result);
+  const advice = repairAdvice(result?.note ?? "").filter(t => !order || t.kind === "口型" || t.kind === "接缝")
+    .map(t => t.kind === "口型"
     ? "按句复核实际说话人，画外音和反应镜不得给画内人补口型。" : t.advice);
+  if (order) advice.unshift(order);
   const instruction = stop ? "两次失败，先重新评估原因和替代方案，不要重复生成或提交修改。" :
     "先区分实见与意图，再给局部建议。未见原片不得声称看过。";
   const observed = [observationText(result?.observations), attemptText(result?.attempts)].filter(Boolean).join("\n");
   const fullQuestion = [
     instruction, ...advice,
-    `请只为本镜视频 v${take.versionNumber} 的未达标动作提出局部返修方案。保留其余节拍、机位、原声和剪点。`,
-    observed, "作者审片意见", result?.note, "未达标动作", ...requested,
+    `请只为本镜视频 v${take.versionNumber} 的未达标项提出局部返修方案。逐拍区分动作、文字和声音，保留已达标内容、机位、原声和剪点。`,
+    observed, "作者审片意见", result?.note, "需复核的节拍", ...requested,
   ].join("\n");
   const initialQuestion = !result ? "" : fullQuestion.length <= 4000 ? fullQuestion : [
-    instruction, ...advice, "请仅返修以下未达标动作，保留机位、原声、剪点及其他节拍。",
+    instruction, ...advice, "请仅返修以下未达标项，保留已达标内容、机位、原声、剪点及其他节拍。",
     observed, result.note, ...beats.flatMap((beat, i) => result.marks[i] === "fail" ? [`第${i + 1}拍 ${beat.timeRange}`] : []),
   ].join("\n");
   if (!open) return (
@@ -224,6 +227,7 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
       <summary className="cursor-pointer">对照分镜与逐拍要求</summary>
       {screening && <p data-testid="candidate-screening">{screening}</p>}
       {(failed || screening.includes("项待复核")) && <RepairTriage projectId={projectId} shot={shot}
+        priority={failed ? repairOrder({note,attempts,observations}) : undefined}
         issues={failed && note.trim() ? [note] : [screening]}
         ranges={beats.flatMap((b, i) => marks[i] === "fail" ? [`第${i + 1}拍 ${b.timeRange}`] : [])} />}
       {beats.map((beat, i) => {
