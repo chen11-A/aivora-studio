@@ -1,3 +1,4 @@
+import { recordVideoAudio } from "./video-audio-evidence";
 import { guardRepairAdoption } from "./repair-adoption";
 import { guardShotEdit } from "./frozen-edit";
 import { assertShotUnlocked } from "./shot-lock-ops";
@@ -230,6 +231,7 @@ export function importShotTakeInDb(
     sourceFilePath: string;
     durationSec?: number | null;
     preserveExistingSelection?: boolean;
+    audioProbe?: { digest: string; present: boolean };
     /** 覆盖默认的来源标签（如「[3D预演垫图]」），便于在版本列表中区分 */
     providerInfoLabel?: string;
     flowReturn?: { expectedSha256: string; prompt: string };
@@ -356,6 +358,7 @@ export function importShotTakeInDb(
         now,
       );
       if (input.kind === "video") {
+        if (input.audioProbe) recordVideoAudio(db, input.shotId, takeId, input.audioProbe);
         db.run(
           `UPDATE shots SET selected_video_take_id = ?, updated_at = ? WHERE id = ?`,
           takeId,

@@ -1,3 +1,4 @@
+import { sha256FileSyncChunked } from "../storage/cas-file";
 import { hasRepair } from "../../shared/repair-triage";
 import { assertTakeMutable } from "../storage/local-rejection";
 import { titleShot } from "../media/title-shot";
@@ -76,6 +77,7 @@ export function registerImportHandlers(
       candidateTiming?: import("../../shared/candidate-video-timing").CandidateVideoTiming;
       selectionRestore?: { expected: TakeSelectionSnapshot; target: TakeSelectionSnapshot };
     }) => {
+      let audioProbe: { digest: string; present: boolean } | undefined;
       let verifiedDurationSec: number | undefined;
       if (input.selectionRestore) {
         if (input.kind !== "video" || input.selectionRestore.target.selectedVideoTakeId !== input.takeId) {
@@ -104,7 +106,10 @@ export function registerImportHandlers(
           const ff = await probeFfmpegStatus();
           const file = resolveConfinedMediaPath(ws.dirPath, take.mediaPath);
           if (!ff.available || !ff.ffprobePath || !file) throw new Error("无法核验候选视频的画面与声音时长。");
+          const digest = take.mediaSha256;
+          if (digest && sha256FileSyncChunked(file) !== digest) throw Error("视频内容已变化，请重新导入。");
           const problem = await checkVideoFileCoverage({
+            onAudio: present => { if (digest) audioProbe = { digest, present }; },
             workspace: ws,
             shot,
             file,
@@ -113,10 +118,11 @@ export function registerImportHandlers(
           });
           if (problem) throw new Error(problem);
           verifiedDurationSec = (await probeFileDurationSec(file, "video")) ?? undefined;
+          if (digest && sha256FileSyncChunked(file) !== digest) throw Error("核对期间视频内容已变化。");
         }
       }
       assertTakeMutable(deps.projects.openProject(input.projectId), input.takeId);
-      return deps.projects.selectTake({ ...input, verifiedDurationSec });
+      return deps.projects.selectTake({ ...input, verifiedDurationSec }, audioProbe);
     },
   );
   handle(IPC_CHANNELS.TITLE_SHOT, (input: Parameters<typeof titleShot>[1]) => titleShot(deps.projects, input));

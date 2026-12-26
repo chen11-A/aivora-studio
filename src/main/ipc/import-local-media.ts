@@ -59,16 +59,19 @@ export async function importShotTake(deps: Dependencies, input: Parameters<Aivor
     input.kind === "video" || input.kind === "speech"
       ? await probeFileDurationSec(picked.filePath, input.kind)
       : null;
+  let verifiedAudio: boolean | undefined;
   if (input.kind === "video" && input.adoptImmediately === true) {
     const ws = deps.projects.openProject(input.projectId);
     const shot = ws.shots.find((item) => item.id === input.shotId);
     const ff = await probeFfmpegStatus();
     if (!shot || !ff.available || !ff.ffprobePath) throw new Error("无法核验导入视频的画面与声音时长。");
-    const problem = await checkVideoFileCoverage({ workspace: ws, shot, file: picked.filePath, ffprobePath: ff.ffprobePath });
+    const problem = await checkVideoFileCoverage({ workspace: ws, shot, file: picked.filePath, ffprobePath: ff.ffprobePath,
+      onAudio: value => { verifiedAudio = value; } });
     if (problem) throw new Error(problem);
   }
   const workspace = deps.projects.importShotTakeFromPath({
     projectId: input.projectId, shotId: input.shotId, kind: input.kind,
+    audioProbe: verifiedAudio === undefined ? undefined : { digest: incomingHash, present: verifiedAudio },
     sourceFilePath: picked.filePath, durationSec, preserveExistingSelection: input.adoptImmediately !== true,
   });
   const durNote = durationSec ? `（实测 ${durationSec}s）` : "";

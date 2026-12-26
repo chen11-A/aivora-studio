@@ -1,3 +1,4 @@
+import { recordVideoAudio } from "./video-audio-evidence";
 import { guardEpisodeEdit, guardShotEdit } from "./frozen-edit";
 import { randomUUID } from "node:crypto";
 import { isRhythmPath, resolveShotTrimWindow } from "../../shared/media-selection";
@@ -427,11 +428,10 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
   });
   return input.shotId;
 }
-
 export function selectTakeInDb(
   db: SqliteDriver,
   input: { projectId: string; shotId: string; takeId: string; kind: TakeKind; verifiedDurationSec?: number },
-  prepared?: "preserved",
+  prepared?: "preserved", audioProbe?: { digest: string; present: boolean },
 ): void {
   assertShotUnlocked(db, input.shotId, "切换采用版本");
   const exists = db.get<{ id: string; duration_sec: number | null; rejected: number; media_path: string }>(
@@ -447,6 +447,7 @@ export function selectTakeInDb(
     guardShotEdit(db, input.projectId, input.shotId);
     if (input.kind === "video") assertCandidateReviewAllowsSelection(db, input.shotId, input.takeId);
     if (input.kind === "video") guardRepairAdoption(db, input, prepared);
+    if (audioProbe) recordVideoAudio(db, input.shotId, input.takeId, audioProbe);
     if (input.verifiedDurationSec !== undefined) db.run("UPDATE takes SET duration_sec = ? WHERE id = ? AND shot_id = ?", input.verifiedDurationSec, input.takeId, input.shotId);
     db.run(`UPDATE takes SET is_selected = 0 WHERE shot_id = ? AND kind = ?`, input.shotId, input.kind);
     db.run(`UPDATE takes SET is_selected = 1 WHERE id = ? AND shot_id = ?`, input.takeId, input.shotId);

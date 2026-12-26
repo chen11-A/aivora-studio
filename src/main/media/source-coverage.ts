@@ -15,7 +15,7 @@ export function sourceCoverageProblem(input: { trimOutSec: number; videoDuration
   return null;
 }
 
-export async function checkVideoFileCoverage(input: { workspace: ProjectWorkspace; shot: Shot; file: string; ffprobePath: string; keepOriginalAudio?: boolean }): Promise<string | null> {
+export async function checkVideoFileCoverage(input: { workspace: ProjectWorkspace; shot: Shot; file: string; ffprobePath: string; onAudio?: (hasAudio: boolean) => void; keepOriginalAudio?: boolean }): Promise<string | null> {
   const info = await probeMedia(input.file, input.ffprobePath);
   const hasVideo = Boolean(info.streams?.some((stream) => stream.codec_type === "video"));
   const hasAudio = Boolean(info.streams?.some((stream) => stream.codec_type === "audio"));
@@ -35,6 +35,7 @@ export async function checkVideoFileCoverage(input: { workspace: ProjectWorkspac
     const span = Math.max(0, preserved.trimOutSec - preserved.trimInSec) / Math.max(0.5, preserved.playbackRate);
     if (audio === null || audio + 0.05 < preserved.trimOutSec || preserved.offsetSec + span + 0.05 < win.activePlaybackSec) return "保留的原声未覆盖当前镜头，请调整声音范围或剪点。";
   }
+  input.onAudio?.(hasAudio);
   return null;
 }
 

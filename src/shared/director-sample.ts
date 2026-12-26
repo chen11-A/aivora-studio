@@ -22,9 +22,7 @@ export function sampleInputs(ws: ProjectWorkspace, shot: Shot) {
     !ready || visual?.kind !== "video" ? "口型缺已采用的正式视频" :
     preserved?.capturedDialogue.trim() ? "保留原声需另核与本片口型关系" :
     !native && !dub ? "口型缺同片原声或有效配音依据" :
-    deliverySelectionIssue(ws, shot.dialogue.trim() ? shot : {
-      ...shot, dialogue: shot.dialogueTurns?.map(turn => turn.text).join(" ") || "对白",
-    }, true);
+    deliverySelectionIssue(ws, shot, true);
   return { shot, ready, candidate, voiceGap, lipsRequired, lipIssue };
 }
 

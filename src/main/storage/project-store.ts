@@ -389,9 +389,9 @@ export class ProjectStore {
     return saveShotEdit(this.getDb(rawInput.projectId), rawInput);
   }
 
-  selectTake(input: { projectId: string; shotId: string; takeId: string; kind: TakeKind; verifiedDurationSec?: number }): ProjectWorkspace {
+  selectTake(input: { projectId: string; shotId: string; takeId: string; kind: TakeKind; verifiedDurationSec?: number }, audioProbe?: { digest: string; present: boolean }): ProjectWorkspace {
     if (input.kind === "image") assertSpatialTakeSelectable(this.openProject(input.projectId), input.shotId, input.takeId);
-    selectTakeInDb(this.getDb(input.projectId), input);
+    selectTakeInDb(this.getDb(input.projectId), input, undefined, audioProbe);
     return this.openProject(input.projectId);
   }
   addSyntheticTake(input: { projectId: string; shotId: string; kind: TakeKind; label?: string }): ProjectWorkspace {
@@ -418,7 +418,7 @@ export class ProjectStore {
     projectId: string;
     shotId: string;
     kind: TakeKind;
-    sourceFilePath: string;
+    sourceFilePath: string; audioProbe?: { digest: string; present: boolean };
     durationSec?: number | null;
     preserveExistingSelection?: boolean;
     providerInfoLabel?: string;

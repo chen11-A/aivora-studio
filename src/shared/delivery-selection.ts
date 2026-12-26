@@ -33,7 +33,7 @@ export function deliverySelectionIssue(ws: ProjectWorkspace, shot: Shot, formal:
     let ink;
     try { ink = JSON.parse(visual.promptSnapshot); } catch { ink = null; }
     const issue = inkTextIssue(shot, ink?.text);
-    if (issue) return issue;
+    if (issue) return ink?.glass ? issue.replace("纸面叠字", "玻璃店标") : issue;
     if (text && (ink?.takeId !== lock.sourceTakeId || ink.sha !== lock.sourceSha))
       return "叠字原片与阅读证据不一致，请重新核对。";
     const target = Math.max(reading.targetSec, text ? readingTarget(text) : 0);
@@ -41,7 +41,7 @@ export function deliverySelectionIssue(ws: ProjectWorkspace, shot: Shot, formal:
     if (interval.missing || reading.clearFrames < interval.required)
       return "裁后连续无遮挡仅 " + interval.seconds.toFixed(2) + " 秒，目标 " + target + " 秒。定格未计入，请确认调整镜内节拍后再审。";
   }
-  if (!shot.lipsyncRequired || !shot.dialogue.trim()) return null;
+  if (!shot.lipsyncRequired || (!shot.dialogue.trim() && !shot.dialogueTurns?.length)) return null;
   if (visual.kind !== "video") return "制作单要求对口型，请采用有口型的视频。";
   const speech = shot.audioMode === "native_dialogue" ? null : resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take;
   if (speech) {
@@ -53,8 +53,8 @@ export function deliverySelectionIssue(ws: ProjectWorkspace, shot: Shot, formal:
         binding.shotId !== shot.id || binding.speechSha !== speech.mediaSha256 || binding.videoSha !== visual.mediaSha256) {
       return "制作单要求对口型，普通配音不能代替。请对当前配音完成口型同步并采用对应视频。";
     }
-  } else if (shot.nativeAudioEnabled === false || visual.hasAudio === false ||
-      shot.audioMode === "tts_dub" || shot.audioMode === "ambient_plus_vo") {
+  } else if (shot.nativeAudioEnabled === false || visual.hasAudio !== true || !visual.mediaSha256 ||
+      shot.audioMode !== "native_dialogue") {
     return "制作单要求对口型，需核对同片原声或采用与当前配音匹配的口型视频。";
   }
   return null;

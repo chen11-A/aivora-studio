@@ -1,3 +1,4 @@
+import { sampleInputs } from "../../shared/director-sample";
 import type { CreativeDependency, CreativeScope } from "../../shared/types/creative-decision";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import { resolveActivePreservedNativeAudio, resolveActiveVisualTake, resolveEffectiveSpeechTake,
@@ -39,10 +40,12 @@ export function inspectSample(ws: ProjectWorkspace, episodeId: string, range: Sh
     const native = s.audioMode === "native_dialogue" && s.nativeAudioEnabled !== false &&
       visual?.kind === "video" && visual.hasAudio === true;
     const hasDialogue = native || (track && speech.status.state === "ready") || original?.capturedDialogue.trim();
-    const issue = sample.blocked ||
+    const evidence = sampleInputs(ws, s);
+    const issue = sample.blocked || evidence.lipIssue ||
+      (visual?.candidateReview?.blocked ? "采用版仍有待返修结论。" : undefined) ||
       (track && (!voiceHash || track.rejected || voiceHash !== track.mediaSha256?.toLowerCase()) ? "配音文件待核验。" :
         original && (!originalHash || originalHash !== original.mediaSha256.toLowerCase()) ? "保留原声文件待核验。" :
-        s.dialogue.trim() && !hasDialogue ? "台词缺少有效配音或可核验原声，仅可预演。" : undefined);
+        (s.dialogue.trim() || s.dialogueTurns?.length) && !hasDialogue ? "台词缺少有效配音或可核验原声，仅可预演。" : undefined);
     if (issue) blocked ??= (s.orderIndex + 1) + " · " + s.title + " — " + issue;
     const win = resolveShotTrimWindow(s);
     versions.push((s.orderIndex + 1) + " · " + s.title + (visual ? " V" + visual.versionNumber : " 待选画面") +
