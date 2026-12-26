@@ -1,3 +1,4 @@
+import { alreadyClaimed } from "./return-origin";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { localLastFrame, tailSource } from "./flow-tail-plan";
@@ -79,6 +80,9 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
     "目标镜头 " + title + " · " + shotId, "本地计划 " + data.model + " · " + data.durationSec + " 秒",
     "提示 " + prompt.split(/\r?\n/).length + " 行 · " + data.promptSha256.slice(0, 12),
     "首帧 " + (data.images.find((i: {role:string}) => i.role === "first_frame")?.sha256.slice(0, 12) ?? "无"),
+    ...data.images.map((i: {role:string;sha256:string}, index: number) =>
+      "图片槽 " + (index + 1) + " · " + i.role + " · " + i.sha256.slice(0, 12)),
+    "网页额外指令与上传顺序无法自动核实，请按槽位人工比对。",
     "动作单 " + (legacy ? "旧包未记录" : b.performance.used ? "已带入" : "未带入"),
     ...(tail ? ["尾帧 " + data.images[1].sha256.slice(0,12),
       "锁定 v" + tail.version + " 前 " + tail.lockedBeats + " 拍，保留 " + (tail.firstFrameIndex + 1) +
@@ -110,12 +114,14 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
       if (!db.get("SELECT s.id FROM shots s JOIN episodes e ON e.id=s.episode_id WHERE s.id=? AND e.id=? AND e.project_id=?", shotId, episodeId, projectId))
         throw new Error("目标镜头归属已改变。");
       if (sha256FileSyncChunked(video) !== digest) throw new Error("所选回片已改变。");
+      if (alreadyClaimed(db, digest)) throw new Error("这条回片已归入本作品，未重复认领。");
       importShotTakeInDb(db, dir, {
         ...target, kind: "video", sourceFilePath, durationSec: tail?.durationSec ?? length, preserveExistingSelection: true,
         flowReturn: { expectedSha256, prompt },
         providerInfoLabel: ["Flow 手动关联（云端未核实）", "计划 " + data.model, "包 " + sha(raw),
           "提示 " + data.promptSha256, "首帧 " + (data.images.find((i: {role:string}) => i.role === "first_frame")?.sha256 ?? "无"),
           ...(tail ? ["尾帧 " + data.images[1].sha256, "回片 " + digest, "保留 " + tail.sourceSha + " 前 " + (tail.firstFrameIndex + 1) + " 帧"] : []),
+          "本地图片槽 " + data.images.map((i:{role:string;sha256:string}, n:number) => [n+1,i.role,i.sha256].join("/")).join("，"),
           "动作 " + (b.performance.used ? b.performance.digest ?? "已带入" : "无"),
           "上镜 " + (b.upstreamShotId ?? "无") + "/" + (b.upstreamTakeId ?? "无"), "输入 " + b.inputSha256].join(" · "),
       });

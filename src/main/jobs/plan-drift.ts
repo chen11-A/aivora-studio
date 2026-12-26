@@ -277,10 +277,10 @@ export function detectGenerationPlanDrift(
   const refShaChanged =
     (prepared.primaryReferenceMediaSha256 ?? null) !== locked.referenceMediaSha256;
   const prevRefSig = (locked.referenceItems ?? [])
-    .map((r) => `${r.role}:${r.mediaPath}:${r.mediaSha256}`)
+    .map((r) => JSON.stringify([r.slotIndex, r.assetId, r.role, r.mediaPath, r.mediaSha256]))
     .join("|");
   const curRefSig = prepared.orderedReferenceItems
-    .map((r) => `${r.role}:${r.mediaPath}:${r.mediaSha256}`)
+    .map((r) => JSON.stringify([r.slotIndex, r.assetId, r.role, r.mediaPath, r.mediaSha256]))
     .join("|");
   const refListChanged = locked.referenceItems !== undefined && prevRefSig !== curRefSig;
   if (

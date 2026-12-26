@@ -40,6 +40,11 @@ describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)"
   });
   const click = (id: string) => act(async () => host.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]')!.click());
   const select = () => host.querySelector<HTMLSelectElement>("select")!;
+  async function choose(shotId: string) {
+    expect(select().value).toBe("");
+    await act(async () => { select().value = shotId; select().dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(select().value).toBe(shotId);
+  }
   const renderEpisode = async (episodeId: string, ids: string[]) => {
     const ws = await client.openDemoProject();
     const epShots = ids.map(id => ({ ...ws.shots[0]!, episodeId, id, title: id }));
@@ -52,7 +57,7 @@ describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)"
     await renderEpisode("ep1", ["ep1s1"]);
     await renderEpisode("ep2", ["ep2s1"]);
     await click("btn-open-external-inbox");
-    expect(select().value).toBe("ep2s1");
+    await choose("ep2s1");
     await click(adopt ? "btn-inbox-assign-adopt-download" : "btn-inbox-assign-candidate-download");
     expect(assign).toHaveBeenCalledExactlyOnceWith({
       projectId: "p", episodeId: "ep2", shotId: "ep2s1", itemId: "download", adoptImmediately: adopt,
@@ -64,7 +69,7 @@ describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)"
     const assign = vi.spyOn(client, "assignExternalInboxItem").mockResolvedValue({ ok: true, message: "ok" });
     await renderEpisode("ep", ["removed", "other"]);
     await click("btn-open-external-inbox");
-    expect(select().value).toBe("removed");
+    await choose("removed");
     await renderEpisode("ep", ["other"]);
     expect(select().value).toBe("");
     await click("btn-inbox-assign-adopt-download");
@@ -81,13 +86,13 @@ describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)"
     await renderEpisode("ep", ["first", "second"]);
     await click("btn-open-external-inbox");
     await act(async () => finish({ ...listing("first"), items: [] }));
-    expect(select().value).toBe("second");
+    await choose("second");
     list.mockResolvedValue(listing("first"));
     advanceStudioSession();
     await renderEpisode("ep", ["first", "second"]);
     expect(select()).toBeNull();
     await click("btn-open-external-inbox");
-    expect(select().value).toBe("first");
+    await choose("first");
     await renderEpisode("empty", []);
     await click("btn-open-external-inbox");
     expect(select().disabled).toBe(true);
@@ -155,6 +160,7 @@ describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)"
     expect(host.querySelector('[data-testid="inbox-dhash-match-badge"]')?.textContent).toContain(
       "首帧相似度 96%",
     );
+    await choose(shot2.id);
     expect(
       host.querySelector<HTMLSelectElement>('[data-testid="inbox-shot-select-inb_flow_1"]')!.value,
     ).toBe(shot2.id);

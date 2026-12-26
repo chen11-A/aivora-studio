@@ -254,6 +254,23 @@ export async function dispatchGenerationJob(ctx: {
     const refImg = await loadLockedReferenceImage(projectDir, locked);
     const multiRefs = mode === "multimodal_ref" ? await loadLockedReferenceImages(projectDir, locked) : [];
     const refVideo = mode === "multimodal_ref" ? loadLockedReferenceVideo(projectDir, locked) : null;
+    // Conversion awaits across slots. Recheck the declared contract against the actual
+    // outgoing arrays, not only the files available before the conversion started.
+    const finalError = workerVideoCapabilityError(creds.trustedBaseUrl, creds.apiKey, snapshot.modelId, {
+      videoGenMode: mode, referenceItems: multiRefs, referenceVideoMediaPath: refVideo ? locked.referenceVideoMediaPath : null,
+    });
+    if (finalError) throw new Error(finalError);
+    const confirmedSlots = snapshot.requestSnapshot?.sentReferenceItems;
+    const actualSlots = (locked.referenceItems ?? []).slice(0, mode === "multimodal_ref" ? multiRefs.length : Number(!!refImg));
+    if (!confirmedSlots || actualSlots.length !== confirmedSlots.length ||
+        actualSlots.length !== (mode === "multimodal_ref" ? multiRefs.length : Number(!!refImg)) ||
+        actualSlots.some((r, i) => r.mediaSha256 !== confirmedSlots[i]?.mediaSha256 ||
+          r.mediaPath !== confirmedSlots[i]?.mediaPath || r.role !== confirmedSlots[i]?.role ||
+          r.assetId !== confirmedSlots[i]?.assetId || r.slotIndex !== confirmedSlots[i]?.slotIndex) ||
+        (!!refImg && (actualSlots[0]?.mediaSha256 !== locked.referenceMediaSha256 ||
+          actualSlots[0]?.mediaPath !== locked.referenceMediaPath)) ||
+        !!refVideo !== !!locked.referenceVideoMediaPath)
+      throw new Error("Worker 实际图片或运动参考与已确认槽位不同，请重新准备。");
     const submitted = await submitComfyWorkerVideo(
       {
         baseUrl: creds.trustedBaseUrl,

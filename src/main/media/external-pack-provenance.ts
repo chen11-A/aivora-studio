@@ -1,7 +1,7 @@
 import type { LockedReferenceMediaItem } from "../../shared/types/jobs";
 import { injectLockedReferences } from "../providers/ref-image-injector";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { resolveConfirmedFirstFrameTake, resolveShotTrimWindow } from "../../shared/media-selection";
 import { formatFlowPromptForShot } from "../../shared/performance-sheet";
@@ -38,7 +38,9 @@ export type ExternalPackProvenanceState =
   | "self_reported"
   | "unknown";
 
+type PackSlot = { file: string; role: string; sha256: string };
 export type ExternalPackManifestShot = {
+  imageSlots?: PackSlot[];
   index: number;
   shotId: string;
   title: string;
@@ -84,7 +86,6 @@ function resolveFirstFrameSha(
   if (!workspace) return shot.selectedImageTakeId ?? null;
   const take = resolveConfirmedFirstFrameTake(shot, workspace.takes);
   if (!take) return null;
-  if (take.mediaSha256) return take.mediaSha256;
   const baseDir = projectDir ?? workspace.dirPath;
   if (baseDir) {
     const abs = resolveConfinedMediaPath(baseDir, take.mediaPath);
@@ -96,7 +97,7 @@ function resolveFirstFrameSha(
       }
     }
   }
-  return `${take.id}:${take.mediaPath}`;
+  return `unavailable:${take.id}:${take.mediaPath}`;
 }
 
 function collectReferenceAssetShas(shot: Shot, workspace?: ProjectWorkspace): string[] {
@@ -155,6 +156,7 @@ export function buildShotPackEvidence(
       performanceSheet: shot.performanceSheet ?? null,
       finalPromptSha256,
       firstFrameSha256,
+      inputMode: shot.videoGenMode ?? "first_frame",
       endFrameMediaPath: shot.endFrameMediaPath ?? null,
       referenceVideoPath: shot.referenceVideoPath ?? null,
       referenceAssetShas,
@@ -186,6 +188,7 @@ export function writeExternalPackManifest(input: {
   provenanceState?: ExternalPackProvenanceState;
   firstFrameFilesByShotId?: Record<string, string | null>;
   referenceItemsByShot?: ReadonlyMap<string, LockedReferenceMediaItem[]>;
+  filesByShot?: ReadonlyMap<string, PackSlot[]>;
   flowPromptsByShotId?: ReadonlyMap<string, string>;
   includedShotIds?: ReadonlyArray<string>;
 }): ExternalPackManifest {
@@ -208,7 +211,15 @@ export function writeExternalPackManifest(input: {
         finalFlowPrompt: input.flowPromptsByShotId?.get(s.id),
         firstFrameFileName: input.firstFrameFilesByShotId?.[s.id] ?? null,
       });
+      const imageSlots: PackSlot[] = [];
+      if (ev.firstFrameFileName && ev.firstFrameSha256)
+        imageSlots.push({ role: "first_frame", file: ev.firstFrameFileName, sha256: ev.firstFrameSha256 });
+      imageSlots.push(...(input.filesByShot?.get(s.id) ?? []));
+      if (input.filesByShot && (!slotsCurrent(input.packDir, imageSlots) ||
+          (ev.firstFrameFileName && imageSlots[0]?.role !== "first_frame")))
+        throw new Error("整集包首帧或参考图已变化，未完成打包。");
       return {
+        ...(input.filesByShot ? { imageSlots } : {}),
         index,
         shotId: s.id,
         title: s.title,
@@ -257,6 +268,37 @@ export function writeExternalPackManifest(input: {
   return manifest;
 }
 
+function slotsCurrent(dir: string, slots: PackSlot[]) {
+  try {
+    return Array.isArray(slots) && slots.every(item => {
+      if (typeof item.file !== "string" || !/^(首帧图|参考资产|空间走位参考)\/[^/\\:]+$/u.test(item.file)) return false;
+      const target = path.join(dir, item.file);
+      return !lstatSync(path.dirname(target)).isSymbolicLink() && lstatSync(target).isFile() &&
+        sha256FileSyncChunked(target) === item.sha256;
+    });
+  } catch { return false; }
+}
+
+function matchesExportRecord(workspace: ProjectWorkspace, pack: ExternalPackManifest) {
+  if (!/^ext_[a-z0-9]+_[a-f0-9]{8}$/.test(pack.exportRunId)) return false;
+  try {
+    const file = path.join(workspace.dirPath, ".aivora", "external-pack-runs", pack.exportRunId + ".json");
+    return lstatSync(file).isFile() && lstatSync(file).size <= 16 * 1024 * 1024 &&
+      readFileSync(file, "utf8") === JSON.stringify(pack, null, 2);
+  } catch { return false; }
+}
+
+function sameSpatialSource(ws: ProjectWorkspace, shot: Shot, slots: PackSlot[]) {
+  const video = shot.videoGenMode === "multimodal_ref" ? shot.referenceVideoPath : null;
+  const last = shot.videoGenMode === "first_last" ? shot.endFrameMediaPath : null;
+  const slot = slots.find(item => item.role === "last_frame" || item.role === "local_motion_video");
+  if (!last && !video) return !slot;
+  try {
+    const file = resolveConfinedMediaPath(ws.dirPath, (video || last)!);
+    return !!file && slot?.role === (video ? "local_motion_video" : "last_frame") && sha256FileSyncChunked(file) === slot.sha256;
+  } catch { return false; }
+}
+
 export function readExternalPackManifest(folderDir: string): ExternalPackManifest | null {
   const candidates = [
     path.join(folderDir, "pack-manifest.json"),
@@ -265,10 +307,15 @@ export function readExternalPackManifest(folderDir: string): ExternalPackManifes
   for (const fp of candidates) {
     if (!existsSync(fp)) continue;
     try {
+      if (!lstatSync(fp).isFile() || lstatSync(fp).size > 16 * 1024 * 1024) return null;
       const parsed = JSON.parse(readFileSync(fp, "utf8")) as ExternalPackManifest;
-      if (parsed.schemaVersion === "aivora-external-pack/2.0" && parsed.projectId && parsed.episodeId) {
+      if (parsed.schemaVersion === "aivora-external-pack/2.0" && parsed.projectId && parsed.episodeId && Array.isArray(parsed.shots)) {
+        if (!parsed.shots.every(s => s && typeof s.shotId === "string" && Number.isInteger(s.index)) ||
+            new Set(parsed.shots.map(s => s.shotId)).size !== parsed.shots.length ||
+            new Set(parsed.shots.map(s => s.index)).size !== parsed.shots.length) return null;
         return parsed;
       }
+      return null;
     } catch {
       return null;
     }
@@ -291,6 +338,7 @@ export function matchExternalDropWithProvenance(input: {
   declaredProvenance?: ExternalPackProvenanceState;
 }): ProvenanceMatchDecision[] {
   const manifest = readExternalPackManifest(input.folderDir);
+  const recorded = manifest && matchesExportRecord(input.workspace, manifest);
   const currentShots = input.workspace.shots
     .filter((s) => s.episodeId === input.episodeId)
     .sort((a, b) => a.orderIndex - b.orderIndex);
@@ -368,7 +416,11 @@ export function matchExternalDropWithProvenance(input: {
         projectDir: input.workspace.dirPath,
       });
       digests.set(curEntry.shot.id, curDigest);
-      if (curDigest !== manifestShot.shotDigest) {
+      const dir = existsSync(path.join(input.folderDir, "pack-manifest.json")) ? input.folderDir : path.dirname(input.folderDir);
+      if (!recorded || manifestShot.imageSlots === undefined || !slotsCurrent(dir, manifestShot.imageSlots) ||
+          !sameSpatialSource(input.workspace, curEntry.shot, manifestShot.imageSlots) ||
+          manifestShot.finalPrompt === undefined || sha256Hex(manifestShot.finalPrompt).slice(0,16) !== manifestShot.finalPromptSha256 ||
+          curDigest !== manifestShot.shotDigest) {
         decisions.push({
           filePath,
           fileName,
@@ -385,7 +437,7 @@ export function matchExternalDropWithProvenance(input: {
         status: "matched",
         matchedShotId: curEntry.shot.id,
         provenanceState: input.declaredProvenance ?? manifest.provenanceState,
-        reason: `ID 与版本摘要核验一致（${curEntry.shot.title}），将保存为候选版本。`,
+        reason: `ID 与版本摘要核验一致（${curEntry.shot.title}），仍需人工指定归属，网页输入未核实。`,
       });
       continue;
     }

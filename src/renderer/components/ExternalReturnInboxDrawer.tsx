@@ -27,7 +27,6 @@ function EpisodeInbox(props: InboxProps & { session: number }) {
     mounted.current = true;
     return () => { mounted.current = false; revision.current++; };
   }, []);
-  const activeShotId = useStudioStore((s) => s.activeShotId);
   const applyIncomingWorkspace = useStudioStore((s) => s.applyIncomingWorkspace);
   const showToast = useStudioStore((s) => s.showToast);
 
@@ -51,17 +50,14 @@ function EpisodeInbox(props: InboxProps & { session: number }) {
         for (const item of res.items) {
           const previous = prev[item.id];
           // A removed target requires a new choice, even if a different recommendation exists.
-          next[item.id] = previous !== undefined
-            ? (validIds.has(previous) ? previous : "")
-            : [item.recommendedShotId, activeShotId, epShots[0]?.id]
-                .find(id => id && validIds.has(id)) ?? "";
+          next[item.id] = previous && validIds.has(previous) ? previous : "";
         }
         return next;
       });
     } catch {
       if (mounted.current && request === revision.current) setItems([]);
     }
-  }, [projectId, episodeId, activeShotId, epShots, validIds, session]);
+  }, [projectId, episodeId, validIds, session]);
 
   useLayoutEffect(() => {
     revision.current++;
@@ -289,7 +285,7 @@ function EpisodeInbox(props: InboxProps & { session: number }) {
                           >
                             <Sparkles className="w-2.5 h-2.5 shrink-0" />
                             <span className="truncate">
-                              智能匹配：{item.recommendedShotLabel}
+                              归属提示（请核对）{item.recommendedShotLabel}
                               {item.similarityPct !== null ? `（首帧相似度 ${item.similarityPct}%）` : ""}
                             </span>
                           </div>
@@ -309,7 +305,7 @@ function EpisodeInbox(props: InboxProps & { session: number }) {
                         }}
                         className="input-field h-7 px-2 text-[11px] flex-1 min-w-0"
                       >
-                        {!targetShotId && <option value="">{epShots.length ? "请重新选择镜头" : "本集暂无镜头"}</option>}
+                        {!targetShotId && <option value="">{epShots.length ? "请选择归属镜头" : "本集暂无镜头"}</option>}
                         {epShots.map((s, idx) => (
                           <option key={s.id} value={s.id}>
                             镜 {String(idx + 1).padStart(2, "0")} · {s.title}

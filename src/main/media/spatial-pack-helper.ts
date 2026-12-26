@@ -11,7 +11,7 @@ export type ExportedShotSpatialGuide = {
 };
 
 /**
- * Copies a shot's 3D spatial reference video (`referenceVideoPath` / `spatialBlocking.bakedRefVideoPath`)
+ * Copies only explicitly bound spatial reference media for the selected mode
  * and optional end-frame (`endFrameMediaPath`) into `<packOutputDir>/空间走位参考/` so creators using
  * Google Flow / Jimeng 3D White-Box / Kling Multimodal Web can drag-and-drop the exact 3D camera+blocking MP4.
  */
@@ -26,7 +26,10 @@ export function exportShotSpatialGuidesToPack(input: {
   let refVideoRelNote: string | null = null;
   let endFrameRelNote: string | null = null;
 
-  const refVideoRel = shot.referenceVideoPath ?? shot.spatialBlocking?.bakedRefVideoPath ?? null;
+  // A local bake is not an instruction to include it in a handoff.
+  const refVideoRel = shot.videoGenMode === "multimodal_ref" ? shot.referenceVideoPath : null;
+  if (shot.videoGenMode === "first_last" && !shot.endFrameMediaPath)
+    throw new Error("缺少已指定的目标尾帧，未降级为首帧包。");
   if (refVideoRel) {
     const srcAbs = resolveConfinedMediaPath(projectDir, refVideoRel);
     if (srcAbs && existsSync(srcAbs)) {
@@ -39,7 +42,7 @@ export function exportShotSpatialGuidesToPack(input: {
     }
   }
 
-  if (shot.endFrameMediaPath) {
+  if (shot.videoGenMode === "first_last" && shot.endFrameMediaPath) {
     const endAbs = resolveConfinedMediaPath(projectDir, shot.endFrameMediaPath);
     if (endAbs && existsSync(endAbs)) {
       const spatialDir = path.join(packOutputDir, "空间走位参考");
@@ -51,6 +54,8 @@ export function exportShotSpatialGuidesToPack(input: {
     }
   }
 
+  if (refVideoRel && !refVideoRelNote || shot.videoGenMode === "first_last" && !endFrameRelNote)
+    throw new Error("已指定的尾帧或运动参考不可读，请重新绑定后打包。");
   const staleBlockingWarning = isSpatialBlockingBakeStale(shot.spatialBlocking)
     ? "本镜 3D 走位参数在烘焙后有过改动，建议回分镜页 3D 沙盘点一次「重新烘焙」以同步最新参考视频"
     : null;

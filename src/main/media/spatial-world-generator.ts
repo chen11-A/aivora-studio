@@ -60,6 +60,7 @@ export function resolveSpatialWorldRoute(
   globalConfig: GlobalConfigStore,
   mode: "depth" | "mesh",
 ): { ok: true; route: SpatialWorldRoute } | { ok: false; message: string } {
+  if (mode !== "depth" && mode !== "mesh") return { ok: false, message: "未知空间生成方式。" };
   const binding = globalConfig.getSnapshot().routing.spatial3d ?? null;
   if (!binding) {
     return { ok: false, message: "尚未在模型中心为「3D 空间」能力绑定供应商（fal.ai / Tripo3D / 腾讯混元 3D）" };
@@ -162,6 +163,18 @@ export async function generateSceneSpatialWorld(deps: {
       .update(`|${route.protocol}|${route.modelId}|${input.mode}`)
       .digest("hex");
     const quote = quotePaidAction({ kind: "spatial3d", modelId: route.modelId });
+    const assertCurrentInput = () => {
+      const currentWs = deps.projects.openProject(input.projectId);
+      const current = currentWs.assets.find(a => a.id === asset.id && a.kind === "scene");
+      const latest = resolveSpatialWorldRoute(deps.globalConfig, input.mode);
+      if (!latest.ok || JSON.stringify(latest.route) !== JSON.stringify(route) ||
+          currentWs.dirPath !== ws.dirPath || !current?.mediaPath || current.mediaPath !== asset.mediaPath ||
+          JSON.stringify(current.spatialWorld) !== JSON.stringify(asset.spatialWorld) ||
+          resolveConfinedMediaPath(currentWs.dirPath, current.mediaPath) !== absImage ||
+          createHash("sha256").update(readFileSync(absImage)).digest("hex") !== sourceSha256 ||
+          quotePaidAction({ kind: "spatial3d", modelId: route.modelId }).quotedCents !== quote.quotedCents)
+        throw new Error("源图、空间、模型或费用已变化，请重新确认。");
+    };
     try {
       const entry = deps.projects.withProjectDb(input.projectId, (db) =>
         authorizeAndReserveBudget(db, {
@@ -177,13 +190,7 @@ export async function generateSceneSpatialWorld(deps: {
       ledgerId = entry.id;
       finish = trackPaidGeneration(input.projectId, entry.id);
       releaseSlot = await defaultProviderRateLimiter.acquire(`${route.protocol}:${route.providerId}`, 4, undefined, { capability: "spatial3d", globalLimit: resolveProviderGlobalConcurrencyLimit(route.protocol, route.baseUrl) });
-      const currentAsset = deps.projects.openProject(input.projectId).assets.find((item) => item.id === input.assetId);
-      const currentRoute = resolveSpatialWorldRoute(deps.globalConfig, input.mode);
-      const routeChanged = !currentRoute.ok || JSON.stringify(currentRoute.route) !== JSON.stringify(route);
-      if (routeChanged || !currentAsset?.mediaPath || currentAsset.mediaPath !== asset.mediaPath ||
-          JSON.stringify(currentAsset.spatialWorld) !== JSON.stringify(asset.spatialWorld) ||
-          resolveConfinedMediaPath(ws.dirPath, currentAsset.mediaPath) !== absImage ||
-          createHash("sha256").update(readFileSync(absImage)).digest("hex") !== sourceSha256 || (deps.approval && deps.approval.expiresAt <= Date.now())) throw new Error("源图、空间、模型或授权已变化，请重新确认。");
+      assertCurrentInput();
       deps.projects.withProjectDb(input.projectId, (db) => {
         markBudgetEntryDispatched(db, entry, null, assertAccess);
       });
@@ -213,10 +220,7 @@ export async function generateSceneSpatialWorld(deps: {
         // Tripo uploads the frame before it submits the billed operation.
         if (init?.method !== "POST") return (deps.fetcher ?? fetch)(url, init);
         if (route.protocol === "tripo-3d" && String(url).endsWith("/generation/image-to-model")) {
-          const current = resolveSpatialWorldRoute(deps.globalConfig, input.mode);
-          if (!current.ok || spatialRouteDigest(current.route) !== spatialRouteDigest(route)) {
-            throw new Error("上传后空间模型已变化，已停止提交。");
-          }
+          assertCurrentInput();
           assertAccess();
         }
         const send = defaultProviderRateLimiter.monitor(`${route.protocol}:${route.providerId}`, "spatial3d", deps.fetcher ?? fetch);

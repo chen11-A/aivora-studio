@@ -23,6 +23,7 @@ export function prepareExternalPackRefAssets(workspace: ProjectWorkspace, projec
   const refsDir = path.join(outputDir, "参考资产");
   const files = new Map<string, string>();
   const used = new Set<string>();
+  const filesByShot = new Map<string, Array<{ file: string; sha256: string; role: string }>>();
   const itemsByShot = new Map<string, LockedReferenceMediaItem[]>();
 
   function copyOnce(item: LockedReferenceMediaItem, label: string) {
@@ -49,6 +50,8 @@ export function prepareExternalPackRefAssets(workspace: ProjectWorkspace, projec
 
   function slots(shot: Shot, items: LockedReferenceMediaItem[], firstFrame: string | null) {
     const hints = firstFrame ? ["@图像1=本镜首帧（" + firstFrame + "）"] : [];
+    const slots: Array<{ file: string; sha256: string; role: string }> = [];
+    filesByShot.set(shot.id, slots);
     itemsByShot.set(shot.id, items);
     for (const item of items) {
       if (item.role === "first_frame" || item.role === "last_frame") continue;
@@ -64,12 +67,23 @@ export function prepareExternalPackRefAssets(workspace: ProjectWorkspace, projec
       const selected = asset?.mediaPath === item.mediaPath ? asset.name : item.label.replace(/（([^（）]+)）$/, "·$1");
       const label = parent ? selected + "（沿用" + parent + "）" : selected;
       const rel = copyOnce(item, kind + "_" + label.replace("·", "_"));
+      slots.push({ file: rel, sha256: item.mediaSha256, role: item.role });
       hints.push("@图像" + (hints.length + 1) + "=" + kind + "「" + label + "」（" + rel + "）");
     }
     return hints;
   }
 
-  return { slots, itemsByShot, get count() { return files.size; } };
+  function addSpatial(shot: Shot, guide: { refVideoRelNote: string | null; endFrameRelNote: string | null }) {
+    const file = guide.refVideoRelNote ?? guide.endFrameRelNote;
+    if (!file) return;
+    const source = guide.refVideoRelNote ? shot.referenceVideoPath : shot.endFrameMediaPath;
+    const abs = source && resolveConfinedMediaPath(projectDir, source);
+    if (!abs) throw new Error("空间参考源图或视频已变化，请重新打包。");
+    filesByShot.get(shot.id)!.push({ file, role: guide.refVideoRelNote ? "local_motion_video" : "last_frame",
+      sha256: sha256FileSyncChunked(abs) });
+  }
+
+  return { slots, addSpatial, itemsByShot, filesByShot, get count() { return files.size; } };
 }
 
 export function enrichChineseExternalPrompt(

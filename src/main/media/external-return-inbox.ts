@@ -1,3 +1,4 @@
+import { alreadyClaimed } from "./return-origin";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -216,13 +217,15 @@ export class ExternalReturnInboxManager {
           }
         } else if (entry.dHashHex && shotAnchorHashes.length > 0) {
           let best: { shotId: string; label: string; sim: number } | null = null;
+          let tied = false;
           for (const anchor of shotAnchorHashes) {
             const sim = dHashSimilarityPct(entry.dHashHex, anchor.dHashHex);
             if (!best || sim > best.sim) {
+              tied = false;
               best = { shotId: anchor.shotId, label: anchor.label, sim };
-            }
+            } else if (sim === best.sim) tied = true;
           }
-          if (best && best.sim >= 70) {
+          if (best && !tied && best.sim >= 70) {
             recommendedShotId = best.shotId;
             recommendedShotLabel = best.label;
             similarityPct = best.sim;
@@ -312,6 +315,7 @@ export class ExternalReturnInboxManager {
           "SELECT id, media_path FROM takes WHERE shot_id=? AND kind=? AND media_sha256=? ORDER BY version_number DESC LIMIT 1",
           shot.id, kind, staged.mediaSha256,
         );
+        if (!prior && alreadyClaimed(db, staged.mediaSha256)) throw new Error("这份素材已归入其他镜头或历史版本，请核对已有候选。");
         const id = prior?.id ?? `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
         if (prior) {
           const stored = resolveConfinedMediaPath(ws.dirPath, prior.media_path);

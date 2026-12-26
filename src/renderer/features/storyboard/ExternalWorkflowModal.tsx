@@ -1,5 +1,5 @@
 import { captureWorkspaceReply } from "../../store/studio-session";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   FolderInput,
@@ -33,6 +33,7 @@ export function ExternalWorkflowModal(props: {
   const { open, onClose, projectId, episodeId, epShots } = props;
   const [exporting, setExporting] = useState(false);
   const [exportRes, setExportRes] = useState<ExternalPackExportResult | null>(null);
+  const scanEpoch = useRef(0);
   const [scanning, setScanning] = useState(false);
   const [scanRes, setScanRes] = useState<ExternalDropScanResult | null>(null);
   const [manualBindings, setManualBindings] = useState<Record<string, string>>({});
@@ -40,9 +41,15 @@ export function ExternalWorkflowModal(props: {
   const [watchState, setWatchState] = useState<DownloadWatchState | null>(null);
 
   useEffect(() => {
+    scanEpoch.current++;
+    setScanRes(null);
+    setManualBindings({});
+    setScanning(false);
+    setExportRes(null);
     if (!open) return;
     void getDesktopClient().getDownloadWatchState().then(setWatchState);
-  }, [open]);
+    return () => { scanEpoch.current++; };
+  }, [open, projectId, episodeId]);
 
   const client = getDesktopClient();
 
@@ -89,20 +96,17 @@ export function ExternalWorkflowModal(props: {
   }
 
   async function handleScanDrop(folderDir?: string) {
+    const epoch = ++scanEpoch.current;
     setScanning(true);
+    setScanRes(null);
+    setManualBindings({});
     try {
       const res = await client.scanExternalDropFolder({ projectId, episodeId, folderDir });
+      if (epoch !== scanEpoch.current || !reply.active()) return;
       setScanRes(res);
-      const initBindings: Record<string, string> = {};
-      for (const item of res.items) {
-        if (!item.isDuplicate && item.matchedShotId) {
-          initBindings[item.filePath] = item.matchedShotId;
-        }
-      }
-      setManualBindings(initBindings);
       if (!res.ok) flashToast(res.message);
     } finally {
-      setScanning(false);
+      if (epoch === scanEpoch.current) setScanning(false);
     }
   }
 
@@ -275,7 +279,7 @@ export function ExternalWorkflowModal(props: {
             <span>第二步：扫描回流目录并批量入镜</span>
           </div>
           <p className="text-[12px] text-[var(--text-secondary)] leading-relaxed">
-            自动识别 01.mp4 / 镜02.mp4 对应镜头并跳过重复文件，未编号文件也可手动指定。
+            编号和清单只作提示，无法验证网页实际输入。请逐条选择镜头，仅新增候选。
           </p>
           <button
             type="button"
@@ -319,10 +323,11 @@ export function ExternalWorkflowModal(props: {
                         {item.isDuplicate
                           ? "重复已跳过"
                           : item.matchedShotId
-                            ? `自动匹配 #${item.detectedIndex}`
+                            ? `计划相符 #${item.detectedIndex}`
                             : "请手动指定"}
                       </span>
                     </div>
+                    {item.provenanceReason && <div className="text-xs">{item.provenanceReason}</div>}
                     {!item.isDuplicate && (
                       <select
                         className="input-field h-7 px-2 text-[11px]"

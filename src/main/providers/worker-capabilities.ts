@@ -16,6 +16,7 @@ export function rememberWorkerCapabilities(baseUrl: string, apiKey: string, raw:
     if (!item || typeof item !== "object") continue;
     const model = item as { id?: unknown; video_inputs?: unknown };
     if (typeof model.id !== "string" || !Array.isArray(model.video_inputs)) continue;
+    if (models.has(model.id)) return; // Conflicting declarations must not silently grant slots.
     models.set(model.id, { referenceImages: model.video_inputs.includes("reference_images"), referenceVideo: model.video_inputs.includes("reference_video_base64") });
   }
   cache.set(key, { expiresAt: Date.now() + 5 * 60_000, models });
@@ -32,6 +33,7 @@ export function workerVideoCapabilityError(baseUrl: string, apiKey: string, mode
   const mode = input.videoGenMode ?? "first_frame";
   if (mode === "first_last") return "Worker 未证明支持首尾帧桥接，请重新选择。";
   if (mode !== "multimodal_ref") return input.referenceVideoMediaPath ? "参考视频与首帧模式不一致，请重新确认。" : null;
+  if ((input.referenceItems?.length ?? 0) > 6) return "Worker 当前仅可确认 6 张参考图，请减少后重新确认。";
   const capability = getWorkerCapabilities(baseUrl, apiKey, modelId);
   if (!capability || ((input.referenceItems?.length ?? 0) > 0 && !capability.referenceImages) || (input.referenceVideoMediaPath && !capability.referenceVideo)) return "Worker 能力未知或已过期，请重新测试连接或改选首帧图生并重新确认。";
   return null;
