@@ -41,7 +41,7 @@ export type SaveShotMotionReviewInput = {
   primaryExecutor: MotionSourceType;
   overlayApproved: boolean;
   approvalNote?: string;
-  /** Optional expected basis to reject stale UI submissions when shot/take changed mid-review. */
+  /** Required for overlay authorization. Other review records may omit it. */
   expectedBasis?: string;
 };
 

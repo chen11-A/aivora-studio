@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { resolveActiveVisualTake, resolvePreviewVisualTake } from "../../shared/media-selection";
 import {
+  hasRequestedPostCameraMotion,
   isMotionSourceType,
   motionReviewBasis,
   type MotionSourceType,
@@ -124,7 +125,8 @@ export function saveShotMotionReview(
   if (!projectId || !shotId) throw new Error("请指定有效的作品 ID 与镜头 ID。");
   if (!isMotionSourceType(rawInput.sourceMotionType)) throw new Error("未知的源运动类型。");
   if (!isMotionSourceType(rawInput.primaryExecutor)) throw new Error("未知的主执行者类型。");
-  const overlayApproved = Boolean(rawInput.overlayApproved);
+  if (typeof rawInput.overlayApproved !== "boolean") throw new Error("请明确选择是否授权叠加。");
+  const overlayApproved = rawInput.overlayApproved === true;
   const approvalNote = String(rawInput.approvalNote ?? "").trim().slice(0, 400);
 
   const ws = projects.openProject(projectId);
@@ -145,6 +147,10 @@ export function saveShotMotionReview(
   }
 
   const basis = motionReviewBasis(shot, take);
+  if (overlayApproved && (take.kind !== "video" || take.id !== shot.selectedVideoTakeId ||
+      !hasRequestedPostCameraMotion(shot) || !rawInput.expectedBasis)) {
+    throw new Error("请先采用视频并核对当前运镜或震屏参数，再授权叠加。");
+  }
   if (rawInput.expectedBasis && rawInput.expectedBasis !== basis) {
     throw new Error("镜头素材版本或运镜/裁切参数已变化，请刷新看片后再保存运动复核。");
   }
@@ -158,7 +164,8 @@ export function saveShotMotionReview(
         currentShot &&
         (resolveActiveVisualTake(currentShot, fresh.takes) ??
           resolvePreviewVisualTake(currentShot, fresh.takes));
-      if (!currentShot || !currentTake || motionReviewBasis(currentShot, currentTake) !== basis) {
+      if (!currentShot || !currentTake || (overlayApproved && currentShot.selectedVideoTakeId !== take.id) ||
+          motionReviewBasis(currentShot, currentTake) !== basis) {
         throw new Error("镜头素材或运动参数在提交期间已发生变化，请重新确认。");
       }
 
