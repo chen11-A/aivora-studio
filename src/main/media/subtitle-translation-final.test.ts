@@ -108,6 +108,7 @@ describe("R40 finalized-timeline subtitle translation, missing retry, FFmpeg clo
         models: ["text-model"],
         enabled: true,
       });
+      expect(config.saveProviderModelsIfUnchanged(config.getProviderCredentials(provider.id, "catalog")!, provider.models)).toBe(true);
       config.updateRouting({
         script: { source: "provider", sourceId: provider.id, modelId: "text-model" },
         image: null,

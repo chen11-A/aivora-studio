@@ -28,6 +28,7 @@ it.each([[false, false], [true, false], [true, true]])("official input image=%s 
     const modelId = "gemini-omni-1.1-flash";
     const provider = config.saveProvider({ name: "offline", protocol: "gemini-official",
       baseUrl: "https://example.invalid", apiKey: "dummy", models: [modelId], enabled: true });
+    expect(config.saveProviderModelsIfUnchanged(config.getProviderCredentials(provider.id, "catalog")!, provider.models)).toBe(true);
     config.updateRouting({ video: { source: "provider", sourceId: provider.id, modelId },
       image: null, script: null, tts: null });
     let calls = 0;

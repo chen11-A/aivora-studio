@@ -39,7 +39,11 @@ const mockVault = {
   decryptFromBase64: (b64: string) => Buffer.from(b64, "base64").toString("utf8"),
 };
 
+const openProjects: ProjectStore[] = [];
+const openConfigs: GlobalConfigStore[] = [];
 afterEach(() => {
+  for (const projects of openProjects.splice(0)) projects.closeAll();
+  for (const config of openConfigs.splice(0)) config.close();
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
@@ -99,6 +103,7 @@ describe("preserve-original-audio & ambient rain speech-status regressions", () 
 
     const wsRoot = path.join(base, "ws");
     const projects = new ProjectStore(wsRoot);
+    openProjects.push(projects);
     const created = projects.createProject({ name: "人声加雨声独立保留", aspectRatio: "16:9" });
     const projectId = created.project.id;
     const episodeId = created.episodes[0]!.id;
@@ -173,6 +178,7 @@ describe("preserve-original-audio & ambient rain speech-status regressions", () 
 
     // Reopen fresh ProjectStore from SQLite to prove persistence across close/reopen
     const reopened = new ProjectStore(wsRoot);
+    openProjects.push(reopened);
     const wsAfterV2 = reopened.openProject(projectId);
     const s16V2 = wsAfterV2.shots.find((s) => s.id === shot16.id)!;
     expect(s16V2.nativeAudioEnabled).toBe(false);
@@ -240,6 +246,7 @@ describe("preserve-original-audio & ambient rain speech-status regressions", () 
     expect(computeSegmentCacheKey({ ...baseKeyInput, preservedNativeAudio: { ...baseKeyInput.preservedNativeAudio!, gainDb: -4 } })).not.toBe(kBase);
 
     const projects = new ProjectStore(path.join(base, "ws"));
+    openProjects.push(projects);
     const created = projects.createProject({ name: "静音不重开守卫", aspectRatio: "16:9" });
     const projectId = created.project.id;
     const episodeId = created.episodes[0]!.id;
@@ -301,10 +308,13 @@ describe("preserve-original-audio & ambient rain speech-status regressions", () 
 
     const wsRoot = path.join(base, "ws");
     const projects = new ProjectStore(wsRoot);
+    openProjects.push(projects);
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    openConfigs.push(globalConfig);
     const prov = globalConfig.saveProvider({
       name: "Test TTS", protocol: "openai-tts", baseUrl: "https://api.example.com/v1", models: ["gpt-4o-mini-tts"], apiKey: "k_test", enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(prov.id, "catalog")!, prov.models)).toBe(true);
     globalConfig.updateRouting({ script: null, image: null, video: null, tts: { source: "provider", sourceId: prov.id, modelId: "gpt-4o-mini-tts" } });
 
     const created = projects.createProject({ name: "无对白保雨声后补台词", aspectRatio: "16:9" });
@@ -364,6 +374,7 @@ describe("preserve-original-audio & ambient rain speech-status regressions", () 
     projects.closeAll();
 
     const reopened = new ProjectStore(wsRoot);
+    openProjects.push(reopened);
     const wsWithLine = reopened.openProject(projectId);
     const shotWithLine = wsWithLine.shots.find((s) => s.id === shot16.id)!;
     expect(shotWithLine.preservedNativeAudio?.capturedDialogue).toBe("");
@@ -414,6 +425,6 @@ describe("preserve-original-audio & ambient rain speech-status regressions", () 
     expect(swap2.preservedNativeAudio?.mediaPath).toBe(shotAfterTts.preservedNativeAudio?.mediaPath);
 
     reopened.closeAll();
-    globalConfig.close();
+
   }, 120_000);
 });

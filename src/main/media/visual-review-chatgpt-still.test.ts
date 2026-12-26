@@ -212,7 +212,7 @@ describe("ChatGPT completeChatGptResponsesStill wired into visual review & shot 
         projectId,
         shotId,
       }),
-    ).toThrow(/尚未确认该模型支持图片输入/);
+    ).toThrow("当前会员目录不能证明该项图片权限");
   });
 
   it("rejects an unselected still from the same shot even when its SHA is correct, with zero requests", async () => {

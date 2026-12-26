@@ -79,6 +79,7 @@ describe("External shot pack reference asset bundling & Chinese prompt parity", 
             variants: [
               {
                 id: "var_raincoat",
+                locked: true,
                 label: "雨衣版",
                 description: "黑色长雨衣",
                 mediaPath: relCharVar,
@@ -153,6 +154,12 @@ describe("External shot pack reference asset bundling & Chinese prompt parity", 
       };
 
       const targetDir = path.join(base, "pack_out");
+      const blocked = exportExternalShotPack({ workspace: patched, projectDir: ws.dirPath, episodeId: ep.id, targetDir });
+      expect(blocked.ok).toBe(false);
+      expect(blocked.message).toContain("占位图道具");
+      expect(existsSync(targetDir)).toBe(false);
+      // An existing SVG is a placeholder, never a raster slot. A missing locked file above must block.
+      writeFileSync(path.join(ws.dirPath, "assets/placeholder.svg"), '<svg xmlns="http://www.w3.org/2000/svg"/>');
       const res = exportExternalShotPack({
         workspace: patched,
         projectDir: ws.dirPath,
@@ -225,6 +232,13 @@ describe("External shot pack reference asset bundling & Chinese prompt parity", 
         })),
       };
       writeFileSync(path.join(ws.dirPath, "assets", "hidden.png"), Buffer.concat([TINY_PNG, Buffer.from("hidden")]));
+      const targetDir = path.join(base, "blocked");
+      const blocked = exportExternalShotPack({ workspace: patched, projectDir: ws.dirPath, episodeId: ep.id, targetDir });
+      expect(blocked.ok).toBe(false);
+      expect(blocked.message).toContain("越界");
+      expect(existsSync(targetDir)).toBe(false);
+      // Explicitly release the broken lock. Keep the invalid image, excluded zone and hidden variant in the fixture.
+      patched.assets.find((asset) => asset.id === "outside")!.lockedRef = false;
       const res = exportExternalShotPack({ workspace: patched, projectDir: ws.dirPath, episodeId: ep.id, targetDir: base });
       expect(res.ok, res.message).toBe(true);
       const refsDir = path.join(res.outputDir!, "参考资产");

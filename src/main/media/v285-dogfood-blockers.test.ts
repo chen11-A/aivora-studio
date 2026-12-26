@@ -396,15 +396,25 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
     expect(replacement.ok, replacement.message).toBe(true);
     expect(readFileSync(path.join(replacement.outputDir!, "上传素材", "02_尾帧_下镜入点.png"))).toEqual(readFileSync(path.join(projects.openProject(projectId).dirPath, actualHero.mediaPath!)));
 
-    globalConfig.saveProvider({ id: "fixture", name: "Seedance", protocol: "seedance-video", baseUrl: "https://ark.example.invalid/api/v3", models: ["doubao-seedance-2-0"], apiKey: "fixture", enabled: true });
+    const fixture = globalConfig.saveProvider({ id: "fixture", name: "Seedance", protocol: "seedance-video", baseUrl: "https://ark.example.invalid/api/v3", models: ["doubao-seedance-2-0"], apiKey: "fixture", enabled: true });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(fixture.id, "catalog")!, fixture.models)).toBe(true);
     globalConfig.updateRouting({ script: null, image: null, video: { source: "provider", sourceId: "fixture", modelId: "doubao-seedance-2-0" }, tts: null });
     const captured: GenerationPlan[] = [];
-    const jobQueue = { confirmAndRunSeamPlan: async (plan: GenerationPlan) => { captured.push(plan); throw Error("fixture-stop"); } } as unknown as GenerationJobQueue;
-    const deps = { projects, globalConfig, jobQueue };
+    const approvals: GenerationPlan[] = [];
+    const approve = async (plan: GenerationPlan) => { approvals.push(plan); return true; };
+    const jobQueue = { confirmAndRunSeamPlan: async (plan: GenerationPlan, confirm: typeof approve) => {
+      expect(await confirm(structuredClone(plan))).toBe(true);
+      captured.push(plan);
+      throw Error("fixture-stop");
+    } } as unknown as GenerationJobQueue;
+    const deps = { projects, globalConfig, jobQueue, approve };
     const apiInput = { projectId, episodeId: epId, prevShotId: shot1.id, nextShotId: shot2.id, strategy: frameReview.strategy, placement: frameReview.placement, promptOverride: frameReview.prompt };
     expect((await submitSeamContinuationViaApi(deps, apiInput)).message).toContain("确认起帧");
     expect(captured).toHaveLength(0);
+    expect(approvals).toHaveLength(0);
     await expect(submitSeamContinuationViaApi(deps, { ...apiInput, frameReview: { ...frameReview, targetChoice: "none", targetSha256: null } })).rejects.toThrow("fixture-stop");
+    expect(approvals).toHaveLength(1);
+    expect(approvals).toEqual(captured);
     expect(captured[0]?.lockedInput).toMatchObject({ videoGenMode: "first_frame", firstFrameMediaSha256: frameReview.firstSha256, lastFrameMediaPath: null, lastFrameMediaSha256: null });
 
     // A 2.5-second editor hold would fill the entire Extend tail; keep the last valid pack.

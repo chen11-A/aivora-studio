@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { buildSpeechSnapshot, resolveEffectiveSpeechTake } from "../../shared/speech-selection";
+import { resolveEffectiveSpeechTake } from "../../shared/speech-selection";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import { ProjectStore } from "../storage/project-store";
 import { exportEpisodeToMp4 } from "./export-pipeline";
@@ -49,8 +49,7 @@ beforeAll(async () => {
     const dub = path.join(root, "880.wav");
     await runMediaBinary(ffmpeg, [...BASE_FFMPEG, "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=3", dub]);
     projects.importShotTakeFromPath({ projectId, shotId, kind: "speech", sourceFilePath: dub, durationSec: 3 });
-    projects.withProjectDb(projectId, (db) =>
-      db.run("UPDATE takes SET prompt_snapshot = ? WHERE shot_id = ? AND kind = 'speech'", buildSpeechSnapshot(dialogue, "alloy"), shotId));
+    // Exercise the stored dialogue and actor binding produced by the real import.
     const ws = projects.openProject(projectId);
     const replacement = ws.shots[0]!.selectedVideoTakeId!;
     const original = ws.takes.find((t) => t.kind === "video" && t.id !== replacement)!;
@@ -61,8 +60,12 @@ beforeAll(async () => {
     const shot = afterSwap.shots[0]!;
     expect(shot.preservedNativeAudio?.sourceTakeId).toBe(original.id);
     expect(shot.selectedVideoTakeId).toBe(replacement);
-    const speech = resolveEffectiveSpeechTake(shot, afterSwap.takes, afterSwap.assets).take;
-    expect(speech?.durationSec).toBe(3);
+    const speech = resolveEffectiveSpeechTake(shot, afterSwap.takes, afterSwap.assets);
+    expect(speech.rawSelectedTake?.durationSec).toBe(3);
+    expect(speech.rawSelectedTake?.id).toBe(shot.selectedSpeechTakeId);
+    expect(speech.take).toBeNull();
+    expect(resolveEffectiveSpeechTake({ ...shot, audioMode: "tts_dub" }, afterSwap.takes, afterSwap.assets).take?.id)
+      .toBe(shot.selectedSpeechTakeId);
     const retained = await preserveShotOriginalAudioBeforeVideoSwap({ projects, projectId, shotId });
     expect(retained.mode).toBe("kept_preserved_audio");
     expect(retained.speechTakeId).toBeNull();

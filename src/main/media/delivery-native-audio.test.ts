@@ -8,7 +8,7 @@ import { sha256FileSyncChunked } from "../storage/cas-file";
 import { BASE_FFMPEG, renderShotSegment } from "./export-segment";
 import { checkJianyingAudio } from "./jianying-audio";
 import { buildFinalizedEpisodeTimelinePlan } from "./episode-timeline-plan";
-import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
+import { probeFfmpegStatus, runMediaBinary, runMediaBinaryBuffer } from "./ffmpeg-locator";
 import { exportStandardFinishingPack } from "./finishing-pack";
 import { exportJianyingDraftBundle } from "./jianying-exporter";
 
@@ -55,8 +55,8 @@ function fixture(audioMode: "native_dialogue" | "tts_dub" | "ambient_plus_vo" | 
       selectedVideoTakeId: "v", selectedSpeechTakeId: "s",
     }],
     takes: [
-      { id: "v", shotId, kind: "video", versionNumber: 1, createdAt: now, durationSec: 2, mediaPath: "assets/native.mp4", isSelected: true, hasAudio: true },
-      { id: "s", shotId, kind: "speech", versionNumber: 1, createdAt: now, durationSec: 3, mediaPath: "assets/dub.wav", isSelected: true },
+      { id: "v", shotId, kind: "video", versionNumber: 1, createdAt: now, durationSec: 2, mediaPath: "assets/native.mp4", mediaSha256: sha256FileSyncChunked(path.join(root, "assets/native.mp4")), isSelected: true, hasAudio: true },
+      { id: "s", shotId, kind: "speech", versionNumber: 1, createdAt: now, durationSec: 3, mediaPath: "assets/dub.wav", mediaSha256: sha256FileSyncChunked(path.join(root, "assets/dub.wav")), isSelected: true },
     ],
   });
   // The selected dub is valid, not stale. Only the author's mode switch should suppress it.
@@ -68,12 +68,16 @@ function fixture(audioMode: "native_dialogue" | "tts_dub" | "ambient_plus_vo" | 
 
 async function bandDb(file: string, hz: number) {
   const band = "bandpass=f=" + hz + ":width_type=h:w=30";
-  const { stderr } = await runMediaBinary(ffmpeg, [
-    ...BASE_FFMPEG, "-i", file, "-map", "0:a:0", "-af", [band, band, "volumedetect"].join(","), "-f", "null", "-",
+  // Measure the decoded samples, independently of FFmpeg's localized stderr summary.
+  const { stdout, stderr } = await runMediaBinaryBuffer(ffmpeg, [
+    ...BASE_FFMPEG, "-v", "error", "-i", file, "-map", "0:a:0", "-af", [band, band].join(","),
+    "-c:a", "pcm_s16le", "-ac", "2", "-ar", "48000", "-f", "s16le", "pipe:1",
   ]);
-  const mean = /mean_volume:\s*(-?\d+(?:\.\d+)?|-inf)\s*dB/.exec(stderr)?.[1];
-  if (mean === undefined) throw new Error("未测得声道电平");
-  return mean === "-inf" ? -Infinity : Number(mean);
+  if (stdout.length < 48_000 * 2 * 2 || stdout.length % 4)
+    throw new Error(path.basename(file) + " " + hz + "Hz 解码不足一秒，PCM字节 " + stdout.length + " " + stderr.slice(-400));
+  let power = 0;
+  for (let i = 0; i < stdout.length; i += 2) power += (stdout.readInt16LE(i) / 32768) ** 2;
+  return 10 * Math.log10(power / (stdout.length / 2));
 }
 
 it.each(["native_dialogue", "tts_dub"] as const)("Jianying exports only the active voice in %s", (mode) => {
@@ -111,6 +115,7 @@ it("uses the locked original instead of replacement audio or a selected dub", as
     trimInSec: 0.25, trimOutSec: 1.75, offsetSec: 0, playbackRate: 1, gainDb: 0, capturedDialogue: dialogue,
   };
   workspace.takes[0]!.mediaPath = "assets/replacement.mp4";
+  workspace.takes[0]!.mediaSha256 = sha256FileSyncChunked(path.join(root, "assets/replacement.mp4"));
   const result = exportJianyingDraftBundle({ workspace, episodeId, outputDir: path.join(root, "locked", "draft") });
   const draft = JSON.parse(readFileSync(result.draftContentPath, "utf8")) as {
     tracks: Array<{ id: string; segments: Array<{ volume: number; material_id: string; source_timerange: { start: number; duration: number } }> }>;
@@ -149,6 +154,7 @@ it("does not replace a missing native audio stream with TTS, while allowing an i
   await runMediaBinary(ffmpeg, [
     ...BASE_FFMPEG, "-i", path.join(root, "assets/native.mp4"), "-an", "-c:v", "copy", path.join(root, visual.mediaPath),
   ]);
+  visual.mediaSha256 = sha256FileSyncChunked(path.join(root, visual.mediaPath));
   const draft = () => exportJianyingDraftBundle({ workspace, episodeId, outputDir: path.join(root, "silent", "draft") });
   expect(() => draft()).toThrow(/原声/);
   await expect(exportStandardFinishingPack({
@@ -162,6 +168,7 @@ function lockedAmbience(mode: "auto" | "ambient_plus_vo" | "tts_dub") {
   const ws = fixture(mode);
   const shot = ws.shots[0]!;
   ws.takes[0]!.mediaPath = "assets/replacement.mp4";
+  ws.takes[0]!.mediaSha256 = sha256FileSyncChunked(path.join(root, "assets/replacement.mp4"));
   shot.nativeAudioEnabled = false;
   shot.speechOffsetSec = 0.35;
   shot.speechTrimEndSec = 1.45;

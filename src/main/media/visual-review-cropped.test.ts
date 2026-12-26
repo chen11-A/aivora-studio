@@ -40,6 +40,7 @@ describe("R41 visual review uses cropped trimIn/trimOut range, auxiliary approva
         apiKey: "mock",
         enabled: true,
       });
+      expect(config.saveProviderModelsIfUnchanged(config.getProviderCredentials(provider.id, "catalog")!, provider.models)).toBe(true);
       config.updateRouting({
         script: { source: "provider", sourceId: provider.id, modelId: "gpt-4o" },
         image: null,

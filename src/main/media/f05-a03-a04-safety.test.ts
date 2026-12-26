@@ -32,7 +32,9 @@ function sha256File(filePath: string): string {
   return createHash("sha256").update(readFileSync(filePath)).digest("hex");
 }
 
+const openProjects: ProjectStore[] = [];
 afterEach(() => {
+  for (const projects of openProjects.splice(0)) projects.closeAll();
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
@@ -45,6 +47,7 @@ describe("F05 exclusive export publish, A03 stale-report guard, A04 archive safe
     const base = mkdtempSync(path.join(tmpdir(), "aivora-f05-中文 路径-"));
     tempDirs.push(base);
     const store = new ProjectStore(path.join(base, "工作区 目录"));
+    openProjects.push(store);
     const created = store.createProject({ name: "独占发布 测试剧", aspectRatio: "16:9" });
     const epId = created.episodes[0]!.id;
     const shotId = created.shots[0]!.id;
@@ -69,7 +72,7 @@ describe("F05 exclusive export publish, A03 stale-report guard, A04 archive safe
       runQc: false,
     });
     expect(formalBlocked.ok).toBe(false);
-    expect(formalBlocked.message).toContain("占位画板");
+    expect(formalBlocked.message).toContain("占位画面仅可试片");
     expect(existsSync(formalSvgOut)).toBe(false);
 
     const previewSvgOut = path.join(base, "导出 目录", "试片 01.mp4");
@@ -238,6 +241,7 @@ describe("F05 exclusive export publish, A03 stale-report guard, A04 archive safe
     tempDirs.push(base);
     const wsRoot = path.join(base, "ws");
     const store = new ProjectStore(wsRoot);
+    openProjects.push(store);
     const created = store.createProject({ name: "发布前质检与崩溃恢复", aspectRatio: "16:9" });
     const epId = created.episodes[0]!.id;
     const shotId = created.shots[0]!.id;
@@ -326,22 +330,26 @@ describe("F05 exclusive export publish, A03 stale-report guard, A04 archive safe
       "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
       "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", goodMp4,
     ]);
-    store.updateShot({ projectId: created.project.id, shotId, durationSec: 2 });
+    expect(() => store.updateShot({ projectId: created.project.id, shotId, durationSec: 2 })).toThrow("冻结");
+    // A signed episode must stay immutable. Continue the publishing test on a separate editable copy.
+    const copy = store.createProject({ name: "发布前质检与崩溃恢复 · 返修", aspectRatio: "16:9" });
+    const copyEp = copy.episodes[0]!.id, copyShot = copy.shots[0]!.id;
+    store.updateShot({ projectId: copy.project.id, shotId: copyShot, durationSec: 2, videoPlanMode: "paid_video" });
     store.importShotTakeFromPath({
-      projectId: created.project.id,
-      shotId,
+      projectId: copy.project.id,
+      shotId: copyShot,
       kind: "video",
       sourceFilePath: goodMp4,
     });
-    const wsGood = store.openProject(created.project.id);
-    store.withProjectDb(created.project.id, (db) =>
-      recordEpisodeReviewSignOff(db, epId, computeEpisodeExportSnapshotDigest(wsGood, epId)),
+    const wsGood = store.openProject(copy.project.id);
+    store.withProjectDb(copy.project.id, (db) =>
+      recordEpisodeReviewSignOff(db, copyEp, computeEpisodeExportSnapshotDigest(wsGood, copyEp)),
     );
     const crashOut = path.join(base, "out", "发布后崩溃可恢复.mp4");
     const crashRes = await exportEpisodeToMp4({
       workspace: wsGood,
       projectDir: wsGood.dirPath,
-      episodeId: epId,
+      episodeId: copyEp,
       outputPath: crashOut,
       exportMode: "formal",
       runQc: true,
@@ -356,15 +364,16 @@ describe("F05 exclusive export publish, A03 stale-report guard, A04 archive safe
 
     // Reopen fresh ProjectStore (simulating app restart) and reconcile pending delivery journal!
     const reopened = new ProjectStore(wsRoot);
-    const recResult = reopened.withProjectDb(created.project.id, (db) => {
+    openProjects.push(reopened);
+    const recResult = reopened.withProjectDb(copy.project.id, (db) => {
       const rec = reconcilePendingDeliveryRecords(db);
-      const list = listDeliveryRecords(db, created.project.id, epId);
+      const list = listDeliveryRecords(db, copy.project.id, copyEp);
       return { rec, list };
     });
     expect(recResult.rec.recoveredPublished).toHaveLength(1);
     expect(recResult.list[0]!.status).toBe("published");
     expect(recResult.list[0]!.outputSha256).toBe(sha256File(crashOut));
-    expect(recResult.list[0]!.snapshotDigest).toBe(computeEpisodeExportSnapshotDigest(wsGood, epId));
+    expect(recResult.list[0]!.snapshotDigest).toBe(computeEpisodeExportSnapshotDigest(wsGood, copyEp));
     expect(recResult.list[0]!.techQc?.status).toBe("passed");
     reopened.closeAll();
   }, 60_000);
@@ -375,6 +384,7 @@ describe("F05 exclusive export publish, A03 stale-report guard, A04 archive safe
     const wsRoot = path.join(base, "ws");
     mkdirSync(wsRoot, { recursive: true });
     const store = new ProjectStore(wsRoot);
+    openProjects.push(store);
 
     // 1. Corrupt / truncated ZIP must fail cleanly and leave 0 projects and 0 temp dirs
     const corruptZip = path.join(base, "corrupt.zip");
@@ -415,11 +425,12 @@ describe("F05 exclusive export publish, A03 stale-report guard, A04 archive safe
     const { recordEpisodeReviewSignOff } = await import("./delivery-journal");
     const { computeEpisodeExportSnapshotDigest } = await import("../../shared/studio-truth");
     const ff = await probeFfmpegStatus();
-    if (!ff.available || !ff.ffmpegPath) return;
+    if (!ff.available || !ff.ffmpegPath) throw new Error(ff.message);
 
     const base = mkdtempSync(path.join(tmpdir(), "aivora-formal-gate-"));
     tempDirs.push(base);
     const store = new ProjectStore(path.join(base, "ws"));
+    openProjects.push(store);
     const created = store.createProject({ name: "正式门禁测试", aspectRatio: "16:9" });
     const epId = created.episodes[0]!.id;
     const shotId = created.shots[0]!.id;
@@ -433,15 +444,8 @@ describe("F05 exclusive export publish, A03 stale-report guard, A04 archive safe
       "-f", "lavfi", "-i", "sine=f=440:r=48000:d=2",
       "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", blackAbs,
     ]);
-    store.withProjectDb(created.project.id, (db) => {
-      const now = new Date().toISOString();
-      db.run(
-        `INSERT INTO takes (id, shot_id, kind, version_number, media_path, is_selected, duration_sec, created_at)
-         VALUES ('tk-black', ?, 'video', 1, ?, 1, 2, ?)`,
-        shotId, blackRel, now,
-      );
-      db.run(`UPDATE shots SET selected_video_take_id = 'tk-black', subtitle = '', dialogue = '', duration_sec = 2 WHERE id = ?`, shotId);
-    });
+    store.updateShot({ projectId: created.project.id, shotId, durationSec: 2, dialogue: "", subtitle: "", videoPlanMode: "paid_video" });
+    store.importShotTakeFromPath({ projectId: created.project.id, shotId, kind: "video", sourceFilePath: blackAbs, durationSec: 2 });
 
     const ws1 = store.openProject(created.project.id);
     store.withProjectDb(created.project.id, (db) =>
@@ -455,6 +459,7 @@ describe("F05 exclusive export publish, A03 stale-report guard, A04 archive safe
     });
     expect(res1.ok).toBe(false);
     expect(existsSync(outBlockedByQc)).toBe(false);
+    expect(res1.message).toContain("技术质检未通过");
     expect(res1.qcReport?.status).not.toBe("skipped");
 
     // 2. Replace with a valid non-black 2s clip -> single-episode formal path (even WITHOUT explicit requireHumanSignOff) MUST block until signed off!
@@ -465,19 +470,20 @@ describe("F05 exclusive export publish, A03 stale-report guard, A04 archive safe
       "-f", "lavfi", "-i", "sine=f=440:r=48000:d=2",
       "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", validAbs,
     ]);
-    store.withProjectDb(created.project.id, (db) => {
-      const now = new Date().toISOString();
-      db.run(
-        `INSERT INTO takes (id, shot_id, kind, version_number, media_path, is_selected, duration_sec, created_at)
-         VALUES ('tk-valid', ?, 'video', 2, ?, 1, 2, ?)`,
-        shotId, validRel, now,
-      );
-      db.run(`UPDATE shots SET selected_video_take_id = 'tk-valid' WHERE id = ?`, shotId);
-    });
-    const ws2 = store.openProject(created.project.id);
+    expect(() => store.importShotTakeFromPath({
+      projectId: created.project.id, shotId, kind: "video", sourceFilePath: validAbs, durationSec: 2,
+    })).toThrow("冻结");
+    const revision = store.createProject({ name: "正式门禁测试 · 返修", aspectRatio: "16:9" });
+    const revisionEp = revision.episodes[0]!.id, revisionShot = revision.shots[0]!.id;
+    store.updateShot({ projectId: revision.project.id, shotId: revisionShot, durationSec: 2, videoPlanMode: "paid_video" });
+    store.importShotTakeFromPath({ projectId: revision.project.id, shotId: revisionShot, kind: "video", sourceFilePath: validAbs, durationSec: 2 });
+    // A sign-off for the previous cut cannot approve the replacement.
+    store.withProjectDb(revision.project.id, db =>
+      recordEpisodeReviewSignOff(db, revisionEp, computeEpisodeExportSnapshotDigest(ws1, epId)));
+    const ws2 = store.openProject(revision.project.id);
     const outUnsigned = path.join(base, "formal-unsigned.mp4");
     const resUnsigned = await exportEpisodeToMp4({
-      workspace: ws2, projectDir: ws2.dirPath, episodeId: epId, outputPath: outUnsigned,
+      workspace: ws2, projectDir: ws2.dirPath, episodeId: revisionEp, outputPath: outUnsigned,
       exportMode: "formal", runQc: false, projects: store,
     });
     expect(resUnsigned.ok).toBe(false);
@@ -485,11 +491,11 @@ describe("F05 exclusive export publish, A03 stale-report guard, A04 archive safe
     expect(existsSync(outUnsigned)).toBe(false);
 
     // Sign off current snapshot -> formal export succeeds and runs mandatory technical QC!
-    const digest = computeEpisodeExportSnapshotDigest(ws2, epId);
-    store.withProjectDb(created.project.id, (db) => recordEpisodeReviewSignOff(db, epId, digest));
+    const digest = computeEpisodeExportSnapshotDigest(ws2, revisionEp);
+    store.withProjectDb(revision.project.id, (db) => recordEpisodeReviewSignOff(db, revisionEp, digest));
     const outSigned = path.join(base, "formal-signed.mp4");
     const resSigned = await exportEpisodeToMp4({
-      workspace: ws2, projectDir: ws2.dirPath, episodeId: epId, outputPath: outSigned,
+      workspace: ws2, projectDir: ws2.dirPath, episodeId: revisionEp, outputPath: outSigned,
       exportMode: "formal", runQc: false, projects: store,
     });
     expect(resSigned.ok).toBe(true);
@@ -501,7 +507,7 @@ describe("F05 exclusive export publish, A03 stale-report guard, A04 archive safe
 
   it("F01: preserves Instance A active FFmpeg export & live child-PID scratch dir when Instance B cleans up on startup, and cleans dead crash leftovers", async () => {
     const ff = await probeFfmpegStatus();
-    if (!ff.available || !ff.ffmpegPath) return;
+    if (!ff.available || !ff.ffmpegPath) throw new Error(ff.message);
 
     const base = mkdtempSync(path.join(tmpdir(), "aivora-f01-cross-"));
     tempDirs.push(base);
@@ -521,6 +527,7 @@ describe("F05 exclusive export publish, A03 stale-report guard, A04 archive safe
     unregisterActiveExportScratchDir(crashedDir);
 
     const store = new ProjectStore(path.join(base, "wsA"));
+    openProjects.push(store);
     const created = store.createProject({ name: "跨实例导出保护", aspectRatio: "16:9" });
     const epId = created.episodes[0]!.id;
     const shotId = created.shots[0]!.id;

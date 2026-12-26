@@ -97,11 +97,17 @@ export function exportExternalShotPack(input: {
     ? 0
     : indexedShots.filter((e) => e.shot.videoPlanMode === "skip").length;
 
+  const inputs = new Map<string, Pick<ReturnType<typeof injectLockedReferences>, "finalPrompt" | "orderedReferenceItems" | "injectedRefs">>();
   for (const { shot } of targetEntries) {
     if (shot.videoGenMode === "first_last" && !resolveConfirmedFirstFrameTake(shot, input.workspace.takes))
       return { ok: false, message: shot.title + " · 首尾帧桥接缺少确认首图，请先补齐。" };
     const critical = flowDispatchBlock(input.workspace, shot);
     if (critical) return { ok: false, message: shot.title + " · " + critical };
+    const { missingRequiredRefs, orderedReferenceItems, finalPrompt, injectedRefs } =
+      injectLockedReferences(input.workspace, input.projectDir, shot, null);
+    if (missingRequiredRefs.length)
+      return { ok: false, message: shot.title + " · 必需参考未齐，请核对后重新打包。" + missingRequiredRefs[0]!.reason };
+    inputs.set(shot.id, { orderedReferenceItems, finalPrompt, injectedRefs });
   }
   if (targetEntries.length === 0) {
     return {
@@ -177,8 +183,7 @@ export function exportExternalShotPack(input: {
       shotNumPadded: num,
       safeTitle,
     });
-    const prepared = injectLockedReferences(input.workspace, input.projectDir, shot, null);
-    if (prepared.missingRequiredRefs.length) throw new Error(shot.title + " · 必需参考未齐，请核对后重新打包。");
+    const prepared = inputs.get(shot.id)!;
     const slots = refs.slots(shot, prepared.orderedReferenceItems, firstFrameFilesByShotId[shot.id] ?? null);
     refs.addSpatial(shot, spatialGuide);
     const chinesePrompt = enrichChineseExternalPrompt(input.workspace, shot, epShots[episodeIndex - 2] ?? null, prepared.finalPrompt, slots);

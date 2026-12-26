@@ -271,6 +271,7 @@ describe("方案 2：场景资产一键生成 3D 空间", () => {
     const { projects, config, projectId, sceneId } = setup();
     const options = { name: "fal", protocol: "fal-3d" as const, baseUrl: "https://queue.fal.run", apiKey: "fake-only", models: ["fal-ai/trellis-2", "fal-ai/image-preprocessors/depth-anything/v2"], enabled: true };
     const p = config.saveProvider(options);
+    expect(config.saveProviderModelsIfUnchanged(config.getProviderCredentials(p.id, "catalog")!, p.models)).toBe(true);
     config.updateRouting({ ...config.getSnapshot().routing, spatial3d: { source: "provider", sourceId: p.id, modelId: "fal-ai/trellis-2" } });
     const input = { projectId, assetId: sceneId, mode: "depth" as const };
     const plan = prepareSpatialWorldApproval(projects, config, input);
@@ -328,6 +329,7 @@ describe("方案 2：场景资产一键生成 3D 空间", () => {
   it("rejects expired and cross-mode spatial approvals before submission", () => {
     const { projects, config, projectId, sceneId } = setup();
     const p = config.saveProvider({ name: "fal", protocol: "fal-3d", baseUrl: "https://queue.fal.run", apiKey: "key", models: ["fal-ai/trellis-2", "fal-ai/image-preprocessors/depth-anything/v2"], enabled: true });
+    expect(config.saveProviderModelsIfUnchanged(config.getProviderCredentials(p.id, "catalog")!, p.models)).toBe(true);
     config.updateRouting({ ...config.getSnapshot().routing, spatial3d: { source: "provider", sourceId: p.id, modelId: "fal-ai/trellis-2" } });
     const input = { projectId, assetId: sceneId, mode: "depth" as const };
     const first = prepareSpatialWorldApproval(projects, config, input);
@@ -346,6 +348,7 @@ describe("方案 2：场景资产一键生成 3D 空间", () => {
   it("confirms the actual depth model and keeps results from a changed source as a visible candidate", async () => {
     const { root, projects, config, projectId, sceneId } = setup();
     const p = config.saveProvider({ name: "fal", protocol: "fal-3d", baseUrl: "https://queue.fal.run", apiKey: "key", models: ["fal-ai/trellis-2", "fal-ai/image-preprocessors/depth-anything/v2"], enabled: true });
+    expect(config.saveProviderModelsIfUnchanged(config.getProviderCredentials(p.id, "catalog")!, p.models)).toBe(true);
     config.updateRouting({ ...config.getSnapshot().routing, spatial3d: { source: "provider", sourceId: p.id, modelId: "fal-ai/trellis-2" } });
     const input = { projectId, assetId: sceneId, mode: "depth" as const };
     const plan = prepareSpatialWorldApproval(projects, config, input);
@@ -399,6 +402,7 @@ describe("方案 2：场景资产一键生成 3D 空间", () => {
       enabled: true,
     });
     const routing = config.getSnapshot().routing;
+    expect(config.saveProviderModelsIfUnchanged(config.getProviderCredentials(p.id, "catalog")!, p.models)).toBe(true);
     config.updateRouting({ ...routing, spatial3d: { source: "provider", sourceId: p.id, modelId: "fal-ai/trellis-2" } });
     // 未提供 spatial3d 字段的旧版路由更新不得清空 3D 路由
     const legacy = { ...config.getSnapshot().routing };
@@ -430,6 +434,7 @@ describe("方案 2：场景资产一键生成 3D 空间", () => {
   it("同一场景并发点击只提交一次；状态未知时返回 ambiguous 并不重试", async () => {
     const { projects, config, projectId, sceneId } = setup();
     const p = config.saveProvider({ name: "Tripo", protocol: "tripo-3d", baseUrl: "https://openapi.tripo3d.ai/v3", apiKey: "tsk", models: ["v3.1-20260211"], enabled: true });
+    expect(config.saveProviderModelsIfUnchanged(config.getProviderCredentials(p.id, "catalog")!, p.models)).toBe(true);
     config.updateRouting({ ...config.getSnapshot().routing, spatial3d: { source: "provider", sourceId: p.id, modelId: "v3.1-20260211" } });
     let submits = 0;
     let release: () => void = () => {};
@@ -459,6 +464,7 @@ describe("方案 2：场景资产一键生成 3D 空间", () => {
   it("Tripo 只能生成 3D 主体，真深度模式给出明确提示", () => {
     const { config } = setup();
     const p = config.saveProvider({ name: "Tripo", protocol: "tripo-3d", baseUrl: "https://openapi.tripo3d.ai/v3", apiKey: "tsk", models: ["v3.1-20260211"], enabled: true });
+    expect(config.saveProviderModelsIfUnchanged(config.getProviderCredentials(p.id, "catalog")!, p.models)).toBe(true);
     config.updateRouting({ ...config.getSnapshot().routing, spatial3d: { source: "provider", sourceId: p.id, modelId: "v3.1-20260211" } });
     const r = resolveSpatialWorldRoute(config, "depth");
     expect(r.ok).toBe(false);
