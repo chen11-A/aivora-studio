@@ -6,6 +6,7 @@ import {
 } from "../../shared/director-v33-types";
 import type { Asset } from "../../shared/types/domain";
 import type { DirectorProposal } from "../../shared/types/jobs";
+import { invalidDirectorSpeakerNames } from "../speaker-references";
 import { isValidCanonicalCharacterName, stripActionSpeechSuffix } from "./cast-extractor";
 
 export type CharacterIdentityValidationContext = {
@@ -111,18 +112,8 @@ export function validateDirectorCharacterIdentity(
       return `角色「${name}」缺少独立原文或已确认角色依据，请先由作者确认并创建角色。`;
     }
   }
-  for (const sh of proposal.scenes.flatMap((sc) => sc.shots)) {
-    if (
-      sh.speakerAssetId &&
-      !assets.some(
-        (a) =>
-          a.id === sh.speakerAssetId &&
-          a.kind === "character" &&
-          a.name.trim() === sh.speaker.trim(),
-      )
-    ) {
-      return `说话人「${sh.speaker}」的角色 ID 无效或不匹配，请先确认。`;
-    }
+  for (const name of invalidDirectorSpeakerNames(proposal, assets)) {
+    return `说话人「${name || "未署名"}」的角色 ID 无效或不匹配，请先确认。`;
   }
   return null;
 }
@@ -212,27 +203,18 @@ export function inspectDirectorCharacterIdentities(
     }
   }
 
-  for (const sh of proposal.scenes.flatMap((sc) => sc.shots)) {
-    const sp = sh.speaker.trim();
-    if (
-      sh.speakerAssetId &&
-      !assets.some(
-        (a) => a.id === sh.speakerAssetId && a.kind === "character" && a.name.trim() === sp,
-      ) &&
-      sp &&
-      !emittedNames.has(sp)
-    ) {
-      emittedNames.add(sp);
-      issues.push({
-        name: sp,
-        kind: "invalid_speaker_id",
-        reason: `说话人「${sp}」绑定的角色 ID 无效或不匹配，请重新绑定或更正。`,
-        collidingAssets: [],
-        availableCharacters,
-        referencedInShotCount: shotCountByName.get(sp) ?? 1,
-        usedAsSpeaker: true,
-      });
-    }
+  for (const sp of invalidDirectorSpeakerNames(proposal, assets)) {
+    if (!sp || emittedNames.has(sp)) continue;
+    emittedNames.add(sp);
+    issues.push({
+      name: sp,
+      kind: "invalid_speaker_id",
+      reason: `说话人「${sp}」绑定的角色 ID 无效或不匹配，请重新绑定或更正。`,
+      collidingAssets: [],
+      availableCharacters,
+      referencedInShotCount: shotCountByName.get(sp) ?? 1,
+      usedAsSpeaker: true,
+    });
   }
 
   return issues;
@@ -386,20 +368,18 @@ export function resolveDirectorCharacterIdentities(
                 ),
               ),
             ];
-            if (sh.speaker.trim() === issueName) {
-              sh.speaker = effectiveName;
-              sh.speakerAssetId = null;
-            }
-            const extra = sh as DirectorProposedShotExtra;
-            if (extra.dialogueTurns?.length) {
-              extra.dialogueTurns = extra.dialogueTurns.map((turn) =>
-                turn.speaker.trim() === issueName
-                  ? { ...turn, speaker: effectiveName, speakerAssetId: null }
-                  : turn,
-              );
-            }
-          } else if (sh.speaker.trim() === issueName) {
+          }
+          if (sh.speaker.trim() === issueName) {
+            sh.speaker = effectiveName;
             sh.speakerAssetId = null;
+          }
+          const extra = sh as DirectorProposedShotExtra;
+          if (extra.dialogueTurns?.length) {
+            extra.dialogueTurns = extra.dialogueTurns.map((turn) =>
+              turn.speaker.trim() === issueName
+                ? { ...turn, speaker: effectiveName, speakerAssetId: null }
+                : turn,
+            );
           }
         }
       }

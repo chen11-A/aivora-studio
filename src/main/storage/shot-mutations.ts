@@ -10,6 +10,7 @@ import {
   type UpdateShotInput,
 } from "../../shared/types/domain";
 import { computeAutoTrimOnVideoAdoption } from "../jobs/animatic-timing";
+import { assertShotSpeakerReferences } from "../speaker-references";
 import { remapEpisodeBgmCuesInDb } from "./bgm-cues-store";
 import { writeCinematicFrameSvg } from "./demo-seed";
 import { resolvePersistedShotSeamColumns } from "./shot-seam-storage";
@@ -375,6 +376,7 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
   }
 
   db.transaction(() => {
+    assertShotSpeakerReferences(db, input);
     db.run(
       `UPDATE shots SET title = ?, scale = ?, camera_move = ?, duration_sec = ?,
        trim_in_sec = ?, trim_out_sec = ?, speech_offset_sec = ?, speech_trim_end_sec = ?, visual_prompt = ?,
