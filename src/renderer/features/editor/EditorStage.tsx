@@ -73,14 +73,14 @@ export function EditorStage() {
   const previewPlan = useFinalizedPreviewTimeline(workspace, effectiveEpId);
   const playback = useTimelinePlayback(epShots, previewPlan.timeline);
 
-  // Preserve cross-stage `activeShotId` focus when switching from StoryboardStage into EditorStage
   useEffect(() => {
-    if (!previewPlan.timeline || playback.segments.length === 0) return;
+    if (!reply.active() || !previewPlan.synced || playback.segments.length === 0) return;
     if (initialFocusSyncedEpRef.current === effectiveEpId) return;
     initialFocusSyncedEpRef.current = effectiveEpId;
     if (!storeActiveShotId) return;
-    const idx = playback.segments.findIndex((seg) => seg.shot.id === storeActiveShotId);
     const pending = workspace && pendingPlayheadRestore(workspace.project.id, effectiveEpId, storeActiveShotId);
+    const idx = playback.segments.findIndex((seg) => seg.shot.id === (pending?.shotId ?? storeActiveShotId));
+    if (pending?.inspectorShotId) setSelectedInspectorShotId(pending.inspectorShotId);
     if (pending && idx >= 0) {
       const segment = playback.segments[idx]!;
       restoringShotRef.current = segment.shot.id;
@@ -96,13 +96,13 @@ export function EditorStage() {
   }, [previewPlan.timeline, playback, effectiveEpId, storeActiveShotId]);
 
   useEffect(() => {
-    if (workspace && playback.activeSegment && !restoringShotRef.current && initialFocusSyncedEpRef.current === effectiveEpId) savePlayhead(workspace.project.id, effectiveEpId, playback.activeSegment.shot.id, playback.offsetInShotSec);
-  }, [workspace, effectiveEpId, playback.activeSegment, playback.offsetInShotSec]);
+    if (reply.active() && workspace && previewPlan.synced && playback.activeSegment && !restoringShotRef.current && initialFocusSyncedEpRef.current === effectiveEpId)
+      savePlayhead(workspace.project.id, effectiveEpId, playback.activeSegment.shot.id, playback.offsetInShotSec, selectedInspectorShotId ?? undefined);
+  }, [workspace, effectiveEpId, previewPlan.synced, selectedInspectorShotId, playback.activeSegment, playback.offsetInShotSec]);
 
-  // Keep global `activeShotId` synchronized as playhead enters another shot while in Editor stage
   const activeStage = useStudioStore((s) => s.activeStage);
   useEffect(() => {
-    if (activeStage !== "editor") return;
+    if (!reply.active() || activeStage !== "editor" || initialFocusSyncedEpRef.current !== effectiveEpId) return;
     if (restoringShotRef.current && playback.activeSegment?.shot.id !== restoringShotRef.current) return;
     restoringShotRef.current = null;
     const id = selectedInspectorShotId ?? playback.activeSegment?.shot.id ?? null;
@@ -202,6 +202,7 @@ export function EditorStage() {
   }, []);
 
   function clearSelection() {
+    initialFocusSyncedEpRef.current = effectiveEpId;
     cancelPlayheadRestore();
     restoringShotRef.current = null;
     setSelectedInspectorShotId(null);
@@ -468,7 +469,7 @@ export function EditorStage() {
         onResizeHeightDelta={(dy) => setTimelineHeightPx((h) => Math.max(196, Math.min(360, h + dy)))}
         heightPx={timelineHeightPx}
         onSelectBgmCue={handleSelectBgmCue}
-        onSelectClipShot={(shotId) => { cancelPlayheadRestore(); restoringShotRef.current = null; setSelectedInspectorShotId(shotId); }}
+        onSelectClipShot={(shotId) => { clearSelection(); setSelectedInspectorShotId(shotId); }}
         onSeekTime={(sec, motion) => { clearSelection(); playback.seekToTime(sec, motion); }}
         onScrubStart={playback.pause}
         onTrimShot={actions.onTrimShot}

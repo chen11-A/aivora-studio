@@ -4,7 +4,15 @@ import { useStudioStore } from "./useStudioStore";
 let epoch = 0;
 let requestSeq = 0;
 export const studioSessionToken = () => epoch;
-export const advanceStudioSession = () => { epoch += 1; };
+const sessionResets = new Set<() => void>();
+export function onStudioSessionReset(reset: () => void) {
+  sessionResets.add(reset);
+  return () => sessionResets.delete(reset);
+}
+export const advanceStudioSession = () => {
+  epoch += 1;
+  for (const reset of sessionResets) reset();
+};
 export const beginStudioOpen = () => ++requestSeq;
 export const isLatestStudioOpen = (request: number) => request === requestSeq;
 export function isCurrentStudioSession(token: number, projectId: string): boolean {
@@ -23,6 +31,8 @@ export function captureWorkspaceReply() {
   const active = () => !!id && isCurrentStudioSession(token, id);
   function apply(workspace: ProjectWorkspace) {
     if (!active() || workspace.project.id !== id) return false;
+    const current = useStudioStore.getState().workspace;
+    if (!current || Date.parse(workspace.project.updatedAt) < Date.parse(current.project.updatedAt)) return false;
     useStudioStore.getState().applyIncomingWorkspace(workspace);
     return true;
   }

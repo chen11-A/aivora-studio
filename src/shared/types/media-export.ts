@@ -13,6 +13,7 @@ export type FfmpegStatus = {
 };
 
 export type ExportProgressEvent = {
+  progressId?: string;
   percent: number;
   stage: string;
   detail: string;

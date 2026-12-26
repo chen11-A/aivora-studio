@@ -14,7 +14,7 @@ import {
   type StoryPipelineStateSlice,
 } from "./story-pipeline-actions";
 import { prepareFlowHandoff } from "./prepare-flow-handoff";
-import { isCurrentStudioSession, studioSessionToken } from "./studio-session";
+import { isCurrentStudioSession, onStudioSessionReset, studioSessionToken } from "./studio-session";
 import { flushPendingSaves, useStudioStore } from "./useStudioStore";
 
 type AiGenerationStore = StoryPipelineStateSlice &
@@ -71,7 +71,9 @@ function showToast(message: string) {
 }
 
 async function flushEdits(actionLabel: string): Promise<boolean> {
+  const session = studioSessionToken();
   const ok = await flushPendingSaves();
+  if (session !== studioSessionToken()) return false;
   if (!ok) {
     useStudioStore.setState({ saveState: "error" });
     showToast(`本地保存失败，已拦截「${actionLabel}」以防使用旧参数，请先重试保存。`);
@@ -90,6 +92,20 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
   let singlePreparationSequence = 0;
   let pendingPlanSession: number | null = null;
   let pendingBatchSession: number | null = null;
+  let jobsRead = 0, progressRead = 0;
+  onStudioSessionReset(() => {
+    ++singlePreparationSequence;
+    ++batchPreparationSequence;
+    pendingPlanSession = pendingBatchSession = null;
+    set({
+      jobs: [], jobDrawerOpen: false, pendingPlan: null, runningJob: false,
+      batchModalOpen: false, pendingBatchPlan: null, batchProgress: null,
+      directorLoading: false, directorProposal: null, directorProposalTarget: null,
+      directorApplyError: null, directorSplitError: null, directorUndoStatus: null, lastUndoToken: null,
+      screenwriterOpen: false, screenwriterProjectId: null, screenwriterOutline: null, liveReviewReport: null,
+      actionPolishLoadingShotId: null, actionPolishProposal: null,
+    });
+  });
 
   return {
     jobs: [],
@@ -137,8 +153,9 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       const ws = useStudioStore.getState().workspace;
       if (!ws) return;
       const session = studioSessionToken();
+      const read = ++jobsRead;
       const jobs = await client.listProjectJobs(ws.project.id);
-      if (!isCurrentStudioSession(session, ws.project.id)) return;
+      if (read !== jobsRead || !isCurrentStudioSession(session, ws.project.id)) return;
       set({ jobs });
     },
 
@@ -271,15 +288,17 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       showToast(`已开始后台生成「${plan.shotTitle}」，你可以继续编辑其他镜头`);
       try {
         const res = await client.confirmAndRunJob(regenerateForJobId ? { ...plan, regenerateForJobId } : plan);
+        if (!isCurrentStudioSession(session, plan.projectId)) return;
         const freshWs = await client.openProject(plan.projectId);
         if (isCurrentStudioSession(session, plan.projectId)) {
           useStudioStore.getState().applyIncomingWorkspace(freshWs);
         }
-        if (isCurrentStudioSession(session, plan.projectId)) { await get().refreshJobs(); showToast(res.message); }
+        if (isCurrentStudioSession(session, plan.projectId)) await get().refreshJobs();
+        if (isCurrentStudioSession(session, plan.projectId)) showToast(res.message);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "生成任务执行失败");
+        if (isCurrentStudioSession(session, plan.projectId)) showToast(err instanceof Error ? err.message : "生成任务执行失败");
       } finally {
-        set({ runningJob: false });
+        if (isCurrentStudioSession(session, plan.projectId)) set({ runningJob: false });
       }
     },
 
@@ -293,16 +312,17 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       if (!isCurrentStudioSession(session, ws.project.id)) return;
       useStudioStore.getState().applyIncomingWorkspace(freshWs);
       await get().refreshJobs();
-      showToast(res.message);
+      if (isCurrentStudioSession(session, ws.project.id)) showToast(res.message);
     },
 
     async openBatchModal(mode = "image") {
+      const session = studioSessionToken();
       if (!get().batchProgress?.running) {
         set({ batchProgress: null });
       }
       set({ batchModalOpen: true, batchMode: mode, batchQualityTier: "shot", batchOnlyUpgradeDrafts: false });
       await get().selectBatchMode(mode);
-      await get().pollBatchProgress();
+      if (session === studioSessionToken() && get().batchModalOpen) await get().pollBatchProgress();
     },
 
     async openSelectedRework(episodeId, shotIds) {
@@ -385,9 +405,11 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       try {
         const snap = await client.startBatchRun(plan);
         if (!isCurrentStudioSession(session, plan.projectId)) return;
+        ++progressRead;
         set({ batchProgress: snap });
         showToast(`已启动批量补齐（共 ${snap.totalCount} 镜，并发 2 路）`);
       } catch (err) {
+        if (!isCurrentStudioSession(session, plan.projectId)) return;
         if (get().pendingBatchPlan === plan) set({ pendingBatchPlan: null });
         showToast(err instanceof Error ? err.message : "启动批量生成失败");
       }
@@ -396,9 +418,11 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
     async pauseBatchRun() {
       const ws = useStudioStore.getState().workspace;
       if (!ws) return;
+      const session = studioSessionToken();
       const res = await client.pauseBatchRun(ws.project.id);
+      if (!isCurrentStudioSession(session, ws.project.id)) return;
       await get().pollBatchProgress();
-      showToast(res.message);
+      if (isCurrentStudioSession(session, ws.project.id)) showToast(res.message);
     },
 
     async pollBatchProgress() {
@@ -406,12 +430,13 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       if (!ws) return;
       const session = studioSessionToken();
       const prevRunning = get().batchProgress?.running ?? false;
+      const read = ++progressRead;
       const snap = await client.getBatchProgress(ws.project.id);
-      if (!isCurrentStudioSession(session, ws.project.id)) return;
+      if (read !== progressRead || !isCurrentStudioSession(session, ws.project.id)) return;
       set({ batchProgress: snap && (snap.running || prevRunning) ? snap : null });
       if (snap && (snap.running || prevRunning)) {
         const freshWs = await client.openProject(ws.project.id);
-        if (!isCurrentStudioSession(session, ws.project.id)) return;
+        if (read !== progressRead || !isCurrentStudioSession(session, ws.project.id)) return;
         useStudioStore.getState().applyIncomingWorkspace(freshWs);
         await get().refreshJobs();
       }

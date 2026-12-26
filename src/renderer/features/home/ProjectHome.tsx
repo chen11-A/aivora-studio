@@ -16,6 +16,7 @@ import { ModalShell } from "../../components/ui/OverlayShell";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
+import { beginStudioOpen, cleanIpcError, isLatestStudioOpen } from "../../store/studio-session";
 
 export function ProjectHome() {
   const projects = useStudioStore((s) => s.projects);
@@ -40,7 +41,31 @@ export function ProjectHome() {
   const [initialScript, setInitialScript] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+  const [recovering, setRecovering] = useState(false);
+  const [recoveryNotice, setRecoveryNotice] = useState("");
   const client = getDesktopClient();
+
+  async function recoverFolder() {
+    if (recovering) return;
+    const request = beginStudioOpen();
+    setRecovering(true);
+    setRecoveryNotice("");
+    try {
+      const result = await client.recoverProjectFolder();
+      if (!isLatestStudioOpen(request) || result.canceled) return;
+      setRecoveryNotice(result.message);
+      if (!result.ok || !result.project) return;
+      await useStudioStore.getState().refreshProjects();
+      if (isLatestStudioOpen(request)) {
+        try { await openProject(result.project.project.id); }
+        catch (error) { setRecoveryNotice(cleanIpcError(error, "副本已找回，但无法打开。")); }
+      }
+    } catch (error) {
+      if (isLatestStudioOpen(request)) setRecoveryNotice(cleanIpcError(error, "找回作品失败，请检查所选目录。"));
+    } finally {
+      setRecovering(false);
+    }
+  }
 
   async function handleImportArchive() {
     setImportError(null);
@@ -89,6 +114,11 @@ export function ProjectHome() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className="btn-secondary" data-testid="home-help" onClick={() => setHelpOpen(true)}>帮助与示例</button>
+            <button type="button" className="btn-secondary" data-testid="home-recover-folder"
+              title="从旧目录找回独立副本。较新版本的作品仅可安全复制。"
+              disabled={recovering} onClick={() => void recoverFolder()}>
+              {recovering ? "正在找回…" : "从目录找回作品"}
+            </button>
             <button
               type="button"
               className="btn-secondary"
@@ -114,6 +144,9 @@ export function ProjectHome() {
           </div>
         </section>
 
+        {recoveryNotice && (
+          <p role="status" className="text-[13px] break-words" data-testid="home-recovery-notice">{recoveryNotice}</p>
+        )}
         {importError && (
           <section
             role="alert"

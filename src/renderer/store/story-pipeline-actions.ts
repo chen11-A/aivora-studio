@@ -1,4 +1,4 @@
-import { captureWorkspaceReply } from "./studio-session";
+import { captureWorkspaceReply, studioSessionToken } from "./studio-session";
 
 import type { AivoraDesktopApi } from "@shared/ipc-contract";
 import { useStudioStore } from "./useStudioStore";
@@ -19,8 +19,10 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
 ): StoryPipelineActions {
   let directorReqSeq = 0;
   let undoSyncSeq = 0;
-  let applyInFlight = false;
+  let applyingSession: number | null = null;
+  let reviewSeq = 0, polishSeq = 0;
   let outlineSeq = 0;
+  let outlineLoading: number | null = null;
   let outlineTarget: { projectId: string; episodeId: string; scriptText: string } | null = null;
 
   return {
@@ -41,6 +43,8 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
     closeScreenwriterOutline() {
       outlineSeq++;
       outlineTarget = null;
+      if (outlineLoading === studioSessionToken()) set({ directorLoading: false } as Partial<T>);
+      outlineLoading = null;
       set({
         screenwriterOpen: false,
         screenwriterOutline: null,
@@ -133,6 +137,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
       const episode = workspace?.episodes.find((e) => e.id === activeEpisodeId) ?? workspace?.episodes[0];
       if (!workspace || !episode) return;
       const req = ++outlineSeq;
+      outlineLoading = studioSessionToken();
       outlineTarget = null;
       set({ screenwriterOutline: null } as Partial<T>);
       const reqProjectId = workspace.project.id;
@@ -150,9 +155,12 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
         }
         showToast(res.message);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "预分集/预分场分析失败");
+        if (reply.active() && req === outlineSeq) showToast(err instanceof Error ? err.message : "预分集/预分场分析失败");
       } finally {
-        set({ directorLoading: false } as Partial<T>);
+        if (reply.active() && req === outlineSeq) {
+          outlineLoading = null;
+          set({ directorLoading: false } as Partial<T>);
+        }
       }
     },
 
@@ -169,7 +177,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
       }
       set({ directorLoading: true } as Partial<T>);
       try {
-        if (!(await flushEdits("写入分集与场次")).ok) return null;
+        if (!(await flushEdits("写入分集与场次")).ok || !reply.active()) return null;
         const safeOutline = normalizeOutlineForApply(outline);
         const res = await client.applyScreenwriterOutline({
           projectId: workspace.project.id,
@@ -186,7 +194,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
             res.workspace.shots.find((s) => s.episodeId === targetEpId)?.id ??
             res.workspace.shots[0]?.id ??
             null;
-          useStudioStore.setState({
+          if (useStudioStore.getState().activeEpisodeId === activeEpisodeId) useStudioStore.setState({
             activeEpisodeId: targetEpId,
             activeShotId: targetShotId,
           });
@@ -202,10 +210,10 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
         showToast(res.message);
         return null;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "写入分集与场次失败");
+        if (reply.active()) showToast(err instanceof Error ? err.message : "写入分集与场次失败");
         return null;
       } finally {
-        set({ directorLoading: false } as Partial<T>);
+        if (reply.active()) set({ directorLoading: false } as Partial<T>);
       }
     },
 
@@ -221,6 +229,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
       set({ directorLoading: true, directorApplyError: null, directorSplitError: null } as Partial<T>);
       try {
         const flushed = await flushEdits("生成拆镜提案");
+        if (!reply.active() || seq !== directorReqSeq) return;
         if (!flushed.ok) {
           set({ directorApplyError: flushed.errorMessage, directorSplitError: flushed.errorMessage } as Partial<T>);
           return;
@@ -259,13 +268,13 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
         set({ directorSplitError: res.message } as Partial<T>);
         showToast(res.message);
       } catch (err) {
-        if (seq === directorReqSeq) {
+        if (reply.active() && seq === directorReqSeq) {
           const msg = err instanceof Error ? err.message : "导演拆镜调用失败";
           set({ directorSplitError: msg } as Partial<T>);
           showToast(msg);
         }
       } finally {
-        if (seq === directorReqSeq) {
+        if (reply.active() && seq === directorReqSeq) {
           set({ directorLoading: false } as Partial<T>);
         }
       }
@@ -273,8 +282,9 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
 
     async applyDirector(options) {
       const reply = captureWorkspaceReply();
-      if (applyInFlight || get().directorLoading) return false;
-      const { workspace } = useStudioStore.getState();
+      const session = studioSessionToken();
+      if (applyingSession === session || get().directorLoading) return false;
+      const { workspace, activeEpisodeId } = useStudioStore.getState();
       const proposal = get().directorProposal;
       const storedTarget = get().directorProposalTarget;
       if (!workspace || !proposal) return false;
@@ -302,10 +312,11 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
         showToast("提案对应的原分集已不存在，无法采纳。");
         return false;
       }
-      applyInFlight = true;
+      applyingSession = session;
       set({ directorLoading: true, directorApplyError: null } as Partial<T>);
       try {
         const flushed = await flushEdits("采纳拆镜提案");
+        if (!reply.active()) return false;
         if (!flushed.ok) {
           set({ directorApplyError: flushed.errorMessage } as Partial<T>);
           return false;
@@ -331,7 +342,8 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
         if (!reply.active()) return false;
         if (res.ok && res.workspace) {
           if (!reply.apply(res.workspace)) return false;
-          if (useStudioStore.getState().workspace?.project.id === targetProjectId) {
+          if (useStudioStore.getState().workspace?.project.id === targetProjectId &&
+              useStudioStore.getState().activeEpisodeId === activeEpisodeId) {
             const firstShot =
               res.workspace.shots.find((s) => s.episodeId === targetEpisodeId)?.id ??
               res.workspace.shots[0]?.id ??
@@ -358,11 +370,11 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
         return false;
       } catch (err) {
         const msg = err instanceof Error ? err.message : "采纳拆镜提案失败";
-        set({ directorApplyError: msg } as Partial<T>);
+        if (reply.active()) set({ directorApplyError: msg } as Partial<T>);
         return false;
       } finally {
-        applyInFlight = false;
-        set({ directorLoading: false } as Partial<T>);
+        if (applyingSession === session) applyingSession = null;
+        if (reply.active()) set({ directorLoading: false } as Partial<T>);
       }
     },
 
@@ -372,6 +384,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
       const token = get().lastUndoToken;
       if (!workspace || !token) return;
       const res = await client.undoDirectorApply({ projectId: workspace.project.id, undoToken: token });
+      if (!reply.active()) return;
       if (res.ok && res.workspace) {
         if (!reply.apply(res.workspace)) return;
         set({
@@ -387,7 +400,8 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
 
     async runLiveEpisodeReview() {
       const reply = captureWorkspaceReply();
-      if (!(await flushEdits("原文审片")).ok) return;
+      const read = ++reviewSeq;
+      if (!(await flushEdits("原文审片")).ok || !reply.active() || read !== reviewSeq) return;
       const { workspace, activeEpisodeId } = useStudioStore.getState();
       const epId = activeEpisodeId ?? workspace?.episodes[0]?.id;
       if (!workspace || !epId) return;
@@ -396,7 +410,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
         episodeId: epId,
         softTargetShotsPerScene: get().softTargetShotsPerScene,
       });
-      if (!reply.active()) return;
+      if (!reply.active() || read !== reviewSeq) return;
       const curState = useStudioStore.getState();
       const curEpId = curState.activeEpisodeId ?? curState.workspace?.episodes[0]?.id;
       if (res.ok && res.report && curState.workspace?.project.id === workspace.project.id && curEpId === epId) {
@@ -408,14 +422,15 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
 
     async proposeActionPolish(shotId) {
       const reply = captureWorkspaceReply();
-      if (!(await flushEdits("单镜动作精修")).ok) return;
+      if (!(await flushEdits("单镜动作精修")).ok || !reply.active()) return;
+      const read = ++polishSeq;
       const { workspace } = useStudioStore.getState();
       if (!workspace) return;
       const reqProjectId = workspace.project.id;
       set({ actionPolishLoadingShotId: shotId } as Partial<T>);
       try {
         const res = await client.proposeActionPolish({ projectId: reqProjectId, shotId });
-        if (!reply.active()) return;
+        if (!reply.active() || read !== polishSeq) return;
         const curState = useStudioStore.getState();
         if (
           res.ok &&
@@ -429,9 +444,9 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
           showToast(res.message);
         }
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "动作精修失败");
+        if (reply.active() && read === polishSeq) showToast(err instanceof Error ? err.message : "动作精修失败");
       } finally {
-        if (get().actionPolishLoadingShotId === shotId) {
+        if (reply.active() && read === polishSeq && get().actionPolishLoadingShotId === shotId) {
           set({ actionPolishLoadingShotId: null } as Partial<T>);
         }
       }

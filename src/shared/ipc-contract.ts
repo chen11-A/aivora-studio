@@ -274,6 +274,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     episodeId: string;
   }) => Promise<ExportPreflightReport>;
   exportEpisodeVideo: (input: {
+    progressId?: string;
     projectId: string;
     episodeId: string;
     runQc?: boolean;

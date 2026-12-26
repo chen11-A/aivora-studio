@@ -1,4 +1,5 @@
 import { sourceAfterEpisodeUpdate } from "../../shared/screenplay-writing";
+import { createPreviewPractice } from "./preview-practice";
 import { takeSelectionSnapshot } from "../../shared/take-selection-history";
 import type { AivoraDesktopApi } from "../../shared/ipc-contract";
 import { createV33ExportPreviewApi } from "./v33-export-preview";
@@ -78,6 +79,8 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     ],
   ]);
 
+  const practiceTemplate = workspaces.get(demoId)!;
+  workspaces.delete(demoId);
   const modelCenter: ModelCenterSnapshot = {
     vaultAvailable: true,
     oauthAccounts: [
@@ -114,7 +117,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       workspaces.set(id, ws);
       return structuredClone(ws);
     },
-    openDemoProject: async () => cloneWs(demoId),
+    openDemoProject: async () => createPreviewPractice(practiceTemplate, workspaces),
     openProject: async (id) => cloneWs(id),
     deleteProject: async (id) => { workspaces.delete(id); return { ok: true }; },
     updateProjectSettings: async (input) => {

@@ -100,6 +100,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     formatError: cleanIpcError,
   });
   let entitySync = makeEntitySync();
+  let projectListVersion = 0;
   const flashToast = (message: string, durationMs = 3400) => {
     const id = ++toastSeq;
     set({ toast: message });
@@ -140,8 +141,8 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     const firstEp = ws.episodes[0]?.id ?? null;
     const firstShot = ws.shots.find((s) => s.episodeId === firstEp)?.id ?? ws.shots[0]?.id ?? null;
     const saved = restore ? readResumePosition(ws) : null;
-    preparePlayheadRestore(ws.project.id, saved?.episodeId ?? null, saved?.shotId ?? null, saved?.stage === "editor");
-    set({ exporting: false, lastExportResult: null, exportProgress: null, workspace: ws, activeStage: saved?.stage ?? "script", activeEpisodeId: saved?.episodeId ?? firstEp, activeShotId: saved ? saved.shotId : firstShot, navigationTarget: null, saveState: "saved", saveError: null });
+    preparePlayheadRestore(ws.project.id, saved?.episodeId ?? null, saved?.shotId ?? null, saved?.stage === "editor" && !saved.warning);
+    set({ exportModalOpen: false, toast: null, exporting: false, lastExportResult: null, exportProgress: null, workspace: ws, activeStage: saved?.stage ?? "script", activeEpisodeId: saved?.episodeId ?? firstEp, activeShotId: saved ? saved.shotId : firstShot, navigationTarget: null, saveState: "saved", saveError: null });
     const history = loadSelections(ws);
     const active = splits.filter(item => item.projectId === ws.project.id);
     if (active.length) {
@@ -173,17 +174,19 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     sqliteEngine: "node:sqlite",
     appVersion: "",
     async bootstrap() {
+      const version = ++projectListVersion;
       const [projects, modelCenter, info, ffmpegStatus] = await Promise.all([
         client.listProjects(),
         client.getModelCenter(),
         client.getAppInfo(),
         client.checkFfmpegStatus(),
       ]);
-      set({ projects, modelCenter, sqliteEngine: info.sqliteEngine, appVersion: info.version, ffmpegStatus });
+      set({ ...(version === projectListVersion ? { projects } : {}), modelCenter, sqliteEngine: info.sqliteEngine, appVersion: info.version, ffmpegStatus });
     },
     async refreshProjects() {
+      const version = ++projectListVersion;
       const projects = await client.listProjects();
-      set({ projects });
+      if (version === projectListVersion) set({ projects });
     },
     async createProject(input) {
       const request = beginStudioOpen();
@@ -212,17 +215,19 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       if (migrated.incomplete) flashToast("部分旧审片意见未能转存到作品，请在 A/B 对比篮重新核对。");
     },
     async deleteProject(projectId) {
+      const session = studioSessionToken();
       await client.deleteProject(projectId);
       await get().refreshProjects();
-      flashToast("作品已移除");
+      if (session === studioSessionToken()) flashToast("作品已移除");
     },
 
     async returnHome() {
       if (!(await guardFlush())) return false;
       beginStudioOpen();
       advanceStudioSession();
+      cancelPlayheadRestore();
       set({ workspace: null, activeEpisodeId: null, activeShotId: null, navigationTarget: null,
-        exporting: false, lastExportResult: null, exportProgress: null });
+        exportModalOpen: false, toast: null, exporting: false, lastExportResult: null, exportProgress: null });
       await get().refreshProjects();
       return true;
     },
@@ -301,6 +306,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     applyIncomingWorkspace(incoming) {
       const current = get().workspace;
       if (!current || current.project.id !== incoming.project.id) return;
+      if (Date.parse(incoming.project.updatedAt) < Date.parse(current.project.updatedAt)) return;
       const merged = entitySync.overlayIncomingWorkspace(incoming);
       const keepDirtyState = queue.hasPending() || queue.hasErrors();
       set((cur) => ({
@@ -372,11 +378,13 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       const session = studioSessionToken();
       const active = () => isCurrentStudioSession(session, ws.project.id);
       set({ exporting: true, lastExportResult: null, exportProgress: { percent: 2, stage: "准备导出", detail: "请选择 MP4 成片保存路径…" } });
-      const unsub = client.onExportProgress((ev) => { if (active()) set({ exportProgress: ev }); });
+      const progressId = crypto.randomUUID();
+      const unsub = client.onExportProgress((ev) => { if (active() && ev.progressId === progressId) set({ exportProgress: ev }); });
       try {
         const v3Flags = (await import("./useExportV3Store")).useExportV3Store.getState();
         if (!active()) return;
         const res = await client.exportEpisodeVideo({
+          progressId,
           projectId: ws.project.id,
           episodeId: epId,
           runQc: options?.runQc,

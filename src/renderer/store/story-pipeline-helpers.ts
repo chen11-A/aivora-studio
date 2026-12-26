@@ -3,6 +3,7 @@ import type { DirectorProposal } from "@shared/types/jobs";
 import type { ActionPolishProposal, ScreenwriterOutlineProposal, ScreenwriterSceneDraft, ScriptReviewReport } from "@shared/types/story-pipeline";
 
 import { flushPendingSaves, useStudioStore } from "./useStudioStore";
+import { studioSessionToken } from "./studio-session";
 
 export type DirectorProposalTarget = {
   projectId: string;
@@ -63,7 +64,9 @@ export function showToast(message: string) {
 }
 
 export async function flushEdits(actionLabel: string): Promise<{ ok: boolean; errorMessage: string | null }> {
+  const session = studioSessionToken();
   const ok = await flushPendingSaves();
+  if (session !== studioSessionToken()) return { ok: false, errorMessage: null };
   if (!ok) {
     const errorMessage = `本地保存失败，已拦截「${actionLabel}」以防使用旧内容，请先重试保存。`;
     useStudioStore.setState({ saveState: "error" });

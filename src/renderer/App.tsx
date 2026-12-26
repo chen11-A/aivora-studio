@@ -7,6 +7,7 @@ import { ProjectHome } from "./features/home/ProjectHome";
 import { getDesktopClient } from "./lib/desktop-client";
 import { useAiGenerationStore } from "./store/useAiGenerationStore";
 import { flushPendingSaves, useStudioStore } from "./store/useStudioStore";
+import { studioSessionToken } from "./store/studio-session";
 
 const ScriptStage = lazy(() =>
   import("./features/script/ScriptStage").then((m) => ({ default: m.ScriptStage })),
@@ -101,7 +102,7 @@ export function App() {
 
   return (
     <StudioErrorBoundary>
-      <StudioShell>
+      <StudioShell key={studioSessionToken()}>
         <StageContainer viewKey={viewKey}>
           <Suspense fallback={null}>
             {!workspace ? (
@@ -115,12 +116,12 @@ export function App() {
             ) : activeStage === "delivery" && workspace.episodes.length >= 2 ? (
               <DeliveryStage />
             ) : (
-              <EditorStage />
+              <EditorStage key={activeEpisodeId} />
             )}
           </Suspense>
         </StageContainer>
       </StudioShell>
-      <Suspense fallback={null}>
+      <Suspense key={studioSessionToken()} fallback={null}>
         {mountExportModal && readiness && <ExportModal readiness={readiness} />}
         {mountModelCenter && <ModelCenterModal />}
         {mountConfirmJob && <ConfirmJobModal />}

@@ -139,7 +139,7 @@ export function registerIpcHandlers(deps: {
 
   handle(
     IPC_CHANNELS.EXPORT_EPISODE_VIDEO,
-    async (input: { projectId: string; episodeId: string; runQc?: boolean; exportMode?: ExportMode; encoderPreference?: "auto" | "cpu_only"; aigcLabeling?: boolean; aigcLabelText?: string; autoRoomTone?: boolean }) => {
+    async (input: { projectId: string; episodeId: string; progressId?: string; runQc?: boolean; exportMode?: ExportMode; encoderPreference?: "auto" | "cpu_only"; aigcLabeling?: boolean; aigcLabelText?: string; autoRoomTone?: boolean }) => {
       const win = deps.getWindow();
       if (!win) return { ok: false, message: "窗口不可用" };
       if (deps.exportGuard.isExporting()) {
@@ -169,7 +169,7 @@ export function registerIpcHandlers(deps: {
 
       const emitProgress = (event: ExportProgressEvent) => {
         const w = deps.getWindow();
-        if (w && !w.isDestroyed()) w.webContents.send(IPC_CHANNELS.EXPORT_PROGRESS_EVENT, event);
+        if (w && !w.isDestroyed()) w.webContents.send(IPC_CHANNELS.EXPORT_PROGRESS_EVENT, { ...event, progressId: input.progressId });
       };
       const requestedMode: ExportMode = input.exportMode ?? "formal";
       try {

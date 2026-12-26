@@ -290,6 +290,11 @@ export function StudioShell(props: Parameters<typeof useStudioShell>[0]) {
             </div>
           </div>
         )}
+        {workspace?.readOnlyReason && (
+          <div role="status" data-testid="workspace-read-only" className="px-4 py-2 text-[13px] bg-[var(--bg-inset)]">
+            只读模式 · {workspace.readOnlyReason} 如需保留完整目录，可返回作品库选择“从目录找回作品”。
+          </div>
+        )}
         {saveError && (
           <div role="alert" className="aivora-attention-in flex items-center justify-between gap-3 px-4 py-2 bg-[var(--accent-danger-soft)] border-b border-[var(--accent-danger-border)] text-[var(--accent-danger-ink)] text-[12px] shrink-0">
             <div className="flex items-center gap-2 min-w-0">
