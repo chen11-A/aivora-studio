@@ -1,3 +1,4 @@
+import { addFundingPolicy } from "./schema-funding";
 import { installEndFrames } from "./end-frame-candidates";
 import { installLocalRejectionJournal } from "./local-rejection";
 import { installInkProtection } from "./ink-protection";
@@ -11,7 +12,6 @@ import { V33_DIRECTOR_MIGRATIONS } from "./schema-v33-director";
 import { reconcileRemoteMotionReviews, V33_SPATIAL_MIGRATIONS } from "./schema-v33-spatial";
 import { V33_SAFETY_MIGRATIONS } from "./schema-v33-safety";
 import { V33_STORY_MIGRATIONS } from "./schema-v33-story";
-
 export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
   version: string;
   description: string;
@@ -44,7 +44,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
       if (!shotCols.has("continuity_plan_json")) db.exec("ALTER TABLE shots ADD COLUMN continuity_plan_json TEXT");
       if (!shotCols.has("seam_state_json")) db.exec("ALTER TABLE shots ADD COLUMN seam_state_json TEXT");
       if (!shotCols.has("audio_mode")) db.exec("ALTER TABLE shots ADD COLUMN audio_mode TEXT");
-
       const takeCols = new Set(db.all<{ name: string }>("PRAGMA table_info(takes)").map((c) => c.name));
       if (!takeCols.has("job_id")) db.exec("ALTER TABLE takes ADD COLUMN job_id TEXT");
       if (!takeCols.has("rating")) db.exec("ALTER TABLE takes ADD COLUMN rating INTEGER NOT NULL DEFAULT 0");
@@ -53,7 +52,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
       if (!takeCols.has("has_audio")) db.exec("ALTER TABLE takes ADD COLUMN has_audio INTEGER");
       if (!takeCols.has("width")) db.exec("ALTER TABLE takes ADD COLUMN width INTEGER");
       if (!takeCols.has("height")) db.exec("ALTER TABLE takes ADD COLUMN height INTEGER");
-
       backfillDecoupledShotSeamColumns(db);
     },
   },
@@ -69,7 +67,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           input_digest TEXT NOT NULL,
           approved_at TEXT NOT NULL
         );
-
         CREATE TABLE IF NOT EXISTS speech_turn_jobs (
           approval_id TEXT NOT NULL,
           turn_id TEXT NOT NULL,
@@ -82,7 +79,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           media_sha256 TEXT,
           PRIMARY KEY (approval_id, turn_id)
         );
-
         CREATE TABLE IF NOT EXISTS director_proposal_baselines (
           proposal_id TEXT PRIMARY KEY,
           project_id TEXT NOT NULL,
@@ -91,7 +87,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           snapshot_json TEXT NOT NULL,
           created_at TEXT NOT NULL
         );
-
         CREATE TABLE IF NOT EXISTS director_scene_cache (
           project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
           episode_id TEXT NOT NULL,
@@ -101,7 +96,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           created_at TEXT NOT NULL,
           PRIMARY KEY (project_id, episode_id, input_digest)
         );
-
         CREATE TABLE IF NOT EXISTS director_scene_attempts (
           project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
           episode_id TEXT NOT NULL,
@@ -112,7 +106,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           created_at TEXT NOT NULL,
           PRIMARY KEY (project_id, episode_id, input_digest)
         );
-
         CREATE TABLE IF NOT EXISTS director_attempt_reviews (
           id TEXT PRIMARY KEY,
           project_id TEXT NOT NULL,
@@ -128,14 +121,12 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           declared_cents INTEGER,
           ledger_snapshot TEXT NOT NULL DEFAULT ''
         );
-
         CREATE TRIGGER IF NOT EXISTS director_review_no_update
         BEFORE UPDATE OF episode_id, input_digest, scene_label, model_label, ledger_id, original_created_at, reviewed_at, charge_outcome, declared_cents, ledger_snapshot, original_project_id
         ON director_attempt_reviews
         BEGIN
           SELECT RAISE(ABORT, 'director review is immutable');
         END;
-
         CREATE TRIGGER IF NOT EXISTS director_review_no_delete
         BEFORE DELETE ON director_attempt_reviews
         BEGIN
@@ -166,13 +157,11 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           evidence_note TEXT NOT NULL,
           reviewed_at TEXT NOT NULL
         );
-
         CREATE TRIGGER IF NOT EXISTS budget_manual_reviews_no_update
         BEFORE UPDATE ON budget_manual_reviews
         BEGIN
           SELECT RAISE(ABORT, 'budget review is immutable');
         END;
-
         CREATE TRIGGER IF NOT EXISTS budget_manual_reviews_no_delete
         BEFORE DELETE ON budget_manual_reviews
         BEGIN
@@ -194,7 +183,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           content_sha256 TEXT NOT NULL,
           updated_at TEXT NOT NULL
         );
-
         CREATE TABLE IF NOT EXISTS shot_feedback (
           id TEXT PRIMARY KEY,
           project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -203,7 +191,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           record_json TEXT NOT NULL,
           created_at TEXT NOT NULL
         );
-
         CREATE TABLE IF NOT EXISTS shot_feedback_ai_turns (
           id TEXT PRIMARY KEY,
           project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -214,7 +201,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           accepted_at TEXT,
           created_at TEXT NOT NULL
         );
-
         CREATE TABLE IF NOT EXISTS shot_feedback_ai_attempts (
           id TEXT PRIMARY KEY,
           project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -226,7 +212,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
         );
-
         CREATE TABLE IF NOT EXISTS seam_adoption_undo (
           candidate_id TEXT PRIMARY KEY,
           project_id TEXT NOT NULL,
@@ -235,7 +220,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           after_digest TEXT NOT NULL,
           created_at TEXT NOT NULL
         );
-
         CREATE TABLE IF NOT EXISTS mcp_change_reviews (
           id TEXT PRIMARY KEY,
           origin_project_id TEXT NOT NULL,
@@ -251,7 +235,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
         );
-
         CREATE TABLE IF NOT EXISTS mcp_change_audit (
           id TEXT PRIMARY KEY,
           origin_project_id TEXT NOT NULL,
@@ -260,20 +243,17 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           details_json TEXT NOT NULL,
           created_at TEXT NOT NULL
         );
-
         CREATE TRIGGER IF NOT EXISTS mcp_audit_no_update
         BEFORE UPDATE ON mcp_change_audit
         BEGIN
           SELECT RAISE(ABORT, 'MCP audit is immutable');
         END;
-
         CREATE TRIGGER IF NOT EXISTS mcp_audit_no_delete
         BEFORE DELETE ON mcp_change_audit
         BEGIN
           SELECT RAISE(ABORT, 'MCP audit is immutable');
         END;
       `);
-
       const episodeCols = new Set(
         db.all<{ name: string }>(`PRAGMA table_info(episodes)`).map((c) => c.name),
       );
@@ -301,7 +281,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           `ALTER TABLE visual_spec_versions ADD COLUMN frozen INTEGER NOT NULL DEFAULT 0 CHECK (frozen IN (0, 1))`,
         );
       }
-
       // 2. Reconcile story_fact_shot_bindings (remote 034 lacked `acknowledged_exceptions_json`)
       const sfbCols = new Set(
         db.all<{ name: string }>(`PRAGMA table_info(story_fact_shot_bindings)`).map((c) => c.name),
@@ -311,7 +290,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           `ALTER TABLE story_fact_shot_bindings ADD COLUMN acknowledged_exceptions_json TEXT NOT NULL DEFAULT '[]'`,
         );
       }
-
       // 3. Reconcile shot_motion_reviews (remote 041 used `source_motion` without `source_motion_type` / `approval_note`)
       const mrCols = new Set(
         db.all<{ name: string }>(`PRAGMA table_info(shot_motion_reviews)`).map((c) => c.name),
@@ -340,7 +318,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           );
         }
       }
-
       // 4. Reconcile director_attempt_reviews if created by remote 036+038 with conflicting ON DELETE CASCADE + BEFORE DELETE ABORT
       const darMeta = db.get<{ sql: string | null }>(
         `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'director_attempt_reviews'`,
@@ -357,7 +334,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           : `'no_charge'`;
         const declaredExpr = darCols.has("declared_cents") ? `declared_cents` : `NULL`;
         const snapExpr = darCols.has("ledger_snapshot") ? `COALESCE(ledger_snapshot, '')` : `''`;
-
         db.exec(`
           DROP TRIGGER IF EXISTS director_review_no_update;
           DROP TRIGGER IF EXISTS director_review_no_delete;
@@ -399,7 +375,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
           END;
         `);
       }
-
       // 5. Ensure director_scene_attempts has scene_label/model_label/ledger_id (if remote 035 ran without 036)
       const dsaCols = new Set(
         db.all<{ name: string }>(`PRAGMA table_info(director_scene_attempts)`).map((c) => c.name),
@@ -409,7 +384,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
         if (!dsaCols.has("model_label")) db.exec(`ALTER TABLE director_scene_attempts ADD COLUMN model_label TEXT NOT NULL DEFAULT ''`);
         if (!dsaCols.has("ledger_id")) db.exec(`ALTER TABLE director_scene_attempts ADD COLUMN ledger_id TEXT`);
       }
-
       // 6. Hot composite lookup indexes (equivalent to remote v3.2.10_042_hot_lookup_indexes)
       db.exec(`
         CREATE INDEX IF NOT EXISTS idx_shots_episode_order ON shots (episode_id, order_index);
@@ -497,4 +471,5 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
   { version: "v3.3.0_041_ink_protection", description: "Bind the protected prefix to the decoded take", apply: installInkProtection },
   { version: "v3.3.0_042_local_rejection", description: "Keep reversible local candidate decisions", apply: installLocalRejectionJournal },
   { version: "v3.3.0_043_end_frames", description: "Separate end-frame candidates from first-frame takes", apply: installEndFrames },
+  { version: "v3.3.0_044_credits_only", description: "Keep grant-only funding independent of budget limits", apply: addFundingPolicy },
 ];

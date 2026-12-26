@@ -54,6 +54,20 @@ export function registerBudgetIpcHandlers(deps: BudgetIpcDeps): void {
       }
       return deps.projects.withProjectDb(input.projectId, db => db.transaction(() => {
         const current = getProjectBudgetSummary(db, input.projectId);
+        if (input.fundingChange !== undefined) {
+          const change = input.fundingChange;
+          if (!change || typeof change.creditsOnly !== "boolean" || change.expectedAt !== current.fundingChangedAt ||
+              input.hardFreeze !== undefined || input.freezeOnly !== undefined ||
+              input.maxBudgetCents !== current.maxBudgetCents || change.creditsOnly === current.creditsOnly)
+            throw new Error("资金设置已变化或无效，请刷新后重新确认。");
+          const previous = current.fundingChangedAt ? Date.parse(current.fundingChangedAt) : 0;
+          const now = new Date(Math.max(Date.now(), previous + 1)).toISOString();
+          db.run(`INSERT INTO budget_policies(project_id,max_budget_cents,currency,hard_freeze,updated_at,credits_only,funding_changed_at)
+            VALUES (?,0,'USD',0,?,?,?) ON CONFLICT(project_id) DO UPDATE SET
+            credits_only=excluded.credits_only, funding_changed_at=excluded.funding_changed_at, updated_at=excluded.updated_at`,
+            input.projectId, now, change.creditsOnly ? 1 : 0, now);
+          return getProjectBudgetSummary(db, input.projectId);
+        }
         if (input.freezeOnly && !input.hardFreeze && current.maxBudgetCents !== input.maxBudgetCents) {
           throw new Error("预算已变化，请刷新核对后再恢复付费。");
         }

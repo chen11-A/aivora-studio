@@ -140,6 +140,7 @@ export function authorizeAndReserveBudget(
     }
 
     const summary = getProjectBudgetSummary(db, input.projectId);
+    if (summary.creditsOnly) throw new Error("仅用赠金，无法证明不会扣实付，已拒绝预占。");
     if (summary.hardFreeze) {
       throw new Error(
         "预算已硬锁冻结（hard_freeze）：已禁止一切新付费派发，请先在预算设置中解除冻结后再试。",
@@ -204,6 +205,7 @@ export function markBudgetEntryDispatched(
     }
     const budget = getProjectBudgetSummary(db, String(row.project_id));
     const committed = budget.settledCents + budget.estimatedSettledCents + budget.reservedCents + budget.unknownHoldCents;
+    if (budget.creditsOnly) throw new Error("已改为仅用赠金，无法隔离实付，未发送。");
     if (budget.hardFreeze || (budget.maxBudgetCents > 0 && committed > budget.maxBudgetCents)) {
       throw new Error("排队期间预算被冻结或超出上限，未发送请求。");
     }

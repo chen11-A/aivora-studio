@@ -1,4 +1,6 @@
 export type BudgetSummaryView = {
+  creditsOnly?: boolean;
+  fundingChangedAt?: string | null;
   projectId: string;
   maxBudgetCents: number;
   settledCents: number;
@@ -68,6 +70,7 @@ export type ProjectBudgetOverview = {
 };
 
 export type SetProjectBudgetCapInput = {
+  fundingChange?: { creditsOnly: boolean; expectedAt: string | null };
   freezeOnly?: boolean;
   projectId: string;
   maxBudgetCents: number;

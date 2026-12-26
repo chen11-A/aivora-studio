@@ -13,6 +13,8 @@ export type BudgetSummary = {
   unknownHoldCount: number;
   remainingCents: number | null;
   hardFreeze: boolean;
+  creditsOnly?: boolean;
+  fundingChangedAt?: string | null;
 };
 
 export function setProjectBudgetCap(
@@ -58,8 +60,8 @@ export function setProjectBudgetCap(
  * - `maxBudgetCents === 0 && !hardFreeze` means unlimited (no cap); `hardFreeze === true` freezes all new paid dispatches.
  */
 export function getProjectBudgetSummary(db: SqliteDriver, projectId: string): BudgetSummary {
-  const policy = db.get<{ max_budget_cents: number; hard_freeze?: number }>(
-    `SELECT max_budget_cents, hard_freeze FROM budget_policies WHERE project_id = ?`,
+  const policy = db.get<{ max_budget_cents: number; hard_freeze?: number; credits_only?: number; funding_changed_at?: string | null }>(
+    `SELECT * FROM budget_policies WHERE project_id = ?`,
     projectId,
   );
   const maxBudgetCents = Number(policy?.max_budget_cents ?? 0);
@@ -98,5 +100,7 @@ export function getProjectBudgetSummary(db: SqliteDriver, projectId: string): Bu
     unknownHoldCount,
     remainingCents,
     hardFreeze,
+    creditsOnly: Boolean(policy?.credits_only),
+    fundingChangedAt: policy?.funding_changed_at ?? null,
   };
 }

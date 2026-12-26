@@ -43,7 +43,23 @@ export function ProjectBudgetSection() {
     };
   }, [projectId]);
 
-  if (!projectId || !summary) return null;
+  if (!projectId || !summary || summary.projectId !== projectId) return null;
+
+  async function toggleFunding(id: string, saved: NonNullable<typeof summary>) {
+    if (saved.creditsOnly && !window.confirm("关闭仅用赠金后，后续获批请求可能扣实付。确认关闭？")) return;
+    setSaving(true);
+    try {
+      const next = await getDesktopClient().setProjectBudgetCap({
+        projectId: id, maxBudgetCents: saved.maxBudgetCents,
+        fundingChange: { creditsOnly: !saved.creditsOnly, expectedAt: saved.fundingChangedAt ?? null },
+      });
+      if (currentProjectId.current === id) setSummary(next);
+    } catch (error) {
+      if (currentProjectId.current === id) showToast(error instanceof Error ? error.message : "资金设置未保存");
+    } finally {
+      if (currentProjectId.current === id) setSaving(false);
+    }
+  }
 
   async function handleSaveCap() {
     const draft = capUsdDraft.trim();
@@ -85,7 +101,7 @@ export function ProjectBudgetSection() {
           <span className="text-[12px] font-semibold text-[var(--text-primary)]">作品预算与账本</span>
         </div>
         <span className="text-xs text-[var(--text-secondary)] tabular-nums ml-auto">
-          {summary.hardFreeze ? "已暂停新付费请求" : summary.maxBudgetCents > 0
+          {summary.creditsOnly ? "仅赠金 · 资金来源未证实，暂停外发" : summary.hardFreeze ? "已暂停新付费请求" : summary.maxBudgetCents > 0
             ? `上限 ${formatUsd(summary.maxBudgetCents)} · 剩余 ${formatUsd(summary.remainingCents ?? 0)}`
             : "当前未设上限"}
         </span>
@@ -93,6 +109,14 @@ export function ProjectBudgetSection() {
       </button>
 
       {expanded && <>
+      <button type="button" className="btn-secondary text-xs" disabled={saving}
+        aria-pressed={!!summary.creditsOnly} onClick={() => void toggleFunding(projectId, summary)}>
+        {summary.creditsOnly ? "关闭仅用赠金" : "启用仅用赠金"}
+      </button>
+      <p className="text-xs text-[var(--text-secondary)]">
+        本机作品设置 · {summary.fundingChangedAt ? new Date(summary.fundingChangedAt).toLocaleString() : "未设置"}。
+        云端赠金余额、抵扣顺序与核实时间未知。仅用赠金会拦截新生成和会员代发，无法撤回已发送订单，也不约束外部网页操作。
+      </p>
       <p className="text-xs text-[var(--text-secondary)]">上限仅按本地估算拦截请求。留空或填 0 会取消上限，不会切换暂停状态。要停止新付费请求，请打开顶部的预算沙盘。</p>
       <div className="grid grid-cols-3 gap-2 text-[11px]">
         <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2.5 py-1.5">

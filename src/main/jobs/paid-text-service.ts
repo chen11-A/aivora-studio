@@ -32,6 +32,8 @@ export type BudgetedTextCallResult =
 
 /** Subscription dispatches still respect project stops, without inventing an API charge. */
 function textBudgetStop(summary: ReturnType<typeof getProjectBudgetSummary>) {
+  if (summary.creditsOnly) return { ok: false as const, budgetBlocked: true as const,
+    message: "仅用赠金，无法证明资金来源，禁止改走会员或实付。" };
   if (!summary.hardFreeze && summary.remainingCents !== 0) return null;
   return {
     ok: false as const,

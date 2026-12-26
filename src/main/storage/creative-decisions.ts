@@ -157,15 +157,15 @@ function current(db: SqliteDriver, dir: string, config: GlobalConfigStore, scope
     sampleItem.previous = selected ? { summary: selected.row.summary, basis: selected.row.basis,
       savedAt: selected.row.saved_at, note: selected.detail.note, response: selected.detail.response } : undefined;
   }
-  const policy = db.get<{ max_budget_cents: number; hard_freeze: number; currency: string }>(
-    "SELECT max_budget_cents,hard_freeze,currency FROM budget_policies WHERE project_id=?", projectId);
+  const policy = db.get<{ max_budget_cents: number; hard_freeze: number; currency: string; credits_only?: number }>(
+    "SELECT max_budget_cents,hard_freeze,currency,credits_only FROM budget_policies WHERE project_id=?", projectId);
   const cap = policy?.max_budget_cents ?? 0;
   const identity = (route: RouteBinding | undefined | null) => route ?
     [route.source, route.sourceId, route.modelId, config.identity.peekGeneration(route.source, route.sourceId)] : null;
   const routes = Object.entries(config.getSnapshot().routing).map(([key, route]) => [key, identity(route)]);
   const overrides = shots.map(({ id, modelOverride: route }) =>
     [id, route?.draftQuality, identity(route?.image), identity(route?.video), identity(route?.tts)]);
-  const budget = policy?.hard_freeze ? "已暂停付费" : cap > 0 ? `${policy?.currency} ${(cap / 100).toFixed(2)}` : "未设上限";
+  const budget = policy?.credits_only ? "仅赠金，无法证实隔离实付" : policy?.hard_freeze ? "已暂停付费" : cap > 0 ? `${policy?.currency} ${(cap / 100).toFixed(2)}` : "未设上限";
   const signed = ws.signedOffEpisodeDigests?.[ep.id] === cut;
   return [
     item("script", `${ep.title} · ${ep.scriptText.length} 字`, script,
@@ -174,7 +174,7 @@ function current(db: SqliteDriver, dir: string, config: GlobalConfigStore, scope
       dependencies: dependencies.map(d => ({ ...d, changed: !!old && prior.get(d.shotId) !== d.basis })),
       removedShotIds: old?.filter(d => !dependencies.some(c => c.shotId === d.shotId)).map(d => d.shotId) },
     { ...sampleItem, sampleShotId: range[0]?.id, sampleShotIds, coverage },
-    item("budget", `作品上限 · ${budget} · 仅记录本集意向`, [production, policy, routes, overrides]),
+    item("budget", `作品上限 · ${budget} · 仅记录本集意向`, [production, policy && !policy.credits_only ? { max_budget_cents: policy.max_budget_cents, hard_freeze: policy.hard_freeze, currency: policy.currency } : policy, routes, overrides]),
     item("final", `${shots.length} 镜 · ${signed ? "本版已有审片签核" : "待审片签核"}`,
       [production, signed], signed && shots.length ? undefined : "请先在交付流程签核当前版本。"),
   ];

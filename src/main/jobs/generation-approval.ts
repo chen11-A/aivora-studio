@@ -73,6 +73,8 @@ function outboundScope(plan: GenerationPlan, snap: LockedProviderSnapshot) {
 }
 
 function checkQuoteCoverage(db: SqliteDriver, plan: GenerationPlan) {
+  if (getProjectBudgetSummary(db, plan.projectId).creditsOnly)
+    throw new Error("仅用赠金，当前渠道无法证明与实付隔离，未放行。");
   if (plan.protocol === "xai-official") {
     const budget = getProjectBudgetSummary(db, plan.projectId);
     if (budget.maxBudgetCents > 0 || budget.hardFreeze)
