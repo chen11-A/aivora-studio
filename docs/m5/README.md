@@ -1,5 +1,7 @@
 # AIVORA Studio 3.3.0-rc.1 · M5 总表
 
+**最新状态　M5 已冻结，M6 首轮未通过，不放行安装和真实计费。** [验收结论与返修分工](results.md) · [唯一候选清单](candidate.json) · [413 个测试文件逐项结果](suite.csv) · [原始证据摘要](evidence-sha256.json)。下表记录冻结前分工。
+
 本轮承诺一份本机 Windows x64 自用内测候选。只在源码与安装资源全部合并后打包。冻结以同一份 `windows/freeze.json` 为准，`win-unpacked` 来自该次 NSIS 构建。开发窗口、历史包、同版本号的其他构建不可替代。
 
 [58 项需求](../m4-deep/requirements.csv) · [36 项研究](../m4-deep/research.csv) · [20 组工作](../m4-deep/gaps.csv) · [16 条跨阶段验收条件](../m4-deep/final.md) · [独立验收设计](acceptance.md)
