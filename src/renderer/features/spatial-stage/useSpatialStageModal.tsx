@@ -146,8 +146,8 @@ export function useSpatialStageModal(props: Props) {
     return Boolean(firstTake && !isSvgPlaceholderPath(firstTake.mediaPath));
   }, [currentShot, workspace.takes]);
 
-  // 审计 P0-1 / P0-2：参考视频默认值跟随当前直连视频模型能力；首帧垫图默认关闭（灰盒帧不宜作首帧）。
-  const [bindReferenceVideo, setBindReferenceVideo] = useState(routeSupport.supportsDirectRefVideo);
+  // Route support is eligibility, not a request to switch this shot to paid video.
+  const [bindReferenceVideo, setBindReferenceVideo] = useState(false);
   const [bindFirstFrameTake, setBindFirstFrameTake] = useState(false);
   const [bindEndFrame, setBindEndFrame] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
@@ -163,7 +163,7 @@ export function useSpatialStageModal(props: Props) {
     const initial = resolveInitialSpatialBlocking({ workspace, shot: currentShot, prevShot });
     history.reset(initial);
     setSelectedActorId(initial.actors[0]?.assetId ?? null);
-    setBindReferenceVideo(routeSupport.supportsDirectRefVideo);
+    setBindReferenceVideo(false);
     setBindFirstFrameTake(false);
     setBindEndFrame(false);
     setWorldLoadError(null);
@@ -171,7 +171,21 @@ export function useSpatialStageModal(props: Props) {
     setActiveEdge("start");
     setPreviewRenderPass("backdrop_composite");
     setPreviewAspect(workspace.project.aspectRatio);
-  }, [open, currentShot.id, routeSupport.supportsDirectRefVideo, workspace.project.aspectRatio]);
+  }, [open, currentShot.id, workspace.project.aspectRatio]);
+
+  // Changing the provider must not reset unsaved blocking or reuse a binding decision.
+  useEffect(() => {
+    setBindReferenceVideo(false);
+    setBindEndFrame(false);
+  }, [modelCenter?.routing.video?.sourceId, modelCenter?.routing.video?.modelId,
+    routeSupport.supportsDirectRefVideo, routeSupport.supportsFirstLast]);
+
+  useEffect(() => {
+    if (blocking.renderPass !== "backdrop_composite") {
+      setBindFirstFrameTake(false);
+      setBindEndFrame(false);
+    }
+  }, [blocking.renderPass]);
 
   useEffect(() => {
     if (!playing) return;

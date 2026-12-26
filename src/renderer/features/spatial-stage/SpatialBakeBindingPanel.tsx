@@ -65,7 +65,7 @@ export function SpatialBakeBindingPanel(props: Props) {
       data-testid="spatial-bake-binding-panel"
       className="rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 flex flex-col gap-1.5"
     >
-      <span className="font-medium text-[var(--text-secondary)]">烘焙后自动绑定到本镜</span>
+      <span className="font-medium text-[var(--text-secondary)]">选择本镜生成输入（可选）</span>
       <span
         data-testid="spatial-active-video-route"
         className="inline-flex items-start gap-1 text-[10px] text-[var(--text-muted)]"
@@ -74,13 +74,17 @@ export function SpatialBakeBindingPanel(props: Props) {
         <span>直连配置 · {routeSupport.providerLabel}</span>
       </span>
       <p className="text-[10px] text-[var(--text-muted)]">
+        选运镜视频或尾帧会切换到付费视频计划，二选一，生成前仍需确认。未选时保留原计划。
         Flow 单镜包只带文字和选定图片，沙盘视频留在本地。请在网页核对首尾帧槽位和积分，网页不会自动改用 API。
       </p>
       {row(
         "spatial-bind-ref-video",
         props.bindReferenceVideo,
         refVideoAllowed,
-        props.onToggleBindRefVideo,
+        (checked) => {
+          if (checked) props.onToggleBindEndFrame(false);
+          props.onToggleBindRefVideo(checked);
+        },
         "绑定为多参考运镜视频",
         refVideoAllowed
           ? "直连多参考模式可用预演视频。首尾帧模式需另选，最终输入见生成确认页。"
@@ -102,7 +106,10 @@ export function SpatialBakeBindingPanel(props: Props) {
         "spatial-bind-end-frame",
         props.bindEndFrame,
         endFrameAllowed,
-        props.onToggleBindEndFrame,
+        (checked) => {
+          if (checked) props.onToggleBindRefVideo(false);
+          props.onToggleBindEndFrame(checked);
+        },
         "绑定为目标尾帧图",
         endFrameAllowed
           ? null
