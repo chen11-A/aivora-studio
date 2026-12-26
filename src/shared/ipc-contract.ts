@@ -160,6 +160,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
     candidateTiming?: import("./candidate-video-timing").CandidateVideoTiming;
     selectionRestore?: { expected: import("./take-selection-history").TakeSelectionSnapshot; target: import("./take-selection-history").TakeSelectionSnapshot };
   }) => Promise<ProjectWorkspace>;
+  titleShot: (input: import("./title-shot").TitleShotInput) => Promise<import("./title-shot").TitleShotReply>;
   manageRhythmCards: (input: import("./rhythm-cards").RhythmCardsInput) => Promise<import("./rhythm-cards").RhythmCardsReply>;
   addSyntheticTake: (input: {
     projectId: string;

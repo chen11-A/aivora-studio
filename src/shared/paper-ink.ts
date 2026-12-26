@@ -1,3 +1,4 @@
+import { readingTarget } from "./reading-plan";
 import { z } from "zod";
 
 const point = z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]);
@@ -108,7 +109,7 @@ export function readingWindow(keys:InkKey[],count:number,text:string) {
     if(!k || (k.reveal ?? 100)<99.999) break;
     frames++;
   }
-  const target=Math.max(2,Math.ceil(text.replace(/[\s，。！？、]/g,"").length/4*10)/10);
+  const target=readingTarget(text);
   const hold=frames && end===count-1 ? Math.min(3,Math.ceil(Math.max(0,target-frames/24)*10)/10) : 0;
   return {frames,target,hold};
 }

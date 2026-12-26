@@ -4,6 +4,7 @@ import { isSvgPlaceholderPath, isVideoMediaPath, resolveShotTrimWindow } from "@
 import { liveRhythmSrc } from "@shared/rhythm-cards";
 import type { Shot, Take } from "@shared/types/domain";
 import { useStudioStore } from "../../store/useStudioStore";
+import { TitleShotButton } from "./TitleShotButton";
 import { RhythmCardsButton } from "./RhythmCardsButton";
 import { ShotStillPreview, type StillTrial } from "./ShotStillPreview";
 import { shotLocalOptions } from "./shot-local-options";
@@ -123,6 +124,7 @@ export function ShotLocalOptions(props: Props) {
               <button type="button" disabled={saveFailed} className={action} data-testid="shot-option-import-video"
                 onClick={() => choose(() => props.onImport("video"))}>导入视频</button>
               {canAddCard && <RhythmCardsButton shotId={shot.id} />}
+              <TitleShotButton key={shot.id} shot={shot} />
             </div>
             {saveFailed && <p role="alert">请先处理保存失败，再导入或交接。</p>}
             {card && <p>图卡只供试片。{!image && "导入图片后可试推拉。"}</p>}

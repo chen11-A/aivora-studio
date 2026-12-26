@@ -51,6 +51,7 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   updateShot: IPC_CHANNELS.UPDATE_SHOT,
   selectTake: IPC_CHANNELS.SELECT_TAKE,
   saveCandidateReview: IPC_CHANNELS.SAVE_CANDIDATE_REVIEW,
+  titleShot: IPC_CHANNELS.TITLE_SHOT,
   manageRhythmCards: IPC_CHANNELS.MANAGE_RHYTHM_CARDS,
   addSyntheticTake: IPC_CHANNELS.ADD_SYNTHETIC_TAKE,
   importShotTake: IPC_CHANNELS.IMPORT_SHOT_TAKE,

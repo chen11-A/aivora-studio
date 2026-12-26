@@ -1,3 +1,4 @@
+import { readingHint } from "@shared/reading-plan";
 import { OutboundReview } from "./OutboundReview";
 import { LockedReferenceThumbnail, VisualInputSummary } from "./VisualInputSummary";
 import { isPerformanceSheetDraftDirty } from "../features/storyboard/performance-sheet-draft-state";
@@ -356,6 +357,7 @@ export function ConfirmJobModal() {
               {canRepairTail && <details data-testid="tail-repair-options" className="rounded-lg bg-[var(--bg-inset)] p-2">
                 <summary className="cursor-pointer font-medium">保留前段，只补拍末两拍</summary>
                 <p className="my-2">只保留基底视频前 {locked} 拍。用保留段最后一帧接目标尾图，替换整镜稿和原参考图。支持 24 帧原速整镜。关联后按剩余时长适配，作为静音候选加入。</p>
+                {tailShot && <p className="my-2 text-[var(--accent-amber-text)]">{readingHint(tailShot, flowSec)}</p>}
                 <p>若做过 3D 对照，请核对基底视频与对照底片的版本一致。{source && "当前基底 v" + source.versionNumber}</p>
                 {side && <p>沿用 3D 局部预演方向，向画{side === "left" ? "左" : "右"}抽取。</p>}
                 <select aria-label="保留前段的基底视频" className="mr-2 bg-[var(--bg-inset)]" value={source?.id ?? ""}

@@ -1,3 +1,4 @@
+import { readingHint } from "../../shared/reading-plan";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import type { BatchGenerationMode, GenerationPlan } from "../../shared/types/jobs";
 import type { ProductionSheet, ProductionRow } from "../../shared/types/production-sheet";
@@ -33,6 +34,7 @@ export function productionSheet(
     const audio = shot.durationSec + " 秒 · " + sound + (sec === null ? "" : " · 声音至 " + sec.toFixed(2) +
       " 秒" + (sec > shot.durationSec ? "，超出镜长，需调整" : ""));
     const deps = [ws.scenes.find(scene => scene.id === shot.sceneId)?.title ?? "场次待核"];
+    if (shot.visibleTextConstraint) deps.push(readingHint(shot));
     const upstream = plan?.upstreamAdoptedTake;
     if (upstream) deps.push("上镜 " + upstream.shotTitle + (upstream.usedTailAnchor ? " · 尾帧衔接" : " · 连戏参考"));
     for (const id of new Set([...shot.characterAssetIds, ...shot.propAssetIds ?? [], ...shot.requiredRefAssetIds ?? []]))

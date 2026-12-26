@@ -1,3 +1,4 @@
+import { readingHint } from "@shared/reading-plan";
 import { ChevronDown } from "lucide-react";
 import { resolveShotAntiDriftRules } from "@shared/prompt-compiler";
 import type { Shot } from "@shared/types/domain";
@@ -83,6 +84,7 @@ export function ShotAdvancedPromptBox(props: {
               onChange={(e) => editShot({ shotId: currentShot.id, visibleTextConstraint: e.target.value })}
               placeholder="例如：招牌「晚照书店」四字正楷无变形；信纸仅露页角无乱码"
             />
+            {currentShot.visibleTextConstraint && <p className="text-xs">{readingHint(currentShot)}</p>}
           </div>
         </div>
       </CollapsibleRegion>

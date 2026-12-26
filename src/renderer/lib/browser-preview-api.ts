@@ -214,7 +214,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       if (input.kind === "speech") shot.selectedSpeechTakeId = input.takeId;
       return structuredClone(ws);
     },
-    manageRhythmCards: desktopOnly("请在桌面端修改分镜节奏卡。"),
+    manageRhythmCards: desktopOnly("请在桌面端修改分镜节奏卡。"), titleShot: desktopOnly("请在桌面端制作文字镜头。"),
     addSyntheticTake: async (input) => {
       const ws = getWs(input.projectId);
       const ver = ws.takes.filter((t) => t.shotId === input.shotId && (t.kind === "image" || t.kind === "video")).length + 1;
