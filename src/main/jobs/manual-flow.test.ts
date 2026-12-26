@@ -113,6 +113,8 @@ it("keeps post-only subtitles in the local review, with one copy of each timed h
     const sheet = buildOfflinePerformanceSheet(ws, shot);
     const scoped = scopeHandActions(shot, sheet);
     expect(scoped?.postNotes).toEqual(["用结尾字幕衔接下一幕"]);
+    const anchored = applyMotionOnlyDistillation(visualPrompt, shot, "video", true, false, true);
+    expect(anchored).toContain("完整节拍，延续首帧");
     const textOnly = applyMotionOnlyDistillation(visualPrompt, shot, "video", false, false, true);
     expect(textOnly).not.toMatch(/字幕衔接|首帧/);
     const trial = applyMotionOnlyDistillation(visualPrompt, shot, "video", true, true, true);
