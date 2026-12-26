@@ -48,7 +48,21 @@ export type CrashRecoveryItemView = {
   reason: string;
 };
 
+/** Visible only on explicit request. No prompts, connection labels, keys or remote request IDs. */
+export type ProductionDispatch = {
+  at: string;
+  channel: string;
+  kind: string;
+  membership: boolean;
+  shotId: string | null;
+  jobId: string | null;
+  outcome: "returned" | "failed" | "pending";
+  cents: number | null;
+  estimate: number | null;
+};
+
 export type ProjectBudgetOverview = {
+  production?: ProductionDispatch[];
   summary: BudgetSummaryView;
   recoveryItems: CrashRecoveryItemView[];
 };

@@ -1,3 +1,4 @@
+import { ProductionReviewPanel } from "./ProductionReviewPanel";
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ShieldAlert, Wallet } from "lucide-react";
 import type { BudgetSummaryView } from "@shared/types/budget";
@@ -141,6 +142,7 @@ export function ProjectBudgetSection() {
           <span>{saving ? "保存中…" : "保存上限"}</span>
         </button>
       </div>
+      {workspace && <ProductionReviewPanel key={JSON.stringify([workspace.dirPath, workspace.project.id])} workspace={workspace} />}
       </>}
       {summary.unknownHoldCount > 0 && (
         <div className="flex items-start gap-1.5 text-[11px] text-[var(--accent-amber-text)]">

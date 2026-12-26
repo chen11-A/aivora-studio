@@ -1,3 +1,4 @@
+import { productionDispatches } from "../jobs/production-dispatches";
 import type { IpcMainInvokeEvent } from "electron";
 import { IPC_CHANNELS } from "../../shared/ipc-contract";
 import type {
@@ -29,10 +30,11 @@ export type BudgetIpcDeps = {
 export function registerBudgetIpcHandlers(deps: BudgetIpcDeps): void {
   const handle = createAuthorizedIpcRegistrar(deps.assertAuthorized);
 
-  handle(IPC_CHANNELS.BUDGET_GET_OVERVIEW, (projectId: string): ProjectBudgetOverview => {
+  handle(IPC_CHANNELS.BUDGET_GET_OVERVIEW, (projectId: string, detail?: "production"): ProjectBudgetOverview => {
     // Reconcile orphan running jobs first so ledger & job state are consistent before display
-    deps.jobs.listJobs(projectId);
+    if (detail !== "production") deps.jobs.listJobs(projectId);
     return deps.projects.withProjectDb(projectId, (db) => ({
+      ...(detail === "production" ? { production: productionDispatches(db, projectId) } : {}),
       summary: getProjectBudgetSummary(db, projectId),
       recoveryItems: classifyCrashRecoveryMatrix(db, projectId).map((item) => {
         if (item.action !== "skip_already_done" || !["video", "image"].includes(item.kind)) return item;

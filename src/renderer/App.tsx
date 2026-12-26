@@ -1,3 +1,4 @@
+import { useProductionLog } from "./store/production-log";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { evaluateEpisodeExportReadiness } from "@shared/media-selection";
 import { StudioShell } from "./components/StudioShell";
@@ -48,6 +49,7 @@ function useHasOpened(open: boolean): boolean {
 }
 
 export function App() {
+  useProductionLog();
   const workspace = useStudioStore((s) => s.workspace);
   const activeStage = useStudioStore((s) => s.activeStage);
   const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
