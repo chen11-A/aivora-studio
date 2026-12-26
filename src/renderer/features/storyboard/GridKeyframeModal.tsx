@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useEffect, useState } from "react";
 import { Check, Copy, Grid2x2, Grid3x3, Scissors, Upload, X } from "lucide-react";
 import type { GridAssignMode, GridLayout } from "@shared/types/v22-workbench";
@@ -13,6 +14,7 @@ export function GridKeyframeModal(props: {
   startShotId: string;
   startShotLabel: string;
 }) {
+  const reply = captureWorkspaceReply();
   const { open, onClose, projectId, episodeId, startShotId, startShotLabel } = props;
   const showToast = useStudioStore((s) => s.showToast);
   const [layout, setLayout] = useState<GridLayout>("2x2");
@@ -71,7 +73,7 @@ export function GridKeyframeModal(props: {
         targetShotIds: mode === "multi_shot" ? lockedTargetShotIds : undefined,
       });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
         setResultMsg(res.message);
         showToast(res.message, 4200);
       } else {

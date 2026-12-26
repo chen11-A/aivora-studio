@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useState } from "react";
 import { Box, FolderUp, Sun, Trash2, X } from "lucide-react";
 import { inferLightAnglesFromNotes, inferTerrainPresetFromScene } from "@shared/spatial-auto-blocking";
@@ -23,6 +24,7 @@ type Props = {
 };
 
 export default function SceneSpatialWorldModal(props: Props) {
+  const reply = captureWorkspaceReply();
   const { open, onClose, projectId, asset } = props;
   const showToast = useStudioStore((s) => s.showToast);
   const client = getDesktopClient();
@@ -45,7 +47,7 @@ export default function SceneSpatialWorldModal(props: Props) {
         assetId: asset.id,
       });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
         const refreshed = res.workspace.assets.find((a) => a.id === asset.id);
         if (refreshed?.spatialWorld) setDraft(refreshed.spatialWorld);
       }
@@ -66,14 +68,7 @@ export default function SceneSpatialWorldModal(props: Props) {
           updatedAt: new Date().toISOString(),
         },
       });
-      useStudioStore.setState((state) => ({
-        workspace: state.workspace
-          ? {
-              ...state.workspace,
-              assets: state.workspace.assets.map((a) => (a.id === updated.id ? updated : a)),
-            }
-          : null,
-      }));
+      if (!reply.update(ws => ({ ...ws, assets: ws.assets.map((a) => (a.id === updated.id ? updated : a)) }))) return;
       showToast(`已保存场景「${asset.name}」的 3D 空间配置`, 3200);
       onClose();
     } finally {

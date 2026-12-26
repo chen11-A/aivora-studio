@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pause, Play } from "lucide-react";
 import { isSvgPlaceholderPath, resolveConfirmedFirstFrameTake } from "@shared/media-selection";
@@ -54,6 +55,7 @@ type Props = {
 type RightSidebarTab = "stage" | "profile";
 
 export default function SpatialStageModal(props: Props) {
+  const reply = captureWorkspaceReply();
   const { open, onClose, workspace, currentShot, prevShot, onSelectShot } = props;
   const showToast = useStudioStore((s) => s.showToast);
   const modelCenter = useStudioStore((s) => s.modelCenter);
@@ -247,11 +249,7 @@ export default function SpatialStageModal(props: Props) {
       assetId: sceneAsset.id,
       spatialWorld: { ...baseWorld, cameraBookmarks: nextBookmarks },
     });
-    useStudioStore.setState((state) => ({
-      workspace: state.workspace
-        ? { ...state.workspace, assets: state.workspace.assets.map((a) => (a.id === updated.id ? updated : a)) }
-        : null,
-    }));
+    if (!reply.update(ws => ({ ...ws, assets: ws.assets.map((a) => (a.id === updated.id ? updated : a)) }))) return;
     showToast(`已保存场景固定机位书签「${label}」`);
   }
 
@@ -265,11 +263,7 @@ export default function SpatialStageModal(props: Props) {
         cameraBookmarks: sceneAsset.spatialWorld.cameraBookmarks.filter((b) => b.id !== bookmarkId),
       },
     });
-    useStudioStore.setState((state) => ({
-      workspace: state.workspace
-        ? { ...state.workspace, assets: state.workspace.assets.map((a) => (a.id === updated.id ? updated : a)) }
-        : null,
-    }));
+    if (!reply.update(ws => ({ ...ws, assets: ws.assets.map((a) => (a.id === updated.id ? updated : a)) }))) return;
   }
 
   const guideDurationSec = Math.max(2, Math.min(15, currentShot.durationSec));
@@ -283,11 +277,7 @@ export default function SpatialStageModal(props: Props) {
         shotId: currentShot.id,
         spatialBlocking: { ...blocking, updatedAt: new Date().toISOString() },
       });
-      useStudioStore.setState((state) => ({
-        workspace: state.workspace
-          ? { ...state.workspace, shots: state.workspace.shots.map((x) => (x.id === updated.id ? updated : x)) }
-          : null,
-      }));
+      if (!reply.update(ws => ({ ...ws, shots: ws.shots.map((x) => (x.id === updated.id ? updated : x)) }))) return;
       showToast("已保存 3D 走位草稿（未烘焙，不改变本镜生成设置）");
     } catch (err) {
       showToast(`保存草稿失败：${err instanceof Error ? err.message : String(err)}`, 4200);
@@ -322,7 +312,7 @@ export default function SpatialStageModal(props: Props) {
         bindEndFrame: bindEndFrame && routeSupport.supportsFirstLast && blocking.renderPass === "backdrop_composite",
       });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
         onClose();
         if (opts?.openFirstFrameGen) {
           showToast("3D 构图已烘焙，正在按此机位与锁定形象准备首帧生成确认…", 3800);

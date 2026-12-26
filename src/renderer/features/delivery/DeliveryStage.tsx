@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -25,6 +26,7 @@ import {
 } from "./DeliveryDrawer";
 
 export function DeliveryStage() {
+  const reply = captureWorkspaceReply();
   const workspace = useStudioStore((s) => s.workspace);
   const selectEpisode = useStudioStore((s) => s.selectEpisode);
   const jumpToShot = useStudioStore((s) => s.jumpToShot);
@@ -487,7 +489,7 @@ export function DeliveryStage() {
               void client
                 .signOffEpisodeReview({ projectId, episodeId: activePreviewCard.ep.id })
                 .then((res) => {
-                  if (res.workspace) useStudioStore.setState({ workspace: res.workspace });
+                  if (res.workspace && !reply.apply(res.workspace)) return;
                   showToast(res.message);
                 });
             }}

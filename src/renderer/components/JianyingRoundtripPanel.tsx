@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../store/studio-session";
 import { useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, FileCode2, FileDiff, Globe2, MessageSquarePlus, X } from "lucide-react";
 import type { Shot } from "../../shared/types/domain";
@@ -80,9 +81,9 @@ export function JianyingRoundtripPanel(props: {
   activeShotId?: string | null;
   initialTab?: RoundtripTab;
 }) {
+  const reply = captureWorkspaceReply();
   const { projectId, episodeId, shots = [], activeShotId = null, initialTab = "jianying" } = props;
   const showToast = useStudioStore((s) => s.showToast);
-  const applyIncomingWorkspace = useStudioStore((s) => s.applyIncomingWorkspace);
 
   const [tab, setTab] = useState<RoundtripTab>(initialTab);
 
@@ -137,7 +138,7 @@ export function JianyingRoundtripPanel(props: {
         expectedRevision: inspectResult.timelineRevision,
       });
       if (res.workspace) {
-        applyIncomingWorkspace(res.workspace);
+        if (!reply.apply(res.workspace)) return;
       }
       showToast(res.message);
     } catch (err) {

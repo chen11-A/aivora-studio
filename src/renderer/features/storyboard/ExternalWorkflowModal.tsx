@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useEffect, useState } from "react";
 import {
   CheckCircle2,
@@ -28,6 +29,7 @@ export function ExternalWorkflowModal(props: {
   episodeId: string;
   epShots: Shot[];
 }) {
+  const reply = captureWorkspaceReply();
   const { open, onClose, projectId, episodeId, epShots } = props;
   const [exporting, setExporting] = useState(false);
   const [exportRes, setExportRes] = useState<ExternalPackExportResult | null>(null);
@@ -123,7 +125,7 @@ export function ExternalWorkflowModal(props: {
         items: readyToCommit,
       });
       if (res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace, saveState: "saved" });
+        if (!reply.apply(res.workspace)) return;
       }
       flashToast(res.message);
       if (res.ok) {

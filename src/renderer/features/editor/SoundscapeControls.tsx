@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useState } from "react";
 import { CloudRain, Plus, Trash2, Volume2, Zap } from "lucide-react";
 import { ACTION_SFX_OPTIONS, AMBIENCE_PRESETS } from "@shared/soundscape";
@@ -17,6 +18,7 @@ export function SoundscapeControls(props: {
   getCurrentOffsetSec?: () => number;
   onUpdateShotActionSfx: (shotId: string, cues: ShotActionSfx[]) => void;
 }) {
+  const reply = captureWorkspaceReply();
   const {
     projectId,
     episodeId,
@@ -45,7 +47,7 @@ export function SoundscapeControls(props: {
         ambienceVolumeDb: nextDb,
       });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace, saveState: "saved" });
+        if (!reply.apply(res.workspace)) return;
         if (nextPreset !== "none") previewAmbienceOnce(nextPreset);
       }
       showToast(res.message, 2200);

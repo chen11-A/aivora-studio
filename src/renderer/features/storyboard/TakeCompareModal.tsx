@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Columns2, Pause, Play, RotateCcw, Star, Trash2 } from "lucide-react";
 import { isVideoMediaPath } from "@shared/media-selection";
@@ -17,8 +18,8 @@ export function TakeCompareModal(props: {
   resolveSrc: (mediaPath: string | null | undefined) => string | null;
   onSelectTake: (shotId: string, takeId: string, kind: Take["kind"], options?: { keepOriginalAudio: boolean }) => void;
 }) {
+  const reply = captureWorkspaceReply();
   const { open, onClose, projectId, shot, allShotTakes, resolveSrc, onSelectTake } = props;
-  const applyIncomingWorkspace = useStudioStore((s) => s.applyIncomingWorkspace);
   const showToast = useStudioStore((s) => s.showToast);
 
   const [filter, setFilter] = useState<FilterKind>("all");
@@ -116,7 +117,7 @@ export function TakeCompareModal(props: {
       takeId: take.id,
       favorite: !take.favorite,
     });
-    if (res.ok && res.workspace) applyIncomingWorkspace(res.workspace);
+    if (res.ok && res.workspace) { if (!reply.apply(res.workspace)) return; }
     else if (!res.ok) showToast(res.message);
   }
 
@@ -127,7 +128,7 @@ export function TakeCompareModal(props: {
       takeId: take.id,
     });
     if (res.ok && res.workspace) {
-      applyIncomingWorkspace(res.workspace);
+      if (!reply.apply(res.workspace)) return;
     }
     showToast(res.message);
   }

@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useState } from "react";
 import { AudioWaveform, Clock, FileUp, RotateCcw } from "lucide-react";
 import type { EpisodeSubtitleCue, Shot, ShotTimedCue } from "@shared/types/domain";
@@ -27,6 +28,7 @@ export function ShotSubtitleTimingControls(props: {
   onUpdateCues: (cues: ShotTimedCue[]) => void;
   onUpdateEpisodeCues?: (cues: EpisodeSubtitleCue[], label?: string) => void;
 }) {
+  const reply = captureWorkspaceReply();
   const {
     projectId,
     episodeId,
@@ -106,7 +108,7 @@ export function ShotSubtitleTimingControls(props: {
     try {
       const res = await getDesktopClient().autoAlignShotSubtitles({ projectId, shotId: shot.id });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
       }
       showToast(res.message);
     } finally {
@@ -132,7 +134,7 @@ export function ShotSubtitleTimingControls(props: {
           afterCutDigest: nextEp?.subtitleCutDigest ?? null,
           label: "导入整集 SRT 字幕",
         });
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
       }
       showToast(res.message);
     } finally {

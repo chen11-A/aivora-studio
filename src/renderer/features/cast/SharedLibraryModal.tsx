@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useCallback, useEffect, useState } from "react";
 import { Download, FolderHeart, Loader2, RotateCcw, Trash2, X } from "lucide-react";
 import type { SharedLibraryAsset } from "@shared/types/v23-features";
@@ -12,6 +13,7 @@ export function SharedLibraryModal(props: {
   projectId: string;
   onClose: () => void;
 }) {
+  const reply = captureWorkspaceReply();
   const { open, projectId, onClose } = props;
   const showToast = useStudioStore((s) => s.showToast);
   const [items, setItems] = useState<SharedLibraryAsset[]>([]);
@@ -53,7 +55,7 @@ export function SharedLibraryModal(props: {
       });
       if (res.ok && res.workspace) {
         if (useStudioStore.getState().workspace?.project.id === projectId) {
-          useStudioStore.getState().applyIncomingWorkspace(res.workspace);
+          if (!reply.apply(res.workspace)) return;
         }
         showToast(res.message);
         await loadList();
@@ -77,7 +79,7 @@ export function SharedLibraryModal(props: {
       });
       if (res.ok && res.workspace) {
         if (useStudioStore.getState().workspace?.project.id === projectId) {
-          useStudioStore.getState().applyIncomingWorkspace(res.workspace);
+          if (!reply.apply(res.workspace)) return;
         }
         showToast(res.message);
         await loadList();

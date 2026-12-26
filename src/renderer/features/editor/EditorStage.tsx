@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { previewSegmentPosition } from "@shared/preview-timeline";
 import { JianyingRoundtripDrawer, type FeedbackAnchor } from "../../components/JianyingRoundtripPanel";
 import { episodeSubtitleFixedDigest, isEpisodeSubtitleTrackStale } from "@shared/episode-subtitle-track";
@@ -36,6 +37,7 @@ function fmtTime(sec: number): string {
 }
 
 export function EditorStage() {
+  const reply = captureWorkspaceReply();
   const workspace = useStudioStore((s) => s.workspace);
   const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
   const storeActiveShotId = useStudioStore((s) => s.activeShotId);
@@ -158,12 +160,12 @@ export function EditorStage() {
       const res = await getDesktopClient().setEpisodeSubtitleCues({
         projectId: workspace.project.id, episodeId: activeEpisode.id, subtitleCutDigest: episodeSubtitleFixedDigest(workspace, activeEpisode.id),
       });
-      if (res.ok && res.workspace && useStudioStore.getState().workspace?.project.id === workspace.project.id) {
+      if (res.ok && res.workspace && reply.active() && res.workspace.project.id === workspace.project.id) {
         useEditHistoryStore.getState().recordEpisodeSubtitleCues({
           projectId: workspace.project.id, episodeId: activeEpisode.id, before: cues, after: cues,
           beforeCutDigest: activeEpisode.subtitleCutDigest ?? null, afterCutDigest: episodeSubtitleFixedDigest(workspace, activeEpisode.id), label: "固定整集字幕时钟",
         });
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
       }
       showToast(res.message);
     } finally {
@@ -490,7 +492,7 @@ export function EditorStage() {
           prevShotId={continuationSeam.prevShotId} nextShotId={continuationSeam.nextShotId}
           onClose={() => setContinuationSeam(null)}
           onExtendPrevTrimOut={(shotId, nextOut) => { editShot({ shotId, trimOutSec: nextOut }); setTrimPulseSeq((n) => n + 1); }}
-          onWorkspaceUpdated={(ws, toastMsg) => { useStudioStore.setState({ workspace: ws }); showToast(toastMsg); }}
+          onWorkspaceUpdated={(ws, toastMsg) => { if (!reply.apply(ws)) return; showToast(toastMsg); }}
         />
       )}
     </div>

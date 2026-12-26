@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useState } from "react";
 import { CloudUpload, Loader2 } from "lucide-react";
 import type { Asset } from "@shared/types/domain";
@@ -20,6 +21,7 @@ type Props = {
  * 每次点击只提交一次计费任务；状态未知时提示到供应商控制台核对，不自动重试。
  */
 export function SpatialWorldCloudPanel(props: Props) {
+  const reply = captureWorkspaceReply();
   const { projectId, asset, disabled, onBusyChange, onGenerated } = props;
   const showToast = useStudioStore((s) => s.showToast);
   const modelCenter = useStudioStore((s) => s.modelCenter);
@@ -41,7 +43,7 @@ export function SpatialWorldCloudPanel(props: Props) {
     try {
       const res = await getDesktopClient().generateSceneSpatialWorld({ projectId, assetId: asset.id, mode });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
         const refreshed = res.workspace.assets.find((a) => a.id === asset.id);
         if (refreshed?.spatialWorld) onGenerated(refreshed.spatialWorld);
       }

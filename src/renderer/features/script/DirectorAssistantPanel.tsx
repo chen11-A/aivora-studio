@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { AssistantTurns, type Comparison } from "./AssistantTurns";
 import {
   buildDirectorAssistantHistory,
@@ -17,6 +18,7 @@ export function DirectorAssistantPanel(props: {
   episodeShots: Shot[];
   notes?: { id: string; note: string }[];
 }) {
+  const reply = captureWorkspaceReply();
   const { workspace, episodeShots } = props;
   const activeShotId = useStudioStore((s) => s.activeShotId);
   const modelCenter = useStudioStore((s) => s.modelCenter);
@@ -238,7 +240,7 @@ export function DirectorAssistantPanel(props: {
       if (res.ok && res.workspace) {
         setCandidateId("");
         if (useStudioStore.getState().workspace?.project.id !== workspace.project.id) return;
-        useStudioStore.getState().applyIncomingWorkspace(res.workspace);
+        if (!reply.apply(res.workspace)) return;
         useStudioStore.getState().showToast(res.message);
         await refresh();
       }

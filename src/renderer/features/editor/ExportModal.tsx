@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, Download, FolderOpen, Loader2, ShieldCheck, Square, X } from "lucide-react";
 import type { ExportMode, ExportPreflightReport } from "@shared/ipc-contract";
@@ -19,6 +20,7 @@ import { deriveExportModalStatus } from "./export-modal-status";
 import { useProjectExportOptions } from "./useProjectExportOptions";
 
 export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }) {
+  const reply = captureWorkspaceReply();
   const workspace = useStudioStore((s) => s.workspace);
   const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
   const open = useStudioStore((s) => s.exportModalOpen);
@@ -163,7 +165,7 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
         episodeId,
       });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
       }
       setSignOffNote(res.message);
     } catch (err) {
@@ -194,6 +196,7 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
       const ok = await handleSaveProjectOptions();
       if (!ok) return;
     }
+    if (!reply.active() || useStudioStore.getState().activeEpisodeId !== episodeId) return;
     await exportCurrentEpisode({
       runQc: exportMode === "formal" ? true : runQc,
       exportMode,

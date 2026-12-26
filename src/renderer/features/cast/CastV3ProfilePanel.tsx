@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useState } from "react";
 import { ImagePlus, Layers, Lock, Mic2, Plus, Trash2, Unlock } from "lucide-react";
 import type { Asset } from "@shared/types/domain";
@@ -12,7 +13,7 @@ export function CastV3ProfilePanel({
   asset: Asset;
   onSave: (patch: { variants?: AssetVariant[]; voiceProfile?: AssetVoiceProfile | null }) => void;
 }) {
-  const applyIncomingWorkspace = useStudioStore((s) => s.applyIncomingWorkspace);
+  const reply = captureWorkspaceReply();
   const showToast = useStudioStore((s) => s.showToast);
   const [newVariantLabel, setNewVariantLabel] = useState("");
   const [newVariantDesc, setNewVariantDesc] = useState("");
@@ -58,7 +59,7 @@ export function CastV3ProfilePanel({
         assetId: asset.id,
         variantId,
       });
-      if (res.workspace) applyIncomingWorkspace(res.workspace);
+      if (res.workspace && !reply.apply(res.workspace)) return;
       if (res.message) showToast(res.message);
     } finally {
       setImportingId(null);

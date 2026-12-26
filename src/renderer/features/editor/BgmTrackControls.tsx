@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useEffect, useState } from "react";
 import { Check, Disc3, Loader2, Music, Sparkles, Trash2, Upload, X } from "lucide-react";
 import { splitOrSetCueAtShot } from "@shared/bgm-cues";
@@ -30,6 +31,7 @@ export function BgmTrackControls(props: {
   onClearBgm: () => void;
   onVolumeChange: (db: number) => void;
 }) {
+  const reply = captureWorkspaceReply();
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -50,7 +52,7 @@ export function BgmTrackControls(props: {
     const res = await client.updateEpisodeBgmCues({ projectId: props.projectId, episodeId: props.episodeId, bgmCues: nextCues });
     if (res.ok && res.workspace) {
       useEditHistoryStore.getState().recordBgmCues({ projectId: props.projectId, episodeId: props.episodeId, before: beforeCues, after: nextCues, label: toastMsg || "调整分段配乐" });
-      useStudioStore.setState({ workspace: res.workspace });
+      if (!reply.apply(res.workspace)) return;
     }
     if (toastMsg || !res.ok) useStudioStore.getState().showToast(toastMsg ?? res.message);
   }
@@ -63,7 +65,7 @@ export function BgmTrackControls(props: {
       const res = await client.autoPlanEpisodeBgm({ projectId: props.projectId, episodeId: props.episodeId });
       if (res.ok && res.workspace) {
         useEditHistoryStore.getState().recordBgmCues({ projectId: props.projectId, episodeId: props.episodeId, before: beforeCues, after: res.cues, label: "按场自动配乐" });
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
         if (res.cues[0]) props.onSelectCue(res.cues[0].id);
       }
       useStudioStore.getState().showToast(res.message, 4200);
@@ -133,7 +135,7 @@ export function BgmTrackControls(props: {
       });
       if (useStudioStore.getState().workspace?.project.id !== targetProjectId) return;
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
         useStudioStore.getState().showToast(res.message);
         setLibraryOpen(false);
       } else {
@@ -157,7 +159,7 @@ export function BgmTrackControls(props: {
       const res = await client.applyProjectBgmCandidate({ projectId: targetProjectId, assetId });
       if (useStudioStore.getState().workspace?.project.id !== targetProjectId) return;
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
         useStudioStore.getState().showToast(res.message);
       } else {
         useStudioStore.getState().showToast(res.message);
@@ -175,7 +177,7 @@ export function BgmTrackControls(props: {
       const res = await client.deleteProjectBgmCandidate({ projectId: targetProjectId, assetId });
       if (useStudioStore.getState().workspace?.project.id !== targetProjectId) return;
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
         useStudioStore.getState().showToast(res.message);
       } else {
         useStudioStore.getState().showToast(res.message);

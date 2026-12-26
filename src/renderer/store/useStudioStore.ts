@@ -181,6 +181,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       if (!isLatestStudioOpen(request)) return;
       enterWorkspace(ws);
       await get().refreshProjects();
+      if (!isLatestStudioOpen(request)) return;
       flashToast(`已新建作品「${ws.project.name}」`);
     },
     async openDemoProject() {
@@ -194,6 +195,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       const request = beginStudioOpen();
       const ws = await client.openProject(projectId);
       if (!isLatestStudioOpen(request)) return;
+      if (ws.project.id !== projectId) throw new Error("作品与打开请求不匹配，已停止切换。");
       enterWorkspace(ws, true);
     },
     async deleteProject(projectId) {
@@ -234,7 +236,8 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       if (!(await guardFlush())) return false;
       cancelPlayheadRestore();
       const ws = get().workspace;
-      const firstShot = ws?.shots.find((s) => s.episodeId === episodeId)?.id ?? null;
+      if (!ws?.episodes.some((ep) => ep.id === episodeId)) return false;
+      const firstShot = ws.shots.find((s) => s.episodeId === episodeId)?.id ?? null;
       set({ activeEpisodeId: episodeId, activeShotId: firstShot });
       return true;
     },
@@ -378,25 +381,31 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       const ws = get().workspace;
       if (!ws || !(await guardFlush())) return;
       await runGuarded("导出工程备份包失败", async () => {
-        flashToast((await client.exportProjectArchive(ws.project.id)).message);
+        const token = studioSessionToken();
+        const res = await client.exportProjectArchive(ws.project.id);
+        if (isCurrentStudioSession(token, ws.project.id)) flashToast(res.message);
       });
     },
     async importArchive() {
+      const request = beginStudioOpen();
       try {
         const res = await client.importProjectArchive();
+        if (!isLatestStudioOpen(request)) return { ok: false, canceled: true, message: "当前作品已切换" };
         if (res.ok && res.project) { enterWorkspace(res.project); await get().refreshProjects(); }
-        if (!res.canceled) flashToast(res.message);
+        if (isLatestStudioOpen(request) && !res.canceled) flashToast(res.message);
         return { ok: res.ok, canceled: res.canceled, message: res.message };
       } catch (err) {
         const message = `导入备份包失败：${cleanIpcError(err, "请检查备份包文件")}`;
-        flashToast(message);
+        if (isLatestStudioOpen(request)) flashToast(message);
         return { ok: false, canceled: false, message };
       }
     },
     async cleanUnreferencedAssets(approved) {
       const ws = get().workspace;
       if (!ws || !(await guardFlush())) return;
-      flashToast((await client.cleanUnreferencedAssets(ws.project.id, approved)).message);
+      const token = studioSessionToken();
+      const res = await client.cleanUnreferencedAssets(ws.project.id, approved);
+      if (isCurrentStudioSession(token, ws.project.id)) flashToast(res.message);
     },
     async saveProvider(input) {
       try {

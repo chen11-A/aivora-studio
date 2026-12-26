@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../store/studio-session";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
@@ -141,15 +142,19 @@ export function StudioShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     const client = getDesktopClient();
     void client.getMcpServerStatus().then((st) => setMcpRunning(st.running)).catch(() => undefined);
+    let read = 0;
     return client.onWorkspaceExternalChanged((mutatedProjectId) => {
       const cur = useStudioStore.getState().workspace;
       if (cur && cur.project.id === mutatedProjectId) {
+        const reply = captureWorkspaceReply();
+        const seq = ++read;
         void client.openProject(mutatedProjectId).then((fresh) => {
+          if (!reply.active() || seq !== read) return;
           const changedShots = fresh.shots.filter((fs) => {
             const old = cur.shots.find((os) => os.id === fs.id);
             return !old || old.updatedAt !== fs.updatedAt;
           }).length;
-          useStudioStore.getState().applyIncomingWorkspace(fresh);
+          if (!reply.apply(fresh)) return;
           setMcpChangeBanner(
             changedShots > 0
               ? `外部 MCP Agent 更新了 ${changedShots} 处镜头（未保存本地草稿已受保护）`

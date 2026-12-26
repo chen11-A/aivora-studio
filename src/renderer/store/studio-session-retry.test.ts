@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { ProjectWorkspaceSchema, type ProjectWorkspace } from "@shared/types/domain";
 
 const client = vi.hoisted(() => ({
-  openProject: vi.fn(), listProjects: vi.fn(), updateShot: vi.fn(), updateAsset: vi.fn(), updateEpisode: vi.fn(),
+  importProjectArchive: vi.fn(), openProject: vi.fn(), listProjects: vi.fn(), updateShot: vi.fn(), updateAsset: vi.fn(), updateEpisode: vi.fn(),
   toggleAssetLock: vi.fn(), importAssetImage: vi.fn(), selectAssetCandidate: vi.fn(),
   moveShot: vi.fn(), deleteShot: vi.fn(), createShot: vi.fn(), importProjectBgm: vi.fn(),
   clearProjectBgm: vi.fn(), updateProjectSettings: vi.fn(),
@@ -267,4 +267,25 @@ it("UI-03 ignores an earlier failed discard after reopening the same project", a
   old.reject(new Error("old read"));
   await pending;
   expect(store()).toMatchObject({ saveState: "saved", saveError: null });
+});
+
+it("a stale archive import cannot replace a subsequently opened project", async () => {
+  const delayed = deferred<unknown>();
+  client.importProjectArchive.mockReturnValueOnce(delayed.promise);
+  const pending = store().importArchive();
+  await store().openProject("B");
+  delayed.resolve({ ok: true, project: workspace("imported"), message: "stale" });
+  expect(await pending).toMatchObject({ ok: false, canceled: true });
+  expect(current().project.id).toBe("B");
+  expect(await store().selectEpisode("Pep")).toBe(false);
+  expect(store().activeEpisodeId).toBe("Bep");
+});
+
+it("a stale component response cannot overwrite an identical project after reopen", async () => {
+  const { captureWorkspaceReply } = await import("./studio-session");
+  const reply = captureWorkspaceReply();
+  await store().openProject("P");
+  expect(reply.apply(workspace("P", "late"))).toBe(false);
+  expect(reply.update(() => workspace("P", "late"))).toBe(false);
+  expect(textOf(current())).toEqual(["original", "original", "original"]);
 });

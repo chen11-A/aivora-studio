@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { lazy, Suspense, useMemo, useState } from "react";
 import { Box, ChevronDown, Clapperboard, Film, ImagePlus, Link2, Sparkles, Volume2, X } from "lucide-react";
 import {
@@ -24,6 +25,7 @@ export function ShotContinuityControls(props: {
   currentShot: Shot;
   shotIndex: number;
 }) {
+  const reply = captureWorkspaceReply();
   const { currentShot, shotIndex } = props;
   const workspace = useStudioStore((s) => s.workspace);
   const editShot = useStudioStore((s) => s.editShot);
@@ -72,7 +74,7 @@ export function ShotContinuityControls(props: {
         shotId: currentShot.id,
       });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
       }
       showToast(res.message);
     } finally {
@@ -89,7 +91,7 @@ export function ShotContinuityControls(props: {
         shotId: currentShot.id,
       });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
       }
       showToast(res.message);
     } finally {
@@ -106,7 +108,7 @@ export function ShotContinuityControls(props: {
         shotId: currentShot.id,
       });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
       }
       showToast(res.message);
     } finally {

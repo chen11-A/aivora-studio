@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "./studio-session";
 import type {
   DirectorCharacterResolution,
   DirectorUndoRecordStatus,
@@ -141,6 +142,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
     },
 
     async syncDirectorUndoState() {
+      const reply = captureWorkspaceReply();
       const { workspace, activeEpisodeId } = useStudioStore.getState();
       const epId = activeEpisodeId ?? workspace?.episodes[0]?.id;
       if (!workspace || !epId) {
@@ -159,6 +161,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
               .catch(() => null)
           : Promise.resolve(null),
       ]);
+      if (!reply.active()) return;
       const curState = useStudioStore.getState();
       const curEpId = curState.activeEpisodeId ?? curState.workspace?.episodes[0]?.id;
       if (seq === undoSyncSeq && curState.workspace?.project.id === reqProjectId && curEpId === epId) {
@@ -172,6 +175,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
     },
 
     async migrateLegacyDirectorUndo() {
+      const reply = captureWorkspaceReply();
       const { workspace, activeEpisodeId } = useStudioStore.getState();
       const epId = activeEpisodeId ?? workspace?.episodes[0]?.id;
       if (!workspace || !epId || typeof client.directorMigrateLegacyUndoV33 !== "function") {
@@ -183,6 +187,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
         episodeId: epId,
         undoToken: currentStatus?.undoToken ?? get().lastUndoToken,
       });
+      if (!reply.active()) return false;
       set({
         directorUndoStatus: res.status,
         lastUndoToken: res.status.canUndo ? res.status.undoToken : null,
@@ -207,6 +212,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
     },
 
     async proposeScreenwriterOutline(rawText, defaultTitle) {
+      const reply = captureWorkspaceReply();
       const { workspace, activeEpisodeId } = useStudioStore.getState();
       const episode = workspace?.episodes.find((e) => e.id === activeEpisodeId) ?? workspace?.episodes[0];
       if (!workspace || !episode) return;
@@ -221,7 +227,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
           rawText,
           defaultTitle,
         });
-        if (req !== outlineSeq) return;
+        if (!reply.active() || req !== outlineSeq) return;
         if (res.ok && res.outline && useStudioStore.getState().workspace?.project.id === reqProjectId) {
           outlineTarget = { projectId: reqProjectId, episodeId: episode.id, scriptText: episode.scriptText };
           set({ screenwriterOutline: res.outline, screenwriterProjectId: reqProjectId } as Partial<T>);
@@ -235,6 +241,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
     },
 
     async applyScreenwriterOutline(replaceEmptyFirstEpisode = true) {
+      const reply = captureWorkspaceReply();
       const { workspace, activeEpisodeId } = useStudioStore.getState();
       const outline = get().screenwriterOutline;
       const target = outlineTarget;
@@ -255,17 +262,17 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
           replaceEpisodeId: replaceEmptyFirstEpisode ? target.episodeId : null,
           expectedScriptText: replaceEmptyFirstEpisode ? target.scriptText : undefined,
         });
+        if (!reply.active()) return null;
         if (res.ok && res.workspace) {
+          if (!reply.apply(res.workspace)) return null;
           const targetEpId = res.createdEpisodeIds?.[0] ?? res.workspace.episodes[0]?.id ?? null;
           const targetShotId =
             res.workspace.shots.find((s) => s.episodeId === targetEpId)?.id ??
             res.workspace.shots[0]?.id ??
             null;
           useStudioStore.setState({
-            workspace: res.workspace,
             activeEpisodeId: targetEpId,
             activeShotId: targetShotId,
-            saveState: "saved",
           });
           set({
             screenwriterOpen: false,
@@ -287,6 +294,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
     },
 
     async proposeDirector(options) {
+      const reply = captureWorkspaceReply();
       const { workspace, activeEpisodeId } = useStudioStore.getState();
       const epId = activeEpisodeId ?? workspace?.episodes[0]?.id;
       if (!workspace || !epId) return;
@@ -309,7 +317,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
           ...(options?.mode ? { mode: options.mode } : {}),
           ...(options?.offlineOption ? { offlineOption: options.offlineOption } : {}),
         });
-        if (seq !== directorReqSeq) return;
+        if (!reply.active() || seq !== directorReqSeq) return;
         const curState = useStudioStore.getState();
         if (curState.workspace?.project.id !== reqProjectId) return;
         if (res.ok && res.proposal) {
@@ -348,6 +356,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
     },
 
     async applyDirector(options) {
+      const reply = captureWorkspaceReply();
       if (applyInFlight || get().directorLoading) return false;
       const { workspace } = useStudioStore.getState();
       const proposal = get().directorProposal;
@@ -403,17 +412,17 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
                 proposal,
                 allowIncompleteEnding: options?.allowIncompleteEnding,
               });
+        if (!reply.active()) return false;
         if (res.ok && res.workspace) {
+          if (!reply.apply(res.workspace)) return false;
           if (useStudioStore.getState().workspace?.project.id === targetProjectId) {
             const firstShot =
               res.workspace.shots.find((s) => s.episodeId === targetEpisodeId)?.id ??
               res.workspace.shots[0]?.id ??
               null;
             useStudioStore.setState({
-              workspace: res.workspace,
               activeEpisodeId: targetEpisodeId,
               activeShotId: firstShot,
-              saveState: "saved",
             });
           }
           set({
@@ -442,12 +451,13 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
     },
 
     async undoDirector() {
+      const reply = captureWorkspaceReply();
       const { workspace } = useStudioStore.getState();
       const token = get().lastUndoToken;
       if (!workspace || !token) return;
       const res = await client.undoDirectorApply({ projectId: workspace.project.id, undoToken: token });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace, saveState: "saved" });
+        if (!reply.apply(res.workspace)) return;
         set({
           lastUndoToken: null,
           directorUndoStatus: null,
@@ -460,6 +470,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
     },
 
     async runLiveEpisodeReview() {
+      const reply = captureWorkspaceReply();
       if (!(await flushEdits("原文审片")).ok) return;
       const { workspace, activeEpisodeId } = useStudioStore.getState();
       const epId = activeEpisodeId ?? workspace?.episodes[0]?.id;
@@ -469,6 +480,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
         episodeId: epId,
         softTargetShotsPerScene: get().softTargetShotsPerScene,
       });
+      if (!reply.active()) return;
       const curState = useStudioStore.getState();
       const curEpId = curState.activeEpisodeId ?? curState.workspace?.episodes[0]?.id;
       if (res.ok && res.report && curState.workspace?.project.id === workspace.project.id && curEpId === epId) {
@@ -479,6 +491,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
     },
 
     async proposeActionPolish(shotId) {
+      const reply = captureWorkspaceReply();
       if (!(await flushEdits("单镜动作精修")).ok) return;
       const { workspace } = useStudioStore.getState();
       if (!workspace) return;
@@ -486,6 +499,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
       set({ actionPolishLoadingShotId: shotId } as Partial<T>);
       try {
         const res = await client.proposeActionPolish({ projectId: reqProjectId, shotId });
+        if (!reply.active()) return;
         const curState = useStudioStore.getState();
         if (
           res.ok &&

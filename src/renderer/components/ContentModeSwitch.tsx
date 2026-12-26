@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../store/studio-session";
 import { useState } from "react";
 import { Lightbulb, ScrollText } from "lucide-react";
 import type { Episode, EpisodeContentMode } from "../../shared/types/domain";
@@ -53,6 +54,7 @@ export function EpisodeContentModeBadge(props: {
 
   async function handleSwitch(nextMode: ProgressiveContentMode) {
     if (saving || (nextMode === current && !isLegacy)) return;
+    const reply = captureWorkspaceReply();
     setSaving(true);
     try {
       const updated = await getDesktopClient().updateEpisode({
@@ -60,6 +62,7 @@ export function EpisodeContentModeBadge(props: {
         episodeId: episode.id,
         contentMode: nextMode,
       });
+      if (!reply.active()) return;
       const ws = useStudioStore.getState().workspace;
       if (ws && ws.project.id === projectId) {
         applyIncomingWorkspace({

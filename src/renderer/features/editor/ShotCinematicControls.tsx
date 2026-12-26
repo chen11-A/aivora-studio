@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useState } from "react";
 import { Crop, Flame, Gauge, Palette, RotateCcw, Snowflake } from "lucide-react";
 import type { ColorGradePreset, Shot, ShotColorGradeOverride, ShotReframe } from "@shared/types/domain";
@@ -19,6 +20,7 @@ export function ShotCinematicControls(props: {
   shot: Shot;
   onUpdateShot: (patch: Partial<Shot>) => void;
 }) {
+  const reply = captureWorkspaceReply();
   const { projectId, episodeId, episodeColorGrade, shot, onUpdateShot } = props;
   const showToast = useStudioStore((s) => s.showToast);
 
@@ -60,7 +62,7 @@ export function ShotCinematicControls(props: {
         colorGradePreset: preset,
       });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
       }
       showToast(res.message);
     } finally {

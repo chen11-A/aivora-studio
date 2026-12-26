@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Clapperboard, Loader2, RefreshCw, X } from "lucide-react";
 import {
@@ -33,6 +34,7 @@ export function ShotPerformanceSheetBox(props: {
   open: boolean;
   onClose: () => void;
 }) {
+  const reply = captureWorkspaceReply();
   const { currentShot, open, onClose } = props;
   const workspace = useStudioStore((s) => s.workspace);
   const editShot = useStudioStore((s) => s.editShot);
@@ -182,6 +184,7 @@ export function ShotPerformanceSheetBox(props: {
             performanceSheet: nextSheet,
           }),
       });
+      if (!reply.active()) return;
       if (!res.ok) {
         useStudioStore.setState({ saveState: "error", saveError: res.message });
         showToast(res.message, 4600);

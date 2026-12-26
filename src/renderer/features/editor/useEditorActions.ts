@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { rippleEpisodeSubtitleCues } from "@shared/episode-ripple-sync";
 import { episodeSubtitleFixedDigest } from "@shared/episode-subtitle-track";
@@ -39,6 +40,7 @@ export function useEditorActions(params: {
   onBumpTrimPulse: () => void;
   onClearFocusedSeam: () => void;
 }) {
+  const reply = captureWorkspaceReply();
   const {
     workspace,
     effectiveEpId,
@@ -103,7 +105,7 @@ export function useEditorActions(params: {
       subtitleCues: nextCues,
       ...(pinClock ? { subtitleCutDigest: nextDigest } : {}),
     });
-    if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
+    if (res.ok && res.workspace) { if (!reply.apply(res.workspace)) return; }
     else if (!res.ok) showToast(res.message);
   };
 
@@ -158,7 +160,7 @@ export function useEditorActions(params: {
       splitOffsetSec,
     });
     if (res.ok && res.workspace) {
-      useStudioStore.setState({ workspace: res.workspace });
+      if (!reply.apply(res.workspace)) return;
       if (res.firstShotId && res.secondShotId && res.snapshot) {
         useEditHistoryStore.getState().recordShotSplit({
           projectId: workspace.project.id,
@@ -177,7 +179,7 @@ export function useEditorActions(params: {
     if (!workspace || !currentShot || !effectiveEpId) return;
     const res = await client.duplicateShot({ projectId: workspace.project.id, shotId: currentShot.id });
     if (res.ok && res.workspace) {
-      useStudioStore.setState({ workspace: res.workspace });
+      if (!reply.apply(res.workspace)) return;
       if (res.newShotId) {
         useEditHistoryStore.getState().recordShotDuplicate({
           projectId: workspace.project.id,
@@ -201,7 +203,7 @@ export function useEditorActions(params: {
       orderedShotIds,
     });
     if (res.ok && res.workspace) {
-      useStudioStore.setState({ workspace: res.workspace });
+      if (!reply.apply(res.workspace)) return;
       useEditHistoryStore.getState().recordShotReorder({
         projectId: workspace.project.id,
         episodeId: effectiveEpId,

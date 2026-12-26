@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
@@ -47,6 +48,7 @@ export function AstraLocalToolsPanel({
   shotId?: string;
   initialTurn?: AstraToolSuggestionTurn;
 }) {
+  const reply = captureWorkspaceReply();
   const workspace = useStudioStore((s) => s.workspace);
   const storeShotId = useStudioStore((s) => s.activeShotId);
   const projectId = propProjectId ?? initialTurn?.projectId ?? workspace?.project.id ?? "";
@@ -179,7 +181,7 @@ export function AstraLocalToolsPanel({
         approvalId: result.approvalId,
       });
       if (mounted.current) {
-        useStudioStore.getState().applyIncomingWorkspace(applied.workspace);
+        if (!reply.apply(applied.workspace)) return;
         setResult(null);
         setChanges((prev) => [
           {
@@ -213,7 +215,7 @@ export function AstraLocalToolsPanel({
         changeId,
       });
       if (mounted.current) {
-        useStudioStore.getState().applyIncomingWorkspace(ws);
+        if (!reply.apply(ws)) return;
         setChanges((prev) => prev.filter((item) => item.id !== changeId));
         setStatusMessage("已安全撤销本地工具变更。");
       }
