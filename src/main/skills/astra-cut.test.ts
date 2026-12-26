@@ -16,6 +16,10 @@ describe("directional edits", () => {
     expect(planAstraCut("成片去头15帧", { ...shot, playbackRate: 2 })?.tool.trimInSec).toBe(2);
     expect(planAstraCut("只剪尾部0.2秒", shot)?.tool.trimOutSec).toBe(4.8);
   });
+  it("rejects off-grid endpoints even for an explicit source interval", () => {
+    expect(() => planAstraCut("保留1.126至2.127秒", shot)).toThrow("百分之一秒");
+    expect(planAstraCut("保留1.12至2.13秒", shot)?.tool.trimOutSec).toBe(2.13);
+  });
   it("does not guess an unspecified basis, direction or off-grid window", () => {
     for (const text of ["仅去尾15帧", "剪短0.2秒", "只去头去尾各半秒", "原片24fps去尾1帧"])
       expect(() => planAstraCut(text, shot)).toThrow();

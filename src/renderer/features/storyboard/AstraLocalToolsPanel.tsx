@@ -413,6 +413,9 @@ export function AstraLocalToolsPanel({
                 </details>
               )}
 
+              {result.approvalId && result.subtitleNotice && (
+                <p role="alert" className="text-xs text-[var(--accent-amber-text)]">{result.subtitleNotice}</p>
+              )}
               {result.approvalId && (
                 <button
                   type="button"

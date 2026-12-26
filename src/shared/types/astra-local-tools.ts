@@ -110,6 +110,7 @@ export type AstraLocalToolResult = {
   mediaKind?: "image" | "video";
   diff?: AstraFieldDiff[];
   approvalId?: string;
+  subtitleNotice?: string;
   accessMode: AstraMediaAccessMode;
   message: string;
 };

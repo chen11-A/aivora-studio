@@ -1,5 +1,6 @@
+import { isEpisodeSubtitleTrackStale } from "../../shared/episode-subtitle-track";
 import { frameBoundary, readFrameClock } from "../media/frame-clock";
-import { planAstraCut } from "./astra-cut";
+import { assertCutGrid, planAstraCut } from "./astra-cut";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
@@ -243,6 +244,7 @@ export async function runAstraLocalTool(
   }
 
   if (tool.kind === "preview_cut") {
+    assertCutGrid(tool.trimInSec, tool.trimOutSec);
     const fps = planAstraCut(instruction, shot)?.sourceFps;
     if (fps) {
       const source = resolvePreviewVisualTake(shot, ws.takes);
@@ -305,6 +307,12 @@ export async function runAstraLocalTool(
     });
     verifyUnchanged();
 
+    const episode = hypothetical.episodes.find(ep => ep.id === shot.episodeId);
+    const subtitleNotice = episode?.subtitleCues?.length
+      ? "局部试排未叠加整集字幕。原字幕保持不变。" + (isEpisodeSubtitleTrackStale(hypothetical, episode)
+        ? "采纳后整集字幕轨将处于失效状态，请重新对时后再交付。"
+        : "采纳前请核对整集字幕与新画面的同步。")
+      : undefined;
     const approvalId = randomUUID();
     pendingApprovals.set(approvalId, {
       projectId: req.projectId,
@@ -329,10 +337,11 @@ export async function runAstraLocalTool(
       mediaPath: preview.mediaPath,
       mediaKind: "video",
       diff,
-      text: JSON.stringify({ changes: diff, timeline: timeline.timeline }, null, 2),
+      text: JSON.stringify({ changes: diff, timeline: timeline.timeline, subtitleNotice }, null, 2),
+      subtitleNotice,
       approvalId,
       accessMode,
-      message: `已在隔离副本通过本地 FFmpeg 完成「${actionLabel}」试排预览；尚未写入作品、未出网。请作者核对前后差异后决定是否确认采纳。`,
+      message: `已在隔离副本通过本地 FFmpeg 完成「${actionLabel}」试排预览；尚未写入作品、未出网。${subtitleNotice ?? ""}请作者核对前后差异后决定是否确认采纳。`,
     };
   } catch (error) {
     try {

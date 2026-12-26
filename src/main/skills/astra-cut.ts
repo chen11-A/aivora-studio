@@ -6,6 +6,11 @@ const action = /去头|去尾|裁掉|裁去|剪掉|剪去|剪短|缩减|[剪裁]
 const keepRange = /(?:裁切|保留|截取)\s*([0-9]+(?:\.[0-9]+)?)\s*(?:[-~–到至])\s*(\d+(?:\.\d+)?)\s*秒/;
 const clarify = "请说明只去头还是只去尾以及时长，例如「原片 25fps 仅去尾 15 帧」或「成片仅去尾 15 帧」。";
 
+export function assertCutGrid(start: number, end: number) {
+  if ([start, end].some(n => !Number.isFinite(n) || Math.abs(n - Number(n.toFixed(2))) > 1e-8))
+    throw Error("剪点无法按当前百分之一秒精度保存，请改用对齐的原片秒数。未取整或扩大范围。");
+}
+
 export function planAstraCut(instruction: string, shot: Shot) {
   const text = instruction.replace(/[“「"][^”」"]*[”」"]/g, "").replace(/^Astra本地工具[：:]/, "").trim();
   const win = resolveShotTrimWindow(shot);
@@ -14,6 +19,7 @@ export function planAstraCut(instruction: string, shot: Shot) {
   if (/别剪|不要|不许|禁止|不可|不去|不剪|不裁/.test(text)) throw Error("裁切限制有歧义，请单独说明可修改的一端与时长。");
   if (range && !action.test(text)) {
     const trimInSec = Number(range[1]), trimOutSec = Number(range[2]);
+    assertCutGrid(trimInSec, trimOutSec);
     if (trimInSec < win.trimInSec || trimOutSec > win.trimOutSec || trimOutSec - trimInSec < 0.5 ||
         trimOutSec > 60 || timeline.test(text)) throw Error("请指定原片当前范围内至少半秒的保留区间。");
     return { tool: { kind: "preview_cut" as const, trimInSec, trimOutSec }, note: "按原片秒数保留指定区间。", sourceFps: undefined };
@@ -45,8 +51,7 @@ export function planAstraCut(instruction: string, shot: Shot) {
   const trimOutSec = win.trimOutSec - (tail ? delta : 0);
   if (trimOutSec > 60 || trimOutSec - trimInSec < 0.5 - 1e-8)
     throw Error("裁切越界或剩余片段不足半秒。");
-  if ([trimInSec, trimOutSec].some(n => Math.abs(n - Number(n.toFixed(2))) > 1e-8))
-    throw Error("剪点无法按当前百分之一秒精度保存，请改用对齐的原片秒数。未取整或扩大范围。");
+  assertCutGrid(trimInSec, trimOutSec);
   const note = (onTimeline ? "成片" : "原片") + (byFrame ? " " + fps + " 帧/秒，" + amount + " 帧换算为 " : " ") +
     seconds + " 秒，仅去" + (head ? "头，保留出点。" : "尾，保留入点。") + "锁定音源保持，试听请核对新剪点。";
   return { tool: { kind: "preview_cut" as const, trimInSec: Number(trimInSec.toFixed(2)),
