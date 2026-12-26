@@ -53,7 +53,7 @@ export function injectVaapiDeviceAndUploadArgs(args: string[], encoderId: Hardwa
   const vfIdx = out.indexOf("-vf");
   if (vfIdx >= 0 && out[vfIdx + 1] && !out[vfIdx + 1]!.includes("hwupload")) {
     out[vfIdx + 1] = `${out[vfIdx + 1]},format=nv12,hwupload`;
-  } else if (vfIdx < 0 && !out.includes("-filter_complex") && !out.includes("-filter_complex_script")) {
+  } else if (vfIdx < 0 && !out.includes("-filter_complex") && !out.includes("-filter_complex_script") && !out.includes("-/filter_complex")) {
     const cvIdx = out.indexOf("-c:v");
     if (cvIdx >= 0) out.splice(cvIdx, 0, "-vf", "format=nv12,hwupload");
   }

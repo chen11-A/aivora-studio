@@ -1,8 +1,9 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { isVideoMediaPath, resolveShotTrimWindow } from "../../shared/media-selection";
 import type { Shot, ShotSeamType, Take } from "../../shared/types/domain";
 import { probeMedia } from "./export-segment";
+import { runFfmpegWithFilterScript } from "./filter-script";
 import { AUDIO_ENC, BASE_FFMPEG } from "./ffmpeg-presets";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { resolveEffectiveAudioDurationSec } from "./stream-duration";
@@ -256,23 +257,18 @@ export async function applyAudioSeamStaggering(input: {
     `[bed]${mixInputs.join("")}amix=inputs=${mixInputs.length + 1}:duration=first:dropout_transition=0:normalize=0,` +
     `atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS[aout]`;
 
-  const scriptFile = "audio_seam.filter";
-  writeFileSync(path.join(scratchDir, scriptFile), mixGraph, "utf8");
   const outFile = "stitched_jcut.mp4";
-  args.push(
-    "-filter_complex_script",
-    scriptFile,
-    "-map",
-    "0:v:0",
-    "-map",
-    "[aout]",
-    "-c:v",
-    "copy",
-    ...AUDIO_ENC,
-    "-t",
-    totalDur.toFixed(3),
-    outFile,
-  );
-  await run(ffmpegPath, args, { cwd: scratchDir });
+  await runFfmpegWithFilterScript({
+    ffmpegPath,
+    scratchDir,
+    cwd: scratchDir,
+    beforeFilterArgs: args,
+    filterComplex: mixGraph,
+    afterFilterArgs: [
+      "-map", "0:v:0", "-map", "[aout]", "-c:v", "copy",
+      ...AUDIO_ENC, "-t", totalDur.toFixed(3), outFile,
+    ],
+    run,
+  });
   return outFile;
 }
