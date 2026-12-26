@@ -1,3 +1,4 @@
+import { isKnownSpatialImage } from "./spatial-import-origin";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -229,7 +230,12 @@ export function importShotTakeInDb(
         ? ALLOWED_IMAGE_EXTS
         : ALLOWED_AUDIO_EXTS;
   const copied = copyContentAddressedAsset(projectDir, input.sourceFilePath, allowed);
-  const originLabel = input.providerInfoLabel;
+  const renamedBake = input.kind === "image" && !input.providerInfoLabel?.includes("[3D预演垫图]") &&
+    isKnownSpatialImage(db, projectDir, input.shotId, copied.mediaSha256);
+  if (renamedBake && !input.preserveExistingSelection) {
+    throw new Error("这份素材是空间预演图，请从沙盘确认构图试验后再选用。");
+  }
+  const originLabel = renamedBake ? "[3D预演垫图] 同内容导入 · " + copied.baseName : input.providerInfoLabel;
   const now = new Date().toISOString();
   const dur =
     typeof input.durationSec === "number" && Number.isFinite(input.durationSec) && input.durationSec > 0

@@ -1,3 +1,4 @@
+import { assertSpatialTakeSelectable } from "./spatial-import-origin";
 import { saveShotEdit, saveAssetEdit, type GuardedEdit } from "./guarded-edits";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
@@ -388,6 +389,7 @@ export class ProjectStore {
   }
 
   selectTake(input: { projectId: string; shotId: string; takeId: string; kind: TakeKind; verifiedDurationSec?: number }): ProjectWorkspace {
+    if (input.kind === "image") assertSpatialTakeSelectable(this.openProject(input.projectId), input.shotId, input.takeId);
     selectTakeInDb(this.getDb(input.projectId), input);
     return this.openProject(input.projectId);
   }
