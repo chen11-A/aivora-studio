@@ -132,6 +132,9 @@ export function createV33SpatialPreviewApi(): V33SpatialDesktopApi {
       if (!isMotionSourceType(rawInput.primaryExecutor)) {
         throw new Error("未知的主执行者类型。");
       }
+      if (typeof rawInput.overlayApproved !== "boolean" || (rawInput.overlayApproved && !rawInput.expectedBasis)) {
+        throw new Error("请先核对当前版本，再明确选择是否授权叠加。");
+      }
       let takeId = "preview_take";
       let mediaSha256 = "preview_sha256";
       if (rawInput.expectedBasis) {
@@ -154,7 +157,7 @@ export function createV33SpatialPreviewApi(): V33SpatialDesktopApi {
         basis: rawInput.expectedBasis ?? "",
         sourceMotionType: rawInput.sourceMotionType,
         primaryExecutor: rawInput.primaryExecutor,
-        overlayApproved: Boolean(rawInput.overlayApproved),
+        overlayApproved: rawInput.overlayApproved,
         approvalNote: String(rawInput.approvalNote ?? "").trim().slice(0, 400),
         reviewedAt: new Date().toISOString(),
       };

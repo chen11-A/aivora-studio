@@ -4,6 +4,7 @@ import { resolveActiveVisualTake, resolvePreviewVisualTake } from "@shared/media
 import {
   MOTION_SOURCE_LABELS,
   MOTION_SOURCE_TYPES,
+  hasRequestedPostCameraMotion,
   motionReviewBasis,
   resolveMotionOverlayDecision,
   type MotionOverlayStatus,
@@ -55,7 +56,7 @@ export function MotionReviewPanel(props: { projectId: string; shot: Shot }) {
   const [review, setReview] = useState<ShotMotionReview | null>(null);
   const [sourceMotionType, setSourceMotionType] = useState<MotionSourceType>("source_video_motion");
   const [primaryExecutor, setPrimaryExecutor] = useState<MotionSourceType>("source_video_motion");
-  const [overlayApproved, setOverlayApproved] = useState(false);
+  const [approvedBasis, setApprovedBasis] = useState<string | null>(null);
   const [approvalNote, setApprovalNote] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -69,13 +70,13 @@ export function MotionReviewPanel(props: { projectId: string; shot: Shot }) {
         if (loaded) {
           setSourceMotionType(loaded.sourceMotionType);
           setPrimaryExecutor(loaded.primaryExecutor);
-          setOverlayApproved(loaded.overlayApproved);
+          setApprovedBasis(loaded.overlayApproved ? loaded.basis : null);
           setApprovalNote(loaded.approvalNote);
         } else {
           const defaultType: MotionSourceType = take?.kind === "video" ? "source_video_motion" : "none";
           setSourceMotionType(defaultType);
           setPrimaryExecutor(defaultType);
-          setOverlayApproved(false);
+          setApprovedBasis(null);
           setApprovalNote("");
         }
       })
@@ -95,6 +96,9 @@ export function MotionReviewPanel(props: { projectId: string; shot: Shot }) {
   if (!ws || !take) return null;
 
   const basis = motionReviewBasis(shot, take);
+  const canApprove = take.kind === "video" && take.id === shot.selectedVideoTakeId &&
+    Boolean(take.mediaSha256) && hasRequestedPostCameraMotion(shot);
+  const overlayApproved = canApprove && approvedBasis === basis;
   const badge = STATUS_BADGE[decision.status];
 
   async function handleSave() {
@@ -203,7 +207,8 @@ export function MotionReviewPanel(props: { projectId: string; shot: Shot }) {
           type="checkbox"
           data-testid="motion-overlay-approved-checkbox"
           checked={overlayApproved}
-          onChange={(e) => setOverlayApproved(e.target.checked)}
+          disabled={!canApprove || saving}
+          onChange={(e) => setApprovedBasis(e.target.checked ? basis : null)}
         />
         <span>我已看片核实并明确授权叠加后期运镜/震屏</span>
       </label>
