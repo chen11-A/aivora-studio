@@ -3,6 +3,13 @@ import type { ProjectWorkspace, TakeKind } from "./domain";
 export type ExternalPackExportResult = {
   ok: boolean;
   outputDir?: string;
+  nativeVideo?: {
+    promptFile: string;
+    manifestFile: string;
+    firstFrameFile: string | null;
+    promptSha256: string;
+    spatialUse: "none" | "text" | "image" | "text+image";
+  };
   exportedShotsCount?: number;
   excludedStillCount?: number;
   excludedSkipCount?: number;

@@ -5,6 +5,7 @@ import { PERFORMANCE_PROFILE_META } from "@shared/types/performance-sheet";
 import type { GenerationPlan } from "@shared/types/jobs";
 import { useAiGenerationStore } from "../store/useAiGenerationStore";
 import { useStudioStore } from "../store/useStudioStore";
+import { isCurrentStudioSession, studioSessionToken } from "../store/studio-session";
 import { getDesktopClient } from "../lib/desktop-client";
 import { ModalShell } from "./ui/OverlayShell";
 
@@ -36,7 +37,7 @@ function VisualInputSummary({ plan }: { plan: GenerationPlan }) {
   return (
     <section data-testid="planned-visual-inputs" className="rounded-xl border border-[var(--border-subtle)] p-3 text-[12px] text-[var(--text-secondary)] space-y-1.5">
       <div className="font-semibold text-[var(--text-primary)]">
-        {plan.canRun ? "本次将发送" : "当前计划 · 已拦截"} · {textOnly ? "仅文字" : "文字"}
+        {plan.flowExportOnly ? "本地文件内容" : plan.canRun ? "本次将发送" : "当前计划 · 已拦截"} · {textOnly ? "仅文字" : "文字"}
         {images.length > 0 && <>、{images.length} 张图片</>}{video && "、1 段参考视频"}
       </div>
       {images.length > 0 && <div className="flex gap-2 flex-wrap">
@@ -62,6 +63,35 @@ function VisualInputSummary({ plan }: { plan: GenerationPlan }) {
   );
 }
 
+function flowAction(plan: GenerationPlan | null) {
+  if (!plan || plan.kind !== "video" || plan.capability !== "video" || plan.assetId || plan.skippedStalePerformanceSheet) return null;
+  const { lockedInput: locked, visualInputs: inputs } = plan;
+  if (locked.seamContinuationOverride || locked.seamSource || locked.referenceVideoMediaPath ||
+      !plan.videoGenMode || locked.videoGenMode !== plan.videoGenMode) return null;
+  if (!plan.flowExportOnly && !plan.canRun && plan.blockingReason?.includes("模型中心")) return "prepare";
+  if (plan.protocol !== "gemini-official" || plan.blockingReason !== null || !locked.finalPrompt.trim() ||
+      (plan.flowExportOnly ? plan.canRun !== false || plan.providerSnapshotJson !== "" : plan.canRun !== true) ||
+      !inputs || inputs.video) return null;
+  const refs = locked.videoGenMode === "multimodal_ref" && locked.referenceItems?.length
+    ? locked.referenceItems.slice(0, 6)
+    : [
+        ...(locked.referenceMediaPath ? [{ role: "first_frame", mediaPath: locked.referenceMediaPath, mediaSha256: locked.referenceMediaSha256 }] : []),
+        ...(locked.videoGenMode === "first_last" && locked.lastFrameMediaPath
+          ? [{ role: "last_frame", mediaPath: locked.lastFrameMediaPath, mediaSha256: locked.lastFrameMediaSha256 }] : []),
+      ];
+  if (refs.length !== inputs.images.length || inputs.images.some((item, i) => item.role !== refs[i]?.role ||
+      item.mediaPath !== refs[i]?.mediaPath || item.mediaSha256 !== refs[i]?.mediaSha256)) return null;
+  if (locked.firstFrameMediaPath && !inputs.images.some(item => item.role === "first_frame" &&
+      item.mediaPath === locked.firstFrameMediaPath && item.mediaSha256 === locked.firstFrameMediaSha256)) return null;
+  return "export";
+}
+
+function shotEpisode(plan: GenerationPlan | null, { workspace, activeEpisodeId }: ReturnType<typeof useStudioStore.getState>) {
+  if (!plan || workspace?.project.id !== plan.projectId || !activeEpisodeId) return null;
+  return workspace.shots.some((shot) => shot.id === plan.shotId && shot.episodeId === activeEpisodeId)
+    ? activeEpisodeId : null;
+}
+
 export function ConfirmJobModal() {
   const plan = useAiGenerationStore((s) => s.pendingPlan);
   const running = useAiGenerationStore((s) => s.runningJob);
@@ -74,6 +104,55 @@ export function ConfirmJobModal() {
   const lastPlanRef = useRef(plan);
   if (plan) lastPlanRef.current = plan;
   const activePlan = plan ?? lastPlanRef.current;
+
+  const episodeId = useStudioStore((state) => shotEpisode(plan, state));
+  const action = episodeId && flowAction(plan);
+  const exporting = useRef(false);
+  const [handoff, setHandoff] = useState<{ plan: GenerationPlan; message: string; busy: boolean } | null>(null);
+  const current = handoff?.plan === plan ? handoff : null;
+
+  async function handleFlow() {
+    if (!plan || !episodeId || !action || running || exporting.current || useAiGenerationStore.getState().pendingPlan !== plan ||
+        shotEpisode(plan, useStudioStore.getState()) !== episodeId) return;
+    exporting.current = true;
+    setHandoff({ plan, message: "", busy: true });
+    let message = "导出失败，请重新打开本镜确认页后再试。";
+    try {
+      if (action === "prepare") {
+        const session = studioSessionToken();
+        const next = await getDesktopClient().prepareGenerationPlan({
+          projectId: plan.projectId, shotId: plan.shotId, kind: "video", flowExportOnly: true,
+        });
+        if (!isCurrentStudioSession(session, plan.projectId) || useAiGenerationStore.getState().pendingPlan !== plan ||
+            shotEpisode(plan, useStudioStore.getState()) !== episodeId) return;
+        if (next.flowExportOnly === true && next.canRun === false && next.providerSnapshotJson === "" &&
+            next.projectId === plan.projectId && next.shotId === plan.shotId && next.kind === "video" &&
+            (next.blockingReason || flowAction(next) === "export")) {
+          useAiGenerationStore.setState({ pendingPlan: next });
+        } else {
+          message = "未取得本镜的免密导出计划，请重新准备。";
+        }
+        return;
+      }
+      const result = await getDesktopClient().exportExternalShotPack({
+        projectId: plan.projectId, episodeId, confirmedVideoPlan: plan,
+      });
+      const pack = result.nativeVideo;
+      if (result.ok && result.outputDir && pack) {
+        const spatial = { none: "未带入", text: "机位与走位文字", image: "沙盘参考图", "text+image": "机位与走位文字、沙盘参考图" };
+        const count = plan.visualInputs!.images.length;
+        const images = count ? `${count} 张（见 ${pack.manifestFile}）` : "无";
+        message = `已保存到 ${result.outputDir}。原文：${pack.promptFile}。参考图：${images}。3D 预演：${spatial[pack.spatialUse]}。`;
+      } else if (!result.ok) {
+        message = result.message || "未导出本镜。";
+      }
+    } catch {
+      // Do not echo raw IPC exceptions containing local paths.
+    } finally {
+      exporting.current = false;
+      setHandoff({ plan, message, busy: false });
+    }
+  }
 
   const kindLabel =
     activePlan?.kind === "image"
@@ -102,7 +181,7 @@ export function ConfirmJobModal() {
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-[var(--accent-primary-text)]" />
               <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
-                确认发起 · {kindLabel}
+                {activePlan.flowExportOnly ? "Flow 手动转交 · 仅导出" : `确认发起 · ${kindLabel}`}
               </h2>
             </div>
             <button
@@ -122,15 +201,16 @@ export function ConfirmJobModal() {
               <span className="text-[var(--text-primary)] font-medium truncate">{activePlan.shotTitle}</span>
             </div>
             <div className="flex justify-between gap-2">
-              <span>使用模型</span>
+              <span>{activePlan.flowExportOnly ? "本地编排" : "使用模型"}</span>
               <span className="text-[var(--text-primary)] truncate">
-                {activePlan.providerLabel} {activePlan.modelId ? `· ${activePlan.modelId}` : ""}
+                {activePlan.flowExportOnly ? "按 Gemini Omni 格式准备，不可下单" :
+                  [activePlan.providerLabel, activePlan.modelId].filter(Boolean).join(" · ")}
               </span>
             </div>
-            <div className="flex justify-between gap-2">
+            {!activePlan.flowExportOnly && <div className="flex justify-between gap-2">
               <span>预计耗时</span>
               <span className="text-[var(--text-primary)] tabular-nums">约 {activePlan.estimatedSec} 秒（后台运行不打断编辑）</span>
-            </div>
+            </div>}
             {activePlan.kind === "video" && activePlan.videoGenMode && (
               <div className="flex justify-between gap-2">
                 <span>生成模式</span>
@@ -140,7 +220,7 @@ export function ConfirmJobModal() {
                     : activePlan.videoGenMode === "multimodal_ref"
                       ? "多模态参考"
                       : activePlan.lockedInput.referenceMediaPath ? "首帧图生" : "文生视频"}
-                  {activePlan.nativeAudioEnabled ? " · 原生音画同出" : ""}
+                  {!activePlan.flowExportOnly && activePlan.nativeAudioEnabled ? " · 原生音画同出" : ""}
                 </span>
               </div>
             )}
@@ -209,7 +289,7 @@ export function ConfirmJobModal() {
                   <span>已绑定参考视频</span>}
               </div>
             )}
-            {activePlan.upstreamDurationNote && (
+            {!activePlan.flowExportOnly && activePlan.upstreamDurationNote && (
               <div className="pt-1.5 text-[11px] text-[var(--accent-primary-text)] border-t border-[var(--border-subtle)]">
                 {activePlan.upstreamDurationNote}
               </div>
@@ -218,7 +298,7 @@ export function ConfirmJobModal() {
             {activePlan.lockedInput.speechStyle && (
               <div className="break-words">怎么说（不朗读）：{activePlan.lockedInput.speechStyle}</div>
             )}
-            {activePlan.modelPolicyNotice && (
+            {!activePlan.flowExportOnly && activePlan.modelPolicyNotice && (
               <div className="pt-1.5 text-[11px] text-[var(--accent-amber-ink)] border-t border-[var(--border-subtle)]">
                 {activePlan.modelPolicyNotice}
               </div>
@@ -254,7 +334,34 @@ export function ConfirmJobModal() {
             )}
           </div>
 
-          {!activePlan.canRun && (
+          {action === "export" && (
+            <section className="rounded-xl border border-[var(--border-subtle)] p-3 space-y-2 text-[12px] text-[var(--text-secondary)]">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <span className="font-medium text-[var(--text-primary)]">手动转交 · 本地导出免费</span>
+                <button type="button" className="btn-secondary" data-testid="export-flow-shot"
+                  disabled={running || handoff?.busy} onClick={() => void handleFlow()}>
+                  {current?.busy ? "正在导出…" : "导出本镜到 Flow"}
+                </button>
+              </div>
+              <p>只保存本镜文件，不打开网页、不提交生成。请在 Flow 手动粘贴上方指令原文{activePlan.visualInputs?.images.length ? "并按清单上传包内参考图" : "（无参考图）"}，提交前核对费用。</p>
+              {!activePlan.visualInputs?.spatial && <p>3D 预演未带入。</p>}
+              <p>下载回片后，回到本镜选择「导入视频候选」。</p>
+              {current?.message && <p role="status" className="[overflow-wrap:anywhere]">{current.message}</p>}
+            </section>
+          )}
+
+          {action === "prepare" && (
+            <section className="space-y-2 text-[12px] text-[var(--text-secondary)]">
+              <button type="button" className="btn-secondary" data-testid="prepare-flow-shot"
+                disabled={running || handoff?.busy} onClick={() => void handleFlow()}>
+                {current?.busy ? "正在准备…" : "免密准备 Flow 文件"}
+              </button>
+              <p>无需配置视频 API。仅在本机准备本镜指令和参考图，核对后再导出。需自行在 Flow 提交并下载回片。</p>
+              {current?.message && <p role="status">{current.message}</p>}
+            </section>
+          )}
+
+          {!activePlan.canRun && activePlan.blockingReason && (
             <div className="rounded-xl bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] p-3 text-[12px] text-[var(--accent-amber-ink)] flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 text-[var(--accent-amber-text)] shrink-0 mt-0.5" />
               <div className="flex-1">
@@ -291,15 +398,15 @@ export function ConfirmJobModal() {
             </div>
           )}
 
-          <div className="flex items-start gap-2 text-[11px] text-[var(--text-muted)]">
+          {!activePlan.flowExportOnly && <div className="flex items-start gap-2 text-[11px] text-[var(--text-muted)]">
             <ShieldCheck className="w-4 h-4 text-[var(--accent-success-text)] shrink-0 mt-0.5" />
             <span>
               防重复扣费与保护定稿：断网时不会自动重发；新回片仅保存为候选版本，绝不自动覆盖或清空当前定稿。
             </span>
-          </div>
+          </div>}
 
           </div>
-          {activePlan.priorSucceededJobId && (
+          {!activePlan.flowExportOnly && activePlan.priorSucceededJobId && (
             <label className="flex items-start gap-2 px-5 py-2 text-xs text-[var(--accent-amber-text)]">
               <input type="checkbox" data-testid="confirm-video-regenerate"
                 checked={repeatPlanId === activePlan.planId}
@@ -309,18 +416,18 @@ export function ConfirmJobModal() {
           )}
           <div className="flex shrink-0 justify-end gap-2 px-5 py-3 border-t border-[var(--border-subtle)]">
             <button type="button" className="btn-secondary" onClick={close}>
-              取消
+              {activePlan.flowExportOnly ? "关闭" : "取消"}
             </button>
-            <button
+            {!activePlan.flowExportOnly && <button
               type="button"
-              disabled={!activePlan.canRun || running || Boolean(activePlan.priorSucceededJobId && repeatPlanId !== activePlan.planId)}
+              disabled={!activePlan.canRun || running || handoff?.busy || Boolean(activePlan.priorSucceededJobId && repeatPlanId !== activePlan.planId)}
               data-testid="confirm-run-job"
               onClick={() => void confirmRun(repeatPlanId === activePlan.planId ? activePlan.priorSucceededJobId : undefined)}
               className="btn-primary"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>{activePlan.priorSucceededJobId ? "确认重新生成" : "确认开始生成"}</span>
-            </button>
+              <span>{action === "export" && "API · "}{activePlan.priorSucceededJobId ? "确认重新生成" : "确认开始生成"}</span>
+            </button>}
           </div>
         </>
       )}

@@ -191,6 +191,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
 
   // External web workflow pack export & drop-folder batch import
   exportExternalShotPack: (input: {
+    confirmedVideoPlan?: GenerationPlan;
     projectId: string;
     episodeId: string;
     targetDir?: string;
@@ -387,6 +388,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
 
   // Anti-duplicate-charge Job Queue & Incremental Batch Scheduler
   prepareGenerationPlan: (input: {
+    flowExportOnly?: boolean;
     projectId: string;
     shotId: string;
     assetId?: string;

@@ -45,6 +45,7 @@ import { registerArchiveIpc } from "./register-archive-ipc";
 import { registerBudgetIpcHandlers } from "./register-budget-ipc";
 import { registerContinuityIpcHandlers } from "./register-continuity-ipc";
 import { registerDeliveryIpcHandlers } from "./register-delivery-ipc";
+import { ConfirmedVideoPacks } from "../media/confirmed-video-pack";
 import { registerExternalAndModelExtraIpc } from "./register-external-ipc";
 import { registerV3IpcHandlers } from "./register-v3-ipc";
 import { registerV32IpcHandlers } from "./register-v32-ipc";
@@ -491,10 +492,11 @@ export function registerIpcHandlers(deps: {
     (input: { projectId: string; shotId: string; profile?: import("../../shared/types/performance-sheet").PerformanceProfile }) =>
       deps.director.proposePerformanceSheet(input),
   );
+  const nativeVideoPacks = new ConfirmedVideoPacks(deps.projects, deps.jobQueue);
   handle(
     IPC_CHANNELS.JOB_PREPARE_PLAN,
-    (input: { projectId: string; shotId: string; assetId?: string; kind: "image" | "video" | "speech"; targetRole?: import("../../shared/types/jobs").ImageTargetRole; qualityTier?: "draft" | "final" }) =>
-      deps.jobQueue.preparePlan(input),
+    (input: { flowExportOnly?: boolean; projectId: string; shotId: string; assetId?: string; kind: "image" | "video" | "speech"; targetRole?: import("../../shared/types/jobs").ImageTargetRole; qualityTier?: "draft" | "final" }) =>
+      nativeVideoPacks.remember(deps.jobQueue.preparePlan(input)),
   );
   handle(IPC_CHANNELS.JOB_CONFIRM_RUN, (plan: GenerationPlan) => deps.jobQueue.confirmAndRun(plan));
   handle(
@@ -525,6 +527,7 @@ export function registerIpcHandlers(deps: {
   }));
 
   registerExternalAndModelExtraIpc({
+    nativeVideoPacks,
     projects: deps.projects, globalConfig: deps.globalConfig, getWindow: deps.getWindow, allowedRevealPaths, assertAuthorized, fetcher: deps.fetcher,
   });
   registerDeliveryIpcHandlers({ projects: deps.projects, allowedRevealPaths, assertAuthorized });

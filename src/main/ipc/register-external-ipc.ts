@@ -31,6 +31,7 @@ const ALLOWED_EXTERNAL_HOSTS = new Set([
 ]);
 
 export type ExternalIpcDeps = {
+  nativeVideoPacks?: import("../media/confirmed-video-pack").ConfirmedVideoPacks;
   projects: ProjectStore;
   globalConfig: GlobalConfigStore;
   getWindow: () => BrowserWindow | null;
@@ -173,7 +174,11 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
 
   handle(
     IPC_CHANNELS.EXPORT_EXTERNAL_PACK,
-    async (input: { projectId: string; episodeId: string; targetDir?: string }) => {
+    async (input: Parameters<AivoraDesktopApi["exportExternalShotPack"]>[0]) => {
+      const native = "confirmedVideoPlan" in input;
+      if (native && (!input.confirmedVideoPlan || input.targetDir !== undefined || !deps.nativeVideoPacks)) {
+        return { ok: false, message: "请从单镜确认页重新选择导出目录" };
+      }
       let targetDir = input.targetDir;
       if (!targetDir) {
         const win = deps.getWindow();
@@ -186,6 +191,11 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
           return { ok: false, message: "已取消导出外采包" };
         }
         targetDir = chosen.filePaths[0];
+      }
+      if (native) {
+        const result = await deps.nativeVideoPacks!.save(input.projectId, input.episodeId, input.confirmedVideoPlan!, targetDir);
+        if (result.ok && result.outputDir) deps.allowedRevealPaths.add(path.resolve(result.outputDir));
+        return result;
       }
       const ws = deps.projects.openProject(input.projectId);
       const dir = deps.projects.resolveProjectDir(input.projectId);
