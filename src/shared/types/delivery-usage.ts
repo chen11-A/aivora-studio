@@ -15,6 +15,10 @@ export const DeliveryUsageSchema = z.array(z.object({
   shotId: z.string(), takeId: z.string(), hash: z.string().nullable(),
   from: z.number(), to: z.number(), rate: z.number(), freeze: z.number(),
   start: z.number(), end: z.number(), audio: RenderAudioSchema.nullable(),
+  evidence: z.object({
+    clearStart: z.number().finite(), clearEnd: z.number().finite(),
+    reviews: z.array(z.object({ takeId:z.string(), hash:z.string(), revision:z.number().int().positive() })).max(3),
+  }).optional(),
 }));
 export type DeliveryUsage = z.infer<typeof DeliveryUsageSchema>;
 export function readDeliveryUsage(input: unknown) {

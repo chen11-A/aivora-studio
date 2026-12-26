@@ -43,7 +43,10 @@ const CardSchema = z.object({
   id: z.string().uuid(), parent: z.string().uuid().optional(), created: z.string().datetime(),
   purpose: z.enum(["prop", "reaction", "glance", "animation", "sound"]),
   note: z.object({ id: z.string().uuid(), revision: z.string().uuid() }).optional(),
-  candidate: z.object({ id: z.string(), hash: z.string(), revision: z.number().int(), failed: z.boolean() }).optional(),
+  candidate: z.object({ id: z.string(), hash: z.string(), revision: z.number().int(), failed: z.boolean(),
+    excerpt: z.object({ attempt:z.string(), property:z.enum(["动作","停顿"]), from:z.number(), to:z.number(),
+      releaseId:z.string().optional() }).optional(),
+  }).optional(),
   source: z.enum(["本剧复盘", "公开复盘", "本机拉片", "原创练习"]),
   role: z.enum(["正例", "反例", "临时妥协", "尚待验证"]),
   evidence: sentence, observation: sentence, technique: sentence, condition: sentence, counterexample: sentence,
@@ -93,7 +96,9 @@ export function lineageIssue(book: Book, card: Draft, now = Date.now()) {
     if (!parent || parent.source !== card.source || parent.purpose !== card.purpose ||
         parent.note?.id !== card.note?.id || parent.note?.revision !== card.note?.revision ||
         parent.candidate?.id !== card.candidate?.id || parent.candidate?.hash !== card.candidate?.hash ||
-        parent.candidate?.revision !== card.candidate?.revision) return "原版本已删除或证据不一致";
+        parent.candidate?.revision !== card.candidate?.revision ||
+        JSON.stringify(parent.candidate?.excerpt) !== JSON.stringify(card.candidate?.excerpt))
+      return "原版本已删除或证据不一致";
     cursor = parent;
   }
 }

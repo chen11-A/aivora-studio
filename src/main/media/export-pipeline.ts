@@ -1,5 +1,7 @@
 import { deliveryIntegrityProblem } from "./delivery-integrity";
 import { episodeReviewIssue } from "../../shared/delivery-selection";
+import { hashConfinedFile } from "../jobs/locked-media-integrity";
+import { recordEditEvidence } from "../../shared/performance-use";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import { prepareExportInputs } from "./export-inputs";
 import { effectiveEpisodeSubtitleCues } from "../../shared/episode-subtitle-track";
@@ -127,6 +129,7 @@ export async function exportEpisodeToMp4(params: {
     let completedSegments = 0;
     const workerConcurrency = resolvedEnc.encoderId === "libx264" ? resolveSegmentRenderConcurrency() : 2;
     const sources = new Map<string, import("../../shared/types/delivery-usage").RenderAudio>();
+    const takeIndex = new Map(params.workspace.takes.map(t => [t.id, t]));
     const rendered = await mapWithConcurrency(
       plan.shots,
       workerConcurrency,
@@ -388,7 +391,8 @@ export async function exportEpisodeToMp4(params: {
           projectId: params.workspace.project.id, episodeId: params.episodeId, exportMode: effectiveMode,
           outputPath: params.outputPath, outputSha256: masterSha256, snapshotDigest, contentQc, techQc: {
             ...qcReport, optionsRevision: params.expectedOptionsRevision,
-            usage: effectiveMode === "formal" ? plan.shots.map(({shot, confirmedTake, win}, index) => ({
+            usage: effectiveMode === "formal" ? plan.shots.map(({shot, confirmedTake, win}, index) => recordEditEvidence(
+              params.workspace.project.id, takeIndex, index, shotWindows, exemptBlackIntervals, {
               shotId: shot.id, takeId: confirmedTake!.id, hash: confirmedTake!.mediaSha256,
               from: win.trimInSec, to: win.trimOutSec, rate: win.playbackRate, freeze: win.freezeTailSec,
               start: shotWindows[index]!.startSec, end: shotWindows[index]!.endSec, audio: sources.get(shot.id) ?? null,
@@ -405,7 +409,8 @@ export async function exportEpisodeToMp4(params: {
       beforeLink: () => {
         if (!params.projects || effectiveMode !== "formal") return;
         const ws = params.projects.openProject(params.workspace.project.id);
-        const problem = episodeReviewIssue(ws, params.episodeId);
+        const problem = episodeReviewIssue(ws, params.episodeId,
+          source => hashConfinedFile(ws.dirPath,source.mediaPath) === source.mediaSha256?.toLowerCase());
         if (problem) throw new Error(problem);
         if (ws.dirPath !== params.workspace.dirPath || computeEpisodeExportSnapshotDigest(ws, params.episodeId) !== snapshotDigest)
           throw new Error("暂存期间版本已变化，未发布成片。");

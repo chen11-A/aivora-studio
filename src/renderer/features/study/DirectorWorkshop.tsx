@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { reviewContext } from "@shared/candidate-review-context";
 import { repeatsEvidence } from "@shared/technique-fit";
 import { publishedUses } from "@shared/delivery-learning";
@@ -9,6 +9,8 @@ import type { StudyNote } from "@shared/reference-study";
 import { studioSessionToken, useStudioStore } from "../../store/useStudioStore";
 import { ReferenceStudyPanel } from "./ReferenceStudyPanel";
 import { TechniqueTransfer } from "./TechniqueTransfer";
+import { performanceUse } from "@shared/performance-use";
+import { performanceLessonIssue } from "./performance-lesson";
 import { canLearn, observationContext } from "./experience";
 import { ExperienceFields, ExperienceEvidence } from "./ExperienceFields";
 import { HoldoutPanel, holdoutIssue, recordHoldout } from "./HoldoutPanel";
@@ -42,6 +44,7 @@ export function DirectorWorkshop(props: Props) {
 
 function Evidence({ws, shot, collect}: { ws: ProjectWorkspace; shot: Shot; collect: (evidence: string, role: Draft["role"], observation: string, candidate: NonNullable<Draft["candidate"]>) => void }) {
   const receipt = publishedUses(ws).get(shot.id);
+  const useRows = useMemo(() => performanceUse(ws), [ws]);
   const used = receipt?.episodeId === shot.episodeId ? receipt.item : undefined;
   const [seen, setSeen] = useState("");
   const [reveal, setReveal] = useState(false);
@@ -76,6 +79,22 @@ function Evidence({ws, shot, collect}: { ws: ProjectWorkspace; shot: Shot; colle
         return <div key={take.id} className="border rounded p-2 space-y-1">
           <p>V{take.versionNumber} · {take.id === shot.selectedVideoTakeId ? "当前选中" : "候选"}
             {usedHere ? " · 正式入片" : ""} · {declined ? "未通过" : passed ? "逐拍通过" : "未核实"}</p>
+          {verdict?.viewing && <p>作者取舍 · {verdict.viewing.reason}，不自动推广为长期偏好</p>}
+          {useRows.find(r => r.take === take.id)?.attempts.map(({a,status},i) =>
+            <div key={a.id} className="space-y-1 border-t">
+              <p>第 {i+1} 次 · {a.action} · {a.outcome} · {status}。{a.note}</p>
+              {(["动作","停顿"] as const).map(property => {
+                const from = property === "动作" ? a.start : a.pauseFrom;
+                const to = property === "动作" ? a.end : a.start;
+                if (from == null) return null;
+                return <button key={property} type="button" className={small}
+                  onClick={() => collect(["本镜 V"+take.versionNumber,"第"+(i+1)+"次",property,
+                    from+"–"+to+" 秒",status,"审片 "+record?.revision].join(" · "), "尚待验证",seen,
+                    {id:take.id,hash:take.mediaSha256!,revision:record!.revision,failed:Boolean(!passed),
+                    excerpt:{attempt:a.id,property,from,to,releaseId:receipt?.record}})}>
+                  只复盘{property} {from}–{to} 秒</button>;
+              })}
+            </div>)}
           <p>技术筛查 · {verdict?.screening?.slice(0, 180) || "无记录"}</p>
           <p>作者意见{verdict && !matched ? "（旧稿）" : ""} · {verdict?.note || "未填"}</p>
           <button type="button" className={small} onClick={() => collect(
@@ -96,6 +115,7 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
   const shot = ws.shots.find(s => s.id === activeShotId && s.episodeId === activeEpisodeId);
   const [state, setState] = useState(() => { try { return getBook(storage); } catch { return null; } });
   const [error, setError] = useState("");
+  const currentContributions = useMemo(() => performanceUse(ws), [ws]);
   const [draft, setDraft] = useState<Draft>(() => draftFor(purposes.find(p => techniques[p].hint.test(shot?.visualPrompt ?? "")) ?? "prop"));
   const lesson = draft.lesson ?? (shot ? observationContext(ws, shot) : undefined);
   const [checked, setChecked] = useState(false);
@@ -135,7 +155,8 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
     if (!c) return false;
     const take = project.takes.find(t => t.id === c.id && t.mediaSha256 === c.hash);
     const origin = project.shots.find(s => s.id === take?.shotId);
-    if (!take || !origin) return false;
+    if (!take || !origin || performanceLessonIssue(project, take, card,
+      project === ws ? currentContributions : undefined)) return false;
     const target = {projectId: project.project.id, take, shot: origin};
     const review = projectReview(target);
     return c.revision === (review?.revision ?? 0) && (card.role !== "正例" ||
@@ -165,7 +186,9 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
       setError("临时占位和预算折中仅可留作导演方法下的临时妥协。缺任务或参考发送依据、输入有误时不能记为模型表现。"); return;
     }
     if (action === "启用" || action === "保存") {
-      const issue = lineageIssue(state.book, card);
+      const source = card.candidate && ws.takes.find(t => t.id === card.candidate!.id);
+      const issue = lineageIssue(state.book, card) ||
+        (source && performanceLessonIssue(ws,source,card,currentContributions));
       if (issue || !linked(card) || !await confirmSource(card).catch(() => false)) {
         setError(issue ?? "来源已变、尚未确认或未通过审片。请刷新本机笔记并重新核对。"); return;
       }
@@ -218,6 +241,7 @@ function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, sessio
         </label>)}
       {lesson && <ExperienceFields lesson={lesson} method={draft.purpose === "prop" ? [draft.condition, draft.technique].join("。") : undefined}
         update={patch => update({lesson: {...lesson, ...patch}})}/>}
+      {draft.candidate && <p>主动看过两版，且最新正式剪辑完整使用了你选的动作或停顿，才可记录为本剧偏好。占位和预算妥协只作临时记录。</p>}
       <label>作者判定
         <select className={field} value={draft.role} onChange={e => update({role: e.target.value as Draft["role"]})}>
           {["正例","反例","临时妥协","尚待验证"].map(x => <option key={x}>{x}</option>)}

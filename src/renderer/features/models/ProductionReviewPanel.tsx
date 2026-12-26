@@ -1,5 +1,6 @@
 import { AudienceReview } from "./AudienceReview";
 import { DirectionHistory } from "./DirectionHistory";
+import { PerformanceUsePanel } from "./PerformanceUsePanel";
 import { measureDelivery } from "@shared/delivery-learning";
 import { useEffect, useMemo, useState } from "react";
 import type { ProjectWorkspace } from "@shared/types/domain";
@@ -143,7 +144,8 @@ export function ProductionReviewPanel({ workspace }: { workspace: ProjectWorkspa
         try { localStorage.removeItem(key); setLog(undefined); } catch { setError("无法删除附加记录。"); }
       }}>清除此作品附加记录（账本保留）</button>}
       <button type="button" className="btn-secondary" onClick={() => setRefresh(v => v + 1)}>刷新作品账本</button>
-      {open && <DirectionHistory workspace={workspace} />}
+      <DirectionHistory workspace={workspace} />
+      <PerformanceUsePanel workspace={workspace} />
       <AudienceReview key={key} workspace={workspace} recording={recording && Boolean(key)} log={log} save={save}/>
       {rows && <>
         <p>累计派发 {stats.total} · 返回 {stats.returned} · 待核 {stats.pending} · 取消 {stats.cancelled} · 失败或释放 {percent(stats.failed, stats.returned + stats.failed)}（仅计终态，排除取消）</p>
