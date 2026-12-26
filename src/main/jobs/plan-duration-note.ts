@@ -6,6 +6,10 @@ import { quotePaidAction } from "./budget-pricing";
 
 export function buildPlanDurationNote(input: { shot: Shot | null; kind: GenerationPlan["kind"]; protocol: string; modelId: string; endFramePath: string | null; videoGenMode: VideoGenMode; nativeAudioEnabled: boolean; isEndFrameImage: boolean; hasFirstFrame: boolean; resolution?: Parameters<typeof quotePaidAction>[0]["resolution"] }): string | null {
   const { shot, kind, protocol, modelId } = input;
+  if (protocol === "xai-official") {
+    if (kind === "image") return "xAI 请求 1 张 1K 图像，使用已确认的单图时按编辑计价。";
+    if (kind === "video" && shot) return `xAI 请求 ${Math.ceil(shot.durationSec)} 秒 · 剪辑计划 ${shot.durationSec} 秒 · ${input.resolution} · ${input.hasFirstFrame ? "首帧决定画幅" : "按项目画幅"} · ${input.nativeAudioEnabled ? "含原声" : "请求静音"}`;
+  }
   if (!shot) return null;
   if (kind === "video" && protocol === "kling-video") return `可灵接口按 ${clampKlingDurationStr(modelId, shot.durationSec)}s 档计费生成${input.endFramePath ? "（含首尾帧闭环）" : ""}，成片将按本镜 ${shot.durationSec}s 区间裁切采用`;
   if (kind === "video" && protocol === "seedance-video") {

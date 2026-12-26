@@ -301,6 +301,8 @@ export class GenerationJobQueue {
         snapshot,
         creds,
         fetcher: (url, init) => {
+          if (cancelState.dispatched && snapshot.protocol === "xai-official")
+            assertBillingIdentity(this.globalConfig, snapshot, plan.projectId);
           if (!cancelState.dispatched) {
             if (cancelState.controller.signal.aborted || init?.signal?.aborted) throw new Error("发送前已取消");
             const drift = this.detectCurrentInputs(plan);
@@ -378,7 +380,8 @@ export class GenerationJobQueue {
           const completed = updateJobRow(this.projects, plan.projectId, jobId, {
             status: "succeeded", progress: 100,
           });
-          settleBudgetEntry(db, ledgerEntry.id, "succeeded");
+          const unpriced = snapshot.protocol === "xai-official" && !outcome.receipt;
+          settleBudgetEntry(db, ledgerEntry.id, unpriced ? "unknown" : "succeeded", outcome.receipt ?? (unpriced ? { note: "xAI 媒体已返回，缺少费用回执，请核账。" } : undefined));
           return completed;
         }),
       );

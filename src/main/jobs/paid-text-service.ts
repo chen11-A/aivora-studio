@@ -1,3 +1,5 @@
+import { isXaiApiBase, supportsXaiModel } from "../../shared/xai-api";
+import { runXaiText } from "../providers/xai-http";
 import { trackPaidGeneration } from "./in-flight-generation";
 import { defaultProviderRateLimiter, resolveProviderGlobalConcurrencyLimit } from "./provider-rate-limiter";
 import { createHash } from "node:crypto";
@@ -59,6 +61,9 @@ export function checkMultiCallTextBudgetHeadroom(
   const stop = textBudgetStop(summary);
   if (stop) return stop;
   if (binding.source === "oauth") return { ok: true, totalQuotedCents: 0 };
+  if (summary.maxBudgetCents > 0 &&
+      snap.providers.some(p => p.id === binding.sourceId && p.protocol === "xai-official"))
+    return { ok: false, budgetBlocked: true, message: "xAI 文本最终计价未知，有预算上限时拦截整批请求。" };
   const maxOut = Math.max(256, Math.round(input.maxOutputTokens ?? DEFAULT_GEMINI_DIRECTOR_MAX_OUTPUT_TOKENS));
   const totalQuotedCents = input.promptLengths.reduce(
     (sum, len) =>
@@ -176,7 +181,10 @@ export async function runBudgetedTextModelCall(
   if (!creds || !creds.apiKey) {
     return { ok: false, message: "所选剧本厂家缺少可用 API Key，请在模型中心补全" };
   }
-  if (!creds.view.enabled || !creds.view.models.includes(binding.modelId) || !["gemini-official", "openai-chat"].includes(creds.view.protocol)) return { ok: false, message: "所选文本模型不可用或协议不支持文本，请在模型中心重新选择。" };
+  const isXai = creds.view.protocol === "xai-official";
+  if (isXai && (!isXaiApiBase(creds.view.baseUrl) || !supportsXaiModel("script", binding.modelId)))
+    return { ok: false, message: "xAI 文本连接不匹配，请重新选择官方目录模型。" };
+  if (!creds.view.enabled || !creds.view.models.includes(binding.modelId) || !["gemini-official", "openai-chat", "xai-official"].includes(creds.view.protocol)) return { ok: false, message: "所选文本模型不可用或协议不支持文本，请在模型中心重新选择。" };
 
   const maxOutputTokens = Math.max(
     256,
@@ -203,10 +211,18 @@ export async function runBudgetedTextModelCall(
     )
     .digest("hex");
 
+  const checkXaiBudget = (db: Parameters<typeof getProjectBudgetSummary>[0]) => {
+    if (isXai) {
+      const summary = getProjectBudgetSummary(db, input.projectId);
+      if (summary.maxBudgetCents > 0 || summary.hardFreeze)
+        throw new Error("xAI 文本最终计价未知，预算有上限或冻结时未发送。");
+    }
+  };
   let entry: BudgetLedgerEntry;
   try {
-    entry = deps.projects.withProjectDb(input.projectId, (db) =>
-      authorizeAndReserveBudget(db, {
+    entry = deps.projects.withProjectDb(input.projectId, (db) => {
+      checkXaiBudget(db);
+      return authorizeAndReserveBudget(db, {
         projectId: input.projectId,
         shotId: input.shotId ?? null,
         kind: "text",
@@ -215,8 +231,8 @@ export async function runBudgetedTextModelCall(
         providerLabel: creds.view.name,
         modelId: binding.modelId,
         note: input.purpose.slice(0, 100),
-      }),
-    );
+      });
+    });
   } catch (err) {
     return {
       ok: false,
@@ -237,7 +253,7 @@ export async function runBudgetedTextModelCall(
     const currentBinding = deps.globalConfig.getSnapshot().routing.script;
     if (!current || !current.view.enabled || current.view.protocol !== creds.view.protocol || current.view.baseUrl !== creds.view.baseUrl || current.apiKey !== creds.apiKey || currentBinding?.source !== "provider" || currentBinding.sourceId !== binding.sourceId || currentBinding.modelId !== binding.modelId || !current.view.models.includes(binding.modelId)) throw new Error("文本模型或授权已变化，请重新确认。");
     deps.projects.withProjectDb(input.projectId, (db) =>
-      markBudgetEntryDispatched(db, entry, null, beforeDispatch),
+      markBudgetEntryDispatched(db, entry, null, () => { checkXaiBudget(db); beforeDispatch(); }),
     );
     dispatched = true;
     let rawText = "";
@@ -280,6 +296,16 @@ export async function runBudgetedTextModelCall(
             : "Gemini 未返回剧本拆镜文本",
         );
       }
+    } else if (isXai) {
+      const result = await runXaiText({
+        baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId,
+        systemPrompt: input.systemPrompt, userPrompt: input.userPrompt, maxOutputTokens,
+      }, defaultProviderRateLimiter.monitor(`${creds.view.protocol}:${binding.sourceId}`, "text", deps.fetcher));
+      rawText = result.text;
+      deps.projects.withProjectDb(input.projectId, db => settleBudgetEntry(db, ledgerId,
+        result.receipt ? "succeeded" : "unknown",
+        result.receipt ?? { note: "xAI 已返回完整文字，缺少费用回执，请先核对原单。" }));
+      settledOnServer = true;
     } else {
       rawText = await runOpenAiChatCompletion(
         {

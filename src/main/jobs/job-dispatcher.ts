@@ -1,3 +1,5 @@
+import { dispatchXaiMedia, downloadXaiVideo, queryXaiVideo } from "../providers/xai-official-adapter";
+import type { XaiReceipt } from "../providers/xai-http";
 import { buildSpeechSnapshot } from "../../shared/media-selection";
 import type { GenerationPlan } from "../../shared/types/jobs";
 import { CHATGPT_MEDIA_UNSUPPORTED } from "../../shared/types/provider";
@@ -56,7 +58,7 @@ export type ResolvedCredentials = {
   trustedBaseUrl: string;
 };
 
-export type DispatchedJobOutcome =
+export type DispatchedJobOutcome = { receipt?: XaiReceipt } & (
   | { target: "asset-portrait"; media: { mediaPath: string; mediaSha256: string }; message: string }
   | { target: "shot-end-frame"; media: { mediaPath: string; mediaSha256: string }; message: string }
   | {
@@ -65,7 +67,7 @@ export type DispatchedJobOutcome =
       media: { mediaPath: string; mediaSha256: string };
       message: string;
       promptSnapshotOverride?: string;
-    };
+    });
 
 export async function dispatchGenerationJob(ctx: {
   plan: GenerationPlan;
@@ -86,6 +88,7 @@ export async function dispatchGenerationJob(ctx: {
   if (snapshot.protocol === "oauth-chatgpt" || (snapshot.source === "oauth" && snapshot.sourceId === "chatgpt-web")) {
     throw new Error(CHATGPT_MEDIA_UNSUPPORTED);
   }
+  if (snapshot.protocol === "xai-official") return dispatchXaiMedia(ctx);
   const locked = plan.lockedInput;
 
   // 1. Asset portrait candidate generation
@@ -422,7 +425,8 @@ export type RecoveredVideoQuery = {
   status: "succeed" | "failed" | "pending" | "missing_media";
   downloadUrl: string | null;
   inlineBase64?: string | null;
-  downloadAuth: "none" | "bearer" | "gemini";
+  downloadAuth: "none" | "bearer" | "gemini" | "xai";
+  receipt?: XaiReceipt;
   errorMessage: string | null;
   rawStatusLabel: string;
 };
@@ -433,7 +437,7 @@ export function supportsAsyncRecovery(protocol: LockedProviderSnapshot["protocol
     protocol === "seedance-video" ||
     protocol === "gemini-official" ||
     protocol === "comfy-worker" ||
-    protocol === "oauth-grok"
+    protocol === "xai-official" || protocol === "oauth-grok"
   );
 }
 
@@ -443,6 +447,7 @@ export async function queryRecoverableVideoTask(
   taskId: string,
   fetcher: typeof fetch,
 ): Promise<RecoveredVideoQuery> {
+  if (snapshot.protocol === "xai-official") return queryXaiVideo(snapshot, creds, taskId, fetcher);
   if (snapshot.protocol === "kling-video") {
     const res = await queryKlingVideoTask(
       { baseUrl: creds.trustedBaseUrl, accessKey: creds.apiKey, secretKey: creds.secondaryKey ?? "", taskId, mode: snapshot.klingMode ?? "text2video" },
@@ -485,6 +490,7 @@ export async function downloadRecoveredVideo(
     );
   }
   if (!query.downloadUrl) throw new Error("远端未提供可下载的视频地址");
+  if (query.downloadAuth === "xai") return downloadXaiVideo(query.downloadUrl, projectDir, fetcher);
   if (query.downloadAuth === "bearer") {
     return downloadVerifiedComfyVideo({ downloadUrl: query.downloadUrl, apiKey: creds.apiKey, projectDir }, fetcher);
   }

@@ -462,6 +462,7 @@ export function settleBudgetByJobIdInDb(
   jobId: string,
   outcome: "succeeded" | "failed" | "unknown",
   remoteTaskId?: string | null,
+  receipt?: import("../providers/xai-http").XaiReceipt,
 ): void {
   projects.withProjectDb(projectId, (db) => {
     const row = db.get<{ id: string }>(
@@ -469,7 +470,7 @@ export function settleBudgetByJobIdInDb(
       projectId,
       jobId,
     );
-    // A status lookup doesn't supply an invoice. Never turn the reservation into actual spend.
-    if (row) settleBudgetEntry(db, row.id, outcome, { remoteTaskId: remoteTaskId ?? undefined });
+    // Generic status is not an invoice. Only use explicit metering fields.
+    if (row) settleBudgetEntry(db, row.id, outcome, { ...receipt, remoteTaskId: remoteTaskId ?? undefined });
   });
 }

@@ -55,6 +55,10 @@ export function resolveProviderLegalVideoDuration(input: {
       bucketNote: bucket > desired + 0.05 ? `Gemini 按 ${bucket}s 整数档出片，回片采用时将按 ${desired}s 自动落出点` : null,
     };
   }
+  if (input.protocol === "xai-official") {
+    const bucket = Math.ceil(desired);
+    return { providerDurationSec: bucket, bucketNote: bucket > 15 ? "xAI 最长 15 秒，请调整时长。" : null };
+  }
   if (input.protocol === "oauth-grok") {
     const bucket = Math.max(1, Math.min(15, Math.ceil(desired)));
     return { providerDurationSec: bucket, bucketNote: null };
@@ -81,6 +85,10 @@ export function resolveVideoQualityTierSpec(input: {
   tier: VideoQualityTier;
 }): VideoQualityTierSpec {
   const tier = input.tier;
+  if (input.protocol === "xai-official") {
+    return { tier, nativeDraftSupported: true, pricingResolution: tier === "draft" ? "480p" : "720p",
+      notice: tier === "draft" ? "xAI 草稿请求 480p，API 独立计费。" : "xAI 请求 720p，API 独立计费。" };
+  }
   if (input.protocol === "gemini-official" && input.modelId === "gemini-omni-1.2-flash") {
     return {
       tier,

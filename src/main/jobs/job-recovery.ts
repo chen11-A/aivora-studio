@@ -56,6 +56,8 @@ export async function recoverVideoResult(
   fetcher: typeof fetch,
 ): Promise<JobExecutionResult> {
   const snapshot = JSON.parse(job.providerSnapshot) as LockedProviderSnapshot;
+  if (snapshot.protocol === "xai-official" && job.remoteTaskId !== taskId)
+    return { ok: false, job, message: "缺少已落盘的 xAI 原单号，请在原账号查账。不能用手填编号关联其他回片。" };
   if (job.kind !== "video" || !supportsAsyncRecovery(snapshot.protocol)) {
     return {
       ok: false,
@@ -108,7 +110,9 @@ export async function recoverVideoResult(
         progress: 100,
         errorMessage: null,
       });
-      settleBudgetByJobIdInDb(projects, job.projectId, job.id, "succeeded", taskId);
+      const unpriced = snapshot.protocol === "xai-official" && !res.receipt;
+      settleBudgetByJobIdInDb(projects, job.projectId, job.id, unpriced ? "unknown" : "succeeded", taskId,
+        res.receipt ?? (unpriced ? { note: "xAI 查单已找回视频，缺少费用回执，请核账。" } : undefined));
       return { ok: true, job: completed, message: "查单成功！已找回视频并保存为候选版本，确认后可采用。" };
     });
   }

@@ -2,6 +2,18 @@ import { isXaiApiBase, supportsXaiModel, XAI_API_BASE } from "../../shared/xai-a
 import { AmbiguousRemoteError } from "./video-task-runtime";
 import { RemoteRequestRejectedError } from "./remote-rejection";
 
+// https://docs.grok.com/developers/cost-tracking • $1 = 10^10 ticks.
+// Keep the receipt in whole ticks. Never promote a fractional-cent rounded estimate to actual payment.
+export type XaiReceipt = { actualCents?: number; reconciledEstimatedCents?: number; note: string };
+export function xaiReceipt(body: { usage?: { cost_in_usd_ticks?: unknown } }): XaiReceipt | undefined {
+  const ticks = body.usage?.cost_in_usd_ticks;
+  if (typeof ticks !== "number" || !Number.isSafeInteger(ticks) || ticks < 0) return undefined;
+  const cents = ticks / 100_000_000;
+  const note = "xAI 回执 " + ticks + " USD ticks（1 美元为 100 亿 ticks）。";
+  return Number.isInteger(cents) ? { actualCents: cents, note }
+    : { reconciledEstimatedCents: Math.ceil(cents), note: note + "含小数美分，预算按整分向上估算。" };
+}
+
 type XaiAuth = { baseUrl: string; apiKey: string };
 
 function xaiHeaders(auth: XaiAuth) {
@@ -57,10 +69,11 @@ export async function listXaiModels(auth: XaiAuth, fetcher: typeof fetch = fetch
 
 export async function runXaiText(input: XaiAuth & {
   modelId: string; systemPrompt: string; userPrompt: string; maxOutputTokens: number;
-}, fetcher: typeof fetch): Promise<string> {
+}, fetcher: typeof fetch): Promise<{ text: string; receipt?: XaiReceipt }> {
   if (!supportsXaiModel("script", input.modelId) || !Number.isSafeInteger(input.maxOutputTokens) || input.maxOutputTokens < 1)
     throw new Error("所选 xAI 模型或文字输出上限未获支持。");
   const result = await xaiPost<{
+    usage?: { cost_in_usd_ticks?: unknown };
     choices?: Array<{ finish_reason?: string; message?: { content?: unknown } }>;
   }>(input, "chat/completions", {
     model: input.modelId, stream: false, max_completion_tokens: input.maxOutputTokens,
@@ -73,5 +86,5 @@ export async function runXaiText(input: XaiAuth & {
   const text = choice?.message?.content;
   if (choice?.finish_reason !== "stop" || typeof text !== "string" || !text.trim())
     throw new AmbiguousRemoteError("xAI 未返回完整文字，请先核账再决定是否重新生成。");
-  return text;
+  return { text, receipt: xaiReceipt(result) };
 }

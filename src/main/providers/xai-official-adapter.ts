@@ -7,12 +7,13 @@ import type { LockedProviderSnapshot } from "../jobs/job-persistence";
 import { saveContentAddressedBytes } from "../storage/cas-file";
 import { detectRasterImageMime } from "./model-registry";
 import { AmbiguousRemoteError, downloadVerifiedRemoteMp4, pollAsyncVideoTask } from "./video-task-runtime";
-import { xaiGet, xaiPost } from "./xai-http";
+import { xaiGet, xaiPost, xaiReceipt, type XaiReceipt } from "./xai-http";
 
 export { listXaiModels, runXaiText } from "./xai-http";
 
 type Context = Parameters<typeof dispatchGenerationJob>[0];
 type VideoState = {
+  usage?: { cost_in_usd_ticks?: unknown };
   status?: string;
   video?: { url?: string; respect_moderation?: boolean };
 };
@@ -48,7 +49,7 @@ export async function queryXaiVideo(
   const status = body?.status;
   if (status === "done" && body.video?.url && body.video.respect_moderation !== false) {
     return { status: "succeed", downloadUrl: verifiedUrl(body.video.url),
-      downloadAuth: "none", errorMessage: null, rawStatusLabel: "done" };
+      downloadAuth: "xai", receipt: xaiReceipt(body), errorMessage: null, rawStatusLabel: "done" };
   }
   if (status === "pending" || status === "processing" || status === "in_progress" || status === "queued")
     return { status: "pending", downloadUrl: null, downloadAuth: "none", errorMessage: null, rawStatusLabel: status };
@@ -80,6 +81,7 @@ export async function dispatchXaiMedia(ctx: Context): Promise<DispatchedJobOutco
 
   if (plan.kind === "image") {
     const result = await xaiPost<{
+      usage?: { cost_in_usd_ticks?: unknown };
       data?: Array<{ b64_json?: unknown; respect_moderation?: boolean }>;
     }>(auth, url ? "images/edits" : "images/generations", {
       ...base, n: 1, response_format: "b64_json", resolution: "1k",
@@ -95,8 +97,9 @@ export async function dispatchXaiMedia(ctx: Context): Promise<DispatchedJobOutco
     if (!raster || bytes.length < 128) throw new AmbiguousRemoteError("xAI 图像损坏，请先核账。");
     const media = saveContentAddressedBytes(projectDir, bytes, raster.ext);
     const message = "xAI 图像已保存为候选，未自动采用。";
-    return plan.assetId ? { target: "asset-portrait", media, message }
-      : { target: "shot-take", kind: "image", media, message };
+    const receipt = xaiReceipt(result);
+    return plan.assetId ? { target: "asset-portrait", media, message, receipt }
+      : { target: "shot-take", kind: "image", media, message, receipt };
   }
 
   // The image-to-video API ignores aspect_ratio. Check the actual outbound bytes before dispatch.
@@ -117,11 +120,13 @@ export async function dispatchXaiMedia(ctx: Context): Promise<DispatchedJobOutco
   if (!validTaskId(taskId)) throw new AmbiguousRemoteError("xAI 未返回有效受理号，请先查账，禁止重发。");
   try {
     onUpdateJob({ remoteTaskId: taskId, progress: 30 });
+    let receipt: XaiReceipt | undefined;
     const media = await pollAsyncVideoTask<string>({
       taskId, providerLabel: "xAI API", pollIntervalMs: ctx.pollIntervalMs, maxPollRounds: ctx.maxPollRounds,
       onProgress: progress => onUpdateJob({ progress }),
       query: async () => {
         const state = await queryXaiVideo(snapshot, creds, taskId, fetcher);
+        receipt = state.receipt;
         if (state.status === "succeed" && state.downloadUrl)
           return { state: "succeeded", payload: state.downloadUrl };
         if (state.status !== "pending") throw new AmbiguousRemoteError(state.errorMessage ?? "xAI 账单待核", taskId);
@@ -129,7 +134,7 @@ export async function dispatchXaiMedia(ctx: Context): Promise<DispatchedJobOutco
       },
       download: videoUrl => downloadXaiVideo(videoUrl, projectDir, fetcher),
     });
-    return { target: "shot-take", kind: "video", media, message: "xAI 视频已保存为候选，未自动采用。" };
+    return { target: "shot-take", kind: "video", media, receipt, message: "xAI 视频已保存为候选，未自动采用。" };
   } catch (error) {
     if (error instanceof AmbiguousRemoteError && error.remoteTaskId === taskId) throw error;
     throw new AmbiguousRemoteError("xAI 已受理，保存或下载未完成。请只查询原订单。", taskId);

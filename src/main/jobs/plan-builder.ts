@@ -1,3 +1,4 @@
+import { xaiMediaProblem } from "../../shared/xai-api";
 import { approvalEditBasis } from "../jobs/approval-edit-basis";
 import { evaluateFirstLastFeasibility } from "../../shared/first-last-feasibility";
 import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "../../shared/script-sync";
@@ -374,6 +375,8 @@ export function buildGenerationPlan(params: {
     speechStyle,
     ...(speechTurns?.length ? { speechTurns } : {}),
   };
+  if (!blockingReason && protocol === "xai-official")
+    blockingReason = xaiMediaProblem(input.kind, modelId, lockedInput);
   if (lockedSnap && shot && !isPortrait && input.kind !== "speech") {
     lockedSnap.requestSnapshot = {
       referenceItems: prepared.orderedReferenceItems,

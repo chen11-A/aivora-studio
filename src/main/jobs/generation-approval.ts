@@ -1,3 +1,4 @@
+import { estimateXaiMedia, xaiMediaProblem } from "../../shared/xai-api";
 import { speechReuse } from "./speech-partial";
 import { textOutboundScope } from "./outbound-check";
 import { GEMINI_OMNI_VIDEO_MODEL } from "../../shared/types/provider";
@@ -13,6 +14,12 @@ import type { LockedProviderSnapshot } from "./job-persistence";
 import { lockedModelAvailability } from "./locked-model-availability";
 
 export function generationQuote(plan: GenerationPlan, snap: LockedProviderSnapshot) {
+  if (snap.protocol === "xai-official") {
+    const l = plan.lockedInput;
+    const problem = xaiMediaProblem(plan.kind, snap.modelId, l);
+    if (problem) throw new Error(problem);
+    return estimateXaiMedia(snap.modelId, l.durationSec, l.qualityTier === "draft", !!l.referenceMediaPath);
+  }
   const resolution = plan.kind === "video" ? resolveVideoQualityTierSpec({
     protocol: snap.protocol, modelId: snap.modelId, tier: plan.lockedInput.qualityTier ?? "final",
   }).pricingResolution : undefined;
@@ -59,6 +66,12 @@ function outboundScope(plan: GenerationPlan, snap: LockedProviderSnapshot) {
 }
 
 function checkQuoteCoverage(db: SqliteDriver, plan: GenerationPlan) {
+  if (plan.protocol === "xai-official") {
+    const budget = getProjectBudgetSummary(db, plan.projectId);
+    if (budget.maxBudgetCents > 0 || budget.hardFreeze)
+      throw new Error("xAI 仅有公开参考价，无法确认最终计价。预算有上限或已冻结，未发送。");
+    return;
+  }
   if (plan.modelId !== GEMINI_OMNI_VIDEO_MODEL || plan.kind !== "video") return;
   const budget = getProjectBudgetSummary(db, plan.projectId);
   if (budget.maxBudgetCents > 0 || budget.hardFreeze)
@@ -88,7 +101,9 @@ export function bindGeneration(plan: GenerationPlan, projects: ProjectStore, con
   plan.providerSnapshotJson = JSON.stringify(snap);
   plan.outbound = { kinds: scope.kinds, files: scope.paths, quotedCents: snap.approvedCents,
     reusedTurns: snap.speechRetry?.reuse.map(r => r.turn_id),
-    notice: plan.modelId === GEMINI_OMNI_VIDEO_MODEL ? "仅预估视频输出，输入等费用另计，无法核实可用赠金。" : undefined,
+    notice: snap.protocol === "xai-official"
+      ? "xAI API 独立计费。参考价含输入图，按美分向上预估，请以官方回执为准。"
+      : plan.modelId === GEMINI_OMNI_VIDEO_MODEL ? "仅预估视频输出，输入等费用另计，无法核实可用赠金。" : undefined,
     recipient: new URL(snap.baseUrl).origin, generation: snap.credentialGeneration.slice(0, 8) };
 }
 
