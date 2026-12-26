@@ -3,7 +3,7 @@ import { assertVideoAdoption } from "../lib/candidate-review";
 import { saveSelections } from "./video-selection-journal";
 import { create } from "zustand";
 import type { EpisodeBgmCue, EpisodeSubtitleCue, Shot, UpdateShotInput } from "@shared/types/domain";
-import type { ShotSplitRestoreSnapshot } from "@shared/types/v24-ipc";
+import type { ManualSplitUndo, ShotSplitRestoreSnapshot } from "@shared/types/v24-ipc";
 import { takeSelectionSnapshot, type TakeSelectionSnapshot } from "@shared/take-selection-history";
 import { getDesktopClient } from "../lib/desktop-client";
 import { flushPendingSaves, useStudioStore, studioSessionToken, isCurrentStudioSession } from "./useStudioStore";
@@ -13,7 +13,7 @@ export type EditHistoryCommand =
   | { kind: "bgm_cues"; projectId: string; episodeId: string; label: string; timestampMs: number; before: EpisodeBgmCue[]; after: EpisodeBgmCue[] }
   | { kind: "episode_subtitle_cues"; projectId: string; episodeId: string; label: string; timestampMs: number; before: EpisodeSubtitleCue[]; after: EpisodeSubtitleCue[]; beforeCutDigest?: string | null; afterCutDigest?: string | null }
   | { kind: "shot_reorder"; projectId: string; episodeId: string; label: string; timestampMs: number; beforeOrder: string[]; afterOrder: string[] }
-  | { kind: "shot_split"; projectId: string; episodeId: string; firstShotId: string; secondShotId: string; splitOffsetSec: number; snapshot: ShotSplitRestoreSnapshot; label: string; timestampMs: number }
+  | ManualSplitUndo
   | { kind: "shot_duplicate"; projectId: string; episodeId: string; sourceShotId: string; duplicatedShotId: string; label: string; timestampMs: number }
   | { kind: "take_select"; projectId: string; episodeId?: string | null; shotId: string; takeKind: "image" | "video" | "speech"; beforeTakeId: string | null; afterTakeId: string; beforeState?: TakeSelectionSnapshot; afterState?: TakeSelectionSnapshot; label: string; timestampMs: number }
   | { kind: "shot_move"; projectId: string; episodeId?: string | null; shotId: string; direction: "up" | "down"; label: string; timestampMs: number };
@@ -425,12 +425,10 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
           splitOffsetSec: cmd.splitOffsetSec,
         });
         if (!res.ok || !res.workspace) throw new Error(res.message || "操作被拒绝");
-        {
-          applyHistoryWorkspace(session, cmd.projectId, res.workspace);
-          if (res.secondShotId && res.snapshot) {
-            completedCmd = { ...cmd, secondShotId: res.secondShotId, snapshot: res.snapshot };
-          }
-        }
+        if (!res.secondShotId || !res.snapshot || (res.firstShotId && res.firstShotId !== cmd.firstShotId))
+          throw new Error("拆镜回执不完整，请重新打开作品核对。");
+        applyHistoryWorkspace(session, cmd.projectId, res.workspace);
+        completedCmd = { ...cmd, secondShotId: res.secondShotId, snapshot: res.snapshot, timestampMs: Date.now() };
       } else if (cmd.kind === "shot_duplicate") {
         const res = await getDesktopClient().duplicateShot({
           projectId: cmd.projectId,

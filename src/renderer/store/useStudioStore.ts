@@ -1,3 +1,4 @@
+import type { ManualSplitUndo } from "@shared/types/v24-ipc";
 import { assertVideoAdoption, migrateLocalFailures } from "../lib/candidate-review";
 import { create } from "zustand";
 import type { ExportEpisodeResult, ExportProgressEvent, FfmpegStatus } from "../../shared/ipc-contract";
@@ -129,7 +130,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       if (session === studioSessionToken()) flashToast(cleanIpcError(err, fallback));
     }
   };
-  const enterWorkspace = (ws: ProjectWorkspace, restore = false) => {
+  const enterWorkspace = (ws: ProjectWorkspace, restore = false, splits: ManualSplitUndo[] = []) => {
     advanceStudioSession();
     useEditHistoryStore.getState().clear();
     // Detach outstanding work even on a same-ID reopen. An old write must
@@ -142,7 +143,14 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     const saved = restore ? readResumePosition(ws) : null;
     preparePlayheadRestore(ws.project.id, saved?.episodeId ?? null, saved?.shotId ?? null, saved?.stage === "editor");
     set({ exporting: false, lastExportResult: null, exportProgress: null, workspace: ws, activeStage: saved?.stage ?? "script", activeEpisodeId: saved?.episodeId ?? firstEp, activeShotId: saved ? saved.shotId : firstShot, navigationTarget: null, saveState: "saved", saveError: null });
-    useEditHistoryStore.setState(loadSelections(ws));
+    const history = loadSelections(ws);
+    const active = splits.filter(item => item.projectId === ws.project.id);
+    if (active.length) {
+      history.undoStack = [...history.undoStack, ...active].sort((a, b) => a.timestampMs - b.timestampMs).slice(-50);
+      history.redoStack = history.redoStack.filter(cmd =>
+        !active.some(item => item.episodeId === cmd.episodeId && item.timestampMs >= cmd.timestampMs));
+    }
+    useEditHistoryStore.setState(history);
     if (saved?.warning) flashToast(saved.warning);
   };
   return {
@@ -196,12 +204,12 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     },
     async openProject(projectId) {
       const request = beginStudioOpen();
-      const ws = await client.openProject(projectId);
+      const { manualSplitUndo, ...ws } = await client.openProject(projectId, { restoreManualSplits: true });
       if (!isLatestStudioOpen(request)) return;
       if (ws.project.id !== projectId) throw new Error("作品与打开请求不匹配，已停止切换。");
       const migrated = await migrateLocalFailures(ws, client, () => isLatestStudioOpen(request));
       if (!isLatestStudioOpen(request)) return;
-      enterWorkspace(migrated.workspace, true);
+      enterWorkspace(migrated.workspace, true, manualSplitUndo);
       if (migrated.incomplete) flashToast("部分旧审片意见未能转存到作品，请在 A/B 对比篮重新核对。");
     },
     async deleteProject(projectId) {

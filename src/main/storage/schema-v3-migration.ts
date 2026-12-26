@@ -470,4 +470,16 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
       PRIMARY KEY(project_id, revision)
     )`),
   },
+  {
+    version: "v3.3.0_037_manual_split_undo",
+    description: "Keep manual timeline split undo snapshots in the owning project",
+    apply: (db) => db.exec(`CREATE TABLE IF NOT EXISTS manual_split_undo (
+      seq INTEGER PRIMARY KEY, project_id TEXT NOT NULL,
+      episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+      first_id TEXT NOT NULL, second_id TEXT NOT NULL,
+      offset_sec REAL NOT NULL, created_ms INTEGER NOT NULL,
+      digest TEXT NOT NULL, snapshot_json TEXT NOT NULL,
+      UNIQUE(project_id, second_id)
+    )`),
+  },
 ];

@@ -107,7 +107,8 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
   listProjects: () => Promise<ProjectSummary[]>;
   createProject: (input: CreateProjectInput) => Promise<ProjectWorkspace>;
   openDemoProject: () => Promise<ProjectWorkspace>;
-  openProject: (projectId: string) => Promise<ProjectWorkspace>;
+  openProject: (projectId: string, options?: { restoreManualSplits?: boolean }) =>
+    Promise<ProjectWorkspace & { manualSplitUndo?: import("./types/v24-ipc").ManualSplitUndo[] }>;
   deleteProject: (projectId: string) => Promise<{ ok: boolean }>;
   updateProjectSettings: (input: UpdateProjectSettingsInput) => Promise<ProjectWorkspace>;
 

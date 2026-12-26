@@ -9,7 +9,6 @@ import {
   type ExportFinishingPackInput,
   type ExportFinishingPackResponse,
   type HardwareEncoderProbeResult,
-  type ShotSplitRestoreSnapshot,
 } from "../../shared/types/v24-cinematics";
 import { importEpisodeSrtText } from "../media/episode-srt-import";
 import { probeFfmpegStatus } from "../media/ffmpeg-locator";
@@ -20,9 +19,9 @@ import type { ProjectStore } from "../storage/project-store";
 import {
   duplicateShotInDb,
   reorderEpisodeShotsInDb,
-  splitShotAtTimeInDb,
-  unsplitShotInDb,
 } from "../storage/shot-timeline-ops";
+import type { ManualSplitUndo } from "../../shared/types/v24-ipc";
+import { manualSplitBasis, splitWithJournal, unsplitWithJournal } from "../storage/manual-split-journal";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
 
 export function registerV24CinematicsIpc(deps: {
@@ -90,6 +89,7 @@ export function registerV24CinematicsIpc(deps: {
     V24_IPC_CHANNELS.SHOT_SPLIT,
     async (input: { projectId: string; shotId: string; splitOffsetSec: number }) => {
       try {
+        const basis = deps.projects.withProjectDb(input.projectId, db => manualSplitBasis(db, input));
         const speechActivityWindows = await detectShotLocalSpeechWindows(
           deps.projects,
           input.projectId,
@@ -97,7 +97,7 @@ export function registerV24CinematicsIpc(deps: {
           { skipIfHasExplicitCues: true },
         );
         const res = deps.projects.withProjectDb(input.projectId, (db) =>
-          splitShotAtTimeInDb(db, { ...input, speechActivityWindows }),
+          splitWithJournal(db, { ...input, speechActivityWindows }, basis),
         );
         return {
           ok: true,
@@ -126,10 +126,10 @@ export function registerV24CinematicsIpc(deps: {
       projectId: string;
       firstShotId: string;
       secondShotId: string;
-      snapshot: ShotSplitRestoreSnapshot;
+      snapshot: ManualSplitUndo["snapshot"];
     }) => {
       try {
-        deps.projects.withProjectDb(input.projectId, (db) => unsplitShotInDb(db, input));
+        deps.projects.withProjectDb(input.projectId, (db) => unsplitWithJournal(db, input));
         return {
           ok: true,
           workspace: deps.projects.openProject(input.projectId),

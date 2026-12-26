@@ -1,3 +1,4 @@
+import { listManualSplitUndo } from "../storage/manual-split-journal";
 import { registerImportHandlers } from "./register-import-ipc";
 import { dialog, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { canRunAssetCleanup } from "./activity-tracker";
@@ -71,7 +72,12 @@ export function registerIpcHandlers(deps: {
     deps.projects.createProject(input),
   );
   handle(IPC_CHANNELS.OPEN_DEMO_PROJECT, () => deps.projects.openDemoProject());
-  handle(IPC_CHANNELS.OPEN_PROJECT, (projectId: string) => deps.projects.openProject(projectId));
+  handle(IPC_CHANNELS.OPEN_PROJECT, (projectId: string, options?: { restoreManualSplits?: boolean }) => {
+    const ws = deps.projects.openProject(projectId);
+    if (options?.restoreManualSplits !== true || ws.readOnlyReason) return ws;
+    const manualSplitUndo = deps.projects.withProjectDb(projectId, db => listManualSplitUndo(db, projectId));
+    return { ...ws, manualSplitUndo };
+  });
   handle(IPC_CHANNELS.DELETE_PROJECT, (projectId: string) => {
     deps.projects.deleteProject(projectId);
     return { ok: true };

@@ -13,7 +13,7 @@ import type {
 } from "@shared/types/domain";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
-import { useStudioStore } from "../../store/useStudioStore";
+import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
 import type { TimelineSegment } from "./useTimelinePlayback";
 
 export function useEditorActions(params: {
@@ -150,18 +150,29 @@ export function useEditorActions(params: {
 
   const canSplitCurrentShot = Boolean(currentShot && (playheadShotId === undefined || currentShot.id === playheadShotId) && planShotSplit(currentShot, offsetInShotSec).ok);
 
+  const splitting = useRef(false);
   const handleSplitCurrentShot = async () => {
-    if (!workspace || !currentShot) return;
+    if (splitting.current || !workspace || !currentShot || !reply.active()) return;
     if (playheadShotId !== undefined && currentShot.id !== playheadShotId) { showToast("播放位置不在所选镜头内，请先定位该镜头"); return; }
     const splitOffsetSec = Number(offsetInShotSec.toFixed(3));
-    const res = await client.splitShotAtTime({
-      projectId: workspace.project.id,
-      shotId: currentShot.id,
-      splitOffsetSec,
-    });
-    if (res.ok && res.workspace) {
-      if (!reply.apply(res.workspace)) return;
-      if (res.firstShotId && res.secondShotId && res.snapshot) {
+    splitting.current = true;
+    try {
+      const saved = await flushPendingSaves();
+      if (!reply.active()) return;
+      if (!saved) { showToast("请先重试保存，再拆镜。"); return; }
+      const res = await client.splitShotAtTime({
+        projectId: workspace.project.id,
+        shotId: currentShot.id,
+        splitOffsetSec,
+      });
+      if (!reply.active()) return;
+      if (res.ok) {
+        if (!res.workspace || res.firstShotId !== currentShot.id || !res.secondShotId ||
+            !res.snapshot || res.snapshot.episodeId !== currentShot.episodeId) {
+          showToast("拆镜回执不完整，请重新打开作品核对。");
+          return;
+        }
+        if (!reply.apply(res.workspace)) return;
         useEditHistoryStore.getState().recordShotSplit({
           projectId: workspace.project.id,
           episodeId: currentShot.episodeId,
@@ -171,8 +182,12 @@ export function useEditorActions(params: {
           snapshot: res.snapshot,
         });
       }
+      showToast(res.message);
+    } catch {
+      if (reply.active()) showToast("未收到拆镜确认，请重新打开作品核对后再操作。");
+    } finally {
+      splitting.current = false;
     }
-    showToast(res.message);
   };
 
   const handleDuplicateCurrentShot = async () => {

@@ -40,6 +40,18 @@ export type ShotSplitRestoreSnapshot = {
   dialogueTurnsJson?: string | null;
 };
 
+export type ManualSplitUndo = {
+  kind: "shot_split";
+  projectId: string;
+  episodeId: string;
+  firstShotId: string;
+  secondShotId: string;
+  splitOffsetSec: number;
+  label: string;
+  timestampMs: number;
+  snapshot: ShotSplitRestoreSnapshot | { episodeId: string; postSplitDigest: string };
+};
+
 export type HardwareEncoderId =
   | "h264_nvenc"
   | "h264_qsv"
@@ -114,7 +126,7 @@ export interface V24DesktopApi {
     projectId: string;
     firstShotId: string;
     secondShotId: string;
-    snapshot: ShotSplitRestoreSnapshot;
+    snapshot: ManualSplitUndo["snapshot"];
   }): Promise<{ ok: boolean; workspace?: ProjectWorkspace; message: string }>;
   duplicateShot(input: {
     projectId: string;
