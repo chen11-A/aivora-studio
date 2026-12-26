@@ -1,4 +1,6 @@
+import { assertOutboundRights, getOutboundPolicy } from "../storage/outbound-rights";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+declare const __AIVORA_PACKAGE_VERSION__: string;
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { McpAuditEntry, McpServerStatus } from "../../shared/types/v23-features";
 import type { ProjectStore } from "../storage/project-store";
@@ -76,6 +78,16 @@ export class LocalMcpServer {
   private projectId: string | null = null;
   private sessionId: string | null = null;
   private allowSharedLibrary = false;
+  private scope: { dir: string; revision: number } | null = null;
+
+  private checkScope(projectId: string, outbound = false) {
+    const scope = this.scope;
+    if (!scope || projectId !== this.projectId) throw Error("MCP 会话或选定作品已变化。");
+    this.projects.withProjectDb(projectId, (db, dir) => {
+      if (dir !== scope.dir) throw Error("作品目录已变化，请停止后重新授权。");
+      if (outbound) assertOutboundRights(db, projectId, { kinds: ["text"] }, scope.revision);
+    });
+  }
   private readonly auditLog: McpAuditEntry[] = [];
   private starting: Server | null = null;
 
@@ -113,7 +125,7 @@ export class LocalMcpServer {
       projectId: running ? this.projectId : null,
       allowSharedLibrary: running && this.allowSharedLibrary,
       changes:
-        running && this.projectId && this.sessionId
+        running && this.projectId && this.sessionId && this.scope?.dir === this.projects.resolveProjectDir(this.projectId)
           ? listMcpChanges(this.projects, this.projectId, this.sessionId)
           : [],
       message:
@@ -143,7 +155,8 @@ export class LocalMcpServer {
       return this.getStatus("本地受控 MCP 服务已在运行中");
     }
 
-    this.projects.openProject(projectId);
+    const dir = this.projects.openProject(projectId).dirPath;
+    const revision = this.projects.withProjectDb(projectId, db => getOutboundPolicy(db, projectId).revision);
     const history = this.projects.withProjectDb(projectId, db =>
       db.all<{ id: string; created_at: string; action: string }>(
         "SELECT id,created_at,action FROM mcp_change_audit WHERE origin_project_id=? AND action IN ('scope_denied','library_denied') ORDER BY rowid DESC LIMIT 39",
@@ -187,6 +200,7 @@ export class LocalMcpServer {
       throw new Error("无法绑定本地回环端口");
     }
 
+    this.scope = { dir, revision };
     this.server = srv;
     this.auditLog.length = 0;
     for (const row of history) this.auditLog.push({
@@ -209,6 +223,7 @@ export class LocalMcpServer {
     this.port = null;
     this.token = null;
     this.projectId = null;
+    this.scope = null;
     this.sessionId = null;
     this.allowSharedLibrary = false;
     if (srv) {
@@ -223,6 +238,7 @@ export class LocalMcpServer {
     if (!this.server || !this.sessionId || projectId !== this.projectId) {
       throw new Error("MCP 会话或选定作品已变化。");
     }
+    this.checkScope(projectId, true);
     const row = this.projects.withProjectDb(projectId, (db) =>
       db.get<{ kind: string }>(
         "SELECT kind FROM mcp_change_reviews WHERE id = ? AND origin_project_id = ? AND session_id = ? AND status = 'pending'",
@@ -231,7 +247,9 @@ export class LocalMcpServer {
         this.sessionId!,
       ),
     );
-    if (row?.kind === "shared_asset") {
+    if (!row || !["shot", "soundscape", "shared_asset"].includes(row.kind))
+      throw Error("提案不存在、类型不支持或会话已变化。");
+    if (row.kind === "shared_asset") {
       if (!this.allowSharedLibrary) throw new Error("共享库授权已失效。");
       applyMcpSharedImport(this.projects, projectId, this.sessionId, changeId);
     } else {
@@ -245,6 +263,7 @@ export class LocalMcpServer {
     if (!this.server || projectId !== this.projectId) {
       throw new Error("MCP 会话或选定作品已变化。");
     }
+    this.checkScope(projectId);
     const row = this.projects.withProjectDb(projectId, (db) =>
       db.get<{ kind: string }>(
         "SELECT kind FROM mcp_change_reviews WHERE id = ? AND origin_project_id = ? AND session_id NOT LIKE 'astra:%' AND session_id NOT LIKE 'desktop-shared:%'",
@@ -272,6 +291,7 @@ export class LocalMcpServer {
     ) {
       throw new Error("MCP 会话或共享库授权已失效。");
     }
+    this.checkScope(projectId, true);
     return getMcpSharedThumbnail(this.projects, projectId, this.sessionId, changeId);
   }
 
@@ -280,6 +300,7 @@ export class LocalMcpServer {
     if (!this.server || !this.sessionId || projectId !== this.projectId) {
       throw new Error("MCP 会话或选定作品已变化。");
     }
+    this.checkScope(projectId);
     rejectMcpChange(this.projects, projectId, this.sessionId, changeId);
   }
 
@@ -342,7 +363,10 @@ export class LocalMcpServer {
         result: {
           protocolVersion: "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "aivora-studio-local-mcp", version: "3.0.0" },
+          serverInfo: {
+            name: "aivora-studio-local-mcp",
+            version: typeof __AIVORA_PACKAGE_VERSION__ === "string" ? __AIVORA_PACKAGE_VERSION__ : "development",
+          },
         },
       });
       return;
@@ -376,6 +400,7 @@ export class LocalMcpServer {
         return;
       }
       try {
+        this.checkScope(this.projectId, true);
         const resCall = executeMcpToolCall({
           projects: this.projects,
           authorizedProjectId: this.projectId,

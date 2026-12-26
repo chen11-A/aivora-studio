@@ -1,3 +1,4 @@
+import { guardEpisodeEdit, guardShotEdit } from "../storage/frozen-edit";
 import { createHash, randomUUID } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
 import type { UpdateShotInput } from "../../shared/types/domain";
@@ -47,6 +48,7 @@ function mutate(db: SqliteDriver, kind: string, input: Record<string, unknown>):
     return;
   }
   if (kind === "soundscape") {
+    guardEpisodeEdit(db, String(input.projectId), String(input.episodeId));
     const now = new Date().toISOString();
     const result = db.run(
       "UPDATE episodes SET ambience_preset = ?, ambience_volume_db = ?, updated_at = ? WHERE id = ? AND project_id = ?",
@@ -325,6 +327,10 @@ export function undoMcpChange(
       if (digest(current) !== digest(after)) {
         throw new Error("作品在采纳后已变化，不能覆盖后续修改，请人工处理。");
       }
+      // Signoff and publication can change without changing the five snapshot tables.
+      if (row.kind === "shot") guardShotEdit(db, projectId, row.object_id);
+      else if (row.kind === "soundscape") guardEpisodeEdit(db, projectId, row.object_id);
+      else throw Error("无法核对变更类型，未撤销。");
       for (const table of ["shots", "episodes"] as const) {
         for (const old of before[table]) {
           const expected = after[table].find((r) => r.id === old.id);

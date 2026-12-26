@@ -251,7 +251,14 @@ export function executeMcpToolCall(deps: {
     const projectId = z.string().min(1).parse(args.projectId);
     const episodeId = typeof args.episodeId === "string" ? args.episodeId : null;
     const ws = projects.openProject(projectId);
-    const report = evaluateEpisodePreGenQc(ws, episodeId);
+    const target = episodeId ?? ws.episodes[0]?.id;
+    if (!target || !ws.episodes.some(e => e.id === target)) throw Error("分集不属于当前作品。");
+    // QC can name references matched in shot titles and visual prompts.
+    const texts = ws.shots.filter(s => s.episodeId === target).map(s => s.title + " " + s.visualPrompt);
+    const assetIds = ws.assets.filter(a => a.name.trim().length >= 2 &&
+      texts.some(text => text.includes(a.name.trim()))).map(a => a.id);
+    projects.withProjectDb(projectId, db => assertOutboundRights(db, projectId, { kinds: ["text"], assetIds }));
+    const report = evaluateEpisodePreGenQc(ws, target);
     return { ok: true, payload: report, summary: `体检完成：${report.warnCount} 预警 / ${report.infoCount} 建议` };
   }
 
