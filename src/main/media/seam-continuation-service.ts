@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { resolveActiveVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
 import { hasRejectedMedia } from "../../shared/rejected-media";
@@ -30,6 +30,8 @@ import {
 } from "./preserve-original-audio";
 import { upsertSeamCandidateOnNextShot } from "./seam-continuation-analysis";
 
+import { isSessionSeamDrop } from "./seam-session-bindings";
+
 export { submitSeamContinuationViaApi } from "./seam-continuation-api";
 
 const VIDEO_EXTS = new Set([".mp4", ".mov", ".webm", ".m4v", ".mkv"]);
@@ -53,11 +55,19 @@ export async function importSeamContinuationCandidate(
   const prevShot = ws.shots.find((s) => s.id === input.prevShotId);
   if (!prevShot || !nextShot || nextShot.episodeId !== input.episodeId || prevShot.episodeId !== input.episodeId) return { ok: false, message: "找不到对应的接缝镜头" };
 
+  const scanDir = input.scanDropDir;
+  const unbound = { ok: false, message: "该回流目录未在当前作品会话中绑定，请重新导出接缝包或手动选择回片。" };
+  let scanSha: string | undefined;
   let chosenAbs = input.sourceFilePath?.trim() ? path.resolve(input.sourceFilePath) : "";
-  if (!chosenAbs && input.scanDropDir) {
-    const dirAbs = path.resolve(input.scanDropDir);
-    if (!existsSync(dirAbs)) return { ok: false, message: `回流目录不存在：${dirAbs}` };
-    const existingShas = new Set((nextShot.performanceSheet?.seamContinuations ?? []).map((c) => c.mediaSha256).filter(Boolean));
+  if (scanDir) {
+    if (chosenAbs || !isSessionSeamDrop(scanDir, input, deps.projects)) return unbound;
+    const dirAbs = path.resolve(scanDir);
+    const candidates = nextShot.seamState?.seamContinuations ?? nextShot.performanceSheet?.seamContinuations ?? [];
+    const pack = candidates.find(c => c.id === input.candidateId);
+    if (!pack || pack.dropDir !== dirAbs || pack.status !== "packed_awaiting_manual_flow" ||
+        pack.prevShotId !== prevShot.id || pack.nextShotId !== nextShot.id || pack.placement !== input.placement ||
+        pack.handoffTarget !== input.handoffTarget || pack.strategy !== input.strategy) return unbound;
+    const existingShas = new Set(candidates.map(c => c.mediaSha256).filter(Boolean));
     const files = readdirSync(dirAbs, { withFileTypes: true })
       .filter((d) => d.isFile() && !d.name.startsWith("."))
       .map((d) => {
@@ -67,7 +77,11 @@ export async function importSeamContinuationCandidate(
       })
       .filter((f) => !TEMP_EXTS.has(f.ext) && VIDEO_EXTS.has(f.ext))
       .sort((a, b) => b.mtimeMs - a.mtimeMs);
-    const fresh = files.find((f) => !existingShas.has(sha256FileSyncChunked(f.full)));
+    const fresh = files.find(f => {
+      if (!lstatSync(f.full).isFile()) return false;
+      scanSha = sha256FileSyncChunked(f.full);
+      return !existingShas.has(scanSha);
+    });
     if (!fresh) {
       return { ok: false, message: files.length === 0 ? "回流目录中尚无可用 MP4/MOV 视频文件" : "回流目录中的视频均已入库为候选" };
     }
@@ -78,13 +92,20 @@ export async function importSeamContinuationCandidate(
   }
 
   const dur = await probeFileDurationSec(chosenAbs, "video");
-  const latest = deps.projects.openProject(input.projectId).shots.find((s) => s.id === nextShot.id);
+  if (scanDir && (!isSessionSeamDrop(scanDir, input, deps.projects) || !existsSync(chosenAbs) ||
+      !lstatSync(chosenAbs).isFile() || scanSha !== sha256FileSyncChunked(chosenAbs))) return unbound;
+  const latestWs = deps.projects.openProject(input.projectId);
+  const latest = latestWs.shots.find(s => s.id === nextShot.id && s.episodeId === input.episodeId);
+  if (!latest || latestWs.dirPath !== ws.dirPath ||
+      !latestWs.shots.some(s => s.id === prevShot.id && s.episodeId === input.episodeId)) return unbound;
   const existing = (latest?.seamState?.seamContinuations ?? latest?.performanceSheet?.seamContinuations)?.find((c) => c.id === input.candidateId);
   if (input.candidateId && (!existing || existing.prevShotId !== prevShot.id || existing.nextShotId !== nextShot.id ||
-      existing.placement !== input.placement || existing.status !== "packed_awaiting_manual_flow")) {
+      (scanDir && existing.dropDir !== path.resolve(scanDir)) || existing.placement !== input.placement || existing.status !== "packed_awaiting_manual_flow")) {
     return { ok: false, message: "接缝包已回流或镜头不匹配，请重新核对。" };
   }
   const staged = stageContentAddressedAsset({ projectDir: ws.dirPath, sourceFilePath: chosenAbs, allowedExts: VIDEO_EXTS, prefix: "seam_" });
+  if (scanDir && (staged.mediaSha256 !== scanSha ||
+      sha256FileSyncChunked(path.join(ws.dirPath, staged.mediaPath)) !== scanSha)) return unbound;
   let candidateTakeId: string | null = null;
   let finalMediaPath = staged.mediaPath;
 
@@ -93,7 +114,7 @@ export async function importSeamContinuationCandidate(
     deps.projects.withProjectDb(input.projectId, (db) => {
       importShotTakeInDb(db, ws.dirPath, {
         projectId: input.projectId, shotId: targetShotId, kind: "video",
-        sourceFilePath: chosenAbs, durationSec: dur, preserveExistingSelection: true,
+        sourceFilePath: path.join(ws.dirPath, staged.mediaPath), durationSec: dur, preserveExistingSelection: true,
       });
     });
     candidateTakeId = findCandidateTakeId(deps.projects, input.projectId, targetShotId, staged.mediaSha256, staged.mediaPath);
