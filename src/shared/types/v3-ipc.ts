@@ -121,7 +121,8 @@ export interface V3DesktopApiMethods {
     outSec: number;
     replacementFilePath?: string;
     paperInk?: import("../paper-ink").PaperInk;
-  }) => Promise<V3SimpleMediaResult>;
+    paperComparison?: import("../paper-protection").InkComparison;
+  }) => Promise<V3SimpleMediaResult & { inkProtection?: import("../paper-protection").InkProtection }>;
   inpaintFirstFrame: (input: {
     projectId: string;
     shotId: string;

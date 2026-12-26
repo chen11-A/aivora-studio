@@ -1,3 +1,4 @@
+import { installInkProtection } from "./ink-protection";
 import { createVisualPins } from "./schema-visual-pins";
 import { createCreativeJournal, createCreativeDetails } from "./creative-migration";
 import { installCandidateVideoReviews } from "./candidate-video-reviews";
@@ -491,4 +492,5 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
   },
   { version: "v3.3.0_039_visual_spec_pins", description: "Pin inherited visual specifications", apply: createVisualPins },
   { version: "v3.3.0_040_creative_details", description: "Store sample ranges and author responses", apply: createCreativeDetails },
+  { version: "v3.3.0_041_ink_protection", description: "Bind the protected prefix to the decoded take", apply: installInkProtection },
 ];

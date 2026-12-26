@@ -1,3 +1,4 @@
+import { InkProtectionSchema, type InkProtection } from "./paper-protection";
 import { readingTarget } from "./reading-plan";
 import { z } from "zod";
 
@@ -14,6 +15,7 @@ export const PaperInkSchema = z.object({
   episodeId: z.string().min(1), takeId: z.string().min(1), sha: z.string().regex(/^[a-f0-9]{64}$/),
   width: z.number().int().positive().max(1920), height: z.number().int().positive().max(1920),
   count: z.number().int().min(3).max(240),
+  protection: InkProtectionSchema,
   keys: z.array(key).min(2).max(48),
   readFrame: z.number().int().min(1).max(239).optional(),
   text: z.string().min(1).max(80).refine(s => !!s.trim()),
@@ -50,7 +52,8 @@ export function atFrame(keys: InkKey[], frame: number): InkKey | null {
 }
 
 // Inverse of the four-point projection used by ContactFrameComparison.
-export function inkFrame(k: InkKey, texture: Uint8Array, width: number, height: number) {
+export type InkSample = { occluded: boolean; visible: boolean };
+export function inkFrame(k: InkKey, texture: Uint8Array, width: number, height: number, check?: InkSample) {
   if (!convex(k.corners) || (k.mask.length && !convex(k.mask))) throw Error("四角或遮挡发生翻折，请顺时针重新标记。");
   const fraction=(k.reveal ?? 100)/100;
   if(k.page && !validEdge(k.page)) throw Error("压页边线必须从上到下，且不能重合。");
@@ -75,14 +78,16 @@ export function inkFrame(k: InkKey, texture: Uint8Array, width: number, height: 
   const right=Math.max(...xs), bottom=Math.max(...ys);
   for(let j=Math.floor(Math.min(...ys));j<bottom;j++) for(let i=Math.floor(Math.min(...xs));i<right;i++){
     const x=(i+.5)/width, y=(j+.5)/height;
+    let hidden=false;
     if(k.page) {
       const [[x0,y0],[x1,y1]]=k.page;
-      if((x-x0)*(y1-y0)>=(y-y0)*(x1-x0)) continue;
+      if((x-x0)*(y1-y0)>=(y-y0)*(x1-x0)) hidden=true;
     }
     if(k.mask.length && k.mask.every(([px,py],n)=>{
       const [qx,qy]=k.mask[(n+1)%4]!;
       return (qx-px)*(y-py)>=(qy-py)*(x-px);
-    })) continue;
+    })) hidden=true;
+    if (hidden && (!check || check.occluded)) continue;
     // Integrate the glyph over the pixel footprint so thin strokes survive moving subpixel boundaries.
     let alpha=0;
     for(let dy=-1;dy<=1;dy++) for(let dx=-1;dx<=1;dx++){
@@ -91,7 +96,12 @@ export function inkFrame(k: InkKey, texture: Uint8Array, width: number, height: 
       if(u>=0 && v>=0 && u<1 && v<1)
         alpha+=texture[Math.floor(v*256)*512+Math.floor(u*fraction*512)]!;
     }
-    out[j*width+i]=Math.round(alpha/9);
+    const opacity = Math.round(alpha/9);
+    if (check && opacity > 0) {
+      if (hidden) check.occluded = true;
+      else check.visible = true;
+    }
+    if (!hidden) out[j*width+i]=opacity;
   }
   return out;
 }
@@ -130,8 +140,29 @@ export function inkTimeline(keys: InkKey[],count:number,readFrame?:number) {
   return map;
 }
 
-// Flow returns record the protected source interval in the take's persisted provenance.
-export function firstInkFrame(providerInfo: string): number {
-  const lock = /(?:^| · )保留 [a-f0-9]{64} 前 (\d+) 帧(?: · |$)/i.exec(providerInfo);
-  return Math.max(1, Number(lock?.[1] ?? 1));
+// Evaluate only retained output ticks. Geometry and marks do not establish
+// readability, contrast, motion blur, glyph identity or human comprehension.
+export function inkReading(keys: InkKey[], timeline: number[], text: string, samples: Map<number, InkSample>) {
+  const both = keys.every(k => k.page && k.mask.length === 4);
+  let clearTicks = "";
+  let open = 0, clear = 0, openFrames = 0, clearFrames = 0;
+  for (const n of timeline) {
+    const k = atFrame(keys, n), s = samples.get(n);
+    const full = !!k && (k.reveal ?? 100) >= 99.999;
+    open = full ? open + 1 : 0;
+    clear = full && s?.visible && !s.occluded ? clear + 1 : 0;
+    openFrames = Math.max(openFrames, open);
+    clearTicks += clear ? "1" : "0";
+    clearFrames = Math.max(clearFrames, clear);
+  }
+  return { openFrames, clearTicks: both ? clearTicks : undefined, clearFrames: both ? clearFrames : null, targetSec: readingTarget(text) };
+}
+
+export function describeInkReading(reading: NonNullable<InkProtection["reading"]>) {
+  const clear = reading.clearFrames;
+  return "按原速，完整展开 " + (reading.openFrames / 24).toFixed(2) + " 秒。" +
+    (clear === null ? "缺少指腹或压页遮罩，遮挡未知，仅作对照。" :
+      "按双遮罩估算，连续无遮挡 " + (clear / 24).toFixed(2) + " 秒。" +
+      (clear / 24 < reading.targetSec ? "留读时间偏短。" : "")) +
+    "参考阅读时间 " + reading.targetSec.toFixed(1) + " 秒。清晰度、落款与实际可读性请原速确认。";
 }

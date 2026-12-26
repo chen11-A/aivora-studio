@@ -128,6 +128,7 @@ export function computeEpisodeExportSnapshotDigest(
           speakerStatus: shot.speakerStatus,
           dialogueTurns: shot.dialogueTurns ?? [],
         } : {}),
+        ...(visual?.inkProtection !== undefined ? { inkProtection: visual.inkProtection } : {}),
         ...(shot.lipsyncRequired ? { lipsyncRequired: true } : {}),
         dialogue: shot.dialogue,
         subtitle: shot.subtitle,
@@ -288,8 +289,8 @@ export function deriveEpisodeDeliveryEligibility(input: {
   const reportStale = Boolean(qcReport && !isExportQcReportCurrent(qcReport, snapshotDigest));
   const scriptSync = evaluateEpisodeScriptSyncStatus(workspace, episodeId);
 
-  const lipIssue = epShots.filter(s => s.lipsyncRequired).map(s => deliverySelectionIssue(workspace, s, true)).find(Boolean);
-  if (scriptSync.isStale || lipIssue) {
+  const selectionIssue = epShots.map(s => deliverySelectionIssue(workspace, s, true)).find(Boolean);
+  if (scriptSync.isStale || (selectionIssue && !svgPlaceholderCount)) {
     return {
       episodeId,
       snapshotDigest,
@@ -303,7 +304,7 @@ export function deriveEpisodeDeliveryEligibility(input: {
       svgPlaceholderCount,
       intentionalStillCount,
       missingVisualCount: 0,
-      reason: lipIssue ?? scriptSync.reason ?? "本集剧本正文已改稿，当前分镜与旧审片签核已失效，请重新拆镜后再正式交付。",
+      reason: selectionIssue ?? scriptSync.reason ?? "本集剧本正文已改稿，当前分镜与旧审片签核已失效，请重新拆镜后再正式交付。",
     };
   }
 

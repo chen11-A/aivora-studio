@@ -1,3 +1,4 @@
+import { attachInkProtections } from "./ink-protection";
 import { readCandidateVideoReviews } from "./candidate-video-reviews";
 import { safeDiagnostic } from "./private-diagnostics";
 import {
@@ -17,10 +18,7 @@ import {
   type Take,
   type TakeKind,
 } from "../../shared/types/domain";
-import {
-  SceneSpatialWorldSchema,
-  ShotSpatialBlockingSchema,
-} from "../../shared/types/spatial-stage";
+import { SceneSpatialWorldSchema, ShotSpatialBlockingSchema } from "../../shared/types/spatial-stage";
 import {
   listDeliveryRecords,
   listSignedOffEpisodeDigests,
@@ -450,6 +448,7 @@ export function readWorkspaceFromDb(
     .all<Record<string, unknown>>(`SELECT * FROM takes ORDER BY version_number ASC`)
     .map(rowToTake).map(t => reviews.has(t.id) ? { ...t, candidateReview: reviews.get(t.id) } : t);
 
+  attachInkProtections(db, takes);
   const jobs: Job[] = db
     .all<Record<string, unknown>>(`SELECT * FROM jobs ORDER BY created_at DESC LIMIT 100`)
     .map((r) => ({

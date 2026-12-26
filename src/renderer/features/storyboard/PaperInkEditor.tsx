@@ -1,20 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { atFrame, convex, inkFrame, readingWindow, validEdge, PaperInkSchema, type InkKey, type PaperInk, type Point } from "@shared/paper-ink";
+import { atFrame, convex, inkFrame, inkTimeline, inkReading, describeInkReading, readingWindow, validEdge,
+  PaperInkSchema, type InkKey, type InkSample, type PaperInk, type Point } from "@shared/paper-ink";
+import type { InkProtection } from "@shared/paper-protection";
+import type { Take } from "@shared/types/domain";
+import { InkComparison } from "./InkComparison";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { captureWorkspaceReply } from "../../store/studio-session";
 import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
 
-type Props = { first:number; projectId:string; episodeId:string; shotId:string; takeId:string; version:number; sha:string; src:string };
+type Props = { versions:Take[]; protection?:InkProtection|null; projectId:string; episodeId:string; shotId:string; takeId:string; version:number; sha:string; src:string };
 
 export function PaperInkEditor(props: Props) {
   const [open,setOpen]=useState(false);
   return <details onToggle={e=>setOpen(e.currentTarget.open)} className="p-2 text-xs" data-testid="paper-ink">
     <summary className="cursor-pointer">B 版 v{props.version} · 纸面叠字（关闭或换版清除标记）</summary>
-    {open && <Editor {...props}/>}
+    {open && (props.protection === undefined ? <InkComparison {...props}/> :
+      props.protection && props.protection.candidateSha === props.sha ?
+        <Editor key={JSON.stringify(props.protection)} {...props} protection={props.protection}/> :
+        <p role="alert">该候选的帧保护记录已损坏，未开放局部修改。</p>)}
   </details>;
 }
 
-function Editor({first,projectId,episodeId,shotId,takeId,sha,src}:Props) {
+function Editor({protection,projectId,episodeId,shotId,takeId,sha,src}:Props & { protection:InkProtection }) {
+  const first = protection.endExclusive;
   const video=useRef<HTMLVideoElement>(null), canvas=useRef<HTMLCanvasElement>(null);
   const [meta,setMeta]=useState({width:0,height:0,count:0});
   const [frame,setFrame]=useState(1), [ready,setReady]=useState(false);
@@ -22,7 +30,7 @@ function Editor({first,projectId,episodeId,shotId,takeId,sha,src}:Props) {
   const [mask,setMask]=useState(true), [text,setText]=useState("");
   const [face,setFace]=useState<PaperInk["face"]>("楷体");
   const [size,setSize]=useState(54), [x,setX]=useState(28), [y,setY]=useState(42);
-  const [page,setPage]=useState(false), [reveal,setReveal]=useState(100);
+  const [page,setPage]=useState(true), [reveal,setReveal]=useState(100);
   const [extra,setExtra]=useState(0);
   const [guides,setGuides]=useState(false);
   const [busy,setBusy]=useState(false), [message,setMessage]=useState("");
@@ -52,6 +60,35 @@ function Editor({first,projectId,episodeId,shotId,takeId,sha,src}:Props) {
   const gain=Math.min(extra,limit);
   const readFrame=gain?full-gain:undefined;
   const sample=atFrame(keys,frame);
+  const stop=useRef<AbortController|null>(null);
+  useEffect(()=>()=>{stop.current?.abort();},[]);
+  const [draft,setDraft]=useState<{signature:string;note:string;keys:InkKey[];texture:Uint8Array}>();
+  const signature=JSON.stringify([sha,keys,readFrame,face,size,x,y,text,mask,page]);
+  const reviewed = draft?.signature===signature && draft.keys===keys && draft.texture===texture;
+  async function previewRange() {
+    if (!texture || busy || !ready || points.length || keys.length<2) return;
+    const task = new AbortController();
+    stop.current=task;
+    setBusy(true);setMessage("正在逐帧核对遮挡…");
+    try {
+      const timeline = inkTimeline(keys,count,readFrame);
+      const samples = new Map<number,InkSample>();
+      for (const n of new Set(timeline)) {
+        const key = atFrame(keys,n);
+        if (!key) continue;
+        await new Promise<void>(resolve=>setTimeout(resolve,0));
+        if (task.signal.aborted) return;
+        const measure = {occluded:false,visible:false};
+        inkFrame(key,texture,width,height,measure);
+        samples.set(n,measure);
+      }
+      if (![...samples.values()].some(s=>s.visible)) throw Error("所选时间内没有可见文字，请重新标记。");
+      const reading = inkReading(keys,timeline,text,samples);
+      setDraft({signature,keys,texture,note:describeInkReading(reading)});
+      setMessage("");
+    } catch (err) { setMessage(err instanceof Error ? err.message : "无法完成遮挡预览。"); }
+    finally { setBusy(false); stop.current=null; }
+  }
   const preview=useMemo(()=>{
     const k=atFrame(keys,frame);
     if(!texture || !k || !width) return null;
@@ -90,12 +127,12 @@ function Editor({first,projectId,episodeId,shotId,takeId,sha,src}:Props) {
     setPoints([]);setReveal(Math.round(atFrame(keys,n)?.reveal??100));setFrame(n);setReady(false);video.current.currentTime=(n+.25)/24;
   }
   async function submit(){
-    if(!texture || !preview?.some(a=>a>0) || !ready || points.length || busy || keys.length<2) return;
+    if(!reviewed || !texture || !preview?.some(a=>a>0) || !ready || points.length || busy || keys.length<2) return;
     setBusy(true);setMessage("");
     try{
       let binary="";
       for(let i=0;i<texture.length;i+=4096)binary+=String.fromCharCode(...texture.subarray(i,i+4096));
-      const paperInk=PaperInkSchema.parse({...meta,episodeId,takeId,sha,keys,readFrame,face,size,x,y,text,alpha:btoa(binary)});
+      const paperInk=PaperInkSchema.parse({...meta,episodeId,takeId,sha,protection,keys,readFrame,face,size,x,y,text,alpha:btoa(binary)});
       if(!await flushPendingSaves() || !reply.active() || !video.current ||
         useStudioStore.getState().activeShotId!==shotId || useStudioStore.getState().activeEpisodeId!==episodeId) throw Error("请先保存当前镜头，或重新打开候选。");
       const result=await getDesktopClient().retakeVideoSegment({projectId,shotId,paperInk,
@@ -110,12 +147,13 @@ function Editor({first,projectId,episodeId,shotId,takeId,sha,src}:Props) {
   }
 
   return <fieldset disabled={busy} className="space-y-2 mt-2 [&_button]:rounded [&_button]:border [&_button]:p-1 [&_button:disabled]:opacity-40">
-    <p>仅支持从零开始的 24 帧/秒、方形像素、无旋转的 YUV420P 源片。前 {first} 帧受保护。至少保存两个关键帧，区间内逐帧插值，区间外无字。切帧前请保存标记。</p>
+    <p>仅支持从零开始的 24 帧/秒、方形像素、无旋转的 YUV420P 源片。底片 {protection.sourceTakeId}，前 {first} 帧受保护。至少保存两个关键帧，区间内逐帧插值，区间外无字。切帧前请保存标记。</p>
     <div className="relative mx-auto" style={{width:width?Math.min(560,440*width/height):240,maxWidth:"100%"}}>
       <video className="block w-full" muted playsInline preload="auto" ref={video} src={src}
         onError={()=>setMessage("源片无法播放。")}
         onLoadedMetadata={e=>{
-          const v=e.currentTarget,n=Math.round(v.duration*24);
+          const v=e.currentTarget,n=protection.count;
+          if(!Number.isFinite(v.duration)||Math.abs(v.duration-n/24)>0.06){setMessage("视频时长与保护记录不符，未开放标记。");return;}
           if(!Number.isFinite(n)||n<3||n>240||!v.videoWidth||!v.videoHeight||Math.max(v.videoWidth,v.videoHeight)>1920||
             v.videoWidth*v.videoHeight*n>124416000){setMessage("仅支持 10 秒内、最长边 1920、总计不超过 1.24 亿像素的短片。");return;}
           if(n-first<2){setMessage("保留前段后不足两个可标记帧。");return;}
@@ -161,7 +199,7 @@ function Editor({first,projectId,episodeId,shotId,takeId,sha,src}:Props) {
       {([["字号",size,setSize,12,128],["横偏移",x,setX,0,500],["纵偏移",y,setY,0,244]] as const).map(([label,n,set,min,max])=>
         <label key={label}>{label} {n}<input type="range" value={n} min={min} max={max} onChange={e=>set(+e.target.value)}/></label>)}
       {keys.length>=2 && <div className="space-y-1">
-        <p>当前源帧已存字幅 {Math.round(sample?.reveal??0)}%。按 1× 估算，连续完整字幅 {((reading.frames+gain)/24).toFixed(2)} 秒，参考阅读时间 {reading.target.toFixed(1)} 秒。遮挡与实际可读性请回放核对。</p>
+        <p>当前源帧已存字幅 {Math.round(sample?.reveal??0)}%。按 1× 估算，末段完整展开 {((reading.frames+gain)/24).toFixed(2)} 秒，参考阅读时间 {reading.target.toFixed(1)} 秒。遮挡与实际可读性请回放核对。</p>
         {limit>0 && <label>镜内留读 · 多留 {gain} 帧
           <input aria-label="镜内留读" type="range" min={0} max={limit} value={gain} onChange={e=>setExtra(+e.target.value)}/>
           {gain>0 && <span>从第 {startFrame} 帧加快抽出，源帧 {full} 提前到第 {readFrame} 帧，放慢末段，片长和原声不变。标记窗口仍按源帧显示。</span>}
@@ -169,9 +207,18 @@ function Editor({first,projectId,episodeId,shotId,takeId,sha,src}:Props) {
         {(reading.frames+gain)/24<reading.target && <p className="text-amber-400">阅读时间偏短。可在末尾保留两帧以上完整字幅并标到片尾，或在剪辑中另加末帧定格（会延长全片）。</p>}
       </div>}
       <p>{!texture?"请输入文字，超出纸面请换行或缩小字号。":!preview?.some(a=>a>0)?"请定位到能看见文字的有效关键帧区间内预览。":"请逐帧检查文字和遮挡，确认后仅新增候选。"}</p>
-      <button type="button" data-testid="paper-confirm" disabled={!ready || !preview?.some(a=>a>0) || !!points.length || keys.length<2} onClick={()=>void submit()}>
-        {busy?"本地合成中…":"确认合成并加入候选"}
-      </button>
+      {reviewed && !points.length ? <div className="space-y-1" data-testid="paper-impact">
+        <p>本机合成 1 条候选，无在线费用。保留第 0–{first-1} 帧。仅第 {startFrame}–{keys.at(-1)?.frame} 帧叠字
+          {gain ? "并按上方映射变速" : "，不变速"}。片长 {(count/24).toFixed(3)} 秒，原选择、原声、字幕和邻镜不变。</p>
+        <p>{draft?.note}</p>
+        <button type="button" data-testid="paper-confirm" disabled={!ready || !preview?.some(a=>a>0)} onClick={()=>void submit()}>
+          {busy?"本地合成中…":"确认合成并加入候选"}
+        </button>
+        <button type="button" onClick={()=>{setDraft(undefined);setMessage("已取消合成，未新增候选。");}}>取消合成</button>
+      </div> : <button type="button" data-testid="paper-preview"
+        disabled={!ready || !preview?.some(a=>a>0) || !!points.length || keys.length<2} onClick={()=>void previewRange()}>
+        预览影响与留读
+      </button>}
     </>}
     <output className="block" role="status">{message}</output>
   </fieldset>;

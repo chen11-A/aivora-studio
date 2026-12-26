@@ -4,11 +4,12 @@ import { resolveConfinedMediaPath } from "./media-protocol";
 import { mkdtemp, rm, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { atFrame, inkFrame, inkTimeline, type PaperInk } from "../../shared/paper-ink";
+import { atFrame, inkFrame, inkReading, inkTimeline, type InkSample, type PaperInk } from "../../shared/paper-ink";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
+import { assertOutsideInkRange } from "./ink-comparison";
 import { inspectLockedVideo } from "./locked-tail-video";
 
-export async function renderPaperInk(source: string, p: PaperInk, save: (file: string) => string) {
+export async function renderPaperInk(source: string, p: PaperInk, save: (file: string, reading: ReturnType<typeof inkReading>) => string) {
   const { ffmpegPath, ffprobePath } = await probeFfmpegStatus();
   if (!ffmpegPath || !ffprobePath) throw Error("纸面合成需要本机 FFmpeg 和 FFprobe。");
   const {width,height,count,keys} = p;
@@ -30,17 +31,18 @@ export async function renderPaperInk(source: string, p: PaperInk, save: (file: s
   try {
     const mask=path.join(dir,"mask.gray"), out=path.join(dir,"candidate.mp4");
     const stream=await open(mask,"wx");
-    let visible=false;
+    const samples = new Map<number, InkSample>();
     try {
       const blank=new Uint8Array(width*height);
       for(let frame=0;frame<count;frame++){
         const k=atFrame(keys,frame);
-        const pixels=k?inkFrame(k,texture,width,height):blank;
-        if(k && pixels.some(a=>a>0)) visible=true;
+        const sample = { occluded: false, visible: false };
+        const pixels=k?inkFrame(k,texture,width,height,sample):blank;
+        if(k) samples.set(frame,sample);
         await stream.writeFile(pixels);
       }
     } finally { await stream.close(); }
-    if(!visible) throw Error("文字完全被遮挡或未落在纸面上。");
+    if(!timeline.some(n => samples.get(n)?.visible)) throw Error("文字完全被遮挡或未落在纸面上。");
     const colors=[["-colorspace",input.color_space],["-color_primaries",input.color_primaries],
       ["-color_trc",input.color_transfer],["-color_range",input.color_range]]
       .flatMap(([flag,value])=>flag && value && value!=="unknown" ? [flag,value] : []);
@@ -55,7 +57,8 @@ export async function renderPaperInk(source: string, p: PaperInk, save: (file: s
       "-filter_complex",graph,"-map","[v]","-map","0:a:0?","-c:a","copy",
       "-c:v","libx264","-threads","2","-preset","veryfast","-qp","0","-pix_fmt","yuv420p",...colors,out]);
     await check(out);
-    return save(out);
+    await assertOutsideInkRange(ffmpegPath,source,out,count,start,end);
+    return save(out, inkReading(keys, timeline, p.text, samples));
   } finally { await rm(dir,{recursive:true,force:true}); }
 }
 

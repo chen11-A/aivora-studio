@@ -1,3 +1,6 @@
+import { isEpisodeFrozen } from "../../shared/rework-impact";
+import type { InkProtection } from "../../shared/paper-protection";
+import { putInkProtection } from "../storage/ink-protection";
 import { alreadyClaimed } from "./return-origin";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -52,6 +55,13 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
       !/^[a-f0-9]{64}$/.test(b.tail.sourceSha) || ![3,4].includes(b.tail.flowSec))) {
     throw new Error("末段包缺少完整的基底视频或时间信息。");
   }
+  const verifyTailScope = () => {
+    const ws = projects.openProject(projectId);
+    const shot = ws.shots.find(s => s.id === shotId && s.episodeId === episodeId);
+    if (!shot || shot.locked || isEpisodeFrozen(ws, episodeId)) throw Error("补拍镜头已失效、锁定或所在集已冻结。");
+    return tailSource(ws, shot, b.tail);
+  };
+  if (b?.tail) verifyTailScope();
   const patch = b?.tail ? {flowSec: b.tail.flowSec, lastPath:localLastFrame(manifest),
     takeId:b.tail.takeId, sourceSha:b.tail.sourceSha, side:b.tail.side} : undefined;
   const rebuild = () => packs.rebuild(projectId, episodeId, shotId, legacy || b.flowExportOnly, b?.qualityTier ?? undefined, patch);
@@ -96,19 +106,20 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
   try {
     const sourceFilePath = cache ? path.join(cache,"replacement.mp4") : video;
     let expectedSha256 = digest;
+    let lock: InkProtection | undefined;
     if (cache && tail) {
-      const ws = projects.openProject(projectId);
-      const shot = ws.shots.find(s => s.id === shotId && s.episodeId === episodeId);
-      if (!shot) throw new Error("补拍镜头已失效。");
-      const {file,take} = tailSource(ws, shot, tail);
+      const {file,take} = verifyTailScope();
       if (take.id !== tail.takeId || take.mediaSha256 !== tail.sourceSha)
         throw new Error("基底视频已更换。");
       const rendered = await renderLockedTail({sourcePath:file,tailPath:video,outputPath:sourceFilePath,
         lockUntilSec:tail.lockUntilSec,durationSec:tail.durationSec});
       if (rendered.lockedFrames !== tail.firstFrameIndex + 1) throw new Error("保留帧数不匹配。");
       expectedSha256 = sha256FileSyncChunked(sourceFilePath);
+      lock = { sourceTakeId: take.id, sourceSha: tail.sourceSha, candidateSha: expectedSha256,
+        fps: 24, count: rendered.totalFrames, start: 0, endExclusive: rendered.lockedFrames, origin: "locked-tail" };
     }
     const final = await rebuild();
+    if (lock) verifyTailScope();
     projects.withProjectDb(projectId, (db, dir) => db.transaction(() => {
       verify(final);
       if (!db.get("SELECT s.id FROM shots s JOIN episodes e ON e.id=s.episode_id WHERE s.id=? AND e.id=? AND e.project_id=?", shotId, episodeId, projectId))
@@ -125,6 +136,7 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
           "动作 " + (b.performance.used ? b.performance.digest ?? "已带入" : "无"),
           "上镜 " + (b.upstreamShotId ?? "无") + "/" + (b.upstreamTakeId ?? "无"), "输入 " + b.inputSha256].join(" · "),
       });
+      if (lock) putInkProtection(db, shotId, lock);
     }));
     return { ok: true, message: tail ? "已锁前段并拼接末两拍，新增静音候选，当前选版未改变。" : "已手动关联并加入视频候选，当前选版未改变。", workspace: projects.openProject(projectId) };
   } finally {

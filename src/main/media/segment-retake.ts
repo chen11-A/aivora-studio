@@ -5,12 +5,7 @@ import path from "node:path";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { resolveEffectiveVideoDurationSec, type ProbedMediaInfo } from "./stream-duration";
 
-/**
- * Frame-accurate Video Segment Retake Splice:
- * Replaces `[inSec, outSec]` of an existing shot MP4 with a newly generated/imported replacement clip
- * while keeping the original total duration, resolution, frame rate, and original audio track intact
- * (zero downstream subtitle/BGM/EDL drift!).
- */
+/** A 24 fps recoded candidate. Do not use this path for pixel-locked footage. */
 export async function spliceVideoSegmentRetake(params: {
   baseVideoAbsPath: string;
   replacementAbsPath: string;
@@ -50,10 +45,13 @@ export async function spliceVideoSegmentRetake(params: {
   const width = vStream?.width ?? 1280;
   const height = vStream?.height ?? 720;
 
-  const inSec = Math.max(0, Math.min(totalDur - 0.2, params.inSec));
-  const outSec = Math.max(inSec + 0.15, Math.min(totalDur, params.outSec));
+  const { inSec, outSec } = params;
+  if (!Number.isFinite(inSec) || !Number.isFinite(outSec) || inSec < 0 || outSec > totalDur ||
+      (inSec > 0 && inSec < 1 / 24) || (outSec < totalDur && totalDur - outSec < 1 / 24))
+    return { ok: false, totalDurationSec: totalDur, replacedDurationSec: 0,
+      message: "替换区间越界或前后不足一帧，请明确使用片头或片尾。" };
   const segDur = outSec - inSec;
-  if (segDur < 0.15) {
+  if (segDur + 1e-9 < 0.15) {
     return { ok: false, totalDurationSec: totalDur, replacedDurationSec: 0, message: "替换区间过短（至少需 0.15s）" };
   }
 
@@ -117,7 +115,7 @@ export async function spliceVideoSegmentRetake(params: {
       ok: true,
       totalDurationSec: Number(totalDur.toFixed(3)),
       replacedDurationSec: Number(segDur.toFixed(3)),
-      message: `已无损局部重拍缝合 ${inSec.toFixed(2)}s–${outSec.toFixed(2)}s（保留原片总时长与音轨）`,
+      message: `已制作 24 帧/秒重编码候选，替换 ${inSec.toFixed(2)}s–${outSec.toFixed(2)}s，请复核接点、时长和音轨`,
     };
   } finally {
     rmSync(workDir, { recursive: true, force: true });

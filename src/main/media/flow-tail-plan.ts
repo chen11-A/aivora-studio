@@ -118,6 +118,8 @@ export async function replaceWithTail(ws: ProjectWorkspace, shot: Shot, plan: Ge
       Number(meta.nb_frames) !== count || !Number.isFinite(Number(meta.duration)) || Math.abs(Number(meta.duration) - timing.durationSec) > 0.001)
     throw new Error("目前仅支持与镜头等长、24 帧/秒的完整原片。");
   const index = Math.ceil(timing.lockUntilSec * 24 - 1e-8) - 1;
+  if (take.inkProtection === null || (take.inkProtection && (take.inkProtection.count !== count ||
+      index + 1 < take.inkProtection.endExclusive))) throw Error("本次补拍会进入已保留区间或来源不符，请重选动作和底片。");
   const temp = mkdtempSync(path.join(tmpdir(),"aivora-contact-"));
   try {
     const startName = "02-first_frame.png";

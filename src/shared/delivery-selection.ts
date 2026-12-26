@@ -1,4 +1,4 @@
-import { isRhythmPath, isSvgPlaceholderPath, resolveActiveVisualTake, resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "./media-selection";
+import { resolveShotTrimWindow, isRhythmPath, isSvgPlaceholderPath, resolveActiveVisualTake, resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "./media-selection";
 import type { ProjectWorkspace, Shot } from "./types/domain";
 
 export function deliveryVisual(ws: ProjectWorkspace, shot: Shot) {
@@ -13,6 +13,22 @@ export function deliverySelectionIssue(ws: ProjectWorkspace, shot: Shot, formal:
   if (!visual) return "请先采用画面。未采用候选仅供对比审看。";
   if (!formal) return null;
   if (isSvgPlaceholderPath(visual.mediaPath)) return "占位画面仅可试片，请先采用正式画面。";
+  const lock = visual.inkProtection;
+  if (lock === null) return "保护记录损坏，请重新核对原片与候选。";
+  if (lock?.origin === "paper-ink") {
+    const reading = lock.reading;
+    if (lock.candidateSha !== visual.mediaSha256 || !reading || reading.clearFrames === null)
+      return "缺少双遮罩或纸面阅读证据，只可作对照。";
+    const win = resolveShotTrimWindow(shot);
+    const start = Math.ceil(win.trimInSec * lock.fps - 1e-6);
+    const end = Math.min(lock.count, Math.floor(win.trimOutSec * lock.fps + 1e-6));
+    const ticks = reading.clearTicks;
+    if (!ticks || ticks.length !== lock.count) return "缺少逐帧可读区间，请重新标记遮挡。";
+    const clear = ticks.slice(start, end).split("0").reduce((longest, run) => Math.max(longest, run.length), 0);
+    const seconds = Math.min(clear, reading.clearFrames) / lock.fps / win.playbackRate;
+    if (seconds < reading.targetSec)
+      return "裁后连续无遮挡仅 " + seconds.toFixed(2) + " 秒，目标 " + reading.targetSec + " 秒。请确认调整镜内节拍后再审。";
+  }
   if (!shot.lipsyncRequired || !shot.dialogue.trim()) return null;
   if (visual.kind !== "video") return "制作单要求对口型，请采用有口型的视频。";
   const speech = shot.audioMode === "native_dialogue" ? null : resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take;
