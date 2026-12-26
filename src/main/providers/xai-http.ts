@@ -48,13 +48,57 @@ export async function xaiPost<T>(
   }) as Promise<T>;
 }
 
-export async function xaiGet<T>(auth: XaiAuth, path: "models" | `videos/${string}`, fetcher: typeof fetch): Promise<T> {
+// Running polls already own a queue slot. Manual lookups share this gate without
+// acquiring a second slot or keeping credentials, timers or responses in memory.
+const statusResumeAt = new Map<string, number>();
+export class XaiStatusDeferred extends Error {
+  constructor(message: string, readonly retryMs?: number) { super(message); }
+}
+
+function checkStatusCooldown(sourceId: string, now: number) {
+  const wait = (statusResumeAt.get(sourceId) ?? 0) - now;
+  if (wait > 0) {
+    throw new XaiStatusDeferred(`xAI 要求暂停查单，请约 ${Math.ceil(wait / 1000)} 秒后再查原单`, wait);
+  }
+  statusResumeAt.delete(sourceId);
+}
+
+function noteStatusLimit(sourceId: string, res: Response) {
+  const hint = res.headers?.get?.("retry-after")?.trim();
+  if (res.status !== 429 && !hint) return;
+  const now = Date.now();
+  const until = hint && /^\d+$/.test(hint) ? now + Number(hint) * 1000
+    : hint ? Date.parse(hint) : NaN;
+  const resume = Number.isSafeInteger(until) && until > now ? until : now + 5000;
+  for (const [id, deadline] of statusResumeAt) if (deadline <= now) statusResumeAt.delete(id);
+  statusResumeAt.set(sourceId, Math.max(resume, statusResumeAt.get(sourceId) ?? 0));
+  // A successful response may itself request a pause before the next poll.
+  if (!res.ok) {
+    void res.body?.cancel().catch(() => undefined);
+    checkStatusCooldown(sourceId, now);
+  }
+}
+
+export async function xaiGet<T>(
+  auth: XaiAuth, target: "models" | { sourceId: string; taskId: string }, fetcher: typeof fetch,
+): Promise<T> {
+  if (target !== "models") checkStatusCooldown(target.sourceId, Date.now());
+  const path = target === "models" ? target : `videos/${target.taskId}`;
+  const signal = AbortSignal.timeout(20_000);
+  const interrupted = (cause: unknown) => {
+    if (target !== "models" && (signal.aborted || (cause instanceof Error && cause.name === "TimeoutError")))
+      throw new XaiStatusDeferred("xAI 查单超时，请稍后查询原单");
+  };
   const res = await fetcher(XAI_API_BASE + "/" + path, {
     method: "GET", redirect: "error", credentials: "omit",
-    headers: xaiHeaders(auth), signal: AbortSignal.timeout(20_000),
-  }).catch(() => { throw new Error("xAI 查询网络中断，请稍后重查。"); });
+    headers: xaiHeaders(auth), signal,
+  }).catch((cause: unknown) => { interrupted(cause); throw new Error("xAI 查询网络中断，请稍后重查。"); });
+  if (target !== "models") noteStatusLimit(target.sourceId, res);
   if (!res.ok) throw new Error("xAI 查询未成功（HTTP " + res.status + "）。");
-  return res.json().catch(() => { throw new Error("xAI 查询返回格式异常。"); }) as Promise<T>;
+  return res.json().catch((cause: unknown) => {
+    interrupted(cause);
+    throw new Error("xAI 查询返回格式异常。");
+  }) as Promise<T>;
 }
 
 /** Keep all returned IDs visible, including unsupported IDs. No suggestions masquerading as evidence. */

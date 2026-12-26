@@ -7,7 +7,7 @@ import type { LockedProviderSnapshot } from "../jobs/job-persistence";
 import { saveContentAddressedBytes } from "../storage/cas-file";
 import { detectRasterImageMime } from "./model-registry";
 import { AmbiguousRemoteError, downloadVerifiedRemoteMp4, pollAsyncVideoTask } from "./video-task-runtime";
-import { xaiGet, xaiPost, xaiReceipt, type XaiReceipt } from "./xai-http";
+import { xaiGet, xaiPost, xaiReceipt, type XaiReceipt, XaiStatusDeferred } from "./xai-http";
 
 export { listXaiModels, runXaiText } from "./xai-http";
 
@@ -42,10 +42,21 @@ function verifiedUrl(raw?: string | null): string {
 /** Only a valid task ID can be polled. Missing/expired media cannot prove that billing was cancelled. */
 export async function queryXaiVideo(
   snapshot: LockedProviderSnapshot, creds: ResolvedCredentials, taskId: string, fetcher: typeof fetch,
+  polling = false,
 ): Promise<RecoveredVideoQuery> {
   if (!validTaskId(taskId) || !supportsXaiModel("video", snapshot.modelId))
     throw new Error("xAI 原任务号或模型无效，请核对原订单。");
-  const body = await xaiGet<VideoState>(authFor(snapshot, creds), `videos/${taskId}`, fetcher);
+  let body: VideoState;
+  try {
+    body = await xaiGet<VideoState>(authFor(snapshot, creds), { sourceId: snapshot.sourceId, taskId }, fetcher);
+  } catch (error) {
+    if (!(error instanceof XaiStatusDeferred)) throw error;
+    // Only the existing bounded poll loop may keep waiting. Manual recovery
+    // makes at most one GET, without starting a second background poller.
+    const wait = polling && error.retryMs !== undefined && error.retryMs <= 60_000;
+    return { status: wait ? "pending" : "missing_media", downloadUrl: null, downloadAuth: "none",
+      rawStatusLabel: "deferred", errorMessage: error.message };
+  }
   const status = body?.status;
   if (status === "done" && body.video?.url && body.video.respect_moderation !== false) {
     return { status: "succeed", downloadUrl: verifiedUrl(body.video.url),
@@ -125,7 +136,7 @@ export async function dispatchXaiMedia(ctx: Context): Promise<DispatchedJobOutco
       taskId, providerLabel: "xAI API", pollIntervalMs: ctx.pollIntervalMs, maxPollRounds: ctx.maxPollRounds,
       onProgress: progress => onUpdateJob({ progress }),
       query: async () => {
-        const state = await queryXaiVideo(snapshot, creds, taskId, fetcher);
+        const state = await queryXaiVideo(snapshot, creds, taskId, fetcher, true);
         receipt = state.receipt;
         if (state.status === "succeed" && state.downloadUrl)
           return { state: "succeeded", payload: state.downloadUrl };
