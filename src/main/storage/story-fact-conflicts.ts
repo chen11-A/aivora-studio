@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { resolveStoryEntityLabel } from "../../shared/story-fact-prompt";
 import { resolveShotContinuityPlan } from "../../shared/shot-seam-helpers";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import type { StoryFactConflict, StoryFactExceptionAck, StoryFactProjection, StoryFactProvenance } from "../../shared/types/story-facts";
@@ -6,13 +8,10 @@ export function entityTokenSet(ws: ProjectWorkspace, raw: string): Set<string> {
   const out = new Set<string>();
   const trimmed = raw.trim();
   if (!trimmed) return out;
-  out.add(trimmed);
-  for (const asset of ws.assets) {
-    if (asset.id === trimmed || asset.name === trimmed) {
-      out.add(asset.id);
-      out.add(asset.name);
-    }
-  }
+  const exact = ws.assets.find(asset => asset.id === trimmed);
+  const matches = ws.assets.filter(asset => asset.name === trimmed);
+  if (exact) out.add(exact.id);
+  else if (matches.length < 2) out.add(matches[0]?.id ?? trimmed);
   return out;
 }
 
@@ -26,8 +25,7 @@ export function entitiesMatch(ws: ProjectWorkspace, a: string, b: string): boole
 }
 
 export function displayEntity(ws: ProjectWorkspace, raw: string): string {
-  const match = ws.assets.find((asset) => asset.id === raw);
-  return match ? match.name : raw;
+  return resolveStoryEntityLabel(raw, ws.assets);
 }
 
 export function formatProvenanceShort(ws: ProjectWorkspace, prov: StoryFactProvenance | null): string {
@@ -45,34 +43,22 @@ export function collectShotSpeakers(
   shot: Shot,
 ): Array<{ primaryName: string; tokens: Set<string>; text: string }> {
   const segments: Array<{ primaryName: string; tokens: Set<string>; text: string }> = [];
-  const primaryText = [shot.dialogue, shot.subtitle].filter((t) => t.trim()).join(" ");
+  // Aggregate subtitle/dialogue often contains all turns. Attribute a line
+  // once, to its explicit speaker ID, never to every matching display name.
+  const turns = (shot.dialogueTurns ?? []).filter(turn => turn.text.trim());
+  const primaryText = turns.length ? "" : [shot.dialogue, shot.subtitle].filter((t) => t.trim()).join(" ");
   if (primaryText && (shot.speaker.trim() || shot.speakerAssetId)) {
-    const tokens = new Set<string>();
-    if (shot.speaker.trim()) {
-      for (const t of entityTokenSet(ws, shot.speaker)) tokens.add(t);
-    }
-    if (shot.speakerAssetId) {
-      for (const t of entityTokenSet(ws, shot.speakerAssetId)) tokens.add(t);
-    }
-    const primaryName =
-      shot.speaker.trim() ||
-      (shot.speakerAssetId ? displayEntity(ws, shot.speakerAssetId) : "");
+    const identity = shot.speakerAssetId || shot.speaker.trim();
+    const tokens = entityTokenSet(ws, identity);
+    const primaryName = displayEntity(ws, identity);
     if (primaryName) {
       segments.push({ primaryName, tokens, text: primaryText });
     }
   }
-  for (const turn of shot.dialogueTurns ?? []) {
-    if (!turn.text.trim()) continue;
-    const tokens = new Set<string>();
-    if (turn.speaker.trim()) {
-      for (const t of entityTokenSet(ws, turn.speaker)) tokens.add(t);
-    }
-    if (turn.speakerAssetId) {
-      for (const t of entityTokenSet(ws, turn.speakerAssetId)) tokens.add(t);
-    }
-    const primaryName =
-      turn.speaker.trim() ||
-      (turn.speakerAssetId ? displayEntity(ws, turn.speakerAssetId) : "");
+  for (const turn of turns) {
+    const identity = turn.speakerAssetId || turn.speaker.trim();
+    const tokens = entityTokenSet(ws, identity);
+    const primaryName = displayEntity(ws, identity);
     if (primaryName) {
       segments.push({ primaryName, tokens, text: turn.text });
     }
@@ -80,11 +66,24 @@ export function collectShotSpeakers(
   return segments;
 }
 
+export function storyFactScopeDigest(ws: ProjectWorkspace, shot: Shot, projection: StoryFactProjection) {
+  return createHash("sha256").update(JSON.stringify({
+    projectId: ws.project.id, shotId: shot.id, episodeId: shot.episodeId, sceneId: shot.sceneId,
+    branch: projection.branch, beforeOrder: projection.beforeOrder,
+    events: projection.events.map(e => [e.id, e.storyOrder, e.event, e.sourceDigest, e.stale]),
+    visualPrompt: shot.visualPrompt, dialogue: shot.dialogue, subtitle: shot.subtitle,
+    speaker: shot.speaker, speakerAssetId: shot.speakerAssetId, propAssetIds: shot.propAssetIds,
+    dialogueTurns: shot.dialogueTurns?.map(t => [t.speaker, t.speakerAssetId, t.text]),
+    continuityIn: resolveShotContinuityPlan(shot)?.continuityIn,
+  })).digest("hex");
+}
+
 export function evaluateStoryFactConflicts(
   ws: ProjectWorkspace,
   shot: Shot,
   projection: StoryFactProjection,
   acknowledgedExceptions: ReadonlyArray<StoryFactExceptionAck>,
+  scope = storyFactScopeDigest(ws, shot, projection),
 ): StoryFactConflict[] {
   const ackByKey = new Map(acknowledgedExceptions.map((ack) => [ack.conflictKey, ack]));
   const conflicts: StoryFactConflict[] = [];
@@ -93,11 +92,13 @@ export function evaluateStoryFactConflicts(
   const pushConflict = (
     conflict: Omit<StoryFactConflict, "acknowledged" | "acknowledgedReason">,
   ) => {
-    if (seenKeys.has(conflict.key)) return;
-    seenKeys.add(conflict.key);
-    const ack = ackByKey.get(conflict.key);
+    const key = conflict.kind + ":" + createHash("sha256").update(scope).update(JSON.stringify(conflict)).digest("hex");
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    const ack = ackByKey.get(key);
     conflicts.push({
       ...conflict,
+      key,
       acknowledged: Boolean(ack),
       ...(ack ? { acknowledgedReason: ack.reason } : {}),
     });
@@ -167,6 +168,7 @@ export function evaluateStoryFactConflicts(
       // Detect explicit prompt wording attributing prop possession to a different character
       for (const asset of ws.assets) {
         if (asset.kind !== "character") continue;
+        if (ws.assets.some(other => other.kind === "character" && other.id !== asset.id && other.name === asset.name)) continue;
         if (entitiesMatch(ws, matchedProp.holder, asset.id)) continue;
         const holdPattern = new RegExp(
           `${asset.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^。！？\\n]{0,8}(?:拿着|手持|握着|举着|掏出|拿出|递出)[^。！？\\n]{0,8}${propLabel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
@@ -197,6 +199,24 @@ export function evaluateStoryFactConflicts(
 
   const speakers = collectShotSpeakers(ws, shot);
   for (const segment of speakers) {
+    // If the only matching evidence is a memory or a later discovery, flag
+    // the line for review without surfacing future events as current facts.
+    const missing = new Set<string>();
+    for (const record of projection.allActiveEvents) {
+      const { kind, subject, knowers } = record.event;
+      const later = projection.beforeOrder !== null && record.storyOrder >= projection.beforeOrder;
+      if (record.stale || (kind !== "knowledge" && kind !== "flashback") ||
+          (kind === "knowledge" ? !later : later) || subject.length < 2 ||
+          subjectsMap.has(subject) || missing.has(subject) || !segment.text.includes(subject) ||
+          !knowers.some(name => [...segment.tokens].some(token => entitiesMatch(ws, name, token)))) continue;
+      missing.add(subject);
+      const basis = later ? "知情记录在当前故事时间点之后" : "仅在回忆中有知情记录";
+      pushConflict({
+        key: JSON.stringify([record.id, record.sourceDigest, segment.primaryName, subject]),
+        kind: "character_knowledge", provenance: null, expected: "当前知情尚无依据", actual: `台词提及「${subject}」`,
+        summary: `角色「${segment.primaryName}」提及「${subject}」，但${basis}，请核对本镜是否为刻意安排。`,
+      });
+    }
     for (const [subject, entries] of subjectsMap.entries()) {
       if (!segment.text.includes(subject)) continue;
       const speakerEntries = entries.filter((entry) =>

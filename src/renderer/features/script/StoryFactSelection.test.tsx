@@ -160,6 +160,7 @@ describe("StoryFactSelectionPanel (R53)", () => {
       });
       expect(onChange).toHaveBeenLastCalledWith({
         branch: "主线",
+        shotId: "sh_1",
         events: [{ id: "fact_1", sourceDigest: "dig_1" }],
       });
 

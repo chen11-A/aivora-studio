@@ -19,6 +19,8 @@ export type StoryFactHand = z.infer<typeof StoryFactHandSchema>;
 
 export const StoryFactEventPayloadSchema = z.object({
   kind: StoryFactKindSchema,
+  // Presentation order is optional metadata. Only storyOrder drives the state projection.
+  narrativeOrder: z.number().int().min(0).max(1_000_000_000).optional(),
   subject: OptionalShortText,
   object: OptionalShortText,
   holder: OptionalShortText,
@@ -147,5 +149,7 @@ export type StoryFactBinding = {
 
 export type StoryFactSelection = {
   branch: string;
+  shotId?: string;
+  beforeOrder?: number;
   events: Array<{ id: string; sourceDigest: string }>;
 };

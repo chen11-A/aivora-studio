@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { resolveStoryEntityLabel } from "../../../shared/story-fact-prompt";
 import type { ProjectWorkspace } from "../../../shared/types/domain";
@@ -39,7 +39,7 @@ export function useStoryFactSelectionPanel({
 
   const activeShot = useMemo(() => {
     if (!workspace) return null;
-    return workspace.shots.find((s) => s.id === activeShotId) ?? workspace.shots[0] ?? null;
+    return activeShotId ? workspace.shots.find(s => s.id === activeShotId) ?? null : workspace.shots[0] ?? null;
   }, [workspace, activeShotId]);
 
   const [branches, setBranches] = useState<string[]>(["主线"]);
@@ -55,7 +55,8 @@ export function useStoryFactSelectionPanel({
   // Form state for adding / revising an event
   const [supersedesId, setSupersedesId] = useState<string | null>(null);
   const [storyOrder, setStoryOrder] = useState("10");
-  const [kind, setKind] = useState<StoryFactKind>("possession");
+  const [narrativeOrder, setNarrativeOrder] = useState("");
+  const [kind, setEventKind] = useState<StoryFactKind>("possession");
   const [subject, setSubject] = useState("");
   const [object, setObject] = useState("");
   const [holder, setHolder] = useState("");
@@ -68,18 +69,24 @@ export function useStoryFactSelectionPanel({
   const [evidence, setEvidence] = useState("");
   const [ackReasons, setAckReasons] = useState<Record<string, string>>({});
 
+  const setKind = (next: StoryFactKind) => {
+    if (kind === next) return;
+    // The same form fields have different roles in memories, lies and knowledge.
+    setEventKind(next);
+    setKnowersText("");
+    setHolder("");
+    setFromHolder("");
+    setHand("unknown");
+  };
+
+  const loadVersion = useRef(0);
   useEffect(() => {
-    if (!workspace) return;
-    if (!sourceEpisodeId && workspace.episodes[0]) {
-      setSourceEpisodeId(workspace.episodes[0].id);
-    }
-    if (!sourceSceneId && workspace.scenes[0]) {
-      setSourceSceneId(workspace.scenes[0].id);
-    }
-    if (!sourceShotId && activeShot) {
-      setSourceShotId(activeShot.id);
-    }
-  }, [workspace, activeShot, sourceEpisodeId, sourceSceneId, sourceShotId]);
+    setSourceEpisodeId(activeShot?.episodeId ?? workspace?.episodes[0]?.id ?? "");
+    setSourceSceneId(activeShot?.sceneId ?? "");
+    setSourceShotId(activeShot?.id ?? "");
+    setSupersedesId(null);
+    setAckReasons({});
+  }, [workspace?.project.id, workspace?.episodes[0]?.id, activeShot?.episodeId, activeShot?.sceneId, activeShot?.id]);
 
   const parsedBeforeOrder = useMemo(() => {
     const trimmed = beforeOrderInput.trim();
@@ -89,56 +96,63 @@ export function useStoryFactSelectionPanel({
   }, [beforeOrderInput]);
 
   const loadFacts = useCallback(async () => {
-    if (!workspace || !branch.trim()) return;
+    const version = ++loadVersion.current;
+    setSelectedIds([]);
+    onChange?.(undefined);
+    setProjection(null);
+    setBinding(null);
+    if (!workspace || !branch.trim() || (beforeOrderInput.trim() && parsedBeforeOrder === null)) {
+      setError("请填写分支名称，并将故事时间点留空或填为非负整数。");
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError("");
     try {
       const client = getDesktopClient();
-      const [branchList, proj] = await Promise.all([
+      const [branchList, proj, bound] = await Promise.all([
         client.listStoryFactBranches({ projectId: workspace.project.id }),
         client.listStoryFacts({
           projectId: workspace.project.id,
           branch: branch.trim(),
           beforeOrder: parsedBeforeOrder,
         }),
+        activeShot ? client.getStoryFactBinding({ projectId: workspace.project.id, shotId: activeShot.id }) : null,
       ]);
+      if (version !== loadVersion.current) return;
       setBranches(branchList.includes(branch.trim()) ? branchList : [branch.trim(), ...branchList]);
       setProjection(proj);
-      if (activeShot) {
-        const curBinding = await client.getStoryFactBinding({
-          projectId: workspace.project.id,
-          shotId: activeShot.id,
-        });
-        setBinding(curBinding);
-      } else {
-        setBinding(null);
-      }
+      setBinding(bound);
     } catch (err) {
+      if (version !== loadVersion.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
-  }, [workspace, branch, parsedBeforeOrder, activeShot]);
+  }, [workspace, branch, beforeOrderInput, parsedBeforeOrder, activeShot, onChange]);
 
   useEffect(() => {
-    setSelectedIds([]);
-    onChange?.(undefined);
     void loadFacts();
-  }, [loadFacts, onChange]);
+    return () => { ++loadVersion.current; };
+  }, [loadFacts]);
 
   const handleToggleSelect = (ev: StoryFactEvent) => {
+    if (loading || ev.stale || !projection || projection.branch !== branch.trim() ||
+        projection.beforeOrder !== parsedBeforeOrder || !projection.events.some(item => item.id === ev.id)) return;
     const nextIds = selectedIds.includes(ev.id)
       ? selectedIds.filter((id) => id !== ev.id)
       : [...selectedIds, ev.id];
     setSelectedIds(nextIds);
-    if (!projection || !onChange) return;
+    if (!onChange) return;
     const chosen = nextIds
-      .map((id) => projection.allActiveEvents.find((item) => item.id === id))
+      .map((id) => projection.events.find((item) => item.id === id && !item.stale))
       .filter((item): item is StoryFactEvent => Boolean(item));
     onChange(
       chosen.length > 0
         ? {
             branch: branch.trim(),
+            ...(activeShot ? { shotId: activeShot.id } : {}),
+            ...(parsedBeforeOrder !== null ? { beforeOrder: parsedBeforeOrder } : {}),
             events: chosen.map(({ id, sourceDigest }) => ({ id, sourceDigest })),
           }
         : undefined,
@@ -147,9 +161,12 @@ export function useStoryFactSelectionPanel({
 
   const handleSubmitEvent = async () => {
     if (!workspace) return;
+    const version = loadVersion.current;
     const orderNum = Number(storyOrder);
-    if (!Number.isInteger(orderNum) || orderNum < 0) {
-      setError("故事顺序必须为非负整数。");
+    const appearance = narrativeOrder.trim() ? Number(narrativeOrder) : undefined;
+    if (!storyOrder.trim() || !Number.isInteger(orderNum) || orderNum < 0 ||
+        (appearance !== undefined && (!Number.isInteger(appearance) || appearance < 0))) {
+      setError("发生顺序和可选的讲述顺序均须为非负整数。");
       return;
     }
     setLoading(true);
@@ -160,13 +177,14 @@ export function useStoryFactSelectionPanel({
         .split(/[,，、\s]+/)
         .map((s) => s.trim())
         .filter(Boolean);
-      const updated = await getDesktopClient().appendStoryFact({
+      await getDesktopClient().appendStoryFact({
         projectId: workspace.project.id,
         branch: branch.trim(),
         storyOrder: orderNum,
         ...(supersedesId ? { supersedesId } : {}),
         event: {
           kind,
+          ...(appearance === undefined ? {} : { narrativeOrder: appearance }),
           subject: subject.trim(),
           object: object.trim(),
           holder: holder.trim(),
@@ -179,7 +197,7 @@ export function useStoryFactSelectionPanel({
           evidence: evidence.trim(),
         },
       });
-      setProjection(updated);
+      if (version !== loadVersion.current) return;
       setStatusMessage(
         supersedesId
           ? `已修订分支「${branch.trim()}」序 #${orderNum} 的事件（旧版本已保留在历史记录中）。`
@@ -188,18 +206,21 @@ export function useStoryFactSelectionPanel({
       setSupersedesId(null);
       setEvidence("");
       setStoryOrder(String(orderNum + 10));
+      setNarrativeOrder("");
       await loadFacts();
     } catch (err) {
+      if (version !== loadVersion.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
   };
 
   const startRevision = (ev: StoryFactEvent) => {
     setSupersedesId(ev.id);
     setStoryOrder(String(ev.storyOrder));
-    setKind(ev.event.kind);
+    setNarrativeOrder(ev.event.narrativeOrder?.toString() ?? "");
+    setEventKind(ev.event.kind);
     setSubject(ev.event.subject);
     setObject(ev.event.object);
     setHolder(ev.event.holder);
@@ -214,7 +235,9 @@ export function useStoryFactSelectionPanel({
   };
 
   const handleBindActiveShot = async () => {
-    if (!workspace || !activeShot) return;
+    if (!workspace || !activeShot || !projection || projection.branch !== branch.trim() ||
+        projection.beforeOrder !== parsedBeforeOrder) return;
+    const version = loadVersion.current;
     const targetBeforeOrder =
       parsedBeforeOrder ??
       (projection?.allActiveEvents.length
@@ -231,6 +254,7 @@ export function useStoryFactSelectionPanel({
         branch: branch.trim(),
         beforeOrder: targetBeforeOrder,
       });
+      if (version !== loadVersion.current) return;
       const saved = await client.saveStoryFactBinding({
         projectId: workspace.project.id,
         shotId: activeShot.id,
@@ -238,19 +262,22 @@ export function useStoryFactSelectionPanel({
         beforeOrder: targetBeforeOrder,
         expectedDigest: preview.snapshotDigest,
       });
+      if (version !== loadVersion.current) return;
       setBinding(saved);
       setStatusMessage(
         `已为镜头「${activeShot.title}」绑定分支「${saved.branch}」时间点 < ${saved.beforeOrder}。${saved.message}`,
       );
     } catch (err) {
+      if (version !== loadVersion.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
   };
 
   const handleAckException = async (conflictKey: string, clear = false) => {
     if (!workspace || !activeShot) return;
+    const version = loadVersion.current;
     const reason = (ackReasons[conflictKey] ?? "剧情刻意安排").trim();
     setLoading(true);
     setError("");
@@ -262,12 +289,14 @@ export function useStoryFactSelectionPanel({
         reason,
         clear,
       });
+      if (version !== loadVersion.current) return;
       setBinding(updated);
       setStatusMessage(clear ? "已取消作者例外确认。" : "已确认为作者例外，计划检查将不再提示此冲突。");
     } catch (err) {
+      if (version !== loadVersion.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
   };
 
@@ -283,6 +312,7 @@ export function useStoryFactSelectionPanel({
     onChange, workspace, activeShot, branches, branch, setBranch, beforeOrderInput,
     setBeforeOrderInput, projection, binding, selectedIds, loading, statusMessage, error,
     supersedesId, setSupersedesId, storyOrder, setStoryOrder, kind, setKind, subject, setSubject,
+    narrativeOrder, setNarrativeOrder, sourceSceneId, setSourceSceneId, sourceShotId, setSourceShotId,
     object, setObject, holder, setHolder, fromHolder, setFromHolder, knowersText, setKnowersText,
     sourceEpisodeId, setSourceEpisodeId, evidence, setEvidence, ackReasons, setAckReasons,
     loadFacts, handleToggleSelect, handleSubmitEvent, startRevision, handleBindActiveShot,

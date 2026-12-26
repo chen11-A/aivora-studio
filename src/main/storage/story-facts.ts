@@ -51,7 +51,7 @@ export function computeStoryFactSourceDigest(
         (item) => item.id === payload.sourceShotId && item.episodeId === episode.id,
       )
     : null;
-  if (payload.sourceShotId && !shot) return null;
+  if (payload.sourceShotId && (!shot || (scene && shot.sceneId !== scene.id))) return null;
 
   const entityTokens = [
     payload.object,
@@ -120,6 +120,18 @@ function validateEventSemantics(payload: StoryFactEventPayload): void {
   }
 }
 
+function characterId(ws: ProjectWorkspace, token: string): string | null {
+  const characters = ws.assets.filter(a => a.kind === "character");
+  if (characters.some(a => a.id === token)) return token;
+  const matches = characters.filter(a => a.name === token);
+  return matches.length > 1 ? null : matches[0]?.id ?? token;
+}
+
+function ambiguousCharacter(ws: ProjectWorkspace, payload: StoryFactEventPayload) {
+  return [payload.holder, payload.fromHolder, ...payload.knowers]
+    .find(token => token && characterId(ws, token) === null);
+}
+
 function parseRow(ws: ProjectWorkspace, row: StoryFactRow): StoryFactEvent {
   const payload = StoryFactEventPayloadSchema.parse(JSON.parse(row.event_json));
   const currentDigest = computeStoryFactSourceDigest(ws, payload);
@@ -130,7 +142,7 @@ function parseRow(ws: ProjectWorkspace, row: StoryFactRow): StoryFactEvent {
     storyOrder: row.story_order,
     event: payload,
     sourceDigest: row.source_digest,
-    stale: currentDigest === null || currentDigest !== row.source_digest,
+    stale: currentDigest === null || currentDigest !== row.source_digest || Boolean(ambiguousCharacter(ws, payload)),
     createdAt: row.created_at,
     supersededBy: row.superseded_by,
   };
@@ -168,6 +180,7 @@ function listInDb(
     allActiveEvents: active,
     history,
     beforeOrder,
+    resolveCharacter: token => characterId(ws, token) ?? token,
   });
 }
 
@@ -218,6 +231,8 @@ export function appendStoryFact(
 
   const ws = projects.openProject(input.projectId);
   const e = input.event;
+  const ambiguous = ambiguousCharacter(ws, e);
+  if (ambiguous) throw new Error(`角色「${ambiguous}」有重名，请指定对应的角色资产 ID。`);
   if (e.kind === "character_emotion" || e.kind === "character_relation") {
     if (e.knowers.length || e.hand !== "unknown") throw new Error("情绪和关系事件不能混入手别或知情人。");
     const relation = e.kind === "character_relation";

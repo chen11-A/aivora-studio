@@ -2,6 +2,7 @@ import { storyFactPromptRecord } from "../../shared/story-fact-prompt";
 import type { StoryFactSelection } from "../../shared/types/story-facts";
 import type { ProjectStore } from "../storage/project-store";
 import { listStoryFacts } from "../storage/story-facts";
+import { currentStoryFactBinding } from "../storage/story-fact-bindings";
 
 /**
  * Only the non-stale entries individually selected by the author are formatted for model context.
@@ -19,10 +20,19 @@ export function resolveAuthorizedStoryContext(
   ) {
     throw new Error("故事事实选择无效，请重新预览。");
   }
-  const projection = listStoryFacts(projects, projectId, selection.branch);
   const ws = projects.openProject(projectId);
+  if (selection.shotId !== undefined && !ws.shots.some(shot => shot.id === selection.shotId)) {
+    throw new Error("所选镜头已变化，请重新预览。");
+  }
+  const bound = selection.shotId ? currentStoryFactBinding(projects, projectId, selection.shotId, ws) : null;
+  const beforeOrder = selection.beforeOrder ?? bound?.beforeOrder ?? null;
+  if (bound && (bound.branch !== selection.branch.trim() ||
+      (beforeOrder !== null && beforeOrder > bound.beforeOrder))) {
+    throw new Error("所选故事事实超出镜头绑定的分支或时间点，请重新预览。");
+  }
+  const projection = listStoryFacts(projects, projectId, selection.branch, { beforeOrder, workspace: ws });
   const selected = selection.events.map((item) => {
-    const event = projection.allActiveEvents.find((candidate) => candidate.id === item.id);
+    const event = projection.events.find((candidate) => candidate.id === item.id);
     if (!event || event.stale || event.sourceDigest !== item.sourceDigest) {
       throw new Error("所选故事事实或其出处已变化，请重新预览并确认。");
     }

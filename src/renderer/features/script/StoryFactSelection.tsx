@@ -11,13 +11,16 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
     onChange, workspace, activeShot, branches, branch, setBranch, beforeOrderInput,
     setBeforeOrderInput, projection, binding, selectedIds, loading, statusMessage, error,
     supersedesId, setSupersedesId, storyOrder, setStoryOrder, kind, setKind, subject, setSubject,
+    narrativeOrder, setNarrativeOrder, sourceSceneId, setSourceSceneId, sourceShotId, setSourceShotId,
     object, setObject, holder, setHolder, fromHolder, setFromHolder, knowersText, setKnowersText,
     sourceEpisodeId, setSourceEpisodeId, evidence, setEvidence, ackReasons, setAckReasons,
     loadFacts, handleToggleSelect, handleSubmitEvent, startRevision, handleBindActiveShot,
     handleAckException, labelEntity, labelEpisode, labelScene,
   } = model;
   const roleEvent = kind === "character_emotion" || kind === "character_relation";
-  const choices = workspace.assets.filter(a => a.kind === "character").map(a => <option key={a.id} value={a.id}>{a.name}</option>);
+  const characters = workspace.assets.filter(a => a.kind === "character");
+  const choices = characters.map(a => <option key={a.id} value={a.id}>{labelEntity(a.id)}</option>);
+  const duplicates = characters.filter(a => characters.some(b => b.id !== a.id && b.name === a.name));
 
   return (
     <div className="space-y-4 text-[12px]" data-testid="story-fact-selection">
@@ -35,7 +38,7 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
           </button>
         </div>
         <p className="text-[11px] text-[var(--text-muted)]">
-          谎言不使角色知情成立；闪回不改变当前道具持有。每条持有与知情结论均可追溯至分集/场次与出处；冲突仅作非阻断提示，作者可确认为例外。
+          按故事发生顺序推导状态。讲述顺序只记录观众何时看到。回忆不改变当前持有人，也不代表角色现在知情。谎言不算知情依据。
         </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -57,7 +60,7 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
           </label>
           <label className="block space-y-1">
             <span className="text-[11px] text-[var(--text-secondary)]">
-              投影时间点 beforeOrder（留空表示全部）
+              只看发生顺序早于此数的事实（留空看全部）
             </span>
             <input
               type="number"
@@ -187,7 +190,7 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
                           type="checkbox"
                           checked={selectedIds.includes(ev.id)}
                           disabled={
-                            ev.stale ||
+                            loading || ev.stale || !projection.events.some(item => item.id === ev.id) ||
                             (selectedIds.length >= 20 && !selectedIds.includes(ev.id))
                           }
                           onChange={() => handleToggleSelect(ev)}
@@ -196,7 +199,8 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
                       )}
                       <div className="min-w-0">
                         <div className="font-medium text-[var(--text-primary)]">
-                          序#{ev.storyOrder} · {KIND_LABELS[ev.event.kind]}
+                          发生 #{ev.storyOrder} · 讲述 {ev.event.narrativeOrder ?? "未标注"} · {KIND_LABELS[ev.event.kind]}
+                          {projection.beforeOrder !== null && ev.storyOrder >= projection.beforeOrder && " · 时间点外，未计入"}
                           {ev.stale && (
                             <span className="ml-1.5 text-[10px] text-[var(--accent-amber-text)]">
                               来源文本已变化
@@ -254,7 +258,7 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
               type="button"
               data-testid="btn-bind-story-fact"
               className="btn-secondary text-[11px]"
-              disabled={loading}
+              disabled={loading || !projection}
               onClick={() => void handleBindActiveShot()}
             >
               绑定当前分支与时间点
@@ -358,33 +362,25 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
               ))}
             </select>
           </label>
-          <label className="block space-y-1">
-            <span className="text-[11px] text-[var(--text-secondary)]">故事顺序 (storyOrder)</span>
-            <input
-              type="number"
-              min={0}
-              aria-label="故事顺序"
-              disabled={Boolean(supersedesId)}
-              value={storyOrder}
-              onChange={(e) => setStoryOrder(e.target.value)}
-              className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-1 text-[12px] disabled:opacity-60"
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-[11px] text-[var(--text-secondary)]">来源分集</span>
-            <select
-              aria-label="来源分集"
-              value={sourceEpisodeId}
-              onChange={(e) => setSourceEpisodeId(e.target.value)}
-              className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-1 text-[12px]"
-            >
-              {workspace.episodes.map((ep) => (
-                <option key={ep.id} value={ep.id}>
-                  {ep.title}
-                </option>
-              ))}
-            </select>
-          </label>
+          <label>故事发生顺序<input className="input-field" type="number" min={0} aria-label="故事顺序"
+            disabled={Boolean(supersedesId)} value={storyOrder} onChange={e => setStoryOrder(e.target.value)} /></label>
+          <label>讲述顺序（可选）<input className="input-field" type="number" min={0} aria-label="讲述顺序"
+            value={narrativeOrder} onChange={e => setNarrativeOrder(e.target.value)} placeholder="观众看到的先后" /></label>
+          <label>来源分集<select className="input-field" aria-label="来源分集" value={sourceEpisodeId}
+            onChange={e => { setSourceEpisodeId(e.target.value); setSourceSceneId(""); setSourceShotId(""); }}>
+            {workspace.episodes.map(ep => <option key={ep.id} value={ep.id}>{ep.title}</option>)}
+          </select></label>
+          <label>来源场次<select className="input-field" value={sourceSceneId}
+            onChange={e => { setSourceSceneId(e.target.value); setSourceShotId(""); }}>
+            <option value="">仅标分集</option>
+            {workspace.scenes.filter(s => s.episodeId === sourceEpisodeId).map(s => <option key={s.id} value={s.id}>{s.title}</option>)}
+          </select></label>
+          <label>来源镜头<select className="input-field" value={sourceShotId} disabled={!sourceSceneId}
+            onChange={e => setSourceShotId(e.target.value)}>
+            <option value="">未指定</option>
+            {workspace.shots.filter(s => s.sceneId === sourceSceneId && s.episodeId === sourceEpisodeId)
+              .map(s => <option key={s.id} value={s.id}>{s.title}</option>)}
+          </select></label>
         </div>
 
         {roleEvent ? <div className="grid grid-cols-2 gap-2">
@@ -393,6 +389,7 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
           <label>状态维度<input className="input-field" value={subject} placeholder="例如信任度" onChange={e => setSubject(e.target.value)} /></label>
           <label>当前状态<input className="input-field" value={object} placeholder="例如保持防备" onChange={e => setObject(e.target.value)} /></label>
         </div> : <>
+        {duplicates.length > 0 && <p>同名角色请填写括号内的 ID。{duplicates.map(a => labelEntity(a.id)).join("、")}</p>}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <label className="block space-y-1">
             <span className="text-[11px] text-[var(--text-secondary)]">道具 / 对象 (object)</span>
@@ -440,9 +437,9 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
           </label>
         </div>
 
-        <label className="block space-y-1">
+        {["knowledge", "lie", "flashback"].includes(kind) && <label className="block space-y-1">
           <span className="text-[11px] text-[var(--text-secondary)]">
-            知情角色 / 谎言受众 (knowers，逗号分隔)
+            {kind === "flashback" ? "回忆中的知情角色（不计入现状）" : kind === "lie" ? "谎言受众" : "知情角色"}，逗号分隔
           </span>
           <input
             type="text"
@@ -452,8 +449,7 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
             onChange={(e) => setKnowersText(e.target.value)}
             className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-1 text-[12px]"
           />
-        </label>
-
+        </label>}
         </>}
         <label className="block space-y-1">
           <span className="text-[11px] text-[var(--text-secondary)]">出处证据 (evidence，必填)</span>

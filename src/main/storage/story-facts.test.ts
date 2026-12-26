@@ -280,6 +280,11 @@ describe("R53 cross-episode story facts, projection, provenance & revision histo
     });
     expect(ctx).toContain("暗格位置");
     expect(ctx).toContain("沈默");
+    expect(() => resolveAuthorizedStoryContext(store, projectId, {
+      branch: "主线",
+      beforeOrder: activeRev.storyOrder,
+      events: [{ id: activeRev.id, sourceDigest: activeRev.sourceDigest }],
+    })).toThrow(/已变化/);
 
     // Changing actual narrative scriptText marks fact stale and prevents stale disclosure
     store.updateEpisode({

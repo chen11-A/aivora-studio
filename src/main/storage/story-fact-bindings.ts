@@ -1,11 +1,10 @@
 import { createHash } from "node:crypto";
-import { resolveShotContinuityPlan } from "../../shared/shot-seam-helpers";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import type { StoryFactBinding, StoryFactConflict, StoryFactExceptionAck, StoryFactProjection } from "../../shared/types/story-facts";
 import type { ProjectStore } from "./project-store";
 import type { SqliteDriver } from "./sqlite-driver";
 import { listStoryFacts } from "./story-facts";
-import { evaluateStoryFactConflicts } from "./story-fact-conflicts";
+import { evaluateStoryFactConflicts, storyFactScopeDigest } from "./story-fact-conflicts";
 export { evaluateStoryFactConflicts } from "./story-fact-conflicts";
 
 type BindingRow = {
@@ -34,37 +33,12 @@ function parseAcks(raw: string | null | undefined): StoryFactExceptionAck[] {
         Boolean(item) &&
         typeof item === "object" &&
         typeof (item as StoryFactExceptionAck).conflictKey === "string" &&
-        typeof (item as StoryFactExceptionAck).reason === "string" &&
+        typeof (item as StoryFactExceptionAck).reason === "string" && Boolean((item as StoryFactExceptionAck).reason.trim()) &&
         typeof (item as StoryFactExceptionAck).acknowledgedAt === "string",
     );
   } catch {
     return [];
   }
-}
-
-function buildBindingSnapshotDigest(input: {
-  branch: string;
-  beforeOrder: number;
-  projection: StoryFactProjection;
-  shot: Shot;
-}): string {
-  const continuityIn = resolveShotContinuityPlan(input.shot)?.continuityIn ?? null;
-  return createHash("sha256")
-    .update(
-      JSON.stringify({
-        branch: input.branch,
-        beforeOrder: input.beforeOrder,
-        eventIds: input.projection.events.map((e) => [e.id, e.sourceDigest, e.stale]),
-        shotId: input.shot.id,
-        propAssetIds: input.shot.propAssetIds ?? [],
-        speaker: input.shot.speaker,
-        speakerAssetId: input.shot.speakerAssetId,
-        dialogue: input.shot.dialogue,
-        subtitle: input.shot.subtitle,
-        continuityIn,
-      }),
-    )
-    .digest("hex");
 }
 
 function readExistingAcks(
@@ -90,11 +64,13 @@ function assembleBinding(params: {
   acknowledgedExceptions: StoryFactExceptionAck[];
   updatedAt: string;
 }): StoryFactBinding {
+  const scope = storyFactScopeDigest(params.ws, params.shot, params.projection);
   const conflicts = evaluateStoryFactConflicts(
     params.ws,
     params.shot,
     params.projection,
     params.acknowledgedExceptions,
+    scope,
   );
   const unacknowledgedCount = conflicts.filter((c) => !c.acknowledged).length;
   const status: StoryFactBinding["status"] =
@@ -103,12 +79,8 @@ function assembleBinding(params: {
       : conflicts.length > 0
         ? "acknowledged"
         : "clear";
-  const snapshotDigest = buildBindingSnapshotDigest({
-    branch: params.branch,
-    beforeOrder: params.beforeOrder,
-    projection: params.projection,
-    shot: params.shot,
-  });
+  const snapshotDigest = createHash("sha256").update(scope)
+    .update(JSON.stringify(conflicts.map(c => [c.key, c.acknowledged]))).digest("hex");
   const message =
     status === "notice"
       ? `检测到 ${unacknowledgedCount} 处与故事事实投影不一致（提示项，不阻断生成；如属刻意安排可确认为作者例外）。`
@@ -126,7 +98,7 @@ function assembleBinding(params: {
     status,
     conflicts,
     unacknowledgedCount,
-    acknowledgedExceptions: params.acknowledgedExceptions,
+    acknowledgedExceptions: params.acknowledgedExceptions.filter(ack => conflicts.some(c => c.key === ack.conflictKey)),
     summary: params.projection.events.map(
       (ev) =>
         `#${ev.storyOrder} · ${ev.event.kind} · ${ev.event.subject || ev.event.object} · ${ev.event.evidence}${ev.stale ? "（来源已变）" : ""}`,
@@ -261,7 +233,7 @@ export function acknowledgeStoryFactException(
   if (!input.clear && !reason) {
     throw new Error("确认作者例外时请填写简短原因。");
   }
-  projects.withProjectDb(input.projectId, (db) => {
+  projects.withProjectDb(input.projectId, (db) => db.transaction(() => {
     const row = db.get<BindingRow>(
       "SELECT * FROM story_fact_shot_bindings WHERE project_id = ? AND shot_id = ?",
       input.projectId,
@@ -269,6 +241,10 @@ export function acknowledgeStoryFactException(
     );
     if (!row) {
       throw new Error("该镜头尚未绑定故事事实分支与时间点，请先保存绑定。");
+    }
+    const current = currentStoryFactBinding(projects, input.projectId, input.shotId);
+    if (!current?.conflicts.some(c => c.key === conflictKey)) {
+      throw new Error("冲突依据已变化，请刷新后重新核对本镜的作者例外。");
     }
     const existing = parseAcks(row.acknowledged_exceptions_json).filter(
       (item) => item.conflictKey !== conflictKey,
@@ -290,7 +266,7 @@ export function acknowledgeStoryFactException(
       input.projectId,
       input.shotId,
     );
-  });
+  }));
   const updated = currentStoryFactBinding(projects, input.projectId, input.shotId);
   if (!updated) throw new Error("无法读取更新后的故事事实绑定。");
   return updated;

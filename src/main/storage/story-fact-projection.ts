@@ -34,6 +34,7 @@ export function projectStoryFacts(params: {
   allActiveEvents: StoryFactEvent[];
   history?: StoryFactEvent[];
   beforeOrder?: number | null;
+  resolveCharacter?: (token: string) => string;
 }): StoryFactProjection {
   const beforeOrder =
     params.beforeOrder !== undefined && params.beforeOrder !== null ? params.beforeOrder : null;
@@ -84,8 +85,9 @@ export function projectStoryFacts(params: {
     }
     if (ev.kind === "knowledge") {
       const subject = ev.subject.trim();
-      for (const character of ev.knowers) {
-        const key = `${character}\0${subject}`;
+      for (const name of ev.knowers) {
+        const character = params.resolveCharacter?.(name) ?? name;
+        const key = JSON.stringify([character, subject]);
         const prev = knowledge.get(key);
         const trail = [...(prev?.trail ?? []), provenance];
         if (record.stale) {
@@ -115,8 +117,9 @@ export function projectStoryFacts(params: {
     if (ev.kind === "lie") {
       const subject = ev.subject.trim();
       const liar = ev.fromHolder.trim() || ev.holder.trim() || null;
-      for (const listener of ev.knowers) {
-        const key = `${listener}\0${subject}`;
+      for (const name of ev.knowers) {
+        const listener = params.resolveCharacter?.(name) ?? name;
+        const key = JSON.stringify([listener, subject]);
         const prev = knowledge.get(key);
         const trail = [...(prev?.trail ?? []), provenance];
         if (prev?.knowsTruth) {
@@ -131,8 +134,8 @@ export function projectStoryFacts(params: {
             character: listener,
             subject,
             knowsTruth: false,
-            status: "deceived",
-            liedBy: liar,
+            status: record.stale ? "unknown" : "deceived",
+            liedBy: record.stale ? null : liar,
             provenance,
             trail,
           });
