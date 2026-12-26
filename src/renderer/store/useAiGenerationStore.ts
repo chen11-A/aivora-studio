@@ -264,6 +264,8 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       if (!plan || plan.flowExportOnly || !plan.canRun || get().runningJob) return;
       if (pendingPlanSession === null || !isCurrentStudioSession(pendingPlanSession, plan.projectId)) { set({ pendingPlan: null }); return; }
       const session = studioSessionToken();
+      if (!(await flushEdits("确认生成")) || get().pendingPlan !== plan || get().runningJob ||
+          !isCurrentStudioSession(session, plan.projectId)) return;
       pendingPlanSession = null;
       set({ runningJob: true, pendingPlan: null });
       showToast(`已开始后台生成「${plan.shotTitle}」，你可以继续编辑其他镜头`);
@@ -377,12 +379,16 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       if (!plan || !plan.canRun) return;
       if (pendingBatchSession === null || !isCurrentStudioSession(pendingBatchSession, plan.projectId)) { set({ pendingBatchPlan: null }); return; }
       const session = pendingBatchSession;
+      if (!(await flushEdits("确认批量生成")) || get().pendingBatchPlan !== plan ||
+          pendingBatchSession !== session || !isCurrentStudioSession(session, plan.projectId)) return;
+      pendingBatchSession = null;
       try {
         const snap = await client.startBatchRun(plan);
         if (!isCurrentStudioSession(session, plan.projectId)) return;
         set({ batchProgress: snap });
         showToast(`已启动批量补齐（共 ${snap.totalCount} 镜，并发 2 路）`);
       } catch (err) {
+        if (get().pendingBatchPlan === plan) set({ pendingBatchPlan: null });
         showToast(err instanceof Error ? err.message : "启动批量生成失败");
       }
     },

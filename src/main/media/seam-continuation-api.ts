@@ -1,3 +1,4 @@
+import { approvalEditBasis } from "../jobs/approval-edit-basis";
 import { checkSeamFrameReview, resolveSeamAssetTarget } from "./seam-frame-review";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -242,6 +243,7 @@ export async function submitSeamContinuationViaApi(
     .digest("hex");
 
   const plan: GenerationPlan = {
+    editBasis: approvalEditBasis(targetShot),
     planId: `pln_${randomUUID().replaceAll("-", "").slice(0, 10)}`,
     projectId: input.projectId, shotId: targetShot.id, assetId: null,
     shotTitle: `接缝补拍（镜 ${analysis.prevShotIndex}→${analysis.nextShotIndex}）`,

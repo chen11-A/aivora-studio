@@ -172,8 +172,8 @@ export async function executeQueuedMultiSpeech(input: {
         }),
       newJobId: jobId,
       expectedTotalQuotedCents: snapshot.speechQuoteCents,
+      assertApproved: input.assertApproved,
       assertNotCancelled: () => {
-        input.assertApproved();
         if (cancel.controller.signal.aborted) throw new Error("任务已停止，未发送后续对白");
       },
       onDispatch: () => {
@@ -198,6 +198,7 @@ export async function runMultiSpeechJob(input: {
   recoverOnly?: boolean;
   newJobId?: string;
   assertNotCancelled?: () => void;
+  assertApproved?: () => void;
   onDispatch?: () => void;
   expectedTotalQuotedCents?: number;
 }): Promise<JobExecutionResult> {
@@ -295,7 +296,7 @@ export async function runMultiSpeechJob(input: {
       modelId: snapshot.modelId,
       providerLabel: snapshot.providerLabel,
       fetcher: input.fetcher,
-      assertCurrent,
+      assertCurrent: () => { assertCurrent(); input.assertApproved?.(); },
       recoverOnly: input.recoverOnly,
       onDispatch: input.onDispatch,
     });

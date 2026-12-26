@@ -1,3 +1,4 @@
+import { approvalEditBasis } from "../jobs/approval-edit-basis";
 import { evaluateFirstLastFeasibility } from "../../shared/first-last-feasibility";
 import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "../../shared/script-sync";
 import { buildPreprodChecks } from "./preprod-check-summary";
@@ -420,6 +421,7 @@ export function buildGenerationPlan(params: {
     projectId: input.projectId,
     shotId: input.shotId,
     assetId: input.assetId ?? null,
+    editBasis: shot ? approvalEditBasis(shot) : undefined,
     shotTitle: portraitInfo
       ? portraitInfo.title
       : isEndFrameImage
