@@ -1,11 +1,9 @@
 /**
  * Volatile UI tracker for unsaved single-shot performance sheet edits.
  *
- * Formal copy ("复制给 Flow" / "复制开 Flow") and external pack export MUST
- * always use the persisted `shot.performanceSheet`, never an unsaved draft.
- * When a shot has unsaved performance-sheet edits, all formal outlets prompt
- * the user to save first so the copied/exported text never silently diverges
- * from what the user is editing on screen.
+ * Formal handoff and pack export use persisted data only. While the editor
+ * holds an unsaved draft or is awaiting a save receipt, prevent either
+ * shortcut from silently reusing the last persisted sheet.
  */
 
 const unsavedPerformanceSheetShotIds = new Set<string>();
@@ -40,20 +38,20 @@ export function guardFormalPerformanceSheetCopy(opts: {
     return {
       allowed: false,
       reason: opts.hasSavedSheet
-        ? "表演单有未保存修改，请先点「保存表演单」后再复制（仅试测可用「复制草稿」）"
-        : "表演单尚未保存，请先点「采纳保存」后再复制（仅试测可用「复制草稿」）",
+        ? "表演单有未保存修改，请先点「保存表演单」后再转交 Flow（编辑可用「复制草稿」）"
+        : "表演单尚未保存，请先点「采纳保存」后再转交 Flow（编辑可用「复制草稿」）",
     };
   }
   if (!opts.hasSavedSheet) {
     return {
       allowed: false,
-      reason: "请先点「采纳保存」后再按表演单复制给 Flow",
+      reason: "请先点「采纳保存」后再转交 Flow",
     };
   }
   if (opts.isPersistedStale) {
     return {
       allowed: false,
-      reason: "表演单待复核，请先点「确认继续沿用」或「重新生成」后再按表演单复制",
+      reason: "表演单待复核，请先点「确认继续沿用」或「重新生成」后再转交 Flow",
     };
   }
   return { allowed: true };

@@ -3,10 +3,9 @@ import { AlertTriangle, Clapperboard, Loader2, RefreshCw, X } from "lucide-react
 import {
   computePerformanceSheetDependencyDigest,
   evaluatePerformanceSheetState,
-  formatFlowPromptForShot,
+  compilePerformanceSheetPrompt,
 } from "@shared/performance-sheet";
 import { buildShotEndFramePrompt } from "@shared/prompt-compiler";
-import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "@shared/script-sync";
 import type { Shot } from "@shared/types/domain";
 import {
   recommendPerformanceProfile,
@@ -16,17 +15,14 @@ import {
 } from "@shared/types/performance-sheet";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
-import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
+import { flushPendingSaves, studioSessionToken, useStudioStore } from "../../store/useStudioStore";
 import {
-  guardFormalPerformanceSheetCopy,
   isPerformanceSheetProposalStale,
   markPerformanceSheetDraftDirty,
   persistPerformanceSheetHonest,
 } from "./performance-sheet-draft-state";
 import { PerformanceProfileStrip, ShotPerformanceSheetFields } from "./ShotPerformanceSheetFields";
 import { ShotPerformanceSheetFooter } from "./ShotPerformanceSheetFooter";
-
-const GOOGLE_FLOW_URL = "https://flow.google.com/";
 
 export function ShotPerformanceSheetBox(props: {
   currentShot: Shot;
@@ -37,6 +33,7 @@ export function ShotPerformanceSheetBox(props: {
   const workspace = useStudioStore((s) => s.workspace);
   const editShot = useStudioStore((s) => s.editShot);
   const showToast = useStudioStore((s) => s.showToast);
+  const openGenerationConfirm = useAiGenerationStore((s) => s.openGenerationConfirm);
   const openEndFrameConfirm = useAiGenerationStore((s) => s.openEndFrameConfirm);
 
   const recommendedProfile = recommendPerformanceProfile(currentShot);
@@ -49,6 +46,8 @@ export function ShotPerformanceSheetBox(props: {
   const [dirty, setDirty] = useState(false);
   const [copiedMode, setCopiedMode] = useState<string | null>(null);
 
+  const session = studioSessionToken();
+  const draftOwner = useRef({ session, shotId: currentShot.id });
   const genSeqRef = useRef(0);
   const activeShotIdRef = useRef(currentShot.id);
   const currentDigest = workspace ? computePerformanceSheetDependencyDigest(workspace, currentShot) : "";
@@ -57,17 +56,21 @@ export function ShotPerformanceSheetBox(props: {
   activeDigestRef.current = currentDigest;
 
   useEffect(() => {
+    // Polling can replace the persisted object while a local draft is open.
+    // Never drop the dirty guard or overwrite that draft on a same-shot refresh.
+    if (dirty && draftOwner.current.session === session && draftOwner.current.shotId === currentShot.id) return;
+    draftOwner.current = { session, shotId: currentShot.id };
     setDraft(currentShot.performanceSheet ?? null);
     setSelectedProfile(currentShot.performanceSheet?.profile ?? recommendPerformanceProfile(currentShot));
     setDirty(false);
     setLoading(false);
     genSeqRef.current += 1;
-  }, [currentShot.id, currentShot.performanceSheet]);
+  }, [session, currentShot.id, currentShot.performanceSheet]);
 
   useEffect(() => {
-    markPerformanceSheetDraftDirty(currentShot.id, dirty);
+    markPerformanceSheetDraftDirty(currentShot.id, dirty || saving);
     return () => markPerformanceSheetDraftDirty(currentShot.id, false);
-  }, [currentShot.id, dirty]);
+  }, [currentShot.id, dirty, saving]);
 
   if (!open || !workspace) return null;
 
@@ -259,52 +262,6 @@ export function ShotPerformanceSheetBox(props: {
     return true;
   }
 
-  async function handleCopyForFlow(useSheet: boolean, openFlow: boolean) {
-    if (!workspace) return;
-    if (evaluateEpisodeScriptSyncStatus(workspace, currentShot.episodeId).isStale) {
-      showToast(STALE_SCRIPT_GENERATION_MESSAGE, 4400);
-      return;
-    }
-    if (useSheet) {
-      const check = guardFormalPerformanceSheetCopy({ dirty, hasSavedSheet, isPersistedStale });
-      if (!check.allowed) {
-        showToast(check.reason, 4200);
-        return;
-      }
-    }
-    // Formal Flow copy/open strictly reads persisted `currentShot.performanceSheet` (never unsaved draft).
-    const resolved = formatFlowPromptForShot({
-      workspace,
-      shot: currentShot,
-      mode: useSheet ? "performance_sheet" : "plain",
-    });
-    const copied = await writeClipboard(
-      resolved.prompt,
-      `${useSheet ? "sheet" : "plain"}-${openFlow ? "open" : "copy"}`,
-    );
-    if (!copied) {
-      showToast(
-        openFlow
-          ? "剪贴板写入失败，已取消打开 Flow（避免带入上一次提示词）"
-          : "剪贴板写入失败，请手动选中文本复制",
-        4400,
-      );
-      return;
-    }
-    if (openFlow) {
-      await client.configureDownloadWatch({ enabled: true, projectId: workspace.project.id });
-      await client.openExternalUrl(GOOGLE_FLOW_URL);
-      showToast(
-        useSheet
-          ? "已复制已保存的表演单提示词并打开 Google Flow，下载完成后将自动提示回流"
-          : "已按原画面描述复制并打开 Google Flow（未使用表演单）",
-        4200,
-      );
-    } else {
-      showToast(useSheet ? "已复制已保存的表演单提示词（与外采包版本一致）" : "已复制原画面描述提示词");
-    }
-  }
-
   async function handleCopyDraftOnly() {
     if (!workspace || !draft) return;
     const cleaned = buildCleanSheet(draft);
@@ -312,18 +269,13 @@ export function ShotPerformanceSheetBox(props: {
       showToast("至少需要保留 1 条可见动作节拍");
       return;
     }
-    const resolved = formatFlowPromptForShot({
-      workspace,
-      shot: currentShot,
-      mode: "performance_sheet",
-      overrideSheet: cleaned,
-    });
-    const copied = await writeClipboard(resolved.prompt, "draft-copy");
+    const draftPrompt = compilePerformanceSheetPrompt(workspace, currentShot, cleaned);
+    const copied = await writeClipboard(draftPrompt, "draft-copy");
     if (!copied) {
       showToast("剪贴板写入失败，未能复制草稿", 4000);
       return;
     }
-    showToast("已复制未保存草稿（仅用于试测；正式复制与外采包仍使用已保存版本）", 4400);
+    showToast("已复制草稿供编辑，未保存或转交。", 4400);
   }
 
   async function handleCopyEndFramePrompt() {
@@ -413,7 +365,7 @@ export function ShotPerformanceSheetBox(props: {
           <div className="flex items-start gap-1.5 leading-snug">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span>
-              本镜时长、剧本、光影、在场角色或参考素材已变更，旧表演单已保留但不会自动沿用。视频生成已暂停。请核对下方节拍后确认继续沿用、修改或清除表演单。复制原描述不会解除暂停。
+              本镜或参考素材已变更，视频生成和 Flow 转交已暂停。请核对节拍后确认继续沿用、重新生成或清除表演单。
             </span>
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
@@ -425,20 +377,13 @@ export function ShotPerformanceSheetBox(props: {
             >
               确认继续沿用
             </button>
-            <button
-              type="button"
-              onClick={() => void handleCopyForFlow(false, false)}
-              className="btn-secondary h-6 px-2 text-[10px]"
-            >
-              不用表演单，复制原描述
-            </button>
           </div>
         </div>
       )}
 
       {!draft ? (
         <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-          图定空间、文定时间：首帧/尾帧负责长相与构图，表演单控制 2–4 拍动作因果、留白停顿与防漂移守恒，采纳后同时生效于直连 API 生视频与 Google Flow。
+          表演单记录动作顺序、停顿和收镜状态。保存后，生成视频和转交 Flow 都会使用这些内容。
         </p>
       ) : (
         <div className="flex flex-col gap-2">
@@ -487,8 +432,7 @@ export function ShotPerformanceSheetBox(props: {
             copiedMode={copiedMode}
             onClear={handleClearSheet}
             onCopyDraft={() => void handleCopyDraftOnly()}
-            onCopyFlow={() => void handleCopyForFlow(true, false)}
-            onOpenFlow={() => void handleCopyForFlow(true, true)}
+            onReviewFlow={() => void openGenerationConfirm(currentShot.id, "video", undefined, undefined, { flowExportOnly: true })}
             onAcceptSave={handleAcceptSave}
           />
         </div>

@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, BookOpen, Grid2x2, Image as ImageIcon, LayoutGrid, Network, Square } from "lucide-react";
 import { isAudioMediaPath, isImageMediaPath, isVideoMediaPath, resolveActivePreservedNativeAudio, resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "@shared/media-selection";
-import { formatFlowPromptForShot } from "@shared/performance-sheet";
 import { evaluateEpisodePreGenQc } from "@shared/pregen-qc";
-import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "@shared/script-sync";
+import { evaluateEpisodeScriptSyncStatus } from "@shared/script-sync";
 import type { Take } from "@shared/types/domain";
 import type { ExternalDownloadEvent } from "@shared/types/external-pack";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
@@ -13,7 +12,6 @@ import { useStudioStore } from "../../store/useStudioStore";
 import { flushPendingSaves, isCurrentStudioSession, studioSessionToken } from "../../store/useStudioStore";
 import { ExternalWorkflowModal } from "./ExternalWorkflowModal";
 import { GridKeyframeModal } from "./GridKeyframeModal";
-import { isPerformanceSheetDraftDirty } from "./performance-sheet-draft-state";
 import { PreGenQcBar } from "./PreGenQcBar";
 import { ScenePreviewButton } from "./ScenePreviewButton";
 import { ShotInspector } from "./ShotInspector";
@@ -26,8 +24,6 @@ import { TakeCompareModal } from "./TakeCompareModal";
 import { TrimmedShotVideo } from "./TrimmedShotVideo";
 import { useStoryboardHotkeys } from "./useStoryboardHotkeys";
 
-const GOOGLE_FLOW_URL = "https://flow.google.com/";
-
 export function StoryboardStage() {
   const [externalModalOpen, setExternalModalOpen] = useState(false);
   const [gridModalOpen, setGridModalOpen] = useState(false);
@@ -38,7 +34,6 @@ export function StoryboardStage() {
   const [detectedDownload, setDetectedDownload] = useState<ExternalDownloadEvent | null>(null);
   const [assigningDownload, setAssigningDownload] = useState(false);
   const [canvasDragOver, setCanvasDragOver] = useState(false);
-  const [copiedFlow, setCopiedFlow] = useState(false);
 
   const workspace = useStudioStore((s) => s.workspace);
   const showToast = useStudioStore((s) => s.showToast);
@@ -53,6 +48,7 @@ export function StoryboardStage() {
   const addSyntheticTake = useStudioStore((s) => s.addSyntheticTake);
   const importShotTake = useStudioStore((s) => s.importShotTake);
   const applyIncomingWorkspace = useStudioStore((s) => s.applyIncomingWorkspace);
+  const openGenerationConfirm = useAiGenerationStore((s) => s.openGenerationConfirm);
   const openBatchModal = useAiGenerationStore((s) => s.openBatchModal);
 
   const speechPreviewRef = useRef<HTMLAudioElement | null>(null);
@@ -120,35 +116,6 @@ export function StoryboardStage() {
   const cleanCurrentTitle = currentShot ? currentShot.title.replace(/^镜\s*\d+\s*[·:：\-—]?\s*/u, "").trim() || currentShot.title : "";
   const currentShotLabel = currentShot ? `镜 ${String(Math.max(1, currentShotNum)).padStart(2, "0")} · ${cleanCurrentTitle}` : "当前镜头";
   const castAssets = workspace.assets.filter((a) => a.kind === "character" || a.kind === "scene");
-
-  async function handleCopyPromptAndOpenFlow() {
-    if (!currentShot || !workspace) return;
-    if (evaluateEpisodeScriptSyncStatus(workspace, currentShot.episodeId).isStale) {
-      useStudioStore.getState().showToast(STALE_SCRIPT_GENERATION_MESSAGE, 4400);
-      return;
-    }
-    if (isPerformanceSheetDraftDirty(currentShot.id)) {
-      useStudioStore.getState().showToast("当前镜头表演单有未保存修改，请先点「保存表演单」后再复制（避免误用旧版本）", 4400);
-      return;
-    }
-    const resolved = formatFlowPromptForShot({ workspace, shot: currentShot, mode: "auto" });
-    try {
-      await navigator.clipboard.writeText(resolved.prompt);
-    } catch {
-      useStudioStore.getState().showToast("剪贴板写入失败，已取消打开 Flow（避免带入上一次提示词）", 4400);
-      return;
-    }
-    setCopiedFlow(true);
-    setTimeout(() => setCopiedFlow(false), 2000);
-    await client.configureDownloadWatch({ enabled: true, projectId: workspace.project.id });
-    await client.openExternalUrl(GOOGLE_FLOW_URL);
-    const toastMsg = resolved.usedPerformanceSheet
-      ? `已复制「${currentShotLabel}」已保存表演单并打开 Flow，下载完成后将提示归入`
-      : resolved.skippedStaleSheet
-        ? `「${currentShotLabel}」表演单待复核（未沿用旧单），已按原描述复制并打开 Flow`
-        : `已复制「${currentShotLabel}」提示词并打开 Flow，下载完成后将提示归入`;
-    useStudioStore.getState().showToast(toastMsg, 4400);
-  }
 
   async function handleToggleStarTake(take: Take) {
     if (!workspace) return;
@@ -394,7 +361,6 @@ export function StoryboardStage() {
               activeTake={activeTake}
               detectedDownload={detectedDownload}
               assigningDownload={assigningDownload}
-              copiedFlow={copiedFlow}
               resolveSrc={resolveSrc}
               onDismissDownload={() => setDetectedDownload(null)}
               onAdoptDownload={(ev) => {
@@ -419,7 +385,9 @@ export function StoryboardStage() {
                   }
                 })();
               }}
-              onCopyOpenFlow={() => void handleCopyPromptAndOpenFlow()}
+              onReviewFlow={() => {
+                if (currentShot) void openGenerationConfirm(currentShot.id, "video", undefined, undefined, { flowExportOnly: true });
+              }}
               onOpenExternalPack={() => setExternalModalOpen(true)}
               onOpenCompare={() => setCompareModalOpen(true)}
               onToggleStarTake={(take) => void handleToggleStarTake(take)}
