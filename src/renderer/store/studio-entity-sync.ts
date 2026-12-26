@@ -143,6 +143,7 @@ export function createEntitySyncController(params: {
     rows: (workspace: ProjectWorkspace) => T[],
     write: (payload: P, expectedFields: EditBasis) => Promise<T>,
     update: (workspace: ProjectWorkspace, saved: T[]) => ProjectWorkspace,
+    acknowledge?: (payload: P, expected: EditBasis, saved: T) => void,
   ) {
     const token = generation;
     const active = () => token === generation && getState().workspace?.project.id === projectId;
@@ -160,11 +161,13 @@ export function createEntitySyncController(params: {
       let saved: T;
       try {
         saved = await write(payload, expected);
+        if (!saved || saved.id !== id) throw new Error("保存回执与编辑对象不符，请重读或重试");
       } catch (error) {
         if (active()) throw error;
         return;
       }
       if (!active() || unconfirmed.get(id) !== payload) return;
+      acknowledge?.(payload, expected, saved);
       unconfirmed.delete(id);
       const waiting = pending.get(id);
       const basis = bases.get(key);
@@ -217,7 +220,6 @@ export function createEntitySyncController(params: {
     const key = `shot:${shotId}`;
     const prevShot = ws.shots.find((s) => s.id === shotId);
     remember(key, prevShot, fields);
-    if (prevShot) onBeforeShotPatch?.({ projectId, prevShot, patch });
     const prevMerged = pendingShotPatches.get(shotId);
     pendingShotPatches.set(shotId, prevMerged ? { ...prevMerged, ...patch } : { ...patch });
 
@@ -233,7 +235,17 @@ export function createEntitySyncController(params: {
     persist(projectId, key, shotId, "镜头写入失败", pendingShotPatches, lastShotPayloads,
       (previous, next) => ({ ...previous, ...next }), (current) => current.shots,
       (payload, expectedFields) => client.updateShot({ projectId, ...payload, expectedFields }),
-      (current, shots) => ({ ...current, shots }));
+      (current, shots) => ({ ...current, shots }),
+      (payload, expected, saved) => {
+        if (!prevShot) return;
+        const before = { ...prevShot }, after = { ...payload };
+        for (const field of Object.keys(payload)) {
+          if (field === "shotId") continue;
+          if (Object.hasOwn(expected, field)) Reflect.set(before, field, expected[field]);
+          if (Object.hasOwn(saved, field)) Reflect.set(after, field, Reflect.get(saved, field));
+        }
+        onBeforeShotPatch?.({ projectId, prevShot: before, patch: after });
+      });
   };
 
   const editAsset = (patch: AssetPatch) => {

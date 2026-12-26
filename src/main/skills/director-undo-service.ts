@@ -264,7 +264,6 @@ export function undoDirectorApplyInDb(
       db.run(`DELETE FROM scenes WHERE episode_id = ?`, snap.episodeId);
       for (const sc of snap.scenes) restoreScene(db, sc);
       for (const sh of snap.shots) restoreShot(db, sh, now);
-      restoreShotLinkedRows(db, snap.shotLinkedRows ?? []);
       const hasProvTable = hasTable(db, "director_character_provenance");
       for (const assetId of snap.createdAssetIds) {
         if (referencedElsewhere.has(assetId) || hasRemainingAssetReference(db, assetId)) continue;
@@ -296,8 +295,8 @@ export function undoDirectorApplyInDb(
       }
       for (const tk of snap.takes) {
         db.run(
-          `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at, job_id, rating, favorite, rejected, has_audio, width, height)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           tk.id,
           tk.shotId,
           tk.kind,
@@ -309,8 +308,11 @@ export function undoDirectorApplyInDb(
           tk.isSelected ? 1 : 0,
           tk.durationSec,
           tk.createdAt,
+          tk.jobId ?? null, tk.rating ?? 0, tk.favorite ? 1 : 0, tk.rejected ? 1 : 0,
+          tk.hasAudio == null ? null : Number(tk.hasAudio), tk.width ?? null, tk.height ?? null,
         );
       }
+      restoreShotLinkedRows(db, snap.shotLinkedRows ?? []);
       const restoredTakeIds = snap.takes.map((t) => t.id);
       for (const takeId of restoredTakeIds) {
         db.run(

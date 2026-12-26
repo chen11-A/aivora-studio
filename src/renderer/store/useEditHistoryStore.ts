@@ -1,3 +1,4 @@
+import { inferShotPatchLabel } from "./shot-patch-label";
 import { assertVideoAdoption } from "../lib/candidate-review";
 import { saveSelections } from "./video-selection-journal";
 import { create } from "zustand";
@@ -109,25 +110,7 @@ interface EditHistoryStore {
   clear: () => void;
 }
 
-function inferShotPatchLabel(patch: Omit<UpdateShotInput, "projectId">): string {
-  if ("locked" in patch) return patch.locked ? "锁定镜头" : "解锁镜头";
-  if ("trimInSec" in patch || "trimOutSec" in patch) return "裁切入出点";
-  if ("playbackRate" in patch) return "调整镜头变速";
-  if ("freezeTailSec" in patch) return "调整末帧定格";
-  if ("frameCadence" in patch) return "修改定格帧率";
-  if ("impactFx" in patch) return "修改冲击特效";
-  if ("colorGradePreset" in patch) return "修改单镜调色";
-  if ("reframe" in patch) return "调整焦距构图";
-  if ("seamTransitionType" in patch || "seamTransitionSec" in patch) return "修改转场";
-  if ("audioJcutSec" in patch) return "调整音画错峰";
-  if ("seamSfxType" in patch || "seamSfxVolumeDb" in patch) return "修改接缝音效";
-  if ("actionSfxCues" in patch) return "修改镜内动作音效";
-  if ("overlayCard" in patch) return "修改 2D 漫剧包装";
-  if ("subtitle" in patch) return "修改字幕";
-  if ("dialogue" in patch) return "修改对白";
-  if ("durationSec" in patch) return "修改镜头时长";
-  return "编辑镜头";
-}
+
 
 export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
   undoStack: [],
@@ -296,6 +279,10 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     const studio = useStudioStore.getState();
     const ws = studio.workspace;
     if (get().replaying || !ws) return false;
+    if (studio.saveState === "saving") {
+      const token = studioSessionToken();
+      if (!(await flushPendingSaves()) || get().replaying || !isCurrentStudioSession(token, ws.project.id)) return false;
+    }
     const targetEp = episodeIdOverride !== undefined
       ? episodeIdOverride
       : (studio.activeEpisodeId && ws.episodes.some((e) => e.id === studio.activeEpisodeId) ? studio.activeEpisodeId : null);
@@ -308,7 +295,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     set({ replaying: true });
     try {
       if (!(await flushPendingSaves())) throw new Error("存在未保存的修改，请先重试保存");
-      if (!isCurrentStudioSession(session, cmd.projectId)) return false;
+      if (get().undoStack !== stack || !isCurrentStudioSession(session, cmd.projectId)) return false;
       if (cmd.kind === "shot_patch") {
         if (cmd.before.selectedVideoTakeId) assertVideoAdoption(useStudioStore.getState().workspace, cmd.projectId, cmd.shotId, cmd.before.selectedVideoTakeId);
         const saved = await replayPatch(cmd.projectId, cmd.before, cmd.after);
@@ -386,6 +373,10 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     const studio = useStudioStore.getState();
     const ws = studio.workspace;
     if (get().replaying || !ws) return false;
+    if (studio.saveState === "saving") {
+      const token = studioSessionToken();
+      if (!(await flushPendingSaves()) || get().replaying || !isCurrentStudioSession(token, ws.project.id)) return false;
+    }
     const targetEp = episodeIdOverride !== undefined
       ? episodeIdOverride
       : (studio.activeEpisodeId && ws.episodes.some((e) => e.id === studio.activeEpisodeId) ? studio.activeEpisodeId : null);
@@ -399,7 +390,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     let completedCmd = cmd;
     try {
       if (!(await flushPendingSaves())) throw new Error("存在未保存的修改，请先重试保存");
-      if (!isCurrentStudioSession(session, cmd.projectId)) return false;
+      if (get().redoStack !== stack || !isCurrentStudioSession(session, cmd.projectId)) return false;
       if (cmd.kind === "shot_patch") {
         if (cmd.after.selectedVideoTakeId) assertVideoAdoption(useStudioStore.getState().workspace, cmd.projectId, cmd.shotId, cmd.after.selectedVideoTakeId);
         const saved = await replayPatch(cmd.projectId, cmd.after, cmd.before);

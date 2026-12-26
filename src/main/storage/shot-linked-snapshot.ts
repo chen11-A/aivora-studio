@@ -11,8 +11,16 @@ function linkedTables(db: SqliteDriver): { table: string; column: string }[] {
       .filter(fk => fk.table === 'shots' && fk.to === 'id' && fk.on_delete.toUpperCase() === 'CASCADE' && identifier.test(fk.from))
       .map(fk => ({ table: name, column: fk.from })));
 }
+function restoreTables(db: SqliteDriver) {
+  const tables = linkedTables(db);
+  for (const table of ["take_visual_spec_provenance", "director_split_dialogue_approvals"]) {
+    if (!tables.some(t => t.table === table) && db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", table))
+      tables.push({ table, column: "shot_id" });
+  }
+  return tables;
+}
 export function snapshotShotLinkedRows(db: SqliteDriver, episodeId: string): ShotLinkedRows {
-  return linkedTables(db).map(({ table, column }) => ({ table, rows: db.all<Record<string, SqlParam>>(`SELECT * FROM "${table}" WHERE "${column}" IN (SELECT id FROM shots WHERE episode_id = ?)`, episodeId).map(encodeSqlRow) })).filter(item => item.rows.length);
+  return restoreTables(db).map(({ table, column }) => ({ table, rows: db.all<Record<string, SqlParam>>(`SELECT * FROM "${table}" WHERE "${column}" IN (SELECT id FROM shots WHERE episode_id = ?)`, episodeId).map(encodeSqlRow) })).filter(item => item.rows.length);
 }
 export class ShotLinkedDeletionError extends Error {}
 export function assertNoShotLinkedRows(db: SqliteDriver, shotId: string): void {
@@ -21,7 +29,7 @@ export function assertNoShotLinkedRows(db: SqliteDriver, shotId: string): void {
   }
 }
 export function restoreShotLinkedRows(db: SqliteDriver, entries: ShotLinkedRows): void {
-  const allowed = new Set(linkedTables(db).map(item => item.table));
+  const allowed = new Set(restoreTables(db).map(item => item.table));
   for (const { table, rows } of entries) {
     if (!allowed.has(table)) throw new Error('撤销关联表结构已变化，无法安全恢复。');
     const columns = db.all<{ name: string }>(`PRAGMA table_info("${table}")`).map(c => c.name);
