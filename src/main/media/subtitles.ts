@@ -43,7 +43,7 @@ export function wrapSubtitleText(text: string, limit: number): string[] {
     });
 }
 
-function formatTimestamp(seconds: number, ass: boolean): string {
+export function formatTimestamp(seconds: number, ass: boolean): string {
   const scale = ass ? 100 : 1000;
   const ticks = Math.round(seconds * scale);
   const hours = Math.floor(ticks / (3600 * scale));

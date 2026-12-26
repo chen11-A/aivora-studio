@@ -362,12 +362,10 @@ export function exportFcpxmlSrtFallback(params: {
   if (track?.length) {
     for (const cue of track) {
       const text = cue.text.trim();
-      if (!text || cue.startSec >= totalDurationSec || cue.endSec <= cue.startSec) continue;
-      srtEntries.push({
-        startSec: Math.max(0, cue.startSec),
-        endSec: Math.min(totalDurationSec, cue.endSec),
-        text,
-      });
+      if (!text || !Number.isFinite(cue.startSec) || !Number.isFinite(cue.endSec)) continue;
+      const startSec = Math.max(0, Math.round(cue.startSec * 1000) / 1000);
+      const endSec = Math.min(totalDurationSec, Math.round(cue.endSec * 1000) / 1000);
+      if (endSec > startSec) srtEntries.push({ startSec, endSec, text });
     }
   }
 

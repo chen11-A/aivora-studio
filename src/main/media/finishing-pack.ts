@@ -1,3 +1,4 @@
+import { clipSubtitles } from "./clip-subtitles";
 import { deliverySelectionIssue } from "../../shared/delivery-selection";
 import { exportVisualReviewProblem } from "./export-visual-review-gate";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -156,6 +157,7 @@ export async function exportStandardFinishingPack(input: {
   mkdirSync(stemsDir, { recursive: true });
 
   const mediaFiles: string[] = [];
+  const clipTracks: { shotId: string; file: string; originMs: number; endExclusiveMs: number; cueCount: number }[] = [];
   const edlLines: string[] = [
     `TITLE: ${input.workspace.project.name} - ${episode.title}`,
     `FCM: NON-DROP FRAME`,
@@ -209,6 +211,11 @@ export async function exportStandardFinishingPack(input: {
           fadeOutSec: fadeOutDip,
         });
         mediaFiles.push(`media/${relinkFileName}`);
+        const { srt, ...timing } = clipSubtitles(plan.cues, item.recordStartSec, dur, plan.totalDurationSec,
+          input.workspace.project.aspectRatio === "9:16");
+        const file = `media/SHOT_${evNum}.srt`;
+        writeFileSync(path.join(packDir, file), srt, "utf8");
+        clipTracks.push({ shotId: shot.id, file, ...timing });
       }
 
       if (shot.audioMode === "native_dialogue" && shot.dialogue.trim()) {
@@ -423,7 +430,7 @@ export async function exportStandardFinishingPack(input: {
       episodeId: episode.id, episodeTitle: episode.title, aspectRatio: input.workspace.project.aspectRatio,
       rationalFps: fps, audioSampleRateHz: 48000, audioChannels: 2, conformedMedia: true,
       totalDurationSec: totalDur, totalTransitionReductionSec: plan.totalReductionSec, stems: stemRel,
-      subtitlesSrt: "subtitles.srt", subtitlesAss: "subtitles.ass", edl: "timeline.edl",
+      clipTracks, subtitlesSrt: "subtitles.srt", subtitlesAss: "subtitles.ass", edl: "timeline.edl",
       fcpxml: "timeline.fcpxml", otio: "timeline.otio", events: timelineEvents,
     }, null, 2),
     "utf8",
@@ -438,6 +445,7 @@ export async function exportStandardFinishingPack(input: {
     `- 素材交付形态：\`media/SHOT_XXX.mp4\` 为已完成变速、定格、焦距构图（Reframe）、冲击特效、电影调色及黑场淡入淡出的 BT.709 定稿切片，导入剪辑软件所见即成片，并自带叠化把手帧`,
     `- 音频分轨：4 条独立 48 kHz / 16-bit PCM WAV（01_dialogue 对白、02_ambience 环境底噪、03_sfx 接缝+动作音效、04_bgm 配乐），与定稿时间轴 00:00:00:00 严格对齐`,
     `- 字幕文件：UTF-8 \`subtitles.srt\` 与完整样式/2D包装 \`subtitles.ass\``,
+    "- media 中的同名 SRT 从各自片头归零，按成片毫秒时码左闭右开截取。无台词为空文件。溶解重叠区可同时出现在两个切片，整片请只用根目录字幕。",
     `- 多轨工程文件：\`timeline.fcpxml\`（Apple FCPXML 1.10 标准 \`<media-rep>\` 与真实 \`<transition>\`）、\`timeline.otio\`（OpenTimelineIO \`Timeline.1\` + \`Transition.1\`）、\`timeline.edl\`（CMX 3600）与 \`timeline.json\``,
     ``,
   ].join("\n"), "utf8");
@@ -452,7 +460,7 @@ export async function exportStandardFinishingPack(input: {
   ].join("\n"), "utf8");
 
   const filesToHash = [
-    ...mediaFiles, stemRel.dialogue, stemRel.ambience, stemRel.sfx, stemRel.bgm,
+    ...mediaFiles, ...clipTracks.map(t => t.file), stemRel.dialogue, stemRel.ambience, stemRel.sfx, stemRel.bgm,
     "subtitles.srt", "subtitles.ass", "timeline.fcpxml", "timeline.otio", "timeline.edl", "timeline.json", "TIMEBASE.md", "LICENSES.md",
   ];
   const checksumsPath = path.join(packDir, "CHECKSUMS.sha256");

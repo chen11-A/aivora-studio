@@ -348,9 +348,7 @@ export function JianyingRoundtripPanel(props: {
             {/* FCPXML + SRT Fallback (highlighted on >=6.0 encrypted detection, always available as safe escape hatch) */}
             <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-[var(--text-muted)]">
-                {degradation.showFcpxmlFallback
-                  ? "推荐导出 FCPXML + SRT 进行无损跨软件回流："
-                  : "通用剪辑软件回流兜底："}
+                FCPXML + SRT 供剪辑参考。溶解按中点硬切，变速、定格、混音和字幕样式请在目标软件复核。
               </span>
               <button
                 type="button"
