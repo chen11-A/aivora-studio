@@ -221,7 +221,7 @@ describe("v2.3.0 C3 & C4 — Cross-Project Shared Asset Library & Controlled Loc
     const mutated: string[] = [];
     const server = new LocalMcpServer(store, (pid) => mutated.push(pid));
 
-    const st = await server.start(0);
+    const st = await server.start(0, demo.project.id);
     expect(st.running).toBe(true);
     expect(st.host).toBe("127.0.0.1");
     expect(st.endpointUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
@@ -245,7 +245,7 @@ describe("v2.3.0 C3 & C4 — Cross-Project Shared Asset Library & Controlled Loc
         Authorization: `Bearer ${st.token}`,
       };
 
-      // 3. tools/list returns strictly 8 safe tools
+      // 3. tools/list omits the two tools requiring extra shared-library consent
       const listResp = (await (
         await fetch(st.endpointUrl!, {
           method: "POST",
@@ -253,10 +253,13 @@ describe("v2.3.0 C3 & C4 — Cross-Project Shared Asset Library & Controlled Loc
           body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
         })
       ).json()) as { result: { tools: Array<{ name: string }> } };
-      expect(listResp.result.tools).toHaveLength(8);
+      expect(listResp.result.tools).toHaveLength(6);
+      expect(listResp.result.tools.map((t) => t.name)).toEqual(st.allowedTools);
+      expect(st.allowedTools).not.toContain("list_shared_assets");
+      expect(st.allowedTools).not.toContain("import_shared_asset_to_project");
       expect(listResp.result.tools.some((t) => t.name === "update_shot_edit")).toBe(true);
 
-      // 4. update_shot_edit mutates real SQLite & fires mutation hook
+      // 4. Mutation and notification happen only after the author applies the proposal.
       const shot0 = demo.shots[0]!;
       const callResp = (await (
         await fetch(st.endpointUrl!, {
@@ -279,7 +282,12 @@ describe("v2.3.0 C3 & C4 — Cross-Project Shared Asset Library & Controlled Loc
         })
       ).json()) as { result?: { content: Array<{ text: string }> }; error?: unknown };
       expect(callResp.error).toBeUndefined();
-      expect(mutated).toContain(demo.project.id);
+      expect(mutated).toHaveLength(0);
+      expect(store.openProject(demo.project.id).shots[0]!.overlayCard).toEqual(shot0.overlayCard);
+      const proposal = JSON.parse(callResp.result!.content[0]!.text) as { id: string; status: string };
+      expect(proposal.status).toBe("pending");
+      server.applyChange(demo.project.id, proposal.id);
+      expect(mutated).toEqual([demo.project.id]);
 
       const reloaded = store.openProject(demo.project.id);
       const updatedShot = reloaded.shots.find((s) => s.id === shot0.id)!;

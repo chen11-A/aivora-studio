@@ -346,14 +346,63 @@ describe("v2.6.3 Editor & Studio UI regressions (#10, #13–#16, #18–#20)", ()
     expect(useStudioStore.getState().workspace!.shots.map((s) => s.selectedVideoTakeId)).toEqual(workspace.shots.map((s) => s.selectedVideoTakeId));
   });
 
+  it("McpControlModal binds the displayed project, limits access to it and previews edits before applying", async () => {
+    const { workspace } = await makeEditorFixture();
+    const projectId = workspace.project.id;
+    const idle = await client.getMcpServerStatus();
+    const change = {
+      id: "change-1", objectId: workspace.shots[0]!.id, kind: "shot", createdAt: new Date().toISOString(),
+      status: "pending", preview: [{ id: workspace.shots[0]!.id, fields: [{ field: "subtitle", before: "旧字幕", after: "改后字幕" }] }],
+    };
+    const running = { ...idle, running: true, projectId, token: "isolated-session", endpointUrl: "http://127.0.0.1:1234/mcp", changes: [change] };
+    const getStatus = vi.spyOn(client, "getMcpServerStatus").mockResolvedValue(idle);
+    const start = vi.spyOn(client, "startMcpServer").mockResolvedValue(running);
+    const apply = vi.spyOn(client, "applyMcpChange").mockResolvedValue();
+    const undo = vi.spyOn(client, "undoMcpChange").mockResolvedValue();
+    const reject = vi.spyOn(client, "rejectMcpChange").mockResolvedValue();
+    const toggle = () => document.querySelector<HTMLButtonElement>('[data-testid="btn-toggle-mcp-server"]')!;
+    const action = (label: string) => Array.from(document.querySelectorAll("button")).find((button) => button.textContent === label);
+    await act(async () => {
+      useStudioStore.setState({ workspace: null });
+      root.render(React.createElement(McpControlModal, { open: true, onClose: () => {} }));
+    });
+    expect(toggle().disabled).toBe(true);
+    await act(async () => { useStudioStore.setState({ workspace }); });
+    await act(async () => toggle().click());
+    expect(start).toHaveBeenCalledWith({ projectId, allowSharedLibrary: false });
+    expect(document.body.textContent).toContain("旧字幕");
+    expect(document.body.textContent).toContain("改后字幕");
+    expect(document.body.textContent).not.toContain(running.token);
+    expect(apply).not.toHaveBeenCalled();
+    await act(async () => {
+      useStudioStore.setState({ workspace: { ...workspace, project: { ...workspace.project, id: "another-work" } } });
+    });
+    expect(action("确认采纳此变更")).toBeUndefined();
+    expect(action("复制 Token")).toBeUndefined();
+    expect(document.body.textContent).not.toContain("改后字幕");
+    await act(async () => { useStudioStore.setState({ workspace }); });
+    getStatus.mockResolvedValue({ ...running, changes: [{ ...change, status: "applied" }] });
+    await act(async () => action("确认采纳此变更")!.click());
+    expect(apply).toHaveBeenCalledWith({ projectId, changeId: change.id });
+    getStatus.mockResolvedValue({ ...running, changes: [{ ...change, id: "change-2" }] });
+    await act(async () => action("撤销此变更")!.click());
+    expect(undo).toHaveBeenCalledWith({ projectId, changeId: change.id });
+    getStatus.mockResolvedValue({ ...running, changes: [] });
+    await act(async () => action("拒绝此提案")!.click());
+    expect(reject).toHaveBeenCalledWith({ projectId, changeId: "change-2" });
+    expect(action("确认采纳此变更")).toBeUndefined();
+  });
+
   it("#19: McpControlModal auto-polls getMcpServerStatus while open and running", async () => {
     vi.useFakeTimers();
     const getStatusSpy = vi.spyOn(client, "getMcpServerStatus")
       .mockResolvedValueOnce({
+        projectId: "editor-test", allowSharedLibrary: false, changes: [],
         running: true, host: "127.0.0.1", port: 4321, endpointUrl: "http://127.0.0.1:4321/mcp", token: "tok", message: "ok",
         allowedTools: ["list_projects"], auditLog: [],
       })
       .mockResolvedValue({
+        projectId: "editor-test", allowSharedLibrary: false, changes: [],
         running: true, host: "127.0.0.1", port: 4321, endpointUrl: "http://127.0.0.1:4321/mcp", token: "tok", message: "ok",
         allowedTools: ["list_projects"],
         auditLog: [{ id: "1", timestamp: "2026-12-02T08:00:00Z", method: "tools/call", toolName: "list_projects", ok: true, summary: "2 projects" }],

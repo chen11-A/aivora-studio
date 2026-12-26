@@ -10,7 +10,6 @@ import {
 } from "../../shared/types/domain";
 import { SkillMdRegistry } from "../skills/skill-md-registry";
 import type { ProjectStore } from "../storage/project-store";
-import { SharedAssetLibrary } from "../storage/shared-asset-library";
 import { proposeMcpChange } from "./mcp-change-review";
 import { listMcpSharedAssets, proposeMcpSharedImport } from "./mcp-shared-review";
 
@@ -23,7 +22,7 @@ export type McpToolDefinition = {
 export const MCP_TOOL_DEFINITIONS: ReadonlyArray<McpToolDefinition> = [
   {
     name: "list_projects",
-    description: "List AIVORA Studio projects in the local workspace (scoped to authorized project when bound).",
+    description: "List the one project authorized for this session.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -116,6 +115,10 @@ export const MCP_TOOL_DEFINITIONS: ReadonlyArray<McpToolDefinition> = [
   },
 ];
 
+export function isMcpLibraryTool(name: string): boolean {
+  return name === "list_shared_assets" || name === "import_shared_asset_to_project";
+}
+
 const McpUpdateShotSchema = z
   .object({
     projectId: z.string().min(1),
@@ -157,42 +160,27 @@ export type JsonRpcResponse = {
 
 export function executeMcpToolCall(deps: {
   projects: ProjectStore;
-  sharedLib: SharedAssetLibrary;
-  authorizedProjectId?: string;
-  sessionId?: string;
+  authorizedProjectId: string;
+  sessionId: string;
   allowSharedLibrary?: boolean;
-  onProjectMutated?: (projectId: string) => void;
   toolName: string;
   args: Record<string, unknown>;
 }): { ok: boolean; payload: unknown; summary: string } {
-  const {
-    projects,
-    sharedLib,
-    authorizedProjectId,
-    sessionId,
-    allowSharedLibrary = false,
-    onProjectMutated,
-    toolName,
-    args,
-  } = deps;
-  const scoped = Boolean(authorizedProjectId && sessionId);
-
-  if (scoped) {
-    if (
-      (toolName === "list_shared_assets" || toolName === "import_shared_asset_to_project") &&
-      !allowSharedLibrary
-    ) {
-      throw new Error("作者尚未允许本会话读取共享素材库。");
-    }
-    if (toolName !== "list_projects" && toolName !== "list_shared_assets" && args.projectId !== authorizedProjectId) {
-      throw new Error("本次 MCP 会话只允许访问启动时选定的作品。");
-    }
+  const { projects, authorizedProjectId, sessionId, allowSharedLibrary, toolName, args } = deps;
+  if (!authorizedProjectId || !sessionId) {
+    throw new Error("请先选择作品并授权本次 MCP 会话。");
+  }
+  if (isMcpLibraryTool(toolName) && allowSharedLibrary !== true) {
+    throw new Error("作者尚未允许本会话读取共享素材库。");
+  }
+  if (toolName !== "list_projects" && toolName !== "list_shared_assets" && args.projectId !== authorizedProjectId) {
+    throw new Error("本次 MCP 会话只允许访问启动时选定的作品。");
   }
 
   if (toolName === "list_projects") {
     const list = projects
       .listProjects()
-      .filter((p) => !scoped || p.id === authorizedProjectId)
+      .filter((p) => p.id === authorizedProjectId)
       .map((p) => ({
         id: p.id,
         name: p.name,
@@ -260,109 +248,53 @@ export function executeMcpToolCall(deps: {
 
   if (toolName === "update_shot_edit") {
     const parsed = McpUpdateShotSchema.parse(args);
-    if (scoped && sessionId) {
-      const proposal = proposeMcpChange(projects, parsed.projectId, sessionId, "shot", parsed);
-      return {
-        ok: true,
-        payload: proposal,
-        summary: "已提交镜头变更预览，等待作品作者确认",
-      };
-    }
-    const updated = projects.updateShot(parsed);
-    onProjectMutated?.(parsed.projectId);
+    const proposal = proposeMcpChange(projects, parsed.projectId, sessionId, "shot", parsed);
     return {
       ok: true,
-      payload: {
-        shotId: updated.id,
-        title: updated.title,
-        trimInSec: updated.trimInSec,
-        trimOutSec: updated.trimOutSec,
-        seamTransitionType: updated.seamTransitionType,
-        seamSfxType: updated.seamSfxType,
-        actionSfxCues: updated.actionSfxCues ?? [],
-        overlayCard: updated.overlayCard ?? null,
-        subtitle: updated.subtitle,
-      },
-      summary: `修改镜头「${updated.title}」`,
+      payload: proposal,
+      summary: "已提交镜头变更预览，等待作品作者确认",
     };
   }
 
   if (toolName === "update_episode_soundscape") {
     const parsed = McpSoundscapeSchema.parse(args);
-    if (scoped && sessionId) {
-      const proposal = proposeMcpChange(projects, parsed.projectId, sessionId, "soundscape", parsed);
-      return {
-        ok: true,
-        payload: proposal,
-        summary: "已提交环境声变更预览，等待作品作者确认",
-      };
-    }
-    const now = new Date().toISOString();
-    projects.withProjectDb(parsed.projectId, (db) => {
-      const ep = db.get<{ id: string }>(`SELECT id FROM episodes WHERE id = ?`, parsed.episodeId);
-      if (!ep) throw new Error("分集不存在");
-      db.transaction(() => {
-        db.run(
-          `UPDATE episodes SET ambience_preset = ?, ambience_volume_db = ?, updated_at = ? WHERE id = ?`,
-          parsed.ambiencePreset,
-          parsed.ambienceVolumeDb,
-          now,
-          parsed.episodeId,
-        );
-        db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, parsed.projectId);
-      });
-    });
-    onProjectMutated?.(parsed.projectId);
+    const proposal = proposeMcpChange(projects, parsed.projectId, sessionId, "soundscape", parsed);
     return {
       ok: true,
-      payload: parsed,
-      summary: `更新环境底噪为 ${parsed.ambiencePreset} (${parsed.ambienceVolumeDb} dB)`,
+      payload: proposal,
+      summary: "已提交环境声变更预览，等待作品作者确认",
     };
   }
 
   if (toolName === "list_shared_assets") {
-    if (scoped) {
-      return {
-        ok: true,
-        payload: { items: listMcpSharedAssets(projects) },
-        summary: "读取作者授权的共享库名称和摘要",
-      };
-    }
-    const items = sharedLib.list().map(({ previewDataUrl: _unused, ...rest }) => {
-      void _unused;
-      return rest;
-    });
-    return { ok: true, payload: { items }, summary: `列出 ${items.length} 项共享资产` };
+    return {
+      ok: true,
+      payload: { items: listMcpSharedAssets(projects) },
+      summary: "读取作者授权的共享库名称和摘要",
+    };
   }
 
   if (toolName === "import_shared_asset_to_project") {
-    if (scoped && sessionId) {
-      const parsed = z
-        .object({
-          projectId: z.string().min(1),
-          sharedAssetId: z.string().min(1),
-          targetName: z.string().trim().min(1).max(80).optional(),
-        })
-        .strict()
-        .parse(args);
-      const proposal = proposeMcpSharedImport(
-        projects,
-        parsed.projectId,
-        sessionId,
-        parsed.sharedAssetId,
-        parsed.targetName,
-      );
-      return {
-        ok: true,
-        payload: { id: proposal.id, status: proposal.status, kind: proposal.kind },
-        summary: "已提交共享素材导入预览，等待作品作者确认",
-      };
-    }
-    const projectId = z.string().min(1).parse(args.projectId);
-    const sharedAssetId = z.string().min(1).parse(args.sharedAssetId);
-    const res = sharedLib.importIntoProject({ projectId, sharedAssetId });
-    onProjectMutated?.(projectId);
-    return { ok: true, payload: { assetId: res.assetId, message: res.message }, summary: res.message };
+    const parsed = z
+      .object({
+        projectId: z.string().min(1),
+        sharedAssetId: z.string().min(1),
+        targetName: z.string().trim().min(1).max(80).optional(),
+      })
+      .strict()
+      .parse(args);
+    const proposal = proposeMcpSharedImport(
+      projects,
+      parsed.projectId,
+      sessionId,
+      parsed.sharedAssetId,
+      parsed.targetName,
+    );
+    return {
+      ok: true,
+      payload: { id: proposal.id, status: proposal.status, kind: proposal.kind },
+      summary: "已提交共享素材导入预览，等待作品作者确认",
+    };
   }
 
   if (toolName === "list_skill_templates") {

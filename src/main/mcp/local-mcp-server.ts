@@ -2,13 +2,12 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { McpAuditEntry, McpServerStatus } from "../../shared/types/v23-features";
 import type { ProjectStore } from "../storage/project-store";
-import { SharedAssetLibrary } from "../storage/shared-asset-library";
+import { isAnyExportInProgress } from "../media/export-guard";
 import {
   applyMcpChange,
   listMcpChanges,
   rejectMcpChange,
   undoMcpChange,
-  type McpReviewedChange,
 } from "./mcp-change-review";
 import {
   applyMcpSharedImport,
@@ -17,6 +16,7 @@ import {
 } from "./mcp-shared-review";
 import {
   executeMcpToolCall,
+  isMcpLibraryTool,
   MCP_TOOL_DEFINITIONS,
   type JsonRpcRequest,
   type JsonRpcResponse,
@@ -25,11 +25,8 @@ import {
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_AUDIT_ENTRIES = 40;
 
-export type ReviewedMcpServerStatus = McpServerStatus & {
-  projectId: string | null;
-  allowSharedLibrary: boolean;
-  changes: McpReviewedChange[];
-};
+const MCP_MUTATING_TOOLS = new Set(["update_shot_edit", "update_episode_soundscape", "import_shared_asset_to_project"]);
+const MCP_EXPORT_LOCK_MSG = "正在导出成片，请在导出完成后再修改作品或处理 MCP 提案。";
 
 function safeTokenMatch(provided: string, expected: string): boolean {
   const a = Buffer.from(provided, "utf8");
@@ -69,7 +66,7 @@ function sendJson(res: ServerResponse, statusCode: number, body: unknown): void 
  * Controlled Localhost MCP Server:
  * - Off by default; user explicitly starts/stops from UI.
  * - Strictly bound to 127.0.0.1 with timing-safe per-session Bearer token authentication.
- * - When started with `projectId`, enforces strict single-project scoping, shared-library
+ * - Enforces strict single-project scoping, shared-library
  *   disclosure gate, review-before-apply staging (`mcp_change_reviews`), and immutable audit logging.
  */
 export class LocalMcpServer {
@@ -80,14 +77,13 @@ export class LocalMcpServer {
   private sessionId: string | null = null;
   private allowSharedLibrary = false;
   private readonly auditLog: McpAuditEntry[] = [];
-  private readonly sharedLib: SharedAssetLibrary;
+  private starting: Server | null = null;
 
   constructor(
     private readonly projects: ProjectStore,
     private readonly onProjectMutated?: (projectId: string) => void,
-  ) {
-    this.sharedLib = new SharedAssetLibrary(projects);
-  }
+    private readonly isExporting: () => boolean = isAnyExportInProgress,
+  ) {}
 
   private pushAudit(entry: Omit<McpAuditEntry, "id" | "timestamp">): void {
     this.auditLog.unshift({
@@ -100,7 +96,11 @@ export class LocalMcpServer {
     }
   }
 
-  getStatus(message?: string): ReviewedMcpServerStatus {
+  private allowedTools() {
+    return MCP_TOOL_DEFINITIONS.filter((tool) => this.allowSharedLibrary || !isMcpLibraryTool(tool.name));
+  }
+
+  getStatus(message?: string): McpServerStatus {
     const running = Boolean(this.server && this.port !== null && this.token);
     return {
       running,
@@ -108,7 +108,7 @@ export class LocalMcpServer {
       port: running ? this.port : null,
       endpointUrl: running && this.port ? `http://127.0.0.1:${this.port}/mcp` : null,
       token: running ? this.token : null,
-      allowedTools: MCP_TOOL_DEFINITIONS.map((t) => t.name),
+      allowedTools: running ? this.allowedTools().map((t) => t.name) : [],
       auditLog: [...this.auditLog],
       projectId: running ? this.projectId : null,
       allowSharedLibrary: running && this.allowSharedLibrary,
@@ -128,9 +128,13 @@ export class LocalMcpServer {
     preferredPort = 0,
     projectId?: string,
     allowSharedLibrary = false,
-  ): Promise<ReviewedMcpServerStatus> {
+  ): Promise<McpServerStatus> {
+    if (typeof projectId !== "string" || !projectId.trim() || !this.projects.resolveProjectDir(projectId)) {
+      throw new Error("请先选择要授权的作品。");
+    }
+    if (this.starting) throw new Error("MCP 正在启动，请勿重复启动。");
     if (this.server && this.port !== null) {
-      if (projectId !== undefined && projectId !== this.projectId) {
+      if (projectId !== this.projectId) {
         throw new Error("MCP 已绑定另一作品，请先停止服务。");
       }
       if (allowSharedLibrary !== this.allowSharedLibrary) {
@@ -139,13 +143,7 @@ export class LocalMcpServer {
       return this.getStatus("本地受控 MCP 服务已在运行中");
     }
 
-    if (projectId !== undefined) {
-      if (!projectId || !this.projects.resolveProjectDir(projectId)) {
-        throw new Error("请先选择要授权的作品。");
-      }
-      this.projects.openProject(projectId);
-    }
-
+    this.projects.openProject(projectId);
     const token = `aivora_mcp_${randomBytes(18).toString("hex")}`;
     const srv = createServer((req, res) => {
       void this.handleHttp(req, res);
@@ -156,19 +154,28 @@ export class LocalMcpServer {
         ? preferredPort
         : 0;
 
-    await new Promise<void>((resolve, reject) => {
-      const onErr = (err: Error) => {
-        srv.removeListener("listening", onListen);
-        reject(err);
-      };
-      const onListen = () => {
-        srv.removeListener("error", onErr);
-        resolve();
-      };
-      srv.once("error", onErr);
-      srv.once("listening", onListen);
-      srv.listen(targetPort, "127.0.0.1");
-    });
+    this.starting = srv;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onErr = (err: Error) => {
+          srv.removeListener("listening", onListen);
+          reject(err);
+        };
+        const onListen = () => {
+          srv.removeListener("error", onErr);
+          resolve();
+        };
+        srv.once("error", onErr);
+        srv.once("listening", onListen);
+        srv.listen(targetPort, "127.0.0.1");
+      });
+      if (this.starting !== srv) {
+        srv.close();
+        throw new Error("已取消本次 MCP 启动。");
+      }
+    } finally {
+      if (this.starting === srv) this.starting = null;
+    }
 
     const addr = srv.address();
     if (!addr || typeof addr === "string") {
@@ -179,14 +186,15 @@ export class LocalMcpServer {
     this.server = srv;
     this.port = addr.port;
     this.token = token;
-    this.projectId = projectId ?? null;
-    this.sessionId = projectId !== undefined ? randomUUID() : null;
-    this.allowSharedLibrary = projectId !== undefined ? allowSharedLibrary : false;
+    this.projectId = projectId;
+    this.sessionId = randomUUID();
+    this.allowSharedLibrary = allowSharedLibrary === true;
     this.pushAudit({ method: "server/start", ok: true, summary: `启动于 127.0.0.1:${addr.port}` });
     return this.getStatus(`已启动受控 MCP 服务（127.0.0.1:${addr.port}）`);
   }
 
-  async stop(): Promise<ReviewedMcpServerStatus> {
+  async stop(): Promise<McpServerStatus> {
+    this.starting = null;
     const srv = this.server;
     this.server = null;
     this.port = null;
@@ -202,6 +210,7 @@ export class LocalMcpServer {
   }
 
   applyChange(projectId: string, changeId: string): void {
+    if (this.isExporting()) throw new Error(MCP_EXPORT_LOCK_MSG);
     if (!this.server || !this.sessionId || projectId !== this.projectId) {
       throw new Error("MCP 会话或选定作品已变化。");
     }
@@ -223,6 +232,7 @@ export class LocalMcpServer {
   }
 
   undoChange(projectId: string, changeId: string): void {
+    if (this.isExporting()) throw new Error(MCP_EXPORT_LOCK_MSG);
     if (!this.server || projectId !== this.projectId) {
       throw new Error("MCP 会话或选定作品已变化。");
     }
@@ -257,6 +267,7 @@ export class LocalMcpServer {
   }
 
   rejectChange(projectId: string, changeId: string): void {
+    if (this.isExporting()) throw new Error(MCP_EXPORT_LOCK_MSG);
     if (!this.server || !this.sessionId || projectId !== this.projectId) {
       throw new Error("MCP 会话或选定作品已变化。");
     }
@@ -300,6 +311,15 @@ export class LocalMcpServer {
       return;
     }
 
+    // A stopped or replaced session must not dispatch a body that finished arriving late.
+    if (!this.token || !safeTokenMatch(provided, this.token) || !this.projectId || !this.sessionId) {
+      sendJson(res, 401, { jsonrpc: "2.0", id: null, error: { code: -32001, message: "本次授权已失效" } });
+      return;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      sendJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32600, message: "请求格式无效" } });
+      return;
+    }
     const id = parsed.id ?? null;
     const method = String(parsed.method ?? "");
 
@@ -325,11 +345,12 @@ export class LocalMcpServer {
     }
 
     if (method === "tools/list") {
-      this.pushAudit({ method, ok: true, summary: `返回 ${MCP_TOOL_DEFINITIONS.length} 项安全工具` });
+      const tools = this.allowedTools();
+      this.pushAudit({ method, ok: true, summary: `返回 ${tools.length} 项安全工具` });
       reply({
         jsonrpc: "2.0",
         id,
-        result: { tools: MCP_TOOL_DEFINITIONS },
+        result: { tools },
       });
       return;
     }
@@ -340,14 +361,17 @@ export class LocalMcpServer {
         parsed.params?.arguments && typeof parsed.params.arguments === "object"
           ? (parsed.params.arguments as Record<string, unknown>)
           : {};
+      if (MCP_MUTATING_TOOLS.has(toolName) && this.isExporting()) {
+        this.pushAudit({ method, toolName, ok: false, summary: MCP_EXPORT_LOCK_MSG });
+        reply({ jsonrpc: "2.0", id, error: { code: -32002, message: MCP_EXPORT_LOCK_MSG } });
+        return;
+      }
       try {
         const resCall = executeMcpToolCall({
           projects: this.projects,
-          sharedLib: this.sharedLib,
-          authorizedProjectId: this.projectId ?? undefined,
-          sessionId: this.sessionId ?? undefined,
+          authorizedProjectId: this.projectId,
+          sessionId: this.sessionId,
           allowSharedLibrary: this.allowSharedLibrary,
-          onProjectMutated: this.onProjectMutated,
           toolName,
           args: toolArgs,
         });

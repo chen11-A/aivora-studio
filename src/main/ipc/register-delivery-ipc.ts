@@ -8,6 +8,7 @@ import type {
   RunMultiEpisodeDeliveryResult,
 } from "../../shared/types/delivery";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
+import { ExportWriteGuard } from "../media/export-guard";
 import { runEpisodeContentAndSubtitleQc } from "../media/content-qc";
 import { hasEpisodeReviewSignOff, recordEpisodeReviewSignOff } from "../media/delivery-journal";
 import {
@@ -44,6 +45,8 @@ function resolveConfinedExportsDir(projectDir: string, requestedDir?: string): s
 
 export function registerDeliveryIpcHandlers(deps: DeliveryIpcDeps): void {
   const handle = createAuthorizedIpcRegistrar(deps.assertAuthorized);
+  // Count batch deliveries for the same MCP write gate without replacing single-export cancellation.
+  const batchGuard = new ExportWriteGuard();
 
   handle(IPC_CHANNELS.DELIVERY_LOAD_QUEUE, (projectId: string) =>
     loadMultiEpisodeQueue(deps.projects, projectId),
@@ -95,19 +98,21 @@ export function registerDeliveryIpcHandlers(deps: DeliveryIpcDeps): void {
         const exportOptions = deps.projects.withProjectDb(input.projectId, (db) =>
           readProjectExportOptionsInDb(db, input.projectId),
         );
-        const report = await runOrResumeMultiEpisodeExport({
-          projects: deps.projects,
-          projectId: input.projectId,
-          episodeIds: input.episodeIds,
-          outputDir,
-          queueId: input.queueId,
-          exportMode: requestedMode,
-          runQc: effectiveRunQc,
-          mergeAll: input.mergeAll,
-          outputOptions: exportOptions.options,
-          expectedOptionsRevision: exportOptions.revision,
-          expectedOptionsSha256: exportOptions.contentSha256,
-        });
+        const report = await batchGuard.runGuarded(() =>
+          runOrResumeMultiEpisodeExport({
+            projects: deps.projects,
+            projectId: input.projectId,
+            episodeIds: input.episodeIds,
+            outputDir,
+            queueId: input.queueId,
+            exportMode: requestedMode,
+            runQc: effectiveRunQc,
+            mergeAll: input.mergeAll,
+            outputOptions: exportOptions.options,
+            expectedOptionsRevision: exportOptions.revision,
+            expectedOptionsSha256: exportOptions.contentSha256,
+          }),
+        );
 
         if (report.mergedOutputPath) {
           deps.allowedRevealPaths.add(path.resolve(report.mergedOutputPath));

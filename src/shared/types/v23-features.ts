@@ -9,6 +9,10 @@ export const V23_IPC_CHANNELS = {
   MCP_STATUS: "aivora:mcp:status",
   MCP_START: "aivora:mcp:start",
   MCP_STOP: "aivora:mcp:stop",
+  MCP_APPLY_CHANGE: "aivora:mcp:apply-change",
+  MCP_REJECT_CHANGE: "aivora:mcp:reject-change",
+  MCP_UNDO_CHANGE: "aivora:mcp:undo-change",
+  MCP_SHARED_THUMBNAIL: "aivora:mcp:shared-thumbnail",
   WORKSPACE_EXTERNAL_CHANGED: "aivora:workspace:externalChanged",
 } as const;
 
@@ -36,7 +40,13 @@ export type McpAuditEntry = {
   summary: string;
 };
 
+export type McpStartInput = { projectId: string; preferredPort?: number; allowSharedLibrary?: boolean };
+export type McpChangeInput = { projectId: string; changeId: string };
+
 export type McpServerStatus = {
+  projectId: string | null;
+  allowSharedLibrary: boolean;
+  changes: Array<{ id: string; kind: string; objectId: string; status: string; preview: unknown; createdAt: string }>;
   running: boolean;
   host: "127.0.0.1";
   port: number | null;
@@ -71,7 +81,11 @@ export interface AivoraV23DesktopApi {
   deleteSharedLibraryAsset: (sharedAssetId: string) => Promise<{ ok: boolean; message: string }>;
 
   getMcpServerStatus: () => Promise<McpServerStatus>;
-  startMcpServer: (preferredPort?: number) => Promise<McpServerStatus>;
+  startMcpServer: (input: McpStartInput) => Promise<McpServerStatus>;
+  applyMcpChange: (input: McpChangeInput) => Promise<void>;
+  rejectMcpChange: (input: McpChangeInput) => Promise<void>;
+  undoMcpChange: (input: McpChangeInput) => Promise<void>;
+  getMcpSharedThumbnail: (input: McpChangeInput) => Promise<string | null>;
   stopMcpServer: () => Promise<McpServerStatus>;
   onWorkspaceExternalChanged: (handler: (projectId: string) => void) => () => void;
 }

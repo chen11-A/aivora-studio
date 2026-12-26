@@ -48,12 +48,23 @@ export function createV23PreviewFallback(
     getMcpServerStatus: async () => mcpIdle("浏览器预览模式不启动本地 MCP 服务"),
     startMcpServer: async () => mcpIdle("请在桌面客户端中使用受控本地 MCP 服务"),
     stopMcpServer: async () => mcpIdle("MCP 服务未运行"),
+    applyMcpChange: mcpUnavailable,
+    rejectMcpChange: mcpUnavailable,
+    undoMcpChange: mcpUnavailable,
+    getMcpSharedThumbnail: mcpUnavailable,
     onWorkspaceExternalChanged: () => () => undefined,
   };
 }
 
+async function mcpUnavailable(): Promise<never> {
+  throw new Error("请在桌面客户端处理 MCP 提案");
+}
+
 function mcpIdle(message: string) {
   return {
+    projectId: null,
+    allowSharedLibrary: false,
+    changes: [],
     running: false,
     host: "127.0.0.1" as const,
     port: null,
