@@ -14,7 +14,7 @@ for (const change of ["bgm", "episode-subtitles", "both", "mcp", "job", "front",
     try {
       const ws = store.createProject({ name: "拆镜", aspectRatio: "16:9" });
       const projectId = ws.project.id, shotId = ws.shots[0]!.id;
-      const bgm = '[ { "assetId":"track", "startShotIndex":0, "endShotIndex":0 } ]';
+      const bgm = '[ { "id":"cue1", "assetId":"track", "startShotIndex":0, "endShotIndex":0 } ]';
       let originals: unknown[] = [];
       const split = store.withProjectDb(projectId, db => {
         db.run("UPDATE shots SET title='old',duration_sec=4,trim_out_sec=4 WHERE id=?", shotId);
@@ -59,6 +59,17 @@ for (const change of ["bgm", "episode-subtitles", "both", "mcp", "job", "front",
           expect(db.get("SELECT bgm_cues_json FROM episodes WHERE id=?", input.snapshot.episodeId)).toEqual({ bgm_cues_json: bgm });
           expect(db.all("SELECT id,title FROM shots")).toEqual([{ id:shotId,title:"old" }]);
           expect(db.all("SELECT * FROM takes ORDER BY id")).toEqual(originals);
+          const scene = db.get("SELECT scene_id FROM shots WHERE id=?", shotId);
+          const redo = splitShotAtTimeInDb(db, { projectId, shotId, splitOffsetSec: 2 });
+          expect(redo.secondShotId).not.toBe(b);
+          const track = db.get<{ bgm_cues_json: string }>("SELECT bgm_cues_json FROM episodes WHERE id=?", input.snapshot.episodeId);
+          expect(JSON.parse(track!.bgm_cues_json)[0]).toMatchObject({ id: "cue1", endShotIndex: 1 });
+          expect(db.get("SELECT scene_id FROM shots WHERE id=?", redo.secondShotId)).toEqual(scene);
+          expect(undo).toThrow(/撤销拆镜/);
+          unsplitShotInDb(db, { projectId, ...redo });
+          expect(db.get("SELECT bgm_cues_json FROM episodes WHERE id=?", input.snapshot.episodeId)).toEqual({ bgm_cues_json: bgm });
+          expect(db.all("SELECT * FROM takes ORDER BY id")).toEqual(originals);
+          expect(db.get("SELECT scene_id FROM shots WHERE id=?", shotId)).toEqual(scene);
         }
         const before = rows();
         expect(undo).toThrow(/撤销拆镜/);

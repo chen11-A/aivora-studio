@@ -95,3 +95,15 @@ it("拆镜撤销回执不覆盖重新打开的同一作品", async () => {
   expect(useStudioStore.getState().workspace?.episodes[0]?.scriptText).toBe("new");
   expect(useEditHistoryStore.getState().redoStack).toHaveLength(0);
 });
+
+it("重做拆镜后的下一次撤销使用新片段和新摘要", async () => {
+  const history = useEditHistoryStore.getState();
+  history.recordShotSplit({ projectId: "p", episodeId: "e", firstShotId: "a", secondShotId: "b", splitOffsetSec: 1, snapshot: {} as never });
+  client.unsplitShot.mockResolvedValue({ ok: true, workspace });
+  const snapshot = { postSplitDigest: "new-digest" };
+  client.splitShotAtTime.mockResolvedValue({ ok: true, workspace, secondShotId: "c", snapshot });
+  expect(await history.undo()).toBe(true);
+  expect(await history.redo()).toBe(true);
+  expect(await history.undo()).toBe(true);
+  expect(client.unsplitShot).toHaveBeenLastCalledWith(expect.objectContaining({ secondShotId: "c", snapshot }));
+});
