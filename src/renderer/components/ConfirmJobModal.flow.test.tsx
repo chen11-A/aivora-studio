@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import * as React from "react";
+import { markPerformanceSheetDraftDirty } from "../features/storyboard/performance-sheet-draft-state";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -31,7 +32,7 @@ beforeEach(async () => {
   root = createRoot(host);
   const workspace = await client.openDemoProject();
   const shot = workspace.shots[0]!;
-  useStudioStore.setState({ workspace, activeEpisodeId: shot.episodeId });
+  useStudioStore.setState({ workspace, activeEpisodeId: shot.episodeId, activeShotId: shot.id, saveState: "saved" });
   plan = buildPreviewGenerationPlan(workspace, { projectId: workspace.project.id, shotId: shot.id, kind: "video" });
   Object.assign(plan, { protocol: "gemini-official", modelId: "gemini-omni-1.2-flash", canRun: true,
     blockingReason: null, videoGenMode: "first_frame", promptPreview: "stale preview",
@@ -164,4 +165,47 @@ it("never replaces a new confirmation with a late preparation", async () => {
   await act(async () => useAiGenerationStore.setState({ pendingPlan: plan }));
   await act(async () => finish({ ...plan, canRun: false, flowExportOnly: true }));
   expect(useAiGenerationStore.getState().pendingPlan).toBe(plan);
+});
+
+it("exports before explicitly copying the locked text and opening only the public Flow URL", async () => {
+  const log: string[] = [];
+  vi.spyOn(client, "exportExternalShotPack").mockImplementation(async () => { log.push("save"); return response; });
+  vi.spyOn(navigator.clipboard, "writeText").mockImplementation(async v => { log.push(v); });
+  vi.spyOn(client, "openExternalUrl").mockImplementation(async url => { log.push(url); return { ok: true }; });
+  const show = vi.spyOn(client, "revealPathInFolder").mockResolvedValue({ ok: true });
+  await act(async () => button("open-flow-shot")!.click());
+  expect(log).toEqual(["save", plan.lockedInput.finalPrompt, "https://flow.google.com/"]);
+  await act(async () => button("locate-flow-files")!.click());
+  expect(show).toHaveBeenCalledWith("fixture-dir");
+});
+
+it("never opens Flow with a canceled export, a stale project, or a failed clipboard", async () => {
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
+  const launch = vi.spyOn(client, "openExternalUrl");
+  vi.spyOn(client, "exportExternalShotPack")
+    .mockResolvedValueOnce({ ok: false, message: "取消" })
+    .mockResolvedValueOnce(response)
+    .mockImplementationOnce(async () => { useStudioStore.setState({ activeEpisodeId: "other" }); return response; });
+  await act(async () => button("open-flow-shot")!.click());
+  expect(write).not.toHaveBeenCalled();
+  await act(async () => button("open-flow-shot")!.click());
+  expect(document.body.textContent).toContain("剪贴板写入失败");
+  await act(async () => button("open-flow-shot")!.click());
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(launch).not.toHaveBeenCalled();
+});
+
+it("blocks switching shots, saving failures and unsaved direction after confirmation", async () => {
+  const save = vi.spyOn(client, "exportExternalShotPack");
+  await act(async () => useStudioStore.setState({ activeShotId: "other" }));
+  expect(button("open-flow-shot")).toBeNull();
+  await act(async () => useStudioStore.setState({ activeShotId: plan.shotId, saveState: "error" }));
+  expect(button()).toBeNull();
+  await act(async () => useStudioStore.setState({ saveState: "saved" }));
+  markPerformanceSheetDraftDirty(plan.shotId, true);
+  try {
+    await act(async () => button("open-flow-shot")!.click());
+    expect(document.body.textContent).toContain("表演单有未保存修改");
+    expect(save).not.toHaveBeenCalled();
+  } finally { markPerformanceSheetDraftDirty(plan.shotId, false); }
 });
