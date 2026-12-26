@@ -238,6 +238,9 @@ export function JobDrawer() {
             const isRunning = job.status === "running";
             const isCancelled = job.status === "cancelled";
             const isOk = job.status === "succeeded";
+            const localSpeech = job.kind === "speech" && isUnknown && (() => {
+              try { return !!JSON.parse(job.providerSnapshot)?.multiSpeechPlan; } catch { return false; }
+            })();
             const storedImage = job.remoteTaskId?.startsWith("image-result:");
             const effectiveTaskId = job.remoteTaskId?.trim() ?? "";
             return (
@@ -318,19 +321,19 @@ export function JobDrawer() {
 
                 {isUnknown && (
                   <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-col gap-2">
-                    {!job.remoteTaskId && (
+                    {!job.remoteTaskId && !localSpeech && (
                       <div className="text-[11px] text-[var(--accent-amber-text)]">
                         未拿到远端任务号，不确定是否已扣费——系统已禁止自动重发；请先核对服务商后台，无原单号不能自动关联。
                       </div>
                     )}
                     <button
                       type="button"
-                      disabled={!effectiveTaskId}
-                      onClick={() => void recoverJob(job.id, effectiveTaskId)}
+                      disabled={!effectiveTaskId && !localSpeech}
+                      onClick={() => void recoverJob(job.id, localSpeech ? undefined : effectiveTaskId)}
                       className="btn-secondary h-8 text-[11px] disabled:opacity-50"
                     >
                       <SearchCheck className="w-3.5 h-3.5 text-[var(--accent-amber-text)]" />
-                      <span>{storedImage ? "仅找回原图，不重新生成" : "仅查单找回成片"}</span>
+                      <span>{localSpeech ? "仅重组已有逐句音频，不补发" : storedImage ? "仅找回原图，不重新生成" : "仅查单找回成片"}</span>
                     </button>
                   </div>
                 )}

@@ -92,7 +92,7 @@ export async function recoverMultiSpeechJob(input: {
   const plan = snapshot.multiSpeechPlan;
   if (
     plan.projectId !== projectId ||
-    plan.shotId !== job.shotId ||
+    plan.shotId !== job.shotId || plan.idempotencyKey !== job.idempotencyKey ||
     plan.inputSha256 !== job.inputSha256
   ) {
     return { ok: false, job, message: "逐句任务记录不一致，禁止找回。" };
@@ -108,6 +108,7 @@ export async function recoverMultiSpeechJob(input: {
       snapshot,
       creds,
       existingJobId: job.id,
+      recoverySnapshot: job.providerSnapshot,
       recoverOnly: true,
     });
   } catch (error) {
@@ -201,6 +202,7 @@ export async function runMultiSpeechJob(input: {
   fetcher: typeof fetch;
   existingJobId?: string;
   recoverOnly?: boolean;
+  recoverySnapshot?: string;
   newJobId?: string;
   cancelled?: () => boolean;
   assertNotCancelled?: () => void;
@@ -292,6 +294,7 @@ export async function runMultiSpeechJob(input: {
 
   try {
     assertCurrent();
+    input.assertApproved?.();
     const generated = await executeSpeechTurns({
       projects,
       projectId: plan.projectId,
@@ -315,7 +318,11 @@ export async function runMultiSpeechJob(input: {
     assertCurrent();
     const done = projects.withProjectDb(plan.projectId, (db) =>
       db.transaction(() => {
-        if (getJobRow(projects, plan.projectId, jobId)?.status !== (input.recoverOnly ? "unknown" : "running")) {
+        const active = getJobRow(projects, plan.projectId, jobId);
+        if (!active || active.status !== (input.recoverOnly ? "unknown" : "running") ||
+            active.shotId !== plan.shotId || active.idempotencyKey !== plan.idempotencyKey ||
+            active.inputSha256 !== plan.inputSha256 ||
+            (input.recoverOnly && active.providerSnapshot !== input.recoverySnapshot)) {
           throw new Error("任务状态已变化，请刷新");
         }
         recordSuccessfulTakeInDb(projects, {
