@@ -1,3 +1,4 @@
+import { isOpenAiProject } from "../../shared/openai-catalog";
 import { requestedSeconds } from "./plan-duration-note";
 import { repeatedRepair } from "../../shared/repair-triage";
 import { isEpisodeFrozen } from "../../shared/rework-impact";
@@ -113,7 +114,9 @@ export function bindGeneration(plan: GenerationPlan, projects: ProjectStore, con
   plan.providerSnapshotJson = JSON.stringify(snap);
   plan.outbound = { kinds: scope.kinds, files: scope.paths, quotedCents: snap.approvedCents,
     reusedTurns: snap.speechRetry?.reuse.map(r => r.turn_id),
-    notice: snap.protocol === "xai-official"
+    notice: isOpenAiProject(snap.protocol, snap.baseUrl)
+      ? "OpenAI API 单独收费，实际费用可能超过本机预估。限时权益、余额及有效期未核实，可能使用实付。仅限赠金请取消。"
+      : snap.protocol === "xai-official"
       ? "xAI API 独立计费。参考价含输入图，按美分向上预估，请以官方回执为准。"
       : plan.modelId === GEMINI_OMNI_VIDEO_MODEL ? "仅预估视频输出，输入等费用另计，无法核实可用赠金。" : undefined,
     recipient: new URL(snap.baseUrl).origin, generation: snap.credentialGeneration.slice(0, 8) };

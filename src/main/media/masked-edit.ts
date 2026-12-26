@@ -105,6 +105,7 @@ export async function confirmMaskedEdit(parent: BrowserWindow | null, shot: Shot
       service.name + " · " + new URL(service.baseUrl).origin + " · " + modelId,
       "原图 " + edit.width + " × " + edit.height + "、蒙版和描述将发给该服务。涂抹 " + edit.count + " 像素。",
       "生成 1 张" + (size ? " " + size + "，等比贴回原尺寸" : "") + (low ? "，低画质草稿" : "") + "。本地仅合成涂抹区，保留原版，仅加入候选。",
+      ...(official ? ["局部编辑走 OpenAI API。会员读图不含此权限。限时资格与赠金有效期未核实，仅限赠金请取消。"] : []),
       "本地预估 $" + (quote.quotedCents / 100).toFixed(2) + "。实际费用由服务商按用量结算，可能超出预估或使用实付余额。",
     ].join("\n"),
   };
