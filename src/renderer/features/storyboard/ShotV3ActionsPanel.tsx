@@ -196,6 +196,7 @@ export function ShotV3ActionsPanel(props: Parameters<typeof useShotV3ActionsPane
 
       {syncPreview && (
         <div className="border rounded-md p-2" role="status">
+          有效对白 {syncPreview.speechDurationSec.toFixed(2)} 秒，改后需复核字幕、接缝和音量曲线。口型需另验。
           本镜时长 {syncPreview.oldDurationSec}s → {syncPreview.newDurationSec}s
           {syncPreview.autoTrimmedOutSec !== undefined
             ? `，出点 → ${syncPreview.autoTrimmedOutSec}s`

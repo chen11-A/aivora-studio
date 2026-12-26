@@ -29,6 +29,7 @@ export const V3_IPC_CHANNELS = {
 } as const;
 
 export type AudioFirstSyncShotResult = {
+  timingBasis?: string;
   shotId: string;
   title: string;
   oldDurationSec: number;
@@ -89,6 +90,7 @@ export interface V3DesktopApiMethods {
     onlyExpand?: boolean;
     shotId?: string;
     dryRun?: boolean;
+    expectedTimingBasis?: string;
     expectedShotUpdatedAt?: string;
     expectedSpeechTakeId?: string;
     expectedSpeechDurationSec?: number;

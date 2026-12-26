@@ -83,8 +83,13 @@ export function registerV3IpcHandlers(deps: {
       try { return await fn(input); } finally { inFlight.delete(key); }
     });
 
-  handle(V3_IPC_CHANNELS.SYNC_SHOT_DURATIONS_TO_SPEECH, (input: { projectId: string; episodeId: string; leadPadSec?: number; tailPadSec?: number; onlyExpand?: boolean }) =>
-    syncEpisodeShotDurationsToSpeech({ projects: deps.projects, ...input }),
+  handle(V3_IPC_CHANNELS.SYNC_SHOT_DURATIONS_TO_SPEECH,
+    (input: Omit<Parameters<typeof syncEpisodeShotDurationsToSpeech>[0], "projects">) => {
+      if (!input.shotId || typeof input.shotId !== "string" ||
+          (input.dryRun !== true && (!input.expectedShotUpdatedAt || !input.expectedTimingBasis)))
+        throw new Error("请先逐镜预览音频对齐，再确认本镜改动。");
+      return syncEpisodeShotDurationsToSpeech({ ...input, projects: deps.projects });
+    },
   );
 
   handle(

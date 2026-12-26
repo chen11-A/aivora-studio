@@ -2,7 +2,7 @@ import { readingHint } from "../../shared/reading-plan";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import type { BatchGenerationMode, GenerationPlan } from "../../shared/types/jobs";
 import type { ProductionSheet, ProductionRow } from "../../shared/types/production-sheet";
-import { isSvgPlaceholderPath, isVideoMediaPath, resolveActiveVisualTake } from "../../shared/media-selection";
+import { isSvgPlaceholderPath, isVideoMediaPath, resolveActivePreservedNativeAudio, resolveActiveVisualTake } from "../../shared/media-selection";
 import { resolveEffectiveSpeechTake } from "../../shared/speech-selection";
 import { describeVideoTier } from "./animatic-timing";
 import type { BudgetSummary } from "./budget-policy";
@@ -26,12 +26,13 @@ export function productionSheet(
     const movie = usable && isVideoMediaPath(usable.mediaPath) ? usable : null;
     const { take, status } = resolveEffectiveSpeechTake(shot, ws.takes, ws.assets);
     const native = shot.audioMode === "native_dialogue";
-    const sound = native ? movie?.hasAudio ? "原片有音轨，待听审" : "原声待核"
+    const original = resolveActivePreservedNativeAudio(shot, !!take);
+    const sound = original?.capturedDialogue ? "已保留原声，随锁定裁窗" : native ? movie?.hasAudio ? "原片有音轨，待听审" : "原声待核"
       : take && status.state === "ready" ? "采用配音 v" + take.versionNumber
       : shot.dialogue.trim() ? "需补声或复核，仅预演" : "无对白";
-    const sec = !native && take?.durationSec ? Math.min(take.durationSec, shot.speechTrimEndSec ?? take.durationSec)
-      + (shot.speechOffsetSec ?? 0) : null;
-    const audio = shot.durationSec + " 秒 · " + sound + (sec === null ? "" : " · 声音至 " + sec.toFixed(2) +
+    const sec = !native && take?.durationSec ? Math.max(0, Math.min(take.durationSec, shot.speechTrimEndSec ?? take.durationSec)
+      - (shot.speechOffsetSec ?? 0)) : null;
+    const audio = shot.durationSec + " 秒 · " + sound + (sec === null ? "" : " · 有效对白 " + sec.toFixed(2) +
       " 秒" + (sec > shot.durationSec ? "，超出镜长，需调整" : ""));
     const deps = [ws.scenes.find(scene => scene.id === shot.sceneId)?.title ?? "场次待核"];
     if (shot.visibleTextConstraint) deps.push(readingHint(shot));

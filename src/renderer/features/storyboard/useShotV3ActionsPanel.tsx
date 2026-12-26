@@ -51,6 +51,7 @@ export function useShotV3ActionsPanel({
     oldDurationSec: number;
     newDurationSec: number;
     autoTrimmedOutSec?: number;
+    timingBasis?: string;
     speechTakeId: string;
     speechDurationSec: number;
     visualTakeId: string | null;
@@ -344,6 +345,7 @@ export function useShotV3ActionsPanel({
         projectId,
         episodeId: shot.episodeId,
         shotId: shot.id,
+        expectedTimingBasis: syncPreview.timingBasis,
         expectedShotUpdatedAt: syncPreview.updatedAt,
         expectedSpeechTakeId: syncPreview.speechTakeId,
         expectedSpeechDurationSec: syncPreview.speechDurationSec,
