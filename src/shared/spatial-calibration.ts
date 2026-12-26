@@ -17,6 +17,17 @@ export function validPage(points: PagePoint[]): boolean {
 const corners = z.array(z.tuple([coordinate,coordinate])).length(4).refine(validPage);
 const digest = z.string().regex(/^[a-f0-9]{64}$/i);
 
+const pixelMark = z.tuple([coordinate,coordinate]);
+// The PNG stays on disk. A digest identifies it on a later explicit re-open.
+// Points are observations by the editor, not a detector result or export consent.
+const GoalReviewSchema = z.object({
+  sha256:digest,
+  sourcePaper:pixelMark.optional(),
+  points:z.array(pixelMark).max(12),
+  checked:z.boolean(),
+});
+export type GoalReview = z.infer<typeof GoalReviewSchema>;
+
 export const REVIEW_PHASES = ["入镜", "夹紧", "平移", "停留"] as const;
 export const PageAlignmentSchema = z.object({
   shotId: z.string().min(1).max(120),
@@ -28,6 +39,8 @@ export const PageAlignmentSchema = z.object({
   // Optional real-frame points: finger pad, first and second end of the retaining page edge.
   witnesses: z.array(z.tuple([coordinate, coordinate])).max(3),
   preserveThrough: z.boolean(),
+  gripObserved: z.boolean().optional(),
+  goalReview: GoalReviewSchema.optional(),
   // Two opposing corners of one local no-change area. Never sent with images.
   protectedRect: z.tuple([z.tuple([coordinate, coordinate]),z.tuple([coordinate, coordinate])])
     .refine(([[x,y],[u,v]])=>u-x>=0.01 && v-y>=0.01).optional(),
@@ -75,5 +88,9 @@ export function contactBindingIssue(point: PageAlignment, lockedFrames: number, 
     return "请将预演停在末两拍起点，并核对夹住纸角的动作。";
   if (side !== (point.mirrored ? "left" : "right")) return "标定的预演抽向已变，请重新核对。";
   if (!point.witnesses.length) return "夹点未知，请在实帧标记后再带入。";
+  if (point.gripObserved === false) return "请看清指腹与纸角的夹持，再确认接触并保存。";
+  if (point.goalReview && (!point.goalReview.checked || !point.goalReview.sourcePaper ||
+      point.goalReview.points.length < 4 || !visibleRetainingEdge([point.goalReview.points[0]!,...point.goalReview.points.slice(2,4)])))
+    return "请核对同机位目标图上的手、纸和压页边，或移除目标对照后重新保存。";
   return null;
 }

@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
 import { evaluatePerformanceSheetState } from "@shared/performance-sheet";
 import type { ProjectWorkspace, Shot } from "@shared/types/domain";
 import { compileContactAction, contactLabels, sampleContactAction, type ContactActionPlan } from "@shared/contact-action";
+import { contactCheckpoints, contactProblems } from "./contact-motion";
 import { studioSessionToken, useStudioStore } from "../../store/useStudioStore";
 import { isPerformanceSheetDraftDirty } from "../storyboard/performance-sheet-draft-state";
 
@@ -89,13 +90,15 @@ function Player({ shot, workspace, plan, specified, directionControl }: { shot: 
   const [chosen, setChosen] = useState(() => contactSide(shot));
   const canvas = useRef<HTMLCanvasElement>(null);
   const scene = useRef<ReturnType<typeof import("./contact-action-scene").createContactScene> | null>(null);
-  const [visible, setVisible] = useState<{ inFrame: number; visible: number; at: number } | null>(null);
+  const [visible, setVisible] = useState<{ inFrame: number; visible: number; handBlocked:number; pageBlocked:number; at: number } | null>(null);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const { durationSec } = plan;
   const state = sampleContactAction(plan, time);
   const tail = tailWindow(shot);
+  const issues = useMemo(()=>contactProblems(plan),[plan]);
+  const stops = useMemo(()=>contactCheckpoints(plan),[plan]);
   const current = useRef(0);
   useEffect(() => {
     let disposed = false;
@@ -145,7 +148,7 @@ function Player({ shot, workspace, plan, specified, directionControl }: { shot: 
         </button>)}
         <span>{specified ? "原文从画" + specified + "进入 · " : ""}镜像只影响预演</span>
         {directionControl(left)}
-        {status === "ready" && plan.insert && !plan.gaps.length && plan.steps.some(s => s.kind === "pull") &&
+        {status === "ready" && plan.insert && !plan.gaps.length && !issues.length && plan.steps.some(s => s.kind === "pull") &&
           <div className="basis-full flex items-center gap-2" data-testid="contact-tail-side">
             <span>末段抽向 · 此简模会同步镜像书页和手，已有标定需重核</span>
             {(["left", "right"] as const).map(side =>
@@ -178,6 +181,11 @@ function Player({ shot, workspace, plan, specified, directionControl }: { shot: 
         min={0} max={durationSec} step="any" value={time} onChange={e => seek(Number(e.target.value))}/>
       <span className="tabular-nums">{time.toFixed(2)}s</span>
     </div>
+    {plan.insert && <div className="flex flex-wrap items-center gap-1" data-testid="contact-checkpoints">
+      {stops.map(s=><button type="button" key={s.label} onClick={()=>seek(s.at)}
+        className={button+" bg-[var(--bg-hover)]"} aria-pressed={Math.abs(time-s.at)<.001}>{s.label} {s.at.toFixed(2)}s</button>)}
+      {issues.map(issue=><p key={issue} className="text-amber-400">{issue}</p>)}
+    </div>}
     {tail && plan.insert && <>
       <button type="button" className={button} onClick={()=>seek(tail.lockUntilSec)}>
         查看抽出前夹点 · 源片第 {tail.locked-1} 帧
@@ -185,7 +193,8 @@ function Player({ shot, workspace, plan, specified, directionControl }: { shot: 
       {tail.text && <p className="text-amber-400">{readingHint(shot)}</p>}
     </>}
     {status === "ready" && <ContactFrameComparison shot={shot} workspace={workspace} time={time} mirrored={left}
-      side={chosen}
+      side={issues.length || plan.gaps.length ? undefined : chosen}
+      readGuide={()=>scene.current?.guide(left)}
       onRecall={(sec, mirror) => {
         seek(sec);
         if (left !== mirror) {
@@ -206,8 +215,8 @@ function Player({ shot, workspace, plan, specified, directionControl }: { shot: 
       {state.exposureCm === 6 && " · 几何露出半张"}
       {plan.insert && <span className="block" data-testid="contact-visibility">
         {!playing && visible?.at === time
-          ? `沙盘纸面采样 128 点 · 入框 ${visible.inFrame} · 未被遮挡 ${visible.visible}（约占整纸 ${Math.round(visible.visible * 100 / 128)}%）`
-          : "暂停可估计沙盘纸面可见程度"} · 实片可见性未知
+          ? `沙盘纸面采样 128 点 · 入框 ${visible.inFrame} · 手挡 ${visible.handBlocked} · 页挡 ${visible.pageBlocked} · 可见 ${visible.visible}（约占整纸 ${Math.round(visible.visible * 100 / 128)}%）`
+          : "暂停可估计沙盘纸面可见程度"} · 此处只统计简模，目标帧可在真实帧对照中另标
       </span>}
     </output>
     <div className="flex flex-wrap gap-1">
@@ -218,6 +227,6 @@ function Player({ shot, workspace, plan, specified, directionControl }: { shot: 
       </button>)}
     </div>
     <p className="mt-1 text-[var(--text-muted)]">24 帧/秒 · {plan.insert ? "示意纸长 12 cm，" + (plan.direction === "up" ? "向上" : left ? "镜像示意向左" : "示意向右") + "抽取。" : ""}
-      镜像同步翻转夹点与位移，不改表演单。若手的入画侧和抽向相反，简模不能同时验证。本地预演不上传，切镜或切换镜像后需重选末段抽向。</p>
+      镜像同步翻转夹点与位移，不改表演单。若手的入画侧和抽向相反，简模不能同时验证。本地动作代理只供核对，不用作写实尾图或烘焙输入。切镜或切换镜像后需重选末段抽向。</p>
   </>;
 }

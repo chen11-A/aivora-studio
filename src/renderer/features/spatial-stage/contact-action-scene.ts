@@ -1,6 +1,9 @@
 import * as T from "three";
 import { sampleContactAction, type ContactActionPlan } from "@shared/contact-action";
 
+import type { ContactGuide } from "./contact-projection";
+import type { PagePoint } from "@shared/spatial-calibration";
+
 const width = 12.8, depth = 17, divisions = 48;
 const point = (x: number, y: number, z: number) => new T.Vector3(x, y, z);
 
@@ -96,7 +99,7 @@ export function createContactScene(canvas: HTMLCanvasElement, plan: ContactActio
   const letter = box(edge, [length, 0.045, 7.6], 0xffffff, point(0, 0.09, 0), note);
   letter.rotation.y = skew;
   letter.visible = plan.insert;
-  box(base, [width - cutX, 0.055, depth - cutZ], 0xffffff, point((width - cutX) / 2, 0.16, cutZ / 2), paper);
+  const cover = box(base, [width - cutX, 0.055, depth - cutZ], 0xffffff, point((width - cutX) / 2, 0.16, cutZ / 2), paper);
   const leaves = Array.from({ length: turns }, (_, i) =>
     mesh(base, new T.PlaneGeometry(width, depth, divisions, 1), 0xffffff, point(0, 0.32 - 0.06 * i, 0), paper));
   const skin = 0xd38e68;
@@ -115,9 +118,9 @@ export function createContactScene(canvas: HTMLCanvasElement, plan: ContactActio
   const thumb = new T.Group();
   hand.add(thumb);
   thumb.position.set(4.4, 0.6, 1.1);
-  link(thumb, point(-4.4, -1.11, -1.1), point(-2.6, -1.27, -0.65), 0.485);
+  link(thumb, point(-4.4, -1.1075, -1.1), point(-2.6, -1.27, -0.65), 0.485);
   link(thumb, point(-2.6, -1.27, -0.65), point(0, 0, 0), 0.66);
-  link(hand, point(0, 0.465, 0), point(1.5, 0.73, -0.12), 0.44);
+  link(hand, point(0, 0.4625, 0), point(1.5, 0.73, -0.12), 0.44);
   link(hand, point(1.5, 0.73, -0.12), point(3.1, 1.32, -0.22), 0.49);
   link(hand, point(3.1, 1.32, -0.22), point(5, 1.44, -0.3), 0.54);
   ellipsoid(hand, point(0.28, 0.88, 0), point(0.49, 0.1, 0.31), 0xf2bda0).rotation.z = 0.15;
@@ -153,12 +156,13 @@ export function createContactScene(canvas: HTMLCanvasElement, plan: ContactActio
       (plan.insert ? 0.09 : leafAngles.length < turns ? 0.325 : 0.19) + 1.35 * (1 - contact), 1.7);
     thumb.visible = plan.insert;
     thumb.rotation.z = 0.21 * (1 - pinch) + 0.33 * (1 - contact);
-    // The pad centre is 0.465 cm above the local origin, with radius 0.44.
+    // The opposed pads touch y = +/- 0.0225 cm relative to the paper centre.
+    // Their horizontal anchor follows the letter; before closing the thumb is rotated away.
     // Follow the rendered strip endpoint, including its bend and stack height.
     hand.rotation.y = -(Math.PI / 2 + edge.rotation.y) * pageContact;
     if (pageContact > 0) {
       tip.z = 3.9;
-      tip.y -= 0.025;
+      tip.y -= 0.0225;
       edge.updateMatrixWorld();
       hand.position.lerp(edge.worldToLocal(tip), pageContact);
       hand.position.y += 2.5 * Math.sin(Math.PI * pageContact);
@@ -182,6 +186,36 @@ export function createContactScene(canvas: HTMLCanvasElement, plan: ContactActio
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
   resize();
+  // Derive marks from the same geometry and camera as the paused WebGL frame.
+  // CSS mirroring must transform both the marks and the ordering of the page corners.
+  function guide(mirrored:boolean):ContactGuide {
+    const screen = (p:T.Vector3):PagePoint => {
+      p.project(camera);
+      return [(1+(mirrored?-p.x:p.x))/2,(1-p.y)/2];
+    };
+    const plane = (x:number,z:number) => screen(edge.localToWorld(point(x,letter.position.y,z)));
+    const page = [[0,-1],[1,-1],[1,1],[0,1]].map(([x,z])=>
+      screen(point(x!*(width-cutX),cover.position.y+.0275,cutZ/2+z!*(depth-cutZ)/2)));
+    if (mirrored) page.splice(0,4,page[1]!,page[0]!,page[3]!,page[2]!);
+    const now=sampleContactAction(plan,time);
+    const end=sampleContactAction(plan,plan.durationSec);
+    const delta=end.pullCm-now.pullCm;
+    const anchor=letter.worldToLocal(edge.localToWorld(hand.position.clone()));
+    const joined=hand.visible && thumb.visible && now.pinch===1 && now.contact===1 &&
+      Math.abs(anchor.x)<length/2 && Math.abs(anchor.z)<3.8 && Math.abs(anchor.y)<1e-5 &&
+      hand.position.x>.49 && !now.pageContact && now.exposureCm>0;
+    const stopped=end.pinch===1 && !plan.steps.some(s=>s.kind==="release" && s.endSec>time);
+    const paper = [[-1,-1],[1,-1],[1,1],[-1,1]].map(([x,z])=>{
+      const p = point(x!*length/2,0.0225,z!*3.8).applyQuaternion(letter.quaternion).add(letter.position);
+      p.x+=delta;
+      return screen(edge.localToWorld(p));
+    });
+    if (mirrored) paper.splice(0,4,paper[1]!,paper[0]!,paper[3]!,paper[2]!);
+    return {page,joined:joined && stopped,distanceCm:delta,paper,
+      grip:plane(hand.position.x,hand.position.z),destination:plane(hand.position.x+delta,hand.position.z),
+      retaining:[plane(0,-3.8),plane(0,3.8)]};
+  }
+
   // Sample uniform areas on the slip, not the bounding box of the hand and book.
   // Ray casts are only requested while paused. Geometry is never exported as footage.
   function estimateVisibility() {
@@ -191,7 +225,9 @@ export function createContactScene(canvas: HTMLCanvasElement, plan: ContactActio
     const ray = new T.Raycaster();
     ray.near = camera.near;
     ray.far = camera.far;
-    let inFrame = 0, visible = 0;
+    const fingers = new Set<T.Object3D>();
+    hand.traverseVisible(o=>fingers.add(o));
+    let inFrame = 0, visible = 0, handBlocked=0, pageBlocked=0;
     for (let row = 0; row < 8; row++) {
       for (let col = 0; col < 16; col++) {
         const p = point(((col+0.5)/16-0.5)*length, 0.0225, ((row+0.5)/8-0.5)*7.6);
@@ -199,12 +235,15 @@ export function createContactScene(canvas: HTMLCanvasElement, plan: ContactActio
         if (![p.x,p.y,p.z].every(v => Number.isFinite(v) && Math.abs(v) <= 1)) continue;
         inFrame++;
         ray.setFromCamera(new T.Vector2(p.x,p.y),camera);
-        if (ray.intersectObjects(solids,false)[0]?.object === letter) visible++;
+        const front = ray.intersectObjects(solids,false)[0]?.object;
+        if (front===letter) visible++;
+        else if (front && fingers.has(front)) handBlocked++;
+        else if (front===cover || leaves.some(leaf=>leaf===front)) pageBlocked++;
       }
     }
-    return { inFrame, visible };
+    return { inFrame, visible, handBlocked, pageBlocked };
   }
-  return { draw, estimateVisibility, dispose() {
+  return { draw, guide, estimateVisibility, dispose() {
     observer.disconnect();
     scene.traverse(o => { if (o instanceof T.Mesh) { o.geometry.dispose(); o.material.dispose(); } });
     sun.shadow.dispose(); paper.dispose(); note.dispose(); renderer.dispose();

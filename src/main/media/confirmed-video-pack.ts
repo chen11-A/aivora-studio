@@ -216,7 +216,12 @@ export class ConfirmedVideoPacks {
       if (!now || fresh.dirPath !== dir || !equal(now, shot) || this.queue.detectPlanDrift(plan).drifted)
         throw new Error(stale.message);
       tailSource(fresh, now, tail);
-      return { files, ...result, plan, mark:this.calibration(fresh,now,tail) };
+      const mark = this.calibration(fresh, now, tail);
+      const goal = files.get("03-last_frame.png");
+      if (!Buffer.isBuffer(goal) || !goal.length) throw Error("缺少实际末帧图片，请重新选取。");
+      if (mark?.goalReview && sha(goal) !== mark.goalReview.sha256)
+        throw Error("标定所审目标图已变化，请回到接触预演重新核对。");
+      return { files, ...result, plan, mark };
     }
     return { files, nativeVideo, plan, tail: undefined, mark:undefined };
   }
