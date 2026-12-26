@@ -14,7 +14,7 @@ export const VisualSpecContentSchema = z.object({
 export type VisualSpecContent = z.infer<typeof VisualSpecContentSchema>;
 export type VisualSpecContentInput = z.input<typeof VisualSpecContentSchema>;
 
-export const VisualSpecVersionSchema = z.object({
+export const VisualSpecBaseVersionSchema = z.object({
   projectId: z.string().min(1),
   scope: VisualSpecScopeSchema,
   scopeId: z.string().min(1),
@@ -25,7 +25,23 @@ export const VisualSpecVersionSchema = z.object({
   frozen: z.boolean().default(false),
   createdAt: z.string(),
 });
+export const VisualSpecLayerSchema = VisualSpecBaseVersionSchema.extend({
+  fieldRevisions: z.record(z.string(), z.number().int().positive()).optional(),
+});
+export type VisualSpecLayer = z.infer<typeof VisualSpecLayerSchema>;
+export const VisualSpecVersionSchema = VisualSpecLayerSchema.extend({
+  // [] captures an intentionally empty ancestry. Missing means no historical evidence.
+  frozenParents: z.array(VisualSpecLayerSchema).max(2).optional(),
+  pinBasis: z.enum(["freeze", "upgrade", "unknown"]).optional(),
+});
 export type VisualSpecVersion = z.infer<typeof VisualSpecVersionSchema>;
+
+export const VisualFieldOriginSchema = z.object({
+  field: z.enum(["palette", "materials", "lighting", "composition", "exceptions", "referenceAssetIds"]),
+  scope: VisualSpecScopeSchema,
+  scopeId: z.string(),
+  revision: z.number().int().positive(),
+});
 
 export const VisualSpecLayerSummarySchema = z.object({
   scope: VisualSpecScopeSchema,
@@ -63,8 +79,18 @@ export const EffectiveVisualSpecSchema = z.object({
   references: z.array(VisualSpecReferenceSummarySchema),
   digest: z.string().min(1),
   hasFrozenLayer: z.boolean(),
+  origins: z.array(VisualFieldOriginSchema).optional(),
+  pinBasis: z.enum(["freeze", "upgrade", "unknown"]).optional(),
 });
 export type EffectiveVisualSpec = z.infer<typeof EffectiveVisualSpecSchema>;
+
+export type VisualImpactException = {
+  scope: "scene" | "shot";
+  scopeId: string;
+  episodeId: string;
+  title: string;
+  reason: "frozen" | "covered" | "unchanged";
+};
 
 export type VisualSpecAffectedScene = {
   id: string;
@@ -90,6 +116,8 @@ export type VisualSpecImpactReport = {
   scopeId: string;
   affectedScenes: VisualSpecAffectedScene[];
   affectedShots: VisualSpecAffectedShot[];
+  exceptions?: VisualImpactException[];
+  comparison?: { from: number; to: number };
   note: string;
 };
 

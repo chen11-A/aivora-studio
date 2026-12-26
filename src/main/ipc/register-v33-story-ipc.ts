@@ -40,7 +40,6 @@ import {
   listTakeVisualSpecProvenanceForShot,
   listVisualSpecVersions,
   loadLatestVisualSpecs,
-  recordTakeVisualSpecProvenance,
   saveVisualSpecVersion,
 } from "../storage/visual-spec-store";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
@@ -97,9 +96,10 @@ export function registerV33StoryIpcHandlers(deps: V33IpcDeps): void {
   handle(
     V33_STORY_IPC_CHANNELS.STORY_SAVE_VISUAL_SPEC_VERSION,
     (input: SaveVisualSpecVersionInput) => {
-      const version = projects.withProjectDb(input.projectId, (db) =>
-        saveVisualSpecVersion(db, input),
-      );
+      const { version, previous } = projects.withProjectDb(input.projectId, db => db.transaction(() => ({
+        previous: loadLatestVisualSpecs(db, input.projectId),
+        version: saveVisualSpecVersion(db, input),
+      })));
       const ws = projects.openProject(input.projectId);
       const latest = projects.withProjectDb(input.projectId, (db) =>
         loadLatestVisualSpecs(db, input.projectId),
@@ -107,7 +107,7 @@ export function registerV33StoryIpcHandlers(deps: V33IpcDeps): void {
       const impact = computeVisualSpecImpact(
         ws,
         { scope: input.scope, scopeId: input.scopeId },
-        latest,
+        latest, previous,
       );
       return { version, impact };
     },
@@ -138,17 +138,12 @@ export function registerV33StoryIpcHandlers(deps: V33IpcDeps): void {
   handle(
     V33_STORY_IPC_CHANNELS.STORY_RECORD_TAKE_VISUAL_SPEC_PROVENANCE,
     (input: { projectId: string; shotId: string; takeId: string }) => {
-      const ws = projects.openProject(input.projectId);
-      const spec = resolveEffectiveVisualSpec(ws, input.shotId, { projects });
-      return projects.withProjectDb(input.projectId, (db) =>
-        recordTakeVisualSpecProvenance(db, {
-          takeId: input.takeId,
-          projectId: input.projectId,
-          shotId: input.shotId,
-          effectiveSpecDigest: spec.digest,
-          snapshotJson: JSON.stringify(spec),
-        }),
-      );
+      // Generation owns the immutable receipt. Never stamp today's spec onto an older take.
+      const receipt = projects.withProjectDb(input.projectId, db => getTakeVisualSpecProvenance(db, input.takeId));
+      if (receipt?.projectId !== input.projectId || receipt.shotId !== input.shotId) {
+        throw new Error("没有该素材生成时的规范记录，无法用当前版本追认。");
+      }
+      return receipt;
     },
   );
 

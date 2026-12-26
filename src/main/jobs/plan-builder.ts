@@ -430,6 +430,7 @@ export function buildGenerationPlan(params: {
     shotId: input.shotId,
     assetId: input.assetId ?? null,
     ...(shot && !flowExportOnly ? shotDecisionBasis(projects, ws, shot, params.workspaceSnapshot) : {}),
+    visualSpec: afterExt.extraInputHashParts.visualSpec as GenerationPlan["visualSpec"],
     editBasis: shot ? approvalEditBasis(shot) : undefined,
     shotTitle: portraitInfo
       ? portraitInfo.title

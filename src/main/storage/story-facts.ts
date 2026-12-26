@@ -1,4 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
+import { storyVisualSource } from "../../shared/story-fact-evidence";
+import { resolveConfinedMediaPath } from "../media/media-protocol";
+import { sha256FileSyncChunked } from "./cas-file";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import {
   StoryFactEventPayloadSchema,
@@ -31,12 +34,13 @@ function hasTable(db: SqliteDriver, name: string): boolean {
 
 /**
  * Computes a narrative-only provenance digest from the referenced episode, scene, shot text,
- * and entity names/descriptions. Deliberately excludes `updatedAt`, selected takes, trim windows,
- * and media paths so routine media selection never falsely invalidates story facts.
+ * and entity names/descriptions. Only observations explicitly based on a selected
+ * visual take also bind its ID, file bytes and trim window.
  */
 export function computeStoryFactSourceDigest(
   ws: ProjectWorkspace,
   payload: StoryFactEventPayload,
+  fileHashes = new Map<string, string>(),
 ): string | null {
   const episode = ws.episodes.find((item) => item.id === payload.sourceEpisodeId);
   if (!episode) return null;
@@ -52,6 +56,24 @@ export function computeStoryFactSourceDigest(
       )
     : null;
   if (payload.sourceShotId && (!shot || (scene && shot.sceneId !== scene.id))) return null;
+
+  if (payload.basis === "adopted") {
+    const source = storyVisualSource(ws, payload.sourceShotId);
+    if (!source || source.proof.sourceTakeId !== payload.sourceTakeId ||
+        source.proof.sourceTakeSha256 !== payload.sourceTakeSha256 ||
+        source.proof.sourceWindow !== payload.sourceWindow) return null;
+    try {
+      const file = resolveConfinedMediaPath(ws.dirPath, source.take.mediaPath);
+      if (!file) return null;
+      const observed = fileHashes.get(file) ?? sha256FileSyncChunked(file);
+      fileHashes.set(file, observed);
+      if (observed !== source.proof.sourceTakeSha256.toLowerCase()) return null;
+    } catch {
+      return null;
+    }
+  } else if (payload.sourceTakeId || payload.sourceTakeSha256 || payload.sourceWindow !== undefined) {
+    return null;
+  }
 
   const entityTokens = [
     payload.object,
@@ -80,6 +102,11 @@ export function computeStoryFactSourceDigest(
         shotSpeaker: shot?.speaker ?? "",
         evidence: payload.evidence,
         referencedAssets,
+        ...(payload.basis && {
+          basis: payload.basis, sourceTakeId: payload.sourceTakeId, sourceTakeSha256: payload.sourceTakeSha256,
+          sourceWindow: payload.sourceWindow, speakerAssetId: shot?.speakerAssetId,
+          turns: shot?.dialogueTurns?.map(t => [t.speakerAssetId, t.speaker, t.text]),
+        }),
       }),
     )
     .digest("hex");
@@ -87,6 +114,12 @@ export function computeStoryFactSourceDigest(
 
 function validateEventSemantics(payload: StoryFactEventPayload): void {
   switch (payload.kind) {
+    case "truth":
+      if (!payload.subject || payload.knowers.length || payload.holder || payload.fromHolder ||
+          payload.object || payload.hand !== "unknown") {
+        throw new Error("故事真相须填写主题。请另记角色知情或道具交接，不能由真相推定。");
+      }
+      return;
     case "possession":
       if (!payload.object.trim() || !payload.holder.trim()) {
         throw new Error("持有事件须指定道具（object）与持有人（holder）。");
@@ -132,9 +165,20 @@ function ambiguousCharacter(ws: ProjectWorkspace, payload: StoryFactEventPayload
     .find(token => token && characterId(ws, token) === null);
 }
 
-function parseRow(ws: ProjectWorkspace, row: StoryFactRow): StoryFactEvent {
+function propId(ws: ProjectWorkspace, token: string) {
+  const props = ws.assets.filter(a => a.kind === "prop");
+  if (props.some(a => a.id === token)) return token;
+  const matches = props.filter(a => a.name === token);
+  return matches.length > 1 ? null : matches[0]?.id ?? token;
+}
+
+function ambiguousProp(ws: ProjectWorkspace, payload: StoryFactEventPayload) {
+  return ["possession", "handover", "return"].includes(payload.kind) && propId(ws, payload.object) === null;
+}
+
+function parseRow(ws: ProjectWorkspace, row: StoryFactRow, hashes: Map<string, string>): StoryFactEvent {
   const payload = StoryFactEventPayloadSchema.parse(JSON.parse(row.event_json));
-  const currentDigest = computeStoryFactSourceDigest(ws, payload);
+  const currentDigest = computeStoryFactSourceDigest(ws, payload, hashes);
   return {
     id: row.id,
     projectId: row.project_id,
@@ -142,7 +186,7 @@ function parseRow(ws: ProjectWorkspace, row: StoryFactRow): StoryFactEvent {
     storyOrder: row.story_order,
     event: payload,
     sourceDigest: row.source_digest,
-    stale: currentDigest === null || currentDigest !== row.source_digest || Boolean(ambiguousCharacter(ws, payload)),
+    stale: currentDigest === null || currentDigest !== row.source_digest || Boolean(ambiguousCharacter(ws, payload)) || ambiguousProp(ws, payload),
     createdAt: row.created_at,
     supersededBy: row.superseded_by,
   };
@@ -171,7 +215,8 @@ function listInDb(
     ws.project.id,
     branch,
   );
-  const parsed = rows.map((row) => parseRow(ws, row));
+  const hashes = new Map<string, string>();
+  const parsed = rows.map((row) => parseRow(ws, row, hashes));
   const active = parsed.filter((item) => !item.supersededBy);
   const history = parsed.filter((item) => Boolean(item.supersededBy));
   return projectStoryFacts({
@@ -181,6 +226,7 @@ function listInDb(
     history,
     beforeOrder,
     resolveCharacter: token => characterId(ws, token) ?? token,
+    resolveProp: token => propId(ws, token) ?? token,
   });
 }
 
@@ -231,6 +277,7 @@ export function appendStoryFact(
 
   const ws = projects.openProject(input.projectId);
   const e = input.event;
+  if (ambiguousProp(ws, e)) throw new Error("道具有重名，请指定对应的道具资产 ID。");
   const ambiguous = ambiguousCharacter(ws, e);
   if (ambiguous) throw new Error(`角色「${ambiguous}」有重名，请指定对应的角色资产 ID。`);
   if (e.kind === "character_emotion" || e.kind === "character_relation") {
@@ -274,7 +321,9 @@ export function appendStoryFact(
   };
   const digest = computeStoryFactSourceDigest(ws, normalizedPayload);
   if (!digest) {
-    throw new Error("无法计算来源出处摘要。");
+    throw new Error(e.basis === "adopted"
+      ? "请重新核对来源镜头的已采用画面、文件与裁点。候选或已弃用版本不能作为依据。"
+      : "无法核对来源出处，只有已采用画面可以绑定素材版本。");
   }
 
   return projects.withProjectDb(input.projectId, (db) =>
@@ -282,8 +331,8 @@ export function appendStoryFact(
       const id = `fact_${randomUUID()}`;
       const createdAt = new Date().toISOString();
       if (input.supersedesId) {
-        const previous = db.get<{ story_order: number }>(
-          `SELECT story_order FROM story_fact_events
+        const previous = db.get<{ story_order: number; event_json: string }>(
+          `SELECT story_order, event_json FROM story_fact_events
            WHERE id = ? AND project_id = ? AND branch = ? AND superseded_by IS NULL`,
           input.supersedesId,
           input.projectId,
@@ -291,6 +340,10 @@ export function appendStoryFact(
         );
         if (!previous || previous.story_order !== input.storyOrder) {
           throw new Error("原事件不存在或已被修订；修订须保持同一分支与故事顺序。");
+        }
+        if (e.basis === "inference" &&
+            StoryFactEventPayloadSchema.parse(JSON.parse(previous.event_json)).basis !== "inference") {
+          throw new Error("推断请另记一条，不可替换已确认的事实。");
         }
         db.run(
           "UPDATE story_fact_events SET superseded_by = ? WHERE id = ?",

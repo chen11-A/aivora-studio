@@ -22,6 +22,7 @@ import {
   computeMediaPerceptualSignature,
   hammingDistanceHex64,
 } from "./perceptual-frame-hash";
+import { visualReviewSpec } from "../skills/visual-spec-snapshot";
 import { buildVisionPrompt } from "./visual-review-prompt";
 import { persistShotVisualReview } from "./visual-review-records";
 import { parseVisionJson, requestApprovedVisualReview, resolveVisualReviewConnection } from "./visual-review-transport";
@@ -105,6 +106,7 @@ export async function inspectShotVisuals(deps: {
     }
   }
 
+  const spec = visualReviewSpec(ws, shot.id, deps.projects);
   const isVideo = Boolean(videoTake?.mediaPath);
   const win = resolveShotTrimWindow(shot);
   if (candidate && candidate.durationSec && candidate.durationSec + 0.001 < win.trimOutSec) {
@@ -238,7 +240,7 @@ export async function inspectShotVisuals(deps: {
     assertApproval && binding?.source === "oauth" && binding.sourceId === "chatgpt-web"
       ? snap.oauthAccounts.find((item) => item.providerId === "chatgpt-web") ?? null
       : null;
-  const baseDigest = computeVisualReviewInputDigest(ws, shot.id, snap);
+  const baseDigest = computeVisualReviewInputDigest(ws, shot.id, snap) + spec.digestSuffix;
   const inputDigest = candidate
     ? createHash("sha256").update(JSON.stringify([baseDigest, candidate.id, sha])).digest("hex")
     : baseDigest;
@@ -264,6 +266,7 @@ export async function inspectShotVisuals(deps: {
       computeEpisodeExportSnapshotDigest(current, shot.episodeId) !== initialSnapshot ||
       currentShot.title !== shot.title ||
       currentShot.visualPrompt !== shot.visualPrompt ||
+      visualReviewSpec(current, shot.id, deps.projects).digestSuffix !== spec.digestSuffix ||
       JSON.stringify(current.assets) !== initialAssets ||
       JSON.stringify(currentBinding) !== JSON.stringify(binding) ||
       currentProvider?.view.baseUrl !== creds?.view.baseUrl ||
@@ -293,9 +296,10 @@ export async function inspectShotVisuals(deps: {
   ): ShotVisualQcReport => {
     assertReviewCurrent("after");
     const checkedAt = new Date().toISOString();
-    const decoratedSummary = isVideo
+    const basis = spec.label ? spec.label + (meta.localOnly ? "（仅记录版本，未核验风格）。" : "（按规范文字审阅）。") : "";
+    const decoratedSummary = basis + (isVideo
       ? `裁后源片九帧抽样（${startSec.toFixed(2)}–${endSec.toFixed(2)} 秒），未逐帧检查；关键动作与最终成片仍需人工复核。${summary}`
-      : `单张画面检查，最终成片仍需人工复核。${summary}`;
+      : `单张画面检查，最终成片仍需人工复核。${summary}`);
     const report: ShotVisualQcReport = {
       firstFrameDHashDistance,
       colorShiftScore,
@@ -325,7 +329,7 @@ export async function inspectShotVisuals(deps: {
 
   const prompt = buildVisionPrompt({
     shotTitle: shot.title,
-    visualPrompt: shot.visualPrompt,
+    visualPrompt: shot.visualPrompt + spec.promptSuffix,
     dialogue: shot.dialogue,
     speaker: shot.speaker,
     isVideo,

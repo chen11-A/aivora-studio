@@ -1,3 +1,4 @@
+import { factBasisName } from "../../shared/story-fact-evidence";
 import { createHash } from "node:crypto";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import type { StoryFactBinding, StoryFactConflict, StoryFactExceptionAck, StoryFactProjection } from "../../shared/types/story-facts";
@@ -86,7 +87,7 @@ function assembleBinding(params: {
       ? `检测到 ${unacknowledgedCount} 处与故事事实投影不一致（提示项，不阻断生成；如属刻意安排可确认为作者例外）。`
       : status === "acknowledged"
         ? `检测到 ${conflicts.length} 处差异均已确认为作者例外，计划检查不再提示。`
-        : "当前镜头道具持有与角色台词知情与所选分支时间点投影一致。";
+        : "在已记录的事实中未发现冲突。缺少出处的状态仍待核对。";
 
   return {
     projectId: params.ws.project.id,
@@ -99,10 +100,11 @@ function assembleBinding(params: {
     conflicts,
     unacknowledgedCount,
     acknowledgedExceptions: params.acknowledgedExceptions.filter(ack => conflicts.some(c => c.key === ack.conflictKey)),
-    summary: params.projection.events.map(
-      (ev) =>
-        `#${ev.storyOrder} · ${ev.event.kind} · ${ev.event.subject || ev.event.object} · ${ev.event.evidence}${ev.stale ? "（来源已变）" : ""}`,
-    ),
+    summary: [...params.projection.warnings, ...params.projection.events.map(ev => {
+      const e = ev.event;
+      const source = [e.sourceEpisodeId, e.sourceSceneId, e.sourceShotId, e.sourceTakeId].filter(Boolean).join(" / ");
+      return `#${ev.storyOrder} · ${factBasisName(e.basis)} · ${e.kind} · ${e.subject || e.object} · ${source} · ${e.evidence}${ev.stale ? "（来源已变）" : ""}`;
+    })],
     message,
   };
 }

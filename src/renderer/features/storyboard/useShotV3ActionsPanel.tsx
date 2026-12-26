@@ -61,7 +61,20 @@ export function useShotV3ActionsPanel({
   const [retakeIn, setRetakeIn] = useState(0);
   const [retakeOut, setRetakeOut] = useState(Math.min(shot.durationSec, 1.5));
 
+  const [specRevision, setSpecRevision] = useState(0);
+  useEffect(() => {
+    const changed = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== workspace.project.id) return;
+      setVisualNote(null);
+      setPersistedReview(null);
+      setReviewApproval(null);
+      setSpecRevision(v => v + 1);
+    };
+    window.addEventListener("aivora:visual-spec-changed", changed);
+    return () => window.removeEventListener("aivora:visual-spec-changed", changed);
+  }, [workspace.project.id]);
   const visualKey = JSON.stringify([
+    specRevision,
     workspace.project.id,
     shot,
     workspace.takes.filter((take) => take.shotId === shot.id),
@@ -113,7 +126,7 @@ export function useShotV3ActionsPanel({
     return () => {
       cancelled = true;
     };
-  }, [workspace.project.id, shot.id, liveDigest]);
+  }, [workspace.project.id, shot.id, liveDigest, specRevision]);
 
   const epShots = useMemo(
     () =>
@@ -147,7 +160,7 @@ export function useShotV3ActionsPanel({
   const activeReviewNote = useMemo(() => {
     if (visualNote) {
       const stale = Boolean(
-        (visualNote.inputDigest && liveDigest && visualNote.inputDigest !== liveDigest) ||
+        (visualNote.inputDigest && liveDigest && visualNote.inputDigest.split(":")[0] !== liveDigest) ||
           visualNote.key !== visualKey,
       );
       return {
@@ -165,7 +178,7 @@ export function useShotV3ActionsPanel({
       const digestMismatch = Boolean(
         liveDigest &&
           (!persistedReview.record.inputDigest ||
-            persistedReview.record.inputDigest !== liveDigest),
+            persistedReview.record.inputDigest.split(":")[0] !== liveDigest),
       );
       const stale = persistedReview.isStale || digestMismatch;
       return {

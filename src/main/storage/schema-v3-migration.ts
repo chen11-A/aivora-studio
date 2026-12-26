@@ -1,3 +1,4 @@
+import { createVisualPins } from "./schema-visual-pins";
 import { createCreativeJournal, createCreativeDetails } from "./creative-migration";
 import { installCandidateVideoReviews } from "./candidate-video-reviews";
 import { backfillDecoupledShotSeamColumns } from "./shot-seam-storage";
@@ -488,5 +489,6 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
     description: "Keep creative decisions independent from dispatch approval and protect locked character voices",
     apply: createCreativeJournal,
   },
+  { version: "v3.3.0_039_visual_spec_pins", description: "Pin inherited visual specifications", apply: createVisualPins },
   { version: "v3.3.0_040_creative_details", description: "Store sample ranges and author responses", apply: createCreativeDetails },
 ];

@@ -4,6 +4,7 @@ const ShortId = z.string().trim().min(1).max(120);
 const OptionalShortText = z.string().trim().max(200).default("");
 
 export const StoryFactKindSchema = z.enum([
+  "truth",
   "possession",
   "handover",
   "return",
@@ -19,6 +20,11 @@ export type StoryFactHand = z.infer<typeof StoryFactHandSchema>;
 
 export const StoryFactEventPayloadSchema = z.object({
   kind: StoryFactKindSchema,
+  // Legacy records have no classification. Keep their original text-only digest.
+  basis: z.enum(["confirmed", "adopted", "inference"]).optional(),
+  sourceTakeId: ShortId.optional(),
+  sourceTakeSha256: z.string().regex(/^[0-9a-f]{64}$/i).optional(),
+  sourceWindow: z.string().max(160).optional(),
   // Presentation order is optional metadata. Only storyOrder drives the state projection.
   narrativeOrder: z.number().int().min(0).max(1_000_000_000).optional(),
   subject: OptionalShortText,
@@ -62,6 +68,8 @@ export type StoryFactProvenance = {
   branch: string;
   storyOrder: number;
   kind: StoryFactKind;
+  basis?: StoryFactEventPayload["basis"];
+  sourceTakeId?: string;
   sourceEpisodeId: string;
   sourceSceneId: string | null;
   sourceShotId: string | null;
@@ -107,6 +115,7 @@ export type StoryFactProjection = {
   events: StoryFactEvent[];
   allActiveEvents: StoryFactEvent[];
   history: StoryFactEvent[];
+  truths?: Array<{ subject: string; provenance: StoryFactProvenance }>;
   props: ProjectedPropState[];
   knowledge: ProjectedKnowledgeState[];
   emotions?: Array<{ subjectCharacterId: string; emotionKey: string; stateLabel: string; sourceId: string; stale: boolean }>;

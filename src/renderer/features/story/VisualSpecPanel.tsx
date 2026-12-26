@@ -33,7 +33,7 @@ export function VisualSpecPanel(props: Parameters<typeof useVisualSpecPanel>[0])
           </button>
         </div>
         <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-          只追加新版本、不覆写历史；生效摘要自动关联新生成计划与审片参考。规范变更仅做差异提示，绝不自动作废或阻断任何已有素材。
+          保存后列出实际变化。冻结时一并锁定当时的上级规范，样张文件内容仍按实物复核。样张仅供本地比对，生成和联网审片只附加规范文本，传图以确认页为准。
         </p>
       </div>
 
@@ -172,7 +172,8 @@ export function VisualSpecPanel(props: Parameters<typeof useVisualSpecPanel>[0])
               type="button"
               data-testid="btn-freeze-visual-spec"
               className="btn-secondary text-[11px]"
-              disabled={loading || !latest || isFrozen || isReadOnly}
+              disabled={loading || !model.canFreeze}
+              title="先保存改动，再冻结该版本以及当时继承的上级规范"
               onClick={() => void handleFreeze()}
             >
               <Lock className="w-3.5 h-3.5" />
@@ -187,7 +188,7 @@ export function VisualSpecPanel(props: Parameters<typeof useVisualSpecPanel>[0])
               data-testid="visual-spec-impact"
             >
               <summary className="cursor-pointer font-medium text-[var(--text-primary)]">
-                变更影响范围：{impact.affectedScenes.length} 个场次 · {impact.affectedShots.length} 个镜头（已有素材不作废）
+                {impact.comparison ? `第 ${impact.comparison.from} → ${impact.comparison.to} 版实际影响` : "预计最大影响"} · {impact.affectedScenes.length} 个场次 · {impact.affectedShots.length} 个镜头（已有素材不作废）
               </summary>
               <p className="mt-1 text-[11px] text-[var(--text-muted)]">{impact.note}</p>
               <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
@@ -196,7 +197,7 @@ export function VisualSpecPanel(props: Parameters<typeof useVisualSpecPanel>[0])
                   <ul className="space-y-0.5 max-h-28 overflow-auto">
                     {impact.affectedScenes.map((sc) => (
                       <li key={sc.id} className="flex items-center justify-between gap-1">
-                        <span className="truncate">{sc.title}</span>
+                        <span className="truncate">{workspace.episodes.find(e => e.id === sc.episodeId)?.title ?? sc.episodeId} · {sc.title}</span>
                         <span className="text-[10px] text-[var(--text-muted)] shrink-0">
                           {sc.frozen ? "已冻结" : sc.hasOwnSpec ? "含场次覆写" : "继承"}
                         </span>
@@ -209,7 +210,7 @@ export function VisualSpecPanel(props: Parameters<typeof useVisualSpecPanel>[0])
                   <ul className="space-y-0.5 max-h-28 overflow-auto">
                     {impact.affectedShots.map((sh) => (
                       <li key={sh.id} className="flex items-center justify-between gap-1">
-                        <span className="truncate">{sh.title}</span>
+                        <span className="truncate">{workspace.episodes.find(e => e.id === sh.episodeId)?.title ?? sh.episodeId} · {sh.title}</span>
                         <span className="text-[10px] text-[var(--text-muted)] shrink-0">
                           {sh.existingTakeCount} 素材{sh.frozen ? " · 冻结" : ""}
                         </span>
@@ -218,6 +219,20 @@ export function VisualSpecPanel(props: Parameters<typeof useVisualSpecPanel>[0])
                   </ul>
                 </div>
               </div>
+              {!!impact.exceptions?.length && (
+                <div className="mt-2 space-y-1 text-[11px]" data-testid="visual-spec-impact-exceptions">
+                  <p>不随本次变化（{impact.exceptions.length}）</p>
+                  <ul className="max-h-32 overflow-auto">
+                    {impact.exceptions.map(row => (
+                      <li key={row.scope + row.scopeId}>
+                        {workspace.episodes.find(e => e.id === row.episodeId)?.title ?? row.episodeId} ·
+                        {row.scope === "scene" ? "场" : "镜"} {row.title} ·
+                        {row.reason === "frozen" ? "冻结继承" : row.reason === "covered" ? "下级已覆盖" : "生效值不变"}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </details>
           )}
 
@@ -240,19 +255,22 @@ export function VisualSpecPanel(props: Parameters<typeof useVisualSpecPanel>[0])
               ) : (
                 <div className="space-y-1 text-[11px]">
                   <div className="text-[var(--text-muted)]">
-                    生效层级：
+                    参与核对的层级 ·
                     {effectiveSpec.layers
                       .map((l) => `${SCOPE_LABELS[l.scope]} v${l.revision}${l.frozen ? "(冻结)" : ""}`)
                       .join(" → ")}
                   </div>
+                  {effectiveSpec.pinBasis === "upgrade" && <p role="note">旧版只冻结本级。上级按升级当天的版本保留，原冻结时的依据未知。</p>}
+                  {effectiveSpec.pinBasis === "unknown" && <p role="note">缺少冻结时的上级记录，目前显示上级现值，请人工核对。</p>}
                   {(["palette", "materials", "lighting", "composition"] as const).map((k) =>
                     effectiveSpec.effective[k] ? (
                       <div key={k} className="flex items-start justify-between gap-2">
                         <span className="text-[var(--text-primary)]">{effectiveSpec.effective[k]}</span>
                         <span className="text-[10px] text-[var(--text-muted)] shrink-0">
-                          {effectiveSpec.fieldSources[k]
+                          {SPEC_FIELDS.find(f => f.key === k)?.label} · {effectiveSpec.fieldSources[k]
                             ? SCOPE_LABELS[effectiveSpec.fieldSources[k]!]
                             : ""}
+                          {" v"}{effectiveSpec.origins?.find(row => row.field === k)?.revision ?? "?"}
                         </span>
                       </div>
                     ) : null,
@@ -289,7 +307,7 @@ export function VisualSpecPanel(props: Parameters<typeof useVisualSpecPanel>[0])
                         )}
                         <span>
                           {take.kind} v{take.versionNumber}：
-                          {advisory.notice ?? "与当前生效规范一致"}
+                          {advisory.notice ?? (advisory.status === "no_spec" ? "尚未配置规范" : "与当前生效规范一致")}
                         </span>
                       </div>
                     );

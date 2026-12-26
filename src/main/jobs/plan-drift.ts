@@ -207,14 +207,17 @@ export function detectGenerationPlanDrift(
     isEndFrameImage ? "out" : "in",
     curSpatialGuideImagePath,
   );
+  const specSuffix = plan.visualSpec?.promptSuffix;
+  const promptWithoutSpec = specSuffix && locked.finalPrompt.endsWith(specSuffix)
+    ? locked.finalPrompt.slice(0, -specSuffix.length) : locked.finalPrompt;
   if (isEndFrameImage) {
     const curEndPrompt = buildShotEndFramePrompt(ws, shot);
-    if (curEndPrompt !== locked.finalPrompt.split("\n[本镜连戏编译]")[0]) reasons.push("尾帧提示词");
+    if (curEndPrompt !== promptWithoutSpec.split("\n[本镜连戏编译]")[0]) reasons.push("尾帧提示词");
   } else {
     const lockedBasePrompt =
       (
         (
-          (locked.finalPrompt.split("\n[本镜连戏编译]")[0] ?? locked.finalPrompt)
+          (promptWithoutSpec.split("\n[本镜连戏编译]")[0] ?? locked.finalPrompt)
             .split("\n[单镜表演单")[0] ?? locked.finalPrompt
         ).split("\n[场记与连戏约束]")[0] ?? locked.finalPrompt
       ).split("\n[镜头导演与音画指令]")[0] ?? locked.finalPrompt;

@@ -1,6 +1,6 @@
 import { evaluateTakeVisualSpecNotice } from "../../shared/visual-spec-freshness";
 import {
-  formatVisualSpecNotice,
+  formatVisualSpecNotice, formatVisualSpecPromptBlock,
   getEffectiveVisualSpecDigest,
   resolveEffectiveVisualSpec,
 } from "../skills/visual-spec-snapshot";
@@ -17,12 +17,18 @@ export { getEffectiveVisualSpecDigest, resolveEffectiveVisualSpec };
 export function createVisualSpecPlanExtension(): PlanExtension {
   return {
     id: "v33-story-visual-spec",
+    detectDrift: ({ plan, shot, workspace }) => {
+      if (!shot || plan.kind === "speech" || plan.assetId || plan.lockedInput.seamContinuationOverride) return [];
+      const spec = resolveEffectiveVisualSpec(workspace, shot.id);
+      const digest = spec.origins?.length ? spec.digest : undefined;
+      return digest === plan.visualSpec?.digest ? [] : ["生效视觉规范或样张"];
+    },
     afterBuild: (ctx) => {
       if (!ctx.shot || ctx.isPortrait || ctx.kind === "speech") return null;
       const spec = resolveEffectiveVisualSpec(ctx.workspace, ctx.shot.id, {
         projects: ctx.projects,
       });
-      if (spec.layers.length === 0) return null;
+      if (!spec.origins?.length) return null;
 
       const notices: string[] = [];
       const baseNotice = formatVisualSpecNotice(spec);
@@ -46,15 +52,18 @@ export function createVisualSpecPlanExtension(): PlanExtension {
         }
       }
 
+      const promptSuffix = "\n" + formatVisualSpecPromptBlock(spec);
+      const visualSpec = {
+        digest: spec.digest, promptSuffix,
+        snapshotJson: JSON.stringify({
+          origins: spec.origins, effective: spec.effective, digest: spec.digest,
+          references: spec.references.map(({ assetId, fileSha256 }) => ({ assetId, fileSha256 })),
+        }),
+      };
       return {
-        blockingReason: null,
+        blockingReason: null, promptSuffix,
         notice: notices.join(" "),
-        extraInputHashParts: {
-          visualSpecDigest: spec.digest,
-          visualSpecLayers: spec.layers.map(
-            (layer) => `${layer.scope}:${layer.scopeId}:v${layer.revision}:${layer.contentSha256.slice(0, 8)}`,
-          ),
-        },
+        extraInputHashParts: { visualSpecDigest: spec.digest, visualSpec },
       };
     },
   };

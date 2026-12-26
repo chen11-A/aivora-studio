@@ -13,6 +13,8 @@ function toProvenance(event: StoryFactEvent): StoryFactProvenance {
     branch: event.branch,
     storyOrder: event.storyOrder,
     kind: event.event.kind,
+    ...(event.event.basis && { basis: event.event.basis }),
+    ...(event.event.sourceTakeId && { sourceTakeId: event.event.sourceTakeId }),
     sourceEpisodeId: event.event.sourceEpisodeId,
     sourceSceneId: event.event.sourceSceneId,
     sourceShotId: event.event.sourceShotId,
@@ -35,30 +37,44 @@ export function projectStoryFacts(params: {
   history?: StoryFactEvent[];
   beforeOrder?: number | null;
   resolveCharacter?: (token: string) => string;
+  resolveProp?: (token: string) => string;
 }): StoryFactProjection {
   const beforeOrder =
     params.beforeOrder !== undefined && params.beforeOrder !== null ? params.beforeOrder : null;
-  const sortedActive = [...params.allActiveEvents].sort(
+  const sortedActive = params.allActiveEvents.filter(item => !item.supersededBy &&
+    item.projectId === params.projectId && item.branch === params.branch).sort(
     (a, b) =>
       a.storyOrder - b.storyOrder ||
       a.createdAt.localeCompare(b.createdAt) ||
       a.id.localeCompare(b.id),
   );
-  const includedEvents =
+  const inRange =
     beforeOrder === null
       ? sortedActive
       : sortedActive.filter((item) => item.storyOrder < beforeOrder);
 
+  // All entries remain in the local ledger. Neither projections nor the opt-in context
+  // expose inferences or observations from a withdrawn/cut/replaced take as current facts.
+  const includedEvents = inRange.filter(item => item.event.basis !== "inference" &&
+    !(item.event.basis === "adopted" && item.stale));
+  const truths: NonNullable<StoryFactProjection["truths"]> = [];
   const props = new Map<string, ProjectedPropState>();
   const knowledge = new Map<string, ProjectedKnowledgeState>();
   const emotions = new Map<string, NonNullable<StoryFactProjection["emotions"]>[number]>();
   const relations = new Map<string, NonNullable<StoryFactProjection["relations"]>[number]>();
   const flashbacks: ProjectedFlashbackEntry[] = [];
-  const warnings: string[] = [];
+  const warnings = inRange.filter(item => item.event.basis === "adopted" && item.stale)
+    .map(record => "事件 #" + record.storyOrder + " 的采用版本、裁点或来源已变，未计入本次投影。");
 
   for (const record of includedEvents) {
     const ev = record.event;
     const provenance = toProvenance(record);
+
+    if (ev.kind === "truth") {
+      if (record.stale) warnings.push("故事真相 #" + record.storyOrder + " 的依据已变化，待复核。");
+      else truths.push({ subject: ev.subject, provenance });
+      continue;
+    }
 
     if (ev.kind === "flashback") {
       flashbacks.push({
@@ -148,7 +164,8 @@ export function projectStoryFacts(params: {
     }
 
     // Possession / Handover / Return
-    const propKey = ev.object.trim();
+    const propKey = params.resolveProp?.(ev.object.trim()) ?? ev.object.trim();
+    const asCharacter = (name: string) => params.resolveCharacter?.(name.trim()) ?? name.trim();
     const prev = props.get(propKey);
     const trail = [...(prev?.trail ?? []), provenance];
 
@@ -158,7 +175,7 @@ export function projectStoryFacts(params: {
         holder: null,
         hand: "unknown",
         status: "unknown",
-        returned: prev?.returned ?? false,
+        returned: false,
         provenance,
         trail,
       });
@@ -167,7 +184,7 @@ export function projectStoryFacts(params: {
     }
 
     if (ev.kind === "possession") {
-      const nextHolder = ev.holder.trim() || null;
+      const nextHolder = asCharacter(ev.holder) || null;
       if (prev && prev.status === "known" && prev.holder && nextHolder && prev.holder !== nextHolder) {
         const note = `道具「${propKey}」在缺少转手/归还事件的情况下，由「${prev.holder}」变为「${nextHolder}」持有。`;
         props.set(propKey, {
@@ -196,8 +213,8 @@ export function projectStoryFacts(params: {
     }
 
     if (ev.kind === "handover") {
-      const fromHolder = ev.fromHolder.trim();
-      const nextHolder = ev.holder.trim() || null;
+      const fromHolder = asCharacter(ev.fromHolder);
+      const nextHolder = asCharacter(ev.holder) || null;
       if (prev && prev.status === "conflict") {
         const note = `道具「${propKey}」前序持有存在冲突，无法确认由「${fromHolder}」转手给「${nextHolder ?? "未知"}」。`;
         props.set(propKey, {
@@ -239,8 +256,8 @@ export function projectStoryFacts(params: {
     }
 
     if (ev.kind === "return") {
-      const fromHolder = ev.fromHolder.trim();
-      const nextHolder = ev.holder.trim() || null;
+      const fromHolder = asCharacter(ev.fromHolder);
+      const nextHolder = asCharacter(ev.holder) || null;
       if (prev && prev.status === "conflict") {
         const note = `道具「${propKey}」前序持有存在冲突，无法确认由「${fromHolder}」归还给「${nextHolder ?? "未知"}」。`;
         props.set(propKey, {
@@ -288,7 +305,7 @@ export function projectStoryFacts(params: {
     events: includedEvents,
     allActiveEvents: sortedActive,
     history: params.history ?? [],
-    props: [...props.values()],
+    truths, props: [...props.values()],
     knowledge: [...knowledge.values()],
     emotions: [...emotions.values()], relations: [...relations.values()],
     flashbacks,

@@ -1,7 +1,9 @@
+import { factBasisName } from "../../../shared/story-fact-evidence";
+import { StoryBasisPicker, StoryEvidenceTrail, StoryTruths } from "./StoryFactEvidence";
 import { StoryFlashbacks } from "./StoryFlashbacks";
 import { AlertTriangle, BookOpenCheck, CheckCircle2, GitBranch, History, Plus, RefreshCw } from "lucide-react";
 import { storyFactPromptRecord } from "../../../shared/story-fact-prompt";
-import type { StoryFactKind } from "../../../shared/types/story-facts";
+import type { StoryFactHand, StoryFactKind } from "../../../shared/types/story-facts";
 import { useStoryFactSelectionPanel, KIND_LABELS } from "./useStoryFactSelectionPanel";
 
 export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSelectionPanel>[0]) {
@@ -15,7 +17,7 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
     object, setObject, holder, setHolder, fromHolder, setFromHolder, knowersText, setKnowersText,
     sourceEpisodeId, setSourceEpisodeId, evidence, setEvidence, ackReasons, setAckReasons,
     loadFacts, handleToggleSelect, handleSubmitEvent, startRevision, handleBindActiveShot,
-    handleAckException, labelEntity, labelEpisode, labelScene,
+    handleAckException, labelEntity,
   } = model;
   const roleEvent = kind === "character_emotion" || kind === "character_relation";
   const characters = workspace.assets.filter(a => a.kind === "character");
@@ -78,6 +80,7 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
       {/* Projected State & Provenance */}
       {projection && (
         <div className="space-y-3" data-testid="story-fact-projection">
+          <StoryTruths workspace={workspace} projection={projection} />
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5 space-y-1.5">
               <div className="font-medium text-[var(--text-primary)]">
@@ -107,16 +110,8 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
                                 : "待复核"}
                         </span>
                       </div>
-                      <div className="text-[10px] text-[var(--text-muted)]">
-                        出处：{labelEpisode(prop.provenance.sourceEpisodeId)} /{" "}
-                        {labelScene(prop.provenance.sourceSceneId)} · 序#{prop.provenance.storyOrder} ·{" "}
-                        「{prop.provenance.evidence}」
-                      </div>
-                      {prop.trail.length > 1 && (
-                        <div className="text-[10px] text-[var(--text-muted)]">
-                          流转链：{prop.trail.map((t) => `#${t.storyOrder}:${t.kind}`).join(" → ")}
-                        </div>
-                      )}
+                      <StoryEvidenceTrail workspace={workspace} projection={projection}
+                        trail={prop.trail.length ? prop.trail : [prop.provenance]} />
                     </li>
                   ))}
                 </ul>
@@ -154,11 +149,8 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
                               : "未知"}
                         </span>
                       </div>
-                      <div className="text-[10px] text-[var(--text-muted)]">
-                        出处：{labelEpisode(item.provenance.sourceEpisodeId)} /{" "}
-                        {labelScene(item.provenance.sourceSceneId)} · 序#{item.provenance.storyOrder} ·{" "}
-                        「{item.provenance.evidence}」
-                      </div>
+                      <StoryEvidenceTrail workspace={workspace} projection={projection}
+                        trail={item.trail.length ? item.trail : [item.provenance]} />
                     </li>
                   ))}
                 </ul>
@@ -200,10 +192,11 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
                       <div className="min-w-0">
                         <div className="font-medium text-[var(--text-primary)]">
                           发生 #{ev.storyOrder} · 讲述 {ev.event.narrativeOrder ?? "未标注"} · {KIND_LABELS[ev.event.kind]}
+                          {" · "}{factBasisName(ev.event.basis)} {ev.event.sourceTakeId}
                           {projection.beforeOrder !== null && ev.storyOrder >= projection.beforeOrder && " · 时间点外，未计入"}
                           {ev.stale && (
                             <span className="ml-1.5 text-[10px] text-[var(--accent-amber-text)]">
-                              来源文本已变化
+                              来源或采用版本已变化
                             </span>
                           )}
                         </div>
@@ -383,7 +376,18 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
           </select></label>
         </div>
 
-        {roleEvent ? <div className="grid grid-cols-2 gap-2">
+        <StoryBasisPicker model={model} />
+        {["possession", "handover", "return", "flashback"].includes(kind) && (
+          <label>接收后手别<select aria-label="接收后手别" className="input-field" value={model.hand}
+            onChange={e => model.setHand(e.target.value as StoryFactHand)}>
+            <option value="unknown">未知</option><option value="left">左手</option>
+            <option value="right">右手</option><option value="both">双手</option>
+          </select></label>
+        )}
+        {kind === "truth" ? <label className="block">事实主题
+          <input className="input-field" aria-label="事实主题" value={subject}
+            onChange={e => setSubject(e.target.value)} placeholder="例如信是父亲写的" />
+        </label> : roleEvent ? <div className="grid grid-cols-2 gap-2">
           {kind === "character_relation" && <label>发起角色<select className="input-field" value={fromHolder} onChange={e => setFromHolder(e.target.value)}><option value="">请选择</option>{choices}</select></label>}
           <label>{kind === "character_relation" ? "对方角色" : "情绪主体"}<select className="input-field" value={holder} onChange={e => setHolder(e.target.value)}><option value="">请选择</option>{choices}</select></label>
           <label>状态维度<input className="input-field" value={subject} placeholder="例如信任度" onChange={e => setSubject(e.target.value)} /></label>
@@ -467,7 +471,7 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
           type="button"
           data-testid="btn-append-story-fact"
           className="btn-primary text-[11px]"
-          disabled={loading || !evidence.trim()}
+          disabled={loading || !evidence.trim() || model.invalidBasis}
           onClick={() => void handleSubmitEvent()}
         >
           <Plus className="w-3.5 h-3.5" />

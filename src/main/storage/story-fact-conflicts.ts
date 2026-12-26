@@ -34,7 +34,10 @@ export function formatProvenanceShort(ws: ProjectWorkspace, prov: StoryFactProve
   const scene = prov.sourceSceneId
     ? ws.scenes.find((s) => s.id === prov.sourceSceneId)?.title ?? prov.sourceSceneId
     : null;
-  const loc = scene ? `${ep} / ${scene}` : ep;
+  const shot = prov.sourceShotId
+    ? ws.shots.find(s => s.id === prov.sourceShotId)?.title ?? prov.sourceShotId
+    : null;
+  const loc = [ep, scene, shot, prov.sourceTakeId].filter(Boolean).join(" / ");
   return `${loc}（序#${prov.storyOrder}，出处：“${prov.evidence.slice(0, 40)}”）`;
 }
 
@@ -198,6 +201,25 @@ export function evaluateStoryFactConflicts(
   }
 
   const speakers = collectShotSpeakers(ws, shot);
+  for (const record of projection.allActiveEvents) {
+    const event = record.event;
+    if (event.basis !== "adopted" || !record.stale ||
+        (projection.beforeOrder !== null && record.storyOrder >= projection.beforeOrder)) continue;
+    if (event.sourceShotId !== shot.id &&
+        !shot.propAssetIds?.some(id => entitiesMatch(ws, event.object, id)) &&
+        !continuityIn?.propHolders?.some(item => entitiesMatch(ws, event.object, item.propName)) &&
+        !(event.subject && speakers.some(line => line.text.includes(event.subject)))) continue;
+    pushConflict({
+      key: record.id, kind: "source_stale", expected: "有效的已采用画面依据", actual: "采用版本或来源变化",
+      summary: `故事序 #${record.storyOrder} 的已采用画面依据已变化，未计入当前投影，请复核出处。`,
+      provenance: {
+        eventId: record.id, branch: record.branch, storyOrder: record.storyOrder, kind: event.kind,
+        sourceEpisodeId: event.sourceEpisodeId, sourceSceneId: event.sourceSceneId,
+        sourceShotId: event.sourceShotId, sourceTakeId: event.sourceTakeId, basis: event.basis,
+        evidence: event.evidence, stale: true,
+      },
+    });
+  }
   for (const segment of speakers) {
     // If the only matching evidence is a memory or a later discovery, flag
     // the line for review without surfacing future events as current facts.
@@ -205,7 +227,7 @@ export function evaluateStoryFactConflicts(
     for (const record of projection.allActiveEvents) {
       const { kind, subject, knowers } = record.event;
       const later = projection.beforeOrder !== null && record.storyOrder >= projection.beforeOrder;
-      if (record.stale || (kind !== "knowledge" && kind !== "flashback") ||
+      if (record.event.basis === "inference" || record.stale || (kind !== "knowledge" && kind !== "flashback") ||
           (kind === "knowledge" ? !later : later) || subject.length < 2 ||
           subjectsMap.has(subject) || missing.has(subject) || !segment.text.includes(subject) ||
           !knowers.some(name => [...segment.tokens].some(token => entitiesMatch(ws, name, token)))) continue;
@@ -215,6 +237,15 @@ export function evaluateStoryFactConflicts(
         key: JSON.stringify([record.id, record.sourceDigest, segment.primaryName, subject]),
         kind: "character_knowledge", provenance: null, expected: "当前知情尚无依据", actual: `台词提及「${subject}」`,
         summary: `角色「${segment.primaryName}」提及「${subject}」，但${basis}，请核对本镜是否为刻意安排。`,
+      });
+    }
+    for (const { subject, provenance } of projection.truths ?? []) {
+      if (subject.length < 2 || missing.has(subject) || subjectsMap.has(subject) || !segment.text.includes(subject)) continue;
+      missing.add(subject);
+      pushConflict({
+        key: JSON.stringify(["truth", provenance.eventId, segment.primaryName]),
+        kind: "character_knowledge", provenance, expected: "须另有角色知情依据", actual: segment.primaryName,
+        summary: `「${subject}」是故事真相，尚无「${segment.primaryName}」已知情的依据（${formatProvenanceShort(ws, provenance)}）。`,
       });
     }
     for (const [subject, entries] of subjectsMap.entries()) {

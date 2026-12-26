@@ -6,6 +6,7 @@ import type {
   GetShotVisualReviewResult,
   ShotVisualReviewRecordView,
 } from "../../shared/types/v33-export-ipc";
+import { visualReviewSpec } from "../skills/visual-spec-snapshot";
 import { computeVisualReviewInputDigest } from "../../shared/visual-review-digest";
 import type { ProjectStore } from "../storage/project-store";
 
@@ -81,7 +82,7 @@ export function readShotVisualReviewStatus(
       staleReason: "镜头不存在",
     };
   }
-  const currentDigest = computeVisualReviewInputDigest(ws, shotId, models);
+  const currentDigest = computeVisualReviewInputDigest(ws, shotId, models) + visualReviewSpec(ws, shotId, projects).digestSuffix;
   const row = projects.withProjectDb(projectId, (db) =>
     db.get<Record<string, unknown>>(
       `SELECT * FROM shot_visual_review_records WHERE project_id = ? AND shot_id = ?`,
@@ -156,7 +157,7 @@ export function readShotVisualReviewStatus(
     currentDigest,
     isStale,
     staleReason: isStale
-      ? "视觉审片已过期：镜头内容、选中素材、裁点或模型配置已变更，请重新审片。"
+      ? "视觉审片已过期：镜头内容、生效规范、选中素材、裁点或模型配置已变更，请重新审片。"
       : null,
   };
 }

@@ -3,6 +3,8 @@ import type { StoryFactEvent } from "./types/story-facts";
 export interface StoryFactPromptRecord {
   from?: string; to?: string; fact?: string; stateLabel?: string;
   order: number;
+  basis?: StoryFactEvent["event"]["basis"];
+  listeners?: string[];
   narrativeOrder?: number;
   recollection?: { scope: string; holder: string; fromHolder: string; knowers: string[]; hand: string };
   branch: string;
@@ -41,6 +43,7 @@ export function storyFactPromptRecord(
   const memory = record.event.kind === "flashback";
   return {
     order: record.storyOrder,
+    ...(record.event.basis ? { basis: record.event.basis } : {}),
     ...(record.event.narrativeOrder !== undefined ? { narrativeOrder: record.event.narrativeOrder } : {}),
     branch: record.branch,
     kind: record.event.kind,
@@ -56,7 +59,8 @@ export function storyFactPromptRecord(
     } } : {}),
     holder: memory ? "" : label(record.event.holder),
     fromHolder: memory ? "" : label(record.event.fromHolder),
-    knowers: ["knowledge", "lie"].includes(record.event.kind) ? record.event.knowers.map(label) : [],
+    knowers: record.event.kind === "knowledge" ? record.event.knowers.map(label) : [],
+    ...(record.event.kind === "lie" ? { listeners: record.event.knowers.map(label) } : {}),
     hand: memory ? "unknown" : record.event.hand,
     sourceEpisodeId: record.event.sourceEpisodeId,
     sourceSceneId: record.event.sourceSceneId,

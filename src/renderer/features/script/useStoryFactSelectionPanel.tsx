@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { storyVisualSource } from "../../../shared/story-fact-evidence";
 import { resolveStoryEntityLabel } from "../../../shared/story-fact-prompt";
 import type { ProjectWorkspace } from "../../../shared/types/domain";
 import type {
@@ -14,6 +15,7 @@ import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
 
 export const KIND_LABELS: Record<StoryFactKind, string> = {
+  truth: "故事真相 · 不推定角色知情",
   possession: "道具持有 (possession)",
   handover: "道具转手 (handover)",
   return: "道具归还 (return)",
@@ -67,12 +69,18 @@ export function useStoryFactSelectionPanel({
   const [sourceSceneId, setSourceSceneId] = useState("");
   const [sourceShotId, setSourceShotId] = useState("");
   const [evidence, setEvidence] = useState("");
+  const [sourceBasis, setSourceBasis] = useState("confirmed");
+  const visualSource = workspace && storyVisualSource(workspace, sourceShotId);
+  const evidenceKey = visualSource ? JSON.stringify(visualSource.proof) : "";
+  const invalidBasis = sourceBasis !== "confirmed" && sourceBasis !== "inference" &&
+    (!visualSource || sourceBasis !== evidenceKey);
   const [ackReasons, setAckReasons] = useState<Record<string, string>>({});
 
   const setKind = (next: StoryFactKind) => {
     if (kind === next) return;
     // The same form fields have different roles in memories, lies and knowledge.
     setEventKind(next);
+    if (next === "truth") setObject("");
     setKnowersText("");
     setHolder("");
     setFromHolder("");
@@ -86,6 +94,8 @@ export function useStoryFactSelectionPanel({
     setSourceShotId(activeShot?.id ?? "");
     setSupersedesId(null);
     setAckReasons({});
+    setEvidence("");
+    setSourceBasis("confirmed");
   }, [workspace?.project.id, workspace?.episodes[0]?.id, activeShot?.episodeId, activeShot?.sceneId, activeShot?.id]);
 
   const parsedBeforeOrder = useMemo(() => {
@@ -162,6 +172,10 @@ export function useStoryFactSelectionPanel({
   const handleSubmitEvent = async () => {
     if (!workspace) return;
     const version = loadVersion.current;
+    if (invalidBasis) {
+      setError("已采用的画面或裁点变化，请重新核对依据。");
+      return;
+    }
     const orderNum = Number(storyOrder);
     const appearance = narrativeOrder.trim() ? Number(narrativeOrder) : undefined;
     if (!storyOrder.trim() || !Number.isInteger(orderNum) || orderNum < 0 ||
@@ -184,6 +198,9 @@ export function useStoryFactSelectionPanel({
         ...(supersedesId ? { supersedesId } : {}),
         event: {
           kind,
+          ...(sourceBasis === "inference" || sourceBasis === "confirmed"
+            ? { basis: sourceBasis } as const
+            : { basis: "adopted" as const, ...visualSource?.proof }),
           ...(appearance === undefined ? {} : { narrativeOrder: appearance }),
           subject: subject.trim(),
           object: object.trim(),
@@ -218,6 +235,9 @@ export function useStoryFactSelectionPanel({
 
   const startRevision = (ev: StoryFactEvent) => {
     setSupersedesId(ev.id);
+    const { sourceTakeId, sourceTakeSha256, sourceWindow, basis } = ev.event;
+    setSourceBasis(basis === "adopted" ? JSON.stringify({ sourceTakeId, sourceTakeSha256, sourceWindow })
+      : basis ?? "confirmed");
     setStoryOrder(String(ev.storyOrder));
     setNarrativeOrder(ev.event.narrativeOrder?.toString() ?? "");
     setEventKind(ev.event.kind);
@@ -311,11 +331,12 @@ export function useStoryFactSelectionPanel({
   return {
     onChange, workspace, activeShot, branches, branch, setBranch, beforeOrderInput,
     setBeforeOrderInput, projection, binding, selectedIds, loading, statusMessage, error,
-    supersedesId, setSupersedesId, storyOrder, setStoryOrder, kind, setKind, subject, setSubject,
+    supersedesId, setSupersedesId, storyOrder, setStoryOrder, kind, setKind, subject, setSubject, hand, setHand,
     narrativeOrder, setNarrativeOrder, sourceSceneId, setSourceSceneId, sourceShotId, setSourceShotId,
     object, setObject, holder, setHolder, fromHolder, setFromHolder, knowersText, setKnowersText,
     sourceEpisodeId, setSourceEpisodeId, evidence, setEvidence, ackReasons, setAckReasons,
     loadFacts, handleToggleSelect, handleSubmitEvent, startRevision, handleBindActiveShot,
     handleAckException, labelEntity, labelEpisode, labelScene,
+    sourceBasis, setSourceBasis, visualSource, evidenceKey, invalidBasis,
   };
 }

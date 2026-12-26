@@ -208,6 +208,7 @@ export type LockedGenerationInput = {
 };
 
 export type GenerationPlan = {
+  visualSpec?: { digest: string; promptSuffix: string; snapshotJson: string };
   editBasis?: string;
   creativeBasis?: string;
   creativeNotes?: string[];

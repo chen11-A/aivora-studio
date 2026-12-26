@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { ProjectWorkspace } from "../../../shared/types/domain";
 import type {
@@ -91,14 +91,25 @@ export function useVisualSpecPanel({
     return activeShot?.id ?? "";
   }, [workspace, scope, activeScene, activeShot]);
 
+  const request = useRef(0);
+  const target = JSON.stringify([workspace?.dirPath, workspace?.project.id, scope, scopeId, activeShot?.id]);
+  const [loadedTarget, setLoadedTarget] = useState("");
   const latest = versions[0] ?? null;
   const isFrozen = Boolean(latest?.frozen);
-  const isReadOnly = Boolean(workspace?.readOnlyReason);
+  const isReadOnly = Boolean(workspace?.readOnlyReason) || loadedTarget !== target;
+  const canFreeze = !!latest && !isReadOnly && !isFrozen &&
+    JSON.stringify(content) === JSON.stringify(latest.content) &&
+    referenceText.trim() === latest.content.referenceAssetIds.join(", ") && !reason.trim();
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (savedImpact?: VisualSpecImpactReport) => {
+    const sequence = ++request.current;
+    setLoadedTarget("");
+    setEffectiveSpec(null);
+    setProvenances([]);
+    setVersions([]);
+    setImpact(null);
     if (!workspace || !scopeId) {
-      setVersions([]);
-      setImpact(null);
+      setLoading(false);
       return;
     }
     setLoading(true);
@@ -117,8 +128,9 @@ export function useVisualSpecPanel({
           scopeId,
         }),
       ]);
+      if (sequence !== request.current) return;
       setVersions(vers);
-      setImpact(imp);
+      setImpact(savedImpact ?? imp);
       const top = vers[0];
       if (top) {
         setContent(top.content);
@@ -138,25 +150,31 @@ export function useVisualSpecPanel({
             shotId: activeShot.id,
           }),
         ]);
+        if (sequence !== request.current) return;
         setEffectiveSpec(eff);
         setProvenances(provs);
       } else {
         setEffectiveSpec(null);
         setProvenances([]);
       }
+      setLoadedTarget(target);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (sequence === request.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (sequence === request.current) setLoading(false);
     }
-  }, [workspace, scope, scopeId, activeShot]);
+  }, [workspace, scope, scopeId, activeShot, target]);
 
   useEffect(() => {
+    setReason("");
+    setStatusMessage("");
     void loadData();
+    return () => { ++request.current; };
   }, [loadData]);
 
   const handleSave = async (freezeOnSave = false) => {
-    if (!workspace || !scopeId) return;
+    if (!workspace || !scopeId || isReadOnly || isFrozen || loading) return;
+    const sequence = request.current;
     setLoading(true);
     setError("");
     setStatusMessage("");
@@ -176,21 +194,23 @@ export function useVisualSpecPanel({
         frozen: freezeOnSave,
       });
       notifyVisualSpecChange(workspace.project.id);
-      setImpact(res.impact);
+      if (sequence !== request.current) return;
+
       setReason("");
       setStatusMessage(
         `已保存${SCOPE_LABELS[scope]}第 ${res.version.revision} 版${res.version.frozen ? "（已冻结）" : ""}；影响 ${res.impact.affectedScenes.length} 场 / ${res.impact.affectedShots.length} 镜，已有素材全部保留。`,
       );
-      await loadData();
+      await loadData(res.impact);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (sequence === request.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (sequence === request.current) setLoading(false);
     }
   };
 
   const handleFreeze = async () => {
-    if (!workspace || !scopeId || !latest) return;
+    if (!workspace || !scopeId || !latest || !canFreeze || loading) return;
+    const sequence = request.current;
     setLoading(true);
     setError("");
     setStatusMessage("");
@@ -202,14 +222,15 @@ export function useVisualSpecPanel({
         expectedRevision: latest.revision,
       });
       notifyVisualSpecChange(workspace.project.id);
+      if (sequence !== request.current) return;
       setStatusMessage(
         `已冻结${SCOPE_LABELS[scope]}第 ${frozenVersion.revision} 版；冻结后该范围规范将不可修改。`,
       );
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (sequence === request.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (sequence === request.current) setLoading(false);
     }
   };
 
@@ -224,6 +245,6 @@ export function useVisualSpecPanel({
     workspace, activeShot, scope, setScope, versions, impact, effectiveSpec, provenances, content,
     setContent, referenceText, setReferenceText, reason, setReason, loading, statusMessage,
     setStatusMessage, error, setError, scopeId, latest, isFrozen, isReadOnly, loadData,
-    handleSave, handleFreeze, shotTakes,
+    handleSave, handleFreeze, canFreeze, shotTakes,
   };
 }

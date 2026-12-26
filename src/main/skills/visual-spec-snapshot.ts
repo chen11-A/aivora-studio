@@ -4,8 +4,6 @@ import path from "node:path";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import type {
   EffectiveVisualSpec,
-  VisualSpecContent,
-  VisualSpecFieldSources,
   VisualSpecScope,
   VisualSpecVersion,
 } from "../../shared/types/visual-spec";
@@ -13,6 +11,7 @@ import { resolveConfinedMediaPath } from "../media/media-protocol";
 import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { ProjectStore } from "../storage/project-store";
 import { openSqlite, type SqliteDriver } from "../storage/sqlite-driver";
+import { indexVisualLayers, mergeVisualLayers } from "../storage/visual-spec-inheritance";
 import { loadLatestVisualSpecs } from "../storage/visual-spec-store";
 
 export type ResolveVisualSpecOptions = {
@@ -21,28 +20,23 @@ export type ResolveVisualSpecOptions = {
   specs?: ReadonlyArray<VisualSpecVersion>;
 };
 
-const SCOPE_ORDER: Record<VisualSpecScope, number> = {
-  project: 0,
-  scene: 1,
-  shot: 2,
-};
-
 function readProjectLatestSpecs(
   ws: ProjectWorkspace,
+  target: { sceneId: string; shotId: string },
   options?: ResolveVisualSpecOptions,
 ): ReadonlyArray<VisualSpecVersion> {
   if (options?.specs) return options.specs;
-  if (options?.db) return loadLatestVisualSpecs(options.db, ws.project.id);
+  if (options?.db) return loadLatestVisualSpecs(options.db, ws.project.id, target);
   if (options?.projects) {
     return options.projects.withProjectDb(ws.project.id, (db) =>
-      loadLatestVisualSpecs(db, ws.project.id),
+      loadLatestVisualSpecs(db, ws.project.id, target),
     );
   }
   const dbPath = path.join(ws.dirPath, "project.db");
   if (!ws.dirPath || !existsSync(dbPath)) return [];
   const db = openSqlite(dbPath, { readOnly: true });
   try {
-    return loadLatestVisualSpecs(db, ws.project.id);
+    return loadLatestVisualSpecs(db, ws.project.id, target);
   } finally {
     db.close();
   }
@@ -61,48 +55,9 @@ export function resolveEffectiveVisualSpec(
   if (!shot) {
     throw new Error(`镜头不存在：${shotId}`);
   }
-  const latest = readProjectLatestSpecs(ws, options);
-  const applicable = latest
-    .filter(
-      (item) =>
-        item.projectId === ws.project.id &&
-        ((item.scope === "project" && item.scopeId === ws.project.id) ||
-          (item.scope === "scene" && item.scopeId === shot.sceneId) ||
-          (item.scope === "shot" && item.scopeId === shot.id)),
-    )
-    .sort((a, b) => SCOPE_ORDER[a.scope] - SCOPE_ORDER[b.scope]);
-
-  const effective: VisualSpecContent = {
-    palette: "",
-    materials: "",
-    lighting: "",
-    composition: "",
-    exceptions: "",
-    referenceAssetIds: [],
-  };
-  const fieldSources: VisualSpecFieldSources = {
-    palette: null,
-    materials: null,
-    lighting: null,
-    composition: null,
-  };
-
-  for (const layer of applicable) {
-    for (const key of ["palette", "materials", "lighting", "composition"] as const) {
-      if (layer.content[key].trim()) {
-        effective[key] = layer.content[key];
-        fieldSources[key] = layer.scope;
-      }
-    }
-    if (layer.content.exceptions.trim()) {
-      effective.exceptions += `${effective.exceptions ? "\n" : ""}${layer.scope}: ${layer.content.exceptions}`;
-    }
-    for (const refId of layer.content.referenceAssetIds) {
-      if (!effective.referenceAssetIds.includes(refId)) {
-        effective.referenceAssetIds.push(refId);
-      }
-    }
-  }
+  const latest = readProjectLatestSpecs(ws, { sceneId: shot.sceneId, shotId }, options);
+  const { layers: applicable, pinBasis } = indexVisualLayers(latest, ws.project.id).chain(shot.sceneId, shot.id);
+  const { effective, fieldSources, origins } = mergeVisualLayers(applicable);
 
   const references = effective.referenceAssetIds.map((assetId) => {
     const asset = ws.assets.find((item) => item.id === assetId);
@@ -136,7 +91,7 @@ export function resolveEffectiveVisualSpec(
   const digest = createHash("sha256")
     .update(
       JSON.stringify({
-        layers,
+        origins,
         effective,
         references: references.map(({ assetId, mediaPath, mediaSha256, fileSha256 }) => ({
           assetId,
@@ -154,7 +109,7 @@ export function resolveEffectiveVisualSpec(
     sceneId: shot.sceneId,
     layers,
     effective,
-    fieldSources,
+    fieldSources, origins, pinBasis,
     references,
     digest,
     hasFrozenLayer: layers.some((layer) => layer.frozen),
@@ -180,25 +135,30 @@ export function formatVisualSpecPromptBlock(spec: EffectiveVisualSpec): string {
     scene: "场次",
     shot: "镜头",
   };
-  const versionSummary = spec.layers
-    .map((layer) => `${labels[layer.scope]}v${layer.revision}${layer.frozen ? "(冻结)" : ""}`)
-    .join(" > ");
-  const fields: Array<[string, string]> = [
-    ["色彩", spec.effective.palette],
-    ["材质与线条", spec.effective.materials],
-    ["光线与色温", spec.effective.lighting],
-    ["构图与机位", spec.effective.composition],
-    ["例外说明", spec.effective.exceptions],
-  ];
-  const refs = spec.references
-    .map((ref) => `${ref.name || ref.assetId} (${ref.assetId})`)
-    .join("、");
-  return [
-    `[视觉规范 ${spec.digest.slice(0, 12)}]`,
-    `生效层级：${versionSummary}`,
-    ...(refs ? [`参考样张：${refs}`] : []),
-    ...fields.filter(([, val]) => val.trim()).map(([label, val]) => `${label}：${val}`),
-  ].join("\n");
+  // Reference files and asset names stay local. The upload slots are determined by
+  // the separate, permission-checked media plan.
+  const fields = {
+    palette: "色彩", materials: "材质与线条", lighting: "光线与色温",
+    composition: "构图与机位", exceptions: "例外说明", referenceAssetIds: "本地参考",
+  };
+  const content = Object.entries(fields).flatMap(([key, label]) => {
+    if (key === "referenceAssetIds") return [];
+    const value = spec.effective[key as keyof Omit<typeof spec.effective, "referenceAssetIds">];
+    if (!value.trim()) return [];
+    const sources = (spec.origins ?? []).filter(item => item.field === key)
+      .map(item => labels[item.scope] + "v" + item.revision).join("、");
+    return [label + (sources ? "（" + sources + "）" : "") + "：" + value];
+  });
+  return ["[视觉规范 " + spec.digest.slice(0, 12) + "]", ...content].join("\n");
+}
+
+export function visualReviewSpec(ws: ProjectWorkspace, shotId: string, projects: ProjectStore) {
+  const spec = resolveEffectiveVisualSpec(ws, shotId, typeof projects.withProjectDb === "function" ? { projects } : {});
+  if (!spec.origins?.length) return { promptSuffix: "", digestSuffix: "", label: "" };
+  return {
+    promptSuffix: "\n" + formatVisualSpecPromptBlock(spec),
+    digestSuffix: ":" + spec.digest, label: "视觉规范 " + spec.digest.slice(0, 12),
+  };
 }
 
 export function formatVisualSpecNotice(spec: EffectiveVisualSpec): string | null {
@@ -208,8 +168,7 @@ export function formatVisualSpecNotice(spec: EffectiveVisualSpec): string | null
     scene: "场次",
     shot: "镜头",
   };
-  const versionSummary = spec.layers
-    .map((layer) => `${labels[layer.scope]}v${layer.revision}${layer.frozen ? "·已冻结" : ""}`)
-    .join("/");
-  return `生效视觉规范（${versionSummary}，摘要 ${spec.digest.slice(0, 12)}）已纳入计划签名；规范更新不会自动作废已有素材。`;
+  const versionSummary = [...new Set((spec.origins ?? []).map(origin =>
+    labels[origin.scope] + "v" + origin.revision))].join("/") + (spec.hasFrozenLayer ? "·含冻结层" : "");
+  return `生效视觉规范（${versionSummary}，摘要 ${spec.digest.slice(0, 12)}）已纳入计划签名。规范样张仅供本地核对，实际传图以输入槽为准。${spec.pinBasis && spec.pinBasis !== "freeze" ? "旧冻结记录缺少原始上级依据，须人工复核。" : ""}`;
 }

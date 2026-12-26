@@ -1,15 +1,13 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { ProjectWorkspace } from "../../shared/types/domain";
+import { latestWithFieldRevisions } from "./visual-spec-inheritance";
+import { attachVisualPins, pinVisualParents } from "./visual-spec-pins";
 import {
   VisualSpecContentSchema,
   VisualSpecScopeSchema,
   type FreezeVisualSpecVersionInput,
   type SaveVisualSpecVersionInput,
   type TakeVisualSpecProvenance,
-  type VisualSpecAffectedScene,
-  type VisualSpecAffectedShot,
-  type VisualSpecImpactReport,
   type VisualSpecScope,
   type VisualSpecVersion,
 } from "../../shared/types/visual-spec";
@@ -113,23 +111,20 @@ function assertScopeExists(
   }
 }
 
-export function loadLatestVisualSpecs(db: SqliteDriver, projectId: string): VisualSpecVersion[] {
+export function loadLatestVisualSpecs(
+  db: SqliteDriver, projectId: string, target?: { sceneId: string; shotId: string },
+): VisualSpecVersion[] {
   if (!hasTable(db, "visual_spec_versions")) return [];
+  // Direct plan and review calls only inspect the three relevant scopes. Field provenance
+  // needs earlier revisions, so masked edits never invalidate an unrelated child.
+  const where = target
+    ? "AND (scope_type='project' OR (scope_type='scene' AND scope_id=?) OR (scope_type='shot' AND scope_id=?))"
+    : "";
   const rows = db.all<VisualSpecRow>(
-    `SELECT v.*
-     FROM visual_spec_versions v
-     WHERE v.project_id = ?
-       AND v.revision = (
-         SELECT MAX(n.revision)
-         FROM visual_spec_versions n
-         WHERE n.project_id = v.project_id
-           AND n.scope_type = v.scope_type
-           AND n.scope_id = v.scope_id
-       )
-     ORDER BY v.scope_type, v.scope_id`,
-    projectId,
+    `SELECT * FROM visual_spec_versions WHERE project_id = ? ${where} ORDER BY scope_type,scope_id,revision`,
+    projectId, ...(target ? [target.sceneId, target.shotId] : []),
   );
-  return rows.map(parseVersionRow);
+  return attachVisualPins(db, projectId, latestWithFieldRevisions(rows.map(parseVersionRow)));
 }
 
 export function listVisualSpecVersions(
@@ -203,7 +198,7 @@ export function saveVisualSpecVersion(
       frozenFlag,
       createdAt,
     );
-    return {
+    const saved = {
       projectId: input.projectId,
       scope: input.scope,
       scopeId: input.scopeId,
@@ -214,6 +209,7 @@ export function saveVisualSpecVersion(
       frozen: input.frozen,
       createdAt,
     };
+    return input.frozen ? pinVisualParents(db, saved, loadLatestVisualSpecs(db, input.projectId)) : saved;
   });
 }
 
@@ -259,76 +255,24 @@ export function freezeVisualSpecVersion(
       latest.revision,
     );
     if (!updated) throw new Error("冻结视觉规范失败");
-    return parseVersionRow(updated);
+    return pinVisualParents(db, parseVersionRow(updated), loadLatestVisualSpecs(db, input.projectId));
   });
 }
 
-export function computeVisualSpecImpact(
-  ws: ProjectWorkspace,
-  input: { scope: VisualSpecScope; scopeId: string },
-  latestSpecs: ReadonlyArray<VisualSpecVersion>,
-): VisualSpecImpactReport {
-  const sceneSpecById = new Map(
-    latestSpecs.filter((s) => s.scope === "scene").map((s) => [s.scopeId, s]),
-  );
-  const shotSpecById = new Map(
-    latestSpecs.filter((s) => s.scope === "shot").map((s) => [s.scopeId, s]),
-  );
-  const takeCountByShotId = new Map<string, number>();
-  for (const take of ws.takes) {
-    takeCountByShotId.set(take.shotId, (takeCountByShotId.get(take.shotId) ?? 0) + 1);
-  }
+export { computeVisualSpecImpact } from "./visual-spec-impact";
 
-  const targetScenes =
-    input.scope === "project"
-      ? ws.scenes
-      : input.scope === "scene"
-        ? ws.scenes.filter((s) => s.id === input.scopeId)
-        : ws.scenes.filter((s) =>
-            ws.shots.some((sh) => sh.id === input.scopeId && sh.sceneId === s.id),
-          );
-
-  const targetShots =
-    input.scope === "project"
-      ? ws.shots
-      : input.scope === "scene"
-        ? ws.shots.filter((sh) => sh.sceneId === input.scopeId)
-        : ws.shots.filter((sh) => sh.id === input.scopeId);
-
-  const affectedScenes: VisualSpecAffectedScene[] = targetScenes.map((scene) => {
-    const spec = sceneSpecById.get(scene.id);
-    return {
-      id: scene.id,
-      episodeId: scene.episodeId,
-      title: scene.title,
-      hasOwnSpec: Boolean(spec),
-      frozen: Boolean(spec?.frozen),
-    };
+export function recordGeneratedVisualSpec(
+  db: SqliteDriver,
+  plan: Pick<import("../../shared/types/jobs").GenerationPlan, "projectId" | "shotId" | "kind" | "lockedInput"> &
+    { visualSpec?: { digest: string; promptSuffix: string; snapshotJson: string } },
+  takeId: string,
+) {
+  const spec = plan.visualSpec;
+  if (!spec || plan.kind === "speech" || !plan.lockedInput.finalPrompt.endsWith(spec.promptSuffix)) return;
+  recordTakeVisualSpecProvenance(db, {
+    projectId: plan.projectId, shotId: plan.shotId, takeId,
+    effectiveSpecDigest: spec.digest, snapshotJson: spec.snapshotJson,
   });
-
-  const affectedShots: VisualSpecAffectedShot[] = targetShots.map((shot) => {
-    const spec = shotSpecById.get(shot.id);
-    return {
-      id: shot.id,
-      episodeId: shot.episodeId,
-      sceneId: shot.sceneId,
-      title: shot.title,
-      hasOwnSpec: Boolean(spec),
-      frozen: Boolean(spec?.frozen),
-      existingTakeCount: takeCountByShotId.get(shot.id) ?? 0,
-    };
-  });
-
-  const scopeLabel =
-    input.scope === "project" ? "作品级" : input.scope === "scene" ? "场次级" : "镜头级";
-  return {
-    projectId: ws.project.id,
-    scope: input.scope,
-    scopeId: input.scopeId,
-    affectedScenes,
-    affectedShots,
-    note: `修改${scopeLabel}视觉规范会影响 ${affectedScenes.length} 个场次、${affectedShots.length} 个镜头的新计划与审片参考；已有素材全部保留，不会被自动作废或阻断。`,
-  };
 }
 
 export function recordTakeVisualSpecProvenance(
@@ -346,8 +290,9 @@ export function recordTakeVisualSpecProvenance(
     throw new Error("take_visual_spec_provenance 表尚未初始化");
   }
   const take = db.get<{ id: string; shot_id: string }>(
-    "SELECT id, shot_id FROM takes WHERE id = ?",
-    input.takeId,
+    `SELECT t.id,t.shot_id FROM takes t JOIN shots s ON s.id=t.shot_id JOIN episodes e ON e.id=s.episode_id
+     WHERE t.id=? AND e.project_id=?`,
+    input.takeId, input.projectId,
   );
   if (!take || take.shot_id !== input.shotId) {
     throw new Error("目标素材版本不存在或不属于该镜头");
@@ -358,12 +303,7 @@ export function recordTakeVisualSpecProvenance(
     `INSERT INTO take_visual_spec_provenance (
        take_id, project_id, shot_id, effective_spec_digest, snapshot_json, resolved_at
      ) VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(take_id) DO UPDATE SET
-       project_id = excluded.project_id,
-       shot_id = excluded.shot_id,
-       effective_spec_digest = excluded.effective_spec_digest,
-       snapshot_json = excluded.snapshot_json,
-       resolved_at = excluded.resolved_at`,
+     ON CONFLICT(take_id) DO NOTHING`,
     input.takeId,
     input.projectId,
     input.shotId,
@@ -371,14 +311,12 @@ export function recordTakeVisualSpecProvenance(
     snapshotJson,
     resolvedAt,
   );
-  return {
-    takeId: input.takeId,
-    projectId: input.projectId,
-    shotId: input.shotId,
-    effectiveSpecDigest: input.effectiveSpecDigest,
-    snapshotJson,
-    resolvedAt,
-  };
+  const receipt = getTakeVisualSpecProvenance(db, input.takeId);
+  if (!receipt || receipt.projectId !== input.projectId || receipt.shotId !== input.shotId ||
+      receipt.effectiveSpecDigest !== input.effectiveSpecDigest) {
+    throw new Error("已有素材规范出处不同，不能覆盖旧记录。");
+  }
+  return receipt;
 }
 
 export function getTakeVisualSpecProvenance(

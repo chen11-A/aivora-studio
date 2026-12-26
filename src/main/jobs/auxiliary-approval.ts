@@ -25,6 +25,7 @@ import {
   buildSubtitleTranslationSnapshot,
   type SubtitleTranslationSnapshot,
 } from "../media/subtitle-translation-input";
+import { visualReviewSpec } from "../skills/visual-spec-snapshot";
 import { buildVisionPrompt } from "../media/visual-review-prompt";
 import { cleanGeminiBase } from "../providers/gemini-http";
 import { sha256FileSyncChunked } from "../storage/cas-file";
@@ -127,7 +128,7 @@ function inspectInput(
     const trimRangeLabel = `${win.trimInSec.toFixed(2)}–${win.trimOutSec.toFixed(2)} 秒`;
     const content = buildVisionPrompt({
       shotTitle: shot.title,
-      visualPrompt: shot.visualPrompt,
+      visualPrompt: shot.visualPrompt + visualReviewSpec(ws, shot.id, projects).promptSuffix,
       dialogue: shot.dialogue,
       speaker: shot.speaker,
       isVideo: target.kind === "video",
@@ -271,7 +272,7 @@ function inspectInput(
     const trimRangeLabel = `${win.trimInSec.toFixed(2)}–${win.trimOutSec.toFixed(2)} 秒`;
     content = buildVisionPrompt({
       shotTitle: shot.title,
-      visualPrompt: shot.visualPrompt,
+      visualPrompt: shot.visualPrompt + visualReviewSpec(ws, shot.id, projects).promptSuffix,
       dialogue: shot.dialogue,
       speaker: shot.speaker,
       isVideo: target.kind === "video",

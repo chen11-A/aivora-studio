@@ -1,3 +1,4 @@
+import { recordGeneratedVisualSpec } from "../storage/visual-spec-store";
 import { safeDiagnostic } from "../storage/private-diagnostics";
 import { assertBillingIdentity, assertGenerationCurrent, bindGeneration, generationQuote } from "./generation-approval";
 import { executeQueuedMultiSpeech, recoverMultiSpeechJob } from "./multi-speech-job";
@@ -24,9 +25,7 @@ import {
 } from "./budget-ledger";
 import { dispatchGenerationJob } from "./job-dispatcher";
 import {
-  getJobRow,
-  hasPendingJobForInputInDb,
-  insertRunningJobRowInDb,
+  getJobRow, hasPendingJobForInputInDb, insertRunningJobRowInDb,
   listJobRows,
   reconcileOrphanRunningJobs,
   recordAssetPortraitCandidateInDb,
@@ -372,6 +371,7 @@ export class GenerationJobQueue {
               providerInfo: `${snapshot.providerLabel} · ${snapshot.modelId}${tierTag}`,
               durationSec,
             }).takeId;
+            if (plan.visualSpec) recordGeneratedVisualSpec(db, plan, takeId);
           } else {
             throw new Error("未知的生成结果类型");
           }
