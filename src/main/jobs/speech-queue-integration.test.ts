@@ -8,7 +8,7 @@ import { probeFfmpegStatus, runMediaBinary } from "../media/ffmpeg-locator";
 import { GlobalConfigStore } from "../storage/global-store";
 import { ProjectStore } from "../storage/project-store";
 import { GenerationJobQueue } from "./job-queue";
-it.each(["success", "timeout"])("queues A/B/A and guards paid turns across restarts (%s)", async (mode) => {
+it.each(["success", "timeout", "interrupted", "assembled"])("queues A/B/A and guards paid turns across restarts (%s)", async (mode) => {
   const base = mkdtempSync(path.join(tmpdir(), "aivora-multi-speech-"));
   let projects = new ProjectStore(path.join(base, "ws"));
   const vault = createSecretVault({
@@ -78,7 +78,7 @@ it.each(["success", "timeout"])("queues A/B/A and guards paid turns across resta
     const requests: Array<{ input: string; voice: string }> = [];
     const fetcher: typeof fetch = async (_url, init) => {
       requests.push(JSON.parse(String(init?.body)));
-      if (mode === "timeout" && requests.length === 2) throw new Error("timeout");
+      if ((mode === "timeout" || mode === "interrupted") && requests.length === 2) throw new Error("timeout");
       return new Response(readFileSync(fixture));
     };
     const queue = new GenerationJobQueue(
@@ -94,19 +94,43 @@ it.each(["success", "timeout"])("queues A/B/A and guards paid turns across resta
     expect(JSON.parse(plan.providerSnapshotJson).speechQuoteCents).toBe(6);
     const result = await queue.confirmAndRun(plan);
     const takes = projects.openProject(projectId).takes.filter((take) => take.kind === "speech");
-    if (mode === "success") {
+    if (mode === "success" || mode === "assembled") {
       expect(result.ok, result.message).toBe(true);
       expect(requests.map((r) => r.voice)).toEqual(["nova", "onyx", "nova"]);
       expect(takes).toHaveLength(1);
       expect(takes[0]!.isSelected).toBe(false);
       expect(takes[0]!.durationSec).toBeCloseTo(0.9, 1);
+      if (mode === "assembled") {
+        // Simulate interruption after all three local CAS writes but before the final transaction.
+        projects.withProjectDb(projectId, db => {
+          db.run("DELETE FROM takes WHERE id=?", takes[0]!.id);
+          db.run("UPDATE jobs SET status='running' WHERE id=?", result.job.id);
+        });
+        projects.closeAll();
+        projects = new ProjectStore(path.join(base, "ws"));
+        const fresh = new GenerationJobQueue(projects, config, new OAuthManager(config, async () => undefined), fetcher);
+        expect(fresh.listJobs(projectId)[0]?.status).toBe("unknown");
+        const replies = await Promise.all([1, 2].map(() => fresh.recoverUnknownJob({ projectId, jobId: result.job.id })));
+        expect(replies.filter(r => r.ok)).toHaveLength(1);
+        expect(projects.openProject(projectId).takes.filter(t => t.kind === "speech")).toHaveLength(1);
+        expect(requests).toHaveLength(3);
+      }
     } else {
       expect(result.job.status).toBe("unknown");
       expect(takes).toHaveLength(0);
       expect(requests).toHaveLength(2);
+      if (mode === "interrupted") {
+        // Recreate durable state at the instant after dispatch, before timeout handlers ran.
+        projects.withProjectDb(projectId, db => {
+          db.run("UPDATE jobs SET status='running' WHERE id=?", result.job.id);
+          db.run("UPDATE speech_turn_jobs SET status=CASE WHEN turn_id='t2' THEN 'dispatched' ELSE 'reserved' END WHERE turn_id!='t1'");
+          db.run("UPDATE budget_ledger SET status='reserved', reserved_cents=quoted_cents, settled_cents=NULL WHERE status IN ('released','unknown_hold')");
+        });
+      }
       projects.closeAll();
       projects = new ProjectStore(path.join(base, "ws"));
       const fresh = new GenerationJobQueue(projects, config, new OAuthManager(config, async () => undefined), fetcher);
+      expect(fresh.listJobs(projectId)[0]?.status).toBe("unknown");
       expect((await fresh.recoverUnknownJob({ projectId, jobId: result.job.id })).job.status).toBe("unknown");
       expect(fresh.preparePlan({ projectId, shotId, kind: "speech" }).canRun).toBe(false);
       await expect(fresh.confirmAndRun(plan)).rejects.toThrow();

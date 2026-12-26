@@ -1,4 +1,4 @@
-import { settleBudgetEntry } from "./budget-ledger";
+import { releaseUnsentBudget, settleBudgetEntry } from "./budget-ledger";
 import { isActiveReservation } from "./in-flight-generation";
 import { randomUUID } from "node:crypto";
 import type { UpstreamAdoptedTakeSnapshot } from "../../shared/types/continuity";
@@ -105,12 +105,40 @@ export function reconcileOrphanRunningJobs(
   const now = new Date().toISOString();
   return projects.withProjectDb(projectId, (db) =>
     db.transaction(() => {
-      const running = db.all<{ id: string }>(
-        `SELECT id FROM jobs WHERE status = 'running'`,
+      const running = db.all<{ id: string; provider_snapshot: string; kind: string }>(
+        `SELECT id, provider_snapshot, kind FROM jobs WHERE status = 'running'`,
       );
       let reconciled = 0;
       for (const row of running) {
         if (activeJobIds.has(row.id)) continue;
+        // Turn reservations belong to the approval, not the parent job. Crash recovery
+        // must release only proven unsent turns, never reissue an interrupted POST.
+        if (row.kind === "speech") {
+          let approval: unknown;
+          try { approval = JSON.parse(row.provider_snapshot)?.multiSpeechPlan?.planId; }
+          catch { /* Legacy jobs without a valid plan remain subject to the generic hold. */ }
+          if (typeof approval === "string" && approval) {
+            const turns = db.all<{ ledger_id: string; status: string; dispatched_to_network: number }>(
+              `SELECT t.ledger_id, t.status, l.dispatched_to_network
+               FROM speech_turn_jobs t JOIN budget_ledger l ON l.id=t.ledger_id
+               WHERE t.approval_id=? AND t.project_id=? AND l.approval_id=t.approval_id`, approval, projectId,
+            );
+            for (const turn of turns) {
+              if (turn.status === "reserved" && !turn.dispatched_to_network) {
+                releaseUnsentBudget(db, turn.ledger_id, "中断前此句未发送，已释放预留");
+                db.run("UPDATE speech_turn_jobs SET status='released' WHERE ledger_id=? AND status='reserved'", turn.ledger_id);
+              } else if (turn.status === "dispatched") {
+                db.run("UPDATE speech_turn_jobs SET status='unknown' WHERE ledger_id=? AND status='dispatched'", turn.ledger_id);
+              }
+            }
+            if (turns.every(t => !t.dispatched_to_network && (t.status === "reserved" || t.status === "released"))) {
+              db.run("UPDATE jobs SET status='cancelled', error_message=?, updated_at=? WHERE id=? AND status='running'",
+                "中断前未发送任何对白，已释放预留，请重新确认。", now, row.id);
+              reconciled++;
+              continue;
+            }
+          }
+        }
         const unsentLedger = db.get<{ id: string }>(
           `SELECT id FROM budget_ledger WHERE job_id = ? AND status = 'reserved' AND dispatched_to_network = 0 LIMIT 1`,
           row.id,
