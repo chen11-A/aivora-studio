@@ -274,7 +274,10 @@ export async function renderShotSegment(params: {
     throw new Error(`镜头「${shot.title}」的素材文件不存在：${take.mediaPath}`);
   }
 
-  const rawSpeechAbs = speechTake ? resolveConfinedMediaPath(projectDir, speechTake.mediaPath) : null;
+  // Resolve the mode before inspecting or suppressing the preserved native source.
+  const rawSpeechAbs = shot.audioMode !== "native_dialogue" && speechTake
+    ? resolveConfinedMediaPath(projectDir, speechTake.mediaPath)
+    : null;
   const speechOffsetSec = Math.max(0, Number(shot.speechOffsetSec ?? 0) || 0);
   const speechTrimEndSec =
     shot.speechTrimEndSec !== null && shot.speechTrimEndSec !== undefined && Number.isFinite(shot.speechTrimEndSec)
@@ -330,12 +333,11 @@ export async function renderShotSegment(params: {
   // FIX-07: Resolve explicit / automatic 3-way audio contract (native_audio / silent_tts / env_plus_tts)
   // When nativeAudioEnabled === false, strictly mute the video clip's own audio while honoring shot.preservedNativeAudio.
   const useClipEnv = hasClipAudio && (shot.nativeAudioEnabled ?? true);
-  const effectiveSpeechAbs = shot.audioMode === "native_dialogue" ? null : speechAbs;
   const audioContract = resolveShotAudioContract({
     explicitContract: explicitAudioContract,
     audioMode: shot.audioMode,
     hasClipAudio: useClipEnv || Boolean(preservedEnv),
-    hasSpeechTake: Boolean(effectiveSpeechAbs),
+    hasSpeechTake: Boolean(speechAbs),
     hasPreservedAmbient: Boolean(preservedEnv),
   });
 
@@ -354,9 +356,9 @@ export async function renderShotSegment(params: {
     freezeTailSec: win.freezeTailSec,
     impactFx: shot.impactFx ?? "none",
     colorGradePreset,
-    speechSha256: effectiveSpeechAbs ? (speechTake?.mediaSha256 ?? speechTake?.id ?? null) : null,
-    speechOffsetSec: effectiveSpeechAbs ? speechOffsetSec : 0,
-    speechTrimEndSec: effectiveSpeechAbs ? speechTrimEndSec : null,
+    speechSha256: speechAbs ? (speechTake?.mediaSha256 ?? speechTake?.id ?? null) : null,
+    speechOffsetSec: speechAbs ? speechOffsetSec : 0,
+    speechTrimEndSec: speechAbs ? speechTrimEndSec : null,
     preservedNativeAudio: preservedEnv
       ? {
           mediaSha256: preservedEnv.mediaSha256,
@@ -402,7 +404,7 @@ export async function renderShotSegment(params: {
     const clipTempoPrefix = `atrim=duration=${win.sourceDurationSec},asetpts=PTS-STARTPTS,${rateAudioFilter ? `${rateAudioFilter},` : ""}`;
     baseArgs = appendSegmentAudioArgs({
       inputArgs, vf, dur, durNum, audioContract, useClipEnv, clipTempoPrefix,
-      preservedEnv, speechAbs: effectiveSpeechAbs, speechOffsetSec, speechTrimEndSec, antiClickFade: true,
+      preservedEnv, speechAbs, speechOffsetSec, speechTrimEndSec, antiClickFade: true,
     });
   } else if (isSvg) {
     const { bgHex, label } = extractSvgCardMeta(visualAbs, shot, take);
@@ -416,7 +418,7 @@ export async function renderShotSegment(params: {
     const inputArgs: string[] = [...BASE_FFMPEG, "-f", "lavfi", "-t", dur, "-i", `color=c=${bgHex}:s=${w}x${h}:r=30`];
     baseArgs = appendSegmentAudioArgs({
       inputArgs, vf: svgVf, dur, durNum, audioContract, useClipEnv: false, clipTempoPrefix: "",
-      preservedEnv, speechAbs: effectiveSpeechAbs, speechOffsetSec, speechTrimEndSec, antiClickFade: false,
+      preservedEnv, speechAbs, speechOffsetSec, speechTrimEndSec, antiClickFade: false,
     });
   } else {
     const hasCustomReframe =
@@ -426,7 +428,7 @@ export async function renderShotSegment(params: {
     const inputArgs: string[] = [...BASE_FFMPEG, "-framerate", "30", "-loop", "1", "-t", dur, "-i", visualAbs];
     baseArgs = appendSegmentAudioArgs({
       inputArgs, vf: motionFilter, dur, durNum, audioContract, useClipEnv: false, clipTempoPrefix: "",
-      preservedEnv, speechAbs: effectiveSpeechAbs, speechOffsetSec, speechTrimEndSec, antiClickFade: false,
+      preservedEnv, speechAbs, speechOffsetSec, speechTrimEndSec, antiClickFade: false,
     });
   }
 

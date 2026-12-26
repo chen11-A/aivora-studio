@@ -73,7 +73,8 @@ export async function buildPreservedNativeAudioFromTake(params: {
 
   const win = resolveShotTrimWindow(shot);
   const mediaSha256 = take.mediaSha256?.trim() || sha256FileSyncChunked(source);
-  const capturedDialogue = !hasActiveSpeechTake && shot.dialogue.trim() ? shot.dialogue.trim() : "";
+  // Some selection paths supply a valid dub even while the author is monitoring native dialogue.
+  const capturedDialogue = shot.audioMode === "native_dialogue" || !hasActiveSpeechTake ? shot.dialogue.trim() : "";
 
   return {
     mediaPath: take.mediaPath,
@@ -115,23 +116,23 @@ export async function preserveShotOriginalAudioBeforeVideoSwap(params: {
     }
   }
 
-  const effectiveSpeech = resolveEffectiveSpeechTake(shot, ws.takes, ws.assets);
+  const activeSpeech = shot.audioMode === "native_dialogue" ? null : resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take;
 
   if (shot.nativeAudioEnabled === false) {
     if (shot.preservedNativeAudio) {
       return {
         preserved: true,
         mode: "kept_preserved_audio",
-        speechTakeId: effectiveSpeech.take?.id ?? null,
+        speechTakeId: activeSpeech?.id ?? null,
         preservedNativeAudio: shot.preservedNativeAudio,
         note: "已沿用保留的旧原声/环境声并静音新画面",
       };
     }
-    if (effectiveSpeech.take) {
+    if (activeSpeech) {
       return {
         preserved: true,
         mode: "kept_speech_take",
-        speechTakeId: effectiveSpeech.take.id,
+        speechTakeId: activeSpeech.id,
         preservedNativeAudio: null,
         note: "已保留当前独立配音并维持原声静音",
       };
@@ -156,7 +157,7 @@ export async function preserveShotOriginalAudioBeforeVideoSwap(params: {
         projectDir: ws.dirPath,
         shot,
         take: prevVideoTake!,
-        hasActiveSpeechTake: Boolean(effectiveSpeech.take),
+        hasActiveSpeechTake: Boolean(activeSpeech),
       })
     : null;
 
@@ -171,18 +172,18 @@ export async function preserveShotOriginalAudioBeforeVideoSwap(params: {
     return {
       preserved: true,
       mode: "extracted_from_video",
-      speechTakeId: effectiveSpeech.take?.id ?? null,
+      speechTakeId: activeSpeech?.id ?? null,
       preservedNativeAudio: pna,
-      note: effectiveSpeech.take
+      note: activeSpeech
         ? `已保留旧版 v${prevVideoTake!.versionNumber} 环境声（与独立配音分层混音）并静音新画面`
         : `已从旧版 v${prevVideoTake!.versionNumber} 自动剥离并保留原声`,
     };
   }
-  if (effectiveSpeech.take) {
+  if (activeSpeech) {
     return {
       preserved: true,
       mode: "kept_speech_take",
-      speechTakeId: effectiveSpeech.take.id,
+      speechTakeId: activeSpeech.id,
       preservedNativeAudio: null,
       note: "旧画面无内嵌音轨，已保留独立配音并静音新画面",
     };

@@ -5,11 +5,12 @@ import {
   resolveEffectiveEpisodeBgmCues,
   resolveTimelineBgmCueSpans,
 } from "../../shared/bgm-cues";
-import { resolveActiveVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
+import { resolveActivePreservedNativeAudio, resolveActiveVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
 import { resolveEffectiveSpeechTake } from "../../shared/speech-selection";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import { resolveShotAudioContract } from "./audio-contract";
 import { resolveBuiltinAudioRoot } from "./builtin-audio";
+import { resolveConfinedMediaPath } from "./media-protocol";
 
 const US_PER_SEC = 1_000_000;
 
@@ -123,7 +124,7 @@ export function exportJianyingDraftBundle(params: {
       hasPreservedAmbient: Boolean(shot.preservedNativeAudio),
     });
     const videoVolume =
-      visualTake?.kind !== "video"
+      visualTake?.kind !== "video" || shot.nativeAudioEnabled === false || visualTake.hasAudio === false
         ? 0.0
         : audioContract === "native_audio"
           ? 1.0
@@ -131,6 +132,9 @@ export function exportJianyingDraftBundle(params: {
             ? dbToLinearGain(-10)
             : 0.0;
 
+    if (shot.audioMode === "native_dialogue" && shot.dialogue.trim() && shot.nativeAudioEnabled !== false && !videoVolume) {
+      throw new Error(`镜头「${shot.title}」的原声对白没有可用音源，请选择有声视频或切换配音。`);
+    }
     const rawMediaAbs = visualTake ? path.resolve(workspace.dirPath, visualTake.mediaPath) : "";
     const stagedMediaAbs = stagePortableMaterialFile(rawMediaAbs, mediaDir, copyMedia);
     const matId = `vid_${randomUUID().slice(0, 12)}`;
@@ -162,7 +166,32 @@ export function exportJianyingDraftBundle(params: {
       aivora_order_index: shot.orderIndex,
     });
 
-    if (speechTake) {
+    // Keep suppressed TTS out of the portable media directory as well as the audible track.
+    if (shot.audioMode === "native_dialogue" && shot.nativeAudioEnabled === false) {
+      const preserved = resolveActivePreservedNativeAudio(shot, false);
+      const source = preserved && resolveConfinedMediaPath(workspace.dirPath, preserved.mediaPath);
+      if (!preserved || !source || !existsSync(source) || (shot.dialogue.trim() && !preserved.capturedDialogue.trim())) {
+        if (shot.dialogue.trim()) throw new Error(`镜头「${shot.title}」缺少匹配的保留原声，请先检查音源。`);
+      } else {
+        const offset = preserved.offsetSec;
+        const rate = preserved.playbackRate;
+        const duration = Math.min(targetDurSec - offset, (preserved.trimOutSec - preserved.trimInSec) / rate);
+        if (duration <= 0) throw new Error(`镜头「${shot.title}」保留原声的裁剪范围为空。`);
+        const audioId = `voc_${randomUUID().slice(0, 12)}`;
+        const rateId = `spd_${randomUUID().slice(0, 10)}`;
+        speeds.push({ id: rateId, type: "speed", speed: rate });
+        audios.push({
+          id: audioId, type: "extract_music", path: stagePortableMaterialFile(source, mediaDir, copyMedia),
+          duration: Math.round(preserved.trimOutSec * US_PER_SEC), name: `保留原声 - ${shot.title}`,
+        });
+        voiceSegments.push({
+          id: `seg_voc_${randomUUID().slice(0, 10)}`, material_id: audioId, speed: rate,
+          extra_material_refs: [rateId], volume: dbToLinearGain(preserved.gainDb),
+          source_timerange: { start: Math.round(preserved.trimInSec * US_PER_SEC), duration: Math.round(duration * rate * US_PER_SEC) },
+          target_timerange: { start: shotStartUs + Math.round(offset * US_PER_SEC), duration: Math.round(duration * US_PER_SEC) },
+        });
+      }
+    } else if (speechTake && audioContract !== "native_audio") {
       const aMatId = `voc_${randomUUID().slice(0, 12)}`;
       const aDurUs = Math.max(100_000, Math.round((speechTake.durationSec ?? targetDurSec) * US_PER_SEC));
       const offsetUs = Math.round(Math.max(0, shot.speechOffsetSec ?? 0) * US_PER_SEC);

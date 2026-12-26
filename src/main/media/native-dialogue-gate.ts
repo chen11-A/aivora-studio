@@ -13,11 +13,12 @@ export async function validateNativeDialogueSources(input: {
   ffprobePath: string;
   signal?: AbortSignal;
 }): Promise<string | null> {
-  for (const { shot, take, speechTake } of input.shots) {
+  for (const { shot, take, speechTake: selectedSpeech } of input.shots) {
+    const speechTake = shot.audioMode === "native_dialogue" ? null : selectedSpeech;
     if (shot.dialogue.trim() && shot.audioMode === "tts_dub" && !speechTake) {
       return `镜头「${shot.title}」选择了配音但没有可用对白配音，请先选择或生成配音。`;
     }
-    if (shot.dialogue.trim() && shot.audioMode !== "native_dialogue" && speechTake) {
+    if (shot.dialogue.trim() && speechTake) {
       const speech = resolveConfinedMediaPath(input.projectDir, speechTake.mediaPath);
       if (!speech || !existsSync(speech)) return `镜头「${shot.title}」的配音文件不存在。`;
       try {
@@ -34,8 +35,8 @@ export async function validateNativeDialogueSources(input: {
         return `镜头「${shot.title}」的配音无法解码，请检查素材。`;
       }
     }
-    if (!shot.dialogue.trim() || (shot.audioMode !== "native_dialogue" && speechTake)) continue;
-    const preserved = resolveActivePreservedNativeAudio(shot, Boolean(speechTake));
+    if (!shot.dialogue.trim() || speechTake) continue;
+    const preserved = resolveActivePreservedNativeAudio(shot, false);
     const voicedPreserved = preserved && preserved.capturedDialogue.trim() === shot.dialogue.trim() ? preserved : null;
     const source = voicedPreserved
       ? resolveConfinedMediaPath(input.projectDir, voicedPreserved.mediaPath)

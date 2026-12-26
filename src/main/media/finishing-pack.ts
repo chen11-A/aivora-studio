@@ -9,6 +9,7 @@ import { BASE_FFMPEG, probeMedia, renderShotSegment, VIDEO_ENC } from "./export-
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { resolveBundledFontInfo } from "./font-locator";
 import { resolveConfinedMediaPath } from "./media-protocol";
+import { validateNativeDialogueSources } from "./native-dialogue-gate";
 import { buildFcpxml110, buildOtioTimelineJson, type NleClipEvent } from "./nle-exporters";
 import { buildEpisodeOverlayAssEvents } from "./overlay-ass";
 import { renderActionSfxBusWav, renderAmbienceStemWav } from "./soundscape-composer";
@@ -127,6 +128,14 @@ export async function exportStandardFinishingPack(input: {
   });
   if (plan.shots.length === 0) throw new Error("当前分集尚无镜头，无法导出精剪素材包");
 
+  // A selected dub may remain available for later switching. It cannot stand in for lost source audio.
+  const nativeFailure = await validateNativeDialogueSources({
+    shots: plan.shots.filter(({ shot }) => shot.audioMode === "native_dialogue").map((item) => ({
+      shot: item.shot, take: item.confirmedTake ?? item.previewTake, speechTake: null,
+    })),
+    projectDir: input.projectDir, ffmpegPath: ffmpeg, ffprobePath: ffprobe,
+  });
+  if (nativeFailure) throw new Error(nativeFailure);
   const epShots = plan.shots.map((p) => p.shot);
   const packDir = path.resolve(input.targetDir);
   const mediaDir = path.join(packDir, "media");
@@ -156,6 +165,7 @@ export async function exportStandardFinishingPack(input: {
       const { shot, win } = item;
       const dur = item.renderDurationSec;
       const visual = item.confirmedTake ?? item.previewTake;
+      const speechTake = shot.audioMode === "native_dialogue" ? null : item.speechTake;
       const evNum = String(item.index).padStart(3, "0");
       let relinkFileName = "";
 
@@ -165,7 +175,7 @@ export async function exportStandardFinishingPack(input: {
           index: i,
           shot,
           take: visual,
-          speechTake: item.speechTake,
+          speechTake,
           projectDir: input.projectDir,
           aspectRatio: input.workspace.project.aspectRatio,
           ffmpegPath: ffmpeg,
@@ -189,13 +199,19 @@ export async function exportStandardFinishingPack(input: {
         mediaFiles.push(`media/${relinkFileName}`);
       }
 
-      if (item.speechTake) {
-        const speechAbs = resolveConfinedMediaPath(input.projectDir, item.speechTake.mediaPath);
+      if (shot.audioMode === "native_dialogue" && shot.dialogue.trim()) {
+        // Use the conformed clip: its trim, rate and any preserved original have already been applied.
+        if (!relinkFileName) throw new Error(`镜头「${shot.title}」没有可用于交付原声的定稿切片。`);
+        dialoguePlacements.push({
+          path: path.join(mediaDir, relinkFileName), speechOffsetSec: 0, maxPlaySec: dur, recordStartSec: item.recordStartSec,
+        });
+      } else if (speechTake) {
+        const speechAbs = resolveConfinedMediaPath(input.projectDir, speechTake.mediaPath);
         if (speechAbs && existsSync(speechAbs)) {
           const speechOffsetSec = Math.max(0, Number(shot.speechOffsetSec ?? 0) || 0);
           let rawSpeechDur =
-            item.speechTake.durationSec && Number.isFinite(item.speechTake.durationSec)
-              ? item.speechTake.durationSec
+            speechTake.durationSec && Number.isFinite(speechTake.durationSec)
+              ? speechTake.durationSec
               : null;
           try {
             const info = await probeMedia(speechAbs, ffprobe);
