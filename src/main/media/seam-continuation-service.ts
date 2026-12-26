@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { resolveActiveVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
+import { hasRejectedMedia } from "../../shared/rejected-media";
 import { buildSeamVisualReviewSheetPatch, formatTrimSig } from "../../shared/seam-continuity-audit";
 import { computeInsertTimelineImpact } from "../../shared/seam-continuation-planner";
 import type { EpisodeBgmCue, EpisodeSubtitleCue } from "../../shared/types/domain";
@@ -173,6 +174,9 @@ async function adoptChecked(
       if (snapshotSeamEpisode(deps.projects, input.projectId, input.episodeId) !== before ||
           !cand.mediaSha256 || sha256FileSyncChunked(candAbs) !== cand.mediaSha256) {
         throw new Error("核验期间分集或候选素材已改变，请刷新后重试。");
+      }
+      if (hasRejectedMedia(deps.projects.openProject(input.projectId), [cand.mediaSha256])) {
+        throw new Error("该视频内容已被拒绝，无法通过接缝候选重新采用。");
       }
       write(db);
       recordSeamAdoption(deps.projects, { ...input, before, insertedShotId });

@@ -360,8 +360,11 @@ describe("《最后一班渡船》第 15→16 镜「看接缝 → 生成接续�
     // Assertion 6: Local adoption replace_next switches only shot 16 video, keeps dialogue/subtitle & count=16, resets pending_watch
     const replace = { projectId, episodeId: epId, nextShotId: shot16.id, candidateId: apiSubmit.candidate!.id, keepOriginalAudio: true };
     const snapshot = () => snapshotSeamEpisode(projects, projectId, epId);
+    const otherEpisode = projects.createEpisode(projectId);
+    const otherScene = projects.openProject(projectId).scenes.find((s) => s.episodeId === otherEpisode.id)!;
+    const otherShot = projects.createShot({ projectId, episodeId: otherEpisode.id, sceneId: otherScene.id });
     const beforeReplace = snapshot();
-    expect((await adoptSeamContinuationCandidate({ projects }, { ...replace, episodeId: "another" })).ok).toBe(false);
+    expect((await adoptSeamContinuationCandidate({ projects }, { ...replace, episodeId: otherEpisode.id })).ok).toBe(false);
     projects.withProjectDb(projectId, (db) => db.exec(`
       CREATE TRIGGER fail_seam BEFORE UPDATE OF is_selected ON takes
       WHEN (SELECT native_audio_enabled FROM shots WHERE id = OLD.shot_id) = 0
@@ -372,7 +375,7 @@ describe("《最后一班渡船》第 15→16 镜「看接缝 → 生成接续�
     projects.withProjectDb(projectId, (db) => db.exec("DROP TRIGGER fail_seam"));
     const adoptReplace = await adoptSeamContinuationCandidate({ projects }, replace);
     expect(adoptReplace.ok, adoptReplace.message).toBe(true);
-    expect(() => undoSeamAdoption(projects, { ...replace, episodeId: "another" })).toThrow();
+    expect(() => undoSeamAdoption(projects, { ...replace, episodeId: otherEpisode.id })).toThrow();
     const wsReplaced = adoptReplace.workspace!;
     expect(wsReplaced.shots.filter((s) => s.episodeId === epId)).toHaveLength(16);
     const shot16Replaced = wsReplaced.shots.find((s) => s.id === shot16.id)!;
@@ -394,6 +397,19 @@ describe("《最后一班渡船》第 15→16 镜「看接缝 → 生成接续�
     expect(blockedShift.impact!.affectedBgmCueCount).toBe(1);
 
     const beforeInsert = snapshot();
+    // Same bytes rejected elsewhere cannot bypass the rejection through a new bridge.
+    projects.importShotTakeFromPath({
+      projectId, shotId: otherShot.id, kind: "video", sourceFilePath: returnHandoverMp4, preserveExistingSelection: true,
+    });
+    const markRejected = (value: number) => projects.withProjectDb(projectId, (db) =>
+      db.run("UPDATE takes SET rejected = ? WHERE shot_id = ? AND media_sha256 = ?", value, otherShot.id, importedBridge.candidate!.mediaSha256));
+    expect(markRejected(1).changes).toBe(1);
+    const rejectedInsert = await adoptSeamContinuationCandidate({ projects }, {
+      projectId, episodeId: epId, nextShotId: shot16.id, candidateId: importedBridge.candidate!.id, confirmTimelineShift: true,
+    });
+    expect(rejectedInsert.message).toContain("已被拒绝");
+    expect(snapshot()).toBe(beforeInsert);
+    markRejected(0);
     const confirmedInsert = await adoptSeamContinuationCandidate({ projects }, {
       projectId, episodeId: epId, nextShotId: shot16.id, candidateId: importedBridge.candidate!.id,
       confirmTimelineShift: true, shiftEpisodeSubtitles: true,
@@ -417,9 +433,11 @@ describe("《最后一班渡船》第 15→16 镜「看接缝 → 生成接续�
     expect(finalSeams[15]!.planConflictCheck.status).toBe("consistent");
     expect(finalSeams[15]!.visualStatus).toBe("pending_watch");
 
+    projects.updateShot({ projectId, shotId: otherShot.id, title: "另一集继续创作" });
+    const unrelated = snapshotSeamEpisode(projects, projectId, otherEpisode.id);
     projects.closeAll();
     const insert = { projectId, episodeId: epId, candidateId: importedBridge.candidate!.id };
-    expect(() => undoSeamAdoption(projects, { ...insert, episodeId: "another" })).toThrow();
+    expect(() => undoSeamAdoption(projects, { ...insert, episodeId: otherEpisode.id })).toThrow();
     expect(() => undoSeamAdoption(projects, replace)).toThrow(/新工作/);
     projects.withProjectDb(projectId, (db) => {
       db.exec("CREATE TABLE seam_test_dependencies (shot_id TEXT)");
@@ -431,6 +449,7 @@ describe("《最后一班渡船》第 15→16 镜「看接缝 → 生成接续�
     expect(snapshot()).toBe(beforeInsert);
     expect(undoSeamAdoption(projects, replace).ok).toBe(true);
     expect(snapshot()).toBe(beforeReplace);
+    expect(snapshotSeamEpisode(projects, projectId, otherEpisode.id)).toBe(unrelated);
     expect(() => undoSeamAdoption(projects, replace)).toThrow();
   }, 120_000);
 });
