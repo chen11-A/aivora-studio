@@ -44,7 +44,7 @@ import { createV33SpatialPlanExtensions } from "./v33-spatial-extensions";
 import { createV33SafetyPlanExtensions } from "./v33-safety-extensions";
 import { createV33StoryPlanExtensions } from "./v33-story-extensions";
 import { recoverImageResult } from "./image-result-recovery";
-import { recoverVideoResult } from "./job-recovery";
+import { recoveryConflict, recoverVideoResult } from "./job-recovery";
 import { getConfiguredRoutingDisplay } from "./routing-display";
 import { lockedModelAvailability } from "./locked-model-availability";
 import { cancelQueuedJob, type InFlightCancelState } from "./cancel-job";
@@ -486,6 +486,8 @@ export class GenerationJobQueue {
       return { ok: false, job, message: "缺少远端任务号（remote_task_id），请到原账号核账，不能手填关联。" };
     }
 
+    if (this.projects.withProjectDb(job.projectId, db => recoveryConflict(db, job, taskId)))
+      return { ok: false, job, message: "订单记录冲突，请人工核账，未查询或写回。" };
     const imageRecovery = await recoverImageResult(input, job, this.projects, this.globalConfig, this.oauth, query, this.inFlightStates.has(job.id));
     if (imageRecovery) return imageRecovery;
 

@@ -201,7 +201,9 @@ export class BatchJobScheduler {
           continue;
         }
         if (plan.priorSucceededJobId) {
-          skipped.set(shot.id, "已有相同视频成功记录，请查看候选。确需重做时请单镜确认费用。");
+          const old = ws.takes.find(t => t.shotId === shot.id && t.jobId === plan.priorSucceededJobId);
+          skipped.set(shot.id, "已有相同视频成功记录 " + (old ? "V" + old.versionNumber : plan.priorSucceededJobId) +
+            "，请查看候选。确需重做时请单镜确认费用。");
           continue;
         }
         plans.push(plan);
@@ -229,6 +231,8 @@ export class BatchJobScheduler {
         blockingReason = `所选 ${skippedLockedCount} 个镜头均已单镜锁定，批量任务已自动跳过；如需重拍请先解锁。`;
       } else if (input.mode === "speech" && blockedUnconfirmedSpeakerShots.length > 0) {
         blockingReason = `已拦截 ${blockedUnconfirmedSpeakerShots.length} 个「待确认说话人」镜头，严禁拿错声线扣费；请先在分镜右侧确认说话人后再批量配音。`;
+      } else if (skipped.size) {
+        blockingReason = [...skipped.values()][0]!;
       } else if (input.mode === "video" && input.onlyUpgradeDrafts) {
         blockingReason = "当前分集时间轴上没有已采用的低清样片（draft）镜头，无需升档重渲。";
       } else if (input.mode === "video" && stillMotionSkippedCount > 0 && paidVideoShotsInEpisode === 0) {

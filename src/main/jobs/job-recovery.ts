@@ -20,6 +20,27 @@ import {
   type LockedProviderSnapshot,
 } from "./job-persistence";
 
+/** Refuse a contradictory ledger or ambiguous same-account ID. Older jobs
+ * may have a persisted ID but no ledger, so absence alone is not a mismatch. */
+export function recoveryConflict(db: import("../storage/sqlite-driver").SqliteDriver, job: Job, taskId: string) {
+  const ledgers = db.all<{remote_task_id: string | null; shot_id: string | null; input_sha256: string; dispatch_id: string}>(
+    "SELECT remote_task_id,shot_id,input_sha256,dispatch_id FROM budget_ledger WHERE project_id=? AND job_id=?",
+    job.projectId, job.id);
+  if (ledgers.length > 1 || ledgers.some(row => row.shot_id !== job.shotId ||
+      row.input_sha256 !== job.inputSha256 || row.dispatch_id !== job.idempotencyKey ||
+      (row.remote_task_id && row.remote_task_id.trim() !== taskId))) return true;
+  const source = JSON.parse(job.providerSnapshot) as LockedProviderSnapshot;
+  const other = db.all<{provider_snapshot: string}>(
+    "SELECT provider_snapshot FROM jobs WHERE project_id=? AND id<>? AND trim(remote_task_id)=?",
+    job.projectId, job.id, taskId);
+  return other.some(row => {
+    try {
+      const account = JSON.parse(row.provider_snapshot) as LockedProviderSnapshot;
+      return account.source === source.source && account.sourceId === source.sourceId;
+    } catch { return true; }
+  });
+}
+
 /** Re-read the job inside the same write transaction as the candidate and ledger.
  * A concurrent GET may have completed or the requested remote ID may have changed. */
 export function commitRecoveryIfCurrent(
@@ -43,6 +64,8 @@ export function commitRecoveryIfCurrent(
     if (current.status !== "unknown" || activeJobIdsForProject(original.projectId).has(original.id)) {
       return { ok: false, job: current, message: "任务状态已变化，请刷新任务列表。" };
     }
+    if (recoveryConflict(db, current, taskId))
+      return { ok: false, job: current, message: "原单号冲突，请人工核账，未写回结果。" };
     return commit();
   }));
 }
