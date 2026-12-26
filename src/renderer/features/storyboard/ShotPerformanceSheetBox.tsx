@@ -49,6 +49,7 @@ export function ShotPerformanceSheetBox(props: {
   const [copiedMode, setCopiedMode] = useState<string | null>(null);
 
   const session = studioSessionToken();
+  const sheetBase = useRef(currentShot.performanceSheet ?? null);
   const draftOwner = useRef({ session, shotId: currentShot.id });
   const genSeqRef = useRef(0);
   const activeShotIdRef = useRef(currentShot.id);
@@ -62,6 +63,7 @@ export function ShotPerformanceSheetBox(props: {
     // Never drop the dirty guard or overwrite that draft on a same-shot refresh.
     if (dirty && draftOwner.current.session === session && draftOwner.current.shotId === currentShot.id) return;
     draftOwner.current = { session, shotId: currentShot.id };
+    sheetBase.current = currentShot.performanceSheet ?? null;
     setDraft(currentShot.performanceSheet ?? null);
     setSelectedProfile(currentShot.performanceSheet?.profile ?? recommendPerformanceProfile(currentShot));
     setDirty(false);
@@ -70,9 +72,9 @@ export function ShotPerformanceSheetBox(props: {
   }, [session, currentShot.id, currentShot.performanceSheet]);
 
   useEffect(() => {
-    markPerformanceSheetDraftDirty(currentShot.id, dirty || saving);
+    markPerformanceSheetDraftDirty(currentShot.id, dirty || saving || loading);
     return () => markPerformanceSheetDraftDirty(currentShot.id, false);
-  }, [currentShot.id, dirty, saving]);
+  }, [currentShot.id, dirty, saving, loading]);
 
   if (!open || !workspace) return null;
 
@@ -81,12 +83,17 @@ export function ShotPerformanceSheetBox(props: {
   const isPersistedStale = reviewState.status === "needs_review" && !dirty;
   const hasSavedSheet = Boolean(currentShot.performanceSheet);
 
+  const mismatch = JSON.stringify(sheetBase.current) !== JSON.stringify(currentShot.performanceSheet ?? null);
+
   async function handleGenerate(profileOverride?: PerformanceProfile) {
     if (!workspace) return;
     const saved = await flushPendingSaves();
     if (!saved) {
       showToast("本地保存失败，请先重试保存后再生成表演单");
       return;
+    }
+    if (!reply.active() || mismatch || activeShotIdRef.current !== currentShot.id) {
+      showToast("镜头或表演单已变化，请先核对本镜当前版。"); return;
     }
     const targetProfile = profileOverride ?? selectedProfile;
     const reqSeq = ++genSeqRef.current;
@@ -174,18 +181,25 @@ export function ShotPerformanceSheetBox(props: {
 
   async function persistSheetToDisk(nextSheet: ShotPerformanceSheet | null, successMsg: string) {
     if (!workspace || saving) return;
+    if (mismatch) { showToast("当前版已变更，旧草稿未覆盖。请先复制要保留的内容，再读取当前版。"); return; }
     const targetShotId = currentShot.id;
+    const base = sheetBase.current;
     setSaving(true);
     useStudioStore.setState({ saveState: "saving", saveError: null });
     try {
       const res = await persistPerformanceSheetHonest({
         flushPending: flushPendingSaves,
-        writeShot: () =>
-          client.updateShot({
-            projectId: workspace.project.id,
-            shotId: targetShotId,
-            performanceSheet: nextSheet,
-          }),
+        writeShot: async () => {
+          const w = useStudioStore.getState().workspace;
+          const live = w?.shots.find(s => s.id === targetShotId && s.episodeId === currentShot.episodeId);
+          if (!reply.active() || !w || !live || activeShotIdRef.current !== targetShotId ||
+              JSON.stringify(live.performanceSheet ?? null) !== JSON.stringify(base) ||
+              computePerformanceSheetDependencyDigest(w, live) !== currentDigest)
+            throw new Error("镜头或表演单已变更，请先核对当前版。");
+          const patch = {projectId: workspace.project.id, shotId: targetShotId,
+            performanceSheet: nextSheet, expectedFields: {performanceSheet: base}};
+          return client.updateShot(patch);
+        },
       });
       if (!reply.active()) return;
       if (!res.ok) {
@@ -193,6 +207,7 @@ export function ShotPerformanceSheetBox(props: {
         showToast(res.message, 4600);
         return;
       }
+      const persisted = res.shot.performanceSheet ?? null;
       useStudioStore.setState((s) =>
         s.workspace
           ? {
@@ -201,14 +216,15 @@ export function ShotPerformanceSheetBox(props: {
               workspace: {
                 ...s.workspace,
                 shots: s.workspace.shots.map((sh) =>
-                  sh.id === targetShotId ? { ...sh, performanceSheet: nextSheet } : sh,
+                  sh.id === targetShotId ? { ...sh, performanceSheet: persisted } : sh,
                 ),
               },
             }
           : { saveState: "saved", saveError: null },
       );
       if (activeShotIdRef.current === targetShotId) {
-        setDraft(nextSheet);
+        sheetBase.current = persisted;
+        setDraft(persisted);
         setDirty(false);
       }
       showToast(successMsg);
@@ -384,6 +400,14 @@ export function ShotPerformanceSheetBox(props: {
         </div>
       )}
 
+      {dirty && mismatch && <div role="alert">当前表演单已更新。可复制本地草稿后重新编辑。
+        <button type="button" className="btn-secondary" disabled={saving || loading} onClick={() => {
+          sheetBase.current = currentShot.performanceSheet ?? null;
+          setDraft(sheetBase.current);
+          setSelectedProfile(sheetBase.current?.profile ?? recommendedProfile);
+          setDirty(false);
+        }}>放弃旧草稿，读取当前表演单</button>
+      </div>}
       {!draft ? (
         <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
           表演单记录动作顺序、停顿和收镜状态。保存后，生成视频和转交 Flow 都会使用这些内容。

@@ -2,7 +2,8 @@ import { previewTimelineSnapshotKey } from "@shared/preview-timeline";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ProjectWorkspace, Shot } from "@shared/types/domain";
 import { isEpisodeFrozen } from "@shared/rework-impact";
-import { studioSessionToken, useStudioStore } from "../../store/useStudioStore";
+import { isPerformanceSheetDraftDirty } from "../storyboard/performance-sheet-draft-state";
+import { flushPendingSaves, studioSessionToken, useStudioStore } from "../../store/useStudioStore";
 import { applyTechnique } from "@shared/director-technique";
 import type { ShotPerformanceSheet } from "@shared/types/performance-sheet";
 import { AlternateRehearsal } from "./AlternateRehearsal";
@@ -35,12 +36,24 @@ export function TechniqueTransfer({ ws, shot, purpose, book, current, confirmSou
     active.current = change;
     return () => { active.current = undefined; };
   }, [change]);
+  const busy = () => {
+    const state = useStudioStore.getState();
+    if (isPerformanceSheetDraftDirty(shot.id) || state.saveState === "saving" || state.saveState === "error") {
+      setError("请先在分镜处理表演单草稿或保存失败的修改，再回到这里核对。");
+      return true;
+    }
+    return false;
+  };
   const gate = async (item: Change) => {
+    if (busy()) return;
+    if (!await flushPendingSaves()) { setError("保存队列未完成，未修改表演单。"); return; }
+    if (active.current !== item || busy()) return;
     if (!item.applied) {
       const eligible = example && await confirmSource(example).catch(() => false);
       if (active.current !== item) return;
       if (!eligible) { setError("作品或技法来源发生变化，请重新打开确认。"); return; }
     }
+    if (busy()) return;
     const live = useStudioStore.getState();
     const w = live.workspace, s = w?.shots.find(t => t.id === shot.id && t.episodeId === shot.episodeId);
     if (!w || !s || w.readOnlyReason || w.archiveRescue || s.locked || isEpisodeFrozen(w, s.episodeId) ||
@@ -76,6 +89,7 @@ export function TechniqueTransfer({ ws, shot, purpose, book, current, confirmSou
         已核对原意、出入态、遮挡、定时和反例，未引用原片内容</label>
       <button type="button" className="btn-secondary" disabled={!verified || !adjust.trim()} onClick={() => {
         try {
+          if (busy()) return;
           const after = applyTechnique(ws, shot, example, adjust);
           setChange({approval, before: shot.performanceSheet, after, cardId: example.id,
             stamp: revisionStamp(ws, shot), session: studioSessionToken(), applied: false});
