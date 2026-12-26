@@ -1,3 +1,4 @@
+import { isFlareImage, projectImageSize } from "../../shared/openai-catalog";
 import { directionTrace } from "../../shared/direction-trace";
 import { shotDecisionBasis } from "./sample-approval";
 import { xaiMediaProblem } from "../../shared/xai-api";
@@ -21,19 +22,10 @@ import { hashConfinedFile } from "./locked-media-integrity";
 import { resolveUpstreamAdoptedTakeForShot } from "../../shared/continuity-validator";
 import { resolveConfirmedFirstFrameTake, resolveShotSpeechVoiceId } from "../../shared/media-selection";
 import { preparePerformanceSheet } from "./plan-performance-sheet";
-import {
-  buildShotEndFramePrompt,
-  compileEffectiveNegativePrompt,
-  resolveAntiDriftTrack,
-} from "../../shared/prompt-compiler";
+import { buildShotEndFramePrompt, compileEffectiveNegativePrompt, resolveAntiDriftTrack } from "../../shared/prompt-compiler";
 import type { BatchWorkspace } from "./batch-workspace";
 import type { VideoGenMode } from "../../shared/types/domain";
-import type {
-  GenerationPlan,
-  ImageTargetRole,
-  LockedGenerationInput,
-  LockedReferenceMediaItem,
-} from "../../shared/types/jobs";
+import type { GenerationPlan, ImageTargetRole, LockedGenerationInput, LockedReferenceMediaItem } from "../../shared/types/jobs";
 import type { CapabilityKey } from "../../shared/types/provider";
 import { isOmniVideo, videoQuality } from "../../shared/video-quality";
 import { selectPlanProvider } from "./plan-provider";
@@ -161,6 +153,10 @@ export function buildGenerationPlan(params: {
     const policy = checkModelPolicy(modelId);
     if (!policy.allowed) blockingReason = policy.reason;
     else if (policy.notice) modelPolicyNotice = policy.notice;
+  }
+  if (input.kind === "image" && protocol === "openai-image" && lockedSnap && modelId && isFlareImage(modelId)) {
+    const size = projectImageSize(lockedSnap.baseUrl, modelId, ws.project.aspectRatio);
+    modelPolicyNotice = [modelPolicyNotice, "请求 " + size + "，画质由服务商自动选择。金额为本地预算预留，实际用量可能更高，请核对服务商账单。"].filter(Boolean).join(" ");
   }
   // Validate first_last / reference_video integrity before paid dispatch
   if (!blockingReason && shot && input.kind === "video") blockingReason = videoInputBlockingReason({ mode: videoGenMode, hasFirst: Boolean(confirmedFirstFrame), hasReference: Boolean(prepared.primaryReferenceMediaPath), endPath: endFramePath, endHash: lastFrameSha256, referenceVideoPath: refVideoPath, referenceVideoHash: refVideoSha256 });

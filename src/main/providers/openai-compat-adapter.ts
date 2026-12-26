@@ -1,6 +1,6 @@
 import { readChatCompletion } from "./chat-completion-usage";
 import { fetchSpeechCatalog } from "./speech-catalog";
-import { directoryForEndpoint, isOpenAiProject } from "../../shared/openai-catalog";
+import { directoryForEndpoint, isOpenAiProject, projectImageSize } from "../../shared/openai-catalog";
 import { listXaiModels } from "./xai-official-adapter";
 import type { AspectRatio } from "../../shared/types/domain";
 import type { FetchModelsResult } from "../../shared/ipc-contract";
@@ -359,10 +359,7 @@ export async function runOpenAiImageGeneration(
     throw new Error(policy.reason);
   }
 
-  const isDallE3 = /dall-e-3/i.test(input.modelId);
-  const size = input.aspectRatio === "9:16"
-    ? (isDallE3 ? "1024x1792" : "1024x1536")
-    : (isDallE3 ? "1792x1024" : "1536x1024");
+  const size = projectImageSize(input.baseUrl, input.modelId, input.aspectRatio);
   const orderedRefs: OpenAiReferenceImageInput[] =
     input.referenceImages && input.referenceImages.length > 0
       ? input.referenceImages

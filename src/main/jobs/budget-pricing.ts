@@ -1,3 +1,5 @@
+import { FLARE_IMAGE_ALLOWANCE_CENTS, isFlareImage } from "../../shared/openai-catalog";
+
 export type PaidActionKind =
   | "image"
   | "video"
@@ -145,6 +147,13 @@ export function quotePaidAction(input: {
   }
   if (input.kind === "image") {
     const m = (input.modelId ?? "").toLowerCase();
+    if (isFlareImage(m)) {
+      return {
+        kind: "image", quotedCents: FLARE_IMAGE_ALLOWANCE_CENTS,
+        pricingBasis: "estimated_unit", resolutionTier: "standard",
+        summary: "本机预算预留 $" + (FLARE_IMAGE_ALLOWANCE_CENTS / 100).toFixed(2) + "。按实际用量计费，可能超过预留。",
+      };
+    }
     const isHighRes = /4k|2k|2048|hd/.test((input.resolution ?? "").toLowerCase());
     const base = /imagen|gemini-image|gpt-image/.test(m) ? 5 : 4;
     const cents = Math.round(base * (isHighRes ? 1.5 : 1));

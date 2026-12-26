@@ -22,3 +22,16 @@ export function directoryForEndpoint(protocol: string, baseUrl: string, ids: str
     "项目目录返回 " + ids.length + " 项，当前用途可选 " + models.length + " 项。具体权限和费用以执行时为准。";
   return { ok: models.length > 0, models, message };
 }
+
+/** Local planning allowance, never a provider-enforced limit or a receipt. */
+export const FLARE_IMAGE_ALLOWANCE_CENTS = 20;
+export const isFlareImage = (id: string) => /^gpt-image-2\.[56]-flare(?:-\d{4}-\d{2}-\d{2})?$/i.test(id);
+
+export function projectImageSize(baseUrl: string, modelId: string, aspect: string) {
+  const portrait = aspect === "9:16";
+  if (isOpenAiProject("openai-image", baseUrl) && isFlareImage(modelId)) {
+    return portrait ? "864x1536" : "1536x864";
+  }
+  if (/dall-e-3/i.test(modelId)) return portrait ? "1024x1792" : "1792x1024";
+  return portrait ? "1024x1536" : "1536x1024";
+}

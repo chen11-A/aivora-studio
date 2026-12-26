@@ -1,17 +1,14 @@
 import { DirectorEvidence } from "./DirectorEvidence";
 import { DirectorProposalHeader } from "./DirectorProposalHeader";
 import type { DirectorProposedShotExtra } from "@shared/director-v33-types";
-
 import { AlertTriangle, BookOpen, CheckCircle2, ClipboardCheck, Film, ShieldAlert, Star } from "lucide-react";
 
 import { ModalShell } from "../../components/ui/OverlayShell";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 
 import {
-  DirectorCharacterDisambiguationPanel,
-  DirectorDialogueAdaptationPanel,
-  DirectorFieldConflictsPanel,
-  DirectorNormalizationsPanel,
+  DirectorCharacterDisambiguationPanel, DirectorDialogueAdaptationPanel,
+  DirectorFieldConflictsPanel, DirectorNormalizationsPanel,
 } from "./DirectorProposalDecisionPanels";
 import { DirectorProposalOutlinePanel, DirectorProposalReviewPanel, TraceBanner } from "./DirectorProposalOutlineReview";
 import { useDirectorProposalModal, type ProposalTab } from "./useDirectorProposalModal";
@@ -210,9 +207,9 @@ export function DirectorProposalModal() {
                 {hasEndingUncoveredError && (
                   <details className="mt-1 select-text">
                     <summary className="cursor-pointer">结尾待核对，展开对照原文和末两镜</summary>
-                    <p>剧本末段摘录　{activeProposal.grounding.endingSnippet || "请回看剧本末段"}</p>
+                    <p>剧本末段摘录 · {activeProposal.grounding.endingSnippet || "请回看剧本末段"}</p>
                     {activeProposal.scenes.flatMap(s => s.shots).slice(-2).map((shot, i) => (
-                      <p key={i}>{shot.title}　{shot.visualPrompt}</p>
+                      <p key={i}>{shot.title} · {shot.visualPrompt}</p>
                     ))}
                   </details>
                 )}
