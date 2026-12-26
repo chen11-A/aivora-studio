@@ -70,6 +70,7 @@ export const IPC_CHANNELS = {
   OPEN_EXTERNAL_URL: "aivora:shell:open-external-url",
   EXPORT_ARCHIVE: "aivora:archive:export",
   IMPORT_ARCHIVE: "aivora:archive:import",
+  RECOVER_PROJECT_FOLDER: "aivora:archive:recover-folder",
   CLEAN_UNREFERENCED_ASSETS: "aivora:maintenance:clean-assets",
   PREVIEW_ASSET_CLEANUP: "aivora:maintenance:preview-assets",
   LIST_QUARANTINED_ASSETS: "aivora:maintenance:list-quarantined-assets",

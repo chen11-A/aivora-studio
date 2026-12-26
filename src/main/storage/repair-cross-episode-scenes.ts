@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createVerifiedRollingBackup } from "./backup-manager";
+import { hasUnknownProjectMigrations } from "./schema-compatibility";
 import type { SqliteDriver } from "./sqlite-driver";
 
 /** Check before migrations: missing owners cannot be reconstructed without guessing. */
@@ -15,6 +16,16 @@ export function assertShotOwnersExist(db: SqliteDriver): void {
     LEFT JOIN episodes ON episodes.id = shots.episode_id
     WHERE scenes.id IS NULL OR episodes.id IS NULL LIMIT 1`);
   if (orphan) throw new Error(`镜头 ${orphan.id} 指向缺失的场次或分集，已停止打开；请先复制完整目录并从备份恢复，未自动改动原数据。`);
+}
+
+export function projectReadOnlyReason(db: SqliteDriver): string | null {
+  if (hasUnknownProjectMigrations(db)) return "作品包含未知数据库迁移，仅可查看。请在首页找回或复制作品目录，另存后用更新版本打开。";
+  assertShotOwnersExist(db);
+  if (db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shots'") &&
+      db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scenes'") &&
+      db.get("SELECT 1 FROM shots s JOIN scenes c ON c.id=s.scene_id WHERE s.episode_id<>c.episode_id LIMIT 1"))
+    return "镜头与场次分集不一致，仅可查看。请在首页找回或复制作品目录，仅对恢复副本确认修复。";
+  return null;
 }
 
 /** Preserve the original database before moving mismatched shots into copied scenes. */

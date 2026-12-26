@@ -27,12 +27,11 @@ import {
 } from "./shot-mutations";
 import { openSqlite, type SqliteDriver } from "./sqlite-driver";
 import { acquireProjectWriteLock } from "./project-write-lock";
-import { assertShotOwnersExist, repairCrossEpisodeScenes } from "./repair-cross-episode-scenes";
+import { projectReadOnlyReason } from "./repair-cross-episode-scenes";
 import { listQuarantinedAssets, restoreQuarantinedAssets } from "./asset-quarantine";
 import { activeGenerationCountForProject } from "../jobs/in-flight-generation";
 import { safeFolderSegment } from "./project-folder-name";
 import { projectFileIdentity } from "./project-file-identity";
-import { hasUnknownProjectMigrations } from "./schema-compatibility";
 import { describeArchiveIssue, readArchiveReport } from "./archive-report";
 import type { AssetCleanupCandidate } from "./asset-cleanup-staging";
 export { safeFolderSegment } from "./project-folder-name";
@@ -41,7 +40,7 @@ export class ProjectStore {
   private readonly openDbs = new Map<string, SqliteDriver>();
   private readonly openDirs = new Map<string, string>();
   private readonly openFileIdentities = new Map<string, string>();
-  private readonly readOnlyProjects = new Set<string>();
+  private readonly readOnlyProjects = new Map<string, string>();
   private readonly writeLocks = new Map<string, () => void>();
   private withWriteLock<T>(id: string, dir: string, work: () => T): T {
     if (!this.writeLocks.has(id)) this.writeLocks.set(id, acquireProjectWriteLock(dir));
@@ -59,8 +58,9 @@ export class ProjectStore {
     mkdirSync(this.workspaceRoot, { recursive: true });
     this.scanProjects();
   }
-  getWorkspaceRoot(): string {
-    return this.workspaceRoot;
+  getWorkspaceRoot(): string { return this.workspaceRoot; }
+  ownsReadOnlyFolder(dir: string): boolean {
+    return [...this.readOnlyProjects.keys()].some(id => this.openDirs.get(id) === dir && this.resolveProjectDir(id) === dir);
   }
   resolveProjectDir(projectId: string): string | null {
     this.scanProjects();
@@ -86,19 +86,19 @@ export class ProjectStore {
       const existing = this.openDbs.get(projectId);
       if (existing) {
         if (this.openFileIdentities.get(projectId) !== projectFileIdentity(dir)) throw new Error("作品数据库文件已被替换，已停止操作");
-        if (writable && this.readOnlyProjects.has(projectId)) throw new Error("作品包含未知数据库迁移，仅允许只读和备份。");
+        if (writable && this.readOnlyProjects.has(projectId)) throw new Error(this.readOnlyProjects.get(projectId));
         return existing;
       }
       const probe = openSqlite(join(dir, "project.db"), { readOnly: true });
-      let unknown: boolean;
-      try { assertShotOwnersExist(probe); unknown = hasUnknownProjectMigrations(probe); } finally { probe.close(); }
-      if (unknown && writable) throw new Error("作品包含未知数据库迁移，仅允许只读和备份。");
-      const db = openSqlite(join(dir, "project.db"), { readOnly: unknown });
+      let reason: string | null;
+      try { reason = projectReadOnlyReason(probe); } finally { probe.close(); }
+      if (reason && writable) throw new Error(reason);
+      const db = openSqlite(join(dir, "project.db"), { readOnly: !!reason });
       try {
         if (projectFileIdentity(dir) !== identity || db.get<{ id: string }>("SELECT id FROM projects LIMIT 1")?.id !== projectId) {
           throw new Error("数据库身份在打开期间发生变化，已停止迁移");
         }
-        if (!unknown) { initProjectSchema(db, dir); repairCrossEpisodeScenes(db, dir); }
+        if (!reason) initProjectSchema(db, dir);
       } catch (error) {
         db.close();
         throw error;
@@ -106,7 +106,7 @@ export class ProjectStore {
       this.openDbs.set(projectId, db);
       this.openDirs.set(projectId, dir);
       this.openFileIdentities.set(projectId, identity);
-      if (unknown) this.readOnlyProjects.add(projectId);
+      if (reason) this.readOnlyProjects.set(projectId, reason);
       return db;
     });
   }
@@ -210,7 +210,7 @@ export class ProjectStore {
     const dirPath = this.resolveProjectDir(projectId);
     if (!dirPath) throw new Error("作品不存在或目录已移动");
     const workspace = { ...readWorkspaceFromDb(this.getDb(projectId, false), projectId, dirPath), ...readArchiveReport(dirPath) };
-    return this.readOnlyProjects.has(projectId) ? { ...workspace, readOnlyReason: "作品包含本版本未知的迁移，仅可查看和导出备份。" } : workspace;
+    return this.readOnlyProjects.has(projectId) ? { ...workspace, readOnlyReason: this.readOnlyProjects.get(projectId)! } : workspace;
   }
   deleteProject(projectId: string): void {
     const dir = this.resolveProjectDir(projectId);
@@ -219,7 +219,7 @@ export class ProjectStore {
     return this.withWriteLock(projectId, dir, () => {
       if (this.resolveProjectDir(projectId) !== dir) throw new Error("作品目录在获取写锁时发生变化，已停止删除");
       const probe = openSqlite(join(dir, "project.db"), { readOnly: true });
-      try { if (hasUnknownProjectMigrations(probe)) throw new Error("作品包含未知数据库迁移，仅允许只读和备份。"); } finally { probe.close(); }
+      try { const reason = projectReadOnlyReason(probe); if (reason) throw new Error(reason); } finally { probe.close(); }
       if (identity !== projectFileIdentity(dir) || (this.openDbs.has(projectId) && this.openFileIdentities.get(projectId) !== identity)) {
         throw new Error("作品数据库文件已被替换，已停止删除");
       }
@@ -479,7 +479,7 @@ export class ProjectStore {
     if (!dir) throw new Error("作品不存在");
     return exportProjectArchive(this.workspaceRoot, dir, this.getDb(projectId, false), outputZipPath, options);
   }
-  async importArchiveFromPath(zipPath: string, options?: { allowDamaged?: boolean; expectedDamage?: string }): Promise<ProjectWorkspace> {
+  async importArchiveFromPath(zipPath: string, options?: Parameters<typeof importProjectArchive>[4]): Promise<ProjectWorkspace> {
     const { projectId, dirPath, issues, rescue } = await importProjectArchive(
       this.workspaceRoot, zipPath, (id) => this.listProjects().some((project) => project.id === id), safeFolderSegment, options,
     );

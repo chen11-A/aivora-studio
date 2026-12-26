@@ -3,9 +3,7 @@ import { join } from "node:path";
 import type { ProjectSummary } from "../../shared/types/domain";
 import { openSqlite, type SqliteDriver } from "./sqlite-driver";
 
-function isInternalWorkspaceDir(name: string): boolean {
-  return name === ".aivora-locks" || /^\.import-[a-f0-9]{8}$/i.test(name) || name.startsWith(".stage-backup-");
-}
+import { isInternalWorkspaceDir } from "./project-folder-name";
 
 function readSummaryFromDb(db: SqliteDriver, dirPath: string): ProjectSummary | null {
   const proj = db.get<Record<string, unknown>>(`SELECT * FROM projects LIMIT 1`);

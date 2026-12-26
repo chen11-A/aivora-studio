@@ -245,6 +245,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     },
     exportProjectArchive: async () => ({ ok: true, message: "浏览器预览模式不写入磁盘" }),
     importProjectArchive: desktopOnly("请在桌面端使用工程包导入"),
+    recoverProjectFolder: desktopOnly("请在桌面端找回作品目录"),
     cleanUnreferencedAssets: async () => ({ ok: true, removedFiles: 0, freedBytes: 0, message: "当前作品目录干净，没有未引用的孤儿缓存文件" }),
     previewAssetCleanup: async () => ({ ok: true, candidates: [], message: "浏览器演示没有可清理文件" }),
     listQuarantinedAssets: async () => [],

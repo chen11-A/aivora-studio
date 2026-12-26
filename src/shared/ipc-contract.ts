@@ -288,6 +288,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
 
   // Archive, backup & maintenance
   exportProjectArchive: (projectId: string) => Promise<ArchiveResult>;
+  recoverProjectFolder: () => Promise<{ ok: boolean; canceled?: boolean; project?: ProjectWorkspace; message: string }>;
   importProjectArchive: () => Promise<{
     ok: boolean;
     canceled?: boolean;
