@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { SecretVault } from "../auth/secret-vault";
 import {
-  AccountCatalogSchema,
   type AccountCatalog,
   allowsProviderUse,
   HttpBaseUrlSchema,
@@ -22,6 +21,7 @@ import {
   type SaveProviderConfigInput,
 } from "../../shared/types/provider";
 import { initGlobalSchema } from "./schema";
+import { ConnectionIdentity, readCatalog, makeKeyHint } from "./connection-identity";
 import { openSqlite, type SqliteDriver } from "./sqlite-driver";
 import { getWorkerCapabilities } from "../providers/worker-capabilities";
 
@@ -55,15 +55,6 @@ type OAuthRow = {
   updated_at: string | null;
 };
 
-function readCatalog(serialized: string | null): AccountCatalog | undefined {
-  if (!serialized) return undefined;
-  try {
-    const result = AccountCatalogSchema.safeParse(JSON.parse(serialized));
-    return result.success ? result.data : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 type RoutingRow = {
   capability: CapabilityKey;
@@ -72,13 +63,9 @@ type RoutingRow = {
   model_id: string;
 };
 
-function makeKeyHint(key: string): string {
-  const trimmed = key.trim();
-  if (trimmed.length <= 4) return "****";
-  return `••••${trimmed.slice(-4)}`;
-}
 
 export class GlobalConfigStore {
+  readonly identity: ConnectionIdentity;
   private readonly db: SqliteDriver;
 
   constructor(
@@ -87,6 +74,7 @@ export class GlobalConfigStore {
   ) {
     this.db = openSqlite(join(appDataDir, "global.db"));
     initGlobalSchema(this.db);
+    this.identity = new ConnectionIdentity(this.db);
     this.migrateLegacyProviderPurposes();
     this.seedDefaultOAuthRows();
   }
@@ -207,7 +195,7 @@ export class GlobalConfigStore {
     if (purpose === "video-only" && (input.purpose === "general" || !isOmniVideoConfig(input))) {
       throw new Error("该连接仅限 Google 官方 Omni 视频，不能复用它的密钥或更改为其他用途。");
     }
-    const destinationChanged = Boolean(existing && (existing.protocol !== input.protocol || existing.base_url !== input.baseUrl));
+    const destinationChanged = Boolean(existing && (existing.protocol !== input.protocol || existing.base_url !== input.baseUrl || existing.purpose !== purpose));
     const credentialsChanged = destinationChanged || Boolean(input.apiKey?.trim() || input.secondaryKey?.trim());
     const google = input.protocol === "gemini-official";
     const resetTest = credentialsChanged || existing?.purpose !== purpose || (google && existing?.models_json !== JSON.stringify(input.models));
@@ -223,38 +211,41 @@ export class GlobalConfigStore {
       secondaryCipher = this.vault.encryptToBase64(input.secondaryKey.trim());
     }
 
-    this.db.run(
-      `INSERT INTO provider_configs (
-         id, name, protocol, purpose, base_url, models_json, secret_cipher_b64, secondary_cipher_b64,
-         key_hint, enabled, last_test_ok, last_test_message, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         name = excluded.name,
-         protocol = excluded.protocol,
-         purpose = excluded.purpose,
-         base_url = excluded.base_url,
-         models_json = excluded.models_json,
-         secret_cipher_b64 = excluded.secret_cipher_b64,
-         secondary_cipher_b64 = excluded.secondary_cipher_b64,
-         key_hint = excluded.key_hint,
-         enabled = excluded.enabled,
-         last_test_ok = excluded.last_test_ok,
-         last_test_message = excluded.last_test_message,
-         updated_at = excluded.updated_at`,
-      id,
-      input.name,
-      input.protocol,
-      purpose,
-      input.baseUrl,
-      JSON.stringify(input.models),
-      secretCipher,
-      secondaryCipher,
-      keyHint,
-      input.enabled ? 1 : 0,
-      resetTest ? null : existing?.last_test_ok ?? null,
-      resetTest ? null : existing?.last_test_message ?? null,
-      now,
-    );
+    this.db.transaction(() => {
+      if (!existing || credentialsChanged) this.identity.rotate("provider", id);
+      this.db.run(
+        `INSERT INTO provider_configs (
+           id, name, protocol, purpose, base_url, models_json, secret_cipher_b64, secondary_cipher_b64,
+           key_hint, enabled, last_test_ok, last_test_message, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           protocol = excluded.protocol,
+           purpose = excluded.purpose,
+           base_url = excluded.base_url,
+           models_json = excluded.models_json,
+           secret_cipher_b64 = excluded.secret_cipher_b64,
+           secondary_cipher_b64 = excluded.secondary_cipher_b64,
+           key_hint = excluded.key_hint,
+           enabled = excluded.enabled,
+           last_test_ok = excluded.last_test_ok,
+           last_test_message = excluded.last_test_message,
+           updated_at = excluded.updated_at`,
+        id,
+        input.name,
+        input.protocol,
+        purpose,
+        input.baseUrl,
+        JSON.stringify(input.models),
+        secretCipher,
+        secondaryCipher,
+        keyHint,
+        input.enabled ? 1 : 0,
+        resetTest ? null : existing?.last_test_ok ?? null,
+        resetTest ? null : existing?.last_test_message ?? null,
+        now,
+      );
+    });
 
     const saved = this.db.get<ProviderRow>(`SELECT * FROM provider_configs WHERE id = ?`, id);
     if (!saved) throw new Error("保存模型厂家失败");
@@ -263,6 +254,7 @@ export class GlobalConfigStore {
 
   deleteProvider(providerId: string): void {
     this.db.transaction(() => {
+      this.identity.rotate("provider", providerId);
       this.db.run(`DELETE FROM provider_configs WHERE id = ?`, providerId);
       this.db.run(`DELETE FROM model_routing WHERE source = 'provider' AND source_id = ?`, providerId);
     });
@@ -364,6 +356,7 @@ export class GlobalConfigStore {
   }
 
   saveOAuthSession(input: {
+    refreshOnly?: boolean;
     providerId: OAuthAccountView["providerId"];
     status: OAuthAccountView["status"];
     accountLabel: string | null;
@@ -376,19 +369,22 @@ export class GlobalConfigStore {
     const cipher = input.sessionPayload
       ? this.vault.encryptToBase64(JSON.stringify(input.sessionPayload))
       : null;
-    this.db.run(
-      `UPDATE oauth_accounts
-       SET status = ?, account_label = ?, models_json = ?, model_catalog_json = ?, session_cipher_b64 = ?, note = COALESCE(?, note), updated_at = ?
-       WHERE provider_id = ?`,
-      input.status,
-      input.accountLabel,
-      JSON.stringify(input.models),
-      input.catalog ? JSON.stringify(input.catalog) : null,
-      cipher,
-      input.note ?? null,
-      now,
-      input.providerId,
-    );
+    this.db.transaction(() => {
+      if (!input.refreshOnly || input.status !== "connected") this.identity.rotate("oauth", input.providerId);
+      this.db.run(
+        `UPDATE oauth_accounts
+         SET status = ?, account_label = ?, models_json = ?, model_catalog_json = ?, session_cipher_b64 = ?, note = COALESCE(?, note), updated_at = ?
+         WHERE provider_id = ?`,
+        input.status,
+        input.accountLabel,
+        JSON.stringify(input.models),
+        input.catalog ? JSON.stringify(input.catalog) : null,
+        cipher,
+        input.note ?? null,
+        now,
+        input.providerId,
+      );
+    });
   }
 
   loadOAuthSession<T = Record<string, unknown>>(
@@ -443,6 +439,7 @@ export class GlobalConfigStore {
   clearOAuthSession(providerId: OAuthAccountView["providerId"]): void {
     const now = new Date().toISOString();
     this.db.transaction(() => {
+      this.identity.rotate("oauth", providerId);
       this.db.run(
         `UPDATE oauth_accounts SET status = 'disconnected', account_label = NULL, models_json = '[]', model_catalog_json = NULL, session_cipher_b64 = NULL, updated_at = ?
          WHERE provider_id = ?`,

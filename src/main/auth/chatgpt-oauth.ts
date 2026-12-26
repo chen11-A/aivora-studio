@@ -1,3 +1,4 @@
+import { sessionExpiry } from "./session-expiry";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { CHATGPT_MEDIA_UNSUPPORTED, isChatGptScriptModel, type AccountCatalog } from "../../shared/types/provider";
 import { detectRasterImageMime } from "../providers/model-registry";
@@ -162,12 +163,11 @@ export async function exchangeChatGptToken(
     throw new ChatGptAuthError("PLAN_ACCESS_DENIED", "登录授权未包含 ChatGPT 用量权限，无法启用账号模型。");
   const accessToken = typeof data.access_token === "string" ? data.access_token : "";
   if (!accessToken) throw new ChatGptAuthError("TOKEN_MISSING", "响应中缺少 access_token");
-  const expiresIn = Number(data.expires_in ?? 3600);
   return {
     accessToken,
     refreshToken: typeof data.refresh_token === "string" ? data.refresh_token : null,
     clientId: input.clientId,
-    expiresAtMs: Date.now() + Math.max(60, expiresIn) * 1000,
+    expiresAtMs: sessionExpiry(data.expires_in),
     email: typeof data.email === "string" ? data.email : null,
   };
 }
@@ -209,7 +209,7 @@ export async function refreshChatGptToken(
     refreshToken:
       typeof data.refresh_token === "string" ? data.refresh_token : session.refreshToken,
     clientId: session.clientId,
-    expiresAtMs: Date.now() + Math.max(60, Number(data.expires_in ?? 3600)) * 1000,
+    expiresAtMs: sessionExpiry(data.expires_in),
     email: session.email,
   };
 }

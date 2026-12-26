@@ -1,7 +1,6 @@
 import { customGrokModels, fetchGrokCatalog } from "./grok-models";
-import { randomUUID } from "node:crypto";
 import type { OAuthLoginResult } from "../../shared/types/jobs";
-import type { AccountCatalog, OAuthProviderId } from "../../shared/types/provider";
+import type { OAuthProviderId } from "../../shared/types/provider";
 import type { GlobalConfigStore } from "../storage/global-store";
 import {
   CHATGPT_CALLBACK_PATH,
@@ -18,7 +17,6 @@ import {
   exchangeGrokToken,
   GrokAuthError,
   GROK_CALLBACK_PATH,
-  GROK_DEFAULT_MODELS,
   GROK_LOOPBACK_PORT,
   pollGrokDeviceToken,
   refreshGrokToken,
@@ -55,7 +53,7 @@ export class OAuthManager {
       const account = this.globalConfig.getSnapshot().oauthAccounts.find((item) => item.providerId === providerId);
       this.globalConfig.saveOAuthSession({
         providerId, status: "connected", accountLabel: account?.accountLabel || refreshed.email || "ChatGPT 会员账号",
-        models: account?.models ?? [], catalog: account?.catalog, sessionPayload: refreshed,
+        models: account?.models ?? [], catalog: account?.catalog, sessionPayload: refreshed, refreshOnly: true,
       });
       return refreshed.accessToken;
     } catch (err) {
@@ -93,7 +91,7 @@ export class OAuthManager {
     const sequence = ++this.catalogSequence;
     const listener = await startLoopbackCallback(CHATGPT_CALLBACK_PATH, 0);
     const attempt = createChatGptAuthAttempt({
-      hostId: `urn:uuid:${randomUUID()}`,
+      hostId: this.globalConfig.identity.hostId(),
       redirectUri: listener.redirectUri,
     });
     try {
@@ -102,11 +100,7 @@ export class OAuthManager {
       const codeGrant = attempt.consume(rawCallback);
       const session = await exchangeChatGptToken(codeGrant, this.fetcher);
       const label = session.email || "ChatGPT 会员账号";
-      let models: string[] = [];
-      let catalog: AccountCatalog | undefined;
-      let catalogWarning = "";
-      try { ({ models, catalog } = await fetchChatGptAccountCatalog(session.accessToken, this.fetcher)); }
-      catch { catalogWarning = "，请在创作助手中刷新模型目录"; }
+      const { models, catalog } = await fetchChatGptAccountCatalog(session.accessToken, this.fetcher);
       if (sequence !== this.catalogSequence) throw new Error("登录请求已取消或账号已切换，请重新登录。");
       this.globalConfig.saveOAuthSession({
         providerId: "chatgpt-web",
@@ -122,7 +116,7 @@ export class OAuthManager {
         providerId: "chatgpt-web",
         status: "connected",
         accountLabel: label,
-        message: `ChatGPT 已登录（${label}）${catalogWarning || (models.length ? "，模型目录已加载" : "；该账号未返回可选模型")}`,
+        message: `ChatGPT 已登录（${label}）${(models.length ? "，模型目录已加载" : "；该账号未返回可选模型")}`,
       };
     } catch (err) {
       attempt.cancel();
@@ -134,9 +128,11 @@ export class OAuthManager {
 
   private async loginGrok(): Promise<OAuthLoginResult> {
     const sequence = ++this.grokSequence;
+    let listenerStarted = false;
     let loopbackErr: unknown = null;
     try {
       const listener = await startLoopbackCallback(GROK_CALLBACK_PATH, GROK_LOOPBACK_PORT);
+      listenerStarted = true;
       const attempt = createGrokAuthAttempt({ redirectUri: listener.redirectUri });
       try {
         await this.openExternal(attempt.url);
@@ -146,15 +142,15 @@ export class OAuthManager {
           { code, verifier: attempt.verifier, redirectUri: attempt.redirectUri },
           this.fetcher,
         );
-        return this.commitGrokSession(session, sequence);
+        return await this.commitGrokSession(session, sequence);
       } catch (err) {
         attempt.cancel();
         listener.close();
         throw err;
       }
     } catch (err) {
-      if (err instanceof GrokAuthError && err.code === "AUTH_DENIED") {
-        return { ok: false, providerId: "grok-web", status: "disconnected", message: err.message };
+      if (listenerStarted) {
+        return { ok: false, providerId: "grok-web", status: "disconnected", message: "Grok 授权未通过验证，请重新登录。" };
       }
       loopbackErr = err;
     }
@@ -171,7 +167,7 @@ export class OAuthManager {
         },
         this.fetcher,
       );
-      return this.commitGrokSession(session, sequence);
+      return await this.commitGrokSession(session, sequence);
     } catch (deviceErr) {
       const primary = loopbackErr instanceof Error ? loopbackErr.message : "浏览器回环回调失败";
       const fallback = deviceErr instanceof Error ? deviceErr.message : "设备码授权未完成";
@@ -190,23 +186,23 @@ export class OAuthManager {
 
   private async commitGrokSession(session: GrokTokenSession, sequence: number): Promise<OAuthLoginResult> {
     const label = session.email || "Grok (xAI) 账号";
-    const fetched = await fetchGrokCatalog(session.accessToken, this.fetcher).catch(() => null);
+    const fetched = await fetchGrokCatalog(session.accessToken, this.fetcher);
     if (sequence !== this.grokSequence) return { ok: false, providerId: "grok-web", status: "disconnected", message: "授权请求已取消" };
-    const models = [...new Set([...(fetched?.models ?? GROK_DEFAULT_MODELS), ...customGrokModels(this.grokAccount())])];
+    const models = fetched.models;
     this.globalConfig.saveOAuthSession({
       providerId: "grok-web",
       status: "connected",
       accountLabel: label,
-      models, catalog: fetched?.catalog,
+      models, catalog: fetched.catalog,
       sessionPayload: session,
     });
-    if (fetched) this.globalConfig.fillOAuthRoutes("grok-web", fetched.models);
+    this.globalConfig.fillOAuthRoutes("grok-web", fetched.models);
     return {
       ok: true,
       providerId: "grok-web",
       status: "connected",
       accountLabel: label,
-      message: `Grok 账号已授权（${label}）${fetched ? "" : "，请稍后刷新目录，暂未自动分配模型"}`,
+      message: `Grok 账号已授权（${label}）`,
     };
   }
 
@@ -290,7 +286,7 @@ export class OAuthManager {
         status: "connected",
         accountLabel: account?.accountLabel || refreshed.email || "Grok (xAI) 账号",
         models: account?.models ?? [], catalog: account?.catalog,
-        sessionPayload: refreshed,
+        sessionPayload: refreshed, refreshOnly: true,
       });
       return refreshed.accessToken;
     } catch (err) {
