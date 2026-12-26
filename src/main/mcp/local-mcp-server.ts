@@ -144,6 +144,10 @@ export class LocalMcpServer {
     }
 
     this.projects.openProject(projectId);
+    const history = this.projects.withProjectDb(projectId, db =>
+      db.all<{ id: string; created_at: string; action: string }>(
+        "SELECT id,created_at,action FROM mcp_change_audit WHERE origin_project_id=? AND action IN ('scope_denied','library_denied') ORDER BY rowid DESC LIMIT 39",
+        projectId));
     const token = `aivora_mcp_${randomBytes(18).toString("hex")}`;
     const srv = createServer((req, res) => {
       void this.handleHttp(req, res);
@@ -184,6 +188,11 @@ export class LocalMcpServer {
     }
 
     this.server = srv;
+    this.auditLog.length = 0;
+    for (const row of history) this.auditLog.push({
+      id: row.id, timestamp: row.created_at, method: "历史", ok: false,
+      summary: row.action === "scope_denied" ? "阻止越界访问" : "阻止未授权共享库访问",
+    });
     this.port = addr.port;
     this.token = token;
     this.projectId = projectId;
@@ -302,11 +311,11 @@ export class LocalMcpServer {
     try {
       const raw = await readJsonBody(req);
       parsed = JSON.parse(raw) as JsonRpcRequest;
-    } catch (err) {
+    } catch {
       sendJson(res, 400, {
         jsonrpc: "2.0",
         id: null,
-        error: { code: -32700, message: err instanceof Error ? err.message : "JSON 解析失败" },
+        error: { code: -32700, message: "JSON 解析失败" },
       });
       return;
     }
@@ -321,7 +330,7 @@ export class LocalMcpServer {
       return;
     }
     const id = parsed.id ?? null;
-    const method = String(parsed.method ?? "");
+    const method = typeof parsed.method === "string" ? parsed.method : "";
 
     const reply = (body: JsonRpcResponse) => sendJson(res, 200, body);
 
@@ -356,7 +365,7 @@ export class LocalMcpServer {
     }
 
     if (method === "tools/call") {
-      const toolName = String(parsed.params?.name ?? "");
+      const toolName = MCP_TOOL_DEFINITIONS.find(t => t.name === parsed.params?.name)?.name ?? "unknown";
       const toolArgs =
         parsed.params?.arguments && typeof parsed.params.arguments === "object"
           ? (parsed.params.arguments as Record<string, unknown>)
@@ -384,7 +393,18 @@ export class LocalMcpServer {
           },
         });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const reason = err instanceof Error ? err.message : "";
+        const denied = reason === "本次 MCP 会话只允许访问启动时选定的作品。" ? "scope_denied"
+          : reason === "作者尚未允许本会话读取共享素材库。" ? "library_denied" : null;
+        let msg = denied ? reason : /链接|路径/.test(reason) ? "素材链接或路径不安全" : "请求已拒绝，请在桌面核对外发权限与作品状态。";
+        if (denied) {
+          const projectId = this.projectId;
+          try {
+            this.projects.withProjectDb(projectId, db => db.run(
+              "INSERT INTO mcp_change_audit (id,origin_project_id,change_id,action,details_json,created_at) VALUES (?,?,?,?,?,?)",
+              randomUUID(), projectId, "scope:" + randomUUID(), denied, JSON.stringify({ toolName }), new Date().toISOString()));
+          } catch { msg = "请求已拒绝，作品审计写入失败。"; }
+        }
         this.pushAudit({ method, toolName, ok: false, summary: msg });
         reply({
           jsonrpc: "2.0",
@@ -395,11 +415,11 @@ export class LocalMcpServer {
       return;
     }
 
-    this.pushAudit({ method, ok: false, summary: `未知方法：${method}` });
+    this.pushAudit({ method: "unknown", ok: false, summary: "未知方法" });
     reply({
       jsonrpc: "2.0",
       id,
-      error: { code: -32601, message: `不支持的 MCP 方法：${method}` },
+      error: { code: -32601, message: "不支持的 MCP 方法" },
     });
   }
 }

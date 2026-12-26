@@ -1,3 +1,4 @@
+import { assertOutboundRights } from "../storage/outbound-rights";
 import path from "node:path";
 import { z } from "zod";
 import { evaluateEpisodePreGenQc } from "../../shared/pregen-qc";
@@ -177,6 +178,11 @@ export function executeMcpToolCall(deps: {
     throw new Error("本次 MCP 会话只允许访问启动时选定的作品。");
   }
 
+  if ((toolName === "list_projects" || toolName === "list_shared_assets") && Object.keys(args).length)
+    throw new Error("本次 MCP 会话只允许访问启动时选定的作品。");
+  projects.withProjectDb(authorizedProjectId, db => assertOutboundRights(db, authorizedProjectId, {
+    kinds: toolName === "list_skill_templates" ? ["text", "template"] : ["text"],
+  }));
   if (toolName === "list_projects") {
     const list = projects
       .listProjects()
@@ -196,6 +202,9 @@ export function executeMcpToolCall(deps: {
   if (toolName === "get_project_summary") {
     const projectId = z.string().min(1).parse(args.projectId);
     const ws = projects.openProject(projectId);
+    projects.withProjectDb(projectId, db => assertOutboundRights(db, projectId, {
+      kinds: ["text"], assetIds: ws.assets.map(asset => asset.id),
+    }));
     const summary = {
       project: {
         id: ws.project.id,
@@ -216,7 +225,7 @@ export function executeMcpToolCall(deps: {
         kind: a.kind,
         name: a.name,
         lockedRef: a.lockedRef,
-        voiceId: a.voiceId,
+        hasVoice: Boolean(a.voiceId),
       })),
       shots: ws.shots.map((s) => ({
         id: s.id,
@@ -235,7 +244,7 @@ export function executeMcpToolCall(deps: {
         subtitle: s.subtitle,
       })),
     };
-    return { ok: true, payload: summary, summary: `读取「${ws.project.name}」（${ws.shots.length} 镜）` };
+    return { ok: true, payload: summary, summary: `读取授权作品（${ws.shots.length} 镜）` };
   }
 
   if (toolName === "run_pregen_qc") {

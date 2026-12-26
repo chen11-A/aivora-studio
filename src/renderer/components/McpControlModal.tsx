@@ -175,6 +175,7 @@ export function McpControlModal(props: {
           </span>
         </div>
 
+        <p className="text-[11px]">持令牌的本机客户端可读取当前作品的字幕、素材与模板摘要及质检结果，也可能转发这些信息。</p>
         <label className="text-[11px] flex items-center gap-2">
           <input type="checkbox" checked={status?.running ? status.allowSharedLibrary : allowSharedLibrary}
             disabled={busy || !project || status?.running} onChange={(event) => setAllowSharedLibrary(event.target.checked)} />
@@ -305,10 +306,10 @@ export function McpControlModal(props: {
           </div>
           <div className="rounded-lg p-2.5 bg-[var(--bg-inset)] border border-[var(--border-subtle)] flex flex-col gap-1.5 max-h-[155px] overflow-hidden">
             <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-              实时调用审计日志（最近 {status?.auditLog.length ?? 0} 条）
+              实时调用审计日志（最近 {authorizedHere ? status?.auditLog.length ?? 0 : 0} 条）
             </span>
             <div data-testid="mcp-audit-log" className="panel-scroll flex-1 flex flex-col gap-1 text-[10px]">
-              {(status?.auditLog ?? []).length === 0 ? (
+              {!authorizedHere || !status?.auditLog.length ? (
                 <span className="text-[var(--text-muted)]">暂无外部调用记录</span>
               ) : (
                 status!.auditLog.map((row) => (

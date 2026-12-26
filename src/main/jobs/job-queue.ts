@@ -1,3 +1,4 @@
+import { safeDiagnostic } from "../storage/private-diagnostics";
 import { assertBillingIdentity, assertGenerationCurrent, bindGeneration, generationQuote } from "./generation-approval";
 import { executeQueuedMultiSpeech, recoverMultiSpeechJob } from "./multi-speech-job";
 import { checkVideoRepeat, priorVideoRequest, videoRequestKey } from "./video-repeat-review";
@@ -386,7 +387,7 @@ export class GenerationJobQueue {
       return { ok: true, job: done, message: outcome.message, takeId };
     } catch (err) {
       const dispatched = cancelState.dispatched;
-      const rawMsg = err instanceof Error ? err.message : String(err);
+      const rawMsg = safeDiagnostic(err instanceof Error ? err.message : String(err));
       const errName = err instanceof Error ? err.name : "";
       if (cancelState.cancelledByUser && !dispatched) {
         const cancelMsg = "任务已在发送前安全取消，预占预算已释放（0 扣费）";

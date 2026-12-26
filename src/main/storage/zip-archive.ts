@@ -71,6 +71,8 @@ async function collectMountedFiles(
   const pushFile = (rel: string, full: string, size: number) => {
     sanitizeArchiveEntryName(rel);
     const key = normalizedKey(rel);
+    if (key.split("/").some(part => /^(?:\.env(?:\..*)?|\.npmrc|\.netrc|\.git|\.ssh|global\.db|id_(?:rsa|ed25519)|(?:secrets?|credentials?|tokens?|auth)\.(?:json|txt|ya?ml)|.+\.(?:p12|pfx|pem|key))$/i.test(part)))
+      failArchive("发现疑似凭据文件，请先移出后再备份。");
     if (seen.has(key)) failArchive("工程中存在重复文件名");
     seen.add(key);
     totalBytes += size;

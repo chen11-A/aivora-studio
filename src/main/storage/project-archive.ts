@@ -1,3 +1,4 @@
+import { assertPortableDiagnostics } from "./private-diagnostics";
 import { randomUUID } from "node:crypto";
 import {
   copyFileSync,
@@ -56,6 +57,7 @@ export async function exportProjectArchive(
     const verify = openSqlite(cleanDbPath, { readOnly: true });
     try {
       if (!verify.integrityCheck()) throw new Error("备份数据库完整性校验失败");
+      assertPortableDiagnostics(verify);
     } finally {
       verify.close();
     }

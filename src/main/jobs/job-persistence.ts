@@ -1,3 +1,4 @@
+import { safeDiagnostic } from "../storage/private-diagnostics";
 import { releaseUnsentBudget, settleBudgetEntry } from "./budget-ledger";
 import { isActiveReservation } from "./in-flight-generation";
 import { randomUUID } from "node:crypto";
@@ -94,7 +95,7 @@ export function rowToJob(row: Record<string, unknown>): Job {
     providerSnapshot: String(row.provider_snapshot ?? ""),
     remoteTaskId: row.remote_task_id ? String(row.remote_task_id) : null,
     summaryText: String(row.summary_text ?? ""),
-    errorMessage: row.error_message ? String(row.error_message) : null,
+    errorMessage: row.error_message ? safeDiagnostic(String(row.error_message)) : null,
     progress: Number(row.progress ?? 0),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
@@ -151,7 +152,7 @@ export function reconcileOrphanRunningJobs(
           db.run(
             `UPDATE jobs
              SET status = 'cancelled',
-                 error_message = COALESCE(error_message, '检测到崩溃前尚未发送网络请求，可在任务抽屉零漂移核验后安全续跑。'),
+                 error_message = COALESCE(error_message, '检测到崩溃前尚未发送网络请求，可在任务抽屉释放预占，再重新确认。'),
                  updated_at = ?
              WHERE id = ? AND status = 'running'`,
             now,
@@ -359,7 +360,7 @@ export function updateJobRow(
       patch.progress ?? Number(cur.progress ?? 0),
       patch.remoteTaskId !== undefined ? patch.remoteTaskId : (cur.remote_task_id as string | null),
       patch.providerSnapshot ?? String(cur.provider_snapshot ?? ""),
-      patch.errorMessage !== undefined ? patch.errorMessage : (cur.error_message as string | null),
+      patch.errorMessage !== undefined ? (patch.errorMessage === null ? null : safeDiagnostic(patch.errorMessage)) : (cur.error_message as string | null),
       now,
       jobId,
     );
