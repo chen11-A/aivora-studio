@@ -175,8 +175,8 @@ export function ContactGoalReview({projectId,choices,real,mirrored,model,witness
         {!report.distinct && "请标清纸角和夹点两个不同的位置。"}手纸位移差 {report.slip===null?"未知":pct(report.slip)}，压边漂移 {report.edge===null || !validEdge?"未知":pct(report.edge)}。偏差以画高为单位，转面、透视与手标误差均会影响结果。
       </p>:<p>位移未知。请在简模夹住且未开始抽取时对照，并保证首尾夹点可见。</p>}
       {visibility?<p>按目标图手标估算，压页遮住 {pct(visibility.hidden/visibility.total)}，指腹挡住 {pct(visibility.finger/visibility.total)}，
-        出框 {pct(visibility.clipped/visibility.total)}，可见 {pct(visibility.visible/visibility.total)}。请看片核对文字和连续夹持。</p>:
-        <p>实际可见面积未知。{points.length===12 && "请确认纸面和指腹四角为顺时针，夹点在两者内且离开压边。"}</p>}
+        出框 {pct(visibility.clipped/visibility.total)}，可见 {pct(visibility.visible/visibility.total)}。遮住的纸角是假设位置。目标可见面积不能换算实片抽出比例。</p>:
+        <p>目标可见面积未知。{points.length===12 && "请确认纸面和指腹四角为顺时针，夹点在两者内且离开压边。"}</p>}
       {mismatch && <p role="alert" className="text-amber-400">{mismatch}</p>}
       <p>核对两帧标点只用于发现异常，夹持是否连续仍需查看中间动作。</p>
       <label className="block"><input type="checkbox" disabled={!canReview} checked={review.checked && canReview}

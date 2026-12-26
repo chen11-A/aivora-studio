@@ -78,6 +78,14 @@ export function ContactActionPreview({ shot, workspace }: { shot: Shot; workspac
       <strong className="text-[var(--text-primary)]">手与纸张 · 3D 局部预演</strong>
       <span>{plan.source === "sheet" ? "表演单节拍" : "镜头描述"} · {durationSec}s</span>
     </div>
+    {plan.insert && <div className="mt-1 space-y-1" data-testid="contact-intent">
+      <p><strong>必要动作</strong> · {plan.steps.some(s=>s.kind==="pull")
+        ? "看清纸从哪里来，同一次夹稳后跟手移动，核对抽向和末态。翻页露纸或只提角不足以证明抽出。"
+        : "按原稿核对露纸与手指接触，未识别到的抽取不作推断。"}</p>
+      {performanceSheet?.endingState && <p>原稿末态 · {performanceSheet.endingState}</p>}
+      <p><strong>表演余地</strong> · {plan.variations?.length ? plan.variations.join("，")+"。" : ""}
+        在原稿允许的范围内，轻重、迟疑和停顿可保留。滑脱后重夹要另看一次，不能据简模替实片判定。</p>
+    </div>}
     {plan.steps.length > 0 && <Player key={JSON.stringify([session, shot.id, shot.updatedAt, shot.selectedVideoTakeId, shot.trimInSec, shot.trimOutSec, plan, specified, visualPrompt, performanceSheet])}
       shot={shot} workspace={workspace} plan={plan} specified={specified} directionControl={directionControl} />}
     {plan.gaps.map(g => <p className="mt-1 text-amber-400" key={g}>{g}</p>)}
@@ -210,9 +218,9 @@ function Player({ shot, workspace, plan, specified, directionControl }: { shot: 
         return canvas.current;
       }} />}
     <output className="my-1 block tabular-nums" aria-live="off">
-      {Math.round(state.pageAngleDeg)}° · {state.pageContact === 1 ? "已触书页" : state.pinch === 1 ? "已夹紧" : state.contact === 1 ? "已触纸" : "未接触"}
-      {plan.insert && " · 已抽 " + state.pullCm.toFixed(2) + " cm"}
-      {state.exposureCm === 6 && " · 几何露出半张"}
+      预演示意 · {Math.round(state.pageAngleDeg)}° · {state.pageContact === 1 ? "触书页" : state.pinch === 1 ? "夹紧" : state.contact === 1 ? "触纸" : "未接触"}
+      {plan.insert && " · 模拟位移 " + state.pullCm.toFixed(2) + " cm"}
+      {state.exposureCm === 6 && !plan.gaps.length && !issues.length && " · 简模露出半张，实际比例待核"}
       {plan.insert && <span className="block" data-testid="contact-visibility">
         {!playing && visible?.at === time
           ? `沙盘纸面采样 128 点 · 入框 ${visible.inFrame} · 手挡 ${visible.handBlocked} · 页挡 ${visible.pageBlocked} · 可见 ${visible.visible}（约占整纸 ${Math.round(visible.visible * 100 / 128)}%）`

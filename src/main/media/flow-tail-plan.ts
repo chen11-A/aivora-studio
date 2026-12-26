@@ -13,6 +13,7 @@ import type { GenerationPlan } from "../../shared/types/jobs";
 import { sha256FileSyncChunked } from "../storage/cas-file";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { resolveConfinedMediaPath } from "./media-protocol";
+import { assertRealContactMedia } from "./spatial-origin";
 
 const sha = (v: string | Buffer) => createHash("sha256").update(v).digest("hex");
 export type TailInput = { side?: "left" | "right"; flowSec: number; lastPath: string; takeId: string; sourceSha: string; edit?: TailEdit; calibrationSha?: string };
@@ -40,7 +41,8 @@ export function tailTiming(shot: Shot, flowSec: number, side?: TailInput["side"]
   const to = sampleContactAction(action, hold.start);
   const end = sampleContactAction(action, last);
   const dx = to.pullCm - from.pullCm;
-  const line = action.insert && from.pinch === 1 && dx > 0 && end.pullCm === to.pullCm && end.pinch === 1 &&
+  const continuous = !action.steps.some(s => s.kind==="release" && s.endSec>move.start);
+  const line = continuous && action.insert && from.pinch === 1 && dx > 0 && end.pullCm === to.pullCm && end.pinch === 1 &&
     !action.gaps.length ? {
       distanceCm: Number(dx.toFixed(2)), visibleCm: Number(end.exposureCm.toFixed(2)), paperCm:12,
     } : null;
@@ -111,6 +113,7 @@ export function tailSource(ws: ProjectWorkspace, shot: Shot, source: Pick<TailIn
   const file = take?.mediaPath && resolveConfinedMediaPath(ws.dirPath, take.mediaPath);
   if (!file || !take?.mediaSha256 || sha256FileSyncChunked(file) !== take.mediaSha256)
     throw new Error("当前视频版本无效或素材已改变。");
+  assertRealContactMedia(ws, take.mediaSha256, "video");
   return { file, take };
 }
 
@@ -140,6 +143,7 @@ export async function replaceWithTail(ws: ProjectWorkspace, shot: Shot, plan: Ge
   const issue = finalDirectorReview(shot, "video", prompt, [], plan.lockedInput.negativePrompt, notes, ws);
   if (issue) throw Error(issue);
   const goal = readPng(settings.lastPath);
+  assertRealContactMedia(ws, sha(goal.bytes), "image");
   const ff = await probeFfmpegStatus();
   if (!ff.ffmpegPath || !ff.ffprobePath) throw new Error("需要本机 FFmpeg 才能锁定前段。");
   const safe = ["-v","error","-protocol_whitelist","file","-format_whitelist","mov,matroska,webm"];
@@ -163,6 +167,7 @@ export async function replaceWithTail(ws: ProjectWorkspace, shot: Shot, plan: Ge
     const start = path.join(temp,startName);
     await runMediaBinary(ff.ffmpegPath, [...safe,"-nostdin","-i",file,"-vf","select=eq(n\\," + index + ")","-frames:v","1",start]);
     const first = readPng(start);
+    assertRealContactMedia(ws, sha(first.bytes), "image");
     if (Math.abs(first.ratio / goal.ratio - 1) > 0.01 || first.bytes.equals(goal.bytes))
       throw new Error("首尾图相同或画幅不一致，请重新选择同机位目标。");
     if (sha256FileSyncChunked(file) !== take.mediaSha256) throw new Error("原片已改变，请重新预览。");

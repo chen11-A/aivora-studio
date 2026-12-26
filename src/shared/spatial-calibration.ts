@@ -39,6 +39,9 @@ export const PageAlignmentSchema = z.object({
   basis: digest,
   mirrored: z.boolean(),
   phase: z.enum(REVIEW_PHASES),
+  // Links to one authored observation on these exact source bytes. Never
+  // copy a verdict or infer an attempt from the motion of the proxy.
+  attempt: z.object({ id:z.string().min(1).max(64), revision:z.number().int().positive() }).optional(),
   // Optional real-frame points: finger pad, first and second end of the retaining page edge.
   witnesses: z.array(z.tuple([coordinate, coordinate])).max(3),
   // Only visible, author-selected reference points. Old profiles have no track.
@@ -86,6 +89,11 @@ export function calibrationIdentity(point: PageAlignment) {
   return JSON.stringify(PageAlignmentSchema.parse(point));
 }
 
+export function sameCalibrationSlot(a:PageAlignment,b:PageAlignment) {
+  return a.shotId===b.shotId && a.takeId===b.takeId && a.phase===b.phase &&
+    a.attempt?.id===b.attempt?.id;
+}
+
 /** Recompute from stored landmarks at both author confirmation and handoff.
  * All distances are fractions of source frame height. This is an authoring
  * tolerance, not evidence of physically continuous contact between the images. */
@@ -118,6 +126,14 @@ export function goalTravelIssue(witnesses: PagePoint[], mirrored: boolean, goal:
     return "手纸位移差超过画高 3%，请核对是否跟手并重新标点。";
   if (Math.max(distance(a,c),distance(b,d))>.03)
     return "压边漂移超过画高 3%，请核对同一条压边的标点顺序和机位。";
+  // A forward movement in screen coordinates can be nothing more than
+  // uncovering a page. The same visible paper corner must leave the edge.
+  const beyond=(p:PagePoint,u:PagePoint,v:PagePoint) =>
+    aspect*((p[0]-u[0])*(v[1]-u[1])-(p[1]-u[1])*(v[0]-u[0])) / distance(u,v);
+  const first=beyond(start,a,b), last=beyond(paper,c,d);
+  if (first*last<=0 || beyond(finger,a,b)*first<=0 || beyond(end,c,d)*last<=0 ||
+      Math.abs(last)-Math.abs(first)<=.005)
+    return "纸角未在同一可见侧远离压边。请核对是否只翻开了书页，或压边两点顺序相反。";
   return null;
 }
 
@@ -129,6 +145,7 @@ export function contactBindingIssue(point: PageAlignment, lockedFrames: number, 
   if (side !== (point.mirrored ? "left" : "right")) return "标定的预演抽向已变，请重新核对。";
   if (!point.witnesses.length) return "夹点未知，请在实帧标记后再带入。";
   if (point.gripObserved !== true) return "请看清指腹与纸角的夹持，再确认接触并保存。";
+  if (!visibleRetainingEdge(point.witnesses)) return "实帧压页边缘未知，请标记可见的两端，不能以画框代替。";
   if (point.goalReview) {
     if (!point.goalReview.checked) return "请核对同机位目标图上的手、纸和压页边后重新保存。";
     return goalTravelIssue(point.witnesses, point.mirrored, point.goalReview);

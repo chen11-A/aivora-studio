@@ -96,4 +96,15 @@ describe("paper contact preview", () => {
     expect(compile("开门后取出钥匙").relevant).toBe(false);
     expect(compile("手指从桌上捏起钥匙。").relevant).toBe(false);
   });
+  it("does not prescribe an optional pause or move the slip after a lost grip", () => {
+    const p = compile("信纸", "夹住纸角", "允许自然停顿", "滑脱", "抽出两厘米");
+    expect(p.variations).toEqual(["允许自然停顿"]);
+    expect(p.steps.map(s=>s.kind)).toEqual(["pinch","release"]);
+    expect(sampleContactAction(p,4)).toMatchObject({pinch:0,pullCm:0});
+    const recovered = compile("信纸", "夹住纸角", "滑脱", "重新夹稳", "抽出两厘米");
+    expect(sampleContactAction(recovered,4)).toMatchObject({pinch:1,pullCm:2});
+    const dropped = compile("信纸", "夹住纸角", "抽出两厘米", "滑落", "重夹后抽出半张");
+    expect(dropped.gaps.join()).toContain("不能累计");
+    expect(sampleContactAction(dropped,4).exposureCm).not.toBe(6);
+  });
 });

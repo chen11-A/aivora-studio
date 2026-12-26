@@ -1,6 +1,7 @@
 import { shotRelationBasis } from "../../shared/shot-relations";
 import { createHash } from "node:crypto";
-import { alignmentBasis, PageAlignmentSchema, readPageAlignments } from "../../shared/spatial-calibration";
+import { alignmentBasis, PageAlignmentSchema, readPageAlignments, sameCalibrationSlot } from "../../shared/spatial-calibration";
+import { observedCalibrationIssue } from "../../shared/contact-observation";
 import { resolveShotTrimWindow } from "../../shared/media-selection";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
 import { sha256FileSyncChunked } from "./cas-file";
@@ -158,7 +159,9 @@ export function saveSceneSpatialProfile(
           alignment.sourceSec >= trim.trimOutSec || !file || sha256FileSyncChunked(file) !== take.media_sha256) {
           throw new Error("超出裁窗或底片内容已变，不能保存标定。");
         }
-        const oldIndex = pageAlignments.findIndex(item => item.takeId === alignment.takeId && item.phase === alignment.phase);
+        const issue = observedCalibrationIssue(source,shot,alignment);
+        if (issue) throw Error(issue);
+        const oldIndex = pageAlignments.findIndex(item => sameCalibrationSlot(item,alignment));
         if (oldIndex >= 0) pageAlignments.splice(oldIndex, 1);
         pageAlignments.push(alignment);
       }

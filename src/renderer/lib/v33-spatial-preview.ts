@@ -14,6 +14,7 @@ import {
   type SceneSpatialProfile,
 } from "../../shared/spatial-scene-profile";
 import type { V33SpatialDesktopApi } from "../../shared/types/v33-spatial-ipc";
+import { sameCalibrationSlot } from "../../shared/spatial-calibration";
 
 /**
  * Browser / happy-dom stateful preview stubs for v3.3 Spatial area methods.
@@ -56,7 +57,7 @@ export function createV33SpatialPreviewApi(): V33SpatialDesktopApi {
         evidenceNote: input.evidenceNote,
         ...(alignment && existing ? existing : {}),
         pageAlignments: alignment
-          ? [...(existing?.pageAlignments ?? []).filter(item => item.takeId !== alignment.takeId || item.phase !== alignment.phase), alignment]
+          ? [...(existing?.pageAlignments ?? []).filter(item => !sameCalibrationSlot(item,alignment)), alignment]
           : existing?.pageAlignments,
         version: existing ? existing.version + 1 : 1,
         updatedAt: new Date().toISOString(),

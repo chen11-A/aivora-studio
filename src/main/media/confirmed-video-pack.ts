@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { alignmentBasis, calibrationIdentity, contactBindingIssue, visibleRetainingEdge } from "../../shared/spatial-calibration";
+import { observedCalibrationIssue } from "../../shared/contact-observation";
 import { getSceneSpatialProfile } from "../storage/scene-spatial-profile-store";
 import type { TailSelection } from "../../shared/tail-edit";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
@@ -61,11 +62,12 @@ export class ConfirmedVideoPacks {
   private calibration(ws:ProjectWorkspace,shot:Shot,tail:TailInput) {
     if (!tail.calibrationSha) return;
     const profile=getSceneSpatialProfile(this.projects,ws.project.id,shot.sceneId);
-    const mark=profile?.pageAlignments?.find(r=>r.shotId===shot.id && r.takeId===tail.takeId && r.phase==="夹紧");
+    const mark=profile?.pageAlignments?.find(r=>r.shotId===shot.id && r.takeId===tail.takeId &&
+      r.phase==="夹紧" && sha(calibrationIdentity(r))===tail.calibrationSha);
     const start=Number(shot.performanceSheet?.beats.at(-2)?.timeRange.match(/^\s*(\d+(?:\.\d+)?)/)?.[1]);
     const locked=Math.ceil(start*24-1e-8);
     if (!mark || mark.mediaSha256!==tail.sourceSha || sha(alignmentBasis(shot,ws))!==mark.basis ||
-        sha(calibrationIdentity(mark))!==tail.calibrationSha || contactBindingIssue(mark,locked,tail.side,start))
+        observedCalibrationIssue(ws,shot,mark,true) || contactBindingIssue(mark,locked,tail.side,start))
       throw Error("底片、标定、锁帧、抽向或机位已变化，请重新核对夹紧帧。");
     return mark;
   }
@@ -99,7 +101,7 @@ export class ConfirmedVideoPacks {
       reviewId,firstImage:url("02-first_frame.png"),lastImage:url("03-last_frame.png"),version:info.version,
       flowSec:info.flowSec,contact:info.contact,prompt:String(files.get(nativeVideo.promptFile)),lockedFrames:info.firstFrameIndex+1,
       cut:info.cut,protectedRect:mark?.protectedRect,
-      calibration:mark ? "已核对标定摘要。"+(visibleRetainingEdge(mark.witnesses)?"压边已人工标记，须看实片。":"压边未知，画框不能充当书页边。") :
+      calibration:mark ? "已核对标定摘要。"+(visibleRetainingEdge(mark.witnesses)?"压边已人工标记，抽取比例是简模目标，实际夹持和位移须看回片。":"压边未知，画框不能充当书页边。") :
         "未绑定标定，机位、夹点与压边须人工核对。",
     }};
   }

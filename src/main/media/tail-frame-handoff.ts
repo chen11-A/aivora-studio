@@ -22,6 +22,7 @@ import { isKnownSpatialImage } from "../storage/spatial-import-origin";
 import type { ProjectStore } from "../storage/project-store";
 import { extractVideoLastFrame } from "./frame-extractor";
 import { resolveConfinedMediaPath } from "./media-protocol";
+import { assertRealContactMedia } from "./spatial-origin";
 
 export type TailFrameHandoffResult =
   | {
@@ -50,6 +51,7 @@ function checkHandoff(ws: ProjectWorkspace, target: Shot, previous: Shot, source
   const sha = source.mediaSha256?.toLowerCase();
   if (!sha || hashConfinedFile(ws.dirPath, source.mediaPath) !== sha)
     throw Error("上镜采用版缺少摘要、原片丢失或内容已变化，已保留本镜原首帧。");
+  assertRealContactMedia(ws, sha, "video");
   return sha;
 }
 
@@ -160,6 +162,7 @@ export async function extractPreviousShotTailFrame(input: {
             JSON.stringify(resolveUpstreamAdoptedTakeForShot(live, target, true)) !== JSON.stringify(upstream))
           throw Error("抽帧时镜头、选版、审片依据或裁点发生变化，已保留本镜原首帧。");
         checkHandoff(live, target, previous, source);
+        assertRealContactMedia(live, extracted.mediaSha256, "image");
         if (isKnownSpatialImage(db, dir, target.id, extracted.mediaSha256) ||
             isKnownSpatialImage(db, dir, previous.id, extracted.mediaSha256))
           throw Error("此帧与已知的空间预演图一致，不能承接为真实首帧。");

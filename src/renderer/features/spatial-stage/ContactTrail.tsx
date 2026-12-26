@@ -96,7 +96,7 @@ export function ContactTrail({url,real,prior,at,sight,aspect,onAdopt}:Props) {
     controller.current?.abort();
   },[url,real,prior,at]);
   const report=useMemo(()=>prior && trackReport(prior,sight,aspect),[prior,sight,aspect]);
-  if(!prior) return <p>先保存夹紧标定，再将预演和源片移到较晚时刻，选择平移或停留节点，即可跟踪同版实帧。</p>;
+  if(!prior) return <p>没有同一次尝试的较早标点。先标夹紧，再将预演和源片移到平移或停留节点。重夹后请从本次夹点开始。</p>;
   async function locate(start:PageAlignment) {
     const task=new AbortController();
     controller.current?.abort();
@@ -125,7 +125,9 @@ export function ContactTrail({url,real,prior,at,sight,aspect,onAdopt}:Props) {
     (!sight.witnesses.length && result.witnesses.length>0) ||
     (!sight.motion?.paper && result.motion?.paper) || (!sight.motion?.spine && result.motion?.spine)));
   return <div className="space-y-1 border-l-2 border-teal-600 pl-2" data-testid="contact-trail">
-    <p>对照 {prior.phase} {prior.sourceSec.toFixed(3)} 秒 → 本帧 {at.toFixed(3)} 秒。两帧请用同一组页角和实物标点。</p>
+    <p>源片 {prior.phase} {prior.sourceSec.toFixed(3)} 秒 → 本帧 {at.toFixed(3)} 秒。两帧请用同一组页角和实物标点。
+      {prior.attempt ? "只在同一次尝试内比较。" : "尝试归属未知，不能拼接不同片段的接触和移动。"}
+      跟踪约每秒采 12 帧，可能遗漏短暂滑脱。</p>
     <button type="button" className={button} disabled={busy}
       onClick={()=>void locate(prior)}>从{prior.phase}跟踪页角、书脊与夹点</button>
     {busy && <button type="button" className={button} onClick={()=>{
@@ -150,7 +152,8 @@ export function ContactTrail({url,real,prior,at,sight,aspect,onAdopt}:Props) {
         {report.slip!==undefined && report.slip>.025 && "疑似滑脱，请重看片中手纸接触。"}
         {report.edgeDrift!==undefined && report.edgeDrift>.02 && "压边有移动，请核对是否翻页。"}
         {report.reveal!==undefined && report.reveal<=.005 && "未见纸角明显远离压边。"}
-        仅比较标点，不能确认连续夹持或纸面抬起。纸张全长未知时不能判定半抽。请回看两节点间的动作。
+        仅比较标点。回落、手指遮挡或只抬起纸角时，抽出结果待核。纸张全长不明时，不能用可见面积或预演目标判定半抽。
+        请回看两节点间的动作，持续夹稳时的停顿可以保留。
       </p>
     </>:<p>两帧透视差异过大，位移未知。</p>)}
   </div>;

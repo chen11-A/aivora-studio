@@ -1,4 +1,6 @@
 import { REVIEW_PHASES, validPage, visibleRetainingEdge, type PageAlignment, type PagePoint as Point } from "@shared/spatial-calibration";
+import { scopeIssue } from "@shared/contact-observation";
+import type { ActionAttempt } from "@shared/types/candidate-video-review";
 import type { GreyFrame } from "./contact-corners";
 import { inPicture, pageTransform } from "./contact-projection";
 
@@ -6,9 +8,11 @@ export type Sight = Pick<PageAlignment,"real"|"witnesses"|"motion">;
 export type Landmark = "spine" | "paper";
 const gap=(a:Point,b:Point,aspect:number)=>Math.hypot((b[0]-a[0])*aspect,b[1]-a[1]);
 
-export function priorMarks(list:PageAlignment[],phase:PageAlignment["phase"],preview:number,at:number) {
+export function priorMarks(list:PageAlignment[],phase:PageAlignment["phase"],preview:number,at:number,row?:ActionAttempt) {
   // The caller has already filtered project, source bytes, mirror and framing.
-  return list.filter(m=>REVIEW_PHASES.indexOf(m.phase)<REVIEW_PHASES.indexOf(phase) &&
+  if (row && scopeIssue(row,phase,at)) return;
+  return list.filter(m=>m.attempt?.id===row?.id && (!row || !scopeIssue(row,m.phase,m.sourceSec)) &&
+    REVIEW_PHASES.indexOf(m.phase)<REVIEW_PHASES.indexOf(phase) &&
     m.previewSec<preview && m.sourceSec<at).sort((a,b)=>b.sourceSec-a.sourceSec)[0];
 }
 
@@ -82,7 +86,7 @@ function exposure(witnesses:Point[],paper:Point|undefined,aspect:number) {
   if(!grip || !a || !b || !paper || !visibleRetainingEdge(witnesses)) return;
   const d=(p:Point)=>aspect*((p[0]-a[0])*(b[1]-a[1])-(p[1]-a[1])*(b[0]-a[0]))/gap(a,b,aspect);
   if(Math.abs(d(grip))<.005 || d(paper)*d(grip)<=0) return;
-  return Math.abs(d(paper));
+  return d(paper);
 }
 
 export function trackReport(from:Sight,to:Sight,aspect:number) {
@@ -109,7 +113,8 @@ export function trackReport(from:Sight,to:Sight,aspect:number) {
   const edgeDrift=visibleRetainingEdge(from.witnesses) && visibleRetainingEdge(to.witnesses) && a && b ?
     Math.max(gap(from.witnesses[1]!,a,aspect),gap(from.witnesses[2]!,b,aspect)) : undefined;
   const first=exposure(from.witnesses,fromPaper,aspect),last=exposure(edge,toPaper,aspect);
-  const reveal=paper && first!==undefined && last!==undefined && edgeDrift!==undefined && edgeDrift<.02 ? last-first : undefined;
+  const reveal=paper && first!==undefined && last!==undefined && first*last>0 && edgeDrift!==undefined &&
+    edgeDrift<.02 && spineResidual!==undefined && spineResidual<=.02 ? Math.abs(last)-Math.abs(first) : undefined;
   return {pageDrift,spineResidual,hand,paper,slip,edgeDrift,reveal};
 }
 
@@ -120,12 +125,12 @@ export function trajectoryWarnings(origin:Sight,samples:Sight[],aspect:number) {
   let observed=0;
   for(const frame of samples){
     const report=trackReport(origin,frame,aspect);
-    if(!report || report.reveal===undefined || report.spineResidual===undefined || report.slip===undefined){
-      flags.add("夹持、书脊或压边证据不连续，纸角行程未知。");
+    if(report?.spineResidual!==undefined && report.spineResidual>.02){
+      flags.add("固定点与页角不一致，请检查转面或运镜。");
       continue;
     }
-    if(report.spineResidual>.02){
-      flags.add("固定点与页角不一致，请检查转面或运镜。");
+    if(!report || report.reveal===undefined || report.spineResidual===undefined || report.slip===undefined){
+      flags.add("夹持、书脊或压边证据不连续，纸角行程未知。");
       continue;
     }
     if(report.slip>.025) flags.add("手指和纸角位移不一致，可能滑脱或跟错点。");
@@ -135,5 +140,6 @@ export function trajectoryWarnings(origin:Sight,samples:Sight[],aspect:number) {
   }
   if(observed && furthest<=.005) flags.add("未观察到纸角相对书页抽出。");
   if(!observed) flags.add("没有能同时复核手纸与机位的采样点。");
+  if(flags.size) flags.add("不要用首尾位置相符抵消中途的缺口。若后来重新夹稳，须按新一次观察核对。");
   return [...flags];
 }

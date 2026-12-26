@@ -1,4 +1,6 @@
 import { calibrationIdentity, contactBindingIssue, visibleRetainingEdge } from "@shared/spatial-calibration";
+import { contactObservations, observedCalibrationIssue, scopeIssue } from "@shared/contact-observation";
+import type { ActionAttempt } from "@shared/types/candidate-video-review";
 import { tailWindow } from "@shared/reading-plan";
 import { contactSide, contactLink, rememberContactSide } from "./contact-tail-direction";
 import { ContactTrail } from "./ContactTrail";
@@ -23,6 +25,8 @@ type SavedMarks = {
   alignment?: PageAlignment;
   phases: PageAlignment[];
   phase: PageAlignment["phase"];
+  row?: ActionAttempt;
+  unlinked: boolean;
   save: (stage: Point[], real: Point[], sourceSec: number, stageAspect: number, witnesses: Point[], preserveThrough: boolean, protectedRect?: PageAlignment["protectedRect"], gripObserved?:boolean, goalReview?:GoalReview, motion?:PageAlignment["motion"]) => Promise<void>;
   stageAspect: number;
   bind?: () => Promise<string>;
@@ -47,12 +51,15 @@ const corners = ["左上", "右上", "右下", "左下"];
 export function ContactFrameComparison(props: Props) {
   const { workspace, shot, mirrored } = props;
   const [choice, setChoice] = useState("");
+  const [selection,setSelection]=useState("");
   const [phase, setPhase] = useState<PageAlignment["phase"]>("夹紧");
   const versions = workspace.takes.filter(t => t.shotId === shot.id && t.kind === "video" && !t.rejected && !!t.mediaSha256);
   const active = resolveActiveVisualTake(shot, workspace.takes);
   const take = versions.find(t => t.id === (choice || active?.id));
   if (!versions.length) return <p>真实帧对照需要本镜带文件摘要的可用视频。</p>;
-  const key = JSON.stringify([phase, workspace.project.id, alignmentBasis(shot, workspace), take?.id, take?.mediaSha256, take?.mediaPath, mirrored]);
+  const evidence=contactObservations(workspace.project.id,shot,take);
+  const row=evidence.rows.find(a=>selection===JSON.stringify([take?.id,evidence.revision,a.id]));
+  const key = JSON.stringify([phase, workspace.project.id, alignmentBasis(shot, workspace), take?.id, take?.mediaSha256, take?.mediaPath, mirrored, row?.id, take?.candidateReview?.revision]);
   return <>
     <label>对照底片（仅本地，不改变采用版本）
       <select aria-label="对照底片" className="ml-2 bg-[var(--bg-inset)]" value={take?.id ?? ""}
@@ -61,23 +68,39 @@ export function ContactFrameComparison(props: Props) {
         {versions.map(t => <option key={t.id} value={t.id}>v{t.versionNumber} · {t.isSelected ? "当前" : "候选"}</option>)}
       </select>
     </label>
-    <label className="block">对照节点
+    {evidence.issue && <p className="text-amber-400">{evidence.issue}</p>}
+    {!!evidence.rows.length && <label className="block">实片动作 · 仅本次审片
+      <select aria-label="实片动作尝试" className="max-w-full bg-[var(--bg-inset)]" value={row ? selection : ""}
+        onChange={e=>{rememberContactSide(shot,props.side);setSelection(e.currentTarget.value);}}>
+        <option value="">只看单帧，不关联动作</option>
+        {evidence.rows.map((a,i)=><option key={a.id} value={JSON.stringify([take?.id,evidence.revision,a.id])}>
+          {i+1} · {a.action} · {a.start}–{a.end}s · 作者记录{a.outcome}
+        </option>)}
+      </select>
+    </label>}
+    {row && <p>源片 {row.start} 秒起 · 待核夹点 {row.contact} 秒 · 核对位移 {row.motion} 秒 · {row.end} 秒前。
+      {row.pauseFrom!==undefined && "前导停顿 "+row.pauseFrom+" 秒起，"+row.pauseChoice+"。"}
+      {row.outcome!=="完成" && "本次未确认完成，重新夹稳请另记一次。"}{row.note}</p>}
+    <label className="block">预演节点
       <select aria-label="标定节点" className="ml-2 bg-[var(--bg-inset)]" value={phase}
         onChange={e => {rememberContactSide(shot,props.side); setPhase(e.target.value as PageAlignment["phase"]);}}>
         {REVIEW_PHASES.map(name => <option key={name}>{name}</option>)}
       </select>
     </label>
-    {take?.mediaSha256 && <FrameSession key={key} phase={phase} {...props} path={take.mediaPath} hash={take.mediaSha256} takeId={take.id} />}
+    {take?.mediaSha256 && <FrameSession key={key} phase={phase} {...props} path={take.mediaPath} hash={take.mediaSha256} takeId={take.id}
+      row={row} unlinked={!row && (!!evidence.issue || !!evidence.rows.length)} />}
   </>;
 }
 
-function FrameSession({ workspace, shot, time, playing, mirrored, capture, readGuide, path, hash, takeId, onRecall, phase, side }: Props & {
+function FrameSession({ workspace, shot, time, playing, mirrored, capture, readGuide, path, hash, takeId, onRecall, phase, side, row, unlinked }: Props & {
   path: string; hash: string; takeId: string; phase: PageAlignment["phase"];
+  row?:ActionAttempt; unlinked:boolean;
 }) {
   const [still, setStill] = useState<{ url: string; time: number; aspect: number; guide?:ContactGuide } | null>(null);
   const [record, setRecord] = useState<{ basis: string; version: number; phases:PageAlignment[] } | null>(null);
   const projectId = workspace.project.id, sceneId = shot.sceneId;
   const content = alignmentBasis(shot, workspace);
+  const reviewRevision = workspace.takes.find(t=>t.id===takeId)?.candidateReview?.revision;
   const reply = captureWorkspaceReply();
   const revision=useRef(0);
   useEffect(()=>()=>{revision.current++;},[time,side]);
@@ -90,19 +113,21 @@ function FrameSession({ workspace, shot, time, playing, mirrored, capture, readG
       ]);
       if (!active) return;
       const basis = Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2,"0")).join("");
-      const phases = profile?.pageAlignments?.filter(a => a.takeId === takeId && a.shotId === shot.id) ?? [];
+      const phases = profile?.pageAlignments?.filter(a => a.takeId === takeId && a.shotId === shot.id &&
+        a.attempt?.id===row?.id && (!row || a.attempt?.revision===reviewRevision)) ?? [];
       setRecord({ basis, version: profile?.version ?? 0, phases });
     }
     void load().catch(() => { if (active) setError("无法读取标定记录，仅能临时对照。"); });
     return () => { active = false; };
-  }, [content, sceneId, projectId, takeId, shot.id, phase]);
+  }, [content, sceneId, projectId, takeId, shot.id, phase, row?.id, reviewRevision]);
   const saved = record?.phases.find(a=>a.phase===phase);
   const phases = record?.phases.filter(a=>a.mediaSha256===hash && a.basis===record?.basis && a.mirrored===mirrored) ?? [];
   const usable = saved && saved.mediaSha256 === hash && saved.basis === record?.basis ? saved : undefined;
   const sameTime = usable && usable.previewSec === time && usable.mirrored === mirrored;
   const aligned = still && usable && sameTime && Math.abs(usable.stageAspect - still.aspect) < 0.005 ? usable : undefined;
   const tail = tailWindow(shot);
-  const bindingIssue = usable && tail ? contactBindingIssue(usable,tail.locked,side,tail.lockUntilSec) ?? undefined : "请先核对夹点与补拍抽向。";
+  const bindingIssue = usable && tail ? observedCalibrationIssue(workspace,shot,usable,true) ??
+    contactBindingIssue(usable,tail.locked,side,tail.lockUntilSec) ?? undefined : "请先核对夹点与补拍抽向。";
   async function bind() {
     if (!usable || !aligned || bindingIssue || !tail || !side) throw Error("请先核对标定和抽向。");
     const stamp=revision.current;
@@ -110,14 +135,17 @@ function FrameSession({ workspace, shot, time, playing, mirrored, capture, readG
     if (stamp!==revision.current || !reply.active() || contactSide(shot)!==side) throw Error("镜头或方向已切换，请重新核对。");
     rememberContactSide(shot,side,{takeId,sourceSha:hash,calibrationSha:Array.from(new Uint8Array(bytes),
       n=>n.toString(16).padStart(2,"0")).join(""),frame:tail.locked-1,edgeSeen:visibleRetainingEdge(usable.witnesses)});
-    return "已绑定对照底片与抽向。请在本镜 Flow 确认页复核。";
+    return "仅绑定夹持起帧和预演抽向。实际抽取与停留仍需看回片，请在本镜 Flow 确认页复核。";
   }
   async function save(stage: Point[], real: Point[], sourceSec: number, stageAspect: number, witnesses: Point[], preserveThrough: boolean, protectedRect?: PageAlignment["protectedRect"], gripObserved?:boolean, goalReview?:GoalReview, motion?:PageAlignment["motion"]) {
     if (!record || !reply.active()) throw Error("作品已切换或档案未读取，请重新核对。");
     const pageAlignment: PageAlignment = {
       shotId: shot.id, takeId, mediaSha256: hash, mirrored, previewSec: time, sourceSec, stageAspect,
       phase, stage, real, basis: record.basis, witnesses, preserveThrough, protectedRect, gripObserved, goalReview, motion,
+      ...(row && reviewRevision ? {attempt:{id:row.id,revision:reviewRevision}} : {}),
     };
+    const issue=observedCalibrationIssue(workspace,shot,pageAlignment);
+    if (issue) throw Error(issue);
     const updated = await getDesktopClient().v33SpatialSaveSceneProfile({
       projectId, sceneId, expectedVersion: record.version, pageAlignment,
     });
@@ -163,7 +191,7 @@ function FrameSession({ workspace, shot, time, playing, mirrored, capture, readG
     </button>
     {error && <p role="alert">{error}</p>}
     {active && still && <LocalClip projectId={workspace.project.id} path={path} hash={hash}
-      marks={{ guide:still.guide,projectId,mirrored,contact:phase==="夹紧",
+      marks={{ guide:still.guide,projectId,mirrored,contact:phase==="夹紧",row,unlinked,
         choices:workspace.endFrameCandidates?.filter(f=>f.shotId===shot.id && f.episodeId===shot.episodeId) ?? [],
         alignment: aligned, phase, phases, save, stageAspect: still.aspect, bind, bindingIssue,
         invalidate:()=>{revision.current++;if(contactLink(shot)) rememberContactSide(shot,side);},
@@ -222,6 +250,7 @@ function FramePicker({ url, still, time, trim, marks }: Pick<ClipProps,"still"|"
   const last = Math.max(start, end - 0.001);
   const mapped = start + time * trim.playbackRate;
   const at = Math.max(start, Math.min(last, target ?? mapped));
+  const outside=marks.row && scopeIssue(marks.row,marks.phase,at);
   const readFrame = useCallback(() => {
     const v = video.current;
     if (!v || !duration || v.seeking || v.readyState < 2 || Math.abs(v.currentTime - at) > 0.002) return;
@@ -263,12 +292,16 @@ function FramePicker({ url, still, time, trim, marks }: Pick<ClipProps,"still"|"
         onClick={()=>{marks.invalidate();setTarget((marks.frame!+0.5)/24);}}>24 帧原片 · 保留末帧 {marks.frame}</button>}
       <button type="button" className={button} onClick={() => {marks.invalidate();setTarget(null);}}>跟随预演</button>
     </div>
+    {marks.row && <button type="button" className={button} onClick={()=>{marks.invalidate();
+      setTarget(marks.phase==="入镜" ? marks.row!.pauseFrom ?? marks.row!.start :
+        marks.phase==="夹紧" ? marks.row!.contact : marks.row!.motion);}}>定位这次观察的{marks.phase==="停留"?"带动起点":marks.phase}</button>}
+    {outside && <p role="alert" className="text-amber-400">{outside}</p>}
     {frame && frame.at === at
       ? <Calibration key={at} marks={marks} at={at} real={frame.url} still={still} url={url}
-          aspect={frame.aspect} prior={priorMarks(marks.phases.filter(m=>m.sourceSec>=start && m.sourceSec<end &&
-            Math.abs(m.stageAspect-marks.stageAspect)<.005),marks.phase,time,at)} />
+          aspect={frame.aspect} prior={outside || marks.unlinked ? undefined : priorMarks(marks.phases.filter(m=>m.sourceSec>=start && m.sourceSec<end &&
+            Math.abs(m.stageAspect-marks.stageAspect)<.005),marks.phase,time,at,marks.row)} />
       : <p>正在定位视频帧…</p>}
-    <p className="text-[var(--text-muted)]">平面叠合仅核对书页，接触、遮挡与成片效果仍需看片。手动保存仅在本地档案记录时间、版本与标点，每版每个节点保留一组。换节点、换帧或收起会丢弃未保存的标点。</p>
+    <p className="text-[var(--text-muted)]">叠合仅核对书页，接触和遮挡仍需看片。本地按每版每次尝试保存节点，切换会丢弃未存标点。{marks.unlinked?"请选择对应尝试再做跨帧对照。":!marks.row?"未关联尝试，标点只作位置参考。":""}</p>
   </>;
 }
 
@@ -414,7 +447,7 @@ function Calibration({ real, still, marks, at, url, aspect, prior }: {
         <p>{!model?"预演需从有效夹持移动至停留，才能投影。":
           !inPicture(model.destination) || !inPicture(model.grip)?"预演夹点或终点超出底片，建议重核页框和机位。":
           "青色虚线指向预演夹点的停留位置，按书页平面投影。镜头运动或纸张抬起会影响估算。"}</p>
-        <label className="block"><input type="checkbox" checked={observed} disabled={!grip || !model || !inPicture(model.grip) || !inPicture(model.destination)}
+        <label className="block"><input type="checkbox" checked={observed} disabled={!grip || !edgeVisible || !model || !inPicture(model.grip) || !inPicture(model.destination)}
           onChange={e=>{marks.invalidate();setObserved(e.target.checked);}}/> 已看清指腹夹住纸角，底片与简模压页方向一致</label>
         <ContactGoalReview projectId={marks.projectId} choices={marks.choices} real={real} mirrored={marks.mirrored} model={model}
           witnesses={witnesses} paperMark={motion?.paper} zone={protectedRect} review={review}

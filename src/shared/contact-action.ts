@@ -22,6 +22,7 @@ export type ContactActionPlan = {
   direction: "right" | "up" | "left";
   initialExposureCm: number;
   sleeveColor: number;
+  variations?: string[];
 };
 type Input = Pick<Shot, "durationSec" | "visualPrompt" | "performanceSheet"> & Partial<Pick<Shot, "negativePrompt">>;
 const digits: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 半: 0.5 };
@@ -31,12 +32,17 @@ const distance = (text: string): number | undefined => {
   if (!m) return;
   return value(m[1]!) * (m[2] === "张" ? 12 : /毫米|mm/i.test(m[2]!) ? 0.1 : 1);
 };
-const verbs = /翻(?:开|动|过|到|起|书|页|一页|转)|(?:书页|纸页|页面)翻|(?:手指|指尖|食指)在(?:书页|页|纸面|纸)上|触碰|碰触|触到|触及|碰到|接触|轻触|触纸|碰纸|按住|压住|按在|贴住|落在|夹住|夹稳|夹紧|捏住|捏紧|夹起|捏起|夹持|捏合|夹(?=纸|信)|抽出(?:来)?|抽取|抽走|抽(?=信|纸)|滑出|拉出|取出|松开|松手|放开|停(?:顿|留|住|下|一下|在|半拍)?|保持静止/g;
+const verbs = /翻(?:开|动|过|到|起|书|页|一页|转)|(?:书页|纸页|页面)翻|(?:手指|指尖|食指)在(?:书页|页|纸面|纸)上|触碰|碰触|触到|触及|碰到|接触|轻触|触纸|碰纸|按住|压住|按在|贴住|落在|夹住|夹稳|夹紧|捏住|捏紧|夹起|捏起|夹持|捏合|重夹|夹(?=纸|信)|抽出(?:来)?|抽取|抽走|抽(?=信|纸)|滑出|拉出|取出|松开|松手|放开|滑脱|脱手|滑落|回落|落回|停(?:顿|留|住|下|一下|在|半拍)?|保持静止/g;
 const current = (text: string) => text.split(/[。！？；;\n]/)
   .map(line => line.split(/下一镜|下个镜头|下一场/)[0]!)
   .flatMap(line => line.split(/[，,]/)).filter(c => !/前一镜|上一镜/.test(c));
 const forbidden = /(?:不|未|没|别|勿|禁止|严禁|取消|避免|无需|不可|不得|拒绝)[^，。]{0,10}$/;
+const loss=/滑脱|脱手|滑落|回落|落回/;
+// Only explicit discretionary directions are left out of the required path.
+// A scripted pause still takes its own time. "可见" is an observation.
+const optional=/^(?:手指|指尖|她|他|中途|其间|这里)?(?:允许|可以|可选|酌情|自由发挥|视情况|可(?=稍|略|留|停|有|自然|短暂|犹豫))/;
 function kindOf(word: string): ContactStep["kind"] {
+  if (loss.test(word)) return "release";
   if (word.includes("翻")) return "turn";
   if (/夹|捏/.test(word)) return "pinch";
   if (/抽|拉|取|滑/.test(word)) return "pull";
@@ -51,10 +57,12 @@ export function compileContactAction(shot: Input): ContactActionPlan {
   const beats = sheet?.beats.length ? sheet.beats : null;
   const durationSec = shot.durationSec;
   const prompt = current(shot.visualPrompt).join("，");
-  const actions = beats?.flatMap(b => current(b.action)).join("，") ?? prompt;
+  const clauses = beats?.flatMap(b => current(b.action)) ?? current(shot.visualPrompt);
+  const actions = clauses.filter(c=>!optional.test(c.trim())).join("，");
   const text = prompt + "，" + actions;
   const plan: ContactActionPlan = {
     source: beats ? "sheet" : "prompt", durationSec, steps: [], gaps: [],
+    variations: [...new Set(clauses.filter(c=>optional.test(c.trim())))],
     relevant: /书页|纸|翻书|翻页|夹页|信角|信件|信封|抽信/.test(text),
     insert: /夹页信|信纸|纸条|纸片|信角|旧纸|信笺|抽信|信件|纸张|夹页|纸边|纸角|便签/.test(text),
     direction: /向上|往上|朝上|上方抽/.test(actions) ? "up" :
@@ -71,7 +79,7 @@ export function compileContactAction(shot: Input): ContactActionPlan {
   const conflict = performanceContractConflict(shot.visualPrompt, sheet ?? null, shot.negativePrompt);
   if (conflict) { gap(conflict); return plan; }
   if (!beats) gap("未使用分段表演单，按原描述中的动作顺序均分镜头时间。");
-  let end = 0, gripped = false, turns = 0, total = 0;
+  let end = 0, gripped = false, turns = 0, total = 0, uncertainPosition=false;
   for (const beat of beats ?? [{ timeRange: "0-" + durationSec, action: prompt }]) {
     const range = beat.timeRange.trim().match(/^(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*[-–—~～至到]\s*(\d+(?:\.\d+)?)\s*(?:s|秒)?$/i);
     const startSec = Number(range?.[1]), endSec = Number(range?.[2]);
@@ -82,8 +90,9 @@ export function compileContactAction(shot: Input): ContactActionPlan {
     }
     end = endSec;
     const parts: Pick<ContactStep, "kind" | "text" | "distanceCm">[] = [];
-    const halfVisible = /(?:半张|一半|二分之一|50%)\s*(?:的)?(?:信纸|纸面|纸张)?(?:已|被)?露出|(?:露出|达到|抽出|滑出|拉出).{0,8}(?:半张|一半|二分之一|50%)/.test(beat.action);
-    for (const clause of current(beat.action)) {
+    const required=current(beat.action).filter(c=>!optional.test(c.trim()));
+    const halfVisible = /(?:半张|一半|二分之一|50%)\s*(?:的)?(?:信纸|纸面|纸张)?(?:已|被)?露出|(?:露出|达到|抽出|滑出|拉出).{0,8}(?:半张|一半|二分之一|50%)/.test(required.join("，"));
+    for (const clause of required) {
       for (const m of clause.matchAll(verbs)) {
         const prefix = clause.slice(0, m.index);
         if (forbidden.test(prefix) || /^(?:钥匙|门|书签|手机|杯子|剑)/.test(clause.slice(m.index! + m[0].length))) continue;
@@ -99,17 +108,24 @@ export function compileContactAction(shot: Input): ContactActionPlan {
           gripped = true;
           plan.insert = true;
         }
-        if (kind === "release") gripped = false;
+        if (kind === "release") {
+          gripped = false;
+          if (total>0 && loss.test(m[0])) {
+            uncertainPosition=true;
+            gap("滑脱或回落后的纸角位置未知。请按重新夹稳的实帧核对，不能累计两次抽取距离。");
+          }
+        }
         let distanceCm: number | undefined;
         if (kind === "pull") {
           plan.insert = true;
           if (parts.some(p => p.kind === "pull") && !distance(clause)) continue;
           distanceCm = halfVisible ? 6 - plan.initialExposureCm - total : distance(clause);
           if (!gripped) gap("抽取前没有明确夹紧动作，纸张保持原位。");
-          if (!distanceCm || distanceCm + total > 12) gap("请明确抽取距离，示意纸长 12 厘米，支持厘米、毫米或半张。");
+          if (!distanceCm || distanceCm<0 || distanceCm + total + plan.initialExposureCm > 12)
+            gap("请明确抽取距离，示意纸长 12 厘米，支持厘米、毫米或半张。");
           if (/向下|往下|斜向/.test(clause)) { gap("当前仅支持水平或向上抽取。"); continue; }
           if (/(?:向|往|朝)(?:画面|画|屏幕)?左/.test(clause)) plan.direction = "left";
-          if (!gripped || !distanceCm || distanceCm + total > 12) continue;
+          if (uncertainPosition || !gripped || !distanceCm || distanceCm<0 || distanceCm + total + plan.initialExposureCm > 12) continue;
           total += distanceCm;
         }
         if (parts.at(-1)?.kind !== kind || kind === "pull") parts.push({ kind, text: clause, distanceCm });
@@ -117,11 +133,11 @@ export function compileContactAction(shot: Input): ContactActionPlan {
     }
     // A settled page describes a state. Do not add another turn or allocate
     // time to a pause when this beat also contains a real movement.
-    if (!parts.length && /已(?:经)?(?:被)?翻开|保持(?:原位|平稳|不动|原状)|维持原状/.test(beat.action)) {
+    if (!parts.length && /已(?:经)?(?:被)?翻开|保持(?:原位|平稳|不动|原状)|维持原状/.test(required.join("，"))) {
       parts.push({ kind: "hold", text: beat.action });
     }
     if (!parts.length) {
-      if (beats) gap(beat.timeRange + " 未识别可演动作，保持上一状态。");
+      if (beats && required.some(c=>c.trim())) gap(beat.timeRange + " 未识别可演动作，保持上一状态。");
       continue;
     }
     if (parts.length > 1 && beats) gap("同一节拍内的多个动作按出现顺序等分时间。");
