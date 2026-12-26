@@ -1,3 +1,4 @@
+import { checkSeamFrameReview, resolveSeamAssetTarget } from "./seam-frame-review";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolveShotEffectiveZone } from "../../shared/continuity-validator";
@@ -116,13 +117,29 @@ export async function submitSeamContinuationViaApi(
     return { ok: false, message: `提示词存在连戏自相矛盾：${contradictions.join("；")}` };
   }
 
-  const { prevTail, nextHead, tailClip } = await extractSeamReferenceMedia({
+  if (compat.includePrevTailFrame && !input.frameReview) {
+    return { ok: false, message: "请先提取并确认起帧和目标选择。" };
+  }
+  const { prevTail, nextHead: extractedNextHead, tailClip } = await extractSeamReferenceMedia({
     workspace: ws,
     previous: prevTake && isVideoMediaPath(prevTake.mediaPath) ? { shot: prevShot, take: prevTake } : undefined,
     next: nextTake && isVideoMediaPath(nextTake.mediaPath) ? { shot: nextShot, take: nextTake } : undefined,
     ...compat,
+    includeNextHeadFrame: compat.includePrevTailFrame ? input.frameReview?.targetChoice === "next" : compat.includeNextHeadFrame,
     maxClipSec: 2.5,
   });
+  let nextHead = extractedNextHead;
+  if (compat.includePrevTailFrame) {
+    const reviewed = checkSeamFrameReview({
+      first: prevTail, next: extractedNextHead,
+      assetTarget: resolveSeamAssetTarget(deps.projects.openProject(input.projectId), input.frameReview?.targetChoice),
+      review: input.frameReview, prompt, strategy: input.strategy, placement: input.placement,
+    });
+    if (!reviewed.ok) return { ok: false, message: reviewed.message };
+    nextHead = reviewed.target ?? undefined;
+    compat.effectiveVideoGenMode = nextHead ? "first_last" : "first_frame";
+    compat.includeNextHeadFrame = Boolean(nextHead);
+  }
   const firstFramePath = prevTail?.mediaPath ?? null;
   const lastFramePath = nextHead?.mediaPath ?? null;
   const lastFrameSha = nextHead?.mediaSha256 ?? null;
@@ -132,15 +149,24 @@ export async function submitSeamContinuationViaApi(
   const orderedItems: LockedReferenceMediaItem[] = [];
   if (firstFramePath && compat.effectiveVideoGenMode !== "multimodal_ref") {
     const bytes = readFileSync(resolveConfinedMediaPath(ws.dirPath, firstFramePath)!);
+    if (!prevTail || createHash("sha256").update(bytes).digest("hex") !== prevTail.mediaSha256) {
+      return { ok: false, message: "起帧内容已变化，请重新核对。" };
+    }
     orderedItems.push({
       assetId: null, role: "first_frame", label: "前镜采用出点帧", mediaPath: firstFramePath,
-      mediaSha256: createHash("sha256").update(bytes).digest("hex"), mime: detectRasterImageMime(bytes)?.mime ?? "image/png",
+      mediaSha256: prevTail.mediaSha256, mime: detectRasterImageMime(bytes)?.mime ?? "image/png",
     });
   }
   if (lastFramePath && lastFrameSha && compat.effectiveVideoGenMode === "first_last") {
+    const file = resolveConfinedMediaPath(ws.dirPath, lastFramePath);
+    const bytes = file && readFileSync(file);
+    const image = bytes && detectRasterImageMime(bytes);
+    if (!bytes || !image || createHash("sha256").update(bytes).digest("hex") !== lastFrameSha) {
+      return { ok: false, message: "目标画面已变化，请重新核对。" };
+    }
     orderedItems.push({
-      assetId: null, role: "last_frame", label: "后镜采用入点帧", mediaPath: lastFramePath,
-      mediaSha256: lastFrameSha, mime: "image/png",
+      assetId: null, role: "last_frame", label: input.frameReview?.targetChoice.startsWith("asset:") ? "已确认目标资产" : "后镜采用入点帧", mediaPath: lastFramePath,
+      mediaSha256: lastFrameSha, mime: image.mime,
     });
   }
   if (compat.includeLockedRefs) {

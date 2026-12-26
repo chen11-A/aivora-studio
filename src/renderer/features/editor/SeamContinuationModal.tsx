@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, ExternalLink, Film, FolderOpen, FolderSearch, Loader2, Scissors, Sparkles, Upload, X } from "lucide-react";
 import { resolveShotEffectiveZone } from "@shared/continuity-validator";
-import { resolveActiveVisualTake } from "@shared/media-selection";
+import { isVideoMediaPath, resolveActiveVisualTake } from "@shared/media-selection";
 import { compileSeamContinuationPrompt, detectPromptContradictions, resolveSeamHandoffCompatibility } from "@shared/seam-continuation-planner";
 import type { ProjectWorkspace } from "@shared/types/domain";
-import type { SeamAnalysisResult, SeamContinuationCandidate, SeamHandoffTarget, SeamRepairPlacement, SeamRepairStrategy } from "@shared/types/seam-continuation";
+import type { SeamAnalysisResult, SeamContinuationCandidate, SeamFrameReview, SeamHandoffTarget, SeamRepairPlacement, SeamRepairStrategy } from "@shared/types/seam-continuation";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { flushPendingSaves } from "../../store/useStudioStore";
 import { SeamCandidateComparePanel } from "./SeamCandidateComparePanel";
@@ -47,6 +47,11 @@ export function SeamContinuationModal(props: {
   const [flowUrl, setFlowUrl] = useState("https://flow.google.com/");
   const [actionBeat, setActionBeat] = useState("");
   const [promptText, setPromptText] = useState("");
+  const [framePreviews, setFramePreviews] = useState<SeamAnalysisResult["framePreviews"]>();
+  const [targetChoice, setTargetChoice] = useState("");
+  const [frameReview, setFrameReview] = useState<SeamFrameReview>();
+  const [firstLoaded, setFirstLoaded] = useState(false);
+  const [targetLoaded, setTargetLoaded] = useState(false);
   const analysisRequest = useRef(0);
 
   const loadAnalysis = useCallback(async (initSelections = true) => {
@@ -103,14 +108,29 @@ export function SeamContinuationModal(props: {
     return resolveSeamHandoffCompatibility({
       strategy, handoffTarget: activeTarget, sameZone: analysis.sameZone,
       excludedPrevFromNext: Boolean(prevZone.zoneLabel && analysis.excludedZoneLabels.includes(prevZone.zoneLabel)),
-      hasPrevVideo: Boolean(resolveActiveVisualTake(prevShot, workspace.takes)),
-      hasNextVideo: Boolean(resolveActiveVisualTake(nextShot, workspace.takes)),
+      hasPrevVideo: isVideoMediaPath(resolveActiveVisualTake(prevShot, workspace.takes)?.mediaPath ?? ""),
+      hasNextVideo: isVideoMediaPath(resolveActiveVisualTake(nextShot, workspace.takes)?.mediaPath ?? ""),
       hasGroundedRefs: analysis.groundedRefs.length > 0,
       missingSceneLabel: analysis.targetZoneLabel && !analysis.groundedRefs.some((r) => r.kind === "scene") ? analysis.targetZoneLabel : undefined,
-      protocol: analysis.apiProtocol, modelId: analysis.apiModelId, durationSec: nextShot.durationSec,
+      protocol: analysis.apiProtocol, modelId: analysis.apiModelId, durationSec: placement === "replace_prev" ? prevShot.durationSec : nextShot.durationSec,
     });
-  }, [analysis, prevShot, nextShot, workspace, strategy, activeTarget]);
+  }, [analysis, prevShot, nextShot, workspace, strategy, activeTarget, placement]);
 
+  useEffect(() => { setFramePreviews(undefined); setFrameReview(undefined); setTargetChoice(""); }, [workspace.project.id, episodeId, prevShotId, nextShotId]);
+  const targetAsset = targetChoice.startsWith("asset:") ? workspace.assets.find((asset) => asset.id === targetChoice.slice(6)) : undefined;
+  const selectedTarget = targetChoice === "next" ? framePreviews?.next : targetAsset?.mediaPath && targetAsset.mediaSha256 ? { mediaPath: targetAsset.mediaPath, mediaSha256: targetAsset.mediaSha256 } : null;
+  const reviewCurrent = Boolean(frameReview && frameReview.strategy === strategy && frameReview.placement === placement && frameReview.prompt === promptText.trim() && frameReview.targetChoice === targetChoice && frameReview.firstSha256 === framePreviews?.first?.mediaSha256 && frameReview.targetSha256 === (selectedTarget?.mediaSha256 ?? null));
+  const inspectFrames = async () => {
+    const request = analysisRequest.current;
+    setBusy("frames"); setErr(null); setFrameReview(undefined); setFramePreviews(undefined); setFirstLoaded(false); setTargetLoaded(false);
+    try {
+      if (!(await flushPendingSaves())) throw new Error("保存失败，请先重试。");
+      const result = await client.analyzeSeamContinuation({ projectId: workspace.project.id, episodeId, prevShotId, nextShotId, previewFrames: true });
+      if (request !== analysisRequest.current) return;
+      setFramePreviews(result.framePreviews); setTargetChoice("");
+    } catch (error) { if (request === analysisRequest.current) setErr(error instanceof Error ? error.message : "提取参考帧失败"); }
+    finally { setBusy(null); }
+  };
   const liveContradictions = useMemo(() => {
     if (!analysis || !prevShot || !nextShot) return [];
     return detectPromptContradictions({ prompt: promptText, excludedZoneLabels: analysis.excludedZoneLabels, prevShot, nextShot });
@@ -136,10 +156,11 @@ export function SeamContinuationModal(props: {
   const handleExportFlow = async () => {
     setBusy("flow"); setErr(null); setNotice(null);
     try {
-      await flushPendingSaves();
+      if (!(await flushPendingSaves())) throw new Error("保存失败，请先重试。");
       const res = await client.exportSeamFlowPack({
         projectId: workspace.project.id, episodeId, prevShotId, nextShotId,
         strategy, placement, handoffTarget: flowMode, actionBeat, promptOverride: promptText,
+        ...(activeCompat?.includePrevTailFrame && reviewCurrent ? { frameReview } : {}),
         flowUrl, openFlowInBrowser: true,
       });
       if (!res.ok) { setErr(res.message); return; }
@@ -153,10 +174,11 @@ export function SeamContinuationModal(props: {
   const handleSubmitApi = async () => {
     setBusy("api"); setErr(null); setNotice(null);
     try {
-      await flushPendingSaves();
+      if (!(await flushPendingSaves())) throw new Error("保存失败，请先重试。");
       const res = await client.submitSeamApiContinuation({
         projectId: workspace.project.id, episodeId, prevShotId, nextShotId,
         strategy, placement, actionBeat, promptOverride: promptText,
+        ...(activeCompat?.includePrevTailFrame && reviewCurrent ? { frameReview } : {}),
       });
       if (!res.ok) { setErr(res.message); return; }
       setNotice(res.message);
@@ -304,6 +326,24 @@ export function SeamContinuationModal(props: {
                   </button>
                 </div>
 
+                {activeCompat?.includePrevTailFrame && <div className="rounded border p-2 text-xs space-y-2" data-testid="seam-frame-review">
+                  <p>先检查实际起帧与目标：旧后镜入点可能含要删除的内容。可不使用目标，或选用其他图片资产；不改变原镜头选版。</p>
+                  <button type="button" disabled={Boolean(busy)} onClick={() => void inspectFrames()}>提取并查看接缝帧</button>
+                  {framePreviews && <>
+                    {framePreviews.first && <div>起帧（前镜出点）<img alt="待确认起帧" className="max-h-36" src={client.mediaUrl(workspace.project.id, framePreviews.first.mediaPath)} onLoad={() => setFirstLoaded(true)} onError={() => setFirstLoaded(false)} /></div>}
+                    {framePreviews.next && <div>原后镜入点（可排除）<img alt="原后镜入点" className="max-h-36" src={client.mediaUrl(workspace.project.id, framePreviews.next.mediaPath)} /></div>}
+                    <label>目标帧选择 <select value={targetChoice} onChange={(event) => { setTargetChoice(event.target.value); setTargetLoaded(false); setFrameReview(undefined); }}>
+                      <option value="">请选择</option><option value="none">不使用目标帧，仅使用起帧</option>
+                      {framePreviews.next && <option value="next">使用原后镜入点</option>}
+                      {workspace.assets.filter((asset) => asset.mediaPath && asset.mediaSha256).map((asset) => <option key={asset.id} value={`asset:${asset.id}`}>使用素材：{asset.name}</option>)}
+                    </select></label>
+                    {selectedTarget && <img key={selectedTarget.mediaSha256} alt="所选目标帧" className="max-h-36" src={client.mediaUrl(workspace.project.id, selectedTarget.mediaPath)} onLoad={() => setTargetLoaded(true)} onError={() => setTargetLoaded(false)} />}
+                    <button type="button" disabled={!framePreviews.first || !firstLoaded || !targetChoice || !promptText.trim() || (targetChoice !== "none" && (!selectedTarget || !targetLoaded))} onClick={() => {
+                      if (framePreviews.first) setFrameReview({ firstSha256: framePreviews.first.mediaSha256, targetSha256: selectedTarget?.mediaSha256 ?? null, targetChoice, prompt: promptText.trim(), strategy, placement });
+                    }}>{reviewCurrent ? "本次画面已确认" : "我已核对起帧及目标选择"}</button>
+                  </>}
+                </div>}
+
                 {channelTab === "flow" ? (
                   <div className="flex flex-col gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -319,7 +359,7 @@ export function SeamContinuationModal(props: {
                     {activeCompat?.warnings.map((w, i) => <div key={i} className="text-[10px] text-[var(--accent-amber-text)]">{w}</div>)}
                     {activeCompat?.blockingReason && <div className="text-[10px] text-[var(--accent-danger-text)]">{activeCompat.blockingReason}</div>}
                     <div className="flex flex-wrap items-center gap-2">
-                      <button type="button" data-testid="btn-export-flow-seam-pack" disabled={Boolean(busy) || Boolean(activeCompat?.blockingReason)} onClick={() => void handleExportFlow()} className="btn-primary h-7 px-3 text-[11px]">
+                      <button type="button" data-testid="btn-export-flow-seam-pack" disabled={Boolean(busy) || Boolean(activeCompat?.blockingReason) || Boolean(activeCompat?.includePrevTailFrame && !reviewCurrent)} onClick={() => void handleExportFlow()} className="btn-primary h-7 px-3 text-[11px]">
                         {busy === "flow" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ExternalLink className="w-3.5 h-3.5" />}
                         <span>打包接缝素材并打开 Flow</span>
                       </button>
@@ -350,7 +390,7 @@ export function SeamContinuationModal(props: {
                     {activeCompat?.warnings.map((w, i) => <div key={i} className="text-[10px] text-[var(--accent-amber-text)]">{w}</div>)}
                     {activeCompat?.blockingReason && <div className="text-[10px] text-[var(--accent-danger-text)]">{activeCompat.blockingReason}</div>}
                     <div className="flex items-center gap-2">
-                      <button type="button" data-testid="btn-submit-seam-api" disabled={Boolean(busy) || Boolean(activeCompat?.blockingReason)} onClick={() => void handleSubmitApi()} className="btn-primary h-7 px-3 text-[11px]">
+                      <button type="button" data-testid="btn-submit-seam-api" disabled={Boolean(busy) || Boolean(activeCompat?.blockingReason) || Boolean(activeCompat?.includePrevTailFrame && !reviewCurrent)} onClick={() => void handleSubmitApi()} className="btn-primary h-7 px-3 text-[11px]">
                         {busy === "api" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
                         <span>确认并提交 API 生成</span>
                       </button>

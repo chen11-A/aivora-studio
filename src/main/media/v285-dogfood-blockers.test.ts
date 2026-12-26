@@ -1,3 +1,6 @@
+import { submitSeamContinuationViaApi } from "./seam-continuation-api";
+import type { GenerationPlan } from "../../shared/types/jobs";
+import type { GenerationJobQueue } from "../jobs/job-queue";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -20,7 +23,7 @@ import { exportEpisodeToMp4 } from "./export-pipeline";
 import { exportExternalShotPack } from "./external-pack";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { BASE_FFMPEG } from "./ffmpeg-presets";
-import { exportSeamContinuationFlowPack } from "./seam-continuation-pack";
+import { analyzeSeamContinuationTask, exportSeamContinuationFlowPack } from "./seam-continuation-pack";
 
 const tempDirs: string[] = [];
 const openProjectStores: ProjectStore[] = [];
@@ -246,7 +249,7 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
     expect(deriveEpisodeDeliveryEligibility({ workspace: wsLegacyRewritten, episodeId: epId }).canFormalDeliver).toBe(false);
   });
 
-  it("3. clears stale reference files in 上传素材/ when re-packing the same seam in a different mode while preserving 回流放入这里/", async () => {
+  it("3. isolates seam packs and requires confirmed frames for target retention, removal and substitution", async () => {
     const ff = await probeFfmpegStatus();
     expect(ff.available).toBe(true);
     const ffmpegPath = ff.ffmpegPath!;
@@ -356,13 +359,17 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
     ]);
     expect(extAudio.stdout.trim()).toBe("");
 
-    // Pack 3: isolated output dir for flow_frames (extend_tail) -> only head/tail PNGs!
+    // Pack 3: explicitly review both frames; prior packages and returned media remain intact.
+    const frameAnalysis = await analyzeSeamContinuationTask({ projects, globalConfig }, { projectId, episodeId: epId, prevShotId: shot1.id, nextShotId: shot2.id, previewFrames: true });
+    const frameReview = { firstSha256: frameAnalysis.framePreviews!.first!.mediaSha256, targetSha256: frameAnalysis.framePreviews!.next!.mediaSha256, targetChoice: "next", prompt: "测试接缝", strategy: "extend_tail" as const, placement: "replace_next" as const };
+    const rejected = await exportSeamContinuationFlowPack({ projects, globalConfig }, { projectId, episodeId: epId, prevShotId: shot1.id, nextShotId: shot2.id, strategy: "extend_tail", placement: "replace_next", handoffTarget: "flow_frames", targetDir: packRoot, promptOverride: "测试接缝" });
+    expect(rejected.ok).toBe(false);
     const packFrames = await exportSeamContinuationFlowPack(
       { projects, globalConfig },
       {
         projectId, episodeId: epId, prevShotId: shot1.id, nextShotId: shot2.id,
         strategy: "extend_tail", placement: "replace_next",
-        handoffTarget: "flow_frames", targetDir: packRoot,
+        handoffTarget: "flow_frames", targetDir: packRoot, promptOverride: "测试接缝", frameReview,
       },
     );
     expect(packFrames.ok, packFrames.message).toBe(true);
@@ -375,6 +382,30 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
     expect(tailBlue!).toBeLessThan(20);
     const head = await meanRgb(path.join(frameUploadDir, frameFiles[1]!), "head");
     expect(Math.max(...head) - Math.min(...head)).toBeLessThan(15);
+    const firstOnly = await exportSeamContinuationFlowPack({ projects, globalConfig }, {
+      projectId, episodeId: epId, prevShotId: shot1.id, nextShotId: shot2.id, strategy: "extend_tail", placement: "replace_next", handoffTarget: "flow_frames", targetDir: packRoot, promptOverride: "测试接缝",
+      frameReview: { ...frameReview, targetChoice: "none", targetSha256: null },
+    });
+    expect(firstOnly.ok, firstOnly.message).toBe(true);
+    expect(readdirSync(path.join(firstOnly.outputDir!, "上传素材"))).toEqual(["01_首帧_上镜出点.png"]);
+    const actualHero = projects.openProject(projectId).assets.find((asset) => asset.id === hero.id)!;
+    const replacement = await exportSeamContinuationFlowPack({ projects, globalConfig }, {
+      projectId, episodeId: epId, prevShotId: shot1.id, nextShotId: shot2.id, strategy: "extend_tail", placement: "replace_next", handoffTarget: "flow_frames", targetDir: packRoot, promptOverride: "测试接缝",
+      frameReview: { ...frameReview, targetChoice: `asset:${hero.id}`, targetSha256: actualHero.mediaSha256 },
+    });
+    expect(replacement.ok, replacement.message).toBe(true);
+    expect(readFileSync(path.join(replacement.outputDir!, "上传素材", "02_尾帧_下镜入点.png"))).toEqual(readFileSync(path.join(projects.openProject(projectId).dirPath, actualHero.mediaPath!)));
+
+    globalConfig.saveProvider({ id: "fixture", name: "Seedance", protocol: "seedance-video", baseUrl: "https://ark.example.invalid/api/v3", models: ["doubao-seedance-2-0"], apiKey: "fixture", enabled: true });
+    globalConfig.updateRouting({ script: null, image: null, video: { source: "provider", sourceId: "fixture", modelId: "doubao-seedance-2-0" }, tts: null });
+    const captured: GenerationPlan[] = [];
+    const jobQueue = { confirmAndRunSeamPlan: async (plan: GenerationPlan) => { captured.push(plan); throw Error("fixture-stop"); } } as unknown as GenerationJobQueue;
+    const deps = { projects, globalConfig, jobQueue };
+    const apiInput = { projectId, episodeId: epId, prevShotId: shot1.id, nextShotId: shot2.id, strategy: frameReview.strategy, placement: frameReview.placement, promptOverride: frameReview.prompt };
+    expect((await submitSeamContinuationViaApi(deps, apiInput)).message).toContain("确认起帧");
+    expect(captured).toHaveLength(0);
+    await expect(submitSeamContinuationViaApi(deps, { ...apiInput, frameReview: { ...frameReview, targetChoice: "none", targetSha256: null } })).rejects.toThrow("fixture-stop");
+    expect(captured[0]?.lockedInput).toMatchObject({ videoGenMode: "first_frame", firstFrameMediaSha256: frameReview.firstSha256, lastFrameMediaPath: null, lastFrameMediaSha256: null });
 
     // A 2.5-second editor hold would fill the entire Extend tail; keep the last valid pack.
     projects.updateShot({ projectId, shotId: shot1.id, freezeTailSec: 2.5 });

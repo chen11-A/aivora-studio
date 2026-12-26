@@ -1,3 +1,4 @@
+import { extractSeamReferenceMedia } from "./seam-reference-media";
 import path from "node:path";
 import { isSessionSeamDrop } from "./seam-session-bindings";
 import { isKnownValue, resolveShotEffectiveZone } from "../../shared/continuity-validator";
@@ -254,8 +255,15 @@ export async function analyzeSeamContinuationTask(
     ]),
   ) as SeamAnalysisResult["compatibilityByTarget"];
 
+  const framePreviews = input.previewFrames ? await extractSeamReferenceMedia({
+    workspace: ws,
+    previous: prevTake && isVideoMediaPath(prevTake.mediaPath) ? { shot: prevShot, take: prevTake } : undefined,
+    next: nextTake && isVideoMediaPath(nextTake.mediaPath) ? { shot: nextShot, take: nextTake } : undefined,
+    includePrevTailFrame: true, includeNextHeadFrame: true, includeTailClip: false, maxClipSec: 2,
+  }) : null;
   return {
     ok: true, projectId: input.projectId, episodeId: input.episodeId,
+    ...(framePreviews ? { framePreviews: { first: framePreviews.prevTail ?? null, next: framePreviews.nextHead ?? null } } : {}),
     prevShotId: prevShot.id, nextShotId: nextShot.id, prevShotIndex: prevIdx + 1, nextShotIndex: nextIdx + 1,
     prevShotTitle: prevShot.title, nextShotTitle: nextShot.title,
     prevAdoptedTakeId: prevTake?.id ?? null, prevAdoptedVersion: prevTake?.versionNumber ?? null,

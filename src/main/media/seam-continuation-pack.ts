@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { checkSeamFrameReview, resolveSeamAssetTarget } from "./seam-frame-review";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { resolveShotEffectiveZone } from "../../shared/continuity-validator";
 import { isVideoMediaPath, resolveActiveVisualTake } from "../../shared/media-selection";
@@ -93,23 +94,43 @@ export async function exportSeamContinuationFlowPack(
   }
 
   // Extract references before creating any output directory.
-  const plannedCopies: Array<{ srcAbs: string; destFileName: string }> = [];
-  const { prevTail, nextHead, tailClip } = await extractSeamReferenceMedia({
+  const plannedCopies: Array<{ srcAbs: string; destFileName: string; reviewedBytes?: Buffer }> = [];
+  if (compat.includePrevTailFrame && !input.frameReview) {
+    return { ok: false, message: "请先提取并确认起帧和目标选择。" };
+  }
+  const { prevTail, nextHead: extractedNextHead, tailClip } = await extractSeamReferenceMedia({
     workspace: ws,
     previous: prevTake && isVideoMediaPath(prevTake.mediaPath) ? { shot: prevShot, take: prevTake } : undefined,
     next: nextTake && isVideoMediaPath(nextTake.mediaPath) ? { shot: nextShot, take: nextTake } : undefined,
     ...compat,
+    includeNextHeadFrame: compat.includePrevTailFrame ? input.frameReview?.targetChoice === "next" : compat.includeNextHeadFrame,
     maxClipSec: 2,
   });
+  let nextHead = extractedNextHead;
+  if (compat.includePrevTailFrame) {
+    const reviewed = checkSeamFrameReview({
+      first: prevTail, next: extractedNextHead,
+      assetTarget: resolveSeamAssetTarget(deps.projects.openProject(input.projectId), input.frameReview?.targetChoice),
+      review: input.frameReview, prompt, strategy: input.strategy, placement: input.placement,
+    });
+    if (!reviewed.ok) return { ok: false, message: reviewed.message };
+    nextHead = reviewed.target ?? undefined;
+    compat.effectiveVideoGenMode = nextHead ? "first_last" : "first_frame";
+    compat.includeNextHeadFrame = Boolean(nextHead);
+  }
   for (const [reference, destFileName] of [
     [tailClip, "01_上镜采用尾段.mp4"],
     [prevTail, "01_首帧_上镜出点.png"],
     [nextHead, "02_尾帧_下镜入点.png"],
   ] as const) {
-    if (reference) plannedCopies.push({
-      srcAbs: resolveConfinedMediaPath(ws.dirPath, reference.mediaPath)!,
-      destFileName,
-    });
+    if (!reference) continue;
+    const srcAbs = resolveConfinedMediaPath(ws.dirPath, reference.mediaPath);
+    if (!srcAbs) return { ok: false, message: "接缝参考文件不可用，请重新核对。" };
+    const reviewedBytes = compat.includePrevTailFrame ? readFileSync(srcAbs) : undefined;
+    if (reviewedBytes && createHash("sha256").update(reviewedBytes).digest("hex") !== reference.mediaSha256) {
+      return { ok: false, message: "打包期间参考画面发生变化，请重新预览和确认。" };
+    }
+    plannedCopies.push({ srcAbs, destFileName, reviewedBytes });
   }
   if (compat.includeLockedRefs) {
     groundedRefs.forEach((ref, i) => {
@@ -137,7 +158,8 @@ export async function exportSeamContinuationFlowPack(
   const packedFiles: string[] = [];
   for (const item of plannedCopies) {
     const outFile = path.join(uploadDir, item.destFileName);
-    copyFileSync(item.srcAbs, outFile);
+    if (item.reviewedBytes) writeFileSync(outFile, item.reviewedBytes, { flag: "wx" });
+    else copyFileSync(item.srcAbs, outFile);
     packedFiles.push(outFile);
   }
 
@@ -170,6 +192,7 @@ export async function exportSeamContinuationFlowPack(
       prevShotId: prevShot.id, nextShotId: nextShot.id, strategy: input.strategy, placement: input.placement,
       handoffTarget: input.handoffTarget, referenceLabels: packedReferenceLabels, excludedZoneLabels,
       sourcePrevTakeId: analysis.prevAdoptedTakeId, sourcePrevTrimInSec: analysis.prevTrimInSec, sourcePrevTrimOutSec: analysis.prevTrimOutSec,
+      frameReview: compat.includePrevTailFrame ? input.frameReview : undefined,
       packedFiles: packedFiles.map((f) => path.basename(f)), createdAt: now,
     }, null, 2),
     "utf8",
