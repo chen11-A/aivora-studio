@@ -56,6 +56,15 @@ export function resolveActiveVisualTake(shot: Shot, takes: Take[]): Take | null 
   return null;
 }
 
+// A failed alternative belongs in the comparison basket. Only the active
+// picture prevents delivery, and remains available for comparison previews.
+export function failedDeliveryReview(visual: Take | null | undefined) {
+  const review = visual?.kind === "video" ? visual.candidateReview : undefined;
+  return Boolean(review?.blocked || review?.verdict?.marks.includes("fail"));
+}
+
+export const FAILED_DELIVERY_REVIEW = "已采用的视频需返修。请在 A/B 对比篮复审通过或换版，当前仍可导出试片。";
+
 /**
  * Preview / rough-cut visual take selector for Storyboard/Editor playback and preview-mode
  * candidate review. Prefers the confirmed take, and falls back to candidates only for preview
@@ -305,6 +314,11 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
         shotId: shot.id, shotIndex, shotTitle: shot.title,
         reason: previewVisual ? "尚未选定正式画面版本" : "缺少可用画面",
         suggestion: previewVisual ? "前往分镜页对比并采用画面，或添加节奏卡试片" : "前往分镜页生成或导入画面",
+      });
+    } else if (failedDeliveryReview(confirmedVisual)) {
+      formalBlockingIssues.push({
+        shotId: shot.id, shotIndex, shotTitle: shot.title,
+        reason: FAILED_DELIVERY_REVIEW, suggestion: "前往 A/B 对比篮查看未达标的节拍。",
       });
     } else if (isSvgPlaceholderPath(previewVisual?.mediaPath)) {
       formalBlockingIssues.push({

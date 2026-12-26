@@ -2,6 +2,8 @@ import { effectiveEpisodeSubtitleCues, isEpisodeSubtitleTrackStale } from "../..
 import { hasUnresolvedSeamIssue } from "../../shared/seam-continuity-audit";
 import {
   isSvgPlaceholderPath,
+  failedDeliveryReview,
+  FAILED_DELIVERY_REVIEW,
   isRhythmPath,
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
@@ -23,6 +25,7 @@ export type ContentQcIssue = {
     | "stale_script_shots"
     | "placeholder_visual"
     | "missing_visual"
+    | "failed_video_review"
     | "unconfirmed_speaker"
     | "stale_speech"
     | "subtitle_wrap"
@@ -136,6 +139,12 @@ export function runEpisodeContentAndSubtitleQc(input: {
         suggestion: previewVisual
           ? "前往分镜页点击采用确认画面版本，或先导出试片预演"
           : "前往分镜页生成或导入画面素材",
+      });
+    } else if (failedDeliveryReview(visual)) {
+      issues.push({
+        id: `cqc_review_${shot.id}`, severity: "error", category: "failed_video_review",
+        episodeId, shotId: shot.id, shotIndex: i + 1, shotTitle: shot.title,
+        message: FAILED_DELIVERY_REVIEW, suggestion: "前往 A/B 对比篮查看未达标的节拍。",
       });
     } else if (isSvgPlaceholderPath(previewVisual?.mediaPath)) {
       issues.push({

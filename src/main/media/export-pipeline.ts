@@ -1,4 +1,6 @@
 import { deliveryIntegrityProblem } from "./delivery-integrity";
+import { episodeReviewIssue } from "../../shared/delivery-selection";
+import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import { prepareExportInputs } from "./export-inputs";
 import { effectiveEpisodeSubtitleCues } from "../../shared/episode-subtitle-track";
 
@@ -398,7 +400,17 @@ export async function exportEpisodeToMp4(params: {
     }
 
     // F05: Exclusive atomic publish (fsync + hard-link + temp unlink). NEVER overwrites an existing target.
-    const pub = await publishFileExclusively(masterAbs, params.outputPath, { fsOps: params.fsOps });
+    const pub = await publishFileExclusively(masterAbs, params.outputPath, {
+      fsOps: params.fsOps,
+      beforeLink: () => {
+        if (!params.projects || effectiveMode !== "formal") return;
+        const ws = params.projects.openProject(params.workspace.project.id);
+        const problem = episodeReviewIssue(ws, params.episodeId);
+        if (problem) throw new Error(problem);
+        if (ws.dirPath !== params.workspace.dirPath || computeEpisodeExportSnapshotDigest(ws, params.episodeId) !== snapshotDigest)
+          throw new Error("暂存期间版本已变化，未发布成片。");
+      },
+    });
     const published = pub.outputPath;
     publishedPath = published;
     publishedDurationSec = actualDuration;

@@ -1,4 +1,5 @@
 import { exchangeCues, type JianyingClock } from "./jianying-clock";
+import { episodeReviewIssue } from "../../shared/delivery-selection";
 import { createHash } from "node:crypto";
 import { randomUUID } from "node:crypto";
 import { constants, copyFileSync, existsSync, linkSync, mkdirSync, writeFileSync } from "node:fs";
@@ -78,6 +79,8 @@ export function exportJianyingDraftBundle(params: {
   const { workspace, episodeId, outputDir, copyMedia = true } = params;
   const ep = workspace.episodes.find((e) => e.id === episodeId);
   if (!ep) throw new Error("分集不存在");
+  const reviewIssue = episodeReviewIssue(workspace, episodeId);
+  if (reviewIssue) throw new Error(reviewIssue);
 
   const plan = params.clock?.plan;
   const subtitleCues = plan ? exchangeCues(workspace, plan) : ep.subtitleCues;

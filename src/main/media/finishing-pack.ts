@@ -1,4 +1,5 @@
 import { clipSubtitles } from "./clip-subtitles";
+import { publishFinishingPack } from "./finishing-pack-publish";
 import { deliverySelectionIssue } from "../../shared/delivery-selection";
 import { exportVisualReviewProblem } from "./export-visual-review-gate";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -107,14 +108,16 @@ async function applyDipToBlackFadesIfNeeded(input: {
  * - `timeline.fcpxml` (Apple FCPXML 1.10 `<media-rep>` + `<transition>`), `timeline.otio` (`Transition.1`),
  *   `timeline.edl`, `timeline.json`, `TIMEBASE.md`, `CHECKSUMS.sha256`, `LICENSES.md`.
  */
-export async function exportStandardFinishingPack(input: {
+export type FinishingPackInput = {
   projects?: import("../storage/project-store").ProjectStore;
   workspace: ProjectWorkspace;
   projectDir: string;
   episodeId: string;
   targetDir: string;
   fps?: FinishingPackFps;
-}): Promise<FinishingPackResult> {
+};
+
+export async function exportStandardFinishingPack(input: FinishingPackInput): Promise<FinishingPackResult> {
   for (const shot of input.workspace.shots.filter(s => s.episodeId === input.episodeId)) {
     const issue = deliverySelectionIssue(input.workspace, shot, true);
     if (issue) throw new Error(shot.title + " · " + issue);
@@ -124,6 +127,12 @@ export async function exportStandardFinishingPack(input: {
         exportVisualReviewProblem(input.workspace, input.projectDir, input.episodeId, { db, requireExplicitTimedReviews: false }))
     : exportVisualReviewProblem(input.workspace, input.projectDir, input.episodeId, { requireExplicitTimedReviews: false });
   if (problem) throw new Error(problem);
+  return input.projects
+    ? publishFinishingPack(input, input.projects, stage => renderPack(input, stage))
+    : renderPack(input, path.resolve(input.targetDir));
+}
+
+async function renderPack(input: FinishingPackInput, packDir: string): Promise<FinishingPackResult> {
   const ff = await probeFfmpegStatus();
   if (!ff.available || !ff.ffmpegPath || !ff.ffprobePath) throw new Error(ff.message);
   const ffmpeg = ff.ffmpegPath;
@@ -150,7 +159,6 @@ export async function exportStandardFinishingPack(input: {
   });
   if (nativeFailure) throw new Error(nativeFailure);
   const epShots = plan.shots.map((p) => p.shot);
-  const packDir = path.resolve(input.targetDir);
   const mediaDir = path.join(packDir, "media");
   const stemsDir = path.join(packDir, "audio_stems");
   mkdirSync(mediaDir, { recursive: true });
@@ -416,7 +424,8 @@ export async function exportStandardFinishingPack(input: {
   };
   const nleInput = {
     projectName: input.workspace.project.name, episodeTitle: episode.title,
-    aspectRatio: input.workspace.project.aspectRatio, fps, totalDurationSec: totalDur, packDir, events: nleEvents, stems: stemRel,
+    aspectRatio: input.workspace.project.aspectRatio, fps, totalDurationSec: totalDur,
+    packDir: path.resolve(input.targetDir), events: nleEvents, stems: stemRel,
   };
   const fcpxmlPath = path.join(packDir, "timeline.fcpxml");
   const otioPath = path.join(packDir, "timeline.otio");

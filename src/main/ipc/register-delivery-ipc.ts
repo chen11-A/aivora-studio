@@ -1,4 +1,5 @@
 import { verifyDeliveryStatus } from "../media/verify-delivery";
+import { episodeReviewIssue } from "../../shared/delivery-selection";
 import { deliveryIntegrityProblem } from "../media/delivery-integrity";
 import { listeningIssue, listeningShots, type EpisodeReviewInput } from "../../shared/dialogue-listening";
 import { resolveActiveVisualTake, resolveEffectiveSpeechTake } from "../../shared/media-selection";
@@ -84,6 +85,8 @@ export function registerDeliveryIpcHandlers(deps: DeliveryIpcDeps): void {
         if (requestedMode === "formal") {
           const unsignedTitles: string[] = [];
           for (const epId of input.episodeIds) {
+            const issue = episodeReviewIssue(ws, epId);
+            if (issue) throw new Error(issue);
             const digest = computeEpisodeExportSnapshotDigest(ws, epId);
             const signed = deps.projects.withProjectDb(input.projectId, (db) =>
               hasEpisodeReviewSignOff(db, epId, digest),
@@ -183,6 +186,8 @@ export function registerDeliveryIpcHandlers(deps: DeliveryIpcDeps): void {
     async (input: EpisodeReviewInput) => {
       const ws = deps.projects.openProject(input.projectId);
       const snapshotDigest = computeEpisodeExportSnapshotDigest(ws, input.episodeId);
+      const reviewIssue = episodeReviewIssue(ws, input.episodeId);
+      if (reviewIssue) return { ok: false, snapshotDigest, message: reviewIssue };
       const issue = listeningIssue(ws, input, snapshotDigest);
       if (issue) return { ok: false, snapshotDigest, message: issue };
       const contentQc = runEpisodeContentAndSubtitleQc({
@@ -216,13 +221,13 @@ export function registerDeliveryIpcHandlers(deps: DeliveryIpcDeps): void {
           projectDir: ws.dirPath, ffmpegPath: ff.ffmpegPath, ffprobePath: ff.ffprobePath,
         });
         if (failure) return { ok: false, snapshotDigest, message: failure };
-        const latest = deps.projects.openProject(input.projectId);
-        if (computeEpisodeExportSnapshotDigest(latest, input.episodeId) !== snapshotDigest) {
-          return { ok: false, snapshotDigest, message: "核验期间版本已变化，请重新试听。" };
-        }
       }
-      const problem = deliveryIntegrityProblem(deps.projects, ws, input.episodeId, true);
+      const latest = deps.projects.openProject(input.projectId);
+      const problem = deliveryIntegrityProblem(deps.projects, latest, input.episodeId, true);
       if (problem) return { ok: false, snapshotDigest, message: problem };
+      if (latest.dirPath !== ws.dirPath || computeEpisodeExportSnapshotDigest(latest, input.episodeId) !== snapshotDigest) {
+        return { ok: false, snapshotDigest, message: "核验期间版本已变化，请重新试听。" };
+      }
       deps.projects.withProjectDb(input.projectId, (db) => {
         recordEpisodeReviewSignOff(db, input.episodeId, contentQc.snapshotDigest);
       });

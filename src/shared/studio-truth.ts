@@ -3,6 +3,7 @@ import { needsDialogueListening } from "./dialogue-listening";
 import type { ExportQcReport } from "./ipc-contract";
 import {
   hasUnresolvedSeamIssue,
+  failedDeliveryReview,
   isSvgPlaceholderPath,
   isRhythmPath,
   resolvePreviewVisualTake,
@@ -129,6 +130,7 @@ export function computeEpisodeExportSnapshotDigest(
           dialogueTurns: shot.dialogueTurns ?? [],
         } : {}),
         ...(visual?.inkProtection !== undefined ? { inkProtection: visual.inkProtection } : {}),
+        ...(failedDeliveryReview(visual) ? { failedVideoReview: visual?.candidateReview?.revision } : {}),
         ...(shot.lipsyncRequired ? { lipsyncRequired: true } : {}),
         dialogue: shot.dialogue,
         subtitle: shot.subtitle,

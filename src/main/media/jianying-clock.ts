@@ -15,6 +15,8 @@ function sourceRevision(ws: ProjectWorkspace, episodeId: string) {
   const shots = ws.shots.filter(s => s.episodeId === episodeId);
   const hashes = new Map<string, string>();
   for (const shot of shots) {
+    const issue = deliverySelectionIssue(ws, shot, true);
+    if (issue) throw new Error(shot.title + " · " + issue);
     const speech = resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take;
     const preserved = resolveActivePreservedNativeAudio(shot, !!speech);
     for (const media of [resolveActiveVisualTake(shot, ws.takes), speech, preserved]) {
@@ -37,10 +39,6 @@ export async function prepareJianyingClock(projects: ProjectStore, input: { proj
   const ep = workspace.episodes.find(e => e.id === episodeId);
   if (!ep || isEpisodeSubtitleTrackStale(workspace, ep))
     throw new Error("分集不存在或整集字幕已过期，请先核对时间轴。");
-  for (const shot of workspace.shots.filter(s => s.episodeId === episodeId)) {
-    const issue = deliverySelectionIssue(workspace, shot, true);
-    if (issue) throw new Error(shot.title + " · " + issue);
-  }
   const source = sourceRevision(workspace, episodeId);
   const { ffprobePath } = await probeFfmpegStatus();
   if (!ffprobePath) throw new Error("缺少 FFprobe，无法核对成片时码。");
