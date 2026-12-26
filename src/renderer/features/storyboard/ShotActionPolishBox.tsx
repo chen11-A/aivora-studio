@@ -13,6 +13,7 @@ import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
 import { ShotPerformanceSheetBox } from "./ShotPerformanceSheetBox";
 import { AstraLocalToolsPanel } from "./AstraLocalToolsPanel";
+import { ShotReworkImpactCard } from "../../components/ShotReworkImpactCard";
 
 export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
   const workspace = useStudioStore((s) => s.workspace);
@@ -270,6 +271,9 @@ export function ShotActionPolishBox({ currentShot }: { currentShot: Shot }) {
             </button>
           </div>
         </div>
+      )}
+      {workspace && (
+        <ShotReworkImpactCard workspace={workspace} shotId={currentShot.id} />
       )}
     </div>
   );

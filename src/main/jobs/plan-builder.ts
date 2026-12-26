@@ -35,6 +35,8 @@ import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { hasPendingJobForInputInDb, type LockedProviderSnapshot } from "./job-persistence";
 import { checkRequiredReferenceUploadSupport, evaluateLivePreprodForShot } from "./live-preprod-gate";
+import { buildPreprodChecks } from "./preprod-check-summary";
+import { evaluateEpisodeScriptSyncStatus } from "../../shared/script-sync";
 
 export function buildGenerationPlan(params: {
   projects: ProjectStore;
@@ -421,6 +423,14 @@ export function buildGenerationPlan(params: {
 
   const upstreamDurationNote = buildPlanDurationNote({ shot: shot ?? null, kind: input.kind, protocol, modelId, endFramePath, videoGenMode, nativeAudioEnabled, isEndFrameImage, hasFirstFrame: Boolean(confirmedFirstFrame), resolution: tierSpec?.pricingResolution });
 
+  const preprodChecks = buildPreprodChecks({
+    kind: input.kind, isPortrait, scriptStale: Boolean(shot && evaluateEpisodeScriptSyncStatus(ws, shot.episodeId).isStale),
+    injectedRefs: input.kind === "speech" ? [] : prepared.injectedRefs, missingRequiredRefs,
+    continuityDirectives: input.kind === "speech" || isPortrait ? [] : compiledContinuity.directives,
+    preprod, hasVisualSpec: Boolean(visualSpec), storyFactBound: Boolean(storyFactBinding && storyFactBinding.status === "observed"),
+    storyFactMessage: storyFactBinding?.message, modelId, modelPolicyNotice, blockingReason,
+  });
+
   return {
     planId: `pln_${randomUUID().replaceAll("-", "").slice(0, 10)}`,
     projectId: input.projectId,
@@ -456,6 +466,7 @@ export function buildGenerationPlan(params: {
     missingRequiredRefs,
     modelPolicyNotice: [modelPolicyNotice, tierSpec?.notice].filter(Boolean).join(" ") || null,
     storyFactNotice: input.kind === "speech" || isPortrait ? undefined : `${storyFactBinding?.message ?? "未绑定故事分支和时序，作品事实、角色知情与实际画面均待核。"} 此处只做本地检查，未将作品事实发送给模型。`,
+    preprodChecks,
     videoGenMode: input.kind === "video" ? videoGenMode : undefined,
     firstFramePath: confirmedFirstFrame?.mediaPath ?? null,
     lastFramePath: endFramePath,

@@ -1,3 +1,4 @@
+import { runKlingLipSync } from "./kling-lipsync-adapter";
 import { AmbiguousRemoteError } from "./video-task-runtime";
 
 /**
@@ -89,14 +90,32 @@ export async function runLipSyncRequest(
   input: {
     baseUrl: string;
     apiKey: string;
+    secondaryKey?: string | null;
     modelId: string;
     protocol?: string;
     videoBase64: string;
     audioBase64: string;
     audioMime: string;
+    pollIntervalMs?: number;
+    maxPollRounds?: number;
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ videoBytes: Buffer; remoteTaskId: string }> {
+  if (input.protocol === "kling-video") {
+    return runKlingLipSync(
+      {
+        baseUrl: input.baseUrl,
+        accessKey: input.apiKey,
+        secretKey: input.secondaryKey ?? "",
+        videoBase64: input.videoBase64,
+        audioBase64: input.audioBase64,
+        audioMime: input.audioMime,
+        pollIntervalMs: input.pollIntervalMs,
+        maxPollRounds: input.maxPollRounds,
+      },
+      fetcher,
+    );
+  }
   const isComfy = input.protocol === "comfy-worker";
   const cleanBase = input.baseUrl.replace(/\/+$/, "");
   const url = isComfy ? `${cleanBase}/aivora/lipsync` : `${cleanBase}/v1/lipsync`;

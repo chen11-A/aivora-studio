@@ -119,7 +119,7 @@ export function registerV3IpcHandlers(deps: {
     if (!binding || binding.source !== "provider") return { ok: false, message: "请先在「模型中心 → 对口型 Lip-Sync」配置云端或本地对口型服务。" };
     const creds = deps.globalConfig.getProviderCredentials(binding.sourceId);
     if (!creds || !creds.view.enabled) return { ok: false, message: "对口型服务未启用。" };
-    if (!["lipsync-cloud", "lipsync-worker", "comfy-worker"].includes(creds.view.protocol) || !creds.view.models.includes(binding.modelId)) return { ok: false, message: "对口型协议或模型不可用，请在模型中心重新选择。" };
+    if (!["lipsync-cloud", "lipsync-worker", "comfy-worker", "kling-video"].includes(creds.view.protocol) || !creds.view.models.includes(binding.modelId)) return { ok: false, message: "对口型协议或模型不可用，请在模型中心重新选择。" };
     const videoTake = resolveActiveVisualTake(shot, ws.takes);
     const speechTake = resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take;
     if (!videoTake || videoTake.kind !== "video") return { ok: false, message: "请先为该镜头生成或导入视频。" };
@@ -147,7 +147,7 @@ export function registerV3IpcHandlers(deps: {
       deps.projects.withProjectDb(input.projectId, (db) => markBudgetEntryDispatched(db, entry.id));
       dispatched = true;
       const res = await runLipSyncRequest({
-        baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId, protocol: creds.view.protocol,
+        baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, secondaryKey: creds.secondaryKey, modelId: binding.modelId, protocol: creds.view.protocol,
         videoBase64: readFileSync(vAbs).toString("base64"), audioBase64: readFileSync(aAbs).toString("base64"),
         audioMime: aAbs.endsWith(".wav") ? "audio/wav" : "audio/mpeg",
       }, fetcher);

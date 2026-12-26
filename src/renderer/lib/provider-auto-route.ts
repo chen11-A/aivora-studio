@@ -56,7 +56,7 @@ export function supportsProviderModel(
     return proto === "fal-3d" || proto === "tripo-3d" || proto === "hunyuan-3d";
   }
   if (cap === "lipsync") {
-    return proto === "lipsync-cloud" || proto === "lipsync-worker" || (proto === "comfy-worker" && /latentsync|musetalk/i.test(modelId));
+    return proto === "lipsync-cloud" || proto === "lipsync-worker" || proto === "kling-video" || (proto === "comfy-worker" && /latentsync|musetalk/i.test(modelId));
   }
   if (cap === "sts") {
     return proto === "sts-elevenlabs" || proto === "sts-seedvc-worker";

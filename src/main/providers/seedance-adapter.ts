@@ -10,6 +10,7 @@ export type SeedanceQueryResult = {
   taskId: string;
   status: "queued" | "running" | "succeeded" | "failed";
   videoUrl: string | null;
+  lastFrameUrl?: string | null;
   errorMessage: string | null;
 };
 
@@ -19,8 +20,12 @@ export function normalizeSeedanceBaseUrl(baseUrl: string): string {
   return `${clean}/api/v3`;
 }
 
+export function isSeedanceExtendedModel(modelId: string): boolean {
+  return /seedance-2-[56]/i.test(modelId);
+}
+
 export function clampSeedanceDurationSec(modelId: string, durationSec: number): number {
-  const maxSec = /seedance-2-5/i.test(modelId) ? 30 : 15;
+  const maxSec = isSeedanceExtendedModel(modelId) ? 30 : 15;
   return Math.max(4, Math.min(maxSec, Math.ceil(durationSec || 5)));
 }
 
@@ -59,7 +64,7 @@ export async function testSeedanceConnectivity(
   try {
     const res = await fetcher(`${apiRoot}/contents/generations/tasks?page_size=1`, {
       method: "GET",
-      headers: { Authorization: `Bearer ${input.apiKey.trim()}` },
+      headers: { Authorization: `Bearer ${input.apiKey.trim()}`, "Accept-Encoding": "identity" },
       signal: AbortSignal.timeout(15_000),
     });
     const latencyMs = Date.now() - started;
@@ -82,7 +87,7 @@ export async function testSeedanceConnectivity(
     // Fallback read-only GET /models for relay gateways that don't expose list tasks
     const fallback = await fetcher(`${apiRoot}/models`, {
       method: "GET",
-      headers: { Authorization: `Bearer ${input.apiKey.trim()}` },
+      headers: { Authorization: `Bearer ${input.apiKey.trim()}`, "Accept-Encoding": "identity" },
       signal: AbortSignal.timeout(15_000),
     });
     const totalLatency = Date.now() - started;
@@ -127,7 +132,13 @@ export async function submitSeedanceVideoTask(
     referenceVideoBase64?: string | null;
     referenceVideoMime?: string;
     generateAudio?: boolean;
-    resolution?: "480p" | "720p" | "1080p";
+    resolution?: "480p" | "720p" | "1080p" | "4k";
+    /** Seedance 2.5/2.6 low-cost 480p draft preview mode (`draft: true`). */
+    draft?: boolean;
+    /** Upgrade a previously generated 480p draft task into full 1080p/4k render (`type: "draft_task"`). */
+    draftTaskId?: string | null;
+    /** Request native lossless last-frame PNG URL in task completion payload. */
+    returnLastFrame?: boolean;
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ taskId: string }> {
@@ -136,56 +147,66 @@ export async function submitSeedanceVideoTask(
   const duration = clampSeedanceDurationSec(input.modelId, input.durationSec);
   const mode = input.videoGenMode ?? (input.lastFrameBase64 ? "first_last" : "first_frame");
 
-  const content: Array<Record<string, unknown>> = [
-    { type: "text", text: input.prompt },
-  ];
-
+  const content: Array<Record<string, unknown>> = [];
   let hasFrameAnchor = false;
-  if (mode === "multimodal_ref") {
-    for (const ref of (input.referenceImages ?? []).slice(0, 9)) {
-      content.push({
-        type: "image_url",
-        image_url: { url: `data:${ref.mime || "image/jpeg"};base64,${ref.base64}` },
-        role: "reference_image",
-      });
-    }
-    if (input.referenceVideoBase64) {
-      const vMime = input.referenceVideoMime || "video/mp4";
-      content.push({
-        type: "video_url",
-        video_url: { url: `data:${vMime};base64,${input.referenceVideoBase64}` },
-        role: "reference_video",
-      });
-    }
+  if (input.draftTaskId?.trim()) {
+    content.push({ type: "draft_task", draft_task: { id: input.draftTaskId.trim() } });
   } else {
-    if (input.imageBase64) {
-      hasFrameAnchor = true;
-      const mime = input.imageMime || "image/jpeg";
-      content.push({
-        type: "image_url",
-        image_url: { url: `data:${mime};base64,${input.imageBase64}` },
-        role: "first_frame",
-      });
-    }
-    if (mode === "first_last" && input.lastFrameBase64 && input.imageBase64) {
-      const lastMime = input.lastFrameMime || "image/jpeg";
-      content.push({
-        type: "image_url",
-        image_url: { url: `data:${lastMime};base64,${input.lastFrameBase64}` },
-        role: "last_frame",
-      });
+    content.push({ type: "text", text: input.prompt });
+    if (mode === "multimodal_ref") {
+      for (const ref of (input.referenceImages ?? []).slice(0, 9)) {
+        content.push({
+          type: "image_url",
+          image_url: { url: `data:${ref.mime || "image/jpeg"};base64,${ref.base64}` },
+          role: "reference_image",
+        });
+      }
+      if (input.referenceVideoBase64) {
+        const vMime = input.referenceVideoMime || "video/mp4";
+        content.push({
+          type: "video_url",
+          video_url: { url: `data:${vMime};base64,${input.referenceVideoBase64}` },
+          role: "reference_video",
+        });
+      }
+    } else {
+      if (input.imageBase64) {
+        hasFrameAnchor = true;
+        const mime = input.imageMime || "image/jpeg";
+        content.push({
+          type: "image_url",
+          image_url: { url: `data:${mime};base64,${input.imageBase64}` },
+          role: "first_frame",
+        });
+      }
+      if (mode === "first_last" && input.lastFrameBase64 && input.imageBase64) {
+        const lastMime = input.lastFrameMime || "image/jpeg";
+        content.push({
+          type: "image_url",
+          image_url: { url: `data:${lastMime};base64,${input.lastFrameBase64}` },
+          role: "last_frame",
+        });
+      }
     }
   }
 
   const body: Record<string, unknown> = {
     model: input.modelId || "doubao-seedance-2-0-260128",
     content,
-    ratio: hasFrameAnchor ? "adaptive" : input.aspectRatio,
-    duration,
     watermark: false,
   };
-  if (input.resolution) {
+  if (!input.draftTaskId?.trim()) {
+    body.ratio = hasFrameAnchor ? "adaptive" : input.aspectRatio;
+    body.duration = duration;
+  }
+  if (input.draft && !input.draftTaskId?.trim()) {
+    body.draft = true;
+    body.resolution = "480p";
+  } else if (input.resolution) {
     body.resolution = input.resolution;
+  }
+  if (input.returnLastFrame) {
+    body.return_last_frame = true;
   }
   if (input.generateAudio !== undefined) {
     body.generate_audio = input.generateAudio;
@@ -198,6 +219,7 @@ export async function submitSeedanceVideoTask(
       headers: {
         Authorization: `Bearer ${input.apiKey.trim()}`,
         "Content-Type": "application/json",
+        "Accept-Encoding": "identity",
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(35_000),
@@ -240,7 +262,7 @@ export async function querySeedanceVideoTask(
   try {
     res = await fetcher(endpoint, {
       method: "GET",
-      headers: { Authorization: `Bearer ${input.apiKey.trim()}` },
+      headers: { Authorization: `Bearer ${input.apiKey.trim()}`, "Accept-Encoding": "identity" },
       signal: AbortSignal.timeout(20_000),
     });
   } catch (err) {
@@ -257,8 +279,8 @@ export async function querySeedanceVideoTask(
   const json = JSON.parse(rawText || "{}") as {
     id?: string;
     status?: string;
-    content?: { video_url?: string };
-    output?: { video_url?: string };
+    content?: { video_url?: string; last_frame_url?: string };
+    output?: { video_url?: string; last_frame_url?: string };
     error?: { message?: string } | string;
     message?: string;
   };
@@ -273,12 +295,13 @@ export async function querySeedanceVideoTask(
           : "running";
 
   const videoUrl = json.content?.video_url ?? json.output?.video_url ?? null;
+  const lastFrameUrl = json.content?.last_frame_url ?? json.output?.last_frame_url ?? null;
   const errorMessage =
     typeof json.error === "string"
       ? json.error
       : json.error?.message ?? json.message ?? null;
 
-  return { taskId: input.taskId, status, videoUrl, errorMessage };
+  return { taskId: input.taskId, status, videoUrl, lastFrameUrl, errorMessage };
 }
 
 export async function pollAndDownloadSeedanceVideo(

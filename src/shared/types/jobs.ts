@@ -142,6 +142,16 @@ export type ImageTargetRole = "first_frame" | "end_frame";
 export type AntiDriftCompileTrack = "negative_channel" | "positive_only";
 export type VideoQualityTier = "draft" | "final";
 
+export type PreprodCheckStatus = "passed" | "warning" | "blocked" | "not_evaluated";
+export type PreprodCheckRepairStage = "script" | "cast" | "storyboard" | "model_center";
+export type PreprodCheckItem = {
+  id: string;
+  label: string;
+  status: PreprodCheckStatus;
+  detail: string;
+  repairStage?: PreprodCheckRepairStage;
+};
+
 export type LockedGenerationInput = {
   storyFactBinding?: import("./story-facts").StoryFactBinding | null;
   visualSpecSnapshot?: import("./visual-spec").VisualSpecSnapshot;
@@ -152,6 +162,8 @@ export type LockedGenerationInput = {
   targetRole?: ImageTargetRole;
   videoGenMode?: VideoGenMode;
   qualityTier?: VideoQualityTier;
+  draftSourceTaskId?: string | null;
+  returnLastFrame?: boolean;
   firstFrameMediaPath: string | null;
   firstFrameMediaSha256?: string | null;
   lastFrameMediaPath?: string | null;
@@ -199,6 +211,7 @@ export type GenerationPlan = {
   missingRequiredRefs?: MissingRequiredRefSummary[];
   modelPolicyNotice?: string | null;
   storyFactNotice?: string;
+  preprodChecks?: PreprodCheckItem[];
   videoGenMode?: VideoGenMode;
   firstFramePath?: string | null;
   lastFramePath?: string | null;

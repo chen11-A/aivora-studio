@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { LockedGenerationInput } from "../../shared/types/jobs";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
@@ -83,15 +83,21 @@ export function loadLockedReferenceVideo(
   if (!absPath || !existsSync(absPath)) {
     throw new Error("已确认的运镜/特效参考视频文件已不存在，已拦截发送，请重新确认。");
   }
-  const bytes = readFileSync(absPath);
+  const fd = openSync(absPath, "r");
+  let bytes: Buffer;
+  try {
+    if (fstatSync(fd).size > MAX_REF_VIDEO_BYTES) {
+      throw new Error("参考视频超过 25MB 传输上限，请裁剪为 3–10 秒短片段后再试。");
+    }
+    bytes = readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
   if (locked.referenceVideoMediaSha256) {
     const actualSha = createHash("sha256").update(bytes).digest("hex");
     if (actualSha !== locked.referenceVideoMediaSha256) {
       throw new Error("参考视频文件内容已变化，已拦截发送，请重新确认后再生成。");
     }
-  }
-  if (statSync(absPath).size > MAX_REF_VIDEO_BYTES) {
-    throw new Error("参考视频超过 25MB 传输上限，请裁剪为 3–10 秒短片段后再试。");
   }
   const ext = path.extname(absPath).toLowerCase();
   const mime = ext === ".webm" ? "video/webm" : ext === ".mov" ? "video/quicktime" : "video/mp4";

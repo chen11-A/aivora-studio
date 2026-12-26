@@ -33,6 +33,7 @@ import {
   writeExternalPackManifest,
 } from "./external-pack-provenance";
 import { exportShotSpatialGuidesToPack } from "./spatial-pack-helper";
+import { enrichChineseExternalPrompt, prepareExternalPackRefAssets } from "./external-pack-refs";
 
 export { parseShotIndexFromFilename } from "./external-pack-provenance";
 
@@ -104,6 +105,7 @@ export function exportExternalShotPack(input: {
   rmSync(spatialDir, { recursive: true, force: true });
   mkdirSync(framesDir, { recursive: true });
   mkdirSync(dropDir, { recursive: true });
+  const refAssets = prepareExternalPackRefAssets({ workspace: input.workspace, projectDir: input.projectDir, packOutputDir: outputDir });
 
   let copiedFirstFramesCount = 0;
   let missingFirstFramesCount = 0;
@@ -161,7 +163,15 @@ export function exportExternalShotPack(input: {
       shotNumPadded: num,
       safeTitle,
     });
+    const refBundle = refAssets.resolveForShot(shot, firstFrameFilesByShotId[shot.id] ?? null);
     const prepared = injectLockedReferences(input.workspace, input.projectDir, shot, null);
+    const chinesePrompt = enrichChineseExternalPrompt(
+      input.workspace,
+      shot,
+      epShots[episodeIndex - 2] ?? null,
+      prepared.finalPrompt,
+      refBundle.slotHints,
+    );
     const flowRes = formatFlowPromptForShot({ workspace: input.workspace, shot, mode: "auto" });
     flowPromptsByShotId.set(shot.id, flowRes.prompt);
     const refSummary =
@@ -172,6 +182,7 @@ export function exportExternalShotPack(input: {
       `## 镜 ${num} · ${shot.title}`,
       `- **建议回流文件名**：\`${num}.mp4\` 或 \`${num}_v2.mp4\``,
       `- **对应首帧**：\`${frameNote}\``,
+      ...(refBundle.slotHints.length > 0 ? [`- **随包参考资产槽位**：${refBundle.slotHints.join("；")}`] : []),
       ...(spatialGuide.refVideoRelNote ? [`- **3D 运镜/走位参考视频**：\`${spatialGuide.refVideoRelNote}\``] : []),
       ...(spatialGuide.endFrameRelNote ? [`- **对应目标尾帧**：\`${spatialGuide.endFrameRelNote}\``] : []),
       ...(spatialGuide.staleBlockingWarning ? [`- **3D 沙盘提示**：${spatialGuide.staleBlockingWarning}`] : []),
@@ -183,7 +194,7 @@ export function exportExternalShotPack(input: {
         : []),
       `- **中文提示词（即梦 / 可灵推荐）**：`,
       "```text",
-      prepared.finalPrompt,
+      chinesePrompt,
       "```",
       flowRes.usedPerformanceSheet ? "- **单镜表演单提示词（Google Flow / Veo）**：" : "- **Flow 提示词（Google Flow / Veo）**：",
       "```text",
@@ -195,11 +206,12 @@ export function exportExternalShotPack(input: {
     txtLines.push(
       `[镜 ${num}] ${shot.title} (${shot.scale} / ${shot.cameraMove} / ${shot.durationSec}s)`,
       `首帧图: ${frameNote}`,
+      ...(refBundle.slotHints.length > 0 ? [`随包参考资产: ${refBundle.slotHints.join(" | ")}`] : []),
       ...(spatialGuide.refVideoRelNote ? [`3D空间走位参考: ${spatialGuide.refVideoRelNote}`] : []),
       ...(spatialGuide.endFrameRelNote ? [`目标尾帧: ${spatialGuide.endFrameRelNote}`] : []),
       `回流命名: ${num}.mp4`,
       ...(flowRes.skippedStaleSheet ? ["表演单状态: 待复核（已按原提示词导出，未自动沿用旧单）"] : []),
-      `中文提示词: ${prepared.finalPrompt.replace(/\n+/g, " ")}`,
+      `中文提示词: ${chinesePrompt.replace(/\n+/g, " ")}`,
       `Flow提示词: ${flowRes.prompt}`,
       "------------------------------------------------------------",
       "",
@@ -231,6 +243,7 @@ export function exportExternalShotPack(input: {
 
   const skipSummary =
     excludedParts.length > 0 ? `，已自动过滤 ${excludedParts.join("、")}并保留原镜号` : "";
+  const refAssetNote = refAssets.totalCopiedRefs() > 0 ? `、${refAssets.totalCopiedRefs()} 张锁定参考资产` : "";
   const missingSummary = missingFirstFramesCount > 0
     ? `；${missingFirstFramesCount} 镜没有真实首帧，用首帧或续拍模式前请先补图`
     : "";
@@ -242,7 +255,7 @@ export function exportExternalShotPack(input: {
     excludedSkipCount,
     copiedFirstFramesCount,
     missingFirstFramesCount,
-    message: `已导出 ${targetEntries.length} 镜视频外采包（含 ${copiedFirstFramesCount} 张真实首帧图${skipSummary}）${missingSummary}`,
+    message: `已导出 ${targetEntries.length} 镜视频外采包（含 ${copiedFirstFramesCount} 张真实首帧图${refAssetNote}${skipSummary}）${missingSummary}`,
   };
 }
 

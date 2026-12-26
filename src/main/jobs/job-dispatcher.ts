@@ -105,11 +105,17 @@ export async function dispatchGenerationJob(ctx: {
     };
   }
 
-  // 2. Kling official async video (supports optional image_tail for first_last mode)
+  // 2. Kling official async video (supports optional image_tail for first_last mode, v3/v4 audio & elements)
   if (plan.kind === "video" && snapshot.protocol === "kling-video") {
-    const refImg = await loadLockedReferenceImage(projectDir, locked);
+    const mode = locked.videoGenMode ?? "first_frame";
+    const isKlingV3 = /kling-v[34]/i.test(snapshot.modelId);
+    const refImg = mode !== "multimodal_ref" ? await loadLockedReferenceImage(projectDir, locked) : null;
     const tailImg =
-      locked.videoGenMode === "first_last" ? await loadLockedLastFrameImage(projectDir, locked) : null;
+      mode === "first_last" ? await loadLockedLastFrameImage(projectDir, locked) : null;
+    const elementRefs =
+      mode === "multimodal_ref" && isKlingV3
+        ? await loadLockedReferenceImages(projectDir, locked)
+        : [];
     const submitted = await submitKlingVideoTask(
       {
         baseUrl: creds.trustedBaseUrl,
@@ -123,6 +129,8 @@ export async function dispatchGenerationJob(ctx: {
         imageBase64: refImg?.base64 ?? null,
         imageTailBase64: tailImg?.base64 ?? null,
         qualityMode: locked.qualityTier === "draft" ? "std" : undefined,
+        audio: locked.nativeAudioEnabled === undefined ? undefined : locked.nativeAudioEnabled ? "native" : "off",
+        elementImages: elementRefs.length > 0 ? elementRefs.map((r) => r.base64) : undefined,
       },
       fetcher,
     );
@@ -145,7 +153,7 @@ export async function dispatchGenerationJob(ctx: {
     return { target: "shot-take", kind: "video", media, message: "视频生成成功并已自动拉回本地保存" };
   }
 
-  // 3. Volcengine Ark Seedance 2.0 / 2.5 official async video (first_frame / first_last / multimodal_ref)
+  // 3. Volcengine Ark Seedance 2.0 / 2.5 / 2.6 official async video (first_frame / first_last / multimodal_ref / draft upscale)
   if (plan.kind === "video" && snapshot.protocol === "seedance-video") {
     const mode = locked.videoGenMode ?? "first_frame";
     const refImg = mode !== "multimodal_ref" ? await loadLockedReferenceImage(projectDir, locked) : null;
@@ -154,6 +162,7 @@ export async function dispatchGenerationJob(ctx: {
       mode === "multimodal_ref" ? await loadLockedReferenceImages(projectDir, locked) : [];
     const refVideo =
       mode === "multimodal_ref" ? loadLockedReferenceVideo(projectDir, locked) : null;
+    const isExtended = /seedance-2-[56]/i.test(snapshot.modelId);
 
     const submitted = await submitSeedanceVideoTask(
       {
@@ -173,6 +182,9 @@ export async function dispatchGenerationJob(ctx: {
         referenceVideoMime: refVideo?.mime ?? "video/mp4",
         generateAudio: locked.nativeAudioEnabled,
         resolution: locked.qualityTier === "draft" ? "480p" : undefined,
+        draft: locked.qualityTier === "draft" && isExtended && !locked.draftSourceTaskId ? true : undefined,
+        draftTaskId: locked.draftSourceTaskId ?? undefined,
+        returnLastFrame: locked.returnLastFrame ?? undefined,
       },
       fetcher,
     );

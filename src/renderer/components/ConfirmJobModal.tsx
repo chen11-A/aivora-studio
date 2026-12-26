@@ -7,6 +7,7 @@ import { useAiGenerationStore } from "../store/useAiGenerationStore";
 import { useStudioStore } from "../store/useStudioStore";
 import { getDesktopClient } from "../lib/desktop-client";
 import { ModalShell } from "./ui/OverlayShell";
+import { PreprodCheckList } from "./PreprodCheckList";
 
 /** Only request a locked project-relative image through the confined app media protocol. */
 function LockedReferenceThumbnail({ projectId, relativePath }: { projectId: string; relativePath: string }) {
@@ -258,6 +259,15 @@ export function ConfirmJobModal() {
               </div>
             )}
           </div>
+
+          <PreprodCheckList
+            checks={activePlan.preprodChecks}
+            onRepair={(stage) => {
+              close();
+              if (stage === "model_center") setModelCenterOpen(true);
+              else void setStage(stage);
+            }}
+          />
 
           {!activePlan.canRun && (
             <div className="rounded-xl bg-[var(--accent-amber-soft)] border border-[var(--accent-amber-border)] p-3 text-[12px] text-[var(--accent-amber-ink)] flex items-start gap-2">

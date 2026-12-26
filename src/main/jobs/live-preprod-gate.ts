@@ -22,6 +22,12 @@ export type LivePreprodEnrichment = {
   continuityPromptSuffix: string;
   suppressLipSync: boolean;
   inheritTailFromShotId: string | null;
+  audit?: {
+    hasV2PreprodState: boolean;
+    hasSceneContinuity: boolean;
+    stageGatePassed: boolean | null;
+    stageGateBlocker: string | null;
+  };
 };
 
 /**
@@ -59,6 +65,8 @@ export function checkRequiredReferenceUploadSupport(input: {
       uploadedItems = input.orderedReferenceItems.slice(0, 9);
     } else if (input.protocol === "gemini-official" || input.protocol === "comfy-worker") {
       uploadedItems = input.orderedReferenceItems.slice(0, 6);
+    } else if (input.protocol === "kling-video" && /kling-v[34]/i.test(input.modelId)) {
+      uploadedItems = input.orderedReferenceItems.slice(0, 4);
     } else {
       uploadedItems = [];
     }
@@ -434,5 +442,11 @@ export function evaluateLivePreprodForShot(params: {
     // An authored back-facing/off-screen direction can veto lip-sync. Legacy missing IDs are not a veto.
     suppressLipSync: kind === "video" && readShotSpecLipsync(dbState.shotSpecById.get(shot.id)) === false,
     inheritTailFromShotId: effectiveInheritTailFromShotId,
+    audit: {
+      hasV2PreprodState: dbState.hasV2PreprodState,
+      hasSceneContinuity: Boolean(dbState.continuityState),
+      stageGatePassed: kind === "video" && dbState.hasV2PreprodState ? blockingReason === null : null,
+      stageGateBlocker: blockingReason,
+    },
   };
 }

@@ -10,6 +10,7 @@ export type SeedanceContentRole =
 
 export type SeedanceContentItem =
   | { type: "text"; text: string }
+  | { type: "draft_task"; draft_task: { id: string } }
   | { type: "image_url"; role: "first_frame" | "last_frame" | "reference_image"; url: string }
   | { type: "video_url"; role: "reference_video"; url: string }
   | { type: "audio_url"; role: "reference_audio"; url: string };
@@ -19,7 +20,7 @@ export type ProviderPreflightVerdict<T = undefined> =
   | { ok: false; code: string; reason: string };
 
 /**
- * M01: Volcengine Ark Seedance 2.0 / 2.5 official pre-flight contract validator (0 network calls).
+ * M01: Volcengine Ark Seedance 2.0 / 2.5 / 2.6 official pre-flight contract validator (0 network calls).
  * - Validates `content[].role` (`first_frame`, `last_frame`, `reference_image/video/audio`).
  * - Enforces mutual exclusion between first/last frame mode and multimodal reference inputs.
  * - Enforces `ratio: "adaptive"` when using first/last frame mode.
@@ -71,7 +72,7 @@ export function validateSeedanceContract(input: {
     };
   }
 
-  const maxSec = /seedance-2-5/i.test(input.modelId) ? 30 : 15;
+  const maxSec = /seedance-2-[56]/i.test(input.modelId) ? 30 : 15;
   if (input.durationSec < 4 || input.durationSec > maxSec) {
     return {
       ok: false,
