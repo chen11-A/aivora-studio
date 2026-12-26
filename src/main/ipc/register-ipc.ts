@@ -425,6 +425,7 @@ export function registerIpcHandlers(deps: {
     deps.oauth.startLogin(providerId),
   );
   handle(IPC_CHANNELS.REFRESH_CHATGPT_MODELS, () => deps.oauth.refreshChatGptModels());
+  handle(IPC_CHANNELS.REFRESH_OAUTH_MODELS, (providerId: OAuthProviderId) => deps.oauth.refreshOAuthModels(providerId));
   handle(IPC_CHANNELS.OAUTH_DISCONNECT, (providerId: OAuthProviderId) =>
     deps.oauth.disconnect(providerId),
   );

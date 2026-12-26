@@ -300,6 +300,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       return structuredClone(modelCenter);
     },
     refreshChatGptModels: async () => ({ ok: false, models: [], message: "请在桌面端刷新已授权账号的模型目录" }),
+    refreshOAuthModels: async () => ({ ok: false, models: [], message: "请在桌面端刷新已授权账号的模型目录" }),
     oauthStartLogin: async (providerId) => ({ ok: false, providerId, status: "disconnected", message: "请在桌面端打开系统浏览器完成网页 OAuth 授权" }),
     oauthDisconnect: async () => ({ ok: true, message: "已断开授权" }),
     proposeScreenplayDraft: async () => ({ ok: false, message: "请在桌面端使用已配置的剧本模型。" }),
