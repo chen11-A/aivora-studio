@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
+import {
+  closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync,
+  openSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync,
+} from "node:fs";
 import path from "node:path";
 import type {
   V33QuarantineJournalItem,
@@ -10,9 +13,11 @@ import type {
   V33QuarantineStatus,
 } from "../../shared/types/v33-safety-ipc";
 import {
+  formatStatIdentity,
   inspectFileFull,
   isSafeFileSegment,
   moveFileNonOverwriting,
+  resolveConfinedExistingDir,
   resolveConfinedFilePath,
 } from "./asset-cleanup-fs";
 import { cleanupPathKey } from "./asset-cleanup-staging";
@@ -82,9 +87,62 @@ function restoreWithConflictPolicy(
   return { ok: false, reason: "无法分配不冲突的恢复文件名" };
 }
 
-function buildPurgeToken(realProjectDir: string, eligible: V33QuarantineJournalItem[]): string {
+type InspectedJournalItem = V33QuarantineJournalItem & { fileIdentity: string };
+type InspectedPreview = Omit<V33QuarantinePurgePreview, "eligible"> & { eligible: InspectedJournalItem[] };
+const PENDING_PURGE = "purge-pending-";
+
+function isQuarantineEntry(batchId: string, relativePath: string): boolean {
+  const name = path.posix.basename(relativePath);
+  return isSafeFileSegment(batchId) && isSafeFileSegment(name) && name.toLowerCase() !== "manifest.json" &&
+    !batchId.includes(":") && !name.includes(":") && relativePath === `.asset-quarantine/${batchId}/${name}`;
+}
+
+/**
+ * Only unlink inside a fresh private directory after checking the moved file
+ * against the reviewed identity. A new arrival at the old name is untouched.
+ * Interrupted or mismatched moves stay visible as manual-review batches.
+ */
+function removeReviewedFile(realRoot: string, db: SqliteDriver, item: InspectedJournalItem): boolean {
+  if (!item.fileIdentity || !isQuarantineEntry(item.batchId, item.quarantineRelPath)) return false;
+  const source = resolveConfinedFilePath(realRoot, item.quarantineRelPath);
+  const quarantine = resolveConfinedExistingDir(realRoot, ".asset-quarantine");
+  if (!source || !quarantine) return false;
+  let staging: string | undefined;
+  let fd: number | undefined;
+  try {
+    fd = openSync(source, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const held = fstatSync(fd, { bigint: true });
+    if (!held.isFile() || held.nlink !== 1n || formatStatIdentity(held) !== item.fileIdentity) return false;
+    staging = mkdtempSync(path.join(quarantine, PENDING_PURGE));
+    const staged = path.join(staging, item.name);
+    const stagedRel = `.asset-quarantine/${path.basename(staging)}/${item.name}`;
+    if (resolveConfinedExistingDir(quarantine, path.basename(staging)) !== staging ||
+        formatStatIdentity(lstatSync(source, { bigint: true })) !== item.fileIdentity) return false;
+    renameSync(source, staged);
+    if (resolveConfinedFilePath(realRoot, stagedRel) !== staged) return false;
+    const moved = inspectFileFull(staged, true);
+    if (!moved || moved.fileIdentity !== item.fileIdentity || moved.sha256 !== item.sha256.toLowerCase()) return false;
+    const refs = collectProjectMediaReferences(realRoot, db);
+    if (refs.referenced.has(cleanupPathKey(item.originalRelPath)) ||
+        refs.referencedIdentities.has(`${moved.dev}:${moved.ino}`)) return false;
+    if (resolveConfinedFilePath(realRoot, stagedRel) !== staged ||
+        formatStatIdentity(fstatSync(fd, { bigint: true })) !== item.fileIdentity ||
+        formatStatIdentity(lstatSync(staged, { bigint: true })) !== item.fileIdentity) return false;
+    unlinkSync(staged);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+    if (staging) {
+      try { rmdirSync(staging); } catch { /* A nonempty staging directory is recoverable. */ }
+    }
+  }
+}
+
+function buildPurgeToken(realProjectDir: string, eligible: InspectedJournalItem[]): string {
   const payload = eligible
-    .map((item) => ({ id: item.id, sha256: item.sha256, quarantineRelPath: item.quarantineRelPath }))
+    .map((item) => ({ id: item.id, sha256: item.sha256, fileIdentity: item.fileIdentity, quarantineRelPath: item.quarantineRelPath }))
     .sort((a, b) => a.id.localeCompare(b.id));
   return createHash("sha256")
     .update(JSON.stringify({ dir: realProjectDir, entries: payload }))
@@ -100,7 +158,7 @@ export function listQuarantineJournal(
   projectDir: string,
   db: SqliteDriver,
   options?: { retentionDays?: number; includeHistory?: boolean; nowMs?: number },
-): V33QuarantineJournalItem[] {
+): InspectedJournalItem[] {
   ensureV33SafetyTables(db);
   const realProjectDir = realpathSync.native(path.resolve(projectDir));
   const retentionDays = Math.max(0, options?.retentionDays ?? DEFAULT_QUARANTINE_RETENTION_DAYS);
@@ -115,12 +173,13 @@ export function listQuarantineJournal(
   );
 
   const trackedPaths = new Set(rows.map((r) => cleanupPathKey(r.quarantine_rel_path)));
-  const items: V33QuarantineJournalItem[] = [];
+  const items: InspectedJournalItem[] = [];
 
   for (const row of rows) {
     const abs = resolveConfinedFilePath(realProjectDir, row.quarantine_rel_path);
     const disk = abs ? inspectFileFull(abs, true) : null;
-    const integrityOk = Boolean(disk && disk.sha256 === row.sha256.toLowerCase());
+    const integrityOk = Boolean(disk && disk.sha256 === row.sha256.toLowerCase() &&
+      disk.fileIdentity === row.file_identity && isQuarantineEntry(row.batch_id, row.quarantine_rel_path));
     const origParts = row.original_rel_path.replaceAll("\\", "/").split("/").filter(Boolean);
     const conflicts = origParts.length > 0 && existsSync(path.join(realProjectDir, ...origParts));
     const referencedNow =
@@ -140,6 +199,7 @@ export function listQuarantineJournal(
       quarantineRelPath: row.quarantine_rel_path,
       size: disk?.size ?? row.size,
       sha256: row.sha256,
+      fileIdentity: disk?.fileIdentity ?? "",
       status,
       reason: row.reason,
       restoredRelPath: row.restored_rel_path,
@@ -161,6 +221,7 @@ export function listQuarantineJournal(
       if (!qStat.isSymbolicLink() && qStat.isDirectory()) {
         for (const batch of readdirSync(qRoot, { withFileTypes: true })) {
           if (batch.isSymbolicLink() || !batch.isDirectory() || !isSafeFileSegment(batch.name)) continue;
+          const interrupted = batch.name.startsWith(PENDING_PURGE);
           const batchDir = path.join(qRoot, batch.name);
           for (const entry of readdirSync(batchDir, { withFileTypes: true })) {
             if (entry.isSymbolicLink() || !entry.isFile() || !isSafeFileSegment(entry.name)) continue;
@@ -184,8 +245,9 @@ export function listQuarantineJournal(
               quarantineRelPath: qRel,
               size: disk.size,
               sha256: disk.sha256,
-              status: "quarantined",
-              reason: null,
+              fileIdentity: disk.fileIdentity,
+              status: interrupted ? "manual_review" : "quarantined",
+              reason: interrupted ? "永久删除中断或文件发生变化，已保留，请人工核对" : null,
               restoredRelPath: null,
               createdAt: createdIso,
               updatedAt: createdIso,
@@ -194,7 +256,7 @@ export function listQuarantineJournal(
               referencedNow,
               retentionDays,
               ageDays: Number((ageMs / MS_PER_DAY).toFixed(2)),
-              purgeEligible: !referencedNow && ageMs >= retentionMs,
+              purgeEligible: !interrupted && !referencedNow && ageMs >= retentionMs,
             });
           }
         }
@@ -295,7 +357,7 @@ export function previewPurgeQuarantinedAssets(
   projectDir: string,
   db: SqliteDriver,
   options?: { retentionDays?: number; nowMs?: number },
-): V33QuarantinePurgePreview {
+): InspectedPreview {
   const retentionDays = Math.max(0, options?.retentionDays ?? DEFAULT_QUARANTINE_RETENTION_DAYS);
   const realProjectDir = realpathSync.native(path.resolve(projectDir));
   const items = listQuarantineJournal(realProjectDir, db, {
@@ -304,13 +366,13 @@ export function previewPurgeQuarantinedAssets(
     nowMs: options?.nowMs,
   });
 
-  const eligible: V33QuarantineJournalItem[] = [];
+  const eligible: InspectedJournalItem[] = [];
   const blocked: Array<{ id: string; name: string; reason: string }> = [];
   for (const item of items) {
     if (item.purgeEligible) eligible.push(item);
     else if (item.status === "manual_review") blocked.push({ id: item.id, name: item.name, reason: "标记为需人工处理，禁止永久删除" });
     else if (item.referencedNow) blocked.push({ id: item.id, name: item.name, reason: "当前已被作品引用，禁止永久删除" });
-    else if (!item.integrityOk) blocked.push({ id: item.id, name: item.name, reason: "隔离文件缺失或 SHA-256 校验不通过" });
+    else if (!item.integrityOk) blocked.push({ id: item.id, name: item.name, reason: "隔离文件缺失、身份变化或 SHA-256 校验不通过" });
     else blocked.push({ id: item.id, name: item.name, reason: `隔离未满保留期（已隔离 ${item.ageDays} 天，需满 ${retentionDays} 天）` });
   }
 
@@ -361,18 +423,13 @@ export function purgeExpiredQuarantinedAssets(
   let purged = 0;
   let skipped = 0;
   let freedBytes = 0;
-  const touchedBatchDirs = new Set<string>();
 
   for (const id of input.entryIds) {
     const item = eligibleById.get(id);
-    const abs = item ? resolveConfinedFilePath(realProjectDir, item.quarantineRelPath) : null;
-    const disk = abs ? inspectFileFull(abs, true) : null;
-    if (!item || !abs || !disk || disk.sha256 !== item.sha256.toLowerCase()) {
+    if (!item || !removeReviewedFile(realProjectDir, db, item)) {
       skipped += 1;
       continue;
     }
-    unlinkSync(abs);
-    touchedBatchDirs.add(path.dirname(abs));
     if (!id.startsWith("legacy:")) {
       db.run(
         `UPDATE asset_quarantine_journal SET status = 'purged', updated_at = ? WHERE id = ?`,
@@ -381,19 +438,10 @@ export function purgeExpiredQuarantinedAssets(
       );
     }
     purged += 1;
-    freedBytes += disk.size;
+    freedBytes += item.size;
   }
 
-  for (const dir of touchedBatchDirs) {
-    try {
-      if (readdirSync(dir).filter((f) => f !== "manifest.json").length === 0) {
-        const manifest = path.join(dir, "manifest.json");
-        if (existsSync(manifest)) unlinkSync(manifest);
-        rmdirSync(dir);
-      }
-    } catch { /* ignore */ }
-  }
-
+  // A batch manifest was never part of the deletion approval. Retain it as an audit trail.
   return {
     ok: purged > 0,
     purged,
