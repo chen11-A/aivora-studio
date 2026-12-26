@@ -1,3 +1,4 @@
+import { saveSelections } from "./video-selection-journal";
 import { create } from "zustand";
 import type { EpisodeBgmCue, EpisodeSubtitleCue, Shot, UpdateShotInput } from "@shared/types/domain";
 import type { ShotSplitRestoreSnapshot } from "@shared/types/v24-ipc";
@@ -463,3 +464,14 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     set({ undoStack: [], redoStack: [], replaying: false });
   },
 }));
+
+useEditHistoryStore.subscribe((state, previous) => {
+  // enterWorkspace clears the in-memory stacks before loading the new project's journal.
+  if (!state.undoStack.length && !state.redoStack.length) return;
+  if (state.undoStack === previous.undoStack && state.redoStack === previous.redoStack) return;
+  const studio = useStudioStore.getState();
+  if (!studio.workspace) return;
+  const isVideo = (cmd: EditHistoryCommand) => cmd.kind === "take_select" && cmd.takeKind === "video";
+  if (![state.undoStack, state.redoStack, previous.undoStack, previous.redoStack].some(stack => stack.some(isVideo))) return;
+  if (!saveSelections(studio.workspace, state)) studio.showToast("未能保存版本切换记录，重启后可能无法撤销。");
+});
