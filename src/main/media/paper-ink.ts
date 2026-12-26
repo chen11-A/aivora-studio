@@ -4,7 +4,7 @@ import { resolveConfinedMediaPath } from "./media-protocol";
 import { mkdtemp, rm, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { atFrame, inkFrame, type PaperInk } from "../../shared/paper-ink";
+import { atFrame, inkFrame, inkTimeline, type PaperInk } from "../../shared/paper-ink";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { inspectLockedVideo } from "./locked-tail-video";
 
@@ -14,8 +14,10 @@ export async function renderPaperInk(source: string, p: PaperInk, save: (file: s
   const {width,height,count,keys} = p;
   const start=keys[0]!.frame, end=keys[keys.length-1]!.frame;
   if (width*height*count > 124416000 || end>=count ||
-    keys.some((k,i)=>k.mask.length!==keys[0]!.mask.length || (i>0 && keys[i-1]!.frame>=k.frame)))
-    throw Error("请缩短素材、按时间标记关键帧并保持遮挡点数量一致。");
+    keys.some((k,i)=>!!k.page!==!!keys[0]!.page || k.mask.length!==keys[0]!.mask.length || (i>0 && keys[i-1]!.frame>=k.frame)))
+    throw Error("请缩短素材、按时间标记关键帧并保持手指和压页标记一致。");
+  const timeline=inkTimeline(keys,count,p.readFrame);
+  const clock=paperClock(timeline);
   const check=async(file:string)=>{
     const info=await inspectLockedVideo(ffprobePath,file,true);
     if(info.width!==width || info.height!==height || info.count!==count) throw Error("视频尺寸或帧数与预览不符。");
@@ -45,7 +47,7 @@ export async function renderPaperInk(source: string, p: PaperInk, save: (file: s
     const graph=[
       "color=black:s="+width+"x"+height+":r=24,format=yuv420p[black]",
       "[black][1:v]alphamerge=shortest=1[ink]",
-      "[0:v:0][ink]overlay=eof_action=pass:format=yuv420:enable='between(n,"+start+","+end+")'[v]",
+      "[0:v:0][ink]overlay=eof_action=pass:format=yuv420:enable='between(n,"+start+","+end+")'"+clock+"[v]",
     ].join(";");
     await runMediaBinary(ffmpegPath,["-nostdin","-n","-v","error","-xerror","-filter_complex_threads","1",
       "-protocol_whitelist","file","-i",source,
@@ -55,6 +57,15 @@ export async function renderPaperInk(source: string, p: PaperInk, save: (file: s
     await check(out);
     return save(out);
   } finally { await rm(dir,{recursive:true,force:true}); }
+}
+
+// Select each distinct source once and stamp its first output tick. fps holds it until the next tick.
+export function paperClock(map:number[]) {
+  if(map.every((n,i)=>n===i)) return "";
+  const ticks=map.flatMap((n,i)=>map[i-1]===n?[]:[i]);
+  const keep=ticks.map(i=>"eq(n,"+map[i]+")").join("+");
+  const holds=ticks.flatMap((t,i)=>i && t-ticks[i-1]!>1 ? ["+"+(t-ticks[i-1]!-1)+"*gte(N,"+i+")"] : []).join("");
+  return ",select='"+keep+"',settb=1/24,setpts='N"+holds+"',fps=24,tpad=stop_mode=clone:stop="+map.length+",trim=end_frame="+map.length;
 }
 
 export function saveInkCandidate(dir: string, file: string, mediaSha256: string) {

@@ -4,6 +4,9 @@ const point = z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]);
 const key = z.object({
   frame: z.number().int().min(1).max(239),
   corners: z.array(point).length(4),
+  // Fraction of the laid-out sheet inside the marked quadrilateral. Never squeeze all glyphs into a sliver.
+  reveal: z.number().min(0).max(100).optional(),
+  page: z.tuple([point,point]).optional(),
   mask: z.array(point).refine(p => !p.length || p.length === 4),
 });
 export const PaperInkSchema = z.object({
@@ -11,6 +14,7 @@ export const PaperInkSchema = z.object({
   width: z.number().int().positive().max(1920), height: z.number().int().positive().max(1920),
   count: z.number().int().min(3).max(240),
   keys: z.array(key).min(2).max(48),
+  readFrame: z.number().int().min(1).max(239).optional(),
   text: z.string().min(1).max(80).refine(s => !!s.trim()),
   face: z.enum(["楷体", "宋体", "微软雅黑"]),
   size: z.number().int().min(12).max(128),
@@ -38,12 +42,17 @@ export function atFrame(keys: InkKey[], frame: number): InkKey | null {
   if (a.mask.length !== b.mask.length) throw Error("各关键帧请使用相同数量的遮挡点。");
   const mix = (p: Point[], q: Point[]) => p.map(([x,y],j): Point =>
     [x+(q[j]![0]-x)*t, y+(q[j]![1]-y)*t]);
-  return { frame, corners: mix(a.corners,b.corners), mask: mix(a.mask,b.mask) };
+  if (!!a.page !== !!b.page) throw Error("请为每一帧标记同一侧压页边线。");
+  const reveal = (a.reveal ?? 100)*(1-t)+(b.reveal ?? 100)*t;
+  const page = a.page && b.page ? mix(a.page,b.page) as [Point,Point] : undefined;
+  return { frame, corners: mix(a.corners,b.corners), mask: mix(a.mask,b.mask), reveal, page };
 }
 
 // Inverse of the four-point projection used by ContactFrameComparison.
 export function inkFrame(k: InkKey, texture: Uint8Array, width: number, height: number) {
   if (!convex(k.corners) || (k.mask.length && !convex(k.mask))) throw Error("四角或遮挡发生翻折，请顺时针重新标记。");
+  const fraction=(k.reveal ?? 100)/100;
+  if(k.page && !validEdge(k.page)) throw Error("压页边线必须从上到下，且不能重合。");
   const rows = k.corners.flatMap(([x,y], j) => {
     const u = Number(j===1 || j===2), v = Number(j>=2);
     return [[x,y,1,0,0,0,-u*x,-u*y,u], [0,0,0,x,y,1,-v*x,-v*y,v]];
@@ -60,19 +69,64 @@ export function inkFrame(k: InkKey, texture: Uint8Array, width: number, height: 
   }
   const [a,b,c,d,e,f,g,h]=rows.map(r=>r[8]!) as [number,number,number,number,number,number,number,number];
   const out=new Uint8Array(width*height);
+  if(!fraction) return out;
   const xs=k.corners.map(p=>p[0]*width), ys=k.corners.map(p=>p[1]*height);
   const right=Math.max(...xs), bottom=Math.max(...ys);
   for(let j=Math.floor(Math.min(...ys));j<bottom;j++) for(let i=Math.floor(Math.min(...xs));i<right;i++){
-    const x=(i+.5)/width, y=(j+.5)/height, w=g*x+h*y+1;
-    const u=(a*x+b*y+c)/w, v=(d*x+e*y+f)/w;
-    if(!(u>=0 && v>=0 && u<1 && v<1)) continue;
+    const x=(i+.5)/width, y=(j+.5)/height;
+    if(k.page) {
+      const [[x0,y0],[x1,y1]]=k.page;
+      if((x-x0)*(y1-y0)>=(y-y0)*(x1-x0)) continue;
+    }
     if(k.mask.length && k.mask.every(([px,py],n)=>{
       const [qx,qy]=k.mask[(n+1)%4]!;
       return (qx-px)*(y-py)>=(qy-py)*(x-px);
     })) continue;
-    out[j*width+i]=texture[Math.floor(v*256)*512+Math.floor(u*512)]!;
+    // Integrate the glyph over the pixel footprint so thin strokes survive moving subpixel boundaries.
+    let alpha=0;
+    for(let dy=-1;dy<=1;dy++) for(let dx=-1;dx<=1;dx++){
+      const xx=x+dx/(3*width), yy=y+dy/(3*height), w=g*xx+h*yy+1;
+      const u=(a*xx+b*yy+c)/w, v=(d*xx+e*yy+f)/w;
+      if(u>=0 && v>=0 && u<1 && v<1)
+        alpha+=texture[Math.floor(v*256)*512+Math.floor(u*fraction*512)]!;
+    }
+    out[j*width+i]=Math.round(alpha/9);
   }
   return out;
+}
+
+export function validEdge([[,top],[,bottom]]:[Point,Point]) {
+  return bottom-top>0.01;
+}
+
+// Estimate only the uninterrupted fully extended interval. Occlusion and reading speed still require playback.
+export function readingWindow(keys:InkKey[],count:number,text:string) {
+  const end=keys.at(-1)?.frame ?? -1;
+  let frames=0;
+  for(let n=end;n>=0;n--){
+    const k=atFrame(keys,n);
+    if(!k || (k.reveal ?? 100)<99.999) break;
+    frames++;
+  }
+  const target=Math.max(2,Math.ceil(text.replace(/[\s，。！？、]/g,"").length/4*10)/10);
+  const hold=frames && end===count-1 ? Math.min(3,Math.ceil(Math.max(0,target-frames/24)*10)/10) : 0;
+  return {frames,target,hold};
+}
+
+// Output index -> source index. Keep the first marked frame and both endpoints, preserving audio timestamps.
+export function inkTimeline(keys: InkKey[],count:number,readFrame?:number) {
+  const map=Array.from({length:count},(_,i)=>i);
+  if(readFrame===undefined) return map;
+  const start=keys[0]!.frame, end=count-1;
+  const full=count-readingWindow(keys,count,"").frames;
+  if(keys.at(-1)?.frame!==end || full>=end || readFrame>=full ||
+     !Number.isInteger(readFrame) || readFrame-start<Math.ceil((full-start)/3) || readFrame<=start ||
+     end-readFrame>4*(end-full)) throw Error("请用末帧结束标记，并保留足够抽取和停留帧。");
+  for(let i=start;i<=end;i++){
+    map[i]=i<readFrame ? start+Math.round((i-start)*(full-start)/(readFrame-start))
+      : full+Math.round((i-readFrame)*(end-full)/(end-readFrame));
+  }
+  return map;
 }
 
 // Flow returns record the protected source interval in the take's persisted provenance.

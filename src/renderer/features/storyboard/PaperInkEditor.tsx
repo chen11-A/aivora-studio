@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { atFrame, convex, inkFrame, PaperInkSchema, type InkKey, type PaperInk, type Point } from "@shared/paper-ink";
+import { atFrame, convex, inkFrame, readingWindow, validEdge, PaperInkSchema, type InkKey, type PaperInk, type Point } from "@shared/paper-ink";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { captureWorkspaceReply } from "../../store/studio-session";
 import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
@@ -22,6 +22,8 @@ function Editor({first,projectId,episodeId,shotId,takeId,sha,src}:Props) {
   const [mask,setMask]=useState(true), [text,setText]=useState("");
   const [face,setFace]=useState<PaperInk["face"]>("楷体");
   const [size,setSize]=useState(54), [x,setX]=useState(28), [y,setY]=useState(42);
+  const [page,setPage]=useState(false), [reveal,setReveal]=useState(100);
+  const [extra,setExtra]=useState(0);
   const [guides,setGuides]=useState(false);
   const [busy,setBusy]=useState(false), [message,setMessage]=useState("");
   const {width,height,count}=meta;
@@ -38,9 +40,17 @@ function Editor({first,projectId,episodeId,shotId,takeId,sha,src}:Props) {
     const data=ctx.getImageData(0,0,512,256).data;
     return Uint8Array.from({length:512*256},(_,i)=>Math.round(data[4*i+3]!*0.83));
   },[text,size,face,x,y]);
-  const needed=mask?8:4;
-  const marking={frame,corners:points.slice(0,4),mask:points.slice(4)};
-  const valid=points.length===needed && convex(marking.corners) && (!mask || convex(marking.mask));
+  const edgeAt=mask?8:4, needed=edgeAt+(page?2:0);
+  const marking:InkKey={frame,corners:points.slice(0,4),mask:points.slice(4,edgeAt),reveal,
+    page:page && points.length===needed ? [points[edgeAt]!,points[edgeAt+1]!] : undefined};
+  const valid=points.length===needed && convex(marking.corners) && (!mask || convex(marking.mask)) &&
+    (!marking.page || validEdge(marking.page));
+  const reading=readingWindow(keys,count,text);
+  const full=count-reading.frames, startFrame=keys[0]?.frame ?? full;
+  const limit=keys.at(-1)?.frame===count-1 && reading.frames>=2 ?
+    Math.max(0,Math.min(Math.floor((full-startFrame)*2/3),3*(reading.frames-1))) : 0;
+  const gain=Math.min(extra,limit);
+  const readFrame=gain?full-gain:undefined;
   const sample=atFrame(keys,frame);
   const preview=useMemo(()=>{
     const k=atFrame(keys,frame);
@@ -71,12 +81,13 @@ function Editor({first,projectId,episodeId,shotId,takeId,sha,src}:Props) {
     if(points.length || !preview || guides){
       draw(points.length?marking.corners:sample?.corners??[],"#00ddbb");
       draw(points.length?marking.mask:sample?.mask??[],"#ff7755");
+      draw(points.length?points.slice(edgeAt):sample?.page??[],"#ffc744");
     }
-  },[width,height,points,sample,preview,ready,guides,marking.corners,marking.mask]);
+  },[width,height,points,edgeAt,sample,preview,ready,guides,marking.corners,marking.mask]);
 
   function seek(n:number) {
     if(!video.current || n<first || n>=count || n===frame) return;
-    setPoints([]);setFrame(n);setReady(false);video.current.currentTime=(n+.25)/24;
+    setPoints([]);setReveal(Math.round(atFrame(keys,n)?.reveal??100));setFrame(n);setReady(false);video.current.currentTime=(n+.25)/24;
   }
   async function submit(){
     if(!texture || !preview?.some(a=>a>0) || !ready || points.length || busy || keys.length<2) return;
@@ -84,7 +95,7 @@ function Editor({first,projectId,episodeId,shotId,takeId,sha,src}:Props) {
     try{
       let binary="";
       for(let i=0;i<texture.length;i+=4096)binary+=String.fromCharCode(...texture.subarray(i,i+4096));
-      const paperInk=PaperInkSchema.parse({...meta,episodeId,takeId,sha,keys,face,size,x,y,text,alpha:btoa(binary)});
+      const paperInk=PaperInkSchema.parse({...meta,episodeId,takeId,sha,keys,readFrame,face,size,x,y,text,alpha:btoa(binary)});
       if(!await flushPendingSaves() || !reply.active() || !video.current ||
         useStudioStore.getState().activeShotId!==shotId || useStudioStore.getState().activeEpisodeId!==episodeId) throw Error("请先保存当前镜头，或重新打开候选。");
       const result=await getDesktopClient().retakeVideoSegment({projectId,shotId,paperInk,
@@ -126,12 +137,16 @@ function Editor({first,projectId,episodeId,shotId,takeId,sha,src}:Props) {
         <button type="button" disabled={!!points.length || frame>=count-1} onClick={()=>seek(frame+1)}>下一帧</button>
         第 {frame} 帧（从零计） · {(frame/24).toFixed(3)} 秒
       </div>
-      <label><input type="checkbox" checked={mask} disabled={!!keys.length || !!points.length} onChange={e=>setMask(e.target.checked)}/> 手指或压页遮挡区</label>
+      <label><input type="checkbox" checked={mask} disabled={!!keys.length || !!points.length} onChange={e=>setMask(e.target.checked)}/> 手指遮挡区</label>
+      <label><input type="checkbox" checked={page} disabled={!!keys.length || !!points.length} onChange={e=>setPage(e.target.checked)}/> 右侧书页遮挡</label>
+      <label>可见字幅 {reveal}% <input aria-label="可见字幅" type="range" min={0} max={100} value={reveal} onChange={e=>setReveal(+e.target.value)}/></label>
+      <p>标出当前能看到的信纸四角。向左抽出时逐帧增加可见字幅，字从左侧随纸露出。右侧书页沿边线裁字。修改后请保存本帧。</p>
       <label><input type="checkbox" checked={guides} onChange={e=>setGuides(e.target.checked)}/> 显示插值轮廓</label>
       <p>依次点击左上、右上、右下、左下。{points.length===needed?(valid?"可以保存当前帧。":"四角顺序错误或面积过小。"):
+        points.length>=edgeAt ? "右侧压页边线 · "+(points.length===edgeAt?"上端":"下端") :
         (points.length<4?"信纸":"前景遮挡")+" · "+["左上","右上","右下","左下"][points.length%4]}</p>
       <div className="flex gap-2 flex-wrap">
-        <button type="button" disabled={!sample || !!points.length} onClick={()=>{if(sample)setPoints([...sample.corners,...sample.mask]);}}>复制当前轮廓到标记</button>
+        <button type="button" disabled={!sample || !!points.length} onClick={()=>{if(sample)setPoints([...sample.corners,...sample.mask,...(sample.page??[])]);}}>复制当前轮廓到标记</button>
         <button type="button" onClick={()=>setPoints(points.slice(0,-1))}>撤回一点</button>
         <button type="button" onClick={()=>setPoints([])}>清空未存点</button>
         <button type="button" disabled={!ready || !valid || (keys.length>=48 && !keys.some(k=>k.frame===frame))}
@@ -145,6 +160,14 @@ function Editor({first,projectId,episodeId,shotId,takeId,sha,src}:Props) {
       </select>
       {([["字号",size,setSize,12,128],["横偏移",x,setX,0,500],["纵偏移",y,setY,0,244]] as const).map(([label,n,set,min,max])=>
         <label key={label}>{label} {n}<input type="range" value={n} min={min} max={max} onChange={e=>set(+e.target.value)}/></label>)}
+      {keys.length>=2 && <div className="space-y-1">
+        <p>当前源帧已存字幅 {Math.round(sample?.reveal??0)}%。按 1× 估算，连续完整字幅 {((reading.frames+gain)/24).toFixed(2)} 秒，参考阅读时间 {reading.target.toFixed(1)} 秒。遮挡与实际可读性请回放核对。</p>
+        {limit>0 && <label>镜内留读 · 多留 {gain} 帧
+          <input aria-label="镜内留读" type="range" min={0} max={limit} value={gain} onChange={e=>setExtra(+e.target.value)}/>
+          {gain>0 && <span>从第 {startFrame} 帧加快抽出，源帧 {full} 提前到第 {readFrame} 帧，放慢末段，片长和原声不变。标记窗口仍按源帧显示。</span>}
+        </label>}
+        {(reading.frames+gain)/24<reading.target && <p className="text-amber-400">阅读时间偏短。可在末尾保留两帧以上完整字幅并标到片尾，或在剪辑中另加末帧定格（会延长全片）。</p>}
+      </div>}
       <p>{!texture?"请输入文字，超出纸面请换行或缩小字号。":!preview?.some(a=>a>0)?"请定位到能看见文字的有效关键帧区间内预览。":"请逐帧检查文字和遮挡，确认后仅新增候选。"}</p>
       <button type="button" data-testid="paper-confirm" disabled={!ready || !preview?.some(a=>a>0) || !!points.length || keys.length<2} onClick={()=>void submit()}>
         {busy?"本地合成中…":"确认合成并加入候选"}
