@@ -1,3 +1,4 @@
+import { assertOrderEditable } from "../storage/order-permission";
 import { dialog, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -69,6 +70,7 @@ export function registerV24CinematicsIpc(deps: {
     (input: { projectId: string; episodeId: string; orderedShotIds: string[] }) => {
       try {
         deps.projects.withProjectDb(input.projectId, (db) => {
+          assertOrderEditable(deps.projects.openProject(input.projectId), input.episodeId, input.orderedShotIds);
           reorderEpisodeShotsInDb(db, input);
         });
         return {

@@ -121,13 +121,13 @@ export function assertGenerationCurrent(plan: GenerationPlan, snap: LockedProvid
   if (paused?.() || Date.now() >= expiresAt) throw new Error("任务已暂停或批准已过期，请重新确认。");
   assertBillingIdentity(config, snap, plan.projectId);
   const capability = plan.kind === "speech" ? "tts" : plan.kind;
-  const ws = plan.assetId || plan.lockedInput.seamContinuationOverride ? null : projects.openProject(plan.projectId);
+  const ws = plan.assetId ? null : projects.openProject(plan.projectId);
   const shot = ws?.shots.find(s => s.id === plan.shotId);
-  if (ws && shot && plan.kind === "image" && (shot.locked || isEpisodeFrozen(ws, shot.episodeId)))
-    throw new Error("本镜已锁定或分集已冻结，未提交生图请求。");
+  if (ws && (!shot || shot.locked || isEpisodeFrozen(ws, shot.episodeId)))
+    throw new Error("本镜缺失、已锁定或分集已冻结，未提交生成请求。");
   if (plan.creativeBasis && (!ws || !shot || plan.creativeBasis !== shotDecisionBasis(projects, ws, shot).creativeBasis))
     throw new Error("本镜的创作决定或样片依据已变化，请重新核对订单。");
-  const binding = shot?.modelOverride?.[capability] ?? config.getSnapshot().routing[capability];
+  const binding = (plan.lockedInput.seamContinuationOverride ? undefined : shot?.modelOverride?.[capability]) ?? config.getSnapshot().routing[capability];
   if (!binding || binding.source !== snap.source || binding.sourceId !== snap.sourceId ||
       binding.modelId !== snap.modelId || generationQuote(plan, snap) !== snap.approvedCents)
     throw new Error("模型、路由或报价已变化，请重新确认。");

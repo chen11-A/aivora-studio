@@ -1,3 +1,4 @@
+import { assertMoveEditable } from "./order-permission";
 import { assertSpatialTakeSelectable } from "./spatial-import-origin";
 import { saveShotEdit, saveAssetEdit, type GuardedEdit } from "./guarded-edits";
 import { randomUUID } from "node:crypto";
@@ -376,10 +377,10 @@ export class ProjectStore {
     return createShotInDb(this.getDb(input.projectId), input);
   }
   moveShot(input: { projectId: string; shotId: string; direction: "up" | "down" }): ProjectWorkspace {
+    assertMoveEditable(this.openProject(input.projectId), input.shotId, input.direction);
     moveShotInDb(this.getDb(input.projectId), input);
     return this.openProject(input.projectId);
   }
-
   deleteShot(input: { projectId: string; shotId: string }): ProjectWorkspace {
     deleteShotInDb(this.getDb(input.projectId), input);
     return this.openProject(input.projectId);
