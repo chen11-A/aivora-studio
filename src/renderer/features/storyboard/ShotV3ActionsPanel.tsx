@@ -255,6 +255,8 @@ export function ShotV3ActionsPanel(props: Parameters<typeof useShotV3ActionsPane
         <span className="text-[var(--text-muted)]">s</span>
         <RetakeWindowEditor model={model}
           key={JSON.stringify([workspace.dirPath, workspace.project.id, shot.id, shot.updatedAt, visualTake?.id,
+            workspace.shots.filter(s => s.episodeId === shot.episodeId)
+              .map(s => [s.id, s.orderIndex, s.seamTransitionType, s.seamTransitionSec]),
             visualTake?.mediaSha256, retakeIn, retakeOut, workspace.takes.filter(t => t.shotId === shot.id &&
               t.kind === "video").map(t => [t.id, t.mediaSha256, t.rejected, t.candidateReview?.revision])])} />
       </div>

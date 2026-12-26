@@ -33,6 +33,33 @@ export function retakeJoints(first: number, length: number, targetFirst: number,
   ];
 }
 
+// Convert the cut to whole, fully visible source frames. Each candidate start
+// shifts both event boundaries by the same amount. Never stretch the event.
+export function visibleStarts(shot: Shot, choice: RetakeChoice, range: RetakeWindow, shots?: readonly Shot[]) {
+  const bounds = alignedStarts(choice.frames, choice.length, range);
+  if (bounds.problem) return bounds;
+  const cut = resolveShotTrimWindow(shot);
+  const { targetFirst, fps } = choice;
+  const trim = (before: number, after: number) => ({
+    low: Math.max(bounds.low, targetFirst + range.actionLast -
+      Math.floor((cut.trimOutSec - after * cut.playbackRate) * fps + 1e-5)),
+    high: Math.min(bounds.high, targetFirst - 1 + range.actionFirst -
+      Math.ceil((cut.trimInSec + before * cut.playbackRate) * fps - 1e-5)),
+  });
+  const usable = trim(0, 0);
+  if (usable.low > usable.high) return { ...usable, problem: "当前裁点会截掉必保动作，请先调整范围或换片。" };
+  if (!shots) return { ...usable, problem: "" };
+  const ordered = shots.filter(s => s.episodeId === shot.episodeId).sort((a,b) => a.orderIndex - b.orderIndex);
+  const i = ordered.findIndex(s => s.id === shot.id);
+  if (i < 0) return { low: 0, high: -1, problem: "本镜位置已变，请重新选片。" };
+  // Conservative upper bound, not a second export planner. The actual handle can
+  // be shorter after clamping against the adjacent shot or extending speech.
+  const margin = (s?: Shot) => s && (s.seamTransitionType === "dissolve" || s.seamTransitionType === "dip_to_black")
+    ? Number(Math.max(.3, Math.min(.8, s.seamTransitionSec ?? .4)).toFixed(2)) : 0;
+  const safe = trim(margin(ordered[i-1]), ordered[i+1] ? Math.max(0, margin(shot) - cut.freezeTailSec) : 0);
+  return { ...safe, problem: safe.low > safe.high ? "必保动作可能落入转场，已暂停自动推荐。请手动定窗并连看实际剪回。" : "" };
+}
+
 // Nominal timeline only. Speech extension, holds and the final mixed cut
 // can move the outgoing overlap, so no approval follows from an empty list.
 export function retakeVisibility(shots: readonly Shot[], shot: Shot, choice: RetakeChoice, window: RetakeWindow) {
@@ -61,12 +88,15 @@ export function retakeVisibility(shots: readonly Shot[], shot: Shot, choice: Ret
 // inside the replaced span as a positive reference. Differences are RGB units
 // (0..255), not confidence, identity, semantics, optical flow or pass/fail.
 export function rankRetakeWindows(base: Uint8Array, patch: Uint8Array, stride: number,
-  targetFirst: number, length: number, window: RetakeWindow): RetakeRank[] {
+  targetFirst: number, length: number, window: RetakeWindow,
+  visible?: ReturnType<typeof visibleStarts>): RetakeRank[] {
   const count = base.length / stride, frames = patch.length / stride;
   if (![stride, count, frames, targetFirst].every(n => Number.isSafeInteger(n) && n > 0) ||
       targetFirst + length - 1 > count) throw Error("无法核对实际帧和补拍范围。");
-  const { low, high, problem } = alignedStarts(frames, length, window);
-  if (problem) throw Error(problem);
+  const bounds = alignedStarts(frames, length, window);
+  if (bounds.problem || visible?.problem) throw Error(bounds.problem || visible?.problem);
+  const low = Math.max(bounds.low, visible?.low ?? bounds.low), high = Math.min(bounds.high, visible?.high ?? bounds.high);
+  if (low > high) throw Error("无可见的完整动作窗口。");
   const before = targetFirst - 2, after = targetFirst - 1 + length;
   const boundaries = Number(before >= 0) + Number(after < count);
   if (!boundaries) throw Error("全镜都在替换范围内，没有保留邻帧可供排序。请手动选择起帧。");

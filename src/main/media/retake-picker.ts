@@ -5,7 +5,8 @@ import { sha256FileSyncChunked } from "../storage/cas-file";
 import { frameBoundary, localVideo, readFrameClock } from "./frame-clock";
 import { probeFfmpegStatus, runMediaBinaryBuffer } from "./ffmpeg-locator";
 import { validateRetakeFormat } from "./segment-retake";
-import { rankRetakeWindows, retakeJoints } from "../../shared/retake-ranking";
+import type { Shot } from "../../shared/types/domain";
+import { rankRetakeWindows, retakeJoints, visibleStarts } from "../../shared/retake-ranking";
 import type { bindRetakeSource } from "./retake-source";
 
 type Entry = {
@@ -80,10 +81,12 @@ export async function viewRetake(key: string, step: Extract<RetakeStep, { kind: 
   return { ok: true, frameUrl: "data:image/jpeg;base64," + stdout.toString("base64"), message: "已读取补片画面。" };
 }
 
-export async function rankRetake(key: string, step: Extract<RetakeStep, { kind: "rank" }>) {
+export async function rankRetake(key: string, step: Extract<RetakeStep, { kind: "rank" }>, shot: Shot, shots: readonly Shot[]) {
   const { ffmpegPath } = await probeFfmpegStatus();
   if (!ffmpegPath) throw Error("本机缺少 FFmpeg，无法比较接缝。");
   const { file, base, choice } = current(key, step.token);
+  const visible = visibleStarts(shot, choice, step.window, shots);
+  if (visible.problem) throw Error(visible.problem);
   const stride = 16 * 16 * 3;
   async function signatures(path: string, count: number) {
     const { stdout } = await runMediaBinaryBuffer(ffmpegPath!, ["-v", "error", "-nostdin", "-xerror", ...localVideo,
@@ -94,15 +97,18 @@ export async function rankRetake(key: string, step: Extract<RetakeStep, { kind: 
     return stdout;
   }
   const ranked = rankRetakeWindows(await signatures(base, choice.baseFrames!), await signatures(file, choice.frames),
-    stride, choice.targetFirst, choice.length, step.window);
+    stride, choice.targetFirst, choice.length, step.window, visible);
   current(key, step.token);
   return { ok: true, choice: { ...choice, ranked }, message: "已按原速标记和接缝画面差异排序。" };
 }
 
-export function consumeRetake(key: string, step: Extract<RetakeStep, { kind: "commit" }>) {
+export function consumeRetake(key: string, step: Extract<RetakeStep, { kind: "commit" }>, shot: Shot) {
   const entry = current(key, step.token);
   const issue = retakeWindowIssue(entry.choice.frames, entry.choice.length, step.window);
   if (issue) throw Error(issue);
+  const visible = visibleStarts(shot, entry.choice, step.window);
+  if (visible.problem || step.window.first < visible.low || step.window.first > visible.high)
+    throw Error(visible.problem || "当前起帧会使必保动作被裁掉，请重新选择。");
   const { source, length, targetFirst, baseFrames } = entry.choice;
   if (source && (step.checkedContinuity !== true ||
       retakeJoints(step.window.first, length, targetFirst, baseFrames!).some(joint =>

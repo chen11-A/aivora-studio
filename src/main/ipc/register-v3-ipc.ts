@@ -322,7 +322,7 @@ export function registerV3IpcHandlers(deps: {
     if (step && (input.sourceTakeId !== baseTake.id || input.sourceDigest !== baseTake.mediaSha256))
       return { ok: false, message: "请重新确认底片版本。" };
     if (step?.kind === "view") return viewRetake(key, step);
-    if (step?.kind === "rank") return rankRetake(key, step);
+    if (step?.kind === "rank") return rankRetake(key, step, shot, ws.shots);
     if (step?.kind === "pick") {
       const pick = step.source ? undefined : await showOpen({ title: "选择用于局部补拍替换的视频片段", filters: [{ name: "视频", extensions: ["mp4", "mov", "webm", "mkv"] }], properties: ["openFile"] });
       if (!step.source && (!pick || pick.canceled || !pick.filePaths[0])) return { ok: false, message: "已取消选择替换片段" };
@@ -332,7 +332,7 @@ export function registerV3IpcHandlers(deps: {
       checkRetake();
       return choice;
     }
-    const patch = step?.kind === "commit" ? consumeRetake(key, step) :
+    const patch = step?.kind === "commit" ? consumeRetake(key, step, shot) :
       input.replacementFilePath ? guardLegacyPatch(deps.projects, ws, input.replacementFilePath) : null;
     if (!patch) return { ok: false, message: "请先选择补片并明确原速取窗。" };
     const tmpOut = path.join(tmpdir(), `aivora-retake-out-${randomUUID().slice(0, 8)}.mp4`);

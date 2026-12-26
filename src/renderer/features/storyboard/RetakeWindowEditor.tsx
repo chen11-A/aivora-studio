@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { alignedStarts, retakeWindowIssue, type RetakeChoice, type RetakeSource, type RetakeWindow } from "@shared/retake-window";
-import { retakeJoints, retakeVisibility } from "@shared/retake-ranking";
+import { retakeJoints, retakeVisibility, visibleStarts } from "@shared/retake-ranking";
 import { RetakeSources, retakeBasis, type SavedWindow } from "./RetakeSources";
 import { getDesktopClient } from "../../lib/desktop-client";
 import type { useShotV3ActionsPanel } from "./useShotV3ActionsPanel";
@@ -87,7 +87,11 @@ export function RetakeWindowEditor({ model }: { model: Model }) {
       report(error instanceof Error ? error.message : "读取接点失败。");
     } finally { wait(false); }
   }
-  const issue = choice && retakeWindowIssue(choice.frames, choice.length, window);
+  const visible = choice && visibleStarts(shot, choice, window);
+  const automatic = choice && visibleStarts(shot, choice, window, workspace.shots);
+  const issue = choice && (retakeWindowIssue(choice.frames, choice.length, window) || visible?.problem ||
+    (visible && (window.first < visible.low || window.first > visible.high)
+      ? "这个起帧会让必保动作被本镜裁点截断。请从 " + visible.low + "–" + visible.high + " 帧选择。" : null));
   const bounds = choice && alignedStarts(choice.frames, choice.length, window);
   const pairs = window.anchors ?? [];
   const labels = { actionFirst: "必保首帧", actionLast: "必保末帧", first: "补片起帧" };
@@ -141,7 +145,9 @@ export function RetakeWindowEditor({ model }: { model: Model }) {
         {bounds.low === bounds.high && bounds.low !== window.first &&
           <button className="btn-secondary" type="button" onClick={() => editWindow({...window, first: bounds.low})}>
             用唯一可行起帧 {bounds.low}</button>}
-        <button type="button" className="btn-secondary" onClick={() => void rank(choice, window)}>
+        {automatic && <p>{automatic.problem ||
+          "先避开裁点和预估转场，自动推荐范围为 " + automatic.low + "–" + automatic.high + " 帧。"}</p>}
+        <button type="button" className="btn-secondary" disabled={!!automatic?.problem} onClick={() => void rank(choice, window)}>
           自动选段 · 按实际邻帧排序</button>
         {choice.ranked?.map(r => <button type="button" className="btn-secondary" key={r.first}
           aria-pressed={window.first === r.first} onClick={() => { clearPreview(); setWindow({...window, first:r.first}); }}>
@@ -151,6 +157,8 @@ export function RetakeWindowEditor({ model }: { model: Model }) {
         舍去开头 {window.first - 1} 帧、结尾 {choice.frames - window.first - choice.length + 1} 帧。请核对两个接点。</p>}
       {!issue && <>
         {retakeVisibility(workspace.shots, shot, choice, window).map(w => <p key={w} role="status">{w}</p>)}
+        {automatic && (window.first < automatic.low || window.first > automatic.high) &&
+          <p role="alert">所选动作靠近预估转场，请在实际剪回中复核淡黑或溶解遮挡。</p>}
         <p>只用一个原速窗口。夹持至牵动请整段标为必保，不跨版本内切。取窗合规不保证转场可见，采用前请连看前后镜，检查是否提早露出废帧。</p>
         <button type="button" className="btn-secondary" onClick={() => void inspect()}>预览选窗接点</button>
         {joints.length > 0 && <div className="grid grid-cols-2 gap-1">

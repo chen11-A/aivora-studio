@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { reviewContext } from "./candidate-review-context";
-import { rankRetakeWindows, retakeExclusion, retakeJoints, retakeVisibility } from "./retake-ranking";
+import { rankRetakeWindows, retakeExclusion, retakeJoints, retakeVisibility, visibleStarts } from "./retake-ranking";
 import type { Shot, Take } from "./types/domain";
 
 const shot = { id:"s", episodeId:"e", durationSec:4, visualPrompt:"夹住再抽出", orderIndex:1 } as Shot;
@@ -36,6 +36,22 @@ it("discards stale, rejected and mixed verdict sources without inheriting a pass
   expect(retakeExclusion("p", shot, {...take, rejected:true}, base)).toMatch(/标废/);
   take.candidateReview.verdict!.marks.push("fail");
   expect(issue()).toMatch(/未通过/);
+});
+
+it("intersects retained source frames with the cut and conservatively excludes transitions for ranking", () => {
+  const action = {first:18, actionFirst:20, actionLast:60};
+  const choice = {token:"",label:"",fps:24,targetFirst:52,frames:72,length:45};
+  expect(visibleStarts(shot, choice, action)).toMatchObject({low:16, high:20, problem:""});
+  const trimmed = {...shot, trimOutSec:3.88};
+  expect(visibleStarts(trimmed, choice, action)).toMatchObject({low:19, high:20});
+  expect(visibleStarts({...shot, trimOutSec:3.8}, choice, action).problem).toMatch(/裁点/);
+  const next = {...shot, id:"after", orderIndex:2};
+  const fade = {...shot, seamTransitionType:"dip_to_black" as const};
+  expect(visibleStarts(fade, choice, action, [fade, next]).problem).toMatch(/转场/);
+  expect(visibleStarts(fade, choice, action, [fade]).problem).toBe("");
+  const automatic = visibleStarts(trimmed, choice, action, [trimmed]);
+  const picks = rankRetakeWindows(new Uint8Array(96), new Uint8Array(72), 1, 52, 45, action, automatic);
+  expect(picks.map(p => p.first)).toEqual([19,20]);
 });
 
 it("flags earlier reveals through a dissolve and actions hidden by a trim", () => {
