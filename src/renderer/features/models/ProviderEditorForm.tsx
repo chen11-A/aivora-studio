@@ -13,17 +13,9 @@ import {
 import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { getProtocolDefaultName } from "../../lib/human-labels";
-import { V3_DIALOGUE_PROVIDER_PROTOCOLS } from "./provider-v3-presets";
+import { V3_DIALOGUE_PROVIDER_PROTOCOLS, type ProviderProtocolPreset } from "./provider-v3-presets";
 
-export const PROVIDER_PROTOCOLS: Array<{
-  id: CustomProviderProtocol;
-  label: string;
-  defaultUrl: string;
-  defaultModels: string;
-  keyPlaceholder: string;
-  hint: string;
-  presetEndpoint: boolean;
-}> = [
+export const PROVIDER_PROTOCOLS: ProviderProtocolPreset[] = [
   {
     id: "gemini-official",
     label: "Google Gemini 官方服务",
@@ -144,6 +136,7 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
   const [connectNotice, setConnectNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [enableOnSave, setEnableOnSave] = useState(false);
   const pending = useRef<symbol | null>(null);
   useLayoutEffect(() => () => { pending.current = null; }, []);
 
@@ -154,6 +147,7 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
   }
 
   function clearSecrets() {
+    setEnableOnSave(false);
     setApiKey("");
     setSecondaryKey("");
     setConnectCodeInput("");
@@ -161,11 +155,13 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
   }
 
   const canKeepSecret = editingProvider?.hasSecret && protocol === editingProvider.protocol && baseUrl === editingProvider.baseUrl;
-  const activeMeta =
-    PROVIDER_PROTOCOLS.find((p) => p.id === protocol) ?? PROVIDER_PROTOCOLS[0]!;
-  const isKling = protocol === "kling-video";
+  const activeMeta = PROVIDER_PROTOCOLS.find((p) => p.id === protocol) ?? PROVIDER_PROTOCOLS[0]!;
   const isHunyuan = protocol === "hunyuan-3d";
-  const needsSecondaryKey = isKling || isHunyuan;
+  const needsSecondaryKey = protocol === "kling-video" || isHunyuan;
+  const disabled = editingProvider?.enabled === false;
+  const validAddress = HttpBaseUrlSchema.safeParse(baseUrl).success;
+  const canEnable = validAddress && Boolean(canKeepSecret || protocol.endsWith("-worker") ||
+    (apiKey.trim() && (!needsSecondaryKey || secondaryKey.trim())));
   const isComfy = protocol === "comfy-worker";
   const lockedPurpose = Boolean(editingProvider && isVideoOnlyProvider(editingProvider));
   const videoOnly = lockedPurpose || (!editingProvider && protocol === "gemini-official" &&
@@ -187,6 +183,7 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
   }
 
   function applyConnectCode(raw: string) {
+    setEnableOnSave(false);
     setApiKey("");
     setConnectCodeInput(raw);
     if (!raw.trim()) {
@@ -229,10 +226,7 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
       setSaveError(urlCheck.error.issues[0]?.message ?? "请输入有效的 http:// 或 https:// 接口地址");
       return;
     }
-    const models = modelsText
-      .split(/[,，\n]/)
-      .map((m) => m.trim())
-      .filter(Boolean);
+    const models = modelsText.split(/[,，\n]/).map((m) => m.trim()).filter(Boolean);
     if (models.length === 0) return;
 
     const request = Symbol();
@@ -248,7 +242,7 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
         models,
         apiKey: apiKey.trim() || undefined,
         secondaryKey: needsSecondaryKey ? secondaryKey.trim() || undefined : undefined,
-        enabled: editingProvider ? editingProvider.enabled : true,
+        enabled: !disabled || (enableOnSave && canEnable),
       });
     } catch (err) {
       if (pending.current === request) {
@@ -368,7 +362,7 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
               : activeMeta.keyPlaceholder
           }
           value={apiKey}
-          onChange={(e) => setApiKey(e.target.value)}
+          onChange={(e) => { setEnableOnSave(false); setApiKey(e.target.value); }}
         />
         {needsSecondaryKey && (
           <input
@@ -385,7 +379,7 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
                   : "可灵副密钥（Secret Key）"
             }
             value={secondaryKey}
-            onChange={(e) => setSecondaryKey(e.target.value)}
+            onChange={(e) => { setEnableOnSave(false); setSecondaryKey(e.target.value); }}
           />
         )}
       </div>
@@ -456,6 +450,25 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
         </div>
       </CollapsibleRegion>
 
+      {disabled && (
+        <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-secondary)]">
+          {lockedPurpose && !validAddress && (
+            <button type="button" className="btn-secondary" data-testid="provider-restore-omni"
+              onClick={() => {
+                invalidateSave();
+                clearSecrets();
+                setBaseUrl(GEMINI_OFFICIAL_BASE_URL);
+                setModelsText(GEMINI_OMNI_VIDEO_MODEL);
+              }}>恢复 Google Omni 官方地址</button>
+          )}
+          <label className="inline-flex items-center gap-1.5">
+            <input type="checkbox" data-testid="provider-enable-on-save" disabled={!canEnable || saving}
+              checked={canEnable && enableOnSave} onChange={(e) => setEnableOnSave(e.target.checked)} />
+            保存时启用此连接
+          </label>
+          <span>{!canEnable ? "请先确认接口地址并补齐密钥。" : !enableOnSave ? "未勾选将保持停用。" : "启用后会恢复已有任务关联，并补齐可用的空缺项。"}</span>
+        </div>
+      )}
       {saveError && (
         <div
           data-testid="provider-save-error"
@@ -467,7 +480,7 @@ function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditor
 
       <div className="flex items-center justify-between gap-3 pt-0.5">
         <div className="text-[11px] text-[var(--text-muted)] min-w-0">
-          {videoOnly ? "请在 AI Studio 核对项目赠金。保存此连接不会改变剧本、图片和语音的模型。" : activeMeta.hint}
+          {videoOnly ? "请在 AI Studio 核对项目赠金。保存此连接不会改变剧本、图片和语音的模型。" : (!disabled || enableOnSave) && activeMeta.hint}
         </div>
         <button
           type="button"

@@ -147,6 +147,8 @@ export function computeAutoFillRouting(
 ): { next: ModelRouting; filledCaps: CapabilityKey[] } {
   const next: ModelRouting = { ...current };
   const filledCaps: CapabilityKey[] = [];
+  // Match the connection checks in routeOptionsFor without excluding keyless local workers.
+  if (!provider.enabled || (!provider.hasSecret && provider.protocol === "gemini-official")) return { next, filledCaps };
   const caps: CapabilityKey[] = ["script", "image", "video", "tts", "spatial3d", "lipsync", "sts"];
 
   for (const cap of caps) {
