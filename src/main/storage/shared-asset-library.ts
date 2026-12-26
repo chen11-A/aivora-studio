@@ -5,14 +5,12 @@ import type { ProjectWorkspace } from "../../shared/types/domain";
 import type { SharedLibraryAsset } from "../../shared/types/v23-features";
 import type { V33SharedImportJournalItem } from "../../shared/types/v33-safety-ipc";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
-import { cleanupPathKey } from "./asset-cleanup-staging";
-import { collectProjectMediaReferences } from "./project-maintenance";
 import type { ProjectStore } from "./project-store";
 import { acquireProjectWriteLock } from "./project-write-lock";
 import { ensureV33SafetyTables } from "./schema-v33-safety";
 import {
   allocateNonCollidingAssetName,
-  cleanupStagedFileIfUnchanged,
+  sharedImportFailure,
   hasAssetReferencesInDb,
   readSafeLibraryManifest,
   resolveConfinedLibraryMediaPath,
@@ -74,7 +72,7 @@ type ImportJournalRow = {
 /**
  * Workspace-level shared asset library (R58 hardened):
  * - Rejects symlinks, junctions, hardlinks (nlink > 1), traversal, and SHA-256 mismatch.
- * - Imports via temp file -> SHA-256 verification -> COPYFILE_EXCL (hash-suffixed rename on
+ * - Imports verified buffers via O_EXCL and checks the new file (hash-suffixed rename on
  *   collision), NEVER overwriting existing files or differing same-name project assets.
  * - Persists provenance in `shared_library_import_journal` to support safe undo.
  */
@@ -342,9 +340,7 @@ export class SharedAssetLibrary {
         });
       });
     } catch (err) {
-      if (staged) {
-        cleanupStagedFileIfUnchanged(projectDir, staged.destRelPath, staged.sha256);
-      }
+      if (staged) throw sharedImportFailure(err, staged.destRelPath);
       throw err;
     }
 
@@ -401,7 +397,6 @@ export class SharedAssetLibrary {
     const projectDir = this.projects.resolveProjectDir(input.projectId);
     if (!projectDir) throw new Error("作品目录不存在");
 
-    let fileToCleanup: { relPath: string; sha256: string } | null = null;
     let retainedFileReason: string | undefined;
 
     this.projects.withProjectDb(input.projectId, (db) => {
@@ -413,28 +408,36 @@ export class SharedAssetLibrary {
           input.projectId,
         );
         if (!row) throw new Error("未找到可撤销的共享资产导入记录");
+        if (row.origin !== "desktop") throw new Error("请从原导入入口撤销，以保留对应的审核记录。");
 
         if (row.asset_action === "created" || row.asset_action === "created_renamed") {
           if (hasAssetReferencesInDb(db, row.asset_id)) {
             throw new Error("导入资产已被镜头或工程引用，不能自动撤销，请先解除引用");
           }
-          db.run(`DELETE FROM assets WHERE id = ? AND project_id = ?`, row.asset_id, input.projectId);
+          const removed = db.run("DELETE FROM assets WHERE id = ? AND project_id = ?", row.asset_id, input.projectId);
+          if (Number(removed.changes) !== 1) throw new Error("导入资产已不存在。");
         }
 
-        if (row.dest_created === 1 && row.dest_rel_path && row.source_sha256) {
-          const remainingRefs = collectProjectMediaReferences(projectDir, db);
-          if (remainingRefs.referenced.has(cleanupPathKey(row.dest_rel_path))) {
-            retainedFileReason = "文件仍被作品其他位置引用，已保留磁盘文件";
-          } else {
-            fileToCleanup = { relPath: row.dest_rel_path, sha256: row.source_sha256 };
+        if (row.dest_rel_path) {
+          retainedFileReason = "已保留磁盘文件";
+          if (row.dest_created === 1 && row.source_sha256) {
+            // Diagnostics only. Even matching bytes do not prove ownership of this path.
+            try {
+              const abs = resolveConfinedMediaPath(projectDir, row.dest_rel_path);
+              if (!abs) throw new Error();
+              if (validateSharedImageFile(abs).sha256 !== row.source_sha256) {
+                retainedFileReason = "导入文件哈希已变更，已保留磁盘文件";
+              }
+            } catch {
+              retainedFileReason = "文件或哈希无法核对，未删除磁盘文件";
+            }
           }
-        } else if (row.dest_rel_path) {
-          retainedFileReason = "非本次新建文件，撤销时保留原磁盘文件";
         }
 
         const now = new Date().toISOString();
         db.run(
-          `UPDATE shared_library_import_journal SET status = 'undone', updated_at = ? WHERE id = ?`,
+          "UPDATE shared_library_import_journal SET status = 'undone', message = ?, updated_at = ? WHERE id = ?",
+          [row.message, "已撤销导入", retainedFileReason].filter(Boolean).join(" · "),
           now,
           row.id,
         );
@@ -442,22 +445,9 @@ export class SharedAssetLibrary {
       });
     });
 
-    let deletedFile = false;
-    if (fileToCleanup) {
-      const res = cleanupStagedFileIfUnchanged(
-        projectDir,
-        (fileToCleanup as { relPath: string; sha256: string }).relPath,
-        (fileToCleanup as { relPath: string; sha256: string }).sha256,
-      );
-      deletedFile = res.deleted;
-      if (!res.deleted) retainedFileReason = res.reason;
-    }
-
     const workspace = this.projects.openProject(input.projectId);
-    const message = deletedFile
-      ? "已撤销共享资产导入，并安全删除本次新建且未修改的本地文件。"
-      : `已撤销共享资产导入${retainedFileReason ? `（${retainedFileReason}）` : ""}。`;
-    return { workspace, deletedFile, retainedFileReason, message };
+    const message = `已撤销共享资产导入${retainedFileReason ? `（${retainedFileReason}）` : ""}。`;
+    return { workspace, deletedFile: false, retainedFileReason, message };
   }
 
   delete(sharedAssetId: string): { ok: boolean; message: string } {

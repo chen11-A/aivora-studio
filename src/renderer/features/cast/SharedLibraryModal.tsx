@@ -106,7 +106,7 @@ export function SharedLibraryModal(props: {
 
   const filtered = filter === "all" ? items : items.filter((i) => i.kind === filter);
   const appliedImports = imports.filter(
-    (entry) => entry.status === "applied" && entry.assetAction !== "unchanged",
+    (entry) => entry.origin === "desktop" && entry.status === "applied" && entry.assetAction !== "unchanged",
   );
 
   return (
@@ -125,7 +125,7 @@ export function SharedLibraryModal(props: {
               <span>跨作品共享资产库（系列剧 / 第二季安全复用）</span>
             </h2>
             <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-              经临时文件 SHA-256 复核后独占写入，同名自动带哈希后缀新建，绝不覆盖已有素材并支持撤销。
+              导入时校验图片，同名素材自动改名。撤销只移除作品内新建的素材，保留磁盘文件。
             </p>
           </div>
           <button
@@ -250,7 +250,7 @@ export function SharedLibraryModal(props: {
             className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-2.5 flex flex-col gap-1.5"
           >
             <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-              本作品最近导入记录（撤销仅删除本次新建且哈希未变的文件）
+              本作品最近导入记录（撤销时保留磁盘文件）
             </div>
             <div className="max-h-24 overflow-auto flex flex-col gap-1">
               {appliedImports.slice(0, 6).map((entry) => (

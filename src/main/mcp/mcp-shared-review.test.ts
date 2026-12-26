@@ -33,7 +33,7 @@ afterEach(async () => {
 });
 
 describe("R50/R58 MCP shared image adoption, non-overwrite & safe undo", () => {
-  it("re-enables verified shared image adoption via temp+SHA+COPYFILE_EXCL, never overwrites colliding files, and undoes safely", async () => {
+  it("verifies exclusive shared image writes, never overwrites colliding files and retains media on undo", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "aivora-mcp-shared-v33-"));
     tempDirs.push(root);
     const projects = new ProjectStore(root);
@@ -126,10 +126,10 @@ describe("R50/R58 MCP shared image adoption, non-overwrite & safe undo", () => {
     expect(createHash("sha256").update(readFileSync(createdAbs)).digest("hex")).toBe(TINY_PNG_SHA);
     expect(readFileSync(sharedFile)).toEqual(TINY_PNG);
 
-    // 2. Undo removes asset AND newly created file (since hash is unchanged), while keeping sentinel!
+    // 2. Undo removes the asset and retains both the new file and the sentinel.
     server.undoChange(target.project.id, changeId);
     expect(projects.openProject(target.project.id).assets.some((a) => a.id === imported.id)).toBe(false);
-    expect(existsSync(createdAbs)).toBe(false);
+    expect(readFileSync(createdAbs)).toEqual(TINY_PNG);
     expect(readFileSync(collidingAbs)).toEqual(sentinel);
     expect(readFileSync(sharedFile)).toEqual(TINY_PNG);
 

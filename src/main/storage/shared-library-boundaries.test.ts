@@ -5,14 +5,16 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
+  statSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { proposeMcpSharedImport } from "../mcp/mcp-shared-review";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { applyMcpSharedImport, proposeMcpSharedImport, undoMcpSharedImport } from "../mcp/mcp-shared-review";
 import { ProjectStore } from "./project-store";
 import { SharedAssetLibrary } from "./shared-asset-library";
 
@@ -129,10 +131,10 @@ describe("R58 shared asset library boundary protections, non-overwriting import 
     expect(readFileSync(f.sharedFile)).toEqual(TINY_PNG);
   });
 
-  it("records provenance and undoes by removing ONLY the newly created file when its SHA-256 is unchanged", () => {
+  it("records provenance, keeps files on undo and refuses to remove referenced assets", () => {
     const f = makeFixture();
 
-    // First import + clean undo (file hash unchanged -> file deleted)
+    // A matching hash is insufficient to prove ownership.
     const imp1 = f.library.importIntoProject({
       projectId: f.target.project.id,
       sharedAssetId: f.item.id,
@@ -151,8 +153,9 @@ describe("R58 shared asset library boundary protections, non-overwriting import 
       projectId: f.target.project.id,
       importId: imp1.importId,
     });
-    expect(undo1.deletedFile).toBe(true);
-    expect(existsSync(file1)).toBe(false);
+    expect(undo1.deletedFile).toBe(false);
+    expect(undo1.retainedFileReason).toContain("保留磁盘文件");
+    expect(readFileSync(file1)).toEqual(TINY_PNG);
     expect(undo1.workspace.assets.some((a) => a.id === imp1.assetId)).toBe(false);
     expect(readFileSync(f.sharedFile)).toEqual(TINY_PNG);
 
@@ -187,6 +190,103 @@ describe("R58 shared asset library boundary protections, non-overwriting import 
     expect(() =>
       f.library.undoImport({ projectId: f.target.project.id, importId: imp3.importId }),
     ).toThrow(/引用/);
+  });
+
+  it.each(["desktop", "mcp"])("keeps a same-byte replacement across reopen and records the actual %s undo", (origin) => {
+    const f = makeFixture();
+    const projectId = f.target.project.id;
+    const session = "authorized-shared-session";
+    const proposal = origin === "mcp" ? proposeMcpSharedImport(f.projects, projectId, session, f.item.id, "new") : null;
+    if (proposal) {
+      expect(proposal.preview.notice).toContain("保留磁盘文件");
+      applyMcpSharedImport(f.projects, projectId, session, proposal.id);
+    } else {
+      f.library.importIntoProject({ projectId, sharedAssetId: f.item.id, targetName: "new" });
+    }
+    const entry = f.library.listImports(projectId)[0]!;
+    expect(entry.origin).toBe(origin);
+    const file = path.join(f.target.dirPath, entry.destRelPath!);
+    const backup = file + ".original";
+    f.projects.closeAll();
+    renameSync(file, backup);
+    writeFileSync(file, TINY_PNG);
+    const replacement = statSync(file, { bigint: true }).ino;
+    expect(replacement).not.toBe(statSync(backup, { bigint: true }).ino);
+    const desktopUndo = () => f.library.undoImport({ projectId, importId: entry.id });
+    if (proposal) {
+      expect(desktopUndo).toThrow(/原导入入口/);
+      undoMcpSharedImport(f.projects, projectId, proposal.id);
+    } else {
+      expect(desktopUndo()).toMatchObject({ deletedFile: false });
+    }
+    f.projects.closeAll();
+    expect(f.library.listImports(projectId)[0]).toMatchObject({
+      status: "undone", message: expect.stringContaining("保留磁盘文件"),
+    });
+    expect(f.projects.openProject(projectId).assets.some((asset) => asset.id === entry.assetId)).toBe(false);
+    expect(statSync(file, { bigint: true }).ino).toBe(replacement);
+    for (const kept of [file, backup, f.sharedFile]) expect(readFileSync(kept)).toEqual(TINY_PNG);
+    if (proposal) {
+      const audit = f.projects.withProjectDb(projectId, (db) =>
+        db.get<{ details_json: string }>("SELECT details_json FROM mcp_change_audit WHERE change_id = ? AND action = 'undone'", proposal.id),
+      );
+      expect(JSON.parse(audit!.details_json)).toMatchObject({
+        retainedMediaPath: entry.destRelPath, deletedMediaPath: null, note: expect.stringContaining("保留磁盘文件"),
+      });
+    }
+  });
+
+  it.each(["desktop", "mcp"])("rolls back the %s database transaction without unlinking a replacement or claiming success", (origin) => {
+    const f = makeFixture();
+    const projectId = f.target.project.id;
+    const session = "authorized-shared-session";
+    const proposal = origin === "mcp" ? proposeMcpSharedImport(f.projects, projectId, session, f.item.id, "new") : null;
+    const file = path.join(f.target.dirPath, "assets", TINY_PNG_SHA.slice(0, 16) + ".png");
+    const backup = file + ".original";
+    const db = f.projects.withProjectDb(projectId, (connection) => connection);
+    const run = db.run.bind(db);
+    const spy = vi.spyOn(db, "run").mockImplementation((sql, ...args) => {
+      if (sql.includes("INSERT INTO shared_library_import_journal")) {
+        renameSync(file, backup);
+        writeFileSync(file, TINY_PNG);
+        throw new Error("simulated journal failure");
+      }
+      return run(sql, ...args);
+    });
+    try {
+      expect(() => proposal
+        ? applyMcpSharedImport(f.projects, projectId, session, proposal.id)
+        : f.library.importIntoProject({ projectId, sharedAssetId: f.item.id, targetName: "new" }),
+      ).toThrow(/simulated journal failure.*未自动删除.*assets/);
+    } finally {
+      spy.mockRestore();
+    }
+    f.projects.closeAll();
+    expect(f.library.listImports(projectId)).toHaveLength(0);
+    expect(f.projects.openProject(projectId).assets.some((asset) => asset.name === "new")).toBe(false);
+    for (const kept of [file, backup, f.sharedFile]) expect(readFileSync(kept)).toEqual(TINY_PNG);
+    if (proposal) {
+      f.projects.withProjectDb(projectId, (conn) => {
+        expect(conn.get("SELECT status FROM mcp_change_reviews WHERE id = ?", proposal.id)).toEqual({ status: "pending" });
+        expect(conn.all("SELECT action FROM mcp_change_audit WHERE change_id = ?", proposal.id)).toEqual([{ action: "proposed" }]);
+      });
+    }
+  });
+
+  it("keeps an older import's file when another asset still references the same path", () => {
+    const f = makeFixture();
+    const projectId = f.target.project.id;
+    const imp = f.library.importIntoProject({ projectId, sharedAssetId: f.item.id });
+    const other = f.projects.createAsset({ projectId, kind: "prop", name: "同图引用" });
+    f.projects.withProjectDb(projectId, (db) => {
+      db.run("UPDATE assets SET media_path = ?, media_sha256 = ? WHERE id = ?", imp.destRelPath, TINY_PNG_SHA, other.id);
+      db.run("UPDATE shared_library_import_journal SET source_sha256 = NULL WHERE id = ?", imp.importId);
+    });
+    f.projects.closeAll();
+    const result = f.library.undoImport({ projectId, importId: imp.importId });
+    expect(result.deletedFile).toBe(false);
+    expect(result.workspace.assets.find((asset) => asset.id === other.id)?.mediaPath).toBe(imp.destRelPath);
+    expect(readFileSync(path.join(f.target.dirPath, imp.destRelPath!))).toEqual(TINY_PNG);
   });
 
   it("rejects hardlinked manifest, hardlinked media, SHA mismatch, path traversal, and target assets/ junction", () => {

@@ -3,12 +3,10 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { hashConfinedFile } from "../jobs/locked-media-integrity";
-import { cleanupPathKey } from "../storage/asset-cleanup-staging";
-import { collectProjectMediaReferences } from "../storage/project-maintenance";
 import type { ProjectStore } from "../storage/project-store";
 import { ensureV33SafetyTables } from "../storage/schema-v33-safety";
 import {
-  cleanupStagedFileIfUnchanged,
+  sharedImportFailure,
   hasAssetReferencesInDb,
   readSafeFileBytesWithIdentity,
   resolveConfinedLibraryMediaPath,
@@ -142,7 +140,7 @@ export function listSafeDesktopSharedAssets(projects: ProjectStore) {
           ? `data:${source.mime};base64,${source.bytes.toString("base64")}`
           : null,
         safetyMessage: source.bytes
-          ? "图片与 SHA-256 校验通过，确认后将独占写入（同名自动加哈希后缀，绝不覆盖）并支持撤销。"
+          ? "图片与 SHA-256 校验通过，确认后独占写入，同名自动改名。撤销时保留磁盘文件。"
           : "仅设定文本可在确认后新建；不导入声音绑定。",
       };
     } catch (error) {
@@ -188,7 +186,7 @@ export function proposeMcpSharedImport(
     canApply: true,
     blockedReason: null,
     notice:
-      "不覆盖现有资产或同名文件（独占创建并校验 SHA-256），不导入原作品的声音绑定；撤销仅删除本次新建且哈希未变的文件。",
+      "独占创建并校验 SHA-256，保留现有资产和同名文件。声音绑定不会导入。撤销时保留磁盘文件。",
   };
   const id = `mcp_${randomUUID()}`;
   const now = new Date().toISOString();
@@ -375,19 +373,13 @@ export function applyMcpSharedImport(
         audit(db, projectId, changeId, "applied", {
           ...after,
           note: staged
-            ? "用户确认安全导入共享图片（临时文件校验+独占创建）；撤销仅删除本次新建且哈希未变的文件"
+            ? "用户确认导入共享图片，已独占创建并校验。撤销时保留磁盘文件。"
             : "用户确认导入纯文本共享资产",
         });
       });
     });
   } catch (err) {
-    if (staged) {
-      cleanupStagedFileIfUnchanged(
-        projectDir,
-        (staged as { destRelPath: string; sha256: string }).destRelPath,
-        (staged as { destRelPath: string; sha256: string }).sha256,
-      );
-    }
+    if (staged) throw sharedImportFailure(err, (staged as { destRelPath: string }).destRelPath);
     throw err;
   }
 }
@@ -399,9 +391,6 @@ export function undoMcpSharedImport(
 ): void {
   const projectDir = projects.resolveProjectDir(projectId);
   if (!projectDir) throw new Error("目标作品目录不存在。");
-
-  let fileToDelete: { relPath: string; sha256: string } | null = null;
-  let retainedMediaPath: string | null = null;
 
   projects.withProjectDb(projectId, (db) => {
     ensureV33SafetyTables(db);
@@ -442,24 +431,17 @@ export function undoMcpSharedImport(
       ) {
         throw new Error("导入资产已不存在。");
       }
-      if (after.mediaPath) {
-        const remainingRefs = collectProjectMediaReferences(projectDir, db);
-        if (
-          after.destCreated &&
-          after.imageDigest &&
-          !remainingRefs.referenced.has(cleanupPathKey(after.mediaPath))
-        ) {
-          fileToDelete = { relPath: after.mediaPath, sha256: after.imageDigest };
-        } else {
-          retainedMediaPath = after.mediaPath;
-        }
-      }
       const now = new Date().toISOString();
       if (after.journalId) {
         db.run(
-          "UPDATE shared_library_import_journal SET status = 'undone', updated_at = ? WHERE id = ?",
+          `UPDATE shared_library_import_journal SET status = 'undone', updated_at = ?,
+              message = COALESCE(message, '') || ?
+           WHERE id = ? AND project_id = ? AND origin = 'mcp' AND asset_id = ?`,
           now,
+          after.mediaPath ? " · 已撤销导入，已保留磁盘文件" : " · 已撤销导入",
           after.journalId,
+          projectId,
+          after.assetId,
         );
       }
       db.run("UPDATE projects SET updated_at = ? WHERE id = ?", now, projectId);
@@ -470,18 +452,10 @@ export function undoMcpSharedImport(
       );
       audit(db, projectId, changeId, "undone", {
         assetId: after.assetId,
-        deletedMediaPath: fileToDelete ? (fileToDelete as { relPath: string }).relPath : null,
-        retainedMediaPath,
-        note: fileToDelete ? "已安全删除本次新建且哈希未变的文件" : "未删除磁盘文件",
+        deletedMediaPath: null,
+        retainedMediaPath: after.mediaPath,
+        note: after.mediaPath ? "已撤销导入，已保留磁盘文件" : "已撤销纯文本资产导入",
       });
     });
   });
-
-  if (fileToDelete) {
-    cleanupStagedFileIfUnchanged(
-      projectDir,
-      (fileToDelete as { relPath: string; sha256: string }).relPath,
-      (fileToDelete as { relPath: string; sha256: string }).sha256,
-    );
-  }
 }

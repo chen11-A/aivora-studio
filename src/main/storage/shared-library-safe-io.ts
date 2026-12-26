@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
-  copyFileSync,
   existsSync,
   fstatSync,
   fsyncSync,
@@ -235,7 +234,7 @@ export function writeSafeLibraryManifest(libRoot: string, items: unknown[]): voi
   }
 }
 
-export function writeBufferExclusiveSync(destPath: string, data: Buffer): void {
+export function writeBufferExclusiveSync(destPath: string, data: Buffer): { dev: bigint; ino: bigint } {
   const fd = openSync(destPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
   try {
     let offset = 0;
@@ -245,6 +244,8 @@ export function writeBufferExclusiveSync(destPath: string, data: Buffer): void {
       offset += written;
     }
     fsyncSync(fd);
+    const { dev, ino } = fstatSync(fd, { bigint: true });
+    return { dev, ino };
   } finally {
     closeSync(fd);
   }
@@ -300,13 +301,9 @@ function sanitizePreferredStem(raw: string | undefined, fallbackSha: string): st
 }
 
 /**
- * R58/R50 shared safe import primitive (reused by both desktop SharedAssetLibrary & MCP):
- * 1. Confines `<projectDir>/assets` (rejects symlinks/junctions/escapes).
- * 2. Copies verified bytes to a private exclusive temp file inside `assets/`.
- * 3. Re-reads & verifies SHA-256 of the temp file before placement.
- * 4. Places into final target via `COPYFILE_EXCL` (`O_EXCL`), generating a hash-suffixed
- *    filename whenever the preferred target name already exists — NEVER overwriting.
- * 5. Verifies final destination file identity (`nlink===1`) and SHA-256 on disk.
+ * Use the verified, size-limited buffer as staging. Open only a new file.
+ * Never unlink by path during placement, rollback, or undo. Even a successful
+ * hash and inode check cannot prevent a replacement between stat and unlink.
  */
 export function stageSharedImageIntoProjectAssets(input: {
   projectDir: string;
@@ -337,121 +334,51 @@ export function stageSharedImageIntoProjectAssets(input: {
     throw new Error("共享源文件 SHA-256 与预期摘要不一致，已中止导入");
   }
 
-  const tmpAbs = path.join(targetAssetsDir, `.shared-import-${randomUUID().slice(0, 12)}.tmp`);
-  let destAbs: string | null = null;
-  try {
-    // Step 1: Write exclusively to temp file inside target assets/ dir and fsync.
-    writeBufferExclusiveSync(tmpAbs, sourceBytes);
-
-    // Step 2: Re-verify temp file SHA-256 from disk.
-    const { buf: tmpBytes } = readSafeFileBytesWithIdentity(tmpAbs, MAX_SHARED_IMAGE_BYTES);
-    const tmpSha = createHash("sha256").update(tmpBytes).digest("hex");
-    if (tmpSha !== expectedSha) {
-      throw new Error("临时文件 SHA-256 校验失败，已中止导入");
+  const directory = lstatSync(targetAssetsDir, { bigint: true });
+  const assertDirectory = () => {
+    const current = lstatSync(targetAssetsDir, { bigint: true });
+    if (!current.isDirectory() || current.isSymbolicLink() || current.dev === 0n || current.ino === 0n ||
+        current.dev !== directory.dev || current.ino !== directory.ino ||
+        realpathSync.native(targetAssetsDir) !== targetAssetsDir) {
+      throw new Error("目标 assets 目录已变化，已中止导入");
     }
-
-    // Step 3: Exclusive placement via COPYFILE_EXCL; on name collision generate hash-suffixed name.
-    const stem = sanitizePreferredStem(input.preferredStem, expectedSha);
-    const tryNames: string[] = [`${stem}${cleanExt}`, `${stem}-${expectedSha.slice(0, 12)}${cleanExt}`];
-    let finalFileName = "";
-    let collisionRenamed = false;
-
-    for (let i = 0; i < tryNames.length; i += 1) {
-      const candidate = path.join(targetAssetsDir, tryNames[i]!);
-      try {
-        copyFileSync(tmpAbs, candidate, constants.COPYFILE_EXCL);
-        finalFileName = tryNames[i]!;
-        destAbs = candidate;
-        collisionRenamed = i > 0;
-        break;
-      } catch (err) {
-        if (getErrCode(err) !== "EEXIST") throw err;
+  };
+  const stem = sanitizePreferredStem(input.preferredStem, expectedSha);
+  for (let i = 0; i <= 1000; i += 1) {
+    const suffix = i === 0 ? "" : i === 1 ? `-${expectedSha.slice(0, 12)}` : `-${expectedSha.slice(0, 8)}-${i - 1}`;
+    const fileName = `${stem}${suffix}${cleanExt}`;
+    const candidate = path.join(targetAssetsDir, fileName);
+    assertDirectory();
+    let created;
+    try {
+      created = writeBufferExclusiveSync(candidate, sourceBytes);
+    } catch (err) {
+      if (getErrCode(err) === "EEXIST") continue;
+      throw new Error(`写入 assets/${fileName} 失败，未自动删除磁盘文件，请核对。`, { cause: err });
+    }
+    try {
+      assertDirectory();
+      const { buf, fileIdentity } = readSafeFileBytesWithIdentity(candidate, MAX_SHARED_IMAGE_BYTES);
+      if (!fileIdentity.startsWith(`${created.dev}:${created.ino}:`) ||
+          createHash("sha256").update(buf).digest("hex") !== expectedSha) {
+        throw new Error("目标文件身份或摘要已变化");
       }
+      assertDirectory();
+      return {
+        destRelPath: `assets/${fileName}`,
+        destAbsPath: candidate,
+        sha256: expectedSha,
+        destCreated: true,
+        collisionRenamed: i > 0,
+      };
+    } catch (err) {
+      throw new Error(`校验 assets/${fileName} 失败，未自动删除磁盘文件，请核对。`, { cause: err });
     }
-
-    if (!destAbs) {
-      for (let n = 1; n <= 999; n += 1) {
-        const altName = `${stem}-${expectedSha.slice(0, 8)}-${n}${cleanExt}`;
-        const candidate = path.join(targetAssetsDir, altName);
-        try {
-          copyFileSync(tmpAbs, candidate, constants.COPYFILE_EXCL);
-          finalFileName = altName;
-          destAbs = candidate;
-          collisionRenamed = true;
-          break;
-        } catch (err) {
-          if (getErrCode(err) !== "EEXIST") throw err;
-        }
-      }
-    }
-
-    if (!destAbs || !finalFileName) {
-      throw new Error("无法在目标 assets 目录中独占分配不冲突的文件名");
-    }
-
-    // Step 4: Verify final destination file identity and SHA-256.
-    const { buf: finalBytes } = readSafeFileBytesWithIdentity(destAbs, MAX_SHARED_IMAGE_BYTES);
-    const finalSha = createHash("sha256").update(finalBytes).digest("hex");
-    if (finalSha !== expectedSha) {
-      try { unlinkSync(destAbs); } catch { /* ignore */ }
-      throw new Error("目标文件写入后 SHA-256 校验未通过，已回滚");
-    }
-
-    return {
-      destRelPath: `assets/${finalFileName}`,
-      destAbsPath: destAbs,
-      sha256: expectedSha,
-      destCreated: true,
-      collisionRenamed,
-    };
-  } finally {
-    try { if (existsSync(tmpAbs)) unlinkSync(tmpAbs); } catch { /* ignore */ }
   }
+  throw new Error("无法在目标 assets 目录中独占分配不冲突的文件名");
 }
 
-/**
- * Safely deletes a previously staged file ONLY if it is still confined in `assets/`,
- * is a regular non-symlink single-link file (`nlink === 1`), and its live SHA-256
- * still matches `expectedSha256`. Never deletes modified or externally linked files.
- */
-export function cleanupStagedFileIfUnchanged(
-  projectDir: string,
-  relPath: string,
-  expectedSha256: string,
-): { deleted: boolean; reason?: string } {
-  const clean = relPath.trim().replaceAll("\\", "/").replace(/^\/+/, "");
-  if (!clean.startsWith("assets/") || clean.includes("..")) {
-    return { deleted: false, reason: "文件路径越界，已拒绝删除" };
-  }
-  const fileName = clean.slice("assets/".length);
-  if (!fileName || fileName.includes("/") || fileName.includes("\\")) {
-    return { deleted: false, reason: "文件名非法，已拒绝删除" };
-  }
-  let targetAssetsDir: string;
-  try {
-    targetAssetsDir = resolveSafeProjectAssetsDir(projectDir);
-  } catch {
-    return { deleted: false, reason: "目标 assets 目录不安全，已跳过删除" };
-  }
-  const absPath = path.join(targetAssetsDir, fileName);
-  if (!existsSync(absPath)) {
-    return { deleted: false, reason: "文件已不存在" };
-  }
-  try {
-    const { buf } = readSafeFileBytesWithIdentity(absPath, MAX_SHARED_IMAGE_BYTES);
-    const liveSha = createHash("sha256").update(buf).digest("hex");
-    if (liveSha !== expectedSha256.toLowerCase()) {
-      return { deleted: false, reason: "导入文件哈希已变更，已保留磁盘文件" };
-    }
-    if (path.dirname(realpathSync.native(absPath)) !== targetAssetsDir) {
-      return { deleted: false, reason: "目标路径逃逸出 assets 目录，已拒绝删除" };
-    }
-    unlinkSync(absPath);
-    return { deleted: true };
-  } catch (err) {
-    return {
-      deleted: false,
-      reason: err instanceof Error ? err.message : "校验文件身份失败，已保留磁盘文件",
-    };
-  }
+export function sharedImportFailure(err: unknown, destRelPath: string): Error {
+  const reason = err instanceof Error ? err.message : "写入作品失败";
+  return new Error(`${reason}。未自动删除磁盘文件，请核对 ${destRelPath}。`, { cause: err });
 }
