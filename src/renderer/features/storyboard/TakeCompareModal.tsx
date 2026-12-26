@@ -1,4 +1,5 @@
 import { PaperInkEditor } from "./PaperInkEditor";
+import { hasRepair } from "@shared/repair-triage";
 import { CandidateReview, failedReview, reviewKey } from "./CandidateReview";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Columns2, Pause, Play, RotateCcw, Star, Trash2 } from "lucide-react";
@@ -39,7 +40,9 @@ export function TakeCompareModal(props: {
   const defaultB =
     visualTakes.find((t) => t.id !== defaultA)?.id ?? defaultA;
 
-  const [keepAudio, setKeepAudio] = useState(true);
+  const [preferKeepAudio, setKeepAudio] = useState(true);
+  const repairLock = hasRepair(projectId, shot, allShotTakes);
+  const keepAudio = repairLock || preferKeepAudio;
   const canKeep = Boolean(shot.selectedVideoTakeId || shot.selectedSpeechTakeId || shot.preservedNativeAudio);
   const [slotAId, setSlotAId] = useState<string>(defaultA);
   const [slotBId, setSlotBId] = useState<string>(defaultB);
@@ -250,7 +253,7 @@ export function TakeCompareModal(props: {
                 支持双画面同步播放对比、查看生成提示词快照、星标收藏与清理未采用废片
               </p>
               {canKeep && <label className="text-xs"><input type="checkbox" checked={keepAudio}
-                onChange={e => setKeepAudio(e.target.checked)} />采用视频时保留原声</label>}
+                disabled={repairLock} onChange={e => setKeepAudio(e.target.checked)} />采用视频时保留原声{repairLock && "（返修锁定）"}</label>}
               <div aria-label="对比声音" className="flex gap-2 text-xs">单镜素材原声（非整场混音）：{(["A", "B", "none"] as const).map((slot) => <button key={slot} type="button" aria-pressed={audioSlot === slot} data-testid={`ab-audio-${slot}`} onClick={() => chooseAudio(slot)}>{slot === "none" ? "静音" : `仅 ${slot}`}</button>)}</div>
               <p className="text-[11px] text-[var(--text-muted)]">同步播放按项目入点和出点截断；先结束的一侧会停止两侧。</p>
             </div>

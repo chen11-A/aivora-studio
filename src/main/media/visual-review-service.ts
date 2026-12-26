@@ -48,7 +48,7 @@ export type ShotVisualReviewResult = {
   message: string;
 };
 
-const VISUAL_REVIEW_PROMPT_VERSION = "vlm-review-v3";
+const VISUAL_REVIEW_PROMPT_VERSION = "vlm-review-v4";
 
 /**
  * M4 + v3.3 Cropped Visual Review:

@@ -1,3 +1,5 @@
+import { repairAdvice, repeatedRepair } from "@shared/repair-triage";
+import { RepairTriage } from "./RepairTriage";
 import { useState } from "react";
 import { DirectorAssistantPanel } from "../script/DirectorAssistantPanel";
 import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
@@ -26,17 +28,23 @@ function RepairDraft({ target, result }: { target: Target; result?: Verdict }) {
   const { beats } = context(target);
   const requested = beats.flatMap((beat, i) => result?.marks[i] === "fail"
     ? [`第${i + 1}拍 ${beat.timeRange} ${beat.action}`] : []);
+  const stop = workspace?.project.id === projectId && repeatedRepair(projectId, shot, workspace.takes);
+  const advice = repairAdvice(result?.note ?? "").map(t => t.kind === "口型"
+    ? "按句复核实际说话人，画外音和反应镜不得给画内人补口型。" : t.advice);
+  const instruction = stop ? "两次失败，先重新评估原因和替代方案，不要重复生成或提交修改。" :
+    "先区分实见与意图，再给局部建议。未见原片不得声称看过。";
   const fullQuestion = [
+    instruction, ...advice,
     `请只为本镜视频 v${take.versionNumber} 的未达标动作提出局部返修方案。保留其余节拍、机位、原声和剪点。`,
     "作者审片意见", result?.note, "未达标动作", ...requested,
   ].join("\n");
   const initialQuestion = !result ? "" : fullQuestion.length <= 4000 ? fullQuestion : [
-    "请仅返修以下未达标动作，保留机位、原声、剪点及其他节拍。",
+    instruction, ...advice, "请仅返修以下未达标动作，保留机位、原声、剪点及其他节拍。",
     result.note, ...beats.flatMap((beat, i) => result.marks[i] === "fail" ? [`第${i + 1}拍 ${beat.timeRange}`] : []),
   ].join("\n");
   if (!open) return (
     <button type="button" className="btn-secondary text-[11px] ml-2" data-testid={result ? "candidate-review-repair" : "candidate-repair-history"}
-      onClick={() => setOpen(true)}>{result ? "预览本镜返修请求" : "查看本版返修记录与撤销"}</button>
+      onClick={() => setOpen(true)}>{result ? stop ? "预览重新评估请求" : "预览本镜返修请求" : "查看本版返修记录与撤销"}</button>
   );
   if (!workspace || workspace.project.id !== projectId ||
       !workspace.takes.some(t => t.id === take.id && t.shotId === shot.id && !t.rejected && t.mediaSha256 === take.mediaSha256)) {
@@ -118,7 +126,16 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
         </button>
         <span className="text-[var(--text-muted)]">仅检查连戏和色彩，动作由作者确认</span>
       </div>
+      <p>先看原片，记录时码、谁在画内、实际动作和听到的声音。不清楚的地方可写未知。</p>
+      <textarea data-testid="candidate-review-note" aria-label="审片意见" className="input-field w-full"
+        placeholder="先记实见和实听，对照后补充偏差。需返修时必填。" value={note} maxLength={1200}
+        disabled={saving} onChange={e => setNote(e.target.value)} />
+      <details open={Boolean(saved || historical || screening)}>
+      <summary className="cursor-pointer">对照分镜与逐拍要求</summary>
       {screening && <p data-testid="candidate-screening">{screening}</p>}
+      {(failed || screening.includes("项待复核")) && <RepairTriage projectId={projectId} shot={shot}
+        issues={failed && note.trim() ? [note] : [screening]}
+        ranges={beats.flatMap((b, i) => marks[i] === "fail" ? [`第${i + 1}拍 ${b.timeRange}`] : [])} />}
       {beats.map((beat, i) => {
         const start = Number(beat.timeRange.match(/^\s*(\d+(?:\.\d+)?)/)?.[1] ?? 0);
         return (
@@ -138,9 +155,6 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
           </div>
         );
       })}
-      <textarea data-testid="candidate-review-note" aria-label="审片意见" className="input-field w-full"
-        placeholder="指出哪一拍、实际画面和修改要求。需返修时必填。" value={note} maxLength={1200}
-        disabled={saving} onChange={e => setNote(e.target.value)} />
       <button type="button" className={button} data-testid="save-candidate-review" disabled={!ready || !dirty} onClick={save}>保存审片结论</button>
       <span role="status" className="ml-2">{!verified ? "缺少视频摘要，请重新导入原片后审片。"
         : saving ? "正在核验原片并保存…" : dirty ? "逐拍确认后保存到作品"
@@ -154,6 +168,7 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
           <RepairDraft target={props} />
         </div>
       )}
+      </details>
       {error && <p role="alert">{error}</p>}
     </section>
   );

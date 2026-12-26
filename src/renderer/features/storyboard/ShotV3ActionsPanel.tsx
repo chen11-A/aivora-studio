@@ -1,3 +1,4 @@
+import { RepairTriage } from "./RepairTriage";
 import { ShotFrameReview } from "./ShotFrameReview";
 import { FirstFrameCriticalPanel } from "./FirstFrameCriticalPanel";
 
@@ -296,6 +297,8 @@ export function ShotV3ActionsPanel(props: Parameters<typeof useShotV3ActionsPane
               ；实际帧号及成片映射待核验。
             </div>
           )}
+          {!activeReviewNote.stale && activeReviewNote.issues.length > 0 &&
+            <RepairTriage projectId={workspace.project.id} shot={shot} issues={activeReviewNote.issues} />}
           {activeReviewNote.issues.map((item, i) => (
             <div key={i} className="text-[var(--accent-amber-text)]">
               • {item}

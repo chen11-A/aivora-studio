@@ -1,3 +1,6 @@
+import { repeatedRepair } from "../../shared/repair-triage";
+import { readCandidateVideoReviews } from "../storage/candidate-video-reviews";
+import { readShotByIdFromDb, rowToTake } from "../storage/project-reader";
 import { createHash } from "node:crypto";
 import type { GenerationPlan } from "../../shared/types/jobs";
 import type { SqliteDriver } from "../storage/sqlite-driver";
@@ -34,6 +37,17 @@ export function priorVideoRequest(db: SqliteDriver, plan: GenerationPlan, key: s
       return { blocked: "相同视频请求仍在运行或费用待核实，请先到任务抽屉查单。", succeeded: undefined };
     }
     if (row.status === "succeeded" && (!previousKey || previousKey === key)) succeeded ??= row.id;
+  }
+  const reviews = readCandidateVideoReviews(db, plan.projectId, plan.shotId);
+  if (reviews.size >= 2) {
+    const shot = readShotByIdFromDb(db, plan.shotId);
+    if (shot) {
+      const takes = db.all<Record<string, unknown>>(
+        "SELECT * FROM takes WHERE shot_id=? AND kind='video'", shot.id,
+      ).map(rowToTake).map(take => ({ ...take, candidateReview: reviews.get(take.id) }));
+      const blocked = repeatedRepair(plan.projectId, shot, takes);
+      if (blocked) return { blocked, succeeded: undefined };
+    }
   }
   return { blocked: null, succeeded };
 }

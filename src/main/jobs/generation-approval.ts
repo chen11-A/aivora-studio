@@ -1,4 +1,5 @@
 import { requestedSeconds } from "./plan-duration-note";
+import { repeatedRepair } from "../../shared/repair-triage";
 import { isEpisodeFrozen } from "../../shared/rework-impact";
 import { readSampleCoverage } from "../storage/creative-decisions";
 import { sampleDependencies, batchSampleProblem, shotDecisionBasis } from "./sample-approval";
@@ -133,6 +134,10 @@ export function assertGenerationCurrent(plan: GenerationPlan, snap: LockedProvid
   const shot = ws?.shots.find(s => s.id === plan.shotId);
   if (ws && (!shot || shot.locked || isEpisodeFrozen(ws, shot.episodeId)))
     throw new Error("本镜缺失、已锁定或分集已冻结，未提交生成请求。");
+  if (ws && shot && plan.kind === "video" && !plan.lockedInput.seamContinuationOverride) {
+    const reason = repeatedRepair(plan.projectId, shot, ws.takes);
+    if (reason) throw new Error(reason);
+  }
   if (batch && ws && shot) {
     const ids = [...sampleDependencies(ws, shot)];
     const samples = projects.withProjectDb(plan.projectId, db => readSampleCoverage(db, ws, shot.episodeId, ids));
