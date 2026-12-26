@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, ExternalLink, Film, FolderOpen, FolderSearch, Loader2, Scissors, Sparkles, Upload, X } from "lucide-react";
 import { resolveShotEffectiveZone } from "@shared/continuity-validator";
 import { resolveActiveVisualTake } from "@shared/media-selection";
@@ -47,15 +47,17 @@ export function SeamContinuationModal(props: {
   const [flowUrl, setFlowUrl] = useState("https://flow.google.com/");
   const [actionBeat, setActionBeat] = useState("");
   const [promptText, setPromptText] = useState("");
-  const [lastPackDir, setLastPackDir] = useState<string | null>(null);
-  const [lastDropDir, setLastDropDir] = useState<string | null>(null);
+  const analysisRequest = useRef(0);
 
   const loadAnalysis = useCallback(async (initSelections = true) => {
+    const request = ++analysisRequest.current;
     setLoading(true);
+    setAnalysis(null);
     setErr(null);
     try {
       await flushPendingSaves();
       const res = await client.analyzeSeamContinuation({ projectId: workspace.project.id, episodeId, prevShotId, nextShotId });
+      if (request !== analysisRequest.current) return;
       setAnalysis(res);
       if (initSelections) {
         const initStrat: Exclude<SeamRepairStrategy, "trim_only"> = res.recommendedStrategy === "trim_only" ? "extend_tail" : res.recommendedStrategy;
@@ -64,17 +66,18 @@ export function SeamContinuationModal(props: {
         setFlowMode(res.recommendedHandoffTarget === "api" ? "flow_ingredients" : res.recommendedHandoffTarget);
         setActionBeat(res.defaultActionBeat);
         setPromptText(res.compiledPrompt);
-        const packed = res.candidates.find((c) => c.dropDir);
-        if (packed) { setLastPackDir(packed.packDir); setLastDropDir(packed.dropDir); }
       }
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "接缝素材分析失败");
+      if (request === analysisRequest.current) setErr(e instanceof Error ? e.message : "接缝素材分析失败");
     } finally {
-      setLoading(false);
+      if (request === analysisRequest.current) setLoading(false);
     }
   }, [client, workspace.project.id, episodeId, prevShotId, nextShotId]);
 
-  useEffect(() => { void loadAnalysis(true); }, [loadAnalysis]);
+  useEffect(() => {
+    void loadAnalysis(true);
+    return () => { analysisRequest.current++; };
+  }, [loadAnalysis]);
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKeyDown);
@@ -140,7 +143,6 @@ export function SeamContinuationModal(props: {
         flowUrl, openFlowInBrowser: true,
       });
       if (!res.ok) { setErr(res.message); return; }
-      setLastPackDir(res.outputDir ?? null); setLastDropDir(res.dropDir ?? null);
       setNotice(res.message);
       if (res.workspace) onWorkspaceUpdated(res.workspace, res.message);
       await loadAnalysis(false);
@@ -181,8 +183,18 @@ export function SeamContinuationModal(props: {
     finally { setBusy(null); }
   };
 
-  const liveCandidates: SeamContinuationCandidate[] =
-    nextShot?.seamState?.seamContinuations ?? nextShot?.performanceSheet?.seamContinuations ?? analysis?.candidates ?? [];
+  // The persisted workspace may contain paths from a closed session or another
+  // machine. Only the main process can authorize scanning this specific pack.
+  const authorized = analysis?.projectId === workspace.project.id && analysis.episodeId === episodeId &&
+    analysis.prevShotId === prevShotId && analysis.nextShotId === nextShotId ? analysis.candidates : [];
+  const liveCandidates = (nextShot?.seamState?.seamContinuations ?? nextShot?.performanceSheet?.seamContinuations ?? authorized)
+    .map(c => {
+      const binding = authorized.find(a => a.id === c.id && a.dropDir === c.dropDir && a.packDir === c.packDir);
+      return binding ? c : { ...c, dropDir: null, packDir: null };
+    });
+  const packed = liveCandidates.find(c => c.status === "packed_awaiting_manual_flow" && c.dropDir);
+  const lastDropDir = packed?.dropDir;
+  const lastPackDir = packed?.packDir;
 
   return (
     <div role="dialog" aria-modal="true" data-testid="seam-continuation-modal" className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
@@ -312,7 +324,7 @@ export function SeamContinuationModal(props: {
                         <span>打包接缝素材并打开 Flow</span>
                       </button>
                       {lastDropDir && (
-                        <button type="button" data-testid="btn-scan-seam-drop" disabled={Boolean(busy)} onClick={() => void handleImportCandidate(lastDropDir)} className="btn-secondary h-7 px-2.5 text-[11px]">
+                        <button type="button" data-testid="btn-scan-seam-drop" disabled={Boolean(busy)} onClick={() => void handleImportCandidate(lastDropDir, packed)} className="btn-secondary h-7 px-2.5 text-[11px]">
                           <FolderSearch className="w-3.5 h-3.5" />
                           <span>扫描回流目录</span>
                         </button>

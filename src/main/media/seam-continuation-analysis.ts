@@ -1,3 +1,5 @@
+import path from "node:path";
+import { isSessionSeamDrop } from "./seam-session-bindings";
 import { isKnownValue, resolveShotEffectiveZone } from "../../shared/continuity-validator";
 import { isVideoMediaPath, resolveActiveVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
 import { isDepartedLocationInText, isZoneAssetExcluded, resolveShotSceneAsset, zoneMatchesAssetName } from "../../shared/prompt-compiler";
@@ -266,6 +268,12 @@ export async function analyzeSeamContinuationTask(
     strategyReasons: rec.strategyReasons, defaultActionBeat: rec.defaultActionBeat, compiledPrompt, promptContradictions, groundedRefs,
     timelineImpactByPlacement: { replace_next: replaceImpact("replace_next"), replace_prev: replaceImpact("replace_prev"), insert_between: insertImpact },
     apiProviderConfigured, apiProviderLabel, apiProtocol, apiModelId, compatibilityByTarget,
-    candidates: nextShot.seamState?.seamContinuations ?? nextShot.performanceSheet?.seamContinuations ?? [],
+    candidates: (nextShot.seamState?.seamContinuations ?? nextShot.performanceSheet?.seamContinuations ?? []).map(candidate => {
+      const dir = candidate.dropDir;
+      if (dir && isSessionSeamDrop(dir, { ...input, candidateId: candidate.id }, deps.projects)) {
+        return { ...candidate, packDir: path.dirname(dir) };
+      }
+      return { ...candidate, packDir: null, dropDir: null };
+    }),
   };
 }
