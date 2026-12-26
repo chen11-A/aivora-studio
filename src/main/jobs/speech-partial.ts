@@ -11,7 +11,8 @@ type TurnReceipt = {
 
 function receipts(db: SqliteDriver, project: string, shot: string, approval: string) {
   return db.all<TurnReceipt>(
-    `SELECT t.*, l.status AS charge, l.dispatched_to_network AS dispatched FROM speech_turn_jobs t
+    `SELECT t.turn_id,t.status,t.input_hash,t.ledger_id,t.media_path,t.media_sha256,
+       l.status AS charge, l.dispatched_to_network AS dispatched FROM speech_turn_jobs t
       JOIN budget_ledger l ON l.id=t.ledger_id AND l.project_id=t.project_id AND l.shot_id=t.shot_id
         AND l.input_sha256=t.input_hash AND l.kind='speech'
       WHERE t.project_id=? AND t.shot_id=? AND t.approval_id=? ORDER BY t.turn_id`,
@@ -42,7 +43,11 @@ export function speechReuse(db: SqliteDriver, dir: string, plan: GenerationPlan,
   const approval = old.multiSpeechPlan?.planId;
   if (!approval) return;
   const rows = receipts(db, plan.projectId, plan.shotId, approval);
-  if (!rows.length || rows.every(retryable)) return;
+  if (rows.length !== snap.multiSpeechTurns.length ||
+      snap.multiSpeechTurns.some(turn => !rows.some(row => row.turn_id === turn.id))) {
+    throw new Error("原逐句账本缺失或与对白不一致，请先核实，禁止补发。");
+  }
+  if (rows.every(retryable)) return;
   if (old.billingProject !== plan.projectId || old.credentialGeneration !== snap.credentialGeneration ||
       old.source !== snap.source || old.sourceId !== snap.sourceId || old.baseUrl !== snap.baseUrl ||
       old.protocol !== snap.protocol || old.modelId !== snap.modelId ||
