@@ -1,3 +1,4 @@
+import { repairTakeFromContext } from "@shared/director-assistant-context";
 import { SeamSynchronizedCompare } from "../editor/SeamSynchronizedCompare";
 import type { PreviewSeamCandidateResult } from "@shared/types/seam-continuation";
 import type { DirectorShotAssistantTurn } from "@shared/director-v33-types";
@@ -34,6 +35,7 @@ export function AssistantTurns(props: {
       .slice()
       .reverse()
       .map((turn) => {
+        const repairId = repairTakeFromContext(turn.approvedContext);
         const hasProposal = Boolean(turn.proposal);
         const isProposalExpanded = expandedProposalTurnId === turn.id;
         return (
@@ -122,6 +124,7 @@ export function AssistantTurns(props: {
                 {!turn.acceptedAt && <>
                   <p>前镜 {sequence[index - 1]?.title ?? "无"} · 后镜 {sequence[index + 1]?.title ?? "无"} · 本集字幕 {subtitleCount} 条</p>
                   <p>当前关键节拍 {currentShot.keyBeat ? "是" : "否"} · {currentShot.keyBeatReason || "无说明"}</p>
+                  {repairId ? <p>只更新本镜画面描述与表演单，保留现有选片、原声和时长。请在生成前检查动作预演。</p> : <>
                   <p>仅采用文字提案会应用建议时长，可能改变字幕和后续镜头时间。留声换画保留原剪点与时长，需复核相邻接缝和字幕。</p>
                   <button type="button" className="btn-secondary" disabled={!!applyingTurnId}
                     onClick={() => void useStudioStore.getState().importShotTake(currentShot.id, "video", undefined, false)}>
@@ -144,7 +147,9 @@ export function AssistantTurns(props: {
                     <button type="button" disabled={!!applyingTurnId}
                       onClick={() => { setCandidateId(""); setComparison(null); }}>放弃对比，保持原版</button>
                   </>}
+                  </>}
                 </>}
+                {repairId && turn.proposal.keepConstraints?.map((item, i) => <p key={i}>保持 · {item}</p>)}
                 {turn.proposal.actionBeats.length > 0 && (
                   <div className="text-[10px] text-[var(--text-secondary)]">
                     节拍：{turn.proposal.actionBeats.join(" → ")}
@@ -158,7 +163,7 @@ export function AssistantTurns(props: {
                       {turn.canUndo && <button type="button" disabled={!!applyingTurnId} className="btn-secondary"
                         onClick={() => void handleAcceptProposal(turn.id, "undo")}>撤销本次采纳</button>}
                     </span>
-                  ) : candidateId ? null : (
+                  ) : candidateId && !repairId ? null : (
                     <button
                       type="button"
                       data-testid={`btn-accept-assistant-proposal-${turn.id}`}
@@ -168,7 +173,7 @@ export function AssistantTurns(props: {
                     >
                       <Check className="w-3 h-3" />
                       <span>
-                        {applyingTurnId === turn.id ? "正在采纳…" : "确认采纳提案"}
+                        {applyingTurnId === turn.id ? "正在采纳…" : repairId ? "应用到本镜和表演单" : "确认采纳提案"}
                       </span>
                     </button>
                   )}

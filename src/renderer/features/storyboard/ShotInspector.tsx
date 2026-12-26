@@ -1,3 +1,4 @@
+import { ActiveTakeRepair } from "./ActiveTakeRepair";
 import { useState } from "react";
 import { ArrowDown, ArrowUp, Plus, Sparkles, Trash2, Video } from "lucide-react";
 import { evaluateShotSpeechStatus } from "@shared/media-selection";
@@ -234,6 +235,7 @@ export function ShotInspector(props: {
             <SeamActionPreview shotId={currentShot.id} />
           </div>
 
+          {workspace && <ActiveTakeRepair key={currentShot.id} workspace={workspace} shot={currentShot} />}
           <ShotActionPolishBox currentShot={currentShot} />
 
           <ShotEntityBindingBar
