@@ -1,3 +1,6 @@
+import { sanitizeAnnotations } from "./feedback-annotations";
+import type { ShotFeedback, ShotFeedbackInput } from "../../shared/types/shot-feedback";
+export type { ShotFeedback, ShotFeedbackInput } from "../../shared/types/shot-feedback";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import {
@@ -18,33 +21,11 @@ import { readShotByIdFromDb } from "./project-reader";
 import { selectTakeInDb, updateShotInDb } from "./shot-mutations";
 import { buildRepairDraft, verifyRepairFile, writeRepairDraft } from "./shot-feedback-repair";
 
-export type ShotFeedbackInput = {
-  projectId: string;
-  shotId: string;
-  text: string;
-  episodeTimeSec: number | null;
-  sourceTimeSec: number | null;
-  expectedEpisodeDigest: string;
-  expectedTakeId: string | null;
-};
-
 export type SimpleShotFeedbackInput = {
   projectId: string;
   episodeId: string;
   shotId: string;
   note: string;
-  authorRole?: string;
-};
-
-export type ShotFeedback = ShotFeedbackInput & {
-  id: string;
-  episodeId: string;
-  takeId: string | null;
-  mediaSha256: string | null;
-  previousShotId: string | null;
-  nextShotId: string | null;
-  episodeDigest: string;
-  createdAt: string;
   authorRole?: string;
 };
 
@@ -152,6 +133,7 @@ export async function saveShotFeedback(
   }
 
   const record: ShotFeedback = {
+    status: "open", annotations: isStrict ? sanitizeAnnotations(input.annotations) : undefined,
     expectedEpisodeDigest: isStrict ? input.expectedEpisodeDigest : episodeDigest,
     expectedTakeId: isStrict ? input.expectedTakeId : (take?.id ?? null),
     projectId: input.projectId,

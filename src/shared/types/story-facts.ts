@@ -7,6 +7,7 @@ export const StoryFactKindSchema = z.enum([
   "possession",
   "handover",
   "return",
+  "character_emotion", "character_relation",
   "knowledge",
   "lie",
   "flashback",
@@ -106,6 +107,8 @@ export type StoryFactProjection = {
   history: StoryFactEvent[];
   props: ProjectedPropState[];
   knowledge: ProjectedKnowledgeState[];
+  emotions?: Array<{ subjectCharacterId: string; emotionKey: string; stateLabel: string; sourceId: string; stale: boolean }>;
+  relations?: Array<{ fromCharacterId: string; toCharacterId: string; relationKey: string; stateLabel: string; sourceId: string; stale: boolean }>;
   flashbacks: ProjectedFlashbackEntry[];
   warnings: string[];
 };

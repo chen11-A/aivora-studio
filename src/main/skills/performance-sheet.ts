@@ -25,6 +25,7 @@ import { resolveActiveSkillPromptBlock } from "./active-skills";
 import { buildOfflineActionBeats, hasExplicitHandAction } from "./offline-action-beats";
 import { isSpeakerOffscreen } from "./onscreen-characters";
 import {
+  buildHandObjectContactOfflineDraft,
   buildMicroCloseupOfflineDraft,
   buildProfileDirective,
   parsePerformanceSheetJson,
@@ -127,6 +128,16 @@ export function buildOfflinePerformanceSheet(
   const alignedScript = extractAlignedShotScriptText(workspace, shot);
   const combined = `${alignedScript} ${shot.visualPrompt}`.trim() || shot.title;
   const dur = Math.max(1, Number(shot.durationSec || 4));
+  if (requestedProfile === "hand_object_contact" && shot.durationSec >= 1 && !hasNoVisiblePeople(shot.visualPrompt) && !/\d+(?:\.\d+)?\s*[-–~至]/.test(shot.visualPrompt)) {
+    const contact = buildHandObjectContactOfflineDraft({ shot, dur, keepConstraints: [] });
+    return ShotPerformanceSheetSchema.parse({
+      ...contact,
+      sourceMode: "offline_draft",
+      providerSummary: "本地手物接触 4 阶段模板（需作者复核）",
+      dependencyDigest: computePerformanceSheetDependencyDigest(workspace, shot),
+      updatedAt: new Date().toISOString(),
+    });
+  }
   const focus = resolveVisualFocus(shot.visualPrompt);
   const objectsOnly = hasNoVisiblePeople(shot.visualPrompt);
   if (focus === "hand" || focus === "object" || objectsOnly ||
@@ -207,6 +218,23 @@ export function buildOfflinePerformanceSheet(
   let openingState: string;
   let beats: ShotPerformanceBeat[];
   let endingState: string;
+
+  if (
+    profile === "hand_object_contact" &&
+    !isCompositeSequence &&
+    !eyesOnly &&
+    !forbidHeadTurn &&
+    !isSoundTrigger
+  ) {
+    const contact = buildHandObjectContactOfflineDraft({ shot, dur, keepConstraints });
+    return ShotPerformanceSheetSchema.parse({
+      ...contact,
+      sourceMode: "offline_draft",
+      providerSummary: "本地手物接触 4 阶段模板（需作者复核）",
+      dependencyDigest: computePerformanceSheetDependencyDigest(workspace, shot),
+      updatedAt: new Date().toISOString(),
+    });
+  }
 
   if (isCompositeSequence) {
     const activeClauses = orderedClauses.slice(0, 4);
@@ -394,7 +422,7 @@ export async function runPerformanceSheetProposal(opts: {
   const profileLabel = PERFORMANCE_PROFILE_META[resolvedProfile].label;
   const localDraft = (message: string) => {
     try {
-      return { ok: true, sheet: buildOfflinePerformanceSheet(opts.workspace, shot, resolvedProfile), message };
+      return { ok: true, sheet: buildOfflinePerformanceSheet(opts.workspace, shot, opts.profile), message };
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : "生成本地动作草稿失败，请核对画面描述。" };
     }

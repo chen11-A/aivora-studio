@@ -50,6 +50,8 @@ export function projectStoryFacts(params: {
 
   const props = new Map<string, ProjectedPropState>();
   const knowledge = new Map<string, ProjectedKnowledgeState>();
+  const emotions = new Map<string, NonNullable<StoryFactProjection["emotions"]>[number]>();
+  const relations = new Map<string, NonNullable<StoryFactProjection["relations"]>[number]>();
   const flashbacks: ProjectedFlashbackEntry[] = [];
   const warnings: string[] = [];
 
@@ -72,6 +74,14 @@ export function projectStoryFacts(params: {
       continue;
     }
 
+    if (ev.kind === "character_emotion" || ev.kind === "character_relation") {
+      const state = { sourceId: record.id, stale: record.stale, stateLabel: record.stale ? "待复核" : ev.object };
+      if (record.stale) warnings.push("角色状态事件 " + record.id + " 的来源已变化，请复核。");
+      const key = JSON.stringify([ev.fromHolder, ev.holder, ev.subject]);
+      if (ev.kind === "character_emotion") emotions.set(key, { ...state, subjectCharacterId: ev.holder, emotionKey: ev.subject });
+      else relations.set(key, { ...state, fromCharacterId: ev.fromHolder, toCharacterId: ev.holder, relationKey: ev.subject });
+      continue;
+    }
     if (ev.kind === "knowledge") {
       const subject = ev.subject.trim();
       for (const character of ev.knowers) {
@@ -277,6 +287,7 @@ export function projectStoryFacts(params: {
     history: params.history ?? [],
     props: [...props.values()],
     knowledge: [...knowledge.values()],
+    emotions: [...emotions.values()], relations: [...relations.values()],
     flashbacks,
     warnings,
   };

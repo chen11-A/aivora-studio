@@ -89,5 +89,8 @@ export function enrichChineseExternalPrompt(
   if (isPostDub && shot.dialogue.trim() && !/闭嘴|口型/.test(basePrompt)) {
     extras.push("[声画约束] 本镜后期独立配音，请勿让画面人物额外乱张嘴念白");
   }
+  if (shot.visibleTextConstraint?.trim() && !basePrompt.includes(shot.visibleTextConstraint.trim())) {
+    extras.push(`[画面文字护栏] ${shot.visibleTextConstraint.trim()}（保持字形稳定不乱码）`);
+  }
   return extras.length > 0 ? `${basePrompt}\n${extras.join("\n")}` : basePrompt;
 }

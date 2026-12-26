@@ -217,6 +217,17 @@ export function appendStoryFact(
   validateEventSemantics(input.event);
 
   const ws = projects.openProject(input.projectId);
+  const e = input.event;
+  if (e.kind === "character_emotion" || e.kind === "character_relation") {
+    if (e.knowers.length || e.hand !== "unknown") throw new Error("情绪和关系事件不能混入手别或知情人。");
+    const relation = e.kind === "character_relation";
+    if (!relation && e.fromHolder) throw new Error("角色情绪只允许一个主体。");
+    if (!e.subject || !e.object) throw new Error("须指定情绪或关系维度与当前状态。");
+    for (const id of relation ? [e.holder, e.fromHolder] : [e.holder]) {
+      if (!ws.assets.some(a => a.kind === "character" && a.id === id)) throw new Error("请选择当前作品内的角色。");
+    }
+    if (relation && e.fromHolder === e.holder) throw new Error("人物关系须指定两个不同角色。");
+  }
   const episode = ws.episodes.find((item) => item.id === input.event.sourceEpisodeId);
   if (!episode) {
     throw new Error("来源分集不存在于当前作品。");

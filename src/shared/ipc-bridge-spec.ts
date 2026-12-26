@@ -195,6 +195,8 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   runEpisodeOverseasQc: IPC_CHANNELS.RUN_EPISODE_OVERSEAS_QC,
   getProjectExportOptions: IPC_CHANNELS.GET_PROJECT_EXPORT_OPTIONS,
   saveProjectExportOptions: IPC_CHANNELS.SAVE_PROJECT_EXPORT_OPTIONS,
+  listEpisodeShotFeedback: IPC_CHANNELS.LIST_EPISODE_SHOT_FEEDBACK,
+  updateShotFeedbackStatus: IPC_CHANNELS.UPDATE_SHOT_FEEDBACK_STATUS,
   listShotFeedback: IPC_CHANNELS.LIST_SHOT_FEEDBACK,
   saveShotFeedback: IPC_CHANNELS.SAVE_SHOT_FEEDBACK,
   ...V33_EXPORT_INVOKE_SPEC,

@@ -71,6 +71,19 @@ export function ShotAdvancedPromptBox(props: {
               可灵/ComfyUI 走独立负面通道自动合入防漂移词；Flow/Veo/即梦自动编译为精简正向守恒。
             </span>
           </div>
+          <div className="flex flex-col gap-1">
+            <label className="text-[11px] text-[var(--text-muted)]">
+              画面文字护栏（招牌/信件/书名精准约束，可选）
+            </label>
+            <input
+              data-testid="shot-visible-text-constraint-input"
+              className="input-field h-8 text-[11px]"
+              value={currentShot.visibleTextConstraint ?? ""}
+              maxLength={240}
+              onChange={(e) => editShot({ shotId: currentShot.id, visibleTextConstraint: e.target.value })}
+              placeholder="例如：招牌「晚照书店」四字正楷无变形；信纸仅露页角无乱码"
+            />
+          </div>
         </div>
       </CollapsibleRegion>
     </div>

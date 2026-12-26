@@ -1,6 +1,7 @@
 import type { StoryFactEvent } from "./types/story-facts";
 
 export interface StoryFactPromptRecord {
+  from?: string; to?: string; fact?: string; stateLabel?: string;
   order: number;
   branch: string;
   kind: StoryFactEvent["event"]["kind"];
@@ -36,7 +37,10 @@ export function storyFactPromptRecord(
     branch: record.branch,
     kind: record.event.kind,
     subject: record.event.subject,
-    object: label(record.event.object),
+    ...(record.event.kind === "character_emotion" || record.event.kind === "character_relation"
+      ? { from: label(record.event.fromHolder), to: label(record.event.holder), fact: record.event.subject,
+          stateLabel: record.stale ? "待复核" : record.event.object, object: record.stale ? "待复核" : record.event.object }
+      : { object: label(record.event.object) }),
     holder: label(record.event.holder),
     fromHolder: label(record.event.fromHolder),
     knowers: record.event.knowers.map(label),

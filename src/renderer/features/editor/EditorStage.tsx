@@ -1,3 +1,5 @@
+import { EpisodeReviewPlaylistDrawer } from "./EpisodeReviewPlaylistDrawer";
+import { fmtTime } from "./editor-time-label";
 import { captureWorkspaceReply } from "../../store/studio-session";
 import { previewSegmentPosition } from "@shared/preview-timeline";
 import { JianyingRoundtripDrawer, type FeedbackAnchor } from "../../components/JianyingRoundtripPanel";
@@ -27,14 +29,6 @@ import { useFinalizedPreviewTimeline } from "./useFinalizedPreviewTimeline";
 import { useTimelinePlayback } from "./useTimelinePlayback";
 
 const EMPTY_SEAM_AUDITS: SeamContinuityAudit[] = [];
-
-function fmtTime(sec: number): string {
-  const totalTenths = Math.max(0, Math.round(sec * 10));
-  const m = Math.floor(totalTenths / 600);
-  const s = Math.floor((totalTenths % 600) / 10);
-  const tenth = totalTenths % 10;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${tenth}`;
-}
 
 export function EditorStage() {
   const reply = captureWorkspaceReply();
@@ -207,6 +201,11 @@ export function EditorStage() {
     setContinuationSeam({ prevShotId: a.prevShotId, nextShotId: a.nextShotId });
   }, []);
 
+  function clearSelection() {
+    cancelPlayheadRestore();
+    restoringShotRef.current = null;
+    setSelectedInspectorShotId(null);
+  }
   const actions = useEditorActions({
     workspace,
     effectiveEpId,
@@ -224,12 +223,9 @@ export function EditorStage() {
     shuttleForward: playback.shuttleForward,
     shuttleReverse: playback.shuttleReverse,
     shuttleStop: playback.shuttleStop,
-    stepFrames: playback.stepFrames,
+    stepFrames: delta => { clearSelection(); playback.stepFrames(delta); },
     stepBySec: playback.stepBySec,
-    seekToTime: (sec, motion) => {
-      setSelectedInspectorShotId(null);
-      playback.seekToTime(sec, motion);
-    },
+    seekToTime: (sec, motion) => { clearSelection(); playback.seekToTime(sec, motion); },
     seekToShot: (idx) => {
       setSelectedInspectorShotId(null);
       playback.seekToShot(idx);
@@ -273,6 +269,7 @@ export function EditorStage() {
     });
   }, [epShots, workspace, playback.segments]);
 
+  const [playlist, setPlaylist] = useState(false);
   const [feedback, setFeedback] = useState<{ shotId: string; episodeId: string; projectId: string; offsetSec: number } | null>(null);
   const openFeedback = () => {
     if (!workspace || !currentShot || !previewPlan.synced) return;
@@ -305,6 +302,8 @@ export function EditorStage() {
       className="h-full grid min-h-0 overflow-hidden"
       style={{ gridTemplateRows: `minmax(0, 1fr) ${timelineHeightPx}px` }}
     >
+      {playlist && <EpisodeReviewPlaylistDrawer key={workspace.project.id + effectiveEpId} open onClose={() => setPlaylist(false)} workspace={workspace} episodeId={effectiveEpId} shots={epShots} segments={playback.segments} seamAudits={seamAuditSummary?.seams ?? EMPTY_SEAM_AUDITS}
+        onSeekTime={sec => { clearSelection(); playback.seekToTime(sec, "instant"); }} onPlaySeam={handlePlaySeam} />}
       {feedback && feedback.projectId === workspace.project.id && feedback.episodeId === effectiveEpId &&
         <JianyingRoundtripDrawer open onClose={() => setFeedback(null)} projectId={feedback.projectId}
           episodeId={feedback.episodeId} activeShotId={feedback.shotId} anchor={feedbackAnchor} shots={epShots} />}
@@ -317,6 +316,7 @@ export function EditorStage() {
               {playheadShot && currentTake ? `正在预览：${playheadShot.title}（版本 ${currentTake.versionNumber}）` : "成片时间轴预览"}
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
+              <button type="button" data-testid="editor-review-playlist" className="btn-secondary" onClick={() => setPlaylist(true)}>审片清单</button>
               <button type="button" className="btn-secondary" data-testid="editor-shot-feedback" accessKey="j" title="选镜反馈（Windows Alt+J）"
                 disabled={!currentShot || !previewPlan.synced} onClick={openFeedback}>选镜反馈</button>
               <button
@@ -471,7 +471,7 @@ export function EditorStage() {
         heightPx={timelineHeightPx}
         onSelectBgmCue={handleSelectBgmCue}
         onSelectClipShot={(shotId) => { cancelPlayheadRestore(); restoringShotRef.current = null; setSelectedInspectorShotId(shotId); }}
-        onSeekTime={(sec, motion) => { cancelPlayheadRestore(); restoringShotRef.current = null; setSelectedInspectorShotId(null); playback.seekToTime(sec, motion); }}
+        onSeekTime={(sec, motion) => { clearSelection(); playback.seekToTime(sec, motion); }}
         onScrubStart={playback.pause}
         onTrimShot={actions.onTrimShot}
         onRollTrimShots={actions.onRollTrimShots}

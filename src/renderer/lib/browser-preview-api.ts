@@ -478,6 +478,8 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     saveProjectExportOptions: async () => {
       throw new Error("请在桌面端保存项目导出合规配置");
     },
+    listEpisodeShotFeedback: async () => [],
+    updateShotFeedbackStatus: async () => { throw new Error("请在桌面端更新审片状态。"); },
     listShotFeedback: async () => ({ items: [], aiTurns: [] }),
     saveShotFeedback: async () => ({ ok: false, id: "" }),
     ...createV33ExportPreviewApi(),

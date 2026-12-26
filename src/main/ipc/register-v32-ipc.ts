@@ -1,3 +1,4 @@
+import { listEpisodeShotFeedback, updateShotFeedbackStatus } from "../storage/feedback-annotations";
 import type { IpcMainInvokeEvent } from "electron";
 import { IPC_CHANNELS } from "../../shared/ipc-contract";
 import type { ConfirmUnknownTextLedgerReview } from "../../shared/types/budget-manual-review";
@@ -148,6 +149,10 @@ export function registerV32IpcHandlers(deps: V32IpcDeps): void {
     },
   );
 
+  handle(IPC_CHANNELS.LIST_EPISODE_SHOT_FEEDBACK, (projectId: string, episodeId: string) =>
+    listEpisodeShotFeedback(deps.projects, projectId, episodeId));
+  handle(IPC_CHANNELS.UPDATE_SHOT_FEEDBACK_STATUS, (input: { projectId: string; feedbackId: string; status: "open" | "resolved" }) =>
+    updateShotFeedbackStatus(deps.projects, input.projectId, input.feedbackId, input.status));
   handle(
     IPC_CHANNELS.LIST_SHOT_FEEDBACK,
     (input: { projectId: string; shotId: string }) =>
@@ -157,9 +162,13 @@ export function registerV32IpcHandlers(deps: V32IpcDeps): void {
   handle(
     IPC_CHANNELS.SAVE_SHOT_FEEDBACK,
     async (input: { projectId: string; episodeId: string; shotId: string; note: string;
+      annotations?: import("../../shared/types/shot-feedback").ShotFeedbackAnnotation[];
       anchor?: { episodeTimeSec: number; sourceTimeSec: number; expectedTakeId: string | null; expectedEpisodeDigest: string } }) => {
+      if (input.annotations?.length && !input.anchor) throw new Error("画面标注需要已核实的时间锚点。");
+      if (input.anchor && !deps.projects.openProject(input.projectId).shots.some(s =>
+        s.id === input.shotId && s.episodeId === input.episodeId)) throw new Error("镜头不属于指定分集。");
       const saved = await saveShotFeedback(deps.projects, input.anchor ? {
-        ...input.anchor, projectId: input.projectId, shotId: input.shotId, text: input.note,
+        ...input.anchor, annotations: input.annotations, projectId: input.projectId, shotId: input.shotId, text: input.note,
       } : {
         projectId: input.projectId,
         episodeId: input.episodeId,

@@ -112,6 +112,8 @@ export const IPC_CHANNELS = {
   RUN_EPISODE_OVERSEAS_QC: "aivora:v3:run-episode-overseas-qc",
   GET_PROJECT_EXPORT_OPTIONS: "aivora:export:get-options",
   SAVE_PROJECT_EXPORT_OPTIONS: "aivora:export:save-options",
+  LIST_EPISODE_SHOT_FEEDBACK: "aivora:shot-feedback:list-episode",
+  UPDATE_SHOT_FEEDBACK_STATUS: "aivora:shot-feedback:update-status",
   LIST_SHOT_FEEDBACK: "aivora:shot:feedback-list",
   SAVE_SHOT_FEEDBACK: "aivora:shot:feedback-save",
   ...DIRECTOR_RECOVERY_CHANNELS,

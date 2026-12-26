@@ -219,6 +219,16 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
       expect(timecode()).toContain("/ 00:12.0");
     }
   });
+  it("seeks inside the final 24fps frame when stepping a paused 30fps timeline", async () => {
+    const data = await fixture("first-speech");
+    const last = 4.958333;
+    data.timeline.windows[0]!.lastIncludedVideoTimeSec = last;
+    vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
+    await mount(data); await seek(5 - 1 / 30);
+    const position = host.querySelector("video")!.currentTime;
+    expect(position).toBeGreaterThan(119 / 24);
+    expect(position).toBeLessThan(5);
+  });
   it("freezes at the decoded last included PTS rather than the exclusive trim-out", async () => {
     const data = await fixture("first-speech");
     Object.assign(data.timeline.windows[0]!, { trimInSec: 0.2, trimOutSec: 0.9, activePlaybackSec: 0.7, lastIncludedVideoTimeSec: 0.3 });

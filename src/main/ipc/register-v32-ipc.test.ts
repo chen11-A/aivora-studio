@@ -214,6 +214,20 @@ describe("v3.2 unified IPC contract & round-trip wiring", () => {
     };
     const anchored = { projectId: project.id, episodeId: epId, shotId, anchor, note: "在这里慢一点" };
     await handlers.get(IPC_CHANNELS.SAVE_SHOT_FEEDBACK)!(event, anchored);
+    const rect = { kind: "rect", id: "r", label: "手指", x: 0.25, y: 0.5, w: 0.2, h: 0.4 };
+    const save = handlers.get(IPC_CHANNELS.SAVE_SHOT_FEEDBACK)!;
+    await expect(save(event, { ...anchored, episodeId: "foreign" })).rejects.toThrow("分集");
+    await expect(save(event, { ...anchored, annotations: [{ ...rect, w: 1 }] })).rejects.toThrow("范围");
+    const marked = await save(event, { ...anchored, annotations: [rect] }) as { id: string };
+    const list = handlers.get(IPC_INVOKE_SPEC.listEpisodeShotFeedback)!;
+    const update = handlers.get(IPC_INVOKE_SPEC.updateShotFeedbackStatus)!;
+    expect(await list(event, project.id, epId)).toContainEqual(expect.objectContaining({
+      id: marked.id, annotations: [rect], status: "open",
+    }));
+    const patch = { projectId: project.id, feedbackId: marked.id, status: "resolved" };
+    expect(await update(event, patch)).toMatchObject({ id: marked.id, status: "resolved", annotations: [rect] });
+    expect(() => update({ ...event, senderFrame: {} }, patch)).toThrow("未授权");
+    expect(await list(event, project.id, "foreign")).toEqual([]);
     const readBack = await handlers.get(IPC_CHANNELS.LIST_SHOT_FEEDBACK)!(event, { projectId: project.id, shotId });
     expect(readBack).toMatchObject({ items: expect.arrayContaining([
       expect.objectContaining({ note: anchored.note, episodeTimeSec: 0.25, sourceTimeSec: 0.5 }),

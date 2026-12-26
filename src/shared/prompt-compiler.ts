@@ -304,6 +304,11 @@ export function resolveShotAntiDriftRules(
   tags.push("无水印色温稳定");
   negativeTokens.push("烤死字幕水印", "曝光色温闪烁");
   positiveLocks.push("画面干净无字幕水印，光源方向与色温全程连续稳定");
+  if (shot.visibleTextConstraint?.trim()) {
+    tags.push("画面文字护栏");
+    negativeTokens.push("错别字乱码", "文字闪烁变形");
+    positiveLocks.push(`画面文字护栏：${shot.visibleTextConstraint.trim()}（字形与排版全程时间稳定，严禁乱码或跳字）`);
+  }
 
   return { tags, negativeTokens, positiveLocks };
 }

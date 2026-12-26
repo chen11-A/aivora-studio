@@ -1,3 +1,4 @@
+import { StoryFlashbacks } from "./StoryFlashbacks";
 import { AlertTriangle, BookOpenCheck, CheckCircle2, GitBranch, History, Plus, RefreshCw } from "lucide-react";
 import { storyFactPromptRecord } from "../../../shared/story-fact-prompt";
 import type { StoryFactKind } from "../../../shared/types/story-facts";
@@ -15,6 +16,8 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
     loadFacts, handleToggleSelect, handleSubmitEvent, startRevision, handleBindActiveShot,
     handleAckException, labelEntity, labelEpisode, labelScene,
   } = model;
+  const roleEvent = kind === "character_emotion" || kind === "character_relation";
+  const choices = workspace.assets.filter(a => a.kind === "character").map(a => <option key={a.id} value={a.id}>{a.name}</option>);
 
   return (
     <div className="space-y-4 text-[12px]" data-testid="story-fact-selection">
@@ -160,27 +163,15 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
             </div>
           </div>
 
-          {projection.flashbacks.length > 0 && (
-            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5 text-[11px]">
-              <div className="font-medium text-[var(--text-primary)] mb-1">
-                闪回事件（{projection.flashbacks.length} · 不改变当前持有）
-              </div>
-              <ul className="space-y-1">
-                {projection.flashbacks.map((fb) => (
-                  <li key={fb.provenance.eventId} className="text-[var(--text-muted)]">
-                    序#{fb.provenance.storyOrder} · {fb.subject || labelEntity(fb.object)} · 出处：「
-                    {fb.provenance.evidence}」
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+          <StoryFlashbacks projection={projection} labelEntity={labelEntity} />
 
           {/* Active Events + Revision + Opt-in Context Selection */}
           <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5 space-y-1.5">
             <div className="font-medium text-[var(--text-primary)]">
               活跃事件台账（{projection.allActiveEvents.length}）
             </div>
+            {projection.emotions?.map(e => <p key={e.sourceId}>{labelEntity(e.subjectCharacterId)} · {e.emotionKey} · {e.stateLabel}</p>)}
+            {projection.relations?.map(e => <p key={e.sourceId}>{labelEntity(e.fromCharacterId)} → {labelEntity(e.toCharacterId)} · {e.relationKey} · {e.stateLabel}</p>)}
             {projection.allActiveEvents.length === 0 ? (
               <p className="text-[11px] text-[var(--text-muted)]">该分支暂无事件，可在下方录入。</p>
             ) : (
@@ -396,6 +387,12 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
           </label>
         </div>
 
+        {roleEvent ? <div className="grid grid-cols-2 gap-2">
+          {kind === "character_relation" && <label>发起角色<select className="input-field" value={fromHolder} onChange={e => setFromHolder(e.target.value)}><option value="">请选择</option>{choices}</select></label>}
+          <label>{kind === "character_relation" ? "对方角色" : "情绪主体"}<select className="input-field" value={holder} onChange={e => setHolder(e.target.value)}><option value="">请选择</option>{choices}</select></label>
+          <label>状态维度<input className="input-field" value={subject} placeholder="例如信任度" onChange={e => setSubject(e.target.value)} /></label>
+          <label>当前状态<input className="input-field" value={object} placeholder="例如保持防备" onChange={e => setObject(e.target.value)} /></label>
+        </div> : <>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <label className="block space-y-1">
             <span className="text-[11px] text-[var(--text-secondary)]">道具 / 对象 (object)</span>
@@ -457,6 +454,7 @@ export function StoryFactSelectionPanel(props: Parameters<typeof useStoryFactSel
           />
         </label>
 
+        </>}
         <label className="block space-y-1">
           <span className="text-[11px] text-[var(--text-secondary)]">出处证据 (evidence，必填)</span>
           <input
