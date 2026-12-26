@@ -1,3 +1,5 @@
+import { DialogueListeningReview } from "./DialogueListeningReview";
+import type { EpisodeReviewInput } from "@shared/dialogue-listening";
 import { FolderOpen, RefreshCw, ShieldCheck, X } from "lucide-react";
 import {
   estimateEpisodeNominalDurationSec,
@@ -113,7 +115,9 @@ type Props = {
   onRevealPath: (p: string) => void;
   onJumpToIssue: (issue: DeliveryIssueRow) => void;
   onRunContentQc: () => void;
-  onSignOffEpisode: () => void;
+  workspace: ProjectWorkspace;
+  reviewEpisodeId?: string;
+  onSignOffEpisode: (input: EpisodeReviewInput) => void;
 };
 
 export function DeliveryDrawer({
@@ -131,6 +135,8 @@ export function DeliveryDrawer({
   onJumpToIssue,
   onRunContentQc,
   onSignOffEpisode,
+  workspace,
+  reviewEpisodeId,
 }: Props) {
   return (
     <aside className="w-full lg:w-[300px] xl:w-[320px] shrink-0 border-t lg:border-t-0 lg:border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col min-h-0 max-h-[38vh] lg:max-h-none">
@@ -252,16 +258,11 @@ export function DeliveryDrawer({
                   画面连戏：{pendingContinuitySeams} 处接缝「待看片」（不以 FFmpeg 技术绿灯替代）
                 </div>
               )}
-              <button
-                type="button"
-                data-testid="delivery-sign-off-episode"
-                disabled={humanReviewed || Boolean(contentQc && !contentQc.ok)}
-                onClick={onSignOffEpisode}
-                className="btn-secondary h-7 px-2 text-[11px] justify-center disabled:opacity-50"
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent-success-text)]" />
-                <span>{humanReviewed ? "当前版本已完成人工审片确认" : "确认本集当前版本审片通过"}</span>
-              </button>
+              {humanReviewed ? <span>当前版本已完成人工审片确认</span> : reviewEpisodeId && (
+                <DialogueListeningReview workspace={workspace} episodeId={reviewEpisodeId}
+                  disabled={Boolean(contentQc && !contentQc.ok)} testId="delivery-sign-off-episode"
+                  label="确认本集当前版本审片通过" onConfirm={onSignOffEpisode} />
+              )}
             </div>
 
             {allIssues.length === 0 ? (

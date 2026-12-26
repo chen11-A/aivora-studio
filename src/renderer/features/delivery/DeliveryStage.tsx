@@ -480,10 +480,12 @@ export function DeliveryStage() {
                 .runEpisodeContentQc({ projectId, episodeId: activePreviewCard.ep.id })
                 .then(setContentQc);
             }}
-            onSignOffEpisode={() => {
+            workspace={workspace}
+            reviewEpisodeId={activePreviewCard?.ep.id}
+            onSignOffEpisode={(input) => {
               if (!activePreviewCard) return;
               void client
-                .signOffEpisodeReview({ projectId, episodeId: activePreviewCard.ep.id })
+                .signOffEpisodeReview(input)
                 .then((res) => {
                   if (res.workspace && !reply.apply(res.workspace)) return;
                   showToast(res.message);

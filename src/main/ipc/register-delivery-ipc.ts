@@ -1,3 +1,7 @@
+import { listeningIssue, listeningShots, type EpisodeReviewInput } from "../../shared/dialogue-listening";
+import { resolveActiveVisualTake, resolveEffectiveSpeechTake } from "../../shared/media-selection";
+import { probeFfmpegStatus } from "../media/ffmpeg-locator";
+import { validateNativeDialogueSources } from "../media/native-dialogue-gate";
 import type { IpcMainInvokeEvent } from "electron";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
@@ -162,8 +166,11 @@ export function registerDeliveryIpcHandlers(deps: DeliveryIpcDeps): void {
 
   handle(
     IPC_CHANNELS.DELIVERY_SIGN_OFF_EPISODE,
-    (input: { projectId: string; episodeId: string }) => {
+    async (input: EpisodeReviewInput) => {
       const ws = deps.projects.openProject(input.projectId);
+      const snapshotDigest = computeEpisodeExportSnapshotDigest(ws, input.episodeId);
+      const issue = listeningIssue(ws, input, snapshotDigest);
+      if (issue) return { ok: false, snapshotDigest, message: issue };
       const contentQc = runEpisodeContentAndSubtitleQc({
         workspace: ws,
         episodeId: input.episodeId,
@@ -182,6 +189,23 @@ export function registerDeliveryIpcHandlers(deps: DeliveryIpcDeps): void {
           snapshotDigest: contentQc.snapshotDigest,
           message: `当前分集仍有 ${contentQc.errorCount} 项阻塞问题，修复后才能确认审片：${blockingDetails}${contentQc.errorCount > 3 ? "等" : ""}。`,
         };
+      }
+      const shots = listeningShots(ws, input.episodeId);
+      if (shots.length) {
+        const ff = await probeFfmpegStatus();
+        if (!ff.ffmpegPath || !ff.ffprobePath) return { ok: false, snapshotDigest, message: ff.message };
+        const failure = await validateNativeDialogueSources({
+          shots: shots.map(shot => ({
+            shot, take: resolveActiveVisualTake(shot, ws.takes),
+            speechTake: resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take,
+          })),
+          projectDir: ws.dirPath, ffmpegPath: ff.ffmpegPath, ffprobePath: ff.ffprobePath,
+        });
+        if (failure) return { ok: false, snapshotDigest, message: failure };
+        const latest = deps.projects.openProject(input.projectId);
+        if (computeEpisodeExportSnapshotDigest(latest, input.episodeId) !== snapshotDigest) {
+          return { ok: false, snapshotDigest, message: "核验期间版本已变化，请重新试听。" };
+        }
       }
       deps.projects.withProjectDb(input.projectId, (db) => {
         recordEpisodeReviewSignOff(db, input.episodeId, contentQc.snapshotDigest);

@@ -7,6 +7,7 @@ import { useExportV3Store } from "../../store/useExportV3Store";
 import { ExportAdvancedOptions } from "./ExportAdvancedOptions";
 import { ExportContinuitySummaryRow, ExportQcContinuityCaveat } from "./ExportContinuityNotice";
 
+import { DialogueListeningReview } from "../delivery/DialogueListeningReview";
 import { useExportModal } from "./useExportModal";
 
 export function ExportModal(props: Parameters<typeof useExportModal>[0]) {
@@ -159,30 +160,17 @@ export function ExportModal(props: Parameters<typeof useExportModal>[0]) {
                 </span>
               </div>
               <ExportContinuitySummaryRow workspace={workspace} episodeId={episodeId} />
-              {exportMode === "formal" && !isHumanSignedOff && workspace?.shots.some(
-                (shot) => shot.episodeId === episodeId && shot.dialogue.trim(),
-              ) && (
-                <p className="text-[11px] text-[var(--text-primary)]">
-                  签核前请试听每句对白，核对说话人、台词和句尾。自动检查能发现全段静音，环境声也可能通过，无法确认有人说话或台词正确。
-                </p>
-              )}
               {exportMode === "formal" && (
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]">
+                <div className="flex flex-col gap-2 pt-1 border-t border-[var(--border-subtle)]">
                   <span>人工审片确认</span>
                   {isHumanSignedOff ? (
                     <span data-testid="export-modal-signed-badge" className="text-[var(--accent-success-text)] font-medium">
                       当前版本已审片确认
                     </span>
                   ) : (
-                    <button
-                      type="button"
-                      disabled={exporting || signingOff || !episodeId || formalHardBlocked}
-                      data-testid="export-modal-signoff-btn"
-                      onClick={() => void handleSignOffEpisode()}
-                      className="btn-secondary h-6 px-2 text-[11px]"
-                    >
-                      {signingOff ? "正在核验…" : "确认当前版本审片通过"}
-                    </button>
+                    workspace && episodeId && <DialogueListeningReview workspace={workspace} episodeId={episodeId}
+                      disabled={exporting || signingOff || formalHardBlocked} testId="export-modal-signoff-btn"
+                      label={signingOff ? "正在核验…" : "确认当前版本审片通过"} onConfirm={handleSignOffEpisode} />
                   )}
                 </div>
               )}

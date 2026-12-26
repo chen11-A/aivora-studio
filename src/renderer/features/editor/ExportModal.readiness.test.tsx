@@ -104,9 +104,15 @@ describe("ExportModal formal preflight status consistency (unvoiced native-audio
     expect(advisoryBox.textContent).toContain("第 1 镜");
     expect(advisoryBox.textContent).toContain("第 2 镜");
 
-    // 3. Human sign-off button MUST remain enabled (preserving native audio + human sign-off flow!)
+    // 3. Human sign-off requires listening to both shots.
     const signOffBtn = document.body.querySelector('[data-testid="export-modal-signoff-btn"]') as HTMLButtonElement;
     const exportBtn = document.body.querySelector('[data-testid="confirm-export-mp4"]') as HTMLButtonElement;
+    expect(signOffBtn.disabled).toBe(true);
+    const checks = document.querySelectorAll<HTMLInputElement>('[data-testid="heard-dialogue"]');
+    expect(checks).toHaveLength(2);
+    await act(async () => checks[0]!.click());
+    expect(signOffBtn.disabled).toBe(true);
+    await act(async () => checks[1]!.click());
     expect(signOffBtn.disabled).toBe(false);
     expect(document.body.textContent).toContain("环境声也可能通过");
     expect(document.body.textContent).toContain("核对说话人、台词和句尾");
@@ -118,6 +124,7 @@ describe("ExportModal formal preflight status consistency (unvoiced native-audio
       signOffBtn.click();
     });
     expect(signOffSpy).toHaveBeenCalledTimes(1);
+    expect(signOffSpy.mock.calls[0]![0].expectedSnapshotDigest).toBe(digest);
     expect(document.body.querySelector('[data-testid="export-modal-signed-badge"]')).toBeTruthy();
     expect((document.body.querySelector('[data-testid="confirm-export-mp4"]') as HTMLButtonElement).disabled).toBe(false);
     expect(document.body.querySelector('[data-testid="export-modal-preflight-status"]')!.getAttribute("data-tone")).toBe("amber");

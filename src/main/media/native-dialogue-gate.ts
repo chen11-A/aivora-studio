@@ -1,3 +1,4 @@
+import { sha256FileSyncChunked } from "../storage/cas-file";
 import { existsSync } from "node:fs";
 import { resolveActivePreservedNativeAudio, resolveShotTrimWindow } from "../../shared/media-selection";
 import type { Shot, Take } from "../../shared/types/domain";
@@ -37,6 +38,9 @@ export async function validateNativeDialogueSources(input: {
   signal?: AbortSignal;
 }): Promise<string | null> {
   for (const { shot, take, speechTake: selectedSpeech } of input.shots) {
+    if (!shot.dialogue.trim() && shot.dialogueTurns?.some(turn => turn.text.trim())) {
+      return `镜头「${shot.title}」的逐句对白与空台词不一致，请重新核对。`;
+    }
     const speechTake = shot.audioMode === "native_dialogue" ? null : selectedSpeech;
     if (shot.dialogue.trim() && (shot.audioMode === "tts_dub" || shot.audioMode === "ambient_plus_vo") && !speechTake) {
       return `镜头「${shot.title}」选择了配音但没有可用对白配音，请先选择或生成配音。`;
@@ -45,6 +49,9 @@ export async function validateNativeDialogueSources(input: {
       const speech = resolveConfinedMediaPath(input.projectDir, speechTake.mediaPath);
       if (!speech || !existsSync(speech)) return `镜头「${shot.title}」的配音文件不存在。`;
       try {
+        if (speechTake.mediaSha256 && sha256FileSyncChunked(speech) !== speechTake.mediaSha256) {
+          return `镜头「${shot.title}」的配音文件已变化，请重新导入并试听。`;
+        }
         const offset = Math.max(0, shot.speechOffsetSec ?? 0);
         const end = shot.speechTrimEndSec;
         if (end != null && end <= offset) return `镜头「${shot.title}」的配音裁剪范围为空。`;
@@ -69,6 +76,10 @@ export async function validateNativeDialogueSources(input: {
       return `镜头「${shot.title}」的原声对白没有可用音源，请选择有声视频或切换配音。`;
     }
     try {
+      const expected = voicedPreserved?.mediaSha256 ?? take?.mediaSha256;
+      if (expected && sha256FileSyncChunked(source) !== expected) {
+        return `镜头「${shot.title}」的原声文件已变化，请重新导入并试听。`;
+      }
       const sourceInfo = await probeMedia(source, input.ffprobePath, input.signal);
       if (!sourceInfo.streams?.some((stream) => stream.codec_type === "audio")) {
         return `镜头「${shot.title}」的原声视频没有音轨，请选择有声视频或切换配音。`;

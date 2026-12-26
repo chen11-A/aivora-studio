@@ -1,3 +1,4 @@
+import type { EpisodeReviewInput } from "@shared/dialogue-listening";
 import { captureWorkspaceReply } from "../../store/studio-session";
 import { useEffect, useMemo, useState } from "react";
 
@@ -150,15 +151,12 @@ export function useExportModal({ readiness }: { readiness: EpisodeExportReadines
     qcReport && liveSnapshotDigest && !isExportQcReportCurrent(qcReport, liveSnapshotDigest),
   );
 
-  async function handleSignOffEpisode() {
+  async function handleSignOffEpisode(input: EpisodeReviewInput) {
     if (!workspace || !episodeId || signingOff) return;
     setSigningOff(true);
     setSignOffNote(null);
     try {
-      const res = await getDesktopClient().signOffEpisodeReview({
-        projectId: workspace.project.id,
-        episodeId,
-      });
+      const res = await getDesktopClient().signOffEpisodeReview(input);
       if (res.ok && res.workspace) {
         if (!reply.apply(res.workspace)) return;
       }

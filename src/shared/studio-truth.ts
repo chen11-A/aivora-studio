@@ -1,3 +1,4 @@
+import { needsDialogueListening } from "./dialogue-listening";
 import type { ExportQcReport } from "./ipc-contract";
 import {
   hasUnresolvedSeamIssue,
@@ -118,6 +119,12 @@ export function computeEpisodeExportSnapshotDigest(
         actionSfxCues: shot.actionSfxCues ?? [],
         overlayCard: shot.overlayCard ?? null,
         speaker: shot.speaker,
+        ...(needsDialogueListening(shot) ? {
+          listeningVersion: 1,
+          speakerAssetId: shot.speakerAssetId ?? null,
+          speakerStatus: shot.speakerStatus,
+          dialogueTurns: shot.dialogueTurns ?? [],
+        } : {}),
         dialogue: shot.dialogue,
         subtitle: shot.subtitle,
         dialogueCues: shot.dialogueCues ?? [],
