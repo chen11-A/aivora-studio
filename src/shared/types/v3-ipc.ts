@@ -90,6 +90,7 @@ export interface V3DesktopApiMethods {
     expectedVisualDurationSec?: number | null;
   }) => Promise<AudioFirstSyncResult>;
   inspectShotVisuals: (input: {
+    candidateTakeId?: string;
     projectId: string;
     shotId: string;
     forceRefresh?: boolean;
