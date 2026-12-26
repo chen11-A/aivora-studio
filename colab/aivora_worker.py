@@ -24,8 +24,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import copy
-import io
 import json
 import os
 import re
@@ -35,13 +33,46 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import wave
 from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel
+
+if __package__:
+    from . import aivora_capabilities as capabilities, aivora_requests as requests, aivora_workflows as workflows
+else:  # uvicorn aivora_worker:app --app-dir /content
+    import aivora_capabilities as capabilities
+    import aivora_requests as requests
+    import aivora_workflows as workflows
+
+# Keep the public worker API stable for direct Python callers and injected ComfyUI probes.
+BUILTIN_MODEL_SPECS = capabilities.BUILTIN_MODEL_SPECS
+BUILTIN_MODEL_DESCRIPTORS = capabilities.BUILTIN_MODEL_DESCRIPTORS
+DEFAULT_TTS_MODELS = capabilities.DEFAULT_TTS_MODELS
+DEFAULT_LIPSYNC_MODELS = capabilities.DEFAULT_LIPSYNC_MODELS
+DEFAULT_VFI_MODELS = capabilities.DEFAULT_VFI_MODELS
+detect_gpu_name = capabilities.detect_gpu_name
+detect_vram_mb = capabilities.detect_vram_mb
+classify_vram_tier = capabilities.classify_vram_tier
+build_worker_capabilities_v2 = capabilities.build_worker_capabilities_v2
+_parse_csv_env = capabilities._parse_csv_env
+ImageGenRequest = requests.ImageGenRequest
+VideoSubmitRequest = requests.VideoSubmitRequest
+TtsGenerateRequest = requests.TtsGenerateRequest
+LipsyncRunRequest = requests.LipsyncRunRequest
+VfiBridgeRequest = requests.VfiBridgeRequest
+safe_workflow_filename = workflows.safe_workflow_filename
+weight_file_ready = workflows.weight_file_ready
+parse_workflow_json = workflows.parse_workflow_json
+extract_workflow_weights_and_nodes = workflows.extract_workflow_weights_and_nodes
+workflow_uses_ref_image = workflows.workflow_uses_ref_image
+resolve_image_dimensions = workflows.resolve_image_dimensions
+resolve_video_dimensions = workflows.resolve_video_dimensions
+compute_video_num_frames = workflows.compute_video_num_frames
+render_workflow_graph = workflows.render_workflow_graph
+extract_media_from_entry = workflows.extract_media_from_entry
+extract_entry_error = workflows.extract_entry_error
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _DEFAULT_WORKFLOW_DIR = (
@@ -62,155 +93,6 @@ REQUESTED_MODELS = [
 
 SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
-DEFAULT_TTS_MODELS: list[str] = ["cosyvoice-2.0", "gpt-sovits"]
-DEFAULT_LIPSYNC_MODELS: list[str] = ["musetalk-1.5"]
-DEFAULT_VFI_MODELS: list[str] = ["rife-v4.25"]
-
-BUILTIN_MODEL_DESCRIPTORS: list[dict[str, Any]] = [
-    {
-        "id": "wan2.1-vace",
-        "label": "Wan2.1-VACE",
-        "capability": "video",
-        "supportedModes": ["first_frame", "first_last", "multimodal_ref", "inpaint"],
-        "supportsReferenceImages": True,
-        "maxReferenceImages": 4,
-        "supportsReferenceVideo": True,
-        "supportsFirstLastFrame": True,
-        "supportsAudioGeneration": False,
-        "supportsMultiShot": False,
-        "vramTier": "12gb",
-        "minVramMb": 12288,
-        "commercialSafe": True,
-        "licenseNote": "Apache-2.0",
-    },
-    {
-        "id": "cosyvoice-2.0",
-        "label": "CosyVoice 2.0",
-        "capability": "speech",
-        "supportedModes": ["tts", "zero_shot_clone", "streaming"],
-        "supportsReferenceImages": False,
-        "maxReferenceImages": 0,
-        "supportsReferenceVideo": False,
-        "supportsFirstLastFrame": False,
-        "supportsAudioGeneration": True,
-        "supportsMultiShot": False,
-        "vramTier": "8gb",
-        "minVramMb": 8192,
-        "commercialSafe": True,
-        "licenseNote": "Apache-2.0",
-    },
-    {
-        "id": "gpt-sovits",
-        "label": "GPT-SoVITS",
-        "capability": "speech",
-        "supportedModes": ["tts", "few_shot_voice_clone"],
-        "supportsReferenceImages": False,
-        "maxReferenceImages": 0,
-        "supportsReferenceVideo": False,
-        "supportsFirstLastFrame": False,
-        "supportsAudioGeneration": True,
-        "supportsMultiShot": False,
-        "vramTier": "8gb",
-        "minVramMb": 8192,
-        "commercialSafe": True,
-        "licenseNote": "MIT",
-    },
-    {
-        "id": "musetalk-1.5",
-        "label": "MuseTalk 1.5",
-        "capability": "lipsync",
-        "supportedModes": ["lipsync_2d", "bbox_isolated"],
-        "supportsReferenceImages": False,
-        "maxReferenceImages": 0,
-        "supportsReferenceVideo": False,
-        "supportsFirstLastFrame": False,
-        "supportsAudioGeneration": False,
-        "supportsMultiShot": False,
-        "vramTier": "8gb",
-        "minVramMb": 8192,
-        "commercialSafe": True,
-        "licenseNote": "MIT",
-    },
-    {
-        "id": "rife-v4.25",
-        "label": "RIFE v4.25",
-        "capability": "video",
-        "supportedModes": ["optical_bridge", "vfi"],
-        "supportsReferenceImages": False,
-        "maxReferenceImages": 0,
-        "supportsReferenceVideo": False,
-        "supportsFirstLastFrame": True,
-        "supportsAudioGeneration": False,
-        "supportsMultiShot": False,
-        "vramTier": "8gb",
-        "minVramMb": 6144,
-        "commercialSafe": True,
-        "licenseNote": "MIT",
-    },
-]
-
-# Built-in model manifest with exact ComfyUI model subdirs and required node classes.
-BUILTIN_MODEL_SPECS: dict[str, dict[str, Any]] = {
-    "flux-schnell": {
-        "kind": "image",
-        "workflow": "flux-schnell.json",
-        "weights": [
-            ("checkpoints", "flux1-schnell-fp8.safetensors"),
-        ],
-        "required_nodes": [
-            "CheckpointLoaderSimple",
-            "CLIPTextEncode",
-            "EmptySD3LatentImage",
-            "KSampler",
-            "VAEDecode",
-            "SaveImage",
-        ],
-    },
-    "wan2.2-i2v-5b": {
-        "kind": "video",
-        "workflow": "wan2.2-i2v-5b.json",
-        "weights": [
-            ("diffusion_models", "wan2.2_ti2v_5B_fp16.safetensors"),
-            ("text_encoders", "umt5_xxl_fp8_e4m3fn_scaled.safetensors"),
-            ("vae", "wan2.2_vae.safetensors"),
-        ],
-        "required_nodes": [
-            "UNETLoader",
-            "CLIPLoader",
-            "VAELoader",
-            "CLIPTextEncode",
-            "LoadImage",
-            "Wan22ImageToVideoLatent",
-            "ModelSamplingSD3",
-            "KSampler",
-            "VAEDecode",
-            "VHS_VideoCombine",
-        ],
-    },
-}
-
-# ComfyUI accepts alias directories for diffusion models and text encoders.
-SUBDIR_ALIASES: dict[str, tuple[str, ...]] = {
-    "checkpoints": ("checkpoints",),
-    "diffusion_models": ("diffusion_models", "unet"),
-    "unet": ("diffusion_models", "unet"),
-    "text_encoders": ("text_encoders", "clip"),
-    "clip": ("text_encoders", "clip"),
-    "vae": ("vae",),
-    "loras": ("loras",),
-}
-
-# Loader node input field -> ComfyUI models subdirectory mapping for custom workflow inspection.
-LOADER_WEIGHT_INPUTS: dict[str, list[tuple[str, str]]] = {
-    "CheckpointLoaderSimple": [("ckpt_name", "checkpoints")],
-    "UNETLoader": [("unet_name", "diffusion_models")],
-    "UnetLoaderGGUF": [("unet_name", "diffusion_models")],
-    "CLIPLoader": [("clip_name", "text_encoders")],
-    "DualCLIPLoader": [("clip_name1", "text_encoders"), ("clip_name2", "text_encoders")],
-    "VAELoader": [("vae_name", "vae")],
-    "LoraLoader": [("lora_name", "loras")],
-}
-
 app = FastAPI(title="AIVORA ComfyUI GPU Worker", version="1.9.0")
 
 
@@ -229,147 +111,6 @@ def validate_safe_id(value: str, label: str) -> str:
     return cleaned
 
 
-def detect_gpu_name() -> str:
-    try:
-        out = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
-            stderr=subprocess.DEVNULL,
-            timeout=5,
-        )
-        line = out.decode("utf-8", errors="ignore").strip().splitlines()[0]
-        if line:
-            return line
-    except Exception:
-        pass
-    return "GPU Worker"
-
-
-def detect_vram_mb(override_mb: Optional[int] = None) -> Optional[int]:
-    if override_mb is not None:
-        return max(0, int(override_mb))
-    env_val = os.environ.get("AIVORA_VRAM_MB", "").strip()
-    if env_val:
-        try:
-            return max(0, int(float(env_val)))
-        except ValueError:
-            pass
-    try:
-        import torch  # type: ignore
-
-        cuda = getattr(torch, "cuda", None)
-        if cuda is not None and cuda.is_available():
-            props = cuda.get_device_properties(0)
-            total_bytes = getattr(props, "total_memory", 0)
-            if total_bytes and total_bytes > 0:
-                return int(total_bytes // (1024 * 1024))
-    except Exception:
-        pass
-    try:
-        out = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
-            stderr=subprocess.DEVNULL,
-            timeout=5,
-        )
-        line = out.decode("utf-8", errors="ignore").strip().splitlines()[0].strip()
-        if line:
-            return max(0, int(float(line)))
-    except Exception:
-        pass
-    return None
-
-
-def classify_vram_tier(vram_mb: Optional[int]) -> str:
-    if vram_mb is not None and vram_mb >= 22000:
-        return "24gb"
-    if vram_mb is not None and vram_mb >= 11000:
-        return "12gb"
-    return "8gb"
-
-
-def _parse_csv_env(name: str, default: list[str]) -> list[str]:
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return list(default)
-    return [item.strip() for item in raw.split(",") if item.strip()]
-
-
-def _parse_bool_env(name: str, default: bool) -> bool:
-    raw = os.environ.get(name, "").strip().lower()
-    if not raw:
-        return default
-    if raw in ("0", "false", "no", "off"):
-        return False
-    if raw in ("1", "true", "yes", "on"):
-        return True
-    return default
-
-
-def build_worker_capabilities_v2(
-    ready_models: Optional[list[str]] = None,
-    *,
-    vram_mb_override: Optional[int] = None,
-    tts_models: Optional[list[str]] = None,
-    lipsync_models: Optional[list[str]] = None,
-    supports_optical_bridge: Optional[bool] = None,
-    model_descriptors: Optional[list[dict[str, Any]]] = None,
-) -> dict[str, Any]:
-    vram_mb = detect_vram_mb(override_mb=vram_mb_override)
-    vram_tier = classify_vram_tier(vram_mb)
-    resolved_tts = list(tts_models) if tts_models is not None else _parse_csv_env("AIVORA_TTS_MODELS", DEFAULT_TTS_MODELS)
-    resolved_lipsync = (
-        list(lipsync_models)
-        if lipsync_models is not None
-        else _parse_csv_env("AIVORA_LIPSYNC_MODELS", DEFAULT_LIPSYNC_MODELS)
-    )
-    resolved_optical = (
-        supports_optical_bridge
-        if supports_optical_bridge is not None
-        else _parse_bool_env("AIVORA_OPTICAL_BRIDGE", True)
-    )
-    descriptors = copy.deepcopy(model_descriptors if model_descriptors is not None else BUILTIN_MODEL_DESCRIPTORS)
-
-    # Include ready ComfyUI workflow models if not already listed in descriptors.
-    seen_ids = {str(d.get("id")) for d in descriptors if isinstance(d, dict) and d.get("id")}
-    for mid in ready_models or []:
-        if mid in seen_ids:
-            continue
-        spec = BUILTIN_MODEL_SPECS.get(mid)
-        kind = spec["kind"] if spec else "video"
-        descriptors.append(
-            {
-                "id": mid,
-                "label": mid,
-                "capability": "image" if kind == "image" else "video",
-                "supportedModes": ["first_frame"] if kind == "video" else ["text2img"],
-                "supportsReferenceImages": False,
-                "maxReferenceImages": 0,
-                "supportsReferenceVideo": False,
-                "supportsFirstLastFrame": False,
-                "supportsAudioGeneration": False,
-                "supportsMultiShot": False,
-                "vramTier": "8gb" if mid == "flux-schnell" else "12gb",
-                "minVramMb": 8192 if mid == "flux-schnell" else 12288,
-                "commercialSafe": True,
-            }
-        )
-        seen_ids.add(mid)
-
-    ref_images = any(bool(d.get("supportsReferenceImages")) for d in descriptors if isinstance(d, dict))
-    ref_video = any(bool(d.get("supportsReferenceVideo")) for d in descriptors if isinstance(d, dict))
-
-    return {
-        "version": "aivora-worker-capabilities-v2",
-        "referenceImages": ref_images,
-        "referenceVideo": ref_video,
-        "ttsModels": resolved_tts,
-        "lipsyncModels": resolved_lipsync,
-        "vramMb": vram_mb,
-        "vramTier": vram_tier,
-        "supportsOpticalBridge": resolved_optical,
-        "modelDescriptors": descriptors,
-    }
-
-
 def _has_auxiliary_weights(subdir: str, model_id: str, models_dir: Optional[Path] = None) -> bool:
     base = (models_dir or COMFY_MODELS_DIR) / subdir / model_id
     if base.is_file():
@@ -383,22 +124,6 @@ def _has_auxiliary_weights(subdir: str, model_id: str, models_dir: Optional[Path
         except OSError:
             return False
     return False
-
-
-def _build_silent_wav_bytes(duration_sec: float = 0.4, sample_rate: int = 16000) -> bytes:
-    frames = max(1600, min(int(round(duration_sec * sample_rate)), sample_rate * 5))
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sample_rate)
-        wf.writeframes(b"\x00\x00" * frames)
-    return buf.getvalue()
-
-
-def _build_placeholder_mp4_b64() -> str:
-    # Minimal mock placeholder payload clearly tagged as dry-run (never claims real weights loaded).
-    return base64.b64encode(b"AIVORA_MOCK_DRY_RUN_VIDEO_PLACEHOLDER").decode("ascii")
 
 
 def comfy_request(
@@ -434,66 +159,6 @@ def fetch_comfy_installed_nodes() -> Optional[set[str]]:
     except Exception:
         return None
     return None
-
-
-def safe_workflow_filename(model_id: str) -> str:
-    safe_name = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in model_id)
-    return f"{safe_name}.json"
-
-
-def weight_file_ready(models_dir: Path, subdir: str, filename: str) -> bool:
-    """Checks that a weight file (or symlink target) exists and is non-empty."""
-    candidates = SUBDIR_ALIASES.get(subdir, (subdir,))
-    for folder in candidates:
-        candidate = models_dir / folder / filename
-        try:
-            if candidate.is_file() and candidate.stat().st_size > 0:
-                return True
-        except OSError:
-            continue
-    return False
-
-
-def parse_workflow_json(path: Path) -> tuple[Optional[dict[str, Any]], Optional[str]]:
-    if not path.is_file():
-        return None, f"缺少工作流模板: {path.name}"
-    try:
-        raw = path.read_text(encoding="utf-8")
-        data = json.loads(raw)
-    except Exception as exc:
-        return None, f"工作流 JSON 解析失败 ({path.name}): {exc}"
-    if not isinstance(data, dict) or not data:
-        return None, f"工作流 JSON 为空或结构无效 ({path.name})"
-    for node_id, node in data.items():
-        if not isinstance(node, dict) or not isinstance(node.get("class_type"), str):
-            return None, f"工作流节点 {node_id} 缺少 class_type ({path.name})"
-    return data, None
-
-
-def extract_workflow_weights_and_nodes(graph: dict[str, Any]) -> tuple[list[tuple[str, str]], set[str]]:
-    weights: list[tuple[str, str]] = []
-    seen_weights: set[tuple[str, str]] = set()
-    node_types: set[str] = set()
-    for node in graph.values():
-        if not isinstance(node, dict):
-            continue
-        cls_type = node.get("class_type")
-        if isinstance(cls_type, str):
-            node_types.add(cls_type)
-            inputs = node.get("inputs") or {}
-            if isinstance(inputs, dict) and cls_type in LOADER_WEIGHT_INPUTS:
-                for field_name, subdir in LOADER_WEIGHT_INPUTS[cls_type]:
-                    val = inputs.get(field_name)
-                    if isinstance(val, str) and val.strip() and not val.startswith("__"):
-                        key = (subdir, val.strip())
-                        if key not in seen_weights:
-                            seen_weights.add(key)
-                            weights.append(key)
-    return weights, node_types
-
-
-def workflow_uses_ref_image(graph: dict[str, Any]) -> bool:
-    return "__REF_IMAGE__" in json.dumps(graph, ensure_ascii=False)
 
 
 def evaluate_model_readiness(
@@ -609,99 +274,6 @@ def upload_image_to_comfy(image_b64: str, prefix: str = "aivora_ref") -> str:
     return str(data.get("name") or filename)
 
 
-def resolve_image_dimensions(aspect_ratio: str) -> tuple[int, int]:
-    return (768, 1344) if aspect_ratio == "9:16" else (1344, 768)
-
-
-def resolve_video_dimensions(model_id: str, aspect_ratio: str) -> tuple[int, int]:
-    # Wan 2.2 TI2V-5B VAE requires height & width divisible by 32 (704, not 720).
-    if model_id.startswith("wan2.2"):
-        return (704, 1280) if aspect_ratio == "9:16" else (1280, 704)
-    return (720, 1280) if aspect_ratio == "9:16" else (1280, 720)
-
-
-def compute_video_num_frames(duration_sec: float, fps: int = 24) -> int:
-    # Wan 2.2 temporal VAE requires frame length == 4k + 1 (e.g., 49, 73, 97, 121).
-    val = float(duration_sec) if duration_sec and duration_sec > 0 else 5.0
-    clamped_sec = max(1.0, min(val, 5.0))
-    raw_frames = max(25, min(int(round(clamped_sec * fps)) + 1, 121))
-    return ((raw_frames - 1) // 4) * 4 + 1
-
-
-def _substitute_value(val: Any, exact_map: dict[str, Any], str_map: dict[str, str]) -> Any:
-    if isinstance(val, str):
-        if val in exact_map:
-            return exact_map[val]
-        out = val
-        for placeholder, replacement in str_map.items():
-            if placeholder in out:
-                out = out.replace(placeholder, replacement)
-        return out
-    if isinstance(val, list):
-        return [_substitute_value(item, exact_map, str_map) for item in val]
-    if isinstance(val, dict):
-        return {k: _substitute_value(v, exact_map, str_map) for k, v in val.items()}
-    return val
-
-
-def render_workflow_graph(
-    graph_template: dict[str, Any],
-    *,
-    prompt: str,
-    negative_prompt: str,
-    width: int,
-    height: int,
-    ref_filename: Optional[str],
-    duration_sec: float,
-    seed: Optional[int] = None,
-) -> dict[str, Any]:
-    """Deep-copies a ComfyUI API workflow dict and substitutes typed placeholders safely."""
-    resolved_seed = seed if seed is not None else secrets.randbelow(2**31 - 1)
-    num_frames = compute_video_num_frames(duration_sec)
-
-    graph = copy.deepcopy(graph_template)
-
-    # If no reference image was provided (T2V fallback), cleanly detach LoadImage("__REF_IMAGE__")
-    # nodes so Wan22ImageToVideoLatent runs in text-to-video mode without failing on empty filename.
-    if not ref_filename:
-        ref_loader_ids: set[str] = set()
-        for node_id, node in list(graph.items()):
-            if (
-                isinstance(node, dict)
-                and node.get("class_type") == "LoadImage"
-                and isinstance(node.get("inputs"), dict)
-                and node["inputs"].get("image") == "__REF_IMAGE__"
-            ):
-                ref_loader_ids.add(node_id)
-        if ref_loader_ids:
-            for node_id in ref_loader_ids:
-                del graph[node_id]
-            for node in graph.values():
-                inputs = node.get("inputs") if isinstance(node, dict) else None
-                if not isinstance(inputs, dict):
-                    continue
-                for input_key, input_val in list(inputs.items()):
-                    if (
-                        isinstance(input_val, list)
-                        and len(input_val) >= 1
-                        and str(input_val[0]) in ref_loader_ids
-                    ):
-                        del inputs[input_key]
-
-    exact_map: dict[str, Any] = {
-        "__PROMPT__": prompt,
-        "__NEGATIVE_PROMPT__": negative_prompt or "",
-        "__WIDTH__": int(width),
-        "__HEIGHT__": int(height),
-        "__DURATION_SEC__": int(round(duration_sec)),
-        "__NUM_FRAMES__": int(num_frames),
-        "__SEED__": int(resolved_seed),
-        "__REF_IMAGE__": ref_filename or "",
-    }
-    str_map: dict[str, str] = {k: str(v) for k, v in exact_map.items()}
-    return _substitute_value(graph, exact_map, str_map)
-
-
 def ensure_model_ready_and_load_template(model_id: str) -> dict[str, Any]:
     safe_model = validate_safe_id(model_id, "model")
     installed_nodes = fetch_comfy_installed_nodes()
@@ -741,47 +313,11 @@ def fetch_history_entry(prompt_id: str) -> Optional[dict[str, Any]]:
     return entry if isinstance(entry, dict) else None
 
 
-def extract_media_from_entry(entry: dict[str, Any], media_type: str) -> Optional[dict[str, str]]:
-    outputs = entry.get("outputs") or {}
-    buckets = ("images",) if media_type == "image" else ("gifs", "videos", "images")
-    for node_out in outputs.values():
-        if not isinstance(node_out, dict):
-            continue
-        for bucket in buckets:
-            items = node_out.get(bucket) or []
-            if not isinstance(items, list):
-                continue
-            # Scan in reverse so VHS_VideoCombine's final encoded video wins over metadata PNGs.
-            for item in reversed(items):
-                if not isinstance(item, dict) or not item.get("filename"):
-                    continue
-                fname = str(item["filename"])
-                if media_type == "video" and not fname.lower().endswith((".mp4", ".webm", ".mov")):
-                    continue
-                if media_type == "image" and not fname.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
-                    continue
-                return {
-                    "filename": fname,
-                    "subfolder": str(item.get("subfolder", "")),
-                    "type": str(item.get("type", "output")),
-                }
-    return None
-
-
 def find_history_media(prompt_id: str, media_type: str) -> Optional[dict[str, str]]:
     entry = fetch_history_entry(prompt_id)
     if not entry:
         return None
     return extract_media_from_entry(entry, media_type)
-
-
-def extract_entry_error(entry: dict[str, Any]) -> Optional[str]:
-    status_obj = entry.get("status")
-    if isinstance(status_obj, dict) and status_obj.get("status_str") == "error":
-        messages = status_obj.get("messages") or []
-        detail = f"ComfyUI workflow execution error: {messages}" if messages else "ComfyUI workflow execution error"
-        return detail[:300]
-    return None
 
 
 def detect_queue_state(prompt_id: str) -> Optional[str]:
@@ -797,73 +333,6 @@ def detect_queue_state(prompt_id: str) -> Optional[str]:
         return None
     except Exception:
         return "running"
-
-
-class ImageGenRequest(BaseModel):
-    model: str = "flux-schnell"
-    prompt: str
-    negative_prompt: str = ""
-    aspect_ratio: str = "16:9"
-    reference_image_base64: Optional[str] = None
-
-    class Config:
-        extra = "forbid"
-
-
-class VideoSubmitRequest(BaseModel):
-    model: str = "wan2.2-i2v-5b"
-    prompt: str
-    negative_prompt: str = ""
-    duration_sec: float = 5.0
-    aspect_ratio: str = "16:9"
-    image_base64: Optional[str] = None
-
-    class Config:
-        extra = "forbid"
-
-
-class TtsGenerateRequest(BaseModel):
-    model: str = "cosyvoice-2.0"
-    text: str
-    voice_id: Optional[str] = None
-    reference_audio_base64: Optional[str] = None
-    reference_text: Optional[str] = None
-    language: str = "zh"
-    speed: float = 1.0
-    mock: bool = True
-    require_real_weights: bool = False
-
-    class Config:
-        extra = "forbid"
-
-
-class LipsyncRunRequest(BaseModel):
-    model: str = "musetalk-1.5"
-    video_base64: Optional[str] = None
-    image_base64: Optional[str] = None
-    audio_base64: str
-    bbox: Optional[list[int]] = None
-    bbox_shift: int = 0
-    isolate_face_bbox: bool = True
-    mock: bool = True
-    require_real_weights: bool = False
-
-    class Config:
-        extra = "forbid"
-
-
-class VfiBridgeRequest(BaseModel):
-    model: str = "rife-v4.25"
-    first_frame_base64: str
-    last_frame_base64: str
-    num_frames: int = 16
-    fps: int = 24
-    scale: float = 1.0
-    mock: bool = True
-    require_real_weights: bool = False
-
-    class Config:
-        extra = "forbid"
 
 
 @app.get("/aivora/health", dependencies=[Depends(require_bearer_token)])
@@ -1008,83 +477,16 @@ def download_video(task_id: str) -> Response:
 
 @app.post("/aivora/tts/generate", dependencies=[Depends(require_bearer_token)])
 def generate_tts(req: TtsGenerateRequest) -> dict[str, Any]:
-    safe_model = validate_safe_id(req.model, "model")
-    allowed_tts = set(_parse_csv_env("AIVORA_TTS_MODELS", DEFAULT_TTS_MODELS))
-    if safe_model not in allowed_tts:
-        raise HTTPException(status_code=400, detail=f"不支持的 TTS 模型: {safe_model}")
-    if not req.text or not req.text.strip():
-        raise HTTPException(status_code=400, detail="TTS 文本不能为空")
-    weights_loaded = (not req.mock) and _has_auxiliary_weights("tts", safe_model)
-    if req.require_real_weights and not weights_loaded:
-        raise HTTPException(status_code=400, detail=f"TTS 模型 {safe_model} 权重未就绪（mock/dry-run 不可替代实机权重）")
-    est_duration = max(0.4, min(len(req.text.strip()) * 0.12 / max(0.5, req.speed), 30.0))
-    wav_b64 = base64.b64encode(_build_silent_wav_bytes(duration_sec=0.4)).decode("ascii")
-    return {
-        "ok": True,
-        "mode": "dry_run_mock",
-        "weights_loaded": False,
-        "model": safe_model,
-        "voice_id": req.voice_id,
-        "language": req.language,
-        "duration_sec": round(est_duration, 2),
-        "mime": "audio/wav",
-        "audio_base64": wav_b64,
-        "message": "未检测到真实 TTS 权重或处于 mock 模式，已返回可控干跑占位音频（未加载真实大模型）。",
-    }
+    allowed = set(_parse_csv_env("AIVORA_TTS_MODELS", DEFAULT_TTS_MODELS))
+    return requests.generate_tts(req, validate_safe_id, _has_auxiliary_weights, allowed)
 
 
 @app.post("/aivora/lipsync/run", dependencies=[Depends(require_bearer_token)])
 def run_lipsync(req: LipsyncRunRequest) -> dict[str, Any]:
-    safe_model = validate_safe_id(req.model, "model")
-    allowed_lipsync = set(_parse_csv_env("AIVORA_LIPSYNC_MODELS", DEFAULT_LIPSYNC_MODELS))
-    if safe_model not in allowed_lipsync:
-        raise HTTPException(status_code=400, detail=f"不支持的口型同步模型: {safe_model}")
-    if not (req.video_base64 and req.video_base64.strip()) and not (req.image_base64 and req.image_base64.strip()):
-        raise HTTPException(status_code=400, detail="必须提供 video_base64 或 image_base64")
-    if not req.audio_base64 or not req.audio_base64.strip():
-        raise HTTPException(status_code=400, detail="必须提供 audio_base64")
-    if req.bbox is not None:
-        if len(req.bbox) != 4 or req.bbox[0] < 0 or req.bbox[1] < 0 or req.bbox[2] <= req.bbox[0] or req.bbox[3] <= req.bbox[1]:
-            raise HTTPException(status_code=400, detail="bbox 必须是有效的 [x1, y1, x2, y2] 坐标")
-    weights_loaded = (not req.mock) and _has_auxiliary_weights("lipsync", safe_model)
-    if req.require_real_weights and not weights_loaded:
-        raise HTTPException(status_code=400, detail=f"口型模型 {safe_model} 权重未就绪（mock/dry-run 不可替代实机权重）")
-    return {
-        "ok": True,
-        "mode": "dry_run_mock",
-        "weights_loaded": False,
-        "model": safe_model,
-        "bbox": req.bbox,
-        "bbox_shift": req.bbox_shift,
-        "isolate_face_bbox": req.isolate_face_bbox,
-        "mime": "video/mp4",
-        "video_base64": _build_placeholder_mp4_b64(),
-        "message": "未检测到真实 MuseTalk 权重或处于 mock 模式，已返回可控干跑占位响应（未加载真实大模型）。",
-    }
+    allowed = set(_parse_csv_env("AIVORA_LIPSYNC_MODELS", DEFAULT_LIPSYNC_MODELS))
+    return requests.run_lipsync(req, validate_safe_id, _has_auxiliary_weights, allowed)
 
 
 @app.post("/aivora/vfi/bridge", dependencies=[Depends(require_bearer_token)])
 def bridge_vfi(req: VfiBridgeRequest) -> dict[str, Any]:
-    safe_model = validate_safe_id(req.model, "model")
-    if safe_model not in set(DEFAULT_VFI_MODELS):
-        raise HTTPException(status_code=400, detail=f"不支持的补帧/光流过渡模型: {safe_model}")
-    if not req.first_frame_base64.strip() or not req.last_frame_base64.strip():
-        raise HTTPException(status_code=400, detail="必须提供 first_frame_base64 和 last_frame_base64")
-    if req.num_frames < 2 or req.num_frames > 240 or req.fps < 1 or req.fps > 120:
-        raise HTTPException(status_code=400, detail="num_frames 或 fps 参数超出允许范围")
-    weights_loaded = (not req.mock) and _has_auxiliary_weights("vfi", safe_model)
-    if req.require_real_weights and not weights_loaded:
-        raise HTTPException(status_code=400, detail=f"VFI 模型 {safe_model} 权重未就绪（mock/dry-run 不可替代实机权重）")
-    return {
-        "ok": True,
-        "mode": "dry_run_mock",
-        "weights_loaded": False,
-        "model": safe_model,
-        "num_frames": req.num_frames,
-        "fps": req.fps,
-        "scale": req.scale,
-        "optical_bridge": True,
-        "mime": "video/mp4",
-        "video_base64": _build_placeholder_mp4_b64(),
-        "message": "未检测到真实 RIFE 权重或处于 mock 模式，已返回可控干跑占位光流过渡响应（未加载真实大模型）。",
-    }
+    return requests.bridge_vfi(req, validate_safe_id, _has_auxiliary_weights, set(DEFAULT_VFI_MODELS))

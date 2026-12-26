@@ -35,6 +35,7 @@ pip install fastapi uvicorn pydantic
 export AIVORA_WORKER_TOKEN="your-random-32-char-secret-token"
 export COMFY_MODELS_DIR="/path/to/ComfyUI/models"
 export AIVORA_WORKFLOW_DIR="./colab/workflows"
+# 入口依赖同目录的 aivora_capabilities.py、aivora_requests.py、aivora_workflows.py，请同步部署这四个文件。
 uvicorn aivora_worker:app --app-dir ./colab --host 127.0.0.1 --port 8199
 ```
 

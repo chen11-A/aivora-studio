@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -35,6 +38,25 @@ ALL_CORE_AND_VHS_NODES = {
 
 
 class ColabWorkerIntegrityTests(unittest.TestCase):
+    def test_notebook_deploys_an_importable_worker_with_all_routes(self) -> None:
+        notebook = json.loads(NOTEBOOK_PATH.read_text(encoding="utf-8"))
+        source = next("".join(cell["source"]) for cell in notebook["cells"]
+                      if "worker_files =" in "".join(cell["source"]))
+        assignment = next(stmt for stmt in ast.parse(source).body if isinstance(stmt, ast.Assign)
+                          and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id == "worker_files")
+        with tempfile.TemporaryDirectory() as app_dir:
+            for filename in ast.literal_eval(assignment.value):
+                self.assertEqual(Path(filename).name, filename)
+                self.assertLessEqual(len((COLAB_DIR / filename).read_text(encoding="utf-8").splitlines()), 500)
+                shutil.copyfile(COLAB_DIR / filename, Path(app_dir) / filename)
+            probe = subprocess.run([
+                sys.executable, "-I", "-B", "-c",
+                "import sys,json; sys.path.insert(0, sys.argv[1]); import aivora_worker; "
+                "print(json.dumps(sorted(aivora_worker.app.openapi()['paths'])))", app_dir,
+            ], capture_output=True, text=True, timeout=30)
+            self.assertEqual(probe.returncode, 0, probe.stderr)
+            self.assertEqual(json.loads(probe.stdout), sorted(aivora_worker.app.openapi()["paths"]))
+
     def test_rejects_unconsumed_video_inputs_and_unsupported_image_reference(self) -> None:
         from pydantic import ValidationError
         with self.assertRaises(ValidationError):
