@@ -8,6 +8,24 @@ import type { BatchWorkspace } from "./batch-workspace";
 export type DecisionIndex = { samples: SampleCoverage[]; revisions: { topic: string; revision: number }[] };
 const status = { pending: "待决定", accepted: "已认可", changed: "已变化", withdrawn: "已撤回", paused: "暂停", returned: "已退回" };
 
+// Follow recorded source shots across scenes, never infer dependency from a shared actor or label.
+export function sampleDependencies(ws: ProjectWorkspace, shot: Shot) {
+  const ids = new Set([shot.id]);
+  for (const id of ids) {
+    const current = ws.shots.find(s => s.id === id && s.episodeId === shot.episodeId);
+    const upstream = current?.seamState?.upstreamSeam ?? current?.performanceSheet?.upstreamSeam;
+    if (upstream) ids.add(upstream.sourceShotId);
+  }
+  return ids;
+}
+
+export function batchSampleProblem(ws: ProjectWorkspace, shot: Shot, samples: SampleCoverage[]) {
+  const ids = sampleDependencies(ws, shot);
+  const blocked = samples.find(c => c.status !== "accepted" && c.shotIds.some(id => ids.has(id)));
+  return blocked ? "关联样片 " + blocked.revision + " " + status[blocked.status] +
+    "，已排除量产；可单镜返修并重新审看样片。" : null;
+}
+
 export function shotDecisionBasis(projects: ProjectStore, ws: ProjectWorkspace, shot: Shot, batch?: BatchWorkspace) {
   const data = batch?.decisions ?? projects.withProjectDb(ws.project.id, db => ({
     samples: readSampleCoverage(db, ws, shot.episodeId, batch ? undefined : [shot.id]),

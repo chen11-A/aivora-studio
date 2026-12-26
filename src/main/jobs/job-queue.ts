@@ -217,7 +217,7 @@ export class GenerationJobQueue {
     const key = videoRequestKey(plan);
     const approvedJobId = plan.priorSucceededJobId === rawPlan.regenerateForJobId ? rawPlan.regenerateForJobId : undefined;
     const snapshot = JSON.parse(plan.providerSnapshotJson) as LockedProviderSnapshot;
-    const assertApproved = () => assertGenerationCurrent(plan, snapshot, this.projects, this.globalConfig, expiresAt, paused);
+    const assertApproved = () => assertGenerationCurrent(plan, snapshot, this.projects, this.globalConfig, expiresAt, paused, origin === "batch");
     assertApproved();
     const policy = checkModelPolicy(snapshot.modelId);
     if (!policy.allowed) throw new Error(policy.reason);

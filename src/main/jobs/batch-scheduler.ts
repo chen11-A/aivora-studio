@@ -1,3 +1,4 @@
+import { batchSampleProblem } from "./sample-approval";
 import { evaluateEpisodeScriptSyncStatus } from "../../shared/script-sync";
 import { loadLatestVisualSpecs } from "../storage/visual-spec-store";
 import { getProjectBudgetSummary } from "./budget-policy";
@@ -108,7 +109,7 @@ export class BatchJobScheduler {
       .sort((a, b) => a.orderIndex - b.orderIndex);
     const shotsById = new Map(allEpisodeShots.map(shot => [shot.id, shot]));
     const previous = new Map(allEpisodeShots.slice(1).map((shot, i) => [shot.id, allEpisodeShots[i]!]));
-    const workspaceSnapshot = {
+    const workspaceSnapshot: import("./batch-workspace").BatchWorkspace = {
       workspace: ws, shotsById, pendingByHash, previous, inspectOnly,
       scriptSync: evaluateEpisodeScriptSyncStatus(ws, input.episodeId),
       assetNames: new Map(ws.assets.map(a => [a.id, a.name])),
@@ -194,6 +195,11 @@ export class BatchJobScheduler {
           kind: input.mode,
           qualityTier: effectiveTier,
         }, workspaceSnapshot);
+        const problem = batchSampleProblem(ws, shot, workspaceSnapshot.decisions?.samples ?? []);
+        if (problem) {
+          skipped.set(shot.id, problem);
+          continue;
+        }
         if (plan.priorSucceededJobId) {
           skipped.set(shot.id, "已有相同视频成功记录，请查看候选。确需重做时请单镜确认费用。");
           continue;

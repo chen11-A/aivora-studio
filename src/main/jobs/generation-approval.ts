@@ -1,5 +1,6 @@
 import { isEpisodeFrozen } from "../../shared/rework-impact";
-import { shotDecisionBasis } from "./sample-approval";
+import { readSampleCoverage } from "../storage/creative-decisions";
+import { sampleDependencies, batchSampleProblem, shotDecisionBasis } from "./sample-approval";
 import { estimateXaiMedia, xaiMediaProblem } from "../../shared/xai-api";
 import { speechReuse } from "./speech-partial";
 import { textOutboundScope } from "./outbound-check";
@@ -117,7 +118,7 @@ export function assertBillingIdentity(config: GlobalConfigStore, snap: LockedPro
 }
 
 export function assertGenerationCurrent(plan: GenerationPlan, snap: LockedProviderSnapshot, projects: ProjectStore,
-  config: GlobalConfigStore, expiresAt: number, paused?: () => boolean) {
+  config: GlobalConfigStore, expiresAt: number, paused?: () => boolean, batch = false) {
   if (paused?.() || Date.now() >= expiresAt) throw new Error("任务已暂停或批准已过期，请重新确认。");
   assertBillingIdentity(config, snap, plan.projectId);
   const capability = plan.kind === "speech" ? "tts" : plan.kind;
@@ -125,6 +126,12 @@ export function assertGenerationCurrent(plan: GenerationPlan, snap: LockedProvid
   const shot = ws?.shots.find(s => s.id === plan.shotId);
   if (ws && (!shot || shot.locked || isEpisodeFrozen(ws, shot.episodeId)))
     throw new Error("本镜缺失、已锁定或分集已冻结，未提交生成请求。");
+  if (batch && ws && shot) {
+    const ids = [...sampleDependencies(ws, shot)];
+    const samples = projects.withProjectDb(plan.projectId, db => readSampleCoverage(db, ws, shot.episodeId, ids));
+    const problem = batchSampleProblem(ws, shot, samples);
+    if (problem) throw new Error(problem);
+  }
   if (plan.creativeBasis && (!ws || !shot || plan.creativeBasis !== shotDecisionBasis(projects, ws, shot).creativeBasis))
     throw new Error("本镜的创作决定或样片依据已变化，请重新核对订单。");
   const binding = (plan.lockedInput.seamContinuationOverride ? undefined : shot?.modelOverride?.[capability]) ?? config.getSnapshot().routing[capability];
