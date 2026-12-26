@@ -19,6 +19,7 @@ import {
   exportFcpxmlSrtFallback,
   inspectJianyingDraftDiff,
 } from "../media/jianying-roundtrip";
+import { prepareJianyingClock } from "../media/jianying-clock";
 import { runEpisodeOverseasQc } from "../media/overseas-qc";
 import {
   listInterruptedDirectorScenes,
@@ -93,21 +94,25 @@ export function registerV32IpcHandlers(deps: V32IpcDeps): void {
 
   handle(
     IPC_CHANNELS.INSPECT_JIANYING_DRAFT_DIFF,
-    (input: { projectId: string; episodeId: string; draftDir: string }) =>
-      deps.projects.withProjectDb(input.projectId, (db, dirPath) =>
+    async (input: { projectId: string; episodeId: string; draftDir: string }) => {
+      const clock = await prepareJianyingClock(deps.projects, input);
+      return deps.projects.withProjectDb(input.projectId, (db, dirPath) =>
         inspectJianyingDraftDiff({
+          clock,
           db,
           projectDir: dirPath,
           projectId: input.projectId,
           episodeId: input.episodeId,
           draftDir: input.draftDir,
         }),
-      ),
+      );
+    },
   );
 
-  handle(IPC_CHANNELS.APPLY_JIANYING_DRAFT_DIFF, (input: JianyingImportApplyInput) => {
+  handle(IPC_CHANNELS.APPLY_JIANYING_DRAFT_DIFF, async (input: JianyingImportApplyInput) => {
+    const clock = await prepareJianyingClock(deps.projects, input);
     const result = deps.projects.withProjectDb(input.projectId, (db, dirPath) =>
-      applyJianyingDraftDiff({ db, projectDir: dirPath, input }),
+      applyJianyingDraftDiff({ db, projectDir: dirPath, input, clock }),
     );
     if (result.ok && !result.workspace) {
       return { ...result, workspace: deps.projects.openProject(input.projectId) };
@@ -115,10 +120,12 @@ export function registerV32IpcHandlers(deps: V32IpcDeps): void {
     return result;
   });
 
-  handle(IPC_CHANNELS.EXPORT_FCPXML_SRT_FALLBACK, (input: FcpxmlSrtFallbackInput) =>
-    deps.projects.withProjectDb(input.projectId, (db, dirPath) =>
-      exportFcpxmlSrtFallback({ db, projectDir: dirPath, input }),
-    ),
+  handle(IPC_CHANNELS.EXPORT_FCPXML_SRT_FALLBACK, async (input: FcpxmlSrtFallbackInput) => {
+    const clock = await prepareJianyingClock(deps.projects, input);
+    return deps.projects.withProjectDb(input.projectId, (db, dirPath) =>
+      exportFcpxmlSrtFallback({ db, projectDir: dirPath, input, clock }),
+    );
+  },
   );
 
   handle(

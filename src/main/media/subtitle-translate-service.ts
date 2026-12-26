@@ -82,7 +82,7 @@ export async function translateEpisodeSubtitlesForDubbing(deps: {
   }
 
   const creds = deps.globalConfig.getProviderCredentials(binding.sourceId);
-  if (!creds || !creds.view.enabled || !creds.apiKey.trim()) {
+  if (!creds || !creds.view.enabled || !creds.apiKey.trim() || !["gemini-official", "openai-chat"].includes(creds.view.protocol)) {
     return { ok: false, message: "剧本/对话模型未启用或缺少 API Key" };
   }
 
@@ -163,19 +163,21 @@ export async function translateEpisodeSubtitlesForDubbing(deps: {
     const parsed = JSON.parse(match[0]) as unknown;
     if (!Array.isArray(parsed)) throw new Error("翻译结果不是数组");
 
+    const expected = new Set(lines.map(line => line.cueId));
     const counts = new Map<string, number>();
     const map = new Map<string, string>();
     for (const item of parsed) {
       if (
         item &&
         typeof item === "object" &&
-        typeof (item as { cueId?: unknown }).cueId === "string" &&
-        typeof (item as { translated?: unknown }).translated === "string"
+        typeof (item as { cueId?: unknown }).cueId === "string"
       ) {
         const id = (item as { cueId: string }).cueId;
-        const translated = (item as { translated: string }).translated.trim();
+        if (!expected.has(id)) continue;
+        const value = (item as { translated?: unknown }).translated;
+        const translated = typeof value === "string" ? value.trim().replace(/\r\n?/g, "\n") : "";
         counts.set(id, (counts.get(id) ?? 0) + 1);
-        map.set(id, translated);
+        map.set(id, /\n\s*\n|\u0000|-->/.test(translated) ? "" : translated);
       }
     }
 
@@ -201,7 +203,9 @@ export async function translateEpisodeSubtitlesForDubbing(deps: {
       timingSnapshotKey: subtitleSnapshot.timingSnapshotKey,
       message: missingCueIds.length
         ? `已译 ${cues.length - missingCueIds.length} 条，${missingCueIds.length} 条缺失；请补译后导出。`
-        : `已完成 ${cues.length} 条台词出海译制（${targetLang}）`,
+        : cues.some(c => c.startSec === null || c.endSec === null)
+          ? `已返回 ${cues.length} 条译文，缺少成片时码，只可校对文本。`
+          : `本次译文已返回 ${cues.length} 条（${targetLang}），请核对时码、译文和实际费用。`,
     };
   } catch (err) {
     return {

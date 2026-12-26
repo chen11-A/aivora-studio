@@ -23,12 +23,19 @@ export function diffDraftSubtitles(
   const matchedCueIds = new Set<string>();
   const matchedTextShotIds = new Set<string>();
   const textMatches: InternalTextMatch[] = [];
+  const reserved = new Set<string>();
+  for (const seg of rawTextSegs) {
+    if (typeof seg.aivora_cue_id !== "string" || !seg.aivora_cue_id) continue;
+    if (reserved.has(seg.aivora_cue_id)) throw new Error("剪映字幕出现重复条目标识，请先核对草稿。");
+    reserved.add(seg.aivora_cue_id);
+  }
 
   for (let i = 0; i < rawTextSegs.length; i += 1) {
     const seg = rawTextSegs[i]!;
     const segId = typeof seg.id === "string" && seg.id ? seg.id : `seg_t_${i}`;
-    const afterStartMs = toMs(seg.target_timerange?.start) ?? 0;
-    const afterDurationMs = toMs(seg.target_timerange?.duration) ?? 0;
+    const afterStartMs = toMs(seg.target_timerange?.start);
+    const afterDurationMs = toMs(seg.target_timerange?.duration);
+    if (afterStartMs === undefined || !afterDurationMs) throw new Error("剪映字幕缺少有效的成片时码。");
     const afterText = extractJianyingTextContent(seg, textMaterials);
 
     if (usesEpisodeCues) {
@@ -36,12 +43,16 @@ export function diffDraftSubtitles(
         typeof seg.aivora_cue_id === "string"
           ? epCues.find((c) => c.id === seg.aivora_cue_id && !matchedCueIds.has(c.id))
           : undefined;
-      const cueByPos = !cueById && i < epCues.length && !matchedCueIds.has(epCues[i]!.id) ? epCues[i] : undefined;
-      const matchedCue = cueById ?? cueByPos ?? null;
+      // Without an ID, only a unique unchanged window can identify a repeated line.
+      const byWindow = seg.aivora_cue_id == null ? epCues.filter(c =>
+        !matchedCueIds.has(c.id) && !reserved.has(c.id) &&
+        Math.abs(Math.round(c.startSec * 1000) - afterStartMs) <= TIMING_TOLERANCE_MS &&
+        Math.abs(Math.round(c.endSec * 1000) - afterStartMs - afterDurationMs) <= TIMING_TOLERANCE_MS) : [];
+      const matchedCue = cueById ?? (byWindow.length === 1 ? byWindow[0] : null);
       if (matchedCue) {
         matchedCueIds.add(matchedCue.id);
         const beforeStartMs = Math.round(matchedCue.startSec * 1000);
-        const beforeDurationMs = Math.round(Math.max(0.08, matchedCue.endSec - matchedCue.startSec) * 1000);
+        const beforeDurationMs = Math.round((matchedCue.endSec - matchedCue.startSec) * 1000);
         const textDiff = afterText !== matchedCue.text.trim();
         const timeDiff =
           Math.abs(afterStartMs - beforeStartMs) > TIMING_TOLERANCE_MS ||
@@ -129,15 +140,16 @@ export function diffDraftSubtitles(
       const candidate = baselineByShotId.get(seg.aivora_shot_id)!;
       if (!matchedTextShotIds.has(candidate.shot.id)) matchedBase = candidate;
     }
-    if (!matchedBase) {
+    if (!matchedBase && seg.aivora_shot_id == null) {
       const segCenter = afterStartMs + afterDurationMs / 2;
-      matchedBase = baselineWindows.find(
+      const candidates = baselineWindows.filter(
         (w) =>
           w.subtitleText.length > 0 &&
           !matchedTextShotIds.has(w.shot.id) &&
           segCenter >= w.startMs - 200 &&
           segCenter <= w.startMs + w.durationMs + 200,
       );
+      if (candidates.length === 1) matchedBase = candidates[0];
     }
 
     if (matchedBase) {
@@ -232,7 +244,7 @@ export function diffDraftSubtitles(
           trackType: "text",
           changeKind: "deleted",
           beforeStartMs: Math.round(cue.startSec * 1000),
-          beforeDurationMs: Math.round(Math.max(0.08, cue.endSec - cue.startSec) * 1000),
+          beforeDurationMs: Math.round((cue.endSec - cue.startSec) * 1000),
           beforeText: cue.text,
           reason: "草稿字幕轨已删除该条字幕",
         });

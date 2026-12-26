@@ -14,6 +14,7 @@ import { runPaidMediaTool } from "../jobs/paid-media-tool";
 import { syncEpisodeShotDurationsToSpeech } from "../media/audio-first-sync";
 import { exportVisualReviewProblem } from "../media/export-visual-review-gate";
 import { exportJianyingDraftBundle } from "../media/jianying-exporter";
+import { prepareJianyingClock } from "../media/jianying-clock";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
 import { probeFileDurationSec } from "../media/motion-filters";
 import { firstInkFrame, PaperInkSchema, type PaperInk } from "../../shared/paper-ink";
@@ -409,12 +410,13 @@ export function registerV3IpcHandlers(deps: {
       if (pick.canceled || !pick.filePaths[0]) return { ok: false, message: "已取消导出" };
       outDir = path.join(pick.filePaths[0], `AIVORA_${ws.project.name}_${input.episodeId.slice(-6)}`);
     }
-    const current = deps.projects.openProject(input.projectId);
+    const clock = await prepareJianyingClock(deps.projects, input);
+    const current = clock.workspace;
     const problem = deps.projects.withProjectDb(input.projectId, db =>
       exportVisualReviewProblem(current, current.dirPath, input.episodeId, { db, requireExplicitTimedReviews: true }),
     );
     if (problem) return { ok: false, message: problem };
-    const res = exportJianyingDraftBundle({ workspace: current, episodeId: input.episodeId, outputDir: outDir });
+    const res = exportJianyingDraftBundle({ workspace: current, clock, episodeId: input.episodeId, outputDir: outDir });
     deps.allowedRevealPaths.add(res.draftDir);
     return res;
   });

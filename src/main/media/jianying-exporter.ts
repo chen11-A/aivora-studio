@@ -1,3 +1,5 @@
+import { exchangeCues, type JianyingClock } from "./jianying-clock";
+import { createHash } from "node:crypto";
 import { randomUUID } from "node:crypto";
 import { constants, copyFileSync, existsSync, linkSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -60,6 +62,7 @@ function resolveBuiltinSfxAbsPath(audioRoot: string | null, kind: string): strin
  */
 export function exportJianyingDraftBundle(params: {
   workspace: ProjectWorkspace;
+  clock?: JianyingClock;
   episodeId: string;
   outputDir: string;
   copyMedia?: boolean;
@@ -76,6 +79,8 @@ export function exportJianyingDraftBundle(params: {
   const ep = workspace.episodes.find((e) => e.id === episodeId);
   if (!ep) throw new Error("分集不存在");
 
+  const plan = params.clock?.plan;
+  const subtitleCues = plan ? exchangeCues(workspace, plan) : ep.subtitleCues;
   const width = workspace.project.aspectRatio === "9:16" ? 1080 : 1920;
   const height = workspace.project.aspectRatio === "9:16" ? 1920 : 1080;
   const orderedShots = workspace.shots
@@ -107,12 +112,14 @@ export function exportJianyingDraftBundle(params: {
   for (let idx = 0; idx < orderedShots.length; idx += 1) {
     const shot = orderedShots[idx]!;
     const win = resolveShotTrimWindow(shot);
-    const targetDurSec = Math.max(0.5, win.effectiveDurationSec);
+    const record = plan?.shots[idx];
+    if (plan && record?.shot.id !== shot.id) throw new Error("剪映交接镜头已变化，请重新核对。");
+    const targetDurSec = record ? record.recordEndSec - record.recordStartSec : Math.max(0.5, win.effectiveDurationSec);
     const targetDurUs = Math.round(targetDurSec * US_PER_SEC);
     const srcStartUs = Math.round(win.trimInSec * US_PER_SEC);
     const srcDurUs = Math.round(win.sourceDurationSec * US_PER_SEC);
 
-    const shotStartUs = cursorUs;
+    const shotStartUs = record ? Math.round(record.recordStartSec * US_PER_SEC) : cursorUs;
     const shotEndUs = shotStartUs + targetDurUs;
     shotWindows.push({
       startSec: Number((shotStartUs / US_PER_SEC).toFixed(3)),
@@ -197,9 +204,14 @@ export function exportJianyingDraftBundle(params: {
       }
     } else if (speechTake && audioContract !== "native_audio") {
       const aMatId = `voc_${randomUUID().slice(0, 12)}`;
-      const aDurUs = Math.max(100_000, Math.round((speechTake.durationSec ?? targetDurSec) * US_PER_SEC));
       const offsetUs = Math.round(Math.max(0, shot.speechOffsetSec ?? 0) * US_PER_SEC);
-      const playUs = Math.max(100_000, Math.min(aDurUs, Math.max(100_000, targetDurUs - offsetUs)));
+      const measured = record?.spokenDurationSec;
+      const stopUs = Math.round((shot.speechTrimEndSec ?? Infinity) * US_PER_SEC);
+      const aDurUs = measured != null
+        ? offsetUs + Math.round(measured * US_PER_SEC)
+        : Math.round((speechTake.durationSec ?? targetDurSec + offsetUs / US_PER_SEC) * US_PER_SEC);
+      const playUs = Math.min(targetDurUs, Math.min(stopUs, aDurUs) - offsetUs);
+      if (playUs <= 0) throw new Error("配音裁点超出音源，请核对后重新导出。");
       const rawSpeechAbs = path.resolve(workspace.dirPath, speechTake.mediaPath);
       audios.push({
         id: aMatId,
@@ -211,8 +223,8 @@ export function exportJianyingDraftBundle(params: {
       voiceSegments.push({
         id: `seg_voc_${randomUUID().slice(0, 10)}`,
         material_id: aMatId,
-        source_timerange: { start: 0, duration: playUs },
-        target_timerange: { start: shotStartUs + offsetUs, duration: playUs },
+        source_timerange: { start: offsetUs, duration: playUs },
+        target_timerange: { start: shotStartUs, duration: playUs },
         volume: 1.0,
       });
     }
@@ -263,7 +275,7 @@ export function exportJianyingDraftBundle(params: {
       });
     }
 
-    if (!ep.subtitleCues || ep.subtitleCues.length === 0) {
+    if (!plan && !ep.subtitleCues?.length) {
       const subText = (shot.subtitle || shot.dialogue || "").trim();
       if (subText) {
         const tMatId = `txt_${randomUUID().slice(0, 12)}`;
@@ -284,7 +296,11 @@ export function exportJianyingDraftBundle(params: {
       }
     }
 
-    // Dissolve seam overlap reduces timeline cursor identically to TransitionComposer
+    if (record) {
+      cursorUs = Math.round(record.recordEndSec * US_PER_SEC);
+      continue;
+    }
+    // Legacy synchronous callers without a finalized plan.
     const isDissolveToNext = idx < orderedShots.length - 1 && shot.seamTransitionType === "dissolve";
     const overlapUs = isDissolveToNext
       ? Math.min(Math.round(targetDurUs * 0.45), Math.round(Math.max(0.3, Math.min(0.8, shot.seamTransitionSec ?? 0.5)) * US_PER_SEC))
@@ -293,11 +309,11 @@ export function exportJianyingDraftBundle(params: {
   }
 
   // Episode-level SRT subtitle cues override per-shot subtitles when authored
-  if (ep.subtitleCues && ep.subtitleCues.length > 0) {
-    for (const cue of ep.subtitleCues) {
+  if (subtitleCues?.length) {
+    for (const cue of subtitleCues) {
       const startUs = Math.max(0, Math.round(cue.startSec * US_PER_SEC));
-      const endUs = Math.min(cursorUs, Math.max(startUs + 80_000, Math.round(cue.endSec * US_PER_SEC)));
-      if (startUs >= cursorUs) continue;
+      const endUs = Math.min(cursorUs, Math.round(cue.endSec * US_PER_SEC));
+      if (startUs >= cursorUs || endUs <= startUs) continue;
       const tMatId = `txt_${randomUUID().slice(0, 12)}`;
       texts.push({
         id: tMatId,
@@ -390,7 +406,9 @@ export function exportJianyingDraftBundle(params: {
   const exclusive = { encoding: "utf8", flag: "wx" } as const;
   writeFileSync(draftContentPath, serializedDraft, exclusive);
   writeFileSync(path.join(outputDir, "draft_info.json"), serializedDraft, exclusive);
-  writeFileSync(path.join(outputDir, "draft_meta_info.json"), JSON.stringify(draftMeta, null, 2), exclusive);
+  writeFileSync(path.join(outputDir, "draft_meta_info.json"), JSON.stringify({
+    ...draftMeta, aivoraOriginalSha256: createHash("sha256").update(serializedDraft).digest("hex"),
+  }, null, 2), exclusive);
 
   return {
     ok: true,
@@ -398,6 +416,6 @@ export function exportJianyingDraftBundle(params: {
     draftContentPath,
     trackCount: tracks.length,
     durationUs: cursorUs,
-    message: `已导出剪映专业版分层草稿包（${tracks.length} 轨，${orderedShots.length} 镜，微秒级闭合）`,
+    message: `已导出剪映专业版分层草稿包（${tracks.length} 轨，${orderedShots.length} 镜，请在客户端核对溶解、变速、定格和声音）`,
   };
 }

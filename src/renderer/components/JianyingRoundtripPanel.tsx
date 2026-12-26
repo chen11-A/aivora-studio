@@ -4,7 +4,7 @@ import { AlertTriangle, CheckCircle2, FileCode2, FileDiff, Globe2, MessageSquare
 import type { Shot } from "../../shared/types/domain";
 import type { FcpxmlSrtFallbackResult, JianyingInspectResult } from "../../shared/types/jianying-roundtrip";
 import { getDesktopClient } from "../lib/desktop-client";
-import { useStudioStore } from "../store/useStudioStore";
+import { flushPendingSaves, useStudioStore } from "../store/useStudioStore";
 import { DrawerShell } from "./ui/OverlayShell";
 
 import { RoundtripTools, type FeedbackAnchor } from "./RoundtripTools";
@@ -108,14 +108,17 @@ export function JianyingRoundtripPanel(props: {
       showToast("请输入剪映草稿目录路径后再比对");
       return;
     }
+    setInspectResult(null);
     setInspecting(true);
     setFallbackResult(null);
     try {
+      if (!await flushPendingSaves() || !reply.active()) return showToast("请先保存修改，再对比草稿。");
       const res = await getDesktopClient().inspectJianyingDraftDiff({
         projectId,
         episodeId,
         draftDir: trimmed,
       });
+      if (!reply.active()) return;
       setInspectResult(res);
       showToast(res.message);
     } catch (err) {
@@ -129,6 +132,7 @@ export function JianyingRoundtripPanel(props: {
     if (!inspectResult || !degradation.canApplyPlaintext) return;
     setApplying(true);
     try {
+      if (!await flushPendingSaves() || !reply.active()) return showToast("请先保存修改，再核对时码。");
       const res = await getDesktopClient().applyJianyingDraftDiff({
         projectId,
         episodeId,
@@ -137,6 +141,8 @@ export function JianyingRoundtripPanel(props: {
         applySubtitles,
         expectedRevision: inspectResult.timelineRevision,
       });
+      if (!reply.active()) return;
+      setInspectResult(null);
       if (res.workspace) {
         if (!reply.apply(res.workspace)) return;
       }
@@ -151,10 +157,12 @@ export function JianyingRoundtripPanel(props: {
   async function handleExportFallback() {
     setExportingFallback(true);
     try {
+      if (!await flushPendingSaves() || !reply.active()) return showToast("请先保存修改，再导出交换文件。");
       const res = await getDesktopClient().exportFcpxmlSrtFallback({
         projectId,
         episodeId,
       });
+      if (!reply.active()) return;
       setFallbackResult(res);
       showToast(res.message);
     } catch (err) {
@@ -211,14 +219,15 @@ export function JianyingRoundtripPanel(props: {
                 type="text"
                 data-testid="jianying-draft-dir-input"
                 value={draftDir}
-                onChange={(e) => setDraftDir(e.target.value)}
+                disabled={inspecting || applying}
+                onChange={(e) => { setInspectResult(null); setDraftDir(e.target.value); }}
                 placeholder="粘贴剪映草稿目录路径（如 D:\\JianyingPro Drafts\\ep1）"
                 className="input-field h-8 text-[11px] flex-1"
               />
               <button
                 type="button"
                 data-testid="jianying-inspect-btn"
-                disabled={inspecting}
+                disabled={inspecting || applying}
                 onClick={() => void handleInspectJianying()}
                 className="btn-primary h-8 px-3 text-[11px] shrink-0"
               >
@@ -319,13 +328,13 @@ export function JianyingRoundtripPanel(props: {
                           checked={applySubtitles}
                           onChange={(e) => setApplySubtitles(e.target.checked)}
                         />
-                        <span>同步字幕文案</span>
+                        <span>按成片时码更新整集字幕轨</span>
                       </label>
                     </div>
                     <button
                       type="button"
                       data-testid="jianying-apply-btn"
-                      disabled={applying}
+                      disabled={applying || inspecting || (!applyTiming && !applySubtitles)}
                       onClick={() => void handleApplyJianying()}
                       className="btn-primary h-8 px-3 text-[11px]"
                     >

@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useRef, useState } from "react";
 import { Copy, Download, FileOutput, Languages, Shield, Volume2 } from "lucide-react";
 import { previewTimelineSnapshotKey } from "@shared/preview-timeline";
@@ -52,6 +53,7 @@ export function ExportV3ExtrasPanel({
 
   const sourceKey =
     workspace?.project.id === projectId ? previewTimelineSnapshotKey(workspace, episodeId) : "";
+  const reply = captureWorkspaceReply();
   const currentKey = useRef(sourceKey);
   currentKey.current = sourceKey;
   const currentLanguage = useRef(targetLang);
@@ -88,9 +90,14 @@ export function ExportV3ExtrasPanel({
     const key = sourceKey;
     const language = targetLang;
     if (!key) return;
+    setApproval(null);
     setBusy("prepare-tr");
     setProblem("");
     try {
+      if (!await flushPendingSaves() || !reply.active()) return showToast("请先保存修改后再准备翻译。");
+      const latest = useStudioStore.getState().workspace;
+      if (!latest || previewTimelineSnapshotKey(latest, episodeId) !== key)
+        return showToast("成片时间轴已变，请重新查看字幕。");
       const res = await getDesktopClient().prepareAuxiliaryAction({
         kind: "translation",
         projectId,
@@ -98,7 +105,7 @@ export function ExportV3ExtrasPanel({
         targetLang: language,
         ...(cueIds ? { cueIds } : {}),
       });
-      if (currentKey.current !== key || currentLanguage.current !== language) return;
+      if (!reply.active() || currentKey.current !== key || currentLanguage.current !== language) return;
       if (res.ok) {
         setApproval({ preview: res.preview, key, language, cueIds });
       } else {
@@ -118,6 +125,10 @@ export function ExportV3ExtrasPanel({
     setBusy("tr");
     setProblem("");
     try {
+      if (!await flushPendingSaves() || !reply.active()) return showToast("请先保存修改并重新确认。");
+      const latest = useStudioStore.getState().workspace;
+      if (!latest || previewTimelineSnapshotKey(latest, episodeId) !== confirmed.key ||
+          currentLanguage.current !== confirmed.language) return showToast("字幕或语言已变，请重新确认。");
       const res = await getDesktopClient().translateEpisodeSubtitlesV33({
         projectId,
         episodeId,
@@ -125,7 +136,7 @@ export function ExportV3ExtrasPanel({
         ...(confirmed.cueIds ? { cueIds: confirmed.cueIds } : {}),
         approvalId: confirmed.preview.approvalId,
       });
-      if (currentKey.current !== confirmed.key || currentLanguage.current !== confirmed.language) {
+      if (!reply.active() || currentKey.current !== confirmed.key || currentLanguage.current !== confirmed.language) {
         return;
       }
       const message =
@@ -134,6 +145,21 @@ export function ExportV3ExtrasPanel({
           : res.message;
       if (!res.ok) setProblem(message);
       if (res.ok && res.cues) {
+        if (confirmed.cueIds) {
+          const returned = new Set(res.cues.map(cue => cue.cueId));
+          const matches = confirmed.cueIds.length === res.cues.length && returned.size === res.cues.length &&
+            confirmed.cueIds.every(id => returned.has(id) && missingCueIds.includes(id)) &&
+            res.timingSnapshotKey === confirmed.key && res.cues.every(cue => {
+              const prev = cues?.find(row => row.cueId === cue.cueId);
+              return prev && prev.orderIndex === cue.orderIndex && prev.shotId === cue.shotId &&
+                prev.original === cue.original && prev.speaker === cue.speaker &&
+                prev.startSec === cue.startSec && prev.endSec === cue.endSec;
+            });
+          if (!matches) {
+            setProblem("补译结果与原字幕、时码或批准范围不符，已保留原译文。请核对本次费用。");
+            return;
+          }
+        }
         setResult((old) => {
           const replaced = new Set(confirmed.cueIds ?? []);
           const preserved =
@@ -332,6 +358,7 @@ export function ExportV3ExtrasPanel({
               : cues.length
                 ? `已返回 ${cues.length} 条译文。`
                 : "未返回译文，请重新检查。"}{" "}
+            <span>译文返回不代表费用已结清。重复发送前请核账。</span>
             {srtReady
               ? "已绑定当前最终时间快照，请复核成片。"
               : "字幕不完整或最终时间不可核验，SRT 导出暂不可用。"}

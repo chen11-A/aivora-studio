@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { JianyingClock } from "./jianying-clock";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { resolveShotTrimWindow } from "../../shared/media-selection";
@@ -6,7 +8,7 @@ import type { Shot } from "../../shared/types/domain";
 
 export const US_PER_MS = 1_000;
 export const US_PER_SEC = 1_000_000;
-export const TIMING_TOLERANCE_MS = 50;
+export const TIMING_TOLERANCE_MS = 1;
 
 export type RawTimerange = { start?: unknown; duration?: unknown };
 export type RawSegment = Record<string, unknown> & {
@@ -81,7 +83,10 @@ export function detectJianyingDraftFormat(draftDir: string): ParsedDraftDetectio
     path.join(draftDir, "draft_content.json.enc"),
     path.join(draftDir, "draft_content.enc"),
   ].find((p) => existsSync(p));
-  const contentPath = path.join(draftDir, "draft_content.json");
+  const primary = path.join(draftDir, "draft_content.json");
+  const alternate = path.join(draftDir, "draft_info.json");
+  const contentPath = existsSync(primary) ? primary : alternate;
+  if (encCandidate) return { kind: "encrypted_v6_or_later", reason: "检测到加密草稿，不能用旧明文副本代替。" };
 
   if (!existsSync(contentPath)) {
     if (encCandidate) {
@@ -119,7 +124,16 @@ export function detectJianyingDraftFormat(draftDir: string): ParsedDraftDetectio
     return { kind: "encrypted_v6_or_later", reason: "draft_meta_info.json 标记草稿已加密" };
   }
 
-  const buf = readFileSync(contentPath);
+  let buf = readFileSync(contentPath);
+  if (contentPath === primary && existsSync(alternate)) {
+    const other = readFileSync(alternate);
+    if (!buf.equals(other)) {
+      const before = meta?.aivoraOriginalSha256;
+      if (createHash("sha256").update(buf).digest("hex") === before) buf = other;
+      else if (createHash("sha256").update(other).digest("hex") !== before)
+        return { kind: "unknown", reason: "两份剪映草稿均已变化，无法判断当前版本，请在独立目录提供唯一草稿。" };
+    }
+  }
   if (buf.length === 0) {
     return { kind: "unknown", reason: "draft_content.json 文件为空" };
   }
@@ -225,18 +239,20 @@ export type ShotBaselineWindow = {
 };
 
 export function computeBaselineShotWindows(
-  orderedShots: Shot[],
+  orderedShots: Shot[], clock?: JianyingClock,
 ): ShotBaselineWindow[] {
   const out: ShotBaselineWindow[] = [];
   let cursorUs = 0;
   for (let idx = 0; idx < orderedShots.length; idx += 1) {
     const shot = orderedShots[idx]!;
     const win = resolveShotTrimWindow(shot);
-    const targetDurSec = Math.max(0.5, win.effectiveDurationSec);
+    const record = clock?.plan.shots[idx];
+    if (clock && record?.shot.id !== shot.id) throw new Error("分集顺序已变化，请重新对比。");
+    const targetDurSec = record ? record.recordEndSec - record.recordStartSec : Math.max(0.5, win.effectiveDurationSec);
     const targetDurUs = Math.round(targetDurSec * US_PER_SEC);
     const srcStartUs = Math.round(win.trimInSec * US_PER_SEC);
     const srcDurUs = Math.round(win.sourceDurationSec * US_PER_SEC);
-    const shotStartUs = cursorUs;
+    const shotStartUs = record ? Math.round(record.recordStartSec * US_PER_SEC) : cursorUs;
     const shotEndUs = shotStartUs + targetDurUs;
 
     out.push({
@@ -266,6 +282,7 @@ export type InternalVideoMatch = {
   shot: Shot | null;
   afterStartMs: number;
   afterDurationMs: number;
+  originalDurationMs?: number;
   afterSrcStartMs?: number;
   afterSrcDurationMs?: number;
 };

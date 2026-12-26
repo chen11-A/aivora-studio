@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { exchangeCues, type JianyingClock } from "./jianying-clock";
 import path from "node:path";
 import { resolveActiveVisualTake } from "../../shared/media-selection";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
@@ -20,6 +22,7 @@ import { diffDraftSubtitles } from "./jianying-subtitle-diff";
 
 export function inspectInternal(params: {
   db: SqliteDriver;
+  clock?: JianyingClock;
   projectDir: string;
   projectId: string;
   episodeId: string;
@@ -92,11 +95,17 @@ export function inspectInternal(params: {
   }
 
   const draft = detection.draft;
-  const timelineRevision = computeEpisodeExportSnapshotDigest(workspace, episodeId);
+  if ((draft.aivora_meta?.projectId !== undefined && draft.aivora_meta.projectId !== projectId) ||
+      (draft.aivora_meta?.episodeId !== undefined && draft.aivora_meta.episodeId !== episodeId))
+    throw new Error("剪映草稿不属于当前作品或分集，请重新选择。");
+  const timelineRevision = createHash("sha256").update(JSON.stringify([
+    computeEpisodeExportSnapshotDigest(workspace, episodeId), params.clock?.source, params.clock?.plan.cues,
+    params.clock?.plan.shotWindows, draft,
+  ])).digest("hex");
   const orderedShots = workspace.shots
     .filter((s) => s.episodeId === episodeId)
     .sort((a, b) => a.orderIndex - b.orderIndex);
-  const baselineWindows = computeBaselineShotWindows(orderedShots);
+  const baselineWindows = computeBaselineShotWindows(orderedShots, params.clock);
   const baselineByShotId = new Map(baselineWindows.map((w) => [w.shot.id, w]));
 
   const shotByTitle = new Map<string, Shot>();
@@ -158,10 +167,13 @@ export function inspectInternal(params: {
     const segId = typeof seg.id === "string" && seg.id ? seg.id : `seg_v_${i}`;
     const matId = typeof seg.material_id === "string" ? seg.material_id : "";
     const mat = videoMaterials.get(matId);
-    const afterStartMs = toMs(seg.target_timerange?.start) ?? 0;
-    const afterDurationMs = toMs(seg.target_timerange?.duration) ?? 0;
+    const afterStartMs = toMs(seg.target_timerange?.start);
+    const afterDurationMs = toMs(seg.target_timerange?.duration);
     const afterSrcStartMs = toMs(seg.source_timerange?.start);
     const afterSrcDurationMs = toMs(seg.source_timerange?.duration);
+    if (afterStartMs === undefined || !afterDurationMs || (seg.source_timerange &&
+        (afterSrcStartMs === undefined || !afterSrcDurationMs)))
+      throw new Error("剪映画面片段缺少有效的源或成片裁窗。");
 
     let matched: Shot | null = null;
     const directShotId =
@@ -172,6 +184,9 @@ export function inspectInternal(params: {
           : null;
     if (directShotId && baselineByShotId.has(directShotId) && !matchedShotIds.has(directShotId)) {
       matched = baselineByShotId.get(directShotId)!.shot;
+    } else if (directShotId) {
+      // An unknown or duplicate ID cannot borrow a different shot by title or file name.
+      matched = null;
     } else if (typeof mat?.material_name === "string" && shotByTitle.has(mat.material_name)) {
       const candidate = shotByTitle.get(mat.material_name)!;
       if (!matchedShotIds.has(candidate.id)) matched = candidate;
@@ -185,6 +200,7 @@ export function inspectInternal(params: {
     videoMatches.push({
       segmentId: segId,
       shot: matched,
+      originalDurationMs: matched ? baselineByShotId.get(matched.id)?.durationMs : undefined,
       afterStartMs,
       afterDurationMs,
       afterSrcStartMs,
@@ -272,7 +288,7 @@ export function inspectInternal(params: {
         beforeDurationMs: base.durationMs,
         afterStartMs: vm.afterStartMs,
         afterDurationMs: vm.afterDurationMs,
-        reason: "剪映草稿调整了镜头时长或入出点",
+        reason: `成片 ${base.startMs}+${base.durationMs} → ${vm.afterStartMs}+${vm.afterDurationMs} ms。源片 ${base.srcStartMs}+${base.srcDurationMs} → ${vm.afterSrcStartMs ?? "未知"}+${vm.afterSrcDurationMs ?? "未知"} ms。`,
       });
     } else {
       diffs.push({
@@ -303,7 +319,8 @@ export function inspectInternal(params: {
     }
   }
 
-  const subtitles = diffDraftSubtitles(episode.subtitleCues ?? [], rawTextSegs, textMaterials, baselineByShotId, baselineWindows, diffs);
+  const cueBaseline = params.clock ? exchangeCues(workspace, params.clock.plan) : episode.subtitleCues ?? [];
+  const subtitles = diffDraftSubtitles(cueBaseline, rawTextSegs, textMaterials, baselineByShotId, baselineWindows, diffs);
   const { usesEpisodeCues, textMatches } = subtitles;
   unmatchedSegments += subtitles.unmatchedSegments;
   textChangedCount += subtitles.textChangedCount;

@@ -22,15 +22,16 @@ export function isTranslatedSrtReady(cues: ReadonlyArray<TimedTranslatedCue>): b
   if (!cues.length) return false;
   if (new Set(cues.map((cue) => cue.cueId)).size !== cues.length) return false;
   return cues.every(
-    (cue) =>
+    (cue, index) =>
+      cue.orderIndex === index &&
       Boolean(cue.cueId) &&
-      cue.translated.trim().length > 0 &&
+      cue.translated.trim().length > 0 && !/\n\s*\n|\u0000|-->|\r/.test(cue.translated) &&
       typeof cue.startSec === "number" &&
       Number.isFinite(cue.startSec) &&
       cue.startSec >= 0 &&
       typeof cue.endSec === "number" &&
       Number.isFinite(cue.endSec) &&
-      cue.endSec > cue.startSec,
+      Math.round(cue.endSec * 1000) > Math.round(cue.startSec * 1000),
   );
 }
 
