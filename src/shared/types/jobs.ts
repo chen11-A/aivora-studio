@@ -192,6 +192,8 @@ export type LockedGenerationInput = {
 };
 
 export type GenerationPlan = {
+  priorSucceededJobId?: string;
+  regenerateForJobId?: string;
   planId: string;
   projectId: string;
   shotId: string;

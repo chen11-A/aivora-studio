@@ -342,7 +342,7 @@ export class BatchJobScheduler {
       item.status = "running";
       item.message = plan.visualInputs?.verifiedTailFrame ? "已承接上镜末帧，正在生成…" : "正在生成…";
       try {
-        const res = await this.jobQueue.confirmAndRun(plan);
+        const res = await this.jobQueue.confirmAndRun(plan, "batch");
         settledNodes += 1;
         if (res.ok) {
           item.status = "succeeded";

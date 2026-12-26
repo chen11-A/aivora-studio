@@ -1,3 +1,4 @@
+import { checkVideoRepeat, priorVideoRequest, videoRequestKey } from "./video-repeat-review";
 import { activeGenerationCount, activeJobIdsForProject, trackPaidGeneration } from "./in-flight-generation";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -125,6 +126,16 @@ export class GenerationJobQueue {
       workspaceSnapshot,
       input,
     });
+    const key = plan.canRun && !workspaceSnapshot && videoRequestKey(plan);
+    if (key) {
+      const prior = this.projects.withProjectDb(plan.projectId, db => priorVideoRequest(db, plan, key));
+      if (prior.blocked) {
+        plan.canRun = false;
+        plan.blockingReason = prior.blocked;
+      } else if (prior.succeeded) {
+        plan.priorSucceededJobId = prior.succeeded;
+      }
+    }
     this.rememberPreparedPlan(plan);
     return plan;
   }
@@ -183,7 +194,7 @@ export class GenerationJobQueue {
     return this.confirmAndRun(plan);
   }
 
-  async confirmAndRun(rawPlan: GenerationPlan): Promise<JobExecutionResult> {
+  async confirmAndRun(rawPlan: GenerationPlan, origin: "single" | "batch" = "single"): Promise<JobExecutionResult> {
     const plan = this.resolveAuthoritativePlan(rawPlan);
     if (!plan.canRun || !plan.providerSnapshotJson || !plan.lockedInput) {
       throw new Error(plan.blockingReason || "任务配置不完整，无法开始生成");
@@ -191,6 +202,11 @@ export class GenerationJobQueue {
     if (this.activeInputHashes.has(plan.inputSha256)) {
       throw new Error("相同参数的生成任务正在运行中，请勿重复提交");
     }
+    const key = videoRequestKey(plan);
+    const prepared = this.preparedPlans.get(plan.planId);
+    const approvedJobId = prepared?.priorSucceededJobId &&
+      prepared.inputSha256 === plan.inputSha256 && prepared.providerSnapshotJson === plan.providerSnapshotJson &&
+      prepared.priorSucceededJobId === rawPlan.regenerateForJobId ? rawPlan.regenerateForJobId : undefined;
     const snapshot = JSON.parse(plan.providerSnapshotJson) as LockedProviderSnapshot;
     const policy = checkModelPolicy(snapshot.modelId);
     if (!policy.allowed) throw new Error(policy.reason);
@@ -224,6 +240,7 @@ export class GenerationJobQueue {
     });
     const ledgerEntry = this.projects.withProjectDb(plan.projectId, (db) =>
       db.transaction(() => {
+        if (key) checkVideoRepeat(db, plan, key, origin === "batch", approvedJobId);
         const entry = authorizeAndReserveBudget(db, {
           projectId: plan.projectId,
           jobId,
@@ -244,7 +261,7 @@ export class GenerationJobQueue {
           kind: plan.kind,
           idempotencyKey: plan.idempotencyKey,
           inputSha256: plan.inputSha256,
-          providerSnapshotJson: plan.providerSnapshotJson,
+          providerSnapshotJson: key ? JSON.stringify({ ...snapshot, videoRequestKey: key }) : plan.providerSnapshotJson,
           summaryText: `${plan.shotTitle} · ${snapshot.providerLabel} (${snapshot.modelId})`,
         });
         return entry;
@@ -306,7 +323,10 @@ export class GenerationJobQueue {
           this.projects.withProjectDb(plan.projectId, (db) => attachBudgetRemoteTaskId(db, ledgerEntry.id, reference));
         },
         onUpdateJob: (patch) => {
-          updateJobRow(this.projects, plan.projectId, jobId, patch);
+          const persisted = key && patch.providerSnapshot
+            ? { ...patch, providerSnapshot: JSON.stringify({ ...JSON.parse(patch.providerSnapshot), videoRequestKey: key }) }
+            : patch;
+          updateJobRow(this.projects, plan.projectId, jobId, persisted);
           if (patch.remoteTaskId) {
             this.projects.withProjectDb(plan.projectId, (db) =>
               attachBudgetRemoteTaskId(db, ledgerEntry.id, patch.remoteTaskId!),

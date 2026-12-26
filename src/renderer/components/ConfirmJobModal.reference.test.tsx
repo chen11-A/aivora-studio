@@ -105,3 +105,25 @@ describe("locked image in video confirmation", () => {
     expect(section.textContent).not.toContain("/private/");
   });
 });
+
+it("requires explicit paid regeneration for this plan and never carries consent to another", async () => {
+  const plan = await setPlan("", "");
+  const repeat = { ...plan, canRun: true, priorSucceededJobId: "previous", planId: "first" };
+  const original = useAiGenerationStore.getState().confirmRunPendingPlan;
+  const confirm = vi.fn(async () => {});
+  try {
+    await act(async () => useAiGenerationStore.setState({ pendingPlan: repeat, confirmRunPendingPlan: confirm }));
+    const run = () => document.querySelector<HTMLButtonElement>('[data-testid="confirm-run-job"]')!;
+    const agree = () => document.querySelector<HTMLInputElement>('[data-testid="confirm-video-regenerate"]')!;
+    expect(run().disabled).toBe(true);
+    await act(async () => agree().click());
+    expect(run().disabled).toBe(false);
+    await act(async () => run().click());
+    expect(confirm).toHaveBeenCalledWith("previous");
+    await act(async () => useAiGenerationStore.setState({ pendingPlan: { ...repeat, planId: "second" } }));
+    expect(agree().checked).toBe(false);
+    expect(run().disabled).toBe(true);
+  } finally {
+    await act(async () => useAiGenerationStore.setState({ confirmRunPendingPlan: original }));
+  }
+});

@@ -1,3 +1,4 @@
+import { videoRequestKey } from "../jobs/video-repeat-review";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -122,7 +123,7 @@ describe("Spatial Reference Guard & PlanExtension", () => {
     }
   });
 
-  it("validates [3D预演垫图] first-frame provenance and spatialBakeContextDigest", () => {
+  it("validates [3D预演垫图] first-frame provenance and spatialBakeContextDigest", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "aivora-spatial-ctx-"));
     tempDirs.push(root);
     const projects = new ProjectStore(path.join(root, "ws"));
@@ -208,8 +209,9 @@ describe("Spatial Reference Guard & PlanExtension", () => {
           video: { source: "provider", sourceId: provider.id, modelId },
           image: null, script: null, tts: null,
         });
+        let calls = 0;
         const queue = new GenerationJobQueue(projects, config,
-          new OAuthManager(config, async () => undefined), async () => { throw Error("offline"); });
+          new OAuthManager(config, async () => undefined), async () => { calls++; throw Error("offline"); });
         const ext = createSpatialReferenceGuardExtension();
         const ids = { projectId: ws.project.id, shotId: shot.id };
         const plan = () => queue.preparePlan({ ...ids, kind: "video" }, undefined, [ext]);
@@ -224,6 +226,46 @@ describe("Spatial Reference Guard & PlanExtension", () => {
         expect(locked.lockedInput.finalPrompt).toContain("仅构图试验");
         expect(locked.lockedInput.finalPrompt).not.toMatch(/保持首帧角色五官|多参考资产一致性/);
         expect(queue.detectPlanDrift(locked, [ext]).drifted).toBe(false);
+        projects.withProjectDb(ws.project.id, db => db.run(
+          "INSERT INTO jobs(id,project_id,shot_id,kind,status,idempotency_key,input_sha256,provider_snapshot,created_at,updated_at) VALUES(?,?,?,'video','succeeded',?,?,?,?,?)",
+          "prior-video", ids.projectId, ids.shotId, "previous-order", locked.inputSha256,
+          locked.providerSnapshotJson, "2026-01-01", "2026-01-01"));
+        const repeat = plan();
+        expect(repeat.priorSucceededJobId).toBe("prior-video");
+        expect(repeat.providerSnapshotJson).toBe(locked.providerSnapshotJson);
+        expect(repeat.inputSha256).toBe(locked.inputSha256);
+        await expect(queue.confirmAndRun(locked)).rejects.toThrow(/成功记录/);
+        await expect(queue.confirmAndRun(repeat)).rejects.toThrow(/成功记录/);
+        await expect(queue.confirmAndRun({ ...repeat, regenerateForJobId: "wrong" })).rejects.toThrow(/成功记录/);
+        const equivalent = structuredClone(locked);
+        equivalent.lockedInput.performanceSheetDigest = "different-local-stamp";
+        const key = videoRequestKey(equivalent);
+        expect(key).toBe(videoRequestKey(locked));
+        equivalent.lockedInput.finalPrompt += "改变节拍";
+        expect(videoRequestKey(equivalent)).not.toBe(key);
+        const status = (value: string) => projects.withProjectDb(ids.projectId, db => db.run(
+          "UPDATE jobs SET status=?, input_sha256=?, provider_snapshot=? WHERE id=?",
+          value, "old-signature", JSON.stringify({ ...JSON.parse(locked.providerSnapshotJson), videoRequestKey: key }), "prior-video"));
+        status("failed");
+        expect(plan().canRun).toBe(true);
+        expect(plan().priorSucceededJobId).toBeUndefined();
+        for (const state of ["running", "unknown"]) {
+          status(state);
+          expect(plan().canRun).toBe(false);
+          await expect(queue.confirmAndRun({ ...repeat, regenerateForJobId: "prior-video" })).rejects.toThrow(/查单/);
+        }
+        expect(calls).toBe(0);
+        projects.withProjectDb(ids.projectId, db => expect(db.all("SELECT * FROM budget_ledger")).toHaveLength(0));
+        status("succeeded");
+        projects.closeAll();
+        const renewed = plan();
+        expect(renewed.priorSucceededJobId).toBe("prior-video");
+        const approvedRepeat = { ...renewed, regenerateForJobId: "prior-video" };
+        await queue.confirmAndRun(approvedRepeat);
+        expect(calls).toBe(1);
+        expect(plan().canRun).toBe(false); // simulated transport failure -> unknown
+        await expect(queue.confirmAndRun(approvedRepeat)).rejects.toThrow();
+        expect(calls).toBe(1);
         projects.updateShot({ ...ids, spatialBlocking: shotWithValidContext.spatialBlocking });
         expect(queue.detectPlanDrift(locked, [ext]).drifted).toBe(true);
       } finally {

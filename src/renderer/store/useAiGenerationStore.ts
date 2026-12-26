@@ -51,7 +51,7 @@ type AiGenerationStore = StoryPipelineStateSlice &
     ) => Promise<void>;
     openEndFrameConfirm: (shotId: string) => Promise<void>;
     openAssetPortraitConfirm: (assetId: string) => Promise<void>;
-    confirmRunPendingPlan: () => Promise<void>;
+    confirmRunPendingPlan: (regenerateForJobId?: string) => Promise<void>;
     recoverJob: (jobId: string, remoteTaskId?: string) => Promise<void>;
 
     openBatchModal: (mode?: BatchGenerationMode) => Promise<void>;
@@ -251,7 +251,7 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       set({ pendingPlan: plan });
     },
 
-    async confirmRunPendingPlan() {
+    async confirmRunPendingPlan(regenerateForJobId) {
       const plan = get().pendingPlan;
       if (!plan || !plan.canRun || get().runningJob) return;
       if (pendingPlanSession === null || !isCurrentStudioSession(pendingPlanSession, plan.projectId)) { set({ pendingPlan: null }); return; }
@@ -260,7 +260,7 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       set({ runningJob: true, pendingPlan: null });
       showToast(`已开始后台生成「${plan.shotTitle}」，你可以继续编辑其他镜头`);
       try {
-        const res = await client.confirmAndRunJob(plan);
+        const res = await client.confirmAndRunJob(regenerateForJobId ? { ...plan, regenerateForJobId } : plan);
         const freshWs = await client.openProject(plan.projectId);
         if (isCurrentStudioSession(session, plan.projectId)) {
           useStudioStore.getState().applyIncomingWorkspace(freshWs);

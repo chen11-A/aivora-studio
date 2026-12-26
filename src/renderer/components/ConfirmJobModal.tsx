@@ -70,6 +70,7 @@ export function ConfirmJobModal() {
   const setModelCenterOpen = useStudioStore((s) => s.setModelCenterOpen);
   const setStage = useStudioStore((s) => s.setStage);
 
+  const [repeatPlanId, setRepeatPlanId] = useState<string | null>(null);
   const lastPlanRef = useRef(plan);
   if (plan) lastPlanRef.current = plan;
   const activePlan = plan ?? lastPlanRef.current;
@@ -298,19 +299,27 @@ export function ConfirmJobModal() {
           </div>
 
           </div>
+          {activePlan.priorSucceededJobId && (
+            <label className="flex items-start gap-2 px-5 py-2 text-xs text-[var(--accent-amber-text)]">
+              <input type="checkbox" data-testid="confirm-video-regenerate"
+                checked={repeatPlanId === activePlan.planId}
+                onChange={e => setRepeatPlanId(e.target.checked ? activePlan.planId : null)} />
+              相同请求已成功（{activePlan.priorSucceededJobId}）。可取消并查看原候选。我仍要重新生成，可能再次收费。
+            </label>
+          )}
           <div className="flex shrink-0 justify-end gap-2 px-5 py-3 border-t border-[var(--border-subtle)]">
             <button type="button" className="btn-secondary" onClick={close}>
               取消
             </button>
             <button
               type="button"
-              disabled={!activePlan.canRun || running}
+              disabled={!activePlan.canRun || running || Boolean(activePlan.priorSucceededJobId && repeatPlanId !== activePlan.planId)}
               data-testid="confirm-run-job"
-              onClick={() => void confirmRun()}
+              onClick={() => void confirmRun(repeatPlanId === activePlan.planId ? activePlan.priorSucceededJobId : undefined)}
               className="btn-primary"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>确认开始生成</span>
+              <span>{activePlan.priorSucceededJobId ? "确认重新生成" : "确认开始生成"}</span>
             </button>
           </div>
         </>
