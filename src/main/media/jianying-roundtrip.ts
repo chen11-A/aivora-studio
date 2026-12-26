@@ -1,3 +1,4 @@
+import { clipSubtitles } from "./clip-subtitles";
 import { isEpisodeFrozen } from "../../shared/rework-impact";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -375,6 +376,14 @@ export function exportFcpxmlSrtFallback(params: {
   const fcpxmlPath = path.join(outputDir, `${safeBase}.fcpxml`);
   const srtPath = path.join(outputDir, `${safeBase}.srt`);
 
+  const clip = input.clip;
+  if (clip !== undefined && (!clip || !Number.isSafeInteger(clip.startMs) || !Number.isSafeInteger(clip.endMs) ||
+      clip.startMs < 0 || clip.endMs <= clip.startMs || clip.endMs > Math.round(totalDurationSec * 1000)))
+    return { ok: false, message: "片段需在成片内，终点须晚于起点。整集长度 " + totalDurationSec + " 秒。" };
+  const clipSrtPath = clip && path.join(outputDir, safeBase + "_" + clip.startMs + "-" + clip.endMs + "ms.srt");
+  const local = clip && clipSubtitles(srtEntries.map(c => ({ start: c.startSec, end: c.endSec, text: c.text })),
+    clip.startMs / 1000, (clip.endMs - clip.startMs) / 1000, totalDurationSec, workspace.project.aspectRatio === "9:16");
+
   const fcpxml = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     "<!DOCTYPE fcpxml>",
@@ -407,12 +416,13 @@ export function exportFcpxmlSrtFallback(params: {
   if (existsSync(fcpxmlPath) || existsSync(srtPath)) return { ok: false, message: "目标已有同名文件，请改选目录。" };
   writeFileSync(fcpxmlPath, fcpxml, { encoding: "utf8", flag: "wx" });
   writeFileSync(srtPath, srtContent, { encoding: "utf8", flag: "wx" });
+  if (clipSrtPath && local) writeFileSync(clipSrtPath, local.srt, { encoding: "utf8", flag: "wx" });
 
   return {
     ok: true,
-    fcpxmlPath,
+    fcpxmlPath, clipSrtPath,
     srtPath,
     outputDir,
-    message: `已导出 FCPXML + SRT（${orderedShots.length} 镜，${srtEntries.length} 条字幕）。字幕按成片时间排列，原素材按溶解中点硬切。变速、定格和混音请用精剪包并在客户端复核。`,
+    message: (local ? `另附片段 [${local.originMs}, ${local.endExclusiveMs}) 毫秒归零字幕 ${local.cueCount} 条。` : "") + `已导出 FCPXML + SRT（${orderedShots.length} 镜，${srtEntries.length} 条字幕）。字幕按成片时间排列，原素材按溶解中点硬切。变速、定格和混音请用精剪包并在客户端复核。`,
   };
 }

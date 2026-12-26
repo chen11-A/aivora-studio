@@ -65,6 +65,7 @@ export type JianyingImportApplyResult = {
 };
 
 export type FcpxmlSrtFallbackInput = {
+  clip?: { startMs: number; endMs: number };
   projectId: string;
   episodeId: string;
   outputDir?: string;
@@ -72,6 +73,7 @@ export type FcpxmlSrtFallbackInput = {
 
 export type FcpxmlSrtFallbackResult = {
   ok: boolean;
+  clipSrtPath?: string;
   fcpxmlPath?: string;
   srtPath?: string;
   outputDir?: string;

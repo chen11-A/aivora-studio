@@ -92,6 +92,7 @@ export function JianyingRoundtripPanel(props: {
   const [inspectResult, setInspectResult] = useState<JianyingInspectResult | null>(null);
   const [inspecting, setInspecting] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [range, setRange] = useState({ start: "", end: "" });
   const [exportingFallback, setExportingFallback] = useState(false);
   const [fallbackResult, setFallbackResult] = useState<FcpxmlSrtFallbackResult | null>(null);
   const [applyTiming, setApplyTiming] = useState(true);
@@ -158,7 +159,11 @@ export function JianyingRoundtripPanel(props: {
     setExportingFallback(true);
     try {
       if (!await flushPendingSaves() || !reply.active()) return showToast("请先保存修改，再导出交换文件。");
+      const enabled = !!(range.start || range.end);
+      if (enabled && ![range.start, range.end].every(v => /^\d+(?:\.\d{1,3})?$/.test(v)))
+        return showToast("请同时填写起止秒数，最多三位小数。");
       const res = await getDesktopClient().exportFcpxmlSrtFallback({
+        ...(enabled ? { clip: { startMs: Math.round(Number(range.start) * 1000), endMs: Math.round(Number(range.end) * 1000) } } : {}),
         projectId,
         episodeId,
       });
@@ -345,6 +350,13 @@ export function JianyingRoundtripPanel(props: {
               </div>
             )}
 
+            <label className="flex gap-2 flex-wrap items-center">另附片段 SRT（选填，按片头归零，不含终点）
+              {(["start","end"] as const).map(k => <input key={k} className="w-24 bg-transparent border"
+                aria-label={k === "start" ? "片段起点秒" : "片段终点秒"} placeholder={k === "start" ? "起点秒" : "终点秒"}
+                value={range[k]} disabled={exportingFallback} onChange={e => {
+                  setRange({ ...range, [k]: e.target.value.trim() }); setFallbackResult(null);
+                }} />)}
+            </label>
             {/* FCPXML + SRT Fallback (highlighted on >=6.0 encrypted detection, always available as safe escape hatch) */}
             <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-[var(--text-muted)]">
@@ -377,6 +389,7 @@ export function JianyingRoundtripPanel(props: {
                 {fallbackResult.fcpxmlPath && (
                   <div className="truncate opacity-90">FCPXML: {fallbackResult.fcpxmlPath}</div>
                 )}
+                {fallbackResult.clipSrtPath && <div className="break-all">片段 SRT {fallbackResult.clipSrtPath}</div>}
                 {fallbackResult.srtPath && (
                   <div className="truncate opacity-90">SRT: {fallbackResult.srtPath}</div>
                 )}
