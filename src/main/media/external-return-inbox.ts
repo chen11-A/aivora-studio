@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { isSvgPlaceholderPath, resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
+import { isVideoMediaPath, isSvgPlaceholderPath, resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import type { ExternalDownloadEvent } from "../../shared/types/external-pack";
 import type {
@@ -11,6 +11,7 @@ import type {
   V3SimpleMediaResult,
 } from "../../shared/types/v3-ipc";
 import { sha256FileSyncChunked, stageContentAddressedAsset } from "../storage/cas-file";
+import { selectTakeInDb } from "../storage/shot-mutations";
 import type { ProjectStore } from "../storage/project-store";
 import { parseShotIndexFromFilename } from "./external-pack-provenance";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
@@ -34,6 +35,7 @@ const ALLOWED_INBOX_EXTS = new Set([
 type QueuedInboxEntry = {
   id: string;
   event: ExternalDownloadEvent;
+  projectId: string | null;
   durationSec: number | null;
   thumbnailDataUrl: string | null;
   dHashHex: string | null;
@@ -81,8 +83,9 @@ export class ExternalReturnInboxManager {
     return this.items.size;
   }
 
-  enqueueDetectedDownload(event: ExternalDownloadEvent): string {
+  enqueueDetectedDownload(event: ExternalDownloadEvent, projectId: string | null = null): string {
     for (const [id, existing] of this.items.entries()) {
+      if (existing.projectId !== projectId) continue;
       if (existing.event.sha256 === event.sha256 || existing.event.filePath === event.filePath) {
         return id;
       }
@@ -95,6 +98,7 @@ export class ExternalReturnInboxManager {
     const entry: QueuedInboxEntry = {
       id,
       event,
+      projectId,
       durationSec: null,
       thumbnailDataUrl: null,
       dHashHex: null,
@@ -140,6 +144,7 @@ export class ExternalReturnInboxManager {
     // Drop entries whose files were deleted or already imported into this project
     const knownShas = new Set(workspace.takes.map((t) => t.mediaSha256).filter(Boolean));
     for (const [id, entry] of this.items.entries()) {
+      if (entry.projectId && entry.projectId !== workspace.project.id) continue;
       if (!existsSync(entry.event.filePath) || knownShas.has(entry.event.sha256)) {
         this.items.delete(id);
       }
@@ -183,6 +188,7 @@ export class ExternalReturnInboxManager {
     }
 
     const views: ExternalInboxItemView[] = Array.from(this.items.values())
+      .filter(entry => !entry.projectId || entry.projectId === workspace.project.id)
       .reverse()
       .map((entry) => {
         let recommendedShotId: string | null = null;
@@ -250,7 +256,7 @@ export class ExternalReturnInboxManager {
     adoptImmediately?: boolean;
   }): Promise<V3SimpleMediaResult> {
     const entry = this.items.get(params.itemId);
-    if (!entry) {
+    if (!entry || (entry.projectId && entry.projectId !== params.projectId)) {
       return { ok: false, message: "该收件箱条目已处理或已被忽略" };
     }
     if (!existsSync(entry.event.filePath)) {
@@ -277,69 +283,66 @@ export class ExternalReturnInboxManager {
       return { ok: false, message: "目标镜头不存在" };
     }
 
-    if (params.adoptImmediately) {
-      const updated = params.projects.importShotTakeFromPath({
-        projectId: params.projectId,
-        shotId: shot.id,
-        kind: entry.event.mediaKind,
-        sourceFilePath: entry.event.filePath,
-        durationSec: entry.durationSec,
+    try {
+      // Stage and verify the actual bytes before entering the selection transaction.
+      const staged = stageContentAddressedAsset({
+        projectDir: ws.dirPath, sourceFilePath: entry.event.filePath,
+        allowedExts: ALLOWED_INBOX_EXTS, prefix: "inbox_",
       });
-      this.items.delete(params.itemId);
-      const adoptedTakeId =
-        entry.event.mediaKind === "video"
-          ? updated.shots.find((s) => s.id === shot.id)?.selectedVideoTakeId
-          : updated.shots.find((s) => s.id === shot.id)?.selectedImageTakeId;
-      return {
-        ok: true,
-        takeId: adoptedTakeId ?? undefined,
-        workspace: updated,
-        message: `已将「${entry.event.fileName}」归入「${shot.title}」并设为当前采用版本`,
-      };
-    }
-
-    // F04 candidate-only preservation: stage into CAS and insert with `is_selected = 0`
-    const staged = stageContentAddressedAsset({
-      projectDir: ws.dirPath,
-      sourceFilePath: entry.event.filePath,
-      allowedExts: ALLOWED_INBOX_EXTS,
-      prefix: "inbox_",
-    });
-    if (staged.mediaSha256 !== entry.event.sha256) return { ok: false, message: "复制期间下载文件已变化，请重新检测。" };
-    const takeId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-    const now = new Date().toISOString();
-    params.projects.withProjectDb(params.projectId, (db) => {
-      const maxVer =
-        db.get<{ v: number | null }>(
-          `SELECT MAX(version_number) AS v FROM takes WHERE shot_id = ? AND kind IN ('image', 'video')`,
-          shot.id,
-        )?.v ?? 0;
-      db.transaction(() => {
-        db.run(
-          `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-          takeId,
-          shot.id,
-          entry.event.mediaKind,
-          Number(maxVer) + 1,
-          staged.mediaPath,
-          staged.mediaSha256,
-          shot.visualPrompt,
-          `外采收件箱回流 (${entry.event.fileName})`,
-          entry.durationSec,
-          now,
+      const abs = resolveConfinedMediaPath(ws.dirPath, staged.mediaPath);
+      if (!abs || staged.mediaSha256 !== entry.event.sha256 || sha256FileSyncChunked(abs) !== entry.event.sha256)
+        throw new Error("复制期间下载文件已变化，请重新检测。");
+      const kind = entry.event.mediaKind;
+      if (isVideoMediaPath(staged.mediaPath) !== (kind === "video"))
+        throw new Error("回片类型与文件不一致。");
+      const duration = kind === "video" ? await probeFileDurationSec(abs, "video") : null;
+      if (this.items.get(params.itemId) !== entry || sha256FileSyncChunked(abs) !== entry.event.sha256)
+        throw new Error("收件条目已变化，请刷新后重试。");
+      const now = new Date().toISOString();
+      const takeId = params.projects.withProjectDb(params.projectId, (db) => db.transaction(() => {
+        const current = db.get<{ visual_prompt: string; updated_at: string }>(
+          `SELECT s.visual_prompt, s.updated_at FROM shots s JOIN episodes e ON e.id=s.episode_id
+           WHERE s.id=? AND e.id=? AND e.project_id=?`, shot.id, params.episodeId, params.projectId,
         );
-        db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, params.projectId);
-      });
-    });
-    this.items.delete(params.itemId);
-    return {
-      ok: true,
-      takeId,
-      mediaPath: staged.mediaPath,
-      workspace: params.projects.openProject(params.projectId),
-      message: `已将「${entry.event.fileName}」归入「${shot.title}」候选篮（未覆盖当前已采用版本）`,
-    };
+        if (!current || (params.adoptImmediately && current.updated_at !== shot.updatedAt))
+          throw new Error("目标镜头已变化，请重新核对后采用。");
+        const prior = db.get<{ id: string; media_path: string }>(
+          "SELECT id, media_path FROM takes WHERE shot_id=? AND kind=? AND media_sha256=? ORDER BY version_number DESC LIMIT 1",
+          shot.id, kind, staged.mediaSha256,
+        );
+        const id = prior?.id ?? `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
+        if (prior) {
+          const stored = resolveConfinedMediaPath(ws.dirPath, prior.media_path);
+          if (!stored || sha256FileSyncChunked(stored) !== staged.mediaSha256) throw new Error("候选文件已变化。");
+        } else {
+          db.run(
+            `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot,
+              provider_info, is_selected, duration_sec, created_at)
+             SELECT ?, ?, ?, COALESCE(MAX(version_number), 0)+1, ?, ?, ?, ?, 0, ?, ?
+             FROM takes WHERE shot_id=? AND kind IN ('image','video')`,
+            id, shot.id, kind, staged.mediaPath, staged.mediaSha256, current.visual_prompt,
+            `外采收件箱回流 (${entry.event.fileName})`, duration, now, shot.id,
+          );
+        }
+        if (params.adoptImmediately) {
+          if (kind === "video" && duration === null) throw new Error("视频时长未知，不能采用。");
+          selectTakeInDb(db, { projectId: params.projectId, shotId: shot.id, kind, takeId: id,
+            verifiedDurationSec: duration ?? undefined });
+        } else {
+          db.run("UPDATE projects SET updated_at = ? WHERE id = ?", now, params.projectId);
+        }
+        return id;
+      }));
+      this.items.delete(params.itemId);
+      const workspace = params.projects.openProject(params.projectId);
+      return {
+        ok: true, takeId, mediaPath: workspace.takes.find(t => t.id === takeId)?.mediaPath, workspace,
+        message: `已将「${entry.event.fileName}」归入「${shot.title}」` +
+          (params.adoptImmediately ? "并设为当前采用版本" : "候选篮（未覆盖当前已采用版本）"),
+      };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : "归入失败，请重试。" };
+    }
   }
 }
 

@@ -71,7 +71,7 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
   activeDownloadWatcher = new DownloadFolderWatcher(
     defaultDownloads,
     (event) => {
-      const inboxItemId = globalExternalReturnInbox.enqueueDetectedDownload(event);
+      const inboxItemId = globalExternalReturnInbox.enqueueDetectedDownload(event, watchedProjectId);
       const w = deps.getWindow();
       if (w && !w.isDestroyed()) {
         w.webContents.send(IPC_CHANNELS.EXTERNAL_DOWNLOAD_EVENT, { ...event, inboxItemId });

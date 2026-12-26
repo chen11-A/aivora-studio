@@ -26,7 +26,7 @@ describe("M6 ExternalReturnInboxManager real FFmpeg dHash auto-matching & F04 ca
       const ws = projects.createProject({ name: "回流", aspectRatio: "16:9" });
       const file = path.join(root, "image.png"), original = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
       writeFileSync(file, original);
-      const id = inbox.enqueueDetectedDownload({ filePath: file, fileName: "image.png", sizeBytes: original.length, mediaKind: "image", sha256: createHash("sha256").update(original).digest("hex"), detectedAt: new Date().toISOString() });
+      const id = inbox.enqueueDetectedDownload({ filePath: file, fileName: "image.png", sizeBytes: original.length, mediaKind: "image", sha256: createHash("sha256").update(original).digest("hex"), detectedAt: new Date().toISOString() }, ws.project.id);
       const projectId = ws.project.id, first = ws.shots[0]!;
       const ep = projects.createEpisode(projectId);
       const scene = projects.openProject(projectId).scenes.find(s => s.episodeId === ep.id)!;
@@ -36,6 +36,10 @@ describe("M6 ExternalReturnInboxManager real FFmpeg dHash auto-matching & F04 ca
         expect((await inbox.assignItemToShot({ ...key, adoptImmediately })).ok).toBe(false);
       }
       expect((await inbox.assignItemToShot({ ...key, episodeId: "" })).ok).toBe(false);
+      expect(inbox.size()).toBe(1);
+      const other = projects.createProject({ name: "另一部", aspectRatio: "16:9" });
+      expect((await inbox.assignItemToShot({ ...key, projectId: other.project.id, episodeId: other.episodes[0]!.id,
+        shotId: other.shots[0]!.id, adoptImmediately: true })).ok).toBe(false);
       expect(inbox.size()).toBe(1);
       const before = projects.openProject(projectId);
       expect(before.takes).toEqual(ws.takes);
@@ -178,6 +182,14 @@ describe("M6 ExternalReturnInboxManager real FFmpeg dHash auto-matching & F04 ca
       expect(listed.items[0]!.matchReason).toBe("dhash");
       expect(listed.items[0]!.similarityPct!).toBeGreaterThanOrEqual(90);
       expect(listed.items[0]!.thumbnailDataUrl).toMatch(/^data:image\/jpeg;base64,/);
+
+      const tooShort = await inbox.assignItemToShot({
+        projects, projectId, episodeId: ep.id, itemId, shotId: s2.id, adoptImmediately: true,
+      });
+      expect(tooShort.ok).toBe(false);
+      expect(tooShort.message).toContain("出点");
+      expect(inbox.size()).toBe(1);
+      expect(projects.openProject(projectId).takes).toEqual(wsBefore.takes);
 
       // Assign as candidate (adoptImmediately: false) -> MUST NOT overwrite prevAdoptedId!
       const assigned = await inbox.assignItemToShot({
