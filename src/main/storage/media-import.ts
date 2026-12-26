@@ -1,3 +1,4 @@
+import { guardRepairAdoption } from "./repair-adoption";
 import { guardShotEdit } from "./frozen-edit";
 import { assertShotUnlocked } from "./shot-lock-ops";
 import { isKnownSpatialImage } from "./spatial-import-origin";
@@ -258,6 +259,7 @@ export function importShotTakeInDb(
 
   guardShotEdit(db, input.projectId, input.shotId);
   if (!input.preserveExistingSelection) assertShotUnlocked(db, input.shotId, "导入并直接采用素材");
+  if (input.kind === "video" && !input.preserveExistingSelection) guardRepairAdoption(db, input);
   const allowed =
     input.kind === "video"
       ? ALLOWED_VIDEO_EXTS
@@ -289,6 +291,7 @@ export function importShotTakeInDb(
 
   db.transaction(() => {
     guardShotEdit(db, input.projectId, input.shotId);
+    if (input.kind === "video" && !input.preserveExistingSelection) guardRepairAdoption(db, input);
     if (input.flowReturn) {
       if (input.kind !== "video" || !input.preserveExistingSelection ||
           copied.mediaSha256 !== input.flowReturn.expectedSha256 ||

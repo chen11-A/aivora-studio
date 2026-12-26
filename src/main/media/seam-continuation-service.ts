@@ -229,7 +229,8 @@ async function adoptChecked(
       } else if (input.keepOriginalAudio === false) {
         restoreShotNativeAudioOnVideoSwap({ projects: deps.projects, projectId: input.projectId, shotId: targetShot.id });
       }
-      selectTakeInDb(db, { projectId: input.projectId, shotId: targetShot.id, takeId, kind: "video", verifiedDurationSec: duration });
+      selectTakeInDb(db, { projectId: input.projectId, shotId: targetShot.id, takeId, kind: "video", verifiedDurationSec: duration },
+        audio?.preserved ? "preserved" : undefined);
 
       const updatedWs0 = upsertSeamCandidateOnNextShot(deps.projects, input.projectId, nextShot.id, { ...cand, status: "adopted", updatedAt: now });
       const latestNext = updatedWs0.shots.find((s) => s.id === nextShot.id)!;

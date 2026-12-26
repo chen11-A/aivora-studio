@@ -21,6 +21,7 @@ import { persistShotV3FieldsInDb } from "./v3-row-parsers";
 import { ensureShotScene } from "./shot-scene-validation";
 import { assertShotUnlocked, assertShotUpdateAllowedWhenLocked } from "./shot-lock-ops";
 import { assertStoredTakeCoverage } from "./assert-take-coverage";
+import { guardRepairAdoption } from "./repair-adoption";
 import { assertCandidateReviewAllowsSelection } from "./candidate-video-reviews";
 function takeColumn(kind: TakeKind): string {
   if (kind === "image") return "selected_image_take_id";
@@ -377,6 +378,7 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
     assertShotSpeakerReferences(db, input);
     if (input.selectedVideoTakeId && input.selectedVideoTakeId !== row.selected_video_take_id) {
       assertCandidateReviewAllowsSelection(db, input.shotId, input.selectedVideoTakeId);
+      guardRepairAdoption(db, { ...input, takeId: input.selectedVideoTakeId });
     }
     db.run(
       `UPDATE shots SET title = ?, scale = ?, camera_move = ?, duration_sec = ?,
@@ -429,6 +431,7 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
 export function selectTakeInDb(
   db: SqliteDriver,
   input: { projectId: string; shotId: string; takeId: string; kind: TakeKind; verifiedDurationSec?: number },
+  prepared?: "preserved",
 ): void {
   assertShotUnlocked(db, input.shotId, "切换采用版本");
   const exists = db.get<{ id: string; duration_sec: number | null; rejected: number; media_path: string }>(
@@ -443,10 +446,11 @@ export function selectTakeInDb(
   db.transaction(() => {
     guardShotEdit(db, input.projectId, input.shotId);
     if (input.kind === "video") assertCandidateReviewAllowsSelection(db, input.shotId, input.takeId);
+    if (input.kind === "video") guardRepairAdoption(db, input, prepared);
     if (input.verifiedDurationSec !== undefined) db.run("UPDATE takes SET duration_sec = ? WHERE id = ? AND shot_id = ?", input.verifiedDurationSec, input.takeId, input.shotId);
     db.run(`UPDATE takes SET is_selected = 0 WHERE shot_id = ? AND kind = ?`, input.shotId, input.kind);
     db.run(`UPDATE takes SET is_selected = 1 WHERE id = ? AND shot_id = ?`, input.takeId, input.shotId);
-    const autoTrim = input.kind === "video"
+    const autoTrim = input.kind === "video" && !prepared
       ? videoAdoptionTiming(db, input.shotId, input.verifiedDurationSec ?? exists.duration_sec)
       : null;
     if (autoTrim) db.run(`UPDATE shots SET ${column} = ?, duration_sec = ?, trim_out_sec = ?, updated_at = ? WHERE id = ?`, input.takeId, autoTrim.nextDurationSec, autoTrim.nextTrimOutSec, now, input.shotId);

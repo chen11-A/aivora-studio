@@ -32,7 +32,16 @@ function currentReviews(projectId: string, shot: Shot, takes: readonly Take[]) {
 }
 
 export function hasRepair(projectId: string, shot: Shot, takes: readonly Take[]) {
-  return currentReviews(projectId, shot, takes).some(item => item.verdict.marks.includes("fail"));
+  // A revised technique resets repeat counting, but cannot certify failed footage
+  // or silently unlock the soundtrack while replacing it.
+  if (!shot.selectedVideoTakeId && !shot.selectedSpeechTakeId && !shot.preservedNativeAudio) return false;
+  return takes.some(t => {
+    const review = t.candidateReview;
+    return t.kind === "video" && t.shotId === shot.id && review?.blocked &&
+      review.projectId === projectId && review.episodeId === shot.episodeId &&
+      review.shotId === shot.id && review.takeId === t.id &&
+      review.mediaSha256.toLowerCase() === t.mediaSha256?.toLowerCase();
+  });
 }
 
 // Compare only the last two distinct, human-reviewed sources for this shot.

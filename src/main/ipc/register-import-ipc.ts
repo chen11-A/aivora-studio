@@ -1,3 +1,4 @@
+import { hasRepair } from "../../shared/repair-triage";
 import { assertTakeMutable } from "../storage/local-rejection";
 import { titleShot } from "../media/title-shot";
 import { applyBatchTransitions } from "../storage/batch-transitions";
@@ -97,6 +98,8 @@ export function registerImportHandlers(
         const shot = ws.shots.find((item) => item.id === input.shotId);
         const take = ws.takes.find((item) => item.id === input.takeId && item.shotId === input.shotId && item.kind === "video");
         if (!shot || !take) throw new Error("指定的候选视频不存在。");
+        if (hasRepair(input.projectId, shot, ws.takes))
+          throw new Error("返修需保留原声，请刷新候选后确认保声采用。");
         if (isVideoMediaPath(take.mediaPath)) {
           const ff = await probeFfmpegStatus();
           const file = resolveConfinedMediaPath(ws.dirPath, take.mediaPath);

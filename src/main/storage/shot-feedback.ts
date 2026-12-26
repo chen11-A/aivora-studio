@@ -408,7 +408,7 @@ export function acceptShotFeedbackAiTurn(
         });
         if (action) {
           selectTakeInDb(db, { projectId: input.projectId, shotId: input.shotId, kind: "video",
-            takeId: action.takeId, verifiedDurationSec: action.verifiedDurationSec });
+            takeId: action.takeId, verifiedDurationSec: action.verifiedDurationSec }, "preserved");
           turn.adoptedCandidateId = action.takeId;
         }
       }

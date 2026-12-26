@@ -1,3 +1,4 @@
+import { deterministicDigestHex } from "./script-sync";
 import { resolveShotTrimWindow } from "./media-selection";
 import type { Shot, Take } from "./types/domain";
 import type { CandidateVerdict } from "./types/candidate-video-review";
@@ -13,10 +14,19 @@ export type ReviewTarget = {
 export function reviewContext({ projectId, shot, take }: ReviewTarget) {
   const beats = shot.performanceSheet?.beats.length ? shot.performanceSheet.beats
     : [{ timeRange: "", action: shot.visualPrompt || "核对本镜动作和衔接" }];
+  // Bind the actual shooting contract, excluding timestamps, authoring metadata and
+  // review outcomes. A technique change can leave every beat and media byte intact.
+  const sheet = shot.performanceSheet;
+  const contract = deterministicDigestHex(JSON.stringify([
+    sheet?.technique, sheet?.profile, sheet?.amplitude, sheet?.intent, sheet?.openingState,
+    sheet?.keepConstraints, sheet?.endingState, sheet?.continuityIn, sheet?.continuityOut,
+    sheet?.allowedChanges, sheet?.upstreamSeam, shot.scale, shot.cameraMove,
+    shot.frameCadence, shot.visibleTextConstraint,
+  ]));
   const stamp = JSON.stringify([take.mediaSha256, take.mediaPath, take.createdAt, shot.visualPrompt,
     shot.selectedImageTakeId, resolveShotTrimWindow(shot), beats,
     projectId, shot.episodeId, shot.id, take.id, shot.trimInSec, shot.trimOutSec, shot.durationSec,
-    shot.playbackRate ?? 1, shot.freezeTailSec ?? 0]);
+    shot.playbackRate ?? 1, shot.freezeTailSec ?? 0, "performance-v2", contract]);
   return { stamp, beats };
 }
 

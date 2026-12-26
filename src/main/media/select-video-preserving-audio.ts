@@ -49,7 +49,7 @@ export async function selectVideoPreservingAudio(projects: ProjectStore, input: 
     const current = readShotByIdFromDb(db, input.shotId);
     if (!current || JSON.stringify(takeSelectionSnapshot(current)) !== JSON.stringify(before)) throw new Error("画面或声音在准备期间已变化，请重新确认。");
     if (shot.nativeAudioEnabled !== false || timing) updateShotInDb(db, { projectId: input.projectId, shotId: input.shotId, ...(shot.nativeAudioEnabled !== false ? { nativeAudioEnabled: false, preservedNativeAudio: preserved } : {}), ...(timing ? { ...timing, freezeTailSec: 0 } : {}) });
-    selectTakeInDb(db, { ...input, kind: "video", verifiedDurationSec });
+    selectTakeInDb(db, { ...input, kind: "video", verifiedDurationSec }, "preserved");
   }));
   return projects.openProject(input.projectId);
 }

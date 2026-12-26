@@ -41,7 +41,8 @@ export function TakeCompareModal(props: {
     visualTakes.find((t) => t.id !== defaultA)?.id ?? defaultA;
 
   const [preferKeepAudio, setKeepAudio] = useState(true);
-  const repairLock = hasRepair(projectId, shot, allShotTakes);
+  const repairLock = useStudioStore(s => hasRepair(projectId, shot,
+    s.workspace?.project.id === projectId ? s.workspace.takes : allShotTakes));
   const keepAudio = repairLock || preferKeepAudio;
   const canKeep = Boolean(shot.selectedVideoTakeId || shot.selectedSpeechTakeId || shot.preservedNativeAudio);
   const [slotAId, setSlotAId] = useState<string>(defaultA);

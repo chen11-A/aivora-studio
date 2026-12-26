@@ -1,4 +1,5 @@
 import type { ManualSplitUndo } from "@shared/types/v24-ipc";
+import { hasRepair } from "@shared/repair-triage";
 import { assertVideoAdoption, migrateLocalFailures } from "../lib/candidate-review";
 import { create } from "zustand";
 import type { ExportEpisodeResult, ExportProgressEvent, FfmpegStatus } from "../../shared/ipc-contract";
@@ -348,11 +349,14 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       const prevTakeId = kind === "video" ? curShot?.selectedVideoTakeId ?? null : kind === "speech" ? curShot?.selectedSpeechTakeId ?? null : curShot?.selectedImageTakeId ?? null;
       await runGuarded("切换候选版本失败", async () => {
         if (kind === "video") assertVideoAdoption(get().workspace, ws.project.id, shotId, takeId);
-        const fresh = await client.selectTake({ projectId: ws.project.id, shotId, takeId, kind, keepOriginalAudio: options?.keepOriginalAudio, candidateTiming: options?.candidateTiming });
+        const repairLock = kind === "video" && curShot && hasRepair(ws.project.id, curShot, ws.takes);
+        if (repairLock && prevTakeId === takeId) return;
+        const keepOriginalAudio = repairLock || options?.keepOriginalAudio;
+        const fresh = await client.selectTake({ projectId: ws.project.id, shotId, takeId, kind, keepOriginalAudio, candidateTiming: options?.candidateTiming });
         if (!isCurrentStudioSession(session, ws.project.id)) return;
         get().applyIncomingWorkspace(fresh);
         useEditHistoryStore.getState().recordTakeSelect({ projectId: ws.project.id, shotId, takeKind: kind, beforeTakeId: prevTakeId, afterTakeId: takeId, beforeShot: curShot, afterShot: fresh.shots.find((shot) => shot.id === shotId) });
-        if (kind === "video" && options?.keepOriginalAudio) flashToast("已只换画面并保留原声（新画面底噪已自动静音）");
+        if (kind === "video" && keepOriginalAudio) flashToast("已只换画面并保留原声（新画面底噪已自动静音）");
       });
     },
     async addSyntheticTake(shotId, kind, label) {

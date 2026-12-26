@@ -1,3 +1,4 @@
+import { hasRepair } from "@shared/repair-triage";
 import { FlowNotesPanel } from "./FlowNotesPanel";
 import { failedReview, REVIEW_BLOCKED } from "../../lib/candidate-review";
 import { useStudioStore } from "../../store/useStudioStore";
@@ -29,7 +30,8 @@ export function StoryboardTakeFilmstrip(props: {
   onSelectTake: (shotId: string, takeId: string, kind: Take["kind"], options?: { keepOriginalAudio?: boolean; candidateTiming?: import("@shared/candidate-video-timing").CandidateVideoTiming }) => void;
   onUseStillImage?: (shotId: string) => void;
 }) {
-  const projectId = useStudioStore(s => s.workspace?.project.id);
+  const workspace = useStudioStore(s => s.workspace);
+  const projectId = workspace?.project.id;
   const [retiming, setRetiming] = useState<{ shotId: string; takeId: string } | null>(null);
   useEffect(() => { setRetiming(null); }, [props.currentShot?.id]);
   const {
@@ -52,6 +54,7 @@ export function StoryboardTakeFilmstrip(props: {
     onUseStillImage,
   } = props;
 
+  const repairLock = Boolean(workspace && currentShot && hasRepair(workspace.project.id, currentShot, workspace.takes));
   const usableStill = currentShot && shotTakes.find((t) => t.shotId === currentShot.id && t.kind === "image" &&
     t.id === currentShot.selectedImageTakeId && trialStill(t));
 
@@ -158,7 +161,8 @@ export function StoryboardTakeFilmstrip(props: {
               </button>
               <FlowReturnButton shot={currentShot} />
               {projectId && <FlowNotesPanel projectId={projectId} shot={currentShot}/>}
-              <button type="button" data-testid="import-video-and-adopt" disabled={currentShot.locked} onClick={() => onImportTake(currentShot.id, "video", true)} className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:underline">导入并采用视频</button>
+              <button type="button" data-testid="import-video-and-adopt" disabled={currentShot.locked || repairLock}
+              title={repairLock ? "返修锁定原声，请先导入候选再保声采用" : undefined} onClick={() => onImportTake(currentShot.id, "video", true)} className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:underline">导入并采用视频</button>
               <button
                 type="button"
                 data-testid="import-image-candidate"
@@ -198,7 +202,7 @@ export function StoryboardTakeFilmstrip(props: {
             const canKeepOriginalAudio =
               !blocked && !isAdopted &&
               isVid &&
-              Boolean(currentShot?.selectedVideoTakeId || currentShot?.selectedSpeechTakeId);
+              Boolean(currentShot?.selectedVideoTakeId || currentShot?.selectedSpeechTakeId || currentShot?.preservedNativeAudio);
             const hoverTitle = [
               `版本 ${take.versionNumber} · ${take.providerInfo || "本地候选"}`,
               take.promptSnapshot ? `提示词快照：${take.promptSnapshot}` : "",
@@ -212,8 +216,14 @@ export function StoryboardTakeFilmstrip(props: {
                   data-testid={`take-card-${take.versionNumber}`}
                   data-take-keyboard-item
                   disabled={blocked}
-                  title={blocked ? REVIEW_BLOCKED : undefined}
-                  onClick={() => currentShot && onSelectTake(currentShot.id, take.id, take.kind)}
+                  title={blocked ? REVIEW_BLOCKED : repairLock && isVid ? "返修仅换画面，锁定原声与剪点" : undefined}
+                  onClick={() => {
+                    if (!currentShot) return;
+                    if (repairLock && take.kind === "video") {
+                      if (take.id !== currentShot.selectedVideoTakeId)
+                        onSelectTake(currentShot.id, take.id, take.kind, { keepOriginalAudio: true });
+                    } else onSelectTake(currentShot.id, take.id, take.kind);
+                  }}
                   className={`aivora-pressable relative w-full h-full rounded-lg overflow-hidden border-2 cursor-pointer ${
                     selected
                       ? "border-[var(--accent-success)] ring-1 ring-[var(--accent-success-border)]"
