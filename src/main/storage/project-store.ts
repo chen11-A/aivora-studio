@@ -389,7 +389,7 @@ export class ProjectStore {
     return saveShotEdit(this.getDb(rawInput.projectId), rawInput);
   }
 
-  selectTake(input: { projectId: string; shotId: string; takeId: string; kind: TakeKind; verifiedDurationSec?: number }, audioProbe?: { digest: string; present: boolean }): ProjectWorkspace {
+  selectTake(input: Parameters<typeof selectTakeInDb>[1], audioProbe?: Parameters<typeof selectTakeInDb>[3]): ProjectWorkspace {
     if (input.kind === "image") assertSpatialTakeSelectable(this.openProject(input.projectId), input.shotId, input.takeId);
     selectTakeInDb(this.getDb(input.projectId), input, undefined, audioProbe);
     return this.openProject(input.projectId);
@@ -414,15 +414,7 @@ export class ProjectStore {
     if (!dir) throw new Error("作品不存在");
     return selectAssetCandidateInDb(this.getDb(input.projectId), dir, input);
   }
-  importShotTakeFromPath(input: {
-    projectId: string;
-    shotId: string;
-    kind: TakeKind;
-    sourceFilePath: string; audioProbe?: { digest: string; present: boolean };
-    durationSec?: number | null;
-    preserveExistingSelection?: boolean;
-    providerInfoLabel?: string;
-  }): ProjectWorkspace {
+  importShotTakeFromPath(input: Omit<Parameters<typeof importShotTakeInDb>[2], "flowReturn">): ProjectWorkspace {
     const dir = this.resolveProjectDir(input.projectId);
     if (!dir) throw new Error("作品不存在");
     importShotTakeInDb(this.getDb(input.projectId), dir, input);

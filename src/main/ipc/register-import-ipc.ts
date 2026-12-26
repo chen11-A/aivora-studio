@@ -1,4 +1,4 @@
-import { sha256FileSyncChunked } from "../storage/cas-file";
+import { observeVideoFile } from "../storage/video-audio-evidence";
 import { hasRepair } from "../../shared/repair-triage";
 import { assertTakeMutable } from "../storage/local-rejection";
 import { titleShot } from "../media/title-shot";
@@ -107,7 +107,7 @@ export function registerImportHandlers(
           const file = resolveConfinedMediaPath(ws.dirPath, take.mediaPath);
           if (!ff.available || !ff.ffprobePath || !file) throw new Error("无法核验候选视频的画面与声音时长。");
           const digest = take.mediaSha256;
-          if (digest && sha256FileSyncChunked(file) !== digest) throw Error("视频内容已变化，请重新导入。");
+          const checkFile = digest && observeVideoFile(file, digest);
           const problem = await checkVideoFileCoverage({
             onAudio: present => { if (digest) audioProbe = { digest, present }; },
             workspace: ws,
@@ -118,7 +118,13 @@ export function registerImportHandlers(
           });
           if (problem) throw new Error(problem);
           verifiedDurationSec = (await probeFileDurationSec(file, "video")) ?? undefined;
-          if (digest && sha256FileSyncChunked(file) !== digest) throw Error("核对期间视频内容已变化。");
+          if (checkFile) await checkFile();
+          const now = deps.projects.openProject(input.projectId);
+          const current = now.shots.find(s => s.id === shot.id);
+          const next = now.takes.find(t => t.id === take.id);
+          if (now.dirPath !== ws.dirPath || current?.updatedAt !== shot.updatedAt || next?.mediaSha256 !== digest ||
+              next?.mediaPath !== take.mediaPath || resolveConfinedMediaPath(now.dirPath, take.mediaPath) !== file)
+            throw Error("作品、裁窗或候选在核对期间发生变化，请重新选择。");
         }
       }
       assertTakeMutable(deps.projects.openProject(input.projectId), input.takeId);
