@@ -1,3 +1,4 @@
+import { readShotSpecLipsync } from "../skills/stage-coordinator";
 import { z } from "zod";
 import {
   AssetVariantSchema,
@@ -47,6 +48,7 @@ export function parseShotV3Fields(row: Record<string, unknown>): {
   modelOverride?: ShotModelOverride | null;
   locked?: boolean;
   frameCadence?: ShotFrameCadence;
+  lipsyncRequired?: boolean;
   visibleTextConstraint?: string;
 } {
   let dialogueTurns: DialogueTurn[] | undefined;
@@ -86,6 +88,7 @@ export function parseShotV3Fields(row: Record<string, unknown>): {
     ...(modelOverride !== undefined ? { modelOverride } : {}),
     ...(Number(row.locked ?? 0) === 1 ? { locked: true } : {}),
     ...(parsedCadence?.success ? { frameCadence: parsedCadence.data } : {}),
+    ...(readShotSpecLipsync(String(row.shot_spec_json ?? "")) ? { lipsyncRequired: true } : {}),
     ...(visibleText ? { visibleTextConstraint: visibleText } : {}),
   };
 }

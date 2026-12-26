@@ -41,7 +41,7 @@ function ListeningChecklist({ workspace, episodeId, digest, disabled, label, tes
                     return next;
                   });
                 }} />
-              <span className="break-words">第 {ordered.indexOf(shot) + 1} 镜{line.multi ? ` · 第 ${index + 1} 句` : ""} 已听清并核对全句 · {line.label}</span>
+              <span className="break-words">第 {ordered.indexOf(shot) + 1} 镜{line.multi ? ` · 第 ${index + 1} 句` : ""} 已听清并核对全句{shot.lipsyncRequired ? "，逐帧复核口型同步" : ""} · {line.label}</span>
             </label>
           )))}
         </div>

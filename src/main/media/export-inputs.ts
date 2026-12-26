@@ -1,3 +1,5 @@
+import { deliveryIntegrityProblem } from "./delivery-integrity";
+import { deliverySelectionIssue, deliveryVisual } from "../../shared/delivery-selection";
 import { validateEpisodeSourceCoverage } from "./source-coverage";
 import { existsSync } from "node:fs";
 
@@ -8,7 +10,6 @@ import {
   isRhythmPath,
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
-  resolvePreviewVisualTake,
 } from "../../shared/media-selection";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 
@@ -34,7 +35,7 @@ export async function prepareExportInputs(
 
   const shotSelections = epShots.map((shot) => {
     const confirmedTake = resolveActiveVisualTake(shot, params.workspace.takes);
-    const previewTake = confirmedTake ?? resolvePreviewVisualTake(shot, params.workspace.takes);
+    const previewTake = deliveryVisual(params.workspace, shot);
     const effectiveSpeech = resolveEffectiveSpeechTake(shot, params.workspace.takes, params.workspace.assets);
     return { shot, confirmedTake, previewTake, speechTake: effectiveSpeech.take };
   });
@@ -42,7 +43,7 @@ export async function prepareExportInputs(
   if (missingAnyVisual.length > 0) {
     return {
       ok: false as const,
-      message: `镜头「${missingAnyVisual[0]!.shot.title}」缺少可用画面版本，请先回到分镜页选定或导入素材。`,
+      message: `镜头「${missingAnyVisual[0]!.shot.title}」缺少已采用画面。未采用候选仅可审看，请先采用或使用节奏卡试片。`,
     };
   }
   const unconfirmedShots = shotSelections.filter((item) => !item.confirmedTake);
@@ -59,6 +60,11 @@ export async function prepareExportInputs(
       exportMode: "formal" as const,
       message: `包含 ${unconfirmedShots.length} 个尚未选定正式画面的镜头（如「${unconfirmedShots[0]!.shot.title}」），正式交付不会自动替选候选素材；请回分镜页点击采用或改选「导出试片」。`,
     };
+  }
+
+  for (const shot of epShots) {
+    const issue = deliverySelectionIssue(params.workspace, shot, effectiveMode === "formal");
+    if (issue) return { ok: false as const, exportMode: effectiveMode, message: shot.title + " · " + issue };
   }
 
   const resolvedShots = shotSelections.map((item) => ({
@@ -125,6 +131,8 @@ export async function prepareExportInputs(
   }
 
   if (effectiveMode === "formal") {
+    const changed = params.projects && deliveryIntegrityProblem(params.projects, params.workspace, params.episodeId, true);
+    if (changed) return { ok: false as const, exportMode: effectiveMode, message: changed };
     const failure = await validateNativeDialogueSources({
       shots: resolvedShots,
       projectDir: params.projectDir,

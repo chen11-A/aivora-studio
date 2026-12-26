@@ -356,7 +356,7 @@ export const ShotSchema = z.object({
   selectedImageTakeId: z.string().nullable().default(null),
   selectedVideoTakeId: z.string().nullable().default(null),
   selectedSpeechTakeId: z.string().nullable().default(null),
-  locked: z.boolean().optional(), frameCadence: ShotFrameCadenceSchema.optional(), visibleTextConstraint: z.string().max(240).optional(),
+  lipsyncRequired: z.boolean().optional(), locked: z.boolean().optional(), frameCadence: ShotFrameCadenceSchema.optional(), visibleTextConstraint: z.string().max(240).optional(),
   updatedAt: z.string(),
 });
 export type Shot = z.infer<typeof ShotSchema>;

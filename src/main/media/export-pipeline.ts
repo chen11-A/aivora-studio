@@ -1,3 +1,4 @@
+import { deliveryIntegrityProblem } from "./delivery-integrity";
 import { prepareExportInputs } from "./export-inputs";
 import { effectiveEpisodeSubtitleCues } from "../../shared/episode-subtitle-track";
 
@@ -362,6 +363,8 @@ export async function exportEpisodeToMp4(params: {
     assertNotAborted();
     if (effectiveMode === "formal" && params.projects) {
       const current = params.projects.openProject(params.workspace.project.id);
+      const issue = deliveryIntegrityProblem(params.projects, current, params.episodeId, true, params.requireHumanSignOff !== false);
+      if (issue) return { ok: false, exportMode: "formal", snapshotDigest, message: issue };
       const latest = runEpisodeContentAndSubtitleQc({ workspace: current, episodeId: params.episodeId });
       if (latest.snapshotDigest !== snapshotDigest || !latest.ok) {
         return { ok: false, exportMode: "formal", snapshotDigest, message: "导出期间作品或审片状态已变化，未发布成片。请先确认当前版本再导出。" };

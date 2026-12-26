@@ -1,3 +1,4 @@
+import { deliveryIntegrityProblem } from "../media/delivery-integrity";
 import { listeningIssue, listeningShots, type EpisodeReviewInput } from "../../shared/dialogue-listening";
 import { resolveActiveVisualTake, resolveEffectiveSpeechTake } from "../../shared/media-selection";
 import { probeFfmpegStatus } from "../media/ffmpeg-locator";
@@ -207,6 +208,8 @@ export function registerDeliveryIpcHandlers(deps: DeliveryIpcDeps): void {
           return { ok: false, snapshotDigest, message: "核验期间版本已变化，请重新试听。" };
         }
       }
+      const problem = deliveryIntegrityProblem(deps.projects, ws, input.episodeId, true);
+      if (problem) return { ok: false, snapshotDigest, message: problem };
       deps.projects.withProjectDb(input.projectId, (db) => {
         recordEpisodeReviewSignOff(db, input.episodeId, contentQc.snapshotDigest);
       });

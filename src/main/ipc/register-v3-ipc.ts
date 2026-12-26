@@ -137,10 +137,12 @@ export function registerV3IpcHandlers(deps: {
     const videoTake = resolveActiveVisualTake(shot, ws.takes);
     const speechTake = resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take;
     if (!videoTake || videoTake.kind !== "video") return { ok: false, message: "请先为该镜头生成或导入视频。" };
-    if (!speechTake) return { ok: false, message: "请先为该镜头生成并选中有效配音。" };
+    if (!speechTake?.mediaSha256) return { ok: false, message: "请先为该镜头生成并选中有效配音。" };
     const vAbs = resolveConfinedMediaPath(ws.dirPath, videoTake.mediaPath);
     const aAbs = resolveConfinedMediaPath(ws.dirPath, speechTake.mediaPath);
     if (!vAbs || !aAbs || !existsSync(vAbs) || !existsSync(aAbs)) return { ok: false, message: "视频或配音文件丢失。" };
+    if (!videoTake.mediaSha256 || sha256FileSyncChunked(vAbs) !== videoTake.mediaSha256 ||
+        sha256FileSyncChunked(aAbs) !== speechTake.mediaSha256) return { ok: false, message: "口型输入已变化，请重新导入后确认。" };
     const isKling = creds.view.protocol === "kling-video";
     if (isKling && (binding.modelId !== "kling-lip-sync" || !creds.apiKey.trim() || !creds.secondaryKey?.trim())) {
       return { ok: false, message: "可灵对口型需要显式配置 kling-lip-sync 模型和完整的双密钥。" };
@@ -169,7 +171,7 @@ export function registerV3IpcHandlers(deps: {
         const dur = await probeFileDurationSec(path.join(ws.dirPath, saved.mediaPath), "video");
         return () => ({
           mediaPath: saved.mediaPath,
-          takeId: insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `Lip-Sync: ${shot.title}`, creds.view.name, dur),
+          takeId: insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `Lip-Sync [${speechTake.mediaSha256}] ${shot.title}`, creds.view.name, dur),
         });
       },
       message: "对口型视频已保存为候选，请对比后采用。",
