@@ -293,7 +293,7 @@ export function exportFcpxmlSrtFallback(params: {
 
   const windows = computeBaselineShotWindows(orderedShots, params.clock);
   const track = params.clock ? exchangeCues(workspace, params.clock.plan) : episode.subtitleCues;
-  const totalDurationSec =
+  const totalDurationSec = params.clock ? Math.round(params.clock.plan.totalDurationSec * 1000) / 1000 :
     windows.length > 0
       ? Number(
           Math.max(
@@ -413,7 +413,7 @@ export function exportFcpxmlSrtFallback(params: {
     })
     .join("\n\n") + (srtEntries.length > 0 ? "\n" : "");
 
-  if (existsSync(fcpxmlPath) || existsSync(srtPath)) return { ok: false, message: "目标已有同名文件，请改选目录。" };
+  if (existsSync(fcpxmlPath) || existsSync(srtPath) || (clipSrtPath && existsSync(clipSrtPath))) return { ok: false, message: "目标已有同名文件，请改选目录。" };
   writeFileSync(fcpxmlPath, fcpxml, { encoding: "utf8", flag: "wx" });
   writeFileSync(srtPath, srtContent, { encoding: "utf8", flag: "wx" });
   if (clipSrtPath && local) writeFileSync(clipSrtPath, local.srt, { encoding: "utf8", flag: "wx" });
@@ -423,6 +423,6 @@ export function exportFcpxmlSrtFallback(params: {
     fcpxmlPath, clipSrtPath,
     srtPath,
     outputDir,
-    message: (local ? `另附片段 [${local.originMs}, ${local.endExclusiveMs}) 毫秒归零字幕 ${local.cueCount} 条。` : "") + `已导出 FCPXML + SRT（${orderedShots.length} 镜，${srtEntries.length} 条字幕）。字幕按成片时间排列，原素材按溶解中点硬切。变速、定格和混音请用精剪包并在客户端复核。`,
+    message: (local ? `另附片段 [${local.originMs}, ${local.endExclusiveMs}) 毫秒归零字幕 ${local.cueCount} 条。` : "") + `已导出 FCPXML + SRT（${orderedShots.length} 镜，${srtEntries.length} 条字幕）。字幕按成片时间排列。XML 按 30 fps、溶解中点硬切，叠层需另核。变速、定格和混音请用精剪包并在客户端复核。`,
   };
 }

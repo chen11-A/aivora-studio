@@ -293,7 +293,7 @@ describe("Compliant Jianying dual-path roundtrip (plaintext <=5.9 diff/apply + >
         exportFcpxmlSrtFallback({
           db,
           projectDir: projDir,
-          input: { projectId, episodeId, outputDir: fallbackOut },
+          input: { projectId, episodeId, outputDir: fallbackOut, clip: { startMs: 1000, endMs: 4000 } },
         }),
       );
       expect(fallbackRes.ok).toBe(true);
@@ -305,6 +305,9 @@ describe("Compliant Jianying dual-path roundtrip (plaintext <=5.9 diff/apply + >
       expect(fcpxml).toContain('width="1080" height="1920"');
       expect(fcpxml).toContain("<asset-clip");
 
+      const local = readFileSync(fallbackRes.clipSrtPath!, "utf8");
+      expect(local).toContain("00:00:00,000 --> 00:00:03,000");
+      expect(local).not.toContain("门已经关了。");
       const srt = readFileSync(fallbackRes.srtPath!, "utf8");
       expect(srt).toContain("00:00:00,000 --> 00:00:04,000");
       expect(srt).toContain("快走！");

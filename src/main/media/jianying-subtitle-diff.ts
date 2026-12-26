@@ -35,7 +35,7 @@ export function diffDraftSubtitles(
     const segId = typeof seg.id === "string" && seg.id ? seg.id : `seg_t_${i}`;
     const afterStartMs = toMs(seg.target_timerange?.start);
     const afterDurationMs = toMs(seg.target_timerange?.duration);
-    if (afterStartMs === undefined || !afterDurationMs) throw new Error("剪映字幕缺少有效的成片时码。");
+    if (afterStartMs === undefined || afterStartMs < 0 || !afterDurationMs || afterDurationMs < 0) throw new Error("剪映字幕缺少有效的成片时码。");
     const afterText = extractJianyingTextContent(seg, textMaterials);
 
     if (usesEpisodeCues) {
@@ -141,13 +141,13 @@ export function diffDraftSubtitles(
       if (!matchedTextShotIds.has(candidate.shot.id)) matchedBase = candidate;
     }
     if (!matchedBase && seg.aivora_shot_id == null) {
-      const segCenter = afterStartMs + afterDurationMs / 2;
+      // Without a stable shot ID, only one matching original interval is usable.
       const candidates = baselineWindows.filter(
         (w) =>
           w.subtitleText.length > 0 &&
           !matchedTextShotIds.has(w.shot.id) &&
-          segCenter >= w.startMs - 200 &&
-          segCenter <= w.startMs + w.durationMs + 200,
+          Math.abs(afterStartMs - w.startMs) <= TIMING_TOLERANCE_MS &&
+          Math.abs(afterStartMs + afterDurationMs - w.startMs - w.durationMs) <= TIMING_TOLERANCE_MS,
       );
       if (candidates.length === 1) matchedBase = candidates[0];
     }
