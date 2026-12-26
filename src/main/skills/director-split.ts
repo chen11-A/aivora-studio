@@ -1,3 +1,6 @@
+import { directorCatalog, directorScope, guardAgent } from "./director-outbound";
+import { checkOutboundAccess } from "../jobs/outbound-check";
+import { assertOutboundRights } from "../storage/outbound-rights";
 import { prepareAuthorizedStoryContext } from "./authorized-story-context";
 import { isCreativeBriefOnly } from "../../shared/story-intake";
 
@@ -69,11 +72,17 @@ export async function proposeDirectorSplit(deps: {
     return { ok: false, message: "请为本集 AI 拆镜重新选择开场前的故事事实和时间点。" };
   }
   if (input.antigravity) {
-    const result = await deps.antigravity.run(input, () => deps.projects.openProject(input.projectId));
+    const result = await deps.antigravity.run(input, () => deps.projects.openProject(input.projectId), guardAgent(deps.projects, ws, ep.id));
     if (result.proposal) saveDirectorProposalBaseline(deps.projects, ws, result.proposal);
     return result;
   }
   if (input.webHandoff) {
+    if (input.webHandoff.kind === "prepare") {
+      try {
+        deps.projects.withProjectDb(input.projectId, db =>
+          assertOutboundRights(db, input.projectId, directorScope(ws, ep.id)));
+      } catch (err) { return { ok: false, message: (err as Error).message }; }
+    }
     const result = deps.webHandoff.run(ws, input);
     if (result.proposal) saveDirectorProposalBaseline(deps.projects, ws, result.proposal);
     return result;
@@ -200,7 +209,13 @@ export async function proposeDirectorSplit(deps: {
       return { route, generation: route && deps.globalConfig.identity.generation(route.source, route.sourceId) };
     };
     const originalBinding = directorBinding();
-    const checkCurrent = () => {
+    const catalog = directorCatalog(snap);
+    const scope = directorScope(ws, ep.id);
+    const outbound = checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, snap.routing.script!, scope);
+    const checkCurrent = (sending = true) => {
+      if (sending && catalog !== directorCatalog(deps.globalConfig.getSnapshot()))
+        throw Error("导演目录依据已变化，请核对后续场次。已完成场次保留。");
+      checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, snap.routing.script!, scope, outbound);
       context.assertCurrent();
       checkSkill();
       if (JSON.stringify(directorBinding()) !== JSON.stringify(originalBinding)) throw new Error("导演模型或授权已变化，请重新核对。");
@@ -230,9 +245,9 @@ export async function proposeDirectorSplit(deps: {
         systemPrompt: DIRECTOR_SYSTEM_PROMPT,
         userPrompt,
         maxOutputTokens: 8192,
-        beforeDispatch: checkCurrent,
+        scope, outbound, beforeDispatch: checkCurrent,
       });
-      checkCurrent();
+      checkCurrent(false);
       if (!aiRes.ok) return { ok: false, message: aiRes.message };
       providerSummary = aiRes.providerSummary;
       const parsed = parseDirectorProposalJson(aiRes.rawText, providerSummary);
@@ -326,7 +341,7 @@ export async function proposeDirectorSplit(deps: {
             const { scDraft, rangeLabel } = chunk;
             const { prompt: actualPrompt, cacheKey } = requestFor(chunk, collectedScenes.at(-1));
             const cached = cache.get(cacheKey);
-            checkCurrent();
+            checkCurrent(!cached);
             if (!cached) {
               cache.begin(cacheKey, rangeLabel, snap.routing.script?.modelId ?? "未知模型");
             }
@@ -338,7 +353,7 @@ export async function proposeDirectorSplit(deps: {
                   systemPrompt: DIRECTOR_SYSTEM_PROMPT,
                   userPrompt: actualPrompt,
                   maxOutputTokens: 8192,
-                  beforeDispatch: checkCurrent,
+                  scope, outbound, beforeDispatch: checkCurrent,
                   onReserved: (ledgerId) => cache.attachLedger(cacheKey, ledgerId),
                 }).catch((error: unknown) => {
                   // A rejected template check is a proven pre-send failure, including OAuth.
@@ -364,7 +379,7 @@ export async function proposeDirectorSplit(deps: {
                 providerSummary, rawReply, ledgerId,
               });
             }
-            checkCurrent();
+            checkCurrent(false);
             requests.push({ range: rangeLabel, userPrompt: actualPrompt, systemPrompt: DIRECTOR_SYSTEM_PROMPT,
               rawReply, reused: Boolean(cached), template, ledgerId });
             collectedScenes.push(
@@ -381,6 +396,7 @@ export async function proposeDirectorSplit(deps: {
             collectedAssets.push(...parsed.assets);
           } catch (scErr) {
             const detail = scErr instanceof Error ? scErr.message : "返回格式异常";
+            if (detail.includes("导演目录依据已变化")) return { ok: false, message: detail };
             return {
               ok: false,
               message: `逐场拆镜在 ${chunk.rangeLabel} 失败（${detail}）。建议在「长小说预分场」中将该场拆小后重试，不影响其他场次原文。`,

@@ -183,7 +183,7 @@ export function quotePaidAction(input: {
       kind: "text",
       quotedCents: cents,
       pricingBasis: "estimated_unit",
-      summary: `预估文本上限费用约 $${(cents / 100).toFixed(2)}（${modelTag}输出上限 ${maxOut} tokens，返回后按实测用量校对）`,
+      summary: `文本暂估 $${(cents / 100).toFixed(2)}（${modelTag}请求输出上限 ${maxOut} tokens，非实付上限，缺用量时待核）`,
     };
   }
   if (input.kind === "spatial3d") {

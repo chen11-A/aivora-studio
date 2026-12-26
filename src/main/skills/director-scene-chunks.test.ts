@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import type { DirectorProposedScene } from "../../shared/types/jobs";
 import { OAuthManager } from "../auth/auth-manager";
@@ -53,7 +53,7 @@ it("rejects model-supplied foreign scene, reference, and zone identifiers", () =
   }
 });
 
-it("reuses persisted scene results after restart only when explicitly cleared from interruption", async () => {
+it.each([false, true])("preserves completed scenes across interruption and restart (catalogue refresh %s)", async refresh => {
   const base = mkdtempSync(path.join(tmpdir(), "aivora-scene-chunks-"));
   const projects = new ProjectStore(path.join(base, "ws"));
   const vault = createSecretVault({
@@ -120,6 +120,20 @@ it("reuses persisted scene results after restart only when explicitly cleared fr
       fetcher,
     );
     const request = { projectId: ws.project.id, episodeId: ws.episodes[0]!.id, sceneDrafts: drafts };
+    if (refresh) {
+      const snapshot = config.getSnapshot.bind(config);
+      const spy = vi.spyOn(config, "getSnapshot").mockImplementation(() => {
+        const current = structuredClone(snapshot());
+        if (calls >= 1) current.providers[0]!.catalogCheckedAt = "2025-11-01T00:00:00.000Z";
+        return current;
+      });
+      try {
+        const stopped = await service.proposeSplit(request);
+        expect(stopped.ok).toBe(false);
+        expect(stopped.message).toContain("目录依据已变化");
+        expect(calls).toBe(1);
+      } finally { spy.mockRestore(); }
+    }
     expect((await service.proposeSplit(request)).ok).toBe(false);
     expect(calls).toBe(2);
 

@@ -1,3 +1,4 @@
+import { readChatCompletion } from "./chat-completion-usage";
 import { fetchSpeechCatalog } from "./speech-catalog";
 import { directoryForEndpoint, isOpenAiProject } from "../../shared/openai-catalog";
 import { listXaiModels } from "./xai-official-adapter";
@@ -298,9 +299,12 @@ export async function runOpenAiChatCompletion(
     modelId: string;
     systemPrompt: string;
     userPrompt: string;
+    maxOutputTokens: number;
   },
   fetcher: typeof fetch = fetch,
-): Promise<string> {
+) {
+  const limit = input.maxOutputTokens;
+  if (!Number.isSafeInteger(limit) || limit < 1) throw Error("无效的输出上限。");
   const res = await fetcher(`${cleanBase(input.baseUrl)}/chat/completions`, { redirect: "error",
     method: "POST",
     headers: {
@@ -309,7 +313,7 @@ export async function runOpenAiChatCompletion(
     },
     body: JSON.stringify({
       model: input.modelId,
-      ...(isOpenAiProject("openai-chat", input.baseUrl) ? {} : { temperature: 0.4 }),
+      ...(isOpenAiProject("openai-chat", input.baseUrl) ? { max_completion_tokens: limit } : { max_tokens: limit, temperature: 0.4 }),
       messages: [
         { role: "system", content: input.systemPrompt },
         { role: "user", content: input.userPrompt },
@@ -320,12 +324,7 @@ export async function runOpenAiChatCompletion(
   if (!res.ok) {
     throw new Error(diagnoseHttpError(res.status, await res.text().catch(() => "")));
   }
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const content = data.choices?.[0]?.message?.content?.trim();
-  if (!content) throw new Error("模型未返回文本内容");
-  return content;
+  return readChatCompletion(await res.json(), limit);
 }
 
 function wrapSyncPostNetworkError(actionLabel: string, err: unknown): Error {

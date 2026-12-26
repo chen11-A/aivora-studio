@@ -70,6 +70,7 @@ export function checkMultiCallTextBudgetHeadroom(
       snap.providers.some(p => p.id === binding.sourceId && p.protocol === "xai-official"))
     return { ok: false, budgetBlocked: true, message: "xAI 文本最终计价未知，有预算上限时拦截整批请求。" };
   const maxOut = Math.max(256, Math.round(input.maxOutputTokens ?? DEFAULT_GEMINI_DIRECTOR_MAX_OUTPUT_TOKENS));
+  if (!Number.isSafeInteger(maxOut)) return { ok: false, budgetBlocked: true, message: "输出上限无效，未发送。" };
   const totalQuotedCents = input.promptLengths.reduce(
     (sum, len) =>
       sum +
@@ -199,6 +200,7 @@ export async function runBudgetedTextModelCall(
     256,
     Math.round(input.maxOutputTokens ?? DEFAULT_GEMINI_DIRECTOR_MAX_OUTPUT_TOKENS),
   );
+  if (!Number.isSafeInteger(maxOutputTokens)) return { ok: false, budgetBlocked: true, message: "输出上限无效，未发送。" };
   const quote = quotePaidAction({
     kind: "text",
     modelId: binding.modelId,
@@ -316,20 +318,31 @@ export async function runBudgetedTextModelCall(
         result.receipt ?? { note: "xAI 已返回完整文字，缺少费用回执，请先核对原单。" }));
       settledOnServer = true;
     } else {
-      rawText = await runOpenAiChatCompletion(
+      const result = await runOpenAiChatCompletion(
         {
           baseUrl: creds.view.baseUrl,
           apiKey: creds.apiKey,
           modelId: binding.modelId,
           systemPrompt: input.systemPrompt,
-          userPrompt: input.userPrompt,
+          userPrompt: input.userPrompt, maxOutputTokens,
         },
         defaultProviderRateLimiter.monitor(`${creds.view.protocol}:${binding.sourceId}`, "text", deps.fetcher),
       );
-      deps.projects.withProjectDb(input.projectId, (db) =>
-        settleBudgetEntry(db, ledgerId, "succeeded"),
-      );
+      rawText = result.text;
+      usage = result.usage;
+      const measured = result.usage;
+      deps.projects.withProjectDb(input.projectId, db => {
+        if (!measured) return settleBudgetEntry(db, ledgerId, "unknown", {
+          note: "兼容文本已返回，用量回执缺失或矛盾。保留预占，请核对原单，勿重复提交。",
+        });
+        settleBudgetEntry(db, ledgerId, "succeeded", {
+          reconciledEstimatedCents: estimateTextUsageCents({ modelId: binding.modelId,
+            inputTokens: measured.inputTokens, outputTokens: measured.outputTokens + measured.thoughtTokens }),
+          note: `回执输入 ${measured.inputTokens}，输出 ${measured.outputTokens + measured.thoughtTokens}（含推理），仅按本机费率暂估，实付以账单为准。`,
+        });
+      });
       settledOnServer = true;
+      if (result.incomplete) throw Error("模型未完整结束或超出请求上限，未采用正文，请核对原单。");
     }
     return {
       ok: true,

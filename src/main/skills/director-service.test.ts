@@ -134,6 +134,14 @@ describe("DirectorService proposal, apply, and 1-click undo", () => {
     expect(proposed.ok).toBe(true);
     expect(proposed.proposal?.sourceMode).toBe("ai");
 
+    // The fixture deliberately omits usage. Returning text is not proof of a settled bill.
+    const bill = projects.withProjectDb(demo.project.id, db =>
+      db.get<{status:string; settled_cents:number|null; reserved_cents:number}>(
+        "SELECT status, settled_cents, reserved_cents FROM budget_ledger WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
+        demo.project.id));
+    expect(bill).toMatchObject({ status: "unknown_hold", settled_cents: null });
+    expect(bill?.reserved_cents).toBeGreaterThan(0);
+
     // Proposal alone must NOT mutate existing shots
     expect(projects.openProject(demo.project.id).shots.filter((s) => s.episodeId === epId)).toHaveLength(
       originalShotCount,

@@ -18,7 +18,7 @@ describe("Antigravity director protocol", () => {
   });
 
   it("blocks configured overage credits and malformed settings", () => {
-    expect(() => checkAntigravityCreditsSettings("{}")).not.toThrow();
+    expect(() => checkAntigravityCreditsSettings("{}")).toThrow("Use AI Credits");
     expect(() => checkAntigravityCreditsSettings('{"useG1Credits":false}')).not.toThrow();
     expect(() => checkAntigravityCreditsSettings('{"useG1Credits":true}')).toThrow("Use AI Credits");
     expect(() => checkAntigravityCreditsSettings("not JSON")).toThrow();
@@ -26,8 +26,8 @@ describe("Antigravity director protocol", () => {
   });
 
   it("rejects alternate billing and unsafe file access settings", () => {
-    expect(() => checkAntigravityCreditsSettings('{"modelProvider":"gemini"}')).toThrow("提供方");
-    expect(() => checkAntigravityCreditsSettings('{"allowNonWorkspaceAccess":true}')).toThrow("Non-Workspace");
+    expect(() => checkAntigravityCreditsSettings('{"useG1Credits":false,"modelProvider":"gemini"}')).toThrow("提供方");
+    expect(() => checkAntigravityCreditsSettings('{"useG1Credits":false,"allowNonWorkspaceAccess":true}')).toThrow("Non-Workspace");
     expect(() => personalAccountEnvironment({ AGY_ADC_AUTH: "true" })).toThrow("ADC");
     expect(() => personalAccountEnvironment({ GEMINI_API_KEY: "secret" })).toThrow("API Key");
     expect(() => personalAccountEnvironment({ google_api_key: "secret" })).toThrow("API Key");
