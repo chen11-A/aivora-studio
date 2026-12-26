@@ -1,17 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, HelpCircle, Plus, Save, ShieldAlert, Trash2 } from "lucide-react";
-import type { ShotRelation } from "@shared/shot-relations";
+
 import {
   SPATIAL_CHECK_STATUS_LABELS,
   SPATIAL_EVIDENCE_KINDS,
   SPATIAL_EVIDENCE_LABELS,
-  type SpatialCheckStatus,
   type SpatialEvidenceKind,
 } from "@shared/spatial-evidence";
 import {
   CAMERA_AXIS_SIDE_LABELS,
   CAMERA_AXIS_SIDES,
-  createEmptySceneSpatialProfile,
   DOOR_HINGE_LABELS,
   DOOR_HINGE_SIDES,
   DOOR_OPEN_DIRECTIONS,
@@ -20,187 +17,22 @@ import {
   DOOR_SCREEN_SIDES,
   OCCLUDER_PLACEMENT_LABELS,
   OCCLUDER_PLACEMENTS,
-  reviewSceneSpatialContinuity,
   type CameraAxisSide,
-  type DoorAxisEntry,
   type DoorHingeSide,
   type DoorOpenDirection,
   type DoorScreenSide,
   type OccluderPlacement,
-  type SceneOccluderEntry,
-  type SceneSpatialProfile,
 } from "@shared/spatial-scene-profile";
-import type { Shot } from "@shared/types/domain";
-import { getDesktopClient } from "../../lib/desktop-client";
-import { useStudioStore } from "../../store/useStudioStore";
 
-type Props = {
-  projectId: string;
-  sceneId: string;
-  sceneTitle: string;
-  sceneShots: Shot[];
-  currentShotId: string;
-};
+import { useSceneSpatialProfilePanel, statusBadgeClass } from "./useSceneSpatialProfilePanel";
 
-function statusBadgeClass(status: SpatialCheckStatus): string {
-  if (status === "pass") {
-    return "bg-[var(--accent-success-soft)] text-[var(--accent-success-text)] border-[var(--accent-success-border)]";
-  }
-  if (status === "warning") {
-    return "bg-[var(--accent-amber-soft)] text-[var(--accent-amber-text)] border-[var(--accent-amber-border)]";
-  }
-  if (status === "exception") {
-    return "bg-[var(--accent-primary-soft)] text-[var(--accent-primary-text)] border-[var(--accent-primary-border)]";
-  }
-  return "bg-[var(--bg-inset)] text-[var(--text-secondary)] border-[var(--border-subtle)]";
-}
-
-export function SceneSpatialProfilePanel(props: Props) {
-  const { projectId, sceneId, sceneTitle, sceneShots, currentShotId } = props;
-  const showToast = useStudioStore((s) => s.showToast);
-  const client = getDesktopClient();
-
-  const [draft, setDraft] = useState<SceneSpatialProfile>(() =>
-    createEmptySceneSpatialProfile(projectId, sceneId),
-  );
-  const [savedExists, setSavedExists] = useState(false);
-  const [relations, setRelations] = useState<ShotRelation[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    void Promise.all([
-      client.v33SpatialGetSceneProfile({ projectId, sceneId }),
-      client.v33SpatialListShotRelations({ projectId }),
-    ])
-      .then(([profile, rels]) => {
-        if (cancelled) return;
-        if (profile) {
-          setDraft(profile);
-          setSavedExists(true);
-        } else {
-          setDraft(createEmptySceneSpatialProfile(projectId, sceneId));
-          setSavedExists(false);
-        }
-        setRelations(rels);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setDraft(createEmptySceneSpatialProfile(projectId, sceneId));
-          setSavedExists(false);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectId, sceneId, client]);
-
-  const review = useMemo(
-    () =>
-      reviewSceneSpatialContinuity({
-        profile: savedExists || draft.doors.length > 0 || draft.occluders.length > 0 || draft.evidenceKind !== "unknown" || draft.primaryAxis.label ? draft : null,
-        sceneId,
-        sceneTitle,
-        shots: sceneShots,
-        relations,
-      }),
-    [draft, savedExists, sceneId, sceneTitle, sceneShots, relations],
-  );
-
-  function addDoor() {
-    const next: DoorAxisEntry = {
-      id: `door_${Date.now().toString(36)}`,
-      label: `门 ${draft.doors.length + 1}`,
-      hingeSide: "left",
-      opensDirection: "inward",
-      screenSide: "left",
-      notes: "",
-    };
-    setDraft((prev) => ({ ...prev, doors: [...prev.doors, next] }));
-  }
-
-  function updateDoor(id: string, patch: Partial<DoorAxisEntry>) {
-    setDraft((prev) => ({
-      ...prev,
-      doors: prev.doors.map((d) => (d.id === id ? { ...d, ...patch } : d)),
-    }));
-  }
-
-  function removeDoor(id: string) {
-    setDraft((prev) => ({ ...prev, doors: prev.doors.filter((d) => d.id !== id) }));
-  }
-
-  function addOccluder() {
-    const next: SceneOccluderEntry = {
-      id: `occ_${Date.now().toString(36)}`,
-      label: `遮挡物 ${draft.occluders.length + 1}`,
-      placement: "foreground",
-      blocksSightline: false,
-      notes: "",
-    };
-    setDraft((prev) => ({ ...prev, occluders: [...prev.occluders, next] }));
-  }
-
-  function updateOccluder(id: string, patch: Partial<SceneOccluderEntry>) {
-    setDraft((prev) => ({
-      ...prev,
-      occluders: prev.occluders.map((o) => (o.id === id ? { ...o, ...patch } : o)),
-    }));
-  }
-
-  function removeOccluder(id: string) {
-    setDraft((prev) => ({ ...prev, occluders: prev.occluders.filter((o) => o.id !== id) }));
-  }
-
-  function toggleIntentionalCrossing(shotId: string, enabled: boolean) {
-    setDraft((prev) => {
-      const rest = prev.intentionalAxisCrossings.filter((c) => c.shotId !== shotId);
-      return {
-        ...prev,
-        intentionalAxisCrossings: enabled ? [...rest, { shotId, reason: "" }] : rest,
-      };
-    });
-  }
-
-  function updateCrossingReason(shotId: string, reason: string) {
-    setDraft((prev) => ({
-      ...prev,
-      intentionalAxisCrossings: prev.intentionalAxisCrossings.map((c) =>
-        c.shotId === shotId ? { ...c, reason } : c,
-      ),
-    }));
-  }
-
-  async function handleSave() {
-    if (saving) return;
-    setSaving(true);
-    try {
-      const saved = await client.v33SpatialSaveSceneProfile({
-        projectId,
-        sceneId,
-        doors: draft.doors,
-        occluders: draft.occluders,
-        primaryAxis: draft.primaryAxis,
-        intentionalAxisCrossings: draft.intentionalAxisCrossings,
-        evidenceKind: draft.evidenceKind,
-        evidenceNote: draft.evidenceNote,
-      });
-      setDraft(saved);
-      setSavedExists(true);
-      showToast(`已保存「${sceneTitle}」空间档案（v${saved.version}）`);
-    } catch (err) {
-      showToast(`保存空间档案失败：${err instanceof Error ? err.message : String(err)}`, 4000);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  const currentCrossing = draft.intentionalAxisCrossings.find((c) => c.shotId === currentShotId);
+export function SceneSpatialProfilePanel(props: Parameters<typeof useSceneSpatialProfilePanel>[0]) {
+  const model = useSceneSpatialProfilePanel(props);
+  const {
+    sceneTitle, sceneShots, currentShotId, draft, setDraft, savedExists, loading, saving, review,
+    addDoor, updateDoor, removeDoor, addOccluder, updateOccluder, removeOccluder,
+    toggleIntentionalCrossing, updateCrossingReason, handleSave, currentCrossing,
+  } = model;
 
   return (
     <div

@@ -19,11 +19,7 @@ import { getDesktopClient } from "../../lib/desktop-client";
 import { useDeliveryStore, type DeliveryFilterMode } from "../../store/useDeliveryStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { useProjectExportOptions } from "../editor/useProjectExportOptions";
-import {
-  buildDeliveryEpisodeCards,
-  DeliveryDrawer,
-  type DeliveryIssueRow,
-} from "./DeliveryDrawer";
+import { buildDeliveryEpisodeCards, DeliveryDrawer, type DeliveryIssueRow } from "./DeliveryDrawer";
 
 export function DeliveryStage() {
   const reply = captureWorkspaceReply();

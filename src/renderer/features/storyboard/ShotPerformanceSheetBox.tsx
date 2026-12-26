@@ -1,11 +1,7 @@
 import { captureWorkspaceReply } from "../../store/studio-session";
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Clapperboard, Loader2, RefreshCw, X } from "lucide-react";
-import {
-  computePerformanceSheetDependencyDigest,
-  evaluatePerformanceSheetState,
-  formatFlowPromptForShot,
-} from "@shared/performance-sheet";
+import { computePerformanceSheetDependencyDigest, evaluatePerformanceSheetState, formatFlowPromptForShot } from "@shared/performance-sheet";
 import { buildShotEndFramePrompt } from "@shared/prompt-compiler";
 import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "@shared/script-sync";
 import type { Shot } from "@shared/types/domain";

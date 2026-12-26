@@ -1,254 +1,33 @@
-import type {
-  DirectorCharacterResolution,
-  DirectorNormalizationItem,
-  DirectorProposalInspectionResult,
-  DirectorProposedShotExtra,
-} from "@shared/director-v33-types";
-import { ANTIGRAVITY_DIRECTOR_SOURCE, WEB_DIRECTOR_SOURCE } from "@shared/director-web-handoff";
-import { reviewPropContinuity } from "@shared/prop-continuity";
-import {
-  matchProposedScenesToExisting,
-  matchProposedShotsToExisting,
-  type FlatProposedShot,
-} from "@shared/shot-matcher";
-import {
-  AlertTriangle,
-  BookOpen,
-  CheckCircle2,
-  ClipboardCheck,
-  Film,
-  ShieldAlert,
-  Sparkles,
-  Star,
-  X,
-} from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { DirectorProposalHeader } from "./DirectorProposalHeader";
+import type { DirectorProposedShotExtra } from "@shared/director-v33-types";
+
+import { AlertTriangle, BookOpen, CheckCircle2, ClipboardCheck, Film, ShieldAlert, Star } from "lucide-react";
+
 import { ModalShell } from "../../components/ui/OverlayShell";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
-import { getDesktopClient } from "../../lib/desktop-client";
-import { useAiGenerationStore } from "../../store/useAiGenerationStore";
-import { useStudioStore } from "../../store/useStudioStore";
+
 import {
   DirectorCharacterDisambiguationPanel,
   DirectorDialogueAdaptationPanel,
   DirectorFieldConflictsPanel,
   DirectorNormalizationsPanel,
 } from "./DirectorProposalDecisionPanels";
-import {
-  DirectorProposalOutlinePanel,
-  DirectorProposalReviewPanel,
-  TraceBanner,
-} from "./DirectorProposalOutlineReview";
-
-type ProposalTab = "outline" | "shots" | "review";
-
-function extractLocalNormalizations(
-  proposal: NonNullable<ReturnType<typeof useAiGenerationStore.getState>["directorProposal"]>,
-): DirectorNormalizationItem[] {
-  const items: DirectorNormalizationItem[] = [];
-  let flatShotIndex = 0;
-  for (const scene of proposal.scenes) {
-    for (const shot of scene.shots) {
-      for (const raw of shot.normalizationWarnings ?? []) {
-        const match = raw.match(/^([^：:]+)[：:]\s*(.+?)\s*→\s*(.+?)(?:（([^）]+)）)?$/);
-        items.push({
-          flatShotIndex,
-          sceneTitle: scene.title,
-          shotTitle: shot.title,
-          fieldLabel: match?.[1]?.trim() ?? "镜头参数",
-          originalValue: match?.[2]?.trim() ?? "原始建议",
-          replacementValue: match?.[3]?.trim() ?? "系统默认值",
-          reason: match?.[4]?.trim() ?? raw,
-          raw,
-        });
-      }
-      flatShotIndex += 1;
-    }
-  }
-  return items;
-}
+import { DirectorProposalOutlinePanel, DirectorProposalReviewPanel, TraceBanner } from "./DirectorProposalOutlineReview";
+import { useDirectorProposalModal, type ProposalTab } from "./useDirectorProposalModal";
 
 export function DirectorProposalModal() {
-  const proposal = useAiGenerationStore((s) => s.directorProposal);
-  const proposalTarget = useAiGenerationStore((s) => s.directorProposalTarget);
-  const directorApplyError = useAiGenerationStore((s) => s.directorApplyError);
-  const directorLoading = useAiGenerationStore((s) => s.directorLoading);
-  const close = useAiGenerationStore((s) => s.closeDirectorProposal);
-  const apply = useAiGenerationStore((s) => s.applyDirector);
-  const proposeDirector = useAiGenerationStore((s) => s.proposeDirector);
-  const workspace = useStudioStore((s) => s.workspace);
-  const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
-  const setStage = useStudioStore((s) => s.setStage);
-
-  const [tab, setTab] = useState<ProposalTab>("shots");
-  const [allowIncompleteEnding, setAllowIncompleteEnding] = useState(false);
-  const [allowDialogueAdaptation, setAllowDialogueAdaptation] = useState(false);
-  const [acceptNormalizations, setAcceptNormalizations] = useState(false);
-  const [shotFieldChoices, setShotFieldChoices] = useState<Record<string, "keep" | "proposal">>({});
-  const [characterResolutions, setCharacterResolutions] = useState<
-    Record<string, DirectorCharacterResolution>
-  >({});
-  const [inspection, setInspection] = useState<DirectorProposalInspectionResult | null>(null);
-  const [inspectLoading, setInspectLoading] = useState(false);
-  const inspectSeqRef = useRef(0);
-
-  const lastProposalRef = useRef(proposal);
-  if (proposal) lastProposalRef.current = proposal;
-  const activeProposal = proposal ?? lastProposalRef.current;
-  const propReview = activeProposal ? reviewPropContinuity(activeProposal) : null;
-
-  useEffect(() => {
-    if (proposal) {
-      setTab("shots");
-      setAllowIncompleteEnding(false);
-      setAllowDialogueAdaptation(false);
-      setAcceptNormalizations(false);
-      setShotFieldChoices({});
-      setCharacterResolutions({});
-      setInspection(null);
-    }
-  }, [proposal]);
-
-  const targetProjectId = proposalTarget?.projectId ?? activeProposal?.targetProjectId ?? null;
-  const targetEpId =
-    proposalTarget?.episodeId ??
-    activeProposal?.targetEpisodeId ??
-    activeEpisodeId ??
-    workspace?.episodes[0]?.id ??
-    null;
-  const targetEpTitle =
-    proposalTarget?.episodeTitle ??
-    activeProposal?.targetEpisodeTitle ??
-    workspace?.episodes.find((e) => e.id === targetEpId)?.title ??
-    "";
-  const isProjectMatch = !targetProjectId || !workspace || workspace.project.id === targetProjectId;
-  const currentEpId = activeEpisodeId ?? workspace?.episodes[0]?.id ?? null;
-  const isEpisodeMatch = !targetEpId || !currentEpId || targetEpId === currentEpId;
-  const isDifferentActiveEpisode = Boolean(targetEpId && currentEpId && targetEpId !== currentEpId);
-
-  const runInspect = useCallback(
-    async (resolutionsOverride?: Record<string, DirectorCharacterResolution>) => {
-      if (!proposal || !workspace || !targetProjectId || !targetEpId || !isProjectMatch) return;
-      const client = getDesktopClient();
-      if (typeof client.directorInspectProposal !== "function") return;
-      const seq = ++inspectSeqRef.current;
-      setInspectLoading(true);
-      try {
-        const res = await client.directorInspectProposal({
-          projectId: targetProjectId,
-          episodeId: targetEpId,
-          proposal,
-          characterResolutions: resolutionsOverride ?? characterResolutions,
-        });
-        if (seq === inspectSeqRef.current) {
-          setInspection(res);
-        }
-      } catch {
-        // leave previous inspection intact
-      } finally {
-        if (seq === inspectSeqRef.current) {
-          setInspectLoading(false);
-        }
-      }
-    },
-    [proposal, workspace, targetProjectId, targetEpId, isProjectMatch, characterResolutions],
-  );
-
-  useEffect(() => {
-    if (!proposal || !isProjectMatch || !isEpisodeMatch) return;
-    void runInspect(characterResolutions);
-  }, [proposal, isProjectMatch, isEpisodeMatch, workspace?.project.updatedAt, characterResolutions, runInspect]);
-
-  const prevScenes =
-    workspace && targetEpId && isProjectMatch
-      ? workspace.scenes
-          .filter((s) => s.episodeId === targetEpId)
-          .sort((a, b) => a.orderIndex - b.orderIndex)
-      : [];
-  const prevShots =
-    workspace && targetEpId && isProjectMatch
-      ? workspace.shots
-          .filter((s) => s.episodeId === targetEpId)
-          .sort((a, b) => a.orderIndex - b.orderIndex)
-      : [];
-
-  const flatProposed: FlatProposedShot[] = [];
-  if (activeProposal) {
-    activeProposal.scenes.forEach((sc, scIdx) => {
-      for (const sh of sc.shots) {
-        flatProposed.push({ flatIndex: flatProposed.length, sceneIndex: scIdx, shot: sh });
-      }
-    });
-  }
-  const matchedScenes = activeProposal
-    ? matchProposedScenesToExisting(activeProposal.scenes, prevScenes)
-    : new Map();
-  const matchedMap = matchProposedShotsToExisting(flatProposed, prevShots, {
-    matchedSceneByIndex: matchedScenes,
-  });
-  const matchedIds = new Set([...matchedMap.values()].map((s) => s.id));
-  const removedCount = prevShots.filter((s) => !matchedIds.has(s.id)).length;
-  const newCount = flatProposed.length - matchedMap.size;
-  const totalShots = flatProposed.length;
-  const paidVideoShots =
-    activeProposal?.grounding?.paidVideoShotCount ??
-    flatProposed.filter((f) => (f.shot.videoPlanMode ?? "paid_video") === "paid_video").length;
-  const keyBeatCount =
-    activeProposal?.grounding?.keyBeatCount ?? flatProposed.filter((f) => f.shot.keyBeat).length;
-  const unconfirmedSpeakers = flatProposed.filter(
-    (f) => f.shot.speakerStatus === "unconfirmed",
-  ).length;
-  const totalSec = activeProposal
-    ? activeProposal.scenes.reduce((acc, sc) => acc + sc.shots.reduce((s, sh) => s + sh.durationSec, 0), 0)
-    : 0;
-  const reviewIssues = activeProposal?.reviewReport?.issues ?? [];
-  const hasEndingUncoveredError =
-    activeProposal?.grounding?.endingCovered === false ||
-    reviewIssues.some((i) => i.category === "ending_uncovered");
-
-  const normalizationItems =
-    inspection?.normalizations ?? (activeProposal ? extractLocalNormalizations(activeProposal) : []);
-  const hasNormalizations = normalizationItems.length > 0;
-  const fieldConflicts = inspection?.merge.conflicts ?? [];
-  const hasUnresolvedFieldConflicts = fieldConflicts.some((item) => !shotFieldChoices[item.key]);
-  const hasBlockingMergeError = Boolean(inspection?.merge.mergeError);
-  const characterIssues = inspection?.characterIssues ?? [];
-  const hasUnresolvedCharacterIssues =
-    characterIssues.length > 0 && !(inspection?.characterValidationPassed ?? false);
-  const hasWrongSpeaker = Boolean(inspection?.dialogueStatus.hasWrongSpeaker);
-  const needsDialogueAdaptationApproval =
-    Boolean(inspection?.dialogueStatus.hasAdaptationsNeedingApproval) ||
-    Boolean(directorApplyError?.includes("对白与原文存在冲突")) ||
-    Boolean(directorApplyError?.includes("原对白改编批准已失效")) ||
-    reviewIssues.some(
-      (i) => i.severity === "error" && i.category === "ungrounded_dialogue",
-    );
-
-  const acceptDisabled =
-    directorLoading ||
-    inspectLoading ||
-    Boolean(inspection?.scriptChanged) ||
-    hasBlockingMergeError ||
-    hasUnresolvedFieldConflicts ||
-    (hasNormalizations && !acceptNormalizations) ||
-    hasUnresolvedCharacterIssues ||
-    hasWrongSpeaker ||
-    (needsDialogueAdaptationApproval && !allowDialogueAdaptation) ||
-    (hasEndingUncoveredError && !allowIncompleteEnding);
-
-  async function handleAccept() {
-    const applied = await apply({
-      allowIncompleteEnding,
-      allowDialogueAdaptation,
-      allowNormalizations: acceptNormalizations,
-      shotFieldChoices,
-      characterResolutions,
-    });
-    if (applied) {
-      await setStage("storyboard");
-    }
-  }
-
+  const model = useDirectorProposalModal();
+  const {
+    proposal, directorApplyError, directorLoading, close, proposeDirector, tab, setTab,
+    allowIncompleteEnding, setAllowIncompleteEnding, allowDialogueAdaptation,
+    setAllowDialogueAdaptation, acceptNormalizations, setAcceptNormalizations, shotFieldChoices,
+    setShotFieldChoices, characterResolutions, setCharacterResolutions, inspection,
+    inspectLoading, activeProposal, propReview, targetEpTitle, isProjectMatch, isEpisodeMatch,
+    isDifferentActiveEpisode, runInspect, matchedMap, removedCount, newCount, totalShots,
+    keyBeatCount, unconfirmedSpeakers, reviewIssues,
+    hasEndingUncoveredError, normalizationItems, hasNormalizations, characterIssues,
+    hasWrongSpeaker, needsDialogueAdaptationApproval, acceptDisabled, handleAccept,
+  } = model;
   let runningFlatIdx = 0;
 
   return (
@@ -262,37 +41,7 @@ export function DirectorProposalModal() {
     >
       {activeProposal && (
         <>
-          <div className="h-12 px-5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <Sparkles className="w-4 h-4 text-[var(--accent-primary-text)] shrink-0" />
-              <h2 className="text-[15px] font-semibold text-[var(--text-primary)] truncate tabular-nums">
-                拆镜提案{targetEpTitle ? ` · ${targetEpTitle}` : ""}（{activeProposal.scenes.length} 场 · {totalShots} 剪辑镜 / {paidVideoShots} 付费视频镜 · {totalSec}s）
-              </h2>
-              <span
-                className={`px-2 py-0.5 rounded text-[11px] shrink-0 ${
-                  activeProposal.sourceMode === "ai" && activeProposal.providerSummary !== WEB_DIRECTOR_SOURCE
-                    ? "bg-[var(--accent-success-soft)] text-[var(--accent-success-text)]"
-                    : "bg-[var(--accent-amber-soft)] text-[var(--accent-amber-text)]"
-                }`}
-              >
-                {activeProposal.providerSummary === WEB_DIRECTOR_SOURCE
-                  ? "Gemini 网页回填"
-                  : activeProposal.providerSummary === ANTIGRAVITY_DIRECTOR_SOURCE
-                    ? "Antigravity Agent"
-                    : activeProposal.sourceMode === "ai"
-                      ? "AI 拆镜"
-                      : "本地规则建议"}
-              </span>
-            </div>
-            <button
-              type="button"
-              aria-label="关闭"
-              onClick={close}
-              className="aivora-pressable p-1 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+          <DirectorProposalHeader model={model} />
 
           <div className="px-5 py-2.5 bg-[var(--bg-inset)] border-b border-[var(--border-subtle)] flex flex-col gap-2">
             {activeProposal.sourceMode === "offline_preview" && (
