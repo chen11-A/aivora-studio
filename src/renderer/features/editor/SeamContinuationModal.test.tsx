@@ -97,7 +97,7 @@ describe("SeamContinuationModal inside Editor 看接缝", () => {
         cues: [],
       },
     });
-    vi.spyOn(client, "analyzeSeamContinuation").mockImplementation(async () => buildAnalysis());
+    vi.spyOn(client, "analyzeSeamContinuation").mockImplementation(async (input) => ({ ...buildAnalysis(), ...(input.previewFrames ? { framePreviews: { first: { mediaPath: "assets/first.png", mediaSha256: "first" }, next: { mediaPath: "assets/old.png", mediaSha256: "old" } } } : {}) }));
     vi.spyOn(client, "exportSeamFlowPack").mockImplementation(async () => {
       const cand = {
         id: "scand_1", prevShotId: s1.id, nextShotId: s2.id, strategy: "insert_bridge" as const,
@@ -158,6 +158,21 @@ describe("SeamContinuationModal inside Editor 看接缝", () => {
     await flushUi();
     expect(adoptSpy).toHaveBeenCalledWith(expect.objectContaining({ candidateId: "scand_1", confirmTimelineShift: true, shiftEpisodeSubtitles: false }));
 
+    // Frames require visible image loading, an explicit target decision, and a fresh confirmation.
+    const buttons = () => [...host.querySelectorAll<HTMLButtonElement>("button")];
+    await act(async () => { buttons().find((button) => button.textContent?.includes("同机位尾段续拍"))!.click(); });
+    const packButton = host.querySelector<HTMLButtonElement>('[data-testid="btn-export-flow-seam-pack"]')!;
+    expect(packButton.disabled).toBe(true);
+    await act(async () => { buttons().find((button) => button.textContent === "提取并查看接缝帧")!.click(); });
+    await flushUi();
+    await act(async () => { host.querySelector<HTMLImageElement>('img[alt="待确认起帧"]')!.dispatchEvent(new Event("load")); });
+    const select = host.querySelector<HTMLSelectElement>('[data-testid="seam-frame-review"] select')!;
+    await act(async () => { select.value = "none"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { buttons().find((button) => button.textContent === "我已核对起帧及目标选择")!.click(); });
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="btn-export-flow-seam-pack"]')!.disabled).toBe(false);
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="btn-export-flow-seam-pack"]')!.click(); });
+    expect(client.exportSeamFlowPack).toHaveBeenLastCalledWith(expect.objectContaining({ frameReview: expect.objectContaining({ targetChoice: "none", targetSha256: null, firstSha256: "first", placement: "replace_next" }) }));
+
     const undo = vi.spyOn(client, "undoSeamAdoption").mockResolvedValue({ ok: true, workspace: ws, message: "撤销成功" });
     const updated = vi.fn();
     await act(async () => root.render(React.createElement(SeamCandidateComparePanel, {
@@ -170,5 +185,22 @@ describe("SeamContinuationModal inside Editor 看接缝", () => {
     await flushUi();
     expect(undo).toHaveBeenCalledWith({ projectId: ws.project.id, episodeId: ep.id, candidateId: "scand_1" });
     expect(updated).toHaveBeenCalledWith(ws, "撤销成功");
+    expect(host.querySelector('[data-testid="btn-reject-seam-scand_1"]')).toBeNull();
+
+    const reject = vi.spyOn(client, "rejectSeamCandidate").mockResolvedValue({ ok: true, workspace: ws, message: "拒绝成功" });
+    vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    await act(async () => root.render(React.createElement(SeamCandidateComparePanel, {
+      projectId: ws.project.id, episodeId: ep.id, prevShotId: s1.id, nextShotId: s2.id,
+      candidates: [{ ...candidatesState[0]!, status: "returned_candidate", mediaPath: "assets/seam_cand.mp4", mediaSha256: "sha_cand" }],
+      timelineImpactByPlacement: buildAnalysis().timelineImpactByPlacement,
+      onWorkspaceUpdated: updated, onScanPackDropDir: vi.fn(),
+    })));
+    const rejectButton = host.querySelector<HTMLButtonElement>('[data-testid="btn-reject-seam-scand_1"]')!;
+    await act(async () => { rejectButton.click(); });
+    expect(reject).not.toHaveBeenCalled();
+    await act(async () => { rejectButton.click(); });
+    await flushUi();
+    expect(reject).toHaveBeenCalledWith({ projectId: ws.project.id, episodeId: ep.id, nextShotId: s2.id, candidateId: "scand_1" });
+    expect(updated).toHaveBeenLastCalledWith(ws, "拒绝成功");
   });
 });
