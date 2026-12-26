@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { resolveShotEffectiveZone } from "../../shared/continuity-validator";
 import { isVideoMediaPath, resolveActiveVisualTake } from "../../shared/media-selection";
@@ -17,6 +17,7 @@ import type {
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { resolveConfinedMediaPath } from "./media-protocol";
+import { bindSessionSeamDrop } from "./seam-session-bindings";
 import { extractSeamReferenceMedia } from "./seam-reference-media";
 import {
   analyzeSeamContinuationTask,
@@ -91,8 +92,7 @@ export async function exportSeamContinuationFlowPack(
     return { ok: false, message: `提示词存在连戏自相矛盾：${contradictions.join("；")}` };
   }
 
-  // Extract all required source assets BEFORE clearing uploadDir so a failed extraction
-  // never wipes an existing pack, and switching modes never leaves stale reference files behind.
+  // Extract references before creating any output directory.
   const plannedCopies: Array<{ srcAbs: string; destFileName: string }> = [];
   const { prevTail, nextHead, tailClip } = await extractSeamReferenceMedia({
     workspace: ws,
@@ -128,11 +128,11 @@ export async function exportSeamContinuationFlowPack(
   const outputDir = path.join(path.resolve(input.targetDir), folderName);
   const uploadDir = path.join(outputDir, "上传素材");
   const dropDir = path.join(outputDir, "回流放入这里");
-  // Clean ONLY uploadDir to prevent stale reference images from a previous mode leaking into Flow;
-  // never touch dropDir so previously downloaded Flow videos remain intact.
-  rmSync(uploadDir, { recursive: true, force: true });
-  mkdirSync(uploadDir, { recursive: true });
-  mkdirSync(dropDir, { recursive: true });
+  // A previous run may hold user-edited files. Never clear or reuse it.
+  mkdirSync(path.resolve(input.targetDir), { recursive: true });
+  mkdirSync(outputDir);
+  mkdirSync(uploadDir);
+  mkdirSync(dropDir);
 
   const packedFiles: string[] = [];
   for (const item of plannedCopies) {
@@ -188,6 +188,7 @@ export async function exportSeamContinuationFlowPack(
     createdAt: now, updatedAt: now,
   };
   const nextWs = upsertSeamCandidateOnNextShot(deps.projects, input.projectId, nextShot.id, candidate);
+  bindSessionSeamDrop(dropDir, { ...input, candidateId }, deps.projects);
   return {
     ok: true,
     message: `已打包接缝素材（${modeLabel}），等待你在 Flow 点击生成后放回「回流放入这里」；AIVORA 未自动提交或改动原定稿。`,
