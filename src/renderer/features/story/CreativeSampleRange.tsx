@@ -1,7 +1,7 @@
 import { resolveActiveVisualTake, isSvgPlaceholderPath, resolveEffectiveSpeechTake } from "@shared/media-selection";
 import type { ProjectWorkspace, Shot } from "@shared/types/domain";
 import type { SampleCoverage } from "@shared/types/creative-decision";
-import { suggestSample } from "@shared/director-sample";
+import { returnedRanges, suggestSample } from "@shared/director-sample";
 import { getDesktopClient } from "../../lib/desktop-client";
 
 export function CreativeSampleRange({ workspace, shots, activeShotId, ids, select, busy, blocked, coverage }: {
@@ -32,6 +32,13 @@ export function CreativeSampleRange({ workspace, shots, activeShotId, ids, selec
         {shots.slice(first).map(s => <option key={s.id} value={s.id}>{label(s)}</option>)}
       </select></label>
     </div>
+    {returnedRanges(shots, coverage).map(r => <div key={r.revision} className="text-xs space-y-1">
+      <button type="button" className="btn-secondary" disabled={!r.contiguous}
+        onClick={() => select(r.shotIds[0]!, r.shotIds[r.shotIds.length - 1]!)}>
+        复看退回范围 {r.label} · 记录 {r.revision}
+      </button>
+      <p>{r.note} {r.contiguous ? "请按原范围复核。局部认可不会解除整段退回。" : "原镜组已变化，不能自动扩大或缩小复看范围。"}</p>
+    </div>)}
     {risk && <div className="space-y-1 text-xs">
       <button type="button" className="btn-secondary"
         onClick={() => select(risk.context[0]!.shot.id, risk.context[risk.context.length - 1]!.shot.id)}>
@@ -39,7 +46,6 @@ export function CreativeSampleRange({ workspace, shots, activeShotId, ids, selec
       </button>
       <p>连看范围 {risk.context.map(s => s.shot.orderIndex + 1).join(" → ")} ·
         {risk.unseen.length ? " 既有认可未覆盖 " + risk.unseen.join("、") : " 仅核对本段表现"}</p>
-      {risk.returned && <p>仅第 {shots[risk.i]!.orderIndex + 1} 镜有单镜退回记录，请核对原因。相邻镜仅供连看。</p>}
       <p>{risk.gaps.length
         ? "缺画面 " + risk.gaps.map(s => s.shot.orderIndex + 1).join("、") + "（约 " +
           risk.seconds.toFixed(1) + " 秒），先补本地素材。此处未取报价。请在制作单比较当前任务的逐镜估价和新增风险。"

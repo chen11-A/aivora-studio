@@ -29,6 +29,7 @@ export type ProductionRow = {
 };
 
 export type ProductionSheet = {
+  returns?: ReturnType<typeof import("../director-sample").returnedRanges>;
   sample?: { shotId: string; context: string[]; risks: string[]; uncovered: string[];
     order: boolean; reason: string; estimatedCents?: number };
   direction: string;

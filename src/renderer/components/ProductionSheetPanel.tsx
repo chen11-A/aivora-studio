@@ -44,6 +44,10 @@ export function ProductionSheetPanel({ plan }: { plan: BatchGenerationPlan }) {
     <p>本机处理无云费用。手工网页积分待核，未计入 API 估价。</p>
     {pending && <p role="alert">有改动尚未保存。请保存后重新打开制作单。</p>}
     {notice && <p role="alert">{notice}</p>}
+    {inspecting && sheet.returns?.map(r => <div key={r.revision} className="text-amber-400">
+      优先复看退回范围 {r.label} · 记录 {r.revision}。{r.note}
+      {r.contiguous ? "按原镜组重新审看，不自动指定返修镜。" : "原镜组已变化，请核对顺序。"}
+    </div>)}
     {sample && <div className="rounded-lg border border-[var(--border-subtle)] p-2">
       <strong>建议连看 {sample.context.map(id => sheet.rows.findIndex(r => r.shotId === id) + 1).join(" → ")}</strong>
       <p>{sample.risks.join("、") || "退回复核"} · {sample.reason}</p>

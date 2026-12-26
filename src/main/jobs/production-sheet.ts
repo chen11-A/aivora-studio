@@ -1,7 +1,7 @@
 import { GEMINI_OMNI_VIDEO_MODEL } from "../../shared/types/provider";
 import { requestedSeconds } from "./plan-duration-note";
 import { sampleRisksForShot } from "../../shared/creative-risks";
-import { suggestSample, type SampleOrder } from "../../shared/director-sample";
+import { returnedRanges, suggestSample, type SampleOrder } from "../../shared/director-sample";
 import type { SampleCoverage } from "../../shared/types/creative-decision";
 import { chooseMethod } from "./director-method";
 import { audienceReview } from "../../shared/audience-cues";
@@ -113,10 +113,10 @@ export function productionSheet(
   const center = pick && rows[pick.i];
   const sample = pick && center ? {
     shotId: center.shotId, context: pick.context.map(s => s.shot.id), risks: pick.risks, uncovered: pick.unseen,
-    order: !pick.returned && !pick.order?.skip && !!pick.order?.order,
-    reason: pick.returned ? "该镜已退回，单镜返修后重审" : pick.order?.skip ||
+    order: !pick.order?.skip && !!pick.order?.order,
+    reason: pick.order?.skip ||
       (pick.order?.order ? "仅建议准备中心镜，前后镜不随选" : "本轮不新增订单，优先复用、预演和核对来源"),
-    estimatedCents: pick.returned || pick.order?.skip ? undefined : pick.cost,
+    estimatedCents: pick.order?.skip ? undefined : pick.cost,
   } : undefined;
-  return { sample, direction: style + " · " + direction, rows, remainingCents: budget.remainingCents, frozen: budget.hardFreeze || !!budget.creditsOnly };
+  return { returns: returnedRanges(shots, coverage), sample, direction: style + " · " + direction, rows, remainingCents: budget.remainingCents, frozen: budget.hardFreeze || !!budget.creditsOnly };
 }
