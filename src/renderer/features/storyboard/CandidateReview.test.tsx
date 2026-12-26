@@ -5,8 +5,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Shot, Take } from "@shared/types/domain";
 import { useStudioStore } from "../../store/useStudioStore";
+import { advanceStudioSession } from "../../store/studio-session";
 import { getDesktopClient } from "../../lib/desktop-client";
-import { CandidateReview, failedReview, reviewKey } from "./CandidateReview";
+import { CandidateReview, failedReview, ReviewDraftNotice, reviewKey } from "./CandidateReview";
 
 const target = {
   projectId: "p",
@@ -27,6 +28,7 @@ function render() {
 beforeEach(async () => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  advanceStudioSession();
   localStorage.clear();
   host = document.createElement("div");
   root = createRoot(host);
@@ -126,4 +128,75 @@ it("keeps the unsaved note and never reports success when the project refuses th
   expect(host.textContent).not.toContain("已记录达标");
   expect(el("save-candidate-review").disabled).toBe(false);
   expect(useStudioStore.getState().workspace!.takes[0]!.candidateReview).toBeUndefined();
+});
+
+function typeInto(input: HTMLInputElement | HTMLTextAreaElement, value:string) {
+  act(() => {
+    const proto = input.tagName === "INPUT" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles:true }));
+  });
+}
+
+function switchReview(next: typeof target) {
+  act(() => root.render(<>
+    <ReviewDraftNotice {...next} activeKey={reviewKey(next)} />
+    <CandidateReview key={reviewKey(next)} {...next} seek={seek} changed={changed} />
+  </>));
+}
+
+it("keeps separate unsaved reviews on switching, including an observation still being typed", () => {
+  const other = {...target,take:{...target.take,id:"peer",versionNumber:4,mediaSha256:"b".repeat(64)}};
+  const detail = () => host.querySelector<HTMLInputElement>('[aria-label="实际观察"]')!;
+  const name = () => host.querySelector<HTMLInputElement>('[aria-label="动作名称"]')!;
+  const order = () => host.querySelector<HTMLSelectElement>('[aria-label="观看顺序"]')!;
+  switchReview(target);
+  click("pass-beat-0");
+  click("fail-beat-1");
+  typeInto(host.querySelector("textarea")!, "保留这次停顿");
+  typeInto(detail(), "尚在核对纸角");
+  act(() => [...host.querySelectorAll("button")].find(b=>b.textContent==="记录一次尝试")!.click());
+  typeInto(name(), "抽出信纸");
+  act(() => { order().value="one"; order().dispatchEvent(new Event("change",{bubbles:true})); });
+  switchReview(other);
+  expect(host.querySelector("textarea")!.value).toBe("");
+  expect(detail().value).toBe("");
+  expect(el("review-draft-notice").textContent).toContain("保留这次停顿");
+  typeInto(host.querySelector("textarea")!, "另一版");
+  act(() => root.render(null));
+  switchReview(target);
+  expect(el("pass-beat-0").getAttribute("aria-pressed")).toBe("true");
+  expect(detail().value).toBe("尚在核对纸角");
+  expect(name().value).toBe("抽出信纸");
+  expect(order().value).toBe("one");
+  expect(host.querySelector("textarea")!.value).toBe("保留这次停顿");
+  expect(el("review-draft-notice").textContent).toContain("另一版");
+  switchReview({...target,shot:{...target.shot,visualPrompt:"新动作"}});
+  expect(host.querySelector("textarea")!.value).toBe("");
+  expect(el("review-draft-notice").textContent).toContain("保留这次停顿");
+  act(() => { root.render(null); advanceStudioSession(); });
+  switchReview(target);
+  expect(el("review-draft-notice")).toBeNull();
+  expect(host.querySelector("textarea")!.value).toBe("");
+  expect(getDesktopClient().saveCandidateReview).not.toHaveBeenCalled();
+});
+
+it("does not discard later typing on a delayed receipt or attach it to the newer verdict", async () => {
+  const save = vi.mocked(getDesktopClient().saveCandidateReview);
+  let finish!: () => void;
+  save.mockImplementationOnce(input => new Promise(resolve => {
+    finish=()=>resolve([{...input,revision:1,blocked:false,verdict:{...input,checkedAt:new Date().toISOString()}}]);
+  }));
+  switchReview(target);
+  click("pass-beat-0"); click("pass-beat-1");
+  typeInto(host.querySelector("textarea")!, "提交的内容");
+  await act(async () => el("save-candidate-review").click());
+  act(() => root.render(null));
+  switchReview(target);
+  typeInto(host.querySelector("textarea")!, "还在修改的内容");
+  await act(async () => finish());
+  switchReview({...target,take:useStudioStore.getState().workspace!.takes[0]!});
+  expect(host.querySelector("textarea")!.value).toBe("提交的内容");
+  expect(el("review-draft-notice").textContent).toContain("还在修改的内容");
+  expect(save).toHaveBeenCalledTimes(1);
 });

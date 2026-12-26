@@ -1,6 +1,7 @@
 import { it, expect } from "vitest";
-import { ShotSchema } from "../../shared/types/domain";
-import { tailTiming } from "./flow-tail-plan";
+import { ShotSchema, type ProjectWorkspace, type Take } from "../../shared/types/domain";
+import { reviewContext } from "../../shared/candidate-review-context";
+import { tailSource, tailTiming } from "./flow-tail-plan";
 
 function example() {
   const beats = [
@@ -44,4 +45,18 @@ it("仅余45帧不可承诺九字原速可读，改生成长度不放宽",()=>{
   shot.visibleTextConstraint="读清「小晚，这次，换我等你。爸」";
   expect(()=>tailTiming(shot,3,"left",{mode:"native",startFrame:0})).toThrow(/差 11 帧/);
   expect(()=>tailTiming(shot,4,"left",{mode:"fit"})).toThrow(/差 11 帧/);
+});
+
+it("不带标定摘要也应在取片前拒绝交接帧上的视觉偏差",()=>{
+  const shot=example();
+  const source={takeId:"v",sourceSha:"a".repeat(64)};
+  const take={id:"v",shotId:shot.id,kind:"video",mediaSha256:source.sourceSha,durationSec:4} as Take;
+  take.candidateReview={projectId:"p",episodeId:shot.episodeId,shotId:shot.id,takeId:take.id,
+    mediaSha256:source.sourceSha,blocked:true,revision:1,verdict:{
+      stamp:reviewContext({projectId:"p",shot,take}).stamp,marks:["pass","pass","pass","fail","fail"],
+      note:"动作需返修",screening:"",checkedAt:"2026-12-26T00:00:00.000Z",
+      observations:[{at:2.11,dimension:"视觉",finding:"偏差",detail:"夹点漂移",voice:"未判定"}],
+    }};
+  const ws={project:{id:"p"},takes:[take]} as ProjectWorkspace;
+  expect(()=>tailSource(ws,shot,source)).toThrow(/保留段.*视觉/);
 });

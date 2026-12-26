@@ -3,11 +3,12 @@ import { attemptIssue, attemptText } from "@shared/attempt-review";
 import { ActionAttempts } from "./ActionAttempts";
 import { RepairTriage } from "./RepairTriage";
 import { observationIssue, observationText } from "@shared/observation-check";
-import { ObservedMoments } from "./ObservedMoments";
-import { useState } from "react";
+import { ObservedMoments, type MomentDraft } from "./ObservedMoments";
+import { useLayoutEffect, useRef, useState } from "react";
+import { create } from "zustand";
 import { DirectorAssistantPanel } from "../script/DirectorAssistantPanel";
 import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
-import { captureWorkspaceReply, cleanIpcError } from "../../store/studio-session";
+import { captureWorkspaceReply, cleanIpcError, onStudioSessionReset, studioSessionToken } from "../../store/studio-session";
 import {
   failedReview, mergeCandidateReviews, projectReview, storedVerdict, type Target, type Verdict,
 } from "../../lib/candidate-review";
@@ -23,6 +24,49 @@ function read(target: Target) {
   const stored = review?.verdict;
   return stored?.stamp === stamp && stored.marks.length === beats.length &&
     review?.blocked === stored.marks.includes("fail") ? stored : null;
+}
+
+type Fields = Pick<Verdict, "note" | "screening" | "viewing"> & {
+  marks:string[]; attempts:NonNullable<Verdict["attempts"]>; observations:NonNullable<Verdict["observations"]>;
+  entry?:MomentDraft;
+};
+type Draft = Fields & {
+  projectId:string; episodeId:string; shotId:string; takeId:string; version:number; revision:number;
+};
+
+// Never persist unconfirmed observations or permissions, even in browser storage.
+// The review key binds the media bytes, source version, cut, contract and revision.
+const useDrafts = create<{rows:Map<string,Draft>}>(() => ({rows:new Map()}));
+onStudioSessionReset(() => useDrafts.setState({rows:new Map()}));
+
+function forget(key:string, submitted:Draft) {
+  useDrafts.setState(state => {
+    if (state.rows.get(key) !== submitted) return state;
+    const rows = new Map(state.rows);
+    rows.delete(key);
+    return {rows};
+  });
+}
+
+export function ReviewDraftNotice({ projectId, shot, activeKey }: Pick<Target,"projectId"|"shot"> & {activeKey?:string}) {
+  const drafts = useDrafts(s => s.rows);
+  const pending = [...drafts].filter(([key,d]) => key !== activeKey && d.projectId === projectId &&
+    d.episodeId === shot.episodeId && d.shotId === shot.id);
+  if (!pending.length) return null;
+  return <details className="text-xs space-y-2" data-testid="review-draft-notice">
+    <summary>本镜还有 {pending.length} 份未保存的审片草稿</summary>
+    <p>只在本次打开作品期间保留。回到同版可续写。镜头要求、素材或审片版本变化后，原稿只供核对，授权不会转移。</p>
+    {pending.map(([key,d]) => <details key={key}>
+      <summary>V{d.version} · 审片修订 {d.revision} · 未保存</summary>
+      <p>逐拍 {d.marks.map(m=>m==="pass"?"达标":m==="fail"?"需返修":"未判").join("、")}</p>
+      <p className="whitespace-pre-wrap">{[d.note, observationText(d.observations), attemptText(d.attempts),
+        d.entry?.detail && "尚未加入 · "+d.entry.at+" 秒 · "+d.entry.dimension+" · "+d.entry.finding+" · "+d.entry.detail,
+        d.viewing && d.viewing.reason+" · "+d.viewing.order.map(o=>o.takeId).join(" → "), d.screening].filter(Boolean).join("\n")}</p>
+      <button type="button" className="btn-secondary" onClick={() => {
+        if (window.confirm("放弃这份未保存的审片草稿？已存审片记录不变。")) forget(key,d);
+      }}>放弃这份草稿</button>
+    </details>)}
+  </details>;
 }
 
 function RepairDraft({ target, result }: { target: Target; result?: Verdict }) {
@@ -73,18 +117,35 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
   const { projectId, shot, take } = props;
   const { stamp, beats } = context(props);
   const historical = storedVerdict(props);
-  const [saved, setSaved] = useState<Verdict | null>(() => read(props));
-  const [marks, setMarks] = useState<string[]>(() => saved?.marks ?? beats.map(() => ""));
-  const [note, setNote] = useState(saved?.note ?? "");
-  const [observations, setObservations] = useState(saved?.observations ?? []);
-  const [attempts, setAttempts] = useState(saved?.attempts ?? []);
-  const [viewing, setViewing] = useState(saved?.viewing);
-  const [screening, setScreening] = useState(saved?.screening ?? "");
+  const key = reviewKey(props), session = studioSessionToken();
+  const [receipt, setReceipt] = useState<{key:string; verdict:Verdict}>();
+  const saved = receipt?.key === key ? receipt.verdict : read(props);
+  const activeKey = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    activeKey.current = key;
+    return () => { activeKey.current = null; };
+  }, [key]);
+  const cached = useDrafts(s => s.rows.get(key));
+  const form:Draft = cached ?? {
+    projectId, episodeId:shot.episodeId, shotId:shot.id, takeId:take.id, version:take.versionNumber,
+    revision:projectReview(props)?.revision ?? 0, marks:saved?.marks ?? beats.map(() => ""),
+    note:saved?.note ?? "", observations:saved?.observations ?? [], attempts:saved?.attempts ?? [],
+    viewing:saved?.viewing, screening:saved?.screening ?? "",
+  };
+  const { marks, note, observations, attempts, viewing, screening, entry } = form;
+  function edit(patch:Partial<Fields>) {
+    if (activeKey.current !== key || session !== studioSessionToken()) return;
+    useDrafts.setState(state => {
+      const rows = new Map(state.rows);
+      rows.set(key, {...(rows.get(key) ?? form), ...patch});
+      return {rows};
+    });
+  }
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const win = resolveShotTrimWindow(shot);
-  const dirty = !saved || saved.note !== note || saved.screening !== screening || saved.marks.join() !== marks.join() ||
+  const dirty = !saved || !!entry?.detail.trim() || saved.note !== note || saved.screening !== screening || saved.marks.join() !== marks.join() ||
     JSON.stringify(saved.attempts ?? []) !== JSON.stringify(attempts) ||
     JSON.stringify(saved.viewing) !== JSON.stringify(viewing) ||
     JSON.stringify(saved.observations ?? []) !== JSON.stringify(observations);
@@ -92,7 +153,8 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
   const verified = take.mediaSha256 && /^[a-f0-9]{64}$/i.test(take.mediaSha256);
   const peer = viewing?.order.find(t => t.takeId !== take.id);
   const wrongPeer = peer && (props.peer?.id !== peer.takeId || props.peer.mediaSha256 !== peer.hash);
-  const issue = observationIssue(shot, observations, failed, take.durationSec) ||
+  const issue = (entry?.detail.trim() ? "还有实见内容未加入。请先加入本次审片，或清空这条输入。" : "") ||
+    observationIssue(shot, observations, failed, take.durationSec) ||
     attemptIssue(shot, attempts, failed, take.durationSec, observations) ||
     (wrongPeer ? "另一槽位已换版，请在动作精选中重新选择实际观看顺序，或选择不记录。" : "");
   const ready = verified && !issue && !busy && !saving && marks.every(Boolean) && (!failed || note.trim());
@@ -103,14 +165,14 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
     setError("");
     try {
       const res = await getDesktopClient().inspectShotVisuals({ projectId, shotId: shot.id, candidateTakeId: take.id });
-      if (res.ok) setScreening([res.noteText ?? res.message, ...(res.issues ?? [])].join(" "));
+      if (res.ok) edit({ screening:[res.noteText ?? res.message, ...(res.issues ?? [])].join(" ") });
       else setError(res.message);
     } catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   }
 
   async function save() {
-    if (!ready) return;
+    if (!ready || !dirty || session !== studioSessionToken() || useDrafts.getState().rows.get(key) !== form) return;
     const reply = captureWorkspaceReply();
     setSaving(true);
     try {
@@ -123,12 +185,15 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
       });
       if (!parsed.success) throw new Error("审片资料不完整或过长，请检查意见和逐拍结论。");
       if (!(await flushPendingSaves())) throw new Error("请先保存镜头修改，再保存审片意见。");
-      if (!reply.active() || useStudioStore.getState().workspace?.project.id !== projectId) return;
+      if (!reply.active() || useStudioStore.getState().workspace?.project.id !== projectId ||
+          useDrafts.getState().rows.get(key) !== form) return;
       const reviews = await getDesktopClient().saveCandidateReview(parsed.data);
       const result = reviews.find(r => r.takeId === take.id)?.verdict;
       if (result?.stamp !== stamp) throw new Error("未收到此版的审片记录，请重新打开作品核对。");
       if (!reply.update(ws => mergeCandidateReviews(ws, parsed.data, reviews))) return;
-      setSaved(result);
+      // A newly opened panel may already have newer text under the same key.
+      forget(key, form);
+      setReceipt({key,verdict:result});
       props.changed();
       setError("");
     } catch (e) { setError(cleanIpcError(e, "未能保存审片记录，请检查作品目录。")); }
@@ -145,15 +210,16 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
         <span className="text-[var(--text-muted)]">仅检查连戏和色彩，动作由作者确认</span>
       </div>
       <p>先看原片，记录时码、谁在画内、实际动作和听到的声音。不清楚的地方可写未知。</p>
-      <ObservedMoments rows={observations} onChange={setObservations} seek={props.seek}
+      {cached && <p>本次输入暂存于当前作品会话。点「保存审片结论」后才会写入作品。</p>}
+      <ObservedMoments rows={observations} entry={entry} onChange={(observations,entry) => edit({observations,entry})} seek={props.seek}
         start={win.trimInSec} end={Math.min(win.trimOutSec, take.durationSec ?? win.trimOutSec)} disabled={saving} />
-      <ActionAttempts rows={attempts} change={setAttempts} take={take} peer={props.peer} start={win.trimInSec}
+      <ActionAttempts rows={attempts} change={attempts=>edit({attempts})} take={take} peer={props.peer} start={win.trimInSec}
         end={Math.min(win.trimOutSec, take.durationSec ?? win.trimOutSec)} failed={failed} disabled={saving}
-        viewing={viewing} setViewing={setViewing} now={props.now} seek={props.seek}/>
+        viewing={viewing} setViewing={viewing=>edit({viewing})} now={props.now} seek={props.seek}/>
       {issue && <p role="status">{issue}</p>}
       <textarea data-testid="candidate-review-note" aria-label="审片意见" className="input-field w-full"
         placeholder="先记实见和实听，对照后补充偏差。需返修时必填。" value={note} maxLength={1200}
-        disabled={saving} onChange={e => setNote(e.target.value)} />
+        disabled={saving} onChange={e => edit({note:e.target.value})} />
       <details open={Boolean(saved || historical || screening)}>
       <summary className="cursor-pointer">对照分镜与逐拍要求</summary>
       {screening && <p data-testid="candidate-screening">{screening}</p>}
@@ -174,8 +240,7 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
                 className={button + " shrink-0 aria-pressed:bg-[var(--accent-primary)] aria-pressed:text-white"}
                 onClick={() => {
                   const next = marks.map((v,n) => n === i ? value : v);
-                  if (next[i] !== marks[i]) setAttempts(rows => rows.map(a => ({ ...a, localUse: undefined })));
-                  setMarks(next);
+                  if (next[i] !== marks[i]) edit({marks:next, attempts:attempts.map(a => ({ ...a, localUse: undefined }))});
                 }}>
                 {value === "pass" ? "达标" : "需返修"}
               </button>
@@ -205,5 +270,7 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
 }
 
 export function reviewKey(target: Target) {
-  return context(target).stamp + ":" + (projectReview(target)?.revision ?? 0);
+  return JSON.stringify([studioSessionToken(),target.take.versionNumber,target.take.durationSec,
+    target.take.inkProtection === undefined ? "none" : target.take.inkProtection,
+    context(target).stamp,projectReview(target)?.revision ?? 0]);
 }

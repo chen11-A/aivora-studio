@@ -8,6 +8,8 @@ import { lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { compileContactAction, sampleContactAction } from "../../shared/contact-action";
+import { retainedReviewIssue } from "../../shared/contact-observation";
+import { tailWindow } from "../../shared/reading-plan";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import type { GenerationPlan } from "../../shared/types/jobs";
 import { sha256FileSyncChunked } from "../storage/cas-file";
@@ -110,6 +112,10 @@ function readPng(file: string) {
 export function tailSource(ws: ProjectWorkspace, shot: Shot, source: Pick<TailInput, "takeId" | "sourceSha">) {
   const take = ws.takes.find(t => t.id === source.takeId && t.shotId === shot.id &&
     t.kind === "video" && !t.rejected && t.mediaSha256 === source.sourceSha);
+  if (take?.candidateReview) {
+    const issue=retainedReviewIssue(ws.project.id,shot,take,tailWindow(shot)?.locked ?? 0);
+    if (issue) throw Error(issue);
+  }
   const file = take?.mediaPath && resolveConfinedMediaPath(ws.dirPath, take.mediaPath);
   if (!file || !take?.mediaSha256 || sha256FileSyncChunked(file) !== take.mediaSha256)
     throw new Error("当前视频版本无效或素材已改变。");

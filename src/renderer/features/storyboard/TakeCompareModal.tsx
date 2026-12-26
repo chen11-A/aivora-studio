@@ -1,7 +1,7 @@
 import { PaperInkEditor } from "./PaperInkEditor";
 import { hasRepair } from "@shared/repair-triage";
 import { retakeLabel } from "@shared/retake-credit";
-import { CandidateReview, failedReview, reviewKey } from "./CandidateReview";
+import { CandidateReview, failedReview, reviewKey, ReviewDraftNotice } from "./CandidateReview";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Columns2, Pause, Play, RotateCcw, Star, Trash2 } from "lucide-react";
 import { isVideoMediaPath } from "@shared/media-selection";
@@ -292,6 +292,7 @@ export function TakeCompareModal(props: {
           <PaperInkEditor key={JSON.stringify([projectId,shot.episodeId,shot.id,takeB.id,takeB.mediaSha256])}
             projectId={projectId} episodeId={shot.episodeId} shotId={shot.id} takeId={takeB.id}
             protection={takeB.inkProtection} versions={allShotTakes} version={takeB.versionNumber} sha={takeB.mediaSha256} src={resolveSrc(takeB.mediaPath)!} />}
+        <ReviewDraftNotice projectId={projectId} shot={shot} activeKey={reviewTarget ? reviewKey(reviewTarget) : undefined}/>
         {reviewTarget && <CandidateReview key={reviewKey(reviewTarget)} {...reviewTarget}
           changed={() => refreshReview(n => n + 1)}
           peer={reviewSlot === "A" ? takeB : takeA}

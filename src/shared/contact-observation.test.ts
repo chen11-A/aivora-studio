@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { reviewContext } from "./candidate-review-context";
-import { observedCalibrationIssue, scopeIssue } from "./contact-observation";
+import { observedCalibrationIssue, retainedReviewIssue, scopeIssue } from "./contact-observation";
 import { sameCalibrationSlot, type PageAlignment } from "./spatial-calibration";
 import type { ActionAttempt } from "./types/candidate-video-review";
 import type { ProjectWorkspace, Shot, Take } from "./types/domain";
@@ -42,4 +42,24 @@ it("invalidates a superseded review, a different attempt, an occlusion and a cha
     {dimension:"动作",at:3,finding:"未知",detail:"纸角被挡",voice:"未判定"},
   ];
   expect(observedCalibrationIssue(ws,shot,mark,true)).toContain("遮挡");
+});
+
+it("checks a retained contact even without attempts, while allowing repair of the replacement alone",()=>{
+  const ws=workspace();
+  const take=ws.takes[0]!, review=take.candidateReview!, v=review.verdict!;
+  const cut={...shot,performanceSheet:{beats:["0-2.1s","2.1-3.5s","3.5-4s"].map(timeRange=>({timeRange,action:"核对"}))}} as Shot;
+  v.stamp=reviewContext({projectId:"p",shot:cut,take}).stamp;
+  review.blocked=true;
+  v.marks=["pass","fail","fail"];
+  delete v.attempts;
+  const bare={...mark,sourceSec:50/24,attempt:undefined};
+  v.observations=[{dimension:"动作",at:2.11,finding:"未知",detail:"夹点被挡",voice:"未判定"}];
+  expect(observedCalibrationIssue(ws,cut,bare)).toBeUndefined();
+  expect(observedCalibrationIssue(ws,cut,bare,true)).toContain("未知");
+  expect(retainedReviewIssue("p",cut,take,51)).toContain("保留段");
+  v.observations[0]!.at=51/24;
+  expect(observedCalibrationIssue(ws,cut,bare,true)).toBeUndefined();
+  v.marks[0]="fail";
+  expect(observedCalibrationIssue(ws,cut,bare,true)).toContain("未达标节拍");
+  expect(retainedReviewIssue("p",{...cut,visualPrompt:"已换稿"},take,51)).toContain("过期");
 });
