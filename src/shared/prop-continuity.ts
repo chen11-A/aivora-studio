@@ -4,7 +4,7 @@ import { resolveShotContinuityPlan } from "./shot-seam-helpers";
 import { matchProposedScenesToExisting, matchProposedShotsToExisting } from "./shot-matcher";
 import { stripStoryBeatMarker } from "./story-obligations";
 import { isScreenplayTargetHeader } from "./screenplay-writing";
-import type { ProjectWorkspace, Shot } from "./types/domain";
+import type { ProjectWorkspace, Shot, ShotContinuityPlan } from "./types/domain";
 import type { DirectorProposal } from "./types/jobs";
 
 export type PropContinuityChange = AllowedContinuityChange & {
@@ -90,6 +90,47 @@ const known = (value?: string) => Boolean(value?.trim() && !/^(unknown|未知|�
 const knownHand = (hand?: string) => Boolean(hand && hand !== "unknown" && hand !== "none");
 
 
+// A pair can explain one shot's entrance → exit only. Never search, reorder or splice paths.
+function transferEvidence(
+  ids: ReturnType<typeof propIdentity>, changes: AllowedContinuityChange[],
+  from: PropOwnership, to: PropOwnership, local?: ShotContinuityPlan | null,
+): AllowedContinuityChange[] {
+  const refers = (p: { propName?: string; propAssetId?: string }) =>
+    p.propName === to.propName || (!!to.propAssetId && p.propAssetId === to.propAssetId);
+  const steps = changes.flatMap((c, index) =>
+    c.kind === "prop_transfer" && refers(c) ? [{ index, change: ids.transfer(c) }] : []);
+  // Keep the legacy single transfer rule, including its uncertainty about omitted hands.
+  if (steps.length === 1) {
+    const direct = steps[0]!.change;
+    return direct && transferMatches(direct, from, to) ? [direct] : [];
+  }
+  if (!local || local.allowedChanges !== changes || steps.length !== 2 ||
+      steps[1]!.index !== steps[0]!.index + 1) return [];
+
+  function explicitOwner(list: PropOwnership[] | undefined, expected: PropOwnership) {
+    const owners = list?.filter(refers);
+    const p = owners?.length === 1 ? ids.ownership(owners[0]!) : null;
+    return p && p.propName === to.propName && propKey(p) === propKey(to) &&
+      p.holder === expected.holder && sameHolder(p, expected) &&
+      p.hand !== undefined && p.hand !== "unknown" && p.hand === expected.hand;
+  }
+  if (!explicitOwner(local.continuityIn?.propHolders, from) ||
+      !explicitOwner(local.continuityOut?.propHolders, to)) return [];
+  const first = steps[0]!.change, second = steps[1]!.change;
+  if (!first || !second || !first.toHolder || !known(first.toHolder) || !knownHand(first.toHand) ||
+      !known(first.storyJustification) || !known(second.storyJustification) ||
+      !known(first.summary) || !known(second.summary) ||
+      first.fromHand !== from.hand || second.fromHand !== first.toHand || second.toHand !== to.hand) return [];
+  const middle: PropOwnership = {
+    propName: to.propName, propAssetId: to.propAssetId, holder: first.toHolder,
+    holderAssetId: first.toHolderAssetId, hand: first.toHand,
+  };
+  if ((sameHolder(from, middle) && from.hand === middle.hand) ||
+      (sameHolder(middle, to) && middle.hand === to.hand) ||
+      !transferMatches(first, from, middle) || !transferMatches(second, middle, to)) return [];
+  return [first, second];
+}
+
 export function reviewPropContinuity(
   proposal: DirectorProposal,
   workspace?: ProjectWorkspace | null,
@@ -171,10 +212,11 @@ export function reviewPropContinuity(
             const holderChange = !sameHolder(before.prop, prop);
             const handChange = !holderChange && knownHand(before.prop.hand) && knownHand(prop.hand) && before.prop.hand !== prop.hand;
             if (holderChange || handChange) {
-              const change = changes.map(ids.transfer).find(c => c && transferMatches(c, before.prop, prop));
-              if (change) {
-                entry.basis = change.storyJustification;
-                if (!change.fromHand || !change.toHand) uncertain = true;
+              const local = inside ? (matched?.locked ? saved : shot) : undefined;
+              const proof = transferEvidence(ids, changes, before.prop, prop, local);
+              if (proof.length) {
+                entry.basis = proof.map(c => c.storyJustification).join(" → ");
+                if (proof.some(c => !c.fromHand || !c.toHand)) uncertain = true;
               } else {
                 const from = [before.episode, before.scene, before.shotTitle].filter(Boolean).join(" / ");
                 errors.push({

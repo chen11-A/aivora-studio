@@ -35,7 +35,7 @@ function fixture(raw: string, text = script) {
     catalog: { names: { [model]: model }, fetchedAt: new Date().toISOString(), listedCount: 1,
       imageInputs: { [model]: "unknown" } },
     sessionPayload: {
-      subject: "fixture", clientId: "fixture", scopes: ["openid", "resource.invoke", "chatgpt.tokens.use.direct"],
+      email: null, subject: "fixture", clientId: "fixture", scopes: ["openid", "resource.invoke", "chatgpt.tokens.use.direct"],
       accessToken: "fake-test", refreshToken: "fake-test", expiresAtMs: Date.now() + 3_600_000,
     },
   });

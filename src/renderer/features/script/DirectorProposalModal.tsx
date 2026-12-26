@@ -207,6 +207,15 @@ export function DirectorProposalModal() {
                 }`}
               >
                 <div className="font-medium tabular-nums">{activeProposal.grounding.summary}</div>
+                {hasEndingUncoveredError && (
+                  <details className="mt-1 select-text">
+                    <summary className="cursor-pointer">结尾待核对，展开对照原文和末两镜</summary>
+                    <p>剧本末段摘录　{activeProposal.grounding.endingSnippet || "请回看剧本末段"}</p>
+                    {activeProposal.scenes.flatMap(s => s.shots).slice(-2).map((shot, i) => (
+                      <p key={i}>{shot.title}　{shot.visualPrompt}</p>
+                    ))}
+                  </details>
+                )}
                 {activeProposal.grounding.warnings.slice(0, 3).map((warn, idx) => (
                   <div key={idx} className="opacity-90">
                     • {warn}

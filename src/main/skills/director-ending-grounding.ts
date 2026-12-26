@@ -122,7 +122,7 @@ export function buildScriptFinalBeat(
     .split(/(?<=[。！？!?])/)
     .map((s) => s.trim())
     .filter((s) => normalizeText(s).length >= 3);
-  const visualPhrase = sentences.at(-1) ?? visualText;
+  const visualPhrase = (sentences.at(-1) ?? visualText).replace(/^[”」』]+/, "");
   const snippet = (visualPhrase || lastDialogue).slice(0, 36);
 
   return {
