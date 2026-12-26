@@ -99,7 +99,7 @@ export function registerSeamContinuationIpc(deps: SeamContinuationIpcDeps): void
             const answer = await dialog.showMessageBox(win, {
               type: "question", message: plan.shotTitle + " · 确认向以下服务发送一次？",
               detail: [info.recipient, plan.modelId, "凭据代次 " + info.generation,
-                "预估 $" + (info.quotedCents / 100).toFixed(2), ...info.files, plan.lockedInput.finalPrompt].join("\n"),
+                "预估 $" + (info.quotedCents / 100).toFixed(2), info.notice ?? "", ...info.files, plan.lockedInput.finalPrompt].join("\n"),
               buttons: ["取消", "确认发送"], defaultId: 0, cancelId: 0,
             });
             return answer.response === 1;

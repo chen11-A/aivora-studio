@@ -1,3 +1,6 @@
+import { GEMINI_OMNI_VIDEO_MODEL } from "../../shared/types/provider";
+import { getProjectBudgetSummary } from "./budget-policy";
+import type { SqliteDriver } from "../storage/sqlite-driver";
 import type { GenerationPlan } from "../../shared/types/jobs";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
@@ -50,6 +53,13 @@ function outboundScope(plan: GenerationPlan, snap: LockedProviderSnapshot) {
   return { kinds, paths: [...paths], digests: [...digests], assetIds: [...assetIds] };
 }
 
+function checkQuoteCoverage(db: SqliteDriver, plan: GenerationPlan) {
+  if (plan.modelId !== GEMINI_OMNI_VIDEO_MODEL || plan.kind !== "video") return;
+  const budget = getProjectBudgetSummary(db, plan.projectId);
+  if (budget.maxBudgetCents > 0 || budget.hardFreeze)
+    throw new Error("Omni 仅能预估输出，输入费用和赠金无法核实。在预算上限或冻结状态下不能发送。");
+}
+
 export function bindGeneration(plan: GenerationPlan, projects: ProjectStore, config: GlobalConfigStore) {
   if (!plan.canRun || !plan.providerSnapshotJson || plan.flowExportOnly) return;
   const snap = JSON.parse(plan.providerSnapshotJson) as LockedProviderSnapshot;
@@ -57,9 +67,13 @@ export function bindGeneration(plan: GenerationPlan, projects: ProjectStore, con
   snap.credentialGeneration = config.identity.generation(snap.source, snap.sourceId);
   snap.billingProject = plan.projectId;
   snap.approvedCents = generationQuote(plan, snap);
-  snap.rightsRevision = projects.withProjectDb(plan.projectId, db => assertOutboundRights(db, plan.projectId, scope));
+  snap.rightsRevision = projects.withProjectDb(plan.projectId, db => {
+    checkQuoteCoverage(db, plan);
+    return assertOutboundRights(db, plan.projectId, scope);
+  });
   plan.providerSnapshotJson = JSON.stringify(snap);
   plan.outbound = { kinds: scope.kinds, files: scope.paths, quotedCents: snap.approvedCents,
+    notice: plan.modelId === GEMINI_OMNI_VIDEO_MODEL ? "仅预估视频输出，输入等费用另计，无法核实可用赠金。" : undefined,
     recipient: new URL(snap.baseUrl).origin, generation: snap.credentialGeneration.slice(0, 8) };
 }
 
@@ -82,6 +96,9 @@ export function assertGenerationCurrent(plan: GenerationPlan, snap: LockedProvid
     throw new Error("模型、路由或报价已变化，请重新确认。");
   const problem = lockedModelAvailability(config, snap, plan.kind);
   if (problem) throw new Error(problem);
-  projects.withProjectDb(plan.projectId, db => assertOutboundRights(db, plan.projectId, outboundScope(plan, snap), snap.rightsRevision));
+  projects.withProjectDb(plan.projectId, db => {
+    checkQuoteCoverage(db, plan);
+    assertOutboundRights(db, plan.projectId, outboundScope(plan, snap), snap.rightsRevision);
+  });
   if (Date.now() >= expiresAt) throw new Error("批准已过期，请重新确认。");
 }

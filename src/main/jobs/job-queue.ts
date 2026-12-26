@@ -474,6 +474,10 @@ export class GenerationJobQueue {
     } catch {
       return { ok: false, job, message: "无法核实原单付费身份，请在原账号查单，不会重新生成。" };
     }
+    const query: typeof fetch = (url, init) => {
+      assertBillingIdentity(this.globalConfig, JSON.parse(job.providerSnapshot), job.projectId);
+      return this.fetcher(url, init);
+    };
     const suppliedId = input.remoteTaskId?.trim();
     const storedId = job.remoteTaskId?.trim();
     if (storedId && suppliedId && suppliedId !== storedId) {
@@ -488,9 +492,9 @@ export class GenerationJobQueue {
       return { ok: false, job, message: "缺少远端任务号（remote_task_id），请填入任务号后再查单。" };
     }
 
-    const imageRecovery = await recoverImageResult(input, job, this.projects, this.globalConfig, this.oauth, this.fetcher, this.inFlightStates.has(job.id));
+    const imageRecovery = await recoverImageResult(input, job, this.projects, this.globalConfig, this.oauth, query, this.inFlightStates.has(job.id));
     if (imageRecovery) return imageRecovery;
 
-    return recoverVideoResult(job, taskId, this.projects, this.globalConfig, this.oauth, this.fetcher);
+    return recoverVideoResult(job, taskId, this.projects, this.globalConfig, this.oauth, query);
   }
 }
