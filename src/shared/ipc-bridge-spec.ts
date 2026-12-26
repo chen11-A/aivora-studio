@@ -93,6 +93,7 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   exportProjectArchive: IPC_CHANNELS.EXPORT_ARCHIVE,
   importProjectArchive: IPC_CHANNELS.IMPORT_ARCHIVE,
   recoverProjectFolder: IPC_CHANNELS.RECOVER_PROJECT_FOLDER,
+  relinkArchiveMedia: IPC_CHANNELS.RELINK_ARCHIVE_MEDIA,
   cleanUnreferencedAssets: IPC_CHANNELS.CLEAN_UNREFERENCED_ASSETS,
   previewAssetCleanup: IPC_CHANNELS.PREVIEW_ASSET_CLEANUP,
   listQuarantinedAssets: IPC_CHANNELS.LIST_QUARANTINED_ASSETS,

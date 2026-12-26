@@ -1,3 +1,4 @@
+import { propIdentity } from "../../shared/prop-identity";
 import type { CharacterDisambiguationResolutionResult } from "./director-character-identity";
 import { randomUUID } from "node:crypto";
 
@@ -15,7 +16,7 @@ import { persistSceneLocationZoneInDb } from "./director-apply-continuity";
 
 export function writeProposalScenes({
   valid, matchedScenes, db, input, dirPath, sceneNameToId, matchedByFlatIndex,
-  charNameToId, charResolution, propNameToId, approvedFieldChoices, preservedCharacterAssetIds, now,
+  charNameToId, charResolution, approvedFieldChoices, preservedCharacterAssetIds, now,
 }: {
   valid: DirectorProposal;
   matchedScenes: ReturnType<typeof matchProposedScenesToExisting>;
@@ -37,11 +38,13 @@ export function writeProposalScenes({
   let preservedShotsCount = 0;
   let globalShotIdx = 0;
 
+  const assets = readWorkspaceFromDb(db, input.projectId, dirPath).assets;
+  const ids = propIdentity(assets);
   valid.scenes.forEach((sc, scIdx) => {
     const existingScene = matchedScenes.get(scIdx);
     const scId = existingScene?.id ?? `sc_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
     keptSceneIds.add(scId);
-    const allSceneAssets = readWorkspaceFromDb(db, input.projectId, dirPath).assets.filter(
+    const allSceneAssets = assets.filter(
       (a) => a.kind === "scene",
     );
     const resolveSceneAssetIdByTitle = (rawTitle: string): string | null => {
@@ -96,7 +99,8 @@ export function writeProposalScenes({
     }
     persistSceneLocationZoneInDb(db, scId, sc);
 
-    for (const sh of sc.shots) {
+    for (const proposed of sc.shots) {
+      const sh = structuredClone(proposed);
       const idx = globalShotIdx++;
       const existingShot = matchedByFlatIndex.get(idx);
       const charIds = [
@@ -107,18 +111,28 @@ export function writeProposalScenes({
         ),
       ];
       const extraPropNames = charResolution.extraPropNamesByShotIndex.get(idx) ?? [];
-      const propNames = [
-        ...(sh.continuityIn?.propHolders ?? []).map((p) => p.propName),
-        ...(sh.continuityOut?.propHolders ?? []).map((p) => p.propName),
-        ...extraPropNames,
-      ];
-      const propIds = [
-        ...new Set(
-          propNames
-            .map((n) => propNameToId.get(n.trim()))
-            .filter((id): id is string => Boolean(id)),
-        ),
-      ];
+      const propIds: string[] = [];
+      if (!existingShot?.locked) {
+        for (const snap of [sh.continuityIn, sh.continuityOut]) {
+          if (!snap?.propHolders) continue;
+          snap.propHolders = snap.propHolders.map(p => {
+            const bound = ids.ownership(p);
+            if (!bound) throw new Error("道具或持有人同名或 ID 不匹配，请先核对「" + p.propName + "」的双方身份。");
+            if (bound.propAssetId && !propIds.includes(bound.propAssetId)) propIds.push(bound.propAssetId);
+            return bound;
+          });
+        }
+        if (sh.allowedChanges) sh.allowedChanges = sh.allowedChanges.map(change => {
+          const bound = ids.transfer(change);
+          if (!bound) throw new Error("道具交接双方或道具 ID 不明确，暂不能采用。");
+          return bound;
+        });
+        for (const name of extraPropNames) {
+          const id = ids.identify("prop", name);
+          if (id === null) throw new Error("多件道具同名，请先明确「" + name + "」的身份。");
+          if (id && !propIds.includes(id)) propIds.push(id);
+        }
+      }
       const hasDlg = Boolean(sh.dialogue.trim());
       const cleanSpeaker = sh.speaker.trim();
       const speakerStatus =

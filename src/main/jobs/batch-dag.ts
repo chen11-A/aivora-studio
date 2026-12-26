@@ -1,3 +1,4 @@
+import { relationTailPolicy } from "../../shared/relation-tail-policy";
 import { resolveShotEffectiveZone } from "../../shared/continuity-validator";
 import { resolveShotSeamState } from "../../shared/shot-seam-helpers";
 import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
@@ -62,7 +63,7 @@ export function buildBatchVideoTopologicalGraph(
     const prev = epShots[i]!;
     const cur = epShots[i + 1]!;
     if (!planShotIds.has(prev.id) || !planShotIds.has(cur.id)) continue;
-    if (!areSameSceneAndZone(ws, prev, cur)) continue;
+    if (!areSameSceneAndZone(ws, prev, cur) || relationTailPolicy(ws, cur, prev)?.allowTail === false) continue;
 
     const curUpstream = resolveShotSeamState(cur)?.upstreamSeam;
     const isTailMatchEdge =

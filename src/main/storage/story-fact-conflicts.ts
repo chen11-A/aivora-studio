@@ -1,3 +1,4 @@
+import { propIdentity } from "../../shared/prop-identity";
 import { createHash } from "node:crypto";
 import { resolveStoryEntityLabel } from "../../shared/story-fact-prompt";
 import { resolveShotContinuityPlan } from "../../shared/shot-seam-helpers";
@@ -109,8 +110,16 @@ export function evaluateStoryFactConflicts(
 
   // 1. Prop possession checks against continuityIn.propHolders and bound props
   const continuityIn = resolveShotContinuityPlan(shot)?.continuityIn;
-  for (const obs of continuityIn?.propHolders ?? []) {
-    const matchedProp = projection.props.find((prop) => entitiesMatch(ws, prop.object, obs.propName));
+  const ids = propIdentity(ws.assets);
+  for (const raw of continuityIn?.propHolders ?? []) {
+    const obs = ids.ownership(raw);
+    if (!obs) {
+      pushConflict({ key: "prop:" + raw.propName, kind: "prop_holder", provenance: null,
+        expected: "唯一可核实的道具及持有人", actual: raw.holder,
+        summary: "道具「" + raw.propName + "」或持有人同名或 ID 已失效，请核对归属。" });
+      continue;
+    }
+    const matchedProp = projection.props.find((prop) => entitiesMatch(ws, prop.object, obs.propAssetId ?? obs.propName));
     if (!matchedProp) continue;
     const propLabel = displayEntity(ws, matchedProp.object);
     if (matchedProp.status === "conflict") {
@@ -126,7 +135,7 @@ export function evaluateStoryFactConflicts(
     }
     if (matchedProp.status === "known" && matchedProp.holder) {
       const expectedHolder = displayEntity(ws, matchedProp.holder);
-      if (!entitiesMatch(ws, matchedProp.holder, obs.holder)) {
+      if (!entitiesMatch(ws, matchedProp.holder, obs.holderAssetId ?? obs.holder)) {
         pushConflict({
           key: `prop:${matchedProp.object}:holder`,
           kind: "prop_holder",
@@ -207,7 +216,7 @@ export function evaluateStoryFactConflicts(
         (projection.beforeOrder !== null && record.storyOrder >= projection.beforeOrder)) continue;
     if (event.sourceShotId !== shot.id &&
         !shot.propAssetIds?.some(id => entitiesMatch(ws, event.object, id)) &&
-        !continuityIn?.propHolders?.some(item => entitiesMatch(ws, event.object, item.propName)) &&
+        !continuityIn?.propHolders?.some(item => entitiesMatch(ws, event.object, item.propAssetId ?? item.propName)) &&
         !(event.subject && speakers.some(line => line.text.includes(event.subject)))) continue;
     pushConflict({
       key: record.id, kind: "source_stale", expected: "有效的已采用画面依据", actual: "采用版本或来源变化",

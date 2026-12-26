@@ -68,9 +68,15 @@ function rowToRelation(row: ShotRelationRow): ShotRelation {
     exceptionReason: row.exception_reason ?? "",
     evidenceKind,
     ...evidence(row.evidence_note ?? ""),
+    ...(!isShotRelationType(row.relation_type) ? { reviewBasis: undefined } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+export function workspaceShotRelations(db: import("./sqlite-driver").SqliteDriver, projectId: string) {
+  if (!db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shot_relations'")) return [];
+  return db.all<ShotRelationRow>("SELECT * FROM shot_relations WHERE project_id=? ORDER BY created_at,id", projectId).map(rowToRelation);
 }
 
 export function listShotRelations(

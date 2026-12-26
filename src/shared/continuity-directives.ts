@@ -1,3 +1,4 @@
+import { sameProp, sameHolder } from "./prop-identity";
 import type { LightState, ShotContinuitySnapshot } from "./types/continuity";
 import type { ProjectWorkspace, Shot } from "./types/domain";
 import { isKnownValue, resolveShotEffectiveZone } from "./continuity-validator";
@@ -139,7 +140,7 @@ export function compileConcreteContinuityDirectives(
   const propTransfers = changes.filter((c) => c.kind === "prop_transfer");
   const propNotes: string[] = [];
   for (const p of inProps) {
-    const outMatch = outProps.find((o) => o.propName === p.propName);
+    const outMatch = outProps.find((o) => sameProp(o, p));
     const describe = (item: typeof p) => {
       const hand = item.hand === "left" ? "左手" : item.hand === "right" ? "右手"
         : item.hand === "both" ? "双手" : "";
@@ -149,7 +150,7 @@ export function compileConcreteContinuityDirectives(
       propNotes.push(`${p.propName}开场由${describe(p)}持有`);
       continue;
     }
-    const ownership = outMatch.holder !== p.holder
+    const ownership = !sameHolder(outMatch, p)
       ? `${p.propName}开场由${p.holder}持有，收镜交到${outMatch.holder}手上`
       : `${p.propName}始终由${p.holder}持有`;
     const details = describe(p) === p.holder && describe(outMatch) === outMatch.holder
@@ -157,7 +158,7 @@ export function compileConcreteContinuityDirectives(
     propNotes.push(ownership + details);
   }
   for (const outP of outProps) {
-    if (!inProps.some((i) => i.propName === outP.propName)) {
+    if (!inProps.some((i) => sameProp(i, outP))) {
       propNotes.push(`收镜时${outP.propName}由${outP.holder}持有`);
     }
   }

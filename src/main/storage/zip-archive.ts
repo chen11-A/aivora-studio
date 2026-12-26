@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { finished } from "node:stream/promises";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
 import {
   copyFile,
@@ -119,12 +121,14 @@ async function collectMountedFiles(
   return entries;
 }
 
-async function computeFileCrc32(filePath: string): Promise<number> {
+async function computeFileCrc32(filePath: string) {
+  const hash = createHash("sha256");
   let checksum = 0;
   for await (const chunk of createReadStream(filePath, { highWaterMark: STREAM_CHUNK_BYTES })) {
+    hash.update(chunk as Buffer);
     checksum = crc32(chunk as Buffer, checksum) >>> 0;
   }
-  return checksum >>> 0;
+  return { checksum: checksum >>> 0, sha: hash.digest("hex") };
 }
 
 /**
@@ -135,23 +139,25 @@ async function computeFileCrc32(filePath: string): Promise<number> {
 export async function writeProjectZip(
   source: string | ReadonlyArray<ZipVirtualMount>,
   outputZipPath: string,
-  options?: { forceZip64?: boolean },
+  options?: { forceZip64?: boolean; actual?: ReadonlyMap<string, string | null> },
 ): Promise<void> {
   const mounts: ReadonlyArray<ZipVirtualMount> =
     typeof source === "string" ? [{ zipPrefix: "", diskPath: source }] : source;
   const files = await collectMountedFiles(mounts);
+  const names = new Set(files.map(f => f.rel));
+  for (const [name, sha] of options?.actual ?? [])
+    if (names.has(name) !== (sha !== null)) failArchive("归档期间素材发生增减，请重试：" + name);
   const target = path.resolve(outputZipPath);
   await mkdir(path.dirname(target), { recursive: true });
 
   const tempDir = await mkdtemp(path.join(path.dirname(target), ".aivora-zip-"));
   const tempZip = path.join(tempDir, "archive.zip");
+  const out = createWriteStream(tempZip);
+  const closed = finished(out);
+  void closed.catch(() => undefined);
   try {
-    const out = createWriteStream(tempZip);
-    const writeBuf = (buf: Buffer) =>
-      new Promise<void>((resolveWrite, rejectWrite) => {
-        if (out.write(buf)) resolveWrite();
-        else out.once("drain", resolveWrite).once("error", rejectWrite);
-      });
+    const writeBuf = (buf: Buffer) => new Promise<void>((resolveWrite, rejectWrite) =>
+      out.write(buf, error => error ? rejectWrite(error) : resolveWrite()));
 
     const centralRecords: Buffer[] = [];
     let offset = 0n;
@@ -160,7 +166,10 @@ export async function writeProjectZip(
     for (const entry of files) {
       const nameBuf = Buffer.from(entry.rel, "utf8");
       const sizeBig = BigInt(entry.size);
-      const checksum = entry.size > 0 ? await computeFileCrc32(entry.full) : 0;
+      const { checksum, sha } = await computeFileCrc32(entry.full);
+      const expected = options?.actual?.get(entry.rel);
+      if (expected && expected !== sha) failArchive("归档前素材已更换：" + entry.rel);
+      const streamed = createHash("sha256");
       const entryZip64 =
         Boolean(options?.forceZip64) ||
         sizeBig >= BigInt(UINT32_MAX) ||
@@ -195,13 +204,12 @@ export async function writeProjectZip(
       if (entry.size > 0) {
         for await (const chunk of createReadStream(entry.full, { highWaterMark: STREAM_CHUNK_BYTES })) {
           const buf = chunk as Buffer;
+          streamed.update(buf);
           streamedBytes += buf.length;
           await writeBuf(buf);
         }
       }
-      if (streamedBytes !== entry.size) {
-        failArchive(`归档期间文件大小发生变化：${entry.rel}`);
-      }
+      if (streamedBytes !== entry.size || streamed.digest("hex") !== sha) failArchive("归档期间文件内容发生变化：" + entry.rel);
 
       let cdExtra: Buffer = Buffer.alloc(0);
       if (entryZip64) {
@@ -271,9 +279,10 @@ export async function writeProjectZip(
     eocd.writeUInt32LE(offset >= BigInt(UINT32_MAX) ? UINT32_MAX : Number(offset), 16);
     await writeBuf(eocd);
 
-    await new Promise<void>((res, rej) => out.end(() => res()).once("error", rej));
+    out.end(); await closed;
     await rename(tempZip, target);
   } finally {
+    out.destroy(); await closed.catch(() => undefined);
     await rm(tempDir, { recursive: true, force: true });
   }
 }

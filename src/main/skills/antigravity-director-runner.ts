@@ -27,7 +27,7 @@ const continuity = object({
   locationZoneLabel: str, excludedZoneLabels: strings,
   characters: array(object({ characterName: str, position: str, facing: str, posture: str },
     ["characterName", "position"])),
-  propHolders: array(object({ propName: str, holder: str,
+  propHolders: array(object({ propName: str, holder: str, propAssetId: str, holderAssetId: str,
     hand: enumString(["left", "right", "both", "none", "unknown"]), state: str },
     ["propName", "holder"])),
   lights: array(object({ fixture: str,
@@ -38,6 +38,9 @@ const continuity = object({
 const allowedChange = object({
   kind: enumString(["zone_change", "light_change", "prop_transfer", "position_change", "other"]),
   summary: str, storyJustification: str, fromValue: str, toValue: str,
+  propAssetId: str, fromHolderAssetId: str, toHolderAssetId: str,
+  fromHand: enumString(["left", "right", "both", "none", "unknown"]),
+  toHand: enumString(["left", "right", "both", "none", "unknown"]),
   propName: str, fromHolder: str, toHolder: str, fixture: str,
 }, ["kind", "summary", "storyJustification"]);
 const shot = object({

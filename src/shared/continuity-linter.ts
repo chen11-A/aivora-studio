@@ -1,3 +1,4 @@
+import { sameProp, sameHolder, transferMatches } from "./prop-identity";
 import { resolveShotContinuityPlan } from "./shot-seam-helpers";
 import type { Shot } from "./types/domain";
 import type { ShotContinuitySnapshot } from "./types/continuity";
@@ -104,20 +105,17 @@ export function runZeroTokenContinuityLint(params: {
     const prevOut: ShotContinuitySnapshot | null = resolveShotContinuityPlan(prevShot)?.continuityOut ?? null;
     const currIn: ShotContinuitySnapshot | null = resolveShotContinuityPlan(shot)?.continuityIn ?? null;
     if (prevShot && prevShot.sceneId === shot.sceneId && prevOut && currIn) {
-      const allowedText = (shot.performanceSheet?.allowedChanges ?? [])
-        .map((c) => `${c.kind} ${c.propName ?? ""} ${c.summary}`)
-        .join(" ");
+      const allowed = shot.performanceSheet?.allowedChanges ?? [];
       for (const prevProp of prevOut.propHolders ?? []) {
-        const nextProp = (currIn.propHolders ?? []).find((p) => p.propName === prevProp.propName);
+        const nextProp = (currIn.propHolders ?? []).find((p) => sameProp(p, prevProp));
         if (!nextProp) continue;
         const prevTag = `${prevProp.holder}:${prevProp.hand ?? "unknown"}`;
         const nextTag = `${nextProp.holder}:${nextProp.hand ?? "unknown"}`;
         if (
-          prevTag !== nextTag &&
+          (prevTag !== nextTag || !sameHolder(prevProp, nextProp)) &&
           prevProp.holder !== "unknown" &&
           nextProp.holder !== "unknown" &&
-          !allowedText.includes(prevProp.propName) &&
-          !/交接|递|接过|换手|夺/.test(prompt)
+          !allowed.some(change => transferMatches(change, prevProp, nextProp))
         ) {
           issues.push({
             code: "PROP_HAND_TELEPORT",

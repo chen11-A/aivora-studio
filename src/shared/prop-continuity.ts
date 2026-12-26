@@ -1,3 +1,4 @@
+import { propIdentity, propKey, sameHolder, transferMatches } from "./prop-identity";
 import type { AllowedContinuityChange, ContinuityValidationError, PropOwnership } from "./types/continuity";
 import { resolveShotContinuityPlan } from "./shot-seam-helpers";
 import { matchProposedScenesToExisting, matchProposedShotsToExisting } from "./shot-matcher";
@@ -22,7 +23,7 @@ type Evidence = {
 };
 const handNames = { left: "左手", right: "右手", both: "双手", none: "未手持", unknown: "手别未知" };
 function state(prop: PropOwnership) {
-  return prop.holder + " · " + handNames[prop.hand ?? "unknown"];
+  return prop.holder + (prop.holderAssetId ? " (" + prop.holderAssetId + ")" : "") + " · " + handNames[prop.hand ?? "unknown"];
 }
 const current = "现时";
 
@@ -45,7 +46,8 @@ function scriptTimes(script: string) {
     });
 }
 
-function priorEpisodes(ws: ProjectWorkspace, episodeId: string, names: Set<string>) {
+function priorEpisodes(ws: ProjectWorkspace, episodeId: string, names: Set<string>, ambiguity: () => void) {
+  const ids = propIdentity(ws.assets);
   const target = ws.episodes.find((e) => e.id === episodeId);
   const previous = new Map<string, Observation>();
   if (!target || !names.size) return previous;
@@ -58,11 +60,16 @@ function priorEpisodes(ws: ProjectWorkspace, episodeId: string, names: Set<strin
       if (!source || paragraph === undefined || times[paragraph] !== current) continue;
       const saved = resolveShotContinuityPlan(shot);
       // An entrance with no exit is not a confirmed carry into another episode.
-      for (const prop of saved?.continuityIn?.propHolders ?? []) previous.delete(prop.propName);
-      for (const prop of saved?.continuityOut?.propHolders ?? []) {
-        if (!names.has(prop.propName)) continue;
-        if (!known(prop.holder)) previous.delete(prop.propName);
-        else previous.set(prop.propName, { prop, episode: ep.title, scene: source.title, shotTitle: shot.title });
+      for (const [edge, list] of [["in", saved?.continuityIn], ["out", saved?.continuityOut]] as const) {
+        for (const raw of list?.propHolders ?? []) {
+          if (!names.has(raw.propName)) continue;
+          const prop = ids.ownership(raw);
+          if (!prop) {
+            ambiguity();
+            for (const [key, prev] of previous) if (prev.prop.propName === raw.propName) previous.delete(key);
+          } else if (edge === "in" || !known(prop.holder)) previous.delete(propKey(prop));
+          else previous.set(propKey(prop), { prop, episode: ep.title, scene: source.title, shotTitle: shot.title });
+        }
       }
     }
   }
@@ -82,23 +89,6 @@ function preservedShots(proposal: DirectorProposal, ws?: ProjectWorkspace | null
 const known = (value?: string) => Boolean(value?.trim() && !/^(unknown|未知|不明)$/i.test(value.trim()));
 const knownHand = (hand?: string) => Boolean(hand && hand !== "unknown" && hand !== "none");
 
-function matchingChange(
-  from: PropOwnership,
-  to: PropOwnership,
-  changes: PropContinuityChange[],
-) {
-  return changes.find(
-    (change) =>
-      change.kind === "prop_transfer" &&
-      Boolean(change.storyJustification?.trim()) &&
-      change.propName === to.propName &&
-      change.fromHolder === from.holder &&
-      change.toHolder === to.holder &&
-      (!knownHand(from.hand) || !change.fromHand || change.fromHand === from.hand) &&
-      (!knownHand(to.hand) || !change.toHand || change.toHand === to.hand) &&
-      (from.holder !== to.holder || (change.fromHand === from.hand && change.toHand === to.hand)),
-  );
-}
 
 export function reviewPropContinuity(
   proposal: DirectorProposal,
@@ -119,12 +109,14 @@ export function reviewPropContinuity(
   )));
   if (!names.size) return { status: "unknown", knowledgeStatus: "not_evaluated", errors, evidence };
   const matches = preservedShots(proposal, workspace, episodeId);
-  const present = workspace && episodeId ? priorEpisodes(workspace, episodeId, names) : new Map<string, Observation>();
+  let uncertain = false;
+  const ids = propIdentity(workspace?.assets);
+  const present = workspace && episodeId ? priorEpisodes(workspace, episodeId, names, () => { uncertain = true; }) : new Map<string, Observation>();
   for (const { prop, shotTitle, scene, episode: source } of present.values()) {
     evidence.push({ episode: source, scene, shot: shotTitle, timeline: current, propName: prop.propName, edge: "前集", state: state(prop) });
   }
   const lines = new Map<string, Map<string, Observation>>([[current, present]]);
-  let uncertain = false;
+
   let observed = false;
   let flatIndex = 0;
   for (const scene of proposal.scenes) {
@@ -146,27 +138,40 @@ export function reviewPropContinuity(
       const label = episode?.title ?? proposal.targetEpisodeTitle ?? "";
       for (const [edge, props] of [["入", incoming], ["出", outgoing]] as const) {
         const seen = new Map<string, PropOwnership>();
-        for (const prop of props) {
+        for (const raw of props) {
+          const prop = ids.ownership(raw);
+          if (!prop) {
+            uncertain = true;
+            evidence.push({ episode: label, scene: scene.title, shot: title, timeline, edge,
+              propName: raw.propName, state: state(raw), basis: "同名或无效素材 ID，待核对双方身份" });
+            for (const [key, prev] of previous) if (prev.prop.propName === raw.propName) previous.delete(key);
+            continue;
+          }
+          const key = propKey(prop);
+          const matches = (p: PropOwnership) => {
+            const bound = ids.ownership(p);
+            return !!bound && propKey(bound) === key;
+          };
           const entry: Evidence = { episode: label, scene: scene.title, shot: title, timeline, edge,
-            propName: prop.propName, state: state(prop) };
+            propName: prop.propName + (prop.propAssetId ? " (" + prop.propAssetId + ")" : ""), state: state(prop) };
           evidence.push(entry);
-          const duplicate = seen.get(prop.propName);
+          const duplicate = seen.get(key);
           if (duplicate && state(duplicate) !== state(prop)) {
             errors.push({ code: "UNDECLARED_PROP_TRANSFER", sceneTitle: scene.title, shotTitle: title,
               message: "「" + title + "」" + edge + "镜同时记有两种「" + prop.propName + "」归属，请核对。" });
           }
-          seen.set(prop.propName, prop);
-          const before = previous.get(prop.propName);
-          const inside = edge === "出" && incoming.some((p) => p.propName === prop.propName);
+          seen.set(key, prop);
+          const before = previous.get(key);
+          const inside = edge === "出" && incoming.some(matches);
           if (!known(prop.holder) || !knownHand(prop.hand)) uncertain = true;
           else observed = true;
           if (edge === "出" && !inside) uncertain = true;
-          if (edge === "入" && !outgoing.some((p) => p.propName === prop.propName)) uncertain = true;
+          if (edge === "入" && !outgoing.some(matches)) uncertain = true;
           if (before && known(before.prop.holder) && known(prop.holder)) {
-            const holderChange = before.prop.holder !== prop.holder;
+            const holderChange = !sameHolder(before.prop, prop);
             const handChange = !holderChange && knownHand(before.prop.hand) && knownHand(prop.hand) && before.prop.hand !== prop.hand;
             if (holderChange || handChange) {
-              const change = matchingChange(before.prop, prop, changes);
+              const change = changes.map(ids.transfer).find(c => c && transferMatches(c, before.prop, prop));
               if (change) {
                 entry.basis = change.storyJustification;
                 if (!change.fromHand || !change.toHand) uncertain = true;
@@ -181,8 +186,8 @@ export function reviewPropContinuity(
               }
             }
           }
-          if (known(prop.holder) && (knownHand(prop.hand) || before?.prop.holder !== prop.holder)) {
-            previous.set(prop.propName, { prop, shotTitle: title, scene: scene.title, episode: label });
+          if (known(prop.holder) && (knownHand(prop.hand) || !before || !sameHolder(before.prop, prop))) {
+            previous.set(key, { prop, shotTitle: title, scene: scene.title, episode: label });
           }
         }
       }

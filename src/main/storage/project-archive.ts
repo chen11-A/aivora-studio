@@ -83,7 +83,8 @@ export async function exportProjectArchive(
     validateArchiveSkillManifest(stage);
     const snapshot = openSqlite(cleanDbPath, { readOnly: true });
     let issues: ArchiveMediaIssue[];
-    try { issues = inspectArchiveMedia(snapshot, projectDir); } finally { snapshot.close(); }
+    const actual = new Map<string, string | null>();
+    try { issues = inspectArchiveMedia(snapshot, projectDir, { actual }); } finally { snapshot.close(); }
     const damaged = issues.filter((issue) => issue.kind !== "unverified");
     if (damaged.length && !options?.allowDamaged) throw new Error(`[DAMAGED_CONFIRM]${JSON.stringify(damaged)}`);
     if (damaged.length && options?.expectedDamage && options.expectedDamage !== JSON.stringify(damaged)) throw new Error("素材损坏清单已变化，请重新预览后再导出。");
@@ -93,7 +94,7 @@ export async function exportProjectArchive(
         { zipPrefix: "", diskPath: stage },
         ...(existsSync(assetsSrc) ? [{ zipPrefix: "assets", diskPath: assetsSrc }] : []),
       ],
-      resolve(outputZipPath),
+      resolve(outputZipPath), { actual },
     );
     return { issues, rescue: damaged.length > 0 };
   } finally {

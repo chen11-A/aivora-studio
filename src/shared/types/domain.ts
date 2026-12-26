@@ -33,7 +33,6 @@ export {
 } from "./v24-cinematics";
 export const AspectRatioSchema = z.enum(["16:9", "9:16"]);
 export type AspectRatio = z.infer<typeof AspectRatioSchema>;
-
 export const StageIdSchema = z.enum(["script", "cast", "storyboard", "editor", "delivery"]);
 export type StageId = z.infer<typeof StageIdSchema>;
 
@@ -400,6 +399,7 @@ export const ProjectWorkspaceSchema = z.object({
   jobs: z.array(JobSchema),
   endFrameCandidates: z.array(z.object({ shotId: z.string(), episodeId: z.string(), mediaPath: z.string(), mediaSha256: z.string() })).optional(),
   deliveryRecords: z.array(FormalDeliveryRecordSchema).optional(),
+  shotRelations: z.array(z.custom<import("../shot-relations").ShotRelation>()).optional(),
   firstFrameCriticalReviews: z.record(z.string()).optional(),
   signedOffEpisodeDigests: z.record(z.string()).optional(),
 });

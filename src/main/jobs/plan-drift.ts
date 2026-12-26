@@ -238,6 +238,9 @@ export function detectGenerationPlanDrift(
   if (plan.kind === "video" && shot.durationSec !== locked.durationSec) reasons.push("时长");
   if (ws.project.aspectRatio !== locked.aspectRatio) reasons.push("画幅比例");
 
+  if ((plan.kind === "image" || plan.kind === "video") &&
+      locked.upstreamAdoptedTake?.relationBasis !== resolveUpstreamAdoptedTakeForShot(ws, shot, false)?.relationBasis)
+    reasons.push("镜头关系或依据");
   // Detect continuity directive or upstream adopted take/trim drift
   if (locked.continuityDirectives !== undefined) {
     const epShots = ws.shots

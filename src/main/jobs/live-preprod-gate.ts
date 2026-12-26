@@ -1,3 +1,4 @@
+import { relationTailPolicy } from "../../shared/relation-tail-policy";
 import { isKlingV3OrLater } from "../providers/kling-adapter";
 import { clampSeedanceDurationSec } from "../providers/seedance-adapter";
 import { hasNoVisiblePeople } from "../../shared/prompt-compiler-focus";
@@ -331,7 +332,7 @@ export function evaluateLivePreprodForShot(params: {
   });
 
   // 1. Evaluate deterministic episode continuity chain (anatomical side vs screen side + continuous_tail)
-  const chainInput: ContinuityShotInput[] = epShots.map((s) => {
+  const chainInput: ContinuityShotInput[] = epShots.map((s, index) => {
     const sc = sceneById.get(s.sceneId);
     const zone = resolveShotEffectiveZone(workspace, s, "in");
     const resolvedScene = resolveShotSceneAsset(workspace, s);
@@ -349,6 +350,7 @@ export function evaluateLivePreprodForShot(params: {
       locationName: locName,
       visibleCharacters,
       cameraMove: s.cameraMove,
+      explicitTransition: relationTailPolicy(workspace, s, epShots[index - 1])?.transition,
     };
   });
   const decisions = evaluateShotContinuityChain(chainInput);
@@ -432,8 +434,10 @@ export function evaluateLivePreprodForShot(params: {
       (prevZone?.zoneLabel && curZone.zoneLabel && prevZone.zoneLabel !== curZone.zoneLabel) ||
       (prevZone?.zoneLabel && curZone.excludedZoneLabels.includes(prevZone.zoneLabel)),
   );
+  const relation = relationTailPolicy(workspace, shot, prevShot);
+  if (relation) suffixParts.push(relation.message);
   const effectiveInheritTailFromShotId =
-    myDecision?.inheritTailFromShotId && !crossZoneConflict ? myDecision.inheritTailFromShotId : null;
+    myDecision?.inheritTailFromShotId && !crossZoneConflict && relation?.allowTail !== false ? myDecision.inheritTailFromShotId : null;
 
   if (myDecision) {
     if (myDecision.anatomicalSide !== "unspecified") {
@@ -441,7 +445,7 @@ export function evaluateLivePreprodForShot(params: {
         `身体物理侧锁定:${myDecision.anatomicalSide}（银幕位置:${myDecision.screenSide}，反打严禁左右手镜像翻转）`,
       );
     }
-    if (effectiveInheritTailFromShotId && prevShot) {
+    if (effectiveInheritTailFromShotId && prevShot && !relation) {
       suffixParts.push(
         `承接前镜动作末态（前镜「${prevShot.title}」：${prevShot.visualPrompt.slice(0, 60)}）`,
       );

@@ -21,6 +21,8 @@ export const CharacterBlockingSchema = z.object({
 export type CharacterBlocking = z.infer<typeof CharacterBlockingSchema>;
 
 export const PropOwnershipSchema = z.object({
+  propAssetId: z.string().trim().min(1).max(140).optional(),
+  holderAssetId: z.string().trim().min(1).max(140).optional(),
   propName: z.string().trim().min(1).max(60),
   holder: z.string().trim().min(1).max(80).default("unknown"),
   hand: ContinuityHandSchema.optional(),
@@ -57,6 +59,9 @@ export const AllowedContinuityChangeKindSchema = z.enum([
 export type AllowedContinuityChangeKind = z.infer<typeof AllowedContinuityChangeKindSchema>;
 
 export const AllowedContinuityChangeSchema = z.object({
+  propAssetId: z.string().trim().min(1).max(140).optional(),
+  fromHolderAssetId: z.string().trim().min(1).max(140).optional(),
+  toHolderAssetId: z.string().trim().min(1).max(140).optional(),
   kind: AllowedContinuityChangeKindSchema,
   summary: z.string().trim().min(1).max(200),
   storyJustification: z.string().trim().max(240).optional(),
@@ -98,6 +103,8 @@ export type ContinuityValidationError = {
 };
 
 export type UpstreamAdoptedTakeSnapshot = {
+  relationBasis?: string;
+  relationForbidsTail?: boolean;
   shotId: string;
   shotTitle: string;
   takeId: string | null;

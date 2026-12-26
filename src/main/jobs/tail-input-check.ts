@@ -10,7 +10,7 @@ export function checkTailInput(dir: string, shot: Shot, frame: Take | null, upst
   const targetFrameTakeId = (seam as { targetFrameTakeId?: string } | undefined)?.targetFrameTakeId;
   if (frame.id !== targetFrameTakeId && !frame.providerInfo.startsWith("承接上镜尾帧")) return null;
   const reason = "当前首帧与上一镜的采用版本、裁点或画面不一致。请重新抽取上一镜末帧，或另选本镜首帧。";
-  if (!seam || !upstream?.sameZone || upstream.seamStatus !== "aligned" ||
+  if (!seam || !upstream?.sameZone || upstream.relationForbidsTail || upstream.seamStatus !== "aligned" ||
       !upstream.takeId || upstream.shotId !== seam.sourceShotId || upstream.takeId !== seam.sourceTakeId ||
       upstream.takeVersion !== seam.sourceTakeVersion || upstream.trimInSec !== seam.sourceTrimInSec ||
       upstream.trimOutSec !== seam.sourceTrimOutSec || !upstream.mediaSha256 ||

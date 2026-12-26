@@ -1,3 +1,4 @@
+import { relationTailPolicy } from "./relation-tail-policy";
 import { reviewPropContinuity } from "./prop-continuity";
 import { resolveActiveVisualTake, resolveShotTrimWindow } from "./media-selection";
 import { resolveShotContinuityPlan, resolveShotSeamState } from "./shot-seam-helpers";
@@ -283,9 +284,10 @@ export function resolveUpstreamAdoptedTakeForShot(
   const recordedSeam = resolveShotSeamState(shot)?.upstreamSeam;
   const recordedMatchesPrev = Boolean(recordedSeam && recordedSeam.sourceShotId === prevShot.id);
   const wantsTail = Boolean(
-    inheritTailRequested || shot.seamTransitionType === "tail_match" || recordedMatchesPrev,
+    inheritTailRequested || prevShot.seamTransitionType === "tail_match" || recordedMatchesPrev,
   );
-  const usedTailAnchor = sameZone && wantsTail;
+  const relation = relationTailPolicy(workspace, shot, prevShot);
+  const usedTailAnchor = sameZone && wantsTail && relation?.allowTail !== false;
 
   let seamStatus: UpstreamAdoptedTakeSnapshot["seamStatus"] = "not_applicable";
   let seamNote: string | undefined;
@@ -310,7 +312,12 @@ export function resolveUpstreamAdoptedTakeForShot(
     seamStatus = "aligned";
   }
 
+  if (relation && !relation.allowTail && wantsTail) {
+    seamStatus = "needs_review";
+    seamNote = relation.message;
+  }
   return {
+    ...(relation ? { relationBasis: relation.basis, relationForbidsTail: !relation.allowTail } : {}),
     shotId: prevShot.id,
     shotTitle: prevShot.title,
     takeId: prevTake?.id ?? null,
@@ -327,4 +334,3 @@ export function resolveUpstreamAdoptedTakeForShot(
 }
 
 export { compileConcreteContinuityDirectives } from "./continuity-directives";
-

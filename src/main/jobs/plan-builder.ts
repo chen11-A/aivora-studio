@@ -245,7 +245,7 @@ export function buildGenerationPlan(params: {
       : null;
   const tail = shot && input.kind === "video" ? checkTailInput(ws.dirPath, shot, confirmedFirstFrame, upstreamAdoptedTake) : null;
   if (tail?.reason && !blockingReason) blockingReason = tail.reason;
-  if (!blockingReason && input.kind === "video" && prevShot?.seamTransitionType === "tail_match" && upstreamAdoptedTake?.sameZone && !confirmedFirstFrame)
+  if (!blockingReason && input.kind === "video" && prevShot?.seamTransitionType === "tail_match" && upstreamAdoptedTake?.sameZone && !upstreamAdoptedTake.relationForbidsTail && !confirmedFirstFrame)
     blockingReason = "已设置末帧接。请在上一镜采用视频，再抽取上一镜末帧，或另选本镜首帧。";
   if (upstreamAdoptedTake?.seamStatus === "needs_review" && !modelPolicyNotice)
     modelPolicyNotice = upstreamAdoptedTake.seamNote ?? "上一镜已更换采用版本或裁切区间，当前接缝待复核。";

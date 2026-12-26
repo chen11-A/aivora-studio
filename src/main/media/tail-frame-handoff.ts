@@ -60,6 +60,7 @@ export async function extractPreviousShotTailFrame(input: {
 
     const prevShot = epShots[curIdx - 1]!;
     const upstream = resolveUpstreamAdoptedTakeForShot(ws, curShot, true);
+    if (upstream?.relationForbidsTail) return { ok: false, blockedReason: "error", message: upstream.seamNote ?? "镜头关系不支持继承尾帧。" };
     if (!upstream || !upstream.sameZone) {
       const prevZone = resolveShotEffectiveZone(ws, prevShot, "out");
       const curZone = resolveShotEffectiveZone(ws, curShot, "in");

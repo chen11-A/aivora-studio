@@ -4,6 +4,7 @@ import type { AssetCleanupCandidate } from "../../shared/ipc-contract";
 import type { V33CleanupCandidate } from "../../shared/types/v33-safety-ipc";
 import { useAnimatedPresence, useEscapeLayer } from "./ui/OverlayShell";
 import { QuarantinedAssetsPanel } from "./QuarantinedAssetsPanel";
+import { ArchiveRelinkPanel } from "./ArchiveRelinkPanel";
 import { getDesktopClient } from "../lib/desktop-client";
 import { useStudioStore } from "../store/useStudioStore";
 
@@ -182,6 +183,7 @@ export function StudioTopbarProjectMenu(props: {
                 </div>
               </button>
             ))}
+          {!hasActiveGeneration && projectId && <ArchiveRelinkPanel key={projectId} projectId={projectId} />}
           {!hasActiveGeneration &&
             projectId &&
             (restoreOpen ? (

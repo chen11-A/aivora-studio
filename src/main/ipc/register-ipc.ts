@@ -2,6 +2,7 @@ import { readProjectExportOptions } from "../storage/project-export-options";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import { listManualSplitUndo } from "../storage/manual-split-journal";
 import { registerImportHandlers } from "./register-import-ipc";
+import { registerArchiveRelink } from "./register-archive-relink-ipc";
 import { dialog, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { canRunAssetCleanup } from "./activity-tracker";
 import { createGoogleLabelCheck } from "./google-label-check";
@@ -210,6 +211,7 @@ export function registerIpcHandlers(deps: {
   });
 
   registerArchiveIpc(handle, deps, allowedRevealPaths);
+  registerArchiveRelink(handle, deps);
 
   handle(IPC_CHANNELS.GET_MODEL_CENTER, () => deps.globalConfig.getSnapshot());
   handle(IPC_CHANNELS.SAVE_PROVIDER_CONFIG, (input: SaveProviderConfigInput) =>

@@ -76,6 +76,7 @@ export const IPC_CHANNELS = {
   EXPORT_ARCHIVE: "aivora:archive:export",
   IMPORT_ARCHIVE: "aivora:archive:import",
   RECOVER_PROJECT_FOLDER: "aivora:archive:recover-folder",
+  RELINK_ARCHIVE_MEDIA: "aivora:archive:relink-media",
   CLEAN_UNREFERENCED_ASSETS: "aivora:maintenance:clean-assets",
   PREVIEW_ASSET_CLEANUP: "aivora:maintenance:preview-assets",
   LIST_QUARANTINED_ASSETS: "aivora:maintenance:list-quarantined-assets",

@@ -38,6 +38,8 @@ const SCREEN_LEFT_RE = /(?:画面左侧|画左|镜头左侧)/;
 const SCREEN_RIGHT_RE = /(?:画面右侧|画右|镜头右侧)/;
 
 export function detectAnatomicalSide(text: string): AnatomicalSide {
+  text = text.replace(/(?:画面|画幅|镜头|银幕|屏幕|画中)(?:的)?[左右]手(?:边|侧)?|[左右]手边/g, "");
+  if (BODY_LEFT_RE.test(text) && BODY_RIGHT_RE.test(text)) return "unspecified";
   if (BODY_LEFT_RE.test(text)) return "body_left";
   if (BODY_RIGHT_RE.test(text)) return "body_right";
   return "unspecified";

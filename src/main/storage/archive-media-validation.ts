@@ -6,7 +6,8 @@ import type { SqliteDriver } from "./sqlite-driver";
 export type ArchiveMediaIssue = { path: string; kind: "missing" | "mismatch" | "unverified" | "unreadable" };
 
 /** Inspect persisted assets/ references, including nested JSON and legacy rows without hashes. */
-export function inspectArchiveMedia(db: SqliteDriver, projectDir: string): ArchiveMediaIssue[] {
+export function inspectArchiveMedia(db: SqliteDriver, projectDir: string,
+  proof?: { actual?: Map<string, string | null>; expected?: Map<string, string> }): ArchiveMediaIssue[] {
   const root = realpathSync(projectDir);
   const assetsRoot = path.resolve(root, "assets");
   const refs = new Map<string, { hashes: Set<string>; unknown: boolean }>();
@@ -49,6 +50,8 @@ export function inspectArchiveMedia(db: SqliteDriver, projectDir: string): Archi
   }
   const issues: ArchiveMediaIssue[] = metadataIssues;
   for (const [rel, ref] of refs) {
+    proof?.actual?.set(rel, null);
+    if (ref.hashes.size === 1) proof?.expected?.set(rel, [...ref.hashes][0]!);
     let fd: number;
     try {
       const file = path.resolve(root, rel);
@@ -57,7 +60,7 @@ export function inspectArchiveMedia(db: SqliteDriver, projectDir: string): Archi
       if (!actual.startsWith(`${assetsRoot}${path.sep}`)) throw new Error("outside");
       fd = openSync(actual, "r");
     } catch { issues.push({ path: rel, kind: "missing" }); continue; }
-    if (!ref.hashes.size) { closeSync(fd); issues.push({ path: rel, kind: "unverified" }); continue; }
+    if (!ref.hashes.size && !proof?.actual) { closeSync(fd); issues.push({ path: rel, kind: "unverified" }); continue; }
     const hash = createHash("sha256");
     try {
       const buffer = Buffer.allocUnsafe(1024 * 1024);
@@ -65,6 +68,7 @@ export function inspectArchiveMedia(db: SqliteDriver, projectDir: string): Archi
       while ((n = readSync(fd, buffer, 0, buffer.length, null)) > 0) hash.update(buffer.subarray(0, n));
     } finally { closeSync(fd); }
     const actualHash = hash.digest("hex");
+    proof?.actual?.set(rel, actualHash);
     if ([...ref.hashes].some((expected) => expected !== actualHash)) issues.push({ path: rel, kind: "mismatch" });
     else if (ref.unknown) issues.push({ path: rel, kind: "unverified" });
   }

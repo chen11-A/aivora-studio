@@ -1,3 +1,4 @@
+import { relationTailPolicy } from "../../shared/relation-tail-policy";
 import { resolveShotContinuityPlan } from "../../shared/shot-seam-helpers";
 import { normalizeContinuitySnapshot } from "../../shared/continuity-validator";
 import { computePerformanceSheetDependencyDigest } from "../../shared/performance-sheet";
@@ -144,7 +145,7 @@ export function syncSceneContinuityStatesFromAppliedEpisode(
     .sort((a, b) => a.orderIndex - b.orderIndex);
   if (epShots.length === 0) return;
 
-  const chainInput = epShots.map((sh) => {
+  const chainInput = epShots.map((sh, index) => {
     const sc = sceneById.get(sh.sceneId);
     const chars = sh.characterAssetIds
       .map((id) => ws.assets.find((a) => a.id === id)?.name)
@@ -158,6 +159,7 @@ export function syncSceneContinuityStatesFromAppliedEpisode(
       locationName: sc?.title ?? "",
       visibleCharacters: chars,
       cameraMove: sh.cameraMove,
+      explicitTransition: relationTailPolicy(ws, sh, epShots[index - 1])?.transition,
     };
   });
   const decisions = evaluateShotContinuityChain(chainInput);
@@ -171,7 +173,8 @@ export function syncSceneContinuityStatesFromAppliedEpisode(
       const holders = plan?.continuityOut?.propHolders ?? plan?.continuityIn?.propHolders ?? [];
       for (const p of holders) {
         if (p.propName && p.holder && p.holder !== "unknown") {
-          propsState[p.propName] = p.hand && p.hand !== "unknown" ? `${p.holder}(${p.hand})` : p.holder;
+          const holder = p.holderAssetId ?? p.holder;
+          propsState[p.propAssetId ?? p.propName] = p.hand && p.hand !== "unknown" ? `${holder}(${p.hand})` : holder;
         }
       }
     }
