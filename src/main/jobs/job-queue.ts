@@ -481,9 +481,9 @@ export class GenerationJobQueue {
       return await recoverMultiSpeechJob({ ...input, job, projects: this.projects, globalConfig: this.globalConfig, oauth: this.oauth, fetcher: this.fetcher }) ??
         { ok: false, job, message: "该配音无可恢复的逐句记录，请先人工查单。" };
     }
-    const taskId = storedId || suppliedId;
+    const taskId = storedId;
     if (!taskId) {
-      return { ok: false, job, message: "缺少远端任务号（remote_task_id），请填入任务号后再查单。" };
+      return { ok: false, job, message: "缺少远端任务号（remote_task_id），请到原账号核账，不能手填关联。" };
     }
 
     const imageRecovery = await recoverImageResult(input, job, this.projects, this.globalConfig, this.oauth, query, this.inFlightStates.has(job.id));

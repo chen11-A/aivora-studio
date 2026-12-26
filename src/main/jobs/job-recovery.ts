@@ -34,7 +34,7 @@ export function commitRecoveryIfCurrent(
     if (current.projectId !== original.projectId || current.shotId !== original.shotId ||
         current.kind !== original.kind || current.inputSha256 !== original.inputSha256 ||
         current.providerSnapshot !== original.providerSnapshot ||
-        (current.remoteTaskId !== original.remoteTaskId && current.remoteTaskId?.trim() !== taskId)) {
+        current.remoteTaskId !== original.remoteTaskId || !taskId.trim() || current.remoteTaskId?.trim() !== taskId.trim()) {
       return { ok: false, job: current, message: "任务或远端任务号已变化，请刷新任务列表。" };
     }
     if (current.status === "succeeded") {
@@ -56,8 +56,8 @@ export async function recoverVideoResult(
   fetcher: typeof fetch,
 ): Promise<JobExecutionResult> {
   const snapshot = JSON.parse(job.providerSnapshot) as LockedProviderSnapshot;
-  if (snapshot.protocol === "xai-official" && job.remoteTaskId !== taskId)
-    return { ok: false, job, message: "缺少已落盘的 xAI 原单号，请在原账号查账。不能用手填编号关联其他回片。" };
+  if (!taskId.trim() || job.remoteTaskId?.trim() !== taskId.trim())
+    return { ok: false, job, message: "缺少已落盘的原单号，请在原账号查账。不能用手填编号关联其他回片。" };
   if (job.kind !== "video" || !supportsAsyncRecovery(snapshot.protocol)) {
     return {
       ok: false,

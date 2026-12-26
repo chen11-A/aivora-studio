@@ -36,7 +36,6 @@ export function JobDrawer() {
   const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
   const showToast = useStudioStore((s) => s.showToast);
 
-  const [manualIds, setManualIds] = useState<Record<string, string>>({});
   const [overview, setOverview] = useState<ProjectBudgetOverview | null>(null);
   const [resumingLedgerId, setResumingLedgerId] = useState<string | null>(null);
 
@@ -240,7 +239,7 @@ export function JobDrawer() {
             const isCancelled = job.status === "cancelled";
             const isOk = job.status === "succeeded";
             const storedImage = job.remoteTaskId?.startsWith("image-result:");
-            const effectiveTaskId = storedImage ? job.remoteTaskId! : (manualIds[job.id] ?? job.remoteTaskId ?? "").trim();
+            const effectiveTaskId = job.remoteTaskId?.trim() ?? "";
             return (
               <div
                 key={job.id}
@@ -321,18 +320,9 @@ export function JobDrawer() {
                   <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-col gap-2">
                     {!job.remoteTaskId && (
                       <div className="text-[11px] text-[var(--accent-amber-text)]">
-                        未拿到远端任务号，不确定是否已扣费——系统已禁止自动重发；请先核对服务商后台，若已受理再粘贴任务编号查单找回。
+                        未拿到远端任务号，不确定是否已扣费——系统已禁止自动重发；请先核对服务商后台，无原单号不能自动关联。
                       </div>
                     )}
-                    {!storedImage && <input
-                      type="text"
-                      className="input-field h-8 text-[11px] tabular-nums"
-                      placeholder="粘贴或核对远端任务编号（仅用于 GET 查单）"
-                      value={manualIds[job.id] ?? job.remoteTaskId ?? ""}
-                      onChange={(e) =>
-                        setManualIds((prev) => ({ ...prev, [job.id]: e.target.value }))
-                      }
-                    />}
                     <button
                       type="button"
                       disabled={!effectiveTaskId}
