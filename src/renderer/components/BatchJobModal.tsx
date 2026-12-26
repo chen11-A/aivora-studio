@@ -1,3 +1,4 @@
+import { OutboundReview } from "./OutboundReview";
 import { SPEECH_STYLE_SKIPPED } from "@shared/speech-style";
 import { AlertTriangle, CheckCircle2, Cpu, Layers, Loader2, Pause, ShieldCheck, Sparkles, X } from "lucide-react";
 import type { BatchGenerationMode } from "@shared/types/jobs";
@@ -307,7 +308,8 @@ export function BatchJobModal() {
             )}
             <div className="max-h-40 overflow-y-auto divide-y divide-[var(--border-subtle)] text-[11px]">
               {plan.plans.map((p) => (
-                <div key={p.shotId} className="py-1.5 flex items-center justify-between gap-2">
+                <div key={p.shotId} className="py-1.5">
+                  <OutboundReview plan={p} />
                   <span className="text-[var(--text-primary)] truncate">{p.shotTitle}</span>
                   <span className="text-[var(--text-muted)] shrink-0 tabular-nums">
                     {p.firstFramePath ? "已锚定首帧" : p.upstreamDurationNote ? "按平台档位" : `约 ${p.estimatedSec}s`}

@@ -230,7 +230,7 @@ export class BatchJobScheduler {
 
   startBatchRun(batchPlan: BatchGenerationPlan): BatchProgressSnapshot {
     const prepared = this.preparedPlans.get(batchPlan.batchId);
-    if (!prepared || prepared.expiresAt < Date.now() || JSON.stringify(prepared.plan) !== JSON.stringify(batchPlan)) throw new Error("批量计划已过期或内容变化，请重新准备并确认。");
+    if (!prepared || prepared.expiresAt <= Date.now() || JSON.stringify(prepared.plan) !== JSON.stringify(batchPlan)) throw new Error("批量计划已过期或内容变化，请重新准备并确认。");
     if (!batchPlan.canRun || batchPlan.plans.length === 0) {
       throw new Error(batchPlan.blockingReason || "当前没有可提交的批量镜头");
     }
@@ -239,6 +239,7 @@ export class BatchJobScheduler {
       throw new Error("当前作品已有批量生成正在运行中，请先等待完成或暂停。");
     }
     this.preparedPlans.delete(batchPlan.batchId);
+    batchPlan = prepared.plan;
 
     this.pausedProjects.delete(batchPlan.projectId);
     const snapshot: BatchProgressSnapshot = {
@@ -350,7 +351,7 @@ export class BatchJobScheduler {
       item.status = "running";
       item.message = plan.visualInputs?.verifiedTailFrame ? "已承接上镜末帧，正在生成…" : "正在生成…";
       try {
-        const res = await this.jobQueue.confirmAndRun(plan, "batch");
+        const res = await this.jobQueue.confirmAndRun(plan, "batch", () => this.pausedProjects.has(batchPlan.projectId));
         settledNodes += 1;
         if (res.ok) {
           item.status = "succeeded";

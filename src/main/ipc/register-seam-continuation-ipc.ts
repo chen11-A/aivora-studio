@@ -91,7 +91,20 @@ export function registerSeamContinuationIpc(deps: SeamContinuationIpcDeps): void
     SEAM_CONTINUATION_IPC_CHANNELS.SEAM_SUBMIT_API,
     async (input: SubmitSeamApiInput) =>
       submitSeamContinuationViaApi(
-        { projects: deps.projects, globalConfig: deps.globalConfig, jobQueue: deps.jobQueue },
+        {
+          projects: deps.projects, globalConfig: deps.globalConfig, jobQueue: deps.jobQueue,
+          approve: async plan => {
+            const win = deps.getWindow(), info = plan.outbound;
+            if (!win || !info) return false;
+            const answer = await dialog.showMessageBox(win, {
+              type: "question", message: plan.shotTitle + " · 确认向以下服务发送一次？",
+              detail: [info.recipient, plan.modelId, "凭据代次 " + info.generation,
+                "预估 $" + (info.quotedCents / 100).toFixed(2), ...info.files, plan.lockedInput.finalPrompt].join("\n"),
+              buttons: ["取消", "确认发送"], defaultId: 0, cancelId: 0,
+            });
+            return answer.response === 1;
+          },
+        },
         input,
       ),
   );

@@ -119,6 +119,7 @@ export async function recoverMultiSpeechJob(input: {
 }
 
 export async function executeQueuedMultiSpeech(input: {
+  assertApproved: () => void;
   projects: ProjectStore;
   globalConfig: GlobalConfigStore;
   oauth: OAuthManager;
@@ -172,6 +173,7 @@ export async function executeQueuedMultiSpeech(input: {
       newJobId: jobId,
       expectedTotalQuotedCents: snapshot.speechQuoteCents,
       assertNotCancelled: () => {
+        input.assertApproved();
         if (cancel.controller.signal.aborted) throw new Error("任务已停止，未发送后续对白");
       },
       onDispatch: () => {

@@ -1,3 +1,4 @@
+import { assertBillingIdentity, assertGenerationCurrent, bindGeneration, generationQuote } from "./generation-approval";
 import { executeQueuedMultiSpeech, recoverMultiSpeechJob } from "./multi-speech-job";
 import { checkVideoRepeat, priorVideoRequest, videoRequestKey } from "./video-repeat-review";
 import { activeGenerationCount, activeJobIdsForProject, trackPaidGeneration } from "./in-flight-generation";
@@ -11,7 +12,6 @@ import { RemoteVideoTerminalError } from "../providers/video-task-runtime";
 import { RemoteRequestRejectedError } from "../providers/remote-rejection";
 import { AmbiguousRemoteError } from "../providers/kling-adapter";
 import { checkModelPolicy } from "../providers/model-registry";
-import { resolveVideoQualityTierSpec } from "./animatic-timing";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import {
@@ -19,7 +19,6 @@ import {
   markBudgetEntryDispatched,
   attachBudgetRemoteTaskId,
   releaseUnsentBudget,
-  quotePaidAction,
   settleBudgetEntry,
 } from "./budget-ledger";
 import { dispatchGenerationJob } from "./job-dispatcher";
@@ -70,7 +69,7 @@ const MAX_PREPARED_PLAN_CACHE = 512;
  */
 export class GenerationJobQueue {
   private readonly activeInputHashes = new Set<string>();
-  private readonly preparedPlans = new Map<string, GenerationPlan>();
+  private readonly preparedPlans = new Map<string, { plan: GenerationPlan; batch: boolean; expiresAt: number }>();
   private readonly inFlightStates = new Map<string, InFlightCancelState>();
 
   constructor(
@@ -138,37 +137,38 @@ export class GenerationJobQueue {
         plan.priorSucceededJobId = prior.succeeded;
       }
     }
-    this.rememberPreparedPlan(plan);
+    try {
+      bindGeneration(plan, this.projects, this.globalConfig);
+    } catch (error) {
+      plan.canRun = false;
+      plan.blockingReason = error instanceof Error ? error.message : "外发授权无法核实";
+    }
+    this.rememberPreparedPlan(plan, Boolean(workspaceSnapshot));
     return plan;
   }
 
-  private rememberPreparedPlan(plan: GenerationPlan): void {
-    this.preparedPlans.set(plan.planId, structuredClone(plan));
+  private rememberPreparedPlan(plan: GenerationPlan, batch = false): void {
+    this.preparedPlans.set(plan.planId, { plan: structuredClone(plan), batch, expiresAt: Date.now() + 15 * 60_000 });
     if (this.preparedPlans.size > MAX_PREPARED_PLAN_CACHE) {
       const oldestKey = this.preparedPlans.keys().next().value;
       if (oldestKey) this.preparedPlans.delete(oldestKey);
     }
   }
 
-  private resolveAuthoritativePlan(plan: GenerationPlan): GenerationPlan {
+  private resolveAuthoritativePlan(plan: GenerationPlan, batch?: boolean) {
     const cached = this.preparedPlans.get(plan.planId);
-    if (
-      cached &&
-      cached.projectId === plan.projectId &&
-      cached.shotId === plan.shotId &&
-      (cached.assetId ?? null) === (plan.assetId ?? null) &&
-      cached.kind === plan.kind &&
-      (cached.targetRole ?? "first_frame") === (plan.targetRole ?? "first_frame") &&
-      cached.providerSnapshotJson === plan.providerSnapshotJson &&
-      cached.inputSha256 === plan.inputSha256
-    ) {
-      return structuredClone(cached);
+    const { regenerateForJobId: _repeat, ...submitted } = plan;
+    if (!cached || Date.now() >= cached.expiresAt || (batch !== undefined && cached.batch !== batch) ||
+        JSON.stringify(cached.plan) !== JSON.stringify(submitted)) {
+      throw new PlanDriftError(["计划不存在、已过期或内容不符，请重新预览并确认。"]);
     }
-    return plan;
+    return structuredClone(cached);
   }
 
   detectPlanDrift(rawPlan: GenerationPlan, extensions?: ReadonlyArray<PlanExtension>): { drifted: boolean; reasons: string[] } {
-    const plan = this.resolveAuthoritativePlan(rawPlan);
+    let plan: GenerationPlan;
+    try { plan = this.resolveAuthoritativePlan(rawPlan).plan; }
+    catch { return { drifted: true, reasons: ["计划已过期或内容变化，请重新准备。"] }; }
     if (!plan.lockedInput) return { drifted: false, reasons: [] };
     const ws = this.projects.openProject(plan.projectId);
     const drift = detectGenerationPlanDrift(ws, plan, {
@@ -177,7 +177,7 @@ export class GenerationJobQueue {
     return { drifted: drift.reasons.length > 0, reasons: drift.reasons };
   }
 
-  async confirmAndRunSeamPlan(plan: GenerationPlan): Promise<JobExecutionResult> {
+  async confirmAndRunSeamPlan(plan: GenerationPlan, approve: (review: GenerationPlan) => Promise<boolean>): Promise<JobExecutionResult> {
     if (!plan.lockedInput?.seamContinuationOverride) {
       throw new Error("仅接缝续拍覆盖计划可调用 confirmAndRunSeamPlan");
     }
@@ -192,15 +192,20 @@ export class GenerationJobQueue {
           : "相同参数的接缝生成任务正在数据库中运行，请勿重复提交。",
       );
     }
+    bindGeneration(plan, this.projects, this.globalConfig);
     this.rememberPreparedPlan(plan);
-    return this.confirmAndRun(plan);
+    try {
+      if (!await approve(structuredClone(plan))) throw new Error("已取消接缝补拍");
+      return await this.confirmAndRun(plan);
+    } finally { this.preparedPlans.delete(plan.planId); }
   }
 
-  async confirmAndRun(rawPlan: GenerationPlan, origin: "single" | "batch" = "single"): Promise<JobExecutionResult> {
-    if (rawPlan.flowExportOnly || rawPlan.planId?.startsWith("flow_") || this.preparedPlans.get(rawPlan.planId)?.flowExportOnly) {
+  async confirmAndRun(rawPlan: GenerationPlan, origin: "single" | "batch" = "single", paused?: () => boolean): Promise<JobExecutionResult> {
+    if (rawPlan.flowExportOnly || rawPlan.planId?.startsWith("flow_") || this.preparedPlans.get(rawPlan.planId)?.plan.flowExportOnly) {
       throw new Error("Flow 导出计划只用于本地素材包，不可提交 API。请重新准备 API 计划。");
     }
-    const plan = this.resolveAuthoritativePlan(rawPlan);
+    const { plan, expiresAt } = this.resolveAuthoritativePlan(rawPlan, origin === "batch");
+    this.preparedPlans.delete(plan.planId);
     if (!plan.canRun || !plan.providerSnapshotJson || !plan.lockedInput) {
       throw new Error(plan.blockingReason || "任务配置不完整，无法开始生成");
     }
@@ -208,11 +213,10 @@ export class GenerationJobQueue {
       throw new Error("相同参数的生成任务正在运行中，请勿重复提交");
     }
     const key = videoRequestKey(plan);
-    const prepared = this.preparedPlans.get(plan.planId);
-    const approvedJobId = prepared?.priorSucceededJobId &&
-      prepared.inputSha256 === plan.inputSha256 && prepared.providerSnapshotJson === plan.providerSnapshotJson &&
-      prepared.priorSucceededJobId === rawPlan.regenerateForJobId ? rawPlan.regenerateForJobId : undefined;
+    const approvedJobId = plan.priorSucceededJobId === rawPlan.regenerateForJobId ? rawPlan.regenerateForJobId : undefined;
     const snapshot = JSON.parse(plan.providerSnapshotJson) as LockedProviderSnapshot;
+    const assertApproved = () => assertGenerationCurrent(plan, snapshot, this.projects, this.globalConfig, expiresAt, paused);
+    assertApproved();
     const policy = checkModelPolicy(snapshot.modelId);
     if (!policy.allowed) throw new Error(policy.reason);
     const jobId = `job_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
@@ -221,35 +225,16 @@ export class GenerationJobQueue {
     const shotExists = plan.assetId ? true : ws.shots.some((s) => s.id === plan.shotId);
     if (!shotExists) throw new Error("镜头不存在");
 
-    const drift = detectGenerationPlanDrift(ws, plan, {
-      extensions: plan.lockedInput.seamContinuationOverride ? undefined : this.resolveExtensions(),
-    });
-    if (drift.drifted) {
-      throw new PlanDriftError(drift.reasons);
-    }
+    const drift = this.detectCurrentInputs(plan);
+    if (drift.drifted) throw new PlanDriftError(drift.reasons);
 
     if (plan.kind === "speech" && plan.lockedInput.speechTurns?.length) {
       return executeQueuedMultiSpeech({
         projects: this.projects, globalConfig: this.globalConfig, oauth: this.oauth, fetcher: this.fetcher,
         plan, snapshot, jobId, rateLimiter: this.rateLimiter, activeInputHashes: this.activeInputHashes,
-        inFlightStates: this.inFlightStates,
+        inFlightStates: this.inFlightStates, assertApproved,
       });
     }
-    const tierSpec = plan.kind === "video"
-      ? resolveVideoQualityTierSpec({
-          protocol: snapshot.protocol,
-          modelId: snapshot.modelId,
-          tier: plan.lockedInput.qualityTier ?? "final",
-        })
-      : null;
-
-    // F16 / FIX-03: Single BEGIN IMMEDIATE transaction reserves budget AND inserts running job atomically
-    const quote = quotePaidAction({
-      kind: plan.kind,
-      durationSec: plan.lockedInput.durationSec,
-      modelId: snapshot.modelId,
-      resolution: tierSpec?.pricingResolution,
-    });
     const ledgerEntry = this.projects.withProjectDb(plan.projectId, (db) =>
       db.transaction(() => {
         if (key) checkVideoRepeat(db, plan, key, origin === "batch", approvedJobId);
@@ -262,7 +247,7 @@ export class GenerationJobQueue {
           jobId,
           shotId: plan.assetId ? null : plan.shotId,
           kind: plan.kind,
-          quotedCents: quote.quotedCents,
+          quotedCents: generationQuote(plan, snapshot),
           approvalId: plan.planId,
           dispatchId: plan.idempotencyKey,
           inputSha256: plan.inputSha256,
@@ -307,26 +292,26 @@ export class GenerationJobQueue {
       if (cancelState.controller.signal.aborted) {
         throw new Error("任务在发送前已取消（未发起扣费请求）");
       }
-      const finalDrift = detectGenerationPlanDrift(this.projects.openProject(plan.projectId), plan, {
-        extensions: plan.lockedInput.seamContinuationOverride ? undefined : this.resolveExtensions(),
-      });
-      if (finalDrift.drifted) throw new PlanDriftError(finalDrift.reasons);
-      const unavailable = lockedModelAvailability(this.globalConfig, snapshot, plan.kind);
-      if (unavailable) throw new Error(unavailable);
       if (plan.kind === "video" && snapshot.protocol === "comfy-worker") {
         const capabilityError = workerVideoCapabilityError(creds.trustedBaseUrl, creds.apiKey, snapshot.modelId, plan.lockedInput);
         if (capabilityError) throw new Error(capabilityError);
       }
-      this.projects.withProjectDb(plan.projectId, (db) =>
-        markBudgetEntryDispatched(db, ledgerEntry),
-      );
-      cancelState.dispatched = true;
       const outcome = await dispatchGenerationJob({
         plan,
         projectDir: ws.dirPath,
         snapshot,
         creds,
-        fetcher: (url, init) => this.fetcher(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, cancelState.controller.signal]) : cancelState.controller.signal }),
+        fetcher: (url, init) => {
+          if (!cancelState.dispatched) {
+            if (cancelState.controller.signal.aborted || init?.signal?.aborted) throw new Error("发送前已取消");
+            const drift = this.detectCurrentInputs(plan);
+            if (drift.drifted) throw new PlanDriftError(drift.reasons);
+            assertApproved();
+            this.projects.withProjectDb(plan.projectId, db => markBudgetEntryDispatched(db, ledgerEntry));
+            cancelState.dispatched = true;
+          }
+          return this.fetcher(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, cancelState.controller.signal]) : cancelState.controller.signal });
+        },
         pollIntervalMs: this.pollIntervalMs,
         maxPollRounds: this.maxPollRounds,
         onRemoteImageUrl: (url) => {
@@ -460,6 +445,12 @@ export class GenerationJobQueue {
     }
   }
 
+  private detectCurrentInputs(plan: GenerationPlan) {
+    return detectGenerationPlanDrift(this.projects.openProject(plan.projectId), plan, {
+      extensions: plan.lockedInput.seamContinuationOverride ? undefined : this.resolveExtensions(),
+    });
+  }
+
   cancelRunningJob(projectId: string, jobId: string): { ok: boolean; message: string } {
     return cancelQueuedJob(this.inFlightStates, projectId, jobId);
   }
@@ -476,6 +467,11 @@ export class GenerationJobQueue {
     }
     if (job.status !== "unknown") {
       return { ok: false, job, message: "仅状态未知（UNKNOWN）的任务需要手动查单找回。" };
+    }
+    try {
+      assertBillingIdentity(this.globalConfig, JSON.parse(job.providerSnapshot), job.projectId);
+    } catch {
+      return { ok: false, job, message: "无法核实原单付费身份，请在原账号查单，不会重新生成。" };
     }
     const suppliedId = input.remoteTaskId?.trim();
     const storedId = job.remoteTaskId?.trim();

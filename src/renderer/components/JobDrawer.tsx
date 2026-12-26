@@ -158,7 +158,7 @@ export function JobDrawer() {
                       : item.action === "blocked_pending_verification"
                         ? "冻结防重发（不确定是否已扣费）"
                         : item.action === "resumable_if_zero_drift"
-                          ? "未发包可安全续跑"
+                          ? "未发送，可释放预占"
                           : "候选已落盘（跳过重做）"}
                   </span>
                   {item.remoteTaskId && (
@@ -177,7 +177,7 @@ export function JobDrawer() {
                     className="btn-secondary h-7 px-2.5 text-[11px] self-start"
                   >
                     <Play className="w-3 h-3" />
-                    <span>{resumingLedgerId === item.ledgerId ? "核验续跑中…" : "零漂移核验并安全续跑"}</span>
+                    <span>{resumingLedgerId === item.ledgerId ? "核对中…" : "释放预占，不发送"}</span>
                   </button>
                 )}
               </div>

@@ -335,7 +335,7 @@ export function settleBudgetEntry(
  *   - Has `remote_task_id` -> `get_only_query` (GET-only recovery, NEVER re-POST!)
  *   - No `remote_task_id` -> `blocked_pending_verification` (user must verify upstream billing)
  * - Case C: Approved & reserved locally but NEVER dispatched (`dispatched_to_network = 0`) ->
- *   `resumable_if_zero_drift` (caller must verify zero drift on approval/budget/inputSha256 before resuming)
+ *   `resumable_if_zero_drift` (legacy action name, release unsent reservation only)
  */
 export function classifyCrashRecoveryMatrix(
   db: SqliteDriver,
@@ -407,7 +407,7 @@ export function classifyCrashRecoveryMatrix(
       continue;
     }
 
-    // Case C: reserved locally before network send -> resumable only with zero drift
+    // Case C: reserved locally before network send -> release only, never dispatch
     items.push({
       ledgerId: entry.id,
       jobId: entry.jobId,
@@ -416,7 +416,7 @@ export function classifyCrashRecoveryMatrix(
       action: "resumable_if_zero_drift",
       remoteTaskId: null,
       inputSha256: entry.inputSha256,
-      reason: "崩溃前尚未发送网络请求，核对审批、预算与输入摘要零漂移后可安全续跑。",
+      reason: "中断前尚未发出，可释放预占。再次生成需要重新确认。",
     });
   }
 

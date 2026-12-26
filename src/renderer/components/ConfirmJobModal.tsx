@@ -1,3 +1,4 @@
+import { OutboundReview } from "./OutboundReview";
 import { LockedReferenceThumbnail, VisualInputSummary } from "./VisualInputSummary";
 import { isPerformanceSheetDraftDirty } from "../features/storyboard/performance-sheet-draft-state";
 import { SPEECH_STYLE_SKIPPED } from "@shared/speech-style";
@@ -436,6 +437,7 @@ export function ConfirmJobModal() {
             </div>
           )}
 
+          <OutboundReview plan={activePlan} />
           {!activePlan.flowExportOnly && <div className="flex items-start gap-2 text-[11px] text-[var(--text-muted)]">
             <ShieldCheck className="w-4 h-4 text-[var(--accent-success-text)] shrink-0 mt-0.5" />
             <span>

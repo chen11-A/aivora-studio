@@ -1,0 +1,81 @@
+import type { GenerationPlan } from "../../shared/types/jobs";
+import type { GlobalConfigStore } from "../storage/global-store";
+import type { ProjectStore } from "../storage/project-store";
+import { assertOutboundRights } from "../storage/outbound-rights";
+import { resolveVideoQualityTierSpec } from "./animatic-timing";
+import { quotePaidAction } from "./budget-pricing";
+import type { LockedProviderSnapshot } from "./job-persistence";
+import { lockedModelAvailability } from "./locked-model-availability";
+
+export function generationQuote(plan: GenerationPlan, snap: LockedProviderSnapshot) {
+  const resolution = plan.kind === "video" ? resolveVideoQualityTierSpec({
+    protocol: snap.protocol, modelId: snap.modelId, tier: plan.lockedInput.qualityTier ?? "final",
+  }).pricingResolution : undefined;
+  return quotePaidAction({ kind: plan.kind, durationSec: plan.lockedInput.durationSec, modelId: snap.modelId, resolution })
+    .quotedCents * (plan.lockedInput.speechTurns?.length || 1);
+}
+
+// Match the dispatcher branches. Speech sends text and voice identifiers, not a local audio file.
+function outboundScope(plan: GenerationPlan) {
+  const input = plan.lockedInput;
+  const kinds: ("text" | "image" | "video")[] = ["text"];
+  const paths = new Set<string>(), digests = new Set<string>(), assetIds = new Set<string>();
+  const add = (path?: string | null, digest?: string | null, asset?: string | null) => {
+    if (!path) return;
+    paths.add(path);
+    if (digest) digests.add(digest);
+    if (asset) assetIds.add(asset);
+  };
+  if (!plan.assetId && plan.kind !== "speech") {
+    const multi = plan.kind === "image" || (input.videoGenMode === "multimodal_ref" && plan.protocol !== "oauth-grok");
+    const refs = multi ? input.referenceItems ?? [] : [];
+    for (const ref of refs) add(ref.mediaPath, ref.mediaSha256, ref.assetId);
+    if (!refs.length || plan.protocol === "comfy-worker") add(input.referenceMediaPath, input.referenceMediaSha256);
+    if (plan.kind === "video" && input.videoGenMode === "first_last" &&
+        plan.protocol !== "comfy-worker" && plan.protocol !== "oauth-grok")
+      add(input.lastFrameMediaPath, input.lastFrameMediaSha256);
+    if (paths.size) kinds.push("image");
+    if (plan.kind === "video" && multi && input.referenceVideoMediaPath &&
+        (plan.protocol === "seedance-video" || plan.protocol === "comfy-worker")) {
+      kinds.push("video");
+      add(input.referenceVideoMediaPath, input.referenceVideoMediaSha256);
+    }
+  }
+  return { kinds, paths: [...paths], digests: [...digests], assetIds: [...assetIds] };
+}
+
+export function bindGeneration(plan: GenerationPlan, projects: ProjectStore, config: GlobalConfigStore) {
+  if (!plan.canRun || !plan.providerSnapshotJson || plan.flowExportOnly) return;
+  const snap = JSON.parse(plan.providerSnapshotJson) as LockedProviderSnapshot;
+  const scope = outboundScope(plan);
+  snap.credentialGeneration = config.identity.generation(snap.source, snap.sourceId);
+  snap.billingProject = plan.projectId;
+  snap.approvedCents = generationQuote(plan, snap);
+  snap.rightsRevision = projects.withProjectDb(plan.projectId, db => assertOutboundRights(db, plan.projectId, scope));
+  plan.providerSnapshotJson = JSON.stringify(snap);
+  plan.outbound = { kinds: scope.kinds, files: scope.paths, quotedCents: snap.approvedCents,
+    recipient: new URL(snap.baseUrl).origin, generation: snap.credentialGeneration.slice(0, 8) };
+}
+
+export function assertBillingIdentity(config: GlobalConfigStore, snap: LockedProviderSnapshot, projectId: string) {
+  if (!snap.credentialGeneration || snap.billingProject !== projectId ||
+      config.identity.generation(snap.source, snap.sourceId) !== snap.credentialGeneration)
+    throw new Error("原付费身份无法核实或已变更。新任务请重新确认，历史订单请在原账号查单。");
+}
+
+export function assertGenerationCurrent(plan: GenerationPlan, snap: LockedProviderSnapshot, projects: ProjectStore,
+  config: GlobalConfigStore, expiresAt: number, paused?: () => boolean) {
+  if (paused?.() || Date.now() >= expiresAt) throw new Error("任务已暂停或批准已过期，请重新确认。");
+  assertBillingIdentity(config, snap, plan.projectId);
+  const capability = plan.kind === "speech" ? "tts" : plan.kind;
+  const shot = plan.assetId || plan.lockedInput.seamContinuationOverride ? null
+    : projects.openProject(plan.projectId).shots.find(s => s.id === plan.shotId);
+  const binding = shot?.modelOverride?.[capability] ?? config.getSnapshot().routing[capability];
+  if (!binding || binding.source !== snap.source || binding.sourceId !== snap.sourceId ||
+      binding.modelId !== snap.modelId || generationQuote(plan, snap) !== snap.approvedCents)
+    throw new Error("模型、路由或报价已变化，请重新确认。");
+  const problem = lockedModelAvailability(config, snap, plan.kind);
+  if (problem) throw new Error(problem);
+  projects.withProjectDb(plan.projectId, db => assertOutboundRights(db, plan.projectId, outboundScope(plan), snap.rightsRevision));
+  if (Date.now() >= expiresAt) throw new Error("批准已过期，请重新确认。");
+}

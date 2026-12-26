@@ -12,6 +12,10 @@ import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 
 export type LockedProviderSnapshot = {
+  billingProject?: string;
+  credentialGeneration?: string;
+  rightsRevision?: number;
+  approvedCents?: number;
   source: "oauth" | "provider";
   sourceId: string;
   providerLabel: string;

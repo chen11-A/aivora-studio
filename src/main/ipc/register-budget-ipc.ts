@@ -12,6 +12,7 @@ import {
   getProjectBudgetSummary,
   setProjectBudgetCap,
   settleBudgetEntry,
+  releaseUnsentBudget,
 } from "../jobs/budget-ledger";
 import type { GenerationJobQueue } from "../jobs/job-queue";
 import type { ProjectStore } from "../storage/project-store";
@@ -84,51 +85,11 @@ export function registerBudgetIpcHandlers(deps: BudgetIpcDeps): void {
           message: item.reason,
         };
       }
-      if (!item.shotId || (item.kind !== "image" && item.kind !== "video" && item.kind !== "speech")) {
-        return {
-          ok: false,
-          action: "blocked_drift",
-          message: "该条中断记录不支持自动续跑，请从原界面重新发起确认。",
-        };
-      }
-
-      // Case C: Verify ZERO drift before releasing stale reservation and resuming safely
-      const freshPlan = deps.jobs.preparePlan({
-        projectId: input.projectId,
-        shotId: item.shotId,
-        kind: item.kind,
-      });
-      if (freshPlan.inputSha256 !== item.inputSha256) {
-        deps.projects.withProjectDb(input.projectId, (db) => {
-          settleBudgetEntry(db, item.ledgerId, "failed", {
-            note: "续跑前检测到输入参数已变化，已自动释放旧预扣",
-          });
-        });
-        return {
-          ok: false,
-          action: "blocked_drift",
-          message: "镜头参数或模型路由已相对原授权发生漂移，已释放旧预扣，请重新预览并确认后再生成。",
-        };
-      }
-      if (!freshPlan.canRun) {
-        return {
-          ok: false,
-          action: "blocked_drift",
-          message: freshPlan.blockingReason || "当前镜头未满足生成前置条件，无法续跑。",
-        };
-      }
-
-      // Release the pre-crash unsent reservation inside DB before confirmAndRun re-authorizes cleanly
-      deps.projects.withProjectDb(input.projectId, (db) => {
-        settleBudgetEntry(db, item.ledgerId, "failed", {
-          note: "零漂移核验通过，转为新一次安全续跑",
-        });
-      });
-      const res = await deps.jobs.confirmAndRun(freshPlan);
+      deps.projects.withProjectDb(input.projectId, db =>
+        releaseUnsentBudget(db, item.ledgerId, "旧批准已失效，释放未派发预占"));
       return {
-        ok: res.ok,
-        action: res.ok ? "resumed" : "blocked_unknown",
-        message: res.message,
+        ok: true, action: "skipped",
+        message: "未重新发送。请从原镜头重新预览、核对费用并确认。",
       };
     },
   );

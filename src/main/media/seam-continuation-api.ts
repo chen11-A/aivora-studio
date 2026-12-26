@@ -28,7 +28,7 @@ import {
 } from "./seam-continuation-analysis";
 
 export async function submitSeamContinuationViaApi(
-  deps: { projects: ProjectStore; globalConfig: GlobalConfigStore; jobQueue: GenerationJobQueue },
+  deps: { projects: ProjectStore; globalConfig: GlobalConfigStore; jobQueue: GenerationJobQueue; approve?: (plan: GenerationPlan) => Promise<boolean> },
   input: SubmitSeamApiInput,
 ): Promise<SubmitSeamApiResult> {
   const ws = deps.projects.openProject(input.projectId);
@@ -253,7 +253,8 @@ export async function submitSeamContinuationViaApi(
     inputSha256, providerSnapshotJson: JSON.stringify(lockedSnap), lockedInput, canRun: true, blockingReason: null,
   };
 
-  const execRes = await deps.jobQueue.confirmAndRunSeamPlan(plan);
+  if (!deps.approve) return { ok: false, message: "缺少接缝补拍确认窗口，未发送。" };
+  const execRes = await deps.jobQueue.confirmAndRunSeamPlan(plan, deps.approve);
   const wsAfter = deps.projects.openProject(input.projectId);
   const newTake = wsAfter.takes.find((t) =>
     t.id === execRes.takeId && t.shotId === targetShot.id && t.kind === "video",
