@@ -29,6 +29,7 @@ function parsePreviewNormalizations(proposal: DirectorProposal): DirectorNormali
 /** Browser / happy-dom preview stubs for v3.3 Director area methods (desktop-only actions should reject or return safe empty results). */
 export function createV33DirectorPreviewApi(): V33DirectorDesktopApi {
   return {
+    referenceStudy: async () => ({ state: "error", message: "请在桌面端进行本机拉片。" }),
     directorInspectProposal: async ({ proposal }) => ({
       ok: true,
       scriptChanged: false,

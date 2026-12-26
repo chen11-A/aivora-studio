@@ -16,6 +16,9 @@ const RecordSchema = z.object({
   firstGood: time.optional(),
   minutes: z.number().nonnegative().max(1_000_000).optional(),
   points: z.number().int().nonnegative().max(1_000_000).optional(),
+  screening: z.record(z.string().regex(/^[0-9a-f]{64}$/i), z.object({
+    viewers: time.optional(), understood: time.optional(), wrongEdits: time.optional(), missed: time.optional(),
+  })).optional(),
   // Only a digest of the reviewed identity, never the shot, prompt or file name.
   watched: z.array(z.string().regex(/^[0-9a-f]{64}$/)).max(5000).default([]),
 });

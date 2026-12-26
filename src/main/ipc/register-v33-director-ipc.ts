@@ -11,12 +11,14 @@ import {
 } from "../skills/director-feedback-assist";
 import { runFeedbackCommand } from "../skills/feedback-candidate";
 import { prepareRepairSheet } from "../skills/director-repair-sheet";
+import { createReferenceStudyHandler } from "./reference-study";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
 import type { V33IpcDeps } from "./v33-ipc-deps";
 
 /** Registers v3.3 Director area ipcMain handlers via createAuthorizedIpcRegistrar(deps.assertAuthorized). */
 export function registerV33DirectorIpcHandlers(deps: V33IpcDeps): void {
   const handle = createAuthorizedIpcRegistrar(deps.assertAuthorized);
+  handle(V33_DIRECTOR_IPC_CHANNELS.REFERENCE_STUDY, createReferenceStudyHandler(deps));
 
   handle(
     V33_DIRECTOR_IPC_CHANNELS.INSPECT_PROPOSAL,

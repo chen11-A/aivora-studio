@@ -52,6 +52,7 @@ export type CrashRecoveryItemView = {
 
 /** Visible only on explicit request. No prompts, connection labels, keys or remote request IDs. */
 export type ProductionDispatch = {
+  modelGroup?: string; inputMode?: string;
   at: string;
   channel: string;
   kind: string;

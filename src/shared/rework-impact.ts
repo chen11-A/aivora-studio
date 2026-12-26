@@ -269,6 +269,8 @@ export function analyzeAssetReworkImpact(
     const directAssetRef =
       shot.characterAssetIds.includes(asset.id) ||
       (shot.propAssetIds ?? []).includes(asset.id) ||
+      shot.requiredRefAssetIds?.includes(asset.id) ||
+      sceneById.get(shot.sceneId)?.sceneReferenceAssetIds?.includes(asset.id) ||
       sceneById.get(shot.sceneId)?.locationAssetId === asset.id;
 
     const isDirectHit = variantId ? boundVariantId === variantId : directAssetRef;
@@ -388,16 +390,20 @@ export function analyzeAssetReworkImpact(
   let untouchedCount = 0;
   for (const shot of workspace.shots) {
     if (seen.has(shot.id)) continue;
-    const text = `${shot.visualPrompt} ${shot.dialogue}`;
+    const turns = shot.dialogueTurns ?? [];
+    const text = [shot.visualPrompt, shot.dialogue, shot.subtitle, shot.speaker,
+      ...turns.flatMap(t => [t.speaker, t.text]), ...(shot.dialogueCues ?? []).map(c => c.text)].join(" ");
+    const voiceOnly = shot.speakerAssetId === asset.id || turns.some(t => t.speakerAssetId === asset.id);
     const mentionsName = Boolean(asset.name && text.includes(asset.name));
     const mentionsVariant = Boolean(variant?.label && text.includes(variant.label));
-    if (mentionsName || mentionsVariant) {
-      const hasOtherSameNameId = shot.characterAssetIds.some((id) => {
+    if (mentionsName || mentionsVariant || voiceOnly) {
+      const hasOtherSameNameId = [...shot.characterAssetIds, ...(shot.propAssetIds ?? []),
+        ...(shot.requiredRefAssetIds ?? []), ...turns.map(t => t.speakerAssetId)].some((id) => {
         if (id === asset.id) return false;
         const other = workspace.assets.find((a) => a.id === id);
         return other?.name.trim().toLowerCase() === asset.name.trim().toLowerCase();
       });
-      const frozen = frozenByEp.get(shot.episodeId);
+      const frozen = shot.locked || frozenByEp.get(shot.episodeId);
       const bucket = frozen ? keepFrozen : unknown;
       bucket.push({
         shot,
@@ -408,7 +414,8 @@ export function analyzeAssetReworkImpact(
         reasons: [
           hasOtherSameNameId
             ? "绑定的是同名但不同 ID 的另一资产，不纳入本次修改（请核对是否同名资产）"
-            : "仅文字提及名称或造型且未绑定资产 ID，无法自动判定，需人工核对画面",
+            : voiceOnly ? "声线或逐句说话人关联，可能是画外音，不能据此更换造型"
+            : "画面描述、逐句对白或字幕中提及，未确定具体造型，需人工核对画面",
         ],
         evidenceRef: `text:${asset.id}->${shot.id}`,
       });

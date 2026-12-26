@@ -1,3 +1,4 @@
+import { readDeliveryUsage } from "../../shared/types/delivery-usage";
 import { endFrameCandidates } from "./end-frame-candidates"; import { workspaceShotRelations } from "./shot-relation-store";
 import { attachInkProtections } from "./ink-protection";
 import { readCandidateVideoReviews } from "./candidate-video-reviews";
@@ -28,7 +29,6 @@ import { parseTakeMetaFields, reconcileReadShotSeamAndSheet } from "./shot-seam-
 import { computeScriptSha256 } from "../skills/proposal-snapshot";
 import type { SqliteDriver } from "./sqlite-driver";
 import { parseAssetV3Fields, parseShotV3Fields } from "./v3-row-parsers";
-
 export function rowToShot(r: Record<string, unknown>): Shot {
   let sourceSpan: Shot["sourceSpan"] = null;
   if (r.source_span_json) {
@@ -486,7 +486,7 @@ export function readWorkspaceFromDb(
       outputPath: rec.outputPath,
       outputSha256: rec.outputSha256,
       contentQcOk: Boolean(rec.contentQc?.ok),
-      techQcOk: Boolean(rec.techQc?.ok),
+      techQcOk: Boolean(rec.techQc?.ok), usage: readDeliveryUsage(rec.techQc?.usage),
       createdAt: rec.createdAt,
       updatedAt: rec.updatedAt,
     }));

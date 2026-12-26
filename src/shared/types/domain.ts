@@ -1,3 +1,4 @@
+import { DeliveryUsageSchema } from "./delivery-usage";
 import { InkProtectionSchema } from "../paper-protection";
 import { z } from "zod";
 import { CandidateVideoReviewSchema } from "./candidate-video-review";
@@ -35,7 +36,6 @@ export const AspectRatioSchema = z.enum(["16:9", "9:16"]);
 export type AspectRatio = z.infer<typeof AspectRatioSchema>;
 export const StageIdSchema = z.enum(["script", "cast", "storyboard", "editor", "delivery"]);
 export type StageId = z.infer<typeof StageIdSchema>;
-
 export const AssetKindSchema = z.enum(["character", "scene", "prop", "voice", "music"]);
 export type AssetKind = z.infer<typeof AssetKindSchema>;
 
@@ -369,7 +369,7 @@ export const JobSchema = z.object({
 });
 export type Job = z.infer<typeof JobSchema>;
 
-export const FormalDeliveryRecordSchema = z.object({
+export const FormalDeliveryRecordSchema = z.object({ usage: DeliveryUsageSchema.optional(),
   id: z.string().min(1),
   projectId: z.string().min(1),
   episodeId: z.string().min(1),

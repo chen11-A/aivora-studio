@@ -124,6 +124,7 @@ export async function exportEpisodeToMp4(params: {
 
     let completedSegments = 0;
     const workerConcurrency = resolvedEnc.encoderId === "libx264" ? resolveSegmentRenderConcurrency() : 2;
+    const sources = new Map<string, import("../../shared/types/delivery-usage").RenderAudio>();
     const rendered = await mapWithConcurrency(
       plan.shots,
       workerConcurrency,
@@ -136,6 +137,7 @@ export async function exportEpisodeToMp4(params: {
           projectDir: params.projectDir, aspectRatio: params.workspace.project.aspectRatio,
           ffmpegPath, ffprobePath, overrideDurationSec: planned.renderDurationSec,
           colorGradePreset: planned.effectiveColorGrade, encoderId: resolvedEnc.encoderId,
+          onSources: audio => sources.set(planned.shot.id, audio),
           onCacheResult: (info) => {
             segCacheKey = info.cacheKey;
             params.onSegmentCacheResult?.({ shotId: planned.shot.id, ...info });
@@ -382,7 +384,14 @@ export async function exportEpisodeToMp4(params: {
       const rec = params.projects.withProjectDb(params.workspace.project.id, (db) =>
         beginDeliveryPublishJournal(db, {
           projectId: params.workspace.project.id, episodeId: params.episodeId, exportMode: effectiveMode,
-          outputPath: params.outputPath, outputSha256: masterSha256, snapshotDigest, contentQc, techQc: { ...qcReport, optionsRevision: params.expectedOptionsRevision },
+          outputPath: params.outputPath, outputSha256: masterSha256, snapshotDigest, contentQc, techQc: {
+            ...qcReport, optionsRevision: params.expectedOptionsRevision,
+            usage: effectiveMode === "formal" ? plan.shots.map(({shot, confirmedTake, win}, index) => ({
+              shotId: shot.id, takeId: confirmedTake!.id, hash: confirmedTake!.mediaSha256,
+              from: win.trimInSec, to: win.trimOutSec, rate: win.playbackRate, freeze: win.freezeTailSec,
+              start: shotWindows[index]!.startSec, end: shotWindows[index]!.endSec, audio: sources.get(shot.id) ?? null,
+            })) : undefined,
+          },
         }),
       );
       activeJournalId = rec.id;

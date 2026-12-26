@@ -19,6 +19,7 @@ import type { DirectorProposal } from "./jobs";
  * central contract automatically (ipc-contract.ts / ipc-bridge-spec.ts).
  */
 export const V33_DIRECTOR_IPC_CHANNELS = {
+  REFERENCE_STUDY: "aivora:v33:director:reference-study",
   INSPECT_PROPOSAL: "aivora:v33:director:inspect-proposal",
   APPLY_PROPOSAL: "aivora:v33:director:apply-proposal",
   INSPECT_UNDO_STATUS: "aivora:v33:director:inspect-undo-status",
@@ -32,6 +33,7 @@ export const V33_DIRECTOR_IPC_CHANNELS = {
 } as const;
 
 export interface V33DirectorDesktopApi {
+  referenceStudy: (input: import("../reference-study").StudyRequest) => Promise<import("../reference-study").StudyResult>;
   directorInspectProposal: (input: {
     projectId: string;
     episodeId: string;
@@ -108,6 +110,7 @@ export interface V33DirectorDesktopApi {
 export const V33_DIRECTOR_INVOKE_SPEC: {
   [K in keyof V33DirectorDesktopApi]: (typeof V33_DIRECTOR_IPC_CHANNELS)[keyof typeof V33_DIRECTOR_IPC_CHANNELS];
 } = {
+  referenceStudy: V33_DIRECTOR_IPC_CHANNELS.REFERENCE_STUDY,
   directorInspectProposal: V33_DIRECTOR_IPC_CHANNELS.INSPECT_PROPOSAL,
   directorApplyProposalV33: V33_DIRECTOR_IPC_CHANNELS.APPLY_PROPOSAL,
   directorInspectUndoStatusV33: V33_DIRECTOR_IPC_CHANNELS.INSPECT_UNDO_STATUS,

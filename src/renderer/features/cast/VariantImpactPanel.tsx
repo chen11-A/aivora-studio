@@ -11,7 +11,7 @@ export function VariantImpactPanel({ workspace, asset, variantId }: { workspace:
   );
   const jump = useStudioStore((store) => store.jumpToShot);
   const openSelectedRework = useAiGenerationStore((store) => store.openSelectedRework);
-  const selectionKey = `${workspace.project.id}:${asset.id}:${variantId}`;
+  const selectionKey = JSON.stringify([workspace.dirPath, workspace.project.id, asset.id, variantId]);
   const [selection, setSelection] = useState<{ key: string; ids: string[] }>({ key: selectionKey, ids: [] });
   if (!impact) return null;
 
@@ -19,8 +19,11 @@ export function VariantImpactPanel({ workspace, asset, variantId }: { workspace:
   const possibleItems = impact.review;
   const eligible = new Set([...impact.direct, ...possibleItems].map(({ shot }) => shot.id));
   const selectedShots = workspace.shots.filter((shot) => eligible.has(shot.id) && selected.includes(shot.id));
-  const episodeId = selectedShots[0]?.episodeId;
-  const singleEpisode = Boolean(episodeId) && selectedShots.every((shot) => shot.episodeId === episodeId);
+  const batches = workspace.episodes.map(ep => ({
+    episode: ep, ids: selectedShots.filter(s => s.episodeId === ep.id).map(s => s.id),
+    cues: (ep.subtitleCues ?? []).filter(c => [asset.name, impact.asset.variants?.find(v => v.id === variantId)?.label]
+      .some(word => word?.trim() && (c.text + " " + (c.speaker ?? "")).includes(word))),
+  }));
 
   return (
     <details className="rounded-md border border-[var(--border-subtle)] p-2">
@@ -72,14 +75,16 @@ export function VariantImpactPanel({ workspace, asset, variantId }: { workspace:
         </div>
       )}
       <p>其余 {impact.untouchedCount} 镜未发现明确引用，仍需按画面人工核对。</p>
-      <p>候选按各镜当前绑定的造型生成；若要使用新造型，请先在该镜绑定。一次选择同一分集的镜头。</p>
-      <button
-        type="button"
-        disabled={!singleEpisode}
-        onClick={() => { if (episodeId) void openSelectedRework(episodeId, selectedShots.map((shot) => shot.id)); }}
-      >
-        为所选镜头准备候选
-      </button>
+      {batches.filter(b => b.cues.length).map(({episode, cues}) =>
+        <p key={episode.id}>{episode.title} · 外部字幕 {cues.length} 条可能相关
+          （{cues.slice(0, 4).map(c => c.startSec.toFixed(2) + " 秒").join("、")}）。请按当前剪点核对，不按字幕自动指定镜头。</p>)}
+      <p>可跨集勾选，按集单独准备和确认。只使用当前绑定的造型，未勾选镜头不会加入。</p>
+      {!selectedShots.length && <button type="button" disabled>为所选镜头准备候选</button>}
+      {batches.filter(b => b.ids.length).map(({episode, ids}) =>
+        <button type="button" key={episode.id} className="btn-secondary"
+          onClick={() => { void openSelectedRework(episode.id, ids); }}>
+          为所选镜头准备候选 · {episode.title}（{ids.length} 镜）
+        </button>)}
     </details>
   );
 }

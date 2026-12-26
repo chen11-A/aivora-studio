@@ -1,0 +1,167 @@
+import { useEffect, useState } from "react";
+import { reviewContext } from "@shared/candidate-review-context";
+import { publishedUses } from "@shared/delivery-learning";
+import type { ProjectWorkspace, Shot } from "@shared/types/domain";
+import { projectReview } from "../../lib/candidate-review";
+import { localDigest } from "../../store/production-log";
+import { studioSessionToken, useStudioStore } from "../../store/useStudioStore";
+import { ReferenceStudyPanel } from "./ReferenceStudyPanel";
+import { TechniqueTransfer } from "./TechniqueTransfer";
+import { draftFor, Notebook, nextBook, purposes, techniques, type Book, type Card, type Draft, type Purpose } from "./techniques";
+
+type Props = { workspace: ProjectWorkspace; activeShotId: string | null; activeEpisodeId: string | null };
+const field = "aivora-input w-full";
+const small = "btn-secondary text-xs";
+function getBook(key: string) {
+  const raw = localStorage.getItem(key);
+  return {raw, book: Notebook.parse(raw === null ? {cards: [], changes: []} : JSON.parse(raw))};
+}
+
+export function DirectorWorkshop(props: Props) {
+  const {dirPath, project} = props.workspace;
+  const session = useStudioStore(studioSessionToken);
+  const scope = JSON.stringify([dirPath, project.id, project.createdAt, session]);
+  const [loaded, setLoaded] = useState<{scope: string; key?: string}>();
+  useEffect(() => {
+    let active = true;
+    void localDigest([dirPath, project.id, project.createdAt]).then(digest => {
+      if (active) setLoaded({scope, key: "aivora.director-notes.v1." + digest});
+    }).catch(() => { if (active) setLoaded({scope}); });
+    return () => { active = false; };
+  }, [dirPath, project.id, project.createdAt, scope]);
+  if (loaded?.scope !== scope) return <p>正在定位本机作品…</p>;
+  if (!loaded.key) return <p role="alert">无法确认本机作品，已停用技法库。</p>;
+  return <Workshop key={scope} {...props} storage={loaded.key} session={session} />;
+}
+
+function Evidence({ws, shot, collect}: { ws: ProjectWorkspace; shot: Shot; collect: (evidence: string, role: Draft["role"], observation: string) => void }) {
+  const receipt = publishedUses(ws).get(shot.id);
+  const used = receipt?.episodeId === shot.episodeId ? receipt.item : undefined;
+  const [seen, setSeen] = useState("");
+  const [reveal, setReveal] = useState(false);
+  const takes = ws.takes.filter(t => t.shotId === shot.id && t.kind === "video");
+  return <details>
+    <summary>先写看到的动作，再对照审片和正式用片</summary>
+    <label>先原速看候选，记录时间、发生的事和不确定处
+      <textarea className={field} maxLength={360} value={seen} disabled={reveal} onChange={e => setSeen(e.target.value)} /></label>
+    <button type="button" className={small} disabled={!seen.trim()} onClick={() => setReveal(!reveal)}>
+      {reveal ? "重写观察" : "对照作者意见与用片"}</button>
+    {reveal && <>
+      <p>本镜原意 · {shot.visualPrompt || "待填"}</p>
+      <p>{used ? "最近正式导出 " + receipt?.record + " · 本集 " + used.start + "–" + used.end +
+        " 秒，素材 " + used.from + "–" + used.to + " 秒，速度 " + used.rate + "，定格 " + used.freeze +
+        " 秒。画面 " + used.takeId + "，" + (used.audio ? (used.audio.preserved ? "保留原声 " : "片内原声 ") +
+        (used.audio.native?.id ?? used.audio.native?.hash?.slice(0,12) ?? "无") + "，配音 " + (used.audio.speech?.id ?? "无") : "声音来源待核")
+        : "没有可核对的正式用片记录。当前选择不算正式采用。"}</p>
+      {takes.map(take => {
+        const target = {projectId: ws.project.id, shot, take};
+        const record = projectReview(target);
+        const verdict = record?.verdict;
+        const ctx = reviewContext(target);
+        const matched = verdict?.stamp === ctx.stamp && verdict.marks.length === ctx.beats.length;
+        const declined = take.rejected || record?.blocked || verdict?.marks.includes("fail");
+        const passed = !declined && matched && verdict?.marks.every(m => m === "pass");
+        const usedHere = used && used.takeId === take.id && take.mediaSha256 && used.hash === take.mediaSha256;
+        return <div key={take.id} className="border rounded p-2 space-y-1">
+          <p>V{take.versionNumber} · {take.id === shot.selectedVideoTakeId ? "当前选中" : "候选"}
+            {usedHere ? " · 正式入片" : ""} · {declined ? "未通过" : passed ? "逐拍通过" : "未核实"}</p>
+          <p>技术筛查 · {verdict?.screening?.slice(0, 180) || "无记录"}</p>
+          <p>作者意见{verdict && !matched ? "（旧稿）" : ""} · {verdict?.note || "未填"}</p>
+          <button type="button" className={small} onClick={() => collect(
+            [shot.id, take.id, take.mediaSha256?.slice(0, 12) ?? "摘要待核",
+              record ? "审片记录 " + record.revision : "未审", usedHere ? receipt?.record + " 素材 " + used.from + "–" + used.to + " 秒" : "未核用片"].join(" · "),
+            declined ? "反例" : "尚待验证", seen)}>以这版和本次观察起草</button>
+        </div>;
+      })}
+      {!takes.length && <p>本镜暂无视频候选。</p>}
+    </>}
+    {reveal && <p>观察草稿 · {seen}。只在下方技法卡确认后保留摘要，赶工和替代方案请记作临时妥协。</p>}
+  </details>;
+}
+
+function Workshop({workspace: ws, activeEpisodeId, activeShotId, storage, session}: Props & {storage: string; session: number}) {
+  const shot = ws.shots.find(s => s.id === activeShotId && s.episodeId === activeEpisodeId);
+  const [state, setState] = useState(() => { try { return getBook(storage); } catch { return null; } });
+  const [error, setError] = useState("");
+  const [draft, setDraft] = useState<Draft>(() => draftFor(purposes.find(p => techniques[p].hint.test(shot?.visualPrompt ?? "")) ?? "prop"));
+  const [checked, setChecked] = useState(false);
+  const [remove, setRemove] = useState("");
+  const update = (change: Partial<Draft>) => { setDraft(d => ({...d, ...change})); setChecked(false); };
+  const reset = (purpose: Purpose) => { setDraft(draftFor(purpose)); setChecked(false); };
+  function current() {
+    try { return session === studioSessionToken() && state?.raw === localStorage.getItem(storage); }
+    catch { return false; }
+  }
+  function save(card: Card, action: Parameters<typeof nextBook>[2]) {
+    if (!state || !current()) { setError("其他窗口或作品状态已变化，请重新打开。"); return; }
+    try {
+      const book = nextBook(state.book, card, action);
+      const raw = JSON.stringify(book);
+      localStorage.setItem(storage, raw);
+      setState({book, raw}); setError(""); setRemove(""); setChecked(false);
+    } catch { setError("无法保存，请检查必填文字、250 条本机上限和可用空间。"); }
+  }
+  if (!state) return <p role="alert">本机技法记录不可读，保留原数据，停止写入。</p>;
+  const book: Book = state.book;
+  return <div className="space-y-3 text-xs break-words" data-testid="director-workshop">
+    <h3 className="font-semibold">导演学习 · 只供本机本作品</h3>
+    <p>拉片观察和创作证据留在本地，不随作品迁移。只有明确写入分镜的原创描述才会进入今后确认的请求。</p>
+    <label>本镜叙事目的
+      <select className={field} value={draft.purpose} onChange={e => reset(e.target.value as Purpose)}>
+        {purposes.map(p => <option key={p} value={p}>{techniques[p].label}</option>)}
+      </select></label>
+    <ReferenceStudyPanel workspace={ws} onDraft={input => {
+      setDraft({...draftFor(draft.purpose), ...input, source: "本机拉片"}); setChecked(false);
+    }} />
+    {shot && <Evidence key={shot.id + "/" + shot.selectedVideoTakeId} ws={ws} shot={shot}
+      collect={(evidence, role, observation) => {
+        setDraft({...draftFor(draft.purpose), source: "本剧复盘", evidence, role, observation}); setChecked(false);
+      }}/>}
+    <fieldset className="space-y-1 rounded border p-2">
+      <legend>从观察提炼原创技法</legend>
+      <select aria-label="来源" className={field} value={draft.source} onChange={e => {
+        setDraft({...draftFor(draft.purpose), evidence: "", source: e.target.value as Draft["source"]}); setChecked(false);
+      }}>
+        {["原创练习","公开复盘","本机拉片","本剧复盘"].map(x => <option key={x}>{x}</option>)}
+      </select>
+      {([["evidence","出处或本机证据定位"],["observation","主创原意或实际观察"],["technique","我的推论与原创手法"],
+        ["condition","适用条件"],["counterexample","反例或禁用条件"]] as const).map(([key,label]) =>
+        <label className="block" key={key}>{label}
+          <textarea className={field} rows={2} value={draft[key]} maxLength={360} onChange={e => update({[key]: e.target.value})}/>
+        </label>)}
+      <label>作者判定
+        <select className={field} value={draft.role} onChange={e => update({role: e.target.value as Draft["role"]})}>
+          {["正例","反例","临时妥协","尚待验证"].map(x => <option key={x}>{x}</option>)}
+        </select>
+      </label>
+      <label><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)}/>
+        已核对依据和使用权，只保留抽象方法，不带原台词、脸、画面或声音</label>
+      <button type="button" className="btn-primary" disabled={!checked} onClick={() => {
+        save({...draft, id: crypto.randomUUID(), created: new Date().toISOString(), enabled: false}, "保存");
+      }}>保存为停用版本</button>
+    </fieldset>
+    {error && <p role="alert">{error}</p>}
+    <p>本目的下优先显示最近保存且已启用的正例和最近反例。停用只影响后续提案。</p>
+    {book.cards.filter(c => c.purpose === draft.purpose).map(c => <details key={c.id}>
+      <summary>{c.retiredAt ? "已撤回" : c.enabled ? "已启用" : c.role} · {c.source} · {c.technique}</summary>
+      <p>{c.created} · {c.id.slice(0, 8)} {c.parent && " · 来自 " + c.parent.slice(0,8)}</p>
+      <p>{c.evidence} · {c.observation}</p><p>适用 · {c.condition}　避用 · {c.counterexample}</p>
+      {!c.retiredAt && <>
+        {c.role === "正例" && <button type="button" className={small} onClick={() => save(c,c.enabled ? "停用" : "启用")}>{c.enabled ? "停用" : "启用提案"}</button>}
+        <button type="button" className={small} onClick={() => {
+          setDraft({purpose: c.purpose, source: c.source, role: "尚待验证", parent: c.id, observation: c.observation,
+            technique: c.technique, evidence: c.evidence, condition: c.condition, counterexample: c.counterexample});
+          setChecked(false);
+        }}>修订为新版本</button>
+        <button type="button" className={small} onClick={() => save(c, "撤回")}>撤回</button>
+      </>}
+      <button type="button" className={small} onClick={() => remove === c.id ? save(c,"删除") : setRemove(c.id)}>
+        {remove === c.id ? "确认删除本地内容" : "删除"}</button>
+    </details>)}
+    {shot ? <TechniqueTransfer key={shot.id + "/" + draft.purpose} ws={ws} shot={shot}
+      purpose={draft.purpose} book={book} current={current}/> : <p>选择当前分集的一个镜头后，可在这里对照方案。</p>}
+    <details><summary>本机修改与撤回记录</summary>
+      {book.changes.map((c,i) => <p key={i}>{c.at} · {c.id.slice(0,8)} · {c.event}</p>)}
+    </details>
+  </div>;
+}

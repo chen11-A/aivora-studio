@@ -254,6 +254,7 @@ export async function renderShotSegment(params: {
   colorGradePreset?: ColorGradePreset;
   encoderId?: HardwareEncoderId;
   explicitAudioContract?: ShotAudioContract | null;
+  onSources?: (sources: import("../../shared/types/delivery-usage").RenderAudio) => void;
   onCacheResult?: (info: { cacheKey: string; cached: boolean }) => void;
   signal?: AbortSignal;
 }): Promise<string> {
@@ -357,6 +358,19 @@ export async function renderShotSegment(params: {
     hasClipAudio: useClipEnv || Boolean(preservedEnv),
     hasSpeechTake: Boolean(speechAbs),
     hasPreservedAmbient: Boolean(preservedEnv),
+  });
+
+  // Use the same resolved files for cached and newly encoded segments.
+  const withSpeech = audioContract !== "native_audio" && Boolean(speechAbs);
+  const withEnv = audioContract === "native_audio" || (audioContract === "env_plus_tts" && withSpeech);
+  params.onSources?.({
+    native: !withEnv ? null : preservedEnv ? {
+      id: activePreserved?.sourceTakeId ?? null, hash: preservedEnv.mediaSha256,
+      from: preservedEnv.trimInSec, to: preservedEnv.trimInSec + preservedEnv.sourceDurSec,
+    } : useClipEnv ? { id: take.id, hash: take.mediaSha256, from: win.trimInSec, to: win.trimOutSec } : null,
+    preserved: withEnv && Boolean(preservedEnv),
+    speech: withSpeech && speechTake ? { id: speechTake.id, hash: speechTake.mediaSha256,
+      from: speechOffsetSec, to: speechTrimEndSec ?? speechTake.durationSec } : null,
   });
 
   // FIX-07 + v2.4: Content-addressed per-shot segment cache under projectDir/.cache/segments
