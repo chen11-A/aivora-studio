@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { DirectorAssistantPanel } from "../script/DirectorAssistantPanel";
+import { useStudioStore } from "../../store/useStudioStore";
 import { z } from "zod";
 import type { Shot, Take } from "@shared/types/domain";
 import { resolveShotTrimWindow } from "@shared/media-selection";
@@ -30,6 +32,43 @@ function read(target: Target) {
 
 export function failedReview(target: Target) {
   return read(target)?.marks.includes("fail") ?? false;
+}
+
+function RepairDraft({ target, result }: { target: Target; result: Verdict }) {
+  const [open, setOpen] = useState(false);
+  const workspace = useStudioStore(s => s.workspace);
+  const { take, shot, projectId } = target;
+  const { beats } = context(target);
+  const requested = beats.flatMap((beat, i) => result.marks[i] === "fail"
+    ? [`第${i + 1}拍 ${beat.timeRange} ${beat.action}`] : []);
+  const fullQuestion = [
+    `请只为本镜视频 v${take.versionNumber} 的未达标动作提出局部返修方案。保留其余节拍、机位、原声和剪点。`,
+    "作者审片意见", result.note, "未达标动作", ...requested,
+  ].join("\n");
+  const initialQuestion = fullQuestion.length <= 4000 ? fullQuestion : [
+    "请仅返修以下未达标动作，保留机位、原声、剪点及其他节拍。",
+    result.note, ...beats.flatMap((beat, i) => result.marks[i] === "fail" ? [`第${i + 1}拍 ${beat.timeRange}`] : []),
+  ].join("\n");
+  if (!open) return (
+    <button type="button" className="btn-secondary text-[11px] ml-2" data-testid="candidate-review-repair"
+      onClick={() => setOpen(true)}>预览本镜返修请求</button>
+  );
+  if (!workspace || workspace.project.id !== projectId ||
+      !workspace.takes.some(t => t.id === take.id && t.shotId === shot.id && !t.rejected && t.mediaSha256 === take.mediaSha256)) {
+    return <p role="alert">返修版本已变化，请重新选择。</p>;
+  }
+  const panel = {
+    workspace, episodeShots: [shot],
+    candidateTakeId: take.id, initialQuestion,
+  };
+  return (
+    <div data-testid="candidate-repair-draft">
+      <p>仅预填审片意见，确认后才会发送。候选视频未上传。</p>
+      {initialQuestion.length > 4000
+        ? <p role="alert">请求超过 4000 字，请精简审片意见或分批核对动作。</p>
+        : <DirectorAssistantPanel {...panel} />}
+    </div>
+  );
 }
 
 export function CandidateReview(props: Target & { seek: (time: number) => void; changed: () => void }) {
@@ -103,6 +142,7 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
         onChange={e => setNote(e.target.value)} />
       <button type="button" className={button} data-testid="save-candidate-review" disabled={!ready || !dirty} onClick={save}>保存审片结论</button>
       <span role="status" className="ml-2">{dirty ? "逐拍确认后保存到本机" : failed ? "已记录需返修，当前对比篮暂停采用此版" : "已记录达标，可确认采用"}</span>
+      {saved && failed && !dirty && <RepairDraft key={saved.checkedAt} target={props} result={saved} />}
       {error && <p role="alert">{error}</p>}
     </section>
   );
