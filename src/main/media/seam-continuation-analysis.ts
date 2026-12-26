@@ -1,3 +1,4 @@
+import { taskAvailability } from "../../shared/task-availability";
 import { extractSeamReferenceMedia } from "./seam-reference-media";
 import path from "node:path";
 import { isSessionSeamDrop } from "./seam-session-bindings";
@@ -233,10 +234,9 @@ export async function analyzeSeamContinuationTask(
   let apiProviderLabel = "未配置视频模型";
   let apiProtocol = "none";
   let apiModelId = "";
-  if (binding?.source === "oauth") {
-    const acc = snap.oauthAccounts.find((a) => a.providerId === binding.sourceId && a.status === "connected");
-    if (acc) { apiProviderConfigured = true; apiProviderLabel = acc.displayName; apiProtocol = acc.providerId === "grok-web" ? "oauth-grok" : "oauth-chatgpt"; apiModelId = binding.modelId; }
-  } else if (binding?.source === "provider") {
+  const available = taskAvailability(snap, "video");
+  if (!available.available) apiProviderLabel = available.reason;
+  else if (binding?.source === "provider") {
     const p = snap.providers.find((pr) => pr.id === binding.sourceId && pr.enabled && pr.hasSecret);
     if (p) { apiProviderConfigured = true; apiProviderLabel = p.name; apiProtocol = p.protocol; apiModelId = binding.modelId; }
   }

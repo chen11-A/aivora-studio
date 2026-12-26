@@ -24,6 +24,7 @@ export type OAuthAccountStatus = z.infer<typeof OAuthAccountStatusSchema>;
 export const AccountCatalogSchema = z.object({
   fetchedAt: z.string().datetime(),
   listedCount: z.number().int().nonnegative(),
+  excludedNames: z.record(z.string()).optional(),
   names: z.record(z.string()),
   imageInputs: z.record(z.enum(["declared", "unsupported", "unknown"])).optional(),
 });
@@ -102,6 +103,8 @@ export const ProviderConfigViewSchema = z.object({
   baseUrl: z.string().url(),
   models: z.array(z.string().min(1)),
   catalogModels: z.array(z.string()).optional(),
+  catalogCheckedAt: z.string().datetime().optional(),
+  catalogError: z.string().optional(),
   workerCapabilities: z
     .record(
       z.object({
@@ -127,7 +130,7 @@ export type ProviderConfigView = z.infer<typeof ProviderConfigViewSchema>;
 
 export function isMusicProviderModel(provider: ProviderConfigView, modelId: string): boolean {
   return provider.protocol === "gemini-official" && provider.enabled && provider.hasSecret &&
-    !isVideoOnlyProvider(provider) && provider.models.includes(modelId) && /^lyria(?:[._-]|$)/i.test(modelId);
+    !isVideoOnlyProvider(provider) && !!provider.catalogModels?.includes(modelId) && provider.models.includes(modelId) && /^lyria(?:[._-]|$)/i.test(modelId);
 }
 
 export const HttpBaseUrlSchema = z

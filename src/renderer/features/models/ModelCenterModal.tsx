@@ -230,6 +230,7 @@ export function ModelCenterModal() {
                         </div>
                         {isVideoOnlyProvider(p) && p.hasSecret && <GoogleLabelCheck key={p.updatedAt} providerId={p.id} />}
                         <p className="text-xs w-full">目录确认 {p.models.filter(id => p.catalogModels?.includes(id)).length} 项 · 手填或推荐待核 {p.models.filter(id => !p.catalogModels?.includes(id)).length} 项 · 目录不代表生成实测</p>
+                        {p.catalogCheckedAt && <p className="text-xs">上次核对 {new Date(p.catalogCheckedAt).toLocaleString("zh-CN")} {p.catalogError}</p>}
                       </div>
                     );
                   })}

@@ -12,7 +12,7 @@ import {
 } from "../../shared/seam-continuation-planner";
 import type { GenerationPlan, LockedGenerationInput, LockedReferenceMediaItem } from "../../shared/types/jobs";
 import type { SeamContinuationCandidate, SubmitSeamApiInput, SubmitSeamApiResult } from "../../shared/types/seam-continuation";
-import { GROK_API } from "../auth/grok-oauth";
+import { bindingProblem } from "../../shared/task-availability";
 import type { LockedProviderSnapshot } from "../jobs/job-persistence";
 import type { GenerationJobQueue } from "../jobs/job-queue";
 import { captureSeamSource, seamSourceError } from "../jobs/seam-source";
@@ -53,18 +53,9 @@ export async function submitSeamContinuationViaApi(
   if (!binding) return { ok: false, message: "请先指定默认视频模型" };
 
   let lockedSnap: LockedProviderSnapshot;
-  if (binding.source === "oauth") {
-    const acc = snap.oauthAccounts.find((a) => a.providerId === binding.sourceId && a.status === "connected");
-    if (!acc) return { ok: false, message: "所选官方账号尚未登录或已过期" };
-    lockedSnap = {
-      source: "oauth",
-      sourceId: acc.providerId,
-      providerLabel: acc.displayName,
-      protocol: acc.providerId === "grok-web" ? "oauth-grok" : "oauth-chatgpt",
-      baseUrl: acc.providerId === "grok-web" ? GROK_API : "https://api.openai.com/v1",
-      modelId: binding.modelId,
-    };
-  } else {
+  const problem = bindingProblem(snap, "video", binding);
+  if (problem || binding.source !== "provider") return { ok: false, message: problem ?? "请选择视频 API。" };
+  {
     const provider = snap.providers.find((p) => p.id === binding.sourceId && p.enabled && p.hasSecret);
     if (!provider) return { ok: false, message: "所选视频厂家未启用或未保存 API 密钥" };
     lockedSnap = {

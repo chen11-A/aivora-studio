@@ -1,3 +1,4 @@
+import { taskAvailability } from "@shared/task-availability";
 import { assertVideoAdoption } from "../../lib/candidate-review";
 import { AssistantTurns, type Comparison } from "./AssistantTurns";
 import { useRepairSheet } from "./useRepairSheet";
@@ -141,19 +142,11 @@ export function DirectorAssistantPanel(props: {
     route?.source === "oauth"
       ? modelCenter?.oauthAccounts.find((a) => a.providerId === route.sourceId)
       : null;
-  const configured =
-    route?.source === "provider"
-      ? Boolean(
-          provider?.enabled &&
-            provider.hasSecret &&
-            provider.models.includes(route.modelId) &&
-            ["gemini-official", "openai-chat"].includes(provider.protocol),
-        )
-      : Boolean(route && account?.status === "connected" && account.models.includes(route.modelId));
+  const configured = taskAvailability(modelCenter, "script").available;
 
   const confirmedFrameTake = currentShot && !target ? resolveConfirmedFirstFrameTake(currentShot, workspace.takes) : null;
   const canAttachChatGptStill = Boolean(
-    route?.source === "oauth" &&
+    configured && route?.source === "oauth" &&
       route.sourceId === "chatgpt-web" &&
       account?.status === "connected" &&
       account.catalog?.imageInputs?.[route.modelId] === "declared" &&

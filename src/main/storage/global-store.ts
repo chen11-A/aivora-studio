@@ -219,7 +219,7 @@ export class GlobalConfigStore {
     }
 
     this.db.transaction(() => {
-      if (!existing || credentialsChanged) { this.identity.rotate("provider", id); this.evidence.record(id, []); }
+      if (!existing || credentialsChanged) { this.identity.rotate("provider", id); this.evidence.record(id); }
       this.db.run(
         `INSERT INTO provider_configs (
            id, name, protocol, purpose, base_url, models_json, secret_cipher_b64, secondary_cipher_b64,
@@ -262,7 +262,7 @@ export class GlobalConfigStore {
   deleteProvider(providerId: string): void {
     this.db.transaction(() => {
       this.identity.rotate("provider", providerId);
-      this.evidence.record(providerId, []);
+      this.evidence.record(providerId);
       this.db.run(`DELETE FROM provider_configs WHERE id = ?`, providerId);
       this.db.run(`DELETE FROM model_routing WHERE source = 'provider' AND source_id = ?`, providerId);
     });
@@ -446,7 +446,7 @@ export class GlobalConfigStore {
       purpose: row.purpose ?? "general",
       baseUrl: address.success ? address.data : BLOCKED_BASE_URL,
       models,
-      catalogModels: this.evidence.catalog(row.id),
+      ...this.evidence.catalog(row.id),
       ...(Object.keys(workerCapabilities).length ? { workerCapabilities } : {}),
       hasSecret: address.success && Boolean(row.secret_cipher_b64),
       keyHint: !address.success || protocol === "gemini-official" ? null : row.key_hint,

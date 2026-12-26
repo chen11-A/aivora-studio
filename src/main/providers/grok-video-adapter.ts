@@ -100,6 +100,7 @@ export async function queryGrokVideoTask(
   const endpoint = `${cleanBase(input.baseUrl)}/videos/${encodeURIComponent(input.taskId)}`;
   const res = await fetcher(endpoint, {
     method: "GET",
+    redirect: "error", credentials: "omit",
     headers: { Authorization: `Bearer ${input.accessToken.trim()}` },
     signal: AbortSignal.timeout(20_000),
   });

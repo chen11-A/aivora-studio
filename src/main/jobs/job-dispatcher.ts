@@ -19,9 +19,7 @@ import {
   submitGeminiVideoTask,
 } from "../providers/gemini-official-adapter";
 import {
-  pollAndDownloadGrokVideo,
   queryGrokVideoTask,
-  submitGrokVideoTask,
 } from "../providers/grok-video-adapter";
 import {
   downloadVerifiedKlingMp4,
@@ -88,6 +86,7 @@ export async function dispatchGenerationJob(ctx: {
   if (snapshot.protocol === "oauth-chatgpt" || (snapshot.source === "oauth" && snapshot.sourceId === "chatgpt-web")) {
     throw new Error(CHATGPT_MEDIA_UNSUPPORTED);
   }
+  if (snapshot.protocol === "oauth-grok" || snapshot.source === "oauth") throw new Error("历史账号连接不能发起新媒体任务。");
   if (snapshot.protocol === "xai-official") return dispatchXaiMedia(ctx);
   const locked = plan.lockedInput;
 
@@ -286,38 +285,6 @@ export async function dispatchGenerationJob(ctx: {
     return { target: "shot-take", kind: "video", media, message: "ComfyUI 算力视频生成成功并已自动拉回本地保存" };
   }
 
-  // 6. Grok OAuth async video
-  if (plan.kind === "video" && snapshot.protocol === "oauth-grok") {
-    const refImg = await loadLockedReferenceImage(projectDir, locked);
-    const submitted = await submitGrokVideoTask(
-      {
-        baseUrl: creds.trustedBaseUrl,
-        accessToken: creds.apiKey,
-        modelId: snapshot.modelId,
-        prompt: locked.finalPrompt,
-        durationSec: locked.durationSec,
-        aspectRatio: locked.aspectRatio,
-        imageBase64: refImg?.base64 ?? null,
-        imageMime: refImg?.mime ?? null,
-      },
-      fetcher,
-    );
-    onUpdateJob({ remoteTaskId: submitted.taskId, progress: 35 });
-    const media = await pollAndDownloadGrokVideo(
-      {
-        baseUrl: creds.trustedBaseUrl,
-        accessToken: creds.apiKey,
-        taskId: submitted.taskId,
-        projectDir,
-        pollIntervalMs,
-        maxPollRounds,
-        onProgress: (progress) => onUpdateJob({ progress }),
-      },
-      fetcher,
-    );
-    return { target: "shot-take", kind: "video", media, message: "Grok 视频生成成功并已自动拉回本地保存" };
-  }
-
   // 7. Shot first-frame image generation (Gemini Official, ComfyUI Worker, or OpenAI-compat)
   if (plan.kind === "image") {
     const refImgs = await loadLockedReferenceImages(projectDir, locked);
@@ -467,6 +434,8 @@ export async function queryRecoverableVideoTask(
     const res = await queryComfyWorkerVideo({ baseUrl: creds.trustedBaseUrl, apiKey: creds.apiKey, taskId }, fetcher);
     return { status: res.status === "succeeded" ? "succeed" : res.status === "failed" ? "failed" : "pending", downloadUrl: res.downloadUrl, downloadAuth: "bearer", errorMessage: res.errorMessage, rawStatusLabel: res.status };
   }
+  if (snapshot.protocol !== "oauth-grok" || snapshot.source !== "oauth" || snapshot.sourceId !== "grok-web")
+    throw new Error("未知的查单来源，未发送。");
   const res = await queryGrokVideoTask({ baseUrl: creds.trustedBaseUrl, accessToken: creds.apiKey, taskId }, fetcher);
   return { status: res.status === "succeed" ? "succeed" : res.status === "failed" ? "failed" : "pending", downloadUrl: res.videoUrl, downloadAuth: "none", errorMessage: res.errorMessage, rawStatusLabel: res.status };
 }

@@ -160,11 +160,14 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
     }
   });
 
+  const refreshes = new Map<string, symbol>();
   handle(IPC_CHANNELS.FETCH_PROVIDER_MODELS, async (providerId: string) => {
     const creds = deps.globalConfig.getProviderCredentials(providerId, "catalog");
     if (!creds) {
       return { ok: false, models: [], message: "找不到指定厂家配置" };
     }
+    const request = Symbol();
+    refreshes.set(providerId, request);
     const res = await fetchRemoteProviderModels(
       {
         protocol: creds.view.protocol,
@@ -174,6 +177,8 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
       },
       deps.fetcher,
     );
+    if (refreshes.get(providerId) !== request) return { ok: false, models: [], message: "已忽略较早的目录请求。" };
+    refreshes.delete(providerId);
     if (!deps.globalConfig.saveProviderModelsIfUnchanged(creds, res.ok ? res.models : [])) {
       return { ok: false, models: [], message: "连接配置已更改，已忽略旧目录，请重新刷新。" };
     }

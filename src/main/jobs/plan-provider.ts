@@ -1,6 +1,6 @@
 import type { Shot } from "../../shared/types/domain";
 import { GEMINI_OMNI_VIDEO_MODEL } from "../../shared/types/provider";
-import { GROK_API } from "../auth/grok-oauth";
+import { bindingProblem } from "../../shared/task-availability";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { LockedProviderSnapshot } from "./job-persistence";
 
@@ -28,22 +28,7 @@ export function selectPlanProvider(
   if (!binding) {
     blockingReason = `请先在「模型中心」为「${capability === "image" ? "生图定妆" : capability === "video" ? "生成视频" : "人物配音"}」指定默认模型。`;
   } else if (binding.source === "oauth") {
-    const acc = snapshot.oauthAccounts.find((a) => a.providerId === binding.sourceId);
-    if (!acc || acc.status !== "connected") {
-      blockingReason = "所选官方账号尚未登录或登录已过期，请前往「模型中心」重新授权。";
-    } else {
-      providerLabel = acc.displayName;
-      protocol = acc.providerId === "grok-web" ? "oauth-grok" : "oauth-chatgpt";
-      modelId = binding.modelId;
-      lockedSnap = {
-        source: "oauth",
-        sourceId: acc.providerId,
-        providerLabel: acc.displayName,
-        protocol: acc.providerId === "grok-web" ? "oauth-grok" : "oauth-chatgpt",
-        baseUrl: acc.providerId === "grok-web" ? GROK_API : "https://api.openai.com/v1",
-        modelId,
-      };
-    }
+    blockingReason = bindingProblem(snapshot, capability, binding) ?? "当前账号不接受媒体请求。";
   } else {
     const provider = snapshot.providers.find((p) => p.id === binding.sourceId);
     if (!provider || !provider.enabled || !provider.hasSecret) {

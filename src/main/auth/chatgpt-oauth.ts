@@ -381,6 +381,7 @@ export async function fetchChatGptAccountCatalog(accessToken: string, fetcher: t
     catalog: {
       listedCount: listed.size, fetchedAt: new Date().toISOString(),
       names: Object.fromEntries(models.map((id) => [id, listed.get(id)!])),
+      excludedNames: Object.fromEntries([...listed].filter(([id]) => !isChatGptScriptModel(id))),
       imageInputs,
     },
   };

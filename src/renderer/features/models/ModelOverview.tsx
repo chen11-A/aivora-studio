@@ -1,3 +1,4 @@
+import { AssistantDirectory } from "./AssistantDirectory";
 import { useState, type ReactNode } from "react";
 import { ChevronDown, Clapperboard, Settings2, Sparkles, type LucideIcon } from "lucide-react";
 import {
@@ -92,7 +93,7 @@ function ConnectVideo({ onClose }: { onClose: () => void }) {
           {busy ? "保存中…" : "保存连接"}
         </button>
       </div>
-      <p>Google 官方接口 · {GEMINI_OMNI_VIDEO_MODEL}。保存只写入本机加密库。请在连接管理刷新目录，再确认分配。</p>
+      <p>Google 官方接口 · {GEMINI_OMNI_VIDEO_MODEL}。保存到本机加密库后，可在此刷新目录并确认用途。</p>
       {error && <p role="alert" className="mt-1 text-[var(--accent-danger-text)]">保存失败，请检查安全凭据库和已有连接。</p>}
     </form>
   );
@@ -106,6 +107,8 @@ export function ModelOverview({ snapshot, onSettings }: {
   const [busy, setBusy] = useState(false);
   const [catalogStatus, setCatalogStatus] = useState<"idle" | "loading" | "ready" | "failed">("idle");
   const login = useAiGenerationStore((s) => s.startOAuthLogin);
+  const refreshProvider = useAiGenerationStore(s => s.fetchProviderModels);
+  const fetchingProvider = useAiGenerationStore(s => s.fetchingProviderId);
   const loggingIn = useAiGenerationStore((s) => s.oauthBusyId === "chatgpt-web");
   const loginError = useAiGenerationStore((s) => s.oauthErrorByProvider["chatgpt-web"]);
   const update = useStudioStore((s) => s.updateRouting);
@@ -121,6 +124,9 @@ export function ModelOverview({ snapshot, onSettings }: {
   const omni = google.length === 1 ? google[0] : undefined;
   const usingPreset = omni && isVideoOnlyProvider(omni) && omni.enabled && omni.hasSecret &&
     omni.lastTestOk !== false && canAssign(omni, "video", GEMINI_OMNI_VIDEO_MODEL);
+  const refreshOmni = !!omni && omni.enabled && omni.hasSecret && isVideoOnlyProvider(omni) &&
+    !omni.catalogModels?.includes(GEMINI_OMNI_VIDEO_MODEL) && (!video ||
+      (routing.video?.source === "provider" && routing.video.sourceId === omni.id));
   const videoName = video?.name === "Google Gemini · Omni 视频" && usingPreset ? "Google" : video?.name;
   const toggle = (key: typeof expanded) => setExpanded((value) => value === key ? null : key);
   const optional = TASKS.filter(({ key }) => !["script", "video"].includes(key)).map((task) =>
@@ -159,7 +165,11 @@ export function ModelOverview({ snapshot, onSettings }: {
 
   return (
     <div className="flex flex-col gap-3" data-testid="model-overview">
-      <p className="text-xs text-[var(--text-secondary)]">本地试播与导出预览不调用在线生成。在线样片和草稿也可能计费，请在发送前核对执行方、规格与估价。</p>
+      <div className="text-xs leading-relaxed text-[var(--text-secondary)]">
+        <strong className="text-[var(--text-primary)]">不用连接账号也能先看节奏。</strong>
+        在剧本中用本地规则拆镜，分镜里给空镜补临时图卡，或导入已有图片、视频和原声。
+        本地试播与导出预览不调用在线生成。临时图卡只能预演，正式交付前需换成可用画面。
+      </div>
       <div className="divide-y divide-[var(--border-subtle)]">
         <TaskRow icon={Sparkles} title="创作助手"
           status={assistant ? [assistant.name, selectedName || assistant.modelId, assistant.problem].filter(Boolean).join(" · ") :
@@ -202,15 +212,10 @@ export function ModelOverview({ snapshot, onSettings }: {
               <button type="button" disabled={busy || catalogStatus === "loading"} className="btn-secondary shrink-0"
                 data-testid="refresh-chatgpt-models" onClick={() => void refreshChoices()}>刷新目录</button>
             </div>
-            <div className="flex flex-wrap gap-2 mt-2 max-h-40 overflow-y-auto">
-              {choices.map((modelId) => {
-                const current = gptSelected && routing.script?.modelId === modelId;
-                return <button type="button" key={modelId} title={modelId} aria-pressed={current}
-                  disabled={busy || current || catalogStatus === "loading"}
-                  className={current ? "btn-primary" : "btn-secondary"}
-                  onClick={() => void apply("script", modelId)}>{gpt.catalog?.names[modelId] || modelId}{current ? " · 当前" : ""}</button>;
-              })}
-            </div>
+            {gpt.catalog && <AssistantDirectory key={gpt.catalog.fetchedAt} catalog={gpt.catalog} choices={choices}
+              disabled={busy || catalogStatus === "loading" || catalogStatus === "failed"}
+              current={gptSelected ? routing.script?.modelId : undefined}
+              choose={id => void apply("script", id)} />}
             {gptSelected && routing.script && choices.includes(routing.script.modelId) && (
               <p className="text-[var(--text-muted)] mt-2">
                 {gpt.catalog?.imageInputs?.[routing.script.modelId] === "declared" ? "账号目录标明当前模型支持图片输入，尚未实测。" :
@@ -225,9 +230,15 @@ export function ModelOverview({ snapshot, onSettings }: {
         <TaskRow icon={Clapperboard} title="视频生成"
           status={video?.problem ?? (video ? videoName + " · " + video.modelId : google.length ? "已有 Google 连接" : "可选")}
           warning={Boolean(video?.problem)}
-          detail={video ? "云端生成可能收费。赠金和余额请在服务商核对。" :
+          detail={refreshOmni ? "请读取已保存连接的目录。只查询模型，不发送作品、不生成视频。" :
+            video ? "在线样片和草稿也可能计费，请在发送前核对规格与估价。赠金和余额请在服务商核对。" :
             google.length ? "尚未选作视频生成，仍可导入已有视频。" : "可导入视频，或连接 Google 生成新镜头。"}
-          action={video || google.length ? !video && usingPreset ?
+          action={refreshOmni && omni ?
+            <button type="button" className="btn-secondary" disabled={!!fetchingProvider || !vaultAvailable}
+              onClick={() => void refreshProvider(omni.id).catch(() => useStudioStore.getState().showToast("目录未更新，请检查原连接。"))}>
+              {fetchingProvider === omni.id ? "正在读取目录…" : "刷新视频目录"}
+            </button> :
+            video || google.length ? !video && usingPreset ?
             <button type="button" className="btn-secondary" disabled={busy || !vaultAvailable}
               onClick={() => void apply("video", GEMINI_OMNI_VIDEO_MODEL)}>使用 Omni</button> :
             <button type="button" className="btn-secondary" onClick={() => onSettings(video?.problem ? "providers" : "routes")}>
@@ -235,6 +246,7 @@ export function ModelOverview({ snapshot, onSettings }: {
             </button> :
             <button type="button" className="btn-secondary" disabled={!vaultAvailable} data-testid="model-video-connect"
               aria-expanded={expanded === "video"} onClick={() => toggle("video")}>连接 Google</button>}>
+          <p className="mt-1 text-[11px] text-[var(--text-muted)]">手动交接到 Flow 使用网页积分。调用 Google API 按云项目计费，不能保证仅扣赠金。</p>
           {expanded === "video" && !video && !google.length && vaultAvailable && <ConnectVideo onClose={() => setExpanded(null)} />}
         </TaskRow>
 
