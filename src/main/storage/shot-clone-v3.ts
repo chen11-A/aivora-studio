@@ -8,14 +8,41 @@ export function parseJsonSafe<T>(raw: unknown, fallback: T): T {
 }
 
 /** Preserve author-controlled bindings while explicitly keeping cut-specific state separate. */
-export function copyShotV3Bindings(db: SqliteDriver, source: Record<string, unknown>, targetId: string, duplicate: boolean): void {
-  db.run(`UPDATE shots SET audio_mode = ?, asset_variant_map_json = ?, model_override_json = ?, seam_state_json = ? WHERE id = ?`,
+export function copyShotV3Bindings(
+  db: SqliteDriver, source: Record<string, unknown>, targetId: string,
+  duplicate: boolean, takeIds: Map<string, string>,
+): void {
+  // Only local take references move. An upstream shot's sourceTakeId stays upstream.
+  function remap(column: string, fields: string[]) {
+    const raw = source[column];
+    if (!raw) return null;
+    const value = JSON.parse(String(raw), (key, id: unknown) => {
+      if (!fields.includes(key) || typeof id !== "string" || !id) return id;
+      const mapped = takeIds.get(id);
+      if (!mapped) {
+        if (column === "preserved_native_audio_json") return null;
+        throw new Error("镜头关联的素材版本无法映射，请先核对素材。");
+      }
+      return mapped;
+    });
+    return JSON.stringify(value);
+  }
+  db.run(
+    `UPDATE shots SET audio_mode = ?, asset_variant_map_json = ?, model_override_json = ?, seam_state_json = ?,
+       frame_cadence = ?, visible_text_constraint = ?, spatial_blocking_json = ?, source_anchor = ?,
+       shot_spec_json = ?, approval_status = 'draft' WHERE id = ?`,
     (source.audio_mode as string | null) ?? null, (source.asset_variant_map_json as string | null) ?? null,
-    (source.model_override_json as string | null) ?? null, (source.seam_state_json as string | null) ?? null, targetId);
-  db.run("UPDATE shots SET frame_cadence = ?, visible_text_constraint = ? WHERE id = ?",
-    (source.frame_cadence as string | null) ?? null, (source.visible_text_constraint as string | null) ?? null, targetId);
-  if (duplicate) db.run(`UPDATE shots SET dialogue_turns_json = ?, continuity_plan_json = ? WHERE id = ?`,
-    (source.dialogue_turns_json as string | null) ?? null, (source.continuity_plan_json as string | null) ?? null, targetId);
+    (source.model_override_json as string | null) ?? null, remap("seam_state_json", ["targetFrameTakeId"]),
+    (source.frame_cadence as string | null) ?? null, (source.visible_text_constraint as string | null) ?? null,
+    (source.spatial_blocking_json as string | null) ?? null, (source.source_anchor as string | null) ?? null,
+    (source.shot_spec_json as string | null) ?? null, targetId,
+  );
+  if (duplicate) db.run(
+    `UPDATE shots SET dialogue_turns_json = ?, continuity_plan_json = ?, preserved_native_audio_json = ?,
+      performance_sheet_json = ? WHERE id = ?`,
+    remap("dialogue_turns_json", ["speechTakeId"]), (source.continuity_plan_json as string | null) ?? null,
+    remap("preserved_native_audio_json", ["sourceTakeId"]), remap("performance_sheet_json", ["targetFrameTakeId"]), targetId,
+  );
 }
 
 export function partitionShotTurns(raw: unknown, leftText: string, rightText: string, cues: ReadonlyArray<{ startSec: number; endSec: number }>, splitSec: number): [DialogueTurn[], DialogueTurn[]] {

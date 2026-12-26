@@ -349,8 +349,8 @@ function splitLocked(db: SqliteDriver, input: Parameters<typeof splitShotAtTimeI
       actionSfxJson: JSON.stringify(partBActionSfx), overlayCardJson: partBOverlay ? JSON.stringify(partBOverlay) : null,
       performanceSheetJson: null, playbackRate: win.playbackRate, freezeTailSec: win.freezeTailSec, impactFx: "none", now,
     });
-    copyShotV3Bindings(db, row, secondShotId, false);
     const clonedTakes = cloneShotTakes(db, input.shotId, secondShotId, { includeSpeech: true, now });
+    copyShotV3Bindings(db, row, secondShotId, false, clonedTakes.idMap);
     writeSplitTurns(db, input.shotId, secondShotId, partATurns, partBTurns, clonedTakes.idMap);
     db.run(
       `UPDATE shots SET selected_image_take_id = ?, selected_video_take_id = ?, selected_speech_take_id = ? WHERE id = ?`,
@@ -483,8 +483,8 @@ export function duplicateShotInDb(
       playbackRate: Number(row.playback_rate ?? 1), freezeTailSec: Number(row.freeze_tail_sec ?? 0),
       impactFx: String(row.impact_fx ?? "none"), now,
     });
-    copyShotV3Bindings(db, row, newShotId, true);
     const clonedTakes = cloneShotTakes(db, input.shotId, newShotId, { includeSpeech: true, now });
+    copyShotV3Bindings(db, row, newShotId, true, clonedTakes.idMap);
     db.run(
       `UPDATE shots SET selected_image_take_id = ?, selected_video_take_id = ?, selected_speech_take_id = ? WHERE id = ?`,
       clonedTakes.selectedImageTakeId, clonedTakes.selectedVideoTakeId, clonedTakes.selectedSpeechTakeId, newShotId,
