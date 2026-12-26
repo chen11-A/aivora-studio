@@ -44,6 +44,7 @@ export function productionSheet(
       "拟传 " + (index + 1) + " · " + roles[ref.role] + " " + ref.label + " " + ref.mediaSha256.slice(0, 10)));
     if (plan?.visualInputs?.video) deps.push("拟传运动参考 " + (plan.lockedInput.referenceVideoMediaSha256 ?? "").slice(0, 10));
     if (shot.spatialBlocking && !plan?.visualInputs?.video) deps.push("沙盘运动仅作本地参照，未传视频");
+    if (plan?.kind === "video" && plan.upstreamDurationNote) deps.push(plan.upstreamDurationNote);
     deps.push(...plan?.creativeNotes ?? []);
     if (plan?.outbound?.notice) deps.push(plan.outbound.notice);
     const local = mode === "video" && shot.videoPlanMode !== "paid_video";

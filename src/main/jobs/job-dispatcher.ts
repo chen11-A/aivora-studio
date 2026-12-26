@@ -1,3 +1,4 @@
+import { requestedSeconds } from "./plan-duration-note";
 import { dispatchXaiMedia, downloadXaiVideo, queryXaiVideo } from "../providers/xai-official-adapter";
 import type { XaiReceipt } from "../providers/xai-http";
 import { buildSpeechSnapshot } from "../../shared/media-selection";
@@ -124,7 +125,7 @@ export async function dispatchGenerationJob(ctx: {
         modelId: snapshot.modelId,
         prompt: locked.finalPrompt,
         negativePrompt: locked.negativePrompt,
-        durationSec: locked.durationSec,
+        durationSec: requestedSeconds(snapshot.protocol, snapshot.modelId, locked.durationSec),
         aspectRatio: locked.aspectRatio,
         ...inputs,
         audio: locked.nativeAudioEnabled === undefined ? undefined : locked.nativeAudioEnabled ? "native" : "off",
@@ -167,7 +168,7 @@ export async function dispatchGenerationJob(ctx: {
         apiKey: creds.apiKey,
         modelId: snapshot.modelId,
         prompt: locked.finalPrompt,
-        durationSec: locked.durationSec,
+        durationSec: requestedSeconds(snapshot.protocol, snapshot.modelId, locked.durationSec),
         aspectRatio: locked.aspectRatio,
         videoGenMode: mode,
         imageBase64: refImg?.base64 ?? null,
@@ -204,10 +205,7 @@ export async function dispatchGenerationJob(ctx: {
   if (plan.kind === "video" && snapshot.protocol === "gemini-official") {
     const mode = locked.videoGenMode ?? "first_frame";
     // Match the quoted whole-second duration without rounding a sub-minimum shot up to 3s.
-    const durationSec = snapshot.modelId === "gemini-omni-1.2-flash" &&
-      Number.isFinite(locked.durationSec) && locked.durationSec >= 3
-      ? Math.ceil(locked.durationSec)
-      : locked.durationSec;
+    const durationSec = requestedSeconds(snapshot.protocol, snapshot.modelId, locked.durationSec);
     const refImg = mode !== "multimodal_ref" ? await loadLockedReferenceImage(projectDir, locked) : null;
     const lastImg = mode === "first_last" ? await loadLockedLastFrameImage(projectDir, locked) : null;
     const multiRefs =
@@ -278,7 +276,7 @@ export async function dispatchGenerationJob(ctx: {
         modelId: snapshot.modelId,
         prompt: locked.finalPrompt,
         negativePrompt: locked.negativePrompt,
-        durationSec: locked.durationSec,
+        durationSec: requestedSeconds(snapshot.protocol, snapshot.modelId, locked.durationSec),
         aspectRatio: locked.aspectRatio,
         imageBase64: refImg?.base64 ?? multiRefs[0]?.base64 ?? null,
         referenceVideoBase64: refVideo?.base64 ?? null,

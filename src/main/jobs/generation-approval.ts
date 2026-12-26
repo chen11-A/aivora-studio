@@ -1,3 +1,4 @@
+import { requestedSeconds } from "./plan-duration-note";
 import { isEpisodeFrozen } from "../../shared/rework-impact";
 import { readSampleCoverage } from "../storage/creative-decisions";
 import { sampleDependencies, batchSampleProblem, shotDecisionBasis } from "./sample-approval";
@@ -18,16 +19,18 @@ import { speechCatalogProblem } from "../../shared/speech-catalog";
 import { lockedModelAvailability } from "./locked-model-availability";
 
 export function generationQuote(plan: GenerationPlan, snap: LockedProviderSnapshot) {
+  const durationSec = plan.kind === "video"
+    ? requestedSeconds(snap.protocol, snap.modelId, plan.lockedInput.durationSec) : plan.lockedInput.durationSec;
   if (snap.protocol === "xai-official") {
     const l = plan.lockedInput;
     const problem = xaiMediaProblem(plan.kind, snap.modelId, l);
     if (problem) throw new Error(problem);
-    return estimateXaiMedia(snap.modelId, l.durationSec, l.qualityTier === "draft", !!l.referenceMediaPath);
+    return estimateXaiMedia(snap.modelId, durationSec, l.qualityTier === "draft", !!l.referenceMediaPath);
   }
   const resolution = plan.kind === "video" ? resolveVideoQualityTierSpec({
     protocol: snap.protocol, modelId: snap.modelId, tier: plan.lockedInput.qualityTier ?? "final",
   }).pricingResolution : undefined;
-  return quotePaidAction({ kind: plan.kind, durationSec: plan.lockedInput.durationSec, modelId: snap.modelId, resolution })
+  return quotePaidAction({ kind: plan.kind, durationSec, modelId: snap.modelId, resolution })
     .quotedCents * ((plan.lockedInput.speechTurns?.length || 1) - (snap.speechRetry?.reuse.length ?? 0));
 }
 
