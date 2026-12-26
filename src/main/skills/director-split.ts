@@ -1,3 +1,4 @@
+import { prepareAuthorizedStoryContext } from "./authorized-story-context";
 import { isCreativeBriefOnly } from "../../shared/story-intake";
 
 import type { DirectorRequestRecord } from "../../shared/director-v33-types";
@@ -60,6 +61,12 @@ export async function proposeDirectorSplit(deps: {
     ((!ep.contentMode || ep.contentMode === "legacy") && isCreativeBriefOnly(ep.scriptText))
   ) {
     return { ok: false, message: "当前只有创意，还没有可拆镜的剧本。请先使用「从创意写剧本」。" };
+  }
+  if (input.facts && (input.mode !== "ai" || input.antigravity || input.webHandoff ||
+      input.facts.beforeOrder == null || !Number.isSafeInteger(input.facts.beforeOrder) ||
+      input.facts.shotId !== ws.shots.filter(sh => sh.episodeId === ep.id)
+        .sort((a, b) => a.orderIndex - b.orderIndex)[0]?.id)) {
+    return { ok: false, message: "请为本集 AI 拆镜重新选择开场前的故事事实和时间点。" };
   }
   if (input.antigravity) {
     const result = await deps.antigravity.run(input, () => deps.projects.openProject(input.projectId));
@@ -171,6 +178,7 @@ export async function proposeDirectorSplit(deps: {
     : outline.skillTrace;
 
   try {
+    const context = prepareAuthorizedStoryContext(deps.projects, input.projectId, input.facts, true);
     const shouldChunkByScene = sceneDrafts.length > 1 &&
       (hasCustomOrSavedDrafts || ep.scriptText.length > 1600);
     let providerSummary = "";
@@ -193,6 +201,7 @@ export async function proposeDirectorSplit(deps: {
     };
     const originalBinding = directorBinding();
     const checkCurrent = () => {
+      context.assertCurrent();
       checkSkill();
       if (JSON.stringify(directorBinding()) !== JSON.stringify(originalBinding)) throw new Error("导演模型或授权已变化，请重新核对。");
       if (JSON.stringify(deps.projects.openProject(input.projectId)) !== JSON.stringify(ws)) {
@@ -213,7 +222,8 @@ export async function proposeDirectorSplit(deps: {
       const userPrompt = persistedSceneDrafts?.length === 1 ? sceneChunkRequest({
         projectId: input.projectId, episodeId: ep.id, ws, config: originalBinding, system: DIRECTOR_SYSTEM_PROMPT,
         draft: persistedSceneDrafts[0]!, markedParagraphs: splitNovelParagraphs(ep.scriptText, true), prompt: fullPrompt,
-      }).prompt : fullPrompt;
+        facts: context.text,
+      }).prompt : fullPrompt + context.text;
       const aiRes = await deps.runConfiguredTextModel({
         projectId: input.projectId,
         purpose: `导演拆镜：${ep.title}`,
@@ -275,11 +285,12 @@ export async function proposeDirectorSplit(deps: {
           projectId: input.projectId,
           episodeId: ep.id,
           ws,
-          config: originalBinding,
+          config: input.facts ? { originalBinding, facts: input.facts } : originalBinding,
           system: DIRECTOR_SYSTEM_PROMPT,
           draft: chunk.scDraft,
           markedParagraphs,
           prompt: chunk.userPrompt,
+          facts: context.text,
           preceding,
         });
       const { count: cachedPrefix, preceding } = reusableScenePrefix(
@@ -436,7 +447,8 @@ export async function proposeDirectorSplit(deps: {
       ...withTraces,
       reviewReport,
     });
-    recordDirectorEvidence(proposal, requests);
+    context.assertCurrent();
+    recordDirectorEvidence(proposal, requests, input.facts && { selection: input.facts, text: context.text });
     saveDirectorProposalBaseline(deps.projects, ws, proposal);
     if (shouldChunkByScene) new DirectorSceneCache(deps.projects, input.projectId, ep.id).clear();
     return {

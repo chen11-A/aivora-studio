@@ -7,6 +7,7 @@ export const ANTIGRAVITY_DIRECTOR_SOURCE = "Google Antigravity 导演 Agent（�
 export const MAX_WEB_DIRECTOR_REPLY = 512_000;
 
 export type DirectorSplitInput = {
+  facts?: import("./types/story-facts").StoryFactSelection;
   projectId: string;
   episodeId: string;
   softTargetShotsPerScene?: number;

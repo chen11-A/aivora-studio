@@ -40,6 +40,7 @@ export type StoryPipelineActions = {
   syncDirectorUndoState: () => Promise<void>;
   migrateLegacyDirectorUndo: () => Promise<boolean>;
   proposeDirector: (options?: {
+    facts?: import("../../shared/types/story-facts").StoryFactSelection;
     sceneDrafts?: ScreenwriterSceneDraft[];
     softTargetShotsPerScene?: number;
     mode?: "ai" | "offline";

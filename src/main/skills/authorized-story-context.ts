@@ -11,6 +11,7 @@ export function resolveAuthorizedStoryContext(
   projects: ProjectStore,
   projectId: string,
   selection: StoryFactSelection,
+  requireConfirmed = false,
 ): string {
   if (
     !selection.branch.trim() ||
@@ -33,8 +34,9 @@ export function resolveAuthorizedStoryContext(
   const projection = listStoryFacts(projects, projectId, selection.branch, { beforeOrder, workspace: ws });
   const selected = selection.events.map((item) => {
     const event = projection.events.find((candidate) => candidate.id === item.id);
-    if (!event || event.stale || event.sourceDigest !== item.sourceDigest) {
-      throw new Error("所选故事事实或其出处已变化，请重新预览并确认。");
+    if (!event || event.stale || event.sourceDigest !== item.sourceDigest ||
+        (requireConfirmed && event.event.basis !== "confirmed" && event.event.basis !== "adopted")) {
+      throw new Error("所选故事事实未明确确认、已撤回或出处已变化，请重新确认。");
     }
     return storyFactPromptRecord(event, ws.assets);
   });
@@ -45,12 +47,13 @@ export function prepareAuthorizedStoryContext(
   projects: ProjectStore,
   projectId: string,
   selection?: StoryFactSelection,
+  requireConfirmed = false,
 ): { text: string; assertCurrent: () => void } {
-  const text = selection ? resolveAuthorizedStoryContext(projects, projectId, selection) : "";
+  const text = selection ? resolveAuthorizedStoryContext(projects, projectId, selection, requireConfirmed) : "";
   return {
     text,
     assertCurrent: () => {
-      if (selection && resolveAuthorizedStoryContext(projects, projectId, selection) !== text) {
+      if (selection && resolveAuthorizedStoryContext(projects, projectId, selection, requireConfirmed) !== text) {
         throw new Error("所选故事事实已变化，请重新预览。");
       }
     },

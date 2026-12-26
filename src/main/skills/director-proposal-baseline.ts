@@ -1,3 +1,4 @@
+import type { StoryFactSelection } from "../../shared/types/story-facts";
 import { createHash } from "node:crypto";
 import { DirectorRequestRecordSchema, type DirectorRequestRecord } from "../../shared/director-v33-types";
 import type { ProjectWorkspace } from "../../shared/types/domain";
@@ -9,7 +10,10 @@ import { computeEpisodeDependencySha256, computeScriptSha256 } from "./proposal-
 
 // Evidence is created by the main process, outside the editable/model-supplied proposal.
 const requestEvidence = new WeakMap<DirectorProposal, DirectorRequestRecord[]>();
-export function recordDirectorEvidence(proposal: DirectorProposal, records: DirectorRequestRecord[]) {
+type FactRecord = { selection: StoryFactSelection; text: string };
+const factEvidence = new WeakMap<DirectorProposal, FactRecord>();
+export function recordDirectorEvidence(proposal: DirectorProposal, records: DirectorRequestRecord[], facts?: FactRecord) {
+  if (facts) factEvidence.set(proposal, facts);
   requestEvidence.set(proposal, records.map((record) => ({
     ...record, range: safeDiagnostic(record.range), userPrompt: safeDiagnostic(record.userPrompt),
     systemPrompt: safeDiagnostic(record.systemPrompt), rawReply: safeDiagnostic(record.rawReply),
@@ -45,7 +49,7 @@ export function saveDirectorProposalBaseline(
       ws.project.id,
       proposal.targetEpisodeId!,
       digest(proposal),
-      JSON.stringify({ ...ws, directorRequestEvidence: requestEvidence.get(proposal) }),
+      JSON.stringify({ ...ws, directorFacts: factEvidence.get(proposal), directorRequestEvidence: requestEvidence.get(proposal) }),
       new Date().toISOString(),
     ),
   );
@@ -56,7 +60,7 @@ export function loadDirectorProposalBaseline(
   proposal: DirectorProposal,
   projectId: string,
   episodeId: string,
-): (ProjectWorkspace & { directorRequestEvidence?: DirectorRequestRecord[] }) | null {
+): (ProjectWorkspace & { directorFacts?: FactRecord; directorRequestEvidence?: DirectorRequestRecord[] }) | null {
   if (!proposal.proposalId) return null;
   const row = db.get<{ proposal_digest: string; snapshot_json: string }>(
     `SELECT proposal_digest, snapshot_json FROM director_proposal_baselines WHERE proposal_id = ? AND project_id = ? AND episode_id = ?`,
@@ -66,7 +70,7 @@ export function loadDirectorProposalBaseline(
   );
   if (!row || row.proposal_digest !== digest(proposal)) return null;
   try {
-    const baseline = JSON.parse(row.snapshot_json) as ProjectWorkspace & { directorRequestEvidence?: DirectorRequestRecord[] };
+    const baseline = JSON.parse(row.snapshot_json) as ProjectWorkspace & { directorFacts?: FactRecord; directorRequestEvidence?: DirectorRequestRecord[] };
     const records = DirectorRequestRecordSchema.array().safeParse(baseline.directorRequestEvidence);
     if (!records.success) delete baseline.directorRequestEvidence;
     else baseline.directorRequestEvidence = records.data;

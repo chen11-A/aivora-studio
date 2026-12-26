@@ -1,3 +1,4 @@
+import { computeScriptSha256 } from "./proposal-snapshot";
 import type { DirectorProposedShotExtra } from "../../shared/director-v33-types";
 
 import type { Asset } from "../../shared/types/domain";
@@ -35,16 +36,34 @@ export function analyzeCrossShotAndRepeatedDialogue(
   ];
 
   // Allocate each occurrence to one source turn. Identical words by different speakers are not interchangeable.
-  const originals = new Map<string, Array<{ paragraphIndex: number; speaker: string }>>();
+  type Source = { paragraphIndex: number; speaker: string; range?: RepeatedDialogueInfo["source"] };
+  const originals = new Map<string, Source[]>();
+  const scriptSha256 = computeScriptSha256(scriptText);
+  // Use exact UTF-16 offsets into the persisted draft, including CRLF and beat markers.
+  const starts: number[] = [];
+  for (const raw of scriptText.matchAll(/[^\r\n]+/g)) {
+    const paragraph = splitNovelParagraphs(raw[0])[0];
+    if (!paragraph) continue;
+    const index = raw[0].lastIndexOf(paragraph);
+    starts.push(index < 0 ? -1 : raw.index! + index);
+  }
   paragraphs.forEach((para, paragraphIndex) => {
-    const turns = extractDialogueTurnsFromParagraph(para, knownChars);
+    const base = starts[paragraphIndex] ?? -1;
+    const ranges: Array<[number, number]> = [];
+    const turns = extractDialogueTurnsFromParagraph(para, knownChars, undefined,
+      (start, end) => ranges.push([start, end]));
     const single = resolveParagraphSpeaker(para, knownChars);
     const lines = turns.length ? turns : [{ speaker: single.speaker, text: single.dialogue }];
-    for (const line of lines) {
+    for (const [ordinal, line] of lines.entries()) {
       const norm = normalizeDialogueText(line.text);
       if (!norm) continue;
       const list = originals.get(norm) ?? [];
-      list.push({ paragraphIndex, speaker: line.speaker.trim() });
+      const speaker = line.speaker.trim();
+      const at = para.lastIndexOf(line.text);
+      const [start, end] = ranges[ordinal] ?? [at, at + line.text.length];
+      const range = base >= 0 && start >= 0 && scriptText.slice(base + start, base + end) === line.text
+        ? { start: base + start, end: base + end, scriptSha256, speaker } : undefined;
+      list.push({ paragraphIndex, speaker, range });
       originals.set(norm, list);
     }
   });
@@ -271,13 +290,16 @@ export function analyzeCrossShotAndRepeatedDialogue(
     const source = originals.get(norm);
     if (!source?.length) {
       for (const { entry, speaker } of lines) {
-        if (!speaker || entry.shot.sourceSpan) continue;
+        const span = entry.shot.sourceSpan;
+        if (!speaker || crossShotSplitShotIndices.has(entry.shotIndex)) continue;
         const omitted = [...originals].find(([original, owners]) =>
-          owners.some((owner) => owner.speaker === speaker) &&
-          original.includes(norm) && /[不没无非未别莫]/.test(original.replace(norm, "")));
+          owners.some(owner => owner.speaker === speaker && (!span ||
+            (owner.paragraphIndex >= span.paragraphStart && owner.paragraphIndex <= span.paragraphEnd))) &&
+          (original.includes(norm) && /[不没无非未别莫]/.test(original.replace(norm, "")) ||
+           original.replace(/[不没无非未别莫]/g, "") === norm));
         if (omitted) findings.push({
           shotIndex: entry.shotIndex, sceneIndex: entry.sceneIndex, paragraphIndex: null, severity: "error",
-          category: "ungrounded_dialogue", message: "该句未标出处，疑似截掉了原句的否定词。",
+          category: "ungrounded_dialogue", message: "该句与原文不同，疑似截掉了原句的否定词。",
           suggestion: "请补全出处或明确确认改编。",
         });
       }
@@ -297,11 +319,19 @@ export function analyzeCrossShotAndRepeatedDialogue(
       const inRange = (item: { paragraphIndex: number }) =>
         !span || (item.paragraphIndex >= span.paragraphStart && item.paragraphIndex <= span.paragraphEnd);
       const index = remaining.findIndex((item) => inRange(item) && item.speaker === speaker);
+      if (lines.length > 1 && (!speaker || (index < 0 && remaining.some(item => inRange(item) && !item.speaker)))) {
+        findings.push({
+          shotIndex: entry.shotIndex, sceneIndex: entry.sceneIndex, paragraphIndex: span?.paragraphStart ?? null,
+          severity: "error", category: "wrong_speaker", isRepeatedDialogue: true,
+          message: "重复对白的说话人尚未明确，不能自动分配同句。", suggestion: "请逐句确认原稿和分镜中的说话人。",
+        });
+        continue;
+      }
       if (index >= 0) {
         const matched = remaining.splice(index, 1)[0]!;
         if (lines.length > 1 && speaker) verifiedRepeated.push({
           shotIndex: entry.shotIndex, paragraphIndex: matched.paragraphIndex, dialogue: text,
-          scriptOccurrenceCount: source.length, proposalOccurrenceCount: lines.length,
+          source: matched.range, scriptOccurrenceCount: source.length, proposalOccurrenceCount: lines.length,
         });
         continue;
       }

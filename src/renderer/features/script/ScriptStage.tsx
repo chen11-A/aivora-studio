@@ -26,6 +26,7 @@ import { ScriptModelStatusBanner } from "./ScriptModelStatusBanner";
 import { ShortDramaDiagnosticsBar } from "./ShortDramaDiagnosticsBar";
 import { useScriptStage, SOFT_TARGET_OPTIONS } from "./useScriptStage";
 
+import { DirectorFacts } from "./DirectorFacts";
 export function ScriptStage() {
   const model = useScriptStage();
   const snapshot = useStudioStore(s => s.modelCenter);
@@ -229,13 +230,15 @@ export function ScriptStage() {
               </div>
             )}
 
-            <button
+            <DirectorFacts key={JSON.stringify([workspace.project.id, episode?.id, episodeShots[0]?.id])}
+              workspace={workspace} firstId={episodeShots[0]?.id}>
+              {(facts, blocked) => <button
               type="button"
               data-testid="run-director-split"
               title={assistant.available ? "先检查任务范围和授权" : assistant.reason}
-              disabled={directorLoading || charCount === 0 || briefOnly || !assistant.available}
+              disabled={blocked || directorLoading || charCount === 0 || briefOnly || !assistant.available}
               className={assistant.available ? "btn-primary w-full" : "btn-secondary w-full opacity-60"}
-              onClick={() => void proposeDirector({ mode: "ai" })}
+              onClick={() => void proposeDirector({ mode: "ai", facts })}
             >
               {directorLoading ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -243,7 +246,8 @@ export function ScriptStage() {
                 <Sparkles className="w-3.5 h-3.5" />
               )}
               <span>{directorLoading ? "正在逐场分析…" : "生成 AI 拆镜提案"}</span>
-            </button>
+            </button>}
+            </DirectorFacts>
 
             {/* R45: Local pacing options (Conservative / Varied compact) */}
             <div

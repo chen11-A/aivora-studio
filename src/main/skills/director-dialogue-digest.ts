@@ -24,6 +24,7 @@ export type RepeatedDialogueInfo = {
   shotIndex: number;
   paragraphIndex: number | null;
   dialogue: string;
+  source?: { start: number; end: number; scriptSha256: string; speaker: string };
   scriptOccurrenceCount: number;
   proposalOccurrenceCount: number;
 };

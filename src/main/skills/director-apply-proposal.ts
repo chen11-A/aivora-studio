@@ -1,3 +1,4 @@
+import { resolveAuthorizedStoryContext } from "./authorized-story-context";
 import { persistProposedShotContinuityInDb, syncSceneContinuityStatesFromAppliedEpisode } from "./director-apply-continuity";
 import { writeProposalScenes } from "./write-proposal-scenes";
 import { randomUUID } from "node:crypto";
@@ -150,6 +151,15 @@ export function applyDirectorProposalToDb(
         // When a main-process baseline exists, even an unchanged project cannot authorize a modified proposal.
         const registered = db.get("SELECT 1 FROM director_proposal_baselines WHERE proposal_id = ?", proposalId);
         const baseline = loadDirectorProposalBaseline(db, valid, input.projectId, input.episodeId);
+        if (baseline?.directorFacts) {
+          try {
+            const { selection, text } = baseline.directorFacts;
+            if (resolveAuthorizedStoryContext(projects, input.projectId, selection, true) !== text) throw new Error();
+          } catch {
+            outcome = { ok: false, stale: true, message: "所选故事事实已变更或撤回，请重新确认后拆镜。" };
+            return;
+          }
+        }
         if (registered && !baseline) {
           outcome = { ok: false, stale: true, message: "提案与原始拆镜记录不一致，请重新核对原句和逐句身份。" };
           return;

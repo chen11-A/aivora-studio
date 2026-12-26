@@ -1,3 +1,4 @@
+import { audienceLabels } from "@shared/audience-cues";
 import { Check, Copy, Plus, Sparkles, Trash2 } from "lucide-react";
 import {
   MOTION_AMPLITUDE_LABELS,
@@ -178,6 +179,26 @@ export function ShotPerformanceSheetFields(props: {
         ))}
       </div>
 
+      <fieldset className="space-y-1 text-xs">
+        <legend>本镜给观众的信息 · 保存进下方守恒约束</legend>
+        {audienceLabels.map((key, i) => {
+          const prefix = key + "：";
+          const index = draft.keepConstraints.findIndex(k => k.trimStart().startsWith(prefix));
+          return <label className="block" key={key}>{key}
+            <input className="input-field w-full" maxLength={180}
+              placeholder={["信从旧书中抽出", "署名内容", "「林静」"][i]}
+              value={index < 0 ? "" : draft.keepConstraints[index]!.trimStart().slice(prefix.length)}
+              onChange={e => {
+                const keepConstraints = [...draft.keepConstraints];
+                const value = e.target.value;
+                if (index >= 0) keepConstraints.splice(index, 1);
+                if (value) keepConstraints.splice(index < 0 ? keepConstraints.length : index, 0, prefix + value);
+                onUpdateDraft({ keepConstraints });
+              }} />
+          </label>;
+        })}
+        <p>随表演单发给视频模型。禁止提前项用「」标出需拦截的原词。请同时核对画面文字、字幕、对白和原声，剧情不会自动改写。</p>
+      </fieldset>
       <label className="flex flex-col gap-0.5">
         <span className="text-[10px] font-medium text-[var(--text-secondary)]">
           4a. 必须保持（每行一条：固定机位、对焦锁眼、闭口、主光连续等）

@@ -347,14 +347,19 @@ export function inspectProposalDialogueApprovals(
     }
 
     if (repeatedVerifiedSet.has(shotIndex)) {
-      const repInfo = crossAnalysis.verifiedRepeated.find((r) => r.shotIndex === shotIndex);
+      const repetitions = crossAnalysis.verifiedRepeated.filter(r => r.shotIndex === shotIndex);
+      const repInfo = repetitions[0];
+      const locations = repetitions.map(({ source, dialogue }) => source
+        ? source.speaker + "「" + dialogue + "」原稿 " + source.scriptSha256.slice(0, 12) +
+          " · UTF-16 [" + source.start + "," + source.end + ")"
+        : "「" + dialogue + "」字符位置待人工复核").join("，");
       items.push({
         shotIndex,
         shotId: existingShot?.id ?? null,
         shotTitle: sh.title,
         paragraphIndex: spanPara,
         status: "repeated_verified",
-        message: `重复对白已按原文出处独立核验（原文出现 ${repInfo?.scriptOccurrenceCount ?? 2} 次，提案匹配 ${repInfo?.proposalOccurrenceCount ?? 2} 次）。`,
+        message: `重复对白已按原文出处独立核验（原文出现 ${repInfo?.scriptOccurrenceCount ?? 2} 次，提案匹配 ${repInfo?.proposalOccurrenceCount ?? 2} 次）。${locations}`,
         approvedAt: prevApproval?.approved_at ?? null,
         isCrossShotSplit,
         isRepeatedDialogue: true,

@@ -235,6 +235,7 @@ export function createStoryPipelineActions<T extends StoryPipelineStateSlice>(
           return;
         }
         const res = await client.proposeDirectorSplit({
+          ...(options?.mode === "ai" && options.facts ? { facts: options.facts } : {}),
           projectId: reqProjectId,
           episodeId: epId,
           softTargetShotsPerScene: softTarget,

@@ -6,6 +6,7 @@ import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from
 import { buildPreprodChecks } from "./preprod-check-summary";
 import { firstFrameCriticalBlock } from "./first-frame-critical-review";
 import { speechCatalogProblem } from "../../shared/speech-catalog";
+import { finalDirectorReview } from "./final-director-review";
 import { invalidShotSpeaker, prepareSpeechTurns, speechTurnBindings } from "./speech-turn-plan";
 import { resolveSpeechOwner } from "../../shared/speech-selection";
 import { quotePaidAction } from "./budget-pricing";
@@ -61,7 +62,6 @@ import {
   runPlanExtensionsBeforeBuild,
   type PlanExtension,
 } from "./plan-extension";
-
 export function buildGenerationPlan(params: {
   projects: ProjectStore;
   globalConfig: GlobalConfigStore;
@@ -87,7 +87,6 @@ export function buildGenerationPlan(params: {
   const isEndFrameImage = targetRole === "end_frame";
   const shot = isPortrait ? null : params.workspaceSnapshot?.shotsById.get(input.shotId) ?? ws.shots.find((s) => s.id === input.shotId);
   if (!isPortrait && !shot) throw new Error("镜头不存在");
-
   const portraitInfo = isPortrait ? buildAssetPortraitPrompt(ws, input.assetId!) : null;
   const videoGenMode: VideoGenMode = shot?.videoGenMode ?? "first_frame";
   const nativeAudioEnabled = shot?.nativeAudioEnabled ?? true;
@@ -105,9 +104,7 @@ export function buildGenerationPlan(params: {
       : null;
   const lastFrameSha256 = hashConfinedFile(ws.dirPath, endFramePath);
   const refVideoSha256 = hashConfinedFile(ws.dirPath, refVideoPath);
-
   const spatialGuideImagePath = resolveSpatialGuideImagePath(shot, input.kind, isEndFrameImage);
-
   const prepared = shot
     ? injectLockedReferences(
         ws,
@@ -128,11 +125,9 @@ export function buildGenerationPlan(params: {
         primaryReferenceMediaPath: null,
         primaryReferenceMediaSha256: null,
       };
-
   const preprod = shot
     ? evaluateLivePreprodForShot({ projects, workspace: ws, shot, kind: input.kind })
     : { blockingReason: null, continuityPromptSuffix: "", suppressLipSync: false, inheritTailFromShotId: null };
-
   const capability: CapabilityKey =
     input.kind === "speech" ? "tts" : input.kind === "video" ? "video" : "image";
   const flowExportOnly = input.flowExportOnly === true;
@@ -144,7 +139,6 @@ export function buildGenerationPlan(params: {
   if (!blockingReason && scriptSync?.isStale) blockingReason = STALE_SCRIPT_GENERATION_MESSAGE;
   if (!blockingReason && shot && input.kind === "video") blockingReason = firstFrameCriticalBlock(ws, shot);
   let modelPolicyNotice: string | null = null;
-
   const qualityTier = input.kind === "video"
     ? videoQuality(isOmniVideo(protocol, modelId), shot?.modelOverride?.draftQuality, input.qualityTier)
     : undefined;
@@ -167,10 +161,8 @@ export function buildGenerationPlan(params: {
     if (!policy.allowed) blockingReason = policy.reason;
     else if (policy.notice) modelPolicyNotice = policy.notice;
   }
-
   // Validate first_last / reference_video integrity before paid dispatch
   if (!blockingReason && shot && input.kind === "video") blockingReason = videoInputBlockingReason({ mode: videoGenMode, hasFirst: Boolean(confirmedFirstFrame), hasReference: Boolean(prepared.primaryReferenceMediaPath), endPath: endFramePath, endHash: lastFrameSha256, referenceVideoPath: refVideoPath, referenceVideoHash: refVideoSha256 });
-
   // Audit #3 / M01-M04: Run official provider preflight contract checks (0 network calls on violation)
   if (!blockingReason && shot && input.kind === "video" && modelId) {
     const preflight = preparedVideoPreflight({
@@ -336,6 +328,11 @@ export function buildGenerationPlan(params: {
   });
   if (!blockingReason && afterExt.blockingReason) blockingReason = afterExt.blockingReason;
   const promptPreview = `${basePromptPreview}${afterExt.promptSuffix}`;
+  if (shot && !isPortrait && !blockingReason) {
+    const conflict = finalDirectorReview(shot, input.kind, promptPreview, sentReferenceItems,
+      compiledNegativePrompt, performance.summary.editOnlyNotes);
+    if (conflict) blockingReason = conflict;
+  }
   if (performance.summary.editOnlyNotes?.some(note => promptPreview.includes(note))) {
     blockingReason ??= "后期字幕说明仍混在视频指令中，请核对分镜原文和表演单后再试。";
   }
