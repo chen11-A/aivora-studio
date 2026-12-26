@@ -78,8 +78,10 @@ export async function prepareInkCandidate(projects: ProjectStore, input: Request
     throw Error("叠字区间与关键帧不符。");
   const source = () => {
     const current = resolve();
+    if (ink.glass && current.target.updatedAt !== ink.glass.shotRevision)
+      throw Error("镜头或文字要求与店标预览版本不同，请重新预览。");
     const issue = inkTextIssue(current.target, ink.text);
-    if (issue) throw Error(issue);
+    if (issue) throw Error(ink.glass ? issue.replace("纸面叠字", "玻璃店标") : issue);
     const lock = current.take.inkProtection;
     const first = firstInkFrame(lock, sha);
     if (!lock || !isDeepStrictEqual(lock, ink.protection) || lock.count !== ink.count ||
@@ -95,13 +97,13 @@ export async function prepareInkCandidate(projects: ProjectStore, input: Request
     const digest = sha256FileSyncChunked(out);
     if (current.ws.takes.some(t => t.shotId === shotId && t.kind === "video" && t.mediaSha256 === digest))
       throw Error("本镜已有相同合成结果，请查看版本列表。");
-    const saved = saveInkCandidate(current.ws.dirPath, out, digest);
+    const saved = saveInkCandidate(current.ws.dirPath, out, digest, !!ink.glass);
     const id = "tk_" + randomUUID().replaceAll("-", "").slice(0, 10);
     const next: InkProtection = { sourceTakeId: takeId, sourceSha: sha, candidateSha: digest, fps: 24,
       count: ink.count, origin: "paper-ink", start: 0, endExclusive: ink.protection.endExclusive, reading };
-    readingNote = describeInkReading(reading);
+    readingNote = describeInkReading(reading, !!ink.glass);
     const metadata = JSON.stringify({ ...ink, alpha: undefined, reading });
-    const label = "本地纸面叠字 · 来源 " + takeId + " · 保留前 " + next.endExclusive + " 帧 · " + readingNote;
+    const label = (ink.glass ? "本地玻璃店标" : "本地纸面叠字") + " · 来源 " + takeId + " · 保留前 " + next.endExclusive + " 帧 · " + readingNote;
     const now = new Date().toISOString();
     projects.withProjectDb(projectId, db => db.transaction(() => {
       db.run(`INSERT INTO takes(id,shot_id,kind,version_number,media_path,media_sha256,prompt_snapshot,

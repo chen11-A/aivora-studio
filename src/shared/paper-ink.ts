@@ -1,6 +1,7 @@
 import { InkProtectionSchema, type InkProtection } from "./paper-protection";
 import { readingTarget } from "./reading-plan";
 import { z } from "zod";
+import { GlassSignSchema } from "./glass-sign";
 
 const point = z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]);
 const key = z.object({
@@ -23,7 +24,10 @@ export const PaperInkSchema = z.object({
   size: z.number().int().min(12).max(128),
   x: z.number().int().min(0).max(500), y: z.number().int().min(0).max(244),
   alpha: z.string().length(174764),
-});
+  glass: GlassSignSchema.optional(),
+}).refine(p => !p.glass || (p.readFrame === undefined && p.keys.every(k =>
+  k.mask.length === 4 && k.page && (k.reveal ?? 100) === 100)),
+  "玻璃店标需逐处标记袖口与右门框，不允许重排帧或截短字幅。");
 export type PaperInk = z.infer<typeof PaperInkSchema>;
 export type InkKey = PaperInk["keys"][number];
 export type Point = InkKey["corners"][number];
@@ -53,10 +57,10 @@ export function atFrame(keys: InkKey[], frame: number): InkKey | null {
 
 // Inverse of the four-point projection used by ContactFrameComparison.
 export type InkSample = { occluded: boolean; visible: boolean };
-export function inkFrame(k: InkKey, texture: Uint8Array, width: number, height: number, check?: InkSample) {
+export function inkFrame(k: InkKey, texture: Uint8Array, width: number, height: number, check?: InkSample, guardPixels = 0) {
   if (!convex(k.corners) || (k.mask.length && !convex(k.mask))) throw Error("四角或遮挡发生翻折，请顺时针重新标记。");
   const fraction=(k.reveal ?? 100)/100;
-  if(k.page && !validEdge(k.page)) throw Error("压页边线必须从上到下，且不能重合。");
+  if(k.page && !validEdge(k.page)) throw Error(guardPixels?"右门框必须从上到下，且不能重合。":"压页边线必须从上到下，且不能重合。");
   const rows = k.corners.flatMap(([x,y], j) => {
     const u = Number(j===1 || j===2), v = Number(j>=2);
     return [[x,y,1,0,0,0,-u*x,-u*y,u], [0,0,0,x,y,1,-v*x,-v*y,v]];
@@ -65,7 +69,7 @@ export function inkFrame(k: InkKey, texture: Uint8Array, width: number, height: 
     let pivot=j;
     for (let t=j+1;t<8;t++) if (Math.abs(rows[t]![j]!) > Math.abs(rows[pivot]![j]!)) pivot=t;
     const div=rows[pivot]![j]!;
-    if (Math.abs(div)<1e-9) throw Error("纸面角度过小，请重新标记。");
+    if (Math.abs(div)<1e-9) throw Error(guardPixels?"门扇角度过小，请重新标记。":"纸面角度过小，请重新标记。");
     [rows[j],rows[pivot]]=[rows[pivot]!,rows[j]!];
     const unit=rows[j]!.map(n=>n/div);
     rows[j]=unit;
@@ -76,16 +80,19 @@ export function inkFrame(k: InkKey, texture: Uint8Array, width: number, height: 
   if(!fraction) return out;
   const xs=k.corners.map(p=>p[0]*width), ys=k.corners.map(p=>p[1]*height);
   const right=Math.max(...xs), bottom=Math.max(...ys);
+  const margin = ([x,y]:Point,[u,v]:Point) => guardPixels * Math.hypot((v-y)/width,(u-x)/height);
+  const jamb = k.page && guardPixels ? margin(...k.page) : 0;
+  const edge = guardPixels ? k.mask.map((p,i)=>margin(p,k.mask[(i+1)%4]!)) : null;
   for(let j=Math.floor(Math.min(...ys));j<bottom;j++) for(let i=Math.floor(Math.min(...xs));i<right;i++){
     const x=(i+.5)/width, y=(j+.5)/height;
     let hidden=false;
     if(k.page) {
       const [[x0,y0],[x1,y1]]=k.page;
-      if((x-x0)*(y1-y0)>=(y-y0)*(x1-x0)) hidden=true;
+      if((x-x0)*(y1-y0)>=(y-y0)*(x1-x0)-jamb) hidden=true;
     }
     if(k.mask.length && k.mask.every(([px,py],n)=>{
       const [qx,qy]=k.mask[(n+1)%4]!;
-      return (qx-px)*(y-py)>=(qy-py)*(x-px);
+      return (qx-px)*(y-py)>=(qy-py)*(x-px)-(edge?.[n] ?? 0);
     })) hidden=true;
     if (hidden && (!check || check.occluded)) continue;
     // Integrate the glyph over the pixel footprint so thin strokes survive moving subpixel boundaries.
@@ -158,7 +165,9 @@ export function inkReading(keys: InkKey[], timeline: number[], text: string, sam
   return { openFrames, clearTicks: both ? clearTicks : undefined, clearFrames: both ? clearFrames : null, targetSec: readingTarget(text) };
 }
 
-export function describeInkReading(reading: NonNullable<InkProtection["reading"]>) {
+export function describeInkReading(reading: NonNullable<InkProtection["reading"]>, glass = false) {
+  if (glass) return "按袖口与门框标记估算，原速连续无遮挡 " + ((reading.clearFrames ?? 0) / 24).toFixed(2) +
+    " 秒，参考阅读时间 " + reading.targetSec.toFixed(1) + " 秒。请在成片中检查反光、字形和袖口边缘。";
   const clear = reading.clearFrames;
   return "按原速，完整展开 " + (reading.openFrames / 24).toFixed(2) + " 秒。" +
     (clear === null ? "缺少指腹或压页遮罩，遮挡未知，仅作对照。" :

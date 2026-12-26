@@ -8,15 +8,17 @@ import { atFrame, inkFrame, inkReading, inkTimeline, type InkSample, type PaperI
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { assertOutsideInkRange } from "./ink-comparison";
 import { inspectLockedVideo } from "./locked-tail-video";
+import { renderGlassSign } from "./glass-sign";
 
 export async function renderPaperInk(source: string, p: PaperInk, save: (file: string, reading: ReturnType<typeof inkReading>) => string) {
   const { ffmpegPath, ffprobePath } = await probeFfmpegStatus();
-  if (!ffmpegPath || !ffprobePath) throw Error("纸面合成需要本机 FFmpeg 和 FFprobe。");
+  if (!ffmpegPath || !ffprobePath) throw Error((p.glass ? "店标" : "纸面") + "合成需要本机 FFmpeg 和 FFprobe。");
   const {width,height,count,keys} = p;
   const start=keys[0]!.frame, end=keys[keys.length-1]!.frame;
   if (width*height*count > 124416000 || end>=count ||
     keys.some((k,i)=>!!k.page!==!!keys[0]!.page || k.mask.length!==keys[0]!.mask.length || (i>0 && keys[i-1]!.frame>=k.frame)))
-    throw Error("请缩短素材、按时间标记关键帧并保持手指和压页标记一致。");
+    throw Error(p.glass ? "请缩短素材、按时间标记关键帧并保持袖口和门框标记一致。" :
+      "请缩短素材、按时间标记关键帧并保持手指和压页标记一致。");
   const timeline=inkTimeline(keys,count,p.readFrame);
   const clock=paperClock(timeline);
   const check=async(file:string)=>{
@@ -30,6 +32,16 @@ export async function renderPaperInk(source: string, p: PaperInk, save: (file: s
   const dir=await mkdtemp(path.join(tmpdir(),"aivora-paper-"));
   try {
     const mask=path.join(dir,"mask.gray"), out=path.join(dir,"candidate.mp4");
+    const colors=[["-colorspace",input.color_space],["-color_primaries",input.color_primaries],
+      ["-color_trc",input.color_transfer],["-color_range",input.color_range]]
+      .flatMap(([flag,value])=>flag && value && value!=="unknown" ? [flag,value] : []);
+    if (p.glass) {
+      const reading = await renderGlassSign({ffmpegPath, ffprobePath, source, out, colors,
+        p, texture, fullRange: input.color_range === "pc"});
+      await check(out);
+      await assertOutsideInkRange(ffmpegPath,source,out,count,start,end);
+      return save(out, reading);
+    }
     const stream=await open(mask,"wx");
     const samples = new Map<number, InkSample>();
     try {
@@ -43,9 +55,6 @@ export async function renderPaperInk(source: string, p: PaperInk, save: (file: s
       }
     } finally { await stream.close(); }
     if(!timeline.some(n => samples.get(n)?.visible)) throw Error("文字完全被遮挡或未落在纸面上。");
-    const colors=[["-colorspace",input.color_space],["-color_primaries",input.color_primaries],
-      ["-color_trc",input.color_transfer],["-color_range",input.color_range]]
-      .flatMap(([flag,value])=>flag && value && value!=="unknown" ? [flag,value] : []);
     const graph=[
       "color=black:s="+width+"x"+height+":r=24,format=yuv420p[black]",
       "[black][1:v]alphamerge=shortest=1[ink]",
@@ -71,12 +80,12 @@ export function paperClock(map:number[]) {
   return ",select='"+keep+"',settb=1/24,setpts='N"+holds+"',fps=24,tpad=stop_mode=clone:stop="+map.length+",trim=end_frame="+map.length;
 }
 
-export function saveInkCandidate(dir: string, file: string, mediaSha256: string) {
+export function saveInkCandidate(dir: string, file: string, mediaSha256: string, glass = false) {
   const assets = path.join(dir, "assets");
   mkdirSync(assets, { recursive: true });
   const stat = lstatSync(assets);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw Error("项目素材目录不可用。");
-  const mediaPath = "assets/paper_" + mediaSha256 + ".mp4";
+  const mediaPath = (glass ? "assets/glass_" : "assets/paper_") + mediaSha256 + ".mp4";
   try {
     copyFileSync(file, path.join(dir, mediaPath), constants.COPYFILE_EXCL);
   } catch (error) {
