@@ -1,3 +1,4 @@
+import { ContactActionPreview } from "../spatial-stage/ContactActionPreview";
 import { ActiveTakeRepair } from "./ActiveTakeRepair";
 import { useState } from "react";
 import { ArrowDown, ArrowUp, Plus, Sparkles, Trash2, Video } from "lucide-react";
@@ -236,6 +237,7 @@ export function ShotInspector(props: {
           </div>
 
           {workspace && <ActiveTakeRepair key={"repair-" + currentShot.id} workspace={workspace} shot={currentShot} />}
+          {workspace && <ContactActionPreview key={"contact-" + currentShot.id} workspace={workspace} shot={currentShot} />}
           <ShotActionPolishBox currentShot={currentShot} />
 
           <ShotEntityBindingBar
