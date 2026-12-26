@@ -42,6 +42,7 @@ export function supportsProviderModel(
     return proto === "fal-3d" || proto === "tripo-3d" || proto === "hunyuan-3d";
   }
   if (cap === "lipsync") {
+    if (proto === "kling-video") return modelId === "kling-lip-sync";
     return proto === "lipsync-cloud" || proto === "lipsync-worker" || (proto === "comfy-worker" && /latentsync|musetalk/i.test(modelId));
   }
   if (cap === "sts") {
@@ -68,7 +69,7 @@ export function supportsProviderModel(
     return false;
   }
   if (cap === "image") return proto === "openai-image";
-  if (cap === "video") return proto === "kling-video" || proto === "seedance-video";
+  if (cap === "video") return (proto === "kling-video" && !/lip[-_ ]?sync/i.test(modelId)) || proto === "seedance-video";
   return (
     proto === "openai-tts" ||
     proto === "fish-tts" ||
@@ -139,6 +140,7 @@ export function computeAutoFillRouting(
 
   for (const cap of caps) {
     if (next[cap]) continue;
+    if (cap === "lipsync" && provider.protocol === "kling-video") continue; // Explicit paid routing only.
     const matchedModel = provider.models.find((m) =>
       allowsProviderUse(provider, cap, m) && supportsProviderModel(cap, provider.protocol, m),
     );

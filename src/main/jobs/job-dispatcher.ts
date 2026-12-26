@@ -38,12 +38,12 @@ import {
 import { saveContentAddressedBytes } from "../storage/cas-file";
 import { workerVideoCapabilityError } from "../providers/worker-capabilities";
 import {
-  pollAndDownloadSeedanceVideo,
+  isSeedanceExtendedModel, pollAndDownloadSeedanceVideo,
   querySeedanceVideoTask,
   submitSeedanceVideoTask,
 } from "../providers/seedance-adapter";
 import {
-  loadLockedLastFrameImage,
+  loadKlingInputs, loadLockedLastFrameImage,
   loadLockedReferenceImage,
   loadLockedReferenceImages,
   loadLockedReferenceVideo,
@@ -113,9 +113,7 @@ export async function dispatchGenerationJob(ctx: {
 
   // 2. Kling official async video (supports optional image_tail for first_last mode)
   if (plan.kind === "video" && snapshot.protocol === "kling-video") {
-    const refImg = await loadLockedReferenceImage(projectDir, locked);
-    const tailImg =
-      locked.videoGenMode === "first_last" ? await loadLockedLastFrameImage(projectDir, locked) : null;
+    const inputs = await loadKlingInputs(projectDir, locked, snapshot.modelId);
     const submitted = await submitKlingVideoTask(
       {
         baseUrl: creds.trustedBaseUrl,
@@ -126,8 +124,8 @@ export async function dispatchGenerationJob(ctx: {
         negativePrompt: locked.negativePrompt,
         durationSec: locked.durationSec,
         aspectRatio: locked.aspectRatio,
-        imageBase64: refImg?.base64 ?? null,
-        imageTailBase64: tailImg?.base64 ?? null,
+        ...inputs,
+        audio: locked.nativeAudioEnabled === undefined ? undefined : locked.nativeAudioEnabled ? "native" : "off",
         qualityMode: locked.qualityTier === "draft" ? "std" : undefined,
       },
       fetcher,
@@ -179,6 +177,8 @@ export async function dispatchGenerationJob(ctx: {
         referenceVideoMime: refVideo?.mime ?? "video/mp4",
         generateAudio: locked.nativeAudioEnabled,
         resolution: locked.qualityTier === "draft" ? "480p" : undefined,
+        draft: locked.qualityTier === "draft" && isSeedanceExtendedModel(snapshot.modelId) && !locked.draftSourceTaskId,
+        draftTaskId: locked.draftSourceTaskId, returnLastFrame: locked.returnLastFrame,
       },
       fetcher,
     );

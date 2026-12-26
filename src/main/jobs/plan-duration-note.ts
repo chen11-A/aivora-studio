@@ -1,12 +1,13 @@
 import type { Shot, VideoGenMode } from "../../shared/types/domain";
 import type { GenerationPlan } from "../../shared/types/jobs";
+import { clampKlingDurationStr } from "../providers/kling-adapter";
 import { clampSeedanceDurationSec } from "../providers/seedance-adapter";
 import { quotePaidAction } from "./budget-pricing";
 
 export function buildPlanDurationNote(input: { shot: Shot | null; kind: GenerationPlan["kind"]; protocol: string; modelId: string; endFramePath: string | null; videoGenMode: VideoGenMode; nativeAudioEnabled: boolean; isEndFrameImage: boolean; hasFirstFrame: boolean; resolution?: Parameters<typeof quotePaidAction>[0]["resolution"] }): string | null {
   const { shot, kind, protocol, modelId } = input;
   if (!shot) return null;
-  if (kind === "video" && protocol === "kling-video") return `可灵接口按 ${shot.durationSec > 5.05 ? "10" : "5"}s 档计费生成${input.endFramePath ? "（含首尾帧闭环）" : ""}，成片将按本镜 ${shot.durationSec}s 区间裁切采用`;
+  if (kind === "video" && protocol === "kling-video") return `可灵接口按 ${clampKlingDurationStr(modelId, shot.durationSec)}s 档计费生成${input.endFramePath ? "（含首尾帧闭环）" : ""}，成片将按本镜 ${shot.durationSec}s 区间裁切采用`;
   if (kind === "video" && protocol === "seedance-video") {
     const sec = clampSeedanceDurationSec(modelId, shot.durationSec);
     const mode = input.videoGenMode === "first_last" ? "首尾帧桥接" : input.videoGenMode === "multimodal_ref" ? "多模态参考" : "首帧图生";

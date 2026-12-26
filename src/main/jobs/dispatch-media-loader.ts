@@ -1,3 +1,4 @@
+import { isKlingV3OrLater } from "../providers/kling-adapter";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -72,6 +73,20 @@ export async function loadLockedReferenceImages(
     out.push({ base64: loaded.base64, mime: loaded.mime, label: item.label, role: item.role });
   }
   return out;
+}
+
+export async function loadKlingInputs(projectDir: string, locked: LockedGenerationInput, modelId: string) {
+  if (locked.videoGenMode === "multimodal_ref") {
+    if (!isKlingV3OrLater(modelId) || locked.referenceVideoMediaPath || (locked.referenceItems?.length ?? 0) > 4) {
+      throw new Error("可灵主体参考只允许已确认的 v3/v4 模型及最多 4 张图片，不能使用参考视频。");
+    }
+    const images = await loadLockedReferenceImages(projectDir, locked);
+    if (!images.length) throw new Error("未找到已确认的可灵主体参考图。");
+    return { elementImages: images.map((image) => image.base64) };
+  }
+  const first = await loadLockedReferenceImage(projectDir, locked);
+  const tail = locked.videoGenMode === "first_last" ? await loadLockedLastFrameImage(projectDir, locked) : null;
+  return { imageBase64: first?.base64 ?? null, imageTailBase64: tail?.base64 ?? null };
 }
 
 export function loadLockedReferenceVideo(

@@ -132,7 +132,12 @@ export function registerV3IpcHandlers(deps: {
     const vAbs = resolveConfinedMediaPath(ws.dirPath, videoTake.mediaPath);
     const aAbs = resolveConfinedMediaPath(ws.dirPath, speechTake.mediaPath);
     if (!vAbs || !aAbs || !existsSync(vAbs) || !existsSync(aAbs)) return { ok: false, message: "视频或配音文件丢失。" };
-    if (!["lipsync-cloud", "lipsync-worker", "comfy-worker"].includes(creds.view.protocol)) {
+    const isKling = creds.view.protocol === "kling-video";
+    if (isKling && (binding.modelId !== "kling-lip-sync" || !creds.apiKey.trim() || !creds.secondaryKey?.trim())) {
+      return { ok: false, message: "可灵对口型需要显式配置 kling-lip-sync 模型和完整的双密钥。" };
+    }
+    if (!creds.view.models.includes(binding.modelId) || (!isKling &&
+        !["lipsync-cloud", "lipsync-worker", "comfy-worker"].includes(creds.view.protocol))) {
       return { ok: false, message: "所选协议不支持对口型，请重新选择。" };
     }
     return runPaidMediaTool({
@@ -147,7 +152,7 @@ export function registerV3IpcHandlers(deps: {
       },
       execute: async onReceipt => {
         const res = await runLipSyncRequest({
-          baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId, protocol: creds.view.protocol,
+          baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, secondaryKey: creds.secondaryKey, modelId: binding.modelId, protocol: creds.view.protocol,
           videoBase64: readFileSync(vAbs).toString("base64"), audioBase64: readFileSync(aAbs).toString("base64"),
           audioMime: aAbs.endsWith(".wav") ? "audio/wav" : "audio/mpeg", onReceipt,
         }, fetcher);

@@ -1,3 +1,6 @@
+import { clampKlingDurationStr } from "../providers/kling-adapter";
+import { clampSeedanceDurationSec } from "../providers/seedance-adapter";
+
 export type VideoQualityTier = "draft" | "final";
 
 export function ceilToTenth(sec: number): number {
@@ -31,15 +34,14 @@ export function resolveProviderLegalVideoDuration(input: {
 }): { providerDurationSec: number; bucketNote: string | null } {
   const desired = Math.max(1, Number(input.desiredDurationSec) || 4);
   if (input.protocol === "kling-video") {
-    const bucket = desired > 5.05 ? 10 : 5;
+    const bucket = Number(clampKlingDurationStr(input.modelId, desired));
     return {
       providerDurationSec: bucket,
       bucketNote: bucket > desired + 0.05 ? `可灵按 ${bucket}s 档出片，回片采用时将按 ${desired}s 自动落出点` : null,
     };
   }
   if (input.protocol === "seedance-video") {
-    const maxSec = /seedance-2-5/i.test(input.modelId) ? 30 : 15;
-    const bucket = Math.max(4, Math.min(maxSec, Math.ceil(desired)));
+    const bucket = clampSeedanceDurationSec(input.modelId, desired);
     return {
       providerDurationSec: bucket,
       bucketNote: bucket > desired + 0.05 ? `即梦按 ${bucket}s 整数档出片，回片采用时将按 ${desired}s 自动落出点` : null,
