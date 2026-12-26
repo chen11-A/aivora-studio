@@ -5,6 +5,7 @@ import {
   isSpatialBlockingBakeStale,
   shouldRecommendSpatialBlocking,
 } from "@shared/spatial-auto-blocking";
+import { compileContactAction } from "@shared/contact-action";
 import type { Shot, VideoGenMode } from "@shared/types/domain";
 import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
@@ -58,6 +59,11 @@ export function ShotContinuityControls(props: {
     () => (workspace ? shouldRecommendSpatialBlocking(currentShot, workspace.assets) : false),
     [workspace, currentShot],
   );
+  const contact = useMemo(() => {
+    const plan = compileContactAction(currentShot);
+    return plan.relevant && plan.steps.some(step => step.kind === "touch" || step.kind === "pinch");
+  }, [currentShot]);
+  const [skipHint, setSkipHint] = useState(false);
   const hasBaked3d = Boolean(currentShot.spatialBlocking?.bakedRefVideoPath);
   const stale3d = isSpatialBlockingBakeStale(currentShot.spatialBlocking);
 
@@ -181,6 +187,16 @@ export function ShotContinuityControls(props: {
         )}
       </button>
 
+      {!skipHint && (contact || (recommend3d && !hasBaked3d)) && (
+        <aside className="flex items-start gap-2 text-[11px] text-[var(--text-muted)]" data-testid="spatial-shot-advice">
+          <span className="flex-1">
+            {contact
+              ? "手和纸张有接触。先在画面描述下方核对夹持与遮挡，再选目标尾帧。沙盘用于核对机位。"
+              : "这镜涉及人物相对位置或运镜。可在沙盘检查走位、视线和轴线。"}
+          </span>
+          <button type="button" className="shrink-0 cursor-pointer underline" onClick={() => setSkipHint(true)}>跳过建议</button>
+        </aside>
+      )}
       {workspace && spatialOpen && (
         <Suspense fallback={null}>
           <LazySpatialStageModal

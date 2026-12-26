@@ -71,8 +71,11 @@ export function SpatialBakeBindingPanel(props: Props) {
         className="inline-flex items-start gap-1 text-[10px] text-[var(--text-muted)]"
       >
         <Info className="w-3 h-3 mt-px shrink-0" />
-        <span>当前视频路由：{routeSupport.providerLabel}</span>
+        <span>直连配置 · {routeSupport.providerLabel}</span>
       </span>
+      <p className="text-[10px] text-[var(--text-muted)]">
+        Flow 单镜包只带文字和选定图片，沙盘视频留在本地。请在网页核对首尾帧槽位和积分，网页不会自动改用 API。
+      </p>
       {row(
         "spatial-bind-ref-video",
         props.bindReferenceVideo,
@@ -80,7 +83,7 @@ export function SpatialBakeBindingPanel(props: Props) {
         props.onToggleBindRefVideo,
         "绑定为多参考运镜视频",
         refVideoAllowed
-          ? "生成时把 3D 预演 MP4 作为运镜/走位参考视频输入。"
+          ? "直连多参考模式可用预演视频。首尾帧模式需另选，最终输入见生成确认页。"
           : "当前接入方式不会发送沙盘视频。可先核对机位，再选择合适的首帧。实际输入见生成确认页。",
       )}
       {row(
@@ -104,7 +107,7 @@ export function SpatialBakeBindingPanel(props: Props) {
         endFrameAllowed
           ? null
           : !routeSupport.supportsFirstLast
-            ? "当前直连模型不支持首尾帧控制。"
+            ? "尚未确认当前直连配置能接收首尾帧。"
             : "仅「场景背景 + 走位合成」通道可作为尾帧。",
       )}
     </div>

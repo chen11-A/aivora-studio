@@ -1,4 +1,4 @@
-import { allowsProviderUse } from "@shared/types/provider";
+import { allowsProviderUse, GEMINI_OMNI_VIDEO_MODEL } from "@shared/types/provider";
 import type {
   CapabilityKey,
   CustomProviderProtocol,
@@ -93,29 +93,37 @@ export function inspectActiveVideoRefSupport(snapshot: ModelCenterSnapshot | nul
   if (!snapshot || !binding) {
     return {
       hasDirectVideoRoute: false,
-      supportsDirectRefVideo: true, // No conflicting direct provider; safe to bind for external packs / future Seedance
+      supportsDirectRefVideo: false, // No verified receiver for a video attachment.
       supportsFirstLast: true,
-      providerLabel: "网页外采 / 未指定直连视频模型",
+      providerLabel: "仅本地准备图片 · 网页能力另行核对",
     };
   }
   if (binding.source === "oauth") {
     const acc = snapshot.oauthAccounts.find((a) => a.providerId === binding.sourceId);
     return {
-      hasDirectVideoRoute: true,
+      hasDirectVideoRoute: false,
       supportsDirectRefVideo: false,
       supportsFirstLast: false,
       providerLabel: acc?.displayName ?? binding.sourceId,
     };
   }
   const prov = snapshot.providers.find((p) => p.id === binding.sourceId);
-  const proto = prov?.protocol;
-  const isSeedance = proto === "seedance-video" || /seedance/i.test(binding.modelId);
+  if (!prov?.enabled || !prov.models.includes(binding.modelId) ||
+      !allowsProviderUse(prov, "video", binding.modelId) ||
+      !supportsProviderModel("video", prov.protocol, binding.modelId) ||
+      (!prov.hasSecret && prov.protocol !== "comfy-worker")) {
+    return {
+      hasDirectVideoRoute: false, supportsDirectRefVideo: false, supportsFirstLast: false,
+      providerLabel: "直连配置不可用，请重新选择视频模型或单独准备网页素材",
+    };
+  }
+  const proto = prov.protocol;
+  const isSeedance = proto === "seedance-video";
   const supportsDirectRefVideo = isSeedance || Boolean(proto === "comfy-worker" && prov?.workerCapabilities?.[binding.modelId]?.referenceVideo);
   const supportsFirstLast =
     isSeedance ||
     proto === "kling-video" ||
-    proto === "gemini-official" ||
-    /kling/i.test(binding.modelId);
+    (proto === "gemini-official" && binding.modelId === GEMINI_OMNI_VIDEO_MODEL);
   return {
     hasDirectVideoRoute: true,
     supportsDirectRefVideo,
