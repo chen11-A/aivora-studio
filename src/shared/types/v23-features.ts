@@ -4,6 +4,7 @@ export const V23_IPC_CHANNELS = {
   EPISODE_UPDATE_SOUNDSCAPE: "aivora:episode:updateSoundscape",
   SHARED_LIB_LIST: "aivora:sharedLib:list",
   SHARED_LIB_SAVE_ASSET: "aivora:sharedLib:saveAsset",
+  SHARED_LIB_PREVIEW_IMPORT: "aivora:sharedLib:preview-import",
   SHARED_LIB_IMPORT_TO_PROJECT: "aivora:sharedLib:importToProject",
   SHARED_LIB_DELETE: "aivora:sharedLib:delete",
   MCP_STATUS: "aivora:mcp:status",
@@ -73,7 +74,10 @@ export interface AivoraV23DesktopApi {
     tags?: string[];
   }) => Promise<{ ok: boolean; item?: SharedLibraryAsset; message: string }>;
 
+  previewSharedAssetImport: (input: { projectId: string; sharedAssetId: string; targetName?: string }) => Promise<{ ok: boolean; approvalId?: string; preview?: { name: string; kind: string; description: string; imageSha256: string | null; hasImage: boolean; canApply: boolean; blockedReason: string | null; notice: string }; thumbnail?: string | null; message: string }>;
   importSharedAssetToProject: (input: {
+    approvalId: string;
+    targetName?: string;
     projectId: string;
     sharedAssetId: string;
   }) => Promise<{ ok: boolean; workspace?: ProjectWorkspace; message: string }>;

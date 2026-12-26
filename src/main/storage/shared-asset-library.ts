@@ -174,7 +174,20 @@ export class SharedAssetLibrary {
     });
   }
 
+  previewItem(sharedAssetId: string) {
+    return withLibraryLock(this.projects.getWorkspaceRoot(), libRoot => {
+      const item = readSafeManifest(libRoot).find(x => x.id === sharedAssetId);
+      if (!item) throw new Error("未找到共享资产。");
+      const image = item.mediaRelPath ? validateSharedImageFile(
+        resolveConfinedLibraryMediaPath(libRoot, item.mediaRelPath),
+        { expectedSha256: item.mediaSha256, requireExpectedSha256: true, allowSvg: true },
+      ) : null;
+      return { item, thumbnail: image ? "data:" + image.mime + ";base64," + image.buf.toString("base64") : null };
+    });
+  }
+
   importIntoProject(input: {
+    expectedItem?: string;
     projectId: string;
     sharedAssetId: string;
     targetName?: string;
@@ -207,6 +220,9 @@ export class SharedAssetLibrary {
     });
 
     const { item } = verified;
+    if (input.expectedItem !== undefined && input.expectedItem !== JSON.stringify(item)) {
+      throw new Error("共享资产已变化，请重新核对。");
+    }
     const desiredName = (input.targetName ?? item.name).trim();
     if (!desiredName || desiredName.length > 80 || /[\0\r\n]/.test(desiredName)) {
       throw new Error("目标资产名称无效");

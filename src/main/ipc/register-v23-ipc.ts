@@ -1,3 +1,4 @@
+import { approveSharedImport, importReviewedAsset } from "./shared-import-review";
 import { app, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { AmbiencePresetSchema } from "../../shared/types/domain";
 import { V23_IPC_CHANNELS, type McpStartInput, type McpChangeInput } from "../../shared/types/v23-features";
@@ -94,11 +95,13 @@ export function registerV23FeaturesIpc(deps: {
     },
   );
 
+  handle(V23_IPC_CHANNELS.SHARED_LIB_PREVIEW_IMPORT, (input: Parameters<typeof approveSharedImport>[2]) =>
+    approveSharedImport(deps.projects, sharedLib, input));
   handle(
     V23_IPC_CHANNELS.SHARED_LIB_IMPORT_TO_PROJECT,
-    (input: { projectId: string; sharedAssetId: string }) => {
+    (input: Parameters<typeof importReviewedAsset>[2]) => {
       try {
-        const res = sharedLib.importIntoProject(input);
+        const res = importReviewedAsset(deps.projects, sharedLib, input);
         return { ok: true, workspace: res.workspace, message: res.message };
       } catch (err) {
         return {

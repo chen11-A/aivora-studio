@@ -176,6 +176,7 @@ export interface V33SafetyDesktopApi {
     message?: string;
   }>;
   v33ImportSharedAssetSafe: (input: {
+    approvalId: string;
     projectId: string;
     sharedAssetId: string;
     targetName?: string;

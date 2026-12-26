@@ -1,5 +1,5 @@
-import { captureWorkspaceReply } from "../../store/studio-session";
-import { useCallback, useEffect, useState } from "react";
+import { captureWorkspaceReply, studioSessionToken } from "../../store/studio-session";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, FolderHeart, Loader2, RotateCcw, Trash2, X } from "lucide-react";
 import type { SharedLibraryAsset } from "@shared/types/v23-features";
 import type { V33SharedImportJournalItem } from "@shared/types/v33-safety-ipc";
@@ -8,12 +8,31 @@ import { getDesktopClient } from "../../lib/desktop-client";
 import { getAssetKindLabel } from "../../lib/human-labels";
 import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
 
-export function SharedLibraryModal(props: {
+type Preview = Awaited<ReturnType<ReturnType<typeof getDesktopClient>["previewSharedAssetImport"]>>;
+type Props = {
   open: boolean;
   projectId: string;
   onClose: () => void;
-}) {
-  const reply = captureWorkspaceReply();
+};
+
+export function SharedLibraryModal(props: Props) {
+  const session = useStudioStore(() => studioSessionToken());
+  const current = useStudioStore(s => s.workspace?.project.id);
+  return props.open && current === props.projectId
+    ? <LibrarySession key={JSON.stringify([session, current])} {...props} />
+    : null;
+}
+
+function LibrarySession(props: Props) {
+  const [reply] = useState(captureWorkspaceReply);
+  const alive = useRef(false);
+  const busy = useRef(false);
+  const sequence = useRef(0);
+  const active = useCallback(() => alive.current && reply.active(), [reply]);
+  const [names, setNames] = useState<Record<string, string>>({});
+  const [pending, setPending] = useState<{
+    itemId: string; approvalId: string; preview: NonNullable<Preview["preview"]>; thumbnail?: string | null;
+  } | null>(null);
   const { open, projectId, onClose } = props;
   const showToast = useStudioStore((s) => s.showToast);
   const [items, setItems] = useState<SharedLibraryAsset[]>([]);
@@ -23,6 +42,7 @@ export function SharedLibraryModal(props: {
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const loadList = useCallback(async () => {
+    const request = ++sequence.current;
     setLoading(true);
     try {
       const client = getDesktopClient();
@@ -30,80 +50,80 @@ export function SharedLibraryModal(props: {
         client.listSharedLibraryAssets(),
         client.v33ListSharedImports(projectId),
       ]);
+      if (!active() || request !== sequence.current) return;
       if (libRes.ok) setItems(libRes.items);
       else showToast(libRes.message || "读取共享库失败。");
-      if (impRes.ok) setImports(impRes.items);
+      if (impRes.ok) setImports(impRes.items.filter(i => i.projectId === projectId));
+      else showToast(impRes.message || "读取导入记录失败。");
     } catch (error) {
-      showToast(error instanceof Error ? error.message : String(error));
+      if (active() && request === sequence.current) showToast(error instanceof Error ? error.message : String(error));
     } finally {
-      setLoading(false);
+      if (active() && request === sequence.current) setLoading(false);
     }
-  }, [projectId, showToast]);
+  }, [active, projectId, showToast]);
 
   useEffect(() => {
-    if (open) void loadList();
-  }, [open, loadList]);
+    alive.current = true;
+    void loadList();
+    return () => { alive.current = false; };
+  }, [loadList]);
 
-  async function handleImport(item: SharedLibraryAsset) {
-    setBusyId(item.id);
+  async function run(id: string, task: () => Promise<void>) {
+    if (!active() || busy.current) return;
+    busy.current = true;
+    setBusyId(id);
     try {
       if (!(await flushPendingSaves())) throw new Error("请先完成作品保存。");
+      if (active()) await task();
+    } catch (error) {
+      if (active()) showToast(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.current = false;
+      if (active()) setBusyId(null);
+    }
+  }
+
+  function handlePreview(item: SharedLibraryAsset) {
+    return run(item.id, async () => {
+      const res = await getDesktopClient().previewSharedAssetImport({
+        projectId, sharedAssetId: item.id, targetName: (names[item.id] ?? item.name).trim(),
+      });
+      if (!active()) return;
+      if (!res.ok || !res.preview) return showToast(res.message);
+      setPending({ itemId: item.id, approvalId: res.approvalId ?? "", preview: res.preview, thumbnail: res.thumbnail });
+    });
+  }
+
+  function handleImport() {
+    if (!pending?.approvalId || !pending.preview.canApply || pending.preview.blockedReason) return;
+    return run(pending.itemId, async () => {
+      setPending(null);
       const res = await getDesktopClient().v33ImportSharedAssetSafe({
-        projectId,
-        sharedAssetId: item.id,
-        conflictPolicy: "rename",
+        projectId, sharedAssetId: pending.itemId, approvalId: pending.approvalId,
+        targetName: pending.preview.name, conflictPolicy: "rename",
       });
-      if (res.ok && res.workspace) {
-        if (useStudioStore.getState().workspace?.project.id === projectId) {
-          if (!reply.apply(res.workspace)) return;
-        }
-        showToast(res.message);
-        await loadList();
-      } else {
-        showToast(res.message);
-      }
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function handleUndoImport(entry: V33SharedImportJournalItem) {
-    setBusyId(entry.id);
-    try {
-      if (!(await flushPendingSaves())) throw new Error("请先完成作品保存。");
-      const res = await getDesktopClient().v33UndoSharedImport({
-        projectId,
-        importId: entry.id,
-      });
-      if (res.ok && res.workspace) {
-        if (useStudioStore.getState().workspace?.project.id === projectId) {
-          if (!reply.apply(res.workspace)) return;
-        }
-        showToast(res.message);
-        await loadList();
-      } else {
-        showToast(res.message);
-      }
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function handleDelete(item: SharedLibraryAsset) {
-    setBusyId(item.id);
-    try {
-      const res = await getDesktopClient().deleteSharedLibraryAsset(item.id);
+      if (!active() || (res.ok && res.workspace && !reply.apply(res.workspace))) return;
       showToast(res.message);
       if (res.ok) await loadList();
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusyId(null);
-    }
+    });
+  }
+
+  function handleUndoImport(entry: V33SharedImportJournalItem) {
+    return run(entry.id, async () => {
+      const res = await getDesktopClient().v33UndoSharedImport({ projectId, importId: entry.id });
+      if (!active() || (res.ok && res.workspace && !reply.apply(res.workspace))) return;
+      showToast(res.message);
+      if (res.ok) await loadList();
+    });
+  }
+
+  function handleDelete(item: SharedLibraryAsset) {
+    return run(item.id, async () => {
+      const res = await getDesktopClient().deleteSharedLibraryAsset(item.id);
+      if (!active()) return;
+      showToast(res.message);
+      if (res.ok) await loadList();
+    });
   }
 
   const filtered = filter === "all" ? items : items.filter((i) => i.kind === filter);
@@ -114,6 +134,7 @@ export function SharedLibraryModal(props: {
   return (
     <ModalShell
       open={open}
+      disableClose={busyId !== null}
       onClose={onClose}
       ariaLabel="跨作品共享资产库"
       maxWidthClass="max-w-[780px]"
@@ -132,7 +153,7 @@ export function SharedLibraryModal(props: {
           </div>
           <button
             type="button"
-            aria-label="关闭"
+            aria-label="关闭" disabled={busyId !== null}
             onClick={onClose}
             className="aivora-pressable p-1 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
           >
@@ -152,6 +173,7 @@ export function SharedLibraryModal(props: {
             <button
               key={id}
               type="button"
+              disabled={!!pending || busyId !== null}
               onClick={() => setFilter(id)}
               className={`h-7 px-2.5 rounded-md text-[11px] border cursor-pointer ${
                 filter === id
@@ -165,7 +187,29 @@ export function SharedLibraryModal(props: {
         </div>
 
         <div className="panel-scroll max-h-[380px] pr-1">
-          {loading ? (
+          {pending ? (
+            <section data-testid="shared-import-preview" className="flex flex-col gap-2 p-3 text-xs rounded-xl bg-[var(--bg-inset)]">
+              <strong>导入前核对</strong>
+              <div className="flex gap-3 items-start">
+                {pending.thumbnail && <img alt="待核对共享图片" src={pending.thumbnail} className="max-h-36 max-w-[40%] object-contain" />}
+                <div className="min-w-0 space-y-1 break-words">
+                  <p className="font-medium">{pending.preview.name}</p>
+                  <p className="whitespace-pre-wrap">{pending.preview.description}</p>
+                  <p className="text-[var(--text-muted)] break-all">
+                    {pending.preview.hasImage ? "图片摘要 " + (pending.preview.imageSha256 || "未提供") : "纯设定卡片"}
+                  </p>
+                </div>
+              </div>
+              <p>{pending.preview.notice}</p>
+              {pending.preview.blockedReason && <p role="alert">{pending.preview.blockedReason}</p>}
+              <div className="flex gap-2 justify-end">
+                <button type="button" disabled={busyId !== null} onClick={() => setPending(null)} className="btn-secondary">返回修改</button>
+                <button type="button" data-testid="confirm-shared-import" className="btn-primary"
+                  disabled={busyId !== null || !pending.approvalId || !pending.preview.canApply || Boolean(pending.preview.blockedReason)}
+                  onClick={() => void handleImport()}>确认导入</button>
+              </div>
+            </section>
+          ) : loading ? (
             <div className="py-12 flex items-center justify-center gap-2 text-[12px] text-[var(--text-muted)]">
               <Loader2 className="w-4 h-4 animate-spin" />
               <span>正在读取工作区共享资产库…</span>
@@ -180,7 +224,7 @@ export function SharedLibraryModal(props: {
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               {filtered.map((item) => {
-                const busy = busyId === item.id;
+                const processing = busyId === item.id;
                 return (
                   <div
                     key={item.id}
@@ -213,25 +257,33 @@ export function SharedLibraryModal(props: {
                       <p className="text-[11px] text-[var(--text-secondary)] line-clamp-2 min-h-[28px]">
                         {item.description || "暂无外观描述"}
                       </p>
+                      <label className="text-[11px] text-[var(--text-secondary)]">
+                        导入名称
+                        <input aria-label={`目标名称 ${item.name}`} value={names[item.id] ?? item.name} disabled={busyId !== null}
+                          onChange={event => {
+                            const name = event.currentTarget.value;
+                            setNames(previous => ({ ...previous, [item.id]: name }));
+                          }} className="input-field w-full min-w-0" />
+                      </label>
                       <div className="flex items-center gap-1.5 pt-1 mt-auto">
                         <button
                           type="button"
                           data-testid={`btn-import-shared-${item.id}`}
-                          disabled={busy}
-                          onClick={() => void handleImport(item)}
+                          disabled={busyId !== null || !(names[item.id] ?? item.name).trim()}
+                          onClick={() => void handlePreview(item)}
                           className="btn-primary h-7 flex-1 justify-center text-[11px]"
                         >
-                          {busy ? (
+                          {processing ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
                           ) : (
                             <Download className="w-3 h-3" />
                           )}
-                          <span>安全引用到本作品</span>
+                          <span>预览导入</span>
                         </button>
                         <button
                           type="button"
                           aria-label="移出共享库"
-                          disabled={busy}
+                          disabled={busyId !== null}
                           onClick={() => void handleDelete(item)}
                           className="h-7 w-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:text-[var(--accent-danger-text)] text-[var(--text-muted)] flex items-center justify-center cursor-pointer"
                         >
@@ -246,7 +298,7 @@ export function SharedLibraryModal(props: {
           )}
         </div>
 
-        {appliedImports.length > 0 && (
+        {!pending && appliedImports.length > 0 && (
           <div
             data-testid="shared-library-import-history"
             className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-2.5 flex flex-col gap-1.5"
@@ -268,7 +320,7 @@ export function SharedLibraryModal(props: {
                   <button
                     type="button"
                     data-testid={`btn-undo-shared-import-${entry.id}`}
-                    disabled={busyId === entry.id}
+                    disabled={busyId !== null || loading}
                     onClick={() => void handleUndoImport(entry)}
                     className="btn-secondary h-6 px-2 text-[10px] shrink-0"
                   >

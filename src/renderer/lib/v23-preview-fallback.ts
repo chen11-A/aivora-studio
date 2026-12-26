@@ -39,6 +39,7 @@ export function createV23PreviewFallback(
       sharedItems.unshift(item);
       return { ok: true, item, message: `已将「${asset.name}」沉淀到工作区共享资产库` };
     },
+    previewSharedAssetImport: async () => ({ ok: false, message: "请在桌面端核对并导入共享资产。" }),
     importSharedAssetToProject: async () => ({ ok: false, message: "浏览器预览模式暂不支持跨作品导入" }),
     deleteSharedLibraryAsset: async (id) => {
       const idx = sharedItems.findIndex((i) => i.id === id);

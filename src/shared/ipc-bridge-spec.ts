@@ -138,6 +138,7 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   updateEpisodeSoundscape: IPC_CHANNELS.EPISODE_UPDATE_SOUNDSCAPE,
   listSharedLibraryAssets: IPC_CHANNELS.SHARED_LIB_LIST,
   saveAssetToSharedLibrary: IPC_CHANNELS.SHARED_LIB_SAVE_ASSET,
+  previewSharedAssetImport: IPC_CHANNELS.SHARED_LIB_PREVIEW_IMPORT,
   importSharedAssetToProject: IPC_CHANNELS.SHARED_LIB_IMPORT_TO_PROJECT,
   deleteSharedLibraryAsset: IPC_CHANNELS.SHARED_LIB_DELETE,
   getMcpServerStatus: IPC_CHANNELS.MCP_STATUS,

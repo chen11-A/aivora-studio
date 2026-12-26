@@ -68,6 +68,26 @@ try {
   await checkFlowIpc(app, page, dir);
   checks.push("offline Flow export, guarded pairing, cancellation and one candidate without selection");
   checks.push("stale and locked cuts refused, three segments saved, shared candidate preserves selection and skips lock");
+  const shared = await page.evaluate(async () => {
+    const api = window.aivora;
+    const [{ id: projectId }] = await api.listProjects();
+    const asset = await api.createAsset({ projectId, name: "隔离的道具灯", kind: "prop", description: "暖色" });
+    const saved = await api.saveAssetToSharedLibrary({ projectId, assetId: asset.id });
+    if (!saved.ok) throw Error(saved.message);
+    const input = { projectId, sharedAssetId: saved.item.id, targetName: "道具灯副本" };
+    const draft = await api.previewSharedAssetImport(input);
+    if (!draft.ok || draft.preview.name !== input.targetName) throw Error(draft.message);
+    const confirmed = { ...input, approvalId: draft.approvalId };
+    const added = await api.v33ImportSharedAssetSafe(confirmed);
+    if (!added.ok || !added.importId) throw Error(added.message);
+    const duplicate = await api.importSharedAssetToProject(confirmed);
+    const undo = await api.v33UndoSharedImport({ projectId, importId: added.importId });
+    const current = await api.openProject(projectId);
+    return !duplicate.ok && undo.ok && current.assets.some(a => a.id === asset.id)
+      && !current.assets.some(a => a.name === input.targetName);
+  });
+  assert.equal(shared, true);
+  checks.push("shared import with reviewed name, blocked replay via legacy IPC, undo keeps source");
   const otherWindow = app.waitForEvent("window", { timeout: 10000 });
   await app.evaluate(async ({ BrowserWindow }, file) => {
     const window = new BrowserWindow({

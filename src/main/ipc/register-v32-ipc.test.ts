@@ -115,6 +115,39 @@ describe("v3.2 unified IPC contract & round-trip wiring", () => {
     expect(projects.openProject(projectId).takes).toEqual(ws.takes);
   });
 
+  it("binds shared preview to project, exact source and target, consumes once on either IPC and keeps undo", async () => {
+    const { projects, event } = createHarness();
+    const source = projects.createProject({ name: "共享源", aspectRatio: "9:16" }).project.id;
+    const projectId = projects.createProject({ name: "目标", aspectRatio: "9:16" }).project.id;
+    const item = projects.createAsset({ projectId: source, kind: "prop", name: "灯" });
+    const run = async (key: keyof typeof IPC_INVOKE_SPEC, input: object) =>
+      await handlers.get(IPC_INVOKE_SPEC[key])!(event, input) as {
+        ok: boolean; item: { id: string }; preview: { name: string }; approvalId: string; importId: string;
+      };
+    const save = () => run("saveAssetToSharedLibrary", { projectId: source, assetId: item.id });
+    const sharedAssetId = (await save()).item.id;
+    const base = { projectId, sharedAssetId, targetName: "床头灯" };
+    const preview = () => run("previewSharedAssetImport", base);
+    expect((await run("importSharedAssetToProject", base)).ok).toBe(false);
+    const first = await preview();
+    expect(first.preview.name).toBe(base.targetName);
+    expect((await run("v33ImportSharedAssetSafe", { ...base, projectId: source, approvalId: first.approvalId })).ok).toBe(false);
+    expect((await run("importSharedAssetToProject", { ...base, targetName: "冒用", approvalId: first.approvalId })).ok).toBe(false);
+    const pending = await preview();
+    projects.updateAsset({ projectId: source, assetId: item.id, description: "新内容" });
+    expect((await save()).item.id).toBe(sharedAssetId);
+    expect((await run("v33ImportSharedAssetSafe", { ...base, approvalId: pending.approvalId })).ok).toBe(false);
+    expect(projects.openProject(projectId).assets.some(a => a.name === base.targetName)).toBe(false);
+    const confirmed = { ...base, approvalId: (await preview()).approvalId };
+    const applied = await run("v33ImportSharedAssetSafe", confirmed);
+    expect(applied.ok).toBe(true);
+    expect((await run("importSharedAssetToProject", confirmed)).ok).toBe(false);
+    expect(projects.openProject(projectId).assets.find(a => a.name === base.targetName)?.description).toBe("新内容");
+    expect((await run("v33UndoSharedImport", { projectId, importId: applied.importId })).ok).toBe(true);
+    expect(projects.openProject(projectId).assets.some(a => a.name === base.targetName)).toBe(false);
+    expect((await run("importSharedAssetToProject", { ...base, approvalId: (await preview()).approvalId })).ok).toBe(true);
+  });
+
   it("wires FinOps sandbox, budget hardFreeze, Jianying roundtrip, overseas QC, export options, and shot feedback end-to-end", async () => {
     const { root, projects, event } = createHarness();
     const { project, episodes, shots } = projects.createProject({ name: "v32 集成验收", aspectRatio: "9:16" });

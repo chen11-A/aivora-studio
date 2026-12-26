@@ -1,3 +1,4 @@
+import { importReviewedAsset } from "./shared-import-review";
 import {
   V33_SAFETY_IPC_CHANNELS,
   type V33CleanupCandidate,
@@ -262,11 +263,12 @@ export function registerV33SafetyIpcHandlers(deps: V33IpcDeps): void {
     (input: {
       projectId: string;
       sharedAssetId: string;
+      approvalId: string;
       targetName?: string;
       conflictPolicy?: "rename" | "reject";
     }) => {
       try {
-        const res = sharedLib.importIntoProject(input);
+        const res = importReviewedAsset(deps.projects, sharedLib, input);
         return {
           ok: true,
           workspace: res.workspace,
