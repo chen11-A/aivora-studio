@@ -41,7 +41,7 @@ export function stripActionSpeechSuffix(raw: string): string {
     guard += 1;
     for (const suffix of SPEECH_ACTION_SUFFIXES) {
       if (text.length > suffix.length + 1 && text.endsWith(suffix)) {
-        text = text.slice(0, -suffix.length).replace(/[地得着了一声微微轻轻缓缓冷冷淡淡]+$/, "").trim();
+        text = text.slice(0, -suffix.length).replace(/[地得着了一声微微轻轻缓缓冷冷淡淡又再]+$/, "").trim();
         changed = true;
         break;
       }
