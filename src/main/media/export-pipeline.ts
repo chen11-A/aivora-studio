@@ -64,6 +64,7 @@ export async function exportEpisodeToMp4(params: {
   /** Internal comparison previews only; never suppress subtitles in formal delivery. */
   suppressPreviewSubtitles?: boolean;
   exportMode?: ExportMode;
+  expectedOptionsRevision?: number;
   encoderPreference?: HardwareEncoderPreference;
   aigcLabeling?: boolean; aigcLabelText?: string; autoRoomTone?: boolean;
   humanSignedOff?: boolean;
@@ -369,6 +370,11 @@ export async function exportEpisodeToMp4(params: {
       if (latest.snapshotDigest !== snapshotDigest || !latest.ok) {
         return { ok: false, exportMode: "formal", snapshotDigest, message: "导出期间作品或审片状态已变化，未发布成片。请先确认当前版本再导出。" };
       }
+    }
+    if (params.projects && params.expectedOptionsRevision !== undefined &&
+        params.projects.withProjectDb(params.workspace.project.id, db =>
+          readProjectExportOptionsInDb(db, params.workspace.project.id).revision) !== params.expectedOptionsRevision) {
+      return { ok: false, exportMode: effectiveMode, snapshotDigest, message: "导出过程中作品输出方案已改变，未发布旧方案成片。" };
     }
     emit(98, "排他发布", "质检完成，正在排他原子发布成片…");
     const masterSha256 = sha256FileHex(masterAbs);

@@ -1,4 +1,4 @@
-import { deliverySelectionIssue } from "./delivery-selection";
+import { deliverySelectionIssue, deliveryVisual } from "./delivery-selection";
 import { needsDialogueListening } from "./dialogue-listening";
 import type { ExportQcReport } from "./ipc-contract";
 import {
@@ -93,7 +93,7 @@ export function computeEpisodeExportSnapshotDigest(
     subtitleCues: ep?.subtitleCues ?? [],
     ...(ep?.subtitleCutDigest ? { subtitleCutDigest: ep.subtitleCutDigest } : {}),
     shots: epShots.map((shot, idx) => {
-      const visual = resolveActiveVisualTake(shot, workspace.takes);
+      const visual = deliveryVisual(workspace, shot);
       const speech = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets).take;
       const win = resolveShotTrimWindow(shot);
       const unresolvedSeamIssue = hasUnresolvedSeamIssue(epShots[idx - 1], shot);

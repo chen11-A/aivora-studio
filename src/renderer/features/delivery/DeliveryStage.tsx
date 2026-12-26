@@ -20,7 +20,6 @@ import { useDeliveryStore, type DeliveryFilterMode } from "../../store/useDelive
 import { useStudioStore } from "../../store/useStudioStore";
 import { useProjectExportOptions } from "../editor/useProjectExportOptions";
 import { buildDeliveryEpisodeCards, DeliveryDrawer, type DeliveryIssueRow } from "./DeliveryDrawer";
-
 export function DeliveryStage() {
   const reply = captureWorkspaceReply();
   const workspace = useStudioStore((s) => s.workspace);
@@ -33,29 +32,24 @@ export function DeliveryStage() {
   const moveEpisode = useDeliveryStore((s) => s.moveEpisode);
   const toggleEpisodeSelected = useDeliveryStore((s) => s.toggleEpisodeSelected);
   const projectSessions = useDeliveryStore((s) => s.byProject);
-
   const listRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
-
   const [queueState, setQueueState] = useState<DeliveryQueueView | null>(null);
   const [queueMessage, setQueueMessage] = useState<string>("");
   const [exportRunning, setExportRunning] = useState(false);
   const [contentQc, setContentQc] = useState<EpisodeContentQcResult | null>(null);
   const [finalizedDurations, setFinalizedDurations] = useState<Map<string, number>>(() => new Map());
-
   const projectId = workspace?.project.id ?? "";
   const { record: projectOptionsRecord } = useProjectExportOptions(projectId || null);
   const rawEpisodeIds = useMemo(
     () => (workspace ? [...workspace.episodes].sort((a, b) => a.orderIndex - b.orderIndex).map((e) => e.id) : []),
     [workspace],
   );
-
   useEffect(() => {
     if (projectId && rawEpisodeIds.length > 0) syncEpisodes(projectId, rawEpisodeIds);
   }, [projectId, rawEpisodeIds, syncEpisodes]);
-
-  // Hydrate persisted SQLite multi-episode export queue on mount / project switch (survives restart!)
   useEffect(() => {
+    setQueueState(null); setQueueMessage("");
     if (!projectId) return;
     let cancelled = false;
     void getDesktopClient()
@@ -68,8 +62,6 @@ export function DeliveryStage() {
       cancelled = true;
     };
   }, [projectId]);
-
-  // Hydrate finalized episode durations (including dissolve overlaps & speech hold extensions)
   useEffect(() => {
     if (!projectId || rawEpisodeIds.length === 0) {
       setFinalizedDurations(new Map());
@@ -98,7 +90,6 @@ export function DeliveryStage() {
       cancelled = true;
     };
   }, [projectId, workspace, rawEpisodeIds]);
-
   const session = projectSessions[projectId] ?? {
     orderedEpisodeIds: rawEpisodeIds,
     selectedEpisodeIds: rawEpisodeIds,
@@ -110,16 +101,13 @@ export function DeliveryStage() {
     issuesDrawerOpen: false,
     settingsDrawerOpen: false,
   };
-
   useEffect(() => {
     if (listRef.current && session.scrollTop > 0) listRef.current.scrollTop = session.scrollTop;
   }, [projectId]);
-
   const episodeCards = useMemo(
     () => buildDeliveryEpisodeCards(workspace, session.orderedEpisodeIds, finalizedDurations),
     [workspace, session.orderedEpisodeIds, finalizedDurations],
   );
-
   const filteredCards = useMemo(() => {
     if (session.filterMode === "issues") return episodeCards.filter((c) => c.issues.length > 0);
     if (session.filterMode === "ready") {
@@ -127,11 +115,9 @@ export function DeliveryStage() {
     }
     return episodeCards;
   }, [episodeCards, session.filterMode]);
-
   const allIssues = useMemo(() => episodeCards.flatMap((c) => c.issues), [episodeCards]);
   const activePreviewCard =
     episodeCards.find((c) => c.ep.id === session.previewEpisodeId) ?? episodeCards[0] ?? null;
-
   useEffect(() => {
     if (!projectId || !activePreviewCard) return;
     let cancelled = false;
@@ -145,9 +131,7 @@ export function DeliveryStage() {
       cancelled = true;
     };
   }, [projectId, activePreviewCard?.ep.id, activePreviewCard?.truth.snapshotDigest]);
-
   if (!workspace) return null;
-
   const client = getDesktopClient();
   const previewShot = activePreviewCard?.shots[0] ?? null;
   const previewTake = previewShot ? resolvePreviewVisualTake(previewShot, workspace.takes) : null;
@@ -155,21 +139,17 @@ export function DeliveryStage() {
     previewTake?.mediaPath && !previewTake.mediaPath.startsWith("data:")
       ? client.mediaUrl(workspace.project.id, previewTake.mediaPath)
       : (previewTake?.mediaPath ?? null);
-
   const orderedSelectedIds = session.orderedEpisodeIds.filter((id) =>
     session.selectedEpisodeIds.includes(id),
   );
+  const formal = orderedSelectedIds.every(id => episodeCards.some(c => c.ep.id === id && c.truth.canFormalDeliver && c.truth.humanReviewed));
   const queueItemByEpId = new Map((queueState?.items ?? []).map((it) => [it.episodeId, it]));
-  const hasResumableFailure = Boolean(
-    queueState && queueState.status === "partial_failed" && queueState.items.some((i) => i.status === "failed"),
-  );
-
+  const hasResumableFailure = queueState?.projectId === projectId && (queueState?.status === "partial_failed" || queueState?.status === "running");
   async function handleJumpToIssue(issue: DeliveryIssueRow) {
     await selectEpisode(issue.episodeId);
     if (issue.shotId === "__script_stale__") { void setStage("script"); return; }
     await jumpToShot(issue.shotId);
   }
-
   async function handleRunMultiEpisodeDelivery(resumeQueueId?: string) {
     const targetIds = resumeQueueId && queueState ? queueState.episodeOrder : orderedSelectedIds;
     if (targetIds.length === 0) return;
@@ -180,14 +160,19 @@ export function DeliveryStage() {
         const card = episodeCards.find((c) => c.ep.id === id);
         return card ? card.truth.canFormalDeliver && card.truth.humanReviewed : false;
       });
+      const mode = resumeQueueId ? queueState?.items[0]?.exportMode : canAllFormal ? "formal" : "preview";
+      if (!mode || (mode === "formal" && !canAllFormal)) {
+        setQueueMessage("原批次模式不明或正式审片已失效，请复审或新建试片批次。");
+        return;
+      }
       const res = await client.runMultiEpisodeDelivery({
         projectId,
         episodeIds: targetIds,
         mergeAll: resumeQueueId && queueState ? queueState.mergeAll : session.mergeAll,
-        exportMode: canAllFormal ? "formal" : "preview",
-        runQc: canAllFormal,
+        exportMode: mode, runQc: mode === "formal",
         queueId: resumeQueueId,
       });
+      if (useStudioStore.getState().workspace?.project.id !== projectId) return;
       if (res.queue) setQueueState(res.queue);
       setQueueMessage(res.message);
       showToast(res.message);
@@ -195,7 +180,6 @@ export function DeliveryStage() {
       setExportRunning(false);
     }
   }
-
   const eligibilityLabel = (truth: { eligibility: string; formallyDelivered: boolean }) =>
     truth.formallyDelivered
       ? "已正式交付"
@@ -206,7 +190,6 @@ export function DeliveryStage() {
           : truth.eligibility === "ready_for_review" || truth.eligibility === "unchecked"
             ? "素材齐待审"
             : "待处理";
-
   return (
     <div className="h-full w-full flex flex-col min-h-0 overflow-hidden bg-[var(--bg-canvas)]" data-testid="delivery-stage">
       {/* Slim Header Bar: real multi-episode delivery + resume + on-demand drawers */}
@@ -248,7 +231,7 @@ export function DeliveryStage() {
               className="btn-secondary h-8 px-2.5 text-[12px] border-[var(--accent-amber)] text-[var(--accent-amber-text)]"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>从失败处续跑</span>
+              <span>{queueState?.items.every(it => it.status === "completed") && queueState.mergeAll ? "复核分集并续跑合片" : "从中断处续跑"}</span>
             </button>
           )}
           <button
@@ -287,11 +270,10 @@ export function DeliveryStage() {
             className="btn-primary h-8 px-3 text-[12px]"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>{exportRunning ? "多集导出中…" : session.mergeAll ? "按序合片导出" : "导出所选分集"}</span>
+            <span>{exportRunning ? "多集导出中…" : (session.mergeAll ? "合片" : "分集") + (formal ? "正式导出" : "导出试片")}</span>
           </button>
         </div>
       </div>
-
       {/* Main Responsive Workspace: default 1280x800 is 2-pane (Episode List + Preview); drawers expand cleanly */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
         <section className="w-full lg:w-[340px] xl:w-[380px] shrink-0 border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col min-h-0 max-h-[42vh] lg:max-h-none">
@@ -310,7 +292,6 @@ export function DeliveryStage() {
               ]}
             />
           </div>
-
           <div
             ref={listRef}
             onScroll={(e) => patchSession(projectId, { scrollTop: e.currentTarget.scrollTop })}
@@ -414,7 +395,6 @@ export function DeliveryStage() {
             })}
           </div>
         </section>
-
         {/* Center: Cross-Episode Preview */}
         <section className="flex-1 min-w-0 min-h-0 flex flex-col p-4 gap-3 overflow-hidden">
           {activePreviewCard ? (
@@ -459,7 +439,6 @@ export function DeliveryStage() {
             </div>
           )}
         </section>
-
         {(session.issuesDrawerOpen || session.settingsDrawerOpen) && (
           <DeliveryDrawer
             projectId={projectId}

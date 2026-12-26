@@ -1,3 +1,5 @@
+import { readProjectExportOptions } from "../storage/project-export-options";
+import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import { listManualSplitUndo } from "../storage/manual-split-journal";
 import { registerImportHandlers } from "./register-import-ipc";
 import { dialog, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
@@ -173,11 +175,17 @@ export function registerIpcHandlers(deps: {
       };
       const requestedMode: ExportMode = input.exportMode ?? "formal";
       try {
+        if (requestedMode !== "formal" && requestedMode !== "preview") throw new Error("导出模式无效。");
+        const current = deps.projects.openProject(input.projectId);
+        const record = readProjectExportOptions(deps.projects, input.projectId);
+        if (!episode || computeEpisodeExportSnapshotDigest(workspace, input.episodeId) !== computeEpisodeExportSnapshotDigest(current, input.episodeId) ||
+            (Object.keys(record.options) as Array<keyof typeof record.options>).some(k => input[k] !== undefined && input[k] !== record.options[k]))
+          throw new Error("分集或已保存的输出方案已变化，请刷新后确认。");
         const res = await deps.exportGuard.runGuarded((signal) =>
           exportEpisodeToMp4({
             workspace, projectDir, episodeId: input.episodeId, outputPath: chosen.filePath!,
-            runQc: requestedMode === "formal" ? true : input.runQc, exportMode: requestedMode, encoderPreference: input.encoderPreference,
-            aigcLabeling: input.aigcLabeling, aigcLabelText: input.aigcLabelText, autoRoomTone: input.autoRoomTone,
+            runQc: requestedMode === "formal" ? true : input.runQc, exportMode: requestedMode, ...record.options,
+            expectedOptionsRevision: record.revision,
             requireHumanSignOff: requestedMode === "formal", projects: deps.projects, onProgress: emitProgress, signal,
           }),
         );

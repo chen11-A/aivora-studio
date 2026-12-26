@@ -62,10 +62,19 @@ export function registerDeliveryIpcHandlers(deps: DeliveryIpcDeps): void {
     async (input: RunMultiEpisodeDeliveryInput): Promise<RunMultiEpisodeDeliveryResult> => {
       try {
         const ws = deps.projects.openProject(input.projectId);
+        if (batchGuard.isExporting()) throw new Error("已有多集任务在运行，请等待完成后再操作。");
+        if (!input.episodeIds.length || new Set(input.episodeIds).size !== input.episodeIds.length ||
+            input.episodeIds.some(id => !ws.episodes.some(e => e.id === id))) throw new Error("请重新选择本作品内的有效分集。");
         const existingQueue = input.queueId
           ? loadMultiEpisodeQueue(deps.projects, input.projectId, input.queueId)
           : null;
         const requestedMode = input.exportMode ?? "preview";
+        if (requestedMode !== "preview" && requestedMode !== "formal") throw new Error("导出模式无效。");
+        if (input.queueId && (!existingQueue || existingQueue.mergeAll !== input.mergeAll ||
+            existingQueue.items.some(it => it.exportMode !== requestedMode) ||
+            JSON.stringify(existingQueue.episodeOrder) !== JSON.stringify(input.episodeIds))) {
+          throw new Error("原批次的模式、顺序或合片设置不一致，请新建批次。");
+        }
         const effectiveRunQc = requestedMode === "formal" ? true : (input.runQc ?? false);
 
         // Main-process formal delivery gate: every episode MUST have persisted human sign-off for its current snapshot!

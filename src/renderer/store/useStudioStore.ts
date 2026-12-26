@@ -398,9 +398,8 @@ export const useStudioStore = create<StudioStore>((set, get) => {
           episodeId: epId,
           runQc: options?.runQc,
           exportMode: options?.exportMode,
-          encoderPreference: options?.encoderPreference,
-          aigcLabeling: v3Flags.aigcLabeling,
-          autoRoomTone: v3Flags.autoRoomTone,
+          ...(v3Flags.projectId === ws.project.id && v3Flags.record ? v3Flags.record.options : {}),
+          ...(options?.encoderPreference ? { encoderPreference: options.encoderPreference } : {}),
         });
         if (!active()) return;
         const refreshed = await client.openProject(ws.project.id).catch(() => null);

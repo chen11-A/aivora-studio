@@ -1,3 +1,4 @@
+import { recheckBatch } from "./batch-current";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -37,15 +38,7 @@ export {
   type EpisodeExportRunner,
 } from "./multi-episode-queue";
 
-/**
- * Multi-Episode Persistent Export Queue & Crash/Failure Resume (R39 + R41 + Stage 5 Open Gate):
- * - Automatically inherits the project's saved `project_export_options` (`readProjectExportOptionsInDb`)
- *   so every episode in the batch uses the exact same AIGC label text, room tone, and encoder preference.
- * - Persists per-episode `optionsRevision` & `optionsContentSha256` alongside `snapshotDigest` and output SHA-256.
- * - On resume: refuses reuse if saved options changed; on mid-run options change: preserves already written
- *   files on disk and stops subsequent episodes immediately.
- * - Optionally merges all verified episodes in order and runs chunked overlapping frame-jump scanning.
- */
+
 export async function runOrResumeMultiEpisodeExport(input: {
   projects: ProjectStore;
   projectId: string;
@@ -104,7 +97,7 @@ export async function runOrResumeMultiEpisodeExport(input: {
         aigcLabeling: args.outputOptions.aigcLabeling,
         aigcLabelText: args.outputOptions.aigcLabelText,
         autoRoomTone: args.outputOptions.autoRoomTone,
-        encoderPreference: args.outputOptions.encoderPreference,
+        encoderPreference: args.outputOptions.encoderPreference, expectedOptionsRevision: optionsRevision,
       }));
 
   mkdirSync(input.outputDir, { recursive: true });
@@ -165,6 +158,7 @@ export async function runOrResumeMultiEpisodeExport(input: {
     existing &&
     sameOptions &&
     shouldMerge &&
+    (!(exportMode === "formal" || runQc) || existing.mergedFrameJumpCheck?.status === "checked") &&
     existing.episodeOrder.length === input.episodeIds.length &&
     existing.episodeOrder.every((id, idx) => id === input.episodeIds[idx]) &&
     items.every((item) => item.status === "completed")
@@ -274,6 +268,7 @@ export async function runOrResumeMultiEpisodeExport(input: {
     persistQueueState(input.projects, state);
   }
 
+  recheckBatch(optionsGuard, state, failedEpisodeIds, hasCustomExporter);
   let mergeErrorMsg: string | null = null;
   if (failedEpisodeIds.length === 0 && shouldMerge && !state.mergedOutputPath) {
     const ff = await probeFfmpegStatus();
@@ -444,6 +439,7 @@ export async function runOrResumeMultiEpisodeExport(input: {
         await runMediaBinary(ff.ffmpegPath, concatArgs);
       }
 
+      if (mergedWindows.length !== state.items.length) throw new Error("缺少分集时长，无法核对合片范围。");
       let publishedSha: string | null = null;
       const pub = await publishFileExclusively(stageMerged, finalMerged, {
         beforeLink: async (tempPath) => {
@@ -477,6 +473,11 @@ export async function runOrResumeMultiEpisodeExport(input: {
     }
   }
 
+  if (state.mergedOutputPath && !previousMerge) {
+    recheckBatch(optionsGuard, state, failedEpisodeIds, hasCustomExporter);
+    if ((exportMode === "formal" || runQc) && state.mergedFrameJumpCheck?.status !== "checked")
+      mergeErrorMsg ||= state.mergedFrameJumpCheck?.summary ?? "合片未完成帧间扫描。";
+  }
   const ok = failedEpisodeIds.length === 0 && !mergeErrorMsg;
   state.status = ok ? "completed" : "partial_failed";
   state.updatedAt = new Date().toISOString();
