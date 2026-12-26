@@ -186,6 +186,16 @@ export function ShotV3ActionsPanel(props: Parameters<typeof useShotV3ActionsPane
           <p className="text-[10px] text-[var(--text-muted)]">
             本次不会直接发送 3D 场景或轨迹；服务是否实际理解所发送的抽帧仍需验证。
           </p>
+          <p className="text-[11px]">
+            {reviewApproval.observationOnly
+              ? "独立看图。创作说明留在本机，画面里的文字仍会随图发送。"
+              : "附带创作说明，结果仅供对照。"}
+            <button type="button" className="btn-secondary ml-2"
+              disabled={busyKey !== null || reviewApproval.key !== visualKey}
+              onClick={() => { setReviewApproval(null); void prepareVisualReview(!reviewApproval.observationOnly); }}>
+              {reviewApproval.observationOnly ? "带创作说明重新预览" : "改为独立看图并重新预览"}
+            </button>
+          </p>
           <AuxiliaryApprovalCard
             preview={reviewApproval.preview}
             disabled={busyKey !== null || reviewApproval.key !== visualKey}
@@ -193,7 +203,7 @@ export function ShotV3ActionsPanel(props: Parameters<typeof useShotV3ActionsPane
             onConfirm={() => {
               const id = reviewApproval.preview.approvalId;
               setReviewApproval(null);
-              void handleVisualReview(id);
+              void handleVisualReview(id, reviewApproval.observationOnly);
             }}
           />
         </div>
@@ -274,6 +284,11 @@ export function ShotV3ActionsPanel(props: Parameters<typeof useShotV3ActionsPane
             {activeReviewNote.stale ? "【已过期】" : ""}审片评分：{activeReviewNote.score ?? "—"} ·{" "}
             {activeReviewNote.summary}
           </div>
+          <details>
+            <summary>在本机对照当前镜头要求</summary>
+            <p className="whitespace-pre-wrap">{shot.visualPrompt}</p>
+            {shot.dialogue && <p>{shot.speaker} {shot.dialogue}</p>}
+          </details>
           {activeReviewNote.coverage && <p>逐帧筛查覆盖源片 {activeReviewNote.coverage.startSec}–
             {activeReviewNote.coverage.endSec} 秒，共 {activeReviewNote.coverage.ptsSec.length} 帧。
             遮挡状态未知。{activeReviewNote.coverage.warning}</p>}

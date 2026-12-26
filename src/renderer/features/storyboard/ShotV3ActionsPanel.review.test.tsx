@@ -165,6 +165,7 @@ describe("R41 ShotV3ActionsPanel trimmed playback, auxiliary approval & stale re
       await act(async () => button("联网视觉审片").click());
       expect(prepare).toHaveBeenCalledWith({
         kind: "visual",
+        observationOnly: true,
         projectId: workspace.project.id,
         shotId: shot.id,
       });
@@ -196,7 +197,7 @@ describe("R41 ShotV3ActionsPanel trimmed playback, auxiliary approval & stale re
       });
       await act(async () => button("确认发送").click());
       expect(inspect).toHaveBeenCalledWith(
-        expect.objectContaining({ approvalId: "visual-approval" }),
+        expect.objectContaining({ approvalId: "visual-approval", observationOnly: true }),
       );
     } finally {
       await act(async () => root.unmount());

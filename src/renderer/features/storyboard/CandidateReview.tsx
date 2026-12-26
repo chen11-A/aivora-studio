@@ -1,5 +1,7 @@
 import { repairAdvice, repeatedRepair } from "@shared/repair-triage";
 import { RepairTriage } from "./RepairTriage";
+import { observationIssue, observationText } from "@shared/observation-check";
+import { ObservedMoments } from "./ObservedMoments";
 import { useState } from "react";
 import { DirectorAssistantPanel } from "../script/DirectorAssistantPanel";
 import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
@@ -33,14 +35,15 @@ function RepairDraft({ target, result }: { target: Target; result?: Verdict }) {
     ? "按句复核实际说话人，画外音和反应镜不得给画内人补口型。" : t.advice);
   const instruction = stop ? "两次失败，先重新评估原因和替代方案，不要重复生成或提交修改。" :
     "先区分实见与意图，再给局部建议。未见原片不得声称看过。";
+  const observed = observationText(result?.observations);
   const fullQuestion = [
     instruction, ...advice,
     `请只为本镜视频 v${take.versionNumber} 的未达标动作提出局部返修方案。保留其余节拍、机位、原声和剪点。`,
-    "作者审片意见", result?.note, "未达标动作", ...requested,
+    observed, "作者审片意见", result?.note, "未达标动作", ...requested,
   ].join("\n");
   const initialQuestion = !result ? "" : fullQuestion.length <= 4000 ? fullQuestion : [
     instruction, ...advice, "请仅返修以下未达标动作，保留机位、原声、剪点及其他节拍。",
-    result.note, ...beats.flatMap((beat, i) => result.marks[i] === "fail" ? [`第${i + 1}拍 ${beat.timeRange}`] : []),
+    observed, result.note, ...beats.flatMap((beat, i) => result.marks[i] === "fail" ? [`第${i + 1}拍 ${beat.timeRange}`] : []),
   ].join("\n");
   if (!open) return (
     <button type="button" className="btn-secondary text-[11px] ml-2" data-testid={result ? "candidate-review-repair" : "candidate-repair-history"}
@@ -71,15 +74,18 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
   const [saved, setSaved] = useState<Verdict | null>(() => read(props));
   const [marks, setMarks] = useState<string[]>(() => saved?.marks ?? beats.map(() => ""));
   const [note, setNote] = useState(saved?.note ?? "");
+  const [observations, setObservations] = useState(saved?.observations ?? []);
   const [screening, setScreening] = useState(saved?.screening ?? "");
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const win = resolveShotTrimWindow(shot);
-  const dirty = !saved || saved.note !== note || saved.screening !== screening || saved.marks.join() !== marks.join();
+  const dirty = !saved || saved.note !== note || saved.screening !== screening || saved.marks.join() !== marks.join() ||
+    JSON.stringify(saved.observations ?? []) !== JSON.stringify(observations);
   const failed = marks.includes("fail");
   const verified = take.mediaSha256 && /^[a-f0-9]{64}$/i.test(take.mediaSha256);
-  const ready = verified && !busy && !saving && marks.every(Boolean) && (!failed || note.trim());
+  const issue = observationIssue(shot, observations, failed, take.durationSec);
+  const ready = verified && !issue && !busy && !saving && marks.every(Boolean) && (!failed || note.trim());
   const button = "btn-secondary text-[11px] px-2 py-1 disabled:opacity-50";
 
   async function inspect() {
@@ -101,6 +107,7 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
       const parsed = SaveCandidateReviewSchema.safeParse({
         projectId, episodeId: shot.episodeId, shotId: shot.id, takeId: take.id,
         mediaSha256: take.mediaSha256, stamp, marks, note, screening,
+        ...(observations.length ? { observations } : {}),
         expectedRevision: projectReview(props)?.revision ?? 0,
       });
       if (!parsed.success) throw new Error("审片资料不完整或过长，请检查意见和逐拍结论。");
@@ -127,6 +134,9 @@ export function CandidateReview(props: Target & { seek: (time: number) => void; 
         <span className="text-[var(--text-muted)]">仅检查连戏和色彩，动作由作者确认</span>
       </div>
       <p>先看原片，记录时码、谁在画内、实际动作和听到的声音。不清楚的地方可写未知。</p>
+      <ObservedMoments rows={observations} onChange={setObservations} seek={props.seek}
+        start={win.trimInSec} end={Math.min(win.trimOutSec, take.durationSec ?? win.trimOutSec)} disabled={saving} />
+      {issue && <p role="status">{issue}</p>}
       <textarea data-testid="candidate-review-note" aria-label="审片意见" className="input-field w-full"
         placeholder="先记实见和实听，对照后补充偏差。需返修时必填。" value={note} maxLength={1200}
         disabled={saving} onChange={e => setNote(e.target.value)} />

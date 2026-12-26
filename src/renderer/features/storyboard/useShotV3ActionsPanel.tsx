@@ -46,6 +46,7 @@ export function useShotV3ActionsPanel({
   const [reviewPlaybackOpen, setReviewPlaybackOpen] = useState(false);
   const [reviewApproval, setReviewApproval] = useState<{
     preview: AuxiliaryActionPreview;
+    observationOnly: boolean;
     key: string;
   } | null>(null);
   const [syncPreview, setSyncPreview] = useState<{
@@ -231,7 +232,7 @@ export function useShotV3ActionsPanel({
     }
   }
 
-  async function handleVisualReview(approvalId?: string) {
+  async function handleVisualReview(approvalId?: string, observationOnly = false) {
     const session = studioSessionToken();
     const projectId = workspace.project.id;
     const requestKey = currentKey.current;
@@ -242,6 +243,7 @@ export function useShotV3ActionsPanel({
       const res = (
         approvalId
           ? await client.inspectShotVisualsV33({
+              ...(observationOnly ? { observationOnly: true } : {}),
               projectId: workspace.project.id,
               shotId: shot.id,
               approvalId,
@@ -293,7 +295,7 @@ export function useShotV3ActionsPanel({
     }
   }
 
-  async function prepareVisualReview() {
+  async function prepareVisualReview(observationOnly = true) {
     const key = currentKey.current;
     const projectId = workspace.project.id;
     const session = studioSessionToken();
@@ -301,12 +303,13 @@ export function useShotV3ActionsPanel({
     try {
       const result = await client.prepareAuxiliaryAction({
         kind: "visual",
+        ...(observationOnly ? { observationOnly: true } : {}),
         projectId,
         shotId: shot.id,
       });
       if (!isCurrentStudioSession(session, projectId) || key !== currentKey.current) return;
       if (result.ok) {
-        setReviewApproval({ preview: result.preview, key });
+        setReviewApproval({ preview: result.preview, key, observationOnly });
       } else {
         showToast(result.message);
       }

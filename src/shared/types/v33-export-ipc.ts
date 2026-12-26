@@ -37,6 +37,7 @@ export type TranslateEpisodeSubtitlesV33Result = {
 };
 
 export type InspectShotVisualsV33Input = {
+  observationOnly?: boolean;
   projectId: string;
   shotId: string;
   forceRefresh?: boolean;

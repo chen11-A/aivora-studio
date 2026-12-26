@@ -41,6 +41,7 @@ type ApprovalEntry = {
   fingerprint: string;
   endpoint: string;
   targetSha?: string;
+  visionContent?: string;
   expiresAt: number;
   input: AuxiliaryActionInput;
   subtitleSnapshot?: SubtitleTranslationSnapshot;
@@ -60,7 +61,8 @@ function normalizeApprovalInput<T extends AuxiliaryActionInput>(input: T): T {
     } as T;
   }
   if (input.kind === "visual" && !input.forceRefresh) {
-    return { kind: "visual", projectId: input.projectId, shotId: input.shotId } as T;
+    return { kind: "visual", projectId: input.projectId, shotId: input.shotId,
+      ...(input.observationOnly === true ? { observationOnly: true } : {}) } as T;
   }
   return input;
 }
@@ -129,6 +131,7 @@ function inspectInput(
     const win = resolveShotTrimWindow(shot);
     const trimRangeLabel = `${win.trimInSec.toFixed(2)}–${win.trimOutSec.toFixed(2)} 秒`;
     const content = buildVisionPrompt({
+      observationOnly: input.observationOnly === true,
       shotTitle: shot.title,
       visualPrompt: shot.visualPrompt + visualReviewSpec(ws, shot.id, projects).promptSuffix,
       dialogue: shot.dialogue,
@@ -273,6 +276,7 @@ function inspectInput(
     const win = resolveShotTrimWindow(shot);
     const trimRangeLabel = `${win.trimInSec.toFixed(2)}–${win.trimOutSec.toFixed(2)} 秒`;
     content = buildVisionPrompt({
+      observationOnly: input.kind === "visual" && input.observationOnly === true,
       shotTitle: shot.title,
       visualPrompt: shot.visualPrompt + visualReviewSpec(ws, shot.id, projects).promptSuffix,
       dialogue: shot.dialogue,
@@ -360,6 +364,7 @@ function prepareWithSnapshot(
     scope: details.scope,
     outbound: details.outbound,
     fingerprint: details.fingerprint,
+    visionContent: input.kind === "visual" ? details.content : undefined,
     endpoint: details.endpoint,
     targetSha: "targetSha" in details ? details.targetSha : undefined,
     expiresAt,
@@ -447,7 +452,7 @@ export function consumeAuxiliaryApproval(
   config: GlobalConfigStore,
   rawInput: AuxiliaryActionInput,
   approvalId?: string,
-): (() => void) & Pick<ApprovalEntry, "subtitleSnapshot" | "endpoint" | "targetSha" | "outbound" | "scope"> {
+): (() => void) & Pick<ApprovalEntry, "subtitleSnapshot" | "endpoint" | "targetSha" | "outbound" | "scope" | "visionContent"> {
   const input = normalizeApprovalInput(rawInput);
   const record = approvalId ? approvals.get(approvalId) : undefined;
   if (
@@ -475,5 +480,6 @@ export function consumeAuxiliaryApproval(
     subtitleSnapshot: record.subtitleSnapshot,
     endpoint: record.endpoint,
     targetSha: record.targetSha,
+    visionContent: record.visionContent,
   });
 }

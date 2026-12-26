@@ -66,6 +66,7 @@ export async function inspectShotVisuals(deps: {
   shotId: string;
   candidateTakeId?: string;
   forceRefresh?: boolean;
+  observationOnly?: boolean;
   approvalId?: string;
 }): Promise<ShotVisualReviewResult> {
   const ws = deps.projects.openProject(deps.projectId);
@@ -100,6 +101,7 @@ export async function inspectShotVisuals(deps: {
           projectId: deps.projectId,
           shotId: deps.shotId,
           ...(deps.forceRefresh ? { forceRefresh: true } : {}),
+          ...(deps.observationOnly ? { observationOnly: true } : {}),
         },
         deps.approvalId,
       );
@@ -302,7 +304,9 @@ export async function inspectShotVisuals(deps: {
   ): ShotVisualQcReport => {
     assertReviewCurrent("after");
     const checkedAt = new Date().toISOString();
-    const basis = spec.label ? spec.label + (meta.localOnly ? "（仅记录版本，未核验风格）。" : "（按规范文字审阅）。") : "";
+    const basis = !meta.localOnly && deps.observationOnly
+      ? "独立看图，未提供创作说明。发声和口型仍需另核。"
+      : spec.label ? spec.label + (meta.localOnly ? "（仅记录版本，未核验风格）。" : "（按规范文字审阅）。") : "";
     const decoratedSummary = basis + (isVideo
       ? `裁后源片抽样（${startSec.toFixed(2)}–${Number(endSec.toFixed(6))} 秒），${scan?.summary ?? ""}最终调色、叠层和声音请另查导出文件。${summary}`
       : `单张画面检查，最终成片仍需人工复核。${summary}`);
@@ -333,7 +337,8 @@ export async function inspectShotVisuals(deps: {
     return report;
   };
 
-  const prompt = buildVisionPrompt({
+  const prompt = assertApproval?.visionContent ?? buildVisionPrompt({
+    observationOnly: deps.observationOnly,
     shotTitle: shot.title,
     visualPrompt: shot.visualPrompt + spec.promptSuffix,
     dialogue: shot.dialogue,
@@ -377,7 +382,7 @@ export async function inspectShotVisuals(deps: {
           : binding && creds ? `${creds.view.name} · ${binding.modelId}` : null;
       const report = buildAndSaveQcReport(mergedIssues, parsed.summary, {
         localOnly: false,
-        score: parsed.score,
+        score: deps.observationOnly ? null : parsed.score,
         providerLabel,
       });
       return {
@@ -391,7 +396,7 @@ export async function inspectShotVisuals(deps: {
         inputDigest,
         noteText: report.summary,
         issues: mergedIssues,
-        score: parsed.score,
+        score: deps.observationOnly ? null : parsed.score,
         providerLabel: providerLabel ?? undefined,
         visualQcReport: report,
         message: "已命中本地视觉审片缓存",
@@ -461,7 +466,7 @@ export async function inspectShotVisuals(deps: {
     const providerLabel = `${connection.providerName} · ${connection.binding.modelId}`;
     const report = buildAndSaveQcReport(mergedIssues, parsed.summary, {
       localOnly: false,
-      score: parsed.score,
+      score: deps.observationOnly ? null : parsed.score,
       providerLabel,
     });
     return {
@@ -475,10 +480,10 @@ export async function inspectShotVisuals(deps: {
       inputDigest,
       noteText: report.summary,
       issues: mergedIssues,
-      score: parsed.score,
+      score: deps.observationOnly ? null : parsed.score,
       providerLabel,
       visualQcReport: report,
-      message: parsed.score !== null ? `抽样审阅 ${parsed.score} 分，仍待复核` : "抽样完成，仍待复核",
+      message: deps.observationOnly ? "已记录抽样实见，待对照。" : parsed.score !== null ? `抽样审阅 ${parsed.score} 分，仍待复核` : "抽样完成，仍待复核",
     };
   } catch (err) {
     return {

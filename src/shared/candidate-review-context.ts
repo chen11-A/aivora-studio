@@ -22,6 +22,13 @@ export function reviewContext({ projectId, shot, take }: ReviewTarget) {
     sheet?.keepConstraints, sheet?.endingState, sheet?.continuityIn, sheet?.continuityOut,
     sheet?.allowedChanges, sheet?.upstreamSeam, shot.scale, shot.cameraMove,
     shot.frameCadence, shot.visibleTextConstraint,
+    // Keep prior silent takes valid. Dialogue observations cannot survive a new
+    // speaker, wording, timing or dubbed take. Native preservation is checked
+    // separately since applying the visual can itself pin the prior sound.
+    ...(shot.dialogue || shot.speaker || shot.dialogueTurns?.length || shot.dialogueCues?.length ||
+      shot.selectedSpeechTakeId ? ["dialogue-v1", shot.dialogue, shot.speaker, shot.speakerAssetId,
+        shot.speakerStatus, shot.dialogueTurns ?? [], shot.dialogueCues ?? [], shot.selectedSpeechTakeId,
+        shot.speechOffsetSec ?? 0, shot.speechTrimEndSec ?? null] : []),
   ]));
   const stamp = JSON.stringify([take.mediaSha256, take.mediaPath, take.createdAt, shot.visualPrompt,
     shot.selectedImageTakeId, resolveShotTrimWindow(shot), beats,

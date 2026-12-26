@@ -1,4 +1,5 @@
 import { isEpisodeFrozen } from "../../shared/rework-impact";
+import { observationIssue } from "../../shared/observation-check";
 import { legacyFailureMatches, reviewContext } from "../../shared/candidate-review-context";
 import { isVideoMediaPath } from "../../shared/media-selection";
 import { SaveCandidateReviewSchema, type SaveCandidateReview } from "../../shared/types/candidate-video-review";
@@ -16,8 +17,8 @@ export function saveCandidateReview(projects: ProjectStore, raw: SaveCandidateRe
   if (failed && !note.trim()) throw new Error("请填写未达标动作和修改意见。");
   return projects.withProjectDb(projectId, (db, dir) => db.transaction(() => {
     const shot = readShotByIdFromDb(db, shotId);
-    const take = db.get<{ id: string; mediaPath: string; mediaSha256: string; createdAt: string }>(
-      `SELECT t.id, t.media_path AS mediaPath, t.media_sha256 AS mediaSha256, t.created_at AS createdAt
+    const take = db.get<{ id: string; mediaPath: string; mediaSha256: string; durationSec: number | null; createdAt: string }>(
+      `SELECT t.id, t.media_path AS mediaPath, t.media_sha256 AS mediaSha256, t.created_at AS createdAt, t.duration_sec AS durationSec
        FROM takes t JOIN shots s ON s.id=t.shot_id JOIN episodes e ON e.id=s.episode_id
        WHERE t.id=? AND t.kind='video' AND t.rejected=0 AND t.shot_id=? AND e.id=? AND e.project_id=?`,
       takeId, shotId, episodeId, projectId,
@@ -31,7 +32,10 @@ export function saveCandidateReview(projects: ProjectStore, raw: SaveCandidateRe
     if ((previous?.revision ?? 0) !== expectedRevision || (legacyFailedAt && previous?.verdict)) {
       throw new Error("此版本已有更新的意见，请重新打开作品后复审。");
     }
-    const verdict = { stamp, marks, note, screening, checkedAt: legacyFailedAt ?? new Date().toISOString() };
+    const observations = parsed.data.observations;
+    const issue = observationIssue(shot, observations ?? [], failed, take.durationSec);
+    if (issue) throw new Error(issue);
+    const verdict = { stamp, marks, note, screening, observations, checkedAt: legacyFailedAt ?? new Date().toISOString() };
     if (legacyFailedAt) {
       if (!legacyFailureMatches(take, verdict)) throw new Error("本机审片记录缺少原版失败依据，不能转存。");
     } else {

@@ -1,6 +1,6 @@
 export type AuxiliaryActionInput =
   | { kind: "music"; projectId: string; providerId: string; modelId: string; prompt: string }
-  | { kind: "visual"; projectId: string; shotId: string; forceRefresh?: boolean }
+  | { kind: "visual"; projectId: string; shotId: string; forceRefresh?: boolean; observationOnly?: boolean }
   | {
       kind: "translation";
       projectId: string;

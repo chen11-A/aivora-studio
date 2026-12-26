@@ -64,6 +64,7 @@ export function registerV33ExportIpcHandlers(deps: V33IpcDeps): void {
         projectId: input.projectId,
         shotId: input.shotId,
         forceRefresh: input.forceRefresh,
+        observationOnly: input.observationOnly,
         approvalId: input.approvalId,
       }),
   );

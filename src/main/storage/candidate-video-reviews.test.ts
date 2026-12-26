@@ -39,6 +39,16 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+it("keeps timecoded observations on the reviewed version and does not turn unknowns into passes", () => {
+  const entry = { at: 0, dimension: "声音", voice: "画外音", finding: "未知", detail: "未见说话人" } as const;
+  expect(() => saveCandidateReview(store, { ...review(false), observations: [entry] })).toThrow(/待核/);
+  expect(() => saveCandidateReview(store, { ...review(true), observations: [{...entry, at: 99}] })).toThrow(/区间/);
+  saveCandidateReview(store, { ...review(true), observations: [entry] });
+  store.closeAll();
+  expect(take().candidateReview?.verdict?.observations).toEqual([entry]);
+  expect(() => adopt()).toThrow();
+});
+
 it("persists failures across reopen, edits and all selection writes until explicit review", () => {
   const stale = review(false);
   saveCandidateReview(store, review(true));

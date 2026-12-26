@@ -26,7 +26,11 @@ export function RetakeSources({ projectId, takes, shot, base, pick, saved, purpo
   const items = sources.map(t => {
     const issue = retakeExclusion(projectId, shot, t, base);
     const pick = saved.find(x => x.purpose === purpose && x.basis === retakeBasis(t));
-    return { t, issue, pick: issue ? undefined : pick, note: t.candidateReview?.verdict?.note ?? "" };
+    const verdict = t.candidateReview?.verdict;
+    const note = [verdict?.note, ...verdict?.observations?.map(o =>
+      o.at.toFixed(3) + " 秒 · " + o.dimension + " · " + o.finding +
+      (o.dimension === "声音" ? " · " + o.voice : "") + " · " + o.detail) ?? []].filter(Boolean).join("；");
+    return { t, issue, pick: issue ? undefined : pick, note };
   }).sort((a,b) => Number(!!a.issue) - Number(!!b.issue) ||
     (a.pick?.rank.difference ?? Infinity) - (b.pick?.rank.difference ?? Infinity) ||
     b.t.versionNumber - a.t.versionNumber);
@@ -48,8 +52,8 @@ export function RetakeSources({ projectId, takes, shot, base, pick, saved, purpo
         aria-pressed={purpose === label} onClick={() => { setPurpose(label); query(line.text); }}>
         {index + 1} · {line.speaker} {line.text}</button>;
     })}
-    {purpose.startsWith("逐句对白") && <p>仅检索审片文字，复说与说话人请按句逐一复核，没有声音识别结果。</p>}
-    <label className="block">按实际审片意见查找
+    {purpose.startsWith("逐句对白") && <p>仅检索审片意见和实见记录，复说与说话人请按句逐一复核，没有声音识别结果。</p>}
+    <label className="block">按审片意见或实见记录查找
       <input className="aivora-input w-full" placeholder={purpose.startsWith("逐句对白") ? "输入说话人或对应原句" : "例如夹住、回头"}
         value={search} onChange={e => query(e.target.value)} />
     </label>
