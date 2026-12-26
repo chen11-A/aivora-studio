@@ -1,3 +1,4 @@
+import { techniqueConflict } from "./technique-conflict";
 import {
   hasNoVisiblePeople,
   resolveVisualFocus,
@@ -9,7 +10,7 @@ import type { ShotPerformanceSheet } from "./types/performance-sheet";
 
 type Sheet = Pick<
   ShotPerformanceSheet,
-  "intent" | "openingState" | "beats" | "keepConstraints" | "endingState"
+  "intent" | "openingState" | "beats" | "keepConstraints" | "endingState" | "technique"
 >;
 
 interface ActionFamily {
@@ -243,6 +244,12 @@ export function performanceContractConflict(
     .map((block) => block.split(/\n\s*\[/)[0] ?? "")
     .map((block) => splitCurrentShotClauses(block).join("。")).join("。");
   const sheetText = [splitCurrentShotClauses(authored).join("。"), rendered].filter(Boolean).join("。");
+  const instruction = sheet?.technique?.instruction.trim() ||
+    compiledPrompt.match(/^本镜技法：([^\r\n]+)$/mu)?.[1]?.trim();
+  if (instruction) {
+    const issue = techniqueConflict(instruction, [currentVisual, authored, rendered || compiledPrompt], negativePrompt);
+    if (issue) return issue;
+  }
   let actionText = sheetText;
   for (const stop of completedStops) {
     actionText = actionText.replaceAll(stop, stop.replace(/不再继续抽(?:纸|信|出)/g, "停住"));

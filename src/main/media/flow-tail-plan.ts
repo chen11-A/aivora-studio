@@ -1,5 +1,5 @@
 import { finalDirectorReview } from "../jobs/final-director-review";
-import { techniqueLine } from "../../shared/technique-line";
+import { hasTailAction, techniqueLine } from "../../shared/technique-line";
 import { inspectLockedVideo } from "./locked-tail-video";
 import { describeTailEdit, editProblem, type TailEdit } from "../../shared/tail-edit";
 import { isEpisodeFrozen } from "../../shared/rework-impact";
@@ -124,8 +124,14 @@ export async function replaceWithTail(ws: ProjectWorkspace, shot: Shot, plan: Ge
   const sheet = shot.performanceSheet!;
   const notes = plan.editOnlyNotes ?? [];
   const keeps = [...new Set(sheet.keepConstraints.map(c => c.trim()).filter(c => c && !notes.includes(c)))];
-  const extra = [...keeps, ...(sheet.technique && !motion.includes(sheet.technique.instruction) ?
-    [techniqueLine(sheet.technique)] : [])].filter(c => !motion.includes(c));
+  const rows = new Set(motion.split(/\r?\n/).map(line => line.trim()));
+  const extra = keeps.filter(c => !rows.has(c) && !hasTailAction(motion, c));
+  if (sheet.technique) {
+    const instruction = sheet.technique.instruction.trim();
+    const line = techniqueLine(sheet.technique);
+    if (!hasTailAction(motion, instruction) && !rows.has(instruction) && !rows.has(line) &&
+        !extra.some(c => c === instruction || c === line)) extra.push(line);
+  }
   if (extra.some(c => /(?:\d+(?:\.\d+)?|[一二两三四五六七八九十半]+)\s*(?:秒|s\b|帧)/iu.test(c)))
     throw Error("守恒或技法含原片时码，不能直接用于末段。请先确认目标时钟并调整表演单。");
   const prompt = ["[单镜表演单 · 仅末段]", motion, ...extra].join("\n");

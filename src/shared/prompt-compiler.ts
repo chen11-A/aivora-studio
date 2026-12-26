@@ -415,7 +415,7 @@ export function buildCompactPerformanceBlock(sheet: ShotPerformanceSheet): strin
     `[单镜表演单 · ${profileMeta.label} · 动作幅度：${ampLabel}]`,
   ];
   if (sheet.intent.trim()) lines.push(`表演意图：${sheet.intent.trim()}`);
-  if (sheet.technique && !sheet.beats.some(b => b.action.includes(sheet.technique!.instruction))) lines.push(techniqueLine(sheet.technique));
+  if (sheet.technique && !sheet.beats.some(b => b.action.trim() === sheet.technique!.instruction.trim())) lines.push(techniqueLine(sheet.technique));
   if (sheet.openingState.trim()) lines.push(`开场起势：${sheet.openingState.trim()}`);
   const beats = sheet.beats
     .map((b, idx) => `${b.timeRange?.trim() ? `${b.timeRange.trim()}｜` : `${idx + 1}. `}${b.action.trim()}`)

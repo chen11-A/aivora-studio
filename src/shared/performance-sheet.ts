@@ -295,7 +295,7 @@ export function compilePerformanceSheetPrompt(
     lines.push(`连戏约束：${continuityDirectives.join("；")}。`);
   }
   if (sheet.intent.trim()) lines.push(`表演意图：${sheet.intent.trim()}`);
-  if (sheet.technique && !sheet.beats.some(b => b.action.includes(sheet.technique!.instruction))) lines.push(techniqueLine(sheet.technique));
+  if (sheet.technique && !sheet.beats.some(b => b.action.trim() === sheet.technique!.instruction.trim())) lines.push(techniqueLine(sheet.technique));
   if (sheet.openingState.trim()) lines.push(`开场状态：${sheet.openingState.trim()}`);
 
   const beatLines = sheet.beats
