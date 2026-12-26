@@ -1,3 +1,4 @@
+import { resolveVisualFocus } from "../../shared/prompt-compiler-focus";
 import { scopeHandActions } from "./scoped-video-action";
 import { createHash } from "node:crypto";
 import { evaluatePerformanceSheetState } from "../../shared/performance-sheet";
@@ -24,7 +25,11 @@ export function preparePerformanceSheet(
 
   return {
     block,
-    coversSource: Boolean(scoped),
+    // A repair stores its verbatim description as the intent. Only suppress a
+    // second copy when the complete hand-action sheet really goes to the model.
+    coversSource: Boolean(scoped || (ready && sheet?.sourceMode === "ai" && sheet.beats.length &&
+      shot?.visualPrompt.trim() && sheet.intent.trim() === shot.visualPrompt.trim() &&
+      resolveVisualFocus(shot.visualPrompt) === "hand")),
     digest: video ? digest : undefined,
     constraints: ready && sheet ? sheet.keepConstraints : [],
     blockingReason: stale
