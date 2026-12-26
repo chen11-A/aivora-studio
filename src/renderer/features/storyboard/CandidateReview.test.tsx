@@ -69,7 +69,7 @@ it("requires explicit decisions and notes, then invalidates the verdict on input
     { ...target, take: { ...target.take, id: "other" } },
   ]) {
     expect(reviewKey(alt)).not.toBe(reviewKey(target));
-    expect(failedReview(alt)).toBe(false);
+    expect(failedReview(alt)).toBe(alt.shot !== target.shot);
   }
   const prior = useStudioStore.getState();
   const client = getDesktopClient();
@@ -91,6 +91,12 @@ it("requires explicit decisions and notes, then invalidates the verdict on input
   } finally {
     act(() => useStudioStore.setState(prior, true));
   }
+  const changedPlan = { ...target, shot: { ...target.shot, visualPrompt: "新计划" } };
+  act(() => root.render(<CandidateReview key={reviewKey(changedPlan)} {...changedPlan} seek={seek} changed={changed} />));
+  expect(el("candidate-repair-history")).toBeTruthy();
+  expect(el("fail-beat-1").getAttribute("aria-pressed")).toBe("false");
+  expect(host.querySelector("textarea")!.value).toBe("");
+  render();
   click("pass-beat-1");
   click("save-candidate-review");
   expect(failedReview(target)).toBe(false);
