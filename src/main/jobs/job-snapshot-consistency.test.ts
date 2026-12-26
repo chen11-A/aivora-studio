@@ -1,3 +1,4 @@
+import { rememberWorkerCapabilities } from "../providers/worker-capabilities";
 import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,7 +11,7 @@ import { ProjectStore } from "../storage/project-store";
 import { BatchJobScheduler } from "./batch-scheduler";
 import { GenerationJobQueue } from "./job-queue";
 import { ProviderRateLimiter } from "./provider-rate-limiter";
-import { PlanDriftError } from "./plan-drift";
+import { detectGenerationPlanDrift, PlanDriftError } from "./plan-drift";
 import * as imageBytes from "./reference-image-bytes";
 
 const tempDirs: string[] = [];
@@ -33,6 +34,19 @@ const PNG_FIRST_FRAME_B = Buffer.from(
   "base64",
 );
 
+const workerScopes: Array<() => void> = [];
+function confirmWorker(config: GlobalConfigStore, provider: { id: string; models: string[] }) {
+  const catalog = config.getProviderCredentials(provider.id, "catalog")!;
+  const { baseUrl } = catalog.view;
+  const verified = rememberWorkerCapabilities(baseUrl, catalog.apiKey, {
+    version: "aivora-worker-capabilities-v1",
+    models: provider.models.map(id => ({ id, video_inputs: ["image_base64"] })),
+  }, provider.models);
+  workerScopes.push(() => { rememberWorkerCapabilities(baseUrl, catalog.apiKey, null); });
+  expect(verified).toEqual(provider.models);
+  expect(config.saveProviderModelsIfUnchanged(catalog, verified)).toBe(true);
+}
+
 function trackStores(base: string) {
   const projects = new ProjectStore(path.join(base, "ws"));
   const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
@@ -42,6 +56,7 @@ function trackStores(base: string) {
 }
 
 afterEach(() => {
+  for (const clear of workerScopes.splice(0)) clear();
   while (openProjectStores.length > 0) {
     try {
       openProjectStores.pop()!.closeAll();
@@ -66,6 +81,7 @@ describe("GenerationPlan drift pause & locked snapshot consistency (v1.9.3 regre
     const base = mkdtempSync(path.join(tmpdir(), "aivora-snapshot-convert-race-")); tempDirs.push(base);
     const { projects, globalConfig } = trackStores(base);
     const provider = globalConfig.saveProvider({ name: "worker", protocol: "comfy-worker", baseUrl: "https://frame.test", models: ["wan2.2-i2v-5b"], apiKey: "key", enabled: true });
+    confirmWorker(globalConfig, provider);
     globalConfig.updateRouting({ script: null, image: null, video: { source: "provider", sourceId: provider.id, modelId: "wan2.2-i2v-5b" }, tts: null });
     const ws = projects.createProject({ name: "转换竞争", aspectRatio: "16:9" }), shotId = ws.shots[0]!.id, source = path.join(base, "source.png");
     writeFileSync(source, PNG_FIRST_FRAME_A); projects.importShotTakeFromPath({ projectId: ws.project.id, shotId, kind: "image", sourceFilePath: source });
@@ -81,6 +97,7 @@ describe("GenerationPlan drift pause & locked snapshot consistency (v1.9.3 regre
     const base = mkdtempSync(path.join(tmpdir(), "aivora-rejected-ref-")); tempDirs.push(base);
     const { projects, globalConfig } = trackStores(base);
     const provider = globalConfig.saveProvider({ name: "worker", protocol: "comfy-worker", baseUrl: "https://frame.test", models: ["wan2.2-i2v-5b"], apiKey: "key", enabled: true });
+    confirmWorker(globalConfig, provider);
     globalConfig.updateRouting({ script: null, image: null, video: { source: "provider", sourceId: provider.id, modelId: "wan2.2-i2v-5b" }, tts: null });
     const ws = projects.createProject({ name: "拒绝参考", aspectRatio: "16:9" }), shotId = ws.shots[0]!.id, source = path.join(base, "frame.png");
     writeFileSync(source, PNG_FIRST_FRAME_A);
@@ -96,7 +113,7 @@ describe("GenerationPlan drift pause & locked snapshot consistency (v1.9.3 regre
     const pending = queue.confirmAndRun(plan);
     projects.withProjectDb(ws.project.id, (db) => db.run("UPDATE takes SET rejected = 1 WHERE id = ?", duplicate.id));
     expect(projects.openProject(ws.project.id).takes.find((take) => take.id === duplicate.id)?.rejected).toBe(true);
-    expect(queue.detectPlanDrift(plan).reasons).toContain("参考素材已被拒绝");
+    expect(detectGenerationPlanDrift(projects.openProject(ws.project.id), plan).reasons).toContain("参考素材已被拒绝");
     releases.forEach((release) => release());
     const result = await pending; expect(result.ok).toBe(false); expect(posts).toBe(0);
     expect(queue.preparePlan({ projectId: ws.project.id, shotId, kind: "video" }).blockingReason).toContain("已拒绝");
@@ -106,6 +123,7 @@ describe("GenerationPlan drift pause & locked snapshot consistency (v1.9.3 regre
     tempDirs.push(base);
     const { projects, globalConfig } = trackStores(base);
     const provider = globalConfig.saveProvider({ name: "worker", protocol: "comfy-worker", baseUrl: "https://frame.test", models: ["wan2.2-i2v-5b"], apiKey: "key", enabled: true });
+    confirmWorker(globalConfig, provider);
     globalConfig.updateRouting({ script: null, image: null, video: { source: "provider", sourceId: provider.id, modelId: "wan2.2-i2v-5b" }, tts: null });
     const ws = projects.createProject({ name: "首帧校验", aspectRatio: "16:9" });
     const shotId = ws.shots[0]!.id;
@@ -130,6 +148,7 @@ describe("GenerationPlan drift pause & locked snapshot consistency (v1.9.3 regre
     const { projects, globalConfig } = trackStores(base);
     const oauth = new OAuthManager(globalConfig, async () => undefined);
     const provider = globalConfig.saveProvider({ name: "test", protocol: "openai-image", baseUrl: "https://example.test/v1", models: ["test-image"], apiKey: "key", enabled: true });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(provider.id, "catalog")!, provider.models)).toBe(true);
     globalConfig.updateRouting({ script: null, image: { source: "provider", sourceId: provider.id, modelId: "test-image" }, video: null, tts: null });
     const ws = projects.openDemoProject();
     const shot = ws.shots[0]!;
@@ -160,6 +179,7 @@ describe("GenerationPlan drift pause & locked snapshot consistency (v1.9.3 regre
       apiKey: "tok_drift_secret",
       enabled: true,
     });
+    confirmWorker(globalConfig, worker);
     globalConfig.updateRouting({
       script: null,
       image: null,
@@ -357,6 +377,7 @@ describe("GenerationPlan drift pause & locked snapshot consistency (v1.9.3 regre
       apiKey: "sk_tts_drift",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(openai.id, "catalog")!, openai.models)).toBe(true);
     const worker = globalConfig.saveProvider({
       name: "Colab L4",
       protocol: "comfy-worker",
@@ -365,6 +386,7 @@ describe("GenerationPlan drift pause & locked snapshot consistency (v1.9.3 regre
       apiKey: "tok_missing_secret",
       enabled: true,
     });
+    confirmWorker(globalConfig, worker);
     globalConfig.updateRouting({
       script: null,
       image: null,
@@ -409,8 +431,10 @@ describe("GenerationPlan drift pause & locked snapshot consistency (v1.9.3 regre
     projects.updateAsset({ projectId: demo.project.id, assetId: charAsset.id, voiceId: "onyx" });
     projects.updateShot({ projectId: demo.project.id, shotId: shot.id, dialogue: "确认后改掉的新台词" });
 
-    await expect(queue.confirmAndRun(staleSpeechPlan)).rejects.toThrow(PlanDriftError);
-    await expect(queue.confirmAndRun(staleSpeechPlan)).rejects.toThrow(/台词.*音色/);
+    const staleSpeechPlanResult = queue.confirmAndRun(staleSpeechPlan);
+    await expect(staleSpeechPlanResult).rejects.toThrow(PlanDriftError);
+    await expect(staleSpeechPlanResult).rejects.toThrow(/台词.*音色/);
+    await expect(queue.confirmAndRun(staleSpeechPlan)).rejects.toThrow(/重新预览并确认/);
     expect(ttsBodies).toHaveLength(0);
     expect(queue.listJobs(demo.project.id)).toHaveLength(0);
 
@@ -436,8 +460,10 @@ describe("GenerationPlan drift pause & locked snapshot consistency (v1.9.3 regre
     const wsDir = projects.resolveProjectDir(demo.project.id)!;
     unlinkSync(path.join(wsDir, videoPlan.lockedInput.referenceMediaPath!));
 
-    await expect(queue.confirmAndRun(videoPlan)).rejects.toThrow(PlanDriftError);
-    await expect(queue.confirmAndRun(videoPlan)).rejects.toThrow(/首帧图文件已不存在/);
+    const videoPlanResult = queue.confirmAndRun(videoPlan);
+    await expect(videoPlanResult).rejects.toThrow(PlanDriftError);
+    await expect(videoPlanResult).rejects.toThrow(/首帧图文件已不存在/);
+    await expect(queue.confirmAndRun(videoPlan)).rejects.toThrow(/重新预览并确认/);
     expect(videoCalls).toBe(0);
   });
 });

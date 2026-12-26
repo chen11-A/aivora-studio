@@ -167,6 +167,8 @@ describe("M3 Animatic-First duration sync, provider legal bucket anti-statue tri
         enabled: true,
         models: ["doubao-seedance-2-0-260128"],
       });
+      const catalog = globalConfig.getProviderCredentials(prov.id, "catalog")!;
+      expect(globalConfig.saveProviderModelsIfUnchanged(catalog, prov.models)).toBe(true);
       globalConfig.updateRouting({
         script: null,
         image: null,

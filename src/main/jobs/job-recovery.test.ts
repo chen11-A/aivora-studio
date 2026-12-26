@@ -2,41 +2,64 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { OAuthManager } from "../auth/auth-manager";
+import { openRecoveryConfig, seedRecoveryProvider } from "./__fixtures__/recovery-config";
 import { ProjectStore } from "../storage/project-store";
 import { trackPaidGeneration } from "./in-flight-generation";
 import { GenerationJobQueue } from "./job-queue";
 
 const tempDirs: string[] = [];
+const stores: ReturnType<typeof openRecoveryConfig>[] = [];
+const projectsToClose: ProjectStore[] = [];
 afterEach(() => {
-  while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  while (projectsToClose.length) projectsToClose.pop()!.closeAll();
+  while (stores.length) stores.pop()!.close();
+  while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 describe("R01/R11 recovery arbitration", () => {
   function setup(kind: "image" | "video", fetcher: typeof fetch) {
     const root = mkdtempSync(path.join(tmpdir(), "aivora-recovery-race-"));
     tempDirs.push(root);
-    const projects = new ProjectStore(root);
+    const projects = new ProjectStore(path.join(root, "ws"));
+    projectsToClose.push(projects);
+    const config = openRecoveryConfig(root);
+    stores.push(config);
     const workspace = projects.openDemoProject();
     const projectId = workspace.project.id;
     const jobId = "recovery-race";
     const shotId = workspace.shots[0]!.id;
-    const provider = { source: "provider", sourceId: "test", providerLabel: "test",
-      baseUrl: "https://provider.test", protocol: kind === "video" ? "kling-video" : "openai-image",
-      modelId: kind === "video" ? "kling-v2-master" : "gpt-image-1" };
-    const config = {
-      getProviderCredentials: () => ({ apiKey: "mock", secondaryKey: "mock", view: provider }),
-      decryptRecoveryReference: () => JSON.stringify({ url: "https://cdn.test/recovered.png", prompt: "test" }),
-    };
-    const taskId = kind === "video" ? "video-accepted" : "image-result:protected";
+    const sourceId = seedRecoveryProvider(config, kind === "video");
+    const saved = config.getProviderCredentials(sourceId, "catalog")!.view;
+    const route = config.getSnapshot().routing[kind]!;
+    const provider = { ...route, providerLabel: saved.name, baseUrl: saved.baseUrl, protocol: saved.protocol,
+      billingProject: projectId, credentialGeneration: config.identity.generation(route.source, saved.id) };
+    const taskId = kind === "video" ? "video-accepted" : "image-result:" + config.encryptRecoveryReference(
+      JSON.stringify({ url: "https://cdn.test/recovered.png", prompt: "test", assetId: null, targetRole: "first_frame" }));
     projects.withProjectDb(projectId, (db) => db.run(
       `INSERT INTO jobs (id, project_id, shot_id, kind, status, idempotency_key, input_sha256, provider_snapshot,
         remote_task_id, summary_text, progress, created_at, updated_at)
        VALUES (?, ?, ?, ?, 'unknown', 'original-key', 'original-input', ?, ?, 'recovery test', 50, 'T', 'T')`,
       jobId, projectId, shotId, kind, JSON.stringify(provider), taskId,
     ));
-    const queue = () => new GenerationJobQueue(projects, config as never, {} as never, fetcher);
-    return { projects, projectId, jobId, taskId, shotId, workspace, queue };
+    const queue = () => new GenerationJobQueue(projects, config, new OAuthManager(config, async () => undefined), fetcher);
+    return { projects, projectId, jobId, taskId, shotId, workspace, queue, config, saved };
   }
+
+  it("refuses the original task number after the provider identity changes", async () => {
+    let requests = 0;
+    const f = setup("video", async () => { requests++; throw Error("unexpected request"); });
+    try {
+      const { id, name, protocol, baseUrl, models } = f.saved;
+      f.config.saveProvider({ id, name, protocol, baseUrl, models, enabled: true, apiKey: "rotated", secondaryKey: "mock" });
+      const result = await f.queue().recoverUnknownJob({ ...f, remoteTaskId: f.taskId });
+      expect(result.ok).toBe(false);
+      expect(result.message).toContain("付费身份");
+      expect(result.job).toMatchObject({ status: "unknown", remoteTaskId: f.taskId });
+      expect(requests).toBe(0);
+      expect(f.projects.openProject(f.projectId).takes).toHaveLength(f.workspace.takes.length);
+    } finally { f.projects.closeAll(); }
+  });
 
   it.each(["download failure", "second success"])("commits only one image candidate when a delayed lookup returns %s", async (late) => {
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
@@ -49,6 +72,7 @@ describe("R01/R11 recovery arbitration", () => {
     });
     try {
       const delayed = f.queue().recoverUnknownJob(f);
+      expect(methods).toEqual(["GET"]);
       const first = await f.queue().recoverUnknownJob(f);
       finish(late === "second success" ? new Response(png) : new Response(null, { status: 503 }));
       const last = await delayed;
@@ -104,7 +128,7 @@ describe("R01/R11 recovery arbitration", () => {
     });
     try {
       const lookup = f.queue().recoverUnknownJob(f);
-      await ready;
+      await Promise.race([ready, lookup.then(r => { throw Error("查单未到达传输层：" + r.message); })]);
       f.projects.withProjectDb(f.projectId, (db) =>
         db.run("UPDATE jobs SET status = 'succeeded', progress = 100, error_message = NULL WHERE id = ?", f.jobId));
       finish(late === "download" ? new Response(null, { status: 503 }) : Response.json({ code: 0, data: { task_status: late } }));

@@ -34,25 +34,30 @@ describe("v3.2 P0-1: Per-shot lock guards & shared long-take multi-cut slicing",
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
-    const oauth = new OAuthManager(globalConfig, async () => undefined);
-    const prov = globalConfig.saveProvider({
-      name: "测试视频模型",
-      protocol: "seedance-video",
-      baseUrl: "https://ark.cn-beijing.volces.com",
-      models: ["doubao-seedance-2-6-pro"],
-      apiKey: "ark-test",
-      enabled: true,
-    });
-    globalConfig.updateRouting({
-      script: null,
-      image: null,
-      video: { source: "provider", sourceId: prov.id, modelId: "doubao-seedance-2-6-pro" },
-      tts: null,
-    });
-    const queue = new GenerationJobQueue(projects, globalConfig, oauth);
-    const batch = new BatchJobScheduler(projects, queue);
-
     try {
+      const oauth = new OAuthManager(globalConfig, async () => undefined);
+      const prov = globalConfig.saveProvider({
+        name: "测试视频模型",
+        protocol: "seedance-video",
+        baseUrl: "https://example.test/v1",
+        models: ["doubao-seedance-2-6-pro"],
+        apiKey: "ark-test",
+        enabled: true,
+      });
+      const route = {
+        script: null,
+        image: null,
+        video: { source: "provider" as const, sourceId: prov.id, modelId: "doubao-seedance-2-6-pro" },
+        tts: null,
+      };
+      expect(() => globalConfig.updateRouting(route)).toThrow("模型待核");
+      const catalog = globalConfig.getProviderCredentials(prov.id, "catalog")!;
+      expect(globalConfig.saveProviderModelsIfUnchanged(catalog, prov.models)).toBe(true);
+      globalConfig.updateRouting(route);
+      const queue = new GenerationJobQueue(projects, globalConfig, oauth, async () => {
+        throw new Error("unexpected network request");
+      });
+      const batch = new BatchJobScheduler(projects, queue);
       const ws = projects.openDemoProject();
       const epId = ws.episodes[0]!.id;
       const epShots = ws.shots.filter((s) => s.episodeId === epId).sort((a, b) => a.orderIndex - b.orderIndex);
@@ -88,6 +93,9 @@ describe("v3.2 P0-1: Per-shot lock guards & shared long-take multi-cut slicing",
         shotIds: [s1.id, s2.id],
       });
       expect(batchPlan.plans.map((p) => p.shotId)).toEqual([s2.id]);
+      expect(batchPlan.selectedShotIds).toEqual([s1.id, s2.id]);
+      expect(batchPlan.canRun).toBe(false);
+      expect(batchPlan.blockingReason).toContain("锁镜");
 
       // All-locked batch clearly explains why 0 plans were queued
       const allLockedBatch = batch.prepareBatchPlan({
@@ -170,12 +178,17 @@ describe("v3.2 P0-1: Per-shot lock guards & shared long-take multi-cut slicing",
       expect(s2Cand.mediaPath).toBe(masterTake.mediaPath);
       expect(s2Cand.mediaSha256).toBe(masterTake.mediaSha256);
 
+      const otherEpisode = projects.createEpisode(ws.project.id);
+      const otherScene = projects.openProject(ws.project.id).scenes.find(s => s.episodeId === otherEpisode.id)!;
+      const otherShot = projects.createShot({ projectId: ws.project.id, episodeId: otherEpisode.id, sceneId: otherScene.id });
       projects.withProjectDb(ws.project.id, db => {
         const assign = (shotId: string) => assignSharedTakeSegmentsToShotsInDb(db, {
           projectId: ws.project.id, sourceTakeId: masterTake.id,
           assignments: [{ shotId: s2.id, trimInSec: 1, trimOutSec: 2 }, { shotId, trimInSec: 3, trimOutSec: 4 }],
         });
-        expect(() => assign("foreign")).toThrow(/分集/);
+        expect(() => assign("foreign")).toThrow("目标镜头不存在或不属于当前作品。");
+        expect(() => assign(otherShot.id)).toThrow("目标镜头不在当前分集，已取消整批分配。");
+        expect(db.all("SELECT id FROM takes WHERE shot_id=?", otherShot.id)).toHaveLength(0);
         expect(db.all("SELECT id FROM takes WHERE shot_id=?", s2.id)).toHaveLength(1);
         db.run("UPDATE takes SET rejected=1 WHERE id=?", masterTake.id);
         expect(() => assign(s2.id)).toThrow(/源视频/);

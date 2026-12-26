@@ -343,6 +343,8 @@ describe("《最后一班渡船》结构化连戏场记与旧工程兼容回归"
       apiKey: "sk-legacy",
       enabled: true,
     });
+    const catalog = globalConfig.getProviderCredentials(imgProv.id, "catalog")!;
+    expect(globalConfig.saveProviderModelsIfUnchanged(catalog, imgProv.models)).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: { source: "provider", sourceId: imgProv.id, modelId: "gpt-image-1" },

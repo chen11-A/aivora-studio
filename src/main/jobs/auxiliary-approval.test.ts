@@ -49,8 +49,13 @@ describe("auxiliary-approval consent and isolation boundaries", () => {
         models: ["vision-text"],
         enabled: true,
       });
+      const scriptRoute = { source: "provider" as const, sourceId: text.id, modelId: "vision-text" };
+      expect(() => config.updateRouting({ script: scriptRoute })).toThrow(/目录/);
+      expect(config.getSnapshot().routing.script).toBeNull();
+      const catalog = config.getProviderCredentials(text.id, "catalog")!;
+      expect(config.saveProviderModelsIfUnchanged(catalog, text.models)).toBe(true);
       config.updateRouting({
-        script: { source: "provider", sourceId: text.id, modelId: "vision-text" },
+        script: scriptRoute,
         image: null,
         video: null,
         tts: null,
@@ -122,6 +127,11 @@ describe("auxiliary-approval consent and isolation boundaries", () => {
         enabled: true,
       });
 
+      for (const source of [general, limited]) {
+        const catalog = globalConfig.getProviderCredentials(source.id, "catalog")!;
+        expect(globalConfig.saveProviderModelsIfUnchanged(catalog, source.models)).toBe(true);
+      }
+      expect(globalConfig.getProviderCredentials(limited.id)).toBeNull();
       const musicInput = {
         kind: "music" as const,
         projectId: project.id,

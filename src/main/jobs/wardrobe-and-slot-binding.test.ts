@@ -69,6 +69,9 @@ describe("M3 wardrobe locked look variants, [参考图1..N] explicit slot bindin
         enabled: true,
         models: ["doubao-seedance-2-0-260128"],
       });
+      const catalog = globalConfig.getProviderCredentials(prov.id, "catalog");
+      expect(catalog).toBeTruthy();
+      expect(globalConfig.saveProviderModelsIfUnchanged(catalog!, prov.models)).toBe(true);
       globalConfig.updateRouting({
         script: null,
         image: null,

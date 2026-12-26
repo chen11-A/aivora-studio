@@ -24,8 +24,14 @@ it("keeps Omni previews and batch quotes on the same tier across project reopen 
     const target = { projectId, shotId: a!.id };
     const provider = config.saveProvider({ name: "video", protocol: "gemini-official", purpose: "video-only",
       baseUrl: GEMINI_OFFICIAL_BASE_URL, apiKey: "offline", models: [GEMINI_OMNI_VIDEO_MODEL], enabled: true });
-    config.updateRouting({ video: { source: "provider", sourceId: provider.id, modelId: GEMINI_OMNI_VIDEO_MODEL },
-      image: null, tts: null, script: null });
+    const route = { source: "provider" as const, sourceId: provider.id, modelId: GEMINI_OMNI_VIDEO_MODEL };
+    expect(config.getProviderCredentials(provider.id)).toBeNull();
+    expect(() => config.updateRouting({ video: route, image: null, tts: null, script: null })).toThrow(/目录/);
+    const catalog = config.getProviderCredentials(provider.id, "catalog")!;
+    expect(config.saveProviderModelsIfUnchanged(catalog, provider.models)).toBe(true);
+    config.updateRouting({ video: route, image: null, tts: null, script: null });
+    expect(config.getProviderCredentials(provider.id)).toBeNull();
+    expect(config.getSnapshot().routing.video).toEqual(route);
     const queue = new GenerationJobQueue(projects, config, new OAuthManager(config, async () => undefined),
       async () => { requests++; throw new Error("offline only"); });
     const scheduler = new BatchJobScheduler(projects, queue);

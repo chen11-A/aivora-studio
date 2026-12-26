@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { V3_IPC_CHANNELS as channels } from "../../shared/types/v3-production";
 import type { ProjectWorkspace } from "../../shared/types/domain";
-import type { GlobalConfigStore } from "../storage/global-store";
+import { mediaTestConfig } from "./v3-media-test-fixture";
 import { ProjectStore } from "../storage/project-store";
 import { registerV3IpcHandlers } from "./register-v3-ipc";
 
@@ -62,18 +63,12 @@ vi.mock("../media/segment-retake", () => ({
   spliceVideoSegmentRetake: ({ outputAbsPath }: { outputAbsPath: string }) => render("retake", outputAbsPath),
 }));
 
-const route = (sourceId: string) => ({ source: "provider", sourceId, modelId: "test" });
-const globalConfig = {
-  getSnapshot: () => ({ providers: [{id: "openai-image", protocol: "openai-image", baseUrl: "https://mock.invalid"}],
-    routing: { lipsync: route("lipsync-worker"), sts: route("sts-elevenlabs"), image: route("openai-image") } }),
-  getProviderCredentials: (protocol: string) => ({
-    view: { protocol, models: ["test"], name: "fixture", enabled: true, baseUrl: "https://mock.invalid" }, apiKey: "dummy",
-  }),
-} as unknown as GlobalConfigStore;
-
+let globalConfig: ReturnType<typeof mediaTestConfig> | undefined;
 let base: string;
 let projects: ProjectStore;
 afterEach(() => {
+  globalConfig?.close();
+  globalConfig = undefined;
   projects.closeAll();
   rmSync(base, { recursive: true, force: true });
 });
@@ -81,6 +76,7 @@ afterEach(() => {
 function setup() {
   base = mkdtempSync(join(tmpdir(), "v3-candidate-"));
   projects = new ProjectStore(base);
+  globalConfig = mediaTestConfig(base);
   const ws = projects.createProject({ name: "候选回片", aspectRatio: "16:9" });
   const projectId = ws.project.id;
   const create = () => projects.createShot({ projectId, episodeId: ws.episodes[0]!.id, sceneId: ws.scenes[0]!.id }).id;
@@ -91,8 +87,8 @@ function setup() {
     const media = "assets/" + id + ({ video: ".mp4", image: ".png", speech: ".wav" })[kind];
     writeFileSync(join(ws.dirPath, media), id);
     projects.withProjectDb(projectId, db => db.run(
-      `INSERT INTO takes (id,shot_id,kind,version_number,media_path,prompt_snapshot,provider_info,is_selected,duration_sec,created_at)
-       VALUES (?,?,?,?,?,'','fixture',0,5,?)`, id, target, kind, version, media, new Date().toISOString(),
+      `INSERT INTO takes (id,shot_id,kind,version_number,media_path,media_sha256,prompt_snapshot,provider_info,is_selected,duration_sec,created_at)
+       VALUES (?,?,?,?,?,?,'','fixture',0,5,?)`, id, target, kind, version, media, createHash("sha256").update(id).digest("hex"), new Date().toISOString(),
     ));
     if (version === 1) projects.selectTake({ projectId, shotId: target, kind, takeId: id });
     return media;
@@ -120,7 +116,13 @@ it.each([false, true])("five reverse-order returns preserve selections, manual s
     ["color", channels.APPLY_COLOR_MATCH], ["retake", channels.RETAKE_VIDEO_SEGMENT],
     ["paint", channels.INPAINT_FIRST_FRAME],
   ].map(([name, channel]) => ({ name: name!, pending: handlers.get(channel!)!({}, input) }));
-  await vi.waitFor(() => expect(releases.size).toBe(5));
+  // Observe every promise immediately, including any rejection before reaching a release barrier.
+  await Promise.race([
+    vi.waitFor(() => expect(releases.size).toBe(5)),
+    ...tasks.map(({ name, pending }) => pending.then(result => {
+      throw new Error(name + " 提前返回：" + result.message);
+    })),
+  ]);
   if (change) {
     projects.selectTake({ projectId, shotId, kind: "video", takeId: "manual" });
     projects.selectTake({ projectId, shotId, kind: "image", takeId: "manual-still" });

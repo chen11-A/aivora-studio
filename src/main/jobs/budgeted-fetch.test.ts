@@ -95,6 +95,8 @@ describe("budgeted-fetch zero-budget, hard-freeze & UNKNOWN reconciliation guard
         apiKey: "key",
         enabled: true,
       });
+      const catalog = config.getProviderCredentials(provider.id, "catalog")!;
+      expect(config.saveProviderModelsIfUnchanged(catalog, provider.models)).toBe(true);
       config.updateRouting({
         script: { source: "provider", sourceId: provider.id, modelId: "test" },
         image: null,

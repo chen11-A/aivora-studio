@@ -13,6 +13,7 @@ import { BatchJobScheduler } from "./batch-scheduler";
 import { GenerationJobQueue } from "./job-queue";
 
 const tempDirs: string[] = [];
+const stores: { projects: ProjectStore; globalConfig: GlobalConfigStore }[] = [];
 
 const mockVault = createSecretVault({
   isEncryptionAvailable: () => true,
@@ -22,6 +23,10 @@ const mockVault = createSecretVault({
 });
 
 afterEach(() => {
+  for (const { projects, globalConfig } of stores.splice(0)) {
+    projects.closeAll();
+    globalConfig.close();
+  }
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
@@ -31,6 +36,7 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    stores.push({ projects, globalConfig });
     const oauth = new OAuthManager(globalConfig, async () => undefined);
 
     const kling = globalConfig.saveProvider({
@@ -42,6 +48,7 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
       secondaryKey: "sk_1",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(kling.id, "catalog")!, kling.models)).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: null,
@@ -109,8 +116,6 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
     const newVidTake = videoTakes.find((t) => !t.isSelected);
     expect(newVidTake?.durationSec).toBeGreaterThanOrEqual(0.8);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("keeps confirmed reference and lockedRef=true untouched when generating new portrait candidates until user confirms (P1 regression)", async () => {
@@ -118,6 +123,7 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    stores.push({ projects, globalConfig });
     const oauth = new OAuthManager(globalConfig, async () => undefined);
     const imgProv = globalConfig.saveProvider({
       name: "Img",
@@ -127,6 +133,7 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
       apiKey: "sk-1",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(imgProv.id, "catalog")!, imgProv.models)).toBe(true);
     globalConfig.updateRouting({ script: null, image: { source: "provider", sourceId: imgProv.id, modelId: "gpt-image-1" }, video: null, tts: null });
 
     const demo = projects.openDemoProject();
@@ -167,8 +174,6 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
     expect(confirmed.mediaPath).toBe(newCandidatePath);
     expect(confirmed.lockedRef).toBe(true);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("flags speech takes as stale when dialogue or speaker voice changes, queues them in BatchJobScheduler, and warns in export preflight (P1 regression)", async () => {
@@ -176,6 +181,7 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    stores.push({ projects, globalConfig });
     const oauth = new OAuthManager(globalConfig, async () => undefined);
     const ttsProv = globalConfig.saveProvider({
       name: "TTS",
@@ -185,6 +191,7 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
       apiKey: "sk-tts",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(ttsProv.id, "catalog")!, ttsProv.models)).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: null,
@@ -295,8 +302,6 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
       expect(planAfterVoice.plans.some((p) => p.shotId === dialogueShot.id)).toBe(true);
     }
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("BatchJobScheduler skips ready shots, runs missing shots incrementally, and pause stops queued dispatch", async () => {
@@ -304,6 +309,7 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    stores.push({ projects, globalConfig });
     const oauth = new OAuthManager(globalConfig, async () => undefined);
     const imgProv = globalConfig.saveProvider({
       name: "ImgBatch",
@@ -313,6 +319,7 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
       apiKey: "sk-b",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(imgProv.id, "catalog")!, imgProv.models)).toBe(true);
     globalConfig.updateRouting({ script: null, image: { source: "provider", sourceId: imgProv.id, modelId: "gpt-image-1" }, video: null, tts: null });
 
     const demo = projects.openDemoProject();
@@ -362,7 +369,5 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
     expect(fetchCount).toBeLessThanOrEqual(2);
     expect(snap.items.some((i) => i.status === "paused")).toBe(true);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 });

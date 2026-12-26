@@ -61,6 +61,9 @@ it("同场两机位共用同一固定地标与首帧参考图，换场后不发�
       name: "离线测试生图", protocol: "openai-image", baseUrl: "https://image.test/v1",
       models: ["gpt-image-1"], apiKey: "fake-key", enabled: true,
     });
+    const catalog = config.getProviderCredentials(provider.id, "catalog");
+    expect(catalog).toBeTruthy();
+    expect(config.saveProviderModelsIfUnchanged(catalog!, provider.models)).toBe(true);
     config.updateRouting({ script: null, image: { source: "provider", sourceId: provider.id, modelId: "gpt-image-1" }, video: null, tts: null });
     const requests: Array<{ url: string; prompt: string; refs: string[] }> = [];
     const fakeFetch: typeof fetch = async (url, init) => {

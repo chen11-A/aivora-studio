@@ -26,7 +26,8 @@ function fixture() {
   const ws = projects.createProject({ name: "夜航", aspectRatio: "9:16" });
   const shot = ws.shots[0]!;
   const ids = { projectId: ws.project.id, shotId: shot.id };
-  projects.updateShot({ ...ids, durationSec: 4, visualPrompt: "只拍手，指尖按住船票，沿虚线撕开。", videoGenMode: "multimodal_ref" });
+  // Omni's first_frame route also accepts a text-only shot when no still was chosen.
+  projects.updateShot({ ...ids, durationSec: 4, visualPrompt: "只拍手，指尖按住船票，沿虚线撕开。", videoGenMode: "first_frame" });
   const prepare = () => queue.preparePlan({ ...ids, kind: "video", flowExportOnly: true });
   const close = () => { projects.closeAll(); config.close(); rmSync(root, { recursive: true, force: true }); };
   return { root, queue, config, projects, fetcher, ws, shot, ids, prepare, close };
@@ -63,6 +64,8 @@ it("uses the same compiler and first-frame bytes as a configured Omni plan witho
     expect(manual.lockedInput?.finalPrompt).not.toContain("五官");
     const provider = f.config.saveProvider({ name: "offline", protocol: "gemini-official",
       baseUrl: "https://generativelanguage.googleapis.com", apiKey: "fixture", models: [GEMINI_OMNI_VIDEO_MODEL], enabled: true });
+    const catalog = f.config.getProviderCredentials(provider.id, "catalog")!;
+    expect(f.config.saveProviderModelsIfUnchanged(catalog, provider.models)).toBe(true);
     f.config.updateRouting({ video: { source: "provider", sourceId: provider.id, modelId: GEMINI_OMNI_VIDEO_MODEL },
       image: null, script: null, tts: null });
     const api = f.queue.preparePlan({ ...f.ids, kind: "video", qualityTier: "draft" });
@@ -79,6 +82,12 @@ it("uses the same compiler and first-frame bytes as a configured Omni plan witho
 it("keeps missing-media blockers in a manual plan without advertising unprovided references", () => {
   const f = fixture();
   try {
+    f.projects.updateShot({ ...f.ids, videoGenMode: "multimodal_ref" });
+    const missing = f.prepare();
+    expect(missing.blockingReason).toContain("多参考模式缺少可发送的图片或视频");
+    expect(missing.canRun).toBe(false);
+    expect(missing.lockedInput.finalPrompt).not.toMatch(/多参考资产一致性|参考视频运镜与节奏|锁定所有输入参考/);
+    expect(f.fetcher).not.toHaveBeenCalled();
     f.projects.updateShot({ ...f.ids, videoGenMode: "first_last" });
     expect(f.prepare().blockingReason).toMatch(/首帧|尾帧/);
     expect(() => f.queue.preparePlan({ ...f.ids, kind: "speech", flowExportOnly: true })).toThrow();

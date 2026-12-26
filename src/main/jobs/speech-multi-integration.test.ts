@@ -19,6 +19,8 @@ it("confirms and generates A/B/A attributed lines as one recoverable candidate",
   const config = new GlobalConfigStore(path.join(base, "config"), vault);
   try {
     const provider = config.saveProvider({ name: "mock", protocol: "openai-tts", baseUrl: "https://mock.invalid/v1", models: ["tts-1"], apiKey: "key", enabled: true });
+    const catalog = config.getProviderCredentials(provider.id, "catalog")!;
+    expect(config.saveProviderModelsIfUnchanged(catalog, provider.models, ["nova", "onyx"])).toBe(true);
     config.updateRouting({ script: null, image: null, video: null, tts: { source: "provider", sourceId: provider.id, modelId: "tts-1" } });
     const ws = projects.createProject({ name: "逐句测试", aspectRatio: "16:9", initialScript: "第一场 · 旧灯塔 · 夜\n人物：林晚、沈砚\n林晚问：“灯亮吗？”沈砚答：“灭了。”林晚又问：“谁关的？”\n海面上只剩一片漆黑。" });
     const a = projects.createAsset({ projectId: ws.project.id, kind: "character", name: "林晚", voiceId: "nova" });

@@ -13,7 +13,7 @@ const tempDirs: string[] = [];
 const mockVault = {
   isAvailable: () => true,
   encryptToBase64: (plain: string) => Buffer.from(plain, "utf8").toString("base64"),
-  decryptFromBase64: (b64: string) => Buffer.from(b64, "utf8").toString("base64"),
+  decryptFromBase64: (b64: string) => Buffer.from(b64, "base64").toString("utf8"),
 };
 
 const TINY_PNG = Buffer.from(
@@ -31,6 +31,7 @@ describe("Audit #3 live wiring: Stage Coordinator gate, Continuity Supervisor pr
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    try {
     const oauth = new OAuthManager(globalConfig, async () => undefined);
 
     const created = projects.createProject({ name: "天渊麒麟录·实链验收", aspectRatio: "16:9" });
@@ -131,6 +132,11 @@ describe("Audit #3 live wiring: Stage Coordinator gate, Continuity Supervisor pr
       apiKey: "AIza-gem",
       enabled: true,
     });
+    for (const saved of [imgProv, gemProv]) {
+      const catalog = globalConfig.getProviderCredentials(saved.id, "catalog");
+      expect(catalog).toBeTruthy();
+      expect(globalConfig.saveProviderModelsIfUnchanged(catalog!, saved.models)).toBe(true);
+    }
     globalConfig.updateRouting({
       script: null,
       image: { source: "provider", sourceId: imgProv.id, modelId: "gpt-image-1" },
@@ -206,7 +212,9 @@ describe("Audit #3 live wiring: Stage Coordinator gate, Continuity Supervisor pr
     expect(livePlanShot3.promptPreview).not.toMatch(/陆父.{0,5}开口/);
     expect(livePlanShot3.injectedRefs.some((r) => r.name === "陆父")).toBe(false);
 
-    projects.closeAll();
-    globalConfig.close();
+    } finally {
+      projects.closeAll();
+      globalConfig.close();
+    }
   });
 });

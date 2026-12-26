@@ -21,6 +21,8 @@ it.each([
   const config = new GlobalConfigStore(path.join(base, "config"), vault);
   try {
     const provider = config.saveProvider({ name: "mock", protocol: "openai-tts", baseUrl: "https://mock.invalid/v1", models: ["tts-1"], apiKey: "key", enabled: true });
+    const catalog = config.getProviderCredentials(provider.id, "catalog")!;
+    expect(config.saveProviderModelsIfUnchanged(catalog, provider.models, ["nova", "onyx"])).toBe(true);
     config.updateRouting({ script: null, image: null, video: null, tts: { source: "provider", sourceId: provider.id, modelId: "tts-1" } });
     const ws = projects.createProject({ name: "复说", aspectRatio: "16:9", initialScript: `第一场 · 夜\n人物：林晚、沈砚\n${text}\n雨点敲打着玻璃。` });
     projects.createAsset({ projectId: ws.project.id, kind: "character", name: "林晚", voiceId: "nova" });

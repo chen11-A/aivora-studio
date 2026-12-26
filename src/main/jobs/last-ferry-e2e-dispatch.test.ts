@@ -181,6 +181,10 @@ describe("《最后一班渡船》端到端抓包、尾帧接缝与换版保护�
       enabled: true,
     });
 
+    for (const provider of [seedanceProv, klingProv, openaiImgProv, comfyImgProv]) {
+      const catalog = globalConfig.getProviderCredentials(provider.id, "catalog")!;
+      expect(globalConfig.saveProviderModelsIfUnchanged(catalog, provider.models)).toBe(true);
+    }
     globalConfig.updateRouting({
       script: null,
       image: { source: "provider", sourceId: openaiImgProv.id, modelId: "gpt-image-1" },

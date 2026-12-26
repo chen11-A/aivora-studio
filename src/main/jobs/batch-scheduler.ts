@@ -226,11 +226,12 @@ export class BatchJobScheduler {
       ? { providerLabel: firstPlan.providerLabel, modelId: firstPlan.modelId }
       : this.jobQueue.getConfiguredRoutingDisplay(input.mode);
 
+    const allLocked = skippedLockedCount > 0 && skippedLockedCount === epShots.length;
     let blockingReason: string | null = null;
     if (staleSheets.length) {
       blockingReason = `表演单待复核：${staleSheets.map(p => p.shotTitle).join("、")}。请先在分镜确认沿用、清除旧单，或仅选择其他镜头。`;
     } else if (plans.length === 0) {
-      if (skippedLockedCount > 0 && skippedLockedCount === epShots.length) {
+      if (allLocked) {
         blockingReason = `所选 ${skippedLockedCount} 个镜头均已单镜锁定，批量任务已自动跳过；如需重拍请先解锁。`;
       } else if (input.mode === "speech" && blockedUnconfirmedSpeakerShots.length > 0) {
         blockingReason = `已拦截 ${blockedUnconfirmedSpeakerShots.length} 个「待确认说话人」镜头，严禁拿错声线扣费；请先在分镜右侧确认说话人后再批量配音。`;
@@ -258,7 +259,7 @@ export class BatchJobScheduler {
     }
 
     const cost = runnable.reduce((sum, p) => sum + (p.outbound?.quotedCents ?? 0), 0);
-    if (!inspectOnly) {
+    if (!inspectOnly && !allLocked) {
       if (skipped.size) blockingReason = [...skipped.values()][0]!;
       else if (skippedLockedCount) blockingReason = "所选镜头中有锁镜，请重新选镜。";
       else if (budget.hardFreeze) blockingReason = "已暂停付费，未发送。";

@@ -77,6 +77,11 @@ describe("Performance Contract v2 PlanExtension & Speaker BBox", () => {
         apiKey: "gk-test",
         enabled: true,
       });
+      for (const saved of [ttsProv, vidProv]) {
+        const catalog = cfg.getProviderCredentials(saved.id, "catalog");
+        expect(catalog).toBeTruthy();
+        expect(cfg.saveProviderModelsIfUnchanged(catalog!, saved.models)).toBe(true);
+      }
       cfg.updateRouting({
         script: null,
         image: null,

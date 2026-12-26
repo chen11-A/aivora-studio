@@ -1,4 +1,5 @@
 import { exportExternalShotPack } from "../media/external-pack";
+import { rememberWorkerCapabilities } from "../providers/worker-capabilities";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -44,6 +45,13 @@ it("关键条件未核验时不能规划付费视频，确认后内容变化仍�
   const config = new GlobalConfigStore(path.join(root, "config"), vault);
   try {
     const provider = config.saveProvider({ name: "worker", protocol: "comfy-worker", baseUrl: "https://fixture.invalid", models: ["wan2.2-i2v-5b"], apiKey: "fixture", enabled: true });
+    const catalog = config.getProviderCredentials(provider.id, "catalog");
+    expect(catalog).toBeTruthy();
+    expect(() => config.updateRouting({ video: { source: "provider", sourceId: provider.id, modelId: "wan2.2-i2v-5b" } })).toThrow(/目录/);
+    rememberWorkerCapabilities(provider.baseUrl, catalog!.apiKey, {
+      version: "aivora-worker-capabilities-v1", models: [{ id: "wan2.2-i2v-5b", video_inputs: ["image_base64"] }],
+    });
+    expect(config.saveProviderModelsIfUnchanged(catalog!, provider.models)).toBe(true);
     config.updateRouting({ script: null, image: null, video: { source: "provider", sourceId: provider.id, modelId: "wan2.2-i2v-5b" }, tts: null });
     const ws = projects.createProject({ name: "检查", aspectRatio: "16:9", initialScript: "关上门，手掌握住门把，铜铃挂在门扇上。" });
     const projectId = ws.project.id, shotId = ws.shots[0]!.id;
@@ -62,5 +70,8 @@ it("关键条件未核验时不能规划付费视频，确认后内容变化仍�
     writeFileSync(path.join(ws.dirPath, preview.mediaPath!), "changed first-frame bytes");
     await expect(queue.confirmAndRun(plan)).rejects.toThrow();
     expect(posts).toBe(0);
-  } finally { projects.closeAll(); config.close(); rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    rememberWorkerCapabilities("https://fixture.invalid", "fixture", null);
+    projects.closeAll(); config.close(); rmSync(root, { recursive: true, force: true });
+  }
 });

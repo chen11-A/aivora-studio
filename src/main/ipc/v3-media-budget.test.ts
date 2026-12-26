@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { V3_IPC_CHANNELS as channels } from "../../shared/types/v3-production";
-import type { GlobalConfigStore } from "../storage/global-store";
+import { mediaTestConfig } from "./v3-media-test-fixture";
 import { ProjectStore } from "../storage/project-store";
 import { registerV3IpcHandlers } from "./register-v3-ipc";
 import { setProjectBudgetCap, settleBudgetEntry } from "../jobs/budget-ledger";
@@ -57,14 +58,17 @@ vi.mock("../media/voice-stem-prep", () => ({
 const actions = [channels.RUN_LIPSYNC_JOB, channels.RUN_STS_VOICE_SWAP, channels.INPAINT_FIRST_FRAME];
 let base: string;
 let projects: ProjectStore;
+let globalConfig: ReturnType<typeof mediaTestConfig> | undefined;
 afterEach(() => {
+  globalConfig?.close();
+  globalConfig = undefined;
   projects.closeAll();
   rmSync(base, { recursive: true, force: true });
   vi.resetAllMocks();
   vi.unstubAllGlobals();
 });
 
-function setup(channel: string, lipProtocol = "lipsync-worker") {
+function setup(channel: string, lipProtocol: "lipsync-worker" | "comfy-worker" = "lipsync-worker") {
   base = mkdtempSync(join(tmpdir(), "budget-v3-"));
   projects = new ProjectStore(base);
   const ws = projects.createProject({ name: "预算隔离", aspectRatio: "16:9" });
@@ -75,19 +79,12 @@ function setup(channel: string, lipProtocol = "lipsync-worker") {
     const media = "assets/test." + ({ video: "mp4", image: "png", speech: "wav" })[kind];
     writeFileSync(join(ws.dirPath, media), kind);
     projects.withProjectDb(projectId, db => db.run(
-      "INSERT INTO takes (id,shot_id,kind,version_number,media_path,prompt_snapshot,provider_info,is_selected,duration_sec,created_at) VALUES (?,?,?,1,?,'','test',0,5,?)",
-      kind, shotId, kind, media, new Date().toISOString(),
+      "INSERT INTO takes (id,shot_id,kind,version_number,media_path,media_sha256,prompt_snapshot,provider_info,is_selected,duration_sec,created_at) VALUES (?,?,?,1,?,?,'','test',0,5,?)",
+      kind, shotId, kind, media, createHash("sha256").update(kind).digest("hex"), new Date().toISOString(),
     ));
     projects.selectTake({ projectId, shotId, kind, takeId: kind });
   }
-  const route = (sourceId: string) => ({ source: "provider", sourceId, modelId: "test" });
-  const globalConfig = {
-    identity: { generation: () => "fixture" },
-    getSnapshot: () => ({ routing: { lipsync: route(lipProtocol), sts: route("sts-elevenlabs"), image: route("openai-image") } }),
-    getProviderCredentials: (protocol: string) => ({
-      view: { protocol, models: ["test"], name: "fixture", enabled: true, baseUrl: "https://mock.invalid" }, apiKey: "fixture",
-    }),
-  } as unknown as GlobalConfigStore;
+  globalConfig = mediaTestConfig(base, lipProtocol);
   vi.stubGlobal("fetch", async () => { throw new Error("network disabled"); });
   mux.mockImplementation(({ outputVideoAbsPath }) => { writeFileSync(outputVideoAbsPath, "fake mux"); return { ok: true, durationSec: 5 }; });
   const send = vi.fn<typeof fetch>(async () => channel === channels.INPAINT_FIRST_FRAME
@@ -107,6 +104,23 @@ it("旧 ComfyUI 口型绑定不预占、不发送", async () => {
   expect(await submit()).toMatchObject({ ok: false, message: expect.stringContaining("未验证正式口型能力") });
   expect(send).not.toHaveBeenCalled();
   expect(rows()).toHaveLength(0);
+});
+
+it.each(["mp4", "wav"])("口型输入 %s 在采用后被替换时，不预占也不派发", async ext => {
+  const { submit, send, rows, dir } = setup(channels.RUN_LIPSYNC_JOB);
+  writeFileSync(join(dir, "assets/test." + ext), "replaced");
+  expect(await submit()).toMatchObject({ ok: false, message: expect.stringContaining("口型输入已变化") });
+  expect(send).not.toHaveBeenCalled();
+  expect(rows()).toHaveLength(0);
+});
+
+it("重绘预占后连接身份已变化，释放预算且不派发", async () => {
+  const { submit, send, rows } = setup(channels.INPAINT_FIRST_FRAME);
+  const route = globalConfig!.getSnapshot().routing.image!;
+  afterReserve.mockImplementationOnce(() => globalConfig!.identity.rotate(route.source, route.sourceId));
+  expect((await submit()).ok).toBe(false);
+  expect(send).not.toHaveBeenCalled();
+  expect(rows()).toMatchObject([{ status: "released", dispatched_to_network: 0 }]);
 });
 
 it.each(actions)("%s 预占后改价或冻结均不得派发", async channel => {

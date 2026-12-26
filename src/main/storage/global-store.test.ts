@@ -22,6 +22,16 @@ const mockVault = createSecretVault({
   decryptString: (buf) => buf.toString("utf8").split("").reverse().join(""),
 });
 
+function registerScriptAccount(store: GlobalConfigStore) {
+  const modelId = "gpt-4.1";
+  store.saveOAuthSession({
+    providerId: "chatgpt-web", status: "connected", accountLabel: "offline", models: [modelId],
+    catalog: { names: { [modelId]: modelId }, fetchedAt: new Date().toISOString(), listedCount: 1 },
+    sessionPayload: { clientId: "storage_fixture", subject: "offline", email: null },
+  });
+  return { source: "oauth" as const, sourceId: "chatgpt-web", modelId };
+}
+
 afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
@@ -81,14 +91,18 @@ describe("GlobalConfigStore", () => {
       expect(() => store.saveProvider({ ...provider, baseUrl: "https://example.invalid" })).toThrow(/仅限/);
       expect(() => store.saveProvider({ ...provider, protocol: "openai-chat" })).toThrow(/仅限/);
       const video = { source: "provider" as const, sourceId: provider.id, modelId: GEMINI_OMNI_VIDEO_MODEL };
-      const script = { source: "oauth" as const, sourceId: "chatgpt-web", modelId: "gpt-4.1" };
+      expect(() => store.updateRouting({ video })).toThrow("模型待核，请刷新服务目录后重选");
+      expect(store.saveProviderModelsIfUnchanged(store.getProviderCredentials(provider.id, "catalog")!, provider.models)).toBe(true);
+      const script = registerScriptAccount(store);
       const routing = store.updateRouting({ script, video, image: null, tts: null });
+      expect(routing).toMatchObject({ script, video });
       for (const cap of ["script", "image", "tts", "spatial3d", "lipsync", "sts"]) {
-        expect(() => store.updateRouting({ ...routing, script: null, [cap]: video })).toThrow(/仅可分配/);
+        expect(() => store.updateRouting({ ...routing, script: null, [cap]: video })).toThrow("当前协议或用途不支持此任务");
+        expect(store.getSnapshot().routing).toEqual(routing);
       }
-      expect(() => store.updateRouting({ ...routing, video: { ...video, modelId: "veo" } })).toThrow(/仅可分配/);
-      expect(() => store.updateRouting({ ...routing, image: script })).toThrow(/ChatGPT/);
-      expect(() => store.updateRouting({ ...routing, script: { ...script, modelId: "gpt-image-1" } })).toThrow(/ChatGPT/);
+      expect(() => store.updateRouting({ ...routing, video: { ...video, modelId: "veo" } })).toThrow("模型待核，请刷新服务目录后重选");
+      expect(() => store.updateRouting({ ...routing, image: script })).toThrow("该账号不支持此任务");
+      expect(() => store.updateRouting({ ...routing, script: { ...script, modelId: "gpt-image-1" } })).toThrow("账号目录未确认该模型，请刷新");
       expect(store.getSnapshot().routing).toEqual(routing);
     } finally { store.close(); }
   });
@@ -105,11 +119,17 @@ describe("GlobalConfigStore", () => {
     try {
       const saved = store.saveProvider({ ...provider, apiKey });
       expect(saved).toMatchObject({ keyHint: null, hasSecret: true });
-      const tested = store.getProviderCredentials(saved.id)!;
+      const tested = store.getProviderCredentials(saved.id, "catalog")!;
       expect(tested.apiKey).toBe(apiKey);
+      expect(tested.view.models).toEqual(provider.models);
+      expect(store.getProviderCredentials(saved.id)?.view.models).toEqual([]);
+      expect(store.saveProviderModelsIfUnchanged(tested, provider.models)).toBe(true);
+      expect(store.getProviderCredentials(saved.id)?.view.models).toEqual(provider.models);
       expect(store.recordProviderTestResultIfUnchanged(saved.id, tested, true, "目录确认")).toBe(true);
       const edited = store.saveProvider({ ...provider, id: saved.id, models: ["gemini-4-hydrogen"] });
       expect(edited).toMatchObject({ keyHint: null, hasSecret: true, lastTestOk: null, lastTestMessage: null });
+      expect(store.saveProviderModelsIfUnchanged(tested, provider.models)).toBe(false);
+      expect(store.getProviderCredentials(saved.id)?.view.models).toEqual([]);
       expect(store.recordProviderTestResultIfUnchanged(saved.id, tested, true, "旧目录确认")).toBe(false);
       expect(store.getProviderCredentials(saved.id)?.apiKey).toBe(apiKey);
     } finally {
@@ -123,30 +143,32 @@ describe("GlobalConfigStore", () => {
     const dir = makeTempDir();
     const store1 = new GlobalConfigStore(dir, mockVault);
 
-    const initial = store1.getSnapshot();
-    expect(initial.vaultAvailable).toBe(true);
-    expect(initial.oauthAccounts.map((a) => a.providerId)).toEqual(["chatgpt-web", "grok-web"]);
-
-    const provider = store1.saveProvider({
-      name: "可灵官方",
-      protocol: "kling-video",
-      baseUrl: "https://api-beijing.klingai.com",
-      models: ["kling-v2-master"],
-      apiKey: "AK_SUPER_SECRET_9988",
-      secondaryKey: "SK_SUPER_SECRET_7766",
-      enabled: true,
-    });
-
-    expect(provider.hasSecret).toBe(true);
-    expect(provider.keyHint).toBe("••••9988");
-
-    store1.updateRouting({
-      script: { source: "oauth", sourceId: "chatgpt-web", modelId: "gpt-4.1" },
-      image: { source: "oauth", sourceId: "grok-web", modelId: "grok-imagine-image" },
-      video: { source: "provider", sourceId: provider.id, modelId: "kling-v2-master" },
-      tts: null,
-    });
-    store1.close();
+    let providerId: string;
+    try {
+      const initial = store1.getSnapshot();
+      expect(initial.vaultAvailable).toBe(true);
+      expect(initial.oauthAccounts.map((a) => a.providerId)).toEqual(["chatgpt-web", "grok-web"]);
+      const provider = store1.saveProvider({
+        name: "可灵官方",
+        protocol: "kling-video",
+        baseUrl: "https://api-beijing.klingai.com",
+        models: ["kling-v2-master"],
+        apiKey: "AK_SUPER_SECRET_9988",
+        secondaryKey: "SK_SUPER_SECRET_7766",
+        enabled: true,
+      });
+      providerId = provider.id;
+      expect(provider.hasSecret).toBe(true);
+      expect(provider.keyHint).toBe("••••9988");
+      const catalog = store1.getProviderCredentials(providerId, "catalog")!;
+      expect(store1.saveProviderModelsIfUnchanged(catalog, provider.models)).toBe(true);
+      const video = { source: "provider" as const, sourceId: providerId, modelId: "kling-v2-master" };
+      const script = registerScriptAccount(store1);
+      const image = { source: "oauth" as const, sourceId: "grok-web", modelId: "grok-imagine-image" };
+      expect(() => store1.updateRouting({ script, image, video, tts: null })).toThrow("Grok 官方登录待核准");
+      expect(store1.getSnapshot().routing).toEqual(initial.routing);
+      store1.updateRouting({ script, image: null, video, tts: null });
+    } finally { store1.close(); }
 
     // Ensure raw SQLite file never contains plaintext secret
     const rawDb = readFileSync(join(dir, "global.db"));
@@ -155,16 +177,18 @@ describe("GlobalConfigStore", () => {
 
     // Reopen and verify routing + cleanup on delete
     const store2 = new GlobalConfigStore(dir, mockVault);
-    const snap = store2.getSnapshot();
-    expect(snap.routing.video?.sourceId).toBe(provider.id);
-    expect(snap.routing.script?.sourceId).toBe("chatgpt-web");
-
-    store2.deleteProvider(provider.id);
-    const afterDelete = store2.getSnapshot();
-    expect(afterDelete.providers).toHaveLength(0);
-    expect(afterDelete.routing.video).toBeNull();
-    expect(afterDelete.routing.script?.sourceId).toBe("chatgpt-web");
-    store2.close();
+    try {
+      const snap = store2.getSnapshot();
+      expect(snap.routing.video?.sourceId).toBe(providerId);
+      expect(snap.routing.script?.sourceId).toBe("chatgpt-web");
+      expect(snap.routing.image).toBeNull();
+      expect(store2.getProviderCredentials(providerId)?.view.models).toEqual(["kling-v2-master"]);
+      store2.deleteProvider(providerId);
+      const afterDelete = store2.getSnapshot();
+      expect(afterDelete.providers).toHaveLength(0);
+      expect(afterDelete.routing.video).toBeNull();
+      expect(afterDelete.routing.script?.sourceId).toBe("chatgpt-web");
+    } finally { store2.close(); }
   });
 
   it("clears secrets on destination change and persists custom OAuth models", () => {

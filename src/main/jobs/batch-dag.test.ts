@@ -80,6 +80,7 @@ describe("M4 tail_match topological DAG, comfy concurrency=1, pre-POST cancel, a
         enabled: true,
         models: ["doubao-seedance-2-0-260128"],
       });
+      expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(prov.id, "catalog")!, prov.models)).toBe(true);
       globalConfig.updateRouting({
         script: null,
         image: null,

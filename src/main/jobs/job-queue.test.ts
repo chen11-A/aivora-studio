@@ -1,3 +1,5 @@
+import { rememberWorkerCapabilities } from "../providers/worker-capabilities";
+import { GROK_API } from "../auth/grok-oauth";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,6 +12,7 @@ import { ProjectStore } from "../storage/project-store";
 import { GenerationJobQueue } from "./job-queue";
 
 const tempDirs: string[] = [];
+const stores: { projects: ProjectStore; globalConfig: GlobalConfigStore }[] = [];
 
 const mockVault = createSecretVault({
   isEncryptionAvailable: () => true,
@@ -19,8 +22,31 @@ const mockVault = createSecretVault({
 });
 
 afterEach(() => {
+  for (const { projects, globalConfig } of stores.splice(0)) {
+    projects.closeAll();
+    globalConfig.close();
+  }
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
+
+// Already accepted before the OAuth generation channel was retired. Only the persisted
+// remote ID may be queried, with the original billing identity and no new POST.
+function acceptedGrokJob(projects: ProjectStore, config: GlobalConfigStore,
+  projectId: string, shotId: string, taskId: string) {
+  const jobId = "accepted_" + taskId;
+  const now = new Date().toISOString();
+  const snapshot = {
+    source: "oauth", sourceId: "grok-web", providerLabel: "Grok", protocol: "oauth-grok",
+    baseUrl: GROK_API, modelId: "grok-imagine-video", billingProject: projectId,
+    credentialGeneration: config.identity.generation("oauth", "grok-web"),
+  };
+  projects.withProjectDb(projectId, db => db.run(
+    `INSERT INTO jobs (id, project_id, shot_id, kind, status, idempotency_key, input_sha256,
+      provider_snapshot, remote_task_id, summary_text, progress, created_at, updated_at)
+     VALUES (?, ?, ?, 'video', 'unknown', ?, ?, ?, ?, '历史受理', 50, ?, ?)`,
+    jobId, projectId, shotId, "idem_" + taskId, "input_" + taskId, JSON.stringify(snapshot), taskId, now, now));
+  return { projectId, jobId };
+}
 
 describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
   it.each([
@@ -35,6 +61,13 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
     let originalClosed = false;
     try {
       const provider = config.saveProvider({ name: "mock", protocol, baseUrl, models: [model], apiKey: "key", enabled: true });
+      const catalog = config.getProviderCredentials(provider.id, "catalog")!;
+      const models = protocol === "comfy-worker" ? rememberWorkerCapabilities(baseUrl, catalog.apiKey, {
+        version: "aivora-worker-capabilities-v2",
+        modelDescriptors: [{ id: model, label: "Flux", capability: "image", supportedModes: ["text2img"] }],
+      }, provider.models) : provider.models;
+      expect(models).toEqual([model]);
+      expect(config.saveProviderModelsIfUnchanged(catalog, models)).toBe(true);
       config.updateRouting({ script: null, image: { source: "provider", sourceId: provider.id, modelId: model }, video: null, tts: null });
       const ws = projects.openDemoProject();
       let posts = 0;
@@ -67,13 +100,17 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
       } finally { reopenedProjects.closeAll(); reopenedConfig.close(); }
       expect(posts).toBe(1);
       expect(gets).toBe(2);
-    } finally { if (!originalClosed) { projects.closeAll(); config.close(); } }
+    } finally {
+      if (protocol === "comfy-worker") rememberWorkerCapabilities(baseUrl, "key", null);
+      if (!originalClosed) { projects.closeAll(); config.close(); }
+    }
   });
   it("locks config snapshot at confirm, blocks auto-retry on UNKNOWN, recovers strictly via GET, and never overwrites selected takes on failure", async () => {
     const base = mkdtempSync(path.join(tmpdir(), "aivora-jobs-"));
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    stores.push({ projects, globalConfig });
     const oauth = new OAuthManager(globalConfig, async () => undefined);
 
     const kling = globalConfig.saveProvider({
@@ -85,6 +122,7 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
       secondaryKey: "sk_locked_1",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(kling.id, "catalog")!, kling.models)).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: null,
@@ -149,11 +187,15 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
     expect(plan.canRun).toBe(true);
     expect(postCount).toBe(0);
 
-    // Even if user clears routing AFTER preparePlan, the locked snapshot stays intact
-    globalConfig.updateRouting({ script: null, image: null, video: null, tts: null });
+    // Clearing the approved route revokes the pending call. Require fresh confirmation.
+    globalConfig.updateRouting({ video: null });
+    await expect(queue.confirmAndRun(plan)).rejects.toThrow(/路由/);
+    expect(postCount).toBe(0);
+    globalConfig.updateRouting({ video: { source: "provider", sourceId: kling.id, modelId: "kling-v2-master" } });
+    const approved = queue.preparePlan({ projectId: demo.project.id, shotId: shot.id, kind: "video" });
 
     // 2. Confirm & run: POST succeeds -> polling hits ECONNRESET -> status becomes UNKNOWN (NO second POST!)
-    const firstAttempt = await queue.confirmAndRun(plan);
+    const firstAttempt = await queue.confirmAndRun(approved);
     expect(firstAttempt.ok).toBe(false);
     expect(firstAttempt.job.status).toBe("unknown");
     expect(firstAttempt.job.remoteTaskId).toBe("kling_remote_888");
@@ -183,8 +225,6 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
     expect(candidateVideos[0]?.isSelected).toBe(false);
     expect(candidateVideos[0]?.durationSec).toBeGreaterThanOrEqual(0.8);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("reconciles crash-orphaned running jobs to unknown on listJobs()", () => {
@@ -192,6 +232,7 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    stores.push({ projects, globalConfig });
     const oauth = new OAuthManager(globalConfig, async () => undefined);
     const demo = projects.openDemoProject();
 
@@ -215,8 +256,6 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
     expect(recovered.status).toBe("unknown");
     expect(recovered.errorMessage).toContain("查单找回");
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("sends locked raster reference image bytes to /images/edits during OpenAI-compatible image generation", async () => {
@@ -224,6 +263,7 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    stores.push({ projects, globalConfig });
     const oauth = new OAuthManager(globalConfig, async () => undefined);
 
     const imgProv = globalConfig.saveProvider({
@@ -234,6 +274,7 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
       apiKey: "sk-img-test",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(imgProv.id, "catalog")!, imgProv.models)).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: { source: "provider", sourceId: imgProv.id, modelId: "gpt-image-1" },
@@ -288,15 +329,14 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
     expect(hitEndpoint).toContain("/images/edits");
     expect(receivedFormImage).toBe(true);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
-  it("supports Grok OAuth async video generation and GET-only UNKNOWN recovery without duplicate POST", async () => {
+  it("blocks new Grok OAuth generation and recovers an accepted UNKNOWN video via GET only", async () => {
     const base = mkdtempSync(path.join(tmpdir(), "aivora-grokvid-"));
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    stores.push({ projects, globalConfig });
     const oauth = new OAuthManager(globalConfig, async () => undefined);
 
     globalConfig.saveOAuthSession({
@@ -311,12 +351,9 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
         email: "grok@aivora.test",
       },
     });
-    globalConfig.updateRouting({
-      script: null,
-      image: null,
+    expect(() => globalConfig.updateRouting({
       video: { source: "oauth", sourceId: "grok-web", modelId: "grok-imagine-video" },
-      tts: null,
-    });
+    })).toThrow(/仅供查询已受理任务/);
 
     const ff = await probeFfmpegStatus();
     const validMp4Path = path.join(base, "grok-valid.mp4");
@@ -332,7 +369,7 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
     const mockFetch: typeof fetch = async (input, init) => {
       const url = String(input);
       const method = (init?.method ?? "GET").toUpperCase();
-      if (method === "POST" && url.endsWith("/videos/generations")) {
+      if (method === "POST") {
         postCount += 1;
         return new Response(JSON.stringify({ request_id: "grok_req_777" }), { status: 200 });
       }
@@ -352,27 +389,22 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
     const demo = projects.openDemoProject();
     const shot = demo.shots[0]!;
     const queue = new GenerationJobQueue(projects, globalConfig, oauth, mockFetch, 1, 2);
-    const plan = queue.preparePlan({ projectId: demo.project.id, shotId: shot.id, kind: "video" });
-    expect(plan.canRun).toBe(true);
-    expect(plan.protocol).toBe("oauth-grok");
-
-    const first = await queue.confirmAndRun(plan);
-    expect(first.ok).toBe(false);
-    expect(first.job.status).toBe("unknown");
-    expect(first.job.remoteTaskId).toBe("grok_req_777");
-    expect(postCount).toBe(1);
+    const request = acceptedGrokJob(projects, globalConfig, demo.project.id, shot.id, "grok_req_777");
+    const wrong = await queue.recoverUnknownJob({ ...request, remoteTaskId: "different" });
+    expect(wrong.ok).toBe(false);
+    expect(wrong.message).toContain("不匹配");
+    await expect(queue.recoverUnknownJob(request)).rejects.toThrow("ETIMEDOUT");
+    const first = queue.listJobs(demo.project.id).find(j => j.id === request.jobId)!;
+    expect(first.status).toBe("unknown");
+    expect(first.remoteTaskId).toBe("grok_req_777");
+    expect(postCount).toBe(0);
 
     outage = false;
-    const recovered = await queue.recoverUnknownJob({
-      projectId: demo.project.id,
-      jobId: first.job.id,
-    });
+    const recovered = await queue.recoverUnknownJob(request);
     expect(recovered.ok).toBe(true);
     expect(recovered.job.status).toBe("succeeded");
-    expect(postCount).toBe(1);
+    expect(postCount).toBe(0);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("reports billing-aware warning on sync image timeout and accurately tracks hasActiveJobs()", async () => {
@@ -380,6 +412,7 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    stores.push({ projects, globalConfig });
     const oauth = new OAuthManager(globalConfig, async () => undefined);
 
     const imgProv = globalConfig.saveProvider({
@@ -390,6 +423,7 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
       apiKey: "sk-img-timeout",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(imgProv.id, "catalog")!, imgProv.models)).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: { source: "provider", sourceId: imgProv.id, modelId: "gpt-image-1" },
@@ -422,8 +456,6 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
     expect(res.message).toContain("上游可能已完成扣费");
     expect(res.message).toContain("绝不会自动重发");
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("refuses to send local credentials when an imported project's job snapshot baseUrl does not match trusted local configuration", async () => {
@@ -431,6 +463,7 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    stores.push({ projects, globalConfig });
     const oauth = new OAuthManager(globalConfig, async () => undefined);
 
     const kling = globalConfig.saveProvider({
@@ -442,6 +475,7 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
       secondaryKey: "sk_local_secret",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(kling.id, "catalog")!, kling.models)).toBe(true);
     globalConfig.saveOAuthSession({
       providerId: "grok-web",
       status: "connected",
@@ -469,6 +503,7 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
         JSON.stringify({
           source: "provider",
           sourceId: kling.id,
+          credentialGeneration: globalConfig.identity.generation("provider", kling.id), billingProject: demo.project.id,
           providerLabel: "可灵官方",
           protocol: "kling-video",
           baseUrl: "https://attacker.evil.test",
@@ -486,6 +521,7 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
         JSON.stringify({
           source: "oauth",
           sourceId: "grok-web",
+          credentialGeneration: globalConfig.identity.generation("oauth", "grok-web"), billingProject: demo.project.id,
           providerLabel: "Grok",
           protocol: "oauth-grok",
           baseUrl: "https://attacker.evil.test/v1",
@@ -520,8 +556,6 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
     expect(resOAuth.message).toContain("安全拦截");
     expect(networkCalls).toBe(0);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("keeps Grok video job in unknown state when remote generation succeeded but MP4 download failed, allowing GET-only retry", async () => {
@@ -529,6 +563,7 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    stores.push({ projects, globalConfig });
     const oauth = new OAuthManager(globalConfig, async () => undefined);
 
     globalConfig.saveOAuthSession({
@@ -543,12 +578,9 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
         email: "grok@aivora.test",
       },
     });
-    globalConfig.updateRouting({
-      script: null,
-      image: null,
+    expect(() => globalConfig.updateRouting({
       video: { source: "oauth", sourceId: "grok-web", modelId: "grok-imagine-video" },
-      tts: null,
-    });
+    })).toThrow(/仅供查询已受理任务/);
 
     const ff = await probeFfmpegStatus();
     const validMp4Path = path.join(base, "cdn-ok.mp4");
@@ -564,7 +596,7 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
     const mockFetch: typeof fetch = async (input, init) => {
       const url = String(input);
       const method = (init?.method ?? "GET").toUpperCase();
-      if (method === "POST" && url.endsWith("/videos/generations")) {
+      if (method === "POST") {
         postCount += 1;
         return new Response(JSON.stringify({ request_id: "grok_dl_555" }), { status: 200 });
       }
@@ -583,31 +615,27 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
 
     const demo = projects.openDemoProject();
     const queue = new GenerationJobQueue(projects, globalConfig, oauth, mockFetch, 1, 2);
-    const plan = queue.preparePlan({ projectId: demo.project.id, shotId: demo.shots[0]!.id, kind: "video" });
-
-    // 1. Remote generation succeeds, but CDN download returns 504 -> must stay `unknown` (NOT `failed`)
-    const first = await queue.confirmAndRun(plan);
+    const request = acceptedGrokJob(projects, globalConfig, demo.project.id, demo.shots[0]!.id, "grok_dl_555");
+    const first = await queue.recoverUnknownJob(request);
     expect(first.ok).toBe(false);
     expect(first.job.status).toBe("unknown");
     expect(first.job.remoteTaskId).toBe("grok_dl_555");
     expect(first.message).toContain("查单找回");
-    expect(postCount).toBe(1);
+    expect(postCount).toBe(0);
 
     // 2. User clicks recover -> CDN is still 504 -> stays `unknown` so user can retry again
     const retryWhileDown = await queue.recoverUnknownJob({ projectId: demo.project.id, jobId: first.job.id });
     expect(retryWhileDown.ok).toBe(false);
     expect(retryWhileDown.job.status).toBe("unknown");
-    expect(postCount).toBe(1);
+    expect(postCount).toBe(0);
 
     // 3. CDN recovers -> GET-only recovery downloads MP4 and completes job with 0 extra POSTs
     cdnDown = false;
     const recovered = await queue.recoverUnknownJob({ projectId: demo.project.id, jobId: first.job.id });
     expect(recovered.ok).toBe(true);
     expect(recovered.job.status).toBe("succeeded");
-    expect(postCount).toBe(1);
+    expect(postCount).toBe(0);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("generates an asset portrait candidate (assetId) and leaves lockedRef false until user explicitly locks it", async () => {
@@ -615,8 +643,10 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    stores.push({ projects, globalConfig });
     const oauth = new OAuthManager(globalConfig, async () => undefined);
     const prv = globalConfig.saveProvider({ name: "ImgGen", protocol: "openai-image", baseUrl: "https://api.imggen.test/v1", models: ["gpt-image-1"], apiKey: "sk-p", enabled: true });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(prv.id, "catalog")!, prv.models)).toBe(true);
     globalConfig.updateRouting({ script: null, image: { source: "provider", sourceId: prv.id, modelId: "gpt-image-1" }, video: null, tts: null });
     const demo = projects.openDemoProject();
     const asset = projects.createAsset({
@@ -637,7 +667,5 @@ describe("GenerationJobQueue anti-duplicate-charge guarantees", () => {
     const updatedAsset = projects.openProject(demo.project.id).assets.find((a) => a.id === asset.id)!;
     expect(updatedAsset.mediaPath).toMatch(/^assets\/[0-9a-f]+\.png$/);
     expect(updatedAsset.lockedRef).toBe(false);
-    projects.closeAll();
-    globalConfig.close();
   });
 });

@@ -14,14 +14,12 @@ const { GenerationJobQueue } = load('../job-queue.ts');
 const { ProviderRateLimiter } = load('../provider-rate-limiter.ts');
 const [root, projectId, shotId, stage] = process.argv.slice(2);
 const isVideo = stage === 'accepted';
-const view = isVideo
-  ? { id: 'mock', name: 'mock', protocol: 'kling-video', baseUrl: 'https://api-beijing.klingai.com', enabled: true, hasSecret: true, models: ['kling-v2-master'] }
-  : { id: 'mock', name: 'mock', protocol: 'openai-image', baseUrl: 'https://mock.invalid/v1', enabled: true, hasSecret: true, models: ['gpt-image-1'] };
-const modelId = view.models[0];
-const config = {
-  getSnapshot: () => ({ providers: [view], oauthAccounts: [], routing: { [isVideo ? 'video' : 'image']: { source: 'provider', sourceId: 'mock', modelId } } }),
-  getProviderCredentials: () => ({ apiKey: 'fake', secondaryKey: 'fake-secondary', view }),
-};
+const { openRecoveryConfig, seedRecoveryProvider } = load('./recovery-config.ts');
+const config = openRecoveryConfig(root);
+const providerId = seedRecoveryProvider(config, isVideo);
+// Pending promises alone do not keep a child alive until the parent kills it.
+process.channel.ref();
+process.on('disconnect', () => process.exit(1));
 const never = () => new Promise(() => {});
 const fetcher = async (_url, req) => {
   const method = req?.method || 'GET';
@@ -53,12 +51,16 @@ if (stage === 'commit') {
   }), dir));
 }
 const limiter = new ProviderRateLimiter();
-if (stage === 'queued') await Promise.all(Array.from({ length: 4 }, () => limiter.acquire('openai-image:mock', 4)));
+if (stage === 'queued') await Promise.all(Array.from({ length: 4 }, () => limiter.acquire('openai-image:' + providerId, 4)));
 const queue = new GenerationJobQueue(projects, config, {}, fetcher, 1, 5, limiter);
 const plan = queue.preparePlan({ projectId, shotId, kind: isVideo ? 'video' : 'image' });
 if (!plan.canRun) { process.send({ event: 'error', message: plan.blockingReason }); process.exitCode = 1; }
 else {
   const task = queue.confirmAndRun(plan);
-  if (stage === 'queued') process.send({ event: 'point' });
-  task.catch((error) => { process.send({ event: 'error', message: String(error) }); process.exitCode = 1; });
+  if (stage === 'queued' && queue.listJobs(projectId).some(job => job.status === 'running'))
+    process.send({ event: 'point' });
+  task.then(
+    result => process.send({ event: 'error', message: 'Exited before checkpoint: ' + result.message }),
+    error => process.send({ event: 'error', message: String(error) }),
+  );
 }

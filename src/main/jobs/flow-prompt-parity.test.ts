@@ -41,6 +41,8 @@ function withShotFixture(verify: (fixture: {
       baseUrl: "https://generativelanguage.googleapis.com", models: [model],
       apiKey: "test-video-plan-only", enabled: true,
     });
+    const catalog = globalConfig.getProviderCredentials(provider.id, "catalog")!;
+    expect(globalConfig.saveProviderModelsIfUnchanged(catalog, provider.models)).toBe(true);
     globalConfig.updateRouting({
       script: null, image: null, video: { source: "provider", sourceId: provider.id, modelId: model }, tts: null,
     });

@@ -49,6 +49,10 @@ function setup() {
     name: "image", protocol: "openai-image", baseUrl: "https://image.invalid/v1",
     apiKey: "fake", models: ["gpt-image-1"], enabled: true,
   });
+  for (const source of [provider, image]) {
+    const catalog = globalConfig.getProviderCredentials(source.id, "catalog")!;
+    expect(globalConfig.saveProviderModelsIfUnchanged(catalog, source.models)).toBe(true);
+  }
   globalConfig.updateRouting({
     script: { source: "provider", sourceId: provider.id, modelId },
     image: { source: "provider", sourceId: image.id, modelId: image.models[0]! },

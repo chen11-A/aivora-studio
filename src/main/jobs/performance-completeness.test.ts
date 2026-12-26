@@ -77,6 +77,9 @@ it("invalidates an approved plan on late beat or constraint edits and shows the 
       name: "offline", protocol: "gemini-official", purpose: "video-only", baseUrl: GEMINI_OFFICIAL_BASE_URL,
       apiKey: "offline-only", models: [GEMINI_OMNI_VIDEO_MODEL], enabled: true,
     });
+    const catalog = config.getProviderCredentials(provider.id, "catalog");
+    expect(catalog).toBeTruthy();
+    expect(config.saveProviderModelsIfUnchanged(catalog!, provider.models)).toBe(true);
     config.updateRouting({
       video: { source: "provider", sourceId: provider.id, modelId: GEMINI_OMNI_VIDEO_MODEL },
       image: null, script: null, tts: null,

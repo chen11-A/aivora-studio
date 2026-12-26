@@ -72,7 +72,11 @@ for (const change of ["bgm", "episode-subtitles", "both", "mcp", "job", "front",
           expect(db.get("SELECT scene_id FROM shots WHERE id=?", shotId)).toEqual(scene);
         }
         const before = rows();
-        expect(undo).toThrow(/撤销拆镜/);
+        if (change === "wrong-project") {
+          expect(undo).toThrow("目标镜头不存在或不属于当前作品。");
+        } else {
+          expect(undo).toThrow(/撤销拆镜/);
+        }
         expect(rows()).toEqual(before);
       });
     } finally { store.closeAll(); rmSync(root,{recursive:true,force:true}); }

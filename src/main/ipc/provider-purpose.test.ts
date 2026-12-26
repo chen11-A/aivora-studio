@@ -146,7 +146,7 @@ it("enforces video-only scope, music exclusion, and ChatGPT script-only routing"
   ).toThrow();
 
   // Video-only provider cannot serve music models; general Gemini provider with lyria can
-  expect(isMusicProviderModel({ ...limited, models: ["lyria-3.5"] }, "lyria-3.5")).toBe(false);
+  expect(isMusicProviderModel({ ...limited, models: ["lyria-3.5"], catalogModels: ["lyria-3.5"] }, "lyria-3.5")).toBe(false);
   const general = globalConfig.saveProvider({
     name: "通用 Gemini",
     protocol: "gemini-official",
@@ -156,7 +156,13 @@ it("enforces video-only scope, music exclusion, and ChatGPT script-only routing"
     enabled: true,
     apiKey: "test-general",
   });
-  expect(isMusicProviderModel(general, "lyria-3.5")).toBe(true);
+  expect(isMusicProviderModel(general, "lyria-3.5")).toBe(false);
+  for (const provider of [limited, general]) {
+    const catalog = globalConfig.getProviderCredentials(provider.id, "catalog")!;
+    expect(globalConfig.saveProviderModelsIfUnchanged(catalog, provider.models)).toBe(true);
+  }
+  const verified = globalConfig.getSnapshot().providers.find(p => p.id === general.id)!;
+  expect(isMusicProviderModel(verified, "lyria-3.5")).toBe(true);
 
   // ChatGPT OAuth only allows script models and never auto-routes media capabilities
   expect(isChatGptScriptModel("gpt-5")).toBe(true);
@@ -168,8 +174,10 @@ it("enforces video-only scope, music exclusion, and ChatGPT script-only routing"
     providerId: "chatgpt-web",
     status: "connected",
     accountLabel: "test",
-    sessionPayload: null,
+    // Identity and directory are known, but the session intentionally has no access token.
+    sessionPayload: { clientId: "test_registration", subject: "test-user", email: null },
     models: ["gpt-5", "gpt-image-1"],
+    catalog: { names: { "gpt-5": "GPT-5" }, listedCount: 2, fetchedAt: new Date().toISOString() },
   });
   const chatgptAccount = globalConfig.getSnapshot().oauthAccounts.find((a) => a.providerId === "chatgpt-web");
   expect(chatgptAccount?.status).toBe("connected");

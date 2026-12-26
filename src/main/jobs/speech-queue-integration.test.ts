@@ -27,6 +27,8 @@ it.each(["success", "timeout", "interrupted", "assembled", "single-conflict", "s
       apiKey: "key",
       enabled: true,
     });
+    const catalog = config.getProviderCredentials(provider.id, "catalog")!;
+    expect(config.saveProviderModelsIfUnchanged(catalog, provider.models, ["nova", "onyx"])).toBe(true);
     config.updateRouting({
       script: null,
       image: null,

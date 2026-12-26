@@ -33,6 +33,9 @@ function createQueueHarness() {
     models: ["gpt-image-1"],
     enabled: true,
   });
+  const catalog = globalConfig.getProviderCredentials(provider.id, "catalog");
+  expect(catalog).toBeTruthy();
+  expect(globalConfig.saveProviderModelsIfUnchanged(catalog!, provider.models)).toBe(true);
   globalConfig.updateRouting({
     script: null,
     image: { source: "provider", sourceId: provider.id, modelId: "gpt-image-1" },

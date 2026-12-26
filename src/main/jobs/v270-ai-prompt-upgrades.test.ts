@@ -320,6 +320,11 @@ describe("v2.7.0 AI Video Prompt Upgrades (5-part suite)", () => {
       enabled: true,
     });
 
+    for (const saved of [klingProv, seedanceProv, imgProv]) {
+      const catalog = globalConfig.getProviderCredentials(saved.id, "catalog");
+      expect(catalog).toBeTruthy();
+      expect(globalConfig.saveProviderModelsIfUnchanged(catalog!, saved.models)).toBe(true);
+    }
     globalConfig.updateRouting({
       script: null,
       image: { source: "provider", sourceId: imgProv.id, modelId: "gpt-image-1" },

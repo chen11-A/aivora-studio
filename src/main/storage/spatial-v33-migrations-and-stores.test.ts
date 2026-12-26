@@ -641,6 +641,8 @@ describe("R56 Motion Executor, Overlay Authorization, Take/Hash Invalidation & P
       models: ["doubao-seedance-2-0-260128"],
       enabled: true,
     });
+    const catalog = globalConfig.getProviderCredentials(prov.id, "catalog")!;
+    expect(globalConfig.saveProviderModelsIfUnchanged(catalog, prov.models)).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: null,
@@ -713,6 +715,11 @@ describe("R56 Motion Executor, Overlay Authorization, Take/Hash Invalidation & P
 
     const allowedPlan = queue.preparePlan({ projectId, shotId, kind: "video" });
     expect(allowedPlan.canRun, allowedPlan.blockingReason ?? "").toBe(true);
+    expect(allowedPlan.modelId).toBe("doubao-seedance-2-0-260128");
+    expect(allowedPlan.outbound?.recipient).toBe("https://example.test");
+    expect(JSON.parse(allowedPlan.providerSnapshotJson)).toMatchObject({
+      sourceId: prov.id, billingProject: projectId, credentialGeneration: globalConfig.identity.generation("provider", prov.id),
+    });
     expect(queue.detectPlanDrift(allowedPlan).drifted).toBe(false);
 
     // 4. Tamper video file on disk -> media hash changes -> integrity fails, drift detected, new plan blocked!

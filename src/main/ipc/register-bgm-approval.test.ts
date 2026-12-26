@@ -54,6 +54,10 @@ function setup() {
   };
   const general = globalConfig.saveProvider(common);
   const other = globalConfig.saveProvider({ ...common, apiKey: "fake-other" });
+  for (const provider of [limited, general, other]) {
+    const catalog = globalConfig.getProviderCredentials(provider.id, "catalog")!;
+    expect(globalConfig.saveProviderModelsIfUnchanged(catalog, provider.models)).toBe(true);
+  }
   const { project } = projects.createProject({ name: "不得随配乐发送的工程标题", aspectRatio: "16:9" });
   const projectId = project.id;
   const input = { projectId, providerId: general.id, modelId: "lyria-3.5", prompt: "测试文本" };

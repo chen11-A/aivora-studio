@@ -101,6 +101,8 @@ function setupSpeech(baseUrl = gemini, model = modelId) {
   const provider = cfg.saveProvider({
     name: "配音测试", protocol: "gemini-official", baseUrl, models: [model], apiKey: input.apiKey, enabled: true,
   });
+  const catalog = cfg.getProviderCredentials(provider.id, "catalog")!;
+  expect(cfg.saveProviderModelsIfUnchanged(catalog, provider.models)).toBe(true);
   cfg.updateRouting({
     script: null, image: null, video: null, tts: { source: "provider", sourceId: provider.id, modelId: model },
   });
@@ -151,10 +153,16 @@ describe("读法与台词隔离", () => {
     expect(subtitles.srt + subtitles.ass).not.toContain(style);
     const selected = resolveEffectiveSpeechTake(shot, reopened.takes, reopened.assets);
     expect(selected.status).toEqual({ state: "ready", label: "已配音" });
-    expect(parseSpeechSnapshot(selected.take?.promptSnapshot)).toEqual({ voiceId: "zh_female_crisp", text, speechStyle: style });
+    expect(parseSpeechSnapshot(selected.take?.promptSnapshot)).toEqual({
+      voiceId: "zh_female_crisp", text, speechStyle: style,
+      owner: { speaker: "林晚", speakerAssetId: shot.speakerAssetId },
+    });
 
+    const pending = prepare();
+    expect(pending.canRun, pending.blockingReason ?? "").toBe(true);
     projects.updateShot({ projectId, shotId, speechStyle: "" });
-    await expect(queue.confirmAndRun(current)).rejects.toThrow(/读法/);
+    await expect(queue.confirmAndRun(pending)).rejects.toThrow(/读法/);
+    await expect(queue.confirmAndRun(current)).rejects.toThrow(/已过期/);
     const changed = projects.openProject(projectId);
     const kept = resolveEffectiveSpeechTake(changed.shots[0]!, changed.takes, changed.assets);
     expect(kept.status.styleChanged).toBe(true);

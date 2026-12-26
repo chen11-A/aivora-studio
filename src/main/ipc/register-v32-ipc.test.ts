@@ -247,6 +247,11 @@ describe("v3.2 unified IPC contract & round-trip wiring", () => {
     }) as { encryptedDetected: boolean; fallbackSuggested: string | null };
     expect(jyCheck.encryptedDetected).toBe(true);
     expect(jyCheck.fallbackSuggested).toBe("fcpxml_srt");
+    expect(jyCheck).toMatchObject({ ok: false, matchedShots: 0, diffs: [] });
+    writeFileSync(path.join(encryptedDraftDir, "draft_content.json"), JSON.stringify({ tracks: [] }));
+    await expect(handlers.get(IPC_CHANNELS.INSPECT_JIANYING_DRAFT_DIFF)!(event, {
+      projectId: project.id, episodeId: epId, draftDir: encryptedDraftDir,
+    })).rejects.toThrow("占位画面");
 
     const interrupted = await handlers.get(IPC_CHANNELS.LIST_INTERRUPTED_DIRECTOR_SCENES)!(event, {
       projectId: project.id,

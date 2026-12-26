@@ -58,6 +58,8 @@ it("打开任务抽屉不应把正在进行的改编和配乐标为中断；真�
     name: "本地替身", protocol: "gemini-official", baseUrl: "https://generativelanguage.googleapis.com",
     models: ["gemini-2.5-pro", "lyria-3.5"], apiKey: "test-only", enabled: true,
   });
+  const catalog = globalConfig.getProviderCredentials(provider.id, "catalog")!;
+  expect(globalConfig.saveProviderModelsIfUnchanged(catalog, provider.models)).toBe(true);
   globalConfig.updateRouting({
     script: { source: "provider", sourceId: provider.id, modelId: "gemini-2.5-pro" },
     image: null, video: null, tts: null,
@@ -140,6 +142,8 @@ it("任务完成写入失败时同一事务回滚候选和结算，保留已请�
     name: "本地替身", protocol: "openai-image", baseUrl: "https://api.openai.test/v1",
     models: ["gpt-image-1"], apiKey: "test-only", enabled: true,
   });
+  const catalog = globalConfig.getProviderCredentials(provider.id, "catalog")!;
+  expect(globalConfig.saveProviderModelsIfUnchanged(catalog, provider.models)).toBe(true);
   globalConfig.updateRouting({
     script: null, image: { source: "provider", sourceId: provider.id, modelId: "gpt-image-1" },
     video: null, tts: null,

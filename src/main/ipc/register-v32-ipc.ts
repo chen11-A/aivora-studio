@@ -20,6 +20,7 @@ import {
   inspectJianyingDraftDiff,
 } from "../media/jianying-roundtrip";
 import { prepareJianyingClock } from "../media/jianying-clock";
+import { detectJianyingDraftFormat } from "../media/jianying-format";
 import { runEpisodeOverseasQc } from "../media/overseas-qc";
 import {
   listInterruptedDirectorScenes,
@@ -95,6 +96,14 @@ export function registerV32IpcHandlers(deps: V32IpcDeps): void {
   handle(
     IPC_CHANNELS.INSPECT_JIANYING_DRAFT_DIFF,
     async (input: { projectId: string; episodeId: string; draftDir: string }) => {
+      // Encrypted drafts have no readable timeline. Preserve the safe fallback even in a draft project.
+      if (detectJianyingDraftFormat(input.draftDir).kind === "encrypted_v6_or_later") {
+        const blocked = deps.projects.withProjectDb(input.projectId, (db, projectDir) =>
+          inspectJianyingDraftDiff({ db, projectDir, projectId: input.projectId,
+            episodeId: input.episodeId, draftDir: input.draftDir }));
+        // If the directory changed between reads, never return a plaintext diff without a verified clock.
+        if (blocked.encryptedDetected && !blocked.ok) return blocked;
+      }
       const clock = await prepareJianyingClock(deps.projects, input);
       return deps.projects.withProjectDb(input.projectId, (db, dirPath) =>
         inspectJianyingDraftDiff({

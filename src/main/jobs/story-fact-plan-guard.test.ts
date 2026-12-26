@@ -42,6 +42,11 @@ function createHarness() {
     models: ["gpt-4o-mini-tts"],
     enabled: true,
   });
+  for (const saved of [imgProvider, ttsProvider]) {
+    const catalog = globalConfig.getProviderCredentials(saved.id, "catalog");
+    expect(catalog).toBeTruthy();
+    expect(globalConfig.saveProviderModelsIfUnchanged(catalog!, saved.models)).toBe(true);
+  }
   globalConfig.updateRouting({
     script: null,
     image: { source: "provider", sourceId: imgProvider.id, modelId: "gpt-image-1" },

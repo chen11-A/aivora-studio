@@ -23,6 +23,7 @@ import { makeDistinctColorPng, sampleCenterRgb } from "./last-ferry-e2e-fixture"
 import { expectMissingSceneBlocked, expectMixedEndingCoverage, expectPostAdoptTimelineInvariance, expectPreviewKeepsAudio } from "./last-ferry-followup-assertions";
 
 const tempDirs: string[] = [];
+const closeStores: Array<() => void> = [];
 
 const mockVault = {
   isAvailable: () => true,
@@ -31,6 +32,8 @@ const mockVault = {
 };
 
 afterEach(() => {
+  // Close SQLite handles before removing the fixture, even on an early assertion failure.
+  while (closeStores.length) closeStores.pop()!();
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -345,7 +348,9 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
     const base = mkdtempSync(path.join(tmpdir(), "aivora-gpt-fix3-"));
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
+    closeStores.push(() => projects.closeAll());
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    closeStores.push(() => globalConfig.close());
     const oauth = new OAuthManager(globalConfig, async () => undefined);
 
     const gemProv = globalConfig.saveProvider({
@@ -356,6 +361,8 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
       apiKey: "AIzaTestKey",
       enabled: true,
     });
+    const catalog = globalConfig.getProviderCredentials(gemProv.id, "catalog")!;
+    expect(globalConfig.saveProviderModelsIfUnchanged(catalog, gemProv.models)).toBe(true);
     globalConfig.updateRouting({
       script: { source: "provider", sourceId: gemProv.id, modelId: "gemini-2.5-pro" },
       image: null,
@@ -407,6 +414,7 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
       new Response(
         JSON.stringify({
           outputs: [{ type: "text", text: nextModelReply }],
+          usage: { total_input_tokens: 1200, total_output_tokens: 640, total_tokens: 1840 },
         }),
         { status: 200 },
       );
@@ -491,9 +499,6 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
     expect(commaProp.proposal?.grounding?.endingCovered).toBe(true);
     expect(commaProp.proposal?.grounding?.missingDialogues).toEqual([]);
     expect(director.applyProposal({ projectId, episodeId, proposal: commaProp.proposal! }).ok).toBe(true);
-
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("Fix 4: routes Cloud PC remote API calls through Chromium net.fetch (with cross-realm FormData & zero duplicate POSTs) while keeping loopback direct", async () => {
