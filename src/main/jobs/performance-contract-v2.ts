@@ -180,16 +180,11 @@ function resolveSpeechContractForShot(
   speechTurns?: NonNullable<LockedGenerationInput["speechTurns"]>;
 } {
   let preparedTurns: LockedSpeechTurn[] | undefined;
-  const hasExplicitMultiTurns = (shot.dialogueTurns?.length ?? 0) > 1;
   if (shot.dialogueTurns && shot.dialogueTurns.length > 0) {
     try {
       preparedTurns = prepareSpeechTurns(shot, workspace.assets);
     } catch (err) {
-      if (hasExplicitMultiTurns) {
-        return {
-          blockingReason: err instanceof Error ? err.message : "逐句对白绑定无效",
-        };
-      }
+      return { blockingReason: err instanceof Error ? err.message : "逐句对白绑定无效" };
     }
   }
 

@@ -14,9 +14,16 @@ export type LockedSpeechTurn = {
 
 const comparable = (text: string) => text.replace(/[\s\p{P}\p{S}]/gu, "");
 
+/** Legacy rows remain editable, but an invalid explicit ID must not fall back to a namesake's voice. */
+export function invalidShotSpeaker(shot: Pick<Shot, "speaker" | "speakerAssetId">, assets: Asset[]): boolean {
+  return Boolean(shot.speakerAssetId) && !assets.some(
+    actor => actor.kind === "character" && actor.id === shot.speakerAssetId && actor.name.trim() === shot.speaker.trim(),
+  );
+}
+
 /** Resolve every speaker and voice before any paid request. Ambiguity never falls back to a default voice. */
 export function prepareSpeechTurns(
-  shot: Pick<Shot, "dialogue" | "dialogueTurns">,
+  shot: Pick<Shot, "dialogue" | "dialogueTurns"> & Partial<Pick<Shot, "speaker" | "speakerAssetId">>,
   assets: Asset[],
 ): LockedSpeechTurn[] {
   const turns = shot.dialogueTurns ?? [];
@@ -40,6 +47,12 @@ export function prepareSpeechTurns(
     const actor = candidates[0]!;
     if (turn.speaker.trim() && turn.speaker.trim() !== actor.name) {
       throw new Error(`对白「${turn.id}」的角色名称与身份不一致`);
+    }
+    if (turns.length === 1 && (
+      (shot.speakerAssetId && actor.id !== shot.speakerAssetId) ||
+      (shot.speaker?.trim() && actor.name.trim() !== shot.speaker.trim())
+    )) {
+      throw new Error("单句角色与镜头说话人不一致，请重新确认");
     }
     if (!actor.voiceId?.trim()) {
       throw new Error(`角色「${actor.name}」尚未绑定声线`);

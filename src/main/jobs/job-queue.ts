@@ -228,16 +228,12 @@ export class GenerationJobQueue {
       throw new PlanDriftError(drift.reasons);
     }
 
-    if (plan.kind === "speech") {
-      const turnCount = ws.shots.find(s => s.id === plan.shotId)?.dialogueTurns?.length ?? 0;
-      if (plan.lockedInput.speechTurns?.length) {
-        return executeQueuedMultiSpeech({
-          projects: this.projects, globalConfig: this.globalConfig, oauth: this.oauth, fetcher: this.fetcher,
-          plan, snapshot, jobId, rateLimiter: this.rateLimiter, activeInputHashes: this.activeInputHashes,
-          inFlightStates: this.inFlightStates,
-        });
-      }
-      if (turnCount > 1) throw new Error("逐句配音计划缺失，禁止使用单一声线代读，请重新准备。");
+    if (plan.kind === "speech" && plan.lockedInput.speechTurns?.length) {
+      return executeQueuedMultiSpeech({
+        projects: this.projects, globalConfig: this.globalConfig, oauth: this.oauth, fetcher: this.fetcher,
+        plan, snapshot, jobId, rateLimiter: this.rateLimiter, activeInputHashes: this.activeInputHashes,
+        inFlightStates: this.inFlightStates,
+      });
     }
     const tierSpec = plan.kind === "video"
       ? resolveVideoQualityTierSpec({
@@ -257,6 +253,10 @@ export class GenerationJobQueue {
     const ledgerEntry = this.projects.withProjectDb(plan.projectId, (db) =>
       db.transaction(() => {
         if (key) checkVideoRepeat(db, plan, key, origin === "batch", approvedJobId);
+        if (db.get("SELECT 1 FROM budget_ledger WHERE dispatch_id = ?", plan.idempotencyKey)) {
+          throw new Error(lockedModelAvailability(this.globalConfig, snapshot, plan.kind) ??
+            "这份计划已提交过，请核对任务记录并重新准备。");
+        }
         const entry = authorizeAndReserveBudget(db, {
           projectId: plan.projectId,
           jobId,

@@ -157,3 +157,26 @@ it("does not require a key for an existing local worker and keeps ordinary new c
   await submit();
   expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: true, apiKey: "synthetic-A" }));
 });
+
+it.each(["success", "failure"])("ignores late %s when a draft changes destination", async (outcome) => {
+  let finish!: () => void;
+  save.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+    finish = () => outcome === "success" ? resolve() : reject(new Error("obsolete destination"));
+  }));
+  edit();
+  type("url-input", fixed);
+  type("key-input", "synthetic-A");
+  await submit();
+  expect(save).toHaveBeenCalledOnce();
+  type("url-input", "https://second.invalid");
+  expect(field("key-input").value).toBe("");
+  type("key-input", "synthetic-B");
+  await act(async () => finish());
+  expect(cancel).not.toHaveBeenCalled();
+  expect(host.textContent).not.toContain("obsolete destination");
+  expect(field("key-input").value).toBe("synthetic-B");
+  await submit();
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({
+    baseUrl: "https://second.invalid", apiKey: "synthetic-B", enabled: false,
+  }));
+});

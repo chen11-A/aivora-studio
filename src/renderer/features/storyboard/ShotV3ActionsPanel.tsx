@@ -28,6 +28,7 @@ export function ShotV3ActionsPanel(props: Parameters<typeof useShotV3ActionsPane
           <input
             type="checkbox"
             data-testid="shot-draft-quality"
+            aria-describedby="shot-draft-billing"
             checked={draft}
             onChange={(e) =>
               void editShot({
@@ -39,6 +40,10 @@ export function ShotV3ActionsPanel(props: Parameters<typeof useShotV3ActionsPane
           {omni ? "草稿 360p（取消勾选用 720p）" : "草稿快验（画质见提交前预览）"}
         </label>
       </div>
+
+      <p id="shot-draft-billing" className="text-[10px] text-[var(--text-secondary)]">
+        本地播放和导出预览不调用生成服务。在线生成草稿也可能计费，提交前请核对执行方和费用。
+      </p>
 
       {reviewVideoUrl && (
         <div className="border-t border-[var(--border-subtle)] pt-2">

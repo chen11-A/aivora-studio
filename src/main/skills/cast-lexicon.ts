@@ -3,6 +3,7 @@ import { NON_CHARACTER_META_HEADER_RE } from "../../shared/story-intake";
 export { NON_CHARACTER_META_HEADER_RE };
 
 export const SPEECH_ACTION_SUFFIXES = [
+  "又说道", "又问道", "又说", "又问", "又答",
   "低声催促道", "沉声问道", "咬牙低吼道", "冷笑一声", "叹了口气", "顿了顿",
   "轻声说", "低声问", "沉声道", "冷声道", "淡声道", "急声道", "厉声道",
   "朗声道", "怒喝道", "高声喊", "轻声问", "柔声道", "微笑道", "苦笑道",

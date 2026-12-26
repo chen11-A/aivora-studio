@@ -2,7 +2,7 @@ import { evaluateFirstLastFeasibility } from "../../shared/first-last-feasibilit
 import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "../../shared/script-sync";
 import { buildPreprodChecks } from "./preprod-check-summary";
 import { firstFrameCriticalBlock } from "./first-frame-critical-review";
-import { prepareSpeechTurns } from "./speech-turn-plan";
+import { invalidShotSpeaker, prepareSpeechTurns } from "./speech-turn-plan";
 import { quotePaidAction } from "./budget-pricing";
 import { COMPOSITION_TRIAL_LABEL } from "../../shared/types/spatial-stage";
 import { checkTailInput } from "./tail-input-check";
@@ -221,6 +221,8 @@ export function buildGenerationPlan(params: {
     const speechText = shot.dialogue.trim();
     if (!speechText) {
       blockingReason = "当前镜头没有台词文本，请先填写台词。";
+    } else if (invalidShotSpeaker(shot, ws.assets)) {
+      blockingReason = "说话人绑定失效或与角色名称不符，请重新选择角色。";
     } else if (shot.speakerStatus === "unconfirmed") {
       blockingReason =
         "当前镜头说话人为「待确认」，为防错配声线扣费已拦截配音；请先在分镜右侧确认说话人角色。";

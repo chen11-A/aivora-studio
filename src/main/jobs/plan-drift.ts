@@ -1,3 +1,4 @@
+import { invalidShotSpeaker } from "./speech-turn-plan";
 import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "../../shared/script-sync";
 import { firstFrameCriticalBlock } from "../jobs/first-frame-critical-review";
 import { COMPOSITION_TRIAL_LABEL } from "../../shared/types/spatial-stage";
@@ -116,6 +117,10 @@ export function detectGenerationPlanDrift(
   }
 
   if (plan.kind === "speech") {
+    if ((shot.dialogueTurns?.length ?? 0) !== (locked.speechTurns?.length ?? 0)) {
+      reasons.push("逐句对白轮次");
+    }
+    if (invalidShotSpeaker(shot, ws.assets)) reasons.push("说话人绑定");
     const curText = shot.dialogue.trim();
     const curVoice = resolveShotSpeechVoiceId(shot, ws.assets);
     if (curText !== locked.finalPrompt) reasons.push("台词");

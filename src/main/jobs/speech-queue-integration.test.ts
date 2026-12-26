@@ -8,7 +8,7 @@ import { probeFfmpegStatus, runMediaBinary } from "../media/ffmpeg-locator";
 import { GlobalConfigStore } from "../storage/global-store";
 import { ProjectStore } from "../storage/project-store";
 import { GenerationJobQueue } from "./job-queue";
-it.each(["success", "timeout", "interrupted", "assembled"])("queues A/B/A and guards paid turns across restarts (%s)", async (mode) => {
+it.each(["success", "timeout", "interrupted", "assembled", "single-conflict", "single-stale", "new-turn", "legacy-prop"])("queues A/B/A and guards speech identities and recovery (%s)", async (mode) => {
   const base = mkdtempSync(path.join(tmpdir(), "aivora-multi-speech-"));
   let projects = new ProjectStore(path.join(base, "ws"));
   const vault = createSecretVault({
@@ -88,6 +88,36 @@ it.each(["success", "timeout", "interrupted", "assembled"])("queues A/B/A and gu
       fetcher,
     );
     const projectId = ws.project.id;
+    if (mode === "single-conflict" || mode === "single-stale" || mode === "new-turn" || mode === "legacy-prop") {
+      const turn = { id: "solo", speaker: "沈砚", speakerAssetId: b.id, text: "灯亮吗？" };
+      projects.updateShot({ projectId, shotId, dialogue: turn.text, dialogueTurns: [] });
+      const original = queue.preparePlan({ projectId, shotId, kind: "speech" });
+      expect(original.canRun).toBe(true);
+      if (mode === "legacy-prop") {
+        const prop = projects.createAsset({ projectId, kind: "prop", name: a.name });
+        projects.withProjectDb(projectId, db => db.run(
+          "UPDATE shots SET speaker_asset_id=? WHERE id=?", prop.id, shotId,
+        ));
+        expect(projects.updateShot({ projectId, shotId, title: "保留" }).speakerAssetId).toBe(prop.id);
+        await expect(queue.confirmAndRun(original)).rejects.toThrow(/角色|说话人/);
+      } else if (mode === "single-stale") {
+        projects.withProjectDb(projectId, db => db.run(
+          "UPDATE shots SET dialogue_turns_json=? WHERE id=?",
+          JSON.stringify([{ ...turn, speaker: a.name, speakerAssetId: "deleted-id" }]), shotId,
+        ));
+      } else {
+        projects.updateShot({ projectId, shotId, dialogueTurns: [turn] });
+      }
+      if (mode === "new-turn") {
+        await expect(queue.confirmAndRun(original)).rejects.toThrow();
+      } else {
+        const changed = queue.preparePlan({ projectId, shotId, kind: "speech" });
+        expect(changed.canRun, JSON.stringify(changed.lockedInput.speechTurns)).toBe(false);
+        expect(changed.blockingReason).toMatch(/角色|说话人/);
+      }
+      expect(requests).toHaveLength(0);
+      return;
+    }
     const plan = queue.preparePlan({ projectId, shotId, kind: "speech" });
     expect(plan.blockingReason).toBeFalsy();
     expect(plan.lockedInput.speechTurns?.map((turn) => turn.voiceId)).toEqual(["nova", "onyx", "nova"]);
