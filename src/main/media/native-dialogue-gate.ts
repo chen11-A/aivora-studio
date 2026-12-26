@@ -5,6 +5,29 @@ import { probeMedia } from "./export-segment";
 import { runMediaBinary } from "./ffmpeg-locator";
 import { resolveConfinedMediaPath } from "./media-protocol";
 
+// Measure the exact trim in one decode. A peak alone incorrectly passes stationary hiss.
+// This conservative noise screen is not transcription or a test of intelligibility.
+const dialogueFilter = [
+  "aresample=16000", "highpass=f=120", "lowpass=f=3800", "asetnsamples=n=1600:p=0",
+  "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level+RMS_level",
+  "ametadata=mode=print", "volumedetect",
+].join(",");
+
+function stationaryNoise(log: string): boolean {
+  const values = (key: string) => Array.from(
+    log.matchAll(new RegExp("lavfi\\.astats\\.Overall\\." + key + "=(-?[0-9.]+|-inf)", "g")),
+    (m) => m[1] === "-inf" ? -Infinity : Number(m[1]),
+  );
+  const rms = values("RMS_level");
+  const peaks = values("Peak_level");
+  if (rms.length < 5 || peaks.length !== rms.length) return false;
+  const crest = peaks.map((peak, i) => peak - rms[i]!).sort((a, b) => a - b);
+  rms.sort((a, b) => a - b);
+  const low = rms[Math.floor(rms.length * 0.1)]!;
+  const high = rms[Math.ceil(rms.length * 0.9) - 1]!;
+  return high - low <= 2 && crest[Math.floor(crest.length / 2)]! >= 7;
+}
+
 /** Check the selected, trimmed source; an unused speech take must not stand in for native dialogue. */
 export async function validateNativeDialogueSources(input: {
   shots: Array<{ shot: Shot; take: Take | null; speechTake: Take | null }>;
@@ -15,7 +38,7 @@ export async function validateNativeDialogueSources(input: {
 }): Promise<string | null> {
   for (const { shot, take, speechTake: selectedSpeech } of input.shots) {
     const speechTake = shot.audioMode === "native_dialogue" ? null : selectedSpeech;
-    if (shot.dialogue.trim() && shot.audioMode === "tts_dub" && !speechTake) {
+    if (shot.dialogue.trim() && (shot.audioMode === "tts_dub" || shot.audioMode === "ambient_plus_vo") && !speechTake) {
       return `镜头「${shot.title}」选择了配音但没有可用对白配音，请先选择或生成配音。`;
     }
     if (shot.dialogue.trim() && speechTake) {
@@ -26,7 +49,8 @@ export async function validateNativeDialogueSources(input: {
         const end = shot.speechTrimEndSec;
         if (end != null && end <= offset) return `镜头「${shot.title}」的配音裁剪范围为空。`;
         const duration = end == null ? [] : ["-t", String(end - offset)];
-        const decoded = await runMediaBinary(input.ffmpegPath, ["-hide_banner", "-nostdin", "-ss", String(offset), "-i", speech, ...duration, "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-"], { signal: input.signal });
+        const decoded = await runMediaBinary(input.ffmpegPath, ["-hide_banner", "-nostdin", "-ss", String(offset), "-i", speech, ...duration, "-map", "0:a:0", "-af", dialogueFilter, "-f", "null", "-"], { signal: input.signal });
+        if (stationaryNoise(decoded.stderr)) return `镜头「${shot.title}」的配音疑似只有持续底噪，请检查对白。`;
         const peakText = /max_volume:\s*(-?\d+(?:\.\d+)?|-inf)\s*dB/i.exec(decoded.stderr)?.[1];
         const peak = peakText === "-inf" ? -Infinity : Number(peakText);
         if (!peakText || Number.isNaN(peak) || peak <= -70) return `镜头「${shot.title}」的配音没有检测到有效声音。`;
@@ -52,7 +76,8 @@ export async function validateNativeDialogueSources(input: {
       const win = resolveShotTrimWindow(shot);
       const start = voicedPreserved?.trimInSec ?? win.trimInSec;
       const duration = voicedPreserved ? voicedPreserved.trimOutSec - voicedPreserved.trimInSec : win.sourceDurationSec;
-      const decoded = await runMediaBinary(input.ffmpegPath, ["-hide_banner", "-nostdin", "-ss", String(start), "-i", source, "-t", String(duration), "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-"], { signal: input.signal });
+      const decoded = await runMediaBinary(input.ffmpegPath, ["-hide_banner", "-nostdin", "-ss", String(start), "-i", source, "-t", String(duration), "-map", "0:a:0", "-af", dialogueFilter, "-f", "null", "-"], { signal: input.signal });
+      if (stationaryNoise(decoded.stderr)) return `镜头「${shot.title}」的原声疑似只有持续底噪，请检查对白。`;
       const peakText = /max_volume:\s*(-?\d+(?:\.\d+)?|-inf)\s*dB/i.exec(decoded.stderr)?.[1];
       const peak = peakText === "-inf" ? -Infinity : Number(peakText);
       if (!peakText || Number.isNaN(peak) || peak <= -70) {

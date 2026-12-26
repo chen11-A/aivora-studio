@@ -64,6 +64,9 @@ export async function buildPreservedNativeAudioFromTake(params: {
 }): Promise<PreservedNativeAudio | null> {
   const { projectDir, shot, take, hasActiveSpeechTake } = params;
   if (shot.nativeAudioEnabled === false || !isVideoMediaPath(take.mediaPath)) return null;
+  // A muted native source is not an ambience stem. Reusing it would restore a second voice.
+  if (hasActiveSpeechTake && shot.audioMode !== "native_dialogue" &&
+      (shot.audioMode !== "ambient_plus_vo" || /^(STS 换声|Lip-Sync):/.test(take.promptSnapshot))) return null;
   const source = resolveConfinedMediaPath(projectDir, take.mediaPath);
   if (!source || !existsSync(source)) throw new Error("旧镜头视频不存在，无法保留原声");
   const ff = await probeFfmpegStatus();
@@ -187,7 +190,7 @@ export async function preserveShotOriginalAudioBeforeVideoSwap(params: {
       mode: "kept_speech_take",
       speechTakeId: activeSpeech.id,
       preservedNativeAudio: null,
-      note: "旧画面无内嵌音轨，已保留独立配音并静音新画面",
+      note: "已保留独立配音并静音新画面",
     };
   }
   return {

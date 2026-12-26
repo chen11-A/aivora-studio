@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { dialog, type BrowserWindow, type IpcMainInvokeEvent, type OpenDialogOptions } from "electron";
@@ -19,7 +19,8 @@ import { inspectShotVisuals } from "../media/visual-review-service";
 import { extractCleanWavForSts, muxVoiceSwappedAudioLossless } from "../media/voice-stem-prep";
 import { runLipSyncRequest, runMaskedImageInpaintRequest, runStsVoiceSwapRequest } from "../providers/dialogue-media-adapters";
 import { detectRasterImageMime } from "../providers/model-registry";
-import { saveContentAddressedBytes } from "../storage/cas-file";
+import { assertSeedVcCapability, probeSeedVcCapabilities } from "../providers/seed-vc-capabilities";
+import { saveContentAddressedBytes, sha256FileSyncChunked } from "../storage/cas-file";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
@@ -177,39 +178,58 @@ export function registerV3IpcHandlers(deps: {
     const vAbs = resolveConfinedMediaPath(ws.dirPath, videoTake.mediaPath);
     if (!vAbs || !existsSync(vAbs)) return { ok: false, message: "视频文件不存在。" };
     const charAsset = ws.assets.find((a) => a.id === (input.targetCharacterAssetId || shot.speakerAssetId));
-    const refAudioAbs = charAsset?.voiceProfile?.refAudioPath ? resolveConfinedMediaPath(ws.dirPath, charAsset.voiceProfile.refAudioPath) : null;
+    const protocol = creds.view.protocol;
+    if (!charAsset || charAsset.kind !== "character") return { ok: false, message: "请明确选择换声目标角色。" };
+    const voiceId = (charAsset.voiceProfile?.voiceId || charAsset.voiceId)?.trim();
+    if (protocol === "sts-elevenlabs" && !voiceId) return { ok: false, message: "请为换声角色配置 ElevenLabs 音色。" };
+    if (!binding.modelId.trim() || !creds.view.models.includes(binding.modelId)) return { ok: false, message: "请配置有效的换声模型。" };
+    const refAudioAbs = protocol === "sts-seedvc-worker" && charAsset.voiceProfile?.refAudioPath ? resolveConfinedMediaPath(ws.dirPath, charAsset.voiceProfile.refAudioPath) : null;
+    if (protocol === "sts-seedvc-worker" && (!refAudioAbs || !existsSync(refAudioAbs))) {
+      return { ok: false, message: "Seed-VC 需要目标角色的参考音频。" };
+    }
     const workDir = path.join(tmpdir(), `aivora-sts-${randomUUID().slice(0, 8)}`);
     mkdirSync(workDir, { recursive: true });
-    const protocol = creds.view.protocol;
     try {
+      const videoHash = sha256FileSyncChunked(vAbs);
+      if (videoTake.mediaSha256 && videoTake.mediaSha256 !== videoHash) throw new Error("原视频与选版指纹不一致，请重新导入。");
+      const source = path.join(workDir, "source-video");
+      copyFileSync(vAbs, source);
+      if (sha256FileSyncChunked(source) !== videoHash) throw new Error("复制期间视频已变化，请重新确认。");
+      const refVoiceWavBytes = refAudioAbs ? readFileSync(refAudioAbs) : undefined;
+      if (refVoiceWavBytes && !refVoiceWavBytes.length) throw new Error("参考音频为空。");
+      const refHash = refVoiceWavBytes ? createHash("sha256").update(refVoiceWavBytes).digest("hex") : null;
       const srcWav = path.join(workDir, "src.wav");
-      const prep = await extractCleanWavForSts({ videoAbsPath: vAbs, outputWavAbsPath: srcWav });
+      const prep = await extractCleanWavForSts({ videoAbsPath: source, outputWavAbsPath: srcWav });
       if (!prep.ok) return { ok: false, message: prep.message };
+      const service = { baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId };
+      const proof = protocol === "sts-seedvc-worker" ? await probeSeedVcCapabilities(service, fetcher) : null;
       return await runPaidMediaTool({
         ...deps, projectId: input.projectId, shot, capability: "sts", ...binding, creds,
-        inputSha256: createHash("sha256").update(`${videoTake.id}|${charAsset?.id ?? "def"}|${binding.modelId}`).digest("hex"),
+        inputSha256: createHash("sha256").update(JSON.stringify([videoTake.id, videoHash, refHash, charAsset.id, voiceId, protocol, binding.modelId])).digest("hex"),
         note: `镜头「${shot.title}」STS 换声`, files: [vAbs, ...(refAudioAbs ? [refAudioAbs] : [])],
         assertCurrent: (current, selected) => {
+          if (proof) assertSeedVcCapability(proof, service);
           if (resolveActiveVisualTake(selected, current.takes)?.id !== videoTake.id ||
+              sha256FileSyncChunked(vAbs) !== videoHash || (refAudioAbs && sha256FileSyncChunked(refAudioAbs) !== refHash) ||
               JSON.stringify(current.assets.find(a => a.id === charAsset?.id)) !== JSON.stringify(charAsset)) {
             throw new Error("视频或配音角色已变更，请重新确认。");
           }
         },
         execute: async onReceipt => {
           const swapped = await runStsVoiceSwapRequest({
-            protocol, baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, onReceipt,
-            voiceId: charAsset?.voiceProfile?.voiceId || charAsset?.voiceId || undefined,
+            protocol, ...service, onReceipt, voiceId, refVoiceWavBytes,
             sourceWavBytes: readFileSync(srcWav),
-            refVoiceWavBytes: refAudioAbs && existsSync(refAudioAbs) ? readFileSync(refAudioAbs) : undefined,
           }, fetcher);
           const swapAudioAbs = path.join(workDir, `swap.${swapped.ext}`);
           writeFileSync(swapAudioAbs, swapped.audioBytes);
           const muxOut = path.join(workDir, "out.mp4");
-          await muxVoiceSwappedAudioLossless({ videoAbsPath: vAbs, swappedAudioAbsPath: swapAudioAbs, outputVideoAbsPath: muxOut });
+          const mux = await muxVoiceSwappedAudioLossless({ videoAbsPath: source, swappedAudioAbsPath: swapAudioAbs, outputVideoAbsPath: muxOut });
+          if (!mux.ok || !mux.durationSec) throw new Error(mux.message);
+          const duration = mux.durationSec;
           const saved = saveContentAddressedBytes(ws.dirPath, readFileSync(muxOut), "mp4", "sts_");
           return () => ({
             mediaPath: saved.mediaPath,
-            takeId: insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `STS 换声: ${charAsset?.name || shot.speaker}`, creds.view.name, shot.durationSec),
+            takeId: insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `STS 换声: ${charAsset.name} · ${videoHash}`, `${creds.view.name} · ${binding.modelId}`, duration),
           });
         },
         message: "STS 换声视频已保存为候选，请对比后采用。",

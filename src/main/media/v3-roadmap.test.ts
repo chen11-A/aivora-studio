@@ -283,7 +283,7 @@ describe("v3 Roadmap — Phase 0–3 End-to-End Coverage", () => {
     const fetch503: typeof fetch = async () => new Response("upstream down", { status: 503 });
     await expect(synthesizeElevenLabsTts({ baseUrl: "https://api.test", apiKey: "k", voiceId: "v", text: "你好" }, fetch503)).rejects.toThrow(AmbiguousRemoteError);
     await expect(runLipSyncRequest({ baseUrl: "https://api.test", apiKey: "k", modelId: "m", videoBase64: "AA==", audioBase64: "AA==", audioMime: "audio/wav" }, fetch503)).rejects.toThrow(AmbiguousRemoteError);
-    await expect(runStsVoiceSwapRequest({ protocol: "sts-elevenlabs", baseUrl: "https://api.test", apiKey: "k", sourceWavBytes: Buffer.from("RIFF") }, fetch503)).rejects.toThrow(AmbiguousRemoteError);
+    await expect(runStsVoiceSwapRequest({ protocol: "sts-elevenlabs", modelId: "test-model", voiceId: "voice", baseUrl: "https://api.test", apiKey: "k", sourceWavBytes: Buffer.from("RIFF") }, fetch503)).rejects.toThrow(AmbiguousRemoteError);
 
     // Subtitle translate without script route -> honest error
     const trFail = await translateEpisodeSubtitlesForDubbing({ workspace: created, episodeId: created.episodes[0]!.id, targetLang: "English", globalConfig: cfg });

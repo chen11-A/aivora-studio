@@ -44,6 +44,22 @@ export function buildSilentPlateCropMaskFilter(params: {
   return `[1:v]crop=iw*${w}:ih*${h}:iw*${x}:ih*${y},format=rgba[silent_patch];[0:v][silent_patch]overlay=W*${x}:H*${y}:shortest=1[vout]`;
 }
 
+// Container duration may describe a different stream. Check each stream separately.
+async function streamInfo(ffprobe: string, file: string, selector: "v" | "a") {
+  const { stdout } = await runMediaBinary(ffprobe, [
+    "-v", "error", "-select_streams", selector, "-show_entries", "stream=duration,nb_frames",
+    "-of", "json", file,
+  ], { timeoutMs: 15_000 });
+  const streams = JSON.parse(stdout).streams as Array<{ duration?: string; nb_frames?: string }>;
+  const duration = Number(streams[0]?.duration);
+  return { count: streams.length, duration, frames: Number(streams[0]?.nb_frames) };
+}
+
+function aligned(original: number, actual: number) {
+  // Allow AAC/MP3 encoder padding. Refuse to invent dialogue by stretching or padding short returns.
+  return original > 0 && actual > 0 && Math.abs(original - actual) <= 0.08;
+}
+
 /**
  * Replaces a video's audio track seamlessly with a voice-swapped (STS/VC) 48kHz audio track
  * while copying the original video bitstream (`-c:v copy`, ZERO pixel degradation!).
@@ -52,9 +68,14 @@ export async function muxVoiceSwappedAudioLossless(params: {
   videoAbsPath: string;
   swappedAudioAbsPath: string;
   outputVideoAbsPath: string;
-}): Promise<{ ok: boolean; message: string }> {
+}): Promise<{ ok: boolean; message: string; durationSec?: number }> {
   const ff = await probeFfmpegStatus();
-  if (!ff.available || !ff.ffmpegPath) return { ok: false, message: ff.message };
+  if (!ff.available || !ff.ffmpegPath || !ff.ffprobePath) return { ok: false, message: ff.message };
+  const original = await streamInfo(ff.ffprobePath, params.videoAbsPath, "v");
+  const replacement = await streamInfo(ff.ffprobePath, params.swappedAudioAbsPath, "a");
+  if (replacement.count !== 1 || !aligned(original.duration, replacement.duration)) {
+    return { ok: false, message: "换声音轨缺失或时长与原视频不符，未写入候选。" };
+  }
   await runMediaBinary(
     ff.ffmpegPath,
     [
@@ -63,9 +84,15 @@ export async function muxVoiceSwappedAudioLossless(params: {
       "-i", params.swappedAudioAbsPath,
       "-map", "0:v:0", "-map", "1:a:0",
       "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-      "-shortest", params.outputVideoAbsPath,
+      params.outputVideoAbsPath,
     ],
     { timeoutMs: 45_000 },
   );
-  return { ok: true, message: "已无损替换角色音色音轨（画面零重编码，保持原口型帧对齐）" };
+  const video = await streamInfo(ff.ffprobePath, params.outputVideoAbsPath, "v");
+  const audio = await streamInfo(ff.ffprobePath, params.outputVideoAbsPath, "a");
+  if (video.count !== 1 || audio.count !== 1 || !aligned(original.duration, video.duration) ||
+      !aligned(video.duration, audio.duration) || (original.frames > 0 && original.frames !== video.frames)) {
+    return { ok: false, message: "换声后视频帧数或声画时长校验失败，未写入候选。" };
+  }
+  return { ok: true, durationSec: video.duration, message: "已无损替换角色音色音轨（画面零重编码，保持原口型帧对齐）" };
 }

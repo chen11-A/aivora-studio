@@ -175,7 +175,7 @@ export async function runStsVoiceSwapRequest(
     protocol: "sts-elevenlabs" | "sts-seedvc-worker";
     baseUrl: string;
     apiKey: string;
-    modelId?: string;
+    modelId: string;
     voiceId?: string;
     sourceWavBytes: Buffer;
     refVoiceWavBytes?: Buffer;
@@ -185,12 +185,14 @@ export async function runStsVoiceSwapRequest(
   fetcher: typeof fetch = fetch,
 ): Promise<{ audioBytes: Buffer; ext: "mp3" | "wav" }> {
   const base = input.baseUrl.replace(/\/+$/, "");
+  if (!input.modelId.trim() || !input.sourceWavBytes.length) throw new Error("缺少换声模型或原声音轨。");
   if (input.protocol === "sts-elevenlabs") {
+    if (!input.voiceId?.trim()) throw new Error("请指定 ElevenLabs 音色。");
     const form = new FormData();
     form.append("audio", new Blob([new Uint8Array(input.sourceWavBytes)], { type: "audio/wav" }), "source.wav");
-    form.append("model_id", input.modelId || "eleven_multilingual_sts_v2");
+    form.append("model_id", input.modelId);
     form.append("remove_background_noise", "false"); // 禁开内置降噪，防止切碎呼吸气口
-    const voice = input.voiceId || "default";
+    const voice = input.voiceId.trim();
     const res = await postPaidJsonOrThrow(
       `${base}/v1/speech-to-speech/${encodeURIComponent(voice)}`,
       {
@@ -207,6 +209,7 @@ export async function runStsVoiceSwapRequest(
     return { audioBytes: Buffer.from(await res.arrayBuffer()), ext: "mp3" };
   }
 
+  if (!input.refVoiceWavBytes?.length) throw new Error("请指定 Seed-VC 参考音频。");
   // Local / Colab ComfyUI Seed-VC Worker endpoint
   const res = await postPaidJsonOrThrow(
     `${base}/v1/voice-swap`,

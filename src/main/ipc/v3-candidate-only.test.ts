@@ -19,7 +19,9 @@ vi.mock("electron", () => ({
 vi.mock("./register-v3-extra-ipc", () => ({ registerV3ExtraIpcHandlers: vi.fn() }));
 vi.mock("../providers/dialogue-media-adapters", () => ({
   runLipSyncRequest: async () => { await wait("lip"); return { videoBytes: Buffer.from("lip") }; },
-  runStsVoiceSwapRequest: async () => { await wait("sts"); return { audioBytes: Buffer.from("voice"), ext: "wav" }; },
+  runStsVoiceSwapRequest: async (input: object) => {
+    expect(input).toMatchObject({ voiceId: "actor-1", modelId: "test" });
+    await wait("sts"); return { audioBytes: Buffer.from("voice"), ext: "wav" }; },
   runMaskedImageInpaintRequest: async () => { await wait("paint"); return { imageBytes: Buffer.from("paint"), ext: "png" }; },
 }));
 vi.mock("../media/motion-filters", () => ({ probeFileDurationSec: async () => 5 }));
@@ -28,8 +30,10 @@ vi.mock("../media/voice-stem-prep", () => ({
     writeFileSync(outputWavAbsPath, "wav");
     return { ok: true };
   },
-  muxVoiceSwappedAudioLossless: async ({ outputVideoAbsPath }: { outputVideoAbsPath: string }) =>
-    writeFileSync(outputVideoAbsPath, "sts"),
+  muxVoiceSwappedAudioLossless: async ({ outputVideoAbsPath }: { outputVideoAbsPath: string }) => {
+    writeFileSync(outputVideoAbsPath, "sts");
+    return { ok: true, durationSec: 5 };
+  },
 }));
 async function render(name: string, outputAbsPath: string) {
   await wait(name);
@@ -65,7 +69,8 @@ function setup() {
   const projectId = ws.project.id;
   const create = () => projects.createShot({ projectId, episodeId: ws.episodes[0]!.id, sceneId: ws.scenes[0]!.id }).id;
   const shotId = create(), referenceShotId = create();
-  projects.updateShot({ projectId, shotId, dialogue: "你好", durationSec: 3 });
+  const actor = projects.createAsset({ projectId, kind: "character", name: "林晚", voiceId: "actor-1" });
+  projects.updateShot({ projectId, shotId, dialogue: "你好", durationSec: 3, speaker: actor.name, speakerAssetId: actor.id, speakerStatus: "confirmed" });
   function seed(id: string, kind: "video" | "image" | "speech", version: number, target = shotId) {
     const media = "assets/" + id + ({ video: ".mp4", image: ".png", speech: ".wav" })[kind];
     writeFileSync(join(ws.dirPath, media), id);
@@ -149,4 +154,24 @@ it("keeps still-image color matching optional and respects rejection on explicit
   projects.withProjectDb(projectId, db => db.run("UPDATE takes SET rejected = 1 WHERE id = ?", result.takeId));
   expect(() => projects.selectTake({ projectId, shotId, kind: "image", takeId: result.takeId })).toThrow("拒绝");
   expect(projects.openProject(projectId).shots.find(s => s.id === shotId)!.selectedImageTakeId).toBe("reference");
+});
+
+it("blocks a replaced source before paid STS dispatch", async () => {
+  const input = setup();
+  wait.mockReset();
+  const pending = handlers.get(channels.RUN_STS_VOICE_SWAP)!({}, input);
+  writeFileSync(input.replacementFilePath, "changed after extraction");
+  const result = await pending;
+  expect(result.ok).toBe(false);
+  expect(result.message).toMatch(/变更|变化/);
+  expect(wait).not.toHaveBeenCalled();
+});
+
+it("requires an actual target character for STS", async () => {
+  const input = { ...setup(), targetCharacterAssetId: "missing" };
+  wait.mockReset();
+  const result = await handlers.get(channels.RUN_STS_VOICE_SWAP)!({}, input);
+  expect(result.ok).toBe(false);
+  expect(result.message).toContain("角色");
+  expect(wait).not.toHaveBeenCalled();
 });
