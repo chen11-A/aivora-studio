@@ -1,3 +1,4 @@
+import { GEMINI_OMNI_VIDEO_MODEL } from "../../shared/types/provider";
 import { requestedSeconds } from "./plan-duration-note";
 import { sampleRisksForShot } from "../../shared/creative-risks";
 import { suggestSample, type SampleOrder } from "../../shared/director-sample";
@@ -70,7 +71,7 @@ export function productionSheet(
     const local = mode === "video" && shot.videoPlanMode !== "paid_video";
     const price = plan?.outbound?.quotedCents;
     const blocked = skipped.get(shot.id) || (plan && (!plan.canRun || plan.skippedStalePerformanceSheet)
-      ? plan.blockingReason || "输入需复核" : "") || (plan && budget.hardFreeze ? "付费已暂停" :
+      ? plan.blockingReason || "输入需复核" : "") || (plan && budget.creditsOnly ? "仅赠金模式无法核实实付隔离" : plan && budget.hardFreeze ? "付费已暂停" :
       price !== undefined && budget.remainingCents !== null && price > budget.remainingCents ? "超出可用预算" : "");
     const state = shot.locked ? "locked" : blocked ? "blocked" : local ? "local" : plan ? "available" : "reuse";
     const reason = shot.locked ? "锁镜，不改动" : blocked || (local ? shot.videoPlanMode === "skip" ? "已跳过视频生成"
@@ -78,7 +79,7 @@ export function productionSheet(
       : upgrade ? "不在升档范围" : mode === "speech" && !shot.dialogue.trim() ? "无对白" : "无需补齐");
     const source = usable ? (movie ? "视频" : "图片") + " v" + usable.versionNumber +
       (movie ? " · " + describeVideoTier(movie, tiers.get(movie.id)).label : "") : "缺正式画面，仅预演";
-    const restricted = budget.hardFreeze || budget.remainingCents === 0 ||
+    const restricted = !!budget.creditsOnly || budget.hardFreeze || budget.remainingCents === 0 ||
       price !== undefined && budget.remainingCents !== null && price > budget.remainingCents;
     const director = chooseMethod(ws, shot, mode, restricted, upgrade, sec, state === "available");
     if (request !== null && request + 1 / 60 < win.trimOutSec)
@@ -97,7 +98,7 @@ export function productionSheet(
   const orders = new Map<string, SampleOrder>();
   for (const row of rows) {
     const order = !!row.director?.order;
-    const incomplete = byShot.get(row.shotId)?.outbound?.notice?.includes("另计");
+    const incomplete = byShot.get(row.shotId)?.modelId === GEMINI_OMNI_VIDEO_MODEL;
     const cents = incomplete || !order ? undefined : row.estimatedCents;
     const skip = row.state === "blocked" ? row.reason :
       order && mode === "video" && row.director?.conflicts.length ? "先处理本镜冲突，再重新选择" :
@@ -116,5 +117,5 @@ export function productionSheet(
       (pick.order?.order ? "仅建议准备中心镜，前后镜不随选" : "本轮不新增订单，优先复用、预演和核对来源"),
     estimatedCents: pick.returned || pick.order?.skip ? undefined : pick.cost,
   } : undefined;
-  return { sample, direction: style + " · " + direction, rows, remainingCents: budget.remainingCents, frozen: budget.hardFreeze };
+  return { sample, direction: style + " · " + direction, rows, remainingCents: budget.remainingCents, frozen: budget.hardFreeze || !!budget.creditsOnly };
 }

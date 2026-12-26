@@ -1,3 +1,4 @@
+import { isEpisodeFrozen } from "@shared/rework-impact";
 import { useState } from "react";
 import type { BatchGenerationPlan } from "@shared/types/jobs";
 import { useAiGenerationStore } from "../store/useAiGenerationStore";
@@ -24,7 +25,7 @@ export function ProductionSheetPanel({ plan }: { plan: BatchGenerationPlan }) {
     const store = useStudioStore.getState();
     const ws = store.workspace;
     const current = ws?.shots.find(s => s.id === row.shotId);
-    if (!inspecting || !ws || ws.readOnlyReason || ws.project.id !== plan.projectId ||
+    if (!inspecting || !ws || ws.readOnlyReason || ws.archiveRescue || isEpisodeFrozen(ws, plan.episodeId) || ws.project.id !== plan.projectId ||
         (store.activeEpisodeId ?? ws.episodes[0]?.id) !== plan.episodeId ||
         !current || current.episodeId !== plan.episodeId || current.locked || row.locked ||
         !row.director || current.updatedAt !== row.director.shotUpdatedAt || current.videoPlanMode !== row.mode ||
