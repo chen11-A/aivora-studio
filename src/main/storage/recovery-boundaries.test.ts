@@ -204,7 +204,7 @@ describe("project recovery boundaries", () => {
     } finally { store.closeAll(); rmSync(root, { recursive: true, force: true }); }
   });
 
-  it("backs up existing mismatches before moving shots to a scene in their own episode", () => {
+  it("leaves mismatches read-only and backs up the confirmed copy before repairing its scenes", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "aivora-scene-repair-"));
     const store = new ProjectStore(root);
     let reopened: ProjectStore | undefined;
@@ -216,11 +216,19 @@ describe("project recovery boundaries", () => {
       store.withProjectDb(id, (db) => db.run("UPDATE shots SET episode_id = ? WHERE id = ?", second.id, project.shots[0]!.id));
       store.closeAll();
       reopened = new ProjectStore(root);
-      reopened.openProject(id);
-      reopened.withProjectDb(id, (db) => expect(db.get<{ n: number }>(
+      expect(reopened.openProject(id).readOnlyReason).toContain("分集不一致");
+      expect(() => reopened!.withProjectDb(id, () => undefined)).toThrow(/分集不一致/);
+      const zip = path.join(root, "repair-copy.zip");
+      await reopened.exportArchiveToPath(id, zip);
+      await expect(reopened.importArchiveFromPath(zip, { confirm: async () => false })).rejects.toThrow(/取消/);
+      const restored = await reopened.importArchiveFromPath(zip, { confirm: async p => p.repair && p.sourceId === id && p.restoredId !== id });
+      expect(restored.project.id).not.toBe(id);
+      expect(reopened.openProject(id).readOnlyReason).toContain("分集不一致");
+      expect(listVerifiedBackups(dir).some(item => item.fileName.includes("cross-episode-repair"))).toBe(false);
+      reopened.withProjectDb(restored.project.id, (db) => expect(db.get<{ n: number }>(
         "SELECT COUNT(*) AS n FROM shots JOIN scenes ON scenes.id = shots.scene_id WHERE shots.episode_id != scenes.episode_id",
       )?.n).toBe(0));
-      const backup = listVerifiedBackups(dir).find((entry) => entry.fileName.includes("cross-episode-repair"));
+      const backup = listVerifiedBackups(restored.dirPath).find((entry) => entry.fileName.includes("cross-episode-repair"));
       expect(backup).toBeDefined();
       const original = openSqlite(backup!.filePath, { readOnly: true });
       try { expect(original.get<{ n: number }>("SELECT COUNT(*) AS n FROM shots JOIN scenes ON scenes.id = shots.scene_id WHERE shots.episode_id != scenes.episode_id")?.n).toBe(1); }

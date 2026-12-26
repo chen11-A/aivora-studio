@@ -18,7 +18,7 @@ it("requires explicit confirmation of the same damage list before exporting or i
   expect(await handlers.get(IPC_CHANNELS.EXPORT_ARCHIVE)!("project" as never)).toMatchObject({ ok: true, message: expect.stringContaining("救援") });
   expect(exportArchiveToPath).toHaveBeenLastCalledWith("project", "rescue.zip", { allowDamaged: true, expectedDamage: damage });
   expect(await handlers.get(IPC_CHANNELS.IMPORT_ARCHIVE)!()).toMatchObject({ ok: true, message: expect.stringContaining("救援") });
-  expect(importArchiveFromPath).toHaveBeenLastCalledWith("rescue.zip", { allowDamaged: true, expectedDamage: damage });
+  expect(importArchiveFromPath).toHaveBeenLastCalledWith("rescue.zip", { allowDamaged: true, expectedDamage: damage, confirm: expect.any(Function) });
 });
 
 it("does not retry export if the user cancels rescue", async () => {
