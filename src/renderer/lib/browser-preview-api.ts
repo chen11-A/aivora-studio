@@ -483,6 +483,8 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       ws.takes = ws.takes.filter((t) => t.id !== takeId);
       return { ok: true, workspace: structuredClone(ws), message: "已移除未选用的废片候选" };
     },
+    splitLongTakeMultiCut: desktopOnly("请在桌面端使用长原片多切点拆分"),
+    assignSharedTakeSegments: desktopOnly("请在桌面端分发共享长原片候选"),
     mediaUrl: (_projectId, relativePath) => relativePath,
     resolveDroppedFilePath: () => null,
   };

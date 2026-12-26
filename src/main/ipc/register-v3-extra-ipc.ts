@@ -6,6 +6,10 @@ import {
   updateTakeMetaInProject,
 } from "../media/external-return-inbox";
 import { getOrCreateMediaFilmstrip } from "../media/thumbnail-sprites";
+import {
+  assignSharedTakeSegmentsToShotsInDb,
+  splitShotByMultiCutPointsInDb,
+} from "../storage/shared-long-take-split";
 import type { ProjectStore } from "../storage/project-store";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
 import { getActiveDownloadWatchSnapshot } from "./register-external-ipc";
@@ -86,5 +90,29 @@ export function registerV3ExtraIpcHandlers(deps: {
     V3_IPC_CHANNELS.TAKE_DELETE_CANDIDATE,
     (input: { projectId: string; shotId: string; takeId: string }) =>
       deleteCandidateTakeInProject(deps.projects, input),
+  );
+
+  handle(
+    V3_IPC_CHANNELS.SPLIT_LONG_TAKE_MULTI_CUT,
+    (input: { projectId: string; shotId: string; cutPointsSec: number[] }) => {
+      const res = deps.projects.withProjectDb(input.projectId, (db) =>
+        splitShotByMultiCutPointsInDb(db, input),
+      );
+      return { ...res, workspace: deps.projects.openProject(input.projectId) };
+    },
+  );
+
+  handle(
+    V3_IPC_CHANNELS.ASSIGN_SHARED_TAKE_SEGMENTS,
+    (input: {
+      projectId: string;
+      sourceTakeId: string;
+      assignments: Array<{ shotId: string; trimInSec: number; trimOutSec: number }>;
+    }) => {
+      const res = deps.projects.withProjectDb(input.projectId, (db) =>
+        assignSharedTakeSegmentsToShotsInDb(db, input),
+      );
+      return { ...res, workspace: deps.projects.openProject(input.projectId) };
+    },
   );
 }

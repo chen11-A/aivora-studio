@@ -211,9 +211,10 @@ export function detectGenerationPlanDrift(
         ).split("\n[场记与连戏约束]")[0] ?? locked.finalPrompt
       ).split("\n[镜头导演与音画指令]")[0] ?? locked.finalPrompt;
     const curBasePrompt = applyMultiRefSlotHeader({
-      prompt: applyMotionOnlyDistillation(prepared.finalPrompt, shot, plan.kind, Boolean(confirmedFirstFrame)),
+      prompt: applyMotionOnlyDistillation(prepared.finalPrompt, shot, plan.kind, Boolean(confirmedFirstFrame), curVideoGenMode, Boolean(curEndFramePath)),
       kind: plan.kind,
       protocol: plan.protocol,
+      modelId: plan.modelId,
       videoGenMode: curVideoGenMode,
       orderedReferenceItems: prepared.orderedReferenceItems,
     });

@@ -169,6 +169,7 @@ export function splitShotAtTimeInDb(
 } {
   const row = db.get<Record<string, unknown>>(`SELECT * FROM shots WHERE id = ?`, input.shotId);
   if (!row) throw new Error("镜头不存在");
+  if (Number(row.locked ?? 0) === 1) throw new Error("当前镜头已锁定，无法切分；请先点击解锁后再操作。");
 
   const splitPlan = planShotSplit(
     {

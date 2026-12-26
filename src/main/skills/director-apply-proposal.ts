@@ -322,8 +322,9 @@ export function applyDirectorProposalToDb(
 
             if (existingShot) {
               keptShotIds.add(existingShot.id);
-              appliedShotsForContinuity.push({ shotId: existingShot.id, proposed: sh });
               preservedShotsCount += 1;
+              if (existingShot.locked) continue;
+              appliedShotsForContinuity.push({ shotId: existingShot.id, proposed: sh });
               const mergedSubtitle = approvedFieldChoices[`${existingShot.id}:subtitle`] === "proposal" ? (sh.subtitle || sh.dialogue) : resolveMergedSubtitle(sh, existingShot);
               const hasActiveTrim = existingShot.trimOutSec > existingShot.trimInSec + 0.2;
               const mergedDurationSec = hasActiveTrim && approvedFieldChoices[`${existingShot.id}:durationSec`] !== "proposal" ? existingShot.durationSec : sh.durationSec;
@@ -337,29 +338,12 @@ export function applyDirectorProposalToDb(
                    source_anchor = ?, key_beat = ?, key_beat_reason = ?, video_plan_mode = ?,
                    character_asset_ids_json = ?, prop_asset_ids_json = ?, dialogue_turns_json = ?, updated_at = ?
                  WHERE id = ?`,
-                scId,
-                idx,
-                sh.title,
-                sh.scale,
-                sh.cameraMove,
-                mergedDurationSec,
-                sh.visualPrompt,
-                sh.dialogue,
+                scId, idx, sh.title, sh.scale, sh.cameraMove, mergedDurationSec, sh.visualPrompt, sh.dialogue,
                 sh.dialogue === existingShot.dialogue && cleanSpeaker === existingShot.speaker ? existingShot.speechStyle ?? "" : "",
-                cleanSpeaker,
-                speakerAssetId,
-                speakerStatus,
-                mergedSubtitle,
-                sourceSpanJson,
-                nextShotAnchor,
-                keyBeatInt,
-                keyBeatReason,
-                videoPlanMode,
-                JSON.stringify(mergedCharIds),
-                JSON.stringify(mergedPropIds),
+                cleanSpeaker, speakerAssetId, speakerStatus, mergedSubtitle, sourceSpanJson, nextShotAnchor,
+                keyBeatInt, keyBeatReason, videoPlanMode, JSON.stringify(mergedCharIds), JSON.stringify(mergedPropIds),
                 JSON.stringify(existingShot.dialogueTurns?.length ? existingShot.dialogueTurns : sh.dialogueTurns ?? []),
-                now,
-                existingShot.id,
+                now, existingShot.id,
               );
             } else {
               const shId = `sh_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
@@ -372,29 +356,11 @@ export function applyDirectorProposalToDb(
                    subtitle, source_span_json, source_anchor, key_beat, key_beat_reason, video_plan_mode,
                    character_asset_ids_json, prop_asset_ids_json, dialogue_turns_json, updated_at
                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                shId,
-                scId,
-                input.episodeId,
-                idx,
-                sh.title,
-                sh.scale,
-                sh.cameraMove,
-                sh.durationSec,
-                sh.visualPrompt,
-                sh.dialogue,
-                cleanSpeaker,
-                speakerAssetId,
-                speakerStatus,
-                sh.subtitle || sh.dialogue,
-                sourceSpanJson,
-                nextShotAnchor,
-                keyBeatInt,
-                keyBeatReason,
-                videoPlanMode,
-                JSON.stringify(charIds),
-                JSON.stringify(propIds),
-                JSON.stringify(sh.dialogueTurns ?? []),
-                now,
+                shId, scId, input.episodeId, idx, sh.title, sh.scale, sh.cameraMove, sh.durationSec,
+                sh.visualPrompt, sh.dialogue, cleanSpeaker, speakerAssetId, speakerStatus,
+                sh.subtitle || sh.dialogue, sourceSpanJson, nextShotAnchor, keyBeatInt, keyBeatReason,
+                videoPlanMode, JSON.stringify(charIds), JSON.stringify(propIds),
+                JSON.stringify(sh.dialogueTurns ?? []), now,
               );
             }
           }
@@ -415,27 +381,19 @@ export function applyDirectorProposalToDb(
                duration_sec, reason, archived_at, visual_spec_snapshot_json
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'director_reapply', ?, ?)`,
             `arch_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
-            input.projectId,
-            input.episodeId,
-            tk.shotId,
-            oldShot?.title ?? "",
-            oldShot?.sceneId ?? null,
-            tk.id,
-            tk.kind,
-            tk.versionNumber,
-            tk.mediaPath,
-            tk.mediaSha256,
-            tk.promptSnapshot,
-            tk.providerInfo,
-            tk.durationSec,
-            now,
-            tk.visualSpecSnapshot ? JSON.stringify(tk.visualSpecSnapshot) : null,
+            input.projectId, input.episodeId, tk.shotId, oldShot?.title ?? "", oldShot?.sceneId ?? null,
+            tk.id, tk.kind, tk.versionNumber, tk.mediaPath, tk.mediaSha256, tk.promptSnapshot, tk.providerInfo,
+            tk.durationSec, now, tk.visualSpecSnapshot ? JSON.stringify(tk.visualSpecSnapshot) : null,
           );
           archivedTakesCount += 1;
         }
 
         for (const oldShot of prevShots) {
-          if (!keptShotIds.has(oldShot.id)) { assertNoShotLinkedRows(db, oldShot.id); db.run(`DELETE FROM shots WHERE id = ?`, oldShot.id); }
+          if (!keptShotIds.has(oldShot.id)) {
+            if (oldShot.locked) throw new Error(`已锁定镜头「${oldShot.title}」不能被导演重拆删除，请先解锁后再应用提案。`);
+            assertNoShotLinkedRows(db, oldShot.id);
+            db.run(`DELETE FROM shots WHERE id = ?`, oldShot.id);
+          }
         }
         for (const oldScene of prevScenes) {
           if (!keptSceneIds.has(oldScene.id)) db.run(`DELETE FROM scenes WHERE id = ?`, oldScene.id);

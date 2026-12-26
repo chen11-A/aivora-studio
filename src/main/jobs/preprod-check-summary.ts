@@ -1,3 +1,4 @@
+import type { FirstLastFeasibilityReport } from "../../shared/first-last-feasibility";
 import type {
   InjectedRefSummary,
   MissingRequiredRefSummary,
@@ -21,6 +22,7 @@ export function buildPreprodChecks(input: {
   hasVisualSpec: boolean;
   storyFactBound: boolean;
   storyFactMessage?: string;
+  firstLastFeasibility?: FirstLastFeasibilityReport | null;
   modelId: string;
   modelPolicyNotice: string | null;
   blockingReason: string | null;
@@ -72,6 +74,18 @@ export function buildPreprodChecks(input: {
     });
   } else {
     checks.push({ id: "continuity_chain", label: "连戏场记与轴线", status: "not_evaluated", detail: "尚未填写连戏场记或 3D 走位，未做自动越轴/道具连戏校验" });
+  }
+
+  // 4b. First-last bridging physical feasibility (anti-crossfade pre-check)
+  if (input.kind === "video" && input.firstLastFeasibility?.applicable) {
+    const fl = input.firstLastFeasibility;
+    checks.push({
+      id: "first_last_feasibility",
+      label: "首尾帧物理连续性",
+      status: fl.risk === "low" ? "passed" : "warning",
+      detail: fl.summary,
+      ...(fl.risk !== "low" ? { repairStage: "storyboard" as const } : {}),
+    });
   }
 
   // 5. Visual spec & story facts

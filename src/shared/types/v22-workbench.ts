@@ -33,6 +33,8 @@ export type PreGenQcCategory =
   | "repeated_framing"
   | "unlocked_asset_ref"
   | "dialogue_duration_risk"
+  | "first_last_crossfade_risk"
+  | "dialogue_staging_risk"
   | "opening_hook"
   | "ending_hook";
 

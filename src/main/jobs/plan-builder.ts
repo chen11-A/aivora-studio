@@ -1,4 +1,5 @@
 import { quotePaidAction } from "./budget-pricing";
+import { evaluateFirstLastFeasibility } from "../../shared/first-last-feasibility";
 import { performanceContractConflict } from "../../shared/performance-contract";
 import { checkTailInput } from "./tail-input-check";
 import { visualFocusConflict } from "../../shared/shot-focus";
@@ -334,11 +335,8 @@ export function buildGenerationPlan(params: {
       ? "\n唯一输入图是本镜起始构图，而不是通用人物参考；首个动作从图中状态自然延续。"
       : "";
   const baseVisualPrompt = applyMultiRefSlotHeader({
-    prompt: applyMotionOnlyDistillation(prepared.finalPrompt, shot, input.kind, Boolean(confirmedFirstFrame)),
-    kind: input.kind,
-    protocol,
-    videoGenMode,
-    orderedReferenceItems: prepared.orderedReferenceItems,
+    prompt: applyMotionOnlyDistillation(prepared.finalPrompt, shot, input.kind, Boolean(confirmedFirstFrame), videoGenMode, Boolean(endFramePath)),
+    kind: input.kind, protocol, modelId, videoGenMode, orderedReferenceItems: prepared.orderedReferenceItems,
   });
   const basePromptPreview =
     shot && input.kind === "speech"
@@ -406,6 +404,7 @@ export function buildGenerationPlan(params: {
     .update(JSON.stringify({ targetKey, kind: input.kind, targetRole: targetRole ?? "", modelId, ...lockedInput }))
     .digest("hex");
 
+  if (!blockingReason && shot?.locked) blockingReason = "当前镜头已单镜锁定，为防误改动已拦截生成；请先在分镜页解锁后再生成新候选。";
   if (hasRejectedMedia(ws, [lockedInput.firstFrameMediaSha256, lockedInput.lastFrameMediaSha256, lockedInput.referenceVideoMediaSha256, lockedInput.referenceMediaSha256, ...(lockedInput.referenceItems ?? []).map((item) => item.mediaSha256)])) blockingReason = "参考素材包含已拒绝的内容，请选择其他参考后重新确认。";
   if (!blockingReason && activeInputHashes.has(inputSha256)) {
     blockingReason = "相同参数的生成任务正在运行中，为防重复扣费已拦截重复提交。";
@@ -428,7 +427,8 @@ export function buildGenerationPlan(params: {
     injectedRefs: input.kind === "speech" ? [] : prepared.injectedRefs, missingRequiredRefs,
     continuityDirectives: input.kind === "speech" || isPortrait ? [] : compiledContinuity.directives,
     preprod, hasVisualSpec: Boolean(visualSpec), storyFactBound: Boolean(storyFactBinding && storyFactBinding.status === "observed"),
-    storyFactMessage: storyFactBinding?.message, modelId, modelPolicyNotice, blockingReason,
+    storyFactMessage: storyFactBinding?.message, firstLastFeasibility: shot && input.kind === "video" ? evaluateFirstLastFeasibility(ws, shot) : null,
+    modelId, modelPolicyNotice, blockingReason,
   });
 
   return {

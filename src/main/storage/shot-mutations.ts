@@ -19,6 +19,7 @@ import { markDependentDownstreamSeamsNeedsReview } from "./upstream-seam-invalid
 import { persistShotV3FieldsInDb } from "./v3-row-parsers";
 import { ensureShotScene } from "./shot-scene-validation";
 import { assertStoredTakeCoverage } from "./assert-take-coverage";
+import { assertShotUnlocked, assertShotUpdateAllowedWhenLocked } from "./shot-lock-ops";
 
 function takeColumn(kind: TakeKind): string {
   if (kind === "image") return "selected_image_take_id";
@@ -70,12 +71,7 @@ export function createShotInDb(
     db.run(
       `INSERT INTO shots (id, scene_id, episode_id, order_index, title, scale, camera_move, duration_sec, visual_prompt, updated_at)
        VALUES (?, ?, ?, ?, ?, '中景', '固定', 3, '', ?)`,
-      id,
-      sceneId,
-      input.episodeId,
-      insertIdx,
-      title,
-      now,
+      id, sceneId, input.episodeId, insertIdx, title, now,
     );
     syncEpisodeShotOrdinalsInDb(db, input.episodeId);
     remapEpisodeBgmCuesInDb(db, input.episodeId, { kind: "insert", shotIndex: insertIdx, newShotCount: existing.length + 1 });
@@ -123,6 +119,7 @@ export function deleteShotInDb(
 ): void {
   const row = db.get<{ episode_id: string }>(`SELECT episode_id FROM shots WHERE id = ?`, input.shotId);
   if (!row) throw new Error("镜头不存在");
+  assertShotUnlocked(db, input.shotId, "删除镜头");
   const list = db.all<{ id: string }>(
     `SELECT id FROM shots WHERE episode_id = ? ORDER BY order_index ASC, id ASC`,
     row.episode_id,
@@ -151,6 +148,7 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
   const now = new Date().toISOString();
   const row = db.get<Record<string, unknown>>(`SELECT * FROM shots WHERE id = ?`, input.shotId);
   if (!row) throw new Error("镜头不存在");
+  assertShotUpdateAllowedWhenLocked(row, input);
   const nextTrimIn = input.trimInSec !== undefined ? input.trimInSec : Number(row.trim_in_sec ?? 0);
   const nextTrimOut = input.trimOutSec !== undefined ? input.trimOutSec : Number(row.trim_out_sec ?? 0);
   const isSplitSubClip = nextTrimIn > 0 && nextTrimOut > nextTrimIn + 0.05;
@@ -410,6 +408,7 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
     persistShotV3FieldsInDb(db, input.shotId, {
       dialogueTurns: input.dialogueTurns, assetVariantMap: input.assetVariantMap, modelOverride: input.modelOverride,
       continuityPlanJson: seamCols.continuityPlanJson, seamStateJson: seamCols.seamStateJson, audioMode: seamCols.audioMode,
+      locked: input.locked, frameCadence: input.frameCadence, visibleTextConstraint: input.visibleTextConstraint,
     });
     const videoTakeChanged = input.selectedVideoTakeId !== undefined && input.selectedVideoTakeId !== (row.selected_video_take_id as string | null);
     const trimChanged = Math.abs(nextTrimIn - Number(row.trim_in_sec ?? 0)) > 0.05 || Math.abs(effectiveTrimOut - Number(row.trim_out_sec ?? 0)) > 0.05;
@@ -429,6 +428,7 @@ export function selectTakeInDb(
   db: SqliteDriver,
   input: { projectId: string; shotId: string; takeId: string; kind: TakeKind; verifiedDurationSec?: number },
 ): void {
+  assertShotUnlocked(db, input.shotId, "切换采用版本");
   const exists = db.get<{ id: string; duration_sec: number | null; rejected: number; media_path: string }>(
     `SELECT id, duration_sec, rejected, media_path FROM takes WHERE id = ? AND shot_id = ? AND kind = ?`, input.takeId, input.shotId, input.kind,
   );

@@ -263,5 +263,15 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
       CREATE INDEX IF NOT EXISTS idx_takes_media_sha256 ON takes (media_sha256);
     `),
   },
+  {
+    version: "v3.2.11_043_shot_lock_cadence_text_guard",
+    description: "Add per-shot lock, stylized stop-motion frame cadence, and visible text constraint columns on shots",
+    apply: (db) => {
+      const cols = new Set(db.all<{ name: string }>("PRAGMA table_info(shots)").map((c) => c.name));
+      if (!cols.has("locked")) db.exec("ALTER TABLE shots ADD COLUMN locked INTEGER NOT NULL DEFAULT 0");
+      if (!cols.has("frame_cadence")) db.exec("ALTER TABLE shots ADD COLUMN frame_cadence TEXT");
+      if (!cols.has("visible_text_constraint")) db.exec("ALTER TABLE shots ADD COLUMN visible_text_constraint TEXT");
+    },
+  },
 ];
 

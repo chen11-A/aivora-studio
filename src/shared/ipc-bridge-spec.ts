@@ -201,6 +201,8 @@ export const IPC_INVOKE_SPEC: Record<IpcInvokeMethodName, IpcChannelValue> = {
   dismissExternalInboxItem: IPC_CHANNELS.INBOX_DISMISS_ITEM,
   updateTakeMeta: IPC_CHANNELS.TAKE_UPDATE_META,
   deleteCandidateTake: IPC_CHANNELS.TAKE_DELETE_CANDIDATE,
+  splitLongTakeMultiCut: IPC_CHANNELS.SPLIT_LONG_TAKE_MULTI_CUT,
+  assignSharedTakeSegments: IPC_CHANNELS.ASSIGN_SHARED_TAKE_SEGMENTS,
 };
 
 export const IPC_EVENT_SPEC: Record<

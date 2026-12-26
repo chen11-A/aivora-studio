@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Crop, Flame, Gauge, Palette, RotateCcw, Snowflake } from "lucide-react";
+import { Crop, Flame, Gauge, Palette, RotateCcw, Scissors, Snowflake } from "lucide-react";
 import type { ColorGradePreset, Shot, ShotColorGradeOverride, ShotReframe } from "@shared/types/domain";
 import {
   COLOR_GRADE_OPTIONS,
@@ -11,6 +11,7 @@ import {
 import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
+import { LongTakeSplitModal } from "./LongTakeSplitModal";
 import { MotionReviewPanel } from "./MotionReviewPanel";
 
 export function ShotCinematicControls(props: {
@@ -21,6 +22,7 @@ export function ShotCinematicControls(props: {
   onUpdateShot: (patch: Partial<Shot>) => void;
 }) {
   const { projectId, episodeId, episodeColorGrade, shot, onUpdateShot } = props;
+  const workspace = useStudioStore((s) => s.workspace);
   const showToast = useStudioStore((s) => s.showToast);
 
   const playbackRate = shot.playbackRate ?? 1;
@@ -30,6 +32,8 @@ export function ShotCinematicControls(props: {
   const effGrade = resolveEffectiveColorGrade(episodeColorGrade, shotGrade);
   const reframe: ShotReframe = shot.reframe ?? { zoom: 1, panX: 0, panY: 0 };
   const reframeActive = hasActiveReframe(shot.reframe);
+  const selectedVideoTake =
+    workspace?.takes.find((t) => t.id === shot.selectedVideoTakeId && t.kind === "video") ?? null;
 
   const hasAnyActive =
     Math.abs(playbackRate - 1) > 0.01 ||
@@ -40,6 +44,7 @@ export function ShotCinematicControls(props: {
 
   const [open, setOpen] = useState(hasAnyActive);
   const [savingGrade, setSavingGrade] = useState(false);
+  const [splitModalOpen, setSplitModalOpen] = useState(false);
 
   const summaryBits: string[] = [];
   if (Math.abs(playbackRate - 1) > 0.01) summaryBits.push(`${playbackRate}x`);
@@ -286,8 +291,34 @@ export function ShotCinematicControls(props: {
               </label>
             </div>
           </div>
+
+          {workspace && selectedVideoTake && (
+            <div className="pt-1.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
+              <span className="text-[10px] text-[var(--text-muted)]">
+                长原片共享切分（零复制）
+              </span>
+              <button
+                type="button"
+                data-testid="btn-open-long-take-split"
+                onClick={() => setSplitModalOpen(true)}
+                className="btn-secondary h-6 px-2 text-[10px] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Scissors className="w-3 h-3" /> 多切点拆镜
+              </button>
+            </div>
+          )}
         </div>
       </CollapsibleRegion>
+
+      {workspace && splitModalOpen && (
+        <LongTakeSplitModal
+          open={splitModalOpen}
+          workspace={workspace}
+          shot={shot}
+          videoTake={selectedVideoTake}
+          onClose={() => setSplitModalOpen(false)}
+        />
+      )}
     </div>
   );
 }
