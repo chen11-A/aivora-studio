@@ -111,7 +111,7 @@ export async function inspectShotVisuals(deps: {
   const spec = visualReviewSpec(ws, shot.id, deps.projects);
   const isVideo = Boolean(videoTake?.mediaPath);
   const win = resolveShotTrimWindow(shot);
-  if (candidate && candidate.durationSec && candidate.durationSec + 0.001 < win.trimOutSec) {
+  if (candidate && candidate.durationSec && candidate.durationSec + 0.005 < win.trimOutSec) {
     return { ok: false, message: "候选时长不足以覆盖当前裁点，请先核对时长。" };
   }
   const evidencePaths = new Set([absPath]);
@@ -223,6 +223,7 @@ export async function inspectShotVisuals(deps: {
       reviewMime = "image/jpeg";
       startSec = sheet.startSec;
       endSec = sheet.endSec;
+      if (scan?.coverage) scan.coverage.endSec = endSec;
       sampleTimesSec = sheet.frames.map((frame) => frame.timeSec);
     } catch (err) {
       return {
@@ -303,7 +304,7 @@ export async function inspectShotVisuals(deps: {
     const checkedAt = new Date().toISOString();
     const basis = spec.label ? spec.label + (meta.localOnly ? "（仅记录版本，未核验风格）。" : "（按规范文字审阅）。") : "";
     const decoratedSummary = basis + (isVideo
-      ? `裁后源片抽样（${startSec.toFixed(2)}–${endSec.toFixed(2)} 秒），${scan?.summary ?? ""}最终调色、叠层和声音请另查导出文件。${summary}`
+      ? `裁后源片抽样（${startSec.toFixed(2)}–${Number(endSec.toFixed(6))} 秒），${scan?.summary ?? ""}最终调色、叠层和声音请另查导出文件。${summary}`
       : `单张画面检查，最终成片仍需人工复核。${summary}`);
     const report: ShotVisualQcReport = {
       firstFrameDHashDistance,
@@ -338,7 +339,7 @@ export async function inspectShotVisuals(deps: {
     dialogue: shot.dialogue,
     speaker: shot.speaker,
     isVideo,
-    trimRangeLabel: isVideo ? `${win.trimInSec.toFixed(2)}–${win.trimOutSec.toFixed(2)} 秒` : undefined,
+    trimRangeLabel: isVideo ? `${startSec.toFixed(2)}–${Number(endSec.toFixed(6))} 秒` : undefined,
   });
   const reviewContext = createHash("sha256")
     .update(

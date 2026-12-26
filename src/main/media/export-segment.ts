@@ -289,11 +289,11 @@ export async function renderShotSegment(params: {
       ? Math.max(0, Number(shot.speechTrimEndSec))
       : null;
 
+  let speechDur = speechTake?.durationSec && Number.isFinite(speechTake.durationSec) ? speechTake.durationSec : null;
   let speechAbs: string | null = rawSpeechAbs && existsSync(rawSpeechAbs) ? rawSpeechAbs : null;
   if (speechAbs && speechTrimEndSec !== null && speechTrimEndSec <= speechOffsetSec + 0.01) {
     speechAbs = null;
   } else if (speechAbs && speechOffsetSec > 0.005) {
-    let speechDur = speechTake?.durationSec && Number.isFinite(speechTake.durationSec) ? speechTake.durationSec : null;
     try {
       const sInfo = await probeMedia(speechAbs, ffprobePath, signal);
       const probed = resolveEffectiveAudioDurationSec(sInfo);
@@ -364,13 +364,19 @@ export async function renderShotSegment(params: {
   const withSpeech = audioContract !== "native_audio" && Boolean(speechAbs);
   const withEnv = audioContract === "native_audio" || (audioContract === "env_plus_tts" && withSpeech);
   params.onSources?.({
+    basis: "segment_plan", crossShotReviewRequired: true,
     native: !withEnv ? null : preservedEnv ? {
       id: activePreserved?.sourceTakeId ?? null, hash: preservedEnv.mediaSha256,
-      from: preservedEnv.trimInSec, to: preservedEnv.trimInSec + preservedEnv.sourceDurSec,
-    } : useClipEnv ? { id: take.id, hash: take.mediaSha256, from: win.trimInSec, to: win.trimOutSec } : null,
+      delaySec: preservedEnv.offsetSec, playbackRate: preservedEnv.playbackRate,
+      from: preservedEnv.trimInSec, to: preservedEnv.trimInSec +
+        Math.min(preservedEnv.sourceDurSec, Math.max(0, durNum - preservedEnv.offsetSec) * preservedEnv.playbackRate),
+    } : useClipEnv ? { id: take.id, hash: take.mediaSha256, from: win.trimInSec, to: win.trimOutSec,
+      delaySec: 0, playbackRate: win.playbackRate } : null,
     preserved: withEnv && Boolean(preservedEnv),
     speech: withSpeech && speechTake ? { id: speechTake.id, hash: speechTake.mediaSha256,
-      from: speechOffsetSec, to: speechTrimEndSec ?? speechTake.durationSec } : null,
+      delaySec: 0, playbackRate: 1, from: speechOffsetSec,
+      to: speechTrimEndSec === null && speechDur === null ? null :
+        Math.min(speechOffsetSec + durNum, speechTrimEndSec ?? Infinity, speechDur ?? Infinity) } : null,
   });
 
   // FIX-07 + v2.4: Content-addressed per-shot segment cache under projectDir/.cache/segments

@@ -109,13 +109,18 @@ export async function generateContactSheet(input: {
   const probed = JSON.parse(probeOut.stdout) as ProbedMediaInfo;
   const totalDur = resolveEffectiveVideoDurationSec(probed);
   const startSec = input.startSec ?? 0;
-  const endSec = input.endSec ?? totalDur;
-  if (!totalDur || !endSec || startSec < 0 || startSec >= endSec || endSec > totalDur + 0.001)
+  const requestedEnd = input.endSec ?? totalDur;
+  // Stored trim windows are centiseconds. Never extend a shorter cut or sample past the stream.
+  if (!totalDur || !requestedEnd || !Number.isFinite(startSec) || !Number.isFinite(requestedEnd) ||
+      requestedEnd > totalDur + 0.005 || startSec < 0 || startSec >= Math.min(requestedEnd, totalDur))
     throw Error("裁后区间超出可核实的源片范围，未擅自改用其他画面。");
+  const endSec = Math.min(requestedEnd, totalDur);
   const span = endSec - startSec;
   const window = { file: input.mediaAbsPath, start: startSec, end: endSec };
   const times = input.relativeFrameTimes ?? presentationTimes((await runMediaBinary(ff.ffmpegPath,
     [...videoArgs(window, "null"), "-f", "null", "-"], { signal: input.signal, timeoutMs: 45000 })).stderr, window);
+  if (times.some(t => !Number.isFinite(t) || t < 0 || t >= span))
+    throw Error("解码时码越过实际裁窗，请重新核对源片。");
   const frameCount = Math.min(times.length, Math.max(4, Math.min(12, Math.round(input.frameCount ?? 9))));
   if (!frameCount) throw Error("裁后区间没有实际解码帧。");
   const cols = Math.max(2, Math.min(4, Math.round(input.cols ?? 3)));

@@ -2,9 +2,12 @@ import { z } from "zod";
 
 // A journal captures the edit decision as rendered, before mastering. No prompt, media path or dialogue.
 const source = z.object({
+  delaySec: z.number().nonnegative().optional(), playbackRate: z.number().positive().optional(),
   id: z.string().nullable(), hash: z.string().nullable(), from: z.number(), to: z.number().nullable(),
 });
 export const RenderAudioSchema = z.object({
+  // Source spans are planned before J/L cuts and mixing, never a final audible-use measurement.
+  basis: z.literal("segment_plan").optional(), crossShotReviewRequired: z.literal(true).optional(),
   native: source.nullable(), speech: source.nullable(), preserved: z.boolean(),
 });
 export type RenderAudio = z.infer<typeof RenderAudioSchema>;
