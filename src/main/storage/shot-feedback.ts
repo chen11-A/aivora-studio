@@ -10,7 +10,8 @@ import {
   type DirectorFeedbackNote,
   repairTakeFromContext,
 } from "../../shared/director-assistant-context";
-import { resolveConfirmedFirstFrameTake, resolvePreviewVisualTake } from "../../shared/media-selection";
+import { hashConfinedFile } from "../jobs/locked-media-integrity";
+import { resolveActiveVisualTake, resolveConfirmedFirstFrameTake, resolvePreviewVisualTake } from "../../shared/media-selection";
 import { previewTimelineSnapshotKey } from "../../shared/preview-timeline";
 import type { RouteBinding } from "../../shared/types/provider";
 import type { ActionPolishProposal } from "../../shared/types/story-pipeline";
@@ -200,11 +201,20 @@ export function linkedShotFeedbackContext(
     feedbackId?: string | null; question?: string; candidateTakeId?: string;
   },
 ) {
+  const target = workspace.shots.find(s => s.id === shotId);
+  if (!target) throw new Error("镜头不存在");
+  const ordered = workspace.shots.filter(s => s.episodeId === target.episodeId).sort((a, b) => a.orderIndex - b.orderIndex);
+  const index = ordered.findIndex(s => s.id === shotId);
+  for (const shot of ordered.slice(Math.max(0, index - 1), index + 2)) {
+    const selected = resolveActiveVisualTake(shot, workspace.takes);
+    if (selected?.mediaSha256 && hashConfinedFile(workspace.dirPath, selected.mediaPath) !== selected.mediaSha256) {
+      throw new Error("镜头或相邻镜已选素材与记录摘要不一致，请重新核对后确认。");
+    }
+  }
   if (!feedbackId) return buildShotFeedbackContext(workspace, shotId, candidateTakeId);
   const note = listShotFeedback(projects, workspace.project.id, shotId).find(item => item.id === feedbackId);
-  const target = workspace.shots.find(s => s.id === shotId);
-  const take = target && resolvePreviewVisualTake(target, workspace.takes);
-  if (!note || !target || note.shotId !== shotId || note.episodeId !== target.episodeId ||
+  const take = resolvePreviewVisualTake(target, workspace.takes);
+  if (!note || note.shotId !== shotId || note.episodeId !== target.episodeId ||
       (question !== undefined && note.text !== question) || note.takeId !== (take?.id ?? null)) {
     throw new Error("批注或目标镜头已变化，请重新选择。");
   }
