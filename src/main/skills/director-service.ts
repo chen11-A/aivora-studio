@@ -558,6 +558,8 @@ export class DirectorService {
     return runDirectorShotFeedbackAssist(input, {
       projects: this.projects,
       globalConfig: this.globalConfig,
+      oauth: this.oauth,
+      fetcher: this.fetcher,
       runTextModel: (req) => this.runConfiguredTextModel(req),
     });
   }

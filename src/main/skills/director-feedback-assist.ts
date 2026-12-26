@@ -1,12 +1,20 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { buildDirectorShotAssistantConnection } from "../../shared/director-assistant-context";
 import type {
   DirectorShotAssistantReply,
   DirectorShotAssistantRequest,
   DirectorShotAssistantTurn,
 } from "../../shared/director-v33-types";
+import { resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
 import { CameraMoveSchema, ShotScaleSchema } from "../../shared/types/domain";
 import { ActionPolishProposalSchema, type ActionPolishProposal } from "../../shared/types/story-pipeline";
+import type { OAuthManager } from "../auth/auth-manager";
+import { completeChatGptResponsesStill } from "../auth/chatgpt-oauth";
+import { budgetedTextFetch } from "../jobs/budgeted-fetch";
 import type { BudgetedTextCallResult } from "../jobs/paid-text-service";
+import { resolveConfinedMediaPath } from "../media/media-protocol";
+import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import {
@@ -125,6 +133,8 @@ export async function runDirectorShotFeedbackAssist(
   deps: {
     projects: ProjectStore;
     globalConfig: GlobalConfigStore;
+    oauth?: OAuthManager;
+    fetcher?: typeof fetch;
     runTextModel: (req: {
       projectId: string;
       shotId?: string | null;
@@ -183,25 +193,120 @@ export async function runDirectorShotFeedbackAssist(
     });
 
     const userPrompt = [
-      "以下是作者已确认发送的作品、当前镜头与相邻镜的文字证据（不含视频或图片）：",
+      input.attachStillFrame
+        ? "以下是作者已确认发送的作品、当前镜头、相邻镜文字证据，以及作者显式同意发送的一张本镜本地静帧画面（不含整段视频或音频）："
+        : "以下是作者已确认发送的作品、当前镜头与相邻镜的文字证据（不含视频或图片）：",
       input.approvedContext,
       `已确认的历史对话：${input.approvedHistory || "无"}`,
       `作者提问/反馈：${question}`,
       "证据不足请明确说明未知，严禁编造人物、动作或台词；仅在确有合适修改方案时给出 proposal，否则返回 proposal: null。",
     ].join("\n\n");
 
-    const aiRes = await deps.runTextModel({
-      projectId: input.projectId,
-      shotId: input.shotId,
-      purpose: `镜头问答：${shot.title}`,
-      systemPrompt: SHOT_ASSISTANT_SYSTEM_PROMPT,
-      userPrompt,
-      maxOutputTokens: 2048,
-      beforeDispatch: () => {
-        assertCurrent();
-        markFeedbackAttemptDispatched(deps.projects, input.projectId, attemptId!);
-      },
-    });
+    let aiRes: BudgetedTextCallResult;
+    if (input.attachStillFrame) {
+      const route = snap.routing.script;
+      if (route.source !== "oauth" || route.sourceId !== "chatgpt-web" || !deps.oauth) {
+        return {
+          ok: false,
+          message: "带静帧看图提问仅支持已连接的 ChatGPT 账号视觉模型，请先在模型中心切换或取消勾选附带静帧。",
+        };
+      }
+      const account = snap.oauthAccounts.find((a) => a.providerId === "chatgpt-web");
+      if (
+        !account ||
+        account.status !== "connected" ||
+        !account.catalog?.imageInputs ||
+        !account.models.includes(route.modelId) ||
+        account.catalog.imageInputs[route.modelId] !== "declared"
+      ) {
+        return {
+          ok: false,
+          message: "当前 ChatGPT 账号目录尚未确认该模型支持图片输入，未发送画面。",
+        };
+      }
+      const targetTake =
+        ws.takes.find((t) => t.id === input.attachStillFrame!.takeId && t.shotId === shot.id && t.kind === "image") ??
+        resolveConfirmedFirstFrameTake(shot, ws.takes);
+      if (!targetTake || targetTake.id !== input.attachStillFrame.takeId) {
+        return { ok: false, message: "所选静帧版本已变更或不存在，请重新确认后再发送。" };
+      }
+      const absFramePath = resolveConfinedMediaPath(ws.dirPath, targetTake.mediaPath);
+      if (!absFramePath || !existsSync(absFramePath)) {
+        return { ok: false, message: "本地静帧文件不存在，无法发送画面。" };
+      }
+      const actualFileSha = sha256FileSyncChunked(absFramePath);
+      if (actualFileSha !== input.attachStillFrame.mediaSha256) {
+        return { ok: false, message: "静帧文件哈希已变化，已拦截发送；请刷新画面后重新确认。" };
+      }
+      const frameBytes = new Uint8Array(readFileSync(absFramePath));
+      const frameSha = createHash("sha256").update(frameBytes).digest("hex");
+      if (frameSha !== input.attachStillFrame.mediaSha256) {
+        return { ok: false, message: "静帧字节校验不一致，未发送画面。" };
+      }
+      const accessToken = await deps.oauth.getValidAccessToken("chatgpt-web");
+      const wrappedFetcher = budgetedTextFetch({
+        projects: deps.projects,
+        projectId: input.projectId,
+        shotId: input.shotId,
+        modelId: route.modelId,
+        providerLabel: `ChatGPT (${account.accountLabel || "会员账号"})`,
+        purpose: `镜头看图问答：${shot.title}`,
+        prompt: userPrompt,
+        identity: JSON.stringify({ attemptId, frameSha, takeId: targetTake.id }),
+        fetcher: deps.fetcher ?? fetch,
+        assertCurrent: () => {
+          assertCurrent();
+          if (!existsSync(absFramePath) || sha256FileSyncChunked(absFramePath) !== frameSha) {
+            throw new Error("发送前检测到静帧文件已变动，未发送画面。");
+          }
+          markFeedbackAttemptDispatched(deps.projects, input.projectId, attemptId!);
+        },
+        rateLimit: {
+          protocol: "chatgpt-oauth",
+          sourceId: "chatgpt-web",
+          baseUrl: "https://chatgpt.com/backend-api/codex",
+          capability: "visual_qc",
+        },
+      });
+      const rawText = await completeChatGptResponsesStill(
+        {
+          model: route.modelId,
+          text: userPrompt,
+          instructions: SHOT_ASSISTANT_SYSTEM_PROMPT,
+          accessToken,
+          directory: {
+            models: account.models,
+            catalog: account.catalog,
+            imageInputs: account.catalog.imageInputs,
+          },
+          frame: frameBytes,
+          isApproved: (m, t, sha, instr) =>
+            m === route.modelId &&
+            t === userPrompt &&
+            sha === frameSha &&
+            instr === SHOT_ASSISTANT_SYSTEM_PROMPT,
+        },
+        wrappedFetcher,
+      );
+      aiRes = {
+        ok: true,
+        rawText,
+        providerSummary: `ChatGPT 视觉 (${account.accountLabel || "会员账号"}) · ${route.modelId}`,
+      };
+    } else {
+      aiRes = await deps.runTextModel({
+        projectId: input.projectId,
+        shotId: input.shotId,
+        purpose: `镜头问答：${shot.title}`,
+        systemPrompt: SHOT_ASSISTANT_SYSTEM_PROMPT,
+        userPrompt,
+        maxOutputTokens: 2048,
+        beforeDispatch: () => {
+          assertCurrent();
+          markFeedbackAttemptDispatched(deps.projects, input.projectId, attemptId!);
+        },
+      });
+    }
 
     if (!aiRes.ok) {
       return { ok: false, message: aiRes.message };

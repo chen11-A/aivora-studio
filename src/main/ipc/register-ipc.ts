@@ -530,11 +530,12 @@ export function registerIpcHandlers(deps: {
   registerDeliveryIpcHandlers({ projects: deps.projects, allowedRevealPaths, assertAuthorized });
   registerBudgetIpcHandlers({ projects: deps.projects, jobs: deps.jobQueue, assertAuthorized });
   registerContinuityIpcHandlers({ projects: deps.projects, globalConfig: deps.globalConfig, jobQueue: deps.jobQueue, fetcher: deps.fetcher, allowedRevealPaths, getWindow: deps.getWindow, assertAuthorized });
-  registerV3IpcHandlers({ projects: deps.projects, globalConfig: deps.globalConfig, jobQueue: deps.jobQueue, getWindow: deps.getWindow, allowedRevealPaths, assertAuthorized, fetcher: deps.fetcher });
+  registerV3IpcHandlers({ projects: deps.projects, globalConfig: deps.globalConfig, oauth: deps.oauth, jobQueue: deps.jobQueue, getWindow: deps.getWindow, allowedRevealPaths, assertAuthorized, fetcher: deps.fetcher });
   registerV32IpcHandlers({ projects: deps.projects, director: deps.director, assertAuthorized });
   const v33Deps: V33IpcDeps = {
     projects: deps.projects,
     globalConfig: deps.globalConfig,
+    oauth: deps.oauth,
     jobQueue: deps.jobQueue,
     director: deps.director,
     getWindow: deps.getWindow,

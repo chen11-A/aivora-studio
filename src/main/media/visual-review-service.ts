@@ -16,6 +16,8 @@ import type {
   ShotVisualReviewRecordView,
 } from "../../shared/types/v33-export-ipc";
 import { computeVisualReviewInputDigest } from "../../shared/visual-review-digest";
+import type { OAuthManager } from "../auth/auth-manager";
+import { completeChatGptResponsesStill } from "../auth/chatgpt-oauth";
 import { consumeAuxiliaryApproval } from "../jobs/auxiliary-approval";
 import { budgetedTextFetch } from "../jobs/budgeted-fetch";
 import { sha256FileSyncChunked } from "../storage/cas-file";
@@ -240,6 +242,7 @@ export function readShotVisualReviewStatus(
 export async function inspectShotVisuals(deps: {
   projects: ProjectStore;
   globalConfig: GlobalConfigStore;
+  oauth?: OAuthManager;
   fetcher?: typeof fetch;
   projectId: string;
   shotId: string;
@@ -397,15 +400,24 @@ export async function inspectShotVisuals(deps: {
     assertApproval && binding && binding.source === "provider"
       ? deps.globalConfig.getProviderCredentials(binding.sourceId)
       : null;
+  const chatGptAccount =
+    assertApproval && binding?.source === "oauth" && binding.sourceId === "chatgpt-web"
+      ? snap.oauthAccounts.find((item) => item.providerId === "chatgpt-web") ?? null
+      : null;
   const inputDigest = computeVisualReviewInputDigest(ws, shot.id, snap);
 
   const assertReviewCurrent = (phase: "before" | "after") => {
     const current = deps.projects.openProject(deps.projectId);
     const currentShot = current.shots.find((item) => item.id === shot.id);
-    const currentBinding = deps.globalConfig.getSnapshot().routing.script;
+    const currentSnap = deps.globalConfig.getSnapshot();
+    const currentBinding = currentSnap.routing.script;
     const currentProvider =
       assertApproval && currentBinding?.source === "provider"
         ? deps.globalConfig.getProviderCredentials(currentBinding.sourceId)
+        : null;
+    const currentChatGpt =
+      assertApproval && currentBinding?.source === "oauth" && currentBinding.sourceId === "chatgpt-web"
+        ? currentSnap.oauthAccounts.find((item) => item.providerId === "chatgpt-web") ?? null
         : null;
     if (
       !currentShot ||
@@ -419,6 +431,10 @@ export async function inspectShotVisuals(deps: {
       currentProvider?.view.updatedAt !== creds?.view.updatedAt ||
       currentProvider?.apiKey !== creds?.apiKey ||
       currentProvider?.view.enabled !== creds?.view.enabled ||
+      currentChatGpt?.status !== chatGptAccount?.status ||
+      currentChatGpt?.accountLabel !== chatGptAccount?.accountLabel ||
+      JSON.stringify(currentChatGpt?.catalog?.imageInputs ?? null) !==
+        JSON.stringify(chatGptAccount?.catalog?.imageInputs ?? null) ||
       evidenceHashes.some(([file, hash]) => !existsSync(file) || sha256FileSyncChunked(file) !== hash)
     ) {
       throw new Error(
@@ -522,7 +538,18 @@ export async function inspectShotVisuals(deps: {
     }
   }
 
-  const canCallVlm = Boolean(
+  const canCallChatGptStill = Boolean(
+    assertApproval &&
+      deps.oauth &&
+      binding?.source === "oauth" &&
+      binding.sourceId === "chatgpt-web" &&
+      chatGptAccount?.status === "connected" &&
+      chatGptAccount.catalog?.imageInputs &&
+      chatGptAccount.models.includes(binding.modelId) &&
+      chatGptAccount.catalog.imageInputs[binding.modelId] === "declared",
+  );
+
+  const canCallProviderVlm = Boolean(
     assertApproval &&
       binding &&
       creds &&
@@ -530,6 +557,8 @@ export async function inspectShotVisuals(deps: {
       creds.apiKey.trim() &&
       (creds.view.protocol === "openai-chat" || creds.view.protocol === "gemini-official"),
   );
+
+  const canCallVlm = canCallChatGptStill || canCallProviderVlm;
 
   if (!canCallVlm) {
     const localSummary =
@@ -559,14 +588,15 @@ export async function inspectShotVisuals(deps: {
     };
   }
 
-  const proto = creds!.view.protocol;
-  const imgBase64 = readFileSync(reviewImgAbs).toString("base64");
+  const resolvedProviderName = canCallChatGptStill
+    ? `ChatGPT (${chatGptAccount!.accountLabel || "会员账号"})`
+    : creds!.view.name;
   const fetcher = budgetedTextFetch({
     projects: deps.projects,
     projectId: deps.projectId,
     shotId: deps.shotId,
     modelId: binding!.modelId,
-    providerLabel: creds!.view.name,
+    providerLabel: resolvedProviderName,
     purpose: "视觉审片",
     prompt,
     identity: JSON.stringify({ sha, startSec, endSec, reviewContext }),
@@ -576,17 +606,48 @@ export async function inspectShotVisuals(deps: {
       assertReviewCurrent("before");
       assertApproval?.();
     },
-    rateLimit: {
-      protocol: creds!.view.protocol,
-      sourceId: binding!.sourceId,
-      baseUrl: creds!.view.baseUrl,
-      capability: "visual_qc",
-    },
+    rateLimit: canCallChatGptStill
+      ? {
+          protocol: "chatgpt-oauth",
+          sourceId: "chatgpt-web",
+          baseUrl: "https://chatgpt.com/backend-api/codex",
+          capability: "visual_qc",
+        }
+      : {
+          protocol: creds!.view.protocol,
+          sourceId: binding!.sourceId,
+          baseUrl: creds!.view.baseUrl,
+          capability: "visual_qc",
+        },
   });
 
   try {
     let rawReply = "";
-    if (proto === "gemini-official") {
+    if (canCallChatGptStill) {
+      const accessToken = await deps.oauth!.getValidAccessToken("chatgpt-web");
+      const frameBytes = new Uint8Array(readFileSync(reviewImgAbs));
+      const expectedFrameSha = createHash("sha256").update(frameBytes).digest("hex");
+      rawReply = await completeChatGptResponsesStill(
+        {
+          model: binding!.modelId,
+          text: prompt,
+          accessToken,
+          directory: {
+            models: chatGptAccount!.models,
+            catalog: chatGptAccount!.catalog!,
+            imageInputs: chatGptAccount!.catalog!.imageInputs!,
+          },
+          frame: frameBytes,
+          isApproved: (m, t, frameSha) => {
+            assertReviewCurrent("before");
+            assertApproval?.();
+            return m === binding!.modelId && t === prompt && frameSha === expectedFrameSha;
+          },
+        },
+        fetcher,
+      );
+    } else if (creds!.view.protocol === "gemini-official") {
+      const imgBase64 = readFileSync(reviewImgAbs).toString("base64");
       const cleanBase = creds!.view.baseUrl.replace(/\/+$/, "");
       const modelId = binding!.modelId.replace(/^models\//, "");
       const res = await fetcher(
@@ -615,6 +676,7 @@ export async function inspectShotVisuals(deps: {
       };
       rawReply = json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("\n") ?? "";
     } else {
+      const imgBase64 = readFileSync(reviewImgAbs).toString("base64");
       const cleanBase = creds!.view.baseUrl.replace(/\/+$/, "");
       const res = await fetcher(`${cleanBase}/chat/completions`, {
         method: "POST",
@@ -653,7 +715,7 @@ export async function inspectShotVisuals(deps: {
     });
     const parsed = parseVisionJson(rawReply);
     const mergedIssues = [...new Set([...localIssues, ...parsed.issues])];
-    const providerLabel = `${creds!.view.name} · ${binding!.modelId}`;
+    const providerLabel = `${resolvedProviderName} · ${binding!.modelId}`;
     const report = buildAndSaveQcReport(mergedIssues, parsed.summary, {
       localOnly: false,
       score: parsed.score,

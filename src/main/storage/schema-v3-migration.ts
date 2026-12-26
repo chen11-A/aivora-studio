@@ -281,5 +281,136 @@ export const V3_PRODUCTION_MIGRATIONS: ReadonlyArray<{
   ...V33_SAFETY_MIGRATIONS,
   ...V33_EXPORT_MIGRATIONS,
   ...V33_DIRECTOR_MIGRATIONS,
+  {
+    version: "v3.3.0_031_reconcile_remote_lineage_and_indexes",
+    description:
+      "Reconcile databases upgraded from remote 3d85319 lineage (021-042), rebuild director_attempt_reviews without ON DELETE CASCADE conflict, backfill v3.3 columns, and add hot lookup indexes",
+    apply: (db) => {
+      // 1. Reconcile visual_spec_versions (remote 025 lacked `frozen` column)
+      const vsCols = new Set(
+        db.all<{ name: string }>(`PRAGMA table_info(visual_spec_versions)`).map((c) => c.name),
+      );
+      if (vsCols.size > 0 && !vsCols.has("frozen")) {
+        db.exec(
+          `ALTER TABLE visual_spec_versions ADD COLUMN frozen INTEGER NOT NULL DEFAULT 0 CHECK (frozen IN (0, 1))`,
+        );
+      }
+
+      // 2. Reconcile story_fact_shot_bindings (remote 034 lacked `acknowledged_exceptions_json`)
+      const sfbCols = new Set(
+        db.all<{ name: string }>(`PRAGMA table_info(story_fact_shot_bindings)`).map((c) => c.name),
+      );
+      if (sfbCols.size > 0 && !sfbCols.has("acknowledged_exceptions_json")) {
+        db.exec(
+          `ALTER TABLE story_fact_shot_bindings ADD COLUMN acknowledged_exceptions_json TEXT NOT NULL DEFAULT '[]'`,
+        );
+      }
+
+      // 3. Reconcile shot_motion_reviews (remote 041 used `source_motion` without `source_motion_type` / `approval_note`)
+      const mrCols = new Set(
+        db.all<{ name: string }>(`PRAGMA table_info(shot_motion_reviews)`).map((c) => c.name),
+      );
+      if (mrCols.size > 0) {
+        if (!mrCols.has("source_motion_type")) {
+          db.exec(
+            `ALTER TABLE shot_motion_reviews ADD COLUMN source_motion_type TEXT NOT NULL DEFAULT 'none'`,
+          );
+          if (mrCols.has("source_motion")) {
+            db.exec(`
+              UPDATE shot_motion_reviews
+              SET source_motion_type = CASE source_motion
+                WHEN 'none' THEN 'none'
+                WHEN 'source_video_motion' THEN 'source_video_motion'
+                WHEN 'model_camera_move' THEN 'model_camera_move'
+                WHEN 'post_motion' THEN 'post_motion'
+                ELSE CASE WHEN TRIM(COALESCE(source_motion, '')) != '' THEN 'source_video_motion' ELSE 'none' END
+              END
+            `);
+          }
+        }
+        if (!mrCols.has("approval_note")) {
+          db.exec(
+            `ALTER TABLE shot_motion_reviews ADD COLUMN approval_note TEXT NOT NULL DEFAULT ''`,
+          );
+        }
+      }
+
+      // 4. Reconcile director_attempt_reviews if created by remote 036+038 with conflicting ON DELETE CASCADE + BEFORE DELETE ABORT
+      const darMeta = db.get<{ sql: string | null }>(
+        `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'director_attempt_reviews'`,
+      );
+      if (darMeta?.sql && /ON\s+DELETE\s+CASCADE/i.test(darMeta.sql)) {
+        const darCols = new Set(
+          db.all<{ name: string }>(`PRAGMA table_info(director_attempt_reviews)`).map((c) => c.name),
+        );
+        const origProjExpr = darCols.has("original_project_id")
+          ? `CASE WHEN COALESCE(original_project_id, '') != '' THEN original_project_id ELSE project_id END`
+          : `project_id`;
+        const chargeExpr = darCols.has("charge_outcome")
+          ? `COALESCE(charge_outcome, 'no_charge')`
+          : `'no_charge'`;
+        const declaredExpr = darCols.has("declared_cents") ? `declared_cents` : `NULL`;
+        const snapExpr = darCols.has("ledger_snapshot") ? `COALESCE(ledger_snapshot, '')` : `''`;
+
+        db.exec(`
+          DROP TRIGGER IF EXISTS director_review_no_update;
+          DROP TRIGGER IF EXISTS director_review_no_delete;
+          CREATE TABLE director_attempt_reviews__v33_rebuilt (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            original_project_id TEXT NOT NULL DEFAULT '',
+            episode_id TEXT NOT NULL,
+            input_digest TEXT NOT NULL,
+            scene_label TEXT NOT NULL,
+            model_label TEXT NOT NULL,
+            ledger_id TEXT,
+            original_created_at TEXT NOT NULL,
+            reviewed_at TEXT NOT NULL,
+            charge_outcome TEXT NOT NULL DEFAULT 'no_charge',
+            declared_cents INTEGER,
+            ledger_snapshot TEXT NOT NULL DEFAULT ''
+          );
+          INSERT INTO director_attempt_reviews__v33_rebuilt (
+            id, project_id, original_project_id, episode_id, input_digest, scene_label, model_label,
+            ledger_id, original_created_at, reviewed_at, charge_outcome, declared_cents, ledger_snapshot
+          )
+          SELECT
+            id, project_id, ${origProjExpr}, episode_id, input_digest, scene_label, model_label,
+            ledger_id, original_created_at, reviewed_at, ${chargeExpr}, ${declaredExpr}, ${snapExpr}
+          FROM director_attempt_reviews;
+          DROP TABLE director_attempt_reviews;
+          ALTER TABLE director_attempt_reviews__v33_rebuilt RENAME TO director_attempt_reviews;
+          CREATE TRIGGER IF NOT EXISTS director_review_no_update
+          BEFORE UPDATE OF episode_id, input_digest, scene_label, model_label, ledger_id, original_created_at, reviewed_at, charge_outcome, declared_cents, ledger_snapshot, original_project_id
+          ON director_attempt_reviews
+          BEGIN
+            SELECT RAISE(ABORT, 'director review is immutable');
+          END;
+          CREATE TRIGGER IF NOT EXISTS director_review_no_delete
+          BEFORE DELETE ON director_attempt_reviews
+          BEGIN
+            SELECT RAISE(ABORT, 'director review is immutable');
+          END;
+        `);
+      }
+
+      // 5. Ensure director_scene_attempts has scene_label/model_label/ledger_id (if remote 035 ran without 036)
+      const dsaCols = new Set(
+        db.all<{ name: string }>(`PRAGMA table_info(director_scene_attempts)`).map((c) => c.name),
+      );
+      if (dsaCols.size > 0) {
+        if (!dsaCols.has("scene_label")) db.exec(`ALTER TABLE director_scene_attempts ADD COLUMN scene_label TEXT NOT NULL DEFAULT ''`);
+        if (!dsaCols.has("model_label")) db.exec(`ALTER TABLE director_scene_attempts ADD COLUMN model_label TEXT NOT NULL DEFAULT ''`);
+        if (!dsaCols.has("ledger_id")) db.exec(`ALTER TABLE director_scene_attempts ADD COLUMN ledger_id TEXT`);
+      }
+
+      // 6. Hot composite lookup indexes (equivalent to remote v3.2.10_042_hot_lookup_indexes)
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_shots_episode_order ON shots (episode_id, order_index);
+        CREATE INDEX IF NOT EXISTS idx_takes_shot_kind_selected ON takes (shot_id, kind, is_selected);
+        CREATE INDEX IF NOT EXISTS idx_takes_media_sha256 ON takes (media_sha256);
+      `);
+    },
+  },
 ];
 

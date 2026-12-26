@@ -64,6 +64,7 @@ function makeShowOpen(getWindow: () => BrowserWindow | null) {
 export function registerV3IpcHandlers(deps: {
   projects: ProjectStore;
   globalConfig: GlobalConfigStore;
+  oauth?: import("../auth/auth-manager").OAuthManager;
   jobQueue?: import("../jobs/job-queue").GenerationJobQueue;
   getWindow: () => BrowserWindow | null;
   allowedRevealPaths: Set<string>;
@@ -90,7 +91,7 @@ export function registerV3IpcHandlers(deps: {
   handle(
     V3_IPC_CHANNELS.INSPECT_SHOT_VISUALS,
     (input: { projectId: string; shotId: string; forceRefresh?: boolean; approvalId?: string }) =>
-      inspectShotVisuals({ projects: deps.projects, globalConfig: deps.globalConfig, fetcher, ...input }),
+      inspectShotVisuals({ projects: deps.projects, globalConfig: deps.globalConfig, oauth: deps.oauth, fetcher, ...input }),
   );
 
   handle(
