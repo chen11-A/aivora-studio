@@ -1,3 +1,5 @@
+import { carrySpeechReceipt, type speechReuse } from "./speech-partial";
+import { RemoteRequestRejectedError } from "../providers/remote-rejection";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
@@ -68,6 +70,7 @@ export async function executeSpeechTurns(input: {
   projectId: string;
   shotId: string;
   approvalId: string;
+  retry?: ReturnType<typeof speechReuse>;
   turns: LockedSpeechTurn[];
   protocol: "openai-tts" | "gemini-official" | "fish-tts" | "elevenlabs-tts";
   baseUrl: string;
@@ -115,6 +118,8 @@ export async function executeSpeechTurns(input: {
           return old;
         }
         if (input.recoverOnly) throw new Error("逐句任务尚未预留，请重新确认后执行");
+        const saved = input.retry?.reuse.find(r => r.turn_id === turn.id);
+        if (saved) return carrySpeechReceipt(db, projectId, shotId, approvalId, saved, inputHash);
         const entry = authorizeAndReserveBudget(db, {
           projectId,
           shotId,
@@ -220,6 +225,11 @@ export async function executeSpeechTurns(input: {
     } catch (error) {
       projects.withProjectDb(projectId, (db) =>
         db.transaction(() => {
+          if (error instanceof RemoteRequestRejectedError) {
+            db.run("UPDATE speech_turn_jobs SET status='rejected' WHERE approval_id=? AND turn_id=?", approvalId, turn.id);
+            settleBudgetEntry(db, row.ledger_id, "failed", { note: "服务明确拒绝本句请求" });
+            return;
+          }
           db.run(
             "UPDATE speech_turn_jobs SET status = 'unknown' WHERE approval_id = ? AND turn_id = ?",
             approvalId,

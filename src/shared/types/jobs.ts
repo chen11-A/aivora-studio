@@ -209,7 +209,7 @@ export type LockedGenerationInput = {
 
 export type GenerationPlan = {
   editBasis?: string;
-  outbound?: { notice?: string; kinds: string[]; files: string[]; recipient: string; generation: string; quotedCents: number };
+  outbound?: { reusedTurns?: string[]; notice?: string; kinds: string[]; files: string[]; recipient: string; generation: string; quotedCents: number };
   /** Local handoff only. Never valid for confirmAndRun. */
   flowExportOnly?: boolean;
   priorSucceededJobId?: string;

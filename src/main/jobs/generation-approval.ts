@@ -1,3 +1,4 @@
+import { speechReuse } from "./speech-partial";
 import { textOutboundScope } from "./outbound-check";
 import { GEMINI_OMNI_VIDEO_MODEL } from "../../shared/types/provider";
 import { getProjectBudgetSummary } from "./budget-policy";
@@ -16,7 +17,7 @@ export function generationQuote(plan: GenerationPlan, snap: LockedProviderSnapsh
     protocol: snap.protocol, modelId: snap.modelId, tier: plan.lockedInput.qualityTier ?? "final",
   }).pricingResolution : undefined;
   return quotePaidAction({ kind: plan.kind, durationSec: plan.lockedInput.durationSec, modelId: snap.modelId, resolution })
-    .quotedCents * (plan.lockedInput.speechTurns?.length || 1);
+    .quotedCents * ((plan.lockedInput.speechTurns?.length || 1) - (snap.speechRetry?.reuse.length ?? 0));
 }
 
 // Match the dispatcher branches. Speech sends text and voice identifiers, not a local audio file.
@@ -70,6 +71,15 @@ export function bindGeneration(plan: GenerationPlan, projects: ProjectStore, con
   const scope = outboundScope(plan, snap);
   snap.credentialGeneration = config.identity.generation(snap.source, snap.sourceId);
   snap.billingProject = plan.projectId;
+  if (snap.multiSpeechTurns?.length) {
+    snap.speechRetry = projects.withProjectDb(plan.projectId, (db, dir) => speechReuse(db, dir, plan, snap));
+    snap.speechQuoteCents = generationQuote(plan, snap);
+    const finished = new Set(snap.speechRetry?.reuse.map(r => r.turn_id));
+    const pending = snap.multiSpeechTurns.flatMap((t, i) => finished.has(t.id) ? [] : [i + 1]);
+    plan.modelPolicyNotice = [plan.modelPolicyNotice, finished.size
+      ? `已完成 ${finished.size} 句。本次仅发送第 ${pending.join("、")} 句，结果保存为候选。`
+      : `本次逐句配音共 ${pending.length} 次请求，结果保存为候选。`].filter(Boolean).join(" ");
+  }
   snap.approvedCents = generationQuote(plan, snap);
   snap.rightsRevision = projects.withProjectDb(plan.projectId, db => {
     checkQuoteCoverage(db, plan);
@@ -77,6 +87,7 @@ export function bindGeneration(plan: GenerationPlan, projects: ProjectStore, con
   });
   plan.providerSnapshotJson = JSON.stringify(snap);
   plan.outbound = { kinds: scope.kinds, files: scope.paths, quotedCents: snap.approvedCents,
+    reusedTurns: snap.speechRetry?.reuse.map(r => r.turn_id),
     notice: plan.modelId === GEMINI_OMNI_VIDEO_MODEL ? "仅预估视频输出，输入等费用另计，无法核实可用赠金。" : undefined,
     recipient: new URL(snap.baseUrl).origin, generation: snap.credentialGeneration.slice(0, 8) };
 }

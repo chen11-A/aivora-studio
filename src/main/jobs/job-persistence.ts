@@ -1,3 +1,4 @@
+import { partialSpeech, type speechReuse } from "./speech-partial";
 import { safeDiagnostic } from "../storage/private-diagnostics";
 import { releaseUnsentBudget, settleBudgetEntry } from "./budget-ledger";
 import { isActiveReservation } from "./in-flight-generation";
@@ -26,6 +27,7 @@ export type LockedProviderSnapshot = {
   klingMode?: KlingVideoMode;
   multiSpeechTurns?: import("./speech-turn-plan").LockedSpeechTurn[];
   speechQuoteCents?: number;
+  speechRetry?: ReturnType<typeof speechReuse>;
   requestSnapshot?: {
     referenceItems: LockedReferenceMediaItem[];
     sentReferenceItems: LockedReferenceMediaItem[];
@@ -135,6 +137,13 @@ export function reconcileOrphanRunningJobs(
               } else if (turn.status === "dispatched") {
                 db.run("UPDATE speech_turn_jobs SET status='unknown' WHERE ledger_id=? AND status='dispatched'", turn.ledger_id);
               }
+            }
+            const original = JSON.parse(row.provider_snapshot)?.multiSpeechPlan;
+            if (original?.shotId && partialSpeech(db, projectId, original.shotId, approval, original.lockedInput?.speechTurns?.length)) {
+              db.run("UPDATE jobs SET status='failed', error_message=?, updated_at=? WHERE id=? AND status='running'",
+                "已保留完成句，请重新确认仅补未发或明确拒绝的对白。", now, row.id);
+              reconciled++;
+              continue;
             }
             if (turns.every(t => !t.dispatched_to_network && (t.status === "reserved" || t.status === "released"))) {
               db.run("UPDATE jobs SET status='cancelled', error_message=?, updated_at=? WHERE id=? AND status='running'",

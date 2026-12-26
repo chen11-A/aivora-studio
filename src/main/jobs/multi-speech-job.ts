@@ -1,3 +1,4 @@
+import { partialSpeech, speechReuse } from "./speech-partial";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { Job } from "../../shared/types/domain";
@@ -214,7 +215,7 @@ export async function runMultiSpeechJob(input: {
   }
   const turns = resolveLockedSpeechTurnsForJob(projects, plan, snapshot);
   const currentTotalCents =
-    turns.length * quotePaidAction({ kind: "speech", modelId: snapshot.modelId }).quotedCents;
+    (turns.length - (snapshot.speechRetry?.reuse.length ?? 0)) * quotePaidAction({ kind: "speech", modelId: snapshot.modelId }).quotedCents;
   if (
     input.expectedTotalQuotedCents !== undefined &&
     input.expectedTotalQuotedCents !== currentTotalCents
@@ -233,6 +234,8 @@ export async function runMultiSpeechJob(input: {
         if (hasPendingJobForInputInDb(projects, plan.projectId, plan.inputSha256).pending) {
           throw new Error("相同配音已在执行或等待查单，禁止重复提交");
         }
+        const retry = speechReuse(db, projects.resolveProjectDir(plan.projectId)!, plan, snapshot);
+        if (JSON.stringify(retry) !== JSON.stringify(snapshot.speechRetry)) throw new Error("已完成的对白记录变化，请重新确认。");
         insertRunningJobRowInDb(db, {
           jobId,
           projectId: plan.projectId,
@@ -289,6 +292,7 @@ export async function runMultiSpeechJob(input: {
       projectId: plan.projectId,
       shotId: plan.shotId,
       approvalId: plan.planId,
+      retry: snapshot.speechRetry,
       turns,
       protocol: snapshot.protocol,
       baseUrl: creds.trustedBaseUrl,
@@ -360,13 +364,15 @@ export async function runMultiSpeechJob(input: {
           plan.planId,
         )?.n ?? 0,
     );
-    const message = `逐句配音未完成：${error instanceof Error ? error.message : String(error)}${count ? "；已发送或完成的轮次会保留，禁止重复提交。" : ""}`;
+    const partial = !input.recoverOnly && projects.withProjectDb(plan.projectId, db =>
+      partialSpeech(db, plan.projectId, plan.shotId, plan.planId, turns.length));
+    const message = partial ? "配音中断，重新准备计划后只补未发送或明确拒绝的句子。" : `逐句配音未完成：${error instanceof Error ? error.message : String(error)}${count ? "；已发送或完成的轮次会保留，禁止重复提交。" : ""}`;
     const current = getJobRow(projects, plan.projectId, jobId);
     if (current && current.status !== (input.recoverOnly ? "unknown" : "running")) {
       return { ok: false, job: current, message };
     }
     const job = updateJobRow(projects, plan.projectId, jobId, {
-      status: count ? "unknown" : "failed",
+      status: count && !partial ? "unknown" : "failed",
       errorMessage: message,
     });
     return { ok: false, job, message };

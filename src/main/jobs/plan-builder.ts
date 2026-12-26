@@ -343,7 +343,6 @@ export function buildGenerationPlan(params: {
   if (speechTurns?.length && lockedSnap && shot) {
     lockedSnap.multiSpeechTurns = prepareSpeechTurns(shot, ws.assets);
     lockedSnap.speechQuoteCents = speechTurns.length * quotePaidAction({ kind: "speech", modelId }).quotedCents;
-    afterExt.notices.push(`逐句配音共 ${speechTurns.length} 次请求，合计预估 $${(lockedSnap.speechQuoteCents / 100).toFixed(2)}。结果保存为候选。`);
   }
   const lockedInput: LockedGenerationInput = {
     finalPrompt: promptPreview,
