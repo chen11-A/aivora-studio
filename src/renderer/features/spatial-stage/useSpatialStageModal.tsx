@@ -199,7 +199,11 @@ export function useSpatialStageModal(props: Props) {
     return rel.startsWith("data:") ? rel : client.mediaUrl(workspace.project.id, rel);
   };
 
-  const sceneImageUrl = resolveMediaSrc(sceneAsset?.mediaPath);
+  const world = sceneAsset?.spatialWorld;
+  const depthSource = world?.backdropMode === "depth_mesh"
+    ? world.candidates?.find((item) => item.mediaPath === world.worldAssetPath)?.sourcePath
+    : undefined;
+  const sceneImageUrl = resolveMediaSrc(depthSource ?? sceneAsset?.mediaPath);
   const worldAssetUrl = resolveMediaSrc(sceneAsset?.spatialWorld?.worldAssetPath);
   const actorImageUrls = useMemo(() => {
     const out: Record<string, string> = {};

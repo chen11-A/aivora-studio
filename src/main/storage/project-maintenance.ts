@@ -246,8 +246,12 @@ export function collectProjectMediaReferences(
     }
     if (row.spatial_world_json) {
       try {
-        const parsed = JSON.parse(String(row.spatial_world_json)) as { worldAssetPath?: unknown };
+        const parsed = JSON.parse(String(row.spatial_world_json)) as { worldAssetPath?: unknown; candidates?: { mediaPath?: unknown; sourcePath?: unknown }[] };
         if (typeof parsed.worldAssetPath === "string") addRef(parsed.worldAssetPath);
+        if (Array.isArray(parsed.candidates)) for (const candidate of parsed.candidates) {
+          if (typeof candidate?.mediaPath === "string") addRef(candidate.mediaPath);
+          if (typeof candidate?.sourcePath === "string") addRef(candidate.sourcePath);
+        }
       } catch {
         extractEmbeddedRefs(row.spatial_world_json);
       }

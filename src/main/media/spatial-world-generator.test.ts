@@ -1,3 +1,4 @@
+import { SceneSpatialWorldSchema } from "../../shared/types/spatial-stage";
 import { createHash, createHmac } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,6 +18,8 @@ import { GlobalConfigStore } from "../storage/global-store";
 import { bakeShotSpatialStageToAssets, SPATIAL_PREVIEW_TAKE_LABEL } from "./spatial-stage-baker";
 import { ProjectStore } from "../storage/project-store";
 import { generateSceneSpatialWorld, resolveSpatialWorldRoute } from "./spatial-world-generator";
+
+import { consumeSpatialWorldApproval, prepareSpatialWorldApproval } from "./spatial-world-approval";
 
 const PNG_1x1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -262,6 +265,69 @@ describe("方案 2：场景资产一键生成 3D 空间", () => {
     projects.importAssetImageFromPath({ projectId, assetId: scene.id, sourceFilePath: src });
     return { root, projects, config, projectId, sceneId: scene.id };
   }
+
+  it("protects both candidate files during cleanup, stale draft saves and explicit adoption", () => {
+    const { projects, projectId, sceneId } = setup();
+    const dir = projects.openProject(projectId).dirPath;
+    const candidate = { mediaPath: "assets/depth map.png", sourcePath: "assets/old photo.png", sourceSha256: "abc", modelId: "depth", backdropMode: "depth_mesh" as const, createdAt: "now" };
+    const draft = SceneSpatialWorldSchema.parse({ worldAssetPath: "assets/old.glb" });
+    const input = { projectId, assetId: sceneId };
+    for (const rel of [candidate.mediaPath, candidate.sourcePath, "assets/unreferenced.png"]) writeFileSync(path.join(dir, rel), PNG_1x1);
+    expect(() => projects.updateAsset({ ...input, spatialWorld: { ...draft, candidates: [{ ...candidate, sourcePath: "../bad" }] } })).toThrow(/assets/);
+    projects.updateAsset({ ...input, spatialWorld: { ...draft, candidates: [candidate] } });
+    projects.updateAsset({ ...input, spatialWorld: draft });
+    const world = () => projects.openProject(projectId).assets.find((a) => a.id === sceneId)?.spatialWorld;
+    expect(world()?.candidates).toEqual([candidate]);
+    expect(world()?.worldAssetPath).toBe("assets/old.glb");
+    const paths = projects.cleanUnreferencedAssets(projectId, undefined, true).candidates.map((item) => item.relPath);
+    expect(paths).toContain("assets/unreferenced.png");
+    expect(paths).not.toContain(candidate.mediaPath);
+    expect(paths).not.toContain(candidate.sourcePath);
+    projects.updateAsset({ ...input, spatialWorld: { ...draft, worldAssetPath: candidate.mediaPath, backdropMode: candidate.backdropMode } });
+    expect(world()?.worldAssetPath).toBe(candidate.mediaPath);
+    expect(world()?.candidates).toEqual([candidate]);
+  });
+
+  it("confirms the actual depth model and keeps results from a changed source as a visible candidate", async () => {
+    const { root, projects, config, projectId, sceneId } = setup();
+    const p = config.saveProvider({ name: "fal", protocol: "fal-3d", baseUrl: "https://queue.fal.run", apiKey: "key", models: ["fal-ai/trellis-2", "fal-ai/image-preprocessors/depth-anything/v2"], enabled: true });
+    config.updateRouting({ ...config.getSnapshot().routing, spatial3d: { source: "provider", sourceId: p.id, modelId: "fal-ai/trellis-2" } });
+    const input = { projectId, assetId: sceneId, mode: "depth" as const };
+    const plan = prepareSpatialWorldApproval(projects, config, input);
+    expect(plan.ok).toBe(true);
+    expect(plan.modelId).toContain("depth-anything");
+    expect(plan.quotedCents).toBeGreaterThan(0);
+    const changed = path.join(root, "changed.png");
+    writeFileSync(changed, Buffer.from(makeSolidPngDataUrl(2, 2).split(",")[1]!, "base64"));
+    const selectedPath = projects.openProject(projectId).assets.find((asset) => asset.id === sceneId)!.mediaPath!;
+    writeFileSync(path.join(projects.openProject(projectId).dirPath, selectedPath), readFileSync(changed));
+    expect(() => consumeSpatialWorldApproval(projects, config, { ...input, approvalId: plan.approvalId })).toThrow(/变化/);
+    const changedPlan = prepareSpatialWorldApproval(projects, config, input);
+    projects.importAssetImageFromPath({ projectId, assetId: sceneId, sourceFilePath: changed });
+    expect(() => consumeSpatialWorldApproval(projects, config, { ...input, approvalId: changedPlan.approvalId })).toThrow(/变化/);
+
+    const next = prepareSpatialWorldApproval(projects, config, input);
+    const approval = consumeSpatialWorldApproval(projects, config, { ...input, approvalId: next.approvalId });
+    expect(() => consumeSpatialWorldApproval(projects, config, { ...input, approvalId: next.approvalId })).toThrow();
+    const routes = mockFetch(falRoutes({ image: { url: "https://cdn.fal.media/d.png" } }, PNG_1x1));
+    let start!: () => void, release!: () => void;
+    const started = new Promise<void>((resolve) => { start = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const fetcher: typeof fetch = async (url, init) => { if (init?.method === "POST") { start(); await gate; } return routes.fetcher(url, init); };
+    const pending = generateSceneSpatialWorld({ projects, globalConfig: config, input, approval, fetcher, pollIntervalMs: 1 });
+    await started;
+    const replacement = path.join(root, "replacement.png");
+    writeFileSync(replacement, PNG_1x1);
+    projects.importAssetImageFromPath({ projectId, assetId: sceneId, sourceFilePath: replacement });
+    release();
+    const result = await pending;
+    expect(result.ok).toBe(true);
+    expect(result.candidateOnly).toBe(true);
+    const world = projects.openProject(projectId).assets.find((asset) => asset.id === sceneId)?.spatialWorld;
+    expect(world?.worldAssetPath).toBeNull();
+    expect(world?.candidates).toHaveLength(1);
+    expect(world?.candidates?.[0]?.sourceSha256).toBe(next.sourceSha256);
+  });
 
   it("未绑定路由时给出指引；绑定 fal 后 depth 模式自动挑选深度模型并写回 depth_mesh", async () => {
     const { projects, config, projectId, sceneId } = setup();

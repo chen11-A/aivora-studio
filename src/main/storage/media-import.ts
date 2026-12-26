@@ -92,11 +92,24 @@ export function updateAssetInDb(db: SqliteDriver, rawInput: UpdateAssetInput): A
     }
     return norm;
   };
+  // 编辑器打开后可能有新回片，保存旧草稿时仍保留数据库里的候选。
+  const mergeWorldCandidates = () => {
+    const saved = rowToAsset(row).spatialWorld?.candidates ?? [];
+    const incoming = (input.spatialWorld?.candidates ?? []).map((candidate) => {
+      const mediaPath = sanitizeWorldRel(candidate.mediaPath);
+      const sourcePath = sanitizeWorldRel(candidate.sourcePath);
+      if (!mediaPath || !sourcePath) throw new Error("空间候选文件和源图路径不能为空");
+      return { ...candidate, mediaPath, sourcePath };
+    });
+    const all = new Map([...incoming, ...saved].map((candidate) => [candidate.mediaPath, candidate]));
+    return all.size ? [...all.values()] : undefined;
+  };
   const nextSpatialWorldJson =
     input.spatialWorld !== undefined
       ? input.spatialWorld
         ? JSON.stringify({
             ...input.spatialWorld,
+            candidates: mergeWorldCandidates(),
             worldAssetPath: sanitizeWorldRel(input.spatialWorld.worldAssetPath),
           })
         : null
