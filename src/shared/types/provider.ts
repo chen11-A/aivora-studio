@@ -139,7 +139,16 @@ export const HttpBaseUrlSchema = z
     } catch {
       return false;
     }
-  }, "接口地址仅支持 http:// 或 https:// 协议");
+  }, "接口地址仅支持 http:// 或 https:// 协议")
+  // Adapters append paths to this base. Query names vary across providers.
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return !url.username && !url.password && !/[?#]/.test(value);
+    } catch {
+      return false;
+    }
+  }, "接口地址不能包含用户名、密码、查询参数或片段。请将密钥填入专用字段。");
 
 export const SaveProviderConfigInputSchema = z.object({
   id: z.string().optional(),

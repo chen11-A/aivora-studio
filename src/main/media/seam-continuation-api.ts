@@ -13,6 +13,7 @@ import type { SeamContinuationCandidate, SubmitSeamApiInput, SubmitSeamApiResult
 import { GROK_API } from "../auth/grok-oauth";
 import type { LockedProviderSnapshot } from "../jobs/job-persistence";
 import type { GenerationJobQueue } from "../jobs/job-queue";
+import { captureSeamSource, seamSourceError } from "../jobs/seam-source";
 import { checkRequiredReferenceUploadSupport, runLiveVideoProviderPreflight } from "../jobs/live-preprod-gate";
 import { checkModelPolicy, detectRasterImageMime } from "../providers/model-registry";
 import type { GlobalConfigStore } from "../storage/global-store";
@@ -29,11 +30,17 @@ export async function submitSeamContinuationViaApi(
   deps: { projects: ProjectStore; globalConfig: GlobalConfigStore; jobQueue: GenerationJobQueue },
   input: SubmitSeamApiInput,
 ): Promise<SubmitSeamApiResult> {
+  const ws = deps.projects.openProject(input.projectId);
+  let seamSource;
+  try {
+    seamSource = captureSeamSource(ws, input);
+  } catch (error) {
+    return { ok: false, message: seamSourceError(error) };
+  }
   const analysis = await analyzeSeamContinuationTask(deps, input);
   if (!analysis.apiProviderConfigured) {
     return { ok: false, message: "尚未在「模型中心」配置已连接/已启用凭据的视频模型，无法直接提交 API。" };
   }
-  const ws = deps.projects.openProject(input.projectId);
   const prevShot = ws.shots.find((s) => s.id === input.prevShotId);
   const nextShot = ws.shots.find((s) => s.id === input.nextShotId);
   if (!prevShot || !nextShot) return { ok: false, message: "接缝对应的前后镜头不存在" };
@@ -191,6 +198,7 @@ export async function submitSeamContinuationViaApi(
     aspectRatio: ws.project.aspectRatio,
     videoGenMode: compat.effectiveVideoGenMode,
     firstFrameMediaPath: firstFramePath,
+    firstFrameMediaSha256: prevTail?.mediaSha256 ?? null,
     lastFrameMediaPath: lastFramePath,
     lastFrameMediaSha256: lastFrameSha,
     referenceVideoMediaPath: refVideoPath,
@@ -200,6 +208,7 @@ export async function submitSeamContinuationViaApi(
     referenceMediaSha256: primaryRef?.mediaSha256 ?? null,
     referenceItems: refSupport.uploadedItems,
     seamContinuationOverride: true,
+    seamSource,
     speechVoice: "",
   };
   const inputSha256 = createHash("sha256")

@@ -5,6 +5,7 @@ import {
   AccountCatalogSchema,
   type AccountCatalog,
   allowsProviderUse,
+  HttpBaseUrlSchema,
   CHATGPT_MEDIA_UNSUPPORTED,
   GEMINI_OMNI_VIDEO_MODEL,
   isChatGptScriptModel,
@@ -22,6 +23,9 @@ import {
 import { initGlobalSchema } from "./schema";
 import { openSqlite, type SqliteDriver } from "./sqlite-driver";
 import { getWorkerCapabilities } from "../providers/worker-capabilities";
+
+// Valid for the view schema, but cannot be saved or used as an HTTP endpoint.
+const BLOCKED_BASE_URL = "about:blank";
 
 type ProviderRow = {
   id: string;
@@ -312,6 +316,7 @@ export class GlobalConfigStore {
     const row = this.db.get<ProviderRow>(`SELECT * FROM provider_configs WHERE id = ?`, providerId);
     if (!row) return null;
     const view = this.toProviderView(row);
+    if (view.baseUrl === BLOCKED_BASE_URL) return null;
     if (isVideoOnlyProvider(view) && (!isOmniVideoConfig(view) ||
         (use !== "catalog" && (!use || !view.enabled || !allowsProviderUse(view, use.kind, use.modelId))))) return null;
     const apiKey = row.secret_cipher_b64 ? this.vault.decryptFromBase64(row.secret_cipher_b64) : "";
@@ -450,7 +455,8 @@ export class GlobalConfigStore {
       storedModels.includes("gemini-3.8-flash-tts")
       ? storedModels.filter((id) => id === GEMINI_OMNI_VIDEO_MODEL) : storedModels;
     const workerCapabilities: NonNullable<ProviderConfigView["workerCapabilities"]> = {};
-    if (protocol === "comfy-worker" && row.secret_cipher_b64 && this.vault.isAvailable()) {
+    const address = HttpBaseUrlSchema.safeParse(row.base_url);
+    if (address.success && protocol === "comfy-worker" && row.secret_cipher_b64 && this.vault.isAvailable()) {
       try {
         const apiKey = this.vault.decryptFromBase64(row.secret_cipher_b64);
         for (const model of models) {
@@ -464,14 +470,14 @@ export class GlobalConfigStore {
       name: row.name,
       protocol,
       purpose: row.purpose ?? "general",
-      baseUrl: row.base_url,
+      baseUrl: address.success ? address.data : BLOCKED_BASE_URL,
       models,
       ...(Object.keys(workerCapabilities).length ? { workerCapabilities } : {}),
-      hasSecret: Boolean(row.secret_cipher_b64),
-      keyHint: protocol === "gemini-official" ? null : row.key_hint,
-      enabled: row.enabled === 1,
-      lastTestOk: row.last_test_ok === null ? null : row.last_test_ok === 1,
-      lastTestMessage: row.last_test_message,
+      hasSecret: address.success && Boolean(row.secret_cipher_b64),
+      keyHint: !address.success || protocol === "gemini-official" ? null : row.key_hint,
+      enabled: address.success && row.enabled === 1,
+      lastTestOk: !address.success || row.last_test_ok === null ? null : row.last_test_ok === 1,
+      lastTestMessage: address.success ? row.last_test_message : "旧接口地址已隐藏，请重新填写安全地址和密钥。",
       updatedAt: row.updated_at,
     };
   }

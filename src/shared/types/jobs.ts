@@ -137,6 +137,16 @@ export type ImageTargetRole = "first_frame" | "end_frame";
 export type AntiDriftCompileTrack = "negative_channel" | "positive_only";
 export type VideoQualityTier = "draft" | "final";
 
+type SeamShotSource = {
+  takeId: string | null;
+  mediaPath: string | null;
+  mediaSha256: string | null;
+  trimInSec: number;
+  trimOutSec: number;
+  renderDigest: string;
+  approvalDigest: string;
+};
+
 export type LockedGenerationInput = {
   finalPrompt: string;
   negativePrompt: string;
@@ -159,6 +169,14 @@ export type LockedGenerationInput = {
   referenceMediaSha256: string | null;
   referenceItems?: LockedReferenceMediaItem[];
   seamContinuationOverride?: boolean;
+  seamSource?: {
+    episodeId: string;
+    prevShotId: string;
+    nextShotId: string;
+    placement: import("./seam-continuation").SeamRepairPlacement;
+    previous: SeamShotSource;
+    next: SeamShotSource;
+  };
   speechVoice: string;
   speechStyle?: string;
   speechTurns?: Array<{

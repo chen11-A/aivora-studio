@@ -2,6 +2,7 @@ import { COMPOSITION_TRIAL_LABEL } from "../../shared/types/spatial-stage";
 import { createHash } from "node:crypto";
 import { hasRejectedMedia } from "../../shared/rejected-media";
 import { lockedMediaIntegrityErrors } from "./locked-media-integrity";
+import { checkSeamSource } from "./seam-source";
 import { checkTailInput } from "./tail-input-check";
 import { runPlanExtensionsDrift, type PlanExtension } from "./plan-extension";
 import { existsSync, readFileSync } from "node:fs";
@@ -77,6 +78,11 @@ export function detectGenerationPlanDrift(
   reasons.push(...runPlanExtensionsDrift(options.extensions, { workspace: ws, plan, shot }));
 
   if (locked.seamContinuationOverride) {
+    const sourceError = checkSeamSource(ws, plan);
+    if (sourceError) reasons.push(sourceError);
+    if (shot.durationSec !== locked.durationSec) reasons.push("时长");
+    if ((shot.nativeAudioEnabled ?? true) !== locked.nativeAudioEnabled) reasons.push("原生音画开关");
+    if (compileEffectiveNegativePrompt(ws, shot, plan.protocol) !== locked.negativePrompt) reasons.push("反向提示词");
     if (ws.project.aspectRatio !== locked.aspectRatio) {
       reasons.push("画幅比例");
     }
