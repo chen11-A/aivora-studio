@@ -6,32 +6,32 @@
 
 00 维护范围和总表。01 负责代码整合，A 管作品，B 管连接与执行，C 管创作依据，F 管界面与续编。02 负责独立验收准备，03 核对公开资料。每项代码以链接追溯，同一提交可覆盖多条要求。
 
-本轮包含原 58 项中的 11 项、3 个新增核查项、4 项接入条件和 2 项跨阶段交付。部分合入 6 项，已合入待验 7 项，查重与实施中 7 项。未构建、未测试、未调用真实账号。M3、M4 接续开发，M5 统一出包，M6 统一验收。
+本轮包含原 58 项中的 11 项、3 个新增核查项、4 项接入条件和 2 项跨阶段交付。已合入待验 15 项，部分合入 5 项。未构建、未测试、未调用真实账号。M3、M4 接续开发，M5 统一出包，M6 统一验收。
 
 ## 实施总表
 
 | 编号 | 主责 | 状态 | 本阶段的处置与边界 | 依据 |
 |---|---|---|---|---|
-| R19 | 01-B | 部分合入 | 登录、刷新和保存只读目录。空槽勾选并确认后按版本提交，手选和停用不自动改。补充搜索和未列原因待接。 | [3626501](https://github.com/chen11-A/aivora-studio/commit/36265014cda2791df3ad7072958129d2b8528f44) |
-| R20 | 01-B | 已合入待验 | 目录证据按连接保存。手填和推荐待核，旧 API 连接需刷新。 | [3626501](https://github.com/chen11-A/aivora-studio/commit/36265014cda2791df3ad7072958129d2b8528f44) |
-| R24 | 01-B | 已合入待验 | 同连接按能力限流。429 只约束后续任务。未发送时取消排队，发送后仅停止等待，结果不明保留未核账。 | [8d47268](https://github.com/chen11-A/aivora-studio/commit/8d47268404e586d82209e03e2d8517b140d89da1) |
-| R25 | 01-A | 已合入待验 | 异常绑定与未来版本分开处理，恢复时另存原件。未来版本仅可读说明及原样备份，不在旧程序改库。 | [2b75362](https://github.com/chen11-A/aivora-studio/commit/2b753621861eef166ddf66d5f9d47ec33c66fedf) |
-| R26 | 01-A | 已合入待验 | 恢复副本前列明影响，恢复后不沿用外发批准。 | [2b75362](https://github.com/chen11-A/aivora-studio/commit/2b753621861eef166ddf66d5f9d47ec33c66fedf) |
+| R19 | 01-B | 已合入待验 | 登录、刷新、保存只建议，任务要勾选确认。可检索可见目录，按声明筛选读图，非文字条目单列。 | [3626501](https://github.com/chen11-A/aivora-studio/commit/36265014cda2791df3ad7072958129d2b8528f44) / [eee9c0f](https://github.com/chen11-A/aivora-studio/commit/eee9c0fdabe379305a1859a7a38b797f3fedd8f4) |
+| R20 | 01-B | 已合入待验 | 手填名称和未核推荐不能直接派发。旧连接需刷新目录，任务、派发与重试重核资格。 | [3626501](https://github.com/chen11-A/aivora-studio/commit/36265014cda2791df3ad7072958129d2b8528f44) / [eee9c0f](https://github.com/chen11-A/aivora-studio/commit/eee9c0fdabe379305a1859a7a38b797f3fedd8f4) |
+| R24 | 01-B | 部分合入 | 按连接与能力限制并行，限流后不重发原单，取消排队与停止本地等待分开。会员看图与 API 分账。补充查单和无金额回执的人工核对在途。 | [8d47268](https://github.com/chen11-A/aivora-studio/commit/8d47268404e586d82209e03e2d8517b140d89da1) / [37cb06e](https://github.com/chen11-A/aivora-studio/commit/37cb06e5e3c80081ded91414855fd75647248675) |
+| R25 | 01-A | 已合入待验 | 打开工程时不自动修复错绑，异常数据另走显式恢复。未来版本只读提示及库外完整副本，不能在旧程序里编辑。 | [2b75362](https://github.com/chen11-A/aivora-studio/commit/2b753621861eef166ddf66d5f9d47ec33c66fedf) / [9289f96](https://github.com/chen11-A/aivora-studio/commit/9289f96d238b0182e8d6f0f1ca79e73dfa66256a) |
+| R26 | 01-A | 已合入待验 | 恢复前展示缺失与冲突，另存副本，旧外发许可不可用。 | [2b75362](https://github.com/chen11-A/aivora-studio/commit/2b753621861eef166ddf66d5f9d47ec33c66fedf) / [9289f96](https://github.com/chen11-A/aivora-studio/commit/9289f96d238b0182e8d6f0f1ca79e73dfa66256a) |
 | R27 | 01-A | 已合入待验 | 技能清单和冲突说明保留，导入后需显式启用。 | [2b75362](https://github.com/chen11-A/aivora-studio/commit/2b753621861eef166ddf66d5f9d47ec33c66fedf) |
-| R28 | 01-F | 部分合入 | 统一目录规则，旧目录恢复接入主进程。界面待接。 | [2b75362](https://github.com/chen11-A/aivora-studio/commit/2b753621861eef166ddf66d5f9d47ec33c66fedf) |
-| R29 | 01-F | 查重与实施中 | 复用帮助预览，核练习副本与原作隔离。 | 待登记 |
-| R33 | 01-A | 查重与实施中 | 审查切换作品期间的异步回调。 | 待登记 |
-| R34 | 01-F | 部分合入 | 按任务预览连接和候选，保留独立收费提示。起步提示待补。 | [3626501](https://github.com/chen11-A/aivora-studio/commit/36265014cda2791df3ad7072958129d2b8528f44) |
-| R47 | 01-F | 查重与实施中 | 续编回到上次现场，保留用户新选择。 | 待登记 |
-| N08 | 01-B | 部分合入 | 目录证据、显式停用与任务选择共享判断。可见目录原因待补。 | [3626501](https://github.com/chen11-A/aivora-studio/commit/36265014cda2791df3ad7072958129d2b8528f44) |
-| N09 | 01-F | 查重与实施中 | 批量补空镜的本机图卡和撤回，标记占位来源。 | 待登记 |
-| N10 | 01-F | 查重与实施中 | 在原镜解释不可用原因，给出就地预演、导入和可选交接。 | 待登记 |
-| C01 | 01-B | 已合入待验 | 限制旧 Grok 登录与新发，允许退出及持原有效授权查已受理单。 | [3626501](https://github.com/chen11-A/aivora-studio/commit/36265014cda2791df3ad7072958129d2b8528f44) / [8d47268](https://github.com/chen11-A/aivora-studio/commit/8d47268404e586d82209e03e2d8517b140d89da1) |
-| C02 | 01-F | 部分合入 | 连接卡和任务分配使用相同目录，回原镜操作待接。 | [3626501](https://github.com/chen11-A/aivora-studio/commit/36265014cda2791df3ad7072958129d2b8528f44) |
-| C03 | 01-B | 部分合入 | 独立 xAI API 的目录与媒体协议已入，队列、计价与恢复待接。 | [3626501](https://github.com/chen11-A/aivora-studio/commit/36265014cda2791df3ad7072958129d2b8528f44) |
-| C04 | 01-B | 已合入待验 | 未证实的应用登录不开放，旧凭据不能授权新任务。真实准入待独立核验。 | [3626501](https://github.com/chen11-A/aivora-studio/commit/36265014cda2791df3ad7072958129d2b8528f44) |
-| F01 | 01-C | 查重与实施中 | 本阶段处理素材候选、试听与角色声线锁定。逐镜参考槽校验续 M3。 | 待登记 |
-| F03 | 01-B | 查重与实施中 | 本阶段处理作者决定的版本与范围。保留 M1 独立发送授权，关联逐镜清单续 M3。 | 待登记 |
+| R28 | 01-F | 已合入待验 | 统一命名，作品库增加从旧目录显式找回副本。 | [2b75362](https://github.com/chen11-A/aivora-studio/commit/2b753621861eef166ddf66d5f9d47ec33c66fedf) / [c427507](https://github.com/chen11-A/aivora-studio/commit/c427507394d499d32d20ea0fab6a94724adf710b) |
+| R29 | 01-F | 已合入待验 | 保留帮助中的示例和独立练习副本，按作品身份区分同名作品。 | [c427507](https://github.com/chen11-A/aivora-studio/commit/c427507394d499d32d20ea0fab6a94724adf710b) |
+| R33 | 01-A | 已合入待验 | 强化打开会话及异步进度归属，同毫秒更新和迟到响应需集中验收。 | [c427507](https://github.com/chen11-A/aivora-studio/commit/c427507394d499d32d20ea0fab6a94724adf710b) |
+| R34 | 01-F | 已合入待验 | 按创作任务列出本地预演、在线样片、Flow 和 API 费用来源，补充会员看图用量。 | [3626501](https://github.com/chen11-A/aivora-studio/commit/36265014cda2791df3ad7072958129d2b8528f44) / [eee9c0f](https://github.com/chen11-A/aivora-studio/commit/eee9c0fdabe379305a1859a7a38b797f3fedd8f4) / [37cb06e](https://github.com/chen11-A/aivora-studio/commit/37cb06e5e3c80081ded91414855fd75647248675) |
+| R47 | 01-F | 部分合入 | 按作品和打开会话恢复分集、镜头和播放位置，主动操作优先。起点选择待接。 | [c427507](https://github.com/chen11-A/aivora-studio/commit/c427507394d499d32d20ea0fab6a94724adf710b) |
+| N08 | 01-B | 已合入待验 | 共享任务资格判定，目录标时间与原因，分开看图、生成与其他用途。 | [3626501](https://github.com/chen11-A/aivora-studio/commit/36265014cda2791df3ad7072958129d2b8528f44) / [eee9c0f](https://github.com/chen11-A/aivora-studio/commit/eee9c0fdabe379305a1859a7a38b797f3fedd8f4) |
+| N09 | 01-F | 已合入待验 | 整集或单镜仅补未锁空镜，动态显示台词和时长，可整批撤回。正式导出与自动外发拦截已知占位来源。 | [562d558](https://github.com/chen11-A/aivora-studio/commit/562d558cc1ccb446269db8a70909ef70535d19d2) |
+| N10 | 01-F | 已合入待验 | 原镜说明缺口，支持本机导入、临时板、静帧推拉预演和手动交接。预演不替换采用版。 | [562d558](https://github.com/chen11-A/aivora-studio/commit/562d558cc1ccb446269db8a70909ef70535d19d2) |
+| C01 | 01-B | 已合入待验 | 旧 Grok 不接新发，仅允许退出和原授权追溯已受理任务。ChatGPT 文字和读图分别核对。 | [3626501](https://github.com/chen11-A/aivora-studio/commit/36265014cda2791df3ad7072958129d2b8528f44) / [eee9c0f](https://github.com/chen11-A/aivora-studio/commit/eee9c0fdabe379305a1859a7a38b797f3fedd8f4) / [37cb06e](https://github.com/chen11-A/aivora-studio/commit/37cb06e5e3c80081ded91414855fd75647248675) |
+| C02 | 01-F | 已合入待验 | 按实际连接给任务分配与原镜提示。仅勾选空位，缺口可本地预演。 | [3626501](https://github.com/chen11-A/aivora-studio/commit/36265014cda2791df3ad7072958129d2b8528f44) / [eee9c0f](https://github.com/chen11-A/aivora-studio/commit/eee9c0fdabe379305a1859a7a38b797f3fedd8f4) / [562d558](https://github.com/chen11-A/aivora-studio/commit/562d558cc1ccb446269db8a70909ef70535d19d2) |
+| C03 | 01-B | 部分合入 | xAI 独立 API 文字、单图编辑及文生图、文生或单首帧视频接入。无金额回执待核，查单与人工核对待补。 | [3626501](https://github.com/chen11-A/aivora-studio/commit/36265014cda2791df3ad7072958129d2b8528f44) / [14baf34](https://github.com/chen11-A/aivora-studio/commit/14baf34c4dc5f2bb19d8eed5f8726219fbe3e7f6) |
+| C04 | 01-B | 已合入待验 | 未核准的会员通道不开放新请求，保留已有授权退出、门禁和旧单追溯。真实准入待核。 | [3626501](https://github.com/chen11-A/aivora-studio/commit/36265014cda2791df3ad7072958129d2b8528f44) / [eee9c0f](https://github.com/chen11-A/aivora-studio/commit/eee9c0fdabe379305a1859a7a38b797f3fedd8f4) |
+| F01 | 01-C | 部分合入 | 角色声线可锁定和试听，沿用现有素材导入。参考文件内容锁定待补，逐镜输入续 M3。 | [5e97e03](https://github.com/chen11-A/aivora-studio/commit/5e97e030a8ba76b5513dc0adc284c7c8483d035d) |
+| F03 | 01-B | 部分合入 | 038 记录分集五类创作决定。样片先限已采用单镜，执行与预算授权相互独立。待补造型切换失效。 | [5e97e03](https://github.com/chen11-A/aivora-studio/commit/5e97e030a8ba76b5513dc0adc284c7c8483d035d) |
 
 ## 原始目标与验收条件
 
