@@ -1,3 +1,4 @@
+import { TailEditSchema } from "../../shared/tail-edit";
 import { isEpisodeFrozen } from "../../shared/rework-impact";
 import type { InkProtection } from "../../shared/paper-protection";
 import { putInkProtection } from "../storage/ink-protection";
@@ -41,7 +42,7 @@ async function inspectClip(file: string) {
 
 export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVideoPacks,
   target: { projectId: string; episodeId: string; shotId: string }, manifest: string, video: string,
-  confirm: (detail: string, readOnly: boolean) => Promise<boolean>) {
+  confirm: (detail: string, readOnly: boolean, fit?:boolean) => Promise<boolean>) {
   const { projectId, episodeId, shotId } = target;
   regular(manifest, 1024 * 1024);
   const raw = readFileSync(manifest);
@@ -62,12 +63,17 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
     return tailSource(ws, shot, b.tail);
   };
   if (b?.tail) verifyTailScope();
+  const edit = b?.tail?.edit === undefined ? undefined : TailEditSchema.parse(b.tail.edit);
   const patch = b?.tail ? {flowSec: b.tail.flowSec, lastPath:localLastFrame(manifest),
-    takeId:b.tail.takeId, sourceSha:b.tail.sourceSha, side:b.tail.side} : undefined;
+    takeId:b.tail.takeId, sourceSha:b.tail.sourceSha, side:b.tail.side,edit,calibrationSha:b.tail.calibrationSha} : undefined;
   const rebuild = () => packs.rebuild(projectId, episodeId, shotId, legacy || b.flowExportOnly, b?.qualityTier ?? undefined, patch);
   const verify = (built: Awaited<ReturnType<typeof rebuild>>) => {
     const expected = JSON.parse(String(built.files.get(built.nativeVideo.manifestFile)));
     if (legacy) delete expected.binding;
+    if (data.localTaskId !== undefined) {
+      if (typeof data.localTaskId!=="string" || !/^[a-f0-9-]{36}$/.test(data.localTaskId)) throw Error("任务标识无效。");
+      expected.localTaskId = data.localTaskId;
+    }
     if (!isDeepStrictEqual(expected, data) || sha256FileSyncChunked(manifest) !== sha(raw))
       throw new Error("单镜包与当前输入不一致。请核对模型、动作单、源镜和参考版本。");
     for (const [name, bytes] of built.files) {
@@ -86,6 +92,9 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
   if (tail && digest === tail.sourceSha) throw new Error("所选回片与原视频相同，未新增候选。");
   if (tail && Math.abs(length - tail.flowSec) > 0.06) throw new Error("回片时长与补拍计划不一致。");
   const title = first.plan.shotTitle;
+  const note = packs.findTask(projectId,episodeId,shotId,sha(raw),data.localTaskId);
+  const overlap=tail ? await compareCut(verifyTailScope().file,tail.firstFrameIndex,
+    video,edit?.mode==="native"?edit.startFrame:0) : "";
   const summary = [
     "目标镜头 " + title + " · " + shotId, "本地计划 " + data.model + " · " + data.durationSec + " 秒",
     "提示 " + prompt.split(/\r?\n/).length + " 行 · " + data.promptSha256.slice(0, 12),
@@ -93,14 +102,17 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
     ...data.images.map((i: {role:string;sha256:string}, index: number) =>
       "图片槽 " + (index + 1) + " · " + i.role + " · " + i.sha256.slice(0, 12)),
     "网页额外指令与上传顺序无法自动核实，请按槽位人工比对。",
+    note ? "本机待核单 " + note.id.slice(0,8) + " · 手填记录 " + (note.receipt?.remoteId ?? "无任务号") +
+      " · 输出 " + (note.receipt?.output ?? "未知") + " · 点数 " + (note.receipt?.credits ?? "未知") +
+      "。请逐项核实，不据此自动认领。" : "没有对应的本机记录。仅可人工核实归属。",
     "动作单 " + (legacy ? "旧包未记录" : b.performance.used ? "已带入" : "未带入"),
-    ...(tail ? ["尾帧 " + data.images[1].sha256.slice(0,12),
+    ...(tail ? ["尾帧 " + data.images[1].sha256.slice(0,12),overlap,
       "锁定 v" + tail.version + " 前 " + tail.lockedBeats + " 拍，保留 " + (tail.firstFrameIndex + 1) +
-      " 帧。按剩余时长适配本次回片，拼成静音候选。"] : []),
+      " 帧。拼成静音候选。", edit ? tail.cut : "旧包将全段变速至剩余时长。仅在同意变速时加入候选。"] : []),
     "回片 " + path.basename(video) + " · " + length.toFixed(2) + " 秒 · " + digest.slice(0, 12),
     "仅核对本地文件。无法证明网页使用了这些输入、实际模型或费用。",
   ].join("\n");
-  const agreed = await confirm(summary, legacy);
+  const agreed = await confirm(summary, legacy, Boolean(tail && edit?.mode!=="native"));
   if (legacy || !agreed) return { ok: false, message: legacy ? "旧包内容已核对，缺少镜头绑定，未导入。" : "已取消关联。" };
   const cache = tail ? mkdtempSync(path.join(tmpdir(), "aivora-tail-")) : null;
   try {
@@ -112,7 +124,7 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
       if (take.id !== tail.takeId || take.mediaSha256 !== tail.sourceSha)
         throw new Error("基底视频已更换。");
       const rendered = await renderLockedTail({sourcePath:file,tailPath:video,outputPath:sourceFilePath,
-        lockUntilSec:tail.lockUntilSec,durationSec:tail.durationSec});
+        lockUntilSec:tail.lockUntilSec,durationSec:tail.durationSec,flowSec:tail.flowSec,edit:edit??{mode:"fit"}});
       if (rendered.lockedFrames !== tail.firstFrameIndex + 1) throw new Error("保留帧数不匹配。");
       expectedSha256 = sha256FileSyncChunked(sourceFilePath);
       lock = { sourceTakeId: take.id, sourceSha: tail.sourceSha, candidateSha: expectedSha256,
@@ -125,6 +137,8 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
       if (!db.get("SELECT s.id FROM shots s JOIN episodes e ON e.id=s.episode_id WHERE s.id=? AND e.id=? AND e.project_id=?", shotId, episodeId, projectId))
         throw new Error("目标镜头归属已改变。");
       if (sha256FileSyncChunked(video) !== digest) throw new Error("所选回片已改变。");
+      if (!isDeepStrictEqual(note,packs.findTask(projectId,episodeId,shotId,sha(raw),data.localTaskId)))
+        throw Error("手填核对记录有变，请重新核对。");
       if (alreadyClaimed(db, digest)) throw new Error("这条回片已归入本作品，未重复认领。");
       importShotTakeInDb(db, dir, {
         ...target, kind: "video", sourceFilePath, durationSec: tail?.durationSec ?? length, preserveExistingSelection: true,
@@ -132,6 +146,7 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
         providerInfoLabel: ["Flow 手动关联（云端未核实）", "计划 " + data.model, "包 " + sha(raw),
           "提示 " + data.promptSha256, "首帧 " + (data.images.find((i: {role:string}) => i.role === "first_frame")?.sha256 ?? "无"),
           ...(tail ? ["尾帧 " + data.images[1].sha256, "回片 " + digest, "保留 " + tail.sourceSha + " 前 " + (tail.firstFrameIndex + 1) + " 帧"] : []),
+          ...(tail ? [edit ? tail.cut : "旧包手动确认整段适配",overlap] : []),
           "本地图片槽 " + data.images.map((i:{role:string;sha256:string}, n:number) => [n+1,i.role,i.sha256].join("/")).join("，"),
           "动作 " + (b.performance.used ? b.performance.digest ?? "已带入" : "无"),
           "上镜 " + (b.upstreamShotId ?? "无") + "/" + (b.upstreamTakeId ?? "无"), "输入 " + b.inputSha256].join(" · "),
@@ -142,4 +157,25 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
   } finally {
     if (cache) rmSync(cache, {recursive:true,force:true});
   }
+}
+
+
+// Only exact decoded repeats are reported. Near matches, grip and end pose still need review.
+async function compareCut(source:string,last:number,clip:string,first:number) {
+  try {
+    const ff=await probeFfmpegStatus();
+    if(!ff.ffmpegPath) throw Error();
+    const encoder=ff.ffmpegPath;
+    const frame=async (file:string,n:number)=>{
+      const {stdout}=await runMediaBinary(encoder,["-v","error","-nostdin","-protocol_whitelist","file",
+        "-format_whitelist","mov,matroska,webm","-i",file,"-map","0:v:0","-vf","select=eq(n\\,"+n+"),format=yuv420p",
+        "-frames:v","1","-fps_mode","passthrough","-c:v","rawvideo","-threads","1","-f","framehash","-hash","sha256","-"]);
+      const digest=stdout.split(/\r?\n/).find(l=>/^0,/.test(l))?.split(",").at(-1)?.trim();
+      if (!digest || !/^[a-f0-9]{64}$/i.test(digest)) throw Error();
+      return digest;
+    };
+    const a=await frame(source,last), b=await frame(clip,first);
+    return a===b ? "接点原尺寸解码画面逐像素重复一帧，未自行删帧。" :
+      "接点原尺寸解码摘要不同，仍需看片排查近似重复、夹点变化与跳切。";
+  } catch { return "无法判定接点是否重复，需人工逐帧核对。"; }
 }

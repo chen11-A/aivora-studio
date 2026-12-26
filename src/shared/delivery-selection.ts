@@ -1,3 +1,4 @@
+import { quotedReading, readingInterval, readingTarget } from "./reading-plan";
 import { resolveShotTrimWindow, isRhythmPath, isSvgPlaceholderPath, resolveActiveVisualTake, resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "./media-selection";
 import type { ProjectWorkspace, Shot } from "./types/domain";
 
@@ -26,15 +27,13 @@ export function deliverySelectionIssue(ws: ProjectWorkspace, shot: Shot, formal:
     const reading = lock.reading;
     if (lock.candidateSha !== visual.mediaSha256 || !reading || reading.clearFrames === null)
       return "缺少双遮罩或纸面阅读证据，只可作对照。";
-    const win = resolveShotTrimWindow(shot);
-    const start = Math.ceil(win.trimInSec * lock.fps - 1e-6);
-    const end = Math.min(lock.count, Math.floor(win.trimOutSec * lock.fps + 1e-6));
     const ticks = reading.clearTicks;
     if (!ticks || ticks.length !== lock.count) return "缺少逐帧可读区间，请重新标记遮挡。";
-    const clear = ticks.slice(start, end).split("0").reduce((longest, run) => Math.max(longest, run.length), 0);
-    const seconds = Math.min(clear, reading.clearFrames) / lock.fps / win.playbackRate;
-    if (seconds < reading.targetSec)
-      return "裁后连续无遮挡仅 " + seconds.toFixed(2) + " 秒，目标 " + reading.targetSec + " 秒。请确认调整镜内节拍后再审。";
+    const text = quotedReading(shot);
+    const target = Math.max(reading.targetSec, text ? readingTarget(text) : 0);
+    const interval = readingInterval(shot, lock.count, target, ticks);
+    if (interval.missing || reading.clearFrames < interval.required)
+      return "裁后连续无遮挡仅 " + interval.seconds.toFixed(2) + " 秒，目标 " + target + " 秒。定格未计入，请确认调整镜内节拍后再审。";
   }
   if (!shot.lipsyncRequired || !shot.dialogue.trim()) return null;
   if (visual.kind !== "video") return "制作单要求对口型，请采用有口型的视频。";

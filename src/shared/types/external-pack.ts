@@ -1,6 +1,10 @@
 import type { ProjectWorkspace, TakeKind } from "./domain";
 
 export type TailReceipt = {
+  reviewId?: string;
+  cut?: string;
+  protectedRect?: [[number,number],[number,number]];
+  calibration?: string;
   prompt: string;
   firstImage: string;
   lastImage: string;
@@ -12,6 +16,8 @@ export type TailReceipt = {
 
 export type ExternalPackExportResult = {
   tailReceipt?: TailReceipt;
+  tasks?: import("../flow-notes").FlowTask[];
+  localTaskId?: string;
   ok: boolean;
   outputDir?: string;
   nativeVideo?: {

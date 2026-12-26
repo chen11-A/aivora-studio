@@ -204,7 +204,8 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
   // External web workflow pack export & drop-folder batch import
   exportExternalShotPack: (input: {
     confirmedVideoPlan?: GenerationPlan;
-    tailRepair?: { side?: "left" | "right"; flowSec: 3 | 4; takeId: string; sourceSha: string };
+    tailRepair?: import("./tail-edit").TailSelection;
+    flowNotes?: import("./flow-notes").FlowNotesQuery;
     projectId: string;
     episodeId: string;
     targetDir?: string;

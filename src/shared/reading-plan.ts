@@ -1,25 +1,56 @@
 import type { Shot } from "./types/domain";
+import { resolveShotTrimWindow } from "./media-selection";
 
 export function readingTarget(text: string) {
   const count = Array.from(text.replace(/[\s\p{P}]/gu, "")).length;
   return Math.max(2, Math.ceil(count * 2.5) / 10);
 }
 
+export function quotedReading(shot: Shot) {
+  return [...(shot.visibleTextConstraint ?? "").matchAll(/[「“『"]([^」”』"]+)[」”』"]/gu)].map(m => m[1]).join("").trim();
+}
+
+export const frameAtOrAfter = (seconds: number) => Math.ceil(seconds * 24 - 1e-8);
+export const framesToRead = (seconds: number, rate = 1) => frameAtOrAfter(seconds * rate);
+
+export function readingInterval(shot: Shot, availableFrames: number, targetSec: number, ticks?: string) {
+  const win = resolveShotTrimWindow(shot);
+  const start = Math.max(0, frameAtOrAfter(win.trimInSec));
+  const end = Math.min(availableFrames, Math.floor(win.trimOutSec * 24 + 1e-8));
+  const clear = ticks === undefined ? Math.max(0, end - start) :
+    ticks.slice(start, end).split("0").reduce((longest, run) => Math.max(longest, run.length), 0);
+  const required = framesToRead(targetSec, win.playbackRate);
+  return { clear, required, seconds: clear / 24 / win.playbackRate, missing: Math.max(0, required - clear) };
+}
+
+// A quoted requirement is a planning constraint. Neither a full-width slip nor a
+// changed playback rate proves that any glyph was present or legible.
+export function tailWindow(shot: Shot) {
+  const beats = shot.performanceSheet?.beats;
+  const start = (i: number) => Number(beats?.at(i)?.timeRange.match(/^\s*(\d+(?:\.\d+)?)/)?.[1]);
+  const locked = frameAtOrAfter(start(-2));
+  const holdAt = frameAtOrAfter(start(-1));
+  const total = Math.round(shot.durationSec * 24);
+  if (!beats || beats.length < 3 || !(locked > 0 && holdAt > locked && holdAt < total)) return null;
+  const text = quotedReading(shot);
+  const target = text ? readingTarget(text) : 0;
+  const needed = framesToRead(target);
+  const available = total - locked;
+  return { locked, total, available, lockUntilSec:start(-2), hold: total - holdAt, text, target, needed, missing: Math.max(0, needed - available) };
+}
+
 export function readingHint(shot: Shot, flowSec?: number) {
-  const lines = shot.visibleTextConstraint?.trim() ?? "";
-  const text = [...lines.matchAll(/[「“『"]([^」”』"]+)[」”』"]/gu)].map(m => m[1]).join("");
-  const move = flowSec && shot.performanceSheet?.beats.at(-2)?.timeRange;
-  const start = move ? Number(move.match(/^\s*(\d+(?:\.\d+)?)/)?.[1]) : 0;
-  const locked = Math.ceil(start * 24 - 1e-8);
-  const frames = Math.round(shot.durationSec * 24) - locked;
-  if (flowSec && (!Number.isFinite(start) || frames <= 0)) return "请核对保留区间，无法估计末段。";
-  const available = flowSec ? frames / 24 : shot.durationSec;
-  const pre = flowSec ? "保留 " + locked + " 帧，可改 " + frames + " 帧（" + available.toFixed(3) +
-    " 秒）。若回片 " + flowSec + " 秒，平均约 " + (flowSec / available).toFixed(2) + " 倍速。" : "";
-  if (!text) return pre + (lines ? "请用「」标出完整可读原文以估计阅读时间。" : "");
-  const target = readingTarget(text);
-  const gap = target - available;
-  return pre + "原文「" + text + "」预计需 " + target + " 秒。" +
-    (gap > 0.0001 ? "即使全程显字仍差 " + gap.toFixed(3) + " 秒，请确认是否调整节拍或改用本地叠字。"
-      : "遮挡和逐步显字会缩短窗口，请原速连看。");
+  const t = tailWindow(shot);
+  if (flowSec && !t) return "请核对保留区间，无法估计末段。";
+  const text = quotedReading(shot);
+  const info = text ? readingInterval(shot, Math.round(shot.durationSec * 24), readingTarget(text)) : null;
+  const report = info ? "原文「" + text + "」预计需 " + readingTarget(text) + " 秒。当前裁窗按播放速度需 " +
+    info.required + " 帧，最多 " + info.clear + " 帧。定格不计入可读证据。" :
+    shot.visibleTextConstraint?.trim() ? "请用「」标出完整可读原文以估计阅读时间。" : "";
+  if (!t || (!text && !flowSec)) return report;
+  return report + " 若只改末两拍，按原速保留 " + t.locked + " 帧，可改 " + t.available + " 帧（" +
+    (t.available / 24).toFixed(3) + " 秒），其中停留 " + t.hold + " 帧。" +
+    (t.missing ? "原速至少需 " + t.needed + " 帧，即使全程显字仍差 " + t.missing +
+      " 帧。请先调整并复核保护范围、节拍或文字要求。不会自动延时、换声或改字幕。" :
+      text ? "遮挡和逐步显字会缩短窗口，请原速连看。" : "");
 }

@@ -1,3 +1,4 @@
+import { TailSelectionSchema } from "../../shared/tail-edit";
 import { app, dialog, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import path from "node:path";
 import { GEMINI_DIRECTOR_WEB_URL } from "../../shared/director-web-handoff";
@@ -68,6 +69,7 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
 
   stopDownloadFolderWatcher();
   const dataDir = app.getPath("userData");
+  if (dataDir) deps.nativeVideoPacks?.configureNotes(path.join(dataDir,"app-data","flow-tasks"));
   if (dataDir) globalExternalReturnInbox.attach(path.join(dataDir, "app-data", "external-inbox.db"));
   activeDownloadWatcher = new DownloadFolderWatcher(
     defaultDownloads,
@@ -197,19 +199,35 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
       if (native && (!input.confirmedVideoPlan || input.targetDir !== undefined || !deps.nativeVideoPacks)) {
         return { ok: false, message: "请从单镜确认页重新选择导出目录" };
       }
+      if ("flowNotes" in input) {
+        if (!deps.nativeVideoPacks || native || input.targetDir!==undefined || input.tailRepair || !input.flowNotes)
+          return {ok:false,message:"核对记录不能同时导出。"};
+        try {return deps.nativeVideoPacks.reviewTasks(input.projectId,input.episodeId,input.flowNotes);}
+        catch {return {ok:false,message:"无法读取或更新，请检查标识、任务和输出编号，重新读取最新版本。"};}
+      }
       let tail;
       if (input.tailRepair !== undefined) {
-        const request = input.tailRepair;
-        const win = deps.getWindow();
-        if (!native || !input.confirmedVideoPlan?.flowExportOnly || !request || ![3, 4].includes(request.flowSec) ||
-            (request.side !== undefined && !["left", "right"].includes(request.side)) ||
-            !request.takeId || !/^[a-f0-9]{64}$/i.test(request.sourceSha) || !win)
-          return { ok:false, message:"请从本地 Flow 入口选择补拍。" };
-        const pick = await dialog.showOpenDialog(win, {
-          title:"选择末两拍的同机位目标尾帧", properties:["openFile"], filters:[{ name:"目标尾帧", extensions:["png"] }],
-        });
-        if (pick.canceled || !pick.filePaths[0]) return {ok:false, message:"已取消局部导出。"};
-        tail = { side:request.side, flowSec: request.flowSec, takeId: request.takeId, sourceSha: request.sourceSha, lastPath: pick.filePaths[0] };
+        const parsed=TailSelectionSchema.safeParse(input.tailRepair);
+        const win=deps.getWindow();
+        if (!native || !input.confirmedVideoPlan?.flowExportOnly || !parsed.success || !win)
+          return {ok:false,message:"请从本地 Flow 入口选择补拍。"};
+        const request=parsed.data;
+        tail=request;
+        if (!request.reviewId) {
+          const pick=await dialog.showOpenDialog(win,{
+            title:"选择末两拍的同机位目标尾帧",properties:["openFile"],filters:[{name:"目标尾帧",extensions:["png"]}],
+          });
+          if (pick.canceled || !pick.filePaths[0]) return {ok:false,message:"已取消局部预览。"};
+          try {
+            return await deps.nativeVideoPacks!.previewTail(input.projectId,input.episodeId,input.confirmedVideoPlan,{
+              side:request.side,flowSec:request.flowSec,takeId:request.takeId,sourceSha:request.sourceSha,
+              edit:request.edit,calibrationSha:request.calibrationSha,lastPath:pick.filePaths[0],
+            });
+          } catch(e) {
+            return {ok:false,message:e instanceof Error && /^[\u4e00-\u9fff]/.test(e.message) ?
+              e.message : "无法预览末段，请核对本地素材。"};
+          }
+        }
       }
       let targetDir = input.targetDir;
       if (!targetDir) {

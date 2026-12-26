@@ -1,3 +1,4 @@
+import { framesToRead, quotedReading, readingInterval, readingTarget } from "@shared/reading-plan";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { atFrame, convex, inkFrame, inkTimeline, inkReading, describeInkReading, readingWindow, validEdge,
   PaperInkSchema, type InkKey, type InkSample, type PaperInk, type Point } from "@shared/paper-ink";
@@ -23,6 +24,7 @@ export function PaperInkEditor(props: Props) {
 
 function Editor({protection,projectId,episodeId,shotId,takeId,sha,src}:Props & { protection:InkProtection }) {
   const first = protection.endExclusive;
+  const shot = useStudioStore(s=>s.workspace?.shots.find(row=>row.id===shotId && row.episodeId===episodeId));
   const video=useRef<HTMLVideoElement>(null), canvas=useRef<HTMLCanvasElement>(null);
   const [meta,setMeta]=useState({width:0,height:0,count:0});
   const [frame,setFrame]=useState(1), [ready,setReady]=useState(false);
@@ -63,7 +65,7 @@ function Editor({protection,projectId,episodeId,shotId,takeId,sha,src}:Props & {
   const stop=useRef<AbortController|null>(null);
   useEffect(()=>()=>{stop.current?.abort();},[]);
   const [draft,setDraft]=useState<{signature:string;note:string;keys:InkKey[];texture:Uint8Array}>();
-  const signature=JSON.stringify([sha,keys,readFrame,face,size,x,y,text,mask,page]);
+  const signature=JSON.stringify([sha,keys,readFrame,face,size,x,y,text,mask,page,shot?.updatedAt,shot?.visibleTextConstraint]);
   const reviewed = draft?.signature===signature && draft.keys===keys && draft.texture===texture;
   async function previewRange() {
     if (!texture || busy || !ready || points.length || keys.length<2) return;
@@ -84,7 +86,12 @@ function Editor({protection,projectId,episodeId,shotId,takeId,sha,src}:Props & {
       }
       if (![...samples.values()].some(s=>s.visible)) throw Error("所选时间内没有可见文字，请重新标记。");
       const reading = inkReading(keys,timeline,text,samples);
-      setDraft({signature,keys,texture,note:describeInkReading(reading)});
+      const requiredText=shot && quotedReading(shot);
+      const target=Math.max(reading.targetSec,requiredText?readingTarget(requiredText):0);
+      const range=shot && reading.clearTicks ? readingInterval(shot,count,target,reading.clearTicks) : null;
+      const note=range ? " 裁后按当前倍速连续无遮挡 " + range.clear + "/" + range.required + " 帧。" +
+        (range.missing ? "差 " + range.missing + " 帧，仅可作对照。": "仍要人工核对字形和阅读。") : "";
+      setDraft({signature,keys,texture,note:describeInkReading(reading)+note});
       setMessage("");
     } catch (err) { setMessage(err instanceof Error ? err.message : "无法完成遮挡预览。"); }
     finally { setBusy(false); stop.current=null; }
@@ -198,13 +205,16 @@ function Editor({protection,projectId,episodeId,shotId,takeId,sha,src}:Props & {
       </select>
       {([["字号",size,setSize,12,128],["横偏移",x,setX,0,500],["纵偏移",y,setY,0,244]] as const).map(([label,n,set,min,max])=>
         <label key={label}>{label} {n}<input type="range" value={n} min={min} max={max} onChange={e=>set(+e.target.value)}/></label>)}
+      {text.trim() && count-first < framesToRead(reading.target) && <p className="text-amber-400">
+        原速可写 {count-first} 帧，至少需 {framesToRead(reading.target)} 帧，差 {framesToRead(reading.target)-(count-first)} 帧。仍可另作对照候选，不能按当前原速直接交付。
+      </p>}
       {keys.length>=2 && <div className="space-y-1">
         <p>当前源帧已存字幅 {Math.round(sample?.reveal??0)}%。按 1× 估算，末段完整展开 {((reading.frames+gain)/24).toFixed(2)} 秒，参考阅读时间 {reading.target.toFixed(1)} 秒。遮挡与实际可读性请回放核对。</p>
         {limit>0 && <label>镜内留读 · 多留 {gain} 帧
           <input aria-label="镜内留读" type="range" min={0} max={limit} value={gain} onChange={e=>setExtra(+e.target.value)}/>
           {gain>0 && <span>从第 {startFrame} 帧加快抽出，源帧 {full} 提前到第 {readFrame} 帧，放慢末段，片长和原声不变。标记窗口仍按源帧显示。</span>}
         </label>}
-        {(reading.frames+gain)/24<reading.target && <p className="text-amber-400">阅读时间偏短。可在末尾保留两帧以上完整字幅并标到片尾，或在剪辑中另加末帧定格（会延长全片）。</p>}
+        {(reading.frames+gain)/24<reading.target && <p className="text-amber-400">阅读时间偏短。可在末尾保留两帧以上完整字幅并标到片尾，或复核保护范围和文字要求。定格未计入阅读证据。</p>}
       </div>}
       <p>{!texture?"请输入文字，超出纸面请换行或缩小字号。":!preview?.some(a=>a>0)?"请定位到能看见文字的有效关键帧区间内预览。":"请逐帧检查文字和遮挡，确认后仅新增候选。"}</p>
       {reviewed && !points.length ? <div className="space-y-1" data-testid="paper-impact">

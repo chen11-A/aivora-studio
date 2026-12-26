@@ -1,3 +1,4 @@
+import { FlowNotesPanel } from "./FlowNotesPanel";
 import { failedReview, REVIEW_BLOCKED } from "../../lib/candidate-review";
 import { useStudioStore } from "../../store/useStudioStore";
 import { FlowReturnButton } from "./FlowReturnButton";
@@ -156,6 +157,7 @@ export function StoryboardTakeFilmstrip(props: {
                 <span>导入视频候选</span>
               </button>
               <FlowReturnButton shot={currentShot} />
+              {projectId && <FlowNotesPanel projectId={projectId} shot={currentShot}/>}
               <button type="button" data-testid="import-video-and-adopt" disabled={currentShot.locked} onClick={() => onImportTake(currentShot.id, "video", true)} className="aivora-pressable text-[11px] text-[var(--text-secondary)] hover:underline">导入并采用视频</button>
               <button
                 type="button"

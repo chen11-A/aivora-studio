@@ -13,10 +13,10 @@ export async function pickFlowReturn(win: BrowserWindow | null, projects: Projec
   };
   const manifest = await pick("选择本镜导出包中的 manifest.json", ["json"]);
   const video = await pick("选择对应的本地回片", ["mp4", "webm", "mov", "m4v", "mkv"]);
-  return linkFlowReturn(projects, packs, { projectId, episodeId, shotId }, manifest, video, async (detail, readOnly) => {
+  return linkFlowReturn(projects, packs, { projectId, episodeId, shotId }, manifest, video, async (detail, readOnly, fit) => {
     const result = await dialog.showMessageBox(win, {
       type: "question", message: readOnly ? "旧包仅核对内容，无法确认镜头归属" : "确认将这个视频关联到本镜计划？",
-      detail, buttons: readOnly ? ["关闭"] : ["取消", "仅加入候选"], defaultId: 0, cancelId: 0,
+      detail, buttons: readOnly ? ["关闭"] : ["取消", fit ? "同意整段变速，仅加入候选" : "仅加入候选"], defaultId: 0, cancelId: 0,
     });
     return result.response === 1;
   });

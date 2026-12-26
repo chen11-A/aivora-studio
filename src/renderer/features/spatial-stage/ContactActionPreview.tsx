@@ -1,3 +1,4 @@
+import { readingHint, tailWindow } from "@shared/reading-plan";
 import { ContactFrameComparison } from "./ContactFrameComparison";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
@@ -7,7 +8,7 @@ import { compileContactAction, contactLabels, sampleContactAction, type ContactA
 import { studioSessionToken, useStudioStore } from "../../store/useStudioStore";
 import { isPerformanceSheetDraftDirty } from "../storyboard/performance-sheet-draft-state";
 
-import { contactSide, rememberContactSide } from "./contact-tail-direction";
+import { contactLink, contactSide, rememberContactSide } from "./contact-tail-direction";
 
 const fps = 24;
 const handRule = (side: string) => `手部入画方向：手从画${side}进入`;
@@ -83,7 +84,8 @@ export function ContactActionPreview({ shot, workspace }: { shot: Shot; workspac
 }
 
 function Player({ shot, workspace, plan, specified, directionControl }: { shot: Shot; workspace: ProjectWorkspace; plan: ContactActionPlan; specified?: string; directionControl: (left: boolean) => React.ReactNode }) {
-  const [left, setLeft] = useState(plan.direction !== "up" && specified === "左");
+  const [left, setLeft] = useState(plan.direction !== "up" && (contactSide(shot)
+    ? contactSide(shot) === "left" : specified ? specified === "左" : plan.direction === "left"));
   const [chosen, setChosen] = useState(() => contactSide(shot));
   const canvas = useRef<HTMLCanvasElement>(null);
   const scene = useRef<ReturnType<typeof import("./contact-action-scene").createContactScene> | null>(null);
@@ -93,6 +95,7 @@ function Player({ shot, workspace, plan, specified, directionControl }: { shot: 
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const { durationSec } = plan;
   const state = sampleContactAction(plan, time);
+  const tail = tailWindow(shot);
   const current = useRef(0);
   useEffect(() => {
     let disposed = false;
@@ -125,7 +128,7 @@ function Player({ shot, workspace, plan, specified, directionControl }: { shot: 
     id = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(id);
   }, [playing, durationSec]);
-  const seek = (t: number) => { setPlaying(false); setTime(Math.min(durationSec, Math.max(0, t))); };
+  const seek = (t: number) => { if(t!==time && contactLink(shot)) rememberContactSide(shot,chosen);setPlaying(false); setTime(Math.min(durationSec, Math.max(0, t))); };
   const button = "cursor-pointer p-1 rounded hover:bg-[var(--bg-hover)] disabled:opacity-40";
   return <>
     {plan.direction !== "up" && plan.steps.some(s => s.kind === "touch" || s.kind === "pinch") &&
@@ -144,11 +147,12 @@ function Player({ shot, workspace, plan, specified, directionControl }: { shot: 
         {directionControl(left)}
         {status === "ready" && plan.insert && !plan.gaps.length && plan.steps.some(s => s.kind === "pull") &&
           <div className="basis-full flex items-center gap-2" data-testid="contact-tail-side">
-            <span>末段补拍 · 纸张抽取方向（独立选择）</span>
+            <span>末段抽向 · 此简模会同步镜像书页和手，已有标定需重核</span>
             {(["left", "right"] as const).map(side =>
               <button key={side} type="button" className="btn-secondary text-xs" aria-pressed={chosen === side}
                 onClick={() => {
                   const next = chosen === side ? undefined : side;
+                  if (next) setLeft(next==="left");
                   rememberContactSide(shot, next);
                   setChosen(next);
                 }}>{chosen === side ? "已选 · 再点取消" : ""}向{side === "left" ? "左" : "右"}抽取</button>)}
@@ -163,7 +167,7 @@ function Player({ shot, workspace, plan, specified, directionControl }: { shot: 
     </div>
     <div className="flex items-center gap-1">
       <button type="button" className={button} aria-label={playing ? "暂停局部预演" : "播放局部预演"}
-        onClick={() => { if (time >= durationSec) setTime(0); setPlaying(!playing); }}>
+        onClick={() => { if(contactLink(shot)) rememberContactSide(shot,chosen); if (time >= durationSec) setTime(0); setPlaying(!playing); }}>
         {playing ? <Pause size={15}/> : <Play size={15}/>}
       </button>
       <button type="button" className={button} disabled={time <= 0} aria-label="上一帧"
@@ -174,7 +178,14 @@ function Player({ shot, workspace, plan, specified, directionControl }: { shot: 
         min={0} max={durationSec} step="any" value={time} onChange={e => seek(Number(e.target.value))}/>
       <span className="tabular-nums">{time.toFixed(2)}s</span>
     </div>
+    {tail && plan.insert && <>
+      <button type="button" className={button} onClick={()=>seek(tail.lockUntilSec)}>
+        查看抽出前夹点 · 源片第 {tail.locked-1} 帧
+      </button>
+      {tail.text && <p className="text-amber-400">{readingHint(shot)}</p>}
+    </>}
     {status === "ready" && <ContactFrameComparison shot={shot} workspace={workspace} time={time} mirrored={left}
+      side={chosen}
       onRecall={(sec, mirror) => {
         seek(sec);
         if (left !== mirror) {
@@ -207,6 +218,6 @@ function Player({ shot, workspace, plan, specified, directionControl }: { shot: 
       </button>)}
     </div>
     <p className="mt-1 text-[var(--text-muted)]">24 帧/秒 · {plan.insert ? "示意纸长 12 cm，" + (plan.direction === "up" ? "向上" : left ? "镜像示意向左" : "示意向右") + "抽取。" : ""}
-      镜像会同时翻转示意画面，不改变原稿抽取方向。本地预演不上传，切镜或切换镜像后需重选末段抽向。</p>
+      镜像同步翻转夹点与位移，不改表演单。若手的入画侧和抽向相反，简模不能同时验证。本地预演不上传，切镜或切换镜像后需重选末段抽向。</p>
   </>;
 }

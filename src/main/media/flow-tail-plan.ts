@@ -1,3 +1,6 @@
+import { inspectLockedVideo } from "./locked-tail-video";
+import { describeTailEdit, editProblem, type TailEdit } from "../../shared/tail-edit";
+import { isEpisodeFrozen } from "../../shared/rework-impact";
 import { createHash } from "node:crypto";
 import { lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,11 +13,11 @@ import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { resolveConfinedMediaPath } from "./media-protocol";
 
 const sha = (v: string | Buffer) => createHash("sha256").update(v).digest("hex");
-export type TailInput = { side?: "left" | "right"; flowSec: number; lastPath: string; takeId: string; sourceSha: string };
+export type TailInput = { side?: "left" | "right"; flowSec: number; lastPath: string; takeId: string; sourceSha: string; edit?: TailEdit; calibrationSha?: string };
 const lastFile = "03-last_frame.png";
 export const localLastFrame = (manifest: string) => path.join(path.dirname(manifest), lastFile);
 
-export function tailTiming(shot: Shot, flowSec: number, side?: TailInput["side"]) {
+export function tailTiming(shot: Shot, flowSec: number, side?: TailInput["side"], edit?: TailEdit) {
   const beats = shot.performanceSheet?.beats ?? [];
   if (beats.length < 3 || ![3, 4].includes(flowSec)) throw new Error("请选择 3 或 4 秒，并使用至少三拍的表演单。");
   let last = 0;
@@ -39,6 +42,7 @@ export function tailTiming(shot: Shot, flowSec: number, side?: TailInput["side"]
     !action.gaps.length ? {
       distanceCm: Number(dx.toFixed(2)), visibleCm: Number(end.exposureCm.toFixed(2)), paperCm:12,
     } : null;
+  if (settingsDirectionMismatch(shot,side,edit)) throw Error("抽向与已保存的手部入画方向不同，当前简模无法同时核对。请先核实方向。");
   if (side !== undefined) {
     if (!line || action.direction === "up" || !["left", "right"].includes(side))
       throw new Error("手纸预演尚未形成连续水平抽取和停留，请先核对表演单。");
@@ -52,7 +56,12 @@ export function tailTiming(shot: Shot, flowSec: number, side?: TailInput["side"]
   const count = frame(last) - first;
   if (first < 1 || frame(hold.start) <= first || frame(hold.start) >= frame(last))
     throw new Error("末两拍需要分别占用至少一帧。");
-  const clock = (seconds: number) => Number((flowSec * (frame(seconds) - first) / count).toFixed(2));
+  const issue = edit && editProblem(shot,flowSec,edit);
+  if (issue) throw Error(issue);
+  const native = edit?.mode === "native" ? edit : null;
+  const clock = (seconds: number) => Number((native ?
+    (native.startFrame + frame(seconds) - first) / 24 : flowSec * (frame(seconds) - first) / count).toFixed(native ? 3 : 2));
+  const origin = native ? Number((native.startFrame / 24).toFixed(3)) : 0;
   const at = clock(hold.start);
   // Absolute times inside prose must follow the tail-only clock too. Do not guess
   // whether "0.5秒" means an instant or a duration in an unqualified sentence.
@@ -65,18 +74,21 @@ export function tailTiming(shot: Shot, flowSec: number, side?: TailInput["side"]
         const delta = duration ? timestamp : timestamp - move!.start;
         if (delta < 0 || delta > span + 1e-6 || !cue)
           throw new Error("末两拍动作正文含无法换算的秒数。请仅在节拍时间栏标注起止时间。");
-        return cue + (duration ? Number((flowSec * delta / span).toFixed(2)) : clock(timestamp)) + "秒";
+        const amount=native ? delta : Number((flowSec * delta / span).toFixed(2));
+        return cue + (duration ? amount : clock(timestamp)) + "秒";
       });
   }
   const prompt = [
-    "从首图当前状态直接继续，保持相同取景、焦点、光线和背景，一次连续动作抵达尾图。",
-    "0–" + at + "秒，" + retime(move.action), at + "–" + flowSec + "秒，" + retime(hold.action),
+    (edit ? "单一镜头，不切镜。" : "")+"从首图当前状态直接继续，保持相同取景、焦点、光线和背景，一次连续动作抵达尾图。",
+    ...(origin ? ["0–" + origin + "秒，维持首图姿态，暂不移动。"] : []),
+    origin + "–" + at + "秒，" + retime(move.action), at + "–" + flowSec + "秒，" + retime(hold.action),
     ...(line ? ["以首尾图为准，手指与纸同步沿页" + (side ? side === "left" ? "向画左" : "向画右" : "") +
       "滑动，参考位移约 " + line.distanceCm +
       " 厘米，最后露出约 " + Math.round(100 * line.visibleCm / line.paperCm) + "%，其余仍在书页下。"] : []),
+    ...(native ? ["在第" + at + "秒前完成位移并达到目标尾图状态，保持到视频结束。"] : []),
     "画面无字幕、无水印。",
   ].join("\n");
-  return { lockedBeats: beats.length - 2, lockUntilSec:move.start, holdFromSec:hold.start,
+  return { ...(edit ? {edit, cut: describeTailEdit(edit,flowSec,move.start,last,hold.start)} : {}), lockedBeats: beats.length - 2, lockUntilSec:move.start, holdFromSec:hold.start,
     durationSec:last, flowSec, contact:line, ...(side ? {side} : {}), prompt };
 }
 
@@ -87,7 +99,7 @@ function readPng(file: string) {
   if (bytes.subarray(0,8).toString("hex") !== "89504e470d0a1a0a" || bytes.toString("ascii",12,16) !== "IHDR")
     throw new Error("目标尾图需要 PNG 格式。");
   const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20);
-  if (!height || !width || width * height > 24000000) throw new Error("图片尺寸超出限制。");
+  if (!height || !width || Math.max(width,height)>16384 || width * height > 24000000) throw new Error("图片尺寸超出限制。");
   return { bytes, ratio: width / height };
 }
 
@@ -104,8 +116,9 @@ export async function replaceWithTail(ws: ProjectWorkspace, shot: Shot, plan: Ge
   manifestFile: string, settings: TailInput) {
   if (!plan.flowExportOnly || !plan.usedPerformanceSheet || !plan.lockedInput.performanceSheetDigest ||
       plan.modelId !== "gemini-omni-1.2-flash") throw new Error("请从本地 Flow 入口核准表演单后重试。");
+  if (shot.locked || isEpisodeFrozen(ws,shot.episodeId)) throw Error("镜头或本集已冻结，请先核对编辑范围。");
   const { file, take } = tailSource(ws, shot, settings);
-  const { prompt, ...timing } = tailTiming(shot, settings.flowSec, settings.side);
+  const { prompt, ...timing } = tailTiming(shot, settings.flowSec, settings.side,settings.edit);
   const goal = readPng(settings.lastPath);
   const ff = await probeFfmpegStatus();
   if (!ff.ffmpegPath || !ff.ffprobePath) throw new Error("需要本机 FFmpeg 才能锁定前段。");
@@ -117,8 +130,12 @@ export async function replaceWithTail(ws: ProjectWorkspace, shot: Shot, plan: Ge
   if (!meta || meta.avg_frame_rate !== "24/1" || meta.r_frame_rate !== "24/1" ||
       Number(meta.nb_frames) !== count || !Number.isFinite(Number(meta.duration)) || Math.abs(Number(meta.duration) - timing.durationSec) > 0.001)
     throw new Error("目前仅支持与镜头等长、24 帧/秒的完整原片。");
+  if (settings.edit) {
+    const inspected = await inspectLockedVideo(ff.ffprobePath,file,true);
+    if (inspected.count!==count) throw Error("实帧数与标定时间轴不一致。");
+  }
   const index = Math.ceil(timing.lockUntilSec * 24 - 1e-8) - 1;
-  if (take.inkProtection === null || (take.inkProtection && (take.inkProtection.count !== count ||
+  if (take.inkProtection === null || (take.inkProtection && (take.inkProtection.candidateSha !== take.mediaSha256 || take.inkProtection.count !== count ||
       index + 1 < take.inkProtection.endExclusive))) throw Error("本次补拍会进入已保留区间或来源不符，请重选动作和底片。");
   const temp = mkdtempSync(path.join(tmpdir(),"aivora-contact-"));
   try {
@@ -134,7 +151,7 @@ export async function replaceWithTail(ws: ProjectWorkspace, shot: Shot, plan: Ge
       role:i ? "last_frame" : "first_frame", sha256:sha(bytes), sourceSha256:sha(bytes), compressed:false}));
     const nativeVideo = { promptFile:"01-提示词.txt",manifestFile,firstFrameFile:startName,promptSha256:sha(prompt),
       spatialUse:"none" as const };
-    const tail = { ...timing, takeId:take.id, sourceSha:take.mediaSha256, version:take.versionNumber, firstFrameIndex:index };
+    const tail = { ...timing, ...(settings.calibrationSha ? {calibrationSha:settings.calibrationSha} : {}), takeId:take.id, sourceSha:take.mediaSha256, version:take.versionNumber, firstFrameIndex:index };
     const binding = {...base.binding, lines:prompt.split("\n").length, upstreamShotId:null, upstreamTakeId:null,
       sourcePlanSha:base.binding.inputSha256, tail };
     binding.inputSha256 = sha(JSON.stringify([binding.sourcePlanSha,tail,images,sha(prompt)]));
@@ -144,7 +161,16 @@ export async function replaceWithTail(ws: ProjectWorkspace, shot: Shot, plan: Ge
     files.set(lastFile,goal.bytes);
     files.set(manifestFile,JSON.stringify({ ...nativeVideo,binding,images,model:plan.modelId,
       durationSec:timing.flowSec,aspectRatio:base.aspectRatio,firstFrameSource:"保留段最后一帧",
-      notice:"仅补拍末两拍。回片按时长适配并拼接为静音候选，原片与声音保持不变。未上传预演或视频。" },null,2));
+      notice:timing.edit ? "仅补拍末两拍，拼接为静音候选。未发出网页请求。"+timing.cut :
+        "仅补拍末两拍。回片按时长适配并拼接为静音候选，原片与声音保持不变。未上传预演或视频。" },null,2));
     return { nativeVideo, tail };
   } finally { rmSync(temp,{recursive:true,force:true}); }
+}
+
+// A mirrored book keeps the two fingers and the paper together. It cannot
+// establish a movement that crosses the hand's entrance side.
+function settingsDirectionMismatch(shot:Shot,side:TailInput["side"],edit?:TailEdit) {
+  if (!side || !edit) return false;
+  const opposite=side==="left"?"右":"左";
+  return shot.performanceSheet?.keepConstraints.some(text=>text==="手部入画方向：手从画"+opposite+"进入");
 }

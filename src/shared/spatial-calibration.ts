@@ -28,6 +28,9 @@ export const PageAlignmentSchema = z.object({
   // Optional real-frame points: finger pad, first and second end of the retaining page edge.
   witnesses: z.array(z.tuple([coordinate, coordinate])).max(3),
   preserveThrough: z.boolean(),
+  // Two opposing corners of one local no-change area. Never sent with images.
+  protectedRect: z.tuple([z.tuple([coordinate, coordinate]),z.tuple([coordinate, coordinate])])
+    .refine(([[x,y],[u,v]])=>u-x>=0.01 && v-y>=0.01).optional(),
   previewSec: z.number().min(0).max(30),
   sourceSec: z.number().min(0).max(120),
   stageAspect: z.number().positive().max(10),
@@ -53,4 +56,24 @@ export function readPageAlignments(value: unknown): PageAlignment[] {
     const parsed = PageAlignmentSchema.safeParse(row);
     return parsed.success ? [parsed.data] : [];
   });
+}
+
+export function visibleRetainingEdge(witnesses: PagePoint[]) {
+  const [,a,b] = witnesses;
+  return Boolean(a && b && Math.hypot(a[0]-b[0],a[1]-b[1]) > 0.025 &&
+    [a,b].every(([x,y])=>x>0.01 && x<0.99 && y>0.01 && y<0.99));
+}
+
+export function calibrationIdentity(point: PageAlignment) {
+  return JSON.stringify(PageAlignmentSchema.parse(point));
+}
+
+export function contactBindingIssue(point: PageAlignment, lockedFrames: number, side?: "left"|"right", previewSec?:number) {
+  if (point.phase !== "夹紧" || Math.floor(point.sourceSec * 24 + 1e-8) !== lockedFrames - 1)
+    return "请在夹紧节点对照保留段最后一帧。";
+  if (previewSec!==undefined && Math.abs(point.previewSec-previewSec)>0.5/24)
+    return "请将预演停在末两拍起点，并核对夹住纸角的动作。";
+  if (side !== (point.mirrored ? "left" : "right")) return "标定的预演抽向已变，请重新核对。";
+  if (!point.witnesses.length) return "夹点未知，请在实帧标记后再带入。";
+  return null;
 }

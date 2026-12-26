@@ -7,7 +7,7 @@ import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { renderLockedTail } from "./locked-tail-video";
 
 let root: string, ffmpeg: string, ffprobe: string, sourcePath: string;
-const timing = { durationSec: 4, lockUntilSec: 2.1 };
+const timing = { durationSec: 4, lockUntilSec: 2.1, edit: { mode: "fit" as const } };
 async function clip(name: string, size: string, seconds: number, fps = 24) {
   const file = path.join(root, name + ".mp4");
   await runMediaBinary(ffmpeg, [
@@ -77,4 +77,13 @@ it("拒绝画幅错配、改变原片时长、无尾段及覆盖既有文件", a
   const original = await readFile(sourcePath);
   await expect(renderLockedTail({ ...request, tailPath: sourcePath, outputPath: sourcePath })).rejects.toThrow();
   expect((await readFile(sourcePath)).equals(original)).toBe(true);
+});
+
+it("原速逐帧取窗，不重采样，不自动适配", async () => {
+  const tailPath = await clip("native", "180x320", 3);
+  const outputPath = path.join(root, "native-cut.mp4");
+  await renderLockedTail({...timing,sourcePath,tailPath,outputPath,edit:{mode:"native",startFrame:1}});
+  const frames = await hashes(outputPath);
+  expect(frames.slice(51)).toEqual((await hashes(tailPath)).slice(1,46));
+  await expect(renderLockedTail({...timing,sourcePath,tailPath,outputPath,edit:{mode:"native",startFrame:28}})).rejects.toThrow(/取窗/);
 });

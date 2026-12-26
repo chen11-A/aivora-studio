@@ -30,3 +30,18 @@ it("rejects a conflicting handoff, a trim or a gap", () => {
   shot.performanceSheet!.beats[3]!.timeRange = "2.3-3.5s";
   expect(() => tailTiming(shot,3)).toThrow(/连续/);
 });
+
+it("原速窗口按回片起帧和 24 帧网格换算停留，适配必须另选",()=>{
+  const result=tailTiming(example(),3,"left",{mode:"native",startFrame:1});
+  expect(result.prompt).toContain("至1.417秒");
+  expect(result.cut).toContain("第 1–45 帧");
+  expect(result.cut).toContain("舍去末 26 帧");
+  expect(tailTiming(example(),3,"left",{mode:"fit"}).cut).toContain("1.60 倍速");
+  expect(()=>tailTiming(example(),3,"left",{mode:"native",startFrame:28})).toThrow(/取窗/);
+});
+it("仅余45帧不可承诺九字原速可读，改生成长度不放宽",()=>{
+  const shot=example();
+  shot.visibleTextConstraint="读清「小晚，这次，换我等你。爸」";
+  expect(()=>tailTiming(shot,3,"left",{mode:"native",startFrame:0})).toThrow(/差 11 帧/);
+  expect(()=>tailTiming(shot,4,"left",{mode:"fit"})).toThrow(/差 11 帧/);
+});
