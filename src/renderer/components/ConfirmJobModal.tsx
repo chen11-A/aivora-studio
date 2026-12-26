@@ -3,6 +3,9 @@ import { SPEECH_STYLE_SKIPPED } from "@shared/speech-style";
 import { useRef, useState } from "react";
 import { AlertTriangle, Cpu, Lock, ShieldCheck, Sparkles, X } from "lucide-react";
 import { PERFORMANCE_PROFILE_META } from "@shared/types/performance-sheet";
+import { contactSide } from "../features/spatial-stage/contact-tail-direction";
+import { TailReceiptReview } from "./TailReceiptReview";
+import type { TailReceipt } from "@shared/types/external-pack";
 import type { GenerationPlan } from "@shared/types/jobs";
 import { useAiGenerationStore } from "../store/useAiGenerationStore";
 import { useStudioStore } from "../store/useStudioStore";
@@ -110,10 +113,23 @@ export function ConfirmJobModal() {
   const episodeId = useStudioStore((state) => shotEpisode(plan, state));
   const action = episodeId && flowAction(plan);
   const exporting = useRef(false);
-  const [handoff, setHandoff] = useState<{ plan: GenerationPlan; message: string; busy: boolean; directory?: string } | null>(null);
+  const [handoff, setHandoff] = useState<{ plan: GenerationPlan; message: string; busy: boolean; directory?: string; receipt?: TailReceipt } | null>(null);
   const current = handoff?.plan === plan ? handoff : null;
 
-  async function handleFlow(openWebsite = false) {
+  const [flowSec, setFlowSec] = useState<3 | 4>(3);
+  const [base, setBase] = useState<{ plan: GenerationPlan; id: string } | null>(null);
+  const workspace = useStudioStore(s => s.workspace);
+  const tailShot = plan?.flowExportOnly && plan.usedPerformanceSheet && workspace?.project.id === plan.projectId
+    ? workspace.shots.find(row => row.id === plan.shotId) : undefined;
+  const side = tailShot ? contactSide(tailShot) : undefined;
+  const versions = (workspace?.takes ?? []).filter(t => tailShot && t.shotId === tailShot.id &&
+    t.kind === "video" && !t.rejected && !!t.mediaSha256);
+  const canRepairTail = versions.length > 0 && (tailShot?.performanceSheet?.beats.length ?? 0) >= 3;
+  const takeId = base && base.plan === plan ? base.id : tailShot?.selectedVideoTakeId;
+  const source = versions.find(t => t.id === takeId);
+  const locked = (tailShot?.performanceSheet?.beats.length ?? 2) - 2;
+
+  async function handleFlow(openWebsite = false, tail = false) {
     if (!plan || !episodeId || !action || running || exporting.current || useAiGenerationStore.getState().pendingPlan !== plan ||
         shotEpisode(plan, useStudioStore.getState()) !== episodeId) return;
     if (isPerformanceSheetDraftDirty(plan.shotId)) {
@@ -122,6 +138,8 @@ export function ConfirmJobModal() {
     }
     const session = studioSessionToken();
     let directory: string | undefined;
+    let receipt: TailReceipt | undefined;
+    if (tail && (!source?.mediaSha256 || !canRepairTail || openWebsite)) return;
     const stillCurrent = () => isCurrentStudioSession(session, plan.projectId) &&
       !isPerformanceSheetDraftDirty(plan.shotId) && useAiGenerationStore.getState().pendingPlan === plan &&
       shotEpisode(plan, useStudioStore.getState()) === episodeId;
@@ -145,6 +163,7 @@ export function ConfirmJobModal() {
       }
       const result = await getDesktopClient().exportExternalShotPack({
         projectId: plan.projectId, episodeId, confirmedVideoPlan: plan,
+        ...(tail ? { tailRepair: { side, flowSec, takeId:source!.id, sourceSha:source!.mediaSha256! } } : {}),
       });
       const pack = result.nativeVideo;
       if (result.ok && result.outputDir && pack) {
@@ -154,6 +173,11 @@ export function ConfirmJobModal() {
         const images = count ? `${count} 张（见 ${pack.manifestFile}）` : "无";
         message = `已保存到 ${result.outputDir}。原文：${pack.promptFile}。参考图：${images}。3D 预演：${spatial[pack.spatialUse]}。`;
         directory = result.outputDir;
+        if (tail) {
+          receipt = result.tailReceipt;
+          message = "已导出末两拍至 " + directory + "。只用包内新原文、02 首帧和 03 尾帧。关联回片后自动锁定原片前段。";
+          return;
+        }
         if (!openWebsite || !stillCurrent()) return;
         try {
           await navigator.clipboard.writeText(plan.lockedInput.finalPrompt);
@@ -173,7 +197,8 @@ export function ConfirmJobModal() {
       // Do not echo raw IPC exceptions containing local paths.
     } finally {
       exporting.current = false;
-      setHandoff({ plan, message, busy: false, directory });
+      if (stillCurrent()) setHandoff({ plan, message, busy: false, directory, receipt });
+      else setHandoff(null);
     }
   }
 
@@ -375,8 +400,25 @@ export function ConfirmJobModal() {
                   {current?.busy ? "正在导出…" : "只导出本镜文件"}
                 </button>
               </div>
-              <p>打开网页不会上传或生成。请在 Flow 粘贴本镜原文{activePlan.visualInputs?.images.length ? "并按清单上传包内参考图" : "（无参考图）"}，提交前核对费用。</p>
-              {!activePlan.visualInputs?.spatial && <p>3D 预演未带入。</p>}
+              {canRepairTail && <details data-testid="tail-repair-options" className="rounded-lg bg-[var(--bg-inset)] p-2">
+                <summary className="cursor-pointer font-medium">保留前段，只补拍末两拍</summary>
+                <p className="my-2">只保留基底视频前 {locked} 拍。用保留段最后一帧接目标尾图，替换整镜稿和原参考图。支持 24 帧原速整镜。关联后按剩余时长适配，作为静音候选加入。</p>
+                {side && <p>沿用 3D 局部预演方向，向画{side === "left" ? "左" : "右"}抽取。</p>}
+                <select aria-label="保留前段的基底视频" className="mr-2 bg-[var(--bg-inset)]" value={source?.id ?? ""}
+                  disabled={handoff?.busy} onChange={e => { if (plan) setBase({plan, id:e.target.value}); setHandoff(null); }}>
+                  <option value="" disabled>请选择视频</option>
+                  {versions.map(t => <option key={t.id} value={t.id}>v{t.versionNumber} · {t.isSelected ? "当前" : "候选"}</option>)}
+                </select>
+                <select className="bg-[var(--bg-inset)]" value={flowSec} aria-label="末段生成时长"
+                  disabled={handoff?.busy} onChange={e => { setFlowSec(e.target.value === "4" ? 4 : 3); setHandoff(null); }}>
+                  <option value="3">生成 3 秒</option><option value="4">生成 4 秒</option>
+                </select>
+                <button type="button" className="btn-secondary ml-2" data-testid="export-flow-tail"
+                  disabled={!source || running || handoff?.busy} onClick={() => void handleFlow(false, true)}>选尾图，导出末两拍</button>
+              </details>}
+              {current?.receipt && <TailReceiptReview key={current.directory} receipt={current.receipt} />}
+              {!current?.receipt && <p>打开网页不会上传或生成。请在 Flow 粘贴本镜原文{activePlan.visualInputs?.images.length ? "并按清单上传包内参考图" : "（无参考图）"}，提交前核对费用。</p>}
+              {!current?.receipt && !activePlan.visualInputs?.spatial && <p>3D 预演未带入。</p>}
               {current?.directory && <button type="button" className="btn-secondary" data-testid="locate-flow-files"
                 onClick={() => void getDesktopClient().revealPathInFolder(current.directory!).catch(() => undefined)}>定位本镜文件</button>}
               <p>下载回片后，回到本镜选择「导入视频候选」。</p>

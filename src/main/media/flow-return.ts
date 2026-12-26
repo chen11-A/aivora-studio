@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { localLastFrame, tailSource } from "./flow-tail-plan";
+import { renderLockedTail } from "./locked-tail-video";
+import { lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ConfirmedVideoPacks } from "./confirmed-video-pack";
@@ -44,7 +47,13 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
   if (!legacy && (b?.schema !== 1 || b.projectId !== projectId || b.episodeId !== episodeId ||
       b.shotId !== shotId || typeof b.flowExportOnly !== "boolean" || ![null, "draft", "final"].includes(b.qualityTier)))
     throw new Error("单镜包不属于当前作品、分集或镜头，未认领。");
-  const rebuild = () => packs.rebuild(projectId, episodeId, shotId, legacy || b.flowExportOnly, b?.qualityTier ?? undefined);
+  if (b?.tail !== undefined && (!b.tail || !b.flowExportOnly || typeof b.tail.takeId !== "string" ||
+      !/^[a-f0-9]{64}$/.test(b.tail.sourceSha) || ![3,4].includes(b.tail.flowSec))) {
+    throw new Error("末段包缺少完整的基底视频或时间信息。");
+  }
+  const patch = b?.tail ? {flowSec: b.tail.flowSec, lastPath:localLastFrame(manifest),
+    takeId:b.tail.takeId, sourceSha:b.tail.sourceSha, side:b.tail.side} : undefined;
+  const rebuild = () => packs.rebuild(projectId, episodeId, shotId, legacy || b.flowExportOnly, b?.qualityTier ?? undefined, patch);
   const verify = (built: Awaited<ReturnType<typeof rebuild>>) => {
     const expected = JSON.parse(String(built.files.get(built.nativeVideo.manifestFile)));
     if (legacy) delete expected.binding;
@@ -61,32 +70,58 @@ export async function linkFlowReturn(projects: ProjectStore, packs: ConfirmedVid
   const first = await rebuild();
   verify(first);
   const { digest, length } = await inspectClip(video);
-  const prompt = first.plan.lockedInput.finalPrompt;
+  const prompt = String(first.files.get(first.nativeVideo.promptFile));
+  const tail = b?.tail;
+  if (tail && digest === tail.sourceSha) throw new Error("所选回片与原视频相同，未新增候选。");
+  if (tail && Math.abs(length - tail.flowSec) > 0.06) throw new Error("回片时长与补拍计划不一致。");
   const title = first.plan.shotTitle;
   const summary = [
     "目标镜头 " + title + " · " + shotId, "本地计划 " + data.model + " · " + data.durationSec + " 秒",
     "提示 " + prompt.split(/\r?\n/).length + " 行 · " + data.promptSha256.slice(0, 12),
     "首帧 " + (data.images.find((i: {role:string}) => i.role === "first_frame")?.sha256.slice(0, 12) ?? "无"),
     "动作单 " + (legacy ? "旧包未记录" : b.performance.used ? "已带入" : "未带入"),
+    ...(tail ? ["尾帧 " + data.images[1].sha256.slice(0,12),
+      "锁定 v" + tail.version + " 前 " + tail.lockedBeats + " 拍，保留 " + (tail.firstFrameIndex + 1) +
+      " 帧。按剩余时长适配本次回片，拼成静音候选。"] : []),
     "回片 " + path.basename(video) + " · " + length.toFixed(2) + " 秒 · " + digest.slice(0, 12),
     "仅核对本地文件。无法证明网页使用了这些输入、实际模型或费用。",
   ].join("\n");
   const agreed = await confirm(summary, legacy);
   if (legacy || !agreed) return { ok: false, message: legacy ? "旧包内容已核对，缺少镜头绑定，未导入。" : "已取消关联。" };
-  const final = await rebuild();
-  projects.withProjectDb(projectId, (db, dir) => db.transaction(() => {
-    verify(final);
-    if (!db.get("SELECT s.id FROM shots s JOIN episodes e ON e.id=s.episode_id WHERE s.id=? AND e.id=? AND e.project_id=?", shotId, episodeId, projectId))
-      throw new Error("目标镜头归属已改变。");
-    if (sha256FileSyncChunked(video) !== digest) throw new Error("所选回片已改变。");
-    importShotTakeInDb(db, dir, {
-      ...target, kind: "video", sourceFilePath: video, durationSec: length, preserveExistingSelection: true,
-      flowReturn: { expectedSha256: digest, prompt },
-      providerInfoLabel: ["Flow 手动关联（云端未核实）", "计划 " + data.model, "包 " + sha(raw),
-        "提示 " + data.promptSha256, "首帧 " + (data.images.find((i: {role:string}) => i.role === "first_frame")?.sha256 ?? "无"),
-        "动作 " + (b.performance.used ? b.performance.digest ?? "已带入" : "无"),
-        "上镜 " + (b.upstreamShotId ?? "无") + "/" + (b.upstreamTakeId ?? "无"), "输入 " + b.inputSha256].join(" · "),
-    });
-  }));
-  return { ok: true, message: "已手动关联并加入视频候选，当前选版未改变。", workspace: projects.openProject(projectId) };
+  const cache = tail ? mkdtempSync(path.join(tmpdir(), "aivora-tail-")) : null;
+  try {
+    const sourceFilePath = cache ? path.join(cache,"replacement.mp4") : video;
+    let expectedSha256 = digest;
+    if (cache) {
+      const ws = projects.openProject(projectId);
+      const shot = ws.shots.find(s => s.id === shotId && s.episodeId === episodeId);
+      if (!shot) throw new Error("补拍镜头已失效。");
+      const {file,take} = tailSource(ws, shot, tail);
+      if (take.id !== tail.takeId || take.mediaSha256 !== tail.sourceSha)
+        throw new Error("基底视频已更换。");
+      const rendered = await renderLockedTail({sourcePath:file,tailPath:video,outputPath:sourceFilePath,
+        lockUntilSec:tail.lockUntilSec,durationSec:tail.durationSec});
+      if (rendered.lockedFrames !== tail.firstFrameIndex + 1) throw new Error("保留帧数不匹配。");
+      expectedSha256 = sha256FileSyncChunked(sourceFilePath);
+    }
+    const final = await rebuild();
+    projects.withProjectDb(projectId, (db, dir) => db.transaction(() => {
+      verify(final);
+      if (!db.get("SELECT s.id FROM shots s JOIN episodes e ON e.id=s.episode_id WHERE s.id=? AND e.id=? AND e.project_id=?", shotId, episodeId, projectId))
+        throw new Error("目标镜头归属已改变。");
+      if (sha256FileSyncChunked(video) !== digest) throw new Error("所选回片已改变。");
+      importShotTakeInDb(db, dir, {
+        ...target, kind: "video", sourceFilePath, durationSec: tail?.durationSec ?? length, preserveExistingSelection: true,
+        flowReturn: { expectedSha256, prompt },
+        providerInfoLabel: ["Flow 手动关联（云端未核实）", "计划 " + data.model, "包 " + sha(raw),
+          "提示 " + data.promptSha256, "首帧 " + (data.images.find((i: {role:string}) => i.role === "first_frame")?.sha256 ?? "无"),
+          ...(tail ? ["尾帧 " + data.images[1].sha256, "回片 " + digest, "保留 " + tail.sourceSha + " 前 " + (tail.firstFrameIndex + 1) + " 帧"] : []),
+          "动作 " + (b.performance.used ? b.performance.digest ?? "已带入" : "无"),
+          "上镜 " + (b.upstreamShotId ?? "无") + "/" + (b.upstreamTakeId ?? "无"), "输入 " + b.inputSha256].join(" · "),
+      });
+    }));
+    return { ok: true, message: tail ? "已锁前段并拼接末两拍，新增静音候选，当前选版未改变。" : "已手动关联并加入视频候选，当前选版未改变。", workspace: projects.openProject(projectId) };
+  } finally {
+    if (cache) rmSync(cache, {recursive:true,force:true});
+  }
 }

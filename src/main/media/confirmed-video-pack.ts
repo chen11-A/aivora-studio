@@ -1,3 +1,4 @@
+import { replaceWithTail, tailSource, type TailInput } from "./flow-tail-plan";
 import { createHash } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -51,24 +52,33 @@ export class ConfirmedVideoPacks {
     return plan;
   }
 
-  async save(projectId: string, episodeId: string, supplied: GenerationPlan, target: string): Promise<ExternalPackExportResult> {
+  async save(projectId: string, episodeId: string, supplied: GenerationPlan, target: string, tail?: TailInput): Promise<ExternalPackExportResult> {
     try {
-      const { files, nativeVideo } = await this.assemble(projectId, episodeId, supplied);
+      const built = await this.assemble(projectId, episodeId, supplied, tail);
+      const { files, nativeVideo } = built;
+      const info = built.tail;
+      const url = (file: string) => "data:image/png;base64," + (files.get(file) as Buffer).toString("base64");
+      const tailReceipt = info ? {
+        prompt: String(files.get(nativeVideo.promptFile)), firstImage: url("02-first_frame.png"),
+        lastImage: url("03-last_frame.png"), version: info.version, lockedFrames: info.firstFrameIndex + 1,
+        flowSec: info.flowSec, contact: info.contact,
+      } : undefined;
       const outputDir = mkdtempSync(path.join(target, "AIVORA-Flow-"));
       for (const [file, bytes] of files) writeFileSync(path.join(outputDir, file), bytes, { flag: "wx" });
-      return { ok: true, message: "已导出确认原文与拟发送图片，未提交生成。", outputDir, nativeVideo, exportedShotsCount: 1 };
-    } catch {
+      return { ok: true, message: "已导出确认原文与拟发送图片，未提交生成。", outputDir, nativeVideo, ...(tailReceipt ? {tailReceipt} : {}), exportedShotsCount: 1 };
+    } catch (e) {
+      if (tail && e instanceof Error && /^[\u4e00-\u9fff]/.test(e.message)) return {ok:false, message:e.message};
       return { ok: false, message: "导出未完成，请检查计划、参考文件和目录权限。请勿使用不完整的目录。" };
     }
   }
 
-  async rebuild(projectId: string, episodeId: string, shotId: string, flowExportOnly: boolean, qualityTier?: "draft" | "final") {
+  async rebuild(projectId: string, episodeId: string, shotId: string, flowExportOnly: boolean, qualityTier?: "draft" | "final", tail?: TailInput) {
     const plan = this.queue.preparePlan({ projectId, shotId, kind: "video", flowExportOnly, qualityTier });
     if (!eligible(plan) || plan.protocol !== "gemini-official") throw new Error(stale.message);
-    return this.assemble(projectId, episodeId, this.remember(plan));
+    return this.assemble(projectId, episodeId, this.remember(plan), tail);
   }
 
-  private async assemble(projectId: string, episodeId: string, supplied: GenerationPlan) {
+  private async assemble(projectId: string, episodeId: string, supplied: GenerationPlan, tail?: TailInput) {
     const plan = this.plans.get(supplied.planId);
     if (!plan || !equal(plan, structuredClone(supplied)) || plan.projectId !== projectId ||
         !eligible(plan) || !plan.lockedInput.finalPrompt.trim() ||
@@ -127,6 +137,15 @@ export class ConfirmedVideoPacks {
       } : undefined,
       notice: "仅为本地拟发送输入，未提交、未计费。未附预演视频。网页渠道的能力和报价需另行确认。",
     }, null, 2));
-    return { files, nativeVideo, plan };
+    if (tail) {
+      const result = await replaceWithTail(ws, shot, plan, files, nativeVideo.manifestFile, tail);
+      const fresh = this.projects.openProject(projectId);
+      const now = fresh.shots.find(s => s.id === shot.id);
+      if (!now || fresh.dirPath !== dir || !equal(now, shot) || this.queue.detectPlanDrift(plan).drifted)
+        throw new Error(stale.message);
+      tailSource(fresh, now, tail);
+      return { files, ...result, plan };
+    }
+    return { files, nativeVideo, plan, tail: undefined };
   }
 }

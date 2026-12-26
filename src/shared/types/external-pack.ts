@@ -1,6 +1,17 @@
 import type { ProjectWorkspace, TakeKind } from "./domain";
 
+export type TailReceipt = {
+  prompt: string;
+  firstImage: string;
+  lastImage: string;
+  version: number;
+  lockedFrames: number;
+  flowSec: number;
+  contact: { distanceCm: number; visibleCm: number; paperCm: number } | null;
+};
+
 export type ExternalPackExportResult = {
+  tailReceipt?: TailReceipt;
   ok: boolean;
   outputDir?: string;
   nativeVideo?: {

@@ -4,6 +4,8 @@ import { evaluatePerformanceSheetState } from "@shared/performance-sheet";
 import type { ProjectWorkspace, Shot } from "@shared/types/domain";
 import { compileContactAction, contactLabels, sampleContactAction, type ContactActionPlan } from "@shared/contact-action";
 
+import { contactSide, rememberContactSide } from "./contact-tail-direction";
+
 const fps = 24;
 
 /** Local inspection only. No shot mutation, approval, baking, or generation. */
@@ -26,13 +28,14 @@ export function ContactActionPreview({ shot, workspace }: { shot: Shot; workspac
       <strong className="text-[var(--text-primary)]">手与纸张 · 3D 局部预演</strong>
       <span>{plan.source === "sheet" ? "表演单节拍" : "镜头描述"} · {durationSec}s</span>
     </div>
-    {plan.steps.length > 0 && <Player key={shot.id + JSON.stringify(plan) + specified} plan={plan} specified={specified} />}
+    {plan.steps.length > 0 && <Player key={shot.id + shot.updatedAt + JSON.stringify(plan) + specified} shot={shot} plan={plan} specified={specified} />}
     {plan.gaps.map(g => <p className="mt-1 text-amber-400" key={g}>{g}</p>)}
   </section>;
 }
 
-function Player({ plan, specified }: { plan: ContactActionPlan; specified?: string }) {
-  const [left, setLeft] = useState(plan.direction !== "up" && specified === "左");
+function Player({ shot, plan, specified }: { shot: Shot; plan: ContactActionPlan; specified?: string }) {
+  const [chosen, setChosen] = useState(() => contactSide(shot));
+  const [left, setLeft] = useState(chosen ? chosen === "left" : plan.direction === "left" || (plan.direction !== "up" && specified === "左"));
   const canvas = useRef<HTMLCanvasElement>(null);
   const scene = useRef<{ draw: (t: number) => void; dispose: () => void } | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -72,11 +75,22 @@ function Player({ plan, specified }: { plan: ContactActionPlan; specified?: stri
       <div className="mt-2 flex flex-wrap items-center gap-1" role="group" aria-label="仅预演手部入画方向">
         {(["左", "右"] as const).map(side => <button type="button" key={side}
           data-testid={side === "左" ? "contact-hand-left" : "contact-hand-right"}
-          aria-pressed={left === (side === "左")} onClick={() => setLeft(side === "左")}
+          aria-pressed={left === (side === "左")} onClick={() => {
+            setLeft(side === "左");
+            setChosen(undefined);
+            rememberContactSide(shot);
+          }}
           className={button + (left === (side === "左") ? " bg-teal-500/20 text-teal-400" : " bg-[var(--bg-hover)]")}>
           手从画{side}进入
         </button>)}
-        <span>{specified ? "原文从画" + specified + "进入 · " : ""}仅镜像预演，不改导出</span>
+        <span>{specified ? "原文从画" + specified + "进入 · " : ""}切换可对照方向</span>
+        {status === "ready" && plan.insert && !plan.gaps.length && plan.steps.some(s => s.kind === "pull") &&
+          <button type="button" className="btn-secondary text-xs" data-testid="contact-tail-side"
+            aria-pressed={!!chosen} onClick={() => {
+              const side = chosen ? undefined : left ? "left" : "right";
+              rememberContactSide(shot, side);
+              setChosen(side);
+            }}>{chosen ? "已选向" + (chosen === "left" ? "左" : "右") + "抽取 · 取消" : "将此方向用于末段补拍"}</button>}
       </div>}
     <div className="relative my-2 overflow-hidden rounded-md">
       <canvas ref={canvas} style={{ transform: left ? "scaleX(-1)" : undefined }}
@@ -111,6 +125,6 @@ function Player({ plan, specified }: { plan: ContactActionPlan; specified?: stri
       </button>)}
     </div>
     <p className="mt-1 text-[var(--text-muted)]">24 帧/秒 · {plan.insert ? "示意纸长 12 cm，" + (plan.direction === "up" ? "向上" : left ? "向左" : "向右") + "抽取。" : ""}
-      只供核对动作，不写入镜头或发送给模型。</p>
+      本地预演不上传。导出末段时可带入位移和选定方向，修改镜头后需重选。</p>
   </>;
 }
