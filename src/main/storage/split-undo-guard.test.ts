@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 import { ProjectStore } from "./project-store";
 import { splitShotAtTimeInDb, unsplitShotInDb } from "./shot-timeline-ops";
 
-for (const change of ["both", "mcp", "job", "front", "back", "new-arrival", "candidate-edit", "cross-episode",
+for (const change of ["bgm", "episode-subtitles", "both", "mcp", "job", "front", "back", "new-arrival", "candidate-edit", "cross-episode",
   "missing", "wrong-project", "swapped", "same-id", "legacy", "snapshot", "linked", "unrelated", "normal"]) {
   it("split undo protects " + change, () => {
     const root = mkdtempSync(path.join(tmpdir(), "r09-"));
@@ -14,10 +14,12 @@ for (const change of ["both", "mcp", "job", "front", "back", "new-arrival", "can
     try {
       const ws = store.createProject({ name: "拆镜", aspectRatio: "16:9" });
       const projectId = ws.project.id, shotId = ws.shots[0]!.id;
+      const bgm = '[ { "assetId":"track", "startShotIndex":0, "endShotIndex":0 } ]';
       let originals: unknown[] = [];
       const split = store.withProjectDb(projectId, db => {
         db.run("UPDATE shots SET title='old',duration_sec=4,trim_out_sec=4 WHERE id=?", shotId);
         db.run("INSERT INTO takes(id,shot_id,kind,version_number,media_path,created_at) VALUES('v1',?,'video',1,'assets/mock.mp4','t')", shotId);
+        db.run("UPDATE episodes SET bgm_cues_json=?", bgm);
         originals = db.all("SELECT * FROM takes ORDER BY id");
         return splitShotAtTimeInDb(db, { projectId, shotId, splitOffsetSec: 2 });
       });
@@ -34,6 +36,8 @@ for (const change of ["both", "mcp", "job", "front", "back", "new-arrival", "can
       store.withProjectDb(projectId, db => {
         if (change === "both" || change === "new-arrival") db.run(
           "INSERT INTO takes(id,shot_id,kind,version_number,media_path,created_at) VALUES('new-arrival',?,'video',2,'assets/new.mp4','later')", b);
+        if (change === "bgm") db.run("UPDATE episodes SET bgm_cues_json='[] '");
+        if (change === "episode-subtitles") db.run("UPDATE episodes SET subtitle_cues_json='[{}]'");
         if (change === "job") db.run(
           "INSERT INTO jobs(id,project_id,shot_id,kind,status,idempotency_key,input_sha256,created_at,updated_at) VALUES('pending',?,?,'video','running','key','hash','t','t')",projectId,b);
         if (change === "candidate-edit") db.run("UPDATE takes SET prompt_snapshot='revised' WHERE shot_id=?", b);
@@ -52,6 +56,7 @@ for (const change of ["both", "mcp", "job", "front", "back", "new-arrival", "can
         const undo = () => unsplitShotInDb(db,input);
         if (change === "normal" || change === "unrelated") {
           undo();
+          expect(db.get("SELECT bgm_cues_json FROM episodes WHERE id=?", input.snapshot.episodeId)).toEqual({ bgm_cues_json: bgm });
           expect(db.all("SELECT id,title FROM shots")).toEqual([{ id:shotId,title:"old" }]);
           expect(db.all("SELECT * FROM takes ORDER BY id")).toEqual(originals);
         }

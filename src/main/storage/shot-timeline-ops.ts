@@ -282,6 +282,7 @@ function splitLocked(db: SqliteDriver, input: Parameters<typeof splitShotAtTimeI
   };
 
   const snapshot: ShotSplitRestoreSnapshot = {
+    episodeBgmJson: db.get<{ bgm_cues_json: string | null }>("SELECT bgm_cues_json FROM episodes WHERE id=?", episodeId)?.bgm_cues_json,
     episodeId,
     title: String(row.title ?? "镜头"),
     durationSec: Number(row.duration_sec ?? 3),
@@ -418,17 +419,12 @@ export function unsplitShotInDb(
     if (snap.speechPromptSnapshot !== undefined && snap.speechPromptSnapshot !== null && firstRow.selected_speech_take_id) {
       db.run(`UPDATE takes SET prompt_snapshot = ? WHERE id = ? AND shot_id = ?`, snap.speechPromptSnapshot, firstRow.selected_speech_take_id, input.firstShotId);
     }
-    const beforeUnsplit = db.all<{ id: string }>(
-      `SELECT id FROM shots WHERE episode_id = ? ORDER BY order_index ASC, id ASC`,
-      firstRow.episode_id,
-    );
-    const secondIdx = beforeUnsplit.findIndex((s) => s.id === input.secondShotId);
     db.run(`DELETE FROM takes WHERE shot_id = ?`, input.secondShotId);
     db.run(`DELETE FROM shots WHERE id = ?`, input.secondShotId);
 
     syncEpisodeShotOrdinalsInDb(db, firstRow.episode_id);
-    if (secondIdx >= 0 && beforeUnsplit.length - 1 > 0) {
-      remapEpisodeBgmCuesInDb(db, firstRow.episode_id, { kind: "delete", shotIndex: secondIdx, newShotCount: beforeUnsplit.length - 1 });
+    if (snap.episodeBgmJson !== undefined) {
+      db.run("UPDATE episodes SET bgm_cues_json=? WHERE id=?", snap.episodeBgmJson, firstRow.episode_id);
     }
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });

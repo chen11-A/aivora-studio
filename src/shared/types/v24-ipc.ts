@@ -12,6 +12,7 @@ import type {
 } from "./domain";
 
 export type ShotSplitRestoreSnapshot = {
+  episodeBgmJson?: string | null;
   postSplitDigest?: string;
   episodeId: string;
   title: string;

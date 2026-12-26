@@ -3,7 +3,7 @@ import type { EpisodeBgmCue, EpisodeSubtitleCue, Shot, UpdateShotInput } from "@
 import type { ShotSplitRestoreSnapshot } from "@shared/types/v24-ipc";
 import { takeSelectionSnapshot, type TakeSelectionSnapshot } from "@shared/take-selection-history";
 import { getDesktopClient } from "../lib/desktop-client";
-import { flushPendingSaves, useStudioStore } from "./useStudioStore";
+import { flushPendingSaves, useStudioStore, studioSessionToken, isCurrentStudioSession } from "./useStudioStore";
 
 export type EditHistoryCommand =
   | { kind: "shot_patch"; projectId: string; episodeId?: string | null; shotId: string; label: string; timestampMs: number; before: Omit<UpdateShotInput, "projectId">; after: Omit<UpdateShotInput, "projectId"> }
@@ -75,8 +75,8 @@ function samePatchKeys(a: Record<string, unknown>, b: Record<string, unknown>): 
   return Object.keys(a).sort().join(",") === Object.keys(b).sort().join(",");
 }
 
-function applyHistoryWorkspace(projectId: string, incoming: NonNullable<ReturnType<typeof useStudioStore.getState>["workspace"]>): void {
-  if (useStudioStore.getState().workspace?.project.id !== projectId || incoming.project.id !== projectId)
+function applyHistoryWorkspace(session: number, projectId: string, incoming: NonNullable<ReturnType<typeof useStudioStore.getState>["workspace"]>): void {
+  if (!isCurrentStudioSession(session, projectId) || incoming.project.id !== projectId)
     throw new Error("作品已切换，结果未覆盖当前工作区");
   useStudioStore.getState().applyIncomingWorkspace(incoming);
 }
@@ -291,25 +291,27 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     const cmd = idx >= 0 ? stack[idx] : undefined;
     if (!cmd) return false;
 
+    const session = studioSessionToken();
     set({ replaying: true });
     try {
       if (!(await flushPendingSaves())) throw new Error("存在未保存的修改，请先重试保存");
+      if (!isCurrentStudioSession(session, cmd.projectId)) return false;
       if (cmd.kind === "shot_patch") {
         const saved = await getDesktopClient().updateShot({ projectId: cmd.projectId, ...cmd.before });
         const current = useStudioStore.getState().workspace;
-        if (!current || current.project.id !== cmd.projectId) throw new Error("作品已切换");
+        if (!current || !isCurrentStudioSession(session, cmd.projectId)) throw new Error("作品已切换");
         useStudioStore.getState().applyIncomingWorkspace({ ...current, shots: current.shots.map((shot) => shot.id === saved.id ? saved : shot) });
       } else if (cmd.kind === "take_select" && cmd.beforeTakeId) {
         const nextWs = await getDesktopClient().selectTake({
           projectId: cmd.projectId, shotId: cmd.shotId, takeId: cmd.beforeTakeId, kind: cmd.takeKind,
           ...(cmd.beforeState && cmd.afterState ? { selectionRestore: { expected: cmd.afterState, target: cmd.beforeState } } : {}),
         });
-        applyHistoryWorkspace(cmd.projectId, nextWs);
+        applyHistoryWorkspace(session, cmd.projectId, nextWs);
       } else if (cmd.kind === "shot_move") {
         const nextWs = await getDesktopClient().moveShot({
           projectId: cmd.projectId, shotId: cmd.shotId, direction: cmd.direction === "up" ? "down" : "up",
         });
-        applyHistoryWorkspace(cmd.projectId, nextWs);
+        applyHistoryWorkspace(session, cmd.projectId, nextWs);
         useStudioStore.setState({ activeShotId: cmd.shotId });
       } else if (cmd.kind === "shot_reorder") {
         const res = await getDesktopClient().reorderEpisodeShots({
@@ -318,7 +320,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
           orderedShotIds: cmd.beforeOrder,
         });
         if (!res.ok || !res.workspace) throw new Error(res.message || "操作被拒绝");
-        applyHistoryWorkspace(cmd.projectId, res.workspace);
+        applyHistoryWorkspace(session, cmd.projectId, res.workspace);
       } else if (cmd.kind === "shot_split") {
         const res = await getDesktopClient().unsplitShot({
           projectId: cmd.projectId,
@@ -327,14 +329,14 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
           snapshot: cmd.snapshot,
         });
         if (!res.ok || !res.workspace) throw new Error(res.message || "操作被拒绝");
-        applyHistoryWorkspace(cmd.projectId, res.workspace);
+        applyHistoryWorkspace(session, cmd.projectId, res.workspace);
       } else if (cmd.kind === "shot_duplicate") {
         const nextWs = await getDesktopClient().deleteShot({
           projectId: cmd.projectId,
           shotId: cmd.duplicatedShotId,
         });
         if (!nextWs) throw new Error("操作被拒绝");
-        applyHistoryWorkspace(cmd.projectId, nextWs);
+        applyHistoryWorkspace(session, cmd.projectId, nextWs);
       } else if (cmd.kind === "episode_subtitle_cues") {
         const res = await getDesktopClient().setEpisodeSubtitleCues({
           projectId: cmd.projectId,
@@ -343,7 +345,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
           ...(cmd.beforeCutDigest !== undefined ? { subtitleCutDigest: cmd.beforeCutDigest } : {}),
         });
         if (!res.ok || !res.workspace) throw new Error(res.message || "操作被拒绝");
-        applyHistoryWorkspace(cmd.projectId, res.workspace);
+        applyHistoryWorkspace(session, cmd.projectId, res.workspace);
       } else if (cmd.kind === "bgm_cues") {
         const res = await getDesktopClient().updateEpisodeBgmCues({
           projectId: cmd.projectId,
@@ -351,16 +353,17 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
           bgmCues: cmd.before,
         });
         if (!res.ok || !res.workspace) throw new Error(res.message || "操作被拒绝");
-        applyHistoryWorkspace(cmd.projectId, res.workspace);
+        applyHistoryWorkspace(session, cmd.projectId, res.workspace);
       }
       set((s) => ({ undoStack: s.undoStack.filter((item) => item !== cmd), redoStack: s.undoStack.includes(cmd) ? [...s.redoStack, cmd] : s.redoStack }));
       useStudioStore.getState().showToast(`已撤销：${cmd.label}`, 2200);
       return true;
     } catch (err) {
+      if (!isCurrentStudioSession(session, cmd.projectId)) return false;
       useStudioStore.getState().showToast(`操作失败：${err instanceof Error ? err.message : String(err)}`);
       return false;
     } finally {
-      set({ replaying: false });
+      if (session === studioSessionToken()) set({ replaying: false });
     }
   },
 
@@ -376,26 +379,28 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
     const cmd = idx >= 0 ? stack[idx] : undefined;
     if (!cmd) return false;
 
+    const session = studioSessionToken();
     set({ replaying: true });
     let completedCmd = cmd;
     try {
       if (!(await flushPendingSaves())) throw new Error("存在未保存的修改，请先重试保存");
+      if (!isCurrentStudioSession(session, cmd.projectId)) return false;
       if (cmd.kind === "shot_patch") {
         const saved = await getDesktopClient().updateShot({ projectId: cmd.projectId, ...cmd.after });
         const current = useStudioStore.getState().workspace;
-        if (!current || current.project.id !== cmd.projectId) throw new Error("作品已切换");
+        if (!current || !isCurrentStudioSession(session, cmd.projectId)) throw new Error("作品已切换");
         useStudioStore.getState().applyIncomingWorkspace({ ...current, shots: current.shots.map((shot) => shot.id === saved.id ? saved : shot) });
       } else if (cmd.kind === "take_select") {
         const nextWs = await getDesktopClient().selectTake({
           projectId: cmd.projectId, shotId: cmd.shotId, takeId: cmd.afterTakeId, kind: cmd.takeKind,
           ...(cmd.beforeState && cmd.afterState ? { selectionRestore: { expected: cmd.beforeState, target: cmd.afterState } } : {}),
         });
-        applyHistoryWorkspace(cmd.projectId, nextWs);
+        applyHistoryWorkspace(session, cmd.projectId, nextWs);
       } else if (cmd.kind === "shot_move") {
         const nextWs = await getDesktopClient().moveShot({
           projectId: cmd.projectId, shotId: cmd.shotId, direction: cmd.direction,
         });
-        applyHistoryWorkspace(cmd.projectId, nextWs);
+        applyHistoryWorkspace(session, cmd.projectId, nextWs);
         useStudioStore.setState({ activeShotId: cmd.shotId });
       } else if (cmd.kind === "shot_reorder") {
         const res = await getDesktopClient().reorderEpisodeShots({
@@ -404,7 +409,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
           orderedShotIds: cmd.afterOrder,
         });
         if (!res.ok || !res.workspace) throw new Error(res.message || "操作被拒绝");
-        applyHistoryWorkspace(cmd.projectId, res.workspace);
+        applyHistoryWorkspace(session, cmd.projectId, res.workspace);
       } else if (cmd.kind === "shot_split") {
         const res = await getDesktopClient().splitShotAtTime({
           projectId: cmd.projectId,
@@ -413,7 +418,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
         });
         if (!res.ok || !res.workspace) throw new Error(res.message || "操作被拒绝");
         {
-          applyHistoryWorkspace(cmd.projectId, res.workspace);
+          applyHistoryWorkspace(session, cmd.projectId, res.workspace);
           if (res.secondShotId && res.snapshot) {
             completedCmd = { ...cmd, secondShotId: res.secondShotId, snapshot: res.snapshot };
           }
@@ -425,7 +430,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
         });
         if (!res.ok || !res.workspace) throw new Error(res.message || "操作被拒绝");
         {
-          applyHistoryWorkspace(cmd.projectId, res.workspace);
+          applyHistoryWorkspace(session, cmd.projectId, res.workspace);
           if (res.newShotId) {
             completedCmd = { ...cmd, duplicatedShotId: res.newShotId };
           }
@@ -438,7 +443,7 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
           ...(cmd.afterCutDigest !== undefined ? { subtitleCutDigest: cmd.afterCutDigest } : {}),
         });
         if (!res.ok || !res.workspace) throw new Error(res.message || "操作被拒绝");
-        applyHistoryWorkspace(cmd.projectId, res.workspace);
+        applyHistoryWorkspace(session, cmd.projectId, res.workspace);
       } else if (cmd.kind === "bgm_cues") {
         const res = await getDesktopClient().updateEpisodeBgmCues({
           projectId: cmd.projectId,
@@ -446,16 +451,17 @@ export const useEditHistoryStore = create<EditHistoryStore>((set, get) => ({
           bgmCues: cmd.after,
         });
         if (!res.ok || !res.workspace) throw new Error(res.message || "操作被拒绝");
-        applyHistoryWorkspace(cmd.projectId, res.workspace);
+        applyHistoryWorkspace(session, cmd.projectId, res.workspace);
       }
       set((s) => ({ redoStack: s.redoStack.filter((item) => item !== cmd), undoStack: s.redoStack.includes(cmd) ? [...s.undoStack, completedCmd] : s.undoStack }));
       useStudioStore.getState().showToast(`已重做：${cmd.label}`, 2200);
       return true;
     } catch (err) {
+      if (!isCurrentStudioSession(session, cmd.projectId)) return false;
       useStudioStore.getState().showToast(`操作失败：${err instanceof Error ? err.message : String(err)}`);
       return false;
     } finally {
-      set({ replaying: false });
+      if (session === studioSessionToken()) set({ replaying: false });
     }
   },
 

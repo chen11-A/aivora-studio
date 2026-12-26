@@ -81,3 +81,17 @@ it("同一作品重新打开会使旧会话回调失效", async () => {
   expect(isCurrentStudioSession(previous, "p")).toBe(false);
   expect(isCurrentStudioSession(studioSessionToken(), "p")).toBe(true);
 });
+
+it("拆镜撤销回执不覆盖重新打开的同一作品", async () => {
+  useEditHistoryStore.getState().recordShotSplit({ projectId: "p", episodeId: "e", firstShotId: "a", secondShotId: "b", splitOffsetSec: 1, snapshot: {} as never });
+  let finish!: (value: unknown) => void;
+  client.unsplitShot.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  const result = useEditHistoryStore.getState().undo();
+  await vi.waitFor(() => expect(client.unsplitShot).toHaveBeenCalledTimes(1));
+  client.openProject.mockResolvedValue({ ...workspace, episodes: [{ id: "e", scriptText: "new" }] });
+  await useStudioStore.getState().openProject("p");
+  finish({ ok: true, workspace });
+  expect(await result).toBe(false);
+  expect(useStudioStore.getState().workspace?.episodes[0]?.scriptText).toBe("new");
+  expect(useEditHistoryStore.getState().redoStack).toHaveLength(0);
+});

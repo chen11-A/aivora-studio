@@ -22,6 +22,9 @@ export function splitStateDigest(
   // Include the undo payload, but not its own checksum or timestamp-only saves.
   hash.update(JSON.stringify([projectId, { ...snapshot, postSplitDigest: undefined },
     parts.map(row => { delete row.updated_at; return encodeSqlRow(row); })]));
+  hash.update(JSON.stringify(db.get(
+    "SELECT bgm_cues_json,subtitle_cues_json FROM episodes WHERE id=? AND project_id=?", snapshot.episodeId, projectId,
+  )));
   const tables = db.all<{ name: string }>(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
   );
