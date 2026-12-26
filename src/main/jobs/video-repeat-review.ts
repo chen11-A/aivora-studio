@@ -43,7 +43,7 @@ export function checkVideoRepeat(
 ): void {
   const previous = priorVideoRequest(db, plan, key);
   if (previous.blocked) throw new Error(previous.blocked);
-  if (!batch && (previous.succeeded !== plan.priorSucceededJobId || previous.succeeded !== approvedJobId)) {
+  if (batch ? !!previous.succeeded : previous.succeeded !== plan.priorSucceededJobId || previous.succeeded !== approvedJobId) {
     throw new Error("相同视频请求已有成功记录或历史已变化。请重新查看候选，确需再生成时单独确认费用。");
   }
 }

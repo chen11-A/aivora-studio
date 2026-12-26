@@ -129,7 +129,7 @@ export class GenerationJobQueue {
       workspaceSnapshot,
       input,
     });
-    const key = plan.canRun && !workspaceSnapshot && videoRequestKey(plan);
+    const key = plan.canRun && videoRequestKey(plan);
     if (key) {
       const prior = this.projects.withProjectDb(plan.projectId, db => priorVideoRequest(db, plan, key));
       if (prior.blocked) {

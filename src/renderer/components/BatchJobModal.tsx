@@ -325,7 +325,7 @@ export function BatchJobModal() {
         <div className="flex items-start gap-2 text-[11px] text-[var(--text-muted)]">
           <ShieldCheck className="w-4 h-4 text-[var(--accent-success-text)] shrink-0 mt-0.5" />
           <span>
-            可随时暂停后续派发；如遇网络中断，系统会保留任务编号供仅查进度找回，绝不重复扣费。
+            可随时暂停后续派发；如遇网络中断，请按已保存的原单号查进度，费用以服务商账单为准。
           </span>
         </div>
       </div>

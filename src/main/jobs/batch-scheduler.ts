@@ -63,7 +63,7 @@ export class BatchJobScheduler {
     }
     return {
       ok: true,
-      message: "已停止派发后续未发请求；已发出的镜头将安全等待结果落盘，绝不重复扣费。",
+      message: "已停止派发后续未发请求；已发出的请求可能产生费用，请按原单核对结果。",
     };
   }
 
@@ -194,6 +194,10 @@ export class BatchJobScheduler {
           kind: input.mode,
           qualityTier: effectiveTier,
         }, workspaceSnapshot);
+        if (plan.priorSucceededJobId) {
+          skipped.set(shot.id, "已有相同视频成功记录，请查看候选。确需重做时请单镜确认费用。");
+          continue;
+        }
         plans.push(plan);
       } catch (error) {
         skipped.set(shot.id, error instanceof Error ? error.message : "缺少制作依据，请检查本镜。");
