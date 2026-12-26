@@ -7,7 +7,6 @@ import { resolveActiveVisualTake, resolveConfirmedFirstFrameTake } from "../../s
 import { resolveEffectiveSpeechTake } from "../../shared/speech-selection";
 import { buildWanVaceManifest } from "../../shared/spatial-camera-export";
 import { V3_IPC_CHANNELS } from "../../shared/types/v3-production";
-import type { TakeKind } from "../../shared/types/domain";
 import { authorizeAndReserveBudget, markBudgetEntryDispatched, settleBudgetEntry } from "../jobs/budget-ledger";
 import { quotePaidAction } from "../jobs/budget-pricing";
 import { syncEpisodeShotDurationsToSpeech } from "../media/audio-first-sync";
@@ -28,11 +27,11 @@ import type { ProjectStore } from "../storage/project-store";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
 import { registerV3ExtraIpcHandlers } from "./register-v3-extra-ipc";
 
-function insertAndSelectTake(
+function insertCandidateTake(
   projects: ProjectStore,
   projectId: string,
   shotId: string,
-  kind: TakeKind,
+  kind: "video" | "image",
   saved: { mediaPath: string; mediaSha256: string },
   promptSnapshot: string,
   providerInfo: string,
@@ -40,17 +39,14 @@ function insertAndSelectTake(
 ): string {
   const takeId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
   const now = new Date().toISOString();
-  const col = kind === "video" ? "selected_video_take_id" : kind === "speech" ? "selected_speech_take_id" : "selected_image_take_id";
   projects.withProjectDb(projectId, (db) => {
-    const maxVer = db.get<{ v: number | null }>(`SELECT MAX(version_number) AS v FROM takes WHERE shot_id = ? AND kind = ?`, shotId, kind)?.v ?? 0;
     db.transaction(() => {
-      db.run(`UPDATE takes SET is_selected = 0 WHERE shot_id = ? AND kind = ?`, shotId, kind);
+      const maxVer = db.get<{ v: number | null }>(`SELECT MAX(version_number) AS v FROM takes WHERE shot_id = ? AND kind = ?`, shotId, kind)?.v ?? 0;
       db.run(
         `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
         takeId, shotId, kind, Number(maxVer) + 1, saved.mediaPath, saved.mediaSha256, promptSnapshot, providerInfo, durationSec, now,
       );
-      db.run(`UPDATE shots SET ${col} = ?, updated_at = ? WHERE id = ?`, takeId, now, shotId);
       db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, projectId);
     });
   });
@@ -153,9 +149,9 @@ export function registerV3IpcHandlers(deps: {
       }, fetcher);
       const saved = saveContentAddressedBytes(ws.dirPath, res.videoBytes, "mp4", "lipsync_");
       const dur = await probeFileDurationSec(path.join(ws.dirPath, saved.mediaPath), "video").catch(() => shot.durationSec);
-      const takeId = insertAndSelectTake(deps.projects, input.projectId, shot.id, "video", saved, `Lip-Sync: ${shot.title}`, creds.view.name, dur);
+      const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `Lip-Sync: ${shot.title}`, creds.view.name, dur);
       deps.projects.withProjectDb(input.projectId, (db) => settleBudgetEntry(db, entry.id, "succeeded", { remoteTaskId: res.remoteTaskId }));
-      return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: "已完成对口型重渲染并设为当前采用版本" };
+      return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: "对口型视频已保存为候选，请对比后采用。" };
     } catch (err) {
       if (ledgerId) {
         const status = err instanceof AmbiguousRemoteError ? "unknown" : "failed";
@@ -206,9 +202,9 @@ export function registerV3IpcHandlers(deps: {
       const muxOut = path.join(workDir, "out.mp4");
       await muxVoiceSwappedAudioLossless({ videoAbsPath: vAbs, swappedAudioAbsPath: swapAudioAbs, outputVideoAbsPath: muxOut });
       const saved = saveContentAddressedBytes(ws.dirPath, readFileSync(muxOut), "mp4", "sts_");
-      const takeId = insertAndSelectTake(deps.projects, input.projectId, shot.id, "video", saved, `STS 换声: ${charAsset?.name || shot.speaker}`, creds.view.name, shot.durationSec);
+      const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `STS 换声: ${charAsset?.name || shot.speaker}`, creds.view.name, shot.durationSec);
       deps.projects.withProjectDb(input.projectId, (db) => settleBudgetEntry(db, entry.id, "succeeded"));
-      return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: "已完成无损画面 STS 换声（保留原表演气口与口型）" };
+      return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: "STS 换声视频已保存为候选，请对比后采用。" };
     } catch (err) {
       if (ledgerId) {
         const status = err instanceof AmbiguousRemoteError ? "unknown" : "failed";
@@ -240,8 +236,8 @@ export function registerV3IpcHandlers(deps: {
       const res = await matchShotMediaColorToReference({ sourceAbsPath: srcAbs, referenceAbsPath: refAbs, outputAbsPath: tmpOut });
       if (!res.ok) return { ok: false, message: res.message };
       const saved = saveContentAddressedBytes(ws.dirPath, readFileSync(tmpOut), ext, "cmatch_");
-      const takeId = insertAndSelectTake(deps.projects, input.projectId, shot.id, srcTake.kind === "video" ? "video" : "image", saved, `校色对齐基准: ${refShot.title}`, "FFmpeg 自动校色", srcTake.durationSec);
-      return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: res.message };
+      const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, srcTake.kind === "video" ? "video" : "image", saved, `校色对齐基准: ${refShot.title}`, "FFmpeg 自动校色", srcTake.durationSec);
+      return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: `${res.message}。已保存为候选，请对比后采用。` };
     } finally {
       rmSync(tmpOut, { force: true });
     }
@@ -266,8 +262,8 @@ export function registerV3IpcHandlers(deps: {
       const res = await spliceVideoSegmentRetake({ baseVideoAbsPath: baseAbs, replacementAbsPath: repAbs, inSec: input.inSec, outSec: input.outSec, outputAbsPath: tmpOut });
       if (!res.ok) return { ok: false, message: res.message };
       const saved = saveContentAddressedBytes(ws.dirPath, readFileSync(tmpOut), "mp4", "retake_");
-      const takeId = insertAndSelectTake(deps.projects, input.projectId, shot.id, "video", saved, `局部补拍 [${input.inSec.toFixed(1)}-${input.outSec.toFixed(1)}s]`, "FFmpeg 帧级拼接", res.totalDurationSec);
-      return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: res.message };
+      const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, "video", saved, `局部补拍 [${input.inSec.toFixed(1)}-${input.outSec.toFixed(1)}s]`, "FFmpeg 帧级拼接", res.totalDurationSec);
+      return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: `${res.message}。已保存为候选，请对比后采用。` };
     } finally {
       rmSync(tmpOut, { force: true });
     }
@@ -300,9 +296,9 @@ export function registerV3IpcHandlers(deps: {
       deps.projects.withProjectDb(input.projectId, (db) => markBudgetEntryDispatched(db, entry.id));
       const res = await runMaskedImageInpaintRequest({ baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId, imageBytes: readFileSync(imgAbs), maskBytes, prompt: input.prompt }, fetcher);
       const saved = saveContentAddressedBytes(ws.dirPath, res.imageBytes, res.ext, "inpaint_");
-      const takeId = insertAndSelectTake(deps.projects, input.projectId, shot.id, "image", saved, `蒙版重绘: ${input.prompt}`, creds.view.name, null);
+      const takeId = insertCandidateTake(deps.projects, input.projectId, shot.id, "image", saved, `蒙版重绘: ${input.prompt}`, creds.view.name, null);
       deps.projects.withProjectDb(input.projectId, (db) => settleBudgetEntry(db, entry.id, "succeeded"));
-      return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: "已完成局部重绘并设为当前首帧" };
+      return { ok: true, mediaPath: saved.mediaPath, takeId, workspace: deps.projects.openProject(input.projectId), message: "局部重绘已保存为首帧候选，请对比后采用。" };
     } catch (err) {
       if (ledgerId) {
         const status = err instanceof AmbiguousRemoteError ? "unknown" : "failed";
