@@ -7,9 +7,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { hashConfinedFile } from "./locked-media-integrity";
 import { resolveUpstreamAdoptedTakeForShot } from "../../shared/continuity-validator";
 import { resolveConfirmedFirstFrameTake, resolveShotSpeechVoiceId } from "../../shared/media-selection";
-import { evaluatePerformanceSheetState } from "../../shared/performance-sheet";
+import { preparePerformanceSheet } from "./plan-performance-sheet";
 import {
-  buildCompactPerformanceBlock,
   buildShotEndFramePrompt,
   compileEffectiveNegativePrompt,
   resolveAntiDriftTrack,
@@ -300,20 +299,11 @@ export function buildGenerationPlan(params: {
         })
       : { directives: [], block: "" };
 
-  const perfState = shot && input.kind === "video" ? evaluatePerformanceSheetState(ws, shot) : null;
-  const usedPerformanceSheet = Boolean(
-    shot && input.kind === "video" && shot.performanceSheet && perfState?.status === "ready",
-  );
-  const skippedStalePerformanceSheet = Boolean(
-    shot && input.kind === "video" && shot.performanceSheet && perfState?.status === "needs_review",
-  );
-  if (skippedStalePerformanceSheet && !blockingReason) {
-    blockingReason = "已采用的表演单待复核，不能静默省略节拍。请到分镜表演单确认继续沿用、修改或明确清除后再准备生成。";
+  const performance = preparePerformanceSheet(ws, shot, input.kind);
+  if (performance.blockingReason && !blockingReason) {
+    blockingReason = performance.blockingReason;
   }
-  const performanceBlock =
-    usedPerformanceSheet && shot?.performanceSheet
-      ? `\n${buildCompactPerformanceBlock(shot.performanceSheet)}`
-      : "";
+
   const antiDriftTrack = shot && input.kind !== "speech" ? resolveAntiDriftTrack(protocol) : undefined;
   const compiledNegativePrompt =
     shot && input.kind !== "speech"
@@ -332,7 +322,7 @@ export function buildGenerationPlan(params: {
           nativeAudioEnabled,
           suppressLipSync: preprod.suppressLipSync,
           protocol,
-          existingConstraints: usedPerformanceSheet ? shot.performanceSheet!.keepConstraints : [],
+          existingConstraints: performance.constraints,
         })
       : "";
   const geminiOpeningRole =
@@ -353,7 +343,7 @@ export function buildGenerationPlan(params: {
       ? shot.dialogue.trim()
       : shot && isEndFrameImage
         ? `${buildShotEndFramePrompt(ws, shot)}${compiledContinuity.block}`
-        : `${baseVisualPrompt}${compiledContinuity.block}${performanceBlock}${preprod.continuityPromptSuffix}${videoDirectionSuffix}${geminiOpeningRole}`;
+        : `${baseVisualPrompt}${compiledContinuity.block}${performance.block}${preprod.continuityPromptSuffix}${videoDirectionSuffix}${geminiOpeningRole}`;
   const afterExt = runPlanExtensionsAfterBuild(extensions, {
     projects,
     workspace: ws,
@@ -392,12 +382,7 @@ export function buildGenerationPlan(params: {
     referenceVideoMediaPath: refVideoPath,
     referenceVideoMediaSha256: refVideoSha256,
     nativeAudioEnabled: input.kind === "video" ? nativeAudioEnabled : undefined,
-    performanceSheetDigest:
-      input.kind === "video"
-        ? usedPerformanceSheet
-          ? `${perfState!.currentDigest}:${createHash("sha256").update(performanceBlock).digest("hex").slice(0, 16)}`
-          : null
-        : undefined,
+    performanceSheetDigest: performance.digest,
     referenceMediaPath:
       input.kind === "speech" || isPortrait ? null : prepared.primaryReferenceMediaPath,
     referenceMediaSha256:
@@ -488,13 +473,7 @@ export function buildGenerationPlan(params: {
     lastFramePath: endFramePath,
     referenceVideoPath: refVideoPath,
     nativeAudioEnabled: input.kind === "video" ? nativeAudioEnabled : undefined,
-    usedPerformanceSheet: input.kind === "video" ? usedPerformanceSheet : undefined,
-    performanceProfile:
-      usedPerformanceSheet && shot?.performanceSheet ? shot.performanceSheet.profile : undefined,
-    omittedPerformanceBlock: skippedStalePerformanceSheet && shot?.performanceSheet
-      ? buildCompactPerformanceBlock(shot.performanceSheet) : undefined,
-    skippedStalePerformanceSheet:
-      input.kind === "video" ? skippedStalePerformanceSheet : undefined,
+    ...performance.summary,
     antiDriftTrack,
     compiledNegativePrompt: compiledNegativePrompt || undefined,
     upstreamAdoptedTake: input.kind === "speech" || isPortrait ? null : upstreamAdoptedTake,
