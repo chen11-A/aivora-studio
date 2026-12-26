@@ -163,6 +163,9 @@ describe("《天渊麒麟录》前三章端到端回归验收 (QL-01 → QL-03 �
       models: ["gpt-mock"],
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(
+      globalConfig.getProviderCredentials(prov.id, "catalog")!, prov.models,
+    )).toBe(true);
     globalConfig.updateRouting({
       script: { source: "provider", sourceId: prov.id, modelId: "gpt-mock" },
       image: null,
@@ -284,6 +287,9 @@ describe("《天渊麒麟录》前三章端到端回归验收 (QL-01 → QL-03 �
       models: ["tts-1"],
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(
+      globalConfig.getProviderCredentials(ttsProv.id, "catalog")!, ttsProv.models,
+    )).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: null,
@@ -509,6 +515,9 @@ describe("《天渊麒麟录》前三章端到端回归验收 (QL-01 → QL-03 �
       models: ["seedance-2.0"],
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(
+      globalConfig.getProviderCredentials(vidProv.id, "catalog")!, vidProv.models,
+    )).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: null,

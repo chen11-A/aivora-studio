@@ -73,6 +73,9 @@ it.each([false, true])("preserves completed scenes across interruption and resta
       apiKey: "key",
       enabled: true,
     });
+    expect(config.saveProviderModelsIfUnchanged(
+      config.getProviderCredentials(provider.id, "catalog")!, provider.models,
+    )).toBe(true);
     config.updateRouting({
       script: { source: "provider", sourceId: provider.id, modelId: "gemini-2.5-flash" },
       image: null,

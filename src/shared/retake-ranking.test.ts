@@ -32,7 +32,7 @@ it("discards stale, rejected and mixed verdict sources without inheriting a pass
   take.candidateReview = {projectId:"p", episodeId:"e", shotId:"s", takeId:"b", mediaSha256:take.mediaSha256!,
     blocked:false, revision:1, verdict:{stamp, marks:["pass"], checkedAt:"", note:"", screening:""}};
   expect(issue()).toBeNull();
-  expect(retakeExclusion("p", {...shot, visualPrompt:"松开"}, take, base)).toMatch(/变化/);
+  expect(retakeExclusion("p", {...shot, visualPrompt:"松开"}, take, base)).toBe("审片依据已变，请重新核对");
   expect(retakeExclusion("p", shot, {...take, rejected:true}, base)).toMatch(/标废/);
   take.candidateReview.verdict!.marks.push("fail");
   expect(issue()).toMatch(/未通过/);

@@ -128,12 +128,15 @@ describe("GPT login credential storage failure & zero silent offline fallback", 
 
   it("blocks disconnected ChatGPT OAuth script route without network calls or offline fallback", async () => {
     const env = createEnv("dpapi");
-    env.globalConfig.updateRouting({
-      script: { source: "oauth", sourceId: "chatgpt-web", modelId: "gpt-4.1" },
-      image: null,
-      video: null,
-      tts: null,
-    });
+    const script = { source: "oauth", sourceId: "chatgpt-web", modelId: "gpt-4.1" } as const;
+    expect(() => env.globalConfig.updateRouting({ script })).toThrow(/重新登录/);
+    // A saved route can outlive its login after upgrading an older workspace.
+    const legacy = openSqlite(path.join(env.dir, "app", "global.db"));
+    try {
+      legacy.run("INSERT INTO model_routing(capability,source,source_id,model_id,updated_at) VALUES(?,?,?,?,?)",
+        "script", script.source, script.sourceId, script.modelId, new Date().toISOString());
+    } finally { legacy.close(); }
+    expect(env.globalConfig.getSnapshot().routing.script).toEqual(script);
     let fetches = 0;
     const oauth = new OAuthManager(env.globalConfig, async () => undefined);
     const director = new DirectorService(
@@ -170,6 +173,7 @@ describe("GPT login credential storage failure & zero silent offline fallback", 
       status: "connected",
       accountLabel: "director@example.test",
       models: ["gpt-4.1"],
+      catalog: { names: { "gpt-4.1": "GPT-4.1" }, fetchedAt: new Date().toISOString(), listedCount: 1 },
       sessionPayload: {
         subject: "fixture", scopes: ["openid", "resource.invoke", "chatgpt.tokens.use.direct"], accessToken: "mock_gpt_token",
         refreshToken: "mock_refresh",

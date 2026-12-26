@@ -576,6 +576,9 @@ describe("v3.3 Director closed-loop (R09 / R37 / R16 / R15 / R57)", () => {
       apiKey: "sk-test",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(
+      globalConfig.getProviderCredentials(ttsProv.id, "catalog")!, ttsProv.models,
+    )).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: null,
@@ -851,6 +854,9 @@ describe("v3.3 Director closed-loop (R09 / R37 / R16 / R15 / R57)", () => {
       enabled: true,
     });
     const route = { source: "provider" as const, sourceId: provider.id, modelId: "gpt-test" };
+    expect(globalConfig.saveProviderModelsIfUnchanged(
+      globalConfig.getProviderCredentials(provider.id, "catalog")!, provider.models,
+    )).toBe(true);
     globalConfig.updateRouting({ script: route, image: null, video: null, tts: null });
 
     const created = projects.createProject({ name: "纯回答与提案分离", aspectRatio: "16:9" });

@@ -230,6 +230,9 @@ describe("Single-shot performance sheet + Flow external-pack loop", () => {
       apiKey: "sk-test",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(
+      globalConfig.getProviderCredentials(prov.id, "catalog")!, prov.models,
+    )).toBe(true);
     globalConfig.updateRouting({
       script: { source: "provider", sourceId: prov.id, modelId: "gpt-5-mini" },
       image: null,

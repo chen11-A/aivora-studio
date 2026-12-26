@@ -395,11 +395,13 @@ describe("F02: Reorder without cross-wiring identical scenes/shots, reject stale
       ),
     );
 
-    const reordered = applyDirectorProposalToDb(projects, {
-      projectId: proj.project.id,
-      episodeId: epId,
-      proposal: reorderProposal,
-    });
+    // A third instance of the same line is a new adaptation, independent of the reorder.
+    const request = { projectId: proj.project.id, episodeId: epId, proposal: reorderProposal };
+    const unapproved = applyDirectorProposalToDb(projects, request);
+    expect(unapproved.ok).toBe(false);
+    expect(unapproved.message).toMatch(/改编/);
+    expect(projects.openProject(proj.project.id).shots).toEqual(beforeReorder.shots);
+    const reordered = applyDirectorProposalToDb(projects, { ...request, allowDialogueAdaptation: true });
     expect(reordered.ok).toBe(true);
 
     const afterShots = reordered.workspace!.shots

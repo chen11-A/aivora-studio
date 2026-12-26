@@ -65,6 +65,9 @@ describe("Spatial Reference Guard & PlanExtension", () => {
         models: ["gpt-image-1"],
         enabled: true,
       });
+      expect(config.saveProviderModelsIfUnchanged(
+        config.getProviderCredentials(provider.id, "catalog")!, provider.models,
+      )).toBe(true);
       config.updateRouting({
         image: { source: "provider", sourceId: provider.id, modelId: "gpt-image-1" },
         video: null,
@@ -205,6 +208,9 @@ describe("Spatial Reference Guard & PlanExtension", () => {
           name: "offline", protocol: "gemini-official", baseUrl: "https://example.invalid",
           apiKey: "dummy", models: [modelId], enabled: true,
         });
+        expect(config.saveProviderModelsIfUnchanged(
+          config.getProviderCredentials(provider.id, "catalog")!, provider.models,
+        )).toBe(true);
         config.updateRouting({
           video: { source: "provider", sourceId: provider.id, modelId },
           image: null, script: null, tts: null,
@@ -236,7 +242,8 @@ describe("Spatial Reference Guard & PlanExtension", () => {
         expect(repeat.inputSha256).toBe(locked.inputSha256);
         await expect(queue.confirmAndRun(locked)).rejects.toThrow(/成功记录/);
         await expect(queue.confirmAndRun(repeat)).rejects.toThrow(/成功记录/);
-        await expect(queue.confirmAndRun({ ...repeat, regenerateForJobId: "wrong" })).rejects.toThrow(/成功记录/);
+        await expect(queue.confirmAndRun({ ...repeat, regenerateForJobId: "prior-video" })).rejects.toThrow(/已过期/);
+        await expect(queue.confirmAndRun({ ...plan(), regenerateForJobId: "wrong" })).rejects.toThrow(/成功记录/);
         const equivalent = structuredClone(locked);
         equivalent.lockedInput.performanceSheetDigest = "different-local-stamp";
         const key = videoRequestKey(equivalent);
@@ -250,9 +257,12 @@ describe("Spatial Reference Guard & PlanExtension", () => {
         expect(plan().canRun).toBe(true);
         expect(plan().priorSucceededJobId).toBeUndefined();
         for (const state of ["running", "unknown"]) {
+          status("succeeded");
+          const pendingApproval = plan();
+          expect(pendingApproval.priorSucceededJobId).toBe("prior-video");
           status(state);
           expect(plan().canRun).toBe(false);
-          await expect(queue.confirmAndRun({ ...repeat, regenerateForJobId: "prior-video" })).rejects.toThrow(/查单/);
+          await expect(queue.confirmAndRun({ ...pendingApproval, regenerateForJobId: "prior-video" })).rejects.toThrow(/查单/);
         }
         expect(calls).toBe(0);
         projects.withProjectDb(ids.projectId, db => expect(db.all("SELECT * FROM budget_ledger")).toHaveLength(0));
@@ -260,6 +270,8 @@ describe("Spatial Reference Guard & PlanExtension", () => {
         projects.closeAll();
         const renewed = plan();
         expect(renewed.priorSucceededJobId).toBe("prior-video");
+        const unconsumed = plan();
+        expect(queue.detectPlanDrift(unconsumed, [ext]).drifted).toBe(false);
         const approvedRepeat = { ...renewed, regenerateForJobId: "prior-video" };
         await queue.confirmAndRun(approvedRepeat);
         expect(calls).toBe(1);
@@ -267,7 +279,7 @@ describe("Spatial Reference Guard & PlanExtension", () => {
         await expect(queue.confirmAndRun(approvedRepeat)).rejects.toThrow();
         expect(calls).toBe(1);
         projects.updateShot({ ...ids, spatialBlocking: shotWithValidContext.spatialBlocking });
-        expect(queue.detectPlanDrift(locked, [ext]).drifted).toBe(true);
+        expect(queue.detectPlanDrift(unconsumed, [ext]).drifted).toBe(true);
       } finally {
         config.close();
       }

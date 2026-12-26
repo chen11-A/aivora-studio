@@ -82,6 +82,9 @@ it("checks the final compiled plan with performanceContractV2 extension without 
       apiKey: "offline-test",
       enabled: true,
     });
+    expect(cfg.saveProviderModelsIfUnchanged(
+      cfg.getProviderCredentials(provider.id, "catalog")!, provider.models,
+    )).toBe(true);
     cfg.updateRouting({
       script: null,
       image: null,

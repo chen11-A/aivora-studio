@@ -94,11 +94,23 @@ for (const providerId of ["chatgpt-web", "grok-web"] as const) {
         const session = { subject: "fixture", scopes: ["openid", "resource.invoke", "chatgpt.tokens.use.direct"], accessToken: "old", refreshToken: "refresh", clientId: "client", expiresAtMs: 0, email: "old@example.test" };
         store.saveOAuthSession({ providerId, status: "connected", accountLabel: "old", models: ["old-model"], sessionPayload: session });
         let respond!: (response: Response) => void;
-        const manager = new OAuthManager(store, async () => undefined, async () => new Promise<Response>((resolve) => { respond = resolve; }));
+        let calls = 0;
+        const manager = new OAuthManager(store, async () => undefined, async () => {
+          calls++;
+          return new Promise<Response>((resolve) => { respond = resolve; });
+        });
         const pending = manager.getValidAccessToken(providerId);
         manager.disconnect(providerId);
-        respond(succeeds ? Response.json({ access_token: "late", refresh_token: "late-refresh", expires_in: 3600 }) : new Response("error", { status: 401 }));
-        await expect(pending).rejects.toThrow();
+        if (providerId === "grok-web") {
+          // A legacy token cannot start a refresh, regardless of the simulated server response.
+          expect(calls).toBe(0);
+          await expect(pending).rejects.toThrow("旧 Grok 授权不可用于新请求");
+          expect(() => manager.getAcceptedGrokQueryToken()).toThrow(/权限不可用/);
+        } else {
+          expect(calls).toBe(1);
+          respond(succeeds ? Response.json({ access_token: "late", refresh_token: "late-refresh", expires_in: 3600 }) : new Response("error", { status: 401 }));
+          await expect(pending).rejects.toThrow();
+        }
         const current = store.loadOAuthSession(providerId);
         expect(current.status).toBe("disconnected");
         expect(current.payload).toBeNull();

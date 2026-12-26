@@ -191,6 +191,9 @@ describe("Google Gemini Official All-in-One Adapter", () => {
       apiKey: "AIzaLiveTestKey",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(
+      globalConfig.getProviderCredentials(provider.id, "catalog")!, provider.models,
+    )).toBe(true);
     globalConfig.updateRouting({
       script: { source: "provider", sourceId: provider.id, modelId: "gemini-4-hydrogen" },
       image: { source: "provider", sourceId: provider.id, modelId: "gemini-nano-banana-2.1" },
@@ -404,7 +407,11 @@ describe("Google Gemini Official All-in-One Adapter", () => {
     expect(vidPlan2.priorSucceededJobId).toBe(vidRes1.job.id);
     await expect(queue.confirmAndRun(vidPlan2)).rejects.toThrow(/相同视频请求/);
     expect(videoPostCount).toBe(1);
-    const timedOut = await queue.confirmAndRun({ ...vidPlan2, regenerateForJobId: vidRes1.job.id });
+    await expect(queue.confirmAndRun({ ...vidPlan2, regenerateForJobId: vidRes1.job.id })).rejects.toThrow(/已过期/);
+    expect(videoPostCount).toBe(1);
+    const reapproved = queue.preparePlan({ projectId: ws.project.id, shotId, kind: "video" });
+    expect(reapproved.priorSucceededJobId).toBe(vidRes1.job.id);
+    const timedOut = await queue.confirmAndRun({ ...reapproved, regenerateForJobId: vidRes1.job.id });
     expect(timedOut.ok).toBe(false);
     expect(timedOut.job.status).toBe("unknown");
     expect(timedOut.job.remoteTaskId).toBe("int_vid_2");

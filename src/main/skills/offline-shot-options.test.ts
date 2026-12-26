@@ -65,8 +65,10 @@ it("proposes compact dialogue candidates while keeping source turns, speakers an
   const wrong = {
     ...paired,
     sourceSpan: paired.sourceSpan ?? null,
-    dialogueTurns: paired.dialogueTurns!.map((t, i) => (i ? { ...t, speaker: "林晚" } : t)),
+    dialogueTurns: paired.dialogueTurns!.map((t, i) =>
+      i === 1 ? { ...t, speaker: t.speaker === "林晚" ? "沈砚" : "林晚" } : t),
   };
+  expect(wrong.dialogueTurns[1]!.speaker).not.toBe(paired.dialogueTurns![1]!.speaker);
   expect(speechTurnBlockingReason(wrong, platform, ["林晚", "沈砚"], false, true)).toMatch(/说话人/);
   const changed = {
     ...compact,

@@ -66,6 +66,9 @@ describe("DirectorService proposal, apply, and 1-click undo", () => {
       apiKey: "sk-test-deepseek",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(
+      globalConfig.getProviderCredentials(prv.id, "catalog")!, prv.models,
+    )).toBe(true);
     globalConfig.updateRouting({
       script: { source: "provider", sourceId: prv.id, modelId: "deepseek-chat" },
       image: null,

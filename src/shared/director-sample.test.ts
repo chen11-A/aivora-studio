@@ -16,7 +16,7 @@ it("只有原镜组的最新决定可解除退回，单镜重叠或扩大范围�
 it("仅有视频不证明逐句口型，原声音轨必须有探测依据", () => {
   const shot = { id: "s", dialogue: "", dialogueTurns: [{ text: "等等" }], audioMode: "native_dialogue",
     selectedVideoTakeId: "v", lipsyncRequired: true } as Shot;
-  const ws = { takes: [{ id: "v", shotId: "s", kind: "video", mediaPath: "assets/take.mp4",
+  const ws = { project: { id: "project" }, shots: [shot], takes: [{ id: "v", shotId: "s", kind: "video", mediaPath: "assets/take.mp4",
     mediaSha256: "a".repeat(64) }], assets: [] } as unknown as ProjectWorkspace;
   expect(sampleInputs(ws, shot).lipIssue).toBeTruthy();
   ws.takes[0]!.hasAudio = true;

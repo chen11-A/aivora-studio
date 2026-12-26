@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,6 +9,7 @@ import { isCreativeBriefOnly } from "../../shared/story-intake";
 import { computeEpisodeExportSnapshotDigest, deriveEpisodeDeliveryEligibility } from "../../shared/studio-truth";
 import { OAuthManager } from "../auth/auth-manager";
 import { createSecretVault } from "../auth/secret-vault";
+import { probeFfmpegStatus, runMediaBinary } from "../media/ffmpeg-locator";
 import { runEpisodeContentAndSubtitleQc } from "../media/content-qc";
 import { hasEpisodeReviewSignOff, recordEpisodeReviewSignOff } from "../media/delivery-journal";
 import { commitExternalDropImport, exportExternalShotPack, scanExternalDropFolder } from "../media/external-pack";
@@ -138,7 +139,12 @@ describe("v2.8.8 《断桥试剑》实测四项回归（一句创意拦截、顾
     // A stale renderer may still send the retired immediate-adopt flag.
     const dropDir = path.join(pack.outputDir!, "回流放入这里");
     const dropMp4 = path.join(dropDir, "02.mp4");
-    writeFileSync(dropMp4, Buffer.from("synthetic-flow-drop-shot02"));
+    const ff = await probeFfmpegStatus();
+    expect(ff.available).toBe(true);
+    await runMediaBinary(ff.ffmpegPath!, [
+      "-nostdin", "-f", "lavfi", "-i", "color=c=blue:s=320x180:r=24:d=4",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", dropMp4,
+    ]);
     const scan = scanExternalDropFolder({ workspace: afterWs, episodeId, folderDir: dropDir });
     expect(scan.matchedCount).toBe(1);
     const item = scan.items[0]!;
@@ -175,6 +181,14 @@ describe("v2.8.8 《断桥试剑》实测四项回归（一句创意拦截、顾
 
     const cleanWs = store.openProject(projectId);
     const cleanDigest = computeEpisodeExportSnapshotDigest(cleanWs, episodeId);
+    // Retain the actual pre-sign-off edit, in a separate workspace, before freezing the source.
+    store.closeAll();
+    const editRoot = path.join(root, "edit");
+    cpSync(cleanWs.dirPath, path.join(editRoot, path.basename(cleanWs.dirPath)), { recursive: true });
+    const editable = new ProjectStore(editRoot);
+    stores.push(editable);
+    expect(computeEpisodeExportSnapshotDigest(editable.openProject(projectId), episodeId)).toBe(cleanDigest);
+    store.openProject(projectId);
     store.withProjectDb(projectId, (db) => recordEpisodeReviewSignOff(db, episodeId, cleanDigest));
 
     const signedWs = store.openProject(projectId);
@@ -184,12 +198,15 @@ describe("v2.8.8 《断桥试剑》实测四项回归（一句创意拦截、顾
 
     // Mark seam 01 -> 02 as 画面穿帮待修 AFTER sign-off
     const patch = buildSeamVisualReviewUpdate(signedWs, { prevShotId: shot1.id, nextShotId: shot2.id }, "issue")!;
-    store.updateShot({ projectId, ...patch });
-
-    const flaggedWs = store.openProject(projectId);
+    expect(() => store.updateShot({ projectId, ...patch })).toThrow(/冻结/);
+    expect(computeEpisodeExportSnapshotDigest(store.openProject(projectId), episodeId)).toBe(cleanDigest);
+    expect(store.withProjectDb(projectId, db => hasEpisodeReviewSignOff(db, episodeId, cleanDigest))).toBe(true);
+    editable.updateShot({ projectId, ...patch });
+    const flaggedWs = editable.openProject(projectId);
     const flaggedDigest = computeEpisodeExportSnapshotDigest(flaggedWs, episodeId);
     expect(flaggedDigest).not.toBe(cleanDigest);
     expect(store.withProjectDb(projectId, (db) => hasEpisodeReviewSignOff(db, episodeId, flaggedDigest))).toBe(false);
+    expect(editable.withProjectDb(projectId, db => hasEpisodeReviewSignOff(db, episodeId, flaggedDigest))).toBe(false);
 
     const readiness = evaluateEpisodeExportReadiness(flaggedWs, episodeId);
     expect(readiness.canExport).toBe(true); // Preview export still allowed

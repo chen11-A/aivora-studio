@@ -77,6 +77,9 @@ describe("Volcengine Ark Seedance 2.0 / 2.5 adapter & UNKNOWN recovery", () => {
       apiKey: "ark_secret_key",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(
+      globalConfig.getProviderCredentials(prov.id, "catalog")!, prov.models,
+    )).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: null,
