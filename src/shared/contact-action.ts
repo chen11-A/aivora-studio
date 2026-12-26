@@ -87,6 +87,7 @@ export function compileContactAction(shot: Input): ContactActionPlan {
         if (forbidden.test(prefix) || /^(?:钥匙|门|书签|手机|杯子|剑)/.test(clause.slice(m.index! + m[0].length))) continue;
         const kind = kindOf(m[0]);
         if (kind === "turn") {
+          if (/(?:已|已经|早已|早就)(?:被)?$/.test(prefix) && m[0] === "翻开") continue;
           if (parts.at(-1)?.kind === "turn") continue;
           if (turns >= 2 || gripped) { gap("仅支持夹纸前连续翻两页。"); continue; }
           turns++;
@@ -110,6 +111,11 @@ export function compileContactAction(shot: Input): ContactActionPlan {
         }
         if (parts.at(-1)?.kind !== kind || kind === "pull") parts.push({ kind, text: clause, distanceCm });
       }
+    }
+    // A settled page describes a state. Do not add another turn or allocate
+    // time to a pause when this beat also contains a real movement.
+    if (!parts.length && /已(?:经)?(?:被)?翻开|保持(?:原位|平稳|不动|原状)|维持原状/.test(beat.action)) {
+      parts.push({ kind: "hold", text: beat.action });
     }
     if (!parts.length) {
       if (beats) gap(beat.timeRange + " 未识别可演动作，保持上一状态。");

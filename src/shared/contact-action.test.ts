@@ -53,6 +53,17 @@ describe("paper contact preview", () => {
     expect(sampleContactAction(plan, 4).pullCm).toBe(2);
     expect(sampleContactAction(plan, 3.5).pullCm).toBe(1);
   });
+  it("distinguishes an already open book from an instruction to turn another page", () => {
+    const plan = compile("已翻开的书本，指尖夹住纸角抽出半张。",
+      "保留原有手位和已翻开的书本状态", "书页保持平稳，仅露出纸角",
+      "拇指与食指夹紧纸角", "带动纸张滑出，露出约半张");
+    expect(plan.steps.map(s => s.kind)).toEqual(["hold", "hold", "pinch", "pull"]);
+    expect(plan.gaps).toEqual([]);
+    expect(sampleContactAction(plan, 1.5)).toMatchObject({ leafAngles: [], pinch: 0, pullCm: 0 });
+    expect(sampleContactAction(plan, 4).exposureCm).toBeCloseTo(6);
+    const turn = compile("手指按在已经翻开的书页上，随后翻开下一页。");
+    expect(turn.steps.filter(s => s.kind === "turn")).toHaveLength(1);
+  });
   it("does not invent a pull from turning or pausing", () => {
     const p = compile("翻书，手指在页上轻轻停顿，不叠加悬浮纸笺。");
     expect(p.steps.map(s => s.kind)).toEqual(["turn", "touch", "hold"]);
