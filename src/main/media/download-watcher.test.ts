@@ -50,6 +50,13 @@ describe("DownloadFolderWatcher", () => {
     await new Promise((r) => setTimeout(r, 300));
     expect(events).toHaveLength(2);
 
+    writeFileSync(path.join(dir, "flow_new_01.mp4"), Buffer.from("new-flow-video-content-v2-123456"));
+    await vi.waitFor(() => expect(events).toHaveLength(3), { timeout: 4000 });
+    expect(events[2]!.sha256).not.toEqual(events.find(e => e.fileName === "flow_new_01.mp4")!.sha256);
+    writeFileSync(path.join(dir, "old_clip.mp4"), Buffer.from("changed-contents"));
+    await vi.waitFor(() => expect(events).toHaveLength(4), { timeout: 4000 });
+    expect(events[3]!.fileName).toBe("old_clip.mp4");
+
     watcher.stop();
     expect(watcher.getState().enabled).toBe(false);
   });

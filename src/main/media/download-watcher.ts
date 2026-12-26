@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
+import { existsSync, statSync, watch, type FSWatcher } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { ExternalDownloadEvent } from "../../shared/types/external-pack";
@@ -24,7 +24,7 @@ export class DownloadFolderWatcher {
   private watchedDir: string;
   private enabled = false;
   private readonly seenShas = new Set<string>();
-  private readonly seenFiles = new Set<string>();
+  private readonly latestByName = new Map<string, string>();
   private readonly pendingTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(
@@ -84,15 +84,10 @@ export class DownloadFolderWatcher {
       this.enabled = false;
       return;
     }
-    // Snapshot existing filenames so older files in Downloads don't fire false alerts
-    this.seenFiles.clear();
-    try {
-      for (const name of readdirSync(this.watchedDir)) {
-        this.seenFiles.add(name);
-      }
-    } catch {
-      // ignore unreadable entries
-    }
+    // fs.watch does not emit a synthetic event for existing files. A subsequent
+    // overwrite of an existing name is a new return and needs a fresh digest.
+    this.seenShas.clear();
+    this.latestByName.clear();
 
     try {
       this.watcher = watch(this.watchedDir, { persistent: false }, (_eventType, filename) => {
@@ -141,14 +136,15 @@ export class DownloadFolderWatcher {
         this.scheduleStabilityCheck(fileName, stat.size, attempts + 1);
         return;
       }
-      if (this.seenFiles.has(fileName)) return;
       let sha256: string;
       try {
         sha256 = sha256FileSyncChunked(fullPath);
       } catch {
         return;
       }
-      this.seenFiles.add(fileName);
+      const prior = this.latestByName.get(fileName);
+      if (prior && prior !== sha256) this.seenShas.delete(prior);
+      this.latestByName.set(fileName, sha256);
       if (this.seenShas.has(sha256) || this.isKnownInProject(sha256)) return;
       this.seenShas.add(sha256);
 

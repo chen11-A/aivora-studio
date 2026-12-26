@@ -11,6 +11,7 @@ import type {
   V3SimpleMediaResult,
 } from "../../shared/types/v3-ipc";
 import { sha256FileSyncChunked, stageContentAddressedAsset } from "../storage/cas-file";
+import { ExternalInboxQueue, type PendingReturn } from "../storage/external-inbox-queue";
 import { selectTakeInDb } from "../storage/shot-mutations";
 import type { ProjectStore } from "../storage/project-store";
 import { parseShotIndexFromFilename } from "./external-pack-provenance";
@@ -32,17 +33,12 @@ const ALLOWED_INBOX_EXTS = new Set([
   ".webp",
 ]);
 
-type QueuedInboxEntry = {
-  id: string;
-  event: ExternalDownloadEvent;
-  projectId: string | null;
+type Enrichment = {
   durationSec: number | null;
   thumbnailDataUrl: string | null;
   dHashHex: string | null;
-  enrichmentPromise: Promise<void> | null;
 };
 
-const MAX_INBOX_QUEUE = 48;
 const anchorDHashCache = new Map<string, string>();
 
 async function extractThumbnailDataUrl(filePath: string): Promise<string | null> {
@@ -73,58 +69,68 @@ async function extractThumbnailDataUrl(filePath: string): Promise<string | null>
 }
 
 export class ExternalReturnInboxManager {
-  private readonly items = new Map<string, QueuedInboxEntry>();
+  private queue: ExternalInboxQueue;
+  private readonly previews = new Map<string, Promise<Enrichment>>();
+  private readonly pending: Array<() => void> = [];
+  private active = 0;
+
+  constructor(file?: string) {
+    this.queue = new ExternalInboxQueue(file);
+  }
+
+  attach(file: string): void {
+    const next = new ExternalInboxQueue(file);
+    this.close();
+    this.queue = next;
+  }
+
+  close(): void {
+    this.queue.db.close();
+    this.previews.clear();
+  }
 
   clear(): void {
-    this.items.clear();
+    this.queue.db.run("DELETE FROM pending");
+    this.previews.clear();
   }
 
   size(): number {
-    return this.items.size;
+    return this.queue.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM pending")!.count;
   }
 
   enqueueDetectedDownload(event: ExternalDownloadEvent, projectId: string | null = null): string {
-    for (const [id, existing] of this.items.entries()) {
-      if (existing.projectId !== projectId) continue;
-      if (existing.event.sha256 === event.sha256 || existing.event.filePath === event.filePath) {
-        return id;
-      }
-    }
-    if (this.items.size >= MAX_INBOX_QUEUE) {
-      const oldestId = this.items.keys().next().value;
-      if (oldestId) this.items.delete(oldestId);
-    }
-    const id = `inb_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-    const entry: QueuedInboxEntry = {
-      id,
-      event,
-      projectId,
-      durationSec: null,
-      thumbnailDataUrl: null,
-      dHashHex: null,
-      enrichmentPromise: null,
-    };
-    entry.enrichmentPromise = (async () => {
+    return this.queue.enqueue(event, projectId);
+  }
+
+  private preview({ id, event }: PendingReturn): Promise<Enrichment> {
+    const cached = this.previews.get(id);
+    if (cached) return cached;
+    // Queue metadata is durable. Derivatives are disposable and bounded, even
+    // when the drawer gets many refresh events while an episode downloads.
+    const work = (async () => {
+      if (this.active >= 2) await new Promise<void>(resolve => this.pending.push(resolve));
+      else this.active++;
       try {
-        const [dur, sig, thumb] = await Promise.all([
-          event.mediaKind === "video" ? probeFileDurationSec(event.filePath, "video") : Promise.resolve(null),
+        const [durationSec, sig, thumbnailDataUrl] = await Promise.all([
+          event.mediaKind === "video" ? probeFileDurationSec(event.filePath, "video") : null,
           computeMediaPerceptualSignature(event.filePath).catch(() => null),
-          extractThumbnailDataUrl(event.filePath),
+          extractThumbnailDataUrl(event.filePath).catch(() => null),
         ]);
-        entry.durationSec = dur;
-        entry.dHashHex = sig?.dHashHex ?? null;
-        entry.thumbnailDataUrl = thumb;
+        return { durationSec, dHashHex: sig?.dHashHex ?? null, thumbnailDataUrl };
       } finally {
-        entry.enrichmentPromise = null;
+        const next = this.pending.shift();
+        if (next) next();
+        else this.active--;
       }
     })();
-    this.items.set(id, entry);
-    return id;
+    this.previews.set(id, work);
+    return work;
   }
 
   dismiss(itemId: string): { ok: boolean; remainingCount: number } {
-    const deleted = this.items.delete(itemId);
-    return { ok: deleted, remainingCount: this.items.size };
+    const deleted = this.queue.dismiss(itemId);
+    this.previews.delete(itemId);
+    return { ok: deleted, remainingCount: this.size() };
   }
 
   async listWithRecommendations(params: {
@@ -141,18 +147,20 @@ export class ExternalReturnInboxManager {
           .sort((a, b) => a.orderIndex - b.orderIndex)
       : [];
 
-    // Drop entries whose files were deleted or already imported into this project
     const knownShas = new Set(workspace.takes.map((t) => t.mediaSha256).filter(Boolean));
-    for (const [id, entry] of this.items.entries()) {
-      if (entry.projectId && entry.projectId !== workspace.project.id) continue;
-      if (!existsSync(entry.event.filePath) || knownShas.has(entry.event.sha256)) {
-        this.items.delete(id);
+    const rows = this.queue.list(workspace.project.id);
+    const pendingIds = new Set(rows.slice(0, 96).map(row => row.id));
+    for (const id of this.previews.keys()) if (!pendingIds.has(id)) this.previews.delete(id);
+    const entries = await Promise.all(rows.map(async row => {
+      if (knownShas.has(row.event.sha256)) {
+        this.dismiss(row.id);
+        return null;
       }
-    }
-
-    await Promise.all(
-      Array.from(this.items.values()).map((e) => e.enrichmentPromise ?? Promise.resolve()),
-    );
+      if (!existsSync(row.event.filePath)) return null;
+      const preview = pendingIds.has(row.id) ? await this.preview(row)
+        : { durationSec: null, thumbnailDataUrl: null, dHashHex: null };
+      return { ...row, ...preview };
+    }));
 
     // Precompute confirmed first-frame dHashes for shots in the active episode
     const shotAnchorHashes: Array<{
@@ -187,9 +195,9 @@ export class ExternalReturnInboxManager {
       }
     }
 
-    const views: ExternalInboxItemView[] = Array.from(this.items.values())
-      .filter(entry => !entry.projectId || entry.projectId === workspace.project.id)
-      .reverse()
+    const current = new Set(this.queue.list(workspace.project.id).map(row => row.id));
+    const views: ExternalInboxItemView[] = entries
+      .filter((entry): entry is PendingReturn & Enrichment => entry !== null && current.has(entry.id))
       .map((entry) => {
         let recommendedShotId: string | null = null;
         let recommendedShotLabel: string | null = null;
@@ -255,24 +263,18 @@ export class ExternalReturnInboxManager {
     shotId: string;
     adoptImmediately?: boolean;
   }): Promise<V3SimpleMediaResult> {
-    const entry = this.items.get(params.itemId);
+    const entry = this.queue.get(params.itemId);
     if (!entry || (entry.projectId && entry.projectId !== params.projectId)) {
       return { ok: false, message: "该收件箱条目已处理或已被忽略" };
     }
     if (!existsSync(entry.event.filePath)) {
-      this.items.delete(params.itemId);
       return { ok: false, message: "源下载文件已被移动或删除" };
-    }
-    if (entry.enrichmentPromise) {
-      await entry.enrichmentPromise;
     }
     try {
       if (sha256FileSyncChunked(entry.event.filePath) !== entry.event.sha256)
         return { ok: false, message: "下载文件内容已变化，请重新检测后再归入候选。" };
     } catch { return { ok: false, message: "无法读取下载文件，请重试。" }; }
 
-    if (this.items.get(params.itemId) !== entry)
-      return { ok: false, message: "该收件箱条目已处理或已被忽略" };
     const ws = params.projects.openProject(params.projectId);
     const shot = ws.shots.find((s) => s.id === params.shotId);
     if (!params.episodeId || !ws.episodes.some(ep => ep.id === params.episodeId) ||
@@ -296,10 +298,10 @@ export class ExternalReturnInboxManager {
       if (isVideoMediaPath(staged.mediaPath) !== (kind === "video"))
         throw new Error("回片类型与文件不一致。");
       const duration = kind === "video" ? await probeFileDurationSec(abs, "video") : null;
-      if (this.items.get(params.itemId) !== entry || sha256FileSyncChunked(abs) !== entry.event.sha256)
+      if (sha256FileSyncChunked(abs) !== entry.event.sha256)
         throw new Error("收件条目已变化，请刷新后重试。");
       const now = new Date().toISOString();
-      const takeId = params.projects.withProjectDb(params.projectId, (db) => db.transaction(() => {
+      const takeId = this.queue.consume(entry, () => params.projects.withProjectDb(params.projectId, (db) => db.transaction(() => {
         const current = db.get<{ visual_prompt: string; updated_at: string }>(
           `SELECT s.visual_prompt, s.updated_at FROM shots s JOIN episodes e ON e.id=s.episode_id
            WHERE s.id=? AND e.id=? AND e.project_id=?`, shot.id, params.episodeId, params.projectId,
@@ -332,8 +334,8 @@ export class ExternalReturnInboxManager {
           db.run("UPDATE projects SET updated_at = ? WHERE id = ?", now, params.projectId);
         }
         return id;
-      }));
-      this.items.delete(params.itemId);
+      })));
+      this.previews.delete(entry.id);
       const workspace = params.projects.openProject(params.projectId);
       return {
         ok: true, takeId, mediaPath: workspace.takes.find(t => t.id === takeId)?.mediaPath, workspace,

@@ -40,7 +40,7 @@ export function registerV3ExtraIpcHandlers(deps: {
     V3_IPC_CHANNELS.INBOX_LIST_ITEMS,
     async (input: { projectId: string; episodeId?: string | null }) => {
       const ws = deps.projects.openProject(input.projectId);
-      const watchSnap = getActiveDownloadWatchSnapshot();
+      const watchSnap = getActiveDownloadWatchSnapshot(input.projectId);
       return globalExternalReturnInbox.listWithRecommendations({
         workspace: ws,
         episodeId: input.episodeId,

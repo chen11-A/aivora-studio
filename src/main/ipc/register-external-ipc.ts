@@ -44,10 +44,10 @@ let activeDownloadWatcher: DownloadFolderWatcher | null = null;
 let watchedProjectId: string | null = null;
 const lastExportedDropDirByEpisode = new Map<string, string>();
 
-export function getActiveDownloadWatchSnapshot(): { enabled: boolean; folderDir: string } {
+export function getActiveDownloadWatchSnapshot(projectId?: string): { enabled: boolean; folderDir: string } {
   const st = activeDownloadWatcher?.getState();
   return {
-    enabled: Boolean(st?.enabled),
+    enabled: Boolean(st?.enabled && (!projectId || !watchedProjectId || projectId === watchedProjectId)),
     folderDir: st?.folderDir ?? getDefaultDownloadsDir(),
   };
 }
@@ -68,10 +68,20 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
   }
 
   stopDownloadFolderWatcher();
+  const dataDir = app.getPath("userData");
+  if (dataDir) globalExternalReturnInbox.attach(path.join(dataDir, "app-data", "external-inbox.db"));
   activeDownloadWatcher = new DownloadFolderWatcher(
     defaultDownloads,
     (event) => {
-      const inboxItemId = globalExternalReturnInbox.enqueueDetectedDownload(event, watchedProjectId);
+      let inboxItemId: string;
+      try {
+        inboxItemId = globalExternalReturnInbox.enqueueDetectedDownload(event, watchedProjectId);
+      } catch (error) {
+        activeDownloadWatcher?.stop();
+        console.error("外采收件箱保存失败，已暂停监听", error);
+        dialog.showErrorBox("外采收件箱已暂停", "下载文件仍保留在原目录。请检查磁盘空间和权限，再手动导入回片。");
+        return;
+      }
       const w = deps.getWindow();
       if (w && !w.isDestroyed()) {
         w.webContents.send(IPC_CHANNELS.EXTERNAL_DOWNLOAD_EVENT, { ...event, inboxItemId });
@@ -87,7 +97,10 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
       }
     },
   );
-  app.once("before-quit", () => stopDownloadFolderWatcher());
+  app.once("before-quit", () => {
+    stopDownloadFolderWatcher();
+    globalExternalReturnInbox.close();
+  });
 
   handle(IPC_CHANNELS.GET_DOWNLOAD_WATCH_STATE, () =>
     activeDownloadWatcher?.getState() ?? {
@@ -105,7 +118,6 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
       pickFolder?: boolean;
       projectId?: string;
     }) => {
-      if (input.projectId) watchedProjectId = input.projectId;
       let folderDir = input.folderDir;
       if (input.pickFolder) {
         const win = deps.getWindow();
@@ -115,10 +127,15 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
             defaultPath: activeDownloadWatcher?.getState().folderDir || defaultDownloads,
             properties: ["openDirectory"],
           });
-          if (!chosen.canceled && chosen.filePaths[0]) {
+          if (chosen.canceled) return activeDownloadWatcher!.getState();
+          if (chosen.filePaths[0]) {
             folderDir = chosen.filePaths[0];
           }
         }
+      }
+      if (input.projectId && input.projectId !== watchedProjectId) {
+        activeDownloadWatcher?.stop();
+        watchedProjectId = input.projectId;
       }
       return (
         activeDownloadWatcher?.configure({ enabled: input.enabled, folderDir }) ?? {
