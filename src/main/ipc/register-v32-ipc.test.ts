@@ -15,6 +15,7 @@ import { GlobalConfigStore } from "../storage/global-store";
 import { ProjectStore } from "../storage/project-store";
 import { registerIpcHandlers } from "./register-ipc";
 
+const registrations = vi.hoisted(() => new Map<string, number>());
 const handlers = vi.hoisted(() => new Map<string, (event: object, ...args: unknown[]) => unknown>());
 vi.mock("electron", () => ({
   app: {
@@ -23,7 +24,10 @@ vi.mock("electron", () => ({
     getPath: vi.fn(() => tmpdir()),
   },
   ipcMain: {
-    handle: (name: string, fn: (event: object, ...args: unknown[]) => unknown) => handlers.set(name, fn),
+    handle: (name: string, fn: (event: object, ...args: unknown[]) => unknown) => {
+      registrations.set(name, (registrations.get(name) ?? 0) + 1);
+      handlers.set(name, fn);
+    },
     removeHandler: (name: string) => handlers.delete(name),
   },
   dialog: { showOpenDialog: vi.fn(), showSaveDialog: vi.fn() },
@@ -33,6 +37,7 @@ vi.mock("electron", () => ({
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   handlers.clear();
+  registrations.clear();
   while (cleanups.length) cleanups.pop()!();
 });
 
@@ -80,6 +85,9 @@ describe("v3.2 unified IPC contract & round-trip wiring", () => {
     createHarness();
     const missing = Object.entries(IPC_INVOKE_SPEC).filter(([, channel]) => !handlers.has(channel));
     expect(missing).toEqual([]);
+    expect([...registrations].filter(([, count]) => count > 1)).toEqual([]);
+    expect(IPC_INVOKE_SPEC.importShotTake).toBe(IPC_CHANNELS.IMPORT_SHOT_TAKE);
+    expect(IPC_INVOKE_SPEC.importAssetImage).toBe(IPC_CHANNELS.IMPORT_ASSET_IMAGE);
   });
 
   it("wires FinOps sandbox, budget hardFreeze, Jianying roundtrip, overseas QC, export options, and shot feedback end-to-end", async () => {

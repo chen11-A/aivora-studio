@@ -1,3 +1,4 @@
+import { checkFlowIpc } from "./check-flow-ipc.mjs";
 // Run after electron-vite build. No account credentials or external services are used.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -64,6 +65,8 @@ try {
   await toggle.click();
   await page.waitForFunction(async () => !(await window.aivora.getMcpServerStatus()).running);
   checks.push("desktop action starts one-project MCP without shared library and stops it");
+  await checkFlowIpc(app, page, dir);
+  checks.push("offline Flow export, guarded pairing, cancellation and one candidate without selection");
   const otherWindow = app.waitForEvent("window", { timeout: 10000 });
   await app.evaluate(async ({ BrowserWindow }, file) => {
     const window = new BrowserWindow({
