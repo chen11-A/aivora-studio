@@ -6,6 +6,7 @@ import { ConfirmInlineAction } from "../../components/ui/ConfirmInlineAction";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
+import { SeamActionPreview } from "./SeamActionPreview";
 import { ShotActionPolishBox } from "./ShotActionPolishBox";
 import { ShotAdvancedPromptBox } from "./ShotAdvancedPromptBox";
 import { ShotContinuityControls } from "./ShotContinuityControls";
@@ -230,6 +231,7 @@ export function ShotInspector(props: {
               onChange={(e) => editShot({ shotId: currentShot.id, visualPrompt: e.target.value })}
               placeholder="描述画面主体、动作、构图与光影……"
             />
+            <SeamActionPreview shotId={currentShot.id} />
           </div>
 
           <ShotActionPolishBox currentShot={currentShot} />
