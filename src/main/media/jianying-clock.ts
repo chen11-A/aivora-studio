@@ -1,5 +1,6 @@
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
-import { resolveActiveVisualTake, resolveEffectiveSpeechTake, resolveActivePreservedNativeAudio } from "../../shared/media-selection";
+import { resolveActiveVisualTake } from "../../shared/media-selection";
+import { checkJianyingAudio, jianyingAudio } from "./jianying-audio";
 import { deliverySelectionIssue } from "../../shared/delivery-selection";
 import { createHash } from "node:crypto";
 import { isEpisodeSubtitleTrackStale } from "../../shared/episode-subtitle-track";
@@ -17,8 +18,7 @@ function sourceRevision(ws: ProjectWorkspace, episodeId: string) {
   for (const shot of shots) {
     const issue = deliverySelectionIssue(ws, shot, true);
     if (issue) throw new Error(shot.title + " · " + issue);
-    const speech = resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take;
-    const preserved = resolveActivePreservedNativeAudio(shot, !!speech);
+    const { speech, preserved } = jianyingAudio(ws, shot);
     for (const media of [resolveActiveVisualTake(shot, ws.takes), speech, preserved]) {
       if (!media) continue;
       const file = resolveConfinedMediaPath(ws.dirPath, media.mediaPath);
@@ -43,10 +43,11 @@ export async function prepareJianyingClock(projects: ProjectStore, input: { proj
   const { ffprobePath } = await probeFfmpegStatus();
   if (!ffprobePath) throw new Error("缺少 FFprobe，无法核对成片时码。");
   const plan = await buildFinalizedEpisodeTimelinePlan({ workspace, episodeId, projectDir: workspace.dirPath, ffprobePath });
+  const audioDurations = await checkJianyingAudio(workspace, episodeId, ffprobePath);
   const current = projects.openProject(projectId);
   if (sourceRevision(current, episodeId) !== source)
     throw new Error("精剪时间轴或源文件已变化，请重新核对。");
-  return { workspace: current, plan, source };
+  return { workspace: current, plan, source, audioDurations };
 }
 
 export type JianyingClock = Awaited<ReturnType<typeof prepareJianyingClock>>;

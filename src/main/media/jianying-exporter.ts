@@ -8,10 +8,10 @@ import {
   resolveEffectiveEpisodeBgmCues,
   resolveTimelineBgmCueSpans,
 } from "../../shared/bgm-cues";
-import { resolveActivePreservedNativeAudio, resolveActiveVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
-import { resolveEffectiveSpeechTake } from "../../shared/speech-selection";
+import { resolveActiveVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
 import type { ProjectWorkspace } from "../../shared/types/domain";
-import { resolveShotAudioContract } from "./audio-contract";
+import { assertMixedHandoff, jianyingAudio, preservedSegment } from "./jianying-audio";
+import { sha256FileSyncChunked } from "../storage/cas-file";
 import { resolveBuiltinAudioRoot } from "./builtin-audio";
 import { resolveConfinedMediaPath } from "./media-protocol";
 
@@ -38,6 +38,8 @@ function stagePortableMaterialFile(
     } catch {
       copyFileSync(srcAbs, dst, constants.COPYFILE_EXCL);
     }
+  } else if (sha256FileSyncChunked(srcAbs) !== sha256FileSyncChunked(dst)) {
+    throw new Error("草稿素材中有同名不同内容的文件，已停止交接。请另选空目录并核对素材。");
   }
   return dst;
 }
@@ -53,13 +55,14 @@ function resolveBuiltinSfxAbsPath(audioRoot: string | null, kind: string): strin
 }
 
 /**
- * Exports a 5-track microsecond-closed Jianying Pro (剪映专业版) draft bundle
+ * Exports a layered Jianying Pro (剪映专业版) draft bundle
  * (`draft_content.json` + `draft_info.json` + `draft_meta_info.json` + optional portable `media/` directory):
  * 1. `trk_video` — trimmed video/still segments (`source_timerange`, `speed`, audio-mode anti-bleed volume, dissolve overlap)
  * 2. `trk_voice` — character TTS / preserved dialogue audio with `speechOffsetSec`
  * 3. `trk_bgm`   — segmented episode BGM cues with microsecond `fade_in` / `fade_out` & dB-to-linear volume
  * 4. `trk_sfx`   — seam transition SFX + per-shot timed `actionSfxCues`
  * 5. `trk_text`  — episode `subtitleCues` (or per-shot dialogue subtitles)
+ * 6. `trk_preserved` — optional original environmental sound underneath the voiceover
  */
 export function exportJianyingDraftBundle(params: {
   workspace: ProjectWorkspace;
@@ -105,6 +108,7 @@ export function exportJianyingDraftBundle(params: {
 
   const videoSegments: Array<Record<string, unknown>> = [];
   const voiceSegments: Array<Record<string, unknown>> = [];
+  const preservedSegments: Array<Record<string, unknown>> = [];
   const bgmSegments: Array<Record<string, unknown>> = [];
   const sfxSegments: Array<Record<string, unknown>> = [];
   const textSegments: Array<Record<string, unknown>> = [];
@@ -130,13 +134,9 @@ export function exportJianyingDraftBundle(params: {
     });
 
     const visualTake = resolveActiveVisualTake(shot, workspace.takes);
-    const speechTake = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets).take;
-    const audioContract = resolveShotAudioContract({
-      audioMode: shot.audioMode ?? null,
-      hasClipAudio: Boolean(visualTake?.kind === "video" && visualTake.hasAudio !== false && shot.nativeAudioEnabled !== false),
-      hasSpeechTake: Boolean(speechTake),
-      hasPreservedAmbient: Boolean(shot.preservedNativeAudio),
-    });
+    const { speech: speechTake, preserved, contract: audioContract } = jianyingAudio(workspace, shot);
+    const mixed = !!preserved && audioContract === "env_plus_tts";
+    if (mixed) assertMixedHandoff(orderedShots, idx);
     const videoVolume =
       visualTake?.kind !== "video" || shot.nativeAudioEnabled === false || visualTake.hasAudio === false
         ? 0.0
@@ -181,41 +181,44 @@ export function exportJianyingDraftBundle(params: {
     });
 
     // Keep suppressed TTS out of the portable media directory as well as the audible track.
-    if (shot.audioMode === "native_dialogue" && shot.nativeAudioEnabled === false) {
-      const preserved = resolveActivePreservedNativeAudio(shot, false);
-      const source = preserved && resolveConfinedMediaPath(workspace.dirPath, preserved.mediaPath);
-      if (!preserved || !source || !existsSync(source) || (shot.dialogue.trim() && !preserved.capturedDialogue.trim())) {
-        if (shot.dialogue.trim()) throw new Error(`镜头「${shot.title}」缺少匹配的保留原声，请先检查音源。`);
-      } else {
-        const offset = preserved.offsetSec;
-        const rate = preserved.playbackRate;
-        const duration = Math.min(targetDurSec - offset, (preserved.trimOutSec - preserved.trimInSec) / rate);
-        if (duration <= 0) throw new Error(`镜头「${shot.title}」保留原声的裁剪范围为空。`);
-        const audioId = `voc_${randomUUID().slice(0, 12)}`;
-        const rateId = `spd_${randomUUID().slice(0, 10)}`;
-        speeds.push({ id: rateId, type: "speed", speed: rate });
-        audios.push({
-          id: audioId, type: "extract_music", path: stagePortableMaterialFile(source, mediaDir, copyMedia),
-          duration: Math.round(preserved.trimOutSec * US_PER_SEC), name: `保留原声 - ${shot.title}`,
-        });
-        voiceSegments.push({
-          id: `seg_voc_${randomUUID().slice(0, 10)}`, material_id: audioId, speed: rate,
-          extra_material_refs: [rateId], volume: dbToLinearGain(preserved.gainDb),
-          source_timerange: { start: Math.round(preserved.trimInSec * US_PER_SEC), duration: Math.round(duration * rate * US_PER_SEC) },
-          target_timerange: { start: shotStartUs + Math.round(offset * US_PER_SEC), duration: Math.round(duration * US_PER_SEC) },
-        });
-      }
-    } else if (speechTake && audioContract !== "native_audio") {
+    if (shot.audioMode === "native_dialogue" && shot.nativeAudioEnabled === false &&
+        shot.dialogue.trim() && !preserved?.capturedDialogue.trim())
+      throw new Error(`镜头「${shot.title}」缺少匹配的保留原声，请先检查音源。`);
+    if (preserved) {
+      const source = resolveConfinedMediaPath(workspace.dirPath, preserved.mediaPath);
+      if (!source || !existsSync(source) || sha256FileSyncChunked(source) !== preserved.mediaSha256.toLowerCase())
+        throw new Error(`镜头「${shot.title}」保留原声文件缺失或内容已变化，未生成草稿。`);
+      const segment = preservedSegment(preserved, mixed, shotStartUs, targetDurUs);
+      const audioId = `voc_${randomUUID().slice(0, 12)}`;
+      const rateId = `spd_${randomUUID().slice(0, 10)}`;
+      speeds.push({ id: rateId, type: "speed", speed: segment.speed });
+      const length = params.clock?.audioDurations.get(preserved.mediaPath) ?? preserved.trimOutSec;
+      audios.push({
+        id: audioId, type: "extract_music", path: stagePortableMaterialFile(source, mediaDir, copyMedia),
+        duration: Math.round(length * US_PER_SEC), name: `${mixed ? "保留环境声" : "保留原声"} - ${shot.title}`,
+      });
+      (mixed ? preservedSegments : voiceSegments).push({
+        id: `seg_voc_${randomUUID().slice(0, 10)}`, material_id: audioId, extra_material_refs: [rateId],
+        ...segment, aivora_shot_id: shot.id,
+      });
+    }
+    if (speechTake && audioContract !== "native_audio") {
       const aMatId = `voc_${randomUUID().slice(0, 12)}`;
-      const offsetUs = Math.round(Math.max(0, shot.speechOffsetSec ?? 0) * US_PER_SEC);
+      const offset = Math.max(0, shot.speechOffsetSec ?? 0);
+      const offsetUs = offset > 0.005 ? Math.round(Number(offset.toFixed(3)) * US_PER_SEC) : 0;
       const measured = record?.spokenDurationSec;
-      const stopUs = Math.round((shot.speechTrimEndSec ?? Infinity) * US_PER_SEC);
-      const aDurUs = measured != null
+      const stopUs = shot.speechTrimEndSec == null ? Infinity
+        : offsetUs + Math.round(Number((shot.speechTrimEndSec - offset).toFixed(3)) * US_PER_SEC);
+      const trackDuration = params.clock?.audioDurations.get(speechTake.mediaPath);
+      const aDurUs = trackDuration != null ? Math.round(trackDuration * US_PER_SEC) : measured != null
         ? offsetUs + Math.round(measured * US_PER_SEC)
         : Math.round((speechTake.durationSec ?? targetDurSec + offsetUs / US_PER_SEC) * US_PER_SEC);
       const playUs = Math.min(targetDurUs, Math.min(stopUs, aDurUs) - offsetUs);
-      if (playUs <= 0) throw new Error("配音裁点超出音源，请核对后重新导出。");
-      const rawSpeechAbs = path.resolve(workspace.dirPath, speechTake.mediaPath);
+      if (playUs <= 0 || (mixed && playUs <= 20_000)) throw new Error("配音裁点超出音源或区间过短，请核对后重新导出。");
+      const rawSpeechAbs = resolveConfinedMediaPath(workspace.dirPath, speechTake.mediaPath);
+      if (!rawSpeechAbs || !existsSync(rawSpeechAbs)) throw new Error(`镜头「${shot.title}」配音文件缺失，请重新绑定。`);
+      if (mixed && speechTake.mediaSha256 && sha256FileSyncChunked(rawSpeechAbs) !== speechTake.mediaSha256.toLowerCase())
+        throw new Error(`镜头「${shot.title}」配音文件内容已变化，请重新绑定。`);
       audios.push({
         id: aMatId,
         type: "extract_music",
@@ -374,6 +377,7 @@ export function exportJianyingDraftBundle(params: {
     { id: "trk_video", type: "video", segments: videoSegments },
   ];
   if (voiceSegments.length > 0) tracks.push({ id: "trk_voice", type: "audio", segments: voiceSegments });
+  if (preservedSegments.length > 0) tracks.push({ id: "trk_preserved", type: "audio", segments: preservedSegments });
   if (bgmSegments.length > 0) tracks.push({ id: "trk_bgm", type: "audio", segments: bgmSegments });
   if (sfxSegments.length > 0) tracks.push({ id: "trk_sfx", type: "audio", segments: sfxSegments });
   if (textSegments.length > 0) tracks.push({ id: "trk_text", type: "text", segments: textSegments });
