@@ -1,4 +1,6 @@
 import { deliverySelectionIssue, deliveryVisual } from "./delivery-selection";
+import { isRestrictedRetake, readRetakeEdit } from "./retake-credit";
+import { retakeReleaseIssue } from "./retake-release";
 import { needsDialogueListening } from "./dialogue-listening";
 import type { ExportQcReport } from "./ipc-contract";
 import {
@@ -131,6 +133,10 @@ export function computeEpisodeExportSnapshotDigest(
         } : {}),
         ...(visual?.inkProtection !== undefined ? { inkProtection: visual.inkProtection } : {}),
         ...(failedDeliveryReview(visual) ? { failedVideoReview: visual?.candidateReview?.revision } : {}),
+        ...(visual && isRestrictedRetake(visual) ? {
+          excerpt: readRetakeEdit(visual),
+          excerptBlocked: !!retakeReleaseIssue(workspace.project.id, shot, workspace.takes, visual),
+        } : {}),
         ...(shot.lipsyncRequired ? { lipsyncRequired: true } : {}),
         dialogue: shot.dialogue,
         subtitle: shot.subtitle,

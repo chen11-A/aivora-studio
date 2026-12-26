@@ -3,6 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { reviewContext } from "../../shared/candidate-review-context";
+import { deliverySelectionIssue, episodeReviewIssue } from "../../shared/delivery-selection";
+import { retakeNote } from "../../shared/retake-credit";
+import { retakeReleaseIssue } from "../../shared/retake-release";
+import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import { takeSelectionSnapshot, type TakeSelectionSnapshot } from "../../shared/take-selection-history";
 import { ProjectStore } from "./project-store";
 import { saveCandidateReview } from "./save-candidate-review";
@@ -67,6 +71,53 @@ it("rejects obsolete approval even with no outstanding repairs", () => {
   markC(false);
   store.updateShot({projectId,shotId,visualPrompt:"从夹层重夹后平抽"});
   expect(() => restore(a,{...a,selectedVideoTakeId:rejectedId})).toThrow("审片依据已变化");
+  expect(snapshot()).toEqual(a);
+});
+
+it("binds a limited splice to the original attempt, frames and revision, preserving preview and safe undo", () => {
+  const ws = load(), shot = ws.shots.find(s => s.id === shotId)!, episodeId = shot.episodeId;
+  const base = ws.takes.find(t => t.id === a.selectedVideoTakeId)!;
+  const child = ws.takes.find(t => t.id === b.selectedVideoTakeId)!;
+  const take = ws.takes.find(t => t.id === rejectedId)!;
+  const context = reviewContext({ projectId, shot, take });
+  saveCandidateReview(store, { projectId, episodeId, shotId, takeId: take.id, mediaSha256: take.mediaSha256!,
+    expectedRevision: 0, stamp: context.stamp, marks: context.beats.map(() => "fail"), note: "后段退回", screening: "",
+    attempts: [{ id: "pull", action: "抽出", start: 1, contact: 1.1, motion: 1.3, end: 2.25, outcome: "完成",
+      pauseChoice: "待比较", note: "本次抽出完成", localUse: { from: .5, to: 3.25 } }] });
+  const source = load().takes.find(t => t.id === rejectedId)!;
+  const note = (first: number, releasedAttemptId: string) => retakeNote("局部补拍", projectId, base, child.mediaSha256!, {
+    first, releasedAttemptId, choice: { token: "local", label: "C", fps: 24, frames: 96, targetFirst: 52, length: 45,
+      source: { takeId: source.id, sha: source.mediaSha256!, confirmedLocalUse: true, revision: source.candidateReview!.revision } },
+  });
+  const providerInfo = "FFmpeg 无损帧级拼接", promptSnapshot = note(19, "pull");
+  const limited = { ...child, providerInfo, promptSnapshot };
+  const issue = (prompt = promptSnapshot, sources = [source]) =>
+    retakeReleaseIssue(projectId, shot, sources, { ...limited, promptSnapshot: prompt });
+  expect(issue()).toBeNull();
+  expect(issue(note(1, "pull"))).toContain("另批");
+  expect(issue(note(19, "absent"))).toContain("另批");
+  expect(issue(promptSnapshot, [])).toContain("另批");
+  expect(issue(promptSnapshot, [{ ...source, rejected: true }])).toContain("另批");
+  expect(issue(promptSnapshot, [{ ...source, candidateReview: undefined }])).toContain("另批");
+  expect(issue(promptSnapshot.slice(0, -2))).toContain("另批");
+  expect(issue("普通旧版\n[原速来源] {")).toBeNull();
+  expect(retakeReleaseIssue(projectId, shot, [source], limited, t => t.id !== source.id)).toContain("源文件");
+  store.withProjectDb(projectId, db => db.run("UPDATE takes SET provider_info=?,prompt_snapshot=? WHERE id=?",
+    providerInfo, promptSnapshot, child.id));
+  restore(a, lockedB);
+  const digest = computeEpisodeExportSnapshotDigest(load(), episodeId);
+  markC(true);
+  store.closeAll();
+  const current = load(), selected = current.shots.find(s => s.id === shotId)!;
+  expect(computeEpisodeExportSnapshotDigest(current, episodeId)).not.toBe(digest);
+  expect(episodeReviewIssue(current, episodeId)).toContain("另批");
+  expect(deliverySelectionIssue(current, selected, true)).toContain("另批");
+  expect(deliverySelectionIssue(current, selected, false)).toBeNull();
+  restore(lockedB, a);
+  expect(() => restore(a, lockedB)).toThrow("另批");
+  expect(() => store.selectTake({ projectId, shotId, kind: "video", takeId: child.id })).toThrow("另批");
+  expect(() => store.importShotTakeFromPath({ projectId, shotId, kind: "video", durationSec: 4,
+    sourceFilePath: join(root, "B.mp4"), preserveExistingSelection: true })).toThrow("另批");
   expect(snapshot()).toEqual(a);
 });
 

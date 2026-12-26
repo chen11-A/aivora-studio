@@ -17,7 +17,8 @@ export function restoreVideoSelectionSnapshot(projects: ProjectStore, input: { p
     const workspace = projects.openProject(input.projectId);
     if (shot && isEpisodeFrozen(workspace, shot.episodeId)) throw new Error("冻结分集不可撤销选版。");
     if (!shot || JSON.stringify(takeSelectionSnapshot(shot)) !== JSON.stringify(expected)) throw new Error("镜头画面或声音已被修改，无法安全撤销；请先检查当前版本。");
-    const repair = checkSelectionRestore(workspace, shot, target);
+    const repair = checkSelectionRestore(workspace, shot, target,
+      media => hashConfinedFile(workspace.dirPath, media.mediaPath) === media.mediaSha256?.toLowerCase());
     if (repair) {
       assertStoredTakeCoverage(db, shot.id, repair.video.mediaPath, repair.video.durationSec);
       for (const media of [repair.video, repair.speech, repair.source]) {

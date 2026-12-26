@@ -3,6 +3,7 @@ import path from "node:path";
 import { episodeReviewIssue } from "../../shared/delivery-selection";
 import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import type { ProjectStore } from "../storage/project-store";
+import { hashConfinedFile } from "../jobs/locked-media-integrity";
 import { exportVisualReviewProblem } from "./export-visual-review-gate";
 import type { FinishingPackInput, FinishingPackResult } from "./finishing-pack";
 
@@ -15,7 +16,8 @@ export async function publishFinishingPack(input: FinishingPackInput, projects: 
   const packDir = path.resolve(input.targetDir);
   function recheck() {
     const current = projects.openProject(workspace.project.id);
-    const issue = episodeReviewIssue(current, episodeId);
+    const issue = episodeReviewIssue(current, episodeId,
+      take => hashConfinedFile(current.dirPath, take.mediaPath) === take.mediaSha256?.toLowerCase());
     if (issue) throw new Error(issue);
     if (current.dirPath !== workspace.dirPath || computeEpisodeExportSnapshotDigest(current, episodeId) !== digest)
       throw new Error("导出期间精剪版本已变化，未发布素材包。");

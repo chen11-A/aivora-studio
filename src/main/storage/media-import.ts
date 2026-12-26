@@ -1,5 +1,5 @@
 import { recordVideoAudio } from "./video-audio-evidence";
-import { guardRepairAdoption } from "./repair-adoption";
+import { guardRepairAdoption, guardRetakeImport } from "./repair-adoption";
 import { guardShotEdit } from "./frozen-edit";
 import { assertShotUnlocked } from "./shot-lock-ops";
 import { isKnownSpatialImage } from "./spatial-import-origin";
@@ -294,6 +294,7 @@ export function importShotTakeInDb(
   db.transaction(() => {
     guardShotEdit(db, input.projectId, input.shotId);
     if (input.kind === "video" && !input.preserveExistingSelection) guardRepairAdoption(db, input);
+    if (input.kind === "video") guardRetakeImport(db, copied.mediaSha256);
     if (input.flowReturn) {
       if (input.kind !== "video" || !input.preserveExistingSelection ||
           copied.mediaSha256 !== input.flowReturn.expectedSha256 ||

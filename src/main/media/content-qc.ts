@@ -1,5 +1,6 @@
 import { effectiveEpisodeSubtitleCues, isEpisodeSubtitleTrackStale } from "../../shared/episode-subtitle-track";
 import { hasUnresolvedSeamIssue } from "../../shared/seam-continuity-audit";
+import { retakeReleaseIssue } from "../../shared/retake-release";
 import {
   isSvgPlaceholderPath,
   failedDeliveryReview,
@@ -120,6 +121,7 @@ export function runEpisodeContentAndSubtitleQc(input: {
     const startSec = cursorSec;
     const endSec = Number((cursorSec + win.effectiveDurationSec).toFixed(2));
     const visual = resolveActiveVisualTake(shot, workspace.takes);
+    const release = retakeReleaseIssue(workspace.project.id, shot, workspace.takes, visual);
     const previewVisual = visual ?? resolvePreviewVisualTake(shot, workspace.takes);
     const effectiveSpeech = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets);
     const speech = effectiveSpeech.take;
@@ -139,6 +141,12 @@ export function runEpisodeContentAndSubtitleQc(input: {
         suggestion: previewVisual
           ? "前往分镜页点击采用确认画面版本，或先导出试片预演"
           : "前往分镜页生成或导入画面素材",
+      });
+    } else if (release) {
+      issues.push({
+        id: `cqc_excerpt_${shot.id}`, severity: "error", category: "failed_video_review",
+        episodeId, shotId: shot.id, shotIndex: i + 1, shotTitle: shot.title,
+        message: release, suggestion: "请核对另批来源并重新试排，或改选其他版本。",
       });
     } else if (failedDeliveryReview(visual)) {
       issues.push({

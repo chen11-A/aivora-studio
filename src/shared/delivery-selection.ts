@@ -1,6 +1,7 @@
 import { inkTextIssue, quotedReading, readingInterval, readingTarget } from "./reading-plan";
 import { resolveShotTrimWindow, isRhythmPath, isSvgPlaceholderPath, resolveActiveVisualTake, resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "./media-selection";
 import { failedDeliveryReview, FAILED_DELIVERY_REVIEW } from "./media-selection";
+import { retakeReleaseIssue, type CheckReleaseFile } from "./retake-release";
 import type { ProjectWorkspace, Shot } from "./types/domain";
 
 // The adapter sends whole files. It cannot align a retimed or independently offset dub.
@@ -17,16 +18,24 @@ export function deliveryVisual(ws: ProjectWorkspace, shot: Shot) {
   return isRhythmPath(card?.mediaPath) ? card : null;
 }
 
-export function episodeReviewIssue(ws: ProjectWorkspace, episodeId: string) {
-  const shot = ws.shots.find(s => s.episodeId === episodeId && failedDeliveryReview(deliveryVisual(ws, s)));
-  return shot ? "「" + shot.title + "」" + FAILED_DELIVERY_REVIEW : null;
+export function episodeReviewIssue(ws: ProjectWorkspace, episodeId: string, verify?: CheckReleaseFile) {
+  for (const shot of ws.shots) {
+    if (shot.episodeId !== episodeId) continue;
+    const visual = deliveryVisual(ws, shot);
+    const issue = failedDeliveryReview(visual) ? FAILED_DELIVERY_REVIEW :
+      retakeReleaseIssue(ws.project.id, shot, ws.takes, visual, verify);
+    if (issue) return "「" + shot.title + "」" + issue;
+  }
+  return null;
 }
 
-export function deliverySelectionIssue(ws: ProjectWorkspace, shot: Shot, formal: boolean) {
+export function deliverySelectionIssue(ws: ProjectWorkspace, shot: Shot, formal: boolean, verify?: CheckReleaseFile) {
   const visual = deliveryVisual(ws, shot);
   if (!visual) return "请先采用画面。未采用候选仅供对比审看。";
   if (!formal) return null;
   if (failedDeliveryReview(visual)) return FAILED_DELIVERY_REVIEW;
+  const release = retakeReleaseIssue(ws.project.id, shot, ws.takes, visual, verify);
+  if (release) return release;
   if (isSvgPlaceholderPath(visual.mediaPath)) return "占位画面仅可试片，请先采用正式画面。";
   const lock = visual.inkProtection;
   if (lock === null) return "保护记录损坏，请重新核对原片与候选。";

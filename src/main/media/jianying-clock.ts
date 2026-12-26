@@ -11,12 +11,14 @@ import { buildFinalizedEpisodeTimelinePlan, type FinalizedEpisodeTimelinePlan } 
 import { buildSubtitleTranslationSnapshot } from "./subtitle-translation-input";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { sha256FileSyncChunked } from "../storage/cas-file";
+import { hashConfinedFile } from "../jobs/locked-media-integrity";
 
 function sourceRevision(ws: ProjectWorkspace, episodeId: string) {
   const shots = ws.shots.filter(s => s.episodeId === episodeId);
   const hashes = new Map<string, string>();
   for (const shot of shots) {
-    const issue = deliverySelectionIssue(ws, shot, true);
+    const issue = deliverySelectionIssue(ws, shot, true,
+      take => hashConfinedFile(ws.dirPath, take.mediaPath) === take.mediaSha256?.toLowerCase());
     if (issue) throw new Error(shot.title + " · " + issue);
     const { speech, preserved } = jianyingAudio(ws, shot);
     for (const media of [resolveActiveVisualTake(shot, ws.takes), speech, preserved]) {

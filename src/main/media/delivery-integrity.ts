@@ -28,7 +28,7 @@ export function deliveryIntegrityProblem(projects: ProjectStore, ws: ProjectWork
     const visual = deliveryVisual(ws, shot);
     const speech = shot.audioMode === "native_dialogue" ? null : resolveEffectiveSpeechTake(shot, ws.takes, ws.assets).take;
     const original = resolveActivePreservedNativeAudio(shot, !!speech);
-    const issue = deliverySelectionIssue(ws, shot, formal) || (visual && check(visual, "画面")) ||
+    const issue = deliverySelectionIssue(ws, shot, formal, take => !check(take, "另批来源")) || (visual && check(visual, "画面")) ||
       (speech && check(speech, "配音")) || (original && check(original, "保留原声"));
     if (issue) return "「" + shot.title + "」" + issue;
   }

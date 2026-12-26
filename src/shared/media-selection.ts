@@ -1,4 +1,5 @@
 import { resolveEffectiveSpeechTake } from "./speech-selection";
+import { retakeReleaseIssue } from "./retake-release";
 import { effectiveEpisodeSubtitleCues, isEpisodeSubtitleTrackStale } from "./episode-subtitle-track";
 import { evaluateEpisodeScriptSyncStatus, SCRIPT_STALE_ISSUE_SHOT_ID } from "./script-sync";
 import { resolveShotSeamState } from "./shot-seam-helpers";
@@ -296,6 +297,7 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
       });
     }
     const confirmedVisual = resolveActiveVisualTake(shot, workspace.takes);
+    const release = retakeReleaseIssue(workspace.project.id, shot, workspace.takes, confirmedVisual);
     const previewVisual = resolvePreviewVisualTake(shot, workspace.takes);
     const effectiveSpeech = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets);
 
@@ -314,6 +316,11 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
         shotId: shot.id, shotIndex, shotTitle: shot.title,
         reason: previewVisual ? "尚未选定正式画面版本" : "缺少可用画面",
         suggestion: previewVisual ? "前往分镜页对比并采用画面，或添加节奏卡试片" : "前往分镜页生成或导入画面",
+      });
+    } else if (release) {
+      formalBlockingIssues.push({
+        shotId: shot.id, shotIndex, shotTitle: shot.title,
+        reason: release, suggestion: "复查另批来源或换版。当前仍可导出试片。",
       });
     } else if (failedDeliveryReview(confirmedVisual)) {
       formalBlockingIssues.push({

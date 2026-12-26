@@ -3,6 +3,7 @@ import { PreservedNativeAudioSchema, ShotSchema, type ProjectWorkspace, type Sho
 import { resolveActivePreservedNativeAudio, resolveEffectiveSpeechTake, resolveShotTrimWindow } from "./media-selection";
 import { hasRepair } from "./repair-triage";
 import { reviewContext } from "./candidate-review-context";
+import { retakeReleaseIssue, type CheckReleaseFile } from "./retake-release";
 
 export const TakeSelectionSnapshotSchema = z.object({
   selectedVideoTakeId: z.string().nullable(), selectedSpeechTakeId: z.string().nullable(),
@@ -20,13 +21,16 @@ export function takeSelectionSnapshot(shot: Shot): TakeSelectionSnapshot {
 
 // Undo and redo both arrive as snapshots. Neither a direction supplied by the
 // renderer nor an old keepOriginalAudio flag proves the proposed sound is safe.
-export function checkSelectionRestore(ws: ProjectWorkspace, shot: Shot, target: TakeSelectionSnapshot) {
+export function checkSelectionRestore(ws: ProjectWorkspace, shot: Shot, target: TakeSelectionSnapshot, verify?: CheckReleaseFile) {
   const current = takeSelectionSnapshot(shot);
   const video = ws.takes.find(t => t.id === target.selectedVideoTakeId && t.kind === "video" && t.shotId === shot.id);
   if (target.selectedVideoTakeId && (!video || video.rejected || video.candidateReview?.blocked ||
       video.candidateReview?.verdict?.marks.includes("fail")))
     throw new Error("原画面已不存在、被拒绝或需返修，无法恢复。");
   const proposed = { ...shot, ...target };
+  // Check only the proposed picture so a revoked excerpt can still be undone.
+  const release = retakeReleaseIssue(ws.project.id, proposed, ws.takes, video, verify);
+  if (release) throw Error(release);
   const verdict = video?.candidateReview?.verdict;
   if (video && verdict && verdict.stamp !== reviewContext({ projectId: ws.project.id, shot: proposed, take: video }).stamp)
     throw new Error("该版审片依据已变化，请先在 A/B 对比篮重新审片。");
