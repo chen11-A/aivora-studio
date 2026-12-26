@@ -13,7 +13,7 @@ export function EditorTransport({ playback, actions, synced, hasShot, stepFps, o
   onStep: (step: number) => void;
 }) {
   return (
-  <div data-editor-transport="" className="h-10 px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center gap-2 shrink-0 overflow-x-auto whitespace-nowrap [&>*]:shrink-0">
+  <div data-editor-transport="" className="min-h-10 py-1 px-2 sm:px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center gap-x-2 gap-y-1 shrink-0 whitespace-nowrap [&>*]:shrink-0">
     <button type="button" onClick={playback.resetToStart} className="aivora-pressable p-1.5 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer" title="回到片头">
       <RotateCcw className="w-3.5 h-3.5" />
     </button>

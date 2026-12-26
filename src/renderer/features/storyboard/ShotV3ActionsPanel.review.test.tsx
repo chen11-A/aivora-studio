@@ -120,6 +120,14 @@ describe("R41 ShotV3ActionsPanel trimmed playback, auxiliary approval & stale re
       const staleBanner = host.querySelector('[data-testid="shot-visual-review-stale"]');
       expect(staleBanner).not.toBeNull();
       expect(staleBanner!.textContent).toContain("已过期");
+      expect(host.textContent).toContain("未逐帧检查");
+
+      const nextShot = workspace.shots.find(item => item.id !== shot.id)!;
+      await act(async () => {
+        root.render(<ShotV3ActionsPanel workspace={trimmedWorkspace} shot={nextShot} />);
+      });
+      expect(host.textContent).not.toContain("未逐帧检查");
+      expect(client.inspectShotVisuals).toHaveBeenCalledTimes(1);
     } finally {
       await act(async () => root.unmount());
       host.remove();

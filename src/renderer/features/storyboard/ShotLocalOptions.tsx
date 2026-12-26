@@ -87,8 +87,8 @@ export function ShotLocalOptions(props: Props) {
           {missing.length ? "可用做法" : "本镜做法"} <ChevronDown className="w-3 h-3" />
         </button>
       </div>
-      <div className="relative flex-1 min-h-0 min-w-0 p-3 flex items-center justify-center overflow-hidden">
-        <div className={`relative rounded-xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-2xl flex items-center justify-center ${dragging ? "aivora-drop-active" : ""} ${portrait ? "h-full max-h-[460px] aspect-[9/16]" : "w-full max-w-[780px] max-h-full aspect-video"}`}>
+      <div className="relative flex-1 min-h-0 min-w-0 p-1.5 lg:p-3 flex items-center justify-center overflow-hidden [container-type:size]">
+        <div className={`relative rounded-xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-2xl flex items-center justify-center ${dragging ? "aivora-drop-active" : ""} ${portrait ? "h-full max-h-[460px] aspect-[9/16]" : "w-full max-w-[min(780px,177.7778cqh)] max-h-full aspect-video"}`}>
           {src && video ? (
             <TrimmedShotVideo shot={shot} takeId={visible?.id} src={src} speechSrc={props.speechSrc}
               preservedAudioSrc={props.preservedAudioSrc} videoRef={videoRef} />

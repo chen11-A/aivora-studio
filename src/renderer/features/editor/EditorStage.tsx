@@ -310,14 +310,14 @@ export function EditorStage() {
         <EditorClipsBin items={clipBinItems} activeIndex={highlightedIndex} onSelectShot={actions.onSelectShot} />
 
         <section className="bg-[var(--bg-canvas)] flex flex-col min-h-0 overflow-hidden">
-          <div className="h-10 px-4 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between shrink-0 gap-2">
+          <div className="min-h-10 py-1 px-2 sm:px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between shrink-0 gap-x-2 gap-y-1">
             <span className="text-[12px] text-[var(--text-secondary)] truncate">
               {playheadShot && currentTake ? `正在预览：${playheadShot.title}（版本 ${currentTake.versionNumber}）` : "成片时间轴预览"}
             </span>
             {selectedInspectorShotId && currentShot?.id === selectedInspectorShotId && (
               <button className="btn-secondary truncate" type="button" onClick={clearSelection} title="取消固定，编辑播放头所在镜头">编辑固定于 {currentShot.title} · 跟随播放头</button>
             )}
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
               <button type="button" data-testid="editor-review-playlist" className="btn-secondary" onClick={() => setPlaylist(true)}>审片清单</button>
               <button type="button" className="btn-secondary" data-testid="editor-shot-feedback" accessKey="j" title="选镜反馈（Windows Alt+J）"
                 disabled={!currentShot || !previewPlan.synced} onClick={openFeedback}>选镜反馈</button>
@@ -368,12 +368,12 @@ export function EditorStage() {
               <button type="button" data-testid="preview-issue-retry" className="underline" onClick={previewPlan.retry}>重试素材</button>
             </div>
           )}
-          <div className="flex-1 min-h-0 p-4 flex items-center justify-center overflow-hidden">
+          <div className="flex-1 min-h-0 p-2 sm:p-4 flex items-center justify-center overflow-hidden [container-type:size]">
             <InteractiveReframeStage
               shot={playheadShot}
               onUpdateReframe={(shotId, reframe) => editShot({ shotId, reframe })}
               className={`relative rounded-xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-2xl flex items-center justify-center ${
-                isPortrait ? "h-full max-h-[340px] aspect-[9/16]" : "w-full max-w-[600px] aspect-video"
+                isPortrait ? "h-full max-h-[340px] aspect-[9/16]" : "w-full max-w-[min(600px,177.7778cqh)] aspect-video"
               }`}
             >
               <TimelinePreviewFrame workspace={workspace} playback={playback} safeZoneVisible={safeZoneVisible} lastTriggeredSfx={lastTriggeredSfx}

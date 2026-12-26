@@ -12,6 +12,7 @@ import { BgmTrackControls } from "./BgmTrackControls";
 const provider: ProviderConfigView = {
   id: "general", name: "通用连接", protocol: "gemini-official", purpose: "general",
   baseUrl: "https://music.test", models: ["gemini-omni-1.2-flash", "lyria-3.5"],
+  catalogModels: ["gemini-omni-1.2-flash", "lyria-3.5"],
   enabled: true, hasSecret: true, keyHint: null, lastTestOk: null, lastTestMessage: null, updatedAt: "2026-01-01",
 };
 const video: ProviderConfigView = { ...provider, id: "video", name: "仅限视频", purpose: "video-only" };
@@ -69,7 +70,7 @@ afterEach(() => {
 
 it("keeps import and the built-in library without exposing restricted or unavailable connections", async () => {
   const ui = await mount([video, { ...provider, enabled: false }, { ...provider, hasSecret: false },
-    { ...provider, models: ["not-lyria"] }, { ...provider, protocol: "openai-chat" }]);
+    { ...provider, catalogModels: [] }, { ...provider, models: ["not-lyria"] }, { ...provider, protocol: "openai-chat" }]);
   expect(ui.button("AI 配乐")).toBeUndefined();
   expect(ui.button("内置配乐")).toBeDefined();
   expect(ui.button("导入")).toBeDefined();

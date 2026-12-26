@@ -193,13 +193,17 @@ describe("v2.2.0 Phase B — 50-Step Coalescing Undo/Redo Command Stack", () => 
 
     const undone = await useEditHistoryStore.getState().undo();
     expect(undone).toBe(true);
-    expect(applied[0]).toEqual({ shotId: "s1", trimInSec: 0, trimOutSec: 4 });
+    expect(applied[0]).toEqual({
+      shotId: "s1", trimInSec: 0, trimOutSec: 4, expectedFields: { trimInSec: 0, trimOutSec: 2.8 },
+    });
     expect(useEditHistoryStore.getState().undoStack).toHaveLength(0);
     expect(useEditHistoryStore.getState().redoStack).toHaveLength(1);
 
     const redone = await useEditHistoryStore.getState().redo();
     expect(redone).toBe(true);
-    expect(applied[1]).toEqual({ shotId: "s1", trimInSec: 0, trimOutSec: 2.8 });
+    expect(applied[1]).toEqual({
+      shotId: "s1", trimInSec: 0, trimOutSec: 2.8, expectedFields: { trimInSec: 0, trimOutSec: 4 },
+    });
 
     useEditHistoryStore.getState().clear();
     expect(useEditHistoryStore.getState().undoStack).toHaveLength(0);

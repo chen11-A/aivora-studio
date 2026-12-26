@@ -100,13 +100,13 @@ export function StoryboardTakeFilmstrip(props: {
         className="min-h-[118px] shrink-0 bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] px-3 sm:px-4 py-2.5 flex flex-col gap-2"
         data-testid="take-filmstrip"
       >
-        <div className="flex items-center justify-between gap-2 overflow-x-auto shrink-0">
-          <span className="shrink-0 text-[11px] font-semibold text-[var(--text-secondary)] truncate tabular-nums">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 shrink-0">
+          <span className="text-[11px] font-semibold text-[var(--text-secondary)] tabular-nums">
             候选版本（{shotTakes.length}
             <span className="hidden sm:inline"> · ↑/↓ 切镜 · 候选区 1~9 聚焦版本，回车采用</span>）
           </span>
           {currentShot && (
-            <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-x-2 sm:gap-x-2.5 gap-y-1.5 min-w-0 [&>button]:shrink-0">
               {onOpenCompare && shotTakes.length > 0 && (
                 <button
                   type="button"

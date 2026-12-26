@@ -59,7 +59,10 @@ it("hands off the locked plan without a directory, paid consent or an automatic 
   expect(button("confirm-run-job")!.disabled).toBe(true);
   expect(document.querySelector('[data-testid="locked-generation-prompt"]')?.textContent).toBe(plan.lockedInput.finalPrompt);
   expect(document.body.textContent).not.toContain("stale preview");
-  expect(document.body.textContent).toContain("导入视频候选");
+  const instructions = document.querySelector('[data-testid="flow-linked-return-help"]')?.textContent;
+  expect(instructions).toContain("关联 Flow 回片");
+  expect(instructions).toContain("先选本次导出的 manifest.json，再选原始下载视频");
+  expect(instructions).toContain("核对镜头和版本后点「仅加入候选」");
   await act(async () => button()!.click());
   expect(save.mock.calls).toEqual([[{ projectId: plan.projectId, episodeId: useStudioStore.getState().activeEpisodeId,
     confirmedVideoPlan: useAiGenerationStore.getState().pendingPlan }]]);

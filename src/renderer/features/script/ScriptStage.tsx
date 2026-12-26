@@ -283,7 +283,7 @@ export function ScriptStage() {
                 data-testid="offline-pacing-disclaimer"
                 className="text-[10px] text-[var(--text-secondary)] leading-snug"
               >
-                本地规则建议，非模型/观众评估。保守方案逐句保留，变化方案仅合并出处与说话人明确的相邻短句。采纳后可撤销。去分镜页点「本集节奏」补空镜图卡，播放整集。
+                两种方案均非 AI 生成。本地规则建议，非模型/观众评估。保守方案逐句保留，变化方案仅合并出处与说话人明确的相邻短句。采纳后可撤销。去分镜页点「本集节奏」补空镜图卡，播放整集。
               </p>
             </div>
 

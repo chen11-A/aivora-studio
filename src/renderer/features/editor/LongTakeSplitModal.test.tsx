@@ -101,6 +101,6 @@ it("locks via the inspector, rejects edits before optimistic mutation, and undoe
   expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ shotId: shot.id, locked: true }));
   expect(useStudioStore.getState().workspace?.shots[0]?.title).toBe(shot.title);
   await act(async () => { expect(await useEditHistoryStore.getState().undo()).toBe(true); });
-  expect(save).toHaveBeenLastCalledWith({ projectId: workspace.project.id, shotId: shot.id, locked: false });
+  expect(save).toHaveBeenLastCalledWith({ projectId: workspace.project.id, shotId: shot.id, locked: false, expectedFields: { locked: true } });
   expect(useStudioStore.getState().workspace?.shots[0]?.locked).toBeFalsy();
 });

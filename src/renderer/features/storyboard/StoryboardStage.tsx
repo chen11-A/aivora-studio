@@ -197,7 +197,7 @@ export function StoryboardStage() {
         }}
         onDrop={handleCanvasDrop}
       >
-        <div className="h-10 overflow-x-auto px-2 sm:px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-1 sm:gap-2 shrink-0">
+        <div className="min-h-10 py-1 px-2 sm:px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-1 sm:gap-2 shrink-0">
           <SlidingSegmentedControl<"detail" | "grid" | "canvas">
             ariaLabel="分镜视图模式"
             size="sm"
@@ -237,7 +237,7 @@ export function StoryboardStage() {
               },
             ]}
           />
-          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-1 sm:gap-2 min-w-0">
             {currentShot && <RhythmCardsButton pauseClip={() => { previewVideoRef.current?.pause(); speechPreviewRef.current?.pause(); }} />}
             {currentShot && (
               <ScenePreviewButton workspace={workspace} shot={currentShot} pauseClip={() => { previewVideoRef.current?.pause(); speechPreviewRef.current?.pause(); }} />

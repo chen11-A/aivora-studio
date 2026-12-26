@@ -90,10 +90,14 @@ export function useShotV3ActionsPanel({
   const requestSequence = useRef(0);
   currentKey.current = visualKey;
 
+  // A recut keeps the last observation visible as stale. A different take must not inherit it.
   useEffect(() => {
-    requestSequence.current += 1;
     setVisualNote(null);
     setPersistedReview(null);
+  }, [workspace.project.id, shot.id, shot.selectedVideoTakeId, shot.selectedImageTakeId]);
+
+  useEffect(() => {
+    requestSequence.current += 1;
     setBusyKey(null);
     setInpaintOpen(false);
     setReviewPlaybackOpen(false);
@@ -101,7 +105,7 @@ export function useShotV3ActionsPanel({
     setSyncPreview(null);
     setRetakeIn(0);
     setRetakeOut(Math.min(shot.durationSec, 1.5));
-  }, [workspace.project.id, shot.id, shot.selectedVideoTakeId, shot.trimInSec, shot.trimOutSec]);
+  }, [workspace.project.id, shot.id, shot.selectedVideoTakeId, shot.selectedImageTakeId, shot.trimInSec, shot.trimOutSec]);
 
   // Hydrate persisted visual review record and check digest freshness on mount / shot edits
   useEffect(() => {
@@ -253,7 +257,7 @@ export function useShotV3ActionsPanel({
               shotId: shot.id,
             })
       ) as Awaited<ReturnType<typeof client.inspectShotVisualsV33>>;
-      if (!isCurrentStudioSession(session, projectId) || currentKey.current !== requestKey) return;
+      if (requestSequence.current !== requestId || !isCurrentStudioSession(session, projectId) || currentKey.current !== requestKey) return;
       if (res.ok) {
         const effectiveDigest = res.inputDigest || requestDigest;
         setVisualNote({
@@ -285,7 +289,7 @@ export function useShotV3ActionsPanel({
       }
       showToast(res.message);
     } catch (err) {
-      if (isCurrentStudioSession(session, projectId) && currentKey.current === requestKey) {
+      if (requestSequence.current === requestId && isCurrentStudioSession(session, projectId) && currentKey.current === requestKey) {
         showToast(err instanceof Error ? err.message : String(err));
       }
     } finally {
@@ -299,6 +303,7 @@ export function useShotV3ActionsPanel({
     const key = currentKey.current;
     const projectId = workspace.project.id;
     const session = studioSessionToken();
+    const requestId = ++requestSequence.current;
     setBusyKey("prepare-vlm");
     try {
       const result = await client.prepareAuxiliaryAction({
@@ -307,18 +312,18 @@ export function useShotV3ActionsPanel({
         projectId,
         shotId: shot.id,
       });
-      if (!isCurrentStudioSession(session, projectId) || key !== currentKey.current) return;
+      if (requestSequence.current !== requestId || !isCurrentStudioSession(session, projectId) || key !== currentKey.current) return;
       if (result.ok) {
         setReviewApproval({ preview: result.preview, key, observationOnly });
       } else {
         showToast(result.message);
       }
     } catch (error) {
-      if (isCurrentStudioSession(session, projectId)) {
+      if (requestSequence.current === requestId && key === currentKey.current && isCurrentStudioSession(session, projectId)) {
         showToast(error instanceof Error ? error.message : String(error));
       }
     } finally {
-      if (isCurrentStudioSession(session, projectId)) setBusyKey(null);
+      if (requestSequence.current === requestId && isCurrentStudioSession(session, projectId)) setBusyKey(null);
     }
   }
 

@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SeamSynchronizedCompare } from "../features/editor/SeamSynchronizedCompare";
 import { useStudioStore } from "../store/useStudioStore";
-import type { Shot } from "../../shared/types/domain";
+import { ProjectWorkspaceSchema, type Shot } from "../../shared/types/domain";
 import type { JianyingInspectResult } from "../../shared/types/jianying-roundtrip";
 import { getDesktopClient } from "../lib/desktop-client";
 import {
@@ -112,6 +112,7 @@ describe("JianyingRoundtripPanel component", () => {
   let host: HTMLDivElement;
   let root: Root;
   const client = getDesktopClient();
+  const previous = useStudioStore.getState();
 
   beforeEach(() => {
     vi.stubGlobal("React", React);
@@ -124,6 +125,7 @@ describe("JianyingRoundtripPanel component", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     host.remove();
+    useStudioStore.setState(previous);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -188,6 +190,13 @@ describe("JianyingRoundtripPanel component", () => {
   });
 
   it("handles v5.9 plaintext apply and v6.0+ encrypted auto-fallback to FCPXML+SRT", async () => {
+    const workspace = ProjectWorkspaceSchema.parse({
+      project: { id: "proj-1", name: "剪映往返", createdAt: "t0", updatedAt: "t1" }, dirPath: "fixture",
+      episodes: [{ id: "ep-1", projectId: "proj-1", orderIndex: 0, title: "第一集", scriptText: "", updatedAt: "t1" }],
+      scenes: [{ id: "scene-1", episodeId: "ep-1", orderIndex: 0, title: "开场" }],
+      shots: [sampleShot], takes: [], jobs: [], assets: [],
+    });
+    useStudioStore.setState({ workspace, activeEpisodeId: "ep-1", activeShotId: "shot-1", saveState: "saved" });
     const inspectSpy = vi
       .spyOn(client, "inspectJianyingDraftDiff")
       .mockResolvedValueOnce(plaintextInspect)

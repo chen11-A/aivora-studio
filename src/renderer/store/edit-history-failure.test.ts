@@ -6,9 +6,13 @@ const client = vi.hoisted(() => ({
 vi.mock("../lib/desktop-client", () => ({ getDesktopClient: () => client }));
 import { useEditHistoryStore } from "./useEditHistoryStore";
 import { flushPendingSaves, isCurrentStudioSession, studioSessionToken, useStudioStore } from "./useStudioStore";
-import type { ProjectWorkspace } from "@shared/types/domain";
+import { ProjectWorkspaceSchema, type ProjectWorkspace } from "@shared/types/domain";
 
-const workspace = { project: { id: "p" }, episodes: [{ id: "e", scriptText: "old" }], shots: [], assets: [] } as unknown as ProjectWorkspace;
+const workspace = ProjectWorkspaceSchema.parse({
+  project: { id: "p", name: "草稿", createdAt: "t0", updatedAt: "t1" }, dirPath: "fixture",
+  episodes: [{ id: "e", projectId: "p", title: "第一集", orderIndex: 0, scriptText: "old", updatedAt: "t1" }],
+  shots: [], scenes: [], assets: [], takes: [], jobs: [],
+});
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -47,7 +51,7 @@ it("撤销执行中不重复提交，切换作品后不回填旧工作区", asyn
   const first = useEditHistoryStore.getState().undo();
   await Promise.resolve();
   expect(await useEditHistoryStore.getState().undo()).toBe(false);
-  const other = { ...workspace, project: { id: "other" } } as ProjectWorkspace;
+  const other = { ...workspace, project: { ...workspace.project, id: "other" } };
   useStudioStore.setState({ workspace: other });
   finish({ ok: true, workspace });
   expect(await first).toBe(false);
@@ -67,7 +71,7 @@ it("定位任务切换到镜头所属分集，已移除镜头不改变位置", a
 });
 
 it("异步旧作品回写不能替换当前作品", () => {
-  const other = { ...workspace, project: { id: "other" } } as ProjectWorkspace;
+  const other = { ...workspace, project: { ...workspace.project, id: "other" } };
   useStudioStore.setState({ workspace: other });
   useStudioStore.getState().applyIncomingWorkspace(workspace);
   expect(useStudioStore.getState().workspace?.project.id).toBe("other");
@@ -88,7 +92,7 @@ it("拆镜撤销回执不覆盖重新打开的同一作品", async () => {
   client.unsplitShot.mockReturnValue(new Promise(resolve => { finish = resolve; }));
   const result = useEditHistoryStore.getState().undo();
   await vi.waitFor(() => expect(client.unsplitShot).toHaveBeenCalledTimes(1));
-  client.openProject.mockResolvedValue({ ...workspace, episodes: [{ id: "e", scriptText: "new" }] });
+  client.openProject.mockResolvedValue({ ...workspace, episodes: [{ ...workspace.episodes[0]!, scriptText: "new" }] });
   await useStudioStore.getState().openProject("p");
   finish({ ok: true, workspace });
   expect(await result).toBe(false);

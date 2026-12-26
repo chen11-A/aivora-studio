@@ -27,5 +27,12 @@ it("keeps keyless local Worker routing available only while it is enabled", () =
     ...saved, protocol: "cosyvoice-worker", baseUrl: "http://127.0.0.1:9880", hasSecret: false, models: ["cosyvoice-2"],
   };
   expect(computeAutoFillRouting(current, worker).filledCaps).toEqual([]);
-  expect(computeAutoFillRouting(current, { ...worker, enabled: true }).filledCaps).toEqual(["tts"]);
+  // The unimplemented CosyVoice protocol cannot become a usable voice just by enabling it.
+  expect(computeAutoFillRouting(current, { ...worker, enabled: true })).toEqual({ next: current, filledCaps: [] });
+  const videoWorker: ProviderConfigView = { ...worker, protocol: "comfy-worker", models: ["wan-video"] };
+  expect(computeAutoFillRouting(current, videoWorker)).toEqual({ next: current, filledCaps: [] });
+  const suggestion = computeAutoFillRouting(current, { ...videoWorker, enabled: true });
+  expect(suggestion.filledCaps).toEqual(["video"]);
+  expect(suggestion.next.video).toEqual({ source: "provider", sourceId: worker.id, modelId: "wan-video" });
+  expect(suggestion.next.tts).toBeNull();
 });

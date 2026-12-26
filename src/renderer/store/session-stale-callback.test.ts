@@ -1,14 +1,23 @@
 import { expect, it, vi } from "vitest";
-import type { ProjectWorkspace } from "@shared/types/domain";
+import { ProjectWorkspaceSchema } from "@shared/types/domain";
 
 const client = vi.hoisted(() => ({ openProject: vi.fn(), recoverUnknownJob: vi.fn(), prepareGenerationPlan: vi.fn(), confirmAndRunJob: vi.fn() }));
 vi.mock("../lib/desktop-client", () => ({ getDesktopClient: () => client }));
 import { useStudioStore } from "./useStudioStore";
 import { useAiGenerationStore } from "./useAiGenerationStore";
 
+function fixture(id: string, scriptText = "") {
+  return ProjectWorkspaceSchema.parse({
+    project: { id, name: id, createdAt: "t0", updatedAt: "t1" }, dirPath: id,
+    episodes: [{ id: "e", projectId: id, orderIndex: 0, title: "第一集", scriptText, updatedAt: "t1" }],
+    scenes: [{ id: "scene", episodeId: "e", title: "场次", orderIndex: 0 }],
+    shots: [{ id: "s", episodeId: "e", sceneId: "scene", orderIndex: 0, title: "镜头", updatedAt: "t1" }],
+    assets: [], takes: [], jobs: [],
+  });
+}
+
 it("任务恢复返回时即使作品 ID 相同，已重开的新会话也不会被旧回调覆盖", async () => {
-  const ws = (text: string) => ({ project: { id: "p" }, episodes: [{ id: "e", scriptText: text }], shots: [], assets: [] } as unknown as ProjectWorkspace);
-  client.openProject.mockResolvedValueOnce(ws("原稿")).mockResolvedValueOnce(ws("新会话"));
+  client.openProject.mockResolvedValueOnce(fixture("p", "原稿")).mockResolvedValueOnce(fixture("p", "新会话"));
   await useStudioStore.getState().openProject("p");
   let resolve!: (value: unknown) => void;
   client.recoverUnknownJob.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
@@ -21,8 +30,7 @@ it("任务恢复返回时即使作品 ID 相同，已重开的新会话也不会
 });
 
 it("切换作品后旧规划不会回填，更不会发送旧作品请求", async () => {
-  const ws = (id: string) => ({ project: { id }, episodes: [{ id: "e" }], shots: [], assets: [] } as unknown as ProjectWorkspace);
-  client.openProject.mockReset().mockResolvedValueOnce(ws("a")).mockResolvedValueOnce(ws("b"));
+  client.openProject.mockReset().mockResolvedValueOnce(fixture("a")).mockResolvedValueOnce(fixture("b"));
   client.prepareGenerationPlan.mockReset(); client.confirmAndRunJob.mockReset();
   await useStudioStore.getState().openProject("a");
   let finish!: (value: unknown) => void;

@@ -328,7 +328,11 @@ export function AstraLocalToolsPanel({
               ) : (
                 <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent-amber-text)]" />
               )}
-              <span>{describeAstraAccessMode(activeTurn.outboundAudit.accessMode)}</span>
+              <span>{describeAstraAccessMode(activeTurn.outboundAudit.accessMode)}
+                {activeTurn.outboundAudit.accessMode === "description_only" &&
+                  activeTurn.outboundAudit.sentImageCount === 0 && activeTurn.outboundAudit.sentVideoCount === 0 &&
+                  " · 本次文本模型看不到画面"}
+              </span>
             </span>
             <span className="text-[10px] text-[var(--text-muted)]" data-testid="astra-outbound-audit">
               本地准备 {activeTurn.outboundAudit.preparedMediaSha256s?.length ?? 0} 项 · 图片外发 {activeTurn.outboundAudit.sentImageCount} · 视频外发{" "}

@@ -187,6 +187,13 @@ describe("FinOpsBudgetSandboxPanel component", () => {
       freezeOnly: true,
     });
 
+    // A live reservation must never be manually cleared, even with a valid receipt.
+    expect(host.textContent).toContain("请求仍在处理中");
+    expect(host.querySelector('[data-testid="review-unlock-btn-led-text-1"]')).toBeNull();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    listRevSpy.mockResolvedValue([{ ...pendingReview, active: false }]);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="finops-refresh-btn"]')!.click());
+
     // Fill & submit unknown text ledger review
     const noteInput = host.querySelector('[data-testid="review-evidence-note-led-text-1"]') as HTMLInputElement;
     await act(async () => {

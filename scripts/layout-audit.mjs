@@ -14,13 +14,16 @@ async function runAudit() {
   const browser = await chromium.launch({
     headless: true,
     executablePath,
-    args: ["--no-sandbox", "--disable-gpu"],
+    args: ["--disable-gpu", "--disable-background-networking", "--disable-component-update", "--disable-sync",
+      "--disable-default-apps", "--disable-breakpad", "--no-first-run",
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+      "--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=127.0.0.1"],
   });
 
   const viewports = [
     { width: 1280, height: 800, capture: true, checkUx: true, checkCenterRatio: true },
-    { width: 1920, height: 1080, capture: false, checkUx: false, checkCenterRatio: true },
-    { width: 900, height: 700, capture: false, checkUx: false, checkCenterRatio: false },
+    { width: 1920, height: 1080, capture: true, checkUx: false, checkCenterRatio: true },
+    { width: 900, height: 700, capture: true, checkUx: false, checkCenterRatio: false },
     { width: 390, height: 844, capture: true, checkUx: false, checkCenterRatio: false },
   ];
 
@@ -30,8 +33,18 @@ async function runAudit() {
   let perfMetrics = null;
 
   try {
-    for (const vp of viewports) {
-      const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
+    for (const vp of viewports.flatMap(v => [{ ...v, light: false }, { ...v, light: true, checkUx: false }])) {
+      const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, serviceWorkers: "block" });
+      await context.route("**/*", async route => {
+        const request = route.request();
+        const target = new URL(request.url());
+        if (request.method() === "GET" && (target.origin === new URL(url).origin || ["data:", "blob:"].includes(target.protocol))) {
+          return route.continue();
+        }
+        runtimeErrors.push("Unexpected request outside the static demo");
+        await route.abort("blockedbyclient");
+      });
+      await context.routeWebSocket("**/*", socket => { runtimeErrors.push("Unexpected socket in demo"); return socket.close(); });
       const page = await context.newPage();
       if (vp.checkUx) {
         await page.addInitScript(() => {
@@ -55,12 +68,20 @@ async function runAudit() {
         }
       });
 
-      await page.goto(url, { waitUntil: "networkidle" });
-      await page.waitForSelector('[data-testid="home-open-demo"]');
+      await page.goto(url + "?demo=1", { waitUntil: "networkidle" });
+      await page.getByTestId("home-help").waitFor();
+      if (vp.light) await page.getByTestId("toggle-theme-mode").click();
 
       const checkAndSnap = async (name) => {
         await page.waitForTimeout(260);
         const res = await inspectViewGeometry(page, name, { checkCenterRatio: vp.checkCenterRatio });
+        if (res.theme !== (vp.light || name.endsWith("-light") ? "light" : "dark")) runtimeErrors.push("Theme mismatch in " + name);
+        if (name === "editor" || name === "editor-light") {
+          const frame = await page.getByTestId("editor-preview-canvas").boundingBox();
+          if (!frame || frame.width < 240 || frame.height < 132 || Math.abs(frame.width / frame.height - 16 / 9) > 0.04) {
+            runtimeErrors.push("Demo preview does not fit at " + res.viewport + ": " + JSON.stringify(frame));
+          }
+        }
         report.push(res);
         if (vp.capture) {
           await page.screenshot({ path: join(OUT_DIR, `${name}-${res.theme}-${vp.width}x${vp.height}.png`) });
@@ -68,21 +89,31 @@ async function runAudit() {
       };
 
       await checkAndSnap("home");
+      await page.getByTestId("home-help").click();
+      await page.getByTestId("home-open-demo").waitFor();
+      await checkAndSnap("help-modal");
+      await page.getByTestId("home-open-demo").click();
+      await page.getByTestId("stage-tab-script").waitFor();
 
       // Hands-on UX & Motion verification on primary desktop viewport
       if (vp.checkUx) {
         // 1. Safe project delete: 1 click MUST open confirmation modal, NOT delete immediately
-        await page.click('[data-testid="delete-project-prj_demo_wanzhao"]');
+        await page.getByTestId("nav-home").click();
+        const card = page.locator('[data-testid^="project-card-"]');
+        await card.waitFor();
+        const projectId = (await card.getAttribute("data-testid")).slice("project-card-".length);
+        if (!projectId) throw new Error("Missing practice copy ID");
+        await page.getByTestId("delete-project-" + projectId).click();
         await page.waitForSelector('[data-testid="delete-project-confirm-modal"]');
         await page.keyboard.press("Escape");
         await page.waitForTimeout(240);
-        const cardStillExists = await page.locator('[data-testid="project-card-prj_demo_wanzhao"]').count();
+        const cardStillExists = await page.getByTestId("project-card-" + projectId).count();
         if (cardStillExists !== 1) runtimeErrors.push("Project card disappeared after cancelling delete!");
         uxAssertions.push("safe-delete-project-and-esc-dismiss:ok");
+        await page.getByTestId("project-card-" + projectId).click();
       }
 
-      // Open demo project《晚照书店》
-      await page.click('[data-testid="home-open-demo"]');
+      // The practice copy is new for each isolated demo session.
       await page.waitForSelector('[data-testid="stage-tab-script"]');
       await checkAndSnap("script");
 
@@ -94,7 +125,11 @@ async function runAudit() {
         }
         uxAssertions.push("clean-statusbar-copy:ok");
 
-        await page.click('[data-testid="run-director-split"]');
+        // The demo has no account. The local option uses the same proposal UI.
+        if (!await page.getByTestId("run-director-split").isDisabled()) {
+          runtimeErrors.push("Online director became available without a configured assistant");
+        }
+        await page.getByTestId("run-offline-director-split").click();
         await page.waitForSelector('[data-testid="director-proposal-modal"]');
         await checkAndSnap("director-proposal");
         await page.keyboard.press("Escape");
@@ -352,6 +387,7 @@ async function runAudit() {
       await checkAndSnap("model-center");
       if (vp.checkUx) {
         // 6c. Escape on armed ConfirmInlineAction inside ModalShell must disarm WITHOUT closing modal
+        await page.getByTestId("model-advanced-toggle").click();
         await page.fill('[data-testid="provider-key-input"]', "test-key-audit-only");
         await page.click('[data-testid="provider-save-btn"]');
         await page.waitForSelector('button[title="删除该配置"]');
