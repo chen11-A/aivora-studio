@@ -125,6 +125,8 @@ export interface V3DesktopApiMethods {
   inpaintFirstFrame: (input: {
     projectId: string;
     shotId: string;
+    sourceTakeId: string;
+    sourceDigest: string | null;
     maskPngDataUrl: string;
     prompt: string;
   }) => Promise<V3SimpleMediaResult>;

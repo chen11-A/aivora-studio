@@ -15,6 +15,19 @@ const { handlers, afterReserve, mux } = vi.hoisted(() => ({
   afterReserve: vi.fn<(db: SqliteDriver, id: string) => void>(),
   mux: vi.fn<(p: { outputVideoAbsPath: string }) => { ok: boolean; durationSec: number }>(),
 }));
+// The files in this concurrency fixture are text stubs, not encoded images.
+vi.mock("../media/masked-edit", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { createHash } = await import("node:crypto");
+  return {
+    confirmMaskedEdit: async () => true,
+    prepareMaskedEdit: (_: unknown, path: string) => {
+      const imageBytes = readFileSync(path);
+      return { imageBytes, maskBytes: Buffer.from("mask"), sourceHash: createHash("sha256").update(imageBytes).digest("hex"),
+        composite: (bytes: Buffer) => bytes };
+    },
+  };
+});
 vi.mock("electron", () => ({
   dialog: {}, ipcMain: { removeHandler: vi.fn(), handle: (key: string, fn: Parameters<typeof handlers.set>[1]) => handlers.set(key, fn) },
 }));

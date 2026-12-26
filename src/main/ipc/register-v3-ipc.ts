@@ -1,3 +1,5 @@
+import { isEpisodeFrozen } from "../../shared/rework-impact";
+import { prepareMaskedEdit, confirmMaskedEdit } from "../media/masked-edit";
 import { checkOutboundAccess, type OutboundScope } from "../jobs/outbound-check";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -29,7 +31,6 @@ import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
 import { registerV3ExtraIpcHandlers } from "./register-v3-extra-ipc";
-
 function insertCandidateTake(
   projects: ProjectStore,
   projectId: string,
@@ -40,6 +41,9 @@ function insertCandidateTake(
   providerInfo: string,
   durationSec: number | null,
 ): string {
+  const current = projects.openProject(projectId);
+  const target = current.shots.find(s => s.id === shotId);
+  if (!target || target.locked || isEpisodeFrozen(current, target.episodeId)) throw new Error("镜头已切换、锁定或分集已冻结，未追加候选。");
   const takeId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
   const now = new Date().toISOString();
   projects.withProjectDb(projectId, (db) => {
@@ -55,11 +59,9 @@ function insertCandidateTake(
   });
   return takeId;
 }
-
 function makeShowOpen(getWindow: () => BrowserWindow | null) {
   return (opts: OpenDialogOptions) => { const w = getWindow(); return w ? dialog.showOpenDialog(w, opts) : dialog.showOpenDialog(opts); };
 }
-
 export function registerV3IpcHandlers(deps: {
   projects: ProjectStore;
   globalConfig: GlobalConfigStore;
@@ -79,10 +81,12 @@ export function registerV3IpcHandlers(deps: {
     handle(channel, async (input: I) => {
       const key = `${channel}:${input.projectId}:${input.shotId}`;
       if (inFlight.has(key)) return { ok: false, message: "该镜头的同类任务仍在进行中，请等待完成后再试。" };
+      const current = deps.projects.openProject(input.projectId);
+      const target = current.shots.find(s => s.id === input.shotId);
+      if (!target || target.locked || isEpisodeFrozen(current, target.episodeId)) return { ok: false, message: "镜头已锁定或本集已冻结，未启动返修。" };
       inFlight.add(key);
       try { return await fn(input); } finally { inFlight.delete(key); }
     });
-
   handle(V3_IPC_CHANNELS.SYNC_SHOT_DURATIONS_TO_SPEECH,
     (input: Omit<Parameters<typeof syncEpisodeShotDurationsToSpeech>[0], "projects">) => {
       if (!input.shotId || typeof input.shotId !== "string" ||
@@ -91,13 +95,11 @@ export function registerV3IpcHandlers(deps: {
       return syncEpisodeShotDurationsToSpeech({ ...input, projects: deps.projects });
     },
   );
-
   handle(
     V3_IPC_CHANNELS.INSPECT_SHOT_VISUALS,
     (input: { projectId: string; shotId: string; forceRefresh?: boolean; approvalId?: string }) =>
       inspectShotVisuals({ projects: deps.projects, globalConfig: deps.globalConfig, oauth: deps.oauth, fetcher, ...input }),
   );
-
   handle(
     V3_IPC_CHANNELS.TRANSLATE_EPISODE_SUBTITLES,
     (input: {
@@ -124,7 +126,6 @@ export function registerV3IpcHandlers(deps: {
       });
     },
   );
-
   handlePaid(V3_IPC_CHANNELS.RUN_LIPSYNC_JOB, async (input: { projectId: string; shotId: string }) => {
     const ws = deps.projects.openProject(input.projectId);
     const shot = ws.shots.find((s) => s.id === input.shotId);
@@ -177,7 +178,6 @@ export function registerV3IpcHandlers(deps: {
       message: "对口型视频已保存为候选，请对比后采用。",
     });
   });
-
   handlePaid(V3_IPC_CHANNELS.RUN_STS_VOICE_SWAP, async (input: { projectId: string; shotId: string; targetCharacterAssetId?: string }) => {
     const ws = deps.projects.openProject(input.projectId);
     const shot = ws.shots.find((s) => s.id === input.shotId);
@@ -265,7 +265,6 @@ export function registerV3IpcHandlers(deps: {
       rmSync(workDir, { recursive: true, force: true });
     }
   });
-
   handlePaid(V3_IPC_CHANNELS.APPLY_COLOR_MATCH, async (input: { projectId: string; shotId: string; referenceShotId?: string }) => {
     const ws = deps.projects.openProject(input.projectId);
     const shot = ws.shots.find((s) => s.id === input.shotId);
@@ -292,7 +291,6 @@ export function registerV3IpcHandlers(deps: {
       rmSync(tmpOut, { force: true });
     }
   });
-
   handlePaid(V3_IPC_CHANNELS.RETAKE_VIDEO_SEGMENT, async (input: { projectId: string; shotId: string; inSec: number; outSec: number; replacementFilePath?: string; paperInk?: PaperInk }) => {
     const ws = deps.projects.openProject(input.projectId);
     const shot = ws.shots.find((s) => s.id === input.shotId);
@@ -351,8 +349,7 @@ export function registerV3IpcHandlers(deps: {
       rmSync(tmpOut, { force: true });
     }
   });
-
-  handlePaid(V3_IPC_CHANNELS.INPAINT_FIRST_FRAME, async (input: { projectId: string; shotId: string; maskPngDataUrl: string; prompt: string }) => {
+  handlePaid(V3_IPC_CHANNELS.INPAINT_FIRST_FRAME, async (input: { projectId: string; shotId: string } & Parameters<typeof prepareMaskedEdit>[0]) => {
     const ws = deps.projects.openProject(input.projectId);
     const shot = ws.shots.find((s) => s.id === input.shotId);
     if (!shot) return { ok: false, message: "镜头不存在" };
@@ -368,21 +365,34 @@ export function registerV3IpcHandlers(deps: {
     if (creds.view.protocol !== "openai-image") {
       return { ok: false, message: `蒙版局部重绘需要支持 \`/images/edits\` 的 OpenAI 兼容生图路由（当前为 ${creds.view.protocol}）。` };
     }
-    const maskBytes = Buffer.from(input.maskPngDataUrl.replace(/^data:image\/png;base64,/, ""), "base64");
+    if (shot.locked || isEpisodeFrozen(ws, shot.episodeId) || !creds.view.models.includes(binding.modelId))
+      return { ok: false, message: "请先确认分集和镜头未锁定，并刷新生图模型目录。" };
+    const edit = prepareMaskedEdit(input, imgAbs, imgTake);
+    const { imageBytes, maskBytes, sourceHash } = edit;
+    const extraDigests = [maskBytes, Buffer.from(input.prompt)].map(b => createHash("sha256").update(b).digest("hex"));
+    const outbound = checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, binding,
+      { kinds: ["text", "image"], paths: [imgTake.mediaPath], digests: [sourceHash, ...extraDigests] });
+    if (!await confirmMaskedEdit(deps.getWindow(), shot, creds.view, binding.modelId, edit))
+      return { ok: false, message: "已取消，未发送重绘请求。" };
     return runPaidMediaTool({
       ...deps, projectId: input.projectId, shot, capability: "image", ...binding, creds,
-      extraDigests: [createHash("sha256").update(maskBytes).digest("hex"), createHash("sha256").update(input.prompt).digest("hex")],
-      inputSha256: createHash("sha256").update(`${imgTake.id}|${input.prompt}`).digest("hex"),
+      outbound, extraDigests,
+      inputSha256: createHash("sha256").update(`${imgTake.id}|${input.prompt}`).digest("hex"), // Preserve legacy pending-order guard.
       note: `镜头「${shot.title}」蒙版重绘`, files: [imgAbs],
       assertCurrent: (current, selected) => {
-        if (resolveConfirmedFirstFrameTake(selected, current.takes)?.id !== imgTake.id) throw new Error("首帧已变化，请重新确认。");
+        if (current.dirPath !== ws.dirPath || isEpisodeFrozen(current, selected.episodeId) ||
+            sha256FileSyncChunked(imgAbs) !== sourceHash || resolveConfirmedFirstFrameTake(selected, current.takes)?.id !== imgTake.id) throw new Error("首帧已变化，请重新确认。");
       },
       execute: async (onReceipt, send) => {
         const res = await runMaskedImageInpaintRequest({
           baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId,
-          imageBytes: readFileSync(imgAbs), maskBytes, prompt: input.prompt, onReceipt,
+          imageBytes, maskBytes, prompt: input.prompt, onReceipt,
         }, send);
-        const saved = saveContentAddressedBytes(ws.dirPath, res.imageBytes, res.ext, "inpaint_");
+        const fresh = deps.projects.openProject(input.projectId);
+        if (fresh.dirPath !== ws.dirPath || isEpisodeFrozen(fresh, shot.episodeId) ||
+            !fresh.shots.some(s => s.id === shot.id && !s.locked && s.episodeId === shot.episodeId))
+          throw new Error("分集或镜头已变更，不能写入候选。");
+        const saved = saveContentAddressedBytes(ws.dirPath, edit.composite(res.imageBytes), res.ext, "inpaint_");
         return () => ({
           mediaPath: saved.mediaPath,
           takeId: insertCandidateTake(deps.projects, input.projectId, shot.id, "image", saved, `蒙版重绘: ${input.prompt}`, creds.view.name, null),
@@ -391,7 +401,6 @@ export function registerV3IpcHandlers(deps: {
       message: "局部重绘已保存为首帧候选，请对比后采用。",
     });
   });
-
   handle(V3_IPC_CHANNELS.EXPORT_JIANYING_DRAFT, async (input: { projectId: string; episodeId: string; outputDir?: string }) => {
     const ws = deps.projects.openProject(input.projectId);
     let outDir = input.outputDir;
@@ -409,7 +418,6 @@ export function registerV3IpcHandlers(deps: {
     deps.allowedRevealPaths.add(res.draftDir);
     return res;
   });
-
   handle(V3_IPC_CHANNELS.EXPORT_SPATIAL_OPEN_PACK, async (input: { projectId: string; shotId: string; outputDir?: string }) => {
     const ws = deps.projects.openProject(input.projectId);
     const shot = ws.shots.find((s) => s.id === input.shotId);
@@ -437,7 +445,6 @@ export function registerV3IpcHandlers(deps: {
     deps.allowedRevealPaths.add(outDir);
     return { ok: true, outputDir: outDir, files, message: `已导出开源控镜包（${files.length} 个文件：Wan VACE / CameraCtrl / Uni3C，${manifest.width}×${manifest.height} · ${manifest.frameCount}帧）` };
   });
-
   handle(V3_IPC_CHANNELS.IMPORT_ASSET_VARIANT_IMAGE, async (input: { projectId: string; assetId: string; variantId: string; sourceFilePath?: string }) => {
     const ws = deps.projects.openProject(input.projectId);
     const asset = ws.assets.find((a) => a.id === input.assetId);
@@ -474,12 +481,10 @@ export function registerV3IpcHandlers(deps: {
       message: `已导入并锁定造型「${target.label}」参考图`,
     };
   });
-
   handle(V3_IPC_CHANNELS.CANCEL_RUNNING_JOB, (input: { projectId: string; jobId: string }) => {
     if (!deps.jobQueue) return { ok: false, message: "任务队列未就绪" };
     return deps.jobQueue.cancelRunningJob(input.projectId, input.jobId);
   });
-
   registerV3ExtraIpcHandlers({
     projects: deps.projects,
     assertAuthorized: deps.assertAuthorized,

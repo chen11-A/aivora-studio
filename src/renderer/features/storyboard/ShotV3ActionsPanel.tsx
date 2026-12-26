@@ -295,19 +295,27 @@ export function ShotV3ActionsPanel(props: Parameters<typeof useShotV3ActionsPane
       )}
 
       <MaskInpaintModal
+        key={JSON.stringify([workspace.dirPath, shot.id, firstFrameTake?.id, firstFrameTake?.mediaSha256])}
         open={inpaintOpen}
         imageUrl={firstFrameUrl}
         shotTitle={shot.title}
         onClose={() => setInpaintOpen(false)}
         onSubmit={async (maskPngDataUrl, prompt) => {
-          await runAction("inpaint", () =>
-            client.inpaintFirstFrame({
+          if (!firstFrameTake) return false;
+          let success = false;
+          await runAction("inpaint", async () => {
+            const result = await client.inpaintFirstFrame({
+              sourceTakeId: firstFrameTake.id,
+              sourceDigest: firstFrameTake.mediaSha256,
               projectId: workspace.project.id,
               shotId: shot.id,
               maskPngDataUrl,
               prompt,
-            }),
-          );
+            });
+            success = result.ok;
+            return result;
+          });
+          return success;
         }}
       />
     </div>

@@ -1,3 +1,5 @@
+import { isOpenAiProject } from "../../shared/openai-catalog";
+import { detectRasterImageMime } from "./model-registry";
 import { runKlingLipSync } from "./kling-lipsync-adapter";
 import { RemoteRequestRejectedError } from "./remote-rejection";
 import { AmbiguousRemoteError } from "./video-task-runtime";
@@ -279,9 +281,14 @@ export async function runMaskedImageInpaintRequest(
   const form = new FormData();
   form.append("model", input.modelId);
   form.append("prompt", input.prompt);
-  form.append("image", new Blob([new Uint8Array(input.imageBytes)], { type: "image/png" }), "image.png");
+  const official = isOpenAiProject("openai-image", input.baseUrl);
+  const type = detectRasterImageMime(input.imageBytes);
+  form.append("image", new Blob([new Uint8Array(input.imageBytes)], { type: type?.mime ?? "image/png" }), "image" + (type?.ext ?? ".png"));
   form.append("mask", new Blob([new Uint8Array(input.maskBytes)], { type: "image/png" }), "mask.png");
-  form.append("response_format", "b64_json");
+  if (official) {
+    form.append("output_format", "png");
+    if (/^gpt-image-2\.[56]-flare(?:-|$)/.test(input.modelId)) form.append("quality", "low");
+  } else form.append("response_format", "b64_json");
 
   const res = await postPaidJsonOrThrow(
     `${input.baseUrl.replace(/\/+$/, "")}/images/edits`,
@@ -302,7 +309,7 @@ export async function runMaskedImageInpaintRequest(
   if (first?.b64_json) {
     return { imageBytes: Buffer.from(first.b64_json, "base64"), ext: "png" };
   }
-  if (first?.url) {
+  if (!official && first?.url) {
     const dl = await fetcher(first.url, { signal: AbortSignal.timeout(45_000) });
     if (!dl.ok) throw new Error(`下载重绘图片失败（HTTP ${dl.status}）`);
     return { imageBytes: Buffer.from(await dl.arrayBuffer()), ext: "png" };
