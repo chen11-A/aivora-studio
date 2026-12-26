@@ -25,6 +25,35 @@ export type EntitySyncStoreSlice = {
   saveError: string | null;
 };
 
+type Entity = Shot | Asset | Episode;
+
+function newer(a: Entity, b: Entity) {
+  return Date.parse(a.updatedAt) > Date.parse(b.updatedAt);
+}
+
+function preferNewerRows<T extends Entity>(current: T[], incoming: T[]): T[] {
+  if (current === incoming) return current;
+  const previous = new Map(current.map((row) => [row.id, row]));
+  return incoming.map((row) => {
+    const old = previous.get(row.id);
+    return old && newer(old, row) ? old : row;
+  });
+}
+
+// Preserve simultaneous changes (e.g. locking an asset during a description write)
+// while still applying server normalization such as derived speaker and trim values.
+function mergeReceipt<T extends Entity>(rows: T[], base: T | undefined, saved: T) {
+  return rows.map((row) => {
+    if (!base || row.id !== base.id || saved.id !== row.id || newer(row, saved)) return row;
+    if (row === base) return { ...row, ...saved };
+    const result = { ...row };
+    for (const field of Object.keys(saved) as Array<keyof T>) {
+      if (Object.is(row[field], base[field])) result[field] = saved[field];
+    }
+    return result;
+  });
+}
+
 export function createEntitySyncController(params: {
   queue: PersistenceQueue;
   client: EntitySyncClient;
@@ -48,9 +77,11 @@ export function createEntitySyncController(params: {
   const pendingEpisodeScripts = new Map<string, string>();
   const lastEpisodeScripts = new Map<string, string>();
 
+  let generation = 0;
   let latestSaveError: string | null = null;
 
   const resetAllBuffers = () => {
+    generation += 1;
     pendingShotPatches.clear();
     lastShotPayloads.clear();
     pendingAssetPatches.clear();
@@ -74,8 +105,14 @@ export function createEntitySyncController(params: {
 
   const overlayIncomingWorkspace = (incoming: ProjectWorkspace): ProjectWorkspace => {
     const cur = getState().workspace;
-    if (cur && cur.project.id !== incoming.project.id) return incoming;
-    return overlayPendingOptimisticPatches(incoming, {
+    if (!cur || cur.project.id !== incoming.project.id) return incoming;
+    const fresh = {
+      ...incoming,
+      episodes: preferNewerRows(cur.episodes, incoming.episodes),
+      shots: preferNewerRows(cur.shots, incoming.shots),
+      assets: preferNewerRows(cur.assets, incoming.assets),
+    };
+    return overlayPendingOptimisticPatches(fresh, {
       pendingShotPatches,
       lastShotPayloads,
       pendingAssetPatches,
@@ -84,6 +121,49 @@ export function createEntitySyncController(params: {
       lastEpisodeScripts,
     });
   };
+
+  // retryFailed replays the task, not the original enqueue promise. Every
+  // successful attempt must acknowledge its own payload inside that task.
+  function persist<P, T extends Entity>(
+    projectId: string, key: string, id: string, fallback: string,
+    pending: Map<string, P>, unconfirmed: Map<string, P>,
+    combine: (previous: P | undefined, next: P) => P,
+    rows: (workspace: ProjectWorkspace) => T[],
+    write: (payload: P) => Promise<T>,
+    update: (workspace: ProjectWorkspace, saved: T[]) => ProjectWorkspace,
+  ) {
+    const token = generation;
+    const active = () => token === generation && getState().workspace?.project.id === projectId;
+    void queue.enqueueLatest(JSON.stringify([token, projectId, key]), async () => {
+      if (!active()) return;
+      const previous = unconfirmed.get(id);
+      const next = pending.get(id);
+      // A newer save may already have drained both maps before a queued retry.
+      const payload = next === undefined ? previous : combine(previous, next);
+      if (payload === undefined) return;
+      pending.delete(id);
+      unconfirmed.set(id, payload);
+      const base = rows(getState().workspace!).find((row) => row.id === id);
+      let saved: T;
+      try {
+        saved = await write(payload);
+      } catch (error) {
+        if (active()) throw error;
+        return;
+      }
+      if (!active() || unconfirmed.get(id) !== payload) return;
+      unconfirmed.delete(id);
+      const current = getState().workspace!;
+      const refreshed = update(current, mergeReceipt(rows(current), base, saved));
+      setState({ workspace: overlayIncomingWorkspace(refreshed) });
+    }).then(() => {
+      if (active()) setState(resolveSettledSaveSlice());
+    }).catch((err: unknown) => {
+      if (!active()) return;
+      latestSaveError = toErrMsg(err, fallback);
+      setState({ saveState: "error", saveError: latestSaveError });
+    });
+  }
 
   const editEpisodeScript = (episodeId: string, scriptText: string) => {
     const ws = getState().workspace;
@@ -99,40 +179,10 @@ export function createEntitySyncController(params: {
         episodes: ws.episodes.map((ep) => (ep.id === episodeId ? { ...ep, scriptText } : ep)),
       },
     });
-    void queue
-      .enqueueLatest(key, () => {
-        const nextText = pendingEpisodeScripts.get(episodeId);
-        pendingEpisodeScripts.delete(episodeId);
-        if (nextText !== undefined) lastEpisodeScripts.set(episodeId, nextText);
-        const toSend = nextText ?? lastEpisodeScripts.get(episodeId) ?? scriptText;
-        return client.updateEpisode({ projectId, episodeId, scriptText: toSend });
-      })
-      .then((savedEp) => {
-        lastEpisodeScripts.delete(episodeId);
-        setState((cur) => {
-          const canSync =
-            cur.workspace?.project.id === projectId &&
-            !pendingEpisodeScripts.has(episodeId) &&
-            !queue.hasPendingKey(key);
-          return {
-            ...(canSync && cur.workspace && savedEp && typeof savedEp === "object" && "id" in savedEp
-              ? {
-                  workspace: {
-                    ...cur.workspace,
-                    episodes: cur.workspace.episodes.map((ep) =>
-                      ep.id === savedEp.id ? { ...ep, ...savedEp } : ep,
-                    ),
-                  },
-                }
-              : {}),
-            ...resolveSettledSaveSlice(),
-          };
-        });
-      })
-      .catch((err: unknown) => {
-        latestSaveError = toErrMsg(err, "剧本写入失败");
-        setState({ saveState: "error", saveError: latestSaveError });
-      });
+    persist(projectId, key, episodeId, "剧本写入失败", pendingEpisodeScripts, lastEpisodeScripts,
+      (_, next) => next, (current) => current.episodes,
+      (text) => client.updateEpisode({ projectId, episodeId, scriptText: text }),
+      (current, episodes) => ({ ...current, episodes }));
   };
 
   const editShot = (patch: ShotPatch) => {
@@ -155,39 +205,10 @@ export function createEntitySyncController(params: {
       },
     });
 
-    void queue
-      .enqueueLatest(key, () => {
-        const merged = pendingShotPatches.get(shotId);
-        pendingShotPatches.delete(shotId);
-        const prevDirty = lastShotPayloads.get(shotId);
-        const combined = merged ? { ...(prevDirty ?? {}), ...merged } : (prevDirty ?? patch);
-        lastShotPayloads.set(shotId, combined);
-        return client.updateShot({ projectId, ...combined });
-      })
-      .then((savedShot) => {
-        lastShotPayloads.delete(shotId);
-        setState((cur) => {
-          const canSync =
-            cur.workspace?.project.id === projectId &&
-            !pendingShotPatches.has(shotId) &&
-            !queue.hasPendingKey(key);
-          return {
-            ...(canSync && cur.workspace && savedShot && typeof savedShot === "object" && "id" in savedShot
-              ? {
-                  workspace: {
-                    ...cur.workspace,
-                    shots: cur.workspace.shots.map((s) => (s.id === savedShot.id ? savedShot : s)),
-                  },
-                }
-              : {}),
-            ...resolveSettledSaveSlice(),
-          };
-        });
-      })
-      .catch((err: unknown) => {
-        latestSaveError = toErrMsg(err, "镜头写入失败");
-        setState({ saveState: "error", saveError: latestSaveError });
-      });
+    persist(projectId, key, shotId, "镜头写入失败", pendingShotPatches, lastShotPayloads,
+      (previous, next) => ({ ...previous, ...next }), (current) => current.shots,
+      (payload) => client.updateShot({ projectId, ...payload }),
+      (current, shots) => ({ ...current, shots }));
   };
 
   const editAsset = (patch: AssetPatch) => {
@@ -208,39 +229,10 @@ export function createEntitySyncController(params: {
       },
     });
 
-    void queue
-      .enqueueLatest(key, () => {
-        const merged = pendingAssetPatches.get(assetId);
-        pendingAssetPatches.delete(assetId);
-        const prevDirty = lastAssetPayloads.get(assetId);
-        const combined = merged ? { ...(prevDirty ?? {}), ...merged } : (prevDirty ?? patch);
-        lastAssetPayloads.set(assetId, combined);
-        return client.updateAsset({ projectId, ...combined });
-      })
-      .then((savedAsset) => {
-        lastAssetPayloads.delete(assetId);
-        setState((cur) => {
-          const canSync =
-            cur.workspace?.project.id === projectId &&
-            !pendingAssetPatches.has(assetId) &&
-            !queue.hasPendingKey(key);
-          return {
-            ...(canSync && cur.workspace && savedAsset && typeof savedAsset === "object" && "id" in savedAsset
-              ? {
-                  workspace: {
-                    ...cur.workspace,
-                    assets: cur.workspace.assets.map((a) => (a.id === savedAsset.id ? savedAsset : a)),
-                  },
-                }
-              : {}),
-            ...resolveSettledSaveSlice(),
-          };
-        });
-      })
-      .catch((err: unknown) => {
-        latestSaveError = toErrMsg(err, "资产写入失败");
-        setState({ saveState: "error", saveError: latestSaveError });
-      });
+    persist(projectId, key, assetId, "资产写入失败", pendingAssetPatches, lastAssetPayloads,
+      (previous, next) => ({ ...previous, ...next }), (current) => current.assets,
+      (payload) => client.updateAsset({ projectId, ...payload }),
+      (current, assets) => ({ ...current, assets }));
   };
 
   return {
