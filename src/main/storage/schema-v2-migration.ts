@@ -430,7 +430,7 @@ export function ensurePreMigrationBackupIfNeeded(
     db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM projects`)?.c,
   );
   if (!hasExistingData) return null;
-  if (!hasPendingV2Migrations(db, migrations)) return null;
+  if (!existsSync(path.join(projectDir, ".backups", ".pending-migration-baseline")) && !hasPendingV2Migrations(db, migrations)) return null;
   return getOrCreateMigrationBaseline(projectDir, db);
 }
 

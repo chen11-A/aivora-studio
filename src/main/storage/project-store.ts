@@ -67,6 +67,9 @@ export class ProjectStore {
     const dir = this.dirByProjectId.get(projectId) ?? null;
     const opened = this.openDirs.get(projectId);
     if (opened && dir !== opened) throw new Error("作品目录冲突或已移动，已停止操作以保护数据");
+    if (dir && opened && (this.openFileIdentities.get(projectId) !== projectFileIdentity(dir) ||
+        this.openDbs.get(projectId)?.get<{ id: string }>("SELECT id FROM projects LIMIT 1")?.id !== projectId))
+      throw new Error("作品数据库文件已被替换或作品 ID 已变化，已停止操作");
     return dir;
   }
   withProjectDb<T>(projectId: string, fn: (db: SqliteDriver, dirPath: string) => T): T {
@@ -239,6 +242,7 @@ export class ProjectStore {
     db.transaction(() => {
       const current = db.get<Record<string, unknown>>(`SELECT * FROM projects WHERE id = ?`, input.projectId);
       if (!current) throw new Error("作品不存在");
+      if (input.bgmAssetId != null && !db.get("SELECT id FROM assets WHERE id=? AND project_id=? AND kind='music'", input.bgmAssetId, input.projectId)) throw new Error("找不到指定的配乐候选素材");
       db.run(
         `UPDATE projects SET name = ?, aspect_ratio = ?, style_preset = ?, subtitle_style = ?,
          loudness_normalize = ?, bgm_asset_id = ?, bgm_volume_db = ?, updated_at = ? WHERE id = ?`,

@@ -11,7 +11,15 @@ let cachedClient: AivoraDesktopApi | null = null;
 export function getDesktopClient(): AivoraDesktopApi {
   const mode = (import.meta as ImportMeta & { env?: { MODE?: string } }).env?.MODE;
   const runtime = typeof window !== "undefined" ? resolveStudioRuntime(window) : "blocked";
-  if (runtime === "desktop") return window.aivora!;
+  if (runtime === "desktop") {
+    return new Proxy(window.aivora!, {
+      get(target, key) {
+        if (window.aivora !== target || resolveStudioRuntime(window) !== "desktop")
+          throw new Error("桌面连接已中断，已保留当前草稿，请恢复连接后重试保存。");
+        return Reflect.get(target, key);
+      },
+    });
+  }
   if (runtime !== "demo") {
     const testWindow = mode === "test" && (typeof window === "undefined" ||
       (window.location?.protocol !== "file:" && !/Electron\//i.test(window.navigator?.userAgent ?? "")));

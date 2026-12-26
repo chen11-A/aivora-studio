@@ -148,7 +148,7 @@ function LibrarySession(props: Props) {
               <span>跨作品共享资产库（系列剧 / 第二季安全复用）</span>
             </h2>
             <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-              导入时校验图片，同名素材自动改名。撤销只移除作品内新建的素材，保留磁盘文件。
+              导入时校验图片，可选择同名改名或跳过。撤销只移除作品内新建的素材，保留磁盘文件。
             </p>
           </div>
           <button
@@ -203,10 +203,10 @@ function LibrarySession(props: Props) {
               <p>{pending.preview.notice}</p>
               {pending.preview.blockedReason && <p role="alert">{pending.preview.blockedReason}</p>}
               <div className="flex gap-2 justify-end">
-                <button type="button" disabled={busyId !== null} onClick={() => setPending(null)} className="btn-secondary">返回修改</button>
+                <button type="button" disabled={busyId !== null} onClick={() => setPending(null)} className="btn-secondary">返回修改或跳过</button>
                 <button type="button" data-testid="confirm-shared-import" className="btn-primary"
                   disabled={busyId !== null || !pending.approvalId || !pending.preview.canApply || Boolean(pending.preview.blockedReason)}
-                  onClick={() => void handleImport()}>确认导入</button>
+                  onClick={() => void handleImport()}>确认导入（同名不同内容改名新建）</button>
               </div>
             </section>
           ) : loading ? (
