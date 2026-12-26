@@ -99,7 +99,7 @@ function Player({ plan, specified }: { plan: ContactActionPlan; specified?: stri
       <span className="tabular-nums">{time.toFixed(2)}s</span>
     </div>
     <output className="my-1 block tabular-nums" aria-live="off">
-      {Math.round(state.pageAngleDeg)}° · {state.pinch === 1 ? "已夹紧" : state.contact === 1 ? "已触纸" : "未接触"}
+      {Math.round(state.pageAngleDeg)}° · {state.pageContact === 1 ? "已触书页" : state.pinch === 1 ? "已夹紧" : state.contact === 1 ? "已触纸" : "未接触"}
       {plan.insert && " · 已抽 " + state.pullCm.toFixed(2) + " cm"}
       {state.exposureCm === 6 && " · 露出半张"}
     </output>
