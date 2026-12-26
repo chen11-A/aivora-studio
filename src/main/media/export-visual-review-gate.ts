@@ -44,6 +44,7 @@ export function confirmTimedVisualReviewInDb(
   workspace: ProjectWorkspace,
   shotId: string,
   eventKey: string,
+  expected?: TimedVisualReviewStamp,
 ): { ok: boolean; message: string } {
   const shot = workspace.shots.find((s) => s.id === shotId);
   if (!shot) return { ok: false, message: "镜头不存在" };
@@ -63,6 +64,12 @@ export function confirmTimedVisualReviewInDb(
     return { ok: false, message: "未找到对应的动作音效或画面包装事件。" };
   }
   const stamp = makeTimedVisualReview(shot, take, targetEvent);
+  if (expected && (expected.takeId !== stamp.takeId || expected.mediaSha256 !== stamp.mediaSha256 ||
+      expected.snapshot !== stamp.snapshot)) {
+    return { ok: false, message: "视频版本或时码已变化，请重新核对。" };
+  }
+  const issue = timedVisualIntegrityIssues({ ...workspace, shots: [shot] }, workspace.dirPath, shot.episodeId)[0];
+  if (issue) return { ok: false, message: issue };
   db.run(
     `INSERT INTO shot_timed_visual_reviews
       (project_id, shot_id, event_key, take_id, media_sha256, snapshot_json, reviewed_at)

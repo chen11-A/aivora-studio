@@ -1,3 +1,4 @@
+import { TimedVisualReviewButton } from "./TimedVisualReviewButton";
 import { captureWorkspaceReply } from "../../store/studio-session";
 import { useState } from "react";
 import { CloudRain, Plus, Trash2, Volume2, Zap } from "lucide-react";
@@ -193,6 +194,7 @@ export function SoundscapeControls(props: {
                         >
                           ⚡{meta?.shortLabel ?? cue.kind}
                         </button>
+                        <TimedVisualReviewButton shot={currentShot} event={cue} />
                         <label className="flex items-center gap-1 text-[var(--text-muted)] ml-auto">
                           <span>时刻</span>
                           <input

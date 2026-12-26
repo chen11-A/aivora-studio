@@ -1,3 +1,4 @@
+import { TimedVisualReviewButton } from "./TimedVisualReviewButton";
 import { useState } from "react";
 import { Layers, Sparkles, Trash2 } from "lucide-react";
 import { buildDefaultOverlayCard, OVERLAY_PRESETS } from "@shared/soundscape";
@@ -114,6 +115,7 @@ export function ShotOverlayControls(props: {
                     className="w-full min-w-0 h-6 px-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] tabular-nums"
                   />
                 </label>
+                <TimedVisualReviewButton shot={shot} event={card} />
                 <button
                   type="button"
                   data-testid="btn-clear-overlay"

@@ -78,10 +78,10 @@ export function registerV33ExportIpcHandlers(deps: V33IpcDeps): void {
 
   handle(
     V33_EXPORT_IPC_CHANNELS.CONFIRM_TIMED_VISUAL_REVIEW,
-    (input: { projectId: string; shotId: string; eventKey: string }) => {
+    (input: Parameters<import("../../shared/types/v33-export-ipc").V33ExportDesktopApi["confirmTimedVisualReview"]>[0]) => {
       const ws = deps.projects.openProject(input.projectId);
       return deps.projects.withProjectDb(input.projectId, (db) =>
-        confirmTimedVisualReviewInDb(db, ws, input.shotId, input.eventKey),
+        confirmTimedVisualReviewInDb(db, ws, input.shotId, input.eventKey, input.expected),
       );
     },
   );

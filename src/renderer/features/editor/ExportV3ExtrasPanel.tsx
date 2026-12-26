@@ -8,7 +8,7 @@ import {
 } from "@shared/translated-srt";
 import type { AuxiliaryActionPreview } from "@shared/types/auxiliary-approval";
 import { getDesktopClient } from "../../lib/desktop-client";
-import { useStudioStore } from "../../store/useStudioStore";
+import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
 import { AuxiliaryApprovalCard } from "./ExportV3ExtrasPanelApprovalCard";
 
 export function ExportV3ExtrasPanel({
@@ -73,8 +73,12 @@ export function ExportV3ExtrasPanel({
   async function handleExportJianying() {
     setBusy("jy");
     try {
+      if (!await flushPendingSaves()) return showToast("请先保存当前修改，再导出剪映草稿。");
+      if (useStudioStore.getState().workspace?.project.id !== projectId) return;
       const res = await getDesktopClient().exportJianyingDraft({ projectId, episodeId });
       showToast(res.message);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "剪映草稿导出失败");
     } finally {
       setBusy(null);
     }

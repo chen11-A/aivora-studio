@@ -9,6 +9,7 @@ import { buildWanVaceManifest } from "../../shared/spatial-camera-export";
 import { V3_IPC_CHANNELS } from "../../shared/types/v3-production";
 import { runPaidMediaTool } from "../jobs/paid-media-tool";
 import { syncEpisodeShotDurationsToSpeech } from "../media/audio-first-sync";
+import { exportVisualReviewProblem } from "../media/export-visual-review-gate";
 import { exportJianyingDraftBundle } from "../media/jianying-exporter";
 import { resolveConfinedMediaPath } from "../media/media-protocol";
 import { probeFileDurationSec } from "../media/motion-filters";
@@ -381,7 +382,12 @@ export function registerV3IpcHandlers(deps: {
       if (pick.canceled || !pick.filePaths[0]) return { ok: false, message: "已取消导出" };
       outDir = path.join(pick.filePaths[0], `AIVORA_${ws.project.name}_${input.episodeId.slice(-6)}`);
     }
-    const res = exportJianyingDraftBundle({ workspace: ws, episodeId: input.episodeId, outputDir: outDir });
+    const current = deps.projects.openProject(input.projectId);
+    const problem = deps.projects.withProjectDb(input.projectId, db =>
+      exportVisualReviewProblem(current, current.dirPath, input.episodeId, { db, requireExplicitTimedReviews: true }),
+    );
+    if (problem) return { ok: false, message: problem };
+    const res = exportJianyingDraftBundle({ workspace: current, episodeId: input.episodeId, outputDir: outDir });
     deps.allowedRevealPaths.add(res.draftDir);
     return res;
   });

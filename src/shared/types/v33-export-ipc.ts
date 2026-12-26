@@ -96,6 +96,7 @@ export interface V33ExportDesktopApi {
     projectId: string;
     shotId: string;
     eventKey: string;
+    expected?: import("../timed-visual-review").TimedVisualReviewStamp;
   }) => Promise<{ ok: boolean; message: string }>;
 }
 
