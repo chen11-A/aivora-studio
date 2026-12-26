@@ -1,3 +1,4 @@
+import { isPerformanceSheetDraftDirty } from "../features/storyboard/performance-sheet-draft-state";
 import { SPEECH_STYLE_SKIPPED } from "@shared/speech-style";
 import { useRef, useState } from "react";
 import { AlertTriangle, Cpu, Lock, ShieldCheck, Sparkles, X } from "lucide-react";
@@ -86,10 +87,11 @@ function flowAction(plan: GenerationPlan | null) {
   return "export";
 }
 
-function shotEpisode(plan: GenerationPlan | null, { workspace, activeEpisodeId }: ReturnType<typeof useStudioStore.getState>) {
+function shotEpisode(plan: GenerationPlan | null, { workspace, activeEpisodeId, activeShotId, saveState }: ReturnType<typeof useStudioStore.getState>) {
   if (!plan || workspace?.project.id !== plan.projectId || !activeEpisodeId) return null;
-  return workspace.shots.some((shot) => shot.id === plan.shotId && shot.episodeId === activeEpisodeId)
-    ? activeEpisodeId : null;
+  const shots = workspace.shots.filter(shot => shot.episodeId === activeEpisodeId);
+  const selected = shots.find(shot => shot.id === activeShotId) ?? (activeShotId ? null : shots[0]);
+  return selected?.id === plan.shotId && saveState !== "saving" && saveState !== "error" ? activeEpisodeId : null;
 }
 
 export function ConfirmJobModal() {
@@ -108,23 +110,30 @@ export function ConfirmJobModal() {
   const episodeId = useStudioStore((state) => shotEpisode(plan, state));
   const action = episodeId && flowAction(plan);
   const exporting = useRef(false);
-  const [handoff, setHandoff] = useState<{ plan: GenerationPlan; message: string; busy: boolean } | null>(null);
+  const [handoff, setHandoff] = useState<{ plan: GenerationPlan; message: string; busy: boolean; directory?: string } | null>(null);
   const current = handoff?.plan === plan ? handoff : null;
 
-  async function handleFlow() {
+  async function handleFlow(openWebsite = false) {
     if (!plan || !episodeId || !action || running || exporting.current || useAiGenerationStore.getState().pendingPlan !== plan ||
         shotEpisode(plan, useStudioStore.getState()) !== episodeId) return;
+    if (isPerformanceSheetDraftDirty(plan.shotId)) {
+      setHandoff({ plan, busy: false, message: "表演单有未保存修改。请先保存，再核对本镜。" });
+      return;
+    }
+    const session = studioSessionToken();
+    let directory: string | undefined;
+    const stillCurrent = () => isCurrentStudioSession(session, plan.projectId) &&
+      !isPerformanceSheetDraftDirty(plan.shotId) && useAiGenerationStore.getState().pendingPlan === plan &&
+      shotEpisode(plan, useStudioStore.getState()) === episodeId;
     exporting.current = true;
     setHandoff({ plan, message: "", busy: true });
     let message = "导出失败，请重新打开本镜确认页后再试。";
     try {
       if (action === "prepare") {
-        const session = studioSessionToken();
         const next = await getDesktopClient().prepareGenerationPlan({
           projectId: plan.projectId, shotId: plan.shotId, kind: "video", flowExportOnly: true,
         });
-        if (!isCurrentStudioSession(session, plan.projectId) || useAiGenerationStore.getState().pendingPlan !== plan ||
-            shotEpisode(plan, useStudioStore.getState()) !== episodeId) return;
+        if (!stillCurrent()) return;
         if (next.flowExportOnly === true && next.canRun === false && next.providerSnapshotJson === "" &&
             next.projectId === plan.projectId && next.shotId === plan.shotId && next.kind === "video" &&
             (next.blockingReason || flowAction(next) === "export")) {
@@ -144,6 +153,19 @@ export function ConfirmJobModal() {
         const count = plan.visualInputs!.images.length;
         const images = count ? `${count} 张（见 ${pack.manifestFile}）` : "无";
         message = `已保存到 ${result.outputDir}。原文：${pack.promptFile}。参考图：${images}。3D 预演：${spatial[pack.spatialUse]}。`;
+        directory = result.outputDir;
+        if (!openWebsite || !stillCurrent()) return;
+        try {
+          await navigator.clipboard.writeText(plan.lockedInput.finalPrompt);
+        } catch {
+          message += " 剪贴板写入失败，未打开网页。请使用包内原文。";
+          return;
+        }
+        if (!stillCurrent()) return;
+        const launched = await getDesktopClient().openExternalUrl("https://flow.google.com/").catch(() => null);
+        message += launched?.ok
+          ? " 已复制本镜原文并请求打开 Flow。请粘贴原文，核对图片、时长、份数与点数后自行提交。"
+          : " 已复制原文，未能打开 Flow。";
       } else if (!result.ok) {
         message = result.message || "未导出本镜。";
       }
@@ -151,7 +173,7 @@ export function ConfirmJobModal() {
       // Do not echo raw IPC exceptions containing local paths.
     } finally {
       exporting.current = false;
-      setHandoff({ plan, message, busy: false });
+      setHandoff({ plan, message, busy: false, directory });
     }
   }
 
@@ -344,13 +366,19 @@ export function ConfirmJobModal() {
             <section className="rounded-xl border border-[var(--border-subtle)] p-3 space-y-2 text-[12px] text-[var(--text-secondary)]">
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <span className="font-medium text-[var(--text-primary)]">手动转交 · 本地导出免费</span>
+                <button type="button" className="btn-secondary" data-testid="open-flow-shot"
+                  disabled={running || handoff?.busy} onClick={() => void handleFlow(true)}>
+                  导出、复制原文并打开 Flow
+                </button>
                 <button type="button" className="btn-secondary" data-testid="export-flow-shot"
                   disabled={running || handoff?.busy} onClick={() => void handleFlow()}>
-                  {current?.busy ? "正在导出…" : "导出本镜到 Flow"}
+                  {current?.busy ? "正在导出…" : "只导出本镜文件"}
                 </button>
               </div>
-              <p>只保存本镜文件，不打开网页、不提交生成。请在 Flow 手动粘贴上方指令原文{activePlan.visualInputs?.images.length ? "并按清单上传包内参考图" : "（无参考图）"}，提交前核对费用。</p>
+              <p>打开网页不会上传或生成。请在 Flow 粘贴本镜原文{activePlan.visualInputs?.images.length ? "并按清单上传包内参考图" : "（无参考图）"}，提交前核对费用。</p>
               {!activePlan.visualInputs?.spatial && <p>3D 预演未带入。</p>}
+              {current?.directory && <button type="button" className="btn-secondary" data-testid="locate-flow-files"
+                onClick={() => void getDesktopClient().revealPathInFolder(current.directory!).catch(() => undefined)}>定位本镜文件</button>}
               <p>下载回片后，回到本镜选择「导入视频候选」。</p>
               {current?.message && <p role="status" className="[overflow-wrap:anywhere]">{current.message}</p>}
             </section>

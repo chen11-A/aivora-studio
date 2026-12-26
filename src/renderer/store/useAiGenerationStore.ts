@@ -13,6 +13,7 @@ import {
   type StoryPipelineActions,
   type StoryPipelineStateSlice,
 } from "./story-pipeline-actions";
+import { prepareFlowHandoff } from "./prepare-flow-handoff";
 import { isCurrentStudioSession, studioSessionToken } from "./studio-session";
 import { flushPendingSaves, useStudioStore } from "./useStudioStore";
 
@@ -48,6 +49,7 @@ type AiGenerationStore = StoryPipelineStateSlice &
       kind: "image" | "video" | "speech",
       targetRole?: import("@shared/types/jobs").ImageTargetRole,
       qualityTier?: "draft" | "final",
+      options?: { flowExportOnly: true },
     ) => Promise<void>;
     openEndFrameConfirm: (shotId: string) => Promise<void>;
     openAssetPortraitConfirm: (assetId: string) => Promise<void>;
@@ -204,12 +206,18 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       }
     },
 
-    async openGenerationConfirm(shotId, kind, targetRole, qualityTier) {
+    async openGenerationConfirm(shotId, kind, targetRole, qualityTier, options) {
       const before = useStudioStore.getState().workspace;
       const session = studioSessionToken(), sequence = ++singlePreparationSequence;
       pendingPlanSession = null;
       set({ pendingPlan: null });
       if (!before) return;
+      if (options?.flowExportOnly) {
+        if (kind !== "video" || targetRole || qualityTier) return;
+        return prepareFlowHandoff(shotId,
+          () => isCurrentStudioSession(session, before.project.id) && sequence === singlePreparationSequence,
+          (plan) => set({ pendingPlan: plan }));
+      }
       if (!(await flushEdits("打开生成确认"))) return;
       if (!isCurrentStudioSession(session, before.project.id) || sequence !== singlePreparationSequence) return;
       const ws = useStudioStore.getState().workspace;
@@ -253,7 +261,7 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
 
     async confirmRunPendingPlan(regenerateForJobId) {
       const plan = get().pendingPlan;
-      if (!plan || !plan.canRun || get().runningJob) return;
+      if (!plan || plan.flowExportOnly || !plan.canRun || get().runningJob) return;
       if (pendingPlanSession === null || !isCurrentStudioSession(pendingPlanSession, plan.projectId)) { set({ pendingPlan: null }); return; }
       const session = studioSessionToken();
       pendingPlanSession = null;

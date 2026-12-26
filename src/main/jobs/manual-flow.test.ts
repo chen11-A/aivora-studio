@@ -1,3 +1,4 @@
+import { applyMotionOnlyDistillation } from "./plan-prompt-shared";
 import { scopeHandActions } from "./scoped-video-action";
 import { buildOfflinePerformanceSheet } from "../skills/performance-sheet";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -112,6 +113,13 @@ it("keeps post-only subtitles in the local review, with one copy of each timed h
     const sheet = buildOfflinePerformanceSheet(ws, shot);
     const scoped = scopeHandActions(shot, sheet);
     expect(scoped?.postNotes).toEqual(["用结尾字幕衔接下一幕"]);
+    const anchored = applyMotionOnlyDistillation(visualPrompt, shot, "video", true, false, true);
+    expect(anchored).toContain("完整节拍，延续首帧");
+    const textOnly = applyMotionOnlyDistillation(visualPrompt, shot, "video", false, false, true);
+    expect(textOnly).not.toMatch(/字幕衔接|首帧/);
+    const trial = applyMotionOnlyDistillation(visualPrompt, shot, "video", true, true, true);
+    expect(trial).toContain("仅构图试验");
+    expect(trial).not.toMatch(/字幕衔接|延续首帧/);
     expect(scoped?.sheet.beats.map(b => b.action).join("")).not.toMatch(/保持四秒|字幕/);
     expect(scoped?.sheet.keepConstraints).toContain("手指应挡住纸边");
     expect(scopeHandActions(shot, { ...sheet, sourceMode: "ai" })).toBeNull();

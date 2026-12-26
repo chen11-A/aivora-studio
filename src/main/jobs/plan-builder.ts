@@ -320,6 +320,9 @@ export function buildGenerationPlan(params: {
   });
   if (!blockingReason && afterExt.blockingReason) blockingReason = afterExt.blockingReason;
   const promptPreview = `${basePromptPreview}${afterExt.promptSuffix}`;
+  if (performance.summary.editOnlyNotes?.some(note => promptPreview.includes(note))) {
+    blockingReason ??= "后期字幕说明仍混在视频指令中，请核对分镜原文和表演单后再试。";
+  }
   const spatial = shot?.spatialBlocking;
   const speechVoice =
     shot && input.kind === "speech" ? resolveShotSpeechVoiceId(shot, ws.assets) : "";

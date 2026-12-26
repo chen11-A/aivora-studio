@@ -57,7 +57,9 @@ async function makeRealMp4Bytes(dir: string): Promise<Buffer> {
   return Buffer.concat([Buffer.from("00000018667479706d703432", "hex"), Buffer.alloc(2048, 0x22)]);
 }
 
+const closeBeforeCleanup: Array<() => void> = [];
 afterEach(() => {
+  while (closeBeforeCleanup.length) closeBeforeCleanup.pop()!();
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -180,6 +182,7 @@ describe("Google Gemini Official All-in-One Adapter", () => {
 
     const projects = new ProjectStore(wsDir);
     const globalConfig = new GlobalConfigStore(cfgDir, mockVault);
+    closeBeforeCleanup.push(() => globalConfig.close(), () => projects.closeAll());
     const provider = globalConfig.saveProvider({
       name: "Google Gemini 官方",
       protocol: "gemini-official",
@@ -398,7 +401,10 @@ describe("Google Gemini Official All-in-One Adapter", () => {
     // F. Poll timeout -> UNKNOWN with remoteTaskId preserved -> GET-only recoverUnknownJob (no extra POST!)
     stayPendingOnFirstRun = true;
     const vidPlan2 = queue.preparePlan({ projectId: ws.project.id, shotId, kind: "video" });
-    const timedOut = await queue.confirmAndRun(vidPlan2);
+    expect(vidPlan2.priorSucceededJobId).toBe(vidRes1.job.id);
+    await expect(queue.confirmAndRun(vidPlan2)).rejects.toThrow(/相同视频请求/);
+    expect(videoPostCount).toBe(1);
+    const timedOut = await queue.confirmAndRun({ ...vidPlan2, regenerateForJobId: vidRes1.job.id });
     expect(timedOut.ok).toBe(false);
     expect(timedOut.job.status).toBe("unknown");
     expect(timedOut.job.remoteTaskId).toBe("int_vid_2");
@@ -414,8 +420,6 @@ describe("Google Gemini Official All-in-One Adapter", () => {
     expect(videoPostCount).toBe(2); // Strictly GET-only, zero duplicate POST!
     expect(videoPollCount).toBeGreaterThanOrEqual(3);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("blocks untrusted hosts / HTTP downgrade and strips x-goog-api-key across cross-origin redirects (P1 security regression)", async () => {

@@ -12,11 +12,10 @@ export function StoryboardTakeFilmstrip(props: {
   activeTake: Take | null;
   detectedDownload: ExternalDownloadEvent | null;
   assigningDownload?: boolean;
-  copiedFlow: boolean;
   resolveSrc: (mediaPath: string | null | undefined) => string | null;
   onDismissDownload: () => void;
   onAdoptDownload: (ev: ExternalDownloadEvent) => void;
-  onCopyOpenFlow: () => void;
+  onReviewFlow: () => void;
   onOpenExternalPack: () => void;
   onOpenCompare?: () => void;
   onToggleStarTake?: (take: Take) => void;
@@ -34,11 +33,10 @@ export function StoryboardTakeFilmstrip(props: {
     activeTake,
     detectedDownload,
     assigningDownload = false,
-    copiedFlow,
     resolveSrc,
     onDismissDownload,
     onAdoptDownload,
-    onCopyOpenFlow,
+    onReviewFlow,
     onOpenExternalPack,
     onOpenCompare,
     onToggleStarTake,
@@ -122,15 +120,13 @@ export function StoryboardTakeFilmstrip(props: {
               )}
               <button
                 type="button"
-                data-testid="btn-copy-open-flow"
-                onClick={onCopyOpenFlow}
-                className="aivora-pressable text-[11px] text-[var(--accent-success-text)] hover:underline flex items-center gap-1 cursor-pointer"
-                title="复制当前镜头提示词、自动监听下载目录并打开 Google Flow"
+                data-testid="btn-review-flow"
+                onClick={onReviewFlow}
+                className="aivora-pressable text-[11px] text-[var(--accent-primary-text)] hover:underline flex items-center gap-1 cursor-pointer"
+                title="先在本机核对文字和参考图，无需 API 密钥。此步不会打开网页或发送素材。"
               >
-                <span key={copiedFlow ? "ok" : "go"} className="aivora-icon-pop inline-flex">
-                  {copiedFlow ? <Check className="w-3 h-3" /> : <ExternalLink className="w-3 h-3" />}
-                </span>
-                <span>{copiedFlow ? "已复制并打开" : "复制开 Flow"}</span>
+                <ExternalLink className="w-3 h-3" />
+                <span>核对本镜并转交 Flow</span>
               </button>
               <button
                 type="button"
