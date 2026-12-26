@@ -1,3 +1,4 @@
+import { DeliveryQualification } from "../delivery/DeliveryQualification";
 import { AlertTriangle, CheckCircle2, Download, FolderOpen, Loader2, ShieldCheck, Square, X } from "lucide-react";
 
 import { ModalShell } from "../../components/ui/OverlayShell";
@@ -159,6 +160,8 @@ export function ExportModal(props: Parameters<typeof useExportModal>[0]) {
                   {preflightBadge.label}
                 </span>
               </div>
+              {deliveryTruth && <DeliveryQualification ws={workspace} truth={deliveryTruth}
+                key={workspace.project.id + deliveryTruth.snapshotDigest + optionsRecord?.revision + isHumanSignedOff + lastExportResult?.outputPath} />}
               <ExportContinuitySummaryRow workspace={workspace} episodeId={episodeId} />
               {exportMode === "formal" && (
                 <div className="flex flex-col gap-2 pt-1 border-t border-[var(--border-subtle)]">

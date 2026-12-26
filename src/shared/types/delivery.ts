@@ -61,6 +61,7 @@ export type ExportFinishingPackResult = {
 };
 
 export type EpisodeContentQcResult = {
+  verification?: { preview: boolean; formal: boolean; delivered: boolean; reason: string };
   episodeId: string;
   snapshotDigest: string;
   ok: boolean;

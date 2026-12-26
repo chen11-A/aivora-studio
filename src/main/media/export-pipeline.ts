@@ -352,7 +352,7 @@ export async function exportEpisodeToMp4(params: {
         if (qcErr instanceof MediaProcessAbortedError || signal?.aborted) throw new MediaProcessAbortedError();
         qcReport = { ...buildFailedQcReport(actualDuration, qcErr instanceof Error ? qcErr.message : String(qcErr)), snapshotDigest };
       }
-      const blockingTechErr = qcReport.issues.find((i) => i.severity === "error" || i.type === "black");
+      const blockingTechErr = qcReport.issues.find((i) => i.severity === "error" || i.type === "black" || i.type === "frame_scan_incomplete");
       if (effectiveMode === "formal" && (qcReport.status === "failed" || blockingTechErr)) {
         return {
           ok: false, exportMode: "formal", snapshotDigest, qcReport,
@@ -382,7 +382,7 @@ export async function exportEpisodeToMp4(params: {
       const rec = params.projects.withProjectDb(params.workspace.project.id, (db) =>
         beginDeliveryPublishJournal(db, {
           projectId: params.workspace.project.id, episodeId: params.episodeId, exportMode: effectiveMode,
-          outputPath: params.outputPath, outputSha256: masterSha256, snapshotDigest, contentQc, techQc: qcReport,
+          outputPath: params.outputPath, outputSha256: masterSha256, snapshotDigest, contentQc, techQc: { ...qcReport, optionsRevision: params.expectedOptionsRevision },
         }),
       );
       activeJournalId = rec.id;

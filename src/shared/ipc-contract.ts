@@ -441,7 +441,7 @@ export type AivoraDesktopApi = AivoraV22DesktopApi & AivoraV23DesktopApi & V24De
   }>;
   loadDeliveryQueue: (projectId: string) => Promise<DeliveryQueueView | null>;
   runMultiEpisodeDelivery: (input: RunMultiEpisodeDeliveryInput) => Promise<RunMultiEpisodeDeliveryResult>;
-  runEpisodeContentQc: (input: { projectId: string; episodeId: string; humanSignedOff?: boolean }) => Promise<EpisodeContentQcResult>;
+  runEpisodeContentQc: (input: { projectId: string; episodeId: string; humanSignedOff?: boolean; verifyDelivery?: boolean }) => Promise<EpisodeContentQcResult>;
   signOffEpisodeReview: (input: import("./dialogue-listening").EpisodeReviewInput) => Promise<{ ok: boolean; snapshotDigest: string; workspace?: ProjectWorkspace; message: string }>;
   getBudgetOverview: (projectId: string) => Promise<ProjectBudgetOverview>;
   setProjectBudgetCap: (input: SetProjectBudgetCapInput) => Promise<BudgetSummaryView>;

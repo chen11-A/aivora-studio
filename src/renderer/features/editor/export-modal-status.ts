@@ -56,10 +56,10 @@ export function deriveExportModalStatus(input: {
     (issue) => issue.reason !== "有对白未配音" && issue.reason !== "仍为占位画板",
   );
   const formalHardBlocked =
-    exportMode === "formal" && (formalBlockedByPlaceholder || hardFormalIssues.length > 0);
+    exportMode === "formal" && (deliveryTruth?.canFormalDeliver === false || formalBlockedByPlaceholder || hardFormalIssues.length > 0);
   const formalBlockedBySignOff = exportMode === "formal" && !isHumanSignedOff;
   const hardBlocked =
-    !readiness.canExport || !ffReady || preflightBlocking.length > 0 || formalHardBlocked;
+    deliveryTruth?.canPreviewExport === false || !readiness.canExport || !ffReady || preflightBlocking.length > 0 || formalHardBlocked;
   const blocked = hardBlocked || formalBlockedBySignOff;
 
   let badge: ExportModalStatusSummary["badge"];
@@ -72,6 +72,8 @@ export function deriveExportModalStatus(input: {
       tone: "danger",
       label: `含 ${deliveryTruth?.svgPlaceholderCount ?? 0} 镜占位画板（可切「快速试片」）`,
     };
+  } else if (deliveryTruth && (!deliveryTruth.canPreviewExport || (exportMode === "formal" && !deliveryTruth.canFormalDeliver))) {
+    badge = { tone: "danger", label: deliveryTruth.reason };
   } else if (!readiness.canExport) {
     badge = { tone: "danger", label: "缺少可用画面，暂无法导出" };
   } else if (preflightBlocking.length > 0) {

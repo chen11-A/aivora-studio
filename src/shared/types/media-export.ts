@@ -59,6 +59,7 @@ export type ExportQcIssue = {
 export type ExportQcStatus = "passed" | "issues" | "skipped" | "failed";
 
 export type ExportQcReport = {
+  optionsRevision?: number;
   status: ExportQcStatus;
   ok: boolean;
   skipped?: boolean;

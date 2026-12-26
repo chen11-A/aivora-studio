@@ -1,3 +1,4 @@
+import { DeliveryQualification } from "./DeliveryQualification";
 import { captureWorkspaceReply } from "../../store/studio-session";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -182,7 +183,7 @@ export function DeliveryStage() {
   }
   const eligibilityLabel = (truth: { eligibility: string; formallyDelivered: boolean }) =>
     truth.formallyDelivered
-      ? "已正式交付"
+      ? "有正式记录，待核文件"
       : truth.eligibility === "deliverable"
         ? "可交付"
         : truth.eligibility === "preview_only"
@@ -265,7 +266,7 @@ export function DeliveryStage() {
           <button
             type="button"
             data-testid="delivery-primary-export"
-            disabled={exportRunning || orderedSelectedIds.length === 0}
+            disabled={exportRunning || !orderedSelectedIds.length || orderedSelectedIds.some(id => !episodeCards.find(c => c.ep.id === id)?.truth.canPreviewExport)}
             onClick={() => void handleRunMultiEpisodeDelivery()}
             className="btn-primary h-8 px-3 text-[12px]"
           >
@@ -356,7 +357,7 @@ export function DeliveryStage() {
                                   : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
                             }`}
                           >
-                            {qItem.status === "completed" ? "已导出" : qItem.status === "failed" ? "导出失败" : "待处理"}
+                            {qItem.status === "completed" ? qItem.snapshotDigest !== card.truth.snapshotDigest ? "旧版记录" : qItem.exportMode === "formal" ? "正式记录" : "试片记录" : qItem.status === "failed" ? "导出失败" : "待处理"}
                           </span>
                         )}
                       </div>
@@ -412,6 +413,8 @@ export function DeliveryStage() {
                   {activePreviewCard.shots.length} 镜 · {activePreviewCard.totalSec}s
                 </span>
               </div>
+                <DeliveryQualification ws={workspace} truth={activePreviewCard.truth}
+                key={projectId + activePreviewCard.truth.snapshotDigest + activePreviewCard.truth.humanReviewed + queueState?.updatedAt + session.settingsDrawerOpen} />
               <div className="flex-1 min-h-0 flex items-center justify-center bg-[var(--bg-surface)] rounded-xl border border-[var(--border-subtle)] overflow-hidden">
                 {previewSrc && isVideoMediaPath(previewTake?.mediaPath) ? (
                   <video

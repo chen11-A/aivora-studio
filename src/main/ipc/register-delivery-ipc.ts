@@ -1,3 +1,4 @@
+import { verifyDeliveryStatus } from "../media/verify-delivery";
 import { deliveryIntegrityProblem } from "../media/delivery-integrity";
 import { listeningIssue, listeningShots, type EpisodeReviewInput } from "../../shared/dialogue-listening";
 import { resolveActiveVisualTake, resolveEffectiveSpeechTake } from "../../shared/media-selection";
@@ -160,17 +161,18 @@ export function registerDeliveryIpcHandlers(deps: DeliveryIpcDeps): void {
 
   handle(
     IPC_CHANNELS.DELIVERY_RUN_CONTENT_QC,
-    (input: { projectId: string; episodeId: string; humanSignedOff?: boolean }): EpisodeContentQcResult => {
+    (input: { projectId: string; episodeId: string; humanSignedOff?: boolean; verifyDelivery?: boolean }): EpisodeContentQcResult => {
       const ws = deps.projects.openProject(input.projectId);
       const digest = computeEpisodeExportSnapshotDigest(ws, input.episodeId);
       const persistedSignedOff = deps.projects.withProjectDb(input.projectId, (db) =>
         hasEpisodeReviewSignOff(db, input.episodeId, digest),
       );
-      return runEpisodeContentAndSubtitleQc({
+      const report = runEpisodeContentAndSubtitleQc({
         workspace: ws,
         episodeId: input.episodeId,
         humanSignedOff: persistedSignedOff,
       });
+      return input.verifyDelivery ? { ...report, verification: verifyDeliveryStatus(deps.projects, ws, report) } : report;
     },
   );
 
