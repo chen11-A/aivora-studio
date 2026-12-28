@@ -13,8 +13,10 @@ export function TimelinePreviewMedia(props: {
   const sync = () => {
     const el = ref.current;
     if (!el) return;
-    el.playbackRate = props.segment.playbackRate;
-    el.volume = Math.max(0, Math.min(1, props.volume ?? 1));
+    const nextRate = props.segment.playbackRate;
+    if (el.playbackRate !== nextRate) el.playbackRate = nextRate;
+    const nextVol = Math.max(0, Math.min(1, props.volume ?? 1));
+    if (Math.abs(el.volume - nextVol) > 0.0005) el.volume = nextVol;
     // trimOut is exclusive. Use the actual decoded frame PTS supplied by main, even when
     // the source continues after the selection or uses a variable frame rate.
     // A rounded PTS can land just before the last frame. Keep paused seeks
@@ -32,8 +34,11 @@ export function TimelinePreviewMedia(props: {
       if (enteringHold || Math.abs(el.currentTime - target) > tolerance) el.currentTime = target;
       if (enteringHold) heldFrameRef.current = { src: props.src, target };
     }
-    if (props.playing && !position.inFreezeTail) void el.play().catch(() => undefined);
-    else el.pause();
+    if (props.playing && !position.inFreezeTail) {
+      if (el.paused) void el.play().catch(() => undefined);
+    } else if (!el.paused || enteringHold || !props.playing) {
+      el.pause();
+    }
   };
   useEffect(sync, [props.src, props.playing, props.segment, props.timeSec, props.volume]);
   return props.isVideo
@@ -60,10 +65,14 @@ export function TimelinePreviewSpeech(props: {
     const local = Math.max(0, props.timeSec - baseStart);
     const target = (props.segment.speechOffsetSec ?? 0) + local;
     const ended = props.segment.spokenDurationSec != null && local >= props.segment.spokenDurationSec;
-    el.volume = Math.max(0, Math.min(1, props.volume));
+    const nextVol = Math.max(0, Math.min(1, props.volume));
+    if (Math.abs(el.volume - nextVol) > 0.0005) el.volume = nextVol;
     if (el.readyState >= 1 && !ended && Math.abs(el.currentTime - target) > (props.playing ? 0.12 : 0.005)) el.currentTime = target;
-    if (props.playing && !ended) void el.play().catch(() => undefined);
-    else el.pause();
+    if (props.playing && !ended) {
+      if (el.paused) void el.play().catch(() => undefined);
+    } else if (!el.paused || ended || !props.playing) {
+      el.pause();
+    }
   };
   useEffect(sync, [props.src, props.playing, props.segment, props.timeSec, props.volume, props.audioStartSec]);
   return <audio ref={ref} src={props.src} onLoadedMetadata={sync} />;
@@ -81,11 +90,15 @@ export function TimelinePreviewPreservedAudio(props: {
     const span = Math.max(0, props.preserved.trimOutSec - props.preserved.trimInSec);
     const active = local >= props.preserved.offsetSec && local < props.preserved.offsetSec + span / rate;
     const target = Math.min(props.preserved.trimOutSec, props.preserved.trimInSec + Math.max(0, local - props.preserved.offsetSec) * rate);
-    el.playbackRate = rate;
-    el.volume = Math.max(0, Math.min(1, props.volume));
+    if (el.playbackRate !== rate) el.playbackRate = rate;
+    const nextVol = Math.max(0, Math.min(1, props.volume));
+    if (Math.abs(el.volume - nextVol) > 0.0005) el.volume = nextVol;
     if (el.readyState >= 1 && active && Math.abs(el.currentTime - target) > (props.playing ? 0.12 : 0.005)) el.currentTime = target;
-    if (props.playing && active) void el.play().catch(() => undefined);
-    else el.pause();
+    if (props.playing && active) {
+      if (el.paused) void el.play().catch(() => undefined);
+    } else if (!el.paused || !active || !props.playing) {
+      el.pause();
+    }
   };
   useEffect(sync, [props.src, props.playing, props.preserved, props.segment, props.timeSec, props.volume]);
   return <audio ref={ref} src={props.src} onLoadedMetadata={sync} />;

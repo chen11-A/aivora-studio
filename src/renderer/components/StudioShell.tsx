@@ -346,7 +346,7 @@ export function StudioShell(props: Parameters<typeof useStudioShell>[0] & { demo
         <div className={props.demo ? "flex items-center gap-1 sm:gap-3 min-w-0" : "flex items-center gap-3 min-w-0"}>
           {props.demo && (
             <span role="status" data-testid="demo-loss-notice"
-              className="shrink-0 whitespace-nowrap rounded px-1 leading-[13px] text-[var(--accent-amber-ink)] bg-[var(--accent-amber-soft)]">
+              className="shrink-0 whitespace-nowrap rounded px-1 text-[9px] leading-[13px] sm:text-[11px] sm:leading-normal text-[var(--accent-amber-ink)] bg-[var(--accent-amber-soft)]">
               浏览器演示<span className="hidden sm:inline"> · </span><span className="block sm:inline">关闭后修改会丢失</span>
             </span>
           )}

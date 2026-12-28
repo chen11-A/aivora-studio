@@ -117,4 +117,29 @@ describe("v3.2 P0-2: First-last feasibility anti-crossfade check & mode-specific
     expect(headered).toContain("参考图1");
     expect(headered).toContain("参考图2");
   });
+
+  it("strips static appearance preamble from confirmed first_frame/first_last video prompts while preserving lighting and multimodal_ref", () => {
+    const ws = makeWs({
+      videoGenMode: "first_frame",
+      visualPrompt: "林晚转身推开木门走向雨夜石阶",
+    });
+    const bloated = [
+      "横屏 16:9 构图。",
+      "统一画风：电影写实。",
+      "锁定参考设定：角色「林晚」：24岁插画师，浅灰风衣，瓜子脸；场景「晚照书店」：老街木结构书店。",
+      "场次光影与光学基调：室内暖黄钨丝主光。",
+      "景别：中景，运镜：固定。",
+      "林晚转身推开木门走向雨夜石阶",
+    ].join("\n");
+
+    const slimmedI2V = applyMotionOnlyDistillation(bloated, ws.shots[0]!, "video", true, false, false, "first_frame", false);
+    expect(slimmedI2V).not.toContain("锁定参考设定");
+    expect(slimmedI2V).not.toContain("统一画风");
+    expect(slimmedI2V).not.toContain("横屏 16:9 构图");
+    expect(slimmedI2V).toContain("场次光影与光学基调：室内暖黄钨丝主光");
+    expect(slimmedI2V).toContain("林晚转身推开木门走向雨夜石阶");
+
+    const keptMultiRef = applyMotionOnlyDistillation(bloated, ws.shots[0]!, "video", true, false, false, "multimodal_ref", false);
+    expect(keptMultiRef).toContain("锁定参考设定");
+  });
 });

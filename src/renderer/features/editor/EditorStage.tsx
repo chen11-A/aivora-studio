@@ -99,10 +99,15 @@ export function EditorStage() {
     }
   }, [previewPlan.timeline, playback, effectiveEpId, storeActiveShotId]);
 
+  const lastSavedPlayheadRef = useRef<{ shotId: string; savedAt: number }>({ shotId: "", savedAt: 0 });
   useEffect(() => {
-    if (reply.active() && workspace && previewPlan.synced && playback.activeSegment && !restoringShotRef.current && initialFocusSyncedEpRef.current === effectiveEpId)
-      savePlayhead(workspace.project.id, effectiveEpId, playback.activeSegment.shot.id, playback.offsetInShotSec, selectedInspectorShotId ?? undefined);
-  }, [workspace, effectiveEpId, previewPlan.synced, selectedInspectorShotId, playback.activeSegment, playback.offsetInShotSec]);
+    if (!reply.active() || !workspace || !previewPlan.synced || !playback.activeSegment || restoringShotRef.current || initialFocusSyncedEpRef.current !== effectiveEpId) return;
+    const shotId = playback.activeSegment.shot.id;
+    const now = performance.now();
+    if (playback.playing && lastSavedPlayheadRef.current.shotId === shotId && now - lastSavedPlayheadRef.current.savedAt < 1000) return;
+    lastSavedPlayheadRef.current = { shotId, savedAt: now };
+    savePlayhead(workspace.project.id, effectiveEpId, shotId, playback.offsetInShotSec, selectedInspectorShotId ?? undefined);
+  }, [workspace, effectiveEpId, previewPlan.synced, selectedInspectorShotId, playback.activeSegment, playback.offsetInShotSec, playback.playing]);
 
   const activeStage = useStudioStore((s) => s.activeStage);
   useEffect(() => {

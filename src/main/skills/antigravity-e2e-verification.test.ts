@@ -235,6 +235,10 @@ console.log(JSON.stringify({ status: "SUCCESS", structured_output }));
         apiKey: "ark-key",
         enabled: true,
       });
+      for (const prov of [imgProv, vidProv]) {
+        const catalog = globalConfig.getProviderCredentials(prov.id, "catalog")!;
+        expect(globalConfig.saveProviderModelsIfUnchanged(catalog, prov.models)).toBe(true);
+      }
       globalConfig.updateRouting({
         script: null,
         image: { source: "provider", sourceId: imgProv.id, modelId: "gpt-image-1" },

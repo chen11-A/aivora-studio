@@ -22,6 +22,18 @@ export function resolveSpatialGuideImagePath(shot: Shot | null | undefined, kind
   return shot.spatialBlocking?.bakedFirstFramePath ?? null;
 }
 
+const STATIC_I2V_PREAMBLE_LINE =
+  /^(?:横屏 16:9 构图。|竖屏 9:16 构图。|统一画风：.*|锁定参考设定：.*|景别：.*，运镜：.*。)$/;
+
+function stripStaticVideoPreamble(prompt: string): string {
+  const kept = prompt
+    .split("\n")
+    .filter((line) => !STATIC_I2V_PREAMBLE_LINE.test(line.trim()))
+    .join("\n")
+    .trim();
+  return kept || prompt;
+}
+
 /** With a confirmed first frame, video prompts keep only motion/camera intent (appearance is already in the image). */
 export function applyMotionOnlyDistillation(finalPrompt: string, shot: Shot | null | undefined, kind: string, hasConfirmedFirstFrame: boolean, compositionTrial = false, coveredByBeats = false,
   videoGenMode?: string, hasEndFrame = false, sheetReady = false): string {
@@ -29,18 +41,21 @@ export function applyMotionOnlyDistillation(finalPrompt: string, shot: Shot | nu
   const source = shot.visualPrompt.trim() || shot.title;
   const trial = compositionTrial ? "【仅构图试验】首帧为占位示意，仅验证机位、站位和运动，不能据此确定角色身份或造型。\n" : "";
   const bridge = videoGenMode === "first_last" && hasConfirmedFirstFrame && hasEndFrame && !compositionTrial;
-  if (source && coveredByBeats && finalPrompt.includes(source)) {
+  const slimmed = hasConfirmedFirstFrame && !compositionTrial && videoGenMode !== "multimodal_ref"
+    ? stripStaticVideoPreamble(finalPrompt)
+    : finalPrompt;
+  if (source && coveredByBeats && slimmed.includes(source)) {
     const anchor = hasConfirmedFirstFrame && !compositionTrial ? "，延续首帧可见主体的位置、遮挡关系与光影。" : "。";
     const intent = "手部动作依照下方完整节拍" + anchor + "保持取景范围，画外人物状态不需要另切镜头或抬镜露脸。整镜时长 " + shot.durationSec + " 秒。";
-    return trial + finalPrompt.replace(source, bridge ? compileFirstLastBridgePrompt({
+    return trial + slimmed.replace(source, bridge ? compileFirstLastBridgePrompt({
       visualPrompt: intent, cameraMove: shot.cameraMove,
     }) : intent);
   }
-  if (!hasConfirmedFirstFrame || trial || !source || !finalPrompt.includes(source)) return trial + finalPrompt;
+  if (!hasConfirmedFirstFrame || trial || !source || !slimmed.includes(source)) return trial + slimmed;
   if (videoGenMode === "multimodal_ref") return finalPrompt;
   if (bridge) {
     const sheet = sheetReady ? shot.performanceSheet : null;
-    return finalPrompt.replace(source, compileFirstLastBridgePrompt({
+    return slimmed.replace(source, compileFirstLastBridgePrompt({
       visualPrompt: source, cameraMove: shot.cameraMove, durationSec: shot.durationSec,
       openingState: sheet?.openingState, endingState: sheet?.endingState,
     }));
@@ -51,7 +66,7 @@ export function applyMotionOnlyDistillation(finalPrompt: string, shot: Shot | nu
     durationSec: shot.durationSec,
     hasLockedFirstFrame: true,
   });
-  return distilled ? finalPrompt.replace(source, distilled) : finalPrompt;
+  return distilled ? slimmed.replace(source, distilled) : slimmed;
 }
 
 /**

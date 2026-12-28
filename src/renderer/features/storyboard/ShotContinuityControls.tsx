@@ -212,6 +212,37 @@ export function ShotContinuityControls(props: {
         </Suspense>
       )}
 
+      {!open && (shotIndex > 0 || !currentShot.endFrameMediaPath) && (
+        <div className="grid grid-cols-2 gap-1.5" data-testid="pixel-continuity-shortcuts">
+          {shotIndex > 0 && (
+            <button
+              type="button"
+              data-testid="btn-quick-prev-tail"
+              disabled={busy || currentShot.locked}
+              onClick={() => void handleExtractPrevTail()}
+              title="从上一镜真实视频抽取末帧作本镜首帧，像素级对齐衣袖/光影/机位"
+              className="aivora-pressable h-7 px-2 rounded-lg bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-primary)] inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <Clapperboard className="w-3 h-3 text-[var(--accent-primary-text)] shrink-0" />
+              <span className="truncate">接上镜尾帧</span>
+            </button>
+          )}
+          {!currentShot.endFrameMediaPath && (
+            <button
+              type="button"
+              data-testid="btn-quick-end-frame"
+              disabled={busy || currentShot.locked}
+              onClick={() => void openEndFrameConfirm(currentShot.id)}
+              title="先用图像模型锁定本镜收镜终点图，再走首尾帧桥接防止视频后半段跑偏"
+              className={`aivora-pressable h-7 px-2 rounded-lg bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-primary)] inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50 ${shotIndex === 0 ? "col-span-2" : ""}`}
+            >
+              <Sparkles className="w-3 h-3 text-[var(--accent-primary-text)] shrink-0" />
+              <span className="truncate">AI 锁尾帧防跑偏</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {(!open || mode !== "multimodal_ref") && (
         <button
           type="button"
