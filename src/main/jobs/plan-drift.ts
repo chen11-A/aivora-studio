@@ -19,13 +19,11 @@ import {
   resolveShotSpeechVoiceId,
 } from "../../shared/media-selection";
 import { preparePerformanceSheet } from "./plan-performance-sheet";
-import {
-  buildShotEndFramePrompt,
-  compileEffectiveNegativePrompt,
-} from "../../shared/prompt-compiler";
+import { compileEffectiveNegativePrompt } from "../../shared/prompt-compiler";
 import {
   applyMotionOnlyDistillation,
   applyMultiRefSlotHeader,
+  buildEffectiveEndFramePrompt,
   resolveSpatialGuideImagePath,
 } from "./plan-prompt-shared";
 import type { ProjectWorkspace } from "../../shared/types/domain";
@@ -218,7 +216,7 @@ export function detectGenerationPlanDrift(
   const promptWithoutSpec = specSuffix && locked.finalPrompt.endsWith(specSuffix)
     ? locked.finalPrompt.slice(0, -specSuffix.length) : locked.finalPrompt;
   if (isEndFrameImage) {
-    const curEndPrompt = buildShotEndFramePrompt(ws, shot);
+    const curEndPrompt = buildEffectiveEndFramePrompt(ws, shot, curSpatialGuideImagePath);
     if (curEndPrompt !== promptWithoutSpec.split("\n[本镜连戏编译]")[0]) reasons.push("尾帧提示词");
   } else {
     const lockedBasePrompt =

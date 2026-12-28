@@ -53,6 +53,7 @@ export function ShotInspector(props: {
   const openGenerationConfirm = useAiGenerationStore((s) => s.openGenerationConfirm);
 
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [toolboxOpen, setToolboxOpen] = useState(false);
 
   function toggleShotAsset(asset: Asset) {
     if (!currentShot) return;
@@ -400,7 +401,23 @@ export function ShotInspector(props: {
           </div>
 
           <ShotContinuityControls key={currentShot.id} currentShot={currentShot} shotIndex={shotIndex} />
-          {workspace && <ShotV3ActionsPanel workspace={workspace} shot={currentShot} />}
+          {workspace && (
+            <div className="border-t border-[var(--border-subtle)] pt-2 flex flex-col gap-1.5">
+              <button
+                type="button"
+                data-testid="toggle-v3-toolbox"
+                onClick={() => setToolboxOpen((v) => !v)}
+                className="aivora-pressable w-full flex items-center justify-between text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer py-0.5"
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
+                  <span>精修 · 质检 · 局部重绘工具箱</span>
+                </span>
+                <span className="text-[10px] text-[var(--text-muted)]">{toolboxOpen ? "收起" : "展开"}</span>
+              </button>
+              {toolboxOpen && <ShotV3ActionsPanel workspace={workspace} shot={currentShot} />}
+            </div>
+          )}
           <ShotAdvancedPromptBox currentShot={currentShot} open={advancedOpen} onToggle={() => setAdvancedOpen((v) => !v)} />
         </div>
       )}

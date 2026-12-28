@@ -30,6 +30,7 @@ import { useFinalizedPreviewTimeline } from "./useFinalizedPreviewTimeline";
 import { useTimelinePlayback } from "./useTimelinePlayback";
 
 const EMPTY_SEAM_AUDITS: SeamContinuityAudit[] = [];
+const RETURN_NAN = () => Number.NaN;
 
 export function EditorStage() {
   const reply = captureWorkspaceReply();
@@ -136,10 +137,16 @@ export function EditorStage() {
     return playheadShot;
   }, [selectedInspectorShotId, epShots, playheadShot]);
   const currentTrim = useMemo(() => (currentShot ? resolveShotTrimWindow(currentShot) : null), [currentShot]);
-  const currentTake = workspace && playheadShot ? workspace.takes.find((t) => t.id === playback.activeSegment?.visualTakeId) ?? null : null;
+  const takeById = useMemo(
+    () => (workspace ? new Map(workspace.takes.map((t) => [t.id, t])) : new Map<string, (typeof workspace extends null ? never : NonNullable<typeof workspace>["takes"][number])>()),
+    [workspace],
+  );
+  const currentTake = playheadShot && playback.activeSegment?.visualTakeId
+    ? (takeById.get(playback.activeSegment.visualTakeId) ?? null)
+    : null;
   const currentSpeech =
-    workspace && currentShot
-      ? workspace.takes.find((t) => t.id === currentShot.selectedSpeechTakeId) ?? null
+    currentShot?.selectedSpeechTakeId
+      ? (takeById.get(currentShot.selectedSpeechTakeId) ?? null)
       : null;
   const bgmAsset = workspace?.project.bgmAssetId
     ? (workspace.assets.find((a) => a.id === workspace.project.bgmAssetId) ?? null)
@@ -294,6 +301,14 @@ export function EditorStage() {
     workspace, episodeId: effectiveEpId, timeline: syncedTimeline, playback, clearSelection,
     inspectorShotId: currentShot?.id, active: activeStage === "editor" && !feedbackAnchor,
   });
+  const timelineActionRef = useRef({ clearSelection, seekToTime: playback.seekToTime, pause: playback.pause, setSrtRippleEnabled: actions.setSrtRippleEnabled });
+  timelineActionRef.current = { clearSelection, seekToTime: playback.seekToTime, pause: playback.pause, setSrtRippleEnabled: actions.setSrtRippleEnabled };
+  const handleToggleSrtRipple = useCallback(() => timelineActionRef.current.setSrtRippleEnabled((v) => !v), []);
+  const handleResizeTimelineHeight = useCallback((dy: number) => setTimelineHeightPx((h) => Math.max(196, Math.min(360, h + dy))), []);
+  const handleSelectClipShot = useCallback((shotId: string) => { timelineActionRef.current.clearSelection(); setSelectedInspectorShotId(shotId); }, []);
+  const handleTimelineSeek = useCallback((sec: number, motion?: "glide" | "instant") => { timelineActionRef.current.clearSelection(); timelineActionRef.current.seekToTime(sec, motion); }, []);
+  const handleScrubStart = useCallback(() => timelineActionRef.current.pause(), []);
+
   if (!workspace || !readiness) return null;
   const isPortrait = workspace.project.aspectRatio === "9:16";
   const foundIdx = currentShot ? epShots.findIndex((s) => s.id === currentShot.id) : -1;
@@ -413,7 +428,7 @@ export function EditorStage() {
           currentSpeech={currentSpeech}
           activeSegmentStartSec={currentShot === playheadShot ? playback.activeSegment?.startSec ?? 0 :
             playback.segments.find((seg) => seg.shot.id === currentShot?.id)?.startSec ?? 0}
-          getOffsetInShotSec={currentShot?.id === playheadShot?.id ? actions.getOffsetInShotSec : () => NaN}
+          getOffsetInShotSec={currentShot?.id === playheadShot?.id ? actions.getOffsetInShotSec : RETURN_NAN}
           activeEpisodeCueIdx={activeEpisodeCueIdx}
           totalSec={playback.totalSec}
           episodeColorGrade={episodeColorGrade}
@@ -443,13 +458,13 @@ export function EditorStage() {
         bgmAsset={bgmAsset} bgmVolumeDb={workspace.project.bgmVolumeDb}
         bgmCues={effectiveBgmCues} episodeSubtitleCues={staleEpisodeSrt ? undefined : activeEpisode?.subtitleCues} musicAssets={musicAssets} selectedCueId={selectedCueId}
         srtRippleEnabled={actions.srtRippleEnabled}
-        onToggleSrtRipple={() => actions.setSrtRippleEnabled((v) => !v)}
-        onResizeHeightDelta={(dy) => setTimelineHeightPx((h) => Math.max(196, Math.min(360, h + dy)))}
+        onToggleSrtRipple={handleToggleSrtRipple}
+        onResizeHeightDelta={handleResizeTimelineHeight}
         heightPx={timelineHeightPx}
         onSelectBgmCue={handleSelectBgmCue}
-        onSelectClipShot={(shotId) => { clearSelection(); setSelectedInspectorShotId(shotId); }}
-        onSeekTime={(sec, motion) => { clearSelection(); playback.seekToTime(sec, motion); }}
-        onScrubStart={playback.pause}
+        onSelectClipShot={handleSelectClipShot}
+        onSeekTime={handleTimelineSeek}
+        onScrubStart={handleScrubStart}
         onTrimShot={actions.onTrimShot}
         onRollTrimShots={actions.onRollTrimShots}
         onUpdateActionSfxCues={actions.onUpdateActionSfxCues}

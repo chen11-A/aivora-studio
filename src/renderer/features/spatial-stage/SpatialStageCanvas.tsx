@@ -7,10 +7,10 @@ import {
   buildActorRig,
   buildTerrainGeometry,
   computeBlockingStructureKey,
-  interpolateSpatialStageAt,
   renderSoftwareFallback3dFrame,
   type BuiltStageRefs,
 } from "./spatial-scene-builders";
+import { encodeSpatialPassFrameDataUrl, renderWebglSpatialPassFrame } from "./spatial-pass-renderer";
 import { disposeObject3DTree, populateSceneWorldLayer } from "./spatial-world-loaders";
 import { updateTopdownCameraView } from "./spatial-camera-gizmo";
 import {
@@ -19,7 +19,6 @@ import {
   applyViewfinderFlyStep,
   createDynamicDepthMaterial,
   hitTestTopdownHandle,
-  updateDynamicDepthRange,
   type TopdownDragTarget,
 } from "./spatial-viewport-controls";
 
@@ -27,7 +26,7 @@ export type SpatialStageViewMode = "camera" | "topdown";
 export type EditableKeyframeEdge = "start" | "end";
 
 export type SpatialStageCanvasHandle = {
-  captureSequence: (opts: { fps: number; durationSec: number }) => {
+  captureSequence: (opts: { fps: number; durationSec: number; renderPassOverride?: SpatialRenderPass }) => {
     framesDataUrls: string[];
     firstFrameDataUrl: string;
     lastFrameDataUrl: string;
@@ -241,38 +240,30 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
       }
 
       const isTopDown = viewMode === "topdown";
-      const isDepth = previewRenderPass === "depth" && !isTopDown;
-      const isComposite = previewRenderPass === "backdrop_composite";
-
       const camGizmo = cameraGizmoRef.current;
       if (camGizmo) {
         camGizmo.visible = isTopDown;
         if (isTopDown) topHalfHRef.current = updateTopdownCameraView(camGizmo, topCam, blocking, width / height);
       }
 
-      interpolateSpatialStageAt(refs, shotCam, blocking, playProgress, isDepth, isTopDown);
-      // 透明阴影捕捉面：在「场景背景合成」通道隐藏深灰 3D 地板，避免与 2D 场景地面透视打架
-      const showBackdropFloor = isComposite && Boolean(sceneImageUrl) && !isTopDown;
-      refs.terrainGroup.visible = !showBackdropFloor;
-      refs.shadowCatcher.visible = showBackdropFloor;
-      // 修复缺陷 1：Z-Depth 通道保留已加载的外部 3D 世界（GLB / 真深度网格 / 点云），不再强制隐藏！
-      const hasWorldAsset = Boolean(worldAssetUrl);
-      refs.worldLayerGroup.visible = isTopDown || isComposite || (isDepth && hasWorldAsset);
-      refs.gizmoGroup.visible = !isDepth;
-      if (isDepth && depthMat) {
-        updateDynamicDepthRange(depthMat, blocking, shotCam);
-        refs.scene.overrideMaterial = depthMat;
-      } else {
-        refs.scene.overrideMaterial = null;
-      }
-      refs.scene.background = new THREE.Color(isDepth ? 0x050505 : 0x0b1220);
-
-      webglRef.current.render(refs.scene, isTopDown ? topCam : shotCam);
-      refs.scene.overrideMaterial = null;
+      renderWebglSpatialPassFrame({
+        renderer: webglRef.current,
+        refs,
+        shotCam,
+        activeCam: isTopDown ? topCam : shotCam,
+        depthMat,
+        blocking,
+        tNorm: playProgress,
+        pass: previewRenderPass,
+        isTopDown,
+        sceneImageUrl,
+        worldAssetUrl,
+        showGizmos: true,
+      });
     }, [blocking, previewRenderPass, playProgress, viewMode, softwareMode, width, height, worldLoadTick, sceneImageUrl, worldAssetUrl]);
 
     useImperativeHandle(ref, () => ({
-      captureSequence: ({ fps, durationSec }) => {
+      captureSequence: ({ fps, durationSec, renderPassOverride }) => {
         const canvas = canvasRef.current;
         const refs = stageRefs.current;
         const shotCam = shotCamRef.current;
@@ -283,48 +274,54 @@ export const SpatialStageCanvas = forwardRef<SpatialStageCanvasHandle, Props>(
         const totalFrames = Math.max(8, Math.min(360, Math.round(fps * Math.max(1, Math.min(15, durationSec)))));
         const framesDataUrls: string[] = [];
 
-        const isDepth = blocking.renderPass === "depth";
-        const isComposite = blocking.renderPass === "backdrop_composite";
-        const showBackdropFloor = isComposite && Boolean(sceneImageUrl);
-        refs.terrainGroup.visible = !showBackdropFloor;
-        refs.shadowCatcher.visible = showBackdropFloor;
-        refs.worldLayerGroup.visible = isComposite || (isDepth && Boolean(worldAssetUrl));
-        refs.gizmoGroup.visible = false;
+        const effectivePass = renderPassOverride ?? blocking.renderPass;
+        const effectiveBlocking = effectivePass === blocking.renderPass ? blocking : { ...blocking, renderPass: effectivePass };
         if (cameraGizmoRef.current) cameraGizmoRef.current.visible = false;
-        refs.scene.overrideMaterial = isDepth && depthMat ? depthMat : null;
-        refs.scene.background = new THREE.Color(isDepth ? 0x050505 : 0x0b1220);
+        const cannyScratch = effectivePass === "canny" && typeof document !== "undefined" ? document.createElement("canvas") : null;
 
         for (let i = 0; i < totalFrames; i += 1) {
           const t = totalFrames <= 1 ? 0 : i / (totalFrames - 1);
           if (softwareMode || !webglRef.current) {
             const ctx = canvas.getContext("2d");
-            if (ctx) renderSoftwareFallback3dFrame(ctx, width, height, blocking, t);
+            if (ctx) renderSoftwareFallback3dFrame(ctx, width, height, effectiveBlocking, t);
+            framesDataUrls.push(canvas.toDataURL("image/jpeg", 0.9));
           } else {
-            interpolateSpatialStageAt(refs, shotCam, blocking, t, isDepth, false);
-            if (isDepth && depthMat) updateDynamicDepthRange(depthMat, blocking, shotCam);
-            webglRef.current.render(refs.scene, shotCam);
+            renderWebglSpatialPassFrame({
+              renderer: webglRef.current,
+              refs,
+              shotCam,
+              activeCam: shotCam,
+              depthMat,
+              blocking: effectiveBlocking,
+              tNorm: t,
+              pass: effectivePass,
+              isTopDown: false,
+              sceneImageUrl,
+              worldAssetUrl,
+              showGizmos: false,
+            });
+            framesDataUrls.push(encodeSpatialPassFrameDataUrl(canvas, effectivePass, width, height, cannyScratch));
           }
-          framesDataUrls.push(canvas.toDataURL("image/jpeg", 0.9));
         }
 
         // Restore live viewport
         const liveTopDown = viewMode === "topdown";
-        const liveDepth = previewRenderPass === "depth" && !liveTopDown;
-        const liveComposite = previewRenderPass === "backdrop_composite";
-        const liveBackdropFloor = liveComposite && Boolean(sceneImageUrl) && !liveTopDown;
-        refs.terrainGroup.visible = !liveBackdropFloor;
-        refs.shadowCatcher.visible = liveBackdropFloor;
-        refs.worldLayerGroup.visible = liveTopDown || liveComposite || (liveDepth && Boolean(worldAssetUrl));
-        refs.gizmoGroup.visible = !liveDepth;
-        if (cameraGizmoRef.current) cameraGizmoRef.current.visible = viewMode === "topdown";
-        refs.scene.overrideMaterial = null;
+        if (cameraGizmoRef.current) cameraGizmoRef.current.visible = liveTopDown;
         if (webglRef.current) {
-          interpolateSpatialStageAt(refs, shotCam, blocking, playProgress, liveDepth, viewMode === "topdown");
-          refs.scene.overrideMaterial = liveDepth && depthMat ? depthMat : null;
-          if (liveDepth && depthMat) updateDynamicDepthRange(depthMat, blocking, shotCam);
-          refs.scene.background = new THREE.Color(liveDepth ? 0x050505 : 0x0b1220);
-          webglRef.current.render(refs.scene, viewMode === "topdown" && topCamRef.current ? topCamRef.current : shotCam);
-          refs.scene.overrideMaterial = null;
+          renderWebglSpatialPassFrame({
+            renderer: webglRef.current,
+            refs,
+            shotCam,
+            activeCam: liveTopDown && topCamRef.current ? topCamRef.current : shotCam,
+            depthMat,
+            blocking,
+            tNorm: playProgress,
+            pass: previewRenderPass,
+            isTopDown: liveTopDown,
+            sceneImageUrl,
+            worldAssetUrl,
+            showGizmos: true,
+          });
         } else {
           const ctx = canvas.getContext("2d");
           if (ctx) renderSoftwareFallback3dFrame(ctx, width, height, { ...blocking, renderPass: previewRenderPass }, playProgress);

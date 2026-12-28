@@ -15,6 +15,7 @@ export const ModelDescriptorSchema = z.object({
   supportsFirstLastFrame: z.boolean().default(false),
   supportsAudioGeneration: z.boolean().default(false),
   supportsMultiShot: z.boolean().default(false),
+  supportedControlPasses: z.array(z.enum(["depth", "openpose", "canny"])).optional(),
   vramTier: VramTierSchema.optional(),
   minVramMb: z.number().int().min(0).optional(),
   commercialSafe: z.boolean().optional(),

@@ -372,6 +372,7 @@ export default function SpatialStageModal(props: Parameters<typeof useSpatialSta
         onCancel={onClose}
         onSaveDraft={() => void handleSaveDraft()}
         onBakeAndGenFirstFrame={() => void handleBakeAndApply({ openFirstFrameGen: true })}
+        onBakeAndGenEndFrame={() => void handleBakeAndApply({ openEndFrameGen: true })}
         onBakeAndApply={() => void handleBakeAndApply()}
       />
       <SpatialSceneBinding

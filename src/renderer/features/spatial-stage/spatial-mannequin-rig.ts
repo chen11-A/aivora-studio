@@ -1,30 +1,14 @@
 import * as THREE from "three";
 import type { SpatialActorPose } from "@shared/types/spatial-stage";
+import { OPENPOSE_COCO18_JOINT_HEX, OPENPOSE_COCO18_LIMBS } from "./spatial-openpose-canny";
 
 /**
  * Tier 2 Dual-Mode Articulated 15-Joint 3D Mannequin & COCO-18 OpenPose Rig:
  * - Layer 0 (default): matte low-poly mannequin with distinct value coloring & directional face mask
- * - Layer 1 (OpenPose): standard RGB COCO-18 skeleton joints & bone capsules for ComfyUI / Wan VACE
+ * - Layer 1 (OpenPose): standard RGB COCO-18 18-keypoint spheres & 17 colored limb capsules for ComfyUI / ControlNet
  */
 
 export const OPENPOSE_LAYER = 1;
-
-const COCO_COLORS = {
-  nose: 0xff0000,
-  neck: 0xff5500,
-  rShoulder: 0xffaa00,
-  rElbow: 0xffff00,
-  rWrist: 0xaaff00,
-  lShoulder: 0x55ff00,
-  lElbow: 0x00ff00,
-  lWrist: 0x00ff55,
-  rHip: 0x00ffaa,
-  rKnee: 0x00ffff,
-  rAnkle: 0x00aaff,
-  lHip: 0x0055ff,
-  lKnee: 0x0000ff,
-  lAnkle: 0x5500ff,
-};
 
 export type ArticulatedMannequinJoints = {
   root: THREE.Group;
@@ -35,13 +19,22 @@ export type ArticulatedMannequinJoints = {
   rShoulder: THREE.Group;
   lElbow: THREE.Group;
   rElbow: THREE.Group;
+  rWrist: THREE.Group;
   lHip: THREE.Group;
   rHip: THREE.Group;
   lKnee: THREE.Group;
   rKnee: THREE.Group;
   openposeGroup: THREE.Group;
   mannequinGroup: THREE.Group;
+  cocoKeypoints: THREE.Object3D[];
+  openposeLimbs: Array<{ a: number; b: number; mesh: THREE.Mesh }>;
 };
+
+const UP_VEC = new THREE.Vector3(0, 1, 0);
+const TMP_A = new THREE.Vector3();
+const TMP_B = new THREE.Vector3();
+const TMP_DIR = new THREE.Vector3();
+const TMP_INV = new THREE.Matrix4();
 
 function makeBone(
   parent: THREE.Group,
@@ -57,7 +50,7 @@ function makeBone(
   return mesh;
 }
 
-function makeJointSphere(parent: THREE.Group, color: number, radius = 0.048): THREE.Mesh {
+function makeJointSphere(parent: THREE.Group, color: number, radius = 0.044): THREE.Mesh {
   const m = new THREE.Mesh(new THREE.SphereGeometry(radius, 10, 10), new THREE.MeshBasicMaterial({ color }));
   m.layers.set(OPENPOSE_LAYER);
   parent.add(m);
@@ -84,7 +77,10 @@ export function buildArticulatedMannequin(colorHex: string): ArticulatedMannequi
   spine.position.y = 0.22;
   hips.add(spine);
   makeBone(spine, 0.36, 0.16, matte, 1);
-  makeJointSphere(spine, COCO_COLORS.neck, 0.052);
+  const neckAnchor = new THREE.Group();
+  neckAnchor.position.set(0, 0.36, 0);
+  spine.add(neckAnchor);
+  const neckKp = makeJointSphere(neckAnchor, OPENPOSE_COCO18_JOINT_HEX[1]!, 0.05);
 
   const head = new THREE.Group();
   head.position.y = 0.42;
@@ -95,54 +91,82 @@ export function buildArticulatedMannequin(colorHex: string): ArticulatedMannequi
   const visor = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.05, 0.06), faceMaskMat);
   visor.position.set(0, 0.14, 0.115);
   head.add(skull, visor);
-  makeJointSphere(head, COCO_COLORS.nose, 0.045);
 
-  const mkArm = (side: -1 | 1, shColor: number, elColor: number, wrColor: number) => {
+  const addHeadKp = (idx: number, x: number, y: number, z: number, r = 0.032) => {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    head.add(g);
+    return makeJointSphere(g, OPENPOSE_COCO18_JOINT_HEX[idx]!, r);
+  };
+  const noseKp = addHeadKp(0, 0, 0.12, 0.13, 0.042);
+  const rEyeKp = addHeadKp(14, -0.045, 0.15, 0.11, 0.028);
+  const lEyeKp = addHeadKp(15, 0.045, 0.15, 0.11, 0.028);
+  const rEarKp = addHeadKp(16, -0.1, 0.13, 0.01, 0.028);
+  const lEarKp = addHeadKp(17, 0.1, 0.13, 0.01, 0.028);
+
+  const mkArm = (side: -1 | 1, shIdx: number, elIdx: number, wrIdx: number) => {
     const sh = new THREE.Group();
     sh.position.set(side * 0.22, 0.32, 0);
     spine.add(sh);
     makeBone(sh, 0.28, 0.052, matte, -1);
-    makeJointSphere(sh, shColor);
+    const shKp = makeJointSphere(sh, OPENPOSE_COCO18_JOINT_HEX[shIdx]!);
 
     const el = new THREE.Group();
     el.position.y = -0.28;
     sh.add(el);
     makeBone(el, 0.26, 0.044, matte, -1);
-    makeJointSphere(el, elColor);
+    const elKp = makeJointSphere(el, OPENPOSE_COCO18_JOINT_HEX[elIdx]!);
 
     const wr = new THREE.Group();
     wr.position.y = -0.26;
     el.add(wr);
-    makeJointSphere(wr, wrColor, 0.042);
-    return { sh, el };
+    const wrKp = makeJointSphere(wr, OPENPOSE_COCO18_JOINT_HEX[wrIdx]!, 0.04);
+    return { sh, el, wr, shKp, elKp, wrKp };
   };
 
-  const mkLeg = (side: -1 | 1, hColor: number, kColor: number, aColor: number) => {
+  const mkLeg = (side: -1 | 1, hIdx: number, kIdx: number, aIdx: number) => {
     const hp = new THREE.Group();
     hp.position.set(side * 0.11, -0.02, 0);
     hips.add(hp);
     makeBone(hp, 0.44, 0.068, matte, -1);
-    makeJointSphere(hp, hColor);
+    const hKp = makeJointSphere(hp, OPENPOSE_COCO18_JOINT_HEX[hIdx]!);
 
     const kn = new THREE.Group();
     kn.position.y = -0.44;
     hp.add(kn);
     makeBone(kn, 0.44, 0.055, matte, -1);
-    makeJointSphere(kn, kColor);
+    const kKp = makeJointSphere(kn, OPENPOSE_COCO18_JOINT_HEX[kIdx]!);
 
     const ak = new THREE.Group();
     ak.position.y = -0.44;
     kn.add(ak);
-    makeJointSphere(ak, aColor, 0.046);
-    return { hp, kn };
+    const aKp = makeJointSphere(ak, OPENPOSE_COCO18_JOINT_HEX[aIdx]!, 0.044);
+    return { hp, kn, hKp, kKp, aKp };
   };
 
-  const leftA = mkArm(1, COCO_COLORS.lShoulder, COCO_COLORS.lElbow, COCO_COLORS.lWrist);
-  const rightA = mkArm(-1, COCO_COLORS.rShoulder, COCO_COLORS.rElbow, COCO_COLORS.rWrist);
-  const leftL = mkLeg(1, COCO_COLORS.lHip, COCO_COLORS.lKnee, COCO_COLORS.lAnkle);
-  const rightL = mkLeg(-1, COCO_COLORS.rHip, COCO_COLORS.rKnee, COCO_COLORS.rAnkle);
+  const rightA = mkArm(-1, 2, 3, 4);
+  const leftA = mkArm(1, 5, 6, 7);
+  const rightL = mkLeg(-1, 8, 9, 10);
+  const leftL = mkLeg(1, 11, 12, 13);
 
-  return {
+  const cocoKeypoints: THREE.Object3D[] = [
+    noseKp, neckKp,
+    rightA.shKp, rightA.elKp, rightA.wrKp,
+    leftA.shKp, leftA.elKp, leftA.wrKp,
+    rightL.hKp, rightL.kKp, rightL.aKp,
+    leftL.hKp, leftL.kKp, leftL.aKp,
+    rEyeKp, lEyeKp, rEarKp, lEarKp,
+  ];
+
+  const limbGeo = new THREE.CylinderGeometry(0.028, 0.028, 1, 8);
+  const openposeLimbs = OPENPOSE_COCO18_LIMBS.map(([a, b, hex]) => {
+    const mesh = new THREE.Mesh(limbGeo, new THREE.MeshBasicMaterial({ color: hex }));
+    mesh.layers.set(OPENPOSE_LAYER);
+    openposeGroup.add(mesh);
+    return { a, b, mesh };
+  });
+
+  const joints: ArticulatedMannequinJoints = {
     root,
     hips,
     spine,
@@ -151,13 +175,41 @@ export function buildArticulatedMannequin(colorHex: string): ArticulatedMannequi
     rShoulder: rightA.sh,
     lElbow: leftA.el,
     rElbow: rightA.el,
+    rWrist: rightA.wr,
     lHip: leftL.hp,
     rHip: rightL.hp,
     lKnee: leftL.kn,
     rKnee: rightL.kn,
     openposeGroup,
     mannequinGroup,
+    cocoKeypoints,
+    openposeLimbs,
   };
+  syncOpenPoseLimbs(joints);
+  return joints;
+}
+
+/** Updates all 17 COCO-18 OpenPose limb cylinders to connect their posed keypoint anchors. */
+export function syncOpenPoseLimbs(j: ArticulatedMannequinJoints): void {
+  j.root.updateMatrixWorld(true);
+  TMP_INV.copy(j.openposeGroup.matrixWorld).invert();
+  for (const limb of j.openposeLimbs) {
+    const ka = j.cocoKeypoints[limb.a];
+    const kb = j.cocoKeypoints[limb.b];
+    if (!ka || !kb) continue;
+    ka.getWorldPosition(TMP_A).applyMatrix4(TMP_INV);
+    kb.getWorldPosition(TMP_B).applyMatrix4(TMP_INV);
+    TMP_DIR.subVectors(TMP_B, TMP_A);
+    const len = TMP_DIR.length();
+    if (len < 1e-4) {
+      limb.mesh.visible = false;
+      continue;
+    }
+    limb.mesh.visible = true;
+    limb.mesh.position.addVectors(TMP_A, TMP_B).multiplyScalar(0.5);
+    limb.mesh.scale.set(1, len, 1);
+    limb.mesh.quaternion.setFromUnitVectors(UP_VEC, TMP_DIR.divideScalar(len));
+  }
 }
 
 /**
@@ -234,4 +286,5 @@ export function applyMannequinPose(j: ArticulatedMannequinJoints, pose: SpatialA
       j.spine.rotation.x = s * 0.02;
       break;
   }
+  syncOpenPoseLimbs(j);
 }

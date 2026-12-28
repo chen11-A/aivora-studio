@@ -306,4 +306,125 @@ describe("Spatial Reference Guard & PlanExtension", () => {
       projects.closeAll();
     }
   });
+
+  it("wires 3D bakedLastFramePath into end_frame repaint after locked first frame and guards stale cameraEnd", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "aivora-spatial-end-"));
+    tempDirs.push(root);
+    const projects = new ProjectStore(path.join(root, "ws"));
+    const config = new GlobalConfigStore(path.join(root, "cfg"), mockVault);
+
+    try {
+      const ws = projects.createProject({ name: "双关键帧3D闭环", aspectRatio: "16:9" });
+      const shot = ws.shots[0]!;
+      mkdirSync(path.join(ws.dirPath, "assets"), { recursive: true });
+      const realFirstPngBytes = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "base64",
+      );
+      const guidePngBytes = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rrsAAAAASUVORK5CYII=",
+        "base64",
+      );
+      const firstSrc = path.join(root, "real-first.png");
+      writeFileSync(firstSrc, realFirstPngBytes);
+      writeFileSync(path.join(ws.dirPath, "assets", "guide-first.png"), guidePngBytes);
+      writeFileSync(path.join(ws.dirPath, "assets", "guide-last.png"), guidePngBytes);
+
+      projects.importShotTakeFromPath({
+        projectId: ws.project.id,
+        shotId: shot.id,
+        kind: "image",
+        sourceFilePath: firstSrc,
+        providerInfoLabel: "真实重绘首帧",
+      });
+
+      const wsFresh = projects.openProject(ws.project.id);
+      const shotFresh = wsFresh.shots.find((s) => s.id === shot.id)!;
+      const base = {
+        ...autoInferShotBlocking({ workspace: wsFresh, shot: shotFresh }),
+        renderPass: "backdrop_composite" as const,
+        bakedFirstFramePath: "assets/guide-first.png",
+        bakedLastFramePath: "assets/guide-last.png",
+        bakedRefVideoPath: null,
+      };
+      const fresh = {
+        ...base,
+        bakedDigest: computeSpatialBlockingDigest(base),
+        bakedContextDigest: spatialBakeContextDigest(wsFresh, shotFresh, base),
+      };
+      projects.updateShot({ projectId: ws.project.id, shotId: shot.id, spatialBlocking: fresh });
+
+      const provider = config.saveProvider({
+        name: "mock-img",
+        protocol: "gemini-official",
+        baseUrl: "https://example.test",
+        apiKey: "key",
+        models: ["gemini-2.5-flash-image"],
+        enabled: true,
+      });
+      expect(
+        config.saveProviderModelsIfUnchanged(
+          config.getProviderCredentials(provider.id, "catalog")!,
+          provider.models,
+        ),
+      ).toBe(true);
+      config.updateRouting({
+        image: { source: "provider", sourceId: provider.id, modelId: "gemini-2.5-flash-image" },
+        video: null,
+        tts: null,
+        script: null,
+      });
+
+      const ext = createSpatialReferenceGuardExtension();
+      const queue = new GenerationJobQueue(
+        projects,
+        config,
+        new OAuthManager(config, async () => undefined),
+        async () => {
+          throw new Error("no network");
+        },
+      );
+
+      const endPlan = queue.preparePlan(
+        { projectId: ws.project.id, shotId: shot.id, kind: "image", targetRole: "end_frame" },
+        undefined,
+        [ext],
+      );
+      expect(endPlan.canRun, endPlan.blockingReason ?? "").toBe(true);
+      expect(endPlan.lockedInput.finalPrompt).toContain("3D尾帧构图参考约束");
+      expect(endPlan.visualInputs?.spatial?.image).toBe(true);
+      const images = endPlan.visualInputs?.images ?? [];
+      const labels = images.map((item) => item.label);
+      expect(labels).toContain("3D空间尾帧构图参考");
+      // Locked real first frame must remain before the 3D spatial end-frame composition guide
+      const firstIdx = images.findIndex((i) => i.role === "first_frame");
+      const spatialEndIdx = labels.indexOf("3D空间尾帧构图参考");
+      expect(firstIdx).toBeGreaterThanOrEqual(0);
+      expect(spatialEndIdx).toBeGreaterThan(firstIdx);
+      expect(queue.detectPlanDrift(endPlan, [ext]).drifted).toBe(false);
+
+      // Mutate cameraEnd without re-baking -> drift & block on end_frame plan
+      projects.updateShot({
+        projectId: ws.project.id,
+        shotId: shot.id,
+        spatialBlocking: {
+          ...fresh,
+          cameraEnd: { ...fresh.cameraEnd, fovDeg: fresh.cameraEnd.fovDeg + 6 },
+        },
+      });
+      const drift = queue.detectPlanDrift(endPlan, [ext]);
+      expect(drift.drifted).toBe(true);
+      expect(drift.reasons).toContain("空间机位烘焙参考已过期");
+      const staleEndPlan = queue.preparePlan(
+        { projectId: ws.project.id, shotId: shot.id, kind: "image", targetRole: "end_frame" },
+        undefined,
+        [ext],
+      );
+      expect(staleEndPlan.canRun).toBe(false);
+      expect(staleEndPlan.blockingReason).toMatch(/空间|烘焙/);
+    } finally {
+      projects.closeAll();
+      config.close();
+    }
+  });
 });

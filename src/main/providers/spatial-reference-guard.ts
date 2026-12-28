@@ -103,9 +103,8 @@ export function staleSpatialReferenceReason(input: {
 
   const usesGuide =
     input.kind === "image" &&
-    !input.isEndFrameImage &&
     spatial.renderPass === "backdrop_composite" &&
-    Boolean(spatial.bakedFirstFramePath);
+    Boolean(input.isEndFrameImage ? spatial.bakedLastFramePath : spatial.bakedFirstFramePath);
   const usesFirst =
     (input.kind === "video" || input.isEndFrameImage) &&
     Boolean(

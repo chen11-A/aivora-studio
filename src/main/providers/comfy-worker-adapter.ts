@@ -2,7 +2,12 @@ import { createHash } from "node:crypto";
 import type { AspectRatio } from "../../shared/types/domain";
 import type { ProviderTestResult } from "../../shared/types/jobs";
 import { saveContentAddressedBytes } from "../storage/cas-file";
-import { assertWorkerImage, rememberWorkerCapabilities, workerVideoCapabilityError } from "./worker-capabilities";
+import {
+  assertWorkerImage,
+  rememberWorkerCapabilities,
+  workerSupportsControlChannel,
+  workerVideoCapabilityError,
+} from "./worker-capabilities";
 import { registryCacheKey, WORKER_CAPS_V1, WORKER_CAPS_V2 } from "./worker-capability-registry";
 import {
   AmbiguousRemoteError,
@@ -142,11 +147,22 @@ export async function runComfyWorkerImage(
     aspectRatio: AspectRatio;
     projectDir: string;
     referenceImageBase64?: string | null;
+    controlType?: "depth" | "openpose" | "canny" | null;
+    controlImageBase64?: string | null;
     onRemoteImageUrl?: (url: string) => void;
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ mediaPath: string; mediaSha256: string }> {
   assertWorkerImage(input);
+  if (input.controlType || input.controlImageBase64) {
+    if (
+      !input.controlType ||
+      !input.controlImageBase64 ||
+      !workerSupportsControlChannel(input.baseUrl, input.apiKey, input.modelId, "image", input.controlType)
+    ) {
+      throw new Error("Worker 未验证此控制通道，请先核对输入方式。");
+    }
+  }
   let res: Response;
   try {
     res = await fetcher(`${cleanBase(input.baseUrl)}/aivora/images/generate`, {
@@ -159,6 +175,9 @@ export async function runComfyWorkerImage(
         negative_prompt: input.negativePrompt || "",
         aspect_ratio: input.aspectRatio,
         reference_image_base64: input.referenceImageBase64 ?? null,
+        ...(input.controlType && input.controlImageBase64
+          ? { control_type: input.controlType, control_image_base64: input.controlImageBase64 }
+          : {}),
       }),
       signal: AbortSignal.timeout(180_000),
     });
@@ -222,15 +241,27 @@ export async function submitComfyWorkerVideo(
     controlMaskBase64?: string | null;
     depthVideoBase64?: string | null;
     openposeVideoBase64?: string | null;
+    cannyVideoBase64?: string | null;
     cameraTrajectoryJson?: string | null;
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ taskId: string; receipt: {
   payload: string; prompt: string; durationSec: number; images: string[]; primary: string | null; video: string | null;
 } }> {
-  if (input.controlVideoBase64 || input.controlMaskBase64 || input.depthVideoBase64 ||
-      input.openposeVideoBase64 || input.cameraTrajectoryJson)
+  if (input.controlMaskBase64 || input.cameraTrajectoryJson) {
     throw new Error("Worker 未验证此控制通道，请先核对输入方式。");
+  }
+  const controlChecks: Array<[string | null | undefined, "depth" | "openpose" | "canny" | "control_video"]> = [
+    [input.depthVideoBase64, "depth"],
+    [input.openposeVideoBase64, "openpose"],
+    [input.cannyVideoBase64, "canny"],
+    [input.controlVideoBase64, "control_video"],
+  ];
+  for (const [payload, channel] of controlChecks) {
+    if (payload && !workerSupportsControlChannel(input.baseUrl, input.apiKey, input.modelId, "video", channel)) {
+      throw new Error("Worker 未验证此控制通道，请先核对输入方式。");
+    }
+  }
   const issue = workerVideoCapabilityError(input.baseUrl, input.apiKey, input.modelId, {
     videoGenMode: input.referenceImages?.length || input.referenceVideoBase64 ? "multimodal_ref" : "first_frame",
     referenceItems: input.referenceImages, hasReferenceVideo: !!input.referenceVideoBase64, hasPrimary: !!input.imageBase64,
@@ -246,6 +277,10 @@ export async function submitComfyWorkerVideo(
         image_base64: input.imageBase64 ?? null,
         ...(input.referenceVideoBase64 ? { reference_video_base64: input.referenceVideoBase64 } : {}),
         ...(input.referenceImages && input.referenceImages.length > 0 ? { reference_images: input.referenceImages } : {}),
+        ...(input.depthVideoBase64 ? { depth_video_base64: input.depthVideoBase64 } : {}),
+        ...(input.openposeVideoBase64 ? { openpose_video_base64: input.openposeVideoBase64 } : {}),
+        ...(input.cannyVideoBase64 ? { canny_video_base64: input.cannyVideoBase64 } : {}),
+        ...(input.controlVideoBase64 ? { control_video_base64: input.controlVideoBase64 } : {}),
       });
   try {
     res = await fetcher(`${cleanBase(input.baseUrl)}/aivora/videos/submit`, {

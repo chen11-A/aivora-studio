@@ -281,4 +281,110 @@ describe("ComfyUI GPU Worker adapter, model fetching, and >4MB reference image a
 
     expect(parseComfyConnectCode("not-a-valid-code")).toBeNull();
   });
+
+  it("dispatches ControlNet depth/openpose/canny payloads only when declared in /aivora/health", async () => {
+    const baseDir = mkdtempSync(path.join(tmpdir(), "aivora-comfy-cn-"));
+    tempDirs.push(baseDir);
+    const client = { baseUrl: "https://controlnet.test", apiKey: "cn-token" };
+    const tinyPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const cnHealth = {
+      ok: true,
+      comfy_reachable: true,
+      gpu: "NVIDIA L4, 24576 MiB",
+      models: ["flux-controlnet", "wan2.1-vace"],
+      aivora_capabilities: {
+        version: "aivora-worker-capabilities-v2",
+        referenceImages: true,
+        referenceVideo: true,
+        modelDescriptors: [
+          {
+            id: "flux-controlnet",
+            label: "Flux ControlNet",
+            capability: "image",
+            supportedModes: ["text2img", "img2img"],
+            supportsReferenceImages: true,
+            maxReferenceImages: 2,
+            supportedControlPasses: ["openpose", "depth"],
+          },
+          {
+            id: "wan2.1-vace",
+            label: "Wan2.1 VACE ControlNet",
+            capability: "video",
+            supportedModes: ["first_frame"],
+            supportedControlPasses: ["depth", "openpose", "canny"],
+          },
+        ],
+      },
+    };
+    const health = await probeComfyWorkerHealth(client, async () => Response.json(cnHealth));
+    expect(health.ok).toBe(true);
+
+    const post = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).includes("/images/generate")) {
+        return new Response(tinyPng, { status: 200, headers: { "Content-Type": "image/png" } });
+      }
+      return Response.json({ task_id: "cn_job_1" });
+    });
+
+    // Undeclared canny pass on image model is rejected fail-closed with 0 requests
+    await expect(
+      runComfyWorkerImage(
+        {
+          ...client,
+          modelId: "flux-controlnet",
+          prompt: "hero",
+          aspectRatio: "16:9",
+          projectDir: baseDir,
+          controlType: "canny",
+          controlImageBase64: "AQ==",
+        },
+        post,
+      ),
+    ).rejects.toThrow("控制通道");
+    expect(post).not.toHaveBeenCalled();
+
+    // Declared openpose pass on image model dispatches control_type + control_image_base64
+    await runComfyWorkerImage(
+      {
+        ...client,
+        modelId: "flux-controlnet",
+        prompt: "hero",
+        aspectRatio: "16:9",
+        projectDir: baseDir,
+        controlType: "openpose",
+        controlImageBase64: "AQID",
+      },
+      post,
+    );
+    expect(JSON.parse(String(post.mock.calls[0]![1]?.body))).toMatchObject({
+      model: "flux-controlnet",
+      control_type: "openpose",
+      control_image_base64: "AQID",
+    });
+
+    // Declared depth/openpose/canny video control passes dispatch cleanly
+    await submitComfyWorkerVideo(
+      {
+        ...client,
+        modelId: "wan2.1-vace",
+        prompt: "sword slash",
+        durationSec: 4,
+        aspectRatio: "16:9",
+        imageBase64: "AQ==",
+        depthVideoBase64: "REVQVEg=",
+        openposeVideoBase64: "UE9TRQ==",
+        cannyVideoBase64: "Q0FOTlk=",
+      },
+      post,
+    );
+    expect(JSON.parse(String(post.mock.calls[1]![1]?.body))).toMatchObject({
+      model: "wan2.1-vace",
+      depth_video_base64: "REVQVEg=",
+      openpose_video_base64: "UE9TRQ==",
+      canny_video_base64: "Q0FOTlk=",
+    });
+  });
 });

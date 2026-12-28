@@ -1,19 +1,22 @@
 import { useEffect, useRef, type CSSProperties } from "react";
 import { previewSegmentPosition } from "@shared/preview-timeline";
 import type { PreservedNativeAudio } from "@shared/types/domain";
+import type { ShuttleSpeed } from "./usePlayheadClock";
 import type { TimelineSegment } from "./useTimelinePlayback";
 
 export function TimelinePreviewMedia(props: {
   src: string; isVideo: boolean; segment: TimelineSegment; timeSec: number;
-  playing: boolean; prewarm?: boolean; volume?: number; style?: CSSProperties; alt?: string;
+  playing: boolean; shuttleSpeed?: ShuttleSpeed; prewarm?: boolean; volume?: number; style?: CSSProperties; alt?: string;
 }) {
   const ref = useRef<HTMLVideoElement | null>(null);
   const heldFrameRef = useRef<{ src: string; target: number } | null>(null);
   const position = previewSegmentPosition(props.segment, props.timeSec);
+  const shuttleSpeed = props.shuttleSpeed ?? 1;
   const sync = () => {
     const el = ref.current;
     if (!el) return;
-    const nextRate = props.segment.playbackRate;
+    const isReverseShuttle = props.playing && shuttleSpeed < 0;
+    const nextRate = Math.min(16, Math.max(0.25, props.segment.playbackRate * (shuttleSpeed > 0 ? shuttleSpeed : 1)));
     if (el.playbackRate !== nextRate) el.playbackRate = nextRate;
     const nextVol = Math.max(0, Math.min(1, props.volume ?? 1));
     if (Math.abs(el.volume - nextVol) > 0.0005) el.volume = nextVol;
@@ -29,18 +32,18 @@ export function TimelinePreviewMedia(props: {
     const enteringHold = position.inFreezeTail &&
       (heldFrameRef.current?.src !== props.src || heldFrameRef.current.target !== target);
     if (!position.inFreezeTail) heldFrameRef.current = null;
-    const tolerance = stepping ? 0.000001 : props.playing && !position.inFreezeTail ? 0.12 : 0.005;
+    const tolerance = stepping ? 0.000001 : isReverseShuttle ? 0.04 : props.playing && !position.inFreezeTail ? 0.12 * Math.max(1, shuttleSpeed) : 0.005;
     if (el.readyState >= 1) {
       if (enteringHold || Math.abs(el.currentTime - target) > tolerance) el.currentTime = target;
       if (enteringHold) heldFrameRef.current = { src: props.src, target };
     }
-    if (props.playing && !position.inFreezeTail) {
+    if (props.playing && !position.inFreezeTail && !isReverseShuttle) {
       if (el.paused) void el.play().catch(() => undefined);
-    } else if (!el.paused || enteringHold || !props.playing) {
+    } else if (!el.paused || enteringHold || !props.playing || isReverseShuttle) {
       el.pause();
     }
   };
-  useEffect(sync, [props.src, props.playing, props.segment, props.timeSec, props.volume]);
+  useEffect(sync, [props.src, props.playing, props.segment, props.timeSec, props.volume, shuttleSpeed]);
   return props.isVideo
     ? <video ref={ref} src={props.src} playsInline muted={!!props.prewarm}
         preload={props.prewarm ? "auto" : undefined} aria-hidden={props.prewarm}

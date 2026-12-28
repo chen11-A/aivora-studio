@@ -1,6 +1,7 @@
 import { isKlingV3OrLater } from "../providers/kling-adapter";
+import { buildShotEndFramePrompt } from "../../shared/prompt-compiler";
 import { compileFirstLastBridgePrompt, distillMotionOnlyVideoPrompt } from "../../shared/prompt-distiller";
-import type { Shot } from "../../shared/types/domain";
+import type { ProjectWorkspace, Shot } from "../../shared/types/domain";
 import type { LockedReferenceMediaItem } from "../../shared/types/jobs";
 import { buildMultiRefSlotBindingHeader } from "../providers/ref-image-injector";
 import { supportsSpeechStyle } from "../../shared/speech-style";
@@ -17,9 +18,21 @@ export function planSpeechStyle(kind: string, shot: Shot | null | undefined, rou
  * otherwise drift detection flags a phantom 「提示词」 change and pauses the shot.
  */
 export function resolveSpatialGuideImagePath(shot: Shot | null | undefined, kind: string, isEndFrameImage: boolean): string | null {
-  if (!shot || kind !== "image" || isEndFrameImage) return null;
+  if (!shot || kind !== "image") return null;
   if (shot.spatialBlocking?.renderPass !== "backdrop_composite") return null;
-  return shot.spatialBlocking?.bakedFirstFramePath ?? null;
+  return isEndFrameImage
+    ? (shot.spatialBlocking.bakedLastFramePath ?? null)
+    : (shot.spatialBlocking.bakedFirstFramePath ?? null);
+}
+
+export function buildEffectiveEndFramePrompt(
+  ws: ProjectWorkspace,
+  shot: Shot,
+  spatialGuideImagePath: string | null,
+): string {
+  const base = buildShotEndFramePrompt(ws, shot);
+  if (!spatialGuideImagePath) return base;
+  return `${base}\n3D尾帧构图参考约束：严格沿用3D空间尾帧构图参考图中的收镜机位、人物最终位置与透视关系，完全按首帧与锁定参考图的真实画风、五官与服饰重绘，严禁保留灰盒白模、网格地面或3D人偶质感。`;
 }
 
 const STATIC_I2V_PREAMBLE_LINE =

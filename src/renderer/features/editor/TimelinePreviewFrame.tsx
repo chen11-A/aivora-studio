@@ -42,8 +42,12 @@ export function TimelinePreviewFrame(props: {
     return mediaPath.startsWith("data:") ? mediaPath : client.mediaUrl(workspace.project.id, mediaPath);
   };
 
+  const takeById = useMemo(
+    () => new Map(workspace.takes.map((t) => [t.id, t])),
+    [workspace.takes],
+  );
   const currentShot = playback.activeSegment?.shot ?? null;
-  const currentTake = workspace.takes.find((t) => t.id === playback.activeSegment?.visualTakeId);
+  const currentTake = playback.activeSegment?.visualTakeId ? takeById.get(playback.activeSegment.visualTakeId) : undefined;
   const episodeColorGrade = workspace.episodes.find((e) => e.id === currentShot?.episodeId)?.colorGradePreset ?? "none";
   const previewSrc = playback.activeSegment?.visualIssue ? null :
     liveRhythmSrc(currentShot, currentTake, workspace.project.aspectRatio, playback.activeSegment?.durationSec) ?? resolveSrc(currentTake?.mediaPath);
@@ -82,7 +86,7 @@ export function TimelinePreviewFrame(props: {
   );
   const incomingSegment = liveTransition.type === "dissolve"
     ? playback.segments.find((seg) => seg.shot.id === liveTransition.incomingShotId) ?? null : null;
-  const incomingTake = workspace.takes.find((t) => t.id === incomingSegment?.visualTakeId);
+  const incomingTake = incomingSegment?.visualTakeId ? takeById.get(incomingSegment.visualTakeId) : undefined;
   const incomingSrc = incomingSegment?.visualIssue ? null :
     liveRhythmSrc(incomingSegment?.shot, incomingTake, workspace.project.aspectRatio, incomingSegment?.durationSec) ?? resolveSrc(incomingTake?.mediaPath);
   const incomingImpact = useReviewedImpact(workspace.project.id, incomingSegment?.shot, incomingTake, playback.playing);
@@ -107,7 +111,7 @@ export function TimelinePreviewFrame(props: {
       }),
     [playback.segments, playback.activeSegment, playback.playheadSec, playback.playing, liveTransition.type],
   );
-  const prewarmTake = prewarmSeg ? workspace.takes.find((t) => t.id === prewarmSeg.visualTakeId) : undefined;
+  const prewarmTake = prewarmSeg?.visualTakeId ? takeById.get(prewarmSeg.visualTakeId) : undefined;
   const prewarmSrc = prewarmTake && isVideoMediaPath(prewarmTake.mediaPath) ? resolveSrc(prewarmTake.mediaPath) : null;
 
   const dipGainFor = (index: number) => previewDipAudioGain(playback.segments, index, playback.playheadSec);
@@ -130,6 +134,7 @@ export function TimelinePreviewFrame(props: {
       {previewSrc && playback.activeSegment ? (
         <TimelinePreviewMedia key={currentTake?.id} src={previewSrc} isVideo={previewIsVideo}
           segment={playback.activeSegment} timeSec={playback.playheadSec} playing={playback.playing}
+          shuttleSpeed={playback.shuttleSpeed}
           volume={clipGain(playback.activeSegment) * (1 - blend) * dipGainFor(playback.activeSegment.index)}
           style={liveCinematic.mediaStyle} alt={currentShot?.title} />
       ) : fallback}
@@ -137,6 +142,7 @@ export function TimelinePreviewFrame(props: {
         <div data-testid="live-transition-dissolve" className="pointer-events-none absolute inset-0 z-10" style={{ opacity: blend }}>
           <TimelinePreviewMedia key={incomingTake?.id} src={incomingSrc} isVideo={isVideoMediaPath(incomingTake?.mediaPath)}
             segment={incomingSegment} style={incomingStyle} timeSec={playback.playheadSec} playing={playback.playing}
+            shuttleSpeed={playback.shuttleSpeed}
             volume={clipGain(incomingSegment) * blend * dipGainFor(incomingSegment.index)} />
         </div>
       )}
@@ -149,7 +155,7 @@ export function TimelinePreviewFrame(props: {
       <EditorSafeZoneOverlay visible={safeZoneVisible} aspectRatio={workspace.project.aspectRatio} flashOpacity={liveCinematic.flashOpacity} inFreezeTail={playback.inFreezeTail} />
       {audible.map(({ seg, audioStartSec, speechId }) => {
         if (!speechId) return null;
-        const take = workspace.takes.find((t) => t.id === speechId);
+        const take = takeById.get(speechId);
         const src = resolveSrc(take?.mediaPath);
         const baseVol = incomingSegment ? (seg === incomingSegment ? blend : 1 - blend) : 1;
         const volume = baseVol * dipGainFor(seg.index);

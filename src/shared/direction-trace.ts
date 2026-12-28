@@ -1,5 +1,6 @@
 import type { Job, ProjectWorkspace, Shot } from "./types/domain";
 import type { ShotPerformanceSheet } from "./types/performance-sheet";
+import type { SpatialRenderPass } from "./types/spatial-stage";
 import { publishedUses } from "./delivery-learning";
 import { sourceWindows, type SourceSpan } from "./retake-credit";
 
@@ -9,7 +10,7 @@ export type DirectionTrace = {
   purpose?: Technique["purpose"];
   backdrop?: "card_25d" | "depth_mesh" | "glb_model" | "gaussian_splat";
   actors: number;
-  renderPass?: "clay_color" | "depth" | "backdrop_composite";
+  renderPass?: SpatialRenderPass;
 };
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const sha = /^[a-f0-9]{64}$/i;
@@ -34,8 +35,15 @@ export function spatialRoles(trace: DirectionTrace) {
   if (trace.backdrop === "glb_model") roles.push("三维网格");
   if (trace.backdrop === "gaussian_splat") roles.push("简化点云");
   if (trace.actors > 0) roles.push("动作代理 " + trace.actors + " 个");
-  if (trace.renderPass) roles.push(trace.renderPass === "depth" ? "深度预览" :
-    trace.renderPass === "clay_color" ? "灰模预览" : "底板合成预览");
+  if (trace.renderPass) {
+    const passLabel =
+      trace.renderPass === "depth" ? "深度预览"
+        : trace.renderPass === "openpose" ? "OpenPose 骨架"
+          : trace.renderPass === "canny" ? "Canny 线稿"
+            : trace.renderPass === "clay_color" ? "灰模预览"
+              : "底板合成预览";
+    roles.push(passLabel);
+  }
   return roles;
 }
 

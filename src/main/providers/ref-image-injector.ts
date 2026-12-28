@@ -378,8 +378,8 @@ export function injectLockedReferences(
   }
   const appendedSpatialGuide = tryAppendRef(spatialGuideImagePath, {
     assetId: null,
-    role: "first_frame",
-    label: "3D空间构图参考",
+    role: edge === "out" ? "last_frame" : "first_frame",
+    label: edge === "out" ? "3D空间尾帧构图参考" : "3D空间构图参考",
   });
 
   const parts = [

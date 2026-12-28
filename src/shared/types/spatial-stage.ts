@@ -41,6 +41,8 @@ export const SPATIAL_BACKDROP_LABELS: Record<SpatialBackdropMode, string> = {
 export const SpatialRenderPassSchema = z.enum([
   "clay_color",
   "depth",
+  "openpose",
+  "canny",
   "backdrop_composite",
 ]);
 export type SpatialRenderPass = z.infer<typeof SpatialRenderPassSchema>;
@@ -48,6 +50,8 @@ export type SpatialRenderPass = z.infer<typeof SpatialRenderPassSchema>;
 export const SPATIAL_RENDER_PASS_LABELS: Record<SpatialRenderPass, string> = {
   clay_color: "灰盒白模 + 角色立牌（推荐多参考运镜）",
   depth: "Z-Depth 深度引导（推荐 ComfyUI / Depth）",
+  openpose: "OpenPose 18关节彩色骨架（推荐 ControlNet 动作控骨）",
+  canny: "Canny 边缘结构线稿（推荐 ControlNet 轮廓控图）",
   backdrop_composite: "场景背景 + 走位合成（直观构图垫图）",
 };
 

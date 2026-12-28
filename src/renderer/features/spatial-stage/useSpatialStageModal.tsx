@@ -292,7 +292,7 @@ export function useSpatialStageModal(props: Props) {
     }
   }
 
-  async function handleBakeAndApply(opts?: { openFirstFrameGen?: boolean }) {
+  async function handleBakeAndApply(opts?: { openFirstFrameGen?: boolean; openEndFrameGen?: boolean }) {
     if (!canvasHandleRef.current || baking) return;
     if (previewAspect !== projectAspect) {
       showToast(`当前处于 ${previewAspect} 跨画幅预览，请先切回作品画幅 ${projectAspect} 后再烘焙。`, 4000);
@@ -303,26 +303,39 @@ export function useSpatialStageModal(props: Props) {
     try {
       const fps = 24;
       const clipSec = guideDurationSec;
-      const captured = canvasHandleRef.current.captureSequence({ fps, durationSec: clipSec });
+      const openFrameGen = opts?.openEndFrameGen ? "end_frame" : opts?.openFirstFrameGen ? "first_frame" : null;
+      const effectiveBlocking =
+        openFrameGen && blocking.renderPass !== "backdrop_composite"
+          ? { ...blocking, renderPass: "backdrop_composite" as const }
+          : blocking;
+      const captured = canvasHandleRef.current.captureSequence({
+        fps,
+        durationSec: clipSec,
+        renderPassOverride: effectiveBlocking.renderPass,
+      });
       const res = await client.bakeShotSpatialStage({
         projectId: workspace.project.id,
         shotId: currentShot.id,
-        blocking,
+        blocking: effectiveBlocking,
         fps,
         framesDataUrls: captured.framesDataUrls,
         firstFrameDataUrl: captured.firstFrameDataUrl,
         lastFrameDataUrl: captured.lastFrameDataUrl,
         bindReferenceVideo: bindReferenceVideo && routeSupport.supportsDirectRefVideo,
         bindFirstFrameTake:
-          !opts?.openFirstFrameGen && bindFirstFrameTake && blocking.renderPass === "backdrop_composite",
-        bindEndFrame: bindEndFrame && routeSupport.supportsFirstLast && blocking.renderPass === "backdrop_composite",
+          !openFrameGen && bindFirstFrameTake && effectiveBlocking.renderPass === "backdrop_composite",
+        bindEndFrame:
+          !openFrameGen && bindEndFrame && routeSupport.supportsFirstLast && effectiveBlocking.renderPass === "backdrop_composite",
       });
       if (res.ok && res.workspace) {
         if (!reply.apply(res.workspace)) return;
         onClose();
-        if (opts?.openFirstFrameGen) {
-          showToast("3D 构图已烘焙，正在按此机位与锁定形象准备首帧生成确认…", 3800);
+        if (openFrameGen === "first_frame") {
+          showToast("起镜 3D 构图已烘焙，正在按此机位与锁定形象准备首帧生成确认…", 3800);
           void useAiGenerationStore.getState().openGenerationConfirm(currentShot.id, "image", "first_frame");
+        } else if (openFrameGen === "end_frame") {
+          showToast("收镜 3D 构图已烘焙，正在按此收镜机位与锁定首帧准备尾帧生成确认…", 3800);
+          void useAiGenerationStore.getState().openEndFrameConfirm(currentShot.id);
         } else {
           showToast(res.message, 3800);
         }

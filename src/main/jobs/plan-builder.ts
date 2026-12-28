@@ -22,7 +22,7 @@ import { hashConfinedFile } from "./locked-media-integrity";
 import { resolveUpstreamAdoptedTakeForShot } from "../../shared/continuity-validator";
 import { resolveConfirmedFirstFrameTake, resolveShotSpeechVoiceId } from "../../shared/media-selection";
 import { preparePerformanceSheet } from "./plan-performance-sheet";
-import { buildShotEndFramePrompt, compileEffectiveNegativePrompt, resolveAntiDriftTrack } from "../../shared/prompt-compiler";
+import { compileEffectiveNegativePrompt, resolveAntiDriftTrack } from "../../shared/prompt-compiler";
 import type { BatchWorkspace } from "./batch-workspace";
 import type { VideoGenMode } from "../../shared/types/domain";
 import type { GenerationPlan, ImageTargetRole, LockedGenerationInput, LockedReferenceMediaItem } from "../../shared/types/jobs";
@@ -40,6 +40,7 @@ import { resolveVideoQualityTierSpec, type VideoQualityTier } from "./animatic-t
 import {
   applyMotionOnlyDistillation,
   applyMultiRefSlotHeader,
+  buildEffectiveEndFramePrompt,
   resolveSpatialGuideImagePath, planSpeechStyle,
 } from "./plan-prompt-shared";
 import { buildPlanDurationNote } from "./plan-duration-note";
@@ -306,7 +307,7 @@ export function buildGenerationPlan(params: {
     shot && input.kind === "speech"
       ? shot.dialogue.trim()
       : shot && isEndFrameImage
-        ? `${buildShotEndFramePrompt(ws, shot)}${compiledContinuity.block}`
+        ? `${buildEffectiveEndFramePrompt(ws, shot, spatialGuideImagePath)}${compiledContinuity.block}`
         : `${baseVisualPrompt}${compiledContinuity.block}${performance.block}${preprod.continuityPromptSuffix}${videoDirectionSuffix}${geminiOpeningRole}`;
   const afterExt = runPlanExtensionsAfterBuild(extensions, {
     visualSpecs: params.workspaceSnapshot?.visualSpecs,

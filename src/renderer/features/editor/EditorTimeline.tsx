@@ -1,6 +1,6 @@
 import { previewTransitions } from "@shared/batch-transitions";
 import { TransitionReview } from "./TransitionReview";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "@shared/media-selection";
 import type { SeamContinuityAudit } from "@shared/seam-continuity-audit";
 import type {
@@ -36,7 +36,7 @@ function fmtTime(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${tenth}`;
 }
 
-export function EditorTimeline(props: {
+export const EditorTimeline = memo(function EditorTimeline(props: {
   projectId: string;
   stepFps?: number;
   shots: Shot[];
@@ -267,21 +267,24 @@ export function EditorTimeline(props: {
     setZoom(Number(Math.max(0.25, Math.min(3, idealZoom)).toFixed(2)));
   }
 
-  function handleClipClick(shotId: string, additive: boolean, timeSec: number) {
+  const clipClickDepsRef = useRef({ onSeekTime, onSelectClipShot });
+  clipClickDepsRef.current = { onSeekTime, onSelectClipShot };
+  const handleClipClick = useCallback((shotId: string, additive: boolean, timeSec: number) => {
+    const { onSeekTime: seek, onSelectClipShot: selectShot } = clipClickDepsRef.current;
     if (!additive) {
-      onSeekTime(timeSec, "instant");
-      onSelectClipShot?.(shotId);
+      seek(timeSec, "instant");
+      selectShot?.(shotId);
       setSelectedShotIds((prev) => (prev.size > 0 ? new Set() : prev));
       return;
     }
-    onSelectClipShot?.(shotId);
+    selectShot?.(shotId);
     setSelectedShotIds((prev) => {
       const next = new Set(prev);
       if (next.has(shotId)) next.delete(shotId);
       else next.add(shotId);
       return next;
     });
-  }
+  }, []);
 
   function applyBatchTransition(seamTransitionType: NonNullable<Shot["seamTransitionType"]>) {
     if (selectedShotIds.size === 0) return;
@@ -400,6 +403,7 @@ export function EditorTimeline(props: {
             totalSec={totalSec}
             pxPerSec={pxPerSec}
             playheadSec={playheadSec}
+            playing={playing}
             shuttleSpeed={shuttleSpeed}
             smpteElRef={smpteElRef}
           />
@@ -445,4 +449,11 @@ export function EditorTimeline(props: {
       </div>
     </section>
   );
-}
+}, (prev, next) => {
+  const skipPlayhead = Boolean(prev.playing && next.playing && prev.clockBus && prev.clockBus === next.clockBus);
+  for (const key of Object.keys(next) as Array<keyof typeof next>) {
+    if (key === "playheadSec" && skipPlayhead) continue;
+    if (!Object.is(prev[key], next[key])) return false;
+  }
+  return true;
+});

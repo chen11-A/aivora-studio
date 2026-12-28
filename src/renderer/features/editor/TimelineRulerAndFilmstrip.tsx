@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Copy, Link2, Maximize2, Redo2, Scissors, Undo2, ZoomIn, ZoomOut } from "lucide-react";
 import type { Shot, ShotActionSfx } from "@shared/types/domain";
 import { getDesktopClient } from "../../lib/desktop-client";
@@ -15,10 +15,11 @@ export function clearFilmstripMemoryCache(): void {
  * Top frame-accurate SMPTE (`MM:SS:FF` @ 30fps) timecode ruler with adaptive tick intervals
  * and live shuttle speed badge (`-4x..-1x / 2x..4x`).
  */
-export function TimelineTimecodeRuler(props: {
+export const TimelineTimecodeRuler = memo(function TimelineTimecodeRuler(props: {
   totalSec: number;
   pxPerSec: number;
   playheadSec: number;
+  playing?: boolean;
   shuttleSpeed?: ShuttleSpeed;
   stepFps?: number;
   smpteElRef?: RefObject<HTMLSpanElement | null>;
@@ -92,7 +93,15 @@ export function TimelineTimecodeRuler(props: {
       </div>
     </div>
   );
-}
+}, (prev, next) =>
+  prev.totalSec === next.totalSec &&
+  prev.pxPerSec === next.pxPerSec &&
+  prev.shuttleSpeed === next.shuttleSpeed &&
+  prev.stepFps === next.stepFps &&
+  prev.smpteElRef === next.smpteElRef &&
+  prev.playing === next.playing &&
+  ((prev.playing && next.playing && Boolean(next.smpteElRef)) || prev.playheadSec === next.playheadSec),
+);
 
 /**
  * Renders cached WebP/JPEG filmstrip thumbnails behind a video clip on the NLE timeline.

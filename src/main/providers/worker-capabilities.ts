@@ -2,12 +2,26 @@ import {
   clearWorkerCapabilitiesV2, parseWorkerHealthV2, registryCacheKey, WORKER_CAPS_V1, WORKER_CAPS_V2,
 } from "./worker-capability-registry";
 
-type Video = { kind: "video"; firstFrame: boolean; referenceImages: boolean; referenceVideo: boolean };
-type Capability = Video | { kind: "image"; text: boolean; reference: boolean };
+export type WorkerControlChannel = "depth" | "openpose" | "canny" | "control_video";
+type ControlChannels = Record<WorkerControlChannel, boolean>;
+const NO_CONTROLS: ControlChannels = { depth: false, openpose: false, canny: false, control_video: false };
+
+type Video = { kind: "video"; firstFrame: boolean; referenceImages: boolean; referenceVideo: boolean; controls: ControlChannels };
+type Capability = Video | { kind: "image"; text: boolean; reference: boolean; controls: ControlChannels };
 const cache = new Map<string, { expiresAt: number; models: Map<string, Capability> }>();
 
 function isId(id: unknown): id is string {
   return typeof id === "string" && !!id && id.trim() === id;
+}
+
+function controlsFromPasses(passes?: readonly string[]): ControlChannels {
+  if (!passes || passes.length === 0) return NO_CONTROLS;
+  return {
+    depth: passes.includes("depth"),
+    openpose: passes.includes("openpose"),
+    canny: passes.includes("canny"),
+    control_video: false,
+  };
 }
 
 /** Resolve only inputs the desktop can encode and the matching Worker endpoint accepts. */
@@ -28,20 +42,27 @@ export function rememberWorkerCapabilities(
       models.set(id, {
         kind: "video", firstFrame: slots.includes("image_base64"),
         referenceImages: slots.includes("reference_images"), referenceVideo: slots.includes("reference_video_base64"),
+        controls: {
+          depth: slots.includes("depth_video_base64"),
+          openpose: slots.includes("openpose_video_base64"),
+          canny: slots.includes("canny_video_base64"),
+          control_video: slots.includes("control_video_base64"),
+        },
       });
     }
   } else if (value.version === WORKER_CAPS_V2 && readyModels && Array.isArray(value.modelDescriptors)) {
-    // The shipped v2 schema forbids extra fields in VideoSubmitRequest. Global
-    // reference flags include dry-run and non-ready models and cannot grant slots.
+    // The shipped v2 schema forbids extra fields in VideoSubmitRequest unless explicitly declared via supportedControlPasses.
+    // Global reference flags include dry-run and non-ready models and cannot grant slots.
     const descriptors = parseWorkerHealthV2(value)?.modelDescriptors;
     if (!descriptors || !value.modelDescriptors.every(d => d && isId(d.id) && isId(d.capability))) return [];
     for (const d of descriptors) {
+      const controls = controlsFromPasses(d.supportedControlPasses);
       if (d.capability === "video" && d.supportedModes.includes("first_frame")) {
-        models.set(d.id, { kind: "video", firstFrame: true, referenceImages: false, referenceVideo: false });
+        models.set(d.id, { kind: "video", firstFrame: true, referenceImages: false, referenceVideo: false, controls });
       } else if (d.capability === "image") {
         const text = d.supportedModes.includes("text2img");
         const reference = d.supportedModes.includes("img2img") && d.supportsReferenceImages && d.maxReferenceImages >= 1;
-        if (text || reference) models.set(d.id, { kind: "image", text, reference });
+        if (text || reference) models.set(d.id, { kind: "image", text, reference, controls });
       }
     }
   }
@@ -68,6 +89,18 @@ export function getWorkerCapabilities(baseUrl: string, apiKey: string, modelId: 
   const cap = currentModel(baseUrl, apiKey, modelId);
   if (cap?.kind !== "video") return null;
   return { referenceImages: cap.referenceImages, referenceVideo: cap.referenceVideo };
+}
+
+export function workerSupportsControlChannel(
+  baseUrl: string,
+  apiKey: string,
+  modelId: string,
+  kind: "image" | "video",
+  channel: WorkerControlChannel,
+): boolean {
+  const cap = currentModel(baseUrl, apiKey, modelId);
+  if (!cap || cap.kind !== kind) return false;
+  return Boolean(cap.controls[channel]);
 }
 
 export function assertWorkerImage(input: {
