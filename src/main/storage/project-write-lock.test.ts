@@ -36,7 +36,9 @@ describe("project write lock", () => {
       finally { old.exec("ROLLBACK"); old.close(); }
     } finally {
       if (child && child.exitCode === null && child.signalCode === null) child.kill();
-      rmSync(stable, { force: true }); rmSync(legacy, { force: true }); rmSync(root, { recursive: true, force: true });
+      rmSync(stable, { force: true, maxRetries: 20, retryDelay: 50 });
+      rmSync(legacy, { force: true, maxRetries: 20, retryDelay: 50 });
+      rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
     }
   });
   it("rejects a competing process and recovers after its abrupt exit", async () => {
@@ -51,7 +53,7 @@ describe("project write lock", () => {
     writeFileSync(path.join(other, "project.db"), "fixture");
     const file = projectLockFile(a, lockDir);
     expect(projectLockFile(alias, lockDir)).toBe(file);
-    const code = "const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync(process.argv[1]); db.exec('BEGIN EXCLUSIVE'); console.log('READY'); setInterval(()=>{},1000)";
+    const code = "const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync(process.argv[1]); globalThis.__db=db; db.exec('BEGIN EXCLUSIVE'); console.log('READY'); setInterval(()=>{ if(!globalThis.__db) process.exit(1); },1000)";
     const child = spawn(process.execPath, ["-e", code, file], { stdio: ["ignore", "pipe", "pipe"] });
     try {
       await new Promise<void>((resolve, reject) => {
@@ -69,7 +71,7 @@ describe("project write lock", () => {
       release();
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill();
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
     }
   });
 });

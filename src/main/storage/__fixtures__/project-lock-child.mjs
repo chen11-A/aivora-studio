@@ -8,6 +8,10 @@ load.extensions[".ts"] = (module, file) => module._compile(ts.transpileModule(fs
 const { acquireProjectWriteLock } = load("../project-write-lock.ts");
 try {
   const release = acquireProjectWriteLock(process.argv[2], undefined, process.argv[4]);
-  if (process.argv[3] === "hold") { process.stdout.write("READY\n"); setInterval(() => {}, 1000); }
+  if (process.argv[3] === "hold") {
+    globalThis.__aivoraHeldLock = release;
+    process.stdout.write("READY\n");
+    setInterval(() => { if (!globalThis.__aivoraHeldLock) process.exit(1); }, 1000);
+  }
   else { release(); process.stdout.write("OPEN\n"); }
 } catch (error) { process.stdout.write(`BLOCKED:${error.message}\n`); }
