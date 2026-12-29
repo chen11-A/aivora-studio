@@ -1,4 +1,4 @@
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { unlink, readFile, copyFile, open, writeFile } from "node:fs/promises";
 import {
   createProject, openProject, fixtureProjectInput,
@@ -8,6 +8,7 @@ import {
   compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setVideoAudio, setVideoRetime, setVideoTransition, isRetimed, type TimelineDocument,
 } from "../timeline";
 import { previewFrame, exportMp4, type MediaTools } from "../media";
+import { prepareBatchReview } from "../production/batch-review";
 import { prepareProductionComposition } from "./production-composition";
 import { importProjectBatch } from "./import-batch";
 import {WorkerExtras,isExtraRequest} from "./worker-extras";
@@ -16,7 +17,7 @@ import { adoptedTimeline,asMixed,localTake } from "./worker-edits";
 import { compileSubtitles, compileVoiceTracks, editPictureWithSubtitleVoices, exportSrt, isSubtitleVoiceTrack } from "../subtitles";
 import { exportOtioPackage } from "../delivery";
 import { inspectOutput } from "../qc";
-import { currentDirectorProposal,currentAssetCandidates } from "../film";
+import { currentDirectorProposal } from "../film";
 import { proposeDirector, compileAnimatic } from "../director";
 import { renderAnimatic, type AnimaticInput } from "../animatic";
 import type { Snapshot, WorkerEnvelope, WorkerReply, WorkerRequest, WorkerResponse } from "./contracts";
@@ -278,20 +279,7 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
       return editProject(request);
     case "prepareBatch": {
       const snapshot=snapshotAt(request.projectId,request.revision);
-      const proposal=currentDirectorProposal(snapshot.film);
-      const outline=snapshot.film.outline;
-      if(!proposal||!outline)throw new Error("请先采用当前导演计划。");
-      const ids=new Set(request.shotIds);
-      if(!ids.size||ids.size!==request.shotIds.length)throw new Error("请选择有效、无重复的镜头。");
-      const references=currentAssetCandidates(snapshot.film);
-      const jobs=proposal.shots.filter(shot=>ids.has(shot.id)).map(shot=>{
-       if(snapshot.production.takeSelections.some(item=>item.shotId===shot.id&&item.locked))throw new Error("批次包含已锁定镜头。");
-       if(snapshot.scenes.find(scene=>scene.id===shot.sceneId)?.episodeId!==snapshot.production.activeEpisodeId)throw new Error("批次包含其他分集镜头。");
-       return {id:randomUUID(),shotId:shot.id,scriptRevision:snapshot.film.scriptRevision,outlineId:outline.id,proposalId:proposal.id,referenceCandidateIds:references.filter(candidate=>shot.referenceEntityIds.includes(candidate.entityId)).map(candidate=>candidate.id)};
-      });
-      if(jobs.length!==ids.size)throw new Error("镜头已失效。");
-      const digest=createHash("sha256").update(JSON.stringify({projectId:request.projectId,revision:snapshot.revision,jobs})).digest("hex");
-      return {kind:"batchReview",review:{projectId:request.projectId,revision:snapshot.revision,digest,jobs,funding:"unverified",canDispatch:false}};
+      return {kind:"batchReview",review:prepareBatchReview(snapshot,request.shotIds)};
     }
     case "authorizeBatch":
       snapshotAt(request.projectId,request.revision);

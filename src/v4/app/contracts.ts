@@ -9,7 +9,8 @@ import type { AnimaticResult } from "../animatic";
 import type { SceneStage, StageBinding } from "../stage";
 import type { OtioPackageResult } from "../delivery";
 import type { QualityReport } from "../qc";
-import type { ShotJobRequest } from "../production";
+import type { BatchReview } from "../production/batch-review";
+export type { BatchReview } from "../production/batch-review";
 import type { SubtitleDocument } from "../subtitles";
 import type { LoudnessReport } from "../media";
 import type { TimelineDocument, TimelineClip, VideoRetime } from "../timeline";
@@ -50,7 +51,6 @@ export type RevisionEdit =
   | { type:"addFilmVariant";entityId:string;name:string;description?:string }
   | { type: "undo" }
   | { type: "redo" };
-export type BatchReview = {projectId:string;revision:number;digest:string;jobs:ShotJobRequest[];funding:"unverified";canDispatch:false};
 export type DesktopRequest = ProviderSettingsRequest | ExtraDesktopRequest | MediaSettingsRequest
   | {kind:"inspectComfy";origin:string}
 
