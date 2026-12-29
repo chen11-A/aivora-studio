@@ -92,7 +92,7 @@ try{
  await edit({type:"adoptDirectorProposal",proposalId:proposal.id});
  await page.getByRole("button",{name:"重新打开"}).click();await page.getByRole("status").filter({hasText:"恢复工程完成"}).waitFor();
  await page.getByRole("navigation",{name:"制作阶段"}).getByRole("button",{name:/分镜/}).click();
- const shot=page.locator(".shot-card").first();await shot.getByText("视频候选 0 · 未锁定",{exact:true}).click();
+ const shot=page.locator(".shot-groups .shot-card").first();await shot.getByText("视频候选 0 · 未锁定",{exact:true}).click();
  await shot.getByText("本机 ComfyUI 生成（高级，可选）",{exact:true}).click();
  await shot.getByRole("textbox",{name:"镜头 ComfyUI 回环地址"}).fill(origin);
  await shot.getByRole("button",{name:"选择 API 工作流 JSON"}).click();
