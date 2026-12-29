@@ -18,11 +18,14 @@ export function FilmAssets({ snapshot, busy, edit, importImages }: Props) {
 
 function EntityCard({ snapshot, busy, edit, entity }: Omit<Props, "importImages"> & { entity: FilmEntity }) {
   const [selected, setSelected] = useState("");
+  const [variantId,setVariantId]=useState("");const [variantName,setVariantName]=useState("");
   const [image, setImage] = useState<{ url: string; assetId: string; revision: number }>();
   const [error, setError] = useState("");
   const outlineId = snapshot.film.outline?.id;
-  const candidates = snapshot.film.candidates.filter(item => item.entityId === entity.id && item.outlineId === outlineId && item.scriptRevision === snapshot.film.scriptRevision);
-  const adopted = snapshot.film.adoptions.find(item => item.entityId === entity.id && item.role === "primary");
+  const variants=snapshot.film.variants.filter(item=>item.entityId===entity.id&&item.outlineId===outlineId&&item.scriptRevision===snapshot.film.scriptRevision);
+  const selectedVariant=variants.some(item=>item.id===variantId)?variantId:undefined;
+  const candidates = snapshot.film.candidates.filter(item => item.entityId === entity.id && item.outlineId === outlineId && item.scriptRevision === snapshot.film.scriptRevision && item.variantId===selectedVariant);
+  const adopted = snapshot.film.adoptions.find(item => item.entityId === entity.id && item.role === "primary" && item.variantId===selectedVariant);
   const available = snapshot.assets.filter(asset => asset.kind === "image" && !candidates.some(item => item.assetId === asset.id));
   const inspect = async (assetId: string) => {
     setImage(undefined);
@@ -36,10 +39,11 @@ function EntityCard({ snapshot, busy, edit, entity }: Omit<Props, "importImages"
     <div className="shot-label"><strong>{entity.name}</strong><span className="badge">{labels[entity.kind]}</span></div>
     <div className="reference-preview">{image?.revision === snapshot.revision ? <img alt={`${entity.name} 参考图片`} src={image.url} /> : <span>参考图片候选</span>}</div>
     {error && <p className="hint" role="alert">{error}</p>}
+    <details><summary>母资产 / 版本</summary><label className="field">参考版本<select aria-label={`${entity.name} 参考版本`} value={selectedVariant??""} onChange={e=>{setVariantId(e.target.value);setSelected("");setImage(undefined);}}><option value="">母资产</option>{variants.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label><div className="row wrap"><input aria-label={`${entity.name} 新版本名称`} placeholder="例如：雨夜服装" value={variantName} onChange={e=>setVariantName(e.target.value)}/><button disabled={busy||!variantName.trim()} onClick={()=>{edit({type:"addFilmVariant",entityId:entity.id,name:variantName},"新增资产版本");setVariantName("");}}>新增资产版本</button></div><p className="hint">不同版本独立采用；不覆盖母资产，不自动改变既有镜头。</p></details>
     <label className="field">加入候选<select aria-label={`${entity.name} 参考素材`} value={selected} onChange={event => setSelected(event.target.value)}>
       <option value="">选择已导入图片</option>{available.map(asset => <option value={asset.id} key={asset.id}>{asset.name}</option>)}
     </select></label>
-    <button disabled={busy || !available.some(asset => asset.id === selected)} onClick={() => { edit({ type: "addAssetCandidate", entityId: entity.id, assetId: selected }, "添加参考候选"); setSelected(""); }}>添加参考候选</button>
+    <button disabled={busy || !available.some(asset => asset.id === selected)} onClick={() => { edit({ type: "addAssetCandidate", entityId: entity.id, assetId: selected,variantId:selectedVariant }, "添加参考候选"); setSelected(""); }}>添加参考候选</button>
     {candidates.map(candidate => {
       const asset = snapshot.assets.find(item => item.id === candidate.assetId);
       const used = adopted?.candidateId === candidate.id;

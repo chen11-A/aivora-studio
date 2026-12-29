@@ -12,6 +12,8 @@ export function DirectorPanel({ snapshot, busy, edit, preview, rendering, render
   const current = snapshot.film.proposals.filter(item => item.scriptRevision === snapshot.film.scriptRevision && item.outlineId === outline?.id);
   const latest = current.at(-1);
   const plan = latest && active && outline ? compileAnimatic(outline, latest, snapshot.timeline.frameRate) : undefined;
+  const episodeShots=latest?.shots.filter(shot=>snapshot.scenes.find(scene=>scene.id===shot.sceneId)?.episodeId===snapshot.production.activeEpisodeId)??[];
+  const episodeTicks=episodeShots.reduce((sum,shot)=>sum+shot.durationTick,0);
   const adopted = snapshot.film.adoptedProposalId === latest?.id && latest !== undefined;
   const [seconds, setSeconds] = useState<Record<string,string>>({});
   const [tick, setTick] = useState(0);
@@ -21,11 +23,11 @@ export function DirectorPanel({ snapshot, busy, edit, preview, rendering, render
     <div className="row between"><h2>导演计划</h2><button className="primary" disabled={busy || !active} onClick={() => edit({ type: "proposeDirector" }, "生成本地导演计划")}>{latest ? "重新拟定计划" : "生成本地导演计划"}</button></div>
     <p className="hint">{!active ? "剧本或节拍未确认，旧计划不能用于当前稿。" : "根据已确认节拍估算时长、保持原文事件顺序。规则预估不代表 AI 导演或真实动作、对白表现。"}</p>
     {latest && active && <>
-      <div className="row between"><strong data-testid="planned-time" data-frames={plan?.totalFrames}>{latest.shots.length} 镜 · {ticksToSeconds(latest.shots.reduce((sum,shot) => sum + shot.durationTick,0)).toFixed(2)} 秒（计划）</strong>
+      <div className="row between"><strong data-testid="planned-time" data-frames={episodeTicks/frameToTick(1,snapshot.timeline.frameRate)}>{episodeShots.length} 镜 · {ticksToSeconds(episodeTicks).toFixed(2)} 秒（计划）</strong>
         <button className="primary" disabled={busy || adopted} onClick={() => edit({ type: "adoptDirectorProposal", proposalId: latest.id }, "采用导演计划")}>{adopted ? "当前计划已采用" : "采用导演计划"}</button></div>
       {!!plan?.issues.length && <details><summary>人工复核提示（{plan.issues.length} 项）</summary>{plan.issues.map((issue,index) => <p className="hint" key={index}>{issue.message}</p>)}</details>}
       <div className="director-grid">
-        {latest.shots.map((shot,index) => {
+        {episodeShots.map((shot,index) => {
           const key = latest.id + ":" + shot.id;
           const value = seconds[key] ?? String(ticksToSeconds(shot.durationTick));
           const frameTick = frameToTick(1,snapshot.timeline.frameRate);
@@ -42,7 +44,7 @@ export function DirectorPanel({ snapshot, busy, edit, preview, rendering, render
         })}
       </div>
     </>}
-    {active && adopted && <div className="row wrap"><button className="primary" disabled={!!rendering || busy} onClick={renderAnimatic}>生成故事卷预演</button>
+    {active && adopted && !!episodeShots.length && <div className="row wrap"><button className="primary" disabled={!!rendering || busy} onClick={renderAnimatic}>生成故事卷预演</button>
       {rendering && <button onClick={cancel}>取消渲染</button>}<button onClick={onEditing}>进入剪辑</button></div>}
     {preview && <div className="animatic-box">
       <div className="row between"><strong>故事卷粗预演 · 非正式成片</strong><span className="badge">计划对白 / 静音</span></div>

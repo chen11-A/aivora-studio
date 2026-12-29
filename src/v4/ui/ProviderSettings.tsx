@@ -1,0 +1,33 @@
+import {useEffect,useState} from "react";
+import type {ProviderSettingsRequest,ProviderSettingsView,ModelTask} from "../app/provider-settings-contract";
+const tasks:Record<ModelTask,string>={director:"导演 / 剧本",image:"参考生图",video:"视频生成",voice:"配音","speech-alignment":"语音对齐"};
+export function ProviderSettings({close}:{close():void}){
+ const [state,setState]=useState<ProviderSettingsView>();const [provider,setProvider]=useState<"google"|"openai">("google");const [label,setLabel]=useState("");const [remoteProjectId,setRemoteProjectId]=useState("");const [key,setKey]=useState("");const [busy,setBusy]=useState(false);const [status,setStatus]=useState("");
+ async function request(message:ProviderSettingsRequest){
+  setBusy(true);setStatus("");
+  try{const result=await window.aivoraV4.request(message);if(result.kind==="providerSettings")setState(result.settings);}
+  catch(error){setStatus(error instanceof Error?error.message:String(error));}finally{setBusy(false);}
+ }
+ useEffect(()=>{void window.aivoraV4.request({kind:"providerSettings"}).then(result=>{if(result.kind==="providerSettings")setState(result.settings);}).catch(error=>setStatus(String(error)));},[]);
+ return <div className="settings-backdrop"><section className="panel provider-settings" role="dialog" aria-label="模型与账户设置" aria-modal="true">
+  <div className="row between"><h2>模型与账户</h2><button onClick={close}>关闭设置</button></div>
+  <p className="hint" role="status">远程模型授权与赠金-only 资金证据未核实；远程派发已关闭。发现模型仅查询官方列表，不产生生成任务，不代表模型可用或免费。</p>
+  <p>{state?.secureStorage?"系统密钥库可用":state?"系统密钥库不可用，不会保存密钥":"正在检测系统密钥库"}</p>
+  <div className="row wrap"><select aria-label="服务商" value={provider} onChange={e=>setProvider(e.target.value as typeof provider)}><option value="google">Google Gemini</option><option value="openai">OpenAI</option></select>
+   <input aria-label="账户名称" placeholder="账户名称" value={label} onChange={e=>setLabel(e.target.value)}/>
+   {provider==="openai"&&<input aria-label="OpenAI 项目 ID" placeholder="OpenAI 项目 ID" value={remoteProjectId} onChange={e=>setRemoteProjectId(e.target.value)}/>}
+   <input aria-label="API 密钥" type="password" autoComplete="off" value={key} onChange={e=>setKey(e.target.value)}/>
+   <button disabled={busy||!state?.secureStorage||!label.trim()||!key.trim()||(provider==="openai"&&!remoteProjectId.trim())} onClick={()=>{void request({kind:"saveProviderAccount",provider,label,apiKey:key,remoteProjectId:provider==="openai"?remoteProjectId:undefined});setKey("");}}>保存至系统密钥库</button></div>
+  {state?.accounts.map(account=><article className="panel" key={account.scope.accountId}>
+   <div className="row between"><strong>{account.label} · {account.scope.provider}</strong><button disabled={busy} onClick={()=>{if(window.confirm("只查询官方模型目录，不提交生成任务，继续？"))void request({kind:"discoverProviderModels",accountId:account.scope.accountId});}}>查询官方模型</button></div>
+   <p className="hint">{account.checkedAt?`${account.models.length} 个目录模型 · 仅已列出，未验证生成权限`:"未查询目录"} · 赠金资格与账单范围未知</p>
+   <button disabled={busy} onClick={()=>{if(window.confirm("移除本机保存的此账户密钥与路由？"))void request({kind:"removeProviderAccount",accountId:account.scope.accountId});}}>移除本机账户</button>
+  </article>)}
+  <h2>任务模型路由</h2>{Object.entries(tasks).map(([task,name])=>{
+   const route=state?.routes.find(item=>item.task===task);
+   const value=route?JSON.stringify([route.accountId,route.modelId]):"";
+   return <label className="field" key={task}>{name}<select aria-label={name+" 模型"} value={value} disabled={busy} onChange={e=>{if(!e.target.value){void request({kind:"clearProviderRoute",task:task as ModelTask});return;}const [accountId,modelId]=JSON.parse(e.target.value) as [string,string];void request({kind:"chooseProviderRoute",task:task as ModelTask,accountId,modelId});}}><option value="">未配置（不可派发）</option>{state?.accounts.flatMap(account=>account.models.map(model=><option key={account.scope.accountId+model.id} value={JSON.stringify([account.scope.accountId,model.id])}>{account.label} · {model.id}（仅目录）</option>))}</select></label>;
+  })}
+  {status&&<p role="alert">{status}</p>}
+ </section></div>;
+}

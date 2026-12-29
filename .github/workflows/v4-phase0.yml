@@ -1,4 +1,4 @@
-name: AIVORA v4 Phase 0–2 (isolated)
+name: AIVORA v4 Phase 0–3A (isolated)
 on:
   push:
     branches: [v4-rebuild]
@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -64,9 +64,15 @@ jobs:
       - name: Windows Phase 2 real entry smoke
         if: runner.os == 'Windows'
         run: pnpm v4:phase2-smoke
+      - name: Linux Phase 3A real entry smoke
+        if: runner.os == 'Linux'
+        run: xvfb-run -a pnpm v4:phase3-smoke
+      - name: Windows Phase 3A real entry smoke
+        if: runner.os == 'Windows'
+        run: pnpm v4:phase3-smoke
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v4-phase0-2-${{ runner.os }}
+          name: v4-phase0-3a-${{ runner.os }}
           path: artifacts/v4-smoke/
           if-no-files-found: warn

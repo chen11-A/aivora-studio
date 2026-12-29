@@ -1,16 +1,18 @@
-import { randomUUID } from "node:crypto";
-import { unlink, readFile, copyFile, open } from "node:fs/promises";
+import { randomUUID, createHash } from "node:crypto";
+import { unlink, readFile, copyFile, open, writeFile } from "node:fs/promises";
 import {
   createProject, openProject, fixtureProjectInput,
   type ProjectRepository, type ProjectAsset, type ProjectCommand,
 } from "../core";
 import {
-  compileTimeline, frameToTick, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setVideoAudio, type TimelineDocument,
+  compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setVideoAudio, type TimelineDocument,
 } from "../timeline";
-import { importMedia, previewFrame, exportMp4, type MediaTools } from "../media";
+import { importMedia, previewFrame, exportMp4, type MediaTools, type MediaRenderOptions } from "../media";
+import { adoptedTimeline,asMixed,localTake } from "./worker-edits";
+import { compileSubtitles, compileVoiceTracks, exportSrt } from "../subtitles";
 import { exportOtioPackage } from "../delivery";
 import { inspectOutput } from "../qc";
-import { currentDirectorProposal } from "../film";
+import { currentDirectorProposal,currentAssetCandidates } from "../film";
 import { proposeDirector, compileAnimatic } from "../director";
 import { renderAnimatic, type AnimaticInput } from "../animatic";
 import type { Snapshot, WorkerEnvelope, WorkerReply, WorkerRequest, WorkerResponse } from "./contracts";
@@ -65,49 +67,9 @@ function replaceRepository(next: Repo, nextDirectory: string): void {
   directory = nextDirectory;
 }
 
-function adoptedTimeline(snapshot: Snapshot, shotId: string, assetId: string): TimelineDocument {
-  if (!snapshot.shots.some((shot) => shot.id === shotId)) throw new Error("镜头不存在。");
-  const asset = snapshot.assets.find((item) => item.id === assetId);
-  const track = snapshot.timeline.tracks.find((item) => item.kind === "video");
-  if (!asset || asset.kind !== "video" || asset.durationTick === undefined || !track) {
-    throw new Error("请先导入有效的视频素材。");
-  }
-  const frameTick = frameToTick(1, snapshot.timeline.frameRate);
-  const sourceOutTick = Math.floor(asset.durationTick / frameTick) * frameTick;
-  if (sourceOutTick < frameTick) throw new Error("视频不足一帧。");
-  const adopted = { id: shotId, shotId, assetId, sourceInTick: 0, sourceOutTick, timelineStartTick: 0, ...(snapshot.timeline.audioMode === "mixed" ? { audio: { participation: "native-mix" as const, gain: 1 } } : {}) };
-  const existing = track.clips.findIndex((clip) => clip.id === shotId);
-  let clips = track.clips.slice();
-  if (existing >= 0) {
-    clips[existing] = adopted;
-  } else {
-    const order = currentDirectorProposal(snapshot.film)?.shots ?? snapshot.shots;
-    const shotIndex = order.findIndex((shot) => shot.id === shotId);
-    const later = clips.findIndex((clip) => order.findIndex((shot) => shot.id === clip.id) > shotIndex);
-    clips.splice(later < 0 ? clips.length : later, 0, adopted);
-  }
-  let cursor = 0;
-  clips = clips.map((clip) => {
-    const positioned = { ...clip, timelineStartTick: cursor };
-    cursor += clip.sourceOutTick - clip.sourceInTick;
-    return positioned;
-  });
-  return { ...snapshot.timeline, tracks: snapshot.timeline.tracks.map((item) => item.id === track.id ? { ...item, clips } : item) };
-}
-
-function asMixed(timeline: TimelineDocument): TimelineDocument {
-  if (timeline.audioMode === "mixed") return timeline;
-  if (timeline.tracks.some(track=>track.kind==="audio"&&track.clips.some(clip=>!clip.audioRole))) throw new Error("现有独立音轨未标记声音角色，无法自动转为混音模式。");
-  return { ...timeline, audioMode: "mixed", tracks: timeline.tracks.map(track => ({
-    ...track, clips: track.clips.map(clip => track.kind === "video"
-      ? { ...clip, audio: { participation: timeline.audioMode === "tracks" ? "mute" : "native-mix", gain: 1 } }
-      : { ...clip, gain: clip.gain??1 }),
-  })) };
-}
-
 function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerResponse {
   const repository = current();
-  const snapshot = snapshotAt(request.projectId, request.revision);
+  let snapshot = snapshotAt(request.projectId, request.revision);
   const edit = request.edit;
   if (edit.type === "undo") {
     repository.undo(request.revision, request.operationId);
@@ -123,6 +85,8 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
     case "renameProject":
       command = edit;
       break;
+    case "setEpisodeSubtitles":
+    case "setShotLock":
     case "setSceneStage":
     case "setStageBinding":
     case "setFilmOutline":
@@ -149,11 +113,41 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
       const outline = snapshot.film.outline;
       if (!outline || outline.scriptRevision !== snapshot.film.scriptRevision) throw new Error("请确认当前剧本的故事节拍。");
       if (!snapshot.assets.some(asset => asset.id === edit.assetId && asset.kind === "image")) throw new Error("请选择导入的参考图片。");
-      command = { type: "addAssetCandidate", candidate: { id: randomUUID(), entityId: edit.entityId, assetId: edit.assetId, scriptRevision: snapshot.film.scriptRevision, outlineId: outline.id, role: "primary" } };
+      command = { type: "addAssetCandidate", candidate: { id: randomUUID(), entityId: edit.entityId, assetId: edit.assetId, scriptRevision: snapshot.film.scriptRevision, outlineId: outline.id, role: "primary",variantId:edit.variantId } };
+      break;
+    }
+    case "applySubtitleVoiceTracks": {
+      const document=snapshot.production.subtitleDocuments.find(item=>item.episodeId===snapshot.production.activeEpisodeId)?.document;
+      if(!document)throw new Error("当前分集没有字幕语种版本。");
+      const voices=compileVoiceTracks(document,compileTimeline(snapshot.timeline),snapshot.assets);
+      // Explicitly replace only subtitle-owned audio tracks; all unrelated audio and video are retained.
+      const mixed=asMixed(snapshot.timeline);
+      command={type:"replaceTimeline",timeline:{...mixed,tracks:[...mixed.tracks.filter(track=>!track.id.startsWith("subtitle-voice:")),...voices]}};
+      break;
+    }
+    case "addFilmVariant": {
+      const outline=snapshot.film.outline;
+      if(!outline||outline.scriptRevision!==snapshot.film.scriptRevision)throw new Error("请确认当前提纲。");
+      command={type:"addFilmVariant",variant:{id:randomUUID(),entityId:edit.entityId,name:edit.name.trim(),description:edit.description,scriptRevision: snapshot.film.scriptRevision,outlineId:outline.id}};
+      break;
+    }
+    case "addEpisode":
+      command={type:"addEpisode",episode:{id:randomUUID(),title:edit.title.trim()}};
+      break;
+    case "selectEpisode":
+      command={type:"selectEpisode",episodeId:edit.episodeId,initialTimeline:{...snapshot.timeline,tracks:[{id:"video-main",kind:"video",clips:[]}],audioMode:"native"}};
+      break;
+    case "addShotTake":
+      command={type:"addShotTake",take:localTake(snapshot,edit.shotId,edit.assetId)};
+      break;
+    case "adoptShotTake": {
+      const take=snapshot.production.takes.find(item=>item.id===edit.takeId);
+      if(!take)throw new Error("候选不存在。");
+      command={type:"adoptShotTake",takeId:take.id,timeline:adoptedTimeline(snapshot,take.shotId,take.assetId,take)};
       break;
     }
     case "addScene": {
-      const episode = snapshot.episodes[0];
+      const episode = snapshot.episodes.find(item=>item.id===snapshot.production.activeEpisodeId)??snapshot.episodes[0];
       if (!episode) throw new Error("工程缺少分集。");
       command = { type: "addScene", scene: { id: randomUUID(), episodeId: episode.id, title: edit.title.trim() } };
       break;
@@ -161,9 +155,20 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
     case "addShot":
       command = { type: "addShot", shot: { id: randomUUID(), sceneId: edit.sceneId, title: edit.title.trim() } };
       break;
-    case "assignVideo":
-      command = { type: "replaceTimeline", timeline: adoptedTimeline(snapshot, edit.shotId, edit.assetId) };
+    case "assignVideo": {
+      if(snapshot.production.takeSelections.find(item=>item.shotId===edit.shotId)?.locked)throw new Error("镜头已锁定，请先解锁。");
+      const proposal=currentDirectorProposal(snapshot.film);
+      if(proposal?.shots.some(shot=>shot.id===edit.shotId)){
+        let take=snapshot.production.takes.find(item=>item.shotId===edit.shotId&&item.assetId===edit.assetId&&item.proposalId===proposal.id&&item.scriptRevision===snapshot.film.scriptRevision);
+        if(!take){
+          take=localTake(snapshot,edit.shotId,edit.assetId);
+          // Explicit local selection creates an inbox take before one atomic adoption+timeline change.
+          snapshot=repository.execute({expectedRevision:snapshot.revision,operationId:request.operationId+":inbox",command:{type:"addShotTake",take}});
+        }
+        command={type:"adoptShotTake",takeId:take.id,timeline:adoptedTimeline(snapshot,take.shotId,take.assetId,take)};
+      }else command = { type: "replaceTimeline", timeline: adoptedTimeline(snapshot, edit.shotId, edit.assetId) };
       break;
+    }
     case "split": {
       const track = snapshot.timeline.tracks.find(item => item.kind === "video");
       if (!track) throw new Error("没有主画面轨。");
@@ -214,7 +219,7 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
     default:
       throw new Error("未知编辑操作。");
   }
-  repository.execute({ expectedRevision: request.revision, operationId: request.operationId, command });
+  repository.execute({ expectedRevision: snapshot.revision, operationId: request.operationId, command });
   return projectResponse();
 }
 
@@ -246,6 +251,36 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
       return repository ? projectResponse() : { kind: "closed" };
     case "edit":
       return editProject(request);
+    case "prepareBatch": {
+      const snapshot=snapshotAt(request.projectId,request.revision);
+      const proposal=currentDirectorProposal(snapshot.film);
+      const outline=snapshot.film.outline;
+      if(!proposal||!outline)throw new Error("请先采用当前导演计划。");
+      const ids=new Set(request.shotIds);
+      if(!ids.size||ids.size!==request.shotIds.length)throw new Error("请选择有效、无重复的镜头。");
+      const references=currentAssetCandidates(snapshot.film);
+      const jobs=proposal.shots.filter(shot=>ids.has(shot.id)).map(shot=>{
+       if(snapshot.production.takeSelections.some(item=>item.shotId===shot.id&&item.locked))throw new Error("批次包含已锁定镜头。");
+       if(snapshot.scenes.find(scene=>scene.id===shot.sceneId)?.episodeId!==snapshot.production.activeEpisodeId)throw new Error("批次包含其他分集镜头。");
+       return {id:randomUUID(),shotId:shot.id,scriptRevision:snapshot.film.scriptRevision,outlineId:outline.id,proposalId:proposal.id,referenceCandidateIds:references.filter(candidate=>shot.referenceEntityIds.includes(candidate.entityId)).map(candidate=>candidate.id)};
+      });
+      if(jobs.length!==ids.size)throw new Error("镜头已失效。");
+      const digest=createHash("sha256").update(JSON.stringify({projectId:request.projectId,revision:snapshot.revision,jobs})).digest("hex");
+      return {kind:"batchReview",review:{projectId:request.projectId,revision:snapshot.revision,digest,jobs,funding:"unverified",canDispatch:false}};
+    }
+    case "authorizeBatch":
+      snapshotAt(request.projectId,request.revision);
+      throw new Error("赠金-only 资金与模型能力未验证，禁止派发；未创建远程任务。");
+    case "subtitleExport": {
+      const snapshot=snapshotAt(request.projectId,request.revision);
+      const document=snapshot.production.subtitleDocuments.find(item=>item.episodeId===snapshot.production.activeEpisodeId)?.document;
+      if(!document)throw new Error("当前分集尚无字幕。");
+      const plan=compileSubtitles(document,compileTimeline(snapshot.timeline));
+      if(plan.issues.some(issue=>issue.severity==="error"))throw new Error("字幕有未解决的锚点或时序错误，请先修正。");
+      if(!plan.cues.length)throw new Error("当前分集没有可导出字幕。");
+      await writeFile(request.outputPath,exportSrt(plan),{flag:"wx",encoding:"utf8"});
+      return {kind:"subtitleExport",projectId:snapshot.project.id,revision:snapshot.revision,path:request.outputPath,cueCount:plan.cues.length};
+    }
     case "importScript": {
       const repo = current();
       snapshotAt(request.projectId, request.revision);
@@ -290,6 +325,15 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
   await queue.catch(() => {});
   const snapshot = snapshotAt(request.projectId, request.revision);
   const plan = compileTimeline(snapshot.timeline);
+  const subtitleDocument=snapshot.production.subtitleDocuments.find(item=>item.episodeId===snapshot.production.activeEpisodeId)?.document;
+  const subtitles=subtitleDocument?compileSubtitles(subtitleDocument,plan):undefined;
+  const options:MediaRenderOptions={};
+  if(subtitles?.issues.some(issue=>issue.severity==="error"))throw new Error("字幕语种或时序有错误，先修正。");
+  if(subtitles?.cues.length){
+    const fontPath=process.env.AIVORA_V4_SUBTITLE_FONT;if(!fontPath)throw new Error("字幕字体未配置。");
+    options.subtitles={plan:subtitles,fontPath,fontName:"Noto Sans CJK SC"};
+  }
+  if((request.kind==="preview"||request.kind==="export")&&request.normalizeAudio)options.loudness={targetLufs:-16,truePeakDb:-1.5,lra:11};
   if (!plan.videoSpans.length || !plan.totalFrames) throw new Error("请先采用至少一个视频镜头。");
   if (activeRender) {
     if (activeRender.kind === "frame") activeRender.controller.abort();
@@ -310,7 +354,7 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
       return path;
     };
     if (request.kind === "frame") {
-      await previewFrame(plan, request.frame, resolve, request.outputPath, tools, controller.signal);
+      await previewFrame(plan, request.frame, resolve, request.outputPath, tools, controller.signal,options);
       if (controller.signal.aborted) throw new Error("已取消帧预览。");
       return { kind: "frame", projectId: snapshot.project.id, revision: snapshot.revision, frame: request.frame, path: request.outputPath };
     }
@@ -318,10 +362,10 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
     const issues = await target.verifyAssets();
     if (issues.some(issue => paths.has(issue.assetId))) throw new Error("工程素材校验发现问题，请检查原始素材是否完整。");
     if(request.kind==="handoff"){
-      const result=await exportOtioPackage(plan,resolve,request.outputPath,tools,{name:snapshot.project.title,revision:snapshot.revision,purpose:"production"},controller.signal);
+      const result=await exportOtioPackage(plan,resolve,request.outputPath,tools,{name:snapshot.project.title,revision:snapshot.revision,purpose:"production",unsupportedFeatures:subtitles?.cues.length?["烧录字幕"]:[]},controller.signal);
       return {kind:"handoff",projectId:snapshot.project.id,revision:snapshot.revision,result};
     }
-    const output = await exportMp4(plan, resolve, request.outputPath, tools, controller.signal);
+    const output = await exportMp4(plan, resolve, request.outputPath, tools, controller.signal,options);
     if (request.kind === "preview") {
       return { kind: "preview", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path, durationTick: output.probe.durationTick };
     }
@@ -330,7 +374,7 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
       qc = await inspectOutput(output.path, tools, { purpose: "production", expected: { totalFrames: plan.totalFrames, totalTicks: plan.totalTicks, width: plan.width, height: plan.height, frameRate: plan.frameRate } }, controller.signal);
     } catch (error) { qcError = error instanceof Error ? error.message : String(error); }
     return { kind: "export", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path,
-      durationTick: output.probe.durationTick, sha256: output.sha256, qc, qcError };
+      durationTick: output.probe.durationTick, sha256: output.sha256, qc, qcError,loudness:output.loudness };
   } finally {
     if (activeRender === job) activeRender = undefined;
     if (controller.signal.aborted && request.kind !== "export" && request.kind !== "handoff") {
@@ -357,9 +401,9 @@ async function animatic(request: Extract<WorkerRequest, { kind: "animatic" }>): 
   try {
     const paths = new Map<string,string>();
     const input: AnimaticInput = { frameRate: snapshot.timeline.frameRate, width: snapshot.timeline.width, height: snapshot.timeline.height,
-      shots: proposal.shots.map(shot => {
+      shots: proposal.shots.filter(shot=>snapshot.scenes.find(scene=>scene.id===shot.sceneId)?.episodeId===snapshot.production.activeEpisodeId).map(shot => {
         const reference = shot.referenceEntityIds.map(entityId => {
-          const adoption = snapshot.film.adoptions.find(item => item.entityId === entityId && item.role === "primary");
+          const adoption = snapshot.film.adoptions.find(item => item.entityId === entityId && item.role === "primary" && item.variantId===undefined);
           const candidate = snapshot.film.candidates.find(item => item.id === adoption?.candidateId && item.outlineId === outline.id && item.scriptRevision === snapshot.film.scriptRevision);
           const asset = snapshot.assets.find(item => item.id === candidate?.assetId && item.kind === "image");
           return asset;
