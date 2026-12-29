@@ -165,7 +165,11 @@ export async function exportMp4(
     filters.push(silence(plan.totalAudioSamples48k) + "[audio]");
   }
   args.push("-filter_complex", filters.join(";"), "-map", "[video]", "-map", "[audio]",
-    "-fps_mode", "passthrough", "-enc_time_base:v", `1/${MEDIA_TICKS_PER_SECOND}`,
+    // The MP4 muxer needs a nominal frame duration; passthrough left the final
+    // packet at the exclusive track end on FFmpeg 7.1. CFR here is over already
+    // exact frame-aligned PTS, and the decoded frame/PTS guard remains strict.
+    "-r", `${plan.frameRate.num}/${plan.frameRate.den}`, "-fps_mode", "cfr",
+    "-enc_time_base:v", `${plan.frameRate.den}/${plan.frameRate.num}`,
     "-video_track_timescale", String(MEDIA_TICKS_PER_SECOND), "-movie_timescale", String(MEDIA_TICKS_PER_SECOND),
     "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
     "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4");
