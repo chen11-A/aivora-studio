@@ -36,3 +36,26 @@ const restored = openProject(directory, validateTimeline);
 - 子进程在未提交 SQLite 写入时退出；重开仅恢复上一个已提交命令。
 
 素材单测使用合成字节来检验存储，不称为视频解码成功。完整 UI 软件内导入、实际预览/导出、Windows/Linux 安装包验收必须在集成分支使用媒体组实际 fixture 后执行；该模块不 API 消费，不发布。
+
+## Phase 3B VFR provenance and observation records
+
+Opt-in VFR normalization returns a separate work package. A video asset's optional provenance
+links its CAS derivative ID/bytes to immutable, project-contained vfr/<package>/original.media
+and manifest.json paths plus their SHA-256 hashes. Registration validates original, package
+derivative, manifest and registered derivative bytes/ranges; arbitrary paths and symlink
+components fail. Expensive hashing uses a bounded buffer at registration and explicit verifyAssets,
+not during preview playback or every timeline edit. Missing/tampered sources remain diagnosable
+after reopen; existing normal assets work unchanged. Content-identical assets with incompatible
+provenance are rejected instead of silently dropping or overwriting their source record. Undo
+does not remove the original package. The actual frame/audio correspondence is established by the
+VFR media worker, not this metadata check.
+
+Observation records are saved in the separate SQLite observations table via saveObservation after
+the backend verifies approved evidence files, not in editable film or take selection. Stored
+metadata includes manifest basis/evidence digests and findings, never an external absolute path
+or image data; the evidence files remain in the independently managed review bundle. Record IDs
+are immutable; exact retry returns the existing record. Current status requires matching project
+revision, take/shot/asset identity, referenced source interval and adoption/adjacency basis.
+Delayed or now superseded results remain historical/stale. saveObservation does not edit timeline,
+asset selection, project revision or undo history. listObservations recomputes staleness, not a
+claim of artwork correctness or automatic adoption. No VLM dispatch or billing action here.

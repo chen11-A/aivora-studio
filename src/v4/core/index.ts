@@ -1,6 +1,7 @@
 export type {
   AssetVerificationIssue,
   ProjectAsset,
+  VfrProvenance,
   ProjectCommand,
   ProjectCommandRequest,
   ProjectContent,
@@ -21,3 +22,5 @@ export {
   requireAsset,
 } from "./repository";
 export { fixtureProjectInput } from "./fixture";
+
+export type { StoredObservation } from "./observation-state";

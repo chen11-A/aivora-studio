@@ -4,6 +4,7 @@ import type { StageState } from "../stage/types";
 import { randomUUID } from "node:crypto";
 import { applyFilmCommand, changeScript, filmBundle, restoreFilmBundle, validateFilmState, type FilmBundle } from "./film-state";
 import { canonicalJson, detached } from "./json";
+import { validateVfrProvenance } from "./provenance";
 import type {
   ProjectAsset,
   ProjectCommand,
@@ -58,6 +59,7 @@ export function validateAsset(asset: ProjectAsset): void {
     typeof asset.relativePath !== "string" ||
     !new RegExp(`^media/${asset.sha256}\\.[A-Za-z0-9]{1,12}$`).test(asset.relativePath)
   ) throw new Error("素材路径不是工程内的内容寻址路径。");
+  validateVfrProvenance(asset);
 }
 
 export function validateContent<T>(
@@ -215,6 +217,10 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
       const existing = content.assets.find((asset) => asset.id === mutation.asset.id);
       if (existing) {
         if (!sameBlob(existing, mutation.asset)) throw new Error("素材 ID 已绑定不同的内容。");
+        if (mutation.asset.provenance !== undefined &&
+            canonicalJson(existing.provenance ?? null) !== canonicalJson(mutation.asset.provenance)) {
+          throw new Error("素材 ID 已登记不同的原始来源，不能覆盖不可变 VFR 来源。");
+        }
         // Same bytes: preserve the first canonical record and the user's name.
         return { content, inverse: null };
       }

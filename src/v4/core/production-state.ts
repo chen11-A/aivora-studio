@@ -215,6 +215,10 @@ export function applyJobCommand<T>(content: ProjectContent<T>, command: Producti
           if (existing) {
             if (existing.sha256 !== command.asset.sha256 || existing.byteLength !== command.asset.byteLength ||
                 existing.kind !== command.asset.kind || existing.durationTick !== command.asset.durationTick) throw new Error("回片素材 ID 已绑定其他内容。");
+            if (command.asset.provenance !== undefined &&
+                canonicalJson(existing.provenance ?? null) !== canonicalJson(command.asset.provenance)) {
+              throw new Error("回片素材 ID 已登记不同的原始来源。");
+            }
           } else content.assets.push(detached(command.asset));
         }
         if (job.takeId !== command.take.id && p.takes.some((take) => take.id === command.take!.id)) {

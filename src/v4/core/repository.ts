@@ -10,6 +10,9 @@ import { initialStage } from "./stage-state";
 import { applyJobCommand, initialProduction } from "./production-state";
 import { applyMutation, assertText, type Mutation, validateContent } from "./model";
 import { resolveManagedMedia, verifyManagedMedia } from "./media";
+import { verifyVfrProvenance } from "./provenance";
+import { buildStoredObservation, observationAtSnapshot, type StoredObservation } from "./observation-state";
+import type { ObservationBasis, ObservationManifest, ObservationRecord, ObservationResponse } from "../observations/contracts";
 import type {
   AssetVerificationIssue,
   ProjectAsset,
@@ -36,6 +39,13 @@ interface HistoryRow {
   inverse_json: string;
 }
 
+const observationSchema = `
+  CREATE TABLE IF NOT EXISTS observations (
+    record_id TEXT PRIMARY KEY NOT NULL,
+    manifest TEXT NOT NULL CHECK(json_valid(manifest)),
+    record TEXT NOT NULL CHECK(json_valid(record))
+  ) STRICT;
+`;
 const schema = `
   CREATE TABLE state (
     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
@@ -48,6 +58,7 @@ const schema = `
     forward_json TEXT NOT NULL CHECK(json_valid(forward_json)),
     inverse_json TEXT NOT NULL CHECK(json_valid(inverse_json))
   ) STRICT;
+  ${observationSchema}
   CREATE TABLE receipts (
     operation_id TEXT PRIMARY KEY NOT NULL,
     fingerprint TEXT NOT NULL,
@@ -142,7 +153,9 @@ export class ProjectRepository<Timeline> {
       if (command.type === "queueShotJobs" || command.type === "markShotJobRunning" || command.type === "finishShotJob") {
         if (!applyJobCommand(content, command)) return row.revision;
         validateContent(content, this.validateTimeline);
-        if (command.type === "finishShotJob" && command.asset) resolveManagedMedia(this.projectDir, command.asset);
+        if (command.type === "finishShotJob" && command.asset) {
+          resolveManagedMedia(this.projectDir, command.asset); verifyVfrProvenance(this.projectDir, command.asset);
+        }
         // A workflow completion is not a user edit; keep undo/redo cursor and remote ledger separate.
         this.writeState(row.revision + 1, row.cursor, content);
         return row.revision + 1;
@@ -152,7 +165,9 @@ export class ProjectRepository<Timeline> {
       const mutation = applyMutation(content, forward);
       if (!mutation.inverse) return row.revision;
       validateContent(mutation.content, this.validateTimeline);
-      if (command.type === "addAsset") resolveManagedMedia(this.projectDir, command.asset);
+      if (command.type === "addAsset") {
+        resolveManagedMedia(this.projectDir, command.asset); verifyVfrProvenance(this.projectDir, command.asset);
+      }
       // New accepted edits create a history branch. Receipts survive that branch cut.
       this.database.prepare("DELETE FROM history WHERE position > ?").run(row.cursor);
       this.database.prepare("INSERT INTO history(position,forward_json,inverse_json) VALUES(?,?,?)")
@@ -178,6 +193,34 @@ export class ProjectRepository<Timeline> {
 
   verifyAssets(): Promise<AssetVerificationIssue[]> {
     return verifyManagedMedia(this.projectDir, this.snapshot().assets);
+  }
+
+  /**
+   * Caller has already verified the approved evidence files. Persist only evidence metadata,
+   * not external absolute paths or image bodies. No project revision/history mutation.
+   */
+  saveObservation(manifest: ObservationManifest, response: ObservationResponse, current: ObservationBasis): ObservationRecord {
+    return transaction(this.database, () => {
+      const snapshot = snapshotFrom<Timeline>(readState(this.database));
+      const stored = buildStoredObservation(snapshot, manifest, response, current);
+      const existing = this.database.prepare("SELECT manifest,record FROM observations WHERE record_id=?")
+        .get(stored.record.recordId) as { manifest: string; record: string } | undefined;
+      if (existing) {
+        if (existing.manifest !== canonicalJson(stored.manifest)) throw new Error("观察记录 ID 已绑定其他证据。");
+        return observationAtSnapshot(snapshot, { manifest: JSON.parse(existing.manifest), record: JSON.parse(existing.record) }).record;
+      }
+      this.database.prepare("INSERT INTO observations(record_id,manifest,record) VALUES(?,?,?)")
+        .run(stored.record.recordId, canonicalJson(stored.manifest), canonicalJson(stored.record));
+      return stored.record;
+    });
+  }
+
+  listObservations(): StoredObservation[] {
+    const snapshot = this.snapshot();
+    return this.database.prepare("SELECT manifest,record FROM observations ORDER BY rowid").all()
+      .map((row) => observationAtSnapshot(snapshot, {
+        manifest: JSON.parse(String(row.manifest)), record: JSON.parse(String(row.record)),
+      }));
   }
 
   close(): void {
@@ -307,6 +350,8 @@ export function openProject<Timeline>(
     validateContent(JSON.parse(state.content) as ProjectContent<Timeline>, validateTimeline);
     // SQLite recovers committed WAL state on open. Missing media remains visible for diagnosis.
     configureDatabase(database);
+    // Additive evidence table for already valid greenfield v4 projects only; no v3 migration.
+    database.exec(observationSchema);
     return new ProjectRepository(root, database, validateTimeline);
   } catch (error) {
     database.close();
