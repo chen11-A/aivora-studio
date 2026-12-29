@@ -323,7 +323,7 @@ export function App() {
                       {snapshot.assets.filter(a => a.kind === "video").map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
                     </select></label>
                     {groupedTake&&<small>已采用原片区间 {ticksToSeconds(groupedTake.sourceInTick).toFixed(3)}–{ticksToSeconds(groupedTake.sourceOutTick).toFixed(3)}s（组候选）</small>}
-                    <TakePanel snapshot={snapshot} shotId={shot.id} busy={!!activity} edit={edit}/>
+                    <TakePanel snapshot={snapshot} shotId={shot.id} busy={!!activity||!!rendering} edit={edit} onProject={response=>{if(latest.current?.snapshot.project.id===response.snapshot.project.id)applyProject(response);}}/>
                   </article>;
                 })}
               </div>

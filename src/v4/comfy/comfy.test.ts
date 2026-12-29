@@ -1,12 +1,18 @@
 import { createServer,type IncomingMessage,type Server,type ServerResponse } from "node:http";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync,readFileSync,rmSync } from "node:fs";
+import { mkdtempSync,readFileSync,rmSync,writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach,beforeEach,describe,expect,it } from "vitest";
 import { inspectComfy,prepareComfyJob,validateComfyWorkflow,ComfyLedger,submitComfyJob,pollComfyJob,cancelComfyJob,
   type ComfyJobDependencies,type PreparedComfyJob,type ComfyWorkflow,type ComfyBinding,type TrustedComfyInstance,type ComfyObjectInfo } from "./index";
 import { sha256 } from "./workflow";
+import { createProject,openProject,type ProjectCommand } from "../core";
+import { importMedia } from "../media";
+import type { TimelineDocument } from "../timeline";
+import { prepareShotComfy,dispatchShotComfy,recoverShotComfy,cancelShotComfy,type ShotComfyDependencies } from "../production/comfy-shot-job";
+import type { SceneStage } from "../stage";
+import { WorkerComfy } from "../app/worker-comfy";
 const tools={ffmpegPath:process.env.AIVORA_FFMPEG_PATH||process.env.FFMPEG_PATH||"ffmpeg",ffprobePath:process.env.AIVORA_FFPROBE_PATH||process.env.FFPROBE_PATH||"ffprobe"};
 const target={projectId:"test-project",targetId:"shot",revision:"rev-1"};
 const moduleCore="nodes",moduleVideo="comfy_extras.nodes_video",moduleWan="comfy_extras.nodes_wan";
@@ -240,4 +246,115 @@ describe("actual local HTTP ComfyUI contract, synthetic server and real media fi
     expect((await pollComfyJob(job,deps(job))).kind).toBe("cancelled");
     expect(ledger.find(job.id)?.state).toBe("cancelled");
   });
+});
+
+
+describe("production Comfy shot bridge on actual loopback server and SQLite",()=>{
+ it("renders true selected stage control + image; durable reopen/persistence retry; stale and exact cancellation never adopt",async()=>{
+  const project=join(dir,"project");
+  const empty:TimelineDocument={version:1,width:64,height:64,frameRate:{num:24,den:1},tracks:[]};
+  let repo=createProject(project,{title:"fixture",scriptText:"演员走动。",timeline:empty,episodes:[{id:"e",title:"第一集"}]});
+  function edit(command:ProjectCommand<TimelineDocument>){return repo.execute({expectedRevision:repo.snapshot().revision,operationId:"op:"+crypto.randomUUID(),command});}
+  async function register(path:string){
+    const {id,kind,name,relativePath,sha256,byteLength,durationTick}=await importMedia(path,project,tools);
+    const asset={id,kind,name,relativePath,sha256,byteLength,durationTick};edit({type:"addAsset",asset});return asset;
+  }
+  try{
+   const picture=await register(join(dir,"control.mp4")),ref=await register(join(dir,"ref.png"));
+   const scriptRevision=repo.snapshot().film.scriptRevision;
+   const duration=picture.durationTick,frames=duration/10000;
+   edit({type:"setFilmOutline",outline:{id:"o",scriptRevision,scenes:[{id:"s",episodeId:"e",title:"室内"}],entities:[{id:"actor",kind:"character",name:"演员"}],
+     beats:[{id:"b",sceneId:"s",kind:"action",text:"演员走动。",sourceStart:0,sourceEnd:5,characterIds:["actor"]}]}});
+   edit({type:"addDirectorProposal",proposal:{id:"p",scriptRevision,outlineId:"o",shots:[{id:"shot",sceneId:"s",title:"走动",beatIds:["b"],lines:[],durationTick:duration,referenceEntityIds:["actor"]}]}});
+   edit({type:"adoptDirectorProposal",proposalId:"p"});
+   edit({type:"addAssetCandidate",candidate:{id:"reference",entityId:"actor",role:"primary",assetId:ref.id,scriptRevision,outlineId:"o"}});
+   edit({type:"adoptAssetCandidate",candidateId:"reference"});
+   const take={id:"manual",shotId:"shot",assetId:picture.id,scriptRevision,outlineId:"o",proposalId:"p",referenceCandidateIds:["reference"],sourceInTick:0,sourceOutTick:duration};
+   edit({type:"addShotTake",take});
+   const timeline:TimelineDocument={...empty,tracks:[{id:"v",kind:"video",clips:[{id:"clip",shotId:"shot",takeId:"manual",assetId:picture.id,sourceInTick:0,sourceOutTick:duration,timelineStartTick:0}]}]};
+   edit({type:"adoptShotTake",takeId:"manual",timeline});
+   const stage:SceneStage={sceneId:"s",durationTick:duration,
+     objects:[{id:"actor-model",entityId:"actor",shape:"capsule",size:[.6,1.8,.6],keyframes:[{tick:0,position:[-1,.9,0],rotation:[0,0,0]},{tick:duration,position:[1,.9,0],rotation:[0,0,0]}]}],
+     cameras:[{id:"cam",name:"cam",fov:50,keyframes:[{tick:0,position:[0,3,8],target:[0,.8,0]}]}],landmarks:[]};
+   edit({type:"setSceneStage",stage,bindings:[{clipId:"clip",shotId:"shot",assetId:picture.id,sceneId:"s",cameraId:"cam",sourceInTick:0,sourceOutTick:duration,performanceInTick:0,performanceOutTick:duration}]});
+   const input={shotId:"shot",referenceSlots:[{candidateId:"reference",nodeId:"8"}],workflow:graphVideo(),outputNodeId:"14",guide:{nodeId:"6",range:{startFrame:0,endFrame:frames},width:64,height:64}};
+   const job=await prepareShotComfy(repo,instance,input,tools);
+   const dep=():ShotComfyDependencies=>({ledger,currentInstance:()=>instance,mediaTools:tools,timeoutMs:3000,approvedJobId:job.id});
+   await expect(dispatchShotComfy(repo,job,{...dep(),approvedJobId:null})).rejects.toThrow("批准");expect(calls).toEqual([]);
+   expect((await dispatchShotComfy(repo,job,dep())).kind).toBe("pending");
+   const guide=job.bindings.find(b=>b.role==="control-video")!;
+   expect(received.get(String(submitted!["6"]!.inputs.file))).toEqual(readFileSync(repo.resolveAssetPath(guide.assetId)));
+   expect(received.get(String(submitted!["8"]!.inputs.image))).toEqual(png);
+   expect(guide.sha256).not.toBe(picture.sha256);expect(calls.filter(c=>c==="POST /prompt")).toHaveLength(1);
+   // Distinct actual output MP4, intentionally block first import at the content-addressed destination.
+   generate(["-f","lavfi","-i","color=c=blue:s=64x64:r=24:d=1.0833333","-c:v","libx264","-threads","1","-pix_fmt","yuv420p",join(dir,"return.mp4")]);
+   mp4=readFileSync(join(dir,"return.mp4"));
+   const dest=join(project,"media",sha256(mp4)+".media");writeFileSync(dest,"conflicting fixture");
+   completed=true;
+   expect((await recoverShotComfy(repo,job.id,dep())).kind).toBe("unknown");
+   expect(ledger.find(job.id)?.state).toBe("accepted");expect(repo.snapshot().production.takes).toHaveLength(1);
+   rmSync(dest);repo.close();repo=openProject(project);ledger.close();ledger=new ComfyLedger(join(dir,"jobs.sqlite"));
+   const result=await recoverShotComfy(repo,job.id,dep());expect(result.kind).toBe("candidate");
+   expect(repo.snapshot().production.takes).toHaveLength(2);
+   const returned=repo.snapshot().production.takes.find(t=>t.id!=="manual")!;
+   expect(returned.stageGuide).toBeDefined();expect(readFileSync(repo.resolveAssetPath(returned.assetId))).toEqual(mp4);
+   expect(repo.snapshot().production.takeSelections[0]?.takeId).toBe("manual");
+   expect((await recoverShotComfy(repo,job.id,dep())).kind).toBe("closed");expect(calls.filter(c=>c==="POST /prompt")).toHaveLength(1);
+   completed=false;
+   const another=await prepareShotComfy(repo,instance,input,tools);
+   const next=():ShotComfyDependencies=>({...dep(),approvedJobId:another.id});
+   expect((await dispatchShotComfy(repo,another,next())).kind).toBe("pending");
+   edit({type:"setSceneStage",stage:{...stage,cameras:[{...stage.cameras[0]!,fov:55}]}});
+   expect(()=>edit({type:"adoptShotTake",takeId:returned.id})).toThrow("舞台指导依据");
+   completed=true;
+   expect((await recoverShotComfy(repo,another.id,next())).kind).toBe("stale");
+   const stale=repo.snapshot().production.takes.find(t=>t.staleReason)!;expect(stale).toBeDefined();
+   expect(()=>edit({type:"adoptShotTake",takeId:stale.id})).toThrow("过期");
+   expect(repo.snapshot().production.takeSelections[0]?.takeId).toBe("manual");
+   completed=false;
+   const third=await prepareShotComfy(repo,instance,input,tools);
+   const thirdDep=():ShotComfyDependencies=>({...dep(),approvedJobId:third.id});
+   expect((await dispatchShotComfy(repo,third,thirdDep())).kind).toBe("pending");
+   expect((await cancelShotComfy(repo,third.id,thirdDep())).kind).toBe("cancel-requested");
+   expect((await recoverShotComfy(repo,third.id,thirdDep())).kind).toBe("cancelled");
+   expect(repo.snapshot().production.jobs.find(j=>j.providerReceiptId===third.id)?.status).toBe("cancelled");
+   expect(calls.filter(c=>c==="POST /prompt")).toHaveLength(3);
+   expect(calls.filter(c=>c.includes("/cancel"))).toEqual(["POST /api/jobs/"+native+"/cancel"]);
+   expect(calls.some(c=>c.includes("/interrupt"))).toBe(false);
+   expect(repo.snapshot().timeline).toEqual(timeline);
+   // Exercise the actual desktop worker controller request boundary, not a provider-only call.
+   completed=false;cancelled=false;
+   const workflowPath=join(dir,"approved-workflow.json");writeFileSync(workflowPath,JSON.stringify(graphVideo()));
+   const appLedgerPath=join(dir,"app-comfy.sqlite");let controller=new WorkerComfy(appLedgerPath);
+   const identity=()=>({projectId:repo.snapshot().project.id,revision:repo.snapshot().revision});
+   const chosen=await controller.execute({kind:"comfyChooseWorkflow",...identity(),path:workflowPath},repo,tools);
+   expect(chosen.kind).toBe("comfyWorkflow");if(chosen.kind!=="comfyWorkflow")throw Error("fixture");
+   expect(chosen.workflow).toMatchObject({referenceNodes:["8"],controlNode:"6",outputNode:"14"});
+   const beforeReview=calls.filter(c=>c==="POST /prompt").length;
+   await expect(controller.execute({kind:"comfyPrepare",...identity(),ticket:chosen.workflow.ticket,origin:"http://example.invalid:8188",shotId:"shot",referenceSlots:[{candidateId:"reference",nodeId:"8"}]},repo,tools)).rejects.toThrow("回环");
+   const reviewed=await controller.execute({kind:"comfyPrepare",...identity(),ticket:chosen.workflow.ticket,origin:instance.origin,shotId:"shot",referenceSlots:[{candidateId:"reference",nodeId:"8"}]},repo,tools);
+   expect(reviewed.kind).toBe("comfyPrepared");if(reviewed.kind!=="comfyPrepared")throw Error("fixture");
+   expect(reviewed.review.status).toBe("metadata-only");expect(reviewed.review.bindings.map(b=>b.role)).toEqual(["reference-image","control-video"]);
+   expect(calls.filter(c=>c==="POST /prompt")).toHaveLength(beforeReview);
+   await expect(controller.execute({kind:"comfyDispatch",...identity(),requestId:"wrong"},repo,tools)).rejects.toThrow("审查");
+   const accepted=await controller.execute({kind:"comfyDispatch",...identity(),requestId:reviewed.review.requestId},repo,tools);
+   expect(accepted.kind).toBe("comfyJobs");if(accepted.kind!=="comfyJobs")throw Error("fixture");
+   const appJob=accepted.jobs.find(j=>j.requestId===reviewed.review.requestId)!;
+   expect(appJob).toMatchObject({state:"accepted",origin:instance.origin,nativeId:native});
+   expect(calls.filter(c=>c==="POST /prompt")).toHaveLength(beforeReview+1);
+   controller=new WorkerComfy(appLedgerPath);repo.close();repo=openProject(project);
+   const list=await controller.execute({kind:"comfyList",...identity(),shotId:"shot"},repo,tools);
+   expect(list.kind).toBe("comfyJobs");if(list.kind!=="comfyJobs")throw Error("fixture");
+   expect(list.jobs).toContainEqual(appJob);
+   const beforeForeign=calls.length;
+   await expect(controller.execute({kind:"comfyPoll",...identity(),requestId:appJob.requestId,origin:"http://127.0.0.1:1"},repo,tools)).rejects.toThrow("当前工程或批准");
+   expect(calls).toHaveLength(beforeForeign);
+   completed=true;
+   const appResult=await controller.execute({kind:"comfyPoll",...identity(),requestId:appJob.requestId,origin:instance.origin},repo,tools);
+   expect(appResult.kind).toBe("comfyJobs");if(appResult.kind!=="comfyJobs")throw Error("fixture");
+   expect(appResult.jobs[0]).toMatchObject({state:"candidate",projectStatus:"succeeded"});
+   expect(calls.filter(c=>c==="POST /prompt")).toHaveLength(beforeReview+1);
+   expect(repo.snapshot().production.takeSelections[0]?.takeId).toBe("manual");
+  }finally{repo.close();}
+ },60000);
 });

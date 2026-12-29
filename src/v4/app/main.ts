@@ -5,6 +5,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { DesktopRequest, DesktopResponse, WorkerRequest, WorkerResponse } from "./contracts";
 import { inspectComfy } from "../comfy";
+import { loopback } from "../comfy/network";
+import type {ComfyReview} from "./comfy-contract";
 import { ProviderSettingsStore } from "./provider-settings";
 import {checkMediaTools,loadMediaSettings,storeMediaSettings,resetMediaSettings} from "./media-settings";
 import type {MediaToolPaths} from "./media-settings-contract";
@@ -28,6 +30,7 @@ let previewRoot: string;
 let quitting = false;
 const mediaSettingsFile=join(app.getPath("userData"),"media-tools.v1.json");
 let configuredMedia:MediaToolPaths|undefined;
+let localComfyReview:ComfyReview|undefined;
 let mediaConfigError:string|undefined;
 
 function toolPath(name: "ffmpeg" | "ffprobe"): string {
@@ -42,6 +45,7 @@ function toolPath(name: "ffmpeg" | "ffprobe"): string {
 function getWorker(): WorkerClient {
   if (!worker) worker = new WorkerClient(join(__dirname, "worker.js"), {
     ...process.env, AIVORA_V4_FFMPEG: toolPath("ffmpeg"), AIVORA_V4_FFPROBE: toolPath("ffprobe"),
+    AIVORA_V4_COMFY_LEDGER:join(app.getPath("userData"),"comfy-jobs.v1.sqlite"),
     AIVORA_V4_SUBTITLE_FONT: existsSync(join(process.resourcesPath,"fonts","NotoSansCJK-Regular.ttc")) ? join(process.resourcesPath,"fonts","NotoSansCJK-Regular.ttc") : join(__dirname,"../../resources/fonts/NotoSansCJK-Regular.ttc"),
   });
   return worker;
@@ -83,6 +87,44 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       await resetMediaSettings(mediaSettingsFile);await worker?.shutdown();worker=undefined;configuredMedia=undefined;mediaConfigError=undefined;
       return {kind:"mediaDoctor",result:await checkMediaTools({ffmpegPath:toolPath("ffmpeg"),ffprobePath:toolPath("ffprobe")},app.getPath("userData"))};
     }
+    case "comfyChooseWorkflow":{
+      if(request.projectId!==activeProjectId)throw Error("当前工程已变化。");
+      localComfyReview=undefined;
+      const selected=await dialog.showOpenDialog(win,{title:"选择可信本机的 ComfyUI API 工作流",properties:["openFile"],filters:[{name:"API JSON",extensions:["json"]}]});
+      if(selected.canceled||!selected.filePaths[0])return {kind:"cancelled"};
+      response=await send({...request,path:selected.filePaths[0]});break;
+    }
+    case "comfyPrepare":{
+      if(request.projectId!==activeProjectId)throw Error("当前工程已变化。");
+      localComfyReview=undefined;
+      loopback({origin:request.origin,instanceId:"review",revision:"review"});
+      const trusted=await dialog.showMessageBox(win,{type:"warning",title:"审查本地 ComfyUI",message:"只在您信任并管理的本机 ComfyUI 使用此功能。",
+        detail:`地址：${request.origin}。将读取已安装节点/模型目录并根据选择生成本地控制素材；此步骤不上传、不提交工作流、不启动 GPU、不下载模型。`,buttons:["取消","审查本机实例"],defaultId:0,cancelId:0});
+      if(trusted.response!==1)return {kind:"cancelled"};
+      response=await send(request);
+      if(response.kind==="comfyPrepared")localComfyReview=response.review;
+      break;
+    }
+    case "comfyDispatch":{
+      const review=localComfyReview;
+      if(!review||review.projectId!==activeProjectId||review.projectId!==request.projectId||review.revision!==request.revision||review.requestId!==request.requestId)throw Error("当前本地请求尚未完成审查。");
+      const approved=await dialog.showMessageBox(win,{type:"warning",title:"批准实际本地生成",message:`提交镜头「${review.shotTitle}」到 ${review.origin}？`,
+        detail:`工作流：${review.workflowName}；摘要 ${review.workflowSha256}。实际上传：${review.bindings.map(b=>b.role==="control-video"?"动态控制 MP4 "+b.name:"参考图 "+b.name).join("、")||"无"}。仅提交一次本机请求，可能使用本机 GPU/磁盘资源；软件仅连接本机回环、不会自动采用，请确认您信任 Worker 进程及安装环境。请求 ID：${review.requestId}`,
+        buttons:["取消","批准本地生成"],defaultId:0,cancelId:0});
+      if(approved.response!==1)return {kind:"cancelled"};
+      if(localComfyReview!==review)throw Error("本地审查请求已改变。");
+      localComfyReview=undefined;response=await send(request);break;
+    }
+    case "comfyPoll":case "comfyCancel":{
+      if(request.projectId!==activeProjectId)throw Error("当前工程已变化。");
+      loopback({origin:request.origin,instanceId:"review",revision:"review"});
+      const approved=await dialog.showMessageBox(win,{type:"warning",title:request.kind==="comfyPoll"?"查询原本机任务":"仅取消指定本机任务",
+        message:`信任并连接原任务地址 ${request.origin}？`,detail:`请求 ID：${request.requestId}。仅操作此工程已有的确切原生任务，不重新提交、不清理其他任务。`,
+        buttons:["取消",request.kind==="comfyPoll"?"查询":"定向取消"],defaultId:0,cancelId:0});
+      if(approved.response!==1)return {kind:"cancelled"};
+      response=await send(request);break;
+    }
+    case "comfyList":response=await send(request);break;
     case "inspectComfy":{
       const instance={origin:request.origin,instanceId:randomUUID(),revision:randomUUID()};
       const result=await inspectComfy(instance,{currentInstance:()=>instance,timeoutMs:8000});
@@ -193,7 +235,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       throw new Error("不支持的 v4 操作。");
   }
   if (response.kind === "project") {
-    if (activeDirectory !== response.directory) invalidatePreviews();
+    if (activeDirectory !== response.directory) { invalidatePreviews();localComfyReview=undefined; }
     activeDirectory = response.directory;
     activeProjectId=response.snapshot.project.id;
     if(lastProject?.directory!==activeDirectory||lastProject.projectId!==activeProjectId){
@@ -201,7 +243,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       try{await persistLastProject(lastProjectFile,next);lastProject=next;}catch{lastProject=next;return {...response,lastProjectWarning:"工程仍已保存，但最近项目记录未能写入；重新启动后请手动打开。"};}
     }
   } else if (response.kind === "closed") {
-    activeDirectory = undefined;activeProjectId=undefined;
+    activeDirectory = undefined;activeProjectId=undefined;localComfyReview=undefined;
     invalidatePreviews();
   } else if(response.kind==="stageGuide"||response.kind==="observation"||response.kind==="referenceSheet"){
     const {path,...rest}=response;const cache=join(previewRoot,randomUUID()+(response.kind==="stageGuide"?".mp4":response.kind==="referenceSheet"?".png":".jpg"));

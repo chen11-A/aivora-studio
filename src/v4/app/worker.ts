@@ -12,6 +12,7 @@ import { prepareBatchReview } from "../production/batch-review";
 import { prepareProductionComposition } from "./production-composition";
 import { importProjectBatch } from "./import-batch";
 import {WorkerExtras,isExtraRequest} from "./worker-extras";
+import {WorkerComfy,isComfyRequest} from "./worker-comfy";
 import type {ExtraWorkerRequest} from "./extra-contracts";
 import {validateShotGroup} from "./shot-group";
 import { adoptedTimeline,asMixed,localTake } from "./worker-edits";
@@ -37,6 +38,7 @@ let repository: Repo | undefined;
 let directory = "";
 let queue: Promise<unknown> = Promise.resolve();
 const extras=new WorkerExtras();
+const comfy=new WorkerComfy(process.env.AIVORA_V4_COMFY_LEDGER??"");
 let activeRender: { kind: "frame" | "preview" | "export" | "animatic" | "handoff" | "extra"; controller: AbortController } | undefined;
 
 function validateTimeline(timeline: TimelineDocument, assets: readonly ProjectAsset[]): void {
@@ -71,6 +73,7 @@ function stopRender(): void { activeRender?.controller.abort(); }
 function replaceRepository(next: Repo, nextDirectory: string): void {
   stopRender();
   extras.reset();
+  comfy.reset();
   repository?.close();
   repository = next;
   directory = nextDirectory;
@@ -260,6 +263,7 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
 }
 
 async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
+  if(isComfyRequest(request)){if(activeRender)throw Error("请先完成当前媒体操作。");return comfy.execute(request,current(),tools);}
   if(isExtraRequest(request))return runExtra(request);
   switch (request.kind) {
     case "new": {
@@ -276,7 +280,7 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
       return projectResponse();
     }
     case "close":
-      stopRender();extras.reset();
+      stopRender();extras.reset();comfy.reset();
       repository?.close();
       repository = undefined;
       directory = "";
