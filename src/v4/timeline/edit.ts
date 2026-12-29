@@ -113,9 +113,10 @@ export function splitVideoClip(
   if (offsetTick <= 0 || offsetTick >= duration) throw new RangeError("分割点必须位于片段内部");
   const sourceCut = clip.sourceInTick + offsetTick;
   const shotId = clip.shotId ?? clip.id;
+  const originClipId = clip.originClipId ?? clip.id;
   return updateTrack(document, track, track.clips.flatMap((item) => item.id === clipId ? [
-    { ...clip, shotId, sourceOutTick: sourceCut },
-    { ...clip, id: newClipId, shotId, sourceInTick: sourceCut, timelineStartTick: atTick },
+    { ...clip, shotId, originClipId, sourceOutTick: sourceCut },
+    { ...clip, id: newClipId, shotId, originClipId, sourceInTick: sourceCut, timelineStartTick: atTick },
   ] : [item]));
 }
 

@@ -27,6 +27,9 @@ export interface TimelineClip {
   readonly timelineStartTick: number;
   /** Stable performance/shot identity, separate from this editable occurrence. */
   readonly shotId?: string;
+  /** Original occurrence identity, preserved across split. */
+  readonly originClipId?: string;
+  readonly takeId?: string;
   /** Video-only explicit ownership in mixed mode. Clean ambient is an author assertion. */
   readonly audio?: VideoAudio;
   /** Independent audio clip role, required in mixed mode. */
@@ -76,6 +79,9 @@ export interface ActiveNativeAudio {
 
 export interface VideoRenderSpan extends RenderSpan {
   readonly shotId?: string;
+  /** Original occurrence identity, preserved across split. */
+  readonly originClipId?: string;
+  readonly takeId?: string;
   /** Absence means silence from the video occurrence. */
   readonly nativeAudio?: ActiveNativeAudio;
   readonly outputStartFrame: number;
@@ -243,10 +249,14 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
         requireAligned(span.timelineStartTick, frameTicks, "画面入点");
         requireAligned(span.timelineEndTick, frameTicks, "画面出点");
         if (clip.shotId !== undefined) requireId(clip.shotId, "镜头 ID");
+        if (clip.originClipId !== undefined) requireId(clip.originClipId, "源放置 ID");
+        if (clip.takeId !== undefined) requireId(clip.takeId, "候选 ID");
         const nativeAudio = nativeAudioFor(clip, audioMode);
         videoSpans.push(Object.freeze({
           ...span,
           ...(clip.shotId !== undefined ? { shotId: clip.shotId } : {}),
+          ...(clip.originClipId !== undefined ? { originClipId: clip.originClipId } : {}),
+          ...(clip.takeId !== undefined ? { takeId: clip.takeId } : {}),
           ...(nativeAudio !== undefined ? { nativeAudio } : {}),
           outputStartFrame: span.timelineStartTick / frameTicks,
           outputFrames: (span.timelineEndTick - span.timelineStartTick) / frameTicks,
@@ -256,7 +266,7 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
     } else if (track.kind === "audio") {
       const spans = track.clips
         .map((clip: TimelineClip): AudioRenderSpan => {
-          if (clip.audio !== undefined || clip.shotId !== undefined) throw new Error("音轨片段不能设置画面专用属性");
+          if (clip.audio !== undefined || clip.shotId !== undefined || clip.originClipId !== undefined || clip.takeId !== undefined) throw new Error("音轨片段不能设置画面专用属性");
           const span = requireClipSpan(clip, track.id, clipIds);
           return { ...span, gain: audioGain(clip.gain ?? 1), ...(clip.audioRole !== undefined ? { role: clip.audioRole } : {}) };
         })
