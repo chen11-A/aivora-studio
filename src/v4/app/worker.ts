@@ -16,7 +16,8 @@ import { exportOtioPackage } from "../delivery";
 import { inspectOutput } from "../qc";
 import { currentDirectorProposal,currentAssetCandidates } from "../film";
 import { proposeDirector, compileAnimatic } from "../director";
-import { renderAnimatic, type AnimaticInput } from "../animatic";
+import { renderAnimatic } from "../animatic";
+import {buildAnimaticInput} from "./worker-animatic";
 import type { Snapshot, WorkerEnvelope, WorkerReply, WorkerRequest, WorkerResponse } from "./contracts";
 
 type Repo = ProjectRepository<TimelineDocument>;
@@ -406,10 +407,7 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
 async function animatic(request: Extract<WorkerRequest, { kind: "animatic" }>): Promise<WorkerResponse> {
   await queue.catch(() => {});
   const snapshot = snapshotAt(request.projectId, request.revision);
-  const outline = snapshot.film.outline;
-  const proposal = snapshot.film.proposals.find(item => item.id === snapshot.film.adoptedProposalId);
-  if (!outline || !proposal || proposal.outlineId !== outline.id || proposal.scriptRevision !== snapshot.film.scriptRevision || outline.scriptRevision !== snapshot.film.scriptRevision) throw new Error("请采用当前故事节拍的导演计划。");
-  compileAnimatic(outline, proposal, snapshot.timeline.frameRate);
+  const prepared=buildAnimaticInput(snapshot,request.guideVoices);
   if (activeRender) {
     if (activeRender.kind === "frame") activeRender.controller.abort();
     else throw new Error("正在渲染，完成或取消后再试。");
@@ -419,25 +417,13 @@ async function animatic(request: Extract<WorkerRequest, { kind: "animatic" }>): 
   activeRender = job;
   const repo = current();
   try {
-    const paths = new Map<string,string>();
-    const input: AnimaticInput = { frameRate: snapshot.timeline.frameRate, width: snapshot.timeline.width, height: snapshot.timeline.height,
-      shots: proposal.shots.filter(shot=>snapshot.scenes.find(scene=>scene.id===shot.sceneId)?.episodeId===snapshot.production.activeEpisodeId).map(shot => {
-        const reference = shot.referenceEntityIds.map(entityId => {
-          const adoption = snapshot.film.adoptions.find(item => item.entityId === entityId && item.role === "primary" && item.variantId===undefined);
-          const candidate = snapshot.film.candidates.find(item => item.id === adoption?.candidateId && item.outlineId === outline.id && item.scriptRevision === snapshot.film.scriptRevision);
-          const asset = snapshot.assets.find(item => item.id === candidate?.assetId && item.kind === "image");
-          return asset;
-        }).find(asset => asset !== undefined);
-        if (reference) paths.set(reference.id, repo.resolveAssetPath(reference.id));
-        return { sceneId: shot.sceneId, shotId: shot.id, durationTick: shot.durationTick,
-          dialogue: shot.lines.map(line => ({ speakerId: line.speakerId, text: line.text })),
-          ...(reference ? { reference: { assetId: reference.id, sha256: reference.sha256 } } : {}) };
-      }) };
+    const {input,assetIds}=prepared;
+    const paths=new Map(assetIds.map(id=>[id,repo.resolveAssetPath(id)]));
     const issues = await repo.verifyAssets();
-    if (issues.some(issue => paths.has(issue.assetId))) throw new Error("参考素材校验失败。");
+    if (issues.some(issue => paths.has(issue.assetId))) throw new Error("预演所用参考或临时对白素材校验失败。");
     const output = await renderAnimatic(input, id => {
       const path = paths.get(id);
-      if (!path) throw new Error("参考素材不存在。");
+      if (!path) throw new Error("预演素材不存在。");
       return path;
     }, request.outputPath, tools, controller.signal);
     if (controller.signal.aborted) throw new Error("已取消故事卷预演。");

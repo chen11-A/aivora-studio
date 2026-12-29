@@ -5,7 +5,7 @@ import type {OverlayDocument} from "../overlay/domain";
 import type {VideoTransitionEdit} from "../timeline";
 import type { ProjectSnapshot } from "../core";
 import type { FilmOutline } from "../film";
-import type { AnimaticResult } from "../animatic";
+import type { AnimaticResult, AnimaticVoiceSelection } from "../animatic";
 import type { SceneStage, StageBinding } from "../stage";
 import type { OtioPackageResult } from "../delivery";
 import type { QualityReport } from "../qc";
@@ -62,7 +62,7 @@ export type DesktopRequest = ProviderSettingsRequest | ExtraDesktopRequest | Med
   | { kind: "import"; projectId: string; revision: number; mediaKind?: "reference" | "audio" }
   | { kind: "importScript"; projectId: string; revision: number }
   | { kind: "reference"; projectId: string; revision: number; assetId: string }
-  | { kind: "animatic"; projectId: string; revision: number }
+  | { kind: "animatic"; projectId: string; revision: number; guideVoices?: AnimaticVoiceSelection[] }
   | { kind: "edit"; projectId: string; revision: number; operationId: string; edit: RevisionEdit }
   | { kind: "frame"; projectId: string; revision: number; frame: number }
   | { kind: "preview"; projectId: string; revision: number; normalizeAudio?:boolean }
@@ -99,7 +99,7 @@ export type WorkerRequest = ExtraWorkerRequest
   | { kind: "import"; projectId: string; revision: number; paths: string[]; mediaKind?: "reference" | "audio" }
   | { kind: "importScript"; projectId: string; revision: number; path: string }
   | { kind: "reference"; projectId: string; revision: number; assetId: string; outputPath: string }
-  | { kind: "animatic"; projectId: string; revision: number; outputPath: string }
+  | { kind: "animatic"; projectId: string; revision: number; outputPath: string; guideVoices?: AnimaticVoiceSelection[] }
   | { kind: "edit"; projectId: string; revision: number; operationId: string; edit: RevisionEdit }
   | { kind: "frame"; projectId: string; revision: number; frame: number; outputPath: string }
   | { kind: "preview"; projectId: string; revision: number; outputPath: string;normalizeAudio?:boolean }

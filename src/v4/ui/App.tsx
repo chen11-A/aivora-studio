@@ -10,6 +10,7 @@ import { Editor } from "./Editor";
 import { OutlinePanel } from "./OutlinePanel";
 import { FilmAssets } from "./FilmAssets";
 import { DirectorPanel, type AnimaticPreview } from "./DirectorPanel";
+import type {AnimaticVoiceSelection} from "../animatic";
 import { acceptsFrame, acceptsRender } from "./render-identity";
 
 const stages = ["剧本", "角色场景", "分镜", "剪辑"] as const;
@@ -192,7 +193,7 @@ export function App() {
     } finally { renderLock.current = false; setRendering(""); }
   }
 
-  async function makeAnimatic() {
+  async function makeAnimatic(guideVoices:AnimaticVoiceSelection[]=[]) {
     const at = latest.current;
     if (!at || renderLock.current) return;
     renderLock.current = true;
@@ -200,10 +201,10 @@ export function App() {
     setFailed(false);
     setAnimatic(undefined);
     try {
-      const result = await window.aivoraV4.request({ kind: "animatic", projectId: at.snapshot.project.id, revision: at.snapshot.revision });
+      const result = await window.aivoraV4.request({ kind: "animatic", projectId: at.snapshot.project.id, revision: at.snapshot.revision,...(guideVoices.length?{guideVoices}:{}) });
       if (result.kind === "animatic" && acceptsRender(latest.current?.snapshot, result)) {
         setAnimatic(result);
-        setStatus(`故事卷预演完成 · 修订 ${result.revision} · 静音计划，非成片`);
+        setStatus(`故事卷预演完成 · 修订 ${result.revision} · ${result.receipt.audio==="temporary-guide-voice"?"本地临时对白，非成片":"静音计划，非成片"}`);
       } else if (result.kind === "animatic") setStatus("旧修订的预演已过期，未显示到当前稿。");
     } catch (error) { setFailed(true); setStatus(describeError(error)); }
     finally { renderLock.current = false; setRendering(""); }
@@ -286,7 +287,7 @@ export function App() {
         </section> : stage === 2 ? <section className="stage-content">
           <div className="stage-head"><div><p className="eyebrow">03 / SHOTS</p><h1>分镜</h1><p>为每个镜头选择一个已导入的视频，形成连续主画面轨。</p></div>
             <button className="primary" onClick={() => setStage(3)}>剪辑 →</button></div>
-          <DirectorPanel snapshot={snapshot} busy={!!activity} edit={edit} preview={animatic?.revision === snapshot.revision ? animatic : undefined} rendering={rendering} renderAnimatic={() => void makeAnimatic()} cancel={() => void window.aivoraV4.request({kind:"cancelRender"})} onEditing={() => setStage(3)} />
+          <DirectorPanel snapshot={snapshot} busy={!!activity} edit={edit} preview={animatic?.revision === snapshot.revision ? animatic : undefined} rendering={rendering} renderAnimatic={voices => void makeAnimatic(voices)} importGuideAudio={()=>void act({kind:"import",projectId:snapshot.project.id,revision:snapshot.revision,mediaKind:"audio"},"导入临时对白音频")} cancel={() => void window.aivoraV4.request({kind:"cancelRender"})} onEditing={() => setStage(3)} />
           {adoptedProposal && videoClips.some(clip => !visibleShots.some(shot => shot.id === clip.id)) && <p className="hint" role="alert">剪辑仍保留以前采用的视频，当前导演计划不会自动删除或替换已有素材。请在剪辑页核对实际成片。</p>}
           <BatchPanel snapshot={snapshot} shotIds={visibleShots.map(shot=>shot.id)} busy={!!activity}/>
           <div className="shot-groups">
