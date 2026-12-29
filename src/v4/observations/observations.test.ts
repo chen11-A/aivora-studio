@@ -107,7 +107,20 @@ describe("Phase3 actual visual observation evidence", () => {
     const sentSheet = await readApprovedObservationEvidence(output, { ...approve, selection: { kind: "sheet" } }, adjacent);
     expect(sentSheet.images).toHaveLength(1);
     expect(sentSheet.images[0]!.mimeType).toBe("image/jpeg");
-    expect(recordObservation(manifest, observation(manifest), adjacent).status).toBe("current");
+    const legacy = observation(manifest);
+    expect(recordObservation(manifest, legacy, adjacent).status).toBe("current");
+    const approvedObserver = { ...legacy.observer, approvedFrameIds: [tail.id, head.id] } as ObservationResponse["observer"];
+    const empty = { ...legacy, observer: approvedObserver, findings: [] };
+    expect(recordObservation(manifest, { ...empty, outcome: "no-reportable-findings" }, adjacent)).toMatchObject({
+      outcome: "no-reportable-findings", findings: [], evidenceOnly: true, status: "current",
+    });
+    const partial = { ...empty, observer: { ...approvedObserver, approvedFrameIds: [tail.id] } as ObservationResponse["observer"] };
+    expect(recordObservation(manifest, { ...partial, outcome: "insufficient-evidence" }, adjacent).outcome).toBe("insufficient-evidence");
+    expect(() => recordObservation(manifest, { ...partial, outcome: "no-reportable-findings" }, adjacent)).toThrow("批准范围");
+    expect(() => recordObservation(manifest, empty, adjacent)).toThrow("发现数量");
+    expect(() => recordObservation(manifest, { ...empty, outcome: "findings" }, adjacent)).toThrow("发现数量");
+    expect(() => recordObservation(manifest, { ...legacy, observer: approvedObserver, outcome: "insufficient-evidence" }, adjacent)).toThrow("发现数量");
+    expect(() => recordObservation(manifest, { ...empty, observer: { kind: "human", observerId: "local" } }, adjacent)).toThrow("发现数量");
     const refChanged = { ...adjacent, targets: [{ ...adjacent.targets[0]!, referenceDigest: "f".repeat(64) }, adjacent.targets[1]!] };
     expect(recordObservation(manifest, observation(manifest), refChanged).status).toBe("stale");
     await expect(readApprovedObservationEvidence(output, approve, refChanged)).rejects.toThrow("过期");

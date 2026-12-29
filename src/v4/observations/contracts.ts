@@ -93,8 +93,18 @@ const finding = z.object({
   frameIds: z.array(id).min(1).max(MAX_OBSERVATION_FRAMES),
   confidence: z.number().finite().min(0).max(1).optional(),
 }).strict();
+export const OBSERVATION_OUTCOMES = ["findings", "no-reportable-findings", "insufficient-evidence"] as const;
+export type ObservationOutcome = typeof OBSERVATION_OUTCOMES[number];
+export function outcomeMatchesFindings(outcome: ObservationOutcome, count: number): boolean {
+  return (outcome === "findings") === (count > 0);
+}
+export function coversObservationTargets(manifest: ObservationManifest, frameIds: readonly string[]): boolean {
+  return manifest.basis.targets.every((_, i) => manifest.frames.some(f => f.targetIndex === i && frameIds.includes(f.id)));
+}
 const responseSchema = z.object({
-  evidenceDigest: sha, basisDigest: sha, observer, findings: z.array(finding).min(1).max(24),
+  evidenceDigest: sha, basisDigest: sha, observer, findings: z.array(finding).max(24),
+  // Missing on human records and historical non-empty VLM records; preserve their record IDs.
+  outcome: z.enum(OBSERVATION_OUTCOMES).optional(),
 }).strict();
 export type ObservationResponse = z.infer<typeof responseSchema>;
 export type ObservationRecord = ObservationResponse & {
@@ -113,6 +123,13 @@ export function recordObservation(manifestValue: ObservationManifest, responseVa
         f.frameIds.some(frameId => !manifest.frames.some(frame => frame.id === frameId)) ||
         (response.observer.kind === "vlm" && f.confidence === undefined))) {
     throw new Error("观察回复未绑定已审核证据或帧；不保存为当前观察");
+  }
+  if (response.outcome === undefined ? !response.findings.length :
+      response.observer.kind !== "vlm" || !response.observer.approvedFrameIds ||
+      !outcomeMatchesFindings(response.outcome, response.findings.length) ||
+      (response.outcome === "no-reportable-findings" &&
+        !coversObservationTargets(manifest, response.observer.approvedFrameIds))) {
+    throw new Error("观察结论、批准范围与发现数量不一致。");
   }
   if (response.observer.kind === "vlm" && response.observer.approvedFrameIds) {
     const approved = response.observer.approvedFrameIds;

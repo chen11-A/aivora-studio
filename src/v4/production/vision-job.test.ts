@@ -48,6 +48,7 @@ describe("F08 real local observation-to-vision job and durable review inbox (inj
       edit(repo, { type: "addShotTake", take: { id: "take", shotId: "shot", assetId: id, scriptRevision, outlineId: "o",
         proposalId: "p", referenceCandidateIds: [], sourceInTick: 0, sourceOutTick: 480000 } });
       edit(repo, { type: "adoptShotTake", takeId: "take" });
+      edit(repo, { type: "addShotTake", take: { ...repo.snapshot().production.takes[0]!, id: "alternate" } });
       const snapshot = repo.snapshot();
       const bundle = join(root, "local-evidence");
       const observation = await extras.execute({ kind: "observe", projectId: snapshot.project.id, revision: snapshot.revision,
@@ -75,7 +76,10 @@ describe("F08 real local observation-to-vision job and durable review inbox (inj
       expect(content[0]!.text).toContain(frame.id);
       expect(content[0]!.text).not.toContain(manifest.frames.at(-1)!.id);
       expect(JSON.parse(request.body).store).toBe(false);
+      expect(JSON.parse(request.body).text.format.schema.required).toEqual(["outcome", "findings"]);
+      expect(JSON.parse(request.body).text.format.schema.properties.outcome.enum).toEqual(["findings", "no-reportable-findings", "insufficient-evidence"]);
       let late = false, wrongFrame = false, routeChanges = false, routeChanged = false, response = 0;
+      let override: object | undefined;
       const transport = vi.fn(async (url: string) => {
         expect(url).toBe("https://api.openai.com/v1/responses");
         if (late) edit(repo, { type: "renameProject", title: "new version" });
@@ -83,7 +87,7 @@ describe("F08 real local observation-to-vision job and durable review inbox (inj
         const frameId = wrongFrame ? manifest.frames.at(-1)!.id : frame.id;
         return Response.json({ id: "response-" + ++response, model: cap.scope.modelVersion, status: "completed",
           output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text",
-            text: JSON.stringify({ findings: [{ kind: "suggestion", text: "请人工核对红色画面。", frameIds: [frameId], confidence: 0.7 }] }) }] }] });
+            text: JSON.stringify(override ?? { outcome: "findings", findings: [{ kind: "suggestion", text: "请人工核对红色画面。", frameIds: [frameId], confidence: 0.7 }] }) }] }] });
       });
       function deps(job: PreparedRequest): VisionObservationDependencies {
         return { ledger, currentCapability: () => routeChanged ? { ...cap, scope: { ...cap.scope, credentialRevision: "2" } } : cap, approval: { requestId: job.id, maxMicrosUsd: 5, expiresAt: 3000 },
@@ -112,7 +116,7 @@ describe("F08 real local observation-to-vision job and durable review inbox (inj
       expect(transport).not.toHaveBeenCalled();
       expect(await dispatchVisionObservationJob(repo, request, deps(request))).toMatchObject({
         observer: { kind: "vlm", requestId: request.id, responseId: "response-1", approvedFrameIds: [frame.id], modelVersion: cap.scope.modelVersion },
-        findings: [{ kind: "suggestion", frameIds: [frame.id] }], status: "current", evidenceOnly: true,
+        outcome: "findings", findings: [{ kind: "suggestion", frameIds: [frame.id] }], status: "current", evidenceOnly: true,
       });
       expect(ledger.find(request.id)).toMatchObject({ state: "candidate", response_id: "response-1" });
       expect(repo.snapshot()).toEqual(snapshot);
@@ -122,6 +126,45 @@ describe("F08 real local observation-to-vision job and durable review inbox (inj
       await expect(dispatchVisionObservationJob(repo, malformed, deps(malformed))).rejects.toThrow("业务校验");
       expect(ledger.find(malformed.id)?.state).toBe("uncertain"); expect(repo.listObservations()).toHaveLength(1);
       wrongFrame = false;
+      for (const outcome of ["no-reportable-findings", "insufficient-evidence"] as const) {
+        override = { outcome, findings: [] };
+        const empty = await prepare();
+        expect(await dispatchVisionObservationJob(repo, empty, deps(empty))).toMatchObject({
+          outcome, findings: [], status: "current", evidenceOnly: true,
+          observer: { requestId: empty.id, approvedFrameIds: [frame.id] },
+        });
+        expect(ledger.find(empty.id)?.state).toBe("candidate");
+        expect(repo.snapshot()).toEqual(snapshot);
+      }
+      for (const invalid of [{ findings: [] }, { outcome: "findings", findings: [] },
+        { outcome: "insufficient-evidence", findings: [{ kind: "fact", text: "错误的混合结果", frameIds: [frame.id], confidence: 1 }] }]) {
+        override = invalid;
+        const invalidJob = await prepare();
+        await expect(dispatchVisionObservationJob(repo, invalidJob, deps(invalidJob))).rejects.toThrow("业务校验");
+        expect(ledger.find(invalidJob.id)?.state).toBe("uncertain");
+        expect(repo.listObservations()).toHaveLength(3);
+      }
+
+      const comparison = await extras.execute({ kind: "observe", projectId: snapshot.project.id, revision: snapshot.revision,
+        selection: { purpose: "comparison", alternateTakeId: "alternate" }, outputPath: join(root, "comparison") }, { repo, directory: dir, snapshot, tools });
+      if (comparison.kind !== "observation") throw Error("missing comparison");
+      const oneSide = comparison.manifest.frames.find(f => f.targetIndex === 0)!;
+      const comparisonApproval: EvidenceApproval = { projectId: snapshot.project.id, basisDigest: comparison.manifest.basisDigest,
+        evidenceDigest: comparison.manifest.evidenceDigest, selection: { kind: "frames", frameIds: [oneSide.id] } };
+      const compare = () => extras.prepareVisionObservation(repo, comparison.observationId, cap, comparisonApproval, 512, undefined, 1000);
+      const partial = await compare();
+      expect(JSON.parse(partial.body).text.format.schema.properties.outcome.enum).toEqual(["findings", "insufficient-evidence"]);
+      expect(JSON.parse(partial.body).input[0].content[0].text).toContain("只能报告已提供画面的单侧观察");
+      override = { outcome: "no-reportable-findings", findings: [] };
+      await expect(dispatchVisionObservationJob(repo, partial, deps(partial))).rejects.toThrow("业务校验");
+      expect(ledger.find(partial.id)?.state).toBe("uncertain");
+      const limited = await compare();
+      override = { outcome: "insufficient-evidence", findings: [] };
+      const limitedRecord = await dispatchVisionObservationJob(repo, limited, deps(limited));
+      expect(limitedRecord).toMatchObject({ outcome: "insufficient-evidence", findings: [], status: "current" });
+      expect(repo.snapshot()).toEqual(snapshot);
+      expect(repo.listObservations()).toHaveLength(4);
+      override = undefined;
       const accountLate = await prepare(); routeChanges = true;
       const switched = await dispatchVisionObservationJob(repo, accountLate, deps(accountLate));
       expect(switched.status).toBe("stale");
@@ -133,19 +176,22 @@ describe("F08 real local observation-to-vision job and durable review inbox (inj
       expect(sheetBody).toHaveLength(2);
       expect(sheetBody[1].image_url).toBe("data:image/jpeg;base64," + readFileSync(join(bundle, manifest.sheet.fileName)).toString("base64"));
       late = true;
+      override = { outcome: "insufficient-evidence", findings: [] };
       const stale = await dispatchVisionObservationJob(repo, sheet, deps(sheet));
       expect(stale.status).toBe("stale"); expect(stale.evidenceOnly).toBe(true);
       expect(ledger.find(sheet.id)?.state).toBe("stale");
-      expect(repo.listObservations().map(item => item.record.status)).toEqual(["stale", "stale", "stale"]);
+      expect(repo.listObservations().map(item => item.record.status)).toEqual(Array(6).fill("stale"));
       expect(repo.snapshot().timeline).toEqual(snapshot.timeline);
       expect(repo.snapshot().production).toEqual(snapshot.production);
       await expect(prepare()).rejects.toThrow("修订");
       repo.close(); repo = openProject(dir);
-      expect(repo.listObservations()).toHaveLength(3);
-      expect(repo.listObservations()[2]!.record).toEqual(stale);
+      expect(repo.listObservations()).toHaveLength(6);
+      expect(repo.listObservations()[5]!.record).toEqual(stale);
+      expect(repo.listObservations()[1]!.record).toMatchObject({ outcome: "no-reportable-findings", findings: [], status: "stale" });
+      expect(repo.listObservations()[3]!.record).toMatchObject({ ...limitedRecord, status: "stale" });
       const reopened = repo.listObservations()[0]!;
       const responseBody: ObservationResponse = { evidenceDigest: reopened.record.evidenceDigest, basisDigest: reopened.record.basisDigest,
-        observer: reopened.record.observer, findings: reopened.record.findings };
+        observer: reopened.record.observer, findings: reopened.record.findings, outcome: reopened.record.outcome };
       const currentBasis = { ...manifest.basis, revision: repo.snapshot().revision };
       expect(() => repo.saveObservation(reopened.manifest, responseBody, currentBasis)).toThrow("账本回执");
       const receipt = ledger.find(request.id)!;
@@ -156,7 +202,7 @@ describe("F08 real local observation-to-vision job and durable review inbox (inj
         findings: [{ kind: "fact", text: "改写旧回复", confidence: 0.8, frameIds: [frame.id] }] }, currentBasis, {
         receipt, sourceStillVerified: true,
       })).toThrow("请求 ID");
-      expect(repo.listObservations()).toHaveLength(3);
+      expect(repo.listObservations()).toHaveLength(6);
     } finally { repo.close(); ledger.close(); rmSync(root, { recursive: true, force: true }); }
   }, 60000);
 });
