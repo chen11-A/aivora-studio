@@ -1,0 +1,263 @@
+import { constants } from "node:fs";
+import { copyFile, link, lstat, mkdir, mkdtemp, readFile, realpath, rm, rmdir, unlink, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { exportMp4, probeMedia, renderPcm, type MediaTools, type ResolveMedia } from "../media";
+import { checkAbort, fingerprint, flushFile, LOCAL_INPUT_OPTIONS, runMedia } from "../media/process";
+import { compileSubtitles, compileVoiceTracks, exportAss, exportSrt, parseAss, parseSrt } from "../subtitles";
+import { ticksPerFrame, type RenderPlan } from "../timeline";
+import {
+  digest, ordinal, validateManifest, validateRequest, type BundleBody, type DeliveryBundleManifest,
+  type DeliveryBundleRequest, type FileEvidence, type LanguageEvidence, type PictureEvidence, type VideoFormat,
+} from "./contracts";
+export * from "./contracts";
+
+function videoFormat(plan: RenderPlan): VideoFormat {
+  return { width: plan.width, height: plan.height, frameRate: { ...plan.frameRate }, frames: plan.totalFrames, totalTicks: plan.totalTicks };
+}
+function withoutNative(plan: RenderPlan, trackId: string): RenderPlan {
+  return { ...plan, audioMode: "tracks", videoSpans: plan.videoSpans.map(({ nativeAudio: _native, ...v }) => v),
+    audioSpans: plan.audioSpans.filter(a => a.trackId === trackId) };
+}
+
+async function decodedPictureHash(path: string, tools: MediaTools, signal?: AbortSignal): Promise<string> {
+  const result = await runMedia(tools.ffmpegPath, [
+    "-hide_banner", "-loglevel", "error", "-nostdin", ...LOCAL_INPUT_OPTIONS, "-i", path, "-map", "0:v:0",
+    "-an", "-sn", "-dn", "-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-threads", "1", "-fps_mode", "passthrough",
+    "-f", "hash", "-hash", "sha256", "pipe:1",
+  ], signal);
+  const actual = /^SHA256=([a-f0-9]{64})\s*$/i.exec(result.trim());
+  if (!actual) throw new Error("无法计算实际解码画面摘要。");
+  return actual[1]!.toLowerCase();
+}
+async function checkVideo(path: string, format: VideoFormat, audioSamples: number | null, tools: MediaTools, signal?: AbortSignal) {
+  const probe = await probeMedia(path, tools, signal), v = probe.video;
+  if (!v || probe.kind !== "video" || v.startTick !== 0 || v.width !== format.width || v.height !== format.height ||
+      v.frameCount !== format.frames || probe.durationTick !== format.totalTicks ||
+      ticksPerFrame(v.frameRate) !== ticksPerFrame(format.frameRate) ||
+      (audioSamples === null ? !!probe.audio : !probe.audio || probe.audio.sampleRate !== 48000 ||
+        probe.audio.channels !== 2 || probe.audio.startTick !== 0 || probe.audio.durationTick !== audioSamples * 5)) {
+    throw new Error("交付视频真实帧数、格式或音轨时间不一致。");
+  }
+}
+async function checkPcm(path: string, samples: number, tools: MediaTools, signal?: AbortSignal) {
+  const probe = await probeMedia(path, tools, signal);
+  if (probe.kind !== "audio" || probe.video || probe.audio?.sampleRate !== 48000 || probe.audio.channels !== 2 ||
+      probe.audio.startTick !== 0 || probe.durationTick !== samples * 5) throw new Error("交付 PCM 音轨格式不一致。");
+  const streams = JSON.parse(await runMedia(tools.ffprobePath, [
+    "-v", "error", ...LOCAL_INPUT_OPTIONS, "-show_entries", "stream=codec_name", "-of", "json", path,
+  ], signal)) as { streams?: { codec_name?: string }[] };
+  if (streams.streams?.length !== 1 || streams.streams[0]?.codec_name !== "pcm_f32le") throw new Error("交付 WAV 不是无损浮点 PCM。");
+  let count = 0;
+  await runMedia(tools.ffprobePath, [
+    "-v", "error", ...LOCAL_INPUT_OPTIONS, "-select_streams", "a:0", "-show_frames", "-show_entries", "frame=nb_samples",
+    "-of", "compact=p=0:nk=0", path,
+  ], signal, line => {
+    const match = /(?:^|\|)nb_samples=(\d+)/.exec(line);
+    if (match) count += Number(match[1]);
+  });
+  if (count !== samples) throw new Error("交付 WAV 实际解码样本数不一致。");
+}
+
+async function fileInfo(root: string, path: string, signal?: AbortSignal): Promise<FileEvidence> {
+  return { path, ...await fingerprint(join(root, path), signal) };
+}
+async function requireUnchanged(path: string, expected: { sha256: string; byteLength: number }, signal?: AbortSignal) {
+  if (!(await lstat(path)).isFile()) throw new Error("交付素材不存在或指向非普通文件。");
+  const actual = await fingerprint(path, signal);
+  if (actual.sha256 !== expected.sha256 || actual.byteLength !== expected.byteLength) throw new Error("交付素材内容已变化。");
+}
+
+function pictureBasis(plan: RenderPlan, assets: Map<string, { sha256: string }>) {
+  return digest({ format: videoFormat(plan), cuts: plan.videoSpans.map(v => ({
+    assetId: v.assetId, sha256: assets.get(v.assetId)!.sha256, sourceInTick: v.sourceInTick, sourceOutTick: v.sourceOutTick,
+    timelineStartTick: v.timelineStartTick, timelineEndTick: v.timelineEndTick, shotId: v.shotId, takeId: v.takeId,
+  })) });
+}
+
+/** A manifest is last publication marker. Never expose adopted user source paths. */
+export async function exportDeliveryBundle(requestValue: DeliveryBundleRequest, resolveAsset: ResolveMedia,
+  outputDirectory: string, tools: MediaTools, signal?: AbortSignal): Promise<DeliveryBundleManifest> {
+  const request = structuredClone(requestValue);
+  validateRequest(request);
+  const output = resolve(outputDirectory);
+  try { await lstat(output); throw new Error("交付目录已存在。"); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+  checkAbort(signal);
+  const staging = await mkdtemp(join(dirname(output), ".aivora-bundle-"));
+  const filesRoot = join(staging, "package");
+  const ownedFiles: string[] = [], ownedDirs: string[] = [];
+  try {
+    await mkdir(filesRoot);
+    const inventory = new Map(request.assets.map(asset => [asset.id, asset]));
+    const requestedIds = [...new Set(request.variants.flatMap(v => [...v.plan.videoSpans, ...v.plan.audioSpans].map(span => span.assetId)))];
+    const sources = new Map<string, { path: string; copy: string; sha256: string; byteLength: number; id: string; kind: string; durationTick: number }>();
+    // Capture exact approved source bytes before any long rendering.
+    for (const [index, assetId] of requestedIds.entries()) {
+      checkAbort(signal);
+      const path = await realpath(resolve(await resolveAsset(assetId)));
+      const expected = inventory.get(assetId)!;
+      await requireUnchanged(path, expected, signal);
+      const copy = join(staging, "source-" + ordinal(index));
+      await copyFile(path, copy, constants.COPYFILE_EXCL);
+      await requireUnchanged(copy, expected, signal);
+      const probe = await probeMedia(copy, tools, signal);
+      sources.set(assetId, { id: assetId, path, copy, sha256: expected.sha256, byteLength: expected.byteLength,
+        kind: probe.kind, durationTick: probe.durationTick });
+    }
+    const local: ResolveMedia = id => {
+      const source = sources.get(id);
+      if (!source) throw new Error("交付没有此已核验素材。");
+      return source.copy;
+    };
+    const pictures: PictureEvidence[] = [];
+    const variants: LanguageEvidence[] = [];
+    for (const [index, v] of request.variants.entries()) {
+      checkAbort(signal);
+      const plan = v.plan, format = videoFormat(plan);
+      const subtitle = compileSubtitles(v.subtitles, plan);
+      const srt = exportSrt(subtitle), ass = exportAss(subtitle, { width: plan.width, height: plan.height });
+      // Only claim selected voice placements when the actual finalized timeline contains them.
+      const voices = compileVoiceTracks(v.subtitles, plan, [...sources.values()]);
+      const expectedVoices = voices.flatMap(t => t.clips.map(clip => ({ ...clip, trackId: t.id })));
+      for (const clip of expectedVoices) {
+        const matches = plan.audioSpans.filter(span => span.trackId === clip.trackId && span.clipId === clip.id &&
+          span.assetId === clip.assetId && span.sourceInTick === clip.sourceInTick && span.sourceOutTick === clip.sourceOutTick &&
+          span.timelineStartTick === clip.timelineStartTick && span.timelineEndTick === clip.timelineStartTick + clip.sourceOutTick - clip.sourceInTick &&
+          span.role === "dialogue");
+        if (matches.length !== 1) throw new Error("当前语种配音素材未按已确认的字幕配音区间进入最终时间线。");
+      }
+      if (plan.audioSpans.some(span => span.trackId.startsWith("subtitle-voice:") &&
+        !expectedVoices.some(clip => clip.trackId === span.trackId && clip.id === span.clipId && clip.assetId === span.assetId))) {
+        throw new Error("时间线仍含不属于当前语种的字幕配音轨。");
+      }
+      const prefix = "variant-" + ordinal(index) + "/";
+      await mkdir(join(filesRoot, prefix));
+      await writeFile(join(filesRoot, prefix + "subtitles.srt"), srt, { flag: "wx" });
+      await writeFile(join(filesRoot, prefix + "subtitles.ass"), ass, { flag: "wx" });
+      const mp4Path = join(filesRoot, prefix + "film.mp4");
+      const pcmPath = join(filesRoot, prefix + "mix.wav");
+      // Sidecars, not burned. PCM is the exact unnormalized mix graph; no AAC sample-equality claim.
+      await exportMp4(plan, local, mp4Path, tools, signal);
+      await renderPcm(plan, local, pcmPath, tools, signal);
+      const decodedPictureSha256 = await decodedPictureHash(mp4Path, tools, signal);
+      const pictureBasisDigest = pictureBasis(plan, sources);
+      let picture = pictures.find(p => p.basisDigest === pictureBasisDigest &&
+        p.decodedPictureSha256 === decodedPictureSha256 && digest(p.format) === digest(format));
+      if (!picture) {
+        const id = "picture-" + ordinal(pictures.length);
+        const name = id + ".mp4", path = join(filesRoot, name);
+        await runMedia(tools.ffmpegPath, [
+          "-hide_banner", "-loglevel", "error", "-nostdin", "-n", ...LOCAL_INPUT_OPTIONS, "-i", mp4Path,
+          "-map", "0:v:0", "-c:v", "copy", "-an", "-sn", "-dn", "-video_track_timescale", "240000",
+          "-movie_timescale", "240000", "-movflags", "+faststart", "-f", "mp4", path,
+        ], signal);
+        await checkVideo(path, format, null, tools, signal);
+        if (await decodedPictureHash(path, tools, signal) !== decodedPictureSha256) throw new Error("独立画面母版与实际交付画面不一致。");
+        picture = { id, basisDigest: pictureBasisDigest, decodedPictureSha256, format, videoOnly: await fileInfo(filesRoot, name, signal) };
+        pictures.push(picture);
+      }
+      const independentTracks: LanguageEvidence["independentTracks"] = [];
+      const ids = [...new Set(plan.audioSpans.map(span => span.trackId))];
+      for (const [trackIndex, trackId] of ids.entries()) {
+        const name = prefix + "track-" + ordinal(trackIndex) + ".wav";
+        const solo = withoutNative(plan, trackId);
+        await renderPcm(solo, local, join(filesRoot, name), tools, signal);
+        independentTracks.push({ trackId, spans: solo.audioSpans.map(({ trackId: _track, ...span }) => span),
+          wav: await fileInfo(filesRoot, name, signal) });
+      }
+      const nativeAudio = plan.videoSpans.flatMap(vs => vs.nativeAudio ? [{
+        clipId: vs.clipId, assetId: vs.assetId, sourceInTick: vs.sourceInTick, sourceOutTick: vs.sourceOutTick,
+        timelineStartTick: vs.timelineStartTick, timelineEndTick: vs.timelineEndTick, ...vs.nativeAudio,
+      }] : []);
+      variants.push({
+        language: v.language, planDigest: digest(plan), subtitleDigest: digest(v.subtitles), pictureId: picture.id,
+        pictureBasisDigest, decodedPictureSha256, format, samples48k: plan.totalAudioSamples48k,
+        audioMode: plan.audioMode, nativeAudio, cleanME: false, subtitleCueCount: subtitle.cues.length,
+        subtitleWarnings: subtitle.issues.filter(i => i.severity === "warning").map(({ code, lineId, message }) => ({ code, lineId, message })),
+        voiceEvidence: { declaredLines: expectedVoices.length, verifiedPlacements: expectedVoices.length, spokenContentVerified: false },
+        independentTracks, mp4: await fileInfo(filesRoot, prefix + "film.mp4", signal),
+        pcmMix: await fileInfo(filesRoot, prefix + "mix.wav", signal), srt: await fileInfo(filesRoot, prefix + "subtitles.srt", signal),
+        ass: await fileInfo(filesRoot, prefix + "subtitles.ass", signal),
+      });
+    }
+    for (const source of sources.values()) await requireUnchanged(source.path, source, signal);
+    const body: BundleBody = {
+      schema: "aivora-multilingual-delivery-v1", projectId: request.projectId, episodeId: request.episodeId,
+      revision: request.revision, snapshotDigest: digest(request),
+      sources: [...sources.values()].map(({ id, sha256, byteLength }) => ({ id, sha256, byteLength })),
+      pictures, variants, nativeAudioPolicy: "declared-ownership-no-source-separation",
+      picturePolicy: "decoded-yuv420p-sha256-plus-exact-source-cut-basis",
+      deliveryPolicy: "unburned-subtitle-sidecars-unmodified-mix", receivingClient: "not-tested",
+    };
+    const manifest = validateManifest({ ...body, manifestDigest: digest(body) });
+    const entries = manifestFiles(manifest);
+    await writeFile(join(filesRoot, "manifest.json"), JSON.stringify(manifest, null, 2), { flag: "wx" });
+    // Private stage verified using the same portable verification as a later moved package.
+    await verifyDeliveryBundle(filesRoot, tools, signal, manifest.manifestDigest);
+    checkAbort(signal);
+    await mkdir(output);
+    ownedDirs.push(output);
+    for (const [i] of variants.entries()) {
+      const directory = join(output, "variant-" + ordinal(i));
+      await mkdir(directory); ownedDirs.push(directory);
+    }
+    for (const entry of entries) {
+      checkAbort(signal);
+      const source = join(filesRoot, entry.path), target = join(output, entry.path);
+      await flushFile(source);
+      await link(source, target); // no clobber; same filesystem, fail explicitly if unsupported
+      ownedFiles.push(target);
+    }
+    await flushFile(join(filesRoot, "manifest.json"));
+    checkAbort(signal);
+    await link(join(filesRoot, "manifest.json"), join(output, "manifest.json"));
+    return manifest; // manifest link is commit point
+  } catch (error) {
+    for (const path of ownedFiles.reverse()) await unlink(path).catch(() => undefined);
+    for (const path of ownedDirs.reverse()) await rmdir(path).catch(() => undefined);
+    throw error;
+  } finally { await rm(staging, { recursive: true, force: true }); }
+}
+
+function manifestFiles(manifest: DeliveryBundleManifest): FileEvidence[] {
+  return [...manifest.pictures.map(p => p.videoOnly), ...manifest.variants.flatMap(v =>
+    [v.mp4, v.pcmMix, v.srt, v.ass, ...v.independentTracks.map(t => t.wav)])];
+}
+async function verifyFile(root: string, entry: FileEvidence, signal?: AbortSignal) {
+  // validateManifest already restricts every relative name to a fixed generated value.
+  if (dirname(entry.path) !== "." && !(await lstat(join(root, dirname(entry.path)))).isDirectory()) {
+    throw new Error("交付包目录不存在或为链接。");
+  }
+  const path = join(root, entry.path);
+  await requireUnchanged(path, entry, signal);
+  return path;
+}
+
+export async function verifyDeliveryBundle(directory: string, tools: MediaTools, signal?: AbortSignal,
+  expectedDigest?: string): Promise<DeliveryBundleManifest> {
+  checkAbort(signal);
+  const root = await realpath(resolve(directory));
+  const manifestPath = join(root, "manifest.json");
+  const info = await lstat(manifestPath);
+  if (!info.isFile() || info.size > 16 * 1024 * 1024) throw new Error("交付包缺少有效清单。");
+  const manifest = validateManifest(JSON.parse(await readFile(manifestPath, { encoding: "utf8", signal })));
+  if (expectedDigest && manifest.manifestDigest !== expectedDigest) throw new Error("交付包与已核准清单不一致。");
+  for (const p of manifest.pictures) {
+    const path = await verifyFile(root, p.videoOnly, signal);
+    await checkVideo(path, p.format, null, tools, signal);
+    if (await decodedPictureHash(path, tools, signal) !== p.decodedPictureSha256) throw new Error("画面母版解码摘要不一致。");
+  }
+  for (const v of manifest.variants) {
+    const mp4 = await verifyFile(root, v.mp4, signal);
+    await checkVideo(mp4, v.format, v.samples48k, tools, signal);
+    if (await decodedPictureHash(mp4, tools, signal) !== v.decodedPictureSha256) throw new Error("交付语种实际画面摘要不一致。");
+    await checkPcm(await verifyFile(root, v.pcmMix, signal), v.samples48k, tools, signal);
+    for (const track of v.independentTracks) await checkPcm(await verifyFile(root, track.wav, signal), v.samples48k, tools, signal);
+    const srt = parseSrt(await readFile(await verifyFile(root, v.srt, signal), { encoding: "utf8", signal }));
+    const ass = parseAss(await readFile(await verifyFile(root, v.ass, signal), { encoding: "utf8", signal }));
+    if (srt.length !== v.subtitleCueCount || ass.length !== v.subtitleCueCount ||
+        srt.some((line, i) => line.text !== ass[i]?.text)) throw new Error("交付字幕语种内容或数量不一致。");
+  }
+  checkAbort(signal);
+  return manifest;
+}

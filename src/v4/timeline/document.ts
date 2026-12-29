@@ -1,3 +1,4 @@
+import { videoDurationTick, validateVideoTiming, sourceTickAtOffset, type VideoRetime } from "./retime";
 import {
   AUDIO_SAMPLE_RATE,
   TICKS_PER_AUDIO_SAMPLE,
@@ -30,6 +31,8 @@ export interface TimelineClip {
   /** Original occurrence identity, preserved across split. */
   readonly originClipId?: string;
   readonly takeId?: string;
+  /** Explicit video-only source/presentation timing. */
+  readonly retime?: VideoRetime;
   /** Video-only explicit ownership in mixed mode. Clean ambient is an author assertion. */
   readonly audio?: VideoAudio;
   /** Independent audio clip role, required in mixed mode. */
@@ -46,7 +49,7 @@ export interface TimelineTrack {
 /**
  * One contiguous primary video track and absolute, independent audio tracks.
  * Existing native/tracks modes retain their meaning. Mixed is explicit per occurrence;
- * no source is separated or cleaned automatically. No VFR, transitions or retime.
+ * no source is separated or cleaned automatically. No VFR or transitions; speed and hold are explicit.
  */
 export interface TimelineDocument {
   readonly version: 1;
@@ -82,6 +85,8 @@ export interface VideoRenderSpan extends RenderSpan {
   /** Original occurrence identity, preserved across split. */
   readonly originClipId?: string;
   readonly takeId?: string;
+  /** Explicit video-only source/presentation timing. */
+  readonly retime?: VideoRetime;
   /** Absence means silence from the video occurrence. */
   readonly nativeAudio?: ActiveNativeAudio;
   readonly outputStartFrame: number;
@@ -120,7 +125,7 @@ function requireDimension(value: number, label: string): void {
   if (!Number.isSafeInteger(value) || value <= 0) throw new RangeError(`${label}必须是正整数`);
 }
 
-function requireClipSpan(clip: TimelineClip, trackId: string, seen: Set<string>): RenderSpan {
+function requireClipSpan(clip: TimelineClip, trackId: string, seen: Set<string>, presentationDuration?: number): RenderSpan {
   requireId(clip.id, "片段 ID", seen);
   requireId(clip.assetId, "素材 ID");
   requireTick(clip.sourceInTick, "素材入点");
@@ -128,7 +133,7 @@ function requireClipSpan(clip: TimelineClip, trackId: string, seen: Set<string>)
   requireTick(clip.timelineStartTick, "时间线起点");
   const duration = clip.sourceOutTick - clip.sourceInTick;
   if (duration <= 0) throw new RangeError("片段源区间必须为非空半开区间");
-  const timelineEndTick = requireTick(clip.timelineStartTick + duration, "时间线终点");
+  const timelineEndTick = requireTick(clip.timelineStartTick + (presentationDuration ?? duration), "时间线终点");
   return {
     trackId,
     clipId: clip.id,
@@ -242,7 +247,7 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
       videoTracks += 1;
       if (videoTracks > 1) throw new Error("Phase 0 仅支持一个主画面轨道");
       for (const clip of track.clips) {
-        const span = requireClipSpan(clip, track.id, clipIds);
+        const span = requireClipSpan(clip, track.id, clipIds, videoDurationTick(clip, document.frameRate));
         if (span.timelineStartTick !== totalTicks) {
           throw new Error("Phase 0 主画面轨道片段必须按顺序无缝连接");
         }
@@ -252,21 +257,24 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
         if (clip.originClipId !== undefined) requireId(clip.originClipId, "源放置 ID");
         if (clip.takeId !== undefined) requireId(clip.takeId, "候选 ID");
         const nativeAudio = nativeAudioFor(clip, audioMode);
-        videoSpans.push(Object.freeze({
+        const videoSpan: VideoRenderSpan = Object.freeze({
           ...span,
           ...(clip.shotId !== undefined ? { shotId: clip.shotId } : {}),
           ...(clip.originClipId !== undefined ? { originClipId: clip.originClipId } : {}),
           ...(clip.takeId !== undefined ? { takeId: clip.takeId } : {}),
+          ...(clip.retime !== undefined ? { retime: Object.freeze({ ...clip.retime }) } : {}),
           ...(nativeAudio !== undefined ? { nativeAudio } : {}),
           outputStartFrame: span.timelineStartTick / frameTicks,
           outputFrames: (span.timelineEndTick - span.timelineStartTick) / frameTicks,
-        }));
+        });
+        validateVideoTiming(videoSpan, document.frameRate);
+        videoSpans.push(videoSpan);
         totalTicks = span.timelineEndTick;
       }
     } else if (track.kind === "audio") {
       const spans = track.clips
         .map((clip: TimelineClip): AudioRenderSpan => {
-          if (clip.audio !== undefined || clip.shotId !== undefined || clip.originClipId !== undefined || clip.takeId !== undefined) throw new Error("音轨片段不能设置画面专用属性");
+          if (clip.audio !== undefined || clip.shotId !== undefined || clip.originClipId !== undefined || clip.takeId !== undefined || clip.retime !== undefined) throw new Error("音轨片段不能设置画面专用属性");
           const span = requireClipSpan(clip, track.id, clipIds);
           return { ...span, gain: audioGain(clip.gain ?? 1), ...(clip.audioRole !== undefined ? { role: clip.audioRole } : {}) };
         })
@@ -327,7 +335,7 @@ export function mapVideoFrame(plan: RenderPlan, frame: number): VideoFrameMappin
         span,
         frame,
         timelineTick: span.timelineStartTick + offsetTick,
-        sourceTick: span.sourceInTick + offsetTick,
+        sourceTick: sourceTickAtOffset(span, offsetTick),
       };
     }
   }

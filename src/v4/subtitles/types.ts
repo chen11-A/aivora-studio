@@ -45,7 +45,7 @@ export interface SubtitleCue extends TimedText {
   readonly sourceOutTick: number;
 }
 export interface SubtitleIssue {
-  readonly code: "missing-variant" | "missing-anchor" | "trimmed-cue" | "overlap" | "reading-speed" | "safe-area" | "no-frame";
+  readonly code: "missing-variant" | "missing-anchor" | "trimmed-cue" | "retimed-cue" | "overlap" | "reading-speed" | "safe-area" | "no-frame";
   readonly lineId: string;
   readonly severity: "warning" | "error";
   readonly message: string;

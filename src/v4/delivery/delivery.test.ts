@@ -106,6 +106,9 @@ describe("portable OTIO hard-cut package", () => {
     await expect(exportOtioPackage({ ...plan(), audioMode: "mixed" } as unknown as RenderPlan, resolver, rejected, tools, options)).rejects.toThrow("仅支持");
     await expect(stat(rejected)).rejects.toMatchObject({ code: "ENOENT" });
     const p = plan();
+    const equalDurationHold = { ...p, videoSpans: [{ ...p.videoSpans[0]!, retime:{kind:"hold" as const,outputFrames:p.videoSpans[0]!.outputFrames} }, ...p.videoSpans.slice(1)] };
+    await expect(exportOtioPackage(equalDurationHold,resolver,rejected,tools,options)).rejects.toThrow("变速或定格");
+    await expect(stat(rejected)).rejects.toMatchObject({ code: "ENOENT" });
     const changedGain = { ...p, audioSpans: [{ ...p.audioSpans[0]!, gain: 0.5 }] };
     await expect(exportOtioPackage(changedGain, resolver, rejected, tools, options)).rejects.toThrow("增益");
     await expect(stat(rejected)).rejects.toMatchObject({ code: "ENOENT" });

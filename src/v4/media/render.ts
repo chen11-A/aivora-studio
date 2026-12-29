@@ -1,6 +1,6 @@
 import { open, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { frameToTick, mapVideoFrame, sourceFrameAtTick, validateAudioOwnership } from "../timeline";
+import { frameToTick, mapVideoFrame, sourceFrameAtTick, validateAudioOwnership, validateVideoTiming } from "../timeline";
 import {
   checkAbort, fingerprint, frameTicks, LOCAL_INPUT_OPTIONS, MEDIA_TICKS_PER_SECOND,
   publishNew, runMedia, sampleCeil,
@@ -31,10 +31,10 @@ function validatePlan(plan: MediaRenderPlan): void {
     if (span.outputStartFrame !== cursor || span.timelineStartTick !== cursor * ticks ||
         !Number.isSafeInteger(span.outputFrames) || span.outputFrames < 1 ||
         span.timelineEndTick !== (cursor + span.outputFrames) * ticks ||
-        span.sourceOutTick - span.sourceInTick !== span.outputFrames * ticks ||
         ![span.sourceInTick, span.sourceOutTick].every((v) => Number.isSafeInteger(v) && v >= 0)) {
-      throw new Error("Phase 0 仅支持连续且精确对齐的硬切主画面");
+      throw new Error("主画面渲染必须连续且对齐帧时间轴");
     }
+    validateVideoTiming(span, plan.frameRate);
     cursor += span.outputFrames;
   }
   if (cursor !== plan.totalFrames) throw new Error("渲染计划存在画面缺口");
@@ -92,21 +92,74 @@ function sourceAudio(input: number, source: Source, span: MediaSpan, native: boo
   return `[${input}:${audio.streamIndex}]asetpts=PTS-STARTPTS,aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo${align},apad=whole_len=${start + length},atrim=start_sample=${start}:end_sample=${start + length},asetpts=N/SR/TB`;
 }
 
+function gcd(a: bigint, b: bigint): bigint {
+  while (b !== 0n) [a, b] = [b, a % b];
+  return a;
+}
+
+/** Exact AV rational clock for a forward rational speed. We reduce the
+ * denominator and both timestamp offsets together so FFmpeg never rounds
+ * the retimed source thresholds before its output-frame sampler.
+ */
+function speedClock(
+  sourceTicks: number, remainder: number, num: number, den: number, inputFrames: number,
+): { timeBaseDen: number; stepPts: number; offsetPts: number } {
+  const denominator = BigInt(MEDIA_TICKS_PER_SECOND) * BigInt(num);
+  const step = BigInt(sourceTicks) * BigInt(den);
+  const offset = BigInt(remainder) * BigInt(den);
+  const scale = gcd(gcd(step, offset), denominator);
+  const timeBaseDen = denominator / scale;
+  const stepPts = step / scale, offsetPts = offset / scale;
+  // libav rational denominator is signed 32-bit; setpts evaluates expressions
+  // as doubles. Do not approximate if an unusual speed cannot be represented.
+  if (timeBaseDen > 2147483647n || stepPts * BigInt(inputFrames) + offsetPts > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error("当前变速无法以 FFmpeg 精确时间基表示");
+  }
+  return { timeBaseDen: Number(timeBaseDen), stepPts: Number(stepPts), offsetPts: Number(offsetPts) };
+}
+
+function videoSampling(v: VideoInfo, span: MediaVideoSpan, plan: MediaRenderPlan) {
+  const firstMapping = mapVideoFrame(plan, span.outputStartFrame);
+  const lastMapping = mapVideoFrame(plan, span.outputStartFrame + span.outputFrames - 1);
+  if (!firstMapping || !lastMapping) throw new Error("渲染计划缺少源帧映射");
+  const first = sourceFrameAtTick(firstMapping.sourceTick, v.frameRate);
+  const last = sourceFrameAtTick(lastMapping.sourceTick, v.frameRate);
+  if (first > last || last >= v.frameCount) throw new Error("源帧范围越界");
+  const sourceTicks = frameTicks(v.frameRate);
+  const remainder = firstMapping.sourceTick - first * sourceTicks;
+  const retime = span.retime;
+  if (retime?.kind === "hold" && (first !== last || span.outputFrames > 2147483647)) {
+    throw new Error("定格帧映射无效或超出 FFmpeg 范围");
+  }
+  const clock = retime?.kind === "speed" && retime.num !== retime.den
+    ? speedClock(sourceTicks, remainder, retime.num, retime.den, last - first + 1) : undefined;
+  return { first, last, sourceTicks, remainder, clock };
+}
+
 function videoFilter(
   input: number, source: Source, span: MediaVideoSpan, plan: MediaRenderPlan,
 ): string {
   const v = requireVideo(span, source);
-  const first = sourceFrameAtTick(span.sourceInTick, v.frameRate);
-  const last = sourceFrameAtTick(span.sourceInTick + frameToTick(span.outputFrames - 1, plan.frameRate), v.frameRate);
-  if (last >= v.frameCount) throw new Error("源帧范围越界");
-  const sourceTicks = frameTicks(v.frameRate);
-  const remainder = span.sourceInTick - first * sourceTicks;
+  const { first, last, sourceTicks, remainder, clock } = videoSampling(v, span, plan);
   const fps = `${plan.frameRate.num}/${plan.frameRate.den}`;
-  // FPS round=up maps each source start PTS to its earliest output sample at/after
-  // that PTS. The one cloned sentinel supplies EOF lookahead only: validate the
-  // source range first, and trim to the exact requested output frames.
-  return `[${input}:${v.streamIndex}]trim=start_frame=${first}:end_frame=${last + 1},settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${sourceTicks}-${remainder},tpad=stop_mode=clone:stop=1,fps=${fps}:round=up:start_time=0,trim=end_frame=${span.outputFrames},setpts=PTS-STARTPTS,${fit(plan)}`;
+  const retime = span.retime;
+  const trim = `[${input}:${v.streamIndex}]trim=start_frame=${first}:end_frame=${last + 1}`;
+  if (retime?.kind === "hold") {
+    // An explicit hold repeats exactly the one selected decoded frame and
+    // assigns presentation PTS on the same output frame grid.
+    return `${trim},tpad=stop_mode=clone:stop=${span.outputFrames - 1},settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${frameTicks(plan.frameRate)},${fit(plan)}`;
+  }
+  if (clock) {
+    // Clone the EOF sentinel BEFORE resetting timestamps. Its retimed PTS is
+    // exactly the following source threshold, supplying the FPS filter's
+    // look-ahead; trim to mapped output frames (not additional final content).
+    return `${trim},tpad=stop_mode=clone:stop=1,settb=1/${clock.timeBaseDen},setpts=N*${clock.stepPts}-${clock.offsetPts},fps=${fps}:round=up:start_time=0,trim=end_frame=${span.outputFrames},setpts=PTS-STARTPTS,${fit(plan)}`;
+  }
+  // Existing 1x path. FPS round=up maps each source PTS to its earliest
+  // output sample at/after that PTS, with one EOF look-ahead sentinel.
+  return `${trim},settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${sourceTicks}-${remainder},tpad=stop_mode=clone:stop=1,fps=${fps}:round=up:start_time=0,trim=end_frame=${span.outputFrames},setpts=PTS-STARTPTS,${fit(plan)}`;
 }
+
 
 async function sourceLoader(
   resolver: ResolveMedia, tools: MediaTools, signal?: AbortSignal,
@@ -137,7 +190,7 @@ async function appendAudioGraph(
   // joins and any non-participating occurrence represented by exact silence.
   if (plan.audioMode === "native" || plan.audioMode === "mixed") {
     for (const [i, span] of plan.videoSpans.entries()) {
-      const enabled = plan.audioMode === "native" || !!span.nativeAudio;
+      const enabled = plan.audioMode === "native" || (span.nativeAudio?.gain ?? 0) > 0;
       let graph = silence(audioLength(span));
       if (enabled) {
         const source = videoInputs?.[i] ?? await load(span.assetId);
@@ -311,6 +364,7 @@ export async function previewFrame(
   if (!mapping) throw new Error("请求帧不在成片时间线内");
   const source = await (await sourceLoader(resolveMedia, tools, signal))(mapping.span.assetId);
   const video = requireVideo(mapping.span, source);
+  videoSampling(video, mapping.span, plan);
   const index = sourceFrameAtTick(mapping.sourceTick, video.frameRate);
   if (index >= video.frameCount) throw new Error("预览源帧越界");
   await publishNew(outputPath, ".png", signal, async (temporary) => {

@@ -1,26 +1,29 @@
+import { approveOutput, type OutputScope } from "./export";
 import { realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { openProject, type ProjectAsset } from "../core";
 import { compileTimeline, type TimelineDocument } from "../timeline";
 
-export type ProjectScope = { projectPath: string; projectId: string; allowEdits: boolean };
+export type ProjectScope = { projectPath: string; projectId: string; allowEdits: boolean; output?: OutputScope };
 
 /** Scope is fixed by the trusted local process launcher, never by an MCP request. */
 export function parseScope(args: readonly string[]): ProjectScope {
   let projectPath: string | undefined;
   let projectId: string | undefined;
   let allowEdits = false;
+  let output: OutputScope | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--project" && projectPath === undefined) projectPath = args[++i];
     else if (arg === "--project-id" && projectId === undefined) projectId = args[++i];
+    else if (arg === "--output-directory" && output === undefined) output = approveOutput(args[++i] ?? "");
     else if (arg === "--allow-edits" && !allowEdits) allowEdits = true;
     else throw new Error("MCP 启动参数无效。");
   }
   if (!projectPath || !isAbsolute(projectPath) || !projectId || !projectId.trim()) {
     throw new Error("请从本地明确指定 v4 工程的绝对路径和工程 ID。");
   }
-  return { projectPath: realpathSync(projectPath), projectId, allowEdits };
+  return { projectPath: realpathSync(projectPath), projectId, allowEdits, output };
 }
 
 function validateTimeline(timeline: TimelineDocument, assets: readonly ProjectAsset[]): void {

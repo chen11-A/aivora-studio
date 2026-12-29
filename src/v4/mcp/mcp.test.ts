@@ -1,12 +1,14 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { build } from "vite";
 import { createProject, openProject } from "../core";
-import type { TimelineDocument } from "../timeline";
+import { appendVideoClip, type TimelineDocument } from "../timeline";
+import { importMedia, probeMedia } from "../media";
+import { createHash } from "node:crypto";
 
 type Rpc = { id?: number; result?: {
   protocolVersion?: string; tools?: { name: string }[];
@@ -28,8 +30,8 @@ class Client {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly pending = new Map<number, { resolveValue: (r: Rpc) => void; rejectValue: (e: Error) => void }>();
   private readonly errors: string[] = [];
-  constructor(path: string, id: string, edits = false) {
-    this.child = spawn(process.execPath, [entry, "--project", path, "--project-id", id, ...(edits ? ["--allow-edits"] : [])],
+  constructor(path: string, id: string, edits = false, output?: string) {
+    this.child = spawn(process.execPath, [entry, "--project", path, "--project-id", id, ...(edits ? ["--allow-edits"] : []), ...(output ? ["--output-directory", output] : [])],
       { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, AIVORA_MCP_TEST_SECRET: "never-send-this-synthetic-secret" } });
     this.child.stderr.on("data", data => this.errors.push(String(data)));
     this.child.on("error", error => { for (const pending of this.pending.values()) pending.rejectValue(error); });
@@ -154,6 +156,72 @@ describe("actual local MCP child transport", () => {
     try { expect(untouched.snapshot().revision).toBe(0); }
     finally { untouched.close(); }
   });
+
+  it("accepts strict external outline/proposal edits, rejects wrong speaker and stale authorization", async () => {
+    const path=join(folder,"byoa-project"), source="阿宁：走。";
+    const repo=createProject(path,{projectId,title:"BYOA fixture",scriptText:source,timeline,episodes:[{id:"e",title:"第一集"}]});
+    const scriptRevision=repo.snapshot().film.scriptRevision; repo.close();
+    const client=new Client(path,projectId,true);
+    try {
+      await client.initialize();
+      const outline={id:"outline",scriptRevision,scenes:[{id:"s",episodeId:"e",title:"站台",locationId:"station"}],entities:[{id:"a",name:"阿宁",kind:"character"},{id:"b",name:"小路",kind:"character"},{id:"station",name:"站台",kind:"location"}],beats:[{id:"beat",sceneId:"s",kind:"dialogue",text:"走。",sourceStart:0,sourceEnd:source.length,speakerId:"a"}]};
+      const prep=async (expectedRevision:number,command:Record<string,unknown>)=>client.call("prepare_edit",{projectId,expectedRevision,command});
+      const apply=async (expectedRevision:number,r:Rpc)=>client.call("apply_edit",{projectId,expectedRevision,preparationId:r.result?.structuredContent?.preparationId});
+      expect((await prep(0,{type:"setFilmOutline",outline:{...outline,arbitraryPath:outside}})).result?.isError).toBe(true);
+      expect((await apply(0,await prep(0,{type:"setFilmOutline",outline}))).result?.structuredContent).toMatchObject({revision:1});
+      const proposal={id:"proposal",scriptRevision,outlineId:"outline",shots:[{id:"shot",sceneId:"s",title:"走",beatIds:["beat"],lines:[{beatId:"beat",speakerId:"a",text:"走。"}],durationTick:240000,referenceEntityIds:["a","station"]}]};
+      expect((await prep(1,{type:"addDirectorProposal",proposal:{...proposal,shots:[{...proposal.shots[0],lines:[{beatId:"beat",speakerId:"b",text:"走。"}]}]}})).result?.isError).toBe(true);
+      expect((await apply(1,await prep(1,{type:"addDirectorProposal",proposal}))).result?.structuredContent).toMatchObject({revision:2});
+      const adoption=await prep(2,{type:"adoptDirectorProposal",proposalId:"proposal"});
+      expect((await apply(2,await prep(2,{type:"renameProject",title:"Edited"}))).result?.structuredContent).toMatchObject({revision:3});
+      expect((await apply(2,adoption)).result?.isError).toBe(true);
+      expect((await apply(3,await prep(3,{type:"adoptDirectorProposal",proposalId:"proposal"}))).result?.structuredContent).toMatchObject({revision:4});
+      expect((await client.call("read_project")).result?.structuredContent).toMatchObject({activePlan:{adoptedProposalId:"proposal"},shots:[{id:"shot",sceneId:"s"}]});
+    } finally {await client.close();}
+  });
+
+  it("exports a real isolated film with explicit output scope and single-use approval", async () => {
+    const p = join(folder, "export-project"), out = join(folder, "approved-output");
+    await mkdir(out);
+    const source = join(folder, "original.mp4");
+    const mediaTools = { ffmpegPath: process.env.AIVORA_V4_FFMPEG || "ffmpeg", ffprobePath: process.env.AIVORA_V4_FFPROBE || "ffprobe" };
+    const created = spawnSync(mediaTools.ffmpegPath, ["-v", "error", "-f", "lavfi", "-i", "color=red:s=320x180:r=30:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", source]);
+    expect(created.status).toBe(0);
+    const repo = createProject(p, { title:"Export fixture", projectId, timeline });
+    const asset = await importMedia(source, p, mediaTools);
+    repo.execute({expectedRevision:0, operationId:"asset", command:{type:"addAsset",asset}});
+    repo.execute({expectedRevision:1, operationId:"timeline", command:{type:"replaceTimeline",timeline:appendVideoClip(timeline,"video-main",{id:"clip",assetId:asset.id,sourceInTick:0,sourceOutTick:240000})}});
+    repo.close();
+    const client = new Client(p,projectId,false,out);
+    let exportId: unknown;
+    try {
+      await client.initialize();
+      const request = {projectId,expectedRevision:2};
+      expect((await client.call("prepare_export", { ...request, path:outside })).result?.isError).toBe(true);
+      const collision=(await client.call("prepare_export",request)).result?.structuredContent ?? {};
+      await writeFile(join(out,String(collision.fileName)),"existing");
+      expect((await client.call("apply_export", {...request,exportId:collision.exportId})).result?.isError).toBe(true);
+      expect(await readFile(join(out,String(collision.fileName)),"utf8")).toBe("existing");
+      const stale=(await client.call("prepare_export",request)).result?.structuredContent ?? {};
+      const other=openProject<TimelineDocument>(p);
+      other.execute({expectedRevision:2,operationId:"rename",command:{type:"renameProject",title:"Changed"}}); other.close();
+      expect((await client.call("apply_export", {...request,exportId:stale.exportId})).result?.isError).toBe(true);
+      const next={projectId,expectedRevision:3};
+      const prepared=(await client.call("prepare_export",next)).result?.structuredContent ?? {};
+      exportId=prepared.exportId;
+      expect(prepared).toMatchObject({status:"prepared",frames:30});
+      const result=(await client.call("apply_export", {...next,exportId})).result?.structuredContent ?? {};
+      expect(result).toMatchObject({status:"completed",frames:30});
+      const path=join(out,String(result.fileName));
+      expect((await probeMedia(path,mediaTools)).video?.frameCount).toBe(30);
+      expect(createHash("sha256").update(await readFile(path)).digest("hex")).toBe(result.sha256);
+      expect((await client.call("apply_export", {...next,exportId})).result?.isError).toBe(true);
+      expect((await client.call("export_status",{projectId,exportId})).result?.structuredContent).toMatchObject({status:"completed"});
+    } finally { await client.close(); }
+    const restarted=new Client(p,projectId,false,out);
+    try { await restarted.initialize(); expect((await restarted.call("export_status",{projectId,exportId})).result?.isError).toBe(true); }
+    finally {await restarted.close();}
+  },30000);
 
   it("fails startup on scope mismatch and writes no stdout", () => {
     const attempt = spawnSync(process.execPath, [entry, "--project", outside, "--project-id", projectId], { encoding: "utf8", input: "", timeout: 10000 });

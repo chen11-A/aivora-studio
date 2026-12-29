@@ -1,3 +1,5 @@
+import { LocalExports, type OutputScope } from "./export";
+import { filmEditSchemas, parseFilmEdit, type FilmEdit } from "./film-edit";
 import { randomUUID } from "node:crypto";
 import { ProjectConflictError, type ProjectCommand, type ProjectRepository, type ProjectSnapshot } from "../core";
 import { applyMutation, validateContent } from "../core/model";
@@ -5,7 +7,7 @@ import { compileTimeline, type TimelineDocument } from "../timeline";
 import { validateMcpTimeline } from "./scope";
 
 type ObjectValue = Record<string, unknown>;
-type Edit = Extract<ProjectCommand<TimelineDocument>, { type: "renameProject" | "editScript" | "addScene" | "addShot" }> | { type: "undo" };
+type Edit = Extract<ProjectCommand<TimelineDocument>, { type: "renameProject" | "editScript" | "addScene" | "addShot" }> | { type: "undo" } | FilmEdit;
 type Prepared = { revision: number; edit: Edit; expires: number };
 type Tool = { name: string; description: string; inputSchema: ObjectValue; annotations?: ObjectValue };
 const str = { type: "string", minLength: 1 };
@@ -21,6 +23,7 @@ const commandSchema = {
     object({ type: { const: "addScene" }, scene: object({ id: textValue(128), episodeId: textValue(128), title: textValue(512) }) }),
     object({ type: { const: "addShot" }, shot: object({ id: textValue(128), sceneId: textValue(128), title: textValue(512) }) }),
     object({ type: { const: "undo" } }),
+    ...filmEditSchemas,
   ],
 };
 
@@ -66,7 +69,11 @@ function editFrom(value: unknown): Edit {
     case "undo":
       fields(value, ["type"]);
       return { type: "undo" };
-    default: fail("编辑类型不受支持。");
+    default: {
+      const filmEdit = parseFilmEdit(value);
+      if (!filmEdit) fail("编辑类型或提案结构不受支持。");
+      return filmEdit;
+    }
   }
 }
 function projectView(snapshot: ProjectSnapshot<TimelineDocument>) {
@@ -85,8 +92,8 @@ function projectView(snapshot: ProjectSnapshot<TimelineDocument>) {
       outline: snapshot.film.outline ? {
         id: snapshot.film.outline.id, scriptRevision: snapshot.film.outline.scriptRevision,
         entities: snapshot.film.outline.entities.map(({ id, kind, name }) => ({ id, kind, name })),
-        beats: snapshot.film.outline.beats.map(({ id, sceneId, kind, text, sourceStart, sourceEnd, speakerId }) =>
-          ({ id, sceneId, kind, text, sourceStart, sourceEnd, speakerId })),
+        beats: snapshot.film.outline.beats.map(({ id, sceneId, kind, text, sourceStart, sourceEnd, speakerId, characterIds, props, stateBefore, stateAfter }) =>
+          ({ id, sceneId, kind, text, sourceStart, sourceEnd, speakerId, characterIds, props, stateBefore, stateAfter })),
       } : null,
       proposals: snapshot.film.proposals.map(({ id, scriptRevision, outlineId, shots }) => ({
         id, scriptRevision, outlineId, shots: shots.map(({ id, sceneId, title, beatIds, durationTick, lines, referenceEntityIds }) =>
@@ -108,9 +115,12 @@ function toolResult(data: ObjectValue, error = false) {
 }
 
 export class ProjectTools {
+  private readonly exports?: LocalExports;
   private readonly prepares = new Map<string, Prepared>();
   constructor(private readonly repo: ProjectRepository<TimelineDocument>,
-    private readonly projectId: string, private readonly allowEdits: boolean) {}
+    private readonly projectId: string, private readonly allowEdits: boolean, output?: OutputScope) {
+    if (output) this.exports = new LocalExports(repo, output, { ffmpegPath: process.env.AIVORA_V4_FFMPEG || "ffmpeg", ffprobePath: process.env.AIVORA_V4_FFPROBE || "ffprobe" });
+  }
 
   list(): Tool[] {
     const read: Tool = {
@@ -118,8 +128,13 @@ export class ProjectTools {
       description: "读取本次本地启动明确授权的工程（元数据、剧本和制作计划，不提供文件路径或凭据）。",
       inputSchema: object({}), annotations: { readOnlyHint: true, openWorldHint: false, destructiveHint: false },
     };
-    if (!this.allowEdits) return [read];
-    return [read, {
+    const available: Tool[] = [read];
+    if (this.exports) available.push(
+      { name: "prepare_export", description: "准备当前版本本地成片导出，不写文件。", inputSchema: object({ projectId: str, expectedRevision: rev }) },
+      { name: "apply_export", description: "用户确认后执行已准备的本地导出，仅写启动时批准的新文件。", inputSchema: object({ projectId: str, expectedRevision: rev, exportId: str }) },
+      { name: "export_status", description: "查看本会话导出状态。", inputSchema: object({ projectId: str, exportId: str }), annotations: { readOnlyHint: true } });
+    if (!this.allowEdits) return available;
+    return [...available, {
       name: "prepare_edit", description: "验证并暂存可撤销编辑，不写工程。仅适用于本次工程与指定版本，先向用户展示。",
       inputSchema: object({ projectId: str, expectedRevision: rev, command: commandSchema }),
       annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: false },
@@ -143,11 +158,24 @@ export class ProjectTools {
     return state;
   }
 
-  call(name: string, argumentsValue: unknown): ReturnType<typeof toolResult> {
+  async call(name: string, argumentsValue: unknown): Promise<ReturnType<typeof toolResult>> {
     try {
       if (name === "read_project") {
         fields(argumentsValue ?? {}, []);
         return toolResult(projectView(this.current()));
+      }
+      if (this.exports && name === "prepare_export") {
+        const args = fields(argumentsValue, ["projectId", "expectedRevision"]);
+        return toolResult(await this.exports.prepare(this.requireScope(args.projectId, args.expectedRevision)));
+      }
+      if (this.exports && name === "apply_export") {
+        const args = fields(argumentsValue, ["projectId", "expectedRevision", "exportId"]);
+        return toolResult(await this.exports.apply(boundedString(args.exportId, 128), this.requireScope(args.projectId, args.expectedRevision)));
+      }
+      if (this.exports && name === "export_status") {
+        const args = fields(argumentsValue, ["projectId", "exportId"]);
+        if (args.projectId !== this.projectId) fail("请求不属于启动时批准的工程。");
+        return toolResult(await this.exports.status(boundedString(args.exportId, 128)));
       }
       if (!this.allowEdits) fail("本次启动仅授权读取工程。");
       if (name === "prepare_edit") {

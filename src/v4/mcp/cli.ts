@@ -16,7 +16,7 @@ function rpcError(id: Id, code: number, message: string) {
 async function main() {
   const scope = parseScope(argv.slice(2));
   const repo = openScopedProject(scope);
-  const tools = new ProjectTools(repo, scope.projectId, scope.allowEdits);
+  const tools = new ProjectTools(repo, scope.projectId, scope.allowEdits, scope.output);
   let initialized = false;
   let negotiated = false;
   const input = createInterface({ input: stdin, crlfDelay: Infinity, terminal: false });
@@ -64,7 +64,7 @@ async function main() {
             Object.keys(params).some(key => key !== "name" && key !== "arguments" && key !== "_meta")) {
           rpcError(id, -32602, "Unknown tool or invalid call parameters"); continue;
         }
-        response(id, tools.call(params.name, params.arguments));
+        response(id, await tools.call(params.name, params.arguments));
       } else rpcError(id, -32601, "Method not found");
     }
   } finally { repo.close(); }

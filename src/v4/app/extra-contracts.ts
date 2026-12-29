@@ -1,6 +1,8 @@
 import type {StageGuideManifest,StageGuideRange} from "../stage-export";
 import type {ObservationManifest,ObservationRecord} from "../observations";
 import type {SourceManifest,ApprovedSegmentation,OutlineRequest,DirectorRequest} from "../story";
+import type {DeliveryBundleManifest} from "../delivery-bundle";
+import type {ReferenceInspection,ContactSheet} from "../reference-qc";
 import type {FrameRate} from "../timeline";
 type Identity={projectId:string;revision:number};
 export type ObservationSelection =
@@ -17,11 +19,14 @@ export type ExtraDesktopRequest =
  | ({kind:"storySegments";boundaries?:number[]}&Identity)
  | ({kind:"approveStorySegments";sourceHash:string;chunkIds:string[];boundaries?:number[]}&Identity)
  | ({kind:"previewOutlineRequest";approvalId:string;chunkId:string}&Identity)
- | ({kind:"previewDirectorRequest"}&Identity);
+ | ({kind:"previewDirectorRequest"}&Identity)
+ | ({kind:"portableDelivery";languages:string[]}&Identity)
+ | ({kind:"referenceInspect";requireTransparency:boolean}&Identity)
+ | ({kind:"referenceSheet";inspectionDigests:string[];requireTransparency:boolean}&Identity);
 export type ExtraWorkerRequest =
- | (Extract<ExtraDesktopRequest,{kind:"stageGuide"|"observe"}>&{outputPath:string})
+ | (Extract<ExtraDesktopRequest,{kind:"stageGuide"|"observe"|"portableDelivery"|"referenceSheet"}>&{outputPath:string})
  | (Extract<ExtraDesktopRequest,{kind:"inspectVfr"}>&{sourcePath:string})
- | Exclude<ExtraDesktopRequest,{kind:"stageGuide"|"observe"|"inspectVfr"}>;
+ | Exclude<ExtraDesktopRequest,{kind:"stageGuide"|"observe"|"inspectVfr"|"portableDelivery"|"referenceSheet"}>;
 export type GuideSummary=Pick<StageGuideManifest,"basisSha256"|"revision"|"range"|"frameRate"|"width"|"height"|"frameCount"|"durationTick"|"providerVerified"|"files">;
 export type VfrReview={ticket:string;name:string;sha256:string;byteLength:number;sourceFrames:number;variable:boolean;maxGapTick:number;outputFrames:number;outputRate:FrameRate;sourceDurationSeconds:number;audio:boolean};
 export type ExtraBaseResponse =
@@ -32,10 +37,14 @@ export type ExtraBaseResponse =
  | ({kind:"storySegments";manifest:SourceManifest}&Identity)
  | ({kind:"storyApproved";approved:ApprovedSegmentation}&Identity)
  | ({kind:"outlineRequestPreview";request:OutlineRequest}&Identity)
- | ({kind:"directorRequestPreview";request:DirectorRequest}&Identity);
+ | ({kind:"directorRequestPreview";request:DirectorRequest}&Identity)
+ | ({kind:"portableDelivery";directory:string;manifest:DeliveryBundleManifest}&Identity)
+ | ({kind:"referenceInspect";inspections:ReferenceInspection[]}&Identity);
 export type ExtraDesktopResponse=ExtraBaseResponse
  | ({kind:"stageGuide";directory:string;guide:GuideSummary;url:string}&Identity)
- | ({kind:"observation";observationId:string;directory:string;manifest:ObservationManifest;url:string}&Identity);
+ | ({kind:"observation";observationId:string;directory:string;manifest:ObservationManifest;url:string}&Identity)
+ | ({kind:"referenceSheet";sheet:ContactSheet;url:string}&Identity);
 export type ExtraWorkerResponse=ExtraBaseResponse
  | ({kind:"stageGuide";directory:string;guide:GuideSummary;path:string}&Identity)
- | ({kind:"observation";observationId:string;directory:string;manifest:ObservationManifest;path:string}&Identity);
+ | ({kind:"observation";observationId:string;directory:string;manifest:ObservationManifest;path:string}&Identity)
+ | ({kind:"referenceSheet";sheet:ContactSheet;path:string}&Identity);

@@ -1,5 +1,5 @@
 import {randomUUID} from "node:crypto";
-import {frameToTick,type TimelineDocument} from "../timeline";
+import {frameToTick,videoDurationTick,type TimelineDocument} from "../timeline";
 import {currentDirectorProposal} from "../film";
 import type {Snapshot} from "./contracts";
 
@@ -22,13 +22,13 @@ export function adoptedTimeline(snapshot: Snapshot, shotId: string, assetId: str
   } else {
     const order = currentDirectorProposal(snapshot.film)?.shots ?? snapshot.shots;
     const shotIndex = order.findIndex((shot) => shot.id === shotId);
-    const later = clips.findIndex((clip) => order.findIndex((shot) => shot.id === clip.id) > shotIndex);
+    const later = clips.findIndex((clip) => order.findIndex((shot) => shot.id === (clip.shotId??clip.id)) > shotIndex);
     clips.splice(later < 0 ? clips.length : later, 0, adopted);
   }
   let cursor = 0;
   clips = clips.map((clip) => {
     const positioned = { ...clip, timelineStartTick: cursor };
-    cursor += clip.sourceOutTick - clip.sourceInTick;
+    cursor += videoDurationTick(clip,snapshot.timeline.frameRate);
     return positioned;
   });
   return { ...snapshot.timeline, tracks: snapshot.timeline.tracks.map((item) => item.id === track.id ? { ...item, clips } : item) };

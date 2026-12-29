@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { compileTimeline, frameToTick, ticksToSeconds } from "../timeline";
 import type { DesktopRequest, DesktopResponse, RevisionEdit, Snapshot } from "../app/contracts";
+import {ReferenceQCPanel} from "./ReferenceQCPanel";
 import {VfrPanel} from "./VfrPanel";
 import {StoryReview} from "./StoryReview";
 import {ProviderSettings} from "./ProviderSettings";
@@ -266,6 +267,7 @@ export function App() {
           <div className="stage-head"><div><p className="eyebrow">02 / ASSETS</p><h1>角色场景</h1><p>采用角色、场景及道具参考，再导入真实视频。原始素材保持不变。</p></div>
             <button className="primary" onClick={() => setStage(2)}>分镜 →</button></div>
           <VfrPanel snapshot={snapshot} busy={!!activity} normalize={(ticket,acceptedMaxGapTick)=>void act({kind:"normalizeVfr",projectId:snapshot.project.id,revision:snapshot.revision,ticket,acceptedMaxGapTick},"生成 CFR 工作副本")}/>
+          <ReferenceQCPanel snapshot={snapshot} busy={!!activity||!!rendering}/>
           <FilmAssets snapshot={snapshot} busy={!!activity} edit={edit} importImages={() => void act({ kind: "import", projectId: snapshot.project.id, revision: snapshot.revision, mediaKind: "reference" }, "导入参考图片")} />
           <div className="columns">
             <section className="panel"><h2>场次 <span>{episodeScenes.length}</span></h2>

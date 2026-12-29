@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { canonicalJson } from "../core/json";
 import { probeMedia, type MediaProbe, type MediaTools, type ResolveMedia } from "../media";
 import { checkAbort, fingerprint, flushFile } from "../media/process";
-import { TICKS_PER_SECOND, ticksPerFrame, type FrameRate, type RenderPlan, type RenderSpan } from "../timeline";
+import { isRetimed, TICKS_PER_SECOND, ticksPerFrame, type FrameRate, type RenderPlan, type RenderSpan } from "../timeline";
 
 export interface OtioOptions {
   name: string;
@@ -82,6 +82,7 @@ function track(name: string, kind: "Video" | "Audio", children: Child[]) {
   return { OTIO_SCHEMA: "Track.1", ...item(name, null), children, kind };
 }
 function baseCheck(plan: RenderPlan): void {
+  if(plan.videoSpans.some(span=>isRetimed(span.retime)))throw new Error("OTIO 本轮不支持变速或定格交接，不能静默恢复为原速。");
   if (plan.version !== 1 || plan.ticksPerSecond !== TICKS_PER_SECOND ||
       (plan.audioMode !== "native" && plan.audioMode !== "tracks") || !Number.isSafeInteger(plan.totalTicks) ||
       plan.totalTicks <= 0 || plan.totalFrames * ticksPerFrame(plan.frameRate) !== plan.totalTicks ||

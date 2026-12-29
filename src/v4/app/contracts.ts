@@ -9,7 +9,7 @@ import type { QualityReport } from "../qc";
 import type { ShotJobRequest } from "../production";
 import type { SubtitleDocument } from "../subtitles";
 import type { LoudnessReport } from "../media";
-import type { TimelineDocument, TimelineClip } from "../timeline";
+import type { TimelineDocument, TimelineClip, VideoRetime } from "../timeline";
 
 // Only data crosses the isolated process boundary, never a repository or media bytes.
 export type Snapshot = ProjectSnapshot<TimelineDocument>;
@@ -39,6 +39,7 @@ export type RevisionEdit =
   | { type:"addShotTake";shotId:string;assetId:string }
   | { type:"adoptShotTake";takeId:string }
   | { type:"setShotLock";shotId:string;locked:boolean }
+  | { type:"setRetime";clipId:string;retime?:VideoRetime;audioPolicy?:"mute"|"replace" }
   | { type:"applySubtitleVoiceTracks" }
   | { type:"setEpisodeSubtitles";episodeId:string;document:SubtitleDocument }
   | { type:"addFilmVariant";entityId:string;name:string;description?:string }

@@ -1,4 +1,5 @@
-import { frameToTick } from "./time";
+import { frameToTick, type FrameRate } from "./time";
+import { isRetimed, videoDurationTick, type VideoRetime } from "./retime";
 import {
   compileTimeline,
   type TimelineClip,
@@ -26,11 +27,11 @@ function updateTrack(
   return next;
 }
 
-function rippleVideo(clips: readonly TimelineClip[]): readonly TimelineClip[] {
+function rippleVideo(clips: readonly TimelineClip[], rate: FrameRate): readonly TimelineClip[] {
   let start = 0;
   return clips.map((clip) => {
     const next = { ...clip, timelineStartTick: start };
-    start += clip.sourceOutTick - clip.sourceInTick;
+    start += videoDurationTick(clip, rate);
     return next;
   });
 }
@@ -54,7 +55,7 @@ export function trimClip(
   const clips = track.clips.map((clip) =>
     clip.id === clipId ? { ...clip, sourceInTick, sourceOutTick } : clip,
   );
-  return updateTrack(document, track, track.kind === "video" ? rippleVideo(clips) : clips);
+  return updateTrack(document, track, track.kind === "video" ? rippleVideo(clips, document.frameRate) : clips);
 }
 
 /** Reorder the primary track by an exact permutation of placement IDs. */
@@ -74,7 +75,7 @@ export function reorderVideoClips(
   ) {
     throw new Error("镜头顺序必须包含每个现有片段且仅一次");
   }
-  return updateTrack(document, track, rippleVideo(orderedIds.map((id) => byId.get(id)!)));
+  return updateTrack(document, track, rippleVideo(orderedIds.map((id) => byId.get(id)!), document.frameRate));
 }
 
 /** Append a placement, creating its requested primary video track if absent. */
@@ -107,6 +108,7 @@ export function splitVideoClip(
   if (track.kind !== "video") throw new Error("只能分割画面片段");
   const clip = track.clips.find((item) => item.id === clipId);
   if (!clip) throw new Error("片段不存在");
+  if (isRetimed(clip.retime)) throw new Error("请先恢复普通速度再分割变速或定格片段");
   const atTick = frameToTick(atFrame, document.frameRate);
   const offsetTick = atTick - clip.timelineStartTick;
   const duration = clip.sourceOutTick - clip.sourceInTick;
@@ -132,12 +134,13 @@ export function rollVideoCut(
   const index = track.clips.findIndex((item) => item.id === leftClipId);
   const left = track.clips[index], right = track.clips[index + 1];
   if (index < 0 || !left || !right || right.id !== rightClipId) throw new Error("滚动剪点要求两个相邻片段");
+  if (isRetimed(left.retime) || isRetimed(right.retime)) throw new Error("变速或定格相邻剪点暂不支持滚动，请先恢复普通速度");
   if (!Number.isSafeInteger(deltaFrames)) throw new RangeError("滚动剪点必须是整数帧");
   const delta = Math.sign(deltaFrames) * frameToTick(Math.abs(deltaFrames), document.frameRate);
   return updateTrack(document, track, rippleVideo(track.clips.map((item) =>
     item.id === left.id ? { ...item, sourceOutTick: item.sourceOutTick + delta }
       : item.id === right.id ? { ...item, sourceInTick: item.sourceInTick + delta } : item,
-  )));
+  ), document.frameRate));
 }
 
 /** Move independent audio in absolute episode time, supporting J/L cuts. */
@@ -192,4 +195,24 @@ export function setAudioGain(
   return updateTrack(document, track, track.clips.map((item) =>
     item.id === clipId ? { ...item, gain } : item,
   ));
+}
+
+
+/** A single document replacement is one undoable command. Existing audio stays absolute;
+ * native audio must be explicitly disabled before changing picture timing.
+ */
+export function setVideoRetime(
+  document: TimelineDocument, trackId: string, clipId: string, retime?: VideoRetime,
+): TimelineDocument {
+  compileTimeline(document);
+  const track = getTrack(document, trackId);
+  if (track.kind !== "video" || !track.clips.some((clip) => clip.id === clipId)) throw new Error("画面片段不存在");
+  const clips = track.clips.map((clip) => {
+    if (clip.id !== clipId) return clip;
+    const next = { ...clip };
+    if (retime === undefined) delete next.retime;
+    else next.retime = { ...retime };
+    return next;
+  });
+  return updateTrack(document, track, rippleVideo(clips, document.frameRate));
 }

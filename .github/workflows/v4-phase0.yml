@@ -1,4 +1,4 @@
-name: AIVORA v4 Phase 0–3B (isolated)
+name: AIVORA v4 Phase 0–3C (isolated)
 on:
   push:
     branches: [v4-rebuild]
@@ -78,6 +78,12 @@ jobs:
       - name: Windows Phase 3B real entry smoke
         if: runner.os == 'Windows'
         run: node scripts/v4-phase3b-smoke.mjs
+      - name: Linux Phase 3C real entry smoke
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node scripts/v4-phase3c-smoke.mjs
+      - name: Windows Phase 3C real entry smoke
+        if: runner.os == 'Windows'
+        run: node scripts/v4-phase3c-smoke.mjs
       - name: Linux packaged developer entry smoke
         if: runner.os == 'Linux'
         run: xvfb-run -a node scripts/v4-package-smoke.mjs
@@ -87,6 +93,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v4-phase0-3b-${{ runner.os }}
+          name: v4-phase0-3c-${{ runner.os }}
           path: artifacts/v4-smoke/
           if-no-files-found: warn

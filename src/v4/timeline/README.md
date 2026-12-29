@@ -38,3 +38,24 @@
 - validateAudioOwnership(plan)：编译与媒体消费者共享归属门禁，防止未申明混合或叠加同源。clean-ambient 是作者确认，不是自动识别；叠加不同素材中的重复语义仍需实际音轨证据。
 
 Phase 2 单测在 30fps 的 60 秒/8 镜/7 接缝中逐对照源区间（1800 帧/2880000 样本），分割后全片 1800 帧映射完全一致。还覆盖 roll、J/L、增益、原生混音和重复素材拒绝。纯领域证明不等于 FFmpeg PCM、真实 UI 操作或 3D/视频真实艺术一致；变速、停帧、转场、VFR、自动人声分离仍未实现。
+
+## P3C 显式变速/定格
+
+[OTIO 的 LinearTimeWarp/FreezeFrame](https://opentimelineio.readthedocs.io/en/latest/tutorials/otio-serialized-schema.html)
+把时间效应与源区间关联；特别是 OTIO time_scalar 本身不修改容器时长。
+[FFmpeg filter 文档](https://www.ffmpeg.org/ffmpeg-filters.html) 的 setpts、fps、atempo 是不同处理步骤，
+单用 setpts 或容器 fps 不等价于准确变速，更不保证声画同步。
+因此继续使用已有的唯一整数时间线：`retime:{kind:"speed",num,den}`（正有理数），
+呈现时长 = 源时长 × den/num，必须精确整数 tick 并按输出帧对齐；
+`retime:{kind:"hold",outputFrames}` 保持 sourceInTick 停留指定画面帧数。
+`mapVideoFrame` 提供 sourceIn + floor(输出偏移 tick × num/den)，hold 则不移动源时刻。
+媒体结合真实 CFR 采样，Stage 使用原表演轴采样同一个源时刻。这里没有插帧、VFR 或模型生成。
+`mapSourceRangeToPresentation` 反向映射字幕区间采用 ceil 边界，避免二次浮点时钟；
+变速、定格字幕显示只是画面参考，与真实声音对齐需重新复核。旧字幕 basis 包含 retime。
+
+原生可听混音明确拒绝非 1×/hold；需要先选择静音/替换或独立音轨。独立声音绝对区间保持不变，
+不自动拉伸、改变音高或重做现有声音；如果片长变短吞掉声音则拒绝。
+`setVideoRetime`、trim/reorder/ripple 均重新计算呈现时长；变速与定格暂不支持 split/roll（明确拒绝）。
+1× 原有行为不变；不宣称支持叠化、多画面轨或可编辑 NLE 变速交付。
+纯领域单测对照 0.5×/2×、非整比例的反向映射、固定源 tick、阶段中点、源字幕、独立声音、拒绝原生变速，
+真实 FFmpeg 解码/预览/音频 sample 由 media 消费者验证。
