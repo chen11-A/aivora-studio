@@ -1,0 +1,94 @@
+import type { ProjectScene } from "../core/types";
+
+export interface ScriptSource {
+  id: string;
+  sha256: string;
+  text: string;
+}
+
+export interface FilmEntity {
+  id: string;
+  kind: "character" | "location" | "prop";
+  name: string;
+}
+
+export interface FilmBeat {
+  id: string;
+  sceneId: string;
+  kind: "action" | "dialogue";
+  text: string;
+  /** UTF-16 offsets, half-open in the exact archived source. */
+  sourceStart: number;
+  sourceEnd: number;
+  speakerId?: string;
+  characterIds?: string[];
+  props?: string[];
+  stateBefore?: Record<string, string>;
+  stateAfter?: Record<string, string>;
+}
+
+export interface FilmOutline {
+  id: string;
+  scriptRevision: string;
+  scenes: ProjectScene[];
+  entities: FilmEntity[];
+  beats: FilmBeat[];
+}
+
+export interface DirectorLine {
+  beatId: string;
+  speakerId: string;
+  text: string;
+}
+
+export interface DirectorShot {
+  id: string;
+  sceneId: string;
+  title: string;
+  beatIds: string[];
+  /** Planned lines, never evidence of audible performance. */
+  lines: DirectorLine[];
+  durationTick: number;
+  referenceEntityIds: string[];
+}
+
+export interface DirectorProposal {
+  id: string;
+  scriptRevision: string;
+  outlineId: string;
+  shots: DirectorShot[];
+}
+
+export interface AssetCandidate {
+  id: string;
+  entityId: string;
+  assetId: string;
+  scriptRevision: string;
+  outlineId: string;
+  /** Reference purpose, e.g. face / full-body / environment / prop. */
+  role: string;
+}
+
+export interface AssetAdoption {
+  entityId: string;
+  role: string;
+  candidateId: string;
+}
+
+export interface FilmState {
+  scriptRevision: string;
+  scriptSources: ScriptSource[];
+  outline?: FilmOutline;
+  previousOutlines: FilmOutline[];
+  proposals: DirectorProposal[];
+  adoptedProposalId?: string;
+  candidates: AssetCandidate[];
+  adoptions: AssetAdoption[];
+}
+
+export type FilmCommand =
+  | { type: "setFilmOutline"; outline: FilmOutline }
+  | { type: "addDirectorProposal"; proposal: DirectorProposal }
+  | { type: "adoptDirectorProposal"; proposalId: string }
+  | { type: "addAssetCandidate"; candidate: AssetCandidate }
+  | { type: "adoptAssetCandidate"; candidateId: string };
