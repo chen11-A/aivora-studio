@@ -1,10 +1,11 @@
-import { mkdtemp, mkdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { importMedia, probeMedia, renderPcm } from "../media";
 import type { ImportedMedia, MediaTools } from "../media";
+import {fingerprint} from "../media/process";
 import { animaticBasis, compileAnimaticMediaPlan, renderAnimatic } from "./index";
 import type { AnimaticInput } from "./index";
 
@@ -146,6 +147,13 @@ describe("Phase 1 animatic real media evidence", () => {
     const invalid=join(dir,"not-a-wav.mp4");
     await expect(renderAnimatic(wrongFile,pathFor,invalid,tools)).rejects.toThrow("真实 WAV");
     await expect(stat(invalid)).rejects.toMatchObject({code:"ENOENT"});
+    const truncated=join(dir,"truncated-guide.wav"),sourceBytes=await readFile(pathFor(guide.id));
+    await writeFile(truncated,sourceBytes.subarray(0,1024));
+    const broken=structuredClone(selected);
+    Object.assign(broken.shots[1]!.guideVoices![0]!,{assetId:"truncated",sha256:(await fingerprint(truncated)).sha256});
+    const brokenOut=join(dir,"truncated-guide.mp4");
+    await expect(renderAnimatic(broken,id=>id==="truncated"?truncated:pathFor(id),brokenOut,tools)).rejects.toThrow();
+    await expect(stat(brokenOut)).rejects.toMatchObject({code:"ENOENT"});
     let reads=0;const stale=join(dir,"changed-guide.mp4");
     await expect(renderAnimatic(selected,id=>id===guide.id&&++reads>1?pathFor(blue.id):pathFor(id),stale,tools)).rejects.toThrow("临时对白素材已改变");
     await expect(stat(stale)).rejects.toMatchObject({code:"ENOENT"});

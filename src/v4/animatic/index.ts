@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { copyFile, realpath, stat } from "node:fs/promises";
 import { COPYFILE_EXCL } from "node:constants";
 import { dirname, join, resolve } from "node:path";
-import { audioSampleAtOrAfterTick, compileTimeline, ticksPerFrame } from "../timeline";
+import { audioSampleAtOrAfterTick, compileTimeline, ticksPerFrame, TICKS_PER_SECOND } from "../timeline";
 import { exportMp4, probeMedia } from "../media";
 import type { ExportResult, MediaTools, ResolveMedia } from "../media";
 import { checkAbort, fingerprint, LOCAL_INPUT_OPTIONS, publishNew, runMedia } from "../media/process";
@@ -188,6 +188,16 @@ export async function renderAnimatic(
         if((await fingerprint(path,signal)).sha256!==reference.sha256)throw new Error("临时对白素材已改变，预演未发布");
         const probe=await probeMedia(path,tools,signal);
         if(probe.kind!=="audio"||probe.container!=="wav"||!probe.audio)throw new Error("临时对白须使用已导入真实 WAV 音频");
+        // Do not trust only a WAV header; decoding must actually provide the
+        // declared samples, otherwise the generic mixer could pad missing data.
+        let samples=0n;
+        await runMedia(tools.ffprobePath,["-v","error",...LOCAL_INPUT_OPTIONS,"-select_streams",String(probe.audio.streamIndex),
+          "-show_frames","-show_entries","frame=nb_samples","-of","compact=p=0:nk=0",path],signal,line=>{
+          const value=/(?:^|\|)nb_samples=(\d+)/.exec(line);
+          if(value)samples+=BigInt(value[1]!);
+        });
+        const decodedTicks=samples*BigInt(TICKS_PER_SECOND)/BigInt(probe.audio.sampleRate);
+        if(samples===0n||decodedTicks!==BigInt(probe.durationTick))throw new Error("临时对白 WAV 实际解码样本数与时长不一致，未自动补静音");
         source={reference,path,durationTick:probe.durationTick};guideSnapshots.set(key,source);
       }
       if(binding.voice.sourceOutTick>source.durationTick)throw new Error("临时对白源区间超出实测 WAV 时长");
