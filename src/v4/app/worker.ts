@@ -9,6 +9,7 @@ import {
 } from "../timeline";
 import { previewFrame, exportMp4, type MediaTools } from "../media";
 import { prepareBatchReview } from "../production/batch-review";
+import {hasWordHighlights,updateWordHighlightApproval} from "./word-highlight";
 import { prepareProductionComposition } from "./production-composition";
 import { importProjectBatch } from "./import-batch";
 import {WorkerExtras,isExtraRequest} from "./worker-extras";
@@ -98,8 +99,19 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
     case "renameProject":
       command = edit;
       break;
+    case "setEpisodeSubtitles": {
+      // Normal subtitle editing preserves approvals; only explicit review can add/remove them.
+      const previous=snapshot.production.subtitleDocuments.find(item=>item.episodeId===edit.episodeId)?.document;
+      const approvals=previous?.wordHighlightApprovals;
+      if(JSON.stringify(approvals??[])!==JSON.stringify(edit.document.wordHighlightApprovals??[]))throw new Error("逐词高亮审批须在语音证据复核入口明确操作。");
+      command=edit;break;
+    }
+    case "approveWordHighlight":case "clearWordHighlight": {
+      const episodeId=snapshot.production.activeEpisodeId;if(!episodeId)throw new Error("没有当前分集。");
+      const document=updateWordHighlightApproval(repository,snapshot,edit.type==="approveWordHighlight"?{kind:"approve",recordId:edit.recordId,characterId:edit.characterId}:{kind:"clear",lineId:edit.lineId,language:edit.language});
+      command={type:"setEpisodeSubtitles",episodeId,document};break;
+    }
     case "setEpisodeOverlay":
-    case "setEpisodeSubtitles":
     case "setShotLock":
     case "setSceneStage":
     case "setStageBinding":
@@ -337,7 +349,8 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
   // Capture a complete immutable plan and resolved source paths after earlier edits.
   await queue.catch(() => {});
   const snapshot = snapshotAt(request.projectId, request.revision);
-  const { plan, overlay, subtitles, options, assetIds } = prepareProductionComposition(snapshot, {
+  const { plan, overlay, subtitles, options, assetIds, subtitleNotes } = prepareProductionComposition(snapshot, {
+    speechEvidence:hasWordHighlights(snapshot)?current().listSpeechEvidence():undefined,
     subtitleFontPath: process.env.AIVORA_V4_SUBTITLE_FONT,
     validateAppliedVoice: request.kind !== "frame",
     normalizeAudio: (request.kind === "preview" || request.kind === "export") && request.normalizeAudio,
@@ -361,7 +374,7 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
     if (request.kind === "frame") {
       await previewFrame(plan, request.frame, resolve, request.outputPath, tools, controller.signal,options);
       if (controller.signal.aborted) throw new Error("已取消帧预览。");
-      return { kind: "frame", projectId: snapshot.project.id, revision: snapshot.revision, frame: request.frame, path: request.outputPath };
+      return { kind: "frame", projectId: snapshot.project.id, revision: snapshot.revision, frame: request.frame, path: request.outputPath, subtitleNotes };
     }
     // Integrity is checked for all referenced assets, not stale or unused candidates.
     const issues = await target.verifyAssets();
@@ -372,14 +385,14 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
     }
     const output = await exportMp4(plan, resolve, request.outputPath, tools, controller.signal,options);
     if (request.kind === "preview") {
-      return { kind: "preview", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path, durationTick: output.probe.durationTick };
+      return { kind: "preview", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path, durationTick: output.probe.durationTick, subtitleNotes };
     }
     let qc; let qcError: string | undefined;
     try {
       qc = await inspectOutput(output.path, tools, { purpose: "production", intentionalFreezes:plan.videoSpans.filter(span=>span.retime?.kind==="hold").map(span=>({startTick:span.timelineStartTick,endTick:span.timelineEndTick})), expected: { totalFrames: plan.totalFrames, totalTicks: plan.totalTicks, width: plan.width, height: plan.height, frameRate: plan.frameRate } }, controller.signal);
     } catch (error) { qcError = error instanceof Error ? error.message : String(error); }
     return { kind: "export", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path,
-      durationTick: output.probe.durationTick, sha256: output.sha256, qc, qcError,loudness:output.loudness };
+      durationTick: output.probe.durationTick, sha256: output.sha256, qc, qcError,loudness:output.loudness,subtitleNotes };
   } finally {
     if (activeRender === job) activeRender = undefined;
     if (controller.signal.aborted && request.kind !== "export" && request.kind !== "handoff") {

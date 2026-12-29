@@ -24,6 +24,15 @@ function checkVariant(item: SubtitleVariant): void {
 export function validateSubtitleDocument(doc: SubtitleDocument): void {
   if (doc.version !== 1 || !Array.isArray(doc.lines)) throw new Error("字幕文档格式无效");
   nonempty(doc.language, "当前语种");
+  if(doc.wordHighlightApprovals!==undefined){
+    if(!Array.isArray(doc.wordHighlightApprovals))throw new Error("逐词高亮审批格式无效");
+    const approved=new Set<string>();
+    for(const item of doc.wordHighlightApprovals){
+      for(const value of [item.lineId,item.language,item.characterId])nonempty(value,"逐词高亮审批身份");
+      if(!/^[a-f0-9]{64}$/u.test(item.recordId)||!/^[a-f0-9]{64}$/u.test(item.bindingId))throw new Error("逐词高亮证据摘要无效");
+      const key=JSON.stringify([item.lineId,item.language]);if(approved.has(key))throw new Error("同一字幕语种高亮审批重复");approved.add(key);
+    }
+  }
   const ids = new Set<string>();
   for (const line of doc.lines) {
     for (const item of [line.id, line.beatId, line.shotId, line.originClipId, line.videoAssetId, line.sourceText]) nonempty(item, "字幕来源");

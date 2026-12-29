@@ -50,6 +50,8 @@ export type RevisionEdit =
   | { type:"setRetime";clipId:string;retime?:VideoRetime;audioPolicy?:"mute"|"replace" }
   | { type:"applySubtitleVoiceTracks" }
   | { type:"setEpisodeSubtitles";episodeId:string;document:SubtitleDocument }
+  | { type:"approveWordHighlight";recordId:string;characterId:string }
+  | { type:"clearWordHighlight";lineId:string;language:string }
   | { type:"addFilmVariant";entityId:string;name:string;description?:string }
   | { type: "undo" }
   | { type: "redo" };
@@ -86,10 +88,10 @@ export type DesktopResponse = ExtraDesktopResponse
   | { kind: "cancelled" }
   | { kind: "reference"; projectId: string; revision: number; assetId: string; url: string }
   | { kind: "animatic"; projectId: string; revision: number; url: string; receipt: AnimaticReceipt }
-  | { kind: "frame"; projectId: string; revision: number; frame: number; url: string }
-  | { kind: "preview"; projectId: string; revision: number; url: string; durationTick: number }
+  | { kind: "frame"; projectId: string; revision: number; frame: number; url: string; subtitleNotes?:string[] }
+  | { kind: "preview"; projectId: string; revision: number; url: string; durationTick: number; subtitleNotes?:string[] }
   | { kind: "handoff"; projectId: string; revision: number; result: OtioPackageResult }
-  | { kind: "export"; projectId: string; revision: number; path: string; durationTick: number; sha256: string; qc?: QualityReport; qcError?: string;loudness?:LoudnessReport }
+  | { kind: "export"; projectId: string; revision: number; path: string; durationTick: number; sha256: string; qc?: QualityReport; qcError?: string;loudness?:LoudnessReport; subtitleNotes?:string[] }
   | {kind:"subtitleExport";projectId:string;revision:number;path:string;cueCount:number}
   | {kind:"batchReview";review:BatchReview};
 
@@ -118,10 +120,10 @@ export type WorkerResponse = ExtraWorkerResponse
   | { kind: "cancelled" }
   | { kind: "reference"; projectId: string; revision: number; assetId: string; path: string; mime: "image/png" | "image/jpeg" }
   | { kind: "animatic"; projectId: string; revision: number; path: string; receipt: AnimaticReceipt }
-  | { kind: "frame"; projectId: string; revision: number; frame: number; path: string }
-  | { kind: "preview"; projectId: string; revision: number; path: string; durationTick: number }
+  | { kind: "frame"; projectId: string; revision: number; frame: number; path: string; subtitleNotes?:string[] }
+  | { kind: "preview"; projectId: string; revision: number; path: string; durationTick: number; subtitleNotes?:string[] }
   | { kind: "handoff"; projectId: string; revision: number; result: OtioPackageResult }
-  | { kind: "export"; projectId: string; revision: number; path: string; durationTick: number; sha256: string; qc?: QualityReport; qcError?: string;loudness?:LoudnessReport }
+  | { kind: "export"; projectId: string; revision: number; path: string; durationTick: number; sha256: string; qc?: QualityReport; qcError?: string;loudness?:LoudnessReport; subtitleNotes?:string[] }
   | {kind:"subtitleExport";projectId:string;revision:number;path:string;cueCount:number}
   | {kind:"batchReview";review:BatchReview};
 
