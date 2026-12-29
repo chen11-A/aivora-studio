@@ -9,7 +9,14 @@ export interface ShotBasis {
   proposalId: string;
   referenceCandidateIds: string[];
 }
+export interface ShotGroupLink {
+  id: string;
+  sourceSha256: string;
+  /** Manual cut positions are reviewed intent, not verified beat semantics. */
+  boundarySource: "manual";
+}
 export interface ShotTake extends ShotBasis {
+  group?: ShotGroupLink;
   id: string;
   assetId: string;
   sourceInTick: number;
@@ -49,6 +56,7 @@ export type ProductionCommand<Timeline> =
   | { type: "setEpisodeSubtitles"; episodeId: string; document: SubtitleDocument }
   | { type: "setEpisodeOverlay"; episodeId: string; document: OverlayDocument; timelineBasis: string }
   | { type: "addShotTake"; take: ShotTake }
+  | { type: "registerShotGroup"; groupId: string; sourceSha256: string; takes: ShotTake[] }
   | { type: "adoptShotTake"; takeId: string; timeline?: Timeline }
   | { type: "setShotLock"; shotId: string; locked: boolean }
   | { type: "queueShotJobs"; jobs: ShotJobRequest[] }

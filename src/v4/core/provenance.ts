@@ -38,7 +38,7 @@ function regularProjectFile(root: string, path: string): string {
 }
 
 /** Bounded-memory streaming verification, never load large original/derivative video into RAM. */
-function fileDigest(path: string): { sha256: string; byteLength: number } {
+export function fileDigest(path: string): { sha256: string; byteLength: number } {
   const hash = createHash("sha256");
   const buffer = Buffer.allocUnsafe(1024 * 1024);
   let byteLength = 0;

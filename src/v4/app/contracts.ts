@@ -1,3 +1,4 @@
+import type {ShotGroupRow} from "./shot-group";
 import type {MediaSettingsRequest,MediaDoctorResult} from "./media-settings-contract";
 import type {ExtraDesktopRequest,ExtraDesktopResponse,ExtraWorkerRequest,ExtraWorkerResponse} from "./extra-contracts";
 import type { ProviderSettingsRequest,ProviderSettingsView } from "./provider-settings-contract";
@@ -5,11 +6,12 @@ import type {OverlayDocument} from "../overlay/domain";
 import type {VideoTransitionEdit} from "../timeline";
 import type { ProjectSnapshot } from "../core";
 import type { FilmOutline } from "../film";
-import type { AnimaticResult } from "../animatic";
+import type { AnimaticResult, AnimaticVoiceSelection } from "../animatic";
 import type { SceneStage, StageBinding } from "../stage";
 import type { OtioPackageResult } from "../delivery";
 import type { QualityReport } from "../qc";
-import type { ShotJobRequest } from "../production";
+import type { BatchReview } from "../production/batch-review";
+export type { BatchReview } from "../production/batch-review";
 import type { SubtitleDocument } from "../subtitles";
 import type { LoudnessReport } from "../media";
 import type { TimelineDocument, TimelineClip, VideoRetime } from "../timeline";
@@ -40,6 +42,7 @@ export type RevisionEdit =
   | { type:"addEpisode";title:string }
   | { type:"selectEpisode";episodeId:string }
   | { type:"addShotTake";shotId:string;assetId:string }
+  | { type:"registerShotGroup";assetId:string;rows:ShotGroupRow[];manualReviewed:true }
   | { type:"adoptShotTake";takeId:string }
   | { type:"setShotLock";shotId:string;locked:boolean }
   | {type:"setEpisodeOverlay";episodeId:string;document:OverlayDocument;timelineBasis:string}
@@ -50,7 +53,6 @@ export type RevisionEdit =
   | { type:"addFilmVariant";entityId:string;name:string;description?:string }
   | { type: "undo" }
   | { type: "redo" };
-export type BatchReview = {projectId:string;revision:number;digest:string;jobs:ShotJobRequest[];funding:"unverified";canDispatch:false};
 export type DesktopRequest = ProviderSettingsRequest | ExtraDesktopRequest | MediaSettingsRequest
   | {kind:"inspectComfy";origin:string}
 
@@ -62,7 +64,7 @@ export type DesktopRequest = ProviderSettingsRequest | ExtraDesktopRequest | Med
   | { kind: "import"; projectId: string; revision: number; mediaKind?: "reference" | "audio" }
   | { kind: "importScript"; projectId: string; revision: number }
   | { kind: "reference"; projectId: string; revision: number; assetId: string }
-  | { kind: "animatic"; projectId: string; revision: number }
+  | { kind: "animatic"; projectId: string; revision: number; guideVoices?: AnimaticVoiceSelection[] }
   | { kind: "edit"; projectId: string; revision: number; operationId: string; edit: RevisionEdit }
   | { kind: "frame"; projectId: string; revision: number; frame: number }
   | { kind: "preview"; projectId: string; revision: number; normalizeAudio?:boolean }
@@ -99,7 +101,7 @@ export type WorkerRequest = ExtraWorkerRequest
   | { kind: "import"; projectId: string; revision: number; paths: string[]; mediaKind?: "reference" | "audio" }
   | { kind: "importScript"; projectId: string; revision: number; path: string }
   | { kind: "reference"; projectId: string; revision: number; assetId: string; outputPath: string }
-  | { kind: "animatic"; projectId: string; revision: number; outputPath: string }
+  | { kind: "animatic"; projectId: string; revision: number; outputPath: string; guideVoices?: AnimaticVoiceSelection[] }
   | { kind: "edit"; projectId: string; revision: number; operationId: string; edit: RevisionEdit }
   | { kind: "frame"; projectId: string; revision: number; frame: number; outputPath: string }
   | { kind: "preview"; projectId: string; revision: number; outputPath: string;normalizeAudio?:boolean }

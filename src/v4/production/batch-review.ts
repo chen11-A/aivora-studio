@@ -1,0 +1,39 @@
+import { createHash } from "node:crypto";
+import type { ProjectSnapshot } from "../core";
+import { canonicalJson } from "../core/json";
+import { currentDirectorProposal, currentAssetCandidates } from "../film";
+import type { ProductionJob, ShotJobRequest } from "./types";
+
+export type BatchReview = { projectId: string; revision: number; digest: string; jobs: ShotJobRequest[]; funding: "unverified"; canDispatch: false };
+const digest = (value: unknown) => createHash("sha256").update(canonicalJson(value)).digest("hex");
+
+/** Desktop and BYOA share a deterministic read-only review. IDs in this review
+ * are not queue IDs, provider receipts, price estimates, or spend approvals. */
+export function prepareBatchReview<T>(snapshot: ProjectSnapshot<T>, shotIds: readonly string[]): BatchReview {
+  const proposal = currentDirectorProposal(snapshot.film), outline = snapshot.film.outline;
+  if (!proposal || !outline || !snapshot.production.activeEpisodeId) throw new Error("请先采用当前分集导演计划。");
+  const ids = new Set(shotIds);
+  if (!ids.size || ids.size !== shotIds.length) throw new Error("请选择有效、无重复的镜头。");
+  const references = currentAssetCandidates(snapshot.film);
+  const jobs = proposal.shots.filter(shot => ids.has(shot.id)).map(shot => {
+    if (snapshot.production.takeSelections.some(item => item.shotId === shot.id && item.locked)) throw new Error("批次包含已锁定镜头。");
+    if (snapshot.scenes.find(scene => scene.id === shot.sceneId)?.episodeId !== snapshot.production.activeEpisodeId) throw new Error("批次包含其他分集镜头。");
+    const basis = { shotId: shot.id, scriptRevision: snapshot.film.scriptRevision, outlineId: outline.id,
+      proposalId: proposal.id, referenceCandidateIds: references.filter(candidate => shot.referenceEntityIds.includes(candidate.entityId)).map(candidate => candidate.id) };
+    const id = `review-${digest({ projectId: snapshot.project.id, revision: snapshot.revision, basis })}`;
+    return { id, ...basis };
+  });
+  if (jobs.length !== ids.size) throw new Error("镜头已失效。");
+  const basis = { projectId: snapshot.project.id, revision: snapshot.revision, jobs };
+  return { ...basis, digest: digest(basis), funding: "unverified", canDispatch: false };
+}
+
+/** Local durable workflow status, not provider/billing status. Even a queued
+ * record without a receipt is not proof that no operation was sent: this
+ * process lacks a trusted app-global ledger and cancellation authority. */
+export function projectJobStatus(job: ProductionJob) {
+  return { id: job.id, shotId: job.shotId, status: job.status, takeId: job.takeId,
+    providerReceiptPresent: job.providerReceiptId !== undefined,
+    providerStatus: "unverified", funding: "unverified", canCancel: false,
+    cancellationReason: "ledger_authority_unavailable" };
+}

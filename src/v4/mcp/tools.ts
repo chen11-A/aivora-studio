@@ -1,5 +1,6 @@
 import { LocalExports, type OutputScope } from "./export";
 import { filmEditSchemas, parseFilmEdit, type FilmEdit } from "./film-edit";
+import { prepareBatchReview, projectJobStatus } from "../production/batch-review";
 import { randomUUID } from "node:crypto";
 import { ProjectConflictError, type ProjectCommand, type ProjectRepository, type ProjectSnapshot } from "../core";
 import { applyMutation, validateContent } from "../core/model";
@@ -84,7 +85,7 @@ function projectView(snapshot: ProjectSnapshot<TimelineDocument>) {
     revision: snapshot.revision, canUndo: snapshot.canUndo,
     episodes: snapshot.episodes.map(({ id, title }) => ({ id, title })),
     activeEpisodeId: snapshot.production.activeEpisodeId ?? null,
-    jobs: snapshot.production.jobs.map(({ id, shotId, status, takeId }) => ({ id, shotId, status, takeId })),
+    jobs: snapshot.production.jobs.map(projectJobStatus),
     scenes: snapshot.scenes.map(({ id, title, episodeId, locationId }) => ({ id, title, episodeId, locationId })),
     shots: snapshot.shots.map(({ id, title, sceneId }) => ({ id, title, sceneId })),
     assets: snapshot.assets.map(({ id, name, kind, durationTick, sha256 }) => ({ id, name, kind, durationTick, sha256 })),
@@ -128,9 +129,12 @@ export class ProjectTools {
       description: "读取本次本地启动明确授权的工程（元数据、剧本和制作计划，不提供文件路径或凭据）。",
       inputSchema: object({}), annotations: { readOnlyHint: true, openWorldHint: false, destructiveHint: false },
     };
-    const available: Tool[] = [read];
+    const available: Tool[] = [read,
+      { name: "prepare_generation", description: "只读评审当前分集采用的镜头批次。无预算授权、无派发、无费用，不产生任务。", inputSchema: object({ projectId: str, expectedRevision: rev, shotIds: { type:"array",items:textValue(128),minItems:1,maxItems:10000 } }), annotations: { readOnlyHint:true,openWorldHint:false } },
+      { name: "job_status", description: "读取已批准工程中的本地制作任务状态；不能推断远程进度、费用或取消权限。", inputSchema: object({ projectId:str,jobId:str }),annotations: { readOnlyHint:true,openWorldHint:false } },
+    ];
     if (this.exports) available.push(
-      { name: "prepare_export", description: "准备当前版本本地成片导出，不写文件。", inputSchema: object({ projectId: str, expectedRevision: rev }) },
+      { name: "prepare_export", description: "准备当前版本本地成片导出，可明确选择响度统一，不写文件。", inputSchema: object({ projectId: str, expectedRevision: rev, normalizeAudio: {type:"boolean",default:false} }, ["projectId","expectedRevision"]) },
       { name: "apply_export", description: "用户确认后执行已准备的本地导出，仅写启动时批准的新文件。", inputSchema: object({ projectId: str, expectedRevision: rev, exportId: str }) },
       { name: "export_status", description: "查看本会话导出状态。", inputSchema: object({ projectId: str, exportId: str }), annotations: { readOnlyHint: true } });
     if (!this.allowEdits) return available;
@@ -164,9 +168,26 @@ export class ProjectTools {
         fields(argumentsValue ?? {}, []);
         return toolResult(projectView(this.current()));
       }
+      if (name === "prepare_generation") {
+        const args = fields(argumentsValue, ["projectId", "expectedRevision", "shotIds"]);
+        const state = this.requireScope(args.projectId, args.expectedRevision);
+        if (!Array.isArray(args.shotIds) || !args.shotIds.length || args.shotIds.length > 10000) fail("镜头批次无效。");
+        const shotIds = args.shotIds.map(id => boundedString(id, 128));
+        return toolResult({ ...prepareBatchReview(state, shotIds), queued:false, dispatched:false, reviewOnly:true });
+      }
+      if (name === "job_status") {
+        const args = fields(argumentsValue,["projectId","jobId"]);
+        if (args.projectId !== this.projectId) fail("请求不属于启动时批准的工程。");
+        const id = boundedString(args.jobId,128), state=this.current();
+        const job=state.production.jobs.find(entry=>entry.id===id);
+        if (!job) fail("当前工程没有该制作任务记录。");
+        return toolResult({ projectId:this.projectId, revision:state.revision, ...projectJobStatus(job) });
+      }
       if (this.exports && name === "prepare_export") {
-        const args = fields(argumentsValue, ["projectId", "expectedRevision"]);
-        return toolResult(await this.exports.prepare(this.requireScope(args.projectId, args.expectedRevision)));
+        const withNormalization = isObject(argumentsValue) && Object.hasOwn(argumentsValue, "normalizeAudio");
+        const args = fields(argumentsValue, withNormalization ? ["projectId","expectedRevision","normalizeAudio"] : ["projectId", "expectedRevision"]);
+        if (withNormalization && typeof args.normalizeAudio !== "boolean") fail("响度统一选项须为布尔值。");
+        return toolResult(await this.exports.prepare(this.requireScope(args.projectId, args.expectedRevision), args.normalizeAudio === true));
       }
       if (this.exports && name === "apply_export") {
         const args = fields(argumentsValue, ["projectId", "expectedRevision", "exportId"]);

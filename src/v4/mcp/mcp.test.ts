@@ -11,6 +11,8 @@ import { importMedia, probeMedia, exportMp4 } from "../media";
 import { compileVoiceTracks, type SubtitleDocument } from "../subtitles";
 import { overlayTimelineBasis } from "../overlay/domain";
 import { prepareProductionComposition } from "../app/production-composition";
+import { prepareBatchReview } from "../production/batch-review";
+import { measureLoudness } from "../media/loudness";
 import { createHash } from "node:crypto";
 
 type Rpc = { id?: number; result?: {
@@ -110,7 +112,7 @@ describe("actual local MCP child transport", () => {
     try {
       expect((await client.request("tools/list")).error?.code).toBe(-32000);
       await client.initialize();
-      expect((await client.request("tools/list")).result?.tools?.map(t => t.name)).toEqual(["read_project"]);
+      expect((await client.request("tools/list")).result?.tools?.map(t => t.name)).toEqual(["read_project","prepare_generation","job_status"]);
       const result = await client.call("read_project");
       expect(result.result?.structuredContent).toMatchObject({ revision: 0, project: { id: projectId, title: "MCP original" }, providerDispatch: "unavailable_in_stdio", activeEpisodeId: "e1", jobs: [] });
       const wire = JSON.stringify(result);
@@ -120,7 +122,7 @@ describe("actual local MCP child transport", () => {
       expect(wire).not.toContain("projectDir");
       expect((await client.call("read_project", { projectPath: outside })).result?.isError).toBe(true);
       expect((await client.call("prepare_edit", {})).error?.code).toBe(-32602);
-      expect((await client.call("prepare_generation", {})).error?.code).toBe(-32602);
+      expect((await client.call("prepare_generation", {})).result?.isError).toBe(true);
       expect((await client.request("shell/execute")).error?.code).toBe(-32601);
     } finally { await client.close(); }
   });
@@ -129,7 +131,7 @@ describe("actual local MCP child transport", () => {
     const client = new Client(project, projectId, true);
     try {
       await client.initialize();
-      expect((await client.request("tools/list")).result?.tools?.map(t => t.name)).toEqual(["read_project", "prepare_edit", "apply_edit"]);
+      expect((await client.request("tools/list")).result?.tools?.map(t => t.name)).toEqual(["read_project", "prepare_generation", "job_status", "prepare_edit", "apply_edit"]);
       const request = { projectId, expectedRevision: 0, command: { type: "renameProject", title: "Approved rename" } };
       expect((await client.call("prepare_edit", { ...request, projectId: "other" })).result?.isError).toBe(true);
       expect((await client.call("prepare_edit", { ...request, command: { ...request.command, file: outside } })).result?.isError).toBe(true);
@@ -183,6 +185,42 @@ describe("actual local MCP child transport", () => {
     } finally {await client.close();}
   });
 
+  it("shared generation review is deterministic, project-scoped, has no queue or dispatch authority; job status never fakes cancel", async () => {
+    const path=join(folder,"generation-review");
+    const repo=createProject(path,{projectId,title:"Review fixture",scriptText:"甲。乙。丙。",timeline,episodes:[{id:"e1",title:"第一集"},{id:"e2",title:"第二集"}]});
+    let serial=0;const run=(command:ProjectCommand<TimelineDocument>)=>repo.execute({expectedRevision:repo.snapshot().revision,operationId:`review-fixture-${++serial}`,command});
+    const scriptRevision=repo.snapshot().film.scriptRevision;
+    run({type:"setFilmOutline",outline:{id:"outline",scriptRevision,entities:[],scenes:[{id:"s1",episodeId:"e1",title:"一"},{id:"s2",episodeId:"e2",title:"二"}],beats:[
+      {id:"b1",kind:"action",sceneId:"s1",text:"甲。",sourceStart:0,sourceEnd:2},{id:"b2",kind:"action",sceneId:"s1",text:"乙。",sourceStart:2,sourceEnd:4},{id:"b3",kind:"action",sceneId:"s2",text:"丙。",sourceStart:4,sourceEnd:6}]}});
+    run({type:"addDirectorProposal",proposal:{id:"proposal",scriptRevision,outlineId:"outline",shots:[1,2,3].map(i=>({id:`shot-${i}`,sceneId:i===3?"s2":"s1",title:`镜头${i}`,beatIds:[`b${i}`],lines:[],durationTick:240000,referenceEntityIds:[]}))}});
+    run({type:"adoptDirectorProposal",proposalId:"proposal"});
+    const basis={scriptRevision,outlineId:"outline",proposalId:"proposal",referenceCandidateIds:[]};
+    run({type:"queueShotJobs",jobs:[{...basis,id:"queued",shotId:"shot-1"},{...basis,id:"running",shotId:"shot-2"},{...basis,id:"unknown",shotId:"shot-2"}]});
+    run({type:"markShotJobRunning",jobId:"running",providerReceiptId:"SYNTHETIC_PRIVATE_RECEIPT"});
+    run({type:"markShotJobRunning",jobId:"unknown",providerReceiptId:"SYNTHETIC_UNKNOWN_RECEIPT"});
+    run({type:"finishShotJob",jobId:"unknown",outcome:"unknown",error:"SYNTHETIC_PRIVATE_PROVIDER_ERROR"});
+    const original=repo.snapshot(), expected=prepareBatchReview(original,["shot-1","shot-2"]);
+    repo.close();
+    const client=new Client(path,projectId,true);try{
+      await client.initialize();const request={projectId,expectedRevision:original.revision,shotIds:["shot-2","shot-1"]};
+      const p=(await client.call("prepare_generation",request)).result?.structuredContent;
+      expect(p).toEqual({...expected,queued:false,dispatched:false,reviewOnly:true});
+      expect((await client.call("prepare_generation",{...request,shotIds:["shot-1","shot-2"]})).result?.structuredContent).toEqual(p);
+      for(const args of [{...request,projectId:"other"},{...request,shotIds:["shot-3"]},{...request,shotIds:["shot-1","shot-1"]},{...request,shotIds:["missing"]},{...request,expectedRevision:original.revision-1},{...request,approval:true}])expect((await client.call("prepare_generation",args)).result?.isError).toBe(true);
+      for(const [jobId,status,receipt] of [["queued","queued",false],["running","running",true],["unknown","unknown",true]] as const){
+        const result=await client.call("job_status",{projectId,jobId});expect(result.result?.structuredContent).toMatchObject({status,providerReceiptPresent:receipt,providerStatus:"unverified",funding:"unverified",canCancel:false,cancellationReason:"ledger_authority_unavailable"});
+        expect(JSON.stringify(result)).not.toContain("SYNTHETIC_PRIVATE");
+        expect((await client.call("cancel_job",{projectId,jobId})).error?.code).toBe(-32602);
+        expect((await client.call("prepare_edit",{projectId,expectedRevision:original.revision,command:{type:"finishShotJob",jobId,outcome:"cancelled"}})).result?.isError).toBe(true);
+      }
+      expect((await client.call("job_status",{projectId,jobId:"missing"})).result?.isError).toBe(true);
+      expect((await client.call("job_status",{projectId:"other",jobId:"running"})).result?.isError).toBe(true);
+      expect((await client.call("authorize_generation",{projectId,reviewDigest:expected.digest})).error?.code).toBe(-32602);
+      const verify=openProject<TimelineDocument>(path);try{expect(verify.snapshot()).toEqual(original);verify.execute({expectedRevision:original.revision,operationId:"locked",command:{type:"setShotLock",shotId:"shot-1",locked:true}});}finally{verify.close();}
+      expect((await client.call("prepare_generation",{...request,expectedRevision:original.revision+1})).result?.isError).toBe(true);
+    }finally{await client.close();}
+  });
+
   it("exports a real isolated film with explicit output scope and single-use approval", async () => {
     const p = join(folder, "export-project"), out = join(folder, "approved-output");
     await mkdir(out);
@@ -225,6 +263,36 @@ describe("actual local MCP child transport", () => {
     try { await restarted.initialize(); expect((await restarted.call("export_status",{projectId,exportId})).result?.isError).toBe(true); }
     finally {await restarted.close();}
   },30000);
+
+  it("explicit normalization is bound in preparation and measured on actual decoded AAC; default preserves source mix", async () => {
+    const p=join(folder,"normalize-project"),out=join(folder,"normalize-output");await mkdir(out);
+    const mediaTools={ffmpegPath:process.env.AIVORA_V4_FFMPEG||"ffmpeg",ffprobePath:process.env.AIVORA_V4_FFPROBE||"ffprobe"};
+    const source=join(folder,"normalize-tone.mov");
+    const generated=spawnSync(mediaTools.ffmpegPath,["-v","error","-f","lavfi","-i","color=blue:s=320x180:r=30:d=4","-f","lavfi","-i","aevalsrc=0.05*sin(2*PI*1000*t)|0.05*sin(2*PI*1000*t):s=48000:d=4:c=stereo","-c:v","libx264","-pix_fmt","yuv420p","-c:a","pcm_f32le",source]);expect(generated.status).toBe(0);
+    const repo=createProject(p,{projectId,title:"Normalize fixture",timeline});const asset=await importMedia(source,p,mediaTools);
+    repo.execute({expectedRevision:0,operationId:"asset",command:{type:"addAsset",asset}});
+    repo.execute({expectedRevision:1,operationId:"timeline",command:{type:"replaceTimeline",timeline:appendVideoClip(timeline,"video-main",{id:"clip",assetId:asset.id,sourceInTick:0,sourceOutTick:960000})}});repo.close();
+    const client=new Client(p,projectId,false,out);try{
+      await client.initialize();const request={projectId,expectedRevision:2};
+      expect((await client.call("prepare_export",{...request,normalizeAudio:"true"})).result?.isError).toBe(true);
+      expect((await client.call("prepare_export",{...request,normalizeAudio:true,targetLufs:-7})).result?.isError).toBe(true);
+      const plain=(await client.call("prepare_export",request)).result?.structuredContent??{};expect(plain).toMatchObject({normalizeAudio:false});expect(plain).not.toHaveProperty("loudnessTarget");
+      const prepared=(await client.call("prepare_export",{...request,normalizeAudio:true})).result?.structuredContent??{};
+      const target={targetLufs:-16,truePeakDb:-1.5,lra:11};expect(prepared).toMatchObject({normalizeAudio:true,loudnessTarget:target});expect(prepared).not.toHaveProperty("loudness");
+      expect((await client.call("apply_export",{...request,exportId:prepared.exportId,normalizeAudio:false})).result?.isError).toBe(true);
+      const a=(await client.call("apply_export",{...request,exportId:plain.exportId})).result?.structuredContent??{};
+      const b=(await client.call("apply_export",{...request,exportId:prepared.exportId})).result?.structuredContent??{};
+      expect(a).toMatchObject({status:"completed",normalizeAudio:false,frames:120});expect(a).not.toHaveProperty("loudness");
+      expect(b).toMatchObject({status:"completed",normalizeAudio:true,frames:120,loudness:{status:"normalized",target,withinTargets:true}});
+      const aPath=join(out,String(a.fileName)),bPath=join(out,String(b.fileName));
+      const baseline=await measureLoudness(aPath,target,mediaTools),actual=await measureLoudness(bPath,target,mediaTools);
+      expect(baseline.integratedLufs).toBeLessThan(-24);expect(Math.abs(actual.integratedLufs!+16)).toBeLessThan(1);expect(actual.truePeakDb).toBeLessThanOrEqual(-1.5);
+      expect(b).toMatchObject({loudness:{delivery:actual}});
+      expect((await client.call("export_status",{projectId,exportId:prepared.exportId})).result?.structuredContent).toEqual(b);
+      const picture=(file:string)=>spawnSync(mediaTools.ffmpegPath,["-v","error","-i",file,"-map","0:v","-f","hash","-hash","sha256","-"],{encoding:"utf8"});const aPicture=picture(aPath),bPicture=picture(bPath);expect(aPicture.status).toBe(0);expect(bPicture.status).toBe(0);expect(aPicture.stdout).toEqual(bPicture.stdout);
+      expect((await probeMedia(bPath,mediaTools)).audio?.durationTick).toBe(960000);
+    }finally{await client.close();}
+  },60000);
 
   it("MCP and desktop preparation share actual dissolve, V2, subtitle pixels and explicit voice PCM", async () => {
     const p=join(folder,"composite-project"), out=join(folder,"composite-output"); await mkdir(out);

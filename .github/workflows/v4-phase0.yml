@@ -1,4 +1,4 @@
-name: AIVORA v4 Phase 0–3E (isolated)
+name: AIVORA v4 Phase 0–3F (isolated)
 on:
   push:
     branches: [v4-rebuild]
@@ -96,6 +96,24 @@ jobs:
       - name: Windows real playback clock smoke
         if: runner.os == 'Windows'
         run: node scripts/v4-playback-smoke.mjs
+      - name: Linux actual group candidate smoke
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s '-screen 0 1920x1080x24' node scripts/v4-shot-group-smoke.mjs
+      - name: Linux actual speech evidence smoke
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s '-screen 0 1920x1080x24' node scripts/v4-speech-review-smoke.mjs
+      - name: Windows actual group candidate smoke
+        if: runner.os == 'Windows'
+        run: node scripts/v4-shot-group-smoke.mjs
+      - name: Windows actual speech evidence smoke
+        if: runner.os == 'Windows'
+        run: node scripts/v4-speech-review-smoke.mjs
+      - name: Linux actual seek benchmark (record latency, verify decoded identity)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s '-screen 0 1920x1080x24' node scripts/v4-seek-benchmark.mjs
+      - name: Windows actual seek benchmark (record latency, verify decoded identity)
+        if: runner.os == 'Windows'
+        run: node scripts/v4-seek-benchmark.mjs
       - name: Linux packaged developer entry smoke
         if: runner.os == 'Linux'
         run: xvfb-run -a node scripts/v4-package-smoke.mjs
@@ -111,8 +129,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v4-phase0-3e-${{ runner.os }}
+          name: v4-phase0-3f-${{ runner.os }}
           path: |
             artifacts/v4-smoke/
             artifacts/v4-installers/
+            artifacts/v4-benchmark/
           if-no-files-found: warn

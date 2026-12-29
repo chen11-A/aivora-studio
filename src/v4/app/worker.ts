@@ -1,4 +1,4 @@
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { unlink, readFile, copyFile, open, writeFile } from "node:fs/promises";
 import {
   createProject, openProject, fixtureProjectInput,
@@ -8,17 +8,20 @@ import {
   compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setVideoAudio, setVideoRetime, setVideoTransition, isRetimed, type TimelineDocument,
 } from "../timeline";
 import { previewFrame, exportMp4, type MediaTools } from "../media";
+import { prepareBatchReview } from "../production/batch-review";
 import { prepareProductionComposition } from "./production-composition";
 import { importProjectBatch } from "./import-batch";
 import {WorkerExtras,isExtraRequest} from "./worker-extras";
 import type {ExtraWorkerRequest} from "./extra-contracts";
+import {validateShotGroup} from "./shot-group";
 import { adoptedTimeline,asMixed,localTake } from "./worker-edits";
 import { compileSubtitles, compileVoiceTracks, editPictureWithSubtitleVoices, exportSrt, isSubtitleVoiceTrack } from "../subtitles";
 import { exportOtioPackage } from "../delivery";
 import { inspectOutput } from "../qc";
-import { currentDirectorProposal,currentAssetCandidates } from "../film";
+import { currentDirectorProposal } from "../film";
 import { proposeDirector, compileAnimatic } from "../director";
-import { renderAnimatic, type AnimaticInput } from "../animatic";
+import { renderAnimatic } from "../animatic";
+import {buildAnimaticInput} from "./worker-animatic";
 import type { Snapshot, WorkerEnvelope, WorkerReply, WorkerRequest, WorkerResponse } from "./contracts";
 
 type Repo = ProjectRepository<TimelineDocument>;
@@ -148,6 +151,12 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
     case "selectEpisode":
       command={type:"selectEpisode",episodeId:edit.episodeId,initialTimeline:{...snapshot.timeline,tracks:[{id:"video-main",kind:"video",clips:[]}],audioMode:"native"}};
       break;
+    case "registerShotGroup": {
+      if(edit.manualReviewed!==true)throw new Error("请先人工确认原片切点。");
+      const mapped=validateShotGroup(snapshot,edit.assetId,edit.rows);
+      command={type:"registerShotGroup",groupId:randomUUID(),sourceSha256:mapped.asset.sha256,takes:mapped.rows.map(row=>({...localTake(snapshot,row.shotId,mapped.asset.id),sourceInTick:row.sourceInTick,sourceOutTick:row.sourceOutTick}))};
+      break;
+    }
     case "addShotTake":
       command={type:"addShotTake",take:localTake(snapshot,edit.shotId,edit.assetId)};
       break;
@@ -170,7 +179,7 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
       if(snapshot.production.takeSelections.find(item=>item.shotId===edit.shotId)?.locked)throw new Error("镜头已锁定，请先解锁。");
       const proposal=currentDirectorProposal(snapshot.film);
       if(proposal?.shots.some(shot=>shot.id===edit.shotId)){
-        let take=snapshot.production.takes.find(item=>item.shotId===edit.shotId&&item.assetId===edit.assetId&&item.proposalId===proposal.id&&item.scriptRevision===snapshot.film.scriptRevision);
+        let take=snapshot.production.takes.find(item=>!item.group&&item.shotId===edit.shotId&&item.assetId===edit.assetId&&item.proposalId===proposal.id&&item.scriptRevision===snapshot.film.scriptRevision);
         if(!take){
           take=localTake(snapshot,edit.shotId,edit.assetId);
           // Explicit local selection creates an inbox take before one atomic adoption+timeline change.
@@ -278,20 +287,7 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
       return editProject(request);
     case "prepareBatch": {
       const snapshot=snapshotAt(request.projectId,request.revision);
-      const proposal=currentDirectorProposal(snapshot.film);
-      const outline=snapshot.film.outline;
-      if(!proposal||!outline)throw new Error("请先采用当前导演计划。");
-      const ids=new Set(request.shotIds);
-      if(!ids.size||ids.size!==request.shotIds.length)throw new Error("请选择有效、无重复的镜头。");
-      const references=currentAssetCandidates(snapshot.film);
-      const jobs=proposal.shots.filter(shot=>ids.has(shot.id)).map(shot=>{
-       if(snapshot.production.takeSelections.some(item=>item.shotId===shot.id&&item.locked))throw new Error("批次包含已锁定镜头。");
-       if(snapshot.scenes.find(scene=>scene.id===shot.sceneId)?.episodeId!==snapshot.production.activeEpisodeId)throw new Error("批次包含其他分集镜头。");
-       return {id:randomUUID(),shotId:shot.id,scriptRevision:snapshot.film.scriptRevision,outlineId:outline.id,proposalId:proposal.id,referenceCandidateIds:references.filter(candidate=>shot.referenceEntityIds.includes(candidate.entityId)).map(candidate=>candidate.id)};
-      });
-      if(jobs.length!==ids.size)throw new Error("镜头已失效。");
-      const digest=createHash("sha256").update(JSON.stringify({projectId:request.projectId,revision:snapshot.revision,jobs})).digest("hex");
-      return {kind:"batchReview",review:{projectId:request.projectId,revision:snapshot.revision,digest,jobs,funding:"unverified",canDispatch:false}};
+      return {kind:"batchReview",review:prepareBatchReview(snapshot,request.shotIds)};
     }
     case "authorizeBatch":
       snapshotAt(request.projectId,request.revision);
@@ -395,10 +391,7 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
 async function animatic(request: Extract<WorkerRequest, { kind: "animatic" }>): Promise<WorkerResponse> {
   await queue.catch(() => {});
   const snapshot = snapshotAt(request.projectId, request.revision);
-  const outline = snapshot.film.outline;
-  const proposal = snapshot.film.proposals.find(item => item.id === snapshot.film.adoptedProposalId);
-  if (!outline || !proposal || proposal.outlineId !== outline.id || proposal.scriptRevision !== snapshot.film.scriptRevision || outline.scriptRevision !== snapshot.film.scriptRevision) throw new Error("请采用当前故事节拍的导演计划。");
-  compileAnimatic(outline, proposal, snapshot.timeline.frameRate);
+  const prepared=buildAnimaticInput(snapshot,request.guideVoices);
   if (activeRender) {
     if (activeRender.kind === "frame") activeRender.controller.abort();
     else throw new Error("正在渲染，完成或取消后再试。");
@@ -408,25 +401,13 @@ async function animatic(request: Extract<WorkerRequest, { kind: "animatic" }>): 
   activeRender = job;
   const repo = current();
   try {
-    const paths = new Map<string,string>();
-    const input: AnimaticInput = { frameRate: snapshot.timeline.frameRate, width: snapshot.timeline.width, height: snapshot.timeline.height,
-      shots: proposal.shots.filter(shot=>snapshot.scenes.find(scene=>scene.id===shot.sceneId)?.episodeId===snapshot.production.activeEpisodeId).map(shot => {
-        const reference = shot.referenceEntityIds.map(entityId => {
-          const adoption = snapshot.film.adoptions.find(item => item.entityId === entityId && item.role === "primary" && item.variantId===undefined);
-          const candidate = snapshot.film.candidates.find(item => item.id === adoption?.candidateId && item.outlineId === outline.id && item.scriptRevision === snapshot.film.scriptRevision);
-          const asset = snapshot.assets.find(item => item.id === candidate?.assetId && item.kind === "image");
-          return asset;
-        }).find(asset => asset !== undefined);
-        if (reference) paths.set(reference.id, repo.resolveAssetPath(reference.id));
-        return { sceneId: shot.sceneId, shotId: shot.id, durationTick: shot.durationTick,
-          dialogue: shot.lines.map(line => ({ speakerId: line.speakerId, text: line.text })),
-          ...(reference ? { reference: { assetId: reference.id, sha256: reference.sha256 } } : {}) };
-      }) };
+    const {input,assetIds}=prepared;
+    const paths=new Map(assetIds.map(id=>[id,repo.resolveAssetPath(id)]));
     const issues = await repo.verifyAssets();
-    if (issues.some(issue => paths.has(issue.assetId))) throw new Error("参考素材校验失败。");
+    if (issues.some(issue => paths.has(issue.assetId))) throw new Error("预演所用参考或临时对白素材校验失败。");
     const output = await renderAnimatic(input, id => {
       const path = paths.get(id);
-      if (!path) throw new Error("参考素材不存在。");
+      if (!path) throw new Error("预演素材不存在。");
       return path;
     }, request.outputPath, tools, controller.signal);
     if (controller.signal.aborted) throw new Error("已取消故事卷预演。");

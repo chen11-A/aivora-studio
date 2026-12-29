@@ -13,6 +13,7 @@ const ffprobe = process.env.AIVORA_V4_FFPROBE || "ffprobe";
 const script = "场次1：书店\n阿宁：你好。\n阿宁拿起钥匙。\n场次2：街道\n阿宁：再见。\n她走了。";
 const reference = join(root, "reference.png");
 const footage = join(root, "real-video.mp4");
+const guideWav=join(root,"local-guide.wav");
 const exportPath = join(evidence, `phase1-footage-${Date.now()}.mp4`);
 function run(executable, args) {
   const result = spawnSync(executable, args, { encoding: "utf8", windowsHide: true, timeout: 120000 });
@@ -24,6 +25,8 @@ await mkdir(evidence, { recursive: true });
 try {
   run(ffmpeg, ["-v","error","-f","lavfi","-i","color=blue:s=320x180","-frames:v","1","-threads","1",reference]);
   run(ffmpeg, ["-v","error","-f","lavfi","-i","testsrc2=s=320x180:r=30:d=1.2","-f","lavfi","-i","sine=frequency=620:sample_rate=48000:duration=1.2","-c:v","libx264","-threads","2","-pix_fmt","yuv420p","-c:a","aac","-shortest",footage]);
+  // Local engineering diagnostic tone, not a claim of spoken dialogue.
+  run(ffmpeg,["-v","error","-f","lavfi","-i","sine=frequency=870:sample_rate=48000:duration=0.1","-c:a","pcm_f32le",guideWav]);
   const app = await electron.launch({ args:[resolve("out-v4/main/index.js")], env:{...process.env,AIVORA_V4_USER_DATA:profile,AIVORA_V4_FFMPEG:ffmpeg,AIVORA_V4_FFPROBE:ffprobe}, timeout:60000 });
   try {
     // Only native choosers are substituted. All project editing uses actual clicks and renderer IPC.
@@ -94,8 +97,28 @@ try {
     assert.equal(Number(rendered.streams.find(stream=>stream.codec_type==="video").nb_read_frames),frames);
     assert.ok(rendered.streams.some(stream=>stream.codec_type==="audio"),"静音预演仍有实际音轨容器");
     await page.screenshot({path:join(evidence,"v4-phase1-animatic.png")});
+    await page.getByText("本地临时对白（仅故事卷指引）",{exact:true}).click();
+    await choose([guideWav]);await page.getByRole("button",{name:"导入临时对白 WAV"}).click();await status("导入临时对白音频完成");
+    const guideSelect=page.getByRole("combobox",{name:/临时对白 .* 素材/}).first();
+    if(!await guideSelect.isVisible())await page.getByText("本地临时对白（仅故事卷指引）",{exact:true}).click();
+    const guideOption=guideSelect.getByRole("option",{name:/local-guide.wav/});
+    await guideSelect.selectOption(await guideOption.getAttribute("value"));
+    const previousFiles=new Set(await readdir(cache));
+    await page.getByRole("button",{name:"生成含临时对白预演"}).click();
+    await page.getByRole("status").filter({hasText:"本地临时对白，非成片"}).waitFor({timeout:120000});
+    await page.waitForFunction(()=>{const video=document.querySelector('video[aria-label="本地故事卷预演"]');return video?.readyState>=2&&video.videoWidth>0;});
+    await page.getByText("本地临时录音 / 非正式",{exact:true}).waitFor();
+    const guidedFile=(await readdir(cache)).find(name=>name.endsWith(".mp4")&&!previousFiles.has(name));assert.ok(guidedFile);
+    const guidedPath=join(evidence,`phase1-guide-${Date.now()}.mp4`);await copyFile(join(cache,guidedFile),guidedPath);
+    assert.equal(Number(probe(guidedPath).streams.find(stream=>stream.codec_type==="video").nb_read_frames),frames);
+    const decoded=spawnSync(ffmpeg,["-v","error","-i",guidedPath,"-map","0:a","-c:a","pcm_f32le","-f","f32le","pipe:1"],{windowsHide:true,maxBuffer:32*1024*1024,timeout:120000});
+    assert.equal(decoded.status,0);let peak=0,silentCount=0;for(let i=0;i<decoded.stdout.length;i+=4){const v=Math.abs(decoded.stdout.readFloatLE(i));peak=Math.max(peak,v);if(v<.001)silentCount++;}
+    assert.ok(peak>.03&&silentCount>decoded.stdout.length/8,"实际录音标记与其余静音都需解码证明");
+    await page.screenshot({path:join(evidence,"v4-phase1-guide-preview.png")});
+
     await page.getByRole("button",{name:"进入剪辑"}).click();
     assert.equal(await page.getByTestId("timeline-clips").getByRole("button").count(),0,"粗预演不得自动进入实际剪辑轨");
+    assert.equal(await page.getByTestId("audio-track").count(),0,"临时对白不得写入正式声音轨");
     assert.equal(await page.getByRole("button",{name:"导出 MP4"}).isEnabled(),false);
     await stage("角色场景");
     await choose([footage]);
@@ -139,6 +162,6 @@ try {
     await page.getByRole("button",{name:"定位预览帧"}).click();
     await page.waitForFunction(()=>{const img=document.querySelector('img[alt="实际解码预览帧"]');return img?.complete&&img.naturalWidth>0;});
     await page.screenshot({path:join(evidence,"v4-phase1-actual-edit.png")});
-    console.log(JSON.stringify({ok:true,animaticPath,plannedFrames:frames,exportPath,actualVideoFrames:36}));
+    console.log(JSON.stringify({ok:true,animaticPath,guidedPath,plannedFrames:frames,exportPath,actualVideoFrames:36}));
   } finally { await app.close(); }
 } finally { await rm(root,{recursive:true,force:true}); }

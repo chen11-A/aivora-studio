@@ -1,3 +1,4 @@
+import {listSpeechReview,suggestSpeechReview} from "./speech-review";
 import {randomUUID,createHash} from "node:crypto";
 import {mkdir,writeFile,readFile} from "node:fs/promises";
 import {join,relative} from "node:path";
@@ -23,7 +24,7 @@ type PendingVfr={projectId:string;revision:number;path:string;inspection:VfrSour
 type PendingObservation={selection:ObservationSelection;manifest:ObservationManifest;directory:string};
 const identity=(snapshot:Snapshot)=>({projectId:snapshot.project.id,revision:snapshot.revision});
 export function isExtraRequest(request:{kind:string}):request is ExtraWorkerRequest {
- return ["stageGuide","observe","recordHumanObservation","listObservations","inspectVfr","normalizeVfr","storySegments","approveStorySegments","previewOutlineRequest","previewDirectorRequest","portableDelivery","referenceInspect","referenceSheet"].includes(request.kind);
+ return ["stageGuide","observe","recordHumanObservation","listObservations","listSpeechReview","suggestSpeechReview","inspectVfr","normalizeVfr","storySegments","approveStorySegments","previewOutlineRequest","previewDirectorRequest","portableDelivery","referenceInspect","referenceSheet"].includes(request.kind);
 }
 function observationBasis(snapshot:Snapshot,selection:ObservationSelection):ObservationBasis{
  const takeTarget=(takeId:string,role:ObservationTarget["role"],placement?:{sourceInTick:number;sourceOutTick:number;assetId:string}):ObservationTarget=>{
@@ -123,6 +124,8 @@ export class WorkerExtras{
     if(this.observations.size>24)this.observations.delete(this.observations.keys().next().value!);
     return {kind:"observation",...at,observationId,directory:request.outputPath,manifest,path:join(request.outputPath,"contact-sheet.jpg")};
    }
+   case "listSpeechReview":return {kind:"speechReview",...at,records:listSpeechReview(repo,request.lineId)};
+   case "suggestSpeechReview":return {kind:"speechSuggestion",...at,suggestion:suggestSpeechReview(repo,request.selection)};
    case "listObservations":return {kind:"observationHistory",...at,records:repo.listObservations()};
    case "recordHumanObservation":{
     const entry=this.observations.get(request.observationId);

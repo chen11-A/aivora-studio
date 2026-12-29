@@ -1,11 +1,12 @@
-import { mkdtemp, mkdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { importMedia, probeMedia } from "../media";
+import { importMedia, probeMedia, renderPcm } from "../media";
 import type { ImportedMedia, MediaTools } from "../media";
-import { animaticBasis, renderAnimatic } from "./index";
+import {fingerprint} from "../media/process";
+import { animaticBasis, compileAnimaticMediaPlan, renderAnimatic } from "./index";
 import type { AnimaticInput } from "./index";
 
 const tools: MediaTools = {
@@ -14,7 +15,7 @@ const tools: MediaTools = {
 };
 let dir: string;
 let project: string;
-let red: ImportedMedia, blue: ImportedMedia, green: ImportedMedia;
+let red: ImportedMedia, blue: ImportedMedia, green: ImportedMedia, guide:ImportedMedia;
 const inventory = new Map<string, ImportedMedia>();
 function ffmpeg(args: string[]): Buffer {
   const result = spawnSync(tools.ffmpegPath,
@@ -49,7 +50,11 @@ describe("Phase 1 animatic real media evidence", () => {
     ffmpeg(["-f", "lavfi", "-i", "color=c=blue:s=100x100", "-frames:v", "1", "-c:v", "mjpeg", "-threads", "1", jpg]);
     ffmpeg(["-f", "lavfi", "-i", "color=c=lime:s=100x100:r=30:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", mp4]);
     red = await importMedia(png, project, tools); blue = await importMedia(jpg, project, tools); green = await importMedia(mp4, project, tools);
-    for (const asset of [red, blue, green]) inventory.set(asset.id, asset);
+    const wav=join(dir,"guide-marker.wav");
+    // Original non-musical diagnostic marker, not a claim of actual speech.
+    ffmpeg(["-f","lavfi","-i","aevalsrc=if(between(n\\,200\\,299)\\,0.4\\,0)|if(between(n\\,200\\,299)\\,0.4\\,0):s=48000:d=0.5:c=stereo","-c:a","pcm_f32le",wav]);
+    guide=await importMedia(wav,project,tools);
+    for (const asset of [red, blue, green,guide]) inventory.set(asset.id, asset);
     expect(red.kind).toBe("image"); expect(blue.kind).toBe("image");
     expect(red.probe.image).toMatchObject({ width: 100, height: 100 });
     expect(blue.durationTick).toBe(0); expect(green.kind).toBe("video");
@@ -105,6 +110,54 @@ describe("Phase 1 animatic real media evidence", () => {
     expect(await readFile(path)).toEqual(old);
   }, 60_000);
 
+
+  it("renders explicitly selected guide WAV at the fractional-shot cue sample, leaving other planned lines silent",async()=>{
+    const selected=input();
+    selected.shots[1]!.dialogue=[{beatId:"beat-guide",speakerId:"hero",text:"占位对白。"}];
+    selected.shots[1]!.guideVoices=[{beatId:"beat-guide",speakerId:"hero",assetId:guide.id,sha256:guide.sha256,
+      sourceInTick:500,sourceOutTick:5500,cueStartTick:8008,cueEndTick:32032,shotOffsetTick:8009}];
+    const compiled=compileAnimaticMediaPlan(selected);
+    expect(compiled.guideBindings[0]).toMatchObject({shotId:"a2",timelineStartTick:104105});
+    // Same actual media compiler and PCM graph as the exported animatic.
+    const master=join(dir,"animatic-guide-master.wav");
+    await renderPcm(compiled.plan,id=>pathFor(compiled.guideBindings.find(item=>item.internalAssetId===id)!.voice.assetId),master,tools);
+    const pcm=ffmpeg(["-i",master,"-map","0:a","-c:a","pcm_f32le","-f","f32le","pipe:1"]);
+    expect(pcm.length).toBe(Math.ceil(36*8008/5)*8);
+    for(const [sample,value] of [[0,0],[20920,0],[20921,.4],[21020,.4],[21021,0],[40000,0]] as const){
+      expect(pcm.readFloatLE(sample*8)).toBeCloseTo(value,5);expect(pcm.readFloatLE(sample*8+4)).toBeCloseTo(value,5);
+    }
+    const path=join(dir,"animatic-guide.mp4"),result=await renderAnimatic(selected,pathFor,path,tools);
+    expect(result.audio).toBe("temporary-guide-voice");expect(result.probe.video?.frameCount).toBe(36);
+    expect(result.shots[1]!.visual).toBe("placeholder");expect(result.shots[1]!.guideVoices).toEqual(selected.shots[1]!.guideVoices);
+    expect(result.shots[0]!.guideVoices).toBeUndefined();
+    const silent=structuredClone(selected);delete silent.shots[1]!.guideVoices;
+    expect(result.basisDigest).not.toBe(animaticBasis(silent));
+    const renderPcmBytes=ffmpeg(["-i",path,"-map","0:a","-c:a","pcm_f32le","-f","f32le","pipe:1"]);
+    let peak=0;
+    for(let n=20800;n<21200;n++)peak=Math.max(peak,Math.abs(renderPcmBytes.readFloatLE(n*8)));
+    expect(peak).toBeGreaterThan(.15);
+    expect(renderPcmBytes.subarray(0,12000*8).every(v=>v===0)).toBe(true);
+    expect(await readFile(pathFor(guide.id))).toEqual(await readFile(join(dir,"guide-marker.wav")));
+
+    const tooLong=structuredClone(selected);tooLong.shots[1]!.guideVoices![0]!.sourceOutTick=40000;
+    expect(()=>compileAnimaticMediaPlan(tooLong)).toThrow("实际时长");
+    const wrongSpeaker=structuredClone(selected);wrongSpeaker.shots[1]!.guideVoices![0]!.speakerId="other";
+    expect(()=>compileAnimaticMediaPlan(wrongSpeaker)).toThrow("角色");
+    const wrongFile=structuredClone(selected);Object.assign(wrongFile.shots[1]!.guideVoices![0]!,{assetId:red.id,sha256:red.sha256});
+    const invalid=join(dir,"not-a-wav.mp4");
+    await expect(renderAnimatic(wrongFile,pathFor,invalid,tools)).rejects.toThrow("真实 WAV");
+    await expect(stat(invalid)).rejects.toMatchObject({code:"ENOENT"});
+    const truncated=join(dir,"truncated-guide.wav"),sourceBytes=await readFile(pathFor(guide.id));
+    await writeFile(truncated,sourceBytes.subarray(0,1024));
+    const broken=structuredClone(selected);
+    Object.assign(broken.shots[1]!.guideVoices![0]!,{assetId:"truncated",sha256:(await fingerprint(truncated)).sha256});
+    const brokenOut=join(dir,"truncated-guide.mp4");
+    await expect(renderAnimatic(broken,id=>id==="truncated"?truncated:pathFor(id),brokenOut,tools)).rejects.toThrow();
+    await expect(stat(brokenOut)).rejects.toMatchObject({code:"ENOENT"});
+    let reads=0;const stale=join(dir,"changed-guide.mp4");
+    await expect(renderAnimatic(selected,id=>id===guide.id&&++reads>1?pathFor(blue.id):pathFor(id),stale,tools)).rejects.toThrow("临时对白素材已改变");
+    await expect(stat(stale)).rejects.toMatchObject({code:"ENOENT"});
+  },60000);
   it("rejects changed reference during a job and publishes no candidate", async () => {
     const plan = input();
     const path = join(dir, "stale.mp4");

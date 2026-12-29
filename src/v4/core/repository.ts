@@ -5,15 +5,17 @@ import {
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { canonicalJson, detached } from "./json";
+import { schema, observationSchema, speechEvidenceSchema, generatedVoiceSchema } from "./repository-schema";
 import { initialFilm } from "./film-state";
 import { initialStage } from "./stage-state";
 import { applyJobCommand, initialProduction } from "./production-state";
 import { applyMutation, assertText, durableJobOwnsAsset, type Mutation, validateContent } from "./model";
 import { resolveManagedMedia, verifyManagedMedia } from "./media";
-import { verifyVfrProvenance } from "./provenance";
+import { fileDigest, verifyVfrProvenance } from "./provenance";
 import { buildStoredObservation, observationAtSnapshot, type StoredObservation } from "./observation-state";
 import { buildStoredSpeechEvidence, speechEvidenceAtSnapshot, suggestSpeechCue, type SpeechEvidenceBinding, type SpeechLedgerReceipt,
   type StoredSpeechEvidence } from "./speech-state";
+import { isVoiceBindingCurrent, validateGeneratedVoice, type GeneratedVoiceRecord, type GeneratedVoiceCandidate } from "./voice-candidate";
 import type { TranscriptionResult } from "../speech-align/adapter";
 import type { ObservationBasis, ObservationManifest, ObservationRecord, ObservationResponse } from "../observations/contracts";
 import type {
@@ -41,40 +43,6 @@ interface HistoryRow {
   forward_json: string;
   inverse_json: string;
 }
-
-const observationSchema = `
-  CREATE TABLE IF NOT EXISTS observations (
-    record_id TEXT PRIMARY KEY NOT NULL,
-    manifest TEXT NOT NULL CHECK(json_valid(manifest)),
-    record TEXT NOT NULL CHECK(json_valid(record))
-  ) STRICT;
-`;
-const speechEvidenceSchema = `
-  CREATE TABLE IF NOT EXISTS speech_evidence (
-    request_id TEXT PRIMARY KEY NOT NULL,
-    stored TEXT NOT NULL CHECK(json_valid(stored))
-  ) STRICT;
-`;
-const schema = `
-  CREATE TABLE state (
-    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-    revision INTEGER NOT NULL CHECK(revision >= 0),
-    cursor INTEGER NOT NULL CHECK(cursor >= 0),
-    content TEXT NOT NULL CHECK(json_valid(content))
-  ) STRICT;
-  CREATE TABLE history (
-    position INTEGER PRIMARY KEY CHECK(position > 0),
-    forward_json TEXT NOT NULL CHECK(json_valid(forward_json)),
-    inverse_json TEXT NOT NULL CHECK(json_valid(inverse_json))
-  ) STRICT;
-  ${observationSchema}
-  ${speechEvidenceSchema}
-  CREATE TABLE receipts (
-    operation_id TEXT PRIMARY KEY NOT NULL,
-    fingerprint TEXT NOT NULL,
-    accepted_revision INTEGER NOT NULL
-  ) STRICT;
-`;
 
 function configureDatabase(database: DatabaseSync): void {
   database.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
@@ -156,7 +124,7 @@ export class ProjectRepository<Timeline> {
     if (!["renameProject", "editScript", "addEpisode", "addScene", "addShot", "addAsset", "addAssets", "addImportedAssetCandidate", "replaceTimeline",
       "setFilmOutline", "addDirectorProposal", "adoptDirectorProposal", "addAssetCandidate", "adoptAssetCandidate",
       "setSceneStage", "setStageBinding", "addFilmVariant", "selectEpisode", "setEpisodeSubtitles", "setEpisodeOverlay",
-      "addShotTake", "adoptShotTake", "setShotLock", "queueShotJobs", "markShotJobRunning", "finishShotJob"]
+      "addShotTake", "registerShotGroup", "adoptShotTake", "setShotLock", "queueShotJobs", "markShotJobRunning", "finishShotJob"]
       .includes(request.command.type)) throw new Error("未知或不允许的工程命令。");
     const { operationId, expectedRevision, command } = request;
     return this.perform(operationId, expectedRevision, { kind: "execute", expectedRevision, command }, (row) => {
@@ -176,6 +144,11 @@ export class ProjectRepository<Timeline> {
       const mutation = applyMutation(content, forward);
       if (!mutation.inverse) return row.revision;
       validateContent(mutation.content, this.validateTimeline);
+      if (command.type === "registerShotGroup") this.verifyGroupSource(mutation.content, command.takes[0]!.assetId, command.sourceSha256);
+      if (command.type === "adoptShotTake") {
+        const take = mutation.content.production.takes.find((take) => take.id === command.takeId);
+        if (take?.group) this.verifyGroupSource(mutation.content, take.assetId, take.group.sourceSha256);
+      }
       if (command.type === "addAsset" || command.type === "addAssets") {
         const existingIds = new Set(content.assets.map((asset) => asset.id));
         for (const asset of mutation.content.assets) if (!existingIds.has(asset.id)) {
@@ -281,6 +254,52 @@ export class ProjectRepository<Timeline> {
     return suggestSpeechCue(stored, this.snapshot(), selection);
   }
 
+  /** Backend-only returned candidate + matched app-global receipt. Durable evidence and registered
+   * content-addressed source commit together, with no subtitle, selection or timeline mutation. */
+  saveGeneratedVoiceCandidate(record: GeneratedVoiceRecord, receipt: SpeechLedgerReceipt): GeneratedVoiceCandidate {
+    return transaction(this.database, () => {
+      const row = readState(this.database);
+      const snapshot = snapshotFrom<Timeline>(row);
+      validateGeneratedVoice(snapshot, record, receipt);
+      if (!this.verifyGeneratedVoiceFile(record)) throw new Error("配音文件与实际回片摘要不符。");
+      const existing = this.database.prepare("SELECT record FROM generated_voice_candidates WHERE request_id=?")
+        .get(record.requestId) as { record: string } | undefined;
+      if (existing) {
+        if (existing.record !== canonicalJson(record)) throw new Error("配音请求 ID 已绑定其他回片。");
+        return this.generatedVoiceAtSnapshot(snapshot, record);
+      }
+      const content = JSON.parse(row.content) as ProjectContent<Timeline>;
+      const registered = applyMutation(content, {type:"addAsset",asset:record.asset}).content;
+      validateContent(registered, this.validateTimeline);
+      this.database.prepare("INSERT INTO generated_voice_candidates(request_id,record) VALUES(?,?)")
+        .run(record.requestId,canonicalJson(record));
+      this.writeState(row.revision+1,row.cursor,registered);
+      return this.generatedVoiceAtSnapshot(snapshotFrom<Timeline>(readState(this.database)),record);
+    });
+  }
+
+  listGeneratedVoiceCandidates(): GeneratedVoiceCandidate[] {
+    const snapshot=this.snapshot();
+    return this.database.prepare("SELECT record FROM generated_voice_candidates ORDER BY rowid").all()
+      .map(row=>this.generatedVoiceAtSnapshot(snapshot, JSON.parse(String(row.record)) as GeneratedVoiceRecord));
+  }
+
+  private verifyGeneratedVoiceFile(record:GeneratedVoiceRecord):boolean {
+    try {
+      if (record.asset.byteLength>16*1024*1024) return false;
+      const bytes=readFileSync(resolveManagedMedia(this.projectDir,record.asset));
+      return bytes.length===record.asset.byteLength&&bytes.length>=44&&bytes.toString("ascii",0,4)==="RIFF"&&
+        bytes.toString("ascii",8,12)==="WAVE"&&bytes.readUInt32LE(4)+8===bytes.length&&
+        createHash("sha256").update(bytes).digest("hex")===record.asset.sha256;
+    } catch { return false; }
+  }
+
+  private generatedVoiceAtSnapshot(snapshot:ProjectSnapshot<Timeline>,record:GeneratedVoiceRecord):GeneratedVoiceCandidate {
+    const registered=snapshot.assets.some(asset=>asset.id===record.asset.id&&asset.sha256===record.asset.sha256&&asset.kind==="audio");
+    return {...record,status:isVoiceBindingCurrent(snapshot,record.binding)?"current":"stale",registered,
+      verified:this.verifyGeneratedVoiceFile(record),review:"unreviewed"};
+  }
+
   private verifySpeechVoice(snapshot: ProjectSnapshot<Timeline>, binding: SpeechEvidenceBinding): boolean {
     try {
       const asset = snapshot.assets.find((entry) => entry.id === binding.voiceAssetId && entry.kind === "audio");
@@ -332,6 +351,13 @@ export class ProjectRepository<Timeline> {
       .run(revision, cursor, canonicalJson(content));
   }
 
+  private verifyGroupSource(content: ProjectContent<Timeline>, assetId: string, sha256: string): void {
+    const asset = content.assets.find((entry) => entry.id === assetId)!;
+    const path = resolveManagedMedia(this.projectDir, asset);
+    if (fileDigest(path).sha256 !== sha256) throw new Error("镜头组原始视频内容已变化。");
+    verifyVfrProvenance(this.projectDir, asset);
+  }
+
   private traverseHistory(
     direction: "undo" | "redo",
     expectedRevision: number,
@@ -360,6 +386,11 @@ export class ProjectRepository<Timeline> {
         }
       }
       validateContent(result.content, this.validateTimeline);
+      if (mutation.type === "registerShotGroup") this.verifyGroupSource(result.content, mutation.takes[0]!.assetId, mutation.sourceSha256);
+      if (mutation.type === "adoptShotTake") {
+        const take = result.content.production.takes.find((take) => take.id === mutation.takeId);
+        if (take?.group) this.verifyGroupSource(result.content, take.assetId, take.group.sourceSha256);
+      }
       // No source file deletion on undo. Recovered/missing media can be diagnosed without corrupting history.
       const nextCursor = direction === "undo" ? row.cursor - 1 : row.cursor + 1;
       this.writeState(row.revision + 1, nextCursor, result.content);
@@ -433,6 +464,7 @@ export function openProject<Timeline>(
     // Additive evidence table for already valid greenfield v4 projects only; no v3 migration.
     database.exec(observationSchema);
     database.exec(speechEvidenceSchema);
+    database.exec(generatedVoiceSchema);
     return new ProjectRepository(root, database, validateTimeline);
   } catch (error) {
     database.close();

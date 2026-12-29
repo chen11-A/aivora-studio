@@ -33,10 +33,10 @@ const glyphs: Record<string, string[]> = {
 
 /** PPM is an internal file only, never a new untrusted import format. */
 export async function writeCard(
-  path: string, width: number, height: number, shotNumber: number, reference: boolean,
+  path: string, width: number, height: number, shotNumber: number, reference: boolean, temporaryVoice = false,
 ): Promise<number> {
   const labels = [reference ? "ANIMATIC REFERENCE" : "ANIMATIC PLACEHOLDER",
-    `SHOT ${shotNumber} NO VOICE`];
+    `SHOT ${shotNumber} ${temporaryVoice?"TEMP VOICE":"NO VOICE"}`];
   const charCount = Math.max(...labels.map((line) => line.length));
   const scale = Math.max(1, Math.min(Math.floor((width - 8) / (charCount * 6)), Math.floor(height / 52)));
   const bandHeight = 20 * scale + 4;
