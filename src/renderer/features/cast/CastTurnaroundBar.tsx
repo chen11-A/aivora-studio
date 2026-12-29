@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Box, Check, Copy, FolderHeart, ImageUp, Layers } from "lucide-react";
 import type { Asset } from "@shared/types/domain";
 import { SPATIAL_BACKDROP_LABELS, SPATIAL_TERRAIN_LABELS } from "@shared/types/spatial-stage";
@@ -19,6 +19,20 @@ export function CastTurnaroundBar(props: {
   const [savingShared, setSavingShared] = useState(false);
   const [copied, setCopied] = useState(false);
   const [worldModalOpen, setWorldModalOpen] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1800);
+    return () => clearTimeout(timer);
+  }, [copied]);
 
   if (asset.kind !== "character" && asset.kind !== "scene" && asset.kind !== "prop") return null;
 
@@ -41,8 +55,7 @@ export function CastTurnaroundBar(props: {
     if (!prompt) return;
     try {
       await navigator.clipboard.writeText(prompt);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      if (mountedRef.current) setCopied(true);
       showToast("已复制角色三视图提示词，可直接粘贴到生图工具或 Flow", 3200);
     } catch {
       showToast("复制失败，请手动选中复制", 3000);

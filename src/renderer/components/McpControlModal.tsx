@@ -39,6 +39,12 @@ export function McpControlModal(props: {
   const revision = useRef(0);
   const [copiedKey, setCopiedKey] = useState<"token" | "config" | null>(null);
 
+  useEffect(() => {
+    if (!copiedKey) return;
+    const timer = setTimeout(() => setCopiedKey(null), 1600);
+    return () => clearTimeout(timer);
+  }, [copiedKey]);
+
   const refresh = useCallback(async () => {
     const id = ++revision.current;
     try {
@@ -116,7 +122,6 @@ export function McpControlModal(props: {
   function copyText(text: string, which: "token" | "config") {
     void navigator.clipboard.writeText(text);
     setCopiedKey(which);
-    setTimeout(() => setCopiedKey(null), 1600);
     showToast(which === "config" ? "已复制 Claude Code / Cursor MCP 配置" : "已复制本次会话 Token", 2000);
   }
 

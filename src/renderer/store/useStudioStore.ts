@@ -103,12 +103,16 @@ export const useStudioStore = create<StudioStore>((set, get) => {
   });
   let entitySync = makeEntitySync();
   let projectListVersion = 0;
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
   const flashToast = (message: string, durationMs = 3400) => {
     const id = ++toastSeq;
+    if (toastTimer) clearTimeout(toastTimer);
     set({ toast: message });
-    setTimeout(() => {
-      if (toastSeq === id) set({ toast: null });
+    toastTimer = setTimeout(() => {
+      toastTimer = null;
+      if (toastSeq === id && get().toast === message) set({ toast: null });
     }, durationMs);
+    if (typeof toastTimer === "object" && toastTimer && "unref" in toastTimer) toastTimer.unref();
   };
   const guardFlush = async (): Promise<boolean> => {
     const session = studioSessionToken();

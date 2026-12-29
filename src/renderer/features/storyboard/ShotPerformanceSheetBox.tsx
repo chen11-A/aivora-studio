@@ -55,8 +55,22 @@ export function ShotPerformanceSheetBox(props: {
   const activeShotIdRef = useRef(currentShot.id);
   const currentDigest = workspace ? computePerformanceSheetDependencyDigest(workspace, currentShot) : "";
   const activeDigestRef = useRef(currentDigest);
+  const mountedRef = useRef(true);
   activeShotIdRef.current = currentShot.id;
   activeDigestRef.current = currentDigest;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!copiedMode) return;
+    const timer = setTimeout(() => setCopiedMode(null), 2000);
+    return () => clearTimeout(timer);
+  }, [copiedMode]);
 
   useEffect(() => {
     // Polling can replace the persisted object while a local draft is open.
@@ -276,8 +290,7 @@ export function ShotPerformanceSheetBox(props: {
     } catch {
       return false;
     }
-    setCopiedMode(tag);
-    setTimeout(() => setCopiedMode(null), 2000);
+    if (mountedRef.current) setCopiedMode(tag);
     return true;
   }
 

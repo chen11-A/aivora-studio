@@ -1,5 +1,5 @@
 import { captureWorkspaceReply } from "../../store/studio-session";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Grid2x2, Grid3x3, Scissors, Upload, X } from "lucide-react";
 import type { GridAssignMode, GridLayout } from "@shared/types/v22-workbench";
 import { ModalShell } from "../../components/ui/OverlayShell";
@@ -26,7 +26,21 @@ export function GridKeyframeModal(props: {
   const [copied, setCopied] = useState(false);
   const [splitting, setSplitting] = useState(false);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
+  const mountedRef = useRef(true);
   const targetCount = lockedTargetShotIds.length;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1800);
+    return () => clearTimeout(timer);
+  }, [copied]);
 
   useEffect(() => {
     if (!open || !startShotId) return;
@@ -52,8 +66,7 @@ export function GridKeyframeModal(props: {
     if (!prompt) return;
     try {
       await navigator.clipboard.writeText(prompt);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      if (mountedRef.current) setCopied(true);
       showToast("已复制宫格首帧提示词，可直接粘贴到生图模型生成同画风宫格图", 3400);
     } catch {
       showToast("复制失败，请手动选中复制", 3000);
