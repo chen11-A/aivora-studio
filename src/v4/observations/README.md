@@ -12,7 +12,7 @@
 
 ## P3I 正式 VLM 后端候选桥（实际帧、模拟传输）
 
-本次复核 OpenAI 官方 [Images and vision](https://developers.openai.com/api/docs/guides/images-vision?api-mode=responses) 的 Responses `input_image` data URL 与多图顺序，以及 [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=responses) 的 `text.format` 严格 JSON schema。复用已有 OpenAI 视觉 adapter，不增加通用任意 URL 代理、额外模型假设或自动 fallback。当前仅提供已验证支持图像及结构化输出的 OpenAI API route；没有真实账户能力探测或免费额度承诺。
+本次复核 OpenAI 官方 [Images and vision](https://developers.openai.com/api/docs/guides/images-vision?api-mode=responses) 的 Responses `input_image` data URL 与多图顺序，以及 [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=responses) 的 `text.format` 严格 JSON schema。复用已有 OpenAI 视觉 adapter，不增加通用任意 URL 代理、额外模型假设或自动 fallback。当前只实现具有图像及结构化输出能力的 OpenAI API route；设置页新增“视觉观察”目录模型偏好，只显示已有视觉适配器的 OpenAI 账户，保留任何不兼容旧草稿而不给予可派发状态。没有真实账户能力验证或免费额度承诺。
 
 后端通过 `WorkerExtras.prepareVisionObservation` 根据当前会话的观察 ID 绑定自己生成的 manifest 和目录。明确 consent 绑定项目/依据/证据摘要，选择部分真实 PNG 帧或完整 JPEG 拼图；先后核验批准源视频 SHA、素材选择及当前修订，读取实际图片字节并核验摘要。仅发送选中的静帧与匿名时间/帧顺序信息（不发送源剧本、音频、视频、未批准的图片或路径）。PreparedRequest 是后端专用，不会通过 IPC/MCP 返回图片正文。请求级费用审批和可证明 provider-enforced-credit-only 仍是两个独立派发条件，本模块不创造任何真实授权或凭证，当前 UI/MCP 没有开放远程执行命令。
 
