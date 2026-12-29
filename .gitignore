@@ -20,3 +20,5 @@ __pycache__/
 skills-lock.json
 /resources/media/ffmpeg
 /resources/media/ffprobe
+
+/out-v4/
