@@ -24,3 +24,6 @@ export {
 export { fixtureProjectInput } from "./fixture";
 
 export type { StoredObservation } from "./observation-state";
+
+export { prepareSpeechEvidenceBinding, isSpeechBindingCurrent, suggestSpeechCue, type SpeechEvidenceBinding,
+  type SpeechBindingSelector, type SpeechLedgerReceipt, type StoredSpeechEvidence, type SpeechCueSuggestion } from "./speech-state";
