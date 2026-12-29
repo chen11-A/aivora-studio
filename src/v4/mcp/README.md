@@ -23,9 +23,9 @@ node out-v4/mcp/entry.cjs --project "/absolute/approved/project" --project-id "<
 
 ### 本地成片导出（额外启动授权）
 
-宿主可在原有批准工程之外追加 `--output-directory /absolute/existing/directory`；必须为已存在真实目录（不接受符号链接路径），由可信本机宿主选择。未授权目录时三个导出工具不公开。`prepare_export({projectId, expectedRevision})` 仅读取当前采用的时间线，校验引用素材的内容 SHA 并返回计划、随机 exportId/文件名和 5 分钟确认期；`apply_export({projectId, expectedRevision, exportId})` 仅在宿主向用户展示并明确确认之后执行。宿主负责确认真实用户点击，stdio 本身不认证人类。每个准备记录只执行一次，导出前后检查工程版本和源文件 SHA，从私有快照渲染并原子创建新文件，不覆盖任何文件。`export_status({projectId,exportId})` 查询本会话内状态；完成状态重核实际文件字节，重启后无法查询历史记录，不将磁盘文件猜测成成功任务。
+宿主可在原有批准工程之外追加 `--output-directory /absolute/existing/directory`；必须为已存在真实目录（不接受符号链接路径），由可信本机宿主选择。未授权目录时三个导出工具不公开。`prepare_export({projectId, expectedRevision, normalizeAudio?: boolean})` 仅读取当前采用的时间线，校验引用素材的内容 SHA 并返回计划、随机 exportId/文件名和 5 分钟确认期；`apply_export({projectId, expectedRevision, exportId})` 仅在宿主向用户展示并明确确认之后执行。宿主负责确认真实用户点击，stdio 本身不认证人类。每个准备记录只执行一次，导出前后检查工程版本和源文件 SHA，从私有快照渲染并原子创建新文件，不覆盖任何文件。`export_status({projectId,exportId})` 查询本会话内状态；完成状态重核实际文件字节，重启后无法查询历史记录，不将磁盘文件猜测成成功任务。
 
-当前渲染和桌面共用同一生产合成路径，包括已绑定的变速、叠化、V2、已确认字幕与实际音轨。无额外响度处理选项、实时进度/取消、第三方客户端兼容性或创作质量验收声明。导出是同步工具调用；状态仅在调用返回后可查。FFmpeg/ffprobe 沿用宿主环境配置 `AIVORA_V4_FFMPEG` / `AIVORA_V4_FFPROBE`，或系统可信 PATH。生产任务只从 read_project 读取安全字段；MCP 进程没有预算授权，无法准备或调度模型生成、上传及付款。适用范围为可信的同用户本机调用，不是跨信任域的文件系统沙箱。
+当前渲染和桌面共用同一生产合成路径，包括已绑定的变速、叠化、V2、已确认字幕与实际音轨。显式 `normalizeAudio:true` 使用与桌面一致的两遍响度处理（-16 LUFS、-1.5 dBTP、LRA 11）；默认 false 保留当前混音。准备响应仅返回目标，执行后才返回实测 AAC 响度/峰值报告，状态同样核实实际文件摘要；不把目标当成测量结果。没有实时进度/取消、第三方客户端兼容性或创作质量验收声明。导出是同步工具调用；状态仅在调用返回后可查。FFmpeg/ffprobe 沿用宿主环境配置 `AIVORA_V4_FFMPEG` / `AIVORA_V4_FFPROBE`，或系统可信 PATH。生产任务只从 read_project 读取安全字段；MCP 进程没有预算授权，无法准备或调度模型生成、上传及付款。适用范围为可信的同用户本机调用，不是跨信任域的文件系统沙箱。
 
 在明确 `--allow-edits` 时，同一 prepare/apply 编辑流程支持结构化 `setFilmOutline`、`addDirectorProposal`、`adoptDirectorProposal`。只允许公开字段；完整提案仍通过同一核心规则检查原文覆盖、说话人、引用、顺序、版本及可撤销变更。外部模型可提交它自行得到的结构化导演数据，不需要手工复制到 GUI；不提供模型调用、任意文件上传或候选自动采用。只读启动不公开任何编辑工具，用户确认仍由可信本机宿主执行。第三方宿主安装配置尚未实测。
 

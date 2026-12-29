@@ -134,7 +134,7 @@ export class ProjectTools {
       { name: "job_status", description: "读取已批准工程中的本地制作任务状态；不能推断远程进度、费用或取消权限。", inputSchema: object({ projectId:str,jobId:str }),annotations: { readOnlyHint:true,openWorldHint:false } },
     ];
     if (this.exports) available.push(
-      { name: "prepare_export", description: "准备当前版本本地成片导出，不写文件。", inputSchema: object({ projectId: str, expectedRevision: rev }) },
+      { name: "prepare_export", description: "准备当前版本本地成片导出，可明确选择响度统一，不写文件。", inputSchema: object({ projectId: str, expectedRevision: rev, normalizeAudio: {type:"boolean",default:false} }, ["projectId","expectedRevision"]) },
       { name: "apply_export", description: "用户确认后执行已准备的本地导出，仅写启动时批准的新文件。", inputSchema: object({ projectId: str, expectedRevision: rev, exportId: str }) },
       { name: "export_status", description: "查看本会话导出状态。", inputSchema: object({ projectId: str, exportId: str }), annotations: { readOnlyHint: true } });
     if (!this.allowEdits) return available;
@@ -184,8 +184,10 @@ export class ProjectTools {
         return toolResult({ projectId:this.projectId, revision:state.revision, ...projectJobStatus(job) });
       }
       if (this.exports && name === "prepare_export") {
-        const args = fields(argumentsValue, ["projectId", "expectedRevision"]);
-        return toolResult(await this.exports.prepare(this.requireScope(args.projectId, args.expectedRevision)));
+        const withNormalization = isObject(argumentsValue) && Object.hasOwn(argumentsValue, "normalizeAudio");
+        const args = fields(argumentsValue, withNormalization ? ["projectId","expectedRevision","normalizeAudio"] : ["projectId", "expectedRevision"]);
+        if (withNormalization && typeof args.normalizeAudio !== "boolean") fail("响度统一选项须为布尔值。");
+        return toolResult(await this.exports.prepare(this.requireScope(args.projectId, args.expectedRevision), args.normalizeAudio === true));
       }
       if (this.exports && name === "apply_export") {
         const args = fields(argumentsValue, ["projectId", "expectedRevision", "exportId"]);

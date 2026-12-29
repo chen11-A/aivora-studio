@@ -12,6 +12,7 @@ import { compileVoiceTracks, type SubtitleDocument } from "../subtitles";
 import { overlayTimelineBasis } from "../overlay/domain";
 import { prepareProductionComposition } from "../app/production-composition";
 import { prepareBatchReview } from "../production/batch-review";
+import { measureLoudness } from "../media/loudness";
 import { createHash } from "node:crypto";
 
 type Rpc = { id?: number; result?: {
@@ -262,6 +263,36 @@ describe("actual local MCP child transport", () => {
     try { await restarted.initialize(); expect((await restarted.call("export_status",{projectId,exportId})).result?.isError).toBe(true); }
     finally {await restarted.close();}
   },30000);
+
+  it("explicit normalization is bound in preparation and measured on actual decoded AAC; default preserves source mix", async () => {
+    const p=join(folder,"normalize-project"),out=join(folder,"normalize-output");await mkdir(out);
+    const mediaTools={ffmpegPath:process.env.AIVORA_V4_FFMPEG||"ffmpeg",ffprobePath:process.env.AIVORA_V4_FFPROBE||"ffprobe"};
+    const source=join(folder,"normalize-tone.mov");
+    const generated=spawnSync(mediaTools.ffmpegPath,["-v","error","-f","lavfi","-i","color=blue:s=320x180:r=30:d=4","-f","lavfi","-i","aevalsrc=0.05*sin(2*PI*1000*t)|0.05*sin(2*PI*1000*t):s=48000:d=4:c=stereo","-c:v","libx264","-pix_fmt","yuv420p","-c:a","pcm_f32le",source]);expect(generated.status).toBe(0);
+    const repo=createProject(p,{projectId,title:"Normalize fixture",timeline});const asset=await importMedia(source,p,mediaTools);
+    repo.execute({expectedRevision:0,operationId:"asset",command:{type:"addAsset",asset}});
+    repo.execute({expectedRevision:1,operationId:"timeline",command:{type:"replaceTimeline",timeline:appendVideoClip(timeline,"video-main",{id:"clip",assetId:asset.id,sourceInTick:0,sourceOutTick:960000})}});repo.close();
+    const client=new Client(p,projectId,false,out);try{
+      await client.initialize();const request={projectId,expectedRevision:2};
+      expect((await client.call("prepare_export",{...request,normalizeAudio:"true"})).result?.isError).toBe(true);
+      expect((await client.call("prepare_export",{...request,normalizeAudio:true,targetLufs:-7})).result?.isError).toBe(true);
+      const plain=(await client.call("prepare_export",request)).result?.structuredContent??{};expect(plain).toMatchObject({normalizeAudio:false});expect(plain).not.toHaveProperty("loudnessTarget");
+      const prepared=(await client.call("prepare_export",{...request,normalizeAudio:true})).result?.structuredContent??{};
+      const target={targetLufs:-16,truePeakDb:-1.5,lra:11};expect(prepared).toMatchObject({normalizeAudio:true,loudnessTarget:target});expect(prepared).not.toHaveProperty("loudness");
+      expect((await client.call("apply_export",{...request,exportId:prepared.exportId,normalizeAudio:false})).result?.isError).toBe(true);
+      const a=(await client.call("apply_export",{...request,exportId:plain.exportId})).result?.structuredContent??{};
+      const b=(await client.call("apply_export",{...request,exportId:prepared.exportId})).result?.structuredContent??{};
+      expect(a).toMatchObject({status:"completed",normalizeAudio:false,frames:120});expect(a).not.toHaveProperty("loudness");
+      expect(b).toMatchObject({status:"completed",normalizeAudio:true,frames:120,loudness:{status:"normalized",target,withinTargets:true}});
+      const aPath=join(out,String(a.fileName)),bPath=join(out,String(b.fileName));
+      const baseline=await measureLoudness(aPath,target,mediaTools),actual=await measureLoudness(bPath,target,mediaTools);
+      expect(baseline.integratedLufs).toBeLessThan(-24);expect(Math.abs(actual.integratedLufs!+16)).toBeLessThan(1);expect(actual.truePeakDb).toBeLessThanOrEqual(-1.5);
+      expect(b).toMatchObject({loudness:{delivery:actual}});
+      expect((await client.call("export_status",{projectId,exportId:prepared.exportId})).result?.structuredContent).toEqual(b);
+      const picture=(file:string)=>spawnSync(mediaTools.ffmpegPath,["-v","error","-i",file,"-map","0:v","-f","hash","-hash","sha256","-"],{encoding:"utf8"});const aPicture=picture(aPath),bPicture=picture(bPath);expect(aPicture.status).toBe(0);expect(bPicture.status).toBe(0);expect(aPicture.stdout).toEqual(bPicture.stdout);
+      expect((await probeMedia(bPath,mediaTools)).audio?.durationTick).toBe(960000);
+    }finally{await client.close();}
+  },60000);
 
   it("MCP and desktop preparation share actual dissolve, V2, subtitle pixels and explicit voice PCM", async () => {
     const p=join(folder,"composite-project"), out=join(folder,"composite-output"); await mkdir(out);
