@@ -3,6 +3,8 @@ import type {ObservationManifest,ObservationRecord} from "../observations";
 import type {SourceManifest,ApprovedSegmentation,OutlineRequest,DirectorRequest} from "../story";
 import type {DeliveryBundleManifest} from "../delivery-bundle";
 import type {ReferenceInspection,ContactSheet} from "../reference-qc";
+import type {SpeechReviewRecord,SpeechReviewSelection} from "./speech-review";
+import type {SpeechCueSuggestion} from "../core/speech-state";
 import type {FrameRate} from "../timeline";
 type Identity={projectId:string;revision:number};
 export type ObservationSelection =
@@ -13,6 +15,8 @@ export type ExtraDesktopRequest =
  | ({kind:"stageGuide";range:StageGuideRange}&Identity)
  | ({kind:"observe";selection:ObservationSelection}&Identity)
  | ({kind:"listObservations"}&Identity)
+ | ({kind:"listSpeechReview";lineId?:string}&Identity)
+ | ({kind:"suggestSpeechReview";selection:SpeechReviewSelection}&Identity)
  | ({kind:"recordHumanObservation";observationId:string;text:string;frameIds:string[];findingKind:"fact"|"suggestion"}&Identity)
  | ({kind:"inspectVfr"}&Identity)
  | ({kind:"normalizeVfr";ticket:string;acceptedMaxGapTick:number}&Identity)
@@ -30,6 +34,8 @@ export type ExtraWorkerRequest =
 export type GuideSummary=Pick<StageGuideManifest,"basisSha256"|"revision"|"range"|"frameRate"|"width"|"height"|"frameCount"|"durationTick"|"providerVerified"|"files">;
 export type VfrReview={ticket:string;name:string;sha256:string;byteLength:number;sourceFrames:number;variable:boolean;maxGapTick:number;outputFrames:number;outputRate:FrameRate;sourceDurationSeconds:number;audio:boolean};
 export type ExtraBaseResponse =
+ | ({kind:"speechReview";records:SpeechReviewRecord[]}&Identity)
+ | ({kind:"speechSuggestion";suggestion:SpeechCueSuggestion}&Identity)
  | ({kind:"observationHistory";records:{manifest:ObservationManifest;record:ObservationRecord}[]}&Identity)
  | ({kind:"listObservations"}&Identity)
  | ({kind:"recordHumanObservation";record:ObservationRecord;path:string}&Identity)
