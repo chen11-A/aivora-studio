@@ -59,6 +59,15 @@ export interface DirectorProposal {
   shots: DirectorShot[];
 }
 
+export interface FilmVariant {
+  id: string;
+  entityId: string;
+  name: string;
+  description?: string;
+  scriptRevision: string;
+  outlineId: string;
+}
+
 export interface AssetCandidate {
   id: string;
   entityId: string;
@@ -67,12 +76,14 @@ export interface AssetCandidate {
   outlineId: string;
   /** Reference purpose, e.g. face / full-body / environment / prop. */
   role: string;
+  variantId?: string;
 }
 
 export interface AssetAdoption {
   entityId: string;
   role: string;
   candidateId: string;
+  variantId?: string;
 }
 
 export interface FilmState {
@@ -82,11 +93,13 @@ export interface FilmState {
   previousOutlines: FilmOutline[];
   proposals: DirectorProposal[];
   adoptedProposalId?: string;
+  variants: FilmVariant[];
   candidates: AssetCandidate[];
   adoptions: AssetAdoption[];
 }
 
 export type FilmCommand =
+  | { type: "addFilmVariant"; variant: FilmVariant }
   | { type: "setFilmOutline"; outline: FilmOutline }
   | { type: "addDirectorProposal"; proposal: DirectorProposal }
   | { type: "adoptDirectorProposal"; proposalId: string }

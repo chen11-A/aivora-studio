@@ -1,0 +1,43 @@
+# Production persistence and local inbox, Phase 3A
+
+- The current episode uses the existing single timeline path; inactive episode timelines are stored
+  once in `production.episodeTimelines`. Explicit `selectEpisode` swaps these within a single undo
+  command. New episodes require an initial timeline. Known shot associations may not cross episode
+  boundaries. Shared film identities, scene stage, assets, and job records remain project-owned.
+- Film variants have independent identity/revision and reference-role slots. A variant's face choice
+  does not replace the base identity's face or other variants. Source/outline revisions and candidate
+  IDs are immutable. Explicit selection of actual reference versions, not their display names, is
+  saved in a shot's basis.
+- `addShotTake` adds a local imported immutable candidate; it does not claim the video was generated
+  with references (an unknown/local reference list may be empty). `adoptShotTake` explicitly changes
+  one selection and optionally the intended active timeline as a single reversible action. No
+  auto-adoption or media overwrite. Lock blocks switching to a different candidate and new queued
+  generation. Previously adopted media remains available after source change. Stale new candidates
+  can be stored for review but cannot be adopted against invalid bases.
+- `queueShotJobs`, `markShotJobRunning`, and `finishShotJob` record LOCAL workflow status, not a
+  provider API call, price, remote cancellation or refund. The opaque providerReceiptId refers to
+  the global prepared-request ledger; provider dispatch and accounting remain outside the project.
+  The local command receipt and data commit atomically. Identical job IDs never create another
+  attempt; changed request/receipt or contradictory terminal result fails. Unknown state survives
+  restart and cannot be requeued automatically; a trusted reconciliation may record actual result.
+  Successful result includes immutable take and optionally already copied, verified media asset in
+  the same transaction. The caller must run real media decoding/verification first. Async status
+  and result inbox survive ordinary edit undo/redo without cutting its redo branch. No model call
+  is made by this module.
+- Subtitle documents are per episode; source clip, beat, shot, candidate, source range and text are
+  retained independently from variant languages/voice source. Known beat text and media ranges
+  validate, prior manual edits cannot be replaced by an automated variant. Compilation and voice
+  track construction are owned by the sibling subtitle module.
+- Tests use genuine SQLite project creation/commands/reopen and synthetic managed storage bytes;
+  they do not verify media image/video decoding, paid generation, artistic quality, or remote
+  accounting. Integration must use the actual media worker and provider gate. Single project
+  script/outline can contain all scenes across episodes; no separate duplicate script schema.
+  Full huge serial project performance and cross-project sharing need further measurement.
+
+Design references (no copied code):
+[Kitsu production hierarchy](https://github.com/cgwire/kitsu-developer-documentation/blob/main/docs/guides/production-setup.md)
+and [publishing](https://github.com/cgwire/kitsu-developer-documentation/blob/main/docs/guides/publishing.md)
+separate episodes, shots, assets, and versioned preview reviews.
+[Temporal Activity idempotence](https://docs.temporal.io/activity-definition) motivates separating
+external side effects from replayable user editing. No Temporal/Kitsu runtime introduced: retain
+the proven SQLite transaction and global provider ledger.

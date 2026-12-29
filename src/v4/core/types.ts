@@ -1,3 +1,4 @@
+import type { ProductionCommand, ProductionState } from "../production/types";
 import type { StageCommand, StageState } from "../stage/types";
 import type { FilmCommand, FilmState } from "../film/types";
 
@@ -46,6 +47,7 @@ export interface ProjectContent<Timeline> {
   timeline: Timeline;
   film: FilmState;
   stage: StageState;
+  production: ProductionState<Timeline>;
 }
 
 export interface ProjectSnapshot<Timeline> extends ProjectContent<Timeline> {
@@ -76,6 +78,7 @@ export type TimelineValidator<Timeline> = (
 export type ProjectCommand<Timeline> =
   | FilmCommand
   | StageCommand
+  | ProductionCommand<Timeline>
   | { type: "renameProject"; title: string }
   | { type: "editScript"; scriptText: string }
   | { type: "addEpisode"; episode: ProjectEpisode }
