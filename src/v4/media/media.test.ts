@@ -157,6 +157,51 @@ describe("Phase 0 local media worker (actual FFmpeg/FFprobe)", () => {
     expect(pcm.every((byte) => byte === 0)).toBe(true);
   }, 30_000);
 
+  it("preserves native source audio with a real positive AV stream offset", async () => {
+    const source = join(root, "native-offset.mov");
+    ffmpeg([
+      "-f", "lavfi", "-i", "testsrc2=s=32x32:r=30:d=2",
+      "-itsoffset", "0.2", "-f", "lavfi", "-i",
+      "aevalsrc=if(between(n\\,24000\\,24479)\\,0.8\\,0):s=48000:d=1.8",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", source,
+    ]);
+    const imported = await importMedia(source, project, tools);
+    inventory.set(imported.id, imported);
+    expect(imported.probe.audio?.startTick).toBe(48000);
+    const plan = compileTimeline({
+      version: 1, frameRate: { num: 30, den: 1 }, width, height,
+      tracks: [{ id: "v", kind: "video", clips: [{
+        id: "native-start-trim", assetId: imported.id, sourceInTick: 48000,
+        sourceOutTick: 288000, timelineStartTick: 0,
+      }] }],
+    });
+    const out = join(root, "native-offset-render.mp4");
+    const result = await exportMp4(plan, assetPath, out, tools);
+    expect(result.probe.video?.frameCount).toBe(30);
+    expect(result.probe.audio?.durationTick).toBe(240000);
+    const pcm = ffmpeg(["-i", out, "-map", "0:a", "-ac", "1", "-ar", "48000",
+      "-f", "s16le", "pipe:1"]);
+    let peak = 0, index = 0;
+    for (let sample = 0; sample < pcm.length / 2; sample++) {
+      const amplitude = Math.abs(pcm.readInt16LE(sample * 2));
+      if (amplitude > peak) { peak = amplitude; index = sample; }
+    }
+    expect(peak).toBeGreaterThan(3000);
+    expect(index).toBeGreaterThanOrEqual(24000 - 64);
+    expect(index).toBeLessThanOrEqual(24479 + 64);
+  }, 30_000);
+
+  it("does not accept nominal FPS when actual source frame timestamps vary", async () => {
+    const source = join(root, "vfr.mp4");
+    ffmpeg([
+      "-f", "lavfi", "-i", "testsrc2=s=32x32:r=30:d=1",
+      "-vf", "setpts=PTS+if(gte(N\\,5)\\,2\\,0)",
+      "-fps_mode", "vfr", "-c:v", "libx264", "-pix_fmt", "yuv420p", source,
+    ]);
+    await expect(probeMedia(source, tools)).rejects.toThrow("VFR");
+    await expect(importMedia(source, project, tools)).rejects.toThrow("VFR");
+  });
+
   it("rejects out of range source even if timeline is valid without inventory", async () => {
     const doc = compileTimeline({
       version: 1, frameRate: outputRate, width, height, tracks: [{ id: "v", kind: "video", clips: [{
