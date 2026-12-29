@@ -27,10 +27,13 @@ export async function runMedia(
   signal?: AbortSignal,
   onLine?: (line: string) => void,
   onStderrLine?: (line: string) => void,
+  cwd?: string,
 ): Promise<string> {
   checkAbort(signal);
   return await new Promise<string>((resolvePromise, reject) => {
-    const child = spawn(binary, [...args], {
+    const executable = cwd && /[\\/]/.test(binary) ? resolve(binary) : binary;
+    const child = spawn(executable, [...args], {
+      cwd,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
