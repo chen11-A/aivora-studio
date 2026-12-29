@@ -60,6 +60,15 @@ describe("actual local production bridge + provider contract (no remote endpoint
    expect(await repo.verifyAssets()).toEqual([]);
    const before=transport.mock.calls.length;expect((await recoverShotOmni(repo,prepared.job.id,tools,approved)).kind).toBe("closed");
    expect(transport).toHaveBeenCalledTimes(before);expect(ledger.find(prepared.request.id)?.state).toBe("stale");
+   const restored=repo.undo(repo.snapshot().revision,"undo-script-not-return");
+   expect(restored.project.scriptText).toBe("演员转身。");
+   expect(()=>edit(repo!,{type:"adoptShotTake",takeId:restored.production.takes[0]!.id})).toThrow("已过期");
+   expect(restored.production.takes[0]?.staleReason).toBeTruthy();
+   repo.close();repo=openProject(project);
+   expect(repo.snapshot().production.takes[0]?.staleReason).toBeTruthy();
+   expect(repo.snapshot().production.takeSelections).toEqual([]);
+   expect(transport).toHaveBeenCalledTimes(before);
+
   }finally{repo?.close();ledger.close();rmSync(root,{recursive:true,force:true});}
  },30000);
 });
