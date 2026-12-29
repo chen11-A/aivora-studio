@@ -91,7 +91,7 @@ function readability(cue: SubtitleCue, plan: RenderPlan): SubtitleIssue[] {
 export function subtitleTimelineBasis(plan: RenderPlan): string {
   return JSON.stringify([plan.width, plan.height, plan.frameRate.num, plan.frameRate.den, plan.totalTicks,
     plan.videoSpans.map((span) => [span.clipId, span.originClipId ?? span.clipId, span.shotId ?? span.clipId,
-      span.takeId ?? null, span.assetId, span.sourceInTick, span.sourceOutTick, span.timelineStartTick, span.timelineEndTick, span.retime ?? null])]);
+      span.takeId ?? null, span.assetId, span.sourceInTick, span.sourceOutTick, span.timelineStartTick, span.timelineEndTick, span.retime ?? null, span.transitionIn ?? null])]);
 }
 
 export function compileSubtitles(doc: SubtitleDocument, plan: RenderPlan): SubtitlePlan {

@@ -59,3 +59,29 @@ revision, take/shot/asset identity, referenced source interval and adoption/adja
 Delayed or now superseded results remain historical/stale. saveObservation does not edit timeline,
 asset selection, project revision or undo history. listObservations recomputes staleness, not a
 claim of artwork correctness or automatic adoption. No VLM dispatch or billing action here.
+
+## Phase 3D V2 overlay state
+
+The production state keeps one overlay document per episode. setEpisodeOverlay requires the
+explicit active episode ID and exact overlayTimelineBasis(compileTimeline(currentTimeline)).
+An empty document explicitly removes the current episode's overlay. A nonempty document uses
+the shared overlay domain's actual placement/opacity/keyframe/unsupported-overlap rules and
+requires every overlay asset to be registered with matching SHA-256, still/video kind and
+measured video source duration.
+
+The saved picture basis is retained together with the document, not replaced on trim, reorder,
+frame-size change or switch episode. Old intent is validated against that original basis rather
+than shortened current presentation geometry, so normal master edits and Undo remain possible.
+getEpisodeOverlayStatus returns current/stale for the exact episode;
+compileCurrentOverlay returns only a valid current compiled overlay plan, or throws when a
+retained overlay's picture basis is stale. Renderer/export must use that gate rather than
+compile the retained document against the changed master cut. Explicit rebind is the same
+setEpisodeOverlay command with a current basis and author-confirmed valid placement. If the
+picture is shorter, affected overlay ranges/keyframes must be explicitly adjusted or removed.
+Episode switching does not hide/delete another episode's overlay record.
+
+The command is part of normal reversible project editing, not the persistent provider-job status
+journal. Tests include real local PNG/MP4 import, compiled first frame, one-step Undo/redo/reopen,
+stale/rebind rejection, independent episode documents, corrupt digest/type/range and overlap
+controls. Metadata is checked by the repository; file decode/hash during actual composition is
+owned by the overlay media worker.

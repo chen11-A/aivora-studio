@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  closeSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, rmSync,
+  closeSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync,
 } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,6 +12,9 @@ import { applyMutation, assertText, type Mutation, validateContent } from "./mod
 import { resolveManagedMedia, verifyManagedMedia } from "./media";
 import { verifyVfrProvenance } from "./provenance";
 import { buildStoredObservation, observationAtSnapshot, type StoredObservation } from "./observation-state";
+import { buildStoredSpeechEvidence, speechEvidenceAtSnapshot, suggestSpeechCue, type SpeechEvidenceBinding, type SpeechLedgerReceipt,
+  type StoredSpeechEvidence } from "./speech-state";
+import type { TranscriptionResult } from "../speech-align/adapter";
 import type { ObservationBasis, ObservationManifest, ObservationRecord, ObservationResponse } from "../observations/contracts";
 import type {
   AssetVerificationIssue,
@@ -46,6 +49,12 @@ const observationSchema = `
     record TEXT NOT NULL CHECK(json_valid(record))
   ) STRICT;
 `;
+const speechEvidenceSchema = `
+  CREATE TABLE IF NOT EXISTS speech_evidence (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    stored TEXT NOT NULL CHECK(json_valid(stored))
+  ) STRICT;
+`;
 const schema = `
   CREATE TABLE state (
     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
@@ -59,6 +68,7 @@ const schema = `
     inverse_json TEXT NOT NULL CHECK(json_valid(inverse_json))
   ) STRICT;
   ${observationSchema}
+  ${speechEvidenceSchema}
   CREATE TABLE receipts (
     operation_id TEXT PRIMARY KEY NOT NULL,
     fingerprint TEXT NOT NULL,
@@ -113,6 +123,7 @@ function readState(database: DatabaseSync): StateRow {
 
 function snapshotFrom<T>(row: StateRow): ProjectSnapshot<T> {
   const content = JSON.parse(row.content) as ProjectContent<T>;
+  content.production.episodeOverlays ??= [];
   return {
     ...content,
     schemaVersion: SCHEMA_VERSION,
@@ -144,7 +155,7 @@ export class ProjectRepository<Timeline> {
     // Only public mutation kinds are accepted at the command boundary. Inverse commands are private.
     if (!["renameProject", "editScript", "addEpisode", "addScene", "addShot", "addAsset", "replaceTimeline",
       "setFilmOutline", "addDirectorProposal", "adoptDirectorProposal", "addAssetCandidate", "adoptAssetCandidate",
-      "setSceneStage", "setStageBinding", "addFilmVariant", "selectEpisode", "setEpisodeSubtitles",
+      "setSceneStage", "setStageBinding", "addFilmVariant", "selectEpisode", "setEpisodeSubtitles", "setEpisodeOverlay",
       "addShotTake", "adoptShotTake", "setShotLock", "queueShotJobs", "markShotJobRunning", "finishShotJob"]
       .includes(request.command.type)) throw new Error("未知或不允许的工程命令。");
     const { operationId, expectedRevision, command } = request;
@@ -221,6 +232,58 @@ export class ProjectRepository<Timeline> {
       .map((row) => observationAtSnapshot(snapshot, {
         manifest: JSON.parse(String(row.manifest)), record: JSON.parse(String(row.record)),
       }));
+  }
+
+  /** Backend accepts only adapter result + matching trusted app-global ledger receipt.
+   * Store no account, credentials, request audio payload, or billing proof. */
+  saveSpeechEvidence(binding: SpeechEvidenceBinding, result: TranscriptionResult, receipt: SpeechLedgerReceipt): StoredSpeechEvidence {
+    return transaction(this.database, () => {
+      const snapshot = snapshotFrom<Timeline>(readState(this.database));
+      const voiceVerified = this.verifySpeechVoice(snapshot, binding);
+      const stored = buildStoredSpeechEvidence(snapshot, binding, result, receipt, voiceVerified);
+      const existing = this.database.prepare("SELECT stored FROM speech_evidence WHERE request_id=?")
+        .get(result.requestId) as { stored: string } | undefined;
+      if (existing) {
+        const previous = JSON.parse(existing.stored) as StoredSpeechEvidence;
+        if (canonicalJson([previous.binding, previous.result]) !== canonicalJson([stored.binding, stored.result])) {
+          throw new Error("ASR 请求 ID 已绑定其他回复或原声依据。");
+        }
+        return speechEvidenceAtSnapshot(snapshot, previous, voiceVerified);
+      }
+      this.database.prepare("INSERT INTO speech_evidence(request_id,stored) VALUES(?,?)")
+        .run(result.requestId, canonicalJson(stored));
+      return stored;
+    });
+  }
+
+  listSpeechEvidence(): StoredSpeechEvidence[] {
+    const snapshot = this.snapshot();
+    const checked = new Map<string, boolean>();
+    return this.database.prepare("SELECT stored FROM speech_evidence ORDER BY rowid").all().map((row) => {
+      const stored = JSON.parse(String(row.stored)) as StoredSpeechEvidence;
+      const id = stored.binding.voiceAssetId;
+      if (!checked.has(id)) checked.set(id, this.verifySpeechVoice(snapshot, stored.binding));
+      return speechEvidenceAtSnapshot(snapshot, stored, checked.get(id));
+    });
+  }
+
+  /** Re-read stored candidate and exact current voice hash before producing a non-writing review suggestion. */
+  suggestStoredSpeechCue(recordId: string, selection: { wordIndexes: readonly number[]; characterId: string }) {
+    const stored = this.listSpeechEvidence().find((entry) => entry.recordId === recordId);
+    if (!stored) throw new Error("ASR 观察记录不存在。");
+    return suggestSpeechCue(stored, this.snapshot(), selection);
+  }
+
+  private verifySpeechVoice(snapshot: ProjectSnapshot<Timeline>, binding: SpeechEvidenceBinding): boolean {
+    try {
+      const asset = snapshot.assets.find((entry) => entry.id === binding.voiceAssetId && entry.kind === "audio");
+      if (!asset || asset.sha256 !== binding.voiceSha256 || asset.byteLength !== binding.voiceByteLength ||
+          asset.byteLength > 16 * 1024 * 1024) return false;
+      const bytes = readFileSync(resolveManagedMedia(this.projectDir, asset));
+      return bytes.length === asset.byteLength && bytes.length >= 44 && bytes.toString("ascii", 0, 4) === "RIFF" &&
+        bytes.toString("ascii", 8, 12) === "WAVE" && bytes.readUInt32LE(4) + 8 === bytes.length &&
+        createHash("sha256").update(bytes).digest("hex") === binding.voiceSha256;
+    } catch { return false; }
   }
 
   close(): void {
@@ -352,6 +415,7 @@ export function openProject<Timeline>(
     configureDatabase(database);
     // Additive evidence table for already valid greenfield v4 projects only; no v3 migration.
     database.exec(observationSchema);
+    database.exec(speechEvidenceSchema);
     return new ProjectRepository(root, database, validateTimeline);
   } catch (error) {
     database.close();

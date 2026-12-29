@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ticksToSeconds, isRetimed, mapVideoFrame, type RenderPlan, type TimelineDocument } from "../timeline";
 import { currentDirectorProposal } from "../film";
 import {PortableDelivery} from "./PortableDelivery";
+import {OverlayPanel} from "./OverlayPanel";
+import {DissolvePanel} from "./DissolvePanel";
+import {overlayTimelineBasis} from "../overlay/domain";
 import {RetimePanel} from "./RetimePanel";
 import {StageGuidePanel} from "./StageGuidePanel";
 import {ObservationPanel,ObservationHistory} from "./ObservationPanel";
@@ -16,6 +19,7 @@ type Clip = TimelineDocument["tracks"][number]["clips"][number];
 type Props = {
   snapshot: Snapshot; clips: readonly Clip[]; plan: RenderPlan;
   shotName(id: string): string; selectedClip: string; setSelectedClip(id: string): void;
+  importOverlay(kind:"reference"|"video"):void;
   normalizeAudio:boolean;setNormalizeAudio(value:boolean):void;subtitleExport():void;
   frame: number; setFrame(frame: number): void; scrub(frame: number): void; seek(frame: number): Promise<void>;
   preview?: { url: string; frame?: number }; rendering: string;
@@ -25,6 +29,9 @@ type Props = {
 
 export function Editor(props: Props) {
   const { clips, plan, snapshot, frameTick, frame } = props;
+  const [selectedOverlay,setSelectedOverlay]=useState("");
+  const overlayRecord=snapshot.production.episodeOverlays?.find(item=>item.episodeId===snapshot.production.activeEpisodeId);
+  const overlayStale=!!overlayRecord&&overlayRecord.timelineBasis!==overlayTimelineBasis(plan);
   const [mode,setMode]=useState<"video"|"stage">("video");
   const [timeDraft,setTimeDraft]=useState<string>();
   const [rollDelta,setRollDelta]=useState("1");
@@ -63,21 +70,24 @@ export function Editor(props: Props) {
     : snapshot.film.adoptedProposalId && !adoptedPlan
       ? "当前剧本已修改，旧剪辑仍可预览和导出，但不是当前剧本的完整成片。" : undefined;
   const markers = useMemo(() => Array.from({ length: 6 }, (_, i) => duration * i / 5), [duration]);
+  const adjacentTransition=(id:string)=>plan.transitions.some(item=>item.leftClipId===id||item.rightClipId===id);
+  function canMove(direction:-1|1){const target=selectedIndex+direction;if(selectedIndex<0||target<0||target>=clips.length)return false;const ids=clips.map(clip=>clip.id);[ids[target],ids[selectedIndex]]=[ids[selectedIndex]!,ids[target]!];return plan.transitions.every(item=>ids.indexOf(item.rightClipId)===ids.indexOf(item.leftClipId)+1);}
   function move(direction: -1 | 1) {
     const target = selectedIndex + direction;
-    if (selectedIndex < 0 || target < 0 || target >= clips.length) return;
+    if (!canMove(direction)) return;
     const ids = clips.map(clip => clip.id);
     [ids[target], ids[selectedIndex]] = [ids[selectedIndex]!, ids[target]!];
     props.edit({ type: "reorder", clipIds: ids }, "调整镜头顺序");
   }
   return <section className="editor stage-content">
     <div className="stage-head"><div><p className="eyebrow">04 / EDIT</p><h1>剪辑 <span className="subtle">· 整集</span></h1><p>精确帧预览、非破坏性裁切、单步撤销和实际 MP4。</p></div>
-      <div className="row"><button disabled={!!props.rendering || !plan.totalFrames} onClick={() => {setMode("video");void props.render("preview");}}>预览整集</button>
-        <label className="row"><input type="checkbox" aria-label="导出统一响度" checked={props.normalizeAudio} onChange={e=>props.setNormalizeAudio(e.target.checked)}/>响度统一 -16 LUFS</label><button className="primary" disabled={!!props.rendering || !plan.totalFrames} onClick={() => void props.render("export")}>导出 MP4</button>
+      <div className="row"><button disabled={!!props.rendering || !plan.totalFrames || overlayStale} onClick={() => {setMode("video");void props.render("preview");}}>预览整集</button>
+        <label className="row"><input type="checkbox" aria-label="导出统一响度" checked={props.normalizeAudio} onChange={e=>props.setNormalizeAudio(e.target.checked)}/>响度统一 -16 LUFS</label><button className="primary" disabled={!!props.rendering || !plan.totalFrames || overlayStale} onClick={() => void props.render("export")}>导出 MP4</button>
         {props.rendering && <button onClick={props.cancel}>取消渲染</button>}</div></div>
     {!!subtitleIssues.length&&<p className="hint" role="alert">字幕有 {subtitleIssues.length} 项待复核问题；请打开字幕面板。失效素材的旧字幕不会被烧录。</p>}
+    {overlayStale&&<p className="hint" role="alert">V2 叠加记录待重新绑定：实际画面预览和导出已阻止，请在时间线下方 V2 面板处理。</p>}
     {draftWarning && <p className="hint" role="alert">{draftWarning}</p>}
-    <details className="panel qc-panel"><summary>可编辑交付（OTIO）</summary><p className="hint">仅支持可表达的简单剪切和音轨；不含 3D、字幕、特效、变速定格或混音转换。接收剪辑客户端尚未实测。</p><button disabled={!!props.rendering||!plan.totalFrames||plan.videoSpans.some(span=>isRetimed(span.retime))} onClick={()=>void props.render("handoff")}>导出可编辑素材包</button>{props.handoff&&<p data-testid="handoff-result">修订 {props.handoff.revision} · {props.handoff.result.mediaCount} 个原始素材 · {props.handoff.result.directory} · 客户端未验证</p>}</details>
+    <details className="panel qc-panel"><summary>可编辑交付（OTIO）</summary><p className="hint">仅支持可表达的简单剪切和音轨；不含 3D、字幕、特效、叠化、V2、变速定格或混音转换。接收剪辑客户端尚未实测。</p><button disabled={!!props.rendering||!plan.totalFrames||plan.videoSpans.some(span=>isRetimed(span.retime))||!!plan.transitions.length||!!overlayRecord?.document.clips.length} onClick={()=>void props.render("handoff")}>导出可编辑素材包</button>{props.handoff&&<p data-testid="handoff-result">修订 {props.handoff.revision} · {props.handoff.result.mediaCount} 个原始素材 · {props.handoff.result.directory} · 客户端未验证</p>}</details>
     {props.quality&&<details className="panel qc-panel" data-testid="qc-report"><summary>导出技术 QC · 修订 {props.quality.revision}{props.quality.revision===snapshot.revision?"":"（历史结果）"}</summary><p className="hint">实际导出文件：{props.quality.path}。技术检测不代表创作、口型或表演通过。</p>{props.quality.qcError?<p role="alert">QC 未完成：{props.quality.qcError}</p>:props.quality.qc?<>{props.quality.loudness&&<p data-testid="loudness-result">响度处理：{props.quality.loudness.status==="normalized"?"实测已处理":"静音保留"} · AAC 实测 {props.quality.loudness.delivery.integratedLufs??"未测得"} LUFS · {props.quality.loudness.withinTargets?"目标范围内":"超出目标范围"}</p>}<p>技术结果：{({pass:"技术检测通过",warning:"有警告",fail:"技术检测未通过"})[props.quality.qc.technicalStatus]} · 创作未审查</p><p>综合响度 {props.quality.qc.loudness.integratedLufs??"未测得"} LUFS / 真峰 {props.quality.qc.loudness.truePeakDbtp??"未测得"} dBTP</p>{props.quality.qc.issues.map((issue,index)=><p key={index}>{issue.message}</p>)}<pre>{JSON.stringify(props.quality.qc,null,2)}</pre></>:<p>QC 尚未验证</p>}</details>}
     <div className="edit-top">
       <section className="panel monitor">
@@ -95,6 +105,7 @@ export function Editor(props: Props) {
             <button aria-label="后一帧" disabled={!plan.totalFrames || !!props.rendering || frame >= plan.totalFrames - 1} onClick={() => locate(frame + 1)}>|▶</button></div>
           {mode==="video"&&props.preview&&props.preview.frame===undefined&&<button onClick={()=>{if(video.current?.paused)void video.current.play();else video.current?.pause();}}>{playing?"暂停":"播放"}</button>}<span data-testid="current-frame" data-frame={frame} data-source-tick={mapping?.sourceTick}>{plan.totalFrames ? frame + 1 : 0} / {plan.totalFrames} 帧</span>
         </div>
+        {mapping&&mapping.contributors.length>1&&<div className="transition-samples" data-testid="transition-samples">{mapping.contributors.map((item,index)=><span key={item.span.clipId} data-source-tick={item.sourceTick} data-weight-num={item.weightNumerator} data-weight-den={item.weightDenominator}>{index===0?"A":"B（预滚画面）"} · {ticksToSeconds(item.sourceTick).toFixed(3)}s · {(100*item.weightNumerator/item.weightDenominator).toFixed(1)}%</span>)}</div>}
       </section>
       <aside className="panel inspector"><h2>{mode==="stage"?"3D 场次卡点":"镜头调整"}</h2>
         {mode==="stage"?<StageInspector snapshot={snapshot} plan={plan} frame={frame} edit={props.edit} busy={props.busy}/>:selected ? <>
@@ -105,12 +116,14 @@ export function Editor(props: Props) {
           <button className="primary" disabled={props.busy || !validTrim} onClick={() => props.edit({
             type: "trim", clipId: selected.id, sourceInTick: Number(start) * frameTick, sourceOutTick: Number(end) * frameTick,
           }, "应用裁切")}>应用裁切</button>
-          <div className="row"><button disabled={props.busy || selectedIndex <= 0} onClick={() => move(-1)}>← 前移</button>
-            <button disabled={props.busy || selectedIndex >= clips.length - 1} onClick={() => move(1)}>后移 →</button></div>
-          {selectedSpan&&<RetimePanel clip={selected} span={selectedSpan} rate={plan.frameRate} busy={props.busy||!!props.rendering} edit={props.edit}/>}
+          <div className="row"><button disabled={props.busy || !canMove(-1)} onClick={() => move(-1)}>← 前移</button>
+            <button disabled={props.busy || !canMove(1)} onClick={() => move(1)}>后移 →</button></div>
+          {selectedSpan&&<RetimePanel clip={selected} span={selectedSpan} rate={plan.frameRate} busy={props.busy||!!props.rendering} blockedByTransition={adjacentTransition(selected.id)} edit={props.edit}/>}
+          <DissolvePanel right={selected} left={plan.videoSpans[selectedIndex-1]} frameTick={frameTick} busy={props.busy||!!props.rendering} edit={props.edit}/>
           <details><summary>专业切点操作</summary>
-            <button disabled={props.busy||isRetimed(selected.retime)||!selectedSpan||frame*frameTick<=selectedSpan.timelineStartTick||frame*frameTick>=selectedSpan.timelineEndTick} onClick={()=>props.edit({type:"split",clipId:selected.id,atFrame:frame},"拆分镜头")}>在播放头拆分</button>
-            {clips[selectedIndex+1]&&<><label className="field">与下一镜滚动切点（帧）<input type="number" aria-label="滚动切点帧数" value={rollDelta} onChange={e=>setRollDelta(e.target.value)}/></label><button disabled={props.busy||isRetimed(selected.retime)||isRetimed(clips[selectedIndex+1]?.retime)||!Number.isSafeInteger(Number(rollDelta))||!Number(rollDelta)} onClick={()=>props.edit({type:"roll",leftClipId:selected.id,rightClipId:clips[selectedIndex+1]!.id,deltaFrames:Number(rollDelta)},"滚动切点")}>应用滚动切点</button></>}
+            {adjacentTransition(selected.id)&&<p className="hint">此镜头参与已绑定的叠化；请先移除相关叠化，再拆分或滚切。</p>}
+            <button disabled={props.busy||adjacentTransition(selected.id)||isRetimed(selected.retime)||!selectedSpan||frame*frameTick<=selectedSpan.timelineStartTick||frame*frameTick>=selectedSpan.timelineEndTick} onClick={()=>props.edit({type:"split",clipId:selected.id,atFrame:frame},"拆分镜头")}>在播放头拆分</button>
+            {clips[selectedIndex+1]&&<><label className="field">与下一镜滚动切点（帧）<input type="number" aria-label="滚动切点帧数" value={rollDelta} onChange={e=>setRollDelta(e.target.value)}/></label><button disabled={props.busy||adjacentTransition(selected.id)||adjacentTransition(clips[selectedIndex+1]!.id)||isRetimed(selected.retime)||isRetimed(clips[selectedIndex+1]?.retime)||!Number.isSafeInteger(Number(rollDelta))||!Number(rollDelta)} onClick={()=>props.edit({type:"roll",leftClipId:selected.id,rightClipId:clips[selectedIndex+1]!.id,deltaFrames:Number(rollDelta)},"滚动切点")}>应用滚动切点</button></>}
           </details>
           <p className="hint">裁切与重排将自动对齐后续镜头，撤销恢复同一份时间线。</p>
         </> : <p className="hint">先在分镜页为镜头采用本地视频。</p>}
@@ -132,13 +145,15 @@ export function Editor(props: Props) {
         {!!clips.length && <i className="playhead" style={{ left: cursorPct + "%" }} />}
         {!clips.length && <p className="hint">镜头采用后自动生成主轨。</p>}
       </div></div>
+      {overlayRecord&&<div className="track-row"><span className="track-title">V2{overlayStale?" !":""}</span><div className="track" data-testid="overlay-track">{overlayRecord.document.clips.filter(clip=>clip.timelineStartTick<plan.totalTicks).map(clip=><button key={clip.id} className={`clip overlay-clip ${selectedOverlay===clip.id?"selected":""}`} data-start-frame={clip.timelineStartTick/frameTick} data-end-frame={clip.timelineEndTick/frameTick} style={{position:"absolute",left:clip.timelineStartTick/plan.totalTicks*100+"%",width:Math.max(0,Math.min(clip.timelineEndTick,plan.totalTicks)-clip.timelineStartTick)/plan.totalTicks*100+"%"}} onClick={()=>{setSelectedOverlay(clip.id);if(!overlayStale&&!props.rendering)locate(clip.timelineStartTick/frameTick);}}><strong>{snapshot.assets.find(asset=>asset.id===clip.assetId)?.name}</strong></button>)}<i className="playhead" style={{left:cursorPct+"%"}}/></div></div>}
       {snapshot.timeline.tracks.filter(track=>track.kind==="audio").map(track=><div className="track-row" key={track.id}><span className="track-title">A · {track.clips[0]?.audioRole??"audio"}</span><div className="track" data-testid="audio-track">
         {track.clips.map(clip=><button key={clip.id} className="clip audio-clip" style={{position:"absolute",left:clip.timelineStartTick/plan.totalTicks*100+"%",width:(clip.sourceOutTick-clip.sourceInTick)/plan.totalTicks*100+"%"}} onClick={()=>locate(Math.floor(clip.timelineStartTick/frameTick))}><strong>{snapshot.assets.find(asset=>asset.id===clip.assetId)?.name}</strong></button>)}
         <i className="playhead" style={{left:cursorPct+"%"}}/>
       </div></div>)}
     </section>
+    <OverlayPanel snapshot={snapshot} plan={plan} frame={frame} frameTick={frameTick} selectedId={selectedOverlay} select={setSelectedOverlay} edit={props.edit} busy={props.busy||!!props.rendering} importMedia={props.importOverlay}/>
     {mode==="stage"&&<StageGuidePanel snapshot={snapshot} plan={plan} frame={frame} busy={props.busy||!!props.rendering}/>}
-    {selected?.takeId&&!isRetimed(selected.retime)&&!isRetimed(clips[selectedIndex+1]?.retime)&&clips[selectedIndex+1]?.takeId&&(selected.shotId??selected.id)!==(clips[selectedIndex+1]!.shotId??clips[selectedIndex+1]!.id)&&<section className="panel"><ObservationPanel snapshot={snapshot} busy={props.busy||!!props.rendering} choices={[{label:"观察当前镜头至下一镜接缝",selection:{purpose:"seam",previousClipId:selected.id,nextClipId:clips[selectedIndex+1]!.id}}]}/></section>}
+    {selected?.takeId&&!isRetimed(selected.retime)&&!isRetimed(clips[selectedIndex+1]?.retime)&&!clips[selectedIndex+1]?.transitionIn&&clips[selectedIndex+1]?.takeId&&(selected.shotId??selected.id)!==(clips[selectedIndex+1]!.shotId??clips[selectedIndex+1]!.id)&&<section className="panel"><ObservationPanel snapshot={snapshot} busy={props.busy||!!props.rendering} choices={[{label:"观察当前镜头至下一镜接缝",selection:{purpose:"seam",previousClipId:selected.id,nextClipId:clips[selectedIndex+1]!.id}}]}/></section>}
     <PortableDelivery snapshot={snapshot} plan={plan} busy={props.busy||!!props.rendering}/>
     <ObservationHistory snapshot={snapshot}/>
     <SubtitlePanel snapshot={snapshot} plan={plan} clip={selected} frameTick={frameTick} busy={props.busy} edit={props.edit} exportSrt={props.subtitleExport}/>

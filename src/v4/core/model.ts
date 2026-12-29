@@ -171,6 +171,7 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
       break;
     case "selectEpisode":
     case "setEpisodeSubtitles":
+    case "setEpisodeOverlay":
     case "adoptShotTake":
     case "setShotLock":
       inverse = { type: "restoreProduction", bundle: productionBundle(content) };

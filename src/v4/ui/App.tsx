@@ -102,7 +102,7 @@ export function App() {
       const response = await window.aivoraV4.request(message);
       if (response.kind === "project") {
         applyProject(response, message);
-        setStatus(`${description}完成 · 修订 ${response.snapshot.revision}`);
+        setStatus(`${description}完成 · 修订 ${response.snapshot.revision}${response.lastProjectWarning?" · "+response.lastProjectWarning:""}`);
       } else if (response.kind === "closed") {
         latest.current = undefined;
         setProject(undefined);
@@ -238,7 +238,7 @@ export function App() {
           <button disabled={!snapshot?.canRedo || !!activity} onClick={() => edit({ type: "redo" }, "重做")} aria-label="重做">↷ 重做</button>
         </div>
       </section>
-      {settings&&<ProviderSettings close={()=>setSettings(false)}/>}
+      {settings&&<ProviderSettings close={()=>setSettings(false)} canConfigureMedia={!snapshot&&!activity&&!rendering}/>}
       <main>
         {snapshot&&<div className="episode-strip row wrap"><label className="row">当前分集<select aria-label="当前分集" value={activeEpisodeId??""} disabled={!!activity||!!rendering} onChange={e=>edit({type:"selectEpisode",episodeId:e.target.value},"切换分集")}>{snapshot.episodes.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}</select></label><input aria-label="新分集名称" placeholder="新分集名称" value={episodeTitle} onChange={e=>setEpisodeTitle(e.target.value)}/><button disabled={!!activity||!episodeTitle.trim()} onClick={()=>{edit({type:"addEpisode",title:episodeTitle},"添加分集");setEpisodeTitle("");}}>添加分集</button><small>单集与连载使用同一制作质量及工作流；切换保留其它分集剪辑。</small></div>}
         {!snapshot ? <div className="welcome">
@@ -324,7 +324,7 @@ export function App() {
           shotName={shotName} selectedClip={selectedClip} setSelectedClip={setSelectedClip}
           frame={frame} setFrame={setFrame} scrub={(nextFrame) => { ++frameRequest.current; setPreview(undefined); setFrame(nextFrame); }} seek={seek} preview={preview} rendering={rendering}
           edit={edit} render={render} cancel={() => void window.aivoraV4.request({ kind: "cancelRender" })}
-          normalizeAudio={normalizeAudio} setNormalizeAudio={setNormalizeAudio} subtitleExport={()=>void act({kind:"subtitleExport",projectId:snapshot.project.id,revision:snapshot.revision},"导出字幕")} busy={!!activity} frameTick={frameToTick(1, snapshot.timeline.frameRate)} quality={quality?.projectId === snapshot.project.id ? quality : undefined} handoff={handoff?.projectId === snapshot.project.id ? handoff : undefined} importAudio={() => void act({kind:"import",projectId:snapshot.project.id,revision:snapshot.revision,mediaKind:"audio"},"导入独立音频")} />}
+          importOverlay={kind=>void act({kind:"import",projectId:snapshot.project.id,revision:snapshot.revision,mediaKind:kind==="reference"?"reference":undefined},kind==="reference"?"导入叠加图片":"导入叠加视频")} normalizeAudio={normalizeAudio} setNormalizeAudio={setNormalizeAudio} subtitleExport={()=>void act({kind:"subtitleExport",projectId:snapshot.project.id,revision:snapshot.revision},"导出字幕")} busy={!!activity} frameTick={frameToTick(1, snapshot.timeline.frameRate)} quality={quality?.projectId === snapshot.project.id ? quality : undefined} handoff={handoff?.projectId === snapshot.project.id ? handoff : undefined} importAudio={() => void act({kind:"import",projectId:snapshot.project.id,revision:snapshot.revision,mediaKind:"audio"},"导入独立音频")} />}
       </main>
       <footer className="statusbar"><span className={failed ? "status error" : "status"} role="status">{activity || rendering || status}</span>
         <span>{snapshot ? `修订 ${snapshot.revision} · ${shotCount} 镜 · ${videoClips.length} 已采用 · ${totalTime}` : "v4 独立工程格式"}</span>

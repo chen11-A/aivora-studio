@@ -6,7 +6,7 @@ import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { probeMedia, type MediaTools } from "../media";
 import { fingerprint } from "../media/process";
 import { compileSubtitles, compileVoiceTracks, type SubtitleDocument } from "../subtitles";
-import { compileTimeline, type TimelineDocument } from "../timeline";
+import { compileTimeline, setVideoTransition, type TimelineDocument } from "../timeline";
 import { digest, exportDeliveryBundle, verifyDeliveryBundle, type DeliveryBundleRequest } from ".";
 
 const tools: MediaTools = { ffmpegPath: process.env.AIVORA_V4_FFMPEG ?? "ffmpeg", ffprobePath: process.env.AIVORA_V4_FFPROBE ?? "ffprobe" };
@@ -143,6 +143,9 @@ describe("real portable multilingual delivery", () => {
     const output = join(root, "rejected");
     await expect(exportDeliveryBundle({ ...request, unsupportedFeatures: ["unrepresented effect"] }, resolver, output, tools)).rejects.toThrow("未支持");
     const zh = request.variants[0]!, en = request.variants[1]!;
+    const transitionDoc: TimelineDocument = {...format,audioMode:"native",tracks:[{id:"v",kind:"video",clips:[{id:"a",assetId:"video",sourceInTick:0,sourceOutTick:T,timelineStartTick:0},{id:"b",assetId:"video-alt",sourceInTick:T/2,sourceOutTick:3*T/2,timelineStartTick:T}]}]};
+    const transitionPlan = compileTimeline(setVideoTransition(transitionDoc,"v","b",{kind:"dissolve",frames:5}));
+    await expect(exportDeliveryBundle({...request,variants:[{...zh,plan:transitionPlan}]},resolver,output,tools)).rejects.toThrow("叠化");
     expect(compileSubtitles(zh.subtitles, en.plan).cues).toHaveLength(1);
     await expect(exportDeliveryBundle({ ...request, variants: [{ ...zh, plan: en.plan }] }, resolver, output, tools)).rejects.toThrow();
     await expect(stat(output)).rejects.toMatchObject({ code: "ENOENT" });

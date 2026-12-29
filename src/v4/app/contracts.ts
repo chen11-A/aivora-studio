@@ -1,5 +1,8 @@
+import type {MediaSettingsRequest,MediaDoctorResult} from "./media-settings-contract";
 import type {ExtraDesktopRequest,ExtraDesktopResponse,ExtraWorkerRequest,ExtraWorkerResponse} from "./extra-contracts";
 import type { ProviderSettingsRequest,ProviderSettingsView } from "./provider-settings-contract";
+import type {OverlayDocument} from "../overlay/domain";
+import type {VideoTransitionEdit} from "../timeline";
 import type { ProjectSnapshot } from "../core";
 import type { FilmOutline } from "../film";
 import type { AnimaticResult } from "../animatic";
@@ -39,6 +42,8 @@ export type RevisionEdit =
   | { type:"addShotTake";shotId:string;assetId:string }
   | { type:"adoptShotTake";takeId:string }
   | { type:"setShotLock";shotId:string;locked:boolean }
+  | {type:"setEpisodeOverlay";episodeId:string;document:OverlayDocument;timelineBasis:string}
+  | {type:"setVideoTransition";rightClipId:string;transition?:VideoTransitionEdit}
   | { type:"setRetime";clipId:string;retime?:VideoRetime;audioPolicy?:"mute"|"replace" }
   | { type:"applySubtitleVoiceTracks" }
   | { type:"setEpisodeSubtitles";episodeId:string;document:SubtitleDocument }
@@ -46,7 +51,7 @@ export type RevisionEdit =
   | { type: "undo" }
   | { type: "redo" };
 export type BatchReview = {projectId:string;revision:number;digest:string;jobs:ShotJobRequest[];funding:"unverified";canDispatch:false};
-export type DesktopRequest = ProviderSettingsRequest | ExtraDesktopRequest
+export type DesktopRequest = ProviderSettingsRequest | ExtraDesktopRequest | MediaSettingsRequest
   | {kind:"inspectComfy";origin:string}
 
   | { kind: "new"; title: string; fixture: boolean; size?: "1080" | "360" }
@@ -72,8 +77,9 @@ export type AnimaticReceipt = Pick<AnimaticResult, "basisDigest" | "shots" | "au
 
 export type DesktopResponse = ExtraDesktopResponse
   | {kind:"providerSettings";settings:ProviderSettingsView}
+  | {kind:"mediaDoctor";result:MediaDoctorResult}
   | {kind:"comfyDoctor";origin:string;version:string;devices:readonly {name:string;type:string;vramTotal:number|null;vramFree:number|null}[];nodeCount:number;status:"metadata-only"}
-  | { kind: "project"; directory: string; snapshot: Snapshot }
+  | { kind: "project"; directory: string; snapshot: Snapshot;lastProjectWarning?:string }
   | { kind: "closed" }
   | { kind: "cancelled" }
   | { kind: "reference"; projectId: string; revision: number; assetId: string; url: string }
@@ -87,7 +93,7 @@ export type DesktopResponse = ExtraDesktopResponse
 
 export type WorkerRequest = ExtraWorkerRequest
   | { kind: "new"; directory: string; title: string; fixture: boolean; size?: "1080" | "360" }
-  | { kind: "open"; directory: string }
+  | { kind: "open"; directory: string;expectedProjectId?:string }
   | { kind: "close" }
   | { kind: "snapshot" }
   | { kind: "import"; projectId: string; revision: number; paths: string[]; mediaKind?: "reference" | "audio" }

@@ -79,7 +79,7 @@ const paths = await build({ projectDir: stage, targets, publish: "never", config
   win: { signExecutable: false, artifactName: "AIVORA-v4-Preview-${version}-win-${arch}.${ext}" },
   nsis: { oneClick: false, perMachine: false, allowToChangeInstallationDirectory: true, runAfterFinish: false, deleteAppDataOnUninstall: false },
   linux: { icon: "build/icon.png", category: "AudioVideo", executableName: "aivora-v4-preview", artifactName: "AIVORA-v4-Preview-${version}-linux-${arch}.${ext}" },
-  deb: { depends: ["ffmpeg", "libgtk-3-0", "libnss3", "libxss1", "libasound2"] },
+  deb: { depends: ["ffmpeg", "libgtk-3-0t64 | libgtk-3-0", "libnss3", "libxss1", "libasound2t64 | libasound2"] },
 } });
 const unpacked = join(output, process.platform === "win32" ? "win-unpacked" : "linux-unpacked");
 const executable = join(unpacked, process.platform === "win32" ? "AIVORA Studio v4 Preview.exe" : "aivora-v4-preview");

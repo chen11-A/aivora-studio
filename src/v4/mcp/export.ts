@@ -3,7 +3,7 @@ import { realpathSync, lstatSync, statSync, existsSync } from "node:fs";
 import { mkdtemp, copyFile, link, rm } from "node:fs/promises";
 import { constants } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import type { ProjectRepository, ProjectSnapshot, ProjectAsset } from "../core";
+import { getEpisodeOverlayStatus, type ProjectRepository, type ProjectSnapshot, type ProjectAsset } from "../core";
 import { compileTimeline, type RenderPlan, type TimelineDocument } from "../timeline";
 import { exportMp4, type MediaTools } from "../media";
 import { fingerprint } from "../media/process";
@@ -36,6 +36,7 @@ export class LocalExports {
     if (this.jobs.size >= 100) throw new Error("当前会话导出记录已满，请重启。");
     const plan = compileTimeline(snapshot.timeline);
     if (!plan.totalFrames || !plan.videoSpans.length) throw new Error("没有可导出的成片画面。");
+    if (getEpisodeOverlayStatus(snapshot)) throw new Error("本地 MCP 尚不能导出叠加轨，请使用桌面端。");
     const subtitle = snapshot.production.subtitleDocuments.find(item => item.episodeId === snapshot.production.activeEpisodeId)?.document;
     // The local tool deliberately cannot silently omit authored subtitles or unsupported finishing.
     if (subtitle) {

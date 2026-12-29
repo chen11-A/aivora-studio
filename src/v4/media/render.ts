@@ -1,19 +1,19 @@
-import { open, realpath } from "node:fs/promises";
+import { open, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { frameToTick, mapVideoFrame, sourceFrameAtTick, validateAudioOwnership, validateVideoTiming } from "../timeline";
+import { frameToTick, mapVideoFrame, sourceFrameAtTick, validateAudioOwnership, validateVideoTiming, validateTransitions, type VideoFrameContributor } from "../timeline";
 import {
   checkAbort, fingerprint, frameTicks, LOCAL_INPUT_OPTIONS, MEDIA_TICKS_PER_SECOND,
   publishNew, runMedia, sampleCeil,
 } from "./process";
 import { probeMedia } from "./probe";
 import { prepareSubtitles } from "./subtitle-render";
+import { prepareOverlayGraph, type PreparedOverlay } from "../overlay/render";
 import { completeLoudnessReport, measureLoudness, normalizeMaster, validateLoudnessTarget } from "./loudness";
 import type {
-  ExportResult, MediaExportResult, MediaProbe, MediaRenderOptions, MediaRenderPlan, MediaSpan, MediaTools, MediaVideoSpan, ResolveMedia,
+  ExportResult, MediaExportResult, MediaProbe, MediaRenderOptions, MediaRenderPlan, MediaSpan, MediaTools, ResolveMedia,
 } from "./types";
 
-type Source = { path: string; probe: MediaProbe };
-type VideoInfo = NonNullable<MediaProbe["video"]>;
+import { appendDissolves, dissolveFilter, fit, requireVideo, videoFilter, videoSampling, type Source, type VideoInfo } from "./video-render";
 
 function validatePlan(plan: MediaRenderPlan): void {
   const ticks = frameTicks(plan.frameRate);
@@ -38,6 +38,7 @@ function validatePlan(plan: MediaRenderPlan): void {
     cursor += span.outputFrames;
   }
   if (cursor !== plan.totalFrames) throw new Error("渲染计划存在画面缺口");
+  validateTransitions(plan);
   validateAudioOwnership(plan);
   for (const span of plan.audioSpans) {
     if (![span.sourceInTick, span.sourceOutTick, span.timelineStartTick, span.timelineEndTick]
@@ -46,20 +47,6 @@ function validatePlan(plan: MediaRenderPlan): void {
       span.timelineEndTick - span.timelineStartTick !== span.sourceOutTick - span.sourceInTick ||
       span.timelineEndTick > plan.totalTicks) throw new Error("独立音频必须在样本边界且位于成片时间范围内");
   }
-}
-
-function fit(plan: MediaRenderPlan): string {
-  const { width: w, height: h } = plan;
-  // Use display aspect ratio (including source SAR), not merely stored pixels.
-  return `scale=w='max(2,trunc(min(${w},${h}*dar)/2)*2)':h='max(2,trunc(min(${h},${w}/dar)/2)*2)',setsar=1,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p`;
-}
-
-function requireVideo(span: MediaSpan, source: Source): VideoInfo {
-  const video = source.probe.video;
-  if (!video || span.sourceOutTick > source.probe.durationTick) {
-    throw new Error(`画面片段素材无效或源区间越界：${span.assetId}`);
-  }
-  return video;
 }
 
 function audioLength(span: MediaSpan): number {
@@ -91,75 +78,6 @@ function sourceAudio(input: number, source: Source, span: MediaSpan, native: boo
   }
   return `[${input}:${audio.streamIndex}]asetpts=PTS-STARTPTS,aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo${align},apad=whole_len=${start + length},atrim=start_sample=${start}:end_sample=${start + length},asetpts=N/SR/TB`;
 }
-
-function gcd(a: bigint, b: bigint): bigint {
-  while (b !== 0n) [a, b] = [b, a % b];
-  return a;
-}
-
-/** Exact AV rational clock for a forward rational speed. We reduce the
- * denominator and both timestamp offsets together so FFmpeg never rounds
- * the retimed source thresholds before its output-frame sampler.
- */
-function speedClock(
-  sourceTicks: number, remainder: number, num: number, den: number, inputFrames: number,
-): { timeBaseDen: number; stepPts: number; offsetPts: number } {
-  const denominator = BigInt(MEDIA_TICKS_PER_SECOND) * BigInt(num);
-  const step = BigInt(sourceTicks) * BigInt(den);
-  const offset = BigInt(remainder) * BigInt(den);
-  const scale = gcd(gcd(step, offset), denominator);
-  const timeBaseDen = denominator / scale;
-  const stepPts = step / scale, offsetPts = offset / scale;
-  // libav rational denominator is signed 32-bit; setpts evaluates expressions
-  // as doubles. Do not approximate if an unusual speed cannot be represented.
-  if (timeBaseDen > 2147483647n || stepPts * BigInt(inputFrames) + offsetPts > BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw new Error("当前变速无法以 FFmpeg 精确时间基表示");
-  }
-  return { timeBaseDen: Number(timeBaseDen), stepPts: Number(stepPts), offsetPts: Number(offsetPts) };
-}
-
-function videoSampling(v: VideoInfo, span: MediaVideoSpan, plan: MediaRenderPlan) {
-  const firstMapping = mapVideoFrame(plan, span.outputStartFrame);
-  const lastMapping = mapVideoFrame(plan, span.outputStartFrame + span.outputFrames - 1);
-  if (!firstMapping || !lastMapping) throw new Error("渲染计划缺少源帧映射");
-  const first = sourceFrameAtTick(firstMapping.sourceTick, v.frameRate);
-  const last = sourceFrameAtTick(lastMapping.sourceTick, v.frameRate);
-  if (first > last || last >= v.frameCount) throw new Error("源帧范围越界");
-  const sourceTicks = frameTicks(v.frameRate);
-  const remainder = firstMapping.sourceTick - first * sourceTicks;
-  const retime = span.retime;
-  if (retime?.kind === "hold" && (first !== last || span.outputFrames > 2147483647)) {
-    throw new Error("定格帧映射无效或超出 FFmpeg 范围");
-  }
-  const clock = retime?.kind === "speed" && retime.num !== retime.den
-    ? speedClock(sourceTicks, remainder, retime.num, retime.den, last - first + 1) : undefined;
-  return { first, last, sourceTicks, remainder, clock };
-}
-
-function videoFilter(
-  input: number, source: Source, span: MediaVideoSpan, plan: MediaRenderPlan,
-): string {
-  const v = requireVideo(span, source);
-  const { first, last, sourceTicks, remainder, clock } = videoSampling(v, span, plan);
-  const fps = `${plan.frameRate.num}/${plan.frameRate.den}`;
-  const retime = span.retime;
-  const trim = `[${input}:${v.streamIndex}]trim=start_frame=${first}:end_frame=${last + 1}`;
-  if (retime?.kind === "hold") {
-    // An explicit hold repeats exactly the one selected decoded frame and
-    // assigns presentation PTS on the same output frame grid.
-    return `${trim},tpad=stop_mode=clone:stop=${span.outputFrames - 1},settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${frameTicks(plan.frameRate)},${fit(plan)}`;
-  }
-  if (clock) {
-    // Clone the EOF sentinel BEFORE resetting timestamps. Its retimed PTS is
-    // exactly the following source threshold, supplying the FPS filter's
-    // look-ahead; trim to mapped output frames (not additional final content).
-    return `${trim},tpad=stop_mode=clone:stop=1,settb=1/${clock.timeBaseDen},setpts=N*${clock.stepPts}-${clock.offsetPts},fps=${fps}:round=up:start_time=0,trim=end_frame=${span.outputFrames},setpts=PTS-STARTPTS,${fit(plan)}`;
-  }
-  // Existing 1x path. FPS round=up maps each source PTS to its earliest
-  // output sample at/after that PTS, with one EOF look-ahead sentinel.
-  return `${trim},settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${sourceTicks}-${remainder},tpad=stop_mode=clone:stop=1,fps=${fps}:round=up:start_time=0,trim=end_frame=${span.outputFrames},setpts=PTS-STARTPTS,${fit(plan)}`;
-}
-
 
 async function sourceLoader(
   resolver: ResolveMedia, tools: MediaTools, signal?: AbortSignal,
@@ -264,9 +182,22 @@ export async function exportMp4(
       filters.push(videoFilter(i, source, span, plan) + `[v${i}]`);
       videoInputs.push(source);
     }
-    const videos = plan.videoSpans.map((_, i) => `[v${i}]`).join("");
-    filters.push(`${videos}concat=n=${plan.videoSpans.length}:v=1:a=0,settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${frameTicks(plan.frameRate)}` +
-      (subtitle ? `,${subtitle.filter}[video]` : "[video]"));
+    const picture = appendDissolves(plan, args, filters, videoInputs);
+    let nextInput = picture.nextInput;
+    const concatenated = `${picture.labels.join("")}concat=n=${picture.labels.length}:v=1:a=0,settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${frameTicks(plan.frameRate)}`;
+    let overlay: PreparedOverlay | undefined;
+    if (options.overlay) {
+      filters.push(concatenated + "[base_picture]");
+      overlay = await prepareOverlayGraph(plan, options.overlay, "base_picture", nextInput, staging, resolveMedia, tools, signal);
+      args.push(...overlay.args);
+      filters.push(...overlay.filters);
+      // All declared V2 clips are distinct input occurrences, even if they
+      // share a copied source. Audio input indexes follow those picture inputs.
+      nextInput += options.overlay.clips.length;
+      filters.push(`[${overlay.outputLabel}]${subtitle?.filter ?? "null"}[video]`);
+    } else {
+      filters.push(concatenated + (subtitle ? `,${subtitle.filter}[video]` : "[video]"));
+    }
     let normalized: Awaited<ReturnType<typeof normalizeMaster>> | undefined;
     if (options.loudness) {
       const master = join(staging, "working-master.wav");
@@ -275,11 +206,17 @@ export async function exportMp4(
         plan.totalAudioSamples48k, options.loudness, tools, signal);
       await verifyPcm(normalized.path, plan, tools, signal);
       args.push(...LOCAL_INPUT_OPTIONS, "-i", normalized.path);
-      filters.push(`[${videoInputs.length}:a]anull[audio]`);
+      filters.push(`[${nextInput}:a]anull[audio]`);
     } else {
-      await appendAudioGraph(plan, args, filters, load, videoInputs.length, videoInputs);
+      await appendAudioGraph(plan, args, filters, load, nextInput, videoInputs);
     }
-    args.push("-filter_complex", filters.join(";"), "-map", "[video]", "-map", "[audio]",
+    if (overlay) {
+      // Avoid the Windows command-line length limit for authored keyframes.
+      const script = join(staging, "render.ffgraph");
+      await writeFile(script, filters.join(";"), { flag: "wx" });
+      args.push("-filter_complex_script", script);
+    } else args.push("-filter_complex", filters.join(";"));
+    args.push("-map", "[video]", "-map", "[audio]",
       // Explicit CFR gives the MP4 muxer a nominal final sample duration.
       "-r", `${plan.frameRate.num}/${plan.frameRate.den}`, "-fps_mode", "cfr",
       "-enc_time_base:v", `${plan.frameRate.den}/${plan.frameRate.num}`,
@@ -299,6 +236,7 @@ export async function exportMp4(
     }
     const loudness = normalized && options.loudness ? completeLoudnessReport(normalized.report,
       await measureLoudness(temporary, options.loudness, tools, signal)) : undefined;
+    await overlay?.assertCurrent();
     result = { path: resolve(outputPath), ...await fingerprint(temporary, signal), probe, ...(loudness ? { loudness } : {}) };
   });
   if (!result) throw new Error("导出未产生结果");
@@ -362,21 +300,58 @@ export async function previewFrame(
   validatePlan(plan);
   const mapping = mapVideoFrame(plan, frame);
   if (!mapping) throw new Error("请求帧不在成片时间线内");
-  const source = await (await sourceLoader(resolveMedia, tools, signal))(mapping.span.assetId);
-  const video = requireVideo(mapping.span, source);
-  videoSampling(video, mapping.span, plan);
-  const index = sourceFrameAtTick(mapping.sourceTick, video.frameRate);
-  if (index >= video.frameCount) throw new Error("预览源帧越界");
+  const load = await sourceLoader(resolveMedia, tools, signal);
+  const inputs: { source: Source; video: VideoInfo; index: number; contributor: VideoFrameContributor }[] = [];
+  for (const contributor of mapping.contributors) {
+    const source = await load(contributor.span.assetId);
+    const video = requireVideo(contributor.span, source);
+    videoSampling(video, contributor.span, plan);
+    const index = sourceFrameAtTick(contributor.sourceTick, video.frameRate);
+    if (index >= video.frameCount) throw new Error("预览源帧越界");
+    inputs.push({ source, video, index, contributor });
+  }
+  if (inputs.length !== 1 && inputs.length !== 2) throw new Error("预览叠化贡献者无效");
   await publishNew(outputPath, ".png", signal, async (temporary) => {
     const staging = dirname(temporary);
     const subtitle = options.subtitles ? await prepareSubtitles(options.subtitles, plan, staging, frame) : undefined;
-    const videoFilter = `trim=start_frame=${index}:end_frame=${index + 1},setpts=PTS-STARTPTS,${fit(plan)}` +
-      (subtitle ? `,settb=1/${MEDIA_TICKS_PER_SECOND},setpts=${mapping.timelineTick},${subtitle.filter},setpts=PTS-STARTPTS` : "");
+    const subtitleFilter = subtitle
+      ? `,settb=1/${MEDIA_TICKS_PER_SECOND},setpts=${mapping.timelineTick},${subtitle.filter},setpts=PTS-STARTPTS` : "";
+    const args = ["-hide_banner", "-nostdin", "-nostats", "-loglevel", subtitle ? "verbose" : "error", "-n"];
+    const single = (input: typeof inputs[number]) =>
+      `trim=start_frame=${input.index}:end_frame=${input.index + 1},setpts=PTS-STARTPTS,${fit(plan)}`;
+    let overlay: PreparedOverlay | undefined;
+    const pictureFilters: string[] = [];
+    const pictureInputs: string[] = [];
+    for (const input of inputs) pictureInputs.push(...LOCAL_INPUT_OPTIONS, "-i", input.source.path);
+    if (inputs.length === 1) {
+      const input = inputs[0]!;
+      if (!options.overlay) {
+        args.push("-filter_threads", "1", ...pictureInputs, "-map", `0:${input.video.streamIndex}`, "-vf", single(input) + subtitleFilter);
+      } else {
+        pictureFilters.push(`[0:${input.video.streamIndex}]${single(input)}[base_picture]`);
+      }
+    } else {
+      const a = inputs[0]!, b = inputs[1]!;
+      const left = a.contributor, right = b.contributor;
+      if (left.handle || !right.handle || left.weightDenominator !== right.weightDenominator ||
+          left.weightNumerator + right.weightNumerator !== right.weightDenominator ||
+          right.weightNumerator < 0 || right.weightNumerator > right.weightDenominator) throw new Error("叠化预览权重无效");
+      pictureFilters.push(`[0:${a.video.streamIndex}]${single(a)}[preview_a]`,
+        `[1:${b.video.streamIndex}]${single(b)}[preview_b]`,
+        `[preview_a][preview_b]${dissolveFilter(String(right.weightNumerator), right.weightDenominator)}[base_picture]`);
+    }
+    if (options.overlay) {
+      overlay = await prepareOverlayGraph(plan, options.overlay, "base_picture", inputs.length, staging, resolveMedia, tools, signal, frame);
+      args.push("-filter_complex_threads", "1", ...pictureInputs, ...overlay.args);
+      pictureFilters.push(...overlay.filters, `[${overlay.outputLabel}]null${subtitleFilter}[preview]`);
+      args.push("-filter_complex", pictureFilters.join(";"), "-map", "[preview]");
+    } else if (inputs.length === 2) {
+      args.push("-filter_complex_threads", "1", ...pictureInputs);
+      pictureFilters.push(`[base_picture]null${subtitleFilter}[preview]`);
+      args.push("-filter_complex", pictureFilters.join(";"), "-map", "[preview]");
+    }
     await runMedia(tools.ffmpegPath, [
-      "-hide_banner", "-nostdin", "-nostats", "-loglevel", subtitle ? "verbose" : "error", "-n", "-filter_threads", "1",
-      ...LOCAL_INPUT_OPTIONS, "-i", source.path, "-map", `0:${video.streamIndex}`,
-      "-vf", videoFilter,
-      "-frames:v", "1", "-an", "-c:v", "png", "-threads", "1", "-f", "image2", temporary,
+      ...args, "-frames:v", "1", "-an", "-c:v", "png", "-threads", "1", "-f", "image2", temporary,
     ], signal, undefined, subtitle?.log, subtitle ? staging : undefined);
     subtitle?.assertFont();
     const file = await open(temporary, "r");
@@ -390,5 +365,6 @@ export async function previewFrame(
     } finally {
       await file.close();
     }
+    await overlay?.assertCurrent();
   });
 }

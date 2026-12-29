@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, readFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, readFile, cp, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -115,6 +115,14 @@ try {
       duration: exported.format.duration, audioCodec: audio.codec_name, screenshot: join(evidence, "v4-editor.png") }));
   } finally {
     await app.close();
+  }
+  const capture = process.env.AIVORA_V4_SMOKE_PROJECT_CAPTURE;
+  if (capture) {
+    if (process.env.CI !== "true" || process.env.GITHUB_ACTIONS !== "true") throw new Error("Hosted CI fixture capture only");
+    const projects = join(root,"isolated-v4","projects");
+    const names = await readdir(projects);
+    if (names.length !== 1) throw new Error("Expected one newly created synthetic project");
+    await cp(join(projects,names[0]),capture,{recursive:true,force:false,errorOnExist:true});
   }
 } finally {
   await rm(root, { recursive: true, force: true });

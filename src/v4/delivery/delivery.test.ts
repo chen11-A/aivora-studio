@@ -18,10 +18,10 @@ function generate(args: string[]) {
   if (p.status !== 0) throw p.error ?? new Error(p.stderr.toString());
 }
 function resolver(id: string) { const path = actual.get(id); if (!path) throw new Error("missing fixture"); return path; }
-function plan(native = false): RenderPlan {
+function plan(native = false, dissolve = false): RenderPlan {
   const videoClips = [
     { id: "shot1", assetId: "v1", sourceInTick: t/2, sourceOutTick: 3*t/2, timelineStartTick: 0 },
-    { id: "shot2", assetId: "v2", sourceInTick: t/2, sourceOutTick: 3*t/2, timelineStartTick: t },
+    { id: "shot2", assetId: "v2", sourceInTick: t/2, sourceOutTick: 3*t/2, timelineStartTick: t, ...(dissolve ? {transitionIn:{kind:"dissolve" as const,frames:5,leftClipId:"shot1"}} : {}) },
     { id: "repeat", assetId: "v1", sourceInTick: t, sourceOutTick: 2*t, timelineStartTick: 2*t },
   ];
   return compileTimeline({ version: 1, frameRate: { num: 30, den: 1 }, width: 64, height: 36, audioMode: native ? "native" : "tracks",
@@ -108,6 +108,8 @@ describe("portable OTIO hard-cut package", () => {
     const p = plan();
     const equalDurationHold = { ...p, videoSpans: [{ ...p.videoSpans[0]!, retime:{kind:"hold" as const,outputFrames:p.videoSpans[0]!.outputFrames} }, ...p.videoSpans.slice(1)] };
     await expect(exportOtioPackage(equalDurationHold,resolver,rejected,tools,options)).rejects.toThrow("变速或定格");
+    await expect(stat(rejected)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(exportOtioPackage(plan(false,true),resolver,rejected,tools,options)).rejects.toThrow("叠化");
     await expect(stat(rejected)).rejects.toMatchObject({ code: "ENOENT" });
     const changedGain = { ...p, audioSpans: [{ ...p.audioSpans[0]!, gain: 0.5 }] };
     await expect(exportOtioPackage(changedGain, resolver, rejected, tools, options)).rejects.toThrow("增益");

@@ -73,6 +73,7 @@ export function validateRequest(request: DeliveryBundleRequest): void {
     language.parse(v.language);
     if (languages.has(v.language.toLowerCase()) || v.subtitles.language !== v.language) throw new Error("交付语种与字幕版本不一致或重复。");
     languages.add(v.language.toLowerCase());
+    if(v.plan.transitions.length)throw new Error("此多语交付尚未验证叠化，不能静默交付硬切。");
     if(v.plan.videoSpans.some((span:VideoRenderSpan)=>isRetimed(span.retime)))throw new Error("此多语交付尚未验证变速/定格，不能静默交付错误源区间。");
     for (const span of [...v.plan.videoSpans, ...v.plan.audioSpans]) {
       if (!assets.has(span.assetId)) throw new Error("交付时间线引用未核实素材。");

@@ -1,3 +1,4 @@
+import { compileTransitions, videoFrameContributors, type VideoTransition, type VideoTransitionSpan, type VideoFrameContributor } from "./transition";
 import { videoDurationTick, validateVideoTiming, sourceTickAtOffset, type VideoRetime } from "./retime";
 import {
   AUDIO_SAMPLE_RATE,
@@ -33,6 +34,7 @@ export interface TimelineClip {
   readonly takeId?: string;
   /** Explicit video-only source/presentation timing. */
   readonly retime?: VideoRetime;
+  readonly transitionIn?: VideoTransition;
   /** Video-only explicit ownership in mixed mode. Clean ambient is an author assertion. */
   readonly audio?: VideoAudio;
   /** Independent audio clip role, required in mixed mode. */
@@ -49,7 +51,7 @@ export interface TimelineTrack {
 /**
  * One contiguous primary video track and absolute, independent audio tracks.
  * Existing native/tracks modes retain their meaning. Mixed is explicit per occurrence;
- * no source is separated or cleaned automatically. No VFR or transitions; speed and hold are explicit.
+ * no source is separated or cleaned automatically. No VFR or arbitrary effects; explicit speed, hold and pre-cut dissolve.
  */
 export interface TimelineDocument {
   readonly version: 1;
@@ -87,6 +89,7 @@ export interface VideoRenderSpan extends RenderSpan {
   readonly takeId?: string;
   /** Explicit video-only source/presentation timing. */
   readonly retime?: VideoRetime;
+  readonly transitionIn?: VideoTransition;
   /** Absence means silence from the video occurrence. */
   readonly nativeAudio?: ActiveNativeAudio;
   readonly outputStartFrame: number;
@@ -106,13 +109,16 @@ export interface RenderPlan {
   readonly audioSampleRate: typeof AUDIO_SAMPLE_RATE;
   readonly videoSpans: readonly VideoRenderSpan[];
   readonly audioSpans: readonly AudioRenderSpan[];
+  readonly transitions: readonly VideoTransitionSpan[];
 }
 
 export interface VideoFrameMapping {
   readonly span: VideoRenderSpan;
   readonly frame: number;
   readonly timelineTick: number;
+  /** Primary hard-cut source (audio/subtitle anchor); contributors describe actual picture. */
   readonly sourceTick: number;
+  readonly contributors: readonly VideoFrameContributor[];
 }
 
 function requireId(value: string, label: string, seen?: Set<string>): void {
@@ -263,6 +269,7 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
           ...(clip.originClipId !== undefined ? { originClipId: clip.originClipId } : {}),
           ...(clip.takeId !== undefined ? { takeId: clip.takeId } : {}),
           ...(clip.retime !== undefined ? { retime: Object.freeze({ ...clip.retime }) } : {}),
+          ...(clip.transitionIn !== undefined ? { transitionIn: Object.freeze({ ...clip.transitionIn }) } : {}),
           ...(nativeAudio !== undefined ? { nativeAudio } : {}),
           outputStartFrame: span.timelineStartTick / frameTicks,
           outputFrames: (span.timelineEndTick - span.timelineStartTick) / frameTicks,
@@ -274,7 +281,7 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
     } else if (track.kind === "audio") {
       const spans = track.clips
         .map((clip: TimelineClip): AudioRenderSpan => {
-          if (clip.audio !== undefined || clip.shotId !== undefined || clip.originClipId !== undefined || clip.takeId !== undefined || clip.retime !== undefined) throw new Error("音轨片段不能设置画面专用属性");
+          if (clip.audio !== undefined || clip.shotId !== undefined || clip.originClipId !== undefined || clip.takeId !== undefined || clip.retime !== undefined || clip.transitionIn !== undefined) throw new Error("音轨片段不能设置画面专用属性");
           const span = requireClipSpan(clip, track.id, clipIds);
           return { ...span, gain: audioGain(clip.gain ?? 1), ...(clip.audioRole !== undefined ? { role: clip.audioRole } : {}) };
         })
@@ -299,6 +306,7 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
   }
 
   validateAudioOwnership({ audioMode, videoSpans, audioSpans });
+  const transitions = compileTransitions(videoSpans, document.frameRate);
 
   return Object.freeze({
     version: 1,
@@ -313,6 +321,7 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
     audioSampleRate: AUDIO_SAMPLE_RATE,
     videoSpans: Object.freeze(videoSpans),
     audioSpans: Object.freeze(audioSpans),
+    transitions,
   });
 }
 
@@ -331,11 +340,13 @@ export function mapVideoFrame(plan: RenderPlan, frame: number): VideoFrameMappin
       low = mid + 1;
     } else {
       const offsetTick = frameToTick(frame - span.outputStartFrame, plan.frameRate);
+      const sourceTick = sourceTickAtOffset(span, offsetTick);
       return {
         span,
         frame,
         timelineTick: span.timelineStartTick + offsetTick,
-        sourceTick: sourceTickAtOffset(span, offsetTick),
+        sourceTick,
+        contributors: videoFrameContributors(plan, span, sourceTick, frame),
       };
     }
   }

@@ -2,24 +2,25 @@ import { currentAssetCandidates, currentDirectorProposal } from "../film";
 import { byId } from "../film/validation";
 import { validateSubtitleDocument } from "../subtitles";
 import { canonicalJson, detached } from "./json";
+import { setEpisodeOverlay, validateOverlayState } from "./overlay-state";
 import type { ProjectContent, TimelineValidator } from "./types";
 import type { ProductionCommand, ProductionJob, ProductionState, ShotBasis, ShotTake } from "../production";
 
 export function initialProduction<T>(episodeId?: string): ProductionState<T> {
   return { ...(episodeId === undefined ? {} : { activeEpisodeId: episodeId }),
-    episodeTimelines: [], takes: [], takeSelections: [], jobs: [], subtitleDocuments: [] };
+    episodeTimelines: [], takes: [], takeSelections: [], jobs: [], subtitleDocuments: [], episodeOverlays: [] };
 }
 
 /** Only user-editable fields are restored; provider/job records and async inbox results survive undo. */
 export type ProductionBundle<T> = Omit<ProductionState<T>, "jobs" | "takes"> & { timeline: T };
 export function productionBundle<T>(content: ProjectContent<T>): ProductionBundle<T> {
-  const { activeEpisodeId, episodeTimelines, takeSelections, subtitleDocuments } = content.production;
-  return detached({ activeEpisodeId, episodeTimelines, takeSelections, subtitleDocuments, timeline: content.timeline });
+  const { activeEpisodeId, episodeTimelines, takeSelections, subtitleDocuments, episodeOverlays = [] } = content.production;
+  return detached({ activeEpisodeId, episodeTimelines, takeSelections, subtitleDocuments, episodeOverlays, timeline: content.timeline });
 }
 export function restoreProduction<T>(content: ProjectContent<T>, bundle: ProductionBundle<T>): void {
   const { timeline, ...state } = detached(bundle);
   delete content.production.activeEpisodeId;
-  Object.assign(content.production, state);
+  Object.assign(content.production, state, { episodeOverlays: state.episodeOverlays ?? [] });
   content.timeline = timeline;
 }
 
@@ -116,6 +117,7 @@ export function validateProductionState<T>(content: ProjectContent<T>, validateT
     validateTimeline?.(record.timeline, content.assets);
     validateEpisodeTimeline(content, record.episodeId, record.timeline);
   }
+  validateOverlayState(content);
   const takes = byId(p.takes, "镜头候选");
   const jobs = byId(p.jobs, "镜头任务");
   for (const take of takes.values()) {
@@ -254,6 +256,8 @@ export function applyProductionCommand<T>(content: ProjectContent<T>, command: P
       content.timeline = detached(timeline);
       break;
     }
+    case "setEpisodeOverlay":
+      return setEpisodeOverlay(content, command.episodeId, command.document, command.timelineBasis);
     case "setEpisodeSubtitles": {
       assertEpisode(content, command.episodeId);
       validateSubtitleDocument(command.document);
