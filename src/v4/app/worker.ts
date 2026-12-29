@@ -7,7 +7,7 @@ import {
 import {
   compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setVideoAudio, setVideoRetime, setVideoTransition, isRetimed, type TimelineDocument,
 } from "../timeline";
-import { previewFrame, exportMp4, type MediaTools } from "../media";
+import { ExactFramePreviewCache, exportMp4, type MediaTools } from "../media";
 import { prepareProductionComposition } from "./production-composition";
 import { importProjectBatch } from "./import-batch";
 import {WorkerExtras,isExtraRequest} from "./worker-extras";
@@ -34,6 +34,7 @@ let repository: Repo | undefined;
 let directory = "";
 let queue: Promise<unknown> = Promise.resolve();
 const extras=new WorkerExtras();
+const frameCache=new ExactFramePreviewCache();
 let activeRender: { kind: "frame" | "preview" | "export" | "animatic" | "handoff" | "extra"; controller: AbortController } | undefined;
 
 function validateTimeline(timeline: TimelineDocument, assets: readonly ProjectAsset[]): void {
@@ -61,12 +62,15 @@ function snapshotAt(projectId: string, revision: number): Snapshot {
   return snapshot;
 }
 function projectResponse(): WorkerResponse {
-  return { kind: "project", directory, snapshot: current().snapshot() };
+  const snapshot=current().snapshot();
+  frameCache.setScope(snapshot.project.id,snapshot.revision);
+  return { kind: "project", directory, snapshot };
 }
 function stopRender(): void { activeRender?.controller.abort(); }
 
 function replaceRepository(next: Repo, nextDirectory: string): void {
   stopRender();
+  frameCache.clear();
   extras.reset();
   repository?.close();
   repository = next;
@@ -267,7 +271,7 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
       return projectResponse();
     }
     case "close":
-      stopRender();extras.reset();
+      stopRender();frameCache.clear();extras.reset();
       repository?.close();
       repository = undefined;
       directory = "";
@@ -363,7 +367,8 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
       return path;
     };
     if (request.kind === "frame") {
-      await previewFrame(plan, request.frame, resolve, request.outputPath, tools, controller.signal,options);
+      await frameCache.preview({projectId:snapshot.project.id,revision:snapshot.revision,plan,frame:request.frame,
+        resolveMedia:resolve,assets:snapshot.assets,outputPath:request.outputPath,tools,signal:controller.signal,options});
       if (controller.signal.aborted) throw new Error("已取消帧预览。");
       return { kind: "frame", projectId: snapshot.project.id, revision: snapshot.revision, frame: request.frame, path: request.outputPath };
     }

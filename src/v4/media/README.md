@@ -51,3 +51,20 @@ During development, FFmpeg 7.1.6 on the cloud host was exercised with generated 
 - `MediaRenderOptions.overlay?:OverlayPlan` 由已编译 V2 声画计划显式传入，验证当前主时间线依据以及每个叠加素材 SHA。现有 exportMp4/previewFrame 签名不变；单次合成顺序 V1 → 真实叠化 → V2 → 实际 ASS 字幕 → 一次 H.264/AAC。工作图使用 FFmpeg filter script，避免作者关键帧在 Windows 命令长度；不是预先编码基准成片再重复视频编码。音频输入索引在所有画面和 V2 输入之后，V2 不映射任何声音。
 - Settled preview 用同一实际源帧/叠化贡献者、V2 关键帧像素/alpha 和最终字幕时间戳。发布前重新确认原 V2 素材，过期计划拒绝。
 - composite.test.ts 真实组合验收：4 秒/120 帧，主轨叠化 top luma [66,68,72,97,122,148,150,160,162]，V2 红色实际像素 (252,0,0) 含源音频但原 AAC 解码样本与无 V2/字幕的对照完全一致，中文字实际白色 glyph 绘制在红色 V2 上且预览同帧匹配。另验两遍响度与叠化/V2/字幕同时启用、过期叠加拒绝；不虚称多层重叠、动态缩放、旋转、音频变速或真实模型调用。
+
+### 精确定位帧内存 LRU（仅基础画面和实际叠化）
+
+[Kdenlive 局部预览缓存](https://docs.kdenlive.org/en/tips_and_tricks/tips_and_tricks/timeline_preview_rendering.html) 把渲染后的预览缓存与源代理区分；
+[GStreamer seeking](https://gstreamer.freedesktop.org/documentation/additional/design/seeking.html) 明确区分关键帧近似和准确 seek。
+这里不更改时间轴、采样、解码、播放或导出引擎，仅复用已通过原预览解码器校验的 PNG。
+`ExactFramePreviewCache` 以工程、修订、输出帧、完整渲染依据、工具和实际相关源文件身份为键，
+初次或 stat 变化时按登记 SHA256/字节数重新核验，命中也必须核对当前真实路径、dev/ino/size/mtimeNs/ctimeNs；
+修改、取消、过期修订不发布结果。命中生成新的原子 PNG 路径和新预览 token，不复用之前的 token。
+默认 24 帧/16 MiB，源身份记录最多 64 个，参数可调整；取消/工程切换清理或拒绝旧上下文。
+字幕及 V2 叠加当前明确跳过缓存（字体及其它依赖不在本缓存支持范围），仍使用原来的准确解码路径。
+
+可选 `node scripts/v4-preview-cache-benchmark.mjs` 复现同一 60 秒/8 镜/混合 CFR 合成素材，
+按无缓存第一次/重复和缓存 miss/hit 顺序测试，各 16 个实际独立解码 marker；报告 JSON 在 `artifacts/v4-benchmark`。
+首次实测 64/64 marker 正确，16/16 缓存命中；无缓存重复 p50 219ms / p95 651ms，缓存重复 p50 7ms / p95 293ms；
+仍高于 150ms 的候选 p95，并非 GUI 延迟。16 个 PNG 112915 Bytes，8 个源身份。
+同机但 OS 缓存/云负载未控制，不声称首次定位加速、实际影片普遍达标或桌面 UI 输入反馈已测。
