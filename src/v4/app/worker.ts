@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { unlink } from "node:fs/promises";
+import { unlink, readFile, copyFile, open } from "node:fs/promises";
 import {
   createProject, openProject, fixtureProjectInput,
   type ProjectRepository, type ProjectAsset, type ProjectCommand,
@@ -8,6 +8,9 @@ import {
   compileTimeline, frameToTick, reorderVideoClips, trimClip, type TimelineDocument,
 } from "../timeline";
 import { importMedia, previewFrame, exportMp4, type MediaTools } from "../media";
+import { currentDirectorProposal } from "../film";
+import { proposeDirector, compileAnimatic } from "../director";
+import { renderAnimatic, type AnimaticInput } from "../animatic";
 import type { Snapshot, WorkerEnvelope, WorkerReply, WorkerRequest, WorkerResponse } from "./contracts";
 
 type Repo = ProjectRepository<TimelineDocument>;
@@ -22,7 +25,7 @@ const emptyTimeline = (): TimelineDocument => ({
 let repository: Repo | undefined;
 let directory = "";
 let queue: Promise<unknown> = Promise.resolve();
-let activeRender: { kind: "frame" | "preview" | "export"; controller: AbortController } | undefined;
+let activeRender: { kind: "frame" | "preview" | "export" | "animatic"; controller: AbortController } | undefined;
 
 function validateTimeline(timeline: TimelineDocument, assets: readonly ProjectAsset[]): void {
   const plan = compileTimeline(timeline);
@@ -76,8 +79,9 @@ function adoptedTimeline(snapshot: Snapshot, shotId: string, assetId: string): T
   if (existing >= 0) {
     clips[existing] = adopted;
   } else {
-    const shotIndex = snapshot.shots.findIndex((shot) => shot.id === shotId);
-    const later = clips.findIndex((clip) => snapshot.shots.findIndex((shot) => shot.id === clip.id) > shotIndex);
+    const order = currentDirectorProposal(snapshot.film)?.shots ?? snapshot.shots;
+    const shotIndex = order.findIndex((shot) => shot.id === shotId);
+    const later = clips.findIndex((clip) => order.findIndex((shot) => shot.id === clip.id) > shotIndex);
     clips.splice(later < 0 ? clips.length : later, 0, adopted);
   }
   let cursor = 0;
@@ -107,6 +111,33 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
     case "renameProject":
       command = edit;
       break;
+    case "setFilmOutline":
+    case "adoptDirectorProposal":
+    case "adoptAssetCandidate":
+      command = edit;
+      break;
+    case "proposeDirector": {
+      const outline = snapshot.film.outline;
+      if (!outline || outline.scriptRevision !== snapshot.film.scriptRevision) throw new Error("请确认当前剧本的故事节拍。");
+      command = { type: "addDirectorProposal", proposal: proposeDirector(outline, { id: randomUUID(), frameRate: snapshot.timeline.frameRate }) };
+      break;
+    }
+    case "adjustProposal": {
+      const prior = snapshot.film.proposals.find(item => item.id === edit.proposalId);
+      const outline = snapshot.film.outline;
+      if (!prior || !outline || prior.outlineId !== outline.id || prior.scriptRevision !== snapshot.film.scriptRevision || !prior.shots.some(shot => shot.id === edit.shotId)) throw new Error("导演计划已过期。");
+      const proposal = { ...prior, id: randomUUID(), shots: prior.shots.map(shot => shot.id === edit.shotId ? { ...shot, durationTick: edit.durationTick } : shot) };
+      compileAnimatic(outline, proposal, snapshot.timeline.frameRate);
+      command = { type: "addDirectorProposal", proposal };
+      break;
+    }
+    case "addAssetCandidate": {
+      const outline = snapshot.film.outline;
+      if (!outline || outline.scriptRevision !== snapshot.film.scriptRevision) throw new Error("请确认当前剧本的故事节拍。");
+      if (!snapshot.assets.some(asset => asset.id === edit.assetId && asset.kind === "image")) throw new Error("请选择导入的参考图片。");
+      command = { type: "addAssetCandidate", candidate: { id: randomUUID(), entityId: edit.entityId, assetId: edit.assetId, scriptRevision: snapshot.film.scriptRevision, outlineId: outline.id, role: "primary" } };
+      break;
+    }
     case "addScene": {
       const episode = snapshot.episodes[0];
       if (!episode) throw new Error("工程缺少分集。");
@@ -167,12 +198,32 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
       return repository ? projectResponse() : { kind: "closed" };
     case "edit":
       return editProject(request);
+    case "importScript": {
+      const repo = current();
+      snapshotAt(request.projectId, request.revision);
+      const bytes = await readFile(request.path);
+      const scriptText = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      repo.execute({ expectedRevision: request.revision, operationId: randomUUID(), command: { type: "editScript", scriptText } });
+      return projectResponse();
+    }
+    case "reference": {
+      const snapshot = snapshotAt(request.projectId, request.revision);
+      if (!snapshot.assets.some(asset => asset.id === request.assetId && asset.kind === "image")) throw new Error("参考图片不存在。");
+      const source = current().resolveAssetPath(request.assetId);
+      const file = await open(source, "r");
+      const head = Buffer.alloc(8);
+      try { await file.read(head, 0, head.length, 0); } finally { await file.close(); }
+      const mime = head.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])) ? "image/png" : head[0] === 255 && head[1] === 216 ? "image/jpeg" : null;
+      if (!mime) throw new Error("参考图片格式不支持。");
+      await copyFile(source, request.outputPath);
+      return { kind: "reference", projectId: snapshot.project.id, revision: snapshot.revision, assetId: request.assetId, path: request.outputPath, mime };
+    }
     case "import": {
       const target = current();
       let snapshot = snapshotAt(request.projectId, request.revision);
       for (const path of request.paths) {
         const imported = await importMedia(path, directory, tools);
-        if (imported.kind !== "video") throw new Error("基础版仅导入视频素材。");
+        if (request.mediaKind === "reference" ? imported.kind !== "image" : imported.kind !== "video") throw new Error("请导入所选类型的本地素材。");
         const { id, kind, name, relativePath, sha256, byteLength, durationTick } = imported;
         snapshot = target.execute({
           expectedRevision: snapshot.revision, operationId: randomUUID(),
@@ -232,6 +283,52 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
   }
 }
 
+async function animatic(request: Extract<WorkerRequest, { kind: "animatic" }>): Promise<WorkerResponse> {
+  await queue.catch(() => {});
+  const snapshot = snapshotAt(request.projectId, request.revision);
+  const outline = snapshot.film.outline;
+  const proposal = snapshot.film.proposals.find(item => item.id === snapshot.film.adoptedProposalId);
+  if (!outline || !proposal || proposal.outlineId !== outline.id || proposal.scriptRevision !== snapshot.film.scriptRevision || outline.scriptRevision !== snapshot.film.scriptRevision) throw new Error("请采用当前故事节拍的导演计划。");
+  compileAnimatic(outline, proposal, snapshot.timeline.frameRate);
+  if (activeRender) {
+    if (activeRender.kind === "frame") activeRender.controller.abort();
+    else throw new Error("正在渲染，完成或取消后再试。");
+  }
+  const controller = new AbortController();
+  const job = { kind: "animatic" as const, controller };
+  activeRender = job;
+  const repo = current();
+  try {
+    const paths = new Map<string,string>();
+    const input: AnimaticInput = { frameRate: snapshot.timeline.frameRate, width: snapshot.timeline.width, height: snapshot.timeline.height,
+      shots: proposal.shots.map(shot => {
+        const reference = shot.referenceEntityIds.map(entityId => {
+          const adoption = snapshot.film.adoptions.find(item => item.entityId === entityId && item.role === "primary");
+          const candidate = snapshot.film.candidates.find(item => item.id === adoption?.candidateId && item.outlineId === outline.id && item.scriptRevision === snapshot.film.scriptRevision);
+          const asset = snapshot.assets.find(item => item.id === candidate?.assetId && item.kind === "image");
+          return asset;
+        }).find(asset => asset !== undefined);
+        if (reference) paths.set(reference.id, repo.resolveAssetPath(reference.id));
+        return { sceneId: shot.sceneId, shotId: shot.id, durationTick: shot.durationTick,
+          dialogue: shot.lines.map(line => ({ speakerId: line.speakerId, text: line.text })),
+          ...(reference ? { reference: { assetId: reference.id, sha256: reference.sha256 } } : {}) };
+      }) };
+    const issues = await repo.verifyAssets();
+    if (issues.some(issue => paths.has(issue.assetId))) throw new Error("参考素材校验失败。");
+    const output = await renderAnimatic(input, id => {
+      const path = paths.get(id);
+      if (!path) throw new Error("参考素材不存在。");
+      return path;
+    }, request.outputPath, tools, controller.signal);
+    if (controller.signal.aborted) throw new Error("已取消故事卷预演。");
+    return { kind: "animatic", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path,
+      receipt: { basisDigest: output.basisDigest, shots: output.shots, audio: output.audio } };
+  } finally {
+    if (activeRender === job) activeRender = undefined;
+    if (controller.signal.aborted) await unlink(request.outputPath).catch(() => {});
+  }
+}
+
 const port = process.parentPort;
 if (!port) throw new Error("必须从 Electron utilityProcess 启动。");
 port.on("message", ({ data }: { data: WorkerEnvelope }) => {
@@ -241,6 +338,8 @@ port.on("message", ({ data }: { data: WorkerEnvelope }) => {
   if (request.kind === "cancelRender") {
     stopRender();
     result = Promise.resolve({ kind: "cancelled" });
+  } else if (request.kind === "animatic") {
+    result = animatic(request);
   } else if (request.kind === "frame" || request.kind === "preview" || request.kind === "export") {
     result = render(request);
   } else {

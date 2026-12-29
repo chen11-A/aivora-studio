@@ -73,13 +73,25 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       break;
     case "import": {
       const selected = await dialog.showOpenDialog(win, {
-        title: "导入本地视频", properties: ["openFile", "multiSelections"],
-        filters: [{ name: "视频", extensions: ["mp4", "mov", "mkv", "webm", "avi", "m4v"] }],
+        title: request.mediaKind === "reference" ? "导入参考图片" : "导入本地视频", properties: ["openFile", "multiSelections"],
+        filters: request.mediaKind === "reference" ? [{ name: "参考图片", extensions: ["png", "jpg", "jpeg"] }] : [{ name: "视频", extensions: ["mp4", "mov", "mkv", "webm", "avi", "m4v"] }],
       });
       if (selected.canceled || !selected.filePaths.length) return { kind: "cancelled" };
-      response = await send({ kind: "import", projectId: request.projectId, revision: request.revision, paths: selected.filePaths });
+      response = await send({ kind: "import", projectId: request.projectId, revision: request.revision, paths: selected.filePaths, mediaKind: request.mediaKind });
       break;
     }
+    case "importScript": {
+      const selected = await dialog.showOpenDialog(win, { title: "导入 UTF-8 剧本", properties: ["openFile"], filters: [{ name: "文本", extensions: ["txt", "md"] }] });
+      if (selected.canceled || !selected.filePaths[0]) return { kind: "cancelled" };
+      response = await send({ ...request, path: selected.filePaths[0] });
+      break;
+    }
+    case "reference":
+      response = await send({ ...request, outputPath: join(previewRoot, randomUUID()) });
+      break;
+    case "animatic":
+      response = await send({ ...request, outputPath: join(previewRoot, `${randomUUID()}.mp4`) });
+      break;
     case "edit":
       response = await send(request);
       break;
@@ -111,6 +123,12 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   } else if (response.kind === "closed") {
     activeDirectory = undefined;
     invalidatePreviews();
+  } else if (response.kind === "reference") {
+    const { path, mime, ...rest } = response;
+    return { ...rest, url: publishPreview(path, mime) };
+  } else if (response.kind === "animatic") {
+    const { path, ...rest } = response;
+    return { ...rest, url: publishPreview(path, "video/mp4") };
   } else if (response.kind === "frame" || response.kind === "preview") {
     const { path, ...rest } = response;
     return { ...rest, url: publishPreview(path, response.kind === "frame" ? "image/png" : "video/mp4") };
