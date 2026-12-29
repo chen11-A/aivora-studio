@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { compileTimeline, frameToTick, ticksToSeconds } from "../timeline";
 import type { DesktopRequest, DesktopResponse, RevisionEdit, Snapshot } from "../app/contracts";
 import { Editor } from "./Editor";
+import { acceptsFrame, acceptsRender } from "./render-identity";
 
 const stages = ["剧本", "角色场景", "分镜", "剪辑"] as const;
 type Project = { directory: string; snapshot: Snapshot };
@@ -105,7 +106,7 @@ export function App() {
 
   function edit(command: RevisionEdit, description: string) {
     if (!latest.current) return;
-    void act({ kind: "edit", revision: latest.current.snapshot.revision,
+    void act({ kind: "edit", projectId: latest.current.snapshot.project.id, revision: latest.current.snapshot.revision,
       operationId: crypto.randomUUID(), edit: command }, description);
   }
 
@@ -124,9 +125,8 @@ export function App() {
     setPreview(undefined);
     setFailed(false);
     try {
-      const result = await window.aivoraV4.request({ kind: "frame", revision: at.snapshot.revision, frame: clamped });
-      if (result.kind !== "frame" || ticket !== frameRequest.current ||
-          latest.current?.snapshot.revision !== result.revision || latest.current.directory !== at.directory) return;
+      const result = await window.aivoraV4.request({ kind: "frame", projectId: at.snapshot.project.id, revision: at.snapshot.revision, frame: clamped });
+      if (result.kind !== "frame" || !acceptsFrame(latest.current?.snapshot, result, ticket, frameRequest.current)) return;
       setPreview({ url: result.url, revision: result.revision, frame: result.frame });
       setStatus(`实际解码帧 ${result.frame + 1} · 修订 ${result.revision}`);
     } catch (error) {
@@ -144,17 +144,16 @@ export function App() {
     setRendering(kind === "preview" ? "生成整集预览" : "导出 MP4");
     setFailed(false);
     try {
-      const result = await window.aivoraV4.request({ kind, revision: at.snapshot.revision });
-      const isCurrent = latest.current?.directory === at.directory &&
-        latest.current.snapshot.revision === at.snapshot.revision;
+      const result = await window.aivoraV4.request({ kind, projectId: at.snapshot.project.id, revision: at.snapshot.revision });
       if (result.kind === "preview") {
-        if (isCurrent) {
+        if (acceptsRender(latest.current?.snapshot, result)) {
           setPreview({ url: result.url, revision: result.revision });
           setStatus(`整集预览完成 · 修订 ${result.revision} · ${ticksToSeconds(result.durationTick).toFixed(3)} 秒`);
         } else {
           setStatus(`修订 ${result.revision} 的预览已过期，未覆盖当前画面。`);
         }
       } else if (result.kind === "export") {
+        const isCurrent = acceptsRender(latest.current?.snapshot, result);
         setStatus(`MP4 已导出 · 修订 ${result.revision}${isCurrent ? "" : "（先前版本）"} · ${ticksToSeconds(result.durationTick).toFixed(3)} 秒：${result.path}`);
       } else if (result.kind === "cancelled") {
         setStatus("导出已取消。");
@@ -224,7 +223,7 @@ export function App() {
                 <button disabled={!!activity || !sceneTitle.trim()} onClick={() => { edit({ type: "addScene", title: sceneTitle }, "添加场次"); setSceneTitle(""); }}>添加场次</button></div>
             </section>
             <section className="panel"><div className="row between"><h2>本地视频 <span>{assetCount}</span></h2>
-              <button className="primary" disabled={!!activity} onClick={() => void act({ kind: "import", revision: snapshot.revision }, "导入视频")}>导入视频</button></div>
+              <button className="primary" disabled={!!activity} onClick={() => void act({ kind: "import", projectId: snapshot.project.id, revision: snapshot.revision }, "导入视频")}>导入视频</button></div>
               {snapshot.assets.map(asset => <div className="list-item" key={asset.id}><span className="asset-icon">▶</span><div><strong title={asset.name}>{asset.name}</strong><small>{asset.durationTick !== undefined ? ticksToSeconds(asset.durationTick).toFixed(3) + " 秒" : "未探测时长"} · {(asset.byteLength / 1024 / 1024).toFixed(2)} MB</small></div></div>)}
               {!assetCount && <p className="hint">请选择电脑上的视频文件。</p>}
               <p className="hint">当前基础版不提供角色或场景 AI 生图；只管理本地媒体和场次。</p>

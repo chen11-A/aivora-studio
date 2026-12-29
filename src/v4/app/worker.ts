@@ -43,9 +43,9 @@ function current(): Repo {
   if (!repository) throw new Error("请先打开或创建工程。");
   return repository;
 }
-function snapshotAt(revision: number): Snapshot {
+function snapshotAt(projectId: string, revision: number): Snapshot {
   const snapshot = current().snapshot();
-  if (snapshot.revision !== revision) throw new Error("工程已发生变化，请刷新后重试。");
+  if (snapshot.project.id !== projectId || snapshot.revision !== revision) throw new Error("工程已发生变化，请刷新后重试。");
   return snapshot;
 }
 function projectResponse(): WorkerResponse {
@@ -91,7 +91,7 @@ function adoptedTimeline(snapshot: Snapshot, shotId: string, assetId: string): T
 
 function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerResponse {
   const repository = current();
-  const snapshot = snapshotAt(request.revision);
+  const snapshot = snapshotAt(request.projectId, request.revision);
   const edit = request.edit;
   if (edit.type === "undo") {
     repository.undo(request.revision, request.operationId);
@@ -169,7 +169,7 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
       return editProject(request);
     case "import": {
       const target = current();
-      let snapshot = snapshotAt(request.revision);
+      let snapshot = snapshotAt(request.projectId, request.revision);
       for (const path of request.paths) {
         const imported = await importMedia(path, directory, tools);
         if (imported.kind !== "video") throw new Error("基础版仅导入视频素材。");
@@ -189,7 +189,7 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
 async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview" | "export" }>): Promise<WorkerResponse> {
   // Capture a complete immutable plan and resolved source paths after earlier edits.
   await queue.catch(() => {});
-  const snapshot = snapshotAt(request.revision);
+  const snapshot = snapshotAt(request.projectId, request.revision);
   const plan = compileTimeline(snapshot.timeline);
   if (!plan.videoSpans.length || !plan.totalFrames) throw new Error("请先采用至少一个视频镜头。");
   if (activeRender) {
@@ -201,28 +201,28 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
   activeRender = job;
   const target = current();
   try {
-  const paths = new Map<string, string>();
-  for (const span of [...plan.videoSpans, ...plan.audioSpans]) {
-    if (!paths.has(span.assetId)) paths.set(span.assetId, target.resolveAssetPath(span.assetId));
-  }
-  const resolve = (id: string): string => {
-    const path = paths.get(id);
-    if (!path) throw new Error("渲染素材引用不存在。");
-    return path;
-  };
+    const paths = new Map<string, string>();
+    for (const span of [...plan.videoSpans, ...plan.audioSpans]) {
+      if (!paths.has(span.assetId)) paths.set(span.assetId, target.resolveAssetPath(span.assetId));
+    }
+    const resolve = (id: string): string => {
+      const path = paths.get(id);
+      if (!path) throw new Error("渲染素材引用不存在。");
+      return path;
+    };
     if (request.kind === "frame") {
       await previewFrame(plan, request.frame, resolve, request.outputPath, tools, controller.signal);
       if (controller.signal.aborted) throw new Error("已取消帧预览。");
-      return { kind: "frame", revision: snapshot.revision, frame: request.frame, path: request.outputPath };
+      return { kind: "frame", projectId: snapshot.project.id, revision: snapshot.revision, frame: request.frame, path: request.outputPath };
     }
     // Integrity is checked for all referenced assets, not stale or unused candidates.
     const issues = await target.verifyAssets();
     if (issues.some(issue => paths.has(issue.assetId))) throw new Error("工程素材校验发现问题，请检查原始素材是否完整。");
     const output = await exportMp4(plan, resolve, request.outputPath, tools, controller.signal);
     if (request.kind === "preview") {
-      return { kind: "preview", revision: snapshot.revision, path: output.path, durationTick: output.probe.durationTick };
+      return { kind: "preview", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path, durationTick: output.probe.durationTick };
     }
-    return { kind: "export", revision: snapshot.revision, path: output.path,
+    return { kind: "export", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path,
       durationTick: output.probe.durationTick, sha256: output.sha256 };
   } finally {
     if (activeRender === job) activeRender = undefined;
@@ -252,3 +252,6 @@ port.on("message", ({ data }: { data: WorkerEnvelope }) => {
     (error: unknown) => reply({ id, ok: false, error: error instanceof Error ? error.message : String(error) }),
   );
 });
+
+// Accept requests only after all imports and the message listener are ready.
+port.postMessage({ ready: true });

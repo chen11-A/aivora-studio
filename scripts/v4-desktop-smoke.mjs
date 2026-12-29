@@ -100,16 +100,17 @@ try {
     await page.screenshot({ path: join(evidence, "v4-editor.png") });
     await page.getByRole("button", { name: "导出 MP4" }).click();
     await page.getByRole("status").filter({ hasText: "MP4 已导出" }).waitFor({ timeout: 120000 });
-    const exported = JSON.parse(run(ffprobe, ["-v", "error", "-show_streams", "-show_format", "-of", "json", output]));
+    const exported = JSON.parse(run(ffprobe, ["-v", "error", "-count_frames", "-show_streams", "-show_format", "-of", "json", output]));
     const video = exported.streams.find(stream => stream.codec_type === "video");
     const audio = exported.streams.find(stream => stream.codec_type === "audio");
     assert.equal(video.width, 1920);
     assert.equal(video.height, 1080);
+    assert.equal(Number(video.nb_read_frames), 144, "实际解码帧数必须是四个 36 帧镜头");
     assert.ok(Math.abs(Number(exported.format.duration) - 4 * duration) < 0.08,
       `成片时长错误: ${exported.format.duration}`);
     assert.ok(audio, "原生音轨须保留");
     assert.ok((await readFile(output)).length > 1000);
-    console.log(JSON.stringify({ ok: true, output, frames: video.nb_frames,
+    console.log(JSON.stringify({ ok: true, output, frames: video.nb_read_frames,
       duration: exported.format.duration, audioCodec: audio.codec_name, screenshot: join(evidence, "v4-editor.png") }));
   } finally {
     await app.close();

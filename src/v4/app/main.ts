@@ -77,7 +77,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
         filters: [{ name: "视频", extensions: ["mp4", "mov", "mkv", "webm", "avi", "m4v"] }],
       });
       if (selected.canceled || !selected.filePaths.length) return { kind: "cancelled" };
-      response = await send({ kind: "import", revision: request.revision, paths: selected.filePaths });
+      response = await send({ kind: "import", projectId: request.projectId, revision: request.revision, paths: selected.filePaths });
       break;
     }
     case "edit":

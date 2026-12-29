@@ -1,40 +1,60 @@
 import { utilityProcess, type UtilityProcess } from "electron";
 import { randomUUID } from "node:crypto";
-import type { WorkerReply, WorkerRequest, WorkerResponse } from "./contracts";
+import type { WorkerEvent, WorkerRequest, WorkerResponse } from "./contracts";
 
 type Pending = { resolve(value: WorkerResponse): void; reject(error: Error): void };
 
 export class WorkerClient {
   private child: UtilityProcess | undefined;
+  private ready: Promise<void> | undefined;
   private readonly pending = new Map<string, Pending>();
   private stopping = false;
   constructor(private readonly entry: string, private readonly env: NodeJS.ProcessEnv) {}
   get connected(): boolean { return this.child !== undefined; }
 
-  async request(request: WorkerRequest): Promise<WorkerResponse> {
-    if (this.stopping) throw new Error("后端正在关闭。");
-    if (!this.child) {
-      const child = utilityProcess.fork(this.entry, [], {
-        env: this.env, serviceName: "AIVORA v4 local project worker", stdio: "pipe",
-      });
-      this.child = child;
-      child.stdout?.on("data", (chunk: Buffer) => process.stdout.write(chunk));
-      child.stderr?.on("data", (chunk: Buffer) => process.stderr.write(chunk));
-      child.on("message", (reply: WorkerReply) => {
-        const pending = this.pending.get(reply.id);
+  private start(): Promise<void> {
+    const child = utilityProcess.fork(this.entry, [], {
+      env: this.env, serviceName: "AIVORA v4 local project worker", stdio: "pipe",
+    });
+    this.child = child;
+    child.stdout?.on("data", (chunk: Buffer) => process.stdout.write(chunk));
+    child.stderr?.on("data", (chunk: Buffer) => process.stderr.write(chunk));
+    return new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        child.kill();
+        reject(new Error("工程后端启动超时，请重新打开工程。"));
+      }, 10000);
+      child.on("message", (event: WorkerEvent) => {
+        if ("ready" in event) {
+          clearTimeout(timeout);
+          resolve();
+          return;
+        }
+        const pending = this.pending.get(event.id);
         if (!pending) return;
-        this.pending.delete(reply.id);
-        if (reply.ok) pending.resolve(reply.response);
-        else pending.reject(new Error(reply.error));
+        this.pending.delete(event.id);
+        if (event.ok) pending.resolve(event.response);
+        else pending.reject(new Error(event.error));
       });
       child.on("exit", (code) => {
-        if (this.child === child) this.child = undefined;
-        for (const pending of this.pending.values()) {
-          pending.reject(new Error(`工程后端已经退出（${code}），请从已保存工程恢复。`));
+        clearTimeout(timeout);
+        const error = new Error(`工程后端已经退出（${code}），请从已保存工程恢复。`);
+        reject(error);
+        if (this.child === child) {
+          this.child = undefined;
+          this.ready = undefined;
         }
+        for (const pending of this.pending.values()) pending.reject(error);
         this.pending.clear();
       });
-    }
+    });
+  }
+
+  async request(request: WorkerRequest): Promise<WorkerResponse> {
+    if (this.stopping) throw new Error("后端正在关闭。");
+    if (!this.child) this.ready = this.start();
+    await this.ready;
+    if (!this.child || this.stopping) throw new Error("后端未就绪。");
     const id = randomUUID();
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
