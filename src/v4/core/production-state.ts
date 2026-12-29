@@ -1,4 +1,6 @@
 import { currentAssetCandidates, currentDirectorProposal } from "../film";
+import { compileTimeline,type TimelineDocument } from "../timeline";
+import { stageGuideBasis } from "../stage-export";
 import { byId } from "../film/validation";
 import { validateSubtitleDocument } from "../subtitles";
 import { canonicalJson, detached } from "./json";
@@ -70,6 +72,8 @@ function sameBasis(a: ShotBasis, b: ShotBasis): boolean {
 
 function validateTake<T>(content: ProjectContent<T>, take: ShotTake): void {
   label(take.id, "镜头候选 ID");
+  if(take.staleReason!==undefined)label(take.staleReason,"过期候选原因");
+  if(take.stageGuide!==undefined&&!/^[a-f0-9]{64}$/.test(take.stageGuide.basisSha256))throw Error("舞台指导依据摘要无效。");
   validateBasisShape(take);
   const asset = content.assets.find((entry) => entry.id === take.assetId);
   if (!asset || asset.kind !== "video") throw new Error("镜头候选必须指向已登记视频。");
@@ -290,6 +294,9 @@ export function applyProductionCommand<T>(content: ProjectContent<T>, command: P
       const take = p.takes.find((entry) => entry.id === command.takeId);
       if (!take) throw new Error("镜头候选不存在。");
       requireCurrentBasis(content, take); validateTake(content, take);
+      if(take.staleReason)throw Error("该回片已过期，不能直接采用。");
+      if(take.stageGuide&&stageGuideBasis(content.stage,compileTimeline(content.timeline as unknown as TimelineDocument),{startFrame:take.stageGuide.range.startFrame,endFrame:take.stageGuide.range.endFrame},{width:take.stageGuide.options.width,height:take.stageGuide.options.height,revision:take.stageGuide.options.revision})!==take.stageGuide.basisSha256)
+        throw Error("舞台指导依据已变化，不能直接采用旧回片。");
       const selection = p.takeSelections.find((entry) => entry.shotId === take.shotId);
       if (selection?.locked && selection.takeId !== take.id) throw new Error("镜头已锁定。");
       if (command.timeline !== undefined) {

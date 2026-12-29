@@ -19,6 +19,8 @@ export interface ComfyJobDependencies extends ComfyNetworkDependencies{
   readonly mediaTools:MediaTools;
   /** Explicit approval identity; not a generic always-allow UI toggle. */
   readonly approvedJobId:string|null;
+  /** Idempotent local project persistence must finish before the ledger closes a candidate. */
+  readonly persistCandidate?:(value:Extract<ComfyJobResult,{candidate:ComfyCandidate}>)=>Promise<"stale"|void>;
 }
 export interface ComfyCandidate{
   readonly mimeType:"image/png"|"video/mp4";
@@ -197,9 +199,14 @@ export async function pollComfyJob(job:PreparedComfyJob,deps:ComfyJobDependencie
     const bytes=await localRequest(job.instance,deps,"/view?"+query.toString(),"GET",undefined,undefined,MAX_FILE);
     const candidate=await verifyCandidate(job,bytes,deps);
     checkScope(job.instance,deps);
-    const stale=!isCurrent(job,deps)||deps.ledger.find(job.id)?.state==="cancel-requested";
+    let stale=!isCurrent(job,deps)||deps.ledger.find(job.id)?.state==="cancel-requested";
+    let candidateResult:Extract<ComfyJobResult,{candidate:ComfyCandidate}>={kind:stale?"stale":"candidate",jobId:job.id,nativeId:id,candidate};
+    // If the project import fails/crashes, keep the retrievable receipt open. Recovery
+    // re-downloads only this exact output and idempotently persists it, never repeats POST.
+    const persisted=await deps.persistCandidate?.(candidateResult);
+    if(persisted==="stale"){stale=true;candidateResult={...candidateResult,kind:"stale"};}
     if(!deps.ledger.change(job.id,stale?"stale":"candidate",["accepted","cancel-requested","unknown","submitting"]))return result(job,id,"closed","任务结果已处理。");
-    return {kind:stale?"stale":"candidate",jobId:job.id,nativeId:id,candidate};
+    return candidateResult;
   }catch{return result(job,receipt.native_id,"unknown","查询、输出验证或下载未完成；未重提任务。");}
 }
 /** Current official targeted job cancel route only. Older servers' globally
