@@ -35,7 +35,8 @@ export type ComfyJobResult=
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_INPUT=64*1024*1024;
 const safeName=/^[A-Za-z0-9_.-]+$/;
-function scoped(job:PreparedComfyJob,deps:ComfyJobDependencies):ComfyReceipt{
+type ReceiptScope=Pick<ComfyJobDependencies,"ledger"|"currentInstance"|"timeoutMs"|"signal">;
+function scoped(job:PreparedComfyJob,deps:ReceiptScope):ComfyReceipt{
   parsePrepared(job);checkScope(job.instance,deps);
   const receipt=deps.ledger.find(job.id);
   if(!receipt||receipt.scope_json!==canonicalJson(job.instance)||receipt.target_json!==canonicalJson(job.target)||
@@ -209,11 +210,18 @@ export async function pollComfyJob(job:PreparedComfyJob,deps:ComfyJobDependencie
     return candidateResult;
   }catch{return result(job,receipt.native_id,"unknown","查询、输出验证或下载未完成；未重提任务。");}
 }
+function cancelableNativeId(receipt:ComfyReceipt):string|null{
+  return receipt.state==="accepted"&&receipt.native_id&&UUID.test(receipt.native_id)?receipt.native_id:null;
+}
+/** Read-only inspection shares the exact receipt and native-ID checks of cancellation. */
+export function inspectComfyCancellation(job:PreparedComfyJob,deps:ReceiptScope):string|null {
+  return cancelableNativeId(scoped(job,deps));
+}
 /** Current official targeted job cancel route only. Older servers' globally
  * scoped interrupt is never called. Wait for actual history to confirm. */
-export async function cancelComfyJob(job:PreparedComfyJob,deps:ComfyJobDependencies):Promise<ComfyJobResult>{
+export async function cancelComfyJob(job:PreparedComfyJob,deps:ReceiptScope):Promise<ComfyJobResult>{
   job=freezeRequest(job);const receipt=scoped(job,deps);
-  if(!receipt.native_id||!UUID.test(receipt.native_id)||!deps.ledger.change(job.id,"cancel-requested",["accepted"]))return result(job,receipt.native_id,"unknown","无已确认的可取消所属任务；未发全局停止命令。");
+  if(!cancelableNativeId(receipt)||!deps.ledger.change(job.id,"cancel-requested",["accepted"]))return result(job,receipt.native_id,"unknown","无已确认的可取消所属任务；未发全局停止命令。");
   try{
     const raw=z.object({cancelled:z.boolean()}).safeParse(await localJson(job.instance,deps,`/api/jobs/${receipt.native_id}/cancel`,"POST",jsonBody({})));
     return result(job,receipt.native_id,raw.success&&raw.data.cancelled?"cancel-requested":"unknown","已请求本任务定向停止，等待原生历史确认。");

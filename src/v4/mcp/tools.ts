@@ -1,3 +1,4 @@
+import { LocalCancellation, type LocalCancelScope } from "./local-cancel";
 import { LocalExports, type OutputScope } from "./export";
 import { filmEditSchemas, parseFilmEdit, type FilmEdit } from "./film-edit";
 import { prepareBatchReview, projectJobStatus } from "../production/batch-review";
@@ -77,7 +78,7 @@ function editFrom(value: unknown): Edit {
     }
   }
 }
-function projectView(snapshot: ProjectSnapshot<TimelineDocument>) {
+function projectView(snapshot: ProjectSnapshot<TimelineDocument>, localCancel?:LocalCancellation) {
   const plan = compileTimeline(snapshot.timeline);
   // Never expose raw repository, absolute/relative paths, provider records, or credential storage.
   return {
@@ -85,7 +86,7 @@ function projectView(snapshot: ProjectSnapshot<TimelineDocument>) {
     revision: snapshot.revision, canUndo: snapshot.canUndo,
     episodes: snapshot.episodes.map(({ id, title }) => ({ id, title })),
     activeEpisodeId: snapshot.production.activeEpisodeId ?? null,
-    jobs: snapshot.production.jobs.map(projectJobStatus),
+    jobs: snapshot.production.jobs.map(job=>jobView(job,localCancel)),
     scenes: snapshot.scenes.map(({ id, title, episodeId, locationId }) => ({ id, title, episodeId, locationId })),
     shots: snapshot.shots.map(({ id, title, sceneId }) => ({ id, title, sceneId })),
     assets: snapshot.assets.map(({ id, name, kind, durationTick, sha256 }) => ({ id, name, kind, durationTick, sha256 })),
@@ -111,15 +112,24 @@ function projectView(snapshot: ProjectSnapshot<TimelineDocument>) {
   };
 }
 
+function jobView(job:Parameters<typeof projectJobStatus>[0],cancel?:LocalCancellation){
+  const view=projectJobStatus(job);
+  if(!cancel?.covers(job.id))return view;
+  const canCancel=cancel.canCancel(job.id);
+  return {...view,canCancel,cancellationReason:canCancel?"explicit_local_job_authority":"no_current_owned_accepted_receipt"};
+}
+
 function toolResult(data: ObjectValue, error = false) {
   return { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data, isError: error };
 }
 
 export class ProjectTools {
   private readonly exports?: LocalExports;
+  private readonly localCancel?:LocalCancellation;
   private readonly prepares = new Map<string, Prepared>();
   constructor(private readonly repo: ProjectRepository<TimelineDocument>,
-    private readonly projectId: string, private readonly allowEdits: boolean, output?: OutputScope) {
+    private readonly projectId: string, private readonly allowEdits: boolean, output?: OutputScope,cancelScope?:LocalCancelScope) {
+    if(cancelScope)this.localCancel=new LocalCancellation(repo,cancelScope);
     if (output) this.exports = new LocalExports(repo, output, { ffmpegPath: process.env.AIVORA_V4_FFMPEG || "ffmpeg", ffprobePath: process.env.AIVORA_V4_FFPROBE || "ffprobe" });
   }
 
@@ -131,8 +141,11 @@ export class ProjectTools {
     };
     const available: Tool[] = [read,
       { name: "prepare_generation", description: "只读评审当前分集采用的镜头批次。无预算授权、无派发、无费用，不产生任务。", inputSchema: object({ projectId: str, expectedRevision: rev, shotIds: { type:"array",items:textValue(128),minItems:1,maxItems:10000 } }), annotations: { readOnlyHint:true,openWorldHint:false } },
-      { name: "job_status", description: "读取已批准工程中的本地制作任务状态；不能推断远程进度、费用或取消权限。", inputSchema: object({ projectId:str,jobId:str }),annotations: { readOnlyHint:true,openWorldHint:false } },
+      { name: "job_status", description: "读取已批准工程中的本地制作任务状态；不能推断远程进度或费用，取消资格须另有明确本机授权。", inputSchema: object({ projectId:str,jobId:str }),annotations: { readOnlyHint:true,openWorldHint:false } },
     ];
+    if(this.localCancel)available.push(
+      {name:"prepare_cancel_job",description:"只读核对启动时批准的单个本机 Comfy 任务，生成一次用户确认凭据。",inputSchema:object({projectId:str,expectedRevision:rev,jobId:str}),annotations:{readOnlyHint:true,openWorldHint:false}},
+      {name:"cancel_job",description:"用户明确确认后仅对该任务请求定向停止。不可证明已停止，禁止自动重试。",inputSchema:object({projectId:str,expectedRevision:rev,jobId:str,preparationId:str}),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false,idempotentHint:false}});
     if (this.exports) available.push(
       { name: "prepare_export", description: "准备当前版本本地成片导出，可明确选择响度统一，不写文件。", inputSchema: object({ projectId: str, expectedRevision: rev, normalizeAudio: {type:"boolean",default:false} }, ["projectId","expectedRevision"]) },
       { name: "apply_export", description: "用户确认后执行已准备的本地导出，仅写启动时批准的新文件。", inputSchema: object({ projectId: str, expectedRevision: rev, exportId: str }) },
@@ -166,7 +179,7 @@ export class ProjectTools {
     try {
       if (name === "read_project") {
         fields(argumentsValue ?? {}, []);
-        return toolResult(projectView(this.current()));
+        return toolResult(projectView(this.current(),this.localCancel));
       }
       if (name === "prepare_generation") {
         const args = fields(argumentsValue, ["projectId", "expectedRevision", "shotIds"]);
@@ -181,7 +194,17 @@ export class ProjectTools {
         const id = boundedString(args.jobId,128), state=this.current();
         const job=state.production.jobs.find(entry=>entry.id===id);
         if (!job) fail("当前工程没有该制作任务记录。");
-        return toolResult({ projectId:this.projectId, revision:state.revision, ...projectJobStatus(job) });
+        return toolResult({ projectId:this.projectId, revision:state.revision, ...jobView(job,this.localCancel) });
+      }
+      if(this.localCancel&&name==="prepare_cancel_job"){
+        const args=fields(argumentsValue,["projectId","expectedRevision","jobId"]);
+        const state=this.requireScope(args.projectId,args.expectedRevision);
+        return toolResult({projectId:this.projectId,expectedRevision:state.revision,...this.localCancel.prepare(boundedString(args.jobId,128),state.revision)});
+      }
+      if(this.localCancel&&name==="cancel_job"){
+        const args=fields(argumentsValue,["projectId","expectedRevision","jobId","preparationId"]);
+        const state=this.requireScope(args.projectId,args.expectedRevision);
+        return toolResult({projectId:this.projectId,expectedRevision:state.revision,...await this.localCancel.apply(boundedString(args.jobId,128),state.revision,boundedString(args.preparationId,128))});
       }
       if (this.exports && name === "prepare_export") {
         const withNormalization = isObject(argumentsValue) && Object.hasOwn(argumentsValue, "normalizeAudio");

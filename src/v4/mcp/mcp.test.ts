@@ -14,6 +14,9 @@ import { prepareProductionComposition } from "../app/production-composition";
 import { prepareBatchReview } from "../production/batch-review";
 import { measureLoudness } from "../media/loudness";
 import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import { ComfyLedger } from "../comfy";
+import { prepareShotComfy, dispatchShotComfy, recoverShotComfy } from "../production/comfy-shot-job";
 
 type Rpc = { id?: number; result?: {
   protocolVersion?: string; tools?: { name: string }[];
@@ -35,8 +38,8 @@ class Client {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly pending = new Map<number, { resolveValue: (r: Rpc) => void; rejectValue: (e: Error) => void }>();
   private readonly errors: string[] = [];
-  constructor(path: string, id: string, edits = false, output?: string, subtitleFontPath?: string) {
-    this.child = spawn(process.execPath, [entry, "--project", path, "--project-id", id, ...(edits ? ["--allow-edits"] : []), ...(output ? ["--output-directory", output] : [])],
+  constructor(path: string, id: string, edits = false, output?: string, subtitleFontPath?: string, cancel?:{profile:string;jobId:string}) {
+    this.child = spawn(process.execPath, [entry, "--project", path, "--project-id", id, ...(edits ? ["--allow-edits"] : []), ...(output ? ["--output-directory", output] : []), ...(cancel?["--comfy-user-data-directory",cancel.profile,"--allow-local-comfy-cancel-job",cancel.jobId]:[])],
       { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, AIVORA_MCP_TEST_SECRET: "never-send-this-synthetic-secret", AIVORA_V4_SUBTITLE_FONT: subtitleFontPath ?? "" } });
     this.child.stderr.on("data", data => this.errors.push(String(data)));
     this.child.on("error", error => { for (const pending of this.pending.values()) pending.rejectValue(error); });
@@ -220,6 +223,100 @@ describe("actual local MCP child transport", () => {
       expect((await client.call("prepare_generation",{...request,expectedRevision:original.revision+1})).result?.isError).toBe(true);
     }finally{await client.close();}
   });
+
+  it("cancels exactly one launcher-owned accepted local job via actual stdio and existing durable Worker ledger",async()=>{
+    const path=join(folder,"cancel-project"),profile=join(folder,"cancel-profile");await mkdir(profile);
+    const ledger=new ComfyLedger(join(profile,"comfy-jobs.v1.sqlite"));
+    const repo=createProject(path,{projectId,title:"Local cancel fixture",scriptText:"走。",timeline,episodes:[{id:"e1",title:"第一集"}]});
+    let sequence=0;
+    const edit=(command:ProjectCommand<TimelineDocument>)=>repo.execute({expectedRevision:repo.snapshot().revision,operationId:"cancel-fixture-"+(++sequence),command});
+    const scriptRevision=repo.snapshot().film.scriptRevision;
+    edit({type:"setFilmOutline",outline:{id:"o",scriptRevision,entities:[],scenes:[{id:"s",episodeId:"e1",title:"一"}],beats:[{id:"b",kind:"action",sceneId:"s",text:"走。",sourceStart:0,sourceEnd:2}]}});
+    edit({type:"addDirectorProposal",proposal:{id:"p",scriptRevision,outlineId:"o",shots:[{id:"shot",sceneId:"s",title:"走",beatIds:["b"],lines:[],durationTick:240000,referenceEntityIds:[]}]}});
+    edit({type:"adoptDirectorProposal",proposalId:"p"});
+    const graph={
+      "1":{class_type:"CheckpointLoaderSimple",inputs:{ckpt_name:"test.safetensors"}},
+      "2":{class_type:"EmptyLatentImage",inputs:{width:64,height:64,batch_size:1}},
+      "3":{class_type:"VAEDecode",inputs:{samples:["2",0],vae:["1",2]}},
+      "4":{class_type:"CreateVideo",inputs:{images:["3",0],fps:24}},
+      "5":{class_type:"SaveVideo",inputs:{video:["4",0],filename_prefix:"fixture",format:"mp4",codec:"h264"}},
+    };
+    const meta=(python_module:string,required:Record<string,unknown>,output:string[],output_node=false)=>({python_module,input:{required},output,output_node});
+    const video="comfy_extras.nodes_video",metadata={
+      CheckpointLoaderSimple:meta("nodes",{ckpt_name:[["test.safetensors"]]},["MODEL","CLIP","VAE"]),
+      EmptyLatentImage:meta("nodes",{width:["INT"],height:["INT"],batch_size:["INT"]},["LATENT"]),
+      VAEDecode:meta("nodes",{samples:["LATENT"],vae:["VAE"]},["IMAGE"]),
+      CreateVideo:meta(video,{images:["IMAGE"],fps:["FLOAT"]},["VIDEO"]),
+      SaveVideo:meta(video,{video:["VIDEO"],filename_prefix:["STRING"],format:[["mp4"]],codec:[["h264"]]},["VIDEO"],true),
+    };
+    const posts:string[]=[],accepted=new Map<string,unknown>(),stopped=new Set<string>();
+    const server=createServer((req,res)=>{void(async()=>{
+      const url=req.url??"";
+      const json=(value:unknown,status=200)=>{res.writeHead(status,{"Content-Type":"application/json"});res.end(JSON.stringify(value));};
+      if(url==="/system_stats"){json({system:{comfyui_version:"synthetic"},devices:[]});return;}
+      if(url==="/object_info"){json(metadata);return;}
+      if(req.method==="POST"){
+        posts.push(url);
+        if(url==="/prompt"){
+          const parts:Buffer[]=[];for await(const chunk of req)parts.push(Buffer.from(chunk));
+          const payload=JSON.parse(Buffer.concat(parts).toString("utf8"));accepted.set(payload.prompt_id,payload.prompt);json({prompt_id:payload.prompt_id});return;
+        }
+        const match=/^\/api\/jobs\/([^/]+)\/cancel$/.exec(url);
+        if(match&&accepted.has(match[1]!)){stopped.add(match[1]!);json({cancelled:true});return;}
+      }
+      if(url.startsWith("/history/")){
+        const native=url.slice("/history/".length);
+        if(stopped.has(native)){json({[native]:{prompt:[1,native,accepted.get(native)],status:{status_str:"error",completed:false,messages:[["execution_interrupted",{}]]},outputs:{}}});return;}
+        json({});return;
+      }
+      json({},404);
+    })().catch(()=>res.destroy());});
+    await new Promise<void>((done,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",done);});
+    let client:Client|undefined;
+    try{
+      const address=server.address();if(!address||typeof address==="string")throw Error("fixture listener");
+      const instance={origin:"http://127.0.0.1:"+address.port,instanceId:"fixture-local",revision:"1"};
+      const tools={ffmpegPath:"ffmpeg",ffprobePath:"ffprobe"};
+      const prepare=()=>prepareShotComfy(repo,instance,{shotId:"shot",referenceSlots:[],workflow:graph,outputNodeId:"5"},tools);
+      const deps=(id:string)=>({ledger,currentInstance:()=>instance,approvedJobId:id,mediaTools:tools,timeoutMs:2000});
+      const job=await prepare(), other=await prepare();
+      expect((await dispatchShotComfy(repo,job,deps(job.id))).kind).toBe("pending");
+      expect((await dispatchShotComfy(repo,other,deps(other.id))).kind).toBe("pending");
+      const native=ledger.find(job.id)!.native_id!,otherNative=ledger.find(other.id)!.native_id!;
+      const revision=repo.snapshot().revision,args={projectId,expectedRevision:revision,jobId:job.target.targetId};
+      const defaultClient=new Client(path,projectId,true);
+      try{await defaultClient.initialize();expect((await defaultClient.call("prepare_cancel_job",args)).error?.code).toBe(-32602);}
+      finally{await defaultClient.close();}
+      client=new Client(path,projectId,false,undefined,undefined,{profile,jobId:job.target.targetId});
+      await client.initialize();
+      expect((await client.call("job_status",{projectId,jobId:job.target.targetId})).result?.structuredContent).toMatchObject({canCancel:true,providerStatus:"unverified"});
+      expect((await client.call("job_status",{projectId,jobId:other.target.targetId})).result?.structuredContent).toMatchObject({canCancel:false});
+      for(const invalid of [{...args,projectId:"another-project"},{...args,jobId:other.target.targetId},{...args,expectedRevision:revision-1},{...args,origin:instance.origin}])
+        expect((await client.call("prepare_cancel_job",invalid)).result?.isError).toBe(true);
+      expect((await client.call("cancel_job",{...args,preparationId:"not-prepared"})).result?.isError).toBe(true);
+      expect(posts).toEqual(["/prompt","/prompt"]);
+      const stale=(await client.call("prepare_cancel_job",args)).result?.structuredContent;if(!stale)throw Error("missing stale preparation");
+      edit({type:"renameProject",title:"Host revision changed"});
+      expect((await client.call("cancel_job",{...args,preparationId:stale.preparationId})).result?.isError).toBe(true);
+      args.expectedRevision=repo.snapshot().revision;
+      const prep=(await client.call("prepare_cancel_job",args)).result?.structuredContent;if(!prep)throw Error("missing cancellation preparation");
+      expect(prep).toMatchObject({requested:false,jobId:args.jobId});
+      expect(JSON.stringify(prep)).not.toContain(native);expect(JSON.stringify(prep)).not.toContain(instance.origin);
+      expect((await client.call("cancel_job",{...args,jobId:other.target.targetId,preparationId:prep.preparationId})).result?.isError).toBe(true);
+      expect(posts).toEqual(["/prompt","/prompt"]);
+      const applied=await client.call("cancel_job",{...args,preparationId:prep.preparationId});
+      expect(applied.result?.structuredContent).toMatchObject({cancellation:"requested",confirmed:false,canCancel:false});
+      expect((await client.call("cancel_job",{...args,preparationId:prep.preparationId})).result?.isError).toBe(true);
+      expect((await client.call("prepare_cancel_job",args)).result?.isError).toBe(true);
+      expect(posts).toEqual(["/prompt","/prompt","/api/jobs/"+native+"/cancel"]);
+      expect(ledger.find(job.id)?.state).toBe("cancel-requested");expect(ledger.find(other.id)?.state).toBe("accepted");
+      expect(stopped.has(otherNative)).toBe(false);
+      expect(repo.snapshot().production.jobs.find(j=>j.id===args.jobId)?.status).toBe("running");
+      expect((await recoverShotComfy(repo,job.id,deps(job.id))).kind).toBe("cancelled");
+      expect(repo.snapshot().production.jobs.find(j=>j.id===args.jobId)?.status).toBe("cancelled");
+      expect(posts).toEqual(["/prompt","/prompt","/api/jobs/"+native+"/cancel"]);
+    }finally{await client?.close();repo.close();ledger.close();server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));}
+  },30000);
 
   it("exports a real isolated film with explicit output scope and single-use approval", async () => {
     const p = join(folder, "export-project"), out = join(folder, "approved-output");
