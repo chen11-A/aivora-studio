@@ -2,7 +2,7 @@ import { open, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { frameToTick, mapVideoFrame, sourceFrameAtTick, validateAudioOwnership, validateVideoTiming, validateTransitions, type VideoFrameContributor } from "../timeline";
 import {
-  checkAbort, fingerprint, frameTicks, LOCAL_INPUT_OPTIONS, MEDIA_TICKS_PER_SECOND,
+  checkAbort, filterGraphFileArgs, fingerprint, frameTicks, LOCAL_INPUT_OPTIONS, MEDIA_TICKS_PER_SECOND,
   publishNew, runMedia, sampleCeil,
 } from "./process";
 import { probeMedia } from "./probe";
@@ -214,7 +214,7 @@ export async function exportMp4(
       // Avoid the Windows command-line length limit for authored keyframes.
       const script = join(staging, "render.ffgraph");
       await writeFile(script, filters.join(";"), { flag: "wx" });
-      args.push("-filter_complex_script", script);
+      args.push(...await filterGraphFileArgs(tools.ffmpegPath, script, signal));
     } else args.push("-filter_complex", filters.join(";"));
     args.push("-map", "[video]", "-map", "[audio]",
       // Explicit CFR gives the MP4 muxer a nominal final sample duration.

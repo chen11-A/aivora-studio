@@ -3,7 +3,7 @@ import { copyFile, open, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { frameToTick, sourceFrameAtTick, ticksPerFrame, TICKS_PER_SECOND, type RenderPlan } from "../timeline";
 import { probeMedia, type ExportResult, type MediaProbe, type MediaTools, type ResolveMedia } from "../media";
-import { checkAbort, fingerprint, LOCAL_INPUT_OPTIONS, publishNew, runMedia } from "../media/process";
+import { checkAbort, filterGraphFileArgs, fingerprint, LOCAL_INPUT_OPTIONS, publishNew, runMedia } from "../media/process";
 import { compileOverlay, overlayChannelExpression, overlayTimelineBasis, sampleOverlayFrame, type OverlayPlan, type OverlayRenderClip } from "./domain";
 
 type Source = { path: string; probe: MediaProbe; assetId: string; sha256: string };
@@ -170,7 +170,7 @@ export async function renderOverlayMp4(
       `[${graph.outputLabel}]format=yuv420p[video]`].join(";"), { flag: "wx" });
     await runMedia(tools.ffmpegPath, [
       "-hide_banner", "-nostdin", "-v", "error", "-n", "-filter_complex_threads", "1",
-      ...LOCAL_INPUT_OPTIONS, "-i", base, ...graph.args, "-filter_complex_script", script,
+      ...LOCAL_INPUT_OPTIONS, "-i", base, ...graph.args, ...await filterGraphFileArgs(tools.ffmpegPath, script, signal),
       "-map", "[video]", "-map", "0:a:0?", "-r", fps, "-fps_mode", "cfr",
       "-enc_time_base:v", `${plan.frameRate.den}/${plan.frameRate.num}`, "-video_track_timescale", String(TICKS_PER_SECOND),
       "-movie_timescale", String(TICKS_PER_SECOND), "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
@@ -210,7 +210,7 @@ export async function renderOverlayFrame(
       `[${graph.outputLabel}]format=rgb24[video]`].join(";"), { flag: "wx" });
     await runMedia(tools.ffmpegPath, [
       "-hide_banner", "-nostdin", "-v", "error", "-n", "-filter_complex_threads", "1",
-      ...LOCAL_INPUT_OPTIONS, "-i", base, ...graph.args, "-filter_complex_script", script,
+      ...LOCAL_INPUT_OPTIONS, "-i", base, ...graph.args, ...await filterGraphFileArgs(tools.ffmpegPath, script, signal),
       "-map", "[video]", "-frames:v", "1", "-an", "-c:v", "png", "-threads", "1", "-f", "image2", temporary,
     ], signal);
     const file = await open(temporary, "r");

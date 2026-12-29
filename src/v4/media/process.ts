@@ -127,6 +127,22 @@ export async function flushFile(path: string): Promise<void> {
   }
 }
 
+/** FFmpeg 7 deprecated the old explicit script flag; newer builds removed it.
+ * Inspect the selected executable's own help, not its filename or platform.
+ * No retry of the actual render and no graph truncation. */
+export async function filterGraphFileArgs(binary: string, script: string, signal?: AbortSignal): Promise<string[]> {
+  let legacy = false, modern = false, complex = false;
+  await runMedia(binary, ["-hide_banner", "-h", "full"], signal, line => {
+    if (/^\s*-filter_complex(?:\s|$)/.test(line)) complex = true;
+    if (/^\s*-filter_complex_script(?:\s|$)/.test(line)) {
+      legacy = true;
+      if (line.includes("-/filter_complex")) modern = true;
+    }
+  });
+  if (!complex) throw new Error("本地 FFmpeg 未提供复杂滤镜图功能。");
+  return [modern || !legacy ? "-/filter_complex" : "-filter_complex_script", script];
+}
+
 /** Publish only complete validated bytes; a pre-existing output never gets replaced. */
 export async function publishNew(
   path: string,
