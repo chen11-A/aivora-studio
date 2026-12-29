@@ -25,7 +25,7 @@ try{
   await stage("角色场景");await app.evaluate(({dialog},files)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:files});},[long,prior]);await page.getByRole("button",{name:"导入视频",exact:true}).click();await status("导入视频完成");
   await stage("分镜");await page.getByRole("button",{name:"生成本地导演计划"}).click();await status("生成本地导演计划完成");await page.getByRole("button",{name:"采用导演计划",exact:true}).click();await status("采用导演计划完成");
   await page.getByRole("combobox",{name:"对白 采用视频"}).selectOption({label:"prior.mp4"});await status("采用镜头完成");
-  const cards=page.locator(".shot-card");await cards.nth(0).getByText(/^视频候选 /).click();await cards.nth(0).getByRole("button",{name:"锁定镜头",exact:true}).click();await status("锁定镜头完成");
+  const cards=page.locator(".shot-groups .shot-card");await cards.nth(0).getByText(/^视频候选 /).click();await cards.nth(0).getByRole("button",{name:"锁定镜头",exact:true}).click();await status("锁定镜头完成");
   const before=await snapshot();assert.equal(before.production.takes.length,1);assert.equal(before.production.takeSelections[0].locked,true);
   await page.getByText("长视频按镜头分段登记（候选）",{exact:true}).click();await page.getByRole("combobox",{name:"镜头组原片"}).selectOption({label:"group.mp4 · 2.000s"});
   await page.getByRole("checkbox",{name:"登记组镜头 1"}).check();await page.getByRole("checkbox",{name:"登记组镜头 2"}).check();
@@ -42,8 +42,12 @@ try{
   const adopted=await snapshot();assert.deepEqual(adopted.production.takeSelections.find(item=>item.shotId===group[0].shotId),before.production.takeSelections[0]);assert.equal(adopted.production.takeSelections.find(item=>item.shotId===group[1].shotId).takeId,group[1].id);
   // Actual second candidate uses original BLUE source section, not entire 2s source.
   await stage("剪辑");const clips=page.getByTestId("timeline-clips").locator("button");assert.equal(await clips.nth(1).getAttribute("data-output-frames"),"30");
+  // Settle the initial frame first, then decode only the newly requested preview file.
+  await page.getByRole("button",{name:"实际视频",exact:true}).click();
+  await page.waitForFunction(()=>{const im=document.querySelector('img[alt="实际解码预览帧"]');return im?.complete&&im.naturalWidth===640;});
+  const session=(await readdir(profile)).find(name=>name.startsWith("preview-session-"));assert.ok(session);const cache=join(profile,session);const beforeNames=new Set(await readdir(cache));
   const code=page.getByRole("textbox",{name:"主时间码（非丢帧）"});await code.fill("00:00:01:00");await code.press("Enter");await page.waitForFunction(()=>{const im=document.querySelector('img[alt="实际解码预览帧"]');return im?.complete&&im.naturalWidth===640&&im.getAttribute("data-frame")==="30";});
-  const session=(await readdir(profile)).find(name=>name.startsWith("preview-session-"));const cache=join(profile,session);const image=(await readdir(cache)).find(name=>name.endsWith(".png"));assert.ok(image);const pixel=run(ffmpeg,["-v","error","-i",join(cache,image),"-vf","scale=1:1","-frames:v","1","-pix_fmt","rgb24","-f","rawvideo","-"],true);assert.ok(pixel[2]>200&&pixel[0]<30,"adopted candidate decoded blue original segment");
+  const images=(await readdir(cache)).filter(name=>name.endsWith(".png")&&!beforeNames.has(name));assert.equal(images.length,1,"one newly decoded settled preview");const image=images[0];const pixel=run(ffmpeg,["-v","error","-i",join(cache,image),"-vf","scale=1:1","-frames:v","1","-pix_fmt","rgb24","-f","rawvideo","-"],true);assert.ok(pixel[2]>200&&pixel[0]<30,"adopted candidate decoded blue original segment");
   await page.screenshot({path:join(evidence,"adopted-blue-segment.png")});assert.deepEqual(await readFile(long),original,"original bytes unchanged");
   await writeFile(join(evidence,"evidence.json"),JSON.stringify({registrationOneRevision:true,originalPreserved:true,priorLockedUnchanged:true,group:group.map(take=>({sourceInTick:take.sourceInTick,sourceOutTick:take.sourceOutTick})),decodedBlue:true,reopen:true,undo:true},null,2));
   console.log(JSON.stringify({ok:true,groupCount:group.length,reopen:true,undo:true,actualDecodedBlue:true}));
