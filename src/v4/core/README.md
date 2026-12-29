@@ -1,0 +1,38 @@
+# AIVORA v4 Phase 0 — 新工程内核
+
+## 边界
+
+- 只认识 `project.v4.sqlite`（application_id AI40 / schema 1），不扫描、升级或删除 v3 工程。创建只接受空目录，旧文件原样保留。
+- Node 22+ 内建 `node:sqlite`，与目标 Electron 现有依赖一致。选择一个轻量本地事务域，不引入 Redis、ORM 或外部写服务。SQLite WAL、FULL synchronous 和 BEGIN IMMEDIATE 提供本模块必要的单写者/提交恢复行为；不宣称磁盘损坏自动修复，也不把它误作外部 HTTP 或文件操作的 ACID 事务。参考 [WAL](https://www.sqlite.org/wal.html) / [SQLite 事务](https://www.sqlite.org/lang_transaction.html) / [Node SQLite](https://nodejs.org/api/sqlite.html)。
+- Phase 0 元数据规模小，权威内容只有一行 JSON。历史保存正/逆向命令，不为每步历史复制一整个项目。未来用长工程测量写入/历史大小再决定关系表拆分；不可更改公开行为合同。
+- `ProjectRepository<Timeline>` 不理解另一组的时间数学。应用层必须注入时间线编译/素材验证（`TimelineValidator`），这个校验在创建、更新、撤销、恢复前执行。Renderer 仅接收脱离 DB 的快照，不能直写 DB。 `types.ts` 是纯数据类型。
+- 单一统一命令入口保存接受的项目修改、修订、历史和操作收据；相同 ID 同一内容重试返回**最新快照**，不会重放副作用；如果 ID 对应不同请求则拒绝。基准修订冲突不覆盖新数据。应忽略迟到的较低修订 UI 响应。
+- 资产导入由 media worker 处理。DB 只登记 worker 生成的内容寻址标识和实际字节数；登记/定位检查真实文件、字节数、项目相对路径及符号链接边界。 `verifyAssets` 流式再次检查 SHA-256，应用层在预览/输出的媒体输入核验中对实际选中素材的错误作明确处理。Undo 只改引用，不删除原片；缺失/损坏文件仍可重开工程进行诊断。
+- 不存在付费或远程 Provider 路径；外部任务账本、付款授权、远程副作用与人工采用将来单独实现，不混入 Undo。
+
+## 最小接口
+
+```ts
+const repo = createProject(directory, fixtureProjectInput(emptyTimeline), validateTimeline);
+const start = repo.snapshot();
+const saved = repo.execute({
+  expectedRevision: start.revision,
+  operationId: "edit-unique-id",
+  command: { type: "renameProject", title: "新片名" },
+});
+repo.undo(saved.revision, "undo-unique-id");
+repo.close();
+const restored = openProject(directory, validateTimeline);
+```
+
+同一项目的请求与返回要绑定项目会话和单调 revision。多个窗口请求同一实体，Phase 0 采取保守的工程修订冲突；不要静默覆盖或默认合并。
+
+## 证据
+
+独立模块用真实本地 SQLite 和临时磁盘目录运行测试，包含：
+- 一集、两场、四镜，无占位素材；创建/保存/脱离快照/重开。
+- 真实 SQLite 事务中的修订、时间线裁切、撤销重做、分叉、无效引用回滚、收据去重、并发陈旧操作拒绝。
+- 同尺寸错误 SHA、缺文件、拒绝目录外符号链接、保留旧工程文件、拒绝不相关 DB。
+- 子进程在未提交 SQLite 写入时退出；重开仅恢复上一个已提交命令。
+
+素材单测使用合成字节来检验存储，不称为视频解码成功。完整 UI 软件内导入、实际预览/导出、Windows/Linux 安装包验收必须在集成分支使用媒体组实际 fixture 后执行；该模块不 API 消费，不发布。
