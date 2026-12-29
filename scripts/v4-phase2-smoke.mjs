@@ -164,9 +164,11 @@ try{
   // Opt-in with no independent dialogue is a no-op, one transactional Undo.
   const ducking=page.getByRole("checkbox",{name:"对白优先"});
   assert.equal(await ducking.isChecked(),false);
-  await ducking.check();await status("切换对白优先完成");assert.equal(await ducking.isChecked(),true);
+  // Controlled checkbox reflects the committed IPC snapshot, not the immediate DOM click.
+  const waitDucking=enabled=>page.waitForFunction(expected=>{const input=document.querySelector('input[aria-label="对白优先"]');return input?.checked===expected&&!input.disabled;},enabled);
+  await ducking.click();await status("切换对白优先完成");await waitDucking(true);assert.equal(await ducking.isChecked(),true);
   await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");assert.equal(await ducking.isChecked(),false);
-  await ducking.check();await status("切换对白优先完成");
+  await ducking.click();await status("切换对白优先完成");await waitDucking(true);assert.equal(await ducking.isChecked(),true);
   await page.getByRole("button",{name:"关闭工程"}).click();await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
   await page.getByRole("button",{name:"重新打开"}).click();await page.getByRole("textbox",{name:"剧本原文"}).waitFor();
   await stage("剪辑");assert.equal(await page.getByTestId("timeline-clips").getByRole("button").count(),8);assert.equal(await page.getByTestId("audio-track").count(),1);
