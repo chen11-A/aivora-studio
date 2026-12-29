@@ -13,7 +13,7 @@ try{
  run(ffmpeg,["-v","error","-f","lavfi","-i","color=red:s=320x180:r=30:d=1","-f","lavfi","-i","color=blue:s=320x180:r=30:d=1","-filter_complex","[0:v][1:v]concat=n=2:v=1:a=0","-c:v","libx264","-threads","2","-pix_fmt","yuv420p","-r","30","-video_track_timescale","240000",long]);
  run(ffmpeg,["-v","error","-f","lavfi","-i","color=lime:s=320x180:r=30:d=1","-c:v","libx264","-threads","2","-pix_fmt","yuv420p",prior]);
  const original=await readFile(long);
- const rgb=run(ffmpeg,["-v","error","-i",long,"-vf","select=between(n\\,29\\,30),scale=1:1","-vsync","0","-pix_fmt","rgb24","-f","rawvideo","-threads","1","-"],true);assert.equal(rgb.length,6);assert.ok(rgb[0]>200&&rgb[2]<30&&rgb[3]<30&&rgb[5]>200,"actual source has cut at 1 second");
+ const rgb=run(ffmpeg,["-v","error","-i",long,"-vf","select=between(n\\,29\\,30),scale=1:1","-fps_mode","passthrough","-pix_fmt","rgb24","-f","rawvideo","-threads","1","-"],true);assert.equal(rgb.length,6);assert.ok(rgb[0]>200&&rgb[2]<30&&rgb[3]<30&&rgb[5]>200,"actual source has cut at 1 second");
  const app=await electron.launch({args:["--use-angle=swiftshader",resolve("out-v4/main/index.js")],env:{...process.env,AIVORA_V4_USER_DATA:profile,AIVORA_V4_FFMPEG:ffmpeg,AIVORA_V4_FFPROBE:ffprobe},timeout:60000});
  try{
   const page=await app.firstWindow();page.setDefaultTimeout(60000);

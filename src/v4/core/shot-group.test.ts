@@ -30,7 +30,7 @@ describe("manually reviewed multi-shot source through real SQLite and imported m
       "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", "-r", "30", "-video_track_timescale", "240000", source]);
     const rgb = join(root, "cut.rgb");
     await runMedia(tools.ffmpegPath, ["-v", "error", "-i", source, "-vf", "select=between(n\\,29\\,30),scale=1:1",
-      "-vsync", "0", "-pix_fmt", "rgb24", "-f", "rawvideo", "-threads", "1", rgb]);
+      "-fps_mode", "passthrough", "-pix_fmt", "rgb24", "-f", "rawvideo", "-threads", "1", rgb]);
     const pixels = await readFile(rgb);
     expect(pixels.length).toBe(6);
     expect(pixels[0]).toBeGreaterThan(200); expect(pixels[2]).toBeLessThan(30);
