@@ -22,7 +22,7 @@ pnpm package:dir       # 当前电脑的独立未签名开发候选目录
 pnpm package:installer # 当前平台开发候选安装包；不发布、不覆盖 v3
 ```
 
-实际媒体处理需要用户独立安装 FFmpeg 和 FFprobe，具有 H.264、AAC、libass 和 loudnorm 能力。可以使用系统 PATH，或明确指定 `AIVORA_V4_FFMPEG`/`AIVORA_V4_FFPROBE`。开发候选不重新分发第三方 FFmpeg 二进制，直至对应源码及全部外部库分发闭环完成审查。字体包含 OFL 许可的 Noto Sans CJK 和许可证。本项目不向开发候选包自动附加音乐。
+实际媒体处理需要用户独立安装 FFmpeg 和 FFprobe，具有 H.264、AAC、libass 和 loudnorm 能力。可以使用系统 PATH，或明确指定 `AIVORA_V4_FFMPEG`/`AIVORA_V4_FFPROBE`。首次打开软件后，可在「模型设置 → 本地媒体工具 → 检查本地媒体工具」实测编码、探测、滤镜以及自动调整音量所需的实际响度测量；检查通过才保存明确选择的路径。开发候选不重新分发第三方 FFmpeg 二进制，直至对应源码及全部外部库分发闭环完成审查。字体包含 OFL 许可的 Noto Sans CJK 和许可证。本项目不向开发候选包自动附加音乐。
 
 MCP 本地入口：`pnpm v4:mcp-build`（需 Node 22+ 的 node:sqlite）。见 `src/v4/mcp/README.md`；按用户明确授权的工程和目录启动，默认只读，不提供任意文件、Shell、网络或付费生成旁路。
 

@@ -50,6 +50,26 @@ try {
     const page = await app.firstWindow();
     page.setDefaultTimeout(60000);
     await page.getByRole("heading", { name: "从剧本到成片" }).waitFor();
+    // Test the actual settings/IPC path before project creation, with no persistent tool changes.
+    await page.getByRole("button", { name: "模型设置" }).click();
+    await page.getByText("本地媒体工具（外部 FFmpeg）", { exact: true }).click();
+    const suffix = process.platform === "win32" ? ".exe" : "";
+    await app.evaluate(({ dialog }, paths) => {
+      let index = 0;
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [paths[index++]] });
+    }, [join(root, "missing", "ffmpeg" + suffix), join(root, "missing", "ffprobe" + suffix)]);
+    await page.getByRole("button", { name: "选择 FFmpeg / FFprobe" }).click();
+    const doctor = page.getByTestId("media-doctor");
+    await doctor.getByText("未找到本地媒体工具，请安装或选择 FFmpeg 和 FFprobe。", { exact: true }).waitFor();
+    await assert.rejects(readFile(join(root, "isolated-v4", "media-tools.v1.json")), { code: "ENOENT" });
+    await page.getByRole("button", { name: "检查本地媒体工具" }).click();
+    await doctor.getByText("本地媒体工具实测可用（基础编码、探测和所需滤镜）", { exact: true }).waitFor();
+    assert.match(await doctor.innerText(), /✓ 自动调整音量（实际响度测量）/);
+    await page.getByRole("button", { name: "关闭设置" }).click();
+    await app.evaluate(({ dialog }, paths) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: paths });
+    }, sources);
+    console.log(JSON.stringify({ mediaDoctor: true, missingExecutableRejected: true, invalidPathNotSaved: true, actualLoudnessMeasurement: true }));
     await page.getByRole("textbox", { name: "新工程剧名" }).fill("v4 两场四镜真实验收");
     await page.getByRole("button", { name: "创建两场四镜示范" }).click();
     await page.getByRole("textbox", { name: "剧本原文" }).waitFor();

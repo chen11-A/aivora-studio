@@ -3,6 +3,7 @@ import {basename,isAbsolute,join} from "node:path";
 import {randomUUID} from "node:crypto";
 import {runMedia} from "../media/process";
 import {probeMedia} from "../media";
+import {measureLoudness} from "../media/loudness";
 import type {MediaDoctorResult,MediaToolPaths} from "./media-settings-contract";
 
 function validPath(value:string,name:"ffmpeg"|"ffprobe"):boolean{
@@ -19,7 +20,7 @@ export async function storeMediaSettings(path:string,paths:MediaToolPaths):Promi
 }
 export async function resetMediaSettings(path:string):Promise<void>{await unlink(path).catch(error=>{if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;});}
 
-/** No network or download. Real subprocess probe + tiny locally generated H.264/AAC asset. */
+/** No network or download. Real subprocess probe + tiny local H.264/AAC asset and loudness measurement. */
 export async function checkMediaTools(paths:MediaToolPaths,workingRoot:string):Promise<MediaDoctorResult>{
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);
  let temp:string|undefined;
@@ -32,12 +33,20 @@ export async function checkMediaTools(paths:MediaToolPaths,workingRoot:string):P
   const filters=await runMedia(paths.ffmpegPath,["-hide_banner","-filters"],controller.signal);
   for(const name of ["overlay","blend","subtitles"])result.checks.push({name:"滤镜 "+name,passed:new RegExp(`\\s${name}\\s`).test(filters)});
   temp=await mkdtemp(join(workingRoot,"media-check-"));const output=join(temp,"synthetic.mp4");
-  await runMedia(paths.ffmpegPath,["-v","error","-nostdin","-n","-f","lavfi","-i","color=blue:s=32x32:r=30:d=0.2","-f","lavfi","-i","anullsrc=r=48000:cl=stereo","-t","0.2","-c:v","libx264","-threads","1","-pix_fmt","yuv420p","-c:a","aac",output],controller.signal);
+  await runMedia(paths.ffmpegPath,["-v","error","-nostdin","-n","-f","lavfi","-i","color=blue:s=32x32:r=30:d=0.6","-f","lavfi","-i","sine=frequency=800:sample_rate=48000:duration=0.6","-t","0.6","-c:v","libx264","-threads","1","-pix_fmt","yuv420p","-c:a","aac",output],controller.signal);
   const probe=await probeMedia(output,paths,controller.signal);
-  result.checks.push({name:"实际 H.264/AAC 编码及解码帧检测",passed:probe.video?.frameCount===6&&!!probe.audio});
+  result.checks.push({name:"实际 H.264/AAC 编码及解码帧检测",passed:probe.video?.frameCount===18&&!!probe.audio});
+  let volumeReady=false;
+  if(/\sloudnorm\s/.test(filters)){
+   try{
+    const measured=await measureLoudness(output,{targetLufs:-16,truePeakDb:-1.5,lra:11},paths,controller.signal);
+    volumeReady=Number.isFinite(measured.integratedLufs)&&Number.isFinite(measured.truePeakDb)&&Number.isFinite(measured.lra);
+   }catch { /* Missing or unusable audio filters must not mark this path ready. */ }
+  }
+  result.checks.push({name:"自动调整音量（实际响度测量）",passed:volumeReady});
   result.status=result.checks.every(item=>item.passed)?"ready":"unavailable";
-  result.message=result.status==="ready"?"本地媒体工具实测可用（基础编码、探测和所需滤镜）":"本地媒体工具缺少所需媒体能力。";
- }catch(error){result.message="本地媒体工具检查未通过："+(error instanceof Error?error.message:String(error));}
+  result.message=result.status==="ready"?"本地媒体工具实测可用（基础编码、探测和所需滤镜）":!volumeReady?"这套媒体工具不能自动调整音量，请换用完整的 FFmpeg。":"本地媒体工具缺少所需媒体能力。";
+ }catch(error){result.message=(error as NodeJS.ErrnoException).code==="ENOENT"?"未找到本地媒体工具，请安装或选择 FFmpeg 和 FFprobe。":"本地媒体工具检查未通过："+(error instanceof Error?error.message:String(error));}
  finally{clearTimeout(timer);if(temp)await rm(temp,{recursive:true,force:true});}
  return result;
 }
