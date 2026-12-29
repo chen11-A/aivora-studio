@@ -1,0 +1,128 @@
+import { createHash } from "node:crypto";
+import { canonicalJson } from "../core/json";
+
+export type ProviderTask = "director" | "image";
+export interface ProviderScope {
+  readonly accountId: string;
+  readonly credentialRevision: string;
+  readonly billingScope: string;
+  readonly remoteProjectId: string;
+  readonly model: string;
+  readonly modelVersion: string;
+  readonly apiVersion: "v1beta";
+}
+export interface ModelCapability {
+  readonly scope: ProviderScope;
+  readonly task: ProviderTask;
+  readonly sourceUrl: string;
+  readonly checkedAt: number;
+  readonly expiresAt: number;
+  // Account discovery and model documentation must both establish this capability.
+  // A model-list entry alone cannot establish structured-output or image support.
+  readonly status: "verified" | "unknown" | "unsupported";
+  readonly imageModalities?: readonly ("TEXT" | "IMAGE")[];
+}
+export interface Target {
+  readonly projectId: string;
+  readonly targetId: string;
+  readonly revision: string;
+}
+export type JobInput = {
+  readonly task: "director";
+  readonly prompt: string;
+  readonly schema: Record<string, unknown>;
+  readonly maxOutputTokens: number;
+} | {
+  readonly task: "image";
+  readonly prompt: string;
+};
+export interface PreparedRequest {
+  readonly id: string;
+  readonly task: ProviderTask;
+  readonly scope: ProviderScope;
+  readonly target: Target;
+  readonly attemptId: string;
+  readonly body: string;
+}
+export interface Approval {
+  readonly requestId: string;
+  readonly maxMicrosUsd: number;
+  readonly expiresAt: number;
+}
+export interface CreditEvidence {
+  readonly requestId: string;
+  readonly billingScope: string;
+  readonly proofId: string;
+  readonly availableMicrosUsd: number;
+  readonly boundMicrosUsd: number;
+  readonly expiresAt: number;
+  // This must represent a provider-enforced grant-only funding policy, NOT a
+  // balance, user assertion, paid-tier status, or estimated eligible discount.
+  readonly funding: "provider-enforced-credits-only";
+}
+export const digest = (value: string | Uint8Array): string => createHash("sha256").update(value).digest("hex");
+export const sameScope = (a: ProviderScope, b: ProviderScope): boolean => canonicalJson(a) === canonicalJson(b);
+export const sameTarget = (a: Target, b: Target): boolean => canonicalJson(a) === canonicalJson(b);
+
+function text(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+export function validScope(scope: ProviderScope): boolean {
+  return scope.apiVersion === "v1beta" && text(scope.model) && /^[a-zA-Z0-9_.-]+$/.test(scope.model) &&
+    [scope.accountId, scope.credentialRevision, scope.billingScope, scope.remoteProjectId, scope.modelVersion].every(text);
+}
+export function capabilityReason(capability: ModelCapability, scope: ProviderScope, task: ProviderTask, now: number): string | null {
+  if (!validScope(scope) || !sameScope(capability.scope, scope) || capability.task !== task) return "账户、模型版本或任务能力不匹配。";
+  if (capability.status !== "verified" || !text(capability.sourceUrl) ||
+      !Number.isFinite(capability.checkedAt) || !Number.isFinite(capability.expiresAt) ||
+      capability.checkedAt > now || capability.expiresAt <= now) return "当前账户的模型能力未验证或已过期。";
+  if (task === "image" && (!capability.imageModalities?.includes("IMAGE") ||
+      capability.imageModalities.some(m => m !== "IMAGE" && m !== "TEXT") ||
+      new Set(capability.imageModalities).size !== capability.imageModalities.length)) return "当前模型未验证所请求的生图模式。";
+  return null;
+}
+export function requestId(request: Omit<PreparedRequest, "id">): string {
+  return digest(canonicalJson(request));
+}
+export function prepareRequest(
+  capability: ModelCapability, target: Target, attemptId: string, input: JobInput, now = Date.now(),
+): PreparedRequest {
+  const { scope } = capability;
+  const reason = capabilityReason(capability, scope, input.task, now);
+  if (reason) throw new Error(reason);
+  if (![target.projectId, target.targetId, target.revision, attemptId, input.prompt].every(text)) {
+    throw new Error("生成请求缺少工程、源修订、尝试标识或提示词。");
+  }
+  if (input.task === "director" && (!Number.isSafeInteger(input.maxOutputTokens) || input.maxOutputTokens <= 0 ||
+      input.schema.type !== "object")) throw new Error("导演请求必须包含对象结构及输出上限。");
+  const generationConfig = input.task === "director" ? {
+    candidateCount: 1,
+    maxOutputTokens: input.maxOutputTokens,
+    responseMimeType: "application/json",
+    responseJsonSchema: input.schema,
+  } : { candidateCount: 1, responseModalities: capability.imageModalities };
+  const body = canonicalJson({
+    contents: [{ role: "user", parts: [{ text: input.prompt }] }],
+    generationConfig,
+  });
+  const request = {
+    task: input.task, scope: Object.freeze({ ...scope }), target: Object.freeze({ ...target }), attemptId, body,
+  };
+  return Object.freeze({ ...request, id: requestId(request) });
+}
+
+export function validMoney(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+export function fundingReason(request: PreparedRequest, approval: Approval | null, evidence: CreditEvidence | null, now: number): string | null {
+  if (!approval || approval.requestId !== request.id || !validMoney(approval.maxMicrosUsd) ||
+      !Number.isFinite(approval.expiresAt) || approval.expiresAt <= now) return "缺少有效、绑定本次请求的授权。";
+  if (!evidence || evidence.requestId !== request.id || evidence.billingScope !== request.scope.billingScope ||
+      evidence.funding !== "provider-enforced-credits-only" || !text(evidence.proofId) ||
+      !validMoney(evidence.availableMicrosUsd) || !validMoney(evidence.boundMicrosUsd) ||
+      !Number.isFinite(evidence.expiresAt) || evidence.expiresAt <= now) return "无法证明仅扣除赠金，已阻止请求。";
+  if (evidence.boundMicrosUsd > approval.maxMicrosUsd || evidence.boundMicrosUsd > evidence.availableMicrosUsd) {
+    return "本次费用上界超出已批准额度或可用赠金。";
+  }
+  return null;
+}
