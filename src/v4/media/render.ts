@@ -1,4 +1,4 @@
-import { open, realpath } from "node:fs/promises";
+import { open, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { frameToTick, mapVideoFrame, sourceFrameAtTick, validateAudioOwnership, validateVideoTiming, validateTransitions, type VideoFrameContributor } from "../timeline";
 import {
@@ -7,6 +7,7 @@ import {
 } from "./process";
 import { probeMedia } from "./probe";
 import { prepareSubtitles } from "./subtitle-render";
+import { prepareOverlayGraph, type PreparedOverlay } from "../overlay/render";
 import { completeLoudnessReport, measureLoudness, normalizeMaster, validateLoudnessTarget } from "./loudness";
 import type {
   ExportResult, MediaExportResult, MediaProbe, MediaRenderOptions, MediaRenderPlan, MediaSpan, MediaTools, MediaVideoSpan, ResolveMedia,
@@ -343,9 +344,22 @@ export async function exportMp4(
       filters.push(videoFilter(i, source, span, plan) + `[v${i}]`);
       videoInputs.push(source);
     }
-    const { labels, nextInput } = appendDissolves(plan, args, filters, videoInputs);
-    filters.push(`${labels.join("")}concat=n=${labels.length}:v=1:a=0,settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${frameTicks(plan.frameRate)}` +
-      (subtitle ? `,${subtitle.filter}[video]` : "[video]"));
+    const picture = appendDissolves(plan, args, filters, videoInputs);
+    let nextInput = picture.nextInput;
+    const concatenated = `${picture.labels.join("")}concat=n=${picture.labels.length}:v=1:a=0,settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${frameTicks(plan.frameRate)}`;
+    let overlay: PreparedOverlay | undefined;
+    if (options.overlay) {
+      filters.push(concatenated + "[base_picture]");
+      overlay = await prepareOverlayGraph(plan, options.overlay, "base_picture", nextInput, staging, resolveMedia, tools, signal);
+      args.push(...overlay.args);
+      filters.push(...overlay.filters);
+      // All declared V2 clips are distinct input occurrences, even if they
+      // share a copied source. Audio input indexes follow those picture inputs.
+      nextInput += options.overlay.clips.length;
+      filters.push(`[${overlay.outputLabel}]${subtitle?.filter ?? "null"}[video]`);
+    } else {
+      filters.push(concatenated + (subtitle ? `,${subtitle.filter}[video]` : "[video]"));
+    }
     let normalized: Awaited<ReturnType<typeof normalizeMaster>> | undefined;
     if (options.loudness) {
       const master = join(staging, "working-master.wav");
@@ -358,7 +372,13 @@ export async function exportMp4(
     } else {
       await appendAudioGraph(plan, args, filters, load, nextInput, videoInputs);
     }
-    args.push("-filter_complex", filters.join(";"), "-map", "[video]", "-map", "[audio]",
+    if (overlay) {
+      // Avoid the Windows command-line length limit for authored keyframes.
+      const script = join(staging, "render.ffgraph");
+      await writeFile(script, filters.join(";"), { flag: "wx" });
+      args.push("-filter_complex_script", script);
+    } else args.push("-filter_complex", filters.join(";"));
+    args.push("-map", "[video]", "-map", "[audio]",
       // Explicit CFR gives the MP4 muxer a nominal final sample duration.
       "-r", `${plan.frameRate.num}/${plan.frameRate.den}`, "-fps_mode", "cfr",
       "-enc_time_base:v", `${plan.frameRate.den}/${plan.frameRate.num}`,
@@ -378,6 +398,7 @@ export async function exportMp4(
     }
     const loudness = normalized && options.loudness ? completeLoudnessReport(normalized.report,
       await measureLoudness(temporary, options.loudness, tools, signal)) : undefined;
+    await overlay?.assertCurrent();
     result = { path: resolve(outputPath), ...await fingerprint(temporary, signal), probe, ...(loudness ? { loudness } : {}) };
   });
   if (!result) throw new Error("导出未产生结果");
@@ -460,21 +481,36 @@ export async function previewFrame(
     const args = ["-hide_banner", "-nostdin", "-nostats", "-loglevel", subtitle ? "verbose" : "error", "-n"];
     const single = (input: typeof inputs[number]) =>
       `trim=start_frame=${input.index}:end_frame=${input.index + 1},setpts=PTS-STARTPTS,${fit(plan)}`;
+    let overlay: PreparedOverlay | undefined;
+    const pictureFilters: string[] = [];
+    const pictureInputs: string[] = [];
+    for (const input of inputs) pictureInputs.push(...LOCAL_INPUT_OPTIONS, "-i", input.source.path);
     if (inputs.length === 1) {
       const input = inputs[0]!;
-      args.push("-filter_threads", "1", ...LOCAL_INPUT_OPTIONS, "-i", input.source.path,
-        "-map", `0:${input.video.streamIndex}`, "-vf", single(input) + subtitleFilter);
+      if (!options.overlay) {
+        args.push("-filter_threads", "1", ...pictureInputs, "-map", `0:${input.video.streamIndex}`, "-vf", single(input) + subtitleFilter);
+      } else {
+        pictureFilters.push(`[0:${input.video.streamIndex}]${single(input)}[base_picture]`);
+      }
     } else {
       const a = inputs[0]!, b = inputs[1]!;
       const left = a.contributor, right = b.contributor;
       if (left.handle || !right.handle || left.weightDenominator !== right.weightDenominator ||
           left.weightNumerator + right.weightNumerator !== right.weightDenominator ||
           right.weightNumerator < 0 || right.weightNumerator > right.weightDenominator) throw new Error("叠化预览权重无效");
-      args.push("-filter_complex_threads", "1", ...LOCAL_INPUT_OPTIONS, "-i", a.source.path,
-        ...LOCAL_INPUT_OPTIONS, "-i", b.source.path, "-filter_complex",
-        `[0:${a.video.streamIndex}]${single(a)}[preview_a];[1:${b.video.streamIndex}]${single(b)}[preview_b];` +
-        `[preview_a][preview_b]${dissolveFilter(String(right.weightNumerator), right.weightDenominator)}${subtitleFilter}[preview]`,
-        "-map", "[preview]");
+      pictureFilters.push(`[0:${a.video.streamIndex}]${single(a)}[preview_a]`,
+        `[1:${b.video.streamIndex}]${single(b)}[preview_b]`,
+        `[preview_a][preview_b]${dissolveFilter(String(right.weightNumerator), right.weightDenominator)}[base_picture]`);
+    }
+    if (options.overlay) {
+      overlay = await prepareOverlayGraph(plan, options.overlay, "base_picture", inputs.length, staging, resolveMedia, tools, signal, frame);
+      args.push("-filter_complex_threads", "1", ...pictureInputs, ...overlay.args);
+      pictureFilters.push(...overlay.filters, `[${overlay.outputLabel}]null${subtitleFilter}[preview]`);
+      args.push("-filter_complex", pictureFilters.join(";"), "-map", "[preview]");
+    } else if (inputs.length === 2) {
+      args.push("-filter_complex_threads", "1", ...pictureInputs);
+      pictureFilters.push(`[base_picture]null${subtitleFilter}[preview]`);
+      args.push("-filter_complex", pictureFilters.join(";"), "-map", "[preview]");
     }
     await runMedia(tools.ffmpegPath, [
       ...args, "-frames:v", "1", "-an", "-c:v", "png", "-threads", "1", "-f", "image2", temporary,
@@ -491,5 +527,6 @@ export async function previewFrame(
     } finally {
       await file.close();
     }
+    await overlay?.assertCurrent();
   });
 }
