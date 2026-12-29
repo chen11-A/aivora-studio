@@ -31,7 +31,7 @@ function isImage(bytes: Uint8Array, mimeType: string): boolean {
 }
 /** Backend reads only a selected immutable project asset, verifies actual bytes
  * and decoded kind/duration via FFprobe before preparing any external request. */
-export async function readOmniReference(path: string, mimeType: OmniReference["mimeType"], expectedSha256: string, tools: MediaTools, signal?: AbortSignal): Promise<OmniReference> {
+export async function readOmniReference(path: string, mimeType: OmniReference["mimeType"] | "image/auto", expectedSha256: string, tools: MediaTools, signal?: AbortSignal): Promise<OmniReference> {
   const info = await stat(path);
   if (!info.isFile() || info.size < 1 || info.size > MAX_INLINE_BYTES) throw new Error("引用素材大小不在当前内联上传范围内。");
   const probe = await probeMedia(path, tools, signal);
@@ -41,8 +41,13 @@ export async function readOmniReference(path: string, mimeType: OmniReference["m
     if (!probe.video || !isMp4(bytes) || probe.durationTick > 720_000) throw new Error("视频参考必须是真实 MP4 且不超过 3 秒。");
     return { mimeType, bytes, sha256: expectedSha256, durationTick: probe.durationTick };
   }
-  if (!probe.image || !isImage(bytes, mimeType)) throw new Error("图片参考必须为真实 PNG/JPEG。");
-  return { mimeType, bytes, sha256: expectedSha256 };
+  // Content-addressed project media uses a neutral .media suffix. If the caller
+  // requests an image without an asserted codec, identify only approved signatures.
+  const actualMime = mimeType === "image/auto"
+    ? (isImage(bytes, "image/png") ? "image/png" : isImage(bytes, "image/jpeg") ? "image/jpeg" : null)
+    : mimeType;
+  if (!probe.image || !actualMime || !isImage(bytes, actualMime)) throw new Error("图片参考必须为真实 PNG/JPEG。");
+  return { mimeType: actualMime, bytes, sha256: expectedSha256 };
 }
 export function prepareOmniVideoRequest(capability: ModelCapability, target: Target, attemptId: string, input: OmniVideoInput, now = Date.now()): PreparedRequest {
   const { scope } = capability;

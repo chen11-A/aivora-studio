@@ -49,9 +49,7 @@ export async function prepareShotOmni(repo:Repo, shotId:string, referenceCandida
   for(const id of referenceCandidateIds){
     const candidate=snapshot.film.candidates.find(c=>c.id===id)!;
     const a=snapshot.assets.find(a=>a.id===candidate.assetId)!;
-    const ext=a.relativePath.toLowerCase().split(".").at(-1);
-    if(ext!=="png"&&ext!=="jpg"&&ext!=="jpeg")throw Error("当前只接入明确采用的 PNG/JPEG 参考。");
-    refs.push(await readOmniReference(repo.resolveAssetPath(a.id),ext==="png"?"image/png":"image/jpeg",a.sha256,tools,signal));
+    refs.push(await readOmniReference(repo.resolveAssetPath(a.id),"image/auto",a.sha256,tools,signal));
   }
   if(canonicalJson(selectedBasis(repo.snapshot(),job))!==canonicalJson(target))throw Error("准备期间镜头依据已改变。");
   return {job,request:prepareOmniVideoRequest(capability,target,job.id,{...input,references:refs},now)};
