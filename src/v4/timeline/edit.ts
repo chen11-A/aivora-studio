@@ -1,8 +1,10 @@
+import { frameToTick } from "./time";
 import {
   compileTimeline,
   type TimelineClip,
   type TimelineDocument,
   type TimelineTrack,
+  type VideoAudio,
 } from "./document";
 
 function getTrack(document: TimelineDocument, id: string): TimelineTrack {
@@ -94,4 +96,99 @@ export function appendVideoClip(
   };
   compileTimeline(next);
   return next;
+}
+
+/** Split at a global frame, preserving exact asset time and original shot on both occurrences. */
+export function splitVideoClip(
+  document: TimelineDocument, trackId: string, clipId: string, atFrame: number, newClipId: string,
+): TimelineDocument {
+  compileTimeline(document);
+  const track = getTrack(document, trackId);
+  if (track.kind !== "video") throw new Error("只能分割画面片段");
+  const clip = track.clips.find((item) => item.id === clipId);
+  if (!clip) throw new Error("片段不存在");
+  const atTick = frameToTick(atFrame, document.frameRate);
+  const offsetTick = atTick - clip.timelineStartTick;
+  const duration = clip.sourceOutTick - clip.sourceInTick;
+  if (offsetTick <= 0 || offsetTick >= duration) throw new RangeError("分割点必须位于片段内部");
+  const sourceCut = clip.sourceInTick + offsetTick;
+  const shotId = clip.shotId ?? clip.id;
+  return updateTrack(document, track, track.clips.flatMap((item) => item.id === clipId ? [
+    { ...clip, shotId, sourceOutTick: sourceCut },
+    { ...clip, id: newClipId, shotId, sourceInTick: sourceCut, timelineStartTick: atTick },
+  ] : [item]));
+}
+
+/** Roll two adjacent sources together: total duration and untouched placements stay unchanged.
+ * Caller/storage checks actual source duration and applies the resulting document once.
+ */
+export function rollVideoCut(
+  document: TimelineDocument, trackId: string, leftClipId: string, rightClipId: string, deltaFrames: number,
+): TimelineDocument {
+  compileTimeline(document);
+  const track = getTrack(document, trackId);
+  if (track.kind !== "video") throw new Error("只能滚动主画面剪点");
+  const index = track.clips.findIndex((item) => item.id === leftClipId);
+  const left = track.clips[index], right = track.clips[index + 1];
+  if (index < 0 || !left || !right || right.id !== rightClipId) throw new Error("滚动剪点要求两个相邻片段");
+  if (!Number.isSafeInteger(deltaFrames)) throw new RangeError("滚动剪点必须是整数帧");
+  const delta = Math.sign(deltaFrames) * frameToTick(Math.abs(deltaFrames), document.frameRate);
+  return updateTrack(document, track, rippleVideo(track.clips.map((item) =>
+    item.id === left.id ? { ...item, sourceOutTick: item.sourceOutTick + delta }
+      : item.id === right.id ? { ...item, sourceInTick: item.sourceInTick + delta } : item,
+  )));
+}
+
+/** Move independent audio in absolute episode time, supporting J/L cuts. */
+export function moveAudioClip(
+  document: TimelineDocument, trackId: string, clipId: string, timelineStartTick: number,
+): TimelineDocument {
+  compileTimeline(document);
+  const track = getTrack(document, trackId);
+  if (track.kind !== "audio") throw new Error("只能移动独立音频片段");
+  if (!track.clips.some((item) => item.id === clipId)) throw new Error("片段不存在");
+  return updateTrack(document, track, track.clips.map((item) =>
+    item.id === clipId ? { ...item, timelineStartTick } : item,
+  ));
+}
+
+export function appendAudioClip(
+  document: TimelineDocument, trackId: string, clip: TimelineClip,
+): TimelineDocument {
+  compileTimeline(document);
+  const track = document.tracks.find((item) => item.id === trackId);
+  if (track) {
+    if (track.kind !== "audio") throw new Error("目标不是独立音轨");
+    return updateTrack(document, track, [...track.clips, clip]);
+  }
+  const next: TimelineDocument = {
+    ...document, tracks: [...document.tracks, { id: trackId, kind: "audio", clips: [clip] }],
+  };
+  compileTimeline(next);
+  return next;
+}
+
+export function setVideoAudio(
+  document: TimelineDocument, trackId: string, clipId: string, audio: VideoAudio,
+): TimelineDocument {
+  compileTimeline(document);
+  const track = getTrack(document, trackId);
+  if (track.kind !== "video" || document.audioMode !== "mixed") throw new Error("请选择 mixed 模式的画面片段");
+  if (!track.clips.some((item) => item.id === clipId)) throw new Error("片段不存在");
+  return updateTrack(document, track, track.clips.map((item) =>
+    item.id === clipId ? { ...item, audio: { ...audio } } : item,
+  ));
+}
+
+export function setAudioGain(
+  document: TimelineDocument, trackId: string, clipId: string, gain: number,
+): TimelineDocument {
+  compileTimeline(document);
+  const track = getTrack(document, trackId);
+  if (track.kind !== "audio" || !track.clips.some((item) => item.id === clipId)) {
+    throw new Error("独立音频片段不存在");
+  }
+  return updateTrack(document, track, track.clips.map((item) =>
+    item.id === clipId ? { ...item, gain } : item,
+  ));
 }

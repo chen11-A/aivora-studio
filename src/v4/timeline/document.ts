@@ -9,6 +9,15 @@ import {
   type FrameRate,
 } from "./time";
 
+export type AudioMode = "native" | "tracks" | "mixed";
+export type AudioRole = "dialogue" | "ambience" | "sfx" | "music";
+export type AudioParticipation = "native-mix" | "clean-ambient" | "replace" | "mute";
+export interface VideoAudio {
+  readonly participation: AudioParticipation;
+  /** Linear amplitude (0..2); not a measured loudness or normalization target. */
+  readonly gain?: number;
+}
+
 /** A clip ID identifies this placement; assetId identifies immutable source media. */
 export interface TimelineClip {
   readonly id: string;
@@ -16,6 +25,13 @@ export interface TimelineClip {
   readonly sourceInTick: number;
   readonly sourceOutTick: number;
   readonly timelineStartTick: number;
+  /** Stable performance/shot identity, separate from this editable occurrence. */
+  readonly shotId?: string;
+  /** Video-only explicit ownership in mixed mode. Clean ambient is an author assertion. */
+  readonly audio?: VideoAudio;
+  /** Independent audio clip role, required in mixed mode. */
+  readonly audioRole?: AudioRole;
+  readonly gain?: number;
 }
 
 export interface TimelineTrack {
@@ -25,9 +41,9 @@ export interface TimelineTrack {
 }
 
 /**
- * Phase 0 supports a single contiguous primary video track and independent audio
- * tracks. Native sound or explicit tracks are mutually exclusive. Nothing here
- * implies VFR, effects, transitions or velocity curves are already supported.
+ * One contiguous primary video track and absolute, independent audio tracks.
+ * Existing native/tracks modes retain their meaning. Mixed is explicit per occurrence;
+ * no source is separated or cleaned automatically. No VFR, transitions or retime.
  */
 export interface TimelineDocument {
   readonly version: 1;
@@ -35,7 +51,7 @@ export interface TimelineDocument {
   readonly width: number;
   readonly height: number;
   readonly tracks: readonly TimelineTrack[];
-  readonly audioMode?: "native" | "tracks";
+  readonly audioMode?: AudioMode;
 }
 
 export interface RenderSpan {
@@ -48,7 +64,20 @@ export interface RenderSpan {
   readonly timelineEndTick: number;
 }
 
+export interface AudioRenderSpan extends RenderSpan {
+  readonly role?: AudioRole;
+  readonly gain: number;
+}
+
+export interface ActiveNativeAudio {
+  readonly participation: "native-mix" | "clean-ambient";
+  readonly gain: number;
+}
+
 export interface VideoRenderSpan extends RenderSpan {
+  readonly shotId?: string;
+  /** Absence means silence from the video occurrence. */
+  readonly nativeAudio?: ActiveNativeAudio;
   readonly outputStartFrame: number;
   readonly outputFrames: number;
 }
@@ -59,13 +88,13 @@ export interface RenderPlan {
   readonly frameRate: FrameRate;
   readonly width: number;
   readonly height: number;
-  readonly audioMode: "native" | "tracks";
+  readonly audioMode: AudioMode;
   readonly totalTicks: number;
   readonly totalFrames: number;
   readonly totalAudioSamples48k: number;
   readonly audioSampleRate: typeof AUDIO_SAMPLE_RATE;
   readonly videoSpans: readonly VideoRenderSpan[];
-  readonly audioSpans: readonly RenderSpan[];
+  readonly audioSpans: readonly AudioRenderSpan[];
 }
 
 export interface VideoFrameMapping {
@@ -109,6 +138,75 @@ function requireAligned(value: number, interval: number, label: string): void {
   if (value % interval !== 0) throw new RangeError(`${label}未对齐时间基`);
 }
 
+const audioRoles = new Set<AudioRole>(["dialogue", "ambience", "sfx", "music"]);
+
+function audioGain(value: number): number {
+  if (!Number.isFinite(value) || value < 0 || value > 2) throw new RangeError("音量必须在 0 到 2 之间");
+  return value;
+}
+
+function nativeAudioFor(clip: TimelineClip, mode: AudioMode): ActiveNativeAudio | undefined {
+  if (clip.audioRole !== undefined || clip.gain !== undefined) throw new Error("画面原声必须使用片段 audio 设置");
+  if (mode !== "mixed") {
+    if (clip.audio !== undefined) throw new Error("逐片段原声控制必须明确选择 mixed 音频模式");
+    return mode === "native" ? Object.freeze({ participation: "native-mix", gain: 1 }) : undefined;
+  }
+  const audio = clip.audio;
+  if (!audio) throw new Error("mixed 模式必须明确每个画面片段的音频归属");
+  const gain = audioGain(audio.gain ?? 1);
+  if (audio.participation === "native-mix" || audio.participation === "clean-ambient") {
+    return Object.freeze({ participation: audio.participation, gain });
+  }
+  if (audio.participation !== "replace" && audio.participation !== "mute") throw new Error("画面片段音频归属无效");
+  return undefined;
+}
+
+function overlaps(a: RenderSpan, b: RenderSpan): boolean {
+  return a.timelineStartTick < b.timelineEndTick && b.timelineStartTick < a.timelineEndTick;
+}
+
+/** Also used by the media trust boundary; no secondary ownership rules in renderer. */
+export function validateAudioOwnership(
+  plan: Pick<RenderPlan, "audioMode" | "videoSpans" | "audioSpans">,
+): void {
+  const { audioMode, videoSpans, audioSpans } = plan;
+  if (audioMode !== "native" && audioMode !== "tracks" && audioMode !== "mixed") throw new Error("音频模式不受支持");
+  if (audioMode === "native" && audioSpans.length) throw new Error("独立音轨必须明确选择 tracks 或 mixed 音频模式");
+  for (const video of videoSpans) {
+    const native = video.nativeAudio;
+    if (audioMode === "tracks" && native) throw new Error("tracks 模式画面原声必须静音");
+    if (audioMode === "native" && (!native || native.participation !== "native-mix" || native.gain !== 1)) {
+      throw new Error("native 模式必须保留原声");
+    }
+    if (!native) continue;
+    if (native.participation !== "native-mix" && native.participation !== "clean-ambient") throw new Error("渲染原声归属无效");
+    audioGain(native.gain);
+  }
+  for (const audio of audioSpans) {
+    audioGain(audio.gain);
+    if ((audioMode === "mixed" || audio.role !== undefined) && !audioRoles.has(audio.role!)) throw new Error("mixed 模式必须明确独立音频角色");
+    if (!audio.gain || audioMode !== "mixed") continue;
+    for (const video of videoSpans) {
+      if (!video.nativeAudio?.gain || !overlaps(audio, video)) continue;
+      if (audio.assetId === video.assetId) throw new Error("同一素材原声与独立音轨不可同时重复播放；请明确替换或静音原声");
+      if (audio.role === "dialogue" && video.nativeAudio.participation === "native-mix") {
+        throw new Error("独立对白与原生混音重叠；请明确替换、静音或确认无对白环境原声");
+      }
+    }
+  }
+  // Mixing a copy of the same audio asset over itself is not a supported effect.
+  if (audioMode === "mixed") {
+    const byAsset = new Map<string, AudioRenderSpan[]>();
+    for (const audio of audioSpans) {
+      if (!audio.gain) continue;
+      const previous = byAsset.get(audio.assetId) ?? [];
+      if (previous.some((span) => overlaps(span, audio))) throw new Error("同一独立音频素材不可重叠重复播放");
+      previous.push(audio);
+      byAsset.set(audio.assetId, previous);
+    }
+  }
+}
+
 /**
  * Single authoritative compilation from editable placements to presentation
  * spans. Compilation takes a value snapshot; no plan contains paths or mutable
@@ -122,12 +220,12 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
   requireDimension(document.height, "画面高度");
   if (!Array.isArray(document.tracks)) throw new TypeError("时间线缺少轨道数组");
   const audioMode = document.audioMode ?? "native";
-  if (audioMode !== "native" && audioMode !== "tracks") throw new Error("音频模式不受支持");
+  if (audioMode !== "native" && audioMode !== "tracks" && audioMode !== "mixed") throw new Error("音频模式不受支持");
 
   const trackIds = new Set<string>();
   const clipIds = new Set<string>();
   const videoSpans: VideoRenderSpan[] = [];
-  const audioSpans: RenderSpan[] = [];
+  const audioSpans: AudioRenderSpan[] = [];
   let totalTicks = 0;
   let videoTracks = 0;
 
@@ -144,8 +242,12 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
         }
         requireAligned(span.timelineStartTick, frameTicks, "画面入点");
         requireAligned(span.timelineEndTick, frameTicks, "画面出点");
+        if (clip.shotId !== undefined) requireId(clip.shotId, "镜头 ID");
+        const nativeAudio = nativeAudioFor(clip, audioMode);
         videoSpans.push(Object.freeze({
           ...span,
+          ...(clip.shotId !== undefined ? { shotId: clip.shotId } : {}),
+          ...(nativeAudio !== undefined ? { nativeAudio } : {}),
           outputStartFrame: span.timelineStartTick / frameTicks,
           outputFrames: (span.timelineEndTick - span.timelineStartTick) / frameTicks,
         }));
@@ -153,11 +255,15 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
       }
     } else if (track.kind === "audio") {
       const spans = track.clips
-        .map((clip: TimelineClip) => requireClipSpan(clip, track.id, clipIds))
-        .sort((a: RenderSpan, b: RenderSpan) => a.timelineStartTick - b.timelineStartTick);
+        .map((clip: TimelineClip): AudioRenderSpan => {
+          if (clip.audio !== undefined || clip.shotId !== undefined) throw new Error("音轨片段不能设置画面专用属性");
+          const span = requireClipSpan(clip, track.id, clipIds);
+          return { ...span, gain: audioGain(clip.gain ?? 1), ...(clip.audioRole !== undefined ? { role: clip.audioRole } : {}) };
+        })
+        .sort((a: AudioRenderSpan, b: AudioRenderSpan) => a.timelineStartTick - b.timelineStartTick);
       let previousEnd = 0;
       for (const span of spans) {
-        if (audioMode !== "tracks") throw new Error("独立音轨必须明确选择 tracks 音频模式");
+        if (audioMode === "native") throw new Error("独立音轨必须明确选择 tracks 或 mixed 音频模式");
         requireAligned(span.timelineStartTick, TICKS_PER_AUDIO_SAMPLE, "音频起点");
         requireAligned(span.timelineEndTick, TICKS_PER_AUDIO_SAMPLE, "音频终点");
         requireAligned(span.sourceInTick, TICKS_PER_AUDIO_SAMPLE, "音频源入点");
@@ -173,6 +279,8 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
   if (audioSpans.some((span) => span.timelineEndTick > totalTicks)) {
     throw new Error("独立音轨超出画面时间线范围");
   }
+
+  validateAudioOwnership({ audioMode, videoSpans, audioSpans });
 
   return Object.freeze({
     version: 1,
