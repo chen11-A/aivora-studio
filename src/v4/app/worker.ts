@@ -11,6 +11,7 @@ import { previewFrame, exportMp4, type MediaTools, type MediaRenderOptions } fro
 import { importProjectBatch } from "./import-batch";
 import {WorkerExtras,isExtraRequest} from "./worker-extras";
 import type {ExtraWorkerRequest} from "./extra-contracts";
+import {validateShotGroup} from "./shot-group";
 import { adoptedTimeline,asMixed,localTake } from "./worker-edits";
 import { compileSubtitles, compileVoiceTracks, exportSrt } from "../subtitles";
 import { exportOtioPackage } from "../delivery";
@@ -143,6 +144,12 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
     case "selectEpisode":
       command={type:"selectEpisode",episodeId:edit.episodeId,initialTimeline:{...snapshot.timeline,tracks:[{id:"video-main",kind:"video",clips:[]}],audioMode:"native"}};
       break;
+    case "registerShotGroup": {
+      if(edit.manualReviewed!==true)throw new Error("请先人工确认原片切点。");
+      const mapped=validateShotGroup(snapshot,edit.assetId,edit.rows);
+      command={type:"registerShotGroup",groupId:randomUUID(),sourceSha256:mapped.asset.sha256,takes:mapped.rows.map(row=>({...localTake(snapshot,row.shotId,mapped.asset.id),sourceInTick:row.sourceInTick,sourceOutTick:row.sourceOutTick}))};
+      break;
+    }
     case "addShotTake":
       command={type:"addShotTake",take:localTake(snapshot,edit.shotId,edit.assetId)};
       break;
@@ -165,7 +172,7 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
       if(snapshot.production.takeSelections.find(item=>item.shotId===edit.shotId)?.locked)throw new Error("镜头已锁定，请先解锁。");
       const proposal=currentDirectorProposal(snapshot.film);
       if(proposal?.shots.some(shot=>shot.id===edit.shotId)){
-        let take=snapshot.production.takes.find(item=>item.shotId===edit.shotId&&item.assetId===edit.assetId&&item.proposalId===proposal.id&&item.scriptRevision===snapshot.film.scriptRevision);
+        let take=snapshot.production.takes.find(item=>!item.group&&item.shotId===edit.shotId&&item.assetId===edit.assetId&&item.proposalId===proposal.id&&item.scriptRevision===snapshot.film.scriptRevision);
         if(!take){
           take=localTake(snapshot,edit.shotId,edit.assetId);
           // Explicit local selection creates an inbox take before one atomic adoption+timeline change.

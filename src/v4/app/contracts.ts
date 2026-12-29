@@ -1,3 +1,4 @@
+import type {ShotGroupRow} from "./shot-group";
 import type {MediaSettingsRequest,MediaDoctorResult} from "./media-settings-contract";
 import type {ExtraDesktopRequest,ExtraDesktopResponse,ExtraWorkerRequest,ExtraWorkerResponse} from "./extra-contracts";
 import type { ProviderSettingsRequest,ProviderSettingsView } from "./provider-settings-contract";
@@ -40,6 +41,7 @@ export type RevisionEdit =
   | { type:"addEpisode";title:string }
   | { type:"selectEpisode";episodeId:string }
   | { type:"addShotTake";shotId:string;assetId:string }
+  | { type:"registerShotGroup";assetId:string;rows:ShotGroupRow[];manualReviewed:true }
   | { type:"adoptShotTake";takeId:string }
   | { type:"setShotLock";shotId:string;locked:boolean }
   | {type:"setEpisodeOverlay";episodeId:string;document:OverlayDocument;timelineBasis:string}

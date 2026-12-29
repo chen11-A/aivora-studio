@@ -2,6 +2,7 @@ import {ObservationPanel} from "./ObservationPanel";
 import type {ObservationSelection} from "../app/extra-contracts";
 import {useState} from "react";
 import type {BatchReview,RevisionEdit,Snapshot} from "../app/contracts";
+import {ticksToSeconds} from "../timeline";
 import {currentDirectorProposal} from "../film";
 export function TakePanel({snapshot,shotId,busy,edit}:{snapshot:Snapshot;shotId:string;busy:boolean;edit(command:RevisionEdit,description:string):void}){
  const [assetId,setAsset]=useState("");
@@ -12,7 +13,7 @@ export function TakePanel({snapshot,shotId,busy,edit}:{snapshot:Snapshot;shotId:
  return <details className="take-panel">
   <summary>视频候选 {takes.length} · {selection?.locked?"已锁定":"未锁定"}</summary>
   <div className="row wrap"><select aria-label="新增视频候选素材" value={assetId} onChange={e=>setAsset(e.target.value)}><option value="">选择已导入视频</option>{snapshot.assets.filter(item=>item.kind==="video").map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select><button disabled={!assetId||busy} onClick={()=>edit({type:"addShotTake",shotId,assetId},"加入视频候选")}>加入视频候选</button></div>
-  {takes.map(take=>{const current=take.proposalId===proposal.id&&take.scriptRevision===snapshot.film.scriptRevision;return <div className="candidate-row" key={take.id}><small>{snapshot.assets.find(item=>item.id===take.assetId)?.name} · {current?"本稿候选":"历史候选"}{selection?.takeId===take.id?" · 已采用":""}</small><button disabled={busy||!current||selection?.locked||selection?.takeId===take.id} onClick={()=>edit({type:"adoptShotTake",takeId:take.id},"采用候选视频")}>采用候选视频</button></div>;})}
+  {takes.map(take=>{const current=take.proposalId===proposal.id&&take.scriptRevision===snapshot.film.scriptRevision;return <div className="candidate-row" key={take.id}><small>{snapshot.assets.find(item=>item.id===take.assetId)?.name} · {current?"本稿候选":"历史候选"}{selection?.takeId===take.id?" · 已采用":""}{take.group?` · 人工组 ${take.group.id.slice(0,8)} · ${ticksToSeconds(take.sourceInTick).toFixed(3)}–${ticksToSeconds(take.sourceOutTick).toFixed(3)}s`:""}</small><button disabled={busy||!current||selection?.locked||selection?.takeId===take.id} onClick={()=>edit({type:"adoptShotTake",takeId:take.id},"采用候选视频")}>采用候选视频</button></div>;})}
   <ObservationPanel snapshot={snapshot} busy={busy} choices={takes.flatMap(take=>{const name=snapshot.assets.find(asset=>asset.id===take.assetId)?.name??take.id;const review={label:`观察 ${name}`,selection:{purpose:"take-review",takeId:take.id} as ObservationSelection};return selection?.takeId&&selection.takeId!==take.id?[review,{label:`与已采用对比 ${name}`,selection:{purpose:"comparison",alternateTakeId:take.id} as ObservationSelection}]:[review];})}/>
   <button onClick={()=>edit({type:"setShotLock",shotId,locked:!selection?.locked},selection?.locked?"解锁镜头":"锁定镜头")} disabled={busy}>{selection?.locked?"解锁镜头":"锁定镜头"}</button>
   <p className="hint">导入或回片不自动替换已经采用的视频；锁定镜头不进入自动批次。</p>
