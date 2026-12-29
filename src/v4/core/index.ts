@@ -24,3 +24,5 @@ export {
 export { fixtureProjectInput } from "./fixture";
 
 export type { StoredObservation } from "./observation-state";
+
+export { compileCurrentOverlay, getEpisodeOverlayStatus, type EpisodeOverlayStatus } from "./overlay-state";

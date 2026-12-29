@@ -1,5 +1,6 @@
 import type { ProjectAsset } from "../core/types";
 import type { SubtitleDocument } from "../subtitles";
+import type { OverlayDocument } from "../overlay/domain";
 
 export interface ShotBasis {
   shotId: string;
@@ -28,6 +29,11 @@ export interface ProductionJob extends ShotJobRequest {
   takeId?: string;
   error?: string;
 }
+export interface EpisodeOverlay {
+  episodeId: string;
+  timelineBasis: string;
+  document: OverlayDocument;
+}
 export interface ProductionState<Timeline> {
   activeEpisodeId?: string;
   /** Only inactive episode timelines are stored here; current episode uses ProjectContent.timeline. */
@@ -36,10 +42,12 @@ export interface ProductionState<Timeline> {
   takeSelections: TakeSelection[];
   jobs: ProductionJob[];
   subtitleDocuments: { episodeId: string; document: SubtitleDocument }[];
+  episodeOverlays: EpisodeOverlay[];
 }
 export type ProductionCommand<Timeline> =
   | { type: "selectEpisode"; episodeId: string; initialTimeline?: Timeline }
   | { type: "setEpisodeSubtitles"; episodeId: string; document: SubtitleDocument }
+  | { type: "setEpisodeOverlay"; episodeId: string; document: OverlayDocument; timelineBasis: string }
   | { type: "addShotTake"; take: ShotTake }
   | { type: "adoptShotTake"; takeId: string; timeline?: Timeline }
   | { type: "setShotLock"; shotId: string; locked: boolean }

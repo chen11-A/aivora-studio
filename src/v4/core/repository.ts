@@ -113,6 +113,7 @@ function readState(database: DatabaseSync): StateRow {
 
 function snapshotFrom<T>(row: StateRow): ProjectSnapshot<T> {
   const content = JSON.parse(row.content) as ProjectContent<T>;
+  content.production.episodeOverlays ??= [];
   return {
     ...content,
     schemaVersion: SCHEMA_VERSION,
@@ -144,7 +145,7 @@ export class ProjectRepository<Timeline> {
     // Only public mutation kinds are accepted at the command boundary. Inverse commands are private.
     if (!["renameProject", "editScript", "addEpisode", "addScene", "addShot", "addAsset", "replaceTimeline",
       "setFilmOutline", "addDirectorProposal", "adoptDirectorProposal", "addAssetCandidate", "adoptAssetCandidate",
-      "setSceneStage", "setStageBinding", "addFilmVariant", "selectEpisode", "setEpisodeSubtitles",
+      "setSceneStage", "setStageBinding", "addFilmVariant", "selectEpisode", "setEpisodeSubtitles", "setEpisodeOverlay",
       "addShotTake", "adoptShotTake", "setShotLock", "queueShotJobs", "markShotJobRunning", "finishShotJob"]
       .includes(request.command.type)) throw new Error("未知或不允许的工程命令。");
     const { operationId, expectedRevision, command } = request;
