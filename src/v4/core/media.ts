@@ -3,6 +3,7 @@ import { createReadStream, lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { AssetVerificationIssue, ProjectAsset } from "./types";
 import { validateAsset } from "./model";
+import { verifyVfrProvenance } from "./provenance";
 
 /** Resolve only the registered managed file; no path or symlink escapes. */
 export function resolveManagedMedia(projectDir: string, asset: ProjectAsset): string {
@@ -30,6 +31,7 @@ export async function verifyManagedMedia(
   for (const asset of assets) {
     try {
       const path = resolveManagedMedia(projectDir, asset);
+      if (asset.provenance) { verifyVfrProvenance(projectDir, asset); continue; }
       const hash = createHash("sha256");
       let actualBytes = 0;
       for await (const chunk of createReadStream(path)) {

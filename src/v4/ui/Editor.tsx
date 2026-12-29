@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ticksToSeconds, type RenderPlan, type TimelineDocument } from "../timeline";
 import { currentDirectorProposal } from "../film";
+import {StageGuidePanel} from "./StageGuidePanel";
+import {ObservationPanel,ObservationHistory} from "./ObservationPanel";
 import { StageView,StageInspector } from "./StageView";
 import {compileSubtitles} from "../subtitles";
 import { SubtitlePanel } from "./SubtitlePanel";
@@ -129,6 +131,9 @@ export function Editor(props: Props) {
         <i className="playhead" style={{left:cursorPct+"%"}}/>
       </div></div>)}
     </section>
+    {mode==="stage"&&<StageGuidePanel snapshot={snapshot} plan={plan} frame={frame} busy={props.busy||!!props.rendering}/>}
+    {selected?.takeId&&clips[selectedIndex+1]?.takeId&&(selected.shotId??selected.id)!==(clips[selectedIndex+1]!.shotId??clips[selectedIndex+1]!.id)&&<section className="panel"><ObservationPanel snapshot={snapshot} busy={props.busy||!!props.rendering} choices={[{label:"观察当前镜头至下一镜接缝",selection:{purpose:"seam",previousClipId:selected.id,nextClipId:clips[selectedIndex+1]!.id}}]}/></section>}
+    <ObservationHistory snapshot={snapshot}/>
     <SubtitlePanel snapshot={snapshot} plan={plan} clip={selected} frameTick={frameTick} busy={props.busy} edit={props.edit} exportSrt={props.subtitleExport}/>
     <AudioInspector snapshot={snapshot} clip={selected} frameTick={frameTick} frame={frame} busy={props.busy} edit={props.edit} importAudio={props.importAudio}/>
   </section>;

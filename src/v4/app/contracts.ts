@@ -1,3 +1,4 @@
+import type {ExtraDesktopRequest,ExtraDesktopResponse,ExtraWorkerRequest,ExtraWorkerResponse} from "./extra-contracts";
 import type { ProviderSettingsRequest,ProviderSettingsView } from "./provider-settings-contract";
 import type { ProjectSnapshot } from "../core";
 import type { FilmOutline } from "../film";
@@ -44,7 +45,8 @@ export type RevisionEdit =
   | { type: "undo" }
   | { type: "redo" };
 export type BatchReview = {projectId:string;revision:number;digest:string;jobs:ShotJobRequest[];funding:"unverified";canDispatch:false};
-export type DesktopRequest = ProviderSettingsRequest
+export type DesktopRequest = ProviderSettingsRequest | ExtraDesktopRequest
+  | {kind:"inspectComfy";origin:string}
 
   | { kind: "new"; title: string; fixture: boolean; size?: "1080" | "360" }
   | { kind: "open" }
@@ -67,8 +69,9 @@ export type DesktopRequest = ProviderSettingsRequest
 
 export type AnimaticReceipt = Pick<AnimaticResult, "basisDigest" | "shots" | "audio">;
 
-export type DesktopResponse =
+export type DesktopResponse = ExtraDesktopResponse
   | {kind:"providerSettings";settings:ProviderSettingsView}
+  | {kind:"comfyDoctor";origin:string;version:string;devices:readonly {name:string;type:string;vramTotal:number|null;vramFree:number|null}[];nodeCount:number;status:"metadata-only"}
   | { kind: "project"; directory: string; snapshot: Snapshot }
   | { kind: "closed" }
   | { kind: "cancelled" }
@@ -81,7 +84,7 @@ export type DesktopResponse =
   | {kind:"subtitleExport";projectId:string;revision:number;path:string;cueCount:number}
   | {kind:"batchReview";review:BatchReview};
 
-export type WorkerRequest =
+export type WorkerRequest = ExtraWorkerRequest
   | { kind: "new"; directory: string; title: string; fixture: boolean; size?: "1080" | "360" }
   | { kind: "open"; directory: string }
   | { kind: "close" }
@@ -100,7 +103,7 @@ export type WorkerRequest =
   | {kind:"authorizeBatch";projectId:string;revision:number;digest:string}
   | { kind: "cancelRender" };
 
-export type WorkerResponse =
+export type WorkerResponse = ExtraWorkerResponse
   | { kind: "project"; directory: string; snapshot: Snapshot }
   | { kind: "closed" }
   | { kind: "cancelled" }

@@ -27,6 +27,14 @@ export interface ProjectShot {
   title: string;
 }
 
+export interface VfrProvenance {
+  kind: "vfr-cfr";
+  originalRelativePath: string;
+  originalSha256: string;
+  manifestRelativePath: string;
+  manifestSha256: string;
+}
+
 export interface ProjectAsset {
   id: string;
   kind: "video" | "audio" | "image";
@@ -36,6 +44,8 @@ export interface ProjectAsset {
   byteLength: number;
   /** Measured source duration in the timeline's canonical time unit when applicable. */
   durationTick?: number;
+  /** Immutable verified source package for an explicitly normalized work copy. */
+  provenance?: VfrProvenance;
 }
 
 export interface ProjectContent<Timeline> {

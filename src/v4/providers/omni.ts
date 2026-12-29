@@ -13,6 +13,8 @@ export interface OmniExecutionDependencies extends NetworkDependencies {
   readonly verifyCreditOnly?: (request: PreparedRequest) => CreditEvidence | null;
   readonly resolveCredential: (scope: ProviderScope) => string | null;
   readonly now?: () => number;
+  /** Backend-only inbox persistence before financial receipt terminal; no adoption. */
+  readonly persistCandidate?: (value: { requestId: string; responseId: string; candidate: VideoCandidate }) => Promise<void>;
 }
 export interface VideoCandidate {
   readonly mimeType: "video/mp4";
@@ -109,19 +111,23 @@ function fileId(uri: string): string {
   if (url.origin !== ORIGIN || url.username || url.password || url.hash || !match) throw new Error("视频回执包含不可接受的下载地址。");
   return match[1]!;
 }
-function terminal(request: PreparedRequest, deps: OmniExecutionDependencies, responseId: string, bytes: Uint8Array, body: OutputExpectation): OmniJobResult {
+async function terminal(request: PreparedRequest, deps: OmniExecutionDependencies, responseId: string, bytes: Uint8Array, body: OutputExpectation): Promise<OmniJobResult> {
   if (bytes.length > MAX_VIDEO_BYTES || !isMp4(bytes)) throw new Error("返回文件不是可识别的 MP4 候选。");
   const receipt = scopedReceipt(request,deps);
   if (receipt.stopped) return result(request,"cancelled-local",responseId,"本地已停止；远端可能继续处理及计费。");
   const record = deps.ledger.find(request.id);
   if (!record || record.state !== "submitting") return result(request,"closed",responseId,"请求已有终态，不再次提交或采用。");
+  const candidate: VideoCandidate = { mimeType:"video/mp4",bytes,digest:digest(bytes),expectedDurationSeconds:Number(body.response_format.duration.slice(0,-1)),expectedResolution:body.response_format.resolution };
+  // Keep the receipt recoverable by authenticated GET until the actual file has
+  // reached the durable project inbox. If persistence fails or process exits,
+  // never re-submit the costly generation. This callback is idempotent by request ID.
+  if (deps.persistCandidate) await deps.persistCandidate({requestId:request.id,responseId,candidate});
+  if (deps.ledger.find(request.id)?.state !== "submitting") return result(request,"closed",responseId,"请求已有终态，不重复写回。");
   const stale = !currentTarget(request,deps) || !sameScope(deps.currentCapability("video")?.scope ?? {} as ProviderScope,request.scope);
   deps.ledger.finish(request.id, stale ? "stale" : "candidate", responseId);
-  return {kind:stale?"stale":"candidate",requestId:request.id,responseId,candidate:{
-    mimeType:"video/mp4",bytes,digest:digest(bytes),expectedDurationSeconds:Number(body.response_format.duration.slice(0,-1)),expectedResolution:body.response_format.resolution,
-  }};
+  return {kind:stale?"stale":"candidate",requestId:request.id,responseId,candidate};
 }
-function processInteraction(request: PreparedRequest, deps: OmniExecutionDependencies, interaction: Interaction, body: OutputExpectation): OmniJobResult {
+async function processInteraction(request: PreparedRequest, deps: OmniExecutionDependencies, interaction: Interaction, body: OutputExpectation): Promise<OmniJobResult> {
   deps.ledger.recordVideo(request.id,interaction.id,interaction.status);
   if (scopedReceipt(request,deps).stopped) return result(request,"cancelled-local",interaction.id,"本地已停止；远端可能继续处理及计费。");
   const prior = deps.ledger.find(request.id);

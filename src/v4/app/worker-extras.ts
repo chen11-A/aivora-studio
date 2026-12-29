@@ -1,0 +1,150 @@
+import {randomUUID,createHash} from "node:crypto";
+import {mkdir,writeFile,readFile} from "node:fs/promises";
+import {join,relative} from "node:path";
+import {compileTimeline,type TimelineDocument} from "../timeline";
+import {exportStageGuide,type StageGuideOptions} from "../stage-export";
+import {createObservationEvidence,readObservationManifest,readApprovedObservationEvidence,type ObservationBasis,type ObservationTarget,type ObservationManifest} from "../observations";
+import {inspectVfrSource,mapVfrFrames,normalizeVfr,sourceDuration,type VfrSourceInspection} from "../vfr";
+import {importMedia,type MediaTools} from "../media";
+import {segmentSource,approveSegmentation,compileOutlineRequest,compileDirectorRequest,type ApprovedSegmentation} from "../story";
+import {currentAssetCandidates} from "../film";
+import type {ProjectRepository} from "../core";
+import type {Snapshot,WorkerResponse} from "./contracts";
+import type {ExtraWorkerRequest,ObservationSelection,VfrReview} from "./extra-contracts";
+
+type Repo=ProjectRepository<TimelineDocument>;
+type Context={repo:Repo;directory:string;snapshot:Snapshot;tools:MediaTools;signal?:AbortSignal};
+type PendingVfr={projectId:string;revision:number;path:string;inspection:VfrSourceInspection;review:VfrReview};
+type PendingObservation={selection:ObservationSelection;manifest:ObservationManifest;directory:string};
+const identity=(snapshot:Snapshot)=>({projectId:snapshot.project.id,revision:snapshot.revision});
+export function isExtraRequest(request:{kind:string}):request is ExtraWorkerRequest {
+ return ["stageGuide","observe","recordHumanObservation","listObservations","inspectVfr","normalizeVfr","storySegments","approveStorySegments","previewOutlineRequest","previewDirectorRequest"].includes(request.kind);
+}
+function observationBasis(snapshot:Snapshot,selection:ObservationSelection):ObservationBasis{
+ const takeTarget=(takeId:string,role:ObservationTarget["role"],placement?:{sourceInTick:number;sourceOutTick:number;assetId:string}):ObservationTarget=>{
+  const take=snapshot.production.takes.find(item=>item.id===takeId);
+  const asset=snapshot.assets.find(item=>item.id===take?.assetId&&item.kind==="video");
+  if(!take||!asset||(placement&&placement.assetId!==asset.id))throw new Error("观察对象不是当前工程内有效的视频候选。");
+  return {takeId:take.id,shotId:take.shotId,assetId:asset.id,sha256:asset.sha256,byteLength:asset.byteLength,
+   role,sourceInTick:placement?.sourceInTick??take.sourceInTick,sourceOutTick:placement?.sourceOutTick??take.sourceOutTick,
+   referenceDigest:createHash("sha256").update(JSON.stringify(take.referenceCandidateIds)).digest("hex")};
+ };
+ const clips=snapshot.timeline.tracks.find(track=>track.kind==="video")?.clips??[];
+ const placement=(takeId:string)=>clips.find(item=>item.takeId===takeId);
+ let targets:ObservationTarget[];
+ if(selection.purpose==="seam"){
+  const left=clips.findIndex(item=>item.id===selection.previousClipId),next=clips[left+1];
+  if(left<0||!next||next.id!==selection.nextClipId||!clips[left]?.takeId||!next.takeId)throw new Error("请选择时间线上相邻已采用的两个候选片段。");
+  targets=[takeTarget(clips[left]!.takeId!,"previous",clips[left]),takeTarget(next.takeId,"next",next)];
+ }else if(selection.purpose==="comparison"){
+  const alternate=snapshot.production.takes.find(item=>item.id===selection.alternateTakeId);
+  const adopted=snapshot.production.takeSelections.find(item=>item.shotId===alternate?.shotId)?.takeId;
+  if(!alternate||!adopted||adopted===alternate.id)throw new Error("请选择与已采用版本不同的候选。");
+  targets=[takeTarget(adopted,"adopted",placement(adopted)),takeTarget(alternate.id,"alternate")];
+ }else{
+  const adopted=snapshot.production.takeSelections.some(item=>item.takeId===selection.takeId);
+  targets=[takeTarget(selection.takeId,adopted?"adopted":"alternate",adopted?placement(selection.takeId):undefined)];
+ }
+ return {...identity(snapshot),purpose:selection.purpose,targets};
+}
+export class WorkerExtras{
+ private vfr?:PendingVfr;
+ private approved?:{projectId:string;revision:number;value:ApprovedSegmentation};
+ private observations=new Map<string,PendingObservation>();
+ reset(){this.vfr=undefined;this.approved=undefined;this.observations.clear();}
+ async execute(request:ExtraWorkerRequest,ctx:Context):Promise<WorkerResponse>{
+  const {snapshot,repo,directory,tools,signal}=ctx;
+  const at=identity(snapshot);
+  switch(request.kind){
+   case "stageGuide":{
+    const plan=compileTimeline(snapshot.timeline),range=request.range;
+    if(!Number.isSafeInteger(range.startFrame)||!Number.isSafeInteger(range.endFrame)||range.startFrame<0||range.endFrame>plan.totalFrames||range.endFrame<=range.startFrame)throw new Error("请选择有效指导片帧区间。");
+    const selected=new Set(plan.videoSpans.filter(span=>span.outputStartFrame<range.endFrame&&span.outputStartFrame+span.outputFrames>range.startFrame).map(span=>span.assetId));
+    const issues=await repo.verifyAssets();
+    if(issues.some(issue=>selected.has(issue.assetId)))throw new Error("指导片关联的实际素材已改变。");
+    // Use compact exact-aspect output; larger original project canvases remain unchanged.
+    const candidateWidth=Math.min(plan.width,320),candidateHeight=candidateWidth*plan.height/plan.width;
+    const options:StageGuideOptions={width:candidateWidth%2===0&&Number.isInteger(candidateHeight)&&candidateHeight%2===0?candidateWidth:plan.width,
+      height:candidateWidth%2===0&&Number.isInteger(candidateHeight)&&candidateHeight%2===0?candidateHeight:plan.height,revision:`${snapshot.project.id}:${snapshot.revision}`};
+    const result=await exportStageGuide(snapshot.stage,plan,range,request.outputPath,tools,options,signal);
+    const {basisSha256,revision,frameRate,width,height,frameCount,durationTick,providerVerified,files}=result;
+    return {kind:"stageGuide",...at,directory:request.outputPath,path:join(request.outputPath,"control.mp4"),guide:{basisSha256,revision,range,frameRate,width,height,frameCount,durationTick,providerVerified,files}};
+   }
+   case "observe":{
+    const basis=observationBasis(snapshot,request.selection);
+    const manifest=await createObservationEvidence(basis,id=>repo.resolveAssetPath(id),request.outputPath,tools,signal);
+    const observationId=randomUUID();this.observations.set(observationId,{selection:request.selection,manifest,directory:request.outputPath});
+    if(this.observations.size>24)this.observations.delete(this.observations.keys().next().value!);
+    return {kind:"observation",...at,observationId,directory:request.outputPath,manifest,path:join(request.outputPath,"contact-sheet.jpg")};
+   }
+   case "listObservations":return {kind:"observationHistory",...at,records:repo.listObservations()};
+   case "recordHumanObservation":{
+    const entry=this.observations.get(request.observationId);
+    if(!entry||entry.manifest.basis.projectId!==snapshot.project.id)throw new Error("观察证据已离开当前会话，不能错绑其他工程。");
+    const manifest=await readObservationManifest(entry.directory,signal);
+    if(manifest.evidenceDigest!==entry.manifest.evidenceDigest)throw new Error("证据文件已改变，拒绝记录。");
+    let currentBasis:ObservationBasis;
+    try{currentBasis=observationBasis(snapshot,entry.selection);}catch{currentBasis={...manifest.basis,revision:snapshot.revision};}
+    // This verifies selected local evidence bytes only; no external dispatch or upload.
+    await readApprovedObservationEvidence(entry.directory,{projectId:manifest.basis.projectId,basisDigest:manifest.basisDigest,evidenceDigest:manifest.evidenceDigest,selection:{kind:"frames",frameIds:request.frameIds}},manifest.basis,signal);
+    const record=repo.saveObservation(manifest,{evidenceDigest:manifest.evidenceDigest,basisDigest:manifest.basisDigest,observer:{kind:"human",observerId:"local-user"},findings:[{kind:request.findingKind,text:request.text,frameIds:request.frameIds}]},currentBasis);
+    const path=join(entry.directory,`human-review-${record.recordId}.json`);await writeFile(path,JSON.stringify(record,null,2)+"\n",{flag:"wx"});
+    return {kind:"recordHumanObservation",...at,record,path};
+   }
+   case "inspectVfr":{
+    const inspection=await inspectVfrSource(request.sourcePath,tools,signal);
+    const rate=snapshot.timeline.frameRate;
+    const duration=sourceDuration(inspection.video);
+    const count=Math.ceil(Number(duration.num)/Number(duration.den)*rate.num/rate.den)+1;
+    if(!Number.isSafeInteger(count)||count>100000)throw new Error("工作副本预计太长，请先选择较短的原始片段。");
+    const mapping=mapVfrFrames(inspection.video,{frameRate:rate,maxGapTick:inspection.video.maxGapTick,maxOutputFrames:count});
+    const review:VfrReview={ticket:randomUUID(),name:inspection.name,sha256:inspection.sha256,byteLength:inspection.byteLength,sourceFrames:inspection.video.frames.length,variable:inspection.video.variable,maxGapTick:inspection.video.maxGapTick,outputFrames:mapping.length,outputRate:rate,sourceDurationSeconds:Number(duration.num)/Number(duration.den),audio:!!inspection.audio};
+    this.vfr={...at,path:request.sourcePath,inspection,review};
+    return {kind:"vfrReview",...at,review};
+   }
+   case "normalizeVfr":{
+    const entry=this.vfr;
+    if(!entry||entry.review.ticket!==request.ticket||entry.projectId!==snapshot.project.id||entry.revision!==snapshot.revision)throw new Error("VFR 检查依据已变化，请重新检查。");
+    if(!entry.review.variable)throw new Error("已探测为固定帧率，请使用普通导入。");
+    if(request.acceptedMaxGapTick!==entry.review.maxGapTick)throw new Error("必须确认已测量的最大原始持帧间隔。");
+    this.vfr=undefined;
+    const checked=await inspectVfrSource(entry.path,tools,signal);
+    if(checked.sha256!==entry.inspection.sha256||checked.byteLength!==entry.inspection.byteLength)throw new Error("源文件在检查后改变，未生成工作副本。");
+    const parent=join(directory,"vfr");await mkdir(parent,{recursive:true});
+    const result=await normalizeVfr(entry.path,join(parent,randomUUID()),{frameRate:snapshot.timeline.frameRate,maxGapTick:request.acceptedMaxGapTick,maxOutputFrames:entry.review.outputFrames},tools,signal);
+    if(result.manifest.original.sha256!==entry.review.sha256)throw new Error("工作副本原始摘要不一致，未注册素材。");
+    const imported=await importMedia(result.derivativePath,directory,tools,signal);
+    if(imported.kind!=="video"||imported.sha256!==result.manifest.derivative.sha256)throw new Error("CFR 副本摘要不一致，未注册素材。");
+    const {id,kind,relativePath,sha256,byteLength,durationTick}=imported;
+    // Name and the immutable package manifest survive reopen. The original is never a timeline asset.
+    repo.execute({expectedRevision:snapshot.revision,operationId:randomUUID(),command:{type:"addAsset",asset:{id,kind,name:`${entry.review.name}（CFR 衍生）`,relativePath,sha256,byteLength,durationTick,provenance:{kind:"vfr-cfr",originalRelativePath:relative(directory,result.originalPath).replaceAll("\\","/"),originalSha256:entry.review.sha256,manifestRelativePath:relative(directory,result.manifestPath).replaceAll("\\","/"),manifestSha256:createHash("sha256").update(await readFile(result.manifestPath)).digest("hex")}}}});
+    return {kind:"project",directory,snapshot:repo.snapshot()};
+   }
+   case "storySegments":
+    return {kind:"storySegments",...at,manifest:segmentSource({text:snapshot.project.scriptText,scriptRevision:snapshot.film.scriptRevision,boundaries:request.boundaries})};
+   case "approveStorySegments":{
+    const manifest=segmentSource({text:snapshot.project.scriptText,scriptRevision:snapshot.film.scriptRevision,boundaries:request.boundaries});
+    const approved=approveSegmentation(manifest,request);this.approved={...at,value:approved};
+    return {kind:"storyApproved",...at,approved};
+   }
+   case "previewOutlineRequest":{
+    const entry=this.approved;
+    if(!entry||entry.projectId!==snapshot.project.id||entry.revision!==snapshot.revision||entry.value.scope.approvalId!==request.approvalId)throw new Error("分块确认或工程修订已变化。");
+    const outline=snapshot.film.outline?.scriptRevision===snapshot.film.scriptRevision?snapshot.film.outline:undefined;
+    const compiled=compileOutlineRequest(entry.value,request.chunkId,{episodes:snapshot.episodes,knownEntities:outline?.entities,maxOutputTokens:8192});
+    return {kind:"outlineRequestPreview",...at,request:compiled};
+   }
+   case "previewDirectorRequest":{
+    const outline=snapshot.film.outline;
+    if(!outline||outline.scriptRevision!==snapshot.film.scriptRevision)throw new Error("请先确认当前剧本纲要。");
+    const selectedReferences=currentAssetCandidates(snapshot.film).map(candidate=>{
+      const asset=snapshot.assets.find(item=>item.id===candidate.assetId);
+      if(!asset)throw new Error("已采用参考素材不存在。");
+      return {candidateId:candidate.id,entityId:candidate.entityId,assetId:asset.id,sha256:asset.sha256,role:candidate.role,variantId:candidate.variantId};
+    });
+    const compiled=compileDirectorRequest({outline,scriptRevision:snapshot.film.scriptRevision,planId:randomUUID(),selectedReferences,frameRate:snapshot.timeline.frameRate,maxOutputTokens:8192});
+    return {kind:"directorRequestPreview",...at,request:compiled};
+   }
+  }
+ }
+}

@@ -2,6 +2,7 @@ import { defineConfig } from "vite";
 import { resolve } from "node:path";
 
 export default defineConfig({
+  ssr: { noExternal: ["zod"] },
   build: {
     ssr: resolve("src/v4/mcp/cli.ts"),
     outDir: resolve("out-v4/mcp"),

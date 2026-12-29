@@ -1,6 +1,8 @@
 import { useRef, useState } from "react";
 import { compileTimeline, frameToTick, ticksToSeconds } from "../timeline";
 import type { DesktopRequest, DesktopResponse, RevisionEdit, Snapshot } from "../app/contracts";
+import {VfrPanel} from "./VfrPanel";
+import {StoryReview} from "./StoryReview";
 import {ProviderSettings} from "./ProviderSettings";
 import {TakePanel,BatchPanel} from "./TakePanel";
 import { Editor } from "./Editor";
@@ -258,10 +260,12 @@ export function App() {
             <div className="row between wrap"><button disabled={!!activity} onClick={() => { if (script === snapshot.project.scriptText || window.confirm("未保存的剧本将由导入文本替换，继续？")) void act({ kind: "importScript", projectId: snapshot.project.id, revision: snapshot.revision }, "导入剧本"); }}>导入 TXT / MD</button><small>{script.length} 字 · {script === snapshot.project.scriptText ? "已保存" : "未应用"}</small>
               <button className="primary" disabled={!!activity || script === snapshot.project.scriptText} onClick={() => edit({ type: "editScript", scriptText: script }, "保存剧本")}>保存剧本</button></div>
           </div>
+          <StoryReview snapshot={snapshot} busy={!!activity||script!==snapshot.project.scriptText}/>
           {!!snapshot.project.scriptText.trim() && <OutlinePanel key={snapshot.project.id + ":" + snapshot.film.scriptRevision + ":" + (snapshot.film.outline?.id ?? "")} snapshot={snapshot} busy={!!activity || script !== snapshot.project.scriptText} edit={edit} />}
         </section> : stage === 1 ? <section className="stage-content">
           <div className="stage-head"><div><p className="eyebrow">02 / ASSETS</p><h1>角色场景</h1><p>采用角色、场景及道具参考，再导入真实视频。原始素材保持不变。</p></div>
             <button className="primary" onClick={() => setStage(2)}>分镜 →</button></div>
+          <VfrPanel snapshot={snapshot} busy={!!activity} normalize={(ticket,acceptedMaxGapTick)=>void act({kind:"normalizeVfr",projectId:snapshot.project.id,revision:snapshot.revision,ticket,acceptedMaxGapTick},"生成 CFR 工作副本")}/>
           <FilmAssets snapshot={snapshot} busy={!!activity} edit={edit} importImages={() => void act({ kind: "import", projectId: snapshot.project.id, revision: snapshot.revision, mediaKind: "reference" }, "导入参考图片")} />
           <div className="columns">
             <section className="panel"><h2>场次 <span>{episodeScenes.length}</span></h2>

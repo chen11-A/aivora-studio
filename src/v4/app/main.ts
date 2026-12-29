@@ -1,9 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain } from "electron";
 import { join, isAbsolute } from "node:path";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, copyFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { DesktopRequest, DesktopResponse, WorkerRequest, WorkerResponse } from "./contracts";
+import { inspectComfy } from "../comfy";
 import { ProviderSettingsStore } from "./provider-settings";
 import { WorkerClient } from "./worker-client";
 import { installPreviewProtocol, invalidatePreviews, publishPreview } from "./preview-protocol";
@@ -49,6 +50,11 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   const win = mainWindow!;
   let response: WorkerResponse;
   switch (request.kind) {
+    case "inspectComfy":{
+      const instance={origin:request.origin,instanceId:randomUUID(),revision:randomUUID()};
+      const result=await inspectComfy(instance,{currentInstance:()=>instance,timeoutMs:8000});
+      return {kind:"comfyDoctor",origin:instance.origin,version:result.version,devices:result.devices,nodeCount:Object.keys(result.objectInfo).length,status:"metadata-only"};
+    }
     case "providerSettings":case "saveProviderAccount":case "discoverProviderModels":case "chooseProviderRoute":case "clearProviderRoute":case "removeProviderAccount":
       return {kind:"providerSettings",settings:await providers.request(request)};
     case "new": {
@@ -126,6 +132,19 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       response=await send({...request,outputPath:join(selected.filePaths[0],`AIVORA-OTIO-${randomUUID()}`)});
       break;
     }
+    case "stageGuide":case "observe":{
+      const selected=await dialog.showOpenDialog(win,{title:request.kind==="stageGuide"?"选择本地 3D 指导片的输出父目录":"选择实际观察证据的输出父目录",properties:["openDirectory"]});
+      if(selected.canceled||!selected.filePaths[0])return {kind:"cancelled"};
+      response=await send({...request,outputPath:join(selected.filePaths[0],`${request.kind==="stageGuide"?"AIVORA-3D-guide":"AIVORA-observation"}-${randomUUID()}`)});
+      break;
+    }
+    case "inspectVfr":{
+      const selected=await dialog.showOpenDialog(win,{title:"检查原始视频的时间戳（不导入、不修改）",properties:["openFile"],filters:[{name:"视频",extensions:["mp4","mov","mkv","webm","avi","m4v"]}]});
+      if(selected.canceled||!selected.filePaths[0])return {kind:"cancelled"};
+      response=await send({...request,sourcePath:selected.filePaths[0]});break;
+    }
+    case "normalizeVfr":case "storySegments":case "approveStorySegments":case "previewOutlineRequest":case "previewDirectorRequest":case "recordHumanObservation":case "listObservations":
+      response=await send(request);break;
     case "prepareBatch":case "authorizeBatch":
       response=await send(request);break;
     case "cancelRender":
@@ -141,6 +160,10 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   } else if (response.kind === "closed") {
     activeDirectory = undefined;
     invalidatePreviews();
+  } else if(response.kind==="stageGuide"||response.kind==="observation"){
+    const {path,...rest}=response;const cache=join(previewRoot,randomUUID()+(response.kind==="stageGuide"?".mp4":".jpg"));
+    await copyFile(path,cache);
+    return {...rest,url:publishPreview(cache,response.kind==="stageGuide"?"video/mp4":"image/jpeg")};
   } else if (response.kind === "reference") {
     const { path, mime, ...rest } = response;
     return { ...rest, url: publishPreview(path, mime) };

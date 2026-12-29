@@ -91,7 +91,7 @@ beforeAll(async () => {
     episodes: [{ id: "e1", title: "第一集" }] }).close();
   createProject(outside, { title: "OUTSIDE_PRIVATE_DATA", projectId: "other", timeline }).close();
   const outDir = join(folder, "bundle");
-  await build({ configFile: false, logLevel: "silent", build: {
+  await build({ configFile: false, logLevel: "silent", ssr: { noExternal: ["zod"] }, build: {
     ssr: resolve("src/v4/mcp/cli.ts"), target: "node22", outDir,
     rollupOptions: { external: ["node:sqlite"], output: { format: "cjs", entryFileNames: "entry.cjs" } },
   } });
