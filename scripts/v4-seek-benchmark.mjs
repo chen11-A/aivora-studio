@@ -83,6 +83,7 @@ try{
  }
  report.fixture.sources=sourceEvidence;
  const app=await electron.launch({args:["--use-angle=swiftshader",resolve("out-v4/main/index.js")],env:{...process.env,AIVORA_V4_USER_DATA:profile,AIVORA_V4_FFMPEG:ffmpeg,AIVORA_V4_FFPROBE:ffprobe},timeout:60000});
+ let closed=false;
  try{
   report.build.electron=await app.evaluate(()=>process.versions.electron);
   const page=await app.firstWindow();page.setDefaultTimeout(60000);
@@ -163,7 +164,7 @@ try{
     token=v.requestVideoFrameCallback(record);
   }));
   report.playback={requestedStartFrame:900,...observation};await metrics("playback-end");
-  await app.close();report.status="pass";
- }finally{if(app.process()?.exitCode===null)await app.close().catch(()=>{});}
+  await app.close();closed=true;report.status="pass";
+ }finally{if(!closed)await app.close().catch(()=>{});}
 }catch(error){report.status="fail";report.error=String(error?.stack??error);throw error;}
 finally{await writeFile(evidencePath,JSON.stringify(report,null,2));console.log(JSON.stringify({status:report.status,report:evidencePath,summary:report.summary}));await rm(root,{recursive:true,force:true});}
