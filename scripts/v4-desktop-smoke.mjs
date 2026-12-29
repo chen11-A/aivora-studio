@@ -30,8 +30,9 @@ try {
       "-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", path]);
     sources.push(path);
   }
+  const packaged = process.env.AIVORA_V4_PACKAGED_EXECUTABLE;
   const app = await electron.launch({
-    args: [resolve("out-v4/main/index.js")],
+    ...(packaged ? { executablePath: packaged, args: [] } : { args: [resolve("out-v4/main/index.js")] }),
     env: { ...process.env, AIVORA_V4_USER_DATA: join(root, "isolated-v4"),
       AIVORA_V4_FFMPEG: ffmpeg, AIVORA_V4_FFPROBE: ffprobe },
     timeout: 60000,

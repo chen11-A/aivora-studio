@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ticksToSeconds, type RenderPlan, type TimelineDocument } from "../timeline";
 import { currentDirectorProposal } from "../film";
 import { StageView,StageInspector } from "./StageView";
+import {compileSubtitles} from "../subtitles";
+import { SubtitlePanel } from "./SubtitlePanel";
 import { AudioInspector } from "./AudioInspector";
 import { formatTimecode,parseTimecode } from "./timecode";
 import type { DesktopResponse, RevisionEdit, Snapshot } from "../app/contracts";
@@ -10,6 +12,7 @@ type Clip = TimelineDocument["tracks"][number]["clips"][number];
 type Props = {
   snapshot: Snapshot; clips: readonly Clip[]; plan: RenderPlan;
   shotName(id: string): string; selectedClip: string; setSelectedClip(id: string): void;
+  normalizeAudio:boolean;setNormalizeAudio(value:boolean):void;subtitleExport():void;
   frame: number; setFrame(frame: number): void; scrub(frame: number): void; seek(frame: number): Promise<void>;
   preview?: { url: string; frame?: number }; rendering: string;
   edit(edit: RevisionEdit, description: string): void;
@@ -43,6 +46,8 @@ export function Editor(props: Props) {
     Number.isSafeInteger(Number(end)) && Number(start) >= 0 && Number(end) > Number(start) &&
     (Number(start) * frameTick !== trimmedStart || Number(end) * frameTick !== trimmedEnd);
   const selectedIndex = clips.findIndex(clip => clip.id === selected?.id);
+  const subtitleDoc=snapshot.production.subtitleDocuments.find(item=>item.episodeId===snapshot.production.activeEpisodeId)?.document;
+  const subtitleIssues=subtitleDoc?compileSubtitles(subtitleDoc,plan).issues:[];
   const adoptedPlan = currentDirectorProposal(snapshot.film);
   const coveredShots = adoptedPlan?.shots.filter(shot => clips.some(clip => (clip.shotId??clip.id) === shot.id)).length ?? 0;
   const historicalClips = adoptedPlan ? clips.some(clip => !adoptedPlan.shots.some(shot => shot.id === (clip.shotId??clip.id))) : false;
@@ -61,11 +66,12 @@ export function Editor(props: Props) {
   return <section className="editor stage-content">
     <div className="stage-head"><div><p className="eyebrow">04 / EDIT</p><h1>剪辑 <span className="subtle">· 整集</span></h1><p>精确帧预览、非破坏性裁切、单步撤销和实际 MP4。</p></div>
       <div className="row"><button disabled={!!props.rendering || !plan.totalFrames} onClick={() => {setMode("video");void props.render("preview");}}>预览整集</button>
-        <button className="primary" disabled={!!props.rendering || !plan.totalFrames} onClick={() => void props.render("export")}>导出 MP4</button>
+        <label className="row"><input type="checkbox" aria-label="导出统一响度" checked={props.normalizeAudio} onChange={e=>props.setNormalizeAudio(e.target.checked)}/>响度统一 -16 LUFS</label><button className="primary" disabled={!!props.rendering || !plan.totalFrames} onClick={() => void props.render("export")}>导出 MP4</button>
         {props.rendering && <button onClick={props.cancel}>取消渲染</button>}</div></div>
+    {!!subtitleIssues.length&&<p className="hint" role="alert">字幕有 {subtitleIssues.length} 项待复核问题；请打开字幕面板。失效素材的旧字幕不会被烧录。</p>}
     {draftWarning && <p className="hint" role="alert">{draftWarning}</p>}
     <details className="panel qc-panel"><summary>可编辑交付（OTIO）</summary><p className="hint">仅支持可表达的简单剪切和音轨；不含 3D、字幕、特效或混音转换。接收剪辑客户端尚未实测。</p><button disabled={!!props.rendering||!plan.totalFrames} onClick={()=>void props.render("handoff")}>导出可编辑素材包</button>{props.handoff&&<p data-testid="handoff-result">修订 {props.handoff.revision} · {props.handoff.result.mediaCount} 个原始素材 · {props.handoff.result.directory} · 客户端未验证</p>}</details>
-    {props.quality&&<details className="panel qc-panel" data-testid="qc-report"><summary>导出技术 QC · 修订 {props.quality.revision}{props.quality.revision===snapshot.revision?"":"（历史结果）"}</summary><p className="hint">实际导出文件：{props.quality.path}。技术检测不代表创作、口型或表演通过。</p>{props.quality.qcError?<p role="alert">QC 未完成：{props.quality.qcError}</p>:props.quality.qc?<><p>技术结果：{({pass:"技术检测通过",warning:"有警告",fail:"技术检测未通过"})[props.quality.qc.technicalStatus]} · 创作未审查</p><p>综合响度 {props.quality.qc.loudness.integratedLufs??"未测得"} LUFS / 真峰 {props.quality.qc.loudness.truePeakDbtp??"未测得"} dBTP</p>{props.quality.qc.issues.map((issue,index)=><p key={index}>{issue.message}</p>)}<pre>{JSON.stringify(props.quality.qc,null,2)}</pre></>:<p>QC 尚未验证</p>}</details>}
+    {props.quality&&<details className="panel qc-panel" data-testid="qc-report"><summary>导出技术 QC · 修订 {props.quality.revision}{props.quality.revision===snapshot.revision?"":"（历史结果）"}</summary><p className="hint">实际导出文件：{props.quality.path}。技术检测不代表创作、口型或表演通过。</p>{props.quality.qcError?<p role="alert">QC 未完成：{props.quality.qcError}</p>:props.quality.qc?<>{props.quality.loudness&&<p data-testid="loudness-result">响度处理：{props.quality.loudness.status==="normalized"?"实测已处理":"静音保留"} · AAC 实测 {props.quality.loudness.delivery.integratedLufs??"未测得"} LUFS · {props.quality.loudness.withinTargets?"目标范围内":"超出目标范围"}</p>}<p>技术结果：{({pass:"技术检测通过",warning:"有警告",fail:"技术检测未通过"})[props.quality.qc.technicalStatus]} · 创作未审查</p><p>综合响度 {props.quality.qc.loudness.integratedLufs??"未测得"} LUFS / 真峰 {props.quality.qc.loudness.truePeakDbtp??"未测得"} dBTP</p>{props.quality.qc.issues.map((issue,index)=><p key={index}>{issue.message}</p>)}<pre>{JSON.stringify(props.quality.qc,null,2)}</pre></>:<p>QC 尚未验证</p>}</details>}
     <div className="edit-top">
       <section className="panel monitor">
         <div className="row monitor-tabs"><button aria-pressed={mode==="video"} onClick={()=>{setMode("video");void props.seek(frame);}}>实际视频</button><button aria-pressed={mode==="stage"} onClick={()=>{video.current?.pause();setPlaying(false);setMode("stage");}}>3D 代理</button></div>
@@ -123,6 +129,7 @@ export function Editor(props: Props) {
         <i className="playhead" style={{left:cursorPct+"%"}}/>
       </div></div>)}
     </section>
+    <SubtitlePanel snapshot={snapshot} plan={plan} clip={selected} frameTick={frameTick} busy={props.busy} edit={props.edit} exportSrt={props.subtitleExport}/>
     <AudioInspector snapshot={snapshot} clip={selected} frameTick={frameTick} frame={frame} busy={props.busy} edit={props.edit} importAudio={props.importAudio}/>
   </section>;
 }

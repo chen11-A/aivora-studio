@@ -152,3 +152,11 @@ main { overflow: auto; min-height: 0; }
 .audio-edit-row { padding:8px 0;border-top:1px solid var(--line); }
 .audio-clip { background:#594979;border-color:#8d78b4;height:100%; }
 .qc-panel pre { max-height:240px;overflow:auto;font:11px/1.5 ui-monospace,monospace;white-space:pre-wrap; }
+.settings-backdrop{position:fixed;inset:0;z-index:10;background:#000a;display:grid;place-items:center;padding:20px}
+.provider-settings{width:min(850px,95vw);max-height:90vh;overflow:auto;display:flex;flex-direction:column;gap:12px}
+.episode-strip{padding:7px 24px;border-bottom:1px solid var(--line);background:#151a23}
+.episode-strip input,.episode-strip select{padding:5px 8px}
+.episode-strip button{padding:5px 10px}
+.take-panel summary,.batch-panel summary,.subtitle-panel summary{cursor:pointer;color:var(--accent);font-weight:650}
+.take-panel .row{margin-top:8px}
+.batch-panel,.subtitle-panel{display:flex;flex-direction:column;gap:9px}

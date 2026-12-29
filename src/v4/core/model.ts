@@ -1,3 +1,4 @@
+import { applyProductionCommand, productionBundle, removeManualTake, restoreProduction, validateProductionState, type ProductionBundle } from "./production-state";
 import { applyStageCommand, validateStageState } from "./stage-state";
 import type { StageState } from "../stage/types";
 import { randomUUID } from "node:crypto";
@@ -89,6 +90,7 @@ export function validateContent<T>(
   validateTimeline?.(content.timeline, content.assets);
   validateFilmState(content);
   validateStageState(content);
+  validateProductionState(content, validateTimeline);
 }
 
 /** Only history playback can use the private inverse commands. */
@@ -97,6 +99,8 @@ export type Mutation<T> =
   | { type: "changeScriptRevision"; scriptText: string; revisionId: string }
   | { type: "restoreFilm"; bundle: FilmBundle }
   | { type: "restoreStage"; stage: StageState }
+  | { type: "restoreProduction"; bundle: ProductionBundle<T> }
+  | { type: "removeManualTake"; id: string }
   | { type: "removeEpisode"; id: string }
   | { type: "removeScene"; id: string }
   | { type: "removeShot"; id: string }
@@ -154,6 +158,7 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
       }
       break;
     }
+    case "addFilmVariant":
     case "setFilmOutline":
     case "addDirectorProposal":
     case "adoptDirectorProposal":
@@ -161,6 +166,24 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
     case "adoptAssetCandidate":
       inverse = { type: "restoreFilm", bundle: filmBundle(content) };
       if (!applyFilmCommand(content, mutation)) return { content, inverse: null };
+      break;
+    case "selectEpisode":
+    case "setEpisodeSubtitles":
+    case "adoptShotTake":
+    case "setShotLock":
+      inverse = { type: "restoreProduction", bundle: productionBundle(content) };
+      if (!applyProductionCommand(content, mutation)) return { content, inverse: null };
+      break;
+    case "addShotTake":
+      inverse = { type: "removeManualTake", id: mutation.take.id };
+      if (!applyProductionCommand(content, mutation)) return { content, inverse: null };
+      break;
+    case "removeManualTake":
+      inverse = { type: "addShotTake", take: removeManualTake(content, mutation.id) };
+      break;
+    case "restoreProduction":
+      inverse = { type: "restoreProduction", bundle: productionBundle(content) };
+      restoreProduction(content, mutation.bundle);
       break;
     case "setSceneStage":
     case "setStageBinding":

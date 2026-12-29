@@ -24,3 +24,10 @@ During development, FFmpeg 7.1.6 on the cloud host was exercised with generated 
 - 独立轨角色与线性 gain 来自同一 RenderPlan；原声与显式轨在 48kHz float 域合成，混音不自动归一化、限幅或 ducking。超幅可被工作母版忠实保留，交给独立 QC/用户决策。源视频音频与视频第一帧使用同一源时钟；真正的 A 尾声/B 前置环境声使用明确源区间与总轨位置，不能重复播放同一源。
 - `renderPcm(plan, resolver, outputPath, tools, signal?)` 生成新 48kHz stereo pcm_f32le WAV，验证真正解码样本数与时间；独立 PCM 文件与最终 `exportMp4` 共用音频滤镜逻辑。AAC 只验证交付格式/时长/可解码，不承诺样本相等。未在 WAV 中添加音乐；测试采用原创静态颜色和非音乐矩形标记，不宣称真实人声或音乐。
 - `mix.test.ts` 实测：A gain .5→.04，B gain .5→.06，合计 .10；B +0.2 秒 AV 偏移的前置标记精确出现在样本 86400；跨切点独立对白标记样本 96000 开始，SFX 96350 开始，A 尾声到 107999；含原声对白的混音拒绝第二对白，明确 replace 后原声整体移除且只保留显式音轨，mute 输出实测零值 PCM。实测 AAC 另外验收。
+
+## Phase 3 字幕实渲染与两遍响度
+
+- `MediaRenderOptions` 可明确提供 subtitles:{plan,fontPath,fontName}、loudness:{targetLufs,truePeakDb,lra}。不提供保持原行为；只预览字幕不会改变音频或原素材。
+- 使用字幕模块唯一 `SubtitlePlan`，比较 timelineBasis 而不仅仅比较总时长；生成同一 UTF-8 ASS，libass 应用到实际成片时间戳与 settled seek 帧。SRT 是同一字幕 cue 的文本交付；不把未验证的 ASS 特效当成纯字幕导入。测试在 24fps 13/35、41/67 帧实测中文和英文形状并核对相邻无字幕、MP4 与 PNG mask。以已许可仓库字体 NotoSansCJK-Regular.ttc（OFL-1.1-LICENSE.txt），固定 staging 文件名，不把任意用户路径拼进滤镜。libass 报告实际字族选择，缺字/字体替代拒绝发布。
+- 两遍 FFmpeg loudnorm：先混音为 48kHz stereo 浮点 PCM，实际测量 I/TP/LRA/threshold/offset 和 NaN/Inf；第二遍按实际测量值归一化（FFmpeg 实际 linear/dynamic 模式写入报告）；验证归一化 PCM 的解码样本数与再次实测响度，最终 MP4 单次 AAC 编码后重新实测交付。未达目标以 withinTargets=false 报告，不假称达标。严格静音不自动增益，报告 null 响度与 silent；非静音低于测量门限或无效样本拒绝自动归一化。
+- 实际音频测试用非音乐 1000Hz 工程诊断信号和原生静音，未连接模型。不把 AAC 编码后的样本认作 PCM 精确值。当前字幕样式为编译器限定样式，不宣传任意 ASS 特效、字幕动态或验收通过所有语种。

@@ -101,6 +101,7 @@ async function execute<T>(
 ): Promise<ExecutionResult<T>> {
   request = Object.freeze({ ...request, scope: Object.freeze({ ...request.scope }), target: Object.freeze({ ...request.target }) });
   verifiedBody(request);
+  if ((request.scope.provider ?? "google") !== "google") throw new Error("请求供应商与 Gemini adapter 不匹配。");
   const now = deps.now ?? Date.now;
   if (!Number.isSafeInteger(deps.timeoutMs) || deps.timeoutMs <= 0 || deps.timeoutMs > 2_147_483_647) throw new Error("请求超时设置无效。");
   if (deps.signal?.aborted) throw new Error("请求已取消，未派发。");

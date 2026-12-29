@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { AssetCandidate, FilmCommand, FilmOutline, FilmState, ScriptSource } from "../film/types";
+import type { AssetCandidate, FilmCommand, FilmOutline, FilmState, FilmVariant, ScriptSource } from "../film/types";
 import { byId, currentOutline, validateDirectorProposal, validateFilmOutline } from "../film/validation";
 import { canonicalJson, detached } from "./json";
 import type { ProjectContent, ProjectScene, ProjectShot } from "./types";
@@ -16,7 +16,7 @@ export function initialFilm(scriptText: string): FilmState {
   const source = scriptSource(scriptText);
   return {
     scriptRevision: source.id, scriptSources: [source], previousOutlines: [],
-    proposals: [], candidates: [], adoptions: [],
+    proposals: [], variants: [], candidates: [], adoptions: [],
   };
 }
 
@@ -32,10 +32,22 @@ function outlineFor(film: FilmState, id: string, revision: string): FilmOutline 
   return outline;
 }
 
+function validateVariant(film: FilmState, variant: FilmVariant): void {
+  const outline = outlineFor(film, variant.outlineId, variant.scriptRevision);
+  if (!outline.entities.some((entity) => entity.id === variant.entityId) ||
+      typeof variant.name !== "string" || !variant.name.trim() ||
+      (variant.description !== undefined && typeof variant.description !== "string")) throw new Error("资产变体身份或名称无效。");
+}
+
 function validateCandidate<T>(content: ProjectContent<T>, candidate: AssetCandidate): void {
   const outline = outlineFor(content.film, candidate.outlineId, candidate.scriptRevision);
   if (!outline.entities.some((entity) => entity.id === candidate.entityId)) throw new Error("候选素材的身份不存在。");
   if (typeof candidate.role !== "string" || !candidate.role.trim()) throw new Error("候选参考用途无效。");
+  if (candidate.variantId !== undefined && !content.film.variants.some((variant) =>
+    variant.id === candidate.variantId && variant.entityId === candidate.entityId &&
+    variant.scriptRevision === candidate.scriptRevision && variant.outlineId === candidate.outlineId)) {
+    throw new Error("候选素材的变体身份或修订无效。");
+  }
   const asset = content.assets.find((item) => item.id === candidate.assetId);
   if (!asset || asset.kind !== "image") throw new Error("参考候选必须指向已导入的图像素材。");
 }
@@ -68,14 +80,15 @@ export function validateFilmState<T>(content: ProjectContent<T>): void {
       (stored) => stored.id === shot.id && stored.sceneId === shot.sceneId,
     ))) throw new Error("采用的导演提案镜头不存在。");
   }
+  for (const variant of byId(film.variants, "资产变体").values()) validateVariant(film, variant);
   const candidates = byId(film.candidates, "参考候选");
   for (const candidate of candidates.values()) validateCandidate(content, candidate);
   if (!Array.isArray(film.adoptions)) throw new Error("参考采用记录无效。");
   const slots = new Set<string>();
   for (const adoption of film.adoptions) {
     const candidate = candidates.get(adoption.candidateId);
-    const slot = canonicalJson([adoption.entityId, adoption.role]);
-    if (!candidate || candidate.entityId !== adoption.entityId || candidate.role !== adoption.role || slots.has(slot)) {
+    const slot = canonicalJson([adoption.entityId, adoption.role, adoption.variantId ?? null]);
+    if (!candidate || candidate.entityId !== adoption.entityId || candidate.role !== adoption.role || candidate.variantId !== adoption.variantId || slots.has(slot)) {
       throw new Error("参考采用记录不一致。");
     }
     slots.add(slot);
@@ -168,6 +181,12 @@ export function applyFilmCommand<T>(content: ProjectContent<T>, command: FilmCom
       // The proposal defines order. Old shots and media remain addressable, timeline is not rewritten.
       return true;
     }
+    case "addFilmVariant":
+      validateVariant(film, command.variant);
+      if (command.variant.scriptRevision !== film.scriptRevision || command.variant.outlineId !== currentOutline(film).id) {
+        throw new Error("资产变体基准修订已变化。");
+      }
+      return immutableAppend(film.variants, command.variant);
     case "addAssetCandidate":
       validateCandidate(content, command.candidate);
       return immutableAppend(film.candidates, command.candidate);
@@ -179,8 +198,9 @@ export function applyFilmCommand<T>(content: ProjectContent<T>, command: FilmCom
         throw new Error("参考候选基准修订已变化。");
       }
       const position = film.adoptions.findIndex((adoption) =>
-        adoption.entityId === candidate.entityId && adoption.role === candidate.role);
-      const adoption = { entityId: candidate.entityId, role: candidate.role, candidateId: candidate.id };
+        adoption.entityId === candidate.entityId && adoption.role === candidate.role && adoption.variantId === candidate.variantId);
+      const adoption = { entityId: candidate.entityId, role: candidate.role, candidateId: candidate.id,
+        ...(candidate.variantId === undefined ? {} : { variantId: candidate.variantId }) };
       if (position < 0) film.adoptions.push(adoption);
       else if (film.adoptions[position]?.candidateId === candidate.id) return false;
       else film.adoptions[position] = adoption;

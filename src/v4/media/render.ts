@@ -1,13 +1,15 @@
 import { open, realpath } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { frameToTick, mapVideoFrame, sourceFrameAtTick, validateAudioOwnership } from "../timeline";
 import {
   checkAbort, fingerprint, frameTicks, LOCAL_INPUT_OPTIONS, MEDIA_TICKS_PER_SECOND,
   publishNew, runMedia, sampleCeil,
 } from "./process";
 import { probeMedia } from "./probe";
+import { prepareSubtitles } from "./subtitle-render";
+import { completeLoudnessReport, measureLoudness, normalizeMaster, validateLoudnessTarget } from "./loudness";
 import type {
-  ExportResult, MediaProbe, MediaRenderPlan, MediaSpan, MediaTools, MediaVideoSpan, ResolveMedia,
+  ExportResult, MediaExportResult, MediaProbe, MediaRenderOptions, MediaRenderPlan, MediaSpan, MediaTools, MediaVideoSpan, ResolveMedia,
 } from "./types";
 
 type Source = { path: string; probe: MediaProbe };
@@ -179,43 +181,60 @@ async function appendAudioGraph(
   }
 }
 
-/** Exact CFR hard cuts with the same shared float audio graph before AAC. */
+/** Exact CFR hard cuts with one final AAC encode; optional subtitle/loudness
+ * settings are explicitly chosen and never alter source media.
+ */
 export async function exportMp4(
   plan: MediaRenderPlan,
   resolveMedia: ResolveMedia,
   outputPath: string,
   tools: MediaTools,
   signal?: AbortSignal,
-): Promise<ExportResult> {
-  // Caller may keep editing while FFmpeg runs. Capture values before any await.
+  options: MediaRenderOptions = {},
+): Promise<MediaExportResult> {
+  // Capture all editable input before any await.
   plan = structuredClone(plan);
+  options = structuredClone(options);
   validatePlan(plan);
+  if (options.loudness) validateLoudnessTarget(options.loudness);
   const load = await sourceLoader(resolveMedia, tools, signal);
-  const args: string[] = ["-hide_banner", "-nostdin", "-loglevel", "error", "-n", "-filter_complex_threads", "1"];
-  const filters: string[] = [];
-  const videoInputs: Source[] = [];
-  for (const [i, span] of plan.videoSpans.entries()) {
-    const source = await load(span.assetId);
-    args.push(...LOCAL_INPUT_OPTIONS, "-i", source.path);
-    filters.push(videoFilter(i, source, span, plan) + `[v${i}]`);
-    videoInputs.push(source);
-  }
-  const videos = plan.videoSpans.map((_, i) => `[v${i}]`).join("");
-  filters.push(`${videos}concat=n=${plan.videoSpans.length}:v=1:a=0,settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${frameTicks(plan.frameRate)}[video]`);
-  await appendAudioGraph(plan, args, filters, load, videoInputs.length, videoInputs);
-  args.push("-filter_complex", filters.join(";"), "-map", "[video]", "-map", "[audio]",
-    // The MP4 muxer needs a nominal frame duration; passthrough left the final
-    // packet at the exclusive track end on FFmpeg 7.1. CFR here is over already
-    // exact frame-aligned PTS, and the decoded frame/PTS guard remains strict.
-    "-r", `${plan.frameRate.num}/${plan.frameRate.den}`, "-fps_mode", "cfr",
-    "-enc_time_base:v", `${plan.frameRate.den}/${plan.frameRate.num}`,
-    "-video_track_timescale", String(MEDIA_TICKS_PER_SECOND), "-movie_timescale", String(MEDIA_TICKS_PER_SECOND),
-    "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
-    "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4");
-
-  let result: ExportResult | undefined;
+  let result: MediaExportResult | undefined;
   await publishNew(outputPath, ".mp4", signal, async (temporary) => {
-    await runMedia(tools.ffmpegPath, [...args, temporary], signal);
+    const staging = dirname(temporary);
+    const subtitle = options.subtitles ? await prepareSubtitles(options.subtitles, plan, staging) : undefined;
+    const args: string[] = ["-hide_banner", "-nostdin", "-nostats", "-loglevel", subtitle ? "verbose" : "error", "-n", "-filter_complex_threads", "1"];
+    const filters: string[] = [];
+    const videoInputs: Source[] = [];
+    for (const [i, span] of plan.videoSpans.entries()) {
+      const source = await load(span.assetId);
+      args.push(...LOCAL_INPUT_OPTIONS, "-i", source.path);
+      filters.push(videoFilter(i, source, span, plan) + `[v${i}]`);
+      videoInputs.push(source);
+    }
+    const videos = plan.videoSpans.map((_, i) => `[v${i}]`).join("");
+    filters.push(`${videos}concat=n=${plan.videoSpans.length}:v=1:a=0,settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${frameTicks(plan.frameRate)}` +
+      (subtitle ? `,${subtitle.filter}[video]` : "[video]"));
+    let normalized: Awaited<ReturnType<typeof normalizeMaster>> | undefined;
+    if (options.loudness) {
+      const master = join(staging, "working-master.wav");
+      await renderPcm(plan, async (id) => (await load(id)).path, master, tools, signal);
+      normalized = await normalizeMaster(master, join(staging, "normalized-master.wav"),
+        plan.totalAudioSamples48k, options.loudness, tools, signal);
+      await verifyPcm(normalized.path, plan, tools, signal);
+      args.push(...LOCAL_INPUT_OPTIONS, "-i", normalized.path);
+      filters.push(`[${videoInputs.length}:a]anull[audio]`);
+    } else {
+      await appendAudioGraph(plan, args, filters, load, videoInputs.length, videoInputs);
+    }
+    args.push("-filter_complex", filters.join(";"), "-map", "[video]", "-map", "[audio]",
+      // Explicit CFR gives the MP4 muxer a nominal final sample duration.
+      "-r", `${plan.frameRate.num}/${plan.frameRate.den}`, "-fps_mode", "cfr",
+      "-enc_time_base:v", `${plan.frameRate.den}/${plan.frameRate.num}`,
+      "-video_track_timescale", String(MEDIA_TICKS_PER_SECOND), "-movie_timescale", String(MEDIA_TICKS_PER_SECOND),
+      "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+      "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4");
+    await runMedia(tools.ffmpegPath, [...args, temporary], signal, undefined, subtitle?.log, subtitle ? staging : undefined);
+    subtitle?.assertFont();
     const probe = await probeMedia(temporary, tools, signal);
     const v = probe.video;
     if (!v || v.width !== plan.width || v.height !== plan.height ||
@@ -225,10 +244,30 @@ export async function exportMp4(
         probe.audio.startTick !== 0 || probe.audio.durationTick !== plan.totalAudioSamples48k * 5) {
       throw new Error("导出媒体未通过帧与音频时长校验，未发布输出");
     }
-    result = { path: resolve(outputPath), ...await fingerprint(temporary, signal), probe };
+    const loudness = normalized && options.loudness ? completeLoudnessReport(normalized.report,
+      await measureLoudness(temporary, options.loudness, tools, signal)) : undefined;
+    result = { path: resolve(outputPath), ...await fingerprint(temporary, signal), probe, ...(loudness ? { loudness } : {}) };
   });
   if (!result) throw new Error("导出未产生结果");
   return result;
+}
+
+async function verifyPcm(path: string, plan: MediaRenderPlan, tools: MediaTools, signal?: AbortSignal): Promise<MediaProbe> {
+  const probe = await probeMedia(path, tools, signal);
+  if (probe.kind !== "audio" || probe.audio?.sampleRate !== 48000 || probe.audio.channels !== 2 ||
+      probe.audio.startTick !== 0 || probe.durationTick !== plan.totalAudioSamples48k * 5) {
+    throw new Error("PCM 格式或时长不符，未发布输出");
+  }
+  let samples = 0;
+  await runMedia(tools.ffprobePath, [
+    "-v", "error", ...LOCAL_INPUT_OPTIONS, "-select_streams", "a:0",
+    "-show_frames", "-show_entries", "frame=nb_samples", "-of", "compact=p=0:nk=0", path,
+  ], signal, (line) => {
+    const match = /(?:^|\|)nb_samples=(\d+)/.exec(line);
+    if (match) samples += Number(match[1]);
+  });
+  if (samples !== plan.totalAudioSamples48k) throw new Error("PCM 实际解码样本数不符，未发布输出");
+  return probe;
 }
 
 /** Lossless 48 kHz stereo floating PCM with exact decoded sample evidence.
@@ -248,20 +287,7 @@ export async function renderPcm(
   let result: ExportResult | undefined;
   await publishNew(outputPath, ".wav", signal, async (temporary) => {
     await runMedia(tools.ffmpegPath, [...args, temporary], signal);
-    const probe = await probeMedia(temporary, tools, signal);
-    if (probe.kind !== "audio" || probe.audio?.sampleRate !== 48000 || probe.audio.channels !== 2 ||
-        probe.audio.startTick !== 0 || probe.durationTick !== plan.totalAudioSamples48k * 5) {
-      throw new Error("PCM 格式或时长不符，未发布输出");
-    }
-    let samples = 0;
-    await runMedia(tools.ffprobePath, [
-      "-v", "error", ...LOCAL_INPUT_OPTIONS, "-select_streams", "a:0",
-      "-show_frames", "-show_entries", "frame=nb_samples", "-of", "compact=p=0:nk=0", temporary,
-    ], signal, (line) => {
-      const match = /(?:^|\|)nb_samples=(\d+)/.exec(line);
-      if (match) samples += Number(match[1]);
-    });
-    if (samples !== plan.totalAudioSamples48k) throw new Error("PCM 实际解码样本数不符，未发布输出");
+    const probe = await verifyPcm(temporary, plan, tools, signal);
     result = { path: resolve(outputPath), ...await fingerprint(temporary, signal), probe };
   });
   if (!result) throw new Error("PCM 导出未产生结果");
@@ -276,8 +302,10 @@ export async function previewFrame(
   outputPath: string,
   tools: MediaTools,
   signal?: AbortSignal,
+  options: MediaRenderOptions = {},
 ): Promise<void> {
   plan = structuredClone(plan);
+  options = structuredClone(options);
   validatePlan(plan);
   const mapping = mapVideoFrame(plan, frame);
   if (!mapping) throw new Error("请求帧不在成片时间线内");
@@ -286,12 +314,17 @@ export async function previewFrame(
   const index = sourceFrameAtTick(mapping.sourceTick, video.frameRate);
   if (index >= video.frameCount) throw new Error("预览源帧越界");
   await publishNew(outputPath, ".png", signal, async (temporary) => {
+    const staging = dirname(temporary);
+    const subtitle = options.subtitles ? await prepareSubtitles(options.subtitles, plan, staging, frame) : undefined;
+    const videoFilter = `trim=start_frame=${index}:end_frame=${index + 1},setpts=PTS-STARTPTS,${fit(plan)}` +
+      (subtitle ? `,settb=1/${MEDIA_TICKS_PER_SECOND},setpts=${mapping.timelineTick},${subtitle.filter},setpts=PTS-STARTPTS` : "");
     await runMedia(tools.ffmpegPath, [
-      "-hide_banner", "-nostdin", "-loglevel", "error", "-n", "-filter_threads", "1",
+      "-hide_banner", "-nostdin", "-nostats", "-loglevel", subtitle ? "verbose" : "error", "-n", "-filter_threads", "1",
       ...LOCAL_INPUT_OPTIONS, "-i", source.path, "-map", `0:${video.streamIndex}`,
-      "-vf", `trim=start_frame=${index}:end_frame=${index + 1},setpts=PTS-STARTPTS,${fit(plan)}`,
+      "-vf", videoFilter,
       "-frames:v", "1", "-an", "-c:v", "png", "-threads", "1", "-f", "image2", temporary,
-    ], signal);
+    ], signal, undefined, subtitle?.log, subtitle ? staging : undefined);
+    subtitle?.assertFont();
     const file = await open(temporary, "r");
     try {
       const header = Buffer.alloc(24);

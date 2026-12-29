@@ -1,9 +1,13 @@
+import type { ProviderSettingsRequest,ProviderSettingsView } from "./provider-settings-contract";
 import type { ProjectSnapshot } from "../core";
 import type { FilmOutline } from "../film";
 import type { AnimaticResult } from "../animatic";
 import type { SceneStage, StageBinding } from "../stage";
 import type { OtioPackageResult } from "../delivery";
 import type { QualityReport } from "../qc";
+import type { ShotJobRequest } from "../production";
+import type { SubtitleDocument } from "../subtitles";
+import type { LoudnessReport } from "../media";
 import type { TimelineDocument, TimelineClip } from "../timeline";
 
 // Only data crosses the isolated process boundary, never a repository or media bytes.
@@ -20,7 +24,7 @@ export type RevisionEdit =
   | { type: "proposeDirector" }
   | { type: "adjustProposal"; proposalId: string; shotId: string; durationTick: number }
   | { type: "adoptDirectorProposal"; proposalId: string }
-  | { type: "addAssetCandidate"; entityId: string; assetId: string }
+  | { type: "addAssetCandidate"; entityId: string; assetId: string; variantId?:string }
   | { type: "adoptAssetCandidate"; candidateId: string }
   | { type: "setSceneStage"; stage: SceneStage; bindings?: StageBinding[] }
   | { type: "setStageBinding"; binding: StageBinding }
@@ -29,9 +33,19 @@ export type RevisionEdit =
   | { type: "setVideoAudio"; clipId: string; audio: NonNullable<TimelineClip["audio"]> }
   | { type: "addAudio"; assetId: string; timelineStartTick: number; audioRole: NonNullable<TimelineClip["audioRole"]>; gain: number }
   | { type: "moveAudio"; trackId: string; clipId: string; timelineStartTick: number }
+  | { type:"addEpisode";title:string }
+  | { type:"selectEpisode";episodeId:string }
+  | { type:"addShotTake";shotId:string;assetId:string }
+  | { type:"adoptShotTake";takeId:string }
+  | { type:"setShotLock";shotId:string;locked:boolean }
+  | { type:"applySubtitleVoiceTracks" }
+  | { type:"setEpisodeSubtitles";episodeId:string;document:SubtitleDocument }
+  | { type:"addFilmVariant";entityId:string;name:string;description?:string }
   | { type: "undo" }
   | { type: "redo" };
-export type DesktopRequest =
+export type BatchReview = {projectId:string;revision:number;digest:string;jobs:ShotJobRequest[];funding:"unverified";canDispatch:false};
+export type DesktopRequest = ProviderSettingsRequest
+
   | { kind: "new"; title: string; fixture: boolean; size?: "1080" | "360" }
   | { kind: "open" }
   | { kind: "close" }
@@ -43,14 +57,18 @@ export type DesktopRequest =
   | { kind: "animatic"; projectId: string; revision: number }
   | { kind: "edit"; projectId: string; revision: number; operationId: string; edit: RevisionEdit }
   | { kind: "frame"; projectId: string; revision: number; frame: number }
-  | { kind: "preview"; projectId: string; revision: number }
-  | { kind: "export"; projectId: string; revision: number }
+  | { kind: "preview"; projectId: string; revision: number; normalizeAudio?:boolean }
+  | { kind: "export"; projectId: string; revision: number; normalizeAudio?:boolean }
+  | { kind:"subtitleExport";projectId:string;revision:number }
   | { kind: "handoff"; projectId: string; revision: number }
+  | {kind:"prepareBatch";projectId:string;revision:number;shotIds:string[]}
+  | {kind:"authorizeBatch";projectId:string;revision:number;digest:string}
   | { kind: "cancelRender" };
 
 export type AnimaticReceipt = Pick<AnimaticResult, "basisDigest" | "shots" | "audio">;
 
 export type DesktopResponse =
+  | {kind:"providerSettings";settings:ProviderSettingsView}
   | { kind: "project"; directory: string; snapshot: Snapshot }
   | { kind: "closed" }
   | { kind: "cancelled" }
@@ -59,7 +77,9 @@ export type DesktopResponse =
   | { kind: "frame"; projectId: string; revision: number; frame: number; url: string }
   | { kind: "preview"; projectId: string; revision: number; url: string; durationTick: number }
   | { kind: "handoff"; projectId: string; revision: number; result: OtioPackageResult }
-  | { kind: "export"; projectId: string; revision: number; path: string; durationTick: number; sha256: string; qc?: QualityReport; qcError?: string };
+  | { kind: "export"; projectId: string; revision: number; path: string; durationTick: number; sha256: string; qc?: QualityReport; qcError?: string;loudness?:LoudnessReport }
+  | {kind:"subtitleExport";projectId:string;revision:number;path:string;cueCount:number}
+  | {kind:"batchReview";review:BatchReview};
 
 export type WorkerRequest =
   | { kind: "new"; directory: string; title: string; fixture: boolean; size?: "1080" | "360" }
@@ -72,9 +92,12 @@ export type WorkerRequest =
   | { kind: "animatic"; projectId: string; revision: number; outputPath: string }
   | { kind: "edit"; projectId: string; revision: number; operationId: string; edit: RevisionEdit }
   | { kind: "frame"; projectId: string; revision: number; frame: number; outputPath: string }
-  | { kind: "preview"; projectId: string; revision: number; outputPath: string }
-  | { kind: "export"; projectId: string; revision: number; outputPath: string }
+  | { kind: "preview"; projectId: string; revision: number; outputPath: string;normalizeAudio?:boolean }
+  | { kind: "export"; projectId: string; revision: number; outputPath: string;normalizeAudio?:boolean }
+  | {kind:"subtitleExport";projectId:string;revision:number;outputPath:string}
   | { kind: "handoff"; projectId: string; revision: number; outputPath: string }
+  | {kind:"prepareBatch";projectId:string;revision:number;shotIds:string[]}
+  | {kind:"authorizeBatch";projectId:string;revision:number;digest:string}
   | { kind: "cancelRender" };
 
 export type WorkerResponse =
@@ -86,7 +109,9 @@ export type WorkerResponse =
   | { kind: "frame"; projectId: string; revision: number; frame: number; path: string }
   | { kind: "preview"; projectId: string; revision: number; path: string; durationTick: number }
   | { kind: "handoff"; projectId: string; revision: number; result: OtioPackageResult }
-  | { kind: "export"; projectId: string; revision: number; path: string; durationTick: number; sha256: string; qc?: QualityReport; qcError?: string };
+  | { kind: "export"; projectId: string; revision: number; path: string; durationTick: number; sha256: string; qc?: QualityReport; qcError?: string;loudness?:LoudnessReport }
+  | {kind:"subtitleExport";projectId:string;revision:number;path:string;cueCount:number}
+  | {kind:"batchReview";review:BatchReview};
 
 export type WorkerEnvelope = { id: string; request: WorkerRequest };
 export type WorkerEvent = { ready: true } | WorkerReply;

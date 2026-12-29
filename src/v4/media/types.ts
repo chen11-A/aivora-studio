@@ -46,3 +46,12 @@ export type {
   RenderPlan as MediaRenderPlan,
 } from "../timeline";
 export type ResolveMedia = (assetId: string) => string | Promise<string>;
+
+import type { SubtitleRenderOptions } from "./subtitle-render";
+import type { LoudnessMeasurement, LoudnessReport, LoudnessTarget } from "./loudness";
+export type { SubtitleRenderOptions, LoudnessReport, LoudnessTarget, LoudnessMeasurement };
+export interface MediaRenderOptions {
+  subtitles?: SubtitleRenderOptions;
+  loudness?: LoudnessTarget;
+}
+export type MediaExportResult = ExportResult & { loudness?: LoudnessReport };

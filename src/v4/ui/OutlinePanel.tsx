@@ -8,7 +8,7 @@ export function OutlinePanel({ snapshot, busy, edit }: { snapshot: Snapshot; bus
   const existing = snapshot.film.outline;
   const [draft, setDraft] = useState<FilmOutline>(() => existing?.scriptRevision === snapshot.film.scriptRevision
     ? structuredClone(existing)
-    : prepareOutline(snapshot.project.scriptText, snapshot.film.scriptRevision, snapshot.episodes[0]!.id, () => crypto.randomUUID()));
+    : prepareOutline(snapshot.project.scriptText, snapshot.film.scriptRevision, (snapshot.production.activeEpisodeId??snapshot.episodes[0]!.id), () => crypto.randomUUID()));
   const [kind, setKind] = useState<FilmEntity["kind"]>("character");
   const [name, setName] = useState("");
   const updateBeat = (id: string, update: Partial<FilmBeat>) => setDraft(old => ({
@@ -39,11 +39,12 @@ export function OutlinePanel({ snapshot, busy, edit }: { snapshot: Snapshot; bus
     <div className="outline-scenes">
       {draft.scenes.map((scene, index) => <div className="row" key={scene.id}>
         <input aria-label={`场次 ${index + 1} 名称`} value={scene.title} onChange={e => setDraft(old => ({ ...old, scenes: old.scenes.map(item => item.id === scene.id ? { ...item, title: e.target.value } : item) }))} />
+        {snapshot.episodes.length>1&&<select aria-label={`场次 ${index+1} 分集`} disabled={snapshot.scenes.some(item=>item.id===scene.id)} value={scene.episodeId} onChange={e=>setDraft(old=>({...old,scenes:old.scenes.map(item=>item.id===scene.id?{...item,episodeId:e.target.value}:item)}))}>{snapshot.episodes.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}</select>}
         <select aria-label={`场次 ${index + 1} 场景实体`} value={scene.locationId ?? ""} onChange={e => setDraft(old => ({ ...old, scenes: old.scenes.map(item => item.id === scene.id ? { ...item, locationId: e.target.value || undefined } : item) }))}>
           <option value="">未指定场景实体</option>{draft.entities.filter(item => item.kind === "location").map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
       </div>)}
-      <button disabled={busy} onClick={() => setDraft(old => ({ ...old, scenes: [...old.scenes, { id: crypto.randomUUID(), episodeId: snapshot.episodes[0]!.id, title: `场次 ${old.scenes.length + 1}` }] }))}>添加节拍场次</button>
+      <button disabled={busy} onClick={() => setDraft(old => ({ ...old, scenes: [...old.scenes, { id: crypto.randomUUID(), episodeId: (snapshot.production.activeEpisodeId??snapshot.episodes[0]!.id), title: `场次 ${old.scenes.length + 1}` }] }))}>添加节拍场次</button>
     </div>
     {draft.beats.map((beat, index) => <div className="beat-row" key={beat.id}>
       <div><small>节拍 {index + 1} · 原文</small><p>{snapshot.project.scriptText.slice(beat.sourceStart, beat.sourceEnd)}</p></div>

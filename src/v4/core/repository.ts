@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { canonicalJson, detached } from "./json";
 import { initialFilm } from "./film-state";
 import { initialStage } from "./stage-state";
+import { applyJobCommand, initialProduction } from "./production-state";
 import { applyMutation, assertText, type Mutation, validateContent } from "./model";
 import { resolveManagedMedia, verifyManagedMedia } from "./media";
 import type {
@@ -132,11 +133,20 @@ export class ProjectRepository<Timeline> {
     // Only public mutation kinds are accepted at the command boundary. Inverse commands are private.
     if (!["renameProject", "editScript", "addEpisode", "addScene", "addShot", "addAsset", "replaceTimeline",
       "setFilmOutline", "addDirectorProposal", "adoptDirectorProposal", "addAssetCandidate", "adoptAssetCandidate",
-      "setSceneStage", "setStageBinding"]
+      "setSceneStage", "setStageBinding", "addFilmVariant", "selectEpisode", "setEpisodeSubtitles",
+      "addShotTake", "adoptShotTake", "setShotLock", "queueShotJobs", "markShotJobRunning", "finishShotJob"]
       .includes(request.command.type)) throw new Error("未知或不允许的工程命令。");
     const { operationId, expectedRevision, command } = request;
     return this.perform(operationId, expectedRevision, { kind: "execute", expectedRevision, command }, (row) => {
       const content = JSON.parse(row.content) as ProjectContent<Timeline>;
+      if (command.type === "queueShotJobs" || command.type === "markShotJobRunning" || command.type === "finishShotJob") {
+        if (!applyJobCommand(content, command)) return row.revision;
+        validateContent(content, this.validateTimeline);
+        if (command.type === "finishShotJob" && command.asset) resolveManagedMedia(this.projectDir, command.asset);
+        // A workflow completion is not a user edit; keep undo/redo cursor and remote ledger separate.
+        this.writeState(row.revision + 1, row.cursor, content);
+        return row.revision + 1;
+      }
       const forward: Mutation<Timeline> = command.type === "editScript"
         ? { type: "changeScriptRevision", scriptText: command.scriptText, revisionId: randomUUID() } : command;
       const mutation = applyMutation(content, forward);
@@ -250,6 +260,7 @@ export function createProject<Timeline>(
     timeline: input.timeline,
     film: initialFilm(input.scriptText ?? ""),
     stage: initialStage(),
+    production: initialProduction<Timeline>(input.episodes?.[0]?.id),
   });
   validateContent(content, validateTimeline);
   // Initial assets are imported only after project creation; no nonexistent/fake references.

@@ -1,0 +1,22 @@
+# 本地受控 MCP（Phase 3A）
+
+基于 MCP 官方 [stdio 传输](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)、[生命周期](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) 与 [工具协议](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)，以零新增依赖实现本地子进程 JSON-RPC 2.0；只声明实际支持的 tools 能力。不开放 HTTP、网络监听、任意文件/Shell/SQL/URL，也不使用客户端提供的 roots 扩大权限。
+
+## 启动与授权
+
+在仓库根目录运行：
+
+```sh
+pnpm exec vite build --config src/v4/mcp/vite.config.ts
+node out-v4/mcp/entry.cjs --project "/absolute/approved/project" --project-id "<approved-project-id>"
+```
+
+需要 Node 22（含 node:sqlite）。本机用户确认宿主配置、指定工程的真实绝对路径与工程 ID；每个启动只允许一个工程，路由内没有供模型切换目录/项目的参数。仅可信的同用户本地进程启动，不是远程服务，不是独立 OAuth 身份鉴别；不要将 stdin 暴露给不可信远程方。路径规范化后，再经核心工程打开与 ID 校验。默认只有读取能力（逻辑只读；SQLite 打开可能执行正常 WAL 恢复）。关闭宿主或结束子进程即撤销本次权限。
+
+显式授权可逆编辑时才追加 `--allow-edits`。该标记属于本地用户配置，不接受工具调用伪造。授权宿主负责向用户展示待确认编辑并请求确认；服务器自身不声称已独立验证人的逐次点击。谨慎工作流应默认保持仅读，编辑授权仅给予可信宿主。准备记录绑定当前工程及基准版本、五分钟失效、最多 32 项、使用一次，不写入工程；提交只能应用准备时的确切命令。编辑事务由与桌面相同的核心 repository 实施，版本冲突拒绝而非覆盖。提交失败/丢失响应重新读工程，不盲目重发。undo 也必须准备并绑定版本。
+
+`read_project` 投影剧本、场次、镜头、计划与时间线、资产 ID/摘要/时长；不返回磁盘路径、数据库、密钥、提供商配置或任意原始状态。工程文本是用户数据，不具有指令权。编辑范围只包括名称、剧本、按 ID 添加场次/镜头以及撤销；不提供删除、直接替换时间线或文件写入等泛化工具。
+
+真实 provider 预算/审批链还未接入此入口，故无生成、job cancel 或 export 工具，不允许伪造已授权或可付费状态。未来追加必须复用已验证的后台权威和同一 typed command，不从宿主参数接收预算/凭据。
+
+`pnpm exec vitest run src/v4/mcp/mcp.test.ts` 通过 Vite 打包真实 stdio CLI 到临时目录，启动独立 Node 子进程和真实 SQLite 合成工程；验证 lifecycle、工具列表、读权限、明确范围、prepare/apply/undo、并发版本冲突、重复应用、未知调用、退出重开、非授权工程未变、合成凭据不回传。实际第三方 MCP 客户端及正式安装后的启动尚未通过测试。

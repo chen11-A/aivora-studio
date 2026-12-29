@@ -28,7 +28,9 @@
     "v4:typecheck": "tsc -p tsconfig.v4.json",
     "v4:smoke": "node scripts/v4-desktop-smoke.mjs",
     "v4:phase1-smoke": "node scripts/v4-phase1-smoke.mjs",
-    "v4:phase2-smoke": "node scripts/v4-phase2-smoke.mjs"
+    "v4:phase2-smoke": "node scripts/v4-phase2-smoke.mjs",
+    "v4:phase3-smoke": "node scripts/v4-phase3-smoke.mjs",
+    "v4:mcp-build": "vite build --config src/v4/mcp/vite.config.ts"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",

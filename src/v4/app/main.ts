@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { DesktopRequest, DesktopResponse, WorkerRequest, WorkerResponse } from "./contracts";
+import { ProviderSettingsStore } from "./provider-settings";
 import { WorkerClient } from "./worker-client";
 import { installPreviewProtocol, invalidatePreviews, publishPreview } from "./preview-protocol";
 
@@ -12,6 +13,7 @@ app.setName("AIVORA Studio v4");
 const testProfile = process.env.AIVORA_V4_USER_DATA;
 app.setPath("userData", testProfile && isAbsolute(testProfile)
   ? testProfile : join(app.getPath("appData"), "AIVORA Studio v4"));
+const providers=new ProviderSettingsStore(join(app.getPath("userData"),"provider-settings.v1.json"));
 let mainWindow: BrowserWindow | undefined;
 let worker: WorkerClient | undefined;
 let activeDirectory: string | undefined;
@@ -29,6 +31,7 @@ function toolPath(name: "ffmpeg" | "ffprobe"): string {
 function getWorker(): WorkerClient {
   if (!worker) worker = new WorkerClient(join(__dirname, "worker.js"), {
     ...process.env, AIVORA_V4_FFMPEG: toolPath("ffmpeg"), AIVORA_V4_FFPROBE: toolPath("ffprobe"),
+    AIVORA_V4_SUBTITLE_FONT: existsSync(join(process.resourcesPath,"fonts","NotoSansCJK-Regular.ttc")) ? join(process.resourcesPath,"fonts","NotoSansCJK-Regular.ttc") : join(__dirname,"../../resources/fonts/NotoSansCJK-Regular.ttc"),
   });
   return worker;
 }
@@ -46,6 +49,8 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   const win = mainWindow!;
   let response: WorkerResponse;
   switch (request.kind) {
+    case "providerSettings":case "saveProviderAccount":case "discoverProviderModels":case "chooseProviderRoute":case "clearProviderRoute":case "removeProviderAccount":
+      return {kind:"providerSettings",settings:await providers.request(request)};
     case "new": {
       if (typeof request.title !== "string" || !request.title.trim()) throw new Error("请填写剧名。");
       const directory = join(app.getPath("userData"), "projects", randomUUID());
@@ -110,12 +115,19 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       response = await send({ ...request, outputPath: selected.filePath });
       break;
     }
+    case "subtitleExport": {
+      const selected=await dialog.showSaveDialog(win,{title:"导出当前语言字幕 SRT（不覆盖）",defaultPath:"字幕.srt",filters:[{name:"字幕",extensions:["srt"]}]});
+      if(selected.canceled||!selected.filePath)return {kind:"cancelled"};
+      response=await send({...request,outputPath:selected.filePath});break;
+    }
     case "handoff": {
       const selected = await dialog.showOpenDialog(win,{title:"选择可编辑素材包的父目录",properties:["openDirectory"]});
       if(selected.canceled||!selected.filePaths[0])return {kind:"cancelled"};
       response=await send({...request,outputPath:join(selected.filePaths[0],`AIVORA-OTIO-${randomUUID()}`)});
       break;
     }
+    case "prepareBatch":case "authorizeBatch":
+      response=await send(request);break;
     case "cancelRender":
       response = await send(request);
       break;
