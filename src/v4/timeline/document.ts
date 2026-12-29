@@ -60,6 +60,8 @@ export interface TimelineDocument {
   readonly height: number;
   readonly tracks: readonly TimelineTrack[];
   readonly audioMode?: AudioMode;
+  /** Placement-based opt-in; never detects speech or separates native audio. */
+  readonly dialogueDucking?: true;
 }
 
 export interface RenderSpan {
@@ -103,6 +105,7 @@ export interface RenderPlan {
   readonly width: number;
   readonly height: number;
   readonly audioMode: AudioMode;
+  readonly dialogueDucking?: true;
   readonly totalTicks: number;
   readonly totalFrames: number;
   readonly totalAudioSamples48k: number;
@@ -230,12 +233,17 @@ export function validateAudioOwnership(
  * source objects. Source inventory/actual file validity is checked by storage
  * and media consumers where that information is available.
  */
+export function validateDialogueDucking(value: unknown): void {
+  if (value !== undefined && value !== true) throw new Error("对白优先必须明确启用或省略");
+}
+
 export function compileTimeline(document: TimelineDocument): RenderPlan {
   if (document.version !== 1) throw new Error("不支持的时间线文档版本");
   const frameTicks = ticksPerFrame(document.frameRate);
   requireDimension(document.width, "画面宽度");
   requireDimension(document.height, "画面高度");
   if (!Array.isArray(document.tracks)) throw new TypeError("时间线缺少轨道数组");
+  validateDialogueDucking(document.dialogueDucking);
   const audioMode = document.audioMode ?? "native";
   if (audioMode !== "native" && audioMode !== "tracks" && audioMode !== "mixed") throw new Error("音频模式不受支持");
 
@@ -315,6 +323,7 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
     width: document.width,
     height: document.height,
     audioMode,
+    ...(document.dialogueDucking ? { dialogueDucking: true as const } : {}),
     totalTicks,
     totalFrames: totalTicks / frameTicks,
     totalAudioSamples48k: audioSampleAtOrAfterTick(totalTicks),

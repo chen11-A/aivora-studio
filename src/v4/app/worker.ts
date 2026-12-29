@@ -5,7 +5,7 @@ import {
   type ProjectRepository, type ProjectAsset, type ProjectCommand,
 } from "../core";
 import {
-  compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setVideoAudio, setVideoRetime, setVideoTransition, isRetimed, type TimelineDocument,
+  compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setDialogueDucking, setVideoAudio, setVideoRetime, setVideoTransition, isRetimed, type TimelineDocument,
 } from "../timeline";
 import { previewFrame, exportMp4, type MediaTools } from "../media";
 import { prepareBatchReview } from "../production/batch-review";
@@ -216,6 +216,9 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
       })};
       break;
     }
+    case "setDialogueDucking":
+      command = {type:"replaceTimeline", timeline:setDialogueDucking(snapshot.timeline,edit.enabled)};
+      break;
     case "setVideoAudio": {
       const track = snapshot.timeline.tracks.find(item => item.kind === "video");
       if (!track) throw new Error("没有主画面轨。");

@@ -51,3 +51,5 @@ During development, FFmpeg 7.1.6 on the cloud host was exercised with generated 
 - `MediaRenderOptions.overlay?:OverlayPlan` 由已编译 V2 声画计划显式传入，验证当前主时间线依据以及每个叠加素材 SHA。现有 exportMp4/previewFrame 签名不变；单次合成顺序 V1 → 真实叠化 → V2 → 实际 ASS 字幕 → 一次 H.264/AAC。工作图使用 FFmpeg filter script，避免作者关键帧在 Windows 命令长度；不是预先编码基准成片再重复视频编码。音频输入索引在所有画面和 V2 输入之后，V2 不映射任何声音。
 - Settled preview 用同一实际源帧/叠化贡献者、V2 关键帧像素/alpha 和最终字幕时间戳。发布前重新确认原 V2 素材，过期计划拒绝。
 - composite.test.ts 真实组合验收：4 秒/120 帧，主轨叠化 top luma [66,68,72,97,122,148,150,160,162]，V2 红色实际像素 (252,0,0) 含源音频但原 AAC 解码样本与无 V2/字幕的对照完全一致，中文字实际白色 glyph 绘制在红色 V2 上且预览同帧匹配。另验两遍响度与叠化/V2/字幕同时启用、过期叠加拒绝；不虚称多层重叠、动态缩放、旋转、音频变速或真实模型调用。
+
+对白优先：当前时间线显式启用后，仅对标记为 ambience/music 的独立音轨按非零音量独立对白的放置区间进行 -9 dB 幅度衰减，48 kHz 样本级 120 ms 预进入/250 ms 释放。间隔不超过 370 ms 的对白区间合并以避免反复压低；不是 VAD/语音识别，不分离或压低视频原声、音效或对白。无有效独立对白时无影响。预览与 MP4、PCM 混合母版及独立分轨使用同一包络；便携交付清单明确记录启用状态和样本区间。OTIO 未支持该效果，会拒绝交付而不是静默丢弃。

@@ -1,10 +1,10 @@
 import { constants } from "node:fs";
 import { copyFile, link, lstat, mkdir, mkdtemp, readFile, realpath, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { exportMp4, probeMedia, renderPcm, type MediaTools, type ResolveMedia } from "../media";
+import { exportMp4, probeMedia, renderPcm, renderIndependentStem, type MediaTools, type ResolveMedia } from "../media";
 import { checkAbort, fingerprint, flushFile, LOCAL_INPUT_OPTIONS, runMedia } from "../media/process";
 import { compileSubtitles, compileVoiceTracks, exportAss, exportSrt, parseAss, parseSrt } from "../subtitles";
-import { ticksPerFrame, type RenderPlan } from "../timeline";
+import { compileDialogueDucking, ticksPerFrame, type RenderPlan } from "../timeline";
 import type { OverlayPlan } from "../overlay/domain";
 import {
   digest, ordinal, validateManifest, validateRequest, type BundleBody, type DeliveryBundleManifest,
@@ -15,11 +15,6 @@ export * from "./contracts";
 function videoFormat(plan: RenderPlan): VideoFormat {
   return { width: plan.width, height: plan.height, frameRate: { ...plan.frameRate }, frames: plan.totalFrames, totalTicks: plan.totalTicks };
 }
-function withoutNative(plan: RenderPlan, trackId: string): RenderPlan {
-  return { ...plan, audioMode: "tracks", videoSpans: plan.videoSpans.map(({ nativeAudio: _native, ...v }) => v),
-    audioSpans: plan.audioSpans.filter(a => a.trackId === trackId) };
-}
-
 async function decodedPictureHash(path: string, tools: MediaTools, signal?: AbortSignal): Promise<string> {
   const result = await runMedia(tools.ffmpegPath, [
     "-hide_banner", "-loglevel", "error", "-nostdin", ...LOCAL_INPUT_OPTIONS, "-i", path, "-map", "0:v:0",
@@ -183,19 +178,19 @@ export async function exportDeliveryBundle(requestValue: DeliveryBundleRequest, 
       const ids = [...new Set(plan.audioSpans.map(span => span.trackId))];
       for (const [trackIndex, trackId] of ids.entries()) {
         const name = prefix + "track-" + ordinal(trackIndex) + ".wav";
-        const solo = withoutNative(plan, trackId);
-        await renderPcm(solo, local, join(filesRoot, name), tools, signal);
-        independentTracks.push({ trackId, spans: solo.audioSpans.map(({ trackId: _track, ...span }) => span),
+        await renderIndependentStem(plan, trackId, local, join(filesRoot, name), tools, signal);
+        independentTracks.push({ trackId, spans: plan.audioSpans.filter(s => s.trackId === trackId).map(({ trackId: _track, ...span }) => span),
           wav: await fileInfo(filesRoot, name, signal) });
       }
       const nativeAudio = plan.videoSpans.flatMap(vs => vs.nativeAudio ? [{
         clipId: vs.clipId, assetId: vs.assetId, sourceInTick: vs.sourceInTick, sourceOutTick: vs.sourceOutTick,
         timelineStartTick: vs.timelineStartTick, timelineEndTick: vs.timelineEndTick, ...vs.nativeAudio,
       }] : []);
+      const dialogueDucking = compileDialogueDucking(plan);
       variants.push({
         language: v.language, planDigest: digest(plan), subtitleDigest: digest(v.subtitles), pictureId: picture.id,
         pictureBasisDigest, decodedPictureSha256, format, samples48k: plan.totalAudioSamples48k,
-        audioMode: plan.audioMode, nativeAudio, cleanME: false, subtitleCueCount: subtitle.cues.length,
+        audioMode: plan.audioMode, nativeAudio, cleanME: false, ...(dialogueDucking ? { dialogueDucking: { ...dialogueDucking, ranges: dialogueDucking.ranges.map(range=>({...range})) } } : {}), subtitleCueCount: subtitle.cues.length,
         subtitleWarnings: subtitle.issues.filter(i => i.severity === "warning").map(({ code, lineId, message }) => ({ code, lineId, message })),
         voiceEvidence: { declaredLines: expectedVoices.length, verifiedPlacements: expectedVoices.length, spokenContentVerified: false },
         independentTracks, mp4: await fileInfo(filesRoot, prefix + "film.mp4", signal),

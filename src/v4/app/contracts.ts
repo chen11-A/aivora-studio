@@ -36,6 +36,7 @@ export type RevisionEdit =
   | { type: "setStageBinding"; binding: StageBinding }
   | { type: "split"; clipId: string; atFrame: number }
   | { type: "roll"; leftClipId: string; rightClipId: string; deltaFrames: number }
+  | { type: "setDialogueDucking"; enabled: boolean }
   | { type: "setVideoAudio"; clipId: string; audio: NonNullable<TimelineClip["audio"]> }
   | { type: "addAudio"; assetId: string; timelineStartTick: number; audioRole: NonNullable<TimelineClip["audioRole"]>; gain: number }
   | { type: "moveAudio"; trackId: string; clipId: string; timelineStartTick: number }

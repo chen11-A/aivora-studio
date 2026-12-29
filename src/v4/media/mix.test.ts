@@ -3,16 +3,18 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { compileTimeline, type TimelineDocument } from "../timeline";
-import { exportMp4, importMedia, renderPcm } from "./index";
+import { compileDialogueDucking, compileTimeline, DUCK_AMPLITUDE, setDialogueDucking, type TimelineDocument } from "../timeline";
+import { exportMp4, importMedia, renderPcm, renderIndependentStem } from "./index";
 import type { ImportedMedia, MediaTools } from "./types";
+import { createProject, openProject } from "../core";
+import { validateMcpTimeline } from "../mcp/scope";
 
 const tools: MediaTools = {
   ffmpegPath: process.env.AIVORA_FFMPEG_PATH || process.env.FFMPEG_PATH || "ffmpeg",
   ffprobePath: process.env.AIVORA_FFPROBE_PATH || process.env.FFPROBE_PATH || "ffprobe",
 };
 let root: string, project: string;
-let a: ImportedMedia, b: ImportedMedia, combined: ImportedMedia, voice: ImportedMedia, effect: ImportedMedia;
+let a: ImportedMedia, b: ImportedMedia, combined: ImportedMedia, voice: ImportedMedia, effect: ImportedMedia, bed: ImportedMedia, voice2: ImportedMedia;
 const inventory = new Map<string, ImportedMedia>();
 function ffmpeg(args: string[]): Buffer {
   const result = spawnSync(tools.ffmpegPath, [
@@ -28,8 +30,8 @@ function makeVideo(path: string, color: string, expr: string, offset = 0): void 
     ...(offset ? ["-itsoffset", String(offset)] : []), "-f", "lavfi", "-i", stereo(expr, 4 - offset),
     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_f32le", path]);
 }
-function makeAudio(path: string, expr: string): void {
-  ffmpeg(["-f", "lavfi", "-i", stereo(expr, 1), "-c:a", "pcm_f32le", path]);
+function makeAudio(path: string, expr: string, duration=1): void {
+  ffmpeg(["-f", "lavfi", "-i", stereo(expr, duration), "-c:a", "pcm_f32le", path]);
 }
 function assetPath(id: string): string {
   const asset = inventory.get(id);
@@ -80,10 +82,13 @@ describe("Phase 2 mixed audio actual sample evidence", () => {
     makeVideo(bp, "blue", "0.12+" + pulse(28800, 28849, 0.2), 0.2);
     makeVideo(mp, "green", "0.04+" + pulse(48300, 48399, 0.4));
     makeAudio(vp, pulse(100, 199, 0.4)); makeAudio(ep, pulse(50, 99, 0.2));
+    const bedPath=join(root,"diagnostic-bed.wav"), voice2Path=join(root,"second-dialogue-marker.wav");
+    makeAudio(bedPath,"0.1",4); makeAudio(voice2Path,"0.02");
+    bed=await importMedia(bedPath,project,tools); voice2=await importMedia(voice2Path,project,tools);
     a = await importMedia(ap, project, tools); b = await importMedia(bp, project, tools);
     combined = await importMedia(mp, project, tools); voice = await importMedia(vp, project, tools);
     effect = await importMedia(ep, project, tools);
-    for (const asset of [a, b, combined, voice, effect]) inventory.set(asset.id, asset);
+    for (const asset of [a, b, combined, voice, effect, bed, voice2]) inventory.set(asset.id, asset);
     expect(b.probe.audio?.startTick).toBe(seconds(0.2));
   }, 30000);
   afterAll(async () => { if (root) await rm(root, { recursive: true, force: true }); });
@@ -117,6 +122,67 @@ describe("Phase 2 mixed audio actual sample evidence", () => {
     await expect(renderPcm(plan, assetPath, path, tools)).rejects.toThrow("已存在");
     expect(await readFile(assetPath(a.id))).toEqual(await readFile(join(root, "ambient-A.mov")));
   }, 30000);
+
+  it("ducks only independent background across a hard cut, exact attack/release, overlap union and solo stem", async () => {
+    const off:TimelineDocument={...mixedDoc(),tracks:mixedDoc().tracks.filter(t=>t.id!=="lead-tail").concat([
+      {id:"bed",kind:"audio",clips:[sound("bed",bed,0,192000,0,"ambience",1)]},
+      {id:"voice2",kind:"audio",clips:[sound("voice2",voice2,0,1000,96500,"dialogue",1)]},
+    ])};
+    const on=setDialogueDucking(off,true),plan=compileTimeline(on);
+    const envelope=compileDialogueDucking(plan)!;
+    expect(envelope.ranges).toEqual([{startSample:95900,endSample:97500}]);
+    const path=join(root,"ducked-master.wav"),stem=join(root,"ducked-bed.wav");
+    const result=await renderPcm(plan,assetPath,path,tools);
+    await renderIndependentStem(plan,"bed",assetPath,stem,tools);
+    const pcm=decodePcm(path), solo=decodePcm(stem), g=DUCK_AMPLITUDE;
+    expect(result.probe.durationTick).toBe(seconds(4)); expect(pcm.length).toBe(192000*8);
+    expect(solo.length).toBe(pcm.length);
+    // The 120 ms attack starts at 90140; release starts at 97500.
+    for(const [sample,background] of [[90139,.1],[90140,.1],[93020,.1*(1+g)/2],
+      [95900,.1*g],[96000,.1*g],[96550,.1*g],[97499,.1*g],[97500,.1*g],
+      [103500,.1*(1+g)/2],[109500,.1]] as const){
+      expectSample(solo,sample,background);
+    }
+    for(const [sample,value] of [[90139,.14],[93020,.04+.1*(1+g)/2],[95999,.04+.1*g],
+      [96000,.06+.1*g+.3],[96350,.06+.1*g+.1],[96550,.06+.1*g+.02],
+      [97499,.06+.1*g+.02],[97500,.06+.1*g],[103500,.06+.1*(1+g)/2],[109500,.16]] as const)expectSample(pcm,sample,value);
+    // A declared but zero-gain dialogue does not trigger. No dialogue = no-op.
+    const silentDialogue={...on,tracks:on.tracks.map(t=>t.kind==="audio"?{...t,clips:t.clips.map(c=>c.audioRole==="dialogue"?{...c,gain:0}:c)}:t)};
+    expect(compileDialogueDucking(compileTimeline(silentDialogue))?.ranges).toEqual([]);
+    const silentOn=join(root,"ducking-no-trigger.wav"),silentOff=join(root,"ducking-disabled.wav");
+    await renderPcm(compileTimeline(silentDialogue),assetPath,silentOn,tools);
+    await renderPcm(compileTimeline(setDialogueDucking(silentDialogue,false)),assetPath,silentOff,tools);
+    expect(decodePcm(silentOn)).toEqual(decodePcm(silentOff));
+    const delivery=await exportMp4(plan,assetPath,join(root,"ducked-delivery.mp4"),tools);
+    expect(delivery.probe.audio?.durationTick).toBe(seconds(4));
+    expect(delivery.probe.video?.frameCount).toBe(120);
+    expect(await readFile(assetPath(bed.id))).toEqual(await readFile(join(root,"diagnostic-bed.wav")));
+    expect(setDialogueDucking(on,false)).toEqual(off);
+  }, 60000);
+
+  it("one persisted SQLite action enables/unsets dialogue priority without touching placements or assets", async () => {
+    const dir=join(root,"ducking-state"), off:TimelineDocument={version:1,frameRate:{num:30,den:1},width:32,height:32,audioMode:"tracks",tracks:[]};
+    let repo=createProject(dir,{title:"对白优先验证",timeline:off},validateMcpTimeline);
+    try{
+      const inputs=await Promise.all([a,bed,voice].map(asset=>importMedia(assetPath(asset.id),dir,tools)));
+      for(const [index,asset] of inputs.entries())repo.execute({expectedRevision:repo.snapshot().revision,operationId:"add-"+index,command:{type:"addAsset",asset}});
+      const timeline:TimelineDocument={...off,tracks:[
+        {id:"v",kind:"video",clips:[{id:"video",assetId:inputs[0]!.id,sourceInTick:0,sourceOutTick:seconds(4),timelineStartTick:0}]},
+        {id:"bg",kind:"audio",clips:[{id:"bg",assetId:inputs[1]!.id,sourceInTick:0,sourceOutTick:seconds(4),timelineStartTick:0,audioRole:"ambience"}]},
+        {id:"d",kind:"audio",clips:[{id:"d",assetId:inputs[2]!.id,sourceInTick:0,sourceOutTick:seconds(1),timelineStartTick:seconds(1),audioRole:"dialogue"}]},
+      ]};
+      const seeded=repo.execute({expectedRevision:repo.snapshot().revision,operationId:"seed",command:{type:"replaceTimeline",timeline}});
+      const enabled=repo.execute({expectedRevision:seeded.revision,operationId:"enable",command:{type:"replaceTimeline",timeline:setDialogueDucking(seeded.timeline,true)}});
+      expect(enabled.timeline.tracks).toEqual(seeded.timeline.tracks);
+      expect(enabled.assets).toEqual(seeded.assets);
+      repo.close();repo=openProject(dir,validateMcpTimeline);
+      expect(repo.snapshot().timeline.dialogueDucking).toBe(true);
+      const undone=repo.undo(repo.snapshot().revision,"undo-ducking");
+      expect(undone.timeline).toEqual(seeded.timeline);
+      expect(undone.assets).toEqual(seeded.assets);
+      expect(await repo.verifyAssets()).toEqual([]);
+    }finally{repo.close()}
+  },30000);
 
   it("rejects a second overlapping voice on native mixed audio and explicitly replaces WITHOUT claiming clean stems", async () => {
     const base = (participation: "native-mix" | "replace" | "mute", addVoice: boolean): TimelineDocument => ({

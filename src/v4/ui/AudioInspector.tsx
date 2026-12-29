@@ -12,6 +12,8 @@ export function AudioInspector({snapshot,clip,frameTick,frame,busy,edit,importAu
  const clips=snapshot.timeline.tracks.filter(track=>track.kind==="audio").flatMap(track=>track.clips.map(clip=>({track,clip})));
  return <details className="panel audio-panel">
   <summary>独立声音轨 / 声音所有权</summary>
+  <label className="row"><input type="checkbox" aria-label="对白优先" checked={snapshot.timeline.dialogueDucking===true} disabled={busy} onChange={e=>edit({type:"setDialogueDucking",enabled:e.target.checked},"切换对白优先")}/>对白优先</label>
+  <small>按已标记且非静音的独立对白放置，环境/配乐 −9 dB，平滑进入与退出；无独立对白时不改变声音。不检测语音，不降低原声或音效。</small>
   <p className="hint">原生混音不等于干净分轨。叠加外部对白前须由用户确认原声环境或明确静音/替换；重叠检查由时间线执行。</p>
   {clip&&<label className="field">选中视频原声<select aria-label="视频声音所有权" disabled={busy} value={clip.audio?.participation??(snapshot.timeline.audioMode==="tracks"?"mute":"native-mix")} onChange={e=>edit({type:"setVideoAudio",clipId:clip.id,audio:{participation:e.target.value as Participation,gain:clip.audio?.gain??1}},"修改声音所有权")}>{Object.entries(participation).map(([value,label])=><option value={value} key={value} disabled={isRetimed(clip.retime)&&(value==="native-mix"||value==="clean-ambient")}>{label}</option>)}</select></label>}
   <div className="row wrap"><button onClick={importAudio} disabled={busy}>导入独立音频</button>

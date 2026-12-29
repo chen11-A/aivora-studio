@@ -1,11 +1,12 @@
 import { open, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { frameToTick, mapVideoFrame, sourceFrameAtTick, validateAudioOwnership, validateVideoTiming, validateTransitions, type VideoFrameContributor } from "../timeline";
+import { compileDialogueDucking, type DialogueDuckingEvidence, frameToTick, mapVideoFrame, sourceFrameAtTick, validateAudioOwnership, validateVideoTiming, validateTransitions, type VideoFrameContributor } from "../timeline";
 import {
   checkAbort, filterGraphFileArgs, fingerprint, frameTicks, LOCAL_INPUT_OPTIONS, MEDIA_TICKS_PER_SECOND,
   publishNew, runMedia, sampleCeil,
 } from "./process";
 import { probeMedia } from "./probe";
+import { duckingFilter } from "./ducking-render";
 import { prepareSubtitles } from "./subtitle-render";
 import { prepareOverlayGraph, type PreparedOverlay } from "../overlay/render";
 import { completeLoudnessReport, measureLoudness, normalizeMaster, validateLoudnessTarget } from "./loudness";
@@ -40,6 +41,7 @@ function validatePlan(plan: MediaRenderPlan): void {
   if (cursor !== plan.totalFrames) throw new Error("渲染计划存在画面缺口");
   validateTransitions(plan);
   validateAudioOwnership(plan);
+  compileDialogueDucking(plan);
   for (const span of plan.audioSpans) {
     if (![span.sourceInTick, span.sourceOutTick, span.timelineStartTick, span.timelineEndTick]
       .every((v) => Number.isSafeInteger(v) && v >= 0 && v % 5 === 0) ||
@@ -101,6 +103,7 @@ async function appendAudioGraph(
   plan: MediaRenderPlan, args: string[], filters: string[],
   load: (assetId: string) => Promise<Source>,
   firstNewInput: number, videoInputs?: readonly Source[],
+  ducking = compileDialogueDucking(plan),
 ): Promise<void> {
   let input = firstNewInput;
   const mix: string[] = [];
@@ -132,15 +135,16 @@ async function appendAudioGraph(
     mix.push("[native]");
   }
 
+  const envelope = duckingFilter(ducking);
   for (const [i, span] of plan.audioSpans.entries()) {
     const source = await load(span.assetId);
     args.push(...LOCAL_INPUT_OPTIONS, "-i", source.path);
     const delay = sampleCeil(span.timelineStartTick);
     filters.push(sourceAudio(input++, source, span, false) +
-      `,volume=${span.gain ?? 1}:precision=float,adelay=${delay}S:all=1,apad=whole_len=${plan.totalAudioSamples48k},atrim=end_sample=${plan.totalAudioSamples48k}[a${i}]`);
+      `,volume=${span.gain ?? 1}:precision=float,adelay=${delay}S:all=1,apad=whole_len=${plan.totalAudioSamples48k},atrim=end_sample=${plan.totalAudioSamples48k}${span.role === "ambience" || span.role === "music" ? envelope : ""}[a${i}]`);
     mix.push(`[a${i}]`);
   }
-  // No automatic gain normalization, ducking, limiter or stem extraction.
+  // Ducking is opt-in for declared independent ambience/music only. No automatic gain normalization, limiter or stem extraction.
   // Keep float sample values for exact diagnostics (including overshoots).
   if (mix.length > 1) {
     filters.push(mix.join("") +
@@ -210,8 +214,8 @@ export async function exportMp4(
     } else {
       await appendAudioGraph(plan, args, filters, load, nextInput, videoInputs);
     }
-    if (overlay) {
-      // Avoid the Windows command-line length limit for authored keyframes.
+    if (overlay || plan.dialogueDucking) {
+      // Avoid Windows command-line limits for authored keyframes and dialogue intervals.
       const script = join(staging, "render.ffgraph");
       await writeFile(script, filters.join(";"), { flag: "wx" });
       args.push(...await filterGraphFileArgs(tools.ffmpegPath, script, signal));
@@ -270,13 +274,39 @@ export async function renderPcm(
 ): Promise<ExportResult> {
   plan = structuredClone(plan);
   validatePlan(plan);
+  return renderPcmGraph(plan, resolveMedia, outputPath, tools, compileDialogueDucking(plan), signal);
+}
+
+/** Solo a real independent track without discarding its original dialogue envelope. */
+export async function renderIndependentStem(
+  plan: MediaRenderPlan, trackId: string, resolveMedia: ResolveMedia, outputPath: string,
+  tools: MediaTools, signal?: AbortSignal,
+): Promise<ExportResult> {
+  plan = structuredClone(plan);
+  validatePlan(plan);
+  const audioSpans = plan.audioSpans.filter(span => span.trackId === trackId);
+  if (!audioSpans.length) throw new Error("独立声音分轨不存在");
+  const solo: MediaRenderPlan = { ...plan, audioMode: "tracks", audioSpans,
+    videoSpans: plan.videoSpans.map(({ nativeAudio: _native, ...span }) => span) };
+  validatePlan(solo);
+  return renderPcmGraph(solo, resolveMedia, outputPath, tools, compileDialogueDucking(plan), signal);
+}
+
+async function renderPcmGraph(
+  plan: MediaRenderPlan, resolveMedia: ResolveMedia, outputPath: string,
+  tools: MediaTools, ducking?: DialogueDuckingEvidence, signal?: AbortSignal,
+): Promise<ExportResult> {
   const args: string[] = ["-hide_banner", "-nostdin", "-loglevel", "error", "-n", "-filter_complex_threads", "1"];
   const filters: string[] = [];
-  await appendAudioGraph(plan, args, filters, await sourceLoader(resolveMedia, tools, signal), 0);
-  args.push("-filter_complex", filters.join(";"), "-map", "[audio]", "-c:a", "pcm_f32le",
-    "-ar", "48000", "-ac", "2", "-f", "wav");
+  await appendAudioGraph(plan, args, filters, await sourceLoader(resolveMedia, tools, signal), 0, undefined, ducking);
   let result: ExportResult | undefined;
   await publishNew(outputPath, ".wav", signal, async (temporary) => {
+    if (ducking?.ranges.length) {
+      const script = join(dirname(temporary), "audio.ffgraph");
+      await writeFile(script, filters.join(";"), { flag: "wx" });
+      args.push(...await filterGraphFileArgs(tools.ffmpegPath, script, signal));
+    } else args.push("-filter_complex", filters.join(";"));
+    args.push("-map", "[audio]", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "2", "-f", "wav");
     await runMedia(tools.ffmpegPath, [...args, temporary], signal);
     const probe = await verifyPcm(temporary, plan, tools, signal);
     result = { path: resolve(outputPath), ...await fingerprint(temporary, signal), probe };
