@@ -14,6 +14,7 @@ import { verifyVfrProvenance } from "./provenance";
 import { buildStoredObservation, observationAtSnapshot, type StoredObservation } from "./observation-state";
 import { buildStoredSpeechEvidence, speechEvidenceAtSnapshot, suggestSpeechCue, type SpeechEvidenceBinding, type SpeechLedgerReceipt,
   type StoredSpeechEvidence } from "./speech-state";
+import { isVoiceBindingCurrent, validateGeneratedVoice, type GeneratedVoiceRecord, type GeneratedVoiceCandidate } from "./voice-candidate";
 import type { TranscriptionResult } from "../speech-align/adapter";
 import type { ObservationBasis, ObservationManifest, ObservationRecord, ObservationResponse } from "../observations/contracts";
 import type {
@@ -55,6 +56,12 @@ const speechEvidenceSchema = `
     stored TEXT NOT NULL CHECK(json_valid(stored))
   ) STRICT;
 `;
+const generatedVoiceSchema = `
+  CREATE TABLE IF NOT EXISTS generated_voice_candidates (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    record TEXT NOT NULL CHECK(json_valid(record))
+  ) STRICT;
+`;
 const schema = `
   CREATE TABLE state (
     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
@@ -69,6 +76,7 @@ const schema = `
   ) STRICT;
   ${observationSchema}
   ${speechEvidenceSchema}
+  ${generatedVoiceSchema}
   CREATE TABLE receipts (
     operation_id TEXT PRIMARY KEY NOT NULL,
     fingerprint TEXT NOT NULL,
@@ -274,6 +282,52 @@ export class ProjectRepository<Timeline> {
     return suggestSpeechCue(stored, this.snapshot(), selection);
   }
 
+  /** Backend-only returned candidate + matched app-global receipt. Durable evidence and registered
+   * content-addressed source commit together, with no subtitle, selection or timeline mutation. */
+  saveGeneratedVoiceCandidate(record: GeneratedVoiceRecord, receipt: SpeechLedgerReceipt): GeneratedVoiceCandidate {
+    return transaction(this.database, () => {
+      const row = readState(this.database);
+      const snapshot = snapshotFrom<Timeline>(row);
+      validateGeneratedVoice(snapshot, record, receipt);
+      if (!this.verifyGeneratedVoiceFile(record)) throw new Error("配音文件与实际回片摘要不符。");
+      const existing = this.database.prepare("SELECT record FROM generated_voice_candidates WHERE request_id=?")
+        .get(record.requestId) as { record: string } | undefined;
+      if (existing) {
+        if (existing.record !== canonicalJson(record)) throw new Error("配音请求 ID 已绑定其他回片。");
+        return this.generatedVoiceAtSnapshot(snapshot, record);
+      }
+      const content = JSON.parse(row.content) as ProjectContent<Timeline>;
+      const registered = applyMutation(content, {type:"addAsset",asset:record.asset}).content;
+      validateContent(registered, this.validateTimeline);
+      this.database.prepare("INSERT INTO generated_voice_candidates(request_id,record) VALUES(?,?)")
+        .run(record.requestId,canonicalJson(record));
+      this.writeState(row.revision+1,row.cursor,registered);
+      return this.generatedVoiceAtSnapshot(snapshotFrom<Timeline>(readState(this.database)),record);
+    });
+  }
+
+  listGeneratedVoiceCandidates(): GeneratedVoiceCandidate[] {
+    const snapshot=this.snapshot();
+    return this.database.prepare("SELECT record FROM generated_voice_candidates ORDER BY rowid").all()
+      .map(row=>this.generatedVoiceAtSnapshot(snapshot, JSON.parse(String(row.record)) as GeneratedVoiceRecord));
+  }
+
+  private verifyGeneratedVoiceFile(record:GeneratedVoiceRecord):boolean {
+    try {
+      if (record.asset.byteLength>16*1024*1024) return false;
+      const bytes=readFileSync(resolveManagedMedia(this.projectDir,record.asset));
+      return bytes.length===record.asset.byteLength&&bytes.length>=44&&bytes.toString("ascii",0,4)==="RIFF"&&
+        bytes.toString("ascii",8,12)==="WAVE"&&bytes.readUInt32LE(4)+8===bytes.length&&
+        createHash("sha256").update(bytes).digest("hex")===record.asset.sha256;
+    } catch { return false; }
+  }
+
+  private generatedVoiceAtSnapshot(snapshot:ProjectSnapshot<Timeline>,record:GeneratedVoiceRecord):GeneratedVoiceCandidate {
+    const registered=snapshot.assets.some(asset=>asset.id===record.asset.id&&asset.sha256===record.asset.sha256&&asset.kind==="audio");
+    return {...record,status:isVoiceBindingCurrent(snapshot,record.binding)?"current":"stale",registered,
+      verified:this.verifyGeneratedVoiceFile(record),review:"unreviewed"};
+  }
+
   private verifySpeechVoice(snapshot: ProjectSnapshot<Timeline>, binding: SpeechEvidenceBinding): boolean {
     try {
       const asset = snapshot.assets.find((entry) => entry.id === binding.voiceAssetId && entry.kind === "audio");
@@ -416,6 +470,7 @@ export function openProject<Timeline>(
     // Additive evidence table for already valid greenfield v4 projects only; no v3 migration.
     database.exec(observationSchema);
     database.exec(speechEvidenceSchema);
+    database.exec(generatedVoiceSchema);
     return new ProjectRepository(root, database, validateTimeline);
   } catch (error) {
     database.close();

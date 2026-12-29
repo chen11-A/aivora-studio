@@ -28,3 +28,5 @@ export type { StoredObservation } from "./observation-state";
 export { compileCurrentOverlay, getEpisodeOverlayStatus, type EpisodeOverlayStatus } from "./overlay-state";
 export { prepareSpeechEvidenceBinding, isSpeechBindingCurrent, suggestSpeechCue, type SpeechEvidenceBinding,
   type SpeechBindingSelector, type SpeechLedgerReceipt, type StoredSpeechEvidence, type SpeechCueSuggestion } from "./speech-state";
+
+export { prepareVoiceBinding,isVoiceBindingCurrent,suggestGeneratedVoiceSource,type VoiceSelector,type VoiceBinding,type GeneratedVoiceRecord,type GeneratedVoiceCandidate } from "./voice-candidate";
