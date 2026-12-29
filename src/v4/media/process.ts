@@ -58,7 +58,7 @@ export async function runMedia(
           while ((i = stdout.indexOf("\n")) >= 0) {
             const line = stdout.slice(0, i);
             stdout = stdout.slice(i + 1);
-            onLine(line);
+            onLine(line.endsWith("\r") ? line.slice(0,-1) : line);
           }
         }
         if (stdout.length > 2 * 1024 * 1024) {
@@ -76,7 +76,8 @@ export async function runMedia(
         stderrPending += part;
         let i: number;
         while ((i = stderrPending.indexOf("\n")) >= 0) {
-          onStderrLine(stderrPending.slice(0, i));
+          const line=stderrPending.slice(0,i);
+          onStderrLine(line.endsWith("\r")?line.slice(0,-1):line);
           stderrPending = stderrPending.slice(i + 1);
         }
         if (stderrPending.length > 2 * 1024 * 1024) throw new Error("媒体日志行过大");
@@ -91,8 +92,8 @@ export async function runMedia(
       if (fault) return reject(fault);
       if (code !== 0) return reject(new Error(`媒体工具失败（${code}）：${stderr}`));
       try {
-        if (onLine && stdout) onLine(stdout);
-        if (onStderrLine && stderrPending) onStderrLine(stderrPending);
+        if (onLine && stdout) onLine(stdout.endsWith("\r")?stdout.slice(0,-1):stdout);
+        if (onStderrLine && stderrPending) onStderrLine(stderrPending.endsWith("\r")?stderrPending.slice(0,-1):stderrPending);
         resolvePromise(onLine ? "" : stdout);
       } catch (error) {
         reject(error);
