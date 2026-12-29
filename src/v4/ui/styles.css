@@ -160,3 +160,8 @@ main { overflow: auto; min-height: 0; }
 .take-panel summary,.batch-panel summary,.subtitle-panel summary{cursor:pointer;color:var(--accent);font-weight:650}
 .take-panel .row{margin-top:8px}
 .batch-panel,.subtitle-panel{display:flex;flex-direction:column;gap:9px}
+.guide-panel summary,.observation-panel summary,.vfr-panel summary,.story-review summary{cursor:pointer;color:var(--accent);font-weight:650}
+.guide-panel,.vfr-panel,.story-review{display:flex;flex-direction:column;gap:9px}
+.guide-artifact{width:100%;max-height:240px;background:#0c1017}
+.observation-sheet{width:100%;max-height:320px;object-fit:contain;background:#0c1017}
+.story-review pre{max-height:280px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#111720;padding:12px;font:12px/1.5 ui-monospace,monospace}

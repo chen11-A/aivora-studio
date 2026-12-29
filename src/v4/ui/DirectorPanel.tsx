@@ -1,3 +1,4 @@
+import {DirectorRequestPreview} from "./StoryReview";
 import { useState } from "react";
 import { compileAnimatic } from "../director";
 import type { Snapshot, RevisionEdit, AnimaticReceipt } from "../app/contracts";
@@ -46,6 +47,7 @@ export function DirectorPanel({ snapshot, busy, edit, preview, rendering, render
     </>}
     {active && adopted && !!episodeShots.length && <div className="row wrap"><button className="primary" disabled={!!rendering || busy} onClick={renderAnimatic}>生成故事卷预演</button>
       {rendering && <button onClick={cancel}>取消渲染</button>}<button onClick={onEditing}>进入剪辑</button></div>}
+    <DirectorRequestPreview snapshot={snapshot} busy={busy}/>
     {preview && <div className="animatic-box">
       <div className="row between"><strong>故事卷粗预演 · 非正式成片</strong><span className="badge">计划对白 / 静音</span></div>
       <video key={preview.url} aria-label="本地故事卷预演" src={preview.url} controls onLoadedMetadata={() => setTick(0)} onTimeUpdate={e => setTick(Math.round(e.currentTarget.currentTime * TICKS_PER_SECOND))} />

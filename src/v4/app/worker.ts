@@ -8,6 +8,8 @@ import {
   compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setVideoAudio, type TimelineDocument,
 } from "../timeline";
 import { importMedia, previewFrame, exportMp4, type MediaTools, type MediaRenderOptions } from "../media";
+import {WorkerExtras,isExtraRequest} from "./worker-extras";
+import type {ExtraWorkerRequest} from "./extra-contracts";
 import { adoptedTimeline,asMixed,localTake } from "./worker-edits";
 import { compileSubtitles, compileVoiceTracks, exportSrt } from "../subtitles";
 import { exportOtioPackage } from "../delivery";
@@ -29,7 +31,8 @@ const emptyTimeline = (size?: "1080" | "360"): TimelineDocument => ({
 let repository: Repo | undefined;
 let directory = "";
 let queue: Promise<unknown> = Promise.resolve();
-let activeRender: { kind: "frame" | "preview" | "export" | "animatic" | "handoff"; controller: AbortController } | undefined;
+const extras=new WorkerExtras();
+let activeRender: { kind: "frame" | "preview" | "export" | "animatic" | "handoff" | "extra"; controller: AbortController } | undefined;
 
 function validateTimeline(timeline: TimelineDocument, assets: readonly ProjectAsset[]): void {
   const plan = compileTimeline(timeline);
@@ -62,6 +65,7 @@ function stopRender(): void { activeRender?.controller.abort(); }
 
 function replaceRepository(next: Repo, nextDirectory: string): void {
   stopRender();
+  extras.reset();
   repository?.close();
   repository = next;
   directory = nextDirectory;
@@ -224,6 +228,7 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
 }
 
 async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
+  if(isExtraRequest(request))return runExtra(request);
   switch (request.kind) {
     case "new": {
       const input = request.fixture
@@ -242,7 +247,7 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
       return projectResponse();
     }
     case "close":
-      stopRender();
+      stopRender();extras.reset();
       repository?.close();
       repository = undefined;
       directory = "";
@@ -429,6 +434,19 @@ async function animatic(request: Extract<WorkerRequest, { kind: "animatic" }>): 
   }
 }
 
+async function runExtra(request:ExtraWorkerRequest):Promise<WorkerResponse>{
+  const snapshot=snapshotAt(request.projectId,request.revision);
+  const context={repo:current(),directory,snapshot,tools};
+  if(!["stageGuide","observe","inspectVfr","normalizeVfr"].includes(request.kind))return extras.execute(request,context);
+  if(activeRender){
+    if(activeRender.kind==="frame")activeRender.controller.abort();
+    else throw new Error("正在渲染或处理媒体，请先完成或取消。");
+  }
+  const controller=new AbortController();const job={kind:"extra" as const,controller};activeRender=job;
+  try{return await extras.execute(request,{...context,signal:controller.signal});}
+  finally{if(activeRender===job)activeRender=undefined;}
+}
+
 const port = process.parentPort;
 if (!port) throw new Error("必须从 Electron utilityProcess 启动。");
 port.on("message", ({ data }: { data: WorkerEnvelope }) => {
@@ -438,6 +456,7 @@ port.on("message", ({ data }: { data: WorkerEnvelope }) => {
   if (request.kind === "cancelRender") {
     stopRender();
     result = Promise.resolve({ kind: "cancelled" });
+  } else if(request.kind==="stageGuide"||request.kind==="observe"){result=queue.catch(()=>{}).then(()=>runExtra(request));
   } else if (request.kind === "animatic") {
     result = animatic(request);
   } else if (request.kind === "frame" || request.kind === "preview" || request.kind === "export" || request.kind === "handoff") {

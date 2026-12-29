@@ -1,0 +1,41 @@
+import type {StageGuideManifest,StageGuideRange} from "../stage-export";
+import type {ObservationManifest,ObservationRecord} from "../observations";
+import type {SourceManifest,ApprovedSegmentation,OutlineRequest,DirectorRequest} from "../story";
+import type {FrameRate} from "../timeline";
+type Identity={projectId:string;revision:number};
+export type ObservationSelection =
+ | {purpose:"take-review";takeId:string}
+ | {purpose:"comparison";alternateTakeId:string}
+ | {purpose:"seam";previousClipId:string;nextClipId:string};
+export type ExtraDesktopRequest =
+ | ({kind:"stageGuide";range:StageGuideRange}&Identity)
+ | ({kind:"observe";selection:ObservationSelection}&Identity)
+ | ({kind:"listObservations"}&Identity)
+ | ({kind:"recordHumanObservation";observationId:string;text:string;frameIds:string[];findingKind:"fact"|"suggestion"}&Identity)
+ | ({kind:"inspectVfr"}&Identity)
+ | ({kind:"normalizeVfr";ticket:string;acceptedMaxGapTick:number}&Identity)
+ | ({kind:"storySegments";boundaries?:number[]}&Identity)
+ | ({kind:"approveStorySegments";sourceHash:string;chunkIds:string[];boundaries?:number[]}&Identity)
+ | ({kind:"previewOutlineRequest";approvalId:string;chunkId:string}&Identity)
+ | ({kind:"previewDirectorRequest"}&Identity);
+export type ExtraWorkerRequest =
+ | (Extract<ExtraDesktopRequest,{kind:"stageGuide"|"observe"}>&{outputPath:string})
+ | (Extract<ExtraDesktopRequest,{kind:"inspectVfr"}>&{sourcePath:string})
+ | Exclude<ExtraDesktopRequest,{kind:"stageGuide"|"observe"|"inspectVfr"}>;
+export type GuideSummary=Pick<StageGuideManifest,"basisSha256"|"revision"|"range"|"frameRate"|"width"|"height"|"frameCount"|"durationTick"|"providerVerified"|"files">;
+export type VfrReview={ticket:string;name:string;sha256:string;byteLength:number;sourceFrames:number;variable:boolean;maxGapTick:number;outputFrames:number;outputRate:FrameRate;sourceDurationSeconds:number;audio:boolean};
+export type ExtraBaseResponse =
+ | ({kind:"observationHistory";records:{manifest:ObservationManifest;record:ObservationRecord}[]}&Identity)
+ | ({kind:"listObservations"}&Identity)
+ | ({kind:"recordHumanObservation";record:ObservationRecord;path:string}&Identity)
+ | ({kind:"vfrReview";review:VfrReview}&Identity)
+ | ({kind:"storySegments";manifest:SourceManifest}&Identity)
+ | ({kind:"storyApproved";approved:ApprovedSegmentation}&Identity)
+ | ({kind:"outlineRequestPreview";request:OutlineRequest}&Identity)
+ | ({kind:"directorRequestPreview";request:DirectorRequest}&Identity);
+export type ExtraDesktopResponse=ExtraBaseResponse
+ | ({kind:"stageGuide";directory:string;guide:GuideSummary;url:string}&Identity)
+ | ({kind:"observation";observationId:string;directory:string;manifest:ObservationManifest;url:string}&Identity);
+export type ExtraWorkerResponse=ExtraBaseResponse
+ | ({kind:"stageGuide";directory:string;guide:GuideSummary;path:string}&Identity)
+ | ({kind:"observation";observationId:string;directory:string;manifest:ObservationManifest;path:string}&Identity);
