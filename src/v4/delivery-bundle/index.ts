@@ -5,9 +5,10 @@ import { exportMp4, probeMedia, renderPcm, type MediaTools, type ResolveMedia } 
 import { checkAbort, fingerprint, flushFile, LOCAL_INPUT_OPTIONS, runMedia } from "../media/process";
 import { compileSubtitles, compileVoiceTracks, exportAss, exportSrt, parseAss, parseSrt } from "../subtitles";
 import { ticksPerFrame, type RenderPlan } from "../timeline";
+import type { OverlayPlan } from "../overlay/domain";
 import {
   digest, ordinal, validateManifest, validateRequest, type BundleBody, type DeliveryBundleManifest,
-  type DeliveryBundleRequest, type FileEvidence, type LanguageEvidence, type PictureEvidence, type VideoFormat,
+  type DeliveryBundleRequest, type FileEvidence, type LanguageEvidence, type PictureEvidence, type PictureBasisEvidence, type SourceEvidence, type VideoFormat,
 } from "./contracts";
 export * from "./contracts";
 
@@ -67,11 +68,25 @@ async function requireUnchanged(path: string, expected: { sha256: string; byteLe
   if (actual.sha256 !== expected.sha256 || actual.byteLength !== expected.byteLength) throw new Error("交付素材内容已变化。");
 }
 
-function pictureBasis(plan: RenderPlan, assets: Map<string, { sha256: string }>) {
-  return digest({ format: videoFormat(plan), cuts: plan.videoSpans.map(v => ({
-    assetId: v.assetId, sha256: assets.get(v.assetId)!.sha256, sourceInTick: v.sourceInTick, sourceOutTick: v.sourceOutTick,
-    timelineStartTick: v.timelineStartTick, timelineEndTick: v.timelineEndTick, shotId: v.shotId, takeId: v.takeId,
-  })) });
+/** Canonical baked picture identity excludes only sound ownership. It includes
+ * exact source hash/bounds, placement, retime, transition, and quantized V2.
+ */
+function pictureBasis(plan: RenderPlan, assets: Map<string, { sha256: string }>, overlay?:OverlayPlan):PictureBasisEvidence {
+  return { format: videoFormat(plan),cuts:plan.videoSpans.map(v=>({
+    trackId:v.trackId,clipId:v.clipId,assetId:v.assetId,sha256:assets.get(v.assetId)!.sha256,
+    ...(v.originClipId?{originClipId:v.originClipId}:{}),...(v.shotId?{shotId:v.shotId}:{}),...(v.takeId?{takeId:v.takeId}:{}),
+    sourceInTick:v.sourceInTick,sourceOutTick:v.sourceOutTick,timelineStartTick:v.timelineStartTick,timelineEndTick:v.timelineEndTick,
+    outputStartFrame:v.outputStartFrame,outputFrames:v.outputFrames,
+    ...(v.retime?{retime:{...v.retime}}:{}),...(v.transitionIn?{transitionIn:{...v.transitionIn}}:{}),
+  })),transitions:plan.transitions.map(t=>({...t})),overlays:overlay?.clips.map(clip=>structuredClone(clip))??[] };
+}
+async function muxLanguage(picturePath:string, pcmPath:string, outputPath:string, tools:MediaTools, signal?:AbortSignal):Promise<void>{
+  await runMedia(tools.ffmpegPath,[
+    "-hide_banner","-nostdin","-loglevel","error","-n",...LOCAL_INPUT_OPTIONS,"-i",picturePath,
+    ...LOCAL_INPUT_OPTIONS,"-i",pcmPath,"-map","0:v:0","-map","1:a:0","-c:v","copy",
+    "-c:a","aac","-ar","48000","-ac","2","-b:a","192k","-video_track_timescale","240000","-movie_timescale","240000",
+    "-movflags","+faststart","-f","mp4",outputPath,
+  ],signal);
 }
 
 /** A manifest is last publication marker. Never expose adopted user source paths. */
@@ -89,8 +104,8 @@ export async function exportDeliveryBundle(requestValue: DeliveryBundleRequest, 
   try {
     await mkdir(filesRoot);
     const inventory = new Map(request.assets.map(asset => [asset.id, asset]));
-    const requestedIds = [...new Set(request.variants.flatMap(v => [...v.plan.videoSpans, ...v.plan.audioSpans].map(span => span.assetId)))];
-    const sources = new Map<string, { path: string; copy: string; sha256: string; byteLength: number; id: string; kind: string; durationTick: number }>();
+    const requestedIds = [...new Set(request.variants.flatMap(v => [...v.plan.videoSpans, ...v.plan.audioSpans, ...(v.overlay?.clips??[])].map(span => span.assetId)))];
+    const sources = new Map<string, SourceEvidence & { path:string; copy:string; kind:"video"|"audio"|"image"; durationTick:number }>();
     // Capture exact approved source bytes before any long rendering.
     for (const [index, assetId] of requestedIds.entries()) {
       checkAbort(signal);
@@ -102,7 +117,8 @@ export async function exportDeliveryBundle(requestValue: DeliveryBundleRequest, 
       await requireUnchanged(copy, expected, signal);
       const probe = await probeMedia(copy, tools, signal);
       sources.set(assetId, { id: assetId, path, copy, sha256: expected.sha256, byteLength: expected.byteLength,
-        kind: probe.kind, durationTick: probe.durationTick });
+        kind: probe.kind, durationTick: probe.durationTick,
+        ...(probe.video ? {video:{frameRate:probe.video.frameRate,frameCount:probe.video.frameCount}} : {}) });
     }
     const local: ResolveMedia = id => {
       const source = sources.get(id);
@@ -136,26 +152,33 @@ export async function exportDeliveryBundle(requestValue: DeliveryBundleRequest, 
       await writeFile(join(filesRoot, prefix + "subtitles.ass"), ass, { flag: "wx" });
       const mp4Path = join(filesRoot, prefix + "film.mp4");
       const pcmPath = join(filesRoot, prefix + "mix.wav");
-      // Sidecars, not burned. PCM is the exact unnormalized mix graph; no AAC sample-equality claim.
-      await exportMp4(plan, local, mp4Path, tools, signal);
+      // Sidecars are never burned into the shared picture. Each language
+      // has its own exact, unnormalized audio mix and receives AAC once.
       await renderPcm(plan, local, pcmPath, tools, signal);
-      const decodedPictureSha256 = await decodedPictureHash(mp4Path, tools, signal);
-      const pictureBasisDigest = pictureBasis(plan, sources);
-      let picture = pictures.find(p => p.basisDigest === pictureBasisDigest &&
-        p.decodedPictureSha256 === decodedPictureSha256 && digest(p.format) === digest(format));
-      if (!picture) {
-        const id = "picture-" + ordinal(pictures.length);
-        const name = id + ".mp4", path = join(filesRoot, name);
-        await runMedia(tools.ffmpegPath, [
-          "-hide_banner", "-loglevel", "error", "-nostdin", "-n", ...LOCAL_INPUT_OPTIONS, "-i", mp4Path,
-          "-map", "0:v:0", "-c:v", "copy", "-an", "-sn", "-dn", "-video_track_timescale", "240000",
-          "-movie_timescale", "240000", "-movflags", "+faststart", "-f", "mp4", path,
-        ], signal);
-        await checkVideo(path, format, null, tools, signal);
-        if (await decodedPictureHash(path, tools, signal) !== decodedPictureSha256) throw new Error("独立画面母版与实际交付画面不一致。");
-        picture = { id, basisDigest: pictureBasisDigest, decodedPictureSha256, format, videoOnly: await fileInfo(filesRoot, name, signal) };
+      const basis=pictureBasis(plan,sources,v.overlay),pictureBasisDigest=digest(basis);
+      let picture=pictures.find(p=>p.basisDigest===pictureBasisDigest);
+      let decodedPictureSha256:string;
+      if(!picture){
+        await exportMp4(plan,local,mp4Path,tools,signal,{...(v.overlay?{overlay:v.overlay}:{})});
+        decodedPictureSha256=await decodedPictureHash(mp4Path,tools,signal);
+        const id="picture-"+ordinal(pictures.length),name=id+".mp4",path=join(filesRoot,name);
+        await runMedia(tools.ffmpegPath,[
+          "-hide_banner","-loglevel","error","-nostdin","-n",...LOCAL_INPUT_OPTIONS,"-i",mp4Path,
+          "-map","0:v:0","-c:v","copy","-an","-sn","-dn","-video_track_timescale","240000",
+          "-movie_timescale","240000","-movflags","+faststart","-f","mp4",path,
+        ],signal);
+        await checkVideo(path,format,null,tools,signal);
+        if(await decodedPictureHash(path,tools,signal)!==decodedPictureSha256)throw new Error("独立画面母版与实际交付画面不一致。");
+        picture={id,basisDigest:pictureBasisDigest,decodedPictureSha256,format,basis,videoOnly:await fileInfo(filesRoot,name,signal)};
         pictures.push(picture);
+      }else{
+        // Reuse exactly the verified picture packets, rather than re-encoding
+        // the picture for each language and merely hoping hashes coincide.
+        await muxLanguage(join(filesRoot,picture.videoOnly.path),pcmPath,mp4Path,tools,signal);
+        decodedPictureSha256=await decodedPictureHash(mp4Path,tools,signal);
+        if(decodedPictureSha256!==picture.decodedPictureSha256)throw new Error("复用画面与实际解码母版不一致。");
       }
+      await checkVideo(mp4Path,format,plan.totalAudioSamples48k,tools,signal);
       const independentTracks: LanguageEvidence["independentTracks"] = [];
       const ids = [...new Set(plan.audioSpans.map(span => span.trackId))];
       for (const [trackIndex, trackId] of ids.entries()) {
@@ -180,13 +203,16 @@ export async function exportDeliveryBundle(requestValue: DeliveryBundleRequest, 
         ass: await fileInfo(filesRoot, prefix + "subtitles.ass", signal),
       });
     }
-    for (const source of sources.values()) await requireUnchanged(source.path, source, signal);
+    for (const source of sources.values()) {
+      await requireUnchanged(source.path,source,signal);
+      await requireUnchanged(await realpath(resolve(await resolveAsset(source.id))),source,signal);
+    }
     const body: BundleBody = {
-      schema: "aivora-multilingual-delivery-v1", projectId: request.projectId, episodeId: request.episodeId,
+      schema: "aivora-multilingual-delivery-v2", projectId: request.projectId, episodeId: request.episodeId,
       revision: request.revision, snapshotDigest: digest(request),
-      sources: [...sources.values()].map(({ id, sha256, byteLength }) => ({ id, sha256, byteLength })),
+      sources: [...sources.values()].map(({ id,sha256,byteLength,kind,durationTick,video }) => ({ id,sha256,byteLength,kind,durationTick,...(video?{video}:{}) })),
       pictures, variants, nativeAudioPolicy: "declared-ownership-no-source-separation",
-      picturePolicy: "decoded-yuv420p-sha256-plus-exact-source-cut-basis",
+      picturePolicy: "decoded-yuv420p-sha256-plus-baked-picture-basis",
       deliveryPolicy: "unburned-subtitle-sidecars-unmodified-mix", receivingClient: "not-tested",
     };
     const manifest = validateManifest({ ...body, manifestDigest: digest(body) });

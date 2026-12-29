@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "../core/json";
-import { isRetimed, type RenderPlan, type VideoRenderSpan } from "../timeline";
+import { frameToTick, validateAudioOwnership, validateTransitions, validateVideoTiming, type RenderPlan } from "../timeline";
+import { compileOverlay, type OverlayPlan } from "../overlay/domain";
 import type { SubtitleDocument } from "../subtitles";
 
 export interface DeliveryBundleRequest {
@@ -9,7 +10,7 @@ export interface DeliveryBundleRequest {
   episodeId: string;
   revision: number;
   assets: readonly { id: string; sha256: string; byteLength: number }[];
-  variants: readonly { language: string; plan: RenderPlan; subtitles: SubtitleDocument }[];
+  variants: readonly { language: string; plan: RenderPlan; subtitles: SubtitleDocument; overlay?: OverlayPlan }[];
   /** Active effects outside the supplied finalized plan must be declared, not silently discarded. */
   unsupportedFeatures?: readonly string[];
 }
@@ -34,14 +35,33 @@ const variant = z.object({
   voiceEvidence: z.object({ declaredLines: integer, verifiedPlacements: integer, spokenContentVerified: z.literal(false) }).strict(),
   independentTracks: z.array(z.object({ trackId: id, spans: z.array(audioSpan).min(1), wav: file }).strict()),
 }).strict();
-const picture = z.object({ id, basisDigest: sha, decodedPictureSha256: sha, format, videoOnly: file }).strict();
+const rate = z.object({ num: positive, den: positive }).strict();
+const retime = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("speed"),num: positive,den: positive }).strict(),
+  z.object({ kind: z.literal("hold"), outputFrames: positive }).strict(),
+]);
+const transitionIn = z.object({ kind: z.literal("dissolve"),frames: positive,leftClipId:id }).strict();
+const cut = z.object({ trackId:id,clipId:id,assetId:id,sha256:sha,originClipId:id.optional(),shotId:id.optional(),takeId:id.optional(),
+  sourceInTick:integer,sourceOutTick:positive,timelineStartTick:integer,timelineEndTick:positive,
+  outputStartFrame:integer,outputFrames:positive,retime:retime.optional(),transitionIn:transitionIn.optional() }).strict();
+const transition = z.object({ kind:z.literal("dissolve"),frames:positive,leftClipId:id,rightClipId:id,
+  startFrame:integer,endFrame:positive,sourceInTick:integer }).strict();
+const overlayClip = z.object({ id,assetId:id,sha256:sha,kind:z.enum(["still","video"]),
+  sourceInTick:integer,sourceOutTick:integer,startFrame:integer,endFrame:positive,width:positive,height:positive,
+  keyframes:z.array(z.object({frameOffset:integer,x2:integer,y2:integer,alpha:integer.max(255)}).strict()).min(1) }).strict();
+const pictureBasis = z.object({ format,cuts:z.array(cut).min(1),transitions:z.array(transition),overlays:z.array(overlayClip) }).strict();
+// Actual source probe metadata is required in v2; old v1 packages retain
+// their original manifest bytes and verification policy.
+const source = z.object({id,sha256:sha,byteLength:positive,kind:z.enum(["image","video","audio"]).optional(),
+  durationTick:integer.optional(),video:z.object({frameRate:rate,frameCount:positive}).strict().optional()}).strict();
+const picture = z.object({ id, basisDigest: sha, decodedPictureSha256: sha, format, videoOnly: file, basis: pictureBasis.optional() }).strict();
 const body = z.object({
-  schema: z.literal("aivora-multilingual-delivery-v1"), projectId: id, episodeId: id, revision: integer,
+  schema: z.enum(["aivora-multilingual-delivery-v1","aivora-multilingual-delivery-v2"]), projectId: id, episodeId: id, revision: integer,
   snapshotDigest: sha,
-  sources: z.array(z.object({ id, sha256: sha, byteLength: positive }).strict()).min(1),
+  sources: z.array(source).min(1),
   pictures: z.array(picture).min(1).max(12), variants: z.array(variant).min(1).max(12),
   nativeAudioPolicy: z.literal("declared-ownership-no-source-separation"),
-  picturePolicy: z.literal("decoded-yuv420p-sha256-plus-exact-source-cut-basis"),
+  picturePolicy: z.enum(["decoded-yuv420p-sha256-plus-exact-source-cut-basis","decoded-yuv420p-sha256-plus-baked-picture-basis"]),
   deliveryPolicy: z.literal("unburned-subtitle-sidecars-unmodified-mix"),
   receivingClient: z.literal("not-tested"),
 }).strict();
@@ -50,6 +70,8 @@ const full = body.extend({ manifestDigest: sha }).strict();
 export type FileEvidence = z.infer<typeof file>;
 export type VideoFormat = z.infer<typeof format>;
 export type PictureEvidence = z.infer<typeof picture>;
+export type PictureBasisEvidence = z.infer<typeof pictureBasis>;
+export type SourceEvidence = z.infer<typeof source>;
 export type LanguageEvidence = z.infer<typeof variant>;
 export type BundleBody = z.infer<typeof body>;
 export type DeliveryBundleManifest = z.infer<typeof full>;
@@ -63,18 +85,23 @@ export function validateRequest(request: DeliveryBundleRequest): void {
     throw new Error("交付语种数量无效。");
   }
   const languages = new Set<string>();
-  const assets = new Set<string>();
+  const assets = new Map<string,string>();
   for (const asset of request.assets) {
     id.parse(asset.id); sha.parse(asset.sha256); positive.parse(asset.byteLength);
     if (assets.has(asset.id)) throw new Error("交付素材 ID 重复。");
-    assets.add(asset.id);
+    assets.set(asset.id,asset.sha256);
   }
   for (const v of request.variants) {
     language.parse(v.language);
     if (languages.has(v.language.toLowerCase()) || v.subtitles.language !== v.language) throw new Error("交付语种与字幕版本不一致或重复。");
     languages.add(v.language.toLowerCase());
-    if(v.plan.transitions.length)throw new Error("此多语交付尚未验证叠化，不能静默交付硬切。");
-    if(v.plan.videoSpans.some((span:VideoRenderSpan)=>isRetimed(span.retime)))throw new Error("此多语交付尚未验证变速/定格，不能静默交付错误源区间。");
+    for (const span of v.plan.videoSpans) validateVideoTiming(span,v.plan.frameRate);
+    validateTransitions(v.plan); validateAudioOwnership(v.plan);
+    if (v.overlay) {
+      const verified = compileOverlay(v.overlay.document,v.plan);
+      if (digest(verified) !== digest(v.overlay)) throw new Error("交付叠加轨依据已失效。");
+      for (const clip of verified.clips) if (assets.get(clip.assetId) !== clip.sha256) throw new Error("交付叠加素材摘要未核实。");
+    }
     for (const span of [...v.plan.videoSpans, ...v.plan.audioSpans]) {
       if (!assets.has(span.assetId)) throw new Error("交付时间线引用未核实素材。");
     }
@@ -89,18 +116,99 @@ function checkMediaFormat(value: VideoFormat): void {
       BigInt(value.totalTicks) * BigInt(value.frameRate.num)) throw new Error("交付画面时间基不一致。");
 }
 
+function sourceBound(sources: Map<string, SourceEvidence>, assetId: string, out: number,
+  kind?: "video"|"image", hash?:string): SourceEvidence {
+  const s = sources.get(assetId);
+  if (!s || s.durationTick === undefined || !s.kind || out>s.durationTick || (kind && s.kind!==kind) ||
+      (hash && s.sha256!==hash)) throw new Error("烘焙画面或声音的原始素材区间/摘要不一致。");
+  return s;
+}
+function validateSourceEvidence(s:SourceEvidence):void {
+  if (!s.kind || s.durationTick===undefined ||
+      (s.kind==="image" ? s.durationTick!==0 : s.durationTick<=0) ||
+      (s.kind==="video" ? !s.video || frameToTick(s.video.frameCount,s.video.frameRate)!==s.durationTick : s.video!==undefined)) {
+    throw new Error("交付源素材实际探测依据无效。");
+  }
+}
+function validateBakedPicture(p:PictureEvidence,sources:Map<string,SourceEvidence>):void {
+  const basis=p.basis;
+  if(!basis || digest(basis)!==p.basisDigest || digest(basis.format)!==digest(p.format)) {
+    throw new Error("烘焙画面依据摘要不一致。");
+  }
+  let cursor=0;
+  const ids=new Set<string>();
+  for(const cut of basis.cuts){
+    if(ids.has(cut.clipId)||cut.outputStartFrame!==cursor)throw new Error("烘焙画面源片段重复或有缺口。");
+    ids.add(cut.clipId);validateVideoTiming(cut,p.format.frameRate);
+    sourceBound(sources,cut.assetId,cut.sourceOutTick,"video",cut.sha256);
+    cursor+=cut.outputFrames;
+  }
+  if(cursor!==p.format.frames)throw new Error("烘焙画面源片段总帧数不一致。");
+  validateTransitions({frameRate:p.format.frameRate,videoSpans:basis.cuts,transitions:basis.transitions});
+  let previousEnd=0;
+  const overlayIds=new Set<string>();
+  for(const clip of basis.overlays){
+    const still=clip.kind==="still";
+    sourceBound(sources,clip.assetId,clip.sourceOutTick,still?"image":"video",clip.sha256);
+    if(overlayIds.has(clip.id)||clip.startFrame<previousEnd||clip.endFrame<=clip.startFrame||
+      clip.endFrame>p.format.frames||clip.width%2||clip.height%2||
+      (still?clip.sourceInTick!==0||clip.sourceOutTick!==0:
+        clip.sourceOutTick-clip.sourceInTick!==frameToTick(clip.endFrame-clip.startFrame,p.format.frameRate))) {
+      throw new Error("烘焙叠加区间或素材依据不一致。");
+    }
+    overlayIds.add(clip.id);previousEnd=clip.endFrame;
+    let key=-1;
+    for(const k of clip.keyframes){
+      if(k.frameOffset<=key||k.frameOffset>=clip.endFrame-clip.startFrame||(key===-1&&k.frameOffset!==0)||
+         k.x2*2+clip.width>p.format.width||k.y2*2+clip.height>p.format.height)throw new Error("烘焙叠加关键帧依据无效。");
+      key=k.frameOffset;
+    }
+  }
+}
+function validateBakedAudio(v:LanguageEvidence,p:PictureEvidence,sources:Map<string,SourceEvidence>):void{
+  const cuts=p.basis!.cuts;
+  const native=new Map(v.nativeAudio.map(s=>[s.clipId,s]));
+  if(native.size!==v.nativeAudio.length)throw new Error("原声音频依据重复。");
+  for(const s of v.nativeAudio){
+    const cut=cuts.find(c=>c.clipId===s.clipId);
+    if(!cut||cut.assetId!==s.assetId||cut.sourceInTick!==s.sourceInTick||cut.sourceOutTick!==s.sourceOutTick||
+       cut.timelineStartTick!==s.timelineStartTick||cut.timelineEndTick!==s.timelineEndTick)throw new Error("原声依据与烘焙主画面不一致。");
+  }
+  const audioSpans=v.independentTracks.flatMap(track=>{
+    let end=0;
+    return track.spans.map(span=>{
+      const source=sourceBound(sources,span.assetId,span.sourceOutTick);
+      if(source.kind==="image"||span.sourceOutTick<=span.sourceInTick||
+          span.timelineStartTick<end||span.timelineEndTick>v.format.totalTicks||
+          span.sourceOutTick-span.sourceInTick!==span.timelineEndTick-span.timelineStartTick||
+          [span.sourceInTick,span.sourceOutTick,span.timelineStartTick,span.timelineEndTick].some(n=>n%5)) {
+        throw new Error("独立声音源区间或样本网格无效。");
+      }
+      end=span.timelineEndTick;return {...span,trackId:track.trackId};
+    });
+  });
+  const videoSpans=cuts.map(cut=>{const s=native.get(cut.clipId); return {...cut,...(s?{nativeAudio:{participation:s.participation,gain:s.gain}}:{})};});
+  for(const span of videoSpans)validateVideoTiming(span,p.format.frameRate);
+  validateAudioOwnership({audioMode:v.audioMode,videoSpans,audioSpans});
+}
+
 export function validateManifest(value: unknown): DeliveryBundleManifest {
   const manifest = full.parse(value);
   const { manifestDigest, ...content } = manifest;
   if (digest(content) !== manifestDigest) throw new Error("交付包清单摘要不一致。");
   if (new Set(manifest.sources.map(s => s.id)).size !== manifest.sources.length ||
       new Set(manifest.variants.map(v => v.language.toLowerCase())).size !== manifest.variants.length) throw new Error("交付清单身份重复。");
+  const baked = manifest.schema==="aivora-multilingual-delivery-v2";
+  if (manifest.picturePolicy !== (baked?"decoded-yuv420p-sha256-plus-baked-picture-basis":"decoded-yuv420p-sha256-plus-exact-source-cut-basis")) throw new Error("交付画面策略与清单版本不一致。");
+  const sources=new Map(manifest.sources.map(s=>[s.id,s]));
+  if(baked)for(const s of sources.values())validateSourceEvidence(s);
   const pictures = new Map<string, PictureEvidence>();
   for (const [i, p] of manifest.pictures.entries()) {
     const expectedId = "picture-" + ordinal(i);
     if (p.id !== expectedId) throw new Error("交付画面身份不一致。");
     checkPath(p.videoOnly, expectedId + ".mp4");
     checkMediaFormat(p.format);
+    if(baked)validateBakedPicture(p,sources);
     pictures.set(p.id, p);
   }
   for (const [i, v] of manifest.variants.entries()) {
@@ -113,6 +221,7 @@ export function validateManifest(value: unknown): DeliveryBundleManifest {
     const p = pictures.get(v.pictureId);
     if (!p || p.basisDigest !== v.pictureBasisDigest || p.decodedPictureSha256 !== v.decodedPictureSha256 ||
         digest(p.format) !== digest(v.format)) throw new Error("多语画面共享依据不一致。");
+    if(baked)validateBakedAudio(v,p,sources);
     const trackIds = new Set<string>();
     for (const [j, track] of v.independentTracks.entries()) {
       checkPath(track.wav, path + "track-" + ordinal(j) + ".wav");

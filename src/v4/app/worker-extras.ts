@@ -12,7 +12,8 @@ import {inspectVfrSource,mapVfrFrames,normalizeVfr,sourceDuration,type VfrSource
 import {importMedia,type MediaTools} from "../media";
 import {segmentSource,approveSegmentation,compileOutlineRequest,compileDirectorRequest,type ApprovedSegmentation} from "../story";
 import {currentAssetCandidates} from "../film";
-import type {ProjectRepository} from "../core";
+import {compileCurrentOverlay,type ProjectRepository} from "../core";
+import {compileOverlay} from "../overlay/domain";
 import type {Snapshot,WorkerResponse} from "./contracts";
 import type {ExtraWorkerRequest,ObservationSelection,VfrReview} from "./extra-contracts";
 
@@ -67,9 +68,9 @@ export class WorkerExtras{
     if(!episodeId||!doc||!doc.lines.length)throw new Error("请先为当前分集建立已锚定字幕。");
     if(!request.languages.length||new Set(request.languages).size!==request.languages.length)throw new Error("请选择有效语种。");
     const basePlan=compileTimeline(snapshot.timeline);
-    const retime=basePlan.videoSpans.some(span=>isRetimed(span.retime));
-    if(basePlan.transitions.length||snapshot.production.episodeOverlays?.some(item=>item.episodeId===episodeId&&item.document.clips.length))throw new Error("当前可移植交付尚未验证叠化或 V2 合成，请使用实际 MP4 导出。");
-    if(retime)throw new Error("当前可移植交付尚未验证变速/定格依据；请用实际 MP4 导出，或单独创建线性交付版本。");
+    // A stale V2 basis still blocks export. Recompile the same confirmed
+    // picture document per language because native audio ownership may change.
+    const currentOverlay=compileCurrentOverlay(snapshot);
     const voiceLines=doc.lines.filter(line=>line.variants.some(variant=>variant.voice));
     const existingVoice=snapshot.timeline.tracks.some(track=>track.kind==="audio"&&track.id.startsWith("subtitle-voice:"));
     const variants=request.languages.map(language=>{
@@ -80,9 +81,10 @@ export class WorkerExtras{
       if(existingVoice&&!voices.length)throw new Error(`${language} 存在旧配音轨但无当前配音，未静默覆盖。`);
       const mixed=voices.length?asMixed(snapshot.timeline):snapshot.timeline;
       const timeline=voices.length?{...mixed,tracks:[...mixed.tracks.filter(track=>!track.id.startsWith("subtitle-voice:")),...voices]}:snapshot.timeline;
-      return {language,plan:compileTimeline(timeline),subtitles};
+      const plan=compileTimeline(timeline);
+      return {language,plan,subtitles,...(currentOverlay?{overlay:compileOverlay(currentOverlay.document,plan)}:{})};
     });
-    const selected=new Set(variants.flatMap(variant=>[...variant.plan.videoSpans,...variant.plan.audioSpans].map(span=>span.assetId)));
+    const selected=new Set(variants.flatMap(variant=>[...variant.plan.videoSpans,...variant.plan.audioSpans,...(variant.overlay?.clips??[])].map(span=>span.assetId)));
     const issues=await repo.verifyAssets();
     if(issues.some(issue=>selected.has(issue.assetId)))throw new Error("交付所用实际素材已改变。");
     const assets=snapshot.assets.filter(asset=>selected.has(asset.id)).map(({id,sha256,byteLength})=>({id,sha256,byteLength}));
