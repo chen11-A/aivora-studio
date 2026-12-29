@@ -116,3 +116,24 @@ main { overflow: auto; min-height: 0; }
   .project-info small { max-width: 260px; }
   .stage-content { padding-inline: 15px; }
 }
+
+/* Phase 1 stays in the same four-stage surface; all extra detail is inline. */
+.wrap { flex-wrap: wrap; }
+.outline-panel, .planning-panel { display: flex; flex-direction: column; gap: 12px; }
+.outline-panel h2, .planning-panel h2 { margin: 0; }
+.outline-scenes { display: flex; flex-wrap: wrap; gap: 9px; padding-block: 12px; border-block: 1px solid var(--line); }
+.outline-scenes > .row { flex: 1 1 320px; }
+.outline-scenes input { flex: 1; }
+.beat-row { display: grid; grid-template-columns: minmax(130px, 1.2fr) minmax(110px, .7fr) minmax(90px, .65fr) minmax(150px, 1.5fr) minmax(110px, .7fr); align-items: start; gap: 9px; border-bottom: 1px solid var(--line); padding: 10px 0; }
+.beat-row p { overflow-wrap: anywhere; white-space: pre-wrap; }
+.beat-tags { grid-column: 1 / -1; }
+.beat-tags label { font-size: 12px; color: var(--muted); display: flex; gap: 5px; align-items: center; }
+.beat-tags input { accent-color: var(--accent); }
+.film-entities, .director-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); gap: 12px; }
+.reference-preview { display: grid; place-items: center; height: 155px; overflow: hidden; background: #222b38; color: var(--muted); border-radius: 7px; }
+.reference-preview img { width: 100%; height: 100%; object-fit: contain; }
+.candidate-row { border-top: 1px solid var(--line); padding-top: 9px; overflow-wrap: anywhere; }
+.candidate-row .row { margin-top: 5px; }
+.animatic-box { display: flex; flex-direction: column; gap: 10px; padding: 12px; background: #111720; border-radius: 9px; }
+.animatic-box video { width: 100%; background: black; max-height: 350px; }
+@media (max-width: 1100px) { .beat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } .beat-row > div:first-child { grid-column: 1/-1; } }

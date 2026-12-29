@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { applyFilmCommand, changeScript, filmBundle, restoreFilmBundle, validateFilmState, type FilmBundle } from "./film-state";
 import { canonicalJson, detached } from "./json";
 import type {
   ProjectAsset,
@@ -46,7 +48,7 @@ export function validateAsset(asset: ProjectAsset): void {
   }
   if (
     asset.durationTick !== undefined &&
-    (!Number.isSafeInteger(asset.durationTick) || asset.durationTick <= 0)
+    (!Number.isSafeInteger(asset.durationTick) || asset.durationTick < 0 || (asset.kind !== "image" && asset.durationTick === 0))
   ) throw new Error("素材时长无效。");
   // This is the Media Contract's managed path, not an arbitrary renderer-supplied disk path.
   if (
@@ -83,11 +85,14 @@ export function validateContent<T>(
     throw new Error("工程缺少时间线。");
   }
   validateTimeline?.(content.timeline, content.assets);
+  validateFilmState(content);
 }
 
 /** Only history playback can use the private inverse commands. */
 export type Mutation<T> =
   | ProjectCommand<T>
+  | { type: "changeScriptRevision"; scriptText: string; revisionId: string }
+  | { type: "restoreFilm"; bundle: FilmBundle }
   | { type: "removeEpisode"; id: string }
   | { type: "removeScene"; id: string }
   | { type: "removeShot"; id: string }
@@ -137,10 +142,25 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
       content.project.title = mutation.title;
       break;
     case "editScript":
+    case "changeScriptRevision": {
       assertText(mutation.scriptText, "剧本", true);
-      if (content.project.scriptText === mutation.scriptText) return { content, inverse: null };
-      inverse = { type: "editScript", scriptText: content.project.scriptText };
-      content.project.scriptText = mutation.scriptText;
+      inverse = { type: "restoreFilm", bundle: filmBundle(content) };
+      if (!changeScript(content, mutation.scriptText, mutation.type === "changeScriptRevision" ? mutation.revisionId : randomUUID())) {
+        return { content, inverse: null };
+      }
+      break;
+    }
+    case "setFilmOutline":
+    case "addDirectorProposal":
+    case "adoptDirectorProposal":
+    case "addAssetCandidate":
+    case "adoptAssetCandidate":
+      inverse = { type: "restoreFilm", bundle: filmBundle(content) };
+      if (!applyFilmCommand(content, mutation)) return { content, inverse: null };
+      break;
+    case "restoreFilm":
+      inverse = { type: "restoreFilm", bundle: filmBundle(content) };
+      restoreFilmBundle(content, mutation.bundle);
       break;
     case "addEpisode":
       append(content.episodes, mutation.episode, "分集");

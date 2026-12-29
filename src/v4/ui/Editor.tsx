@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { frameToTick, ticksToSeconds, type RenderPlan, type TimelineDocument } from "../timeline";
+import { currentDirectorProposal } from "../film";
 import type { RevisionEdit, Snapshot } from "../app/contracts";
 
 type Clip = TimelineDocument["tracks"][number]["clips"][number];
@@ -32,6 +33,13 @@ export function Editor(props: Props) {
     Number.isSafeInteger(Number(end)) && Number(start) >= 0 && Number(end) > Number(start) &&
     (Number(start) * frameTick !== trimmedStart || Number(end) * frameTick !== trimmedEnd);
   const selectedIndex = clips.findIndex(clip => clip.id === selected?.id);
+  const adoptedPlan = currentDirectorProposal(snapshot.film);
+  const coveredShots = adoptedPlan?.shots.filter(shot => clips.some(clip => clip.id === shot.id)).length ?? 0;
+  const historicalClips = adoptedPlan ? clips.some(clip => !adoptedPlan.shots.some(shot => shot.id === clip.id)) : false;
+  const draftWarning = adoptedPlan && (coveredShots < adoptedPlan.shots.length || historicalClips)
+    ? `当前剪辑已采用 ${coveredShots}/${adoptedPlan.shots.length} 个计划镜头${historicalClips ? "，含旧计划视频" : ""}。导出仅包含当前时间线，不代表完整成片。`
+    : snapshot.film.adoptedProposalId && !adoptedPlan
+      ? "当前剧本已修改，旧剪辑仍可预览和导出，但不是当前剧本的完整成片。" : undefined;
   const markers = useMemo(() => Array.from({ length: 6 }, (_, i) => duration * i / 5), [duration]);
   function move(direction: -1 | 1) {
     const target = selectedIndex + direction;
@@ -45,6 +53,7 @@ export function Editor(props: Props) {
       <div className="row"><button disabled={!!props.rendering || !plan.totalFrames} onClick={() => void props.render("preview")}>预览整集</button>
         <button className="primary" disabled={!!props.rendering || !plan.totalFrames} onClick={() => void props.render("export")}>导出 MP4</button>
         {props.rendering && <button onClick={props.cancel}>取消渲染</button>}</div></div>
+    {draftWarning && <p className="hint" role="alert">{draftWarning}</p>}
     <div className="edit-top">
       <section className="panel monitor">
         <div className="viewer">

@@ -13,7 +13,7 @@ export {
 // Only ordinary local containers, not playlists/concat manifests/remote protocols.
 export const LOCAL_INPUT_OPTIONS = [
   "-protocol_whitelist", "file",
-  "-format_whitelist", "mov,matroska,webm,avi,wav,mp3,flac,ogg,mpegts,aac",
+  "-format_whitelist", "mov,matroska,webm,avi,wav,mp3,flac,ogg,mpegts,aac,png_pipe,jpeg_pipe",
 ] as const;
 
 export function checkAbort(signal?: AbortSignal): void {

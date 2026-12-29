@@ -5,6 +5,7 @@ import {
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { canonicalJson, detached } from "./json";
+import { initialFilm } from "./film-state";
 import { applyMutation, assertText, type Mutation, validateContent } from "./model";
 import { resolveManagedMedia, verifyManagedMedia } from "./media";
 import type {
@@ -128,19 +129,22 @@ export class ProjectRepository<Timeline> {
       throw new Error("工程命令无效。");
     }
     // Only public mutation kinds are accepted at the command boundary. Inverse commands are private.
-    if (!["renameProject", "editScript", "addEpisode", "addScene", "addShot", "addAsset", "replaceTimeline"]
+    if (!["renameProject", "editScript", "addEpisode", "addScene", "addShot", "addAsset", "replaceTimeline",
+      "setFilmOutline", "addDirectorProposal", "adoptDirectorProposal", "addAssetCandidate", "adoptAssetCandidate"]
       .includes(request.command.type)) throw new Error("未知或不允许的工程命令。");
     const { operationId, expectedRevision, command } = request;
     return this.perform(operationId, expectedRevision, { kind: "execute", expectedRevision, command }, (row) => {
       const content = JSON.parse(row.content) as ProjectContent<Timeline>;
-      const mutation = applyMutation(content, command);
+      const forward: Mutation<Timeline> = command.type === "editScript"
+        ? { type: "changeScriptRevision", scriptText: command.scriptText, revisionId: randomUUID() } : command;
+      const mutation = applyMutation(content, forward);
       if (!mutation.inverse) return row.revision;
       validateContent(mutation.content, this.validateTimeline);
       if (command.type === "addAsset") resolveManagedMedia(this.projectDir, command.asset);
       // New accepted edits create a history branch. Receipts survive that branch cut.
       this.database.prepare("DELETE FROM history WHERE position > ?").run(row.cursor);
       this.database.prepare("INSERT INTO history(position,forward_json,inverse_json) VALUES(?,?,?)")
-        .run(row.cursor + 1, canonicalJson(command), canonicalJson(mutation.inverse));
+        .run(row.cursor + 1, canonicalJson(forward), canonicalJson(mutation.inverse));
       this.writeState(row.revision + 1, row.cursor + 1, mutation.content);
       return row.revision + 1;
     });
@@ -242,6 +246,7 @@ export function createProject<Timeline>(
     shots: input.shots ?? [],
     assets: input.assets ?? [],
     timeline: input.timeline,
+    film: initialFilm(input.scriptText ?? ""),
   });
   validateContent(content, validateTimeline);
   // Initial assets are imported only after project creation; no nonexistent/fake references.

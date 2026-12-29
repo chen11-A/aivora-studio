@@ -1,4 +1,6 @@
 import type { ProjectSnapshot } from "../core";
+import type { FilmOutline } from "../film";
+import type { AnimaticResult } from "../animatic";
 import type { TimelineDocument } from "../timeline";
 
 // Only data crosses the isolated process boundary, never a repository or media bytes.
@@ -11,6 +13,12 @@ export type RevisionEdit =
   | { type: "assignVideo"; shotId: string; assetId: string }
   | { type: "trim"; clipId: string; sourceInTick: number; sourceOutTick: number }
   | { type: "reorder"; clipIds: string[] }
+  | { type: "setFilmOutline"; outline: FilmOutline }
+  | { type: "proposeDirector" }
+  | { type: "adjustProposal"; proposalId: string; shotId: string; durationTick: number }
+  | { type: "adoptDirectorProposal"; proposalId: string }
+  | { type: "addAssetCandidate"; entityId: string; assetId: string }
+  | { type: "adoptAssetCandidate"; candidateId: string }
   | { type: "undo" }
   | { type: "redo" };
 export type DesktopRequest =
@@ -19,17 +27,24 @@ export type DesktopRequest =
   | { kind: "close" }
   | { kind: "reopen" }
   | { kind: "snapshot" }
-  | { kind: "import"; projectId: string; revision: number }
+  | { kind: "import"; projectId: string; revision: number; mediaKind?: "reference" }
+  | { kind: "importScript"; projectId: string; revision: number }
+  | { kind: "reference"; projectId: string; revision: number; assetId: string }
+  | { kind: "animatic"; projectId: string; revision: number }
   | { kind: "edit"; projectId: string; revision: number; operationId: string; edit: RevisionEdit }
   | { kind: "frame"; projectId: string; revision: number; frame: number }
   | { kind: "preview"; projectId: string; revision: number }
   | { kind: "export"; projectId: string; revision: number }
   | { kind: "cancelRender" };
 
+export type AnimaticReceipt = Pick<AnimaticResult, "basisDigest" | "shots" | "audio">;
+
 export type DesktopResponse =
   | { kind: "project"; directory: string; snapshot: Snapshot }
   | { kind: "closed" }
   | { kind: "cancelled" }
+  | { kind: "reference"; projectId: string; revision: number; assetId: string; url: string }
+  | { kind: "animatic"; projectId: string; revision: number; url: string; receipt: AnimaticReceipt }
   | { kind: "frame"; projectId: string; revision: number; frame: number; url: string }
   | { kind: "preview"; projectId: string; revision: number; url: string; durationTick: number }
   | { kind: "export"; projectId: string; revision: number; path: string; durationTick: number; sha256: string };
@@ -39,7 +54,10 @@ export type WorkerRequest =
   | { kind: "open"; directory: string }
   | { kind: "close" }
   | { kind: "snapshot" }
-  | { kind: "import"; projectId: string; revision: number; paths: string[] }
+  | { kind: "import"; projectId: string; revision: number; paths: string[]; mediaKind?: "reference" }
+  | { kind: "importScript"; projectId: string; revision: number; path: string }
+  | { kind: "reference"; projectId: string; revision: number; assetId: string; outputPath: string }
+  | { kind: "animatic"; projectId: string; revision: number; outputPath: string }
   | { kind: "edit"; projectId: string; revision: number; operationId: string; edit: RevisionEdit }
   | { kind: "frame"; projectId: string; revision: number; frame: number; outputPath: string }
   | { kind: "preview"; projectId: string; revision: number; outputPath: string }
@@ -50,6 +68,8 @@ export type WorkerResponse =
   | { kind: "project"; directory: string; snapshot: Snapshot }
   | { kind: "closed" }
   | { kind: "cancelled" }
+  | { kind: "reference"; projectId: string; revision: number; assetId: string; path: string; mime: "image/png" | "image/jpeg" }
+  | { kind: "animatic"; projectId: string; revision: number; path: string; receipt: AnimaticReceipt }
   | { kind: "frame"; projectId: string; revision: number; frame: number; path: string }
   | { kind: "preview"; projectId: string; revision: number; path: string; durationTick: number }
   | { kind: "export"; projectId: string; revision: number; path: string; durationTick: number; sha256: string };
