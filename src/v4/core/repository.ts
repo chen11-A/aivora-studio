@@ -8,7 +8,7 @@ import { canonicalJson, detached } from "./json";
 import { initialFilm } from "./film-state";
 import { initialStage } from "./stage-state";
 import { applyJobCommand, initialProduction } from "./production-state";
-import { applyMutation, assertText, type Mutation, validateContent } from "./model";
+import { applyMutation, assertText, durableJobOwnsAsset, type Mutation, validateContent } from "./model";
 import { resolveManagedMedia, verifyManagedMedia } from "./media";
 import { verifyVfrProvenance } from "./provenance";
 import { buildStoredObservation, observationAtSnapshot, type StoredObservation } from "./observation-state";
@@ -153,7 +153,7 @@ export class ProjectRepository<Timeline> {
       throw new Error("工程命令无效。");
     }
     // Only public mutation kinds are accepted at the command boundary. Inverse commands are private.
-    if (!["renameProject", "editScript", "addEpisode", "addScene", "addShot", "addAsset", "replaceTimeline",
+    if (!["renameProject", "editScript", "addEpisode", "addScene", "addShot", "addAsset", "addAssets", "replaceTimeline",
       "setFilmOutline", "addDirectorProposal", "adoptDirectorProposal", "addAssetCandidate", "adoptAssetCandidate",
       "setSceneStage", "setStageBinding", "addFilmVariant", "selectEpisode", "setEpisodeSubtitles", "setEpisodeOverlay",
       "addShotTake", "adoptShotTake", "setShotLock", "queueShotJobs", "markShotJobRunning", "finishShotJob"]
@@ -176,8 +176,11 @@ export class ProjectRepository<Timeline> {
       const mutation = applyMutation(content, forward);
       if (!mutation.inverse) return row.revision;
       validateContent(mutation.content, this.validateTimeline);
-      if (command.type === "addAsset") {
-        resolveManagedMedia(this.projectDir, command.asset); verifyVfrProvenance(this.projectDir, command.asset);
+      if (command.type === "addAsset" || command.type === "addAssets") {
+        const existingIds = new Set(content.assets.map((asset) => asset.id));
+        for (const asset of mutation.content.assets) if (!existingIds.has(asset.id)) {
+          resolveManagedMedia(this.projectDir, asset); verifyVfrProvenance(this.projectDir, asset);
+        }
       }
       // New accepted edits create a history branch. Receipts survive that branch cut.
       this.database.prepare("DELETE FROM history WHERE position > ?").run(row.cursor);
@@ -341,7 +344,17 @@ export class ProjectRepository<Timeline> {
       ) as Mutation<Timeline>;
       const content = JSON.parse(row.content) as ProjectContent<Timeline>;
       const result = applyMutation(content, mutation);
-      if (!result.inverse) throw new Error("历史命令与当前状态不一致。");
+      if (!result.inverse) {
+        // A later independent successful job may already own all assets of this earlier manual
+        // import. Consume exactly that redo step without re-registering/replacing durable bytes.
+        const originalInverse = JSON.parse(history.inverse_json) as Mutation<Timeline>;
+        const durableIds = originalInverse.type === "removeAsset" && mutation.type === "addAsset" ? [originalInverse.id]
+          : originalInverse.type === "removeAssets" && mutation.type === "addAssets" ? originalInverse.ids : [];
+        if (direction !== "redo" || !durableIds.length || !durableIds.every((id) =>
+          content.assets.some((asset) => asset.id === id) && durableJobOwnsAsset(content, id))) {
+          throw new Error("历史命令与当前状态不一致。");
+        }
+      }
       validateContent(result.content, this.validateTimeline);
       // No source file deletion on undo. Recovered/missing media can be diagnosed without corrupting history.
       const nextCursor = direction === "undo" ? row.cursor - 1 : row.cursor + 1;

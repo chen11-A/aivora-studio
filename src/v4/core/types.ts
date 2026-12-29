@@ -95,6 +95,7 @@ export type ProjectCommand<Timeline> =
   | { type: "addScene"; scene: ProjectScene }
   | { type: "addShot"; shot: ProjectShot }
   | { type: "addAsset"; asset: ProjectAsset }
+  | { type: "addAssets"; assets: ProjectAsset[] }
   | { type: "replaceTimeline"; timeline: Timeline };
 
 export interface ProjectCommandRequest<Timeline> {

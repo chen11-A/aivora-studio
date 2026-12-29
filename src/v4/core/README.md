@@ -85,3 +85,27 @@ journal. Tests include real local PNG/MP4 import, compiled first frame, one-step
 stale/rebind rejection, independent episode documents, corrupt digest/type/range and overlap
 controls. Metadata is checked by the repository; file decode/hash during actual composition is
 owned by the overlay media worker.
+
+## Recovery regression: durable external results and selected import batches
+
+A successful job owns its returned media independently of the manual asset import journal.
+Before this fix, Undo of an earlier manual registration removed the asset record even while
+the durable succeeded job and take remained; a late job re-registering an already-undone
+asset also made Redo fail with a history mismatch. Both errors reproduced against the integrated
+baseline in isolated SQLite tests. Manual Undo now retains an asset only when a succeeded job
+references that exact take/asset ID. Redo consumes the corresponding idempotent historical import
+step only if the original inverse's asset IDs remain registered and durably owned. Ordinary
+manual assets still undo and redo normally; physical managed media bytes are never deleted.
+A closed whole-project directory relocation test also verifies the returned candidate remains
+resolvable using only project-relative paths and passes actual byte verification after reopening.
+
+The desktop selected multi-file import now copies/probes all files before making one addAssets
+transaction. A corrupt/wrong-kind second file cannot leave a hidden first-file registration or
+new project revision; the batch reports failure while the existing project and originals remain
+untouched. CAS bytes copied in preparation of a failed batch may remain unregistered and may be
+reused by a subsequent import; deleting shared content is intentionally not a failure cleanup.
+Successful newly registered files create one undo step, duplicate existing registrations stay
+canonical, and mixed durable/manual batch undo retains only the independently owned media.
+Tests exercise real FFmpeg media import, corruption, actual SQLite registration/undo/reopen and
+rollback on invalid managed path. This does not imply real paid job dispatch or automatic
+provider recovery from an actual account.

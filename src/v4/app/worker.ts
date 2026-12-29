@@ -7,7 +7,8 @@ import {
 import {
   compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setVideoAudio, setVideoRetime, setVideoTransition, isRetimed, type TimelineDocument,
 } from "../timeline";
-import { importMedia, previewFrame, exportMp4, type MediaTools, type MediaRenderOptions } from "../media";
+import { previewFrame, exportMp4, type MediaTools, type MediaRenderOptions } from "../media";
+import { importProjectBatch } from "./import-batch";
 import {WorkerExtras,isExtraRequest} from "./worker-extras";
 import type {ExtraWorkerRequest} from "./extra-contracts";
 import { adoptedTimeline,asMixed,localTake } from "./worker-edits";
@@ -320,16 +321,8 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
     }
     case "import": {
       const target = current();
-      let snapshot = snapshotAt(request.projectId, request.revision);
-      for (const path of request.paths) {
-        const imported = await importMedia(path, directory, tools);
-        if (request.mediaKind === "reference" ? imported.kind !== "image" : request.mediaKind === "audio" ? imported.kind !== "audio" : imported.kind !== "video") throw new Error("请导入所选类型的本地素材。");
-        const { id, kind, name, relativePath, sha256, byteLength, durationTick } = imported;
-        snapshot = target.execute({
-          expectedRevision: snapshot.revision, operationId: randomUUID(),
-          command: { type: "addAsset", asset: { id, kind, name, relativePath, sha256, byteLength, durationTick } },
-        });
-      }
+      snapshotAt(request.projectId, request.revision);
+      await importProjectBatch(target, request.paths, request.mediaKind, request.revision, randomUUID(), tools);
       return projectResponse();
     }
     default:
