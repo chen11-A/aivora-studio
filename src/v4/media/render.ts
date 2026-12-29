@@ -1,6 +1,6 @@
 import { open, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { frameToTick, mapVideoFrame, sourceFrameAtTick, validateAudioOwnership, validateVideoTiming, validateTransitions, type VideoFrameContributor } from "../timeline";
+import { frameToTick, mapVideoFrame, sourceFrameAtTick, validateAudioOwnership, validateAudioPan, validateVideoTiming, validateTransitions, type VideoFrameContributor } from "../timeline";
 import {
   checkAbort, filterGraphFileArgs, fingerprint, frameTicks, LOCAL_INPUT_OPTIONS, MEDIA_TICKS_PER_SECOND,
   publishNew, runMedia, sampleCeil,
@@ -47,6 +47,16 @@ function validatePlan(plan: MediaRenderPlan): void {
       span.timelineEndTick - span.timelineStartTick !== span.sourceOutTick - span.sourceInTick ||
       span.timelineEndTick > plan.totalTicks) throw new Error("独立音频必须在样本边界且位于成片时间范围内");
   }
+}
+
+/** Stereo balance after the existing source conversion. At center no filter is added,
+ * retaining the exact old graph and samples; no cross-feed or gain boost.
+ */
+function stereoBalanceFilter(panInput?: number): string {
+  const pan = validateAudioPan(panInput);
+  if (pan === 0) return "";
+  const left = pan > 0 ? 1 - pan : 1, right = pan < 0 ? 1 + pan : 1;
+  return `,pan=stereo|c0=${left}*c0|c1=${right}*c1`;
 }
 
 function audioLength(span: MediaSpan): number {
@@ -137,7 +147,7 @@ async function appendAudioGraph(
     args.push(...LOCAL_INPUT_OPTIONS, "-i", source.path);
     const delay = sampleCeil(span.timelineStartTick);
     filters.push(sourceAudio(input++, source, span, false) +
-      `,volume=${span.gain ?? 1}:precision=float,adelay=${delay}S:all=1,apad=whole_len=${plan.totalAudioSamples48k},atrim=end_sample=${plan.totalAudioSamples48k}[a${i}]`);
+      `,volume=${span.gain ?? 1}:precision=float${stereoBalanceFilter(span.pan)},adelay=${delay}S:all=1,apad=whole_len=${plan.totalAudioSamples48k},atrim=end_sample=${plan.totalAudioSamples48k}[a${i}]`);
     mix.push(`[a${i}]`);
   }
   // No automatic gain normalization, ducking, limiter or stem extraction.

@@ -39,6 +39,7 @@ export type RevisionEdit =
   | { type: "setVideoAudio"; clipId: string; audio: NonNullable<TimelineClip["audio"]> }
   | { type: "addAudio"; assetId: string; timelineStartTick: number; audioRole: NonNullable<TimelineClip["audioRole"]>; gain: number }
   | { type: "moveAudio"; trackId: string; clipId: string; timelineStartTick: number }
+  | { type: "setAudioPan"; trackId: string; clipId: string; pan: number }
   | { type:"addEpisode";title:string }
   | { type:"selectEpisode";episodeId:string }
   | { type:"addShotTake";shotId:string;assetId:string }

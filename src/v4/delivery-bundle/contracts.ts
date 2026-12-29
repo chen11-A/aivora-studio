@@ -24,7 +24,7 @@ const file = z.object({ path: z.string().min(1).max(128), sha256: sha, byteLengt
 const format = z.object({ width: positive, height: positive, frameRate: z.object({ num: positive, den: positive }).strict(), frames: positive, totalTicks: positive }).strict();
 const span = z.object({ clipId: id, assetId: id, sourceInTick: integer, sourceOutTick: positive,
   timelineStartTick: integer, timelineEndTick: positive, gain: z.number().finite().min(0).max(2) }).strict();
-const audioSpan = span.extend({ role: z.enum(["dialogue", "ambience", "sfx", "music"]).optional() }).strict();
+const audioSpan = span.extend({ pan: z.number().finite().min(-1).max(1).optional(), role: z.enum(["dialogue", "ambience", "sfx", "music"]).optional() }).strict();
 const nativeSpan = span.extend({ participation: z.enum(["native-mix", "clean-ambient"]) }).strict();
 const variant = z.object({
   language, planDigest: sha, subtitleDigest: sha, pictureId: id, pictureBasisDigest: sha, decodedPictureSha256: sha,

@@ -5,7 +5,7 @@ import {
   type ProjectRepository, type ProjectAsset, type ProjectCommand,
 } from "../core";
 import {
-  compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setVideoAudio, setVideoRetime, setVideoTransition, isRetimed, type TimelineDocument,
+  compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setAudioPan, setVideoAudio, setVideoRetime, setVideoTransition, isRetimed, type TimelineDocument,
 } from "../timeline";
 import { previewFrame, exportMp4, type MediaTools } from "../media";
 import { prepareBatchReview } from "../production/batch-review";
@@ -235,6 +235,10 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
       }) };
       break;
     }
+    case "setAudioPan":
+      if(isSubtitleVoiceTrack(edit.trackId))throw new Error("字幕派生配音暂保持居中；不可直接修改声道平衡。");
+      command = { type: "replaceTimeline", timeline: setAudioPan(snapshot.timeline,edit.trackId,edit.clipId,edit.pan) };
+      break;
     case "moveAudio":
       if(isSubtitleVoiceTrack(edit.trackId))throw new Error("字幕配音轨随原镜头时间自动对齐，请修改字幕依据后重新应用，不直接移动。");
       command = { type: "replaceTimeline", timeline: moveAudioClip(snapshot.timeline, edit.trackId, edit.clipId, edit.timelineStartTick) };

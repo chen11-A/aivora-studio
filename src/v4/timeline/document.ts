@@ -40,6 +40,8 @@ export interface TimelineClip {
   /** Independent audio clip role, required in mixed mode. */
   readonly audioRole?: AudioRole;
   readonly gain?: number;
+  /** Independent stereo balance; -1 left, 0 unchanged, +1 right. */
+  readonly pan?: number;
 }
 
 export interface TimelineTrack {
@@ -75,6 +77,8 @@ export interface RenderSpan {
 export interface AudioRenderSpan extends RenderSpan {
   readonly role?: AudioRole;
   readonly gain: number;
+  /** Optional for legacy default-center plans; only nonzero balance needs serialization. */
+  readonly pan?: number;
 }
 
 export interface ActiveNativeAudio {
@@ -162,8 +166,15 @@ function audioGain(value: number): number {
   return value;
 }
 
+/** Ordinary independent stereo balance only, not spatial audio or a mono panner. */
+export function validateAudioPan(value: number | undefined): number {
+  const pan = value === undefined ? 0 : value;
+  if (!Number.isFinite(pan) || pan < -1 || pan > 1) throw new RangeError("左右声道平衡必须在 -1 到 1 之间");
+  return pan;
+}
+
 function nativeAudioFor(clip: TimelineClip, mode: AudioMode): ActiveNativeAudio | undefined {
-  if (clip.audioRole !== undefined || clip.gain !== undefined) throw new Error("画面原声必须使用片段 audio 设置");
+  if (clip.audioRole !== undefined || clip.gain !== undefined || clip.pan !== undefined) throw new Error("画面原声必须使用片段 audio 设置");
   if (mode !== "mixed") {
     if (clip.audio !== undefined) throw new Error("逐片段原声控制必须明确选择 mixed 音频模式");
     return mode === "native" ? Object.freeze({ participation: "native-mix", gain: 1 }) : undefined;
@@ -201,6 +212,7 @@ export function validateAudioOwnership(
   }
   for (const audio of audioSpans) {
     audioGain(audio.gain);
+    validateAudioPan(audio.pan);
     if ((audioMode === "mixed" || audio.role !== undefined) && !audioRoles.has(audio.role!)) throw new Error("mixed 模式必须明确独立音频角色");
     if (!audio.gain || audioMode !== "mixed") continue;
     for (const video of videoSpans) {
@@ -283,7 +295,9 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
         .map((clip: TimelineClip): AudioRenderSpan => {
           if (clip.audio !== undefined || clip.shotId !== undefined || clip.originClipId !== undefined || clip.takeId !== undefined || clip.retime !== undefined || clip.transitionIn !== undefined) throw new Error("音轨片段不能设置画面专用属性");
           const span = requireClipSpan(clip, track.id, clipIds);
-          return { ...span, gain: audioGain(clip.gain ?? 1), ...(clip.audioRole !== undefined ? { role: clip.audioRole } : {}) };
+          const pan = validateAudioPan(clip.pan);
+          return { ...span, gain: audioGain(clip.gain ?? 1), ...(pan !== 0 ? { pan } : {}),
+            ...(clip.audioRole !== undefined ? { role: clip.audioRole } : {}) };
         })
         .sort((a: AudioRenderSpan, b: AudioRenderSpan) => a.timelineStartTick - b.timelineStartTick);
       let previousEnd = 0;

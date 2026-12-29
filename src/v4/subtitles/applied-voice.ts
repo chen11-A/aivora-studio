@@ -21,7 +21,7 @@ function sameTracks(actual: readonly TimelineTrack[], expected: readonly Timelin
       const a = current.clips[i]!;
       return a.id === clip.id && a.assetId === clip.assetId && a.sourceInTick === clip.sourceInTick &&
         a.sourceOutTick === clip.sourceOutTick && (!compareStart || a.timelineStartTick === clip.timelineStartTick) &&
-        a.audioRole === clip.audioRole && (a.gain ?? 1) === (clip.gain ?? 1);
+        a.audioRole === clip.audioRole && (a.gain ?? 1) === (clip.gain ?? 1) && (a.pan ?? 0) === (clip.pan ?? 0);
     });
   });
 }

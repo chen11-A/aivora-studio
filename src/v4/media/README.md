@@ -51,3 +51,15 @@ During development, FFmpeg 7.1.6 on the cloud host was exercised with generated 
 - `MediaRenderOptions.overlay?:OverlayPlan` 由已编译 V2 声画计划显式传入，验证当前主时间线依据以及每个叠加素材 SHA。现有 exportMp4/previewFrame 签名不变；单次合成顺序 V1 → 真实叠化 → V2 → 实际 ASS 字幕 → 一次 H.264/AAC。工作图使用 FFmpeg filter script，避免作者关键帧在 Windows 命令长度；不是预先编码基准成片再重复视频编码。音频输入索引在所有画面和 V2 输入之后，V2 不映射任何声音。
 - Settled preview 用同一实际源帧/叠化贡献者、V2 关键帧像素/alpha 和最终字幕时间戳。发布前重新确认原 V2 素材，过期计划拒绝。
 - composite.test.ts 真实组合验收：4 秒/120 帧，主轨叠化 top luma [66,68,72,97,122,148,150,160,162]，V2 红色实际像素 (252,0,0) 含源音频但原 AAC 解码样本与无 V2/字幕的对照完全一致，中文字实际白色 glyph 绘制在红色 V2 上且预览同帧匹配。另验两遍响度与叠化/V2/字幕同时启用、过期叠加拒绝；不虚称多层重叠、动态缩放、旋转、音频变速或真实模型调用。
+
+### 独立音频左右声道平衡（F09）
+
+[FFmpeg pan](https://ffmpeg.org/ffmpeg-filters.html#pan) 支持明确的逐声道系数；[MLT panner](https://www.mltframework.org/plugins/FilterPanner/) 区分单声道平移和左右平衡。
+本轮使用线性立体声 balance：先按现有路径转换成双声道，设置 -1..1，正值仅衰减左声道，负值仅衰减右声道，
+未被衰减侧增益不变，无交叉馈送、增益提升、空间声场或头相关传递函数。默认 0 不插入任何新滤镜，既有 PCM 字节保持一致。
+独立环境/对白/音效等普通音轨由现有声音检查器以一次可撤销命令设置；字幕派生配音轨保持居中且不可直接修改，
+原生混音不冒充独立声道。导出 MP4 和便携独立 WAV 均消费同一个混音图；便携 manifest 独立 span 的非零 pan 明确保存。
+未验证 NLE 声像交换，本轮 OTIO 明确拒绝非零平衡，不静默居中。
+
+实际诊断用两路不同频率的非音乐测试信号：左 0.2 / 右 0.4，+0.5 后左 0.1 / 右 0.4，-1 后左保留/右静音，
+默认 0 WAV 解码字节完全等同旧图，实际 MP4 AAC 解码验证同向变化，不改源素材，撤销/重开恢复原状态。

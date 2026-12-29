@@ -211,6 +211,20 @@ describe("real portable multilingual delivery", () => {
     expect(()=>validateManifest({...body,manifestDigest:digest(body)})).toThrow("原始素材");
     expect(await verifyDeliveryBundle(output,tools,undefined,manifest.manifestDigest)).toEqual(manifest);
   },120000);
+  it("preserves nonzero stereo balance in actual portable independent stem and manifest", async () => {
+    const request = makeRequest(), chosen = request.variants[0]!;
+    const plan = { ...chosen.plan, audioSpans: chosen.plan.audioSpans.map(span => span.trackId === "ambient" ? { ...span, pan:1 } : span) };
+    const output = join(root, "delivery-pan");
+    const manifest = await exportDeliveryBundle({ ...request, variants: [{ ...chosen, plan }] }, resolver, output, tools);
+    const track = manifest.variants[0]!.independentTracks.find(item=>item.trackId==="ambient")!;
+    expect(track.spans[0]?.pan).toBe(1);
+    const bytes=ff(["-ss","0.35","-i",join(output,track.wav.path),"-t","0.2","-map","0:a:0","-ac","2","-ar","48000","-c:a","pcm_f32le","-f","f32le","pipe:1"]);
+    let left=0,right=0;
+    for(let i=0;i<bytes.length/8;i++){left=Math.max(left,Math.abs(bytes.readFloatLE(i*8)));right=Math.max(right,Math.abs(bytes.readFloatLE(i*8+4)));}
+    expect(left).toBeLessThan(.001);expect(right).toBeGreaterThan(.02);
+    expect(await verifyDeliveryBundle(output,tools,undefined,manifest.manifestDigest)).toEqual(manifest);
+  },30000);
+
   it("rejects unsupported, wrong-language finalized voice, changed source, stale subtitles and cancellation", async () => {
     const request = makeRequest();
     const output = join(root, "rejected");
