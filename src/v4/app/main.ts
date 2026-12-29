@@ -215,7 +215,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
     return { ...rest, url: publishPreview(path, "video/mp4") };
   } else if (response.kind === "frame" || response.kind === "preview") {
     const { path, ...rest } = response;
-    return { ...rest, url: publishPreview(path, response.kind === "frame" ? "image/png" : "video/mp4") };
+    return { ...rest, url: publishPreview(path, response.kind === "frame" ? "image/png" : "video/mp4", response.kind === "preview") };
   }
   return response;
 }

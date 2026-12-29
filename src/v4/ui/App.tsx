@@ -14,7 +14,7 @@ import { acceptsFrame, acceptsRender } from "./render-identity";
 
 const stages = ["剧本", "角色场景", "分镜", "剪辑"] as const;
 type Project = { directory: string; snapshot: Snapshot };
-type Preview = { url: string; revision: number; frame?: number };
+type Preview = { url: string; revision: number; frame?: number; startFrame?: number; autoplay?: boolean; session?: number; };
 const describeError = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
 export function App() {
@@ -44,6 +44,7 @@ export function App() {
   const [status, setStatus] = useState("新建或打开 v4 工程，开始本地制作。");
   const [failed, setFailed] = useState(false);
   const [preview, setPreview] = useState<Preview>();
+  const movieCache = useRef<(Preview & { normalized: boolean }) | undefined>(undefined);
   const [animatic, setAnimatic] = useState<AnimaticPreview>();
   const [frame, setFrame] = useState(0);
   const frameRequest = useRef(0);
@@ -86,6 +87,7 @@ export function App() {
     }
     if (!previous || previous.directory !== next.directory || previous.snapshot.revision !== next.snapshot.revision) {
       frameRequest.current += 1;
+      movieCache.current = undefined;
       setPreview(undefined);
       setAnimatic(undefined);
       const nextPlan = compileTimeline(next.snapshot.timeline);
@@ -105,6 +107,8 @@ export function App() {
         setStatus(`${description}完成 · 修订 ${response.snapshot.revision}${response.lastProjectWarning?" · "+response.lastProjectWarning:""}`);
       } else if (response.kind === "closed") {
         latest.current = undefined;
+        ++frameRequest.current;
+        movieCache.current = undefined;
         setProject(undefined);
         setPreview(undefined);
         setAnimatic(undefined);
@@ -161,19 +165,29 @@ export function App() {
     }
   }
 
-  async function render(kind: "preview" | "export" | "handoff") {
+  async function render(kind: "preview" | "export" | "handoff", autoplay = false) {
     const at = latest.current;
     if (!at || !plan?.totalFrames || renderLock.current) return;
+    const ticket = ++frameRequest.current;
+    const startFrame = frame;
+    if (kind === "preview" && movieCache.current?.revision === at.snapshot.revision && movieCache.current.normalized === normalizeAudio) {
+      setPreview({ ...movieCache.current, startFrame, autoplay, session: ticket });
+      setStatus(`整集预览完成 · 修订 ${at.snapshot.revision}（复用当前预览）`);
+      return;
+    }
+    if (kind === "preview") movieCache.current = undefined; // backend replaces the previous reusable movie
     renderLock.current = true;
-    ++frameRequest.current;
     setRendering(kind === "preview" ? "生成整集预览" : kind==="handoff"?"导出可编辑素材包":"导出 MP4");
     setFailed(false);
     try {
       const result = await window.aivoraV4.request({ kind, projectId: at.snapshot.project.id, revision: at.snapshot.revision, ...(kind==="handoff"?{}:{normalizeAudio}) });
       if (result.kind === "preview") {
         if (acceptsRender(latest.current?.snapshot, result)) {
-          setPreview({ url: result.url, revision: result.revision });
-          setStatus(`整集预览完成 · 修订 ${result.revision} · ${ticksToSeconds(result.durationTick).toFixed(3)} 秒`);
+          if (ticket === frameRequest.current) {
+            movieCache.current = { url: result.url, revision: result.revision, normalized: normalizeAudio };
+            setPreview({ ...movieCache.current, startFrame, autoplay, session: ticket });
+            setStatus(`整集预览完成 · 修订 ${result.revision} · ${ticksToSeconds(result.durationTick).toFixed(3)} 秒`);
+          }
         } else {
           setStatus(`修订 ${result.revision} 的预览已过期，未覆盖当前画面。`);
         }
