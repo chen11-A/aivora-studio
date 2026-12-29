@@ -1,0 +1,227 @@
+import { open, realpath } from "node:fs/promises";
+import { resolve } from "node:path";
+import { frameToTick, mapVideoFrame, sourceFrameAtTick } from "../timeline";
+import {
+  checkAbort, fingerprint, frameTicks, LOCAL_INPUT_OPTIONS, MEDIA_TICKS_PER_SECOND,
+  publishNew, runMedia, sampleCeil,
+} from "./process";
+import { probeMedia } from "./probe";
+import type {
+  ExportResult, MediaProbe, MediaRenderPlan, MediaSpan, MediaTools, MediaVideoSpan, ResolveMedia,
+} from "./types";
+
+type Source = { path: string; probe: MediaProbe };
+type VideoInfo = NonNullable<MediaProbe["video"]>;
+
+function validatePlan(plan: MediaRenderPlan): void {
+  const ticks = frameTicks(plan.frameRate);
+  if (plan.version !== 1 || plan.ticksPerSecond !== MEDIA_TICKS_PER_SECOND ||
+      plan.audioSampleRate !== 48000 || plan.totalFrames < 1 ||
+      !Number.isSafeInteger(plan.totalFrames) || frameToTick(plan.totalFrames, plan.frameRate) !== plan.totalTicks ||
+      sampleCeil(plan.totalTicks) !== plan.totalAudioSamples48k) {
+    throw new Error("渲染计划时间基无效");
+  }
+  if (![plan.width, plan.height].every((v) => Number.isSafeInteger(v) && v > 0 && v % 2 === 0)) {
+    throw new Error("MP4 渲染要求正偶数画布尺寸");
+  }
+  let cursor = 0;
+  for (const span of plan.videoSpans) {
+    if (span.outputStartFrame !== cursor || span.timelineStartTick !== cursor * ticks ||
+        !Number.isSafeInteger(span.outputFrames) || span.outputFrames < 1 ||
+        span.timelineEndTick !== (cursor + span.outputFrames) * ticks ||
+        span.sourceOutTick - span.sourceInTick !== span.outputFrames * ticks ||
+        ![span.sourceInTick, span.sourceOutTick].every((v) => Number.isSafeInteger(v) && v >= 0)) {
+      throw new Error("Phase 0 仅支持连续且精确对齐的硬切主画面");
+    }
+    cursor += span.outputFrames;
+  }
+  if (cursor !== plan.totalFrames) throw new Error("渲染计划存在画面缺口");
+  if (plan.audioMode !== "native" && plan.audioMode !== "tracks" ||
+      plan.audioMode === "native" && plan.audioSpans.length > 0) {
+    throw new Error("原生音频与独立轨音频不能混作同一模式");
+  }
+  for (const span of plan.audioSpans) {
+    if (![span.sourceInTick, span.sourceOutTick, span.timelineStartTick, span.timelineEndTick]
+      .every((v) => Number.isSafeInteger(v) && v >= 0 && v % 5 === 0) ||
+      span.sourceOutTick <= span.sourceInTick ||
+      span.timelineEndTick - span.timelineStartTick !== span.sourceOutTick - span.sourceInTick ||
+      span.timelineEndTick > plan.totalTicks) throw new Error("独立音频必须在样本边界且位于成片时间范围内");
+  }
+}
+
+function fit(plan: MediaRenderPlan): string {
+  const { width: w, height: h } = plan;
+  // Use display aspect ratio (including source SAR), not merely stored pixels.
+  return `scale=w='max(2,trunc(min(${w},${h}*dar)/2)*2)':h='max(2,trunc(min(${h},${w}/dar)/2)*2)',setsar=1,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p`;
+}
+
+function requireVideo(span: MediaSpan, source: Source): VideoInfo {
+  const video = source.probe.video;
+  if (!video || span.sourceOutTick > source.probe.durationTick) {
+    throw new Error(`画面片段素材无效或源区间越界：${span.assetId}`);
+  }
+  return video;
+}
+
+function audioLength(span: MediaSpan): number {
+  return sampleCeil(span.timelineEndTick) - sampleCeil(span.timelineStartTick);
+}
+
+function silence(samples: number): string {
+  return `anullsrc=r=48000:cl=stereo,atrim=end_sample=${samples},asetpts=N/SR/TB`;
+}
+
+function sourceAudio(input: number, source: Source, span: MediaSpan, native: boolean): string {
+  const length = audioLength(span);
+  const audio = source.probe.audio;
+  if (!audio) {
+    if (native) return silence(length);
+    throw new Error(`独立音轨缺少音频：${span.assetId}`);
+  }
+  if (!native && span.sourceOutTick > audio.durationTick) {
+    throw new Error(`独立音轨源区间越界：${span.assetId}`);
+  }
+  const start = sampleCeil(span.sourceInTick);
+  // Native audio starts relative to the first video frame. Keep source AV offset.
+  const shift = native ? Math.round((audio.startTick - (source.probe.video?.startTick ?? 0)) / 5) : 0;
+  const align = shift > 0 ? `,adelay=${shift}S:all=1` :
+    shift < 0 ? `,atrim=start_sample=${-shift},asetpts=N/SR/TB` : "";
+  if (shift < 0 && sampleCeil(audio.durationTick) <= -shift) {
+    return silence(length);
+  }
+  return `[${input}:${audio.streamIndex}]asetpts=PTS-STARTPTS,aresample=48000:async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo${align},apad=whole_len=${start + length},atrim=start_sample=${start}:end_sample=${start + length},asetpts=N/SR/TB`;
+}
+
+function videoFilter(
+  input: number, source: Source, span: MediaVideoSpan, plan: MediaRenderPlan,
+): string {
+  const v = requireVideo(span, source);
+  const first = sourceFrameAtTick(span.sourceInTick, v.frameRate);
+  const last = sourceFrameAtTick(span.sourceInTick + frameToTick(span.outputFrames - 1, plan.frameRate), v.frameRate);
+  if (last >= v.frameCount) throw new Error("源帧范围越界");
+  const sourceTicks = frameTicks(v.frameRate);
+  const remainder = span.sourceInTick - first * sourceTicks;
+  const fps = `${plan.frameRate.num}/${plan.frameRate.den}`;
+  // FPS round=up maps each source start PTS to its earliest output sample at/after
+  // that PTS. The one cloned sentinel supplies EOF lookahead only: validate the
+  // source range first, and trim to the exact requested output frames.
+  return `[${input}:${v.streamIndex}]trim=start_frame=${first}:end_frame=${last + 1},settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${sourceTicks}-${remainder},tpad=stop_mode=clone:stop=1,fps=${fps}:round=up:start_time=0,trim=end_frame=${span.outputFrames},setpts=PTS-STARTPTS,${fit(plan)}`;
+}
+
+async function sourceLoader(
+  resolver: ResolveMedia, tools: MediaTools, signal?: AbortSignal,
+): Promise<(assetId: string) => Promise<Source>> {
+  const sources = new Map<string, Source>();
+  return async (assetId) => {
+    checkAbort(signal);
+    const previous = sources.get(assetId);
+    if (previous) return previous;
+    const path = await realpath(resolve(await resolver(assetId)));
+    const source = { path, probe: await probeMedia(path, tools, signal) };
+    sources.set(assetId, source);
+    return source;
+  };
+}
+
+/** Exact CFR hard cuts, native or independently placed 48 kHz audio, one video/AAC encode. */
+export async function exportMp4(
+  plan: MediaRenderPlan,
+  resolveMedia: ResolveMedia,
+  outputPath: string,
+  tools: MediaTools,
+  signal?: AbortSignal,
+): Promise<ExportResult> {
+  // Caller may keep editing while FFmpeg runs. Capture values before any await.
+  plan = structuredClone(plan);
+  validatePlan(plan);
+  const load = await sourceLoader(resolveMedia, tools, signal);
+  const args: string[] = ["-hide_banner", "-nostdin", "-loglevel", "error", "-n", "-filter_complex_threads", "1"];
+  const filters: string[] = [];
+  let input = 0;
+  for (const [i, span] of plan.videoSpans.entries()) {
+    const source = await load(span.assetId);
+    args.push(...LOCAL_INPUT_OPTIONS, "-i", source.path);
+    filters.push(videoFilter(input, source, span, plan) + `[v${i}]`);
+    if (plan.audioMode === "native") filters.push(sourceAudio(input, source, span, true) + `[a${i}]`);
+    input++;
+  }
+  const videos = plan.videoSpans.map((_, i) => `[v${i}]`).join("");
+  filters.push(`${videos}concat=n=${plan.videoSpans.length}:v=1:a=0,settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${frameTicks(plan.frameRate)}[video]`);
+  if (plan.audioMode === "native") {
+    const audios = plan.videoSpans.map((_, i) => `[a${i}]`).join("");
+    filters.push(`${audios}concat=n=${plan.videoSpans.length}:v=0:a=1,asetpts=N/SR/TB,atrim=end_sample=${plan.totalAudioSamples48k}[audio]`);
+  } else if (plan.audioSpans.length) {
+    for (const [i, span] of plan.audioSpans.entries()) {
+      const source = await load(span.assetId);
+      args.push(...LOCAL_INPUT_OPTIONS, "-i", source.path);
+      const delay = sampleCeil(span.timelineStartTick);
+      filters.push(sourceAudio(input, source, span, false) +
+        `,adelay=${delay}S:all=1,apad=whole_len=${plan.totalAudioSamples48k},atrim=end_sample=${plan.totalAudioSamples48k}[a${i}]`);
+      input++;
+    }
+    filters.push(plan.audioSpans.map((_, i) => `[a${i}]`).join("") +
+      `amix=inputs=${plan.audioSpans.length}:duration=longest:normalize=0,atrim=end_sample=${plan.totalAudioSamples48k},asetpts=N/SR/TB[audio]`);
+  } else {
+    filters.push(silence(plan.totalAudioSamples48k) + "[audio]");
+  }
+  args.push("-filter_complex", filters.join(";"), "-map", "[video]", "-map", "[audio]",
+    "-fps_mode", "passthrough", "-enc_time_base:v", `1/${MEDIA_TICKS_PER_SECOND}`,
+    "-video_track_timescale", String(MEDIA_TICKS_PER_SECOND), "-movie_timescale", String(MEDIA_TICKS_PER_SECOND),
+    "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+    "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4");
+
+  let result: ExportResult | undefined;
+  await publishNew(outputPath, ".mp4", signal, async (temporary) => {
+    await runMedia(tools.ffmpegPath, [...args, temporary], signal);
+    const probe = await probeMedia(temporary, tools, signal);
+    const v = probe.video;
+    if (!v || v.width !== plan.width || v.height !== plan.height ||
+        v.frameCount !== plan.totalFrames || frameTicks(v.frameRate) !== frameTicks(plan.frameRate) ||
+        v.startTick !== 0 || probe.durationTick !== plan.totalTicks ||
+        !probe.audio || probe.audio.sampleRate !== 48000 || probe.audio.channels !== 2 ||
+        probe.audio.startTick !== 0 || probe.audio.durationTick !== plan.totalAudioSamples48k * 5) {
+      throw new Error("导出媒体未通过帧与音频时长校验，未发布输出");
+    }
+    result = { path: resolve(outputPath), ...await fingerprint(temporary, signal), probe };
+  });
+  if (!result) throw new Error("导出未产生结果");
+  return result;
+}
+
+/** Settled seek uses the same compiler mapping and pixel normalization as export. */
+export async function previewFrame(
+  plan: MediaRenderPlan,
+  frame: number,
+  resolveMedia: ResolveMedia,
+  outputPath: string,
+  tools: MediaTools,
+  signal?: AbortSignal,
+): Promise<void> {
+  plan = structuredClone(plan);
+  validatePlan(plan);
+  const mapping = mapVideoFrame(plan, frame);
+  if (!mapping) throw new Error("请求帧不在成片时间线内");
+  const source = await (await sourceLoader(resolveMedia, tools, signal))(mapping.span.assetId);
+  const video = requireVideo(mapping.span, source);
+  const index = sourceFrameAtTick(mapping.sourceTick, video.frameRate);
+  if (index >= video.frameCount) throw new Error("预览源帧越界");
+  await publishNew(outputPath, ".png", signal, async (temporary) => {
+    await runMedia(tools.ffmpegPath, [
+      "-hide_banner", "-nostdin", "-loglevel", "error", "-n", "-filter_threads", "1",
+      ...LOCAL_INPUT_OPTIONS, "-i", source.path, "-map", `0:${video.streamIndex}`,
+      "-vf", `trim=start_frame=${index}:end_frame=${index + 1},setpts=PTS-STARTPTS,${fit(plan)}`,
+      "-frames:v", "1", "-an", "-c:v", "png", "-threads", "1", "-f", "image2", temporary,
+    ], signal);
+    const file = await open(temporary, "r");
+    try {
+      const header = Buffer.alloc(24);
+      const { bytesRead } = await file.read(header, 0, header.length, 0);
+      if (bytesRead !== header.length || header.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a" ||
+          header.readUInt32BE(16) !== plan.width || header.readUInt32BE(20) !== plan.height) {
+        throw new Error("预览没有产生有效 PNG");
+      }
+    } finally {
+      await file.close();
+    }
+  });
+}
