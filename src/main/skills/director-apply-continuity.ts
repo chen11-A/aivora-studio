@@ -1,3 +1,5 @@
+import { relationTailPolicy } from "../../shared/relation-tail-policy";
+import { resolveShotContinuityPlan } from "../../shared/shot-seam-helpers";
 import { normalizeContinuitySnapshot } from "../../shared/continuity-validator";
 import { computePerformanceSheetDependencyDigest } from "../../shared/performance-sheet";
 import type { DirectorProposedScene, DirectorProposedShot } from "../../shared/types/jobs";
@@ -69,27 +71,28 @@ export function persistProposedShotContinuityInDb(
     ({ proposed }) =>
       proposed.continuityIn !== undefined ||
       proposed.continuityOut !== undefined ||
-      (proposed.allowedChanges && proposed.allowedChanges.length > 0),
+      proposed.allowedChanges !== undefined,
   );
   if (withContinuity.length === 0) return;
-
   const wsAfter = readWorkspaceFromDb(db, projectId, dirPath);
+  const byId = new Map(wsAfter.shots.map((shot) => [shot.id, shot]));
   for (const { shotId, proposed } of withContinuity) {
-    const shot = wsAfter.shots.find((s) => s.id === shotId);
+    const shot = byId.get(shotId);
     if (!shot) continue;
-
-    const normIn = normalizeContinuitySnapshot(proposed.continuityIn);
-    const normOut = normalizeContinuitySnapshot(proposed.continuityOut);
+    const saved = resolveShotContinuityPlan(shot);
+    if (!proposed.continuityIn && !proposed.continuityOut && !proposed.allowedChanges?.length &&
+        !saved?.allowedChanges?.length) continue;
+    const normIn = normalizeContinuitySnapshot(proposed.continuityIn ?? saved?.continuityIn);
+    const normOut = normalizeContinuitySnapshot(proposed.continuityOut ?? saved?.continuityOut);
+    const allowedChanges = proposed.allowedChanges ?? saved?.allowedChanges;
     const existing = shot.performanceSheet;
     const baseSheet: ShotPerformanceSheet = existing
       ? {
           ...existing,
-          ...(normIn !== undefined ? { continuityIn: normIn } : {}),
-          ...(normOut !== undefined ? { continuityOut: normOut } : {}),
-          ...(proposed.allowedChanges !== undefined
-            ? { allowedChanges: proposed.allowedChanges }
-            : {}),
-          dependencyDigest: computePerformanceSheetDependencyDigest(wsAfter, shot),
+          continuityIn: normIn,
+          continuityOut: normOut,
+          allowedChanges,
+          // Existing performance beats still require review after a changed shot.
           updatedAt: now,
         }
       : ShotPerformanceSheetSchema.parse({
@@ -101,9 +104,7 @@ export function persistProposedShotContinuityInDb(
           endingState: "",
           ...(normIn !== undefined ? { continuityIn: normIn } : {}),
           ...(normOut !== undefined ? { continuityOut: normOut } : {}),
-          ...(proposed.allowedChanges !== undefined
-            ? { allowedChanges: proposed.allowedChanges }
-            : {}),
+          ...(allowedChanges !== undefined ? { allowedChanges } : {}),
           sourceMode: "offline_draft",
           providerSummary: "采纳导演提案写入结构化连戏场记",
           dependencyDigest: computePerformanceSheetDependencyDigest(wsAfter, shot),
@@ -144,7 +145,7 @@ export function syncSceneContinuityStatesFromAppliedEpisode(
     .sort((a, b) => a.orderIndex - b.orderIndex);
   if (epShots.length === 0) return;
 
-  const chainInput = epShots.map((sh) => {
+  const chainInput = epShots.map((sh, index) => {
     const sc = sceneById.get(sh.sceneId);
     const chars = sh.characterAssetIds
       .map((id) => ws.assets.find((a) => a.id === id)?.name)
@@ -158,6 +159,7 @@ export function syncSceneContinuityStatesFromAppliedEpisode(
       locationName: sc?.title ?? "",
       visibleCharacters: chars,
       cameraMove: sh.cameraMove,
+      explicitTransition: relationTailPolicy(ws, sh, epShots[index - 1])?.transition,
     };
   });
   const decisions = evaluateShotContinuityChain(chainInput);
@@ -167,10 +169,12 @@ export function syncSceneContinuityStatesFromAppliedEpisode(
     const scShots = epShots.filter((sh) => sh.sceneId === sc.id);
     const propsState: Record<string, string> = {};
     for (const sh of scShots) {
-      const holders = sh.performanceSheet?.continuityOut?.propHolders ?? sh.performanceSheet?.continuityIn?.propHolders ?? [];
+      const plan = resolveShotContinuityPlan(sh);
+      const holders = plan?.continuityOut?.propHolders ?? plan?.continuityIn?.propHolders ?? [];
       for (const p of holders) {
         if (p.propName && p.holder && p.holder !== "unknown") {
-          propsState[p.propName] = p.hand && p.hand !== "unknown" ? `${p.holder}(${p.hand})` : p.holder;
+          const holder = p.holderAssetId ?? p.holder;
+          propsState[p.propAssetId ?? p.propName] = p.hand && p.hand !== "unknown" ? `${holder}(${p.hand})` : holder;
         }
       }
     }

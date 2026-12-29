@@ -13,6 +13,7 @@ export type FfmpegStatus = {
 };
 
 export type ExportProgressEvent = {
+  progressId?: string;
   percent: number;
   stage: string;
   detail: string;
@@ -35,6 +36,8 @@ export type ExportQcIssueType =
   | "black"
   | "freeze"
   | "silence"
+  | "frame_jump"
+  | "frame_scan_incomplete"
   | "no_audio"
   | "loudness"
   | "true_peak";
@@ -56,6 +59,8 @@ export type ExportQcIssue = {
 export type ExportQcStatus = "passed" | "issues" | "skipped" | "failed";
 
 export type ExportQcReport = {
+  usage?: import("./delivery-usage").DeliveryUsage;
+  optionsRevision?: number;
   status: ExportQcStatus;
   ok: boolean;
   skipped?: boolean;
@@ -104,6 +109,7 @@ export type ExportEpisodeResult = {
 };
 
 export type FetchModelsResult = {
+  voiceIds?: string[];
   ok: boolean;
   models: string[];
   message: string;

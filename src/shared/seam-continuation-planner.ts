@@ -1,3 +1,4 @@
+import { sameProp, sameHolder } from "./prop-identity";
 import { isKnownValue, resolveShotEffectiveZone } from "./continuity-validator";
 import { resolveShotTrimWindow } from "./media-selection";
 import type { ContinuityHand, LightState } from "./types/continuity";
@@ -69,8 +70,8 @@ export function recommendSeamStrategy(input: {
   let hasPropHolderTransition = false;
 
   for (const np of nextIn?.propHolders ?? []) {
-    const pp = prevOut?.propHolders?.find((p) => p.propName === np.propName);
-    if (pp && isKnownValue(pp.holder) && isKnownValue(np.holder) && pp.holder !== np.holder) {
+    const pp = prevOut?.propHolders?.find((p) => sameProp(p, np));
+    if (pp && isKnownValue(pp.holder) && isKnownValue(np.holder) && !sameHolder(pp, np)) {
       hasPropHolderTransition = true;
       const fromH = handLabelZh(pp.hand);
       const toH = handLabelZh(np.hand);
@@ -361,8 +362,8 @@ export function compileSeamContinuationPrompt(input: {
 
   const propRules: string[] = [];
   for (const np of nextIn?.propHolders ?? []) {
-    const pp = prevOut?.propHolders?.find((p) => p.propName === np.propName);
-    if (pp && isKnownValue(pp.holder) && isKnownValue(np.holder) && pp.holder !== np.holder) {
+    const pp = prevOut?.propHolders?.find((p) => sameProp(p, np));
+    if (pp && isKnownValue(pp.holder) && isKnownValue(np.holder) && !sameHolder(pp, np)) {
       propRules.push(
         `${np.propName}由${pp.holder}${handLabelZh(pp.hand)}递出，${np.holder}${handLabelZh(np.hand)}接稳，不漏交接细节`,
       );

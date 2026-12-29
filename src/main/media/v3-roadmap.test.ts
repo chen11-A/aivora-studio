@@ -283,7 +283,7 @@ describe("v3 Roadmap — Phase 0–3 End-to-End Coverage", () => {
     const fetch503: typeof fetch = async () => new Response("upstream down", { status: 503 });
     await expect(synthesizeElevenLabsTts({ baseUrl: "https://api.test", apiKey: "k", voiceId: "v", text: "你好" }, fetch503)).rejects.toThrow(AmbiguousRemoteError);
     await expect(runLipSyncRequest({ baseUrl: "https://api.test", apiKey: "k", modelId: "m", videoBase64: "AA==", audioBase64: "AA==", audioMime: "audio/wav" }, fetch503)).rejects.toThrow(AmbiguousRemoteError);
-    await expect(runStsVoiceSwapRequest({ protocol: "sts-elevenlabs", baseUrl: "https://api.test", apiKey: "k", sourceWavBytes: Buffer.from("RIFF") }, fetch503)).rejects.toThrow(AmbiguousRemoteError);
+    await expect(runStsVoiceSwapRequest({ protocol: "sts-elevenlabs", modelId: "test-model", voiceId: "voice", baseUrl: "https://api.test", apiKey: "k", sourceWavBytes: Buffer.from("RIFF") }, fetch503)).rejects.toThrow(AmbiguousRemoteError);
 
     // Subtitle translate without script route -> honest error
     const trFail = await translateEpisodeSubtitlesForDubbing({ workspace: created, episodeId: created.episodes[0]!.id, targetLang: "English", globalConfig: cfg });
@@ -312,7 +312,7 @@ describe("v3 Roadmap — Phase 0–3 End-to-End Coverage", () => {
     const wavOut = path.join(dir, "a.wav");
     const muxOut = path.join(dir, "mux.mp4");
 
-    await runMediaBinary(ff.ffmpegPath, ["-y", "-f", "lavfi", "-i", "color=c=0x223355:s=320x180:d=2:r=24", "-f", "lavfi", "-i", "sine=f=440:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", vidA]);
+    await runMediaBinary(ff.ffmpegPath, ["-y", "-f", "lavfi", "-i", "color=c=0x223355:s=320x180:d=4:r=24", "-f", "lavfi", "-i", "sine=f=440:d=4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", vidA]);
     await runMediaBinary(ff.ffmpegPath, ["-y", "-f", "lavfi", "-i", "color=c=0xcc9966:s=320x180:d=2:r=24", "-f", "lavfi", "-i", "sine=f=520:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", vidB]);
 
     const sA = await probeFrameColorStats(vidA);
@@ -323,8 +323,19 @@ describe("v3 Roadmap — Phase 0–3 End-to-End Coverage", () => {
     expect(cm.ok).toBe(true);
     expect(existsSync(cmOut)).toBe(true);
 
-    const rt = await spliceVideoSegmentRetake({ baseVideoAbsPath: vidA, replacementAbsPath: vidB, inSec: 0.5, outSec: 1.2, outputAbsPath: rtOut });
-    expect(rt.ok).toBe(true);
+    const choice = { baseVideoAbsPath: vidA, replacementAbsPath: vidB, inSec: 60 / 24, outSec: 63 / 24, outputAbsPath: rtOut };
+    expect((await spliceVideoSegmentRetake(choice)).ok).toBe(false);
+    expect((await spliceVideoSegmentRetake({ ...choice, window: { first: 45, actionFirst: 45, actionLast: 48 } })).message).toContain("原速无解");
+    expect(existsSync(rtOut)).toBe(false);
+    const rt = await spliceVideoSegmentRetake({ ...choice, window: { first: 46, actionFirst: 46, actionLast: 48 } });
+    expect(rt.message).toContain("补片第 46–48 帧");
+    expect(rt.ok, rt.message).toBe(true);
+    expect(rt.replacedDurationSec).toBe(0.125);
+    expect(rt.message).toContain("第 61–63 帧");
+    const invalid = await spliceVideoSegmentRetake({ baseVideoAbsPath: vidA, replacementAbsPath: vidB,
+      inSec: 0.5, outSec: 1.2, outputAbsPath: path.join(dir, "off-grid.mp4") });
+    expect(invalid.ok).toBe(false);
+    expect(invalid.message).toContain("整帧");
     expect(existsSync(rtOut)).toBe(true);
 
     const ex = await extractCleanWavForSts({ videoAbsPath: vidA, outputWavAbsPath: wavOut });

@@ -60,6 +60,7 @@ describe("End-to-end Antigravity CLI runner + 3-state (first_frame / end_frame /
     const projectId = ws.project.id;
     const episodeId = ws.episodes[0]!.id;
 
+    writeFileSync(path.join(settingsDir, "settings.json"), JSON.stringify({ useG1Credits: false }), "utf8");
     // 1. Missing agy binary -> clean actionable Chinese message
     process.env.PATH = "/usr/bin:/bin";
     const missingRes = await director.proposeSplit({
@@ -234,6 +235,10 @@ console.log(JSON.stringify({ status: "SUCCESS", structured_output }));
         apiKey: "ark-key",
         enabled: true,
       });
+      for (const prov of [imgProv, vidProv]) {
+        const catalog = globalConfig.getProviderCredentials(prov.id, "catalog")!;
+        expect(globalConfig.saveProviderModelsIfUnchanged(catalog, prov.models)).toBe(true);
+      }
       globalConfig.updateRouting({
         script: null,
         image: { source: "provider", sourceId: imgProv.id, modelId: "gpt-image-1" },

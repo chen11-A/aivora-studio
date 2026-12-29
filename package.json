@@ -1,6 +1,6 @@
 {
   "name": "aivora-studio",
-  "version": "3.0.0",
+  "version": "3.3.0-rc.3",
   "private": true,
   "description": "AIVORA Studio — AI-native motion comic & short-drama desktop workbench",
   "author": "AIVORA Studio <aivora@users.noreply.github.com>",
@@ -10,12 +10,15 @@
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
+    "candidate:win": "node scripts/build-candidate.mjs",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "lint": "eslint src scripts",
     "test": "vitest run",
     "test:watch": "vitest",
+    "check:p0": "node scripts/p0-gate.mjs",
     "audit:layout": "node scripts/layout-audit.mjs",
+    "check:runtime-deps": "node scripts/check-runtime-deps.mjs",
     "build:win": "pnpm build && electron-builder --win nsis --x64 --publish never",
     "build:win:dir": "pnpm build && electron-builder --win --dir --x64 --publish never",
     "build:linux": "pnpm build && electron-builder --linux AppImage deb --x64 --publish never",

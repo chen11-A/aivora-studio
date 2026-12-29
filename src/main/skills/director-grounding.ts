@@ -1,4 +1,6 @@
-import { isScreenplayTargetHeader, paceScreenplayCuts, screenplayTargetSeconds } from "../../shared/screenplay-writing";
+import { isLikelyNonDialogueQuote } from "./written-message";
+import { allowAutomaticMerge, paceDirectorProposal, recordMergedDirection } from "./director-normalizations";
+import { isScreenplayTargetHeader, screenplayTargetSeconds } from "../../shared/screenplay-writing";
 import { isCreativeBriefOnly, isScriptMetadataLine, NON_CHARACTER_META_HEADER_RE, parseUnquotedSpeech } from "../../shared/story-intake";
 import type {
   DirectorGroundingReport,
@@ -22,25 +24,11 @@ const MAX_MERGED_DIALOGUE_CHARS = 48;
 export function normalizeGroundingText(text: string): string {
   return text
     .normalize("NFKC")
-    .replace(/[\s\u3000"'“”‘’「」『』《》〈〉（）()【】[\].,，。！？!?：:；;、—\-…~·]/g, "")
+    .replace(/[\s\u3000"'“”’「」『』《》〈〉（）()【】[\].,，。！？!?：:；;、—\-…~·]/g, "")
     .toLowerCase();
 }
 
-export function isLikelyNonDialogueQuote(quoteText: string, fullLine: string, matchIndex: number): boolean {
-  const trimmed = quoteText.trim();
-  if (!trimmed) return true;
-  // Dialogue quotes with sentence punctuation are almost always speech
-  if (/[。！？!?，,…；;]/.test(trimmed)) return false;
-  const before = fullLine.slice(Math.max(0, matchIndex - 6), matchIndex);
-  const after = fullLine.slice(matchIndex + quoteText.length + 2, matchIndex + quoteText.length + 8);
-  // Proper nouns / shop names / signs (e.g. 那家“晚照书店” / 「晚照书店」的招牌 / 驶过「老渡口」木牌)
-  if (/(那家|一家|这家|名叫|名为|叫做|牌子|招牌|写着|贴着|刻着|印着|挂着|驶过|路过|经过|穿过)$/.test(before)) return true;
-  if (/^(的|这|那)?(招牌|木牌|石碑|牌匾|牌子|牌坊|路牌|站牌|标牌|灯牌|纸条|字样|大字|小字|二字|两字|三字|四字)/.test(after)) return true;
-  // Onomatopoeia / sound effects (e.g. 门铃“叮”地响了一声 / 铁棍“当啷”落地)
-  if (/^(地|的|一声|声|落地|作响|响)/.test(after) && trimmed.length <= 4) return true;
-  if (/(门铃|铁棍|铃声|传来|发出)$/.test(before) && trimmed.length <= 4) return true;
-  return false;
-}
+export { isLikelyNonDialogueQuote };
 
 /**
  * Extracts spoken dialogue lines from either screenplay format (`角色：台词`)
@@ -166,7 +154,7 @@ function mergeTwoShots(a: DirectorProposedShot, b: DirectorProposedShot): Direct
 
   const seenChanges = new Set<string>();
   const mergedAllowedChanges = [...(a.allowedChanges ?? []), ...(b.allowedChanges ?? [])].filter((c) => {
-    const key = `${c.kind}:${c.propName ?? ""}:${c.summary}`;
+    const key = JSON.stringify(c);
     if (seenChanges.has(key)) return false;
     seenChanges.add(key);
     return true;
@@ -176,6 +164,10 @@ function mergeTwoShots(a: DirectorProposedShot, b: DirectorProposedShot): Direct
     scale,
     cameraMove,
     durationSec,
+    normalizationWarnings: [
+      ...(a.normalizationWarnings ?? []),
+      ...(b.normalizationWarnings ?? []),
+    ],
     visualPrompt,
     dialogue,
     speaker,
@@ -202,7 +194,8 @@ function findBestMergeIndex(shots: DirectorProposedShot[]): number {
     const a = shots[i]!;
     const b = shots[i + 1]!;
     // QL-02: NEVER swallow or merge a protected keyBeat shot (key action, reaction, or prop)
-    if (a.keyBeat || b.keyBeat) continue;
+    if (a.keyBeat || b.keyBeat || a.dialogueTurns?.length || b.dialogueTurns?.length) continue;
+    if (!allowAutomaticMerge(a) || !allowAutomaticMerge(b)) continue;
 
     const aDlg = a.dialogue.trim();
     const bDlg = b.dialogue.trim();
@@ -212,7 +205,7 @@ function findBestMergeIndex(shots: DirectorProposedShot[]): number {
     if (aDlg && bDlg) {
       if (a.speakerStatus === "unconfirmed" || b.speakerStatus === "unconfirmed") continue;
       const sameSpeaker =
-        a.speaker.trim() !== "" && a.speaker.trim() === b.speaker.trim();
+        a.speaker.trim() !== "" && a.speaker.trim() === b.speaker.trim() && (a.speakerAssetId ?? null) === (b.speakerAssetId ?? null);
       const combinedChars = aDlg.length + bDlg.length;
       if (!sameSpeaker || combinedChars > MAX_MERGED_DIALOGUE_CHARS || combinedDur > MAX_MERGED_DURATION_SEC) {
         continue;
@@ -262,6 +255,7 @@ export type SceneOverflowDetail = {
 export function mergeProposalToMaxShots(
   proposal: DirectorProposal,
   maxShotsPerScene = MAX_SHOTS_PER_SCENE,
+  keepSourceCuts = false,
 ): {
   proposal: DirectorProposal;
   mergedFromCount: number;
@@ -276,10 +270,11 @@ export function mergeProposalToMaxShots(
   const scenes: DirectorProposedScene[] = proposal.scenes.map((scene) => {
     totalBefore += scene.shots.length;
     const shots = [...scene.shots];
-    while (shots.length > maxShotsPerScene) {
+    while (!keepSourceCuts && shots.length > maxShotsPerScene) {
       const mergeIdx = findBestMergeIndex(shots);
       if (mergeIdx < 0) break;
       const merged = mergeTwoShots(shots[mergeIdx]!, shots[mergeIdx + 1]!);
+      if (proposal.sourceMode === "ai") recordMergedDirection(shots[mergeIdx]!, shots[mergeIdx + 1]!, merged);
       shots.splice(mergeIdx, 2, merged);
     }
     totalAfter += shots.length;
@@ -289,7 +284,7 @@ export function mergeProposalToMaxShots(
       const reasons: string[] = [];
       if (keyBeatCount > 0) reasons.push(`含 ${keyBeatCount} 个受保护的关键动作/道具节拍`);
       if (distinctSpeakerDialogueCount > 0) reasons.push(`含 ${distinctSpeakerDialogueCount} 镜独立角色对白`);
-      const reason = reasons.length > 0 ? reasons.join("、") : "相邻镜头合并会超过单镜合理时长";
+      const reason = keepSourceCuts ? "保留作者选择的逐句或合镜版本" : reasons.length > 0 ? reasons.join("、") : "相邻镜头合并会超过单镜合理时长";
       overflowScenes.push({ title: scene.title, shotCount: shots.length });
       overflowDetails.push({
         title: scene.title,
@@ -472,16 +467,11 @@ export function finalizeDirectorProposal(
   proposal: DirectorProposal,
   scriptText: string,
   maxShotsPerScene = MAX_SHOTS_PER_SCENE,
+  keepSourceCuts = false,
 ): DirectorProposal {
-  const merged = mergeProposalToMaxShots(proposal, maxShotsPerScene);
-  const target = screenplayTargetSeconds(scriptText);
-  const paced = target ? paceScreenplayCuts(merged.proposal.scenes.flatMap((scene) => scene.shots), target) : null;
-  let offset = 0;
-  const pacedProposal = paced ? { ...merged.proposal, scenes: merged.proposal.scenes.map((scene) => {
-    const shots = paced.slice(offset, offset + scene.shots.length);
-    offset += shots.length;
-    return { ...scene, shots };
-  }) } : merged.proposal;
+  const merged = mergeProposalToMaxShots(proposal, maxShotsPerScene, keepSourceCuts);
+  const target = keepSourceCuts ? null : screenplayTargetSeconds(scriptText);
+  const pacedProposal = paceDirectorProposal(merged.proposal, target);
   const grounding = evaluateDirectorProposalGrounding(pacedProposal, scriptText, {
     mergedFromCount: merged.mergedFromCount,
     softTargetShotsPerScene: maxShotsPerScene,

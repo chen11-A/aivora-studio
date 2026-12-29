@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { addAndSelectSyntheticTake } from "./director-test-helpers";
 import { OAuthManager } from "../auth/auth-manager";
 import { createSecretVault } from "../auth/secret-vault";
 import { GlobalConfigStore } from "../storage/global-store";
@@ -65,6 +66,9 @@ describe("DirectorService proposal, apply, and 1-click undo", () => {
       apiKey: "sk-test-deepseek",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(
+      globalConfig.getProviderCredentials(prv.id, "catalog")!, prv.models,
+    )).toBe(true);
     globalConfig.updateRouting({
       script: { source: "provider", sourceId: prv.id, modelId: "deepseek-chat" },
       image: null,
@@ -133,6 +137,14 @@ describe("DirectorService proposal, apply, and 1-click undo", () => {
     expect(proposed.ok).toBe(true);
     expect(proposed.proposal?.sourceMode).toBe("ai");
 
+    // The fixture deliberately omits usage. Returning text is not proof of a settled bill.
+    const bill = projects.withProjectDb(demo.project.id, db =>
+      db.get<{status:string; settled_cents:number|null; reserved_cents:number}>(
+        "SELECT status, settled_cents, reserved_cents FROM budget_ledger WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
+        demo.project.id));
+    expect(bill).toMatchObject({ status: "unknown_hold", settled_cents: null });
+    expect(bill?.reserved_cents).toBeGreaterThan(0);
+
     // Proposal alone must NOT mutate existing shots
     expect(projects.openProject(demo.project.id).shots.filter((s) => s.episodeId === epId)).toHaveLength(
       originalShotCount,
@@ -182,8 +194,14 @@ describe("DirectorService proposal, apply, and 1-click undo", () => {
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
     const oauth = new OAuthManager(globalConfig, async () => undefined);
 
-    const demo = projects.openDemoProject();
+    let demo = projects.openDemoProject();
     const epId = demo.episodes[0]!.id;
+    projects.updateEpisode({
+      projectId: demo.project.id,
+      episodeId: epId,
+      scriptText: `${demo.episodes[0]!.scriptText}\n顾沉舟从身后走近。`,
+    });
+    demo = projects.openProject(demo.project.id);
     const beforeShots = demo.shots
       .filter((s) => s.episodeId === epId)
       .sort((a, b) => a.orderIndex - b.orderIndex);
@@ -292,9 +310,9 @@ describe("DirectorService proposal, apply, and 1-click undo", () => {
     const [shot1, shot2, shot3] = [origShots[0]!, origShots[1]!, origShots[2]!];
 
     // Attach distinct selected video takes and hand-customized subtitles to all 3 shots of《晚照书店》
-    projects.addSyntheticTake({ projectId: demo.project.id, shotId: shot1.id, kind: "video", label: "v_shot1" });
-    projects.addSyntheticTake({ projectId: demo.project.id, shotId: shot2.id, kind: "video", label: "v_shot2" });
-    projects.addSyntheticTake({ projectId: demo.project.id, shotId: shot3.id, kind: "video", label: "v_shot3" });
+    addAndSelectSyntheticTake(projects, { projectId: demo.project.id, shotId: shot1.id, kind: "video", label: "v_shot1" });
+    addAndSelectSyntheticTake(projects, { projectId: demo.project.id, shotId: shot2.id, kind: "video", label: "v_shot2" });
+    addAndSelectSyntheticTake(projects, { projectId: demo.project.id, shotId: shot3.id, kind: "video", label: "v_shot3" });
 
     projects.updateShot({ projectId: demo.project.id, shotId: shot1.id, subtitle: "【手修字幕A】雨后初晴的老街" });
     projects.updateShot({ projectId: demo.project.id, shotId: shot2.id, subtitle: "【手修字幕B】林晚橱窗驻足" });
@@ -521,7 +539,7 @@ describe("DirectorService proposal, apply, and 1-click undo", () => {
     expect(applied.undoToken).toBeTruthy();
 
     // User adds a new video take to the shot AFTER accepting the director proposal
-    const afterAdd = projects.addSyntheticTake({
+    const afterAdd = addAndSelectSyntheticTake(projects, {
       projectId: demo.project.id,
       shotId: origShot0.id,
       kind: "video",

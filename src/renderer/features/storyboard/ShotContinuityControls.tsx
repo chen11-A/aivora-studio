@@ -1,15 +1,19 @@
+import { EndFrameChoices } from "./EndFrameChoices";
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { lazy, Suspense, useMemo, useState } from "react";
 import { Box, ChevronDown, Clapperboard, Film, ImagePlus, Link2, Sparkles, Volume2, X } from "lucide-react";
 import {
   isSpatialBlockingBakeStale,
   shouldRecommendSpatialBlocking,
 } from "@shared/spatial-auto-blocking";
+import { compileContactAction } from "@shared/contact-action";
 import type { Shot, VideoGenMode } from "@shared/types/domain";
 import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
+import { ShotContinuityControlsRelations } from "./ShotContinuityControlsRelations";
 
 const LazySpatialStageModal = lazy(() => import("../spatial-stage/SpatialStageModal"));
 
@@ -23,6 +27,7 @@ export function ShotContinuityControls(props: {
   currentShot: Shot;
   shotIndex: number;
 }) {
+  const reply = captureWorkspaceReply();
   const { currentShot, shotIndex } = props;
   const workspace = useStudioStore((s) => s.workspace);
   const editShot = useStudioStore((s) => s.editShot);
@@ -55,6 +60,11 @@ export function ShotContinuityControls(props: {
     () => (workspace ? shouldRecommendSpatialBlocking(currentShot, workspace.assets) : false),
     [workspace, currentShot],
   );
+  const contact = useMemo(() => {
+    const plan = compileContactAction(currentShot);
+    return plan.relevant && plan.steps.some(step => step.kind === "touch" || step.kind === "pinch");
+  }, [currentShot]);
+  const [skipHint, setSkipHint] = useState(false);
   const hasBaked3d = Boolean(currentShot.spatialBlocking?.bakedRefVideoPath);
   const stale3d = isSpatialBlockingBakeStale(currentShot.spatialBlocking);
 
@@ -71,7 +81,7 @@ export function ShotContinuityControls(props: {
         shotId: currentShot.id,
       });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
       }
       showToast(res.message);
     } finally {
@@ -88,7 +98,7 @@ export function ShotContinuityControls(props: {
         shotId: currentShot.id,
       });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
       }
       showToast(res.message);
     } finally {
@@ -97,7 +107,7 @@ export function ShotContinuityControls(props: {
   }
 
   async function handleImportRefVideo() {
-    if (!workspace || busy) return;
+    if (!workspace || busy || currentShot.locked) return;
     setBusy(true);
     try {
       const res = await client.importShotReferenceVideo({
@@ -105,7 +115,7 @@ export function ShotContinuityControls(props: {
         shotId: currentShot.id,
       });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
       }
       showToast(res.message);
     } finally {
@@ -146,6 +156,7 @@ export function ShotContinuityControls(props: {
 
   return (
     <div className="border-t border-[var(--border-subtle)] pt-2 flex flex-col gap-2">
+      {workspace && <EndFrameChoices ws={workspace} shot={currentShot} />}
       <button
         type="button"
         data-testid="btn-open-spatial-stage"
@@ -178,6 +189,16 @@ export function ShotContinuityControls(props: {
         )}
       </button>
 
+      {!skipHint && (contact || (recommend3d && !hasBaked3d)) && (
+        <aside className="flex items-start gap-2 text-[11px] text-[var(--text-muted)]" data-testid="spatial-shot-advice">
+          <span className="flex-1">
+            {contact
+              ? "手和纸张有接触。先在画面描述下方核对夹持与遮挡，再选目标尾帧。沙盘用于核对机位。"
+              : "这镜涉及人物相对位置或运镜。可在沙盘检查走位、视线和轴线。"}
+          </span>
+          <button type="button" className="shrink-0 cursor-pointer underline" onClick={() => setSkipHint(true)}>跳过建议</button>
+        </aside>
+      )}
       {workspace && spatialOpen && (
         <Suspense fallback={null}>
           <LazySpatialStageModal
@@ -191,6 +212,51 @@ export function ShotContinuityControls(props: {
         </Suspense>
       )}
 
+      {!open && (shotIndex > 0 || !currentShot.endFrameMediaPath) && (
+        <div className="grid grid-cols-2 gap-1.5" data-testid="pixel-continuity-shortcuts">
+          {shotIndex > 0 && (
+            <button
+              type="button"
+              data-testid="btn-quick-prev-tail"
+              disabled={busy || currentShot.locked}
+              onClick={() => void handleExtractPrevTail()}
+              title="从上一镜真实视频抽取末帧作本镜首帧，像素级对齐衣袖/光影/机位"
+              className="aivora-pressable h-7 px-2 rounded-lg bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-primary)] inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <Clapperboard className="w-3 h-3 text-[var(--accent-primary-text)] shrink-0" />
+              <span className="truncate">接上镜尾帧</span>
+            </button>
+          )}
+          {!currentShot.endFrameMediaPath && (
+            <button
+              type="button"
+              data-testid="btn-quick-end-frame"
+              disabled={busy || currentShot.locked}
+              onClick={() => void openEndFrameConfirm(currentShot.id)}
+              title="先用图像模型锁定本镜收镜终点图，再走首尾帧桥接防止视频后半段跑偏"
+              className={`aivora-pressable h-7 px-2 rounded-lg bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-primary)] inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50 ${shotIndex === 0 ? "col-span-2" : ""}`}
+            >
+              <Sparkles className="w-3 h-3 text-[var(--accent-primary-text)] shrink-0" />
+              <span className="truncate">AI 锁尾帧防跑偏</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {(!open || mode !== "multimodal_ref") && (
+        <button
+          type="button"
+          data-testid="btn-import-motion-ref-shortcut"
+          disabled={busy || !workspace || currentShot.locked}
+          onClick={() => void handleImportRefVideo()}
+          title="导入后切换至多参考模式。是否发送视频以生成前的输入清单为准。"
+          className="aivora-pressable flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+        >
+          <Film className="h-3 w-3 shrink-0" />
+          <span>{currentShot.referenceVideoPath ? "更换" : "导入"}真人动作或运镜参考</span>
+          {mode !== "multimodal_ref" && <span className="ml-auto">切到多参考</span>}
+        </button>
+      )}
       <button
         type="button"
         data-testid="toggle-continuity-controls"
@@ -257,7 +323,7 @@ export function ShotContinuityControls(props: {
                   disabled={busy}
                   onClick={() => void openEndFrameConfirm(currentShot.id)}
                   className="aivora-pressable text-[var(--accent-primary-text)] hover:underline inline-flex items-center gap-0.5 cursor-pointer font-medium"
-                  title="以首帧+锁定形象为参考，按收镜状态 AI 生成目标尾帧并自动绑定"
+                  title="以首帧+锁定形象为参考，按收镜状态 AI 生成尾帧候选，选作尾帧后才切换模式"
                 >
                   <Sparkles className="w-3 h-3" />
                   <span>AI 生尾帧</span>
@@ -291,17 +357,17 @@ export function ShotContinuityControls(props: {
               <div className="min-w-0 truncate text-[var(--text-secondary)]">
                 {currentShot.referenceVideoPath ? (
                   <span className="text-[var(--accent-success-text)]">
-                    ✓ 运镜/特效参考：{currentShot.referenceVideoPath.split("/").pop()}
+                    ✓ 运镜/真人动作参考：{currentShot.referenceVideoPath.split("/").pop()}
                   </span>
                 ) : (
-                  <span className="text-[var(--text-muted)]">可选：导入参考视频复刻运镜/特效</span>
+                  <span className="text-[var(--text-muted)]">可选：导入运镜或真人表演参考视频（动作复用）</span>
                 )}
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   data-testid="btn-import-ref-video"
-                  disabled={busy}
+                  disabled={busy || !workspace || currentShot.locked}
                   onClick={() => void handleImportRefVideo()}
                   className="aivora-pressable text-[var(--accent-primary-text)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
                 >
@@ -356,6 +422,15 @@ export function ShotContinuityControls(props: {
               <span>VFX 物理联动</span>
             </button>
           </div>
+
+          {workspace && (
+            <ShotContinuityControlsRelations
+              workspace={workspace}
+              currentShot={currentShot}
+              prevShot={prevShot}
+              epShots={epShots}
+            />
+          )}
         </div>
       </CollapsibleRegion>
     </div>

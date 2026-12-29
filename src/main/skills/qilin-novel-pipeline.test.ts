@@ -20,6 +20,7 @@ import {
   splitNovelParagraphs,
 } from "./screenwriter-outline";
 import type { DirectorProposal } from "../../shared/types/jobs";
+import { buildThreeChapterQilinNovel } from "./qilin-novel-pipeline.cases";
 
 const tempDirs: string[] = [];
 const openProjectStores: ProjectStore[] = [];
@@ -54,51 +55,6 @@ afterEach(() => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
 });
-
-function buildThreeChapterQilinNovel(): string {
-  const ch1Lines = [
-    "第一章 天渊异响",
-    "暮色沉沉压在天渊断崖上，碎石从崖边滚落进深不见底的云雾里。",
-    "陆照站在黑碑崖外侧，盯着深渊底部翻涌的暗金色雷光。",
-    "陆照问，那一声，是麒麟？",
-    "沈砚抬眼：“别动，听崖下风声。”",
-    "许砺低声催促道：“天要黑了，再不回老城客栈就走不出雾阵。”",
-    "陆谦冷声道：“抓紧绳索，谁也不许回头。”",
-    "“快逃出去，别回头！”",
-  ];
-  // Pad Chapter 1 past 50 paragraphs with ZERO "第几场" headings to reproduce QL-01 40-shot crash
-  for (let i = 1; i <= 48; i++) {
-    if (i % 12 === 0) {
-      ch1Lines.push(`片刻后，一行人来到天渊断崖第 ${i} 处石阶，狂风卷着沙砾拍打黑碑。`);
-    } else if (i % 5 === 0) {
-      ch1Lines.push(`陆照低声道：“第 ${i} 步踩稳石缝，别踩空了。”`);
-    } else {
-      ch1Lines.push(`雾气在山崖间涌动第 ${i} 次，远处的铁链发出低沉的金属回响。`);
-    }
-  }
-  ch1Lines.push("风声骤停，陆照回望深渊边缘，只剩黑碑在暮色中微微发亮。");
-
-  const ch2Lines = [
-    "第二章 老城客栈",
-    "入夜后，老城客栈的油灯在窗纸上摇晃。",
-    "沈砚推开木门，将沾满雨水的外袍搭在长凳上。",
-    "陆照坐在桌前擦拭青铜令牌，眉头紧锁。",
-    "沈砚轻声道：“黑碑下的异动，和十年前那场大雪一模一样。”",
-    "许砺靠在门框边，警惕地听着街巷里的脚步声。",
-    "窗外惊雷炸响，照亮了老城客栈屋檐下晃动的铜铃。",
-  ];
-
-  const ch3Lines = [
-    "第三章 黑碑崖试炼",
-    "次日清晨，薄雾散去，黑碑崖露出刀削般的峭壁。",
-    "陆谦站在黑碑前，将长索一端系在巨岩之上。",
-    "陆照深吸一口气，率先踏上湿滑的石阶。",
-    "许砺紧紧跟在后面，眼睛盯着下方翻滚的云海。",
-    "碑文忽明忽暗，一声低沉兽鸣震得碎石簌簌滑落，众人齐齐屏住呼吸。",
-  ];
-
-  return [...ch1Lines, ...ch2Lines, ...ch3Lines].join("\n\n");
-}
 
 describe("《天渊麒麟录》前三章端到端回归验收 (QL-01 → QL-03 → QL-02 → QL-04)", () => {
   it("QL-01: imports 3 heading-less long chapters without 40-shot crash, preserves strict partition & ending, supports boundary edits, and names failing scene on AI error", async () => {
@@ -163,6 +119,9 @@ describe("《天渊麒麟录》前三章端到端回归验收 (QL-01 → QL-03 �
       models: ["gpt-mock"],
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(
+      globalConfig.getProviderCredentials(prov.id, "catalog")!, prov.models,
+    )).toBe(true);
     globalConfig.updateRouting({
       script: { source: "provider", sourceId: prov.id, modelId: "gpt-mock" },
       image: null,
@@ -284,6 +243,9 @@ describe("《天渊麒麟录》前三章端到端回归验收 (QL-01 → QL-03 �
       models: ["tts-1"],
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(
+      globalConfig.getProviderCredentials(ttsProv.id, "catalog")!, ttsProv.models,
+    )).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: null,
@@ -298,7 +260,9 @@ describe("《天渊麒麟录》前三章端到端回归验收 (QL-01 → QL-03 �
       kind: "speech",
     });
     expect(blockedSingle.canRun).toBe(false);
-    expect(blockedSingle.blockingReason).toContain("待确认");
+    expect(dbUnconfirmedShot.speaker.trim()).toBe("");
+    expect(blockedSingle.blockingReason).toContain("尚未指定说话人");
+    expect(blockedSingle.blockingReason).toContain("已拦截配音");
 
     const allowedSingle = queue.preparePlan({
       projectId: ws.project.id,
@@ -314,6 +278,7 @@ describe("《天渊麒麟录》前三章端到端回归验收 (QL-01 → QL-03 �
       mode: "speech",
     });
     expect(batchSpeechPlan.blockedUnconfirmedSpeakerShots?.length).toBe(1);
+    expect(batchSpeechPlan.blockedUnconfirmedSpeakerShots?.[0]?.reason).toContain("待确认");
     expect(batchSpeechPlan.blockedUnconfirmedSpeakerShots?.[0]?.shotId).toBe(dbUnconfirmedShot.id);
     expect(batchSpeechPlan.plans.some((p) => p.shotId === dbUnconfirmedShot.id)).toBe(false);
     expect(batchSpeechPlan.plans.some((p) => p.shotId === dbLuShot.id)).toBe(true);
@@ -509,6 +474,9 @@ describe("《天渊麒麟录》前三章端到端回归验收 (QL-01 → QL-03 �
       models: ["seedance-2.0"],
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(
+      globalConfig.getProviderCredentials(vidProv.id, "catalog")!, vidProv.models,
+    )).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: null,

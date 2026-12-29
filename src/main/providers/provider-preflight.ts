@@ -1,4 +1,6 @@
 import type { AspectRatio } from "../../shared/types/domain";
+import { clampKlingDurationStr, isKlingV3OrLater } from "./kling-adapter";
+import { isSeedanceExtendedModel } from "./seedance-adapter";
 import { checkModelPolicy } from "./model-registry";
 
 export type SeedanceContentRole =
@@ -10,6 +12,7 @@ export type SeedanceContentRole =
 
 export type SeedanceContentItem =
   | { type: "text"; text: string }
+  | { type: "draft_task"; draft_task: { id: string } }
   | { type: "image_url"; role: "first_frame" | "last_frame" | "reference_image"; url: string }
   | { type: "video_url"; role: "reference_video"; url: string }
   | { type: "audio_url"; role: "reference_audio"; url: string };
@@ -19,7 +22,7 @@ export type ProviderPreflightVerdict<T = undefined> =
   | { ok: false; code: string; reason: string };
 
 /**
- * M01: Volcengine Ark Seedance 2.0 / 2.5 official pre-flight contract validator (0 network calls).
+ * M01: Volcengine Ark Seedance 2.0 / 2.5 / 2.6 official pre-flight contract validator (0 network calls).
  * - Validates `content[].role` (`first_frame`, `last_frame`, `reference_image/video/audio`).
  * - Enforces mutual exclusion between first/last frame mode and multimodal reference inputs.
  * - Enforces `ratio: "adaptive"` when using first/last frame mode.
@@ -71,7 +74,7 @@ export function validateSeedanceContract(input: {
     };
   }
 
-  const maxSec = /seedance-2-5/i.test(input.modelId) ? 30 : 15;
+  const maxSec = isSeedanceExtendedModel(input.modelId) ? 30 : 15;
   if (input.durationSec < 4 || input.durationSec > maxSec) {
     return {
       ok: false,
@@ -209,7 +212,7 @@ export function validateKlingContract(input: {
   durationSec: number;
   hasFirstFrame: boolean;
   enableExperimentalV3Controls?: boolean;
-}): ProviderPreflightVerdict<{ billedDurationSec: 5 | 10 }> {
+}): ProviderPreflightVerdict<{ billedDurationSec: number }> {
   if (input.mode === "image2video" && !input.hasFirstFrame) {
     return {
       ok: false,
@@ -224,10 +227,11 @@ export function validateKlingContract(input: {
       reason: "可灵 v3/v4 高级能力尚未经真实账号实测验证，按诚实发布原则保持关闭。",
     };
   }
-  const billedDurationSec: 5 | 10 = input.durationSec > 5.05 ? 10 : 5;
+  const billedDurationSec = Number(clampKlingDurationStr(input.modelId, input.durationSec));
   return {
     ok: true,
     liveAccountVerified: false,
+    notice: isKlingV3OrLater(input.modelId) ? "该型号按本地接口契约预检，账号实际权限和价格请在服务商处确认。" : undefined,
     normalized: { billedDurationSec },
   };
 }

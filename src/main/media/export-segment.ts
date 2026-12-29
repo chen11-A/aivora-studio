@@ -1,3 +1,7 @@
+import { rhythmCaption, rhythmReceipt } from "../../shared/rhythm-cards";
+import { hasDynamicPostMotion } from "../../shared/motion-review";
+import { readShotMotionReviewFromProjectDir } from "../storage/motion-review-store";
+import { verifyMotionReviewMediaIntegrity } from "./motion-review-integrity";
 import { copyFileSync, existsSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -169,7 +173,8 @@ function buildPreservedFilterBody(env: ResolvedPreservedEnv, durNum: number, ext
     `atrim=duration=${env.sourceDurSec.toFixed(3)}`,
     "asetpts=PTS-STARTPTS",
     ...(rateAf ? [rateAf] : []),
-    ...(delayMs > 0 ? [`aformat=channel_layouts=stereo`, `adelay=${delayMs}|${delayMs}`] : []),
+    // adelay can emit its first silence block with no PTS. Count samples including the delay before amix.
+    ...(delayMs > 0 ? ["aformat=channel_layouts=stereo", `adelay=${delayMs}|${delayMs}`, "asetpts=N/SR/TB"] : []),
     `apad=whole_dur=${durNum}`,
     ...(Math.abs(totalDb) > 0.01 ? [`volume=${totalDb.toFixed(2)}dB`] : []),
   ].join(",");
@@ -250,6 +255,7 @@ export async function renderShotSegment(params: {
   colorGradePreset?: ColorGradePreset;
   encoderId?: HardwareEncoderId;
   explicitAudioContract?: ShotAudioContract | null;
+  onSources?: (sources: import("../../shared/types/delivery-usage").RenderAudio) => void;
   onCacheResult?: (info: { cacheKey: string; cached: boolean }) => void;
   signal?: AbortSignal;
 }): Promise<string> {
@@ -274,18 +280,21 @@ export async function renderShotSegment(params: {
     throw new Error(`镜头「${shot.title}」的素材文件不存在：${take.mediaPath}`);
   }
 
-  const rawSpeechAbs = speechTake ? resolveConfinedMediaPath(projectDir, speechTake.mediaPath) : null;
+  // Resolve the mode before inspecting or suppressing the preserved native source.
+  const rawSpeechAbs = shot.audioMode !== "native_dialogue" && speechTake
+    ? resolveConfinedMediaPath(projectDir, speechTake.mediaPath)
+    : null;
   const speechOffsetSec = Math.max(0, Number(shot.speechOffsetSec ?? 0) || 0);
   const speechTrimEndSec =
     shot.speechTrimEndSec !== null && shot.speechTrimEndSec !== undefined && Number.isFinite(shot.speechTrimEndSec)
       ? Math.max(0, Number(shot.speechTrimEndSec))
       : null;
 
+  let speechDur = speechTake?.durationSec && Number.isFinite(speechTake.durationSec) ? speechTake.durationSec : null;
   let speechAbs: string | null = rawSpeechAbs && existsSync(rawSpeechAbs) ? rawSpeechAbs : null;
   if (speechAbs && speechTrimEndSec !== null && speechTrimEndSec <= speechOffsetSec + 0.01) {
     speechAbs = null;
   } else if (speechAbs && speechOffsetSec > 0.005) {
-    let speechDur = speechTake?.durationSec && Number.isFinite(speechTake.durationSec) ? speechTake.durationSec : null;
     try {
       const sInfo = await probeMedia(speechAbs, ffprobePath, signal);
       const probed = resolveEffectiveAudioDurationSec(sInfo);
@@ -319,7 +328,21 @@ export async function renderShotSegment(params: {
   }
 
   const isVideo = isVideoMediaPath(visualAbs);
+  // Video preserves source camera movement. Recheck any added shake even on a cache hit.
+  if (isVideo && hasDynamicPostMotion(shot)) {
+    const review = readShotMotionReviewFromProjectDir(projectDir, shot.id);
+    const decision = verifyMotionReviewMediaIntegrity({ dirPath: projectDir }, shot, take, review);
+    if (!decision.allowDynamicShake || !decision.reviewValid) {
+      throw new Error(decision.blockingReason ?? "视频震屏授权已失效，请重新复核运动。");
+    }
+  }
   const isSvg = !isVideo && isSvgPlaceholderPath(visualAbs);
+  const card = isSvg && rhythmReceipt(take) ? rhythmCaption(shot, durNum) : null;
+  const cardText = card ? [card.tag, card.title, card.text].map(value => {
+    const cap = aspectRatio === "9:16" ? 18 : 32;
+    const chars = Array.from(value.replace(/\s+/gu, " ").trim());
+    return chars.length > cap ? chars.slice(0, cap - 1).join("") + "…" : chars.join("");
+  }) : null;
   let videoInfo: ProbedMediaInfo | null = null;
   let hasClipAudio = false;
   if (isVideo) {
@@ -330,13 +353,31 @@ export async function renderShotSegment(params: {
   // FIX-07: Resolve explicit / automatic 3-way audio contract (native_audio / silent_tts / env_plus_tts)
   // When nativeAudioEnabled === false, strictly mute the video clip's own audio while honoring shot.preservedNativeAudio.
   const useClipEnv = hasClipAudio && (shot.nativeAudioEnabled ?? true);
-  const effectiveSpeechAbs = shot.audioMode === "native_dialogue" ? null : speechAbs;
   const audioContract = resolveShotAudioContract({
     explicitContract: explicitAudioContract,
     audioMode: shot.audioMode,
     hasClipAudio: useClipEnv || Boolean(preservedEnv),
-    hasSpeechTake: Boolean(effectiveSpeechAbs),
+    hasSpeechTake: Boolean(speechAbs),
     hasPreservedAmbient: Boolean(preservedEnv),
+  });
+
+  // Use the same resolved files for cached and newly encoded segments.
+  const withSpeech = audioContract !== "native_audio" && Boolean(speechAbs);
+  const withEnv = audioContract === "native_audio" || (audioContract === "env_plus_tts" && withSpeech);
+  params.onSources?.({
+    basis: "segment_plan", crossShotReviewRequired: true,
+    native: !withEnv ? null : preservedEnv ? {
+      id: activePreserved?.sourceTakeId ?? null, hash: preservedEnv.mediaSha256,
+      delaySec: preservedEnv.offsetSec, playbackRate: preservedEnv.playbackRate,
+      from: preservedEnv.trimInSec, to: preservedEnv.trimInSec +
+        Math.min(preservedEnv.sourceDurSec, Math.max(0, durNum - preservedEnv.offsetSec) * preservedEnv.playbackRate),
+    } : useClipEnv ? { id: take.id, hash: take.mediaSha256, from: win.trimInSec, to: win.trimOutSec,
+      delaySec: 0, playbackRate: win.playbackRate } : null,
+    preserved: withEnv && Boolean(preservedEnv),
+    speech: withSpeech && speechTake ? { id: speechTake.id, hash: speechTake.mediaSha256,
+      delaySec: 0, playbackRate: 1, from: speechOffsetSec,
+      to: speechTrimEndSec === null && speechDur === null ? null :
+        Math.min(speechOffsetSec + durNum, speechTrimEndSec ?? Infinity, speechDur ?? Infinity) } : null,
   });
 
   // FIX-07 + v2.4: Content-addressed per-shot segment cache under projectDir/.cache/segments
@@ -353,10 +394,11 @@ export async function renderShotSegment(params: {
     playbackRate: win.playbackRate,
     freezeTailSec: win.freezeTailSec,
     impactFx: shot.impactFx ?? "none",
+    frameCadence: shot.frameCadence ?? "native",
     colorGradePreset,
-    speechSha256: effectiveSpeechAbs ? (speechTake?.mediaSha256 ?? speechTake?.id ?? null) : null,
-    speechOffsetSec: effectiveSpeechAbs ? speechOffsetSec : 0,
-    speechTrimEndSec: effectiveSpeechAbs ? speechTrimEndSec : null,
+    speechSha256: speechAbs ? (speechTake?.mediaSha256 ?? speechTake?.id ?? null) : null,
+    speechOffsetSec: speechAbs ? speechOffsetSec : 0,
+    speechTrimEndSec: speechAbs ? speechTrimEndSec : null,
     preservedNativeAudio: preservedEnv
       ? {
           mediaSha256: preservedEnv.mediaSha256,
@@ -368,7 +410,8 @@ export async function renderShotSegment(params: {
         }
       : null,
     audioContract,
-    subtitleText: isSvg ? `${shot.title}:${take.versionNumber}` : "",
+    useClipAudio: useClipEnv,
+    subtitleText: cardText ? JSON.stringify(cardText) : isSvg ? `${shot.title}:${take.versionNumber}` : "",
     subtitleStyle: "seg-v3",
   });
   const cachedPath = getCachedSegmentPath(cacheDir, cacheKey);
@@ -391,7 +434,7 @@ export async function renderShotSegment(params: {
       (win.freezeTailSec > 0.05 ? 0.5 : 0);
     const normVf = buildNormalizedVideoFilter({ aspectRatio, fps: "30", reframe, padTailSec: padSec });
     const speedNormVf = [`trim=duration=${win.sourceDurationSec},setpts=PTS-STARTPTS`, rateVideoFilter, normVf].filter(Boolean).join(",");
-    const vf = appendCinematicVideoFilters(speedNormVf, { aspectRatio, colorGradePreset, impactFx: shot.impactFx });
+    const vf = appendCinematicVideoFilters(speedNormVf, { aspectRatio, colorGradePreset, impactFx: shot.impactFx, frameCadence: shot.frameCadence });
 
     const inputArgs: string[] = [...BASE_FFMPEG];
     if (win.trimInSec > 0.01) inputArgs.push("-ss", String(win.trimInSec));
@@ -401,7 +444,7 @@ export async function renderShotSegment(params: {
     const clipTempoPrefix = `atrim=duration=${win.sourceDurationSec},asetpts=PTS-STARTPTS,${rateAudioFilter ? `${rateAudioFilter},` : ""}`;
     baseArgs = appendSegmentAudioArgs({
       inputArgs, vf, dur, durNum, audioContract, useClipEnv, clipTempoPrefix,
-      preservedEnv, speechAbs: effectiveSpeechAbs, speechOffsetSec, speechTrimEndSec, antiClickFade: true,
+      preservedEnv, speechAbs, speechOffsetSec, speechTrimEndSec, antiClickFade: true,
     });
   } else if (isSvg) {
     const { bgHex, label } = extractSvgCardMeta(visualAbs, shot, take);
@@ -409,23 +452,23 @@ export async function renderShotSegment(params: {
     const fontInfo = resolveBundledFontInfo();
     const assContent =
       buildAssHeader(aspectRatio, "white", fontInfo.fontFamily) +
-      `Dialogue: 0,0:00:00.00,0:59:59.00,Default,,0,0,0,,{\\an5\\pos(${Math.round(w / 2)},${Math.round(h / 2)})\\fs${aspectRatio === "9:16" ? 56 : 64}}${escapeAssText(label)}\n`;
+      `Dialogue: 0,0:00:00.00,0:59:59.00,Default,,0,0,0,,{\\an5\\pos(${Math.round(w / 2)},${Math.round(h / 2)})\\fs${aspectRatio === "9:16" ? 56 : 64}}${cardText ? cardText.map(escapeAssText).join("\\N") : escapeAssText(label)}\n`;
     await writeFile(path.join(dir, cardAss), assContent, "utf8");
-    const svgVf = appendCinematicVideoFilters(buildAssFilterArg(cardAss), { aspectRatio, colorGradePreset, impactFx: shot.impactFx });
+    const svgVf = appendCinematicVideoFilters(buildAssFilterArg(cardAss), { aspectRatio, colorGradePreset, impactFx: shot.impactFx, frameCadence: shot.frameCadence });
     const inputArgs: string[] = [...BASE_FFMPEG, "-f", "lavfi", "-t", dur, "-i", `color=c=${bgHex}:s=${w}x${h}:r=30`];
     baseArgs = appendSegmentAudioArgs({
       inputArgs, vf: svgVf, dur, durNum, audioContract, useClipEnv: false, clipTempoPrefix: "",
-      preservedEnv, speechAbs: effectiveSpeechAbs, speechOffsetSec, speechTrimEndSec, antiClickFade: false,
+      preservedEnv, speechAbs, speechOffsetSec, speechTrimEndSec, antiClickFade: false,
     });
   } else {
     const hasCustomReframe =
       Boolean(reframe) && ((reframe?.zoom ?? 1) > 1.001 || Math.abs(reframe?.panX ?? 0) > 0.001 || Math.abs(reframe?.panY ?? 0) > 0.001);
     const baseMotion = hasCustomReframe ? buildNormalizedVideoFilter({ aspectRatio, fps: "30", reframe }) : buildRasterMotionFilter(aspectRatio, shot.cameraMove, durNum, 30);
-    const motionFilter = appendCinematicVideoFilters(baseMotion, { aspectRatio, colorGradePreset, impactFx: shot.impactFx });
+    const motionFilter = appendCinematicVideoFilters(baseMotion, { aspectRatio, colorGradePreset, impactFx: shot.impactFx, frameCadence: shot.frameCadence });
     const inputArgs: string[] = [...BASE_FFMPEG, "-framerate", "30", "-loop", "1", "-t", dur, "-i", visualAbs];
     baseArgs = appendSegmentAudioArgs({
       inputArgs, vf: motionFilter, dur, durNum, audioContract, useClipEnv: false, clipTempoPrefix: "",
-      preservedEnv, speechAbs: effectiveSpeechAbs, speechOffsetSec, speechTrimEndSec, antiClickFade: false,
+      preservedEnv, speechAbs, speechOffsetSec, speechTrimEndSec, antiClickFade: false,
     });
   }
 

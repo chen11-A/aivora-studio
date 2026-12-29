@@ -1,11 +1,12 @@
-import { settleBudgetEntry } from "./budget-ledger";
+import { partialSpeech, type speechReuse } from "./speech-partial";
+import { safeDiagnostic } from "../storage/private-diagnostics";
+import { releaseUnsentBudget, settleBudgetEntry } from "./budget-ledger";
 import { isActiveReservation } from "./in-flight-generation";
 import { randomUUID } from "node:crypto";
-import { isAmbientOnlyPreservedAudioTake } from "../../shared/media-selection";
 import type { UpstreamAdoptedTakeSnapshot } from "../../shared/types/continuity";
 import type { Job, TakeKind } from "../../shared/types/domain";
 import type { LockedReferenceMediaItem } from "../../shared/types/jobs";
-import type { CustomProviderProtocol } from "../../shared/types/provider";
+import { CHATGPT_MEDIA_UNSUPPORTED, type CustomProviderProtocol } from "../../shared/types/provider";
 import type { OAuthManager } from "../auth/auth-manager";
 import { GROK_API } from "../auth/grok-oauth";
 import type { KlingVideoMode } from "../providers/kling-adapter";
@@ -13,6 +14,12 @@ import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 
 export type LockedProviderSnapshot = {
+  billingProject?: string;
+  credentialGeneration?: string;
+  gptCatalogEvidence?: string;
+  providerCatalogRevision?: string;
+  rightsRevision?: number;
+  approvedCents?: number;
   source: "oauth" | "provider";
   sourceId: string;
   providerLabel: string;
@@ -20,6 +27,10 @@ export type LockedProviderSnapshot = {
   baseUrl: string;
   modelId: string;
   klingMode?: KlingVideoMode;
+  multiSpeechTurns?: import("./speech-turn-plan").LockedSpeechTurn[];
+  speechQuoteCents?: number;
+  speechRetry?: ReturnType<typeof speechReuse>;
+  requestedVideoTier?: "draft" | "final";
   requestSnapshot?: {
     referenceItems: LockedReferenceMediaItem[];
     sentReferenceItems: LockedReferenceMediaItem[];
@@ -36,27 +47,37 @@ export async function resolveTrustedLockedSecrets(
   snapshot: LockedProviderSnapshot,
   globalConfig: GlobalConfigStore,
   oauth: OAuthManager,
+  kind?: Job["kind"],
+  acceptedQuery = false,
 ): Promise<{ apiKey: string; secondaryKey: string | null; trustedBaseUrl: string }> {
   const cleanUrl = (u: string) => u.trim().replace(/\/+$/, "");
 
+  // ChatGPT login is only consumed by the text Responses client, never as a media API key.
+  if (snapshot.protocol === "oauth-chatgpt" || (snapshot.source === "oauth" && snapshot.sourceId === "chatgpt-web")) {
+    throw new Error(CHATGPT_MEDIA_UNSUPPORTED);
+  }
   if (snapshot.source === "oauth") {
-    const expectedProtocol = snapshot.sourceId === "grok-web" ? "oauth-grok" : "oauth-chatgpt";
-    const canonicalBaseUrl =
-      snapshot.sourceId === "grok-web" ? cleanUrl(GROK_API) : "https://api.openai.com/v1";
+    const canonicalBaseUrl = cleanUrl(GROK_API);
     if (
-      (snapshot.sourceId !== "grok-web" && snapshot.sourceId !== "chatgpt-web") ||
-      snapshot.protocol !== expectedProtocol ||
+      snapshot.sourceId !== "grok-web" ||
+      snapshot.protocol !== "oauth-grok" ||
       cleanUrl(snapshot.baseUrl) !== canonicalBaseUrl
     ) {
       throw new Error(
         "安全拦截：工程内记录的账号或接口地址与本机官方授权配置不匹配，已拒绝携带本机凭据发起请求。",
       );
     }
-    const token = await oauth.getValidAccessToken(snapshot.sourceId);
+    if (!acceptedQuery) throw new Error("旧 Grok 授权仅可查询已受理任务。");
+    const token = oauth.getAcceptedGrokQueryToken();
     return { apiKey: token, secondaryKey: null, trustedBaseUrl: canonicalBaseUrl };
   }
 
-  const creds = globalConfig.getProviderCredentials(snapshot.sourceId);
+  const creds = (
+    globalConfig.getProviderCredentials as (
+      providerId: string,
+      use?: "catalog" | { kind: "video"; modelId: string },
+    ) => ReturnType<GlobalConfigStore["getProviderCredentials"]>
+  )(snapshot.sourceId, kind === "video" ? { kind, modelId: snapshot.modelId } : undefined);
   if (!creds || !creds.apiKey) {
     throw new Error(`已锁定的厂家「${snapshot.providerLabel}」在本机未配置或凭据不可用`);
   }
@@ -81,7 +102,7 @@ export function rowToJob(row: Record<string, unknown>): Job {
     providerSnapshot: String(row.provider_snapshot ?? ""),
     remoteTaskId: row.remote_task_id ? String(row.remote_task_id) : null,
     summaryText: String(row.summary_text ?? ""),
-    errorMessage: row.error_message ? String(row.error_message) : null,
+    errorMessage: row.error_message ? safeDiagnostic(String(row.error_message)) : null,
     progress: Number(row.progress ?? 0),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
@@ -96,12 +117,47 @@ export function reconcileOrphanRunningJobs(
   const now = new Date().toISOString();
   return projects.withProjectDb(projectId, (db) =>
     db.transaction(() => {
-      const running = db.all<{ id: string }>(
-        `SELECT id FROM jobs WHERE status = 'running'`,
+      const running = db.all<{ id: string; provider_snapshot: string; kind: string }>(
+        `SELECT id, provider_snapshot, kind FROM jobs WHERE status = 'running'`,
       );
       let reconciled = 0;
       for (const row of running) {
         if (activeJobIds.has(row.id)) continue;
+        // Turn reservations belong to the approval, not the parent job. Crash recovery
+        // must release only proven unsent turns, never reissue an interrupted POST.
+        if (row.kind === "speech") {
+          let approval: unknown;
+          try { approval = JSON.parse(row.provider_snapshot)?.multiSpeechPlan?.planId; }
+          catch { /* Legacy jobs without a valid plan remain subject to the generic hold. */ }
+          if (typeof approval === "string" && approval) {
+            const turns = db.all<{ ledger_id: string; status: string; dispatched_to_network: number }>(
+              `SELECT t.ledger_id, t.status, l.dispatched_to_network
+               FROM speech_turn_jobs t JOIN budget_ledger l ON l.id=t.ledger_id
+               WHERE t.approval_id=? AND t.project_id=? AND l.approval_id=t.approval_id`, approval, projectId,
+            );
+            for (const turn of turns) {
+              if (turn.status === "reserved" && !turn.dispatched_to_network) {
+                releaseUnsentBudget(db, turn.ledger_id, "中断前此句未发送，已释放预留");
+                db.run("UPDATE speech_turn_jobs SET status='released' WHERE ledger_id=? AND status='reserved'", turn.ledger_id);
+              } else if (turn.status === "dispatched") {
+                db.run("UPDATE speech_turn_jobs SET status='unknown' WHERE ledger_id=? AND status='dispatched'", turn.ledger_id);
+              }
+            }
+            const original = JSON.parse(row.provider_snapshot)?.multiSpeechPlan;
+            if (original?.shotId && partialSpeech(db, projectId, original.shotId, approval, original.lockedInput?.speechTurns?.length)) {
+              db.run("UPDATE jobs SET status='failed', error_message=?, updated_at=? WHERE id=? AND status='running'",
+                "已保留完成句，请重新确认仅补未发或明确拒绝的对白。", now, row.id);
+              reconciled++;
+              continue;
+            }
+            if (turns.every(t => !t.dispatched_to_network && (t.status === "reserved" || t.status === "released"))) {
+              db.run("UPDATE jobs SET status='cancelled', error_message=?, updated_at=? WHERE id=? AND status='running'",
+                "中断前未发送任何对白，已释放预留，请重新确认。", now, row.id);
+              reconciled++;
+              continue;
+            }
+          }
+        }
         const unsentLedger = db.get<{ id: string }>(
           `SELECT id FROM budget_ledger WHERE job_id = ? AND status = 'reserved' AND dispatched_to_network = 0 LIMIT 1`,
           row.id,
@@ -110,7 +166,7 @@ export function reconcileOrphanRunningJobs(
           db.run(
             `UPDATE jobs
              SET status = 'cancelled',
-                 error_message = COALESCE(error_message, '检测到崩溃前尚未发送网络请求，可在任务抽屉零漂移核验后安全续跑。'),
+                 error_message = COALESCE(error_message, '检测到崩溃前尚未发送网络请求，可在任务抽屉释放预占，再重新确认。'),
                  updated_at = ?
              WHERE id = ? AND status = 'running'`,
             now,
@@ -318,7 +374,7 @@ export function updateJobRow(
       patch.progress ?? Number(cur.progress ?? 0),
       patch.remoteTaskId !== undefined ? patch.remoteTaskId : (cur.remote_task_id as string | null),
       patch.providerSnapshot ?? String(cur.provider_snapshot ?? ""),
-      patch.errorMessage !== undefined ? patch.errorMessage : (cur.error_message as string | null),
+      patch.errorMessage !== undefined ? (patch.errorMessage === null ? null : safeDiagnostic(patch.errorMessage)) : (cur.error_message as string | null),
       now,
       jobId,
     );
@@ -340,6 +396,8 @@ export function recordSuccessfulTakeInDb(
     promptSnapshot: string;
     providerInfo: string;
     durationSec?: number | null;
+    candidateOnly?: boolean;
+    jobId?: string;
   },
 ): { takeId: string; versionNumber: number } {
   const now = new Date().toISOString();
@@ -361,24 +419,16 @@ export function recordSuccessfulTakeInDb(
       `SELECT selected_speech_take_id FROM shots WHERE id = ?`,
       input.shotId,
     );
-    const selectedSpeechRow = shotRow?.selected_speech_take_id
-      ? db.get<{ prompt_snapshot: string | null }>(
-          `SELECT prompt_snapshot FROM takes WHERE id = ?`,
-          shotRow.selected_speech_take_id,
-        )
-      : undefined;
     const autoSelectFirstSpeech =
-      input.kind === "speech" &&
-      (!shotRow?.selected_speech_take_id ||
-        isAmbientOnlyPreservedAudioTake({ promptSnapshot: selectedSpeechRow?.prompt_snapshot ?? "" }));
+      !input.candidateOnly && input.kind === "speech" && !shotRow?.selected_speech_take_id;
     nextVer = Number(maxVer) + 1;
     db.transaction(() => {
       if (autoSelectFirstSpeech) {
         db.run(`UPDATE takes SET is_selected = 0 WHERE shot_id = ? AND kind = 'speech'`, input.shotId);
       }
       db.run(
-        `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at, job_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         takeId,
         input.shotId,
         input.kind,
@@ -390,6 +440,7 @@ export function recordSuccessfulTakeInDb(
         autoSelectFirstSpeech ? 1 : 0,
         dur,
         now,
+        input.jobId ?? null,
       );
       if (autoSelectFirstSpeech) {
         db.run(
@@ -416,6 +467,7 @@ export function settleBudgetByJobIdInDb(
   jobId: string,
   outcome: "succeeded" | "failed" | "unknown",
   remoteTaskId?: string | null,
+  receipt?: import("../providers/xai-http").XaiReceipt,
 ): void {
   projects.withProjectDb(projectId, (db) => {
     const row = db.get<{ id: string }>(
@@ -423,7 +475,7 @@ export function settleBudgetByJobIdInDb(
       projectId,
       jobId,
     );
-    // A status lookup doesn't supply an invoice. Never turn the reservation into actual spend.
-    if (row) settleBudgetEntry(db, row.id, outcome, { remoteTaskId: remoteTaskId ?? undefined });
+    // Generic status is not an invoice. Only use explicit metering fields.
+    if (row) settleBudgetEntry(db, row.id, outcome, { ...receipt, remoteTaskId: remoteTaskId ?? undefined });
   });
 }

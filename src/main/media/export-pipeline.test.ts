@@ -122,6 +122,7 @@ describe("export-pipeline & ExportWriteGuard", () => {
         shotId,
         kind: "video",
         sourceFilePath: redClip,
+        durationSec: 2,
       });
       const v1TakeId = afterV1.shots.find((s) => s.id === shotId)!.selectedVideoTakeId!;
 
@@ -130,6 +131,7 @@ describe("export-pipeline & ExportWriteGuard", () => {
         shotId,
         kind: "video",
         sourceFilePath: blueClip,
+        durationSec: 2,
       });
       const v2TakeId = afterV2.shots.find((s) => s.id === shotId)!.selectedVideoTakeId!;
       expect(v2TakeId).not.toBe(v1TakeId);
@@ -184,7 +186,7 @@ describe("export-pipeline & ExportWriteGuard", () => {
   );
 
   it(
-    "pads short video takes (1s clips in 4s shots) so exported MP4 matches full 8s timeline and subtitle timing",
+    "blocks 1s clips in 4s shots instead of silently freezing missing action",
     async () => {
       const ff = await probeFfmpegStatus();
       expect(ff.available).toBe(true);
@@ -250,9 +252,9 @@ describe("export-pipeline & ExportWriteGuard", () => {
         outputPath: outPath,
       });
 
-      expect(res.ok).toBe(true);
-      expect(res.durationSec).toBeGreaterThanOrEqual(7.5);
-      expect(res.durationSec).toBeLessThanOrEqual(8.5);
+      expect(res.ok).toBe(false);
+      expect(res.message).toContain("短于源出点");
+      expect(existsSync(outPath)).toBe(false);
       store.closeAll();
     },
     60_000,
@@ -294,7 +296,7 @@ describe("export-pipeline & ExportWriteGuard", () => {
   );
 
   it(
-    "preflight flags short video clips as warnings and corrupt video files as blocking errors before export",
+    "preflight blocks short video clips and corrupt video files before export",
     async () => {
       const ff = await probeFfmpegStatus();
       expect(ff.available).toBe(true);
@@ -319,7 +321,7 @@ describe("export-pipeline & ExportWriteGuard", () => {
       const shotId = created.shots[0]!.id;
       store.updateShot({ projectId: created.project.id, shotId, durationSec: 4 });
 
-      // 1. Short 1s video inside 4s shot -> ok: true with explicit warning & shortClips entry
+      // 1. Short 1s video inside 4s shot is blocked, while retaining the shortClips entry.
       const wsShort = store.importShotTakeFromPath({
         projectId: created.project.id,
         shotId,
@@ -331,9 +333,9 @@ describe("export-pipeline & ExportWriteGuard", () => {
         projectDir: wsShort.dirPath,
         episodeId: epId,
       });
-      expect(shortReport.ok).toBe(true);
+      expect(shortReport.ok).toBe(false);
       expect(shortReport.shortClips).toHaveLength(1);
-      expect(shortReport.warnings.length).toBeGreaterThanOrEqual(1);
+      expect(shortReport.blockingIssues.some((issue) => issue.includes("短于源出点"))).toBe(true);
 
       // 2. Corrupt video file -> ok: false with blocking issue naming the shot
       const wsCorrupt = store.importShotTakeFromPath({
@@ -357,15 +359,11 @@ describe("export-pipeline & ExportWriteGuard", () => {
   );
 
   it(
-    "detects and pads 1s-video + 4s-audio mismatched-track MP4 clips so neither video track nor audio track has a 3s gap",
+    "blocks 1s-video + 4s-audio mismatched-track clips instead of freezing three seconds",
     async () => {
       const ff = await probeFfmpegStatus();
       expect(ff.available).toBe(true);
       const ffmpeg = ff.ffmpegPath!;
-      const ffprobe = ff.ffprobePath!;
-      const { resolveEffectiveAudioDurationSec, resolveEffectiveVideoDurationSec } = await import(
-        "./stream-duration"
-      );
 
       const base = makeTempDir("aivora-av-mismatch-");
       const fixtures = path.join(base, "fixtures");
@@ -415,12 +413,12 @@ describe("export-pipeline & ExportWriteGuard", () => {
         projectDir: ws.dirPath,
         episodeId: epId,
       });
-      expect(pre.ok).toBe(true);
+      expect(pre.ok).toBe(false);
       expect(pre.shortClips).toHaveLength(2);
       expect(pre.shortClips[0]?.clipDurationSec).toBeLessThanOrEqual(1.2);
       expect(pre.warnings.some((w) => w.includes("画面轨") && w.includes("音轨"))).toBe(true);
 
-      // 2. Export must pad the video stream so BOTH video track and audio track are ~8s
+      // 2. Export must not silently pad the three missing seconds.
       const outMp4 = path.join(ws.dirPath, "exports", "音画分轨8秒成片.mp4");
       const exp = await exportEpisodeToMp4({
         workspace: ws,
@@ -428,18 +426,9 @@ describe("export-pipeline & ExportWriteGuard", () => {
         episodeId: epId,
         outputPath: outMp4,
       });
-      expect(exp.ok).toBe(true);
-
-      const { stdout } = await runMediaBinary(ffprobe, [
-        "-v", "error", "-show_streams", "-show_format", "-of", "json", outMp4,
-      ]);
-      const probed = JSON.parse(stdout);
-      const vDur = resolveEffectiveVideoDurationSec(probed) ?? 0;
-      const aDur = resolveEffectiveAudioDurationSec(probed) ?? 0;
-      expect(vDur).toBeGreaterThanOrEqual(7.5);
-      expect(vDur).toBeLessThanOrEqual(8.5);
-      expect(aDur).toBeGreaterThanOrEqual(7.5);
-      expect(aDur).toBeLessThanOrEqual(8.5);
+      expect(exp.ok).toBe(false);
+      expect(exp.message).toContain("短于源出点");
+      expect(existsSync(outMp4)).toBe(false);
 
       store.closeAll();
     },

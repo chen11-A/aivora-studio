@@ -12,6 +12,7 @@ export function StoryboardGridView(props: {
   shots: Shot[];
   takes: Take[];
   assets: Asset[];
+  visualNotices?: ReadonlyMap<string, string>;
   activeShotId: string | null;
   isPortrait: boolean;
   preGenIssues: PreGenQcIssue[];
@@ -37,7 +38,7 @@ export function StoryboardGridView(props: {
           const take = resolvePreviewVisualTake(shot, takes);
           const src = resolveSrc(take?.mediaPath);
           const isVideo = isVideoMediaPath(take?.mediaPath);
-          const status = evaluateShotVisualStatus(shot, takes, assets);
+          const status = evaluateShotVisualStatus(shot, takes, assets, props.visualNotices);
           const trim = resolveShotTrimWindow(shot);
           const active = shot.id === activeShotId;
           const warnCount = issueCountByShotId.get(shot.id) ?? 0;
@@ -83,7 +84,7 @@ export function StoryboardGridView(props: {
                       <CheckCircle2 className="w-2.5 h-2.5" /> {status.label}
                     </span>
                   ) : (
-                    <span className="px-1.5 py-0.5 rounded bg-amber-600/90 text-white text-[10px]">
+                    <span title={status.notice} className="px-1.5 py-0.5 rounded bg-amber-600/90 text-white text-[10px]">
                       {status.label}
                     </span>
                   )}

@@ -1,3 +1,7 @@
+import { taskAvailability } from "../../shared/task-availability";
+import { extractSeamReferenceMedia } from "./seam-reference-media";
+import path from "node:path";
+import { isSessionSeamDrop } from "./seam-session-bindings";
 import { isKnownValue, resolveShotEffectiveZone } from "../../shared/continuity-validator";
 import { isVideoMediaPath, resolveActiveVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
 import { isDepartedLocationInText, isZoneAssetExcluded, resolveShotSceneAsset, zoneMatchesAssetName } from "../../shared/prompt-compiler";
@@ -20,6 +24,7 @@ import type {
   SeamRepairPlacement,
   SeamRepairStrategy,
 } from "../../shared/types/seam-continuation";
+import { reviewedSeamPerformance } from "../jobs/seam-source";
 import { detectRasterImageMimeFromFile } from "../providers/model-registry";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
@@ -189,6 +194,8 @@ export async function analyzeSeamContinuationTask(
 
   const prevShot = epShots[prevIdx]!;
   const nextShot = epShots[nextIdx]!;
+  reviewedSeamPerformance(ws, prevShot);
+  reviewedSeamPerformance(ws, nextShot);
   const audit = auditEpisodeSeamsContinuity(ws, input.episodeId).seams[prevIdx]!;
   const prevTake = resolveActiveVisualTake(prevShot, ws.takes);
   const nextTake = resolveActiveVisualTake(nextShot, ws.takes);
@@ -227,10 +234,9 @@ export async function analyzeSeamContinuationTask(
   let apiProviderLabel = "未配置视频模型";
   let apiProtocol = "none";
   let apiModelId = "";
-  if (binding?.source === "oauth") {
-    const acc = snap.oauthAccounts.find((a) => a.providerId === binding.sourceId && a.status === "connected");
-    if (acc) { apiProviderConfigured = true; apiProviderLabel = acc.displayName; apiProtocol = acc.providerId === "grok-web" ? "oauth-grok" : "oauth-chatgpt"; apiModelId = binding.modelId; }
-  } else if (binding?.source === "provider") {
+  const available = taskAvailability(snap, "video");
+  if (!available.available) apiProviderLabel = available.reason;
+  else if (binding?.source === "provider") {
     const p = snap.providers.find((pr) => pr.id === binding.sourceId && pr.enabled && pr.hasSecret);
     if (p) { apiProviderConfigured = true; apiProviderLabel = p.name; apiProtocol = p.protocol; apiModelId = binding.modelId; }
   }
@@ -252,8 +258,15 @@ export async function analyzeSeamContinuationTask(
     ]),
   ) as SeamAnalysisResult["compatibilityByTarget"];
 
+  const framePreviews = input.previewFrames ? await extractSeamReferenceMedia({
+    workspace: ws,
+    previous: prevTake && isVideoMediaPath(prevTake.mediaPath) ? { shot: prevShot, take: prevTake } : undefined,
+    next: nextTake && isVideoMediaPath(nextTake.mediaPath) ? { shot: nextShot, take: nextTake } : undefined,
+    includePrevTailFrame: true, includeNextHeadFrame: true, includeTailClip: false, maxClipSec: 2,
+  }) : null;
   return {
     ok: true, projectId: input.projectId, episodeId: input.episodeId,
+    ...(framePreviews ? { framePreviews: { first: framePreviews.prevTail ?? null, next: framePreviews.nextHead ?? null } } : {}),
     prevShotId: prevShot.id, nextShotId: nextShot.id, prevShotIndex: prevIdx + 1, nextShotIndex: nextIdx + 1,
     prevShotTitle: prevShot.title, nextShotTitle: nextShot.title,
     prevAdoptedTakeId: prevTake?.id ?? null, prevAdoptedVersion: prevTake?.versionNumber ?? null,
@@ -266,6 +279,12 @@ export async function analyzeSeamContinuationTask(
     strategyReasons: rec.strategyReasons, defaultActionBeat: rec.defaultActionBeat, compiledPrompt, promptContradictions, groundedRefs,
     timelineImpactByPlacement: { replace_next: replaceImpact("replace_next"), replace_prev: replaceImpact("replace_prev"), insert_between: insertImpact },
     apiProviderConfigured, apiProviderLabel, apiProtocol, apiModelId, compatibilityByTarget,
-    candidates: nextShot.seamState?.seamContinuations ?? nextShot.performanceSheet?.seamContinuations ?? [],
+    candidates: (nextShot.seamState?.seamContinuations ?? nextShot.performanceSheet?.seamContinuations ?? []).map(candidate => {
+      const dir = candidate.dropDir;
+      if (dir && isSessionSeamDrop(dir, { ...input, candidateId: candidate.id }, deps.projects)) {
+        return { ...candidate, packDir: path.dirname(dir) };
+      }
+      return { ...candidate, packDir: null, dropDir: null };
+    }),
   };
 }

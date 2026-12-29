@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import {
   isVideoMediaPath,
@@ -6,8 +7,11 @@ import {
   resolveConfirmedFirstFrameTake,
   resolveShotTrimWindow,
 } from "../../shared/media-selection";
-import { resolveShotSeamState } from "../../shared/shot-seam-helpers";
+import { computeEpisodeExportSnapshotDigest } from "../../shared/studio-truth";
 import type { ShotVisualQcReport } from "../../shared/types/v3-production";
+import { computeVisualReviewInputDigest, visualReviewLedgerDigest } from "../../shared/visual-review-digest";
+import type { OAuthManager } from "../auth/auth-manager";
+import { consumeAuxiliaryApproval } from "../jobs/auxiliary-approval";
 import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
@@ -18,12 +22,24 @@ import {
   computeMediaPerceptualSignature,
   hammingDistanceHex64,
 } from "./perceptual-frame-hash";
+import { sourceScreening } from "./short-occlusion-scan";
+import { visualReviewSpec } from "../skills/visual-spec-snapshot";
+import { buildVisionPrompt } from "./visual-review-prompt";
+import { persistShotVisualReview } from "./visual-review-records";
+import { parseVisionJson, requestApprovedVisualReview, resolveVisualReviewConnection } from "./visual-review-transport";
+
+export { readShotVisualReviewStatus } from "./visual-review-records";
 
 export type ShotVisualReviewResult = {
   ok: boolean;
   cached?: boolean;
   localOnly?: boolean;
   contactSheetPath?: string;
+  sampleTimesSec?: number[];
+  coverage?: import("../../shared/types/v33-export-ipc").FrameReviewCoverage;
+  trimInSec?: number;
+  trimOutSec?: number;
+  inputDigest?: string;
   noteText?: string;
   issues?: string[];
   score?: number | null;
@@ -32,98 +48,37 @@ export type ShotVisualReviewResult = {
   message: string;
 };
 
-const VISUAL_REVIEW_PROMPT_VERSION = "vlm-review-v2";
-
-function buildVisionPrompt(params: {
-  shotTitle: string;
-  visualPrompt: string;
-  dialogue: string;
-  speaker: string;
-  isVideo: boolean;
-  localIssues: string[];
-}): string {
-  const modeHint = params.isVideo
-    ? "这是一张按时间顺序抽取并烧录时间码的视频九宫格缩略图（Contact Sheet）。"
-    : "这是本镜头的首帧/关键帧静态画面。";
-  return [
-    `你是专业的 AI 短剧视觉质检师。${modeHint}`,
-    `镜头标题：${params.shotTitle}`,
-    `预期画面：${params.visualPrompt || "（未填）"}`,
-    `台词：${params.dialogue || "（无对白）"} / 说话人：${params.speaker || "（无）"}`,
-    params.localIssues.length > 0 ? `本地感知哈希初筛警报：${params.localIssues.join("；")}` : "",
-    "请严格依据你实际看到的画面检查以下问题（禁止凭空编造）：",
-    "1. 人脸/五官畸变或跨帧变脸；2. 手指/肢体多指残缺或兵器穿模；",
-    "3. 服装/伤痕/道具穿帮或消失；4. 人物左右站位跳轴或眼神死盯镜头；",
-    "5. 画面字幕/文字乱码污染；6. 若有明确台词或无台词，嘴部开合状态是否合理。",
-    '请仅返回严格 JSON：{"score": 0到100整数, "issues": ["发现的问题1"], "summary": "一句话结论与重拍建议"}',
-  ]
-    .filter(Boolean)
-    .join("\n");
-}
-
-function parseVisionJson(raw: string): { score: number | null; issues: string[]; summary: string } {
-  const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/```$/i, "").trim();
-  const match = /\{[\s\S]*\}/.exec(trimmed);
-  if (!match) {
-    return { score: null, issues: [], summary: trimmed.slice(0, 320) };
-  }
-  try {
-    const obj = JSON.parse(match[0]) as { score?: unknown; issues?: unknown; summary?: unknown };
-    const score =
-      typeof obj.score === "number" && Number.isFinite(obj.score)
-        ? Math.max(0, Math.min(100, Math.round(obj.score)))
-        : null;
-    const issues = Array.isArray(obj.issues)
-      ? obj.issues.filter((x): x is string => typeof x === "string" && x.trim().length > 0).slice(0, 8)
-      : [];
-    const summary = typeof obj.summary === "string" && obj.summary.trim() ? obj.summary.trim() : "已完成画面审片";
-    return { score, issues, summary };
-  } catch {
-    return { score: null, issues: [], summary: trimmed.slice(0, 320) };
-  }
-}
-
-function persistShotVisualQcReport(
-  projects: ProjectStore,
-  projectId: string,
-  shotId: string,
-  report: ShotVisualQcReport,
-): void {
-  const ws = projects.openProject(projectId);
-  const cur = ws.shots.find((s) => s.id === shotId);
-  if (!cur) return;
-  const nextSeamState = {
-    ...(resolveShotSeamState(cur) ?? {}),
-    visualQcReport: report,
-  };
-  projects.updateShot({
-    projectId,
-    shotId,
-    seamState: nextSeamState,
-  });
-}
+const VISUAL_REVIEW_PROMPT_VERSION = "vlm-review-v4";
 
 /**
- * M4 3-Layer Visual Continuity QC:
- * 1. Layer-1 Zero-Cost Local `dHash` + RGB Histogram Check: compares video opening frame vs confirmed
- *    first-frame anchor (I2V jump detection) and previous same-scene shot tail frame vs current opening
- *    frame (cross-shot color cast / jump), persisting `visualQcReport` into `shots.seam_state_json`.
- * 2. Layer-2 Contact-Sheet Grid (`contact-sheet.ts` 3x3 timestamped grid).
- * 3. Layer-3 Optional VLM Inspection (`openai-chat` or `gemini-official`) when configured.
+ * M4 + v3.3 Cropped Visual Review:
+ * 1. Layer-1 Zero-Cost Local `dHash` + RGB Histogram Check (respecting `trimInSec`/`trimOutSec`).
+ * 2. Layer-2 Cropped Contact-Sheet 3x3 Grid strictly over `[trimInSec, trimOutSec]`.
+ * 3. Layer-3 Optional VLM Inspection ONLY when explicitly authorized via `approvalId`
+ *    (`auxiliary-approval` + `budgeted-fetch`), persisting digest-bound review status.
  */
 export async function inspectShotVisuals(deps: {
   projects: ProjectStore;
   globalConfig: GlobalConfigStore;
+  oauth?: OAuthManager;
   fetcher?: typeof fetch;
   projectId: string;
   shotId: string;
+  candidateTakeId?: string;
   forceRefresh?: boolean;
+  observationOnly?: boolean;
+  approvalId?: string;
 }): Promise<ShotVisualReviewResult> {
   const ws = deps.projects.openProject(deps.projectId);
   const shot = ws.shots.find((s) => s.id === deps.shotId);
   if (!shot) return { ok: false, message: "镜头不存在" };
 
-  const activeTake = resolveActiveVisualTake(shot, ws.takes);
+  const candidate = deps.candidateTakeId === undefined ? null : ws.takes.find(t =>
+    t.id === deps.candidateTakeId && t.shotId === shot.id && t.kind === "video" && !t.rejected && t.mediaPath);
+  if (deps.candidateTakeId !== undefined && (!candidate || deps.approvalId)) {
+    return { ok: false, message: "请选择本镜有效视频候选，仅支持本地初筛。" };
+  }
+  const activeTake = candidate ?? resolveActiveVisualTake(shot, ws.takes);
   const videoTake = activeTake?.kind === "video" ? activeTake : null;
   const imgTake = resolveConfirmedFirstFrameTake(shot, ws.takes);
   const targetMedia = videoTake?.mediaPath ?? imgTake?.mediaPath ?? null;
@@ -135,8 +90,33 @@ export async function inspectShotVisuals(deps: {
     return { ok: false, message: "镜头媒体文件不存在，请重新生成或检查文件。" };
   }
 
+  let assertApproval: ReturnType<typeof consumeAuxiliaryApproval> | null = null;
+  if (deps.approvalId) {
+    try {
+      assertApproval = consumeAuxiliaryApproval(
+        deps.projects,
+        deps.globalConfig,
+        {
+          kind: "visual",
+          projectId: deps.projectId,
+          shotId: deps.shotId,
+          ...(deps.forceRefresh ? { forceRefresh: true } : {}),
+          ...(deps.observationOnly ? { observationOnly: true } : {}),
+        },
+        deps.approvalId,
+      );
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  const spec = visualReviewSpec(ws, shot.id, deps.projects);
   const isVideo = Boolean(videoTake?.mediaPath);
   const win = resolveShotTrimWindow(shot);
+  if (candidate && candidate.durationSec && candidate.durationSec + 0.005 < win.trimOutSec) {
+    return { ok: false, message: "候选时长不足以覆盖当前裁点，请先核对时长。" };
+  }
+  const evidencePaths = new Set([absPath]);
 
   // Layer 1: Zero-cost local 64-bit dHash & RGB shift pre-screen
   let firstFrameDHashDistance: number | null = null;
@@ -151,6 +131,7 @@ export async function inspectShotVisuals(deps: {
     if (isVideo && imgTake && !imgTake.mediaPath.endsWith(".svg")) {
       const anchorAbs = resolveConfinedMediaPath(ws.dirPath, imgTake.mediaPath);
       if (anchorAbs && existsSync(anchorAbs)) {
+        evidencePaths.add(anchorAbs);
         const anchorSig = await computeMediaPerceptualSignature(anchorAbs);
         firstFrameDHashDistance = hammingDistanceHex64(curOpeningSig.dHashHex, anchorSig.dHashHex);
         colorShiftScore = computeColorShiftScore(curOpeningSig.meanRgb, anchorSig.meanRgb);
@@ -175,6 +156,7 @@ export async function inspectShotVisuals(deps: {
       if (prevVisual && !prevVisual.mediaPath.endsWith(".svg")) {
         const prevAbs = resolveConfinedMediaPath(ws.dirPath, prevVisual.mediaPath);
         if (prevAbs && existsSync(prevAbs)) {
+          evidencePaths.add(prevAbs);
           const prevWin = resolveShotTrimWindow(prevShot);
           const prevSeek = isVideoMediaPath(prevVisual.mediaPath)
             ? Math.max(0, prevWin.trimOutSec - 0.08)
@@ -204,12 +186,25 @@ export async function inspectShotVisuals(deps: {
   }
 
   const sha = sha256FileSyncChunked(absPath);
+  if (activeTake?.mediaSha256 && /^[a-f0-9]{64}$/i.test(activeTake.mediaSha256) && activeTake.mediaSha256.toLowerCase() !== sha) {
+    return { ok: false, message: candidate ? "候选文件已更换，请重新导入。" : "采用文件已更换，请重新导入并复核。" };
+  }
+  if (assertApproval && sha !== assertApproval.targetSha) {
+    return { ok: false, message: "已确认的审片素材发生变化，请重新预览并确认。" };
+  }
+  const evidenceHashes = [...evidencePaths].map(
+    (file) => [file, file === absPath ? sha : sha256FileSyncChunked(file)] as const,
+  );
   const cacheDir = path.join(ws.dirPath, ".aivora", "contact-sheets");
+  const initialSnapshot = computeEpisodeExportSnapshotDigest(ws, shot.episodeId);
+  const initialAssets = JSON.stringify(ws.assets);
 
   let reviewImgAbs = absPath;
   let reviewMime = targetMedia.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
-  let startSec = 0;
-  let endSec = Math.max(1, shot.durationSec);
+  let startSec = isVideo ? win.trimInSec : 0;
+  let endSec = isVideo ? win.trimOutSec : Math.max(1, shot.durationSec);
+  let sampleTimesSec: number[] = [];
+  const scan = isVideo ? await sourceScreening({ file: absPath, start: startSec, end: endSec }, win.playbackRate, localIssues) : null;
 
   if (isVideo) {
     try {
@@ -217,14 +212,21 @@ export async function inspectShotVisuals(deps: {
         mediaAbsPath: absPath,
         mediaSha256: sha,
         cacheDir,
+        startSec: win.trimInSec,
+        endSec: win.trimOutSec,
         frameCount: 9,
+        relativeFrameTimes: scan?.times,
         cols: 3,
         tileWidth: 320,
+        // A pre-existing on-disk sheet is not an approved upload. Render a fresh derivative.
+        ...(deps.approvalId ? { renderVersion: `review-${deps.approvalId}` } : {}),
       });
       reviewImgAbs = sheet.imagePath;
       reviewMime = "image/jpeg";
       startSec = sheet.startSec;
       endSec = sheet.endSec;
+      if (scan?.coverage) scan.coverage.endSec = endSec;
+      sampleTimesSec = sheet.frames.map((frame) => frame.timeSec);
     } catch (err) {
       return {
         ok: false,
@@ -233,170 +235,263 @@ export async function inspectShotVisuals(deps: {
     }
   }
 
-  const buildAndSaveQcReport = (issues: string[], summary: string): ShotVisualQcReport => {
+  // Match the digest of the actual bytes passed to the transport, even across token refresh.
+  const uploadSha = assertApproval && isVideo ? sha256FileSyncChunked(reviewImgAbs) : sha;
+  const snap = deps.globalConfig.getSnapshot();
+  const binding = snap.routing.script;
+  const creds =
+    assertApproval && binding && binding.source === "provider"
+      ? deps.globalConfig.getProviderCredentials(binding.sourceId)
+      : null;
+  const chatGptAccount =
+    assertApproval && binding?.source === "oauth" && binding.sourceId === "chatgpt-web"
+      ? snap.oauthAccounts.find((item) => item.providerId === "chatgpt-web") ?? null
+      : null;
+  const baseDigest = computeVisualReviewInputDigest(ws, shot.id, snap) + spec.digestSuffix;
+  const inputDigest = candidate
+    ? createHash("sha256").update(JSON.stringify([baseDigest, candidate.id, sha])).digest("hex")
+    : baseDigest;
+
+  const assertReviewCurrent = (phase: "before" | "after") => {
+    assertApproval?.();
+    const current = deps.projects.openProject(deps.projectId);
+    const currentShot = current.shots.find((item) => item.id === shot.id);
+    const currentSnap = deps.globalConfig.getSnapshot();
+    const currentBinding = currentSnap.routing.script;
+    const currentProvider =
+      assertApproval && currentBinding?.source === "provider"
+        ? deps.globalConfig.getProviderCredentials(currentBinding.sourceId)
+        : null;
+    const currentChatGpt =
+      assertApproval && currentBinding?.source === "oauth" && currentBinding.sourceId === "chatgpt-web"
+        ? currentSnap.oauthAccounts.find((item) => item.providerId === "chatgpt-web") ?? null
+        : null;
+    if (
+      !currentShot ||
+      computeVisualReviewInputDigest(current, shot.id, currentSnap) + spec.digestSuffix !== baseDigest ||
+      (candidate && !current.takes.some(t => t.id === candidate.id && t.shotId === shot.id && !t.rejected &&
+        t.kind === "video" && t.mediaPath === candidate.mediaPath && t.mediaSha256 === candidate.mediaSha256)) ||
+      computeEpisodeExportSnapshotDigest(current, shot.episodeId) !== initialSnapshot ||
+      currentShot.title !== shot.title ||
+      currentShot.visualPrompt !== shot.visualPrompt ||
+      visualReviewSpec(current, shot.id, deps.projects).digestSuffix !== spec.digestSuffix ||
+      JSON.stringify(current.assets) !== initialAssets ||
+      JSON.stringify(currentBinding) !== JSON.stringify(binding) ||
+      currentProvider?.view.baseUrl !== creds?.view.baseUrl ||
+      currentProvider?.view.protocol !== creds?.view.protocol ||
+      currentProvider?.view.updatedAt !== creds?.view.updatedAt ||
+      currentProvider?.apiKey !== creds?.apiKey ||
+      currentProvider?.view.enabled !== creds?.view.enabled ||
+      currentChatGpt?.status !== chatGptAccount?.status ||
+      JSON.stringify(currentChatGpt?.models) !== JSON.stringify(chatGptAccount?.models) ||
+      currentChatGpt?.accountLabel !== chatGptAccount?.accountLabel ||
+      JSON.stringify(currentChatGpt?.catalog?.imageInputs ?? null) !==
+        JSON.stringify(chatGptAccount?.catalog?.imageInputs ?? null) ||
+      evidenceHashes.some(([file, hash]) => !existsSync(file) || sha256FileSyncChunked(file) !== hash)
+    ) {
+      throw new Error(
+        phase === "before"
+          ? "审片输入已变化，本次请求未发送；请重新审片。"
+          : "审片期间作品或素材已变化，旧结果未写入；请重新审片。",
+      );
+    }
+  };
+
+  const buildAndSaveQcReport = (
+    issues: string[],
+    summary: string,
+    meta: { localOnly: boolean; score: number | null; providerLabel: string | null },
+  ): ShotVisualQcReport => {
+    assertReviewCurrent("after");
+    const checkedAt = new Date().toISOString();
+    const basis = !meta.localOnly && deps.observationOnly
+      ? "独立看图，未提供创作说明。发声和口型仍需另核。"
+      : spec.label ? spec.label + (meta.localOnly ? "（仅记录版本，未核验风格）。" : "（按规范文字审阅）。") : "";
+    const decoratedSummary = basis + (isVideo
+      ? `裁后源片抽样（${startSec.toFixed(2)}–${Number(endSec.toFixed(6))} 秒），${scan?.summary ?? ""}最终调色、叠层和声音请另查导出文件。${summary}`
+      : `单张画面检查，最终成片仍需人工复核。${summary}`);
     const report: ShotVisualQcReport = {
       firstFrameDHashDistance,
       colorShiftScore,
       flaggedDrift: issues.length > 0,
       issues,
-      summary,
-      checkedAt: new Date().toISOString(),
+      summary: decoratedSummary,
+      checkedAt,
     };
-    persistShotVisualQcReport(deps.projects, deps.projectId, deps.shotId, report);
+    // A candidate review must never replace the selected take's report.
+    if (candidate) return report;
+    persistShotVisualReview(deps.projects, deps.projectId, deps.shotId, report, {
+      projectId: deps.projectId,
+      shotId: deps.shotId,
+      inputDigest,
+      sampleTimesSec, coverage: scan?.coverage,
+      trimInSec: startSec,
+      trimOutSec: endSec,
+      localOnly: meta.localOnly,
+      providerLabel: meta.providerLabel,
+      score: meta.score,
+      issues,
+      summary: decoratedSummary,
+      checkedAt,
+    });
     return report;
   };
 
-  if (!deps.forceRefresh) {
+  const prompt = assertApproval?.visionContent ?? buildVisionPrompt({
+    observationOnly: deps.observationOnly,
+    shotTitle: shot.title,
+    visualPrompt: shot.visualPrompt + spec.promptSuffix,
+    dialogue: shot.dialogue,
+    speaker: shot.speaker,
+    isVideo,
+    trimRangeLabel: isVideo ? `${startSec.toFixed(2)}–${Number(endSec.toFixed(6))} 秒` : undefined,
+  });
+  const reviewContext = createHash("sha256")
+    .update(
+      JSON.stringify({
+        snapshot: visualReviewLedgerDigest(ws, shot.id, snap) + spec.digestSuffix,
+        prompt,
+        binding,
+        account: chatGptAccount?.accountLabel,
+        evidenceHashes,
+        protocol: creds?.view.protocol,
+        destination: creds?.view.baseUrl,
+      }),
+    )
+    .digest("hex");
+  // Partition cache reuse without changing the existing UNKNOWN duplicate key.
+  const cacheContext = createHash("sha256")
+    .update(JSON.stringify([reviewContext, assertApproval?.outbound, uploadSha, inputDigest])).digest("hex");
+  const promptVersion = `${VISUAL_REVIEW_PROMPT_VERSION}:${cacheContext}`;
+
+  if (!deps.forceRefresh && assertApproval) {
+    try { assertReviewCurrent("before"); }
+    catch (err) { return { ok: false, message: err instanceof Error ? err.message : String(err) }; }
     const cachedNote = readCachedVisualNote(cacheDir, {
       mediaSha256: sha,
       startSec,
       endSec,
-      promptVersion: VISUAL_REVIEW_PROMPT_VERSION,
+      promptVersion,
     });
     if (cachedNote) {
       const parsed = parseVisionJson(cachedNote.noteText);
       const mergedIssues = [...new Set([...localIssues, ...parsed.issues])];
-      const report = buildAndSaveQcReport(mergedIssues, parsed.summary);
+      const providerLabel =
+        binding && chatGptAccount
+          ? `ChatGPT (${chatGptAccount.accountLabel || "会员账号"}) · ${binding.modelId}`
+          : binding && creds ? `${creds.view.name} · ${binding.modelId}` : null;
+      const report = buildAndSaveQcReport(mergedIssues, parsed.summary, {
+        localOnly: false,
+        score: deps.observationOnly ? null : parsed.score,
+        providerLabel,
+      });
       return {
         ok: true,
         cached: true,
+        localOnly: false,
         contactSheetPath: reviewImgAbs,
-        noteText: parsed.summary,
+        sampleTimesSec, coverage: scan?.coverage,
+        trimInSec: startSec,
+        trimOutSec: endSec,
+        inputDigest,
+        noteText: report.summary,
         issues: mergedIssues,
-        score: parsed.score,
+        score: deps.observationOnly ? null : parsed.score,
+        providerLabel: providerLabel ?? undefined,
         visualQcReport: report,
         message: "已命中本地视觉审片缓存",
       };
     }
   }
 
-  const snap = deps.globalConfig.getSnapshot();
-  const binding = snap.routing.script;
-  const creds =
-    binding && binding.source === "provider"
-      ? deps.globalConfig.getProviderCredentials(binding.sourceId)
-      : null;
-  const canCallVlm = Boolean(
-    binding &&
-      creds &&
-      creds.view.enabled &&
-      creds.apiKey.trim() &&
-      (creds.view.protocol === "openai-chat" || creds.view.protocol === "gemini-official"),
-  );
-
-  if (!canCallVlm) {
+  if (!assertApproval || !deps.approvalId) {
     const localSummary =
-      localIssues.length > 0
-        ? `本地 0 成本感知初筛检出 ${localIssues.length} 项连戏异常`
-        : "本地 0 成本首帧 dHash 与同场色彩连续性初筛通过（未配置视觉大模型，仅执行本地像素初筛）";
-    const localScore = Math.max(40, 100 - localIssues.length * 22);
-    const report = buildAndSaveQcReport(localIssues, localSummary);
+      (localIssues.length > 0
+        ? `本地初筛有 ${localIssues.length} 项待复核。`
+        : "本地首帧与同场色彩初筛未见可检测异常。") + "未调用云端模型，未检查完整动作或最终成片。";
+    const providerLabel = "本地 FFmpeg 画面初筛（0 成本）";
+    const report = buildAndSaveQcReport(localIssues, localSummary, {
+      localOnly: true,
+      score: null,
+      providerLabel,
+    });
     return {
       ok: true,
       localOnly: true,
       contactSheetPath: reviewImgAbs,
-      noteText: localSummary,
+      sampleTimesSec, coverage: scan?.coverage,
+      trimInSec: startSec,
+      trimOutSec: endSec,
+      inputDigest,
+      noteText: report.summary,
       issues: localIssues,
-      score: localScore,
-      providerLabel: "本地 FFmpeg dHash + 色彩初筛（0 成本）",
+      score: null,
+      providerLabel,
       visualQcReport: report,
       message: localSummary,
     };
   }
 
-  const proto = creds!.view.protocol;
-  const imgBase64 = readFileSync(reviewImgAbs).toString("base64");
-  const prompt = buildVisionPrompt({
-    shotTitle: shot.title,
-    visualPrompt: shot.visualPrompt,
-    dialogue: shot.dialogue,
-    speaker: shot.speaker,
-    isVideo,
-    localIssues,
-  });
-
-  const fetcher = deps.fetcher ?? fetch;
+  const connection = resolveVisualReviewConnection(binding, chatGptAccount, creds, deps.oauth);
+  if (!connection) {
+    return { ok: false, message: "已确认的审片连接不可用，未发送画面，请重新选择模型。" };
+  }
   try {
-    let rawReply = "";
-    if (proto === "gemini-official") {
-      const cleanBase = creds!.view.baseUrl.replace(/\/+$/, "");
-      const modelId = binding!.modelId.replace(/^models\//, "");
-      const res = await fetcher(`${cleanBase}/v1beta/models/${encodeURIComponent(modelId)}:generateContent`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": creds!.apiKey },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: "user",
-              parts: [
-                { text: prompt },
-                { inlineData: { mimeType: reviewMime, data: imgBase64 } },
-              ],
-            },
-          ],
-          generationConfig: { temperature: 0.2 },
-        }),
-        signal: AbortSignal.timeout(45_000),
-      });
-      if (!res.ok) throw new Error(`Gemini 视觉接口返回 HTTP ${res.status}`);
-      const json = (await res.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      rawReply = json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("\n") ?? "";
-    } else {
-      const cleanBase = creds!.view.baseUrl.replace(/\/+$/, "");
-      const res = await fetcher(`${cleanBase}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${creds!.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: binding!.modelId,
-          temperature: 0.2,
-          messages: [
-            {
-              role: "user",
-              content: [
-                { type: "text", text: prompt },
-                { type: "image_url", image_url: { url: `data:${reviewMime};base64,${imgBase64}` } },
-              ],
-            },
-          ],
-        }),
-        signal: AbortSignal.timeout(45_000),
-      });
-      if (!res.ok) throw new Error(`视觉审片接口返回 HTTP ${res.status}`);
-      const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-      rawReply = json.choices?.[0]?.message?.content ?? "";
-    }
-
-    if (!rawReply.trim()) throw new Error("视觉模型返回了空内容");
+    const rawReply = await requestApprovedVisualReview({
+      projects: deps.projects,
+      globalConfig: deps.globalConfig,
+      projectId: deps.projectId,
+      shotId: deps.shotId,
+      fetcher: deps.fetcher,
+      approvalId: deps.approvalId,
+      assertApproval,
+      assertReviewCurrent,
+      connection,
+      identity: JSON.stringify({ sha, startSec, endSec, reviewContext }),
+      prompt,
+      reviewImgAbs,
+      reviewMime,
+      uploadSha,
+    });
+    assertReviewCurrent("after");
     writeCachedVisualNote(cacheDir, {
       mediaSha256: sha,
       startSec,
       endSec,
-      promptVersion: VISUAL_REVIEW_PROMPT_VERSION,
+      promptVersion,
       noteText: rawReply,
     });
     const parsed = parseVisionJson(rawReply);
     const mergedIssues = [...new Set([...localIssues, ...parsed.issues])];
-    const report = buildAndSaveQcReport(mergedIssues, parsed.summary);
+    const providerLabel = `${connection.providerName} · ${connection.binding.modelId}`;
+    const report = buildAndSaveQcReport(mergedIssues, parsed.summary, {
+      localOnly: false,
+      score: deps.observationOnly ? null : parsed.score,
+      providerLabel,
+    });
     return {
       ok: true,
       cached: false,
+      localOnly: false,
       contactSheetPath: reviewImgAbs,
-      noteText: parsed.summary,
+      sampleTimesSec, coverage: scan?.coverage,
+      trimInSec: startSec,
+      trimOutSec: endSec,
+      inputDigest,
+      noteText: report.summary,
       issues: mergedIssues,
-      score: parsed.score,
-      providerLabel: `${creds!.view.name} · ${binding!.modelId}`,
+      score: deps.observationOnly ? null : parsed.score,
+      providerLabel,
       visualQcReport: report,
-      message: parsed.score !== null ? `视觉审片完成（${parsed.score} 分）` : "视觉审片完成",
+      message: deps.observationOnly ? "已记录抽样实见，待对照。" : parsed.score !== null ? `抽样审阅 ${parsed.score} 分，仍待复核` : "抽样完成，仍待复核",
     };
   } catch (err) {
     return {
       ok: false,
       contactSheetPath: reviewImgAbs,
+      sampleTimesSec, coverage: scan?.coverage,
+      trimInSec: startSec,
+      trimOutSec: endSec,
       message: `视觉审片请求失败：${err instanceof Error ? err.message : String(err)}`,
     };
   }

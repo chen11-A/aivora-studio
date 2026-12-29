@@ -6,6 +6,7 @@ import {
 } from "./continuity";
 import {
   CameraMoveSchema,
+  DialogueTurnSchema,
   ShotScaleSchema,
   SourceSpanSchema,
   SpeakerStatusSchema,
@@ -21,7 +22,7 @@ import {
 } from "./story-pipeline";
 
 export const DirectorProposedAssetSchema = z.object({
-  kind: z.enum(["character", "scene", "prop"]).catch("character"),
+  kind: z.enum(["character", "scene", "prop"]),
   name: z.string().trim().min(1).max(60),
   description: z.string().default(""),
 });
@@ -36,8 +37,11 @@ export const DirectorProposedShotSchema = z.object({
   durationSec: z.number().int().min(1).max(30).catch(4),
   visualPrompt: z.string().trim().min(1),
   dialogue: z.string().default(""),
+  normalizationWarnings: z.array(z.string()).optional(),
+  creativeRationale: z.string().optional(),
   speaker: z.string().default(""),
   speakerAssetId: z.string().nullable().optional(),
+  dialogueTurns: z.array(DialogueTurnSchema.omit({ speechTakeId: true })).max(16).optional(),
   speakerStatus: SpeakerStatusSchema.optional(),
   subtitle: z.string().default(""),
   sourceExcerpt: z.string().default(""),
@@ -136,7 +140,29 @@ export type ImageTargetRole = "first_frame" | "end_frame";
 export type AntiDriftCompileTrack = "negative_channel" | "positive_only";
 export type VideoQualityTier = "draft" | "final";
 
+type SeamShotSource = {
+  takeId: string | null;
+  mediaPath: string | null;
+  mediaSha256: string | null;
+  trimInSec: number;
+  trimOutSec: number;
+  renderDigest: string;
+  approvalDigest: string;
+};
+
+export type PreprodCheckStatus = "passed" | "warning" | "blocked" | "not_evaluated";
+export type PreprodCheckRepairStage = "script" | "cast" | "storyboard" | "model_center";
+export type PreprodCheckItem = {
+  id: string;
+  label: string;
+  status: PreprodCheckStatus;
+  detail: string;
+  repairStage?: PreprodCheckRepairStage;
+};
+
 export type LockedGenerationInput = {
+  draftSourceTaskId?: string | null;
+  returnLastFrame?: boolean;
   finalPrompt: string;
   negativePrompt: string;
   durationSec: number;
@@ -145,6 +171,7 @@ export type LockedGenerationInput = {
   videoGenMode?: VideoGenMode;
   qualityTier?: VideoQualityTier;
   firstFrameMediaPath: string | null;
+  firstFrameMediaSha256?: string | null;
   lastFrameMediaPath?: string | null;
   lastFrameMediaSha256?: string | null;
   referenceVideoMediaPath?: string | null;
@@ -157,11 +184,40 @@ export type LockedGenerationInput = {
   referenceMediaSha256: string | null;
   referenceItems?: LockedReferenceMediaItem[];
   seamContinuationOverride?: boolean;
+  seamSource?: {
+    episodeId: string;
+    prevShotId: string;
+    nextShotId: string;
+    placement: import("./seam-continuation").SeamRepairPlacement;
+    previous: SeamShotSource;
+    next: SeamShotSource;
+  };
+  speechOwner?: Pick<NonNullable<ReturnType<typeof import("../speech-selection").resolveSpeechOwner>>, "speaker" | "speakerAssetId">;
+  speechTurnBindings?: string;
   speechVoice: string;
   speechStyle?: string;
+  speechTurns?: Array<{
+    turnId: string;
+    speaker: string;
+    text: string;
+    voiceId: string;
+    speechStyle?: string;
+    isOffScreen?: boolean;
+  }>;
+  speakerBbox?: [number, number, number, number] | null;
+  cameraPose?: { yawDeg: number; pitchDeg: number; fovDeg: number; distanceMeters?: number } | null;
 };
 
 export type GenerationPlan = {
+  visualSpec?: { digest: string; promptSuffix: string; snapshotJson: string };
+  editBasis?: string;
+  creativeBasis?: string;
+  creativeNotes?: string[];
+  outbound?: { reusedTurns?: string[]; notice?: string; kinds: string[]; files: string[]; recipient: string; generation: string; quotedCents: number };
+  /** Local handoff only. Never valid for confirmAndRun. */
+  flowExportOnly?: boolean;
+  priorSucceededJobId?: string;
+  regenerateForJobId?: string;
   planId: string;
   projectId: string;
   shotId: string;
@@ -176,18 +232,29 @@ export type GenerationPlan = {
   qualityTier?: VideoQualityTier;
   estimatedSec: number;
   promptPreview: string;
+  /** Built with the provider's upload rules, before any request has been sent. */
+  visualInputs?: {
+    direction?: import("../direction-trace").DirectionTrace;
+    verifiedTailFrame?: boolean;
+    images: LockedReferenceMediaItem[];
+    video: boolean;
+    spatial?: { text: boolean; image: boolean; motion: boolean; cameraOnly?: boolean };
+  };
   speechStyleSkipped?: boolean;
   injectedRefs: InjectedRefSummary[];
   missingRequiredRefs?: MissingRequiredRefSummary[];
+  preprodChecks?: PreprodCheckItem[];
   modelPolicyNotice?: string | null;
   videoGenMode?: VideoGenMode;
   firstFramePath?: string | null;
   lastFramePath?: string | null;
   referenceVideoPath?: string | null;
   nativeAudioEnabled?: boolean;
+  editOnlyNotes?: string[];
   usedPerformanceSheet?: boolean;
   performanceProfile?: import("./performance-sheet").PerformanceProfile;
   skippedStalePerformanceSheet?: boolean;
+  omittedPerformanceBlock?: string;
   antiDriftTrack?: AntiDriftCompileTrack;
   compiledNegativePrompt?: string;
   upstreamAdoptedTake?: UpstreamAdoptedTakeSnapshot | null;
@@ -210,7 +277,11 @@ export type BlockedBatchShot = {
 };
 
 export type BatchGenerationPlan = {
+  sheet?: import("./production-sheet").ProductionSheet;
+  inspectOnly?: boolean;
   batchId: string;
+  selectedShotIds?: string[];
+  forceCandidates?: boolean;
   projectId: string;
   episodeId: string;
   mode: BatchGenerationMode;
@@ -268,6 +339,7 @@ export type ProviderTestResult = {
 };
 
 export type JobExecutionResult = {
+  takeId?: string;
   ok: boolean;
   job: Job;
   message: string;

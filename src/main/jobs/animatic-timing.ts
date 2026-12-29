@@ -1,3 +1,6 @@
+import { clampKlingDurationStr } from "../providers/kling-adapter";
+import { clampSeedanceDurationSec } from "../providers/seedance-adapter";
+
 export type VideoQualityTier = "draft" | "final";
 
 export function ceilToTenth(sec: number): number {
@@ -31,15 +34,14 @@ export function resolveProviderLegalVideoDuration(input: {
 }): { providerDurationSec: number; bucketNote: string | null } {
   const desired = Math.max(1, Number(input.desiredDurationSec) || 4);
   if (input.protocol === "kling-video") {
-    const bucket = desired > 5.05 ? 10 : 5;
+    const bucket = Number(clampKlingDurationStr(input.modelId, desired));
     return {
       providerDurationSec: bucket,
       bucketNote: bucket > desired + 0.05 ? `可灵按 ${bucket}s 档出片，回片采用时将按 ${desired}s 自动落出点` : null,
     };
   }
   if (input.protocol === "seedance-video") {
-    const maxSec = /seedance-2-5/i.test(input.modelId) ? 30 : 15;
-    const bucket = Math.max(4, Math.min(maxSec, Math.ceil(desired)));
+    const bucket = clampSeedanceDurationSec(input.modelId, desired);
     return {
       providerDurationSec: bucket,
       bucketNote: bucket > desired + 0.05 ? `即梦按 ${bucket}s 整数档出片，回片采用时将按 ${desired}s 自动落出点` : null,
@@ -53,6 +55,10 @@ export function resolveProviderLegalVideoDuration(input: {
       bucketNote: bucket > desired + 0.05 ? `Gemini 按 ${bucket}s 整数档出片，回片采用时将按 ${desired}s 自动落出点` : null,
     };
   }
+  if (input.protocol === "xai-official") {
+    const bucket = Math.ceil(desired);
+    return { providerDurationSec: bucket, bucketNote: bucket > 15 ? "xAI 最长 15 秒，请调整时长。" : null };
+  }
   if (input.protocol === "oauth-grok") {
     const bucket = Math.max(1, Math.min(15, Math.ceil(desired)));
     return { providerDurationSec: bucket, bucketNote: null };
@@ -65,7 +71,7 @@ export type VideoQualityTierSpec = {
   nativeDraftSupported: boolean;
   seedanceResolution?: "480p" | "720p" | "1080p";
   klingMode?: "std" | "pro";
-  pricingResolution?: "480p" | "720p" | "1080p";
+  pricingResolution?: "360p" | "480p" | "720p" | "1080p";
   notice: string | null;
 };
 
@@ -79,6 +85,18 @@ export function resolveVideoQualityTierSpec(input: {
   tier: VideoQualityTier;
 }): VideoQualityTierSpec {
   const tier = input.tier;
+  if (input.protocol === "xai-official") {
+    return { tier, nativeDraftSupported: true, pricingResolution: tier === "draft" ? "480p" : "720p",
+      notice: tier === "draft" ? "xAI 草稿请求 480p，API 独立计费。" : "xAI 请求 720p，API 独立计费。" };
+  }
+  if (input.protocol === "gemini-official" && input.modelId === "gemini-omni-1.2-flash") {
+    return {
+      tier,
+      nativeDraftSupported: true,
+      pricingResolution: tier === "draft" ? "360p" : "720p",
+      notice: tier === "draft" ? "Omni 草稿将请求 360p。费用按 Google 实际用量计算。" : null,
+    };
+  }
   if (input.protocol === "seedance-video") {
     return {
       tier,
@@ -165,16 +183,21 @@ export function computeAutoTrimOnVideoAdoption(input: {
   return null;
 }
 
-export function isDraftVideoTake(
-  take: { providerInfo?: string; width?: number | null; height?: number | null } | null | undefined,
-): boolean {
-  if (!take) return false;
-  if (/\[tier:draft\]/i.test(take.providerInfo ?? "")) return true;
-  if (typeof take.height === "number" && take.height > 0 && take.height <= 540) {
-    if (typeof take.width === "number" && take.width > 0) {
-      return Math.min(take.width, take.height) <= 540;
-    }
-    return true;
+type TierEvidence = { jobId?: string | null; providerInfo?: string; width?: number | null; height?: number | null };
+
+export function describeVideoTier(take: TierEvidence | null | undefined, jobTier?: VideoQualityTier) {
+  if (!take) return { draft: false, label: "无采用视频" };
+  const tag = take.providerInfo?.trim().match(/\[tier:(draft|final)\]$/i)?.[1]?.toLowerCase();
+  if (take.jobId) {
+    if (!jobTier || (tag && tag !== jobTier)) return { draft: false, label: "原任务档位缺失或冲突，不列入升档" };
+    return { draft: jobTier === "draft", label: (jobTier === "draft" ? "样片任务 " : "正式任务 ") + take.jobId };
   }
-  return false;
+  if (tag) return { draft: tag === "draft", label: tag === "draft" ? "任务标记为样片" : "任务标记为正式档" };
+  const shortSide = Math.min(take.width ?? 0, take.height ?? 0);
+  return { draft: false, label: shortSide > 0 && shortSide <= 540
+    ? "短边 " + shortSide + "px，低清但无样片凭据，不列入升档" : "无明确档位，不列入升档" };
+}
+
+export function isDraftVideoTake(take: TierEvidence | null | undefined, jobTier?: VideoQualityTier): boolean {
+  return describeVideoTier(take, jobTier).draft;
 }

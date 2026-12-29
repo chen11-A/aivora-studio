@@ -1,0 +1,249 @@
+{
+  "source": "f55645ec8fed903ec36ec34addbe219e6d080122",
+  "root": "m6-fix-791a37c3",
+  "unit": "case by relative path and full name",
+  "archive": "local only",
+  "shards": [
+    {
+      "group": "s00",
+      "sha256": "3aff474685be9acc11ef8893deedcd3884a0ccf8d5c0e35f8fd2bad2394eb7d2",
+      "files": 40,
+      "passed": 165,
+      "failed": 1,
+      "remaining": 0,
+      "success": false
+    },
+    {
+      "group": "s01",
+      "sha256": "bb833dd70953c16f7059f4dd694b38e6fbdcbf37ecd0180d521256b8311257ca",
+      "files": 40,
+      "passed": 128,
+      "failed": 2,
+      "remaining": 0,
+      "success": false
+    },
+    {
+      "group": "s02",
+      "sha256": "5a09ad33c7f322df00619fc8c99d0187a7b4f3ecd3bdcb7c30543e1d8de0076f",
+      "files": 40,
+      "passed": 129,
+      "failed": 2,
+      "remaining": 0,
+      "success": false
+    },
+    {
+      "group": "s03",
+      "sha256": "5e219c3e43bc9bf4e62a5fd3c61f072717dd57bf44d70f9e12744efa125f5f14",
+      "files": 40,
+      "passed": 133,
+      "failed": 0,
+      "remaining": 0,
+      "success": true
+    },
+    {
+      "group": "s04",
+      "sha256": "0670378f34717e07da797674646cfa39b1aa0bc0f3e5422f1bdde3838001b1fe",
+      "files": 40,
+      "passed": 168,
+      "failed": 1,
+      "remaining": 0,
+      "success": false
+    },
+    {
+      "group": "s05a",
+      "sha256": "dd659159a94530da1678106dabd2ee85545b891bb38c30d0a2e552b6bdb2c922",
+      "files": 20,
+      "passed": 76,
+      "failed": 0,
+      "remaining": 0,
+      "success": true
+    },
+    {
+      "group": "s05ba",
+      "sha256": "df576a8d264acbf82646f6d921658ebb415750ecba40ffa1a7e16b06089b28dd",
+      "files": 10,
+      "passed": 58,
+      "failed": 0,
+      "remaining": 0,
+      "success": true
+    },
+    {
+      "group": "s05bba",
+      "sha256": "134837439adcc7cd89831fe33f7ab5fce50c500d656a56a4f3faa1d749254956",
+      "files": 5,
+      "passed": 21,
+      "failed": 1,
+      "remaining": 0,
+      "success": false
+    },
+    {
+      "group": "s05bbba",
+      "sha256": "23377c0a7d6d87dd3397474f406e3960023c2ef68671f2dad07aed7287f61be2",
+      "files": 2,
+      "passed": 7,
+      "failed": 0,
+      "remaining": 0,
+      "success": true
+    },
+    {
+      "group": "s05bbbba",
+      "sha256": "7946919fc7080de9ab8c3555450c6c91a3970e00bb61743a1a679341016ef6ee",
+      "files": 1,
+      "passed": 6,
+      "failed": 0,
+      "remaining": 0,
+      "success": true
+    },
+    {
+      "group": "s05bbbbbb",
+      "sha256": "acecd13d05ee8b377daadc1271ac529fea462c70d2472b8a4b73e59dc38c7eae",
+      "files": 1,
+      "passed": 1,
+      "failed": 0,
+      "remaining": 0,
+      "success": true
+    },
+    {
+      "group": "s06",
+      "sha256": "fc7ddbc2933c552d62019e454e0f57f6b62f22ff599a1eb166aabd68a1db5904",
+      "files": 40,
+      "passed": 171,
+      "failed": 0,
+      "remaining": 0,
+      "success": true
+    },
+    {
+      "group": "s07",
+      "sha256": "f305a158bcf9e56150be6c55436b985023d90af4fb0371a211a1f0e8ca1f9f61",
+      "files": 40,
+      "passed": 160,
+      "failed": 0,
+      "remaining": 0,
+      "success": true
+    },
+    {
+      "group": "s08",
+      "sha256": "4e6a7096c779bc441dc8238381c6d27115f5c9344e3f64c94cda4f36e738433a",
+      "files": 40,
+      "passed": 149,
+      "failed": 0,
+      "remaining": 0,
+      "success": true
+    },
+    {
+      "group": "s09",
+      "sha256": "4c5e816ab494f95938894c96d311a3d2bd34b8dd71f0a7c8ab63c318016d170c",
+      "files": 40,
+      "passed": 139,
+      "failed": 0,
+      "remaining": 0,
+      "success": true
+    },
+    {
+      "group": "s10",
+      "sha256": "f1d3cf1bf3c977784414bf8af911a0a7f7d67dd34550de9fe8db60be5ba8208c",
+      "files": 14,
+      "passed": 39,
+      "failed": 0,
+      "remaining": 0,
+      "success": true
+    }
+  ],
+  "exceptions": {
+    "v288-duel-and-seam-gate.test.ts": [
+      "duelone0.json",
+      "duelcase1.json",
+      "duelone1.log"
+    ]
+  },
+  "totals": {
+    "files": 414,
+    "passed": 1552,
+    "failed": 7,
+    "interrupted": 1,
+    "original217": [
+      209,
+      7,
+      1
+    ]
+  },
+  "pendingOnly": {
+    "patchSHA256": "287eeeaef7d2d68cf7530294fd6294100e035d608535283a6a405a5677e47dc6",
+    "isolatedPass": 30,
+    "signedOff": false
+  },
+  "sha256": {
+    "rc2-f55645ec/all.log": "fd47be5744da90b843adb4cefb84c30822c52e986f6d819fe6e95a3bacfedbea",
+    "rc2-f55645ec/all-retry.log": "0c6120ea4785e295d7c999419515c35d5f12cbaf22fb9ac4db39e8d8caed3cc1",
+    "rc2-f55645ec/source-status.jsonl": "a042a78fadec50d1026675b65126dfcff60fe6c420d711f65fbde906199b45cb",
+    "rc2-f55645ec/ui-status.jsonl": "39f52acf264bf9db8cbee4f521f402a88b2e76fa3a43164e3d81726f0152184a",
+    "rc2-f55645ec/node-tsc.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "rc2-f55645ec/web-tsc.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "rc2-f55645ec/eslint.log": "9220c6bf2681a3da7e2b6e68f49ea9e6f7287e0264b4e03e8e1bd2a7e40c52b2",
+    "rc2-f55645ec/p0.log": "dee93f3106e8d21c345173c0cb5f6c1aacf41bdd34c21ea4d9474fa2481bfba4",
+    "rc2-f55645ec/layout.log": "35607df6db0cac864fcee2d4121df1defeaca319f74607aba22f7edfaefe79f5",
+    "rc2-f55645ec/funding.log": "0e59b9042a9d60f12d0f117c6235697f54ad7284b0f94e492d72b5d9db55309e",
+    "rc2-f55645ec/desktop.log": "3653673faba5027e4beaeafbb2b6476b28b200fdfba229959bcccd1aef5a2c60",
+    "rc2-f55645ec/packed.log": "c72082d7713b78ff3aaab0eb80116585b291589488ba8b6b83be592291ee8c6b",
+    "rc2-f55645ec/packed-6ItMnf/result.json": "c490ef5aad46941e3ade29f60db192293f907234aaa23c01165e334a227f2cf4",
+    "rc2-f55645ec/trim/cache-migration.json": "182db0088315cf17f34170995ba3c5a142e1e0b19a6f7aa7e4627778812416b3",
+    "rc2-f55645ec/shards.log": "8138dcaf8c4a7ac322e568efe1dc362b2efd44db943f73227fc76d0240b36d5e",
+    "rc2-f55645ec/split/files.txt": "20c9b56e79a45ab26b23f21252fe9c6d021e44ec6a6bac8146726791bce2bf9f",
+    "rc2-f55645ec/split/combined-index.json": "74105b5236c31d3676c15d2bcf6ca2b14288eacad767d53d45157d7f98743f9e",
+    "rc2-f55645ec/duel.log": "6e60ceb49511a0e0f5ca59bae4509141f1bc84ba4c1a5ef02dfbd8afa78e3998",
+    "rc2-f55645ec/duelone0.json": "4d13b3d85117b184776b897617b9cc2e6d8f49749f02099f764b65a72ba21fc2",
+    "rc2-f55645ec/duelcase1.json": "2e06813057a9b1d186428a335fa0c1f4475f29876e39ab72faa1fb23fe102556",
+    "rc2-f55645ec/duelone1.log": "07784e39d85f5f249c9f11791e76c01a59d7ad2d228140a8f4a432713575ca4f",
+    "rc2-f55645ec/duelasync.log": "432913dadabdeac23e254f2cc4ddf045147933435c09ef06af63c231ab9d1a15",
+    "rc2-f55645ec/steps.txt": "026d8ad3dfa1f2aa9da7964947ddedd4e83c6fc008206ebf898699dea80f9804",
+    "rc2-f55645ec/overlay-7.log": "78e783caafd8836b3cc3b71d31dafe149539e68fa29cf414018ee598ad15530d",
+    "rc2-f55645ec/overlay-7lf.json": "2e15c3cda7fd33b829eef8e1d989ba8f74847bb3332cdbd30b77f8b2b28d9cc7",
+    "rc2-f55645ec/overlay-7lf.log": "4d8479a7e027f6e33fd626445beee516582140ae6417b75930a23ee77b3fef06",
+    "rc2-f55645ec/vaultinfo.log": "1969614a9bf146eac5518d2b4707d4bd3d25c8ba9d43e025cda7143d9bc8e6c1",
+    "rc2-f55645ec/vaultnext.log": "b311d5d1242d1b05fe88f62f632d3b7b05a171f8c3eee7b3af0c03b75dedbbd9",
+    "rc2-f55645ec/qilin.log": "9184855db91c333c8c079b2477331aa6d485c6a2ecc005a82ad0f205fede5f8c",
+    "build1.log": "ca958d7fe417931dbdfeb6730104b4ad45e72bdbee256395c6c93ede20a5bab8",
+    "shards62.py": "29a1d2a548dd5aac4717322432ce831ce87e660208976af5f1acd29ae3987c69",
+    "index62.py": "eb7dbef788ba89edaf97a635ac76de7157a519cf7618f67c06697be042410e63",
+    "lint-isolated.txt": "baa6c8533e082210991c01036c46fbbd60d2a47baa67f16bd537bbf12cb2578d",
+    "next-diagnostic.patch": "9c9f34b6e22f42e51c60af10fd2144d3edd03b702fb350ed30da0016d5e350f5",
+    "installer/RC2-f55645ec.md": "005ae1fa8c39c5b38b7c60d18ae1c2a4830e499f5701abdcdfb59de80b2fb42d",
+    "installer/run-rc2-f55645ec-0_imf46y/result.json": "b13ee5cf0c5e7dbc94b1174f46debeabce5965bc62fe9d0f923fe73501679cdc",
+    "installer/verify-rc2-f55645ec-y3vf15cm/result.json": "3a42a11aea408f4915982d420980c8df2d2cd51a24024c1b7e9dcca096f508cc",
+    "about/evidence-4RDqzj/result.json": "caf473d654b040bbefd99108458dacb3047829423f4da939eb873a1df2328441",
+    "followup-ui/README.md": "a01ff4ebea5f5bbb522225dffcc296205f71b829007956720bbfe75d1da43342",
+    "followup-jobs/READY.md": "aaf03d32b67c6e0f2ac7da63034df4495f9533b9a6b73ceef5f62002327efa11",
+    "followup-media/README.md": "4a4a586752df6a069f34ee16c334bb0d295aea4a71dfc53ed6bf499c60100301",
+    "followup-media/cropped/README.md": "4b53b4a5a58d5a5e83a801052a5c8c7f38c58b8427dc490d04d9c40b304504cc",
+    "followup-media/signals.json": "30d4e6029523bba778d7cd7f868287cce081aefe27719a9aef66cc5f85f774da",
+    "followup-media/actual.json": "62b697f0765fa4c5162edad330c31c5640f552aeae8ff2f801ee587a21d07d1d",
+    "followup-crash/fork-13032.jsonl": "bacc82d8e8aab7d81c860b2f4235a96b7be4c788ae3bb559620f81b3069c0736",
+    "followup-crash/fork-16908.jsonl": "a2f6e74d5b1eb0f915da543acd6b6830dbb6f915aa611333f59f09b19d7aeaf3",
+    "followup-crash/fork-19276.jsonl": "9e71483532809599427523045e0bdd23560abbbc12734353ca5e8e0b7e3610a2",
+    "followup-crash/fork-26924.jsonl": "b5c8494c781d3c043f89931c93dc80ceeb5f30ae50193886709fbe43229e283b",
+    "followup-crash/fork-32516.jsonl": "c8e9e1795087f37625fa3b82150aaf488205f8e31d4d098105115510533aea51",
+    "rc2-f55645ec/split/s00.log": "fe546927c939b5c48ceee93b0a79df06329981a57327b03aefa56e85de589a24",
+    "rc2-f55645ec/split/s01.log": "78bc91aca6fd0ea3f7588e4e42d3bafc25e55a81c42a16b0e0746b5540a1d367",
+    "rc2-f55645ec/split/s02.log": "a41d52a81fc6e0fbbc158272e448895504cf7326fd3f5472f15ed5efb21bd39a",
+    "rc2-f55645ec/split/s03.log": "c7d0cd24aa1b7d8ebe5f924e45fb6becb80f527ae655a81c16cd7ee7570366b6",
+    "rc2-f55645ec/split/s04.log": "b642c52c8351ca58b823d94c61d5a825df37f0e0601670cd9dc710fc3a037f6b",
+    "rc2-f55645ec/split/s05.log": "b1427e467e10f377afbc2f6dc8d08861885fb1ec86ebe5fbce970111cd2d794b",
+    "rc2-f55645ec/split/s05a.log": "3b854262a9d29bdab4dfc91116eff41601c9b6ba4af0d5f62271a371a0002b94",
+    "rc2-f55645ec/split/s05b.log": "9162d0278cf342dbca0c4d6daae4307a09785d135b2975c6a562445b66f6d567",
+    "rc2-f55645ec/split/s05ba.log": "dd97fd57325b5bcbdbad66b36955dbc35d51c33bc0b62e27f680a081dc3c8705",
+    "rc2-f55645ec/split/s05bb.log": "e85efc3da6100d7d074d77017669833d7990628aff9a1c1370c9f3fdf9822f98",
+    "rc2-f55645ec/split/s05bba.log": "65d87fe90f7877fc0a4ee21366f9e00e9b4d57e2afabdcec791d20e274dee169",
+    "rc2-f55645ec/split/s05bbb.log": "fddf9a9ee0be295fb56ab9830d792df2542b7046f3df97fa057b314ebe50a4f4",
+    "rc2-f55645ec/split/s05bbba.log": "20feb0caaa1738a1cd363917c1a7ab6c4dd0687cf0b99eb1663e860c6aecf81a",
+    "rc2-f55645ec/split/s05bbbb.log": "54b96ae27fee442ebbba3665255dee51efab4015afe437a01344c8ecefbcc723",
+    "rc2-f55645ec/split/s05bbbba.log": "f371c8496043b5bd649630b96b4134eb76316ca1fa48a0dd0edcd8d5d70aa1ba",
+    "rc2-f55645ec/split/s05bbbbb.log": "83ccbde34de3987ea0e693e1e3a010cc212f550bed30348c198aeb9bd1e406fe",
+    "rc2-f55645ec/split/s05bbbbba.log": "e7c66a8fa4908d4f2cfd6ebc66b3ba43ef8f3cc6f60ce79ac646002cb16873fd",
+    "rc2-f55645ec/split/s05bbbbbb.log": "8db97468788ce447b6178e2b657aa3bf7f5267f0ef3ffa7b5c4df4e1fc4bf750",
+    "rc2-f55645ec/split/s06.log": "9fdbbe324fcbf15f03dcc0d23646202c8f25c5cc30ef7ce6567fd1afb7247141",
+    "rc2-f55645ec/split/s07.log": "a22feffef0ab9d1b40fbd8e45c4f93679c6afacd21b317b44eb71f7252bc3733",
+    "rc2-f55645ec/split/s08.log": "e57e8751f019c86d5d3672a25869ea27fac415ca8aabdf9d63de0e219648a9f3",
+    "rc2-f55645ec/split/s09.log": "6fca9eb5d5c1795f9b598883b544363fc50ef993b3acbe914cf2f19dcc096d78",
+    "rc2-f55645ec/split/s10.log": "55b791d1dac44a7dab0c6cc4fea3fd15546582ddea5f99f3a68db719f7a1c16c"
+  }
+}

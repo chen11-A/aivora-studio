@@ -1,3 +1,5 @@
+import { suppressFaceDirection } from "./prompt-compiler-focus";
+
 /**
  * Prompt Inversion Distillation & CLEAN_GRID storyboard prompt builder:
  * - Upstream first-frame image prompts carry rich static visual DNA (appearance, wardrobe, lighting).
@@ -30,7 +32,43 @@ export function distillMotionOnlyVideoPrompt(params: {
   return [
     motionCore,
     `${cam}${dur ? `，${dur}` : ""}`,
-    "保持首帧角色五官、服饰与场景光影完全一致，仅执行上述动作与运镜。",
+    suppressFaceDirection(raw)
+      ? "延续首帧可见主体的位置、遮挡关系与光影，只执行指定动作与运镜。"
+      : "保持首帧角色五官、服饰与场景光影完全一致，仅执行上述动作与运镜。",
+  ]
+    .filter(Boolean)
+    .join("；");
+}
+
+/**
+ * Mode-specific prompt builder for `first_last` bridging (v3.2 P0-2):
+ * Focuses strictly on the continuous physical transition path from the locked start frame to the
+ * locked end frame, explicitly discouraging morphing / crossfade shortcuts.
+ */
+export function compileFirstLastBridgePrompt(params: {
+  visualPrompt: string;
+  openingState?: string;
+  endingState?: string;
+  cameraMove?: string;
+  durationSec?: number;
+}): string {
+  const raw = params.visualPrompt.trim();
+  const stripped = raw
+    .replace(STATIC_APPEARANCE_CLAUSES, "")
+    .replace(/[，,；;]{2,}/g, "，")
+    .replace(/^[，,；;、\s]+|[，,；;、\s]+$/g, "")
+    .trim();
+  const motionCore = stripped.length >= 6 ? stripped : raw;
+  const cam = params.cameraMove && params.cameraMove !== "固定" ? `镜头${params.cameraMove}` : "固定机位";
+  const dur = params.durationSec ? `在 ${params.durationSec}s 内` : "";
+  const stateLine =
+    params.openingState?.trim() && params.endingState?.trim()
+      ? `从「${params.openingState.trim()}」自然连续过渡到「${params.endingState.trim()}」`
+      : "";
+  return [
+    `[首尾帧物理桥接] ${cam}${dur ? `，${dur}` : ""}完成连续物理运动：${motionCore}`,
+    stateLine,
+    "首尾帧之间必须通过真实肢体位移与物体因果运动衔接，保持背景透视与光影连续，禁止画面交叉淡化、叠化或瞬间跳切。",
   ]
     .filter(Boolean)
     .join("；");

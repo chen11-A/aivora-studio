@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { previewTransitions } from "@shared/batch-transitions";
+import { TransitionReview } from "./TransitionReview";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveEffectiveSpeechTake, resolvePreviewVisualTake } from "@shared/media-selection";
 import type { SeamContinuityAudit } from "@shared/seam-continuity-audit";
 import type {
@@ -34,8 +36,9 @@ function fmtTime(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${tenth}`;
 }
 
-export function EditorTimeline(props: {
+export const EditorTimeline = memo(function EditorTimeline(props: {
   projectId: string;
+  stepFps?: number;
   shots: Shot[];
   takes: Take[];
   segments: TimelineSegment[];
@@ -55,6 +58,7 @@ export function EditorTimeline(props: {
   srtRippleEnabled?: boolean;
   onToggleSrtRipple?: () => void;
   onResizeHeightDelta?: (deltaY: number) => void;
+  heightPx?: number;
   onSelectBgmCue?: (cueId: string) => void;
   onSelectClipShot?: (shotId: string) => void;
   onTrimShot?: (shotId: string, trimInSec: number, trimOutSec: number) => void;
@@ -95,6 +99,7 @@ export function EditorTimeline(props: {
     srtRippleEnabled = false,
     onToggleSrtRipple,
     onResizeHeightDelta,
+    heightPx = 236,
     onSelectBgmCue,
     onSelectClipShot,
     onTrimShot,
@@ -124,7 +129,14 @@ export function EditorTimeline(props: {
     dragged: false,
   });
   const [scrubbing, setScrubbing] = useState(false);
-  const [zoom, setZoom] = useState(1);
+  const zoomKey = `aivora.timeline-zoom.v1.${projectId}.${props.shots[0]?.episodeId ?? "empty"}`;
+  const readZoom = (key: string) => { try { const value = Number(localStorage.getItem(key)); return value >= 0.25 && value <= 3 ? value : 1; } catch { return 1; } };
+  const [zoom, setZoom] = useState(() => readZoom(zoomKey));
+  const zoomKeyRef = useRef(zoomKey);
+  useEffect(() => {
+    if (zoomKeyRef.current !== zoomKey) { zoomKeyRef.current = zoomKey; setZoom(readZoom(zoomKey)); return; }
+    try { localStorage.setItem(zoomKey, String(zoom)); } catch { /* storage may be unavailable */ }
+  }, [zoomKey, zoom]);
   const [pendingScrollLeft, setPendingScrollLeft] = useState<number | null>(null);
   const [trimHint, setTrimHint] = useState<string | null>(null);
   const [selectedShotIds, setSelectedShotIds] = useState<Set<string>>(() => new Set());
@@ -133,7 +145,8 @@ export function EditorTimeline(props: {
   const redoCount = useEditHistoryStore((s) => s.redoStack.length);
   const undo = useEditHistoryStore((s) => s.undo);
   const redo = useEditHistoryStore((s) => s.redo);
-  const editShot = useStudioStore((s) => s.editShot);
+  const [review, setReview] = useState<ReturnType<typeof previewTransitions> | null>(null);
+  useEffect(() => { setReview(null); setSelectedShotIds(new Set()); }, [zoomKey]);
   const showToast = useStudioStore((s) => s.showToast);
 
   const { layouts, trackTotalWidth, pxPerSec } = useMemo(
@@ -146,6 +159,7 @@ export function EditorTimeline(props: {
     layouts,
     playheadElRef,
     smpteElRef,
+    stepFps: props.stepFps,
     scrollContainerRef,
   });
 
@@ -253,26 +267,33 @@ export function EditorTimeline(props: {
     setZoom(Number(Math.max(0.25, Math.min(3, idealZoom)).toFixed(2)));
   }
 
-  function handleClipClick(shotId: string, additive: boolean) {
-    onSelectClipShot?.(shotId);
+  const clipClickDepsRef = useRef({ onSeekTime, onSelectClipShot });
+  clipClickDepsRef.current = { onSeekTime, onSelectClipShot };
+  const handleClipClick = useCallback((shotId: string, additive: boolean, timeSec: number) => {
+    const { onSeekTime: seek, onSelectClipShot: selectShot } = clipClickDepsRef.current;
     if (!additive) {
+      seek(timeSec, "instant");
+      selectShot?.(shotId);
       setSelectedShotIds((prev) => (prev.size > 0 ? new Set() : prev));
       return;
     }
+    selectShot?.(shotId);
     setSelectedShotIds((prev) => {
       const next = new Set(prev);
       if (next.has(shotId)) next.delete(shotId);
       else next.add(shotId);
       return next;
     });
-  }
+  }, []);
 
   function applyBatchTransition(seamTransitionType: NonNullable<Shot["seamTransitionType"]>) {
     if (selectedShotIds.size === 0) return;
-    for (const shotId of selectedShotIds) {
-      editShot({ shotId, seamTransitionType });
+    const { workspace, activeEpisodeId } = useStudioStore.getState();
+    if (!workspace || !activeEpisodeId || workspace.project.id !== projectId || props.shots[0]?.episodeId !== activeEpisodeId) {
+      showToast("当前分集已变化，请重新选镜。");
+      return;
     }
-    showToast(`已对选中的 ${selectedShotIds.size} 个镜头批量应用转场`);
+    setReview(previewTransitions(workspace, activeEpisodeId, selectedShotIds, seamTransitionType));
   }
 
   const useInstantPlayhead = scrubbing || playing || seekMotion === "instant";
@@ -285,9 +306,17 @@ export function EditorTimeline(props: {
       {onResizeHeightDelta && (
         <div
           role="separator"
+          tabIndex={0}
+          aria-label="时间轴高度"
           aria-orientation="horizontal"
+          aria-valuemin={196} aria-valuemax={360} aria-valuenow={heightPx}
           data-testid="timeline-height-resizer"
           title="上下拖拽调节时间轴高度"
+          onKeyDown={(e) => {
+            const delta = e.key === "ArrowUp" ? 12 : e.key === "ArrowDown" ? -12 : e.key === "Home" ? 196 - heightPx : e.key === "End" ? 360 - heightPx : null;
+            if (delta !== null) { e.preventDefault(); e.stopPropagation(); onResizeHeightDelta(delta); }
+          }}
+          onDoubleClick={() => onResizeHeightDelta(236 - heightPx)}
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId);
             heightDragRef.current = e.clientY;
@@ -309,6 +338,9 @@ export function EditorTimeline(props: {
           className="absolute top-0 left-0 right-0 h-1.5 cursor-row-resize hover:bg-[var(--accent-primary)]/40 z-30"
         />
       )}
+
+      {review && <TransitionReview preview={review} close={() => setReview(null)}
+        saved={() => { setReview(null); setSelectedShotIds(new Set()); }} />}
 
       <EditorTimelineToolbar
         zoom={zoom}
@@ -367,10 +399,11 @@ export function EditorTimeline(props: {
             </div>
           )}
 
-          <TimelineTimecodeRuler
+          <TimelineTimecodeRuler stepFps={props.stepFps}
             totalSec={totalSec}
             pxPerSec={pxPerSec}
             playheadSec={playheadSec}
+            playing={playing}
             shuttleSpeed={shuttleSpeed}
             smpteElRef={smpteElRef}
           />
@@ -416,4 +449,11 @@ export function EditorTimeline(props: {
       </div>
     </section>
   );
-}
+}, (prev, next) => {
+  const skipPlayhead = Boolean(prev.playing && next.playing && prev.clockBus && prev.clockBus === next.clockBus);
+  for (const key of Object.keys(next) as Array<keyof typeof next>) {
+    if (key === "playheadSec" && skipPlayhead) continue;
+    if (!Object.is(prev[key], next[key])) return false;
+  }
+  return true;
+});

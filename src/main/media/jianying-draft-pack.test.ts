@@ -6,6 +6,7 @@ import { recordSuccessfulTakeInDb } from "../jobs/job-persistence";
 import { saveEpisodeBgmCues } from "../storage/bgm-cues-store";
 import { ProjectStore } from "../storage/project-store";
 import { exportJianyingDraftBundle } from "./jianying-exporter";
+import { sha256FileSyncChunked } from "../storage/cas-file";
 
 const tempDirs: string[] = [];
 
@@ -40,7 +41,7 @@ describe("M4 5-track microsecond-closed Jianying Pro draft bundle exporter", () 
         projectId,
         shotId: s1!.id,
         kind: "video",
-        media: { mediaPath: "assets/v1.mp4", mediaSha256: "sha_v1" },
+        media: { mediaPath: "assets/v1.mp4", mediaSha256: sha256FileSyncChunked(path.join(projDir, "assets", "v1.mp4")) },
         promptSnapshot: "p1",
         providerInfo: "Seedance",
         durationSec: 4.0,

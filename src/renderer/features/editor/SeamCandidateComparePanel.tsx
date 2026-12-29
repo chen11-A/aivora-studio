@@ -1,3 +1,5 @@
+import { computeEpisodeExportSnapshotDigest } from "@shared/studio-truth";
+import { assertVideoAdoption } from "../../lib/candidate-review";
 import { useState } from "react";
 import { AlertTriangle, Check, CheckCircle2, Eye, FolderSearch, Loader2 } from "lucide-react";
 import { EPISODE_SUBTITLE_CLOCK_FIXED } from "@shared/episode-subtitle-track";
@@ -8,8 +10,9 @@ import type {
   SeamRepairPlacement,
   SeamTimelineImpact,
 } from "@shared/types/seam-continuation";
-import { useStudioStore } from "../../store/useStudioStore";
+import { flushPendingSaves, isCurrentStudioSession, studioSessionToken, useStudioStore } from "../../store/useStudioStore";
 import { getDesktopClient } from "../../lib/desktop-client";
+import { SeamSynchronizedCompare } from "./SeamSynchronizedCompare";
 
 const STATUS_BADGE: Record<SeamContinuationCandidate["status"], { label: string; cls: string }> = {
   packed_awaiting_manual_flow: {
@@ -74,9 +77,14 @@ export function SeamCandidateComparePanel(props: {
   const [keepOriginalAudio, setKeepOriginalAudio] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const snapshot = useStudioStore(s => s.workspace && s.workspace.project.id === projectId
+    ? computeEpisodeExportSnapshotDigest(s.workspace, episodeId) : "");
+  const previewKey = (cand: SeamContinuationCandidate) =>
+    JSON.stringify([projectId, episodeId, prevShotId, nextShotId, snapshot, keepOriginalAudio, cand]);
   if (candidates.length === 0) return null;
 
   async function handleCompare(cand: SeamContinuationCandidate) {
+    const session = studioSessionToken();
     setErrorMsg(null);
     setComparingId(cand.id);
     try {
@@ -88,10 +96,11 @@ export function SeamCandidateComparePanel(props: {
         candidateId: cand.id,
         keepOriginalAudio,
       });
+      if (!isCurrentStudioSession(session, projectId)) return;
       if (!res.ok) {
         setErrorMsg(res.message);
       } else {
-        setCompareResultById((prev) => ({ ...prev, [cand.id]: res }));
+        setCompareResultById((prev) => ({ ...prev, [previewKey(cand)]: res }));
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "双边对比预览失败");
@@ -100,7 +109,32 @@ export function SeamCandidateComparePanel(props: {
     }
   }
 
+  async function handleDecision(candidateId: string, reject = false) {
+    if (reject && !window.confirm("拒绝此候选及作品内同内容版本？将保留文件和历史，拒绝后不能再采用。")) return;
+    const session = studioSessionToken();
+    setErrorMsg(null);
+    setAdoptingId(candidateId);
+    try {
+      if (!await flushPendingSaves()) return setErrorMsg("请先保存未写入的修改");
+      if (!isCurrentStudioSession(session, projectId)) return;
+      const res = reject
+        ? await client.rejectSeamCandidate({ projectId, episodeId, nextShotId, candidateId })
+        : await client.undoSeamAdoption({ projectId, episodeId, candidateId });
+      if (!isCurrentStudioSession(session, projectId)) return;
+      if (!res.ok || !res.workspace) return setErrorMsg(res.message);
+      setPendingInsertCandId(null);
+      setPendingImpact(null);
+      setCompareResultById({});
+      onWorkspaceUpdated(res.workspace, res.message);
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : "更新接缝候选失败");
+    } finally {
+      setAdoptingId(null);
+    }
+  }
+
   async function handleAdopt(cand: SeamContinuationCandidate, confirmShift = false) {
+    const session = studioSessionToken();
     setErrorMsg(null);
     if (cand.placement === "insert_between" && !confirmShift) {
       const impact = timelineImpactByPlacement.insert_between;
@@ -111,7 +145,19 @@ export function SeamCandidateComparePanel(props: {
     }
     setAdoptingId(cand.id);
     try {
+      await flushPendingSaves();
+      if (!isCurrentStudioSession(session, projectId)) return;
       const isReplace = cand.placement === "replace_next" || cand.placement === "replace_prev";
+      if (isReplace) {
+        const ws = useStudioStore.getState().workspace;
+        const shotId = cand.placement === "replace_prev" ? cand.prevShotId : nextShotId;
+        // Older seam records resolve to the newest matching video in the main process.
+        const takeId = cand.candidateTakeId ?? (cand.mediaSha256 && ws?.takes
+          .filter(t => t.shotId === shotId && t.kind === "video" &&
+            (t.mediaSha256 === cand.mediaSha256 || t.mediaPath === cand.mediaPath))
+          .sort((a, b) => b.versionNumber - a.versionNumber)[0]?.id);
+        if (takeId) assertVideoAdoption(ws, projectId, shotId, takeId);
+      }
       const res = await client.adoptSeamCandidate({
         projectId,
         episodeId,
@@ -121,6 +167,7 @@ export function SeamCandidateComparePanel(props: {
         confirmTimelineShift: confirmShift,
         shiftEpisodeSubtitles: !subtitleCutMode && shiftSubtitles,
       });
+      if (!isCurrentStudioSession(session, projectId)) return;
       if (res.requiresShiftConfirmation && res.impact) {
         setPendingInsertCandId(cand.id);
         setPendingImpact(res.impact);
@@ -147,7 +194,7 @@ export function SeamCandidateComparePanel(props: {
         <span className="text-[12px] font-semibold text-[var(--text-primary)]">
           接缝候选与双边对比（共 {candidates.length} 条）
         </span>
-        <span className="text-[10px] text-[var(--text-muted)]">仅点「采用」才局部替换，原定稿默认保留</span>
+        <span className="text-[10px] text-[var(--text-muted)]">仅点「采用」才局部替换；播放一侧会暂停其他对比视频</span>
       </div>
 
       {errorMsg && (
@@ -159,7 +206,7 @@ export function SeamCandidateComparePanel(props: {
       <div className="flex flex-col gap-2">
         {candidates.map((cand) => {
           const badge = STATUS_BADGE[cand.status];
-          const preview = compareResultById[cand.id];
+          const preview = compareResultById[previewKey(cand)];
           const hasVideo = Boolean(cand.mediaPath);
           const isPendingShift = pendingInsertCandId === cand.id;
           return (
@@ -170,6 +217,9 @@ export function SeamCandidateComparePanel(props: {
                     {badge.label}
                   </span>
                   <span className="text-[var(--text-secondary)] font-medium">{PLACEMENT_LABEL[cand.placement]}</span>
+                  {cand.status === "packed_awaiting_manual_flow" && !cand.dropDir && (
+                    <span className="text-[var(--text-muted)]">原接缝包目录未绑定，请重新导出接缝包或手动导入回片</span>
+                  )}
                   {cand.durationSec && <span className="text-[var(--text-muted)] tabular-nums">{cand.durationSec.toFixed(1)}s</span>}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -211,16 +261,38 @@ export function SeamCandidateComparePanel(props: {
                       <span>只换画面，保留原声</span>
                     </label>
                   )}
-                  {hasVideo && (
+                  {hasVideo && cand.status === "returned_candidate" && (
+                    <button
+                      type="button"
+                      data-testid={`btn-reject-seam-${cand.id}`}
+                      disabled={adoptingId !== null}
+                      onClick={() => void handleDecision(cand.id, true)}
+                      className="btn-secondary h-6 px-2 text-[10px]"
+                    >
+                      拒绝候选
+                    </button>
+                  )}
+                  {cand.status === "adopted" && (
+                    <button
+                      type="button"
+                      data-testid={`btn-undo-seam-${cand.id}`}
+                      disabled={adoptingId !== null}
+                      onClick={() => void handleDecision(cand.id)}
+                      className="btn-secondary h-6 px-2 text-[10px]"
+                    >
+                      撤销采用
+                    </button>
+                  )}
+                  {hasVideo && cand.status === "returned_candidate" && (
                     <button
                       type="button"
                       data-testid={`btn-adopt-seam-candidate-${cand.id}`}
-                      disabled={adoptingId === cand.id}
+                      disabled={adoptingId !== null}
                       onClick={() => void handleAdopt(cand, false)}
                       className="btn-primary h-6 px-2.5 text-[10px]"
                     >
                       {adoptingId === cand.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCircle2 className="w-3 h-3" />}
-                      <span>{cand.status === "adopted" ? "再次采用" : "采用此候选"}</span>
+                      <span>采用此候选</span>
                     </button>
                   )}
                 </div>
@@ -237,8 +309,8 @@ export function SeamCandidateComparePanel(props: {
                     <span>{pendingImpact.summary}</span>
                   </div>
                   {subtitleCutMode ? (
-                    <span>{subtitleCutMode === EPISODE_SUBTITLE_CLOCK_FIXED
-                      ? "整集 SRT 已固定时钟，插镜不顺移。"
+                    <span>{subtitleCutMode.startsWith(`${EPISODE_SUBTITLE_CLOCK_FIXED}:`)
+                      ? "整集 SRT 固定原时钟；插镜后画面版本发生变化，需要重新核对。"
                       : "整集 SRT 保留原时间，插镜后需核对，不自动顺移。"}</span>
                   ) : <label className="flex items-center gap-2 text-[var(--text-primary)] cursor-pointer">
                     <input
@@ -257,7 +329,7 @@ export function SeamCandidateComparePanel(props: {
                     <button
                       type="button"
                       data-testid="btn-confirm-insert-shift"
-                      disabled={adoptingId === cand.id}
+                      disabled={adoptingId !== null}
                       onClick={() => void handleAdopt(cand, true)}
                       className="btn-primary h-6 px-2.5 text-[10px]"
                     >
@@ -268,30 +340,10 @@ export function SeamCandidateComparePanel(props: {
                 </div>
               )}
 
-              {preview && (
-                <div data-testid={`seam-ab-players-${cand.id}`} className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                  <div className="rounded-lg border border-[var(--border-subtle)] bg-black/80 p-1.5 flex flex-col gap-1">
-                    <div className="text-[10px] text-[var(--text-muted)] flex justify-between px-1">
-                      <span>A · 原接缝（{preview.originalDurationSec?.toFixed(1) ?? "-"}s）</span>
-                      <span>未改动定稿</span>
-                    </div>
-                    {preview.originalMediaPath ? (
-                      <video src={client.mediaUrl(projectId, preview.originalMediaPath)} controls preload="metadata" className="w-full max-h-40 rounded bg-black" />
-                    ) : (
-                      <div className="h-24 flex items-center justify-center text-[10px] text-[var(--text-muted)]">原接缝暂无可渲染画面</div>
-                    )}
-                  </div>
-                  <div className="rounded-lg border border-[var(--accent-primary-border)] bg-black/80 p-1.5 flex flex-col gap-1">
-                    <div className="text-[10px] text-[var(--accent-primary-text)] flex justify-between px-1">
-                      <span>B · 候选接缝（{preview.candidateDurationSec?.toFixed(1) ?? "-"}s）</span>
-                      <span>上下镜真衔接</span>
-                    </div>
-                    {preview.candidateMediaPath && (
-                      <video src={client.mediaUrl(projectId, preview.candidateMediaPath)} controls preload="metadata" className="w-full max-h-40 rounded bg-black" />
-                    )}
-                  </div>
-                </div>
-              )}
+              {preview && <p className="text-xs">{cand.placement === "insert_between"
+                ? "B 仅供看原速构图和调色，未叠加字幕、变速或混音。"
+                : "局部剪点对照。"} 请另核整场导出的字幕、变速和最终混音。</p>}
+              {preview && <SeamSynchronizedCompare key={`${cand.id}:${preview.candidateMediaPath}`} projectId={projectId} candidateId={cand.id} preview={preview} />}
             </div>
           );
         })}

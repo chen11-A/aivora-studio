@@ -1,17 +1,15 @@
+import { alreadyClaimed } from "./return-origin";
+import { importShotTakeInDb } from "../storage/media-import";
+import { enrichChineseExternalPrompt, prepareExternalPackRefAssets } from "./external-pack-refs";
+import { flowDispatchBlock } from "../jobs/flow-dispatch";
+import { rejectedMediaHashSet } from "../../shared/rejected-media";
+import { exportPackFirstFrame, prepareExternalPair, type BoundFramePair } from "./external-pack-frames";
 import { randomUUID } from "node:crypto";
 import {
-  constants as fsConstants,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
+  constants as fsConstants, copyFileSync, existsSync, mkdirSync, mkdtempSync,
+  readdirSync, lstatSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { isSvgPlaceholderPath, resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
 import { formatFlowPromptForShot } from "../../shared/performance-sheet";
 import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "../../shared/script-sync";
 import type { ProjectWorkspace } from "../../shared/types/domain";
@@ -25,7 +23,6 @@ import type {
 import { injectLockedReferences } from "../providers/ref-image-injector";
 import { sha256FileSyncChunked } from "../storage/cas-file";
 import type { ProjectStore } from "../storage/project-store";
-import { resolveConfinedMediaPath } from "./media-protocol";
 import { probeFileDurationSec } from "./motion-filters";
 import {
   matchExternalDropWithProvenance,
@@ -50,6 +47,21 @@ function sanitizeSegment(raw: string, fallback: string): string {
     .replace(/^[._]+|[._]+$/g, "")
     .slice(0, 36);
   return cleaned || fallback;
+}
+
+function createPackDirectory(parent: string, name: string): string {
+  const root = path.resolve(parent);
+  mkdirSync(root, { recursive: true });
+  const preferred = path.join(root, name);
+  try {
+    // Atomically reserve the legacy name for the first run only.
+    mkdirSync(preferred);
+    return preferred;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    // Each run owns its manifest and returns. Never empty or reuse an earlier pack.
+    return mkdtempSync(`${preferred}_`);
+  }
 }
 
 export function exportExternalShotPack(input: {
@@ -85,6 +97,23 @@ export function exportExternalShotPack(input: {
     ? 0
     : indexedShots.filter((e) => e.shot.videoPlanMode === "skip").length;
 
+  const inputs = new Map<string, Pick<ReturnType<typeof injectLockedReferences>, "finalPrompt" | "orderedReferenceItems" | "injectedRefs">>();
+  const pairs = new Map<string, BoundFramePair>();
+  const rejected = new Set(Array.from(rejectedMediaHashSet(input.workspace), sha => sha.toLowerCase()));
+  for (const { shot } of targetEntries) {
+    const critical = flowDispatchBlock(input.workspace, shot);
+    if (critical) return { ok: false, message: shot.title + " · " + critical };
+    const { missingRequiredRefs, orderedReferenceItems, finalPrompt, injectedRefs } =
+      injectLockedReferences(input.workspace, input.projectDir, shot, null);
+    if (missingRequiredRefs.length)
+      return { ok: false, message: shot.title + " · 必需参考未齐，请核对后重新打包。" + missingRequiredRefs[0]!.reason };
+    if (shot.videoGenMode === "first_last") {
+      const pair = prepareExternalPair(input.workspace, shot, input.projectDir, orderedReferenceItems, rejected);
+      if (typeof pair === "string") return { ok: false, message: shot.title + " · " + pair };
+      pairs.set(shot.id, pair);
+    }
+    inputs.set(shot.id, { orderedReferenceItems, finalPrompt, injectedRefs });
+  }
   if (targetEntries.length === 0) {
     return {
       ok: false,
@@ -96,14 +125,12 @@ export function exportExternalShotPack(input: {
   }
 
   const packFolderName = `${sanitizeSegment(input.workspace.project.name, "作品")}_${sanitizeSegment(episode.title, "分集")}_外采包`;
-  const outputDir = path.join(path.resolve(input.targetDir), packFolderName);
+  const outputDir = createPackDirectory(input.targetDir, packFolderName);
   const framesDir = path.join(outputDir, "首帧图");
-  const spatialDir = path.join(outputDir, "空间走位参考");
   const dropDir = path.join(outputDir, "回流放入这里");
-  rmSync(framesDir, { recursive: true, force: true });
-  rmSync(spatialDir, { recursive: true, force: true });
-  mkdirSync(framesDir, { recursive: true });
-  mkdirSync(dropDir, { recursive: true });
+  mkdirSync(framesDir);
+  mkdirSync(dropDir);
+  const refs = prepareExternalPackRefAssets(input.workspace, input.projectDir, outputDir);
 
   let copiedFirstFramesCount = 0;
   let missingFirstFramesCount = 0;
@@ -122,7 +149,7 @@ export function exportExternalShotPack(input: {
     "",
     `- 画面比例：\`${input.workspace.project.aspectRatio}\` · 画风：${input.workspace.project.stylePreset || "默认"}`,
     `- 本次需生视频镜头：${targetEntries.length} 镜${filterNote}`,
-    `- 回流规则：将生成的视频保存到 \`回流放入这里/\`，文件名以**原始镜头编号**开头（如 \`01.mp4\`、\`03_v2.mp4\`、\`镜03_flow.mp4\`），回到 AIVORA 点击「扫描回流目录」即可一键按镜入库。`,
+    `- 回流规则：将生成的视频保存到 \`回流放入这里/\`，文件名以**原始镜头编号**开头（如 \`01.mp4\`、\`03_v2.mp4\`、\`镜03_flow.mp4\`），回到 AIVORA 点击「扫描回流目录」后逐项确认归属。`,
     "",
   ];
   const txtLines: string[] = [
@@ -134,34 +161,25 @@ export function exportExternalShotPack(input: {
   targetEntries.forEach(({ shot, episodeIndex }) => {
     const num = String(episodeIndex).padStart(2, "0");
     const safeTitle = sanitizeSegment(shot.title, `镜${num}`);
-    const firstFrameTake = resolveConfirmedFirstFrameTake(shot, input.workspace.takes);
-    let frameNote = "（暂无真实首帧图，可用文生视频或先在分镜页补首帧）";
-    firstFrameFilesByShotId[shot.id] = null;
-
-    if (firstFrameTake && !isSvgPlaceholderPath(firstFrameTake.mediaPath)) {
-      const srcAbs = resolveConfinedMediaPath(input.projectDir, firstFrameTake.mediaPath);
-      if (srcAbs && existsSync(srcAbs)) {
-        const ext = path.extname(srcAbs).toLowerCase() || ".png";
-        const frameFileName = `${num}_${safeTitle}${ext}`;
-        copyFileSync(srcAbs, path.join(framesDir, frameFileName));
-        copiedFirstFramesCount += 1;
-        frameNote = `首帧图/${frameFileName}`;
-        firstFrameFilesByShotId[shot.id] = frameNote;
-      } else {
-        missingFirstFramesCount += 1;
-      }
-    } else {
-      missingFirstFramesCount += 1;
-    }
+    const pair = pairs.get(shot.id);
+    const firstFrameFile = exportPackFirstFrame(input.workspace, shot, input.projectDir, framesDir, `${num}_${safeTitle}`, pair);
+    const frameNote = firstFrameFile ?? "（暂无真实首帧图，可用文生视频或先在分镜页补首帧）";
+    firstFrameFilesByShotId[shot.id] = firstFrameFile;
+    if (firstFrameFile) copiedFirstFramesCount += 1;
+    else missingFirstFramesCount += 1;
 
     const spatialGuide = exportShotSpatialGuidesToPack({
       projectDir: input.projectDir,
       packOutputDir: outputDir,
       shot,
+      endFrame: pair?.last,
       shotNumPadded: num,
       safeTitle,
     });
-    const prepared = injectLockedReferences(input.workspace, input.projectDir, shot, null);
+    const prepared = inputs.get(shot.id)!;
+    const slots = refs.slots(shot, prepared.orderedReferenceItems, firstFrameFilesByShotId[shot.id] ?? null);
+    refs.addSpatial(shot, spatialGuide);
+    const chinesePrompt = enrichChineseExternalPrompt(input.workspace, shot, epShots[episodeIndex - 2] ?? null, prepared.finalPrompt, slots);
     const flowRes = formatFlowPromptForShot({ workspace: input.workspace, shot, mode: "auto" });
     flowPromptsByShotId.set(shot.id, flowRes.prompt);
     const refSummary =
@@ -172,18 +190,15 @@ export function exportExternalShotPack(input: {
       `## 镜 ${num} · ${shot.title}`,
       `- **建议回流文件名**：\`${num}.mp4\` 或 \`${num}_v2.mp4\``,
       `- **对应首帧**：\`${frameNote}\``,
-      ...(spatialGuide.refVideoRelNote ? [`- **3D 运镜/走位参考视频**：\`${spatialGuide.refVideoRelNote}\``] : []),
+      ...(spatialGuide.refVideoRelNote ? [`- **运动参考（本地文件，Flow 不接收视频）**：\`${spatialGuide.refVideoRelNote}\``] : []),
       ...(spatialGuide.endFrameRelNote ? [`- **对应目标尾帧**：\`${spatialGuide.endFrameRelNote}\``] : []),
       ...(spatialGuide.staleBlockingWarning ? [`- **3D 沙盘提示**：${spatialGuide.staleBlockingWarning}`] : []),
       `- **景别 / 运镜 / 时长**：${shot.scale} / ${shot.cameraMove} / ${shot.durationSec}s`,
       `- **已确认参考设定**：${refSummary}`,
       shot.dialogue.trim() ? `- **台词**：${shot.speaker ? `${shot.speaker}：` : ""}${shot.dialogue.trim()}` : "- **台词**：无",
-      ...(flowRes.skippedStaleSheet
-        ? ["- **表演单状态**：待复核（镜头时长、剧本、在场角色或参考已变更，本次未沿用旧表演单，请回分镜页确认或重生成）"]
-        : []),
       `- **中文提示词（即梦 / 可灵推荐）**：`,
       "```text",
-      prepared.finalPrompt,
+      chinesePrompt,
       "```",
       flowRes.usedPerformanceSheet ? "- **单镜表演单提示词（Google Flow / Veo）**：" : "- **Flow 提示词（Google Flow / Veo）**：",
       "```text",
@@ -195,11 +210,10 @@ export function exportExternalShotPack(input: {
     txtLines.push(
       `[镜 ${num}] ${shot.title} (${shot.scale} / ${shot.cameraMove} / ${shot.durationSec}s)`,
       `首帧图: ${frameNote}`,
-      ...(spatialGuide.refVideoRelNote ? [`3D空间走位参考: ${spatialGuide.refVideoRelNote}`] : []),
+      ...(spatialGuide.refVideoRelNote ? [`本地运动参考（Flow 不接收视频） ${spatialGuide.refVideoRelNote}`] : []),
       ...(spatialGuide.endFrameRelNote ? [`目标尾帧: ${spatialGuide.endFrameRelNote}`] : []),
       `回流命名: ${num}.mp4`,
-      ...(flowRes.skippedStaleSheet ? ["表演单状态: 待复核（已按原提示词导出，未自动沿用旧单）"] : []),
-      `中文提示词: ${prepared.finalPrompt.replace(/\n+/g, " ")}`,
+      `中文提示词: ${chinesePrompt.replace(/\n+/g, " ")}`,
       `Flow提示词: ${flowRes.prompt}`,
       "------------------------------------------------------------",
       "",
@@ -216,13 +230,15 @@ export function exportExternalShotPack(input: {
     provenanceState: "planned",
     firstFrameFilesByShotId,
     flowPromptsByShotId,
+    referenceItemsByShot: refs.itemsByShot,
+    filesByShot: refs.filesByShot,
     includedShotIds: targetEntries.map((e) => e.shot.id),
   });
   writeFileSync(
     path.join(dropDir, "命名说明.txt"),
     [
       "请把在 Google Flow / 即梦网页版 / 可灵网页版生成的视频或图片放入本文件夹：",
-      "1. 推荐命名：01.mp4、02.mp4、01_v2.mp4、镜03_重做.mp4、shot04.mp4，软件会自动按原始镜号对应镜头。",
+      "1. 推荐命名：01.mp4、02.mp4、01_v2.mp4、镜03_重做.mp4、shot04.mp4，原始镜号只用于提示，入库前需确认。",
       "2. 如果网页版下载的原始文件名是随机字符（如 flow_9a8f.mp4），也可直接放进来，在 AIVORA 扫描预览页下拉指定对应镜头即可。",
       "3. 同一文件不会重复导入（按内容 SHA-256 自动去重）；浏览器未下载完的 .crdownload / .part 文件会被自动忽略。",
     ].join("\n"),
@@ -231,6 +247,7 @@ export function exportExternalShotPack(input: {
 
   const skipSummary =
     excludedParts.length > 0 ? `，已自动过滤 ${excludedParts.join("、")}并保留原镜号` : "";
+  const refSummary = refs.count ? `、${refs.count} 张锁定参考资产` : "";
   const missingSummary = missingFirstFramesCount > 0
     ? `；${missingFirstFramesCount} 镜没有真实首帧，用首帧或续拍模式前请先补图`
     : "";
@@ -242,7 +259,7 @@ export function exportExternalShotPack(input: {
     excludedSkipCount,
     copiedFirstFramesCount,
     missingFirstFramesCount,
-    message: `已导出 ${targetEntries.length} 镜视频外采包（含 ${copiedFirstFramesCount} 张真实首帧图${skipSummary}）${missingSummary}`,
+    message: `已导出 ${targetEntries.length} 镜视频外采包（含 ${copiedFirstFramesCount} 张真实首帧图${refSummary}${skipSummary}）${missingSummary}`,
   };
 }
 
@@ -268,7 +285,6 @@ export function scanExternalDropFolder(input: {
     .sort((a, b) => a.orderIndex - b.orderIndex);
   const existingShas = new Set(
     input.workspace.takes
-      .filter((t) => epShots.some((s) => s.id === t.shotId))
       .map((t) => t.mediaSha256)
       .filter((sha): sha is string => Boolean(sha)),
   );
@@ -290,7 +306,7 @@ export function scanExternalDropFolder(input: {
     const fullPath = path.join(dir, name);
     let stat;
     try {
-      stat = statSync(fullPath);
+      stat = lstatSync(fullPath);
     } catch {
       continue;
     }
@@ -363,7 +379,7 @@ export function scanExternalDropFolder(input: {
     message:
       items.length === 0
         ? "目录中未找到可导入的视频或图片文件"
-        : `扫描到 ${items.length} 个文件：自动匹配 ${matchedCount} 个，待手动指定 ${unmatchedCount} 个，重复跳过 ${duplicateCount} 个`,
+        : `扫描到 ${items.length} 个文件：计划相符 ${matchedCount} 个，待手动指定 ${unmatchedCount} 个，重复跳过 ${duplicateCount} 个`,
   };
 }
 
@@ -375,14 +391,13 @@ export async function commitExternalDropImport(
     return { ok: false, importedCount: 0, skippedCount: 0, rejectedCount: 0, message: "没有勾选可导入的文件" };
   }
   const wsBefore = projects.openProject(input.projectId);
-  const existingShasByShot = new Map<string, Set<string>>();
-  for (const take of wsBefore.takes) {
-    if (!take.mediaSha256) continue;
-    const set = existingShasByShot.get(take.shotId) ?? new Set<string>();
-    set.add(take.mediaSha256);
-    existingShasByShot.set(take.shotId, set);
+  const targets = new Map(wsBefore.shots.filter(s => s.episodeId === input.episodeId).map(s => [s.id, s.updatedAt]));
+  const duplicates = new Map<string, Set<string>>();
+  for (const item of input.items) {
+    const hash = item.expectedSha256?.trim().toLowerCase() ?? "";
+    if (!duplicates.has(hash)) duplicates.set(hash, new Set());
+    duplicates.get(hash)!.add(item.shotId);
   }
-
   const stagingDir = path.join(wsBefore.dirPath, ".tmp-external-import");
   mkdirSync(stagingDir, { recursive: true });
 
@@ -399,7 +414,7 @@ export async function commitExternalDropImport(
       rejectedReasons.push(`文件「${fileLabel}」缺少有效的扫描校验摘要（expectedSha256），已拒绝导入，请重新扫描确认。`);
       continue;
     }
-    if (!existsSync(item.filePath)) {
+    if (!existsSync(item.filePath) || !lstatSync(item.filePath).isFile()) {
       skippedCount += 1;
       continue;
     }
@@ -419,27 +434,30 @@ export async function commitExternalDropImport(
         continue;
       }
 
-      const shotShas = existingShasByShot.get(item.shotId) ?? new Set<string>();
-      if (shotShas.has(stagedSha)) {
-        skippedCount += 1;
+      if (!targets.has(item.shotId) || duplicates.get(stagedSha)?.size !== 1 ||
+          !(item.mediaKind === "video" ? VIDEO_EXTS.has(ext) : item.mediaKind === "image" && IMAGE_EXTS.has(ext))) {
+        rejectedCount++;
+        rejectedReasons.push(fileLabel + " 的分集、类型或内容归属不唯一，请逐个核对。");
         continue;
       }
-
-      const durationSec =
-        item.mediaKind === "video" ? await probeFileDurationSec(stagedPath, "video") : null;
-
-      // A batch match identifies the shot, never the chosen take.
-      projects.importShotTakeFromPath({
-        projectId: input.projectId,
-        shotId: item.shotId,
-        kind: item.mediaKind,
-        sourceFilePath: stagedPath,
-        durationSec,
-        preserveExistingSelection: true,
-      });
-      shotShas.add(stagedSha);
-      existingShasByShot.set(item.shotId, shotShas);
-      importedCount += 1;
+      const durationSec = item.mediaKind === "video" ? await probeFileDurationSec(stagedPath, "video") : null;
+      if (item.mediaKind === "video" && !durationSec) throw new Error("无法核实视频时长。");
+      const added = projects.withProjectDb(input.projectId, (db, dir) => db.transaction(() => {
+        if (dir !== wsBefore.dirPath || !db.get(`SELECT 1 FROM shots s JOIN episodes e ON e.id=s.episode_id
+          WHERE s.id=? AND e.id=? AND e.project_id=? AND s.updated_at=?`,
+          item.shotId, input.episodeId, input.projectId, targets.get(item.shotId)!) ||
+          sha256FileSyncChunked(stagedPath) !== stagedSha) throw new Error("镜头或回片已变化，请重新扫描。");
+        if (alreadyClaimed(db, stagedSha)) return false;
+        importShotTakeInDb(db, dir, { projectId: input.projectId, shotId: item.shotId, kind: item.mediaKind,
+          sourceFilePath: stagedPath, durationSec, preserveExistingSelection: true,
+          providerInfoLabel: "外采人工认领（网页输入未核实） · 回片 " + stagedSha + " · 镜头 " + item.shotId });
+        return true;
+      }));
+      if (added) importedCount++;
+      else skippedCount++;
+    } catch (err) {
+      rejectedCount++;
+      rejectedReasons.push(fileLabel + " · " + (err instanceof Error ? err.message : "导入失败"));
     } finally {
       if (existsSync(stagedPath)) {
         try {

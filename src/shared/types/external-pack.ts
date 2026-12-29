@@ -1,8 +1,32 @@
 import type { ProjectWorkspace, TakeKind } from "./domain";
 
+export type TailReceipt = {
+  reviewId?: string;
+  cut?: string;
+  protectedRect?: [[number,number],[number,number]];
+  calibration?: string;
+  prompt: string;
+  firstImage: string;
+  lastImage: string;
+  version: number;
+  lockedFrames: number;
+  flowSec: number;
+  contact: { distanceCm: number; visibleCm: number; paperCm: number } | null;
+};
+
 export type ExternalPackExportResult = {
+  tailReceipt?: TailReceipt;
+  tasks?: import("../flow-notes").FlowTask[];
+  localTaskId?: string;
   ok: boolean;
   outputDir?: string;
+  nativeVideo?: {
+    promptFile: string;
+    manifestFile: string;
+    firstFrameFile: string | null;
+    promptSha256: string;
+    spatialUse: "none" | "text" | "image" | "text+image";
+  };
   exportedShotsCount?: number;
   excludedStillCount?: number;
   excludedSkipCount?: number;
@@ -63,6 +87,7 @@ export type ExternalDropCommitResult = {
 };
 
 export type ExternalDownloadEvent = {
+  inboxItemId?: string;
   filePath: string;
   fileName: string;
   sizeBytes: number;

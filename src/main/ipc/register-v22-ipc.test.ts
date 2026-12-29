@@ -75,3 +75,18 @@ it.each(["multi_shot", "single_shot_candidates"] as const)(
   },
   30_000,
 );
+
+it("rejects unsupported or mismatched skill stages instead of activating them in another slot", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "aivora-skill-stage-"));
+  const projects = new ProjectStore(path.join(folder, "projects"));
+  try {
+    const ws = projects.createProject({ name: "skill", aspectRatio: "16:9" });
+    registerV22WorkbenchIpc({ projects, getWindow: () => null, assertAuthorized: () => undefined });
+    const save = handlers.get(V22_IPC_CHANNELS.SKILLS_SAVE)!;
+    const set = handlers.get(V22_IPC_CHANNELS.SKILLS_SET_ACTIVE)!;
+    expect(save({}, { projectId: ws.project.id, id: "cast-only", rawMarkdown: "---\nname: cast\nversion: 1.0.0\nstage: cast\n---\n记录角色造型。" })).toMatchObject({ ok: true });
+    expect(set({}, { projectId: ws.project.id, storyboardSkillId: "cast-only" })).toMatchObject({ ok: false });
+    expect(set({}, { projectId: ws.project.id, screenplaySkillId: "storyboard-default" })).toMatchObject({ ok: false });
+    expect(set({}, { projectId: ws.project.id, storyboardSkillId: "storyboard-default" })).toMatchObject({ ok: true });
+  } finally { projects.closeAll(); rmSync(folder, { recursive: true, force: true }); }
+});

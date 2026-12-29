@@ -1,3 +1,4 @@
+import { sameProp, sameHolder, transferMatches } from "./prop-identity";
 import { adoptedPair, seamVisualDigest, type ReviewConfirmation } from "./seam-evidence";
 import { resolveShotContinuityPlan, resolveShotSeamState } from "./shot-seam-helpers";
 import { resolveShotEffectiveZone, resolveUpstreamAdoptedTakeForShot, isKnownValue } from "./continuity-validator";
@@ -382,10 +383,10 @@ function evaluatePlanConflictCheck(
   }
 
   for (const np of nextIn?.propHolders ?? []) {
-    const pp = prevOut?.propHolders?.find((p) => p.propName === np.propName);
-    if (pp && isKnownValue(pp.holder) && isKnownValue(np.holder) && pp.holder !== np.holder) {
+    const pp = prevOut?.propHolders?.find((p) => sameProp(p, np));
+    if (pp && isKnownValue(pp.holder) && isKnownValue(np.holder) && !sameHolder(pp, np)) {
       const justified = changes.some(
-        (c) => c.kind === "prop_transfer" && (!c.propName || c.propName === np.propName),
+        (c) => transferMatches(c, pp, np),
       );
       if (!justified) {
         conflicts.push(`道具「${np.propName}」持有人从「${pp.holder}」跳变为「${np.holder}」，未声明交接`);

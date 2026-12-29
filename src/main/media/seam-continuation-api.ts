@@ -1,3 +1,5 @@
+import { approvalEditBasis } from "../jobs/approval-edit-basis";
+import { checkSeamFrameReview, resolveSeamAssetTarget } from "./seam-frame-review";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolveShotEffectiveZone } from "../../shared/continuity-validator";
@@ -10,9 +12,10 @@ import {
 } from "../../shared/seam-continuation-planner";
 import type { GenerationPlan, LockedGenerationInput, LockedReferenceMediaItem } from "../../shared/types/jobs";
 import type { SeamContinuationCandidate, SubmitSeamApiInput, SubmitSeamApiResult } from "../../shared/types/seam-continuation";
-import { GROK_API } from "../auth/grok-oauth";
+import { bindingProblem } from "../../shared/task-availability";
 import type { LockedProviderSnapshot } from "../jobs/job-persistence";
 import type { GenerationJobQueue } from "../jobs/job-queue";
+import { captureSeamSource, seamSourceError } from "../jobs/seam-source";
 import { checkRequiredReferenceUploadSupport, runLiveVideoProviderPreflight } from "../jobs/live-preprod-gate";
 import { checkModelPolicy, detectRasterImageMime } from "../providers/model-registry";
 import type { GlobalConfigStore } from "../storage/global-store";
@@ -26,14 +29,20 @@ import {
 } from "./seam-continuation-analysis";
 
 export async function submitSeamContinuationViaApi(
-  deps: { projects: ProjectStore; globalConfig: GlobalConfigStore; jobQueue: GenerationJobQueue },
+  deps: { projects: ProjectStore; globalConfig: GlobalConfigStore; jobQueue: GenerationJobQueue; approve?: (plan: GenerationPlan) => Promise<boolean> },
   input: SubmitSeamApiInput,
 ): Promise<SubmitSeamApiResult> {
+  const ws = deps.projects.openProject(input.projectId);
+  let seamSource;
+  try {
+    seamSource = captureSeamSource(ws, input);
+  } catch (error) {
+    return { ok: false, message: seamSourceError(error) };
+  }
   const analysis = await analyzeSeamContinuationTask(deps, input);
   if (!analysis.apiProviderConfigured) {
     return { ok: false, message: "尚未在「模型中心」配置已连接/已启用凭据的视频模型，无法直接提交 API。" };
   }
-  const ws = deps.projects.openProject(input.projectId);
   const prevShot = ws.shots.find((s) => s.id === input.prevShotId);
   const nextShot = ws.shots.find((s) => s.id === input.nextShotId);
   if (!prevShot || !nextShot) return { ok: false, message: "接缝对应的前后镜头不存在" };
@@ -44,18 +53,9 @@ export async function submitSeamContinuationViaApi(
   if (!binding) return { ok: false, message: "请先指定默认视频模型" };
 
   let lockedSnap: LockedProviderSnapshot;
-  if (binding.source === "oauth") {
-    const acc = snap.oauthAccounts.find((a) => a.providerId === binding.sourceId && a.status === "connected");
-    if (!acc) return { ok: false, message: "所选官方账号尚未登录或已过期" };
-    lockedSnap = {
-      source: "oauth",
-      sourceId: acc.providerId,
-      providerLabel: acc.displayName,
-      protocol: acc.providerId === "grok-web" ? "oauth-grok" : "oauth-chatgpt",
-      baseUrl: acc.providerId === "grok-web" ? GROK_API : "https://api.openai.com/v1",
-      modelId: binding.modelId,
-    };
-  } else {
+  const problem = bindingProblem(snap, "video", binding);
+  if (problem || binding.source !== "provider") return { ok: false, message: problem ?? "请选择视频 API。" };
+  {
     const provider = snap.providers.find((p) => p.id === binding.sourceId && p.enabled && p.hasSecret);
     if (!provider) return { ok: false, message: "所选视频厂家未启用或未保存 API 密钥" };
     lockedSnap = {
@@ -109,13 +109,29 @@ export async function submitSeamContinuationViaApi(
     return { ok: false, message: `提示词存在连戏自相矛盾：${contradictions.join("；")}` };
   }
 
-  const { prevTail, nextHead, tailClip } = await extractSeamReferenceMedia({
+  if (compat.includePrevTailFrame && !input.frameReview) {
+    return { ok: false, message: "请先提取并确认起帧和目标选择。" };
+  }
+  const { prevTail, nextHead: extractedNextHead, tailClip } = await extractSeamReferenceMedia({
     workspace: ws,
     previous: prevTake && isVideoMediaPath(prevTake.mediaPath) ? { shot: prevShot, take: prevTake } : undefined,
     next: nextTake && isVideoMediaPath(nextTake.mediaPath) ? { shot: nextShot, take: nextTake } : undefined,
     ...compat,
+    includeNextHeadFrame: compat.includePrevTailFrame ? input.frameReview?.targetChoice === "next" : compat.includeNextHeadFrame,
     maxClipSec: 2.5,
   });
+  let nextHead = extractedNextHead;
+  if (compat.includePrevTailFrame) {
+    const reviewed = checkSeamFrameReview({
+      first: prevTail, next: extractedNextHead,
+      assetTarget: resolveSeamAssetTarget(deps.projects.openProject(input.projectId), input.frameReview?.targetChoice),
+      review: input.frameReview, prompt, strategy: input.strategy, placement: input.placement,
+    });
+    if (!reviewed.ok) return { ok: false, message: reviewed.message };
+    nextHead = reviewed.target ?? undefined;
+    compat.effectiveVideoGenMode = nextHead ? "first_last" : "first_frame";
+    compat.includeNextHeadFrame = Boolean(nextHead);
+  }
   const firstFramePath = prevTail?.mediaPath ?? null;
   const lastFramePath = nextHead?.mediaPath ?? null;
   const lastFrameSha = nextHead?.mediaSha256 ?? null;
@@ -125,15 +141,24 @@ export async function submitSeamContinuationViaApi(
   const orderedItems: LockedReferenceMediaItem[] = [];
   if (firstFramePath && compat.effectiveVideoGenMode !== "multimodal_ref") {
     const bytes = readFileSync(resolveConfinedMediaPath(ws.dirPath, firstFramePath)!);
+    if (!prevTail || createHash("sha256").update(bytes).digest("hex") !== prevTail.mediaSha256) {
+      return { ok: false, message: "起帧内容已变化，请重新核对。" };
+    }
     orderedItems.push({
       assetId: null, role: "first_frame", label: "前镜采用出点帧", mediaPath: firstFramePath,
-      mediaSha256: createHash("sha256").update(bytes).digest("hex"), mime: detectRasterImageMime(bytes)?.mime ?? "image/png",
+      mediaSha256: prevTail.mediaSha256, mime: detectRasterImageMime(bytes)?.mime ?? "image/png",
     });
   }
   if (lastFramePath && lastFrameSha && compat.effectiveVideoGenMode === "first_last") {
+    const file = resolveConfinedMediaPath(ws.dirPath, lastFramePath);
+    const bytes = file && readFileSync(file);
+    const image = bytes && detectRasterImageMime(bytes);
+    if (!bytes || !image || createHash("sha256").update(bytes).digest("hex") !== lastFrameSha) {
+      return { ok: false, message: "目标画面已变化，请重新核对。" };
+    }
     orderedItems.push({
-      assetId: null, role: "last_frame", label: "后镜采用入点帧", mediaPath: lastFramePath,
-      mediaSha256: lastFrameSha, mime: "image/png",
+      assetId: null, role: "last_frame", label: input.frameReview?.targetChoice.startsWith("asset:") ? "已确认目标资产" : "后镜采用入点帧", mediaPath: lastFramePath,
+      mediaSha256: lastFrameSha, mime: image.mime,
     });
   }
   if (compat.includeLockedRefs) {
@@ -191,6 +216,7 @@ export async function submitSeamContinuationViaApi(
     aspectRatio: ws.project.aspectRatio,
     videoGenMode: compat.effectiveVideoGenMode,
     firstFrameMediaPath: firstFramePath,
+    firstFrameMediaSha256: prevTail?.mediaSha256 ?? null,
     lastFrameMediaPath: lastFramePath,
     lastFrameMediaSha256: lastFrameSha,
     referenceVideoMediaPath: refVideoPath,
@@ -200,6 +226,7 @@ export async function submitSeamContinuationViaApi(
     referenceMediaSha256: primaryRef?.mediaSha256 ?? null,
     referenceItems: refSupport.uploadedItems,
     seamContinuationOverride: true,
+    seamSource,
     speechVoice: "",
   };
   const inputSha256 = createHash("sha256")
@@ -207,6 +234,7 @@ export async function submitSeamContinuationViaApi(
     .digest("hex");
 
   const plan: GenerationPlan = {
+    editBasis: approvalEditBasis(targetShot),
     planId: `pln_${randomUUID().replaceAll("-", "").slice(0, 10)}`,
     projectId: input.projectId, shotId: targetShot.id, assetId: null,
     shotTitle: `接缝补拍（镜 ${analysis.prevShotIndex}→${analysis.nextShotIndex}）`,
@@ -218,12 +246,12 @@ export async function submitSeamContinuationViaApi(
     inputSha256, providerSnapshotJson: JSON.stringify(lockedSnap), lockedInput, canRun: true, blockingReason: null,
   };
 
-  const prevTakeIds = new Set(ws.takes.filter((t) => t.shotId === targetShot.id && t.kind === "video").map((t) => t.id));
-  const execRes = await deps.jobQueue.confirmAndRunSeamPlan(plan);
+  if (!deps.approve) return { ok: false, message: "缺少接缝补拍确认窗口，未发送。" };
+  const execRes = await deps.jobQueue.confirmAndRunSeamPlan(plan, deps.approve);
   const wsAfter = deps.projects.openProject(input.projectId);
-  const newTake = wsAfter.takes
-    .filter((t) => t.shotId === targetShot.id && t.kind === "video" && !prevTakeIds.has(t.id))
-    .sort((a, b) => b.versionNumber - a.versionNumber)[0] ?? null;
+  const newTake = wsAfter.takes.find((t) =>
+    t.id === execRes.takeId && t.shotId === targetShot.id && t.kind === "video",
+  );
 
   if (!execRes.ok && execRes.job.status !== "unknown") {
     return { ok: false, message: execRes.message || "接缝 API 生成失败" };

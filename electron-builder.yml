@@ -4,9 +4,35 @@ copyright: Copyright © 2026 AIVORA Studio
 directories:
   buildResources: build
   output: release
+electronLanguages:
+  - zh-CN
+  - en-US
 files:
   - out/**/*
   - package.json
+  - "!out/**/*.map"
+  - "!**/*.test.*"
+  - "!**/*.spec.*"
+  - "!**/__tests__/**"
+  - "!**/__fixtures__/**"
+  - "!node_modules/lucide-react/**/*"
+  - "!node_modules/react/**/*"
+  - "!node_modules/react-dom/**/*"
+  - "!node_modules/zustand/**/*"
+  - "!node_modules/scheduler/**/*"
+  - "!node_modules/**/*.map"
+  - "!node_modules/**/*.d.ts"
+  - "!node_modules/**/*.d.cts"
+  - "!node_modules/**/*.d.mts"
+  - "!node_modules/*/README*"
+  - "!node_modules/*/CHANGELOG*"
+  - "!node_modules/*/HISTORY*"
+  - "!node_modules/*/docs/**"
+  - "!node_modules/*/examples/**"
+  - "!node_modules/*/test/**"
+  - "!node_modules/*/tests/**"
+  - "!node_modules/three/src/**"
+  - "!node_modules/zod/src/**"
 asar: true
 win:
   target:
@@ -15,6 +41,9 @@ win:
         - x64
   artifactName: AIVORA-Studio-Setup-${version}-win-${arch}.${ext}
 nsis:
+  include: build/installer.nsh
+  allowElevation: false
+  runAfterFinish: false
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
@@ -44,4 +73,15 @@ extraResources:
   - from: resources
     to: .
     filter:
-      - "**/*"
+      - "media/ffmpeg"
+      - "media/ffprobe"
+      - "media/ffmpeg.exe"
+      - "media/ffprobe.exe"
+      - "audio/manifest.json"
+      - "audio/music/*.ogg"
+      - "audio/LICENSES.md"
+      - "audio/licenses/*.txt"
+      - "fonts/NotoSansCJK-Regular.ttc"
+      - "fonts/OFL-1.1-LICENSE.txt"
+      - "RELEASE.json"
+      - "MEDIA-NOTICE.txt"

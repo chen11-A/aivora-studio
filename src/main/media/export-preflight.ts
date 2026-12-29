@@ -1,10 +1,13 @@
+import { exportVisualReviewProblem } from "./export-visual-review-gate";
 import { effectiveEpisodeSubtitleCues, isEpisodeSubtitleTrackStale } from "../../shared/episode-subtitle-track";
+import { checkVideoFileCoverage } from "./source-coverage";
 import { existsSync } from "node:fs";
 import { statfs } from "node:fs/promises";
 import path from "node:path";
 import type { ExportPreflightReport } from "../../shared/ipc-contract";
 import {
   isSvgPlaceholderPath,
+  isRhythmPath,
   isVideoMediaPath,
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
@@ -32,15 +35,21 @@ async function probeFile(ffprobePath: string, filePath: string): Promise<ProbedM
 /**
  * On-demand pre-export health check (run when opening ExportModal, never during typing):
  * - Verifies every shot's selected visual & effective speech asset exists and has valid media streams
- * - Flags unconfirmed candidates (allowed in preview, blocked in formal), stale TTS, and speech > shot duration
+ * - Flags unconfirmed candidates (review only), stale TTS, and speech > shot duration
  * - Checks free disk space conservatively (fail-open if statfs is unsupported on network/virtual FS)
  */
 export async function preflightEpisodeExport(input: {
+  projects?: import("../storage/project-store").ProjectStore;
   workspace: ProjectWorkspace;
   projectDir: string;
   episodeId: string;
 }): Promise<ExportPreflightReport> {
   const blockingIssues: string[] = [];
+  const problem = input.projects
+    ? input.projects.withProjectDb(input.workspace.project.id, db =>
+        exportVisualReviewProblem(input.workspace, input.projectDir, input.episodeId, { db, requireExplicitTimedReviews: false }))
+    : exportVisualReviewProblem(input.workspace, input.projectDir, input.episodeId, { requireExplicitTimedReviews: false });
+  if (problem) blockingIssues.push(problem);
   const warnings: string[] = [];
   const shortClips: ExportPreflightReport["shortClips"] = [];
 
@@ -73,9 +82,11 @@ export async function preflightEpisodeExport(input: {
       blockingIssues.push(`镜头「${shot.title}」缺少画面版本。`);
       continue;
     }
-    if (!confirmedVisual) {
-      warnings.push(
-        `「${shot.title}」仅有未采用的候选画面，正式交付前须先回分镜页点击采用（当前可先导出试片）。`,
+    if (isRhythmPath(visual.mediaPath)) {
+      warnings.push(`「${shot.title}」为本地节奏占位卡，可导出试片。正式交付前请导入或生成真实画面。`);
+    } else if (!confirmedVisual) {
+      blockingIssues.push(
+        `「${shot.title}」仅有未采用的候选画面。可在候选篮对比审看，试片导出请先采用或添加节奏卡。`,
       );
     }
     const visualAbs = resolveConfinedMediaPath(input.projectDir, visual.mediaPath);
@@ -86,6 +97,8 @@ export async function preflightEpisodeExport(input: {
 
     if (isVideoMediaPath(visualAbs)) {
       try {
+        const coverage = await checkVideoFileCoverage({ workspace: input.workspace, shot, file: visualAbs, ffprobePath });
+        if (coverage) blockingIssues.push(`「${shot.title}」${coverage}`);
         const info = await probeFile(ffprobePath, visualAbs);
         const hasVideo = Boolean(info.streams?.some((s) => s.codec_type === "video"));
         if (!hasVideo) {
@@ -106,9 +119,7 @@ export async function preflightEpisodeExport(input: {
               audioDur !== null && rawVideoDur !== null && audioDur - rawVideoDur > 0.5
                 ? `（画面轨 ${rawVideoDur.toFixed(1)}s，音轨 ${audioDur.toFixed(1)}s）`
                 : `（可用画面 ${videoDur.toFixed(1)}s）`;
-            warnings.push(
-              `「${shot.title}」视频画面短于镜头采用源时长 ${win.sourceDurationSec}s${trackNote}，导出将自动末帧停帧补齐，或可先回分镜页调短时长。`,
-            );
+            warnings.push(`「${shot.title}」视频画面短于镜头采用源时长 ${win.sourceDurationSec}s${trackNote}，请先调整剪点或补拍。`);
           }
         }
       } catch {

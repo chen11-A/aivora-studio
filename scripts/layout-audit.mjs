@@ -1,158 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
-import { createServer } from "node:http";
-import { extname, join, normalize, resolve } from "node:path";
+import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { URL } from "node:url";
 import { chromium } from "playwright-core";
-
-const DIST_DIR = resolve("out/renderer");
-const OUT_DIR = resolve(process.env.LAYOUT_AUDIT_OUT_DIR || "artifacts/layout-audit");
-
-const MIME = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "application/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".woff2": "font/woff2",
-  ".json": "application/json",
-};
-
-function findChromeExecutable() {
-  const candidates = [
-    process.env.PLAYWRIGHT_CHROME_PATH,
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-  ].filter(Boolean);
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return undefined;
-}
-
-function startStaticServer(rootDir) {
-  return new Promise((resolveServer, rejectServer) => {
-    const server = createServer((req, res) => {
-      const cleanUrl = (req.url || "/").split("?")[0] || "/";
-      const rel = normalize(cleanUrl === "/" ? "index.html" : cleanUrl.replace(/^\/+/, ""));
-      let filePath = join(rootDir, rel);
-      if (!filePath.startsWith(rootDir) || !existsSync(filePath) || statSync(filePath).isDirectory()) {
-        filePath = join(rootDir, "index.html");
-      }
-      const ext = extname(filePath).toLowerCase();
-      res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
-      res.end(readFileSync(filePath));
-    });
-    server.on("error", rejectServer);
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      if (!addr || typeof addr === "string") {
-        rejectServer(new Error("无法绑定本地静态服务器端口"));
-        return;
-      }
-      resolveServer({ server, url: `http://127.0.0.1:${addr.port}/` });
-    });
-  });
-}
-
-async function inspectViewGeometry(page, viewName, options = {}) {
-  return page.evaluate(({ name, checkCenterRatio }) => {
-    const issues = [];
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-
-    if (document.documentElement.scrollWidth > vw + 1) {
-      issues.push({
-        kind: "document-horizontal-overflow",
-        detail: `scrollWidth=${document.documentElement.scrollWidth} > viewport=${vw}`,
-      });
-    }
-
-    const topbar = document.querySelector('[data-testid="studio-topbar"]');
-    const statusbar = document.querySelector('[data-testid="studio-statusbar"]');
-    const topRect = topbar?.getBoundingClientRect();
-    const statusRect = statusbar?.getBoundingClientRect();
-    if (!topRect || Math.abs(topRect.height - 48) > 1) {
-      issues.push({ kind: "topbar-height", detail: `expected 48px, got ${topRect?.height}` });
-    }
-    if (!statusRect || Math.abs(statusRect.height - 28) > 1) {
-      issues.push({ kind: "statusbar-height", detail: `expected 28px, got ${statusRect?.height}` });
-    }
-
-    const buttons = [...document.querySelectorAll("button")];
-    for (const btn of buttons) {
-      const style = getComputedStyle(btn);
-      if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") continue;
-      const rect = btn.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) continue;
-      if (rect.right > vw + 2 || rect.left < -2) {
-        issues.push({
-          kind: "button-offscreen-x",
-          detail: `${btn.textContent?.trim() || btn.getAttribute("data-testid") || "button"} (${Math.round(rect.left)}..${Math.round(rect.right)} vs ${vw})`,
-        });
-      }
-      if (btn.scrollWidth > btn.clientWidth + 4 && style.overflowX !== "auto" && style.overflowX !== "scroll") {
-        issues.push({
-          kind: "button-content-overflow",
-          detail: `${btn.textContent?.trim() || "button"} (scrollW=${btn.scrollWidth} > clientW=${btn.clientWidth})`,
-        });
-      }
-    }
-
-    const allEls = [...document.querySelectorAll("*")];
-    const scrollables = allEls.filter((el) => {
-      if (el.tagName === "TEXTAREA" || el.tagName === "HTML" || el.tagName === "BODY") return false;
-      const st = getComputedStyle(el);
-      const canScrollY = st.overflowY === "auto" || st.overflowY === "scroll";
-      return canScrollY && el.scrollHeight > el.clientHeight + 4;
-    });
-    for (const inner of scrollables) {
-      let p = inner.parentElement;
-      while (p) {
-        if (scrollables.includes(p)) {
-          issues.push({
-            kind: "nested-double-scrollbar",
-            detail: `${inner.tagName}.${inner.className} inside ${p.tagName}.${p.className}`,
-          });
-          break;
-        }
-        p = p.parentElement;
-      }
-    }
-
-    let centerRatio = null;
-    const sections = [...document.querySelectorAll("main section")];
-    if (sections.length > 0 && name !== "home" && !name.includes("modal") && !name.includes("proposal") && !name.includes("confirm")) {
-      const maxHeight = sections.reduce((acc, el) => Math.max(acc, el.getBoundingClientRect().height), 0);
-      if (maxHeight < 180) {
-        issues.push({
-          kind: "primary-section-crushed",
-          detail: `max section height=${Math.round(maxHeight)}px < 180px`,
-        });
-      }
-    }
-    if (name === "storyboard" && checkCenterRatio) {
-      const maxWidth = sections.reduce((acc, el) => Math.max(acc, el.getBoundingClientRect().width), 0);
-      centerRatio = Number((maxWidth / vw).toFixed(3));
-      if (centerRatio < 0.55) {
-        issues.push({
-          kind: "storyboard-center-too-narrow",
-          detail: `centerRatio=${centerRatio} < 0.55`,
-        });
-      }
-    }
-
-    return {
-      viewport: `${vw}x${vh}`,
-      theme: document.documentElement.dataset.theme || "dark",
-      view: name,
-      topbarHeight: topRect ? Math.round(topRect.height) : null,
-      statusbarHeight: statusRect ? Math.round(statusRect.height) : null,
-      centerRatio,
-      issues,
-    };
-  }, { name: viewName, checkCenterRatio: options.checkCenterRatio ?? true });
-}
+import { DIST_DIR, OUT_DIR, findChromeExecutable, startStaticServer, inspectViewGeometry } from "./layout-audit-helpers.mjs";
 
 async function runAudit() {
   if (!existsSync(join(DIST_DIR, "index.html"))) {
@@ -165,13 +15,16 @@ async function runAudit() {
   const browser = await chromium.launch({
     headless: true,
     executablePath,
-    args: ["--no-sandbox", "--disable-gpu"],
+    args: ["--disable-gpu", "--disable-background-networking", "--disable-component-update", "--disable-sync",
+      "--disable-default-apps", "--disable-breakpad", "--no-first-run",
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+      "--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=127.0.0.1"],
   });
 
   const viewports = [
     { width: 1280, height: 800, capture: true, checkUx: true, checkCenterRatio: true },
-    { width: 1920, height: 1080, capture: false, checkUx: false, checkCenterRatio: true },
-    { width: 900, height: 700, capture: false, checkUx: false, checkCenterRatio: false },
+    { width: 1920, height: 1080, capture: true, checkUx: false, checkCenterRatio: true },
+    { width: 900, height: 700, capture: true, checkUx: false, checkCenterRatio: false },
     { width: 390, height: 844, capture: true, checkUx: false, checkCenterRatio: false },
   ];
 
@@ -181,8 +34,18 @@ async function runAudit() {
   let perfMetrics = null;
 
   try {
-    for (const vp of viewports) {
-      const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
+    for (const vp of viewports.flatMap(v => [{ ...v, light: false }, { ...v, light: true, checkUx: false }])) {
+      const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, serviceWorkers: "block" });
+      await context.route("**/*", async route => {
+        const request = route.request();
+        const target = new URL(request.url());
+        if (request.method() === "GET" && (target.origin === new URL(url).origin || ["data:", "blob:"].includes(target.protocol))) {
+          return route.continue();
+        }
+        runtimeErrors.push("Unexpected request outside the static demo");
+        await route.abort("blockedbyclient");
+      });
+      await context.routeWebSocket("**/*", socket => { runtimeErrors.push("Unexpected socket in demo"); return socket.close(); });
       const page = await context.newPage();
       if (vp.checkUx) {
         await page.addInitScript(() => {
@@ -206,34 +69,80 @@ async function runAudit() {
         }
       });
 
-      await page.goto(url, { waitUntil: "networkidle" });
-      await page.waitForSelector('[data-testid="home-open-demo"]');
+      await page.goto(url + "?demo=1", { waitUntil: "networkidle" });
+      await page.getByTestId("home-help").waitFor();
+      if (vp.light) await page.getByTestId("toggle-theme-mode").click();
 
       const checkAndSnap = async (name) => {
         await page.waitForTimeout(260);
         const res = await inspectViewGeometry(page, name, { checkCenterRatio: vp.checkCenterRatio });
+        if (res.theme !== (vp.light || name.endsWith("-light") ? "light" : "dark")) runtimeErrors.push("Theme mismatch in " + name);
+        if (name === "editor" || name === "editor-light") {
+          const frame = await page.getByTestId("editor-preview-canvas").boundingBox();
+          if (!frame || frame.width < 240 || frame.height < 132 || Math.abs(frame.width / frame.height - 16 / 9) > 0.04) {
+            runtimeErrors.push("Demo preview does not fit at " + res.viewport + ": " + JSON.stringify(frame));
+          }
+        }
         report.push(res);
-        if (vp.capture) {
-          await page.screenshot({ path: join(OUT_DIR, `${name}-${res.theme}-${vp.width}x${vp.height}.png`) });
+        if (vp.capture) await page.screenshot({ path: join(OUT_DIR, `${name}-${res.theme}-${vp.width}x${vp.height}.png`) });
+        // A pointer-transparent overlay can hide labels while still passing click tests.
+        res.demoNoticeFits = await page.evaluate(() => {
+          const bar = document.querySelector('[data-testid="studio-statusbar"]');
+          const el = bar?.querySelector('[data-testid="demo-loss-notice"]');
+          if (!el?.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || bar.textContent.includes("已自动保存") ||
+              !el.innerText.includes("浏览器演示") || !el.innerText.includes("关闭后修改会丢失")) return false;
+          const n = el.getBoundingClientRect(), b = bar.getBoundingClientRect();
+          return n.width > 0 && n.height > 0 && n.left >= 0 && n.right <= window.innerWidth &&
+            n.top >= b.top && n.bottom <= b.bottom && n.top >= document.querySelector("main").getBoundingClientRect().bottom &&
+            el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight &&
+            [...bar.querySelectorAll("button")].every(btn => {
+              const r = btn.getBoundingClientRect();
+              return r.left >= n.right || r.right <= n.left || r.bottom <= n.top || r.top >= n.bottom;
+            });
+        });
+        if (!res.demoNoticeFits) res.issues.push({ kind: "demo-loss-notice", detail: "Missing, misleading, clipped or overlapping controls" });
+        const actions = name === "script" ? ["open-screenwriter-outline"] :
+          name.startsWith("storyboard") ? ["btn-generate-image", "btn-generate-video"] : [];
+        res.demoActionHits = {};
+        for (const id of actions) {
+          const button = page.getByTestId(id);
+          await button.scrollIntoViewIfNeeded();
+          await button.click({ trial: true });
+          res.demoActionHits[id] = await button.evaluate(el => {
+            const r = el.getBoundingClientRect(), x = r.left + r.width / 2;
+            return r.bottom <= document.querySelector('[data-testid="demo-loss-notice"]').getBoundingClientRect().top &&
+              [r.top + r.height / 2, r.bottom - 4].every(y => el.contains(document.elementFromPoint(x, y)));
+          });
+          if (!res.demoActionHits[id]) res.issues.push({ kind: "demo-action-obstructed", detail: id });
         }
       };
 
       await checkAndSnap("home");
+      await page.getByTestId("home-help").click();
+      await page.getByTestId("home-open-demo").waitFor();
+      await checkAndSnap("help-modal");
+      await page.getByTestId("home-open-demo").click();
+      await page.getByTestId("stage-tab-script").waitFor();
 
       // Hands-on UX & Motion verification on primary desktop viewport
       if (vp.checkUx) {
         // 1. Safe project delete: 1 click MUST open confirmation modal, NOT delete immediately
-        await page.click('[data-testid="delete-project-prj_demo_wanzhao"]');
+        await page.getByTestId("nav-home").click();
+        const card = page.locator('[data-testid^="project-card-"]');
+        await card.waitFor();
+        const projectId = (await card.getAttribute("data-testid")).slice("project-card-".length);
+        if (!projectId) throw new Error("Missing practice copy ID");
+        await page.getByTestId("delete-project-" + projectId).click();
         await page.waitForSelector('[data-testid="delete-project-confirm-modal"]');
         await page.keyboard.press("Escape");
         await page.waitForTimeout(240);
-        const cardStillExists = await page.locator('[data-testid="project-card-prj_demo_wanzhao"]').count();
+        const cardStillExists = await page.getByTestId("project-card-" + projectId).count();
         if (cardStillExists !== 1) runtimeErrors.push("Project card disappeared after cancelling delete!");
         uxAssertions.push("safe-delete-project-and-esc-dismiss:ok");
+        await page.getByTestId("project-card-" + projectId).click();
       }
 
-      // Open demo project《晚照书店》
-      await page.click('[data-testid="home-open-demo"]');
+      // The practice copy is new for each isolated demo session.
       await page.waitForSelector('[data-testid="stage-tab-script"]');
       await checkAndSnap("script");
 
@@ -245,7 +154,11 @@ async function runAudit() {
         }
         uxAssertions.push("clean-statusbar-copy:ok");
 
-        await page.click('[data-testid="run-director-split"]');
+        // The demo has no account. The local option uses the same proposal UI.
+        if (!await page.getByTestId("run-director-split").isDisabled()) {
+          runtimeErrors.push("Online director became available without a configured assistant");
+        }
+        await page.getByTestId("run-offline-director-split").click();
         await page.waitForSelector('[data-testid="director-proposal-modal"]');
         await checkAndSnap("director-proposal");
         await page.keyboard.press("Escape");
@@ -503,6 +416,7 @@ async function runAudit() {
       await checkAndSnap("model-center");
       if (vp.checkUx) {
         // 6c. Escape on armed ConfirmInlineAction inside ModalShell must disarm WITHOUT closing modal
+        await page.getByTestId("model-advanced-toggle").click();
         await page.fill('[data-testid="provider-key-input"]', "test-key-audit-only");
         await page.click('[data-testid="provider-save-btn"]');
         await page.waitForSelector('button[title="删除该配置"]');

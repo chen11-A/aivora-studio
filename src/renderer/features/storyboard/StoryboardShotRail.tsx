@@ -12,6 +12,7 @@ export function StoryboardShotRail(props: {
   epScene: Scene | undefined;
   takes: Take[];
   assets: Asset[];
+  visualNotices?: ReadonlyMap<string, string>;
   currentShotId: string | null;
   sidebarCollapsed: boolean;
   resolveSrc: (mediaPath: string | null | undefined) => string | null;
@@ -86,7 +87,7 @@ export function StoryboardShotRail(props: {
           const take = resolvePreviewVisualTake(shot, takes);
           const thumbSrc = resolveSrc(take?.mediaPath);
           const active = shot.id === currentShotId;
-          const freshness = evaluateShotVisualStatus(shot, takes, assets);
+          const freshness = evaluateShotVisualStatus(shot, takes, assets, props.visualNotices);
           const win = resolveShotTrimWindow(shot);
           return (
             <button
@@ -124,8 +125,8 @@ export function StoryboardShotRail(props: {
                         </span>
                       )}
                       {freshness.state === "stale" && (
-                        <span className="px-1.5 py-0.5 rounded bg-[var(--accent-amber)] text-[10px] text-black font-semibold">
-                          待更新
+                        <span title={freshness.notice} className="px-1.5 py-0.5 rounded bg-[var(--accent-amber)] text-[10px] text-black font-semibold">
+                          {freshness.notice ? freshness.label : "待更新"}
                         </span>
                       )}
                     </div>

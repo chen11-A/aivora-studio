@@ -1,3 +1,4 @@
+import { suppressFaceDirection } from "./prompt-compiler-focus";
 import type {
   ShotSpatialBlocking,
   SpatialCameraPose,
@@ -42,30 +43,44 @@ export function projectActorScreenNdcX(point: Vec3Tuple, camera: SpatialCameraPo
 }
 
 export type AxisContinuityReport = {
+  status: "unknown" | "consistent" | "conflict";
   violated: boolean;
   prevOrderLabel: string;
   currentOrderLabel: string;
   message: string;
 };
 
+function isInFrontOfCamera(point: Vec3Tuple, camera: SpatialCameraPose): boolean {
+  const direction = camera.target.map((value, i) => value - camera.position[i]!);
+  if (![...direction, ...point, ...camera.position].every(Number.isFinite)) return false;
+  const length = Math.hypot(...direction);
+  if (length < 1e-6 || Math.hypot(direction[0]!, direction[2]!) < 1e-6) return false;
+  return point.reduce((sum, value, i) => sum + (value - camera.position[i]!) * direction[i]!, 0) / length > 0.25;
+}
+
 export function evaluate180AxisContinuity(
   current: ShotSpatialBlocking,
   prev: ShotSpatialBlocking | null | undefined,
 ): AxisContinuityReport {
   if (!prev || current.actors.length < 2 || prev.actors.length < 2) {
-    return { violated: false, prevOrderLabel: "", currentOrderLabel: "", message: "" };
+    return { status: "unknown", violated: false, prevOrderLabel: "", currentOrderLabel: "", message: "缺少前镜或两名角色站位，无法检查轴线。" };
   }
   const sharedIds = current.actors
     .map((a) => a.assetId)
     .filter((id) => prev.actors.some((p) => p.assetId === id));
   if (sharedIds.length < 2) {
-    return { violated: false, prevOrderLabel: "", currentOrderLabel: "", message: "" };
+    return { status: "unknown", violated: false, prevOrderLabel: "", currentOrderLabel: "", message: "两镜缺少相同角色的站位，无法检查轴线。" };
   }
   const [idA, idB] = [sharedIds[0]!, sharedIds[1]!];
   const prevA = prev.actors.find((a) => a.assetId === idA)!;
   const prevB = prev.actors.find((a) => a.assetId === idB)!;
   const currA = current.actors.find((a) => a.assetId === idA)!;
   const currB = current.actors.find((a) => a.assetId === idB)!;
+
+  if (![prevA.endPos, prevB.endPos].every((point) => isInFrontOfCamera(point, prev.cameraEnd)) ||
+      ![currA.startPos, currB.startPos].every((point) => isInFrontOfCamera(point, current.cameraStart))) {
+    return { status: "unknown", violated: false, prevOrderLabel: "", currentOrderLabel: "", message: "角色位于机位后方或机位方向无效，无法判断轴线；遮挡及实际画面仍需人工复核。" };
+  }
 
   const prevDiff =
     projectActorScreenNdcX(prevB.endPos, prev.cameraEnd) -
@@ -74,14 +89,18 @@ export function evaluate180AxisContinuity(
     projectActorScreenNdcX(currB.startPos, current.cameraStart) -
     projectActorScreenNdcX(currA.startPos, current.cameraStart);
 
-  if (Math.abs(prevDiff) < 0.03 || Math.abs(currDiff) < 0.03 || prevDiff * currDiff > 0) {
-    return { violated: false, prevOrderLabel: "", currentOrderLabel: "", message: "" };
+  if (Math.abs(prevDiff) < 0.03 || Math.abs(currDiff) < 0.03) {
+    return { status: "unknown", violated: false, prevOrderLabel: "", currentOrderLabel: "", message: "角色投影过近，无法判断左右顺序。" };
+  }
+  if (prevDiff * currDiff > 0) {
+    return { status: "consistent", violated: false, prevOrderLabel: "", currentOrderLabel: "", message: "沙盘角色左右顺序未见反转，实际画面仍需复核。" };
   }
   const prevOrderLabel =
     prevDiff > 0 ? `左：${prevA.label} / 右：${prevB.label}` : `左：${prevB.label} / 右：${prevA.label}`;
   const currentOrderLabel =
     currDiff > 0 ? `左：${currA.label} / 右：${currB.label}` : `左：${currB.label} / 右：${currA.label}`;
   return {
+    status: "conflict",
     violated: true,
     prevOrderLabel,
     currentOrderLabel,
@@ -199,8 +218,9 @@ function describeActorFacingForCamera(yawDeg: number, actorPos: Vec3Tuple, camer
   const nx = toCamX / cLen;
   const nz = toCamZ / cLen;
 
-  const camRightX = -nz;
-  const camRightZ = nx;
+  // toCam is the inverse sightline. Looking toward -Z, screen right is +X.
+  const camRightX = nz;
+  const camRightZ = -nx;
   const dotFront = fwdX * nx + fwdZ * nz;
   const dotRight = fwdX * camRightX + fwdZ * camRightZ;
 
@@ -265,7 +285,7 @@ export function buildAntiClayLeakageInstruction(renderPass: ShotSpatialBlocking[
  */
 export function computeOtsReversePair(
   blocking: ShotSpatialBlocking,
-  sideSign: 1 | -1 = 1,
+  sideSign?: 1 | -1,
 ): { otsAtoB: SpatialCameraPose; otsBtoA: SpatialCameraPose } | null {
   if (blocking.actors.length < 2) return null;
   const sorted = [...blocking.actors].sort((a, b) => a.startPos[0] - b.startPos[0]);
@@ -277,12 +297,15 @@ export function computeOtsReversePair(
   const bx = actB.startPos[0];
   const by = actB.startPos[1] + 1.52;
   const bz = actB.startPos[2];
-  const len = Math.hypot(bx - ax, bz - az) || 1;
+  const len = Math.hypot(bx - ax, bz - az);
+  if (len < 0.05 || actA.assetId === actB.assetId) return null;
   const ux = (bx - ax) / len;
   const uz = (bz - az) / len;
   // Side perpendicular on XZ plane (worldUp x u)
   const sx = uz;
   const sz = -ux;
+  const [cx, , cz] = blocking.cameraStart.position;
+  sideSign ??= (cx - ax) * sx + (cz - az) * sz < 0 ? -1 : 1;
 
   const makeOts = (
     fg: [number, number, number],
@@ -304,18 +327,20 @@ export function computeOtsReversePair(
     fovDeg: 36,
   });
 
-  // Flip sign for B->A because fwd reverses, preserving same world side of the 180° line!
+  // sx/sz are a fixed world-space normal. Reverse the sightline only.
   return {
     otsAtoB: makeOts([ax, ay, az], [bx, by, bz], ux, uz, sideSign),
-    otsBtoA: makeOts([bx, by, bz], [ax, ay, az], -ux, -uz, -sideSign),
+    otsBtoA: makeOts([bx, by, bz], [ax, ay, az], -ux, -uz, sideSign),
   };
 }
 
 export function compileSpatialBlockingPromptLine(
   blocking: ShotSpatialBlocking | null | undefined,
+  visualPrompt = "",
+  visibleIds?: readonly string[],
 ): string {
   if (!blocking || blocking.actors.length === 0) return "";
-  const ordered = [...blocking.actors]
+  const ordered = blocking.actors.filter(actor => !visibleIds || visibleIds.includes(actor.assetId))
     .map((actor) => ({
       actor,
       ndcX: projectActorScreenNdcX(actor.startPos, blocking.cameraStart),
@@ -338,5 +363,8 @@ export function compileSpatialBlockingPromptLine(
   const moveDesc = describeCameraTrajectoryPrompt(blocking);
   const lightSide =
     blocking.lightAzimuthDeg < -20 ? "左方" : blocking.lightAzimuthDeg > 20 ? "右方" : "正面";
+  if (!ordered.length || suppressFaceDirection(visualPrompt)) {
+    return `3D空间与轴线锁定：运镜为「${moveDesc}」；主光源自空间${lightSide}入射，保持原构图、轴线和透视关系`;
+  }
   return `3D空间与轴线锁定：${actorParts.join("，")}；运镜为「${moveDesc}」；主光源自空间${lightSide}入射，全程保持左右轴线与透视恒定，严禁角色左右位置互换`;
 }

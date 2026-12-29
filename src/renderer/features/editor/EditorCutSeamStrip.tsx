@@ -1,9 +1,10 @@
+import { memo } from "react";
 import { Eye } from "lucide-react";
 import type { SeamContinuityAudit } from "@shared/seam-continuity-audit";
 import type { SegmentLayout } from "./timeline-math";
 import type { TimelineSegment } from "./useTimelinePlayback";
 
-export function EditorCutSeamStrip(props: {
+export const EditorCutSeamStrip = memo(function EditorCutSeamStrip(props: {
   segments: TimelineSegment[];
   layouts: SegmentLayout[];
   seamAudits?: SeamContinuityAudit[];
@@ -83,4 +84,4 @@ export function EditorCutSeamStrip(props: {
       </div>
     </div>
   );
-}
+});

@@ -15,10 +15,12 @@ import { analyzeSeamContinuationTask, exportSeamContinuationFlowPack } from "../
 import {
   adoptSeamContinuationCandidate,
   importSeamContinuationCandidate,
+  rejectSeamCandidate,
   submitSeamContinuationViaApi,
 } from "../media/seam-continuation-service";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
+import { undoSeamAdoption } from "../storage/seam-adoption-history";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
 
 const ALLOWED_FLOW_HOSTS = new Set(["flow.google.com", "labs.google"]);
@@ -89,7 +91,20 @@ export function registerSeamContinuationIpc(deps: SeamContinuationIpcDeps): void
     SEAM_CONTINUATION_IPC_CHANNELS.SEAM_SUBMIT_API,
     async (input: SubmitSeamApiInput) =>
       submitSeamContinuationViaApi(
-        { projects: deps.projects, globalConfig: deps.globalConfig, jobQueue: deps.jobQueue },
+        {
+          projects: deps.projects, globalConfig: deps.globalConfig, jobQueue: deps.jobQueue,
+          approve: async plan => {
+            const win = deps.getWindow(), info = plan.outbound;
+            if (!win || !info) return false;
+            const answer = await dialog.showMessageBox(win, {
+              type: "question", message: plan.shotTitle + " · 确认向以下服务发送一次？",
+              detail: [info.recipient, plan.modelId, "凭据代次 " + info.generation,
+                "预估 $" + (info.quotedCents / 100).toFixed(2), info.notice ?? "", ...info.files, plan.lockedInput.finalPrompt].join("\n"),
+              buttons: ["取消", "确认发送"], defaultId: 0, cancelId: 0,
+            });
+            return answer.response === 1;
+          },
+        },
         input,
       ),
   );
@@ -120,7 +135,7 @@ export function registerSeamContinuationIpc(deps: SeamContinuationIpcDeps): void
     async (input: PreviewSeamCandidateInput) => {
       const ws = deps.projects.openProject(input.projectId);
       const nextShot = ws.shots.find((s) => s.id === input.nextShotId);
-      const cand = nextShot?.performanceSheet?.seamContinuations?.find((c) => c.id === input.candidateId);
+      const cand = (nextShot?.seamState?.seamContinuations ?? nextShot?.performanceSheet?.seamContinuations)?.find((c) => c.id === input.candidateId);
       if (!cand?.mediaPath) {
         return { ok: false, message: "该接缝候选尚无回片视频文件，请先回流或导入。" };
       }
@@ -135,6 +150,27 @@ export function registerSeamContinuationIpc(deps: SeamContinuationIpcDeps): void
         candidateDurationSec: cand.durationSec,
         keepOriginalAudio: input.keepOriginalAudio,
       });
+    },
+  );
+
+  handle(
+    SEAM_CONTINUATION_IPC_CHANNELS.SEAM_REJECT_CANDIDATE,
+    async (input: Parameters<typeof rejectSeamCandidate>[1]) => {
+      try {
+        return rejectSeamCandidate({ projects: deps.projects }, input);
+      } catch (error) {
+        return { ok: false, message: error instanceof Error ? error.message : "无法拒绝接缝候选" };
+      }
+    },
+  );
+  handle(
+    SEAM_CONTINUATION_IPC_CHANNELS.SEAM_UNDO_ADOPTION,
+    async (input: Parameters<typeof undoSeamAdoption>[1]) => {
+      try {
+        return undoSeamAdoption(deps.projects, input);
+      } catch (error) {
+        return { ok: false, message: error instanceof Error ? error.message : "无法撤销接缝采用" };
+      }
     },
   );
 

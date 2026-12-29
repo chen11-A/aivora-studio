@@ -1,6 +1,8 @@
+import { focusedControl, stageKeyBlocked } from "../../lib/keyboard-focus";
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { rippleEpisodeSubtitleCues } from "@shared/episode-ripple-sync";
-import { EPISODE_SUBTITLE_CLOCK_FIXED } from "@shared/episode-subtitle-track";
+import { episodeSubtitleFixedDigest } from "@shared/episode-subtitle-track";
 import type { resolveShotTrimWindow } from "@shared/media-selection";
 import { planShotSplit } from "@shared/shot-split-math";
 import type {
@@ -12,7 +14,7 @@ import type {
 } from "@shared/types/domain";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
-import { useStudioStore } from "../../store/useStudioStore";
+import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
 import type { TimelineSegment } from "./useTimelinePlayback";
 
 export function useEditorActions(params: {
@@ -22,6 +24,9 @@ export function useEditorActions(params: {
   epShots: Shot[];
   segments: TimelineSegment[];
   currentShot: Shot | null;
+  playheadShotId: string | null;
+  timelineSynced: boolean;
+  inFreezeTail?: boolean;
   currentTrim: ReturnType<typeof resolveShotTrimWindow> | null;
   sourceVideoTimeSec: number;
   offsetInShotSec: number;
@@ -37,6 +42,7 @@ export function useEditorActions(params: {
   onBumpTrimPulse: () => void;
   onClearFocusedSeam: () => void;
 }) {
+  const reply = captureWorkspaceReply();
   const {
     workspace,
     effectiveEpId,
@@ -44,6 +50,8 @@ export function useEditorActions(params: {
     epShots,
     segments,
     currentShot,
+    playheadShotId, timelineSynced,
+    inFreezeTail,
     currentTrim,
     sourceVideoTimeSec,
     offsetInShotSec,
@@ -55,7 +63,7 @@ export function useEditorActions(params: {
     stepFrames,
     stepBySec,
     seekToTime,
-    seekToShot,
+    seekToShot: seekSegment,
     onBumpTrimPulse,
     onClearFocusedSeam,
   } = params;
@@ -73,7 +81,7 @@ export function useEditorActions(params: {
     if (!workspace || !effectiveEpId) return;
     const nextCues = subtitleCues ?? [];
     const prevCues = activeEpisode?.subtitleCues ?? [];
-    const nextDigest = pinClock ? EPISODE_SUBTITLE_CLOCK_FIXED : activeEpisode?.subtitleCutDigest;
+    const nextDigest = pinClock ? episodeSubtitleFixedDigest(workspace, effectiveEpId) : activeEpisode?.subtitleCutDigest;
     useEditHistoryStore.getState().recordEpisodeSubtitleCues({
       projectId: workspace.project.id,
       episodeId: effectiveEpId,
@@ -88,7 +96,7 @@ export function useEditorActions(params: {
         ...workspace,
         episodes: workspace.episodes.map((e) =>
           e.id === effectiveEpId
-            ? { ...e, subtitleCues: nextCues, ...(pinClock ? { subtitleCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED } : {}) }
+            ? { ...e, subtitleCues: nextCues, ...(pinClock ? { subtitleCutDigest: nextDigest } : {}) }
             : e,
         ),
       },
@@ -97,9 +105,9 @@ export function useEditorActions(params: {
       projectId: workspace.project.id,
       episodeId: effectiveEpId,
       subtitleCues: nextCues,
-      ...(pinClock ? { subtitleCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED } : {}),
+      ...(pinClock ? { subtitleCutDigest: nextDigest } : {}),
     });
-    if (res.ok && res.workspace) useStudioStore.setState({ workspace: res.workspace });
+    if (res.ok && res.workspace) { if (!reply.apply(res.workspace)) return; }
     else if (!res.ok) showToast(res.message);
   };
 
@@ -116,10 +124,26 @@ export function useEditorActions(params: {
     void handleUpdateEpisodeSubtitleCues(rippled, "涟漪联动顺延整集字幕", true);
   };
 
+  const seekToShot = (index: number) => {
+    const segmentIndex = segments.findIndex(seg => seg.shot.id === epShots[index]?.id);
+    if (!timelineSynced || segmentIndex < 0) {
+      showToast("时间轴尚未同步，请稍后重新选择镜头");
+      return;
+    }
+    seekSegment(segmentIndex);
+  };
+
+  const canEditAtPlayhead = (shotId: string) => {
+    if (!timelineSynced) { showToast("时间轴尚未同步，请同步后再设置裁点或拆镜"); return false; }
+    if (shotId !== playheadShotId) { showToast("播放位置不在所选镜头内，请先定位该镜头"); return false; }
+    return true;
+  };
   const markTrimIn = () => {
     if (!currentShot || !currentTrim) return;
+    if (!canEditAtPlayhead(currentShot.id)) return;
+    if (inFreezeTail) { showToast("定格尾段没有新的源帧，请先定位到原片画面"); return; }
     const minSpan = Math.max(0.5, Number((0.5 * currentTrim.playbackRate).toFixed(2)));
-    const t = Number(Math.max(0, sourceVideoTimeSec).toFixed(1));
+    const t = Number(Math.max(0, sourceVideoTimeSec).toFixed(3));
     const nextOut =
       currentTrim.trimOutSec > t + minSpan
         ? currentTrim.trimOutSec
@@ -131,26 +155,40 @@ export function useEditorActions(params: {
 
   const markTrimOut = () => {
     if (!currentShot || !currentTrim) return;
+    if (!canEditAtPlayhead(currentShot.id)) return;
+    if (inFreezeTail) { showToast("定格尾段没有新的源帧，请先定位到原片画面"); return; }
     const minSpan = Math.max(0.5, Number((0.5 * currentTrim.playbackRate).toFixed(2)));
-    const t = Number(Math.max(currentTrim.trimInSec + minSpan, sourceVideoTimeSec).toFixed(1));
+    const t = Number(Math.max(currentTrim.trimInSec + minSpan, sourceVideoTimeSec).toFixed(3));
     maybeApplySrtRipple(currentShot.id, currentTrim.trimInSec, t);
     editShot({ shotId: currentShot.id, trimInSec: currentTrim.trimInSec, trimOutSec: t });
     onBumpTrimPulse();
   };
 
-  const canSplitCurrentShot = Boolean(currentShot && planShotSplit(currentShot, offsetInShotSec).ok);
+  const canSplitCurrentShot = Boolean(timelineSynced && currentShot && currentShot.id === playheadShotId && planShotSplit(currentShot, offsetInShotSec).ok);
 
+  const splitting = useRef(false);
   const handleSplitCurrentShot = async () => {
-    if (!workspace || !currentShot) return;
-    const splitOffsetSec = Number(offsetInShotSec.toFixed(2));
-    const res = await client.splitShotAtTime({
-      projectId: workspace.project.id,
-      shotId: currentShot.id,
-      splitOffsetSec,
-    });
-    if (res.ok && res.workspace) {
-      useStudioStore.setState({ workspace: res.workspace });
-      if (res.firstShotId && res.secondShotId && res.snapshot) {
+    if (splitting.current || !workspace || !currentShot || !reply.active()) return;
+    if (!canEditAtPlayhead(currentShot.id)) return;
+    const splitOffsetSec = Number(offsetInShotSec.toFixed(3));
+    splitting.current = true;
+    try {
+      const saved = await flushPendingSaves();
+      if (!reply.active()) return;
+      if (!saved) { showToast("请先重试保存，再拆镜。"); return; }
+      const res = await client.splitShotAtTime({
+        projectId: workspace.project.id,
+        shotId: currentShot.id,
+        splitOffsetSec,
+      });
+      if (!reply.active()) return;
+      if (res.ok) {
+        if (!res.workspace || res.firstShotId !== currentShot.id || !res.secondShotId ||
+            !res.snapshot || res.snapshot.episodeId !== currentShot.episodeId) {
+          showToast("拆镜回执不完整，请重新打开作品核对。");
+          return;
+        }
+        if (!reply.apply(res.workspace)) return;
         useEditHistoryStore.getState().recordShotSplit({
           projectId: workspace.project.id,
           episodeId: currentShot.episodeId,
@@ -160,15 +198,19 @@ export function useEditorActions(params: {
           snapshot: res.snapshot,
         });
       }
+      showToast(res.message);
+    } catch {
+      if (reply.active()) showToast("未收到拆镜确认，请重新打开作品核对后再操作。");
+    } finally {
+      splitting.current = false;
     }
-    showToast(res.message);
   };
 
   const handleDuplicateCurrentShot = async () => {
     if (!workspace || !currentShot || !effectiveEpId) return;
     const res = await client.duplicateShot({ projectId: workspace.project.id, shotId: currentShot.id });
     if (res.ok && res.workspace) {
-      useStudioStore.setState({ workspace: res.workspace });
+      if (!reply.apply(res.workspace)) return;
       if (res.newShotId) {
         useEditHistoryStore.getState().recordShotDuplicate({
           projectId: workspace.project.id,
@@ -192,7 +234,7 @@ export function useEditorActions(params: {
       orderedShotIds,
     });
     if (res.ok && res.workspace) {
-      useStudioStore.setState({ workspace: res.workspace });
+      if (!reply.apply(res.workspace)) return;
       useEditHistoryStore.getState().recordShotReorder({
         projectId: workspace.project.id,
         episodeId: effectiveEpId,
@@ -244,13 +286,7 @@ export function useEditorActions(params: {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"]')) return;
-      if (
-        e.target instanceof HTMLElement &&
-        ["input", "textarea", "select"].includes(e.target.tagName.toLowerCase())
-      ) {
-        return;
-      }
+      if (stageKeyBlocked(e) || useStudioStore.getState().activeStage !== "editor") return;
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
         const key = e.key.toLowerCase();
         if (key === "z" && !e.shiftKey) {
@@ -262,6 +298,9 @@ export function useEditorActions(params: {
         }
         return;
       }
+      const control = focusedControl(e);
+      const transportKey = /^[,.，。jklios]$/i.test(e.key);
+      if (control && !(transportKey && control.matches("button") && control.closest("[data-editor-transport]"))) return;
       if (e.altKey) return;
       if (e.key === " ") {
         e.preventDefault();
@@ -275,12 +314,12 @@ export function useEditorActions(params: {
       } else if (e.key === "l" || e.key === "L") {
         e.preventDefault();
         ref.current.shuttleForward?.();
-      } else if (e.key === ",") {
+      } else if (e.key === "," || e.key === "，") {
         e.preventDefault();
-        ref.current.stepFrames?.(-1, 30);
-      } else if (e.key === ".") {
+        ref.current.stepFrames?.(-1);
+      } else if (e.key === "." || e.key === "。") {
         e.preventDefault();
-        ref.current.stepFrames?.(1, 30);
+        ref.current.stepFrames?.(1);
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
         ref.current.stepBySec(e.shiftKey ? -1 : -0.1);

@@ -1,5 +1,10 @@
+import { requestedSeconds } from "./plan-duration-note";
+import { dispatchXaiMedia, downloadXaiVideo, queryXaiVideo } from "../providers/xai-official-adapter";
+import { googleVideoProof } from "./video-control-proof";
+import type { XaiReceipt } from "../providers/xai-http";
 import { buildSpeechSnapshot } from "../../shared/media-selection";
 import type { GenerationPlan } from "../../shared/types/jobs";
+import { CHATGPT_MEDIA_UNSUPPORTED } from "../../shared/types/provider";
 import {
   downloadVerifiedComfyVideo,
   pollAndDownloadComfyWorkerVideo,
@@ -16,9 +21,7 @@ import {
   submitGeminiVideoTask,
 } from "../providers/gemini-official-adapter";
 import {
-  pollAndDownloadGrokVideo,
   queryGrokVideoTask,
-  submitGrokVideoTask,
 } from "../providers/grok-video-adapter";
 import {
   downloadVerifiedKlingMp4,
@@ -31,12 +34,18 @@ import {
   runOpenAiSpeechSynthesis,
 } from "../providers/openai-compat-adapter";
 import {
-  pollAndDownloadSeedanceVideo,
+  synthesizeElevenLabsTts,
+  synthesizeFishAudioTts,
+} from "../providers/dialogue-media-adapters";
+import { saveContentAddressedBytes } from "../storage/cas-file";
+import { workerVideoCapabilityError } from "../providers/worker-capabilities";
+import {
+  isSeedanceExtendedModel, pollAndDownloadSeedanceVideo,
   querySeedanceVideoTask,
   submitSeedanceVideoTask,
 } from "../providers/seedance-adapter";
 import {
-  loadLockedLastFrameImage,
+  loadKlingInputs, loadLockedLastFrameImage,
   loadLockedReferenceImage,
   loadLockedReferenceImages,
   loadLockedReferenceVideo,
@@ -49,7 +58,7 @@ export type ResolvedCredentials = {
   trustedBaseUrl: string;
 };
 
-export type DispatchedJobOutcome =
+export type DispatchedJobOutcome = { receipt?: XaiReceipt } & (
   | { target: "asset-portrait"; media: { mediaPath: string; mediaSha256: string }; message: string }
   | { target: "shot-end-frame"; media: { mediaPath: string; mediaSha256: string }; message: string }
   | {
@@ -58,7 +67,7 @@ export type DispatchedJobOutcome =
       media: { mediaPath: string; mediaSha256: string };
       message: string;
       promptSnapshotOverride?: string;
-    };
+    });
 
 export async function dispatchGenerationJob(ctx: {
   plan: GenerationPlan;
@@ -73,8 +82,14 @@ export async function dispatchGenerationJob(ctx: {
     providerSnapshot?: string;
     progress?: number;
   }) => void;
+  onRemoteImageUrl?: (url: string) => void;
 }): Promise<DispatchedJobOutcome> {
   const { plan, projectDir, snapshot, creds, fetcher, pollIntervalMs, maxPollRounds, onUpdateJob } = ctx;
+  if (snapshot.protocol === "oauth-chatgpt" || (snapshot.source === "oauth" && snapshot.sourceId === "chatgpt-web")) {
+    throw new Error(CHATGPT_MEDIA_UNSUPPORTED);
+  }
+  if (snapshot.protocol === "oauth-grok" || snapshot.source === "oauth") throw new Error("历史账号连接不能发起新媒体任务。");
+  if (snapshot.protocol === "xai-official") return dispatchXaiMedia(ctx);
   const locked = plan.lockedInput;
 
   // 1. Asset portrait candidate generation
@@ -89,10 +104,10 @@ export async function dispatchGenerationJob(ctx: {
     };
     const media =
       snapshot.protocol === "gemini-official"
-        ? await runGeminiImageGeneration(baseInput, fetcher)
+        ? await runGeminiImageGeneration({ ...baseInput, onRemoteImageUrl: ctx.onRemoteImageUrl } as Parameters<typeof runGeminiImageGeneration>[0], fetcher)
         : snapshot.protocol === "comfy-worker"
-          ? await runComfyWorkerImage(baseInput, fetcher)
-          : await runOpenAiImageGeneration(baseInput, fetcher);
+          ? await runComfyWorkerImage({ ...baseInput, onRemoteImageUrl: ctx.onRemoteImageUrl } as Parameters<typeof runComfyWorkerImage>[0], fetcher)
+          : await runOpenAiImageGeneration({ ...baseInput, onRemoteImageUrl: ctx.onRemoteImageUrl } as Parameters<typeof runOpenAiImageGeneration>[0], fetcher);
     return {
       target: "asset-portrait",
       media,
@@ -102,9 +117,7 @@ export async function dispatchGenerationJob(ctx: {
 
   // 2. Kling official async video (supports optional image_tail for first_last mode)
   if (plan.kind === "video" && snapshot.protocol === "kling-video") {
-    const refImg = await loadLockedReferenceImage(projectDir, locked);
-    const tailImg =
-      locked.videoGenMode === "first_last" ? await loadLockedLastFrameImage(projectDir, locked) : null;
+    const inputs = await loadKlingInputs(projectDir, locked, snapshot.modelId);
     const submitted = await submitKlingVideoTask(
       {
         baseUrl: creds.trustedBaseUrl,
@@ -113,10 +126,10 @@ export async function dispatchGenerationJob(ctx: {
         modelId: snapshot.modelId,
         prompt: locked.finalPrompt,
         negativePrompt: locked.negativePrompt,
-        durationSec: locked.durationSec,
+        durationSec: requestedSeconds(snapshot.protocol, snapshot.modelId, locked.durationSec),
         aspectRatio: locked.aspectRatio,
-        imageBase64: refImg?.base64 ?? null,
-        imageTailBase64: tailImg?.base64 ?? null,
+        ...inputs,
+        audio: locked.nativeAudioEnabled === undefined ? undefined : locked.nativeAudioEnabled ? "native" : "off",
         qualityMode: locked.qualityTier === "draft" ? "std" : undefined,
       },
       fetcher,
@@ -156,7 +169,7 @@ export async function dispatchGenerationJob(ctx: {
         apiKey: creds.apiKey,
         modelId: snapshot.modelId,
         prompt: locked.finalPrompt,
-        durationSec: locked.durationSec,
+        durationSec: requestedSeconds(snapshot.protocol, snapshot.modelId, locked.durationSec),
         aspectRatio: locked.aspectRatio,
         videoGenMode: mode,
         imageBase64: refImg?.base64 ?? null,
@@ -168,6 +181,8 @@ export async function dispatchGenerationJob(ctx: {
         referenceVideoMime: refVideo?.mime ?? "video/mp4",
         generateAudio: locked.nativeAudioEnabled,
         resolution: locked.qualityTier === "draft" ? "480p" : undefined,
+        draft: locked.qualityTier === "draft" && isSeedanceExtendedModel(snapshot.modelId) && !locked.draftSourceTaskId,
+        draftTaskId: locked.draftSourceTaskId, returnLastFrame: locked.returnLastFrame,
       },
       fetcher,
     );
@@ -190,10 +205,15 @@ export async function dispatchGenerationJob(ctx: {
   // 4. Google Gemini Official async video (Interactions API: first/last frame or multi-subject refs)
   if (plan.kind === "video" && snapshot.protocol === "gemini-official") {
     const mode = locked.videoGenMode ?? "first_frame";
+    // Match the quoted whole-second duration without rounding a sub-minimum shot up to 3s.
+    const durationSec = requestedSeconds(snapshot.protocol, snapshot.modelId, locked.durationSec);
     const refImg = mode !== "multimodal_ref" ? await loadLockedReferenceImage(projectDir, locked) : null;
     const lastImg = mode === "first_last" ? await loadLockedLastFrameImage(projectDir, locked) : null;
     const multiRefs =
-      mode === "multimodal_ref" ? await loadLockedReferenceImages(projectDir, locked) : [];
+      mode === "multimodal_ref" ? await loadLockedReferenceImages(projectDir, {
+        ...locked, referenceItems: locked.referenceItems?.slice(0, 6),
+      }) : [];
+    const controls = googleVideoProof(plan, snapshot, refImg, lastImg, multiRefs, fetcher);
     const submitted = await submitGeminiVideoTask(
       {
         baseUrl: creds.trustedBaseUrl,
@@ -201,17 +221,19 @@ export async function dispatchGenerationJob(ctx: {
         modelId: snapshot.modelId,
         prompt: locked.finalPrompt,
         aspectRatio: locked.aspectRatio,
-        durationSec: locked.durationSec,
+        durationSec,
+        qualityTier: locked.qualityTier,
         imageBase64: refImg?.base64 ?? null,
         imageMime: refImg?.mime ?? "image/jpeg",
         lastFrameBase64: lastImg?.base64 ?? null,
         lastFrameMime: lastImg?.mime ?? "image/jpeg",
         referenceImages:
           multiRefs.length > 0 ? multiRefs.map((r) => ({ base64: r.base64, mime: r.mime })) : undefined,
-      },
-      fetcher,
+      } as Parameters<typeof submitGeminiVideoTask>[0],
+      controls.fetcher,
     );
-    onUpdateJob({ remoteTaskId: submitted.taskId, progress: 35 });
+    onUpdateJob({ remoteTaskId: submitted.taskId, progress: 35,
+      providerSnapshot: JSON.stringify({ ...snapshot, googleControlReceipt: controls.receipt() }) });
     const media = await pollAndDownloadGeminiVideo(
       {
         baseUrl: creds.trustedBaseUrl,
@@ -230,11 +252,28 @@ export async function dispatchGenerationJob(ctx: {
   // 5. Google Colab / Local ComfyUI Worker async video (supports first_frame & multimodal_ref 3D/Depth video)
   if (plan.kind === "video" && snapshot.protocol === "comfy-worker") {
     const mode = locked.videoGenMode ?? "first_frame";
+    const capabilityError = workerVideoCapabilityError(creds.trustedBaseUrl, creds.apiKey, snapshot.modelId, locked);
+    if (capabilityError) throw new Error(capabilityError);
     const refImg = await loadLockedReferenceImage(projectDir, locked);
-    const multiRefs =
-      mode === "multimodal_ref" ? await loadLockedReferenceImages(projectDir, locked) : [];
-    const refVideo =
-      mode === "multimodal_ref" ? loadLockedReferenceVideo(projectDir, locked) : null;
+    const multiRefs = mode === "multimodal_ref" ? await loadLockedReferenceImages(projectDir, locked) : [];
+    const refVideo = mode === "multimodal_ref" ? loadLockedReferenceVideo(projectDir, locked) : null;
+    // Conversion awaits across slots. Recheck the declared contract against the actual
+    // outgoing arrays, not only the files available before the conversion started.
+    const finalError = workerVideoCapabilityError(creds.trustedBaseUrl, creds.apiKey, snapshot.modelId, {
+      videoGenMode: mode, referenceItems: multiRefs, referenceVideoMediaPath: refVideo ? locked.referenceVideoMediaPath : null,
+    });
+    if (finalError) throw new Error(finalError);
+    const confirmedSlots = snapshot.requestSnapshot?.sentReferenceItems;
+    const actualSlots = (locked.referenceItems ?? []).slice(0, mode === "multimodal_ref" ? multiRefs.length : Number(!!refImg));
+    if (!confirmedSlots || actualSlots.length !== confirmedSlots.length ||
+        actualSlots.length !== (mode === "multimodal_ref" ? multiRefs.length : Number(!!refImg)) ||
+        actualSlots.some((r, i) => r.mediaSha256 !== confirmedSlots[i]?.mediaSha256 ||
+          r.mediaPath !== confirmedSlots[i]?.mediaPath || r.role !== confirmedSlots[i]?.role ||
+          r.assetId !== confirmedSlots[i]?.assetId || r.slotIndex !== confirmedSlots[i]?.slotIndex) ||
+        (!!refImg && (actualSlots[0]?.mediaSha256 !== locked.referenceMediaSha256 ||
+          actualSlots[0]?.mediaPath !== locked.referenceMediaPath)) ||
+        !!refVideo !== !!locked.referenceVideoMediaPath)
+      throw new Error("Worker 实际图片或运动参考与已确认槽位不同，请重新准备。");
     const submitted = await submitComfyWorkerVideo(
       {
         baseUrl: creds.trustedBaseUrl,
@@ -242,7 +281,7 @@ export async function dispatchGenerationJob(ctx: {
         modelId: snapshot.modelId,
         prompt: locked.finalPrompt,
         negativePrompt: locked.negativePrompt,
-        durationSec: locked.durationSec,
+        durationSec: requestedSeconds(snapshot.protocol, snapshot.modelId, locked.durationSec),
         aspectRatio: locked.aspectRatio,
         imageBase64: refImg?.base64 ?? multiRefs[0]?.base64 ?? null,
         referenceVideoBase64: refVideo?.base64 ?? null,
@@ -250,7 +289,8 @@ export async function dispatchGenerationJob(ctx: {
       },
       fetcher,
     );
-    onUpdateJob({ remoteTaskId: submitted.taskId, progress: 30 });
+    onUpdateJob({ remoteTaskId: submitted.taskId, progress: 30,
+      providerSnapshot: JSON.stringify({ ...snapshot, workerReceipt: submitted.receipt }) });
     const media = await pollAndDownloadComfyWorkerVideo(
       {
         baseUrl: creds.trustedBaseUrl,
@@ -264,38 +304,6 @@ export async function dispatchGenerationJob(ctx: {
       fetcher,
     );
     return { target: "shot-take", kind: "video", media, message: "ComfyUI 算力视频生成成功并已自动拉回本地保存" };
-  }
-
-  // 6. Grok OAuth async video
-  if (plan.kind === "video" && snapshot.protocol === "oauth-grok") {
-    const refImg = await loadLockedReferenceImage(projectDir, locked);
-    const submitted = await submitGrokVideoTask(
-      {
-        baseUrl: creds.trustedBaseUrl,
-        accessToken: creds.apiKey,
-        modelId: snapshot.modelId,
-        prompt: locked.finalPrompt,
-        durationSec: locked.durationSec,
-        aspectRatio: locked.aspectRatio,
-        imageBase64: refImg?.base64 ?? null,
-        imageMime: refImg?.mime ?? null,
-      },
-      fetcher,
-    );
-    onUpdateJob({ remoteTaskId: submitted.taskId, progress: 35 });
-    const media = await pollAndDownloadGrokVideo(
-      {
-        baseUrl: creds.trustedBaseUrl,
-        accessToken: creds.apiKey,
-        taskId: submitted.taskId,
-        projectDir,
-        pollIntervalMs,
-        maxPollRounds,
-        onProgress: (progress) => onUpdateJob({ progress }),
-      },
-      fetcher,
-    );
-    return { target: "shot-take", kind: "video", media, message: "Grok 视频生成成功并已自动拉回本地保存" };
   }
 
   // 7. Shot first-frame image generation (Gemini Official, ComfyUI Worker, or OpenAI-compat)
@@ -315,7 +323,8 @@ export async function dispatchGenerationJob(ctx: {
               referenceImageBase64: primaryRef?.base64 ?? null,
               referenceImageMime: primaryRef?.mime ?? "image/jpeg",
               referenceImages: refImgs,
-            },
+              onRemoteImageUrl: ctx.onRemoteImageUrl,
+            } as Parameters<typeof runGeminiImageGeneration>[0],
             fetcher,
           )
         : snapshot.protocol === "comfy-worker"
@@ -329,7 +338,8 @@ export async function dispatchGenerationJob(ctx: {
                 aspectRatio: locked.aspectRatio,
                 projectDir,
                 referenceImageBase64: primaryRef?.base64 ?? null,
-              },
+                onRemoteImageUrl: ctx.onRemoteImageUrl,
+              } as Parameters<typeof runComfyWorkerImage>[0],
               fetcher,
             )
           : await runOpenAiImageGeneration(
@@ -342,14 +352,15 @@ export async function dispatchGenerationJob(ctx: {
                 projectDir,
                 referenceImageBase64: primaryRef?.base64 ?? null,
                 referenceImages: refImgs,
-              },
+                onRemoteImageUrl: ctx.onRemoteImageUrl,
+              } as Parameters<typeof runOpenAiImageGeneration>[0],
               fetcher,
             );
     if ((plan.targetRole ?? locked.targetRole) === "end_frame") {
       return {
         target: "shot-end-frame",
         media,
-        message: "目标尾帧图已生成并自动绑定，已切换为「首尾帧桥接」模式",
+        message: "已生成尾帧候选，请在镜头下方选作尾帧。原绑定与模式未变。",
       };
     }
     return {
@@ -360,7 +371,7 @@ export async function dispatchGenerationJob(ctx: {
     };
   }
 
-  // 8. Speech TTS synthesis (Gemini Official or OpenAI-compat)
+  // 8. Speech TTS synthesis (Gemini Official, OpenAI-compat, Fish Audio, or ElevenLabs)
   if (plan.kind === "speech") {
     const voice = locked.speechVoice || "alloy";
     const ttsInput = {
@@ -371,16 +382,27 @@ export async function dispatchGenerationJob(ctx: {
       voice,
       projectDir,
     };
-    const media =
-      snapshot.protocol === "gemini-official"
-        ? await runGeminiSpeechSynthesis({ ...ttsInput, speechStyle: locked.speechStyle }, fetcher)
-        : await runOpenAiSpeechSynthesis(ttsInput, fetcher);
+    let media: { mediaPath: string; mediaSha256: string };
+    if (snapshot.protocol === "gemini-official") {
+      media = await runGeminiSpeechSynthesis({ ...ttsInput, speechStyle: locked.speechStyle }, fetcher);
+    } else if (snapshot.protocol === "openai-tts") {
+      media = await runOpenAiSpeechSynthesis(ttsInput, fetcher);
+    } else if (snapshot.protocol === "fish-tts" || snapshot.protocol === "elevenlabs-tts") {
+      if (!locked.speechVoice.trim()) throw new Error("该服务要求明确选择音色 ID");
+      const result = snapshot.protocol === "fish-tts"
+        ? await synthesizeFishAudioTts({ ...ttsInput, referenceId: locked.speechVoice }, fetcher)
+        : await synthesizeElevenLabsTts({ ...ttsInput, voiceId: locked.speechVoice }, fetcher);
+      if (result.audioBytes.length < 128) throw new Error("配音服务返回音频为空或不完整");
+      media = saveContentAddressedBytes(projectDir, result.audioBytes, `.${result.ext}`);
+    } else {
+      throw new Error("此配音协议尚未验证，请选择已接通的配音服务。");
+    }
     return {
       target: "shot-take",
       kind: "speech",
       media,
       message: "对白配音候选已生成（未覆盖当前定稿，确认后再采用）",
-      promptSnapshotOverride: buildSpeechSnapshot(locked.finalPrompt, voice, locked.speechStyle),
+      promptSnapshotOverride: buildSpeechSnapshot(locked.finalPrompt, voice, locked.speechStyle, locked.speechOwner),
     };
   }
 
@@ -391,7 +413,8 @@ export type RecoveredVideoQuery = {
   status: "succeed" | "failed" | "pending" | "missing_media";
   downloadUrl: string | null;
   inlineBase64?: string | null;
-  downloadAuth: "none" | "bearer" | "gemini";
+  downloadAuth: "none" | "bearer" | "gemini" | "xai";
+  receipt?: XaiReceipt;
   errorMessage: string | null;
   rawStatusLabel: string;
 };
@@ -402,7 +425,7 @@ export function supportsAsyncRecovery(protocol: LockedProviderSnapshot["protocol
     protocol === "seedance-video" ||
     protocol === "gemini-official" ||
     protocol === "comfy-worker" ||
-    protocol === "oauth-grok"
+    protocol === "xai-official" || protocol === "oauth-grok"
   );
 }
 
@@ -412,6 +435,7 @@ export async function queryRecoverableVideoTask(
   taskId: string,
   fetcher: typeof fetch,
 ): Promise<RecoveredVideoQuery> {
+  if (snapshot.protocol === "xai-official") return queryXaiVideo(snapshot, creds, taskId, fetcher);
   if (snapshot.protocol === "kling-video") {
     const res = await queryKlingVideoTask(
       { baseUrl: creds.trustedBaseUrl, accessKey: creds.apiKey, secretKey: creds.secondaryKey ?? "", taskId, mode: snapshot.klingMode ?? "text2video" },
@@ -431,6 +455,8 @@ export async function queryRecoverableVideoTask(
     const res = await queryComfyWorkerVideo({ baseUrl: creds.trustedBaseUrl, apiKey: creds.apiKey, taskId }, fetcher);
     return { status: res.status === "succeeded" ? "succeed" : res.status === "failed" ? "failed" : "pending", downloadUrl: res.downloadUrl, downloadAuth: "bearer", errorMessage: res.errorMessage, rawStatusLabel: res.status };
   }
+  if (snapshot.protocol !== "oauth-grok" || snapshot.source !== "oauth" || snapshot.sourceId !== "grok-web")
+    throw new Error("未知的查单来源，未发送。");
   const res = await queryGrokVideoTask({ baseUrl: creds.trustedBaseUrl, accessToken: creds.apiKey, taskId }, fetcher);
   return { status: res.status === "succeed" ? "succeed" : res.status === "failed" ? "failed" : "pending", downloadUrl: res.videoUrl, downloadAuth: "none", errorMessage: res.errorMessage, rawStatusLabel: res.status };
 }
@@ -454,6 +480,7 @@ export async function downloadRecoveredVideo(
     );
   }
   if (!query.downloadUrl) throw new Error("远端未提供可下载的视频地址");
+  if (query.downloadAuth === "xai") return downloadXaiVideo(query.downloadUrl, projectDir, fetcher);
   if (query.downloadAuth === "bearer") {
     return downloadVerifiedComfyVideo({ downloadUrl: query.downloadUrl, apiKey: creds.apiKey, projectDir }, fetcher);
   }

@@ -41,12 +41,12 @@ function previewLabel(workspace: ProjectWorkspace, seg: TimelineSegment) {
   return picture + " · " + sound;
 }
 
-function ScenePlayer({ workspace, timeline }: { workspace: ProjectWorkspace; timeline: EpisodePreviewTimeline }) {
+export function ScenePlayer({ workspace, timeline, episode }: { workspace: ProjectWorkspace; timeline: EpisodePreviewTimeline; episode?: boolean }) {
   const player = useTimelinePlayback(workspace.shots, timeline);
   const [mediaError, setMediaError] = useState(false);
   const seg = player.activeSegment;
   const label = useMemo(() => seg ? previewLabel(workspace, seg) : "", [workspace, seg]);
-  if (!seg) return <p>本场暂无可预演的镜头。</p>;
+  if (!seg) return <p>{episode ? "本集" : "本场"}暂无可预演的镜头。</p>;
   const { shot } = seg;
   const dialogue = shot.dialogue.trim();
   const subtitle = shot.subtitle.trim();
@@ -79,12 +79,12 @@ function ScenePlayer({ workspace, timeline }: { workspace: ProjectWorkspace; tim
           className="aivora-pressable py-1.5 w-16 text-xs rounded-md bg-[var(--accent-primary)] text-white cursor-pointer">
           {player.playing ? "暂停" : player.playheadSec >= player.totalSec ? "重播" : "播放"}
         </button>
-        <input type="range" aria-label="本场进度" className="flex-1 accent-[var(--accent-primary)] min-w-0"
+        <input type="range" aria-label={episode ? "本集进度" : "本场进度"} className="flex-1 accent-[var(--accent-primary)] min-w-0"
           min={0} max={player.totalSec} step="any" value={player.playheadSec}
           onChange={(e) => player.seekToTime(Number(e.currentTarget.value), "instant")} />
         <span className="tabular-nums text-xs">{player.playheadSec.toFixed(1)} / {player.totalSec.toFixed(1)} 秒</span>
       </div>
-      {mediaError && <p role="alert" className="text-xs text-[var(--accent-amber-text)]">本场有素材无法播放，请检查画面和声音文件。</p>}
+      {mediaError && <p role="alert" className="text-xs text-[var(--accent-amber-text)]">{episode ? "本集" : "本场"}有素材无法播放，请检查画面和声音文件。</p>}
     </>
   );
 }

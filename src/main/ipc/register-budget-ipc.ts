@@ -1,7 +1,9 @@
+import { productionDispatches } from "../jobs/production-dispatches";
 import type { IpcMainInvokeEvent } from "electron";
 import { IPC_CHANNELS } from "../../shared/ipc-contract";
 import type {
   BudgetSummaryView,
+  ConfirmMediaCharge,
   ProjectBudgetOverview,
   ResumePlannedLedgerInput,
   ResumePlannedLedgerResult,
@@ -12,7 +14,9 @@ import {
   getProjectBudgetSummary,
   setProjectBudgetCap,
   settleBudgetEntry,
+  releaseUnsentBudget,
 } from "../jobs/budget-ledger";
+import { previewMediaCharge, confirmMediaCharge } from "../jobs/xai-charge-review";
 import type { GenerationJobQueue } from "../jobs/job-queue";
 import type { ProjectStore } from "../storage/project-store";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
@@ -26,28 +30,56 @@ export type BudgetIpcDeps = {
 export function registerBudgetIpcHandlers(deps: BudgetIpcDeps): void {
   const handle = createAuthorizedIpcRegistrar(deps.assertAuthorized);
 
-  handle(IPC_CHANNELS.BUDGET_GET_OVERVIEW, (projectId: string): ProjectBudgetOverview => {
+  handle(IPC_CHANNELS.BUDGET_GET_OVERVIEW, (projectId: string, detail?: "production"): ProjectBudgetOverview => {
     // Reconcile orphan running jobs first so ledger & job state are consistent before display
-    deps.jobs.listJobs(projectId);
+    if (detail !== "production") deps.jobs.listJobs(projectId);
     return deps.projects.withProjectDb(projectId, (db) => ({
+      ...(detail === "production" ? { production: productionDispatches(db, projectId) } : {}),
       summary: getProjectBudgetSummary(db, projectId),
-      recoveryItems: classifyCrashRecoveryMatrix(db, projectId),
+      recoveryItems: classifyCrashRecoveryMatrix(db, projectId).map((item) => {
+        if (item.action !== "skip_already_done" || !["video", "image"].includes(item.kind)) return item;
+        const mediaReview = previewMediaCharge(db, projectId, item.ledgerId);
+        return mediaReview ? { ...item, mediaReview, reason: "生成已完成，未收到金额回执。请用原账号核对账单。" } : item;
+      }),
     }));
   });
 
   handle(
     IPC_CHANNELS.BUDGET_SET_CAP,
     (input: SetProjectBudgetCapInput): BudgetSummaryView => {
-      const safeCents =
-        typeof input.maxBudgetCents === "number" && Number.isFinite(input.maxBudgetCents)
-          ? Math.max(0, Math.round(input.maxBudgetCents))
-          : 0;
-      return deps.projects.withProjectDb(input.projectId, (db) => {
-        setProjectBudgetCap(db, input.projectId, safeCents);
-        return getProjectBudgetSummary(db, input.projectId);
-      });
+      if (!Number.isSafeInteger(input.maxBudgetCents) || input.maxBudgetCents < 0 ||
+          (input.hardFreeze !== undefined && typeof input.hardFreeze !== "boolean") ||
+          (input.freezeOnly !== undefined && (typeof input.freezeOnly !== "boolean" || typeof input.hardFreeze !== "boolean"))) {
+        throw new Error("预算无效，未修改当前上限或暂停状态。");
+      }
+      return deps.projects.withProjectDb(input.projectId, db => db.transaction(() => {
+        const current = getProjectBudgetSummary(db, input.projectId);
+        if (input.fundingChange !== undefined) {
+          const change = input.fundingChange;
+          if (!change || typeof change.creditsOnly !== "boolean" || change.expectedAt !== current.fundingChangedAt ||
+              input.hardFreeze !== undefined || input.freezeOnly !== undefined ||
+              input.maxBudgetCents !== current.maxBudgetCents || change.creditsOnly === current.creditsOnly)
+            throw new Error("资金设置已变化或无效，请刷新后重新确认。");
+          const previous = current.fundingChangedAt ? Date.parse(current.fundingChangedAt) : 0;
+          const now = new Date(Math.max(Date.now(), previous + 1)).toISOString();
+          db.run(`INSERT INTO budget_policies(project_id,max_budget_cents,currency,hard_freeze,updated_at,credits_only,funding_changed_at)
+            VALUES (?,0,'USD',0,?,?,?) ON CONFLICT(project_id) DO UPDATE SET
+            credits_only=excluded.credits_only, funding_changed_at=excluded.funding_changed_at, updated_at=excluded.updated_at`,
+            input.projectId, now, change.creditsOnly ? 1 : 0, now);
+          return getProjectBudgetSummary(db, input.projectId);
+        }
+        if (input.freezeOnly && !input.hardFreeze && current.maxBudgetCents !== input.maxBudgetCents) {
+          throw new Error("预算已变化，请刷新核对后再恢复付费。");
+        }
+        return setProjectBudgetCap(db, input.projectId, input.freezeOnly ? current.maxBudgetCents : input.maxBudgetCents, {
+          hardFreeze: input.hardFreeze ?? current.hardFreeze,
+        });
+      }));
     },
   );
+
+  handle(IPC_CHANNELS.BUDGET_CONFIRM_MEDIA_CHARGE, (input: ConfirmMediaCharge) =>
+    deps.projects.withProjectDb(input.projectId, (db) => confirmMediaCharge(db, input)));
 
   handle(
     IPC_CHANNELS.BUDGET_RESUME_PLANNED,
@@ -58,6 +90,11 @@ export function registerBudgetIpcHandlers(deps: BudgetIpcDeps): void {
           const entry = classifyCrashRecoveryMatrix(db, input.projectId)
             .find((candidate) => candidate.ledgerId === input.ledgerId);
           if (entry?.action === "skip_already_done") {
+            if (db.get("SELECT 1 FROM budget_ledger WHERE id=? AND project_id=? AND status='unknown_hold'",
+              entry.ledgerId, input.projectId)) {
+              return { ...entry, action: "blocked_pending_verification" as const,
+                reason: "费用仍待核对，未重发或改账。" };
+            }
             settleBudgetEntry(db, entry.ledgerId, "succeeded", {
               note: "本次任务已完成，按预估暂记，实付金额以服务商账单为准。",
             });
@@ -82,51 +119,11 @@ export function registerBudgetIpcHandlers(deps: BudgetIpcDeps): void {
           message: item.reason,
         };
       }
-      if (!item.shotId || (item.kind !== "image" && item.kind !== "video" && item.kind !== "speech")) {
-        return {
-          ok: false,
-          action: "blocked_drift",
-          message: "该条中断记录不支持自动续跑，请从原界面重新发起确认。",
-        };
-      }
-
-      // Case C: Verify ZERO drift before releasing stale reservation and resuming safely
-      const freshPlan = deps.jobs.preparePlan({
-        projectId: input.projectId,
-        shotId: item.shotId,
-        kind: item.kind,
-      });
-      if (freshPlan.inputSha256 !== item.inputSha256) {
-        deps.projects.withProjectDb(input.projectId, (db) => {
-          settleBudgetEntry(db, item.ledgerId, "failed", {
-            note: "续跑前检测到输入参数已变化，已自动释放旧预扣",
-          });
-        });
-        return {
-          ok: false,
-          action: "blocked_drift",
-          message: "镜头参数或模型路由已相对原授权发生漂移，已释放旧预扣，请重新预览并确认后再生成。",
-        };
-      }
-      if (!freshPlan.canRun) {
-        return {
-          ok: false,
-          action: "blocked_drift",
-          message: freshPlan.blockingReason || "当前镜头未满足生成前置条件，无法续跑。",
-        };
-      }
-
-      // Release the pre-crash unsent reservation inside DB before confirmAndRun re-authorizes cleanly
-      deps.projects.withProjectDb(input.projectId, (db) => {
-        settleBudgetEntry(db, item.ledgerId, "failed", {
-          note: "零漂移核验通过，转为新一次安全续跑",
-        });
-      });
-      const res = await deps.jobs.confirmAndRun(freshPlan);
+      deps.projects.withProjectDb(input.projectId, db =>
+        releaseUnsentBudget(db, item.ledgerId, "旧批准已失效，释放未派发预占"));
       return {
-        ok: res.ok,
-        action: res.ok ? "resumed" : "blocked_unknown",
-        message: res.message,
+        ok: true, action: "skipped",
+        message: "未重新发送。请从原镜头重新预览、核对费用并确认。",
       };
     },
   );

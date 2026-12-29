@@ -7,11 +7,13 @@ export const ANTIGRAVITY_DIRECTOR_SOURCE = "Google Antigravity 导演 Agent（�
 export const MAX_WEB_DIRECTOR_REPLY = 512_000;
 
 export type DirectorSplitInput = {
+  facts?: import("./types/story-facts").StoryFactSelection;
   projectId: string;
   episodeId: string;
   softTargetShotsPerScene?: number;
   sceneDrafts?: ScreenwriterSceneDraft[];
   mode?: "ai" | "offline";
+  offlineOption?: "conservative" | "compact";
   antigravity?: { kind: "run" } | { kind: "cancel" };
   webHandoff?: { kind: "prepare" } | { kind: "import"; ticket: string; reply: string };
 };

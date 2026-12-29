@@ -33,14 +33,16 @@ export type SpatialBackdropMode = z.infer<typeof SpatialBackdropModeSchema>;
 
 export const SPATIAL_BACKDROP_LABELS: Record<SpatialBackdropMode, string> = {
   card_25d: "2.5D 弧形立体场景板",
-  depth_mesh: "单图深度浮雕网格",
-  gaussian_splat: "3DGS 高斯点云场景 (.ply/.splat)",
-  glb_model: "3D 网格场景模型 (.glb)",
+  depth_mesh: "单图深度浮雕网格（简化预览）",
+  gaussian_splat: "简化点云预览 (.ply/.splat)",
+  glb_model: "3D 网格场景模型 (.glb / 内嵌 .gltf)",
 };
 
 export const SpatialRenderPassSchema = z.enum([
   "clay_color",
   "depth",
+  "openpose",
+  "canny",
   "backdrop_composite",
 ]);
 export type SpatialRenderPass = z.infer<typeof SpatialRenderPassSchema>;
@@ -48,6 +50,8 @@ export type SpatialRenderPass = z.infer<typeof SpatialRenderPassSchema>;
 export const SPATIAL_RENDER_PASS_LABELS: Record<SpatialRenderPass, string> = {
   clay_color: "灰盒白模 + 角色立牌（推荐多参考运镜）",
   depth: "Z-Depth 深度引导（推荐 ComfyUI / Depth）",
+  openpose: "OpenPose 18关节彩色骨架（推荐 ControlNet 动作控骨）",
+  canny: "Canny 边缘结构线稿（推荐 ControlNet 轮廓控图）",
   backdrop_composite: "场景背景 + 走位合成（直观构图垫图）",
 };
 
@@ -113,6 +117,7 @@ export const SceneSpatialWorldSchema = z.object({
   lightAzimuthDeg: z.number().min(-180).max(180).default(-45),
   lightElevationDeg: z.number().min(5).max(85).default(42),
   cameraBookmarks: z.array(SpatialCameraBookmarkSchema).max(24).default([]),
+  candidates: z.array(z.object({ mediaPath: z.string(), sourcePath: z.string(), sourceSha256: z.string(), modelId: z.string(), backdropMode: SpatialBackdropModeSchema, createdAt: z.string() })).optional(),
   updatedAt: z.string().optional(),
 });
 export type SceneSpatialWorld = z.infer<typeof SceneSpatialWorldSchema>;
@@ -129,6 +134,8 @@ export const SpatialActorTrackSchema = z.object({
 });
 export type SpatialActorTrack = z.infer<typeof SpatialActorTrackSchema>;
 
+export const COMPOSITION_TRIAL_LABEL = "[3D预演垫图] 仅构图试验";
+
 export const ShotSpatialBlockingSchema = z.object({
   terrainPreset: SpatialTerrainPresetSchema.default("flat"),
   renderPass: SpatialRenderPassSchema.default("clay_color"),
@@ -140,6 +147,8 @@ export const ShotSpatialBlockingSchema = z.object({
   bakedRefVideoPath: z.string().nullable().default(null),
   bakedFirstFramePath: z.string().nullable().default(null),
   bakedLastFramePath: z.string().nullable().default(null),
+  compositionTrialSha256: z.string().regex(/^[a-f0-9]{64}$/).nullable().optional(),
+  bakedContextDigest: z.string().nullable().optional(),
   bakedDigest: z.string().nullable().default(null),
   updatedAt: z.string().optional(),
 });

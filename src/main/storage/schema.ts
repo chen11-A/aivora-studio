@@ -1,4 +1,6 @@
 import { ensurePreMigrationBackupIfNeeded, runV2SchemaMigrations } from "./schema-v2-migration";
+import { completePreMigrationBackup } from "./migration-baseline";
+import { assertKnownProjectMigrations } from "./schema-compatibility";
 import type { SqliteDriver } from "./sqlite-driver";
 
 export const PROJECT_SCHEMA_SQL = `
@@ -154,6 +156,7 @@ CREATE TABLE IF NOT EXISTS provider_configs (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   protocol TEXT NOT NULL,
+  purpose TEXT CHECK (purpose IN ('general', 'video-only')),
   base_url TEXT NOT NULL,
   models_json TEXT NOT NULL DEFAULT '[]',
   secret_cipher_b64 TEXT,
@@ -171,6 +174,7 @@ CREATE TABLE IF NOT EXISTS oauth_accounts (
   status TEXT NOT NULL DEFAULT 'disconnected',
   account_label TEXT,
   models_json TEXT NOT NULL DEFAULT '[]',
+  model_catalog_json TEXT,
   session_cipher_b64 TEXT,
   note TEXT,
   updated_at TEXT
@@ -202,6 +206,7 @@ CREATE INDEX IF NOT EXISTS idx_archived_takes_episode ON archived_takes(episode_
 `;
 
 export function initProjectSchema(db: SqliteDriver, projectDir?: string): void {
+  assertKnownProjectMigrations(db);
   // FIX-01: Create & verify rolling backup of legacy populated DB BEFORE running ANY DDL/ALTER/UPDATE!
   const backup = ensurePreMigrationBackupIfNeeded(db, projectDir);
   db.exec(PROJECT_SCHEMA_SQL);
@@ -214,6 +219,7 @@ export function initProjectSchema(db: SqliteDriver, projectDir?: string): void {
   const shotCols = new Set(
     db.all<{ name: string }>(`PRAGMA table_info(shots)`).map((c) => c.name),
   );
+  const legacySpeakerColumnsMissing = !shotCols.has("speaker_asset_id") || !shotCols.has("speaker_status");
   if (!shotCols.has("trim_in_sec")) {
     db.exec(`ALTER TABLE shots ADD COLUMN trim_in_sec REAL NOT NULL DEFAULT 0`);
   }
@@ -262,7 +268,7 @@ export function initProjectSchema(db: SqliteDriver, projectDir?: string): void {
        LIMIT 1`,
     ),
   );
-  if (needsSpeakerBackfill) {
+  if (legacySpeakerColumnsMissing && needsSpeakerBackfill) {
     db.exec(`
       UPDATE shots
       SET speaker_status = 'unconfirmed'
@@ -284,8 +290,16 @@ export function initProjectSchema(db: SqliteDriver, projectDir?: string): void {
     projectDir ? { projectDir, backupAlreadyCreated: Boolean(backup) } : undefined,
   );
   db.exec(PROJECT_INDEXES_SQL);
+  if (!db.integrityCheck()) throw new Error("升级后的数据库完整性校验失败");
+  completePreMigrationBackup(projectDir);
 }
 
 export function initGlobalSchema(db: SqliteDriver): void {
   db.exec(GLOBAL_SCHEMA_SQL);
+  if (!db.all<{ name: string }>("PRAGMA table_info(oauth_accounts)").some((column) => column.name === "model_catalog_json")) {
+    db.exec("ALTER TABLE oauth_accounts ADD COLUMN model_catalog_json TEXT");
+  }
+  if (!db.all<{ name: string }>("PRAGMA table_info(provider_configs)").some((column) => column.name === "purpose")) {
+    db.exec("ALTER TABLE provider_configs ADD COLUMN purpose TEXT CHECK (purpose IN ('general', 'video-only'))");
+  }
 }

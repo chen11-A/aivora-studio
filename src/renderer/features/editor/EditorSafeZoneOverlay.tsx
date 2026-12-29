@@ -7,6 +7,7 @@ import { getColorGradePreviewCss, hasActiveReframe } from "@shared/types/v24-cin
  */
 export function computeLiveCinematicPreview(input: {
   colorGrade: ColorGradePreset;
+  aspectRatio?: AspectRatio;
   reframe?: ShotReframe | null;
   impactFx?: ShotImpactFx;
   offsetInShotSec: number;
@@ -19,39 +20,42 @@ export function computeLiveCinematicPreview(input: {
   flashOpacity: number;
 } {
   const filter = getColorGradePreviewCss(input.colorGrade);
-  let zoom = hasActiveReframe(input.reframe) ? Math.max(1, Math.min(2.5, input.reframe!.zoom)) : 1;
+  let zoom = hasActiveReframe(input.reframe) ? Math.max(1, Math.min(3, input.reframe!.zoom)) : 1;
   let txPct = hasActiveReframe(input.reframe) ? -(input.reframe!.panX * ((zoom - 1) / (2 * zoom)) * 100) : 0;
-  let tyPct = hasActiveReframe(input.reframe) ? -(input.reframe!.panY * ((zoom - 1) / (2 * zoom)) * 100) : 0;
+  const tyPct = hasActiveReframe(input.reframe) ? -(input.reframe!.panY * ((zoom - 1) / (2 * zoom)) * 100) : 0;
 
-  if (input.isStillImage && input.cameraMove && input.cameraMove !== "固定") {
+  const rasterMove = input.isStillImage && input.cameraMove && input.cameraMove !== "固定" && !hasActiveReframe(input.reframe);
+  const frame = Math.max(0, Math.floor(input.offsetInShotSec * 30 + 1e-7));
+  if (rasterMove) {
     const dur = Math.max(0.5, input.shotDurationSec ?? 4);
-    const p = Math.max(0, Math.min(1, input.offsetInShotSec / dur));
+    const p = Math.min(1, frame / Math.max(1, Math.round(dur * 30) - 1));
     if (input.cameraMove === "缓推") {
       zoom *= 1 + 0.12 * p;
     } else if (input.cameraMove === "缓拉") {
       zoom *= 1.12 - 0.12 * p;
     } else if (input.cameraMove === "横摇" || input.cameraMove === "跟拍") {
       zoom = Math.max(zoom, 1.08);
-      txPct += -3 + 6 * p;
+      // zoompan slides the crop window right; the picture moves left.
+      txPct += (0.5 - p) * (1 - 1 / zoom) * 100;
     } else if (input.cameraMove === "微摇") {
-      zoom = Math.max(zoom, 1.04);
-      txPct += Math.sin(input.offsetInShotSec * 1.8) * 1.1;
-      tyPct += Math.cos(input.offsetInShotSec * 1.4) * 0.7;
+      const drift = Math.sin(Math.PI * p);
+      zoom = 1.05 + 0.03 * drift;
+      txPct -= 25 * (1 - 1 / zoom) * drift;
     }
   }
 
-  let shakePxX = 0;
-  let shakePxY = 0;
-  if (input.impactFx === "shake_light" && input.offsetInShotSec < 0.75) {
-    const decay = 1 - input.offsetInShotSec / 0.75;
-    zoom = Math.max(zoom, 1.04);
-    shakePxX = Math.sin(input.offsetInShotSec * 44) * 5 * decay;
-    shakePxY = Math.cos(input.offsetInShotSec * 37) * 4 * decay;
-  } else if (input.impactFx === "shake_heavy" && input.offsetInShotSec < 0.9) {
-    const decay = 1 - input.offsetInShotSec / 0.9;
-    zoom = Math.max(zoom, 1.07);
-    shakePxX = Math.sin(input.offsetInShotSec * 54) * 10 * decay;
-    shakePxY = Math.cos(input.offsetInShotSec * 45) * 8 * decay;
+  // Match cinematic-fx.ts. The crop origin moves opposite to the displayed picture.
+  const transformParts: string[] = [];
+  if (input.impactFx === "shake_light" || input.impactFx === "shake_heavy") {
+    const heavy = input.impactFx === "shake_heavy";
+    const width = input.aspectRatio === "9:16" ? 1080 : 1920;
+    const height = input.aspectRatio === "9:16" ? 1920 : 1080;
+    const t = frame / 30, margin = heavy ? 72 : 48;
+    const decay = Math.max(0, 1 - t / (heavy ? 0.9 : 0.75));
+    const dx = -(heavy ? 30 : 16) * Math.sin(t * (heavy ? 54 : 44)) * decay;
+    const dy = -(heavy ? 26 : 12) * Math.cos(t * (heavy ? 45 : 37)) * decay;
+    transformParts.push(`translate(${100 * dx / width}%, ${100 * dy / height}%)`);
+    transformParts.push(`scale(${1 + margin / width}, ${1 + margin / height})`);
   }
 
   const flashOpacity =
@@ -59,17 +63,15 @@ export function computeLiveCinematicPreview(input: {
       ? Number((1 - input.offsetInShotSec / 0.28).toFixed(3))
       : 0;
 
-  const transformParts: string[] = [];
   if (zoom > 1.001) transformParts.push(`scale(${zoom.toFixed(3)})`);
   if (Math.abs(txPct) > 0.05 || Math.abs(tyPct) > 0.05) {
     transformParts.push(`translate(${txPct.toFixed(2)}%, ${tyPct.toFixed(2)}%)`);
   }
-  if (Math.abs(shakePxX) > 0.1 || Math.abs(shakePxY) > 0.1) {
-    transformParts.push(`translate(${shakePxX.toFixed(1)}px, ${shakePxY.toFixed(1)}px)`);
-  }
-
   return {
     mediaStyle: {
+      objectFit: rasterMove || hasActiveReframe(input.reframe) ? "cover" : "contain",
+      objectPosition: hasActiveReframe(input.reframe)
+        ? `${(input.reframe!.panX + 1) * 50}% ${(input.reframe!.panY + 1) * 50}%` : undefined,
       filter: filter === "none" ? undefined : filter,
       transform: transformParts.length > 0 ? transformParts.join(" ") : undefined,
       transformOrigin: "center center",

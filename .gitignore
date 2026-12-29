@@ -18,3 +18,5 @@ __pycache__/
 *.pyc
 .agents/
 skills-lock.json
+/resources/media/ffmpeg
+/resources/media/ffprobe

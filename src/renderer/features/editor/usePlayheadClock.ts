@@ -51,10 +51,11 @@ export function usePlayheadDomBinding(params: {
   clockBus?: PlayheadClockBus;
   layouts: ReadonlyArray<SegmentLayout>;
   playheadElRef: RefObject<HTMLDivElement | null>;
+  stepFps?: number;
   smpteElRef?: RefObject<HTMLElement | null>;
   scrollContainerRef?: RefObject<HTMLDivElement | null>;
 }): void {
-  const { clockBus, layouts, playheadElRef, smpteElRef, scrollContainerRef } = params;
+  const { clockBus, layouts, playheadElRef, smpteElRef, scrollContainerRef, stepFps } = params;
   const layoutsRef = useRef(layouts);
   layoutsRef.current = layouts;
 
@@ -67,7 +68,7 @@ export function usePlayheadDomBinding(params: {
         playheadElRef.current.style.transform = `translate3d(${absX}px, 0, 0)`;
       }
       if (smpteElRef?.current) {
-        smpteElRef.current.textContent = formatSmpteTimecode(snap.playheadSec, 30);
+        smpteElRef.current.textContent = formatSmpteTimecode(snap.playheadSec, stepFps);
       }
       const scroller = scrollContainerRef?.current;
       if (scroller && snap.playing && scroller.clientWidth > 160) {
@@ -80,5 +81,5 @@ export function usePlayheadDomBinding(params: {
         }
       }
     });
-  }, [clockBus, playheadElRef, smpteElRef, scrollContainerRef]);
+  }, [clockBus, playheadElRef, smpteElRef, scrollContainerRef, stepFps]);
 }

@@ -1,3 +1,4 @@
+import { useProductionLog } from "./store/production-log";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { evaluateEpisodeExportReadiness } from "@shared/media-selection";
 import { StudioShell } from "./components/StudioShell";
@@ -7,6 +8,7 @@ import { ProjectHome } from "./features/home/ProjectHome";
 import { getDesktopClient } from "./lib/desktop-client";
 import { useAiGenerationStore } from "./store/useAiGenerationStore";
 import { flushPendingSaves, useStudioStore } from "./store/useStudioStore";
+import { studioSessionToken } from "./store/studio-session";
 
 const ScriptStage = lazy(() =>
   import("./features/script/ScriptStage").then((m) => ({ default: m.ScriptStage })),
@@ -46,7 +48,8 @@ function useHasOpened(open: boolean): boolean {
   return opened;
 }
 
-export function App() {
+export function App({ demo = false }: { demo?: boolean }) {
+  useProductionLog();
   const workspace = useStudioStore((s) => s.workspace);
   const activeStage = useStudioStore((s) => s.activeStage);
   const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
@@ -101,7 +104,7 @@ export function App() {
 
   return (
     <StudioErrorBoundary>
-      <StudioShell>
+      <StudioShell key={"studio-" + studioSessionToken()} demo={demo}>
         <StageContainer viewKey={viewKey}>
           <Suspense fallback={null}>
             {!workspace ? (
@@ -115,12 +118,12 @@ export function App() {
             ) : activeStage === "delivery" && workspace.episodes.length >= 2 ? (
               <DeliveryStage />
             ) : (
-              <EditorStage />
+              <EditorStage key={activeEpisodeId} />
             )}
           </Suspense>
         </StageContainer>
       </StudioShell>
-      <Suspense fallback={null}>
+      <Suspense key={"overlay-" + studioSessionToken()} fallback={null}>
         {mountExportModal && readiness && <ExportModal readiness={readiness} />}
         {mountModelCenter && <ModelCenterModal />}
         {mountConfirmJob && <ConfirmJobModal />}

@@ -1,17 +1,18 @@
+import { useTaskNavigation, rememberPosition, takeTaskFocus } from "../../store/task-navigation";
 import { useEffect, useRef, useState } from "react";
 import { Check, FolderHeart, ImageUp, Lock, LockOpen, Plus, Sparkles, UserCheck, Volume2, X } from "lucide-react";
 import type { AssetKind } from "@shared/types/domain";
 import { ModalShell } from "../../components/ui/OverlayShell";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
-import { getAssetKindLabel, getVoicePresetLabel, VOICE_PRESETS } from "../../lib/human-labels";
+import { getAssetKindLabel, getVoicePresetLabel } from "../../lib/human-labels";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
 import { CastTurnaroundBar } from "./CastTurnaroundBar";
 import { SceneLightingNotesBox } from "./SceneLightingNotesBox";
 import { SharedLibraryModal } from "./SharedLibraryModal";
-import { CharacterVoicePreview } from "./voice-preview";
-import { CastV3ProfilePanel } from "./CastV3ProfilePanel";
+import { CharacterVoiceSettings } from "./CharacterVoiceSettings";
+import { OutboundPermissions } from "./OutboundPermissions";
 
 const SCENE_DESCRIPTION_EXAMPLE = "例如：入口在南侧，木栈桥从门口向外延伸，铜铃挂在北墙。可以从入口向北拍，也可从铜铃旁反拍。";
 
@@ -44,6 +45,20 @@ export function CastStage() {
   const nonMusic = workspace ? workspace.assets.filter((a) => a.kind !== "music") : [];
   const visible = filter === "all" ? nonMusic : nonMusic.filter((a) => a.kind === filter);
   const selected = visible.find((a) => a.id === selectedId) ?? nonMusic.find((a) => a.id === selectedId) ?? visible[0] ?? null;
+
+  const pending = useTaskNavigation(state => state.pending);
+  useEffect(() => {
+    if (pending?.stage !== "cast" || pending.projectId !== workspace?.project.id || !pending.assetId) return;
+    takeTaskFocus(pending);
+    if (workspace.assets.some(item => item.id === pending.assetId)) {
+      setFilter("all");
+      setSelectedId(pending.assetId);
+    }
+  }, [pending, workspace]);
+  useEffect(() => {
+    if (workspace && selected) rememberPosition({ stage: "cast", projectId: workspace.project.id,
+      assetId: selected.id, episodeId: null, shotId: null });
+  }, [workspace, selected]);
 
   const lastCandHeadRef = useRef<{ assetId: string; head: string | null }>({ assetId: "", head: null });
   const selectedAssetId = selected?.id ?? "";
@@ -103,6 +118,7 @@ export function CastStage() {
             })}
           />
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <OutboundPermissions key={workspace.project.id} projectId={workspace.project.id} assets={workspace.assets} selectedId={selected?.id} />
             <button
               type="button"
               data-testid="btn-open-shared-library"
@@ -417,19 +433,7 @@ export function CastStage() {
                   <Volume2 className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
                   <span>默认配音声线</span>
                 </label>
-                <div className="flex items-center gap-1.5">
-                  <select
-                    value={selected.voiceId ?? ""}
-                    onChange={(e) => editAsset({ assetId: selected.id, voiceId: e.target.value || null })}
-                    className="input-field h-9 min-w-0 flex-1 py-1 px-2.5 text-[12px]"
-                  >
-                    {VOICE_PRESETS.map((v) => (
-                      <option key={v.id} value={v.id}>{v.label}</option>
-                    ))}
-                  </select>
-                  <CharacterVoicePreview workspace={workspace} actor={selected} />
-                </div>
-                <CastV3ProfilePanel asset={selected} onSave={(patch) => void editAsset({ assetId: selected.id, ...patch })} />
+                <CharacterVoiceSettings key={`${workspace.project.id}:${selected.id}`} workspace={workspace} actor={selected} />
               </div>
             )}
           </div>

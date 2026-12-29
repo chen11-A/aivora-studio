@@ -87,9 +87,11 @@ export function reconcileShotTimingOnUpdate(input: {
     actionSfxCues = actionSfxCues
       .map((c) => {
         const shifted = (c.offsetSec - deltaTimelineIn) * speedScale;
-        return { ...c, offsetSec: Number(shifted.toFixed(2)) };
-      })
-      .filter((c) => c.offsetSec >= 0 && c.offsetSec <= maxDur - 0.05);
+        const offsetSec = Number(shifted.toFixed(3));
+        if (offsetSec < 0 || offsetSec > 30 || offsetSec >= maxDur)
+          throw Error("这次剪辑会将动作音效移出可用范围，请先调整或移除音效。");
+        return { ...c, offsetSec };
+      });
   }
 
   // Re-anchor & clamp 2D overlay card cleanly

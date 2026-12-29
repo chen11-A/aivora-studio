@@ -368,7 +368,10 @@ describe("3D Spatial Stage (Route 1 Auto-Blocking + 180° Axis Guard + Route 2 W
       targetDir: packTarget,
     });
     expect(packRes2.ok).toBe(true);
-    expect(existsSync(spatialOutDir)).toBe(false);
+    expect(packRes2.outputDir).not.toBe(packRes.outputDir);
+    expect(readdirSync(spatialOutDir).length).toBeGreaterThan(0);
+    expect(existsSync(path.join(packRes2.outputDir!, "空间走位参考"))).toBe(false);
+    expect(existsSync(path.join(packRes2.outputDir!, "回流放入这里", "keep_flow_clip.mp4"))).toBe(false);
     expect(existsSync(keepDrop)).toBe(true);
   });
 

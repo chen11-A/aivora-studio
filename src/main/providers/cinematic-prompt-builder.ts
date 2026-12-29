@@ -1,3 +1,4 @@
+import { suppressFaceDirection } from "../../shared/prompt-compiler-focus";
 import { compileConcreteContinuityDirectives } from "../../shared/continuity-validator";
 import {
   buildAudioMouthContract,
@@ -44,14 +45,14 @@ export function compileShotContinuityDirectivesSection(input: {
   target?: ContinuityRenderTarget;
   upstreamAdoptedTake?: UpstreamAdoptedTakeSnapshot | null;
   lockedRefs?: ReadonlyArray<InjectedRefSummary>;
-}): { directives: string[]; block: string } {
+}): { directives: string[]; block: string; spatialLine?: string; cameraOnly?: boolean } {
   const directives = compileConcreteContinuityDirectives(
     input.workspace,
     input.shot,
     input.prevShot ?? null,
     input.target ?? "video",
   );
-  const spatialLine = compileSpatialBlockingPromptLine(input.shot.spatialBlocking);
+  const spatialLine = compileSpatialBlockingPromptLine(input.shot.spatialBlocking, input.shot.visualPrompt, input.shot.characterAssetIds);
   const promptParts = spatialLine ? [...directives, spatialLine] : [...directives];
   const up = input.upstreamAdoptedTake;
   if (input.target !== "end_frame" && up && up.usedTailAnchor && up.takeId) {
@@ -67,6 +68,8 @@ export function compileShotContinuityDirectivesSection(input: {
       ? `；已锁定参考：${input.lockedRefs.map((r) => `${r.name}`).join("、")}`
       : "";
   return {
+    ...(spatialLine ? { spatialLine, cameraOnly: suppressFaceDirection(input.shot.visualPrompt) ||
+      !input.shot.spatialBlocking?.actors.some(a => input.shot.characterAssetIds.includes(a.assetId)) } : {}),
     directives: spatialLine ? [...directives, spatialLine] : directives,
     block: `\n[本镜连戏编译] ${promptParts.join("；")}${refNote}。`,
   };
@@ -81,8 +84,10 @@ export function buildVideoDirectionSuffix(input: {
   workspace: ProjectWorkspace;
   shot: Shot;
   mode: VideoGenMode;
+  compositionTrial?: boolean;
   hasLastFrame: boolean;
   hasReferenceVideo: boolean;
+  sentImageCount: number;
   nativeAudioEnabled: boolean;
   suppressLipSync?: boolean;
   protocol?: string;
@@ -90,23 +95,28 @@ export function buildVideoDirectionSuffix(input: {
 }): string {
   const lines: string[] = [];
 
-  if (input.mode === "first_last" && input.hasLastFrame) {
+  if (input.compositionTrial) {
+    lines.push("仅核对构图、遮挡与走位，不将代理人外观作为角色依据。");
+  } else if (input.mode === "first_last" && input.hasLastFrame) {
     lines.push(
       "首尾帧自然物理演进：严格从首帧姿态、光线与构图平稳过渡到尾帧目标状态，中间动作遵循惯性与物理因果，严禁画面突变或跳帧。",
     );
-  } else if (input.mode === "multimodal_ref") {
+  } else if (input.mode === "multimodal_ref" && input.sentImageCount > 1) {
     lines.push(
-      "多参考资产一致性：严格锁定所有输入参考图中的角色面部五官、服装细节与场景空间布局，不漂移、不换脸。",
+      suppressFaceDirection(input.shot.visualPrompt)
+        ? "多参考资产一致性：保持已指定的可见主体、道具和场景空间关系。"
+        : "多参考资产一致性：严格锁定所有输入参考图中的角色面部五官、服装细节与场景空间布局，不漂移、不换脸。",
     );
   }
 
-  if (input.hasReferenceVideo) {
+  if (input.hasReferenceVideo && !input.compositionTrial) {
     lines.push(
-      "参考视频运镜与节奏：复刻参考视频的镜头运动轨迹、推进节奏与物理动态质感，主体与场景严格使用已锁定参考图。",
+      "参考视频运镜与节奏：复刻参考视频的镜头运动轨迹、推进节奏与物理动态质感。" +
+        (input.sentImageCount ? "主体与场景使用已锁定参考图。" : ""),
     );
   }
 
-  if (resolveAntiDriftTrack(input.protocol) === "positive_only") {
+  if (!input.compositionTrial && resolveAntiDriftTrack(input.protocol) === "positive_only") {
     const positiveGuard = buildPositiveAntiDriftLine(
       input.workspace,
       input.shot,

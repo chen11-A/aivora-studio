@@ -120,7 +120,7 @@ describe("ProjectStore & VACUUM INTO ZIP archive", () => {
 
     const storeA = new ProjectStore(wsA);
     const demo = storeA.openDemoProject();
-    expect(demo.project.name).toBe("晚照书店");
+    expect(demo.project.name).toBe("晚照书店 · 练习副本");
     expect(demo.shots.length).toBeGreaterThanOrEqual(3);
 
     // Mutate live DB so WAL has uncheckpointed frames before export
@@ -136,11 +136,11 @@ describe("ProjectStore & VACUUM INTO ZIP archive", () => {
     // Restore back into the SAME workspace A -> must create a clean "(恢复副本)" without corrupting original
     const duplicate = await storeA.importArchiveFromPath(zipPath);
     expect(duplicate.project.id).not.toBe(demo.project.id);
-    expect(duplicate.project.name).toBe("晚照书店 (恢复副本)");
+    expect(duplicate.project.name).toBe("晚照书店 · 练习副本 (恢复副本)");
     expect(duplicate.episodes[0]?.scriptText).toBe("最新修改：雨停之后，旧书架亮起微光。");
     expect(duplicate.takes.length).toBe(demo.takes.length);
     expect(storeA.listProjects()).toHaveLength(2);
-    expect(storeA.openProject(demo.project.id).project.name).toBe("晚照书店");
+    expect(storeA.openProject(demo.project.id).project.name).toBe("晚照书店 · 练习副本");
     storeA.closeAll();
 
     // Verify archive contents do not contain WAL/SHM sidecars
@@ -154,7 +154,7 @@ describe("ProjectStore & VACUUM INTO ZIP archive", () => {
     // Restore into fresh workspace B
     const storeB = new ProjectStore(wsB);
     const restored = await storeB.importArchiveFromPath(zipPath);
-    expect(restored.project.name).toBe("晚照书店");
+    expect(restored.project.name).toBe("晚照书店 · 练习副本");
     expect(restored.episodes[0]?.scriptText).toBe("最新修改：雨停之后，旧书架亮起微光。");
     expect(restored.takes.length).toBe(demo.takes.length);
     storeB.closeAll();
@@ -232,7 +232,8 @@ describe("ProjectStore & VACUUM INTO ZIP archive", () => {
 
     const res = store.cleanUnreferencedAssets(demo.project.id);
     expect(res.removedFiles).toBe(1);
-    expect(res.freedBytes).toBeGreaterThan(0);
+    expect(res.freedBytes).toBe(0); // isolated files still occupy disk space
+    expect(store.listQuarantinedAssets(demo.project.id).map((item) => item.name)).toContain("orphan_unused_temp.png");
     expect(existsSync(orphanPath)).toBe(false);
 
     // All existing takes remain intact on disk

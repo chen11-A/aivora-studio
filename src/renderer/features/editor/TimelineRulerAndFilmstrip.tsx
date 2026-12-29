@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Copy, Link2, Maximize2, Redo2, Scissors, Undo2, ZoomIn, ZoomOut } from "lucide-react";
 import type { Shot, ShotActionSfx } from "@shared/types/domain";
 import { getDesktopClient } from "../../lib/desktop-client";
@@ -15,11 +15,13 @@ export function clearFilmstripMemoryCache(): void {
  * Top frame-accurate SMPTE (`MM:SS:FF` @ 30fps) timecode ruler with adaptive tick intervals
  * and live shuttle speed badge (`-4x..-1x / 2x..4x`).
  */
-export function TimelineTimecodeRuler(props: {
+export const TimelineTimecodeRuler = memo(function TimelineTimecodeRuler(props: {
   totalSec: number;
   pxPerSec: number;
   playheadSec: number;
+  playing?: boolean;
   shuttleSpeed?: ShuttleSpeed;
+  stepFps?: number;
   smpteElRef?: RefObject<HTMLSpanElement | null>;
 }) {
   const { totalSec, pxPerSec, playheadSec, shuttleSpeed = 1, smpteElRef } = props;
@@ -51,10 +53,10 @@ export function TimelineTimecodeRuler(props: {
         <span
           ref={smpteElRef}
           data-testid="timeline-smpte-readout"
-          title="30fps 帧级时间码 (MM:SS:FF)"
+          title={`审看时间轴 ${props.stepFps ?? 30}fps (MM:SS:FF)。源素材裁点以秒显示，源帧率可能不同。`}
           className="text-[10px] font-mono font-medium tabular-nums text-[var(--text-secondary)] truncate"
         >
-          {formatSmpteTimecode(playheadSec, 30)}
+          {formatSmpteTimecode(playheadSec, props.stepFps)}
         </span>
         {shuttleSpeed !== 1 && (
           <span
@@ -91,7 +93,15 @@ export function TimelineTimecodeRuler(props: {
       </div>
     </div>
   );
-}
+}, (prev, next) =>
+  prev.totalSec === next.totalSec &&
+  prev.pxPerSec === next.pxPerSec &&
+  prev.shuttleSpeed === next.shuttleSpeed &&
+  prev.stepFps === next.stepFps &&
+  prev.smpteElRef === next.smpteElRef &&
+  prev.playing === next.playing &&
+  ((prev.playing && next.playing && Boolean(next.smpteElRef)) || prev.playheadSec === next.playheadSec),
+);
 
 /**
  * Renders cached WebP/JPEG filmstrip thumbnails behind a video clip on the NLE timeline.
@@ -187,7 +197,7 @@ export function TimelineActionSfxMarkers(props: {
   return (
     <>
       {cues.map((cue, cueIdx) => {
-        const clampedOffset = Math.max(0, Math.min(Math.max(0.1, durationSec - 0.05), cue.offsetSec));
+        const clampedOffset = Math.max(0, Math.min(durationSec, cue.offsetSec));
         const leftPx = Math.round(clampedOffset * pxPerSec);
         return (
           <div
@@ -197,30 +207,28 @@ export function TimelineActionSfxMarkers(props: {
             aria-label={`动作音效 ${cue.kind} 时间点`}
             aria-valuenow={clampedOffset}
             data-testid={`timeline-sfx-marker-${clipIndex}-${cueIdx}`}
-            title={`动作音效 ${cue.kind} @ ${clampedOffset.toFixed(1)}s（左右拖拽调整触发时刻）`}
+            title={`动作音效 ${cue.kind} @ ${clampedOffset.toFixed(3)}s（左右拖拽调整触发时刻）`}
             style={{ left: `${leftPx}px` }}
             onPointerDown={(e) => {
               if (!onUpdateCues) return;
               e.stopPropagation();
               e.currentTarget.setPointerCapture(e.pointerId);
               dragRef.current = { cueIdx, startX: e.clientX, origOffset: clampedOffset };
-              onHintChange?.(`音效 ${cue.kind} @ ${clampedOffset.toFixed(1)}s`);
+              onHintChange?.(`音效 ${cue.kind} @ ${clampedOffset.toFixed(3)}s`);
             }}
             onPointerMove={(e) => {
               const st = dragRef.current;
               if (!st || st.cueIdx !== cueIdx || !onUpdateCues) return;
               e.stopPropagation();
               const delta = (e.clientX - st.startX) / Math.max(12, pxPerSec);
-              const maxOff = Math.max(0, Number((durationSec - 0.1).toFixed(1)));
-              const nextOffset = Number(
-                (Math.round(Math.max(0, Math.min(maxOff, st.origOffset + delta)) * 10) / 10).toFixed(1),
-              );
-              if (Math.abs(nextOffset - cue.offsetSec) >= 0.05) {
+              const maxOff = Math.max(0, Math.min(30, durationSec - 0.001));
+              const nextOffset = Number(Math.max(0, Math.min(maxOff, st.origOffset + delta)).toFixed(3));
+              if (Math.abs(nextOffset - cue.offsetSec) >= 0.001) {
                 const next = cues.map((c, idx) =>
                   idx === cueIdx ? { ...c, offsetSec: nextOffset } : c,
                 );
                 onUpdateCues(shotId, next);
-                onHintChange?.(`音效 ${cue.kind} @ ${nextOffset.toFixed(1)}s`);
+                onHintChange?.(`音效 ${cue.kind} @ ${nextOffset.toFixed(3)}s`);
               }
             }}
             onPointerUp={(e) => {

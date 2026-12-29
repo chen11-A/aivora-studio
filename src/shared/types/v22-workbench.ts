@@ -33,6 +33,8 @@ export type PreGenQcCategory =
   | "repeated_framing"
   | "unlocked_asset_ref"
   | "dialogue_duration_risk"
+  | "first_last_crossfade_risk"
+  | "dialogue_staging_risk"
   | "opening_hook"
   | "ending_hook";
 
@@ -129,6 +131,8 @@ export type AivoraV22DesktopApi = {
     projectId: string;
     screenplaySkillId?: string;
     storyboardSkillId?: string;
+    expectedSha256?: string;
+    disable?: boolean;
   }) => Promise<{ ok: boolean; active?: ActiveProjectSkills; message: string }>;
   getAudioWaveformPeaks: (input: {
     projectId: string;

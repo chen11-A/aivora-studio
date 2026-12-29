@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { captureWorkspaceReply } from "../../store/studio-session";
+import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Grid2x2, Grid3x3, Scissors, Upload, X } from "lucide-react";
 import type { GridAssignMode, GridLayout } from "@shared/types/v22-workbench";
 import { ModalShell } from "../../components/ui/OverlayShell";
@@ -13,6 +14,7 @@ export function GridKeyframeModal(props: {
   startShotId: string;
   startShotLabel: string;
 }) {
+  const reply = captureWorkspaceReply();
   const { open, onClose, projectId, episodeId, startShotId, startShotLabel } = props;
   const showToast = useStudioStore((s) => s.showToast);
   const [layout, setLayout] = useState<GridLayout>("2x2");
@@ -24,7 +26,21 @@ export function GridKeyframeModal(props: {
   const [copied, setCopied] = useState(false);
   const [splitting, setSplitting] = useState(false);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
+  const mountedRef = useRef(true);
   const targetCount = lockedTargetShotIds.length;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1800);
+    return () => clearTimeout(timer);
+  }, [copied]);
 
   useEffect(() => {
     if (!open || !startShotId) return;
@@ -50,8 +66,7 @@ export function GridKeyframeModal(props: {
     if (!prompt) return;
     try {
       await navigator.clipboard.writeText(prompt);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      if (mountedRef.current) setCopied(true);
       showToast("已复制宫格首帧提示词，可直接粘贴到生图模型生成同画风宫格图", 3400);
     } catch {
       showToast("复制失败，请手动选中复制", 3000);
@@ -71,7 +86,7 @@ export function GridKeyframeModal(props: {
         targetShotIds: mode === "multi_shot" ? lockedTargetShotIds : undefined,
       });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
         setResultMsg(res.message);
         showToast(res.message, 4200);
       } else {

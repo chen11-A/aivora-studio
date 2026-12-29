@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { resolveEffectiveVariantChain } from "../../shared/asset-variant-tree";
 import { resolveShotEffectiveZone } from "../../shared/continuity-validator";
 import {
   isZoneAssetExcluded,
@@ -103,7 +104,7 @@ export async function prepareReferenceImageForUpload(
  * Never attaches actors/locations merely mentioned in dialogue, off-screen speakers, exited characters,
  * or same-name unrelated locations.
  */
-function selectGroundedLockedAssets(workspace: ProjectWorkspace, shot: Shot, edge: "in" | "out"): Asset[] {
+export function selectGroundedLockedAssets(workspace: ProjectWorkspace, shot: Shot, edge: "in" | "out"): Asset[] {
   const assetById = new Map(workspace.assets.map((a) => [a.id, a]));
   const selected: Asset[] = [];
   const seen = new Set<string>();
@@ -247,7 +248,7 @@ export function buildMultiRefSlotBindingHeader(
   return `【多图参考绑定】${bindings}。严禁将不同参考图的人物面部、服饰造型或道具交叉混穿。`;
 }
 
-function resolveActiveAssetVariant(shot: Shot, asset: Asset) {
+export function resolveActiveAssetVariant(shot: Shot, asset: Asset) {
   const variants = asset.variants ?? [];
   if (variants.length === 0) return null;
   const explicitId = shot.assetVariantMap?.[asset.id];
@@ -285,14 +286,14 @@ export function injectLockedReferences(
   const missingRequiredRefs = inspectRequiredReferences(workspace, projectDir, shot, lockedAssets);
   const injectedRefs: InjectedRefSummary[] = lockedAssets.map((a) => {
     const v = resolveActiveAssetVariant(shot, a);
-    const vHasLockedMedia = Boolean(v?.mediaPath && v.locked !== false);
+    const chain = v ? resolveEffectiveVariantChain(a, v.id) : null;
     return {
       assetId: a.id,
-      name: v ? `${a.name}（${v.label}）` : a.name,
+      name: chain ? `${a.name}（${chain.combinedLabel}）` : a.name,
       kind: a.kind as "character" | "scene" | "prop",
-      mediaPath: vHasLockedMedia ? v!.mediaPath : a.mediaPath,
-      description: v?.description
-        ? `${a.description || "保持基准五官一致"}（当前造型「${v.label}」：${v.description}）`
+      mediaPath: chain ? chain.effectiveMediaPath : a.mediaPath,
+      description: chain
+        ? chain.combinedDescription
         : a.description,
     };
   });
@@ -304,10 +305,10 @@ export function injectLockedReferences(
     .map((a) => {
       const kindLabel = a.kind === "character" ? "角色" : a.kind === "scene" ? "场景" : "道具";
       const v = resolveActiveAssetVariant(shot, a);
+      const chain = v ? resolveEffectiveVariantChain(a, v.id) : null;
       const baseDesc = a.description || "保持设定一致";
-      if (v) {
-        const varDesc = v.description ? `，当前服饰/状态为「${v.label}」（${v.description}），严格保持基准面部五官不变` : `，当前造型「${v.label}」，严格保持基准面部五官不变`;
-        return `${kindLabel}「${a.name}」：${baseDesc}${varDesc}`;
+      if (chain) {
+        return `${kindLabel}「${a.name}」：${chain.combinedDescription}，严格保持基准面部五官不变`;
       }
       return `${kindLabel}「${a.name}」：${baseDesc}`;
     })
@@ -356,10 +357,10 @@ export function injectLockedReferences(
 
   for (const a of lockedAssets) {
     const variant = resolveActiveAssetVariant(shot, a);
-    const variantLockedMedia =
-      variant && variant.locked !== false && variant.mediaPath ? variant.mediaPath : null;
-    // Prefer locked wardrobe variant image if valid on disk; seamlessly fall back to locked base look if missing
-    const label = variant ? `${a.name}（${variant.label}）` : a.name;
+    const chain = variant ? resolveEffectiveVariantChain(a, variant.id) : null;
+    const variantLockedMedia = chain?.effectiveMediaPath ?? null;
+    // Prefer leaf locked wardrobe image -> nearest locked parent costume -> base look if missing
+    const label = chain ? `${a.name}（${chain.combinedLabel}）` : a.name;
     const appendedVariant = variantLockedMedia
       ? tryAppendRef(variantLockedMedia, {
           assetId: a.id,
@@ -377,8 +378,8 @@ export function injectLockedReferences(
   }
   const appendedSpatialGuide = tryAppendRef(spatialGuideImagePath, {
     assetId: null,
-    role: "first_frame",
-    label: "3D空间构图参考",
+    role: edge === "out" ? "last_frame" : "first_frame",
+    label: edge === "out" ? "3D空间尾帧构图参考" : "3D空间构图参考",
   });
 
   const parts = [

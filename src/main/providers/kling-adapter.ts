@@ -56,6 +56,18 @@ function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/, "");
 }
 
+export function isKlingV3OrLater(modelId: string): boolean {
+  return /^kling-v[34](?:[.-]|$)/i.test(modelId);
+}
+
+export function clampKlingDurationStr(modelId: string, durationSec: number): string {
+  if (isKlingV3OrLater(modelId)) {
+    const maxSec = /kling-v4/i.test(modelId) ? 30 : 15;
+    return String(Math.max(3, Math.min(maxSec, Math.ceil(durationSec || 5))));
+  }
+  return durationSec > 5.05 ? "10" : "5";
+}
+
 export async function submitKlingVideoTask(
   input: {
     baseUrl: string;
@@ -68,17 +80,24 @@ export async function submitKlingVideoTask(
     aspectRatio: AspectRatio;
     imageBase64?: string | null;
     imageTailBase64?: string | null;
-    qualityMode?: "std" | "pro";
+    qualityMode?: "std" | "pro" | "4k";
+    /** Native audio control for Kling 3.0 / 4.0 (`"native"` | `"off"`). */
+    audio?: "native" | "off";
+    /** Multi-subject Elements reference images for Kling 3.0 / 4.0. */
+    elementImages?: string[];
   },
   fetcher: typeof fetch = fetch,
 ): Promise<KlingSubmitResult> {
+  if (/lip[-_ ]?sync/i.test(input.modelId)) throw new Error("对口型路由不能提交视频生成任务。");
+  if ((input.elementImages?.length ?? 0) > 4) throw new Error("可灵最多支持 4 张主体参考图，请明确选择。");
   const token = signKlingJwt(input.accessKey, input.secretKey);
   const mode: KlingVideoMode = input.imageBase64 ? "image2video" : "text2video";
   const endpoint = `${normalizeBaseUrl(input.baseUrl)}/v1/videos/${mode}`;
-  const duration = input.durationSec > 5.05 ? "10" : "5";
+  const modelName = input.modelId || "kling-v2-master";
+  const duration = clampKlingDurationStr(modelName, input.durationSec);
 
   const body: Record<string, unknown> = {
-    model_name: input.modelId || "kling-v2-master",
+    model_name: modelName,
     prompt: input.prompt,
     negative_prompt: input.negativePrompt || "",
     duration,
@@ -86,6 +105,14 @@ export async function submitKlingVideoTask(
   };
   if (input.qualityMode) {
     body.mode = input.qualityMode;
+  }
+  if (isKlingV3OrLater(modelName)) {
+    if (input.audio) {
+      body.audio = input.audio;
+    }
+    if (input.elementImages && input.elementImages.length > 0) {
+      body.elements = input.elementImages.map((b64) => ({ image: b64 }));
+    }
   }
   if (mode === "image2video" && input.imageBase64) {
     body.image = input.imageBase64;

@@ -1,14 +1,17 @@
+import { gptCatalogEvidence } from "./gpt-catalog-gate";
+import { isXaiApiBase, supportsXaiModel } from "../../shared/xai-api";
+import { runXaiText } from "../providers/xai-http";
 import { trackPaidGeneration } from "./in-flight-generation";
+import { defaultProviderRateLimiter, resolveProviderGlobalConcurrencyLimit } from "./provider-rate-limiter";
 import { createHash } from "node:crypto";
+import { CHATGPT_MEDIA_UNSUPPORTED, isChatGptScriptModel } from "../../shared/types/provider";
 import type { OAuthManager } from "../auth/auth-manager";
 import { completeChatGptResponsesText } from "../auth/chatgpt-oauth";
-import { GROK_API } from "../auth/grok-oauth";
 import {
   DEFAULT_GEMINI_DIRECTOR_MAX_OUTPUT_TOKENS,
   runGeminiDirectorChatWithUsage,
   type GeminiTokenUsage,
 } from "../providers/gemini-official-adapter";
-import { AmbiguousRemoteError } from "../providers/kling-adapter";
 import { runOpenAiChatCompletion } from "../providers/openai-compat-adapter";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
@@ -16,14 +19,31 @@ import {
   authorizeAndReserveBudget,
   getProjectBudgetSummary,
   markBudgetEntryDispatched,
+  releaseUnsentBudget,
+  type BudgetLedgerEntry,
   quotePaidAction,
   settleBudgetEntry,
 } from "./budget-ledger";
 import { estimateTextUsageCents } from "./budget-pricing";
+import { checkOutboundAccess, textOutboundScope, type OutboundBinding, type OutboundScope } from "./outbound-check";
 
 export type BudgetedTextCallResult =
   | { ok: true; rawText: string; providerSummary: string; ledgerId?: string; usage?: GeminiTokenUsage | null }
   | { ok: false; budgetBlocked?: boolean; authBlocked?: boolean; message: string };
+
+/** Subscription dispatches still respect project stops, without inventing an API charge. */
+function textBudgetStop(summary: ReturnType<typeof getProjectBudgetSummary>) {
+  if (summary.creditsOnly) return { ok: false as const, budgetBlocked: true as const,
+    message: "仅用赠金，无法证明资金来源，禁止改走会员或实付。" };
+  if (!summary.hardFreeze && summary.remainingCents !== 0) return null;
+  return {
+    ok: false as const,
+    budgetBlocked: true as const,
+    message: summary.hardFreeze
+      ? "作品预算已冻结，未发送文本请求。"
+      : "作品预算已用尽，未发送文本请求。",
+  };
+}
 
 /**
  * Upfront headroom check for multi-scene director splits so a project budget cap
@@ -35,18 +55,27 @@ export function checkMultiCallTextBudgetHeadroom(
 ): { ok: true; totalQuotedCents: number } | { ok: false; budgetBlocked: true; message: string } {
   const snap = deps.globalConfig.getSnapshot();
   const binding = snap.routing.script;
-  if (!binding || binding.source === "oauth" || input.promptLengths.length === 0) {
+  if (!binding || input.promptLengths.length === 0) {
     return { ok: true, totalQuotedCents: 0 };
   }
+  const summary = deps.projects.withProjectDb(input.projectId, (db) =>
+    getProjectBudgetSummary(db, input.projectId),
+  );
+  const stop = textBudgetStop(summary);
+  if (stop) return stop;
+  try { gptCatalogEvidence(snap, binding, "script"); }
+  catch (err) { return { ok: false, budgetBlocked: true, message: (err as Error).message }; }
+  if (binding.source === "oauth") return { ok: true, totalQuotedCents: 0 };
+  if (summary.maxBudgetCents > 0 &&
+      snap.providers.some(p => p.id === binding.sourceId && p.protocol === "xai-official"))
+    return { ok: false, budgetBlocked: true, message: "xAI 文本最终计价未知，有预算上限时拦截整批请求。" };
   const maxOut = Math.max(256, Math.round(input.maxOutputTokens ?? DEFAULT_GEMINI_DIRECTOR_MAX_OUTPUT_TOKENS));
+  if (!Number.isSafeInteger(maxOut)) return { ok: false, budgetBlocked: true, message: "输出上限无效，未发送。" };
   const totalQuotedCents = input.promptLengths.reduce(
     (sum, len) =>
       sum +
       quotePaidAction({ kind: "text", modelId: binding.modelId, inputChars: len, maxOutputTokens: maxOut }).quotedCents,
     0,
-  );
-  const summary = deps.projects.withProjectDb(input.projectId, (db) =>
-    getProjectBudgetSummary(db, input.projectId),
   );
   if (summary.maxBudgetCents > 0 && summary.remainingCents !== null && summary.remainingCents < totalQuotedCents) {
     return {
@@ -79,6 +108,10 @@ export async function runBudgetedTextModelCall(
     systemPrompt: string;
     userPrompt: string;
     maxOutputTokens?: number;
+    beforeDispatch?: () => void;
+    onReserved?: (ledgerId: string) => void;
+    outbound?: OutboundBinding;
+    scope?: OutboundScope;
   },
 ): Promise<BudgetedTextCallResult> {
   const snap = deps.globalConfig.getSnapshot();
@@ -87,20 +120,56 @@ export async function runBudgetedTextModelCall(
     return { ok: false, message: "未配置剧本模型" };
   }
 
+  const scope = textOutboundScope([input.systemPrompt, input.userPrompt], input.scope);
+  let outbound: OutboundBinding;
+  let observed: string | null;
+  try {
+    observed = gptCatalogEvidence(snap, binding, "script");
+    outbound = checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, binding, scope, input.outbound);
+  } catch (error) {
+    return { ok: false, authBlocked: true, message: error instanceof Error ? error.message : "外发授权不可用。" };
+  }
+  const beforeDispatch = () => {
+    checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, binding, scope, outbound);
+    if (observed !== gptCatalogEvidence(deps.globalConfig.getSnapshot(), binding, "script"))
+      throw Error("GPT 目录依据已变化，请重新确认。");
+    input.beforeDispatch?.();
+  };
+
   if (binding.source === "oauth") {
-    let token: string;
-    try {
-      token = await deps.oauth.getValidAccessToken(
-        binding.sourceId as "chatgpt-web" | "grok-web",
-      );
-    } catch (err) {
-      return {
-        ok: false,
-        authBlocked: true,
-        message: err instanceof Error ? err.message : "未登录／本机无法安全保存凭证",
-      };
+    if (binding.sourceId !== "chatgpt-web") {
+      return { ok: false, authBlocked: true, message: "此会员登录尚未开放文字调用，请重新选择已授权的连接。" };
     }
-    if (binding.sourceId === "chatgpt-web") {
+    if (!isChatGptScriptModel(binding.modelId)) return { ok: false, message: CHATGPT_MEDIA_UNSUPPORTED };
+    const checkBudget = () => deps.projects.withProjectDb(input.projectId, db =>
+      textBudgetStop(getProjectBudgetSummary(db, input.projectId)),
+    );
+    const available = () => {
+      const state = deps.globalConfig.getSnapshot();
+      const route = state.routing.script;
+      const account = state.oauthAccounts.find(item => item.providerId === binding.sourceId);
+      return route?.source === "oauth" && route.sourceId === binding.sourceId && route.modelId === binding.modelId &&
+        account?.status === "connected" && !!account.catalog && account.models.includes(binding.modelId);
+    };
+    const changed = { ok: false, authBlocked: true, message: "账号或可用目录已变化，请重新读取并确认文字模型。" } as const;
+    if (!available()) return changed;
+    const blocked = checkBudget();
+    if (blocked) return blocked;
+    const key = `chatgpt-oauth:${binding.sourceId}`;
+    const release = await defaultProviderRateLimiter.acquire(key, 4, undefined, { capability: "text", globalLimit: 4 });
+    try {
+      let token: string;
+      try {
+        if (!available()) return changed;
+        checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, binding, scope, outbound);
+        token = await deps.oauth.getValidAccessToken("chatgpt-web");
+        if (!available()) return changed;
+        const stopped = checkBudget();
+        if (stopped) return stopped;
+        beforeDispatch();
+      } catch (error) {
+        return { ok: false, authBlocked: true, message: error instanceof Error ? error.message : "登录或授权已变化。" };
+      }
       const rawText = await completeChatGptResponsesText(
         {
           model: binding.modelId,
@@ -108,32 +177,30 @@ export async function runBudgetedTextModelCall(
           instructions: input.systemPrompt,
           accessToken: token,
         },
-        deps.fetcher,
+        defaultProviderRateLimiter.monitor(key, "text", deps.fetcher),
       );
+      if (!available()) throw new Error("请求返回时账号或模型已变化，未采用该结果，请先核对原任务。");
+      checkOutboundAccess(deps.projects, deps.globalConfig, input.projectId, binding, scope, outbound);
       return { ok: true, rawText, providerSummary: `ChatGPT 网页账号 · ${binding.modelId}` };
+    } finally {
+      release();
     }
-    const rawText = await runOpenAiChatCompletion(
-      {
-        baseUrl: GROK_API,
-        apiKey: token,
-        modelId: binding.modelId,
-        systemPrompt: input.systemPrompt,
-        userPrompt: input.userPrompt,
-      },
-      deps.fetcher,
-    );
-    return { ok: true, rawText, providerSummary: `Grok (xAI) · ${binding.modelId}` };
   }
 
   const creds = deps.globalConfig.getProviderCredentials(binding.sourceId);
   if (!creds || !creds.apiKey) {
     return { ok: false, message: "所选剧本厂家缺少可用 API Key，请在模型中心补全" };
   }
+  const isXai = creds.view.protocol === "xai-official";
+  if (isXai && (!isXaiApiBase(creds.view.baseUrl) || !supportsXaiModel("script", binding.modelId)))
+    return { ok: false, message: "xAI 文本连接不匹配，请重新选择官方目录模型。" };
+  if (!creds.view.enabled || !creds.view.models.includes(binding.modelId) || !["gemini-official", "openai-chat", "xai-official"].includes(creds.view.protocol)) return { ok: false, message: "所选文本模型不可用或协议不支持文本，请在模型中心重新选择。" };
 
   const maxOutputTokens = Math.max(
     256,
     Math.round(input.maxOutputTokens ?? DEFAULT_GEMINI_DIRECTOR_MAX_OUTPUT_TOKENS),
   );
+  if (!Number.isSafeInteger(maxOutputTokens)) return { ok: false, budgetBlocked: true, message: "输出上限无效，未发送。" };
   const quote = quotePaidAction({
     kind: "text",
     modelId: binding.modelId,
@@ -155,10 +222,18 @@ export async function runBudgetedTextModelCall(
     )
     .digest("hex");
 
-  let ledgerId: string;
+  const checkXaiBudget = (db: Parameters<typeof getProjectBudgetSummary>[0]) => {
+    if (isXai) {
+      const summary = getProjectBudgetSummary(db, input.projectId);
+      if (summary.maxBudgetCents > 0 || summary.hardFreeze)
+        throw new Error("xAI 文本最终计价未知，预算有上限或冻结时未发送。");
+    }
+  };
+  let entry: BudgetLedgerEntry;
   try {
-    const entry = deps.projects.withProjectDb(input.projectId, (db) =>
-      authorizeAndReserveBudget(db, {
+    entry = deps.projects.withProjectDb(input.projectId, (db) => {
+      checkXaiBudget(db);
+      return authorizeAndReserveBudget(db, {
         projectId: input.projectId,
         shotId: input.shotId ?? null,
         kind: "text",
@@ -167,9 +242,8 @@ export async function runBudgetedTextModelCall(
         providerLabel: creds.view.name,
         modelId: binding.modelId,
         note: input.purpose.slice(0, 100),
-      }),
-    );
-    ledgerId = entry.id;
+      });
+    });
   } catch (err) {
     return {
       ok: false,
@@ -178,10 +252,21 @@ export async function runBudgetedTextModelCall(
     };
   }
 
+  const ledgerId = entry.id;
   let settledOnServer = false;
+  let dispatched = false;
   const finish = trackPaidGeneration(input.projectId, ledgerId);
+  let releaseSlot: (() => void) | null = null;
   try {
-    deps.projects.withProjectDb(input.projectId, (db) => markBudgetEntryDispatched(db, ledgerId));
+    input.onReserved?.(ledgerId);
+    releaseSlot = await defaultProviderRateLimiter.acquire(`${creds.view.protocol}:${binding.sourceId}`, 4, undefined, { capability: "text", globalLimit: resolveProviderGlobalConcurrencyLimit(creds.view.protocol, creds.view.baseUrl) });
+    const current = deps.globalConfig.getProviderCredentials(binding.sourceId);
+    const currentBinding = deps.globalConfig.getSnapshot().routing.script;
+    if (!current || !current.view.enabled || current.view.protocol !== creds.view.protocol || current.view.baseUrl !== creds.view.baseUrl || current.apiKey !== creds.apiKey || currentBinding?.source !== "provider" || currentBinding.sourceId !== binding.sourceId || currentBinding.modelId !== binding.modelId || !current.view.models.includes(binding.modelId)) throw new Error("文本模型或授权已变化，请重新确认。");
+    deps.projects.withProjectDb(input.projectId, (db) =>
+      markBudgetEntryDispatched(db, entry, null, () => { checkXaiBudget(db); beforeDispatch(); }),
+    );
+    dispatched = true;
     let rawText = "";
     let usage: GeminiTokenUsage | null = null;
     if (creds.view.protocol === "gemini-official") {
@@ -194,7 +279,7 @@ export async function runBudgetedTextModelCall(
           userPrompt: input.userPrompt,
           maxOutputTokens,
         },
-        deps.fetcher,
+        defaultProviderRateLimiter.monitor(`${creds.view.protocol}:${binding.sourceId}`, "text", deps.fetcher),
       );
       rawText = gemRes.text;
       usage = gemRes.usage;
@@ -222,21 +307,42 @@ export async function runBudgetedTextModelCall(
             : "Gemini 未返回剧本拆镜文本",
         );
       }
+    } else if (isXai) {
+      const result = await runXaiText({
+        baseUrl: creds.view.baseUrl, apiKey: creds.apiKey, modelId: binding.modelId,
+        systemPrompt: input.systemPrompt, userPrompt: input.userPrompt, maxOutputTokens,
+      }, defaultProviderRateLimiter.monitor(`${creds.view.protocol}:${binding.sourceId}`, "text", deps.fetcher));
+      rawText = result.text;
+      deps.projects.withProjectDb(input.projectId, db => settleBudgetEntry(db, ledgerId,
+        result.receipt ? "succeeded" : "unknown",
+        result.receipt ?? { note: "xAI 已返回完整文字，缺少费用回执，请先核对原单。" }));
+      settledOnServer = true;
     } else {
-      rawText = await runOpenAiChatCompletion(
+      const result = await runOpenAiChatCompletion(
         {
           baseUrl: creds.view.baseUrl,
           apiKey: creds.apiKey,
           modelId: binding.modelId,
           systemPrompt: input.systemPrompt,
-          userPrompt: input.userPrompt,
+          userPrompt: input.userPrompt, maxOutputTokens,
         },
-        deps.fetcher,
+        defaultProviderRateLimiter.monitor(`${creds.view.protocol}:${binding.sourceId}`, "text", deps.fetcher),
       );
-      deps.projects.withProjectDb(input.projectId, (db) =>
-        settleBudgetEntry(db, ledgerId, "succeeded"),
-      );
+      rawText = result.text;
+      usage = result.usage;
+      const measured = result.usage;
+      deps.projects.withProjectDb(input.projectId, db => {
+        if (!measured) return settleBudgetEntry(db, ledgerId, "unknown", {
+          note: "兼容文本已返回，用量回执缺失或矛盾。保留预占，请核对原单，勿重复提交。",
+        });
+        settleBudgetEntry(db, ledgerId, "succeeded", {
+          reconciledEstimatedCents: estimateTextUsageCents({ modelId: binding.modelId,
+            inputTokens: measured.inputTokens, outputTokens: measured.outputTokens + measured.thoughtTokens }),
+          note: `回执输入 ${measured.inputTokens}，输出 ${measured.outputTokens + measured.thoughtTokens}（含推理），仅按本机费率暂估，实付以账单为准。`,
+        });
+      });
       settledOnServer = true;
+      if (result.incomplete) throw Error("模型未完整结束或超出请求上限，未采用正文，请核对原单。");
     }
     return {
       ok: true,
@@ -247,16 +353,15 @@ export async function runBudgetedTextModelCall(
     };
   } catch (err) {
     if (!settledOnServer) {
-      const detail = err instanceof Error ? err.message : String(err);
-      const isAmbiguous =
-        err instanceof AmbiguousRemoteError ||
-        /timeout|timed out|abort|504|ECONNRESET|ETIMEDOUT|fetch failed/i.test(detail);
       deps.projects.withProjectDb(input.projectId, (db) =>
-        settleBudgetEntry(db, ledgerId, isAmbiguous ? "unknown" : "failed"),
+        dispatched
+          ? settleBudgetEntry(db, ledgerId, "unknown")
+          : releaseUnsentBudget(db, ledgerId, "发送前已拦截，未产生远端请求"),
       );
     }
     throw err;
   } finally {
+    releaseSlot?.();
     finish();
   }
 }

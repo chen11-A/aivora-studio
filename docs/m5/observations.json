@@ -1,0 +1,431 @@
+{
+  "commit": "5813d9e7144f486305c0616875363eb33136e51c",
+  "verdict": "no-go",
+  "commands": [
+    {
+      "check": "desktop2",
+      "exit": 0,
+      "start": "2026-12-26T20:55:45.7398966+08:00",
+      "seconds": 19.0
+    },
+    {
+      "check": "funding",
+      "exit": 0,
+      "start": "2026-12-26T20:57:29.0112305+08:00",
+      "seconds": 1.4
+    },
+    {
+      "check": "mcpconfirm",
+      "exit": 0,
+      "start": "2026-12-26T21:00:23.7820106+08:00",
+      "seconds": 5.4
+    },
+    {
+      "check": "packed",
+      "exit": 0,
+      "start": "2026-12-26T20:58:57.5268108+08:00",
+      "seconds": 1.8
+    },
+    {
+      "check": "node-tsc",
+      "exit": 2,
+      "start": "2026-12-26T20:53:02.0804008+08:00",
+      "seconds": 25.0
+    },
+    {
+      "check": "web-tsc",
+      "exit": 2,
+      "start": "2026-12-26T20:53:27.1236061+08:00",
+      "seconds": 24.7
+    },
+    {
+      "check": "eslint",
+      "exit": 1,
+      "start": "2026-12-26T20:53:51.7931158+08:00",
+      "seconds": 33.7
+    },
+    {
+      "check": "p0",
+      "exit": 0,
+      "start": "2026-12-26T20:54:25.5437439+08:00",
+      "seconds": 1.7
+    },
+    {
+      "check": "all",
+      "exit": 1,
+      "start": "2026-12-26T20:53:16.8890181+08:00",
+      "seconds": 488.5
+    },
+    {
+      "check": "layout",
+      "exit": 1,
+      "start": "2026-12-26T20:54:10.0865052+08:00",
+      "seconds": 31.9
+    },
+    {
+      "check": "desktop",
+      "exit": 1,
+      "start": "2026-12-26T20:54:42.0361842+08:00",
+      "seconds": 14.7
+    }
+  ],
+  "cacheMismatch": [
+    {
+      "kind": "stream",
+      "initialSha": "c092dc1829aa4a956ecb09eef0e7518e983af22509c67950b45822e11ff2e69f",
+      "cleanRepeat": {
+        "mediaPath": "assets/c092dc1829aa4a95.mp4",
+        "mediaSha256": "c092dc1829aa4a956ecb09eef0e7518e983af22509c67950b45822e11ff2e69f"
+      },
+      "substitutedSha": "40a19a161a3ee464ff2a87ad56df811e935d67c577d05071ae7b2b39911047bd",
+      "returned": {
+        "mediaPath": "assets/c092dc1829aa4a95.mp4",
+        "mediaSha256": "c092dc1829aa4a956ecb09eef0e7518e983af22509c67950b45822e11ff2e69f"
+      },
+      "actualSha": "40a19a161a3ee464ff2a87ad56df811e935d67c577d05071ae7b2b39911047bd",
+      "mismatch": true
+    },
+    {
+      "kind": "buffer",
+      "initialSha": "c092dc1829aa4a956ecb09eef0e7518e983af22509c67950b45822e11ff2e69f",
+      "cleanRepeat": {
+        "mediaPath": "assets/c092dc1829aa4a95.mp4",
+        "mediaSha256": "c092dc1829aa4a956ecb09eef0e7518e983af22509c67950b45822e11ff2e69f"
+      },
+      "substitutedSha": "40a19a161a3ee464ff2a87ad56df811e935d67c577d05071ae7b2b39911047bd",
+      "returned": {
+        "mediaPath": "assets/c092dc1829aa4a95.mp4",
+        "mediaSha256": "c092dc1829aa4a956ecb09eef0e7518e983af22509c67950b45822e11ff2e69f"
+      },
+      "actualSha": "40a19a161a3ee464ff2a87ad56df811e935d67c577d05071ae7b2b39911047bd",
+      "mismatch": true
+    }
+  ],
+  "nsis": {
+    "entryCount": 38,
+    "folderCount": 7,
+    "missingRemovalNames": [
+      "resources/default_app.asar"
+    ],
+    "defaultApp": {
+      "embedded": {
+        "bytes": 109371,
+        "CRC": "A8509A05"
+      },
+      "unpacked": {
+        "bytes": 109371,
+        "sha256": "ecd526468d13b0d4d9d9f430e0834f25dbcdcfd910b6e38f59e6c66192bd41c4",
+        "CRC": "A8509A05"
+      },
+      "listedForRemoval": false
+    },
+    "installerExecuted": false,
+    "sameFileNamesSizesAndCRC32": true,
+    "unpackedSHA256StillMatches": true
+  },
+  "unpacked": {
+    "filesUnchanged": 16,
+    "integrityAndForeignKeys": true,
+    "dbViewsEqual": true,
+    "movie": {
+      "bytes": 24016,
+      "sha256": "bb4019cff524c70e0b1d4f5be72d7d71d2a5e139bb98c2d8e9d9d799e84ddb9c"
+    },
+    "media": {
+      "programs": [],
+      "stream_groups": [],
+      "streams": [
+        {
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080,
+          "r_frame_rate": "30/1",
+          "nb_read_frames": "120"
+        },
+        {
+          "codec_name": "aac",
+          "codec_type": "audio",
+          "r_frame_rate": "0/0",
+          "nb_read_frames": "188"
+        }
+      ],
+      "format": {
+        "duration": "4.021029"
+      }
+    },
+    "packageFileCount": 38,
+    "packageHashesMatch": true,
+    "fullDecode": true
+  },
+  "about": {
+    "window": [
+      1346,
+      777
+    ],
+    "version": "v3.3.0-rc.1",
+    "commit": "5813d9e7144f486305c0616875363eb33136e51c",
+    "initialDisabled": true,
+    "noStepDisabled": true,
+    "reset": true,
+    "pass": true,
+    "httpAttempts": 0
+  },
+  "encoders": {
+    "availableEncoders": [
+      "libx264"
+    ],
+    "selectedAutoEncoder": "libx264",
+    "probedAt": "2026-12-26T12:58:59.109Z"
+  },
+  "fundingIPC": {
+    "creditsOnly": true,
+    "hardFreeze": false,
+    "maxBudgetCents": 90,
+    "reservedCents": 0
+  },
+  "fundingIsolated": {
+    "ok": true,
+    "source": "5813d9e7144f486305c0616875363eb33136e51c",
+    "scope": "real SQLite and budget handlers, fake IPC registration + snapshot, no provider",
+    "proof": [
+      "reserved in ordinary mode",
+      "stale disable blocked, cap change keeps funding policy",
+      "blocked queued dispatch before marking, blocked four new reservations, released old manually",
+      "blocked oauth before first text scene",
+      "blocked provider before first text scene",
+      "reopened policy intact"
+    ],
+    "calls": 0
+  },
+  "recoveryIsolated": [
+    {
+      "stage": "queued",
+      "ok": true,
+      "originalPosts": 0,
+      "methods": []
+    },
+    {
+      "stage": "sent",
+      "ok": true,
+      "originalPosts": 1,
+      "methods": []
+    },
+    {
+      "stage": "accepted",
+      "ok": true,
+      "originalPosts": 1,
+      "methods": [
+        "GET",
+        "GET"
+      ]
+    },
+    {
+      "stage": "commit",
+      "ok": true,
+      "originalPosts": 1,
+      "methods": []
+    }
+  ],
+  "desktopAddendum": [
+    "fresh isolated desktop and rejection of unscoped MCP",
+    "desktop action starts one-project MCP without shared library and stops it",
+    "offline Flow export, guarded pairing, cancellation and one candidate without selection",
+    "stale and locked cuts refused, three segments saved, shared candidate preserves selection and skips lock",
+    "shared import with reviewed name, blocked replay via legacy IPC, undo keeps source",
+    "missing preload with demo=1 blocks edits and reload still blocks",
+    "second process reopens the saved project and MCP stays stopped"
+  ],
+  "geometry": [
+    {
+      "viewport": "1280x800",
+      "theme": "dark",
+      "view": "storyboard",
+      "issues": [
+        {
+          "kind": "button-offscreen-x",
+          "detail": "新增一版 (1272..1329 vs 1280)"
+        }
+      ]
+    },
+    {
+      "viewport": "1280x800",
+      "theme": "light",
+      "view": "storyboard",
+      "issues": [
+        {
+          "kind": "button-offscreen-x",
+          "detail": "新增一版 (1272..1329 vs 1280)"
+        }
+      ]
+    },
+    {
+      "viewport": "900x700",
+      "theme": "dark",
+      "view": "storyboard",
+      "issues": [
+        {
+          "kind": "button-offscreen-x",
+          "detail": "导入图片候选 (900..979 vs 900)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "导入并采用图片 (987..1064 vs 900)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "新增一版 (1072..1129 vs 900)"
+        }
+      ]
+    },
+    {
+      "viewport": "900x700",
+      "theme": "light",
+      "view": "storyboard",
+      "issues": [
+        {
+          "kind": "button-offscreen-x",
+          "detail": "导入图片候选 (900..979 vs 900)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "导入并采用图片 (987..1064 vs 900)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "新增一版 (1072..1129 vs 900)"
+        }
+      ]
+    },
+    {
+      "viewport": "390x844",
+      "theme": "dark",
+      "view": "storyboard",
+      "issues": [
+        {
+          "kind": "button-offscreen-x",
+          "detail": "赛道模板 (382..438 vs 390)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "导入视频候选 (349..428 vs 390)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "关联 Flow 回片 (434..509 vs 390)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "网页待核单 (516..571 vs 390)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "导入并采用视频 (577..654 vs 390)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "导入图片候选 (661..740 vs 390)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "导入并采用图片 (746..823 vs 390)"
+        }
+      ]
+    },
+    {
+      "viewport": "390x844",
+      "theme": "dark",
+      "view": "editor",
+      "issues": [
+        {
+          "kind": "button-offscreen-x",
+          "detail": "[ 设为入点 (360..421 vs 390)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "设为出点 ] (425..486 vs 390)"
+        }
+      ]
+    },
+    {
+      "viewport": "390x844",
+      "theme": "dark",
+      "view": "model-center",
+      "issues": [
+        {
+          "kind": "button-offscreen-x",
+          "detail": "[ 设为入点 (360..421 vs 390)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "设为出点 ] (425..486 vs 390)"
+        }
+      ]
+    },
+    {
+      "viewport": "390x844",
+      "theme": "light",
+      "view": "storyboard",
+      "issues": [
+        {
+          "kind": "button-offscreen-x",
+          "detail": "赛道模板 (382..438 vs 390)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "导入视频候选 (349..428 vs 390)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "关联 Flow 回片 (434..509 vs 390)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "网页待核单 (516..571 vs 390)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "导入并采用视频 (577..654 vs 390)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "导入图片候选 (661..740 vs 390)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "导入并采用图片 (746..823 vs 390)"
+        }
+      ]
+    },
+    {
+      "viewport": "390x844",
+      "theme": "light",
+      "view": "editor",
+      "issues": [
+        {
+          "kind": "button-offscreen-x",
+          "detail": "[ 设为入点 (360..421 vs 390)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "设为出点 ] (425..486 vs 390)"
+        }
+      ]
+    },
+    {
+      "viewport": "390x844",
+      "theme": "light",
+      "view": "model-center",
+      "issues": [
+        {
+          "kind": "button-offscreen-x",
+          "detail": "[ 设为入点 (360..421 vs 390)"
+        },
+        {
+          "kind": "button-offscreen-x",
+          "detail": "设为出点 ] (425..486 vs 390)"
+        }
+      ]
+    }
+  ]
+}

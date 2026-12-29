@@ -45,8 +45,8 @@ describe("local replacement preserves authored edits and preflight source availa
     expect(authored(after.shots[0]!)).toEqual(beforeAuthored); expect(after.shots[0]!.selectedVideoTakeId).not.toBe(oldTakeId);
     expect(after.takes.find((take) => take.id === oldTakeId)).toBeDefined();
     const report = await preflightEpisodeExport({ workspace: after, projectDir: after.dirPath, episodeId });
-    if (available > 0) expect(report.ok).toBe(true); // Short usable sources remain advisory.
-    expect(report.blockingIssues).toEqual([]);
+    if (available < 4) { expect(report.ok).toBe(false); expect(report.blockingIssues.length).toBeGreaterThan(0); }
+    else { expect(report.ok).toBe(true); expect(report.blockingIssues).toEqual([]); }
     expect(report.shortClips).toEqual(available < 4 ? [{ shotId, shotTitle: after.shots[0]!.title, shotDurationSec: 4, clipDurationSec: available }] : []);
     if (available < 4) expect(report.warnings.some((w) => w.includes(`可用画面 ${available.toFixed(1)}s`))).toBe(true);
     const preview = await getEpisodePreviewTimeline({ workspace: after, episodeId, ffprobePath: ff.ffprobePath! });
@@ -55,17 +55,18 @@ describe("local replacement preserves authored edits and preflight source availa
     const exported = await exportEpisodeToMp4({ workspace: after, projectDir: after.dirPath, episodeId, outputPath: mp4, exportMode: "formal" })
       .catch((cause: unknown) => ({ ok: false, message: cause instanceof Error ? cause.message : String(cause) }));
     let freezes: Array<{ start: number; end: number }> = [];
-    if (available > 0) {
+    if (available === 4) {
       expect(exported.ok, exported.message).toBe(true); expect(existsSync(mp4)).toBe(true);
       const scan = await runMediaBinary(ff.ffmpegPath!, ["-hide_banner", "-nostdin", "-i", mp4, "-vf", "setpts=PTS-STARTPTS,freezedetect=n=-60dB:d=1", "-an", "-f", "null", "-"]);
       freezes = parseDetectIntervals(scan.stderr, "freeze", 4);
       writeFileSync(path.join(root, "freezedetect.log"), scan.stderr);
-      if (available === 2) { expect(freezes).toHaveLength(1); expect(freezes[0]!.start).toBeCloseTo(2, 1); }
-      else expect(freezes).toEqual([]);
+      expect(freezes).toEqual([]);
       expect(preview.timeline.windows[0]!.visualIssue).toBeUndefined();
     } else {
-      expect(preview.timeline.windows[0]!.lastIncludedVideoTimeSec).toBeNull();
-      expect(preview.timeline.windows[0]!.visualIssue?.kind).toBe("decode_failed");
+      if (available === 0) {
+        expect(preview.timeline.windows[0]!.lastIncludedVideoTimeSec).toBeNull();
+        expect(preview.timeline.windows[0]!.visualIssue?.kind).toBe("decode_failed");
+      }
       expect(exported.ok).toBe(false); expect(existsSync(mp4)).toBe(false);
     }
     const evidence = { name, sourceDurationSec: replacementSec, beforeAuthored, afterAuthored: authored(after.shots[0]!), oldTakeId, newTakeId: after.shots[0]!.selectedVideoTakeId,

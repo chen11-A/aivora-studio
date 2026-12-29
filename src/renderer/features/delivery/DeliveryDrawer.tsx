@@ -1,8 +1,13 @@
+import { deliverySelectionIssue } from "@shared/delivery-selection";
+import { isEpisodeSubtitleTrackStale } from "@shared/episode-subtitle-track";
+import { DialogueListeningReview } from "./DialogueListeningReview";
+import type { EpisodeReviewInput } from "@shared/dialogue-listening";
 import { FolderOpen, RefreshCw, ShieldCheck, X } from "lucide-react";
 import {
   estimateEpisodeNominalDurationSec,
   hasUnresolvedSeamIssue,
   isSvgPlaceholderPath,
+  isRhythmPath,
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
   resolvePreviewVisualTake,
@@ -11,6 +16,7 @@ import { evaluateEpisodeScriptSyncStatus, SCRIPT_STALE_ISSUE_SHOT_ID } from "@sh
 import { deriveEpisodeDeliveryEligibility, type EpisodeDeliveryTruth } from "@shared/studio-truth";
 import type { Episode, ProjectWorkspace, Shot } from "@shared/types/domain";
 import type { DeliveryQueueView, EpisodeContentQcResult } from "@shared/types/delivery";
+import { DeliveryOutputOptions } from "./DeliveryOutputOptions";
 
 export type DeliveryIssueRow = {
   id: string;
@@ -62,6 +68,11 @@ export function buildDeliveryEpisodeCards(
           label: `第 ${idx + 1} 集剧本已改稿，旧分镜与旧签核已失效（需重拆）`,
         });
       }
+      if (isEpisodeSubtitleTrackStale(workspace, ep)) issues.push({
+        id: epId + "-srt-stale", episodeId: epId, episodeNumber: idx + 1, episodeTitle: ep.title,
+        shotId: "__episode_srt_stale__", shotIndex: 0, shotTitle: "整集字幕", severity: "error",
+        label: "第 " + (idx + 1) + " 集 · 整集字幕已过期，请核对剪点。",
+      });
       shots.forEach((sh, sIdx) => {
         const vis = resolveActiveVisualTake(sh, workspace.takes);
         const previewVis = vis ?? resolvePreviewVisualTake(sh, workspace.takes);
@@ -75,7 +86,7 @@ export function buildDeliveryEpisodeCards(
             label: `第 ${idx + 1} 集 · 镜 ${String(sIdx).padStart(2, "0")}→${String(sIdx + 1).padStart(2, "0")} 已标为「画面穿帮待修」`,
           });
         }
-        if (!vis) {
+        if (!vis && !isRhythmPath(previewVis?.mediaPath)) {
           issues.push({
             ...base,
             id: `${epId}-${sh.id}-novis`,
@@ -84,9 +95,12 @@ export function buildDeliveryEpisodeCards(
               ? `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜未选定正式画面（仅有候选）`
               : `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜缺少画面`,
           });
-        } else if (isSvgPlaceholderPath(vis.mediaPath)) {
+        } else if (isSvgPlaceholderPath(previewVis?.mediaPath)) {
           issues.push({ ...base, id: `${epId}-${sh.id}-svg`, severity: "warn", label: `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜为画板占位（仅可试片）` });
         }
+        const issue = vis && !isSvgPlaceholderPath(vis.mediaPath) && deliverySelectionIssue(workspace, sh, true);
+        if (issue) issues.push({ ...base, id: epId + sh.id + "-delivery", severity: "error", label: sh.title + " · " + issue });
+        if (sh.audioMode === "native_dialogue" && vis?.kind === "video" && vis.hasAudio !== false && sh.nativeAudioEnabled !== false) return;
         if (sh.dialogue.trim() && sp.status.state === "stale") {
           issues.push({ ...base, id: `${epId}-${sh.id}-stalespeech`, severity: "error", label: `第 ${idx + 1} 集 · 第 ${sIdx + 1} 镜${sp.status.label}` });
         } else if (sh.dialogue.trim() && sp.status.state !== "ready") {
@@ -99,6 +113,7 @@ export function buildDeliveryEpisodeCards(
 }
 
 type Props = {
+  projectId: string;
   settingsOpen: boolean;
   mergeAll: boolean;
   allIssues: DeliveryIssueRow[];
@@ -111,10 +126,13 @@ type Props = {
   onRevealPath: (p: string) => void;
   onJumpToIssue: (issue: DeliveryIssueRow) => void;
   onRunContentQc: () => void;
-  onSignOffEpisode: () => void;
+  workspace: ProjectWorkspace;
+  reviewEpisodeId?: string;
+  onSignOffEpisode: (input: EpisodeReviewInput) => void;
 };
 
 export function DeliveryDrawer({
+  projectId,
   settingsOpen,
   mergeAll,
   allIssues,
@@ -128,6 +146,8 @@ export function DeliveryDrawer({
   onJumpToIssue,
   onRunContentQc,
   onSignOffEpisode,
+  workspace,
+  reviewEpisodeId,
 }: Props) {
   return (
     <aside className="w-full lg:w-[300px] xl:w-[320px] shrink-0 border-t lg:border-t-0 lg:border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col min-h-0 max-h-[38vh] lg:max-h-none">
@@ -147,6 +167,7 @@ export function DeliveryDrawer({
       <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-2.5 text-[12px]">
         {settingsOpen ? (
           <>
+            <DeliveryOutputOptions projectId={projectId} />
             <label className="flex items-start gap-2 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 cursor-pointer">
               <input
                 type="checkbox"
@@ -169,6 +190,38 @@ export function DeliveryDrawer({
                 <div className="text-[11px] text-[var(--text-muted)]">
                   状态：{queue.status === "completed" ? "全部完成" : queue.status === "partial_failed" ? "部分失败（支持续跑）" : "处理中"} · {queue.items.filter((i) => i.status === "completed").length}/{queue.items.length} 集已完成
                 </div>
+                {(() => {
+                  const ext = queue as DeliveryQueueView & {
+                    optionsRevision?: number;
+                    optionsContentSha256?: string;
+                    mergedFrameJumpCheck?: { status: "checked" | "issues" | "unchecked"; summary: string } | null;
+                  };
+                  return (
+                    <>
+                      {(ext.optionsRevision !== undefined || ext.optionsContentSha256) && (
+                        <div className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                          记录方案版本：v{ext.optionsRevision ?? 0}
+                          {ext.optionsContentSha256 ? ` · ${ext.optionsContentSha256.slice(0, 8)}` : ""}
+                        </div>
+                      )}
+                      {ext.mergedFrameJumpCheck && (
+                        <div
+                          data-testid="delivery-merged-frame-jump-status"
+                          className={`text-[10px] rounded px-2 py-1 border ${
+                            ext.mergedFrameJumpCheck.status === "unchecked"
+                              ? "bg-[var(--accent-danger-soft)] border-[var(--accent-danger-border)] text-[var(--accent-danger-ink)]"
+                              : ext.mergedFrameJumpCheck.status === "issues"
+                                ? "bg-[var(--accent-amber-soft)] border-[var(--accent-amber-border)] text-[var(--accent-amber-ink)]"
+                                : "bg-[var(--accent-success-soft)] border-[var(--accent-success-border)] text-[var(--accent-success-ink)]"
+                          }`}
+                        >
+                          {ext.mergedFrameJumpCheck.status === "unchecked" ? "【未检查】" : ""}
+                          {ext.mergedFrameJumpCheck.summary}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
                 {queue.mergedOutputPath && (
                   <button
                     type="button"
@@ -216,16 +269,11 @@ export function DeliveryDrawer({
                   画面连戏：{pendingContinuitySeams} 处接缝「待看片」（不以 FFmpeg 技术绿灯替代）
                 </div>
               )}
-              <button
-                type="button"
-                data-testid="delivery-sign-off-episode"
-                disabled={humanReviewed || Boolean(contentQc && !contentQc.ok)}
-                onClick={onSignOffEpisode}
-                className="btn-secondary h-7 px-2 text-[11px] justify-center disabled:opacity-50"
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent-success-text)]" />
-                <span>{humanReviewed ? "当前版本已完成人工审片确认" : "确认本集当前版本审片通过"}</span>
-              </button>
+              {humanReviewed ? <span>当前版本已完成人工审片确认</span> : reviewEpisodeId && (
+                <DialogueListeningReview workspace={workspace} episodeId={reviewEpisodeId}
+                  disabled={Boolean(contentQc && !contentQc.ok)} testId="delivery-sign-off-episode"
+                  label="确认本集当前版本审片通过" onConfirm={onSignOffEpisode} />
+              )}
             </div>
 
             {allIssues.length === 0 ? (

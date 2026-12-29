@@ -1,9 +1,11 @@
+import { defaultProviderRateLimiter } from "../jobs/provider-rate-limiter";
+import { SceneSpatialWorldSchema } from "../../shared/types/spatial-stage";
 import { createHash, createHmac } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { equivFocalMmToFovDeg, fovDegToEquivFocalMm, syncStaticEndKeyframes } from "../../shared/spatial-lens";
 import { autoInferShotBlocking } from "../../shared/spatial-auto-blocking";
 import {
@@ -17,6 +19,8 @@ import { GlobalConfigStore } from "../storage/global-store";
 import { bakeShotSpatialStageToAssets, SPATIAL_PREVIEW_TAKE_LABEL } from "./spatial-stage-baker";
 import { ProjectStore } from "../storage/project-store";
 import { generateSceneSpatialWorld, resolveSpatialWorldRoute } from "./spatial-world-generator";
+
+import { consumeSpatialWorldApproval, prepareSpatialWorldApproval } from "./spatial-world-approval";
 
 const PNG_1x1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -263,6 +267,126 @@ describe("方案 2：场景资产一键生成 3D 空间", () => {
     return { root, projects, config, projectId, sceneId: scene.id };
   }
 
+  it.each(["expiry","scene","source","credential"])("queued spatial %s invalidation releases the hold without sending", async change => {
+    const { projects, config, projectId, sceneId } = setup();
+    const options = { name: "fal", protocol: "fal-3d" as const, baseUrl: "https://queue.fal.run", apiKey: "fake-only", models: ["fal-ai/trellis-2", "fal-ai/image-preprocessors/depth-anything/v2"], enabled: true };
+    const p = config.saveProvider(options);
+    expect(config.saveProviderModelsIfUnchanged(config.getProviderCredentials(p.id, "catalog")!, p.models)).toBe(true);
+    config.updateRouting({ ...config.getSnapshot().routing, spatial3d: { source: "provider", sourceId: p.id, modelId: "fal-ai/trellis-2" } });
+    const input = { projectId, assetId: sceneId, mode: "depth" as const };
+    const plan = prepareSpatialWorldApproval(projects, config, input);
+    const approval = consumeSpatialWorldApproval(projects, config, { ...input, approvalId: plan.approvalId });
+    const key = "fal-3d:" + p.id;
+    const slots = await Promise.all(Array.from({ length: 4 }, () => defaultProviderRateLimiter.acquire(key, 4)));
+    const ledger = () => projects.withProjectDb(projectId, db => db.get("SELECT status, dispatched_to_network, reserved_cents FROM budget_ledger WHERE kind = 'spatial3d'"));
+    let sent = 0;
+    const pending = generateSceneSpatialWorld({ projects, globalConfig: config, input, approval, fetcher: async () => { sent++; throw Error("offline"); } });
+    try {
+      expect(ledger()).toMatchObject({status: "reserved", dispatched_to_network: 0});
+      if (change === "scene") projects.updateAsset({ projectId, assetId: sceneId, spatialWorld: SceneSpatialWorldSchema.parse({ terrainPreset: "flat" }) });
+      if (change === "source") {
+        const ws = projects.openProject(projectId);
+        writeFileSync(path.join(ws.dirPath, ws.assets.find(a => a.id === sceneId)!.mediaPath!), PNG_1x1.subarray(0, 17));
+      }
+      if (change === "credential") config.saveProvider({ ...options, id: p.id, apiKey: "replaced-only" });
+      if (change === "expiry") vi.spyOn(Date, "now").mockReturnValue(approval.expiresAt + 1);
+    } finally {
+      slots.forEach(release => release());
+    }
+    try {
+      const result = await pending;
+      expect(result.ok).toBe(false);
+      expect(result.message).toContain("重新确认");
+      expect(sent).toBe(0);
+      expect(ledger()).toMatchObject({ status: "released", reserved_cents: 0, dispatched_to_network: 0 });
+      expect(defaultProviderRateLimiter.activeCount(key)).toBe(0);
+    } finally { vi.restoreAllMocks(); }
+  });
+
+
+  it("protects both candidate files during cleanup, stale draft saves and explicit adoption", () => {
+    const { projects, projectId, sceneId } = setup();
+    const dir = projects.openProject(projectId).dirPath;
+    const candidate = { mediaPath: "assets/depth map.png", sourcePath: "assets/old photo.png", sourceSha256: "abc", modelId: "depth", backdropMode: "depth_mesh" as const, createdAt: "now" };
+    const draft = SceneSpatialWorldSchema.parse({ worldAssetPath: "assets/old.glb" });
+    const input = { projectId, assetId: sceneId };
+    for (const rel of [candidate.mediaPath, candidate.sourcePath, "assets/unreferenced.png"]) writeFileSync(path.join(dir, rel), PNG_1x1);
+    expect(() => projects.updateAsset({ ...input, spatialWorld: { ...draft, candidates: [{ ...candidate, sourcePath: "../bad" }] } })).toThrow(/assets/);
+    projects.updateAsset({ ...input, spatialWorld: { ...draft, candidates: [candidate] } });
+    projects.updateAsset({ ...input, spatialWorld: draft });
+    const world = () => projects.openProject(projectId).assets.find((a) => a.id === sceneId)?.spatialWorld;
+    expect(world()?.candidates).toEqual([candidate]);
+    expect(world()?.worldAssetPath).toBe("assets/old.glb");
+    const paths = projects.cleanUnreferencedAssets(projectId, undefined, true).candidates.map((item) => item.relPath);
+    expect(paths).toContain("assets/unreferenced.png");
+    expect(paths).not.toContain(candidate.mediaPath);
+    expect(paths).not.toContain(candidate.sourcePath);
+    projects.updateAsset({ ...input, spatialWorld: { ...draft, worldAssetPath: candidate.mediaPath, backdropMode: candidate.backdropMode } });
+    expect(world()?.worldAssetPath).toBe(candidate.mediaPath);
+    expect(world()?.candidates).toEqual([candidate]);
+  });
+
+  it("rejects expired and cross-mode spatial approvals before submission", () => {
+    const { projects, config, projectId, sceneId } = setup();
+    const p = config.saveProvider({ name: "fal", protocol: "fal-3d", baseUrl: "https://queue.fal.run", apiKey: "key", models: ["fal-ai/trellis-2", "fal-ai/image-preprocessors/depth-anything/v2"], enabled: true });
+    expect(config.saveProviderModelsIfUnchanged(config.getProviderCredentials(p.id, "catalog")!, p.models)).toBe(true);
+    config.updateRouting({ ...config.getSnapshot().routing, spatial3d: { source: "provider", sourceId: p.id, modelId: "fal-ai/trellis-2" } });
+    const input = { projectId, assetId: sceneId, mode: "depth" as const };
+    const first = prepareSpatialWorldApproval(projects, config, input);
+    expect(first.ok).toBe(true);
+    expect(() => consumeSpatialWorldApproval(projects, config, { ...input, mode: "mesh", approvalId: first.approvalId })).toThrow(/变化/);
+    expect(() => consumeSpatialWorldApproval(projects, config, { ...input, approvalId: first.approvalId })).toThrow(/过期/);
+    const second = prepareSpatialWorldApproval(projects, config, input);
+    expect(second.ok).toBe(true);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 300_001);
+    try {
+      expect(() => consumeSpatialWorldApproval(projects, config, { ...input, approvalId: second.approvalId })).toThrow(/过期/);
+    } finally { clock.mockRestore(); }
+  });
+
+  it("confirms the actual depth model and keeps results from a changed source as a visible candidate", async () => {
+    const { root, projects, config, projectId, sceneId } = setup();
+    const p = config.saveProvider({ name: "fal", protocol: "fal-3d", baseUrl: "https://queue.fal.run", apiKey: "key", models: ["fal-ai/trellis-2", "fal-ai/image-preprocessors/depth-anything/v2"], enabled: true });
+    expect(config.saveProviderModelsIfUnchanged(config.getProviderCredentials(p.id, "catalog")!, p.models)).toBe(true);
+    config.updateRouting({ ...config.getSnapshot().routing, spatial3d: { source: "provider", sourceId: p.id, modelId: "fal-ai/trellis-2" } });
+    const input = { projectId, assetId: sceneId, mode: "depth" as const };
+    const plan = prepareSpatialWorldApproval(projects, config, input);
+    expect(plan.ok).toBe(true);
+    expect(plan.modelId).toContain("depth-anything");
+    expect(plan.quotedCents).toBeGreaterThan(0);
+    const changed = path.join(root, "changed.png");
+    writeFileSync(changed, Buffer.from(makeSolidPngDataUrl(2, 2).split(",")[1]!, "base64"));
+    const selectedPath = projects.openProject(projectId).assets.find((asset) => asset.id === sceneId)!.mediaPath!;
+    writeFileSync(path.join(projects.openProject(projectId).dirPath, selectedPath), readFileSync(changed));
+    expect(() => consumeSpatialWorldApproval(projects, config, { ...input, approvalId: plan.approvalId })).toThrow(/变化/);
+    const changedPlan = prepareSpatialWorldApproval(projects, config, input);
+    projects.importAssetImageFromPath({ projectId, assetId: sceneId, sourceFilePath: changed });
+    expect(() => consumeSpatialWorldApproval(projects, config, { ...input, approvalId: changedPlan.approvalId })).toThrow(/变化/);
+
+    const next = prepareSpatialWorldApproval(projects, config, input);
+    const approval = consumeSpatialWorldApproval(projects, config, { ...input, approvalId: next.approvalId });
+    expect(() => consumeSpatialWorldApproval(projects, config, { ...input, approvalId: next.approvalId })).toThrow();
+    const routes = mockFetch(falRoutes({ image: { url: "https://cdn.fal.media/d.png" } }, PNG_1x1));
+    let start!: () => void, release!: () => void;
+    const started = new Promise<void>((resolve) => { start = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const fetcher: typeof fetch = async (url, init) => { if (init?.method === "POST") { start(); await gate; } return routes.fetcher(url, init); };
+    const pending = generateSceneSpatialWorld({ projects, globalConfig: config, input, approval, fetcher, pollIntervalMs: 1 });
+    await started;
+    const replacement = path.join(root, "replacement.png");
+    writeFileSync(replacement, PNG_1x1);
+    projects.importAssetImageFromPath({ projectId, assetId: sceneId, sourceFilePath: replacement });
+    release();
+    const result = await pending;
+    expect(result.ok).toBe(true);
+    expect(result.candidateOnly).toBe(true);
+    const world = projects.openProject(projectId).assets.find((asset) => asset.id === sceneId)?.spatialWorld;
+    expect(world?.worldAssetPath).toBeNull();
+    expect(world?.candidates).toHaveLength(1);
+    expect(world?.candidates?.[0]?.sourceSha256).toBe(next.sourceSha256);
+  });
+
   it("未绑定路由时给出指引；绑定 fal 后 depth 模式自动挑选深度模型并写回 depth_mesh", async () => {
     const { projects, config, projectId, sceneId } = setup();
     const none = await generateSceneSpatialWorld({ projects, globalConfig: config, input: { projectId, assetId: sceneId, mode: "depth" } });
@@ -278,6 +402,7 @@ describe("方案 2：场景资产一键生成 3D 空间", () => {
       enabled: true,
     });
     const routing = config.getSnapshot().routing;
+    expect(config.saveProviderModelsIfUnchanged(config.getProviderCredentials(p.id, "catalog")!, p.models)).toBe(true);
     config.updateRouting({ ...routing, spatial3d: { source: "provider", sourceId: p.id, modelId: "fal-ai/trellis-2" } });
     // 未提供 spatial3d 字段的旧版路由更新不得清空 3D 路由
     const legacy = { ...config.getSnapshot().routing };
@@ -309,6 +434,7 @@ describe("方案 2：场景资产一键生成 3D 空间", () => {
   it("同一场景并发点击只提交一次；状态未知时返回 ambiguous 并不重试", async () => {
     const { projects, config, projectId, sceneId } = setup();
     const p = config.saveProvider({ name: "Tripo", protocol: "tripo-3d", baseUrl: "https://openapi.tripo3d.ai/v3", apiKey: "tsk", models: ["v3.1-20260211"], enabled: true });
+    expect(config.saveProviderModelsIfUnchanged(config.getProviderCredentials(p.id, "catalog")!, p.models)).toBe(true);
     config.updateRouting({ ...config.getSnapshot().routing, spatial3d: { source: "provider", sourceId: p.id, modelId: "v3.1-20260211" } });
     let submits = 0;
     let release: () => void = () => {};
@@ -338,6 +464,7 @@ describe("方案 2：场景资产一键生成 3D 空间", () => {
   it("Tripo 只能生成 3D 主体，真深度模式给出明确提示", () => {
     const { config } = setup();
     const p = config.saveProvider({ name: "Tripo", protocol: "tripo-3d", baseUrl: "https://openapi.tripo3d.ai/v3", apiKey: "tsk", models: ["v3.1-20260211"], enabled: true });
+    expect(config.saveProviderModelsIfUnchanged(config.getProviderCredentials(p.id, "catalog")!, p.models)).toBe(true);
     config.updateRouting({ ...config.getSnapshot().routing, spatial3d: { source: "provider", sourceId: p.id, modelId: "v3.1-20260211" } });
     const r = resolveSpatialWorldRoute(config, "depth");
     expect(r.ok).toBe(false);
@@ -410,6 +537,10 @@ describe("审计 P0-1 / P0-2：烘焙绑定规则", () => {
     expect(comp.ok).toBe(true);
     const takes = comp.workspace!.takes.filter((t) => t.shotId === shot.id);
     expect(takes).toHaveLength(baseTakes + 1);
-    expect(takes.some((t) => JSON.stringify(t).includes(SPATIAL_PREVIEW_TAKE_LABEL))).toBe(true);
+    expect(afterClay.spatialBlocking?.compositionTrialSha256).toBeNull();
+    const trial = takes.find(t => t.providerInfo === SPATIAL_PREVIEW_TAKE_LABEL);
+    expect(trial?.mediaSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(comp.workspace!.shots.find(s => s.id === shot.id)?.spatialBlocking?.compositionTrialSha256)
+      .toBe(trial!.mediaSha256);
   });
 });

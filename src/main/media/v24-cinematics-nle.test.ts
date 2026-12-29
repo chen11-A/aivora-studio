@@ -1,3 +1,7 @@
+import { motionReviewBasis } from "../../shared/motion-review";
+import { makeTimedVisualReview, timedVisualEventKey } from "../../shared/timed-visual-review";
+import { confirmTimedVisualReviewInDb, exportVisualReviewProblem } from "./export-visual-review-gate";
+import { saveShotMotionReview } from "../storage/motion-review-store";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -186,9 +190,9 @@ describe("v2.4 Cinematics, Reframe, Timeline Ops, Finishing Pack v2.4 & GPU Fall
     const m2 = await makeAnimatedClipAndSpeech(ffmpeg, mediaSrcDir, "clip2", 2.0, 523);
 
     store.importShotTakeFromPath({ projectId: ws0.project.id, shotId: sh1.id, kind: "video", sourceFilePath: m1.videoPath });
-    store.importShotTakeFromPath({ projectId: ws0.project.id, shotId: sh1.id, kind: "speech", sourceFilePath: m1.speechPath });
+    const actor = store.createAsset({ projectId: ws0.project.id, kind: "character", name: "林晚", voiceId: "alloy" });
     store.importShotTakeFromPath({ projectId: ws0.project.id, shotId: sh2.id, kind: "video", sourceFilePath: m2.videoPath });
-    store.importShotTakeFromPath({ projectId: ws0.project.id, shotId: sh2.id, kind: "speech", sourceFilePath: m2.speechPath });
+    // Import the voices after confirming both lines so their snapshots bind the intended dialogue.
 
     // Configure episode warm_ancient default + ambience + karaoke
     store.updateProjectSettings({ projectId: ws0.project.id, subtitleStyle: "karaoke", loudnessNormalize: true });
@@ -212,7 +216,7 @@ describe("v2.4 Cinematics, Reframe, Timeline Ops, Finishing Pack v2.4 & GPU Fall
       colorGradePreset: "bw_flashback",
       reframe: { zoom: 1.4, panX: 0.35, panY: -0.2 },
       seamSfxType: "whoosh",
-      speaker: "林晚",
+      speaker: actor.name, speakerAssetId: actor.id, speakerStatus: "confirmed",
       dialogue: "这一刻，时间仿佛静止。",
       subtitle: "这一刻，时间仿佛静止。",
       actionSfxCues: [{ id: "asfx_1", kind: "sword", offsetSec: 0.4, volumeDb: -8 }],
@@ -237,11 +241,33 @@ describe("v2.4 Cinematics, Reframe, Timeline Ops, Finishing Pack v2.4 & GPU Fall
       freezeTailSec: 0,
       impactFx: "shake_heavy",
       colorGradePreset: "inherit",
-      speaker: "林晚",
+      speaker: actor.name, speakerAssetId: actor.id, speakerStatus: "confirmed",
       dialogue: "反击开始！",
       subtitle: "反击开始！",
     });
+    store.importShotTakeFromPath({ projectId: ws0.project.id, shotId: sh1.id, kind: "speech", sourceFilePath: m1.speechPath });
+    store.importShotTakeFromPath({ projectId: ws0.project.id, shotId: sh2.id, kind: "speech", sourceFilePath: m2.speechPath });
+    const cinemaWorkspace = store.openProject(ws0.project.id);
+    const cinemaShot = cinemaWorkspace.shots.find(s => s.id === sh2.id)!;
+    const cinemaBasis = motionReviewBasis(cinemaShot, cinemaWorkspace.takes.find(t => t.id === cinemaShot.selectedVideoTakeId)!);
+    saveShotMotionReview(store, {
+      projectId: ws0.project.id, shotId: sh2.id, sourceMotionType: "source_video_motion",
+      expectedBasis: cinemaBasis,
+      primaryExecutor: "source_video_motion", overlayApproved: true, approvalNote: "测试镜头叠加震屏",
+    });
 
+    const timed = store.openProject(ws0.project.id);
+    const first = timed.shots.find(s => s.id === sh1.id)!;
+    const selected = timed.takes.find(t => t.id === first.selectedVideoTakeId)!;
+    store.withProjectDb(ws0.project.id, db => {
+      expect(exportVisualReviewProblem(timed, timed.dirPath, epId, { db })).toContain("动作音效");
+      for (const event of [first.actionSfxCues![0]!, first.overlayCard!]) {
+        const confirmed = confirmTimedVisualReviewInDb(db, timed, first.id, timedVisualEventKey(first.id, event),
+          makeTimedVisualReview(first, selected, event));
+        expect(confirmed.ok, confirmed.message).toBe(true);
+      }
+      expect(exportVisualReviewProblem(timed, timed.dirPath, epId, { db })).toBeNull();
+    });
     const ws = store.openProject(ws0.project.id);
     const digest = computeEpisodeExportSnapshotDigest(ws, epId);
     store.withProjectDb(ws0.project.id, (db) => {

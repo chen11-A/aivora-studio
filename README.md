@@ -1,13 +1,16 @@
 # AIVORA Studio
 
-> 面向漫剧与短剧创作者的本地优先桌面工作台（Electron 36 + TypeScript + React 19 + `node:sqlite` + 内置 FFmpeg 8.1，原生支持 Windows x64 与 Linux x64）。
+当前内测线见 [M5 版本、任务和验收入口](docs/m5/README.md)。仅以冻结清单指定的 Windows x64 候选作为本轮桌面基准。
+> 面向漫剧与短剧创作者的本地优先桌面工作台（Electron 36 + TypeScript + React 19 + `node:sqlite`，面向 Windows x64 与 Linux x64）。
+
+媒体导出需要可用的 FFmpeg 和 FFprobe。Windows 打包版优先检查随包 `media`，再检查 `AIVORA_FFMPEG_PATH`、`AIVORA_FFPROBE_PATH` 指定的一对工具和 `PATH` 各目录内的配对。只指定其一时查找同目录配套工具，版本不一致则整组跳过。源码仓库未附带这两个二进制文件。发行包是否包含它们及具体版本需以实际探测结果为准。硬件编码不可用时可使用 CPU 编码器 `libx264`。
 
 ## 核心设计原则
 
 - **固定外框、画面为王**：固定 `48px` 顶栏（作品库 · 五阶段胶囊 `剧本 / 角色场景 / 分镜 / 剪辑 / 交付` · 受控 MCP · 任务 · 模型中心）+ `28px` 底栏，覆盖 `1920×1080`、`1280×800`、`900×700` 与 `390×844` 窄窗/移动端及深浅色主题。
 - **零丢稿与本地优先**：单作品独立文件夹 + `node:sqlite`（WAL + 显式事务 + 迁移前自动滚动备份）+ 切集/退出同步刷盘 + `VACUUM INTO` 一致性 ZIP 备份。
 - **确定性交付与安全边界**：凭据强制走系统安全凭据库（Windows DPAPI / Linux Secret Service / macOS Keychain），拒绝明文降级；正式导出前执行人工审片 + 内容/技术双质检，支持单集正式成片、试片、多集断点续跑合片及专业 NLE 精剪交接包（`FCPXML 1.10` / `OTIO` / `EDL` / `SRT` / `ASS` + 4 轨 48 kHz WAV）。
-- **防重复扣费与预算硬上限**：支持 Google Gemini 全家桶、即梦 Seedance、可灵 Kling、ComfyUI 算力直连、ChatGPT / Grok 网页授权与任意 OpenAI 兼容接口；单作品预算硬上限拦截，`UNKNOWN` 状态严禁自动重发并支持仅 GET 查单找回。
+- **费用与能力** 按账号、目录证据和用途确认模型。ChatGPT 套餐、OpenAI 或 Google API、可选 Flow 网页分别核对，旧 Grok 会员连接不接新单。预算和冻结按作品执行，未知费用禁止自动重发，查单限已支持的服务和原受理号。
 
 ## 开发命令
 

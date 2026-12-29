@@ -1,6 +1,6 @@
+import { allowsProviderUse, GEMINI_OMNI_VIDEO_MODEL } from "@shared/types/provider";
 import type {
   CapabilityKey,
-  CustomProviderProtocol,
   ModelCenterSnapshot,
   ModelRouting,
   ProviderConfigView,
@@ -17,71 +17,13 @@ export const CAPABILITY_LABELS: Record<CapabilityKey, string> = {
   sts: "音色重铸 STS",
 };
 
-export function matchesGeminiCapability(cap: CapabilityKey, modelId: string): boolean {
-  if (cap === "spatial3d" || cap === "lipsync" || cap === "sts") return false;
-  const lower = modelId.toLowerCase();
-  if (/lyria|music|transcribe|embed/.test(lower)) return false;
-  const isImage = /image|banana|imagen/.test(lower);
-  const isVideo = /omni|veo|video/.test(lower);
-  const isTts = /tts/.test(lower);
-  if (cap === "image") return isImage;
-  if (cap === "video") return isVideo;
-  if (cap === "tts") return isTts;
-  return !isImage && !isVideo && !isTts;
-}
-
-export {
-  computeAutoFillOAuthRouting,
-  supportsOAuthModel,
-} from "@shared/oauth-model-routing";
-
-export function supportsProviderModel(
-  cap: CapabilityKey,
-  proto: CustomProviderProtocol,
-  modelId: string,
-): boolean {
-  if (cap === "spatial3d") {
-    return proto === "fal-3d" || proto === "tripo-3d" || proto === "hunyuan-3d";
-  }
-  if (cap === "lipsync") {
-    return proto === "lipsync-cloud" || proto === "lipsync-worker";
-  }
-  if (cap === "sts") {
-    return proto === "sts-elevenlabs" || proto === "sts-seedvc-worker";
-  }
-  if (
-    proto === "fal-3d" ||
-    proto === "tripo-3d" ||
-    proto === "hunyuan-3d" ||
-    proto === "lipsync-cloud" ||
-    proto === "lipsync-worker" ||
-    proto === "sts-elevenlabs" ||
-    proto === "sts-seedvc-worker"
-  ) {
-    return false;
-  }
-  if (proto === "gemini-official") return matchesGeminiCapability(cap, modelId);
-  if (cap === "script") return proto === "openai-chat";
-  if (proto === "comfy-worker") {
-    const lower = modelId.toLowerCase();
-    const isVideo = /wan|ltx|svd|cogvideo|hunyuan|mochi|i2v|t2v|video/.test(lower);
-    if (cap === "video") return isVideo;
-    if (cap === "image") return !isVideo;
-    return false;
-  }
-  if (cap === "image") return proto === "openai-image";
-  if (cap === "video") return proto === "kling-video" || proto === "seedance-video";
-  return (
-    proto === "openai-tts" ||
-    proto === "fish-tts" ||
-    proto === "elevenlabs-tts" ||
-    proto === "cosyvoice-worker"
-  );
-}
+import { supportsProviderModel, taskAvailability } from "@shared/task-availability";
+export { matchesGeminiCapability, supportsProviderModel } from "@shared/task-availability";
+export { supportsOAuthModel } from "@shared/oauth-model-routing";
 
 /**
  * Checks whether the currently routed direct video provider in Model Center natively accepts
- * `referenceVideoPath` (`seedance-video` or `comfy-worker`), preventing P0 preflight blocks
+ * `referenceVideoPath` (currently verified contract: `seedance-video`), preventing P0 preflight blocks
  * when the user routes video to Kling / Gemini Veo / Grok.
  */
 export function inspectActiveVideoRefSupport(snapshot: ModelCenterSnapshot | null | undefined): {
@@ -91,32 +33,40 @@ export function inspectActiveVideoRefSupport(snapshot: ModelCenterSnapshot | nul
   providerLabel: string;
 } {
   const binding = snapshot?.routing.video ?? null;
-  if (!snapshot || !binding) {
+  if (!snapshot || !binding || !taskAvailability(snapshot, "video").available) {
     return {
       hasDirectVideoRoute: false,
-      supportsDirectRefVideo: true, // No conflicting direct provider; safe to bind for external packs / future Seedance
+      supportsDirectRefVideo: false, // No verified receiver for a video attachment.
       supportsFirstLast: true,
-      providerLabel: "网页外采 / 未指定直连视频模型",
+      providerLabel: "仅本地准备图片 · 网页能力另行核对",
     };
   }
   if (binding.source === "oauth") {
     const acc = snapshot.oauthAccounts.find((a) => a.providerId === binding.sourceId);
     return {
-      hasDirectVideoRoute: true,
+      hasDirectVideoRoute: false,
       supportsDirectRefVideo: false,
       supportsFirstLast: false,
       providerLabel: acc?.displayName ?? binding.sourceId,
     };
   }
   const prov = snapshot.providers.find((p) => p.id === binding.sourceId);
-  const proto = prov?.protocol;
-  const isSeedance = proto === "seedance-video" || /seedance/i.test(binding.modelId);
-  const supportsDirectRefVideo = isSeedance || proto === "comfy-worker";
+  if (!prov?.enabled || !prov.models.includes(binding.modelId) ||
+      !allowsProviderUse(prov, "video", binding.modelId) ||
+      !supportsProviderModel("video", prov.protocol, binding.modelId) ||
+      (!prov.hasSecret && prov.protocol !== "comfy-worker")) {
+    return {
+      hasDirectVideoRoute: false, supportsDirectRefVideo: false, supportsFirstLast: false,
+      providerLabel: "直连配置不可用，请重新选择视频模型或单独准备网页素材",
+    };
+  }
+  const proto = prov.protocol;
+  const isSeedance = proto === "seedance-video";
+  const supportsDirectRefVideo = isSeedance || Boolean(proto === "comfy-worker" && prov?.workerCapabilities?.[binding.modelId]?.referenceVideo);
   const supportsFirstLast =
     isSeedance ||
     proto === "kling-video" ||
-    proto === "gemini-official" ||
-    /kling/i.test(binding.modelId);
+    (proto === "gemini-official" && binding.modelId === GEMINI_OMNI_VIDEO_MODEL);
   return {
     hasDirectVideoRoute: true,
     supportsDirectRefVideo,
@@ -135,12 +85,15 @@ export function computeAutoFillRouting(
 ): { next: ModelRouting; filledCaps: CapabilityKey[] } {
   const next: ModelRouting = { ...current };
   const filledCaps: CapabilityKey[] = [];
+  // Match the connection checks in routeOptionsFor without excluding keyless local workers.
+  if (!provider.enabled || (!provider.hasSecret && provider.protocol === "gemini-official")) return { next, filledCaps };
   const caps: CapabilityKey[] = ["script", "image", "video", "tts", "spatial3d", "lipsync", "sts"];
 
   for (const cap of caps) {
     if (next[cap]) continue;
+    if (cap === "lipsync" && provider.protocol === "kling-video") continue; // Explicit paid routing only.
     const matchedModel = provider.models.find((m) =>
-      supportsProviderModel(cap, provider.protocol, m),
+      allowsProviderUse(provider, cap, m) && supportsProviderModel(cap, provider.protocol, m),
     );
     if (matchedModel) {
       const binding: RouteBinding = {

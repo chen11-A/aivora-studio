@@ -1,54 +1,8 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import type { Shot, ShotReframe } from "@shared/types/domain";
 import type { TimelineSegment } from "./useTimelinePlayback";
 
 export const PREWARM_LEAD_SEC = 1.5;
-
-/**
- * Mounts and pre-seeks the upcoming video segment `1.5s` ahead of the cut point during active playback
- * so the browser media pipeline has already decoded the incoming clip's opening GOP (zero cut black flash).
- */
-export function PrewarmNextShotVideo(props: {
-  src: string;
-  targetStartSec: number;
-  takeId: string;
-}) {
-  const ref = useRef<HTMLVideoElement | null>(null);
-  const primedKeyRef = useRef<string>("");
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const key = `${props.takeId}|${props.targetStartSec.toFixed(3)}`;
-    if (primedKeyRef.current === key) return;
-    const prime = () => {
-      if (el.readyState >= 1) {
-        if (Math.abs(el.currentTime - props.targetStartSec) > 0.01) {
-          el.currentTime = props.targetStartSec;
-        }
-        el.pause();
-        primedKeyRef.current = key;
-      }
-    };
-    prime();
-    el.addEventListener("loadedmetadata", prime);
-    return () => el.removeEventListener("loadedmetadata", prime);
-  }, [props.takeId, props.targetStartSec, props.src]);
-
-  return (
-    <video
-      ref={ref}
-      src={props.src}
-      muted
-      playsInline
-      preload="auto"
-      aria-hidden="true"
-      data-testid="prewarm-next-video"
-      data-prewarm="true"
-      className="pointer-events-none absolute inset-0 w-full h-full object-contain opacity-0 -z-10"
-    />
-  );
-}
 
 export function resolvePrewarmCandidate(params: {
   segments: ReadonlyArray<TimelineSegment>;

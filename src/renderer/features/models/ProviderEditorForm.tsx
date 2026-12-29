@@ -1,8 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { OPENAI_API_BASE, isOpenAiProject } from "@shared/openai-catalog";
+import { XAI_API_BASE } from "@shared/xai-api";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ClipboardPaste, ExternalLink, Plus, Save, X } from "lucide-react";
 import { COLAB_NOTEBOOK_URL, parseComfyConnectCode } from "@shared/comfy-connect";
 import {
+  GEMINI_OFFICIAL_BASE_URL,
+  GEMINI_OMNI_VIDEO_MODEL,
   HttpBaseUrlSchema,
+  isVideoOnlyProvider,
   type CustomProviderProtocol,
   type ProviderConfigView,
   type SaveProviderConfigInput,
@@ -10,26 +15,22 @@ import {
 import { CollapsibleRegion } from "../../components/ui/CollapsibleRegion";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { getProtocolDefaultName } from "../../lib/human-labels";
-import { V3_DIALOGUE_PROVIDER_PROTOCOLS } from "./provider-v3-presets";
-
-export const PROVIDER_PROTOCOLS: Array<{
-  id: CustomProviderProtocol;
-  label: string;
-  defaultUrl: string;
-  defaultModels: string;
-  keyPlaceholder: string;
-  hint: string;
-  presetEndpoint: boolean;
-}> = [
+import { V3_DIALOGUE_PROVIDER_PROTOCOLS, type ProviderProtocolPreset } from "./provider-v3-presets";
+export const PROVIDER_PROTOCOLS: ProviderProtocolPreset[] = [
   {
     id: "gemini-official",
-    label: "Google Gemini 官方全家桶（推荐 · 1 个密钥全搞定）",
-    defaultUrl: "https://generativelanguage.googleapis.com",
+    label: "Google Gemini 官方服务",
+    defaultUrl: GEMINI_OFFICIAL_BASE_URL,
     defaultModels:
       "gemini-4-hydrogen, gemini-nano-banana-2.1, gemini-omni-1.2-flash, gemini-3.8-flash-tts, lyria-3.5",
-    keyPlaceholder: "粘贴 Google AI Studio 密钥（AIza...）",
-    hint: "保存后自动为你配齐剧本拆镜、生图定妆、生成视频、人物配音与 AI 配乐。",
+    keyPlaceholder: "粘贴 Google AI Studio 密钥",
+    hint: "刷新目录后可勾选空白任务。实际可用能力取决于项目权限和结算状态。",
     presetEndpoint: true,
+  },
+  {
+    id: "xai-official", label: "xAI API · 独立计费", defaultUrl: XAI_API_BASE, defaultModels: "",
+    keyPlaceholder: "粘贴 xAI API Key", presetEndpoint: true,
+    hint: "保存后刷新官方目录，勾选用途。与旧 Grok 登录独立计费。",
   },
   {
     id: "seedance-video",
@@ -37,7 +38,7 @@ export const PROVIDER_PROTOCOLS: Array<{
     defaultUrl: "https://ark.cn-beijing.volces.com",
     defaultModels: "doubao-seedance-2-0-260128, doubao-seedance-2-0-fast-260128",
     keyPlaceholder: "粘贴火山方舟 API Key",
-    hint: "保存后自动用于生成视频；如需使用自定义接入点（ep-...）可展开下方高级设置修改。",
+    hint: "手填名称需经目录确认；如需使用自定义接入点（ep-...）可展开下方高级设置修改。",
     presetEndpoint: true,
   },
   {
@@ -60,30 +61,30 @@ export const PROVIDER_PROTOCOLS: Array<{
   },
   {
     id: "openai-chat",
-    label: "OpenAI 兼容对话模型（DeepSeek / OpenRouter 等）",
-    defaultUrl: "https://api.openai.com/v1",
-    defaultModels: "gpt-4.1, deepseek-chat",
+    label: "OpenAI API · 剧本对话（含兼容服务）",
+    defaultUrl: OPENAI_API_BASE,
+    defaultModels: "",
     keyPlaceholder: "粘贴 API Key（加密保存至本机）",
     hint: "兼容 OpenAI、DeepSeek、OpenRouter、硅基流动及任意兼容中转站。",
-    presetEndpoint: false,
+    presetEndpoint: true,
   },
   {
     id: "openai-image",
-    label: "OpenAI 兼容生图接口（定妆 / 首帧）",
-    defaultUrl: "https://api.openai.com/v1",
-    defaultModels: "gpt-image-1, flux-pro",
+    label: "OpenAI API · 生图与编辑（含兼容服务）",
+    defaultUrl: OPENAI_API_BASE,
+    defaultModels: "",
     keyPlaceholder: "粘贴 API Key（加密保存至本机）",
     hint: "支持自动带参考图生图，过大参考图会自动无损压缩。",
-    presetEndpoint: false,
+    presetEndpoint: true,
   },
   {
     id: "openai-tts",
-    label: "OpenAI 兼容配音接口",
-    defaultUrl: "https://api.openai.com/v1",
-    defaultModels: "gpt-4o-mini-tts, tts-1",
+    label: "OpenAI API · 配音（含兼容服务）",
+    defaultUrl: OPENAI_API_BASE,
+    defaultModels: "",
     keyPlaceholder: "粘贴 API Key（加密保存至本机）",
     hint: "生成配音后自动测算准确时长，方便镜头节奏贴合。",
-    presetEndpoint: false,
+    presetEndpoint: true,
   },
   {
     id: "fal-3d",
@@ -114,85 +115,77 @@ export const PROVIDER_PROTOCOLS: Array<{
   },
   ...V3_DIALOGUE_PROVIDER_PROTOCOLS,
 ];
-
-export function ProviderEditorForm(props: {
+type ProviderEditorProps = {
   editingProvider: ProviderConfigView | null;
   onCancelEdit: () => void;
   onSave: (input: SaveProviderConfigInput) => Promise<void>;
-}) {
-  const { editingProvider, onCancelEdit, onSave } = props;
-  const [protocol, setProtocol] = useState<CustomProviderProtocol>("gemini-official");
-  const [name, setName] = useState(() => getProtocolDefaultName("gemini-official"));
-  const [nameTouched, setNameTouched] = useState(false);
-  const [baseUrl, setBaseUrl] = useState("https://generativelanguage.googleapis.com");
+};
+export function ProviderEditorForm(props: ProviderEditorProps) {
+  // Isolate drafts by saved configuration. Late connectivity results alone do not reset the form.
+  const p = props.editingProvider;
+  const key = p ? JSON.stringify([p.id, p.name, p.protocol, p.baseUrl, p.purpose, p.models, p.enabled, p.hasSecret, p.keyHint]) : "new";
+  return <ProviderDraft key={key} {...props} />;
+}
+function ProviderDraft({ editingProvider, onCancelEdit, onSave }: ProviderEditorProps) {
+  const [protocol, setProtocol] = useState<CustomProviderProtocol>(editingProvider?.protocol ?? "gemini-official");
+  const [name, setName] = useState(() => editingProvider?.name ?? getProtocolDefaultName("gemini-official"));
+  const [nameTouched, setNameTouched] = useState(Boolean(editingProvider));
+  const [baseUrl, setBaseUrl] = useState(editingProvider?.baseUrl ?? GEMINI_OFFICIAL_BASE_URL);
   const [apiKey, setApiKey] = useState("");
   const [secondaryKey, setSecondaryKey] = useState("");
-  const [modelsText, setModelsText] = useState(
-    "gemini-4-hydrogen, gemini-nano-banana-2.1, gemini-omni-1.2-flash, gemini-3.8-flash-tts, lyria-3.5",
-  );
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [modelsText, setModelsText] = useState(() => editingProvider?.models.join(", ") ?? PROVIDER_PROTOCOLS[0]!.defaultModels);
+  const [advancedOpen, setAdvancedOpen] = useState(Boolean(editingProvider));
   const [connectCodeInput, setConnectCodeInput] = useState("");
   const [connectNotice, setConnectNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const prevEditingIdRef = useRef<string | null>(editingProvider?.id ?? null);
-
-  function resetToCreate() {
-    setProtocol("gemini-official");
-    setName(getProtocolDefaultName("gemini-official"));
-    setNameTouched(false);
-    setBaseUrl("https://generativelanguage.googleapis.com");
-    setModelsText(PROVIDER_PROTOCOLS[0]!.defaultModels);
+  const [saving, setSaving] = useState(false);
+  const [enableOnSave, setEnableOnSave] = useState(false);
+  const pending = useRef<symbol | null>(null);
+  useLayoutEffect(() => () => { pending.current = null; }, []);
+  function invalidateSave() {
+    pending.current = null;
+    setSaving(false);
+    setSaveError(null);
+  }
+  function clearSecrets() {
+    setEnableOnSave(false);
     setApiKey("");
     setSecondaryKey("");
-    setAdvancedOpen(false);
     setConnectCodeInput("");
     setConnectNotice(null);
   }
-
-  useEffect(() => {
-    const nextId = editingProvider?.id ?? null;
-    if (editingProvider) {
-      setName(editingProvider.name);
-      setNameTouched(true);
-      setProtocol(editingProvider.protocol);
-      setBaseUrl(editingProvider.baseUrl);
-      setModelsText(editingProvider.models.join(", "));
-      setApiKey("");
-      setSecondaryKey("");
-      setAdvancedOpen(true);
-      setConnectCodeInput("");
-      setConnectNotice(null);
-    } else if (prevEditingIdRef.current !== null) {
-      resetToCreate();
-    }
-    prevEditingIdRef.current = nextId;
-  }, [editingProvider]);
-
-  const activeMeta =
-    PROVIDER_PROTOCOLS.find((p) => p.id === protocol) ?? PROVIDER_PROTOCOLS[0]!;
-  const isKling = protocol === "kling-video";
+  const canKeepSecret = editingProvider?.hasSecret && protocol === editingProvider.protocol && baseUrl === editingProvider.baseUrl;
+  const activeMeta = PROVIDER_PROTOCOLS.find((p) => p.id === protocol) ?? PROVIDER_PROTOCOLS[0]!;
+  const official = isOpenAiProject(protocol, baseUrl);
   const isHunyuan = protocol === "hunyuan-3d";
-  const needsSecondaryKey = isKling || isHunyuan;
+  const needsSecondaryKey = protocol === "kling-video" || isHunyuan;
+  const disabled = editingProvider?.enabled === false;
+  const validAddress = HttpBaseUrlSchema.safeParse(baseUrl).success;
+  const canEnable = validAddress && Boolean(canKeepSecret || protocol.endsWith("-worker") ||
+    (apiKey.trim() && (!needsSecondaryKey || secondaryKey.trim())));
   const isComfy = protocol === "comfy-worker";
+  const lockedPurpose = Boolean(editingProvider && isVideoOnlyProvider(editingProvider));
+  const videoOnly = lockedPurpose || (!editingProvider && protocol === "gemini-official" &&
+    modelsText.trim() === GEMINI_OMNI_VIDEO_MODEL && baseUrl.trim().replace(/\/+$/, "") === GEMINI_OFFICIAL_BASE_URL);
   const showEndpointFields = Boolean(editingProvider) || !activeMeta.presetEndpoint || advancedOpen;
 
   function handleProtocolChange(next: CustomProviderProtocol) {
+    if (next === protocol) return;
+    clearSecrets();
     setProtocol(next);
-    setConnectNotice(null);
-    if (!editingProvider) {
-      const preset = PROVIDER_PROTOCOLS.find((p) => p.id === next);
-      if (preset) {
-        setBaseUrl(preset.defaultUrl);
-        setModelsText(preset.defaultModels);
-        if (!nameTouched || !name.trim()) {
-          setName(getProtocolDefaultName(next));
-        }
-        setAdvancedOpen(!preset.presetEndpoint);
-      }
-    }
+    const preset = PROVIDER_PROTOCOLS.find((p) => p.id === next);
+    if (!preset) return;
+    // Never pair the new protocol's key placeholder with the previous protocol's address.
+    const original = editingProvider?.protocol === next ? editingProvider : null;
+    setBaseUrl(original?.baseUrl ?? preset.defaultUrl);
+    setModelsText(original?.models.join(", ") ?? preset.defaultModels);
+    if (!nameTouched || !name.trim()) setName(getProtocolDefaultName(next));
+    setAdvancedOpen(!preset.presetEndpoint);
   }
 
   function applyConnectCode(raw: string) {
+    setEnableOnSave(false);
+    setApiKey("");
     setConnectCodeInput(raw);
     if (!raw.trim()) {
       setConnectNotice(null);
@@ -213,19 +206,20 @@ export function ProviderEditorForm(props: {
     setConnectCodeInput("");
     setConnectNotice({
       ok: true,
-      text: "已自动填入地址、访问令牌与模型，点击「保存配置」即可使用！",
+      text: "已自动填入地址、访问令牌与模型，请保存后刷新目录并选择任务。",
     });
   }
 
   function handleCancelEdit() {
-    resetToCreate();
-    setSaveError(null);
+    invalidateSave();
+    clearSecrets();
     onCancelEdit();
   }
 
   async function handleSubmit() {
+    if (pending.current || connectCodeInput.trim()) return;
     setSaveError(null);
-    const resolvedName = name.trim() || getProtocolDefaultName(protocol);
+    const resolvedName = official && !nameTouched ? "OpenAI API · " + (protocol === "openai-image" ? "生图" : protocol === "openai-tts" ? "配音" : "剧本") : name.trim() || getProtocolDefaultName(protocol);
     const trimmedUrl = baseUrl.trim();
     if (!trimmedUrl) return;
     const urlCheck = HttpBaseUrlSchema.safeParse(trimmedUrl);
@@ -233,34 +227,37 @@ export function ProviderEditorForm(props: {
       setSaveError(urlCheck.error.issues[0]?.message ?? "请输入有效的 http:// 或 https:// 接口地址");
       return;
     }
-    const models = modelsText
-      .split(/[,，\n]/)
-      .map((m) => m.trim())
-      .filter(Boolean);
-    if (models.length === 0) return;
+    const models = modelsText.split(/[,，\n]/).map((m) => m.trim()).filter(Boolean);
+    if (!models.length && !official && protocol !== "xai-official") { setSaveError("请填写该服务的模型名称。"); return; }
 
+    const request = Symbol();
+    pending.current = request;
+    setSaving(true);
     try {
       await onSave({
         id: editingProvider?.id,
         name: resolvedName,
         protocol,
+        purpose: videoOnly ? "video-only" : "general",
         baseUrl: urlCheck.data,
         models,
         apiKey: apiKey.trim() || undefined,
         secondaryKey: needsSecondaryKey ? secondaryKey.trim() || undefined : undefined,
-        enabled: editingProvider ? editingProvider.enabled : true,
+        enabled: !disabled || (enableOnSave && canEnable),
       });
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : String(err));
+      if (pending.current === request) {
+        invalidateSave();
+        setSaveError(err instanceof Error ? err.message : String(err));
+      }
       return;
     }
-    setApiKey("");
-    setSecondaryKey("");
-    setConnectCodeInput("");
-    setConnectNotice(null);
+    if (pending.current !== request) return;
     if (editingProvider) {
       handleCancelEdit();
     } else {
+      invalidateSave();
+      clearSecrets();
       setNameTouched(false);
       setName(getProtocolDefaultName(protocol));
     }
@@ -272,11 +269,12 @@ export function ProviderEditorForm(props: {
         editingProvider ? "border-[var(--accent-primary)]" : "border-[var(--border-subtle)]"
       }`}
       data-testid="provider-editor-form"
+      onChangeCapture={invalidateSave}
     >
       {editingProvider && (
         <div className="flex items-center justify-between text-[11px] text-[var(--accent-primary-text)]">
           <span>
-            正在编辑「{editingProvider.name}」· 密钥留空将自动保留原有密钥
+            正在编辑「{editingProvider.name}」· 地址或协议变更后需重新输入密钥
           </span>
           <button
             type="button"
@@ -317,6 +315,9 @@ export function ProviderEditorForm(props: {
             <ClipboardPaste className="w-3.5 h-3.5 text-[var(--accent-primary-text)] shrink-0" />
             <input
               data-testid="comfy-connect-code-input"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
               className="input-field h-8 text-[11px] flex-1"
               placeholder="粘贴连接码（AIVORA-COMFY::...），松手自动填入"
               value={connectCodeInput}
@@ -338,6 +339,7 @@ export function ProviderEditorForm(props: {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
         <select
           data-testid="provider-protocol-select"
+          disabled={lockedPurpose}
           className="input-field h-9 text-[12px]"
           value={protocol}
           onChange={(e) => handleProtocolChange(e.target.value as CustomProviderProtocol)}
@@ -352,33 +354,55 @@ export function ProviderEditorForm(props: {
           data-testid="provider-key-input"
           className="input-field text-[12px]"
           type="password"
+          autoComplete="off"
+          spellCheck={false}
+          aria-label="服务密钥（加密保存）"
           placeholder={
-            editingProvider?.hasSecret
+            canKeepSecret
               ? `留空保留原密钥（${editingProvider.keyHint ?? "已加密"}），或输入新密钥`
               : activeMeta.keyPlaceholder
           }
           value={apiKey}
-          onChange={(e) => setApiKey(e.target.value)}
+          onChange={(e) => { setEnableOnSave(false); setApiKey(e.target.value); }}
         />
         {needsSecondaryKey && (
           <input
             data-testid="provider-secondary-key-input"
             className="input-field text-[12px] md:col-span-2"
             type="password"
+            autoComplete="off"
+            spellCheck={false}
             placeholder={
-              editingProvider?.hasSecret
+              canKeepSecret
                 ? `${isHunyuan ? "腾讯云 SecretKey" : "可灵副密钥 Secret Key"}（留空保留原值）`
                 : isHunyuan
                   ? "腾讯云 SecretKey"
                   : "可灵副密钥（Secret Key）"
             }
             value={secondaryKey}
-            onChange={(e) => setSecondaryKey(e.target.value)}
+            onChange={(e) => { setEnableOnSave(false); setSecondaryKey(e.target.value); }}
           />
         )}
       </div>
 
       {/* Progressive disclosure: preset official endpoints auto-fill URL/models cleanly */}
+      {!editingProvider && protocol === "gemini-official" && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+          <button type="button" className="btn-secondary shrink-0" data-testid="gemini-video-preset"
+            onClick={() => {
+              invalidateSave();
+              clearSecrets();
+              setBaseUrl(activeMeta.defaultUrl);
+              setModelsText(videoOnly ? activeMeta.defaultModels : GEMINI_OMNI_VIDEO_MODEL);
+              setName(videoOnly ? getProtocolDefaultName(protocol) : "Google Gemini · Omni 视频");
+              setNameTouched(!videoOnly);
+              setAdvancedOpen(true);
+            }}>
+            {videoOnly ? "恢复多模型预设" : "仅连接 Omni 视频"}
+          </button>
+          {videoOnly && <span>Interactions API · 草稿 360p · 成片 720p。检测连通只查模型目录，无生成请求。</span>}
+        </div>
+      )}
       {!editingProvider && activeMeta.presetEndpoint && (
         <button
           type="button"
@@ -407,13 +431,18 @@ export function ProviderEditorForm(props: {
           />
           <input
             data-testid="provider-url-input"
+            readOnly={lockedPurpose || protocol === "xai-official"}
             className="input-field text-[12px]"
             placeholder={`接口地址，如：${activeMeta.defaultUrl}`}
             value={baseUrl}
-            onChange={(e) => setBaseUrl(e.target.value)}
+            onChange={(e) => {
+              setBaseUrl(e.target.value);
+              clearSecrets();
+            }}
           />
           <input
             data-testid="provider-models-input"
+            readOnly={lockedPurpose || protocol === "xai-official"}
             className="input-field text-[12px] md:col-span-2"
             placeholder="可用模型（逗号分隔）"
             value={modelsText}
@@ -422,6 +451,25 @@ export function ProviderEditorForm(props: {
         </div>
       </CollapsibleRegion>
 
+      {disabled && (
+        <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-secondary)]">
+          {lockedPurpose && !validAddress && (
+            <button type="button" className="btn-secondary" data-testid="provider-restore-omni"
+              onClick={() => {
+                invalidateSave();
+                clearSecrets();
+                setBaseUrl(GEMINI_OFFICIAL_BASE_URL);
+                setModelsText(GEMINI_OMNI_VIDEO_MODEL);
+              }}>恢复 Google Omni 官方地址</button>
+          )}
+          <label className="inline-flex items-center gap-1.5">
+            <input type="checkbox" data-testid="provider-enable-on-save" disabled={!canEnable || saving}
+              checked={canEnable && enableOnSave} onChange={(e) => setEnableOnSave(e.target.checked)} />
+            保存时启用此连接
+          </label>
+          <span>{!canEnable ? "请先确认接口地址并补齐密钥。" : !enableOnSave ? "未勾选将保持停用。" : "启用后保留已有分配，不会更改空白任务。"}</span>
+        </div>
+      )}
       {saveError && (
         <div
           data-testid="provider-save-error"
@@ -432,16 +480,18 @@ export function ProviderEditorForm(props: {
       )}
 
       <div className="flex items-center justify-between gap-3 pt-0.5">
-        <div className="text-[11px] text-[var(--text-muted)] min-w-0">{activeMeta.hint}</div>
+        <div className="text-[11px] text-[var(--text-muted)] min-w-0">
+          {videoOnly ? "请在 AI Studio 核对项目赠金。保存此连接不会改变剧本、图片和语音的模型。" : official ? "OpenAI 官方 API · api.openai.com。使用项目密钥，和 ChatGPT 登录分开。保存后刷新目录再选用途。请核对赠金期限，用尽后可能消耗付费余额。" : (!disabled || enableOnSave) && activeMeta.hint}
+        </div>
         <button
           type="button"
           data-testid="provider-save-btn"
-          disabled={!baseUrl.trim() || (!editingProvider && !apiKey.trim() && activeMeta.presetEndpoint)}
+          disabled={saving || !!connectCodeInput.trim() || !baseUrl.trim() || (!editingProvider && !apiKey.trim() && activeMeta.presetEndpoint)}
           onClick={() => void handleSubmit()}
           className="btn-primary shrink-0"
         >
           {editingProvider ? <Save className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-          <span>{editingProvider ? "更新配置" : "保存配置"}</span>
+          <span>{saving ? "保存中…" : editingProvider ? "更新配置" : "保存配置"}</span>
         </button>
       </div>
     </div>

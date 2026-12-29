@@ -8,7 +8,6 @@ import {
   FolderPlus,
   Monitor,
   Smartphone,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -17,9 +16,11 @@ import { ModalShell } from "../../components/ui/OverlayShell";
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
+import { beginStudioOpen, cleanIpcError, isLatestStudioOpen } from "../../store/studio-session";
 
 export function ProjectHome() {
   const projects = useStudioStore((s) => s.projects);
+  const setModelCenterOpen = useStudioStore((s) => s.setModelCenterOpen);
   const createProject = useStudioStore((s) => s.createProject);
   const openDemoProject = useStudioStore((s) => s.openDemoProject);
   const openProject = useStudioStore((s) => s.openProject);
@@ -27,6 +28,9 @@ export function ProjectHome() {
   const importArchive = useStudioStore((s) => s.importArchive);
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [creatingDemo, setCreatingDemo] = useState(false);
+  const [demoError, setDemoError] = useState("");
   const [pendingDelete, setPendingDelete] = useState<ProjectSummary | null>(null);
   const lastDeleteRef = useRef<ProjectSummary | null>(null);
   if (pendingDelete) lastDeleteRef.current = pendingDelete;
@@ -35,9 +39,35 @@ export function ProjectHome() {
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>("16:9");
   const [stylePreset, setStylePreset] = useState("胶片电影感 · 温暖写实");
   const [initialScript, setInitialScript] = useState("");
+  const [start, setStart] = useState<"script" | "image" | "video">("script");
+  const [creationError, setCreationError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+  const [recovering, setRecovering] = useState(false);
+  const [recoveryNotice, setRecoveryNotice] = useState("");
   const client = getDesktopClient();
+
+  async function recoverFolder() {
+    if (recovering) return;
+    const request = beginStudioOpen();
+    setRecovering(true);
+    setRecoveryNotice("");
+    try {
+      const result = await client.recoverProjectFolder();
+      if (!isLatestStudioOpen(request) || result.canceled) return;
+      setRecoveryNotice(result.message);
+      if (!result.ok || !result.project) return;
+      await useStudioStore.getState().refreshProjects();
+      if (isLatestStudioOpen(request)) {
+        try { await openProject(result.project.project.id); }
+        catch (error) { setRecoveryNotice(cleanIpcError(error, "副本已找回，但无法打开。")); }
+      }
+    } catch (error) {
+      if (isLatestStudioOpen(request)) setRecoveryNotice(cleanIpcError(error, "找回作品失败，请检查所选目录。"));
+    } finally {
+      setRecovering(false);
+    }
+  }
 
   async function handleImportArchive() {
     setImportError(null);
@@ -50,16 +80,20 @@ export function ProjectHome() {
   async function handleCreate() {
     if (!name.trim() || submitting) return;
     setSubmitting(true);
+    setCreationError("");
     try {
       await createProject({
         name: name.trim(),
         aspectRatio,
         stylePreset: stylePreset.trim() || undefined,
         initialScript: initialScript.trim() || undefined,
-      });
+      }, start);
       setCreateOpen(false);
       setName("");
       setInitialScript("");
+      setStart("script");
+    } catch (error) {
+      setCreationError(cleanIpcError(error, "创建未完成，请先核对作品库。"));
     } finally {
       setSubmitting(false);
     }
@@ -85,6 +119,12 @@ export function ProjectHome() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className="btn-secondary" data-testid="home-help" onClick={() => setHelpOpen(true)}>帮助与示例</button>
+            <button type="button" className="btn-secondary" data-testid="home-recover-folder"
+              title="从旧目录找回独立副本。较新版本的作品仅可安全复制。"
+              disabled={recovering} onClick={() => void recoverFolder()}>
+              {recovering ? "正在找回…" : "从目录找回作品"}
+            </button>
             <button
               type="button"
               className="btn-secondary"
@@ -96,15 +136,6 @@ export function ProjectHome() {
             </button>
             {projects.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  data-testid="home-open-demo"
-                  onClick={() => void openDemoProject()}
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent-amber-text)]" />
-                  <span>打开示例《晚照书店》</span>
-                </button>
                 <button
                   type="button"
                   className="btn-primary"
@@ -119,6 +150,9 @@ export function ProjectHome() {
           </div>
         </section>
 
+        {recoveryNotice && (
+          <p role="status" className="text-[13px] break-words" data-testid="home-recovery-notice">{recoveryNotice}</p>
+        )}
         {importError && (
           <section
             role="alert"
@@ -157,7 +191,7 @@ export function ProjectHome() {
             <div>
               <h2 className="text-[16px] font-semibold text-[var(--text-primary)]">还没有本地作品</h2>
               <p className="text-[13px] text-[var(--text-secondary)] mt-1 max-w-md">
-                可以直接新建一部 16:9 横屏或 9:16 竖屏短剧，或先打开示例《晚照书店》体验从剧本到导出的完整四步。
+                无需登录即可新建横屏或竖屏短剧，在本机拆镜、导入素材。想用 AI 规划分镜？可以登录 ChatGPT，无需另填 API 密钥。
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2.5 mt-1">
@@ -170,14 +204,9 @@ export function ProjectHome() {
                 <FolderPlus className="w-3.5 h-3.5" />
                 <span>新建第一部作品</span>
               </button>
-              <button
-                type="button"
-                className="btn-secondary"
-                data-testid="home-open-demo"
-                onClick={() => void openDemoProject()}
-              >
-                <Sparkles className="w-3.5 h-3.5 text-[var(--accent-amber-text)]" />
-                <span>体验《晚照书店》</span>
+              <button type="button" className="btn-secondary" data-testid="home-assistant"
+                onClick={() => setModelCenterOpen(true)}>
+                设置创作助手
               </button>
             </div>
           </section>
@@ -255,35 +284,52 @@ export function ProjectHome() {
         )}
       </div>
 
+      <ModalShell open={helpOpen} onClose={() => setHelpOpen(false)} ariaLabel="帮助与示例" maxWidthClass="max-w-[520px]" className="p-5 flex flex-col gap-4">
+        <h2 className="text-[16px] font-semibold">帮助与示例：《晚照书店》</h2>
+        <p>只读预览：雨后傍晚，林晚走进即将停业的书店，店主陈伯与她重逢。示例展示剧本、角色、分镜与剪辑的基本结构。</p>
+        <p>创建练习副本会新建独立作品，可自由编辑；已有同名作品不会被打开或覆盖。</p>
+        {demoError && <p role="alert">{demoError}</p>}
+        <div className="flex gap-2 justify-end">
+          <button type="button" className="btn-secondary" onClick={() => setHelpOpen(false)}>关闭</button>
+          <button type="button" className="btn-primary" data-testid="home-open-demo" disabled={creatingDemo} onClick={() => {
+            setCreatingDemo(true);
+            setDemoError("");
+            void openDemoProject().then(() => setHelpOpen(false)).catch((error: unknown) => setDemoError(`创建练习副本失败：${String(error)}`)).finally(() => setCreatingDemo(false));
+          }}>创建练习副本</button>
+        </div>
+      </ModalShell>
+
       <ModalShell
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         ariaLabel="新建作品"
-        maxWidthClass="max-w-[460px]"
-        className="p-5 flex flex-col gap-4"
+        disableClose={submitting}
+        maxWidthClass="max-w-[480px]"
+        className="max-h-[calc(100dvh-2rem)] p-5 flex flex-col gap-4"
       >
         <div className="flex items-center justify-between">
-          <h2 className="text-[16px] font-semibold text-[var(--text-primary)]">新建短剧作品</h2>
+          <h2 className="text-[16px] font-semibold text-[var(--text-primary)]">新建作品</h2>
           <button
             type="button"
             aria-label="关闭"
             className="aivora-pressable p-1 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
-            onClick={() => setCreateOpen(false)}
+            disabled={submitting} onClick={() => setCreateOpen(false)}
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <form
-          className="flex flex-col gap-4"
+          className="panel-scroll min-h-0 overflow-y-auto flex flex-col gap-4 px-0.5"
           onSubmit={(e) => {
             e.preventDefault();
             void handleCreate();
           }}
         >
           <div className="flex flex-col gap-1.5">
-            <label className="text-[12px] text-[var(--text-secondary)]">作品名称</label>
+            <label htmlFor="new-project-name" className="text-[12px] text-[var(--text-secondary)]">作品名称</label>
             <input
+              id="new-project-name"
               className="input-field"
               data-testid="new-project-name"
               placeholder="例如：晚照书店 第一季"
@@ -329,9 +375,25 @@ export function ProjectHome() {
             </span>
           </div>
 
+          <fieldset className="flex flex-col gap-1.5" disabled={submitting}>
+            <legend className="mb-1 text-xs text-[var(--text-secondary)]">从哪里开始</legend>
+            <SlidingSegmentedControl<"script" | "image" | "video">
+              ariaLabel="创作起点" tone="surface" fullWidth value={start} onChange={setStart}
+              options={[
+                { id: "script", content: () => <span>输入故事</span> },
+                { id: "image", content: () => <span>导入图片</span> },
+                { id: "video", content: () => <span>导入视频</span> },
+              ]} />
+            <p className="text-[11px] text-[var(--text-muted)]" aria-live="polite">
+              {start === "script" ? "可以先写故事或粘贴剧本，再用本地规则拆镜，免费预演节奏。"
+                : "先建作品，再选择本地文件加入首镜候选。取消选文件仍保留作品，素材不会上传。"}
+            </p>
+          </fieldset>
+
           <div className="flex flex-col gap-1.5">
-            <label className="text-[12px] text-[var(--text-secondary)]">整体画风</label>
+            <label htmlFor="new-project-style" className="text-[12px] text-[var(--text-secondary)]">整体画风</label>
             <input
+              id="new-project-style"
               className="input-field"
               value={stylePreset}
               onChange={(e) => setStylePreset(e.target.value)}
@@ -339,8 +401,9 @@ export function ProjectHome() {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label className="text-[12px] text-[var(--text-secondary)]">剧本或小说片段（可选）</label>
+            <label htmlFor="new-project-script" className="text-[12px] text-[var(--text-secondary)]">剧本或小说正文（可选）</label>
             <textarea
+              id="new-project-script"
               className="input-field resize-none h-24"
               placeholder="粘贴一段故事，进入后即可一键拆镜…"
               value={initialScript}
@@ -348,8 +411,9 @@ export function ProjectHome() {
             />
           </div>
 
+          {creationError && <p role="alert" className="text-xs text-[var(--accent-danger-text)]">{creationError}</p>}
           <div className="flex items-center justify-end gap-2 pt-1">
-            <button type="button" className="btn-secondary" onClick={() => setCreateOpen(false)}>
+            <button type="button" className="btn-secondary" disabled={submitting} onClick={() => setCreateOpen(false)}>
               取消
             </button>
             <button
@@ -358,7 +422,7 @@ export function ProjectHome() {
               data-testid="confirm-create-project"
               disabled={!name.trim() || submitting}
             >
-              {submitting ? "创建中…" : "创建并进入工作台"}
+              {submitting ? "创建中…" : start === "script" ? "创建并进入工作台" : start === "image" ? "创建并选图片" : "创建并选视频"}
             </button>
           </div>
         </form>

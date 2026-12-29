@@ -12,6 +12,8 @@ import type {
 } from "./domain";
 
 export type ShotSplitRestoreSnapshot = {
+  episodeBgmJson?: string | null;
+  postSplitDigest?: string;
   episodeId: string;
   title: string;
   durationSec: number;
@@ -35,6 +37,19 @@ export type ShotSplitRestoreSnapshot = {
   actionSfxCues: ShotActionSfx[];
   overlayCard: ShotOverlayCard | null;
   speechPromptSnapshot?: string | null;
+  dialogueTurnsJson?: string | null;
+};
+
+export type ManualSplitUndo = {
+  kind: "shot_split";
+  projectId: string;
+  episodeId: string;
+  firstShotId: string;
+  secondShotId: string;
+  splitOffsetSec: number;
+  label: string;
+  timestampMs: number;
+  snapshot: ShotSplitRestoreSnapshot | { episodeId: string; postSplitDigest: string };
 };
 
 export type HardwareEncoderId =
@@ -51,6 +66,7 @@ export type HardwareEncoderProbeResult = {
   selectedAutoEncoder: HardwareEncoderId;
   label: string;
   probedAt: string;
+  unavailableReasons?: Partial<Record<HardwareEncoderId, string>>;
 };
 
 export type ExportFinishingPackInput = {
@@ -110,7 +126,7 @@ export interface V24DesktopApi {
     projectId: string;
     firstShotId: string;
     secondShotId: string;
-    snapshot: ShotSplitRestoreSnapshot;
+    snapshot: ManualSplitUndo["snapshot"];
   }): Promise<{ ok: boolean; workspace?: ProjectWorkspace; message: string }>;
   duplicateShot(input: {
     projectId: string;

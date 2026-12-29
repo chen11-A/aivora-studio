@@ -3,7 +3,7 @@ import * as React from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EPISODE_SUBTITLE_CLOCK_FIXED } from "@shared/episode-subtitle-track";
+import { episodeSubtitleFixedDigest } from "@shared/episode-subtitle-track";
 import { previewTimelineSnapshotKey, type EpisodePreviewTimeline } from "@shared/preview-timeline";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
@@ -60,7 +60,7 @@ async function buildProFixture() {
   workspace.shots = workspace.shots.filter((s) => s.episodeId === ep.id).slice(0, 2);
   workspace.project.bgmAssetId = null;
   ep.bgmCues = [];
-  ep.subtitleCutDigest = EPISODE_SUBTITLE_CLOCK_FIXED;
+  ep.subtitleCutDigest = episodeSubtitleFixedDigest(workspace, ep.id);
   ep.subtitleCues = [{ id: "srt_2", startSec: 6.0, endSec: 8.5, text: "第二镜整集字幕" }];
 
   workspace.shots.forEach((s, i) => {
@@ -262,6 +262,28 @@ describe("M5 Pro NLE Timeline, Dual-Buffered Pre-Warm, J/K/L Shuttle, Slip/Roll 
     });
     expect(host.querySelector('[data-testid="timeline-smpte-readout"]')?.textContent).toBe("00:00:01");
 
+    // The inspection timebase is independent of the output settings and keyboard focus.
+    const stepFps = host.querySelector<HTMLSelectElement>('[data-testid="editor-step-fps"]')!;
+    await act(async () => {
+      stepFps.value = "25";
+      stepFps.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Home" }));
+    });
+    await act(async () => {
+      for (let i = 0; i < 25; i++) window.dispatchEvent(new KeyboardEvent("keydown", { key: "." }));
+    });
+    expect(host.querySelector('[data-testid="timeline-smpte-readout"]')?.textContent).toBe("00:01:00");
+    await act(async () => {
+      stepFps.dispatchEvent(new KeyboardEvent("keydown", { key: ",", bubbles: true }));
+    });
+    expect(host.querySelector('[data-testid="timeline-smpte-readout"]')?.textContent).toBe("00:01:00");
+    await act(async () => {
+      stepFps.value = "30";
+      stepFps.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
     // 3. Seek to 4.4s (0.6s before the 5.0s cut -> inside J-Cut -0.8s lead-in AND inside 1.5s prewarm window!)
     const area = host.querySelector('[data-testid="timeline-playhead"]')!.parentElement!;
     await act(async () => {
@@ -312,6 +334,12 @@ describe("M5 Pro NLE Timeline, Dual-Buffered Pre-Warm, J/K/L Shuttle, Slip/Roll 
       clip1.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, shiftKey: true, button: 0 }));
     });
     expect(host.querySelector('[data-testid="timeline-multiselect-bar"]')?.textContent).toContain("已选 2 镜");
+    const beforeMismatch = useStudioStore.getState().workspace!.shots.map((shot) => shot.trimOutSec);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="btn-mark-out"]')!.click());
+    expect(useStudioStore.getState().workspace!.shots.map((shot) => shot.trimOutSec)).toEqual(beforeMismatch);
+    expect(useStudioStore.getState().toast).toContain("播放位置不在所选镜头内");
+    await act(async () => { clip1.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 })); });
+    expect(host.textContent).toContain("正在预览：专业镜2");
 
     // 6. Enable `"🔗 字幕涟漪"` and mark trim-out at 4.4s timeline (source 5.4s vs old 6.0s -> -0.6s ripple on Shot 2 SRT!)
     await act(async () => {
@@ -320,6 +348,10 @@ describe("M5 Pro NLE Timeline, Dual-Buffered Pre-Warm, J/K/L Shuttle, Slip/Roll 
     await act(async () => {
       // Select Shot 1 first so markTrimOut targets Shot 1
       clip0.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    });
+    await act(async () => {
+      area.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, pointerType: "mouse", clientX: 72 + 4.4 * 48, button: 0 }));
+      area.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, pointerType: "mouse" }));
     });
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="btn-mark-out"]')!.click();

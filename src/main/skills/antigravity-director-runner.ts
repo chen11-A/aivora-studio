@@ -27,7 +27,7 @@ const continuity = object({
   locationZoneLabel: str, excludedZoneLabels: strings,
   characters: array(object({ characterName: str, position: str, facing: str, posture: str },
     ["characterName", "position"])),
-  propHolders: array(object({ propName: str, holder: str,
+  propHolders: array(object({ propName: str, holder: str, propAssetId: str, holderAssetId: str,
     hand: enumString(["left", "right", "both", "none", "unknown"]), state: str },
     ["propName", "holder"])),
   lights: array(object({ fixture: str,
@@ -38,6 +38,9 @@ const continuity = object({
 const allowedChange = object({
   kind: enumString(["zone_change", "light_change", "prop_transfer", "position_change", "other"]),
   summary: str, storyJustification: str, fromValue: str, toValue: str,
+  propAssetId: str, fromHolderAssetId: str, toHolderAssetId: str,
+  fromHand: enumString(["left", "right", "both", "none", "unknown"]),
+  toHand: enumString(["left", "right", "both", "none", "unknown"]),
   propName: str, fromHolder: str, toHolder: str, fixture: str,
 }, ["kind", "summary", "storyJustification"]);
 const shot = object({
@@ -94,7 +97,7 @@ export function checkAntigravityCreditsSettings(raw: string): void {
     throw new AntigravityTaskError("无法确认 Antigravity 计费设置，请在官方 CLI 的 /config 中关闭 Use AI Credits。");
   }
   if (!settings || typeof settings !== "object" || Array.isArray(settings) ||
-    (settings.useG1Credits !== undefined && settings.useG1Credits !== false)) {
+    settings.useG1Credits !== false) {
     throw new AntigravityTaskError("请先在官方 CLI 的 /config 中关闭 Use AI Credits，避免额度耗尽后扣费。");
   }
   if (settings.modelProvider !== undefined && settings.modelProvider !== "") {
@@ -168,7 +171,7 @@ async function checkCredits(): Promise<void> {
     checkAntigravityCreditsSettings(raw);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    // The documented default for a missing setting is false.
+    throw new AntigravityTaskError("未找到计费设置，请在官方 CLI 明确关闭 Use AI Credits。");
   }
 }
 
@@ -187,14 +190,23 @@ async function resolveAgy(): Promise<string> {
 export async function runAntigravityDirector(
   task: { ticket: string; prompt: string },
   signal: AbortSignal,
+  checkTask: () => void,
 ): Promise<string> {
-  const env = personalAccountEnvironment(process.env);
-  await checkCredits();
+  const authorize = async () => {
+    signal.throwIfAborted();
+    await checkCredits();
+    const env = personalAccountEnvironment(process.env);
+    return env;
+  };
+  checkTask();
+  await authorize();
   const agy = await resolveAgy();
   const cwd = await mkdtemp(path.join(tmpdir(), "aivora-director-"));
   try {
     const agentDir = path.join(cwd, ".agents", "agents");
     await mkdir(agentDir, { recursive: true });
+    await authorize();
+    checkTask();
     await Promise.all([
       writeFile(path.join(agentDir, "aivora-director.md"), AGENT, "utf8"),
       writeFile(path.join(cwd, "director-task.json"), JSON.stringify(task), { encoding: "utf8", mode: 0o600 }),
@@ -203,16 +215,20 @@ export async function runAntigravityDirector(
     signal.throwIfAborted();
     let stdout: string;
     try {
+      const env = await authorize();
+      checkTask();
       const help = await executeAgy(agy, ["--help"], cwd, env, signal, 15_000);
       if (!["--agent", "--json-schema", "--output-format", "--print-timeout", "--sandbox"].every((flag) => help.includes(flag))) {
         throw new AntigravityTaskError("当前 agy CLI 缺少导演任务所需参数，请更新官方 CLI。");
       }
+      const currentEnv = await authorize();
+      checkTask();
       stdout = await executeAgy(agy, [
         "-p", "阅读 director-task.json，完成整集导演拆镜、连续性审查及修正，返回最终提案。",
         "--agent", "aivora-director", "--output-format", "json",
         "--json-schema", "director-schema.json", "--print-timeout", "10m",
         "--mode", "default", "--sandbox",
-      ], cwd, env, signal, 610_000);
+      ], cwd, currentEnv, signal, 610_000);
     } catch (error) {
       if (signal.aborted || error instanceof AntigravityTaskError) throw error;
       const e = error as NodeJS.ErrnoException & { stderr?: string; stdout?: string; killed?: boolean };

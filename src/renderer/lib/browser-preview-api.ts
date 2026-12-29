@@ -1,46 +1,24 @@
 import { sourceAfterEpisodeUpdate } from "../../shared/screenplay-writing";
+import { createPreviewPractice } from "./preview-practice";
+import { checkSelectionRestore, takeSelectionSnapshot } from "../../shared/take-selection-history";
 import type { AivoraDesktopApi } from "../../shared/ipc-contract";
+import { createV33ExportPreviewApi } from "./v33-export-preview";
+import { createV33DirectorPreviewApi } from "./v33-director-preview";
+import { createV33SpatialPreviewApi } from "./v33-spatial-preview";
+import { createV33SafetyPreviewApi } from "./v33-safety-preview";
+import { createV33StoryPreviewApi } from "./v33-story-preview";
 import { renumberShotTitleOrdinal } from "../../shared/shot-title-ordinal";
-import type {
-  Asset,
-  Episode,
-  ProjectSummary,
-  ProjectWorkspace,
-  Shot,
-} from "../../shared/types/domain";
+import type { Asset, Episode, ProjectSummary, ProjectWorkspace, Shot } from "../../shared/types/domain";
 import type { ModelCenterSnapshot, ModelRouting, ProviderConfigView } from "../../shared/types/provider";
 import {
-  buildPreviewActionPolish,
-  buildPreviewDirectorProposal,
-  buildPreviewGenerationPlan,
-  buildPreviewOutline,
+  buildPreviewActionPolish, buildPreviewDirectorProposal, buildPreviewGenerationPlan, buildPreviewOutline,
   buildPreviewReviewReport,
 } from "./browser-preview-story";
 import { createV22PreviewFallback } from "./v22-preview-fallback";
 import { createV23PreviewFallback } from "./v23-preview-fallback";
 import { buildBrowserPreviewTimeline, createV24PreviewFallback } from "./v24-preview-fallback";
 import { createSeamContinuationFallback } from "./seam-continuation-fallback";
-
-function makeDemoSvgDataUrl(
-  title: string,
-  subtitle: string,
-  tag: string,
-  bg1: string,
-  bg2: string,
-  accent: string,
-): string {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bg1}"/><stop offset="100%" stop-color="${bg2}"/></linearGradient></defs><rect width="1280" height="720" fill="url(#g)"/><rect x="44" y="44" width="1192" height="632" rx="12" fill="none" stroke="#fff" stroke-opacity="0.12"/><rect x="76" y="76" width="176" height="34" rx="17" fill="${accent}" fill-opacity="0.22" stroke="${accent}" stroke-opacity="0.7"/><text x="164" y="99" text-anchor="middle" fill="#F3F6FB" font-family="sans-serif" font-size="16" font-weight="600">${tag}</text><text x="76" y="400" fill="#F8FAFC" font-family="sans-serif" font-size="44" font-weight="700">${title}</text><text x="76" y="452" fill="#CBD5E1" font-family="sans-serif" font-size="22">${subtitle}</text><text x="76" y="644" fill="#94A3B8" font-family="sans-serif" font-size="16">AIVORA STUDIO · 16:9</text></svg>`;
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-}
-
-const desktopOnly = (message: string) => async () => ({ ok: false as const, message });
-const projectDesktopOnly = (message: string) => async ({ projectId }: { projectId: string }) => ({
-  ok: false as const,
-  projectId,
-  message,
-});
-const noopUnsub = () => () => undefined;
-
+import { makeDemoSvgDataUrl, desktopOnly, projectDesktopOnly, noopUnsub } from "./browser-preview-helpers";
 export function createBrowserPreviewApi(): AivoraDesktopApi {
   const now = new Date().toISOString();
   const demoId = "prj_demo_wanzhao";
@@ -97,11 +75,13 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     ],
   ]);
 
+  const practiceTemplate = workspaces.get(demoId)!;
+  workspaces.delete(demoId);
   const modelCenter: ModelCenterSnapshot = {
     vaultAvailable: true,
     oauthAccounts: [
       { providerId: "chatgpt-web", displayName: "ChatGPT 官方账号", status: "disconnected", accountLabel: null, models: [], note: "系统浏览器 PKCE 授权，凭据经系统加密库加密", updatedAt: null },
-      { providerId: "grok-web", displayName: "Grok (xAI) 账号", status: "disconnected", accountLabel: null, models: [], note: "支持 OAuth 与 Device Code 登录", updatedAt: null },
+      { providerId: "grok-web", displayName: "Grok (xAI) 账号", status: "disconnected", accountLabel: null, models: [], note: "旧账号只供退出和已受理任务查询", updatedAt: null },
     ],
     providers: [],
     routing: { script: null, image: null, video: null, tts: null, spatial3d: null },
@@ -133,7 +113,7 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       workspaces.set(id, ws);
       return structuredClone(ws);
     },
-    openDemoProject: async () => cloneWs(demoId),
+    openDemoProject: async () => createPreviewPractice(practiceTemplate, workspaces),
     openProject: async (id) => cloneWs(id),
     deleteProject: async (id) => { workspaces.delete(id); return { ok: true }; },
     updateProjectSettings: async (input) => {
@@ -206,33 +186,39 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       ws.shots.filter((s) => s.episodeId === target.episodeId).sort((a, b) => a.orderIndex - b.orderIndex).forEach((s, i) => { s.orderIndex = i; s.title = renumberShotTitleOrdinal(s.title, i + 1); });
       return structuredClone(ws);
     },
-    updateShot: async (input) => {
+    batchTransitions: async () => { throw new Error("请在桌面端批改转场。"); }, updateShot: async (input) => {
       const shot = getWs(input.projectId).shots.find((s) => s.id === input.shotId)!;
       Object.assign(shot, input, { updatedAt: new Date().toISOString() });
       return structuredClone(shot);
     },
+    saveCandidateReview: async () => { throw new Error("请在桌面端核验原片并保存审片意见。"); },
     selectTake: async (input) => {
+      if (input.candidateTiming) throw new Error("变速保留原声需要桌面端核验实际媒体，演示模式不可执行。");
       const ws = getWs(input.projectId);
+      const shot = ws.shots.find((s) => s.id === input.shotId)!;
+      if (input.selectionRestore) {
+        if (JSON.stringify(takeSelectionSnapshot(shot)) !== JSON.stringify(input.selectionRestore.expected)) throw new Error("镜头画面或声音已被修改，无法安全撤销");
+        checkSelectionRestore(ws, shot, input.selectionRestore.target);
+        Object.assign(shot, input.selectionRestore.target);
+        for (const take of ws.takes) if (take.shotId === input.shotId && (take.kind === "video" || take.kind === "speech")) take.isSelected = take.id === (take.kind === "video" ? shot.selectedVideoTakeId : shot.selectedSpeechTakeId);
+        return structuredClone(ws);
+      }
       for (const t of ws.takes) {
         if (t.shotId !== input.shotId) continue;
         if (input.kind === "speech" && t.kind === "speech") t.isSelected = t.id === input.takeId;
         if (input.kind !== "speech" && (t.kind === "image" || t.kind === "video")) t.isSelected = t.id === input.takeId;
       }
-      const shot = ws.shots.find((s) => s.id === input.shotId)!;
       if (input.kind === "image") { shot.selectedImageTakeId = input.takeId; shot.selectedVideoTakeId = null; }
       if (input.kind === "video") shot.selectedVideoTakeId = input.takeId;
       if (input.kind === "speech") shot.selectedSpeechTakeId = input.takeId;
       return structuredClone(ws);
     },
+    manageRhythmCards: desktopOnly("请在桌面端修改分镜节奏卡。"), titleShot: async () => { throw new Error("请在桌面端制作文字镜头。"); },
     addSyntheticTake: async (input) => {
       const ws = getWs(input.projectId);
       const ver = ws.takes.filter((t) => t.shotId === input.shotId && (t.kind === "image" || t.kind === "video")).length + 1;
       const id = `tk_${Date.now()}`;
-      for (const t of ws.takes) if (t.shotId === input.shotId && (t.kind === "image" || t.kind === "video")) t.isSelected = false;
-      ws.takes.push({ id, shotId: input.shotId, kind: input.kind, versionNumber: ver, mediaPath: makeDemoSvgDataUrl(`版本 ${ver}`, "新候选画面", `版本 ${ver}`, "#111C1B", "#134E4A", "#10B981"), mediaSha256: null, promptSnapshot: "", providerInfo: "本地候选", isSelected: true, durationSec: null, createdAt: new Date().toISOString() });
-      const shot = ws.shots.find((s) => s.id === input.shotId)!;
-      if (input.kind === "image") { shot.selectedImageTakeId = id; shot.selectedVideoTakeId = null; }
-      if (input.kind === "video") shot.selectedVideoTakeId = id;
+      ws.takes.push({ id, shotId: input.shotId, kind: input.kind, versionNumber: ver, mediaPath: makeDemoSvgDataUrl(`版本 ${ver}`, "新候选画面", `版本 ${ver}`, "#111C1B", "#134E4A", "#10B981"), mediaSha256: null, promptSnapshot: "", providerInfo: "本地候选", isSelected: false, durationSec: null, createdAt: new Date().toISOString() });
       return structuredClone(ws);
     },
     importShotTake: desktopOnly("请在桌面端导入本地视频/图片/音频素材"),
@@ -260,7 +246,11 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     },
     exportProjectArchive: async () => ({ ok: true, message: "浏览器预览模式不写入磁盘" }),
     importProjectArchive: desktopOnly("请在桌面端使用工程包导入"),
+    recoverProjectFolder: desktopOnly("请在桌面端找回作品目录"), relinkArchiveMedia: async () => { throw new Error("请在桌面端核验缺件"); },
     cleanUnreferencedAssets: async () => ({ ok: true, removedFiles: 0, freedBytes: 0, message: "当前作品目录干净，没有未引用的孤儿缓存文件" }),
+    previewAssetCleanup: async () => ({ ok: true, candidates: [], message: "浏览器演示没有可清理文件" }),
+    listQuarantinedAssets: async () => [],
+    restoreQuarantinedAssets: async () => ({ restored: 0, skipped: 0 }),
     getModelCenter: async () => structuredClone(modelCenter),
     saveProviderConfig: async (input) => {
       const prev = input.id ? modelCenter.providers.find((p) => p.id === input.id) : undefined;
@@ -274,26 +264,21 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       return structuredClone(saved);
     },
     deleteProviderConfig: async (id) => { modelCenter.providers = modelCenter.providers.filter((p) => p.id !== id); return { ok: true }; },
-    updateModelRouting: async (routing: ModelRouting) => { modelCenter.routing = structuredClone(routing); return structuredClone(routing); },
-    testProviderConnection: async (providerId) => ({ ok: true, providerId, latencyMs: 42, message: "浏览器预览模式：接口连通模拟通过（42ms）" }),
+    updateModelRouting: async (routing: Partial<ModelRouting>) => { Object.assign(modelCenter.routing, structuredClone(routing)); return structuredClone(modelCenter.routing); },
+    testProviderConnection: async (providerId, label) => label !== undefined
+      ? { ok: false, providerId, latencyMs: 0, message: "请在桌面端核对项目。" }
+      : { ok: true, providerId, latencyMs: 42, message: "浏览器预览模式：接口连通模拟通过（42ms）" },
     fetchProviderModels: async (providerId) => {
       const p = modelCenter.providers.find((x) => x.id === providerId);
-      return { ok: true, models: p?.models ?? ["gpt-6.2-sol"], message: "浏览器预览模式：已返回当前模型列表" };
-    },
-    fetchOAuthModels: async (providerId) => {
-      const acc = modelCenter.oauthAccounts.find((a) => a.providerId === providerId);
-      const fallback = providerId === "chatgpt-web"
-        ? ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-terra", "gpt-6-luna"]
-        : ["grok-3", "grok-2-image-1212", "grok-imagine-video"];
-      const models = acc && acc.models.length > 0 ? acc.models : fallback;
-      if (acc) acc.models = [...models];
-      return { ok: true, models, message: "浏览器预览模式：已返回官方账号可用模型列表" };
+      return { ok: true, models: p?.models ?? ["gpt-4.1"], message: "浏览器预览模式：已返回当前模型列表" };
     },
     updateOAuthModels: async ({ providerId, models }) => {
       const acc = modelCenter.oauthAccounts.find((a) => a.providerId === providerId);
       if (acc) acc.models = [...models];
       return structuredClone(modelCenter);
     },
+    refreshChatGptModels: async () => ({ ok: false, models: [], message: "请在桌面端刷新已授权账号的模型目录" }),
+    refreshOAuthModels: async () => ({ ok: false, models: [], message: "请在桌面端刷新已授权账号的模型目录" }),
     oauthStartLogin: async (providerId) => ({ ok: false, providerId, status: "disconnected", message: "请在桌面端打开系统浏览器完成网页 OAuth 授权" }),
     oauthDisconnect: async () => ({ ok: true, message: "已断开授权" }),
     proposeScreenplayDraft: async () => ({ ok: false, message: "请在桌面端使用已配置的剧本模型。" }),
@@ -345,9 +330,11 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
     signOffEpisodeReview: async () => ({ ok: false, snapshotDigest: "preview", message: "请在桌面端确认审片" }),
     getBudgetOverview: async (projectId) => ({ summary: { projectId, maxBudgetCents: 0, settledCents: 0, estimatedSettledCents: 0, reservedCents: 0, unknownHoldCents: 0, unknownHoldCount: 0, remainingCents: null }, recoveryItems: [] }),
     setProjectBudgetCap: async ({ projectId, maxBudgetCents }) => ({ projectId, maxBudgetCents, settledCents: 0, estimatedSettledCents: 0, reservedCents: 0, unknownHoldCents: 0, unknownHoldCount: 0, remainingCents: maxBudgetCents > 0 ? maxBudgetCents : null }),
+    confirmMediaCharge: async () => { throw new Error("请在桌面端核对媒体账单"); },
     resumePlannedLedger: async () => ({ ok: false, action: "blocked_unknown", message: "请在桌面端执行中断任务续跑" }),
     extractPrevShotTailFrame: desktopOnly("请在桌面端抽取上一镜真实尾帧"),
     previewShotSeam: desktopOnly("请在桌面端渲染真实接缝试片"),
+    applyEndFrame: async () => { throw new Error("请在桌面端采用尾帧。"); },
     importShotEndFrame: desktopOnly("请在桌面端导入尾帧图片"),
     importShotReferenceVideo: desktopOnly("请在桌面端导入运镜/特效参考视频"),
     updateEpisodeBgmCues: async ({ projectId, episodeId, bgmCues }) => {
@@ -381,7 +368,10 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       };
     },
     importSceneSpatialWorld: desktopOnly("请在桌面端导入 3D 场景空间文件（.glb / .ply / .splat）"),
+    prepareSceneSpatialWorld: async () => ({ ok: false, message: "请在桌面端准备云端 3D 生成" }),
     generateSceneSpatialWorld: desktopOnly("请在桌面端通过模型中心「3D 空间」路由云端生成场景 3D 空间"),
+    confirmFirstFrameCriticalReview: desktopOnly("请在桌面端确认首帧关键条件"),
+    prepareFirstFrameCriticalReview: async () => ({ ok: false, conditions: [], message: "请在桌面端核对首帧关键条件" }),
     syncShotDurationsToSpeech: async () => ({ ok: false, updatedCount: 0, skippedUnvoicedCount: 0, changes: [], message: "请在桌面端同步真实配音时长" }),
     inspectShotVisuals: async () => ({ ok: false, message: "请在桌面端运行 VLM 视觉审片" }),
     runLipSyncJob: desktopOnly("请在桌面端执行 Lip-Sync 对口型"),
@@ -429,6 +419,81 @@ export function createBrowserPreviewApi(): AivoraDesktopApi {
       ws.takes = ws.takes.filter((t) => t.id !== takeId);
       return { ok: true, workspace: structuredClone(ws), message: "已移除未选用的废片候选" };
     },
+    listInterruptedDirectorScenes: async () => [],
+    resolveInterruptedDirectorScene: desktopOnly("请在桌面端核实并恢复中断的导演分场请求"),
+    listUnknownTextLedgerReviews: async () => [],
+    confirmUnknownTextLedgerReview: desktopOnly("请在桌面端核实待确认文本计费台账"),
+    estimateEpisodeFinOpsSandbox: async ({ projectId, episodeId }) => {
+      const ws = workspaces.get(projectId);
+      const shots = ws?.shots.filter((s) => s.episodeId === episodeId) ?? [];
+      return {
+        projectId,
+        episodeId,
+        totalShots: shots.length,
+        tiers: [
+          { tier: "S", count: 0, estimatedCents: 0, label: "S 级精选高精视频" },
+          { tier: "A", count: shots.length, estimatedCents: shots.length * 40, label: "A 级常规视频生成" },
+          { tier: "B", count: 0, estimatedCents: 0, label: "B 级极速本地动态预览" },
+        ],
+        estimatedLowCents: shots.length * 25,
+        estimatedMidCents: shots.length * 40,
+        estimatedHighCents: shots.length * 70,
+        maxBudgetCents: 0,
+        hardFreeze: false,
+        remainingCents: null,
+        overBudget: false,
+      };
+    },
+    inspectJianyingDraftDiff: async ({ draftDir }) => ({
+      ok: false,
+      draftDir,
+      versionKind: "unknown",
+      encryptedDetected: false,
+      fallbackSuggested: null,
+      matchedShots: 0,
+      unmatchedSegments: 0,
+      diffSummary: { timingChangedCount: 0, textChangedCount: 0, addedCount: 0, deletedCount: 0, reorderedCount: 0 },
+      diffs: [],
+      message: "请在桌面端比对剪映草稿修改",
+    }),
+    applyJianyingDraftDiff: async () => ({
+      ok: false,
+      updatedShotCount: 0,
+      updatedSubtitleCount: 0,
+      message: "请在桌面端回写剪映草稿修订",
+    }),
+    exportFcpxmlSrtFallback: desktopOnly("请在桌面端导出 FCPXML + SRT 通用回退工程"),
+    runEpisodeOverseasQc: async ({ projectId, episodeId }) => ({
+      ok: true,
+      projectId,
+      episodeId,
+      generatedAt: new Date().toISOString(),
+      passCount: 0,
+      warningCount: 0,
+      failCount: 0,
+      items: [],
+      message: "浏览器预览模式跳过本地 FFmpeg / 质检扫描",
+    }),
+    getProjectExportOptions: async () => ({
+      options: { aigcLabeling: false, aigcLabelText: "AI生成", autoRoomTone: false, encoderPreference: "auto" },
+      revision: 0,
+      contentSha256: "",
+      updatedAt: null,
+    }),
+    saveProjectExportOptions: async () => {
+      throw new Error("请在桌面端保存项目导出合规配置");
+    },
+    listEpisodeShotFeedback: async () => [],
+    updateShotFeedbackStatus: async () => { throw new Error("请在桌面端更新审片状态。"); },
+    listShotFeedback: async () => ({ items: [], aiTurns: [] }),
+    saveShotFeedback: async () => ({ ok: false, id: "" }),
+    ...createV33ExportPreviewApi(),
+    ...createV33DirectorPreviewApi(),
+    ...createV33SpatialPreviewApi(),
+    ...createV33SafetyPreviewApi(),
+    ...createV33StoryPreviewApi(),
+    splitLongTakeMultiCut: desktopOnly("请在桌面端使用长原片多切点拆分"),
+    assignSharedTakeSegments: desktopOnly("请在桌面端分发共享长原片候选"),
     mediaUrl: (_projectId, relativePath) => relativePath,
     resolveDroppedFilePath: () => null,
   };

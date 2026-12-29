@@ -1,0 +1,228 @@
+{
+  "version": "3.3.0-rc.1",
+  "commit": "5813d9e7144f486305c0616875363eb33136e51c",
+  "platform": "win32",
+  "arch": "x64",
+  "channel": "internal-rc",
+  "signing": "unsigned",
+  "srcTree": "f51a5ddf17822952ae61fe2fd825ca06dad4904b",
+  "gitTree": "bf8485db80df22692558e19c21eb937cc3db9076",
+  "osRelease": "10.0.26200",
+  "node": "v24.13.1",
+  "electron": "36.9.5",
+  "builder": "26.18.0",
+  "vite": "3.1.0",
+  "dependencies": {
+    "three": "0.187.0",
+    "zod": "3.25.76"
+  },
+  "inputs": {
+    "package.json": {
+      "bytes": 2050,
+      "sha256": "a83af6928129fe4b17671c6d9844fd90510f65ae0c97bbba075e889bb1a3f44e"
+    },
+    "pnpm-lock.yaml": {
+      "bytes": 165168,
+      "sha256": "70f511029e82b9654d33deed958eb16c02eb2009ac6922387ac596d6db8f4d2e"
+    },
+    "electron-builder.yml": {
+      "bytes": 2236,
+      "sha256": "fe8bbc41d1f62289e99f81212cb0cb5b74c687ec1158e5514575a3f4d8ca3d31"
+    },
+    "electron.vite.config.ts": {
+      "bytes": 1726,
+      "sha256": "b211d915816ce8e3ecbb6ad45be1a9441a415e1556ef4344e442387bfc50b94a"
+    },
+    "build/installer.nsh": {
+      "bytes": 12886,
+      "sha256": "40f8c9dcc8a55e01f702775b2580eae1ef43a247c52c52d61b47d89a96344cbd"
+    },
+    "build/icon.png": {
+      "bytes": 51691,
+      "sha256": "5fe96ecd370ea514f9664dd9260acfd0a93e4a3e92089bf88d4aac932a408f24"
+    },
+    "scripts/build-candidate.mjs": {
+      "bytes": 9433,
+      "sha256": "e3fc018925e3a59dbc12f18a77a3694b53e9e2fc90a91c9808c676ecc25ac74e"
+    },
+    "scripts/check-runtime-deps.mjs": {
+      "bytes": 17852,
+      "sha256": "e209b8e5258a32e77a03fbac87846558e0bdf424cf69e492ba6a61588a57ab06"
+    }
+  },
+  "migrations": [
+    "v2.0.0_001_production_contracts_and_continuity",
+    "v2.0.0_002_budget_ledger_and_multi_ep_queue",
+    "v2.0.0_003_export_delivery_journal",
+    "v2.0.0_004_video_continuity_and_seams",
+    "v2.1.0_005_segmented_bgm_and_seam_sfx",
+    "v2.1.2_006_shot_performance_sheet",
+    "v2.3.0_007_soundscape_and_2d_overlays",
+    "v2.4.0_008_cinematics_and_reframe",
+    "v2.4.0_009_split_speech_window",
+    "v2.4.1_010_split_subtitle_alignment",
+    "v2.5.1_011_episode_subtitle_cues",
+    "v2.7.0_012_scene_lighting_notes",
+    "v2.7.1_013_scene_location_zones",
+    "v2.8.2_014_shot_preserved_native_audio",
+    "v2.8.5_015_episode_applied_script_digest",
+    "v2.9.0_016_episode_subtitle_cut",
+    "v2.8.8_016_episode_adaptation_source",
+    "v2.8.8_017_shot_speech_style",
+    "v2.9.0_018_spatial_3d_stage_and_world",
+    "v3.0.0_019_variants_voice_turns_overrides",
+    "v3.1.0_020_seam_continuity_audio_take_meta",
+    "v3.2.0_021_director_and_dialogue_guard",
+    "v3.2.0_022_budget_hard_freeze_and_reviews",
+    "v3.2.0_023_export_feedback_mcp_and_content_mode",
+    "v3.3.0_031_reconcile_remote_lineage_and_indexes",
+    "v3.3.0_032_write_compatible_motion_reviews",
+    "v3.3.0_033_import_remote_take_visual_snapshots",
+    "v3.3.0_034_first_frame_critical_review",
+    "v3.2.11_043_shot_lock_cadence_text_guard",
+    "v3.3.0_035_candidate_video_reviews",
+    "v3.3.0_036_outbound_permissions",
+    "v3.3.0_037_manual_split_undo",
+    "v3.3.0_038_creative_decisions",
+    "v3.3.0_039_visual_spec_pins",
+    "v3.3.0_040_creative_details",
+    "v3.3.0_041_ink_protection",
+    "v3.3.0_042_local_rejection",
+    "v3.3.0_043_end_frames",
+    "v3.3.0_044_credits_only",
+    "v3.3.0_030_director_v33_records",
+    "v3.3.0_029_export_visual_review_records",
+    "v3.3.0_028_asset_quarantine_journal",
+    "v3.3.0_026_spatial_profiles_and_relations",
+    "v3.3.0_027_shot_motion_reviews",
+    "v3.3.0_024_visual_spec_versions_and_provenance",
+    "v3.3.0_025_story_fact_events_and_bindings"
+  ],
+  "compatible": [
+    "v3.1.1_021_dialogue_adaptation_approvals",
+    "v3.1.2_022_speech_turn_jobs",
+    "v3.1.1_023_director_proposal_baselines",
+    "v3.1.4_025_visual_spec_versions",
+    "v3.1.5_026_first_frame_critical_review",
+    "v3.1.5_027_project_export_options",
+    "v3.1.6_028_take_visual_spec_provenance",
+    "v3.1.7_029_shot_feedback",
+    "v3.1.8_030_seam_adoption_undo",
+    "v3.1.9_031_shot_feedback_ai_turns",
+    "v3.2.0_032_story_fact_events",
+    "v3.2.1_033_shot_feedback_ai_attempts",
+    "v3.2.2_034_story_fact_shot_bindings",
+    "v3.2.3_035_director_scene_cache",
+    "v3.2.4_036_director_attempt_review",
+    "v3.2.5_037_budget_manual_reviews",
+    "v3.2.6_038_director_review_outcome",
+    "v3.2.7_039_mcp_change_reviews",
+    "v3.2.8_040_episode_content_mode",
+    "v3.2.9_041_motion_reviews",
+    "v3.2.10_042_hot_lookup_indexes"
+  ],
+  "resources": {
+    "fonts/NotoSansCJK-Regular.ttc": {
+      "bytes": 19484784,
+      "sha256": "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a"
+    },
+    "fonts/OFL-1.1-LICENSE.txt": {
+      "bytes": 15039,
+      "sha256": "2d92b7b894e6ec96f24e884b5e0a5ebe4031003039d9dd9d1d2cea4c31bda99d"
+    },
+    "media/ffmpeg.exe": {
+      "bytes": 242496512,
+      "sha256": "ad8f211bc894755e0061c55ab280ae00e8d3d4f15a8cc4372b24cfa247b5942e"
+    },
+    "media/ffprobe.exe": {
+      "bytes": 242291712,
+      "sha256": "9df3b0b5275e830961df6d94e1f7a71121a7abd5ff708e9fec8a0b6084a55015"
+    },
+    "audio/manifest.json": {
+      "bytes": 4428,
+      "sha256": "19feddaed8f7b2f5c3c47cfe82e903bfd67341da9a252ca125a2ac6a6c301ae3"
+    },
+    "audio/LICENSES.md": {
+      "bytes": 2212,
+      "sha256": "9e00e09523ed1cc72934c1b561ae4af520bd4867869ad226ec483f63cf6a26ec"
+    },
+    "audio/licenses/effacestudios-CC0.txt": {
+      "bytes": 6671,
+      "sha256": "4d2eef679d5faf924534bcc132646322e9a852ce50ae5616694e0b95f7b8275d"
+    },
+    "audio/music/music-be6017f6ca71.ogg": {
+      "bytes": 1660899,
+      "sha256": "ca9e6999ee34d7029175299731ebb608552364e58a7bf62589d803b36a8eba82"
+    },
+    "audio/music/music-cc2f5e437e63.ogg": {
+      "bytes": 1512122,
+      "sha256": "e55860f9982467960ab2f504ae1131cc74f164e3199dddabd6745e49cf5ca572"
+    },
+    "audio/music/music-01a63f6d5d85.ogg": {
+      "bytes": 1814156,
+      "sha256": "b03cad6c40b7ffd1e53f1a592e7059ae759c1947b4171e5b2e2d625f2e5cb6c3"
+    },
+    "audio/music/music-0a80523107eb.ogg": {
+      "bytes": 1635032,
+      "sha256": "d9155eedf47767e78adabc92393336733834641d1098bec1558ddb4fa9812680"
+    },
+    "audio/music/music-c8cdb7affbe1.ogg": {
+      "bytes": 1254320,
+      "sha256": "cf6738efdca32a7dd6eb90c8709d97f54c96783e3c59218f446841b18ef7a2f9"
+    },
+    "audio/music/music-e94185587d78.ogg": {
+      "bytes": 1525691,
+      "sha256": "2d26c26bb3b93220255bf66ac3c61ba7111dd736c239a721f719411a4e2f9731"
+    },
+    "audio/music/music-0274474ab7c4.ogg": {
+      "bytes": 1205295,
+      "sha256": "45549e3d65e4b45df983463f87dacb91285bc31257496f808b619d8a3884f70f"
+    },
+    "MEDIA-NOTICE.txt": {
+      "bytes": 770,
+      "sha256": "0d02b89f150e4254e6b39c81b6e50f9a791e6c17f8395b8c041e3a3a91eee5c3"
+    }
+  },
+  "media": {
+    "provenance": {
+      "distribution": "Gyan Windows full build 8.1.2",
+      "archive": "https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-full_build.7z",
+      "archiveSha256Expected": "0fff188997a499b5382e0f66e845d4556c48c54f0113ebed4853d556dbdd7059",
+      "archiveReverified": false,
+      "upstream": "https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz",
+      "license": "GPL configuration including version3. Full source and external-library audit pending. Internal only."
+    },
+    "tools": {
+      "ffmpeg": {
+        "version": "ffmpeg version 8.1.2-full_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers",
+        "configuration": "configuration: --enable-gpl --enable-version3 --enable-static --disable-w32threads --disable-autodetect --enable-cairo --enable-fontconfig --enable-iconv --enable-gnutls --enable-lcms2 --enable-libxml2 --enable-gmp --enable-bzlib --enable-lzma --enable-libsnappy --enable-zlib --enable-librist --enable-libsrt --enable-libssh --enable-libzmq --enable-avisynth --enable-libbluray --enable-libcaca --enable-libdvdnav --enable-libdvdread --enable-sdl2 --enable-libaribb24 --enable-libaribcaption --enable-libdav1d --enable-libdavs2 --enable-libopenjpeg --enable-libquirc --enable-libuavs3d --enable-libxevd --enable-libzvbi --enable-liboapv --enable-libqrencode --enable-librav1e --enable-libsvtav1 --enable-libvvenc --enable-libwebp --enable-libx264 --enable-libx265 --enable-libxavs2 --enable-libxeve --enable-libxvid --enable-libaom --enable-libjxl --enable-libsvtjpegxs --enable-libvpx --enable-mediafoundation --enable-libass --enable-frei0r --enable-libfreetype --enable-libfribidi --enable-libharfbuzz --enable-liblensfun --enable-libvidstab --enable-libvmaf --enable-libzimg --enable-amf --enable-cuda-llvm --enable-cuvid --enable-dxva2 --enable-d3d11va --enable-d3d12va --enable-ffnvcodec --enable-libvpl --enable-nvdec --enable-nvenc --enable-vaapi --enable-libshaderc --enable-vulkan --enable-libplacebo --enable-opencl --enable-libcdio --enable-openal --enable-libgme --enable-libmodplug --enable-libopenmpt --enable-libopencore-amrwb --enable-libmp3lame --enable-libshine --enable-libtheora --enable-libtwolame --enable-libvo-amrwbenc --enable-libcodec2 --enable-libilbc --enable-libgsm --enable-liblc3 --enable-libopencore-amrnb --enable-libopus --enable-libspeex --enable-libvorbis --enable-ladspa --enable-libbs2b --enable-libflite --enable-libmysofa --enable-librubberband --enable-libsoxr --enable-chromaprint --enable-whisper",
+        "sha256": "ad8f211bc894755e0061c55ab280ae00e8d3d4f15a8cc4372b24cfa247b5942e"
+      },
+      "ffprobe": {
+        "version": "ffprobe version 8.1.2-full_build-www.gyan.dev Copyright (c) 2007-2026 the FFmpeg developers",
+        "configuration": "configuration: --enable-gpl --enable-version3 --enable-static --disable-w32threads --disable-autodetect --enable-cairo --enable-fontconfig --enable-iconv --enable-gnutls --enable-lcms2 --enable-libxml2 --enable-gmp --enable-bzlib --enable-lzma --enable-libsnappy --enable-zlib --enable-librist --enable-libsrt --enable-libssh --enable-libzmq --enable-avisynth --enable-libbluray --enable-libcaca --enable-libdvdnav --enable-libdvdread --enable-sdl2 --enable-libaribb24 --enable-libaribcaption --enable-libdav1d --enable-libdavs2 --enable-libopenjpeg --enable-libquirc --enable-libuavs3d --enable-libxevd --enable-libzvbi --enable-liboapv --enable-libqrencode --enable-librav1e --enable-libsvtav1 --enable-libvvenc --enable-libwebp --enable-libx264 --enable-libx265 --enable-libxavs2 --enable-libxeve --enable-libxvid --enable-libaom --enable-libjxl --enable-libsvtjpegxs --enable-libvpx --enable-mediafoundation --enable-libass --enable-frei0r --enable-libfreetype --enable-libfribidi --enable-libharfbuzz --enable-liblensfun --enable-libvidstab --enable-libvmaf --enable-libzimg --enable-amf --enable-cuda-llvm --enable-cuvid --enable-dxva2 --enable-d3d11va --enable-d3d12va --enable-ffnvcodec --enable-libvpl --enable-nvdec --enable-nvenc --enable-vaapi --enable-libshaderc --enable-vulkan --enable-libplacebo --enable-opencl --enable-libcdio --enable-openal --enable-libgme --enable-libmodplug --enable-libopenmpt --enable-libopencore-amrwb --enable-libmp3lame --enable-libshine --enable-libtheora --enable-libtwolame --enable-libvo-amrwbenc --enable-libcodec2 --enable-libilbc --enable-libgsm --enable-liblc3 --enable-libopencore-amrnb --enable-libopus --enable-libspeex --enable-libvorbis --enable-ladspa --enable-libbs2b --enable-libflite --enable-libmysofa --enable-librubberband --enable-libsoxr --enable-chromaprint --enable-whisper",
+        "sha256": "9df3b0b5275e830961df6d94e1f7a71121a7abd5ff708e9fec8a0b6084a55015"
+      }
+    }
+  },
+  "policy": "Per-user. Back up offline first. Recover into a separate copy. Use paired media tools, CPU if hardware unavailable.",
+  "artifacts": {
+    "AIVORA-Studio-Setup-3.3.0-rc.1-win-x64.exe": {
+      "bytes": 232289752,
+      "sha256": "ea0a3020cc9a250d7cb2c8990fa98384c0e07272ba971d4a98a164186a8e5fc3"
+    },
+    "win-unpacked/AIVORA Studio.exe": {
+      "bytes": 202705408,
+      "sha256": "cf60bd21a5fa7eb079958064cec06138990f10abd51f4b0abfa7fb82fbe1a0c1"
+    },
+    "win-unpacked/resources/app.asar": {
+      "bytes": 17340036,
+      "sha256": "375582c79afbeb0b82de44ccef2feda1cc9dd3273c72fc2d7bc460d8395d0775"
+    },
+    "win-unpacked/resources/RELEASE.json": {
+      "bytes": 11669,
+      "sha256": "125fb6a5a9c23184ea9f7a7eb86a83d429dd8ea0c9fdc07c8506be9d8774e9a5"
+    }
+  },
+  "frozenAt": "2026-12-26T12:52:33.921Z"
+}

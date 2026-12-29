@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ExternalReturnInboxTopbarWidget } from "./ExternalReturnInboxDrawer";
 import { getDesktopClient } from "../lib/desktop-client";
+import { advanceStudioSession } from "../store/studio-session";
 import { useStudioStore } from "../store/useStudioStore";
 import { TakeCompareModal } from "../features/storyboard/TakeCompareModal";
 
@@ -31,6 +32,73 @@ afterEach(async () => {
 });
 
 describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)", () => {
+  const listing = (recommendedShotId: string) => ({
+    ok: true, watchEnabled: false, watchFolderDir: "",
+    items: [{ id: "download", mediaKind: "video" as const, durationSec: 2, sizeBytes: 42,
+      sha256: "sha", filePath: "01.mp4", fileName: "01.mp4", detectedAt: "now",
+      thumbnailDataUrl: null, recommendedShotId, recommendedShotLabel: null, similarityPct: null, matchReason: null }],
+  });
+  const click = (id: string) => act(async () => host.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]')!.click());
+  const select = () => host.querySelector<HTMLSelectElement>("select")!;
+  async function choose(shotId: string) {
+    expect(select().value).toBe("");
+    await act(async () => { select().value = shotId; select().dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(select().value).toBe(shotId);
+  }
+  const renderEpisode = async (episodeId: string, ids: string[]) => {
+    const ws = await client.openDemoProject();
+    const epShots = ids.map(id => ({ ...ws.shots[0]!, episodeId, id, title: id }));
+    await act(async () => root.render(<ExternalReturnInboxTopbarWidget projectId="p" episodeId={episodeId} epShots={epShots} />));
+  };
+
+  it.each([true, false])("uses the displayed episode after a closed-drawer switch, adopt=%s", async adopt => {
+    const assign = vi.spyOn(client, "assignExternalInboxItem").mockResolvedValue({ ok: true, message: "ok" });
+    vi.spyOn(client, "listExternalInbox").mockImplementation(async ({ episodeId }) => listing(episodeId + "s1"));
+    await renderEpisode("ep1", ["ep1s1"]);
+    await renderEpisode("ep2", ["ep2s1"]);
+    await click("btn-open-external-inbox");
+    await choose("ep2s1");
+    await click(adopt ? "btn-inbox-assign-adopt-download" : "btn-inbox-assign-candidate-download");
+    expect(assign).toHaveBeenCalledExactlyOnceWith({
+      projectId: "p", episodeId: "ep2", shotId: "ep2s1", itemId: "download", adoptImmediately: adopt,
+    });
+  });
+
+  it("invalidates a deleted choice and never silently adopts a replacement after refresh", async () => {
+    vi.spyOn(client, "listExternalInbox").mockResolvedValue(listing("removed"));
+    const assign = vi.spyOn(client, "assignExternalInboxItem").mockResolvedValue({ ok: true, message: "ok" });
+    await renderEpisode("ep", ["removed", "other"]);
+    await click("btn-open-external-inbox");
+    await choose("removed");
+    await renderEpisode("ep", ["other"]);
+    expect(select().value).toBe("");
+    await click("btn-inbox-assign-adopt-download");
+    expect(assign).not.toHaveBeenCalled();
+    await act(async () => { select().value = "other"; select().dispatchEvent(new Event("change", { bubbles: true })); });
+    await click("btn-inbox-assign-candidate-download");
+    expect(assign).toHaveBeenCalledWith(expect.objectContaining({ episodeId: "ep", shotId: "other" }));
+  });
+
+  it("ignores late lists, clears same-project session choices and rejects empty episodes", async () => {
+    let finish!: (result: ReturnType<typeof listing>) => void;
+    const late = new Promise<ReturnType<typeof listing>>(resolve => { finish = resolve; });
+    const list = vi.spyOn(client, "listExternalInbox").mockReturnValueOnce(late).mockResolvedValue(listing("second"));
+    await renderEpisode("ep", ["first", "second"]);
+    await click("btn-open-external-inbox");
+    await act(async () => finish({ ...listing("first"), items: [] }));
+    await choose("second");
+    list.mockResolvedValue(listing("first"));
+    advanceStudioSession();
+    await renderEpisode("ep", ["first", "second"]);
+    expect(select()).toBeNull();
+    await click("btn-open-external-inbox");
+    await choose("first");
+    await renderEpisode("empty", []);
+    await click("btn-open-external-inbox");
+    expect(select().disabled).toBe(true);
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="btn-inbox-assign-candidate-download"]')!.disabled).toBe(true);
+  });
+
   it("renders queued multi-file inbox items with dHash similarity match badge and supports candidate-only vs adopt-immediately assignment", async () => {
     const ws = await client.openDemoProject();
     const ep = ws.episodes[0]!;
@@ -92,6 +160,7 @@ describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)"
     expect(host.querySelector('[data-testid="inbox-dhash-match-badge"]')?.textContent).toContain(
       "首帧相似度 96%",
     );
+    await choose(shot2.id);
     expect(
       host.querySelector<HTMLSelectElement>('[data-testid="inbox-shot-select-inb_flow_1"]')!.value,
     ).toBe(shot2.id);
@@ -104,6 +173,7 @@ describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)"
     });
     expect(assignSpy).toHaveBeenCalledWith({
       projectId: ws.project.id,
+      episodeId: ep.id,
       itemId: "inb_flow_1",
       shotId: shot2.id,
       adoptImmediately: false,
@@ -117,6 +187,7 @@ describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)"
     });
     expect(assignSpy).toHaveBeenCalledWith({
       projectId: ws.project.id,
+      episodeId: ep.id,
       itemId: "inb_flow_1",
       shotId: shot2.id,
       adoptImmediately: true,
@@ -126,6 +197,9 @@ describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)"
   it("supports side-by-side dual-video synced A/B playback, promptSnapshot inspection, starring, and non-selected candidate deletion", async () => {
     const ws = await client.openDemoProject();
     const shot = ws.shots[0]!;
+    shot.trimInSec = 0;
+    shot.trimOutSec = 4;
+    shot.durationSec = 4;
     const tk1 = ws.takes.find((t) => t.shotId === shot.id)!;
     ws.takes = ws.takes.filter((t) => t.shotId !== shot.id || t.id === tk1.id);
     tk1.kind = "video";
@@ -179,11 +253,38 @@ describe("M6 Global External Return Inbox Drawer & Take A/B Compare Modal (DOM)"
     });
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);
 
+    const sync = modal.querySelector<HTMLButtonElement>('[data-testid="btn-ab-sync-play"]')!;
+    const a = modal.querySelector<HTMLVideoElement>('[data-testid="ab-compare-slot-A"] video')!;
+    const b = modal.querySelector<HTMLVideoElement>('[data-testid="ab-compare-slot-B"] video')!;
+    a.currentTime = 1.25;
+    b.currentTime = 1.31;
+    await act(async () => sync.click());
+    expect([a.currentTime, b.currentTime]).toEqual([1.25, 1.31]); // Manual pause must not seek.
+    await act(async () => sync.click());
+    await act(async () => {
+      a.currentTime = 3.948292;
+      b.currentTime = 4;
+      b.dispatchEvent(new Event("timeupdate"));
+    });
+    expect([a.currentTime, b.currentTime]).toEqual([4, 4]);
+    await act(async () => sync.click());
+    expect([a.currentTime, b.currentTime]).toEqual([0, 0]);
+    await act(async () => {
+      a.currentTime = 3;
+      b.currentTime = 2.95;
+      Object.defineProperty(a, "duration", { configurable: true, value: 3 });
+      a.dispatchEvent(new Event("ended"));
+    });
+    expect([a.currentTime, b.currentTime]).toEqual([3, 3]); // Real media shorter than trim.
+
     // Adopt Slot B
     await act(async () => {
       modal.querySelector<HTMLButtonElement>('[data-testid="btn-adopt-slot-B"]')!.click();
     });
-    expect(onSelectTake).toHaveBeenCalledWith(shot.id, "tk_cand_2", "video");
+    expect(onSelectTake).toHaveBeenCalledWith(shot.id, "tk_cand_2", "video", { keepOriginalAudio: true });
+    await act(async () => modal.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="btn-adopt-slot-B"]')!.click());
+    expect(onSelectTake).toHaveBeenLastCalledWith(shot.id, "tk_cand_2", "video");
 
     // Star & delete non-selected candidate take (while selected take has no delete button!)
     expect(modal.querySelector(`[data-testid="btn-delete-candidate-${tk1.id}"]`)).toBeNull();

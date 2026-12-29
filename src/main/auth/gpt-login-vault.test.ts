@@ -128,12 +128,15 @@ describe("GPT login credential storage failure & zero silent offline fallback", 
 
   it("blocks disconnected ChatGPT OAuth script route without network calls or offline fallback", async () => {
     const env = createEnv("dpapi");
-    env.globalConfig.updateRouting({
-      script: { source: "oauth", sourceId: "chatgpt-web", modelId: "gpt-4.1" },
-      image: null,
-      video: null,
-      tts: null,
-    });
+    const script = { source: "oauth", sourceId: "chatgpt-web", modelId: "gpt-4.1" } as const;
+    expect(() => env.globalConfig.updateRouting({ script })).toThrow(/重新登录/);
+    // A saved route can outlive its login after upgrading an older workspace.
+    const legacy = openSqlite(path.join(env.dir, "app", "global.db"));
+    try {
+      legacy.run("INSERT INTO model_routing(capability,source,source_id,model_id,updated_at) VALUES(?,?,?,?,?)",
+        "script", script.source, script.sourceId, script.modelId, new Date().toISOString());
+    } finally { legacy.close(); }
+    expect(env.globalConfig.getSnapshot().routing.script).toEqual(script);
     let fetches = 0;
     const oauth = new OAuthManager(env.globalConfig, async () => undefined);
     const director = new DirectorService(
@@ -165,13 +168,19 @@ describe("GPT login credential storage failure & zero silent offline fallback", 
    */
   it("[controlled regression only] completes ChatGPT OAuth split -> apply -> reopen project when vault & token are present", async () => {
     const env = createEnv("dpapi");
+    // The mock response refers to an existing zone. Declare it on this episode only.
+    env.projects.withProjectDb(env.projectId, (db) =>
+      db.run("UPDATE scenes SET location_zone_id = ?, location_zone_label = ? WHERE episode_id = ?",
+        "zone_open_dock", "露天码头", env.epId),
+    );
     env.globalConfig.saveOAuthSession({
       providerId: "chatgpt-web",
       status: "connected",
       accountLabel: "director@example.test",
       models: ["gpt-4.1"],
+      catalog: { names: { "gpt-4.1": "GPT-4.1" }, fetchedAt: new Date().toISOString(), listedCount: 1 },
       sessionPayload: {
-        accessToken: "mock_gpt_token",
+        subject: "fixture", scopes: ["openid", "resource.invoke", "chatgpt.tokens.use.direct"], accessToken: "mock_gpt_token",
         refreshToken: "mock_refresh",
         clientId: "cid_mock",
         expiresAtMs: Date.now() + 3_600_000,
@@ -188,8 +197,8 @@ describe("GPT login credential storage failure & zero silent offline fallback", 
     const oauth = new OAuthManager(env.globalConfig, async () => undefined);
     const director = new DirectorService(env.projects, env.globalConfig, oauth, (async () =>
       new Response(
-        JSON.stringify({
-          output_text: JSON.stringify({
+        "data: " + JSON.stringify({
+          type: "response.output_text.delta", delta: JSON.stringify({
             scenes: [
               {
                 title: "第一场 · 露天码头",
@@ -223,8 +232,8 @@ describe("GPT login credential storage failure & zero silent offline fallback", 
               },
             ],
           }),
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
+        }) + '\n\ndata: {"type":"response.completed"}\n\n',
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
       )) as typeof fetch);
 
     const proposed = await director.proposeSplit({
@@ -232,7 +241,7 @@ describe("GPT login credential storage failure & zero silent offline fallback", 
       episodeId: env.epId,
       mode: "ai",
     });
-    expect(proposed.ok).toBe(true);
+    expect(proposed.ok, proposed.message).toBe(true);
     expect(proposed.proposal?.sourceMode).toBe("ai");
 
     const applied = director.applyProposal({

@@ -45,6 +45,12 @@ export type GenerateSceneSpatialWorldInput = {
   assetId: string;
   /** depth = 真深度图（浮雕）；mesh = 单图转 3D 主体 .glb */
   mode: "depth" | "mesh";
+  approvalId?: string;
+};
+
+export type PrepareSceneSpatialWorldResult = {
+  ok: boolean; message: string; approvalId?: string; providerLabel?: string; modelId?: string;
+  quotedCents?: number; sourceSha256?: string;
 };
 
 export type GenerateSceneSpatialWorldResult = {
@@ -55,6 +61,7 @@ export type GenerateSceneSpatialWorldResult = {
   providerLabel?: string;
   /** 计费提交状态未知：绝不自动重试 */
   ambiguous?: boolean;
+  candidateOnly?: boolean;
   workspace?: ProjectWorkspace;
   message: string;
 };
@@ -67,6 +74,7 @@ export const SPATIAL_STAGE_IPC_CHANNELS = {
   SPATIAL_STAGE_BAKE_SHOT: "aivora:spatial-stage:bake-shot",
   SPATIAL_STAGE_IMPORT_WORLD: "aivora:spatial-stage:import-world",
   SPATIAL_STAGE_GENERATE_WORLD: "aivora:spatial-stage:generate-world",
+  SPATIAL_STAGE_PREPARE_WORLD: "aivora:spatial-stage:prepare-world",
 } as const;
 
 export type SpatialStageDesktopApi = {
@@ -79,4 +87,5 @@ export type SpatialStageDesktopApi = {
   generateSceneSpatialWorld: (
     input: GenerateSceneSpatialWorldInput,
   ) => Promise<GenerateSceneSpatialWorldResult>;
+  prepareSceneSpatialWorld: (input: GenerateSceneSpatialWorldInput) => Promise<PrepareSceneSpatialWorldResult>;
 };

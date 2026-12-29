@@ -463,6 +463,7 @@ export function resolveParagraphSpeaker(
 
 export function extractDialogueTurnsFromParagraph(
   paragraph: string, canonicalNames: string[], assetIdByName?: Map<string, string>,
+  onSource?: (start: number, end: number) => void,
 ): Array<{ speaker: string; speakerAssetId: string | null; text: string }> {
   const line = paragraph.trim();
   const turns: Array<{ speaker: string; speakerAssetId: string | null; text: string }> = [];
@@ -476,6 +477,8 @@ export function extractDialogueTurnsFromParagraph(
     const after = extractSpeechCueAfterQuote(line, qm.index + qm[0].length);
     const matched = matchCanonicalInCue(before, canonicalNames) ?? matchCanonicalInCue(after, canonicalNames) ?? lastSpeaker;
     if (matched) lastSpeaker = matched;
+    const start = qm.index + 1 + qm[1]!.indexOf(text);
+    onSource?.(start, start + text.length);
     turns.push({ speaker: matched || "", speakerAssetId: matched ? (assetIdByName?.get(matched) ?? null) : null, text });
   }
   return turns;

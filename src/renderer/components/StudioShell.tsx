@@ -1,173 +1,57 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { StudioGuide, ViewControls, useCostNotice, useGuidedView } from "./StudioGuide";
+import { AboutButton } from "../features/about/AboutButton";
 import {
   AlertTriangle,
+  BookOpenCheck,
   CheckCircle2,
   Clock,
+  Coins,
   Cpu,
+  FileDiff,
   Film,
   FolderOpen,
-  LayoutGrid,
   Loader2,
   Monitor,
   Moon,
-  PackageCheck,
-  Scissors,
-  ScrollText,
+  ShieldAlert,
   Sparkles,
   Sun,
   Terminal,
-  Users,
   X,
 } from "lucide-react";
-import type { StageId } from "../../shared/types/domain";
+
 import { getDesktopClient } from "../lib/desktop-client";
-import {
-  applyThemeMode,
-  cycleThemeMode,
-  getStoredThemeMode,
-  subscribeTheme,
-  type ThemeMode,
-} from "../lib/theme";
-import { useAiGenerationStore } from "../store/useAiGenerationStore";
-import { useEditHistoryStore } from "../store/useEditHistoryStore";
-import { useStudioStore } from "../store/useStudioStore";
+import { applyThemeMode, cycleThemeMode } from "../lib/theme";
+
+import { EpisodeContentModeBadge } from "./ContentModeSwitch";
+import { DirectorRecoveryModal } from "./DirectorRecoveryModal";
 import { ExternalReturnInboxTopbarWidget } from "./ExternalReturnInboxDrawer";
+import { FinOpsBudgetSandboxDrawer } from "./FinOpsBudgetSandboxPanel";
+import { JianyingRoundtripDrawer } from "./JianyingRoundtripPanel";
+import { StoryGovernanceDrawer } from "../features/story/StoryGovernanceDrawer";
 import { McpControlModal } from "./McpControlModal";
+import { StudioPlayerOverlayPortal } from "./MediaPlayerOverlay";
 import { StudioTopbarProjectMenu } from "./StudioTopbarProjectMenu";
-import { useAnimatedPresence } from "./ui/OverlayShell";
+import { StudioTopbarUndoButtons } from "./StudioTopbarUndoButtons";
+
 import { SlidingSegmentedControl } from "./ui/SlidingSegmentedControl";
+import { useStudioShell, BASE_STAGES, DELIVERY_STAGE } from "./useStudioShell";
 
-const BASE_STAGES: Array<{ id: StageId; step: string; label: string; icon: typeof ScrollText }> = [
-  { id: "script", step: "1", label: "剧本", icon: ScrollText },
-  { id: "cast", step: "2", label: "角色场景", icon: Users },
-  { id: "storyboard", step: "3", label: "分镜", icon: LayoutGrid },
-  { id: "editor", step: "4", label: "剪辑", icon: Scissors },
-];
-const DELIVERY_STAGE = { id: "delivery" as StageId, step: "5", label: "交付", icon: PackageCheck };
-
-export function StudioShell({ children }: { children: ReactNode }) {
-  const workspace = useStudioStore((s) => s.workspace);
-  const activeStage = useStudioStore((s) => s.activeStage);
-  const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
-  const appVersion = useStudioStore((s) => s.appVersion);
-  const saveState = useStudioStore((s) => s.saveState);
-  const saveError = useStudioStore((s) => s.saveError);
-  const retryFailedSaves = useStudioStore((s) => s.retryFailedSaves);
-  const discardFailedSaves = useStudioStore((s) => s.discardFailedSaves);
-  const toast = useStudioStore((s) => s.toast);
-  const clearToast = useStudioStore((s) => s.clearToast);
-  const modelCenter = useStudioStore((s) => s.modelCenter);
-  const modelCenterOpen = useStudioStore((s) => s.modelCenterOpen);
-  const exporting = useStudioStore((s) => s.exporting);
-  const returnHome = useStudioStore((s) => s.returnHome);
-  const setStage = useStudioStore((s) => s.setStage);
-  const setModelCenterOpen = useStudioStore((s) => s.setModelCenterOpen);
-  const exportArchive = useStudioStore((s) => s.exportArchive);
-  const cleanUnreferencedAssets = useStudioStore((s) => s.cleanUnreferencedAssets);
-  const revealPath = useStudioStore((s) => s.revealPath);
-
-  const jobDrawerOpen = useAiGenerationStore((s) => s.jobDrawerOpen);
-  const setJobDrawerOpen = useAiGenerationStore((s) => s.setJobDrawerOpen);
-  const jobs = useAiGenerationStore((s) => s.jobs);
-  const runningJob = useAiGenerationStore((s) => s.runningJob);
-  const batchRunning = useAiGenerationStore((s) => Boolean(s.batchProgress?.running));
-  const directorLoading = useAiGenerationStore((s) => s.directorLoading);
-
-  const [mcpOpen, setMcpOpen] = useState(false);
-  const [mcpRunning, setMcpRunning] = useState(false);
-  const [mcpChangeBanner, setMcpChangeBanner] = useState<string | null>(null);
-  const [themeMode, setThemeMode] = useState<ThemeMode>(() => getStoredThemeMode());
-  const lastToastRef = useRef<string | null>(null);
-  if (toast) lastToastRef.current = toast;
-  const displayToast = toast ?? lastToastRef.current;
-  const toastPresence = useAnimatedPresence(Boolean(toast));
-
-  const pollBatchProgress = useAiGenerationStore((s) => s.pollBatchProgress);
-  const hasActiveGeneration = runningJob || batchRunning || exporting || directorLoading;
-
-  useEffect(() => {
-    if (!batchRunning) return;
-    const timer = setInterval(() => void pollBatchProgress(), 1800);
-    return () => clearInterval(timer);
-  }, [batchRunning, pollBatchProgress]);
-
-  useEffect(() => {
-    return subscribeTheme(() => setThemeMode(getStoredThemeMode()));
-  }, []);
-
-  useEffect(() => {
-    if (activeStage !== "cast" && activeStage !== "script") return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"]')) return;
-      if (
-        e.target instanceof HTMLElement &&
-        (["input", "textarea", "select"].includes(e.target.tagName.toLowerCase()) ||
-          e.target.isContentEditable)
-      ) {
-        return;
-      }
-      if ((e.metaKey || e.ctrlKey) && !e.altKey) {
-        const key = e.key.toLowerCase();
-        if (key === "z" && !e.shiftKey) {
-          e.preventDefault();
-          void useEditHistoryStore.getState().undo();
-        } else if (key === "y" || (key === "z" && e.shiftKey)) {
-          e.preventDefault();
-          void useEditHistoryStore.getState().redo();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeStage]);
-
-  useEffect(() => {
-    const client = getDesktopClient();
-    void client.getMcpServerStatus().then((st) => setMcpRunning(st.running)).catch(() => undefined);
-    return client.onWorkspaceExternalChanged((mutatedProjectId) => {
-      const cur = useStudioStore.getState().workspace;
-      if (cur && cur.project.id === mutatedProjectId) {
-        void client.openProject(mutatedProjectId).then((fresh) => {
-          const changedShots = fresh.shots.filter((fs) => {
-            const old = cur.shots.find((os) => os.id === fs.id);
-            return !old || old.updatedAt !== fs.updatedAt;
-          }).length;
-          useStudioStore.getState().applyIncomingWorkspace(fresh);
-          setMcpChangeBanner(
-            changedShots > 0
-              ? `外部 MCP Agent 更新了 ${changedShots} 处镜头（未保存本地草稿已受保护）`
-              : "已同步外部 MCP Agent 协同修改",
-          );
-          useStudioStore.getState().showToast("已同步外部 MCP 协同修改", 2200);
-        });
-      }
-    });
-  }, []);
-
-  const currentEp =
-    workspace?.episodes.find((e) => e.id === activeEpisodeId) ?? workspace?.episodes[0];
-  const epShots = useMemo(
-    () =>
-      workspace && currentEp
-        ? workspace.shots
-            .filter((s) => s.episodeId === currentEp.id)
-            .sort((a, b) => a.orderIndex - b.orderIndex)
-        : [],
-    [workspace, currentEp],
-  );
-  const isGenerating = runningJob || batchRunning;
-  const unknownCount = jobs.filter((j) => j.status === "unknown").length;
-  const hasAnyModel = Boolean(
-    modelCenter &&
-      (modelCenter.providers.length > 0 ||
-        modelCenter.oauthAccounts.some((a) => a.status === "connected")),
-  );
-
-  const toastIsError = Boolean(toast && /失败|异常|错误|无法|拒绝/.test(toast));
-  const toastIsSuccess = Boolean(toast && /已完成|已保存|已新建|已导入|已采用|已锁定|已删除|已恢复|已撤销|已更新|已移除|已导出/.test(toast));
-
-  const themeLabel =
-    themeMode === "dark" ? "深色" : themeMode === "light" ? "浅色" : "跟随系统";
+export function StudioShell(props: Parameters<typeof useStudioShell>[0] & { demo?: boolean }) {
+  const model = useStudioShell(props);
+  const {
+    children, workspace, activeStage, activeShotId, appVersion, saveState, saveError,
+    retryFailedSaves, discardFailedSaves, clearToast, modelCenter, modelCenterOpen, returnHome,
+    setStage, setModelCenterOpen, exportArchive, cleanUnreferencedAssets, revealPath,
+    jobDrawerOpen, setJobDrawerOpen, mcpOpen, setMcpOpen, mcpRunning, setMcpRunning,
+    mcpChangeBanner, setMcpChangeBanner, finopsOpen, setFinopsOpen, directorRecoveryOpen,
+    setDirectorRecoveryOpen, roundtripOpen, setRoundtripOpen, storyGovernanceOpen,
+    setStoryGovernanceOpen, interruptedDirectorCount, setInterruptedDirectorCount, themeMode,
+    displayToast, toastPresence, hasActiveGeneration, currentEp, epShots, isGenerating,
+    unknownCount, hasAnyModel, toastIsError, toastIsSuccess, themeLabel,
+  } = model;
+  const view = useGuidedView(workspace);
+  useCostNotice(workspace);
 
   return (
     <div className="studio-shell">
@@ -194,9 +78,15 @@ export function StudioShell({ children }: { children: ReactNode }) {
                   · {workspace.project.aspectRatio}
                 </span>
                 {currentEp && (
-                  <span className="text-[12px] text-[var(--text-muted)] truncate hidden xl:inline">
-                    · {currentEp.title}
-                  </span>
+                  <>
+                    <span className="text-[12px] text-[var(--text-muted)] truncate hidden xl:inline">
+                      · {currentEp.title}
+                    </span>
+                    <EpisodeContentModeBadge
+                      projectId={workspace.project.id}
+                      episode={currentEp}
+                    />
+                  </>
                 )}
               </div>
             </>
@@ -215,7 +105,7 @@ export function StudioShell({ children }: { children: ReactNode }) {
           )}
         </div>
 
-        {workspace ? (
+        {workspace && view.enabled ? <StudioGuide workspace={workspace} /> : workspace ? (
           <SlidingSegmentedControl
             ariaLabel="制作流程步骤"
             value={activeStage}
@@ -251,6 +141,7 @@ export function StudioShell({ children }: { children: ReactNode }) {
         <div className="flex items-center justify-end gap-1 sm:gap-1.5 min-w-0">
           {workspace && (
             <>
+              <StudioTopbarUndoButtons />
               <ExternalReturnInboxTopbarWidget
                 projectId={workspace.project.id}
                 episodeId={currentEp?.id ?? null}
@@ -300,6 +191,63 @@ export function StudioShell({ children }: { children: ReactNode }) {
                 onExportArchive={() => void exportArchive()}
                 onCleanAssets={() => void cleanUnreferencedAssets()}
               />
+
+              {currentEp && (
+                <>
+                  <button
+                    type="button"
+                    className="btn-secondary relative"
+                    data-testid="btn-open-finops-sandbox"
+                    onClick={() => setFinopsOpen(true)}
+                    title="FinOps 分集预算沙盘、Hard-Freeze 开关与未知文本台账核销"
+                  >
+                    <Coins className="w-3.5 h-3.5 shrink-0 text-[var(--accent-primary-text)]" />
+                    <span className="hidden 2xl:inline">预算沙盘</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary relative"
+                    data-testid="btn-open-director-recovery"
+                    onClick={() => setDirectorRecoveryOpen(true)}
+                    title="导演拆镜中断核查与安全恢复"
+                  >
+                    <ShieldAlert
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        interruptedDirectorCount > 0
+                          ? "text-[var(--accent-amber-text)]"
+                          : "text-[var(--text-secondary)]"
+                      }`}
+                    />
+                    <span className="hidden 2xl:inline">导演恢复</span>
+                    {interruptedDirectorCount > 0 && (
+                      <span
+                        aria-label={`${interruptedDirectorCount} 个中断拆镜待核实`}
+                        className="w-2 h-2 rounded-full bg-[var(--accent-amber)] aivora-icon-pop"
+                      />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary relative"
+                    data-testid="btn-open-jianying-roundtrip"
+                    onClick={() => setRoundtripOpen(true)}
+                    title="剪映双轨回流 Diff、出海预检、导出合规与镜头批注"
+                  >
+                    <FileDiff className="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)]" />
+                    <span className="hidden 2xl:inline">回流质检</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary relative"
+                    data-testid="btn-open-story-governance"
+                    onClick={() => setStoryGovernanceOpen(true)}
+                    title="三级视觉规范、跨集故事事实与 Astra 本地受控工具"
+                  >
+                    <BookOpenCheck className="w-3.5 h-3.5 shrink-0 text-[var(--accent-primary-text)]" />
+                    <span className="hidden 2xl:inline">故事规范</span>
+                  </button>
+                </>
+              )}
             </>
           )}
 
@@ -346,6 +294,11 @@ export function StudioShell({ children }: { children: ReactNode }) {
             </div>
           </div>
         )}
+        {workspace?.readOnlyReason && (
+          <div role="status" data-testid="workspace-read-only" className="px-4 py-2 text-[13px] bg-[var(--bg-inset)]">
+            只读模式 · {workspace.readOnlyReason} 如需保留完整目录，可返回作品库选择“从目录找回作品”。
+          </div>
+        )}
         {saveError && (
           <div role="alert" className="aivora-attention-in flex items-center justify-between gap-3 px-4 py-2 bg-[var(--accent-danger-soft)] border-b border-[var(--accent-danger-border)] text-[var(--accent-danger-ink)] text-[12px] shrink-0">
             <div className="flex items-center gap-2 min-w-0">
@@ -390,8 +343,15 @@ export function StudioShell({ children }: { children: ReactNode }) {
       </main>
 
       <footer className="studio-statusbar" data-testid="studio-statusbar">
-        <div className="flex items-center gap-3 min-w-0">
-          {workspace ? (
+        <div className={props.demo ? "flex items-center gap-1 sm:gap-3 min-w-0" : "flex items-center gap-3 min-w-0"}>
+          {props.demo && (
+            <span role="status" data-testid="demo-loss-notice"
+              className="shrink-0 whitespace-nowrap rounded px-1 text-[9px] leading-[13px] sm:text-[11px] sm:leading-normal text-[var(--accent-amber-ink)] bg-[var(--accent-amber-soft)]">
+              浏览器演示<span className="hidden sm:inline"> · </span><span className="block sm:inline">关闭后修改会丢失</span>
+            </span>
+          )}
+          {workspace && <ViewControls {...view} />}
+          {!props.demo && (workspace ? (
             <>
               <span key={saveState} className="flex items-center gap-1.5 shrink-0">
                 {saveState === "saving" ? (
@@ -423,7 +383,7 @@ export function StudioShell({ children }: { children: ReactNode }) {
             </>
           ) : (
             <span className="truncate">本机离线可用 · 所有作品与密钥仅存于当前设备</span>
-          )}
+          ))}
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
@@ -443,9 +403,9 @@ export function StudioShell({ children }: { children: ReactNode }) {
                 <Monitor className="w-3 h-3" />
               )}
             </span>
-            <span>{themeLabel}</span>
+            <span className={props.demo ? "sr-only sm:not-sr-only" : undefined}>{themeLabel}</span>
           </button>
-          {appVersion && <span className="tabular-nums">v{appVersion}</span>}
+          <AboutButton appVersion={appVersion} />
         </div>
       </footer>
       <McpControlModal
@@ -453,6 +413,49 @@ export function StudioShell({ children }: { children: ReactNode }) {
         onClose={() => setMcpOpen(false)}
         onStatusChange={setMcpRunning}
       />
+      {workspace && currentEp && (
+        <>
+          <FinOpsBudgetSandboxDrawer
+            open={finopsOpen}
+            onClose={() => setFinopsOpen(false)}
+            projectId={workspace.project.id}
+            episodeId={currentEp.id}
+          />
+          <DirectorRecoveryModal
+            open={directorRecoveryOpen}
+            onClose={() => setDirectorRecoveryOpen(false)}
+            projectId={workspace.project.id}
+            episodeId={currentEp.id}
+            onResolved={() => {
+              void getDesktopClient()
+                .listInterruptedDirectorScenes({
+                  projectId: workspace.project.id,
+                  episodeId: currentEp.id,
+                })
+                .then((list) =>
+                  setInterruptedDirectorCount(list.filter((item) => item.active).length),
+                )
+                .catch(() => undefined);
+            }}
+          />
+          <JianyingRoundtripDrawer
+            open={roundtripOpen}
+            onClose={() => setRoundtripOpen(false)}
+            projectId={workspace.project.id}
+            episodeId={currentEp.id}
+            shots={epShots}
+            activeShotId={activeShotId}
+          />
+          <StoryGovernanceDrawer
+            open={storyGovernanceOpen}
+            onClose={() => setStoryGovernanceOpen(false)}
+            workspace={workspace}
+            activeEpisodeId={currentEp.id}
+            activeShotId={activeShotId}
+          />
+          <StudioPlayerOverlayPortal />
+        </>
+      )}
     </div>
   );
 }

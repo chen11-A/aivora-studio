@@ -124,9 +124,22 @@ export type SeamAnalysisResult = {
   apiModelId: string;
   compatibilityByTarget: Record<SeamHandoffTarget, SeamHandoffCompatibility>;
   candidates: SeamContinuationCandidate[];
+  framePreviews?: { first: SeamPreviewFrame | null; next: SeamPreviewFrame | null };
+};
+
+export type SeamPreviewFrame = { mediaPath: string; mediaSha256: string };
+
+export type SeamFrameReview = {
+  firstSha256: string;
+  targetSha256: string | null;
+  targetChoice: string;
+  prompt: string;
+  strategy: SeamRepairStrategy;
+  placement: SeamRepairPlacement;
 };
 
 export type AnalyzeSeamContinuationInput = {
+  previewFrames?: boolean;
   projectId: string;
   episodeId: string;
   prevShotId: string;
@@ -144,6 +157,7 @@ export type ExportSeamFlowPackInput = {
   actionBeat?: string;
   promptOverride?: string;
   allowContradictionOverride?: boolean;
+  frameReview?: SeamFrameReview;
   targetDir?: string;
   flowUrl?: string;
   openFlowInBrowser?: boolean;
@@ -172,6 +186,7 @@ export type SubmitSeamApiInput = {
   actionBeat?: string;
   promptOverride?: string;
   allowContradictionOverride?: boolean;
+  frameReview?: SeamFrameReview;
 };
 
 export type SubmitSeamApiResult = {
@@ -232,6 +247,8 @@ export type AdoptSeamCandidateInput = {
   shiftEpisodeSubtitles?: boolean;
 };
 
+export type RejectSeamCandidateInput = Pick<AdoptSeamCandidateInput, "projectId" | "episodeId" | "nextShotId" | "candidateId">;
+
 export type AdoptSeamCandidateResult = {
   ok: boolean;
   message: string;
@@ -247,6 +264,8 @@ export const SEAM_CONTINUATION_IPC_CHANNELS = {
   SEAM_SUBMIT_API: "aivora:seam:submit-api",
   SEAM_IMPORT_CANDIDATE: "aivora:seam:import-candidate",
   SEAM_PREVIEW_CANDIDATE: "aivora:seam:preview-candidate",
+  SEAM_REJECT_CANDIDATE: "aivora:seam:reject-candidate",
+  SEAM_UNDO_ADOPTION: "aivora:seam:undo-adoption",
   SEAM_ADOPT_CANDIDATE: "aivora:seam:adopt-candidate",
 } as const;
 
@@ -256,5 +275,7 @@ export interface SeamContinuationDesktopApi {
   submitSeamApiContinuation(input: SubmitSeamApiInput): Promise<SubmitSeamApiResult>;
   importSeamCandidate(input: ImportSeamCandidateInput): Promise<ImportSeamCandidateResult>;
   previewSeamCandidate(input: PreviewSeamCandidateInput): Promise<PreviewSeamCandidateResult>;
+  rejectSeamCandidate(input: RejectSeamCandidateInput): Promise<AdoptSeamCandidateResult>;
+  undoSeamAdoption(input: Omit<AdoptSeamCandidateInput, "nextShotId">): Promise<AdoptSeamCandidateResult>;
   adoptSeamCandidate(input: AdoptSeamCandidateInput): Promise<AdoptSeamCandidateResult>;
 }

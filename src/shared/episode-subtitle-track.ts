@@ -1,11 +1,15 @@
 import { isAmbientOnlyPreservedAudioTake, resolveEffectiveSpeechTake } from "./speech-selection";
 import { deterministicDigestHex } from "./script-sync";
-import type { Episode, ProjectWorkspace } from "./types/domain";
+import type { Episode, ProjectWorkspace, Shot } from "./types/domain";
 
 export const EPISODE_SUBTITLE_CLOCK_FIXED = "clock-fixed";
 
-/** Only the inputs that affect cut position are included. A caption edit, BGM edit,
- * or visual selection with the same source timing must not invalidate the track. */
+function selectedVisual(workspace: ProjectWorkspace, shot: Shot) {
+  return workspace.takes.find((take) => take.shotId === shot.id && take.kind === "video" && take.id === shot.selectedVideoTakeId)
+    ?? workspace.takes.find((take) => take.shotId === shot.id && take.kind === "image" && take.id === shot.selectedImageTakeId);
+}
+
+/** Bind the subtitle clock to adopted visuals as well as cut timing. */
 export function episodeSubtitleCutDigest(workspace: ProjectWorkspace, episodeId: string): string {
   const takes = new Map(workspace.takes.map((take) => [take.id, take]));
   const shots = workspace.shots.filter((shot) => shot.episodeId === episodeId)
@@ -18,6 +22,7 @@ export function episodeSubtitleCutDigest(workspace: ProjectWorkspace, episodeId:
     const dissolve = index < shots.length - 1 && shot.seamTransitionType === "dissolve";
     return [
       shot.id, shot.durationSec, shot.trimInSec, shot.trimOutSec,
+      (() => { const visual = selectedVisual(workspace, shot); return visual ? [visual.id, visual.mediaSha256] : null; })(),
       shot.playbackRate ?? 1, shot.freezeTailSec ?? 0,
       dissolve ? (shot.seamTransitionSec ?? 0.4) : 0,
       timedSpeech ? [timedSpeech.id, timedSpeech.mediaPath, timedSpeech.mediaSha256,
@@ -26,10 +31,15 @@ export function episodeSubtitleCutDigest(workspace: ProjectWorkspace, episodeId:
   })));
 }
 
+export function episodeSubtitleFixedDigest(workspace: ProjectWorkspace, episodeId: string): string {
+  const shots = workspace.shots.filter((shot) => shot.episodeId === episodeId).sort((a, b) => a.orderIndex - b.orderIndex);
+  return `${EPISODE_SUBTITLE_CLOCK_FIXED}:${deterministicDigestHex(JSON.stringify(shots.map((shot) => { const visual = selectedVisual(workspace, shot); return [shot.id, visual?.id ?? null, visual?.mediaSha256 ?? null]; })))}`;
+}
+
 export function isEpisodeSubtitleTrackStale(workspace: ProjectWorkspace, episode: Episode | undefined): boolean {
-  return Boolean(episode?.subtitleCues?.length && episode.subtitleCutDigest &&
-    episode.subtitleCutDigest !== EPISODE_SUBTITLE_CLOCK_FIXED &&
-    episode.subtitleCutDigest !== episodeSubtitleCutDigest(workspace, episode.id));
+  if (!episode?.subtitleCues?.length) return false;
+  const digest = episode.subtitleCutDigest;
+  return !digest || (digest !== episodeSubtitleFixedDigest(workspace, episode.id) && digest !== episodeSubtitleCutDigest(workspace, episode.id));
 }
 
 export function effectiveEpisodeSubtitleCues(workspace: ProjectWorkspace, episodeId: string) {

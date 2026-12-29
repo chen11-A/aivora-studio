@@ -1,3 +1,5 @@
+import { FLARE_IMAGE_ALLOWANCE_CENTS, isFlareImage } from "../../shared/openai-catalog";
+
 export type PaidActionKind =
   | "image"
   | "video"
@@ -117,6 +119,17 @@ export function quotePaidAction(input: {
 }): BudgetQuote {
   const dur = Math.max(1, Math.round(input.durationSec ?? 5));
   if (input.kind === "video") {
+    if (input.modelId === "gemini-omni-1.2-flash" && (!input.resolution || ["360p", "720p"].includes(input.resolution))) {
+      // Standard output tokens only. https://aistudio.google.com/docs/pricing#gemini-omni-1.2-flash
+      const resolutionTier = input.resolution ?? "720p";
+      const seconds = Math.max(3, Math.ceil(input.durationSec ?? 5));
+      const tokensPerSecond = resolutionTier === "360p" ? 1931 : 5792;
+      const quotedCents = Math.ceil(tokensPerSecond * seconds * 1200 / 1_000_000);
+      return {
+        kind: "video", pricingBasis: "estimated_unit", modelTier: "premium_video", resolutionTier, quotedCents,
+        summary: `视频输出预估 $${(quotedCents / 100).toFixed(2)}（${resolutionTier} · ${seconds}s）。输入等费用另计，赠金以 Google 账单为准。`,
+      };
+    }
     const { centsPerSec, modelTier, resMultiplier, resolutionTier } = resolveVideoPricingFactors(
       input.modelId,
       input.resolution,
@@ -134,6 +147,13 @@ export function quotePaidAction(input: {
   }
   if (input.kind === "image") {
     const m = (input.modelId ?? "").toLowerCase();
+    if (isFlareImage(m)) {
+      return {
+        kind: "image", quotedCents: FLARE_IMAGE_ALLOWANCE_CENTS,
+        pricingBasis: "estimated_unit", resolutionTier: "standard",
+        summary: "本机预算预留 $" + (FLARE_IMAGE_ALLOWANCE_CENTS / 100).toFixed(2) + "。按实际用量计费，可能超过预留。",
+      };
+    }
     const isHighRes = /4k|2k|2048|hd/.test((input.resolution ?? "").toLowerCase());
     const base = /imagen|gemini-image|gpt-image/.test(m) ? 5 : 4;
     const cents = Math.round(base * (isHighRes ? 1.5 : 1));
@@ -172,7 +192,7 @@ export function quotePaidAction(input: {
       kind: "text",
       quotedCents: cents,
       pricingBasis: "estimated_unit",
-      summary: `预估文本上限费用约 $${(cents / 100).toFixed(2)}（${modelTag}输出上限 ${maxOut} tokens，返回后按实测用量校对）`,
+      summary: `文本暂估 $${(cents / 100).toFixed(2)}（${modelTag}请求输出上限 ${maxOut} tokens，非实付上限，缺用量时待核）`,
     };
   }
   if (input.kind === "spatial3d") {

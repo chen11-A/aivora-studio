@@ -13,6 +13,8 @@ import {
   type StoryPipelineActions,
   type StoryPipelineStateSlice,
 } from "./story-pipeline-actions";
+import { prepareFlowHandoff } from "./prepare-flow-handoff";
+import { isCurrentStudioSession, onStudioSessionReset, studioSessionToken } from "./studio-session";
 import { flushPendingSaves, useStudioStore } from "./useStudioStore";
 
 type AiGenerationStore = StoryPipelineStateSlice &
@@ -22,13 +24,12 @@ type AiGenerationStore = StoryPipelineStateSlice &
     pendingPlan: GenerationPlan | null;
     runningJob: boolean;
     oauthBusyId: OAuthProviderId | null;
-    fetchingOAuthId: OAuthProviderId | null;
     oauthErrorByProvider: Partial<Record<OAuthProviderId, string>>;
     testingProviderId: string | null;
     fetchingProviderId: string | null;
     batchModalOpen: boolean;
     batchMode: BatchGenerationMode;
-    batchQualityTier: "draft" | "final";
+    batchQualityTier: "draft" | "final" | "shot";
     batchOnlyUpgradeDrafts: boolean;
     pendingBatchPlan: BatchGenerationPlan | null;
     batchProgress: BatchProgressSnapshot | null;
@@ -40,7 +41,6 @@ type AiGenerationStore = StoryPipelineStateSlice &
     startOAuthLogin: (providerId: OAuthProviderId) => Promise<void>;
     disconnectOAuth: (providerId: OAuthProviderId) => Promise<void>;
     updateOAuthModels: (providerId: OAuthProviderId, models: string[]) => Promise<void>;
-    fetchOAuthModels: (providerId: OAuthProviderId) => Promise<string[] | null>;
     testProvider: (providerId: string) => Promise<void>;
     fetchProviderModels: (providerId: string) => Promise<void>;
 
@@ -49,16 +49,18 @@ type AiGenerationStore = StoryPipelineStateSlice &
       kind: "image" | "video" | "speech",
       targetRole?: import("@shared/types/jobs").ImageTargetRole,
       qualityTier?: "draft" | "final",
+      options?: { flowExportOnly: true },
     ) => Promise<void>;
     openEndFrameConfirm: (shotId: string) => Promise<void>;
     openAssetPortraitConfirm: (assetId: string) => Promise<void>;
-    confirmRunPendingPlan: () => Promise<void>;
+    confirmRunPendingPlan: (regenerateForJobId?: string) => Promise<void>;
     recoverJob: (jobId: string, remoteTaskId?: string) => Promise<void>;
 
     openBatchModal: (mode?: BatchGenerationMode) => Promise<void>;
+    openSelectedRework: (episodeId: string, shotIds: string[]) => Promise<void>;
     closeBatchModal: () => void;
-    selectBatchMode: (mode: BatchGenerationMode) => Promise<void>;
-    setBatchVideoOptions: (opts: { qualityTier?: "draft" | "final"; onlyUpgradeDrafts?: boolean }) => Promise<void>;
+    selectBatchMode: (mode: BatchGenerationMode, shotIds?: string[]) => Promise<void>;
+    setBatchVideoOptions: (opts: { qualityTier?: "draft" | "final" | "shot"; onlyUpgradeDrafts?: boolean }) => Promise<void>;
     startBatchRun: () => Promise<void>;
     pauseBatchRun: () => Promise<void>;
     pollBatchProgress: () => Promise<void>;
@@ -69,7 +71,9 @@ function showToast(message: string) {
 }
 
 async function flushEdits(actionLabel: string): Promise<boolean> {
+  const session = studioSessionToken();
   const ok = await flushPendingSaves();
+  if (session !== studioSessionToken()) return false;
   if (!ok) {
     useStudioStore.setState({ saveState: "error" });
     showToast(`本地保存失败，已拦截「${actionLabel}」以防使用旧参数，请先重试保存。`);
@@ -84,6 +88,24 @@ async function syncModelCenter() {
 
 export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
   const client = getDesktopClient();
+  let batchPreparationSequence = 0;
+  let singlePreparationSequence = 0;
+  let pendingPlanSession: number | null = null;
+  let pendingBatchSession: number | null = null;
+  let jobsRead = 0, progressRead = 0;
+  onStudioSessionReset(() => {
+    ++singlePreparationSequence;
+    ++batchPreparationSequence;
+    pendingPlanSession = pendingBatchSession = null;
+    set({
+      jobs: [], jobDrawerOpen: false, pendingPlan: null, runningJob: false,
+      batchModalOpen: false, pendingBatchPlan: null, batchProgress: null,
+      directorLoading: false, directorProposal: null, directorProposalTarget: null,
+      directorApplyError: null, directorSplitError: null, directorUndoStatus: null, lastUndoToken: null,
+      screenwriterOpen: false, screenwriterProjectId: null, screenwriterOutline: null, liveReviewReport: null,
+      actionPolishLoadingShotId: null, actionPolishProposal: null,
+    });
+  });
 
   return {
     jobs: [],
@@ -104,13 +126,12 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
     actionPolishProposal: null,
     lastUndoToken: null,
     oauthBusyId: null,
-    fetchingOAuthId: null,
     oauthErrorByProvider: {},
     testingProviderId: null,
     fetchingProviderId: null,
     batchModalOpen: false,
     batchMode: "image",
-    batchQualityTier: "final",
+    batchQualityTier: "shot",
     batchOnlyUpgradeDrafts: false,
     pendingBatchPlan: null,
     batchProgress: null,
@@ -123,13 +144,18 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
     },
 
     closePendingPlan() {
+      singlePreparationSequence++;
+      pendingPlanSession = null;
       set({ pendingPlan: null });
     },
 
     async refreshJobs() {
       const ws = useStudioStore.getState().workspace;
       if (!ws) return;
+      const session = studioSessionToken();
+      const read = ++jobsRead;
       const jobs = await client.listProjectJobs(ws.project.id);
+      if (read !== jobsRead || !isCurrentStudioSession(session, ws.project.id)) return;
       set({ jobs });
     },
 
@@ -175,22 +201,6 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       showToast("已更新会员账号自定义模型列表");
     },
 
-    async fetchOAuthModels(providerId) {
-      set({ fetchingOAuthId: providerId });
-      try {
-        const res = await client.fetchOAuthModels(providerId);
-        await syncModelCenter();
-        showToast(res.message);
-        return res.ok ? res.models : null;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "读取会员账号模型列表失败";
-        showToast(msg);
-        return null;
-      } finally {
-        set({ fetchingOAuthId: null });
-      }
-    },
-
     async testProvider(providerId) {
       set({ testingProviderId: providerId });
       try {
@@ -213,8 +223,20 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       }
     },
 
-    async openGenerationConfirm(shotId, kind, targetRole, qualityTier) {
+    async openGenerationConfirm(shotId, kind, targetRole, qualityTier, options) {
+      const before = useStudioStore.getState().workspace;
+      const session = studioSessionToken(), sequence = ++singlePreparationSequence;
+      pendingPlanSession = null;
+      set({ pendingPlan: null });
+      if (!before) return;
+      if (options?.flowExportOnly) {
+        if (kind !== "video" || targetRole || qualityTier) return;
+        return prepareFlowHandoff(shotId,
+          () => isCurrentStudioSession(session, before.project.id) && sequence === singlePreparationSequence,
+          (plan) => set({ pendingPlan: plan }));
+      }
       if (!(await flushEdits("打开生成确认"))) return;
+      if (!isCurrentStudioSession(session, before.project.id) || sequence !== singlePreparationSequence) return;
       const ws = useStudioStore.getState().workspace;
       if (!ws) return;
       const plan = await client.prepareGenerationPlan({
@@ -224,6 +246,8 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
         ...(targetRole ? { targetRole } : {}),
         ...(qualityTier ? { qualityTier } : {}),
       });
+      if (!isCurrentStudioSession(session, ws.project.id) || sequence !== singlePreparationSequence) return;
+      pendingPlanSession = session;
       set({ pendingPlan: plan });
     },
 
@@ -232,7 +256,13 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
     },
 
     async openAssetPortraitConfirm(assetId) {
+      const before = useStudioStore.getState().workspace;
+      const session = studioSessionToken(), sequence = ++singlePreparationSequence;
+      pendingPlanSession = null;
+      set({ pendingPlan: null });
+      if (!before) return;
       if (!(await flushEdits("生成定妆候选"))) return;
+      if (!isCurrentStudioSession(session, before.project.id) || sequence !== singlePreparationSequence) return;
       const ws = useStudioStore.getState().workspace;
       if (!ws) return;
       const plan = await client.prepareGenerationPlan({
@@ -241,71 +271,121 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
         assetId,
         kind: "image",
       });
+      if (!isCurrentStudioSession(session, ws.project.id) || sequence !== singlePreparationSequence) return;
+      pendingPlanSession = session;
       set({ pendingPlan: plan });
     },
 
-    async confirmRunPendingPlan() {
+    async confirmRunPendingPlan(regenerateForJobId) {
       const plan = get().pendingPlan;
-      if (!plan || !plan.canRun || get().runningJob) return;
+      if (!plan || plan.flowExportOnly || !plan.canRun || get().runningJob) return;
+      if (pendingPlanSession === null || !isCurrentStudioSession(pendingPlanSession, plan.projectId)) { set({ pendingPlan: null }); return; }
+      const session = studioSessionToken();
+      if (!(await flushEdits("确认生成")) || get().pendingPlan !== plan || get().runningJob ||
+          !isCurrentStudioSession(session, plan.projectId)) return;
+      pendingPlanSession = null;
       set({ runningJob: true, pendingPlan: null });
       showToast(`已开始后台生成「${plan.shotTitle}」，你可以继续编辑其他镜头`);
       try {
-        const res = await client.confirmAndRunJob(plan);
+        const res = await client.confirmAndRunJob(regenerateForJobId ? { ...plan, regenerateForJobId } : plan);
+        if (!isCurrentStudioSession(session, plan.projectId)) return;
         const freshWs = await client.openProject(plan.projectId);
-        if (useStudioStore.getState().workspace?.project.id === plan.projectId) {
+        if (isCurrentStudioSession(session, plan.projectId)) {
           useStudioStore.getState().applyIncomingWorkspace(freshWs);
         }
-        await get().refreshJobs();
-        showToast(res.message);
+        if (isCurrentStudioSession(session, plan.projectId)) await get().refreshJobs();
+        if (isCurrentStudioSession(session, plan.projectId)) showToast(res.message);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "生成任务执行失败");
+        if (isCurrentStudioSession(session, plan.projectId)) showToast(err instanceof Error ? err.message : "生成任务执行失败");
       } finally {
-        set({ runningJob: false });
+        if (isCurrentStudioSession(session, plan.projectId)) set({ runningJob: false });
       }
     },
 
     async recoverJob(jobId, remoteTaskId) {
       const ws = useStudioStore.getState().workspace;
       if (!ws) return;
+      const session = studioSessionToken();
       const res = await client.recoverUnknownJob({ projectId: ws.project.id, jobId, remoteTaskId });
+      if (!isCurrentStudioSession(session, ws.project.id)) return;
       const freshWs = await client.openProject(ws.project.id);
+      if (!isCurrentStudioSession(session, ws.project.id)) return;
       useStudioStore.getState().applyIncomingWorkspace(freshWs);
       await get().refreshJobs();
-      showToast(res.message);
+      if (isCurrentStudioSession(session, ws.project.id)) showToast(res.message);
     },
 
     async openBatchModal(mode = "image") {
+      const session = studioSessionToken();
       if (!get().batchProgress?.running) {
         set({ batchProgress: null });
       }
-      set({ batchModalOpen: true, batchMode: mode });
+      set({ batchModalOpen: true, batchMode: mode, batchQualityTier: "shot", batchOnlyUpgradeDrafts: false });
       await get().selectBatchMode(mode);
-      await get().pollBatchProgress();
+      if (session === studioSessionToken() && get().batchModalOpen) await get().pollBatchProgress();
+    },
+
+    async openSelectedRework(episodeId, shotIds) {
+      const workspace = useStudioStore.getState().workspace, session = studioSessionToken(), sequence = ++batchPreparationSequence;
+      if (!workspace || !shotIds.length) return;
+      pendingBatchSession = null;
+      set({ batchModalOpen: true, batchMode: "image", pendingBatchPlan: null });
+      if (!(await flushEdits("准备所选镜头候选")) || !isCurrentStudioSession(session, workspace.project.id)) return;
+      try {
+        const plan = await client.prepareBatchPlan({ projectId: workspace.project.id, episodeId, mode: "image", shotIds, forceCandidates: true });
+        if (sequence !== batchPreparationSequence || !isCurrentStudioSession(session, workspace.project.id)) return;
+        pendingBatchSession = session;
+        set({ pendingBatchPlan: plan });
+      } catch (error) {
+        if (sequence === batchPreparationSequence && isCurrentStudioSession(session, workspace.project.id)) {
+          set({ batchModalOpen: false });
+          showToast(error instanceof Error ? error.message : "所选镜头候选计划准备失败");
+        }
+      }
     },
 
     closeBatchModal() {
-      set({ batchModalOpen: false });
+      batchPreparationSequence++;
+      pendingBatchSession = null;
+      set({ batchModalOpen: false, pendingBatchPlan: null });
     },
 
-    async selectBatchMode(mode) {
-      if (!(await flushEdits("准备批量补齐"))) return;
+    async selectBatchMode(mode, shotIds) {
+      const sequence = ++batchPreparationSequence;
+      const before = useStudioStore.getState().workspace, session = studioSessionToken();
+      pendingBatchSession = null;
+      const source = get().pendingBatchPlan;
+      set({ batchMode: mode, pendingBatchPlan: null });
+      if (!before) return;
+      if (shotIds && (!source?.inspectOnly || source.mode !== mode || source.projectId !== before.project.id ||
+          source.episodeId !== (useStudioStore.getState().activeEpisodeId ?? before.episodes[0]?.id))) return;
+      if (shotIds && !(await flushEdits("准备所选订单"))) return;
+      if (sequence !== batchPreparationSequence || !isCurrentStudioSession(session, before.project.id)) return;
       const { workspace, activeEpisodeId } = useStudioStore.getState();
       const epId = activeEpisodeId ?? workspace?.episodes[0]?.id;
       if (!get().batchProgress?.running) {
         set({ batchProgress: null });
       }
-      set({ batchMode: mode });
       if (!workspace || !epId) return;
       const { batchQualityTier, batchOnlyUpgradeDrafts } = get();
+      if (shotIds && epId !== source?.episodeId) return;
       const plan = await client.prepareBatchPlan({
-        projectId: workspace.project.id,
+        shotIds, projectId: workspace.project.id,
         episodeId: epId,
         mode,
         ...(mode === "video"
-          ? { qualityTier: batchQualityTier, onlyUpgradeDrafts: batchOnlyUpgradeDrafts }
+          ? { qualityTier: batchQualityTier === "shot" ? undefined : batchQualityTier, onlyUpgradeDrafts: batchOnlyUpgradeDrafts }
           : {}),
+      }).catch(error => {
+        if (sequence === batchPreparationSequence && isCurrentStudioSession(session, workspace.project.id))
+          showToast(error instanceof Error ? error.message : "制作单读取失败，请重新打开。");
+        return null;
       });
-      set({ pendingBatchPlan: plan });
+      const current = get();
+      if (plan && sequence === batchPreparationSequence && current.batchMode === mode && current.batchQualityTier === batchQualityTier && current.batchOnlyUpgradeDrafts === batchOnlyUpgradeDrafts && isCurrentStudioSession(session, workspace.project.id) && useStudioStore.getState().activeEpisodeId === activeEpisodeId) {
+        pendingBatchSession = session;
+        set({ pendingBatchPlan: plan });
+      }
     },
 
     async setBatchVideoOptions(opts) {
@@ -313,8 +393,9 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
       const nextUpgrade =
         opts.onlyUpgradeDrafts !== undefined ? opts.onlyUpgradeDrafts : get().batchOnlyUpgradeDrafts;
       set({
-        batchQualityTier: nextUpgrade ? "final" : nextTier,
+        batchQualityTier: nextUpgrade ? "final" : opts.qualityTier ?? (get().batchOnlyUpgradeDrafts ? "shot" : nextTier),
         batchOnlyUpgradeDrafts: nextUpgrade,
+        pendingBatchPlan: null,
       });
       if (get().batchMode === "video") {
         await get().selectBatchMode("video");
@@ -323,12 +404,26 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
 
     async startBatchRun() {
       const plan = get().pendingBatchPlan;
-      if (!plan || !plan.canRun) return;
+      if (!plan || !plan.canRun || !plan.selectedShotIds?.length || plan.inspectOnly) return;
+      const sameEpisode = () => {
+        const { activeEpisodeId, workspace } = useStudioStore.getState();
+        return (activeEpisodeId ?? workspace?.episodes[0]?.id) === plan.episodeId;
+      };
+      if (!sameEpisode()) { set({ pendingBatchPlan: null }); return; }
+      if (pendingBatchSession === null || !isCurrentStudioSession(pendingBatchSession, plan.projectId)) { set({ pendingBatchPlan: null }); return; }
+      const session = pendingBatchSession;
+      if (!(await flushEdits("确认批量生成")) || get().pendingBatchPlan !== plan ||
+          pendingBatchSession !== session || !sameEpisode() || !isCurrentStudioSession(session, plan.projectId)) return;
+      pendingBatchSession = null;
       try {
         const snap = await client.startBatchRun(plan);
+        if (!isCurrentStudioSession(session, plan.projectId)) return;
+        ++progressRead;
         set({ batchProgress: snap });
         showToast(`已启动批量补齐（共 ${snap.totalCount} 镜，并发 2 路）`);
       } catch (err) {
+        if (!isCurrentStudioSession(session, plan.projectId)) return;
+        if (get().pendingBatchPlan === plan) set({ pendingBatchPlan: null });
         showToast(err instanceof Error ? err.message : "启动批量生成失败");
       }
     },
@@ -336,19 +431,25 @@ export const useAiGenerationStore = create<AiGenerationStore>((set, get) => {
     async pauseBatchRun() {
       const ws = useStudioStore.getState().workspace;
       if (!ws) return;
+      const session = studioSessionToken();
       const res = await client.pauseBatchRun(ws.project.id);
+      if (!isCurrentStudioSession(session, ws.project.id)) return;
       await get().pollBatchProgress();
-      showToast(res.message);
+      if (isCurrentStudioSession(session, ws.project.id)) showToast(res.message);
     },
 
     async pollBatchProgress() {
       const ws = useStudioStore.getState().workspace;
       if (!ws) return;
+      const session = studioSessionToken();
       const prevRunning = get().batchProgress?.running ?? false;
+      const read = ++progressRead;
       const snap = await client.getBatchProgress(ws.project.id);
+      if (read !== progressRead || !isCurrentStudioSession(session, ws.project.id)) return;
       set({ batchProgress: snap && (snap.running || prevRunning) ? snap : null });
       if (snap && (snap.running || prevRunning)) {
         const freshWs = await client.openProject(ws.project.id);
+        if (read !== progressRead || !isCurrentStudioSession(session, ws.project.id)) return;
         useStudioStore.getState().applyIncomingWorkspace(freshWs);
         await get().refreshJobs();
       }

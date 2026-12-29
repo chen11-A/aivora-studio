@@ -65,23 +65,30 @@ export function SpatialBakeBindingPanel(props: Props) {
       data-testid="spatial-bake-binding-panel"
       className="rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-2.5 flex flex-col gap-1.5"
     >
-      <span className="font-medium text-[var(--text-secondary)]">烘焙后自动绑定到本镜</span>
+      <span className="font-medium text-[var(--text-secondary)]">选择本镜生成输入（可选）</span>
       <span
         data-testid="spatial-active-video-route"
         className="inline-flex items-start gap-1 text-[10px] text-[var(--text-muted)]"
       >
         <Info className="w-3 h-3 mt-px shrink-0" />
-        <span>当前视频路由：{routeSupport.providerLabel}</span>
+        <span>直连配置 · {routeSupport.providerLabel}</span>
       </span>
+      <p className="text-[10px] text-[var(--text-muted)]">
+        选运镜视频或尾帧会切换到付费视频计划，二选一，生成前仍需确认。未选时保留原计划。
+        Flow 单镜包只带文字和选定图片，沙盘视频留在本地。请在网页核对首尾帧槽位和积分，网页不会自动改用 API。
+      </p>
       {row(
         "spatial-bind-ref-video",
         props.bindReferenceVideo,
         refVideoAllowed,
-        props.onToggleBindRefVideo,
+        (checked) => {
+          if (checked) props.onToggleBindEndFrame(false);
+          props.onToggleBindRefVideo(checked);
+        },
         "绑定为多参考运镜视频",
         refVideoAllowed
-          ? "生成时把 3D 预演 MP4 作为运镜/走位参考视频输入。"
-          : "当前直连模型不支持参考视频输入：MP4 仅存档到 3D 方案并随外采包导出，镜头生成模式保持不变。",
+          ? "直连多参考模式可用预演视频。首尾帧模式需另选，最终输入见生成确认页。"
+          : "当前接入方式不会发送沙盘视频。可先核对机位，再选择合适的首帧。实际输入见生成确认页。",
       )}
       {row(
         "spatial-bind-first-frame",
@@ -89,22 +96,25 @@ export function SpatialBakeBindingPanel(props: Props) {
         firstFrameAllowed,
         props.onToggleBindFirstFrame,
         props.hasRealFirstFrame
-          ? "追加为首帧构图候选（3D 预演，保留已选首帧）"
-          : "设为本镜首帧构图垫图（标记为 3D 预演）",
+          ? "允许构图试验（追加候选，保留已选首帧）"
+          : "允许构图试验（用占位图作视频首帧）",
         firstFrameAllowed
-          ? "将带场景背景的合成帧作为首帧候选，不会覆盖已确认的首帧。"
+          ? "仅验证机位、遮挡和走位。占位图不能代表演员外貌。生成仍需单独确认，可能收费；制作成片请换用真实首帧。"
           : "灰盒/深度画面不宜作首帧；切换到「场景背景 + 走位合成」通道后可用。",
       )}
       {row(
         "spatial-bind-end-frame",
         props.bindEndFrame,
         endFrameAllowed,
-        props.onToggleBindEndFrame,
+        (checked) => {
+          if (checked) props.onToggleBindRefVideo(false);
+          props.onToggleBindEndFrame(checked);
+        },
         "绑定为目标尾帧图",
         endFrameAllowed
           ? null
           : !routeSupport.supportsFirstLast
-            ? "当前直连模型不支持首尾帧控制。"
+            ? "尚未确认当前直连配置能接收首尾帧。"
             : "仅「场景背景 + 走位合成」通道可作为尾帧。",
       )}
     </div>

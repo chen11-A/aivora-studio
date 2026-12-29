@@ -1,6 +1,8 @@
-import { AlertTriangle, CheckCircle2 } from "lucide-react";
+import type { DirectorDialogueInspection } from "@shared/director-v33-types";
 import type { DirectorProposal } from "@shared/types/jobs";
 import type { SkillStepTrace } from "@shared/types/story-pipeline";
+import { AlertTriangle, CheckCircle2 } from "lucide-react";
+import { DirectorDialogueAdaptationPanel } from "./DirectorProposalDecisionPanels";
 
 export function TraceBanner({ trace }: { trace: SkillStepTrace }) {
   return (
@@ -68,44 +70,54 @@ export function DirectorProposalOutlinePanel({ proposal }: { proposal: DirectorP
   );
 }
 
-export function DirectorProposalReviewPanel({ proposal }: { proposal: DirectorProposal }) {
+export function DirectorProposalReviewPanel({
+  proposal,
+  dialogueStatus,
+}: {
+  proposal: DirectorProposal;
+  dialogueStatus?: DirectorDialogueInspection | null;
+}) {
   const report = proposal.reviewReport;
-  if (!report) return null;
-  const reviewIssues = report.issues ?? [];
+  const reviewIssues = report?.issues ?? [];
   return (
     <>
-      <TraceBanner trace={report.skillTrace} />
-      <div className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-3 text-[12px] text-[var(--text-primary)] tabular-nums flex flex-wrap items-center justify-between gap-2">
-        <span>{report.summary}</span>
-        <span className="text-[11px] text-[var(--text-muted)]">
-          确认说话人 {report.confirmedSpeakerCount} · 待确认 {report.unconfirmedSpeakerCount}
-        </span>
-      </div>
-      {reviewIssues.length === 0 ? (
-        <div className="rounded-xl bg-[var(--accent-success-soft)] border border-[var(--accent-success-border)] p-4 text-[12px] text-[var(--accent-success-ink)] flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>审片通过：未发现漏段、关键节拍缺失或待确认说话人。</span>
-        </div>
-      ) : (
-        <div className="flex flex-col gap-2">
-          {reviewIssues.map((issue) => (
-            <div
-              key={issue.id}
-              className={`rounded-xl p-3 border text-[12px] flex flex-col gap-1 ${
-                issue.severity === "error"
-                  ? "bg-[var(--accent-danger-soft)] border-[var(--accent-danger-border)] text-[var(--accent-danger-text)]"
-                  : "bg-[var(--accent-amber-soft)] border-[var(--accent-amber-border)] text-[var(--accent-amber-ink)]"
-              }`}
-            >
-              <div className="flex items-center gap-1.5 font-semibold">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                <span>{issue.locationLabel}</span>
-              </div>
-              <div className="leading-snug">{issue.message}</div>
-              <div className="text-[11px] opacity-85">建议：{issue.suggestion}</div>
+      {dialogueStatus && <DirectorDialogueAdaptationPanel dialogueStatus={dialogueStatus} />}
+      {report && (
+        <>
+          <TraceBanner trace={report.skillTrace} />
+          <div className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-3 text-[12px] text-[var(--text-primary)] tabular-nums flex flex-wrap items-center justify-between gap-2">
+            <span>{report.summary}</span>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              确认说话人 {report.confirmedSpeakerCount} · 待确认 {report.unconfirmedSpeakerCount}
+            </span>
+          </div>
+          {reviewIssues.length === 0 ? (
+            <div className="rounded-xl bg-[var(--accent-success-soft)] border border-[var(--accent-success-border)] p-4 text-[12px] text-[var(--accent-success-ink)] flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>审片通过：未发现漏段、关键节拍缺失或待确认说话人。</span>
             </div>
-          ))}
-        </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {reviewIssues.map((issue) => (
+                <div
+                  key={issue.id}
+                  className={`rounded-xl p-3 border text-[12px] flex flex-col gap-1 ${
+                    issue.severity === "error"
+                      ? "bg-[var(--accent-danger-soft)] border-[var(--accent-danger-border)] text-[var(--accent-danger-text)]"
+                      : "bg-[var(--accent-amber-soft)] border-[var(--accent-amber-border)] text-[var(--accent-amber-ink)]"
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{issue.locationLabel}</span>
+                  </div>
+                  <div className="leading-snug">{issue.message}</div>
+                  <div className="text-[11px] opacity-85">建议：{issue.suggestion}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
       )}
     </>
   );

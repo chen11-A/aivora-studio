@@ -1,13 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  createWriteStream,
-  existsSync,
-  mkdirSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { createReadStream, linkSync, lstatSync, mkdirSync, unlinkSync, type BigIntStats } from "node:fs";
+import { open, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -123,19 +116,74 @@ async function verifyTempMp4WithFfprobe(
 ): Promise<void> {
   if (skipProbe) return;
   const ff = await probeFfmpegStatus();
-  if (ff.available && ff.ffprobePath) {
-    const { stdout } = await runMediaBinary(ff.ffprobePath, [
-      "-v",
-      "error",
-      "-show_streams",
-      "-of",
-      "json",
-      tmpPath,
-    ]);
-    const parsed = JSON.parse(stdout) as { streams?: Array<{ codec_type?: string }> };
-    if (!parsed.streams?.some((s) => s.codec_type === "video")) {
-      throw new Error(invalidStreamMessage ?? "下载的视频文件经 ffprobe 校验缺少有效视频流");
+  if (!ff.available || !ff.ffprobePath)
+    throw new Error(`回片未完成验流。${ff.message} 请恢复后查原单，勿重复提交。`);
+  const { stdout } = await runMediaBinary(ff.ffprobePath, [
+    "-v", "error", "-show_streams", "-of", "json", tmpPath,
+  ]);
+  const parsed = JSON.parse(stdout) as { streams?: Array<{ codec_type?: string }> };
+  if (!parsed.streams?.some((s) => s.codec_type === "video")) {
+    throw new Error(invalidStreamMessage ?? "下载的视频文件经 ffprobe 校验缺少有效视频流");
+  }
+}
+
+type VideoStage = {
+  projectDir: string;
+  skipProbe?: boolean;
+  invalidStreamMessage?: string;
+  signal?: AbortSignal;
+};
+
+function sameVideoFile(a: BigIntStats, b: BigIntStats): boolean {
+  return b.isFile() && a.dev === b.dev && a.ino === b.ino;
+}
+
+/** Link only to a free destination. A matching short filename never proves a cache hit. */
+async function stageVerifiedVideo(
+  input: VideoStage,
+  write: (file: FileHandle) => Promise<{ sha: string; size: number }>,
+): Promise<{ mediaPath: string; mediaSha256: string }> {
+  const assets = path.join(input.projectDir, "assets");
+  mkdirSync(assets, { recursive: true });
+  const tmp = path.join(assets, `.vid_${randomUUID()}.mp4`);
+  const file = await open(tmp, "wx", 0o600);
+  let owner: BigIntStats | undefined;
+  try {
+    owner = await file.stat({ bigint: true });
+    const { sha, size } = await write(file);
+    if (file.fd !== -1) await file.close();
+    const staged = lstatSync(tmp, { bigint: true });
+    if (!sameVideoFile(owner, staged) || staged.size !== BigInt(size))
+      throw new Error("回片暂存文件已变化，未入库。请查原单，勿重复提交。");
+    await verifyTempMp4WithFfprobe(tmp, input.skipProbe, input.invalidStreamMessage);
+    input.signal?.throwIfAborted();
+    const checked = lstatSync(tmp, { bigint: true });
+    if (!sameVideoFile(staged, checked) || staged.size !== checked.size || staged.mtimeNs !== checked.mtimeNs)
+      throw new Error("验流期间回片已变化，未入库。请查原单，勿重复提交。");
+    const name = `${sha.slice(0, 16)}.mp4`;
+    const target = path.join(assets, name);
+    try {
+      linkSync(tmp, target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST")
+        throw new Error("无法排他保存回片，请核对目录权限及硬链接支持后查原单，勿重复提交。");
     }
+    // Read back the actual destination on both first publication and reuse.
+    // Refuse a short, substituted or changing entry. Do not delete it or overwrite it.
+    const mismatch = "回片目标文件与下载内容不一致或已变化，未覆盖原文件。请核对素材并查原单，勿重复提交。";
+    const before = lstatSync(target, { bigint: true });
+    if (!before.isFile() || before.size !== staged.size) throw new Error(mismatch);
+    const digest = createHash("sha256");
+    for await (const chunk of createReadStream(target, { signal: input.signal })) digest.update(chunk);
+    const after = lstatSync(target, { bigint: true });
+    if (!sameVideoFile(before, after) || before.mtimeNs !== after.mtimeNs || before.size !== after.size ||
+        digest.digest("hex") !== sha) throw new Error(mismatch);
+    return { mediaPath: `assets/${name}`, mediaSha256: sha };
+  } finally {
+    if (file.fd !== -1) await file.close().catch(() => undefined);
+    try {
+      if (owner && sameVideoFile(owner, lstatSync(tmp, { bigint: true }))) unlinkSync(tmp);
+    } catch { /* Never unlink the destination or fail a verified result on staging cleanup. */ }
   }
 }
 
@@ -157,36 +205,10 @@ export async function saveAndVerifyMp4Bytes(input: {
   }
 
   const sha = createHash("sha256").update(input.bytes).digest("hex");
-  const assetsDir = path.join(input.projectDir, "assets");
-  mkdirSync(assetsDir, { recursive: true });
-  const fileName = `${sha.slice(0, 16)}.mp4`;
-  const target = path.join(assetsDir, fileName);
-
-  if (existsSync(target)) {
-    try {
-      if (statSync(target).size >= minBytes) {
-        return { mediaPath: `assets/${fileName}`, mediaSha256: sha };
-      }
-    } catch {
-      // Fall through to fresh temp write + verification
-    }
-  }
-
-  const tmpPath = path.join(assetsDir, `.vid_${randomUUID().slice(0, 8)}_${fileName}`);
-  try {
-    writeFileSync(tmpPath, input.bytes);
-    await verifyTempMp4WithFfprobe(tmpPath, input.skipProbe, input.invalidStreamMessage);
-    renameSync(tmpPath, target);
-  } catch (err) {
-    try {
-      if (existsSync(tmpPath)) rmSync(tmpPath, { force: true });
-    } catch {
-      // Ignore temp cleanup error
-    }
-    throw err;
-  }
-
-  return { mediaPath: `assets/${fileName}`, mediaSha256: sha };
+  return stageVerifiedVideo(input, async file => {
+    await file.writeFile(input.bytes);
+    return { sha, size: input.bytes.length };
+  });
 }
 
 /**
@@ -240,41 +262,22 @@ export async function downloadVerifiedRemoteMp4(
       });
     }
 
-    const assetsDir = path.join(input.projectDir, "assets");
-    mkdirSync(assetsDir, { recursive: true });
-    const tmpPath = path.join(assetsDir, `.stream_${randomUUID().slice(0, 10)}.mp4`);
-    const hash = createHash("sha256");
-    let byteCount = 0;
-
     try {
-      const nodeReadable = Readable.fromWeb(res.body as unknown as import("node:stream/web").ReadableStream);
-      nodeReadable.on("data", (chunk: Buffer | Uint8Array) => {
-        byteCount += chunk.byteLength;
-        hash.update(chunk);
+      return await stageVerifiedVideo(input, async file => {
+        const hash = createHash("sha256");
+        let byteCount = 0;
+        const nodeReadable = Readable.fromWeb(res.body as unknown as import("node:stream/web").ReadableStream);
+        nodeReadable.on("data", (chunk: Buffer | Uint8Array) => {
+          byteCount += chunk.byteLength;
+          hash.update(chunk);
+        });
+        await pipeline(nodeReadable, file.createWriteStream(), {
+          ...(input.signal ? { signal: input.signal } : {}),
+        });
+        if (byteCount < minBytes) throw new Error(input.emptyMessage ?? "下载的视频文件过小，疑似损坏");
+        return { sha: hash.digest("hex"), size: byteCount };
       });
-      await pipeline(nodeReadable, createWriteStream(tmpPath), {
-        ...(input.signal ? { signal: input.signal } : {}),
-      });
-
-      if (byteCount < minBytes) {
-        throw new Error(input.emptyMessage ?? "下载的视频文件过小，疑似损坏");
-      }
-      await verifyTempMp4WithFfprobe(tmpPath, input.skipProbe, input.invalidStreamMessage);
-      const sha = hash.digest("hex");
-      const fileName = `${sha.slice(0, 16)}.mp4`;
-      const target = path.join(assetsDir, fileName);
-      if (existsSync(target) && statSync(target).size >= minBytes) {
-        rmSync(tmpPath, { force: true });
-      } else {
-        renameSync(tmpPath, target);
-      }
-      return { mediaPath: `assets/${fileName}`, mediaSha256: sha };
     } catch (err) {
-      try {
-        if (existsSync(tmpPath)) rmSync(tmpPath, { force: true });
-      } catch {
-        // ignore temp cleanup failure
-      }
       lastStreamErr = err;
       if (input.signal?.aborted || attempt >= maxRetries || !isTransientPollOrGetError(err)) {
         throw err;

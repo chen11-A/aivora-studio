@@ -1,10 +1,11 @@
-import { Component, type ErrorInfo, type ReactNode } from "react";
-import { AlertTriangle, Check, Copy, Home, RotateCcw } from "lucide-react";
+import { Component, type ReactNode } from "react";
+import { AlertTriangle, Home, RotateCcw } from "lucide-react";
+import { AboutButton } from "../../features/about/AboutButton";
 import { useStudioStore } from "../../store/useStudioStore";
 
 type State = {
-  error: Error | null;
-  copied: boolean;
+  failed: boolean;
+  recoveryError: string | null;
 };
 
 /**
@@ -13,44 +14,30 @@ type State = {
  * project data remains untouched.
  */
 export class StudioErrorBoundary extends Component<{ children: ReactNode }, State> {
-  override state: State = { error: null, copied: false };
+  override state: State = { failed: false, recoveryError: null };
 
-  static getDerivedStateFromError(error: Error): Partial<State> {
-    return { error, copied: false };
-  }
-
-  override componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error("[StudioErrorBoundary]", error, info.componentStack);
+  static getDerivedStateFromError(): Partial<State> {
+    return { failed: true };
   }
 
   private handleRetry = () => {
-    this.setState({ error: null, copied: false });
+    this.setState({ failed: false, recoveryError: null });
   };
 
-  private handleReturnHome = () => {
-    useStudioStore.setState({
-      workspace: null,
-      activeEpisodeId: null,
-      activeShotId: null,
-      exportModalOpen: false,
-      modelCenterOpen: false,
-    });
-    this.setState({ error: null, copied: false });
-  };
-
-  private handleCopyError = () => {
-    const err = this.state.error;
-    if (!err) return;
-    const text = [err.name, err.message, err.stack].filter(Boolean).join("\n");
-    void navigator.clipboard?.writeText(text).then(
-      () => this.setState({ copied: true }),
-      () => undefined,
-    );
+  private handleReturnHome = async () => {
+    try {
+      if (!(await useStudioStore.getState().returnHome())) {
+        this.setState({ recoveryError: "仍有未保存的修改，请重试当前界面并恢复草稿。" });
+        return;
+      }
+      this.setState({ failed: false, recoveryError: null });
+    } catch {
+      this.setState({ recoveryError: "无法返回作品库，请重试当前界面。" });
+    }
   };
 
   override render() {
-    if (!this.state.error) return this.props.children;
-    const { error, copied } = this.state;
+    if (!this.state.failed) return this.props.children;
     return (
       <div
         data-testid="studio-error-boundary"
@@ -66,14 +53,12 @@ export class StudioErrorBoundary extends Component<{ children: ReactNode }, Stat
                 界面遇到意外异常
               </h1>
               <p className="text-[12px] text-[var(--text-secondary)] mt-1 leading-relaxed">
-                你的作品数据已安全保存在本地数据库中。你可以尝试恢复当前页面，或先返回作品库。
+                请重试当前页面。未完成保存的修改可能仍在内存中，返回作品库前会先检查保存状态。
               </p>
             </div>
           </div>
 
-          <div className="rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] px-3 py-2.5 text-[11px] text-[var(--text-muted)] break-words max-h-28 overflow-y-auto">
-            {error.message || "未知渲染异常"}
-          </div>
+          {this.state.recoveryError && <p role="alert">{this.state.recoveryError}</p>}
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
@@ -94,16 +79,7 @@ export class StudioErrorBoundary extends Component<{ children: ReactNode }, Stat
               <Home className="w-3.5 h-3.5" />
               <span>返回作品库</span>
             </button>
-            <button
-              type="button"
-              data-testid="error-boundary-copy"
-              onClick={this.handleCopyError}
-              className="btn-secondary px-2.5"
-              title="复制错误详情用于反馈排查"
-            >
-              {copied ? <Check className="w-3.5 h-3.5 text-[var(--accent-success-text)]" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copied ? "已复制" : "复制详情"}</span>
-            </button>
+            <AboutButton crash appVersion={useStudioStore.getState().appVersion} />
           </div>
         </div>
       </div>

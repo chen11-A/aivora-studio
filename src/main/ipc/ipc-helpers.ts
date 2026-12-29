@@ -5,6 +5,7 @@ import {
   type FileFilter,
   type IpcMainInvokeEvent,
 } from "electron";
+import { withTrackedActivity } from "./activity-tracker";
 
 export type AuthorizedIpcRegistrar = <Args extends unknown[], Result>(
   channel: string,
@@ -25,7 +26,7 @@ export function createAuthorizedIpcRegistrar(
     ipcMain.removeHandler(channel);
     ipcMain.handle(channel, (event, ...args) => {
       assertAuthorized(event);
-      return fn(...(args as Args));
+      return withTrackedActivity(() => fn(...(args as Args)));
     });
   };
 }

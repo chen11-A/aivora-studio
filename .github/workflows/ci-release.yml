@@ -14,7 +14,7 @@ permissions:
 jobs:
   windows-build-and-smoke:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       ELECTRON_NO_ATTACH_CONSOLE: "1"
@@ -65,11 +65,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          node scripts/p0-gate.mjs --source-only
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm typecheck
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm lint
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pnpm test
+          pnpm test --reporter=verbose
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify bundled CJK font and build Windows x64 NSIS installer (with bundled FFmpeg)
@@ -78,6 +80,12 @@ jobs:
           if (-not (Test-Path "resources\fonts\NotoSansCJK-Regular.ttc") -or -not (Test-Path "resources\fonts\OFL-1.1-LICENSE.txt")) {
             throw "缺少随包 SIL OFL 1.1 中文字体或授权文件"
           }
+          pnpm build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm check:p0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/p0-desktop-check.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm build:win
 
       - name: Verify installer output and compute SHA-256
@@ -183,7 +191,7 @@ jobs:
 
   linux-build-and-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
@@ -235,9 +243,10 @@ jobs:
 
       - name: Typecheck, lint, and unit tests (with real Linux FFmpeg)
         run: |
+          node scripts/p0-gate.mjs --source-only
           pnpm typecheck
           pnpm lint
-          pnpm test
+          pnpm test --reporter=verbose
 
       - name: Verify bundled CJK font and run layout audit
         run: |
@@ -245,6 +254,7 @@ jobs:
           test -s resources/fonts/NotoSansCJK-Regular.ttc
           test -s resources/fonts/OFL-1.1-LICENSE.txt
           pnpm build
+          pnpm check:p0
           pnpm audit:layout
 
       - name: Build Linux x64 AppImage & deb packages (with bundled FFmpeg)

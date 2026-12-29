@@ -1,4 +1,5 @@
 import { resolveEffectiveSpeechTake } from "./speech-selection";
+import { retakeReleaseIssue } from "./retake-release";
 import { effectiveEpisodeSubtitleCues, isEpisodeSubtitleTrackStale } from "./episode-subtitle-track";
 import { evaluateEpisodeScriptSyncStatus, SCRIPT_STALE_ISSUE_SHOT_ID } from "./script-sync";
 import { resolveShotSeamState } from "./shot-seam-helpers";
@@ -28,6 +29,10 @@ export function isAudioMediaPath(path: string | null | undefined): boolean {
   return hasExt(path, AUDIO_EXTS);
 }
 
+export function isRhythmPath(path: string | null | undefined): boolean {
+  return !!path && /(?:^|[\\/])rhythm-[a-f0-9]{20}-[1-9]\d*-[a-f0-9]{20}-[a-f0-9]{24}\.svg(?:[?#].*)?$/i.test(path);
+}
+
 export function isSvgPlaceholderPath(path: string | null | undefined): boolean {
   if (!path) return false;
   return path.startsWith("data:image/svg") || path.toLowerCase().endsWith(".svg");
@@ -40,7 +45,7 @@ export function isSvgPlaceholderPath(path: string | null | undefined): boolean {
  * NEVER silently promotes an unconfirmed candidate take.
  */
 export function resolveActiveVisualTake(shot: Shot, takes: Take[]): Take | null {
-  const shotTakes = takes.filter((t) => t.shotId === shot.id);
+  const shotTakes = takes.filter((t) => t.shotId === shot.id && !t.rejected && !isRhythmPath(t.mediaPath));
   if (shot.selectedVideoTakeId) {
     const video = shotTakes.find((t) => t.id === shot.selectedVideoTakeId && t.kind === "video");
     if (video) return video;
@@ -52,15 +57,24 @@ export function resolveActiveVisualTake(shot: Shot, takes: Take[]): Take | null 
   return null;
 }
 
+// A failed alternative belongs in the comparison basket. Only the active
+// picture prevents delivery, and remains available for comparison previews.
+export function failedDeliveryReview(visual: Take | null | undefined) {
+  const review = visual?.kind === "video" ? visual.candidateReview : undefined;
+  return Boolean(review?.blocked || review?.verdict?.marks.includes("fail"));
+}
+
+export const FAILED_DELIVERY_REVIEW = "已采用的视频需返修。请在 A/B 对比篮复审通过或换版，当前仍可导出试片。";
+
 /**
  * Preview / rough-cut visual take selector for Storyboard/Editor playback and preview-mode
- * rough-cut exports. Prefers the confirmed take, and falls back to candidates only for preview
- * so unconfirmed shots never block rough playback or preview exports.
+ * candidate review. Prefers the confirmed take, and falls back to candidates only for preview
+ * while export uses deliveryVisual and never silently includes ordinary candidates.
  */
 export function resolvePreviewVisualTake(shot: Shot, takes: Take[]): Take | null {
   const confirmed = resolveActiveVisualTake(shot, takes);
   if (confirmed) return confirmed;
-  const shotTakes = takes.filter((t) => t.shotId === shot.id);
+  const shotTakes = takes.filter((t) => t.shotId === shot.id && !t.rejected);
   const byLatest = (kind: "video" | "image") =>
     shotTakes
       .filter((t) => t.kind === kind)
@@ -141,6 +155,7 @@ export function resolveShotTrimWindow(
 export type ShotVisualFreshness = {
   state: "missing" | "stale" | "ready";
   label: string;
+  notice?: string;
 };
 
 /**
@@ -151,11 +166,15 @@ export function evaluateShotVisualStatus(
   shot: Shot,
   takes: Take[],
   assets: Asset[],
+  visualNotices?: ReadonlyMap<string, string>,
 ): ShotVisualFreshness {
   const take = resolveActiveVisualTake(shot, takes);
   if (!take) {
+    if (isRhythmPath(resolvePreviewVisualTake(shot, takes)?.mediaPath)) return { state: "missing", label: "节奏占位" };
     return { state: "missing", label: "缺画面" };
   }
+  const notice = visualNotices?.get(take.id);
+  if (notice) return { state: "stale", label: "视觉规范待复审", notice };
   const snap = (take.promptSnapshot ?? "").trim();
   const curPrompt = shot.visualPrompt.trim();
   if (curPrompt && snap && !snap.includes(curPrompt)) {
@@ -244,6 +263,7 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
   const targetEpId = episodeId ?? workspace.episodes[0]?.id ?? null;
   const epShots = targetEpId ? workspace.shots.filter((s) => s.episodeId === targetEpId).sort((a, b) => a.orderIndex - b.orderIndex) : [];
 
+  let hasUnconfirmedCandidate = false;
   let visualReadyCount = 0, realVideoCount = 0, realImageCount = 0, placeholderCount = 0, speechCount = 0, perShotSubtitleCount = 0;
   const missingVisualShots: Array<{ id: string; title: string }> = [];
   const formalBlockingIssues: EpisodeFormalBlockingIssue[] = [];
@@ -277,6 +297,7 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
       });
     }
     const confirmedVisual = resolveActiveVisualTake(shot, workspace.takes);
+    const release = retakeReleaseIssue(workspace.project.id, shot, workspace.takes, confirmedVisual);
     const previewVisual = resolvePreviewVisualTake(shot, workspace.takes);
     const effectiveSpeech = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets);
 
@@ -289,13 +310,24 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
       missingVisualShots.push({ id: shot.id, title: shot.title });
     }
 
-    if (!confirmedVisual) {
+    if (!confirmedVisual && !isRhythmPath(previewVisual?.mediaPath)) {
+      if (previewVisual) hasUnconfirmedCandidate = true;
       formalBlockingIssues.push({
         shotId: shot.id, shotIndex, shotTitle: shot.title,
         reason: previewVisual ? "尚未选定正式画面版本" : "缺少可用画面",
-        suggestion: previewVisual ? "前往分镜页点击采用确认画面版本（可先导出试片）" : "前往分镜页生成或导入画面",
+        suggestion: previewVisual ? "前往分镜页对比并采用画面，或添加节奏卡试片" : "前往分镜页生成或导入画面",
       });
-    } else if (isSvgPlaceholderPath(confirmedVisual.mediaPath)) {
+    } else if (release) {
+      formalBlockingIssues.push({
+        shotId: shot.id, shotIndex, shotTitle: shot.title,
+        reason: release, suggestion: "复查另批来源或换版。当前仍可导出试片。",
+      });
+    } else if (failedDeliveryReview(confirmedVisual)) {
+      formalBlockingIssues.push({
+        shotId: shot.id, shotIndex, shotTitle: shot.title,
+        reason: FAILED_DELIVERY_REVIEW, suggestion: "前往 A/B 对比篮查看未达标的节拍。",
+      });
+    } else if (isSvgPlaceholderPath(previewVisual?.mediaPath)) {
       formalBlockingIssues.push({
         shotId: shot.id, shotIndex, shotTitle: shot.title,
         reason: "仍为占位画板", suggestion: "前往分镜页生成或导入真实画面",
@@ -339,6 +371,8 @@ export function evaluateEpisodeExportReadiness(workspace: ProjectWorkspace, epis
     blockingReason = `有 ${missingVisualShots.length} 个镜头（如「${missingVisualShots[0]!.title}」）缺少可用画面，当前版本试片与正片均需先补齐或导入画面后再导出。`;
   }
 
+  if (!blockingReason && hasUnconfirmedCandidate)
+    blockingReason = "未采用的候选仅供审看，请先采用画面或添加节奏卡。";
   return {
     totalShots: epShots.length, totalDurationSec, visualReadyCount, realVideoCount, realImageCount,
     placeholderCount, speechCount, subtitleCount, subtitleMode, bgmAsset, missingVisualShots, formalBlockingIssues,

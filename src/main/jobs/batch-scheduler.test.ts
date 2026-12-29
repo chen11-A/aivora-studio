@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { evaluateShotSpeechStatus } from "../../shared/media-selection";
 import { OAuthManager } from "../auth/auth-manager";
 import { createSecretVault } from "../auth/secret-vault";
@@ -13,6 +13,7 @@ import { BatchJobScheduler } from "./batch-scheduler";
 import { GenerationJobQueue } from "./job-queue";
 
 const tempDirs: string[] = [];
+const stores: { projects: ProjectStore; globalConfig: GlobalConfigStore }[] = [];
 
 const mockVault = createSecretVault({
   isEncryptionAvailable: () => true,
@@ -22,6 +23,10 @@ const mockVault = createSecretVault({
 });
 
 afterEach(() => {
+  for (const { projects, globalConfig } of stores.splice(0)) {
+    projects.closeAll();
+    globalConfig.close();
+  }
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
@@ -31,6 +36,7 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    stores.push({ projects, globalConfig });
     const oauth = new OAuthManager(globalConfig, async () => undefined);
 
     const kling = globalConfig.saveProvider({
@@ -42,6 +48,7 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
       secondaryKey: "sk_1",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(kling.id, "catalog")!, kling.models)).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: null,
@@ -109,8 +116,6 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
     const newVidTake = videoTakes.find((t) => !t.isSelected);
     expect(newVidTake?.durationSec).toBeGreaterThanOrEqual(0.8);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("keeps confirmed reference and lockedRef=true untouched when generating new portrait candidates until user confirms (P1 regression)", async () => {
@@ -118,6 +123,7 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    stores.push({ projects, globalConfig });
     const oauth = new OAuthManager(globalConfig, async () => undefined);
     const imgProv = globalConfig.saveProvider({
       name: "Img",
@@ -127,6 +133,7 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
       apiKey: "sk-1",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(imgProv.id, "catalog")!, imgProv.models)).toBe(true);
     globalConfig.updateRouting({ script: null, image: { source: "provider", sourceId: imgProv.id, modelId: "gpt-image-1" }, video: null, tts: null });
 
     const demo = projects.openDemoProject();
@@ -167,8 +174,6 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
     expect(confirmed.mediaPath).toBe(newCandidatePath);
     expect(confirmed.lockedRef).toBe(true);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("flags speech takes as stale when dialogue or speaker voice changes, queues them in BatchJobScheduler, and warns in export preflight (P1 regression)", async () => {
@@ -176,6 +181,7 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    stores.push({ projects, globalConfig });
     const oauth = new OAuthManager(globalConfig, async () => undefined);
     const ttsProv = globalConfig.saveProvider({
       name: "TTS",
@@ -185,6 +191,7 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
       apiKey: "sk-tts",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(ttsProv.id, "catalog")!, ttsProv.models)).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: null,
@@ -281,22 +288,20 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
 
     // 4. Switch speaker character's voiceId -> status becomes "stale" again and batch queues it
     const speakerChar = wsRegen.assets.find((a) => a.kind === "character" && a.name === editedShot.speaker);
-    if (speakerChar) {
-      projects.updateAsset({ projectId: demo.project.id, assetId: speakerChar.id, voiceId: "zh_female_crisp" });
-      const wsVoiceChanged = projects.openProject(demo.project.id);
-      expect(
-        evaluateShotSpeechStatus(
-          wsVoiceChanged.shots.find((s) => s.id === dialogueShot.id)!,
-          wsVoiceChanged.takes,
-          wsVoiceChanged.assets,
-        ).state,
-      ).toBe("stale");
-      const planAfterVoice = scheduler.prepareBatchPlan({ projectId: demo.project.id, episodeId: epId, mode: "speech" });
-      expect(planAfterVoice.plans.some((p) => p.shotId === dialogueShot.id)).toBe(true);
-    }
+    if (!speakerChar) throw new Error(`示例缺少必需的对白角色：${editedShot.speaker}`);
+    const newVoice = speakerChar.voiceId === "zh_female_crisp" ? "zh_female_warm" : "zh_female_crisp";
+    projects.updateAsset({ projectId: demo.project.id, assetId: speakerChar.id, voiceId: newVoice });
+    const wsVoiceChanged = projects.openProject(demo.project.id);
+    expect(
+      evaluateShotSpeechStatus(
+        wsVoiceChanged.shots.find((s) => s.id === dialogueShot.id)!,
+        wsVoiceChanged.takes,
+        wsVoiceChanged.assets,
+      ).state,
+    ).toBe("stale");
+    const planAfterVoice = scheduler.prepareBatchPlan({ projectId: demo.project.id, episodeId: epId, mode: "speech" });
+    expect(planAfterVoice.plans.some((p) => p.shotId === dialogueShot.id)).toBe(true);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("BatchJobScheduler skips ready shots, runs missing shots incrementally, and pause stops queued dispatch", async () => {
@@ -304,6 +309,7 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    stores.push({ projects, globalConfig });
     const oauth = new OAuthManager(globalConfig, async () => undefined);
     const imgProv = globalConfig.saveProvider({
       name: "ImgBatch",
@@ -313,6 +319,7 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
       apiKey: "sk-b",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(imgProv.id, "catalog")!, imgProv.models)).toBe(true);
     globalConfig.updateRouting({ script: null, image: { source: "provider", sourceId: imgProv.id, modelId: "gpt-image-1" }, video: null, tts: null });
 
     const demo = projects.openDemoProject();
@@ -331,32 +338,42 @@ describe("v1.2.1 first-frame anchoring, confirmed-ref vs candidate separation, s
     projects.createShot({ projectId: demo.project.id, episodeId: epId, sceneId: demo.scenes[0]!.id });
     projects.createShot({ projectId: demo.project.id, episodeId: epId, sceneId: demo.scenes[0]!.id });
 
-    let fetchCount = 0;
-    const queue = new GenerationJobQueue(projects, globalConfig, oauth, async () => {
-      fetchCount += 1;
-      await new Promise((r) => setTimeout(r, 40));
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const methods: Array<string | undefined> = [];
+    const queue = new GenerationJobQueue(projects, globalConfig, oauth, async (_url, init) => {
+      methods.push(init?.method);
+      await held;
       return new Response(JSON.stringify({ data: [{ b64_json: tinyPng.toString("base64") }] }), { status: 200 });
     });
     const scheduler = new BatchJobScheduler(projects, queue);
 
-    const batchPlan = scheduler.prepareBatchPlan({ projectId: demo.project.id, episodeId: epId, mode: "image" });
+    const overview = scheduler.prepareBatchPlan({ projectId: demo.project.id, episodeId: epId, mode: "image" });
+    expect(overview.canRun).toBe(false);
+    expect(() => scheduler.startBatchRun(overview)).toThrow();
+    const batchPlan = scheduler.prepareBatchPlan({
+      projectId: overview.projectId, episodeId: overview.episodeId, mode: overview.mode,
+      shotIds: overview.plans.map(p => p.shotId),
+    });
     expect(batchPlan.canRun).toBe(true);
-    expect(batchPlan.skippedReadyCount).toBe(1);
+    expect(overview.skippedReadyCount).toBe(1);
     expect(batchPlan.plans).toHaveLength(4);
 
-    // Start batch (concurrency 2) and pause immediately -> remaining 2 queued items must NOT be dispatched
     scheduler.startBatchRun(batchPlan);
-    const pauseRes = scheduler.pause(demo.project.id);
-    expect(pauseRes.ok).toBe(true);
-
-    await new Promise((r) => setTimeout(r, 150));
+    try {
+      await vi.waitFor(() => expect(methods).toEqual(["POST", "POST"]), { timeout: 3000 });
+      expect(scheduler.getProgress(demo.project.id)?.items.map(i => i.status))
+        .toEqual(["running", "running", "queued", "queued"]);
+      expect(scheduler.pause(demo.project.id).ok).toBe(true);
+    } finally {
+      release();
+      await vi.waitFor(() => expect(scheduler.getProgress(demo.project.id)?.running).toBe(false), { timeout: 3000 });
+    }
     const snap = scheduler.getProgress(demo.project.id)!;
-    expect(snap.running).toBe(false);
     expect(snap.paused).toBe(true);
-    expect(fetchCount).toBeLessThanOrEqual(2);
-    expect(snap.items.some((i) => i.status === "paused")).toBe(true);
+    expect(methods).toEqual(["POST", "POST"]);
+    expect(snap.items.map(i => i.status)).toEqual(["succeeded", "succeeded", "paused", "paused"]);
+    expect(snap.pausedCount).toBe(2);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 });

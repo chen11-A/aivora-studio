@@ -1,5 +1,7 @@
+import { guardEpisodeEdit } from "../storage/frozen-edit";
+import { assertOrderEditable } from "../storage/order-permission";
 import { dialog, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { resolveShotTrimWindow } from "../../shared/media-selection";
 import type { EpisodeSubtitleCue } from "../../shared/types/domain";
@@ -9,7 +11,6 @@ import {
   type ExportFinishingPackInput,
   type ExportFinishingPackResponse,
   type HardwareEncoderProbeResult,
-  type ShotSplitRestoreSnapshot,
 } from "../../shared/types/v24-cinematics";
 import { importEpisodeSrtText } from "../media/episode-srt-import";
 import { probeFfmpegStatus } from "../media/ffmpeg-locator";
@@ -20,9 +21,9 @@ import type { ProjectStore } from "../storage/project-store";
 import {
   duplicateShotInDb,
   reorderEpisodeShotsInDb,
-  splitShotAtTimeInDb,
-  unsplitShotInDb,
 } from "../storage/shot-timeline-ops";
+import type { ManualSplitUndo } from "../../shared/types/v24-ipc";
+import { manualSplitBasis, splitWithJournal, unsplitWithJournal } from "../storage/manual-split-journal";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
 
 export function registerV24CinematicsIpc(deps: {
@@ -42,6 +43,7 @@ export function registerV24CinematicsIpc(deps: {
           const ep = db.get<{ id: string }>(`SELECT id FROM episodes WHERE id = ?`, input.episodeId);
           if (!ep) throw new Error("分集不存在");
           db.transaction(() => {
+            guardEpisodeEdit(db, input.projectId, input.episodeId);
             db.run(
               `UPDATE episodes SET color_grade_preset = ?, updated_at = ? WHERE id = ?`,
               preset,
@@ -70,6 +72,7 @@ export function registerV24CinematicsIpc(deps: {
     (input: { projectId: string; episodeId: string; orderedShotIds: string[] }) => {
       try {
         deps.projects.withProjectDb(input.projectId, (db) => {
+          assertOrderEditable(deps.projects.openProject(input.projectId), input.episodeId, input.orderedShotIds);
           reorderEpisodeShotsInDb(db, input);
         });
         return {
@@ -90,6 +93,7 @@ export function registerV24CinematicsIpc(deps: {
     V24_IPC_CHANNELS.SHOT_SPLIT,
     async (input: { projectId: string; shotId: string; splitOffsetSec: number }) => {
       try {
+        const basis = deps.projects.withProjectDb(input.projectId, db => manualSplitBasis(db, input));
         const speechActivityWindows = await detectShotLocalSpeechWindows(
           deps.projects,
           input.projectId,
@@ -97,7 +101,7 @@ export function registerV24CinematicsIpc(deps: {
           { skipIfHasExplicitCues: true },
         );
         const res = deps.projects.withProjectDb(input.projectId, (db) =>
-          splitShotAtTimeInDb(db, { ...input, speechActivityWindows }),
+          splitWithJournal(db, { ...input, speechActivityWindows }, basis),
         );
         return {
           ok: true,
@@ -126,10 +130,10 @@ export function registerV24CinematicsIpc(deps: {
       projectId: string;
       firstShotId: string;
       secondShotId: string;
-      snapshot: ShotSplitRestoreSnapshot;
+      snapshot: ManualSplitUndo["snapshot"];
     }) => {
       try {
-        deps.projects.withProjectDb(input.projectId, (db) => unsplitShotInDb(db, input));
+        deps.projects.withProjectDb(input.projectId, (db) => unsplitWithJournal(db, input));
         return {
           ok: true,
           workspace: deps.projects.openProject(input.projectId),
@@ -290,6 +294,7 @@ export function registerV24CinematicsIpc(deps: {
         const now = new Date().toISOString();
         deps.projects.withProjectDb(input.projectId, (db) => {
           db.transaction(() => {
+            guardEpisodeEdit(db, input.projectId, input.episodeId);
             if (input.subtitleCues !== undefined) {
               db.run(
                 `UPDATE episodes SET subtitle_cues_json = ?, updated_at = ? WHERE id = ?`,
@@ -326,12 +331,7 @@ export function registerV24CinematicsIpc(deps: {
     async (): Promise<HardwareEncoderProbeResult> => {
       const ff = await probeFfmpegStatus();
       if (!ff.available || !ff.ffmpegPath) {
-        return {
-          availableEncoders: ["libx264"],
-          selectedAutoEncoder: "libx264",
-          label: "CPU 确定性软编（libx264）",
-          probedAt: new Date().toISOString(),
-        };
+        throw new Error(ff.message || "未找到配套媒体工具，不能确认编码器。");
       }
       return probeHardwareEncoders(ff.ffmpegPath);
     },
@@ -348,8 +348,8 @@ export function registerV24CinematicsIpc(deps: {
         const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
         const safeEp = (ep?.title ?? "episode").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 32);
         const targetDir = path.join(projectDir, "exports", `finishing-${safeEp}-${stamp}`);
-        mkdirSync(targetDir, { recursive: true });
         const pack = await exportStandardFinishingPack({
+          projects: deps.projects,
           workspace,
           projectDir,
           episodeId: input.episodeId,

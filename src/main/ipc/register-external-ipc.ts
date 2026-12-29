@@ -1,9 +1,9 @@
+import { TailSelectionSchema } from "../../shared/tail-edit";
 import { app, dialog, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import path from "node:path";
 import { GEMINI_DIRECTOR_WEB_URL } from "../../shared/director-web-handoff";
-import { IPC_CHANNELS } from "../../shared/ipc-contract";
+import { type AivoraDesktopApi, IPC_CHANNELS } from "../../shared/ipc-contract";
 import type { ExternalDropCommitInput } from "../../shared/types/external-pack";
-import type { OAuthProviderId } from "../../shared/types/provider";
 import { listBuiltinBgmTracks } from "../media/builtin-audio";
 import { DownloadFolderWatcher, getDefaultDownloadsDir } from "../media/download-watcher";
 import {
@@ -19,7 +19,6 @@ import {
   autoPlanEpisodeBgmCues,
   saveEpisodeBgmCues,
 } from "../storage/bgm-cues-store";
-import type { OAuthManager } from "../auth/auth-manager";
 import type { GlobalConfigStore } from "../storage/global-store";
 import type { ProjectStore } from "../storage/project-store";
 import { createAuthorizedIpcRegistrar } from "./ipc-helpers";
@@ -32,9 +31,9 @@ const ALLOWED_EXTERNAL_HOSTS = new Set([
 ]);
 
 export type ExternalIpcDeps = {
+  nativeVideoPacks?: import("../media/confirmed-video-pack").ConfirmedVideoPacks;
   projects: ProjectStore;
   globalConfig: GlobalConfigStore;
-  oauth?: OAuthManager;
   getWindow: () => BrowserWindow | null;
   allowedRevealPaths: Set<string>;
   assertAuthorized: (event: IpcMainInvokeEvent) => void;
@@ -45,10 +44,10 @@ let activeDownloadWatcher: DownloadFolderWatcher | null = null;
 let watchedProjectId: string | null = null;
 const lastExportedDropDirByEpisode = new Map<string, string>();
 
-export function getActiveDownloadWatchSnapshot(): { enabled: boolean; folderDir: string } {
+export function getActiveDownloadWatchSnapshot(projectId?: string): { enabled: boolean; folderDir: string } {
   const st = activeDownloadWatcher?.getState();
   return {
-    enabled: Boolean(st?.enabled),
+    enabled: Boolean(st?.enabled && (!projectId || !watchedProjectId || projectId === watchedProjectId)),
     folderDir: st?.folderDir ?? getDefaultDownloadsDir(),
   };
 }
@@ -69,13 +68,24 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
   }
 
   stopDownloadFolderWatcher();
+  const dataDir = app.getPath("userData");
+  if (dataDir) deps.nativeVideoPacks?.configureNotes(path.join(dataDir,"app-data","flow-tasks"));
+  if (dataDir) globalExternalReturnInbox.attach(path.join(dataDir, "app-data", "external-inbox.db"));
   activeDownloadWatcher = new DownloadFolderWatcher(
     defaultDownloads,
     (event) => {
-      globalExternalReturnInbox.enqueueDetectedDownload(event);
+      let inboxItemId: string;
+      try {
+        inboxItemId = globalExternalReturnInbox.enqueueDetectedDownload(event, watchedProjectId);
+      } catch (error) {
+        activeDownloadWatcher?.stop();
+        console.error("外采收件箱保存失败，已暂停监听", error);
+        dialog.showErrorBox("外采收件箱已暂停", "下载文件仍保留在原目录。请检查磁盘空间和权限，再手动导入回片。");
+        return;
+      }
       const w = deps.getWindow();
       if (w && !w.isDestroyed()) {
-        w.webContents.send(IPC_CHANNELS.EXTERNAL_DOWNLOAD_EVENT, event);
+        w.webContents.send(IPC_CHANNELS.EXTERNAL_DOWNLOAD_EVENT, { ...event, inboxItemId });
       }
     },
     (sha256) => {
@@ -88,7 +98,10 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
       }
     },
   );
-  app.once("before-quit", () => stopDownloadFolderWatcher());
+  app.once("before-quit", () => {
+    stopDownloadFolderWatcher();
+    globalExternalReturnInbox.close();
+  });
 
   handle(IPC_CHANNELS.GET_DOWNLOAD_WATCH_STATE, () =>
     activeDownloadWatcher?.getState() ?? {
@@ -106,7 +119,6 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
       pickFolder?: boolean;
       projectId?: string;
     }) => {
-      if (input.projectId) watchedProjectId = input.projectId;
       let folderDir = input.folderDir;
       if (input.pickFolder) {
         const win = deps.getWindow();
@@ -116,10 +128,15 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
             defaultPath: activeDownloadWatcher?.getState().folderDir || defaultDownloads,
             properties: ["openDirectory"],
           });
-          if (!chosen.canceled && chosen.filePaths[0]) {
+          if (chosen.canceled) return activeDownloadWatcher!.getState();
+          if (chosen.filePaths[0]) {
             folderDir = chosen.filePaths[0];
           }
         }
+      }
+      if (input.projectId && input.projectId !== watchedProjectId) {
+        activeDownloadWatcher?.stop();
+        watchedProjectId = input.projectId;
       }
       return (
         activeDownloadWatcher?.configure({ enabled: input.enabled, folderDir }) ?? {
@@ -145,48 +162,73 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
     }
   });
 
+  const refreshes = new Map<string, symbol>();
   handle(IPC_CHANNELS.FETCH_PROVIDER_MODELS, async (providerId: string) => {
-    const creds = deps.globalConfig.getProviderCredentials(providerId);
+    const creds = deps.globalConfig.getProviderCredentials(providerId, "catalog");
     if (!creds) {
       return { ok: false, models: [], message: "找不到指定厂家配置" };
     }
+    const request = Symbol();
+    refreshes.set(providerId, request);
     const res = await fetchRemoteProviderModels(
       {
         protocol: creds.view.protocol,
+        purpose: creds.view.purpose,
         baseUrl: creds.view.baseUrl,
         apiKey: creds.apiKey,
       },
       deps.fetcher,
     );
-    if (res.ok && res.models.length > 0) {
-      deps.globalConfig.saveProvider({
-        id: creds.view.id,
-        name: creds.view.name,
-        protocol: creds.view.protocol,
-        baseUrl: creds.view.baseUrl,
-        models: res.models,
-        enabled: creds.view.enabled,
-      });
+    if (refreshes.get(providerId) !== request) return { ok: false, models: [], message: "已忽略较早的目录请求。" };
+    refreshes.delete(providerId);
+    if (!deps.globalConfig.saveProviderModelsIfUnchanged(creds, res.ok ? res.models : [], res.ok ? res.voiceIds : undefined)) {
+      return { ok: false, models: [], message: "连接配置已更改，已忽略旧目录，请重新刷新。" };
     }
     return res;
   });
 
-  handle(IPC_CHANNELS.FETCH_OAUTH_MODELS, async (providerId: OAuthProviderId) => {
-    if (!deps.oauth) {
-      return { ok: false, models: [], message: "账号授权服务不可用" };
-    }
-    return await deps.oauth.refreshAccountModels(providerId);
-  });
-
   handle(
     IPC_CHANNELS.UPDATE_OAUTH_MODELS,
-    (input: { providerId: OAuthProviderId; models: string[] }) =>
-      deps.globalConfig.updateOAuthModels(input.providerId, input.models),
+    () => { throw new Error("账号模型仅可通过已授权目录刷新。"); },
   );
 
   handle(
     IPC_CHANNELS.EXPORT_EXTERNAL_PACK,
-    async (input: { projectId: string; episodeId: string; targetDir?: string }) => {
+    async (input: Parameters<AivoraDesktopApi["exportExternalShotPack"]>[0]) => {
+      const native = "confirmedVideoPlan" in input;
+      if (native && (!input.confirmedVideoPlan || input.targetDir !== undefined || !deps.nativeVideoPacks)) {
+        return { ok: false, message: "请从单镜确认页重新选择导出目录" };
+      }
+      if ("flowNotes" in input) {
+        if (!deps.nativeVideoPacks || native || input.targetDir!==undefined || input.tailRepair || !input.flowNotes)
+          return {ok:false,message:"核对记录不能同时导出。"};
+        try {return deps.nativeVideoPacks.reviewTasks(input.projectId,input.episodeId,input.flowNotes);}
+        catch {return {ok:false,message:"无法读取或更新，请检查标识、任务和输出编号，重新读取最新版本。"};}
+      }
+      let tail;
+      if (input.tailRepair !== undefined) {
+        const parsed=TailSelectionSchema.safeParse(input.tailRepair);
+        const win=deps.getWindow();
+        if (!native || !input.confirmedVideoPlan?.flowExportOnly || !parsed.success || !win)
+          return {ok:false,message:"请从本地 Flow 入口选择补拍。"};
+        const request=parsed.data;
+        tail=request;
+        if (!request.reviewId) {
+          const pick=await dialog.showOpenDialog(win,{
+            title:"选择末两拍的同机位目标尾帧",properties:["openFile"],filters:[{name:"目标尾帧",extensions:["png"]}],
+          });
+          if (pick.canceled || !pick.filePaths[0]) return {ok:false,message:"已取消局部预览。"};
+          try {
+            return await deps.nativeVideoPacks!.previewTail(input.projectId,input.episodeId,input.confirmedVideoPlan,{
+              side:request.side,flowSec:request.flowSec,takeId:request.takeId,sourceSha:request.sourceSha,
+              edit:request.edit,calibrationSha:request.calibrationSha,lastPath:pick.filePaths[0],
+            });
+          } catch(e) {
+            return {ok:false,message:e instanceof Error && /^[\u4e00-\u9fff]/.test(e.message) ?
+              e.message : "无法预览末段，请核对本地素材。"};
+          }
+        }
+      }
       let targetDir = input.targetDir;
       if (!targetDir) {
         const win = deps.getWindow();
@@ -199,6 +241,11 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
           return { ok: false, message: "已取消导出外采包" };
         }
         targetDir = chosen.filePaths[0];
+      }
+      if (native) {
+        const result = await deps.nativeVideoPacks!.save(input.projectId, input.episodeId, input.confirmedVideoPlan!, targetDir, tail);
+        if (result.ok && result.outputDir) deps.allowedRevealPaths.add(path.resolve(result.outputDir));
+        return result;
       }
       const ws = deps.projects.openProject(input.projectId);
       const dir = deps.projects.resolveProjectDir(input.projectId);
@@ -269,7 +316,7 @@ export function registerExternalAndModelExtraIpc(deps: ExternalIpcDeps): void {
 
   handle(
     IPC_CHANNELS.GENERATE_PROJECT_BGM,
-    async (input: { projectId: string; prompt: string }) =>
+    async (input: Parameters<AivoraDesktopApi["generateProjectBgm"]>[0]) =>
       generateProjectBgmWithBudget(
         { projects: deps.projects, globalConfig: deps.globalConfig, fetcher: deps.fetcher },
         input,

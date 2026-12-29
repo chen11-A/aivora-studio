@@ -9,14 +9,16 @@ import { ProjectStore } from "../storage/project-store";
 import { getProjectBudgetSummary, setProjectBudgetCap } from "./budget-ledger";
 
 const tempDirs: string[] = [];
+const closeStores: Array<() => void> = [];
 
 const mockVault = {
   isAvailable: () => true,
   encryptToBase64: (plain: string) => Buffer.from(plain, "utf8").toString("base64"),
-  decryptFromBase64: (b64: string) => Buffer.from(b64, "utf8").toString("base64"),
+  decryptFromBase64: (b64: string) => Buffer.from(b64, "base64").toString("utf8"),
 };
 
 afterEach(() => {
+  while (closeStores.length) closeStores.pop()!();
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
@@ -25,7 +27,9 @@ describe("F16 Paid Text Service: Director split (single & multi-scene) and Actio
     const base = mkdtempSync(path.join(tmpdir(), "aivora-director-budget-"));
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
+    closeStores.push(() => projects.closeAll());
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    closeStores.push(() => globalConfig.close());
     const oauth = new OAuthManager(globalConfig, async () => undefined);
 
     const gemProv = globalConfig.saveProvider({
@@ -36,6 +40,8 @@ describe("F16 Paid Text Service: Director split (single & multi-scene) and Actio
       apiKey: "AIza-director-budget",
       enabled: true,
     });
+    const catalog = globalConfig.getProviderCredentials(gemProv.id, "catalog")!;
+    expect(globalConfig.saveProviderModelsIfUnchanged(catalog, gemProv.models)).toBe(true);
     globalConfig.updateRouting({
       script: { source: "provider", sourceId: gemProv.id, modelId: "gemini-2.5-pro" },
       image: null,
@@ -142,9 +148,9 @@ describe("F16 Paid Text Service: Director split (single & multi-scene) and Actio
     expect(multiBlocked.message).toContain("3 次");
     expect(fetchCount).toBe(0);
 
-    // 3. Raise cap to 30 cents: multi-scene split (3 calls, 8192 cap) + action polish (1 call, 2048 cap) succeed!
-    // Actual usage per call = 600 in + (500 out + 400 thought) => ~0.99c => 1c each (4c total vs 30c pre-reserved)!
-    projects.withProjectDb(ws.project.id, (db) => setProjectBudgetCap(db, ws.project.id, 30));
+    // 3. Raise cap to 31 cents to cover worst-case scene memory and output before any request.
+    // Actual usage per call = 600 in + (500 out + 400 thought) => ~0.99c => 1c each.
+    projects.withProjectDb(ws.project.id, (db) => setProjectBudgetCap(db, ws.project.id, 31));
     const multiOk = await director.proposeSplit({
       projectId: ws.project.id,
       episodeId: epId,
@@ -162,7 +168,7 @@ describe("F16 Paid Text Service: Director split (single & multi-scene) and Actio
       const sum = getProjectBudgetSummary(db, ws.project.id);
       expect(sum.settledCents).toBe(0); // Never fakes provider invoice
       expect(sum.estimatedSettledCents).toBe(4); // Reconciled down from pre-reserved 30c to actual-usage 4c!
-      expect(sum.remainingCents).toBe(26);
+      expect(sum.remainingCents).toBe(27);
       const rows = db.all<{ kind: string; status: string; note: string }>(
         `SELECT kind, status, note FROM budget_ledger WHERE project_id = ?`,
         ws.project.id,
@@ -187,7 +193,7 @@ describe("F16 Paid Text Service: Director split (single & multi-scene) and Actio
     projects.withProjectDb(ws.project.id, (db) => {
       const sum = getProjectBudgetSummary(db, ws.project.id);
       expect(sum.estimatedSettledCents).toBe(29); // 4c + 25c
-      expect(sum.remainingCents).toBe(1);
+      expect(sum.remainingCents).toBe(2);
     });
 
     const blockedAfterRealUsage = await director.proposeActionPolish({ projectId: ws.project.id, shotId });
@@ -250,7 +256,5 @@ describe("F16 Paid Text Service: Director split (single & multi-scene) and Actio
     expect(retryBlocked.message).toContain("UNKNOWN");
     expect(ambiguousCalls).toBe(1);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 });

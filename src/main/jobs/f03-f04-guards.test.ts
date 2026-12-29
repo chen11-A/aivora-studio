@@ -9,6 +9,7 @@ import { ProjectStore } from "../storage/project-store";
 import { GenerationJobQueue } from "./job-queue";
 
 const tempDirs: string[] = [];
+const closeStores: Array<() => void> = [];
 
 const mockVault = {
   isAvailable: () => true,
@@ -31,12 +32,14 @@ const TINY_WEBP = Buffer.from([
 ]);
 
 afterEach(() => {
+  while (closeStores.length) closeStores.pop()!();
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
 function setupImageAndVideoProviders(base: string) {
   const projects = new ProjectStore(path.join(base, "ws"));
   const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+  closeStores.push(() => { projects.closeAll(); globalConfig.close(); });
   const oauth = new OAuthManager(globalConfig, async () => undefined);
   const imgProv = globalConfig.saveProvider({
     name: "OpenAI Image",
@@ -62,6 +65,11 @@ function setupImageAndVideoProviders(base: string) {
     apiKey: "sk-tts",
     enabled: true,
   });
+  for (const saved of [imgProv, gemProv, ttsProv]) {
+    const catalog = globalConfig.getProviderCredentials(saved.id, "catalog");
+    expect(catalog).toBeTruthy();
+    expect(globalConfig.saveProviderModelsIfUnchanged(catalog!, saved.models)).toBe(true);
+  }
   globalConfig.updateRouting({
     script: null,
     image: { source: "provider", sourceId: imgProv.id, modelId: "gpt-image-1" },
@@ -181,8 +189,6 @@ describe("F03 grounded reference injection & F04 adapter/candidate safety guards
     await expect(queue.confirmAndRun(blockedPlan)).rejects.toThrow("尚未锁定");
     expect(requests.length).toBe(reqCountBefore);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("F04: never downgrades /images/edits 404/405/501 to /images/generations, preserves JPEG/WebP MIME & order, and blocks retired models with 0 network calls", async () => {
@@ -285,8 +291,6 @@ describe("F03 grounded reference injection & F04 adapter/candidate safety guards
     await expect(spyQueue.confirmAndRun(retiredPlan)).rejects.toThrow("停服/退役");
     expect(netCalls).toBe(0);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("F04: new image/speech generations and image imports NEVER overwrite confirmed takes or clear selectedVideoTakeId", async () => {
@@ -365,11 +369,9 @@ describe("F03 grounded reference injection & F04 adapter/candidate safety guards
     expect(newImgCandidates.length).toBeGreaterThanOrEqual(2);
     expect(newSpCandidates).toHaveLength(1);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
-  it("auto-adopts first speech take on an unvoiced shot while keeping subsequent speech generations as candidates", async () => {
+  it("keeps first speech as candidate and protects explicit adoption during regeneration", async () => {
     const base = mkdtempSync(path.join(tmpdir(), "aivora-first-speech-"));
     tempDirs.push(base);
     const { projects, globalConfig, oauth } = setupImageAndVideoProviders(base);
@@ -394,15 +396,16 @@ describe("F03 grounded reference injection & F04 adapter/candidate safety guards
     const mockFetch: typeof fetch = async () => new Response(wavBytes, { status: 200 });
     const queue = new GenerationJobQueue(projects, globalConfig, oauth, mockFetch, 1, 1);
 
-    // 1st speech generation on unvoiced shot -> auto-adopted (selectedSpeechTakeId !== null, v1 isSelected)
+    // Even the first response is a candidate until the author adopts it.
     const plan1 = queue.preparePlan({ projectId: ws0.project.id, shotId: shot.id, kind: "speech" });
     expect((await queue.confirmAndRun(plan1)).ok).toBe(true);
     const wsAfter1 = projects.openProject(ws0.project.id);
     const shotAfter1 = wsAfter1.shots.find((s) => s.id === shot.id)!;
     const spTakes1 = wsAfter1.takes.filter((t) => t.shotId === shot.id && t.kind === "speech");
     expect(spTakes1).toHaveLength(1);
-    expect(spTakes1[0]?.isSelected).toBe(true);
-    expect(shotAfter1.selectedSpeechTakeId).toBe(spTakes1[0]?.id);
+    expect(spTakes1[0]?.isSelected).toBe(false);
+    expect(shotAfter1.selectedSpeechTakeId).toBeNull();
+    projects.selectTake({ projectId: ws0.project.id, shotId: shot.id, kind: "speech", takeId: spTakes1[0]!.id });
 
     // 2nd speech generation (e.g. re-rolling speech take) -> keeps v1 adopted, saves v2 as candidate
     projects.updateShot({ projectId: ws0.project.id, shotId: shot.id, dialogue: "渡船马上起锚，你还不走吗？" });
@@ -415,8 +418,6 @@ describe("F03 grounded reference injection & F04 adapter/candidate safety guards
     expect(shotAfter2.selectedSpeechTakeId).toBe(spTakes1[0]?.id);
     expect(spTakes2.find((t) => t.versionNumber === 2)?.isSelected).toBe(false);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 });
 

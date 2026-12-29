@@ -1,0 +1,40 @@
+{
+  "version": "3.3.0-rc.2",
+  "commit": "f55645ec8fed903ec36ec34addbe219e6d080122",
+  "platform": "win32",
+  "arch": "x64",
+  "channel": "internal-rc",
+  "signing": "unsigned",
+  "srcTree": "5d749ed8e0b549ae1935f4e2b8ad5dbb73650265",
+  "gitTree": "e65326b44c5eeaf41fe1ae1614c9910ebf9afc24",
+  "osRelease": "10.0.26200",
+  "node": "v24.13.1",
+  "electron": "36.9.5",
+  "builder": "26.18.0",
+  "vite": "3.1.0",
+  "artifacts": {
+    "AIVORA-Studio-Setup-3.3.0-rc.2-win-x64.exe": {
+      "bytes": 232208212,
+      "sha256": "ba0c60dbf307ff2a74eeed8685f6b61481fd4f647a28ca524d91d3d987184072"
+    },
+    "win-unpacked/AIVORA Studio.exe": {
+      "bytes": 202705408,
+      "sha256": "c43201da6f49ae4474e279d4770df4a95f22dcb3af3694638e68db496dd4bd3a"
+    },
+    "win-unpacked/resources/app.asar": {
+      "bytes": 17344516,
+      "sha256": "b051740ec328181f2708d10718cf4cb9ef0a93bac1a60e024562a56fbc15e490"
+    },
+    "win-unpacked/resources/RELEASE.json": {
+      "bytes": 11670,
+      "sha256": "0d7a7744fbc4d39ef8050e62c43ac29d3ff0e4b4c8f7113c8d302d63859225fd"
+    }
+  },
+  "frozenAt": "2026-12-26T13:33:36.926Z",
+  "payloadCheck": {
+    "files": 37,
+    "dirs": 7,
+    "default_app.asar": false,
+    "installerExecuted": false
+  }
+}

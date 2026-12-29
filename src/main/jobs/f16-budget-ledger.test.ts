@@ -17,8 +17,10 @@ import {
 } from "./budget-ledger";
 import { GenerationJobQueue } from "./job-queue";
 import { generateProjectBgmWithBudget } from "./paid-bgm-service";
+import { prepareAuxiliaryAction } from "./auxiliary-approval";
 
 const tempDirs: string[] = [];
+const closeStores: Array<() => void> = [];
 
 const mockVault = {
   isAvailable: () => true,
@@ -27,6 +29,7 @@ const mockVault = {
 };
 
 afterEach(() => {
+  while (closeStores.length) closeStores.pop()!();
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
@@ -35,6 +38,7 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
     const base = mkdtempSync(path.join(tmpdir(), "aivora-f16-cap-"));
     tempDirs.push(base);
     const store = new ProjectStore(path.join(base, "ws"));
+    closeStores.push(() => store.closeAll());
     const ws = store.createProject({ name: "预算账本测试", aspectRatio: "16:9" });
     const dbPath = path.join(ws.dirPath, "project.db");
 
@@ -149,7 +153,6 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
       });
     } finally {
       window2Db.close();
-      store.closeAll();
     }
   });
 
@@ -157,7 +160,9 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
     const base = mkdtempSync(path.join(tmpdir(), "aivora-f16-crash-"));
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
+    closeStores.push(() => projects.closeAll());
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    closeStores.push(() => globalConfig.close());
     const oauth = new OAuthManager(globalConfig, async () => undefined);
     const ws = projects.createProject({ name: "崩溃恢复矩阵", aspectRatio: "16:9" });
     const epId = ws.episodes[0]!.id;
@@ -238,6 +243,8 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
       apiKey: "sk-1",
       enabled: true,
     });
+    const catalog = globalConfig.getProviderCredentials(imgProv.id, "catalog")!;
+    expect(globalConfig.saveProviderModelsIfUnchanged(catalog, imgProv.models)).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: { source: "provider", sourceId: imgProv.id, modelId: "gpt-image-1" },
@@ -261,8 +268,6 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
     await expect(queue.confirmAndRun(plan)).rejects.toThrow("预算上限拦截");
     expect(netCalls).toBe(0);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("differentiates video pricing by model & resolution, separates estimated vs actual settlement, routes Lyria BGM through budget ledger with dual-window lock, and holds UNKNOWN when local save fails after remote success", async () => {
@@ -276,10 +281,12 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
     const base = mkdtempSync(path.join(tmpdir(), "aivora-f16-audit1-"));
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
+    closeStores.push(() => projects.closeAll());
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    closeStores.push(() => globalConfig.close());
     const ws = projects.createProject({ name: "配乐与实付诚实账本", aspectRatio: "16:9" });
 
-    globalConfig.saveProvider({
+    const bgmProvider = globalConfig.saveProvider({
       name: "Gemini Official",
       protocol: "gemini-official",
       baseUrl: "https://generativelanguage.googleapis.com",
@@ -287,6 +294,9 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
       apiKey: "AIza-test-lyria",
       enabled: true,
     });
+
+    const catalog = globalConfig.getProviderCredentials(bgmProvider.id, "catalog")!;
+    expect(globalConfig.saveProviderModelsIfUnchanged(catalog, bgmProvider.models)).toBe(true);
 
     // 2. Estimated vs actual settlement honesty
     projects.withProjectDb(ws.project.id, (db) => {
@@ -338,14 +348,19 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
       return { mediaPath: "assets/lyria_test.wav", mediaSha256: "sha_lyria_wav" };
     };
 
+    const approve = (prompt: string) => {
+      const request = { projectId: ws.project.id, providerId: bgmProvider.id, modelId: "lyria-3.5", prompt };
+      const { approvalId } = prepareAuxiliaryAction(projects, globalConfig, { kind: "music", ...request });
+      return { ...request, approvalId };
+    };
     const p1 = generateProjectBgmWithBudget(
       { projects, globalConfig, musicRunner: slowRunner },
-      { projectId: ws.project.id, prompt: "古风笛声夜景" },
+      approve("古风笛声夜景"),
     );
     // Second concurrent confirm with same prompt (e.g., second window) must be rejected atomically
     const p2 = generateProjectBgmWithBudget(
       { projects, globalConfig, musicRunner: slowRunner },
-      { projectId: ws.project.id, prompt: "古风笛声夜景" },
+      approve("古风笛声夜景"),
     );
     const res2 = await p2;
     expect(res2.ok).toBe(false);
@@ -374,7 +389,7 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
     });
     const retryBlocked = await generateProjectBgmWithBudget(
       { projects, globalConfig, musicRunner: slowRunner },
-      { projectId: ws.project.id, prompt: "古风笛声夜景" },
+      approve("古风笛声夜景"),
     );
     expect(retryBlocked.ok).toBe(false);
     expect(retryBlocked.message).toContain("UNKNOWN");
@@ -383,21 +398,21 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
     // Budget cap (4 cents remaining < 10 cents Lyria quote) blocks new prompt with 0 network calls!
     const overCap = await generateProjectBgmWithBudget(
       { projects, globalConfig, musicRunner: slowRunner },
-      { projectId: ws.project.id, prompt: "全新激昂战鼓" },
+      approve("全新激昂战鼓"),
     );
     expect(overCap.ok).toBe(false);
     expect(overCap.message).toContain("预算上限拦截");
     expect(bgmCalls).toBe(1);
 
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("FIX-03: marks post-dispatch ECONNRESET/AbortError as UNKNOWN + unknown_hold (never releasing budget) and reconciles orphan running jobs alongside budget_ledger", async () => {
     const base = mkdtempSync(path.join(tmpdir(), "aivora-fix03-"));
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
+    closeStores.push(() => projects.closeAll());
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    closeStores.push(() => globalConfig.close());
     const oauth = new OAuthManager(globalConfig, async () => undefined);
     const ws = projects.createProject({ name: "FIX03网络中断测试", aspectRatio: "16:9" });
     const shotId = ws.shots[0]!.id;
@@ -410,6 +425,8 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
       apiKey: "sk-fix03",
       enabled: true,
     });
+    const catalog = globalConfig.getProviderCredentials(imgProv.id, "catalog")!;
+    expect(globalConfig.saveProviderModelsIfUnchanged(catalog, imgProv.models)).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: { source: "provider", sourceId: imgProv.id, modelId: "gpt-image-1" },
@@ -489,7 +506,5 @@ describe("F16 atomic budget ledger, full-DB pending guard, and A/B/C crash recov
       expect(matrix.some((m) => m.jobId === "job_orphan_unsent" && m.action === "resumable_if_zero_drift")).toBe(true);
     });
 
-    projects.closeAll();
-    globalConfig.close();
   });
 });

@@ -4,15 +4,25 @@ import type {
   SpatialActorTrack,
   Vec3Tuple,
 } from "@shared/types/spatial-stage";
+import {
+  applyMannequinPose,
+  buildArticulatedMannequin,
+  type ArticulatedMannequinJoints,
+} from "./spatial-mannequin-rig";
+import {
+  computePoseLocalCoco18Keypoints,
+  renderOpenPose2DSkeleton,
+  renderSobelEdgeCanvasInPlace,
+} from "./spatial-openpose-canny";
 export { buildTerrainGeometry } from "./spatial-terrain-builders";
 
 export type BuiltActorRig = {
   root: THREE.Group;
   bodyGroup: THREE.Group;
+  mannequin: ArticulatedMannequinJoints;
   baseRing: THREE.Mesh;
   dirArrow: THREE.ArrowHelper;
   contactShadow: THREE.Mesh;
-  rightArm: THREE.Group;
   spellRing: THREE.Mesh | null;
   standeeMesh: THREE.Mesh | null;
   dropLine: THREE.Line;
@@ -68,12 +78,11 @@ export function buildActorRig(
   pathLine: THREE.Object3D | null;
 } {
   const root = new THREE.Group();
-  const bodyGroup = new THREE.Group();
-  root.add(bodyGroup);
+  const mannequin = buildArticulatedMannequin(track.colorHex);
+  const bodyGroup = mannequin.mannequinGroup;
+  root.add(mannequin.root);
 
   const color = new THREE.Color(track.colorHex);
-  // 零塑料高光（roughness=1.0, metalness=0.0），防止 3D 预演高光污染下游视频材质
-  const bodyMat = new THREE.MeshStandardMaterial({ color, roughness: 1.0, metalness: 0.0 });
   const accentMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 1.0, metalness: 0.0 });
 
   // Ground anchor ring & directional arrow (stays pinned at y=0.02 so true yawDeg is always visible)
@@ -121,18 +130,6 @@ export function buildActorRig(
   dropLine.visible = false;
   root.add(dropLine);
 
-  // Torso + head + facing nose cone (matte clay value separation)
-  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.78, 8, 16), bodyMat);
-  torso.position.y = 0.88;
-  torso.castShadow = true;
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 16, 16), bodyMat);
-  head.position.y = 1.56;
-  head.castShadow = true;
-  const visor = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.24, 10), accentMat);
-  visor.rotation.x = Math.PI / 2;
-  visor.position.set(0, 1.56, 0.24);
-  bodyGroup.add(torso, head, visor);
-
   // Swept wing silhouette for airborne/flying poses
   if (track.actionPose === "fly") {
     const wingMat = new THREE.MeshStandardMaterial({
@@ -143,42 +140,34 @@ export function buildActorRig(
     });
     for (const side of [-1, 1]) {
       const wing = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.05, 0.34), wingMat);
-      wing.position.set(side * 0.56, 1.18, -0.06);
+      wing.position.set(side * 0.56, 0.22, -0.08);
       wing.rotation.z = side * -0.22;
       wing.rotation.y = side * -0.24;
-      bodyGroup.add(wing);
+      mannequin.spine.add(wing);
     }
   }
 
-  // Articulated right arm + prop
-  const rightArm = new THREE.Group();
-  rightArm.position.set(-0.28, 1.24, 0);
-  const armMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.42, 6, 10), bodyMat);
-  armMesh.position.set(0, -0.18, 0.16);
-  armMesh.rotation.x = Math.PI / 3;
-  rightArm.add(armMesh);
-
+  // Attach props directly to the articulated right hand socket (`rWrist`)
   if (track.propKind === "sword") {
     const blade = new THREE.Mesh(
       new THREE.BoxGeometry(0.04, 0.06, 0.98),
       new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.25, roughness: 0.8 }),
     );
-    blade.position.set(0, -0.26, 0.68);
-    rightArm.add(blade);
+    blade.position.set(0, -0.04, 0.48);
+    mannequin.rWrist.add(blade);
   } else if (track.propKind === "lantern") {
     const lantern = new THREE.Mesh(
       new THREE.CylinderGeometry(0.1, 0.1, 0.24, 10),
       new THREE.MeshBasicMaterial({ color: 0xfbbf24 }),
     );
-    lantern.position.set(0, -0.35, 0.36);
-    rightArm.add(lantern);
+    lantern.position.set(0, -0.14, 0.14);
+    mannequin.rWrist.add(lantern);
   } else if (track.propKind === "scroll") {
     const scroll = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.28, 10), accentMat);
     scroll.rotation.z = Math.PI / 2;
-    scroll.position.set(0, -0.28, 0.32);
-    rightArm.add(scroll);
+    scroll.position.set(0, -0.06, 0.12);
+    mannequin.rWrist.add(scroll);
   }
-  bodyGroup.add(rightArm);
 
   let spellRing: THREE.Mesh | null = null;
   if (track.actionPose === "cast_spell") {
@@ -186,17 +175,17 @@ export function buildActorRig(
       new THREE.TorusGeometry(0.36, 0.025, 8, 28),
       new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
     );
-    spellRing.position.set(0, 1.22, 0.45);
-    bodyGroup.add(spellRing);
+    spellRing.position.set(0, 0.24, 0.48);
+    mannequin.spine.add(spellRing);
   }
 
   const rig: BuiltActorRig = {
     root,
     bodyGroup,
+    mannequin,
     baseRing,
     dirArrow,
     contactShadow,
-    rightArm,
     spellRing,
     standeeMesh: null,
     dropLine,
@@ -324,37 +313,16 @@ export function interpolateSpatialStageAt(
     rig.dropLine.visible = worldY > 0.15;
     rig.dropLine.scale.y = Math.max(0.01, worldY);
 
-    // Reset body group transform before applying pose
-    rig.bodyGroup.position.set(0, 0, 0);
-    rig.bodyGroup.rotation.set(0, 0, 0);
-    rig.bodyGroup.scale.set(1, 1, 1);
-    rig.rightArm.rotation.x = 0;
-
-    if (actor.actionPose === "slash") {
-      rig.rightArm.rotation.x = -0.9 + smooth * 1.45;
-    } else if (actor.actionPose === "cast_spell") {
-      rig.rightArm.rotation.x = -0.55;
-      if (rig.spellRing) {
-        const pulse = 0.85 + 0.25 * Math.sin(t * Math.PI * 3);
-        rig.spellRing.scale.setScalar(pulse);
-        rig.spellRing.rotation.z = t * Math.PI * 2;
-      }
-    } else if (actor.actionPose === "charge") {
-      rig.bodyGroup.rotation.x = 0.18;
-      rig.rightArm.rotation.x = -0.35;
-    } else if (actor.actionPose === "fly") {
-      rig.bodyGroup.rotation.x = 0.34;
-      rig.rightArm.rotation.x = -0.25;
-    } else if (actor.actionPose === "sit") {
-      rig.bodyGroup.position.y = -0.34;
-      rig.bodyGroup.scale.y = 0.74;
-    } else if (actor.actionPose === "prone") {
-      rig.bodyGroup.position.set(0, 0.24, -0.55);
-      rig.bodyGroup.rotation.x = Math.PI / 2;
+    // Drive articulated 15-joint mannequin + 18-keypoint OpenPose limbs
+    applyMannequinPose(rig.mannequin, actor.actionPose, smooth);
+    if (actor.actionPose === "cast_spell" && rig.spellRing) {
+      const pulse = 0.85 + 0.25 * Math.sin(t * Math.PI * 3);
+      rig.spellRing.scale.setScalar(pulse);
+      rig.spellRing.rotation.z = t * Math.PI * 2;
     }
 
     const showStandee = Boolean(rig.standeeMesh) && !isDepthPass && !isTopDown;
-    // Hide overlapping capsule body when portrait standee is active (zero clipping!)
+    // Hide overlapping mannequin body when portrait standee is active (zero clipping!)
     rig.bodyGroup.visible = !showStandee;
     if (rig.standeeMesh) {
       rig.standeeMesh.visible = showStandee;
@@ -382,7 +350,7 @@ export function interpolateSpatialStageAt(
 /**
  * Software 3D perspective fallback renderer used ONLY if an environment completely disables WebGL
  * (e.g. headless CI container with `--disable-gpu` and no SwiftShader), guaranteeing 100% crash-free
- * 3D frame previews and FFmpeg MP4 baking everywhere.
+ * 3D frame previews and FFmpeg MP4 baking everywhere (including COCO-18 OpenPose & Canny passes).
  */
 export function renderSoftwareFallback3dFrame(
   ctx: CanvasRenderingContext2D,
@@ -425,6 +393,23 @@ export function renderSoftwareFallback3dFrame(
       depth: cz,
     };
   };
+
+  if (blocking.renderPass === "openpose") {
+    const actors2D = blocking.actors.map((actor) => {
+      const pos = lerp3(actor.startPos, actor.endPos, smooth);
+      const yawRad = (actor.yawDeg * Math.PI) / 180;
+      const cosY = Math.cos(yawRad);
+      const sinY = Math.sin(yawRad);
+      return computePoseLocalCoco18Keypoints(actor.actionPose, smooth).map(([lx, ly, lz]) => {
+        const wx = pos[0] + lx * cosY + lz * sinY;
+        const wy = Math.max(0, pos[1]) + ly;
+        const wz = pos[2] - lx * sinY + lz * cosY;
+        return project(wx, wy, wz);
+      });
+    });
+    renderOpenPose2DSkeleton(ctx, width, height, actors2D);
+    return;
+  }
 
   ctx.fillStyle = blocking.renderPass === "depth" ? "#050505" : "#0b1220";
   ctx.fillRect(0, 0, width, height);
@@ -491,5 +476,9 @@ export function renderSoftwareFallback3dFrame(
     ctx.beginPath();
     ctx.roundRect(head.sx - wPx * 0.5, head.sy, wPx, hPx, Math.min(wPx, hPx) * 0.4);
     ctx.fill();
+  }
+
+  if (blocking.renderPass === "canny" && ctx.canvas) {
+    renderSobelEdgeCanvasInPlace(ctx.canvas, 38);
   }
 }

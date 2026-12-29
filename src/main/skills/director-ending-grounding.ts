@@ -122,7 +122,7 @@ export function buildScriptFinalBeat(
     .split(/(?<=[。！？!?])/)
     .map((s) => s.trim())
     .filter((s) => normalizeText(s).length >= 3);
-  const visualPhrase = sentences.at(-1) ?? visualText;
+  const visualPhrase = (sentences.at(-1) ?? visualText).replace(/^[”」』]+/, "");
   const snippet = (visualPhrase || lastDialogue).slice(0, 36);
 
   return {
@@ -160,6 +160,13 @@ function buildDepartureTargetBigrams(
   normalizeText: (text: string) => string,
 ): string[] {
   const phraseNoDep = normalizeText(finalBeat.visualPhrase.replace(SCRIPT_DEPARTURE_GLOBAL_RE, ""));
+  // A short object split by 着 can lose every usable pair (e.g. 带着书离开).
+  // Require the complete carrying action in the same affirmative departure clause.
+  const carried = splitVisualClauses(finalBeat.visualPhrase).findLast(c => SCRIPT_DEPARTURE_RE.test(c));
+  if (carried && /(?:带着|抱着|拿着|捧着|背着).+/.test(carried)) {
+    const phrase = normalizeText(carried.replace(SCRIPT_DEPARTURE_GLOBAL_RE, ""));
+    if (phrase.length >= 3 && !extractContentBigrams(phrase).length) return [phrase];
+  }
   const phraseBigrams = extractContentBigrams(phraseNoDep);
   if (phraseBigrams.length > 0) return phraseBigrams;
   const paraNoDep = normalizeText(finalBeat.lastParagraphText.replace(SCRIPT_DEPARTURE_GLOBAL_RE, ""));

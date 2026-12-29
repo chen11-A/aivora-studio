@@ -1,7 +1,14 @@
+import { deliverySelectionIssue, deliveryVisual } from "./delivery-selection";
+import { isRestrictedRetake, readRetakeEdit } from "./retake-credit";
+import { retakeReleaseIssue } from "./retake-release";
+import { needsDialogueListening } from "./dialogue-listening";
 import type { ExportQcReport } from "./ipc-contract";
 import {
   hasUnresolvedSeamIssue,
+  failedDeliveryReview,
   isSvgPlaceholderPath,
+  isRhythmPath,
+  resolvePreviewVisualTake,
   resolveActiveVisualTake,
   resolveEffectiveSpeechTake,
   resolveShotTrimWindow,
@@ -89,7 +96,7 @@ export function computeEpisodeExportSnapshotDigest(
     subtitleCues: ep?.subtitleCues ?? [],
     ...(ep?.subtitleCutDigest ? { subtitleCutDigest: ep.subtitleCutDigest } : {}),
     shots: epShots.map((shot, idx) => {
-      const visual = resolveActiveVisualTake(shot, workspace.takes);
+      const visual = deliveryVisual(workspace, shot);
       const speech = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets).take;
       const win = resolveShotTrimWindow(shot);
       const unresolvedSeamIssue = hasUnresolvedSeamIssue(epShots[idx - 1], shot);
@@ -105,6 +112,7 @@ export function computeEpisodeExportSnapshotDigest(
         playbackRate: win.playbackRate,
         freezeTailSec: win.freezeTailSec,
         impactFx: shot.impactFx ?? "none",
+        ...(shot.frameCadence && shot.frameCadence !== "native" ? { frameCadence: shot.frameCadence } : {}),
         colorGradePreset: shot.colorGradePreset ?? "inherit",
         reframe: shot.reframe ?? null,
         videoPlanMode: shot.videoPlanMode,
@@ -117,6 +125,19 @@ export function computeEpisodeExportSnapshotDigest(
         actionSfxCues: shot.actionSfxCues ?? [],
         overlayCard: shot.overlayCard ?? null,
         speaker: shot.speaker,
+        ...(needsDialogueListening(shot) ? {
+          listeningVersion: (shot.dialogueTurns?.filter(turn => turn.text.trim()).length ?? 0) > 1 ? 2 : 1,
+          speakerAssetId: shot.speakerAssetId ?? null,
+          speakerStatus: shot.speakerStatus,
+          dialogueTurns: shot.dialogueTurns ?? [],
+        } : {}),
+        ...(visual?.inkProtection !== undefined ? { inkProtection: visual.inkProtection } : {}),
+        ...(failedDeliveryReview(visual) ? { failedVideoReview: visual?.candidateReview?.revision } : {}),
+        ...(visual && isRestrictedRetake(visual) ? {
+          excerpt: readRetakeEdit(visual),
+          excerptBlocked: !!retakeReleaseIssue(workspace.project.id, shot, workspace.takes, visual),
+        } : {}),
+        ...(shot.lipsyncRequired ? { lipsyncRequired: true } : {}),
         dialogue: shot.dialogue,
         subtitle: shot.subtitle,
         dialogueCues: shot.dialogueCues ?? [],
@@ -124,6 +145,7 @@ export function computeEpisodeExportSnapshotDigest(
         selectedImageTakeId: shot.selectedImageTakeId,
         selectedVideoTakeId: shot.selectedVideoTakeId,
         selectedSpeechTakeId: shot.selectedSpeechTakeId,
+        audioMode: shot.audioMode ?? "auto",
         nativeAudioEnabled: shot.nativeAudioEnabled ?? true,
         preservedNativeAudio: shot.preservedNativeAudio ?? null,
         ...(unresolvedSeamIssue ? { unresolvedSeamIssue: true } : {}),
@@ -243,7 +265,8 @@ export function deriveEpisodeDeliveryEligibility(input: {
     }
     const visual = resolveActiveVisualTake(shot, workspace.takes);
     if (!visual) {
-      missingVisualCount += 1;
+      if (isRhythmPath(resolvePreviewVisualTake(shot, workspace.takes)?.mediaPath)) svgPlaceholderCount += 1;
+      else missingVisualCount += 1;
       continue;
     }
     if (isSvgPlaceholderPath(visual.mediaPath)) {
@@ -274,7 +297,8 @@ export function deriveEpisodeDeliveryEligibility(input: {
   const reportStale = Boolean(qcReport && !isExportQcReportCurrent(qcReport, snapshotDigest));
   const scriptSync = evaluateEpisodeScriptSyncStatus(workspace, episodeId);
 
-  if (scriptSync.isStale) {
+  const selectionIssue = epShots.map(s => deliverySelectionIssue(workspace, s, true)).find(Boolean);
+  if (scriptSync.isStale || (selectionIssue && !svgPlaceholderCount)) {
     return {
       episodeId,
       snapshotDigest,
@@ -288,7 +312,7 @@ export function deriveEpisodeDeliveryEligibility(input: {
       svgPlaceholderCount,
       intentionalStillCount,
       missingVisualCount: 0,
-      reason: scriptSync.reason ?? "本集剧本正文已改稿，当前分镜与旧审片签核已失效，请重新拆镜后再正式交付。",
+      reason: selectionIssue ?? scriptSync.reason ?? "本集剧本正文已改稿，当前分镜与旧审片签核已失效，请重新拆镜后再正式交付。",
     };
   }
 

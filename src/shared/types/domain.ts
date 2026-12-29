@@ -1,23 +1,24 @@
+import { DeliveryUsageSchema } from "./delivery-usage";
+import { InkProtectionSchema } from "../paper-protection";
 import { z } from "zod";
+import { CandidateVideoReviewSchema } from "./candidate-video-review";
 import { SPEECH_STYLE_MAX } from "../speech-style";
 import { ShotPerformanceSheetSchema } from "./performance-sheet";
 import { SceneSpatialWorldSchema, ShotSpatialBlockingSchema } from "./spatial-stage";
 import {
-  ColorGradePresetSchema,
-  ShotColorGradeOverrideSchema,
-  ShotImpactFxSchema,
+  ColorGradePresetSchema, ShotColorGradeOverrideSchema, ShotImpactFxSchema,
   ShotPlaybackRateSchema,
   ShotReframeSchema,
 } from "./v24-cinematics";
 import {
   AssetVariantSchema, AssetVoiceProfileSchema, DialogueTurnSchema, ShotAudioModeSchema,
-  ShotContinuityPlanSchema, ShotModelOverrideSchema, ShotSeamStateSchema,
+  ShotContinuityPlanSchema, ShotFrameCadenceSchema, ShotModelOverrideSchema, ShotSeamStateSchema,
 } from "./v3-production";
 export {
   AssetVariantSchema, AssetVoiceProfileSchema, DialogueTurnSchema, ShotAudioModeSchema,
-  ShotContinuityPlanSchema, ShotModelOverrideSchema, ShotSeamStateSchema,
+  ShotContinuityPlanSchema, ShotFrameCadenceSchema, ShotModelOverrideSchema, ShotSeamStateSchema,
   type AssetVariant, type AssetVoiceProfile, type DialogueTurn, type ShotAudioMode,
-  type ShotContinuityPlan, type ShotModelOverride, type ShotSeamState,
+  type ShotContinuityPlan, type ShotFrameCadence, type ShotModelOverride, type ShotSeamState,
 } from "./v3-production";
 export {
   ColorGradePresetSchema,
@@ -31,13 +32,10 @@ export {
   type ShotPlaybackRate,
   type ShotReframe,
 } from "./v24-cinematics";
-
 export const AspectRatioSchema = z.enum(["16:9", "9:16"]);
 export type AspectRatio = z.infer<typeof AspectRatioSchema>;
-
 export const StageIdSchema = z.enum(["script", "cast", "storyboard", "editor", "delivery"]);
 export type StageId = z.infer<typeof StageIdSchema>;
-
 export const AssetKindSchema = z.enum(["character", "scene", "prop", "voice", "music"]);
 export type AssetKind = z.infer<typeof AssetKindSchema>;
 
@@ -190,12 +188,16 @@ export const EpisodeSubtitleCueSchema = z.object({
 });
 export type EpisodeSubtitleCue = z.infer<typeof EpisodeSubtitleCueSchema>;
 
+export const EpisodeContentModeSchema = z.enum(["legacy", "idea", "script"]);
+export type EpisodeContentMode = z.infer<typeof EpisodeContentModeSchema>;
+
 export const EpisodeSchema = z.object({
   id: z.string().min(1),
   projectId: z.string().min(1),
   orderIndex: z.number().int().min(0),
   title: z.string().min(1).max(120),
   scriptText: z.string(),
+  contentMode: EpisodeContentModeSchema.optional(),
   adaptationSourceText: z.string().nullable().optional(),
   appliedScriptDigest: z.string().nullable().optional(),
   sourceAnchors: z.array(SourceAnchorSchema).default([]),
@@ -246,6 +248,8 @@ export const SceneSchema = z.object({
 export type Scene = z.infer<typeof SceneSchema>;
 
 export const TakeSchema = z.object({
+  candidateReview: CandidateVideoReviewSchema.optional(),
+  inkProtection: InkProtectionSchema.nullable().optional(),
   id: z.string().min(1),
   shotId: z.string().min(1),
   kind: TakeKindSchema,
@@ -350,6 +354,7 @@ export const ShotSchema = z.object({
   selectedImageTakeId: z.string().nullable().default(null),
   selectedVideoTakeId: z.string().nullable().default(null),
   selectedSpeechTakeId: z.string().nullable().default(null),
+  lipsyncRequired: z.boolean().optional(), locked: z.boolean().optional(), frameCadence: ShotFrameCadenceSchema.optional(), visibleTextConstraint: z.string().max(240).optional(),
   updatedAt: z.string(),
 });
 export type Shot = z.infer<typeof ShotSchema>;
@@ -364,7 +369,7 @@ export const JobSchema = z.object({
 });
 export type Job = z.infer<typeof JobSchema>;
 
-export const FormalDeliveryRecordSchema = z.object({
+export const FormalDeliveryRecordSchema = z.object({ usage: DeliveryUsageSchema.optional(),
   id: z.string().min(1),
   projectId: z.string().min(1),
   episodeId: z.string().min(1),
@@ -383,13 +388,19 @@ export type FormalDeliveryRecord = z.infer<typeof FormalDeliveryRecordSchema>;
 export const ProjectWorkspaceSchema = z.object({
   project: ProjectSchema,
   dirPath: z.string(),
+  readOnlyReason: z.string().optional(),
+  archiveRecoveryWarnings: z.array(z.string()).optional(),
+  archiveRescue: z.boolean().optional(),
   episodes: z.array(EpisodeSchema),
   assets: z.array(AssetSchema),
   scenes: z.array(SceneSchema),
   shots: z.array(ShotSchema),
   takes: z.array(TakeSchema),
   jobs: z.array(JobSchema),
+  endFrameCandidates: z.array(z.object({ shotId: z.string(), episodeId: z.string(), mediaPath: z.string(), mediaSha256: z.string() })).optional(),
   deliveryRecords: z.array(FormalDeliveryRecordSchema).optional(),
+  shotRelations: z.array(z.custom<import("../shot-relations").ShotRelation>()).optional(),
+  firstFrameCriticalReviews: z.record(z.string()).optional(),
   signedOffEpisodeDigests: z.record(z.string()).optional(),
 });
 export type ProjectWorkspace = z.infer<typeof ProjectWorkspaceSchema>;
@@ -399,6 +410,7 @@ export const CreateProjectInputSchema = z.object({
   aspectRatio: AspectRatioSchema.default("16:9"),
   stylePreset: z.string().trim().max(120).optional(),
   initialScript: z.string().optional(),
+  contentMode: EpisodeContentModeSchema.optional(),
 });
 export type CreateProjectInput = z.infer<typeof CreateProjectInputSchema>;
 
@@ -409,6 +421,7 @@ export const UpdateEpisodeInputSchema = z.object({
   scriptText: z.string().optional(),
   expectedScriptText: z.string().optional(),
   adoptAdaptation: z.object({ expectedSourceText: z.string().nullable() }).optional(),
+  contentMode: EpisodeContentModeSchema.optional(),
   sourceAnchors: z.array(SourceAnchorSchema).optional(),
 });
 export type UpdateEpisodeInput = z.infer<typeof UpdateEpisodeInputSchema>;
@@ -463,6 +476,7 @@ export const UpdateShotInputSchema = z.object({
   requiredRefAssetIds: z.array(z.string()).optional(),
   selectedImageTakeId: z.string().nullable().optional(), selectedVideoTakeId: z.string().nullable().optional(), selectedSpeechTakeId: z.string().nullable().optional(),
   dialogueTurns: z.array(DialogueTurnSchema).max(24).optional(), assetVariantMap: z.record(z.string(), z.string()).optional(), modelOverride: ShotModelOverrideSchema.nullable().optional(),
+  locked: z.boolean().optional(), frameCadence: ShotFrameCadenceSchema.optional(), visibleTextConstraint: z.string().max(240).optional(),
 });
 export type UpdateShotInput = z.infer<typeof UpdateShotInputSchema>;
 export const UpdateAssetInputSchema = z.object({

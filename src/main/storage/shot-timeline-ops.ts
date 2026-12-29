@@ -1,3 +1,5 @@
+import { guardEpisodeEdit, guardShotEdit } from "./frozen-edit";
+import { splitStateDigest } from "./split-undo-guard";
 import { randomUUID } from "node:crypto";
 import { buildSpeechSnapshot, parseSpeechSnapshot } from "../../shared/media-selection";
 import {
@@ -17,19 +19,9 @@ import type {
 import type { ShotSplitRestoreSnapshot } from "../../shared/types/v24-ipc";
 import { remapEpisodeBgmCuesInDb } from "./bgm-cues-store";
 import { syncEpisodeShotOrdinalsInDb } from "./shot-mutations";
+import { partitionShotTurns, copyShotV3Bindings, writeSplitTurns, parseJsonSafe } from "./shot-clone-v3";
 import type { SqliteDriver } from "./sqlite-driver";
-
 export { splitTextByTimelineRatio };
-
-function parseJsonSafe<T>(raw: unknown, fallback: T): T {
-  if (!raw || typeof raw !== "string") return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
 function resolveSplitSpeakerStatus(
   text: string,
   speaker: string,
@@ -38,7 +30,6 @@ function resolveSplitSpeakerStatus(
   if (!text.trim()) return speaker.trim() || speakerAssetId ? "confirmed" : "none";
   return speaker.trim() || speakerAssetId ? "confirmed" : "unconfirmed";
 }
-
 /**
  * Atomically reorders all shots in an episode according to `orderedShotIds`.
  * Validates exact set equality so callers cannot drop or inject foreign shot IDs.
@@ -62,6 +53,7 @@ export function reorderEpisodeShotsInDb(
   }
   const now = new Date().toISOString();
   db.transaction(() => {
+    guardEpisodeEdit(db, input.projectId, input.episodeId);
     input.orderedShotIds.forEach((shotId, idx) => {
       db.run(`UPDATE shots SET order_index = ?, updated_at = ? WHERE id = ?`, idx, now, shotId);
     });
@@ -69,13 +61,12 @@ export function reorderEpisodeShotsInDb(
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 }
-
 function cloneShotTakes(
   db: SqliteDriver,
   sourceShotId: string,
   targetShotId: string,
   opts: { includeSpeech: boolean; now: string },
-): { selectedImageTakeId: string | null; selectedVideoTakeId: string | null; selectedSpeechTakeId: string | null } {
+): { selectedImageTakeId: string | null; selectedVideoTakeId: string | null; selectedSpeechTakeId: string | null; idMap: Map<string, string> } {
   const takes = db.all<Record<string, unknown>>(`SELECT * FROM takes WHERE shot_id = ? ORDER BY version_number ASC`, sourceShotId);
   const idMap = new Map<string, string>();
   for (const tk of takes) {
@@ -84,11 +75,12 @@ function cloneShotTakes(
     const newId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
     idMap.set(String(tk.id), newId);
     db.run(
-      `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at, rejected, has_audio, width, height, rating, favorite)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       newId, targetShotId, kind, Number(tk.version_number ?? 1), String(tk.media_path),
       (tk.media_sha256 as string | null) ?? null, String(tk.prompt_snapshot ?? ""), String(tk.provider_info ?? ""),
       Number(tk.is_selected ?? 0), tk.duration_sec === null || tk.duration_sec === undefined ? null : Number(tk.duration_sec), opts.now,
+      Number(tk.rejected ?? 0), tk.has_audio as number | null, tk.width as number | null, tk.height as number | null, Number(tk.rating ?? 0), Number(tk.favorite ?? 0),
     );
   }
   const srcRow = db.get<Record<string, unknown>>(
@@ -97,12 +89,12 @@ function cloneShotTakes(
   );
   const mapOrNull = (v: unknown) => (v && idMap.has(String(v)) ? idMap.get(String(v))! : null);
   return {
+    idMap,
     selectedImageTakeId: mapOrNull(srcRow?.selected_image_take_id),
     selectedVideoTakeId: mapOrNull(srcRow?.selected_video_take_id),
     selectedSpeechTakeId: opts.includeSpeech ? mapOrNull(srcRow?.selected_speech_take_id) : null,
   };
 }
-
 type ClonedShotOverrides = {
   id: string; episodeId: string; orderIndex: number; title: string;
   durationSec: number; trimInSec: number; trimOutSec: number;
@@ -115,7 +107,6 @@ type ClonedShotOverrides = {
   actionSfxJson: string; overlayCardJson: string | null; performanceSheetJson: string | null;
   playbackRate: number; freezeTailSec: number; impactFx: string; now: string;
 };
-
 function insertClonedShotRow(db: SqliteDriver, row: Record<string, unknown>, overrides: ClonedShotOverrides): void {
   db.run(
     `INSERT INTO shots (
@@ -151,7 +142,6 @@ function insertClonedShotRow(db: SqliteDriver, row: Record<string, unknown>, ove
     String(row.prop_asset_ids_json ?? "[]"), String(row.required_ref_asset_ids_json ?? "[]"), overrides.now,
   );
 }
-
 /**
  * Non-destructively splits a shot at `splitOffsetSec` (post-playback timeline offset within the shot)
  * into Part A (updated original shot) and Part B (newly inserted right-half shot) while enforcing:
@@ -174,9 +164,15 @@ export function splitShotAtTimeInDb(
   snapshot: ShotSplitRestoreSnapshot;
   subtitleAlignment: SubtitleAlignmentStatus;
 } {
+  return db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.shotId);
+    return splitLocked(db, input);
+  });
+}
+function splitLocked(db: SqliteDriver, input: Parameters<typeof splitShotAtTimeInDb>[1]) {
   const row = db.get<Record<string, unknown>>(`SELECT * FROM shots WHERE id = ?`, input.shotId);
   if (!row) throw new Error("镜头不存在");
-
+  if (Number(row.locked ?? 0) === 1) throw new Error("当前镜头已锁定，无法切分，请先解锁。");
   const splitPlan = planShotSplit(
     {
       durationSec: Number(row.duration_sec ?? 3),
@@ -228,6 +224,7 @@ export function splitShotAtTimeInDb(
     splitTimelineSec,
     totalDurationSec: win.effectiveDurationSec,
   });
+  const [partATurns, partBTurns] = partitionShotTurns(row.dialogue_turns_json, textSplit.partADialogue, textSplit.partBDialogue, origDialogueCues, splitTimelineSec);
   const partASpeakerStatus = resolveSplitSpeakerStatus(
     textSplit.partADialogue,
     origSpeaker,
@@ -279,10 +276,11 @@ export function splitShotAtTimeInDb(
   );
   const formatSplitSpeechSnap = (text: string): string => {
     if (!shouldSyncSpeechSnap || !parsedSpeechSnap) return origSpeechSnap ?? "";
-    return parsedSpeechSnap.voiceId ? buildSpeechSnapshot(text, parsedSpeechSnap.voiceId, parsedSpeechSnap.speechStyle) : text.trim();
+    return parsedSpeechSnap.voiceId ? buildSpeechSnapshot(text, parsedSpeechSnap.voiceId, parsedSpeechSnap.speechStyle, parsedSpeechSnap.owner ?? undefined) : text.trim();
   };
 
   const snapshot: ShotSplitRestoreSnapshot = {
+    episodeBgmJson: db.get<{ bgm_cues_json: string | null }>("SELECT bgm_cues_json FROM episodes WHERE id=?", episodeId)?.bgm_cues_json,
     episodeId,
     title: String(row.title ?? "镜头"),
     durationSec: Number(row.duration_sec ?? 3),
@@ -306,6 +304,7 @@ export function splitShotAtTimeInDb(
     actionSfxCues: origActionSfx,
     overlayCard: origOverlay,
     speechPromptSnapshot: origSpeechSnap,
+    dialogueTurnsJson: (row.dialogue_turns_json as string | null) ?? null,
   };
 
   const secondShotId = `sh_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
@@ -347,6 +346,8 @@ export function splitShotAtTimeInDb(
       performanceSheetJson: null, playbackRate: win.playbackRate, freezeTailSec: win.freezeTailSec, impactFx: "none", now,
     });
     const clonedTakes = cloneShotTakes(db, input.shotId, secondShotId, { includeSpeech: true, now });
+    copyShotV3Bindings(db, row, secondShotId, false, clonedTakes.idMap);
+    writeSplitTurns(db, input.shotId, secondShotId, partATurns, partBTurns, clonedTakes.idMap);
     db.run(
       `UPDATE shots SET selected_image_take_id = ?, selected_video_take_id = ?, selected_speech_take_id = ? WHERE id = ?`,
       clonedTakes.selectedImageTakeId, clonedTakes.selectedVideoTakeId, clonedTakes.selectedSpeechTakeId, secondShotId,
@@ -361,6 +362,7 @@ export function splitShotAtTimeInDb(
     }
     syncEpisodeShotOrdinalsInDb(db, episodeId);
     remapEpisodeBgmCuesInDb(db, episodeId, { kind: "split", shotIndex: origIdx, newShotCount: existing.length + 1 });
+    snapshot.postSplitDigest = splitStateDigest(db, input.projectId, input.shotId, secondShotId, snapshot);
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 
@@ -377,19 +379,21 @@ export function unsplitShotInDb(
   db: SqliteDriver,
   input: { projectId: string; firstShotId: string; secondShotId: string; snapshot: ShotSplitRestoreSnapshot },
 ): void {
-  const firstRow = db.get<{ id: string; episode_id: string; selected_speech_take_id: string | null }>(
-    `SELECT id, episode_id, selected_speech_take_id FROM shots WHERE id = ?`,
-    input.firstShotId,
-  );
-  if (!firstRow) throw new Error("无法撤销拆镜：原前半段镜头已不存在");
-  const now = new Date().toISOString();
-  const snap = input.snapshot;
-  const restoredCuesJson =
-    snap.dialogueCues && snap.dialogueCues.length > 0 ? JSON.stringify(snap.dialogueCues) : null;
-  const restoredAlign: SubtitleAlignmentStatus =
-    snap.subtitleAlignmentStatus === "needs_review" ? "needs_review" : "aligned";
-
   db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.firstShotId);
+    const snap = input.snapshot;
+    if (!snap?.postSplitDigest) throw new Error("无法撤销拆镜：旧记录缺少拆分后的校验信息。");
+    if (splitStateDigest(db, input.projectId, input.firstShotId, input.secondShotId, snap) !== snap.postSplitDigest) {
+      throw new Error("无法撤销拆镜：拆分后镜头、候选或关联记录已变化，已保留现有内容和撤销记录。");
+    }
+    const firstRow = db.get<{ episode_id: string; selected_speech_take_id: string | null }>(
+      `SELECT episode_id, selected_speech_take_id FROM shots WHERE id = ?`, input.firstShotId,
+    )!;
+    const now = new Date().toISOString();
+    const restoredCuesJson =
+      snap.dialogueCues && snap.dialogueCues.length > 0 ? JSON.stringify(snap.dialogueCues) : null;
+    const restoredAlign: SubtitleAlignmentStatus =
+      snap.subtitleAlignmentStatus === "needs_review" ? "needs_review" : "aligned";
     db.run(
       `UPDATE shots
        SET title = ?, duration_sec = ?, trim_in_sec = ?, trim_out_sec = ?,
@@ -410,20 +414,16 @@ export function unsplitShotInDb(
       JSON.stringify(snap.actionSfxCues), snap.overlayCard ? JSON.stringify(snap.overlayCard) : null,
       now, input.firstShotId,
     );
+    if (snap.dialogueTurnsJson !== undefined) db.run(`UPDATE shots SET dialogue_turns_json = ? WHERE id = ?`, snap.dialogueTurnsJson, input.firstShotId);
     if (snap.speechPromptSnapshot !== undefined && snap.speechPromptSnapshot !== null && firstRow.selected_speech_take_id) {
-      db.run(`UPDATE takes SET prompt_snapshot = ? WHERE id = ?`, snap.speechPromptSnapshot, firstRow.selected_speech_take_id);
+      db.run(`UPDATE takes SET prompt_snapshot = ? WHERE id = ? AND shot_id = ?`, snap.speechPromptSnapshot, firstRow.selected_speech_take_id, input.firstShotId);
     }
-    const beforeUnsplit = db.all<{ id: string }>(
-      `SELECT id FROM shots WHERE episode_id = ? ORDER BY order_index ASC, id ASC`,
-      firstRow.episode_id,
-    );
-    const secondIdx = beforeUnsplit.findIndex((s) => s.id === input.secondShotId);
     db.run(`DELETE FROM takes WHERE shot_id = ?`, input.secondShotId);
     db.run(`DELETE FROM shots WHERE id = ?`, input.secondShotId);
 
     syncEpisodeShotOrdinalsInDb(db, firstRow.episode_id);
-    if (secondIdx >= 0 && beforeUnsplit.length - 1 > 0) {
-      remapEpisodeBgmCuesInDb(db, firstRow.episode_id, { kind: "delete", shotIndex: secondIdx, newShotCount: beforeUnsplit.length - 1 });
+    if (snap.episodeBgmJson !== undefined) {
+      db.run("UPDATE episodes SET bgm_cues_json=? WHERE id=?", snap.episodeBgmJson, firstRow.episode_id);
     }
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
@@ -455,6 +455,7 @@ export function duplicateShotInDb(
       : "aligned";
 
   db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.shotId);
     for (let i = existing.length - 1; i > origIdx; i -= 1) {
       db.run(`UPDATE shots SET order_index = ? WHERE id = ?`, i + 1, existing[i]!.id);
     }
@@ -481,6 +482,7 @@ export function duplicateShotInDb(
       impactFx: String(row.impact_fx ?? "none"), now,
     });
     const clonedTakes = cloneShotTakes(db, input.shotId, newShotId, { includeSpeech: true, now });
+    copyShotV3Bindings(db, row, newShotId, true, clonedTakes.idMap);
     db.run(
       `UPDATE shots SET selected_image_take_id = ?, selected_video_take_id = ?, selected_speech_take_id = ? WHERE id = ?`,
       clonedTakes.selectedImageTakeId, clonedTakes.selectedVideoTakeId, clonedTakes.selectedSpeechTakeId, newShotId,

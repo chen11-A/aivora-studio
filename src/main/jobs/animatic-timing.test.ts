@@ -13,6 +13,7 @@ import {
   resolveVideoQualityTierSpec,
 } from "./animatic-timing";
 import { BatchJobScheduler } from "./batch-scheduler";
+import { quotePaidAction } from "./budget-pricing";
 import { recordSuccessfulTakeInDb } from "./job-persistence";
 import { GenerationJobQueue } from "./job-queue";
 
@@ -120,6 +121,19 @@ describe("M3 Animatic-First duration sync, provider legal bucket anti-statue tri
     }
   });
 
+  it("prices Omni video output using the requested resolution and whole-second duration", () => {
+    const modelId = "gemini-omni-1.2-flash";
+    const draft = resolveVideoQualityTierSpec({ modelId, protocol: "gemini-official", tier: "draft" });
+    const final = resolveVideoQualityTierSpec({ modelId, protocol: "gemini-official", tier: "final" });
+    expect(draft.pricingResolution).toBe("360p");
+    expect(final.pricingResolution).toBe("720p");
+    const quote = (durationSec: number, resolution?: string) => quotePaidAction({ kind: "video", modelId, resolution, durationSec });
+    expect(quote(3, draft.pricingResolution)).toMatchObject({ quotedCents: 7, resolutionTier: "360p" });
+    expect(quote(3.1, draft.pricingResolution).quotedCents).toBe(10);
+    expect(quote(4, final.pricingResolution).quotedCents).toBe(28);
+    expect(quote(4)).toEqual(quote(4, final.pricingResolution));
+  });
+
   it("routes draft vs final video quality tiers honestly without fake discounts and filters only adopted draft shots on 1-click HD upgrade", () => {
     const seedanceDraft = resolveVideoQualityTierSpec({
       protocol: "seedance-video",
@@ -153,6 +167,8 @@ describe("M3 Animatic-First duration sync, provider legal bucket anti-statue tri
         enabled: true,
         models: ["doubao-seedance-2-0-260128"],
       });
+      const catalog = globalConfig.getProviderCredentials(prov.id, "catalog")!;
+      expect(globalConfig.saveProviderModelsIfUnchanged(catalog, prov.models)).toBe(true);
       globalConfig.updateRouting({
         script: null,
         image: null,
@@ -229,7 +245,10 @@ describe("M3 Animatic-First duration sync, provider legal bucket anti-statue tri
         mode: "video",
         onlyUpgradeDrafts: true,
       });
-      expect(upgradeBatch.canRun).toBe(true);
+      expect(upgradeBatch.canRun).toBe(false);
+      expect(scheduler.prepareBatchPlan({
+        projectId, episodeId: ep.id, mode: "video", onlyUpgradeDrafts: true, shotIds: [shot1!.id],
+      }).canRun).toBe(true);
       expect(upgradeBatch.plans).toHaveLength(1);
       expect(upgradeBatch.plans[0]!.shotId).toBe(shot1!.id);
       expect(upgradeBatch.plans[0]!.qualityTier).toBe("final");

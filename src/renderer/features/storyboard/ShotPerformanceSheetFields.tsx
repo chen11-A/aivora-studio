@@ -1,3 +1,4 @@
+import { audienceLabels } from "@shared/audience-cues";
 import { Check, Copy, Plus, Sparkles, Trash2 } from "lucide-react";
 import {
   MOTION_AMPLITUDE_LABELS,
@@ -71,6 +72,13 @@ export function ShotPerformanceSheetFields(props: {
 
   return (
     <>
+      {draft.technique && <div className="text-xs space-y-1">
+        <p>本镜技法 · {draft.technique.instruction}</p>
+        <p>空间复核 · {draft.technique.spatialCheck}</p>
+        <button type="button" className="btn-secondary" onClick={() => onUpdateDraft({ technique: undefined })}>
+          解除技法关联并保留现有节拍
+        </button>
+      </div>}
       <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-1.5">
         <label className="flex flex-col gap-0.5">
           <span className="text-[10px] font-medium text-[var(--text-secondary)]">表演档位</span>
@@ -178,6 +186,26 @@ export function ShotPerformanceSheetFields(props: {
         ))}
       </div>
 
+      <fieldset className="space-y-1 text-xs">
+        <legend>本镜给观众的信息 · 保存进下方守恒约束</legend>
+        {audienceLabels.map((key, i) => {
+          const prefix = key + "：";
+          const index = draft.keepConstraints.findIndex(k => k.trimStart().startsWith(prefix));
+          return <label className="block" key={key}>{key}
+            <input className="input-field w-full" maxLength={180}
+              placeholder={["信从旧书中抽出", "署名内容", "「林静」"][i]}
+              value={index < 0 ? "" : draft.keepConstraints[index]!.trimStart().slice(prefix.length)}
+              onChange={e => {
+                const keepConstraints = [...draft.keepConstraints];
+                const value = e.target.value;
+                if (index >= 0) keepConstraints.splice(index, 1);
+                if (value) keepConstraints.splice(index < 0 ? keepConstraints.length : index, 0, prefix + value);
+                onUpdateDraft({ keepConstraints });
+              }} />
+          </label>;
+        })}
+        <p>随表演单发给视频模型。禁止提前项用「」标出需拦截的原词。请同时核对画面文字、字幕、对白和原声，剧情不会自动改写。</p>
+      </fieldset>
       <label className="flex flex-col gap-0.5">
         <span className="text-[10px] font-medium text-[var(--text-secondary)]">
           4a. 必须保持（每行一条：固定机位、对焦锁眼、闭口、主光连续等）
@@ -219,7 +247,7 @@ export function ShotPerformanceSheetFields(props: {
                 data-testid="btn-generate-end-frame-from-sheet"
                 onClick={onGenerateEndFrame}
                 className="aivora-pressable px-1.5 py-0.5 rounded bg-[var(--accent-primary-soft)] hover:bg-[var(--accent-primary)]/20 border border-[var(--accent-primary-border)] text-[10px] text-[var(--accent-primary-text)] font-medium inline-flex items-center gap-0.5 cursor-pointer"
-                title="以首帧+锁定形象为参考，按收镜状态 AI 生成目标尾帧并自动绑定首尾帧模式"
+                title="以首帧+锁定形象为参考，按收镜状态 AI 生成尾帧候选，选作尾帧后才切换模式"
               >
                 <Sparkles className="w-2.5 h-2.5" />
                 <span>AI 生尾帧</span>

@@ -140,6 +140,7 @@ export function createV24PreviewFallback(
       };
     },
     unsplitShot: async ({ projectId, firstShotId, secondShotId, snapshot }) => {
+      if (!("title" in snapshot)) return { ok: false, message: "请在原桌面作品中撤销拆镜。" };
       const ws = workspaces.get(projectId);
       if (!ws) return { ok: false, message: "作品不存在" };
       const first = ws.shots.find((s) => s.id === firstShotId);

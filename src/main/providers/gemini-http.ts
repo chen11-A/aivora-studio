@@ -1,4 +1,5 @@
-export const GEMINI_OFFICIAL_BASE_URL = "https://generativelanguage.googleapis.com";
+import { GEMINI_OFFICIAL_BASE_URL } from "../../shared/types/provider";
+export { GEMINI_OFFICIAL_BASE_URL };
 
 export function cleanGeminiBase(baseUrl: string): string {
   const cleaned = (baseUrl || GEMINI_OFFICIAL_BASE_URL).trim().replace(/\/+$/, "");

@@ -21,6 +21,8 @@ export const CharacterBlockingSchema = z.object({
 export type CharacterBlocking = z.infer<typeof CharacterBlockingSchema>;
 
 export const PropOwnershipSchema = z.object({
+  propAssetId: z.string().trim().min(1).max(140).optional(),
+  holderAssetId: z.string().trim().min(1).max(140).optional(),
   propName: z.string().trim().min(1).max(60),
   holder: z.string().trim().min(1).max(80).default("unknown"),
   hand: ContinuityHandSchema.optional(),
@@ -57,6 +59,9 @@ export const AllowedContinuityChangeKindSchema = z.enum([
 export type AllowedContinuityChangeKind = z.infer<typeof AllowedContinuityChangeKindSchema>;
 
 export const AllowedContinuityChangeSchema = z.object({
+  propAssetId: z.string().trim().min(1).max(140).optional(),
+  fromHolderAssetId: z.string().trim().min(1).max(140).optional(),
+  toHolderAssetId: z.string().trim().min(1).max(140).optional(),
   kind: AllowedContinuityChangeKindSchema,
   summary: z.string().trim().min(1).max(200),
   storyJustification: z.string().trim().max(240).optional(),
@@ -65,11 +70,14 @@ export const AllowedContinuityChangeSchema = z.object({
   propName: z.string().trim().max(60).optional(),
   fromHolder: z.string().trim().max(80).optional(),
   toHolder: z.string().trim().max(80).optional(),
+  fromHand: ContinuityHandSchema.optional(),
+  toHand: ContinuityHandSchema.optional(),
   fixture: z.string().trim().max(60).optional(),
 });
 export type AllowedContinuityChange = z.infer<typeof AllowedContinuityChangeSchema>;
 
 export const UpstreamSeamRefSchema = z.object({
+  targetFrameTakeId: z.string().min(1).optional(),
   sourceShotId: z.string().min(1),
   sourceTakeId: z.string().nullable().default(null),
   sourceTakeVersion: z.number().int().min(1).nullable().optional(),
@@ -87,6 +95,7 @@ export type ContinuityValidationError = {
     | "UNJUSTIFIED_ZONE_CHANGE"
     | "UNJUSTIFIED_LIGHT_CHANGE"
     | "UNJUSTIFIED_PROP_HOLDER_JUMP"
+    | "UNJUSTIFIED_PROP_HAND_CHANGE"
     | "UNDECLARED_PROP_TRANSFER";
   shotTitle: string;
   sceneTitle: string;
@@ -94,6 +103,8 @@ export type ContinuityValidationError = {
 };
 
 export type UpstreamAdoptedTakeSnapshot = {
+  relationBasis?: string;
+  relationForbidsTail?: boolean;
   shotId: string;
   shotTitle: string;
   takeId: string | null;

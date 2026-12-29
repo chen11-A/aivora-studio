@@ -315,8 +315,10 @@ export async function measureAndRepairMasterAudio(input: {
         "-af",
         af,
         ...AUDIO_ENC,
+        "-map_metadata",
+        "0",
         "-movflags",
-        "+faststart",
+        "+faststart+use_metadata_tags",
         tmpOut,
       ]);
       renameSync(tmpOut, input.masterMp4Path);

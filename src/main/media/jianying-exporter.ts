@@ -1,15 +1,19 @@
+import { exchangeCues, type JianyingClock } from "./jianying-clock";
+import { episodeReviewIssue } from "../../shared/delivery-selection";
+import { createHash } from "node:crypto";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, linkSync, mkdirSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, linkSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   resolveEffectiveEpisodeBgmCues,
   resolveTimelineBgmCueSpans,
 } from "../../shared/bgm-cues";
 import { resolveActiveVisualTake, resolveShotTrimWindow } from "../../shared/media-selection";
-import { resolveEffectiveSpeechTake } from "../../shared/speech-selection";
 import type { ProjectWorkspace } from "../../shared/types/domain";
-import { resolveShotAudioContract } from "./audio-contract";
+import { assertMixedHandoff, jianyingAudio, preservedSegment } from "./jianying-audio";
+import { sha256FileSyncChunked } from "../storage/cas-file";
 import { resolveBuiltinAudioRoot } from "./builtin-audio";
+import { resolveConfinedMediaPath } from "./media-protocol";
 
 const US_PER_SEC = 1_000_000;
 
@@ -32,8 +36,10 @@ function stagePortableMaterialFile(
     try {
       linkSync(srcAbs, dst);
     } catch {
-      copyFileSync(srcAbs, dst);
+      copyFileSync(srcAbs, dst, constants.COPYFILE_EXCL);
     }
+  } else if (sha256FileSyncChunked(srcAbs) !== sha256FileSyncChunked(dst)) {
+    throw new Error("草稿素材中有同名不同内容的文件，已停止交接。请另选空目录并核对素材。");
   }
   return dst;
 }
@@ -49,16 +55,18 @@ function resolveBuiltinSfxAbsPath(audioRoot: string | null, kind: string): strin
 }
 
 /**
- * Exports a 5-track microsecond-closed Jianying Pro (剪映专业版) draft bundle
- * (`draft_content.json` + `draft_meta_info.json` + optional portable `media/` directory):
+ * Exports a layered Jianying Pro (剪映专业版) draft bundle
+ * (`draft_content.json` + `draft_info.json` + `draft_meta_info.json` + optional portable `media/` directory):
  * 1. `trk_video` — trimmed video/still segments (`source_timerange`, `speed`, audio-mode anti-bleed volume, dissolve overlap)
  * 2. `trk_voice` — character TTS / preserved dialogue audio with `speechOffsetSec`
  * 3. `trk_bgm`   — segmented episode BGM cues with microsecond `fade_in` / `fade_out` & dB-to-linear volume
  * 4. `trk_sfx`   — seam transition SFX + per-shot timed `actionSfxCues`
  * 5. `trk_text`  — episode `subtitleCues` (or per-shot dialogue subtitles)
+ * 6. `trk_preserved` — optional original environmental sound underneath the voiceover
  */
 export function exportJianyingDraftBundle(params: {
   workspace: ProjectWorkspace;
+  clock?: JianyingClock;
   episodeId: string;
   outputDir: string;
   copyMedia?: boolean;
@@ -74,13 +82,21 @@ export function exportJianyingDraftBundle(params: {
   const { workspace, episodeId, outputDir, copyMedia = true } = params;
   const ep = workspace.episodes.find((e) => e.id === episodeId);
   if (!ep) throw new Error("分集不存在");
+  const reviewIssue = episodeReviewIssue(workspace, episodeId);
+  if (reviewIssue) throw new Error(reviewIssue);
 
+  const plan = params.clock?.plan;
+  const subtitleCues = plan ? exchangeCues(workspace, plan) : ep.subtitleCues;
   const width = workspace.project.aspectRatio === "9:16" ? 1080 : 1920;
   const height = workspace.project.aspectRatio === "9:16" ? 1920 : 1080;
   const orderedShots = workspace.shots
     .filter((s) => s.episodeId === episodeId)
     .sort((a, b) => a.orderIndex - b.orderIndex);
 
+  const files = ["draft_content.json", "draft_info.json", "draft_meta_info.json"];
+  if (files.some(name => existsSync(path.join(outputDir, name)))) {
+    throw new Error("该目录已有剪映草稿，请更换输出目录，原文件未覆盖。");
+  }
   mkdirSync(outputDir, { recursive: true });
   const mediaDir = path.join(outputDir, "media");
   const audioRoot = params.audioRoot !== undefined ? params.audioRoot : resolveBuiltinAudioRoot();
@@ -92,6 +108,7 @@ export function exportJianyingDraftBundle(params: {
 
   const videoSegments: Array<Record<string, unknown>> = [];
   const voiceSegments: Array<Record<string, unknown>> = [];
+  const preservedSegments: Array<Record<string, unknown>> = [];
   const bgmSegments: Array<Record<string, unknown>> = [];
   const sfxSegments: Array<Record<string, unknown>> = [];
   const textSegments: Array<Record<string, unknown>> = [];
@@ -102,12 +119,14 @@ export function exportJianyingDraftBundle(params: {
   for (let idx = 0; idx < orderedShots.length; idx += 1) {
     const shot = orderedShots[idx]!;
     const win = resolveShotTrimWindow(shot);
-    const targetDurSec = Math.max(0.5, win.effectiveDurationSec);
+    const record = plan?.shots[idx];
+    if (plan && record?.shot.id !== shot.id) throw new Error("剪映交接镜头已变化，请重新核对。");
+    const targetDurSec = record ? record.recordEndSec - record.recordStartSec : Math.max(0.5, win.effectiveDurationSec);
     const targetDurUs = Math.round(targetDurSec * US_PER_SEC);
     const srcStartUs = Math.round(win.trimInSec * US_PER_SEC);
     const srcDurUs = Math.round(win.sourceDurationSec * US_PER_SEC);
 
-    const shotStartUs = cursorUs;
+    const shotStartUs = record ? Math.round(record.recordStartSec * US_PER_SEC) : cursorUs;
     const shotEndUs = shotStartUs + targetDurUs;
     shotWindows.push({
       startSec: Number((shotStartUs / US_PER_SEC).toFixed(3)),
@@ -115,15 +134,11 @@ export function exportJianyingDraftBundle(params: {
     });
 
     const visualTake = resolveActiveVisualTake(shot, workspace.takes);
-    const speechTake = resolveEffectiveSpeechTake(shot, workspace.takes, workspace.assets).take;
-    const audioContract = resolveShotAudioContract({
-      audioMode: shot.audioMode ?? null,
-      hasClipAudio: Boolean(visualTake?.kind === "video" && visualTake.hasAudio !== false && shot.nativeAudioEnabled !== false),
-      hasSpeechTake: Boolean(speechTake),
-      hasPreservedAmbient: Boolean(shot.preservedNativeAudio),
-    });
+    const { speech: speechTake, preserved, contract: audioContract } = jianyingAudio(workspace, shot);
+    const mixed = !!preserved && audioContract === "env_plus_tts";
+    if (mixed) assertMixedHandoff(orderedShots, idx);
     const videoVolume =
-      visualTake?.kind !== "video"
+      visualTake?.kind !== "video" || shot.nativeAudioEnabled === false || visualTake.hasAudio === false
         ? 0.0
         : audioContract === "native_audio"
           ? 1.0
@@ -131,6 +146,9 @@ export function exportJianyingDraftBundle(params: {
             ? dbToLinearGain(-10)
             : 0.0;
 
+    if (shot.audioMode === "native_dialogue" && shot.dialogue.trim() && shot.nativeAudioEnabled !== false && !videoVolume) {
+      throw new Error(`镜头「${shot.title}」的原声对白没有可用音源，请选择有声视频或切换配音。`);
+    }
     const rawMediaAbs = visualTake ? path.resolve(workspace.dirPath, visualTake.mediaPath) : "";
     const stagedMediaAbs = stagePortableMaterialFile(rawMediaAbs, mediaDir, copyMedia);
     const matId = `vid_${randomUUID().slice(0, 12)}`;
@@ -143,6 +161,7 @@ export function exportJianyingDraftBundle(params: {
       width,
       height,
       material_name: shot.title,
+      aivora_shot_id: shot.id,
     });
     speeds.push({
       id: speedId,
@@ -157,14 +176,49 @@ export function exportJianyingDraftBundle(params: {
       source_timerange: { start: srcStartUs, duration: srcDurUs },
       target_timerange: { start: shotStartUs, duration: targetDurUs },
       volume: videoVolume,
+      aivora_shot_id: shot.id,
+      aivora_order_index: shot.orderIndex,
     });
 
-    if (speechTake) {
+    // Keep suppressed TTS out of the portable media directory as well as the audible track.
+    if (shot.audioMode === "native_dialogue" && shot.nativeAudioEnabled === false &&
+        shot.dialogue.trim() && !preserved?.capturedDialogue.trim())
+      throw new Error(`镜头「${shot.title}」缺少匹配的保留原声，请先检查音源。`);
+    if (preserved) {
+      const source = resolveConfinedMediaPath(workspace.dirPath, preserved.mediaPath);
+      if (!source || !existsSync(source) || sha256FileSyncChunked(source) !== preserved.mediaSha256.toLowerCase())
+        throw new Error(`镜头「${shot.title}」保留原声文件缺失或内容已变化，未生成草稿。`);
+      const segment = preservedSegment(preserved, mixed, shotStartUs, targetDurUs);
+      const audioId = `voc_${randomUUID().slice(0, 12)}`;
+      const rateId = `spd_${randomUUID().slice(0, 10)}`;
+      speeds.push({ id: rateId, type: "speed", speed: segment.speed });
+      const length = params.clock?.audioDurations.get(preserved.mediaPath) ?? preserved.trimOutSec;
+      audios.push({
+        id: audioId, type: "extract_music", path: stagePortableMaterialFile(source, mediaDir, copyMedia),
+        duration: Math.round(length * US_PER_SEC), name: `${mixed ? "保留环境声" : "保留原声"} - ${shot.title}`,
+      });
+      (mixed ? preservedSegments : voiceSegments).push({
+        id: `seg_voc_${randomUUID().slice(0, 10)}`, material_id: audioId, extra_material_refs: [rateId],
+        ...segment, aivora_shot_id: shot.id,
+      });
+    }
+    if (speechTake && audioContract !== "native_audio") {
       const aMatId = `voc_${randomUUID().slice(0, 12)}`;
-      const aDurUs = Math.max(100_000, Math.round((speechTake.durationSec ?? targetDurSec) * US_PER_SEC));
-      const offsetUs = Math.round(Math.max(0, shot.speechOffsetSec ?? 0) * US_PER_SEC);
-      const playUs = Math.max(100_000, Math.min(aDurUs, Math.max(100_000, targetDurUs - offsetUs)));
-      const rawSpeechAbs = path.resolve(workspace.dirPath, speechTake.mediaPath);
+      const offset = Math.max(0, shot.speechOffsetSec ?? 0);
+      const offsetUs = offset > 0.005 ? Math.round(Number(offset.toFixed(3)) * US_PER_SEC) : 0;
+      const measured = record?.spokenDurationSec;
+      const stopUs = shot.speechTrimEndSec == null ? Infinity
+        : offsetUs + Math.round(Number((shot.speechTrimEndSec - offset).toFixed(3)) * US_PER_SEC);
+      const trackDuration = params.clock?.audioDurations.get(speechTake.mediaPath);
+      const aDurUs = trackDuration != null ? Math.round(trackDuration * US_PER_SEC) : measured != null
+        ? offsetUs + Math.round(measured * US_PER_SEC)
+        : Math.round((speechTake.durationSec ?? targetDurSec + offsetUs / US_PER_SEC) * US_PER_SEC);
+      const playUs = Math.min(targetDurUs, Math.min(stopUs, aDurUs) - offsetUs);
+      if (playUs <= 0 || (mixed && playUs <= 20_000)) throw new Error("配音裁点超出音源或区间过短，请核对后重新导出。");
+      const rawSpeechAbs = resolveConfinedMediaPath(workspace.dirPath, speechTake.mediaPath);
+      if (!rawSpeechAbs || !existsSync(rawSpeechAbs)) throw new Error(`镜头「${shot.title}」配音文件缺失，请重新绑定。`);
+      if (mixed && speechTake.mediaSha256 && sha256FileSyncChunked(rawSpeechAbs) !== speechTake.mediaSha256.toLowerCase())
+        throw new Error(`镜头「${shot.title}」配音文件内容已变化，请重新绑定。`);
       audios.push({
         id: aMatId,
         type: "extract_music",
@@ -175,8 +229,8 @@ export function exportJianyingDraftBundle(params: {
       voiceSegments.push({
         id: `seg_voc_${randomUUID().slice(0, 10)}`,
         material_id: aMatId,
-        source_timerange: { start: 0, duration: playUs },
-        target_timerange: { start: shotStartUs + offsetUs, duration: playUs },
+        source_timerange: { start: offsetUs, duration: playUs },
+        target_timerange: { start: shotStartUs, duration: playUs },
         volume: 1.0,
       });
     }
@@ -227,7 +281,7 @@ export function exportJianyingDraftBundle(params: {
       });
     }
 
-    if (!ep.subtitleCues || ep.subtitleCues.length === 0) {
+    if (!plan && !ep.subtitleCues?.length) {
       const subText = (shot.subtitle || shot.dialogue || "").trim();
       if (subText) {
         const tMatId = `txt_${randomUUID().slice(0, 12)}`;
@@ -243,11 +297,16 @@ export function exportJianyingDraftBundle(params: {
           id: `seg_t_${randomUUID().slice(0, 10)}`,
           material_id: tMatId,
           target_timerange: { start: shotStartUs, duration: targetDurUs },
+          aivora_shot_id: shot.id,
         });
       }
     }
 
-    // Dissolve seam overlap reduces timeline cursor identically to TransitionComposer
+    if (record) {
+      cursorUs = Math.round(record.recordEndSec * US_PER_SEC);
+      continue;
+    }
+    // Legacy synchronous callers without a finalized plan.
     const isDissolveToNext = idx < orderedShots.length - 1 && shot.seamTransitionType === "dissolve";
     const overlapUs = isDissolveToNext
       ? Math.min(Math.round(targetDurUs * 0.45), Math.round(Math.max(0.3, Math.min(0.8, shot.seamTransitionSec ?? 0.5)) * US_PER_SEC))
@@ -256,11 +315,11 @@ export function exportJianyingDraftBundle(params: {
   }
 
   // Episode-level SRT subtitle cues override per-shot subtitles when authored
-  if (ep.subtitleCues && ep.subtitleCues.length > 0) {
-    for (const cue of ep.subtitleCues) {
+  if (subtitleCues?.length) {
+    for (const cue of subtitleCues) {
       const startUs = Math.max(0, Math.round(cue.startSec * US_PER_SEC));
-      const endUs = Math.min(cursorUs, Math.max(startUs + 80_000, Math.round(cue.endSec * US_PER_SEC)));
-      if (startUs >= cursorUs) continue;
+      const endUs = Math.min(cursorUs, Math.round(cue.endSec * US_PER_SEC));
+      if (startUs >= cursorUs || endUs <= startUs) continue;
       const tMatId = `txt_${randomUUID().slice(0, 12)}`;
       texts.push({
         id: tMatId,
@@ -274,6 +333,7 @@ export function exportJianyingDraftBundle(params: {
         id: `seg_t_${randomUUID().slice(0, 10)}`,
         material_id: tMatId,
         target_timerange: { start: startUs, duration: endUs - startUs },
+        aivora_cue_id: cue.id,
       });
     }
   }
@@ -317,6 +377,7 @@ export function exportJianyingDraftBundle(params: {
     { id: "trk_video", type: "video", segments: videoSegments },
   ];
   if (voiceSegments.length > 0) tracks.push({ id: "trk_voice", type: "audio", segments: voiceSegments });
+  if (preservedSegments.length > 0) tracks.push({ id: "trk_preserved", type: "audio", segments: preservedSegments });
   if (bgmSegments.length > 0) tracks.push({ id: "trk_bgm", type: "audio", segments: bgmSegments });
   if (sfxSegments.length > 0) tracks.push({ id: "trk_sfx", type: "audio", segments: sfxSegments });
   if (textSegments.length > 0) tracks.push({ id: "trk_text", type: "text", segments: textSegments });
@@ -332,6 +393,11 @@ export function exportJianyingDraftBundle(params: {
     tracks,
     create_time: nowUs,
     update_time: nowUs,
+    aivora_meta: {
+      formatVersion: 1,
+      projectId: workspace.project.id,
+      episodeId: ep.id,
+    },
   };
   const draftMeta = {
     draft_id: `aivora_${ep.id}`,
@@ -343,8 +409,13 @@ export function exportJianyingDraftBundle(params: {
   };
 
   const draftContentPath = path.join(outputDir, "draft_content.json");
-  writeFileSync(draftContentPath, JSON.stringify(draftContent, null, 2), "utf8");
-  writeFileSync(path.join(outputDir, "draft_meta_info.json"), JSON.stringify(draftMeta, null, 2), "utf8");
+  const serializedDraft = JSON.stringify(draftContent, null, 2);
+  const exclusive = { encoding: "utf8", flag: "wx" } as const;
+  writeFileSync(draftContentPath, serializedDraft, exclusive);
+  writeFileSync(path.join(outputDir, "draft_info.json"), serializedDraft, exclusive);
+  writeFileSync(path.join(outputDir, "draft_meta_info.json"), JSON.stringify({
+    ...draftMeta, aivoraOriginalSha256: createHash("sha256").update(serializedDraft).digest("hex"),
+  }, null, 2), exclusive);
 
   return {
     ok: true,
@@ -352,6 +423,6 @@ export function exportJianyingDraftBundle(params: {
     draftContentPath,
     trackCount: tracks.length,
     durationUs: cursorUs,
-    message: `已导出剪映专业版分层草稿包（${tracks.length} 轨，${orderedShots.length} 镜，微秒级闭合）`,
+    message: `已导出剪映专业版分层草稿包（${tracks.length} 轨，${orderedShots.length} 镜，请在客户端核对溶解、变速、定格和声音）`,
   };
 }

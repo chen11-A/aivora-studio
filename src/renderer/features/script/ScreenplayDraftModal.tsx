@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { screenplayActionLines } from "@shared/story-obligations";
 import { useRef, useState } from "react";
 import { buildScreenplayWritingPrompt, normalizeScreenplayDraft, screenplayAdaptationSource, SCREENPLAY_SOURCE_MAX, screenplayTargetSeconds } from "@shared/screenplay-writing";
@@ -11,6 +12,7 @@ import { flushPendingSaves, useStudioStore } from "../../store/useStudioStore";
 export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
   episode: Episode; style: string; projectId: string; disabled?: boolean;
 }) {
+  const reply = captureWorkspaceReply();
   const [open, setOpen] = useState(false);
   const [snapshot, setSnapshot] = useState(episode);
   const original = snapshot.scriptText;
@@ -168,6 +170,7 @@ export function ScreenplayDraftModal({ episode, style, projectId, disabled }: {
               projectId, episodeId: episode.id, scriptText: text, expectedScriptText: original,
               adoptAdaptation: source ? { expectedSourceText: savedSource } : undefined,
             });
+            if (!reply.active()) return;
             useStudioStore.setState((state) => {
               const workspace = state.workspace;
               return workspace?.project.id === projectId ? {

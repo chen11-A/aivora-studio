@@ -19,10 +19,12 @@ import { testProviderConnectivity } from "../providers/openai-compat-adapter";
 import { DirectorService } from "../skills/director-service";
 import { GlobalConfigStore } from "../storage/global-store";
 import { ProjectStore } from "../storage/project-store";
+import { makeVideoWithToneMp4 } from "./gpt-last-ferry-video-fixture";
 import { makeDistinctColorPng, sampleCenterRgb } from "./last-ferry-e2e-fixture";
 import { expectMissingSceneBlocked, expectMixedEndingCoverage, expectPostAdoptTimelineInvariance, expectPreviewKeepsAudio } from "./last-ferry-followup-assertions";
 
 const tempDirs: string[] = [];
+const closeStores: Array<() => void> = [];
 
 const mockVault = {
   isAvailable: () => true,
@@ -31,61 +33,12 @@ const mockVault = {
 };
 
 afterEach(() => {
+  // Close SQLite handles before removing the fixture, even on an early assertion failure.
+  while (closeStores.length) closeStores.pop()!();
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
-
-async function makeVideoWithToneMp4(
-  ffmpegPath: string,
-  outPath: string,
-  hexColor: string,
-  freqHz: number | null,
-  durationSec = 2.4,
-): Promise<void> {
-  if (freqHz === null) {
-    await runMediaBinary(ffmpegPath, [
-      "-hide_banner",
-      "-nostdin",
-      "-y",
-      "-f",
-      "lavfi",
-      "-i",
-      `color=c=${hexColor}:s=320x180:r=24:d=${durationSec}`,
-      "-c:v",
-      "libx264",
-      "-pix_fmt",
-      "yuv420p",
-      outPath,
-    ]);
-    return;
-  }
-  await runMediaBinary(ffmpegPath, [
-    "-hide_banner",
-    "-nostdin",
-    "-y",
-    "-f",
-    "lavfi",
-    "-i",
-    `color=c=${hexColor}:s=320x180:r=24:d=${durationSec}`,
-    "-f",
-    "lavfi",
-    "-i",
-    `sine=frequency=${freqHz}:duration=${durationSec}`,
-    "-c:v",
-    "libx264",
-    "-pix_fmt",
-    "yuv420p",
-    "-c:a",
-    "aac",
-    "-ar",
-    "48000",
-    "-ac",
-    "2",
-    "-shortest",
-    outPath,
-  ]);
-}
 
 describe("GPT 《最后一班渡船》 live production verification fixes", () => {
   it("Fix 1: packs dock scene reference image into Flow seam pack (even when asset is named 码头 vs zone 露天码头 or unbound scene) while excluding 雨棚 and ignoring unlocked SVG refs", async () => {
@@ -345,7 +298,9 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
     const base = mkdtempSync(path.join(tmpdir(), "aivora-gpt-fix3-"));
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
+    closeStores.push(() => projects.closeAll());
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    closeStores.push(() => globalConfig.close());
     const oauth = new OAuthManager(globalConfig, async () => undefined);
 
     const gemProv = globalConfig.saveProvider({
@@ -356,6 +311,8 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
       apiKey: "AIzaTestKey",
       enabled: true,
     });
+    const catalog = globalConfig.getProviderCredentials(gemProv.id, "catalog")!;
+    expect(globalConfig.saveProviderModelsIfUnchanged(catalog, gemProv.models)).toBe(true);
     globalConfig.updateRouting({
       script: { source: "provider", sourceId: gemProv.id, modelId: "gemini-2.5-pro" },
       image: null,
@@ -407,6 +364,7 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
       new Response(
         JSON.stringify({
           outputs: [{ type: "text", text: nextModelReply }],
+          usage: { total_input_tokens: 1200, total_output_tokens: 640, total_tokens: 1840 },
         }),
         { status: 200 },
       );
@@ -491,9 +449,6 @@ describe("GPT 《最后一班渡船》 live production verification fixes", () =
     expect(commaProp.proposal?.grounding?.endingCovered).toBe(true);
     expect(commaProp.proposal?.grounding?.missingDialogues).toEqual([]);
     expect(director.applyProposal({ projectId, episodeId, proposal: commaProp.proposal! }).ok).toBe(true);
-
-    projects.closeAll();
-    globalConfig.close();
   });
 
   it("Fix 4: routes Cloud PC remote API calls through Chromium net.fetch (with cross-realm FormData & zero duplicate POSTs) while keeping loopback direct", async () => {

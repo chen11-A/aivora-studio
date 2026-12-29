@@ -69,6 +69,9 @@ describe("v1.8.0 Adversarial Audit P0/P1/P2 Regressions", () => {
       models: ["tts-1"],
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(
+      globalConfig.getProviderCredentials(tts.id, "catalog")!, tts.models,
+    )).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: null,
@@ -209,6 +212,9 @@ describe("v1.8.0 Adversarial Audit P0/P1/P2 Regressions", () => {
       models: ["seedance-2.0"],
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(
+      globalConfig.getProviderCredentials(vid.id, "catalog")!, vid.models,
+    )).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: null,

@@ -1,3 +1,4 @@
+import { sessionExpiry } from "./session-expiry";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 /**
@@ -153,12 +154,12 @@ export async function exchangeGrokToken(
     throw new GrokAuthError("TOKEN_EXCHANGE_FAILED", `Grok 令牌换取失败 (HTTP ${res.status})`);
   }
   const data = (await res.json()) as Record<string, unknown>;
-  const accessToken = String(data.access_token ?? "");
+  const accessToken = typeof data.access_token === "string" ? data.access_token.trim() : "";
   if (!accessToken) throw new GrokAuthError("TOKEN_MISSING", "响应中缺少 access_token");
   return {
     accessToken,
     refreshToken: typeof data.refresh_token === "string" ? data.refresh_token : null,
-    expiresAtMs: Date.now() + Math.max(60, Number(data.expires_in ?? 3600)) * 1000,
+    expiresAtMs: sessionExpiry(data.expires_in),
     email: null,
   };
 }
@@ -171,7 +172,7 @@ export async function refreshGrokToken(
     throw new GrokAuthError("REAUTH_REQUIRED", "Grok 登录已过期，请重新授权");
   }
   const res = await fetcher(GROK_TOKEN, {
-    method: "POST",
+    method: "POST", redirect: "error",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       grant_type: "refresh_token",
@@ -180,16 +181,18 @@ export async function refreshGrokToken(
     }).toString(),
   });
   if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    if (!body || typeof body !== "object" || !("error" in body) || body.error !== "invalid_grant") throw new GrokAuthError("REFRESH_FAILED", "授权刷新失败，请稍后重试");
     throw new GrokAuthError("REAUTH_REQUIRED", "Grok 授权已失效，请重新登录或切换自定义 API");
   }
   const data = (await res.json()) as Record<string, unknown>;
-  const accessToken = String(data.access_token ?? "");
-  if (!accessToken) throw new GrokAuthError("REAUTH_REQUIRED", "刷新响应缺少令牌");
+  const accessToken = typeof data.access_token === "string" ? data.access_token.trim() : "";
+  if (!accessToken) throw new GrokAuthError("REFRESH_FAILED", "刷新响应缺少令牌");
   return {
     accessToken,
     refreshToken:
       typeof data.refresh_token === "string" ? data.refresh_token : session.refreshToken,
-    expiresAtMs: Date.now() + Math.max(60, Number(data.expires_in ?? 3600)) * 1000,
+    expiresAtMs: sessionExpiry(data.expires_in),
     email: session.email,
   };
 }
@@ -258,7 +261,7 @@ export async function pollGrokDeviceToken(
       return {
         accessToken: data.access_token,
         refreshToken: typeof data.refresh_token === "string" ? data.refresh_token : null,
-        expiresAtMs: Date.now() + Math.max(60, Number(data.expires_in ?? 3600)) * 1000,
+        expiresAtMs: sessionExpiry(data.expires_in),
         email: null,
       };
     }

@@ -1,3 +1,7 @@
+import { clipSubtitles } from "./clip-subtitles";
+import { publishFinishingPack } from "./finishing-pack-publish";
+import { deliverySelectionIssue } from "../../shared/delivery-selection";
+import { exportVisualReviewProblem } from "./export-visual-review-gate";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,6 +13,7 @@ import { BASE_FFMPEG, probeMedia, renderShotSegment, VIDEO_ENC } from "./export-
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { resolveBundledFontInfo } from "./font-locator";
 import { resolveConfinedMediaPath } from "./media-protocol";
+import { validateNativeDialogueSources } from "./native-dialogue-gate";
 import { buildFcpxml110, buildOtioTimelineJson, type NleClipEvent } from "./nle-exporters";
 import { buildEpisodeOverlayAssEvents } from "./overlay-ass";
 import { renderActionSfxBusWav, renderAmbienceStemWav } from "./soundscape-composer";
@@ -103,13 +108,31 @@ async function applyDipToBlackFadesIfNeeded(input: {
  * - `timeline.fcpxml` (Apple FCPXML 1.10 `<media-rep>` + `<transition>`), `timeline.otio` (`Transition.1`),
  *   `timeline.edl`, `timeline.json`, `TIMEBASE.md`, `CHECKSUMS.sha256`, `LICENSES.md`.
  */
-export async function exportStandardFinishingPack(input: {
+export type FinishingPackInput = {
+  projects?: import("../storage/project-store").ProjectStore;
   workspace: ProjectWorkspace;
   projectDir: string;
   episodeId: string;
   targetDir: string;
   fps?: FinishingPackFps;
-}): Promise<FinishingPackResult> {
+};
+
+export async function exportStandardFinishingPack(input: FinishingPackInput): Promise<FinishingPackResult> {
+  for (const shot of input.workspace.shots.filter(s => s.episodeId === input.episodeId)) {
+    const issue = deliverySelectionIssue(input.workspace, shot, true);
+    if (issue) throw new Error(shot.title + " · " + issue);
+  }
+  const problem = input.projects
+    ? input.projects.withProjectDb(input.workspace.project.id, db =>
+        exportVisualReviewProblem(input.workspace, input.projectDir, input.episodeId, { db, requireExplicitTimedReviews: false }))
+    : exportVisualReviewProblem(input.workspace, input.projectDir, input.episodeId, { requireExplicitTimedReviews: false });
+  if (problem) throw new Error(problem);
+  return input.projects
+    ? publishFinishingPack(input, input.projects, stage => renderPack(input, stage))
+    : renderPack(input, path.resolve(input.targetDir));
+}
+
+async function renderPack(input: FinishingPackInput, packDir: string): Promise<FinishingPackResult> {
   const ff = await probeFfmpegStatus();
   if (!ff.available || !ff.ffmpegPath || !ff.ffprobePath) throw new Error(ff.message);
   const ffmpeg = ff.ffmpegPath;
@@ -127,14 +150,22 @@ export async function exportStandardFinishingPack(input: {
   });
   if (plan.shots.length === 0) throw new Error("当前分集尚无镜头，无法导出精剪素材包");
 
+  // A selected dub may remain available for later switching. It cannot stand in for lost source audio.
+  const nativeFailure = await validateNativeDialogueSources({
+    shots: plan.shots.filter(({ shot }) => shot.audioMode === "native_dialogue").map((item) => ({
+      shot: item.shot, take: item.confirmedTake, speechTake: null,
+    })),
+    projectDir: input.projectDir, ffmpegPath: ffmpeg, ffprobePath: ffprobe,
+  });
+  if (nativeFailure) throw new Error(nativeFailure);
   const epShots = plan.shots.map((p) => p.shot);
-  const packDir = path.resolve(input.targetDir);
   const mediaDir = path.join(packDir, "media");
   const stemsDir = path.join(packDir, "audio_stems");
   mkdirSync(mediaDir, { recursive: true });
   mkdirSync(stemsDir, { recursive: true });
 
   const mediaFiles: string[] = [];
+  const clipTracks: { shotId: string; file: string; originMs: number; endExclusiveMs: number; cueCount: number }[] = [];
   const edlLines: string[] = [
     `TITLE: ${input.workspace.project.name} - ${episode.title}`,
     `FCM: NON-DROP FRAME`,
@@ -155,7 +186,8 @@ export async function exportStandardFinishingPack(input: {
       const item = plan.shots[i]!;
       const { shot, win } = item;
       const dur = item.renderDurationSec;
-      const visual = item.confirmedTake ?? item.previewTake;
+      const visual = item.confirmedTake;
+      const speechTake = shot.audioMode === "native_dialogue" ? null : item.speechTake;
       const evNum = String(item.index).padStart(3, "0");
       let relinkFileName = "";
 
@@ -165,7 +197,7 @@ export async function exportStandardFinishingPack(input: {
           index: i,
           shot,
           take: visual,
-          speechTake: item.speechTake,
+          speechTake,
           projectDir: input.projectDir,
           aspectRatio: input.workspace.project.aspectRatio,
           ffmpegPath: ffmpeg,
@@ -187,15 +219,26 @@ export async function exportStandardFinishingPack(input: {
           fadeOutSec: fadeOutDip,
         });
         mediaFiles.push(`media/${relinkFileName}`);
+        const { srt, ...timing } = clipSubtitles(plan.cues, item.recordStartSec, dur, plan.totalDurationSec,
+          input.workspace.project.aspectRatio === "9:16");
+        const file = `media/SHOT_${evNum}.srt`;
+        writeFileSync(path.join(packDir, file), srt, "utf8");
+        clipTracks.push({ shotId: shot.id, file, ...timing });
       }
 
-      if (item.speechTake) {
-        const speechAbs = resolveConfinedMediaPath(input.projectDir, item.speechTake.mediaPath);
+      if (shot.audioMode === "native_dialogue" && shot.dialogue.trim()) {
+        // Use the conformed clip: its trim, rate and any preserved original have already been applied.
+        if (!relinkFileName) throw new Error(`镜头「${shot.title}」没有可用于交付原声的定稿切片。`);
+        dialoguePlacements.push({
+          path: path.join(mediaDir, relinkFileName), speechOffsetSec: 0, maxPlaySec: dur, recordStartSec: item.recordStartSec,
+        });
+      } else if (speechTake) {
+        const speechAbs = resolveConfinedMediaPath(input.projectDir, speechTake.mediaPath);
         if (speechAbs && existsSync(speechAbs)) {
           const speechOffsetSec = Math.max(0, Number(shot.speechOffsetSec ?? 0) || 0);
           let rawSpeechDur =
-            item.speechTake.durationSec && Number.isFinite(item.speechTake.durationSec)
-              ? item.speechTake.durationSec
+            speechTake.durationSec && Number.isFinite(speechTake.durationSec)
+              ? speechTake.durationSec
               : null;
           try {
             const info = await probeMedia(speechAbs, ffprobe);
@@ -381,7 +424,8 @@ export async function exportStandardFinishingPack(input: {
   };
   const nleInput = {
     projectName: input.workspace.project.name, episodeTitle: episode.title,
-    aspectRatio: input.workspace.project.aspectRatio, fps, totalDurationSec: totalDur, packDir, events: nleEvents, stems: stemRel,
+    aspectRatio: input.workspace.project.aspectRatio, fps, totalDurationSec: totalDur,
+    packDir: path.resolve(input.targetDir), events: nleEvents, stems: stemRel,
   };
   const fcpxmlPath = path.join(packDir, "timeline.fcpxml");
   const otioPath = path.join(packDir, "timeline.otio");
@@ -395,7 +439,7 @@ export async function exportStandardFinishingPack(input: {
       episodeId: episode.id, episodeTitle: episode.title, aspectRatio: input.workspace.project.aspectRatio,
       rationalFps: fps, audioSampleRateHz: 48000, audioChannels: 2, conformedMedia: true,
       totalDurationSec: totalDur, totalTransitionReductionSec: plan.totalReductionSec, stems: stemRel,
-      subtitlesSrt: "subtitles.srt", subtitlesAss: "subtitles.ass", edl: "timeline.edl",
+      clipTracks, subtitlesSrt: "subtitles.srt", subtitlesAss: "subtitles.ass", edl: "timeline.edl",
       fcpxml: "timeline.fcpxml", otio: "timeline.otio", events: timelineEvents,
     }, null, 2),
     "utf8",
@@ -410,6 +454,7 @@ export async function exportStandardFinishingPack(input: {
     `- 素材交付形态：\`media/SHOT_XXX.mp4\` 为已完成变速、定格、焦距构图（Reframe）、冲击特效、电影调色及黑场淡入淡出的 BT.709 定稿切片，导入剪辑软件所见即成片，并自带叠化把手帧`,
     `- 音频分轨：4 条独立 48 kHz / 16-bit PCM WAV（01_dialogue 对白、02_ambience 环境底噪、03_sfx 接缝+动作音效、04_bgm 配乐），与定稿时间轴 00:00:00:00 严格对齐`,
     `- 字幕文件：UTF-8 \`subtitles.srt\` 与完整样式/2D包装 \`subtitles.ass\``,
+    "- media 中的同名 SRT 从各自片头归零，按成片毫秒时码左闭右开截取。无台词为空文件。溶解重叠区可同时出现在两个切片，整片请只用根目录字幕。",
     `- 多轨工程文件：\`timeline.fcpxml\`（Apple FCPXML 1.10 标准 \`<media-rep>\` 与真实 \`<transition>\`）、\`timeline.otio\`（OpenTimelineIO \`Timeline.1\` + \`Transition.1\`）、\`timeline.edl\`（CMX 3600）与 \`timeline.json\``,
     ``,
   ].join("\n"), "utf8");
@@ -424,7 +469,7 @@ export async function exportStandardFinishingPack(input: {
   ].join("\n"), "utf8");
 
   const filesToHash = [
-    ...mediaFiles, stemRel.dialogue, stemRel.ambience, stemRel.sfx, stemRel.bgm,
+    ...mediaFiles, ...clipTracks.map(t => t.file), stemRel.dialogue, stemRel.ambience, stemRel.sfx, stemRel.bgm,
     "subtitles.srt", "subtitles.ass", "timeline.fcpxml", "timeline.otio", "timeline.edl", "timeline.json", "TIMEBASE.md", "LICENSES.md",
   ];
   const checksumsPath = path.join(packDir, "CHECKSUMS.sha256");

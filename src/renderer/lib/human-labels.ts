@@ -38,6 +38,7 @@ export function getProtocolBadgeLabel(protocol: CustomProviderProtocol): string 
       return "Tripo 3D";
     case "hunyuan-3d":
       return "腾讯混元 3D";
+    case "xai-official": return "xAI API";
     case "openai-chat":
       return "对话拆镜";
     case "openai-image":
@@ -77,6 +78,7 @@ export function getProtocolDefaultName(protocol: CustomProviderProtocol): string
       return "Tripo3D 官方";
     case "hunyuan-3d":
       return "腾讯混元 3D";
+    case "xai-official": return "xAI API";
     case "openai-chat":
       return "自定义对话模型";
     case "openai-image":

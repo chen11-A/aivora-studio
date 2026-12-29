@@ -11,6 +11,9 @@ import { SeamContinuationCandidateSchema } from "./seam-continuation";
 export const ShotAudioModeSchema = z.enum(["auto", "native_dialogue", "tts_dub", "ambient_plus_vo"]);
 export type ShotAudioMode = z.infer<typeof ShotAudioModeSchema>;
 
+export const ShotFrameCadenceSchema = z.enum(["native", "stop_motion_12fps", "stop_motion_8fps"]);
+export type ShotFrameCadence = z.infer<typeof ShotFrameCadenceSchema>;
+
 export const DialogueTurnSchema = z.object({
   id: z.string().min(1),
   speaker: z.string().max(80).default(""),
@@ -32,6 +35,8 @@ export const AssetVariantSchema = z.object({
   mediaSha256: z.string().nullable().default(null),
   locked: z.boolean().optional(),
   baseLookDerived: z.boolean().default(true),
+  parentVariantId: z.string().nullable().optional(),
+  stateTags: z.array(z.string().trim().min(1).max(24)).max(8).optional(),
   startSceneId: z.string().nullable().optional(),
   startShotOrderIndex: z.number().int().min(0).nullable().optional(),
 });

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { resolveShotContinuityPlan } from "../../shared/shot-seam-helpers";
 import type { ProjectWorkspace, SourceAnchor } from "../../shared/types/domain";
 import type { DirectorProposal } from "../../shared/types/jobs";
 
@@ -51,6 +52,9 @@ export function computeEpisodeDependencySha256(
       orderIndex: s.orderIndex,
       title: s.title,
       locationAssetId: s.locationAssetId,
+      locationZoneId: s.locationZoneId ?? undefined,
+      locationZoneLabel: s.locationZoneLabel || undefined,
+      sceneReferenceAssetIds: s.sceneReferenceAssetIds?.length ? s.sceneReferenceAssetIds : undefined,
       paragraphStart: s.paragraphStart,
       paragraphEnd: s.paragraphEnd,
       sourceAnchor: s.sourceAnchor ?? null,
@@ -62,7 +66,19 @@ export function computeEpisodeDependencySha256(
     .map((s) => ({
       id: s.id,
       sceneId: s.sceneId,
+      continuityPlan: resolveShotContinuityPlan(s) ?? undefined,
       orderIndex: s.orderIndex,
+      title: s.title,
+      visualPrompt: s.visualPrompt,
+      negativePrompt: s.negativePrompt,
+      scale: s.scale,
+      cameraMove: s.cameraMove,
+      durationSec: s.durationSec,
+      keyBeat: s.keyBeat,
+      keyBeatReason: s.keyBeatReason,
+      videoPlanMode: s.videoPlanMode,
+      speakerAssetId: s.speakerAssetId,
+      speechStyle: s.speechStyle,
       sourceAnchor: s.sourceAnchor ?? null,
       sourceSpan: s.sourceSpan ?? null,
       selectedImageTakeId: s.selectedImageTakeId,
@@ -72,6 +88,8 @@ export function computeEpisodeDependencySha256(
       trimOutSec: s.trimOutSec,
       subtitle: s.subtitle,
       dialogue: s.dialogue,
+      dialogueTurns: s.dialogueTurns,
+      locked: s.locked || undefined,
       speaker: s.speaker,
       speakerStatus: s.speakerStatus,
       characterAssetIds: [...s.characterAssetIds],
@@ -83,6 +101,7 @@ export function computeEpisodeDependencySha256(
       JSON.stringify({
         projectId: workspace.project.id,
         episodeId,
+        adaptationSource: workspace.episodes?.find((episode) => episode.id === episodeId)?.adaptationSourceText ?? undefined,
         aspectRatio: workspace.project.aspectRatio,
         stylePreset: workspace.project.stylePreset,
         assets,

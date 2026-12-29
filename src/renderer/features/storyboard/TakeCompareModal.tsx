@@ -1,10 +1,17 @@
-import { useMemo, useRef, useState } from "react";
+import { PaperInkEditor } from "./PaperInkEditor";
+import { hasRepair } from "@shared/repair-triage";
+import { retakeLabel } from "@shared/retake-credit";
+import { CandidateReview, failedReview, reviewKey, ReviewDraftNotice } from "./CandidateReview";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Columns2, Pause, Play, RotateCcw, Star, Trash2 } from "lucide-react";
 import { isVideoMediaPath } from "@shared/media-selection";
 import type { Shot, Take } from "@shared/types/domain";
 import { ModalShell } from "../../components/ui/OverlayShell";
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
+
+import { CandidateEpisodeComparison, useCandidateActions } from "./CandidateActions";
 
 type FilterKind = "all" | "video" | "image" | "speech" | "favorite";
 
@@ -15,12 +22,13 @@ export function TakeCompareModal(props: {
   shot: Shot;
   allShotTakes: Take[];
   resolveSrc: (mediaPath: string | null | undefined) => string | null;
-  onSelectTake: (shotId: string, takeId: string, kind: Take["kind"]) => void;
+  onSelectTake: (shotId: string, takeId: string, kind: Take["kind"], options?: { keepOriginalAudio: boolean }) => void;
 }) {
+  const reply = captureWorkspaceReply();
   const { open, onClose, projectId, shot, allShotTakes, resolveSrc, onSelectTake } = props;
-  const applyIncomingWorkspace = useStudioStore((s) => s.applyIncomingWorkspace);
   const showToast = useStudioStore((s) => s.showToast);
 
+  const actions = useCandidateActions(projectId, shot);
   const [filter, setFilter] = useState<FilterKind>("all");
   const visualTakes = useMemo(
     () => allShotTakes.filter((t) => t.kind === "video" || t.kind === "image"),
@@ -33,12 +41,49 @@ export function TakeCompareModal(props: {
   const defaultB =
     visualTakes.find((t) => t.id !== defaultA)?.id ?? defaultA;
 
+  const [preferKeepAudio, setKeepAudio] = useState(true);
+  const repairLock = useStudioStore(s => hasRepair(projectId, shot,
+    s.workspace?.project.id === projectId ? s.workspace.takes : allShotTakes));
+  const keepAudio = repairLock || preferKeepAudio;
+  const canKeep = Boolean(shot.selectedVideoTakeId || shot.selectedSpeechTakeId || shot.preservedNativeAudio);
   const [slotAId, setSlotAId] = useState<string>(defaultA);
   const [slotBId, setSlotBId] = useState<string>(defaultB);
   const [syncPlaying, setSyncPlaying] = useState(false);
+  const [audioSlot, setAudioSlot] = useState<"A" | "B" | "none">("A");
 
   const videoARef = useRef<HTMLVideoElement | null>(null);
   const videoBRef = useRef<HTMLVideoElement | null>(null);
+  const finish = useCallback((ended?: HTMLVideoElement) => {
+    const end = shot.trimOutSec > (shot.trimInSec ?? 0) ? shot.trimOutSec : shot.durationSec;
+    const players = [videoARef.current, videoBRef.current].filter((v): v is HTMLVideoElement => !!v);
+    const first = ended ?? players.find((v) => v.ended);
+    if (!first && !players.some((v) => v.currentTime >= end)) return false;
+    const at = first ? Math.min(end, Number.isFinite(first.duration) ? first.duration : first.currentTime) : end;
+    for (const v of players) v.pause();
+    if (syncPlaying) {
+      for (const v of players) if (v.currentTime !== at) v.currentTime = at;
+    }
+    setSyncPlaying(false);
+    return true;
+  }, [syncPlaying, shot.trimInSec, shot.trimOutSec, shot.durationSec]);
+  useEffect(() => {
+    if (!syncPlaying) return;
+    let frame = 0;
+    const check = () => {
+      if (finish()) return;
+      frame = requestAnimationFrame(check);
+    };
+    frame = requestAnimationFrame(check);
+    return () => cancelAnimationFrame(frame);
+  }, [syncPlaying, finish]);
+
+  const chooseAudio = (slot: "A" | "B" | "none") => {
+    if (videoARef.current) videoARef.current.muted = true;
+    if (videoBRef.current) videoBRef.current.muted = true;
+    const selected = slot === "A" ? videoARef.current : slot === "B" ? videoBRef.current : null;
+    if (selected) selected.muted = false;
+    setAudioSlot(slot);
+  };
 
   const filteredTakes = useMemo(() => {
     return [...allShotTakes]
@@ -53,12 +98,22 @@ export function TakeCompareModal(props: {
   const takeA = visualTakes.find((t) => t.id === slotAId) ?? visualTakes[0] ?? null;
   const takeB = visualTakes.find((t) => t.id === slotBId) ?? visualTakes[1] ?? takeA;
 
+  const [reviewSlot, setReviewSlot] = useState<"A" | "B" | null>(null);
+  const [, refreshReview] = useState(0);
+  const reviewTake = reviewSlot === "A" ? takeA : reviewSlot === "B" ? takeB : null;
+  const reviewTarget = reviewTake?.kind === "video" && !reviewTake.rejected ? { projectId, shot, take: reviewTake } : null;
   const toggleSyncPlay = () => {
     const next = !syncPlaying;
     setSyncPlaying(next);
     for (const el of [videoARef.current, videoBRef.current]) {
       if (!el) continue;
-      if (next) void el.play().catch(() => undefined);
+      if (next) {
+        const start = Math.max(0, shot.trimInSec ?? 0);
+        const end = shot.trimOutSec > start ? shot.trimOutSec : shot.durationSec;
+        if (el.currentTime < start || el.currentTime >= end) el.currentTime = start;
+        el.playbackRate = shot.playbackRate ?? 1;
+        void el.play().catch(() => undefined);
+      }
       else el.pause();
     }
   };
@@ -66,7 +121,7 @@ export function TakeCompareModal(props: {
   const restartSync = () => {
     for (const el of [videoARef.current, videoBRef.current]) {
       if (!el) continue;
-      el.currentTime = 0;
+      el.currentTime = Math.max(0, shot.trimInSec ?? 0);
       if (syncPlaying) void el.play().catch(() => undefined);
     }
   };
@@ -83,7 +138,7 @@ export function TakeCompareModal(props: {
       takeId: take.id,
       favorite: !take.favorite,
     });
-    if (res.ok && res.workspace) applyIncomingWorkspace(res.workspace);
+    if (res.ok && res.workspace) { if (!reply.apply(res.workspace)) return; }
     else if (!res.ok) showToast(res.message);
   }
 
@@ -94,7 +149,7 @@ export function TakeCompareModal(props: {
       takeId: take.id,
     });
     if (res.ok && res.workspace) {
-      applyIncomingWorkspace(res.workspace);
+      if (!reply.apply(res.workspace)) return;
     }
     showToast(res.message);
   }
@@ -110,6 +165,8 @@ export function TakeCompareModal(props: {
     const src = resolveSrc(take.mediaPath);
     const isVid = isVideoMediaPath(take.mediaPath);
     const adopted = isTakeSelectedOnShot(take);
+    const blocked = isVid && failedReview({ projectId, shot, take });
+    const locked = actions.frozen || !!take.rejected;
     return (
       <div
         data-testid={`ab-compare-slot-${slotLabel}`}
@@ -122,8 +179,11 @@ export function TakeCompareModal(props: {
           <button
             type="button"
             data-testid={`btn-adopt-slot-${slotLabel}`}
-            disabled={adopted}
-            onClick={() => onSelectTake(shot.id, take.id, take.kind)}
+            disabled={locked || adopted || blocked || actions.busy}
+            title={blocked ? "此版需返修，请先复核审片结论" : undefined}
+            onClick={() => take.kind === "video" && canKeep && keepAudio
+              ? onSelectTake(shot.id, take.id, take.kind, { keepOriginalAudio: true })
+              : onSelectTake(shot.id, take.id, take.kind)}
             className={`h-6 px-2 rounded-md text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
               adopted
                 ? "bg-[var(--accent-success-soft)] text-[var(--accent-success-text)] cursor-default"
@@ -131,18 +191,30 @@ export function TakeCompareModal(props: {
             }`}
           >
             <Check className="w-3 h-3" />
-            <span>{adopted ? "当前已采用" : `采用 ${slotLabel} 版`}</span>
+            <span>{adopted ? "当前已采用" : take.rejected ? "已拒绝" : actions.frozen ? "冻结中" : `采用 ${slotLabel} 版`}</span>
           </button>
         </div>
 
+        {isVid && !take.rejected && (
+          <button type="button" className="btn-secondary text-[11px]" data-testid={`review-candidate-${slotLabel}`}
+            onClick={() => setReviewSlot(reviewSlot === slotLabel ? null : slotLabel)}>
+            {reviewSlot === slotLabel ? "收起审片" : blocked ? "复核返修意见" : "审片此版本"}
+          </button>
+        )}
         <div className="aspect-video w-full rounded-lg bg-black overflow-hidden flex items-center justify-center">
           {src && isVid ? (
             <video
               ref={slotLabel === "A" ? videoARef : videoBRef}
               src={src}
-              loop
               playsInline
               controls
+              muted={audioSlot !== slotLabel}
+              onVolumeChange={(event) => { if (!event.currentTarget.muted && audioSlot !== slotLabel) chooseAudio(slotLabel); }}
+              onTimeUpdate={(event) => {
+                const end = shot.trimOutSec > (shot.trimInSec ?? 0) ? shot.trimOutSec : shot.durationSec;
+                if (event.currentTarget.currentTime >= end) finish();
+              }}
+              onEnded={(event) => finish(event.currentTarget)}
               className="w-full h-full object-contain"
             />
           ) : src ? (
@@ -159,9 +231,9 @@ export function TakeCompareModal(props: {
             <div
               data-testid={`slot-${slotLabel}-prompt-snapshot`}
               className="line-clamp-2 text-[var(--text-secondary)] bg-[var(--bg-surface)] rounded px-1.5 py-1 border border-[var(--border-subtle)]"
-              title={take.promptSnapshot}
+              title={retakeLabel(take)}
             >
-              提示词快照：{take.promptSnapshot}
+              提示词快照：{retakeLabel(take)}
             </div>
           )}
         </div>
@@ -187,6 +259,10 @@ export function TakeCompareModal(props: {
               <p className="text-[11px] text-[var(--text-muted)]">
                 支持双画面同步播放对比、查看生成提示词快照、星标收藏与清理未采用废片
               </p>
+              {canKeep && <label className="text-xs"><input type="checkbox" checked={keepAudio}
+                disabled={repairLock} onChange={e => setKeepAudio(e.target.checked)} />采用视频时保留原声{repairLock && "（返修锁定）"}</label>}
+              <div aria-label="对比声音" className="flex gap-2 text-xs">单镜素材原声（非整场混音）：{(["A", "B", "none"] as const).map((slot) => <button key={slot} type="button" aria-pressed={audioSlot === slot} data-testid={`ab-audio-${slot}`} onClick={() => chooseAudio(slot)}>{slot === "none" ? "静音" : `仅 ${slot}`}</button>)}</div>
+              <p className="text-[11px] text-[var(--text-muted)]">同步播放按项目入点和出点截断；先结束的一侧会停止两侧。</p>
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -216,6 +292,38 @@ export function TakeCompareModal(props: {
           {renderSlot("B", takeB)}
         </div>
 
+        {takeB?.kind === "video" && takeB.mediaSha256 && !takeB.isSelected && !takeB.rejected &&
+          shot.selectedVideoTakeId !== takeB.id && resolveSrc(takeB.mediaPath) &&
+          <PaperInkEditor key={JSON.stringify([projectId,shot.episodeId,shot.id,takeB.id,takeB.mediaSha256])}
+            projectId={projectId} episodeId={shot.episodeId} shotId={shot.id} takeId={takeB.id}
+            protection={takeB.inkProtection} versions={allShotTakes} version={takeB.versionNumber} sha={takeB.mediaSha256} src={resolveSrc(takeB.mediaPath)!} />}
+        <ReviewDraftNotice projectId={projectId} shot={shot} activeKey={reviewTarget ? reviewKey(reviewTarget) : undefined}/>
+        {reviewTarget && <CandidateReview key={reviewKey(reviewTarget)} {...reviewTarget}
+          changed={() => refreshReview(n => n + 1)}
+          peer={reviewSlot === "A" ? takeB : takeA}
+          now={() => {
+            const video = reviewSlot === "A" ? videoARef.current : videoBRef.current;
+            if (!video || !video.paused || video.seeking || video.readyState < 2) return;
+            return video.currentTime;
+          }}
+          seek={time => {
+            setSyncPlaying(false);
+            for (const el of [videoARef.current, videoBRef.current]) {
+              if (el) { el.pause(); el.currentTime = time; }
+            }
+          }} />}
+
+        {actions.impact && <p className="text-xs" data-testid="candidate-impact">
+          {actions.frozen ? "本镜受保护，暂停改动。" : "采用和撤销均在本地，无在线费用。"}
+          {keepAudio && canKeep ? "保留原声、时长和剪点。" : "直接换版可能改变原声，需复核剪点。"}
+          {actions.impact.episodeNotes.join(" ")} 需复核的接缝或邻镜
+          {[...actions.impact.direct, ...actions.impact.review].filter(i => i.shot.id !== shot.id).map(i => i.shot.title).join("、") || "无"}。
+          采用后核对本镜字幕。拒绝保留素材及已存审片意见。
+        </p>}
+        {open && (shot.selectedVideoTakeId || shot.selectedImageTakeId) && takeB?.kind === "video" && !isTakeSelectedOnShot(takeB) && !takeB.rejected &&
+          <CandidateEpisodeComparison key={JSON.stringify([actions.snapshot,takeB.id])} projectId={projectId}
+            shot={shot} take={takeB} snapshot={actions.snapshot}
+            pause={() => { setSyncPlaying(false); videoARef.current?.pause(); videoBRef.current?.pause(); }} />}
         {/* Filter bar & full take table */}
         <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]">
           <div className="flex items-center gap-1 flex-wrap">
@@ -258,6 +366,7 @@ export function TakeCompareModal(props: {
                 <div className="flex items-center gap-2 min-w-0">
                   <button
                     type="button"
+                    disabled={actions.frozen || actions.busy}
                     data-testid={`btn-modal-star-${t.id}`}
                     aria-label="星标收藏"
                     onClick={() => void handleToggleFavorite(t)}
@@ -270,9 +379,9 @@ export function TakeCompareModal(props: {
                   <span className="font-semibold text-[var(--text-primary)] shrink-0">
                     版本 {t.versionNumber} · {t.kind === "video" ? "视频" : t.kind === "image" ? "图片" : "配音"}
                   </span>
-                  <span className="text-[var(--text-muted)] truncate" title={t.promptSnapshot || t.providerInfo}>
+                  <span className="text-[var(--text-muted)] truncate" title={retakeLabel(t) || t.providerInfo}>
                     {t.providerInfo || "本地"}
-                    {t.promptSnapshot ? ` · ${t.promptSnapshot}` : ""}
+                    {t.promptSnapshot ? ` · ${retakeLabel(t)}` : ""}
                   </span>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
@@ -302,8 +411,11 @@ export function TakeCompareModal(props: {
                       </button>
                     </>
                   )}
-                  {!adopted && (
-                    <button
+                  {!adopted && t.kind === "video" && <button type="button" className="btn-secondary text-xs"
+                    data-testid={`toggle-rejection-${t.id}`} disabled={actions.busy || actions.frozen || !t.mediaSha256}
+                    onClick={() => void actions.toggle(t)}>{t.rejected ? "撤销拒绝" : "拒绝本版"}</button>}
+                  {!adopted && !t.rejected && (
+                    <button disabled={actions.frozen || actions.busy}
                       type="button"
                       data-testid={`btn-delete-candidate-${t.id}`}
                       onClick={() => void handleDeleteCandidate(t)}

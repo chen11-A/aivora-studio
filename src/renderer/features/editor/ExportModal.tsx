@@ -1,161 +1,28 @@
-import { useEffect, useMemo, useState } from "react";
+import { DeliveryQualification } from "../delivery/DeliveryQualification";
 import { AlertTriangle, CheckCircle2, Download, FolderOpen, Loader2, ShieldCheck, Square, X } from "lucide-react";
-import type { ExportMode, ExportPreflightReport } from "@shared/ipc-contract";
-import type { EpisodeExportReadiness } from "@shared/media-selection";
-import type { HardwareEncoderPreference } from "@shared/types/v24-cinematics";
-import {
-  computeEpisodeExportSnapshotDigest,
-  deriveEpisodeDeliveryEligibility,
-  isExportQcReportCurrent,
-} from "@shared/studio-truth";
+
 import { ModalShell } from "../../components/ui/OverlayShell";
-import { getDesktopClient } from "../../lib/desktop-client";
-import { useStudioStore } from "../../store/useStudioStore";
+
+import { useExportV3Store } from "../../store/useExportV3Store";
+
 import { ExportAdvancedOptions } from "./ExportAdvancedOptions";
 import { ExportContinuitySummaryRow, ExportQcContinuityCaveat } from "./ExportContinuityNotice";
-import { deriveExportModalStatus } from "./export-modal-status";
 
-export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }) {
-  const workspace = useStudioStore((s) => s.workspace);
-  const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
-  const open = useStudioStore((s) => s.exportModalOpen);
-  const setOpen = useStudioStore((s) => s.setExportModalOpen);
-  const ffmpegStatus = useStudioStore((s) => s.ffmpegStatus);
-  const exporting = useStudioStore((s) => s.exporting);
-  const exportProgress = useStudioStore((s) => s.exportProgress);
-  const lastExportResult = useStudioStore((s) => s.lastExportResult);
-  const exportCurrentEpisode = useStudioStore((s) => s.exportCurrentEpisode);
-  const revealPath = useStudioStore((s) => s.revealPath);
-  const selectShot = useStudioStore((s) => s.selectShot);
-  const setStage = useStudioStore((s) => s.setStage);
+import { DialogueListeningReview } from "../delivery/DialogueListeningReview";
+import { useExportModal } from "./useExportModal";
 
-  const [preflight, setPreflight] = useState<ExportPreflightReport | null>(null);
-  const [preflightLoading, setPreflightLoading] = useState(false);
-  const [finalizedDurationSec, setFinalizedDurationSec] = useState<number | null>(null);
-  const [canceling, setCanceling] = useState(false);
-  const [runQc, setRunQc] = useState(true);
-  const [exportMode, setExportMode] = useState<ExportMode>("formal");
-  const [encoderPreference, setEncoderPreference] = useState<HardwareEncoderPreference>("auto");
-  const [signingOff, setSigningOff] = useState(false);
-  const [signOffNote, setSignOffNote] = useState<string | null>(null);
-
-  const episodeId = activeEpisodeId ?? workspace?.episodes[0]?.id ?? null;
-
-  const liveSnapshotDigest = useMemo(
-    () => (workspace && episodeId ? computeEpisodeExportSnapshotDigest(workspace, episodeId) : null),
-    [workspace, episodeId],
-  );
-  const isHumanSignedOff = Boolean(
-    episodeId &&
-      liveSnapshotDigest &&
-      workspace?.signedOffEpisodeDigests?.[episodeId] === liveSnapshotDigest,
-  );
-  const deliveryTruth = useMemo(
-    () =>
-      workspace && episodeId
-        ? deriveEpisodeDeliveryEligibility({
-            workspace,
-            episodeId,
-            qcReport: lastExportResult?.qcReport ?? null,
-          })
-        : null,
-    [workspace, episodeId, lastExportResult?.qcReport],
-  );
-
-  useEffect(() => {
-    if (deliveryTruth && !deliveryTruth.canFormalDeliver && deliveryTruth.canPreviewExport) {
-      setExportMode("preview");
-    } else if (deliveryTruth?.canFormalDeliver) {
-      setExportMode("formal");
-    }
-    setSignOffNote(null);
-  }, [deliveryTruth?.canFormalDeliver, deliveryTruth?.canPreviewExport, open, episodeId]);
-
-  useEffect(() => {
-    if (!open || !workspace || !episodeId) {
-      setPreflight(null);
-      setFinalizedDurationSec(null);
-      return;
-    }
-    let cancelled = false;
-    const client = getDesktopClient();
-    setPreflightLoading(true);
-    void client
-      .preflightExportEpisode({ projectId: workspace.project.id, episodeId })
-      .then((report) => {
-        if (!cancelled) setPreflight(report);
-      })
-      .catch(() => {
-        if (!cancelled) setPreflight(null);
-      })
-      .finally(() => {
-        if (!cancelled) setPreflightLoading(false);
-      });
-    void client
-      .getEpisodePreviewTimeline({ projectId: workspace.project.id, episodeId })
-      .then((res) => {
-        if (!cancelled) {
-          setFinalizedDurationSec(res.ok ? Number(res.timeline.totalDurationSec.toFixed(2)) : null);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setFinalizedDurationSec(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, workspace?.project.id, episodeId, liveSnapshotDigest]);
-
-  useEffect(() => {
-    if (!exporting) setCanceling(false);
-  }, [exporting]);
-
-  const ffReady = ffmpegStatus?.available ?? true;
-  const preflightBlocking = preflight && !preflight.ok ? preflight.blockingIssues : [];
-  const preflightWarnings = preflight?.warnings ?? [];
+export function ExportModal(props: Parameters<typeof useExportModal>[0]) {
+  const model = useExportModal(props);
   const {
-    hardFormalIssues, unvoicedFormalIssues, formalBlockedByPlaceholder,
-    formalHardBlocked, hardBlocked, blocked, badge: preflightBadge,
-  } = deriveExportModalStatus({
-    exportMode, ffReady, preflightLoading, preflightBlocking, preflightWarnings,
-    readiness, deliveryTruth, isHumanSignedOff,
-  });
-  const qcReport = lastExportResult?.qcReport;
-  const qcIsStale = Boolean(
-    qcReport && liveSnapshotDigest && !isExportQcReportCurrent(qcReport, liveSnapshotDigest),
-  );
-
-  async function handleSignOffEpisode() {
-    if (!workspace || !episodeId || signingOff) return;
-    setSigningOff(true);
-    setSignOffNote(null);
-    try {
-      const res = await getDesktopClient().signOffEpisodeReview({
-        projectId: workspace.project.id,
-        episodeId,
-      });
-      if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
-      }
-      setSignOffNote(res.message);
-    } catch (err) {
-      setSignOffNote(`确认审片失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setSigningOff(false);
-    }
-  }
-
-  async function handleCancelExport() {
-    setCanceling(true);
-    await getDesktopClient().cancelEpisodeExport();
-  }
-
-  function handleLocateShot(shotId: string) {
-    setOpen(false);
-    if (shotId === "__script_stale__") { void setStage("script"); return; }
-    selectShot(shotId);
-    void setStage("storyboard");
-  }
+    readiness, workspace, open, setOpen, ffmpegStatus, exporting, exportProgress,
+    lastExportResult, revealPath, preflightLoading, finalizedDurationSec, canceling, runQc,
+    setRunQc, exportMode, setExportMode, encoderPreference, setEncoderPreference, signingOff,
+    signOffNote, savingOptions, optionsRecord, optionsLoading, optionsError, optionsDirty,
+    episodeId, isHumanSignedOff, deliveryTruth, ffReady, preflightBlocking, preflightWarnings,
+    hardFormalIssues, unvoicedFormalIssues, formalBlockedByPlaceholder, formalHardBlocked,
+    hardBlocked, blocked, preflightBadge, qcReport, qcIsStale, handleSignOffEpisode,
+    handleSaveProjectOptions, handleConfirmExport, handleCancelExport, handleLocateShot,
+  } = model;
 
   return (
     <ModalShell
@@ -213,7 +80,7 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
                 }`}
               >
                 <div className="font-medium">快速试片</div>
-                <div className="text-[11px] opacity-80">允许占位画板，但每镜仍须有可用画面（暂不自动补空镜画板）</div>
+                <div className="text-[11px] opacity-80">允许本地占位画板。缺画面时，可到分镜的「本集节奏」补空镜。</div>
               </button>
             </div>
 
@@ -241,6 +108,41 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
                 </span>
               </div>
               <div className="flex justify-between gap-2">
+                <span>将使用的方案版本</span>
+                <span
+                  data-testid="export-modal-options-version"
+                  className="text-[var(--text-primary)] tabular-nums inline-flex items-center gap-1.5"
+                >
+                  {optionsLoading ? (
+                    "读取中…"
+                  ) : optionsError ? (
+                    <span className="text-[var(--accent-danger-text)]">读取失败</span>
+                  ) : optionsRecord ? (
+                    <>
+                      <span>
+                        方案 v{optionsRecord.revision}
+                        {optionsRecord.contentSha256
+                          ? ` · ${optionsRecord.contentSha256.slice(0, 8)}`
+                          : ""}
+                      </span>
+                      {optionsDirty && (
+                        <button
+                          type="button"
+                          disabled={exporting || savingOptions}
+                          data-testid="save-project-export-options-btn"
+                          onClick={() => void handleSaveProjectOptions()}
+                          className="btn-secondary !h-5 !px-1.5 !text-[10px]"
+                        >
+                          {savingOptions ? "保存中…" : "保存方案"}
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    "默认方案 v0"
+                  )}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
                 <span>导出前体检</span>
                 <span
                   data-testid="export-modal-preflight-status"
@@ -258,24 +160,20 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
                   {preflightBadge.label}
                 </span>
               </div>
+              {deliveryTruth && <DeliveryQualification ws={workspace} truth={deliveryTruth}
+                key={workspace.project.id + deliveryTruth.snapshotDigest + optionsRecord?.revision + isHumanSignedOff + lastExportResult?.outputPath} />}
               <ExportContinuitySummaryRow workspace={workspace} episodeId={episodeId} />
               {exportMode === "formal" && (
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]">
+                <div className="flex flex-col gap-2 pt-1 border-t border-[var(--border-subtle)]">
                   <span>人工审片确认</span>
                   {isHumanSignedOff ? (
                     <span data-testid="export-modal-signed-badge" className="text-[var(--accent-success-text)] font-medium">
                       当前版本已审片确认
                     </span>
                   ) : (
-                    <button
-                      type="button"
-                      disabled={exporting || signingOff || !episodeId || formalHardBlocked}
-                      data-testid="export-modal-signoff-btn"
-                      onClick={() => void handleSignOffEpisode()}
-                      className="btn-secondary h-6 px-2 text-[11px]"
-                    >
-                      {signingOff ? "正在核验…" : "确认当前版本审片通过"}
-                    </button>
+                    workspace && episodeId && <DialogueListeningReview workspace={workspace} episodeId={episodeId}
+                      disabled={exporting || signingOff || formalHardBlocked} testId="export-modal-signoff-btn"
+                      label={signingOff ? "正在核验…" : "确认当前版本审片通过"} onConfirm={handleSignOffEpisode} />
                   )}
                 </div>
               )}
@@ -449,7 +347,11 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
             {episodeId && (
               <ExportAdvancedOptions
                 projectId={workspace.project.id} episodeId={episodeId} disabled={exporting}
-                encoderPreference={encoderPreference} onEncoderPreferenceChange={setEncoderPreference}
+                encoderPreference={encoderPreference}
+                onEncoderPreferenceChange={(pref) => {
+                  setEncoderPreference(pref);
+                  useExportV3Store.getState().setEncoderPreference(pref);
+                }}
               />
             )}
 
@@ -472,7 +374,12 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
             </div>
           </div>
 
-          <div data-testid="export-modal-footer" className="px-5 py-3.5 border-t border-[var(--border-subtle)] flex justify-end gap-2 shrink-0 bg-[var(--bg-surface)]">
+          <div data-testid="export-modal-footer" className="px-5 py-3.5 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2 shrink-0 bg-[var(--bg-surface)]">
+            {optionsError && (
+              <span role="alert" className="text-[11px] text-[var(--accent-danger-text)] mr-auto">
+                输出方案读取失败：{optionsError}
+              </span>
+            )}
             {exporting ? (
               <button type="button" disabled={canceling} data-testid="cancel-export-mp4" className="btn-secondary text-[var(--accent-danger-text)] border-[var(--accent-danger-border)]" onClick={() => void handleCancelExport()}>
                 <Square className="w-3 h-3 fill-current" />
@@ -482,8 +389,10 @@ export function ExportModal({ readiness }: { readiness: EpisodeExportReadiness }
               <button type="button" className="btn-secondary" onClick={() => setOpen(false)}>关闭</button>
             )}
             <button
-              type="button" disabled={blocked || exporting || preflightLoading} data-testid="confirm-export-mp4"
-              onClick={() => void exportCurrentEpisode({ runQc: exportMode === "formal" ? true : runQc, exportMode, encoderPreference })}
+              type="button"
+              disabled={blocked || exporting || preflightLoading || optionsLoading || savingOptions || Boolean(optionsError)}
+              data-testid="confirm-export-mp4"
+              onClick={() => void handleConfirmExport()}
               className="btn-primary"
             >
               <Download className="w-3.5 h-3.5" />

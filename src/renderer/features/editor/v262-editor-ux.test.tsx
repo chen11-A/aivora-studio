@@ -158,6 +158,7 @@ describe("v2.6.2 QA ledger regressions (renderer: #01, #02, #04, #05, #06, #07)"
 
   it("#04: shot_duplicate command supports full Ctrl+Z undo (deleteShot) and Ctrl+Y redo (duplicateShot)", async () => {
     const ws = await client.openDemoProject();
+    useStudioStore.setState({ workspace: ws, activeEpisodeId: ws.episodes[0]!.id, saveState: "saved" });
     const deleteSpy = vi.spyOn(client, "deleteShot").mockResolvedValue(ws);
     const dupSpy = vi.spyOn(client, "duplicateShot").mockResolvedValue({
       ok: true, workspace: ws, newShotId: "shot-dup-redo", message: "ok",
@@ -203,6 +204,7 @@ describe("v2.6.2 QA ledger regressions (renderer: #01, #02, #04, #05, #06, #07)"
     const ws = await client.openDemoProject();
     const ep = ws.episodes[0]!;
     const shot = ws.shots.find((s) => s.episodeId === ep.id)!;
+    shot.videoPlanMode = "paid_video"; // This case inspects the adopted clip and its controls.
     shot.subtitle = "分镜字幕测试";
     const take = ws.takes.find((t) => t.shotId === shot.id)!;
     take.kind = "video";

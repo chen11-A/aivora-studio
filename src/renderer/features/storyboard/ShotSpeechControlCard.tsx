@@ -90,8 +90,9 @@ export function ShotSpeechControlCard({
             className="aivora-pressable text-[var(--accent-primary-text)] hover:underline inline-flex items-center gap-1 cursor-pointer"
           >
             <Mic className="w-3 h-3" />
-            <span>导入音频</span>
+            <span>导入音频候选</span>
           </button>
+          <button type="button" data-testid="import-speech-and-adopt" onClick={() => void importShotTake(currentShot.id, "speech", undefined, true)} className="text-[var(--accent-primary-text)] hover:underline">导入并采用音频</button>
         </div>
       )}
 
@@ -147,8 +148,9 @@ export function ShotSpeechControlCard({
                 className="aivora-pressable text-[11px] text-[var(--accent-primary-text)] hover:underline flex items-center gap-0.5 cursor-pointer"
               >
                 <Mic className="w-3 h-3" />
-                <span>导入</span>
+                <span>导入候选</span>
               </button>
+              <button type="button" data-testid="import-speech-and-adopt" onClick={() => void importShotTake(currentShot.id, "speech", undefined, true)} className="text-[11px] text-[var(--accent-primary-text)] hover:underline">导入并采用</button>
             </div>
           </div>
           {currentShot.dialogue.trim() && <ShotSpeechStyle shot={currentShot} status={speechStatus} />}

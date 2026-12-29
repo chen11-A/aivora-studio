@@ -1,3 +1,6 @@
+import { submitSeamContinuationViaApi } from "./seam-continuation-api";
+import type { GenerationPlan } from "../../shared/types/jobs";
+import type { GenerationJobQueue } from "../jobs/job-queue";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -20,7 +23,7 @@ import { exportEpisodeToMp4 } from "./export-pipeline";
 import { exportExternalShotPack } from "./external-pack";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
 import { BASE_FFMPEG } from "./ffmpeg-presets";
-import { exportSeamContinuationFlowPack } from "./seam-continuation-pack";
+import { analyzeSeamContinuationTask, exportSeamContinuationFlowPack } from "./seam-continuation-pack";
 
 const tempDirs: string[] = [];
 const openProjectStores: ProjectStore[] = [];
@@ -105,10 +108,11 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
 
     // Import real video takes so the episode is fully formal-deliverable on Script V1
     const clipA = path.join(base, "clip_a.mp4");
-    await makeSolidMp4(ffmpegPath, clipA, "#224466", 2.5);
     const wsSplit = projects.openProject(projectId);
+    const sourceDuration = Math.max(4, ...wsSplit.shots.filter((s) => s.episodeId === epId).map((s) => Math.max(s.trimOutSec ?? 0, (s.trimInSec ?? 0) + s.durationSec))) + 0.2;
+    await makeSolidMp4(ffmpegPath, clipA, "#224466", sourceDuration);
     for (const shot of wsSplit.shots.filter((s) => s.episodeId === epId)) {
-      projects.importShotTakeFromPath({ projectId, shotId: shot.id, kind: "video", sourceFilePath: clipA, durationSec: 2.5 });
+      projects.importShotTakeFromPath({ projectId, shotId: shot.id, kind: "video", sourceFilePath: clipA, durationSec: sourceDuration });
       if (shot.dialogue.trim()) {
         projects.updateShot({ projectId, shotId: shot.id, dialogue: "", subtitle: "", speaker: "", speakerStatus: "none" });
       }
@@ -245,7 +249,7 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
     expect(deriveEpisodeDeliveryEligibility({ workspace: wsLegacyRewritten, episodeId: epId }).canFormalDeliver).toBe(false);
   });
 
-  it("3. clears stale reference files in 上传素材/ when re-packing the same seam in a different mode while preserving 回流放入这里/", async () => {
+  it("3. isolates seam packs and requires confirmed frames for target retention, removal and substitution", async () => {
     const ff = await probeFfmpegStatus();
     expect(ff.available).toBe(true);
     const ffmpegPath = ff.ffmpegPath!;
@@ -335,8 +339,9 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
       },
     );
     expect(packExt.ok, packExt.message).toBe(true);
-    expect(packExt.outputDir).toBe(packIng.outputDir);
-    const extFiles = readdirSync(uploadDir).sort();
+    expect(packExt.outputDir).not.toBe(packIng.outputDir);
+    const extUploadDir = path.join(packExt.outputDir!, "上传素材");
+    const extFiles = readdirSync(extUploadDir).sort();
     expect(extFiles).toEqual(["01_上镜采用尾段.mp4"]);
     const extManifest = JSON.parse(readFileSync(packExt.manifestPath!, "utf8")) as {
       referenceLabels: string[];
@@ -345,33 +350,72 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
     expect(extManifest.referenceLabels).toEqual([]);
     expect(extManifest.packedFiles).toEqual(["01_上镜采用尾段.mp4"]);
     expect(existsSync(preservedDrop)).toBe(true);
-    const [clipRed, , clipBlue] = await meanRgb(path.join(uploadDir, extFiles[0]!), "clip");
+    const [clipRed, , clipBlue] = await meanRgb(path.join(extUploadDir, extFiles[0]!), "clip");
     expect(clipRed!).toBeGreaterThan(200);
     expect(clipBlue!).toBeLessThan(20);
     const extAudio = await runMediaBinary(ff.ffprobePath!, [
       "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
-      "-of", "csv=p=0", path.join(uploadDir, extFiles[0]!),
+      "-of", "csv=p=0", path.join(extUploadDir, extFiles[0]!),
     ]);
     expect(extAudio.stdout.trim()).toBe("");
 
-    // Pack 3: switch SAME seam to flow_frames (extend_tail) -> MUST wipe previous MP4 so only head/tail PNGs remain!
+    // Pack 3: explicitly review both frames; prior packages and returned media remain intact.
+    const frameAnalysis = await analyzeSeamContinuationTask({ projects, globalConfig }, { projectId, episodeId: epId, prevShotId: shot1.id, nextShotId: shot2.id, previewFrames: true });
+    const frameReview = { firstSha256: frameAnalysis.framePreviews!.first!.mediaSha256, targetSha256: frameAnalysis.framePreviews!.next!.mediaSha256, targetChoice: "next", prompt: "测试接缝", strategy: "extend_tail" as const, placement: "replace_next" as const };
+    const rejected = await exportSeamContinuationFlowPack({ projects, globalConfig }, { projectId, episodeId: epId, prevShotId: shot1.id, nextShotId: shot2.id, strategy: "extend_tail", placement: "replace_next", handoffTarget: "flow_frames", targetDir: packRoot, promptOverride: "测试接缝" });
+    expect(rejected.ok).toBe(false);
     const packFrames = await exportSeamContinuationFlowPack(
       { projects, globalConfig },
       {
         projectId, episodeId: epId, prevShotId: shot1.id, nextShotId: shot2.id,
         strategy: "extend_tail", placement: "replace_next",
-        handoffTarget: "flow_frames", targetDir: packRoot,
+        handoffTarget: "flow_frames", targetDir: packRoot, promptOverride: "测试接缝", frameReview,
       },
     );
     expect(packFrames.ok, packFrames.message).toBe(true);
-    const frameFiles = readdirSync(uploadDir).sort();
+    const frameUploadDir = path.join(packFrames.outputDir!, "上传素材");
+    const frameFiles = readdirSync(frameUploadDir).sort();
     expect(frameFiles).toEqual(["01_首帧_上镜出点.png", "02_尾帧_下镜入点.png"]);
     expect(existsSync(preservedDrop)).toBe(true);
-    const [tailRed, , tailBlue] = await meanRgb(path.join(uploadDir, frameFiles[0]!), "tail");
+    const [tailRed, , tailBlue] = await meanRgb(path.join(frameUploadDir, frameFiles[0]!), "tail");
     expect(tailRed!).toBeGreaterThan(200);
     expect(tailBlue!).toBeLessThan(20);
-    const head = await meanRgb(path.join(uploadDir, frameFiles[1]!), "head");
+    const head = await meanRgb(path.join(frameUploadDir, frameFiles[1]!), "head");
     expect(Math.max(...head) - Math.min(...head)).toBeLessThan(15);
+    const firstOnly = await exportSeamContinuationFlowPack({ projects, globalConfig }, {
+      projectId, episodeId: epId, prevShotId: shot1.id, nextShotId: shot2.id, strategy: "extend_tail", placement: "replace_next", handoffTarget: "flow_frames", targetDir: packRoot, promptOverride: "测试接缝",
+      frameReview: { ...frameReview, targetChoice: "none", targetSha256: null },
+    });
+    expect(firstOnly.ok, firstOnly.message).toBe(true);
+    expect(readdirSync(path.join(firstOnly.outputDir!, "上传素材"))).toEqual(["01_首帧_上镜出点.png"]);
+    const actualHero = projects.openProject(projectId).assets.find((asset) => asset.id === hero.id)!;
+    const replacement = await exportSeamContinuationFlowPack({ projects, globalConfig }, {
+      projectId, episodeId: epId, prevShotId: shot1.id, nextShotId: shot2.id, strategy: "extend_tail", placement: "replace_next", handoffTarget: "flow_frames", targetDir: packRoot, promptOverride: "测试接缝",
+      frameReview: { ...frameReview, targetChoice: `asset:${hero.id}`, targetSha256: actualHero.mediaSha256 },
+    });
+    expect(replacement.ok, replacement.message).toBe(true);
+    expect(readFileSync(path.join(replacement.outputDir!, "上传素材", "02_尾帧_下镜入点.png"))).toEqual(readFileSync(path.join(projects.openProject(projectId).dirPath, actualHero.mediaPath!)));
+
+    const fixture = globalConfig.saveProvider({ id: "fixture", name: "Seedance", protocol: "seedance-video", baseUrl: "https://ark.example.invalid/api/v3", models: ["doubao-seedance-2-0"], apiKey: "fixture", enabled: true });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(fixture.id, "catalog")!, fixture.models)).toBe(true);
+    globalConfig.updateRouting({ script: null, image: null, video: { source: "provider", sourceId: "fixture", modelId: "doubao-seedance-2-0" }, tts: null });
+    const captured: GenerationPlan[] = [];
+    const approvals: GenerationPlan[] = [];
+    const approve = async (plan: GenerationPlan) => { approvals.push(plan); return true; };
+    const jobQueue = { confirmAndRunSeamPlan: async (plan: GenerationPlan, confirm: typeof approve) => {
+      expect(await confirm(structuredClone(plan))).toBe(true);
+      captured.push(plan);
+      throw Error("fixture-stop");
+    } } as unknown as GenerationJobQueue;
+    const deps = { projects, globalConfig, jobQueue, approve };
+    const apiInput = { projectId, episodeId: epId, prevShotId: shot1.id, nextShotId: shot2.id, strategy: frameReview.strategy, placement: frameReview.placement, promptOverride: frameReview.prompt };
+    expect((await submitSeamContinuationViaApi(deps, apiInput)).message).toContain("确认起帧");
+    expect(captured).toHaveLength(0);
+    expect(approvals).toHaveLength(0);
+    await expect(submitSeamContinuationViaApi(deps, { ...apiInput, frameReview: { ...frameReview, targetChoice: "none", targetSha256: null } })).rejects.toThrow("fixture-stop");
+    expect(approvals).toHaveLength(1);
+    expect(approvals).toEqual(captured);
+    expect(captured[0]?.lockedInput).toMatchObject({ videoGenMode: "first_frame", firstFrameMediaSha256: frameReview.firstSha256, lastFrameMediaPath: null, lastFrameMediaSha256: null });
 
     // A 2.5-second editor hold would fill the entire Extend tail; keep the last valid pack.
     projects.updateShot({ projectId, shotId: shot1.id, freezeTailSec: 2.5 });
@@ -379,7 +423,7 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
       projectId, episodeId: epId, prevShotId: shot1.id, nextShotId: shot2.id,
       strategy: "extend_tail", placement: "replace_next", handoffTarget: "flow_extend", targetDir: packRoot,
     })).rejects.toThrow("只有定格");
-    expect(readdirSync(uploadDir).sort()).toEqual(frameFiles);
+    expect(readdirSync(frameUploadDir).sort()).toEqual(frameFiles);
     expect(existsSync(preservedDrop)).toBe(true);
   });
 
@@ -420,7 +464,10 @@ describe("v2.8.5 real dogfooding blockers regression", () => {
     const ws2 = projects.openProject(projectId);
     const res2 = exportExternalShotPack({ workspace: ws2, projectDir: ws2.dirPath, episodeId: epId, targetDir: packRoot });
     expect(res2.ok, res2.message).toBe(true);
-    const remaining = readdirSync(framesDir);
+    expect(res2.outputDir).not.toBe(res1.outputDir);
+    expect(readdirSync(framesDir)).toHaveLength(2);
+    expect(existsSync(path.join(res2.outputDir!, "回流放入这里", "01_returned.mp4"))).toBe(false);
+    const remaining = readdirSync(path.join(res2.outputDir!, "首帧图"));
     expect(remaining).toHaveLength(1);
     expect(remaining[0]).toMatch(/^01_/);
     expect(existsSync(dropFile)).toBe(true);

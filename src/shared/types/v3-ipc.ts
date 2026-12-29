@@ -4,6 +4,8 @@ export type ShotAudioMode = "auto" | "native_dialogue" | "tts_dub" | "ambient_pl
 export type VideoQualityTier = "draft" | "final";
 
 export const V3_IPC_CHANNELS = {
+  CONFIRM_FIRST_FRAME_CRITICAL_REVIEW: "aivora:v3:confirm-first-frame-critical-review",
+  PREPARE_FIRST_FRAME_CRITICAL_REVIEW: "aivora:v3:prepare-first-frame-critical-review",
   SYNC_SHOT_DURATIONS_TO_SPEECH: "aivora:v3:sync-durations-to-speech",
   INSPECT_SHOT_VISUALS: "aivora:v3:inspect-shot-visuals",
   RUN_LIPSYNC_JOB: "aivora:v3:run-lipsync",
@@ -22,14 +24,20 @@ export const V3_IPC_CHANNELS = {
   INBOX_DISMISS_ITEM: "aivora:v3:inbox-dismiss",
   TAKE_UPDATE_META: "aivora:v3:take-update-meta",
   TAKE_DELETE_CANDIDATE: "aivora:v3:take-delete-candidate",
+  SPLIT_LONG_TAKE_MULTI_CUT: "aivora:v3:split-long-take-multi-cut",
+  ASSIGN_SHARED_TAKE_SEGMENTS: "aivora:v3:assign-shared-take-segments",
 } as const;
 
 export type AudioFirstSyncShotResult = {
+  timingBasis?: string;
   shotId: string;
   title: string;
   oldDurationSec: number;
   newDurationSec: number;
   speechDurationSec: number;
+  speechTakeId: string;
+  visualTakeId: string | null;
+  visualDurationSec: number | null;
   autoTrimmedOutSec?: number;
 };
 
@@ -72,14 +80,25 @@ export type V3SimpleMediaResult = {
 };
 
 export interface V3DesktopApiMethods {
+  prepareFirstFrameCriticalReview: (input: { projectId: string; shotId: string }) => Promise<{ ok: boolean; conditions: import("../first-frame-critical").FirstFrameCriticalKind[]; digest?: string | null; mediaPath?: string; message: string }>;
+  confirmFirstFrameCriticalReview: (input: { projectId: string; shotId: string; acknowledged: import("../first-frame-critical").FirstFrameCriticalKind[]; expectedDigest: string }) => Promise<{ ok: boolean; message: string }>;
   syncShotDurationsToSpeech: (input: {
     projectId: string;
     episodeId: string;
     leadPadSec?: number;
     tailPadSec?: number;
     onlyExpand?: boolean;
+    shotId?: string;
+    dryRun?: boolean;
+    expectedTimingBasis?: string;
+    expectedShotUpdatedAt?: string;
+    expectedSpeechTakeId?: string;
+    expectedSpeechDurationSec?: number;
+    expectedVisualTakeId?: string | null;
+    expectedVisualDurationSec?: number | null;
   }) => Promise<AudioFirstSyncResult>;
   inspectShotVisuals: (input: {
+    candidateTakeId?: string;
     projectId: string;
     shotId: string;
     forceRefresh?: boolean;
@@ -101,10 +120,19 @@ export interface V3DesktopApiMethods {
     inSec: number;
     outSec: number;
     replacementFilePath?: string;
-  }) => Promise<V3SimpleMediaResult>;
+    retakeStep?: import("../retake-window").RetakeStep;
+    sourceTakeId?: string;
+    sourceDigest?: string | null;
+    paperInk?: import("../paper-ink").PaperInk;
+    paperComparison?: import("../paper-protection").InkComparison;
+  }) => Promise<V3SimpleMediaResult & { inkProtection?: import("../paper-protection").InkProtection;
+    choice?: import("../retake-window").RetakeChoice; frameUrl?: string;
+    trials?: import("../retake-window").RetakeTrials }>;
   inpaintFirstFrame: (input: {
     projectId: string;
     shotId: string;
+    sourceTakeId: string;
+    sourceDigest: string | null;
     maskPngDataUrl: string;
     prompt: string;
   }) => Promise<V3SimpleMediaResult>;
@@ -143,6 +171,7 @@ export interface V3DesktopApiMethods {
     episodeId?: string | null;
   }) => Promise<ExternalInboxListResult>;
   assignExternalInboxItem: (input: {
+    episodeId: string;
     projectId: string;
     itemId: string;
     shotId: string;
@@ -155,12 +184,26 @@ export interface V3DesktopApiMethods {
     rating?: number;
     favorite?: boolean;
     rejected?: boolean;
+    decision?: { shotId: string; episodeId: string; expectedTimeline: string };
   }) => Promise<{ ok: boolean; workspace?: ProjectWorkspace; message: string }>;
   deleteCandidateTake: (input: {
     projectId: string;
     shotId: string;
     takeId: string;
   }) => Promise<{ ok: boolean; workspace?: ProjectWorkspace; message: string }>;
+  splitLongTakeMultiCut: (input: {
+    projectId: string;
+    shotId: string;
+    expectedTakeId: string;
+    expectedTrimInSec: number;
+    expectedTrimOutSec: number;
+    cutPointsSec: number[];
+  }) => Promise<{ ok: boolean; shotIds?: string[]; workspace?: ProjectWorkspace; message: string }>;
+  assignSharedTakeSegments: (input: {
+    projectId: string;
+    sourceTakeId: string;
+    assignments: Array<{ shotId: string; trimInSec: number; trimOutSec: number }>;
+  }) => Promise<{ ok: boolean; assignedShotIds?: string[]; skippedLockedShotIds?: string[]; workspace?: ProjectWorkspace; message: string }>;
 }
 
 export type MediaFilmstripResult = {

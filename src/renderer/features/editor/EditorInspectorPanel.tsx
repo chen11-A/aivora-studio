@@ -1,3 +1,4 @@
+import { issueTargetLabel, navigateIssue } from "../../store/task-navigation";
 import { effectiveEpisodeSubtitleCues } from "@shared/episode-subtitle-track";
 import type { ReviewConfirmation } from "@shared/seam-evidence";
 import { memo } from "react";
@@ -9,6 +10,7 @@ import type { Asset, ColorGradePreset, Episode, EpisodeBgmCue, ProjectWorkspace,
 import { SlidingSegmentedControl } from "../../components/ui/SlidingSegmentedControl";
 import { useStudioStore } from "../../store/useStudioStore";
 import { BgmTrackControls } from "./BgmTrackControls";
+import { MotionReviewPanel } from "./MotionReviewPanel";
 import { ShotCinematicControls } from "./ShotCinematicControls";
 import { ShotOverlayControls } from "./ShotOverlayControls";
 import { ShotSeamContinuityCard } from "./ShotSeamContinuityCard";
@@ -53,24 +55,15 @@ export const EditorInspectorPanel = memo(function EditorInspectorPanel(props: {
   onOpenSeamContinuation?: (audit: SeamContinuityAudit) => void;
 }) {
   const {
-    workspace,
-    effectiveEpId,
-    activeEpisode,
-    epShotsCount,
-    activeShotIndex,
-    currentShot,
-    currentTrim,
-    currentSpeech,
-    activeSegmentStartSec,
-    getOffsetInShotSec,
-    activeEpisodeCueIdx,
-    totalSec,
-    episodeColorGrade,
-    effectiveBgmCues,
-    bgmAsset,
-    musicAssets,
-    selectedCueId,
-    onSelectCue,
+    workspace, effectiveEpId,
+    activeEpisode, epShotsCount,
+    activeShotIndex, currentShot,
+    currentTrim, currentSpeech,
+    activeSegmentStartSec, getOffsetInShotSec,
+    activeEpisodeCueIdx, totalSec,
+    episodeColorGrade, effectiveBgmCues,
+    bgmAsset, musicAssets,
+    selectedCueId, onSelectCue,
     trimPulseSeq,
     onBumpTrimPulse,
     readiness,
@@ -87,7 +80,6 @@ export const EditorInspectorPanel = memo(function EditorInspectorPanel(props: {
   const updateProjectSettings = useStudioStore((s) => s.updateProjectSettings);
   const importProjectBgm = useStudioStore((s) => s.importProjectBgm);
   const clearProjectBgm = useStudioStore((s) => s.clearProjectBgm);
-  const jumpToShot = useStudioStore((s) => s.jumpToShot);
   const editShot = useStudioStore((s) => s.editShot);
   const setExportModalOpen = useStudioStore((s) => s.setExportModalOpen);
 
@@ -293,6 +285,13 @@ export const EditorInspectorPanel = memo(function EditorInspectorPanel(props: {
                 />
               )}
 
+              {currentShot && (
+                <MotionReviewPanel
+                  projectId={workspace.project.id}
+                  shot={currentShot}
+                />
+              )}
+
               {targetSeamAudit && (
                 <ShotSeamContinuityCard
                   key={JSON.stringify([workspace.project.id, targetSeamAudit.prevShotId, targetSeamAudit.nextShotId, targetSeamAudit.evidence?.digest])}
@@ -367,6 +366,7 @@ export const EditorInspectorPanel = memo(function EditorInspectorPanel(props: {
                 ambiencePreset={activeEpisode?.ambiencePreset ?? "none"}
                 ambienceVolumeDb={activeEpisode?.ambienceVolumeDb ?? -26}
                 currentShot={currentShot}
+                durationSec={segments.find(s => s.shot.id === currentShot?.id)?.durationSec}
                 getCurrentOffsetSec={getOffsetInShotSec}
                 onUpdateShotActionSfx={(shotId, actionSfxCues) => editShot({ shotId, actionSfxCues })}
               />
@@ -460,11 +460,11 @@ export const EditorInspectorPanel = memo(function EditorInspectorPanel(props: {
                         key={`${issue.shotId}-${idx}`}
                         type="button"
                         title={issue.suggestion}
-                        onClick={() => void jumpToShot(issue.shotId)}
+                        onClick={() => void navigateIssue(workspace.project.id, effectiveEpId, issue.shotId)}
                         className="aivora-pressable w-full text-left px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--accent-amber-border)] text-[11px] text-[var(--accent-amber-text)] font-medium cursor-pointer flex items-center justify-between gap-2"
                       >
                         <span className="truncate">
-                          去修第 {issue.shotIndex} 镜：{issue.reason}
+                          去修{issueTargetLabel(issue.shotId, issue.shotIndex)} · {issue.reason}
                         </span>
                         <span className="text-[10px] opacity-80 shrink-0">定位 →</span>
                       </button>

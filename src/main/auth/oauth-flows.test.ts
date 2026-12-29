@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { createChatGptAuthAttempt, exchangeChatGptToken } from "./chatgpt-oauth";
 import {
@@ -29,10 +29,22 @@ describe("ChatGPT & Grok OAuth PKCE flows", () => {
     expect(grant.code).toBe("code_99");
     expect(grant.clientId).toBe("cid_123");
 
-    const session = await exchangeChatGptToken(grant, async () =>
+    // Ephemeral local issuer fixture. This exercises verification, never a production grant.
+    const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const encode = (data: object) => Buffer.from(JSON.stringify(data)).toString("base64url");
+    const now = Math.floor(Date.now() / 1000);
+    const signed = encode({ kid: "test", alg: "RS256" }) + "." + encode({
+      iss: "https://auth.openai.com", aud: grant.clientId, sub: "fixture", nonce: authUrl.searchParams.get("nonce"),
+      email: "director@aivora.test", email_verified: true, iat: now, exp: now + 3600,
+    });
+    const idToken = signed + "." + sign("RSA-SHA256", Buffer.from(signed), privateKey).toString("base64url");
+    const session = await exchangeChatGptToken(grant, async url =>
+      String(url) === "https://auth.openai.com/.well-known/jwks.json"
+        ? Response.json({ keys: [{ ...publicKey.export({ format: "jwk" }), kid: "test" }] }) :
       new Response(
         JSON.stringify({
           access_token: "at_gpt_1",
+          id_token: idToken, scope: "openid resource.invoke offline_access chatgpt.tokens.use.direct",
           refresh_token: "rt_gpt_1",
           expires_in: 3600,
           email: "director@aivora.test",
@@ -42,6 +54,13 @@ describe("ChatGPT & Grok OAuth PKCE flows", () => {
     );
     expect(session.accessToken).toBe("at_gpt_1");
     expect(session.email).toBe("director@aivora.test");
+  });
+
+  it("does not replace an existing ChatGPT registration with a different callback client", () => {
+    const redirectUri = "http://127.0.0.1:43123/auth/callback";
+    const attempt = createChatGptAuthAttempt({ hostId: "test-host", clientId: "registered", redirectUri });
+    const state = new URL(attempt.url).searchParams.get("state");
+    expect(() => attempt.consume(`${redirectUri}?state=${state}&code=fixture&client_id=different`)).toThrow(/client_id/);
   });
 
   it("builds Grok PKCE S256 URL, validates device verification links strictly, and exchanges token", async () => {

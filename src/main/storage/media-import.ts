@@ -1,7 +1,14 @@
+import { recordVideoAudio } from "./video-audio-evidence";
+import { guardRepairAdoption, guardRetakeImport } from "./repair-adoption";
+import { guardShotEdit } from "./frozen-edit";
+import { assertShotUnlocked } from "./shot-lock-ops";
+import { isKnownSpatialImage } from "./spatial-import-origin";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { buildSpeechSnapshot, isSvgPlaceholderPath } from "../../shared/media-selection";
+import { z } from "zod";
+import { DialogueTurnSchema } from "../../shared/types/v3-production";
+import { buildImportedSpeechSnapshot, isSvgPlaceholderPath } from "../../shared/media-selection";
 import {
   UpdateAssetInputSchema,
   type Asset,
@@ -42,7 +49,7 @@ export function parseCandidatePaths(raw: unknown, currentPath?: string | null): 
   return list.slice(0, 8);
 }
 
-function rowToAsset(row: Record<string, unknown>): Asset {
+export function rowToAsset(row: Record<string, unknown>): Asset {
   const mediaPath = row.media_path ? String(row.media_path) : null;
   let spatialWorld: Asset["spatialWorld"] = null;
   if (row.spatial_world_json) {
@@ -91,11 +98,24 @@ export function updateAssetInDb(db: SqliteDriver, rawInput: UpdateAssetInput): A
     }
     return norm;
   };
+  // 编辑器打开后可能有新回片，保存旧草稿时仍保留数据库里的候选。
+  const mergeWorldCandidates = () => {
+    const saved = rowToAsset(row).spatialWorld?.candidates ?? [];
+    const incoming = (input.spatialWorld?.candidates ?? []).map((candidate) => {
+      const mediaPath = sanitizeWorldRel(candidate.mediaPath);
+      const sourcePath = sanitizeWorldRel(candidate.sourcePath);
+      if (!mediaPath || !sourcePath) throw new Error("空间候选文件和源图路径不能为空");
+      return { ...candidate, mediaPath, sourcePath };
+    });
+    const all = new Map([...incoming, ...saved].map((candidate) => [candidate.mediaPath, candidate]));
+    return all.size ? [...all.values()] : undefined;
+  };
   const nextSpatialWorldJson =
     input.spatialWorld !== undefined
       ? input.spatialWorld
         ? JSON.stringify({
             ...input.spatialWorld,
+            candidates: mergeWorldCandidates(),
             worldAssetPath: sanitizeWorldRel(input.spatialWorld.worldAssetPath),
           })
         : null
@@ -211,16 +231,37 @@ export function importShotTakeInDb(
     sourceFilePath: string;
     durationSec?: number | null;
     preserveExistingSelection?: boolean;
+    audioProbe?: { digest: string; present: boolean };
     /** 覆盖默认的来源标签（如「[3D预演垫图]」），便于在版本列表中区分 */
     providerInfoLabel?: string;
+    flowReturn?: { expectedSha256: string; prompt: string };
   },
 ): void {
-  const shot = db.get<{ visual_prompt: string; dialogue: string; subtitle: string; speaker: string }>(
-    `SELECT visual_prompt, dialogue, subtitle, speaker FROM shots WHERE id = ?`,
-    input.shotId,
+  const shot = db.get<{
+    visual_prompt: string; dialogue: string; subtitle: string; speaker: string;
+    speaker_asset_id: string | null; speech_style: string | null; dialogue_turns_json: string | null;
+  }>(
+    `SELECT s.visual_prompt, s.dialogue, s.subtitle, s.speaker, s.speaker_asset_id, s.speech_style, s.dialogue_turns_json
+     FROM shots s JOIN episodes e ON e.id = s.episode_id WHERE s.id = ? AND e.project_id = ?`,
+    input.shotId, input.projectId,
   );
-  if (!shot) throw new Error("镜头不存在");
+  if (!shot) throw new Error("镜头不存在或不属于当前作品");
 
+  let speechSnapshot = "";
+  if (input.kind === "speech") {
+    const actors = db.all<Pick<Asset, "id" | "kind" | "name" | "voiceId">>(
+      "SELECT id, kind, name, voice_id AS voiceId FROM assets WHERE project_id = ?", input.projectId,
+    );
+    speechSnapshot = buildImportedSpeechSnapshot({
+      speaker: shot.speaker, speakerAssetId: shot.speaker_asset_id, speechStyle: shot.speech_style ?? "",
+      dialogue: shot.dialogue, subtitle: shot.subtitle,
+      dialogueTurns: z.array(DialogueTurnSchema).parse(JSON.parse(shot.dialogue_turns_json || "[]")),
+    }, actors);
+  }
+
+  guardShotEdit(db, input.projectId, input.shotId);
+  if (!input.preserveExistingSelection) assertShotUnlocked(db, input.shotId, "导入并直接采用素材");
+  if (input.kind === "video" && !input.preserveExistingSelection) guardRepairAdoption(db, input);
   const allowed =
     input.kind === "video"
       ? ALLOWED_VIDEO_EXTS
@@ -228,6 +269,12 @@ export function importShotTakeInDb(
         ? ALLOWED_IMAGE_EXTS
         : ALLOWED_AUDIO_EXTS;
   const copied = copyContentAddressedAsset(projectDir, input.sourceFilePath, allowed);
+  const renamedBake = input.kind === "image" && !input.providerInfoLabel?.includes("[3D预演垫图]") &&
+    isKnownSpatialImage(db, projectDir, input.shotId, copied.mediaSha256);
+  if (renamedBake && !input.preserveExistingSelection) {
+    throw new Error("这份素材是空间预演图，请从沙盘确认构图试验后再选用。");
+  }
+  const originLabel = renamedBake ? "[3D预演垫图] 同内容导入 · " + copied.baseName : input.providerInfoLabel;
   const now = new Date().toISOString();
   const dur =
     typeof input.durationSec === "number" && Number.isFinite(input.durationSec) && input.durationSec > 0
@@ -244,20 +291,17 @@ export function importShotTakeInDb(
   const nextVer = Number(maxVer) + 1;
   const takeId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
 
-  let speechSnapshot = "";
-  if (input.kind === "speech") {
-    const speakerRow = shot.speaker.trim()
-      ? db.get<{ voice_id: string | null }>(
-          `SELECT voice_id FROM assets WHERE project_id = ? AND kind = 'character' AND TRIM(name) = ? LIMIT 1`,
-          input.projectId,
-          shot.speaker.trim(),
-        )
-      : undefined;
-    const text = shot.dialogue.trim() || shot.subtitle.trim();
-    speechSnapshot = text ? buildSpeechSnapshot(text, speakerRow?.voice_id || "alloy") : "";
-  }
-
   db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.shotId);
+    if (input.kind === "video" && !input.preserveExistingSelection) guardRepairAdoption(db, input);
+    if (input.kind === "video") guardRetakeImport(db, copied.mediaSha256);
+    if (input.flowReturn) {
+      if (input.kind !== "video" || !input.preserveExistingSelection ||
+          copied.mediaSha256 !== input.flowReturn.expectedSha256 ||
+          sha256FileSyncChunked(path.join(projectDir, copied.mediaPath)) !== copied.mediaSha256) throw new Error("回片已变化，请重新选择。");
+      if (db.get("SELECT id FROM takes WHERE kind='video' AND media_sha256=? UNION ALL SELECT id FROM archived_takes WHERE kind='video' AND media_sha256=? LIMIT 1",
+        copied.mediaSha256, copied.mediaSha256)) throw new Error("作品中已有这份视频或其归档，未重复认领。");
+    }
     if (input.preserveExistingSelection) {
       db.run(
         `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)
@@ -268,8 +312,8 @@ export function importShotTakeInDb(
         nextVer,
         copied.mediaPath,
         copied.mediaSha256,
-        input.kind === "speech" ? speechSnapshot : shot.visual_prompt,
-        input.kind === "speech" ? `候选音频 · ${copied.baseName}` : (input.providerInfoLabel ?? `外采回流 · ${copied.baseName}`),
+        input.kind === "speech" ? speechSnapshot : (input.flowReturn?.prompt ?? shot.visual_prompt),
+        input.kind === "speech" ? `候选音频 · ${copied.baseName}` : (originLabel ?? `外采回流 · ${copied.baseName}`),
         dur,
         now,
       );
@@ -310,11 +354,12 @@ export function importShotTakeInDb(
         copied.mediaPath,
         copied.mediaSha256,
         shot.visual_prompt,
-        (input.providerInfoLabel ?? `本地导入 · ${copied.baseName}`),
+        (originLabel ?? `本地导入 · ${copied.baseName}`),
         dur,
         now,
       );
       if (input.kind === "video") {
+        if (input.audioProbe) recordVideoAudio(db, input.shotId, takeId, input.audioProbe);
         db.run(
           `UPDATE shots SET selected_video_take_id = ?, updated_at = ? WHERE id = ?`,
           takeId,
@@ -422,6 +467,20 @@ export function deleteProjectBgmCandidateInDb(
   );
   if (proj?.bgm_asset_id === input.assetId) {
     throw new Error("当前正在使用的背景配乐不可直接作为候选删除，请先移除背景音乐");
+  }
+  const episodes = db.all<{ bgm_cues_json: string | null }>(
+    `SELECT bgm_cues_json FROM episodes WHERE project_id = ?`, input.projectId,
+  );
+  for (const episode of episodes) {
+    if (!episode.bgm_cues_json) continue;
+    let cues: unknown;
+    try { cues = JSON.parse(episode.bgm_cues_json); } catch {
+      throw new Error("分集配乐引用无法解析，请先修复后再删除候选");
+    }
+    if (!Array.isArray(cues)) throw new Error("分集配乐引用格式无效，请先修复后再删除候选");
+    if (cues.some((cue: unknown) => typeof cue === "object" && cue !== null && "assetId" in cue && cue.assetId === input.assetId)) {
+      throw new Error("其他分集正在使用此配乐，请先移除或替换引用");
+    }
   }
   const now = new Date().toISOString();
   db.transaction(() => {

@@ -1,48 +1,31 @@
-import type {
-  CapabilityKey,
-  ModelRouting,
-  OAuthProviderId,
-} from "./types/provider";
+import { isChatGptScriptModel, type CapabilityKey, type OAuthProviderId, type ModelRouting } from "./types/provider";
 
 export function supportsOAuthModel(
   cap: CapabilityKey,
   providerId: string,
   modelId: string,
 ): boolean {
-  if (cap === "spatial3d" || cap === "lipsync" || cap === "sts") return false;
+  if (providerId === "chatgpt-web") return cap === "script" && isChatGptScriptModel(modelId);
+  if (providerId !== "grok-web" || !modelId.trim() || /whisper|tts|audio|voice|embed|transcri|realtime|moderation/i.test(modelId)) return false;
   const lower = modelId.toLowerCase();
   const isVideo = /video|sora/.test(lower);
   const isImage = /image|dall|flux/.test(lower);
   if (cap === "script") return !isVideo && !isImage;
-  if (cap === "image") return isImage;
+  if (cap === "image") return isImage && !isVideo;
   if (cap === "video") return providerId === "grok-web" && isVideo;
   return false;
 }
 
-/**
- * Auto-fills any currently unassigned (`null`) capability route when an OAuth account
- * connects or updates its available model list, never overwriting existing bindings.
- */
-export function computeAutoFillOAuthRouting(
-  current: ModelRouting,
-  providerId: OAuthProviderId,
-  models: string[],
-): { next: ModelRouting; filledCaps: CapabilityKey[] } {
-  const next: ModelRouting = { ...current };
+/** Derive suggestions only from models confirmed by a connected account or supplied by the user. */
+export function computeAutoFillOAuthRouting(current: ModelRouting, providerId: OAuthProviderId, models: string[]) {
+  const next = { ...current };
   const filledCaps: CapabilityKey[] = [];
-  const caps: CapabilityKey[] = ["script", "image", "video"];
-
-  for (const cap of caps) {
-    if (next[cap]) continue;
-    const matched = models.find((m) => supportsOAuthModel(cap, providerId, m));
-    if (matched) {
-      next[cap] = {
-        source: "oauth",
-        sourceId: providerId,
-        modelId: matched,
-      };
-      filledCaps.push(cap);
-    }
+  for (const cap of ["script", "image", "video"] as const) {
+    if (current[cap]) continue;
+    const modelId = models.find(id => supportsOAuthModel(cap, providerId, id));
+    if (!modelId) continue;
+    next[cap] = { source: "oauth", sourceId: providerId, modelId };
+    filledCaps.push(cap);
   }
   return { next, filledCaps };
 }

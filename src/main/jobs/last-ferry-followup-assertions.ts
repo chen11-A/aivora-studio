@@ -170,7 +170,7 @@ export async function expectPreviewKeepsAudio(
       },
     );
     expect(shortAdopt.ok).toBe(false);
-    expect(shortAdopt.message).toContain("候选画面不够长");
+    expect(shortAdopt.message).toMatch(/候选画面不够长|短于源出点/);
   }
 
   // 2. Valid candidate A/B preview preserves original 660Hz voice without mutating DB

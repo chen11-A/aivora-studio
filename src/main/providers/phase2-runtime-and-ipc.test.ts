@@ -1,10 +1,11 @@
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as mediaTools from "../media/ffmpeg-locator";
+import { saveAndVerifyMp4Bytes, downloadVerifiedRemoteMp4 } from "./video-task-runtime";
 import { IPC_EVENT_SPEC, IPC_INVOKE_SPEC } from "../../shared/ipc-bridge-spec";
 import { IPC_CHANNELS } from "../../shared/ipc-contract";
-import { probeFfmpegStatus } from "../media/ffmpeg-locator";
 import { pollAndDownloadComfyWorkerVideo } from "./comfy-worker-adapter";
 import { AmbiguousRemoteError, downloadVerifiedKlingMp4 } from "./kling-adapter";
 import { pollAndDownloadSeedanceVideo } from "./seedance-adapter";
@@ -33,8 +34,26 @@ describe("Phase 2 declarative IPC spec & unified video-task-runtime regressions"
     }
   });
 
+  it("does not promote an unverified download or claim a cached clip is valid without FFprobe", async () => {
+    const projectDir = mkdtempSync(path.join(tmpdir(), "aivora-no-probe-"));
+    tempDirs.push(projectDir);
+    const bytes = Buffer.alloc(1024, 1);
+    const tools = vi.spyOn(mediaTools, "probeFfmpegStatus").mockResolvedValue({
+      available: false, ffmpegPath: null, ffprobePath: null, version: null, message: "请修复媒体工具。",
+    });
+    try {
+      await expect(downloadVerifiedRemoteMp4({ url: "https://fixture.test/out", projectDir },
+        async () => new Response(bytes))).rejects.toThrow("请修复媒体工具");
+      await expect(saveAndVerifyMp4Bytes({ bytes, projectDir })).rejects.toThrow("查原单");
+      expect(readdirSync(path.join(projectDir, "assets"))).toEqual([]);
+      const fixture = await saveAndVerifyMp4Bytes({ bytes, projectDir, skipProbe: true });
+      await expect(saveAndVerifyMp4Bytes({ bytes, projectDir })).rejects.toThrow("查原单");
+      expect(existsSync(path.join(projectDir, fixture.mediaPath))).toBe(true);
+    } finally { tools.mockRestore(); }
+  });
+
   it("never leaves corrupt non-video files in <projectDir>/assets/ when ffprobe rejects downloaded bytes", async () => {
-    const ff = await probeFfmpegStatus();
+    const ff = await mediaTools.probeFfmpegStatus();
     expect(ff.available).toBe(true);
 
     const projectDir = mkdtempSync(path.join(tmpdir(), "aivora-corrupt-mp4-"));

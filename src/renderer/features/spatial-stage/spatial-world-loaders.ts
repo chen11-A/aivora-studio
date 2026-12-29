@@ -1,4 +1,10 @@
 import * as THREE from "three";
+
+export function resolveDepthPlaneSize(imageWidth: number, imageHeight: number): { width: number; height: number } {
+  const ratio = imageWidth > 0 && imageHeight > 0 ? imageWidth / imageHeight : 16 / 9;
+  const width = Math.min(15, 8.5 * ratio);
+  return { width, height: width / ratio };
+}
 import type { SceneSpatialWorld } from "@shared/types/spatial-stage";
 
 function loadImageCrossOrigin(url: string): Promise<HTMLImageElement> {
@@ -202,7 +208,8 @@ export async function populateSceneWorldLayer(input: {
 
       const segW = 96;
       const segH = 54;
-      const geom = new THREE.PlaneGeometry(15, 8.5, segW, segH);
+      const plane = resolveDepthPlaneSize(colorImg.naturalWidth || colorImg.width, colorImg.naturalHeight || colorImg.height);
+      const geom = new THREE.PlaneGeometry(plane.width, plane.height, segW, segH);
       const sctx = depthImg ? document.createElement("canvas").getContext("2d") : null;
 
       if (depthImg && sctx) {

@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import copy
 import json
 import os
 import re
@@ -39,7 +38,41 @@ from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel
+
+if __package__:
+    from . import aivora_capabilities as capabilities, aivora_requests as requests, aivora_workflows as workflows
+else:  # uvicorn aivora_worker:app --app-dir /content
+    import aivora_capabilities as capabilities
+    import aivora_requests as requests
+    import aivora_workflows as workflows
+
+# Keep the public worker API stable for direct Python callers and injected ComfyUI probes.
+BUILTIN_MODEL_SPECS = capabilities.BUILTIN_MODEL_SPECS
+BUILTIN_MODEL_DESCRIPTORS = capabilities.BUILTIN_MODEL_DESCRIPTORS
+DEFAULT_TTS_MODELS = capabilities.DEFAULT_TTS_MODELS
+DEFAULT_LIPSYNC_MODELS = capabilities.DEFAULT_LIPSYNC_MODELS
+DEFAULT_VFI_MODELS = capabilities.DEFAULT_VFI_MODELS
+detect_gpu_name = capabilities.detect_gpu_name
+detect_vram_mb = capabilities.detect_vram_mb
+classify_vram_tier = capabilities.classify_vram_tier
+build_worker_capabilities_v2 = capabilities.build_worker_capabilities_v2
+_parse_csv_env = capabilities._parse_csv_env
+ImageGenRequest = requests.ImageGenRequest
+VideoSubmitRequest = requests.VideoSubmitRequest
+TtsGenerateRequest = requests.TtsGenerateRequest
+LipsyncRunRequest = requests.LipsyncRunRequest
+VfiBridgeRequest = requests.VfiBridgeRequest
+safe_workflow_filename = workflows.safe_workflow_filename
+weight_file_ready = workflows.weight_file_ready
+parse_workflow_json = workflows.parse_workflow_json
+extract_workflow_weights_and_nodes = workflows.extract_workflow_weights_and_nodes
+workflow_uses_ref_image = workflows.workflow_uses_ref_image
+resolve_image_dimensions = workflows.resolve_image_dimensions
+resolve_video_dimensions = workflows.resolve_video_dimensions
+compute_video_num_frames = workflows.compute_video_num_frames
+render_workflow_graph = workflows.render_workflow_graph
+extract_media_from_entry = workflows.extract_media_from_entry
+extract_entry_error = workflows.extract_entry_error
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _DEFAULT_WORKFLOW_DIR = (
@@ -60,68 +93,6 @@ REQUESTED_MODELS = [
 
 SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
-# Built-in model manifest with exact ComfyUI model subdirs and required node classes.
-BUILTIN_MODEL_SPECS: dict[str, dict[str, Any]] = {
-    "flux-schnell": {
-        "kind": "image",
-        "workflow": "flux-schnell.json",
-        "weights": [
-            ("checkpoints", "flux1-schnell-fp8.safetensors"),
-        ],
-        "required_nodes": [
-            "CheckpointLoaderSimple",
-            "CLIPTextEncode",
-            "EmptySD3LatentImage",
-            "KSampler",
-            "VAEDecode",
-            "SaveImage",
-        ],
-    },
-    "wan2.2-i2v-5b": {
-        "kind": "video",
-        "workflow": "wan2.2-i2v-5b.json",
-        "weights": [
-            ("diffusion_models", "wan2.2_ti2v_5B_fp16.safetensors"),
-            ("text_encoders", "umt5_xxl_fp8_e4m3fn_scaled.safetensors"),
-            ("vae", "wan2.2_vae.safetensors"),
-        ],
-        "required_nodes": [
-            "UNETLoader",
-            "CLIPLoader",
-            "VAELoader",
-            "CLIPTextEncode",
-            "LoadImage",
-            "Wan22ImageToVideoLatent",
-            "ModelSamplingSD3",
-            "KSampler",
-            "VAEDecode",
-            "VHS_VideoCombine",
-        ],
-    },
-}
-
-# ComfyUI accepts alias directories for diffusion models and text encoders.
-SUBDIR_ALIASES: dict[str, tuple[str, ...]] = {
-    "checkpoints": ("checkpoints",),
-    "diffusion_models": ("diffusion_models", "unet"),
-    "unet": ("diffusion_models", "unet"),
-    "text_encoders": ("text_encoders", "clip"),
-    "clip": ("text_encoders", "clip"),
-    "vae": ("vae",),
-    "loras": ("loras",),
-}
-
-# Loader node input field -> ComfyUI models subdirectory mapping for custom workflow inspection.
-LOADER_WEIGHT_INPUTS: dict[str, list[tuple[str, str]]] = {
-    "CheckpointLoaderSimple": [("ckpt_name", "checkpoints")],
-    "UNETLoader": [("unet_name", "diffusion_models")],
-    "UnetLoaderGGUF": [("unet_name", "diffusion_models")],
-    "CLIPLoader": [("clip_name", "text_encoders")],
-    "DualCLIPLoader": [("clip_name1", "text_encoders"), ("clip_name2", "text_encoders")],
-    "VAELoader": [("vae_name", "vae")],
-    "LoraLoader": [("lora_name", "loras")],
-}
-
 app = FastAPI(title="AIVORA ComfyUI GPU Worker", version="1.9.0")
 
 
@@ -140,19 +111,19 @@ def validate_safe_id(value: str, label: str) -> str:
     return cleaned
 
 
-def detect_gpu_name() -> str:
-    try:
-        out = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
-            stderr=subprocess.DEVNULL,
-            timeout=5,
-        )
-        line = out.decode("utf-8", errors="ignore").strip().splitlines()[0]
-        if line:
-            return line
-    except Exception:
-        pass
-    return "GPU Worker"
+def _has_auxiliary_weights(subdir: str, model_id: str, models_dir: Optional[Path] = None) -> bool:
+    base = (models_dir or COMFY_MODELS_DIR) / subdir / model_id
+    if base.is_file():
+        try:
+            return base.stat().st_size > 0
+        except OSError:
+            return False
+    if base.is_dir():
+        try:
+            return any(p.is_file() and p.stat().st_size > 0 for p in base.rglob("*"))
+        except OSError:
+            return False
+    return False
 
 
 def comfy_request(
@@ -188,66 +159,6 @@ def fetch_comfy_installed_nodes() -> Optional[set[str]]:
     except Exception:
         return None
     return None
-
-
-def safe_workflow_filename(model_id: str) -> str:
-    safe_name = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in model_id)
-    return f"{safe_name}.json"
-
-
-def weight_file_ready(models_dir: Path, subdir: str, filename: str) -> bool:
-    """Checks that a weight file (or symlink target) exists and is non-empty."""
-    candidates = SUBDIR_ALIASES.get(subdir, (subdir,))
-    for folder in candidates:
-        candidate = models_dir / folder / filename
-        try:
-            if candidate.is_file() and candidate.stat().st_size > 0:
-                return True
-        except OSError:
-            continue
-    return False
-
-
-def parse_workflow_json(path: Path) -> tuple[Optional[dict[str, Any]], Optional[str]]:
-    if not path.is_file():
-        return None, f"缺少工作流模板: {path.name}"
-    try:
-        raw = path.read_text(encoding="utf-8")
-        data = json.loads(raw)
-    except Exception as exc:
-        return None, f"工作流 JSON 解析失败 ({path.name}): {exc}"
-    if not isinstance(data, dict) or not data:
-        return None, f"工作流 JSON 为空或结构无效 ({path.name})"
-    for node_id, node in data.items():
-        if not isinstance(node, dict) or not isinstance(node.get("class_type"), str):
-            return None, f"工作流节点 {node_id} 缺少 class_type ({path.name})"
-    return data, None
-
-
-def extract_workflow_weights_and_nodes(graph: dict[str, Any]) -> tuple[list[tuple[str, str]], set[str]]:
-    weights: list[tuple[str, str]] = []
-    seen_weights: set[tuple[str, str]] = set()
-    node_types: set[str] = set()
-    for node in graph.values():
-        if not isinstance(node, dict):
-            continue
-        cls_type = node.get("class_type")
-        if isinstance(cls_type, str):
-            node_types.add(cls_type)
-            inputs = node.get("inputs") or {}
-            if isinstance(inputs, dict) and cls_type in LOADER_WEIGHT_INPUTS:
-                for field_name, subdir in LOADER_WEIGHT_INPUTS[cls_type]:
-                    val = inputs.get(field_name)
-                    if isinstance(val, str) and val.strip() and not val.startswith("__"):
-                        key = (subdir, val.strip())
-                        if key not in seen_weights:
-                            seen_weights.add(key)
-                            weights.append(key)
-    return weights, node_types
-
-
-def workflow_uses_ref_image(graph: dict[str, Any]) -> bool:
-    return "__REF_IMAGE__" in json.dumps(graph, ensure_ascii=False)
 
 
 def evaluate_model_readiness(
@@ -363,99 +274,6 @@ def upload_image_to_comfy(image_b64: str, prefix: str = "aivora_ref") -> str:
     return str(data.get("name") or filename)
 
 
-def resolve_image_dimensions(aspect_ratio: str) -> tuple[int, int]:
-    return (768, 1344) if aspect_ratio == "9:16" else (1344, 768)
-
-
-def resolve_video_dimensions(model_id: str, aspect_ratio: str) -> tuple[int, int]:
-    # Wan 2.2 TI2V-5B VAE requires height & width divisible by 32 (704, not 720).
-    if model_id.startswith("wan2.2"):
-        return (704, 1280) if aspect_ratio == "9:16" else (1280, 704)
-    return (720, 1280) if aspect_ratio == "9:16" else (1280, 720)
-
-
-def compute_video_num_frames(duration_sec: float, fps: int = 24) -> int:
-    # Wan 2.2 temporal VAE requires frame length == 4k + 1 (e.g., 49, 73, 97, 121).
-    val = float(duration_sec) if duration_sec and duration_sec > 0 else 5.0
-    clamped_sec = max(1.0, min(val, 5.0))
-    raw_frames = max(25, min(int(round(clamped_sec * fps)) + 1, 121))
-    return ((raw_frames - 1) // 4) * 4 + 1
-
-
-def _substitute_value(val: Any, exact_map: dict[str, Any], str_map: dict[str, str]) -> Any:
-    if isinstance(val, str):
-        if val in exact_map:
-            return exact_map[val]
-        out = val
-        for placeholder, replacement in str_map.items():
-            if placeholder in out:
-                out = out.replace(placeholder, replacement)
-        return out
-    if isinstance(val, list):
-        return [_substitute_value(item, exact_map, str_map) for item in val]
-    if isinstance(val, dict):
-        return {k: _substitute_value(v, exact_map, str_map) for k, v in val.items()}
-    return val
-
-
-def render_workflow_graph(
-    graph_template: dict[str, Any],
-    *,
-    prompt: str,
-    negative_prompt: str,
-    width: int,
-    height: int,
-    ref_filename: Optional[str],
-    duration_sec: float,
-    seed: Optional[int] = None,
-) -> dict[str, Any]:
-    """Deep-copies a ComfyUI API workflow dict and substitutes typed placeholders safely."""
-    resolved_seed = seed if seed is not None else secrets.randbelow(2**31 - 1)
-    num_frames = compute_video_num_frames(duration_sec)
-
-    graph = copy.deepcopy(graph_template)
-
-    # If no reference image was provided (T2V fallback), cleanly detach LoadImage("__REF_IMAGE__")
-    # nodes so Wan22ImageToVideoLatent runs in text-to-video mode without failing on empty filename.
-    if not ref_filename:
-        ref_loader_ids: set[str] = set()
-        for node_id, node in list(graph.items()):
-            if (
-                isinstance(node, dict)
-                and node.get("class_type") == "LoadImage"
-                and isinstance(node.get("inputs"), dict)
-                and node["inputs"].get("image") == "__REF_IMAGE__"
-            ):
-                ref_loader_ids.add(node_id)
-        if ref_loader_ids:
-            for node_id in ref_loader_ids:
-                del graph[node_id]
-            for node in graph.values():
-                inputs = node.get("inputs") if isinstance(node, dict) else None
-                if not isinstance(inputs, dict):
-                    continue
-                for input_key, input_val in list(inputs.items()):
-                    if (
-                        isinstance(input_val, list)
-                        and len(input_val) >= 1
-                        and str(input_val[0]) in ref_loader_ids
-                    ):
-                        del inputs[input_key]
-
-    exact_map: dict[str, Any] = {
-        "__PROMPT__": prompt,
-        "__NEGATIVE_PROMPT__": negative_prompt or "",
-        "__WIDTH__": int(width),
-        "__HEIGHT__": int(height),
-        "__DURATION_SEC__": int(round(duration_sec)),
-        "__NUM_FRAMES__": int(num_frames),
-        "__SEED__": int(resolved_seed),
-        "__REF_IMAGE__": ref_filename or "",
-    }
-    str_map: dict[str, str] = {k: str(v) for k, v in exact_map.items()}
-    return _substitute_value(graph, exact_map, str_map)
-
-
 def ensure_model_ready_and_load_template(model_id: str) -> dict[str, Any]:
     safe_model = validate_safe_id(model_id, "model")
     installed_nodes = fetch_comfy_installed_nodes()
@@ -495,47 +313,11 @@ def fetch_history_entry(prompt_id: str) -> Optional[dict[str, Any]]:
     return entry if isinstance(entry, dict) else None
 
 
-def extract_media_from_entry(entry: dict[str, Any], media_type: str) -> Optional[dict[str, str]]:
-    outputs = entry.get("outputs") or {}
-    buckets = ("images",) if media_type == "image" else ("gifs", "videos", "images")
-    for node_out in outputs.values():
-        if not isinstance(node_out, dict):
-            continue
-        for bucket in buckets:
-            items = node_out.get(bucket) or []
-            if not isinstance(items, list):
-                continue
-            # Scan in reverse so VHS_VideoCombine's final encoded video wins over metadata PNGs.
-            for item in reversed(items):
-                if not isinstance(item, dict) or not item.get("filename"):
-                    continue
-                fname = str(item["filename"])
-                if media_type == "video" and not fname.lower().endswith((".mp4", ".webm", ".mov")):
-                    continue
-                if media_type == "image" and not fname.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
-                    continue
-                return {
-                    "filename": fname,
-                    "subfolder": str(item.get("subfolder", "")),
-                    "type": str(item.get("type", "output")),
-                }
-    return None
-
-
 def find_history_media(prompt_id: str, media_type: str) -> Optional[dict[str, str]]:
     entry = fetch_history_entry(prompt_id)
     if not entry:
         return None
     return extract_media_from_entry(entry, media_type)
-
-
-def extract_entry_error(entry: dict[str, Any]) -> Optional[str]:
-    status_obj = entry.get("status")
-    if isinstance(status_obj, dict) and status_obj.get("status_str") == "error":
-        messages = status_obj.get("messages") or []
-        detail = f"ComfyUI workflow execution error: {messages}" if messages else "ComfyUI workflow execution error"
-        return detail[:300]
-    return None
 
 
 def detect_queue_state(prompt_id: str) -> Optional[str]:
@@ -553,28 +335,12 @@ def detect_queue_state(prompt_id: str) -> Optional[str]:
         return "running"
 
 
-class ImageGenRequest(BaseModel):
-    model: str = "flux-schnell"
-    prompt: str
-    negative_prompt: str = ""
-    aspect_ratio: str = "16:9"
-    reference_image_base64: Optional[str] = None
-
-
-class VideoSubmitRequest(BaseModel):
-    model: str = "wan2.2-i2v-5b"
-    prompt: str
-    negative_prompt: str = ""
-    duration_sec: float = 5.0
-    aspect_ratio: str = "16:9"
-    image_base64: Optional[str] = None
-
-
 @app.get("/aivora/health", dependencies=[Depends(require_bearer_token)])
 def health() -> JSONResponse:
     ready_models, not_ready, comfy_reachable = evaluate_all_models(
         probe_comfy=True, require_comfy=True
     )
+    caps_v2 = build_worker_capabilities_v2(ready_models)
     payload = {
         "ok": comfy_reachable,
         "comfy_reachable": comfy_reachable,
@@ -584,6 +350,15 @@ def health() -> JSONResponse:
         "comfy_url": COMFY_URL,
         "models_dir": str(COMFY_MODELS_DIR),
         "workflow_dir": str(WORKFLOW_DIR),
+        "referenceImages": caps_v2["referenceImages"],
+        "referenceVideo": caps_v2["referenceVideo"],
+        "ttsModels": caps_v2["ttsModels"],
+        "lipsyncModels": caps_v2["lipsyncModels"],
+        "vramMb": caps_v2["vramMb"],
+        "vramTier": caps_v2["vramTier"],
+        "supportsOpticalBridge": caps_v2["supportsOpticalBridge"],
+        "modelDescriptors": caps_v2["modelDescriptors"],
+        "aivora_capabilities": caps_v2,
     }
     return JSONResponse(status_code=200 if comfy_reachable else 503, content=payload)
 
@@ -591,6 +366,8 @@ def health() -> JSONResponse:
 @app.post("/aivora/images/generate", dependencies=[Depends(require_bearer_token)])
 def generate_image(req: ImageGenRequest) -> Response:
     template = ensure_model_ready_and_load_template(req.model)
+    if req.reference_image_base64 and not workflow_uses_ref_image(template):
+        raise HTTPException(status_code=422, detail="当前图像工作流不支持参考图，请更换工作流或明确移除参考图。")
     width, height = resolve_image_dimensions(req.aspect_ratio)
     ref_file = (
         upload_image_to_comfy(req.reference_image_base64)
@@ -630,6 +407,8 @@ def generate_image(req: ImageGenRequest) -> Response:
 @app.post("/aivora/videos/submit", dependencies=[Depends(require_bearer_token)])
 def submit_video(req: VideoSubmitRequest) -> dict[str, str]:
     template = ensure_model_ready_and_load_template(req.model)
+    if req.image_base64 and not workflow_uses_ref_image(template):
+        raise HTTPException(status_code=422, detail="当前视频工作流不支持首帧图，请更换工作流或明确移除首帧。")
     width, height = resolve_video_dimensions(req.model, req.aspect_ratio)
     ref_file = (
         upload_image_to_comfy(req.image_base64, "aivora_firstframe")
@@ -694,3 +473,20 @@ def download_video(task_id: str) -> Response:
     qs = urllib.parse.urlencode(media)
     mp4_bytes = comfy_request("GET", f"/view?{qs}")
     return Response(content=mp4_bytes, media_type="video/mp4")
+
+
+@app.post("/aivora/tts/generate", dependencies=[Depends(require_bearer_token)])
+def generate_tts(req: TtsGenerateRequest) -> dict[str, Any]:
+    allowed = set(_parse_csv_env("AIVORA_TTS_MODELS", DEFAULT_TTS_MODELS))
+    return requests.generate_tts(req, validate_safe_id, _has_auxiliary_weights, allowed)
+
+
+@app.post("/aivora/lipsync/run", dependencies=[Depends(require_bearer_token)])
+def run_lipsync(req: LipsyncRunRequest) -> dict[str, Any]:
+    allowed = set(_parse_csv_env("AIVORA_LIPSYNC_MODELS", DEFAULT_LIPSYNC_MODELS))
+    return requests.run_lipsync(req, validate_safe_id, _has_auxiliary_weights, allowed)
+
+
+@app.post("/aivora/vfi/bridge", dependencies=[Depends(require_bearer_token)])
+def bridge_vfi(req: VfiBridgeRequest) -> dict[str, Any]:
+    return requests.bridge_vfi(req, validate_safe_id, _has_auxiliary_weights, set(DEFAULT_VFI_MODELS))

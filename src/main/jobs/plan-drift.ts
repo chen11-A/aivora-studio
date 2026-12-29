@@ -1,22 +1,29 @@
+import { approvalEditBasis } from "../jobs/approval-edit-basis";
+import { directorDisclosureProblem } from "./final-director-review";
+import { invalidShotSpeaker, speechTurnBindings } from "./speech-turn-plan";
+import { resolveSpeechOwner } from "../../shared/speech-selection";
+import { evaluateEpisodeScriptSyncStatus, STALE_SCRIPT_GENERATION_MESSAGE } from "../../shared/script-sync";
+import { firstFrameCriticalBlock } from "../jobs/first-frame-critical-review";
+import { COMPOSITION_TRIAL_LABEL } from "../../shared/types/spatial-stage";
 import { createHash } from "node:crypto";
+import { hasRejectedMedia } from "../../shared/rejected-media";
+import { lockedMediaIntegrityErrors } from "./locked-media-integrity";
+import { checkSeamSource } from "./seam-source";
+import { checkTailInput } from "./tail-input-check";
+import { runPlanExtensionsDrift, type PlanExtension } from "./plan-extension";
 import { existsSync, readFileSync } from "node:fs";
-import {
-  compileConcreteContinuityDirectives,
-  resolveUpstreamAdoptedTakeForShot,
-} from "../../shared/continuity-validator";
+import { resolveUpstreamAdoptedTakeForShot } from "../../shared/continuity-validator";
+import { compileShotContinuityDirectivesSection } from "../providers/cinematic-prompt-builder";
 import {
   resolveConfirmedFirstFrameTake,
   resolveShotSpeechVoiceId,
 } from "../../shared/media-selection";
-import { evaluatePerformanceSheetState } from "../../shared/performance-sheet";
-import {
-  buildCompactPerformanceBlock,
-  buildShotEndFramePrompt,
-  compileEffectiveNegativePrompt,
-} from "../../shared/prompt-compiler";
+import { preparePerformanceSheet } from "./plan-performance-sheet";
+import { compileEffectiveNegativePrompt } from "../../shared/prompt-compiler";
 import {
   applyMotionOnlyDistillation,
   applyMultiRefSlotHeader,
+  buildEffectiveEndFramePrompt,
   resolveSpatialGuideImagePath,
 } from "./plan-prompt-shared";
 import type { ProjectWorkspace } from "../../shared/types/domain";
@@ -47,9 +54,13 @@ export function formatPlanDriftPauseMessage(reasons: string[]): string {
 export function detectGenerationPlanDrift(
   ws: ProjectWorkspace,
   plan: GenerationPlan,
+  options: { extensions?: ReadonlyArray<PlanExtension> } = {},
 ): { drifted: boolean; reasons: string[] } {
   const locked = plan.lockedInput;
   const reasons: string[] = [];
+  if (hasRejectedMedia(ws, [locked.firstFrameMediaSha256, locked.lastFrameMediaSha256, locked.referenceVideoMediaSha256, locked.referenceMediaSha256, ...(locked.referenceItems ?? []).map((item) => item.mediaSha256)])) reasons.push("参考素材已被拒绝");
+
+  reasons.push(...lockedMediaIntegrityErrors(ws.dirPath, locked));
 
   if (plan.assetId && plan.kind === "image") {
     const asset = ws.assets.find((a) => a.id === plan.assetId);
@@ -59,6 +70,7 @@ export function detectGenerationPlanDrift(
     const curPortrait = buildAssetPortraitPrompt(ws, plan.assetId);
     if (curPortrait.prompt !== locked.finalPrompt) reasons.push("定妆设定/提示词");
     if (ws.project.aspectRatio !== locked.aspectRatio) reasons.push("画幅比例");
+    reasons.push(...runPlanExtensionsDrift(options.extensions, { workspace: ws, plan, shot: null }));
     return { drifted: reasons.length > 0, reasons };
   }
 
@@ -66,8 +78,23 @@ export function detectGenerationPlanDrift(
   if (!shot) {
     return { drifted: true, reasons: ["镜头已删除"] };
   }
+  if (shot.locked) reasons.push("镜头已单镜锁定");
+  const disclosure = directorDisclosureProblem(shot, plan.kind, ws);
+  if (disclosure) reasons.push(disclosure);
+  if (plan.editBasis && plan.editBasis !== approvalEditBasis(shot)) reasons.push("声音、裁点或所属分集");
+  if (evaluateEpisodeScriptSyncStatus(ws, shot.episodeId).isStale) reasons.push(STALE_SCRIPT_GENERATION_MESSAGE);
+  if (plan.kind === "video") {
+    const critical = firstFrameCriticalBlock(ws, shot);
+    if (critical) reasons.push(critical);
+  }
+  reasons.push(...runPlanExtensionsDrift(options.extensions, { workspace: ws, plan, shot }));
 
   if (locked.seamContinuationOverride) {
+    const sourceError = checkSeamSource(ws, plan);
+    if (sourceError) reasons.push(sourceError);
+    if (shot.durationSec !== locked.durationSec) reasons.push("时长");
+    if ((shot.nativeAudioEnabled ?? true) !== locked.nativeAudioEnabled) reasons.push("原生音画开关");
+    if (compileEffectiveNegativePrompt(ws, shot, plan.protocol) !== locked.negativePrompt) reasons.push("反向提示词");
     if (ws.project.aspectRatio !== locked.aspectRatio) {
       reasons.push("画幅比例");
     }
@@ -94,20 +121,37 @@ export function detectGenerationPlanDrift(
   }
 
   if (plan.kind === "speech") {
+    if ((shot.dialogueTurns?.length ?? 0) !== (locked.speechTurns?.length ?? 0)) {
+      reasons.push("逐句对白轮次");
+    }
+    const owner = shot.dialogueTurns?.length ? null : resolveSpeechOwner(shot, ws.assets);
+    if (!shot.dialogueTurns?.length && (!owner || !locked.speechOwner ||
+        owner.speaker !== locked.speechOwner.speaker || owner.speakerAssetId !== locked.speechOwner.speakerAssetId)) {
+      reasons.push("说话人身份");
+    }
+    if (locked.speechTurnBindings !== undefined && locked.speechTurnBindings !== speechTurnBindings(shot, ws.assets)) {
+      reasons.push("逐句身份或裁点");
+    }
+    if (invalidShotSpeaker(shot, ws.assets)) reasons.push("说话人绑定");
     const curText = shot.dialogue.trim();
-    const curVoice = resolveShotSpeechVoiceId(shot, ws.assets);
+    const curVoice = owner?.voiceId ?? resolveShotSpeechVoiceId(shot, ws.assets);
     if (curText !== locked.finalPrompt) reasons.push("台词");
     if (curVoice !== locked.speechVoice) reasons.push("音色");
     if (!plan.speechStyleSkipped && (shot.speechStyle?.trim() ?? "") !== (locked.speechStyle ?? "")) {
       reasons.push("读法");
     }
-    if (shot.speakerStatus === "unconfirmed" || !shot.speaker.trim()) {
+    if (shot.speakerStatus !== "confirmed" || !shot.speaker.trim()) {
       reasons.push("说话人未确认");
     }
     return { drifted: reasons.length > 0, reasons };
   }
 
   const isEndFrameImage = plan.kind === "image" && (plan.targetRole ?? locked.targetRole) === "end_frame";
+  const performance = preparePerformanceSheet(ws, shot, plan.kind);
+  if (plan.kind === "video" && plan.visualInputs?.direction?.eventId !==
+    (performance.summary.usedPerformanceSheet ? shot.performanceSheet?.technique?.eventId : undefined)) {
+    reasons.push("导演技法已更换或撤回");
+  }
   const confirmedFirstFrame =
     plan.kind === "video" || isEndFrameImage
       ? resolveConfirmedFirstFrameTake(shot, ws.takes)
@@ -150,16 +194,9 @@ export function detectGenerationPlanDrift(
     ) {
       reasons.push("原生音画开关");
     }
-    if (locked.performanceSheetDigest !== undefined) {
-      const perfState = evaluatePerformanceSheetState(ws, shot);
-      const curPerfDigest =
-        shot.performanceSheet && perfState.status === "ready"
-          ? `${perfState.currentDigest}:${createHash("sha256")
-              .update(`\n${buildCompactPerformanceBlock(shot.performanceSheet)}`)
-              .digest("hex")
-              .slice(0, 16)}`
-          : null;
-      if (curPerfDigest !== locked.performanceSheetDigest) {
+    if (locked.performanceSheetDigest !== undefined || shot.performanceSheet) {
+      if (performance.blockingReason) reasons.push("表演单待复核");
+      if (performance.digest !== locked.performanceSheetDigest) {
         reasons.push("单镜表演单");
       }
     }
@@ -175,21 +212,27 @@ export function detectGenerationPlanDrift(
     isEndFrameImage ? "out" : "in",
     curSpatialGuideImagePath,
   );
+  const specSuffix = plan.visualSpec?.promptSuffix;
+  const promptWithoutSpec = specSuffix && locked.finalPrompt.endsWith(specSuffix)
+    ? locked.finalPrompt.slice(0, -specSuffix.length) : locked.finalPrompt;
   if (isEndFrameImage) {
-    const curEndPrompt = buildShotEndFramePrompt(ws, shot);
-    if (curEndPrompt !== locked.finalPrompt.split("\n[本镜连戏编译]")[0]) reasons.push("尾帧提示词");
+    const curEndPrompt = buildEffectiveEndFramePrompt(ws, shot, curSpatialGuideImagePath);
+    if (curEndPrompt !== promptWithoutSpec.split("\n[本镜连戏编译]")[0]) reasons.push("尾帧提示词");
   } else {
     const lockedBasePrompt =
       (
         (
-          (locked.finalPrompt.split("\n[本镜连戏编译]")[0] ?? locked.finalPrompt)
+          (promptWithoutSpec.split("\n[本镜连戏编译]")[0] ?? locked.finalPrompt)
             .split("\n[单镜表演单")[0] ?? locked.finalPrompt
         ).split("\n[场记与连戏约束]")[0] ?? locked.finalPrompt
       ).split("\n[镜头导演与音画指令]")[0] ?? locked.finalPrompt;
     const curBasePrompt = applyMultiRefSlotHeader({
-      prompt: applyMotionOnlyDistillation(prepared.finalPrompt, shot, plan.kind, Boolean(confirmedFirstFrame)),
+      prompt: applyMotionOnlyDistillation(prepared.finalPrompt, shot, plan.kind, Boolean(confirmedFirstFrame),
+        confirmedFirstFrame?.providerInfo === COMPOSITION_TRIAL_LABEL, performance.coversSource,
+        curVideoGenMode, Boolean(curEndFramePath), Boolean(performance.digest)),
       kind: plan.kind,
       protocol: plan.protocol,
+      modelId: plan.modelId,
       videoGenMode: curVideoGenMode,
       orderedReferenceItems: prepared.orderedReferenceItems,
     });
@@ -200,6 +243,9 @@ export function detectGenerationPlanDrift(
   if (plan.kind === "video" && shot.durationSec !== locked.durationSec) reasons.push("时长");
   if (ws.project.aspectRatio !== locked.aspectRatio) reasons.push("画幅比例");
 
+  if ((plan.kind === "image" || plan.kind === "video") &&
+      locked.upstreamAdoptedTake?.relationBasis !== resolveUpstreamAdoptedTakeForShot(ws, shot, false)?.relationBasis)
+    reasons.push("镜头关系或依据");
   // Detect continuity directive or upstream adopted take/trim drift
   if (locked.continuityDirectives !== undefined) {
     const epShots = ws.shots
@@ -207,8 +253,8 @@ export function detectGenerationPlanDrift(
       .sort((a, b) => a.orderIndex - b.orderIndex);
     const idx = epShots.findIndex((s) => s.id === shot.id);
     const prevShot = idx > 0 ? epShots[idx - 1]! : null;
-    const curDirectives = compileConcreteContinuityDirectives(ws, shot, prevShot,
-      plan.kind === "image" ? (isEndFrameImage ? "end_frame" : "first_frame") : "video");
+    const curDirectives = compileShotContinuityDirectivesSection({ workspace: ws, shot, prevShot,
+      target: plan.kind === "image" ? (isEndFrameImage ? "end_frame" : "first_frame") : "video" }).directives;
     if (JSON.stringify(curDirectives) !== JSON.stringify(locked.continuityDirectives)) {
       reasons.push("连戏约束");
     }
@@ -220,6 +266,8 @@ export function detectGenerationPlanDrift(
   ) {
     const curUp = resolveUpstreamAdoptedTakeForShot(ws, shot, locked.upstreamAdoptedTake.usedTailAnchor);
     const prevUp = locked.upstreamAdoptedTake;
+    if (plan.kind === "video" && checkTailInput(ws.dirPath, shot, confirmedFirstFrame, curUp)?.reason)
+      reasons.push("上一镜末帧来源或文件已变化");
     if (
       !curUp ||
       curUp.shotId !== prevUp.shotId ||
@@ -240,10 +288,10 @@ export function detectGenerationPlanDrift(
   const refShaChanged =
     (prepared.primaryReferenceMediaSha256 ?? null) !== locked.referenceMediaSha256;
   const prevRefSig = (locked.referenceItems ?? [])
-    .map((r) => `${r.role}:${r.mediaPath}:${r.mediaSha256}`)
+    .map((r) => JSON.stringify([r.slotIndex, r.assetId, r.role, r.mediaPath, r.mediaSha256]))
     .join("|");
   const curRefSig = prepared.orderedReferenceItems
-    .map((r) => `${r.role}:${r.mediaPath}:${r.mediaSha256}`)
+    .map((r) => JSON.stringify([r.slotIndex, r.assetId, r.role, r.mediaPath, r.mediaSha256]))
     .join("|");
   const refListChanged = locked.referenceItems !== undefined && prevRefSig !== curRefSig;
   if (

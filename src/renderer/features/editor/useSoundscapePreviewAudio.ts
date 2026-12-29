@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { actionEventTable } from "@shared/audio-events";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ActionSfxKind, AmbiencePreset } from "@shared/types/domain";
 import type { TimelineSegment } from "./useTimelinePlayback";
 
@@ -160,7 +161,7 @@ export function useSoundscapePreviewAudio(input: {
   playing: boolean;
   ambiencePreset?: AmbiencePreset;
   ambienceVolumeDb?: number;
-}): { lastActionSfx: { kind: ActionSfxKind; seq: number } | null } {
+}): { timingError?: string; lastActionSfx: { kind: ActionSfxKind; seq: number } | null } {
   const {
     segments,
     playheadSec,
@@ -172,24 +173,22 @@ export function useSoundscapePreviewAudio(input: {
   const seqRef = useRef(0);
   const [lastActionSfx, setLastActionSfx] = useState<{ kind: ActionSfxKind; seq: number } | null>(null);
 
+  const clock = useMemo(() => actionEventTable(segments.map(seg => seg.shot), segments), [segments]);
+  const wasPlaying = useRef(false);
   useEffect(() => {
     const prev = prevRef.current;
+    const startsHere = !wasPlaying.current;
     prevRef.current = playheadSec;
-    if (!playing || playheadSec <= prev || playheadSec - prev > 0.5) return;
-
-    for (const seg of segments) {
-      const cues = seg.shot.actionSfxCues;
-      if (!cues || cues.length === 0) continue;
-      for (const cue of cues) {
-        const at = seg.startSec + Math.max(0, Math.min(seg.durationSec - 0.05, cue.offsetSec));
-        if (prev < at && playheadSec >= at) {
-          previewActionSfxOnce(cue.kind, cue.volumeDb ?? 0);
-          seqRef.current += 1;
-          setLastActionSfx({ kind: cue.kind, seq: seqRef.current });
-        }
+    wasPlaying.current = playing;
+    if (!playing || (!startsHere && (playheadSec <= prev || playheadSec - prev > 0.5))) return;
+    for (const ev of clock.events) {
+      if ((startsHere ? ev.atSec === playheadSec : prev < ev.atSec && ev.atSec <= playheadSec)) {
+        previewActionSfxOnce(ev.kind, ev.volumeDb);
+        seqRef.current += 1;
+        setLastActionSfx({ kind: ev.kind, seq: seqRef.current });
       }
     }
-  }, [segments, playheadSec, playing]);
+  }, [clock, playheadSec, playing]);
 
   // Continuous Web Audio ambience bed during timeline playback
   useEffect(() => {
@@ -265,5 +264,5 @@ export function useSoundscapePreviewAudio(input: {
     return () => window.clearTimeout(timer);
   }, [lastActionSfx]);
 
-  return { lastActionSfx };
+  return { lastActionSfx, timingError: clock.errors[0] };
 }

@@ -1,6 +1,7 @@
+import { approveSharedImport, importReviewedAsset } from "./shared-import-review";
 import { app, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { AmbiencePresetSchema } from "../../shared/types/domain";
-import { V23_IPC_CHANNELS } from "../../shared/types/v23-features";
+import { V23_IPC_CHANNELS, type McpStartInput, type McpChangeInput } from "../../shared/types/v23-features";
 import { LocalMcpServer } from "../mcp/local-mcp-server";
 import type { ProjectStore } from "../storage/project-store";
 import { SharedAssetLibrary } from "../storage/shared-asset-library";
@@ -94,11 +95,13 @@ export function registerV23FeaturesIpc(deps: {
     },
   );
 
+  handle(V23_IPC_CHANNELS.SHARED_LIB_PREVIEW_IMPORT, (input: Parameters<typeof approveSharedImport>[2]) =>
+    approveSharedImport(deps.projects, sharedLib, input));
   handle(
     V23_IPC_CHANNELS.SHARED_LIB_IMPORT_TO_PROJECT,
-    (input: { projectId: string; sharedAssetId: string }) => {
+    (input: Parameters<typeof importReviewedAsset>[2]) => {
       try {
-        const res = sharedLib.importIntoProject(input);
+        const res = importReviewedAsset(deps.projects, sharedLib, input);
         return { ok: true, workspace: res.workspace, message: res.message };
       } catch (err) {
         return {
@@ -122,10 +125,12 @@ export function registerV23FeaturesIpc(deps: {
 
   handle(V23_IPC_CHANNELS.MCP_STATUS, () => mcpServer.getStatus());
 
-  handle(V23_IPC_CHANNELS.MCP_START, async (preferredPort?: number) => {
+  handle(V23_IPC_CHANNELS.MCP_START, async (input: McpStartInput) => {
     try {
-      return await mcpServer.start(preferredPort ?? 0);
+      return await mcpServer.start(input?.preferredPort ?? 0, input?.projectId, input?.allowSharedLibrary === true);
     } catch (err) {
+      // A failed rebind must not return the active project's token as a successful start.
+      if (mcpServer.getStatus().running) throw err;
       return mcpServer.getStatus(
         `启动 MCP 服务失败：${err instanceof Error ? err.message : String(err)}`,
       );
@@ -133,4 +138,12 @@ export function registerV23FeaturesIpc(deps: {
   });
 
   handle(V23_IPC_CHANNELS.MCP_STOP, async () => mcpServer.stop());
+  handle(V23_IPC_CHANNELS.MCP_APPLY_CHANGE, (input: McpChangeInput) =>
+    mcpServer.applyChange(input.projectId, input.changeId));
+  handle(V23_IPC_CHANNELS.MCP_REJECT_CHANGE, (input: McpChangeInput) =>
+    mcpServer.rejectChange(input.projectId, input.changeId));
+  handle(V23_IPC_CHANNELS.MCP_UNDO_CHANGE, (input: McpChangeInput) =>
+    mcpServer.undoChange(input.projectId, input.changeId));
+  handle(V23_IPC_CHANNELS.MCP_SHARED_THUMBNAIL, (input: McpChangeInput) =>
+    mcpServer.sharedThumbnail(input.projectId, input.changeId));
 }

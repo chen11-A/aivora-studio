@@ -1,12 +1,15 @@
+import { readShotSpecLipsync } from "../skills/stage-coordinator";
 import { z } from "zod";
 import {
   AssetVariantSchema,
   AssetVoiceProfileSchema,
   DialogueTurnSchema,
+  ShotFrameCadenceSchema,
   ShotModelOverrideSchema,
   type AssetVariant,
   type AssetVoiceProfile,
   type DialogueTurn,
+  type ShotFrameCadence,
   type ShotModelOverride,
 } from "../../shared/types/v3-production";
 import type { SqliteDriver } from "./sqlite-driver";
@@ -43,6 +46,10 @@ export function parseShotV3Fields(row: Record<string, unknown>): {
   dialogueTurns?: DialogueTurn[];
   assetVariantMap?: Record<string, string>;
   modelOverride?: ShotModelOverride | null;
+  locked?: boolean;
+  frameCadence?: ShotFrameCadence;
+  lipsyncRequired?: boolean;
+  visibleTextConstraint?: string;
 } {
   let dialogueTurns: DialogueTurn[] | undefined;
   if (row.dialogue_turns_json) {
@@ -71,10 +78,18 @@ export function parseShotV3Fields(row: Record<string, unknown>): {
       modelOverride = undefined;
     }
   }
+  const parsedCadence = row.frame_cadence ? ShotFrameCadenceSchema.safeParse(String(row.frame_cadence)) : null;
+  const visibleText = typeof row.visible_text_constraint === "string" && row.visible_text_constraint.trim()
+    ? row.visible_text_constraint.trim()
+    : undefined;
   return {
     ...(dialogueTurns ? { dialogueTurns } : {}),
     ...(assetVariantMap ? { assetVariantMap } : {}),
     ...(modelOverride !== undefined ? { modelOverride } : {}),
+    ...(Number(row.locked ?? 0) === 1 ? { locked: true } : {}),
+    ...(parsedCadence?.success ? { frameCadence: parsedCadence.data } : {}),
+    ...(readShotSpecLipsync(String(row.shot_spec_json ?? "")) ? { lipsyncRequired: true } : {}),
+    ...(visibleText ? { visibleTextConstraint: visibleText } : {}),
   };
 }
 
@@ -128,6 +143,9 @@ export function persistShotV3FieldsInDb(
     continuityPlanJson?: string | null;
     seamStateJson?: string | null;
     audioMode?: string | null;
+    locked?: boolean;
+    frameCadence?: ShotFrameCadence;
+    visibleTextConstraint?: string;
   },
 ): void {
   if (patch.dialogueTurns !== undefined) {
@@ -163,6 +181,16 @@ export function persistShotV3FieldsInDb(
       patch.audioMode ?? null,
       shotId,
     );
+  }
+  if (patch.locked !== undefined) {
+    db.run(`UPDATE shots SET locked = ? WHERE id = ?`, patch.locked ? 1 : 0, shotId);
+  }
+  if (patch.frameCadence !== undefined) {
+    db.run(`UPDATE shots SET frame_cadence = ? WHERE id = ?`, patch.frameCadence === "native" ? null : patch.frameCadence, shotId);
+  }
+  if (patch.visibleTextConstraint !== undefined) {
+    const clean = patch.visibleTextConstraint.trim();
+    db.run(`UPDATE shots SET visible_text_constraint = ? WHERE id = ?`, clean || null, shotId);
   }
 }
 

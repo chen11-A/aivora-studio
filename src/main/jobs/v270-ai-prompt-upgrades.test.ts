@@ -1,3 +1,6 @@
+import { applyEndFrame } from "../storage/apply-end-frame";
+import { BatchJobScheduler } from "./batch-scheduler";
+import { computePerformanceSheetDependencyDigest } from "../../shared/performance-sheet";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -317,6 +320,11 @@ describe("v2.7.0 AI Video Prompt Upgrades (5-part suite)", () => {
       enabled: true,
     });
 
+    for (const saved of [klingProv, seedanceProv, imgProv]) {
+      const catalog = globalConfig.getProviderCredentials(saved.id, "catalog");
+      expect(catalog).toBeTruthy();
+      expect(globalConfig.saveProviderModelsIfUnchanged(catalog!, saved.models)).toBe(true);
+    }
     globalConfig.updateRouting({
       script: null,
       image: { source: "provider", sourceId: imgProv.id, modelId: "gpt-image-1" },
@@ -334,7 +342,9 @@ describe("v2.7.0 AI Video Prompt Upgrades (5-part suite)", () => {
           const body = JSON.parse(String(init?.body ?? "{}")) as { prompt?: string };
           capturedImagePrompt = body.prompt ?? "";
         }
-        return new Response(JSON.stringify({ data: [{ b64_json: TINY_PNG_B64 }] }), {
+        // The generated end frame needs its own media path, distinct from first.png.
+        const endFramePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        return new Response(JSON.stringify({ data: [{ b64_json: endFramePng }] }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
@@ -380,6 +390,34 @@ describe("v2.7.0 AI Video Prompt Upgrades (5-part suite)", () => {
     expect(driftAfterClear.drifted).toBe(true);
     expect(driftAfterClear.reasons).toContain("单镜表演单");
 
+    const bare = queue.preparePlan({ projectId, shotId: shotId.id, kind: "video" });
+    expect(bare.canRun).toBe(true);
+    projects.updateShot({ projectId, shotId: shotId.id,
+      performanceSheet: { ...shCur.performanceSheet!, dependencyDigest: "0".repeat(64) } });
+    const stale = queue.preparePlan({ projectId, shotId: shotId.id, kind: "video" });
+    expect(stale.skippedStalePerformanceSheet).toBe(true);
+    expect(stale.canRun).toBe(false);
+    expect(stale.blockingReason).toContain("复核");
+    expect(queue.detectPlanDrift(bare).drifted).toBe(true);
+    expect(stale.omittedPerformanceBlock).toContain("嘴角微收闭口");
+    const scheduler = new BatchJobScheduler(projects, queue);
+    const batch = scheduler.prepareBatchPlan({ projectId, episodeId: shCur.episodeId,
+      mode: "video", shotIds: [shCur.id] });
+    expect(batch.canRun).toBe(false);
+    expect(batch.blockingReason).toContain("复核");
+    expect(() => scheduler.startBatchRun(batch)).toThrow(/复核/);
+
+    projects.createShot({ projectId, episodeId: shCur.episodeId, sceneId: scId });
+    const other = projects.openProject(projectId).shots.find(s => s.id !== shCur.id)!;
+    projects.updateShot({ projectId, shotId: other.id, videoPlanMode: "paid_video", visualPrompt: "窗前下雨" });
+    projects.importShotTakeFromPath({ projectId, shotId: other.id, kind: "image", sourceFilePath: pngPath });
+    const mixed = scheduler.prepareBatchPlan({ projectId, episodeId: shCur.episodeId, mode: "video" });
+    expect(mixed.plans.some(p => p.shotId === other.id)).toBe(true);
+    expect(mixed.canRun).toBe(false);
+    expect(mixed.blockingReason).toContain("复核");
+    expect(scheduler.prepareBatchPlan({ projectId, episodeId: shCur.episodeId, mode: "video",
+      shotIds: [other.id] }).canRun).toBe(true);
+
     // Restore sheet for Seedance + End-Frame tests
     projects.updateShot({ projectId, shotId: shotId.id, performanceSheet: shCur.performanceSheet! });
 
@@ -401,8 +439,9 @@ describe("v2.7.0 AI Video Prompt Upgrades (5-part suite)", () => {
     expect(seedancePlan.lockedInput.finalPrompt).not.toContain("斗鸡眼");
     expect(seedancePlan.lockedInput.negativePrompt).toBe("多余文字");
 
-    // C. AI End-Frame generation -> auto-binds endFrameMediaPath + switches to first_last without overwriting first frame!
-    const firstFrameTakeBefore = wsCur.shots.find((s) => s.id === shotId.id)!.selectedImageTakeId;
+    // C. End frames stay separate until the author chooses a binding.
+    const beforeEnd = projects.openProject(projectId).shots.find(s => s.id === shotId.id)!;
+    const firstFrameTakeBefore = beforeEnd.selectedImageTakeId;
     const endFramePlan = queue.preparePlan({
       projectId,
       shotId: shotId.id,
@@ -419,13 +458,29 @@ describe("v2.7.0 AI Video Prompt Upgrades (5-part suite)", () => {
     expect(endFrameRes.ok).toBe(true);
     expect(capturedImagePrompt).toContain("人物眼神回到镜头左上方定格");
 
-    const wsAfterEnd = projects.openProject(projectId);
+    const pending = projects.openProject(projectId);
+    const unchanged = pending.shots.find(s => s.id === shotId.id)!;
+    expect(unchanged.endFrameMediaPath).toBe(beforeEnd.endFrameMediaPath);
+    expect(unchanged.videoGenMode).toBe(beforeEnd.videoGenMode);
+    expect(unchanged.selectedImageTakeId).toBe(firstFrameTakeBefore);
+    const candidate = pending.endFrameCandidates!.find(f => f.shotId === shotId.id)!;
+    const choice = { projectId, shotId: unchanged.id, episodeId: unchanged.episodeId, sha: candidate.mediaSha256,
+      expectedUpdatedAt: unchanged.updatedAt, previous: unchanged.endFrameMediaPath ?? null,
+      mode: unchanged.videoGenMode ?? "first_frame" };
+    expect(() => applyEndFrame(projects, { ...choice, expectedUpdatedAt: "stale" })).toThrow();
+    const wsAfterEnd = applyEndFrame(projects, choice);
     const shAfterEnd = wsAfterEnd.shots.find((s) => s.id === shotId.id)!;
     expect(shAfterEnd.selectedImageTakeId).toBe(firstFrameTakeBefore);
     expect(shAfterEnd.endFrameMediaPath).toBeTruthy();
     expect(shAfterEnd.videoGenMode).toBe("first_last");
 
-    // Now first_last video plan is ready with BOTH firstFramePath and lastFramePath!
+    // New end frame changes the approved context. Simulate explicit author review.
+    const unreviewed = queue.preparePlan({ projectId, shotId: shotId.id, kind: "video" });
+    expect(unreviewed.blockingReason).toContain("复核");
+    projects.updateShot({ projectId, shotId: shotId.id, performanceSheet: {
+      ...shAfterEnd.performanceSheet!,
+      dependencyDigest: computePerformanceSheetDependencyDigest(wsAfterEnd, shAfterEnd),
+    } });
     const firstLastPlan = queue.preparePlan({ projectId, shotId: shotId.id, kind: "video" });
     expect(firstLastPlan.canRun).toBe(true);
     expect(firstLastPlan.videoGenMode).toBe("first_last");

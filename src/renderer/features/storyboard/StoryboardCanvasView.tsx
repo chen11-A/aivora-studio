@@ -1,3 +1,5 @@
+import { rhythmReceipt } from "@shared/rhythm-cards";
+import { failedReview, REVIEW_BLOCKED } from "../../lib/candidate-review";
 import { useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -31,12 +33,14 @@ export function StoryboardCanvasView(props: {
   shots: Shot[];
   takes: Take[];
   assets: Asset[];
+  visualNotices?: ReadonlyMap<string, string>;
   activeShotId: string | null;
   resolveSrc: (mediaPath: string | null | undefined) => string | null;
   onSelectShot: (shotId: string) => void;
   onOpenDetailShot: (shotId: string) => void;
 }) {
   const { scenes, shots, takes, assets, activeShotId, resolveSrc, onSelectShot, onOpenDetailShot } = props;
+  const projectId = useStudioStore(s => s.workspace?.project.id);
   const selectTake = useStudioStore((s) => s.selectTake);
   const jumpToShot = useStudioStore((s) => s.jumpToShot);
   const openGenerationConfirm = useAiGenerationStore((s) => s.openGenerationConfirm);
@@ -113,17 +117,6 @@ export function StoryboardCanvasView(props: {
     }
     return groups;
   }, [scenes, shots, assetById]);
-
-  function cycleShotTake(shot: Shot) {
-    const candidates = takes
-      .filter((t) => t.shotId === shot.id && (t.kind === "video" || t.kind === "image"))
-      .sort((a, b) => a.versionNumber - b.versionNumber);
-    if (candidates.length < 2) return;
-    const active = resolvePreviewVisualTake(shot, takes);
-    const curIdx = candidates.findIndex((t) => t.id === active?.id);
-    const next = candidates[(curIdx + 1) % candidates.length]!;
-    void selectTake(shot.id, next.id, next.kind);
-  }
 
   return (
     <div
@@ -286,13 +279,16 @@ export function StoryboardCanvasView(props: {
                   const thumbSrc = resolveSrc(take?.mediaPath);
                   const isVid = isVideoMediaPath(take?.mediaPath);
                   const win = resolveShotTrimWindow(shot);
-                  const freshness = evaluateShotVisualStatus(shot, takes, assets);
+                  const freshness = evaluateShotVisualStatus(shot, takes, assets, props.visualNotices);
                   const seamState = resolveShotSeamState(shot);
                   const qcFlagged = Boolean(seamState?.visualQcReport?.flaggedDrift);
                   const active = shot.id === activeShotId;
-                  const takeCount = takes.filter(
-                    (t) => t.shotId === shot.id && (t.kind === "video" || t.kind === "image"),
-                  ).length;
+                  const versions = takes.filter(t => t.shotId === shot.id && !t.rejected && !rhythmReceipt(t) &&
+                    (t.kind === "video" || t.kind === "image")).sort((a, b) => a.versionNumber - b.versionNumber);
+                  const takeCount = versions.length;
+                  const next = takeCount > 1 ? versions[(versions.findIndex(t => t.id === take?.id) + 1) % takeCount] : null;
+                  const blocked = Boolean(projectId && next?.kind === "video" &&
+                    failedReview({ projectId, shot, take: next }));
 
                   const nextInLane = lane.sceneShots[sIdx + 1];
                   const nextSeamState = nextInLane ? resolveShotSeamState(nextInLane) : null;
@@ -348,8 +344,8 @@ export function StoryboardCanvasView(props: {
                               </span>
                             )}
                             {!qcFlagged && freshness.state === "stale" && (
-                              <span className="px-1 py-0.5 rounded bg-amber-400 text-[9px] text-black font-semibold">
-                                待更新
+                              <span title={freshness.notice} className="px-1 py-0.5 rounded bg-amber-400 text-[9px] text-black font-semibold">
+                                {freshness.notice ? freshness.label : "待更新"}
                               </span>
                             )}
                           </div>
@@ -379,16 +375,17 @@ export function StoryboardCanvasView(props: {
                             <Sparkles className="w-2.5 h-2.5" />
                             <span>{shot.selectedImageTakeId ? "生视频" : "生首帧"}</span>
                           </button>
-                          {takeCount >= 2 && (
+                          {next && (
                             <button
                               type="button"
                               data-testid={`canvas-btn-cycle-${globalIdx}`}
-                              onClick={() => cycleShotTake(shot)}
-                              title="快速切换下一候选版本"
+                              disabled={blocked}
+                              onClick={() => void selectTake(shot.id, next.id, next.kind)}
+                              title={blocked ? REVIEW_BLOCKED : "快速切换下一候选版本"}
                               className="h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10px] text-[var(--text-secondary)] inline-flex items-center gap-0.5 cursor-pointer"
                             >
                               <RefreshCw className="w-2.5 h-2.5" />
-                              <span>切版</span>
+                              <span>{blocked ? "下版需返修" : "切版"}</span>
                             </button>
                           )}
                           <button

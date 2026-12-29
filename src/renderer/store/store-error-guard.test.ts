@@ -8,6 +8,15 @@ afterEach(() => {
 });
 
 describe("useStudioStore guarded IPC actions", () => {
+  it.each(["video", "image", "speech"] as const)("imports %s as candidate unless adoption is explicit", async (kind) => {
+    const client = getDesktopClient(), demo = await client.openDemoProject(), shotId = demo.shots[0]!.id;
+    useStudioStore.setState({ workspace: demo, activeEpisodeId: demo.episodes[0]!.id, activeShotId: shotId });
+    const call = vi.spyOn(client, "importShotTake").mockResolvedValue({ ok: true, workspace: demo, message: "ok" });
+    await useStudioStore.getState().importShotTake(shotId, kind, "fixture");
+    expect(call).toHaveBeenLastCalledWith(expect.objectContaining({ kind, adoptImmediately: false }));
+    await useStudioStore.getState().importShotTake(shotId, kind, "fixture", true);
+    expect(call).toHaveBeenLastCalledWith(expect.objectContaining({ kind, adoptImmediately: true }));
+  });
   it("uses the installed app version returned by the desktop bridge", async () => {
     const client = getDesktopClient();
     const previewInfo = await client.getAppInfo();

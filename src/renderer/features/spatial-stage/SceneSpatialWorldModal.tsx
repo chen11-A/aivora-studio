@@ -1,3 +1,4 @@
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useState } from "react";
 import { Box, FolderUp, Sun, Trash2, X } from "lucide-react";
 import { inferLightAnglesFromNotes, inferTerrainPresetFromScene } from "@shared/spatial-auto-blocking";
@@ -23,6 +24,7 @@ type Props = {
 };
 
 export default function SceneSpatialWorldModal(props: Props) {
+  const reply = captureWorkspaceReply();
   const { open, onClose, projectId, asset } = props;
   const showToast = useStudioStore((s) => s.showToast);
   const client = getDesktopClient();
@@ -45,7 +47,7 @@ export default function SceneSpatialWorldModal(props: Props) {
         assetId: asset.id,
       });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
         const refreshed = res.workspace.assets.find((a) => a.id === asset.id);
         if (refreshed?.spatialWorld) setDraft(refreshed.spatialWorld);
       }
@@ -66,14 +68,7 @@ export default function SceneSpatialWorldModal(props: Props) {
           updatedAt: new Date().toISOString(),
         },
       });
-      useStudioStore.setState((state) => ({
-        workspace: state.workspace
-          ? {
-              ...state.workspace,
-              assets: state.workspace.assets.map((a) => (a.id === updated.id ? updated : a)),
-            }
-          : null,
-      }));
+      if (!reply.update(ws => ({ ...ws, assets: ws.assets.map((a) => (a.id === updated.id ? updated : a)) }))) return;
       showToast(`已保存场景「${asset.name}」的 3D 空间配置`, 3200);
       onClose();
     } finally {
@@ -108,7 +103,7 @@ export default function SceneSpatialWorldModal(props: Props) {
       <div className="p-4 flex flex-col gap-3.5 text-[12px]">
         <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
           锁定一张 2D 场景图即可直接生成 2.5D 弧形景板或单图深度浮雕立体空间；也支持直接导入单图转 3D 世界生成的{" "}
-          <code>.glb</code> 网格或 <code>.ply / .splat</code> 3DGS 高斯点云，供本场所有分镜共享真实三维机位。
+          <code>.glb / 内嵌 .gltf</code> 网格或 <code>.ply / .splat</code> 点云。点云为简化预览；.splat 最多显示 25 万个位置与颜色，不还原高斯大小、旋转和透明度。沙盘机位用于预演，不保证最终生成画面遵循。
         </p>
 
         <div className="grid grid-cols-2 gap-2.5">
@@ -178,7 +173,7 @@ export default function SceneSpatialWorldModal(props: Props) {
           asset={asset}
           disabled={busy}
           onBusyChange={setBusy}
-          onGenerated={(world) => setDraft(world)}
+          onGenerated={(world) => setDraft((previous) => ({ ...previous, worldAssetPath: world.worldAssetPath, backdropMode: world.backdropMode, candidates: world.candidates }))}
         />
 
         <div className="rounded-lg bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-3 flex items-center justify-between gap-3 text-[11px]">
@@ -201,7 +196,7 @@ export default function SceneSpatialWorldModal(props: Props) {
               className="aivora-pressable h-7 px-2.5 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--accent-primary-text)] inline-flex items-center gap-1 cursor-pointer"
             >
               <FolderUp className="w-3.5 h-3.5" />
-              <span>导入 .glb/.splat</span>
+              <span>导入本地 3D 或深度图</span>
             </button>
             {draft.worldAssetPath && (
               <button

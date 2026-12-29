@@ -1,3 +1,6 @@
+import { resolveShotTrimWindow } from "@shared/media-selection";
+import { TimedVisualReviewButton } from "./TimedVisualReviewButton";
+import { captureWorkspaceReply } from "../../store/studio-session";
 import { useState } from "react";
 import { CloudRain, Plus, Trash2, Volume2, Zap } from "lucide-react";
 import { ACTION_SFX_OPTIONS, AMBIENCE_PRESETS } from "@shared/soundscape";
@@ -13,10 +16,12 @@ export function SoundscapeControls(props: {
   ambiencePreset: AmbiencePreset;
   ambienceVolumeDb: number;
   currentShot: Shot | null;
+  durationSec?: number;
   currentOffsetSec?: number;
   getCurrentOffsetSec?: () => number;
   onUpdateShotActionSfx: (shotId: string, cues: ShotActionSfx[]) => void;
 }) {
+  const reply = captureWorkspaceReply();
   const {
     projectId,
     episodeId,
@@ -32,6 +37,7 @@ export function SoundscapeControls(props: {
   const [newKind, setNewKind] = useState<ActionSfxKind>("sword");
   const [saving, setSaving] = useState(false);
 
+  const duration = props.durationSec ?? (currentShot ? resolveShotTrimWindow(currentShot).effectiveDurationSec : 0);
   const cues = currentShot?.actionSfxCues ?? [];
   const activeAmb = AMBIENCE_PRESETS.find((p) => p.id === ambiencePreset) ?? AMBIENCE_PRESETS[0]!;
 
@@ -45,7 +51,7 @@ export function SoundscapeControls(props: {
         ambienceVolumeDb: nextDb,
       });
       if (res.ok && res.workspace) {
-        useStudioStore.setState({ workspace: res.workspace, saveState: "saved" });
+        if (!reply.apply(res.workspace)) return;
         if (nextPreset !== "none") previewAmbienceOnce(nextPreset);
       }
       showToast(res.message, 2200);
@@ -57,7 +63,11 @@ export function SoundscapeControls(props: {
   function handleAddActionSfx() {
     if (!currentShot) return;
     const liveOffset = getCurrentOffsetSec ? getCurrentOffsetSec() : currentOffsetSec;
-    const nextOffset = Number(Math.max(0, Math.min(currentShot.durationSec - 0.1, liveOffset || 0.4)).toFixed(1));
+    const nextOffset = Number(liveOffset.toFixed(3));
+    if (!Number.isFinite(nextOffset) || nextOffset < 0 || nextOffset > 30 || nextOffset >= duration) {
+      showToast("请先将播放头移到本镜范围内，音效仅支持前 30 秒，不能从出点开始。", 2800);
+      return;
+    }
     const nextCue: ShotActionSfx = {
       id: `asfx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       kind: newKind,
@@ -191,19 +201,24 @@ export function SoundscapeControls(props: {
                         >
                           ⚡{meta?.shortLabel ?? cue.kind}
                         </button>
+                        <TimedVisualReviewButton shot={currentShot} event={cue} />
                         <label className="flex items-center gap-1 text-[var(--text-muted)] ml-auto">
                           <span>时刻</span>
                           <input
                             type="number"
                             min={0}
-                            max={currentShot.durationSec}
-                            step={0.1}
+                            max={Math.min(30, duration - 0.001)}
+                            step={0.001}
                             value={cue.offsetSec}
                             onChange={(e) => {
-                              const nextVal = Math.max(0, Number(e.target.value) || 0);
+                              const nextVal = Number(e.target.value);
+                              if (!Number.isFinite(nextVal) || nextVal < 0 || nextVal > 30 || Number(nextVal.toFixed(3)) >= duration) {
+                                showToast("音效起点超出本镜可用区间，请在出点前设置。", 2200);
+                                return;
+                              }
                               onUpdateShotActionSfx(
                                 currentShot.id,
-                                cues.map((c) => (c.id === cue.id ? { ...c, offsetSec: Number(nextVal.toFixed(1)) } : c)),
+                                cues.map((c) => (c.id === cue.id ? { ...c, offsetSec: Number(nextVal.toFixed(3)) } : c)),
                               );
                             }}
                             className="w-12 h-5 px-1 rounded bg-[var(--bg-inset)] border border-[var(--border-subtle)] text-[var(--text-primary)] tabular-nums"

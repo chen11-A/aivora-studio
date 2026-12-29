@@ -1,12 +1,8 @@
+import { focusedControl, keyFocus, stageKeyBlocked } from "../../lib/keyboard-focus";
+import { useStudioStore } from "../../store/useStudioStore";
 import { useEffect } from "react";
 import type { Shot, Take } from "@shared/types/domain";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
-
-function isTypingElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName.toLowerCase();
-  return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
-}
 
 export function useStoryboardHotkeys(params: {
   epShots: Shot[];
@@ -16,17 +12,25 @@ export function useStoryboardHotkeys(params: {
   onSelectTake: (shotId: string, takeId: string, kind: Take["kind"]) => void;
   onTogglePlay: () => void;
 }): void {
-  const { epShots, currentShot, shotTakes, onSelectShot, onSelectTake, onTogglePlay } = params;
+  const { epShots, currentShot, onSelectShot, onTogglePlay } = params;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isTypingElement(e.target) || document.querySelector('[role="dialog"]')) return;
+      const { workspace, activeStage } = useStudioStore.getState();
+      if (stageKeyBlocked(e) || (workspace && activeStage !== "storyboard")) return;
+      const candidateArea = keyFocus(e)?.closest<HTMLElement>('[data-take-keyboard-region]');
+      if (candidateArea && /^[1-9]$/.test(e.key) && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        const target = candidateArea.querySelectorAll<HTMLButtonElement>('[data-take-keyboard-item]')[Number(e.key) - 1];
+        if (target) { e.preventDefault(); target.focus(); }
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
         const k = e.key.toLowerCase();
         if (k === "z" && !e.shiftKey) { e.preventDefault(); void useEditHistoryStore.getState().undo(); }
         else if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); void useEditHistoryStore.getState().redo(); }
         return;
       }
+      if (focusedControl(e)) return;
       if (e.altKey || !currentShot) return;
 
       if (e.key === "ArrowUp" || e.key === "ArrowDown") {
@@ -46,17 +50,9 @@ export function useStoryboardHotkeys(params: {
         return;
       }
 
-      if (/^[1-9]$/.test(e.key)) {
-        const idx = Number(e.key) - 1;
-        const targetTake = shotTakes[idx];
-        if (targetTake) {
-          e.preventDefault();
-          onSelectTake(currentShot.id, targetTake.id, targetTake.kind);
-        }
-      }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [epShots, currentShot, shotTakes, onSelectShot, onSelectTake, onTogglePlay]);
+  }, [epShots, currentShot, onSelectShot, onTogglePlay]);
 }

@@ -16,7 +16,7 @@ import {
   selectSameSceneGridTargets,
   splitGridImageIntoCells,
 } from "../providers/creative-presets";
-import { DEFAULT_ACTIVE_SKILLS, readActiveSkills, writeActiveSkills } from "../skills/active-skills";
+import { DEFAULT_ACTIVE_SKILLS, readActiveSkills, applyActiveSkillChoice } from "../skills/active-skills";
 import { SkillMdRegistry } from "../skills/skill-md-registry";
 import type { ProjectStore } from "../storage/project-store";
 import { createAuthorizedIpcRegistrar, resolveOrPickOpenFile } from "./ipc-helpers";
@@ -252,26 +252,12 @@ export function registerV22WorkbenchIpc(deps: {
 
   handle(
     V22_IPC_CHANNELS.SKILLS_SET_ACTIVE,
-    (input: { projectId: string; screenplaySkillId?: string; storyboardSkillId?: string }) => {
+    (input: { projectId: string } & Parameters<typeof applyActiveSkillChoice>[1]) => {
       try {
         const projectDir = deps.projects.resolveProjectDir(input.projectId);
         if (!projectDir) return { ok: false, message: "作品目录不存在" };
-        const registry = new SkillMdRegistry(path.join(projectDir, ".aivora", "skills"));
-        const knownIds = new Set(registry.listSkills().map((s) => s.id));
-        const reqScreenplay = input.screenplaySkillId?.trim();
-        const reqStoryboard = input.storyboardSkillId?.trim();
-        if (reqScreenplay && !knownIds.has(reqScreenplay)) {
-          return { ok: false, message: `找不到编剧创作模板「${reqScreenplay}」，请先保存有效模板后再切换` };
-        }
-        if (reqStoryboard && !knownIds.has(reqStoryboard)) {
-          return { ok: false, message: `找不到分镜创作模板「${reqStoryboard}」，请先保存有效模板后再切换` };
-        }
-        const prev = readActiveSkills(projectDir);
-        const next = writeActiveSkills(projectDir, {
-          screenplaySkillId: reqScreenplay || prev.screenplaySkillId,
-          storyboardSkillId: reqStoryboard || prev.storyboardSkillId,
-        });
-        return { ok: true, active: next, message: "已切换当前作品默认导演创作模板" };
+        const active = applyActiveSkillChoice(projectDir, input);
+        return { ok: true, active, message: input.disable ? "已停用此阶段模板" : "已切换当前作品创作模板" };
       } catch (err) {
         return {
           ok: false,

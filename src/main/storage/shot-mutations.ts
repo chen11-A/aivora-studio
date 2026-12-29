@@ -1,5 +1,7 @@
+import { recordVideoAudio } from "./video-audio-evidence";
+import { guardEpisodeEdit, guardShotEdit } from "./frozen-edit";
 import { randomUUID } from "node:crypto";
-import { resolveShotTrimWindow } from "../../shared/media-selection";
+import { isRhythmPath, resolveShotTrimWindow } from "../../shared/media-selection";
 import { reconcileShotTimingOnUpdate } from "../../shared/shot-timing-reconcile";
 import { renumberShotTitleOrdinal } from "../../shared/shot-title-ordinal";
 import {
@@ -9,20 +11,24 @@ import {
   type TakeKind,
   type UpdateShotInput,
 } from "../../shared/types/domain";
-import { computeAutoTrimOnVideoAdoption } from "../jobs/animatic-timing";
+import { videoAdoptionTiming } from "./video-adoption-timing";
+import { assertShotSpeakerReferences } from "../speaker-references";
 import { remapEpisodeBgmCuesInDb } from "./bgm-cues-store";
 import { writeCinematicFrameSvg } from "./demo-seed";
 import { resolvePersistedShotSeamColumns } from "./shot-seam-storage";
 import type { SqliteDriver } from "./sqlite-driver";
 import { markDependentDownstreamSeamsNeedsReview } from "./upstream-seam-invalidation";
 import { persistShotV3FieldsInDb } from "./v3-row-parsers";
-
+import { ensureShotScene } from "./shot-scene-validation";
+import { assertShotUnlocked, assertShotUpdateAllowedWhenLocked } from "./shot-lock-ops";
+import { assertStoredTakeCoverage } from "./assert-take-coverage";
+import { guardRepairAdoption } from "./repair-adoption";
+import { assertCandidateReviewAllowsSelection } from "./candidate-video-reviews";
 function takeColumn(kind: TakeKind): string {
   if (kind === "image") return "selected_image_take_id";
   if (kind === "video") return "selected_video_take_id";
   return "selected_speech_take_id";
 }
-
 /**
  * Re-normalizes `order_index` (0..N-1) and synchronizes auto-generated `镜 XX · ...` title
  * prefixes for every shot in an episode so insertions, moves, deletes, splits, and duplicates
@@ -40,7 +46,6 @@ export function syncEpisodeShotOrdinalsInDb(db: SqliteDriver, episodeId: string)
     }
   });
 }
-
 export function createShotInDb(
   db: SqliteDriver,
   input: { projectId: string; episodeId: string; sceneId: string; beforeShotId?: string | null },
@@ -55,23 +60,19 @@ export function createShotInDb(
     ? existing.findIndex((s) => s.id === input.beforeShotId)
     : -1;
   const insertIdx = targetIdx >= 0 ? targetIdx : existing.length;
-  const sceneId =
-    targetIdx >= 0 ? existing[targetIdx]!.scene_id : input.sceneId;
+  const requestedSceneId = targetIdx >= 0 ? existing[targetIdx]!.scene_id : input.sceneId;
+  const sceneId = requestedSceneId || `sc_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
   const title = `镜 ${String(insertIdx + 1).padStart(2, "0")} · 新镜头`;
-
   db.transaction(() => {
+    guardEpisodeEdit(db, input.projectId, input.episodeId);
+    ensureShotScene(db, input, sceneId, !requestedSceneId);
     for (let i = existing.length - 1; i >= insertIdx; i -= 1) {
       db.run(`UPDATE shots SET order_index = ? WHERE id = ?`, i + 1, existing[i]!.id);
     }
     db.run(
       `INSERT INTO shots (id, scene_id, episode_id, order_index, title, scale, camera_move, duration_sec, visual_prompt, updated_at)
        VALUES (?, ?, ?, ?, ?, '中景', '固定', 3, '', ?)`,
-      id,
-      sceneId,
-      input.episodeId,
-      insertIdx,
-      title,
-      now,
+      id, sceneId, input.episodeId, insertIdx, title, now,
     );
     syncEpisodeShotOrdinalsInDb(db, input.episodeId);
     remapEpisodeBgmCuesInDb(db, input.episodeId, { kind: "insert", shotIndex: insertIdx, newShotCount: existing.length + 1 });
@@ -86,7 +87,6 @@ export function createShotInDb(
     selectedImageTakeId: null, selectedVideoTakeId: null, selectedSpeechTakeId: null, updatedAt: now,
   };
 }
-
 export function moveShotInDb(
   db: SqliteDriver,
   input: { projectId: string; shotId: string; direction: "up" | "down" },
@@ -105,6 +105,7 @@ export function moveShotInDb(
   list[swapIdx] = temp;
   const now = new Date().toISOString();
   db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.shotId);
     list.forEach((item, i) => {
       db.run(`UPDATE shots SET order_index = ? WHERE id = ?`, i, item.id);
     });
@@ -112,13 +113,13 @@ export function moveShotInDb(
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 }
-
 export function deleteShotInDb(
   db: SqliteDriver,
   input: { projectId: string; shotId: string },
 ): void {
   const row = db.get<{ episode_id: string }>(`SELECT episode_id FROM shots WHERE id = ?`, input.shotId);
   if (!row) throw new Error("镜头不存在");
+  assertShotUnlocked(db, input.shotId, "删除镜头");
   const list = db.all<{ id: string }>(
     `SELECT id FROM shots WHERE episode_id = ? ORDER BY order_index ASC, id ASC`,
     row.episode_id,
@@ -130,6 +131,7 @@ export function deleteShotInDb(
   const remaining = list.filter((s) => s.id !== input.shotId);
   const now = new Date().toISOString();
   db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.shotId);
     db.run(`DELETE FROM shots WHERE id = ?`, input.shotId);
     remaining.forEach((item, i) => {
       db.run(`UPDATE shots SET order_index = ? WHERE id = ?`, i, item.id);
@@ -141,13 +143,14 @@ export function deleteShotInDb(
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 }
-
 export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): string {
   const input = UpdateShotInputSchema.parse(rawInput);
   const now = new Date().toISOString();
   const row = db.get<Record<string, unknown>>(`SELECT * FROM shots WHERE id = ?`, input.shotId);
   if (!row) throw new Error("镜头不存在");
-
+  assertShotUpdateAllowedWhenLocked(row, input);
+  if (input.selectedImageTakeId && isRhythmPath(db.get<{ media_path: string }>("SELECT media_path FROM takes WHERE id=?", input.selectedImageTakeId)?.media_path))
+    throw new Error("本地节奏占位只能预演，不能设为首帧。");
   const nextTrimIn = input.trimInSec !== undefined ? input.trimInSec : Number(row.trim_in_sec ?? 0);
   const nextTrimOut = input.trimOutSec !== undefined ? input.trimOutSec : Number(row.trim_out_sec ?? 0);
   const isSplitSubClip = nextTrimIn > 0 && nextTrimOut > nextTrimIn + 0.05;
@@ -155,13 +158,14 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
     input.durationSec !== undefined && input.trimOutSec === undefined
       ? isSplitSubClip ? Number((nextTrimIn + input.durationSec).toFixed(3)) : 0
       : nextTrimOut;
+  // A performance-sheet or metadata save must preserve an explicit shot length even when the source cut is shorter.
+  const editingTrim = input.trimInSec !== undefined || input.trimOutSec !== undefined;
   const nextDuration =
     input.durationSec !== undefined
       ? input.durationSec
-      : effectiveTrimOut > nextTrimIn + 0.2
+      : editingTrim && effectiveTrimOut > nextTrimIn + 0.2
         ? Number((effectiveTrimOut - nextTrimIn).toFixed(2))
         : Number(row.duration_sec ?? 3);
-
   const nextCharIdsJson =
     input.characterAssetIds !== undefined
       ? JSON.stringify(input.characterAssetIds)
@@ -174,7 +178,6 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
     input.requiredRefAssetIds !== undefined
       ? JSON.stringify(input.requiredRefAssetIds)
       : String(row.required_ref_asset_ids_json ?? "[]");
-
   const nextDialogue = input.dialogue ?? String(row.dialogue ?? "");
   const nextSpeaker = input.speaker ?? String(row.speaker ?? "");
   const nextSpeakerAssetId =
@@ -211,6 +214,7 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
   const sanitizeAssetRel = (val: string | null | undefined): string | null => {
     if (!val) return null;
     const norm = val.trim().replaceAll("\\", "/");
+    if (isRhythmPath(norm)) throw new Error("节奏占位不能作为镜头参考。");
     if (!norm.startsWith("assets/") || norm.includes("..") || /^[a-zA-Z]:/.test(norm)) {
       throw new Error("镜头辅助素材路径必须位于当前工程 assets/ 目录内");
     }
@@ -287,7 +291,6 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
           })
         : null
       : ((row.reframe_json as string | null) ?? null);
-
   const prevWin = resolveShotTrimWindow({
     durationSec: Number(row.duration_sec ?? 3),
     trimInSec: Number(row.trim_in_sec ?? 0),
@@ -318,7 +321,6 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
       : row.speech_trim_end_sec === null || row.speech_trim_end_sec === undefined
         ? null
         : Number(row.speech_trim_end_sec);
-
   const nextSubtitle = input.subtitle ?? String(row.subtitle ?? "");
   const subtitleEdited =
     (input.subtitle !== undefined && input.subtitle !== String(row.subtitle ?? "")) ||
@@ -341,7 +343,6 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
           : "aligned";
   let finalActionSfxJson = nextActionSfxJson;
   let finalOverlayCardJson = nextOverlayCardJson;
-
   const timingChanged =
     Math.abs(nextWin.trimInSec - prevWin.trimInSec) >= 0.01 ||
     Math.abs(nextWin.effectiveDurationSec - prevWin.effectiveDurationSec) >= 0.01 ||
@@ -374,6 +375,12 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
   }
 
   db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.shotId);
+    assertShotSpeakerReferences(db, input);
+    if (input.selectedVideoTakeId && input.selectedVideoTakeId !== row.selected_video_take_id) {
+      assertCandidateReviewAllowsSelection(db, input.shotId, input.selectedVideoTakeId);
+      guardRepairAdoption(db, { ...input, takeId: input.selectedVideoTakeId });
+    }
     db.run(
       `UPDATE shots SET title = ?, scale = ?, camera_move = ?, duration_sec = ?,
        trim_in_sec = ?, trim_out_sec = ?, speech_offset_sec = ?, speech_trim_end_sec = ?, visual_prompt = ?,
@@ -404,6 +411,7 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
       now, input.shotId,
     );
     persistShotV3FieldsInDb(db, input.shotId, {
+      locked: input.locked, frameCadence: input.frameCadence, visibleTextConstraint: input.visibleTextConstraint,
       dialogueTurns: input.dialogueTurns, assetVariantMap: input.assetVariantMap, modelOverride: input.modelOverride,
       continuityPlanJson: seamCols.continuityPlanJson, seamStateJson: seamCols.seamStateJson, audioMode: seamCols.audioMode,
     });
@@ -420,33 +428,32 @@ export function updateShotInDb(db: SqliteDriver, rawInput: UpdateShotInput): str
   });
   return input.shotId;
 }
-
 export function selectTakeInDb(
   db: SqliteDriver,
-  input: { projectId: string; shotId: string; takeId: string; kind: TakeKind },
+  input: { projectId: string; shotId: string; takeId: string; kind: TakeKind; verifiedDurationSec?: number },
+  prepared?: "preserved", audioProbe?: { digest: string; present: boolean },
 ): void {
-  const exists = db.get<{ id: string; duration_sec: number | null }>(
-    `SELECT id, duration_sec FROM takes WHERE id = ? AND shot_id = ? AND kind = ?`, input.takeId, input.shotId, input.kind,
+  assertShotUnlocked(db, input.shotId, "切换采用版本");
+  const exists = db.get<{ id: string; duration_sec: number | null; rejected: number; media_path: string }>(
+    `SELECT id, duration_sec, rejected, media_path FROM takes WHERE id = ? AND shot_id = ? AND kind = ?`, input.takeId, input.shotId, input.kind,
   );
   if (!exists) throw new Error("指定的候选版本不存在或不属于当前镜头");
+  if (isRhythmPath(exists.media_path)) throw new Error("本地节奏占位只能预演，不能采用。");
+  if (exists.rejected) throw new Error("该候选已被拒绝，不能采用。");
+  if (input.kind === "video") assertStoredTakeCoverage(db, input.shotId, exists.media_path, input.verifiedDurationSec ?? exists.duration_sec);
   const now = new Date().toISOString();
   const column = takeColumn(input.kind);
   db.transaction(() => {
+    guardShotEdit(db, input.projectId, input.shotId);
+    if (input.kind === "video") assertCandidateReviewAllowsSelection(db, input.shotId, input.takeId);
+    if (input.kind === "video") guardRepairAdoption(db, input, prepared);
+    if (audioProbe) recordVideoAudio(db, input.shotId, input.takeId, audioProbe);
+    if (input.verifiedDurationSec !== undefined) db.run("UPDATE takes SET duration_sec = ? WHERE id = ? AND shot_id = ?", input.verifiedDurationSec, input.takeId, input.shotId);
     db.run(`UPDATE takes SET is_selected = 0 WHERE shot_id = ? AND kind = ?`, input.shotId, input.kind);
     db.run(`UPDATE takes SET is_selected = 1 WHERE id = ? AND shot_id = ?`, input.takeId, input.shotId);
-    let autoTrim: { nextDurationSec: number; nextTrimOutSec: number } | null = null;
-    if (input.kind === "video") {
-      const sh = db.get<{ duration_sec: number; trim_in_sec: number; trim_out_sec: number; speech_offset_sec: number | null; selected_speech_take_id: string | null }>(
-        `SELECT duration_sec, trim_in_sec, trim_out_sec, speech_offset_sec, selected_speech_take_id FROM shots WHERE id = ?`, input.shotId,
-      );
-      const spDur = sh?.selected_speech_take_id ? (db.get<{ duration_sec: number | null }>(`SELECT duration_sec FROM takes WHERE id = ?`, sh.selected_speech_take_id)?.duration_sec ?? null) : null;
-      if (sh && spDur) {
-        autoTrim = computeAutoTrimOnVideoAdoption({
-          shotDurationSec: Number(sh.duration_sec ?? 3), trimInSec: Number(sh.trim_in_sec ?? 0), trimOutSec: Number(sh.trim_out_sec ?? 0),
-          speechDurationSec: spDur, speechOffsetSec: Number(sh.speech_offset_sec ?? 0), videoDurationSec: exists.duration_sec,
-        });
-      }
-    }
+    const autoTrim = input.kind === "video" && !prepared
+      ? videoAdoptionTiming(db, input.shotId, input.verifiedDurationSec ?? exists.duration_sec)
+      : null;
     if (autoTrim) db.run(`UPDATE shots SET ${column} = ?, duration_sec = ?, trim_out_sec = ?, updated_at = ? WHERE id = ?`, input.takeId, autoTrim.nextDurationSec, autoTrim.nextTrimOutSec, now, input.shotId);
     else db.run(`UPDATE shots SET ${column} = ?, updated_at = ? WHERE id = ?`, input.takeId, now, input.shotId);
     if (input.kind === "video" || input.kind === "image") {
@@ -480,15 +487,13 @@ export function addSyntheticTakeInDb(
     aspectRatio: proj?.aspect_ratio === "9:16" ? "9:16" : "16:9",
   });
   const takeId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-  const col = takeColumn(input.kind);
   db.transaction(() => {
-    db.run(`UPDATE takes SET is_selected = 0 WHERE shot_id = ? AND kind = ?`, input.shotId, input.kind);
+    guardShotEdit(db, input.projectId, input.shotId);
     db.run(
       `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, '阶段 1 本地候选', 1, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, '阶段 1 本地候选', 0, ?)`,
       takeId, input.shotId, input.kind, nextVer, frame.mediaPath, frame.mediaSha256, shot.visual_prompt, now,
     );
-    db.run(`UPDATE shots SET ${col} = ?, updated_at = ? WHERE id = ?`, takeId, now, input.shotId);
     db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, input.projectId);
   });
 }

@@ -9,6 +9,7 @@ import { authorizeAndReserveBudget, markBudgetEntryDispatched } from "../jobs/bu
 import { insertRunningJobRowInDb, settleBudgetByJobIdInDb } from "../jobs/job-persistence";
 import { GenerationJobQueue } from "../jobs/job-queue";
 import { generateProjectBgmWithBudget } from "../jobs/paid-bgm-service";
+import { prepareAuxiliaryAction } from "../jobs/auxiliary-approval";
 import { runBudgetedTextModelCall } from "../jobs/paid-text-service";
 import { GlobalConfigStore } from "../storage/global-store";
 import { ProjectStore } from "../storage/project-store";
@@ -57,6 +58,8 @@ it("打开任务抽屉不应把正在进行的改编和配乐标为中断；真�
     name: "本地替身", protocol: "gemini-official", baseUrl: "https://generativelanguage.googleapis.com",
     models: ["gemini-2.5-pro", "lyria-3.5"], apiKey: "test-only", enabled: true,
   });
+  const catalog = globalConfig.getProviderCredentials(provider.id, "catalog")!;
+  expect(globalConfig.saveProviderModelsIfUnchanged(catalog, provider.models)).toBe(true);
   globalConfig.updateRouting({
     script: { source: "provider", sourceId: provider.id, modelId: "gemini-2.5-pro" },
     image: null, video: null, tts: null,
@@ -76,9 +79,11 @@ it("打开任务抽屉不应把正在进行的改编和配乐标为中断；真�
     { projects, globalConfig, oauth, fetcher: () => pending },
     { projectId, purpose: "改编", systemPrompt: "编剧", userPrompt: "灯火" },
   );
+  const request = { projectId, prompt: "夜雨", providerId: provider.id, modelId: "lyria-3.5" };
+  const { approvalId } = prepareAuxiliaryAction(projects, globalConfig, { kind: "music", ...request });
   const music = generateProjectBgmWithBudget(
     { projects, globalConfig, musicRunner: async () => { await pending; throw new Error("本地取消"); } },
-    { projectId, prompt: "夜雨" },
+    { ...request, approvalId },
   );
   const active = jobs.activeJobCount();
   const first = overview();
@@ -88,7 +93,8 @@ it("打开任务抽屉不应把正在进行的改编和配乐标为中断；真�
     usage: { total_input_tokens: 25, total_output_tokens: 10, total_tokens: 35 },
   }));
   expect((await text).ok).toBe(true);
-  expect((await music).status).toBe("failed");
+  const musicResult = await music;
+  expect(musicResult.status).toBe("unknown");
   expect(active).toBe(2);
   expect(assertAuthorized).toHaveBeenCalledTimes(2);
   expect(first.summary.reservedCents).toBeGreaterThan(0);
@@ -97,7 +103,7 @@ it("打开任务抽屉不应把正在进行的改编和配乐标为中断；真�
   expect(second).toEqual(first);
   expect(jobs.hasActiveJobs()).toBe(false);
   expect(overview().summary.reservedCents).toBe(0);
-  expect(overview().recoveryItems.map((item) => item.ledgerId)).toEqual([old]);
+  expect(overview().recoveryItems.map((item) => item.ledgerId)).toEqual(expect.arrayContaining([old, musicResult.ledgerId]));
 });
 
 const onePixelPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rrsAAAAASUVORK5CYII=";
@@ -136,6 +142,8 @@ it("任务完成写入失败时同一事务回滚候选和结算，保留已请�
     name: "本地替身", protocol: "openai-image", baseUrl: "https://api.openai.test/v1",
     models: ["gpt-image-1"], apiKey: "test-only", enabled: true,
   });
+  const catalog = globalConfig.getProviderCredentials(provider.id, "catalog")!;
+  expect(globalConfig.saveProviderModelsIfUnchanged(catalog, provider.models)).toBe(true);
   globalConfig.updateRouting({
     script: null, image: { source: "provider", sourceId: provider.id, modelId: "gpt-image-1" },
     video: null, tts: null,

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Box, Check, Copy, FolderHeart, ImageUp, Layers } from "lucide-react";
 import type { Asset } from "@shared/types/domain";
 import { SPATIAL_BACKDROP_LABELS, SPATIAL_TERRAIN_LABELS } from "@shared/types/spatial-stage";
@@ -19,6 +19,20 @@ export function CastTurnaroundBar(props: {
   const [savingShared, setSavingShared] = useState(false);
   const [copied, setCopied] = useState(false);
   const [worldModalOpen, setWorldModalOpen] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1800);
+    return () => clearTimeout(timer);
+  }, [copied]);
 
   if (asset.kind !== "character" && asset.kind !== "scene" && asset.kind !== "prop") return null;
 
@@ -41,8 +55,7 @@ export function CastTurnaroundBar(props: {
     if (!prompt) return;
     try {
       await navigator.clipboard.writeText(prompt);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      if (mountedRef.current) setCopied(true);
       showToast("已复制角色三视图提示词，可直接粘贴到生图工具或 Flow", 3200);
     } catch {
       showToast("复制失败，请手动选中复制", 3000);
@@ -152,10 +165,10 @@ export function CastTurnaroundBar(props: {
         disabled={savingShared}
         onClick={() => void handleSaveToSharedLibrary()}
         className="btn-secondary h-8 w-full justify-center text-[11px]"
-        title="沉淀到跨作品共享资产库，第二季/新剧可直接复用本资产与参考图"
+        title="将当前角色/场景/道具安全保存到跨作品共享素材库（含目录与同名哈希保护）"
       >
         <FolderHeart className="w-3.5 h-3.5 text-[var(--accent-primary-text)]" />
-        <span>{savingShared ? "正在沉淀…" : "沉淀到跨作品共享库"}</span>
+        <span>{savingShared ? "保存中…" : "保存到共享素材库"}</span>
       </button>
     </div>
   );

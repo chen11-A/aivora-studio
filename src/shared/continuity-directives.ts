@@ -1,4 +1,6 @@
-import type { LightState, ShotContinuitySnapshot } from "./types/continuity";
+import { suppressFaceDirection } from "./prompt-compiler-focus";
+import { sameProp, sameHolder } from "./prop-identity";
+import type { LightState, PropOwnership, ShotContinuitySnapshot } from "./types/continuity";
 import type { ProjectWorkspace, Shot } from "./types/domain";
 import { isKnownValue, resolveShotEffectiveZone } from "./continuity-validator";
 import { resolveShotContinuityPlan } from "./shot-seam-helpers";
@@ -19,6 +21,42 @@ function formatLightStateChinese(state: LightState, fixture: string, note?: stri
  */
 export type ContinuityRenderTarget = "first_frame" | "end_frame" | "video";
 
+function inFrame(ws: ProjectWorkspace, shot: Shot, name: string) {
+  if (suppressFaceDirection(shot.visualPrompt)) return false;
+  if (shot.scale !== "近景" && shot.scale !== "特写") return true;
+  const matches = ws.assets.filter(a => a.kind === "character" && a.name === name);
+  return matches.length === 1 && shot.characterAssetIds.includes(matches[0]!.id);
+}
+
+function holderKnown(snap: ShotContinuitySnapshot | undefined, prop: PropOwnership) {
+  return isKnownValue(prop.holder) && !/^(?:不明|待定|未知身份|未确认|none|null)$/i.test(prop.holder.trim()) &&
+    !snap?.unknownFields?.includes("prop:" + prop.propName + ":holder");
+}
+
+// "none" is an explicit non-hand state, not evidence by itself that a holder is a place.
+function placement(
+  ws: ProjectWorkspace, shot: Shot, snap: ShotContinuitySnapshot | undefined, prop: PropOwnership,
+) {
+  const name = prop.holder.trim();
+  if (prop.hand !== "none" || prop.holderAssetId || !holderKnown(snap, prop) ||
+      snap?.characters?.some(c => c.characterName === name) ||
+      ws.assets.some(a => a.kind === "character" && (a.name.trim() === name || a.id === name))) return "";
+  const surface = /^(书架|书桌|桌子|茶几|柜台|货架|窗台|床头柜|台面|桌面|地面|地板)$/u.test(name);
+  const container = /^(抽屉|盒子|箱子|书柜|柜子|背包|口袋)$/u.test(name);
+  const located = /^(?:书架|桌|桌子|书桌|柜台|窗台|货架|地|床|柜子|抽屉|箱子|盒子|包|口袋|书页)(?:上|里|内|中|之间|旁|下)$/u.test(name);
+  if (!surface && !container && !located && snap?.locationZoneLabel !== name &&
+      !ws.assets.some(a => a.kind === "scene" && a.name.trim() === name)) return "";
+  const suffix = surface && !/[面板]$/u.test(name) ? "上" : container ? "里" : "";
+  const position = "位于" + name + suffix;
+  // A second identically named item may actually be in someone's hand.
+  if (snap?.propHolders?.filter(p => p.propName === prop.propName).length !== 1) return position;
+  const actor = shot.characterAssetIds?.length === 1
+    ? ws.assets.find(a => a.kind === "character" && a.id === shot.characterAssetIds[0]) : undefined;
+  const subject = actor && shot.visualPrompt?.includes(actor.name) && inFrame(ws, shot, actor.name) &&
+    ws.assets.filter(a => a.kind === "character" && a.name === actor.name).length === 1 ? actor.name : "人物";
+  return position + "，此刻" + subject + "未手持" + prop.propName;
+}
+
 function compileStillState(
   workspace: ProjectWorkspace, shot: Shot, edge: "in" | "out",
 ): string[] {
@@ -32,14 +70,16 @@ function compileStillState(
     if (zone.zoneLabel) clauses.push(`${label}空间区域：${zone.zoneLabel}`);
   }
   if (zone.excludedZoneLabels.length) clauses.push(`空间排除：${zone.excludedZoneLabels.join("、")}`);
-  const characters = (snap.characters ?? []).map((c) => {
+  const characters = (snap.characters ?? []).filter(c => inFrame(workspace, shot, c.characterName)).map((c) => {
     const state = [isKnownValue(c.position) ? c.position : "", isKnownValue(c.facing) ? `朝向${c.facing}` : "", isKnownValue(c.posture) ? c.posture : ""].filter(Boolean);
     return state.length ? `${c.characterName}（${state.join("、")}）` : "";
   }).filter(Boolean);
   if (characters.length) clauses.push(`${label}站位：${characters.join("、")}`);
   const props = (snap.propHolders ?? []).map((prop) => {
     const hand = prop.hand === "left" ? "左手" : prop.hand === "right" ? "右手" : prop.hand === "both" ? "双手" : "";
-    const details = [isKnownValue(prop.holder) ? `${prop.holder}持有${hand ? `（${hand}）` : ""}` : "", isKnownValue(prop.state) ? prop.state : ""].filter(Boolean);
+    const holder = placement(workspace, shot, snap, prop) ||
+      (holderKnown(snap, prop) ? `${prop.holder}持有${hand ? `（${hand}）` : ""}` : "");
+    const details = [holder, isKnownValue(prop.state) ? prop.state : ""].filter(Boolean);
     return details.length ? `${prop.propName}：${details.join("，")}` : "";
   }).filter(Boolean);
   if (props.length) clauses.push(`${label}道具状态：${props.join("；")}`);
@@ -119,7 +159,7 @@ export function compileConcreteContinuityDirectives(
   }
 
   // 3. Opening character blocking (known positions only)
-  const knownInChars = (cIn?.characters ?? []).filter((c) => isKnownValue(c.position));
+  const knownInChars = (cIn?.characters ?? []).filter((c) => isKnownValue(c.position) && inFrame(workspace, shot, c.characterName));
   if (knownInChars.length > 0) {
     const posStr = knownInChars
       .map((c) => {
@@ -134,33 +174,56 @@ export function compileConcreteContinuityDirectives(
   }
 
   // 4. Prop ownership & transfers (opening -> allowed transfer -> ending)
-  const inProps = (cIn?.propHolders ?? []).filter((p) => isKnownValue(p.holder));
-  const outProps = (cOut?.propHolders ?? []).filter((p) => isKnownValue(p.holder));
+  const inProps = (cIn?.propHolders ?? []).filter((p) => holderKnown(cIn, p));
+  const outProps = target === "video" ? (cOut?.propHolders ?? []).filter((p) => holderKnown(cOut, p)) : [];
   const propTransfers = changes.filter((c) => c.kind === "prop_transfer");
   const propNotes: string[] = [];
+  let hasPlacement = false;
   for (const p of inProps) {
-    const outMatch = outProps.find((o) => o.propName === p.propName);
-    if (outMatch && outMatch.holder !== p.holder) {
-      propNotes.push(`${p.propName}开场由${p.holder}持有，收镜交到${outMatch.holder}手上`);
-    } else {
-      const handText = p.hand && p.hand !== "unknown" && p.hand !== "none" ? `（${p.hand}手）` : "";
-      propNotes.push(`${p.propName}始终由${p.holder}持有${handText}，不换手`);
+    const outMatch = outProps.find((o) => sameProp(o, p));
+    const describe = (item: typeof p) => {
+      const hand = item.hand === "left" ? "左手" : item.hand === "right" ? "右手"
+        : item.hand === "both" ? "双手" : "";
+      return [item.holder, hand, isKnownValue(item.state) ? item.state : ""].filter(Boolean).join("·");
+    };
+    const start = placement(workspace, shot, cIn, p);
+    const end = outMatch && placement(workspace, shot, cOut, outMatch);
+    if (start || end) {
+      hasPlacement = true;
+      const phrase = (item: PropOwnership, place?: string) => place
+        ? [place, isKnownValue(item.state) ? item.state : ""].filter(Boolean).join("，")
+        : "由" + describe(item) + "持有";
+      propNotes.push(p.propName + "开场" + phrase(p, start) + (outMatch ? "，收镜" + phrase(outMatch, end) : ""));
+      continue;
     }
+    if (!outMatch) {
+      propNotes.push(`${p.propName}开场由${describe(p)}持有`);
+      continue;
+    }
+    const ownership = !sameHolder(outMatch, p)
+      ? `${p.propName}开场由${p.holder}持有，收镜交到${outMatch.holder}手上`
+      : `${p.propName}始终由${p.holder}持有`;
+    const details = describe(p) === p.holder && describe(outMatch) === outMatch.holder
+      ? "" : `（开场${describe(p)}，收镜${describe(outMatch)}）`;
+    propNotes.push(ownership + details);
   }
   for (const outP of outProps) {
-    if (!inProps.some((i) => i.propName === outP.propName)) {
-      propNotes.push(`收镜时${outP.propName}由${outP.holder}持有`);
+    if (!inProps.some((i) => sameProp(i, outP))) {
+      const end = placement(workspace, shot, cOut, outP);
+      if (end) hasPlacement = true;
+      propNotes.push("收镜时" + outP.propName + (end || "由" + outP.holder + "持有"));
     }
   }
   if (propNotes.length > 0) {
-    clauses.push(`道具持有人：${propNotes.join("；")}`);
+    clauses.push((hasPlacement ? "道具位置与归属：" : "道具持有人：") + propNotes.join("；"));
   }
 
   // 5. Explicit allowed changes in this shot
   if (changes.length > 0) {
-    const changeLines = changes.map((c) => {
+    const changeLines = changes.filter(c => target === "video" || c.kind !== "prop_transfer").map((c) => {
       if (
-        c.kind === "prop_transfer" &&
+        c.kind === "prop_transfer" && c.fromHand !== "none" && c.toHand !== "none" &&
+        isKnownValue(c.fromHolder) && isKnownValue(c.toHolder) &&
         c.propName &&
         c.fromHolder &&
         c.toHolder &&
@@ -170,7 +233,7 @@ export function compileConcreteContinuityDirectives(
       }
       return c.summary;
     });
-    clauses.push(`本镜允许变化：${changeLines.join("；")}`);
+    if (changeLines.length) clauses.push(`本镜允许变化：${changeLines.join("；")}`);
   } else if (propTransfers.length === 0 && (inProps.length > 0 || lightNotes.length > 0)) {
     clauses.push("本镜禁止未声明的换场、开关灯或道具换手");
   }

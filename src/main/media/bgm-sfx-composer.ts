@@ -11,6 +11,7 @@ import {
 } from "./audio-contract";
 import { probeMedia } from "./export-segment";
 import { AUDIO_ENC, BASE_FFMPEG } from "./ffmpeg-presets";
+import { runFfmpegWithFilterScript } from "./filter-script";
 import { resolveConfinedMediaPath } from "./media-protocol";
 import { buildSmoothDuckingFilter } from "./motion-filters";
 import { mixEpisodeSoundscapeLayer } from "./soundscape-composer";
@@ -242,20 +243,14 @@ export async function renderSegmentedBgmBusWav(input: {
       `${duckFilter},atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS[bgmout]`,
   );
 
-  args.push(
-    "-filter_complex",
-    filterChains.join(";"),
-    "-map",
-    "[bgmout]",
-    "-c:a",
-    "pcm_s16le",
-    "-ar",
-    "48000",
-    "-ac",
-    "2",
-    outWavPath,
-  );
-  await run(ffmpegPath, args);
+  await runFfmpegWithFilterScript({
+    ffmpegPath,
+    scratchDir: path.dirname(outWavPath),
+    beforeFilterArgs: args,
+    filterComplex: filterChains.join(";"),
+    afterFilterArgs: ["-map", "[bgmout]", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", outWavPath],
+    run,
+  });
   return { hasBgm: true, activeCueCount: playableSpans.length };
 }
 
@@ -297,20 +292,14 @@ export async function renderSeamSfxBusWav(input: {
       `atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS[sfxout]`,
   );
 
-  await input.run(input.ffmpegPath, [
-    ...BASE_FFMPEG,
-    "-filter_complex",
-    filterChains.join(";"),
-    "-map",
-    "[sfxout]",
-    "-c:a",
-    "pcm_s16le",
-    "-ar",
-    "48000",
-    "-ac",
-    "2",
-    input.outWavPath,
-  ]);
+  await runFfmpegWithFilterScript({
+    ffmpegPath: input.ffmpegPath,
+    scratchDir: path.dirname(input.outWavPath),
+    beforeFilterArgs: [...BASE_FFMPEG],
+    filterComplex: filterChains.join(";"),
+    afterFilterArgs: ["-map", "[sfxout]", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", input.outWavPath],
+    run: input.run,
+  });
   return { hasSfx: true, sfxCount: events.length };
 }
 

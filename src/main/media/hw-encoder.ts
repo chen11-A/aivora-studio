@@ -6,6 +6,7 @@ import type {
 } from "../../shared/types/v24-cinematics";
 import { runMediaBinary } from "./ffmpeg-locator";
 import { BASE_FFMPEG, VIDEO_ENC } from "./ffmpeg-presets";
+import { mediaFileRevision } from "./media-tool-pair";
 
 const ENCODER_LABELS: Record<HardwareEncoderId, string> = {
   h264_nvenc: "NVIDIA NVENC 硬件加速",
@@ -15,7 +16,7 @@ const ENCODER_LABELS: Record<HardwareEncoderId, string> = {
   libx264: "CPU 确定性软编（libx264）",
 };
 
-const probeCache = new Map<string, HardwareEncoderProbeResult>();
+const probeCache = new Map<string, { revision: string; result: HardwareEncoderProbeResult }>();
 
 function adaptiveCpuThreads(): string {
   const count = Math.max(2, Math.min(6, cpus().length || 2));
@@ -53,7 +54,7 @@ export function injectVaapiDeviceAndUploadArgs(args: string[], encoderId: Hardwa
   const vfIdx = out.indexOf("-vf");
   if (vfIdx >= 0 && out[vfIdx + 1] && !out[vfIdx + 1]!.includes("hwupload")) {
     out[vfIdx + 1] = `${out[vfIdx + 1]},format=nv12,hwupload`;
-  } else if (vfIdx < 0 && !out.includes("-filter_complex") && !out.includes("-filter_complex_script")) {
+  } else if (vfIdx < 0 && !out.includes("-filter_complex") && !out.includes("-filter_complex_script") && !out.includes("-/filter_complex")) {
     const cvIdx = out.indexOf("-c:v");
     if (cvIdx >= 0) out.splice(cvIdx, 0, "-vf", "format=nv12,hwupload");
   }
@@ -62,11 +63,12 @@ export function injectVaapiDeviceAndUploadArgs(args: string[], encoderId: Hardwa
 
 async function smokeTestEncoder(
   ffmpegPath: string,
-  encoderId: Exclude<HardwareEncoderId, "libx264">,
-): Promise<boolean> {
+  encoderId: HardwareEncoderId,
+): Promise<string | null> {
   try {
     const args: string[] = [
       ...BASE_FFMPEG,
+      "-v", "error",
       "-f",
       "lavfi",
       "-i",
@@ -81,13 +83,15 @@ async function smokeTestEncoder(
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 2500);
     try {
-      await runMediaBinary(ffmpegPath, args, { signal: ctrl.signal });
-      return true;
+      await runMediaBinary(ffmpegPath, args, { signal: ctrl.signal, errorTailChars: 4096 });
+      return null;
     } finally {
       clearTimeout(timer);
     }
-  } catch {
-    return false;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const useful = message.split(/\r?\n/).filter((line) => /driver does not support|minimum required|error creating|no device|not supported|cannot load|failed to initialise|failed to initialize/i.test(line));
+    return (useful.length ? useful.join(" ") : message).replace(/\s+/g, " ").slice(0, 600) || "编码测试失败，原因未知";
   }
 }
 
@@ -99,9 +103,10 @@ export async function probeHardwareEncoders(
   ffmpegPath: string,
   forceRefresh = false,
 ): Promise<HardwareEncoderProbeResult> {
-  if (!forceRefresh && probeCache.has(ffmpegPath)) {
-    return probeCache.get(ffmpegPath)!;
-  }
+  const revision = mediaFileRevision(ffmpegPath);
+  const cached = probeCache.get(ffmpegPath);
+  if (!forceRefresh && revision && cached?.revision === revision) return cached.result;
+  probeCache.delete(ffmpegPath);
   const candidates: Array<Exclude<HardwareEncoderId, "libx264">> =
     process.platform === "win32"
       ? ["h264_nvenc", "h264_qsv", "h264_amf"]
@@ -110,20 +115,30 @@ export async function probeHardwareEncoders(
         : [];
 
   const available: HardwareEncoderId[] = [];
+  const unavailableReasons: Partial<Record<HardwareEncoderId, string>> = {};
   for (const cand of candidates) {
-    if (await smokeTestEncoder(ffmpegPath, cand)) {
-      available.push(cand);
-    }
+    const reason = await smokeTestEncoder(ffmpegPath, cand);
+    if (reason === null) available.push(cand);
+    else unavailableReasons[cand] = reason;
   }
-  available.push("libx264");
-  const selectedAutoEncoder = available[0] ?? "libx264";
+  const cpuReason = await smokeTestEncoder(ffmpegPath, "libx264");
+  if (cpuReason === null) available.push("libx264");
+  else unavailableReasons.libx264 = cpuReason;
+  const selectedAutoEncoder = available[0];
+  if (!selectedAutoEncoder)
+    throw new Error(`硬件编码和 CPU 编码均不可用，请修复带 libx264 的 FFmpeg 后重新检测。原因：${cpuReason ?? "未知原因"}`);
   const result: HardwareEncoderProbeResult = {
     availableEncoders: available,
     selectedAutoEncoder,
     label: ENCODER_LABELS[selectedAutoEncoder],
     probedAt: new Date().toISOString(),
+    unavailableReasons,
   };
-  probeCache.set(ffmpegPath, result);
+  if (revision) {
+    if (mediaFileRevision(ffmpegPath) !== revision)
+      throw new Error("检测期间 FFmpeg 文件发生变化，请重新检测。");
+    probeCache.set(ffmpegPath, { revision, result });
+  }
   return result;
 }
 
@@ -166,7 +181,9 @@ export async function runWithVideoEncoderFallback(params: {
     await params.run(params.ffmpegPath, hwArgs, { cwd: params.cwd });
     return { encoderUsed: params.encoderId };
   } catch (err) {
-    if (params.encoderId === "libx264") throw err;
+    const reason = err instanceof Error ? err.name + " " + err.message : String(err);
+    if (params.encoderId === "libx264" ||
+        /AbortError|MediaProcessAbortedError|取消|ENOSPC|EACCES|EPERM|no space left|disk full|permission denied|磁盘空间/i.test(reason)) throw err;
     await params.run(
       params.ffmpegPath,
       params.buildArgs(buildVideoEncoderArgs("libx264"), "libx264"),

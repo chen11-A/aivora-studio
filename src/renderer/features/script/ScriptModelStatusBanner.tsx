@@ -1,3 +1,4 @@
+import { taskAvailability } from "@shared/task-availability";
 import { AlertTriangle, Cpu } from "lucide-react";
 import { useAiGenerationStore } from "../../store/useAiGenerationStore";
 import { useStudioStore } from "../../store/useStudioStore";
@@ -13,7 +14,8 @@ export function ScriptModelStatusBanner() {
       ? (modelCenter?.oauthAccounts.find((a) => a.providerId === routing.sourceId) ?? null)
       : null;
   const vaultUnavailable = modelCenter ? !modelCenter.vaultAvailable : false;
-  const oauthNotConnected = Boolean(oauthAcc && oauthAcc.status !== "connected");
+  const assistant = taskAvailability(modelCenter, "script");
+  const oauthNotConnected = Boolean(oauthAcc?.providerId === "chatgpt-web" && oauthAcc.status !== "connected");
 
   return (
     <div className="flex flex-col gap-1.5">
@@ -36,7 +38,7 @@ export function ScriptModelStatusBanner() {
             </button>
           </div>
           <div className="text-[10px] opacity-90 leading-snug">
-            系统安全凭据库不可用，无法使用网页账号登录态；可改用下方「Gemini 网页拆镜」或显式点击「本地规则拆镜」。
+            在线拆镜已暂停。下方本地节奏方案可离线使用，无需登录。
           </div>
         </div>
       ) : oauthNotConnected && oauthAcc ? (
@@ -58,14 +60,19 @@ export function ScriptModelStatusBanner() {
           data-testid="script-unconfigured-model-banner"
           className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[10px] text-[var(--text-muted)] flex items-center justify-between gap-2"
         >
-          <span className="truncate">未配置 AI 剧本模型（AI 拆镜不静默降级）</span>
+          <span className="truncate">用下方本地方案拆镜，无需账号。</span>
           <button
             type="button"
             onClick={() => setModelCenterOpen(true)}
             className="text-[var(--accent-primary-text)] hover:underline shrink-0 cursor-pointer"
           >
-            去配置
+            选择 AI 助手
           </button>
+        </div>
+      ) : routing && !assistant.available ? (
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+          <span>{assistant.reason}。可先选择下方本地节奏方案。</span>
+          <button type="button" className="underline" onClick={() => setModelCenterOpen(true)}>检查原连接</button>
         </div>
       ) : routing ? (
         <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)] px-0.5 truncate">

@@ -1,7 +1,11 @@
+import { readChatCompletion } from "./chat-completion-usage";
+import { fetchSpeechCatalog } from "./speech-catalog";
+import { directoryForEndpoint, isOpenAiProject, projectImageSize } from "../../shared/openai-catalog";
+import { listXaiModels } from "./xai-official-adapter";
 import type { AspectRatio } from "../../shared/types/domain";
 import type { FetchModelsResult } from "../../shared/ipc-contract";
 import type { ProviderTestResult } from "../../shared/types/jobs";
-import type { CustomProviderProtocol } from "../../shared/types/provider";
+import type { CustomProviderProtocol, ProviderPurpose } from "../../shared/types/provider";
 import { saveContentAddressedBytes } from "../storage/cas-file";
 import { probeComfyWorkerHealth, testComfyWorkerConnectivity } from "./comfy-worker-adapter";
 import {
@@ -13,24 +17,23 @@ import { signKlingJwt } from "./kling-adapter";
 import { isSpatial3dProtocol, testSpatial3dConnectivity } from "./spatial3d-adapter";
 import { checkModelPolicy, detectRasterImageMime } from "./model-registry";
 import { normalizeSeedanceBaseUrl, testSeedanceConnectivity } from "./seedance-adapter";
-
+import { RemoteRequestRejectedError } from "./remote-rejection";
 function cleanBase(url: string): string {
   return url.trim().replace(/\/+$/, "");
 }
-
 function diagnoseHttpError(status: number, bodyText: string): string {
-  const snippet = bodyText.slice(0, 160).trim();
+  const snippet = bodyText.replace(/sk-[\w-]{10,}|Bearer\s+\S+/gi, "[已隐藏]").slice(0, 160).trim();
   if (status === 401 || status === 403) return `密钥无效或无权限 (HTTP ${status})`;
   if (status === 404) return `接口地址不正确，请核对 Base URL (HTTP 404)`;
   if (status === 429) return `请求触发限流或额度不足 (HTTP 429)`;
   return `接口返回 HTTP ${status}${snippet ? `：${snippet}` : ""}`;
 }
-
 export async function testProviderConnectivity(
   input: {
     providerId: string;
     protocol: CustomProviderProtocol;
     baseUrl: string;
+    models?: readonly string[];
     apiKey: string;
     secondaryKey: string | null;
   },
@@ -38,13 +41,17 @@ export async function testProviderConnectivity(
 ): Promise<ProviderTestResult> {
   const started = Date.now();
   try {
+    if (input.protocol === "xai-official") {
+      const models = await listXaiModels(input, fetcher);
+      return { ok: !!models.length, providerId: input.providerId, latencyMs: Date.now() - started,
+        message: models.length ? "xAI 目录可读取，未发起生成。" : "当前项目没有可见模型。" };
+    }
     if (input.protocol === "gemini-official") {
       return await testGeminiOfficialConnection(
-        { providerId: input.providerId, baseUrl: input.baseUrl, apiKey: input.apiKey },
+        { providerId: input.providerId, baseUrl: input.baseUrl, apiKey: input.apiKey, models: input.models },
         fetcher,
       );
     }
-
     if (isSpatial3dProtocol(input.protocol)) {
       return await testSpatial3dConnectivity(
         {
@@ -57,21 +64,18 @@ export async function testProviderConnectivity(
         fetcher,
       );
     }
-
     if (input.protocol === "comfy-worker") {
       return await testComfyWorkerConnectivity(
         { providerId: input.providerId, baseUrl: input.baseUrl, apiKey: input.apiKey },
         fetcher,
       );
     }
-
     if (input.protocol === "seedance-video") {
       return await testSeedanceConnectivity(
         { providerId: input.providerId, baseUrl: input.baseUrl, apiKey: input.apiKey },
         fetcher,
       );
     }
-
     if (
       input.protocol === "cosyvoice-worker" ||
       input.protocol === "lipsync-worker" ||
@@ -79,7 +83,7 @@ export async function testProviderConnectivity(
     ) {
       const headers: Record<string, string> = {};
       if (input.apiKey.trim()) headers.Authorization = `Bearer ${input.apiKey.trim()}`;
-      const res = await fetcher(`${cleanBase(input.baseUrl)}/health`, {
+      const res = await fetcher(`${cleanBase(input.baseUrl)}/health`, { redirect: "error",
         method: "GET",
         headers,
         signal: AbortSignal.timeout(10_000),
@@ -101,7 +105,7 @@ export async function testProviderConnectivity(
     }
 
     if (input.protocol === "elevenlabs-tts" || input.protocol === "sts-elevenlabs") {
-      const res = await fetcher(`${cleanBase(input.baseUrl)}/v1/voices`, {
+      const res = await fetcher(`${cleanBase(input.baseUrl)}/v1/voices`, { redirect: "error",
         method: "GET",
         headers: { "xi-api-key": input.apiKey.trim() },
         signal: AbortSignal.timeout(15_000),
@@ -113,7 +117,7 @@ export async function testProviderConnectivity(
     }
 
     if (input.protocol === "fish-tts") {
-      const res = await fetcher(`${cleanBase(input.baseUrl)}/model`, {
+      const res = await fetcher(`${cleanBase(input.baseUrl)}/model`, { redirect: "error",
         method: "GET",
         headers: { Authorization: `Bearer ${input.apiKey.trim()}` },
         signal: AbortSignal.timeout(15_000),
@@ -138,7 +142,7 @@ export async function testProviderConnectivity(
         };
       }
       const token = signKlingJwt(input.apiKey, input.secondaryKey);
-      const res = await fetcher(`${cleanBase(input.baseUrl)}/v1/videos/text2video?pageNum=1&pageSize=1`, {
+      const res = await fetcher(`${cleanBase(input.baseUrl)}/v1/videos/text2video?pageNum=1&pageSize=1`, { redirect: "error",
         method: "GET",
         headers: { Authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(15_000),
@@ -160,7 +164,7 @@ export async function testProviderConnectivity(
       };
     }
 
-    const res = await fetcher(`${cleanBase(input.baseUrl)}/models`, {
+    const res = await fetcher(`${cleanBase(input.baseUrl)}/models`, { redirect: "error",
       method: "GET",
       headers: { Authorization: `Bearer ${input.apiKey.trim()}` },
       signal: AbortSignal.timeout(15_000),
@@ -193,15 +197,22 @@ export async function testProviderConnectivity(
 export async function fetchRemoteProviderModels(
   input: {
     protocol: CustomProviderProtocol;
+    purpose?: ProviderPurpose;
     baseUrl: string;
     apiKey: string;
   },
   fetcher: typeof fetch = fetch,
 ): Promise<FetchModelsResult> {
   try {
+    if (["fish-tts", "elevenlabs-tts", "cosyvoice-worker"].includes(input.protocol))
+      return await fetchSpeechCatalog(input, fetcher);
+    if (input.protocol === "xai-official") {
+      const models = await listXaiModels(input, fetcher);
+      return { ok: !!models.length, models, message: models.length ? "已读取 xAI API 目录，请确认分配。" : "当前项目没有可见模型。" };
+    }
     if (input.protocol === "gemini-official") {
       return await fetchGeminiOfficialModels(
-        { baseUrl: input.baseUrl, apiKey: input.apiKey },
+        { baseUrl: input.baseUrl, apiKey: input.apiKey, purpose: input.purpose },
         fetcher,
       );
     }
@@ -221,7 +232,7 @@ export async function fetchRemoteProviderModels(
 
     if (input.protocol === "kling-video") {
       const models = ["kling-v2-master", "kling-v2-1", "kling-v1-6"];
-      return { ok: true, models, message: "已填充可灵官方常用视频模型列表" };
+      return { ok: false, models, message: "可灵仅有推荐名称，缺少账号目录证据，暂不可分配。" };
     }
 
     if (!input.apiKey.trim()) {
@@ -232,7 +243,7 @@ export async function fetchRemoteProviderModels(
       input.protocol === "seedance-video"
         ? `${normalizeSeedanceBaseUrl(input.baseUrl)}/models`
         : `${cleanBase(input.baseUrl)}/models`;
-    const res = await fetcher(modelsUrl, {
+    const res = await fetcher(modelsUrl, { redirect: "error",
       method: "GET",
       headers: { Authorization: `Bearer ${input.apiKey.trim()}` },
       signal: AbortSignal.timeout(15_000),
@@ -245,9 +256,9 @@ export async function fetchRemoteProviderModels(
           "doubao-seedance-2-5-260628",
         ];
         return {
-          ok: true,
+          ok: false,
           models: curated,
-          message: "方舟未返回公共模型目录，已填充 Seedance 2.0/2.5 常用官方 Model ID（也可手填 ep-...）",
+          message: "方舟未返回公共目录，推荐名称仍待核，未启用。",
         };
       }
       return {
@@ -266,7 +277,8 @@ export async function fetchRemoteProviderModels(
         ?.map((m) => (typeof m === "string" ? m : m.id))
         .filter((id): id is string => Boolean(id)) ?? []),
     ];
-    const unique = [...new Set(rawList.map((s) => s.trim()).filter(Boolean))].slice(0, 60);
+    const unique = [...new Set(rawList.map((s) => s.trim()).filter(id => id && !id.includes(input.apiKey.trim())))];
+    if (isOpenAiProject(input.protocol, input.baseUrl)) return directoryForEndpoint(input.protocol, input.baseUrl, unique);
     if (unique.length === 0) {
       return { ok: false, models: [], message: "远端返回的模型列表为空，请手动填写模型名" };
     }
@@ -287,10 +299,13 @@ export async function runOpenAiChatCompletion(
     modelId: string;
     systemPrompt: string;
     userPrompt: string;
+    maxOutputTokens: number;
   },
   fetcher: typeof fetch = fetch,
-): Promise<string> {
-  const res = await fetcher(`${cleanBase(input.baseUrl)}/chat/completions`, {
+) {
+  const limit = input.maxOutputTokens;
+  if (!Number.isSafeInteger(limit) || limit < 1) throw Error("无效的输出上限。");
+  const res = await fetcher(`${cleanBase(input.baseUrl)}/chat/completions`, { redirect: "error",
     method: "POST",
     headers: {
       Authorization: `Bearer ${input.apiKey.trim()}`,
@@ -298,7 +313,7 @@ export async function runOpenAiChatCompletion(
     },
     body: JSON.stringify({
       model: input.modelId,
-      temperature: 0.4,
+      ...(isOpenAiProject("openai-chat", input.baseUrl) ? { max_completion_tokens: limit } : { max_tokens: limit, temperature: 0.4 }),
       messages: [
         { role: "system", content: input.systemPrompt },
         { role: "user", content: input.userPrompt },
@@ -309,12 +324,7 @@ export async function runOpenAiChatCompletion(
   if (!res.ok) {
     throw new Error(diagnoseHttpError(res.status, await res.text().catch(() => "")));
   }
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const content = data.choices?.[0]?.message?.content?.trim();
-  if (!content) throw new Error("模型未返回文本内容");
-  return content;
+  return readChatCompletion(await res.json(), limit);
 }
 
 function wrapSyncPostNetworkError(actionLabel: string, err: unknown): Error {
@@ -340,6 +350,7 @@ export async function runOpenAiImageGeneration(
     projectDir: string;
     referenceImageBase64?: string | null;
     referenceImages?: OpenAiReferenceImageInput[];
+    onRemoteImageUrl?: (url: string) => void;
   },
   fetcher: typeof fetch = fetch,
 ): Promise<{ mediaPath: string; mediaSha256: string }> {
@@ -348,7 +359,7 @@ export async function runOpenAiImageGeneration(
     throw new Error(policy.reason);
   }
 
-  const size = input.aspectRatio === "9:16" ? "1024x1792" : "1792x1024";
+  const size = projectImageSize(input.baseUrl, input.modelId, input.aspectRatio);
   const orderedRefs: OpenAiReferenceImageInput[] =
     input.referenceImages && input.referenceImages.length > 0
       ? input.referenceImages
@@ -379,7 +390,7 @@ export async function runOpenAiImageGeneration(
     });
 
     try {
-      res = await fetcher(`${cleanBase(input.baseUrl)}/images/edits`, {
+      res = await fetcher(`${cleanBase(input.baseUrl)}/images/edits`, { redirect: "error",
         method: "POST",
         headers: { Authorization: `Bearer ${input.apiKey.trim()}` },
         body: form,
@@ -393,7 +404,7 @@ export async function runOpenAiImageGeneration(
     if (!res.ok) {
       const rawBody = await res.text().catch(() => "");
       if (res.status === 404 || res.status === 405 || res.status === 501) {
-        throw new Error(
+        throw new RemoteRequestRejectedError(
           `当前接口或模型不支持带参考图生图（/images/edits 返回 HTTP ${res.status}），已拦截发送且绝不静默降级为无图生图；如需改为无图生图或更换模型，请重新确认新计划。`,
         );
       }
@@ -401,7 +412,7 @@ export async function runOpenAiImageGeneration(
     }
   } else {
     try {
-      res = await fetcher(`${cleanBase(input.baseUrl)}/images/generations`, {
+      res = await fetcher(`${cleanBase(input.baseUrl)}/images/generations`, { redirect: "error",
         method: "POST",
         headers: {
           Authorization: `Bearer ${input.apiKey.trim()}`,
@@ -431,6 +442,7 @@ export async function runOpenAiImageGeneration(
   if (first?.b64_json) {
     bytes = Buffer.from(first.b64_json, "base64");
   } else if (first?.url) {
+    input.onRemoteImageUrl?.(first.url);
     const imgRes = await fetcher(first.url, { signal: AbortSignal.timeout(60_000) });
     if (!imgRes.ok) throw new Error(`下载生成图片失败 (HTTP ${imgRes.status})`);
     bytes = Buffer.from(await imgRes.arrayBuffer());
@@ -456,7 +468,7 @@ export async function runOpenAiSpeechSynthesis(
 ): Promise<{ mediaPath: string; mediaSha256: string }> {
   let res: Response;
   try {
-    res = await fetcher(`${cleanBase(input.baseUrl)}/audio/speech`, {
+    res = await fetcher(`${cleanBase(input.baseUrl)}/audio/speech`, { redirect: "error",
       method: "POST",
       headers: {
         Authorization: `Bearer ${input.apiKey.trim()}`,

@@ -1,4 +1,11 @@
 import { isKnownValue, resolveShotEffectiveZone } from "./continuity-validator";
+import { techniqueLine } from "./technique-line";
+import {
+  hasNoVisiblePeople,
+  resolveVisualFocus,
+  suppressFaceDirection,
+  visualFocusConflict,
+} from "./prompt-compiler-focus";
 import { resolveShotContinuityPlan } from "./shot-seam-helpers";
 import type { Asset, ProjectWorkspace, Shot } from "./types/domain";
 import type { AntiDriftCompileTrack } from "./types/jobs";
@@ -7,6 +14,8 @@ import {
   PERFORMANCE_PROFILE_META,
   type ShotPerformanceSheet,
 } from "./types/performance-sheet";
+
+export { hasNoVisiblePeople, resolveVisualFocus, visualFocusConflict };
 
 export const SCENE_LIGHTING_PRESETS: ReadonlyArray<{
   id: string;
@@ -269,11 +278,26 @@ export function resolveShotAntiDriftRules(
     positiveLocks.push("机位与景别保持固定，背景相对位置稳定不平移");
   }
   if (shot.scale === "特写" || shot.scale === "近景") {
-    tags.push("特写防换脸磨皮");
-    negativeTokens.push("换脸变形", "斗鸡眼", "蜡像过度磨皮", "睫毛穿插");
-    positiveLocks.push("五官骨相与皮肤自然肌理连贯，对焦锁定眼睛不抽动");
+    const focus = resolveVisualFocus(shot.visualPrompt);
+    if (focus === "face") {
+      tags.push("面部特写防换脸磨皮");
+      negativeTokens.push("换脸变形", "斗鸡眼", "蜡像过度磨皮", "睫毛穿插");
+      positiveLocks.push("五官骨相与皮肤自然肌理连贯，对焦锁定眼睛不抽动");
+    } else if (focus === "hand") {
+      tags.push("手部动作对焦");
+      positiveLocks.push("对焦保持指尖及其接触的物件，接触与遮挡关系连贯");
+    } else if (focus === "object") {
+      tags.push("物体对焦");
+      positiveLocks.push("对焦沿用画面描述指定的物体位置，保持焦平面稳定");
+    } else {
+      tags.push("对焦主体待明确");
+      positiveLocks.push("对焦主体未明确，遵循画面描述与实际参考构图");
+    }
   }
-  if (isShotSilentOnScreen(workspace, shot)) {
+  if (
+    isShotSilentOnScreen(workspace, shot) &&
+    !suppressFaceDirection(shot.visualPrompt)
+  ) {
     tags.push("无台词全程闭口");
     negativeTokens.push("无故张嘴", "假口型循环", "多余露齿");
     positiveLocks.push("在场人物全程闭口不张嘴，无多余口型变化");
@@ -281,6 +305,11 @@ export function resolveShotAntiDriftRules(
   tags.push("无水印色温稳定");
   negativeTokens.push("烤死字幕水印", "曝光色温闪烁");
   positiveLocks.push("画面干净无字幕水印，光源方向与色温全程连续稳定");
+  if (shot.visibleTextConstraint?.trim()) {
+    tags.push("画面文字护栏");
+    negativeTokens.push("错别字乱码", "文字闪烁变形");
+    positiveLocks.push(`画面文字护栏：${shot.visibleTextConstraint.trim()}（字形与排版全程时间稳定，严禁乱码或跳字）`);
+  }
 
   return { tags, negativeTokens, positiveLocks };
 }
@@ -351,6 +380,15 @@ export function buildAudioMouthContract(
   const dialogue = shot.dialogue.trim();
   const speaker = shot.speaker.trim();
   const offscreenDirection = silent && dialogue ? "画外对白交给后期配音，不为画外对白新增入画人物。" : "";
+  if (
+    silent &&
+    suppressFaceDirection(shot.visualPrompt)
+  ) {
+    if (nativeAudioEnabled) {
+      return `音画与口型：仅保留与画面动作同步的自然环境底噪与细微物理声效，不配背景音乐与额外人声。${offscreenDirection}`;
+    }
+    return `口型与声音：${offscreenDirection || "本镜无对白，"}保持画面动作与环境物理声音一致。`;
+  }
   if (nativeAudioEnabled) {
     if (!silent && dialogue) {
       return `音画与口型：${speaker ? `${speaker}` : "说话人"}自然开口说原台词「${dialogue}」（不得改动），非说话人保持闭口，伴随同步自然环境音，不额外叠加背景音乐。`;
@@ -364,8 +402,8 @@ export function buildAudioMouthContract(
 }
 
 /**
- * Formats a persisted, fresh ShotPerformanceSheet into a compact, budget-disciplined directive block
- * for direct API video models (Kling / Seedance / Veo / ComfyUI / Grok).
+ * Keep all authored beats and constraints in the text used for both submission
+ * and approval drift checks. Provider-specific limits belong in preflight.
  */
 export function buildCompactPerformanceBlock(sheet: ShotPerformanceSheet): string {
   const profileKey = sheet.profile ?? "standard";
@@ -377,15 +415,15 @@ export function buildCompactPerformanceBlock(sheet: ShotPerformanceSheet): strin
     `[单镜表演单 · ${profileMeta.label} · 动作幅度：${ampLabel}]`,
   ];
   if (sheet.intent.trim()) lines.push(`表演意图：${sheet.intent.trim()}`);
+  if (sheet.technique && !sheet.beats.some(b => b.action.trim() === sheet.technique!.instruction.trim())) lines.push(techniqueLine(sheet.technique));
   if (sheet.openingState.trim()) lines.push(`开场起势：${sheet.openingState.trim()}`);
   const beats = sheet.beats
-    .slice(0, 5)
     .map((b, idx) => `${b.timeRange?.trim() ? `${b.timeRange.trim()}｜` : `${idx + 1}. `}${b.action.trim()}`)
     .filter(Boolean);
   if (beats.length > 0) {
     lines.push(`动作节拍：\n${beats.join("\n")}`);
   }
-  const keeps = sheet.keepConstraints.map((k) => k.trim()).filter(Boolean).slice(0, 5);
+  const keeps = sheet.keepConstraints.map((k) => k.trim()).filter(Boolean);
   if (keeps.length > 0) {
     lines.push(`守恒约束：${keeps.join("；")}`);
   }
@@ -416,7 +454,7 @@ export function buildShotEndFramePrompt(
   const endingZone = resolveShotEffectiveZone(workspace, shot, "out").zoneLabel;
   const changesZone = isKnownValue(openingZone) && isKnownValue(endingZone) && openingZone !== endingZone;
   const changesLight = (shot.performanceSheet?.allowedChanges ?? []).some((c) => c.kind === "light_change");
-  const visibleChars = shot.characterAssetIds
+  const visibleChars = suppressFaceDirection(shot.visualPrompt) ? [] : shot.characterAssetIds
     .map((id) => workspace.assets.find((a) => a.id === id))
     .filter((a): a is Asset => Boolean(a))
     .map((a) => (a.description.trim() ? `${a.name}（${a.description.trim()}）` : a.name));
@@ -430,15 +468,19 @@ export function buildShotEndFramePrompt(
     style,
     `目标尾帧静态画面（首尾帧桥接终点 · 景别：${shot.scale} · 运镜：${shot.cameraMove}）。`,
     changesZone
-      ? "保持首帧人物身份、发型服装一致；按剧情进入收镜目标空间，不复制首帧背景，不回退旧空间。"
-      : "严格沿用首帧参考图中的同一张脸部骨相、同一发型服装、同一室内外背景空间与同一机位透视，绝不换脸、绝不改变场景陈设。",
+      ? "保持首帧可见主体状态连续；按剧情进入收镜目标空间，不复制首帧背景，不回退旧空间。"
+      : resolveVisualFocus(shot.visualPrompt) === "face"
+        ? "严格沿用首帧参考图中的同一张脸部骨相、同一发型服装、同一室内外背景空间与同一机位透视，绝不换脸、绝不改变场景陈设。"
+        : "保持首帧可见主体、背景空间与机位透视的连续，按照收镜目标推进动作。",
     visibleChars.length > 0 ? `在场角色：${visibleChars.join("、")}。` : "",
     locAsset
       ? `场景空间：${locAsset.name}${locAsset.description.trim() ? `（${locAsset.description.trim()}）` : ""}。`
       : "",
     lighting ? `场次光影与光学基调（${changesZone || changesLight ? "以收镜状态为准" : "与首帧保持一致"}）：${lighting}。` : "",
     `本镜收镜目标姿态与落点：${ending}。`,
-    silent ? "人物保持自然闭口状态，无多余文字水印。" : "画面干净无多余文字水印。",
+    silent && resolveVisualFocus(shot.visualPrompt) === "face"
+      ? "人物保持自然闭口状态，无多余文字水印。"
+      : "画面干净无多余文字水印。",
   ]
     .filter(Boolean)
     .join("\n");

@@ -2,6 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writ
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { isEpisodeSubtitleTrackStale } from "../../shared/episode-subtitle-track";
 import { previewSegmentPosition } from "../../shared/preview-timeline";
 import { ProjectStore } from "../storage/project-store";
 import { importEpisodeSrtText } from "./episode-srt-import";
@@ -113,7 +114,25 @@ describe("speech extension respects selected source boundaries", () => {
     const root = mkdtempSync(path.join(tmpdir(), "aivora-cache-migration-")); roots.push(root);
     cpSync(path.join(baseline, "zero-in-long", "projects"), path.join(root, "projects"), { recursive: true });
     const store = new ProjectStore(path.join(root, "projects")); stores.push(store);
-    const workspace = store.openProject(meta.projectId);
+    let workspace = store.openProject(meta.projectId);
+    const episode = workspace.episodes.find((e) => e.id === meta.episodeId);
+    if (isEpisodeSubtitleTrackStale(workspace, episode)) {
+      // Old v4 fixtures predate cut-bound SRTs. Verify the block, then reimport
+      // only the known fixture cue in this copy before testing segment reuse.
+      const blocked = await exportEpisodeToMp4({
+        workspace, projectDir: workspace.dirPath, episodeId: meta.episodeId,
+        outputPath: path.join(root, "stale.mp4"), exportMode: "formal",
+      });
+      expect(blocked.ok).toBe(false);
+      expect(blocked.message).toContain("旧整集 SRT");
+      expect(episode?.subtitleCues).toMatchObject([{ startSec: 11, endSec: 12, text: "快走！" }]);
+      const reimported = await importEpisodeSrtText({
+        projects: store, projectId: meta.projectId, episodeId: meta.episodeId,
+        rawText: "1\n00:00:11,000 --> 00:00:12,000\n快走！\n", ffprobePath: ff.ffprobePath!,
+      });
+      expect(reimported.ok, reimported.message).toBe(true);
+      workspace = store.openProject(meta.projectId);
+    }
     // Preserve only the real v4 entries in this isolated copy, so the migration check is repeatable.
     const cacheDir = path.join(workspace.dirPath, ".cache", "segments");
     const legacyFiles = new Set(meta.events.map((event) => `seg_${event.cacheKey}.mp4`));

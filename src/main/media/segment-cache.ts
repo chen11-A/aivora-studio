@@ -29,6 +29,7 @@ export type SegmentCacheKeyInput = {
   playbackRate?: number;
   freezeTailSec?: number;
   impactFx?: string;
+  frameCadence?: string;
   colorGradePreset?: string;
   speechSha256: string | null;
   speechOffsetSec?: number;
@@ -42,6 +43,7 @@ export type SegmentCacheKeyInput = {
     gainDb: number;
   } | null;
   audioContract: "native_audio" | "silent_tts" | "env_plus_tts";
+  useClipAudio?: boolean;
   subtitleText: string;
   subtitleStyle: string;
 };
@@ -65,6 +67,8 @@ export function computeSegmentCacheKey(input: SegmentCacheKeyInput): string {
         in: Number(Math.max(0, input.preservedNativeAudio.trimInSec).toFixed(3)),
         out: Number(Math.max(0, input.preservedNativeAudio.trimOutSec).toFixed(3)),
         off: Number(Math.max(0, input.preservedNativeAudio.offsetSec).toFixed(3)),
+        // Invalidate old delayed beds with broken AAC timestamps without evicting unrelated segments.
+        ...(Math.round(input.preservedNativeAudio.offsetSec * 1000) > 0 ? { delayClock: "samples" } : {}),
         rate: Number(Math.max(0.5, Math.min(2, input.preservedNativeAudio.playbackRate)).toFixed(2)),
         gain: Number(input.preservedNativeAudio.gainDb.toFixed(2)),
       }
@@ -72,7 +76,7 @@ export function computeSegmentCacheKey(input: SegmentCacheKeyInput): string {
   return createHash("sha256")
     .update(
       JSON.stringify({
-        v: 6, // Covers independent preservedNativeAudio sha, trim, offset, rate, and gainDb.
+        v: 8, // Include v3.2 stop-motion frame cadence in segment cache key.
         src: input.sourceSha256,
         in: Number(input.trimInSec.toFixed(3)),
         out: Number(input.trimOutSec.toFixed(3)),
@@ -84,6 +88,7 @@ export function computeSegmentCacheKey(input: SegmentCacheKeyInput): string {
         rate: Number((input.playbackRate ?? 1).toFixed(2)),
         freeze: Number((input.freezeTailSec ?? 0).toFixed(2)),
         fx: input.impactFx ?? "none",
+        cadence: input.frameCadence ?? "native",
         grade: input.colorGradePreset ?? "none",
         color: "bt709-tv-yuv420p",
         speech: input.speechSha256,
@@ -94,6 +99,7 @@ export function computeSegmentCacheKey(input: SegmentCacheKeyInput): string {
             : Number(Math.max(0, input.speechTrimEndSec).toFixed(3)),
         preservedEnv: normPna,
         audioContract: input.audioContract,
+        useClipAudio: input.useClipAudio ?? false,
         sub: input.subtitleText.trim(),
         subStyle: input.subtitleStyle,
         fontHash: font.fontHash,

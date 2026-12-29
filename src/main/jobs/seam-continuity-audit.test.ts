@@ -8,6 +8,7 @@ import {
   buildSeamVisualReviewUpdate,
 } from "../../shared/seam-continuity-audit";
 import type { DirectorProposal } from "../../shared/types/jobs";
+import { resolveShotContinuityPlan } from "../../shared/shot-seam-helpers";
 import { applyDirectorProposalToDb } from "../skills/director-apply";
 import { stampDirectorProposalSnapshot } from "../skills/proposal-snapshot";
 import { ProjectStore } from "../storage/project-store";
@@ -324,7 +325,7 @@ describe("seam-continuity-audit (deterministic checks + pending visual review)",
         continuityIn: {
           ...s2.performanceSheet!.continuityIn,
           lights: [{ fixture: "铁灯笼", state: "lit" }],
-          propHolders: [{ propName: "钥匙", holder: "路人", hand: "left" }],
+          propHolders: [{ propName: "钥匙", propAssetId: env.key.id, holder: "路人", hand: "left" }],
         },
       },
     });
@@ -333,6 +334,10 @@ describe("seam-continuity-audit (deterministic checks + pending visual review)",
     const s1 = wsAfter.shots.find((s) => s.id === env.shot1.id)!;
     const s2After = wsAfter.shots.find((s) => s.id === env.shot2.id)!;
     const seam = auditShotSeamContinuity(wsAfter, s1, s2After, 0, 1);
+    expect(resolveShotContinuityPlan(s1)?.continuityOut?.propHolders?.find(p => p.propName === "钥匙")?.propAssetId).toBe(env.key.id);
+    expect(resolveShotContinuityPlan(s2After)?.continuityIn?.propHolders).toContainEqual(
+      expect.objectContaining({ propAssetId: env.key.id, holder: "路人" }),
+    );
 
     expect(seam.refCheck.status).toBe("missing_required");
     expect(seam.refCheck.detail).toContain("露天码头");

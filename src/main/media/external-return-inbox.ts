@@ -1,8 +1,10 @@
+import { assertTakeMutable, updateLocalRejection, type LocalRejectionScope } from "../storage/local-rejection";
+import { alreadyClaimed } from "./return-origin";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { isSvgPlaceholderPath, resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
+import { isVideoMediaPath, isSvgPlaceholderPath, resolveConfirmedFirstFrameTake } from "../../shared/media-selection";
 import type { ProjectWorkspace } from "../../shared/types/domain";
 import type { ExternalDownloadEvent } from "../../shared/types/external-pack";
 import type {
@@ -10,7 +12,9 @@ import type {
   ExternalInboxListResult,
   V3SimpleMediaResult,
 } from "../../shared/types/v3-ipc";
-import { stageContentAddressedAsset } from "../storage/cas-file";
+import { sha256FileSyncChunked, stageContentAddressedAsset } from "../storage/cas-file";
+import { ExternalInboxQueue, type PendingReturn } from "../storage/external-inbox-queue";
+import { selectTakeInDb } from "../storage/shot-mutations";
 import type { ProjectStore } from "../storage/project-store";
 import { parseShotIndexFromFilename } from "./external-pack-provenance";
 import { probeFfmpegStatus, runMediaBinary } from "./ffmpeg-locator";
@@ -31,16 +35,12 @@ const ALLOWED_INBOX_EXTS = new Set([
   ".webp",
 ]);
 
-type QueuedInboxEntry = {
-  id: string;
-  event: ExternalDownloadEvent;
+type Enrichment = {
   durationSec: number | null;
   thumbnailDataUrl: string | null;
   dHashHex: string | null;
-  enrichmentPromise: Promise<void> | null;
 };
 
-const MAX_INBOX_QUEUE = 48;
 const anchorDHashCache = new Map<string, string>();
 
 async function extractThumbnailDataUrl(filePath: string): Promise<string | null> {
@@ -71,56 +71,68 @@ async function extractThumbnailDataUrl(filePath: string): Promise<string | null>
 }
 
 export class ExternalReturnInboxManager {
-  private readonly items = new Map<string, QueuedInboxEntry>();
+  private queue: ExternalInboxQueue;
+  private readonly previews = new Map<string, Promise<Enrichment>>();
+  private readonly pending: Array<() => void> = [];
+  private active = 0;
+
+  constructor(file?: string) {
+    this.queue = new ExternalInboxQueue(file);
+  }
+
+  attach(file: string): void {
+    const next = new ExternalInboxQueue(file);
+    this.close();
+    this.queue = next;
+  }
+
+  close(): void {
+    this.queue.db.close();
+    this.previews.clear();
+  }
 
   clear(): void {
-    this.items.clear();
+    this.queue.db.run("DELETE FROM pending");
+    this.previews.clear();
   }
 
   size(): number {
-    return this.items.size;
+    return this.queue.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM pending")!.count;
   }
 
-  enqueueDetectedDownload(event: ExternalDownloadEvent): string {
-    for (const [id, existing] of this.items.entries()) {
-      if (existing.event.sha256 === event.sha256 || existing.event.filePath === event.filePath) {
-        return id;
-      }
-    }
-    if (this.items.size >= MAX_INBOX_QUEUE) {
-      const oldestId = this.items.keys().next().value;
-      if (oldestId) this.items.delete(oldestId);
-    }
-    const id = `inb_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-    const entry: QueuedInboxEntry = {
-      id,
-      event,
-      durationSec: null,
-      thumbnailDataUrl: null,
-      dHashHex: null,
-      enrichmentPromise: null,
-    };
-    entry.enrichmentPromise = (async () => {
+  enqueueDetectedDownload(event: ExternalDownloadEvent, projectId: string | null = null): string {
+    return this.queue.enqueue(event, projectId);
+  }
+
+  private preview({ id, event }: PendingReturn): Promise<Enrichment> {
+    const cached = this.previews.get(id);
+    if (cached) return cached;
+    // Queue metadata is durable. Derivatives are disposable and bounded, even
+    // when the drawer gets many refresh events while an episode downloads.
+    const work = (async () => {
+      if (this.active >= 2) await new Promise<void>(resolve => this.pending.push(resolve));
+      else this.active++;
       try {
-        const [dur, sig, thumb] = await Promise.all([
-          event.mediaKind === "video" ? probeFileDurationSec(event.filePath, "video") : Promise.resolve(null),
+        const [durationSec, sig, thumbnailDataUrl] = await Promise.all([
+          event.mediaKind === "video" ? probeFileDurationSec(event.filePath, "video") : null,
           computeMediaPerceptualSignature(event.filePath).catch(() => null),
-          extractThumbnailDataUrl(event.filePath),
+          extractThumbnailDataUrl(event.filePath).catch(() => null),
         ]);
-        entry.durationSec = dur;
-        entry.dHashHex = sig?.dHashHex ?? null;
-        entry.thumbnailDataUrl = thumb;
+        return { durationSec, dHashHex: sig?.dHashHex ?? null, thumbnailDataUrl };
       } finally {
-        entry.enrichmentPromise = null;
+        const next = this.pending.shift();
+        if (next) next();
+        else this.active--;
       }
     })();
-    this.items.set(id, entry);
-    return id;
+    this.previews.set(id, work);
+    return work;
   }
 
   dismiss(itemId: string): { ok: boolean; remainingCount: number } {
-    const deleted = this.items.delete(itemId);
-    return { ok: deleted, remainingCount: this.items.size };
+    const deleted = this.queue.dismiss(itemId);
+    this.previews.delete(itemId);
+    return { ok: deleted, remainingCount: this.size() };
   }
 
   async listWithRecommendations(params: {
@@ -137,17 +149,20 @@ export class ExternalReturnInboxManager {
           .sort((a, b) => a.orderIndex - b.orderIndex)
       : [];
 
-    // Drop entries whose files were deleted or already imported into this project
     const knownShas = new Set(workspace.takes.map((t) => t.mediaSha256).filter(Boolean));
-    for (const [id, entry] of this.items.entries()) {
-      if (!existsSync(entry.event.filePath) || knownShas.has(entry.event.sha256)) {
-        this.items.delete(id);
+    const rows = this.queue.list(workspace.project.id);
+    const pendingIds = new Set(rows.slice(0, 96).map(row => row.id));
+    for (const id of this.previews.keys()) if (!pendingIds.has(id)) this.previews.delete(id);
+    const entries = await Promise.all(rows.map(async row => {
+      if (knownShas.has(row.event.sha256)) {
+        this.dismiss(row.id);
+        return null;
       }
-    }
-
-    await Promise.all(
-      Array.from(this.items.values()).map((e) => e.enrichmentPromise ?? Promise.resolve()),
-    );
+      if (!existsSync(row.event.filePath)) return null;
+      const preview = pendingIds.has(row.id) ? await this.preview(row)
+        : { durationSec: null, thumbnailDataUrl: null, dHashHex: null };
+      return { ...row, ...preview };
+    }));
 
     // Precompute confirmed first-frame dHashes for shots in the active episode
     const shotAnchorHashes: Array<{
@@ -182,8 +197,9 @@ export class ExternalReturnInboxManager {
       }
     }
 
-    const views: ExternalInboxItemView[] = Array.from(this.items.values())
-      .reverse()
+    const current = new Set(this.queue.list(workspace.project.id).map(row => row.id));
+    const views: ExternalInboxItemView[] = entries
+      .filter((entry): entry is PendingReturn & Enrichment => entry !== null && current.has(entry.id))
       .map((entry) => {
         let recommendedShotId: string | null = null;
         let recommendedShotLabel: string | null = null;
@@ -202,13 +218,15 @@ export class ExternalReturnInboxManager {
           }
         } else if (entry.dHashHex && shotAnchorHashes.length > 0) {
           let best: { shotId: string; label: string; sim: number } | null = null;
+          let tied = false;
           for (const anchor of shotAnchorHashes) {
             const sim = dHashSimilarityPct(entry.dHashHex, anchor.dHashHex);
             if (!best || sim > best.sim) {
+              tied = false;
               best = { shotId: anchor.shotId, label: anchor.label, sim };
-            }
+            } else if (sim === best.sim) tied = true;
           }
-          if (best && best.sim >= 70) {
+          if (best && !tied && best.sim >= 70) {
             recommendedShotId = best.shotId;
             recommendedShotLabel = best.label;
             similarityPct = best.sim;
@@ -242,92 +260,96 @@ export class ExternalReturnInboxManager {
   }
 
   async assignItemToShot(params: {
+    episodeId: string;
     projects: ProjectStore;
     projectId: string;
     itemId: string;
     shotId: string;
     adoptImmediately?: boolean;
   }): Promise<V3SimpleMediaResult> {
-    const entry = this.items.get(params.itemId);
-    if (!entry) {
+    const entry = this.queue.get(params.itemId);
+    if (!entry || (entry.projectId && entry.projectId !== params.projectId)) {
       return { ok: false, message: "该收件箱条目已处理或已被忽略" };
     }
     if (!existsSync(entry.event.filePath)) {
-      this.items.delete(params.itemId);
       return { ok: false, message: "源下载文件已被移动或删除" };
     }
-    if (entry.enrichmentPromise) {
-      await entry.enrichmentPromise;
-    }
+    try {
+      if (sha256FileSyncChunked(entry.event.filePath) !== entry.event.sha256)
+        return { ok: false, message: "下载文件内容已变化，请重新检测后再归入候选。" };
+    } catch { return { ok: false, message: "无法读取下载文件，请重试。" }; }
 
     const ws = params.projects.openProject(params.projectId);
     const shot = ws.shots.find((s) => s.id === params.shotId);
+    if (!params.episodeId || !ws.episodes.some(ep => ep.id === params.episodeId) ||
+        (shot && shot.episodeId !== params.episodeId)) {
+      return { ok: false, message: "目标镜头不属于指定分集，请重新选择。" };
+    }
     if (!shot) {
       return { ok: false, message: "目标镜头不存在" };
     }
 
-    if (params.adoptImmediately) {
-      const updated = params.projects.importShotTakeFromPath({
-        projectId: params.projectId,
-        shotId: shot.id,
-        kind: entry.event.mediaKind,
-        sourceFilePath: entry.event.filePath,
-        durationSec: entry.durationSec,
+    try {
+      // Stage and verify the actual bytes before entering the selection transaction.
+      const staged = stageContentAddressedAsset({
+        projectDir: ws.dirPath, sourceFilePath: entry.event.filePath,
+        allowedExts: ALLOWED_INBOX_EXTS, prefix: "inbox_",
       });
-      this.items.delete(params.itemId);
-      const adoptedTakeId =
-        entry.event.mediaKind === "video"
-          ? updated.shots.find((s) => s.id === shot.id)?.selectedVideoTakeId
-          : updated.shots.find((s) => s.id === shot.id)?.selectedImageTakeId;
-      return {
-        ok: true,
-        takeId: adoptedTakeId ?? undefined,
-        workspace: updated,
-        message: `已将「${entry.event.fileName}」归入「${shot.title}」并设为当前采用版本`,
-      };
-    }
-
-    // F04 candidate-only preservation: stage into CAS and insert with `is_selected = 0`
-    const staged = stageContentAddressedAsset({
-      projectDir: ws.dirPath,
-      sourceFilePath: entry.event.filePath,
-      allowedExts: ALLOWED_INBOX_EXTS,
-      prefix: "inbox_",
-    });
-    const takeId = `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-    const now = new Date().toISOString();
-    params.projects.withProjectDb(params.projectId, (db) => {
-      const maxVer =
-        db.get<{ v: number | null }>(
-          `SELECT MAX(version_number) AS v FROM takes WHERE shot_id = ? AND kind IN ('image', 'video')`,
-          shot.id,
-        )?.v ?? 0;
-      db.transaction(() => {
-        db.run(
-          `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot, provider_info, is_selected, duration_sec, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-          takeId,
-          shot.id,
-          entry.event.mediaKind,
-          Number(maxVer) + 1,
-          staged.mediaPath,
-          staged.mediaSha256,
-          shot.visualPrompt,
-          `外采收件箱回流 (${entry.event.fileName})`,
-          entry.durationSec,
-          now,
+      const abs = resolveConfinedMediaPath(ws.dirPath, staged.mediaPath);
+      if (!abs || staged.mediaSha256 !== entry.event.sha256 || sha256FileSyncChunked(abs) !== entry.event.sha256)
+        throw new Error("复制期间下载文件已变化，请重新检测。");
+      const kind = entry.event.mediaKind;
+      if (isVideoMediaPath(staged.mediaPath) !== (kind === "video"))
+        throw new Error("回片类型与文件不一致。");
+      const duration = kind === "video" ? await probeFileDurationSec(abs, "video") : null;
+      if (sha256FileSyncChunked(abs) !== entry.event.sha256)
+        throw new Error("收件条目已变化，请刷新后重试。");
+      const now = new Date().toISOString();
+      const takeId = this.queue.consume(entry, () => params.projects.withProjectDb(params.projectId, (db) => db.transaction(() => {
+        const current = db.get<{ visual_prompt: string; updated_at: string }>(
+          `SELECT s.visual_prompt, s.updated_at FROM shots s JOIN episodes e ON e.id=s.episode_id
+           WHERE s.id=? AND e.id=? AND e.project_id=?`, shot.id, params.episodeId, params.projectId,
         );
-        db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, now, params.projectId);
-      });
-    });
-    this.items.delete(params.itemId);
-    return {
-      ok: true,
-      takeId,
-      mediaPath: staged.mediaPath,
-      workspace: params.projects.openProject(params.projectId),
-      message: `已将「${entry.event.fileName}」归入「${shot.title}」候选篮（未覆盖当前已采用版本）`,
-    };
+        if (!current || (params.adoptImmediately && current.updated_at !== shot.updatedAt))
+          throw new Error("目标镜头已变化，请重新核对后采用。");
+        const prior = db.get<{ id: string; media_path: string }>(
+          "SELECT id, media_path FROM takes WHERE shot_id=? AND kind=? AND media_sha256=? ORDER BY version_number DESC LIMIT 1",
+          shot.id, kind, staged.mediaSha256,
+        );
+        if (!prior && alreadyClaimed(db, staged.mediaSha256)) throw new Error("这份素材已归入其他镜头或历史版本，请核对已有候选。");
+        const id = prior?.id ?? `tk_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
+        if (prior) {
+          const stored = resolveConfinedMediaPath(ws.dirPath, prior.media_path);
+          if (!stored || sha256FileSyncChunked(stored) !== staged.mediaSha256) throw new Error("候选文件已变化。");
+        } else {
+          db.run(
+            `INSERT INTO takes (id, shot_id, kind, version_number, media_path, media_sha256, prompt_snapshot,
+              provider_info, is_selected, duration_sec, created_at)
+             SELECT ?, ?, ?, COALESCE(MAX(version_number), 0)+1, ?, ?, ?, ?, 0, ?, ?
+             FROM takes WHERE shot_id=? AND kind IN ('image','video')`,
+            id, shot.id, kind, staged.mediaPath, staged.mediaSha256, current.visual_prompt,
+            `外采收件箱回流 (${entry.event.fileName})`, duration, now, shot.id,
+          );
+        }
+        if (params.adoptImmediately) {
+          if (kind === "video" && duration === null) throw new Error("视频时长未知，不能采用。");
+          selectTakeInDb(db, { projectId: params.projectId, shotId: shot.id, kind, takeId: id,
+            verifiedDurationSec: duration ?? undefined });
+        } else {
+          db.run("UPDATE projects SET updated_at = ? WHERE id = ?", now, params.projectId);
+        }
+        return id;
+      })));
+      this.previews.delete(entry.id);
+      const workspace = params.projects.openProject(params.projectId);
+      return {
+        ok: true, takeId, mediaPath: workspace.takes.find(t => t.id === takeId)?.mediaPath, workspace,
+        message: `已将「${entry.event.fileName}」归入「${shot.title}」` +
+          (params.adoptImmediately ? "并设为当前采用版本" : "候选篮（未覆盖当前已采用版本）"),
+      };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : "归入失败，请重试。" };
+    }
   }
 }
 
@@ -341,8 +363,12 @@ export function updateTakeMetaInProject(
     rating?: number;
     favorite?: boolean;
     rejected?: boolean;
+    decision?: LocalRejectionScope;
   },
 ): { ok: boolean; workspace?: ProjectWorkspace; message: string } {
+  if (input.rejected !== undefined) return updateLocalRejection(projects, input);
+  try { assertTakeMutable(projects.openProject(input.projectId), input.takeId); }
+  catch (e) { return { ok: false, message: (e as Error).message }; }
   let found = false;
   projects.withProjectDb(input.projectId, (db) => {
     const row = db.get<{ rating: number | null; favorite: number | null; rejected: number | null }>(
@@ -357,13 +383,10 @@ export function updateTakeMetaInProject(
         : Number(row.rating ?? 0);
     const nextFav =
       input.favorite !== undefined ? (input.favorite ? 1 : 0) : Number(row.favorite ?? 0);
-    const nextRej =
-      input.rejected !== undefined ? (input.rejected ? 1 : 0) : Number(row.rejected ?? 0);
     db.run(
-      `UPDATE takes SET rating = ?, favorite = ?, rejected = ? WHERE id = ?`,
+      `UPDATE takes SET rating = ?, favorite = ? WHERE id = ?`,
       nextRating,
       nextFav,
-      nextRej,
       input.takeId,
     );
   });
@@ -408,6 +431,8 @@ export function deleteCandidateTakeInProject(
       return;
     }
     db.transaction(() => {
+      try { assertTakeMutable(projects.openProject(input.projectId), input.takeId, true); }
+      catch (e) { errMsg = (e as Error).message; return; }
       db.run(`DELETE FROM takes WHERE id = ? AND shot_id = ?`, input.takeId, input.shotId);
       db.run(`UPDATE projects SET updated_at = ? WHERE id = ?`, new Date().toISOString(), input.projectId);
     });

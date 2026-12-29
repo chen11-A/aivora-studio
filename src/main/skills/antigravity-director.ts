@@ -14,7 +14,8 @@ export class AntigravityDirector {
 
   constructor(private readonly execute = runAntigravityDirector) {}
 
-  async run(input: DirectorSplitInput, openWorkspace: () => ProjectWorkspace): Promise<DirectorSplitResult> {
+  async run(input: DirectorSplitInput, openWorkspace: () => ProjectWorkspace,
+    check?: (prompt?: string) => void): Promise<DirectorSplitResult> {
     if (input.antigravity?.kind === "cancel") {
       if (this.active?.projectId !== input.projectId || this.active.episodeId !== input.episodeId) {
         return fail("当前分集没有正在运行的 Antigravity 任务。");
@@ -25,15 +26,27 @@ export class AntigravityDirector {
     if (input.antigravity?.kind !== "run" || input.webHandoff) return fail("无效的导演 Agent 请求。");
     if (this.active) return fail("已有 Antigravity 导演任务正在执行，请先完成或取消。");
 
+    if (!check) return fail("缺少作品外发与费用授权，未启动 CLI。");
     const controller = new AbortController();
     this.active = { projectId: input.projectId, episodeId: input.episodeId, controller };
     // Each run has its own pending snapshot, independent of manual web imports.
     const handoff = new DirectorWebHandoff(ANTIGRAVITY_DIRECTOR_SOURCE);
     try {
+      const guard = (prompt?: string) => {
+        controller.signal.throwIfAborted();
+        try { check(prompt); }
+        catch (error) {
+          const message = error instanceof Error ? error.message : "作品外发或预算不可核实。";
+          throw Object.assign(Error(message), { name: "AntigravityTaskError" });
+        }
+      };
+      guard();
       const prepared = handoff.run(openWorkspace(), { ...input, webHandoff: { kind: "prepare" } });
       if (!prepared.ok || !prepared.webHandoff) return prepared;
       const task = prepared.webHandoff;
-      const reply = await this.execute(task, controller.signal);
+      const checkTask = () => guard(task.prompt);
+      checkTask();
+      const reply = await this.execute(task, controller.signal, checkTask);
       if (controller.signal.aborted) return fail("已取消导演任务，当前镜头未改动。");
       // Re-open after execution: never accept a result against a stale script or assets.
       return handoff.run(openWorkspace(), {

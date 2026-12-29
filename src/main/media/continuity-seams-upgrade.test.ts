@@ -28,7 +28,11 @@ const TINY_PNG = Buffer.from(
   "base64",
 );
 
+const openProjects: ProjectStore[] = [];
+const openConfigs: GlobalConfigStore[] = [];
 afterEach(() => {
+  for (const projects of openProjects.splice(0)) projects.closeAll();
+  for (const config of openConfigs.splice(0)) config.close();
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
@@ -76,7 +80,9 @@ describe("Video continuity, first/last frame, multimodal ref, tail extraction, a
     const mp4Bytes = readFileSync(sampleMp4);
 
     const projects = new ProjectStore(path.join(base, "ws"));
+    openProjects.push(projects);
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    openConfigs.push(globalConfig);
     const oauth = new OAuthManager(globalConfig, async () => undefined);
     const prov = globalConfig.saveProvider({
       name: "Ark",
@@ -86,6 +92,7 @@ describe("Video continuity, first/last frame, multimodal ref, tail extraction, a
       apiKey: "ark-key",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(prov.id, "catalog")!, prov.models)).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: null,
@@ -110,7 +117,7 @@ describe("Video continuity, first/last frame, multimodal ref, tail extraction, a
     // Put end frame + reference video into project assets
     const endRel = "assets/end_test.png";
     const refVidRel = "assets/refvid_test.mp4";
-    writeFileSync(path.join(demo.dirPath, endRel), TINY_PNG);
+    writeFileSync(path.join(demo.dirPath, endRel), readFileSync(frameB));
     writeFileSync(path.join(demo.dirPath, refVidRel), mp4Bytes);
 
     // 1. first_last missing end frame -> blocked cleanly
@@ -125,7 +132,7 @@ describe("Video continuity, first/last frame, multimodal ref, tail extraction, a
       }
       if (method === "GET" && url.includes("/contents/generations/tasks/")) {
         return new Response(
-          JSON.stringify({ id: "task_x", status: "succeeded", content: { video_url: "https://cdn.test/v.mp4" } }),
+          JSON.stringify({ id: url.split("/").at(-1), status: "succeeded", content: { video_url: "https://cdn.test/v.mp4" } }),
           { status: 200 },
         );
       }
@@ -136,6 +143,7 @@ describe("Video continuity, first/last frame, multimodal ref, tail extraction, a
     const blockedPlan = queue.preparePlan({ projectId: demo.project.id, shotId, kind: "video" });
     expect(blockedPlan.canRun).toBe(false);
     expect(blockedPlan.blockingReason).toContain("尾帧");
+    expect(capturedBodies).toHaveLength(0);
 
     // 2. first_last with valid end frame -> sends first_frame + last_frame + adaptive + generate_audio: true
     projects.updateShot({
@@ -174,15 +182,17 @@ describe("Video continuity, first/last frame, multimodal ref, tail extraction, a
     expect(mmRoles).toContain("reference_image");
     expect(mmRoles).toContain("reference_video");
     expect(mmRoles).not.toContain("first_frame");
+    expect(capturedBodies).toHaveLength(2);
 
     projects.closeAll();
-    globalConfig.close();
+
   });
 
   it("auto-wires persisted dissolve seams, realigns subtitles, applies J-Cut audio staggering, and invalidates delivery on seam change", async () => {
     const base = mkdtempSync(path.join(tmpdir(), "aivora-seam-export-"));
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
+    openProjects.push(projects);
     const created = projects.createProject({ name: "连戏导出测试", aspectRatio: "16:9" });
     const epId = created.episodes[0]!.id;
     const sceneId = created.scenes[0]!.id;
@@ -292,7 +302,9 @@ describe("Video continuity, first/last frame, multimodal ref, tail extraction, a
     const base = mkdtempSync(path.join(tmpdir(), "aivora-v203-p1-"));
     tempDirs.push(base);
     const projects = new ProjectStore(path.join(base, "ws"));
+    openProjects.push(projects);
     const globalConfig = new GlobalConfigStore(path.join(base, "app"), mockVault);
+    openConfigs.push(globalConfig);
     const oauth = new OAuthManager(globalConfig, async () => undefined);
     const demo = projects.openDemoProject();
     const shotId = demo.shots[0]!.id;
@@ -338,18 +350,22 @@ describe("Video continuity, first/last frame, multimodal ref, tail extraction, a
       apiKey: "AIza-test",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(gemProv.id, "catalog")!, gemProv.models)).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: null,
       video: { source: "provider", sourceId: gemProv.id, modelId: "gemini-omni-1.2-flash" },
       tts: null,
     });
+    let requestCount = 0;
     const queue = new GenerationJobQueue(projects, globalConfig, oauth, async () => {
+      requestCount += 1;
       throw new Error("should not dispatch");
     });
     const gemPlan = queue.preparePlan({ projectId: demo.project.id, shotId, kind: "video" });
     expect(gemPlan.canRun).toBe(false);
     expect(gemPlan.blockingReason).toContain("参考视频");
+    expect(requestCount).toBe(0);
 
     // 3. Preflight blocks first_last on ComfyUI Worker (0 network calls, never silently drops end frame!)
     const comfyProv = globalConfig.saveProvider({
@@ -360,17 +376,20 @@ describe("Video continuity, first/last frame, multimodal ref, tail extraction, a
       apiKey: "tok",
       enabled: true,
     });
+    expect(globalConfig.saveProviderModelsIfUnchanged(globalConfig.getProviderCredentials(comfyProv.id, "catalog")!, comfyProv.models)).toBe(true);
     globalConfig.updateRouting({
       script: null,
       image: null,
       video: { source: "provider", sourceId: comfyProv.id, modelId: "wan2.2-i2v" },
       tts: null,
     });
+    const firstFrame = path.join(base, "first.png");
+    writeFileSync(firstFrame, Buffer.concat([TINY_PNG, Buffer.from("first")]));
     projects.importShotTakeFromPath({
       projectId: demo.project.id,
       shotId,
       kind: "image",
-      sourceFilePath: path.join(demo.dirPath, endRel),
+      sourceFilePath: firstFrame,
     });
     projects.updateShot({
       projectId: demo.project.id,
@@ -380,9 +399,10 @@ describe("Video continuity, first/last frame, multimodal ref, tail extraction, a
     });
     const comfyPlan = queue.preparePlan({ projectId: demo.project.id, shotId, kind: "video" });
     expect(comfyPlan.canRun).toBe(false);
-    expect(comfyPlan.blockingReason).toContain("首尾帧");
+    expect(comfyPlan.blockingReason).toContain("没有独立的尾帧槽");
+    expect(requestCount).toBe(0);
 
     projects.closeAll();
-    globalConfig.close();
+
   });
 });

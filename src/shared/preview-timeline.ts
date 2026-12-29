@@ -30,7 +30,22 @@ export type EpisodePreviewTimeline = {
   cues: Array<{ startSec: number; endSec: number; text: string }>;
   dialogueIntervals?: Array<{ start: number; end: number }>;
 };
-export type PreviewTimelineResult = { ok: true; timeline: EpisodePreviewTimeline } | { ok: false; message: string };
+export type PreviewTimelineRequest = {
+  projectId: string;
+  episodeId: string;
+  rehearsal?: { confirmed: true; shotId: string; scope: string };
+};
+export type PreviewTimelineResult =
+  | { ok: true; timeline: EpisodePreviewTimeline; verifiedRehearsalScope?: string }
+  | { ok: false; message: string };
+
+// Keep identically named copies and different shots in the same episode separate.
+// This correlates the reply only. The main process independently hashes the selected files.
+export function rehearsalScope(workspace: ProjectWorkspace, episodeId: string, shotId: string) {
+  return deterministicDigestHex(JSON.stringify([
+    workspace.dirPath, workspace.project.id, episodeId, shotId, previewTimelineSnapshotKey(workspace, episodeId),
+  ]));
+}
 export type PreviewSegment = Omit<PreviewTimelineWindow, "shotId"> & { shot: Shot };
 
 function canonicalize(value: unknown, stripVolatile = false): unknown {

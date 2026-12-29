@@ -116,6 +116,7 @@ export const ActionPolishProposalSchema = z.object({
   suggestedCameraMove: CameraMoveSchema.catch("跟拍"),
   suggestedDurationSec: z.number().min(1).max(15).catch(4),
   actionBeats: z.array(z.string()).default([]),
+  keepConstraints: z.array(z.string().trim().min(1).max(600)).max(24).optional(),
   keyBeat: z.boolean().default(true),
   keyBeatReason: z.string().default(""),
   speakerStatusHint: SpeakerStatusSchema.optional(),

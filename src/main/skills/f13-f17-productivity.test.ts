@@ -1,3 +1,4 @@
+import { confirmFirstFrameCriticalReview, prepareFirstFrameCriticalReview } from "../jobs/first-frame-critical-review";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -29,7 +30,17 @@ describe("Batch 4: F13 external pack provenance, Grid/3-View/Dual-Tier presets, 
     const base = mkdtempSync(path.join(tmpdir(), "aivora-f13-"));
     tempDirs.push(base);
     const store = new ProjectStore(path.join(base, "ws"));
-    const demo = store.openDemoProject();
+    const initial = store.openDemoProject();
+    const png = path.join(base, "frame.png");
+    writeFileSync(png, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+    const projectId = initial.project.id;
+    for (const { id: shotId } of initial.shots) {
+      if (!prepareFirstFrameCriticalReview(store, projectId, shotId).conditions.length) continue;
+      store.importShotTakeFromPath({ projectId, shotId, kind: "image", sourceFilePath: png });
+      const review = prepareFirstFrameCriticalReview(store, projectId, shotId);
+      expect(confirmFirstFrameCriticalReview(store, projectId, shotId, review.conditions, review.digest!).ok).toBe(true);
+    }
+    const demo = store.openProject(initial.project.id);
     const epId = demo.episodes[0]!.id;
 
     // Export pack with manifest
@@ -39,7 +50,7 @@ describe("Batch 4: F13 external pack provenance, Grid/3-View/Dual-Tier presets, 
       episodeId: epId,
       targetDir: path.join(base, "exports"),
     });
-    expect(packRes.ok).toBe(true);
+    expect(packRes.ok, packRes.message).toBe(true);
     const dropDir = path.join(packRes.outputDir!, "回流放入这里");
     const f1 = path.join(dropDir, "01.mp4");
     const f3 = path.join(dropDir, "03.mp4");

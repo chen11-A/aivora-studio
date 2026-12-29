@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
-import { EPISODE_SUBTITLE_CLOCK_FIXED } from "@shared/episode-subtitle-track";
+import { episodeSubtitleFixedDigest } from "@shared/episode-subtitle-track";
 import * as React from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { previewTimelineSnapshotKey, type EpisodePreviewTimeline, type PreviewTimelineResult } from "@shared/preview-timeline";
+import type { ShotFeedback } from "@shared/types/shot-feedback";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useStudioStore } from "../../store/useStudioStore";
 import { EditorStage } from "./EditorStage";
@@ -91,17 +92,108 @@ async function seek(timeSec: number) {
 }
 const timecode = () => host.querySelector('[data-testid="editor-timecode"]')!.textContent;
 
+async function openReview(notes: (frame: ShotFeedback) => ShotFeedback[]) {
+  const data = await fixture("second-speech");
+  const { workspace, timeline } = data;
+  const segment = timeline.windows[1]!;
+  const take = workspace.takes.find(t => t.id === segment.visualTakeId)!;
+  const sha = "a".repeat(64);
+  take.mediaSha256 = sha;
+  timeline.snapshotKey = previewTimelineSnapshotKey(workspace, timeline.episodeId);
+  const frame: ShotFeedback = {
+    id: "frame", projectId: timeline.projectId, episodeId: timeline.episodeId, shotId: segment.shotId,
+    episodeDigest: timeline.snapshotKey, expectedEpisodeDigest: timeline.snapshotKey,
+    takeId: take.id, expectedTakeId: take.id, mediaSha256: sha, episodeTimeSec: 6, sourceTimeSec: 1,
+    text: "核对信纸", previousShotId: timeline.windows[0]!.shotId, nextShotId: null, createdAt: "2026-01-01",
+    annotations: [
+      { id: "rect", kind: "rect", x: 0.25, y: 0.3, w: 0.4, h: 0.5, label: "信纸" },
+      { id: "pin", kind: "pin", x: 0.6, y: 0.4, label: "指尖" },
+    ],
+  };
+  vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline });
+  vi.spyOn(client, "listEpisodeShotFeedback").mockResolvedValue(notes(frame));
+  await mount(data);
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="editor-review-playlist"]')!.click());
+}
+const locate = (id: string) => document.body.querySelector<HTMLButtonElement>(`[data-testid="review-locate-${id}"]`);
+const overlay = () => host.querySelector('[data-testid="editor-active-feedback-overlay"]');
+
+describe("Review playlist frame annotations", () => {
+  it("waits for the selected source frame and clears the overlay permanently on a same-shot seek", async () => {
+    await openReview(frame => [frame]);
+    await act(async () => locate("frame")!.click());
+    const video = host.querySelector("video")!;
+    expect(video.currentTime).toBeCloseTo(1, 6);
+    // happy-dom does not decode video. Emulate the media events independently of the playhead.
+    const landed = async (time: number) => {
+      await act(async () => {
+        video.currentTime = time;
+        Object.defineProperty(video, "seeking", { value: false, configurable: true });
+        video.dispatchEvent(new Event("seeked"));
+      });
+    };
+    await landed(0.95);
+    expect(overlay()).toBeNull();
+    await landed(1);
+    expect(overlay()?.textContent).toContain("#1 信纸");
+    expect(overlay()?.textContent).toContain("#2 指尖");
+    expect(overlay()?.textContent).toContain("核对信纸");
+    await seek(6.1);
+    expect(overlay()).toBeNull();
+    await seek(6);
+    await landed(1);
+    expect(overlay()).toBeNull();
+  });
+
+  it("rejects wrong projects, episodes, cuts, takes, source identities and both invalid clocks", async () => {
+    await openReview(frame => [
+      frame,
+      { ...frame, id: "otherProject", projectId: "elsewhere" },
+      { ...frame, id: "otherEpisode", episodeId: "elsewhere" },
+      { ...frame, id: "cut", episodeDigest: "old", expectedEpisodeDigest: "old" },
+      { ...frame, id: "take", takeId: "previous", expectedTakeId: "previous" },
+      { ...frame, id: "file", mediaSha256: "b".repeat(64) },
+      { ...frame, id: "time", episodeTimeSec: 3 },
+      { ...frame, id: "source", sourceTimeSec: 1.01 },
+      { ...frame, id: "legacy", episodeTimeSec: null, sourceTimeSec: null, annotations: [] },
+    ]);
+    expect(locate("otherProject")).toBeNull();
+    expect(locate("otherEpisode")).toBeNull();
+    for (const id of ["cut", "take", "file", "time", "source"]) expect(locate(id)?.disabled).toBe(true);
+    expect(locate("frame")?.disabled).toBe(false);
+    expect(locate("legacy")?.textContent).toContain("跳转本镜");
+    await act(async () => locate("legacy")!.click());
+    expect(overlay()).toBeNull();
+  });
+});
+
 describe("EditorStage finalized preview entry point (DOM automation)", () => {
-  it("keeps a legacy SRT active with a warning that an explicit fixed clock removes", async () => {
+  it("opens feedback on the playhead shot with both clocks and a fixed selection", async () => {
     const data = await fixture("second-speech");
     vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
     await mount(data);
-    expect(host.querySelector('[data-testid="episode-srt-legacy"]')?.textContent).toContain("仍按原时间正常使用");
-    expect(host.querySelector('[data-testid="episode-subtitle-track"]')).not.toBeNull();
+    await seek(6);
+    const open = host.querySelector<HTMLButtonElement>('[data-testid="editor-shot-feedback"]')!;
+    expect(open.getAttribute("accesskey")).toBe("j");
+    await act(async () => open.click());
+    const panel = document.body.querySelector('[data-testid="roundtrip-feedback-section"]')!;
+    const select = panel.querySelector<HTMLSelectElement>('[data-testid="feedback-shot-select"]')!;
+    expect(select.value).toBe(data.timeline.windows[1]!.shotId);
+    expect(select.disabled).toBe(true);
+    expect(panel.textContent).toContain("集内 6.00s · 源片 1.00s");
+    expect(panel.querySelector('[data-testid="toggle-director-assistant"]')).toBeTruthy();
+  });
+
+  it("pauses an unbound legacy SRT until the author confirms the current visual", async () => {
+    const data = await fixture("second-speech");
+    vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
+    await mount(data);
+    expect(host.querySelector('[data-testid="episode-srt-stale"]')?.textContent).toContain("已暂停");
+    expect(host.querySelector('[data-testid="episode-subtitle-track"]')).toBeNull();
     const fixed = structuredClone(data.workspace);
-    fixed.episodes[0]!.subtitleCutDigest = EPISODE_SUBTITLE_CLOCK_FIXED;
+    fixed.episodes[0]!.subtitleCutDigest = episodeSubtitleFixedDigest(fixed, fixed.episodes[0]!.id);
     await act(async () => { useStudioStore.setState({ workspace: fixed }); });
-    expect(host.querySelector('[data-testid="episode-srt-legacy"]')).toBeNull();
+    expect(host.querySelector('[data-testid="episode-srt-stale"]')).toBeNull();
   });
 
   it("shows a stale imported SRT and explicitly restores the original clock without shifting cues", async () => {
@@ -111,12 +203,12 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
     data.timeline.snapshotKey = previewTimelineSnapshotKey(data.workspace, episode.id);
     data.timeline.cues = [{ startSec: 5, endSec: 6, text: "按镜字幕" }];
     const saved = structuredClone(data.workspace);
-    saved.episodes[0]!.subtitleCutDigest = EPISODE_SUBTITLE_CLOCK_FIXED;
+    saved.episodes[0]!.subtitleCutDigest = episodeSubtitleFixedDigest(saved, episode.id);
     const pin = vi.spyOn(client, "setEpisodeSubtitleCues").mockResolvedValue({ ok: true, workspace: saved, message: "固定字幕时钟" });
     vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
     await mount(data);
     const banner = host.querySelector('[data-testid="episode-srt-stale"]');
-    expect(banner?.textContent).toContain("已暂停使用");
+    expect(banner?.textContent).toContain("已暂停");
     expect(host.querySelector('[data-testid="episode-subtitle-track"]')).toBeNull();
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="editor-inspector-tab-subtitle"]')?.click(); });
     expect(host.querySelector('[data-testid="shot-subtitle-timing-controls"]')).not.toBeNull();
@@ -126,7 +218,7 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
     await act(async () => { banner?.querySelector("button")?.click(); });
     expect(pin).toHaveBeenCalledWith({
       projectId: data.workspace.project.id, episodeId: episode.id,
-      subtitleCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED,
+      subtitleCutDigest: episodeSubtitleFixedDigest(data.workspace, episode.id),
     });
     expect(host.querySelector('[data-testid="episode-srt-stale"]')).toBeNull();
   });
@@ -203,12 +295,44 @@ describe("EditorStage finalized preview entry point (DOM automation)", () => {
       expect(timecode()).toContain("/ 00:12.0");
     }
   });
+  it("seeks inside the final 24fps frame when stepping a paused 30fps timeline", async () => {
+    const data = await fixture("first-speech");
+    const last = 4.958333;
+    data.timeline.windows[0]!.lastIncludedVideoTimeSec = last;
+    vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
+    await mount(data); await seek(5 - 1 / 30);
+    const position = host.querySelector("video")!.currentTime;
+    expect(position).toBeGreaterThan(119 / 24);
+    expect(position).toBeLessThan(5);
+  });
   it("freezes at the decoded last included PTS rather than the exclusive trim-out", async () => {
     const data = await fixture("first-speech");
     Object.assign(data.timeline.windows[0]!, { trimInSec: 0.2, trimOutSec: 0.9, activePlaybackSec: 0.7, lastIncludedVideoTimeSec: 0.3 });
     vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
     await mount(data); await seek(6.5);
     expect(host.querySelector("video")!.currentTime).toBeCloseTo(0.3, 6);
+  });
+  it("promotes the decoded element across a hard cut without loading the next clip again", async () => {
+    const frames = new Map<number, FrameRequestCallback>(); let frameId = 0;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.set(++frameId, callback); return frameId; });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames.delete(id); });
+    const advance = async (now: number) => {
+      const entry = frames.entries().next().value;
+      expect(entry).toBeDefined();
+      const [id, callback] = entry!; frames.delete(id);
+      await act(async () => { callback(now); });
+    };
+    const data = await fixture("second-speech");
+    vi.spyOn(client, "getEpisodePreviewTimeline").mockResolvedValue({ ok: true, timeline: data.timeline });
+    await mount(data); await seek(4.99);
+    await act(async () => { (host.querySelector('[data-testid="editor-play-toggle"]') as HTMLButtonElement).click(); });
+    await advance(1000);
+    const next = host.querySelector<HTMLVideoElement>('[data-prewarm="true"]');
+    expect(next).not.toBeNull();
+    expect(next!.muted).toBe(true);
+    await advance(1035);
+    expect(host.querySelector("video:not([data-prewarm])")).toBe(next);
+    expect(next!.muted).toBe(false);
   });
   it.each([{ direction: "ahead", mediaTime: 5.020 }, { direction: "behind", mediaTime: 4.900 }])(
     "continuous Play enters hold exactly when media is slightly $direction", async ({ mediaTime }) => {

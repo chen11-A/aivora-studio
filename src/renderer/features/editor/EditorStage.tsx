@@ -1,8 +1,15 @@
-import { EPISODE_SUBTITLE_CLOCK_FIXED, isEpisodeSubtitleTrackStale } from "@shared/episode-subtitle-track";
+import { EpisodeReviewPlaylistDrawer } from "./EpisodeReviewPlaylistDrawer";
+import { EditorTransport } from "./EditorTransport";
+import { useEditorTaskFocus } from "./useEditorTaskFocus";
+import { captureWorkspaceReply } from "../../store/studio-session";
+import { useActiveFeedback, useFeedbackAnchor } from "./ActiveFeedbackOverlay";
+import { JianyingRoundtripDrawer } from "../../components/JianyingRoundtripPanel";
+import { episodeSubtitleFixedDigest, isEpisodeSubtitleTrackStale } from "@shared/episode-subtitle-track";
+import { cancelPlayheadRestore, pendingPlayheadRestore, savePlayhead } from "../../store/resume-playhead";
 import { getDesktopClient } from "../../lib/desktop-client";
 import { useEditHistoryStore } from "../../store/useEditHistoryStore";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Frame, Monitor, Pause, Play, RotateCcw, Smartphone } from "lucide-react";
+import { Frame, Monitor, Smartphone } from "lucide-react";
 import { resolveEffectiveEpisodeBgmCues, resolveTimelineBgmCueSpans } from "@shared/bgm-cues";
 import { evaluateEpisodeExportReadiness, resolvePreviewVisualTake, resolveShotTrimWindow } from "@shared/media-selection";
 import { auditEpisodeSeamsContinuity, type SeamContinuityAudit } from "@shared/seam-continuity-audit";
@@ -23,16 +30,10 @@ import { useFinalizedPreviewTimeline } from "./useFinalizedPreviewTimeline";
 import { useTimelinePlayback } from "./useTimelinePlayback";
 
 const EMPTY_SEAM_AUDITS: SeamContinuityAudit[] = [];
-
-function fmtTime(sec: number): string {
-  const totalTenths = Math.max(0, Math.round(sec * 10));
-  const m = Math.floor(totalTenths / 600);
-  const s = Math.floor((totalTenths % 600) / 10);
-  const tenth = totalTenths % 10;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${tenth}`;
-}
+const RETURN_NAN = () => Number.NaN;
 
 export function EditorStage() {
+  const reply = captureWorkspaceReply();
   const workspace = useStudioStore((s) => s.workspace);
   const activeEpisodeId = useStudioStore((s) => s.activeEpisodeId);
   const storeActiveShotId = useStudioStore((s) => s.activeShotId);
@@ -41,6 +42,7 @@ export function EditorStage() {
   const showToast = useStudioStore((s) => s.showToast);
 
   const [trimPulseSeq, setTrimPulseSeq] = useState(0);
+  const [stepFps, setStepFps] = useState(30);
   const [timelineHeightPx, setTimelineHeightPx] = useState(236);
   const [selectedCueId, setSelectedCueId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<EditorInspectorTab>("video");
@@ -50,6 +52,7 @@ export function EditorStage() {
   const [selectedInspectorShotId, setSelectedInspectorShotId] = useState<string | null>(null);
   const bgmRef = useRef<HTMLAudioElement | null>(null);
   const initialFocusSyncedEpRef = useRef<string>("");
+  const restoringShotRef = useRef<string | null>(null);
 
   const handleSelectBgmCue = useCallback((cueId: string | null) => {
     setSelectedCueId(cueId);
@@ -72,23 +75,46 @@ export function EditorStage() {
   );
   const previewPlan = useFinalizedPreviewTimeline(workspace, effectiveEpId);
   const playback = useTimelinePlayback(epShots, previewPlan.timeline);
+  useEditorTaskFocus({ workspace, effectiveEpId, playback, synced: previewPlan.synced, inspectorTab, setInspectorTab,
+    selectedInspectorShotId, setSelectedInspectorShotId, initialFocusSyncedEpRef, restoringShotRef });
 
-  // Preserve cross-stage `activeShotId` focus when switching from StoryboardStage into EditorStage
   useEffect(() => {
-    if (!previewPlan.timeline || playback.segments.length === 0) return;
+    if (!reply.active() || !previewPlan.synced || playback.segments.length === 0) return;
     if (initialFocusSyncedEpRef.current === effectiveEpId) return;
     initialFocusSyncedEpRef.current = effectiveEpId;
     if (!storeActiveShotId) return;
-    const idx = playback.segments.findIndex((seg) => seg.shot.id === storeActiveShotId);
-    if (idx > 0) {
+    const pending = workspace && pendingPlayheadRestore(workspace.project.id, effectiveEpId, storeActiveShotId);
+    const idx = playback.segments.findIndex((seg) => seg.shot.id === (pending?.shotId ?? storeActiveShotId));
+    if (pending?.inspectorShotId) setSelectedInspectorShotId(pending.inspectorShotId);
+    if (pending && idx >= 0) {
+      const segment = playback.segments[idx]!;
+      restoringShotRef.current = segment.shot.id;
+      cancelPlayheadRestore();
+      playback.seekToShot(idx, pending.offset, "instant");
+    } else if (pending) {
+      cancelPlayheadRestore();
+      showToast("上次游标所在镜头无法预览，未恢复游标。");
+    } else if (idx > 0) {
+      restoringShotRef.current = playback.segments[idx]!.shot.id;
       playback.seekToShot(idx);
     }
   }, [previewPlan.timeline, playback, effectiveEpId, storeActiveShotId]);
 
-  // Keep global `activeShotId` synchronized as playhead enters another shot while in Editor stage
+  const lastSavedPlayheadRef = useRef<{ shotId: string; savedAt: number }>({ shotId: "", savedAt: 0 });
+  useEffect(() => {
+    if (!reply.active() || !workspace || !previewPlan.synced || !playback.activeSegment || restoringShotRef.current || initialFocusSyncedEpRef.current !== effectiveEpId) return;
+    const shotId = playback.activeSegment.shot.id;
+    const now = performance.now();
+    if (playback.playing && lastSavedPlayheadRef.current.shotId === shotId && now - lastSavedPlayheadRef.current.savedAt < 1000) return;
+    lastSavedPlayheadRef.current = { shotId, savedAt: now };
+    savePlayhead(workspace.project.id, effectiveEpId, shotId, playback.offsetInShotSec, selectedInspectorShotId ?? undefined);
+  }, [workspace, effectiveEpId, previewPlan.synced, selectedInspectorShotId, playback.activeSegment, playback.offsetInShotSec, playback.playing]);
+
   const activeStage = useStudioStore((s) => s.activeStage);
   useEffect(() => {
-    if (activeStage !== "editor") return;
+    if (!reply.active() || activeStage !== "editor" || initialFocusSyncedEpRef.current !== effectiveEpId) return;
+    if (restoringShotRef.current && playback.activeSegment?.shot.id !== restoringShotRef.current) return;
+    restoringShotRef.current = null;
     const id = selectedInspectorShotId ?? playback.activeSegment?.shot.id ?? null;
     if (id && useStudioStore.getState().activeShotId !== id) {
       useStudioStore.setState({ activeShotId: id });
@@ -111,10 +137,16 @@ export function EditorStage() {
     return playheadShot;
   }, [selectedInspectorShotId, epShots, playheadShot]);
   const currentTrim = useMemo(() => (currentShot ? resolveShotTrimWindow(currentShot) : null), [currentShot]);
-  const currentTake = workspace && playheadShot ? workspace.takes.find((t) => t.id === playback.activeSegment?.visualTakeId) ?? null : null;
+  const takeById = useMemo(
+    () => (workspace ? new Map(workspace.takes.map((t) => [t.id, t])) : new Map<string, (typeof workspace extends null ? never : NonNullable<typeof workspace>["takes"][number])>()),
+    [workspace],
+  );
+  const currentTake = playheadShot && playback.activeSegment?.visualTakeId
+    ? (takeById.get(playback.activeSegment.visualTakeId) ?? null)
+    : null;
   const currentSpeech =
-    workspace && currentShot
-      ? workspace.takes.find((t) => t.id === currentShot.selectedSpeechTakeId) ?? null
+    currentShot?.selectedSpeechTakeId
+      ? (takeById.get(currentShot.selectedSpeechTakeId) ?? null)
       : null;
   const bgmAsset = workspace?.project.bgmAssetId
     ? (workspace.assets.find((a) => a.id === workspace.project.bgmAssetId) ?? null)
@@ -136,14 +168,14 @@ export function EditorStage() {
     setSavingSubtitleClock(true);
     try {
       const res = await getDesktopClient().setEpisodeSubtitleCues({
-        projectId: workspace.project.id, episodeId: activeEpisode.id, subtitleCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED,
+        projectId: workspace.project.id, episodeId: activeEpisode.id, subtitleCutDigest: episodeSubtitleFixedDigest(workspace, activeEpisode.id),
       });
-      if (res.ok && res.workspace && useStudioStore.getState().workspace?.project.id === workspace.project.id) {
+      if (res.ok && res.workspace && reply.active() && res.workspace.project.id === workspace.project.id) {
         useEditHistoryStore.getState().recordEpisodeSubtitleCues({
           projectId: workspace.project.id, episodeId: activeEpisode.id, before: cues, after: cues,
-          beforeCutDigest: activeEpisode.subtitleCutDigest ?? null, afterCutDigest: EPISODE_SUBTITLE_CLOCK_FIXED, label: "固定整集字幕时钟",
+          beforeCutDigest: activeEpisode.subtitleCutDigest ?? null, afterCutDigest: episodeSubtitleFixedDigest(workspace, activeEpisode.id), label: "固定整集字幕时钟",
         });
-        useStudioStore.setState({ workspace: res.workspace });
+        if (!reply.apply(res.workspace)) return;
       }
       showToast(res.message);
     } finally {
@@ -172,7 +204,7 @@ export function EditorStage() {
   const { lastTriggeredSfx } = useSeamPreviewAudio({
     segments: playback.segments, playheadSec: playback.playheadSec, playing: playback.playing,
   });
-  const { lastActionSfx } = useSoundscapePreviewAudio({
+  const { lastActionSfx, timingError } = useSoundscapePreviewAudio({
     segments: playback.segments,
     playheadSec: playback.playheadSec,
     playing: playback.playing,
@@ -185,6 +217,12 @@ export function EditorStage() {
     setContinuationSeam({ prevShotId: a.prevShotId, nextShotId: a.nextShotId });
   }, []);
 
+  function clearSelection() {
+    initialFocusSyncedEpRef.current = effectiveEpId;
+    cancelPlayheadRestore();
+    restoringShotRef.current = null;
+    setSelectedInspectorShotId(null);
+  }
   const actions = useEditorActions({
     workspace,
     effectiveEpId,
@@ -192,6 +230,9 @@ export function EditorStage() {
     epShots,
     segments: playback.segments,
     currentShot,
+    playheadShotId: playheadShot?.id ?? null,
+    timelineSynced: previewPlan.synced,
+    inFreezeTail: playback.inFreezeTail,
     currentTrim,
     sourceVideoTimeSec: playback.sourceVideoTimeSec,
     offsetInShotSec: playback.offsetInShotSec,
@@ -200,16 +241,10 @@ export function EditorStage() {
     shuttleForward: playback.shuttleForward,
     shuttleReverse: playback.shuttleReverse,
     shuttleStop: playback.shuttleStop,
-    stepFrames: playback.stepFrames,
+    stepFrames: frame => { clearSelection(); playback.stepFrames(frame, stepFps); },
     stepBySec: playback.stepBySec,
-    seekToTime: (sec, motion) => {
-      setSelectedInspectorShotId(null);
-      playback.seekToTime(sec, motion);
-    },
-    seekToShot: (idx) => {
-      setSelectedInspectorShotId(null);
-      playback.seekToShot(idx);
-    },
+    seekToTime: (sec, motion) => { clearSelection(); playback.seekToTime(sec, motion); },
+    seekToShot: (idx) => { clearSelection(); playback.seekToShot(idx); },
     onBumpTrimPulse: handleBumpTrimPulse,
     onClearFocusedSeam: handleClearFocusedSeam,
   });
@@ -249,6 +284,31 @@ export function EditorStage() {
     });
   }, [epShots, workspace, playback.segments]);
 
+  const [playlist, setPlaylist] = useState(false);
+  const [feedback, setFeedback] = useState<{ shotId: string; episodeId: string; projectId: string; offsetSec: number } | null>(null);
+  const openFeedback = () => {
+    if (!workspace || !currentShot || !previewPlan.synced) return;
+    const seg = playback.segments.find(s => s.shot.id === currentShot.id);
+    if (!seg) return;
+    if (playback.playing) playback.togglePlay();
+    const atCursor = playheadShot?.id === currentShot.id;
+    setFeedback({ shotId: currentShot.id, episodeId: currentShot.episodeId, projectId: workspace.project.id,
+      offsetSec: atCursor ? Math.max(0, playback.playheadSec - seg.startSec) : 0 });
+  };
+  const syncedTimeline = previewPlan.synced ? previewPlan.timeline : null;
+  const feedbackAnchor = useFeedbackAnchor(feedback, syncedTimeline);
+  const review = useActiveFeedback({
+    workspace, episodeId: effectiveEpId, timeline: syncedTimeline, playback, clearSelection,
+    inspectorShotId: currentShot?.id, active: activeStage === "editor" && !feedbackAnchor,
+  });
+  const timelineActionRef = useRef({ clearSelection, seekToTime: playback.seekToTime, pause: playback.pause, setSrtRippleEnabled: actions.setSrtRippleEnabled });
+  timelineActionRef.current = { clearSelection, seekToTime: playback.seekToTime, pause: playback.pause, setSrtRippleEnabled: actions.setSrtRippleEnabled };
+  const handleToggleSrtRipple = useCallback(() => timelineActionRef.current.setSrtRippleEnabled((v) => !v), []);
+  const handleResizeTimelineHeight = useCallback((dy: number) => setTimelineHeightPx((h) => Math.max(196, Math.min(360, h + dy))), []);
+  const handleSelectClipShot = useCallback((shotId: string) => { timelineActionRef.current.clearSelection(); setSelectedInspectorShotId(shotId); }, []);
+  const handleTimelineSeek = useCallback((sec: number, motion?: "glide" | "instant") => { timelineActionRef.current.clearSelection(); timelineActionRef.current.seekToTime(sec, motion); }, []);
+  const handleScrubStart = useCallback(() => timelineActionRef.current.pause(), []);
+
   if (!workspace || !readiness) return null;
   const isPortrait = workspace.project.aspectRatio === "9:16";
   const foundIdx = currentShot ? epShots.findIndex((s) => s.id === currentShot.id) : -1;
@@ -257,18 +317,30 @@ export function EditorStage() {
 
   return (
     <div
-      className="h-full grid min-h-0 overflow-hidden"
-      style={{ gridTemplateRows: `minmax(0, 1fr) ${timelineHeightPx}px` }}
+      className="h-full grid min-h-0 overflow-y-auto"
+      data-stage-keys="editor"
+      style={{ gridTemplateRows: `minmax(110px, 1fr) min(${timelineHeightPx}px, max(178px, calc(100% - 110px)))` }}
     >
+      {playlist && <EpisodeReviewPlaylistDrawer key={review.scope} open onClose={() => setPlaylist(false)} workspace={workspace} episodeId={effectiveEpId} shots={epShots} segments={playback.segments} seamAudits={seamAuditSummary?.seams ?? EMPTY_SEAM_AUDITS}
+        frameIssue={review.frameIssue} onSeekTime={review.seek} onPlaySeam={handlePlaySeam} />}
+      {feedback && feedback.projectId === workspace.project.id && feedback.episodeId === effectiveEpId &&
+        <JianyingRoundtripDrawer open onClose={() => setFeedback(null)} projectId={feedback.projectId}
+          episodeId={feedback.episodeId} activeShotId={feedback.shotId} anchor={feedbackAnchor} shots={epShots} />}
       <div className="aivora-editor-top min-h-0 overflow-hidden">
         <EditorClipsBin items={clipBinItems} activeIndex={highlightedIndex} onSelectShot={actions.onSelectShot} />
 
         <section className="bg-[var(--bg-canvas)] flex flex-col min-h-0 overflow-hidden">
-          <div className="h-10 px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between shrink-0 gap-2">
+          <div className="min-h-10 py-1 px-2 sm:px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between shrink-0 gap-x-2 gap-y-1">
             <span className="text-[12px] text-[var(--text-secondary)] truncate">
               {playheadShot && currentTake ? `正在预览：${playheadShot.title}（版本 ${currentTake.versionNumber}）` : "成片时间轴预览"}
             </span>
-            <div className="flex items-center gap-1.5 shrink-0">
+            {selectedInspectorShotId && currentShot?.id === selectedInspectorShotId && (
+              <button className="btn-secondary truncate" type="button" onClick={clearSelection} title="取消固定，编辑播放头所在镜头">编辑固定于 {currentShot.title} · 跟随播放头</button>
+            )}
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <button type="button" data-testid="editor-review-playlist" className="btn-secondary" onClick={() => setPlaylist(true)}>审片清单</button>
+              <button type="button" className="btn-secondary" data-testid="editor-shot-feedback" accessKey="j" title="选镜反馈（Windows Alt+J）"
+                disabled={!currentShot || !previewPlan.synced} onClick={openFeedback}>选镜反馈</button>
               <button
                 type="button"
                 data-testid="btn-toggle-safe-zone"
@@ -316,12 +388,12 @@ export function EditorStage() {
               <button type="button" data-testid="preview-issue-retry" className="underline" onClick={previewPlan.retry}>重试素材</button>
             </div>
           )}
-          <div className="flex-1 min-h-0 p-4 flex items-center justify-center overflow-hidden">
+          <div className="flex-1 min-h-0 p-2 sm:p-4 flex items-center justify-center overflow-hidden [container-type:size]">
             <InteractiveReframeStage
               shot={playheadShot}
               onUpdateReframe={(shotId, reframe) => editShot({ shotId, reframe })}
               className={`relative rounded-xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-2xl flex items-center justify-center ${
-                isPortrait ? "h-full max-h-[340px] aspect-[9/16]" : "w-full max-w-[600px] aspect-video"
+                isPortrait ? "h-full max-h-[340px] aspect-[9/16]" : "w-full max-w-[min(600px,177.7778cqh)] aspect-video"
               }`}
             >
               <TimelinePreviewFrame workspace={workspace} playback={playback} safeZoneVisible={safeZoneVisible} lastTriggeredSfx={lastTriggeredSfx}
@@ -332,48 +404,17 @@ export function EditorStage() {
                   </div>
                 )}
               />
+              {timingError && <p role="alert" className="absolute top-0 z-10 bg-black/80 text-amber-300">{timingError}</p>}
               <ShotOverlayPreview card={playheadShot?.overlayCard} offsetInShotSec={playback.offsetInShotSec} lastActionSfx={lastActionSfx} />
+              {review.overlay}
               <EditorSubtitlePreviewBar text="" episodeCues={previewPlan.timeline?.cues} playheadSec={playback.playheadSec} style={workspace.project.subtitleStyle} aspectRatio={workspace.project.aspectRatio} offsetInShotSec={playback.offsetInShotSec} shotDurationSec={playback.activeSegment?.durationSec ?? 0} />
             </InteractiveReframeStage>
           </div>
 
           {activeBgmSrc && <audio ref={bgmRef} src={activeBgmSrc} loop />}
 
-          <div className="h-10 px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-center gap-3 shrink-0">
-            <button type="button" onClick={playback.resetToStart} className="aivora-pressable p-1.5 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer" title="回到片头">
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button" data-testid="editor-play-toggle" disabled={!previewPlan.synced} onClick={playback.togglePlay}
-              className="aivora-pressable w-7 h-7 rounded-full bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white flex items-center justify-center cursor-pointer shadow-sm"
-              title={playback.playing ? "暂停预览 (Space / K)" : "连续播放成片 (Space / JKL 穿梭)"}
-            >
-              <span key={playback.playing ? "pause" : "play"} className="aivora-icon-pop inline-flex">
-                {playback.playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
-              </span>
-            </button>
-            <span className="text-[12px] font-medium text-[var(--text-primary)] tabular-nums" data-testid="editor-timecode">
-              {fmtTime(playback.playheadSec)} / {fmtTime(playback.totalSec)}
-            </span>
-            {playback.seamWindow && (
-              <span
-                data-testid="active-seam-window-badge"
-                className="px-2 py-0.5 rounded-full bg-[var(--accent-primary-soft)] border border-[var(--accent-primary-border)] text-[var(--accent-primary-text)] text-[10px] font-medium tabular-nums"
-              >
-                看接缝 ±1s ({playback.seamWindow.startSec.toFixed(1)}s–{playback.seamWindow.endSec.toFixed(1)}s)
-              </span>
-            )}
-            {currentShot && (
-              <div className="flex items-center gap-1 pl-2 border-l border-[var(--border-subtle)]">
-                <button type="button" data-testid="btn-mark-in" onClick={actions.onMarkTrimIn} className="aivora-pressable h-6 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer" title="将当前位置设为本镜入点 (快捷键 I)">
-                  [ 设为入点
-                </button>
-                <button type="button" data-testid="btn-mark-out" onClick={actions.onMarkTrimOut} className="aivora-pressable h-6 px-2 rounded-md bg-[var(--bg-inset)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer" title="将当前位置设为本镜出点 (快捷键 O)">
-                  设为出点 ]
-                </button>
-              </div>
-            )}
-          </div>
+          <EditorTransport playback={playback} actions={actions} synced={previewPlan.synced} hasShot={Boolean(currentShot)}
+            stepFps={stepFps} onStepFps={setStepFps} onStep={frame => { clearSelection(); playback.stepFrames(frame, stepFps); }} />
         </section>
 
         <EditorInspectorPanel
@@ -385,8 +426,9 @@ export function EditorStage() {
           currentShot={currentShot}
           currentTrim={currentTrim}
           currentSpeech={currentSpeech}
-          activeSegmentStartSec={playback.activeSegment?.startSec ?? 0}
-          getOffsetInShotSec={actions.getOffsetInShotSec}
+          activeSegmentStartSec={currentShot === playheadShot ? playback.activeSegment?.startSec ?? 0 :
+            playback.segments.find((seg) => seg.shot.id === currentShot?.id)?.startSec ?? 0}
+          getOffsetInShotSec={currentShot?.id === playheadShot?.id ? actions.getOffsetInShotSec : RETURN_NAN}
           activeEpisodeCueIdx={activeEpisodeCueIdx}
           totalSec={playback.totalSec}
           episodeColorGrade={episodeColorGrade}
@@ -409,19 +451,20 @@ export function EditorStage() {
         />
       </div>
 
-      <EditorTimeline
+      <EditorTimeline stepFps={stepFps}
         projectId={workspace.project.id} shots={epShots} takes={workspace.takes} segments={playback.segments}
         activeIndex={highlightedIndex} playheadSec={playback.playheadSec}
         totalSec={playback.totalSec} playing={playback.playing} shuttleSpeed={playback.shuttleSpeed} clockBus={playback.clockBus} seekMotion={playback.seekMotion}
         bgmAsset={bgmAsset} bgmVolumeDb={workspace.project.bgmVolumeDb}
         bgmCues={effectiveBgmCues} episodeSubtitleCues={staleEpisodeSrt ? undefined : activeEpisode?.subtitleCues} musicAssets={musicAssets} selectedCueId={selectedCueId}
         srtRippleEnabled={actions.srtRippleEnabled}
-        onToggleSrtRipple={() => actions.setSrtRippleEnabled((v) => !v)}
-        onResizeHeightDelta={(dy) => setTimelineHeightPx((h) => Math.max(196, Math.min(360, h + dy)))}
+        onToggleSrtRipple={handleToggleSrtRipple}
+        onResizeHeightDelta={handleResizeTimelineHeight}
+        heightPx={timelineHeightPx}
         onSelectBgmCue={handleSelectBgmCue}
-        onSelectClipShot={(shotId) => setSelectedInspectorShotId(shotId)}
-        onSeekTime={(sec, motion) => { setSelectedInspectorShotId(null); playback.seekToTime(sec, motion); }}
-        onScrubStart={playback.pause}
+        onSelectClipShot={handleSelectClipShot}
+        onSeekTime={handleTimelineSeek}
+        onScrubStart={handleScrubStart}
         onTrimShot={actions.onTrimShot}
         onRollTrimShots={actions.onRollTrimShots}
         onUpdateActionSfxCues={actions.onUpdateActionSfxCues}
@@ -441,7 +484,7 @@ export function EditorStage() {
           prevShotId={continuationSeam.prevShotId} nextShotId={continuationSeam.nextShotId}
           onClose={() => setContinuationSeam(null)}
           onExtendPrevTrimOut={(shotId, nextOut) => { editShot({ shotId, trimOutSec: nextOut }); setTrimPulseSeq((n) => n + 1); }}
-          onWorkspaceUpdated={(ws, toastMsg) => { useStudioStore.setState({ workspace: ws }); showToast(toastMsg); }}
+          onWorkspaceUpdated={(ws, toastMsg) => { if (!reply.apply(ws)) return; showToast(toastMsg); }}
         />
       )}
     </div>
