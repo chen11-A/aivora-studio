@@ -153,7 +153,7 @@ export class ProjectRepository<Timeline> {
       throw new Error("工程命令无效。");
     }
     // Only public mutation kinds are accepted at the command boundary. Inverse commands are private.
-    if (!["renameProject", "editScript", "addEpisode", "addScene", "addShot", "addAsset", "replaceTimeline",
+    if (!["renameProject", "editScript", "addEpisode", "addScene", "addShot", "addAsset", "addImportedAssetCandidate", "replaceTimeline",
       "setFilmOutline", "addDirectorProposal", "adoptDirectorProposal", "addAssetCandidate", "adoptAssetCandidate",
       "setSceneStage", "setStageBinding", "addFilmVariant", "selectEpisode", "setEpisodeSubtitles", "setEpisodeOverlay",
       "addShotTake", "adoptShotTake", "setShotLock", "queueShotJobs", "markShotJobRunning", "finishShotJob"]
@@ -176,7 +176,7 @@ export class ProjectRepository<Timeline> {
       const mutation = applyMutation(content, forward);
       if (!mutation.inverse) return row.revision;
       validateContent(mutation.content, this.validateTimeline);
-      if (command.type === "addAsset") {
+      if (command.type === "addAsset" || command.type === "addImportedAssetCandidate") {
         resolveManagedMedia(this.projectDir, command.asset); verifyVfrProvenance(this.projectDir, command.asset);
       }
       // New accepted edits create a history branch. Receipts survive that branch cut.

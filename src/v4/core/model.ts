@@ -213,6 +213,17 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
       append(content.shots, mutation.shot, "镜头");
       inverse = { type: "removeShot", id: mutation.shot.id };
       break;
+    case "addImportedAssetCandidate": {
+      if (mutation.asset.kind !== "image" || mutation.candidate.assetId !== mutation.asset.id) {
+        throw new Error("图片候选与导入素材身份不一致。");
+      }
+      // One atomic history edit. Undo removes candidate membership, but not the
+      // returned image registration/bytes or external ledger receipt.
+      const imported = applyMutation(content, { type: "addAsset", asset: mutation.asset });
+      const candidate = applyMutation(imported.content, { type: "addAssetCandidate", candidate: mutation.candidate });
+      if (!candidate.inverse && imported.inverse) throw new Error("现有候选没有完整素材登记。");
+      return {content: candidate.content, inverse: candidate.inverse};
+    }
     case "addAsset": {
       validateAsset(mutation.asset);
       const existing = content.assets.find((asset) => asset.id === mutation.asset.id);
