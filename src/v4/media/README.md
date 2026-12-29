@@ -17,3 +17,10 @@ FFmpeg CLI, already part of AIVORA, avoids additional MLT/GStreamer/native runti
 During development, FFmpeg 7.1.6 on the cloud host was exercised with generated lavfi frames via subprocess pipes, no file output: eight nonzero/zero mixed-rate offsets, 12 frames each, agreed with exact floor/hold mapping. A 154-frame two-source synthetic mixed-rate test returned source IDs [136,202,203] at output frames 149–151 and exact output PTS 1193192/1201200/1209208 at 1/240000 after sample mapping; this is a filter experiment, not a completed application export. The committed integration fixture creates its own original non-musical audio marker and four real video cuts, validates actual MP4/PNG and failure behavior when run on a writable host.
 
 `pnpm exec vitest run src/v4/media/media.test.ts` after integrating the timeline module. For bundled tools set `AIVORA_FFMPEG_PATH` and `AIVORA_FFPROBE_PATH` (or `FFMPEG_PATH` and `FFPROBE_PATH` in test only). No skipping the actual FFmpeg acceptance fixture.
+
+## Phase 2 混合音频与样本级工作母版
+
+- Timeline compiler 声明每个 mixed 主画面片段的原声归属：native-mix（可能已含对白）、clean-ambient（用户明确确认干净环境声）、replace（整个原声静音，替换由显式轨提供）、mute。媒体处理不会自动识别/分离对白，也不会把混音误称干净背景。
+- 独立轨角色与线性 gain 来自同一 RenderPlan；原声与显式轨在 48kHz float 域合成，混音不自动归一化、限幅或 ducking。超幅可被工作母版忠实保留，交给独立 QC/用户决策。源视频音频与视频第一帧使用同一源时钟；真正的 A 尾声/B 前置环境声使用明确源区间与总轨位置，不能重复播放同一源。
+- `renderPcm(plan, resolver, outputPath, tools, signal?)` 生成新 48kHz stereo pcm_f32le WAV，验证真正解码样本数与时间；独立 PCM 文件与最终 `exportMp4` 共用音频滤镜逻辑。AAC 只验证交付格式/时长/可解码，不承诺样本相等。未在 WAV 中添加音乐；测试采用原创静态颜色和非音乐矩形标记，不宣称真实人声或音乐。
+- `mix.test.ts` 实测：A gain .5→.04，B gain .5→.06，合计 .10；B +0.2 秒 AV 偏移的前置标记精确出现在样本 86400；跨切点独立对白标记样本 96000 开始，SFX 96350 开始，A 尾声到 107999；含原声对白的混音拒绝第二对白，明确 replace 后原声整体移除且只保留显式音轨，mute 输出实测零值 PCM。实测 AAC 另外验收。
