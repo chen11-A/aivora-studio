@@ -1,11 +1,11 @@
 import { randomUUID, createHash } from "node:crypto";
 import { unlink, readFile, copyFile, open, writeFile } from "node:fs/promises";
 import {
-  createProject, openProject, fixtureProjectInput,
+  createProject, openProject, fixtureProjectInput, compileCurrentOverlay,
   type ProjectRepository, type ProjectAsset, type ProjectCommand,
 } from "../core";
 import {
-  compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setVideoAudio, setVideoRetime, isRetimed, type TimelineDocument,
+  compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setVideoAudio, setVideoRetime, setVideoTransition, isRetimed, type TimelineDocument,
 } from "../timeline";
 import { importMedia, previewFrame, exportMp4, type MediaTools, type MediaRenderOptions } from "../media";
 import {WorkerExtras,isExtraRequest} from "./worker-extras";
@@ -89,6 +89,7 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
     case "renameProject":
       command = edit;
       break;
+    case "setEpisodeOverlay":
     case "setEpisodeSubtitles":
     case "setShotLock":
     case "setSceneStage":
@@ -185,6 +186,12 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
       command = { type: "replaceTimeline", timeline: rollVideoCut(snapshot.timeline, track.id, edit.leftClipId, edit.rightClipId, edit.deltaFrames) };
       break;
     }
+    case "setVideoTransition": {
+      const track=snapshot.timeline.tracks.find(item=>item.kind==="video");
+      if(!track)throw new Error("没有主画面轨。");
+      command={type:"replaceTimeline",timeline:setVideoTransition(snapshot.timeline,track.id,edit.rightClipId,edit.transition)};
+      break;
+    }
     case "setRetime": {
       const track=snapshot.timeline.tracks.find(item=>item.kind==="video");
       if(!track)throw new Error("没有主画面轨。");
@@ -246,12 +253,9 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
       return projectResponse();
     }
     case "open": {
-      if (request.directory === directory && repository) {
-        stopRender();
-        repository.close();
-        repository = undefined;
-      }
-      replaceRepository(openProject<TimelineDocument>(request.directory, validateTimeline), request.directory);
+      const next=openProject(request.directory,validateTimeline);
+      if(request.expectedProjectId&&next.snapshot().project.id!==request.expectedProjectId){next.close();throw new Error("最近工程目录的实际工程身份已改变，请手动确认打开。");}
+      replaceRepository(next,request.directory);
       return projectResponse();
     }
     case "close":
@@ -341,6 +345,8 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
   const subtitleDocument=snapshot.production.subtitleDocuments.find(item=>item.episodeId===snapshot.production.activeEpisodeId)?.document;
   const subtitles=subtitleDocument?compileSubtitles(subtitleDocument,plan):undefined;
   const options:MediaRenderOptions={};
+  const overlay=compileCurrentOverlay(snapshot);
+  if(overlay?.clips.length)options.overlay=overlay;
   if(subtitles?.issues.some(issue=>issue.severity==="error"))throw new Error("字幕语种或时序有错误，先修正。");
   if(subtitles?.cues.length){
     const fontPath=process.env.AIVORA_V4_SUBTITLE_FONT;if(!fontPath)throw new Error("字幕字体未配置。");
@@ -361,6 +367,7 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
     for (const span of [...plan.videoSpans, ...plan.audioSpans]) {
       if (!paths.has(span.assetId)) paths.set(span.assetId, target.resolveAssetPath(span.assetId));
     }
+    for(const span of overlay?.clips??[])if(!paths.has(span.assetId))paths.set(span.assetId,target.resolveAssetPath(span.assetId));
     const resolve = (id: string): string => {
       const path = paths.get(id);
       if (!path) throw new Error("渲染素材引用不存在。");
@@ -375,7 +382,7 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
     const issues = await target.verifyAssets();
     if (issues.some(issue => paths.has(issue.assetId))) throw new Error("工程素材校验发现问题，请检查原始素材是否完整。");
     if(request.kind==="handoff"){
-      const result=await exportOtioPackage(plan,resolve,request.outputPath,tools,{name:snapshot.project.title,revision:snapshot.revision,purpose:"production",unsupportedFeatures:[...(subtitles?.cues.length?["烧录字幕"]:[]),...(plan.videoSpans.some(span=>isRetimed(span.retime))?["变速/定格"]:[])]},controller.signal);
+      const result=await exportOtioPackage(plan,resolve,request.outputPath,tools,{name:snapshot.project.title,revision:snapshot.revision,purpose:"production",unsupportedFeatures:[...(subtitles?.cues.length?["烧录字幕"]:[]),...(plan.videoSpans.some(span=>isRetimed(span.retime))?["变速/定格"]:[]),...(plan.transitions.length?["叠化"]:[]),...(overlay?.clips.length?["V2 画中画"]:[])]},controller.signal);
       return {kind:"handoff",projectId:snapshot.project.id,revision:snapshot.revision,result};
     }
     const output = await exportMp4(plan, resolve, request.outputPath, tools, controller.signal,options);

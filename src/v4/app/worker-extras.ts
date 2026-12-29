@@ -39,7 +39,7 @@ function observationBasis(snapshot:Snapshot,selection:ObservationSelection):Obse
  if(selection.purpose==="seam"){
   const left=clips.findIndex(item=>item.id===selection.previousClipId),next=clips[left+1];
   if(left<0||!next||next.id!==selection.nextClipId||!clips[left]?.takeId||!next.takeId)throw new Error("请选择时间线上相邻已采用的两个候选片段。");
-  if(isRetimed(clips[left]?.retime)||isRetimed(next.retime))throw new Error("本地源帧接缝证据仅适用于线性剪切，变速或定格请查看实际成片预览。");
+  if(isRetimed(clips[left]?.retime)||isRetimed(next.retime)||next.transitionIn)throw new Error("本地源帧接缝证据仅适用于线性剪切，变速或定格请查看实际成片预览。");
   targets=[takeTarget(clips[left]!.takeId!,"previous",clips[left]),takeTarget(next.takeId,"next",next)];
  }else if(selection.purpose==="comparison"){
   const alternate=snapshot.production.takes.find(item=>item.id===selection.alternateTakeId);
@@ -68,6 +68,7 @@ export class WorkerExtras{
     if(!request.languages.length||new Set(request.languages).size!==request.languages.length)throw new Error("请选择有效语种。");
     const basePlan=compileTimeline(snapshot.timeline);
     const retime=basePlan.videoSpans.some(span=>isRetimed(span.retime));
+    if(basePlan.transitions.length||snapshot.production.episodeOverlays?.some(item=>item.episodeId===episodeId&&item.document.clips.length))throw new Error("当前可移植交付尚未验证叠化或 V2 合成，请使用实际 MP4 导出。");
     if(retime)throw new Error("当前可移植交付尚未验证变速/定格依据；请用实际 MP4 导出，或单独创建线性交付版本。");
     const voiceLines=doc.lines.filter(line=>line.variants.some(variant=>variant.voice));
     const existingVoice=snapshot.timeline.tracks.some(track=>track.kind==="audio"&&track.id.startsWith("subtitle-voice:"));

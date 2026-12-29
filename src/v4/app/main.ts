@@ -1,11 +1,14 @@
 import { app, BrowserWindow, dialog, ipcMain } from "electron";
-import { join, isAbsolute } from "node:path";
+import { join, isAbsolute, basename } from "node:path";
 import { mkdir, mkdtemp, rm, copyFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { DesktopRequest, DesktopResponse, WorkerRequest, WorkerResponse } from "./contracts";
 import { inspectComfy } from "../comfy";
 import { ProviderSettingsStore } from "./provider-settings";
+import {checkMediaTools,loadMediaSettings,storeMediaSettings,resetMediaSettings} from "./media-settings";
+import type {MediaToolPaths} from "./media-settings-contract";
+import {readLastProject,persistLastProject,type LastProject} from "./last-project";
 import { WorkerClient } from "./worker-client";
 import { installPreviewProtocol, invalidatePreviews, publishPreview } from "./preview-protocol";
 
@@ -18,11 +21,18 @@ const providers=new ProviderSettingsStore(join(app.getPath("userData"),"provider
 let mainWindow: BrowserWindow | undefined;
 let worker: WorkerClient | undefined;
 let activeDirectory: string | undefined;
-let lastDirectory: string | undefined;
+let lastProject:LastProject|undefined;
+let activeProjectId:string|undefined;
+const lastProjectFile=join(app.getPath("userData"),"last-v4-project.json");
 let previewRoot: string;
 let quitting = false;
+const mediaSettingsFile=join(app.getPath("userData"),"media-tools.v1.json");
+let configuredMedia:MediaToolPaths|undefined;
+let mediaConfigError:string|undefined;
 
 function toolPath(name: "ffmpeg" | "ffprobe"): string {
+  const configured=configuredMedia?.[name==="ffmpeg"?"ffmpegPath":"ffprobePath"];
+  if(configured)return configured;
   const env = process.env[`AIVORA_V4_${name.toUpperCase()}`];
   if (env) return env;
   const binary = process.platform === "win32" ? `${name}.exe` : name;
@@ -40,7 +50,7 @@ function getWorker(): WorkerClient {
 async function send(request: WorkerRequest): Promise<WorkerResponse> {
   const client = getWorker();
   if (!client.connected && activeDirectory && request.kind !== "open" && request.kind !== "new") {
-    await client.request({ kind: "open", directory: activeDirectory });
+    await client.request({ kind: "open", directory: activeDirectory,expectedProjectId:activeProjectId });
   }
   return client.request(request);
 }
@@ -50,6 +60,29 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   const win = mainWindow!;
   let response: WorkerResponse;
   switch (request.kind) {
+    case "checkMediaTools":{
+      const result=await checkMediaTools({ffmpegPath:toolPath("ffmpeg"),ffprobePath:toolPath("ffprobe")},app.getPath("userData"));
+      if(mediaConfigError)result.message=mediaConfigError+"；"+result.message;
+      return {kind:"mediaDoctor",result};
+    }
+    case "configureMediaTools":{
+      if(activeDirectory)throw new Error("请先关闭工程，再更换本地媒体工具。");
+      const ffmpeg=await dialog.showOpenDialog(win,{title:"选择已安装的 FFmpeg 可执行文件",properties:["openFile"]});
+      if(ffmpeg.canceled||!ffmpeg.filePaths[0])return {kind:"cancelled"};
+      const ffprobe=await dialog.showOpenDialog(win,{title:"选择已安装的 FFprobe 可执行文件",properties:["openFile"]});
+      if(ffprobe.canceled||!ffprobe.filePaths[0])return {kind:"cancelled"};
+      const paths={ffmpegPath:ffmpeg.filePaths[0],ffprobePath:ffprobe.filePaths[0]};
+      // Validate known binary names before any candidate execution, and persist only after an actual successful probe.
+      if(!["ffmpeg","ffmpeg.exe"].includes(basename(paths.ffmpegPath).toLowerCase())||!["ffprobe","ffprobe.exe"].includes(basename(paths.ffprobePath).toLowerCase()))throw new Error("请选择 ffmpeg 与 ffprobe 可执行文件。");
+      const result=await checkMediaTools(paths,app.getPath("userData"));
+      if(result.status==="ready"){if(activeDirectory)throw new Error("工程已打开，未更换媒体工具。");await storeMediaSettings(mediaSettingsFile,paths);await worker?.shutdown();worker=undefined;configuredMedia=paths;mediaConfigError=undefined;}
+      return {kind:"mediaDoctor",result};
+    }
+    case "resetMediaTools":{
+      if(activeDirectory)throw new Error("请先关闭工程，再重置本地媒体工具。");
+      await resetMediaSettings(mediaSettingsFile);await worker?.shutdown();worker=undefined;configuredMedia=undefined;mediaConfigError=undefined;
+      return {kind:"mediaDoctor",result:await checkMediaTools({ffmpegPath:toolPath("ffmpeg"),ffprobePath:toolPath("ffprobe")},app.getPath("userData"))};
+    }
     case "inspectComfy":{
       const instance={origin:request.origin,instanceId:randomUUID(),revision:randomUUID()};
       const result=await inspectComfy(instance,{currentInstance:()=>instance,timeoutMs:8000});
@@ -71,9 +104,9 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       break;
     }
     case "reopen": {
-      const directory = activeDirectory ?? lastDirectory;
-      if (!directory) throw new Error("尚无可以恢复的工程。");
-      response = await send({ kind: "open", directory });
+      const reference=activeDirectory&&activeProjectId?{directory:activeDirectory,projectId:activeProjectId}:lastProject??await readLastProject(lastProjectFile);
+      if(!reference)throw new Error("尚无可以恢复的工程。");
+      response=await send({kind:"open",directory:reference.directory,expectedProjectId:reference.projectId});
       break;
     }
     case "close":
@@ -162,9 +195,13 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   if (response.kind === "project") {
     if (activeDirectory !== response.directory) invalidatePreviews();
     activeDirectory = response.directory;
-    lastDirectory = activeDirectory;
+    activeProjectId=response.snapshot.project.id;
+    if(lastProject?.directory!==activeDirectory||lastProject.projectId!==activeProjectId){
+      const next={directory:activeDirectory,projectId:activeProjectId};
+      try{await persistLastProject(lastProjectFile,next);lastProject=next;}catch{lastProject=next;return {...response,lastProjectWarning:"工程仍已保存，但最近项目记录未能写入；重新启动后请手动打开。"};}
+    }
   } else if (response.kind === "closed") {
-    activeDirectory = undefined;
+    activeDirectory = undefined;activeProjectId=undefined;
     invalidatePreviews();
   } else if(response.kind==="stageGuide"||response.kind==="observation"||response.kind==="referenceSheet"){
     const {path,...rest}=response;const cache=join(previewRoot,randomUUID()+(response.kind==="stageGuide"?".mp4":response.kind==="referenceSheet"?".png":".jpg"));
@@ -185,6 +222,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
 
 void app.whenReady().then(async () => {
   await mkdir(app.getPath("userData"), { recursive: true });
+  try{configuredMedia=await loadMediaSettings(mediaSettingsFile);}catch{mediaConfigError="已保存的媒体工具配置无法读取，当前使用默认路径";}
   previewRoot = await mkdtemp(join(app.getPath("userData"), "preview-session-"));
   installPreviewProtocol();
   mainWindow = new BrowserWindow({

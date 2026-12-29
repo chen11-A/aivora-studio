@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
-import { sampleStageFrame, type SceneStage } from "../stage";
+import { sampleStageFrame, sampleStageContributors, type SceneStage } from "../stage";
 import type { RenderPlan } from "../timeline";
 import { ticksToSeconds } from "../timeline";
 import type { RevisionEdit, Snapshot } from "../app/contracts";
@@ -100,6 +100,8 @@ function ProjectedStage({sample}:{sample:Sample}){
 }
 
 export function StageView({snapshot,plan,frame,edit,busy}: {snapshot:Snapshot;plan:RenderPlan;frame:number;edit(command:RevisionEdit,description:string):void;busy:boolean}) {
+  const contributors=sampleStageContributors(snapshot.stage,plan,frame);
+  if(contributors.length>1)return <div className="stage-dissolve" data-testid="stage-dissolve"><p>叠化的两个实际来源（不是最终合成画面）</p><div className="stage-dissolve-grid">{contributors.map((item,index)=><article key={item.clipId}><small data-weight-num={item.weightNumerator} data-weight-den={item.weightDenominator} data-source-tick={item.sourceTick}>{index===0?"A":"B（预滚）"} · {(100*item.weightNumerator/item.weightDenominator).toFixed(1)}% · 源 {ticksToSeconds(item.sourceTick).toFixed(3)}s</small>{item.sample?<div className="stage-view"><ThreePreview sample={item.sample}/></div>:<p className="hint">该源时刻没有有效舞台关联；不伪造姿态。</p>}</article>)}</div></div>;
   const sample=sampleStageFrame(snapshot.stage,plan,frame);
   const span=plan.videoSpans.find(item=>frame>=item.outputStartFrame&&frame<item.outputStartFrame+item.outputFrames);
   const sceneId=sample?.sceneId??snapshot.shots.find(shot=>shot.id===(span?.shotId??span?.clipId))?.sceneId;
@@ -122,7 +124,7 @@ export function StageInspector({snapshot,plan,frame,edit,busy}: {snapshot:Snapsh
   const [objectId,setObjectId]=useState("");
   const [x,setX]=useState("");
   const [cameraX,setCameraX]=useState("");
-  if(!sample)return <p className="hint">先为当前场次初始化 3D。</p>;
+  if(!sample)return <p className="hint">{sampleStageContributors(snapshot.stage,plan,frame).length>1?"叠化区间有两个独立来源，请移动到非叠化帧再编辑单一 3D 场景。":"先为当前场次初始化 3D。"}</p>;
   const world=snapshot.stage.worlds.find(item=>item.sceneId===sample.sceneId);
   if(!world)return null;
   const object=sample.objects.find(item=>item.id===objectId)??sample.objects[0];
