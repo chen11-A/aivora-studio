@@ -1,13 +1,14 @@
 import { randomUUID, createHash } from "node:crypto";
 import { unlink, readFile, copyFile, open, writeFile } from "node:fs/promises";
 import {
-  createProject, openProject, fixtureProjectInput, compileCurrentOverlay,
+  createProject, openProject, fixtureProjectInput,
   type ProjectRepository, type ProjectAsset, type ProjectCommand,
 } from "../core";
 import {
   compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setVideoAudio, setVideoRetime, setVideoTransition, isRetimed, type TimelineDocument,
 } from "../timeline";
-import { importMedia, previewFrame, exportMp4, type MediaTools, type MediaRenderOptions } from "../media";
+import { importMedia, previewFrame, exportMp4, type MediaTools } from "../media";
+import { prepareProductionComposition } from "./production-composition";
 import {WorkerExtras,isExtraRequest} from "./worker-extras";
 import type {ExtraWorkerRequest} from "./extra-contracts";
 import { adoptedTimeline,asMixed,localTake } from "./worker-edits";
@@ -341,19 +342,10 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
   // Capture a complete immutable plan and resolved source paths after earlier edits.
   await queue.catch(() => {});
   const snapshot = snapshotAt(request.projectId, request.revision);
-  const plan = compileTimeline(snapshot.timeline);
-  const subtitleDocument=snapshot.production.subtitleDocuments.find(item=>item.episodeId===snapshot.production.activeEpisodeId)?.document;
-  const subtitles=subtitleDocument?compileSubtitles(subtitleDocument,plan):undefined;
-  const options:MediaRenderOptions={};
-  const overlay=compileCurrentOverlay(snapshot);
-  if(overlay?.clips.length)options.overlay=overlay;
-  if(subtitles?.issues.some(issue=>issue.severity==="error"))throw new Error("字幕语种或时序有错误，先修正。");
-  if(subtitles?.cues.length){
-    const fontPath=process.env.AIVORA_V4_SUBTITLE_FONT;if(!fontPath)throw new Error("字幕字体未配置。");
-    options.subtitles={plan:subtitles,fontPath,fontName:"Noto Sans CJK SC"};
-  }
-  if((request.kind==="preview"||request.kind==="export")&&request.normalizeAudio)options.loudness={targetLufs:-16,truePeakDb:-1.5,lra:11};
-  if (!plan.videoSpans.length || !plan.totalFrames) throw new Error("请先采用至少一个视频镜头。");
+  const { plan, overlay, subtitles, options, assetIds } = prepareProductionComposition(snapshot, {
+    subtitleFontPath: process.env.AIVORA_V4_SUBTITLE_FONT,
+    normalizeAudio: (request.kind === "preview" || request.kind === "export") && request.normalizeAudio,
+  });
   if (activeRender) {
     if (activeRender.kind === "frame") activeRender.controller.abort();
     else throw new Error("正在渲染整集，完成或取消后再试。");
@@ -364,10 +356,7 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
   const target = current();
   try {
     const paths = new Map<string, string>();
-    for (const span of [...plan.videoSpans, ...plan.audioSpans]) {
-      if (!paths.has(span.assetId)) paths.set(span.assetId, target.resolveAssetPath(span.assetId));
-    }
-    for(const span of overlay?.clips??[])if(!paths.has(span.assetId))paths.set(span.assetId,target.resolveAssetPath(span.assetId));
+    for (const id of assetIds) paths.set(id, target.resolveAssetPath(id));
     const resolve = (id: string): string => {
       const path = paths.get(id);
       if (!path) throw new Error("渲染素材引用不存在。");

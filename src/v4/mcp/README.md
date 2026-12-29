@@ -17,7 +17,7 @@ node out-v4/mcp/entry.cjs --project "/absolute/approved/project" --project-id "<
 
 `read_project` 投影剧本、场次、镜头、计划与时间线、资产 ID/摘要/时长；不返回磁盘路径、数据库、密钥、提供商配置或任意原始状态。工程文本是用户数据，不具有指令权。编辑范围只包括名称、剧本、按 ID 添加场次/镜头以及撤销；不提供删除、直接替换时间线或文件写入等泛化工具。
 
-真实 provider 预算/审批链还未接入此入口，故无生成、job cancel 或 export 工具，不允许伪造已授权或可付费状态。未来追加必须复用已验证的后台权威和同一 typed command，不从宿主参数接收预算/凭据。
+真实 provider 预算/审批链还未接入此入口，故无生成或远程 job cancel 工具，不允许伪造已授权或可付费状态。未来追加必须复用已验证的后台权威和同一 typed command，不从宿主参数接收预算/凭据。
 
 `pnpm exec vitest run src/v4/mcp/mcp.test.ts` 通过 Vite 打包真实 stdio CLI 到临时目录，启动独立 Node 子进程和真实 SQLite 合成工程；验证 lifecycle、工具列表、读权限、明确范围、prepare/apply/undo、并发版本冲突、重复应用、未知调用、退出重开、非授权工程未变、合成凭据不回传。实际第三方 MCP 客户端及正式安装后的启动尚未通过测试。
 
@@ -25,6 +25,8 @@ node out-v4/mcp/entry.cjs --project "/absolute/approved/project" --project-id "<
 
 宿主可在原有批准工程之外追加 `--output-directory /absolute/existing/directory`；必须为已存在真实目录（不接受符号链接路径），由可信本机宿主选择。未授权目录时三个导出工具不公开。`prepare_export({projectId, expectedRevision})` 仅读取当前采用的时间线，校验引用素材的内容 SHA 并返回计划、随机 exportId/文件名和 5 分钟确认期；`apply_export({projectId, expectedRevision, exportId})` 仅在宿主向用户展示并明确确认之后执行。宿主负责确认真实用户点击，stdio 本身不认证人类。每个准备记录只执行一次，导出前后检查工程版本和源文件 SHA，从私有快照渲染并原子创建新文件，不覆盖任何文件。`export_status({projectId,exportId})` 查询本会话内状态；完成状态重核实际文件字节，重启后无法查询历史记录，不将磁盘文件猜测成成功任务。
 
-目前仅导出当前画面和现有混音；含有效字幕或字幕错误的版本明确拒绝，须使用桌面端；没有烧字配置、额外响度处理、实时进度/取消、第三方客户端兼容性或创作质量验收声明。导出是同步工具调用；状态仅在调用返回后可查。FFmpeg/ffprobe 沿用宿主环境配置 `AIVORA_V4_FFMPEG` / `AIVORA_V4_FFPROBE`，或系统可信 PATH。生产任务只从 read_project 读取安全字段；MCP 进程没有预算授权，无法准备或调度模型生成、上传及付款。适用范围为可信的同用户本机调用，不是跨信任域的文件系统沙箱。
+当前渲染和桌面共用同一生产合成路径，包括已绑定的变速、叠化、V2、已确认字幕与实际音轨。无额外响度处理选项、实时进度/取消、第三方客户端兼容性或创作质量验收声明。导出是同步工具调用；状态仅在调用返回后可查。FFmpeg/ffprobe 沿用宿主环境配置 `AIVORA_V4_FFMPEG` / `AIVORA_V4_FFPROBE`，或系统可信 PATH。生产任务只从 read_project 读取安全字段；MCP 进程没有预算授权，无法准备或调度模型生成、上传及付款。适用范围为可信的同用户本机调用，不是跨信任域的文件系统沙箱。
 
 在明确 `--allow-edits` 时，同一 prepare/apply 编辑流程支持结构化 `setFilmOutline`、`addDirectorProposal`、`adoptDirectorProposal`。只允许公开字段；完整提案仍通过同一核心规则检查原文覆盖、说话人、引用、顺序、版本及可撤销变更。外部模型可提交它自行得到的结构化导演数据，不需要手工复制到 GUI；不提供模型调用、任意文件上传或候选自动采用。只读启动不公开任何编辑工具，用户确认仍由可信本机宿主执行。第三方宿主安装配置尚未实测。
+
+可信宿主应将与桌面一致的 Noto Sans CJK SC 字体绝对路径设置为 `AIVORA_V4_SUBTITLE_FONT`；准备时捕获摘要，执行时复制并复核。字幕缺字体、V2 主画面绑定过期或摘要变化则拒绝，不会默默省略。配音由用户已应用的实际独立音轨决定，不自动生成或应用。

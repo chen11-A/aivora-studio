@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { realpathSync, lstatSync, statSync, existsSync } from "node:fs";
 import { mkdtemp, copyFile, link, rm } from "node:fs/promises";
 import { constants } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
-import { getEpisodeOverlayStatus, type ProjectRepository, type ProjectSnapshot, type ProjectAsset } from "../core";
-import { compileTimeline, type RenderPlan, type TimelineDocument } from "../timeline";
-import { exportMp4, type MediaTools } from "../media";
+import { extname, isAbsolute, join, resolve } from "node:path";
+import type { ProjectRepository, ProjectSnapshot, ProjectAsset } from "../core";
+import { type RenderPlan, type TimelineDocument } from "../timeline";
+import { exportMp4, type MediaTools, type MediaRenderOptions } from "../media";
 import { fingerprint } from "../media/process";
-import { compileSubtitles } from "../subtitles";
+import { prepareProductionComposition } from "../app/production-composition";
 
 export type OutputScope = { path: string; dev: number; ino: number };
 export function approveOutput(path: string): OutputScope {
@@ -20,7 +20,7 @@ function verifyScope(scope: OutputScope) {
   if (scope.dev !== current.dev || scope.ino !== current.ino) throw new Error("输出目录已变化。");
 }
 type State = { exportId: string; revision: number; episodeId: string | null; fileName: string; status: "prepared" | "rendering" | "completed" | "failed"; sha256?: string; byteLength?: number; frames: number; durationTick: number };
-type Job = { state: State; expires: number; plan: RenderPlan; assets: ProjectAsset[] };
+type Job = { state: State; expires: number; plan: RenderPlan; assets: ProjectAsset[]; options: MediaRenderOptions; font?: { path: string; sha256: string; byteLength: number } };
 export class LocalExports {
   private jobs = new Map<string, Job>();
   constructor(private repo: ProjectRepository<TimelineDocument>, private scope: OutputScope, private tools: MediaTools) {}
@@ -31,19 +31,18 @@ export class LocalExports {
     const digest = await fingerprint(path);
     if (digest.sha256 !== asset.sha256 || digest.byteLength !== asset.byteLength) throw new Error("素材身份变化，请重新准备。");
   }
+  private async prepareFont(path: string) {
+    if (!isAbsolute(path)) throw new Error("字幕字体须由本机宿主指定绝对路径。");
+    const real = realpathSync(path);
+    if (!lstatSync(real).isFile() || ![".ttf", ".otf", ".ttc"].includes(extname(real).toLowerCase())) throw new Error("字幕字体文件无效。");
+    return { path: real, ...await fingerprint(real) };
+  }
   async prepare(snapshot: ProjectSnapshot<TimelineDocument>) {
     verifyScope(this.scope);
     if (this.jobs.size >= 100) throw new Error("当前会话导出记录已满，请重启。");
-    const plan = compileTimeline(snapshot.timeline);
-    if (!plan.totalFrames || !plan.videoSpans.length) throw new Error("没有可导出的成片画面。");
-    if (getEpisodeOverlayStatus(snapshot)) throw new Error("本地 MCP 尚不能导出叠加轨，请使用桌面端。");
-    const subtitle = snapshot.production.subtitleDocuments.find(item => item.episodeId === snapshot.production.activeEpisodeId)?.document;
-    // The local tool deliberately cannot silently omit authored subtitles or unsupported finishing.
-    if (subtitle) {
-      const compiled = compileSubtitles(subtitle, plan);
-      if (compiled.cues.length || compiled.issues.some(issue => issue.severity === "error")) throw new Error("本地 MCP 尚不能导出带字幕的版本，请使用桌面端。");
-    }
-    const assets = [...new Set([...plan.videoSpans, ...plan.audioSpans].map(span => span.assetId))].map(id => {
+    const { plan, options, assetIds } = prepareProductionComposition(snapshot, { subtitleFontPath: process.env.AIVORA_V4_SUBTITLE_FONT });
+    const font = options.subtitles ? await this.prepareFont(options.subtitles.fontPath) : undefined;
+    const assets = assetIds.map(id => {
       const asset = snapshot.assets.find(item => item.id === id);
       if (!asset) throw new Error("素材未登记。");
       return asset;
@@ -52,8 +51,8 @@ export class LocalExports {
     this.assertCurrent(snapshot, snapshot.revision);
     const exportId = randomUUID();
     const state: State = { exportId, revision: snapshot.revision, episodeId: snapshot.production.activeEpisodeId ?? null, fileName: `aivora-${exportId}.mp4`, status: "prepared", frames: plan.totalFrames, durationTick: plan.totalTicks };
-    this.jobs.set(exportId, { state, expires: Date.now() + 300000, plan, assets });
-    return { ...state, assets: assets.map(({ id, sha256, byteLength }) => ({ id, sha256, byteLength })), note: "仅导出当前画面与混音，不联网；请明确确认后执行。" };
+    this.jobs.set(exportId, { state, expires: Date.now() + 300000, plan, assets, options, font });
+    return { ...state, assets: assets.map(({ id, sha256, byteLength }) => ({ id, sha256, byteLength })), subtitleCues: options.subtitles?.plan.cues.length ?? 0, overlayClips: options.overlay?.clips.length ?? 0, transitionCount: plan.transitions.length, note: "合成当前主画面、实际混音、已绑定叠加与字幕，不联网；请明确确认后执行。" };
   }
   async status(id: string) {
     const job = this.jobs.get(id);
@@ -82,14 +81,23 @@ export class LocalExports {
       for (const [index, asset] of job.assets.entries()) {
         const source = this.repo.resolveAssetPath(asset.id);
         await this.verify(asset, source);
-        const path = join(staging, `source-${index}`);
+        const suffix = extname(asset.relativePath);
+        const path = join(staging, `source-${index}${suffix}`);
         await copyFile(source, path, constants.COPYFILE_EXCL);
         await this.verify(asset, path);
         paths.set(asset.id, path);
       }
+      const options = structuredClone(job.options);
+      if (job.font && options.subtitles) {
+        const copied = join(staging, "subtitle-font" + extname(job.font.path));
+        await copyFile(job.font.path, copied, constants.COPYFILE_EXCL);
+        const digest = await fingerprint(copied);
+        if (digest.sha256 !== job.font.sha256 || digest.byteLength !== job.font.byteLength) throw new Error("字幕字体已变化，请重新准备。");
+        options.subtitles.fontPath = copied;
+      }
       const result = await exportMp4(job.plan, id => {
         const path = paths.get(id); if (!path) throw new Error("素材不存在。"); return path;
-      }, join(staging, "film.mp4"), this.tools);
+      }, join(staging, "film.mp4"), this.tools, undefined, options);
       for (const asset of job.assets) await this.verify(asset, this.repo.resolveAssetPath(asset.id));
       this.assertCurrent(snapshot, job.state.revision);
       verifyScope(this.scope);
