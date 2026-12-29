@@ -132,12 +132,18 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       response=await send({...request,outputPath:join(selected.filePaths[0],`AIVORA-OTIO-${randomUUID()}`)});
       break;
     }
-    case "stageGuide":case "observe":{
-      const selected=await dialog.showOpenDialog(win,{title:request.kind==="stageGuide"?"选择本地 3D 指导片的输出父目录":"选择实际观察证据的输出父目录",properties:["openDirectory"]});
+    case "stageGuide":case "observe":case "portableDelivery":{
+      const selected=await dialog.showOpenDialog(win,{title:request.kind==="stageGuide"?"选择本地 3D 指导片的输出父目录":request.kind==="portableDelivery"?"选择多语言交付包的父目录":"选择实际观察证据的输出父目录",properties:["openDirectory"]});
       if(selected.canceled||!selected.filePaths[0])return {kind:"cancelled"};
-      response=await send({...request,outputPath:join(selected.filePaths[0],`${request.kind==="stageGuide"?"AIVORA-3D-guide":"AIVORA-observation"}-${randomUUID()}`)});
+      response=await send({...request,outputPath:join(selected.filePaths[0],`${request.kind==="stageGuide"?"AIVORA-3D-guide":request.kind==="portableDelivery"?"AIVORA-delivery":"AIVORA-observation"}-${randomUUID()}`)});
       break;
     }
+    case "referenceSheet":{
+      const selected=await dialog.showSaveDialog(win,{title:"导出已选有效参考的接触表（不覆盖）",defaultPath:"参考接触表.png",filters:[{name:"PNG",extensions:["png"]}]});
+      if(selected.canceled||!selected.filePath)return {kind:"cancelled"};
+      response=await send({...request,outputPath:selected.filePath});break;
+    }
+    case "referenceInspect":response=await send(request);break;
     case "inspectVfr":{
       const selected=await dialog.showOpenDialog(win,{title:"检查原始视频的时间戳（不导入、不修改）",properties:["openFile"],filters:[{name:"视频",extensions:["mp4","mov","mkv","webm","avi","m4v"]}]});
       if(selected.canceled||!selected.filePaths[0])return {kind:"cancelled"};
@@ -160,10 +166,10 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   } else if (response.kind === "closed") {
     activeDirectory = undefined;
     invalidatePreviews();
-  } else if(response.kind==="stageGuide"||response.kind==="observation"){
-    const {path,...rest}=response;const cache=join(previewRoot,randomUUID()+(response.kind==="stageGuide"?".mp4":".jpg"));
+  } else if(response.kind==="stageGuide"||response.kind==="observation"||response.kind==="referenceSheet"){
+    const {path,...rest}=response;const cache=join(previewRoot,randomUUID()+(response.kind==="stageGuide"?".mp4":response.kind==="referenceSheet"?".png":".jpg"));
     await copyFile(path,cache);
-    return {...rest,url:publishPreview(cache,response.kind==="stageGuide"?"video/mp4":"image/jpeg")};
+    return {...rest,url:publishPreview(cache,response.kind==="stageGuide"?"video/mp4":response.kind==="referenceSheet"?"image/png":"image/jpeg")};
   } else if (response.kind === "reference") {
     const { path, mime, ...rest } = response;
     return { ...rest, url: publishPreview(path, mime) };

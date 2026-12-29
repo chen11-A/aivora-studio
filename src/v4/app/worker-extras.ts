@@ -1,7 +1,11 @@
 import {randomUUID,createHash} from "node:crypto";
 import {mkdir,writeFile,readFile} from "node:fs/promises";
 import {join,relative} from "node:path";
-import {compileTimeline,type TimelineDocument} from "../timeline";
+import {compileTimeline,isRetimed,type TimelineDocument} from "../timeline";
+import {exportDeliveryBundle} from "../delivery-bundle";
+import {inspectSelectedReferences,createReferenceContactSheet} from "../reference-qc";
+import {selectSubtitleLanguage,compileVoiceTracks} from "../subtitles";
+import {asMixed} from "./worker-edits";
 import {exportStageGuide,type StageGuideOptions} from "../stage-export";
 import {createObservationEvidence,readObservationManifest,readApprovedObservationEvidence,type ObservationBasis,type ObservationTarget,type ObservationManifest} from "../observations";
 import {inspectVfrSource,mapVfrFrames,normalizeVfr,sourceDuration,type VfrSourceInspection} from "../vfr";
@@ -18,7 +22,7 @@ type PendingVfr={projectId:string;revision:number;path:string;inspection:VfrSour
 type PendingObservation={selection:ObservationSelection;manifest:ObservationManifest;directory:string};
 const identity=(snapshot:Snapshot)=>({projectId:snapshot.project.id,revision:snapshot.revision});
 export function isExtraRequest(request:{kind:string}):request is ExtraWorkerRequest {
- return ["stageGuide","observe","recordHumanObservation","listObservations","inspectVfr","normalizeVfr","storySegments","approveStorySegments","previewOutlineRequest","previewDirectorRequest"].includes(request.kind);
+ return ["stageGuide","observe","recordHumanObservation","listObservations","inspectVfr","normalizeVfr","storySegments","approveStorySegments","previewOutlineRequest","previewDirectorRequest","portableDelivery","referenceInspect","referenceSheet"].includes(request.kind);
 }
 function observationBasis(snapshot:Snapshot,selection:ObservationSelection):ObservationBasis{
  const takeTarget=(takeId:string,role:ObservationTarget["role"],placement?:{sourceInTick:number;sourceOutTick:number;assetId:string}):ObservationTarget=>{
@@ -35,6 +39,7 @@ function observationBasis(snapshot:Snapshot,selection:ObservationSelection):Obse
  if(selection.purpose==="seam"){
   const left=clips.findIndex(item=>item.id===selection.previousClipId),next=clips[left+1];
   if(left<0||!next||next.id!==selection.nextClipId||!clips[left]?.takeId||!next.takeId)throw new Error("请选择时间线上相邻已采用的两个候选片段。");
+  if(isRetimed(clips[left]?.retime)||isRetimed(next.retime))throw new Error("本地源帧接缝证据仅适用于线性剪切，变速或定格请查看实际成片预览。");
   targets=[takeTarget(clips[left]!.takeId!,"previous",clips[left]),takeTarget(next.takeId,"next",next)];
  }else if(selection.purpose==="comparison"){
   const alternate=snapshot.production.takes.find(item=>item.id===selection.alternateTakeId);
@@ -56,6 +61,44 @@ export class WorkerExtras{
   const {snapshot,repo,directory,tools,signal}=ctx;
   const at=identity(snapshot);
   switch(request.kind){
+   case "portableDelivery":{
+    const episodeId=snapshot.production.activeEpisodeId;
+    const doc=snapshot.production.subtitleDocuments.find(item=>item.episodeId===episodeId)?.document;
+    if(!episodeId||!doc||!doc.lines.length)throw new Error("请先为当前分集建立已锚定字幕。");
+    if(!request.languages.length||new Set(request.languages).size!==request.languages.length)throw new Error("请选择有效语种。");
+    const basePlan=compileTimeline(snapshot.timeline);
+    const retime=basePlan.videoSpans.some(span=>isRetimed(span.retime));
+    if(retime)throw new Error("当前可移植交付尚未验证变速/定格依据；请用实际 MP4 导出，或单独创建线性交付版本。");
+    const voiceLines=doc.lines.filter(line=>line.variants.some(variant=>variant.voice));
+    const existingVoice=snapshot.timeline.tracks.some(track=>track.kind==="audio"&&track.id.startsWith("subtitle-voice:"));
+    const variants=request.languages.map(language=>{
+      if(doc.lines.some(line=>!line.variants.some(variant=>variant.language===language)))throw new Error(`${language} 缺少人工字幕版本，未自动替换。`);
+      if(voiceLines.some(line=>!line.variants.some(variant=>variant.language===language&&variant.voice)))throw new Error(`${language} 缺少已绑定的实际配音；不自动删除已有对白。`);
+      const subtitles=selectSubtitleLanguage(doc,language);
+      const voices=compileVoiceTracks(subtitles,basePlan,snapshot.assets);
+      if(existingVoice&&!voices.length)throw new Error(`${language} 存在旧配音轨但无当前配音，未静默覆盖。`);
+      const mixed=voices.length?asMixed(snapshot.timeline):snapshot.timeline;
+      const timeline=voices.length?{...mixed,tracks:[...mixed.tracks.filter(track=>!track.id.startsWith("subtitle-voice:")),...voices]}:snapshot.timeline;
+      return {language,plan:compileTimeline(timeline),subtitles};
+    });
+    const selected=new Set(variants.flatMap(variant=>[...variant.plan.videoSpans,...variant.plan.audioSpans].map(span=>span.assetId)));
+    const issues=await repo.verifyAssets();
+    if(issues.some(issue=>selected.has(issue.assetId)))throw new Error("交付所用实际素材已改变。");
+    const assets=snapshot.assets.filter(asset=>selected.has(asset.id)).map(({id,sha256,byteLength})=>({id,sha256,byteLength}));
+    const manifest=await exportDeliveryBundle({projectId:snapshot.project.id,episodeId,revision:snapshot.revision,assets,variants},id=>repo.resolveAssetPath(id),request.outputPath,tools,signal);
+    return {kind:"portableDelivery",...at,directory:request.outputPath,manifest};
+   }
+   case "referenceInspect":{
+    const inspections=await inspectSelectedReferences(snapshot.film,snapshot.assets,id=>repo.resolveAssetPath(id),tools,{requireTransparency:request.requireTransparency},signal);
+    return {kind:"referenceInspect",...at,inspections};
+   }
+   case "referenceSheet":{
+    const inspections=await inspectSelectedReferences(snapshot.film,snapshot.assets,id=>repo.resolveAssetPath(id),tools,{requireTransparency:request.requireTransparency},signal);
+    const selected=inspections.filter(item=>item.status==="valid"&&request.inspectionDigests.includes(item.inspectionDigest));
+    if(!selected.length||selected.length!==new Set(request.inspectionDigests).size||selected.length>12)throw new Error("参考检查依据或选中有效素材已变化，请重新检查。");
+    const sheet=await createReferenceContactSheet(selected,id=>repo.resolveAssetPath(id),request.outputPath,tools,signal);
+    return {kind:"referenceSheet",...at,sheet,path:sheet.path};
+   }
    case "stageGuide":{
     const plan=compileTimeline(snapshot.timeline),range=request.range;
     if(!Number.isSafeInteger(range.startFrame)||!Number.isSafeInteger(range.endFrame)||range.startFrame<0||range.endFrame>plan.totalFrames||range.endFrame<=range.startFrame)throw new Error("请选择有效指导片帧区间。");

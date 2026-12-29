@@ -5,7 +5,7 @@ import {
   type ProjectRepository, type ProjectAsset, type ProjectCommand,
 } from "../core";
 import {
-  compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setVideoAudio, type TimelineDocument,
+  compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setVideoAudio, setVideoRetime, isRetimed, type TimelineDocument,
 } from "../timeline";
 import { importMedia, previewFrame, exportMp4, type MediaTools, type MediaRenderOptions } from "../media";
 import {WorkerExtras,isExtraRequest} from "./worker-extras";
@@ -183,6 +183,14 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
       const track = snapshot.timeline.tracks.find(item => item.kind === "video");
       if (!track) throw new Error("没有主画面轨。");
       command = { type: "replaceTimeline", timeline: rollVideoCut(snapshot.timeline, track.id, edit.leftClipId, edit.rightClipId, edit.deltaFrames) };
+      break;
+    }
+    case "setRetime": {
+      const track=snapshot.timeline.tracks.find(item=>item.kind==="video");
+      if(!track)throw new Error("没有主画面轨。");
+      let timeline=snapshot.timeline;
+      if(edit.audioPolicy){timeline=setVideoAudio(asMixed(timeline),track.id,edit.clipId,{participation:edit.audioPolicy,gain:0});}
+      command={type:"replaceTimeline",timeline:setVideoRetime(timeline,track.id,edit.clipId,edit.retime)};
       break;
     }
     case "setVideoAudio": {
@@ -367,7 +375,7 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
     const issues = await target.verifyAssets();
     if (issues.some(issue => paths.has(issue.assetId))) throw new Error("工程素材校验发现问题，请检查原始素材是否完整。");
     if(request.kind==="handoff"){
-      const result=await exportOtioPackage(plan,resolve,request.outputPath,tools,{name:snapshot.project.title,revision:snapshot.revision,purpose:"production",unsupportedFeatures:subtitles?.cues.length?["烧录字幕"]:[]},controller.signal);
+      const result=await exportOtioPackage(plan,resolve,request.outputPath,tools,{name:snapshot.project.title,revision:snapshot.revision,purpose:"production",unsupportedFeatures:[...(subtitles?.cues.length?["烧录字幕"]:[]),...(plan.videoSpans.some(span=>isRetimed(span.retime))?["变速/定格"]:[])]},controller.signal);
       return {kind:"handoff",projectId:snapshot.project.id,revision:snapshot.revision,result};
     }
     const output = await exportMp4(plan, resolve, request.outputPath, tools, controller.signal,options);
@@ -376,7 +384,7 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
     }
     let qc; let qcError: string | undefined;
     try {
-      qc = await inspectOutput(output.path, tools, { purpose: "production", expected: { totalFrames: plan.totalFrames, totalTicks: plan.totalTicks, width: plan.width, height: plan.height, frameRate: plan.frameRate } }, controller.signal);
+      qc = await inspectOutput(output.path, tools, { purpose: "production", intentionalFreezes:plan.videoSpans.filter(span=>span.retime?.kind==="hold").map(span=>({startTick:span.timelineStartTick,endTick:span.timelineEndTick})), expected: { totalFrames: plan.totalFrames, totalTicks: plan.totalTicks, width: plan.width, height: plan.height, frameRate: plan.frameRate } }, controller.signal);
     } catch (error) { qcError = error instanceof Error ? error.message : String(error); }
     return { kind: "export", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path,
       durationTick: output.probe.durationTick, sha256: output.sha256, qc, qcError,loudness:output.loudness };
@@ -437,7 +445,7 @@ async function animatic(request: Extract<WorkerRequest, { kind: "animatic" }>): 
 async function runExtra(request:ExtraWorkerRequest):Promise<WorkerResponse>{
   const snapshot=snapshotAt(request.projectId,request.revision);
   const context={repo:current(),directory,snapshot,tools};
-  if(!["stageGuide","observe","inspectVfr","normalizeVfr"].includes(request.kind))return extras.execute(request,context);
+  if(!["stageGuide","observe","inspectVfr","normalizeVfr","portableDelivery","referenceInspect","referenceSheet"].includes(request.kind))return extras.execute(request,context);
   if(activeRender){
     if(activeRender.kind==="frame")activeRender.controller.abort();
     else throw new Error("正在渲染或处理媒体，请先完成或取消。");
@@ -456,7 +464,7 @@ port.on("message", ({ data }: { data: WorkerEnvelope }) => {
   if (request.kind === "cancelRender") {
     stopRender();
     result = Promise.resolve({ kind: "cancelled" });
-  } else if(request.kind==="stageGuide"||request.kind==="observe"){result=queue.catch(()=>{}).then(()=>runExtra(request));
+  } else if(request.kind==="stageGuide"||request.kind==="observe"||request.kind==="portableDelivery"||request.kind==="referenceInspect"||request.kind==="referenceSheet"){result=queue.catch(()=>{}).then(()=>runExtra(request));
   } else if (request.kind === "animatic") {
     result = animatic(request);
   } else if (request.kind === "frame" || request.kind === "preview" || request.kind === "export" || request.kind === "handoff") {
