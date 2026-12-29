@@ -1,3 +1,4 @@
+import type { VideoTransitionEdit } from "./transition";
 import { frameToTick, type FrameRate } from "./time";
 import { isRetimed, videoDurationTick, type VideoRetime } from "./retime";
 import {
@@ -108,6 +109,7 @@ export function splitVideoClip(
   if (track.kind !== "video") throw new Error("只能分割画面片段");
   const clip = track.clips.find((item) => item.id === clipId);
   if (!clip) throw new Error("片段不存在");
+  if (clip.transitionIn || track.clips.some((item) => item.transitionIn?.leftClipId === clip.id)) throw new Error("请先取消相邻叠化再分割镜头");
   if (isRetimed(clip.retime)) throw new Error("请先恢复普通速度再分割变速或定格片段");
   const atTick = frameToTick(atFrame, document.frameRate);
   const offsetTick = atTick - clip.timelineStartTick;
@@ -215,4 +217,27 @@ export function setVideoRetime(
     return next;
   });
   return updateTrack(document, track, rippleVideo(clips, document.frameRate));
+}
+
+
+/** Set/remove an explicit incoming transition as a single immutable timeline edit.
+ * Attaching to a different neighbor requires explicitly setting a new transition.
+ */
+export function setVideoTransition(
+  document: TimelineDocument, trackId: string, rightClipId: string, transition?: VideoTransitionEdit,
+): TimelineDocument {
+  compileTimeline(document);
+  const track = getTrack(document, trackId);
+  if (track.kind !== "video") throw new Error("叠化仅支持主画面轨道");
+  const index = track.clips.findIndex((clip) => clip.id === rightClipId);
+  if (index < 0) throw new Error("叠化片段不存在");
+  if (transition !== undefined && index === 0) throw new Error("首镜头没有左侧叠化来源");
+  const clips = track.clips.map((item) => {
+    if (item.id !== rightClipId) return item;
+    const next = { ...item };
+    if (transition === undefined) delete next.transitionIn;
+    else next.transitionIn = { ...transition, leftClipId: track.clips[index - 1]!.id };
+    return next;
+  });
+  return updateTrack(document, track, clips);
 }

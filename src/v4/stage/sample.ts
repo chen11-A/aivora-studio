@@ -1,4 +1,4 @@
-import { mapVideoFrame, requireTick, type RenderPlan } from "../timeline";
+import { mapVideoFrame, requireTick, type RenderPlan, type VideoRenderSpan } from "../timeline";
 import type {
   CameraKeyframe, PoseKeyframe, SceneSample, SceneStage, StageBinding,
   StageFrameSample, StageState, Vec3,
@@ -145,10 +145,7 @@ function sameMapping(a: StageBinding, b: StageBinding): boolean {
  * Use the compiler's exact current source tick. An explicitly identified split can inherit a unique
  * source mapping; an unknown or ambiguous mapping is unavailable, not falsely synchronized.
  */
-export function sampleStageFrame(state: StageState, plan: RenderPlan, frame: number): StageFrameSample | null {
-  const mapping = mapVideoFrame(plan, frame);
-  if (!mapping) return null;
-  const { span, sourceTick, timelineTick } = mapping;
+function sampleMappedStage(state: StageState, span: VideoRenderSpan, sourceTick: number, timelineTick: number, frame: number): StageFrameSample | null {
   // Optional explicit stable shot identity is carried by newer timeline edit operations.
   const shotId = (span as typeof span & { shotId?: string }).shotId;
   let binding = state.bindings.find((item) => item.clipId === span.clipId);
@@ -165,4 +162,32 @@ export function sampleStageFrame(state: StageState, plan: RenderPlan, frame: num
   if (performanceTick === null || !world) return null;
   return { ...sampleScene(world, performanceTick, binding.cameraId), clipId: span.clipId,
     assetId: span.assetId, shotId: binding.shotId, sourceTick, timelineTick, frame };
+}
+
+
+export interface StageContributorSample {
+  clipId: string; assetId: string; sourceTick: number;
+  weightNumerator: number; weightDenominator: number; handle: boolean;
+  sample: StageFrameSample | null;
+}
+
+/** Explicit authored view(s), not a rendered composite. Handle outside the authored
+ * performance binding is unavailable, even when an actual video source exists.
+ */
+export function sampleStageContributors(state: StageState, plan: RenderPlan, frame: number): StageContributorSample[] {
+  const mapping = mapVideoFrame(plan, frame);
+  if (!mapping) return [];
+  return mapping.contributors.map(({ span, sourceTick, weightNumerator, weightDenominator, handle }) => ({
+    clipId: span.clipId, assetId: span.assetId, sourceTick, weightNumerator, weightDenominator, handle,
+    sample: sampleMappedStage(state, span, sourceTick, mapping.timelineTick, frame),
+  }));
+}
+
+/** Do not label a single stage pose as the picture within a declared dissolve window.
+ * View each contributor separately, including explicit unavailable handle samples.
+ */
+export function sampleStageFrame(state: StageState, plan: RenderPlan, frame: number): StageFrameSample | null {
+  const mapping = mapVideoFrame(plan, frame);
+  if (!mapping || mapping.contributors.length !== 1) return null;
+  return sampleMappedStage(state, mapping.span, mapping.sourceTick, mapping.timelineTick, frame);
 }

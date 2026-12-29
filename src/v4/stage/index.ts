@@ -1,2 +1,3 @@
 export type * from "./types";
-export { performanceTickForSource, sampleScene, sampleStageFrame, validateSceneStage, validateStageBinding } from "./sample";
+export type { StageContributorSample } from "./sample";
+export { performanceTickForSource, sampleScene, sampleStageFrame, sampleStageContributors, validateSceneStage, validateStageBinding } from "./sample";

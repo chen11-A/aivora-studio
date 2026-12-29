@@ -59,3 +59,18 @@ Phase 2 单测在 30fps 的 60 秒/8 镜/7 接缝中逐对照源区间（1800 �
 1× 原有行为不变；不宣称支持叠化、多画面轨或可编辑 NLE 变速交付。
 纯领域单测对照 0.5×/2×、非整比例的反向映射、固定源 tick、阶段中点、源字幕、独立声音、拒绝原生变速，
 真实 FFmpeg 解码/预览/音频 sample 由 media 消费者验证。
+
+## P3D 叠化：明确真实 pre-in handle，不改变片长
+
+[OTIO Timeline Structure](https://opentimelineio.readthedocs.io/en/latest/tutorials/otio-timeline-structure.html)
+将转场建模为素材相邻区间，转场不增加总轨道长度；[MLT transition](https://www.mltframework.org/docs/mlt%2B%2B/)
+组合两路实际输入帧；[FFmpeg blend](https://ffmpeg.org/ffmpeg-filters.html#blend) 则允许逐输出帧权重表达。
+本轮选择可验证的单向 pre-cut 溶解，不另造时间轴，也不使用静帧假装第二条视频。
+
+- 右镜头记录 `transitionIn:{kind:"dissolve",frames:N,leftClipId}`，左侧 ID 明确关联，非法换邻居不能被自动重新绑定。
+- `setVideoTransition(doc,trackId,rightClipId,{kind:"dissolve",frames:N})` 原子设置；省略最后参数清除。N>=2、N 不超左镜头帧数、右镜头入点之前必须有 N 个输出帧的真实源区间，左右均需正常 1×。trim/roll 修改剪点后重验证可用范围，不截断转场；影响转场的 split 或非1×/hold 明确拒绝。调序仅在原关联邻居仍按原顺序相邻时允许。
+- 在 [cut-N,cut) 既有输出帧内，A 使用原左镜头源采样，B 使用 `[B.sourceIn-N*ft,B.sourceIn)`，第 i 帧权重 B=i/(N-1)，A=(N-1-i)/(N-1)，端点准确 0→1。剪点及片长、原生音频和独立音轨保持不变（B pre-in 画面不隐式混入 B 原声）。不支持隐式音频叠化；声音可独立做 J/L。
+- `RenderPlan.transitions` 保存明确窗口及 handle；`mapVideoFrame(...).contributors` 返回实际两路素材及精确权重，主 span/sourceTick 保留硬切音频/字幕锚点。字幕 basis 含转场变更，不声称合成期间已验证对白。
+- `validateTransitions(plan)` 可用于媒体边界重新验证声明与编译窗口完全匹配。
+- `sampleStageFrame` 在双源窗口不返回单个姿态；`sampleStageContributors` 提供各自的来源、权重与可用表演样本，未覆盖的源 handle 明确为 null；该窗口不可被误称为单一准确的 3D 指导片。禁止将单侧姿态等同于叠化像素。
+- 60s/1800帧八镜七窗口单测验证首尾、中段权重、pre-in 源区间、无重计时长、硬切音频、字幕和舞台身份。这只证明真实媒体消费者的严格时间合同；实现和实测 FFmpeg 双路像素合成后才能认定可用。NLE 交付应先拒绝未验证的叠化表示。
