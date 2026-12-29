@@ -1,15 +1,17 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "../core/json";
 
-export type ProviderTask = "director" | "image";
+export type ProviderTask = "director" | "image" | "video" | "vision" | "speech";
+export type ProviderName = "google" | "openai";
 export interface ProviderScope {
+  readonly provider?: ProviderName; // omitted only for original Google Phase 1 routes
   readonly accountId: string;
   readonly credentialRevision: string;
   readonly billingScope: string;
   readonly remoteProjectId: string;
   readonly model: string;
   readonly modelVersion: string;
-  readonly apiVersion: "v1beta";
+  readonly apiVersion: "v1beta" | "v1";
 }
 export interface ModelCapability {
   readonly scope: ProviderScope;
@@ -21,6 +23,12 @@ export interface ModelCapability {
   // A model-list entry alone cannot establish structured-output or image support.
   readonly status: "verified" | "unknown" | "unsupported";
   readonly imageModalities?: readonly ("TEXT" | "IMAGE")[];
+  readonly omni?: {
+    readonly modes: readonly ("text" | "first-frame" | "first-last" | "references")[];
+    readonly resolutions: readonly ("360p" | "720p" | "1080p" | "4k")[];
+  };
+  readonly visionImages?: boolean;
+  readonly speechVoices?: readonly string[];
 }
 export interface Target {
   readonly projectId: string;
@@ -68,7 +76,7 @@ function text(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 export function validScope(scope: ProviderScope): boolean {
-  return scope.apiVersion === "v1beta" && text(scope.model) && /^[a-zA-Z0-9_.-]+$/.test(scope.model) &&
+  return ((scope.provider ?? "google") === "google" ? scope.apiVersion === "v1beta" : scope.provider === "openai" && scope.apiVersion === "v1") && text(scope.model) && /^[a-zA-Z0-9_.-]+$/.test(scope.model) &&
     [scope.accountId, scope.credentialRevision, scope.billingScope, scope.remoteProjectId, scope.modelVersion].every(text);
 }
 export function capabilityReason(capability: ModelCapability, scope: ProviderScope, task: ProviderTask, now: number): string | null {
@@ -76,9 +84,14 @@ export function capabilityReason(capability: ModelCapability, scope: ProviderSco
   if (capability.status !== "verified" || !text(capability.sourceUrl) ||
       !Number.isFinite(capability.checkedAt) || !Number.isFinite(capability.expiresAt) ||
       capability.checkedAt > now || capability.expiresAt <= now) return "当前账户的模型能力未验证或已过期。";
-  if (task === "image" && (!capability.imageModalities?.includes("IMAGE") ||
+  if (task === "image" && (scope.provider ?? "google") === "google" && (!capability.imageModalities?.includes("IMAGE") ||
       capability.imageModalities.some(m => m !== "IMAGE" && m !== "TEXT") ||
       new Set(capability.imageModalities).size !== capability.imageModalities.length)) return "当前模型未验证所请求的生图模式。";
+  if (task === "video" && ((scope.provider ?? "google") !== "google" || !capability.omni?.modes.length || !capability.omni.resolutions.length)) {
+    return "未验证正式视频生成模式。";
+  }
+  if (task === "vision" && (!capability.visionImages || scope.provider !== "openai")) return "未验证已实现的实际图像输入能力。";
+  if (task === "speech" && ((scope.provider ?? "google") !== "google" || !capability.speechVoices?.length)) return "当前语音合成路线或预设声线未验证；OpenAI 需另行接入 Realtime。";
   return null;
 }
 export function requestId(request: Omit<PreparedRequest, "id">): string {
@@ -88,6 +101,7 @@ export function prepareRequest(
   capability: ModelCapability, target: Target, attemptId: string, input: JobInput, now = Date.now(),
 ): PreparedRequest {
   const { scope } = capability;
+  if ((scope.provider ?? "google") !== "google") throw new Error("请使用对应供应商的正式 API 适配器。");
   const reason = capabilityReason(capability, scope, input.task, now);
   if (reason) throw new Error(reason);
   if (![target.projectId, target.targetId, target.revision, attemptId, input.prompt].every(text)) {
