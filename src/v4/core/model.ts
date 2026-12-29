@@ -1,3 +1,5 @@
+import { applyStageCommand, validateStageState } from "./stage-state";
+import type { StageState } from "../stage/types";
 import { randomUUID } from "node:crypto";
 import { applyFilmCommand, changeScript, filmBundle, restoreFilmBundle, validateFilmState, type FilmBundle } from "./film-state";
 import { canonicalJson, detached } from "./json";
@@ -86,6 +88,7 @@ export function validateContent<T>(
   }
   validateTimeline?.(content.timeline, content.assets);
   validateFilmState(content);
+  validateStageState(content);
 }
 
 /** Only history playback can use the private inverse commands. */
@@ -93,6 +96,7 @@ export type Mutation<T> =
   | ProjectCommand<T>
   | { type: "changeScriptRevision"; scriptText: string; revisionId: string }
   | { type: "restoreFilm"; bundle: FilmBundle }
+  | { type: "restoreStage"; stage: StageState }
   | { type: "removeEpisode"; id: string }
   | { type: "removeScene"; id: string }
   | { type: "removeShot"; id: string }
@@ -157,6 +161,15 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
     case "adoptAssetCandidate":
       inverse = { type: "restoreFilm", bundle: filmBundle(content) };
       if (!applyFilmCommand(content, mutation)) return { content, inverse: null };
+      break;
+    case "setSceneStage":
+    case "setStageBinding":
+      inverse = { type: "restoreStage", stage: detached(content.stage) };
+      if (!applyStageCommand(content, mutation)) return { content, inverse: null };
+      break;
+    case "restoreStage":
+      inverse = { type: "restoreStage", stage: detached(content.stage) };
+      content.stage = detached(mutation.stage);
       break;
     case "restoreFilm":
       inverse = { type: "restoreFilm", bundle: filmBundle(content) };

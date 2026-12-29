@@ -1,3 +1,4 @@
+import type { StageCommand, StageState } from "../stage/types";
 import type { FilmCommand, FilmState } from "../film/types";
 
 /** Pure v4 project contracts. These records are structured-clone / JSON data, not DB handles. */
@@ -44,6 +45,7 @@ export interface ProjectContent<Timeline> {
   assets: ProjectAsset[];
   timeline: Timeline;
   film: FilmState;
+  stage: StageState;
 }
 
 export interface ProjectSnapshot<Timeline> extends ProjectContent<Timeline> {
@@ -73,6 +75,7 @@ export type TimelineValidator<Timeline> = (
 
 export type ProjectCommand<Timeline> =
   | FilmCommand
+  | StageCommand
   | { type: "renameProject"; title: string }
   | { type: "editScript"; scriptText: string }
   | { type: "addEpisode"; episode: ProjectEpisode }
