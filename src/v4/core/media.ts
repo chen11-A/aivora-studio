@@ -1,0 +1,50 @@
+import { createHash } from "node:crypto";
+import { createReadStream, lstatSync, realpathSync } from "node:fs";
+import { isAbsolute, join, relative, sep } from "node:path";
+import type { AssetVerificationIssue, ProjectAsset } from "./types";
+import { validateAsset } from "./model";
+
+/** Resolve only the registered managed file; no path or symlink escapes. */
+export function resolveManagedMedia(projectDir: string, asset: ProjectAsset): string {
+  validateAsset(asset);
+  const root = realpathSync(projectDir);
+  const media = join(root, "media");
+  if (!lstatSync(media).isDirectory()) throw new Error("工程素材目录无效或指向链接。");
+  const path = join(root, ...asset.relativePath.split("/"));
+  const stat = lstatSync(path);
+  if (!stat.isFile() || stat.size !== asset.byteLength) throw new Error("素材文件缺失或大小发生变化。");
+  const actual = realpathSync(path);
+  const rel = relative(root, actual);
+  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new Error("素材路径超出工程目录。");
+  }
+  return actual;
+}
+
+/** Expensive verification is explicit; editing a timeline does not rehash all source media. */
+export async function verifyManagedMedia(
+  projectDir: string,
+  assets: readonly ProjectAsset[],
+): Promise<AssetVerificationIssue[]> {
+  const issues: AssetVerificationIssue[] = [];
+  for (const asset of assets) {
+    try {
+      const path = resolveManagedMedia(projectDir, asset);
+      const hash = createHash("sha256");
+      let actualBytes = 0;
+      for await (const chunk of createReadStream(path)) {
+        hash.update(chunk);
+        actualBytes += chunk.length;
+      }
+      if (actualBytes !== asset.byteLength || hash.digest("hex") !== asset.sha256) {
+        throw new Error("素材内容与已登记摘要不一致。");
+      }
+    } catch (error) {
+      issues.push({
+        assetId: asset.id,
+        message: error instanceof Error ? error.message : "无法验证素材。",
+      });
+    }
+  }
+  return issues;
+}

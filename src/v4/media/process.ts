@@ -1,0 +1,137 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { link, lstat, mkdtemp, open, rm } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+
+export {
+  TICKS_PER_SECOND as MEDIA_TICKS_PER_SECOND,
+  AUDIO_SAMPLE_RATE as MEDIA_AUDIO_SAMPLE_RATE,
+  ticksPerFrame as frameTicks,
+  audioSampleAtOrAfterTick as sampleCeil,
+} from "../timeline/time";
+// Only ordinary local containers, not playlists/concat manifests/remote protocols.
+export const LOCAL_INPUT_OPTIONS = [
+  "-protocol_whitelist", "file",
+  "-format_whitelist", "mov,matroska,webm,avi,wav,mp3,flac,ogg,mpegts,aac",
+] as const;
+
+export function checkAbort(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error("媒体操作已取消");
+}
+
+/** Capture bounded metadata/errors, or stream line-based frame evidence. */
+export async function runMedia(
+  binary: string,
+  args: readonly string[],
+  signal?: AbortSignal,
+  onLine?: (line: string) => void,
+): Promise<string> {
+  checkAbort(signal);
+  return await new Promise<string>((resolvePromise, reject) => {
+    const child = spawn(binary, [...args], {
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    let fault: Error | undefined;
+    const cancel = () => {
+      fault = new Error("媒体操作已取消");
+      child.kill("SIGKILL");
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (signal?.aborted) cancel();
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (part: string) => {
+      if (fault) return;
+      try {
+        stdout += part;
+        if (onLine) {
+          let i: number;
+          while ((i = stdout.indexOf("\n")) >= 0) {
+            const line = stdout.slice(0, i);
+            stdout = stdout.slice(i + 1);
+            onLine(line);
+          }
+        }
+        if (stdout.length > 2 * 1024 * 1024) {
+          throw new Error("媒体探测返回过大");
+        }
+      } catch (error) {
+        fault = error instanceof Error ? error : new Error(String(error));
+        child.kill("SIGKILL");
+      }
+    });
+    child.stderr.on("data", (part: string) => {
+      stderr = (stderr + part).slice(-16 * 1024);
+    });
+    child.on("error", (error) => { fault = error; });
+    child.on("close", (code) => {
+      signal?.removeEventListener("abort", cancel);
+      if (fault) return reject(fault);
+      if (code !== 0) return reject(new Error(`媒体工具失败（${code}）：${stderr}`));
+      try {
+        if (onLine && stdout) onLine(stdout);
+        resolvePromise(onLine ? "" : stdout);
+      } catch (error) {
+        reject(error);
+      }
+    });
+  });
+}
+
+export async function fingerprint(
+  path: string,
+  signal?: AbortSignal,
+): Promise<{ sha256: string; byteLength: number }> {
+  checkAbort(signal);
+  const hash = createHash("sha256");
+  let byteLength = 0;
+  for await (const part of createReadStream(path, { signal })) {
+    const chunk = Buffer.from(part);
+    hash.update(chunk);
+    byteLength += chunk.length;
+  }
+  checkAbort(signal);
+  return { sha256: hash.digest("hex"), byteLength };
+}
+
+export async function flushFile(path: string): Promise<void> {
+  const file = await open(path, "r+");
+  try {
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+}
+
+/** Publish only complete validated bytes; a pre-existing output never gets replaced. */
+export async function publishNew(
+  path: string,
+  extension: string,
+  signal: AbortSignal | undefined,
+  produce: (temporary: string) => Promise<void>,
+): Promise<void> {
+  checkAbort(signal);
+  const target = resolve(path);
+  try {
+    await lstat(target);
+    throw new Error("输出文件已存在，请选择新路径");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const staging = await mkdtemp(join(dirname(target), ".aivora-media-"));
+  try {
+    const temporary = join(staging, "output" + extension);
+    await produce(temporary);
+    checkAbort(signal);
+    await flushFile(temporary);
+    checkAbort(signal);
+    // Same-directory atomic no-clobber publication. Unsupported filesystems fail explicitly.
+    await link(temporary, target);
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+}

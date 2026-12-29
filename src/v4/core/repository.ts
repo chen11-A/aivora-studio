@@ -1,0 +1,303 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  closeSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, rmSync,
+} from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { canonicalJson, detached } from "./json";
+import { applyMutation, assertText, type Mutation, validateContent } from "./model";
+import { resolveManagedMedia, verifyManagedMedia } from "./media";
+import type {
+  AssetVerificationIssue,
+  ProjectAsset,
+  ProjectCommandRequest,
+  ProjectContent,
+  ProjectInput,
+  ProjectSnapshot,
+  TimelineValidator,
+} from "./types";
+
+export const PROJECT_DB_FILENAME = "project.v4.sqlite";
+const SCHEMA_VERSION = 1 as const;
+const APPLICATION_ID = 0x41493430; // "AI40", separate from old project files.
+
+interface StateRow {
+  revision: number;
+  cursor: number;
+  content: string;
+  has_redo: number;
+}
+
+interface HistoryRow {
+  forward_json: string;
+  inverse_json: string;
+}
+
+const schema = `
+  CREATE TABLE state (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    revision INTEGER NOT NULL CHECK(revision >= 0),
+    cursor INTEGER NOT NULL CHECK(cursor >= 0),
+    content TEXT NOT NULL CHECK(json_valid(content))
+  ) STRICT;
+  CREATE TABLE history (
+    position INTEGER PRIMARY KEY CHECK(position > 0),
+    forward_json TEXT NOT NULL CHECK(json_valid(forward_json)),
+    inverse_json TEXT NOT NULL CHECK(json_valid(inverse_json))
+  ) STRICT;
+  CREATE TABLE receipts (
+    operation_id TEXT PRIMARY KEY NOT NULL,
+    fingerprint TEXT NOT NULL,
+    accepted_revision INTEGER NOT NULL
+  ) STRICT;
+`;
+
+function configureDatabase(database: DatabaseSync): void {
+  database.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
+}
+
+function transaction<T>(database: DatabaseSync, body: () => T): T {
+  // No async callbacks or remote/file-hash work inside this single SQLite transaction.
+  database.exec("BEGIN IMMEDIATE;");
+  try {
+    const result = body();
+    database.exec("COMMIT;");
+    return result;
+  } catch (error) {
+    try { database.exec("ROLLBACK;"); } catch { /* keep original failure */ }
+    throw error;
+  }
+}
+
+function assertRevision(revision: number): void {
+  if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("基准修订号无效。");
+}
+
+export class ProjectConflictError extends Error {
+  constructor(readonly expectedRevision: number, readonly actualRevision: number) {
+    super(`工程版本已变化（请求 ${expectedRevision}，当前 ${actualRevision}），请刷新后再操作。`);
+    this.name = "ProjectConflictError";
+  }
+}
+
+function fingerprint(value: unknown): string {
+  return createHash("sha256").update(canonicalJson(value)).digest("hex");
+}
+
+function readState(database: DatabaseSync): StateRow {
+  const row = database.prepare(`
+    SELECT revision,cursor,content,
+      EXISTS(SELECT 1 FROM history WHERE position > state.cursor) AS has_redo
+    FROM state WHERE singleton = 1
+  `).get() as unknown as StateRow | undefined;
+  if (!row || !Number.isSafeInteger(row.revision) || !Number.isSafeInteger(row.cursor) ||
+    row.revision < 0 || row.cursor < 0 || typeof row.content !== "string") {
+    throw new Error("工程状态不存在或已损坏。");
+  }
+  return row;
+}
+
+function snapshotFrom<T>(row: StateRow): ProjectSnapshot<T> {
+  const content = JSON.parse(row.content) as ProjectContent<T>;
+  return {
+    ...content,
+    schemaVersion: SCHEMA_VERSION,
+    revision: row.revision,
+    canUndo: row.cursor > 0,
+    canRedo: row.has_redo === 1,
+  };
+}
+
+/**
+ * Sole v4 project writer. Use createProject/openProject; do not expose this handle to Renderer.
+ * The active content, reversible command history, and operation receipt commit together.
+ */
+export class ProjectRepository<Timeline> {
+  constructor(
+    readonly projectDir: string,
+    private readonly database: DatabaseSync,
+    private readonly validateTimeline?: TimelineValidator<Timeline>,
+  ) {}
+
+  snapshot(): ProjectSnapshot<Timeline> {
+    return snapshotFrom<Timeline>(readState(this.database));
+  }
+
+  execute(request: ProjectCommandRequest<Timeline>): ProjectSnapshot<Timeline> {
+    if (!request || typeof request !== "object" || !request.command || typeof request.command !== "object") {
+      throw new Error("工程命令无效。");
+    }
+    // Only public mutation kinds are accepted at the command boundary. Inverse commands are private.
+    if (!["renameProject", "editScript", "addEpisode", "addScene", "addShot", "addAsset", "replaceTimeline"]
+      .includes(request.command.type)) throw new Error("未知或不允许的工程命令。");
+    const { operationId, expectedRevision, command } = request;
+    return this.perform(operationId, expectedRevision, { kind: "execute", expectedRevision, command }, (row) => {
+      const content = JSON.parse(row.content) as ProjectContent<Timeline>;
+      const mutation = applyMutation(content, command);
+      if (!mutation.inverse) return row.revision;
+      validateContent(mutation.content, this.validateTimeline);
+      if (command.type === "addAsset") resolveManagedMedia(this.projectDir, command.asset);
+      // New accepted edits create a history branch. Receipts survive that branch cut.
+      this.database.prepare("DELETE FROM history WHERE position > ?").run(row.cursor);
+      this.database.prepare("INSERT INTO history(position,forward_json,inverse_json) VALUES(?,?,?)")
+        .run(row.cursor + 1, canonicalJson(command), canonicalJson(mutation.inverse));
+      this.writeState(row.revision + 1, row.cursor + 1, mutation.content);
+      return row.revision + 1;
+    });
+  }
+
+  undo(expectedRevision: number, operationId: string): ProjectSnapshot<Timeline> {
+    return this.traverseHistory("undo", expectedRevision, operationId);
+  }
+
+  redo(expectedRevision: number, operationId: string): ProjectSnapshot<Timeline> {
+    return this.traverseHistory("redo", expectedRevision, operationId);
+  }
+
+  resolveAssetPath(assetId: string): string {
+    const asset = this.snapshot().assets.find((candidate) => candidate.id === assetId);
+    if (!asset) throw new Error("素材尚未登记到工程。");
+    return resolveManagedMedia(this.projectDir, asset);
+  }
+
+  verifyAssets(): Promise<AssetVerificationIssue[]> {
+    return verifyManagedMedia(this.projectDir, this.snapshot().assets);
+  }
+
+  close(): void {
+    this.database.close();
+  }
+
+  private perform(
+    operationId: string,
+    expectedRevision: number,
+    input: unknown,
+    change: (row: StateRow) => number,
+  ): ProjectSnapshot<Timeline> {
+    assertText(operationId, "操作 ID");
+    assertRevision(expectedRevision);
+    const digest = fingerprint(input);
+    return transaction(this.database, () => {
+      const row = readState(this.database);
+      const receipt = this.database.prepare("SELECT fingerprint FROM receipts WHERE operation_id = ?")
+        .get(operationId);
+      if (receipt) {
+        if (receipt.fingerprint !== digest) throw new Error("操作 ID 已用于不同请求。");
+        // Lost response: never re-execute, and return the current state rather than an old snapshot.
+        return snapshotFrom<Timeline>(row);
+      }
+      if (row.revision !== expectedRevision) {
+        throw new ProjectConflictError(expectedRevision, row.revision);
+      }
+      const revision = change(row);
+      this.database.prepare("INSERT INTO receipts(operation_id,fingerprint,accepted_revision) VALUES(?,?,?)")
+        .run(operationId, digest, revision);
+      return snapshotFrom<Timeline>(readState(this.database));
+    });
+  }
+
+  private writeState(revision: number, cursor: number, content: ProjectContent<Timeline>): void {
+    assertRevision(revision);
+    assertRevision(cursor);
+    this.database.prepare("UPDATE state SET revision=?,cursor=?,content=? WHERE singleton=1")
+      .run(revision, cursor, canonicalJson(content));
+  }
+
+  private traverseHistory(
+    direction: "undo" | "redo",
+    expectedRevision: number,
+    operationId: string,
+  ): ProjectSnapshot<Timeline> {
+    return this.perform(operationId, expectedRevision, { kind: direction, expectedRevision }, (row) => {
+      const position = direction === "undo" ? row.cursor : row.cursor + 1;
+      if (position <= 0) throw new Error("没有可撤销的操作。");
+      const history = this.database.prepare("SELECT forward_json,inverse_json FROM history WHERE position=?")
+        .get(position) as unknown as HistoryRow | undefined;
+      if (!history) throw new Error(direction === "undo" ? "撤销历史不完整。" : "没有可重做的操作。");
+      const mutation = JSON.parse(
+        direction === "undo" ? history.inverse_json : history.forward_json,
+      ) as Mutation<Timeline>;
+      const content = JSON.parse(row.content) as ProjectContent<Timeline>;
+      const result = applyMutation(content, mutation);
+      if (!result.inverse) throw new Error("历史命令与当前状态不一致。");
+      validateContent(result.content, this.validateTimeline);
+      // No source file deletion on undo. Recovered/missing media can be diagnosed without corrupting history.
+      const nextCursor = direction === "undo" ? row.cursor - 1 : row.cursor + 1;
+      this.writeState(row.revision + 1, nextCursor, result.content);
+      return row.revision + 1;
+    });
+  }
+}
+
+/** Create only a new directory or an empty selected directory. No old-schema migration. */
+export function createProject<Timeline>(
+  projectDir: string,
+  input: ProjectInput<Timeline>,
+  validateTimeline?: TimelineValidator<Timeline>,
+): ProjectRepository<Timeline> {
+  const content: ProjectContent<Timeline> = detached({
+    project: { id: input.projectId ?? randomUUID(), title: input.title, scriptText: input.scriptText ?? "" },
+    episodes: input.episodes ?? [],
+    scenes: input.scenes ?? [],
+    shots: input.shots ?? [],
+    assets: input.assets ?? [],
+    timeline: input.timeline,
+  });
+  validateContent(content, validateTimeline);
+  // Initial assets are imported only after project creation; no nonexistent/fake references.
+  if (content.assets.length > 0) throw new Error("请先新建工程，再导入真实素材。");
+  mkdirSync(projectDir, { recursive: true });
+  const root = realpathSync(projectDir);
+  if (readdirSync(root).length !== 0) throw new Error("新工程目录必须为空，现有文件未修改。");
+  const path = join(root, PROJECT_DB_FILENAME);
+  closeSync(openSync(path, "wx"));
+  let database: DatabaseSync | undefined;
+  try {
+    database = new DatabaseSync(path);
+    configureDatabase(database);
+    transaction(database, () => {
+      database!.exec(schema);
+      database!.exec(`PRAGMA application_id=${APPLICATION_ID}; PRAGMA user_version=${SCHEMA_VERSION};`);
+      database!.prepare("INSERT INTO state(singleton,revision,cursor,content) VALUES(1,0,0,?)")
+        .run(canonicalJson(content));
+    });
+    return new ProjectRepository(root, database, validateTimeline);
+  } catch (error) {
+    database?.close();
+    // Only the exclusively created DB file is ours to remove; no directory or media deletion.
+    rmSync(path, { force: true });
+    throw error;
+  }
+}
+
+export function openProject<Timeline>(
+  projectDir: string,
+  validateTimeline?: TimelineValidator<Timeline>,
+): ProjectRepository<Timeline> {
+  const root = realpathSync(projectDir);
+  const path = join(root, PROJECT_DB_FILENAME);
+  if (!lstatSync(path).isFile()) throw new Error("v4 工程文件无效或指向链接。");
+  const database = new DatabaseSync(path);
+  try {
+    const application = database.prepare("PRAGMA application_id;").get();
+    const version = database.prepare("PRAGMA user_version;").get();
+    if (application?.application_id !== APPLICATION_ID || version?.user_version !== SCHEMA_VERSION) {
+      throw new Error("不是受支持的 v4 工程，不执行旧版本迁移。");
+    }
+    const state = readState(database);
+    validateContent(JSON.parse(state.content) as ProjectContent<Timeline>, validateTimeline);
+    // SQLite recovers committed WAL state on open. Missing media remains visible for diagnosis.
+    configureDatabase(database);
+    return new ProjectRepository(root, database, validateTimeline);
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+}
+
+/** Optional helper for backend timeline validators: ensure every requested asset exists. */
+export function requireAsset(assets: readonly ProjectAsset[], assetId: string): ProjectAsset {
+  const asset = assets.find((candidate) => candidate.id === assetId);
+  if (!asset) throw new Error(`时间线引用不存在的素材：${assetId}`);
+  return asset;
+}

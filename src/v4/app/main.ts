@@ -1,0 +1,151 @@
+import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { join, isAbsolute } from "node:path";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import type { DesktopRequest, DesktopResponse, WorkerRequest, WorkerResponse } from "./contracts";
+import { WorkerClient } from "./worker-client";
+import { installPreviewProtocol, invalidatePreviews, publishPreview } from "./preview-protocol";
+
+// Explicitly separate v4 state and output from v3. Ordinary launches cannot read old project DBs.
+app.setName("AIVORA Studio v4");
+const testProfile = process.env.AIVORA_V4_USER_DATA;
+app.setPath("userData", testProfile && isAbsolute(testProfile)
+  ? testProfile : join(app.getPath("appData"), "AIVORA Studio v4"));
+let mainWindow: BrowserWindow | undefined;
+let worker: WorkerClient | undefined;
+let activeDirectory: string | undefined;
+let lastDirectory: string | undefined;
+let previewRoot: string;
+let quitting = false;
+
+function toolPath(name: "ffmpeg" | "ffprobe"): string {
+  const env = process.env[`AIVORA_V4_${name.toUpperCase()}`];
+  if (env) return env;
+  const binary = process.platform === "win32" ? `${name}.exe` : name;
+  const packaged = join(process.resourcesPath, "media", binary);
+  return existsSync(packaged) ? packaged : binary;
+}
+function getWorker(): WorkerClient {
+  if (!worker) worker = new WorkerClient(join(__dirname, "worker.js"), {
+    ...process.env, AIVORA_V4_FFMPEG: toolPath("ffmpeg"), AIVORA_V4_FFPROBE: toolPath("ffprobe"),
+  });
+  return worker;
+}
+
+async function send(request: WorkerRequest): Promise<WorkerResponse> {
+  const client = getWorker();
+  if (!client.connected && activeDirectory && request.kind !== "open" && request.kind !== "new") {
+    await client.request({ kind: "open", directory: activeDirectory });
+  }
+  return client.request(request);
+}
+
+async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
+  if (!request || typeof request !== "object") throw new Error("无效操作。");
+  const win = mainWindow!;
+  let response: WorkerResponse;
+  switch (request.kind) {
+    case "new": {
+      if (typeof request.title !== "string" || !request.title.trim()) throw new Error("请填写剧名。");
+      const directory = join(app.getPath("userData"), "projects", randomUUID());
+      await mkdir(join(app.getPath("userData"), "projects"), { recursive: true });
+      response = await send({ kind: "new", directory, title: request.title.trim(), fixture: request.fixture === true });
+      break;
+    }
+    case "open": {
+      const selected = await dialog.showOpenDialog(win, { title: "打开 v4 工程目录", properties: ["openDirectory"] });
+      if (selected.canceled || !selected.filePaths[0]) return { kind: "cancelled" };
+      response = await send({ kind: "open", directory: selected.filePaths[0] });
+      break;
+    }
+    case "reopen": {
+      const directory = activeDirectory ?? lastDirectory;
+      if (!directory) throw new Error("尚无可以恢复的工程。");
+      response = await send({ kind: "open", directory });
+      break;
+    }
+    case "close":
+      response = await send(request);
+      break;
+    case "snapshot":
+      response = await send(request);
+      break;
+    case "import": {
+      const selected = await dialog.showOpenDialog(win, {
+        title: "导入本地视频", properties: ["openFile", "multiSelections"],
+        filters: [{ name: "视频", extensions: ["mp4", "mov", "mkv", "webm", "avi", "m4v"] }],
+      });
+      if (selected.canceled || !selected.filePaths.length) return { kind: "cancelled" };
+      response = await send({ kind: "import", projectId: request.projectId, revision: request.revision, paths: selected.filePaths });
+      break;
+    }
+    case "edit":
+      response = await send(request);
+      break;
+    case "frame":
+      response = await send({ ...request, outputPath: join(previewRoot, `${randomUUID()}.png`) });
+      break;
+    case "preview":
+      response = await send({ ...request, outputPath: join(previewRoot, `${randomUUID()}.mp4`) });
+      break;
+    case "export": {
+      const selected = await dialog.showSaveDialog(win, {
+        title: "导出成片（不会覆盖已存在文件）", defaultPath: "成片.mp4",
+        filters: [{ name: "MP4 视频", extensions: ["mp4"] }],
+      });
+      if (selected.canceled || !selected.filePath) return { kind: "cancelled" };
+      response = await send({ ...request, outputPath: selected.filePath });
+      break;
+    }
+    case "cancelRender":
+      response = await send(request);
+      break;
+    default:
+      throw new Error("不支持的 v4 操作。");
+  }
+  if (response.kind === "project") {
+    if (activeDirectory !== response.directory) invalidatePreviews();
+    activeDirectory = response.directory;
+    lastDirectory = activeDirectory;
+  } else if (response.kind === "closed") {
+    activeDirectory = undefined;
+    invalidatePreviews();
+  } else if (response.kind === "frame" || response.kind === "preview") {
+    const { path, ...rest } = response;
+    return { ...rest, url: publishPreview(path, response.kind === "frame" ? "image/png" : "video/mp4") };
+  }
+  return response;
+}
+
+void app.whenReady().then(async () => {
+  await mkdir(app.getPath("userData"), { recursive: true });
+  previewRoot = await mkdtemp(join(app.getPath("userData"), "preview-session-"));
+  installPreviewProtocol();
+  mainWindow = new BrowserWindow({
+    width: 1280, height: 800, minWidth: 960, minHeight: 640,
+    backgroundColor: "#11141b", title: "AIVORA Studio v4",
+    webPreferences: { preload: join(__dirname, "../preload/index.js"), contextIsolation: true, sandbox: true, nodeIntegration: false },
+  });
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  mainWindow.webContents.on("will-navigate", (event) => event.preventDefault());
+  ipcMain.handle("v4:request", (event, request: DesktopRequest) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error("不允许此窗口执行工程操作。");
+    }
+    return dispatch(request);
+  });
+  await mainWindow.loadFile(join(__dirname, "../renderer/index.html"));
+});
+
+app.on("window-all-closed", () => app.quit());
+app.on("before-quit", (event) => {
+  if (quitting) return;
+  event.preventDefault();
+  quitting = true;
+  void (async () => {
+    await worker?.shutdown();
+    if (previewRoot) await rm(previewRoot, { recursive: true, force: true });
+    app.quit();
+  })();
+});

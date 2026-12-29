@@ -1,0 +1,192 @@
+import { canonicalJson, detached } from "./json";
+import type {
+  ProjectAsset,
+  ProjectCommand,
+  ProjectContent,
+  ProjectEpisode,
+  ProjectScene,
+  ProjectShot,
+  TimelineValidator,
+} from "./types";
+
+export function assertText(value: unknown, label: string, allowEmpty = false): asserts value is string {
+  if (typeof value !== "string" || (!allowEmpty && !value.trim()) || value.includes("\0")) {
+    throw new Error(`${label}无效。`);
+  }
+}
+
+function validateEntity(value: { id: string; title: string }, label: string): void {
+  if (!value || typeof value !== "object") throw new Error(`${label}无效。`);
+  assertText(value.id, `${label} ID`);
+  assertText(value.title, `${label}名称`);
+}
+
+function indexIds<T extends { id: string }>(rows: T[], label: string): Set<string> {
+  if (!Array.isArray(rows)) throw new Error(`${label}必须为列表。`);
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (!row || typeof row !== "object") throw new Error(`${label}记录无效。`);
+    assertText(row.id, `${label} ID`);
+    if (ids.has(row.id)) throw new Error(`${label} ID 重复：${row.id}`);
+    ids.add(row.id);
+  }
+  return ids;
+}
+
+export function validateAsset(asset: ProjectAsset): void {
+  if (!asset || typeof asset !== "object") throw new Error("素材记录无效。");
+  assertText(asset.id, "素材 ID");
+  assertText(asset.name, "素材名称");
+  if (!["video", "audio", "image"].includes(asset.kind)) throw new Error("素材类别无效。");
+  if (typeof asset.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(asset.sha256)) {
+    throw new Error("素材 SHA-256 无效。");
+  }
+  if (!Number.isSafeInteger(asset.byteLength) || asset.byteLength <= 0) {
+    throw new Error("素材字节数无效。");
+  }
+  if (
+    asset.durationTick !== undefined &&
+    (!Number.isSafeInteger(asset.durationTick) || asset.durationTick <= 0)
+  ) throw new Error("素材时长无效。");
+  // This is the Media Contract's managed path, not an arbitrary renderer-supplied disk path.
+  if (
+    typeof asset.relativePath !== "string" ||
+    !new RegExp(`^media/${asset.sha256}\\.[A-Za-z0-9]{1,12}$`).test(asset.relativePath)
+  ) throw new Error("素材路径不是工程内的内容寻址路径。");
+}
+
+export function validateContent<T>(
+  content: ProjectContent<T>,
+  validateTimeline?: TimelineValidator<T>,
+): void {
+  if (!content || typeof content !== "object") throw new Error("工程数据无效。");
+  validateEntity(content.project, "工程");
+  assertText(content.project.scriptText, "剧本", true);
+
+  const episodeIds = indexIds(content.episodes, "分集");
+  const sceneIds = indexIds(content.scenes, "场次");
+  indexIds(content.shots, "镜头");
+  indexIds(content.assets, "素材");
+  for (const episode of content.episodes) validateEntity(episode, "分集");
+  for (const scene of content.scenes) {
+    validateEntity(scene, "场次");
+    assertText(scene.episodeId, "场次所属分集");
+    if (!episodeIds.has(scene.episodeId)) throw new Error("场次所属分集不存在。");
+  }
+  for (const shot of content.shots) {
+    validateEntity(shot, "镜头");
+    assertText(shot.sceneId, "镜头所属场次");
+    if (!sceneIds.has(shot.sceneId)) throw new Error("镜头所属场次不存在。");
+  }
+  for (const asset of content.assets) validateAsset(asset);
+  if (!Object.hasOwn(content, "timeline") || content.timeline === undefined) {
+    throw new Error("工程缺少时间线。");
+  }
+  validateTimeline?.(content.timeline, content.assets);
+}
+
+/** Only history playback can use the private inverse commands. */
+export type Mutation<T> =
+  | ProjectCommand<T>
+  | { type: "removeEpisode"; id: string }
+  | { type: "removeScene"; id: string }
+  | { type: "removeShot"; id: string }
+  | { type: "removeAsset"; id: string };
+
+export interface MutationResult<T> {
+  content: ProjectContent<T>;
+  inverse: Mutation<T> | null;
+}
+
+function append<T extends { id: string }>(
+  list: T[],
+  value: T,
+  label: string,
+): void {
+  if (!value || typeof value !== "object") throw new Error(`${label}记录无效。`);
+  assertText(value.id, `${label} ID`);
+  if (list.some((item) => item.id === value.id)) throw new Error(`${label} ID 已存在。`);
+  list.push(detached(value));
+}
+
+function remove<T extends { id: string }>(list: T[], id: string): T {
+  const index = list.findIndex((item) => item.id === id);
+  const item = list[index];
+  if (!item) throw new Error("历史指向不存在的记录。");
+  list.splice(index, 1);
+  return item;
+}
+
+function sameBlob(a: ProjectAsset, b: ProjectAsset): boolean {
+  return (
+    a.sha256 === b.sha256 &&
+    a.byteLength === b.byteLength &&
+    a.kind === b.kind &&
+    a.durationTick === b.durationTick
+  );
+}
+
+export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T>): MutationResult<T> {
+  const content = detached(source);
+  let inverse: Mutation<T>;
+  switch (mutation.type) {
+    case "renameProject":
+      assertText(mutation.title, "工程名称");
+      if (content.project.title === mutation.title) return { content, inverse: null };
+      inverse = { type: "renameProject", title: content.project.title };
+      content.project.title = mutation.title;
+      break;
+    case "editScript":
+      assertText(mutation.scriptText, "剧本", true);
+      if (content.project.scriptText === mutation.scriptText) return { content, inverse: null };
+      inverse = { type: "editScript", scriptText: content.project.scriptText };
+      content.project.scriptText = mutation.scriptText;
+      break;
+    case "addEpisode":
+      append(content.episodes, mutation.episode, "分集");
+      inverse = { type: "removeEpisode", id: mutation.episode.id };
+      break;
+    case "addScene":
+      append(content.scenes, mutation.scene, "场次");
+      inverse = { type: "removeScene", id: mutation.scene.id };
+      break;
+    case "addShot":
+      append(content.shots, mutation.shot, "镜头");
+      inverse = { type: "removeShot", id: mutation.shot.id };
+      break;
+    case "addAsset": {
+      validateAsset(mutation.asset);
+      const existing = content.assets.find((asset) => asset.id === mutation.asset.id);
+      if (existing) {
+        if (!sameBlob(existing, mutation.asset)) throw new Error("素材 ID 已绑定不同的内容。");
+        // Same bytes: preserve the first canonical record and the user's name.
+        return { content, inverse: null };
+      }
+      append(content.assets, mutation.asset, "素材");
+      inverse = { type: "removeAsset", id: mutation.asset.id };
+      break;
+    }
+    case "replaceTimeline":
+      if (canonicalJson(content.timeline) === canonicalJson(mutation.timeline)) {
+        return { content, inverse: null };
+      }
+      inverse = { type: "replaceTimeline", timeline: content.timeline };
+      content.timeline = detached(mutation.timeline);
+      break;
+    case "removeEpisode":
+      inverse = { type: "addEpisode", episode: remove<ProjectEpisode>(content.episodes, mutation.id) };
+      break;
+    case "removeScene":
+      inverse = { type: "addScene", scene: remove<ProjectScene>(content.scenes, mutation.id) };
+      break;
+    case "removeShot":
+      inverse = { type: "addShot", shot: remove<ProjectShot>(content.shots, mutation.id) };
+      break;
+    case "removeAsset":
+      inverse = { type: "addAsset", asset: remove<ProjectAsset>(content.assets, mutation.id) };
+      break;
+    default:
+      throw new Error("未知工程命令。");
+  }
+  return { content, inverse };
+}
