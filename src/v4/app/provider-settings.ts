@@ -3,10 +3,9 @@ import { readFile, writeFile, rename, mkdir, unlink } from "node:fs/promises";
 import {dirname} from "node:path";
 import { randomUUID } from "node:crypto";
 import { discoverModels } from "../providers";
-import type { AccountView,ProviderSettingsRequest,ProviderSettingsView,RouteView } from "./provider-settings-contract";
+import {hasProviderTaskAdapter,isModelTask,listedRouteChoices,type AccountView,type ProviderSettingsRequest,type ProviderSettingsView,type RouteView} from "./provider-settings-contract";
 
 type Stored = {version:1;accounts:(AccountView&{keyCipher:string})[];routes:RouteView[]};
-const tasks = new Set(["director","image","video","voice","speech-alignment"]);
 function secureStorage():boolean {
  return safeStorage.isEncryptionAvailable() && (process.platform!=="linux"||["gnome_libsecret","kwallet","kwallet5","kwallet6"].includes(safeStorage.getSelectedStorageBackend()));
 }
@@ -44,7 +43,7 @@ export class ProviderSettingsStore {
    const account={scope:{provider:request.provider,accountId:randomUUID(),credentialRevision:randomUUID(),billingScope:"unverified",remoteProjectId:request.remoteProjectId?.trim()||"unverified"},label:request.label.trim(),models:[],keyCipher:safeStorage.encryptString(request.apiKey.trim()).toString("base64")};
    state.accounts.push(account);await this.save(state);return this.view(state);
   }
-  if(request.kind==="clearProviderRoute"){if(!tasks.has(request.task))throw new Error("任务类型无效");state.routes=state.routes.filter(item=>item.task!==request.task);await this.save(state);return this.view(state);}
+  if(request.kind==="clearProviderRoute"){if(!isModelTask(request.task))throw new Error("任务类型无效");state.routes=state.routes.filter(item=>item.task!==request.task);await this.save(state);return this.view(state);}
   const account=state.accounts.find(item=>item.scope.accountId===request.accountId);
   if(!account)throw new Error("模型账户不存在。");
   if(request.kind==="removeProviderAccount"){
@@ -59,7 +58,8 @@ export class ProviderSettingsStore {
    });
    account.models=result.models;account.checkedAt=result.checkedAt;await this.save(state);
   }else if(request.kind==="chooseProviderRoute"){
-   if(!tasks.has(request.task)||!account.models.some(item=>item.id===request.modelId))throw new Error("请先发现此账户的官方模型列表。");
+   if(!isModelTask(request.task)||!hasProviderTaskAdapter(account.scope.provider,request.task))throw new Error("此供应商尚无该任务适配器。");
+   if(!listedRouteChoices([account],request.task).some(choice=>choice.model.id===request.modelId))throw new Error("请先发现此账户的官方模型列表。");
    state.routes=state.routes.filter(route=>route.task!==request.task);
    state.routes.push({task:request.task,accountId:account.scope.accountId,credentialRevision:account.scope.credentialRevision,modelId:request.modelId});
    await this.save(state);

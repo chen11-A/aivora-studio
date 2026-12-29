@@ -15,8 +15,9 @@ export interface ComfyReceipt{
 }
 export class ComfyLedger{
   private readonly db:DatabaseSync;
-  constructor(path:string){
-    this.db=new DatabaseSync(path);
+  constructor(path:string,readOnly=false){
+    this.db=new DatabaseSync(path,{readOnly});
+    if(readOnly){this.db.exec("PRAGMA busy_timeout=5000;");return;}
     this.db.exec(`PRAGMA busy_timeout=5000;PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS comfy_dispatch(
         job_id TEXT PRIMARY KEY NOT NULL,scope_json TEXT NOT NULL,target_json TEXT NOT NULL,output_node TEXT NOT NULL,

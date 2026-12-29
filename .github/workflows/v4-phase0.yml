@@ -1,4 +1,4 @@
-name: AIVORA v4 Phase 0–3H (isolated)
+name: AIVORA v4 Phase 0–3I (isolated)
 on:
   push:
     branches: [v4-rebuild]
@@ -143,7 +143,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v4-phase0-3h-${{ runner.os }}
+          name: v4-phase0-3i-${{ runner.os }}
           path: |
             artifacts/v4-smoke/
             artifacts/v4-installers/

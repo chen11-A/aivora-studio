@@ -35,4 +35,20 @@ node out-v4/mcp/entry.cjs --project "/absolute/approved/project" --project-id "<
 
 `prepare_generation({projectId,expectedRevision,shotIds})` 与桌面 `prepareBatch` 复用 `prepareBatchReview`。只读核验当前采用导演方案、当前分集、镜头 ID、锁定状态、已采用参考 ID，按导演镜头顺序返回确定性摘要和 `review-` 前缀评审 ID。相同版本相同镜头集合重复评审结果相同；这些 ID 不是实际任务、价格或支付授权。仅返回 `funding:unverified`、`canDispatch:false`；不联网、不排队、不调用模型、不产生费用。
 
-`job_status({projectId,jobId})` 返回当前工程实际保存的本地任务状态与是否有关联回执，不返回回执内容、错误详情或凭据。即使本地记录 queued 且无回执，也不能证明远端未接受请求；MCP 没有可信全局账本读取和原子撤单权限，故 `canCancel:false`，远端与资金状态均为 `unverified`。没有开放 `cancel_job`、`finishShotJob` 或 `authorize_generation`，未知任务或跨工程请求拒绝，不将本地状态强行改为 cancelled。未来取消必须由拥有已验证账本权限的后台在确认尚未派发后原子处理。
+`job_status({projectId,jobId})` 返回当前工程实际保存的本地任务状态与是否有关联回执，不返回回执内容、错误详情或凭据。即使本地记录 queued 且无回执，也不能证明远端未接受请求；默认启动 `canCancel:false`，远端与资金状态始终为 `unverified`。默认不开放 `cancel_job`（下文仅增加一个额外启动许可的本机任务撤单），也不开放 `finishShotJob` 或 `authorize_generation`。未知任务或跨工程请求拒绝，不将本地状态强行改为 cancelled。
+
+### 单个已受理本机 Comfy 任务的可选撤单（Phase 3I）
+
+默认启动仍没有取消权限；远程供应商及任意未确认排队任务仍不支持该接口。仅可信同用户本机 launcher，在用户明确批准**某一个已经受理的本机工程任务**时，额外指定现有桌面数据目录和该项目的本地 job ID：
+
+```sh
+node out-v4/mcp/entry.cjs --project "/absolute/approved/project" --project-id "<id>" \
+  --comfy-user-data-directory "/absolute/approved/desktop-userData" \
+  --allow-local-comfy-cancel-job "<project-local-job-id>"
+```
+
+不是 provider receipt ID、Comfy 原生 ID，也不是 API URL。只访问该目录的真实 `comfy-jobs.v1.sqlite`（必须是桌面正在使用的权威账本，不是复制备份），校验同一文件身份；没有通用路径、URL、账本参数或跨项目切换。这个批准与 `--allow-edits` 独立。stdio 不认证逐次人类点击，可信宿主仍须向用户展示请求并获得明确确认。
+
+`prepare_cancel_job({projectId,expectedRevision,jobId})` 零网络、只读核对工程与同一桌面账本中的已受理所有权，不暴露原生 ID/地址。准备 ID 限该任务、修订和确切受理记录，五分钟有效、一次使用。确认后 `cancel_job({projectId,expectedRevision,jobId,preparationId})` 重新核验上述范围，复用桌面 `cancelShotComfy` 及同一账本原子状态转换，向保存的数字回环实例发送至多一次该原生任务的官方定向 cancel。绝不派发模型、重试未知结果、上传文件、猜测原生 ID 或调用全局 interrupt。网络返回仅为取消请求（requested/unconfirmed），不是任务已停止；桌面恢复同一任务并读取实际历史，确认中断后才将项目标取消。宿主不能凭响应修改本地任务终态。
+
+该路径不是远程 Worker 控制；不应让未受信任宿主获得 launcher 配置或同用户文件系统权限。测试使用真实 stdio 独立进程、SQLite、实际本机回环合成 Worker 与既有生产调度/恢复函数；没有真实 GPU、付费调用或真实用户素材。

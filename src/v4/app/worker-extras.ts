@@ -8,7 +8,9 @@ import {inspectSelectedReferences,createReferenceContactSheet} from "../referenc
 import {selectSubtitleLanguage,compileVoiceTracks} from "../subtitles";
 import {asMixed} from "./worker-edits";
 import {exportStageGuide,type StageGuideOptions} from "../stage-export";
-import {createObservationEvidence,readObservationManifest,readApprovedObservationEvidence,type ObservationBasis,type ObservationTarget,type ObservationManifest} from "../observations";
+import {createObservationEvidence,readObservationManifest,readApprovedObservationEvidence,type ObservationBasis,type ObservationTarget,type ObservationManifest,type EvidenceApproval} from "../observations";
+import {prepareVisionObservationJob} from "../production/vision-job";
+import type {ModelCapability} from "../providers";
 import {inspectVfrSource,mapVfrFrames,normalizeVfr,sourceDuration,type VfrSourceInspection} from "../vfr";
 import {importMedia,type MediaTools} from "../media";
 import {segmentSource,approveSegmentation,compileOutlineRequest,compileDirectorRequest,type ApprovedSegmentation} from "../story";
@@ -58,6 +60,15 @@ export class WorkerExtras{
  private vfr?:PendingVfr;
  private approved?:{projectId:string;revision:number;value:ApprovedSegmentation};
  private observations=new Map<string,PendingObservation>();
+ /** Backend integration only; no renderer/MCP dispatch command. The evidence source is the
+  * observation session, never a caller-provided path. A future account authority must supply
+  * the separate image-sharing consent and the grant-only monetary proof. */
+ async prepareVisionObservation(repo:Repo,observationId:string,capability:ModelCapability,approval:EvidenceApproval|null,
+  maxOutputTokens:number,signal?:AbortSignal,now=Date.now()){
+  const entry=this.observations.get(observationId);
+  if(!entry||entry.manifest.basis.projectId!==repo.snapshot().project.id)throw Error("观察证据已离开当前工程会话。");
+  return prepareVisionObservationJob(repo,capability,entry,approval,maxOutputTokens,signal,now);
+ }
  reset(){this.vfr=undefined;this.approved=undefined;this.observations.clear();}
  async execute(request:ExtraWorkerRequest,ctx:Context):Promise<WorkerResponse>{
   const {snapshot,repo,directory,tools,signal}=ctx;

@@ -12,7 +12,7 @@ import { applyJobCommand, initialProduction } from "./production-state";
 import { applyMutation, assertText, durableJobOwnsAsset, type Mutation, validateContent } from "./model";
 import { resolveManagedMedia, verifyManagedMedia } from "./media";
 import { fileDigest, verifyVfrProvenance } from "./provenance";
-import { buildStoredObservation, observationAtSnapshot, type StoredObservation } from "./observation-state";
+import { buildStoredObservation, observationAtSnapshot, type StoredObservation, type VisionObservationVerification } from "./observation-state";
 import { buildStoredSpeechEvidence, speechEvidenceAtSnapshot, suggestSpeechCue, type SpeechEvidenceBinding, type SpeechLedgerReceipt,
   type StoredSpeechEvidence } from "./speech-state";
 import { isVoiceBindingCurrent, validateGeneratedVoice, type GeneratedVoiceRecord, type GeneratedVoiceCandidate } from "./voice-candidate";
@@ -190,15 +190,21 @@ export class ProjectRepository<Timeline> {
    * Caller has already verified the approved evidence files. Persist only evidence metadata,
    * not external absolute paths or image bodies. No project revision/history mutation.
    */
-  saveObservation(manifest: ObservationManifest, response: ObservationResponse, current: ObservationBasis): ObservationRecord {
+  saveObservation(manifest: ObservationManifest, response: ObservationResponse, current: ObservationBasis, verification?: VisionObservationVerification): ObservationRecord {
     return transaction(this.database, () => {
       const snapshot = snapshotFrom<Timeline>(readState(this.database));
-      const stored = buildStoredObservation(snapshot, manifest, response, current);
-      const existing = this.database.prepare("SELECT manifest,record FROM observations WHERE record_id=?")
-        .get(stored.record.recordId) as { manifest: string; record: string } | undefined;
+      const stored = buildStoredObservation(snapshot, manifest, response, current, verification);
+      const observer = stored.record.observer;
+      const existing = (observer.kind === "vlm" && observer.requestId
+        ? this.database.prepare("SELECT manifest,record FROM observations WHERE json_extract(record,'$.observer.requestId')=?").get(observer.requestId)
+        : this.database.prepare("SELECT manifest,record FROM observations WHERE record_id=?").get(stored.record.recordId)
+      ) as { manifest: string; record: string } | undefined;
       if (existing) {
-        if (existing.manifest !== canonicalJson(stored.manifest)) throw new Error("观察记录 ID 已绑定其他证据。");
-        return observationAtSnapshot(snapshot, { manifest: JSON.parse(existing.manifest), record: JSON.parse(existing.record) }).record;
+        const previous = JSON.parse(existing.record) as ObservationRecord;
+        if (existing.manifest !== canonicalJson(stored.manifest) || previous.recordId !== stored.record.recordId) {
+          throw new Error("观察记录或请求 ID 已绑定其他证据。");
+        }
+        return observationAtSnapshot(snapshot, { manifest: JSON.parse(existing.manifest), record: previous }).record;
       }
       this.database.prepare("INSERT INTO observations(record_id,manifest,record) VALUES(?,?,?)")
         .run(stored.record.recordId, canonicalJson(stored.manifest), canonicalJson(stored.record));

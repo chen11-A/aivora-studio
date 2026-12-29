@@ -13,6 +13,7 @@ import { prepareComfyJob,submitComfyJob,pollComfyJob,cancelComfyJob,type Prepare
  type ComfyJobResult,type TrustedComfyInstance } from "../comfy";
 import { sha256 } from "../comfy/workflow";
 import { loopback } from "../comfy/network";
+import { inspectComfyCancellation } from "../comfy/jobs";
 import type { ShotJobRequest,ShotTake } from "./types";
 
 type Repo=ProjectRepository<TimelineDocument>;type Snapshot=ProjectSnapshot<TimelineDocument>;
@@ -162,7 +163,7 @@ export async function dispatchShotComfy(repo:Repo,job:PreparedComfyJob,deps:Shot
   edit(repo,{type:"finishShotJob",jobId:basis.job.id,outcome:deps.ledger.find(job.id)?"unknown":"failed",providerReceiptId:job.id,error:"本地 Worker 执行未确认，禁止自动重提。"});throw error;
  }
 }
-function recover(repo:Repo,requestId:string,deps:ShotComfyDependencies):{job:PreparedComfyJob;basis:Basis}{
+function recover(repo:Repo,requestId:string,deps:Pick<ShotComfyDependencies,"ledger">):{job:PreparedComfyJob;basis:Basis}{
  const stored=deps.ledger.recallProduction(requestId);
  if(!stored||!stored.context||typeof stored.context!=="object")throw Error("缺少已批准 Worker 请求依据。");
  const basis=stored.context as Basis;
@@ -182,6 +183,16 @@ export async function recoverShotComfy(repo:Repo,requestId:string,deps:ShotComfy
  }
  const result=await pollComfyJob(job,dependencies(repo,job,basis,deps));record(repo,job,basis,result);return result;
 }
-export async function cancelShotComfy(repo:Repo,requestId:string,deps:ShotComfyDependencies):Promise<ComfyJobResult>{
- const {job,basis}=recover(repo,requestId,deps);return cancelComfyJob(job,dependencies(repo,job,basis,deps));
+/** An already-authorized local launcher may inspect an owned accepted receipt
+ * without querying or dispatching the server. No origin or native ID from the caller. */
+export function inspectShotComfyCancellation(repo:Repo,requestId:string,ledger:ShotComfyDependencies["ledger"]){
+ const {job}=recover(repo,requestId,{ledger});
+ const local=repo.snapshot().production.jobs.find(j=>j.id===job.target.targetId);
+ if(!local||!["running","unknown"].includes(local.status))throw Error("该本地镜头任务已不允许取消。");
+ const nativeId=inspectComfyCancellation(job,{ledger,currentInstance:()=>job.instance,timeoutMs:20000});
+ if(!nativeId)throw Error("没有已受理的可取消本地任务。");
+ return {job,nativeId};
+}
+export async function cancelShotComfy(repo:Repo,requestId:string,deps:Pick<ShotComfyDependencies,"ledger"|"currentInstance"|"timeoutMs"|"signal">):Promise<ComfyJobResult>{
+ const {job}=recover(repo,requestId,deps);return cancelComfyJob(job,deps);
 }
